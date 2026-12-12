@@ -7,8 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.ai import declare_route_defaults
-from core.plugin_base import config_bool, config_float, config_int
+from core.sdk.ai import declare_route_defaults
+from core.sdk.plugin_base import config_bool, config_float, config_int
 
 PLUGIN_NAME         = "xiaoqing_life"
 REASONING_ROUTE     = "reasoning"

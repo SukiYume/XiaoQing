@@ -4,7 +4,7 @@
 
 import pytest
 
-from core.message import (
+from core.sdk.message import (
     configured_command_prefixes,
     extract_text,
     has_at_mention,
@@ -31,9 +31,9 @@ class TestMessageScan:
     def test_scan_message_collects_text_media_and_at(self):
         result = scan_message(
             [
-                {"type": "at", "data": {"qq": "12345"}},
+                {"type": "mention", "data": {"user_id": "12345"}},
                 {"type": "text", "data": {"text": "你好"}},
-                {"type": "face", "data": {"id": "14"}},
+                {"type": "sticker", "data": {"id": "14"}},
             ],
             self_id="12345",
         )
@@ -46,18 +46,18 @@ class TestMessageScan:
             {"type": "text", "data": {"text": "hi"}},
             None,
             "bad",
-            {"type": "face", "data": {}},
+            {"type": "sticker", "data": {}},
         ]
         assert iter_message_segments(message) == (
             {"type": "text", "data": {"text": "hi"}},
-            {"type": "face", "data": {}},
+            {"type": "sticker", "data": {}},
         )
 
-    def test_has_at_mention_checks_event_and_raw_message(self):
+    def test_has_at_mention_checks_standard_segments(self):
         event = {
             "self_id"    : "12345",
             "raw_message": "[CQ:at,qq=12345]",
-            "message"    : [{"type": "text", "data": {"text": ""}}],
+            "message"    : [{"type": "mention", "data": {"user_id": "12345"}}],
         }
         assert has_at_mention(event, self_id="12345") is True
 
@@ -88,18 +88,18 @@ class TestParseTextCommandContext:
         assert result.is_url_only == url_only
         assert not result.is_at_me
 
-    def test_strips_inline_cq_at_from_clean_text(self):
+    def test_mentions_are_separate_from_command_text(self):
         event = {
-            "self_id"    : "12345",
-            "message"    : "帮我看看 [CQ:at,qq=12345] 这个",
+            "self_id": "12345",
+            "message": [
+                {"type": "text", "data": {"text": "帮我看看 "}},
+                {"type": "mention", "data": {"user_id": "12345"}},
+                {"type": "text", "data": {"text": "这个"}},
+            ],
             "raw_message": "帮我看看 [CQ:at,qq=12345] 这个",
         }
         result = parse_text_command_context(
-            "帮我看看 [CQ:at,qq=12345] 这个",
-            event,
-            bot_name = "",
-            prefixes = ("/",),
-            self_id  = "12345",
+            "帮我看看 这个", event, bot_name="", prefixes=("/",), self_id="12345"
         )
 
         assert result.is_at_me is True
@@ -126,5 +126,5 @@ def test_configured_command_prefixes_default_to_slash():
         pytest.param("你好", False, id="plain_text"),
     ],
 )
-def test_is_clean_text_url_only(text: str, expected: bool) -> None:
+def test_is_clean_text_url_only(text: str, expected: bool):
     assert is_clean_text_url_only(text) is expected

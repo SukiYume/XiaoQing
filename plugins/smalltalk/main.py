@@ -13,14 +13,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
-from core.args import parse
-from core.atomic_store import AtomicJsonStore
-from core.interfaces import PluginContextProtocol
-from core.lifecycle import DeferredCancellation, await_owned_task
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, run_sync, segments
-from core.public_errors import log_public_error
+from core.sdk.args import parse
+from core.sdk.delivery import command_result
+from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, run_sync, segments
+from core.sdk.public_errors import command_error, log_public_error
+from core.shared.atomic_store import AtomicJsonStore
+from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.log import LogEvent
 
 # ──────────────────── Core 边界与运行常量 ────────────────────
 
@@ -139,9 +140,7 @@ def _load_responses(context: PluginContextProtocol) -> list[str]:
         if not isinstance(payload, Mapping):
             continue
         responses = _clean_strings(
-            payload.get(key),
-            max_items  = MAX_CUSTOM_RESPONSES,
-            max_length = MAX_RANDOM_RESPONSE_LENGTH,
+            payload.get(key), max_items=MAX_CUSTOM_RESPONSES, max_length=MAX_RANDOM_RESPONSE_LENGTH
         )
         if responses:
             return responses
@@ -157,13 +156,10 @@ async def call_bot_name_only(request: PluginRequest, context: PluginContextProto
 def _qa_scope(context: PluginContextProtocol) -> str:
     """返回群聊或私聊的独立 QA 作用域；缺失 actor 时失败关闭。"""
 
-    group_id = context.current_group_id
-    if group_id is not None:
-        return f"group_{group_id}"
-    user_id = context.current_user_id
-    if user_id is not None:
-        return f"private_{user_id}"
-    raise ValueError("Smalltalk QA requires a positive user or group ID")
+    scope = context.principal.scope
+    if not scope:
+        raise ValueError("QA requires a conversation")
+    return scope
 
 
 def _qa_file(context: PluginContextProtocol) -> Path:
@@ -184,9 +180,7 @@ def _normalize_qa(value: object) -> dict[str, list[str]]:
         if not question or len(question) > MAX_QUESTION_LENGTH:
             continue
         answers = _clean_strings(
-            raw_answers,
-            max_items  = MAX_ANSWERS_PER_QUESTION,
-            max_length = MAX_ANSWER_LENGTH,
+            raw_answers, max_items=MAX_ANSWERS_PER_QUESTION, max_length=MAX_ANSWER_LENGTH
         )
         if not answers:
             continue
@@ -200,6 +194,29 @@ def _normalize_qa(value: object) -> dict[str, list[str]]:
             break
         normalized[question] = answers
     return normalized
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    source, target = (
+        _qa_snapshot(str((context.data_dir / f"QA_{scope}.json").absolute()))
+        for scope in (migration.source_scope, migration.target_scope)
+    )
+    migration.hold_async(source.lock)
+    migration.hold_async(target.lock)
+    old = _read_qa_file(source.path)
+    if old and migration.merge:
+        merged = _read_qa_file(target.path)
+        for question, answers in old.items():
+            merged[question] = list(dict.fromkeys([*merged.get(question, []), *answers]))
+        if _normalize_qa(merged) != merged:
+            raise ValueError("合并后的问答数量超出上限，请先整理问答。")
+        migration.json(target.path, merged, backup=True)
+        migration.stage(source.path, None)
+        migration.stage(AtomicJsonStore(source.path).backup_path, None)
+        migration.after.extend(
+            (lambda: setattr(source, "data", None), lambda: setattr(target, "data", None))
+        )
+    return len(old)
 
 
 def _qa_snapshot_for(context: PluginContextProtocol) -> _QaSnapshot:
@@ -259,7 +276,7 @@ async def _record_qa_audit(context: PluginContextProtocol, operation: str, quest
             "at"       : datetime.now(UTC).isoformat(),
             "operation": operation,
             "scope"    : _qa_scope(context),
-            "owner"    : context.current_user_id,
+            "owner"    : context.principal.person_id,
             "question" : question,
         }
         async with snapshot.lock:
@@ -302,7 +319,7 @@ async def get_qa_answer(context: PluginContextProtocol, question: str) -> str | 
 
 
 def _bounded_lines(header: str, lines: Sequence[str]) -> str:
-    """在 QQ 单条文本预算内拼接列表，并报告省略数量。"""
+    """在单条文本预算内拼接列表，并报告省略数量。"""
 
     output = header
     shown  = 0
@@ -324,14 +341,14 @@ async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
 
     parts = args.split(None, 1)
     if len(parts) < 2:
-        return segments("格式: 记忆 问题 回答")
+        return command_error("格式: 记忆 问题 回答")
     question, answer = parts[0].strip(), parts[1].strip()
     if question.casefold() in _HELP_ALIASES:
-        return segments("help、帮助和 ? 为帮助保留词，请使用其他问题。")
+        return command_error("help、帮助和 ? 为帮助保留词，请使用其他问题。")
     if not question or len(question) > MAX_QUESTION_LENGTH:
-        return segments(f"问题不能为空且不能超过 {MAX_QUESTION_LENGTH} 个字符。")
+        return command_error(f"问题不能为空且不能超过 {MAX_QUESTION_LENGTH} 个字符。")
     if not answer or len(answer) > MAX_ANSWER_LENGTH:
-        return segments(f"回答不能为空且不能超过 {MAX_ANSWER_LENGTH} 个字符。")
+        return command_error(f"回答不能为空且不能超过 {MAX_ANSWER_LENGTH} 个字符。")
 
     snapshot = _qa_snapshot_for(context)
     async with snapshot.lock:
@@ -340,20 +357,19 @@ async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
         answers = data.get(question)
         if answers is not None:
             if answer in answers:
-                return segments("这个我已经知道了。")
+                return command_error("这个我已经知道了。")
             if len(answers) == MAX_ANSWERS_PER_QUESTION:
-                return segments("这个问题的回答数量已达上限。")
+                return command_error("这个问题的回答数量已达上限。")
             answers.append(answer)
         else:
             if len(data) == MAX_QUESTIONS:
-                return segments("当前会话的问答库已达上限。")
+                return command_error("当前会话的问答库已达上限。")
             data[question] = [answer]
         await _commit_snapshot(
-            lambda: _write_json(snapshot.path, data),
-            lambda: setattr(snapshot, "data", data),
+            lambda: _write_json(snapshot.path, data), lambda: setattr(snapshot, "data", data)
         )
     await _record_qa_audit(context, "add", question)
-    return segments("对话添加成功了！")
+    return command_result("对话添加成功了！")
 
 
 async def _list_qa(context: PluginContextProtocol, args: str) -> Segments:
@@ -376,7 +392,7 @@ async def _remove_qa(context: PluginContextProtocol, args: str) -> Segments:
 
     parts = args.split(None, 1)
     if not parts:
-        return segments("要删除哪个对话？格式: 删除对话 问题 [回答]")
+        return command_error("要删除哪个对话？格式: 删除对话 问题 [回答]")
     question = parts[0].strip()
     answer   = parts[1].strip() if len(parts) > 1 else ""
 
@@ -388,10 +404,10 @@ async def _remove_qa(context: PluginContextProtocol, args: str) -> Segments:
         data    = {item: list(answers) for item, answers in current.items()}
         answers = data.get(question)
         if answers is None:
-            return segments("似乎没有这个对话呢")
+            return command_error("似乎没有这个对话呢")
         if answer:
             if answer not in answers:
-                return segments("没有这个回答")
+                return command_error("没有这个回答")
             answers.remove(answer)
             if not answers:
                 del data[question]
@@ -402,11 +418,10 @@ async def _remove_qa(context: PluginContextProtocol, args: str) -> Segments:
             operation     = "remove_question"
             result        = segments(f"对话“{question}”及其 {removed_count} 个回答已删除。")
         await _commit_snapshot(
-            lambda: _write_json(snapshot.path, data),
-            lambda: setattr(snapshot, "data", data),
+            lambda: _write_json(snapshot.path, data), lambda: setattr(snapshot, "data", data)
         )
     await _record_qa_audit(context, operation, question)
-    return result
+    return command_result(result)
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
@@ -430,7 +445,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return await _remove_qa(context, request.args)
     except QaStateError as exc:
         log_public_error(context, exc, component="smalltalk.qa")
-        return segments("❌ 问答文件无法读取，原文件没有改动。请检查文件和备份")
+        return command_error("❌ 问答文件无法读取，原文件没有改动。请检查文件和备份")
 
 
 # ──────────────────── Chat 与 Voice provider ────────────────────
@@ -477,16 +492,13 @@ def _voice_text(reply: Sequence[dict[str, Any]]) -> str | None:
     return combined if combined.strip() else None
 
 
-async def _maybe_convert_to_voice(
-    reply: Segments,
-    context: PluginContextProtocol,
-) -> Segments:
+async def _maybe_convert_to_voice(reply: Segments, context: PluginContextProtocol) -> Segments:
     """按配置尝试语音合成，任何不可用或失败都保留原文字。"""
 
     probability = _voice_probability(context)
     if probability <= 0.0 or random.random() >= probability:
         return reply
-    provider = context.capabilities.voice_synthesis
+    provider = context.capabilities.services.get("voice.synthesize_text")
     if provider is None:
         logger.debug(LogEvent("voice.provider_unavailable"))
         return reply
@@ -507,7 +519,7 @@ async def _call_chat_api(text_content: str, context: PluginContextProtocol) -> S
     """通过 core 签发的能力调用 chat，并验证 provider 返回消息段。"""
 
     try:
-        provider = context.capabilities.chat_reply
+        provider = context.capabilities.services.get("chat.reply")
         if provider is None:
             raise RuntimeError("chat reply provider unavailable")
         reply = _coerce_segments(await provider(text_content))

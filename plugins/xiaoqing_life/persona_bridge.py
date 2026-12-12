@@ -10,10 +10,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from core.config import BUNDLED_PERSONA_FILE
-from core.constants import now_in_configured_timezone
-from core.log import LogEvent
-from core.plugin_base import resolve_bot_name
+from core.sdk.plugin_base import resolve_bot_name
+from core.shared.constants import BUNDLED_PERSONA_FILE, now_in_configured_timezone
+from core.shared.log import LogEvent
 
 from .config import LifeConfig
 

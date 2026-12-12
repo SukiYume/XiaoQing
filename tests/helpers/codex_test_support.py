@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from core.context import PluginContext
-from core.lifecycle import LazyAsyncLock
+from core.runtime.context import PluginContext
+from core.shared.lifecycle import LazyAsyncLock
 from plugins.codex import arxiv_summary as codex_arxiv_summary
 from plugins.codex import manager as codex_manager_module
 from plugins.codex.config import load_plugin_config
@@ -76,10 +76,7 @@ class FakeRunner:
         if "block" in prompt:
             release_task = asyncio.create_task(self.release.wait())
             cancel_task  = asyncio.create_task(job.cancel_event.wait())
-            await asyncio.wait(
-                {release_task, cancel_task},
-                return_when=asyncio.FIRST_COMPLETED,
-            )
+            await asyncio.wait({release_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED)
             for task in (release_task, cancel_task):
                 if not task.done():
                     task.cancel()
@@ -135,3 +132,8 @@ def reset_codex_manager():
     _reset_manager_state()
     yield
     _reset_manager_state()
+
+
+@pytest.fixture(name="context")
+def fake_codex_context(tmp_path):
+    return codex_context(tmp_path)

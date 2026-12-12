@@ -1,11 +1,13 @@
 """xiaoqing_chat 测试共享 fixture、导入和私有 helper。"""
 
+import base64
 import inspect
 import itertools
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import reduce
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,35 +15,33 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.ai import AICompletionResult, AIModelInfo
-from core.delivery import receipt_from_action
-from core.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincipal
+from core.sdk.address import parse_scope
+from core.sdk.ai import AICompletionResult, AIModelInfo
+from core.sdk.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincipal
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import load_runtime
-from plugins.xiaoqing_chat.config.config import _merge_config_mappings
+from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig, _merge_config_mappings
+from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig, LLMError
+from plugins.xiaoqing_chat.media.event_media import render_event_media
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.memory.vector_store import (
     VectorDoc,
     VectorStore,
     write_vector_store_files,
 )
-from plugins.xiaoqing_chat.reply_draft import ReplyDraft
-from plugins.xiaoqing_chat.reply_generator import generate_reply_draft
+from plugins.xiaoqing_chat.reply_generator import ReplyDraft, generate_reply_draft
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state, reset_global_state
+from tests.helpers import group_scope
 from tests.helpers.app_test_support import schedule_delivery_app
 from tests.helpers.assertions import logged_events
-from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.companion_test_support import CompanionHarness
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import plugin_test_context, with_settings_reader
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
 
 
 def set_context_principal(
-    context,
-    event: dict[str, Any],
-    *,
-    group_role: str    = "member",
-    is_bot_admin: bool = False,
+    context, event: dict[str, Any], *, group_role: str = "member", is_bot_admin: bool = False
 ) -> None:
     group_id          = event.get("group_id")
     context.principal = PluginPrincipal(
@@ -75,10 +75,7 @@ def provider_test_ai() -> SimpleNamespace:
         AIModelInfo("deepseek-flash", "deepseek", "deepseek-chat", ("text",)),
         AIModelInfo("glm-5.2", "zhipu", "glm-5.2", ("text",)),
     )
-    return SimpleNamespace(
-        list_models = lambda route, **kwargs: models,
-        complete    = AsyncMock(),
-    )
+    return SimpleNamespace(list_models=lambda route, **kwargs: models, complete=AsyncMock())
 
 
 async def ack_reply_delivery(result, *, delivered: bool = True):
@@ -117,7 +114,16 @@ def chat_context(tmp_path: Path):
     return with_settings_reader(context)
 
 
-mock_context = pytest.fixture(chat_context)
+@pytest.fixture
+async def mock_context(tmp_path):
+    context = chat_context(tmp_path)
+    try:
+        yield context
+    finally:
+        model = context.capabilities.ai
+        await settle_chat_background(
+            context, model if isinstance(model, ScriptedChatModel) else None
+        )
 
 
 @pytest.fixture
@@ -226,6 +232,18 @@ def chat_message_event(event: dict[str, Any], text: str, **overrides: Any) -> di
     }
 
 
+def history_message(
+    content: str, *, ts: float, role: str = "user", local_id: str = ""
+) -> StoredMessage:
+    return StoredMessage(
+        role     = role,
+        name     = "小青" if role == "assistant" else "群友",
+        content  = content,
+        ts       = ts,
+        local_id = local_id,
+    )
+
+
 def user_message(
     text: str, ts: float, *, user_id: int = 7, name: str = "阿梨", message_id: int | None = None
 ) -> StoredMessage:
@@ -251,11 +269,7 @@ async def settle_chat_background(context, model: ScriptedChatModel | None = None
 
 
 async def draft_reply(
-    context,
-    event: dict,
-    *,
-    text: str,
-    forced: bool = False,
+    context, event: dict, *, text: str, forced: bool = False
 ) -> ReplyDraft | None:
     """用真实的运行时配置和状态直接起草一条回复（模型调用由 ``context`` 里的剧本模型回答）。"""
 
@@ -290,14 +304,14 @@ class Clock:
         self.now += seconds
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def clock(monkeypatch) -> Clock:
     fake = Clock()
     monkeypatch.setattr(time, "time", lambda: fake.now)
     return fake
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def no_swallowed_errors(caplog):
     """定时任务的处理函数会吞掉异常只记日志；没有预期中的失败时，不能让异常悄悄把测试变成“没开口”。"""
 
@@ -347,10 +361,7 @@ def scene(
     context.data_dir = tmp_path / f"scene{next(SCENE_IDS)}"
     context.data_dir.mkdir(parents=True)
     scripted_chat_context(
-        context,
-        model,
-        {"proactive": {"enabled": True, **(proactive_config or {})}},
-        config or {},
+        context, model, {"proactive": {"enabled": True, **(proactive_config or {})}}, config or {}
     )
     context.capabilities = replace(
         context.capabilities,
@@ -369,7 +380,7 @@ async def proactive_run(
     *,
     reply: Any                         = None,
     reasoning: Any                     = None,
-    scope: str                         = "g42",
+    scope: str                         = group_scope(42),
     life: Any                          = None,
     harness: MemoryHarness | None      = None,
     companion: CompanionHarness | None = None,
@@ -388,7 +399,7 @@ async def proactive_run(
         life             = life,
         memory           = harness.service(""),
         companion        = companion,
-        groups           = (int(scope[1:]),) if scope.startswith("g") else (),
+        groups           = (parse_scope(scope).target_id,) if scope.startswith("g") else (),
         config           = config,
         proactive_config = proactive_config,
     )
@@ -407,14 +418,19 @@ async def deliver(context, *deliveries, outcome=True, on_send=None):
         sent.append(action)
         if on_send is not None:
             await on_send()
-        if (receipt := receipt_from_action(action)) is not None:
+        if (receipt := action.receipt) is not None:
             if outcome is True:
                 receipt.add_message_id(1000 + len(sent))
             await receipt.record(outcome)
         return outcome
 
-    app = schedule_delivery_app(xiaoqing_chat, context, send)
-    principal = PluginPrincipal(kind="scheduled_system", schedule_delivery="reply")
+    app       = schedule_delivery_app(xiaoqing_chat, context, send)
+    mode      = "reply" if any(d.payload.get("watch_request") for d in deliveries) else "targeted"
+    principal = PluginPrincipal(
+        kind              = "scheduled_system",
+        schedule_delivery = mode,
+        delivery_targets  = tuple(d.target for d in deliveries if d.target.kind == "group"),
+    )
     await app._deliver_schedule_result(list(deliveries), "xiaoqing_chat", principal, "test-request")
     return sent
 
@@ -424,3 +440,83 @@ async def commit(run: Run) -> None:
 
     assert await deliver(run.context, run.delivery), "这条没通过发前确认"
     await settle_chat_background(run.context, run.model)
+
+
+# 视觉模型调用的边界：识图请求都经这个网关函数发出，测试在这里替换它。
+VISION_GATEWAY = (
+    "plugins.xiaoqing_chat.media.event_media_analysis.chat_completions_raw_with_profile"
+)
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4////fwAJ+wP9KobjigAAAABJRU5ErkJggg=="
+)
+
+
+async def render_event_media_text(event, *, context, runtime) -> str:
+    """把生产渲染结果投影成便于断言的标记文本。"""
+
+    rendered = await render_event_media(event, context=context, runtime=runtime)
+    return "\n".join(item.marker for item in rendered if item.marker.strip()).strip()
+
+
+def write_png(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(PNG_BYTES)
+    return path
+
+
+def animated_gif_bytes() -> bytes:
+    from PIL import Image
+
+    colors = [(255, 255, 255, 0), (255, 120, 120, 255), (120, 255, 120, 255)]
+    first, *others = [Image.new("RGBA", (24, 24), color) for color in colors]
+    buffer = BytesIO()
+    first.save(
+        buffer, format="GIF", save_all=True, append_images=others, duration=80, loop=0, disposal=2
+    )
+    return buffer.getvalue()
+
+
+def raw_media_response(
+    content: str, *, used_path: str = "/chat/completions", finish_reason: str = "stop"
+) -> tuple[dict[str, object], str]:
+    choice = {"message": {"content": content}, "finish_reason": finish_reason}
+    return {"choices": [choice]}, used_path
+
+
+def make_media_runtime(**media_overrides):
+    cfg                                      = XiaoQingChatConfig()
+    media_cfg                                = cfg.media
+    media_cfg.max_media_per_message          = 3
+    media_cfg.max_analyze_bytes              = 1024 * 1024
+    media_cfg.enable_emoji_refine_background = False
+    media_cfg.enable_meme_cultural_hint      = False
+    for key, value in media_overrides.items():
+        setattr(media_cfg, key, value)
+    cfg._llm_configs["vision"] = LLMCallConfig(
+        timeout_seconds        = 5,
+        max_retry              = 0,
+        retry_interval_seconds = 0.1,
+        temperature            = 0.2,
+        top_p                  = 0.9,
+        max_tokens             = 800,
+    )
+    return SimpleNamespace(cfg=cfg)
+
+
+def _vision_ai_service() -> SimpleNamespace:
+    names  = ("glm-4.6v-flash", "glm-4.6v", "glm-4v-flash", "glm-4.1v-thinking-flash")
+    models = tuple(AIModelInfo(name, "zhipu", name, ("text", "image")) for name in names)
+    return SimpleNamespace(
+        list_models=lambda route, **kwargs: models,
+        complete=AsyncMock(side_effect=LLMError("test route call not stubbed")),
+    )
+
+
+@pytest.fixture
+def media_context(tmp_path: Path):
+    context = chat_context(tmp_path)
+    context.plugin_dir.mkdir(parents=True)
+    context.data_dir.mkdir(parents=True)
+    context.capabilities = PluginCapabilities(ai=_vision_ai_service())
+    return context

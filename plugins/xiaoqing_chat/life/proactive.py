@@ -11,14 +11,25 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from core.delivery import ScheduledDelivery
-from core.interfaces import DeliveryTarget
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
-from core.plugin_base import image, segments
-from core.public_errors import log_public_error
+from core.sdk.address import (
+    channel_context,
+    format_owner_id,
+    format_scope,
+    is_group_scope,
+    is_private_scope,
+    owner_scope,
+    parse_owner_id,
+    parse_scope,
+    peer_text,
+)
+from core.sdk.delivery import ScheduledDelivery
+from core.sdk.interfaces import DeliveryTarget
+from core.sdk.plugin_base import image, segments
+from core.sdk.public_errors import log_public_error
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
 
 from ..chat_runtime import (
     ai_route_context,
@@ -28,7 +39,7 @@ from ..chat_runtime import (
     load_runtime,
     optional_capability,
 )
-from ..llm.gateway import LLMError, chat_completions
+from ..llm.gateway import LLMError, chat_completions, parse_first_json_object
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..media.marker_resolver import (
     OUTBOUND_HINT_MAX_CHARS,
@@ -37,19 +48,16 @@ from ..media.marker_resolver import (
     resolve_marker,
 )
 from ..memory import client as memory_client
-from ..memory.local_ids import allocate_local_id
-from ..memory.person_profile import get_profile_generation, session_is_current
 from ..message_parts import build_text_message_parts, render_stored_message
 from ..persona import SCOPE_CHAT
 from ..post_reply_tasks import spawn_life_extraction
-from ..runtime_state import bound_state
-from ..utils.json_parsing import parse_first_json_object
-from ..utils.wall_clock import describe_now, local_datetime
+from ..runtime_state import allocate_local_id, bound_state
+from ..store_base import get_profile_generation, session_is_current
 from .daily_life import day_key, today_block
 from .online import fetch_share_candidates
-from .proactive_state import RHYTHM_DAYS, RHYTHM_HOURS, ProactiveRecord, record_key
+from .proactive_state import RHYTHM_DAYS, RHYTHM_HOURS, ProactiveRecord
 from .push_log import look_at_images
-from .schedule import parse_clock, routine_slot_now, state_text
+from .schedule import describe_now, local_datetime, parse_clock, routine_slot_now, state_text
 from .self_timeline import self_timeline_block
 
 log = logging.getLogger(__name__)
@@ -243,6 +251,8 @@ async def _report_outcome(
     *,
     spoken: Sequence[str]   = (),
     released: Sequence[str] = (),
+    engaged: Sequence[str]  = (),
+    declined: Sequence[str] = (),
     token: str              = "",
 ) -> bool:
     """报告实际送达或释放带标识的认领，失败时保留待补报状态。"""
@@ -251,9 +261,23 @@ async def _report_outcome(
         "scope"   : chat_id,
         "spoken"  : list(spoken),
         "released": list(released),
+        "engaged" : list(engaged),
+        "declined": list(declined),
         "token"   : token,
     }
     return await _companion_call(context, "report_outcome", payload) is not None
+
+
+async def report_reactions(context: Any, state: Any, chat_id: str) -> None:
+    key      = chat_id
+    recent   = state.proactive_state.get(key).recent_offers
+    engaged  = [row[0] for row in recent if row[3] == "engaged"]
+    declined = [row[0] for row in recent if row[3] == "declined"]
+    ids      = [*engaged, *declined]
+    if ids and await _report_outcome(
+        context, chat_id, spoken=ids, engaged=engaged, declined=declined
+    ):
+        await to_thread_owned(state.proactive_state.acknowledge_reactions, key, ids)
 
 
 def near_due(offer: dict[str, Any], now: float, within: float) -> bool:
@@ -362,12 +386,12 @@ def _materials(*, now: float, idle_minutes: int, sections: Sequence[str], dialog
 class Outgoing:
     """传给 Core 的确认与结算数据；重试结算时仍能识别来源会话。"""
 
-    chat_id        : str  # 会话 ID：g<群号> / u<QQ号>
+    chat_id        : str  # 会话 ID：群聊范围 / 私聊范围
     generation     : str  # 起草前记下的会话代际（get_profile_generation）
     drafted_at     : float  # 这次检查开始的时刻（秒）
     text           : str
     shared_life_ids: tuple[str, ...] = ()
-    # 草稿引用的账本素材（编号、标题），旧投递回执也使用这个形状。
+    # 草稿引用的账本素材（编号、标题）。
     offers: tuple[tuple[str, str], ...] = ()
     # 起草材料里有账本素材：这条不交给生活记录抽取，她转述的事不会被记成她自己的近况
     offered: bool = False
@@ -384,21 +408,36 @@ class Outgoing:
     # 随文字一起发的本地图片（draft_image）；为空时只发文字
     image_path: str = ""
     # 这条消息自己的编号：占预算的确认时按它记下正要发，结算时按它放开
-    key: str = field(default_factory=lambda: uuid.uuid4().hex)
+    key      : str = field(default_factory=lambda: uuid.uuid4().hex)
+    recipient: str = ""
+
+
+def route_is_current(context: Any, chat_id: str, route: str) -> bool:
+    if not route or route == chat_id:
+        return True
+    address = parse_scope(route)
+    return (
+        address.kind == "private"
+        and owner_scope(context.resolve_owner(address.channel_id, address.target_id)) == chat_id
+    )
 
 
 def outgoing_delivery(out: Outgoing, message: Sequence[dict[str, Any]]) -> ScheduledDelivery:
     """把 ``out`` 交给 Core，发往它的会话：``message`` 后面接上 ``out.image_path`` 这张图（有的话），交给传输
     之前由 ``confirm_delivery`` 确认，结果出来后由 ``settle_delivery`` 结算。"""
 
-    kind: Literal["group", "private"] = "group" if out.chat_id.startswith("g") else "private"
-    picture                           = (image(out.image_path),) if out.image_path else ()
+    address = parse_scope(out.recipient or out.chat_id)
+    owner   = parse_scope(out.chat_id)
+    picture = (image(out.image_path),) if out.image_path else ()
     return ScheduledDelivery(
-        DeliveryTarget(kind, int(out.chat_id[1:])),
+        DeliveryTarget(address.kind, address.target_id, address.channel_id),
         (*message, *picture),
-        confirm = _CONFIRM_ENTRY,
-        settle  = _SETTLE_ENTRY,
-        payload = asdict(out),
+        confirm     = _CONFIRM_ENTRY,
+        settle      = _SETTLE_ENTRY,
+        payload     = asdict(out),
+        reply_owner = format_owner_id(owner.channel_id, owner.target_id)
+        if out.recipient and owner.kind == "private"
+        else "",
     )
 
 
@@ -408,18 +447,16 @@ async def _release(context: Any, chat_id: str, claimed: Sequence[str], token: st
     return not claimed or await _report_outcome(context, chat_id, released=claimed, token=token)
 
 
-async def confirm_delivery(payload: Mapping[str, Any], context: Any) -> dict[str, Any] | bool:
+async def confirm_delivery(
+    payload: Mapping[str, Any], context: Any, *, waiting_for: Callable[..., Awaitable[bool]]
+) -> dict[str, Any] | bool:
     """向所属账本认领素材，核对当前开关、会话代际、安静窗口和可用配额。"""
-
-    # watch_requests 起草时要用本模块，只能在这里导入
-    from .watch_requests import waiting_for
-
-    out             = Outgoing(**{k: v for k, v in payload.items() if k != "reasoning"})
+    out             = Outgoing(**payload)
     state           = bound_state(context)
-    key             = record_key(out.chat_id)
+    key             = out.chat_id
     ids             = [offer_id for offer_id, _title in out.offers]
     switch_revision = state.proactive_state.switch_revision(key)
-    group_contact   = out.chat_id.startswith("g") and not out.watch_request
+    group_contact   = is_group_scope(out.chat_id) and not out.watch_request
     if out.quiet or group_contact:
         await state.memory_store.get_async(out.chat_id)  # 读进缓存，核对时不用再等磁盘
     claim = (
@@ -430,7 +467,9 @@ async def confirm_delivery(payload: Mapping[str, Any], context: Any) -> dict[str
         else None
     )
     waiting = (
-        await waiting_for(context, out.watch_request, out.chat_id) if out.watch_request else True
+        await waiting_for(context, out.watch_request, out.chat_id, out.recipient)
+        if out.watch_request
+        else True
     )
     claimed = list(claim.get("claimed") or ()) if claim else []
     token   = str(claim.get("token") or "") if claim else ""
@@ -448,10 +487,12 @@ async def confirm_delivery(payload: Mapping[str, Any], context: Any) -> dict[str
         moment.hour * 60 + moment.minute,
     ):
         reason = "outside_active_hours"
-    elif group_contact and int(out.chat_id[1:]) not in _target_groups(
-        context, cfg.proactive.group_ids
-    ):
+    elif group_contact and format_owner_id(
+        parse_scope(out.chat_id).channel_id, parse_scope(out.chat_id).target_id
+    ) not in _target_groups(context, cfg.proactive.group_ids):
         reason = "group_removed"
+    elif not route_is_current(context, out.chat_id, out.recipient):
+        reason = "recipient_unlinked"
     elif not session_is_current(context.data_dir, out.chat_id, out.generation):
         reason = "session_reset"
     elif (out.quiet or group_contact) and any(
@@ -505,6 +546,7 @@ async def _remember_said(
                 parts.append({"kind": "image", "file_path": out.image_path})
             state.memory_store.append(
                 out.chat_id,
+                route         = out.recipient,
                 role          = "assistant",
                 name          = configured_bot_name(context),
                 local_id      = allocate_local_id(out.chat_id),
@@ -518,12 +560,13 @@ async def _remember_said(
         state.set_last_reply_ts(out.chat_id, now)
         await to_thread_owned(
             state.proactive_state.record,
-            record_key(out.chat_id),
+            out.chat_id,
             ts              = now,
             day             = day_key(local_datetime(now)),
             shared_life_ids = out.shared_life_ids,
             delivery_key    = out.key,
             offers          = out.offers if delivered else (),
+            spoken_text     = out.text,
         )
     return True
 
@@ -534,16 +577,24 @@ async def settle_delivery(
     message_ids: Sequence[Any],
     ticket: Mapping[str, Any] | None,
     context: Any,
+    *,
+    report_watched: Callable[..., Awaitable[None]],
 ) -> None:
     """按传输结果写入历史、确认素材或释放认领；会话重置后保留新会话的边界。"""
 
-    out     = Outgoing(**{k: v for k, v in payload.items() if k != "reasoning"})
+    out     = Outgoing(**payload)
     state   = bound_state(context)
     runtime = load_runtime(context)
-    said    = delivered is not False and await _remember_said(
+    if (
+        delivered is False
+        and out.watch_request
+        and not route_is_current(context, out.chat_id, out.recipient)
+    ):
+        await report_watched(context, runtime, out.watch_request, out.chat_id, out.recipient)
+    said = delivered is not False and await _remember_said(
         context, state, out, message_ids, delivered=bool(delivered)
     )
-    state.proactive_state.release(record_key(out.chat_id), out.key)
+    state.proactive_state.release(out.chat_id, out.key)
     if not delivered:
         released = ticket["claimed"] if ticket else [offer_id for offer_id, _ in out.offers]
         if not await _release(
@@ -556,16 +607,11 @@ async def settle_delivery(
         return
     bot_name = configured_bot_name(context)
     if delivered and out.watch_request:
-        # watch_requests 起草时要用本模块，只能在这里导入
-        from .watch_requests import report_watched
-
-        await report_watched(context, runtime, out.watch_request, out.chat_id)
+        await report_watched(context, runtime, out.watch_request, out.chat_id, out.recipient)
     if delivered and out.offers:
         ids = [key for key, _ in out.offers]
         if await _report_outcome(context, out.chat_id, spoken=ids):
-            await to_thread_owned(
-                state.proactive_state.acknowledge_offers, record_key(out.chat_id), ids
-            )
+            await to_thread_owned(state.proactive_state.acknowledge_offers, out.chat_id, ids)
     if delivered and out.asked_loop:
         asked = {"loop": "asked", "asked_at": time.time()}
         await memory_client.push_lasting(
@@ -655,7 +701,7 @@ async def note_attempt(
 ) -> None:
     """记录本次未发送，重置过的会话忽略旧草稿。"""
 
-    key = record_key(chat_id)
+    key = chat_id
     async with chat_lock(chat_id):
         if not session_is_current(context.data_dir, chat_id, generation):
             log_skip(key, "session_reset")
@@ -663,8 +709,15 @@ async def note_attempt(
         await asyncio.to_thread(state.proactive_state.record_attempt, key, ts=now)
 
 
-def _target_groups(context: Any, configured: Sequence[int]) -> list[int]:
-    groups = [int(group) for group in context.default_groups()]
+def _target_groups(context: Any, configured: Sequence[str]) -> list[str]:
+    targets = getattr(getattr(context, "principal", None), "delivery_targets", ())
+    groups  = (
+        [format_owner_id(t.channel_id, t.target_id) for t in targets if t.kind == "group"]
+        if getattr(getattr(context, "principal", None), "kind", None) == "scheduled_system"
+        else [
+            format_owner_id(context.current_channel_id, group) for group in context.default_groups()
+        ]
+    )
     if configured:
         allowed = set(configured)
         groups  = [group for group in groups if group in allowed]
@@ -675,7 +728,7 @@ async def _consider_group(
     context: Any,
     runtime: Any,
     state: Any,
-    group_id: int,
+    group_id: int | str,
     *,
     now: float,
     life_text: str,
@@ -683,8 +736,9 @@ async def _consider_group(
 ) -> ScheduledDelivery | None:
     """一个群这一次能不能开口、说什么；``ledger_on`` 是这个群的账本开没开（开着才有递来的素材）。"""
 
-    cfg     = runtime.cfg.proactive
-    chat_id = f"g{group_id}"
+    cfg = runtime.cfg.proactive
+    channel, target = parse_owner_id(group_id)
+    chat_id = format_scope(channel, "group", target)
     record  = state.proactive_state.get(chat_id)
     today   = day_key(local_datetime(now))
     if record.count_on(today) >= cfg.max_per_group_per_day:
@@ -698,7 +752,7 @@ async def _consider_group(
         log_skip(chat_id, "recent_attempt")
         return None
     generation = get_profile_generation(context.data_dir, chat_id)
-    history = list(await state.memory_store.get_recent_async(chat_id, max_items=_HISTORY_ITEMS))
+    history    = list(await state.memory_store.get_async(chat_id))
     if not history:
         log_skip(chat_id, "no_history")
         return None
@@ -707,9 +761,11 @@ async def _consider_group(
     if idle < cfg.min_group_idle_minutes * 60.0:
         log_skip(chat_id, "not_idle", idle_minutes=idle / 60)
         return None
-    if idle > cfg.max_group_dormant_hours * 3600.0:
-        log_skip(chat_id, "dormant", idle_minutes=idle / 60)
+    last_human = next((message.ts for message in reversed(history) if message.role == "user"), 0.0)
+    if not last_human or now - last_human > cfg.max_group_dormant_hours * 3600.0:
+        log_skip(chat_id, "dormant")
         return None
+    history = history[-_HISTORY_ITEMS:]
     # Agent 交付也算自己的末句；通用聊天轮次和推送材料分类保持各自语义。
     if last.role == "assistant" and last.source_plugin in _OWN_SOURCES | {"xiaoqing_agent"}:
         # 最后一句是她自己说的，没人接；再开口就成了自言自语。
@@ -813,7 +869,7 @@ async def draft_contact(
     draft, draft_data = done
     used = parse_offer_refs(draft_data, offers)
     log.info(LogEvent("proactive.send", chat_id=chat_id, text=draft, offers=len(used)))
-    private = chat_id.startswith("u")
+    private = is_private_scope(chat_id)
     out     = Outgoing(
         chat_id         = chat_id,
         generation      = generation,
@@ -842,16 +898,18 @@ async def _session(
     deadline: float,
     consider: Callable[[], Awaitable[ScheduledDelivery | None]] | None,
 ) -> ScheduledDelivery | None:
-    key = record_key(chat_id)
+    key = chat_id
     if not state.proactive_state.begin_check(key):
         log_skip(key, "checking_elsewhere")
         return None
     try:
         async with asyncio.timeout_at(deadline):
+            await report_reactions(context, state, chat_id)
             pending = state.proactive_state.get(key).pending_spoken
             if pending and await _report_outcome(context, chat_id, spoken=pending):
                 await to_thread_owned(state.proactive_state.acknowledge_offers, key, pending)
-            return None if consider is None else await consider()
+            with channel_context(parse_scope(chat_id).channel_id):
+                return None if consider is None else await consider()
     except TimeoutError:
         log_skip(key, "out_of_time")
     except Exception as exc:
@@ -871,7 +929,10 @@ def _run_deadline(context: Any) -> float:
 
 
 async def run_proactive(
-    context: Any, only: frozenset[str] | None = None
+    context: Any,
+    consider_private: Callable[..., Awaitable[ScheduledDelivery | None]],
+    *,
+    only: frozenset[str] | None = None,
 ) -> list[ScheduledDelivery]:
     """并发检查允许联系的会话，按独立回调时限收集结果。"""
 
@@ -887,8 +948,8 @@ async def run_proactive(
     listed = await _companion_call(context, "enabled_scopes", {})
     on     = frozenset(listed.get("scopes") or ()) if listed else frozenset()
     groups = _target_groups(context, cfg.group_ids)
-    people = sorted(int(scope[1:]) for scope in on if scope.startswith("u"))
-    state.proactive_state.count_rhythm(record_key(scope) for scope in on)
+    people = sorted(scope for scope in on if is_private_scope(scope))
+    state.proactive_state.count_rhythm(on)
 
     # 群聊遵守安静时段；私聊普通检查另看作息，高优唤醒可在忙时发。
     urgent_run = only is not None
@@ -911,14 +972,18 @@ async def run_proactive(
     private   = speaking and (urgent_run or slot is None or slot.availability == "free")
     life_text = state_text(slot) if runtime.cfg.life.enable_schedule_state else ""
     if only is not None:
-        groups = [group_id for group_id in groups if record_key(f"g{group_id}") in only]
-        people = [user_id for user_id in people if record_key(f"u{user_id}") in only]
-
-    from .proactive_private import consider_private
+        groups = [
+            group_id
+            for group_id in groups
+            if (format_scope(parse_owner_id(group_id)[0], "group", parse_owner_id(group_id)[1]))
+            in only
+        ]
+        people = [scope for scope in people if scope in only]
 
     jobs = []
     for group in groups:
-        chat  = f"g{group}"
+        channel, target = parse_owner_id(group)
+        chat  = format_scope(channel, "group", target)
         draft = partial(
             _consider_group,
             context,
@@ -930,18 +995,27 @@ async def run_proactive(
             ledger_on = chat in on,
         )
         jobs.append(_session(context, state, chat, deadline, draft if speaking else None))
-    for user in people:
-        person = partial(
-            consider_private, context, runtime, state, user, now=now, life_text=life_text
+    for scope in people:
+        address = parse_scope(scope)
+        person  = partial(
+            consider_private,
+            context,
+            runtime,
+            state,
+            peer_text(address.target_id),
+            now       = now,
+            life_text = life_text,
         )
-        jobs.append(_session(context, state, f"u{user}", deadline, person if private else None))
+        jobs.append(_session(context, state, scope, deadline, person if private else None))
     deliveries = await asyncio.gather(*jobs)
     return [delivery for delivery in deliveries if delivery is not None]
 
 
-async def run_woken(context: Any) -> list[ScheduledDelivery]:
+async def run_woken(
+    context: Any, consider_private: Callable[..., Awaitable[ScheduledDelivery | None]]
+) -> list[ScheduledDelivery]:
     """一次高优检查（每分钟一次）：取走被高优素材唤醒、还没检查的会话，按 ``run_proactive`` 同样的流程
     只看它们；没有时什么也不做。"""
 
     woken = bound_state(context).proactive_state.take_woken()
-    return await run_proactive(context, only=woken) if woken else []
+    return await run_proactive(context, consider_private, only=woken) if woken else []

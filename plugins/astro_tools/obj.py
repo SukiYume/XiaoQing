@@ -9,7 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from core.bounded_http import (
+from core.sdk.plugin_base import run_sync
+from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
     JsonLimits,
@@ -17,7 +18,7 @@ from core.bounded_http import (
     parse_bounded_json,
     requests_request_bounded,
 )
-from core.plugin_base import has_control_characters, run_sync
+from core.shared.text import has_control_characters
 
 from .coord import icrs_strings
 
@@ -180,10 +181,7 @@ def _query_simbad_object(name: str) -> SimbadRow | None:
                 "MAXREC" : "1",
                 "QUERY"  : query,
             },
-            "timeout": (
-                SIMBAD_CONNECT_TIMEOUT_SECONDS,
-                SIMBAD_REQUEST_TIMEOUT_SECONDS,
-            ),
+            "timeout": (SIMBAD_CONNECT_TIMEOUT_SECONDS, SIMBAD_REQUEST_TIMEOUT_SECONDS),
         },
         total_timeout_seconds=SIMBAD_TRANSPORT_TOTAL_TIMEOUT_SECONDS,
     )

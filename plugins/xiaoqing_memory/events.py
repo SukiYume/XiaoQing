@@ -16,7 +16,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .model import DAY, EVENT_KINDS, ORIGINS, Event
+from core.sdk.address import is_group_scope
+
+from .model import DAY, EVENT_KINDS, GLOBAL, ORIGINS, Event, actor_id
 from .text import clip, mapping, plain_fields
 
 MAX_EVENT_TEXT = 2000
@@ -33,7 +35,9 @@ def _month_end(month: str) -> float:
     return datetime(year, number, 1, tzinfo=UTC).timestamp()
 
 
-def clean_event(raw: Mapping[str, Any], scope: str, now: float) -> dict[str, Any] | None:
+def clean_event(
+    raw: Mapping[str, Any], scope: str, now: float, *, from_chat: bool = False
+) -> dict[str, Any] | None:
     """调用方给的一条事件：类型、来源、文字、时间各自校验；不合格时返回 ``None``。"""
 
     kind = str(raw.get("kind") or "")
@@ -51,12 +55,12 @@ def clean_event(raw: Mapping[str, Any], scope: str, now: float) -> dict[str, Any
         ts = now
     actor_raw             = mapping(raw.get("actor"))
     actor: dict[str, Any] = {"role": str(actor_raw.get("role") or "")[:16]}
-    try:
-        user_id = int(actor_raw.get("user_id") or 0)
-    except (TypeError, ValueError, OverflowError):
-        user_id = 0
-    if user_id > 0:
-        actor["user_id"] = user_id
+    user_id               = actor_id(scope, actor_raw.get("user_id"))
+    if user_id:
+        if from_chat and is_group_scope(scope) and origin == "user" and actor_raw.get("person_id"):
+            user_id = actor_id(GLOBAL, actor_raw["person_id"]) or user_id
+        actor["user_id"]   = actor_raw["user_id"]
+        actor["person_id"] = user_id
     name = clip(actor_raw.get("name"), 32)
     if name:
         actor["name"] = name

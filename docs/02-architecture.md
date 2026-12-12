@@ -1,8 +1,12 @@
 # 02 - 系统架构
 
+`core.shared` 提供配置校验、快照读取和存储工具。`core.sdk` 使用这些工具，定义消息、地址和插件接口。`core.channels` 按接口实现协议收发、入站准入和账号认领。`core.runtime` 读取通道配置模型，在分发时使用身份服务。`core.app` 装配这些组件并管理启停。插件只依赖 `core.sdk` 和 `core.shared`。
+
+协议转换和认证由通道适配器负责。插件按 `context.principal.scope` 读写私聊资料与群聊历史，按 `context.principal.conversation_scope` 确定实际会话。回复要同时保存 `channel_id`、目标标识和消息 ID。范围由 `core.sdk.address` 的 `format_scope` 和 `parse_scope` 编解码，所有通道使用同一套编码。账号写作 `channel_id:peer_id`。后台任务也可用 `context.resolve_owner(channel_id, user_id)` 查询任意参与者当前的主身份。
+
 中文 | [English](en/02-architecture.md)
 
-一条 QQ 消息要经过四步：从网络进来，找到处理它的插件，由插件执行，再把回复发出去。读完本章，你会知道每一步由谁负责、数据归谁管、哪里出错会影响什么，以及五个小青插件怎样配合。想找具体源码，看 [Core 模块索引](04-core-modules.md)；想查插件能调用的接口，看 [插件 API](05-api-reference.md)。
+一条通道消息要经过四步：从网络进来，找到处理它的插件，由插件执行，再把回复发出去。读完本章，你会知道每一步由谁负责、数据归谁管、哪里出错会影响什么，以及五个小青插件怎样配合。想找具体源码，看 [Core 模块索引](04-core-modules.md)；想查插件能调用的接口，看 [插件 API](05-api-reference.md)。
 
 > [!TIP]
 > 第一次读代码时，可以先看 [消息处理流程](08-message-flow.md) 里的一条完整消息，再回来看各部分怎样配合。
@@ -14,19 +18,39 @@
 ```mermaid
 flowchart TD
     OB["OneBot v11\n(HTTP / WS)"]
+    TG["Telegram Bot API"]
+    BR["Generic Bridge"]
     subgraph Core["XiaoQing Core (XiaoQingApp)"]
+        CM["ChannelManager"]
         CFG["Config +\nsecrets snapshot"]
         DR["Dispatcher +\nRouter"]
         PM["PluginManager\n(startup load)"]
         SCH["Scheduler\n(fan-out)"]
     end
     PL["Plugins\ncommands / services\nsessions / web / jobs"]
-    OB -->|"events"| Core
-    Core -->|"actions"| OB
+    OB <--> CM
+    TG <--> CM
+    BR <--> CM
+    CM <--> DR
     Core -->|"capabilities"| PL
 ```
 
-后面会反复用到三个词：
+### 开发新通道
+
+`channels` 下的键是稳定的实例名 `channel_id`。例如 `work` 和 `home` 可以同为 `"type": "telegram"`，分别使用自己的凭据。`config.json` 和 `secrets.json` 使用相同的实例名。改名会改变会话、历史数据和投递目标的地址。
+
+所有协议共用 `core/sdk/types.py`。入站时，适配器鉴权并把协议报文转成 `CanonicalEvent`。出站时，适配器拆分并发送 `CanonicalAction`。两者都带 `channel_id`。账号认领后，私聊资料按主身份读取，回复仍使用本次消息的原通道和收件人。
+
+`segments` 是后端解析的标准消息段。只传 `raw_text` 时，Core 将它补成一个文字段。缺少 `raw_text` 时，Core 按顺序拼接所有文字段。两者齐全时保留原值。
+
+`XiaoQingApp` 向 `ChannelManager` 注入事件处理、动作发送、队列和停机参数。适配器只拿到 `ChannelRuntime`，身份规则由 `core/runtime/identity.py` 管理。宿主和适配器在同一进程内运行。
+
+1. 内置协议放在 `core/channels/<type>/`。每个目录的 `adapter.py` 导出 `Adapter`，声明 `platform`、`config_model` 和 `capabilities`。可以参考 `generic/adapter.py`。
+2. 按 `base.py` 中的 `ChannelAdapter` 实现接口。构造参数统一为 `(channel_id, config, secrets, runtime)`。`ChannelRuntime` 提供共享 HTTP 会话与回调。校验后的事件交给 `runtime.receive`。自带入站队列的适配器复用同一套准入配额，每个已接纳事件只分发一次。
+3. 在 `core/channels/__init__.py` 的 `BUILTINS` 登记类型，在 `pyproject.toml` 登记包名。`ChannelManager` 按配置顺序启动各实例。关闭时先排空已接纳事件，再逆序关闭实例，启动中途失败时执行同一套回收流程。
+4. 外部集成可从 `core.channels.registry` 导入 `ChannelRegistration`，通过 `XiaoQingApp(root, channel_types={"custom": ChannelRegistration(ConfigModel, Adapter)})` 注册。工厂采用相同的构造参数。扩展类型名须与内置类型区分。
+
+处理消息时会用到两个概念。
 
 - **gate（执行闸门）**：插件被调用前要先经过这里。它控制同时能运行几个、排队多少个，以及最多等多久。
 - **capability（能力）**：Core 交给插件的一组受限操作，例如发送消息、调用 AI、查询排队中的消息。
@@ -40,15 +64,16 @@ Core 在一个进程里用异步方式处理所有工作，插件也在这个进
 
 ## 应用门面与内部服务
 
-`XiaoQingApp` 代表整个正在运行的小青。`core/app.py` 创建各个组件，把它们连起来，并提供少量公开入口。具体工作按用途放在下面的 `app_*` 模块里：
+`core/app/__init__.py` 装配 `XiaoQingApp`。配套模块分工如下。
 
 | 模块 | 职责 |
 |---|---|
-| `app_lifecycle.py` | 按配置版本发布凭据和运行参数，依次启动组件，在失败和关闭时按依赖顺序回收资源 |
-| `app_plugin_context.py` | 签发插件上下文和受限的服务能力，协调个人或群范围的数据清除与重试 |
-| `app_delivery.py` | 启动入站监听器和主动连接，处理消息去重、动作发送与回执 |
-| `capabilities.py` | 保存管理员名单，创建并核对调用者身份（principal） |
-| `app_scheduling.py` | 登记和撤下插件定时任务 |
+| `app/config.py` | `ConfigManager` 读取配置和凭据，按通道注册的模型校验并发布快照，持久化插件密钥更新 |
+| `app/lifecycle.py` | 按配置版本发布凭据和运行参数，依次启动组件，在失败和关闭时按依赖顺序回收资源 |
+| `app/plugin_context.py` | 签发插件上下文和受限的服务能力，协调个人或群范围的数据清除与重试 |
+| `app/delivery.py` | 按通道分发标准动作，汇总分片回执并通知观察者 |
+| `runtime/identity.py` | `IdentityRegistry` 保存认领关系。`AppIdentityService` 签发主体，按主身份核对管理员权限。 |
+| `app/scheduling.py` | 登记和撤下插件定时任务 |
 
 这些模块属于同一个 `XiaoQingApp` 实例，一起启动和关闭。拆成不同文件后，你可以单独测试一部分，也更容易找到是谁创建或关闭了某个资源。
 
@@ -60,9 +85,9 @@ Core 启动时读取公开配置和凭据，校验后创建配置快照。插件
 
 ## 网络接入与发送
 
-### Inbound Server
+### OneBot Inbound Server
 
-`server.py` 提供四个入口。前两个接收消息，后两个查看运行状态：
+`channels/onebot/server.py` 提供四个入口。前两个接收消息，后两个查看运行状态：
 
 - `POST /event`
 - `WebSocket /ws`
@@ -71,15 +96,15 @@ Core 启动时读取公开配置和凭据，校验后创建配置快照。插件
 
 HTTP 与 WebSocket Inbound 使用同一套 token 检查、会话键、等待队列和排序规则。也就是说，同一会话的消息无论走哪个入口，都按到达队列的顺序依次处理。
 
-两个入口还共用一份排队消息登记（`message.py` 中的 `InboundBacklog`）。消息到达后、开始处理前，会按发送者登记在这里。插件可以通过 `inbound_backlog` capability 查询当前发送者后面还有哪些消息。例如，聊天插件能借此判断对方是不是还在接着说。
+两个入口还共用一份排队消息登记（`sdk/message.py` 中的 `InboundBacklog`）。消息到达后、开始处理前，会按发送者登记在这里。插件可以通过 `inbound_backlog` capability 查询当前发送者后面还有哪些消息。例如，聊天插件能借此判断对方是不是还在接着说。
 
 修改监听地址、端口或凭据后，重启应用以重新绑定入口。
 
 标准 HTTP 上报的回复由 OneBot action API 发送，收到实际确认后返回 `{}`。开发客户端可以用 `X-XiaoQing-Response-Mode: actions`，直接取得要执行的动作列表。入站 Bearer token 和出站 OneBot token 分别管理。
 
-### 主动 WebSocket Client
+### OneBot 主动 WebSocket Client
 
-`onebot.py` 的 WebSocket Client 主动连接 OneBot，在同一条连接上接收事件和发送 Action。
+`channels/onebot/transport.py` 的 WebSocket Client 主动连接 OneBot，在同一条连接上接收事件和发送 Action。
 
 断线后按 5 秒起步的指数退避重新连接，最长 60 秒。连接稳定至少 30 秒后，等待时间重置为 5 秒。
 
@@ -92,11 +117,11 @@ HTTP 与 WebSocket Inbound 使用同一套 token 检查、会话键、等待队�
 ```mermaid
 flowchart LR
     A["插件消息段"] --> B["Delivery"]
-    B --> C["WebSocket 或\nHTTP Action"]
+    B --> C["按 channel_id 选择适配器"]
     C --> D["发送结果 / 回执"]
 ```
 
-插件不能在生成文字后就认定消息已经送达。例如，一条提醒要等 QQ 一侧确认发出，插件才把它标记为“已提醒”。发送回执用来把真实结果告诉插件，让它选择合适的处理方式：
+插件不能在生成文字后就认定消息已经送达。例如，一条提醒要等通道确认发出，插件才把它标记为“已提醒”。发送回执用来把真实结果告诉插件，让它选择合适的处理方式：
 
 | 结果 | 回执怎么做 |
 |---|---|
@@ -106,7 +131,7 @@ flowchart LR
 
 长消息会拆成几条发送。所有物理消息都确认后，回执才提交，并按发送顺序把每条消息 ID 放进 `message_ids`。插件可以在提交回调里把业务记录和真实消息对应起来。
 
-Core 会检查消息段结构，并拆分过长的文字。图片和文件的路径、大小、类型、读取量等检查由生成它们的插件负责，可以使用 `core.image_validation` 等共用工具。
+Core 会检查消息段结构，并拆分过长的文字。图片和文件的路径、大小、类型、读取量等检查由生成它们的插件负责，可以使用 `core.shared.image_validation` 等共用工具。
 
 处理事件时，插件可能产生多条回复。Core 先把它们放进这次事件的暂存队列。**放进队列不算发出**，回执要等队列中的动作实际发送后，才会提交、回滚或记为未知。
 
@@ -114,7 +139,7 @@ Core 会检查消息段结构，并拆分过长的文字。图片和文件的路
 
 ## 消息分发
 
-Dispatcher 负责决定一条消息该由谁处理。它把 OneBot 事件整理成 `MessageContext`，再按固定的 A–G 顺序检查：
+Dispatcher 负责决定一条消息该由谁处理。它把适配器提供的标准事件整理成 `MessageContext`，再按固定的 A–G 顺序检查：
 
 - A. 处理门控：这条消息要不要继续处理？
 - B. URL 解析：是不是单独发来的一条链接？
@@ -138,7 +163,7 @@ Router 根据 Manifest 建立只读命令目录，用它匹配触发词和子命
 
 启动时，`PluginManager.load_all()` 按目录顺序读取清单，核验依赖、包和入口来源，导入模块并构建命令和服务。异步 `init(context)` 成功后发布入口；加载错误记入日志。更新插件代码、清单或资源后重启应用。
 
-`plugin_execution.py` 为插件执行设置并发与排队上限。`parallel` 使用配置的并发数，`sequential` 每次运行一个入口。排队和执行共享截止时刻；队列满会立即拒绝。同步函数在线程中运行，取消或超时后，它继续占用名额直到返回。关闭时先停止接纳，再等待或取消在途调用，最后调用 `shutdown(context)`。
+`runtime/plugin_execution.py` 为插件执行设置并发与排队上限。`parallel` 使用配置的并发数，`sequential` 每次运行一个入口。排队和执行共享截止时刻；队列满会立即拒绝。`sdk/execution.py` 提供共享线程池，同步函数在线程中运行。取消或超时后，它继续占用名额直到返回。关闭时先停止接纳，再等待或取消在途调用，最后调用 `shutdown(context)`。
 
 ## 插件 Context 与能力
 
@@ -153,7 +178,7 @@ Router 根据 Manifest 建立只读命令目录，用它匹配触发词和子命
 - 声明式服务调用
 - 调度相关操作与静音查询。具体操作由当前插件和调用身份拥有的 capability 决定。
 
-日志不通过 Context 传递。插件用标准库 logger 加 `core.log.LogEvent` 记录，request ID、脱敏、格式和级别由 Core 的日志系统统一处理。
+日志不通过 Context 传递。插件用标准库 logger 加 `core.shared.log.LogEvent` 记录，request ID、脱敏、格式和级别由 Core 的日志系统统一处理。
 
 Context 里的身份叫 principal，说明这次是谁发起的，是用户还是系统，以及发生在私聊还是群聊。Core 创建它时会在内存中登记。插件自己造一个样子相同的对象，Core 不会承认。
 
@@ -188,18 +213,18 @@ Session 适合由用户一步步推进的短对话。Codex、XiaoQing Agent 等�
 
 ## 调度与持久投递
 
-`SchedulerManager` 按 Manifest `schedule` 中的 cron 时间运行任务，并将任务关联到启动时加载的插件。到时间后，`app_scheduling.py` 检查目标，再按任务的投递方式处理：
+`SchedulerManager` 按 Manifest `schedule` 中的 cron 时间运行任务，并将任务关联到启动时加载的插件。到时间后，`app/scheduling.py` 检查目标，再按任务的投递方式处理：
 
 | 投递方式 | 用途 |
 |---|---|
 | `broadcast` | 把返回的同一条消息发给每个目标群 |
 | `targeted` | 把不同内容发给各自的目标。群必须在允许的目标群列表中，也可以返回私聊目标 |
-| `reply` | 把结果发回插件记下的原会话，群目标不受目标群列表限制。任务的 Context 不能主动发送 |
+| `reply` | 私聊保存原端和 `reply_owner`，按请求时归属复核。群回复发回原群。任务通过返回值交付 |
 | `silent` | 只运行任务，不发送它返回的内容，也不允许任务的 Context 主动发送 |
 
 目标群的配置方法见 [调度字段](03-plugin-development.md#调度字段)。
 
-CHIME 和地震快讯使用 `delivery.py` 保存各个群的通知进度。明确送达或结果未知的群记为完成，明确失败的群留到下次重试。Bot 重启后，Core 先从持久记录恢复尚待结算的结果，插件继续处理余下的群。
+CHIME 和地震快讯使用 `sdk/delivery.py` 保存各个群的通知进度。明确送达或结果未知的群记为完成，明确失败的群留到下次重试。Bot 重启后，Core 先从持久记录恢复尚待结算的结果，插件继续处理余下的群。
 
 
 ---
@@ -351,9 +376,9 @@ flowchart LR
     PG --> R3
 ```
 
-Core 每 30 分钟检查一次，夜间或积压达到阈值时整理。聊天从内存读取记忆，不调用模型；agent 在新的办事会话开始时读取。`/companion status` 和 Pendo Web 通过 `memory.page` 查看当前范围的页面。
+Core 每 30 分钟检查一次，夜间或积压达到阈值时整理记忆。人物画像、私聊回复和 Agent 的新会话共用当前有效的依据。本人私聊通过 `pendo.current_items` 读取 Pendo 的日程和待办。Pendo Web 展示各条的来源和核实时间。
 
-- 记忆有三个范围：`global` 是小青自己的事，`g<群号>` 是一个群的事，`u<QQ号>` 是一个人的事。私聊的事不进群，一个群的事不进另一个群。一个人在群里说过的自己的事，可以带进和他本人的私聊。谁能看到什么，统一由记忆插件判断。
+- 记忆有三个范围：`global` 是小青自己的事，`g-2-qq-gq2tm` 是一个群的事，`u-2-qq-gezdg` 是一个人的事。私聊的事不进群，一个群的事不进另一个群。一个人在群里说过的自己的事，可以带进和他本人的私聊。谁能看到什么，统一由记忆插件判断。
 - 提供 `capabilities.memory` 时，Core 会在请求内容里写入调用方名字、主体类型和用户主体所在的会话。调用方自己填写同名字段也不会生效。用户发起的调用只能处理他当前所在会话的记忆。每个调用方能写哪些类型，也由记忆插件规定。
 - 如果一条内容的来源中包含网页文字，就不会交给 `xiaoqing_agent`。
 - 每轮聊天用到的网上经历由 `life.turn_context` 选择，不通过记忆读取。小青自我页由记忆整理，也会写到网上看过的东西。如果两边说到同一条经历、查明白的事或日记，聊天按 life 的条目键核对，只保留 life 提供的细节。记忆整理时还会记录群里这两三天的话题词，由聊天转交给 life，作为上网查找的方向。
@@ -378,7 +403,7 @@ flowchart LR
 
 **素材可以用在哪里**
 
-- 账本和记忆使用相同的个人、群范围：`u<QQ号>` 或 `g<群号>`。个人账本只用于和他的私聊，群账本只用于这个群。素材不会用到其他范围。
+- 账本和记忆使用相同的个人、群范围：`u-2-qq-gezdg` 或 `g-2-qq-gq2tm`。个人账本只用于和他的私聊，群账本只用于这个群。素材不会用到其他范围。
 - 私聊主动联系只面向账本已经打开的人。群账本关闭时，群聊仍会按没有这个插件时的规则主动开口，只是不使用账本素材。
 - 素材来自工具，只能用于给当前会话起草，不写进记忆。
 
@@ -434,7 +459,7 @@ Core 会同时调用已加载插件声明的 `forget`，每个调用最多等 10
 > [!WARNING]
 > 重置会删除当前范围的记忆和相关数据，也会清理备份。私聊中，每个人只能重置自己的数据。群里需要群主、群管理员或 Bot 管理员发送 `/xc 重置 确认`。权限与执行 `/xc 重置` 时相同。
 
-范围写法与记忆、账本一致：私聊是 `u<QQ号>`，群是 `g<群号>`。
+范围写法与记忆、账本一致：私聊是 `u-2-qq-gezdg`，群是 `g-2-qq-gq2tm`。
 
 以下插件声明了 `forget`，重置时会删除对应的数据：
 
@@ -453,11 +478,11 @@ Core 会同时调用已加载插件声明的 `forget`，每个调用最多等 10
 
 备份也要一起清理。只存一个范围的文件，连同 `.bak` 一起删除；多个范围共用的文件，用 `write_with_backup()` 重写，让文件和备份都不再包含被清理的数据。Core 自己的任务列表和 `forget_pending.json` 也这样处理。插件开发规则见 [`forget()`](03-plugin-development.md#forget)。
 
-Core 会检查插件目录中所有声明了 `forget` 的 `plugin.json`，不只检查已加载的插件：
+Core 核对插件目录、已加载清单和已有数据目录。在调用 `forget` 前写入待清项，每个范围只在清理成功后销账。清单损坏或读取失败时，Core 记录插件名和错误，保留待处理的范围。待清期间，这个账号作为主账号或副账号的认领都会被阻止。
 
-- **插件没有加载**：可能已停用、加载失败或缺少依赖，这时不会调用 `forget`。如果数据目录里存过内容，就记下来，等插件加载后再清理；目录不存在或为空，就没有需要清理的数据。
+- **插件未加载**　已有数据的插件在重新加载后处理待清项。空目录会跳过。
 - **插件已加载，但清理失败**：出错、超时或正在关闭都算失败。Core 会记下来，每 5 分钟重试一次，直到成功。Bot 启动或时区改变时，也会马上重试。
-- **插件目录已从磁盘删除**：已记下的清理项仍会保留，等插件装回并加载后再处理。
+- **已移除插件**　Core 保留待清项，待插件恢复并加载后再处理。
 
 ### 看她记着的：/companion status 与 Pendo Web
 
@@ -485,7 +510,7 @@ flowchart LR
 
 ## 启动与关闭顺序
 
-应用创建共享 HTTP 会话、加载已启用的插件、启动调度器并登记任务，然后启动会话清理和 OneBot 传输。启动失败时，Core 收回已创建的资源。
+应用创建共享 HTTP 会话、加载已启用的插件、启动调度器并登记任务，然后启动会话清理和已配置通道。启动失败时，Core 收回已创建的资源。
 
 关闭时，Core 停止会话维护，排空入站和主动 WebSocket，停止调度，关闭插件与同步工作线程，最后关闭共享 HTTP 会话。入口尚在使用下游资源时，收尾会保留这些资源供随后重试。
 
@@ -512,3 +537,64 @@ flowchart LR
 - 逐模块职责：[Core 模块](04-core-modules.md)
 - 事件阶段：[消息处理流程](08-message-flow.md)
 - 插件契约：[插件开发指南](03-plugin-development.md)
+
+## 消息通道与 Bridge 协议
+
+每个通道拥有稳定的 `channel_id`、独立的凭据和传输实例。OneBot、Telegram 和 Generic 适配器共用入站准入与分发。会话、静音、积压、去重和持久化投递都按通道区分。Core 按签发主体检查权限，即时回复回到原通道，个人定时推送发往主账号。所有者统一写作 `channel_id:peer_id`。私聊与群聊范围键采用可逆的文件名安全编码。每次发送产生确认送达、明确失败或结果未知三态回执；全部分片成功后才提交逻辑回复。
+
+Generic Bridge 使用 `Authorization: Bearer <inbound_token>` 向 `POST /event` 或 `/ws` 发送事件。
+
+队列满或入口停收时，HTTP 返回 503。WebSocket 返回 `{"accepted":false,"message_id":"m1","retryable":true}`，其中 `message_id` 沿用入站编号。客户端可以稍后用原编号重试。`retryable:false` 表示处理结果需要核对。连接仍可接收出站动作的 `echo` 回执。
+
+```json
+{
+  "channel_id": "bridge",
+  "platform": "generic",
+  "chat_type": "private",
+  "user_id": "123@chatroom",
+  "message_id": "m1",
+  "segments": [
+    {
+      "type": "text",
+      "data": {
+        "text": "/help"
+      }
+    }
+  ]
+}
+```
+
+Core 通过同一 WebSocket 发送动作并生成唯一 `echo`。
+
+```json
+{
+  "channel_id": "bridge",
+  "kind": "send_message",
+  "target": {
+    "channel_id": "bridge",
+    "kind": "private",
+    "target_id": "123@chatroom"
+  },
+  "segments": [
+    {
+      "type": "text",
+      "data": {
+        "text": "Hello"
+      }
+    }
+  ],
+  "echo": "opaque-id"
+}
+```
+
+Bridge 完成投递后返回相同的 `echo` 和布尔结果。投递成功时可返回平台消息 ID。连接中断或确认超时产生未知结果。
+
+```json
+{
+  "echo": "opaque-id",
+  "delivered": true,
+  "message_id": "out-1"
+}
+```
+
+纯 HTTP Bridge 可在通道配置中设置 HTTPS 或本机 HTTP 的 `action_url`，并在通道密钥设置 `outbound_token`。Core 使用 Bearer 凭据 POST 同格式动作并读取同格式回执。入站 HTTP 返回的 `accepted` 表示事件已受理。公开监听须配置可信 TLS 反向代理。媒体段使用 `image`、`audio`、`file` 和 `sticker`，提及使用 `mention.data.user_id`，引用使用 `reply.data.message_id`。

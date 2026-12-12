@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
-from abc import ABC, abstractmethod
+import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from typing import Any, Generic, TypeVar
+from typing import Any
 
-from core.atomic_store import AtomicJsonStore, keyed_path_lock
-from core.plugin_base import load_json, write_json
-
-T = TypeVar("T")
+from core.sdk.plugin_base import load_json, write_json
+from core.shared.atomic_store import AtomicJsonStore, atomic_write_text, keyed_path_lock
 
 
 def coerce_int(value: Any, *, default: int, minimum: int | None = None) -> int:
@@ -28,23 +25,7 @@ def coerce_int(value: Any, *, default: int, minimum: int | None = None) -> int:
     return max(minimum, parsed) if minimum is not None else parsed
 
 
-def coerce_optional_int(value: Any) -> int | None:
-    """读取可空 JSON 整数；``null``、布尔值和畸形值均返回空。"""
-
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def coerce_finite_float(
-    value: Any,
-    *,
-    default: float,
-    minimum: float | None = None,
-) -> float:
+def coerce_finite_float(value: Any, *, default: float, minimum: float | None = None) -> float:
     """读取有限 JSON 浮点数；拒绝布尔值、非数和无穷值。"""
 
     if isinstance(value, bool):
@@ -136,15 +117,11 @@ class StoreBase:
         return self._data_dir.joinpath(*parts)
 
     def generation(self, chat_id: str) -> str:
-        from .memory.person_profile import get_profile_generation
-
         return get_profile_generation(self._data_dir, chat_id) if self._data_dir else ""
 
     @contextmanager
     def generation_guard(self, chat_id: str, expected: str) -> Iterator[bool]:
         """让后台写入与会话重置共享版本检查和互斥锁。"""
-        from .memory.person_profile import profile_generation_path
-
         if self._data_dir is None:
             yield True
             return
@@ -181,23 +158,45 @@ class StoreBase:
         return self._save_json(path, data, scrub_backup=scrub_backup)
 
 
-class AsyncKeyedStore(StoreBase, Generic[T], ABC):
-    """统一把按会话键读写的同步存储桥接到异步调用方。"""
+def _profile_dir(data_dir: Path, chat_id: str) -> Path:
+    safe_chat_id = (chat_id or "").strip() or "default"
+    return data_dir / "person_profiles" / safe_chat_id
 
-    def __init__(self) -> None:
-        super().__init__()
-        self._cache: dict[str, T] = {}
 
-    def _drop_cache(self) -> None:
-        self._cache.clear()
+def _resolved_path(path: Path) -> Path:
+    """Windows 并发创建目录时，resolve 可给同一盘符或 UNC 路径返回长路径前缀。"""
+    resolved = path.resolve()
+    drive    = resolved.drive
+    if drive.startswith("\\\\?\\UNC\\"):
+        return Path("\\\\" + str(resolved)[8:])
+    if drive.startswith("\\\\?\\") and len(drive) == 6 and drive[-1] == ":":
+        return Path(str(resolved)[4:])
+    return resolved
 
-    @abstractmethod
-    def get(self, event_chat_id: str) -> T:
-        """同步读取一个会话状态。"""
 
-    @abstractmethod
-    def clear(self, event_chat_id: str) -> None:
-        """同步清除一个会话状态。"""
+def profile_generation_path(data_dir: Path, chat_id: str) -> Path:
+    """代际标记用于标识当前有效的会话。"""
+    root   = _resolved_path(data_dir / "person_profiles")
+    target = _resolved_path(_profile_dir(data_dir, chat_id) / ".generation")
+    if not target.is_relative_to(root):
+        raise ValueError("invalid profile chat_id")
+    return target
 
-    async def get_async(self, chat_id: str) -> T:
-        return await asyncio.to_thread(self.get, chat_id)
+
+def get_profile_generation(data_dir: Path, chat_id: str) -> str:
+    try:
+        return profile_generation_path(data_dir, chat_id).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+
+
+def session_is_current(data_dir: Path, chat_id: str, expected: str | None) -> bool:
+    """会话自 ``expected`` 记下以来没有被重置；``expected`` 为 ``None`` 表示没记过代际，不核对。"""
+    return expected is None or get_profile_generation(data_dir, chat_id) == expected
+
+
+def reset_generation(data_dir: Path, chat_id: str) -> None:
+    """生成新的会话标记，供在途任务核对。"""
+    generation_path = profile_generation_path(data_dir, chat_id)
+    with keyed_path_lock(generation_path):
+        atomic_write_text(generation_path, str(time.time_ns()))

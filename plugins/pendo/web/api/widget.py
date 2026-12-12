@@ -13,12 +13,7 @@ from ...services.db import Database
 from ...utils.currency import currency_label
 from ...utils.formatters import ledger_amount_yuan
 from ...utils.identifiers import public_id
-from ...utils.time_utils import (
-    CN_WEEKDAYS,
-    TimezoneHelper,
-    now_in_timezone,
-    parse_strict_day,
-)
+from ...utils.time_utils import CN_WEEKDAYS, TimezoneHelper, now_in_timezone, parse_strict_day
 from ..analytics.event_schedule import build_event_schedule, ensure_datetime
 from ..analytics.ledger_insights import build_ledger_insights
 from ..analytics.notes_overview import build_notes_widget_overview
@@ -136,13 +131,9 @@ def _event_item_payload(entry: JsonObject) -> JsonObject:
 def _format_task_meta(task: JsonObject, today_key: str) -> str:
     """拼接任务状态与计划日（``plan_key``：计划日优先，没有则取本地截止日）。"""
 
-    status_map = {
-        "open"     : "待办",
-        "done"     : "已完成",
-        "cancelled": "已取消",
-    }
-    status  = status_map.get(str(task.get("status") or ""), "待办")
-    due_key = str(task.get("plan_key") or "")
+    status_map = {"open": "待办", "done": "已完成", "cancelled": "已取消"}
+    status     = status_map.get(str(task.get("status") or ""), "待办")
+    due_key    = str(task.get("plan_key") or "")
     if due_key:
         if due_key == today_key:
             due_label = "今天"
@@ -153,11 +144,7 @@ def _format_task_meta(task: JsonObject, today_key: str) -> str:
 
 
 def _flatten_event_entries(
-    db: Database,
-    owner_id: str,
-    events: list[Any],
-    range_start: datetime,
-    range_end: datetime,
+    db: Database, owner_id: str, events: list[Any], range_start: datetime, range_end: datetime
 ) -> list[JsonObject]:
     """展开日程显示行，并一次批量补齐可能引用的集合头。"""
 
@@ -226,9 +213,7 @@ def _build_agenda(db: Database, owner_id: str, now: datetime) -> dict[str, Any]:
         hour=23, minute=59, second=59, microsecond=0
     )
     raw_events = db.get_events_for_range(
-        owner_id,
-        today_start.strftime("%Y-%m-%dT%H:%M:%S"),
-        range_end.strftime("%Y-%m-%dT%H:%M:%S"),
+        owner_id, today_start.strftime("%Y-%m-%dT%H:%M:%S"), range_end.strftime("%Y-%m-%dT%H:%M:%S")
     )
     rows = _flatten_event_entries(db, owner_id, raw_events, today_start, range_end)
     # 跨天日程逐日展开成多行；摘要按发生身份只保留一条，仍在进行中的日程按结束时刻判断是否展示。
@@ -246,15 +231,11 @@ def _build_agenda(db: Database, owner_id: str, now: datetime) -> dict[str, Any]:
     tomorrow_key = tomorrow_start.strftime("%Y-%m-%d")
 
     return {
-        "date": {
-            "weekday": CN_WEEKDAYS[now.weekday()],
-            "month"  : now.month,
-            "day"    : now.day,
-        },
-        "today_count"   : sum(1 for row in rows if row["day"] == today_key),
+        "date": {"weekday": CN_WEEKDAYS[now.weekday()], "month": now.month, "day": now.day},
+        "today_count": sum(1 for row in rows if row["day"] == today_key),
         "tomorrow_count": sum(1 for row in rows if row["day"] == tomorrow_key),
-        "items"         : [_event_item_payload(item) for item in upcoming],
-        "empty_text"    : "最近没有安排",
+        "items": [_event_item_payload(item) for item in upcoming],
+        "empty_text": "最近没有安排",
     }
 
 
@@ -268,11 +249,7 @@ def _parse_calendar_sync_date(value: str, field_name: str) -> date:
 
 
 def build_widget_calendar(
-    db: Database,
-    owner_id: str,
-    *,
-    start_date: str,
-    end_date: str,
+    db: Database, owner_id: str, *, start_date: str, end_date: str
 ) -> JsonObject:
     """返回一个闭区间内的完整日程集合，供 Scriptable 对账 iOS 日历。"""
 
@@ -290,9 +267,7 @@ def build_widget_calendar(
     range_start = datetime.combine(start_day, datetime.min.time())
     range_end = datetime.combine(end_day, datetime.max.time()).replace(microsecond=0)
     raw_events = db.get_events_for_range(
-        owner_id,
-        range_start.isoformat(timespec="seconds"),
-        range_end.isoformat(timespec="seconds"),
+        owner_id, range_start.isoformat(timespec="seconds"), range_end.isoformat(timespec="seconds")
     )
     rows = _flatten_event_entries(db, owner_id, raw_events, range_start, range_end)
 
@@ -336,12 +311,7 @@ def _build_task_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
     """构建待办概览：计数摘要和最该先处理的几项。"""
 
     today_key = now.strftime("%Y-%m-%d")
-    overview  = build_task_widget_overview(
-        db       = db,
-        owner_id = owner_id,
-        today    = today_key,
-        limit    = 5,
-    )
+    overview = build_task_widget_overview(db=db, owner_id=owner_id, today=today_key, limit=5)
     items          = overview["items"]
     summary        = overview["summary"]
     secondary_bits = [f"{summary['focus_count']} 项今日聚焦"]
@@ -373,10 +343,7 @@ def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObjec
     today_key = now.strftime("%Y-%m-%d")
     month_start = now.replace(day=1).strftime("%Y-%m-%d")
     insights = build_ledger_insights(
-        db         = db,
-        owner_id   = owner_id,
-        start_date = month_start,
-        end_date   = today_key,
+        db=db, owner_id=owner_id, start_date=month_start, end_date=today_key
     )
     recent_ledger = db.get_items(
         owner_id,
@@ -393,8 +360,7 @@ def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObjec
     )
     # 稳定排序只把支出放在前面；同组日期顺序沿用数据库的 DESC 结果。
     recent_ledger = sorted(
-        recent_ledger,
-        key=lambda item: getattr(item, "transaction_type", "expense") != "expense",
+        recent_ledger, key=lambda item: getattr(item, "transaction_type", "expense") != "expense"
     )
     summary          = insights["summary"]
     balance          = summary["income_total"] - summary["expense_total"]
@@ -451,12 +417,7 @@ def _build_note_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
     """构建笔记总量、近七天新增量与最近预览。"""
 
     today_key = now.strftime("%Y-%m-%d")
-    overview  = build_notes_widget_overview(
-        db       = db,
-        owner_id = owner_id,
-        today    = today_key,
-        limit    = 5,
-    )
+    overview = build_notes_widget_overview(db=db, owner_id=owner_id, today=today_key, limit=5)
     summary = overview["summary"]
     notes   = overview["recent_notes"]
 
@@ -534,12 +495,7 @@ def get_widget_calendar(
     """返回 Scriptable 覆盖游标指定窗口内的完整日程。"""
 
     return {
-        "ok"  : True,
-        "data": build_widget_calendar(
-            db,
-            owner_id,
-            start_date = start_date,
-            end_date   = end_date,
-        ),
+        "ok"     : True,
+        "data"   : build_widget_calendar(db, owner_id, start_date=start_date, end_date=end_date),
         "message": "",
     }

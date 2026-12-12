@@ -8,12 +8,12 @@ import tomllib
 import pytest
 
 import main as main_module
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers import REPOSITORY_ROOT
 
 ROOT = REPOSITORY_ROOT
 
 
-def test_main_module_is_declared_for_wheel_and_sdist() -> None:
+def test_main_module_is_declared_for_wheel_and_sdist():
     with (ROOT / "pyproject.toml").open("rb") as file:
         pyproject = tomllib.load(file)
 
@@ -21,11 +21,11 @@ def test_main_module_is_declared_for_wheel_and_sdist() -> None:
     assert "main" in pyproject["tool"]["setuptools"]["py-modules"]
 
 
-def test_cli_help_exits_before_loading_runtime(monkeypatch, capsys) -> None:
+def test_cli_help_exits_before_loading_runtime(monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "core.app", None)
 
     with pytest.raises(SystemExit) as exc_info:
         main_module.cli(["--help"])
 
     assert exc_info.value.code == 0
-    assert "XiaoQing QQ Bot framework" in capsys.readouterr().out
+    assert "XiaoQing multi-channel bot framework" in capsys.readouterr().out

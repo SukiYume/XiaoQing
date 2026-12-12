@@ -5,6 +5,7 @@
   "author": "XiaoQing",
   "enabled": false,
   "uses_services": ["companion.offer"],
+  "owner_data": "migrate_owner",
   "forget": "forget",
   "commands": [
     {
@@ -29,7 +30,7 @@
         {
           "name": "send",
           "help": "托小青给另一个人带一句话：递进他的主动素材账本，她和他私聊时找机会说起",
-          "usage": "/relay send <QQ号> <内容>",
+          "usage": "/relay send <用户标识> <内容>",
           "effect": "send",
           "examples": ["/relay send 123456789 明天组会改到十点"],
           "invalid_examples": ["/relay send 123456789"]

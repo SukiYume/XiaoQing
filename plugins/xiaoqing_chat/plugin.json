@@ -1,37 +1,19 @@
 {
   "name": "xiaoqing_chat",
+  "message_roles": ["ambient_chat"],
   "version": "0.2.0",
   "description": "拟人聊天（纯对话 + 可选图片上下文/表情包回复）",
-  "capabilities": ["onebot_media", "onebot_actions", "inbound_backlog", "forget_scope"],
+  "capabilities": ["channel_media", "channel_actions", "inbound_backlog", "forget_scope"],
   "uses_services": ["agent.handle_turn", "agent.report_delivery", "agent.schedules", "life.turn_context", "life.export_memes", "memory.record", "memory.recall", "memory.search", "companion.material", "companion.context", "companion.claim", "companion.report_outcome", "companion.enabled_scopes"],
   "services": [
-    {
-      "name": "core.observe_outgoing_action",
-      "callback": "observe_outgoing_action",
-      "callers": ["core"]
-    },
-    {
-      "name": "chat.history",
-      "callback": "read_history",
-      "callers": ["xiaoqing_agent"]
-    },
-    {
-      "name": "chat.rhythm",
-      "callback": "rhythm",
-      "callers": ["xiaoqing_companion"]
-    },
-    {
-      "name": "chat.ledger_switched",
-      "callback": "ledger_switched",
-      "callers": ["xiaoqing_companion"]
-    },
-    {
-      "name": "chat.urgent_offer",
-      "callback": "urgent_offer",
-      "callers": ["xiaoqing_companion"]
-    }
+    {"name": "core.observe_outgoing_action", "callback": "observe_outgoing_action"},
+    {"name": "chat.history", "callback": "read_history"},
+    {"name": "chat.rhythm", "callback": "rhythm"},
+    {"name": "chat.ledger_switched", "callback": "ledger_switched"},
+    {"name": "chat.urgent_offer", "callback": "urgent_offer"}
   ],
   "forget": "forget",
+  "owner_data": "migrate_owner",
   "commands": [
     {
       "name": "xc",
@@ -136,17 +118,6 @@
           "invalid_examples": ["/xc jargon extra"]
         },
         {
-          "name": "review",
-          "aliases": ["审查"],
-          "help": "查看旧版审查记录的清理方法",
-          "usage": "/xc review",
-          "effect": "read",
-          "permission": "group_admin",
-          "match": "exact",
-          "examples": ["/xc review"],
-          "invalid_examples": ["/xc review extra"]
-        },
-        {
           "name": "model",
           "aliases": ["模型", "provider", "供应商"],
           "help": "查看回退链，或固定当前会话/全局模型",
@@ -179,79 +150,79 @@
       ]
     },
     {
-      "name": "qq",
-      "triggers": ["qq"],
-      "help": "查看和操作小青的 QQ：列出所在的群和群成员，看任意群或私聊最近的聊天记录，以小青的身份去指定的群或私聊说话，撤回消息，调用其他 OneBot 动作。仅 Bot 管理员，私聊。",
+      "name": "channel",
+      "triggers": ["channel"],
+      "help": "查看和操作当前通道：列出所在的群和群成员，看任意群或私聊最近的聊天记录，以小青的身份去指定的群或私聊说话，撤回消息，调用其他 通道 动作。仅 Bot 管理员，私聊。",
       "permission": "bot_admin",
       "contexts": ["private"],
-      "usage": "/qq <groups|members|look|say|recall|call> [参数]",
+      "usage": "/channel <groups|members|look|say|recall|call> [参数]",
       "effect": "read",
-      "examples": ["/qq groups", "/qq look g123456789"],
-      "invalid_examples": ["/qq look"],
+      "examples": ["/channel groups", "/channel look g-4-demo-gezdgnbvgy3tqoi"],
+      "invalid_examples": ["/channel look"],
       "subcommands": [
         {
           "name": "help",
           "aliases": ["帮助", "?"],
-          "help": "显示 /qq 的完整命令目录",
-          "usage": "/qq help",
+          "help": "显示 /channel 的完整命令目录",
+          "usage": "/channel help",
           "match": "exact",
-          "examples": ["/qq help"],
-          "invalid_examples": ["/qq help extra"]
+          "examples": ["/channel help"],
+          "invalid_examples": ["/channel help extra"]
         },
         {
           "name": "groups",
           "aliases": ["群", "群列表"],
           "help": "列出小青所在的群：群号、群名和人数。只知道群名时先用它查群号",
-          "usage": "/qq groups",
+          "usage": "/channel groups",
           "match": "exact",
           "effect": "read",
-          "examples": ["/qq groups"],
-          "invalid_examples": ["/qq groups extra"]
+          "examples": ["/channel groups"],
+          "invalid_examples": ["/channel groups extra"]
         },
         {
           "name": "members",
           "aliases": ["成员"],
-          "help": "列出一个群的成员：QQ 号、群名片、昵称和身份；带关键词时只留名片、昵称或 QQ 号里含它的人",
-          "usage": "/qq members <群号> [关键词]",
+          "help": "列出一个群的成员：账号、群名片、昵称和身份；带关键词时只留名片、昵称或 账号里含它的人",
+          "usage": "/channel members <群范围键> [关键词]",
           "effect": "read",
-          "examples": ["/qq members 123456789", "/qq members g123456789 阿梨"],
-          "invalid_examples": ["/qq members"]
+          "examples": ["/channel members g-4-demo-gezdgnbvgy3tqoi 阿梨"],
+          "invalid_examples": ["/channel members"]
         },
         {
           "name": "look",
           "aliases": ["看", "记录"],
-          "help": "看一个会话最近的聊天记录（旧→新），默认 20 条、最多 100 条。每条带时间、说话人和 QQ 号、消息 ID；图片和表情显示小青当时看到的识图描述，原图还在本机时附上文件路径。会话写 g<群号> 或 u<QQ号>",
-          "usage": "/qq look <g群号|uQQ号> [条数]",
+          "help": "看一个会话最近的聊天记录（旧→新），默认 20 条、最多 100 条。每条带时间、说话人和 账号、消息 ID；图片和表情显示小青当时看到的识图描述，原图还在本机时附上文件路径。会话使用完整范围键",
+          "usage": "/channel look <范围键> [条数]",
           "effect": "read",
-          "examples": ["/qq look g123456789", "/qq look u10001 50"],
-          "invalid_examples": ["/qq look 123456789", "/qq look g123456789 0"]
+          "examples": ["/channel look g-4-demo-gezdgnbvgy3tqoi", "/channel look u-4-demo-geydambr 50"],
+          "invalid_examples": ["/channel look 123456789", "/channel look g-4-demo-gezdgnbvgy3tqoi 0"]
         },
         {
           "name": "say",
           "aliases": ["说", "发"],
-          "help": "以小青的身份把内容原样发到一个群或私聊，发出后记成她在那个会话里的发言。内容就是要发出去的那句话；群里要 @ 人时写 [CQ:at,qq=QQ号]",
-          "usage": "/qq say <g群号|uQQ号> <内容>",
+          "help": "以小青的身份把内容原样发到一个群或私聊，发出后记成她在那个会话里的发言。内容就是要发出去的那句话；群里要 @ 人时写 @账号",
+          "usage": "/channel say <范围键> <内容>",
           "effect": "send",
-          "examples": ["/qq say g123456789 这张图好可爱", "/qq say u10001 我到了"],
-          "invalid_examples": ["/qq say g123456789"]
+          "examples": ["/channel say g-4-demo-gezdgnbvgy3tqoi 这张图好可爱", "/channel say u-4-demo-geydambr 我到了"],
+          "invalid_examples": ["/channel say g-4-demo-gezdgnbvgy3tqoi"]
         },
         {
           "name": "recall",
           "aliases": ["撤回"],
           "help": "撤回一条消息，消息 ID 见 look 的输出或 say 的回报。撤回别人的消息需要小青是那个群的管理员",
-          "usage": "/qq recall <消息ID>",
+          "usage": "/channel recall <消息ID>",
           "effect": "send",
-          "examples": ["/qq recall 5531"],
-          "invalid_examples": ["/qq recall abc"]
+          "examples": ["/channel recall 5531"],
+          "invalid_examples": ["/channel recall abc"]
         },
         {
           "name": "call",
           "aliases": ["调用"],
-          "help": "直接调用一个 OneBot 动作并取回返回数据，用于上面没有覆盖的 QQ 操作（如 set_group_ban 禁言、set_group_card 改群名片、get_stranger_info 查资料）。参数是一个 JSON 对象；发消息用 say",
-          "usage": "/qq call <动作名> [JSON 参数]",
+          "help": "直接调用一个 通道 动作并取回返回数据，用于上面没有覆盖的 通道操作。参数是一个 JSON 对象；发消息用 say",
+          "usage": "/channel call <动作名> [JSON 参数]",
           "effect": "send",
-          "examples": ["/qq call get_login_info", "/qq call set_group_ban {\"group_id\": 123456789, \"user_id\": 10001, \"duration\": 600}"],
-          "invalid_examples": ["/qq call", "/qq call set_group_ban 123"]
+          "examples": ["/channel call status"],
+          "invalid_examples": ["/channel call", "/channel call status 123"]
         }
       ]
     }

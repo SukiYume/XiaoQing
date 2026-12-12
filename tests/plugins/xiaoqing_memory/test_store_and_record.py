@@ -8,8 +8,23 @@ from datetime import UTC, datetime
 import pytest
 
 from plugins.xiaoqing_memory.model import GLOBAL, Note, Page, PageLine
-from plugins.xiaoqing_memory.scopes import note_visible
+from plugins.xiaoqing_memory.scopes import (
+    AGENT,
+    CHAT,
+    LIFE,
+    Caller,
+    ScopeError,
+    may_append,
+    may_change_note,
+    may_write_note,
+    note_scope_for,
+    note_visible,
+    request_scope,
+    web_free,
+)
 from plugins.xiaoqing_memory.store import MemoryStore
+from tests.helpers import group_scope, private_scope
+from tests.helpers.filesystem_faults import fail_next_write
 from tests.helpers.xiaoqing_memory_test_support import (
     ALI,
     BO,
@@ -24,11 +39,11 @@ from tests.helpers.xiaoqing_memory_test_support import (
     task_event,
     user_event,
 )
+from tests.helpers.xiaoqing_memory_test_support import memory_store as memory_store
 
 
 @pytest.mark.unit
-def test_events_append_dedupe_and_survive_restart(temp_data_dir) -> None:
-    store  = new_store(temp_data_dir)
+def test_events_append_dedupe_and_survive_restart(store):
     caller = chat_user(GROUP)
     first  = record(
         store, caller, GROUP, events=[user_event("你好", ALI, "阿梨", "k1"), bot_event("嗨", "k2")]
@@ -49,8 +64,7 @@ def test_events_append_dedupe_and_survive_restart(temp_data_dir) -> None:
 
 
 @pytest.mark.unit
-def test_month_rollover_and_corrupt_tail_line(temp_data_dir) -> None:
-    store  = new_store(temp_data_dir)
+def test_month_rollover_and_corrupt_tail_line(store):
     caller = chat_user(GROUP)
     october = datetime(2026, 10, 31, 23, 0, tzinfo=UTC).timestamp()
     november = datetime(2026, 11, 1, 1, 0, tzinfo=UTC).timestamp()
@@ -82,31 +96,37 @@ def test_month_rollover_and_corrupt_tail_line(temp_data_dir) -> None:
 
 
 @pytest.mark.unit
-def test_wrong_writer_and_origin_are_rejected(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    out = record(store, agent_user("u7"), "u7", events=[user_event("x", 7, "七", "a")])
+def test_wrong_writer_and_origin_are_rejected(store):
+    out = record(
+        store,
+        agent_user(private_scope(7)),
+        private_scope(7),
+        events=[user_event("x", 7, "七", "a")],
+    )
     assert out["seqs"] == [None] and out["rejected"][0]["reason"] == "event_kind"
     bad_origin = dict(user_event("x", 7, "七", "b"), origin="web")
-    out = record(store, chat_user("u7"), "u7", events=[bad_origin])
+    out = record(store, chat_user(private_scope(7)), private_scope(7), events=[bad_origin])
     assert out["rejected"][0]["reason"] == "event_origin"
     out = record(store, life_system(), GLOBAL, events=[user_event("x", 7, "七", "c")])
     assert out["rejected"][0]["reason"] == "event_kind"
 
 
 @pytest.mark.unit
-def test_self_notes_need_her_own_delivered_words(temp_data_dir) -> None:
-    store  = new_store(temp_data_dir)
-    caller = chat_user("u7")
+def test_self_notes_need_her_own_delivered_words(store):
+    caller = chat_user(private_scope(7))
     record(
         store,
         caller,
-        "u7",
-        events=[user_event("你在干嘛", 7, "七", "u1"), bot_event("刚下课，在食堂排队", "b1")],
+        private_scope(7),
+        events=[
+            user_event("你在干嘛", 7, "七", private_scope(1)),
+            bot_event("刚下课，在食堂排队", "b1"),
+        ],
     )
     ok = record(
         store,
         caller,
-        "u7",
+        private_scope(7),
         ops=[
             {
                 "op"     : "add",
@@ -124,11 +144,16 @@ def test_self_notes_need_her_own_delivered_words(temp_data_dir) -> None:
                 "sources": [{"key": "b1"}],
                 "data"   : {"counterpart": "七"},
             },
-            {"op": "add", "kind": "self.plan", "text": "晚上去自习", "sources": [{"key": "u1"}]},
+            {
+                "op"     : "add",
+                "kind"   : "self.plan",
+                "text"   : "晚上去自习",
+                "sources": [{"key": private_scope(1)}],
+            },
         ],
     )
-    said = store.note("u7", ok["ids"][0])
-    assert said is not None and said.data["origin_scope"] == "u7"
+    said = store.note(private_scope(7), ok["ids"][0])
+    assert said is not None and said.data["origin_scope"] == private_scope(7)
     # 承诺只留在原范围，不能记进 global。
     assert ok["ids"][1] is None and ok["rejected"][0]["reason"] == "scope_not_allowed"
     # 出处是对方的话，不是她自己说的。
@@ -136,7 +161,7 @@ def test_self_notes_need_her_own_delivered_words(temp_data_dir) -> None:
     dup = record(
         store,
         caller,
-        "u7",
+        private_scope(7),
         ops=[
             {
                 "op"     : "add",
@@ -144,23 +169,22 @@ def test_self_notes_need_her_own_delivered_words(temp_data_dir) -> None:
                 "text"   : "在食堂排队呢",
                 "hours"  : 2,
                 "sources": [{"key": "b1"}],
-            },
+            }
         ],
     )
     assert dup["ids"] == [ok["ids"][0]]
 
 
 @pytest.mark.unit
-def test_her_words_in_a_private_chat_stay_there_and_group_ones_are_shared(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
+def test_her_words_in_a_private_chat_stay_there_and_group_ones_are_shared(store):
     state = {"op": "add", "kind": "self.state", "hours": 2, "scope": "global"}
-    for scope, text in (("u7", "已下载好透射光谱数据"), (GROUP, "在图书馆")):
+    for scope, text in ((private_scope(7), "已下载好透射光谱数据"), (GROUP, "在图书馆")):
         record(store, chat_user(scope), scope, events=[bot_event(text, f"b-{scope}")])
     private = record(
         store,
-        chat_user("u7"),
-        "u7",
-        ops=[{**state, "text": "已下载好透射光谱数据", "sources": [{"key": "b-u7"}]}],
+        chat_user(private_scope(7)),
+        private_scope(7),
+        ops=[{**state, "text": "已下载好透射光谱数据", "sources": [{"key": "b-u-2-qq-g4"}]}],
     )
     group = record(
         store,
@@ -173,34 +197,47 @@ def test_her_words_in_a_private_chat_stay_there_and_group_ones_are_shared(temp_d
     assert private["rejected"][0]["reason"] == "scope_not_allowed"
     kept = record(
         store,
-        chat_user("u7"),
-        "u7",
-        ops=[{**state, "scope": "", "text": "已下载好透射光谱数据", "sources": [{"key": "b-u7"}]}],
+        chat_user(private_scope(7)),
+        private_scope(7),
+        ops=[
+            {
+                **state,
+                "scope"  : "",
+                "text"   : "已下载好透射光谱数据",
+                "sources": [{"key": "b-u-2-qq-g4"}],
+            }
+        ],
     )
-    said = store.note("u7", kept["ids"][0])
+    said = store.note(private_scope(7), kept["ids"][0])
     assert said is not None
-    assert [reader for reader in ("u7", "u8", GROUP) if note_visible(said, reader)] == ["u7"]
+    assert [
+        reader
+        for reader in (private_scope(7), private_scope(8), GROUP)
+        if note_visible(said, reader)
+    ] == [private_scope(7)]
     # 群里说的照旧记进 global，各处都看得到
     shared = store.note(GLOBAL, group["ids"][0])
     assert shared is not None and shared.data["origin_scope"] == GROUP
-    assert all(note_visible(shared, reader) for reader in ("u7", "u8", "g301"))
+    assert all(
+        note_visible(shared, reader)
+        for reader in (private_scope(7), private_scope(8), group_scope(301))
+    )
 
 
 @pytest.mark.unit
-def test_promise_keeps_a_due_moment_only_within_its_lifetime(temp_data_dir) -> None:
-    store  = new_store(temp_data_dir)
-    caller = chat_user("u7")
-    record(store, caller, "u7", events=[bot_event("周五前把讲义整理好发你", "b1")])
+def test_promise_keeps_a_due_moment_only_within_its_lifetime(store):
+    caller = chat_user(private_scope(7))
+    record(store, caller, private_scope(7), events=[bot_event("周五前把讲义整理好发你", "b1")])
 
     def promise(text: str, due_at: float, hours: float = 12) -> Note:
         op  = {"op": "add", "kind": "self.promise", "text": text, "hours": hours}
         out = record(
             store,
             caller,
-            "u7",
+            private_scope(7),
             ops=[{**op, "sources": [{"key": "b1"}], "data": {"due_at": due_at}}],
         )
-        note = store.note("u7", out["ids"][0])
+        note = store.note(private_scope(7), out["ids"][0])
         assert note is not None
         return note
 
@@ -212,8 +249,7 @@ def test_promise_keeps_a_due_moment_only_within_its_lifetime(temp_data_dir) -> N
 
 
 @pytest.mark.unit
-def test_loops_require_the_speaker_and_merge_reschedules(temp_data_dir) -> None:
-    store  = new_store(temp_data_dir)
+def test_loops_require_the_speaker_and_merge_reschedules(store):
     caller = chat_user(GROUP)
     record(
         store,
@@ -254,25 +290,27 @@ def test_loops_require_the_speaker_and_merge_reschedules(temp_data_dir) -> None:
                 "kind": "person.loop",
                 "text": "周五的面试",
                 "data": {"user_id": ALI, "due_at": due + 86400},
-            },
+            }
         ],
     )
-    assert moved["ids"] == [loop_id]
-    assert store.note(GROUP, loop_id).data["due_at"] == due + 86400
+    assert moved["ids"][0] != loop_id
+    assert store.note(GROUP, loop_id).data["due_at"] == due
+    assert store.note(GROUP, moved["ids"][0]).data["due_at"] == due + 86400
     closed = record(store, caller, GROUP, ops=[{"op": "close", "id": loop_id, "status": "done"}])
     assert closed["ids"] == [loop_id] and store.note(GROUP, loop_id).status == "done"
     # 别的群不能结束这个群的话头。
-    other = record(store, chat_user("g301"), "g301", ops=[{"op": "close", "id": loop_id}])
+    other = record(
+        store, chat_user(group_scope(301)), group_scope(301), ops=[{"op": "close", "id": loop_id}]
+    )
     assert other["rejected"][0]["reason"] == "not_found"
 
 
 @pytest.mark.unit
-def test_task_event_leaves_a_work_note_about_the_initiator(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    out   = record(
+def test_task_event_leaves_a_work_note_about_the_initiator(store):
+    out = record(
         store,
-        agent_user("u7"),
-        "u7",
+        agent_user(private_scope(7)),
+        private_scope(7),
         events=[
             task_event(
                 "原话：记一笔午饭 25 元\n结果：已记账",
@@ -282,19 +320,34 @@ def test_task_event_leaves_a_work_note_about_the_initiator(temp_data_dir) -> Non
                 task_id = "t1",
                 status  = "done",
                 summary = "帮他记了一笔午饭 25 元",
-            ),
+            )
         ],
     )
     assert out["seqs"] == [1]
-    notes = [note for note in store.notes("u7").values() if note.kind == "work.task"]
-    assert len(notes) == 1 and notes[0].subject == "person:7" and notes[0].origin == "tool"
+    notes = [note for note in store.notes(private_scope(7)).values() if note.kind == "work.task"]
+    assert len(notes) == 1 and notes[0].subject == "person:qq:7" and notes[0].origin == "tool"
     assert notes[0].text == "帮他记了一笔午饭 25 元"
 
 
 @pytest.mark.unit
-def test_life_notes_are_global_upserts_with_web_origin(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    op    = {
+def test_task_receipt_recovers_after_a_partial_write(store, temp_data_dir, monkeypatch):
+    event = task_event("已记账", 7, "七", "task:t1", task_id="t1", status="done")
+    failed = fail_next_write(monkeypatch, "u-2-qq-g4.json", containing="work.task")
+    with pytest.raises(OSError, match="disk hiccup"):
+        record(store, agent_user(private_scope(7)), private_scope(7), events=[event])
+    assert failed and not store.notes(private_scope(7))
+
+    for target in (store, new_store(temp_data_dir)):
+        assert record(target, agent_user(private_scope(7)), private_scope(7), events=[event])[
+            "seqs"
+        ] == [None]
+        [note] = target.notes(private_scope(7)).values()
+        assert note.sources[0]["seq"] == 1 and note.data["status"] == "done"
+
+
+@pytest.mark.unit
+def test_life_notes_are_global_upserts_with_web_origin(store):
+    op = {
         "op"       : "add",
         "kind"     : "episode",
         "key"      : "ep1",
@@ -312,14 +365,13 @@ def test_life_notes_are_global_upserts_with_web_origin(temp_data_dir) -> None:
 
 
 @pytest.mark.unit
-def test_forget_scope_bumps_generation_and_drops_shared_self_notes(temp_data_dir) -> None:
-    store  = new_store(temp_data_dir)
-    caller = chat_user("g7")
-    record(store, caller, "g7", events=[bot_event("在宿舍躺着", "b1")])
+def test_forget_scope_bumps_generation_and_drops_shared_self_notes(store):
+    caller = chat_user(group_scope(7))
+    record(store, caller, group_scope(7), events=[bot_event("在宿舍躺着", "b1")])
     out = record(
         store,
         caller,
-        "g7",
+        group_scope(7),
         ops=[
             {
                 "op"     : "add",
@@ -327,14 +379,14 @@ def test_forget_scope_bumps_generation_and_drops_shared_self_notes(temp_data_dir
                 "text"   : "在宿舍躺着",
                 "scope"  : "global",
                 "sources": [{"key": "b1"}],
-            },
+            }
         ],
     )
-    record(store, chat_user("g8"), "g8", events=[bot_event("在图书馆", "c1")])
+    record(store, chat_user(group_scope(8)), group_scope(8), events=[bot_event("在图书馆", "c1")])
     keep = record(
         store,
-        chat_user("g8"),
-        "g8",
+        chat_user(group_scope(8)),
+        group_scope(8),
         ops=[
             {
                 "op"     : "add",
@@ -342,11 +394,11 @@ def test_forget_scope_bumps_generation_and_drops_shared_self_notes(temp_data_dir
                 "text"   : "在图书馆",
                 "scope"  : "global",
                 "sources": [{"key": "c1"}],
-            },
+            }
         ],
     )
-    assert store.forget_scope("g7") == 1
-    assert store.events.events("g7") == []
+    assert store.forget_scope(group_scope(7)) == 1
+    assert store.events.events(group_scope(7)) == []
     assert store.note(GLOBAL, out["ids"][0]) is None
     assert store.note(GLOBAL, keep["ids"][0]) is not None
     # 几个范围共用的文件，备份也是清空后的这一份：删掉的自我记录不留在 .bak 里
@@ -354,15 +406,19 @@ def test_forget_scope_bumps_generation_and_drops_shared_self_notes(temp_data_dir
         shared = store.data_dir / name
         assert shared.with_name(f"{shared.name}.bak").read_bytes() == shared.read_bytes()
     # 重置后的新消息继续编号，旧键可以重新写入。
-    assert record(store, caller, "g7", events=[bot_event("在宿舍躺着", "b1")])["seqs"] == [2]
+    assert record(store, caller, group_scope(7), events=[bot_event("在宿舍躺着", "b1")])[
+        "seqs"
+    ] == [2]
 
 
-def test_forget_scope_scrubs_what_the_self_page_wrote_from_its_shared_notes(temp_data_dir) -> None:
+def test_forget_scope_scrubs_what_the_self_page_wrote_from_its_shared_notes(store):
     """清空会话时，自我页上照它的自我记录写的行和简介一起去掉，哪怕这句还引用着别处的笔记。"""
 
-    store = new_store(temp_data_dir)
-    ids   = []
-    for scope, text, key in (("g7", "在宿舍躺着", "b1"), ("g8", "在图书馆", "c1")):
+    ids = []
+    for scope, text, key in (
+        (group_scope(7), "在宿舍躺着", "b1"),
+        (group_scope(8), "在图书馆", "c1"),
+    ):
         caller = chat_user(scope)
         record(store, caller, scope, events=[bot_event(text, key)])
         out = record(
@@ -387,18 +443,144 @@ def test_forget_scope_scrubs_what_the_self_page_wrote_from_its_shared_notes(temp
             scope          = GLOBAL,
             brief          = "白天在图书馆，晚上在宿舍躺着",
             brief_note_ids = (gone, kept),
-            sections       = {
-                "recent": (
-                    PageLine("在宿舍躺着", (gone,)),
-                    PageLine("在图书馆", (kept,)),
-                )
-            },
+            sections       = {"recent": (PageLine("在宿舍躺着", (gone,)), PageLine("在图书馆", (kept,)))},
         )
     )
 
-    store.forget_scope("g7")
+    store.forget_scope(group_scope(7))
 
     page = store.page(GLOBAL, "self")
     assert page is not None
     assert page.brief == "" and page.note_ids() == {kept}
     assert [line.text for _, _, line in page.lines()] == ["在图书馆"]
+
+
+def _note(
+    scope: str,
+    *,
+    kind: str       = "person.fact",
+    subject: str    = "person:qq:7",
+    origin: str     = "user",
+    confidence: str = "stated",
+    note_id: str    = "n1",
+) -> Note:
+    return Note(
+        id         = note_id,
+        kind       = kind,
+        scope      = scope,
+        subject    = subject,
+        text       = "t",
+        origin     = origin,
+        confidence = confidence,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("caller", "kind", "principal", "requested", "expected"),
+    [
+        (CHAT, "user", group_scope(1), "", group_scope(1)),
+        (CHAT, "user", group_scope(1), group_scope(1), group_scope(1)),
+        (CHAT, "user", group_scope(1), group_scope(2), ScopeError),
+        (CHAT, "user", private_scope(7), "global", ScopeError),
+        (CHAT, "system", "", group_scope(5), group_scope(5)),
+        (CHAT, "system", "", "global", ScopeError),
+        (CHAT, "system", "", "bad", ScopeError),
+        (AGENT, "user", private_scope(7), "", private_scope(7)),
+        (AGENT, "user", private_scope(7), private_scope(8), ScopeError),
+        (LIFE, "system", "", "", "global"),
+        (LIFE, "user", group_scope(1), "global", "global"),
+        (LIFE, "system", "", group_scope(1), ScopeError),
+        ("shell", "user", private_scope(7), private_scope(7), ScopeError),
+    ],
+)
+def test_request_scope_matrix(caller, kind, principal, requested, expected):
+    who     = Caller(caller, kind, principal)
+    payload = {"scope": requested}
+    if expected is ScopeError:
+        with pytest.raises(ScopeError):
+            request_scope(payload, who)
+    else:
+        assert request_scope(payload, who) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("caller", "event_kind", "allowed"),
+    [
+        (CHAT, "message", True),
+        (CHAT, "task", False),
+        (AGENT, "task", True),
+        (AGENT, "message", False),
+        (LIFE, "message", False),
+        (LIFE, "task", False),
+    ],
+)
+def test_event_writers(caller, event_kind, allowed):
+    assert may_append(Caller(caller, "user", private_scope(1)), event_kind) is allowed
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("caller", "kind", "allowed"),
+    [
+        (CHAT, "self.state", True),
+        (CHAT, "self.promise", True),
+        (CHAT, "person.loop", True),
+        (CHAT, "person.fact", False),
+        (CHAT, "episode", False),
+        (AGENT, "person.pref", False),
+        (AGENT, "self.state", False),
+        (LIFE, "episode", True),
+        (LIFE, "world.learning", True),
+        (LIFE, "self.state", False),
+    ],
+)
+def test_note_writers(caller, kind, allowed):
+    assert may_write_note(Caller(caller, "system", ""), kind) is allowed
+
+
+@pytest.mark.unit
+def test_only_chat_self_state_said_in_a_group_goes_global_and_life_always_global():
+    group, private = Caller(CHAT, "user", group_scope(1)), Caller(CHAT, "user", private_scope(7))
+    assert note_scope_for(group, "self.state", group_scope(1), "global") == "global"
+    assert note_scope_for(group, "self.promise", group_scope(1), "global") is None
+    assert note_scope_for(private, "self.state", private_scope(7), "global") is None, (
+        "私聊里说的留在私聊"
+    )
+    assert note_scope_for(private, "person.loop", private_scope(7), group_scope(1)) is None
+    assert note_scope_for(private, "self.plan", private_scope(7), None) == private_scope(7)
+    assert (
+        note_scope_for(Caller(LIFE, "system", ""), "episode", "global", group_scope(1)) == "global"
+    )
+
+
+@pytest.mark.unit
+def test_changes_limited_to_writable_kinds_in_scope():
+    chat = Caller(CHAT, "user", group_scope(1))
+    assert may_change_note(chat, _note(group_scope(1), kind="person.loop"), group_scope(1))
+    assert not may_change_note(chat, _note(group_scope(2), kind="person.loop"), group_scope(1))
+    assert not may_change_note(chat, _note(group_scope(1), kind="person.fact"), group_scope(1))
+    assert may_change_note(chat, _note("global", kind="self.state", subject="self"), group_scope(1))
+    assert not may_change_note(
+        Caller(AGENT, "user", group_scope(1)),
+        _note(group_scope(1), kind="person.loop"),
+        group_scope(1),
+    )
+
+
+@pytest.mark.unit
+def test_web_free_checks_the_whole_source_chain():
+    clean   = _note(group_scope(1))
+    derived = Note(
+        id      = "d",
+        kind    = "self.diary",
+        scope   = "global",
+        subject = "self",
+        text    = "x",
+        origin  = "derived",
+        sources = ({"type": "external", "origin": "web"},),
+    )
+    assert web_free([clean])
+    assert not web_free([clean, derived])
+    assert not web_free([_note("global", origin="web")])

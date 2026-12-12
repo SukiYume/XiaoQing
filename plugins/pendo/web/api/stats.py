@@ -13,18 +13,10 @@ from ...config import PendoConfig
 from ...models.item import EventItem
 from ...services.db import Database
 from ...utils.currency import currency_code
-from ...utils.time_utils import (
-    TimezoneHelper,
-    month_bounds,
-    now_in_timezone,
-    parse_strict_day,
-)
+from ...utils.time_utils import TimezoneHelper, month_bounds, now_in_timezone, parse_strict_day
+from ..analytics.dashboard_overview import build_dashboard_overview
 from ..analytics.diary_overview import build_diary_overview
-from ..analytics.ledger_insights import (
-    CompareMode,
-    TransactionType,
-    build_ledger_insights,
-)
+from ..analytics.ledger_insights import CompareMode, TransactionType, build_ledger_insights
 from ..analytics.notes_overview import build_notes_overview
 from ..analytics.task_overview import build_task_overview
 from ..deps import get_current_user, get_db
@@ -237,11 +229,7 @@ def task_overview(
         data = build_task_overview(db=db, owner_id=owner_id, today=today)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {
-        "ok"     : True,
-        "data"   : data,
-        "message": "",
-    }
+    return {"ok": True, "data": data, "message": ""}
 
 
 @router.get("/stats/notes/overview")
@@ -270,11 +258,7 @@ def notes_overview(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {
-        "ok"     : True,
-        "data"   : data,
-        "message": "",
-    }
+    return {"ok": True, "data": data, "message": ""}
 
 
 @router.get("/stats/diary/overview")
@@ -319,14 +303,10 @@ def event_stats(
     start, end = _resolve_stats_range(
         range_str, today=_today(db, owner_id), db=db, owner_id=owner_id, item_type="event"
     )
-    start_day     = date.fromisoformat(start)
-    end_day       = date.fromisoformat(end)
+    start_day = date.fromisoformat(start)
+    end_day = date.fromisoformat(end)
     user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
-    events        = db.get_events_for_range(
-        owner_id,
-        f"{start}T00:00:00",
-        f"{end}T23:59:59.999999",
-    )
+    events = db.get_events_for_range(owner_id, f"{start}T00:00:00", f"{end}T23:59:59.999999")
     collection_ids = [
         event.event_collection_id
         for event in events
@@ -353,3 +333,15 @@ def event_stats(
         "data"   : {"total": sum(categories.values()), "by_category": rows},
         "message": "",
     }
+
+
+dashboard_router = APIRouter()
+
+
+@dashboard_router.get("/dashboard")
+def get_dashboard(
+    owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
+) -> dict[str, object]:
+    """在当前所有者范围内构建并返回看板概览。"""
+
+    return {"ok": True, "data": build_dashboard_overview(db=db, owner_id=owner_id), "message": ""}

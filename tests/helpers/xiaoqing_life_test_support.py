@@ -2,26 +2,24 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from core.interfaces import PluginCapabilities
+from core.sdk.interfaces import PluginCapabilities
 from plugins.xiaoqing_life.config import LifeConfig, parse_life_config
 from plugins.xiaoqing_life.sources import subtitle
 from plugins.xiaoqing_life.sources import video as media
 from plugins.xiaoqing_life.sources.base import SourceError
 from plugins.xiaoqing_life.stores import LifeStore
-from tests.helpers.command_catalog_test_support import shipped_commands
-from tests.helpers.settings_snapshot import plugin_test_context
+from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import FakeAI, plugin_test_context
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 # 和生产一样从 plugin.json 发布的 /life 命令目录；/life 按 Core 由它解析到的子命令分发。
@@ -97,31 +95,10 @@ def bili_reply(
     text: str, like: int = 5, pictures: tuple[str, ...] = (), sub: tuple[str, ...] = ()
 ) -> dict[str, Any]:
     return {
-        "content": {
-            "message" : text,
-            "pictures": [{"img_src": url} for url in pictures],
-        },
+        "content": {"message": text, "pictures": [{"img_src": url} for url in pictures]},
         "like"   : like,
         "replies": [{"content": {"message": s}} for s in sub],
     }
-
-
-class FakeAI:
-    """记录调用的假 ``capabilities.ai``；回复按队列给出。"""
-
-    def __init__(self, *replies: Any) -> None:
-        self.replies                                       = list(replies)
-        self.calls: list[tuple[str, list[dict[str, Any]]]] = []
-
-    async def complete(self, route: str, messages: list[dict[str, Any]], **_: Any) -> Any:
-        return SimpleNamespace(content=await self.complete_text(route, messages))
-
-    async def complete_text(self, route: str, messages: list[dict[str, Any]]) -> str:
-        self.calls.append((route, messages))
-        reply = self.replies.pop(0) if self.replies else ""
-        if isinstance(reply, Exception):
-            raise reply
-        return reply if isinstance(reply, str) else json.dumps(reply)
 
 
 def make_cfg(**options: Any) -> LifeConfig:
@@ -180,3 +157,8 @@ def install_fake_media(monkeypatch: pytest.MonkeyPatch, *, length: float = 600.0
 
 def fixed_clock(moment: datetime) -> Callable[[Any], datetime]:
     return lambda _context: moment
+
+
+@pytest.fixture(name="store")
+def life_store(tmp_path):
+    return new_store(tmp_path)

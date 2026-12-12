@@ -28,12 +28,12 @@ platforms = ["all"]
 
 # Supported runners can have different host policies for filesystem links.
 [[allow]]
-nodeid = "tests/core/test_plugin_manager_import_safety.py::test_runtime_rejects_entry_symlink_without_executing_its_target"
+nodeid = "tests/core/test_plugin_manager_contracts.py::test_runtime_rejects_entry_symlink_without_executing_its_target"
 reason = "symbolic links are unavailable: *"
 platforms = ["all"]
 
 [[allow]]
-nodeid = "tests/core/test_plugin_manager_import_safety.py::test_runtime_rejects_linked_manifest_authorization"
+nodeid = "tests/core/test_plugin_manager_contracts.py::test_runtime_rejects_linked_manifest_authorization"
 reason = "symbolic links are unavailable: *"
 platforms = ["all"]
 
@@ -73,12 +73,12 @@ reason = "Windows process-tree integration test"
 platforms = ["posix"]
 
 [[allow]]
-nodeid = "tests/core/test_private_files.py::test_private_files_are_owner_only_on_posix"
+nodeid = "tests/core/test_atomic_store.py::test_private_files_are_owner_only_on_posix"
 reason = "POSIX 权限位"
 platforms = ["windows"]
 
 [[allow]]
-nodeid = "tests/core/test_private_files.py::test_protect_directory_restricts_the_acl_to_the_current_user_on_windows"
+nodeid = "tests/core/test_atomic_store.py::test_protect_directory_restricts_the_acl_to_the_current_user_on_windows"
 reason = "Windows ACL"
 platforms = ["posix"]
 

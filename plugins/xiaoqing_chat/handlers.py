@@ -8,38 +8,34 @@ import logging
 import random
 import re
 import time
-from typing import Any, cast
+from typing import Any
 
-from core.delivery import SENSITIVE_ACTION_KEY
-from core.interfaces import ACTION_RESULT_MESSAGE_ID_KEY
-from core.log import LogEvent
-from core.message import PluginRequest, extract_text
-from core.plugin_base import Segments, segments
-from core.public_errors import log_public_error
+from core.sdk.address import channel_name, scoped_owner
+from core.sdk.delivery import DeliverySegments
+from core.sdk.message import PluginRequest, extract_text
+from core.sdk.plugin_base import Segments, segments
+from core.sdk.public_errors import log_public_error
+from core.shared.log import LogEvent
 
-from .agent_bridge import (
-    AGENT_PLUGIN,
-    MAX_AGENT_MEMORY_CHARS,
-    answer_with_agent_or_chat,
-)
-from .attention_gate import decide_attention, reply_message_ids
-from .brain_chat import (
-    is_brain_chat_active,
-)
+from .agent_bridge import AGENT_PLUGIN, MAX_AGENT_MEMORY_CHARS, answer_with_agent_or_chat
 from .chat_event import (
     COMMAND_FORCED_EVENT_KEY,
     EVERYONE_MENTION_ID,
     EVERYONE_MENTION_LABEL,
     MENTION_LABELS_KEY,
+    decide_attention,
     event_chat_id,
     event_plain_text,
+    event_route,
     is_bot_mentioned,
     is_called_by_name,
     is_private_event,
     other_mentions,
+    reply_message_ids,
     text_with_mentions,
 )
 from .chat_runtime import (
+    HandlerContext,
     ai_route_context,
     chat_lock,
     configured_bot_name,
@@ -49,6 +45,7 @@ from .chat_runtime import (
     recent_scheduled_lines,
 )
 from .commands import reset_transient_conversation_state
+from .constants import DEFAULT_BOT_NAME_ONLY_REPLIES, GENERATION_BUSY_REPLY, STALLED_REPLIES
 from .expression.bw_expression_reflector import maybe_ask_for_reflection
 from .expression.bw_reflect_tracker import tick_reflect_tracker
 from .follow_ups import (
@@ -62,30 +59,22 @@ from .follow_ups import (
 )
 from .frequency_control import decide_reply
 from .generation_limiter import CHAT_SUPERSEDED, GenerationLimitExceeded
-from .handler_context import HandlerContext
 from .life.closing_guard import should_stay_silent
 from .life.daily_life import day_key, ensure_today
 from .life.online import probe_online_life
 from .life.push_log import Push, image_paths
-from .life.schedule import routine_factor, routine_slot_now
+from .life.schedule import local_datetime, routine_factor, routine_slot_now
 from .life.schedule import state_text as routine_state_text
 from .media.event_media import build_effective_user_text
-from .memory.local_ids import allocate_local_id
 from .memory.memory import idle_gap_before_turn, is_conversation_reply
-from .message_parts import (
-    build_text_message_parts,
-)
+from .message_parts import build_text_message_parts
+from .persona import is_brain_chat_active
 from .post_reply_tasks import spawn_life_extraction
-from .reply_fallbacks import GENERATION_BUSY_REPLY, STALLED_REPLIES
-from .runtime_state import SELF_MOOD_KEY, bound_state
-from .smalltalk_models import PreparedSmalltalkTurn
-from .task_scheduler import (
-    schedule_memory_persist,
-    spawn_bg_task,
-)
-from .turn_delivery import finalize_smalltalk_turn
+from .reply_payload import PreparedSmalltalkTurn
+from .runtime_state import SELF_MOOD_KEY, allocate_local_id, bound_state
+from .task_scheduler import schedule_memory_persist, spawn_bg_task
+from .turn_delivery import finalize_smalltalk_turn, spoken_line_receipt
 from .turn_generation import ensure_user_message_recorded, generate_smalltalk_turn
-from .utils.wall_clock import local_datetime
 
 log = logging.getLogger(__name__)
 
@@ -218,11 +207,7 @@ def _external_headline(text: str) -> str:
 
 
 async def _maybe_reset_idle_conversation(
-    event: dict[str, Any],
-    runtime,
-    state,
-    *,
-    chat_id: str,
+    event: dict[str, Any], runtime, state, *, chat_id: str
 ) -> float:
     """识别本轮前的长时间空档，并且每个事件最多重置一次。"""
 
@@ -237,8 +222,7 @@ async def _maybe_reset_idle_conversation(
     history = await state.memory_store.get_recent_async(chat_id, max_items=2)
     idle_gap = float(
         idle_gap_before_turn(
-            history,
-            current_local_id=str(event.get("_xc_user_recorded_local_id") or ""),
+            history, current_local_id=str(event.get("_xc_user_recorded_local_id") or "")
         )
     )
     if idle_gap <= threshold:
@@ -358,51 +342,24 @@ async def observe_message(request: PluginRequest, context: Any) -> Segments:
         async with chat_lock(chat_id):
             await ensure_user_message_recorded(text, request.event, context, runtime, state=state)
     except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="xiaoqing_chat.observe_message",
-        )
+        log_public_error(context, exc, component="xiaoqing_chat.observe_message")
         return []
     return []
 
 
-def _outgoing_action_params(action: dict[str, Any]) -> dict[str, Any]:
-    """提取 OneBot 动作参数；畸形参数统一按空对象处理。"""
-
-    raw_params = action.get("params")
-    if not isinstance(raw_params, dict):
-        return {}
-    return cast(dict[str, Any], raw_params)
-
-
 def _outgoing_action_chat_event(action: dict[str, Any]) -> dict[str, Any] | None:
-    act    = str(action.get("action", "") or "").strip()
-    params = _outgoing_action_params(action)
-    if act == "send_group_msg":
-        group_id = params.get("group_id")
-        if group_id in (None, ""):
-            return None
-        return {"group_id": group_id, "user_id": params.get("user_id")}
-    if act == "send_private_msg":
-        user_id = params.get("user_id")
-        if user_id in (None, ""):
-            return None
-        return {"user_id": user_id}
-    return None
-
-
-def _outgoing_action_text(action: dict[str, Any]) -> str:
-    params  = _outgoing_action_params(action)
-    message = params.get("message")
-    return extract_text(message).strip()
+    target = action.get("target")
+    if action.get("kind") != "send_message" or not isinstance(target, dict):
+        return None
+    key = "group_id" if target["kind"] == "group" else "user_id"
+    return {"channel_id": action["channel_id"], key: target["target_id"]}
 
 
 async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
     """把已投递的插件消息记入对应会话。"""
     action        = payload["action"]
     source_plugin = payload["source_plugin"]
-    if action.get(SENSITIVE_ACTION_KEY):
+    if action.get("sensitive"):
         return
     try:
         runtime = load_runtime(context)
@@ -416,7 +373,7 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
             # 聊天自己的回复在发送回执提交时已经连同消息 ID 记下；审查提示等其他外发不进对话。
             return
 
-        text      = _outgoing_action_text(action)
+        text      = extract_text(action["segments"]).strip()
         full_text = text
         if source_plugin == AGENT_PLUGIN:
             # 群友常常只引用结果接着说；记不下这条，就认不出那是在跟小青说话。
@@ -433,10 +390,11 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
         chat_id = event_chat_id(event)
         state   = bound_state(context)
         async with chat_lock(chat_id):
-            result_message_id = action.get(ACTION_RESULT_MESSAGE_ID_KEY)
+            result_message_id = action.get("result_message_id")
             local_id          = allocate_local_id(chat_id)
             state.memory_store.append(
                 chat_id,
+                route         = event_route(event),
                 role          = "assistant",
                 name          = configured_bot_name(context),
                 message_id    = result_message_id,
@@ -455,7 +413,7 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
                         source   = source_plugin,
                         local_id = local_id,
                         text     = full_text,
-                        images   = image_paths(_outgoing_action_params(action).get("message")),
+                        images   = image_paths(action["segments"]),
                     ),
                 )
             log.info(
@@ -486,11 +444,7 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
                 backing = recent_scheduled_lines(chat_id),
             )
     except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="xiaoqing_chat.observe_outgoing",
-        )
+        log_public_error(context, exc, component="xiaoqing_chat.observe_outgoing")
         return
 
 
@@ -577,8 +531,8 @@ def _spawn_expression_reflection(context, hctx: HandlerContext) -> None:
             context              = context,
             expr_store           = state.bw_expr_store,
             tracker_store        = state.bw_tracker_store,
-            operator_user_id     = int(reflection.operator_user_id),
-            operator_group_id    = int(reflection.operator_group_id),
+            operator_user_id     = reflection.operator_user_id,
+            operator_group_id    = reflection.operator_group_id,
             min_interval_seconds = float(reflection.min_interval_seconds),
             ask_per_check        = int(reflection.ask_per_check),
         )
@@ -675,10 +629,7 @@ def _apply_routine(event: dict[str, Any], hctx: HandlerContext) -> float:
 
 
 async def _prepare_smalltalk_turn(
-    clean_text: str,
-    event: dict[str, Any],
-    context,
-    hctx: HandlerContext,
+    clean_text: str, event: dict[str, Any], context, hctx: HandlerContext
 ) -> PreparedSmalltalkTurn | None:
     """重建有效输入并完成召唤判断与回复门控；本轮不该回复时返回 None。"""
 
@@ -733,9 +684,7 @@ async def _prepare_smalltalk_turn(
         force_reason      = attention.force_reason,
         brain_chat_active = is_brain_chat_active(runtime, is_private),
         mood_text         = _refresh_mood_state(
-            runtime,
-            state,
-            availability=str(event.get("_xc_routine_availability") or "free"),
+            runtime, state, availability=str(event.get("_xc_routine_availability") or "free")
         ),
     )
 
@@ -769,11 +718,7 @@ async def _yields_to_follow_up(
 
 
 async def _maybe_reply_smalltalk(
-    clean_text: str,
-    event: dict[str, Any],
-    context,
-    *,
-    hctx: HandlerContext | None = None,
+    clean_text: str, event: dict[str, Any], context, *, hctx: HandlerContext | None = None
 ) -> list[dict[str, Any]]:
     """协调闲聊门控、限流、生成和投递确认。
 
@@ -816,7 +761,7 @@ async def _reply_with_chat(
     """在生成名额内生成并投递聊天回复；``deciding`` 是同时进行的 agent 判断。"""
 
     runtime    = hctx.runtime
-    user_scope = str(event.get("user_id") or "anonymous")
+    user_scope = scoped_owner(channel_name(), event["user_id"])
     try:
         async with hctx.state.generation_limiter.admit(
             chat_id                    = hctx.chat_id,
@@ -832,12 +777,7 @@ async def _reply_with_chat(
                 # 生成比 agent 的判断先完成，而 agent 要接手：这次的聊天回复不发。
                 return []
             return await finalize_smalltalk_turn(
-                prepared,
-                generated,
-                event,
-                context,
-                hctx,
-                started_at=started_at,
+                prepared, generated, event, context, hctx, started_at=started_at
             )
     except GenerationLimitExceeded as exc:
         log.info(
@@ -852,3 +792,50 @@ async def _reply_with_chat(
         if not prepared.forced or str(exc) == CHAT_SUPERSEDED:
             return []
         return segments(GENERATION_BUSY_REPLY)
+
+
+# 应完这一声，同一个人这么久以内说的下一句算在接着跟她说。
+NAME_CALL_FOLLOW_SECONDS = 60.0
+
+_last_reply: dict[str, str] = {}
+
+
+def _pick(replies: list[str], chat_id: str) -> str:
+    """随机挑一句；有得选时不和这个会话上一次用的那句重复。"""
+
+    choices = [reply for reply in replies if reply != _last_reply.get(chat_id)] or replies
+    text    = random.choice(choices)
+    if len(_last_reply) > 512:
+        _last_reply.clear()
+    _last_reply[chat_id] = text
+    return text
+
+
+async def call_bot_name_only(request: PluginRequest, context: Any) -> Segments:
+    """Core 在只喊名字、只 @ 她时调用：一句预设短应答，发出后记进聊天记录。"""
+
+    event = request.event
+    try:
+        runtime = load_runtime(context)
+        replies = [str(item).strip() for item in runtime.cfg.bot_name_only_replies]
+        replies = [item for item in replies if item] or list(DEFAULT_BOT_NAME_ONLY_REPLIES)
+        chat_id = event_chat_id(request.event)
+        carry_attention(event, seconds=NAME_CALL_FOLLOW_SECONDS)
+        if sender_has_follow_up(event, context):
+            log.info(LogEvent("smalltalk.name_call.yield", chat_id=chat_id))
+            return []
+        async with chat_lock(chat_id):
+            await ensure_user_message_recorded(
+                request.text or f"@{configured_bot_name(context)}",
+                event,
+                context,
+                runtime,
+                state=bound_state(context),
+            )
+        text = _pick(replies, chat_id)
+        log.info(LogEvent("smalltalk.name_call", chat_id=chat_id, text=text))
+        receipt = spoken_line_receipt(context, runtime, chat_id, text)
+        return DeliverySegments(segments(text), receipt)
+    except Exception as exc:
+        log_public_error(context, exc, component="xiaoqing_chat.name_call")
+        return []

@@ -7,12 +7,11 @@ import threading
 
 import pytest
 
-from core.plugin_execution import (
+from core.runtime.plugin_execution import PluginExecutionGate, PluginExecutionPolicy
+from core.sdk.execution import (
     PluginCallbackFatalError,
     PluginExecutionClosed,
-    PluginExecutionGate,
     PluginExecutionOverloaded,
-    PluginExecutionPolicy,
     PluginExecutionTimeout,
     PluginExecutionUnavailable,
     PluginSyncBroker,
@@ -21,7 +20,6 @@ from core.plugin_execution import (
 from tests.helpers.asyncio_tools import BlockingConcurrencyProbe, wait_until
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("mode", "limit", "expected"), [("sequential", 4, 1), ("parallel", 1, 1), ("parallel", 4, 2)]
 )
@@ -39,7 +37,6 @@ async def test_gate_bounds_parallel_plugin_callbacks(mode, limit, expected):
     assert probe.maximum_active == expected
 
 
-@pytest.mark.asyncio
 async def test_close_cancels_active_and_queued_work_then_rejects_new_work():
     gate    = PluginExecutionGate("sequential")
     entered = asyncio.Event()
@@ -61,7 +58,6 @@ async def test_close_cancels_active_and_queued_work_then_rejects_new_work():
         await gate.run(lambda: asyncio.sleep(0))
 
 
-@pytest.mark.asyncio
 async def test_callback_completion_does_not_consume_same_turn_caller_cancellation():
     gate   = PluginExecutionGate("sequential")
     caller = None
@@ -78,12 +74,8 @@ async def test_callback_completion_does_not_consume_same_turn_caller_cancellatio
     assert (await gate.close()).drained
 
 
-@pytest.mark.asyncio
 async def test_timeout_quarantines_callback_that_ignores_cancellation():
-    gate = PluginExecutionGate(
-        "sequential",
-        policy=PluginExecutionPolicy(timeout_seconds=0.1),
-    )
+    gate = PluginExecutionGate("sequential", policy=PluginExecutionPolicy(timeout_seconds=0.1))
     ignored_cancel = asyncio.Event()
     release        = asyncio.Event()
     finished       = asyncio.Event()
@@ -110,7 +102,6 @@ async def test_timeout_quarantines_callback_that_ignores_cancellation():
     await gate.run(lambda: asyncio.sleep(0))
 
 
-@pytest.mark.asyncio
 async def test_sync_callbacks_use_bounded_shared_executor():
     started    = threading.Event()
     release    = threading.Event()
@@ -136,15 +127,11 @@ async def test_sync_callbacks_use_bounded_shared_executor():
     await asyncio.gather(*tasks)
 
 
-@pytest.mark.asyncio
 async def test_sync_timeout_tracks_real_future_and_close_reports_undrained_work():
     gate = PluginExecutionGate(
         "sequential",
-        plugin_name = "blocking-sync",
-        policy      = PluginExecutionPolicy(
-            timeout_seconds       = 0.1,
-            drain_timeout_seconds = 0.1,
-        ),
+        plugin_name="blocking-sync",
+        policy=PluginExecutionPolicy(timeout_seconds=0.1, drain_timeout_seconds=0.1),
     )
     started                 = threading.Event()
     release                 = threading.Event()
@@ -183,14 +170,9 @@ async def test_sync_timeout_tracks_real_future_and_close_reports_undrained_work(
     assert side_effects == ["finished"]
 
 
-@pytest.mark.asyncio
 async def test_cancelled_sync_callback_poison_blocks_sequential_overlap_until_thread_ends():
     gate = PluginExecutionGate(
-        "sequential",
-        policy=PluginExecutionPolicy(
-            timeout_seconds       = None,
-            drain_timeout_seconds = 0.01,
-        ),
+        "sequential", policy=PluginExecutionPolicy(timeout_seconds=None, drain_timeout_seconds=0.01)
     )
     started  = threading.Event()
     release  = threading.Event()
@@ -218,15 +200,12 @@ async def test_cancelled_sync_callback_poison_blocks_sequential_overlap_until_th
     assert await gate.run(lambda: asyncio.sleep(0, result="safe")) == "safe"
 
 
-@pytest.mark.asyncio
-async def test_gate_admission_queue_overflow_is_fast_and_bounded() -> None:
+async def test_gate_admission_queue_overflow_is_fast_and_bounded():
     gate = PluginExecutionGate(
         "parallel",
         plugin_name = "bounded",
         policy      = PluginExecutionPolicy(
-            timeout_seconds       = None,
-            parallel_limit        = 1,
-            admission_queue_limit = 1,
+            timeout_seconds=None, parallel_limit=1, admission_queue_limit=1
         ),
     )
     entered = asyncio.Event()
@@ -253,8 +232,7 @@ async def test_gate_admission_queue_overflow_is_fast_and_bounded() -> None:
     await asyncio.gather(first, second)
 
 
-@pytest.mark.asyncio
-async def test_global_sync_queue_limit_bounds_many_plugin_backlog() -> None:
+async def test_global_sync_queue_limit_bounds_many_plugin_backlog():
     broker = PluginSyncBroker(max_workers=1, global_queue_limit=1)
     policy = PluginExecutionPolicy(timeout_seconds=None)
     gates = [
@@ -291,13 +269,9 @@ async def test_global_sync_queue_limit_bounds_many_plugin_backlog() -> None:
         await broker.close(timeout_seconds=1)
 
 
-@pytest.mark.asyncio
-async def test_cancelled_queued_sync_callback_never_runs_or_accumulates_work() -> None:
+async def test_cancelled_queued_sync_callback_never_runs_or_accumulates_work():
     broker = PluginSyncBroker(max_workers=1, global_queue_limit=1)
-    policy = PluginExecutionPolicy(
-        timeout_seconds = None,
-        parallel_limit  = 3,
-    )
+    policy = PluginExecutionPolicy(timeout_seconds=None, parallel_limit=3)
     gate = PluginExecutionGate("parallel", plugin_name="cancel", policy=policy, sync_broker=broker)
     started          = threading.Event()
     release          = threading.Event()
@@ -341,8 +315,7 @@ async def test_cancelled_queued_sync_callback_never_runs_or_accumulates_work() -
         await broker.close(timeout_seconds=1)
 
 
-@pytest.mark.asyncio
-async def test_queued_sync_timeout_never_executes_late_side_effect() -> None:
+async def test_queued_sync_timeout_never_executes_late_side_effect():
     broker = PluginSyncBroker(max_workers=1, global_queue_limit=4)
     gate_a = PluginExecutionGate(
         "parallel",
@@ -386,8 +359,7 @@ async def test_queued_sync_timeout_never_executes_late_side_effect() -> None:
         await broker.close(timeout_seconds=1)
 
 
-@pytest.mark.asyncio
-async def test_running_sync_timeout_retains_own_slot_without_blocking_other_plugin() -> None:
+async def test_running_sync_timeout_retains_own_slot_without_blocking_other_plugin():
     broker = PluginSyncBroker(max_workers=2, global_queue_limit=4)
     gate_a = PluginExecutionGate(
         "parallel",
@@ -417,8 +389,7 @@ async def test_running_sync_timeout_retains_own_slot_without_blocking_other_plug
         assert await gate_a.run(lambda: asyncio.sleep(0, result="available")) == "available"
         assert (
             await asyncio.wait_for(
-                gate_b.run(lambda: offload_plugin_sync(lambda: "healthy")),
-                timeout=0.5,
+                gate_b.run(lambda: offload_plugin_sync(lambda: "healthy")), timeout=0.5
             )
             == "healthy"
         )
@@ -430,8 +401,7 @@ async def test_running_sync_timeout_retains_own_slot_without_blocking_other_plug
         await broker.close(timeout_seconds=1)
 
 
-@pytest.mark.asyncio
-async def test_closed_gate_allows_sync_lifecycle_callback_but_rejects_detached_scope() -> None:
+async def test_closed_gate_allows_sync_lifecycle_callback_but_rejects_detached_scope():
     broker = PluginSyncBroker(max_workers=2, global_queue_limit=4)
     gate = PluginExecutionGate(
         "parallel",
@@ -451,10 +421,7 @@ async def test_closed_gate_allows_sync_lifecycle_callback_but_rejects_detached_s
     child = await gate.run(spawn_detached)
     await gate.close()
     assert (
-        await gate.run(
-            lambda: offload_plugin_sync(lambda: "shutdown"),
-            allow_closed=True,
-        )
+        await gate.run(lambda: offload_plugin_sync(lambda: "shutdown"), allow_closed=True)
         == "shutdown"
     )
     child_release.set()
@@ -464,8 +431,7 @@ async def test_closed_gate_allows_sync_lifecycle_callback_but_rejects_detached_s
     await broker.close(timeout_seconds=1)
 
 
-@pytest.mark.asyncio
-async def test_many_plugin_gates_share_fixed_broker_thread_bound() -> None:
+async def test_many_plugin_gates_share_fixed_broker_thread_bound():
     prefix = "shared-broker-bound-test"
 
     def broker_threads() -> list[threading.Thread]:
@@ -475,10 +441,7 @@ async def test_many_plugin_gates_share_fixed_broker_thread_bound() -> None:
     policy = PluginExecutionPolicy(timeout_seconds=None)
     gates = [
         PluginExecutionGate(
-            "parallel",
-            plugin_name = f"plugin-{index}",
-            policy      = policy,
-            sync_broker = broker,
+            "parallel", plugin_name=f"plugin-{index}", policy=policy, sync_broker=broker
         )
         for index in range(20)
     ]
@@ -514,8 +477,7 @@ async def test_many_plugin_gates_share_fixed_broker_thread_bound() -> None:
     assert broker_threads() == []
 
 
-@pytest.mark.asyncio
-async def test_sync_fatal_reaches_the_plugin_caller() -> None:
+async def test_sync_fatal_reaches_the_plugin_caller():
     gate = PluginExecutionGate("parallel", policy=PluginExecutionPolicy(timeout_seconds=None))
     expected = SystemExit("immediate fatal")
 
@@ -527,8 +489,7 @@ async def test_sync_fatal_reaches_the_plugin_caller() -> None:
     assert captured.value.original is expected
 
 
-@pytest.mark.asyncio
-async def test_timed_out_broker_close_auto_shuts_executor_after_late_callback() -> None:
+async def test_timed_out_broker_close_auto_shuts_executor_after_late_callback():
     broker = PluginSyncBroker(max_workers=1, global_queue_limit=4)
     gate = PluginExecutionGate(
         "parallel",
@@ -559,16 +520,13 @@ async def test_timed_out_broker_close_auto_shuts_executor_after_late_callback() 
     assert (await gate.close()).drained is True
 
 
-@pytest.mark.asyncio
-async def test_gate_close_physically_cancels_queued_sync_job_before_worker_release() -> None:
+async def test_gate_close_physically_cancels_queued_sync_job_before_worker_release():
     broker = PluginSyncBroker(max_workers=1, global_queue_limit=4)
     gate = PluginExecutionGate(
         "parallel",
         plugin_name = "close-queued",
         policy      = PluginExecutionPolicy(
-            timeout_seconds       = None,
-            parallel_limit        = 3,
-            drain_timeout_seconds = 0.01,
+            timeout_seconds=None, parallel_limit=3, drain_timeout_seconds=0.01
         ),
         sync_broker=broker,
     )
@@ -603,8 +561,6 @@ async def test_gate_close_physically_cancels_queued_sync_job_before_worker_relea
     finally:
         release.set()
         await asyncio.gather(
-            running,
-            *([queued] if queued is not None else []),
-            return_exceptions=True,
+            running, *([queued] if queued is not None else []), return_exceptions=True
         )
         await broker.close(timeout_seconds=1)

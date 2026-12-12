@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 KEEP_DAYS = 14
@@ -21,8 +22,7 @@ def bump(state: dict[str, Any], day: str, counts: Mapping[str, float]) -> None:
     days: dict[str, dict[str, float]] = state.setdefault("stats", {})
     row                               = days.setdefault(day, {})
     for key, value in counts.items():
-        if value:
-            row[key] = row.get(key, 0) + value
+        row[key] = row.get(key, 0) + value
     for old in sorted(days)[:-KEEP_DAYS]:
         del days[old]
 
@@ -36,9 +36,15 @@ def record_session(
         "episodes"                   : outcome.episodes,
         "terms_seen"                 : outcome.terms,
     }
+    prior = state.get("stats", {}).get(day, {})
     for key in _DETAIL_KEYS:
         value = outcome.details.get(key)
-        if isinstance(value, (int, float)) and value:
+        if choice == "thread_continue" and key in ("rounds", "findings"):
+            # 当天已有缺少明细的研究时，整天的总量仍然未知。
+            if prior.get("session.thread_continue") and f"{choice}.{key}" not in prior:
+                continue
+            value = outcome.details.get(key, 0)
+        if isinstance(value, (int, float)):
             counts[f"{choice}.{key}"] = float(value)
     bump(state, day, counts)
 
@@ -65,3 +71,47 @@ def stats_text(state: dict[str, Any]) -> str:
     if not days:
         return "还没有运行计数。"
     return "\n".join(f"{day}：{summary(state, day)}" for day in sorted(days, reverse=True))
+
+
+DAY               = 86400.0
+DAY_ROLLOVER_HOUR = 5
+
+
+def life_date(moment: datetime) -> date:
+    return (moment - timedelta(hours=DAY_ROLLOVER_HOUR)).date()
+
+
+def day_key(moment: datetime) -> str:
+    return life_date(moment).strftime("%Y-%m-%d")
+
+
+def episode_day(episode: dict[str, Any], tz: tzinfo | None) -> str:
+    """经历属于她的哪一天：按时间戳现算（经历上不另存日子，免得和时间戳对不上）。"""
+
+    return day_key(datetime.fromtimestamp(float(episode["at"]), tz))
+
+
+FAIL_THRESHOLD     = 2
+UNRELIABLE_SECONDS = 6 * 3600
+UNRELIABLE_FACTOR  = 0.2
+
+
+def record_source(state: dict[str, Any], source: str, ok: bool, now: float) -> None:
+    """同一来源连续失败 ≥2 次：6 小时内权重 ×0.2，之后自动恢复。不重试、不绕过风控。"""
+
+    health = state.setdefault("source_health", {}).setdefault(source, {"fails": 0, "until": 0.0})
+    if ok:
+        health["fails"] = 0
+        return
+    if health.get("until", 0.0) and now >= float(health["until"]):
+        health["fails"], health["until"] = 0, 0.0  # 上次惩罚已过期，从头数
+    health["fails"] = int(health.get("fails", 0)) + 1
+    if health["fails"] >= FAIL_THRESHOLD:
+        health["until"] = now + UNRELIABLE_SECONDS
+
+
+def health_factor(state: dict[str, Any], source: str, now: float) -> float:
+    health = state.get("source_health", {}).get(source)
+    if health and now < float(health.get("until", 0.0)):
+        return UNRELIABLE_FACTOR
+    return 1.0

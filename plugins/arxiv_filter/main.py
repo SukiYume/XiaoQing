@@ -6,6 +6,8 @@
 范围时删掉它的反馈文件。
 """
 
+from __future__ import annotations
+
 import asyncio
 import datetime
 import importlib
@@ -19,31 +21,31 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from core.constants import now_in_configured_timezone
-from core.delivery import (
+from core.sdk.delivery import (
     DeliveryReceipt,
     DeliverySegments,
     ScheduledBroadcastError,
     ScheduledDelivery,
+    command_result,
     scheduled_broadcast,
 )
-from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import (
-    PluginContextProtocol,
+from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import (
     Segments,
     atomic_write_text,
-    bounded_external_text,
     has_companion,
     offer_material,
     run_sync,
     segments,
 )
-from core.public_errors import log_public_error
+from core.sdk.public_errors import log_public_error
+from core.shared.constants import now_in_configured_timezone
+from core.shared.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
+from core.shared.log import LogEvent
+from core.shared.text import bounded_external_text
 
 from . import feedback
-from .codex_summary import extract_arxiv_links, schedule_codex_summary
 from .utils import (
     ARXIV_ABS_URL_PREFIX,
     NO_PAPERS_MARKER,
@@ -156,11 +158,7 @@ async def _latest_arxiv_source_date(context: PluginContextProtocol) -> str | Non
     try:
         raw_date = await run_sync(_check_arxiv_update_date)
     except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="arxiv_filter.source_date",
-        )
+        log_public_error(context, exc, component="arxiv_filter.source_date")
         return None
     source_date = _normalize_source_date(raw_date)
     if raw_date is not None and source_date is None:
@@ -168,9 +166,7 @@ async def _latest_arxiv_source_date(context: PluginContextProtocol) -> str | Non
     return source_date
 
 
-def _load_inference(
-    context: PluginContextProtocol | None = None,
-) -> InferenceFunction | None:
+def _load_inference(context: PluginContextProtocol | None = None) -> InferenceFunction | None:
     """首次调用时导入推理模块并缓存推理函数；缺少依赖时返回 None。"""
     global _inference_func
 
@@ -222,15 +218,16 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if raw_args.lower() in {"help", "帮助"}:
             return segments(_HELP_TEXT)
         unknown = bounded_external_text(raw_args, max_chars=32, suffix="…")
-        return segments(f"未知命令: {unknown}\n输入 /arxiv help 查看帮助")
+        return command_result(f"未知命令: {unknown}\n输入 /arxiv help 查看帮助", "error")
 
     source_date = await _latest_arxiv_source_date(context)
     message, _papers = await _run_filter(
         context,
-        allow_codex_sidecar = context.capabilities.codex_arxiv_summary is not None,
-        source_date         = source_date,
+        allow_codex_sidecar=context.capabilities.services.get("codex.enqueue_arxiv_summary")
+        is not None,
+        source_date=source_date,
     )
-    return message
+    return command_result(message, "completed" if _papers is not None else "error")
 
 
 async def _record_feedback(context: PluginContextProtocol, args: str) -> Segments:
@@ -243,12 +240,12 @@ async def _record_feedback(context: PluginContextProtocol, args: str) -> Segment
     parts   = args.split()
     verdict = VERDICTS.get(parts[1].casefold()) if len(parts) == 2 else None
     if verdict is None:
-        return segments("用法: /arxiv feedback <序号或 arXiv 编号> <相关|不相关>")
+        return command_result("用法: /arxiv feedback <序号或 arXiv 编号> <相关|不相关>", "error")
     data_dir = Path(context.data_dir)
     paper    = await run_sync(feedback.find_candidate, data_dir, parts[0])
     if paper is None:
-        return segments(
-            f"没找到 {parts[0][:32]}：序号按最近一天的推荐列表数，编号只认筛出过的论文。"
+        return command_result(
+            f"没找到 {parts[0][:32]}：序号按最近一天的推荐列表数，编号只认筛出过的论文。", "error"
         )
 
     scope = context.principal.scope
@@ -263,7 +260,7 @@ async def _record_feedback(context: PluginContextProtocol, args: str) -> Segment
     await run_sync(feedback.record_feedback, data_dir, scope, entry)
     log.info(LogEvent("feedback.recorded", scope=scope, verdict=verdict))
     judged = "相关" if verdict == "relevant" else "不相关"
-    return segments(f"记下了：《{paper['title']}》{judged}。之后递给这里的论文会按反馈重排。")
+    return command_result(f"记下了：《{paper['title']}》{judged}。之后递给这里的论文会按反馈重排。")
 
 
 async def feedback_summary(
@@ -273,6 +270,10 @@ async def feedback_summary(
 
     del payload
     return await run_sync(feedback.verdict_counts, Path(context.data_dir), context.principal.scope)
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    return feedback.migrate_owner(context.data_dir, migration)
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:
@@ -452,12 +453,6 @@ def _load_update_status(data_dir: str | Path) -> dict[str, object]:
         raise _StatusFileError("无法读取 arXiv 投递状态") from exc
 
 
-def _save_update_status(data_dir: str | Path, status: Mapping[str, object]) -> None:
-    atomic_write_text(
-        _get_status_file_path(data_dir), json.dumps(status, ensure_ascii=False, indent=2)
-    )
-
-
 def _should_send_today(data_dir: str | Path, business_date: str) -> bool:
     """按调用方已经解析好的配置时区日期检查发送状态。"""
 
@@ -517,7 +512,9 @@ def _mark_sent_today(
                 previous_day = datetime.date.fromisoformat(recorded)
                 if previous_day > day or (key == "last_sent_date" and previous_day == day):
                     return
-        _save_update_status(data_dir, status)
+        atomic_write_text(
+            _get_status_file_path(data_dir), json.dumps(status, ensure_ascii=False, indent=2)
+        )
 
 
 def _track_delivery(
@@ -562,9 +559,7 @@ async def _offer_scopes(context: PluginContextProtocol) -> list[str]:
     listed  = options.get("offer_scopes", ())
     entries = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
     scopes  = [target.scope for target in context.principal.delivery_targets]
-    scopes += [
-        entry for entry in entries if isinstance(entry, str) and feedback.SCOPE_RE.fullmatch(entry)
-    ]
+    scopes += [entry for entry in entries if isinstance(entry, str) and feedback.valid_scope(entry)]
     scopes += await run_sync(feedback.feedback_scopes, Path(context.data_dir))
     return list(dict.fromkeys(scopes))
 
@@ -662,8 +657,7 @@ async def _offer_papers(
 
 
 async def _check_arxiv_update(
-    context: PluginContextProtocol,
-    is_final_check: bool = False,
+    context: PluginContextProtocol, is_final_check: bool = False
 ) -> Segments:
     """按配置时区检查。列表交由回执确认，待补递的素材只读取当日快照。"""
     offers_only = _scheduled_without_delivery_targets(context)
@@ -729,3 +723,47 @@ async def _check_arxiv_update(
                 asyncio.create_task(run_sync(_release_claim, data_dir, today)), cancellation
             )
         cancellation.raise_if_requested()
+
+
+_ARXIV_ABS_LINK_RE = re.compile(r"https://arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5})(?:v\d+)?")
+
+
+def extract_arxiv_links(text: str) -> list[str]:
+    links: list[str] = []
+    for match in _ARXIV_ABS_LINK_RE.finditer(text):
+        links.append(f"{ARXIV_ABS_URL_PREFIX}{match.group(1)}")
+    return list(dict.fromkeys(links))
+
+
+def schedule_codex_summary(
+    context: PluginContextProtocol, *, date: str, links: list[str]
+) -> asyncio.Task[None] | None:
+    if not links:
+        log.info(LogEvent("codex_summary.skip", reason_code="no_links", date=date))
+        return None
+
+    async def _runner() -> None:
+        try:
+            log.info(
+                LogEvent(
+                    "codex_summary.enqueue",
+                    date    = date,
+                    links   = len(links),
+                    targets = len(context.principal.delivery_targets),
+                )
+            )
+            service = context.capabilities.services.get("codex.enqueue_arxiv_summary")
+            if service is None:
+                log.warning(LogEvent("codex_summary.skip", reason_code="capability_unavailable"))
+                return
+            # 返回值是给用户看的中文结果；新任务的任务号由 codex 插件的 summary.queued 记录。
+            await service({"date": date, "links": links})
+            log.info(LogEvent("codex_summary.enqueued"))
+        except Exception as exc:
+            log_public_error(context, exc, component="arxiv_filter.codex_enqueue")
+
+    tasks = context.state.setdefault("arxiv_background_tasks", set())
+    task  = asyncio.create_task(_runner())
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return task

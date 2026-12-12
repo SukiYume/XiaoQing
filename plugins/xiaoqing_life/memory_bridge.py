@@ -13,8 +13,8 @@ import asyncio
 import logging
 from typing import Any
 
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
+from core.sdk.interfaces import PluginContextProtocol
+from core.shared.log import LogEvent
 
 from .config import LifeConfig
 from .knowledge import VERIFIED
@@ -28,13 +28,7 @@ CURSOR_KEY     = "memory_cursor"
 _CHUNK         = 40
 _TIMEOUT       = 5.0
 _DIARY_KEEP    = 56
-_SOURCE_LABELS = {
-    "bili" : "B站",
-    "zhihu": "知乎",
-    "weibo": "微博",
-    "wiki" : "维基",
-    "baike": "百科",
-}
+_SOURCE_LABELS = {"bili": "B站", "zhihu": "知乎", "weibo": "微博", "wiki": "维基", "baike": "百科"}
 
 
 def _source_label(source: str) -> str:
@@ -107,9 +101,11 @@ def learning_op(row: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | None:
         "kind"       : "world.learning",
         "key"        : str(row["id"]),
         "text"       : (f"关于{topic}：{text}" if topic else text)[:160],
-        "observed_at": float(row.get("created_at") or 0.0),
-        "keep_days"  : cfg.learning_keep_days,
-        "data"       : {
+        "observed_at": max(
+            float(row.get(key) or 0) for key in ("created_at", "corrected_at", "checked_at")
+        ),
+        "keep_days": cfg.learning_keep_days,
+        "data"     : {
             "topic"   : topic,
             "verified": row.get("confidence") == VERIFIED,
             "sources" : int(row.get("sources") or 0),
@@ -134,7 +130,8 @@ def pending_ops(store: LifeStore, cfg: LifeConfig, cursor: float) -> list[dict[s
     ops += [
         learning_op(row, cfg)
         for row in store.learnings
-        if float(row.get("created_at") or 0) > cursor
+        if max(float(row.get(key) or 0) for key in ("created_at", "corrected_at", "checked_at"))
+        > cursor
     ]
     return [op for op in ops if op is not None]
 

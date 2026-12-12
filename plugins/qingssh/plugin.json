@@ -4,11 +4,7 @@
     "description": "SSH远程控制插件 - 通过多轮对话管理SSH连接和执行命令，支持 ~/.ssh/config 与 showimg 远端图片批量查看",
     "capabilities": ["execution_timeout_exempt"],
     "services": [
-        {
-            "name": "qingssh.agent_command",
-            "callback": "agent_command_service",
-            "callers": ["xiaoqing_agent"]
-        }
+        {"name": "qingssh.agent_command", "callback": "agent_command_service"}
     ],
     "commands": [
         {

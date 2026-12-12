@@ -18,7 +18,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from .shared import InferenceParams
 
@@ -116,9 +116,7 @@ def load_model_and_tokenizer(model_path: str, device: torch.device):
 
 
 def run_transformers_inference(
-    params: InferenceParams,
-    data: pd.DataFrame,
-    device: torch.device,
+    params: InferenceParams, data: pd.DataFrame, device: torch.device
 ) -> tuple[list[float], list[int]]:
     """执行 BERT 类推理，根据 input_mode 自动决定是否使用 abstract。"""
     model, tokenizer = load_model_and_tokenizer(os.path.realpath(params.model_path), device)

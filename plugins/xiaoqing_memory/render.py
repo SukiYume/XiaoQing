@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 
 from .model import DAY as _DAY
-from .model import SECTION_TITLES, Event, Note, Page, PageLine
+from .model import SECTION_TITLES, Event, Note, Page, PageLine, supported
 from .text import similarity
 
 # 写“最近”的小节：这里的事过了两周还没再提起，就标出是多久以前说的。
@@ -45,10 +45,9 @@ def stale(notes: Iterable[Note], now: float, stale_days: int) -> bool:
 
 
 def date_passed(notes: Sequence[Note], now: float) -> bool:
-    """依据的事都写着日子，而且日子都过了。"""
+    """任意一条依据的截止时间已经过去。"""
 
-    ends = [note.ends_at() for note in notes]
-    return bool(ends) and all(ends) and max(ends) <= now
+    return any(0 < note.ends_at() <= now for note in notes)
 
 
 def time_mark(section: str, notes: Sequence[Note], now: float, stale_days: int) -> str:
@@ -147,6 +146,8 @@ def page_lines(
             continue
         title = SECTION_TITLES.get(section, section)
         for line in page.sections.get(section, ()):
+            if not supported(line.note_ids, notes, now, section):
+                continue
             marks = line_marks(section, line, notes, now, stale_days, where)
             text  = f"- [{title}] {line.text}{marks}"
             result.append((section, text, line))

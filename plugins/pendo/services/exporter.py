@@ -4,7 +4,7 @@ Pendo Markdown 导出服务。
 聊天端只提供导出（导入由 Web 端的传输流程完成）：
 - `/pendo export <filename> [range] [type]`
 - 生成单个 Markdown 档案文件
-- 由上层命令处理器负责将文件通过 OneBot 发给 QQ 用户
+- 由上层命令处理器负责将文件通过通道发给用户
 """
 
 from __future__ import annotations
@@ -17,20 +17,17 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from core.log import LogEvent
-from core.plugin_base import atomic_write_text
+from core.sdk.address import owner_scope
+from core.sdk.plugin_base import atomic_write_text
+from core.shared.log import LogEvent
 
 from ..models.item import get_item_type_value
 from ..utils.currency import currency_label
 from ..utils.error_handlers import error_result, success_result
 from ..utils.formatters import PRIORITY_NAMES, collection_node_title
 from ..utils.identifiers import new_internal_id, public_id
-from ..utils.time_utils import (
-    CALENDAR_RANGE_KEYWORDS,
-    TimezoneHelper,
-    parse_search_date_range,
-)
-from ..utils.tokens import shell_tokens
+from ..utils.time_utils import CALENDAR_RANGE_KEYWORDS, TimezoneHelper, parse_search_date_range
+from ..utils.validators import shell_tokens
 
 if TYPE_CHECKING:
     from .db import Database
@@ -43,7 +40,7 @@ _EXPORT_TIMEZONE: ContextVar[tzinfo] = ContextVar(
 
 def _sanitize_user_id(user_id: str) -> str:
     """清洗用户 ID，避免路径遍历。"""
-    return re.sub(r"[^a-zA-Z0-9_-]", "_", user_id)
+    return owner_scope(user_id)
 
 
 _MAX_EXPORT_STEM_CHARS  = 80
@@ -158,7 +155,7 @@ class ExporterService:
         counts   = self._build_counts(items)
         markdown = self._render_markdown_document(user_id, items, params, counts)
         atomic_write_text(file_path, markdown)
-        # OneBot 按路径读取文件；并发同名导出各自持有一次上传的快照。
+        # 通道按路径读取文件；并发同名导出各自持有一次上传的快照。
         upload_path = self._export_root / ".uploads" / f"{new_internal_id()}.md" if upload else None
         if upload_path is not None:
             atomic_write_text(upload_path, markdown)
@@ -240,12 +237,7 @@ class ExporterService:
     def _parse_range_spec(self, token: str | None) -> dict[str, Any]:
         normalized = (token or "").strip()
         if not normalized or normalized.lower() in self._ALL_WORDS:
-            return {
-                "status"    : "success",
-                "start_date": None,
-                "end_date"  : None,
-                "label"     : "全部时间",
-            }
+            return {"status": "success", "start_date": None, "end_date": None, "label": "全部时间"}
 
         start_date, end_date = parse_search_date_range(
             normalized, TimezoneHelper.now(_EXPORT_TIMEZONE.get()).replace(tzinfo=None)
@@ -264,11 +256,7 @@ class ExporterService:
         normalized = (token or "").strip()
         if not normalized:
             types = list(self._TYPE_ORDER)
-            return {
-                "status": "success",
-                "types" : types,
-                "label" : "全部类型",
-            }
+            return {"status": "success", "types": types, "label": "全部类型"}
 
         parts = [part.strip().lower() for part in re.split(r"[,，+/|]", normalized) if part.strip()]
         if not parts:
@@ -291,18 +279,10 @@ class ExporterService:
 
         ordered = [item_type for item_type in self._TYPE_ORDER if item_type in selected]
         label   = "、".join(self._TYPE_LABELS[item_type] for item_type in ordered)
-        return {
-            "status": "success",
-            "types" : ordered,
-            "label" : label,
-        }
+        return {"status": "success", "types": ordered, "label": label}
 
     def _collect_items(
-        self,
-        user_id: str,
-        selected_types: list[str],
-        start_date: str | None,
-        end_date: str | None,
+        self, user_id: str, selected_types: list[str], start_date: str | None, end_date: str | None
     ) -> list[Any]:
         items: list[Any] = []
         start_dt         = self._parse_datetime(start_date)
@@ -374,11 +354,7 @@ class ExporterService:
         return counts
 
     def _render_markdown_document(
-        self,
-        user_id: str,
-        items: list[Any],
-        params: dict[str, Any],
-        counts: dict[str, int],
+        self, user_id: str, items: list[Any], params: dict[str, Any], counts: dict[str, int]
     ) -> str:
         now = TimezoneHelper.now(_EXPORT_TIMEZONE.get()).isoformat(timespec="seconds")
         sections: list[str] = []
@@ -406,15 +382,7 @@ class ExporterService:
                 f"| {self._TYPE_LABELS[item_type]} (`{self._TYPE_EXPORT_NAMES[item_type]}`) | "
                 f"{counts[item_type]} | {self._TYPE_SUMMARY_HINTS[item_type]} |"
             )
-        header.extend(
-            [
-                "",
-                "---",
-                "",
-                "## 目录",
-                "",
-            ]
-        )
+        header.extend(["", "---", "", "## 目录", ""])
 
         for item_type in self._TYPE_ORDER:
             if counts[item_type] <= 0:
@@ -434,19 +402,13 @@ class ExporterService:
                 continue
             sections.append(self._render_type_section(item_type, type_items))
 
-        footer = [
-            "---",
-            "",
-            "_由 Pendo 导出生成。此文件为静态快照，不会随原始数据自动同步。_",
-            "",
-        ]
+        footer = ["---", "", "_由 Pendo 导出生成。此文件为静态快照，不会随原始数据自动同步。_", ""]
 
         return "\n".join(header + sections + footer)
 
     def _render_type_section(self, item_type: str, items: list[Any]) -> str:
         sorted_items = sorted(
-            items,
-            key=lambda item: self._get_sort_datetime(item, item_type) or datetime.min,
+            items, key=lambda item: self._get_sort_datetime(item, item_type) or datetime.min
         )
         blocks = [
             f"## {self._TYPE_LABELS[item_type]}",
@@ -761,20 +723,12 @@ class ExporterService:
         return f"P{level} / {name}" if name else str(raw)
 
     def _format_task_status(self, value: Any) -> str:
-        mapping = {
-            "open"     : "待处理",
-            "done"     : "已完成",
-            "cancelled": "已取消",
-        }
-        raw = getattr(value, "value", value)
+        mapping = {"open": "待处理", "done": "已完成", "cancelled": "已取消"}
+        raw     = getattr(value, "value", value)
         return mapping.get(str(raw), self._value_or_dash(raw))
 
     def _format_transaction_type(self, value: Any) -> str:
-        mapping = {
-            "income"  : "收入",
-            "expense" : "支出",
-            "transfer": "转账",
-        }
+        mapping = {"income": "收入", "expense": "支出", "transfer": "转账"}
         return mapping.get(str(value), self._value_or_dash(value))
 
     def _format_ledger_amount(

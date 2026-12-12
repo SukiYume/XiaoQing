@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
 
 import pytest
 
 from plugins.pendo.services.db import Database
+from tests.helpers.pendo_test_support import insert_item
 
 try:
     from plugins.pendo.web.auth import generate_widget_token
@@ -121,12 +121,12 @@ def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_widget_summary_returns_agenda_and_task_panel(client: Any, temp_db: Database) -> None:
+def test_widget_summary_returns_agenda_and_task_panel(client, db):
     """任务板块同时返回三十天议程与聚焦待办。"""
 
     owner_id = "u-widget"
-    _seed_widget_data(temp_db, owner_id)
-    token = generate_widget_token(owner_id, db=temp_db)
+    _seed_widget_data(db, owner_id)
+    token = generate_widget_token(owner_id, db=db)
 
     res = client.get(
         "/api/widget/summary",
@@ -156,10 +156,7 @@ def test_widget_summary_returns_agenda_and_task_panel(client: Any, temp_db: Data
     assert data["links"]["tasks"] == "#/tasks"
 
 
-def test_widget_calendar_sync_returns_gap_and_full_unbounded_item_list(
-    client: Any,
-    temp_db: Database,
-) -> None:
+def test_widget_calendar_sync_returns_gap_and_full_unbounded_item_list(client, db):
     """日历同步窗口包含两次运行间的历史缺口，且不受五条摘要上限约束。"""
 
     owner_id = "u-widget-calendar-gap"
@@ -167,39 +164,31 @@ def test_widget_calendar_sync_returns_gap_and_full_unbounded_item_list(
         ["2026-08-01", "2026-08-03", "2026-08-05", "2026-08-07", "2026-08-09", "2026-08-11"],
         start=1,
     ):
-        temp_db.insert_item(
-            {
-                "id"        : f"calendar-gap-{index}",
-                "owner_id"  : owner_id,
-                "type"      : "event",
-                "title"     : f"补齐日程 {index}",
-                "start_time": f"{day}T10:00:00",
-                "end_time"  : f"{day}T11:00:00",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "event",
+            f"补齐日程 {index}",
+            id         = f"calendar-gap-{index}",
+            start_time = f"{day}T10:00:00",
+            end_time   = f"{day}T11:00:00",
         )
-    temp_db.insert_item(
-        {
-            "id"        : "calendar-outside",
-            "owner_id"  : owner_id,
-            "type"      : "event",
-            "title"     : "窗口外日程",
-            "start_time": "2026-09-16T10:00:00",
-        }
+    insert_item(
+        db, owner_id, "event", "窗口外日程", id="calendar-outside", start_time="2026-09-16T10:00:00"
     )
-    temp_db.insert_item(
-        {
-            "id"        : "calendar-other-owner",
-            "owner_id"  : "u-widget-calendar-other",
-            "type"      : "event",
-            "title"     : "其他用户日程",
-            "start_time": "2026-08-05T12:00:00",
-        }
+    insert_item(
+        db,
+        "u-widget-calendar-other",
+        "event",
+        "其他用户日程",
+        id         = "calendar-other-owner",
+        start_time = "2026-08-05T12:00:00",
     )
 
     response = client.get(
         "/api/widget/calendar",
         params={"start_date": "2026-07-31", "end_date": "2026-09-14"},
-        headers=_headers(generate_widget_token(owner_id, db=temp_db)),
+        headers=_headers(generate_widget_token(owner_id, db=db)),
     )
 
     assert response.status_code == 200
@@ -223,15 +212,15 @@ def test_widget_calendar_sync_returns_gap_and_full_unbounded_item_list(
     ],
 )
 def test_calendar_response_supplies_absolute_account_timezone_window(
-    client, temp_db, timezone, day, hours
+    client, db, timezone, day, hours
 ):
     """返回用户本地自然日的绝对边界，覆盖夏令时两种切换。"""
     owner = "calendar-window-timezone"
-    temp_db.update_user_settings(owner, {"timezone": timezone})
+    db.update_user_settings(owner, {"timezone": timezone})
     response = client.get(
         "/api/widget/calendar",
         params={"start_date": day, "end_date": day},
-        headers=_headers(generate_widget_token(owner, db=temp_db)),
+        headers=_headers(generate_widget_token(owner, db=db)),
     )
     assert response.status_code == 200
     data = response.json()["data"]
@@ -243,40 +232,35 @@ def test_calendar_response_supplies_absolute_account_timezone_window(
     assert (end - start).total_seconds() == hours * 3600
 
 
-def test_widget_calendar_sync_uses_item_identity_instead_of_title_and_time(
-    client: Any,
-    temp_db: Database,
-) -> None:
+def test_widget_calendar_sync_uses_item_identity_instead_of_title_and_time(client, db):
     """同名同刻条目全部返回，同一跨天条目只返回一次。"""
 
     owner_id = "u-widget-calendar-identity"
     for event_id, location in (("same-time-a", "A 楼"), ("same-time-b", "B 楼")):
-        temp_db.insert_item(
-            {
-                "id"        : event_id,
-                "owner_id"  : owner_id,
-                "type"      : "event",
-                "title"     : "同步会议",
-                "start_time": "2026-08-10T10:00:00",
-                "end_time"  : "2026-08-10T11:00:00",
-                "location"  : location,
-            }
+        insert_item(
+            db,
+            owner_id,
+            "event",
+            "同步会议",
+            id         = event_id,
+            start_time = "2026-08-10T10:00:00",
+            end_time   = "2026-08-10T11:00:00",
+            location   = location,
         )
-    temp_db.insert_item(
-        {
-            "id"        : "cross-day",
-            "owner_id"  : owner_id,
-            "type"      : "event",
-            "title"     : "跨天出差",
-            "start_time": "2026-08-11T10:00:00",
-            "end_time"  : "2026-08-13T18:00:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "跨天出差",
+        id         = "cross-day",
+        start_time = "2026-08-11T10:00:00",
+        end_time   = "2026-08-13T18:00:00",
     )
 
     response = client.get(
         "/api/widget/calendar",
         params={"start_date": "2026-08-10", "end_date": "2026-08-13"},
-        headers=_headers(generate_widget_token(owner_id, db=temp_db)),
+        headers=_headers(generate_widget_token(owner_id, db=db)),
     )
 
     assert response.status_code == 200
@@ -297,56 +281,38 @@ def test_widget_calendar_sync_uses_item_identity_instead_of_title_and_time(
         ("0001-01-01", "9999-12-31"),
     ],
 )
-def test_widget_calendar_sync_rejects_invalid_ranges(
-    client: Any,
-    temp_db: Database,
-    start_date: str,
-    end_date: str,
-) -> None:
+def test_widget_calendar_sync_rejects_invalid_ranges(client, db, start_date: str, end_date: str):
     response = client.get(
         "/api/widget/calendar",
         params={"start_date": start_date, "end_date": end_date},
-        headers=_headers(generate_widget_token("u-widget-calendar-invalid", db=temp_db)),
+        headers=_headers(generate_widget_token("u-widget-calendar-invalid", db=db)),
     )
 
     assert response.status_code == 422
 
 
-def test_widget_all_section_includes_every_panel_and_overdue_summary(
-    temp_db: Database,
-) -> None:
+def test_widget_all_section_includes_every_panel_and_overdue_summary(db):
     """全量模式一次返回三个板块，并在待办副摘要中显示逾期数。"""
 
     owner_id = "u-widget-all"
-    _seed_widget_data(temp_db, owner_id)
-    temp_db.insert_item(
-        {
-            "id"       : "task-overdue",
-            "owner_id" : owner_id,
-            "type"     : "task",
-            "title"    : "逾期任务",
-            "status"   : "open",
-            "plan_date": "2026-03-24",
-        }
+    _seed_widget_data(db, owner_id)
+    insert_item(
+        db, owner_id, "task", "逾期任务", id="task-overdue", status="open", plan_date="2026-03-24"
     )
 
-    data = widget_api.build_widget_summary(
-        temp_db, owner_id, section="all", now="2026-03-25T09:30:00"
-    )
+    data = widget_api.build_widget_summary(db, owner_id, section="all", now="2026-03-25T09:30:00")
 
     assert data["section"] == "all"
     assert list(data["panels"]) == ["tasks", "ledger", "notes"]
     assert "1 项逾期" in data["panels"]["tasks"]["summary"]["secondary"]
 
 
-def test_widget_summary_supports_ledger_notes_and_auto_sections(
-    client: Any, temp_db: Database
-) -> None:
+def test_widget_summary_supports_ledger_notes_and_auto_sections(client, db):
     """财务、笔记和按小时轮换的自动板块都保持公开响应形状。"""
 
     owner_id = "u-widget-sections"
-    _seed_widget_data(temp_db, owner_id)
-    token = generate_widget_token(owner_id, db=temp_db)
+    _seed_widget_data(db, owner_id)
+    token = generate_widget_token(owner_id, db=db)
 
     ledger_res = client.get(
         "/api/widget/summary",
@@ -385,51 +351,43 @@ def test_widget_summary_supports_ledger_notes_and_auto_sections(
 
 @pytest.mark.parametrize(
     "params",
-    [
-        {"section": "unknown"},
-        {"section": "x" * 17},
-        {"now": "not-a-time"},
-        {"now": "2" * 65},
-    ],
+    [{"section": "unknown"}, {"section": "x" * 17}, {"now": "not-a-time"}, {"now": "2" * 65}],
 )
 def test_widget_endpoint_rejects_invalid_or_oversized_query_values(
-    client: Any,
-    temp_db: Database,
-    params: dict[str, str],
-) -> None:
+    client, db, params: dict[str, str]
+):
     """板块和时间查询在数据库工作前以 422 关闭失败。"""
 
     response = client.get(
         "/api/widget/summary",
         params=params,
-        headers=_headers(generate_widget_token("u-widget-invalid-query", db=temp_db)),
+        headers=_headers(generate_widget_token("u-widget-invalid-query", db=db)),
     )
 
     assert response.status_code == 422
 
 
-def test_widget_ledger_panel_marks_transfer_transactions(temp_db: Database) -> None:
+def test_widget_ledger_panel_marks_transfer_transactions(db):
     """转账条目使用中性箭头，不伪装成收入或支出。"""
 
     owner_id = "u-widget-transfer"
-    _seed_widget_data(temp_db, owner_id)
-    temp_db.insert_item(
-        {
-            "id"                  : "ledger_transfer",
-            "owner_id"            : owner_id,
-            "type"                : "ledger",
-            "title"               : "转到储蓄卡",
-            "amount"              : 1200,
-            "transaction_type"    : "transfer",
-            "ledger_category"     : "转账",
-            "ledger_date"         : "2026-03-22",
-            "account_name"        : "现金",
-            "counter_account_name": "储蓄卡",
-        }
+    _seed_widget_data(db, owner_id)
+    insert_item(
+        db,
+        owner_id,
+        "ledger",
+        "转到储蓄卡",
+        id                   = "ledger_transfer",
+        amount               = 1200,
+        transaction_type     = "transfer",
+        ledger_category      = "转账",
+        ledger_date          = "2026-03-22",
+        account_name         = "现金",
+        counter_account_name = "储蓄卡",
     )
 
     data = widget_api.build_widget_summary(
-        temp_db, owner_id, section="ledger", now="2026-03-25T09:30:00"
+        db, owner_id, section="ledger", now="2026-03-25T09:30:00"
     )
     transfer = next(item for item in data["panel"]["items"] if item["title"] == "转到储蓄卡")
 
@@ -437,12 +395,12 @@ def test_widget_ledger_panel_marks_transfer_transactions(temp_db: Database) -> N
     assert transfer["amount_text"] == "↔ ¥1200"
 
 
-def test_widget_token_is_limited_to_widget_endpoint(client: Any, temp_db: Database) -> None:
+def test_widget_token_is_limited_to_widget_endpoint(client, db):
     """小组件 token 只能访问小组件端点。"""
 
     owner_id = "u-widget-locked"
-    _seed_widget_data(temp_db, owner_id)
-    token = generate_widget_token(owner_id, db=temp_db)
+    _seed_widget_data(db, owner_id)
+    token = generate_widget_token(owner_id, db=db)
 
     widget_res = client.get(
         "/api/widget/summary",
@@ -456,23 +414,17 @@ def test_widget_token_is_limited_to_widget_endpoint(client: Any, temp_db: Databa
     assert "Widget token" in dashboard_res.json()["message"]
 
 
-def test_revoked_widget_token_is_rejected_by_http_dependency(
-    client: Any,
-    temp_db: Database,
-) -> None:
-    token = generate_widget_token("u-widget-revoked", db=temp_db)
-    assert temp_db.revoke_widget_tokens("u-widget-revoked") == 1
+def test_revoked_widget_token_is_rejected_by_http_dependency(client, db):
+    token = generate_widget_token("u-widget-revoked", db=db)
+    assert db.revoke_widget_tokens("u-widget-revoked") == 1
 
-    response = client.get(
-        "/api/widget/summary",
-        headers=_headers(token),
-    )
+    response = client.get("/api/widget/summary", headers=_headers(token))
 
     assert response.status_code == 401
     assert "revoked" in response.json()["message"]
 
 
-def test_widget_endpoint_rejects_missing_auth(client: Any) -> None:
+def test_widget_endpoint_rejects_missing_auth(client):
     """未认证请求不能读取小组件数据。"""
 
     res = client.get("/api/widget/summary")

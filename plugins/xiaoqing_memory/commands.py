@@ -7,10 +7,11 @@ from collections import Counter
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from core.interfaces import PluginContextProtocol
-from core.router import format_command_catalog, get_context_command_root
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.router import format_command_catalog, get_context_command_root
 
-from .model import GLOBAL, SECTION_TITLES, Page
+from .model import GLOBAL, SECTION_TITLES, Page, actor_id
+from .recall import live_page, visible_notes
 from .render import ago
 from .scopes import SELF_SUBJECT, group_subject, person_subject, valid_scope
 from .store import MemoryStore
@@ -74,8 +75,13 @@ def render_page(page: Page) -> str:
 
 def page_text(store: MemoryStore, scope: str, who: str) -> str:
     if not valid_scope(scope):
-        return "范围写成 global、g<群号> 或 u<QQ号>。"
-    pages = store.pages(scope)
+        return "范围写成 global 或完整的会话标识，例如 g-4-demo-gq2tm、u-4-demo-gezdg。"
+    notes = visible_notes(store, scope)
+    pages = {
+        subject: found
+        for subject, stored in store.pages(scope).items()
+        if (found := live_page(stored, notes, scope))
+    }
     if not who:
         if not pages:
             return f"{scope} 还没有页面。"
@@ -83,10 +89,10 @@ def page_text(store: MemoryStore, scope: str, who: str) -> str:
             f"{subject}：{page.brief or '（无简介）'}（{page.char_count()} 字）"
             for subject, page in sorted(pages.items())
         )
-    subject = {
-        "group": group_subject(scope),
-        "self" : SELF_SUBJECT,
-    }.get(who, person_subject(int(who)) if who.isdigit() else who)
+    person  = actor_id(GLOBAL, who)
+    subject = {"group": group_subject(scope), "self": SELF_SUBJECT}.get(
+        who, person_subject(person) if person and not who.startswith("person:") else who
+    )
     page = pages.get(subject)
     return render_page(page) if page else f"{scope} 里没有 {subject} 的页面。"
 

@@ -2,18 +2,26 @@
 CommandRouter 单元测试
 """
 
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from core.router import (
+from core.runtime.models import PluginManifest
+from core.sdk.message import PluginRequest
+from core.sdk.router import (
     CommandCatalogNode,
     CommandConflictError,
+    CommandInvocation,
     CommandRouter,
     CommandSpec,
     build_command_catalog_node,
     resolve_catalog_invocation,
 )
+from tests.helpers.plugin_manager_test_support import load_production_catalog
 
 
 @pytest.fixture
@@ -58,12 +66,7 @@ class TestCommandRouter:
             pytest.param("回显 测试内容", "测试内容", id="chinese-trigger"),
         ],
     )
-    def test_register_and_resolve_basic(
-        self,
-        router: CommandRouter,
-        text: str,
-        expected_args: str,
-    ):
+    def test_register_and_resolve_basic(self, router: CommandRouter, text: str, expected_args: str):
         """已注册命令的任一触发词都能解析出命令和参数"""
         spec = make_spec("echo", ["echo", "回显"])
         router.register(spec)
@@ -74,7 +77,6 @@ class TestCommandRouter:
         assert result[1] == expected_args
 
     def test_resolve_no_match(self, router: CommandRouter):
-        """测试无匹配命令"""
         spec = make_spec("echo", ["echo"])
         router.register(spec)
 
@@ -82,7 +84,6 @@ class TestCommandRouter:
         assert result is None
 
     def test_resolve_empty_args(self, router: CommandRouter):
-        """测试无参数命令"""
         spec = make_spec("help", ["help", "帮助"])
         router.register(spec)
 
@@ -92,7 +93,6 @@ class TestCommandRouter:
         assert result[1] == ""
 
     def test_longer_trigger_priority(self, router: CommandRouter):
-        """测试长触发词优先匹配（同优先级下）"""
         spec1 = make_spec("dict", ["dict", "字典"])
         spec2 = make_spec("dict_add", ["dict_add", "字典添加"])
         router.register(spec1)
@@ -105,7 +105,6 @@ class TestCommandRouter:
         assert result[1] == "new_word"
 
     def test_clear_plugin(self, router: CommandRouter):
-        """测试清除插件命令"""
         spec1 = make_spec("cmd1", ["cmd1"], plugin="plugin_a")
         spec2 = make_spec("cmd2", ["cmd2"], plugin="plugin_b")
         router.register(spec1)
@@ -117,10 +116,7 @@ class TestCommandRouter:
         assert router.resolve("cmd1") is None
         assert router.resolve("cmd2") is not None
 
-    def test_replace_plugin_swaps_only_one_complete_generation(
-        self,
-        router: CommandRouter,
-    ):
+    def test_replace_plugin_swaps_only_one_complete_generation(self, router: CommandRouter):
         old_first = make_spec("old_first", ["old_first"], plugin="plugin_a")
         old_second = make_spec("old_second", ["old_second"], plugin="plugin_a")
         unrelated = make_spec("other", ["other"], plugin="plugin_b")
@@ -138,8 +134,7 @@ class TestCommandRouter:
         assert router.resolve("other") == (unrelated, "")
 
     def test_register_rejects_equal_priority_trigger_conflict_without_mutation(
-        self,
-        router: CommandRouter,
+        self, router: CommandRouter
     ):
         first = make_spec("first", ["exec"], plugin="plugin_a", priority=10)
         second = make_spec("second", ["exec"], plugin="plugin_b", priority=10)
@@ -153,8 +148,7 @@ class TestCommandRouter:
         assert router.resolve("exec") == (first, "")
 
     def test_replace_rejects_conflict_and_preserves_previous_generation(
-        self,
-        router: CommandRouter,
+        self, router: CommandRouter
     ):
         existing = make_spec("existing", ["exec"], plugin="plugin_a", priority=10)
         old = make_spec("old", ["old"], plugin="plugin_b", priority=10)
@@ -189,10 +183,7 @@ class TestCommandRouter:
         assert catalog[0].aliases == ("回显",)
         assert catalog[0].usage == "/echo"
 
-    def test_get_command_catalog_preserves_explicit_recursive_catalog(
-        self,
-        router: CommandRouter,
-    ):
+    def test_get_command_catalog_preserves_explicit_recursive_catalog(self, router: CommandRouter):
         spec  = make_spec("echo", ["echo"])
         child = CommandCatalogNode(
             code      = "test.echo.raw",
@@ -218,10 +209,7 @@ class TestCommandRouter:
         catalog = router.get_command_catalog()
 
         assert catalog == (spec.catalog,)
-        assert tuple(node.code for node in catalog[0].walk()) == (
-            "test.echo",
-            "test.echo.raw",
-        )
+        assert tuple(node.code for node in catalog[0].walk()) == ("test.echo", "test.echo.raw")
         assert catalog[0].to_dict()["subcommands"][0]["aliases"] == ["原样"]
 
     def test_admin_only_command_keeps_bot_admin_permission(self, router: CommandRouter):
@@ -314,3 +302,258 @@ def test_empty_trigger_matches_neither_empty_nor_nonempty_text(router):
     router.register(make_spec("test", [""]))
     assert router.resolve("") is None
     assert router.resolve("test") is None
+
+
+def test_shipped_aliases_resolve_to_their_plugin_and_permission():
+    router = load_production_catalog().router
+    for command, owner in (
+        ("exec echo stable", "shell"),
+        ("py print(1)", "jupyter"),
+        ("shell echo ok", "shell"),
+        ("qingpet help", "qingpet"),
+        ("宠物 帮助", "qingpet"),
+        ("pet help", "qingpet"),
+    ):
+        resolved = router.resolve(command)
+        assert resolved is not None and resolved[0].plugin == owner
+    assert router.resolve("exec echo stable")[0].catalog.permission == "bot_admin"
+
+
+def _resolve_example(router: CommandRouter, example: str) -> tuple[CommandSpec, CommandInvocation]:
+    resolved = router.resolve(example.strip().lstrip("/"))
+    assert resolved is not None, f"目录样例未命中任何顶层命令: {example}"
+    spec, args = resolved
+    assert spec.catalog is not None
+    return spec, resolve_catalog_invocation(spec.catalog, args)
+
+
+def test_every_plugin_exposes_a_complete_recursive_command_contract():
+    """每个用户命令都必须有稳定码、用法以及正常/错误样例。"""
+
+    fixture = load_production_catalog()
+    nodes   = tuple(node for root in fixture.roots for node in root.walk())
+    assert nodes
+    codes = [node.code for node in nodes]
+    assert len(codes) == len(set(codes)), "稳定命令码必须全局唯一"
+    assert len(nodes) > len(fixture.roots), "目录不能退化成只有顶层入口"
+
+    for root in fixture.roots:
+        assert root.path == (root.name,)
+        for node in root.walk():
+            assert node.usage.strip(), f"{node.code} 缺少 usage"
+            assert node.examples, f"{node.code} 缺少正常样例"
+            assert node.invalid_examples, f"{node.code} 缺少错误样例"
+
+            for example in node.examples:
+                spec, invocation = _resolve_example(fixture.router, example)
+                assert spec.catalog is root, f"{node.code} 的样例路由到了其他根命令"
+                assert node.code in {selected.code for selected in invocation.chain}, (
+                    f"{node.code} 的正常样例没有经过该目录节点: {example}"
+                )
+
+            for example in node.invalid_examples:
+                spec, invocation = _resolve_example(fixture.router, example)
+                assert spec.catalog is root, f"{node.code} 的错误样例路由到了其他根命令"
+                assert invocation.root is root
+
+
+def test_sensitive_command_surfaces_declare_their_boundaries():
+    """个人数据入口由发布目录声明私聊边界；本机与服务器执行入口群里也能用，但只给 Bot 管理员。"""
+
+    fixture = load_production_catalog()
+    for root in fixture.roots:
+        if root.plugin == "pendo":
+            assert root.contexts == ("private",), root.code
+        if root.plugin in {"shell", "jupyter", "qingssh", "codex"}:
+            assert root.permission == "bot_admin", root.code
+            assert root.contexts == ("private", "group"), root.code
+
+    nodes = {node.code: node for root in fixture.roots for node in root.walk()}
+    # Minecraft 群里所有人都能聊天和看在线玩家；连接、断开和原样服务器命令只给 Bot 管理员。
+    for code in ("minecraft.mc.say", "minecraft.mc.tell", "minecraft.mc.list", "minecraft.mc"):
+        assert nodes[code].permission == "public", code
+        assert nodes[code].contexts == ("private", "group"), code
+    for code in (
+        "minecraft.mc.connect",
+        "minecraft.mc.disconnect",
+        "minecraft.mc.run",
+        "minecraft.mcconnect",
+        "minecraft.mcdisconnect",
+    ):
+        assert nodes[code].permission == "bot_admin", code
+
+    private_paper_prefixes = (
+        "ads_paper.paper.note",
+        "ads_paper.paper.writing",
+        "ads_paper.paper.topics",
+        "ads_paper.paper.deadline",
+        "ads_paper.paper.daily",
+        "ads_paper.paper.ref_add",
+        "ads_paper.paper.refs",
+    )
+    for code, node in nodes.items():
+        if code.startswith(private_paper_prefixes):
+            assert node.contexts == ("private",), code
+
+    for code in (
+        "ads_paper.paper.search",
+        "ads_paper.paper.author",
+        "ads_paper.paper.abstract",
+        "ads_paper.paper.stats",
+        "ads_paper.paper.journal",
+        "ads_paper.paper.cite",
+        "ads_paper.paper.cite-network",
+        "ads_paper.paper.related",
+        "ads_paper.paper.summarize",
+    ):
+        assert nodes[code].contexts == ("private", "group"), code
+
+    for code in ("bot_core.set_secret", "bot_core.get_secret"):
+        assert nodes[code].contexts == ("private",), code
+
+
+async def test_help_plugin_and_stable_code_queries_cover_the_same_catalog():
+    """公开 JSON 帮助逐页列出可路由节点，稳定码查询返回该命令树。"""
+
+    from plugins.bot_core import main as bot_core
+
+    roots = load_production_catalog().roots
+    context = SimpleNamespace(get_command_catalog=lambda: roots)
+
+    async def query_codes(query: str) -> list[str]:
+        codes = []
+        page  = 1
+        while True:
+            request = PluginRequest(command="help", args=f"json {query} page {page}")
+            response = await bot_core.handle(request, context)
+            payload  = json.loads(response[0]["data"]["text"])
+            assert payload["page"] == page
+            codes.extend(node["code"] for node in payload["commands"])
+            if page == payload["total_pages"]:
+                return codes
+            page += 1
+
+    for plugin in dict.fromkeys(root.plugin for root in roots):
+        expected = [node for root in roots if root.plugin == plugin for node in root.walk()]
+        assert await query_codes(plugin) == [node.code for node in expected]
+        for node in expected:
+            assert await query_codes(node.code) == [child.code for child in node.walk()]
+
+
+@pytest.mark.parametrize(
+    "query,code",
+    [
+        ("pendo 记账 add", "pendo.pendo.ledger.add"),
+        ("米家 接口", "xiaoai.xiaoai.接口"),
+        ("/米家/调用", "xiaoai.xiaoai.调用"),
+    ],
+)
+async def test_help_resolves_aliases_at_every_level(query, code):
+    from plugins.bot_core import main as bot_core
+
+    context = SimpleNamespace(get_command_catalog=lambda: load_production_catalog().roots)
+    result = await bot_core.handle(PluginRequest(command="help", args=f"json {query}"), context)
+    assert json.loads(result[0]["data"]["text"])["commands"][0]["code"] == code
+
+
+def test_agent_exact_help_preserves_every_published_parameter_and_example():
+    from plugins.xiaoqing_agent.tools import catalog_lines
+
+    fixture = load_production_catalog()
+    context = SimpleNamespace(get_command_catalog=lambda: fixture.roots, principal=None)
+    for root in fixture.roots:
+        if root.plugin in {"xiaoqing_agent", "xiaoqing_chat"}:
+            continue
+        for node in root.walk():
+            text = "\n".join(catalog_lines(context, " ".join(node.path)))
+            assert node.usage in text and node.help_text in text, node.code
+            assert all(example in text for example in node.examples), node.code
+    text = "\n".join(catalog_lines(context, "pendo 记账 add"))
+    assert "currency:" in text and "remark:" in text and "cat:" in text
+    assert "pendo.pendo.ledger.edit" not in text
+
+
+async def test_mobile_help_progressively_discloses_real_pendo_catalog():
+    import unicodedata
+
+    from plugins.bot_core import main as bot_core
+
+    roots = load_production_catalog().roots
+    context = SimpleNamespace(get_command_catalog=lambda: roots)
+
+    async def help_text(query):
+        result = await bot_core.handle(PluginRequest(command="help", args=query), context)
+        return result[0]["data"]["text"]
+
+    overview = await help_text("pendo")
+    assert "/pendo event" in overview and "/pendo event add" not in overview
+    branch = await help_text("pendo todo")
+    assert "/pendo todo add" in branch and "pendo.pendo.todo.add" not in branch
+    detail = await help_text("pendo todo add")
+    assert "/pendo todo add [内容]" in detail and "pendo.pendo.todo.add" in detail
+    for root in roots:
+        for node in root.walk():
+            if not node.children:
+                continue
+            menu = await help_text(" ".join(node.path))
+            for line in menu.splitlines():
+                if line.startswith(("▸ ", "• ", "  ")):
+                    width = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in line)
+                    assert width <= bot_core.HELP_MOBILE_LINE_WIDTH, node.code
+
+
+def _manifest_with(**node: Any) -> dict[str, Any]:
+    return {
+        "name"    : "demo",
+        "commands": [
+            {
+                "name"       : "demo",
+                "triggers"   : ["demo"],
+                "help"       : "示例",
+                "subcommands": [
+                    {"name": "record", "help": "记一条", "usage": "/demo record", **node}
+                ],
+            }
+        ],
+    }
+
+
+def test_only_leaf_commands_inherit_the_effect_their_parent_declares():
+    """叶子命令随父命令；命令组只算自己写的：组的处理器可能按参数自己分发，不能借子命令当成查询。"""
+
+    declared = _manifest_with()
+    group    = {"name": "sub", "help": "一组", "usage": "/demo sub", "subcommands": []}
+    group["subcommands"].append({"name": "leaf", "help": "叶子", "usage": "/demo sub leaf"})
+    declared["commands"][0]["effect"] = "read"
+    declared["commands"][0]["subcommands"].append(group)
+    root = build_command_catalog_node("demo", declared["commands"][0], root=True)
+    record, sub = root.children
+    assert (root.effect, record.effect, sub.effect, sub.children[0].effect) == (
+        "read",
+        "read",
+        None,
+        None,
+    )
+    group["effect"] = "write"
+    sub = build_command_catalog_node("demo", declared["commands"][0], root=True).children[1]
+    assert (sub.effect, sub.children[0].effect) == ("write", "write")
+
+
+def test_every_shipped_command_declares_its_effect():
+    """无人值守时没声明的命令按写处理：发行的每条命令（继承之后）都写明了性质。"""
+
+    for root in load_production_catalog().roots:
+        assert all(node.effect is not None for node in root.walk()), root.code
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"effect": "remove"},
+        # 命令声明里没有定义的字段（例如专用工具的结构化参数）会被拒绝。
+        {"structured_input": {"name": "demo_record", "parameters": {"type": "object"}}},
+    ],
+)
+def test_invalid_command_declarations_are_rejected(node):
+    with pytest.raises(ValueError):
+        PluginManifest.model_validate(_manifest_with(**node))

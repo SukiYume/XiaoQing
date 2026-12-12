@@ -16,19 +16,20 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import ClientSession
 
-from core.ai import AIRequestError
-from core.atomic_store import AtomicJsonStore
-from core.message import PluginRequest
-from core.process_tree import run_process
+from core.sdk.ai import AIRequestError
+from core.sdk.message import PluginRequest
+from core.shared.atomic_store import AtomicJsonStore
+from core.shared.process_tree import run_process
 from plugins.xiaoqing_life import digest, main, video, video_commands
 from plugins.xiaoqing_life.sources import media_http, subtitle
 from plugins.xiaoqing_life.sources import video as media
 from plugins.xiaoqing_life.sources.base import SourceError
 from plugins.xiaoqing_life.sources.deep import depth_of
+from tests.helpers import group_scope, private_scope
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
 from tests.helpers.filesystem_faults import fail_next_write
+from tests.helpers.settings_snapshot import FakeAI
 from tests.helpers.xiaoqing_life_test_support import (
-    FakeAI,
     FakeFetcher,
     at,
     install_fake_media,
@@ -38,7 +39,6 @@ from tests.helpers.xiaoqing_life_test_support import (
 
 BV             = "BV1Poyaz8Ep4"
 LINK           = f"https://www.bilibili.com/video/{BV}/"
-pytestmark     = pytest.mark.asyncio
 REAL_READ_BODY = subtitle.read_body  # 走真实字幕轨道读取的用例要换回它
 # 读完 /life watch 后她自己的整理：感受、那句原话和触动她的一刻都引用第一段语音转写（a1.1）。
 FEEL = {
@@ -174,7 +174,7 @@ async def test_command_completion_feeling_delivery_failure_and_restart(
     text = result.command_outcome.result_text
     assert result.command_outcome.state == "completed" and "木星" in text and "继续阅读" in text
     assert "她的感受：木星条纹好清楚" in text and "让她震撼的：「木星条纹」" in text
-    assert ctx.send_action.call_args.args[0]["params"]["group_id"] == 9
+    assert ctx.send_action.call_args.args[0].target.group_id == "9"
     episode = runtime.store.episodes[-1]
     assert episode["id"] == runtime.watch_job.record["id"] and episode["video"]["audio"]
     assert episode["reaction"] == "木星条纹好清楚" and episode["feeling"] == "like"
@@ -401,15 +401,20 @@ async def test_forget_retry_clears_both_copies_after_a_failed_write(
     """哪一份没写成都抛出；重试（中间重启过也一样）时主备都重写。"""
 
     ctx = make_context(tmp_path)
-    await save_jobs(ctx, "0:42", "0:43")
+    await save_jobs(
+        ctx, f"{private_scope(42)}/{private_scope(42)}", f"{private_scope(43)}/{private_scope(43)}"
+    )
     failed = fail_next_write(monkeypatch, failing)
     with pytest.raises(OSError):
-        await main.forget("u42", ctx)
+        await main.forget(private_scope(42), ctx)
     assert [path.name for path in failed] == [failing]
     if restart:
         ctx.state.clear()
-    await main.forget("u42", ctx)
-    assert job_keys(ctx) == [["0:43"], ["0:43"]]
+    await main.forget(private_scope(42), ctx)
+    assert job_keys(ctx) == [
+        [f"{private_scope(43)}/{private_scope(43)}"],
+        [f"{private_scope(43)}/{private_scope(43)}"],
+    ]
 
 
 @pytest.mark.parametrize("stage", ["read", "send"])
@@ -437,10 +442,13 @@ async def test_forget_stops_the_scopes_running_job_for_good(
     runtime = main.get_runtime(ctx)
     task    = runtime.task
 
-    await main.forget("g42", ctx)
-    assert not task.done() and job_keys(ctx) == [["0:42"], ["0:42"]]
+    await main.forget(group_scope(42), ctx)
+    assert not task.done() and job_keys(ctx) == [
+        ["u-2-qq-gqza/u-2-qq-gqza"],
+        ["u-2-qq-gqza/u-2-qq-gqza"],
+    ]
 
-    await main.forget("u42", ctx)
+    await main.forget(private_scope(42), ctx)
     assert task.cancelled() and not runtime.running
     assert ctx.send_action.await_count == (1 if stage == "send" else 0)
     assert job_keys(ctx) == [[], []]
@@ -468,7 +476,7 @@ async def test_forget_waits_for_a_write_already_in_progress(tmp_path, monkeypatc
     monkeypatch.setattr(AtomicJsonStore, "write_with_backup", slow)
     await main.handle(PluginRequest(command="life", args=f"watch {BV}", event={"user_id": 42}), ctx)
     assert await asyncio.to_thread(writing.wait, 5)
-    forgetting = asyncio.create_task(main.forget("u42", ctx))
+    forgetting = asyncio.create_task(main.forget(private_scope(42), ctx))
     await asyncio.sleep(0.1)
     release.set()
     await forgetting

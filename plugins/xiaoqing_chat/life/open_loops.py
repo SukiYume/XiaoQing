@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from ..utils.wall_clock import format_local
+from .schedule import format_local
 
 
 @dataclass(frozen=True)

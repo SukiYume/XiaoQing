@@ -8,9 +8,10 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from core.delivery import DeliveryReceipt, send_with_receipt
-from core.lifecycle import to_thread_owned
-from core.plugin_base import build_action, load_json, segments, write_json
+from core.sdk.address import channel_name, format_scope, parse_owner_id, peer_text
+from core.sdk.delivery import DeliveryReceipt, send_with_receipt
+from core.sdk.plugin_base import build_action, load_json, segments, write_json
+from core.shared.lifecycle import to_thread_owned
 
 from .bw_expression_store import ExpressionRecord, ExpressionStore
 from .bw_reflect_tracker import ReflectTrackerStore
@@ -45,19 +46,13 @@ def _pick_candidates(items: list[ExpressionRecord], *, max_pick: int) -> list[Ex
     return top[: max(1, int(max_pick))]
 
 
-def _operator_chat_id(operator_user_id: int, operator_group_id: int) -> str:
-    if operator_group_id:
-        return f"g{int(operator_group_id)}"
-    return f"u{int(operator_user_id)}"
-
-
 async def maybe_ask_for_reflection(
     *,
     context,
     expr_store: ExpressionStore,
     tracker_store: ReflectTrackerStore,
-    operator_user_id: int,
-    operator_group_id: int,
+    operator_user_id: int | str,
+    operator_group_id: int | str,
     min_interval_seconds: float,
     ask_per_check: int,
 ) -> int:
@@ -78,7 +73,10 @@ async def maybe_ask_for_reflection(
     if not picks:
         return 0
 
-    op_chat_id = _operator_chat_id(int(operator_user_id), int(operator_group_id))
+    channel, target = parse_owner_id(operator_group_id or operator_user_id)
+    if channel != channel_name():
+        return 0
+    op_chat_id = format_scope(channel, "group" if operator_group_id else "private", target)
 
     sent = 0
     for ex in picks:
@@ -94,8 +92,8 @@ async def maybe_ask_for_reflection(
         segs   = segments(msg)
         action = build_action(
             segs,
-            user_id  = int(operator_user_id) if operator_user_id else None,
-            group_id = int(operator_group_id) if operator_group_id else None,
+            user_id  = None if operator_group_id else peer_text(target),
+            group_id = peer_text(target) if operator_group_id else None,
         )
         if action:
             confirm = partial(

@@ -2,24 +2,22 @@
 
 from __future__ import annotations
 
+import io
 import json
 from typing import Any
 
 import pytest
 
-import tests.helpers.pendo_web_transfer_test_support as _fixture_support
-from plugins.pendo.services.db import Database
 from plugins.pendo.web.api import transfer as transfer_api
 from plugins.pendo.web.auth import issue_login_code
-from tests.helpers.pendo_test_support import reject_inserts
+from plugins.pendo.web.services.transfer_bundle import read_bundle
+from tests.helpers.pendo_test_support import insert_item, reject_inserts
 from tests.helpers.pendo_web_transfer_test_support import (
     OWNER_ID,
     build_raw_bundle,
     build_sample_bundle_bytes,
     build_single_member_manifest,
 )
-
-auth_headers = _fixture_support.auth_headers
 
 
 def _bundle(**groups):
@@ -36,15 +34,12 @@ def _post(client, headers, bundle, **options):
     return client.post(
         "/api/transfer/import/execute",
         content = bundle,
-        headers = {
-            **headers,
-            "X-Transfer-Options": json.dumps(options),
-        },
+        headers = {**headers, "X-Transfer-Options": json.dumps(options)},
     )
 
 
-def test_import_preserves_existing_ids_and_excludes_unselected_types(client, temp_db, auth_headers):
-    temp_db.insert_item({"id": "existing", "owner_id": OWNER_ID, "type": "task", "title": "旧任务"})
+def test_import_preserves_existing_ids_and_excludes_unselected_types(client, db, auth_headers):
+    insert_item(db, OWNER_ID, "task", "旧任务", id="existing")
     bundle = _bundle(
         task=[{"id": "existing", "title": "新任务"}], note=[{"id": "excluded", "title": "笔记"}]
     )
@@ -54,11 +49,11 @@ def test_import_preserves_existing_ids_and_excludes_unselected_types(client, tem
     assert data["results"] == {"inserted": 0, "skipped": 1, "failed": 0}
     (skipped,) = data["details"]["skipped"]
     assert skipped["id"] == "existing" and "同 ID" in skipped["reason"]
-    assert temp_db.get_item("existing", owner_id=OWNER_ID).title == "旧任务"
-    assert temp_db.count_items(OWNER_ID) == 1
+    assert db.get_item("existing", owner_id=OWNER_ID).title == "旧任务"
+    assert db.count_items(OWNER_ID) == 1
 
 
-def test_partial_import_restores_same_relationships_as_full_import(client, temp_db, auth_headers):
+def test_partial_import_restores_same_relationships_as_full_import(client, db, auth_headers):
     bundle = _bundle(
         task = [{"id": "source-task", "title": "任务"}],
         note = [
@@ -70,12 +65,10 @@ def test_partial_import_restores_same_relationships_as_full_import(client, temp_
             }
         ],
     )
-    temp_db.insert_item(
-        {"id": "source-task", "type": "task", "title": "其他用户", "owner_id": "foreign"}
-    )
+    insert_item(db, "foreign", "task", "其他用户", id="source-task")
     blocked = _post(client, auth_headers, bundle, types=["note"])
     assert blocked.status_code == 422 and "source-task" in blocked.json()["message"]
-    assert temp_db.count_items(OWNER_ID) == 0 and temp_db.get_transfer_logs(OWNER_ID) == []
+    assert db.count_items(OWNER_ID) == 0 and db.get_transfer_logs(OWNER_ID) == []
 
     graphs = []
     for owner, selections in (
@@ -95,7 +88,7 @@ def test_partial_import_restores_same_relationships_as_full_import(client, temp_
                 "failed"  : 0,
             }
         assert _import(client, headers, bundle) == {"inserted": 0, "skipped": 2, "failed": 0}
-        items   = temp_db.get_items(owner)
+        items   = db.get_items(owner)
         sources = {item.id: item.context["import"]["source_id"] for item in items}
         note    = next(item for item in items if item.title == "笔记")
         graphs.append(
@@ -108,7 +101,7 @@ def test_partial_import_restores_same_relationships_as_full_import(client, temp_
 
 
 @pytest.mark.parametrize("policy", ["abort", "skip_invalid"])
-def test_duplicate_source_ids_show_lines_and_block_import(client, temp_db, auth_headers, policy):
+def test_duplicate_source_ids_show_lines_and_block_import(client, db, auth_headers, policy):
     bundle = _bundle(
         task=[
             {"id": "same", "title": "一"},
@@ -125,7 +118,7 @@ def test_duplicate_source_ids_show_lines_and_block_import(client, temp_db, auth_
     ]
     rejected = _post(client, auth_headers, bundle, invalid_policy=policy)
     assert rejected.status_code == 422 and rejected.json()["message"]["errors"] == data["errors"]
-    assert temp_db.count_items(OWNER_ID) == 0 and temp_db.get_transfer_logs(OWNER_ID) == []
+    assert db.count_items(OWNER_ID) == 0 and db.get_transfer_logs(OWNER_ID) == []
 
 
 @pytest.mark.parametrize("has_bundle_id", [True, False])
@@ -147,13 +140,13 @@ def test_anonymous_rows_match_their_own_bundle_and_original_line(
     assert _import(client, auth_headers, first) == {"inserted": 0, "skipped": 2, "failed": 0}
 
 
-def test_concurrent_imports_report_committed_skip_list(temp_db):
+def test_concurrent_imports_report_committed_skip_list(db):
     from concurrent.futures import ThreadPoolExecutor
 
     bundle = _task_bundle()
 
     def execute():
-        return transfer_api._execute_import_sync(bundle, {}, OWNER_ID, temp_db, None)["data"]
+        return transfer_api._execute_import_sync(bundle, {}, OWNER_ID, db, None)["data"]
 
     with ThreadPoolExecutor(max_workers=2) as workers:
         first, second = [
@@ -163,53 +156,51 @@ def test_concurrent_imports_report_committed_skip_list(temp_db):
     assert added["results"]["inserted"] == 1
     assert skipped["results"]["skipped"] == 1
     assert skipped["details"]["skipped"][0]["id"] == added["details"]["inserted"][0]["id"]
-    assert temp_db.count_items(OWNER_ID) == 1
+    assert db.count_items(OWNER_ID) == 1
 
 
 @pytest.mark.parametrize("other_owner", [True, False], ids=["another-owner", "soft-deleted"])
 def test_unavailable_id_is_remapped_without_touching_its_owner(
-    client, temp_db, auth_headers, other_owner
+    client, db, auth_headers, other_owner
 ):
     owner = "other-user" if other_owner else OWNER_ID
-    temp_db.insert_item({"id": "external", "owner_id": owner, "type": "task", "title": "旧记录"})
+    insert_item(db, owner, "task", "旧记录", id="external")
     if not other_owner:
-        temp_db.delete_item("external", owner_id=owner)
+        db.delete_item("external", owner_id=owner)
     bundle = _bundle(task=[{"id": "external", "title": "重新导入"}])
     assert _import(client, auth_headers, bundle)["inserted"] == 1
-    (imported,) = temp_db.get_items(OWNER_ID, filters={"type": "task"})
+    (imported,) = db.get_items(OWNER_ID, filters={"type": "task"})
     assert imported.title == "重新导入" and imported.id != "external"
     if other_owner:
-        assert temp_db.get_item("external", owner_id=owner).title == "旧记录"
+        assert db.get_item("external", owner_id=owner).title == "旧记录"
 
 
-def test_five_type_zip_round_trip_to_another_owner(client, temp_db, auth_headers):
+def test_five_type_zip_round_trip_to_another_owner(client, db, auth_headers):
     from tests.helpers.pendo_web_transfer_test_support import seed_items
 
-    seed_items(temp_db)
-    temp_db.insert_item(
-        {
-            "id"              : "usd",
-            "owner_id"        : OWNER_ID,
-            "type"            : "ledger",
-            "title"           : "美元账",
-            "currency"        : "USD",
-            "amount"          : 12.34,
-            "amount_cents"    : 1234,
-            "transaction_type": "expense",
-            "ledger_date"     : "2026-03-08",
-        }
+    seed_items(db)
+    insert_item(
+        db,
+        OWNER_ID,
+        "ledger",
+        "美元账",
+        id               = "usd",
+        currency         = "USD",
+        amount           = 12.34,
+        amount_cents     = 1234,
+        transaction_type = "expense",
+        ledger_date      = "2026-03-08",
     )
-    temp_db.insert_item(
-        {
-            "id"          : "cancelled",
-            "owner_id"    : OWNER_ID,
-            "type"        : "task",
-            "title"       : "行程取消",
-            "status"      : "cancelled",
-            "cancelled_at": "2026-03-07T10:30:00+00:00",
-        }
+    insert_item(
+        db,
+        OWNER_ID,
+        "task",
+        "行程取消",
+        id           = "cancelled",
+        status       = "cancelled",
+        cancelled_at = "2026-03-07T10:30:00+00:00",
     )
-    source   = temp_db.get_items(OWNER_ID)
+    source   = db.get_items(OWNER_ID)
     types    = ["event", "ledger", "note", "diary", "task"]
     response = client.post(
         "/api/transfer/export/download",
@@ -224,7 +215,7 @@ def test_five_type_zip_round_trip_to_another_owner(client, temp_db, auth_headers
     assert login.status_code == 200
     headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
     assert _import(client, headers, bundle) == {"inserted": len(source), "skipped": 0, "failed": 0}
-    copied = temp_db.get_items(owner)
+    copied = db.get_items(owner)
     assert {item.type.value for item in copied} == set(types)
     by_source = {item.context["import"]["source_id"]: item for item in copied}
     assert set(by_source) == {item.id for item in source}
@@ -241,13 +232,11 @@ def test_five_type_zip_round_trip_to_another_owner(client, temp_db, auth_headers
     note = by_source["note_in"]
     assert note.references[0]["id"] == by_source["task_due_in"].id
     assert by_source["event_in"].id in note.related_items
-    assert temp_db.get_item("note_in", owner_id=OWNER_ID).references[0]["id"] == "task_due_in"
+    assert db.get_item("note_in", owner_id=OWNER_ID).references[0]["id"] == "task_due_in"
     assert _import(client, headers, bundle) == {"inserted": 0, "skipped": len(source), "failed": 0}
 
 
-def test_import_execute_restores_event_collection_before_leaf_events(
-    client: Any, temp_db: Database, auth_headers: dict
-):
+def test_import_execute_restores_event_collection_before_leaf_events(client, db, auth_headers):
     bundle_bytes = _bundle(
         event_collection=[
             {
@@ -273,9 +262,7 @@ def test_import_execute_restores_event_collection_before_leaf_events(
     )
 
     inspect_response = client.post(
-        "/api/transfer/import/inspect",
-        headers = auth_headers,
-        content = bundle_bytes,
+        "/api/transfer/import/inspect", headers=auth_headers, content=bundle_bytes
     )
     assert inspect_response.status_code == 200
     inspect_data = inspect_response.json()["data"]
@@ -285,8 +272,8 @@ def test_import_execute_restores_event_collection_before_leaf_events(
     assert any(file["type"] == "event_collection" for file in inspect_data["files"])
 
     assert _import(client, auth_headers, bundle_bytes)["inserted"] == 2
-    (event,) = temp_db.get_items(OWNER_ID, filters={"type": "event"})
-    collection = temp_db.get_event_collection(event.event_collection_id, OWNER_ID)
+    (event,) = db.get_items(OWNER_ID, filters={"type": "event"})
+    collection = db.get_event_collection(event.event_collection_id, OWNER_ID)
     assert collection is not None
     assert collection["title"] == "导入会议"
     assert collection["id"] != "bundle_conf"
@@ -297,18 +284,18 @@ def test_import_execute_restores_event_collection_before_leaf_events(
     assert event.event_collection_kind == "multi_node"
 
 
-def test_audit_failure_rolls_back_rows_and_bundle_marker(client, temp_db, auth_headers):
+def test_audit_failure_rolls_back_rows_and_bundle_marker(client, db, auth_headers):
     # 审计是事务最后一步。此时条目和导入标记都已经尝试写入。
-    trigger = reject_inserts(temp_db, "transfer_logs", "C:/private/db SQL failed")
+    trigger = reject_inserts(db, "transfer_logs", "C:/private/db SQL failed")
     bundle = _bundle(task=[{"id": "t1", "title": "任务一"}, {"id": "t2", "title": "任务二"}])
     response = _post(client, auth_headers, bundle)
     assert response.status_code == 500
     assert "导入事务失败" in response.json()["message"]
     assert "C:/private" not in response.text and "SQL failed" not in response.text
-    assert temp_db.count_items(OWNER_ID) == 0 and temp_db.get_transfer_logs(OWNER_ID) == []
-    temp_db.get_connection().execute(f"DROP TRIGGER {trigger}")
+    assert db.count_items(OWNER_ID) == 0 and db.get_transfer_logs(OWNER_ID) == []
+    db.get_connection().execute(f"DROP TRIGGER {trigger}")
     assert _import(client, auth_headers, bundle)["inserted"] == 2
-    (audit,) = temp_db.get_transfer_logs(OWNER_ID)
+    (audit,) = db.get_transfer_logs(OWNER_ID)
     assert audit["action"] == "import" and audit["record_count"] == 2 and audit["bundle_id"]
 
 
@@ -318,7 +305,7 @@ def test_import_rejects_unavailable_type(client, auth_headers):
     assert "At least one import type" in response.json()["message"]
 
 
-def test_import_rejects_oversized_body(client: Any, auth_headers: dict):
+def test_import_rejects_oversized_body(client, auth_headers):
     """上传超过大小限制的文件应返回 413"""
     # 通过 Content-Length header 触发
     response = client.post(
@@ -339,7 +326,7 @@ def _task_bundle() -> bytes:
     ids=["invalid-utf8", "too-long", "control-character"],
 )
 def test_import_rejects_malformed_filename_header_before_touching_data(
-    client: Any, temp_db: Database, auth_headers: dict, filename: str
+    client, db, auth_headers, filename: str
 ):
     response = client.post(
         "/api/transfer/import/execute",
@@ -348,7 +335,7 @@ def test_import_rejects_malformed_filename_header_before_touching_data(
     )
 
     assert response.status_code == 422
-    assert temp_db.count_items(OWNER_ID, {"type": "task"}) == 0
+    assert db.count_items(OWNER_ID, {"type": "task"}) == 0
 
 
 def _export_all(client: Any, auth_headers: dict) -> bytes:
@@ -361,33 +348,15 @@ def _export_all(client: Any, auth_headers: dict) -> bytes:
     return bytes(response.content)
 
 
-def _import(
-    client: Any,
-    auth_headers: dict,
-    bundle: bytes,
-) -> dict[str, int]:
-    response = client.post(
-        "/api/transfer/import/execute",
-        headers = auth_headers,
-        content = bundle,
-    )
+def _import(client: Any, auth_headers: dict, bundle: bytes) -> dict[str, int]:
+    response = client.post("/api/transfer/import/execute", headers=auth_headers, content=bundle)
     assert response.status_code == 200
     return dict(response.json()["data"]["results"])
 
 
-def test_import_restores_own_backup_without_duplicates(
-    client: Any, temp_db: Database, auth_headers: dict
-):
-    temp_db.insert_item(
-        {
-            "id"      : "own-note",
-            "owner_id": OWNER_ID,
-            "type"    : "note",
-            "title"   : "原笔记",
-            "content" : "正文",
-        }
-    )
-    collection_id = temp_db.create_event_collection(
+def test_import_restores_own_backup_without_duplicates(client, db, auth_headers):
+    insert_item(db, OWNER_ID, "note", "原笔记", id="own-note", content="正文")
+    collection_id = db.create_event_collection(
         {
             "id"        : "own-collection",
             "owner_id"  : OWNER_ID,
@@ -414,15 +383,133 @@ def test_import_restores_own_backup_without_duplicates(
         ],
     )
     bundle = _export_all(client, auth_headers)
-    temp_db.delete_item("own-note", owner_id=OWNER_ID)
+    db.delete_item("own-note", owner_id=OWNER_ID)
 
     results = _import(client, auth_headers, bundle)
 
     # 仍在的日程和集合跳过；删掉的那条笔记从备份里补回来。
     assert results == {"inserted": 1, "skipped": 3, "failed": 0}
-    assert temp_db.count_items(OWNER_ID, {"type": "event"}) == 2
-    assert temp_db.count_items(OWNER_ID, {"type": "note"}) == 1
-    assert len(temp_db.get_collection_events(collection_id, OWNER_ID)) == 2
+    assert db.count_items(OWNER_ID, {"type": "event"}) == 2
+    assert db.count_items(OWNER_ID, {"type": "note"}) == 1
+    assert len(db.get_collection_events(collection_id, OWNER_ID)) == 2
 
     again = _import(client, auth_headers, bundle)
     assert again == {"inserted": 0, "skipped": 4, "failed": 0}
+
+
+def test_transfer_logs_endpoint(client, db, auth_headers):
+    db.log_transfer(
+        owner_id       = OWNER_ID,
+        action         = "export",
+        filename       = "test.pendo.zip",
+        types          = ["task"],
+        record_count   = 5,
+        result_summary = {"counts": {"task": 5}},
+    )
+
+    response = client.get("/api/transfer/logs", headers=auth_headers)
+
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert len(body["logs"]) >= 1
+    assert body["logs"][0]["action"] == "export"
+
+
+def test_import_source_timezone_normalizes_naive_and_aware_datetimes_to_utc():
+    from plugins.pendo.web.services.bundle_import import inspect_bundle_bytes
+
+    bundle = build_sample_bundle_bytes(
+        {
+            "event": [
+                {
+                    "_type"     : "event",
+                    "_schema"   : 2,
+                    "id"        : "tz-event",
+                    "title"     : "DST transition",
+                    "start_time": "2026-03-08T01:30:00",
+                    "end_time"  : "2026-03-08T03:30:00",
+                    "created_at": "2026-03-07T20:00:00-08:00",
+                    "updated_at": "2026-03-08T04:00:00",
+                }
+            ]
+        },
+        timezone_name="America/New_York",
+    )
+
+    _parsed, records, errors = inspect_bundle_bytes(bundle)
+
+    assert errors == []
+    assert records[0]["start_time"] == "2026-03-08T06:30:00+00:00"
+    assert records[0]["end_time"] == "2026-03-08T07:30:00+00:00"
+    assert records[0]["created_at"] == "2026-03-08T04:00:00+00:00"
+    assert records[0]["updated_at"] == "2026-03-08T08:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "local_time,expected_message",
+    [
+        ("2026-03-08T02:30:00", "Nonexistent local time"),
+        ("2026-11-01T01:30:00", "Ambiguous local time"),
+    ],
+)
+def test_import_source_timezone_rejects_unrepresentable_dst_wall_times(
+    local_time: str, expected_message: str
+):
+    from plugins.pendo.web.services.bundle_import import inspect_bundle_bytes
+
+    bundle = build_sample_bundle_bytes(
+        {
+            "event": [
+                {
+                    "_type"     : "event",
+                    "_schema"   : 2,
+                    "id"        : "bad-dst",
+                    "title"     : "bad DST",
+                    "start_time": local_time,
+                }
+            ]
+        },
+        timezone_name="America/New_York",
+    )
+
+    _parsed, records, errors = inspect_bundle_bytes(bundle)
+
+    assert records == []
+    assert len(errors) == 1
+    assert expected_message in errors[0]["message"]
+
+
+def test_all_import_endpoints_reject_total_record_limit_across_files(
+    client, db, auth_headers, monkeypatch
+):
+    from plugins.pendo.web.services import transfer_bundle
+
+    monkeypatch.setattr(transfer_bundle, "MAX_IMPORT_RECORDS", 20_000)
+    tasks  = [{"_type": "task", "_schema": 2} for _ in range(10_001)]
+    notes  = [{"_type": "note", "_schema": 2} for _ in range(10_000)]
+    bundle = build_sample_bundle_bytes({"task": tasks, "note": notes})
+    before = db.get_connection().execute("SELECT COUNT(*) FROM items").fetchone()[0]
+
+    for path in ("/api/transfer/import/inspect", "/api/transfer/import/execute"):
+        response = client.post(path, headers=auth_headers, content=bundle)
+        assert response.status_code == 413, (path, response.text)
+    after = db.get_connection().execute("SELECT COUNT(*) FROM items").fetchone()[0]
+    assert after == before
+
+
+def test_total_record_limit_accepts_exact_boundary_across_files():
+    tasks  = [{"_type": "task", "_schema": 2} for _ in range(10_000)]
+    notes  = [{"_type": "note", "_schema": 2} for _ in range(10_000)]
+    bundle = build_sample_bundle_bytes({"task": tasks, "note": notes})
+
+    parsed = read_bundle(io.BytesIO(bundle))
+
+    assert sum(summary["count"] for summary in parsed.file_summaries) == 20_000
+
+
+@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1"])
+def test_transfer_logs_http_query_constraints_return_422(client, auth_headers, query: str):
+    """HTTP 层在进入数据库前拒绝越界日志分页。"""
+
+    response = client.get(f"/api/transfer/logs?{query}", headers=auth_headers)
+    assert response.status_code == 422

@@ -12,14 +12,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from core.delivery import load_pending
-from core.message import PluginRequest
+from core.sdk.delivery import load_pending
+from core.sdk.message import PluginRequest
 from plugins.chime import main as chime
+from tests.helpers import group_scope
 from tests.helpers.app_test_support import run_targeted_schedule
 from tests.helpers.assertions import logged_events
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import settings_context
 
 
 @pytest.fixture
@@ -27,18 +28,12 @@ def chime_context(tmp_path: Path) -> SimpleNamespace:
     data_dir = tmp_path / "chime-data"
     data_dir.mkdir()
     return SimpleNamespace(
-        data_dir     = data_dir,
-        state        = {},
-        http_session = MagicMock(),
-        request_id   = "test-chime",
+        data_dir=data_dir, state={}, http_session=MagicMock(), request_id="test-chime"
     )
 
 
 def _payload(
-    name: str      = "FRB20260714A",
-    timestamp: str = "2026-07-14T00:00:00",
-    *,
-    pulse_key: str = "260714",
+    name: str = "FRB20260714A", timestamp: str = "2026-07-14T00:00:00", *, pulse_key: str = "260714"
 ) -> dict[str, dict]:
     return {
         name: {
@@ -53,10 +48,7 @@ def _payload(
     }
 
 
-def _frb(
-    name: str      = "FRB20260714A",
-    timestamp: str = "2026-07-14T00:00:00",
-) -> chime.FRBData:
+def _frb(name: str = "FRB20260714A", timestamp: str = "2026-07-14T00:00:00") -> chime.FRBData:
     data = _payload(name, timestamp)
     return chime.FRBData(name, data[name])
 
@@ -89,10 +81,7 @@ class _GatedResponse(AiohttpResponse):
 
 
 class TestChimeParsingAndHistory:
-    def test_parse_skips_invalid_records_without_logging_raw_name(
-        self,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
+    def test_parse_skips_invalid_records_without_logging_raw_name(self, caplog):
         malicious_name       = "FRB-BAD\nSECRET"
         data                 = _payload()
         data[malicious_name] = _payload("FRB-BAD")["FRB-BAD"]
@@ -105,7 +94,7 @@ class TestChimeParsingAndHistory:
         assert skipped.fields["invalid_count"] == 1
         assert "SECRET" not in caplog.text
 
-    def test_parse_rejects_an_oversized_catalog(self) -> None:
+    def test_parse_rejects_an_oversized_catalog(self):
         catalog: dict[str, dict] = {}
         for index in range(5_000):
             catalog.update(_payload(f"FRB{index:05d}"))
@@ -114,7 +103,7 @@ class TestChimeParsingAndHistory:
         catalog.update(_payload("FRB05000"))
         assert chime.parse_frb_data(catalog) == []
 
-    def test_find_updates_uses_chronology_and_merge_never_regresses(self) -> None:
+    def test_find_updates_uses_chronology_and_merge_never_regresses(self):
         old = {
             "FRB-A"      : "2026-07-14T00:00:00",
             "FRB-B"      : "2026-07-14T00:00:00",
@@ -139,11 +128,9 @@ class TestChimeParsingAndHistory:
         }
 
 
-@pytest.mark.asyncio
 async def test_list_command_sorts_latest_frbs_without_reading_history(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+    monkeypatch, chime_context: SimpleNamespace
+):
     _history_path(chime_context).write_text("{broken", encoding="utf-8")
     data = {}
     data.update(_payload("FRB-A", "2026-07-13T00:00:00"))
@@ -154,9 +141,7 @@ async def test_list_command_sorts_latest_frbs_without_reading_history(
     data.update(_payload("FRB-F", "2026-07-10T00:00:00"))
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=data))
 
-    result = await chime.handle(
-        PluginRequest(command="chime", args="list", event={}), chime_context
-    )
+    result = await chime.handle(PluginRequest(command="chime", args="list"), chime_context)
 
     text = str(result)
     assert text.index("FRB-B") < text.index("FRB-A")
@@ -164,18 +149,16 @@ async def test_list_command_sorts_latest_frbs_without_reading_history(
     assert "共 6 个" in text
 
 
-@pytest.mark.asyncio
 async def test_catalog_cache_coalesces_concurrent_cold_requests(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+    monkeypatch, chime_context: SimpleNamespace
+):
     chime_context.state = {}
     monkeypatch.setattr(chime, "_CATALOG_FETCH_LOCK", asyncio.Lock())
     entered = asyncio.Event()
     release = asyncio.Event()
     data    = _payload()
     session = QueuedAiohttpSession(
-        _GatedResponse(json.dumps(data).encode("utf-8"), entered, release),
+        _GatedResponse(json.dumps(data).encode("utf-8"), entered, release)
     )
     chime_context.http_session = session
 
@@ -190,31 +173,22 @@ async def test_catalog_cache_coalesces_concurrent_cold_requests(
     assert len(session.requests) == 1
 
 
-@pytest.mark.asyncio
-async def test_specific_frb_query_is_case_insensitive(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+async def test_specific_frb_query_is_case_insensitive(monkeypatch, chime_context: SimpleNamespace):
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
 
-    result = await chime.handle(
-        PluginRequest(command="chime", args="frb20260714a", event={}), chime_context
-    )
+    result = await chime.handle(PluginRequest(command="chime", args="frb20260714a"), chime_context)
 
     assert "FRB: FRB20260714A" in str(result)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("args", ["unknown-subcommand", "list extra", "--help"])
 async def test_invalid_command_returns_local_help_without_fetching(
-    args: str,
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+    args: str, monkeypatch, chime_context: SimpleNamespace
+):
     fetch = AsyncMock()
     monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
 
-    result = await chime.handle(PluginRequest(command="chime", args=args, event={}), chime_context)
+    result = await chime.handle(PluginRequest(command="chime", args=args), chime_context)
 
     assert "CHIME" in str(result)
     if args == "unknown-subcommand":
@@ -222,40 +196,32 @@ async def test_invalid_command_returns_local_help_without_fetching(
     fetch.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_unavailable_catalog_returns_stable_message(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+    monkeypatch, chime_context: SimpleNamespace
+):
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=None))
 
-    result = await chime.handle(PluginRequest(command="chime", args="", event={}), chime_context)
+    result = await chime.handle(PluginRequest(command="chime"), chime_context)
 
     assert "无法获取" in str(result)
 
 
-@pytest.mark.asyncio
-async def test_manual_preview_never_saves_history(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+async def test_manual_preview_never_saves_history(monkeypatch, chime_context: SimpleNamespace):
     data = _payload(timestamp="2026-07-15T00:00:00")
     _write_history(chime_context, {"FRB20260714A": "2026-07-14T00:00:00"})
     before = _history_path(chime_context).read_bytes()
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=data))
 
-    result = await chime.handle(PluginRequest(command="chime", args="", event={}), chime_context)
+    result = await chime.handle(PluginRequest(command="chime"), chime_context)
 
     assert "检测到新脉冲" in str(result)
     assert _history_path(chime_context).read_bytes() == before
     assert not (chime_context.data_dir / "chime_delivery.json").exists()
 
 
-@pytest.mark.asyncio
 async def test_scheduled_chime_commits_history_only_after_delivery(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+    monkeypatch, chime_context: SimpleNamespace
+):
     chime_context.default_groups = lambda: [123]
     chime_context.send_action = AsyncMock(return_value=False)
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
@@ -273,12 +239,9 @@ async def test_scheduled_chime_commits_history_only_after_delivery(
     assert load_pending(chime_context.data_dir / "chime_delivery.json") is None
 
 
-@pytest.mark.asyncio
 async def test_scheduled_chime_uses_at_most_once_policy_for_unknown_delivery(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+    monkeypatch, chime_context: SimpleNamespace, caplog
+):
     chime_context.default_groups = lambda: [123]
     chime_context.send_action = AsyncMock(return_value=None)
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
@@ -291,11 +254,9 @@ async def test_scheduled_chime_uses_at_most_once_policy_for_unknown_delivery(
     chime_context.send_action.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_scheduled_update_without_target_keeps_history(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+    monkeypatch, chime_context: SimpleNamespace
+):
     chime_context.default_groups = lambda: []
     chime_context.send_action    = AsyncMock()
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
@@ -306,11 +267,7 @@ async def test_scheduled_update_without_target_keeps_history(
     assert load_pending(chime_context.data_dir / "chime_delivery.json") is None
 
 
-@pytest.mark.asyncio
-async def test_scheduled_corrupt_history_fails_closed(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+async def test_scheduled_corrupt_history_fails_closed(monkeypatch, chime_context: SimpleNamespace):
     send = AsyncMock(return_value=True)
     chime_context.default_groups = lambda: [123]
     chime_context.send_action    = send
@@ -323,11 +280,9 @@ async def test_scheduled_corrupt_history_fails_closed(
     assert not (chime_context.data_dir / "chime_delivery.json").exists()
 
 
-@pytest.mark.asyncio
 async def test_delivery_ack_persistence_failure_stops_fanout(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
+    monkeypatch, chime_context: SimpleNamespace
+):
     chime_context.default_groups = lambda: [101, 202]
     chime_context.send_action = AsyncMock(return_value=True)
     path = chime_context.data_dir / "chime_delivery.json"
@@ -354,10 +309,7 @@ async def test_delivery_ack_persistence_failure_stops_fanout(
 
 def _chime_context(tmp_path: Path, groups: list[int]) -> SimpleNamespace:
     return SimpleNamespace(
-        data_dir       = tmp_path,
-        state          = {},
-        default_groups = lambda: groups,
-        send_action    = AsyncMock(),
+        data_dir=tmp_path, state={}, default_groups=lambda: groups, send_action=AsyncMock()
     )
 
 
@@ -375,11 +327,7 @@ def _chime_payload() -> dict:
     }
 
 
-@pytest.mark.asyncio
-async def test_chime_partial_fanout_retries_only_unacknowledged_group(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_chime_partial_fanout_retries_only_unacknowledged_group(tmp_path, monkeypatch):
     context = _chime_context(tmp_path, [101, 202])
     fetch = AsyncMock(return_value=_chime_payload())
     monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
@@ -389,7 +337,7 @@ async def test_chime_partial_fanout_retries_only_unacknowledged_group(
 
     pending = load_pending(tmp_path / "chime_delivery.json")
     assert pending is not None
-    assert pending.delivered == {"group:101"}
+    assert pending.delivered == {group_scope(101)}
     assert chime.load_history(context) == {}
 
     context.send_action = AsyncMock(return_value=True)
@@ -397,16 +345,12 @@ async def test_chime_partial_fanout_retries_only_unacknowledged_group(
 
     assert fetch.await_count == 1
     assert context.send_action.await_count == 1
-    assert context.send_action.await_args.args[0]["params"]["group_id"] == 202
+    assert context.send_action.await_args.args[0].target.group_id == "202"
     assert chime.load_history(context) == {"FRB20260714A": "2026-07-14T00:00:00"}
     assert load_pending(tmp_path / "chime_delivery.json") is None
 
 
-@pytest.mark.asyncio
-async def test_corrupt_chime_fanout_fails_closed_without_resending(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_corrupt_chime_fanout_fails_closed_without_resending(tmp_path, monkeypatch):
     context = _chime_context(tmp_path, [101, 202])
     fetch = AsyncMock(return_value=_chime_payload())
     monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
@@ -422,11 +366,7 @@ async def test_corrupt_chime_fanout_fails_closed_without_resending(
     assert chime.load_history(context) == {}
 
 
-@pytest.mark.asyncio
-async def test_chime_commit_before_outbox_clear_does_not_resend(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_chime_commit_before_outbox_clear_does_not_resend(tmp_path, monkeypatch):
     context = _chime_context(tmp_path, [101])
     fetch = AsyncMock(return_value=_chime_payload())
     monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
@@ -458,18 +398,15 @@ async def test_chime_commit_before_outbox_clear_does_not_resend(
 
 
 def _context(tmp_path: Path, session: QueuedAiohttpSession, *, proxy: str = "") -> SimpleNamespace:
-    return with_settings_reader(
-        SimpleNamespace(
-            http_session = session,
-            data_dir     = tmp_path,
-            state        = {},
-            secrets      = {"plugins": {"github": {"proxy": proxy}}},
-        )
+    return settings_context(
+        http_session = session,
+        data_dir     = tmp_path,
+        state        = {},
+        secrets      = {"plugins": {"github": {"proxy": proxy}}},
     )
 
 
-@pytest.mark.asyncio
-async def test_chime_reads_bounded_json(tmp_path: Path) -> None:
+async def test_chime_reads_bounded_json(tmp_path):
     response = AiohttpResponse(
         b'{"FRB1":{"240101":{"timestamp":{"value":"new"}}}}',
         url        = chime.CHIME_API_URL,

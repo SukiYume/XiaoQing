@@ -3,7 +3,7 @@
 import json
 import logging
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..utils.constants import DAILY_LIMITS
 

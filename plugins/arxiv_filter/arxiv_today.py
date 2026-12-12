@@ -16,14 +16,14 @@ import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 
-from core.bounded_http import (
+from core.shared.bounded_http import (
     HTML_MIME_POLICY,
     BodyLimits,
     BoundedHttpError,
     RedirectPolicy,
     requests_request_bounded,
 )
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from .utils import load_plugin_config
 
@@ -47,9 +47,7 @@ _ENGLISH_MONTHS = {
     "december" : 12,
 }
 _HTML_BODY_LIMITS = BodyLimits(
-    max_wire_bytes          = 4 * 1024 * 1024,
-    max_decoded_bytes       = 8 * 1024 * 1024,
-    max_decompression_ratio = 20,
+    max_wire_bytes=4 * 1024 * 1024, max_decoded_bytes=8 * 1024 * 1024, max_decompression_ratio=20
 )
 _ARXIV_REDIRECT_POLICY = RedirectPolicy(
     max_hops                      = 3,
@@ -60,8 +58,7 @@ _ARXIV_REDIRECT_POLICY = RedirectPolicy(
 
 
 def _fetch_arxiv_page(
-    url: str | None                  = None,
-    config: Mapping[str, Any] | None = None,
+    url: str | None = None, config: Mapping[str, Any] | None = None
 ) -> BeautifulSoup | None:
     """读取配置中的列表页，按代理和超时设置抓取有界 HTML。"""
 
@@ -109,11 +106,7 @@ def _fetch_arxiv_page(
             mime_policy     = HTML_MIME_POLICY,
             redirect_policy = _ARXIV_REDIRECT_POLICY,
             headers         = {"User-Agent": "Mozilla/5.0"},
-            request_kwargs  = {
-                "timeout": timeout,
-                "proxies": proxies,
-                "verify" : verify,
-            },
+            request_kwargs  = {"timeout": timeout, "proxies": proxies, "verify": verify},
         )
     except (requests.RequestException, BoundedHttpError) as err:
         log.warning(LogEvent("page.fetch_failed", error=err))

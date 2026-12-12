@@ -1,8 +1,8 @@
-"""发出前收拾一条回复里的装饰：emoji、波浪号、括号动作，以及当成文字打出来的 QQ 表情名。
+"""发出前收拾一条回复里的装饰：emoji、波浪号、括号动作，以及当成文字打出来的内置表情名。
 
 人设卡要求这些十条里最多一条。只写在提示词里管不住：模型照着自己前几条的样子接着写，
 一个 🙄 能连着挂好几条，“捂脸”会被直接打在句尾。这里按她最近实际发出的消息算：
-刚用过就去掉，没用过就留着；句尾的表情名换成真正的 QQ 表情。
+刚用过就去掉，没用过就留着；句尾的表情名换成真正的内置表情。
 """
 
 from __future__ import annotations
@@ -21,10 +21,10 @@ _TILDE_RE = re.compile(r"[～~]+(?=$|[\s，,。.！!？?…）)])")
 _ACTION_RE = re.compile(
     r"\s*[（(](?:笑|笑哭|捂脸|逃|跑|溜|躺|叹气|摊手|扶额|歪头|小声|狗头)[）)]\s*$", re.M
 )
-_QQ_FACE_OUT_RE = re.compile(r"\s*\[想发QQ表情[:：][^\[\]]{1,24}\]")
-# 她发出去的 QQ 表情和表情包在聊天记录里的样子。
-_QQ_FACE_SENT_RE = re.compile(r"\[(?:QQ表情[:：][^\[\]]{1,24}|表情包[:：][^\[\]]*)\]")
-_ANY_MARKER_RE   = re.compile(r"\[想发(?:表情|QQ表情|图片)[:：]")
+_BUILTIN_STICKER_OUT_RE = re.compile(r"\s*\[想发内置表情[:：][^\[\]]{1,24}\]")
+# 她发出去的内置表情和表情包在聊天记录里的样子。
+_BUILTIN_STICKER_SENT_RE = re.compile(r"\[(?:内置表情[:：][^\[\]]{1,24}|表情包[:：][^\[\]]*)\]")
+_ANY_MARKER_RE           = re.compile(r"\[想发(?:表情|内置表情|图片)[:：]")
 # 表情名前面是语气词或标点时，才是把表情当文字打了出来（“吃保底了捂脸”）；
 # “我只能捂脸”“今天又在摸鱼”是正常的话。
 _BEFORE_FACE_WORD = r"(?<=[了啊呢吧呀嘛哦哈啦诶欸噢喔。！？!?…～~\s])"
@@ -56,13 +56,13 @@ def strip_junk_tail(text: str, context: str) -> str:
 
 
 def has_decoration(text: str) -> bool:
-    """这条已经发出的回复里有没有 emoji、波浪号、QQ 表情、表情包或括号动作。"""
+    """这条已经发出的回复里有没有 emoji、波浪号、内置表情、表情包或括号动作。"""
 
     body = str(text or "")
     return bool(
         _EMOJI_RE.search(body)
         or _TILDE_RE.search(body)
-        or _QQ_FACE_SENT_RE.search(body)
+        or _BUILTIN_STICKER_SENT_RE.search(body)
         or _ACTION_RE.search(body)
     )
 
@@ -82,8 +82,8 @@ def _face_word_re(face_labels: Sequence[str]) -> re.Pattern[str] | None:
 def tame_decorations(text: str, recent_replies: Sequence[str], face_labels: Sequence[str]) -> str:
     """按她最近的发言收拾这条候选里的装饰，返回可以继续解析的文本。
 
-    - 句尾当文字打出来的表情名：最近没用过装饰就换成 ``[想发QQ表情:名字]``，用过就删掉。
-    - 最近 ``RECENT_WINDOW`` 条里用过装饰：这条的 emoji、句尾波浪号、括号动作和 QQ 表情标记都去掉。
+    - 句尾当文字打出来的表情名：最近没用过装饰就换成 ``[想发内置表情:名字]``，用过就删掉。
+    - 最近 ``RECENT_WINDOW`` 条里用过装饰：这条的 emoji、句尾波浪号、括号动作和内置表情标记都去掉。
     - 清单、代码、长文不动；去掉以后什么都不剩（对方就是要一个表情）时保持原样。
     """
 
@@ -99,9 +99,9 @@ def tame_decorations(text: str, recent_replies: Sequence[str], face_labels: Sequ
         if used_recently or _ANY_MARKER_RE.search(result):
             result = head
         else:
-            result = f"{head} [想发QQ表情:{match.group('face')}]"
+            result = f"{head} [想发内置表情:{match.group('face')}]"
     if used_recently:
-        result = _QQ_FACE_OUT_RE.sub("", result)
+        result = _BUILTIN_STICKER_OUT_RE.sub("", result)
         result = _ACTION_RE.sub("", result)
         result = _EMOJI_RE.sub("", result)
         result = _TILDE_RE.sub("", result)

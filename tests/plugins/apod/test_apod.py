@@ -9,21 +9,20 @@ import time
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-import pytest_asyncio
 from PIL import Image
 from yarl import URL
 
-from core.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
-from core.message import PluginRequest
-from core.scheduler import ScheduledJobSpec, SchedulerManager
+from core.runtime.scheduler import ScheduledJobSpec, SchedulerManager
+from core.sdk.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
+from core.sdk.message import PluginRequest
 from plugins.apod import main as apod
+from tests.helpers import private_scope
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import mocked_aiohttp
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import settings_context
 
 # NASA Science 主体结构取自 2026-10-02 首页及其 image-article 页面。
 SCIENCE_APOD_HTML = """
@@ -75,21 +74,19 @@ def png():
 
 @pytest.fixture
 def context(tmp_path):
-    return with_settings_reader(
-        SimpleNamespace(
-            data_dir  = tmp_path,
-            config    = {"plugins": {"apod": {}}},
-            principal = PluginPrincipal(
-                kind              = "scheduled_system",
-                schedule_delivery = "broadcast",
-                delivery_targets  = (DeliveryTarget("group", 101),),
-            ),
-            capabilities=PluginCapabilities(),
-        )
+    return settings_context(
+        data_dir  = tmp_path,
+        config    = {"plugins": {"apod": {}}},
+        principal = PluginPrincipal(
+            kind              = "scheduled_system",
+            schedule_delivery = "broadcast",
+            delivery_targets  = (DeliveryTarget("group", 101),),
+        ),
+        capabilities=PluginCapabilities(),
     )
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def network(monkeypatch):
     # 固定 DNS 和 aiohttp 响应；保留生产的地址、逐跳重定向、流式字节及 MIME 校验。
     dns = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))])
@@ -103,10 +100,9 @@ def page(network, html, url=apod.DEFAULT_APOD_URL, **kwargs):
 
 
 async def query(context, args=""):
-    return await apod.handle(PluginRequest(command="apod", args=args, event={}), context)
+    return await apod.handle(PluginRequest(command="apod", args=args), context)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("heading", "credit"), [("h1", "Credit:"), ("h2", "Credit &amp; Copyright")]
 )
@@ -123,7 +119,6 @@ async def test_science_image_and_metadata(context, network, heading, credit):
     assert "Announcement" not in message and "next image" not in message
 
 
-@pytest.mark.asyncio
 async def test_legacy_image_cache_reuse_and_corruption_recovery(context, network):
     page(network, OLD_PAGE, repeat=True)
     network.get(OLD_IMAGE, body=png(), content_type="image/png", repeat=True)
@@ -141,7 +136,6 @@ async def test_legacy_image_cache_reuse_and_corruption_recovery(context, network
     assert len(requests) == 2 and cached.read_bytes() == png()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "media",
     [
@@ -161,7 +155,6 @@ async def test_science_video_ignores_tracking_and_posters(context, network, medi
     assert len(network.requests) == 1
 
 
-@pytest.mark.asyncio
 async def test_legacy_relative_video_uses_final_page_address(context, network):
     final                                    = "https://apod.nasa.gov/redirected/day/page.html"
     context.config["plugins"]["apod"]["url"] = apod.LEGACY_APOD_URL
@@ -172,7 +165,6 @@ async def test_legacy_relative_video_uses_final_page_address(context, network):
     assert len(network.requests) == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "html",
     [
@@ -188,7 +180,6 @@ async def test_unsupported_media_does_not_fetch_auxiliary_assets(context, networ
     assert len(network.requests) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["type", "mismatch", "size", "pixels", "corrupt", "unavailable"])
 async def test_failed_image_returns_page_text_without_caching(
     context, network, monkeypatch, reason
@@ -213,7 +204,6 @@ async def test_failed_image_returns_page_text_without_caching(
     assert not list((context.data_dir / "images").glob("*.*"))
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["down", "private-dns", "redirect-outside"])
 async def test_page_failures_have_actionable_feedback(context, network, monkeypatch, scenario):
     url = "https://astronomy.example/today"
@@ -233,7 +223,6 @@ async def test_page_failures_have_actionable_feedback(context, network, monkeypa
     assert len(network.requests) == (0 if scenario == "private-dns" else 1)
 
 
-@pytest.mark.asyncio
 async def test_command_arguments_are_bounded_without_fetching(context, network):
     assert "基本用法" in str(await query(context, "help"))
     result = await query(context, "unknown" * 40)
@@ -241,20 +230,19 @@ async def test_command_arguments_are_bounded_without_fetching(context, network):
     assert not network.requests
 
 
-@pytest.mark.asyncio
 async def test_scheduled_picture_offer_reuses_cached_image_once(context, network, tmp_path):
-    harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
-    context.config["plugins"]["apod"]["offer_scopes"] = [f"u{OWNER}"]
+    harness = CompanionHarness(tmp_path / "companion", private_scope(OWNER))
+    context.config["plugins"]["apod"]["offer_scopes"] = [private_scope(OWNER)]
     context.capabilities = PluginCapabilities(is_system=True, companion=harness.service("apod"))
     page(network, science_html(), repeat=True)
     network.get(SCIENCE_URL, body=png(), content_type="image/png")
     manual = await query(context)
-    assert harness.inbox(f"u{OWNER}") == []
+    assert harness.inbox(private_scope(OWNER)) == []
     for _ in range(2):
         (delivery,) = await apod.scheduled(context)
         assert delivery.target == DeliveryTarget("group", 101)
         assert list(delivery.message) == manual
-    (offer,) = harness.inbox(f"u{OWNER}")
+    (offer,) = harness.inbox(private_scope(OWNER))
     assert (offer["source"], offer["kind"], offer["tags"]) == (
         "apod",
         "apod",
@@ -266,11 +254,10 @@ async def test_scheduled_picture_offer_reuses_cached_image_once(context, network
     assert cached.parent == context.data_dir / "images" and cached.read_bytes() == png()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["video", "ledger-down"])
 async def test_scheduled_broadcast_continues_without_an_offer(context, network, tmp_path, reason):
-    harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
-    context.config["plugins"]["apod"]["offer_scopes"] = [f"u{OWNER}"]
+    harness = CompanionHarness(tmp_path / "companion", private_scope(OWNER))
+    context.config["plugins"]["apod"]["offer_scopes"] = [private_scope(OWNER)]
     context.capabilities = PluginCapabilities(is_system=True, companion=harness.service("apod"))
     harness.down = reason == "ledger-down"
     if reason == "video":
@@ -281,10 +268,9 @@ async def test_scheduled_broadcast_continues_without_an_offer(context, network, 
     (delivery,) = await apod.scheduled(context)
     assert delivery.target == DeliveryTarget("group", 101)
     assert delivery.message[0]["type"] == ("image" if reason == "ledger-down" else "text")
-    assert harness.inbox(f"u{OWNER}") == []
+    assert harness.inbox(private_scope(OWNER)) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "host", ["apod.nasa.gov", "science.nasa.gov", "assets.science.nasa.gov", "apod.example"]
 )
@@ -303,7 +289,6 @@ async def test_configured_host_uses_its_dns_policy(context, network, monkeypatch
         assert "https://video.example/today" in message and len(network.requests) == 1
 
 
-@pytest.mark.asyncio
 async def test_cache_evicts_oldest_image(context, network, monkeypatch):
     monkeypatch.setattr(apod, "IMAGE_CACHE_LIMITS", replace(apod.IMAGE_CACHE_LIMITS, max_entries=1))
     directory = context.data_dir / "images"
@@ -319,7 +304,6 @@ async def test_cache_evicts_oldest_image(context, network, monkeypatch):
     assert not first.exists() and cached.read_bytes() == png()
 
 
-@pytest.mark.asyncio
 async def test_daily_schedule_uses_deployment_timezone(context):
     manifest = json.loads(Path(apod.__file__).with_name("plugin.json").read_text("utf-8"))
     (entry,) = manifest["schedule"]

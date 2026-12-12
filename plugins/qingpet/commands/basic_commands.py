@@ -1,13 +1,11 @@
 """领养、状态、喂食、清洁、玩耍和作息等基础命令。"""
 
-from core.args import parse_int
-
 from ..models import Pet
 from ..services.database import Database
 from ..services.pet_service import PetService
 from ..services.user_service import UserService
 from ..utils.formatters import format_pet_card, format_status_text
-from .parsing import split_first_word
+from . import split_first_word
 
 
 def with_pet_name(pet: Pet, message: str) -> str:
@@ -19,20 +17,8 @@ def with_pet_name(pet: Pet, message: str) -> str:
     return f"{header}\n{message}"
 
 
-def _split_group_prefix(args: str) -> tuple[int | None, str]:
-    first, rest = split_first_word(args)
-    group_id = parse_int(first, minimum=1)
-    if group_id is None:
-        return None, args.strip()
-    return group_id, rest
-
-
 def _validate_pet_scope(
-    db: Database,
-    user_id: str,
-    pet: Pet,
-    resolved_group_id: int,
-    resolved_args: str,
+    db: Database, user_id: str, pet: Pet, resolved_group_id: int, resolved_args: str
 ) -> tuple[Pet | None, int, str, str | None]:
     """确认目标群已启用宠物系统，且当前用户没有被封禁。"""
     group_config = db.get_group_config(resolved_group_id)
@@ -45,11 +31,7 @@ def _validate_pet_scope(
 
 
 def resolve_pet_for_self_command(
-    db: Database,
-    user_id: str,
-    group_id: int,
-    args: str,
-    command_name: str,
+    db: Database, user_id: str, group_id: int, args: str, command_name: str
 ) -> tuple[Pet | None, int, str, str | None]:
     if group_id != 0:
         pet = db.get_pet(user_id, group_id)
@@ -61,21 +43,24 @@ def resolve_pet_for_self_command(
     if not pets:
         return None, 0, args, "你还没有宠物"
 
-    selected_group, remaining = _split_group_prefix(args)
+    choice, remaining = split_first_word(args)
+    selected_group = (
+        db.find_group(choice) if choice and (choice.isdecimal() or ":" in choice) else None
+    )
     group_to_pet = {pet.group_id: pet for pet in pets}
 
-    if selected_group is not None:
-        selected_pet = group_to_pet.get(selected_group)
-        if selected_pet is None:
-            groups = "、".join(str(gid) for gid in sorted(group_to_pet))
-            return None, 0, args, f"未找到群 {selected_group} 的宠物，可用群号: {groups}"
+    if choice.isdecimal() or ":" in choice:
+        selected_pet = group_to_pet.get(selected_group) if selected_group is not None else None
+        if selected_pet is None or selected_group is None:
+            groups = "、".join(db.group_label(gid) for gid in sorted(group_to_pet))
+            return None, 0, args, f"未找到群 {choice} 的宠物，可用群号: {groups}"
         return _validate_pet_scope(db, user_id, selected_pet, selected_group, remaining)
 
     if len(pets) == 1:
         only_pet = pets[0]
         return _validate_pet_scope(db, user_id, only_pet, only_pet.group_id, args)
 
-    groups = "、".join(str(gid) for gid in sorted(group_to_pet))
+    groups = "、".join(db.group_label(gid) for gid in sorted(group_to_pet))
     return (
         None,
         0,
@@ -97,9 +82,9 @@ def handle_status(user_id: str, group_id: int, args: str, db: Database) -> tuple
     requested_group = args.strip()
     if group_id == 0:
         if requested_group:
-            requested_group_id = parse_int(requested_group, minimum=1)
+            requested_group_id = db.find_group(requested_group)
             if requested_group_id is None:
-                return False, "群号必须是正整数\n用法: /宠物 状态 [群号]"
+                return False, "请填写可用群地址\n用法: /宠物 状态 [群号]"
             group_id = requested_group_id
     elif requested_group:
         return False, "群聊中不接受额外参数\n用法: /宠物 状态"
@@ -113,7 +98,9 @@ def handle_status(user_id: str, group_id: int, args: str, db: Database) -> tuple
                 cards        = []
                 for user_pet in pets:
                     user = user_service.get_or_create_user(user_id, user_pet.group_id)
-                    cards.append(f"🏠 群 {user_pet.group_id}\n{format_pet_card(user_pet, user)}")
+                    cards.append(
+                        f"🏠 群 {db.group_label(user_pet.group_id)}\n{format_pet_card(user_pet, user)}"
+                    )
                 return True, "你在这些群里领养了宠物：\n\n" + "\n\n".join(cards)
         return False, "你还没有宠物，使用 /宠物 领养 <名字> 来领养一只吧！"
 
@@ -137,12 +124,7 @@ def handle_status(user_id: str, group_id: int, args: str, db: Database) -> tuple
 
 
 def handle_feed(
-    user_id: str,
-    group_id: int,
-    args: str,
-    db: Database,
-    *,
-    spam_decay_factor: float = 1.0,
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
     pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
         db, user_id, group_id, args, "喂食"
@@ -170,12 +152,7 @@ def handle_feed(
 
 
 def handle_clean(
-    user_id: str,
-    group_id: int,
-    args: str,
-    db: Database,
-    *,
-    spam_decay_factor: float = 1.0,
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
     pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
         db, user_id, group_id, args, "清洁"
@@ -191,11 +168,7 @@ def handle_clean(
     user_service = UserService(db)
     user         = user_service.get_or_create_user(user_id, resolved_group_id)
 
-    success, message, _coins = pet_service.clean_pet(
-        pet,
-        user,
-        spam_decay_factor=spam_decay_factor,
-    )
+    success, message, _coins = pet_service.clean_pet(pet, user, spam_decay_factor=spam_decay_factor)
 
     if success:
         status_text = format_status_text(pet)
@@ -205,12 +178,7 @@ def handle_clean(
 
 
 def handle_play(
-    user_id: str,
-    group_id: int,
-    args: str,
-    db: Database,
-    *,
-    spam_decay_factor: float = 1.0,
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
     pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
         db, user_id, group_id, args, "玩耍"
@@ -227,9 +195,7 @@ def handle_play(
     user         = user_service.get_or_create_user(user_id, resolved_group_id)
 
     success, message, _coins = pet_service.play_with_pet(
-        pet,
-        user,
-        spam_decay_factor=spam_decay_factor,
+        pet, user, spam_decay_factor=spam_decay_factor
     )
 
     if success:

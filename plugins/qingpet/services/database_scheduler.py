@@ -5,9 +5,9 @@ import logging
 import sqlite3
 from datetime import date, timedelta
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
-from ..utils import time as pet_time
+from .. import utils as pet_time
 from ..utils.constants import WEEKLY_RANKING_REWARDS
 from .database_repository_base import DatabaseRepositorySupport
 from .database_support import _CARE_SCORE_SQL, _log_database_failure
@@ -52,10 +52,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
             raise
 
     def _expire_trade_listing_in_transaction(
-        self,
-        conn: sqlite3.Connection,
-        row: sqlite3.Row,
-        now: str,
+        self, conn: sqlite3.Connection, row: sqlite3.Row, now: str
     ) -> bool:
         """在调用方事务中认领一个到期托管单并退还道具。"""
         claim = conn.execute(
@@ -93,9 +90,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
 
     @staticmethod
     def _claim_scheduler_run_in_transaction(
-        conn: sqlite3.Connection,
-        job_name: str,
-        period_key: str,
+        conn: sqlite3.Connection, job_name: str, period_key: str
     ) -> bool:
         now     = pet_time.utc_now()
         now_iso = now.isoformat()
@@ -113,9 +108,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
 
     @staticmethod
     def _complete_scheduler_run_in_transaction(
-        conn: sqlite3.Connection,
-        job_name: str,
-        period_key: str,
+        conn: sqlite3.Connection, job_name: str, period_key: str
     ) -> None:
         cursor = conn.execute(
             """UPDATE scheduler_runs SET
@@ -152,20 +145,13 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
             return None
 
     def run_daily_reset_atomic(
-        self,
-        period_key: str,
-        group_id: int,
-        age_days: int = 1,
+        self, period_key: str, group_id: int, age_days: int = 1
     ) -> DailyResetResult | None:
         """原子领取每日任务、重置计数、按跨越的天数增加宠物年龄并完成调度。"""
         job_name = "qingpet_daily_reset"
         try:
             with self._transaction() as conn:
-                if not self._claim_scheduler_run_in_transaction(
-                    conn,
-                    job_name,
-                    period_key,
-                ):
+                if not self._claim_scheduler_run_in_transaction(conn, job_name, period_key):
                     return None
                 user_cursor = conn.execute(
                     """UPDATE users SET
@@ -190,19 +176,13 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
             return None
 
     def settle_weekly_activity_atomic(
-        self,
-        period_key: str,
-        group_id: int,
+        self, period_key: str, group_id: int
     ) -> WeeklyActivitySettlementResult | None:
         """仅一次领取并结算周排行奖励、称号、账本和调度完成状态。"""
         job_name = "qingpet_weekly_activity"
         try:
             with self._transaction() as conn:
-                if not self._claim_scheduler_run_in_transaction(
-                    conn,
-                    job_name,
-                    period_key,
-                ):
+                if not self._claim_scheduler_run_in_transaction(conn, job_name, period_key):
                     return None
                 ranking = conn.execute(
                     f"""SELECT user_id, name AS pet_name, {_CARE_SCORE_SQL} AS score
@@ -224,11 +204,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
                         now_iso      = now.isoformat(),
                     )
                     title_granted = index == 0 and self._grant_temporary_title_in_transaction(
-                        conn,
-                        user_id,
-                        group_id,
-                        "本周之星",
-                        now=now,
+                        conn, user_id, group_id, "本周之星", now=now
                     )
                     winners.append(
                         WeeklyRankingWinner(
@@ -284,8 +260,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
     # ─────────────────── 群经济快照与排行 ────────────────
 
     def get_group_economy_snapshot(
-        self,
-        group_id: int,
+        self, group_id: int
     ) -> tuple[GroupEconomySnapshot, CoinLedgerReconciliation]:
         """聚合宠物主余额，并核对检查点之后的金币账本增量。
 

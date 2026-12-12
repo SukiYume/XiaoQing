@@ -15,8 +15,12 @@ from xml.sax.saxutils import quoteattr
 
 import aiohttp
 
-from core.atomic_store import BoundedFileCache, FileCacheLimits
-from core.bounded_http import (
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, audio, segments
+from core.sdk.public_errors import log_public_error
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
+from core.shared.bounded_http import (
     BodyLimits,
     BoundedHttpError,
     HttpStatusError,
@@ -24,12 +28,9 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     validated_proxy_url,
 )
-from core.interfaces import PluginContextProtocol
-from core.lifecycle import AsyncKeyedLockPool
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, has_control_characters, record, segments
-from core.public_errors import log_public_error
+from core.shared.lifecycle import AsyncKeyedLockPool
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 log = logging.getLogger(__name__)
 
@@ -52,17 +53,11 @@ _HELP_TEXT            = "🔊 文字转语音\n用法：/语音 <文本>\n别名
 _VOICE_SEMAPHORE = asyncio.Semaphore(2)
 _TTS_LOCKS = AsyncKeyedLockPool(max_keys=4_096)
 _TTS_CACHE_LIMITS = FileCacheLimits(
-    max_entries = 2_048,
-    max_bytes   = MAX_CACHE_BYTES,
-    ttl_seconds = 7 * 24 * 60 * 60,
+    max_entries=2_048, max_bytes=MAX_CACHE_BYTES, ttl_seconds=7 * 24 * 60 * 60
 )
-_TTS_BODY_LIMITS = BodyLimits(
-    max_wire_bytes    = MAX_AUDIO_BYTES,
-    max_decoded_bytes = MAX_AUDIO_BYTES,
-)
+_TTS_BODY_LIMITS = BodyLimits(max_wire_bytes=MAX_AUDIO_BYTES, max_decoded_bytes=MAX_AUDIO_BYTES)
 _TTS_MIME = MimePolicy(
-    exact         = frozenset({"application/octet-stream"}),
-    type_prefixes = frozenset({"audio/"}),
+    exact=frozenset({"application/octet-stream"}), type_prefixes=frozenset({"audio/"})
 )
 
 
@@ -84,11 +79,7 @@ class _VoiceSettings:
 
 
 def _clean_config_text(
-    value: object,
-    *,
-    default: str,
-    max_chars: int,
-    pattern: re.Pattern[str] | None = None,
+    value: object, *, default: str, max_chars: int, pattern: re.Pattern[str] | None = None
 ) -> str:
     """收窄短字符串配置；非法显式值回退到安全默认值。"""
 
@@ -123,21 +114,14 @@ def _get_proxy(config: Mapping[str, object]) -> str | None:
 def _get_settings(context: PluginContextProtocol) -> _VoiceSettings | None:
     """构造 TTS 配置；缺少订阅密钥时明确返回 ``None``。"""
 
-    config           = context.get_settings_snapshot().plugin_secrets("voice")
-    subscription_key = _clean_config_text(
-        config.get("subscription_key"),
-        default   = "",
-        max_chars = 512,
-    )
+    config = context.get_settings_snapshot().plugin_secrets("voice")
+    subscription_key = _clean_config_text(config.get("subscription_key"), default="", max_chars=512)
     if not subscription_key:
         return None
     return _VoiceSettings(
         subscription_key = subscription_key,
         region           = _clean_config_text(
-            config.get("region"),
-            default   = DEFAULT_REGION,
-            max_chars = 32,
-            pattern   = _REGION_PATTERN,
+            config.get("region"), default=DEFAULT_REGION, max_chars=32, pattern=_REGION_PATTERN
         ),
         voice_name=_clean_config_text(
             config.get("voice_name"),
@@ -146,16 +130,10 @@ def _get_settings(context: PluginContextProtocol) -> _VoiceSettings | None:
             pattern   = _VOICE_NAME_PATTERN,
         ),
         style=_clean_config_text(
-            config.get("style"),
-            default   = DEFAULT_STYLE,
-            max_chars = 64,
-            pattern   = _VOICE_OPTION_PATTERN,
+            config.get("style"), default=DEFAULT_STYLE, max_chars=64, pattern=_VOICE_OPTION_PATTERN
         ),
         role=_clean_config_text(
-            config.get("role"),
-            default   = DEFAULT_ROLE,
-            max_chars = 64,
-            pattern   = _VOICE_OPTION_PATTERN,
+            config.get("role"), default=DEFAULT_ROLE, max_chars=64, pattern=_VOICE_OPTION_PATTERN
         ),
         proxy=_get_proxy(config),
     )
@@ -275,11 +253,7 @@ async def text_to_speech(text: str, context: PluginContextProtocol) -> str | Non
             if not _looks_like_mp3(content):
                 log.warning(LogEvent("azure.audio_invalid", bytes=len(content)))
                 return None
-            output_file, _created = await asyncio.to_thread(
-                cache.put_if_absent,
-                filename,
-                content,
-            )
+            output_file, _created = await asyncio.to_thread(cache.put_if_absent, filename, content)
             if output_file is None:
                 log.warning(LogEvent("audio.cache_budget_exceeded", bytes=len(content)))
                 return None
@@ -314,11 +288,11 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     audio_path = await text_to_speech(text, context)
     if audio_path is None:
         return segments("语音合成失败")
-    return [record(audio_path)]
+    return [audio(audio_path)]
 
 
 async def convert_text_to_voice(text: str, context: PluginContextProtocol) -> Segments | None:
     """把文本转换为语音消息段，作为 ``voice.synthesize_text`` 服务回调。"""
 
     audio_path = await text_to_speech(text, context)
-    return [record(audio_path)] if audio_path is not None else None
+    return [audio(audio_path)] if audio_path is not None else None

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import json
 import logging
 import shutil
 import sys
@@ -13,11 +15,19 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from core.ai import image_message_adapter
-from core.delivery import DeliveryReceipt, DeliverySegments, merge_delivery_outcomes
-from core.log import LogEvent
-from core.plugin_base import offer_material
-from core.public_errors import public_error_message
+from core.sdk.address import is_private_scope, parse_scope, scoped_owner
+from core.sdk.ai import image_message_adapter
+from core.sdk.delivery import (
+    CommandOutcome,
+    DeliveryReceipt,
+    DeliverySegments,
+    merge_delivery_outcomes,
+)
+from core.sdk.interfaces import OwnerMigration
+from core.sdk.plugin_base import offer_material
+from core.sdk.public_errors import public_error_message
+from core.shared.atomic_store import keyed_path_lock
+from core.shared.log import LogEvent
 
 from . import receipts
 from .approvals import ApprovalStore, approval_requests, call_key, pending_block
@@ -109,7 +119,7 @@ def _scene(chat: ChatRef) -> str:
     if chat.is_private:
         return "和发起人的私聊"
     return (
-        f"QQ 群 {chat.group_id}，群里其他人都能看到回复。标着（仅私聊）的命令在这里不能用，"
+        f"群聊 {chat.group_id}，群里其他人都能看到回复。标着（仅私聊）的命令在这里不能用，"
         "需要它们时直接请发起人私聊再问；不要把发起人没要求公开的私人数据发到群里"
     )
 
@@ -119,7 +129,7 @@ class AgentRuntime:
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir                      = data_dir
-        self.store                         = TaskStore(data_dir)
+        self.store                         = TaskStore(data_dir, lambda: set(self.running))
         self.sessions                      = SessionStore(data_dir)
         self.approvals                     = ApprovalStore(data_dir)
         self.running: dict[str, AgentTask] = {}
@@ -128,6 +138,110 @@ class AgentRuntime:
         self._active: set[asyncio.Task[None]] = set()
         # 已经交给聊天侧作为当轮回复、还没收到发送回执的任务。
         self._awaiting_report: dict[str, AgentTask] = {}
+
+    def _migrate_approvals(self, migration: OwnerMigration) -> int:
+        count     = 0
+        approvals = self.approvals.path
+        migration.locks.enter_context(keyed_path_lock(approvals))
+        data = self.approvals._read()
+        for row in [*data["pending"], *data["ended"]]:
+            if str(row["owner"]) == migration.alias:
+                row["owner"] = migration.primary
+                count += 1
+        chains = data["exempt"].pop(migration.alias, {})
+        count += len(chains)
+        if chains:
+            main = data["exempt"].setdefault(migration.primary, {})
+            for chain, keys in chains.items():
+                main[chain] = sorted(set(main.get(chain, ())) | set(keys))
+        if count and migration.merge:
+            migration.json(approvals, {"version": 2, **data}, backup=True)
+
+        return count
+
+    def migrate_owner(self, migration: OwnerMigration) -> int:
+        source, target = migration.source_scope, migration.target_scope
+        if migration.merge and any(
+            str(task.chat.owner) in {migration.alias, migration.primary}
+            for task in [*self.running.values(), *self._awaiting_report.values()]
+        ):
+            raise ValueError("请等正在运行的 Agent 任务完成后使用同一认领码。")
+        count = 0
+        count += self._migrate_approvals(migration)
+
+        source_root = self.data_dir / "workspaces" / source
+        target_root = self.data_dir / "workspaces" / target
+
+        def move_record(row: dict[str, Any]) -> None:
+            row.update(chat=target, person_id=migration.primary)
+            if "files" in row:
+                row["files"] = [
+                    str(target_root / path.relative_to(source_root))
+                    if path.is_relative_to(source_root)
+                    else str(path)
+                    for path in map(Path, row["files"])
+                ]
+
+        tasks       = self.store._path(source)
+        destination = self.store._path(target)
+        if tasks.exists():
+            for path in (tasks, destination):
+                migration.locks.enter_context(keyed_path_lock(path))
+            old = self.store._read(tasks)
+            count += len(old)
+            if migration.merge:
+                for row in old:
+                    move_record(row)
+                merged = {row["task_id"]: row for row in [*old, *self.store._read(destination)]}
+                migration.json(destination, {"version": 1, "tasks": list(merged.values())})
+                migration.stage(tasks, None)
+        for path in self.store.transcript_root.glob("*.json"):
+            record = json.loads(path.read_bytes())
+            if record["task"]["chat"] == source:
+                count += 1
+                if migration.merge:
+                    move_record(record["task"])
+                    migration.json(path, record)
+
+        sessions = {source}
+        for session_path in self.sessions.root.glob(f"*/{source}.json"):
+            sessions.add(session_path.parent.name)
+        for chat_key in sessions:
+            session = self.sessions.owner_path(chat_key, source)
+            if not session.is_file():
+                continue
+            count += 1
+            if migration.merge:
+                destination = self.sessions.owner_path(
+                    target if chat_key == source else chat_key, target
+                )
+                for path in (session, destination):
+                    migration.locks.enter_context(keyed_path_lock(path))
+                old = json.loads(session.read_bytes())
+                if destination.exists():
+                    main = json.loads(destination.read_bytes())
+                    if not main.get("cleared"):
+                        main["turns"] = [*old.get("turns", []), *main.get("turns", [])]
+                        old           = main
+                migration.json(destination, old)
+                migration.stage(session, None)
+        if any(root.resolve() != root.absolute() for root in (source_root, target_root)):
+            raise ValueError("Agent 工作区路径含链接，绑定已暂停。")
+        for path in source_root.rglob("*"):
+            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                raise ValueError("工作区含外部链接，请先移出链接再绑定。")
+            if path.is_file():
+                count += 1
+                if migration.merge:
+                    other = target_root / path.relative_to(source_root)
+                    if other.resolve() != other.absolute():
+                        raise ValueError("Agent 目标文件路径含链接，绑定已暂停。")
+                    content = path.read_bytes()
+                    if other.exists() and other.read_bytes() != content:
+                        raise ValueError(f"Agent 工作区文件重名，请先调整文件名 {path.name}")
+                    migration.stage(other, content)
+                    migration.stage(path, None)
+        return count
 
     def workspace(self, chat: ChatRef) -> Path:
         return self.data_dir / "workspaces" / chat.key
@@ -159,7 +273,7 @@ class AgentRuntime:
             return ""
         if config.max_member_tasks <= 0:
             return "现在只有 Bot 管理员能让我动手做事。"
-        mine = sum(1 for task in pool if task.chat.user_id == chat.user_id)
+        mine = sum(1 for task in pool if task.chat.owner == chat.owner)
         if mine >= config.max_tasks_per_member:
             return f"你已经有 {mine} 个任务在跑了，等它做完或者用 /agent stop 停掉再来。"
         if len(pool) >= config.max_member_tasks:
@@ -251,6 +365,13 @@ class AgentRuntime:
             approvals     = self.approvals,
         )
 
+    def _remove_empty_output(self, task: AgentTask) -> None:
+        try:
+            (self.workspace(task.chat) / "out" / task.task_id).rmdir()
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                log.warning(LogEvent("task.output.cleanup_failed", error=exc))
+
     async def decide_in_person(
         self,
         context: Any,
@@ -279,6 +400,7 @@ class AgentRuntime:
             await self._persist(task, [])
             return result
         finally:
+            self._remove_empty_output(task)
             # 命令和 Web 审批只返回正文，释放没有发送的命令附件。
             await receipts.release(task.held_receipts)
 
@@ -301,7 +423,7 @@ class AgentRuntime:
         task.note_blocker = env.next_step_blocker
         image_refs        = [env.image_ref(Path(file)) for file in task.image_files]
         now, zone = current_time(context)
-        owner = task.chat.user_id
+        owner = task.chat.owner
         if task.unattended is not None:
             task.unattended = await self._with_exemptions(context, owner, task.unattended)
         tools = {**build_tools(env), **schedule_tools(env)}
@@ -321,8 +443,7 @@ class AgentRuntime:
             workspace    = str(env.workspace),
             tool_names   = tuple(tools),
             capabilities = capability_summary(
-                context.get_command_catalog(),
-                getattr(context, "principal", None),
+                context.get_command_catalog(), getattr(context, "principal", None)
             ),
             memory    = memory,
             self_text = self_description(context) if task.admin else "",
@@ -387,7 +508,7 @@ class AgentRuntime:
 
         if task.unattended is not None or not task.chat.is_private:
             return []
-        env.pending, ended = await self.approvals.snapshot(task.chat.user_id, time.time())
+        env.pending, ended = await self.approvals.snapshot(task.chat.owner, time.time())
         if not env.pending and not ended:
             return []
         answers = await read_answers(
@@ -420,7 +541,7 @@ class AgentRuntime:
         return reports
 
     async def _with_exemptions(
-        self, context: Any, owner: int, unattended: Unattended
+        self, context: Any, owner: int | str, unattended: Unattended
     ) -> Unattended:
         """无人值守的运行开始前：去掉已经没有任务的那几串的免问清单，取这一串的免问项。"""
 
@@ -471,6 +592,7 @@ class AgentRuntime:
             task.outcome     = outcome
             task.activity    = "已结束"
             self.running.pop(task.task_id, None)
+            self._remove_empty_output(task)
             task.note_blocker = None
             # 执行记录只存系统提示和这一轮：前面的轮次在各自任务的执行记录里。
             start = len(session.messages()) if session is not None else 0
@@ -681,10 +803,7 @@ class AgentRuntime:
             waiter.cancel()
 
     async def inline_reply(
-        self,
-        context: Any,
-        task: AgentTask,
-        outcome: Outcome,
+        self, context: Any, task: AgentTask, outcome: Outcome
     ) -> list[dict[str, Any]]:
         """当轮回复：文字和图片作为返回段，其他文件随后另外上传。"""
 
@@ -702,16 +821,22 @@ class AgentRuntime:
         self._track(self._finish_inline(context, task, uploads))
         return message
 
-    def command_reply(
-        self,
-        task: AgentTask,
-        message: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
+    def command_reply(self, task: AgentTask, message: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """``/agent run`` 直接返回的当轮结果没有聊天侧回报，改由 Core 的发送回执回报。"""
 
-        if task.task_id not in self._awaiting_report:
-            return message
-        return DeliverySegments(message, _receipt(partial(self.report_delivery, task.task_id)))
+        receipt = (
+            _receipt(partial(self.report_delivery, task.task_id))
+            if task.task_id in self._awaiting_report
+            else None
+        )
+        outcome = CommandOutcome(
+            "completed"
+            if task.status == "done"
+            else "accepted"
+            if task.status == "running"
+            else "unknown"
+        )
+        return DeliverySegments(message, receipt, outcome=outcome)
 
     async def report_delivery(self, task_id: str, delivered: bool | None) -> None:
         """当轮回复正文的发送结果（聊天侧回报或命令回复的回执），与附件结果一起汇总交付状态。"""
@@ -728,11 +853,7 @@ class AgentRuntime:
         await self._persist(task, [])
 
     async def _send_progress(
-        self,
-        context: Any,
-        task: AgentTask,
-        text: str,
-        files: list[str],
+        self, context: Any, task: AgentTask, text: str, files: list[str]
     ) -> bool | None:
         return await deliver_outcome(
             context,
@@ -810,8 +931,9 @@ class AgentRuntime:
         if workspace.is_dir():
             await asyncio.to_thread(shutil.rmtree, workspace)
 
-        if scope.startswith("u"):
-            await self.approvals.forget_owner(int(scope[1:]))
+        if is_private_scope(scope):
+            person = parse_scope(scope)
+            await self.approvals.forget_owner(scoped_owner(person.channel_id, person.target_id))
 
     def add_note(
         self,
@@ -848,7 +970,7 @@ class AgentRuntime:
             refs = "、".join(image_ref(Path(file)) for file in image_files)
             text = f"{text}（附图 {refs}，用 read_image 查看）".strip()
         task.notes.append(f"{sender}：{text}" if sender and not chat.is_private else text)
-        if actor.user_id == task.chat.user_id:
+        if actor.user_id == task.chat.owner:
             task.updates.append(text)
         return f"好，已经告诉任务 {task.task_id} 了，它下一步就会按这个调整。"
 
@@ -888,10 +1010,7 @@ class AgentRuntime:
         )
 
     async def result_message(
-        self,
-        context: Any,
-        chat: ChatRef,
-        task_id: str,
+        self, context: Any, chat: ChatRef, task_id: str
     ) -> list[dict[str, Any]] | str:
         """重新取出本会话一个已结束任务的结果，作为回复发出；附件随后单独发送。"""
 

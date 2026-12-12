@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import aiohttp
 
-from core.bounded_http import (
+from core.shared.bounded_http import (
     BodyLimits,
     JsonLimits,
     ResponseTransportError,
@@ -83,8 +83,7 @@ async def auth_request(
         auto_decompress = False,
     ) as response:
         bounded = await read_aiohttp_response(
-            response,
-            limits=BodyLimits(max_wire_bytes=256_000, max_decoded_bytes=256_000),
+            response, limits=BodyLimits(max_wire_bytes=256_000, max_decoded_bytes=256_000)
         )
         return (
             response.status,
@@ -110,9 +109,7 @@ async def exchange(session: Any, response: dict[str, Any], sid: str) -> list[str
         raise BridgeError("小米登录响应缺少服务凭据。")
     if "nonce" in response:
         sign = base64.b64encode(
-            hashlib.sha1(
-                f"nonce={response['nonce']}&{security}".encode(),
-            ).digest()
+            hashlib.sha1(f"nonce={response['nonce']}&{security}".encode()).digest()
         ).decode()
         parsed              = urlsplit(location)
         query               = dict(parse_qsl(parsed.query))

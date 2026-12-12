@@ -1,4 +1,4 @@
-"""把入站 OneBot 媒体解析为有界且隐私安全的聊天上下文。
+"""把入站通道媒体解析为有界且隐私安全的聊天上下文。
 
 远程 URL 统一经过安全 HTTP 边界，本地路径必须位于插件自有根目录；内容进入按哈希
 寻址的收件箱前还会检查图像尺寸和帧数。事件级缓存避免单轮重复 I/O；持久化注册表
@@ -7,62 +7,38 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
-import weakref
-from pathlib import Path
 from typing import Any, cast
 
-from core.log import LogEvent
-from core.message import iter_message_segments
+from core.sdk.message import iter_message_segments
+from core.shared.log import LogEvent
 
-from ..chat_event import mention_text_segments
+from ..chat_event import event_chat_id, mention_text_segments
 from ..constants import MEDIA_READ_FAILED_LABEL
 from ..media_registry import resolve_registered_media_items
 from ..message_parts import build_text_message_parts, normalize_message_parts
 from .emoji_library import collect_emoji_candidate
-from .event_media_analysis import (
-    analyze_media_with_llm,
-    schedule_background_emoji_refine,
-    should_refresh_cached_render,
-)
 from .loading import (
-    inspect_image_payload_details,
-    read_file_bounded,
     run_media_blocking,
     safe_source_name,
 )
 from .markers import (
     build_context_marker,
-    build_fallback_render,
     build_marker,
     fallback_kind,
-    is_low_quality_rendered_media,
     normalize_emotion_tags,
     segment_prefers_emoji,
     segment_summary_hint,
 )
-from .models import (
-    SUPPORTED_MEDIA_TYPES,
-    MediaPayloadTooLarge,
-    RenderedMedia,
-    ResolvedMedia,
-)
-from .qq_face import describe_face_segment
-from .qq_face_catalog import record_face_observation
-from .render_cache import (
-    load_render_cache,
-    render_cache_lock,
-    rendered_media_from_cache,
-    write_render_cache_entry,
-)
-from .sources import hash_media_bytes, resolve_segment_media
+from .models import SUPPORTED_MEDIA_TYPES, RenderedMedia, ResolvedMedia
+from .rendering import render_resolved_media
+from .sources import resolve_segment_media
+from .sticker_catalog import record_face_observation
+from .stickers import describe_face_segment
 
 log = logging.getLogger(__name__)
-
-_MEDIA_RENDER_LOCKS_BY_LOOP: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def _event_id_fields(event: dict[str, Any] | None) -> dict[str, Any]:
@@ -92,230 +68,8 @@ def _log_resolved_media(resolved: ResolvedMedia, *, event: dict[str, Any] | None
     log.info(LogEvent("media.resolve.ok", **fields))
 
 
-async def _render_resolved_media(
-    resolved: ResolvedMedia,
-    *,
-    context,
-    runtime,
-    prefer_emoji: bool,
-    summary_hint: str = "",
-) -> RenderedMedia:
-    """同一事件循环内合并相同媒体的并发渲染，并复用持久缓存。"""
-
-    loop     = asyncio.get_running_loop()
-    locks    = _MEDIA_RENDER_LOCKS_BY_LOOP.setdefault(loop, weakref.WeakValueDictionary())
-    lock_key = f"{Path(context.data_dir).resolve()}::{resolved.media_hash}"
-    lock     = locks.setdefault(lock_key, asyncio.Lock())
-    async with lock:
-        return await _render_resolved_media_locked(
-            resolved,
-            context      = context,
-            runtime      = runtime,
-            prefer_emoji = prefer_emoji,
-            summary_hint = summary_hint,
-        )
-
-
-def _reusable_cached_render(
-    cached: dict[str, Any],
-    resolved: ResolvedMedia,
-    *,
-    context,
-    prefer_emoji: bool,
-    summary_hint: str,
-) -> RenderedMedia | None:
-    """缓存仍然新鲜且不比本地兜底差时直接复用；需要刷新时返回 None。"""
-    cached_rendered = rendered_media_from_cache(cached, resolved=resolved)
-    source         = str(cached.get("analysis_source", "") or "")
-    quality        = str(cached.get("analysis_quality", "") or "")
-    prompt_version = int(cached.get("analysis_prompt_version", 0) or 0)
-    refresh        = should_refresh_cached_render(
-        cached_rendered,
-        cached_source         = source,
-        cached_quality        = quality,
-        cached_prompt_version = prompt_version,
-        fallback_rendered     = build_fallback_render(
-            resolved, summary_hint=summary_hint, prefer_emoji=prefer_emoji
-        ),
-        summary_hint = summary_hint,
-        resolved     = resolved,
-        context      = context,
-    )
-    if not refresh:
-        log.info(
-            LogEvent(
-                "media.cache.hit",
-                media_hash              = resolved.media_hash[:12],
-                analysis_source         = source or "unknown",
-                analysis_quality        = quality,
-                analysis_prompt_version = prompt_version,
-                marker                  = cached_rendered.marker,
-            )
-        )
-        return cached_rendered
-    log.info(
-        LogEvent(
-            "media.cache.refresh",
-            media_hash            = resolved.media_hash[:12],
-            cached_source         = source or "unknown",
-            cached_quality        = quality,
-            cached_prompt_version = prompt_version,
-            cached_marker         = cached_rendered.marker,
-            summary_hint          = summary_hint,
-        )
-    )
-    return None
-
-
-async def _render_resolved_media_locked(
-    resolved: ResolvedMedia,
-    *,
-    context,
-    runtime,
-    prefer_emoji: bool,
-    summary_hint: str = "",
-) -> RenderedMedia:
-    """在缓存与视觉分析之间选择，同时禁止质量倒退。
-
-    有效的新缓存优先；过期或泛化条目可以刷新，但模型失败时会确定性降级，后台优化
-    也始终绑定媒体哈希。
-    """
-
-    cached = await run_media_blocking(
-        _load_cached_render_entry,
-        context.data_dir,
-        resolved.media_hash,
-    )
-
-    if isinstance(cached, dict):
-        reusable = _reusable_cached_render(
-            cached,
-            resolved,
-            context      = context,
-            prefer_emoji = prefer_emoji,
-            summary_hint = summary_hint,
-        )
-        if reusable is not None:
-            return reusable
-
-    try:
-        rendered = await analyze_media_with_llm(
-            resolved,
-            context      = context,
-            runtime      = runtime,
-            prefer_emoji = prefer_emoji,
-        )
-    except Exception:
-        rendered = None
-    rendered_source = "fallback" if rendered is None else "llm"
-    if rendered is None:
-        rendered = build_fallback_render(
-            resolved,
-            summary_hint = summary_hint,
-            prefer_emoji = prefer_emoji,
-        )
-        log.warning(
-            LogEvent(
-                "media.render.fallback",
-                media_hash   = resolved.media_hash[:12],
-                segment_type = resolved.segment_type,
-                summary_hint = summary_hint,
-                marker       = rendered.marker,
-            )
-        )
-    rendered_quality = (
-        "generic"
-        if is_low_quality_rendered_media(rendered, summary_hint=summary_hint, resolved=resolved)
-        else "detailed"
-    )
-
-    await run_media_blocking(
-        write_render_cache_entry,
-        context.data_dir,
-        resolved,
-        rendered,
-        source  = rendered_source,
-        quality = rendered_quality,
-    )
-    if rendered_source == "llm" and rendered.kind == "emoji" and rendered_quality == "detailed":
-        schedule_background_emoji_refine(
-            rendered,
-            resolved,
-            context = context,
-            runtime = runtime,
-        )
-    return rendered
-
-
-def _load_cached_render_entry(data_dir: Path, media_hash: str) -> dict[str, Any] | None:
-    with render_cache_lock(data_dir):
-        cache  = load_render_cache(data_dir)
-        items  = cache.setdefault("items", {})
-        cached = items.get(media_hash)
-        return dict(cached) if isinstance(cached, dict) else None
-
-
-async def render_local_media_file(
-    file_path: Path | str,
-    *,
-    context,
-    runtime,
-    prefer_emoji: bool = False,
-) -> RenderedMedia | None:
-    """按相同字节、像素和帧数预算渲染调用方提供的可信文件。"""
-
-    path      = Path(file_path)
-    max_bytes = runtime.cfg.media.max_analyze_bytes
-    try:
-        resolved = await run_media_blocking(
-            _resolved_local_media,
-            path,
-            max_bytes  = max_bytes,
-            max_pixels = runtime.cfg.media.max_image_pixels,
-            max_frames = runtime.cfg.media.max_animation_frames,
-        )
-    except (FileNotFoundError, MediaPayloadTooLarge, OSError, ValueError):
-        return None
-    return await _render_resolved_media(
-        resolved,
-        context      = context,
-        runtime      = runtime,
-        prefer_emoji = prefer_emoji,
-        summary_hint = path.stem,
-    )
-
-
-def _resolved_local_media(
-    path: Path,
-    *,
-    max_bytes: int,
-    max_pixels: int,
-    max_frames: int,
-) -> ResolvedMedia:
-    payload = read_file_bounded(path, max_bytes=max_bytes)
-    info = inspect_image_payload_details(
-        payload,
-        fallback_suffix = path.suffix or ".png",
-        max_pixels      = max_pixels,
-        max_frames      = max_frames,
-    )
-    return ResolvedMedia(
-        media_hash   = hash_media_bytes(payload),
-        segment_type = "image",
-        source_name  = path.stem,
-        mime_type    = info.mime_type,
-        cached_path  = path,
-        width        = info.width,
-        height       = info.height,
-        is_animated  = info.is_animated,
-    )
-
-
 def _render_summary_only_media(
-    summary: str,
-    *,
-    segment_type: str,
-    prefer_emoji: bool,
+    summary: str, *, segment_type: str, prefer_emoji: bool
 ) -> RenderedMedia:
     """仅使用已清洗的适配器摘要构造非模型降级结果。"""
 
@@ -356,7 +110,7 @@ def _segment_failure_summary_hint(segment: dict[str, Any]) -> str:
 
 
 def _render_face_segment(segment: dict[str, Any]) -> RenderedMedia:
-    """用稳定 ID 表示内置 QQ 表情，不下载媒体。"""
+    """用稳定 ID 表示内置表情，不下载媒体。"""
 
     data                          = segment.get("data", {}) or {}
     face_id                       = str(data.get("id", "") or "").strip()
@@ -365,20 +119,20 @@ def _render_face_segment(segment: dict[str, Any]) -> RenderedMedia:
     if not label.startswith("id=") and "系统表情" not in label:
         emotion_tags = normalize_emotion_tags(label)
     if face_id:
-        media_hash = f"qq_face:{face_id}"
+        media_hash = f"builtin_sticker:{face_id}"
     else:
         media_hash = (
-            "qq_face:"
+            "builtin_sticker:"
             + hashlib.sha1(
                 json.dumps(data, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
             ).hexdigest()
         )
     return RenderedMedia(
         media_hash   = media_hash,
-        kind         = "qq_face",
+        kind         = "builtin_sticker",
         description  = label,
         emotion_tags = emotion_tags,
-        marker       = f"[QQ表情：{label}]",
+        marker       = f"[内置表情：{label}]",
         cached_path  = None,
         face_id      = face_id,
     )
@@ -474,10 +228,7 @@ def _trim_ordered_text_segments(text_parts: list[str], clean_text: str) -> list[
 
 
 def _ordered_text_and_media(
-    *,
-    clean_text: str,
-    event: dict[str, Any],
-    rendered_items: list[RenderedMedia],
+    *, clean_text: str, event: dict[str, Any], rendered_items: list[RenderedMedia]
 ) -> list[str | RenderedMedia]:
     """按原始消息顺序交错清洗后的文本与已渲染媒体；消息里没有媒体时返回空列表。"""
 
@@ -517,10 +268,7 @@ def _ordered_text_and_media(
 
 
 def _compose_effective_user_text(
-    *,
-    clean_text: str,
-    event: dict[str, Any],
-    rendered_items: list[RenderedMedia],
+    *, clean_text: str, event: dict[str, Any], rendered_items: list[RenderedMedia]
 ) -> str:
     """文本与渲染标记按原始消息顺序逐行排列。"""
 
@@ -549,7 +297,7 @@ def _rendered_media_to_message_part(rendered: RenderedMedia) -> dict[str, Any]:
     description = str(rendered.description or "").strip()
     if description:
         payload["description"] = description
-        if payload["kind"] == "qq_face":
+        if payload["kind"] == "builtin_sticker":
             payload["label"] = description
     emotion_tags = [str(tag).strip() for tag in rendered.emotion_tags if str(tag).strip()]
     if emotion_tags:
@@ -563,10 +311,7 @@ def _rendered_media_to_message_part(rendered: RenderedMedia) -> dict[str, Any]:
 
 
 def _compose_effective_user_parts(
-    *,
-    clean_text: str,
-    event: dict[str, Any],
-    rendered_items: list[RenderedMedia],
+    *, clean_text: str, event: dict[str, Any], rendered_items: list[RenderedMedia]
 ) -> tuple[dict[str, Any], ...]:
     """在保留清洗后片段顺序的同时构造结构化模型输入。"""
 
@@ -580,10 +325,7 @@ def _compose_effective_user_parts(
     ]
     if ordered_parts:
         return cast(tuple[dict[str, Any], ...], normalize_message_parts(ordered_parts))
-    return cast(
-        tuple[dict[str, Any], ...],
-        build_text_message_parts((clean_text or "").strip()),
-    )
+    return cast(tuple[dict[str, Any], ...], build_text_message_parts((clean_text or "").strip()))
 
 
 def _render_face_with_observation(segment: dict[str, Any], *, context) -> RenderedMedia:
@@ -633,11 +375,9 @@ async def _collected_new_emoji(
             runtime,
             rendered,
             source_path    = rendered.cached_path,
-            source_chat_id = (
-                f"g{event.get('group_id')}"
-                if event.get("group_id") not in (None, "")
-                else f"u{event.get('user_id')}"
-            ),
+            source_chat_id = event_chat_id(event)
+            if event.get("group_id") or event.get("user_id")
+            else "",
             source_user_id=str(event.get("user_id") or ""),
         )
     except Exception as exc:
@@ -684,7 +424,7 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
             "prefer_emoji": prefer_emoji,
         }
         log.info(LogEvent("media.segment", **log_fields))
-        if segment_type == "face":
+        if segment_type == "sticker" and segment["data"].get("format") == "builtin":
             rendered_items.append(
                 await run_media_blocking(_render_face_with_observation, segment, context=context)
             )
@@ -706,7 +446,7 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
         if resolved is None:
             continue
         _log_resolved_media(resolved, event=event)
-        rendered = await _render_resolved_media(
+        rendered = await render_resolved_media(
             resolved,
             context      = context,
             runtime      = runtime,
@@ -724,11 +464,7 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
 
 
 async def build_effective_user_text(
-    clean_text: str,
-    event: dict[str, Any],
-    *,
-    context,
-    runtime,
+    clean_text: str, event: dict[str, Any], *, context, runtime
 ) -> str:
     """把文本与已解析媒体合成为本轮回复使用的统一消息表示。"""
 
@@ -738,14 +474,10 @@ async def build_effective_user_text(
         return cached
     rendered_items = await render_event_media(event, context=context, runtime=runtime)
     effective = _compose_effective_user_text(
-        clean_text     = clean_text,
-        event          = event,
-        rendered_items = rendered_items,
+        clean_text=clean_text, event=event, rendered_items=rendered_items
     )
     effective_parts = _compose_effective_user_parts(
-        clean_text     = clean_text,
-        event          = event,
-        rendered_items = rendered_items,
+        clean_text=clean_text, event=event, rendered_items=rendered_items
     )
     event["_xc_effective_user_text"]  = effective
     event["_xc_effective_user_parts"] = effective_parts

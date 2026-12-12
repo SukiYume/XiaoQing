@@ -6,15 +6,7 @@ from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote
 
-from .base import (
-    Fetcher,
-    SourceItem,
-    as_dict,
-    as_list,
-    build_item,
-    require_ok,
-    to_int,
-)
+from .base import Fetcher, SourceItem, as_dict, as_list, build_item, require_ok, to_int
 
 _WEIBO_AD_LABELS = frozenset({"商", "广告", "推广", "商业"})
 _BAIDU_MAX_DEPTH = 4
@@ -62,10 +54,7 @@ async def weibo(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
 
     payload = require_ok(
         "weibo_hot",
-        await fetch.get_json(
-            "https://weibo.com/ajax/side/hotSearch",
-            referer="https://weibo.com/",
-        ),
+        await fetch.get_json("https://weibo.com/ajax/side/hotSearch", referer="https://weibo.com/"),
         key="",
     )
     rows                    = as_list(as_dict(payload.get("data")).get("realtime"))

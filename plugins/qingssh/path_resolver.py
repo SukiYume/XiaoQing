@@ -36,9 +36,7 @@ def is_cd_command(text: str) -> bool:
 
 
 def build_command(
-    text: str,
-    cwd: str | None                    = None,
-    env_vars: Mapping[str, str] | None = None,
+    text: str, cwd: str | None = None, env_vars: Mapping[str, str] | None = None
 ) -> str:
     """构造应用当前目录和环境变量的完整远端 shell 命令。
 

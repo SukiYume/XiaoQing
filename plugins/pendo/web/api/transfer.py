@@ -15,8 +15,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from core.log import LogEvent
-from core.plugin_base import has_control_characters
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 from ...config import PendoConfig
 from ...services.db import Database, ImportDependencyError
@@ -126,11 +126,7 @@ def _parse_date(value: str) -> date:
     return parsed
 
 
-def _extract_item_date(
-    item: object,
-    item_type: str,
-    zone: ZoneInfo | None = None,
-) -> date | None:
+def _extract_item_date(item: object, item_type: str, zone: ZoneInfo | None = None) -> date | None:
     """按条目类型选择导出范围所依据的日期字段。"""
 
     if item_type == "task":
@@ -146,11 +142,7 @@ def _extract_item_date(
 
 
 def item_matches_range(
-    item: object,
-    item_type: str,
-    start: date | None,
-    end: date | None,
-    zone: ZoneInfo | None = None,
+    item: object, item_type: str, start: date | None, end: date | None, zone: ZoneInfo | None = None
 ) -> bool:
     """判断条目是否与导出闭区间相交。"""
 
@@ -212,10 +204,7 @@ def _export_record_warning(record: JsonObject) -> str | None:
 
 
 def _collect_event_collection_records(
-    db: Database,
-    owner_id: str,
-    event_records: list[JsonObject],
-    export_warnings: list[str],
+    db: Database, owner_id: str, event_records: list[JsonObject], export_warnings: list[str]
 ) -> list[JsonObject]:
     """批量补齐事件图集合头，并为已丢失集合保留可定位告警。"""
 
@@ -264,10 +253,7 @@ def _build_export_dataset(
         counts[item_type]          = len(matched)
     if "event" in records_by_type:
         collection_records = _collect_event_collection_records(
-            db,
-            owner_id,
-            records_by_type["event"],
-            export_warnings,
+            db, owner_id, records_by_type["event"], export_warnings
         )
         if collection_records:
             records_by_type[EVENT_COLLECTION_TYPE] = collection_records
@@ -351,8 +337,7 @@ def _upload_too_large() -> HTTPException:
     """上传体超过大小上限时的 413。"""
 
     return HTTPException(
-        status_code = 413,
-        detail      = f"文件大小超过限制（最大 {MAX_UPLOAD_SIZE // (1024 * 1024)} MB）",
+        status_code=413, detail=f"文件大小超过限制（最大 {MAX_UPLOAD_SIZE // (1024 * 1024)} MB）"
     )
 
 
@@ -422,9 +407,7 @@ def _selected_import_types(options: dict[str, Any], parsed: ParsedBundle) -> lis
 
 @router.post("/transfer/export/preview")
 def preview_export(
-    body: ExportRequest,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    body: ExportRequest, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> JsonObject:
     """预览导出范围、各类型计数和历史记录兼容性告警。"""
 
@@ -450,9 +433,7 @@ def preview_export(
 
 @router.post("/transfer/export/download")
 def download_export(
-    body: ExportRequest,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    body: ExportRequest, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> Response:
     """生成传输包并在同一成功路径记录导出审计。"""
 
@@ -482,9 +463,7 @@ def download_export(
 
 @router.post("/transfer/import/inspect")
 async def inspect_import(
-    request: Request,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    request: Request, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> JsonObject:
     """在线程池解析传输包，并返回文件、错误和少量样例摘要。"""
 
@@ -527,11 +506,7 @@ async def inspect_import(
 
 
 def _execute_import_sync(
-    file_bytes: bytes,
-    parsed_options: JsonObject,
-    owner_id: str,
-    db: Database,
-    filename: str | None,
+    file_bytes: bytes, parsed_options: JsonObject, owner_id: str, db: Database, filename: str | None
 ) -> JsonObject:
     parsed, valid_records, errors = _inspect_bundle_data(file_bytes)
     selected      = sorted(_selected_import_types(parsed_options, parsed))
@@ -607,8 +582,4 @@ def get_transfer_logs(
     """分页读取当前所有者的迁移操作审计日志。"""
 
     logs = db.get_transfer_logs(owner_id, limit=limit, offset=offset)
-    return {
-        "ok"     : True,
-        "data"   : {"logs": logs},
-        "message": "",
-    }
+    return {"ok": True, "data": {"logs": logs}, "message": ""}

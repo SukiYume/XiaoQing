@@ -2,8 +2,8 @@
 
 import re
 
-from core.args import parse_int
-from core.router import CommandInvocation
+from core.sdk.args import parse_int
+from core.sdk.router import CommandInvocation
 
 from ..services.database import Database
 from ..services.item_service import ItemService
@@ -13,8 +13,8 @@ from ..services.user_service import UserService
 from ..utils.constants import COOLDOWN_TIMES, DAILY_LIMITS, ItemType
 from ..utils.formatters import RANKING_TYPES, format_ranking_list, format_status_text
 from ..utils.validators import validate_item_amount
+from . import parse_target_user, split_first_word
 from .basic_commands import resolve_pet_for_self_command, with_pet_name
-from .parsing import parse_target_qq, split_first_word
 
 _TRAINING_TYPES = {
     "体力"       : "strength",
@@ -35,31 +35,20 @@ _EXPLORE_LOCATIONS = {
     "ruins" : "ruins",
 }
 _CLAIM_WORDS = frozenset({"领取", "claim"})
-_TASK_NAMES  = {
-    "feed" : "喂食宠物",
-    "clean": "清洁宠物",
-    "play" : "玩耍互动",
-    "visit": "访问他人宠物",
-}
+_TASK_NAMES  = {"feed": "喂食宠物", "clean": "清洁宠物", "play": "玩耍互动", "visit": "访问他人宠物"}
 
 
 def _extract_target_user_id(args: str) -> str:
-    """取 ``@QQ号`` 或裸 QQ 号；``/宠物 查看`` 另外接受文本形式的 ``[CQ:at,qq=…]``。"""
+    """从命令参数读取用户编号。"""
     text   = args.strip()
-    target = parse_target_qq(text)
+    target = parse_target_user(text)
     if target is not None:
         return target
-    cq_at = re.search(r"\[CQ:at,qq=(\d+)\]", text)
-    return cq_at.group(1) if cq_at else ""
+    return ""
 
 
 def handle_train(
-    user_id: str,
-    group_id: int,
-    args: str,
-    db: Database,
-    *,
-    spam_decay_factor: float = 1.0,
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
     pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
         db, user_id, group_id, args, "训练"
@@ -79,10 +68,7 @@ def handle_train(
     pet_service   = PetService(db)
     training_type = _TRAINING_TYPES.get(requested_type, "strength")
     success, message, _coins = pet_service.train_pet(
-        pet,
-        user,
-        training_type     = training_type,
-        spam_decay_factor = spam_decay_factor,
+        pet, user, training_type=training_type, spam_decay_factor=spam_decay_factor
     )
 
     if success:
@@ -93,12 +79,7 @@ def handle_train(
 
 
 def handle_explore(
-    user_id: str,
-    group_id: int,
-    args: str,
-    db: Database,
-    *,
-    spam_decay_factor: float = 1.0,
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
     pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
         db, user_id, group_id, args, "探索"
@@ -118,10 +99,7 @@ def handle_explore(
     pet_service = PetService(db)
     location    = _EXPLORE_LOCATIONS.get(requested_location, "forest")
     success, message, _coins = pet_service.explore(
-        pet,
-        user,
-        location          = location,
-        spam_decay_factor = spam_decay_factor,
+        pet, user, location=location, spam_decay_factor=spam_decay_factor
     )
 
     if success:
@@ -285,13 +263,12 @@ def handle_use(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
 
 
 def handle_gift(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    match = re.fullmatch(r"@?(\d+)\s+(\S+)(?:\s+([1-9]\d*))?", args.strip())
-    if not match:
-        return False, "格式错误\n用法: /宠物 送礼 @QQ号 <道具名> [数量]"
+    match = re.fullmatch(r"(\S+)\s+(\S+)(?:\s+([1-9]\d*))?", args.strip())
+    if not match or not (target_user_id := parse_target_user(match.group(1))):
+        return False, "格式错误\n用法: /宠物 送礼 @用户标识 <道具名> [数量]"
 
-    target_user_id = match.group(1)
-    item_id        = match.group(2)
-    amount_text    = match.group(3)
+    item_id     = match.group(2)
+    amount_text = match.group(3)
     # 超过三位的数字一定超限，不必把超长数字串转成整数；提示与 validate_item_amount 一致。
     if amount_text is not None and len(amount_text) > 3:
         return False, "单次数量不能超过99"
@@ -313,16 +290,11 @@ def handle_gift(user_id: str, group_id: int, args: str, db: Database) -> tuple[b
 
 
 def handle_visit(
-    user_id: str,
-    group_id: int,
-    args: str,
-    db: Database,
-    *,
-    message_id: str | None = None,
+    user_id: str, group_id: int, args: str, db: Database, *, message_id: str | None = None
 ) -> tuple[bool, str]:
-    target_user_id = parse_target_qq(args)
+    target_user_id = parse_target_user(args)
     if target_user_id is None:
-        return False, "格式错误\n用法: /宠物 互访 @QQ号"
+        return False, "格式错误\n用法: /宠物 互访 @用户标识"
 
     user_service = UserService(db)
     user         = user_service.get_or_create_user(user_id, group_id)
@@ -332,10 +304,7 @@ def handle_visit(
 
     social_service = SocialService(db)
     success, message = social_service.visit_pet(
-        user_id,
-        target_user_id,
-        group_id,
-        message_id=message_id,
+        user_id, target_user_id, group_id, message_id=message_id
     )
 
     return success, message
@@ -345,7 +314,7 @@ def handle_view_pet(user_id: str, group_id: int, args: str, db: Database) -> tup
     """查看同群另一用户的宠物卡片。"""
     target_user_id = _extract_target_user_id(args)
     if not target_user_id:
-        return False, "格式错误\n用法: /宠物 查看 @QQ号 或 /宠物 查看 [CQ:at,qq=QQ号]"
+        return False, "格式错误\n用法: /宠物 查看 @用户标识"
 
     social_service = SocialService(db)
     return social_service.view_pet_card(target_user_id, group_id)
@@ -353,9 +322,9 @@ def handle_view_pet(user_id: str, group_id: int, args: str, db: Database) -> tup
 
 def handle_like(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     """点赞或摸摸同群另一用户的宠物。"""
-    target_user_id = parse_target_qq(args)
+    target_user_id = parse_target_user(args)
     if target_user_id is None:
-        return False, "格式错误\n用法: /宠物 摸摸 @QQ号"
+        return False, "格式错误\n用法: /宠物 摸摸 @用户标识"
 
     social_service = SocialService(db)
     return social_service.like_pet(user_id, target_user_id, group_id)
@@ -369,12 +338,14 @@ def handle_message(user_id: str, group_id: int, args: str, db: Database) -> tupl
         return social_service.get_messages(user_id, group_id)
 
     # 完整拆分目标与正文：正文可以换行，不能只取首行就宣称写入成功。
-    match = re.fullmatch(r"@?(\d+)\s+(.+)", args.strip(), re.DOTALL)
-    if not match:
-        return False, "格式错误\n用法: /宠物 留言 @QQ号 <内容>\n用法: /宠物 留言 （查看你的留言）"
+    match = re.fullmatch(r"(\S+)\s+(.+)", args.strip(), re.DOTALL)
+    if not match or not (target_user_id := parse_target_user(match.group(1))):
+        return (
+            False,
+            "格式错误\n用法: /宠物 留言 @用户标识 <内容>\n用法: /宠物 留言 （查看你的留言）",
+        )
 
-    target_user_id = match.group(1)
-    message_text   = match.group(2)
+    message_text = match.group(2)
 
     social_service = SocialService(db)
     return social_service.leave_message(user_id, target_user_id, group_id, message_text)
@@ -420,25 +391,14 @@ def handle_activity(user_id: str, group_id: int, args: str, db: Database) -> tup
         progress = min(100, int(current / target * 100)) if target > 0 else 0
 
         lines.append(f"📌 #{act['id']} {title}")
-        lines.extend(
-            (
-                f"  进度: {current}/{target} ({progress}%)",
-                f"  奖励: {reward}金币",
-                "",
-            )
-        )
+        lines.extend((f"  进度: {current}/{target} ({progress}%)", f"  奖励: {reward}金币", ""))
 
     lines.append("完成后使用 /宠物 活动 领取 <活动ID>")
     return True, "\n".join(lines)
 
 
 def handle_task(
-    user_id: str,
-    group_id: int,
-    args: str,
-    db: Database,
-    *,
-    command_invocation: CommandInvocation,
+    user_id: str, group_id: int, args: str, db: Database, *, command_invocation: CommandInvocation
 ) -> tuple[bool, str]:
     """展示每日任务；Core 解析到 ``task claim`` 时领取已完成任务的奖励。
 
@@ -567,12 +527,7 @@ def handle_title(user_id: str, group_id: int, args: str, db: Database) -> tuple[
 
 
 def handle_minigame(
-    user_id: str,
-    group_id: int,
-    args: str,
-    db: Database,
-    *,
-    message_id: str | None = None,
+    user_id: str, group_id: int, args: str, db: Database, *, message_id: str | None = None
 ) -> tuple[bool, str]:
     """路由宠物小游戏命令。"""
     if not args.strip():
@@ -580,7 +535,7 @@ def handle_minigame(
             "🎮 小游戏\n\n"
             "• /宠物 游戏 猜拳 <石头/剪刀/布> - 猜拳\n"
             "• /宠物 游戏 骰子 - 骰子比大小\n"
-            "• /宠物 游戏 赛跑 @QQ号 - 宠物赛跑\n"
+            "• /宠物 游戏 赛跑 @用户标识 - 宠物赛跑\n"
         )
 
     game_type, game_args = split_first_word(args)
@@ -590,10 +545,7 @@ def handle_minigame(
         if not game_args:
             return False, "请选择出拳\n用法: /宠物 游戏 猜拳 <石头/剪刀/布>"
         return social_service.play_rock_paper_scissors(
-            user_id,
-            group_id,
-            game_args,
-            message_id=message_id,
+            user_id, group_id, game_args, message_id=message_id
         )
 
     if game_type in {"骰子", "dice"}:
@@ -602,14 +554,9 @@ def handle_minigame(
         return social_service.play_dice(user_id, group_id, message_id=message_id)
 
     if game_type in {"赛跑", "race"}:
-        target_user_id = parse_target_qq(game_args)
+        target_user_id = parse_target_user(game_args)
         if target_user_id is None:
-            return False, "请选择对手\n用法: /宠物 游戏 赛跑 @QQ号"
-        return social_service.race_pet(
-            user_id,
-            target_user_id,
-            group_id,
-            message_id=message_id,
-        )
+            return False, "请选择对手\n用法: /宠物 游戏 赛跑 @用户标识"
+        return social_service.race_pet(user_id, target_user_id, group_id, message_id=message_id)
 
     return False, f"未知游戏类型: {game_type}\n可用游戏: 猜拳, 骰子, 赛跑"

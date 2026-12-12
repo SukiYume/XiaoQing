@@ -6,53 +6,40 @@ import logging
 import re
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from core.ai import ImageEvidence, load_image_evidence
-from core.log import LogEvent
+from core.sdk.ai import ImageEvidence, load_image_evidence
+from core.shared.log import LogEvent
+
+from .llm.postprocess import join_reply
+from .media.marker_resolver import ResolvedMarker, marker_media_part
+from .message_parts import build_text_message_parts, is_media_part, merge_reply_media_parts
 
 if TYPE_CHECKING:
     from .runtime_state import ChatRuntime
 
 from .chat_event import event_sender_name
+from .constants import MISSING_EVIDENCE_REPLY
 from .llm.communication_constraints import mentions_length, requested_char_count
 from .llm.decorations import strip_junk_tail, tame_decorations
 from .llm.gateway import chat_completions_with_profile
-from .llm.media_evidence import (
-    event_has_current_image,
-    media_part_is_readable,
-)
-from .llm.postprocess import process_llm_response
-from .llm.prompt_builder import (
-    ChatMessage,
-    build_earlier_context_block,
-    build_prompt_messages,
-)
-from .llm.reply_checker import check_reply
+from .llm.media_evidence import event_has_current_image, media_part_is_readable
+from .llm.postprocess import check_reply, process_llm_response
+from .llm.prompt_builder import ChatMessage, build_earlier_context_block, build_prompt_messages
 from .media.marker_resolver import (
-    COMMON_QQ_FACE_LABELS,
-    ResolvedMarker,
+    COMMON_BUILTIN_STICKER_LABELS,
     parse_marker,
     resolve_marker,
     strip_marker,
     strip_outbound_marker_residue,
 )
-from .memory.local_ids import reply_is_stale
+from .media.stickers import supports_builtin
 from .memory.memory import StoredMessage, is_conversation_reply
-from .memory.person_profile import session_is_current
 from .message_parts import normalize_message_parts, render_stored_message
-from .reply_draft import (
-    ReplyAttemptState,
-    ReplyDraft,
-    attach_reply_media_marker,
-    build_reply_draft,
-)
-from .reply_fallbacks import MISSING_EVIDENCE_REPLY
-from .reply_plan import (
-    ReplyGenerationPlan,
-    prepare_reply_generation,
-    with_requested_length_room,
-)
+from .reply_plan import ReplyGenerationPlan, prepare_reply_generation, with_requested_length_room
+from .runtime_state import reply_is_stale
+from .store_base import session_is_current
 
 log = logging.getLogger(__name__)
 
@@ -155,12 +142,7 @@ def _recent_reply_texts(plan: ReplyGenerationPlan) -> list[str]:
 def _load_attempt_memory(plan: ReplyGenerationPlan) -> str:
     """这一轮交给生成的低信任参考：知识库、复盘策略、说话人页面、群页和相关旧事。"""
 
-    parts = (
-        plan.knowledge_block.strip(),
-        plan.policy_block.strip(),
-        plan.profile_block.strip(),
-        plan.memory_block.strip(),
-    )
+    parts = (plan.knowledge_block.strip(), plan.profile_block.strip(), plan.memory_block.strip())
     block = "\n\n".join(part for part in parts if part)
     return block + "\n" if block else ""
 
@@ -223,9 +205,7 @@ async def _turn_images(plan: ReplyGenerationPlan) -> ImageEvidence | None:
 
 
 async def _request_reply_candidate(
-    plan: ReplyGenerationPlan,
-    payload_messages: list[dict[str, str]],
-    attempt: ReplyAttemptState,
+    plan: ReplyGenerationPlan, payload_messages: list[dict[str, str]], attempt: ReplyAttemptState
 ) -> str | None:
     foreground      = plan.foreground
     request_secrets = plan.secrets
@@ -278,7 +258,11 @@ async def _request_reply_candidate(
     raw                 = strip_junk_tail(
         raw, plan.text + "".join(render_stored_message(message) for message in plan.history)
     )
-    raw = tame_decorations(raw, _recent_reply_texts(plan), COMMON_QQ_FACE_LABELS)
+    raw = tame_decorations(
+        raw,
+        _recent_reply_texts(plan),
+        COMMON_BUILTIN_STICKER_LABELS if supports_builtin(plan.context) else (),
+    )
     if _is_turn_stale(plan.chat_id, plan.event):
         log.info(LogEvent("reply.stale.abort", chat_id=plan.chat_id))
         return None
@@ -320,9 +304,7 @@ def _link_sources(
 
 
 async def _resolve_candidate_draft(
-    plan: ReplyGenerationPlan,
-    raw: str,
-    trimmed_history: Sequence[StoredMessage],
+    plan: ReplyGenerationPlan, raw: str, trimmed_history: Sequence[StoredMessage]
 ) -> ReplyDraft | None:
     parsed                                 = parse_marker(raw)
     resolved_marker: ResolvedMarker | None = None
@@ -343,11 +325,7 @@ async def _resolve_candidate_draft(
             log.warning(LogEvent("reply.marker.miss", chat_id=plan.chat_id, error=exc))
     parts = _split_reply_text(plan, marker_text)
     draft = build_reply_draft(parts)
-    return attach_reply_media_marker(
-        draft,
-        context         = plan.context,
-        resolved_marker = resolved_marker,
-    )
+    return attach_reply_media_marker(draft, context=plan.context, resolved_marker=resolved_marker)
 
 
 async def generate_reply_draft(
@@ -438,6 +416,7 @@ async def generate_reply_draft(
                     return None
                 reason = rejection(draft)
             if not reason:
+                event["_xc_watch_told"] = plan.watch_told
                 return draft
         if generation == 0:
             attempt.extra_check_hint  = reason
@@ -445,3 +424,62 @@ async def generate_reply_draft(
         elif draft is not None and plan.forced:
             return build_reply_draft((MISSING_EVIDENCE_REPLY,))
     return None
+
+
+if TYPE_CHECKING:
+    from core.sdk.ai import ImageEvidence
+
+
+@dataclass(frozen=True)
+class ReplyDraft:
+    """规范化后的文字和实际可发送的媒体。"""
+
+    text        : str
+    text_parts  : tuple[str, ...]
+    parts       : tuple[dict[str, Any], ...]
+    media_marker: ResolvedMarker | None = None
+
+
+def _normalize_reply_text_parts(values: Any) -> tuple[str, ...]:
+    if not isinstance(values, (list, tuple)):
+        return ()
+    return tuple(item.strip() for item in values if isinstance(item, str) and item.strip())
+
+
+def build_reply_draft(text_parts: Any) -> ReplyDraft | None:
+    normalized_text_parts = _normalize_reply_text_parts(text_parts)
+    reply_text            = join_reply(normalized_text_parts)
+    if not reply_text:
+        return None
+    return ReplyDraft(
+        text       = reply_text,
+        text_parts = normalized_text_parts,
+        parts      = build_text_message_parts(reply_text),
+    )
+
+
+def attach_reply_media_marker(
+    draft: ReplyDraft | None, *, context: Any, resolved_marker: ResolvedMarker | None = None
+) -> ReplyDraft | None:
+    if resolved_marker is None:
+        return draft
+    media_part = marker_media_part(context, resolved_marker)
+    if media_part is None:
+        return draft
+    parts = merge_reply_media_parts(draft.parts if draft else (), (media_part,))
+    if not any(is_media_part(part) for part in parts):
+        return draft
+    return ReplyDraft(
+        text         = draft.text if draft else resolved_marker.marker,
+        text_parts   = draft.text_parts if draft else (),
+        parts        = parts,
+        media_marker = resolved_marker,
+    )
+
+
+@dataclass
+class ReplyAttemptState:
+    timings         : dict[str, Any] = field(default_factory=dict)
+    extra_check_hint: str                  = ""
+    images          : ImageEvidence | None = None
+    images_seen     : str                  = ""

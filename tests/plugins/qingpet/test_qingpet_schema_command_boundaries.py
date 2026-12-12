@@ -9,13 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.interfaces import PluginCapabilities, PluginPrincipal
-from core.message import PluginRequest
-from core.router import resolve_catalog_invocation
+from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
+from core.sdk.message import PluginRequest
+from core.sdk.router import resolve_catalog_invocation
 from plugins.qingpet import main as qingpet_main
-from plugins.qingpet.commands.advanced_commands import (
-    handle_treat,
-)
+from plugins.qingpet.commands.advanced_commands import handle_treat
 from plugins.qingpet.commands.basic_commands import handle_feed
 from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database import Database
@@ -32,23 +30,16 @@ temp_app_root = app_test_support.temp_app_root
 logged_lines  = app_test_support.logged_lines
 
 
-def test_legacy_task_date_column_and_index_are_installed_in_one_upgrade(tmp_path):
-    db_path = tmp_path / "qingpet-legacy-tasks.db"
-    with closing(sqlite3.connect(db_path)) as connection:
-        connection.execute("CREATE TABLE tasks (user_id TEXT NOT NULL, group_id INTEGER NOT NULL)")
-
-    db = Database(str(db_path))
-    try:
-        connection = db._get_connection()
-        columns    = {str(row["name"]) for row in connection.execute("PRAGMA table_info(tasks)")}
-        indexes    = {str(row["name"]) for row in connection.execute("PRAGMA index_list(tasks)")}
-        assert "created_date" in columns
-        assert "idx_tasks_date" in indexes
-    finally:
-        db.cleanup()
+def test_existing_database_requires_the_current_address_format(tmp_path):
+    path = tmp_path / "qingpet.db"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("PRAGMA user_version=7")
+    with pytest.raises(ValueError, match="离线迁移"):
+        Database(str(path))
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (7,)
 
 
-@pytest.mark.asyncio
 async def test_database_failure_stops_command_and_redacts_details(
     qingpet_runtime, temp_app_root, monkeypatch, logged_lines
 ):
@@ -75,10 +66,8 @@ async def test_database_failure_stops_command_and_redacts_details(
 
 
 @pytest.mark.parametrize(
-    ("role", "is_bot_admin"),
-    [("owner", False), ("admin", False), ("member", True)],
+    ("role", "is_bot_admin"), [("owner", False), ("admin", False), ("member", True)]
 )
-@pytest.mark.asyncio
 async def test_admin_command_uses_core_principal_for_current_group(
     role, is_bot_admin, qingpet_runtime
 ):
@@ -93,19 +82,21 @@ async def test_admin_command_uses_core_principal_for_current_group(
     reply                      = await qingpet_main.handle(
         PluginRequest(command="qingpet", args=args, event=event), context
     )
-    assert "已在群 10001 中启用" in text_segments_text(reply)
+    assert "已在群 qq:10001 中启用" in text_segments_text(reply)
 
 
-@pytest.mark.asyncio
 async def test_private_backpack_uses_real_group_scope_and_private_rate_bucket(qingpet_runtime):
     context, qingpet_db = qingpet_runtime
     user_service = UserService(qingpet_db)
     pet_service  = PetService(qingpet_db)
     item_service = ItemService(qingpet_db)
 
-    user_service.get_or_create_user("private_owner", 81001)
-    pet_service.adopt_pet("private_owner", 81001, "私聊宠")
-    ok, _ = item_service.buy_item("private_owner", 81001, "apple", 2)
+    context.principal = PluginPrincipal(
+        kind="user", user_id="private_owner", is_private=True, channel_id="qq"
+    )
+    user_service.get_or_create_user("qq:private_owner", 81001)
+    pet_service.adopt_pet("qq:private_owner", 81001, "私聊宠")
+    ok, _ = item_service.buy_item("qq:private_owner", 81001, "apple", 2)
     assert ok is True
 
     event = {
@@ -123,11 +114,11 @@ async def test_private_backpack_uses_real_group_scope_and_private_rate_bucket(qi
     ).fetchone()["cnt"]
     real_group_count = conn.execute(
         "SELECT COUNT(*) AS cnt FROM command_timestamps WHERE user_id = ? AND group_id = ?",
-        ("private_owner", 81001),
+        ("qq:private_owner", 81001),
     ).fetchone()["cnt"]
     negative_bucket_count = conn.execute(
         "SELECT COUNT(*) AS cnt FROM command_timestamps WHERE user_id = ? AND group_id < 0",
-        ("private_owner",),
+        ("qq:private_owner",),
     ).fetchone()["cnt"]
 
     assert "苹果" in msg
@@ -140,10 +131,10 @@ def test_private_feed_requires_group_when_user_has_multiple_pets(qingpet_db):
     pet_service  = PetService(qingpet_db)
     user_service = UserService(qingpet_db)
 
-    user_service.get_or_create_user("u_multi", 40001)
-    user_service.get_or_create_user("u_multi", 40002)
-    pet_service.adopt_pet("u_multi", 40001, "甲")
-    pet_service.adopt_pet("u_multi", 40002, "乙")
+    user_service.get_or_create_user("u_multi", qingpet_db.group_key("qq", 40001))
+    user_service.get_or_create_user("u_multi", qingpet_db.group_key("qq", 40002))
+    pet_service.adopt_pet("u_multi", qingpet_db.group_key("qq", 40001), "甲")
+    pet_service.adopt_pet("u_multi", qingpet_db.group_key("qq", 40002), "乙")
 
     ok, msg = handle_feed("u_multi", 0, "", qingpet_db, spam_decay_factor=1.0)
 
@@ -157,10 +148,10 @@ def test_private_feed_with_group_uses_target_group_pet(qingpet_db):
     pet_service  = PetService(qingpet_db)
     user_service = UserService(qingpet_db)
 
-    user_service.get_or_create_user("u_multi2", 50001)
-    user_service.get_or_create_user("u_multi2", 50002)
-    pet_service.adopt_pet("u_multi2", 50001, "阿白")
-    pet_service.adopt_pet("u_multi2", 50002, "阿黑")
+    user_service.get_or_create_user("u_multi2", qingpet_db.group_key("qq", 50001))
+    user_service.get_or_create_user("u_multi2", qingpet_db.group_key("qq", 50002))
+    pet_service.adopt_pet("u_multi2", qingpet_db.group_key("qq", 50001), "阿白")
+    pet_service.adopt_pet("u_multi2", qingpet_db.group_key("qq", 50002), "阿黑")
 
     ok, msg = handle_feed("u_multi2", 0, "50002 apple", qingpet_db, spam_decay_factor=1.0)
 
@@ -178,7 +169,6 @@ def test_private_feed_with_group_uses_target_group_pet(qingpet_db):
         ),
     ],
 )
-@pytest.mark.asyncio
 async def test_qingpet_handle_uses_event_at_as_target_when_args_omit_it(
     command, trailing_text, pet_name, expected, qingpet_runtime
 ):
@@ -186,16 +176,17 @@ async def test_qingpet_handle_uses_event_at_as_target_when_args_omit_it(
     pet_service  = PetService(qingpet_db)
     user_service = UserService(qingpet_db)
 
-    user_service.get_or_create_user("10012", 60003)
-    user_service.get_or_create_user("10011", 60003)
-    pet_service.adopt_pet("10011", 60003, pet_name)
+    user_service.get_or_create_user("qq:10012", qingpet_db.group_key("qq", 60003))
+    user_service.get_or_create_user("qq:10011", qingpet_db.group_key("qq", 60003))
+    pet_service.adopt_pet("qq:10011", qingpet_db.group_key("qq", 60003), pet_name)
 
     segments = [
         {"type": "text", "data": {"text": f"/pet {command} "}},
-        {"type": "at", "data": {"qq": "10011"}},
+        {"type": "mention", "data": {"user_id": "10011"}},
     ]
     if trailing_text:
         segments.append({"type": "text", "data": {"text": trailing_text}})
+    context.principal = PluginPrincipal(kind="user", user_id=10012, group_id=60003, channel_id="qq")
     event = {"user_id": 10012, "group_id": 60003, "message": segments}
 
     msg = text_segments_text(
@@ -288,10 +279,7 @@ def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
     persisted_pet       = qingpet_db.get_pet(user.user_id, user.group_id)
     persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
     quota_available, quota_remaining = qingpet_db.check_action_quota(
-        user.user_id,
-        user.group_id,
-        "treat",
-        20,
+        user.user_id, user.group_id, "treat", 20
     )
 
     assert ok is True
@@ -326,10 +314,7 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
     persisted_pet       = qingpet_db.get_pet(user.user_id, user.group_id)
     persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
     quota_available, quota_remaining = qingpet_db.check_action_quota(
-        user.user_id,
-        user.group_id,
-        "treat",
-        20,
+        user.user_id, user.group_id, "treat", 20
     )
 
     assert ok is False
@@ -341,18 +326,16 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
     assert quota_remaining == 0
 
 
-@pytest.mark.asyncio
 async def test_private_task_claim_takes_the_group_after_the_subcommand(
-    monkeypatch: pytest.MonkeyPatch,
-    qingpet_runtime,
+    monkeypatch, qingpet_runtime
 ):
     """私聊的群号写在“领取”之后，Core 才解析到会写入的 task claim；其他写法都停在只读的节点上。"""
 
     context, qingpet_db = qingpet_runtime
-    user_id  = "10026"
-    group_id = 70026
+    user_id  = "qq:10026"
+    group_id = qingpet_db.group_key("qq", 70026)
     PetService(qingpet_db).adopt_pet(user_id, group_id, "任务宝")
-    PetService(qingpet_db).adopt_pet(user_id, 70030, "另一只")
+    PetService(qingpet_db).adopt_pet(user_id, qingpet_db.group_key("qq", 70030), "另一只")
     tasks = qingpet_db.get_or_create_daily_tasks(user_id, group_id)
     conn  = qingpet_db._get_connection()
     conn.execute(
@@ -362,8 +345,9 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
     conn.commit()
     coins_before = qingpet_db.get_user(user_id, group_id).coins
     root         = context.get_command_catalog()[0]
-    event        = {"user_id": int(user_id), "message_type": "private"}
-    now          = [1_800_000_000.0]
+    context.principal = PluginPrincipal(kind="user", user_id="10026", is_private=True)
+    event = {"user_id": "10026", "message_type": "private"}
+    now   = [1_800_000_000.0]
     monkeypatch.setattr(database_community, "time", SimpleNamespace(time=lambda: now[0]))
 
     async def send(args: str) -> str:
@@ -379,18 +363,18 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
         ).fetchone()[0]
 
     # 旧写法（群号在“领取”前面）和引号、-- 包着的“领取”：Core 停在只读节点上，什么都不领。
-    old_form = f"任务 {group_id} 领取"
+    old_form = "任务 70026 领取"
     assert resolve_catalog_invocation(root, old_form).node.effect == "read"
     assert "用法" in await send(old_form)
-    for args in (f'任务 "领取" {group_id}', f"任务 -- 领取 {group_id}", f'"任务" 领取 {group_id}'):
+    for args in ('任务 "领取" 70026', "任务 -- 领取 70026", '"任务" 领取 70026'):
         assert resolve_catalog_invocation(root, args).node.effect == "read", args
         assert "成功领取" not in await send(args), args
     assert claimed() == 0
     assert qingpet_db.get_user(user_id, group_id).coins == coins_before
 
-    claim = resolve_catalog_invocation(root, f"任务 领取 {group_id}").node
+    claim = resolve_catalog_invocation(root, "任务 领取 70026").node
     assert (claim.code, claim.effect) == ("qingpet.qingpet.task.claim", "write")
-    assert "成功领取" in await send(f"任务 领取 {group_id}")
+    assert "成功领取" in await send("任务 领取 70026")
     assert claimed() == len(tasks) == 4
     assert qingpet_db.get_user(user_id, group_id).coins > coins_before
 

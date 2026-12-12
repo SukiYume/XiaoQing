@@ -5,24 +5,20 @@ import gzip
 import json
 import logging
 import threading
-from collections.abc import Callable
 from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
-from zoneinfo import ZoneInfo
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from core.interfaces import PluginPrincipal
-from core.message import PluginRequest
+from core.sdk.interfaces import PluginPrincipal
+from core.sdk.message import PluginRequest
 from plugins.chat import main as chat
-from plugins.chat import main as chat_main
+from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
-from tests.helpers.paths import REPOSITORY_ROOT
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import settings_context, with_settings_reader
 
 
 class _ChunkedContent:
@@ -111,19 +107,9 @@ class _BoundedJsonSession:
         return _BoundedJsonContextManager(item)
 
 
-def _fixed_clock() -> datetime:
-    """Core 配置时钟的替身：固定在 2026-07-14（UTC）。"""
-
-    return datetime(2026, 7, 14, 12, tzinfo=UTC)
-
-
 def _completed_chat_payload():
     return {
-        "data": {
-            "id"             : "chat-123",
-            "conversation_id": "conversation-456",
-            "status"         : "completed",
-        }
+        "data": {"id": "chat-123", "conversation_id": "conversation-456", "status": "completed"}
     }
 
 
@@ -139,12 +125,7 @@ class TestChatPlugin:
         """模拟插件上下文"""
         context         = MagicMock()
         context.secrets = {
-            "plugins": {
-                "chat": {
-                    "token" : "test_token_123",
-                    "bot_id": "test_bot_456",
-                }
-            }
+            "plugins": {"chat": {"token": "test_token_123", "bot_id": "test_bot_456"}}
         }
         context.principal = PluginPrincipal(kind="user", user_id=12345, is_private=True)
         context.plugin_dir = REPOSITORY_ROOT / "plugins" / "chat"
@@ -153,8 +134,7 @@ class TestChatPlugin:
         context.state      = {}
         context.now.return_value = datetime(2026, 7, 14, 12, tzinfo=UTC)
         context.http_session = _BoundedJsonSession(
-            _completed_chat_payload(),
-            _answer_messages_payload(),
+            _completed_chat_payload(), _answer_messages_payload()
         )
 
         return with_settings_reader(context)
@@ -164,7 +144,6 @@ class TestChatPlugin:
         """模拟事件"""
         return {"user_id": 12345, "message": "test", "message_type": "private"}
 
-    @pytest.mark.asyncio
     async def test_service_without_user_identity_spends_no_quota(self, mock_context):
         mock_context.principal = PluginPrincipal(kind="lifecycle")
         result = await chat.reply("测试", mock_context)
@@ -172,56 +151,12 @@ class TestChatPlugin:
         assert mock_context.http_session.calls == []
         assert not (mock_context.data_dir / "chat_quota.json").exists()
 
-    @pytest.mark.asyncio
-    async def test_quota_is_durable_across_context_instances(self, tmp_path):
-        context = SimpleNamespace(data_dir=tmp_path, now=_fixed_clock)
-        reservation = await chat._reserve_quota(
-            context,
-            actor          = "user",
-            per_user_limit = 1,
-            global_limit   = 1,
-        )
-        reservation.commit()
-        with pytest.raises(chat.ChatQuotaExceeded):
-            await chat._reserve_quota(
-                SimpleNamespace(data_dir=tmp_path, now=_fixed_clock),
-                actor          = "user",
-                per_user_limit = 1,
-                global_limit   = 1,
-            )
-
-    @pytest.mark.asyncio
-    async def test_quota_rejects_corrupt_state_instead_of_resetting_it(self, tmp_path):
-        chat.AtomicJsonStore(tmp_path / "chat_quota.json").write(
-            {"window": "2026-07-14", "users": [], "total": -1}
-        )
-        with pytest.raises(chat.ChatQuotaStateError):
-            await chat._reserve_quota(
-                SimpleNamespace(data_dir=tmp_path, now=_fixed_clock),
-                actor          = "user",
-                per_user_limit = 10,
-                global_limit   = 10,
-            )
-
-    @pytest.mark.asyncio
-    async def test_quota_rollback_ignores_replaced_window(self, tmp_path):
-        path = tmp_path / "chat_quota.json"
-        chat.AtomicJsonStore(path).write({"window": "2026-07-15", "users": {"user": 1}, "total": 1})
-        reservation = chat._QuotaReservation(path, "2026-07-14", "user")
-
-        await reservation.rollback()
-
-        assert reservation.active is False
-        assert chat.AtomicJsonStore(path).read(None)["total"] == 1
-
-    @pytest.mark.asyncio
     async def test_service_reply_treats_help_prefix_as_query(self, mock_context):
         result = await chat.reply("help me", mock_context)
 
         assert "测试回答" in str(result)
         assert mock_context.http_session.calls
 
-    @pytest.mark.asyncio
     async def test_call_coze_api_polls_until_completed(self, mock_context):
         mock_context.http_session = _BoundedJsonSession(
             {
@@ -236,10 +171,7 @@ class TestChatPlugin:
         )
 
         result = await chat.call_coze_api(
-            "测试问题",
-            {"token": "test_token", "bot_id": "test_bot"},
-            mock_context,
-            actor_id=12345,
+            "测试问题", {"token": "test_token", "bot_id": "test_bot"}, mock_context, actor_id=12345
         )
 
         assert result == {"messages": [{"type": "answer", "content": "轮询完成"}]}
@@ -250,7 +182,6 @@ class TestChatPlugin:
         ]
         assert [call[0] for call in mock_context.http_session.calls] == ["POST", "GET", "GET"]
 
-    @pytest.mark.asyncio
     async def test_call_coze_api_rejects_business_error_without_logging_message(
         self, mock_context, caplog
     ):
@@ -271,31 +202,20 @@ class TestChatPlugin:
         [business_error] = logged_events(caplog, "coze.business_error")
         assert business_error.fields["code"] == 4000
 
-    @pytest.mark.asyncio
     async def test_call_coze_api_rejects_terminal_failure_without_fetching_messages(
         self, mock_context
     ):
         mock_context.http_session = _BoundedJsonSession(
-            {
-                "data": {
-                    "id"             : "chat-123",
-                    "conversation_id": "conversation-456",
-                    "status"         : "failed",
-                }
-            }
+            {"data": {"id": "chat-123", "conversation_id": "conversation-456", "status": "failed"}}
         )
 
         result = await chat.call_coze_api(
-            "测试问题",
-            {"token": "test_token", "bot_id": "test_bot"},
-            mock_context,
-            actor_id=12345,
+            "测试问题", {"token": "test_token", "bot_id": "test_bot"}, mock_context, actor_id=12345
         )
 
         assert result is None
         assert [call[1] for call in mock_context.http_session.calls] == [chat.COZE_API_URL]
 
-    @pytest.mark.asyncio
     async def test_call_coze_api_timeout_attempts_remote_cancel(self, mock_context, monkeypatch):
         monkeypatch.setattr(chat, "REQUEST_TIMEOUT", 0.08)
         monkeypatch.setattr(chat, "POLL_INTERVAL_SECONDS", 0)
@@ -335,18 +255,14 @@ class TestChatPlugin:
         ]
         assert 0 < calls[1][2]["timeout"] < calls[0][2]["timeout"] <= chat.REQUEST_TIMEOUT
 
-    @pytest.mark.asyncio
     async def test_handle_help_command(self, mock_context, mock_event):
-        """测试帮助命令"""
         result = await chat.handle(
             PluginRequest(command="chat", args="help", event=mock_event), mock_context
         )
         result_text = str(result)
         assert "AI" in result_text or "对话" in result_text
 
-    @pytest.mark.asyncio
     async def test_handle_query_too_long(self, mock_context, mock_event):
-        """测试查询过长"""
         long_query = "a" * 2500
         result     = await chat.handle(
             PluginRequest(command="chat", args=long_query, event=mock_event), mock_context
@@ -355,30 +271,24 @@ class TestChatPlugin:
         result_text = str(result)
         assert "过长" in result_text or "字符" in result_text
 
-    @pytest.mark.asyncio
     async def test_declared_reply_service_uses_same_handler(self, mock_context):
         result = await chat.reply("测试", mock_context)
 
         assert "测试回答" in str(result)
 
 
-@pytest.mark.asyncio
 async def test_chat_cancel_compensates_quota(tmp_path, monkeypatch):
-    from plugins.chat import main
-
-    context = SimpleNamespace(data_dir=tmp_path, now=lambda: datetime.now(UTC))
+    context = _chat_context(tmp_path)
     started, release = (threading.Event(), threading.Event())
-    original = main._reserve_quota_file
+    original = chat._reserve_quota_file
 
     def delayed(*args):
         started.set()
         assert release.wait(3)
         original(*args)
 
-    monkeypatch.setattr(main, "_reserve_quota_file", delayed)
-    task = asyncio.create_task(
-        main._reserve_quota(context, actor="123", per_user_limit=20, global_limit=100)
-    )
+    monkeypatch.setattr(chat, "_reserve_quota_file", delayed)
+    task = asyncio.create_task(_ask(context))
     try:
         assert await asyncio.to_thread(started.wait, 3)
         task.cancel()
@@ -387,142 +297,92 @@ async def test_chat_cancel_compensates_quota(tmp_path, monkeypatch):
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        state = json.loads(main._quota_path(context).read_text())
+        state = json.loads((tmp_path / "chat_quota.json").read_text())
         assert state["total"] == 0 and state["users"] == {}
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
 
 
-def _business_day(day: int) -> datetime:
-    return datetime(2026, 7, day, 12, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
-
-
-def _chat_context(
-    *,
-    data_dir: Path,
-    user_limit: int             = 1,
-    global_limit: int           = 10,
-    now: Callable[[], datetime] = lambda: _business_day(14),
-) -> SimpleNamespace:
-    return with_settings_reader(
-        SimpleNamespace(
-            now    = now,
-            config = {
-                "timezone": "Asia/Shanghai",
-                "plugins" : {
-                    "chat": {
-                        "daily_user_limit"  : user_limit,
-                        "daily_global_limit": global_limit,
-                    }
-                },
-            },
-            http_session = object(),
-            data_dir     = data_dir,
-            secrets      = {
-                "plugins": {
-                    "chat": {
-                        "token" : "token",
-                        "bot_id": "bot",
-                    }
-                }
-            },
-            state={},
-        )
+def _chat_context(data_dir, *, day=14, channel="qq", person_id="", user_id=7):
+    principal = PluginPrincipal(
+        kind="user", user_id=user_id, channel_id=channel, is_private=True, person_id=person_id
+    )
+    return settings_context(
+        principal = principal,
+        data_dir  = data_dir,
+        now=lambda: datetime(2026, 7, day, 12, tzinfo=UTC),
+        config       = {"plugins": {"chat": {"daily_user_limit": 1, "daily_global_limit": 10}}},
+        secrets      = {"plugins": {"chat": {"token": "token", "bot_id": "bot"}}},
+        http_session = object(),
+        state        = {},
     )
 
 
-@pytest.mark.asyncio
-async def test_chat_quota_resets_at_business_date_boundary(monkeypatch, tmp_path):
-    current_day = [14]
-    context = _chat_context(data_dir=tmp_path, now=lambda: _business_day(current_day[0]))
-    calls = 0
-
-    async def fake_call(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
-        return {"messages": [{"type": "answer", "content": "ok"}]}
-
-    monkeypatch.setattr(chat_main, "call_coze_api", fake_call)
-
-    first = await chat_main.handle(
-        PluginRequest(command="chat", args="first", event={"user_id": 7}), context
+async def _ask(context):
+    request = PluginRequest(
+        command="chat", args="hello", event={"user_id": context.principal.user_id}
     )
-    denied = await chat_main.handle(
-        PluginRequest(command="chat", args="second", event={"user_id": 7}), context
-    )
-    current_day[0] = 15
-    next_day       = await chat_main.handle(
-        PluginRequest(command="chat", args="third", event={"user_id": 7}), context
-    )
-
-    assert text_segments_text(first) == "ok"
-    assert "额度已用完" in text_segments_text(denied)
-    assert text_segments_text(next_day) == "ok"
-    assert calls == 2
-    assert chat_main.AtomicJsonStore(tmp_path / "chat_quota.json").read(None) == {
-        "window": "2026-07-15",
-        "users" : {"7": 1},
-        "total" : 1,
-    }
+    return text_segments_text(await chat.handle(request, context))
 
 
-@pytest.mark.asyncio
-async def test_chat_failed_remote_call_rolls_back_reserved_quota(monkeypatch, tmp_path):
-    context = _chat_context(data_dir=tmp_path)
-    responses = [None, {"messages": [{"type": "answer", "content": "retry-ok"}]}]
-
-    async def fake_call(*_args, **_kwargs):
-        return responses.pop(0)
-
-    monkeypatch.setattr(chat_main, "call_coze_api", fake_call)
-
-    failed = await chat_main.handle(
-        PluginRequest(command="chat", args="first", event={"user_id": 8}), context
-    )
-    assert "对话失败" in text_segments_text(failed)
-    assert chat_main.AtomicJsonStore(tmp_path / "chat_quota.json").read(None) == {
-        "window": "2026-07-14",
-        "users" : {},
-        "total" : 0,
-    }
-
-    retried = await chat_main.handle(
-        PluginRequest(command="chat", args="retry", event={"user_id": 8}), context
-    )
-    assert text_segments_text(retried) == "retry-ok"
-    assert chat_main.AtomicJsonStore(tmp_path / "chat_quota.json").read(None)["users"] == {"8": 1}
+@pytest.fixture
+def coze(monkeypatch):
+    api = AsyncMock(return_value={"messages": [{"type": "answer", "content": "ok"}]})
+    monkeypatch.setattr(chat, "call_coze_api", api)
+    return api
 
 
-@pytest.mark.asyncio
-async def test_chat_concurrent_reservations_cannot_oversubscribe(monkeypatch, tmp_path):
-    context = _chat_context(data_dir=tmp_path, user_limit=1, global_limit=1)
-    entered = asyncio.Event()
-    release = asyncio.Event()
-    calls   = 0
+async def test_daily_quota_follows_the_person_across_services_and_fresh_contexts(tmp_path, coze):
+    assert await _ask(_chat_context(tmp_path)) == "ok"
+    linked = _chat_context(tmp_path, channel="tg", user_id=44, person_id="qq:7")
+    assert "额度已用完" in text_segments_text(await chat.reply("hello", linked))
+    assert await _ask(_chat_context(tmp_path, channel="tg")) == "ok"
+    usage = chat.AtomicJsonStore(tmp_path / "chat_quota.json")
+    assert usage.read(None)["users"] == {"qq:7": 1, "tg:7": 1}
+    assert await _ask(_chat_context(tmp_path, day=15)) == "ok"
+    assert usage.read(None) == {"window": "2026-07-15", "users": {"qq:7": 1}, "total": 1}
+    assert coze.await_count == 3
 
-    async def fake_call(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
+
+async def test_invalid_usage_blocks_access_and_preserves_the_store(tmp_path, coze):
+    usage   = chat.AtomicJsonStore(tmp_path / "chat_quota.json")
+    corrupt = {"window": "2026-07-14", "users": [], "total": -1}
+    usage.write(corrupt)
+    assert "额度状态异常" in await _ask(_chat_context(tmp_path))
+    coze.assert_not_awaited()
+    assert usage.read(None) == corrupt
+
+
+@pytest.mark.parametrize("next_day", [False, True])
+async def test_concurrent_chat_and_late_failure_only_release_their_own_reservation(
+    tmp_path, coze, next_day
+):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_failure(*args, **kwargs):
         entered.set()
         await release.wait()
-        return {"messages": [{"type": "answer", "content": "ok"}]}
 
-    monkeypatch.setattr(chat_main, "call_coze_api", fake_call)
-
-    first_task = asyncio.create_task(
-        chat_main.handle(PluginRequest(command="chat", args="first", event={"user_id": 9}), context)
-    )
-    await entered.wait()
-    second = await chat_main.handle(
-        PluginRequest(command="chat", args="second", event={"user_id": 9}), context
-    )
-    release.set()
-    first = await first_task
-
-    assert text_segments_text(first) == "ok"
-    assert "额度已用完" in text_segments_text(second)
-    assert calls == 1
+    coze.side_effect = slow_failure
+    first            = asyncio.create_task(_ask(_chat_context(tmp_path)))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        coze.side_effect = None
+        assert "额度已用完" in await _ask(_chat_context(tmp_path))
+        if next_day:
+            assert await _ask(_chat_context(tmp_path, day=15)) == "ok"
+    finally:
+        release.set()
+        failed = await first
+    assert "对话失败" in failed
+    usage = chat.AtomicJsonStore(tmp_path / "chat_quota.json").read(None)
+    if next_day:
+        assert usage == {"window": "2026-07-15", "users": {"qq:7": 1}, "total": 1}
+    else:
+        assert usage == {"window": "2026-07-14", "users": {}, "total": 0}
+        assert await _ask(_chat_context(tmp_path)) == "ok"
+    assert coze.await_count == 2
 
 
 def _json_response(payload: Any, *, compressed: bool = False) -> AiohttpResponse:
@@ -537,23 +397,10 @@ def _json_response(payload: Any, *, compressed: bool = False) -> AiohttpResponse
     return response
 
 
-@pytest.mark.asyncio
-async def test_chat_preserves_proxy_and_parses_chunked_json() -> None:
+async def test_chat_preserves_proxy_and_parses_chunked_json():
     session = QueuedAiohttpSession(
-        _json_response(
-            {
-                "data": {
-                    "id"             : "chat-123",
-                    "conversation_id": "conversation-456",
-                    "status"         : "completed",
-                }
-            },
-            compressed=True,
-        ),
-        _json_response(
-            {"data": [{"type": "answer", "content": "coze answer"}]},
-            compressed=True,
-        ),
+        _json_response(_completed_chat_payload(), compressed=True),
+        _json_response(_answer_messages_payload("coze answer"), compressed=True),
     )
     context = SimpleNamespace(http_session=session)
 

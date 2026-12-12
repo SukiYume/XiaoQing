@@ -30,7 +30,6 @@ def restore_signal_handlers():
         signal.signal(sig, handler)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("errors", [(), ("pending plugin cleanup",)])
 async def test_main_reports_incomplete_shutdown(monkeypatch, capsys, errors):
     """收到停止信号后同一退出路径区分完整回收与残留错误，避免服务进程误报成功。"""
@@ -54,7 +53,7 @@ async def test_main_reports_incomplete_shutdown(monkeypatch, capsys, errors):
 @pytest.mark.parametrize("given", [None, "deploy"])
 def test_cli_runs_the_app_in_the_runtime_root_with_the_installed_plugins(
     monkeypatch, tmp_path, restore_logging, given
-) -> None:
+):
     """配置、数据和日志在运行目录；插件代码总从 plugins 包所在的目录加载。"""
     from core import app as app_module
 
@@ -101,22 +100,28 @@ def test_cli_runs_the_app_in_the_runtime_root_with_the_installed_plugins(
             '{"onebot_http_base": "http://private.internal/?token=' + _VALUE_CANARY,
             False,
             {
-                "config.source.invalid": {
-                    "source": "config",
-                    "error" : "JSONDecodeError",
-                },
-                "config.loaded": {"config_status": "invalid"},
+                "config.source.invalid": {"source": "config", "error": "JSONDecodeError"},
+                "config.loaded"        : {"config_status": "invalid"},
             },
             "ConfigLoadError",
             id="invalid-json",
         ),
         pytest.param(
-            json.dumps({"onebot_http_base": f"invalid://private.internal/?token={_VALUE_CANARY}"}),
+            json.dumps(
+                {
+                    "channels": {
+                        "test": {
+                            "type": "onebot",
+                            "onebot_http_base": f"invalid://private.internal/?token={_VALUE_CANARY}",
+                        }
+                    }
+                }
+            ),
             False,
             {
                 "config.field.invalid": {
                     "source"    : "config",
-                    "field"     : "onebot_http_base",
+                    "field"     : "channels.test.onebot_http_base",
                     "error_type": "value_error",
                 }
             },
@@ -137,7 +142,7 @@ def test_cli_runs_the_app_in_the_runtime_root_with_the_installed_plugins(
             id="logging-block-invalid",
         ),
         pytest.param(
-            json.dumps({"enable_ws_client": False}),
+            json.dumps({"channels": {"test": {"type": "onebot", "enable_ws_client": False}}}),
             True,
             {},
             "FileExistsError",
@@ -154,7 +159,7 @@ def test_a_failed_start_exits_non_zero_with_a_diagnostic_and_no_raw_values(
     logs_dir_taken,
     diagnostics,
     process_error,
-) -> None:
+):
     """配置读不了、校验不过、日志目录建不了：标准输出上有按日志规则写的诊断，退出码非零。"""
 
     root = tmp_path / _ROOT_CANARY
@@ -181,20 +186,7 @@ def test_a_failed_start_exits_non_zero_with_a_diagnostic_and_no_raw_values(
         assert leaked not in output.out + output.err
 
 
-def test_default_root_outside_a_checkout_is_the_working_directory(monkeypatch, tmp_path) -> None:
-    """装成包后 main.py 旁边没有 pyproject.toml：运行目录取当前目录，不写进安装目录。"""
-
-    installed = tmp_path / "site-packages"
-    installed.mkdir()
-    workdir = tmp_path / "bot"
-    workdir.mkdir()
-    monkeypatch.setattr(entrypoint, "__file__", str(installed / "main.py"))
-    monkeypatch.chdir(workdir)
-
-    assert entrypoint._default_root() == workdir
-
-
-def test_windows_runtime_handles_ctrl_break_for_graceful_shutdown(monkeypatch) -> None:
+def test_windows_runtime_handles_ctrl_break_for_graceful_shutdown(monkeypatch):
     installed: dict[object, object] = {}
     scheduled: list[object]         = []
     marker                          = object()
@@ -206,9 +198,7 @@ def test_windows_runtime_handles_ctrl_break_for_graceful_shutdown(monkeypatch) -
     monkeypatch.setattr(entrypoint.sys, "platform", "win32")
     monkeypatch.setattr(entrypoint.signal, "SIGBREAK", marker, raising=False)
     monkeypatch.setattr(
-        entrypoint.signal,
-        "signal",
-        lambda sig, handler: installed.__setitem__(sig, handler),
+        entrypoint.signal, "signal", lambda sig, handler: installed.__setitem__(sig, handler)
     )
 
     entrypoint._install_stop_signal_handlers(Loop(), lambda: "stopped")  # type: ignore[arg-type]

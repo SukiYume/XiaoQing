@@ -11,16 +11,16 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
-from . import reinforce
+from . import stats
 from .config import LifeConfig
-from .days import DAY
 from .lifecycle import interest_weights
 from .planner import HOT_SCROLL, HOT_SOURCE_WEIGHTS, Decision
 from .safety import normalize_for_match, overlap
 from .sources import bilibili, deep, hotlists, watch
 from .sources.base import Fetcher, SourceError, SourceItem
+from .stats import DAY
 from .stores import LifeStore
 
 log = logging.getLogger(__name__)
@@ -108,9 +108,7 @@ async def gather(
 def search_usable(cfg: LifeConfig, state: dict[str, Any], now: float) -> bool:
     """B站搜索开着、近期也稳（来源可靠性没被降权）。"""
 
-    return (
-        cfg.source_on("bili_search") and reinforce.health_factor(state, "bili_search", now) >= 1.0
-    )
+    return cfg.source_on("bili_search") and stats.health_factor(state, "bili_search", now) >= 1.0
 
 
 def lookup_usable(cfg: LifeConfig) -> bool:
@@ -234,7 +232,7 @@ async def record_sources(store: LifeStore, outcomes: dict[str, bool], now: float
 
     def apply(s: LifeStore) -> None:
         for name, ok in outcomes.items():
-            reinforce.record_source(s.state, name, ok, now)
+            stats.record_source(s.state, name, ok, now)
 
     await store.mutate(apply)
 

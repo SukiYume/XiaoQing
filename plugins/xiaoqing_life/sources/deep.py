@@ -11,19 +11,11 @@ from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..safety import is_blocked
 from . import subtitle
-from .base import (
-    Fetcher,
-    SourceError,
-    SourceItem,
-    SourcePassage,
-    as_dict,
-    as_list,
-    segment_text,
-)
+from .base import Fetcher, SourceError, SourceItem, SourcePassage, as_dict, as_list, segment_text
 from .bilibili import bvid_of
 
 log = logging.getLogger(__name__)
@@ -67,11 +59,7 @@ def pinned_passages(page: dict[str, Any], blocked: Iterable[str]) -> list[Source
         if not text:
             continue
         found = segment_text(
-            text,
-            "pinned",
-            blocked,
-            max_total    = MAX_PINNED_CHARS,
-            max_segments = MAX_PINNED_SEGS,
+            text, "pinned", blocked, max_total=MAX_PINNED_CHARS, max_segments=MAX_PINNED_SEGS
         )
         if found:
             return found

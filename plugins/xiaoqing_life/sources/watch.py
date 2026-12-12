@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from xml.etree import ElementTree
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..safety import clean_text, is_blocked, is_profane, normalize_for_match
 from .base import (

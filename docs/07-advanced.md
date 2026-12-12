@@ -26,7 +26,7 @@
 
 假设群管理员可以清空群聊记录，但只有 Bot 管理员能执行服务器命令。如果每个插件都自己判断权限，用户直接发送和 agent 代为执行时，结果就可能不一致。
 
-因此，项目只用一套命令权限。每条命令在 `plugin.json` 里写明谁能使用、能在哪里使用，Core 的 `core.router.command_access` 统一检查。
+因此，项目只用一套命令权限。每条命令在 `plugin.json` 里写明谁能使用、能在哪里使用，Core 的 `core.sdk.router.command_access` 统一检查。
 
 | 声明 | 含义 |
 |---|---|
@@ -37,7 +37,7 @@
 
 - 执行命令：用户直接发送和 agent 通过 `command_runner` 代为执行时，规则相同。
 - 继续会话：每次收到后续消息前，Core 会检查这个人能不能使用会话所属插件的至少一条顶层命令。都不能用时，关闭会话。没有顶层命令的插件不受这项检查影响。
-- 提供其他能力：密钥管理跟随 `/set_secret`，QQ 操作（`onebot_actions`）跟随 `/qq`，用户触发的 arXiv 摘要跟随 `/codex`。agent 的本机工具、SSH 和 Codex 分别跟随 `/shell`、`/ssh`、`/codex`。忘掉一个范围（`scope_forget`）在私聊中跟随 `/xc reset`，在群里跟随 `/xc reset confirm`。每次使用前，Core 都会按当前配置复核。插件自己的 arXiv 定时任务由系统执行，可以直接使用摘要能力。
+- 提供其他能力：密钥管理跟随 `/set_secret`，QQ 操作（`channel_actions`）跟随 `/channel`，用户触发的 arXiv 摘要跟随 `/codex`。agent 的本机工具、SSH 和 Codex 分别跟随 `/shell`、`/ssh`、`/codex`。忘掉一个范围（`scope_forget`）在私聊中跟随 `/xc reset`，在群里跟随 `/xc reset confirm`。每次使用前，Core 都会按当前配置复核。插件自己的 arXiv 定时任务由系统执行，可以直接使用摘要能力。
 - 给模型看命令：agent 的命令清单只显示发起人当前能用的命令。
 
 如果一条命令里的操作需要不同权限，把它们拆成子命令。例如，Minecraft 的 `/mc` 对所有人开放，但把 `/mc run` 限定给 Bot 管理员：
@@ -59,7 +59,7 @@
 
 ```python
 # plugins/minecraft/main.py
-from core.router import resolve_context_subcommand
+from core.sdk.router import resolve_context_subcommand
 
 # 按 Core 已校验权限的子命令分发，避免自行分词绕过权限声明
 subcommand, arguments = resolve_context_subcommand(context, "minecraft.mc", args)
@@ -93,8 +93,8 @@ flowchart TD
 # plugins/guess_number/main.py
 import random
 
-from core.args import parse_int
-from core.plugin_base import segments
+from core.sdk.args import parse_int
+from core.sdk.plugin_base import segments
 
 
 async def handle(request, context):
@@ -160,7 +160,7 @@ flowchart LR
 
 你可以参考 Codex 插件和 XiaoQing Agent 的完整实现。
 
-agent 还处理了一种特殊情况：命令先预留一张图片并返回发送回执，但 agent 要等稍后才真正发出附件。agent 会保存这份回执，等附件发出后再更新业务状态。附件没发出或任务结束时，释放预留。回执用法见 [发送回执](05-api-reference.md#发送回执coredelivery)。
+agent 还处理了一种特殊情况：命令先预留一张图片并返回发送回执，但 agent 要等稍后才真正发出附件。agent 会保存这份回执，等附件发出后再更新业务状态。附件没发出或任务结束时，释放预留。回执用法见 [发送回执](05-api-reference.md#发送回执coresdkdelivery)。
 
 ---
 
@@ -181,11 +181,11 @@ agent 还处理了一种特殊情况：命令先预留一张图片并返回发�
 
 Core 启动时根据已加载的插件清单登记定时任务，停机时停止调度并等待在途任务结束。
 
-一条通知要发到多个群时，用 `core.delivery` 把通知和各群的进度保存在磁盘。定时入口恢复待办，为尚待处理的群返回 `list[ScheduledDelivery]`。没有投递时返回 `[]`。Core 检查每个目标并发送，把实际结果交给每条消息指定的 `settle` 函数。
+一条通知要发到多个群时，用 `core.sdk.delivery` 把通知和各群的进度保存在磁盘。定时入口恢复待办，为尚待处理的群返回 `list[ScheduledDelivery]`。没有投递时返回 `[]`。Core 检查每个目标并发送，把实际结果交给每条消息指定的 `settle` 函数。
 
 CHIME 和地震快讯会在明确送达或结果未知时将该群记为完成，明确失败时留下待办供下次重试。结果未知的群可能漏收一则通知。全部群处理完毕后，插件更新通知基线或读取位置，再清除待办。参见 [CHIME 定时通知](../plugins/chime/README.md#定时通知)和[地震快讯定时投递](../plugins/earthquake/README.md#定时投递)。
 
-每个进度文件只记录一条待发送通知。创建新的会替换旧的，所以先用 `load_pending()` 检查。每条通知最多有 1000 个目标和 1000 个消息段，目标不能为空或重复，`event_id` 最多 256 个字符。已有文件的内容不正确时，Core 会抛出 `DurableFanoutStateError`。JSON 损坏时，会直接抛出解析错误。
+CHIME 和地震快讯各自创建 `core.sdk.delivery.Fanout(filename, commit)`，每个实例拥有独立的锁、进度文件和提交回调。持锁调用 `await fanout.prepare(context)` 时，只要结果有值就直接返回，空列表也要返回。仅当结果为 `None` 时才创建新通知。插件入口导出实例的 `confirm_delivery`、`settle_delivery` 和 `forget` 方法。每个文件保存一条通知，最多 1,000 个互不重复的目标和 1,000 个消息段，`event_id` 最多 256 个字符。
 
 ---
 
@@ -193,7 +193,7 @@ CHIME 和地震快讯会在明确送达或结果未知时将该群记为完成�
 
 例如，`smalltalk` 想把回复变成语音时，调用 Core 暴露的 `voice` 服务。Core 按加载状态和双方声明验证请求。
 
-Core 预先定义了全部可用服务。提供服务的插件在 `services` 中导出函数，字段见 [声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。使用服务的插件写上 `uses_services`：
+Core 维护内置服务的授权规则，插件可在自己的命名空间中扩展服务。提供服务的插件在 `services` 中导出函数，字段见 [声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。使用服务的插件写上 `uses_services`：
 
 ```json
 {
@@ -201,30 +201,26 @@ Core 预先定义了全部可用服务。提供服务的插件在 `services` 中
 }
 ```
 
-对应的服务通过 `capabilities` 使用。例如，`smalltalk` 使用 `context.capabilities.voice_synthesis(text)`。
+插件通过 `context.services` 调用已获授权的服务。例如，`smalltalk` 使用 `await context.services["voice.synthesize_text"](text)`。
 
 Core 核对服务名、调用方与提供方声明、回调和能力。服务调用使用提供方的排队、并发与超时策略。
 
-每项服务固定由一个插件提供。多数服务也限定了谁能使用，但 `companion.offer` 和 `companion.retract` 是开放服务。它们在服务表里的调用方是 `None`：任何插件只要在自己的 `uses_services` 中声明，就能使用。提供方导出时省略 `callers`，Core 每次都会检查调用方当前加载的 `plugin.json`。
+Core 的 `_SERVICE_RULES` 统一定义内置服务的提供方、允许的调用方、能力要求与身份校验。提供方只声明服务名和回调。`companion.offer` 和 `companion.retract` 对声明了 `uses_services` 的插件开放。Core 每次调用时核对当前加载的清单。自定义命名空间的服务可以在自己的清单用 `callers` 限制调用方。
 
 开放服务可能收到任何插件写错的数据。提供方要返回错误说明，不要抛出异常。连续的异常会让 Core 暂停整个提供方插件，其他插件也无法继续使用它。
 
-要新增服务或 capability，需要一起修改这些内容：
+普通插件在自己的命名空间内扩展服务。提供方在 `plugin.json` 的 `services` 声明名称、公开异步回调和可选的 `callers`。消费方在 `uses_services` 声明依赖，使用 `await context.services["provider.method"](payload)`。提供方校验业务字段和返回结构。
 
-1. 在 `PluginServiceName` 或 `PluginCapabilityName` 中加入名称。
-2. 写明服务由谁提供、谁能使用，开放服务的调用方写 `None`。新增 capability 时，写明哪些插件可以申请。
-3. 添加 Protocol 或 capability 类型。
-4. 更新 Manifest。
-5. 测试授权和插件生命周期。
+`core/runtime/models.py` 中的 `ServiceRule` 限定保留名称、主体、命令权限和身份字段。新增特权能力时同时更新可信授权、签发逻辑和生命周期测试。
 
 ---
 
 ## 内嵌 Web 服务
 
-有些插件除了 QQ 命令，还需要网页界面。例如，Pendo 让你在浏览器中管理日程。插件可以在 `init(context)` 中启动 FastAPI 或其他异步服务，在 `shutdown(context)` 中关闭它：
+有些插件除了聊天命令，还需要网页界面。例如，Pendo 让你在浏览器中管理日程。插件可以在 `init(context)` 中启动 FastAPI 或其他异步服务，在 `shutdown(context)` 中关闭它：
 
 ```python
-# plugins/example_web/main.py
+# example_web/main.py (位于 plugins/ 下)
 async def init(context):
     # 把内嵌服务挂在当前代的 context.state，停机时由 shutdown 释放
     server = await start_web_server(context)
@@ -279,7 +275,7 @@ plugin/
 在你的插件里抓取公开网页时，使用同一个安全客户端：
 
 ```python
-from core.bounded_http import fetch_public_html
+from core.shared.bounded_http import fetch_public_html
 
 # 不可信网页链接先经 fetch_public_html 校验公网地址与重定向，再解析预览
 response = await fetch_public_html(url, timeout_seconds=10)
@@ -289,7 +285,7 @@ if response is None:
 
 HTTP 状态不成功，或返回的不是 HTML 时，函数返回 `None`。目标地址不安全或重定向过多时，抛出 `UnsafeUrlError`。响应过大或格式不对时，抛出 `SafeHttpError`。超时和其他网络错误也会抛出异常，插件要自己处理。
 
-`core.bounded_http` 会检查目标地址和重定向，并限制下载大小。固定地址的 API 可以使用 `core.bounded_http` 限制响应，但地址由用户或外部内容决定时，要使用 `core.bounded_http`。业务代码只处理已经通过这些检查的内容。
+`core.shared.bounded_http` 会检查目标地址和重定向，并限制下载大小。固定地址的 API 可以使用 `core.shared.bounded_http` 限制响应，但地址由用户或外部内容决定时，要使用 `core.shared.bounded_http`。业务代码只处理已经通过这些检查的内容。
 
 > [!WARNING]
 > 不要用 `context.http_session.get()` 直接访问用户发来的地址。它不会自动检查内网地址、DNS 和重定向。完整示例见 [HTTP](03-plugin-development.md#http)。
@@ -298,7 +294,9 @@ HTTP 状态不成功，或返回的不是 HTML 时，函数返回 `None`。目�
 
 ## Smalltalk Provider
 
-普通聊天需要由一个插件统一回复，不能让每个插件都来抢答。`plugins.smalltalk_provider` 用来选择负责闲聊的插件，这个插件要提供 `handle_smalltalk()`：
+插件在 `plugin.json` 的 `message_roles` 数组中声明路由角色。`default_chat` 是配置省略时的闲聊入口，`ambient_chat` 允许当前闲聊插件自行判断是否参与群聊，`url` 处理单链接。每个角色同时只由一个已加载的插件提供。卸载会释放角色。明确指定的插件不可用时，普通消息保持静默。
+
+`plugins.smalltalk_provider` 选择提供 `handle_smalltalk()` 的插件。
 
 ```python
 async def handle_smalltalk(request, context): ...
@@ -333,7 +331,7 @@ async def handle_smalltalk(request, context): ...
 
 调用超时与队列已满是两种独立的结果。排查时按 request ID 找到相应入口，再核对其限制。[插件执行配置](06-configuration.md#插件执行配置)
 
-插件自己也会同时做几件事。要从 20 个地址取数据时，用 `gather_bounded()` 限制同时请求的数量：
+`gather_bounded()` 按输入顺序返回结果。首个异常或外层取消会取消并等待同批工作任务结束，关闭剩余的协程。下面的示例限制同时发出的请求数。
 
 ```python
 # 限制同时执行的外部请求数，避免一次批量查询打满连接或超时
@@ -365,7 +363,7 @@ results = await gather_bounded(
 - 原子写入文件，不会让读取方看到写了一半的内容。
 
 ```python
-from core.atomic_store import BoundedFileCache, FileCacheLimits
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 
 # 给磁盘缓存同时设置条目数、总字节数与过期时间上限
 cache = BoundedFileCache(

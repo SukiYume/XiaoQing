@@ -23,16 +23,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from core.ai import AIError
+from core.sdk.ai import AIError
 
 from .config import REASONING_ROUTE, TRANSCRIPTION_ROUTE, VISION_ROUTE, LifeConfig, route_configured
-from .days import day_key
 from .safety import clean_text
 from .sources import subtitle
 from .sources import video as media
 from .sources.base import Fetcher, SourceError, SourceItem
 from .sources.bilibili import bvid_of
 from .sources.subtitle import format_at
+from .stats import day_key
 from .stores import OWN_CALLS, LifeStore, call_limit, calls_today, reserve_llm_call
 
 READ_TIMEOUT        = 600  # 一次阅读（全部区间）的总时限，秒；朋友请她看的 6 段约 12 次调用

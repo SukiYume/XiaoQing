@@ -10,11 +10,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, TypedDict, TypeVar
 
-from core.atomic_store import keyed_path_lock
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.plugin_base import has_control_characters, load_json, run_sync, write_json
-from core.public_errors import log_public_error
+from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
+from core.sdk.plugin_base import load_json, run_sync, write_json
+from core.sdk.public_errors import log_public_error
+from core.shared.atomic_store import keyed_path_lock
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 from .convert import STORED_HEX_PATTERN, hex_to_rgb, validate_cmyk, validate_rgb
 
@@ -40,14 +41,10 @@ class ColorRecord(TypedDict):
 def _custom_file(context: PluginContextProtocol) -> Path:
     """从核心已认证的当前身份派生独立的会话作用域文件名。"""
 
-    data_dir = context.data_dir
-    group_id = context.current_group_id
-    if group_id is not None:
-        return data_dir / f"custom_colors_group_{group_id}.json"
-    user_id = context.current_user_id
-    if user_id is None:
+    scope = context.principal.scope
+    if not scope:
         raise ValueError("color custom storage requires a group or user scope")
-    return data_dir / f"custom_colors_private_{user_id}.json"
+    return context.data_dir / f"custom_colors_{scope}.json"
 
 
 def _clean_text(value: Any, *, label: str, max_chars: int, allow_empty: bool) -> str:
@@ -65,16 +62,10 @@ def _normalize_color_record(value: Any) -> ColorRecord:
     if not isinstance(value, Mapping):
         raise ValueError("color record must be an object")
     name = _clean_text(
-        value.get("name"),
-        label       = "color name",
-        max_chars   = MAX_COLOR_NAME_CHARS,
-        allow_empty = False,
+        value.get("name"), label="color name", max_chars=MAX_COLOR_NAME_CHARS, allow_empty=False
     )
     pinyin = _clean_text(
-        value.get("pinyin", ""),
-        label       = "color pinyin",
-        max_chars   = MAX_PINYIN_CHARS,
-        allow_empty = True,
+        value.get("pinyin", ""), label="color pinyin", max_chars=MAX_PINYIN_CHARS, allow_empty=True
     )
     rgb_value  = value.get("RGB")
     cmyk_value = value.get("CMYK")
@@ -121,9 +112,7 @@ def _normalize_color_list(value: Any, *, max_items: int) -> list[ColorRecord]:
 
 @lru_cache(maxsize=4)
 def _load_builtin_colors_cached(
-    color_file: str,
-    mtime_ns: int,
-    size: int,
+    color_file: str, mtime_ns: int, size: int
 ) -> tuple[ColorRecord, ...]:
     del mtime_ns, size  # 两项只参与缓存身份，读取逻辑使用已经授权的固定路径。
     data = _bounded_json_file(Path(color_file), max_bytes=MAX_BUILTIN_COLOR_FILE_BYTES)
@@ -139,6 +128,30 @@ def _load_builtin_colors(context: PluginContextProtocol) -> tuple[ColorRecord, .
 def _read_custom_colors(custom_file: Path) -> list[ColorRecord]:
     data = _bounded_json_file(custom_file, max_bytes=MAX_CUSTOM_COLOR_FILE_BYTES)
     return _normalize_color_list(data, max_items=MAX_CUSTOM_COLORS_PER_SCOPE)
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    source, target = (
+        context.data_dir / f"custom_colors_{scope}.json"
+        for scope in (migration.source_scope, migration.target_scope)
+    )
+    for path in (source, target):
+        migration.locks.enter_context(keyed_path_lock(path))
+    old = _read_custom_colors(source)
+    if old and migration.merge:
+        merged = {item["name"]: item for item in _read_custom_colors(target)}
+        for item in old:
+            if merged.setdefault(item["name"], item) != item:
+                raise ValueError("两端有同名不同值的颜色，请先修改颜色名称。")
+        colors = _normalize_color_list(list(merged.values()), max_items=MAX_CUSTOM_COLORS_PER_SCOPE)
+        if (
+            len(json.dumps(colors, ensure_ascii=False, indent=2).encode())
+            > MAX_CUSTOM_COLOR_FILE_BYTES
+        ):
+            raise ValueError("合并后的色库超出上限。")
+        migration.json(target, colors)
+        migration.stage(source, None)
+    return len(old)
 
 
 def load_colors(context: PluginContextProtocol) -> list[ColorRecord]:
@@ -171,8 +184,7 @@ def load_custom_colors(context: PluginContextProtocol) -> list[ColorRecord]:
 
 
 def mutate_custom_colors(
-    context: PluginContextProtocol,
-    callback: Callable[[list[ColorRecord]], _MutationResult],
+    context: PluginContextProtocol, callback: Callable[[list[ColorRecord]], _MutationResult]
 ) -> _MutationResult:
     """原子读取、修改并仅在内容变化时写回当前作用域颜色库。"""
 
@@ -193,8 +205,7 @@ def mutate_custom_colors(
 
 
 async def mutate_custom_colors_async(
-    context: PluginContextProtocol,
-    callback: Callable[[list[ColorRecord]], _MutationResult],
+    context: PluginContextProtocol, callback: Callable[[list[ColorRecord]], _MutationResult]
 ) -> _MutationResult:
     """在有界工作线程中保持完整的读取、修改、验证和写回事务。"""
 

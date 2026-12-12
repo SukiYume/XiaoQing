@@ -7,27 +7,28 @@ import json
 import logging
 import re
 import secrets
+import shutil
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
 
-from core.atomic_store import keyed_path_lock, quarantine_corrupt_file
-from core.delivery import merge_delivery_outcomes
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
-from core.plugin_base import atomic_write_text
+from core.sdk.address import channel_name, format_scope, owner_scope, parse_scope, scoped_owner
+from core.sdk.delivery import merge_delivery_outcomes
+from core.sdk.plugin_base import atomic_write_text
+from core.shared.atomic_store import keyed_path_lock, quarantine_corrupt_file
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
 
 from .receipts import HeldReceipt
 
 log = logging.getLogger(__name__)
 _T  = TypeVar("_T")
 
-# 每个会话保留的任务记录数，以及全局保留的完整执行记录数。
+# 每个会话保留的最近任务数。
 MAX_RECORDS_PER_CHAT = 30
-MAX_TRANSCRIPTS      = 200
-CHAT_KEY_RE          = re.compile(r"^[gu][0-9]{1,20}$")
+
 
 _MAX_RECORDED_UPDATES = 10
 
@@ -39,18 +40,31 @@ TERMINAL_STATUSES = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class ChatRef:
-    """任务所属的 QQ 会话与发起人。
+    """任务所属的会话与发起人。
 
     ``key`` 是会话：群聊按群，私聊按用户。同一个群共享工作目录、任务记录和 Codex 会话，
     运行中的任务群里都能查看；``user_id`` 是发起人，只有发起人和 Bot 管理员能停止或补充。
     """
 
-    user_id : int
-    group_id: int | None
+    user_id   : int | str
+    group_id  : int | str | None
+    channel_id: str = field(default_factory=channel_name)
+    person_id : int | str = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "person_id", scoped_owner(self.channel_id, self.user_id))
 
     @property
     def key(self) -> str:
-        return f"g{self.group_id}" if self.group_id is not None else f"u{self.user_id}"
+        return (
+            format_scope(self.channel_id, "group", self.group_id)
+            if self.group_id is not None
+            else owner_scope(self.owner)
+        )
+
+    @property
+    def owner(self) -> int | str:
+        return self.person_id
 
     @property
     def is_private(self) -> bool:
@@ -61,11 +75,11 @@ class ChatRef:
 class Actor:
     """发出这条请求的人。运行中的任务只有发起人和 Bot 管理员能停止或补充。"""
 
-    user_id: int
+    user_id: int | str
     admin  : bool = False
 
     def manages(self, task: AgentTask) -> bool:
-        return self.admin or task.chat.user_id == self.user_id
+        return self.admin or task.chat.owner == self.user_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +188,8 @@ class AgentTask:
         return {
             "task_id"     : self.task_id,
             "chat"        : self.chat.key,
+            "channel_id"  : self.chat.channel_id,
+            "person_id"   : self.chat.owner,
             "user_id"     : self.chat.user_id,
             "group_id"    : self.chat.group_id,
             "sender"      : self.sender,
@@ -210,10 +226,7 @@ def record_initiator(record: dict[str, Any]) -> str:
 
 
 def describe_record(
-    record: dict[str, Any],
-    *,
-    result_chars: int = 160,
-    full_paths: bool  = True,
+    record: dict[str, Any], *, result_chars: int = 160, full_paths: bool = True
 ) -> str:
     """把一条任务记录压成一行；给模型看完整路径便于续做，给人看只留文件名。"""
 
@@ -252,14 +265,14 @@ async def run_locked(lock: asyncio.Lock, path: Path, work: Callable[[], _T]) -> 
 class TaskStore:
     """按会话保存任务记录；执行记录单独成文件，便于排查一次任务的全过程。"""
 
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, active_ids: Callable[[], set[str]] = set) -> None:
+        self.active_ids      = active_ids
         self.root            = data_dir / "tasks"
         self.transcript_root = data_dir / "transcripts"
         self._lock           = asyncio.Lock()
 
     def _path(self, chat_key: str) -> Path:
-        if not CHAT_KEY_RE.fullmatch(chat_key):
-            raise ValueError("invalid chat key")
+        parse_scope(chat_key)
         return self.root / f"{chat_key}.json"
 
     @staticmethod
@@ -293,8 +306,33 @@ class TaskStore:
 
     @staticmethod
     def _write(path: Path, records: list[dict[str, Any]]) -> None:
-        payload = {"version": 1, "tasks": records[-MAX_RECORDS_PER_CHAT:]}
+        running = [row for row in records[:-MAX_RECORDS_PER_CHAT] if row.get("status") == "running"]
+        payload = {"version": 1, "tasks": [*running, *records[-MAX_RECORDS_PER_CHAT:]]}
         atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+    def orphan_artifacts(self) -> list[Path]:
+        """按保留任务、会话轮次和引用的产物路径确认可回收的文件。"""
+
+        kept     = self.active_ids()
+        data_dir = self.root.parent
+        for path in (*self.root.glob("*.json"), *(data_dir / "sessions").rglob("*.json")):
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+            for row in data.get("tasks", data.get("turns", [])):
+                kept.add(str(row["task_id"]))
+            kept.update(re.findall(r"(?<![\w.-])out[/\\]+([0-9a-f]{6})(?![\w.-])", raw))
+        roots = [(path, path.stem) for path in self.transcript_root.glob("*.json")]
+        roots.extend(
+            (path, path.name) for path in (data_dir / "workspaces").glob("*/out/*") if path.is_dir()
+        )
+        return [
+            path
+            for path, task_id in roots
+            if re.fullmatch(r"[0-9a-f]{6}", task_id)
+            and task_id not in kept
+            and path.resolve().is_relative_to(data_dir.resolve())
+            and not path.is_symlink()
+        ]
 
     async def recent(self, chat_key: str, limit: int) -> list[dict[str, Any]]:
         if limit <= 0:
@@ -311,6 +349,15 @@ class TaskStore:
             records = [item for item in self._read(path) if item.get("task_id") != task.task_id]
             records.append(record)
             self._write(path, records)
+            if len(records) > MAX_RECORDS_PER_CHAT:
+                try:
+                    for stale in self.orphan_artifacts():
+                        if stale.is_dir():
+                            shutil.rmtree(stale)
+                        else:
+                            stale.unlink(missing_ok=True)
+                except (OSError, ValueError, KeyError) as exc:
+                    log.warning(LogEvent("task.cleanup.deferred", error=exc))
 
         await run_locked(self._lock, path, update)
 
@@ -379,11 +426,5 @@ class TaskStore:
 
         def write() -> None:
             atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
-            existing = sorted(
-                self.transcript_root.glob("*.json"),
-                key=lambda item: item.stat().st_mtime,
-            )
-            for stale in existing[:-MAX_TRANSCRIPTS]:
-                stale.unlink(missing_ok=True)
 
         await asyncio.to_thread(write)

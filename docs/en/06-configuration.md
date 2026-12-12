@@ -2,7 +2,7 @@
 
 [中文](../06-configuration.md) | English
 
-XiaoQing keeps its settings in two files. Service addresses, command prefixes, and model choices go in the public file, `config/config.json`. Tokens, API keys, and administrator QQ IDs go in the secrets file, `config/secrets.json`. For settings that belong to one plugin, see the [plugin manual](09-plugins.md).
+XiaoQing keeps its settings in two files. Service addresses, command prefixes, and model choices go in the public file, `config/config.json`. Tokens, API keys, and administrator accounts across channels go in the secrets file, `config/secrets.json`. For settings that belong to one plugin, see the [plugin manual](09-plugins.md).
 
 > [!TIP]
 > If this is your first deployment, follow [getting started](01-getting-started.md) first. If XiaoQing is already running, read [how changes take effect](#how-changes-take-effect) before you touch either file.
@@ -53,10 +53,10 @@ At this point, Core has not yet switched to the log outputs you configured. The 
 For example, if you set `bot_name` to a number and `ws_queue_size` to `0`, you see these lines (excerpt):
 
 ```text
-2026-11-17 09:30:12 [ERROR] [-] core.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/config.py:244 error.cause=ValidationError field_errors=2
-2026-11-17 09:30:12 [ERROR] [-] core.config: config.field.invalid source=config field=bot_name error_type=string_type
-2026-11-17 09:30:12 [ERROR] [-] core.config: config.field.invalid source=config field=ws_queue_size error_type=greater_than_equal
-2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app.py:102
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/runtime/config.py:244 error.cause=ValidationError field_errors=2
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=bot_name error_type=string_type
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=channels.qq.ws_queue_size error_type=greater_than_equal
+2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:102
 ```
 
 The logs never show configuration values, addresses, or exception messages.
@@ -80,12 +80,14 @@ These settings control the bot name, persona card, command prefixes, group trigg
 | `persona_file` | string | `""` | Persona card shared by Chat, Agent and Life. An empty value selects `core/persona.md`. Relative paths start in the deployment configuration directory. Absolute paths are also supported. Chat can select its own card with `personality.persona_file`. |
 | `command_prefixes` | non-empty string[], each item non-empty | `["/"]` | The list of command prefixes. The default is `["/"]` |
 | `require_bot_name_in_group` | boolean | `true` | Whether ordinary text in a group must mention the Bot's name. When this is `true`, messages with a command prefix, messages that @mention her, and active sessions still work. Other ordinary messages can still go to the smalltalk plugin for observation |
-| `default_group_ids` | positive integer[] | `[123456789]` | Target groups for `broadcast` / `targeted` schedules that do not set `group_ids`. The online notification also goes here after the active WebSocket connects |
+| `channels.<channel_id>.default_group_ids` | (integer or string)[] | `[123456789]` | Target groups for `broadcast` / `targeted` schedules that do not set `group_ids`. The online notification also goes here after the active WebSocket connects |
 | `timezone` | IANA timezone | `"Asia/Shanghai"` | The timezone used by Scheduler, which runs scheduled tasks, by `context.now()`, and for dates in plugin features |
 
 You can set more than one prefix in `command_prefixes`. An empty list, or a list that contains an empty string, fails validation. In a manifest (the plugin's `plugin.json`), `triggers` contains only command words, without prefixes. Core removes the prefix when it parses a message, then Router matches the command word.
 
 ### OneBot communication
+
+All channel adapters share the Core admission queue. The top-level settings `inbound_workers` (default 8) and `inbound_queue_size` (default 200) set the worker and waiting limits. The settings below belong to one OneBot entry such as `channels.qq`. Set its tokens under the same ID in `secrets.json`.
 
 Core reads transport settings, addresses and authentication tokens at startup. Update XiaoQing and OneBot together during a maintenance window when rotating a token.
 
@@ -111,17 +113,17 @@ If you leave them out, both `enable_ws_client` and `enable_inbound_server` are t
 
 Use these rules to set up authentication and replies:
 
-- If HTTP or WebSocket Inbound is on, top-level `inbound_token` in `secrets.json` must be a nonempty string. HTTP and WebSocket share this token, the admission queue, and session ordering.
+- If HTTP or WebSocket Inbound is on, `channels.qq.inbound_token` in `secrets.json` must be a nonempty string. HTTP and WebSocket share this token, the admission queue, and session ordering.
 - An HTTP reporter authenticates with the request header `Authorization: Bearer <inbound_token>`.
 - For a standard HTTP report, XiaoQing sends replies through the action API at `onebot_http_base`. The report returns `{}` only after every reply is confirmed as delivered. If even one reply is not confirmed, the report returns HTTP 500. This means that HTTP reporting also needs a working reply channel and its `onebot_token`.
 - A development acceptance client can add `X-XiaoQing-Response-Mode: actions` to get the action list directly. The client is then responsible for running those actions.
 - OneBot's `secret` / `X-Signature` uses an HMAC signature. The current inbound interface checks only the Bearer token. If you set up only HMAC, the request returns 401.
-- Active WebSocket and HTTP actions use top-level `onebot_token` in `secrets.json` for Bearer authentication. If both sides have agreed to use an anonymous connection, set it to an empty string in valid secrets. Leaving this field out also uses an anonymous connection. If the secrets file cannot be read, Core does not fall back to an anonymous connection.
+- Active WebSocket and HTTP actions use `channels.qq.onebot_token` in `secrets.json` for Bearer authentication. If both sides have agreed to use an anonymous connection, set it to an empty string in valid secrets. Leaving this field out also uses an anonymous connection. If the secrets file cannot be read, Core does not fall back to an anonymous connection.
 
-When there are many messages, the two connection methods handle the queue differently:
+All inbound channels share `inbound_workers` and `inbound_queue_size`. OneBot also applies the following limits.
 
-- **Inbound** accepts at most `inbound_ws_max_workers + ws_queue_size` events, including events being processed and those waiting. That is 208 with the example values. Events from the same private user run one by one in the order they were accepted. So do events from the same user in the same group. Other sessions share workers and run in parallel. Once Inbound is full, it does not process new events. HTTP returns 503, and WebSocket sends a message. Both contain `{"error": "Inbound event queue overloaded"}`.
-- **Active WebSocket** has a queue of length `ws_queue_size` for each private user and each group-and-user pair. When a queue is full, it drops the event that has waited longest and logs a `ws.queue.full` warning.
+- **Inbound** accepts at most `inbound_workers + inbound_queue_size` events, including events being processed and those waiting. That is 208 with the example values. Events from the same private user run one by one in the order they were accepted. So do events from the same user in the same group. Other sessions share workers and run in parallel. Once Inbound is full, it does not process new events. HTTP returns 503, and WebSocket sends a message. Both contain `{"error": "Inbound event queue overloaded"}`.
+- **Active WebSocket** limits waiting events per channel, group and sender within the shared capacity. At `ws_queue_size` it drops the oldest waiting event for that conversation and logs `ws.queue.full`. Running work continues. `inbound_ws_max_workers` controls concurrent broadcasts to inbound sockets.
 
 ### Inbound network boundary
 
@@ -181,7 +183,7 @@ Change these settings to use another NapCat account or choose the threading laye
 
 | Field | Example | Accepted values | What it does |
 |---|---|---|---|
-| `napcat_account` | `"1234567890"` | Empty string or 5–20 decimal digits | The account passed as a positional argument when NapCat starts |
+| `channels.qq.napcat_account` | `"1234567890"` | Empty string or 5–20 decimal digits | The account passed as a positional argument when NapCat starts |
 | `mkl_threading_layer` | `"TBB"` | Empty string or up to 64 letters, digits, periods, underscores, and hyphens | Sets `MKL_THREADING_LAYER` for the Bot subprocess |
 
 `scripts/run-bot-monitor.ps1` reads both values before it creates subprocesses. It then runs Python from the current `PATH`. You manage the interpreter and its dependencies in your deployment environment.
@@ -244,7 +246,7 @@ To change just one part, add its logger name to `levels`. You can raise or lower
 - For plugin modules, use `plugins.<plugin>.<module>`.
 - For a third-party library, use the library's own logger name.
 
-For example, `{"plugins.xiaoqing_chat": "WARNING", "core.ai": "DEBUG"}` shows only warnings and more serious logs from the chat plugin, and turns on DEBUG logs for AI call settings. `{"websockets": "DEBUG"}` turns on DEBUG logs from the websockets library.
+For example, `{"plugins.xiaoqing_chat": "WARNING", "core.sdk.ai": "DEBUG"}` shows only warnings and more serious logs from the chat plugin, and turns on DEBUG logs for AI call settings. `{"websockets": "DEBUG"}` turns on DEBUG logs from the websockets library.
 
 ### Log lines
 
@@ -275,7 +277,7 @@ Arguments passed by position have no key. Even if the text looks like an identif
 
 The processed arguments may no longer fit the template. For example, `%d` expects a number but may receive text with a fingerprint. The log then shows the original template followed by ` <arguments do not match the format>`. If the library did not pass any arguments, the message appears as it was written.
 
-If a log includes an exception, a traceback follows. This shows the calls that led to the error. Each exception in the chain has its own block, with up to 48 of the innermost calls shown as `file:line in function`. If outer calls are left out, a line with `…(+N earlier frames)` appears first. Each block ends with the exception type and attributes such as its status code, for example `core.ai.AIRequestError (status=504)`.
+If a log includes an exception, a traceback follows. This shows the calls that led to the error. Each exception in the chain has its own block, with up to 48 of the innermost calls shown as `file:line in function`. If outer calls are left out, a line with `…(+N earlier frames)` appears first. Each block ends with the exception type and attributes such as its status code, for example `core.sdk.ai.AIRequestError (status=504)`.
 
 File locations use relative paths within the project, third-party package, or standard library, so they do not show directories on your machine. Exception messages may contain message text or credentials, so they are never logged. Each traceback keeps up to 8000 characters. If it is longer, it is cut off with a note that says how many more characters there were.
 
@@ -285,9 +287,9 @@ If no code handles an exception, Core also records it as a normal log event. Whe
 
 | Event | Logger and level | When it appears |
 |---|---|---|
-| `process.uncaught` | `core.log`, CRITICAL | An exception in the main thread was not handled |
-| `thread.uncaught thread=<thread name>` | `core.log`, ERROR | An exception in another thread was not handled |
-| `process.unraisable` | `core.log`, ERROR | An exception, such as one in a destructor or during garbage collection, could not be passed to the caller |
+| `process.uncaught` | `core.shared.log`, CRITICAL | An exception in the main thread was not handled |
+| `thread.uncaught thread=<thread name>` | `core.shared.log`, ERROR | An exception in another thread was not handled |
+| `process.unraisable` | `core.shared.log`, ERROR | An exception, such as one in a destructor or during garbage collection, could not be passed to the caller |
 | `asyncio.unhandled kind=<kind> task=<task name>` | `asyncio`, ERROR | No code handled an exception in the event loop. `kind` is `task_exception`, `future_exception`, `callback_exception`, `pending_task_destroyed`, `unclosed_resource`, or `other`. If there is no exception, `error` is left out |
 
 Thread and task names appear only if they are simple identifiers. If startup or the running process ends with an exception, the process entry logs one CRITICAL `process.failed` event and exits with code 1.
@@ -295,7 +297,7 @@ Thread and task names appear only if they are simple identifiers. If startup or 
 If the disk is full or another process is using the log file, Core may not be able to write logs. In this case, it writes one line of diagnostics to standard error, without the contents of the original log. For example, if log rotation is blocked at midnight on Windows, you see:
 
 ```text
-2026-11-17 00:00:03 [ERROR] [-] core.log: log.output_failed handler=file stage=rollover error=PermissionError error.at=core/log.py:700 error.errno=13 error.winerror=32
+2026-11-17 00:00:03 [ERROR] [-] core.shared.log: log.output_failed handler=file stage=rollover error=PermissionError error.at=core/shared/log.py:700 error.errno=13 error.winerror=32
 ```
 
 `handler` is `console` or `file`. `stage` is `write` or `rollover` (log rotation). The first failure for each output and stage appears immediately. After that, there is at most one line per minute. `suppressed` shows how many failures were left out in between.
@@ -304,39 +306,36 @@ If rotation fails, Core still tries to write the log to the current file. It tri
 
 ## AI/VLM registry
 
-Public settings select providers, candidate models and task routes. API keys belong in the secrets file. Restart XiaoQing after editing configuration files.
+Keep one set of model definitions in `config/config.json` and a key per provider in `config/secrets.json` under `ai.providers.<name>.api_key`. Restart the application to load file edits.
 
-1. **Models** (`config.ai`): put service addresses under `providers`, and name each model you want to use under `models`. Each named set of model settings is also called a model profile.
-2. **Which model each task uses** (`config.plugins.<name>.ai.routes`): plugins have a route for each kind of task. List the model names for each route. The first is the main model, and the rest are backups in order.
-3. `secrets.ai.providers`: API keys for each service.
+- `ai.providers` stores connection settings. `ai.models` gives each model a profile name.
+- `ai.chains` names a list of profiles in the order Core should try them. Changing a chain updates every route that references it.
+- `plugins.<name>.ai.routes` chooses a profile or chain for each task. Plugins keep their own sampling, timeout and retry defaults.
 
-Each task needs its own sampling temperature, output token limit, timeouts, and retries. Everyday chat needs some variety, and triage needs to be fast. Plugins already set these defaults in their code, so you usually only need model names in the main configuration. If you need to change one of these values, write that route as an object.
-
-In this example, everyday replies and background analysis use `gpt-terra` first, with `deepseek-flash` as a backup:
+This example shares `general` between chat and memory. The agent uses `interactive` for both task execution and triage.
 
 ```json
 {
   "ai": {
     "providers": {
-      "openai":   {"api_base": "https://api.openai.com/v1", "max_tokens_field": "max_completion_tokens"},
+      "openai": {"api_base": "https://api.openai.com/v1", "max_tokens_field": "max_completion_tokens"},
       "deepseek": {"api_base": "https://api.deepseek.com"},
-      "zhipu":    {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
+      "zhipu": {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
     },
     "models": {
-      "gpt-terra":      {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
-      "deepseek-flash": {"provider": "deepseek", "model": "deepseek-flash", "modalities": ["text"], "request_defaults": {"thinking": {"type": "disabled"}}},
-      "glm-5.2":        {"provider": "zhipu", "model": "glm-5.2", "modalities": ["text"]}
+      "gpt-terra": {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
+      "deepseek-flash": {"provider": "deepseek", "request_defaults": {"thinking": {"type": "disabled"}}},
+      "glm-5.2": {"provider": "zhipu"}
+    },
+    "chains": {
+      "general": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "interactive": ["gpt-terra", "deepseek-flash"]
     }
   },
   "plugins": {
-    "xiaoqing_chat": {
-      "ai": {
-        "routes": {
-          "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
-          "reasoning": ["gpt-terra", "deepseek-flash"]
-        }
-      }
-    }
+    "xiaoqing_chat": {"ai": {"routes": {"chat": "general", "reasoning": "general"}}},
+    "xiaoqing_memory": {"ai": {"routes": {"reasoning": "general"}}},
+    "xiaoqing_agent": {"ai": {"routes": {"agent": "interactive", "triage": "interactive"}}}
   }
 }
 ```
@@ -359,8 +358,8 @@ Under `models`, name each model you want to use. Follow the upstream API's docum
 | Field | Type | Rule |
 |---|---|---|
 | `provider` | string | A name from `config.ai.providers` |
-| `model` | string | The model name sent to the upstream API |
-| `modalities` | string[] | The input types the model supports. This list cannot be empty. Use `text`, `image`, or `audio` |
+| `model` | string | Upstream model name. Defaults to the profile name |
+| `modalities` | string[] | Defaults to `["text"]`. Declare a nonempty list of `text`, `image` or `audio` for other inputs |
 | `request_defaults` | object | Extra fields sent with every request to this model, such as one that turns off thinking. Do not put `model`, `messages`, `stream`, sampling settings, or tool fields here |
 | `fixed_sampling` | bool, default `false` | Set this to `true` if the model uses fixed sampling and does not accept `temperature` / `top_p`. Core will not send either field |
 
@@ -368,14 +367,16 @@ You usually need to define each upstream model only once. If you need two fixed 
 
 ### Plugin route
 
-The simplest route is one model name. To add backups, use a list of names in the order you want to try them. Use an object only if you need to change the call settings:
+A route accepts a profile name, a chain name, or an inline list such as `["deepseek-flash", "glm-5.2"]`. Chains contain distinct model profiles. Keep chain names separate from profile names and list profiles directly, with the primary model first. Core validates each selected profile against the task input types.
+
+To override a task setting, place the same selection under `models` in an object. In this example only `reasoning` changes the per-request timeout.
 
 ```json
 {
   "routes": {
-    "triage":  "gpt-terra",
-    "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
-    "reasoning": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 20}
+    "chat": "general",
+    "reasoning": {"models": "interactive", "timeout_seconds": 20},
+    "vision": "gpt-terra"
   }
 }
 ```
@@ -384,7 +385,7 @@ If a route is an object, you can use the fields below. For each value, Core firs
 
 | Field | Core default and range | Description |
 |---|---|---|
-| `models` | required; one name or a non-empty list | The main model and its backups, in order |
+| `models` | Required | A profile name, shared chain name, or nonempty ordered list of profiles |
 | `temperature` | optional, `0..2` | Sampling temperature for this route |
 | `top_p` | optional, `0..1` | The cumulative probability limit for nucleus sampling |
 | `max_tokens` | optional, `1..1000000` | The output token limit |
@@ -430,7 +431,7 @@ Normal calls use the route settings. If you send `/xc model default`, Chat autom
 
 Persona, memory, and chat participation settings are in `plugins/xiaoqing_chat/config/xiaoqing_config.json`. Put `temperature`, `top_p`, `max_tokens`, foreground and background timeouts and retries, and image request settings in the matching route. Deep chat also uses the chat route's sampling settings. The order of models in the route decides the default model. If these AI fields or an `ai` registry appear in the behavior file, loading fails with an error that tells you where to put them in the main configuration.
 
-To see the exact call settings, set `{"core.ai": "DEBUG"}` in `logging.levels`, restart, and look for `ai.request.settings` in the logs. It shows the route and model profile used, sampling values, output token limit, timeout for one request, and number of retries and retry interval. It includes only these call settings, never API keys or message text.
+To see the exact call settings, set `{"core.sdk.ai": "DEBUG"}` in `logging.levels`, restart, and look for `ai.request.settings` in the logs. It shows the route and model profile used, sampling values, output token limit, timeout for one request, and number of retries and retry interval. It includes only these call settings, never API keys or message text.
 
 ### Provider secret
 
@@ -492,7 +493,7 @@ context.get_settings_snapshot()
 
 ### Deployment-specific settings
 
-Group IDs, QQ IDs, server addresses, and local paths depend on your deployment, so put them in `config/config.json`. Put credentials in `config/secrets.json`. `plugin.json`, plugin directories, and XiaoQing's behavior file are part of the repository, so never put real deployment details in them. On the deployment host, keep those files the same as in the repository version.
+Group IDs, user IDs, server addresses, and local paths depend on your deployment, so put them in `config/config.json`. Put credentials in `config/secrets.json`. `plugin.json`, plugin directories, and XiaoQing's behavior file are part of the repository, so never put real deployment details in them. On the deployment host, keep those files the same as in the repository version.
 
 | Path | When to set it |
 |---|---|
@@ -556,7 +557,7 @@ Change this setting to use a different smalltalk plugin:
 
 | Path | Example | Description |
 |---|---|---|
-| `plugins.smalltalk_provider` | `"xiaoqing_chat"` | The smalltalk provider Dispatcher uses when nothing else handles an ordinary message. Use `smalltalk` or `xiaoqing_chat`. The default is `smalltalk` |
+| `plugins.smalltalk_provider` | `"xiaoqing_chat"` | ID of the loaded chat provider. Omission selects the `default_chat` role. Ordinary chat stays silent if the selected provider is unavailable. |
 
 ### Chat and Pendo
 
@@ -571,7 +572,7 @@ Use Chat's limits to control how many successful calls users can make each day. 
 | `plugins.pendo.web_port` | `12001` | Web listener port, `1..65535` |
 | `plugins.pendo.web_session_cookie_secure` | `false` | Whether to add Secure to browser session cookies. This tells browsers to send the cookie only over a secure connection. Set it to `true` when you deploy with HTTPS |
 | `plugins.pendo.web_demo_enabled` | `false` | Whether to turn on the Web demo space |
-| `plugins.pendo.ai.routes.parse` | list of model names | The models used to turn natural language into structured content, such as events and to-dos |
+| `plugins.pendo.ai.routes.parse` | profile, chain or list | The models used to turn natural language into structured content, such as events and to-dos |
 
 Pendo checks its five Web settings together. Once they pass, it applies them in a new revision so that old and new values never mix. If `web_host` or `web_port` changes, Pendo stops the Web server it started, then starts it at the new address.
 
@@ -665,7 +666,7 @@ If you want XiaoQing to start relevant conversations with a person or in a group
 
 | Path | Default | Description |
 |---|---|---|
-| `plugins.xiaoqing_companion.default_on` | `[]` | Ledgers that are on by default, written as `u<QQ ID>` / `g<group ID>`. Put them only in your local configuration. If someone has set the switch for their ledger, their choice is used. An invalid scope logs a `config.default_on_invalid` warning |
+| `plugins.xiaoqing_companion.default_on` | `[]` | Ledgers that are on by default, written as `u-2-qq-gezdg` / `g-2-qq-gq2tm`. Put them only in your local configuration. If someone has set the switch for their ledger, their choice is used. An invalid scope logs a `config.default_on_invalid` warning |
 | `plugins.xiaoqing_companion.max_inbox_offers` | `30` | How many unspoken items one ledger can keep. When it is full, the lowest-ranked item is removed |
 | `plugins.xiaoqing_companion.max_offers_per_source_per_day` | `10` | How many items one plugin can have added to the same ledger in the last 24 hours. This includes items XiaoQing has already mentioned and items she has not mentioned yet |
 
@@ -680,8 +681,8 @@ Like other schedules, it uses its own ID to find the target groups. It first rea
   "plugins": {
     "xiaoqing_chat": {
       "schedules": {
-        "xiaoqing_chat.proactive": {"group_ids": [987654321]},
-        "xiaoqing_chat.urgent_proactive": {"group_ids": [987654321]}
+        "xiaoqing_chat.proactive": {"group_ids": ["qq:987654321"]},
+        "xiaoqing_chat.urgent_proactive": {"group_ids": ["qq:987654321"]}
       }
     }
   }
@@ -711,7 +712,7 @@ These plugins only add items to ledgers. If a ledger is off or `xiaoqing_compani
 | `plugins.apod.offer_scopes` | `[]` | Which ledgers get the picture and its local cached copy when the daily 13:30 schedule gets an image. Using `/apod` yourself does not add an item |
 | `plugins.twitter.offer_scopes` | `[]` | After each check for new images, which ledgers get the latest one and its local cached copy. Each ledger gets at most one a day |
 
-Use `u<QQ ID>` / `g<group ID>` for ledger scopes, and put them only in your local configuration. If a scope is invalid, the ledger does not accept the item and a `companion.offer_rejected` warning is logged.
+Use private or group ledger scopes such as `u-2-qq-gezdg` and `g-2-qq-gq2tm`, and put them only in your local configuration. If a scope is invalid, the ledger does not accept the item and a `companion.offer_rejected` warning is logged.
 
 ### QingSSH
 
@@ -722,10 +723,10 @@ QQ batches output by time or message length and reserves one message for the fin
 | What to change | Fields and example values | What they do |
 |---|---|---|
 | Commands | `command_timeout_seconds=30` | How many seconds one remote command can run. `0` means there is no limit, and an administrator must stop it |
-| QQ actions | `qq_max_actions=6` | How many QQ messages (actions) one result can use |
-| QQ text | `qq_max_text_chars=10000`, `qq_max_message_chars=1800` | Text limits for one complete result and for one message |
-| Head/tail preview | `qq_head_chars=6000`, `qq_tail_chars=2000` | How much of the beginning and end to show when output is too long |
-| Delivery | `qq_send_interval_seconds=0.35`, `qq_send_timeout_seconds=5` | How long to wait between QQ messages, and for each message to be sent |
+| Actions | `delivery_max_actions=6` | How many messages (actions) one result can use |
+| Text | `delivery_max_text_chars=10000`, `delivery_max_message_chars=1800` | Text limits for one complete result and for one message |
+| Head/tail preview | `delivery_head_chars=6000`, `delivery_tail_chars=2000` | How much of the beginning and end to show when output is too long |
+| Delivery | `delivery_send_interval_seconds=0.35`, `delivery_send_timeout_seconds=5` | How long to wait between messages, and for each message to be sent |
 | Archives | `archive_max_bytes=67108864`, `archive_tail_bytes=1048576`, `archive_retention_files=20` | The maximum size of each archive, how many bytes to keep from the end if it is larger, and how many archives to keep |
 
 Other data is stored in different places. Make sure your backup includes all of it:
@@ -755,7 +756,7 @@ Change `plugins.codex` to run more jobs at once, let them run longer, or change 
 | Queue | `max_parallel_jobs=2`, `per_session_queue_limit=10` | How many jobs can run at once overall, and how many can wait in each session |
 | Process | `spawn_timeout_seconds=30`, `job_timeout_seconds=3600` | How long to wait for the CLI to start, and how long one job can run |
 | Output | `max_stdout_bytes`, `max_stderr_bytes`, `max_json_line_bytes`, `max_final_output_bytes` | Size limits for stdout, stderr, each JSONL line, and the final result |
-| QQ | `max_qq_text_chars=60000`, `max_qq_images=10` | How many characters of text and how many images can be sent to QQ |
+| Delivery | `max_delivery_text_chars=60000`, `max_delivery_images=10` | How many characters of text and how many images can be sent to Delivery |
 | Checking files made by a job | `artifact_scan_max_entries=5000`, `artifact_scan_max_depth=8` | How many files and folders to check, and how many folder levels to enter |
 | Images | `max_image_artifacts`, `max_image_bytes`, `max_image_total_bytes`, `max_image_pixels`, `max_image_frames` | How many images there can be, their individual and total size limits, and their pixel and frame limits after decoding |
 | Sandbox, which restricts where a job can run and what it can access | `sandbox="workspace-write"` | Use `read-only`, `workspace-write`, or `danger-full-access` |
@@ -785,9 +786,9 @@ Core uses these top-level fields:
 
 | Field | What it is for |
 |---|---|
-| `inbound_token` | Bearer token for HTTP/WS Inbound |
-| `onebot_token` | Bearer token for active WebSocket and HTTP actions |
-| `admin_user_ids` | List of Bot administrator QQ IDs |
+| `channels.qq.inbound_token` | Bearer token for HTTP/WS Inbound |
+| `channels.qq.onebot_token` | Bearer token for active WebSocket and HTTP actions |
+| `admin_user_ids` | Bot administrator account IDs |
 | `ai.providers.<name>.api_key` | API key for an AI provider |
 | `plugins.<name>` | Private credentials for a plugin |
 
@@ -795,7 +796,7 @@ Follow these rules:
 
 - If Inbound listeners are on, use a nonempty high-entropy `inbound_token`, which means a random value that is long enough to be hard to guess.
 - Keep `onebot_token` the same as the token in OneBot. If both sides have agreed to connect anonymously, leave it empty in both places.
-- `admin_user_ids` is a list of positive integer QQ IDs, such as `[123456789]`. If the list is not valid, Core clears the entire administrator list.
+- Core checks the linked owner for administrator access. `admin_user_ids` accepts account IDs such as `["qq:123456789", "telegram:987654321"]`. The command validates the full account list before saving it.
 
 The example secrets file includes these plugin fields:
 
@@ -820,7 +821,7 @@ Administrators can update an existing secret in a private chat. Restart the serv
 
 You can change one existing secret in a QQ private chat without editing the file. This example changes the Flickr API key:
 
-1. Use an administrator QQ account to send XiaoQing a private message. Check which fields exist. For groups of settings, only field names are shown. Individual values are hidden:
+1. Use an administrator account account to send XiaoQing a private message. Check which fields exist. For groups of settings, only field names are shown. Individual values are hidden:
 
    ```text
    /get_secret plugins.flickr
@@ -839,7 +840,7 @@ You can change one existing secret in a QQ private chat without editing the file
 You can use `/set_secret` only for a path that already exists. If it does not exist, XiaoQing replies `❌ 配置路径不存在`. To add a field, use the steps below to replace `secrets.json`. If another program has changed the secrets file, XiaoQing refuses to write the new value. Check and confirm that outside change first, then try the command again.
 
 > [!WARNING]
-> `/set_secret` first treats the value as JSON. It saves `123456` as a number. To save it as text, use `"123456"`. A token stops working if you save it as a number. When you change administrators, always include the complete list, for example `/set_secret admin_user_ids [123456789]`. If the list is not valid, every administrator loses access.
+> `/set_secret` first treats the value as JSON. It saves `123456` as a number. To save it as text, use `"123456"`. A token stops working if you save it as a number. When you change administrators, always include the complete list, for example `/set_secret admin_user_ids ["qq:123456789"]`. The command checks the account keys and channels before writing. Invalid updates leave the current settings intact.
 
 > [!WARNING]
 > Update `inbound_token` or `onebot_token` on XiaoQing and OneBot during the same maintenance window. Restart and verify the connection. See the [activation matrix](#activation-matrix).
@@ -878,3 +879,104 @@ Before you go live, check that:
 - First deployment: [getting started](01-getting-started.md)
 - Plugin settings: [plugin manual](09-plugins.md)
 - How messages move through the network: [message flow](08-message-flow.md)
+
+## QQ, Telegram and custom channels
+
+`channels` keys identify instances. Use 1–32 lowercase ASCII letters, digits, underscores or hyphens, starting with a letter or digit. `type` selects the protocol. Two Telegram bots use different IDs and credentials. All cross-channel settings use `<channel_id>:<peer_id>`.
+
+Each active channel needs a matching entry under `channels.<channel_id>` in the config and secrets files. The sample enables `qq`. Copy the entries you need from `_example_channels` into `channels` and remove unused channels. Give each listener its own port. This example uses QQ and Telegram.
+
+```json
+{
+  "channels": {
+    "qq": {
+      "type": "onebot",
+      "enable_ws_client": false,
+      "enable_inbound_server": true,
+      "onebot_http_base": "http://127.0.0.1:11001",
+      "inbound_http_base": "http://127.0.0.1:12000",
+      "default_group_ids": ["123456789"]
+    },
+    "telegram": {
+      "type": "telegram",
+      "mode": "polling",
+      "poll_timeout_seconds": 30,
+      "default_group_ids": ["-1001234567890"]
+    }
+  }
+}
+```
+
+Set the credentials in `secrets.json`.
+
+```json
+{
+  "channels": {
+    "qq": {
+      "onebot_token": "",
+      "inbound_token": "replace-with-private-qq-token"
+    },
+    "telegram": {
+      "bot_token": "replace-with-botfather-token"
+    }
+  }
+}
+```
+
+Create a bot with BotFather, start XiaoQing and send `/help` in a private chat. In groups use `/help@your_bot`. Polling uses outbound HTTPS. Call Telegram’s `deleteWebhook` when switching back to polling. For webhook delivery set `mode` to `webhook`, set `webhook_listen` to `http://127.0.0.1:12004` and set `webhook_secret_token` in the channel secrets. Publish the listener’s `/event` endpoint through an HTTPS reverse proxy and register the URL and matching `secret_token` with `setWebhook`. The optional `api_base` and `proxy` settings select the API server and outbound proxy. [Telegram Bot API](https://core.telegram.org/bots/api)
+
+Use native group IDs for `default_group_ids` within a channel. Schedule overrides accept group IDs such as `qq:123456789` or `telegram:-1001234567890` for a named instance. Global `admin_user_ids` use the same address format for user IDs. Inside a channel’s secrets, specify native user IDs.
+
+### Generic HTTP and WebSocket
+
+Copy `_example_channels.bridge` to `channels.bridge` in both files and replace `inbound_token` with a private token. The sample `listen` address is `http://127.0.0.1:12003`. A WebSocket bridge connects to `/ws` and acknowledges outgoing actions by `echo`. An HTTP client can submit events to `POST /event`. For HTTP-only delivery, configure `action_url` and a separate `outbound_token`. The default receipt timeout is 10 seconds. See the [event and receipt examples](02-architecture.md).
+
+When the queue fills or admission stops, HTTP returns 503. WebSocket sends `{"accepted":false,"message_id":"m1","retryable":true}` with the original event ID. Retry later using that same ID. A `retryable:false` response calls for reconciliation. The socket continues accepting outbound `echo` acknowledgements.
+
+### Link accounts
+
+Send `/link` privately from the primary account. Send `/link <code>` privately from the secondary account within ten minutes. Core checks chat history, pending memory writes, paper feedback, long-term memory, companion ledgers, Agent data, schedules, Pendo, ADS Paper and QingPet. Review the counts and use `/link <code> --merge` to move them. Existing primary settings take precedence. Two pets in the same group cause the entire merge to roll back. Both pets and the link code remain available. Merged data and schedules stay with the primary account after unlinking. Both accounts share **all primary privileges**, including bot administration, SSH, Shell and Agent approvals. `/link status` lists the linked accounts. `/pendo web token` sends the login code to the requesting platform. `/unlink` on the secondary account restores independent access. Merged data stays with the primary account. Administrators can also configure static links, for example `"identity_links": {"telegram:987654321": "qq:123456"}`. Counts also cover Life video jobs, Smalltalk answers, personal colors and Chat usage for the day.
+
+A static link blocks startup when the secondary account already has personal data or schedules. Remove that mapping and use a link code to review counts and confirm the merge. Pending erasure on either account, unsettled source receipts, active video work or inaccessible owner storage block linking. Smalltalk merges deduplicated answers within capacity. A name collision between different colors aborts the merge. Video history keeps the latest job per chat and initiator. Chat commands and service calls share the primary daily allowance. Merged data stays with the primary account after unlinking.
+
+Linking uses SQLite rollback journals across the identity, Pendo and QingPet databases. `data/identity.recovery` holds recovery data for files and backups. After an interruption, startup checks the commit, restores or retains the changes and removes the recovery file on success. Restrict access to the data directory.
+
+The primary account that issued the link code receives all personal scheduled messages, including Agent results, Pendo reminders, periodic digests and proactive private messages. A reminder created on Telegram goes to QQ when QQ is primary. Each job follows its delivery failure policy if the primary channel is offline. Pendo keeps a confirmed delivery when both accounts have records for the same period. Otherwise the primary record wins. Retry linking after any active reminder or conflicting period lease settles.
+
+Linked accounts share private history, memory and activity. Immediate replies and requested video follow-ups return to the request account. Follow-ups recheck the link before delivery. `/xc reset` clears the shared private scope from either account. Group jobs keep their configured channel and group. Video replies check endpoint ownership before and after drafting and at confirmation. Expired bindings invalidate those requests.
+
+### Address format and offline upgrade
+
+Accounts use `channel_id:peer_id`. For example, `qq:123` and `telegram:123` are separate accounts. `/link` assigns them a shared primary identity. Private memory, tasks and privileges follow that identity. Replies follow the originating channel. Native IDs preserve their text. Message IDs and external service accounts keep their own meanings.
+
+`core.sdk.address.format_scope` builds the scope. A private scope starts with `u` and a group scope starts with `g`. The remaining fields contain the length of the channel name, the name itself and the native ID encoded as lowercase Base32 from UTF-8 bytes without padding. Run the following command in the repository. On supported channels, `/channel groups` lists group scopes.
+
+```bash
+python -c "from core.sdk.address import format_scope; print(format_scope('qq', 'private', '123'))"
+```
+
+A new instance writes `.address-format` in its empty data directory at startup. For an existing instance, stop the bot, monitor and other writers. Use the Python environment for the new code. Set `--root` to the directory containing `config` and `logs`. The script reads `data_root` from the configuration. Set `--legacy-channel` to the instance that owned the original numeric IDs. Choose two new output directories on the same volume.
+
+```bash
+python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
+python scripts/migrate_addresses.py --root . --legacy-channel qq --apply --output work/backups/addresses
+python scripts/migrate_addresses.py --root . --verify
+```
+
+The dry run converts configuration, data and application logs under `candidate`. The script moves flat OneBot settings and credentials into the selected channel. Conflicts and missing required credentials stop the upgrade. Checks cover collisions, database integrity, pending deliveries and source fingerprints. Applying the migration keeps the original directories under `original`, SQLite snapshots including committed WAL transactions under `sqlite` and the fingerprints in `state.json`. Restrict these directories to trusted operators. They contain credentials and private records. Message bodies, external logs and historical backups retain their original meaning. Reissue Pendo Widget tokens after the switch because their signatures bind the old identity. QingPet schemas 7 and 8 upgrade offline to version 9. Unresolved settlement records halt the switch.
+
+Older installations marked by `data/.address-format` can use offline `--repair` for video jobs in `state.json`, `watch_requests.json` and their backups, chat receipt ownership and destinations, and duplicate Chat quota entries. Verification checks receipt structure and QingPet ledger references. Stop writers first. Use separate fresh directories on the same volume. Use `work/backups/repair-apply` for rollback. If recovery fails, the `.address-migration.lock` file remains. Keep writers stopped and reconcile the fingerprints in `state.json` with `original`, `candidate` and the live directories.
+
+```bash
+python scripts/migrate_addresses.py --root . --legacy-channel qq --repair --dry-run --output work/backups/repair-review
+python scripts/migrate_addresses.py --root . --legacy-channel qq --repair --apply --output work/backups/repair-apply
+python scripts/migrate_addresses.py --root . --verify
+```
+
+When the Codex default workspace is missing and matches its only allowed root, add `--relocate-missing-codex-workspace` to both conversion commands to create a new empty `<data_root>/codex/workspaces`. This updates both configuration paths and the matching session records. Files from a missing directory require a separate backup.
+
+Verify the result before starting the service. Running `--apply` again verifies an upgraded instance. To roll back before any new writes, run the following command and restore the original code version. Changed fingerprints block rollback. If `.address-migration.lock` remains after an interruption, inspect the recorded backup path and restore matching versions of the three directories before clearing the lock.
+
+```bash
+python scripts/migrate_addresses.py --root . --rollback --output work/backups/addresses
+```

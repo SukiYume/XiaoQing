@@ -4,9 +4,10 @@ import asyncio
 from datetime import date
 from typing import Any
 
-from core.ai import declare_route_defaults
-from core.plugin_base import PluginContextProtocol, Segments, segments
-from core.public_errors import public_error_message
+from core.sdk.ai import declare_route_defaults
+from core.sdk.delivery import command_result
+from core.sdk.plugin_base import PluginContextProtocol, Segments, segments
+from core.sdk.public_errors import public_error_message
 
 from .abstract_sources import resolve_abstracts
 from .bibtex import citation_entries
@@ -67,11 +68,7 @@ def _summary_messages(title: str, abstract: str) -> list[dict[str, Any]]:
     return [{"role": "user", "content": prompt}]
 
 
-async def cmd_summarize(
-    client: SciXClient,
-    args: str,
-    context: PluginContextProtocol,
-) -> Segments:
+async def cmd_summarize(client: SciXClient, args: str, context: PluginContextProtocol) -> Segments:
     """通过 Core 的 ``summary`` route 生成摘要，不读取插件私有 AI 凭据。"""
 
     paper, error = await resolve_paper(client, args, "summarize")
@@ -89,11 +86,7 @@ async def cmd_summarize(
     original = f"📝 摘要原文（来源：{abstract.source}）:\n{abstract.text}\n"
     ai       = context.capabilities.ai
     if ai is None:
-        lines = [
-            f"📄 论文: {title}\n",
-            original,
-            "💡 提示: 配置 AI summary route 后可生成 AI 摘要",
-        ]
+        lines = [f"📄 论文: {title}\n", original, "💡 提示: 配置 AI summary route 后可生成 AI 摘要"]
         return segments("\n".join(lines))
 
     try:
@@ -107,19 +100,12 @@ async def cmd_summarize(
         )
     except Exception as exc:
         error_message = public_error_message(context, exc, component="ads_paper.summarize")
-        lines = [
-            f"📄 论文: {title}\n",
-            original,
-            f"❌ AI 摘要生成失败\n{error_message}",
-        ]
+        lines = [f"📄 论文: {title}\n", original, f"❌ AI 摘要生成失败\n{error_message}"]
         return segments("\n".join(lines))
 
 
 async def cmd_daily(
-    client: SciXClient,
-    storage: PaperStorage,
-    user_id: int,
-    today: date,
+    client: SciXClient, storage: PaperStorage, user_id: int | str, today: date
 ) -> Segments:
     """按用户主题查询，只留 ``today``（Bot 所在时区的今天）进入 SciX 的论文。"""
 
@@ -144,10 +130,7 @@ async def cmd_daily(
 
 
 async def cmd_ref_add(
-    client: SciXClient,
-    args: str,
-    storage: PaperStorage,
-    user_id: int,
+    client: SciXClient, args: str, storage: PaperStorage, user_id: int | str
 ) -> Segments:
     """获取一篇论文的 BibTeX，并原子加入当前用户的文献库。"""
 
@@ -158,18 +141,15 @@ async def cmd_ref_add(
 
     bibtex = await client.export([bibcode])
     if not bibtex:
-        return segments(f"❌ SciX 没有返回 BibTeX: {bibcode}")
+        return command_result(f"❌ SciX 没有返回 BibTeX: {bibcode}", "error")
 
     if not await asyncio.to_thread(storage.add_reference, user_id, bibcode, bibtex):
-        return segments(f"⚠️ 该引用已在文献库中 (Bibcode: {bibcode})")
+        return command_result(f"⚠️ 该引用已在文献库中 (Bibcode: {bibcode})", "error")
 
-    return segments(f"✅ 已添加到文献库\n\n📎 BibTeX:\n\n{bibtex}")
+    return command_result(f"✅ 已添加到文献库\n\n📎 BibTeX:\n\n{bibtex}")
 
 
-async def cmd_refs(
-    storage: PaperStorage,
-    user_id: int,
-) -> Segments:
+async def cmd_refs(storage: PaperStorage, user_id: int | str) -> Segments:
     """读取并结构化展示当前用户的 BibTeX 文献库。"""
 
     content = await asyncio.to_thread(storage.get_references, user_id)

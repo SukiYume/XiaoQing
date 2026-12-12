@@ -28,10 +28,7 @@ from typing import cast
 
 import numpy as np
 import torch
-from sklearn.metrics import (
-    classification_report,
-    confusion_matrix,
-)
+from sklearn.metrics import classification_report, confusion_matrix
 from tqdm.auto import tqdm
 
 if __package__ in {None, ""}:
@@ -86,11 +83,7 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 def eval_model(
-    model,
-    data_loader,
-    device,
-    use_amp: bool          = False,
-    amp_dtype: torch.dtype = torch.float32,
+    model, data_loader, device, use_amp: bool = False, amp_dtype: torch.dtype = torch.float32
 ):
     model.eval()
     losses    : list[float] = []
@@ -114,21 +107,11 @@ def eval_model(
         all_labels
     )
     report = cast(
-        str,
-        classification_report(
-            all_labels,
-            all_preds,
-            target_names=["negative", "positive"],
-        ),
+        str, classification_report(all_labels, all_preds, target_names=["negative", "positive"])
     )
     cm = confusion_matrix(all_labels, all_preds, labels=[0, 1])
     average_loss = sum(losses) / len(losses)
-    return ValidationMetrics(
-        accuracy     = accuracy,
-        average_loss = average_loss,
-        report       = report,
-        cm           = cm,
-    )
+    return ValidationMetrics(accuracy=accuracy, average_loss=average_loss, report=report, cm=cm)
 
 
 # =============================================================================
@@ -136,11 +119,7 @@ def eval_model(
 # =============================================================================
 
 
-def save_training_config(
-    output_dir: Path,
-    config: TrainingConfig,
-    best_accuracy: float,
-) -> None:
+def save_training_config(output_dir: Path, config: TrainingConfig, best_accuracy: float) -> None:
     payload = {
         "model_name"              : config.model_name,
         "max_len"                 : config.max_len,
@@ -198,19 +177,13 @@ def main(config: TrainingConfig = CONFIG) -> None:
         _log(f"Train | loss={train_loss:.4f}  acc={train_acc:.4f}")
 
         val_metrics = eval_model(
-            model,
-            val_loader,
-            DEVICE,
-            use_amp   = runtime["use_amp"],
-            amp_dtype = runtime["amp_dtype"],
+            model, val_loader, DEVICE, use_amp=runtime["use_amp"], amp_dtype=runtime["amp_dtype"]
         )
 
         is_best = val_metrics.accuracy > best_accuracy
         _log(
             "Valid | loss={loss:.4f}  acc={acc:.4f}  {star}".format(
-                loss = val_metrics.average_loss,
-                acc  = val_metrics.accuracy,
-                star = "★" if is_best else "",
+                loss=val_metrics.average_loss, acc=val_metrics.accuracy, star="★" if is_best else ""
             )
         )
         print(val_metrics.report)
@@ -222,11 +195,7 @@ def main(config: TrainingConfig = CONFIG) -> None:
             _log(f"      | ★ New best (acc={best_accuracy:.4f}), saving -> {config.output_dir}")
             model.save_pretrained(config.output_dir)
             tokenizer.save_pretrained(config.output_dir)
-            save_training_config(
-                config.output_dir,
-                config,
-                best_accuracy,
-            )
+            save_training_config(config.output_dir, config, best_accuracy)
 
     _log("═" * 70)
     _log("  Final Evaluation")

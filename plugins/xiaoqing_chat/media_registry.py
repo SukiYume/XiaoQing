@@ -15,16 +15,17 @@ import threading
 import time
 from collections.abc import Sequence
 from copy import deepcopy
+from functools import cache
 from pathlib import Path
 from typing import Any, cast
 
-from core.atomic_store import keyed_path_lock
-from core.plugin_base import load_json
+from core.sdk.plugin_base import load_json
+from core.shared.atomic_store import keyed_path_lock
 
 from .media.markers import emoji_summary_marker, is_generic_media_label, split_visible_text
 from .store_base import LockedDirtyStateMixin, StoreBase
 
-_MARKER_PREFIX              = r"(?:图片|表情包|QQ表情)："
+_MARKER_PREFIX              = r"(?:图片|表情包|内置表情)："
 _MEDIA_MARKER_RE            = re.compile(rf"\[{_MARKER_PREFIX}[^\]\n]{{0,1000}}\]")
 _MARKER_LABEL_RE            = re.compile(rf"^\[{_MARKER_PREFIX}([^\]]+)\]$")
 MEDIA_PLACEHOLDER_RE        = re.compile(r"\[\[xc_media_0*([1-9][0-9]{0,8})\]\]")
@@ -68,7 +69,7 @@ def _stable_media_key(item: dict[str, Any]) -> str:
 
     face_id = _clean_text(item.get("face_id"))
     if face_id:
-        return f"qq_face:{face_id}"
+        return f"builtin_sticker:{face_id}"
 
     media_hash = _clean_text(item.get("media_hash"))
     if media_hash:
@@ -169,7 +170,7 @@ def _render_media_marker(item: dict[str, Any]) -> str:
 
     和 ``media.markers.build_marker`` 的分工：``build_marker`` 只给刚分析完的结果生成标记
     （表情包只带情绪标签）；这里按注册表恢复出的完整元数据渲染，表情包带上画面内容和配字，
-    QQ 表情用名字。
+    内置表情用名字。
     """
 
     kind         = _clean_text(item.get("kind"))
@@ -179,14 +180,14 @@ def _render_media_marker(item: dict[str, Any]) -> str:
     emotion_tags = _clean_text_list(item.get("emotion_tags", []))
     aliases      = _clean_text_list(item.get("aliases", []))
 
-    if kind == "qq_face":
+    if kind == "builtin_sticker":
         resolved_label = (
             label or description or (aliases[0] if aliases else "") or _extract_marker_label(marker)
         )
         if not resolved_label:
             face_id        = _clean_text(item.get("face_id"))
             resolved_label = f"系统表情#{face_id}" if face_id else ""
-        return f"[QQ表情：{resolved_label}]" if resolved_label else marker
+        return f"[内置表情：{resolved_label}]" if resolved_label else marker
 
     if kind == "emoji":
         clean_desc, visible_text = split_visible_text(description)
@@ -231,9 +232,7 @@ def compact_media_items(items: Sequence[dict[str, Any]] | None) -> list[dict[str
 
 
 def resolve_registered_media_items(
-    items: Sequence[dict[str, Any]] | None,
-    *,
-    store: Any | None = None,
+    items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> list[dict[str, Any]]:
     """通过存储解析引用，任何失败都原样降级。"""
 
@@ -251,9 +250,7 @@ def resolve_registered_media_items(
 
 
 def upsert_registered_media_items(
-    items: Sequence[dict[str, Any]] | None,
-    *,
-    store: Any | None = None,
+    items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> list[dict[str, Any]]:
     """尽力更新注册表，返回带完整元数据的媒体引用；压缩成落盘形式是调用方的事。"""
 
@@ -434,10 +431,7 @@ def rebuild_message_content(
 
 
 def resolve_message_content(
-    content: str,
-    media_items: Sequence[dict[str, Any]] | None,
-    *,
-    store: Any | None = None,
+    content: str, media_items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> str:
     """使用指定存储或当前尽力存储解析压缩正文。"""
 
@@ -446,9 +440,7 @@ def resolve_message_content(
         return _clean_text(content)
 
     if store is None:
-        from .runtime_state import get_state as _state
-
-        store = _state().media_store
+        store = current_media_store()
     resolved_items = resolve_registered_media_items(items, store=store) or items
     return rebuild_message_content(content, items, resolved_items=resolved_items)
 
@@ -530,10 +522,7 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
                     media_key = _clean_text(item.get("media_key"))
                     if not media_key:
                         continue
-                    persisted[media_key] = _merge_media_record(
-                        persisted.get(media_key, {}),
-                        item,
-                    )
+                    persisted[media_key] = _merge_media_record(persisted.get(media_key, {}), item)
                 if not self._save_json(path, {"entries": persisted}):
                     return
 
@@ -548,8 +537,7 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
                     media_key = _clean_text(item.get("media_key"))
                     if media_key:
                         refreshed[media_key] = _merge_media_record(
-                            refreshed.get(media_key, {}),
-                            item,
+                            refreshed.get(media_key, {}), item
                         )
                 self._entries_cache        = refreshed
                 self._pending_observations = remaining
@@ -596,10 +584,7 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
             return [self._resolve_item_locked(item, entries=entries) for item in normalized_items]
 
     def _resolve_item_locked(
-        self,
-        item: dict[str, Any],
-        *,
-        entries: dict[str, dict[str, Any]],
+        self, item: dict[str, Any], *, entries: dict[str, dict[str, Any]]
     ) -> dict[str, Any]:
         """在保留请求标识的同时叠加注册表元数据。"""
 
@@ -629,3 +614,9 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
                 resolved[field] = values
         resolved["media_key"] = media_key
         return resolved
+
+
+@cache
+def current_media_store() -> MediaRegistryStore:
+    """当前聊天实例内共用的媒体注册表，运行时重置时一起释放。"""
+    return MediaRegistryStore()

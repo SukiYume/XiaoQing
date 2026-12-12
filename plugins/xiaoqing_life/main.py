@@ -16,12 +16,12 @@ from typing import Any
 
 from aiohttp import web
 
-from core.delivery import ScheduledDelivery
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, segments
-from core.router import resolve_context_subcommand
+from core.sdk.delivery import CommandOutcome, ScheduledDelivery, command_result
+from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import resolve_context_subcommand
+from core.shared.log import LogEvent
 
 from . import (
     bili_auth,
@@ -35,18 +35,12 @@ from . import (
 from . import digest as digest_mod
 from . import memes as memes_mod
 from . import turn_context as turn_context_mod
-from .config import (
-    REASONING_ROUTE,
-    VISION_ROUTE,
-    LifeConfig,
-    load_life_config,
-    route_configured,
-)
-from .days import day_key
+from .config import REASONING_ROUTE, VISION_ROUTE, LifeConfig, load_life_config, route_configured
 from .lifecycle import seed_interests
 from .planner import REST, WIND_DOWN, Decision, decide, watch_readiness
 from .session import SessionDeps, run_session
 from .sources.base import BoundedFetcher
+from .stats import day_key
 from .stores import WATCH_CALLS, LifeStore, roll_day
 from .travel import TRAVEL_ZONE, generate_travel_day
 from .video import AUTO_KEEP, VideoReader
@@ -399,6 +393,24 @@ async def export_memes(
         return None
 
 
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    runtime = get_runtime(context)
+    job     = runtime.watch_job
+    if job:
+        _, actor = video_commands.video_job_scopes(job.record["key"])
+        if actor in {migration.source_scope, migration.target_scope}:
+            if job.task and not job.task.done():
+                raise ValueError("请在视频阅读任务结束后再绑定。")
+
+            def clear_completed_job() -> None:
+                # status 优先查内存。合并后以按发起人去重的持久化记录为准。
+                if runtime.watch_job is job:
+                    runtime.watch_job = None
+
+            migration.after.append(clear_completed_job)
+    return runtime.store.migrate_video_jobs(migration)
+
+
 async def forget(scope: str, context: PluginContextProtocol) -> None:
     """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：这个范围发起的 ``/life watch``。
 
@@ -412,35 +424,42 @@ async def forget(scope: str, context: PluginContextProtocol) -> None:
 # ───────────────────────────── /life ─────────────────────────────
 
 
-async def _run_command(context: Any) -> str:
+async def _run_command(context: Any) -> CommandOutcome:
     cfg = load_life_config(context)
     if not cfg.enabled:
-        return _DISABLED_TIP
+        return CommandOutcome("error", result_text=_DISABLED_TIP)
     decision = await _tick(context, manual=True)
     if decision.choice == REST:
-        return f"这会儿不上网：{decision.reason}"
+        return CommandOutcome("error", result_text=f"这会儿不上网：{decision.reason}")
     if decision.choice == WIND_DOWN:
-        return "已安排一次睡前整理，稍后用 /life status 看看。"
-    return "已安排一次上网，稍后用 /life recent 看看。"
+        return CommandOutcome(
+            "accepted", result_text="已安排一次睡前整理，稍后用 /life status 看看。"
+        )
+    return CommandOutcome("accepted", result_text="已安排一次上网，稍后用 /life recent 看看。")
 
 
-async def _meme_command(store: LifeStore, rest: str, now: float) -> str:
+async def _meme_command(store: LifeStore, rest: str, now: float) -> CommandOutcome:
     parts = rest.split()
     if len(parts) != 2 or parts[0].lower() not in ("on", "off"):
-        return "用法: /life meme on|off <短ID>"
+        return CommandOutcome("error", result_text="用法: /life meme on|off <短ID>")
     return await memes_mod.set_enabled(store, parts[1], parts[0].lower() == "on", now)
 
 
-async def _login_command(context: Any, runtime: LifeRuntime, rest: str, user_id: int | None) -> str:
+async def _login_command(
+    context: Any, runtime: LifeRuntime, rest: str, user_id: int | str | None
+) -> CommandOutcome:
     sub = rest.strip().lower()
     if sub in ("", "start", "开始"):
         return await runtime.login.start(context, user_id)
     if sub in ("status", "状态"):
         fetcher = BoundedFetcher(context.http_session, runtime.credential)
-        return await runtime.login.status(fetcher, runtime.clock(context).tzinfo)
+        return CommandOutcome(
+            "completed",
+            result_text=await runtime.login.status(fetcher, runtime.clock(context).tzinfo),
+        )
     if sub in ("cancel", "取消"):
         return await runtime.login.cancel(user_id)
-    return "用法: /life login [status|cancel]"
+    return CommandOutcome("error", result_text="用法: /life login [status|cancel]")
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
@@ -477,18 +496,18 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if action == "resonance":
         return segments(commands.resonance_text(store, moment))
     if action == "meme":
-        return segments(await _meme_command(store, rest, moment.timestamp()))
+        return (await _meme_command(store, rest, moment.timestamp())).segments()
     if action == "run":
-        return segments(await _run_command(context))
+        return (await _run_command(context)).segments()
     if action == "watch":
         deps = _deps(context, runtime, cfg)
         return await video_commands.command(
             context, runtime, cfg, rest, request.user_id, request.group_id, deps
         )
     if action == "login":
-        return segments(await _login_command(context, runtime, rest, request.user_id))
+        return (await _login_command(context, runtime, rest, request.user_id)).segments()
     if action == "logout":
-        return segments(await runtime.login.logout())
+        return command_result(await runtime.login.logout())
     if action == "forget":
-        return segments(await commands.forget_term(store, rest))
-    return segments(f"未知子命令。\n\n{commands.HELP_TEXT}")
+        return (await commands.forget_term(store, rest)).segments()
+    return command_result(f"未知子命令。\n\n{commands.HELP_TEXT}", "error")

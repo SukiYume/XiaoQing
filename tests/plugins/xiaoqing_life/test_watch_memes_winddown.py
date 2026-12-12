@@ -7,7 +7,6 @@ import io
 import json
 import random
 from datetime import datetime
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,13 +15,10 @@ import pytest
 from plugins.xiaoqing_life import memes, planner, wind_down
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.session import run_session
-from plugins.xiaoqing_life.sources.base import (
-    SourceComment,
-    SourceItem,
-)
+from plugins.xiaoqing_life.sources.base import SourceComment, SourceItem
 from plugins.xiaoqing_life.stores import LifeStore
+from tests.helpers.settings_snapshot import FakeAI
 from tests.helpers.xiaoqing_life_test_support import (
-    FakeAI,
     FakeFetcher,
     at,
     bili_reply,
@@ -32,6 +28,7 @@ from tests.helpers.xiaoqing_life_test_support import (
     new_store,
     popular_payload,
 )
+from tests.helpers.xiaoqing_life_test_support import life_store as life_store
 
 MOMENT = at(23, 0)
 NOW    = MOMENT.timestamp()
@@ -55,9 +52,7 @@ def _watch_routes(cid: int = 99) -> dict[str, Any]:
     }
 
 
-@pytest.mark.asyncio
-async def test_session_watches_clicked_videos_and_stores_dense_moment(tmp_path: Path) -> None:
-    store  = new_store(tmp_path)
+async def test_session_watches_clicked_videos_and_stores_dense_moment(store):
     routes = {
         "/popular"   : popular_payload(bili_video(1, "视频一"), bili_video(2, "视频二")),
         "/reply/main": comments_payload(bili_reply("好看")),
@@ -136,9 +131,7 @@ async def _collect(
     )
 
 
-@pytest.mark.asyncio
-async def test_collect_accepts_stores_dedupes_and_skips_unsafe(tmp_path: Path) -> None:
-    store = new_store(tmp_path)
+async def test_collect_accepts_stores_dedupes_and_skips_unsafe(store):
     a, b, c = _png(1), _png(2), _png(3)
     items = _meme_items(
         "https://i0.hdslb.com/a.png",
@@ -173,9 +166,7 @@ async def test_collect_accepts_stores_dedupes_and_skips_unsafe(tmp_path: Path) -
     assert again == 0 and store.state["llm_calls_today"] == 3
 
 
-@pytest.mark.asyncio
-async def test_export_pagination_revocation_and_switches(tmp_path: Path) -> None:
-    store = new_store(tmp_path)
+async def test_export_pagination_revocation_and_switches(store):
     for n in range(3):
         payload = _png(40 + n)
         sha     = hashlib.sha256(payload).hexdigest()
@@ -219,30 +210,29 @@ async def test_export_pagination_revocation_and_switches(tmp_path: Path) -> None
     ] == []
 
     sha = first["memes"][0]["sha256"]
-    assert await memes.set_enabled(store, sha[:6], False, NOW + 200) == "已关闭。"
+    assert (await memes.set_enabled(store, sha[:6], False, NOW + 200)).state == "completed"
     after = await memes.export_page(store, {"since": NOW + 150, "limit": 10}, NOW + 300)
     assert after["revoked"] == [sha] and after["next_since"] == NOW + 200 and after["memes"] == []
     assert sha[:6] in memes.list_text(store) and "off" in memes.list_text(store)
-    assert await memes.set_enabled(store, sha[:6], True, NOW + 400) == "已开启。"
+    assert (await memes.set_enabled(store, sha[:6], True, NOW + 400)).state == "completed"
     back = await memes.export_page(store, {"since": NOW + 300}, NOW + 500)
     assert [m["sha256"] for m in back["memes"]] == [sha]  # 重新开启后会被再次导出
-    assert await memes.set_enabled(store, "zzzzzz", True, NOW) == "没有这张梗图。"
+    assert (await memes.set_enabled(store, "zzzzzz", True, NOW)).state == "error"
     assert (await memes.export_page(store, {"since": "x", "limit": 99}, NOW))[
         "memes"
     ]  # 非法参数按默认处理
 
 
-@pytest.mark.asyncio
 async def test_download_image_uses_the_safe_downloader_with_a_fixed_host_and_validates(
     monkeypatch,
-) -> None:
+):
     calls: dict[str, Any] = {}
 
     async def fake_fetch(url: str, **kw: Any):
         calls.update(url=url, **kw)
         return SimpleNamespace(body=calls["body"])
 
-    from core import bounded_http
+    from core.shared import bounded_http
 
     monkeypatch.setattr(bounded_http, "fetch_public_bytes", fake_fetch)
     calls["body"] = _png(7)
@@ -286,9 +276,7 @@ async def _run(store: LifeStore, ai: FakeAI, moment: datetime = MOMENT, **cfg: A
     )
 
 
-@pytest.mark.asyncio
-async def test_wind_down_writes_a_validated_diary_and_finishes_threads(tmp_path: Path) -> None:
-    store = new_store(tmp_path)
+async def test_wind_down_writes_a_validated_diary_and_finishes_threads(store):
     store.episodes += [_episode(1), {**_episode(2), "thread_id": "t1"}]
     store.threads += [
         _thread("t1", "reviewing", ["e2", "old"]),
@@ -322,8 +310,7 @@ async def test_wind_down_writes_a_validated_diary_and_finishes_threads(tmp_path:
     assert len(ai.calls) == len(store.journal) == store.state["llm_calls_today"] == 1
 
 
-@pytest.mark.asyncio
-async def test_diary_must_cite_todays_real_episodes_and_the_right_date(tmp_path: Path) -> None:
+async def test_diary_must_cite_todays_real_episodes_and_the_right_date(tmp_path):
     for index, diary in enumerate(
         (
             {"date": "2026-11-04", "text": "日期不对", "episode_ids": ["e1"]},
@@ -341,10 +328,9 @@ async def test_diary_must_cite_todays_real_episodes_and_the_right_date(tmp_path:
         assert store.state["llm_calls_today"] == 1  # 失败也计预算
 
 
-@pytest.mark.asyncio
 async def test_wind_down_skips_without_episodes_or_budget_and_never_writes_on_model_failure(
-    tmp_path: Path,
-) -> None:
+    tmp_path,
+):
     store = new_store(tmp_path)
     ai    = FakeAI()
     store.episodes += [_episode(1, ago=26 * 3600), _episode(2, ago=-600)]
@@ -359,11 +345,10 @@ async def test_wind_down_skips_without_episodes_or_budget_and_never_writes_on_mo
         assert out.status == "failed" and store.journal == [] and store.state["done_on"] == {}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("cited", "accepted"), [("e1", True), ("e2", False), ("e5", False)])
 async def test_weekly_cites_only_supplied_diaries_on_its_dates(
-    tmp_path: Path, cited: str, accepted: bool
-) -> None:
+    tmp_path, cited: str, accepted: bool
+):
     sunday = at(23, day=8)
     now   = sunday.timestamp()
     store = new_store(tmp_path)

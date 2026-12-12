@@ -1,6 +1,6 @@
 # Flickr 公共摄影插件
 
-想找一张好照片，或按主题慢慢翻看摄影作品，不用离开 QQ。把 Flickr API Key 配置好后，直接发送：
+想找一张好照片，或按主题慢慢翻看摄影作品，不用离开聊天窗口。把 Flickr API Key 配置好后，直接发送：
 
 ```text
 /flickr
@@ -63,7 +63,7 @@
 /set_secret plugins.flickr.api_key <你的 API Key>
 ```
 
-Key 会留在 QQ 聊天记录中，发送前请查看 [Bot Core 的 Secret 管理](../bot_core/README.md#secret-管理)。运行中需要新增这个路径时，也按那里的步骤操作。
+Key 会留在聊天记录中，发送前请查看 [Bot Core 的 Secret 管理](../bot_core/README.md#secret-管理)。运行中需要新增这个路径时，也按那里的步骤操作。
 
 ---
 
@@ -182,7 +182,7 @@ Flickr 需要同时知道相册主人和相册 ID。完整 URL 里已经包含�
 
 - API 请求只发送到 `https://api.flickr.com/services/rest`，使用 HTTPS，限时 15 秒。
 - 每次响应最多 2 MiB，并限制 JSON 深度和节点数。MIME（响应声明的数据类型）只接受 JSON 与 JavaScript 类型，内容必须是合法 JSON。响应不合格时，小青回复 `❌ Flickr 暂时不可用，请稍后再试`。
-- API Key 只放进固定 API 的请求参数，不会出现在错误提示、日志和 QQ 回复中。
+- API Key 只放进固定 API 的请求参数，不会出现在错误提示、日志和回复中。
 - 插件没有登录 Flickr 账号，只能读取公开照片。搜索和用户照片使用 `safe_search=1`，其他查询按 Flickr 对公开访问的规则返回内容。
 - 标题、作者、标签和描述都会限制字符数，含有不可显示的控制字符时不使用原文。标题、作者和描述在显示前还会限制 UTF-8 字节数。
 
@@ -232,4 +232,4 @@ python -m ruff check plugins/flickr tests/plugins/flickr
 python scripts/format_code.py --check plugins/flickr
 ```
 
-单元测试覆盖 API 地址和响应、默认全部许可、筛选条件、用户与相册解析、短链接、会话隔离、翻页、图片检查、缓存、错误输入和密钥隐藏。配置有效 Key 后，还可以在 QQ 中测试真实 API。
+单元测试覆盖 API 地址和响应、默认全部许可、筛选条件、用户与相册解析、短链接、会话隔离、翻页、图片检查、缓存、错误输入和密钥隐藏。配置有效 Key 后，还可以在聊天窗口中测试真实 API。

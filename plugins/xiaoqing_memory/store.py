@@ -6,16 +6,20 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import threading
 import time
 from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import AtomicJsonStore
-from core.lifecycle import AsyncKeyedLockPool
+from core.sdk.address import is_group_scope, parse_owner_id, parse_scope
+from core.sdk.interfaces import OwnerMigration
+from core.shared.atomic_store import AtomicJsonStore
+from core.shared.lifecycle import AsyncKeyedLockPool
 
-from .events import EventLog
+from .events import EventLog, month_of
 from .model import GLOBAL, Note, Page
 from .scopes import valid_scope
 from .text import mapping
@@ -200,17 +204,23 @@ class MemoryStore:
         """写入笔记。出自已被忘掉的内容的不写（见 ``_from_forgotten_locked``）。"""
 
         with self._lock:
-            current = self._notes_locked(scope)
+            current = self._notes_locked(scope).copy()
             changed = False
             for note in notes:
                 if note.scope != scope:
                     raise ValueError("note scope mismatch")
                 if self._from_forgotten_locked(scope, note):
                     continue
+                if note.subject.startswith("person:"):
+                    note = note.with_changes(
+                        data={**note.data, "person_id": note.subject.removeprefix("person:")}
+                    )
                 current[note.id] = note
                 changed          = True
             if changed:
-                self._save_notes_locked(scope)
+                self._notes_store(scope).write([note.to_json() for note in current.values()])
+                self._notes[scope] = current
+                self._dirty_notes.discard(scope)
 
     def put_consolidated(
         self, scope: str, notes: Iterable[Note], *, generation: int | None = None
@@ -425,3 +435,156 @@ class MemoryStore:
             generation = state["generation"]
         self.events.forget(scope)
         return int(generation)
+
+    def _merge_pages(
+        self, scope: str, destination: str, subjects: set[str], primary: str
+    ) -> tuple[dict[str, dict[str, Any]], int]:
+        pages = (
+            {subject: page.to_json() for subject, page in self.pages(destination).items()}
+            if scope != destination
+            else {}
+        )
+        page_count = 0
+        for subject, page in self.pages(scope).items():
+            row = page.to_json()
+            if subject in subjects:
+                row["subject"] = "person:" + primary
+            row["scope"] = destination
+            other        = pages.get(row["subject"])
+            if other:
+                row["brief"] = "\n".join(
+                    dict.fromkeys(filter(None, (other["brief"], row["brief"])))
+                )
+                for key in ("brief_note_ids", "names"):
+                    row[key] = list(dict.fromkeys([*other[key], *row[key]]))
+                for section, lines in other["sections"].items():
+                    row["sections"][section] = [*lines, *row["sections"].get(section, [])]
+            pages[row["subject"]] = row
+            page_count += int(scope != destination or subject in subjects)
+        return pages, page_count
+
+    def migrate_owner(self, migration: OwnerMigration) -> int:
+        migration.locks.enter_context(self._lock)
+        source, target = migration.source_scope, migration.target_scope
+        channel, _ = parse_owner_id(migration.alias)
+        groups = [
+            scope
+            for scope in self.known_scopes()
+            if is_group_scope(scope) and parse_scope(scope).channel_id == channel
+        ]
+        count             = 0
+        changed: set[str] = set()
+        state             = copy.deepcopy(self._state)
+        subjects          = {"person:" + migration.alias}
+        for scope in [source, *groups]:
+            private     = scope == source
+            destination = target if private else scope
+            old_events  = self.events.events(scope)
+            new_events  = self.events.events(destination) if private else []
+            next_seq    = max(
+                [
+                    self.scope_state(destination)["next_seq"],
+                    *(event.seq + 1 for event in new_events),
+                ]
+            )
+            keys        = {event.key for event in new_events}
+            seqs        = {}
+            rows        = [event.to_json() for event in new_events]
+            event_count = 0
+            for event in old_events:
+                row   = event.to_json()
+                actor = row["actor"]
+                mine  = actor.get("person_id") == migration.alias
+                if mine:
+                    actor["person_id"] = migration.primary
+                if private:
+                    row["scope"]    = target
+                    seqs[event.seq] = next_seq
+                    row["seq"]      = next_seq
+                    next_seq += 1
+                    if row["key"] and row["key"] in keys:
+                        row["key"] = f"{source}:{event.seq}:{row['key']}"
+                event_count += int(private or mine)
+                rows.append(row)
+            group_subjects = {"person:" + migration.alias}
+            notes          = self.notes(destination) if private else {}
+            note_count     = 0
+            for note in self.notes(scope).values():
+                mine = (
+                    note.subject in (subjects if private else group_subjects)
+                    and str(note.data.get("person_id", migration.alias)) == migration.alias
+                )
+                if mine:
+                    group_subjects.add(note.subject)
+                    data = {**note.data, "person_id": migration.primary}
+                    if "user_id" in data:
+                        data["user_id"] = migration.primary
+                    note = note.with_changes(subject="person:" + migration.primary, data=data)
+                if private:
+                    refs = tuple(
+                        {
+                            **ref,
+                            "scope": target,
+                            "seq"  : seqs.get(ref["seq"], ref["seq"]) if "seq" in ref else None,
+                        }
+                        if ref.get("scope") == source
+                        else ref
+                        for ref in note.sources
+                    )
+                    note = note.with_changes(scope=target, sources=refs)
+                if migration.merge and note.id in notes and notes[note.id] != note:
+                    raise ValueError("同编号记忆内容冲突，保留双方记录。")
+                notes[note.id] = note
+                note_count += int(private or mine)
+            pages, page_count = self._merge_pages(
+                scope, destination, subjects if private else group_subjects, migration.primary
+            )
+            count += event_count + note_count + page_count
+            if not migration.merge or not (event_count or note_count or page_count):
+                continue
+            changed.update((scope, destination))
+            if event_count:
+                by_file: dict[Path, list[str]] = {}
+                for row in rows:
+                    path = self.events.root / destination / (month_of(row["ts"]) + ".jsonl")
+                    by_file.setdefault(path, []).append(json.dumps(row, ensure_ascii=False))
+                for path, lines in by_file.items():
+                    migration.stage(path, ("\n".join(lines) + "\n").encode())
+                if private:
+                    for path in self.events._files(source):
+                        migration.stage(path, None)
+            if note_count:
+                migration.json(
+                    self._notes_store(destination).path,
+                    [note.to_json() for note in notes.values()],
+                    backup=True,
+                )
+            if page_count:
+                migration.json(self._pages_store(destination).path, pages, backup=True)
+            if private:
+                for store in (self._pages_store(source), self._notes_store(source)):
+                    migration.stage(store.path, None)
+                    migration.stage(store.backup_path, None)
+            for name in {scope, destination}:
+                record = state["scopes"].setdefault(name, _scope_state())
+                record["generation"] += 1
+                if name == destination:
+                    record["next_seq"]      = next_seq
+                    record["last_event_at"] = max(
+                        (r["ts"] for r in rows), default=record["last_event_at"]
+                    )
+                elif private:
+                    state["scopes"][name] = {**_scope_state(), "generation": record["generation"]}
+        if changed:
+            migration.json(self._state_store().path, state, backup=True)
+
+            def refresh() -> None:
+                self._state = state
+                for name in changed:
+                    self.events._logs.pop(name, None)
+                    self._notes.pop(name, None)
+                    self._pages.pop(name, None)
+                    self._dirty_notes.discard(name)
+
+            migration.after.append(refresh)
+        return count

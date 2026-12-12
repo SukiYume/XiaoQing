@@ -11,8 +11,11 @@ from xml.etree import ElementTree
 
 import aiohttp
 
-from core.args import parse
-from core.bounded_http import (
+from core.sdk.args import parse
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
+from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     XML_MIME_POLICY,
     BodyLimits,
@@ -26,10 +29,8 @@ from core.bounded_http import (
     parse_bounded_json,
     validate_bounded_xml,
 )
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, has_control_characters, segments
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 QueryMode = Literal["simple", "step", "complete"]
 
@@ -77,10 +78,7 @@ _RESPONSE_LIMITS = BodyLimits(
 )
 _TEXT_MIME_POLICY = MimePolicy(exact=frozenset({"text/plain"}))
 _JSON_LIMITS = JsonLimits(
-    max_bytes        = MAX_RESPONSE_BYTES,
-    max_depth        = 32,
-    max_nodes        = 20_000,
-    max_string_chars = 512_000,
+    max_bytes=MAX_RESPONSE_BYTES, max_depth=32, max_nodes=20_000, max_string_chars=512_000
 )
 _XML_LIMITS = XmlLimits(
     max_bytes           = MAX_RESPONSE_BYTES,
@@ -108,7 +106,7 @@ def _get_appid(context: PluginContextProtocol) -> str:
 
 
 def _bound_result_text(value: object, *, empty_message: str) -> str:
-    """收窄 API 文本，保证最终 OneBot 消息不超过平台预算。"""
+    """收窄 API 文本，保证最终通道消息不超过平台预算。"""
 
     if not isinstance(value, str):
         return empty_message
@@ -138,11 +136,7 @@ def _decode_text_response(response: BoundedHttpResponse) -> str:
 
 
 async def _get_answer(
-    question: str,
-    appid: str,
-    context: PluginContextProtocol,
-    *,
-    mode: QueryMode = "simple",
+    question: str, appid: str, context: PluginContextProtocol, *, mode: QueryMode = "simple"
 ) -> Segments:
     """执行一种查询模式，并把传输错误统一转换为稳定的公开回复。"""
 
@@ -164,10 +158,7 @@ async def _get_answer(
             params      = {"appid": appid, "i": question},
             mime_policy = _TEXT_MIME_POLICY,
         )
-        result = _bound_result_text(
-            _decode_text_response(response),
-            empty_message="未找到结果",
-        )
+        result = _bound_result_text(_decode_text_response(response), empty_message="未找到结果")
         return segments(f"🔢 {question}\n\n{result}")
     except HttpStatusError as exc:
         log.warning(LogEvent("query.http_error", status=exc.status, mode=mode))
@@ -206,10 +197,7 @@ async def _query_step(question: str, appid: str, session: Any) -> str:
             lines.append(text)
         if len(lines) == MAX_RESULT_ITEMS:
             break
-    return _bound_result_text(
-        "\n\n".join(lines),
-        empty_message="未找到步骤解答",
-    )
+    return _bound_result_text("\n\n".join(lines), empty_message="未找到步骤解答")
 
 
 async def _query_complete(question: str, appid: str, session: Any) -> str:
@@ -250,18 +238,11 @@ async def _query_complete(question: str, appid: str, session: Any) -> str:
                 break
         if len(results) == MAX_RESULT_ITEMS:
             break
-    return _bound_result_text(
-        "\n\n".join(results),
-        empty_message="未找到结果",
-    )
+    return _bound_result_text("\n\n".join(results), empty_message="未找到结果")
 
 
 async def _request_wolfram(
-    session: Any,
-    url: str,
-    *,
-    params: dict[str, str],
-    mime_policy: MimePolicy,
+    session: Any, url: str, *, params: dict[str, str], mime_policy: MimePolicy
 ) -> BoundedHttpResponse:
     """按 Wolfram API 的 GET 约定发送有界请求。"""
 

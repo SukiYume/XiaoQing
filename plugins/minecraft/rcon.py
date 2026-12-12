@@ -8,8 +8,8 @@ import struct
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 
-from core.log import LogEvent
-from core.plugin_base import has_control_characters
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 log = logging.getLogger(__name__)
 
@@ -259,9 +259,7 @@ class RconClient:
         input_error = self._validate_command(cmd)
         if input_error:
             return RconCommandResult(
-                success       = False,
-                error_kind    = RconErrorKind.INPUT,
-                error_message = input_error,
+                success=False, error_kind=RconErrorKind.INPUT, error_message=input_error
             )
 
         async with self._operation_lock:
@@ -276,9 +274,7 @@ class RconClient:
             try:
                 response = await self._send_command(cmd)
                 return RconCommandResult(
-                    success   = True,
-                    response  = response.payload,
-                    truncated = response.truncated,
+                    success=True, response=response.payload, truncated=response.truncated
                 )
             except asyncio.CancelledError:
                 await self._disconnect_locked()
@@ -331,10 +327,7 @@ class RconClient:
 
     @staticmethod
     def _validate_response(
-        response: RconPacket,
-        *,
-        request_id: int,
-        packet_type: PacketType,
+        response: RconPacket, *, request_id: int, packet_type: PacketType
     ) -> None:
         if response.request_id != request_id:
             raise RconProtocolError(
@@ -362,11 +355,7 @@ class RconClient:
             if response.packet_type != int(PacketType.COMMAND):
                 raise RconProtocolError("RCON auth rejection used an invalid packet type")
             raise RconAuthenticationError("RCON password was rejected")
-        self._validate_response(
-            response,
-            request_id  = request_id,
-            packet_type = PacketType.COMMAND,
-        )
+        self._validate_response(response, request_id=request_id, packet_type=PacketType.COMMAND)
         if response.payload:
             raise RconProtocolError("RCON auth response payload must be empty")
 
@@ -380,11 +369,7 @@ class RconClient:
         request_id = self._next_request_id()
         await self._write_packet(RconPacket(request_id, PacketType.COMMAND, payload))
         response = await self._read_packet(self.timeout)
-        self._validate_response(
-            response,
-            request_id  = request_id,
-            packet_type = PacketType.RESPONSE,
-        )
+        self._validate_response(response, request_id=request_id, packet_type=PacketType.RESPONSE)
 
         payload_parts  = [response.payload]
         response_bytes = len(response.payload.encode("utf-8"))
@@ -406,9 +391,7 @@ class RconClient:
                 truncated = True
                 break
             self._validate_response(
-                response,
-                request_id  = request_id,
-                packet_type = PacketType.RESPONSE,
+                response, request_id=request_id, packet_type=PacketType.RESPONSE
             )
             if not response.payload:
                 break

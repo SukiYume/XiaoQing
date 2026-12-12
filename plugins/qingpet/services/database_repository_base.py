@@ -44,29 +44,17 @@ class DatabaseRepositorySupport:
         raise NotImplementedError
 
     def _add_inventory_item_in_transaction(
-        self,
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        item_id: str,
-        amount: int,
+        self, conn: sqlite3.Connection, user_id: str, group_id: int, item_id: str, amount: int
     ) -> None:
         raise NotImplementedError
 
     def _load_inventory_items(
-        self,
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
+        self, conn: sqlite3.Connection, user_id: str, group_id: int
     ) -> dict[str, int]:
         raise NotImplementedError
 
     def _save_inventory_items(
-        self,
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        items: dict[str, int],
+        self, conn: sqlite3.Connection, user_id: str, group_id: int, items: dict[str, int]
     ) -> None:
         raise NotImplementedError
 
@@ -90,18 +78,12 @@ class DatabaseRepositorySupport:
         raise NotImplementedError
 
     def _expire_trade_listing_in_transaction(
-        self,
-        conn: sqlite3.Connection,
-        row: sqlite3.Row,
-        now: str,
+        self, conn: sqlite3.Connection, row: sqlite3.Row, now: str
     ) -> bool:
         raise NotImplementedError
 
     def settle_pet_show_atomic(
-        self,
-        group_id: int,
-        *,
-        force: bool = False,
+        self, group_id: int, *, force: bool = False
     ) -> PetShowSettlementResult | None:
         raise NotImplementedError
 
@@ -122,40 +104,21 @@ class DatabaseRepositorySupport:
     # ──────────────────── 任务、活动与称号 ────────────────────
 
     def _ensure_group_task_templates(
-        self,
-        conn: sqlite3.Connection,
-        group_id: int,
-        created_date: str,
+        self, conn: sqlite3.Connection, group_id: int, created_date: str
     ) -> None:
         raise NotImplementedError
 
     def _ensure_daily_task_templates(
-        self,
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        *,
-        today: str,
-        now_iso: str,
+        self, conn: sqlite3.Connection, user_id: str, group_id: int, *, today: str, now_iso: str
     ) -> None:
         raise NotImplementedError
 
     def _advance_activities_in_transaction(
-        self,
-        conn: sqlite3.Connection,
-        group_id: int,
-        activity_type: str,
-        increment: int = 1,
+        self, conn: sqlite3.Connection, group_id: int, activity_type: str, increment: int = 1
     ) -> int:
         raise NotImplementedError
 
     def _grant_temporary_title_in_transaction(
-        self,
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        title: str,
-        *,
-        now: datetime,
+        self, conn: sqlite3.Connection, user_id: str, group_id: int, title: str, *, now: datetime
     ) -> bool:
         raise NotImplementedError

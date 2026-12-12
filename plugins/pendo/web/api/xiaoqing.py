@@ -22,10 +22,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, StrictBool
 
-from core.interfaces import PluginCapabilities
-from core.log import LogEvent
+from core.sdk.address import format_owner_id, parse_owner_id
+from core.sdk.interfaces import PluginCapabilities
+from core.shared.log import LogEvent
 
-from ..deps import get_current_user, get_web_person
+from ..auth import WebSession
+from ..deps import get_current_session, get_current_user, get_web_person
 
 log = logging.getLogger(__name__)
 
@@ -49,16 +51,22 @@ class LedgerSwitch(BaseModel):  # type: ignore[misc]
     enabled: StrictBool
 
 
-def _person_id(owner_id: str = Depends(get_current_user)) -> int:
-    """会话里的 QQ 号；演示空间这类不是用 QQ 号登录的会话没有这一页。"""
-
-    if not owner_id.isascii() or not owner_id.isdecimal() or owner_id.startswith("0"):
-        raise HTTPException(status_code=403, detail="只有用 QQ 登录的人有“小青”页")
-    return int(owner_id)
+def _person_id(
+    session: WebSession = Depends(get_current_session), _owner: str = Depends(get_current_user)
+) -> int | str:
+    if session.demo:
+        raise HTTPException(status_code=403, detail="演示空间仅提供 Pendo 数据。")
+    try:
+        # 数据归属由 get_current_user 通过 Core 解析。签发能力保留登录来源，以便每次操作复核解绑。
+        parse_owner_id(_owner)
+        raw = format_owner_id(*parse_owner_id(session.owner_id))
+        return raw
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="需要已认证的平台账号。") from exc
 
 
 async def _as_person(
-    person_id: int, work: Callable[[PluginCapabilities], Awaitable[dict[str, Any] | None]]
+    person_id: int | str, work: Callable[[PluginCapabilities], Awaitable[dict[str, Any] | None]]
 ) -> dict[str, Any] | None:
     """以 ``person_id`` 此刻在私聊里的身份做 ``work``；对方插件不在时是 503。"""
 
@@ -84,17 +92,17 @@ async def _optional(call: Callable[[], Awaitable[dict[str, Any] | None]] | None)
 
 
 @router.get("/xiaoqing")
-async def get_overview(person_id: int = Depends(_person_id)) -> dict[str, object]:
+async def get_overview(person_id: int | str = Depends(_person_id)) -> dict[str, object]:
     """他的任务、待批准项和定时任务，他的账本，她记着的关于他的那一页。"""
 
     async def work(capabilities: PluginCapabilities) -> dict[str, Any]:
         agent, companion, memory = (
-            capabilities.agent_owner,
+            capabilities.services.get("agent.overview"),
             capabilities.companion,
             capabilities.memory,
         )
         return {
-            "agent" : await _optional(None if agent is None else agent.overview),
+            "agent" : await _optional(None if agent is None else lambda: agent({})),
             "ledger": await _optional(None if companion is None else lambda: companion.ledger({})),
             "memory": await _optional(None if memory is None else lambda: memory.page({})),
         }
@@ -104,17 +112,15 @@ async def get_overview(person_id: int = Depends(_person_id)) -> dict[str, object
 
 @router.post("/xiaoqing/approvals/{approval_id}")
 async def decide_approval(
-    body: DecisionRequest,
-    approval_id: RecordId,
-    person_id: int = Depends(_person_id),
+    body: DecisionRequest, approval_id: RecordId, person_id: int | str = Depends(_person_id)
 ) -> dict[str, object]:
     """同意就照存下来的那一次调用原样执行（权限按他此刻的身份），不要就作罢；每条只能回答一次。"""
 
     async def work(capabilities: PluginCapabilities) -> dict[str, Any] | None:
-        agent = capabilities.agent_owner
+        agent = capabilities.services.get("agent.decide_approval")
         if agent is None:
             raise RuntimeError("agent owner services are not granted")
-        result: dict[str, Any] | None = await agent.decide_approval(approval_id, body.approve)
+        result: dict[str, Any] | None = await agent({"id": approval_id, "approve": body.approve})
         return result
 
     result = await _as_person(person_id, work) or {}
@@ -125,16 +131,15 @@ async def decide_approval(
 
 @router.delete("/xiaoqing/schedules/{schedule_id}")
 async def cancel_schedule(
-    schedule_id: RecordId,
-    person_id: int = Depends(_person_id),
+    schedule_id: RecordId, person_id: int | str = Depends(_person_id)
 ) -> dict[str, object]:
     """删掉他自己的一条定时任务。"""
 
     async def work(capabilities: PluginCapabilities) -> dict[str, Any] | None:
-        agent = capabilities.agent_owner
+        agent = capabilities.services.get("agent.cancel_schedule")
         if agent is None:
             raise RuntimeError("agent owner services are not granted")
-        result: dict[str, Any] | None = await agent.cancel_schedule(schedule_id)
+        result: dict[str, Any] | None = await agent({"id": schedule_id})
         return result
 
     result = await _as_person(person_id, work) or {}
@@ -145,8 +150,7 @@ async def cancel_schedule(
 
 @router.put("/xiaoqing/ledger")
 async def switch_ledger(
-    body: LedgerSwitch,
-    person_id: int = Depends(_person_id),
+    body: LedgerSwitch, person_id: int | str = Depends(_person_id)
 ) -> dict[str, object]:
     """开关他自己的主动素材账本，返回开关后的样子。"""
 

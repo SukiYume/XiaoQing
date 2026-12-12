@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Final
 
-from core.args import parse, parse_int
-from core.plugin_base import run_sync
+from core.sdk.args import parse, parse_int
+from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
 from ..models.item import EventItem, Item, TaskItem, get_item_type_value
@@ -19,12 +19,7 @@ from ..utils.time_utils import TimezoneHelper, now_in_timezone, parse_delay_time
 
 CommandResult = dict[str, Any]
 
-_CONFIRM_ICONS: Final = {
-    "event": "🗓️",
-    "task" : "📝",
-    "note" : "📒",
-    "diary": "📔",
-}
+_CONFIRM_ICONS    : Final = {"event": "🗓️", "task": "📝", "note": "📒", "diary": "📔"}
 _EDIT_ACTION_NAMES: Final = {
     "edit_event" : "日程",
     "edit_task"  : "待办",
@@ -53,11 +48,7 @@ def _confirmed_item_message(item: Item, item_id: str, now: datetime) -> str:
     )
 
 
-async def handle_confirm(
-    user_id: str,
-    args: str,
-    db: Database,
-) -> CommandResult:
+async def handle_confirm(user_id: str, args: str, db: Database) -> CommandResult:
     """确认当前用户指定条目的最近一条已发送提醒。"""
 
     parsed = parse(args)
@@ -69,45 +60,25 @@ async def handle_confirm(
         return error_result(f"❌ 未找到条目: {item_id}")
     resolved_id = str(item.id)
 
-    target_remind_time = await run_sync(
-        db.get_last_unconfirmed_remind_time,
-        resolved_id,
-    )
+    target_remind_time = await run_sync(db.get_last_unconfirmed_remind_time, resolved_id)
     if target_remind_time is None:
         return error_result("未找到待确认的已发送提醒")
     result = await run_sync(
-        db.confirm_reminder,
-        resolved_id,
-        "confirmed",
-        user_id,
-        target_remind_time,
+        db.confirm_reminder, resolved_id, "confirmed", user_id, target_remind_time
     )
     if result.get("status") != "success":
         return error_result(str(result.get("message") or "确认失败"))
 
-    return success_result(
-        _confirmed_item_message(
-            item,
-            resolved_id,
-            now_in_timezone(user_id, db),
-        )
-    )
+    return success_result(_confirmed_item_message(item, resolved_id, now_in_timezone(user_id, db)))
 
 
 async def _apply_snooze(
-    db: Database,
-    user_id: str,
-    item: EventItem | TaskItem,
-    new_remind_time: str,
-    user_now: datetime,
+    db: Database, user_id: str, item: EventItem | TaskItem, new_remind_time: str, user_now: datetime
 ) -> CommandResult:
     """写入新的提醒集合，并只确认被延后的具体提醒点。"""
 
-    snoozed_remind_time = await run_sync(
-        db.get_last_unconfirmed_remind_time,
-        item.id,
-    )
-    timezone = user_now.tzinfo or TimezoneHelper.DEFAULT_TZ
+    snoozed_remind_time = await run_sync(db.get_last_unconfirmed_remind_time, item.id)
+    timezone            = user_now.tzinfo or TimezoneHelper.DEFAULT_TZ
     if snoozed_remind_time is not None and snoozed_remind_time in item.remind_times:
         other_times = [value for value in item.remind_times if value != snoozed_remind_time]
     else:
@@ -133,11 +104,7 @@ async def _apply_snooze(
     # 没有已发送日志时不能传 None，否则数据库会确认该条目的全部未确认提醒。
     if snoozed_remind_time:
         confirm_result = await run_sync(
-            db.confirm_reminder,
-            item.id,
-            "delayed",
-            user_id,
-            snoozed_remind_time,
+            db.confirm_reminder, item.id, "delayed", user_id, snoozed_remind_time
         )
         if confirm_result.get("status") != "success":
             return error_result("提醒时间已更新，但原提醒状态记录失败")
@@ -145,11 +112,7 @@ async def _apply_snooze(
     return success_result(f"已将提醒延后到: {shown}")
 
 
-async def handle_snooze(
-    user_id: str,
-    args: str,
-    db: Database,
-) -> CommandResult:
+async def handle_snooze(user_id: str, args: str, db: Database) -> CommandResult:
     """把当前提醒延后，同时保留同一条目的其他有效提醒。"""
 
     parsed = parse(args)
@@ -172,13 +135,7 @@ async def handle_snooze(
     new_remind_time = parse_delay_time(time_arg, now=user_now)
     if new_remind_time is None:
         return error_result("无法解析延后时间，请使用 10m、30分钟、1h、1d 或 19:00 等格式")
-    return await _apply_snooze(
-        db,
-        user_id,
-        item,
-        new_remind_time,
-        user_now,
-    )
+    return await _apply_snooze(db, user_id, item, new_remind_time, user_now)
 
 
 async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandResult:
@@ -225,11 +182,7 @@ async def handle_undo(user_id: str, args: str, db: Database) -> CommandResult:
         return error_result("正确用法: /pendo undo [分钟]")
     minutes = PendoConfig.UNDO_WINDOW_MINUTES
     if parsed:
-        parsed_minutes = parse_int(
-            parsed.first,
-            minimum = 1,
-            maximum = PendoConfig.UNDO_WINDOW_MINUTES,
-        )
+        parsed_minutes = parse_int(parsed.first, minimum=1, maximum=PendoConfig.UNDO_WINDOW_MINUTES)
         if parsed_minutes is None:
             return error_result(f"分钟数必须是 1～{PendoConfig.UNDO_WINDOW_MINUTES} 的整数")
         minutes = parsed_minutes

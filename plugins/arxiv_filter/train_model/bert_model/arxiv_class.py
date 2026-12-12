@@ -154,9 +154,7 @@ def eval_model(
             all_positive_probs.extend(positive_probs.cpu().tolist())
 
     optimal_threshold, threshold_score = _training.best_fbeta_threshold(
-        np.asarray(all_labels),
-        np.asarray(all_positive_probs),
-        beta=threshold_beta,
+        np.asarray(all_labels), np.asarray(all_positive_probs), beta=threshold_beta
     )
     all_preds = [1 if prob >= optimal_threshold else 0 for prob in all_positive_probs]
     accuracy = sum(pred == label for pred, label in zip(all_preds, all_labels, strict=True)) / len(
@@ -164,12 +162,7 @@ def eval_model(
     )
     # 生成分类报告
     report = cast(
-        str,
-        classification_report(
-            all_labels,
-            all_preds,
-            target_names=["negative", "positive"],
-        ),
+        str, classification_report(all_labels, all_preds, target_names=["negative", "positive"])
     )
     # 生成混淆矩阵
     cm = confusion_matrix(all_labels, all_preds, labels=[0, 1])
@@ -179,8 +172,7 @@ def eval_model(
     positive_precision = true_positive / max(true_positive + false_positive, 1)
     positive_recall    = true_positive / max(true_positive + false_negative, 1)
     positive_f1        = (2 * positive_precision * positive_recall) / max(
-        positive_precision + positive_recall,
-        1e-12,
+        positive_precision + positive_recall, 1e-12
     )
     average_loss = sum(losses) / len(losses)
     return ValidationMetrics(
@@ -343,11 +335,7 @@ def main(config: TrainingConfig = CONFIG) -> None:
             model.save_pretrained(config.output_dir)
             tokenizer.save_pretrained(config.output_dir)
             save_training_config(
-                config.output_dir,
-                config,
-                best_accuracy,
-                best_positive_f1,
-                best_threshold,
+                config.output_dir, config, best_accuracy, best_positive_f1, best_threshold
             )
 
     # 8. 打印最终结果

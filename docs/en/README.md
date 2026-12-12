@@ -27,6 +27,7 @@ If you're installing XiaoQing for the first time, start with [Getting started](0
 | Task | Reading order |
 | --- | --- |
 | Deploy a private instance | [Connect OneBot and check a reply](01-getting-started.md) → [Configure credentials and plugins](06-configuration.md) |
+| Develop a channel | [Adapter contract](02-architecture.md#adding-a-channel) → [Channel configuration](06-configuration.md) → [Message flow](08-message-flow.md) |
 | Build a plugin | [Register a command](03-plugin-development.md) → [Use the plugin API](05-api-reference.md) → [Add background or scheduled work](07-advanced.md) |
 | Diagnose a missing reply | [Trace the event](08-message-flow.md) → [Locate the responsible module](04-core-modules.md) → [Check the plugin conditions](09-plugins.md) |
 

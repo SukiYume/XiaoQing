@@ -50,21 +50,14 @@ class _FakeTaskkill(_FakeProcess):
         return self.code
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("helper_code", "hang"), [(1, False), (0, True)])
 async def test_windows_taskkill_failure_or_timeout_falls_back_to_parent_kill(
-    monkeypatch,
-    helper_code,
-    hang,
+    monkeypatch, helper_code, hang
 ):
     monkeypatch.setattr(runner.sys, "platform", "win32")
     target = _FakeProcess()
     helper = _FakeTaskkill(target, code=helper_code, hang=hang)
-    monkeypatch.setattr(
-        runner.asyncio,
-        "create_subprocess_exec",
-        AsyncMock(return_value=helper),
-    )
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", AsyncMock(return_value=helper))
 
     result = await runner.terminate_process_tree(
         target,  # type: ignore[arg-type]
@@ -162,7 +155,6 @@ async def _exercise_real_windows_process_tree(pause_stderr: bool) -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group integration test")
-@pytest.mark.asyncio
 async def test_real_posix_parent_and_term_ignoring_child_are_reaped():
     child_code = "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
     parent_code = (
@@ -184,9 +176,7 @@ async def test_real_posix_parent_and_term_ignoring_child_are_reaped():
         assert process.stdout is not None
         child_pid = int((await asyncio.wait_for(process.stdout.readline(), timeout=2)).strip())
         result = await runner.terminate_process_tree(
-            process,
-            term_grace_seconds   = 0.2,
-            kill_timeout_seconds = 2,
+            process, term_grace_seconds=0.2, kill_timeout_seconds=2
         )
         assert result.parent_reaped is True
         assert result.tree_confirmed is True

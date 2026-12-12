@@ -23,19 +23,21 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
+
+from core.sdk.address import is_group_scope, is_private_scope
 
 from . import topics as topics_mod
 from .config import MemoryConfig
-from .model import DAY, GLOBAL, SELF_KINDS, Note, Page, supported
+from .consolidate.pages import drop_dead_lines
+from .model import DAY, GLOBAL, SELF_KINDS, Note, Page, actor_id, supported
 from .render import ago, brief_text, echoed, note_line, page_lines, speaker
 from .scopes import (
     AGENT,
     SELF_SUBJECT,
     event_visible,
     group_subject,
-    line_visible,
     note_visible,
     person_subject,
     scope_user,
@@ -63,7 +65,7 @@ _KIND_SHORT           = {kind: kind.split(".", 1)[1] for kind in SELF_KINDS}
 class _Request:
     purpose     : str
     scope       : str
-    speaker_id  : int
+    speaker_id  : int | str
     speaker_name: str
     text        : str
     query       : str
@@ -96,7 +98,9 @@ def life_keys(notes: Iterable[Note]) -> tuple[list[str], bool]:
             keys.append(str(source["key"]))
         else:
             only = False
-    return keys, only and bool(keys)
+        if note.kind == "self.diary":
+            keys.extend(str(key) for key in note.data.get("episodes", ()))
+    return list(dict.fromkeys(keys)), only and bool(keys)
 
 
 def _strings(value: Any, limit: int) -> list[str]:
@@ -106,16 +110,13 @@ def _strings(value: Any, limit: int) -> list[str]:
 
 
 def parse_request(payload: Mapping[str, Any], scope: str) -> _Request:
-    speaker = mapping(payload.get("speaker"))
-    try:
-        speaker_id = int(speaker.get("user_id") or 0)
-    except (TypeError, ValueError):
-        speaker_id = 0
-    purpose = str(payload.get("purpose") or "reply")
+    speaker    = mapping(payload.get("speaker"))
+    speaker_id = actor_id(scope, speaker.get("user_id"))
+    purpose    = str(payload.get("purpose") or "reply")
     return _Request(
         purpose      = purpose if purpose in ("reply", "task", "proactive", "self") else "reply",
         scope        = scope,
-        speaker_id   = max(0, speaker_id),
+        speaker_id   = speaker_id,
         speaker_name = clip(speaker.get("name"), 32),
         text         = clip(payload.get("text"), 600),
         query        = clip(payload.get("query"), 300),
@@ -128,14 +129,14 @@ def parse_request(payload: Mapping[str, Any], scope: str) -> _Request:
 
 
 def _group_scopes(store: MemoryStore) -> list[str]:
-    return [scope for scope in store.known_scopes() if scope.startswith("g")]
+    return [scope for scope in store.known_scopes() if is_group_scope(scope)]
 
 
 def visible_notes(store: MemoryStore, scope: str) -> dict[str, Note]:
     """读取方在 ``scope`` 时能看到的全部笔记（含已结束的，用于判断页面行是否还有依据）。"""
 
     scopes = [scope, GLOBAL]
-    if scope.startswith("u"):
+    if is_private_scope(scope):
         scopes += _group_scopes(store)
     return {
         note_id: note
@@ -144,45 +145,36 @@ def visible_notes(store: MemoryStore, scope: str) -> dict[str, Note]:
     }
 
 
-def live_page(page: Page | None, notes: Mapping[str, Note], reader: str) -> Page | None:
+def live_page(
+    page: Page | None, notes: Mapping[str, Note], reader: str, now: float | None = None
+) -> Page | None:
     if page is None:
         return None
     shown = visible_page(page, notes, reader)
     if shown is None:
         return None
-    sections = {
-        name: tuple(
-            line
-            for line in items
-            if line_visible(line, notes, reader) and supported(line.note_ids, notes)
-        )
-        for name, items in shown.sections.items()
+    cited = {
+        key: notes[key]
+        for key in shown.note_ids()
+        if key in notes and note_visible(notes[key], reader)
     }
-    brief_ok = bool(shown.brief) and supported(shown.brief_note_ids, notes)
-    if not any(sections.values()) and not brief_ok:
-        return None
-    return replace(
-        shown,
-        sections       = sections,
-        brief          = shown.brief if brief_ok else "",
-        brief_note_ids = shown.brief_note_ids if brief_ok else (),
-    )
+    return drop_dead_lines(shown, cited, now)
 
 
 def person_pages(
-    store: MemoryStore, scope: str, user_id: int, notes: Mapping[str, Note]
+    store: MemoryStore, scope: str, user_id: int | str, notes: Mapping[str, Note], now: float
 ) -> list[Page]:
     subject = person_subject(user_id)
     pages   = [store.page(scope, subject)]
-    if scope.startswith("u"):
+    if is_private_scope(scope):
         pages += [store.page(group, subject) for group in _group_scopes(store)]
-    return [page for item in pages if (page := live_page(item, notes, scope)) is not None]
+    return [page for item in pages if (page := live_page(item, notes, scope, now)) is not None]
 
 
 def said_elsewhere(source_scope: str, reader_scope: str) -> str:
     """私聊里读到的群里的事：标出是在群里说的，原话里“在群里”这类范围才不会被当成对私聊也一样。"""
 
-    if source_scope != reader_scope and source_scope.startswith("g"):
+    if source_scope != reader_scope and is_group_scope(source_scope):
         return "在群里说的"
     return ""
 
@@ -235,7 +227,7 @@ def _person_block(
     if not req.speaker_id or cfg.speaker_budget <= 0:
         return _Picked()
     subject               = person_subject(req.speaker_id)
-    pages                 = person_pages(store, req.scope, req.speaker_id, notes)
+    pages                 = person_pages(store, req.scope, req.speaker_id, notes, now)
     order                 = _TASK_ORDER if task else _PERSON_ORDER
     rows : list[_PageRow] = []
     cited: set[str]       = set()
@@ -257,6 +249,8 @@ def _person_block(
             if section in ("stable", "avoid") or not echoed(line.text, req.bot_recent):
                 rows.append((text, line.note_ids, f"{ref}#{section}"))
 
+    priority = {name: index for index, name in enumerate(("brief", *order))}
+    rows.sort(key=lambda row: priority[row[2].rsplit("#", 1)[-1]])
     fresh = []
     kinds = (
         {"person.pref", "person.work"} if task else {"person.fact", "person.pref", "person.work"}
@@ -268,7 +262,7 @@ def _person_block(
         if (
             note.kind in kinds
             and note.id not in cited
-            and note.is_active(now)
+            and supported((note.id,), notes, now)
             and unwritten(store, note)
         ):
             fresh.append(note)
@@ -295,12 +289,12 @@ def _group_block(
     now: float,
     task: bool,
 ) -> _Picked:
-    if not req.scope.startswith("g") or cfg.group_budget <= 0:
+    if not is_group_scope(req.scope) or cfg.group_budget <= 0:
         return _Picked()
     header = "你记得的这个群大家一起在做的事：" if task else "这个群（你记得的）："
     kinds = {"group.work"} if task else {"group.fact", "group.work"}
     query = tokens(req.text + req.query)
-    page = live_page(store.page(req.scope, group_subject(req.scope)), notes, req.scope)
+    page = live_page(store.page(req.scope, group_subject(req.scope)), notes, req.scope, now)
     rows   : list[tuple[float, _PageRow]] = []
     singles: dict[str, str] = {}
     cited = page.note_ids() if page else set()
@@ -415,7 +409,7 @@ def _self_page_block(
     store: MemoryStore, cfg: MemoryConfig, req: _Request, notes: Mapping[str, Note], now: float
 ) -> _Picked:
     picked = _Picked()
-    page   = live_page(store.page(GLOBAL, SELF_SUBJECT), notes, req.scope)
+    page   = live_page(store.page(GLOBAL, SELF_SUBJECT), notes, req.scope, now)
     if page is None or cfg.self_budget <= 0:
         return picked
     rows: list[tuple[str, Sequence[str], bool]] = []
@@ -491,9 +485,15 @@ def loop_entry(note: Note) -> dict[str, Any]:
 
     promise = note.kind == "self.promise"
     return {
-        "id"        : note.id,
-        "title"     : note.text,
-        "user_id"   : scope_user(note.scope) if promise else int(note.data.get("user_id") or 0),
+        "id"     : note.id,
+        "title"  : note.text,
+        "user_id": scope_user(note.scope)
+        if promise
+        else (
+            note.data.get("user_id")
+            if note.data.get("person_id")
+            else actor_id(note.scope, note.data.get("user_id"))
+        ),
         "user_name" : str(note.data.get("counterpart" if promise else "user_name") or ""),
         "due_at"    : float(note.data.get("due_at") or 0.0),
         "created_at": said_at(note),
@@ -505,7 +505,7 @@ def loop_entry(note: Note) -> dict[str, Any]:
 
 
 def due_loop(
-    notes: Mapping[str, Note], scope: str, user_id: int, followup: float, now: float
+    notes: Mapping[str, Note], scope: str, user_id: int | str, followup: float, now: float
 ) -> dict[str, Any] | None:
     """说话人此刻可以接的一件事，以及接法：``ask`` 顺口问（或提起）、``review`` 对方在答。
 
@@ -520,7 +520,7 @@ def due_loop(
     due   : Note | None = None
     newest_ask = newest_due = float("-inf")
     for note in notes.values():
-        if note.scope != scope or note.status != "active":
+        if note.scope != scope or not note.is_active(now) or note.usage == "avoid":
             continue
         if note.kind == "person.loop" and note.subject == person_subject(user_id):
             asked = float(note.data.get("asked_at") or 0)
@@ -593,7 +593,7 @@ def recall(
         if self_page.rows:
             result["self_header"] = _SELF_HEADER
             result["self_lines"]  = self_page.rows
-        if scope.startswith("g"):
+        if is_group_scope(scope):
             topics           = store.scope_state(scope).get("topics")
             result["topics"] = (
                 topics_mod.heard(topics, moment)

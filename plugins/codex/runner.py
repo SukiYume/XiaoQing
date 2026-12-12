@@ -17,9 +17,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
-from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
-from core.log import LogEvent
-from core.plugin_base import has_control_characters, head_tail_preview
+from core.shared.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters, head_tail_preview
 
 from .artifacts import IMAGE_EXTENSIONS, MAX_REFERENCED_PATH_CHARS
 from .config import MAX_INT64, CodexPluginConfig
@@ -46,11 +46,7 @@ class CodexRunResult:
 
 
 def synthetic_result(
-    thread_id: str | None,
-    message: str,
-    *,
-    exit_code: int | None,
-    cancelled: bool = False,
+    thread_id: str | None, message: str, *, exit_code: int | None, cancelled: bool = False
 ) -> CodexRunResult:
     """没有真正跑出结果时（取消、启动失败）合成的结果：只有说明文字，没有输出尾部。"""
 
@@ -76,12 +72,7 @@ class OutputBudgetExceeded(RuntimeError):
     """子进程输出流或结果文件超过预算时使用的内部异常。"""
 
 
-def _extract_image_paths(
-    value: Any,
-    *,
-    max_items: int = 100,
-    _depth: int    = 0,
-) -> list[str]:
+def _extract_image_paths(value: Any, *, max_items: int = 100, _depth: int = 0) -> list[str]:
     if max_items <= 0 or _depth > 16:
         return []
     paths: list[str] = []
@@ -260,9 +251,7 @@ class _FinalOutputCapture:
     reason      : str        = ""
 
 
-async def _run_cleanup_cancellation_resistant(
-    awaitable: Coroutine[Any, Any, _T],
-) -> _T:
+async def _run_cleanup_cancellation_resistant(awaitable: Coroutine[Any, Any, _T]) -> _T:
     """先完整执行清理，再恢复取消语义或抛出清理失败。"""
 
     task = asyncio.create_task(awaitable, name="codex-resource-cleanup")
@@ -277,10 +266,7 @@ async def _run_cleanup_cancellation_resistant(
 
 
 async def _remove_output_path_with_retry(
-    path: Path,
-    *,
-    attempts: int        = 5,
-    delay_seconds: float = 0.05,
+    path: Path, *, attempts: int = 5, delay_seconds: float = 0.05
 ) -> bool:
     """等待 Windows 句柄关闭后，删除临时或已放弃的输出文件。"""
 
@@ -317,9 +303,7 @@ async def _read_stream(
 
 
 async def _write_process_stdin(
-    writer: asyncio.StreamWriter,
-    payload: bytes,
-    cancel_event: asyncio.Event | None,
+    writer: asyncio.StreamWriter, payload: bytes, cancel_event: asyncio.Event | None
 ) -> None:
     try:
         if cancel_event is not None and cancel_event.is_set():
@@ -349,18 +333,18 @@ async def _monitor_output_file(path: Path, max_bytes: int) -> None:
         delay = min(2.0, delay * 2)
 
 
-def _qq_preview(text: str, max_chars: int) -> str:
+def _delivery_preview(text: str, max_chars: int) -> str:
     text   = text.strip()
-    marker = "\n\n...[QQ preview truncated]...\n\n"
+    marker = "\n\n...[delivery preview truncated]...\n\n"
     return head_tail_preview(text, max_chars, marker=marker)
 
 
 def _archived_output_text(preview_source: str, destination: Path, config: CodexPluginConfig) -> str:
-    """超长输出发到 QQ 的文本：保头尾的预览加归档文件名提示，总长不超过 ``max_qq_text_chars``。"""
+    """超长输出发送给用户的文本：保头尾的预览加归档文件名提示，总长不超过 ``max_delivery_text_chars``。"""
 
     notice         = f"\n\n[完整/受控输出已保存到文件: {destination.name}]"
-    preview_budget = max(1, config.max_qq_text_chars - len(notice))
-    return f"{_qq_preview(preview_source, preview_budget)}{notice}"
+    preview_budget = max(1, config.max_delivery_text_chars - len(notice))
+    return f"{_delivery_preview(preview_source, preview_budget)}{notice}"
 
 
 def _archive_destination(output_dir: Path, job: Any) -> Path:
@@ -375,9 +359,7 @@ def _archive_destination(output_dir: Path, job: Any) -> Path:
     raw_job_id = getattr(job, "job_id", 0)
     job_id     = raw_job_id if type(raw_job_id) is int and raw_job_id >= 0 else 0
     descriptor, name = tempfile.mkstemp(
-        prefix = f"codex-{label}-job-{job_id:04d}-",
-        suffix = ".txt",
-        dir    = output_dir,
+        prefix=f"codex-{label}-job-{job_id:04d}-", suffix=".txt", dir=output_dir
     )
     destination = Path(name)
     try:
@@ -418,11 +400,7 @@ def _bounded_file_bytes(path: Path, max_bytes: int) -> tuple[bytes, int]:
 
 
 def _capture_final_output(
-    path: Path,
-    *,
-    output_dir: Path,
-    job: Any,
-    config: CodexPluginConfig,
+    path: Path, *, output_dir: Path, job: Any, config: CodexPluginConfig
 ) -> _FinalOutputCapture:
     try:
         size = path.stat().st_size
@@ -435,9 +413,9 @@ def _capture_final_output(
     decoded = (
         payload.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n").strip()
     )
-    exceeds_disk_budget = observed_size > config.max_final_output_bytes
-    exceeds_qq_budget   = len(decoded) > config.max_qq_text_chars
-    if not exceeds_disk_budget and not exceeds_qq_budget:
+    exceeds_disk_budget     = observed_size > config.max_final_output_bytes
+    exceeds_delivery_budget = len(decoded) > config.max_delivery_text_chars
+    if not exceeds_disk_budget and not exceeds_delivery_budget:
         return _FinalOutputCapture(text=decoded)
 
     destination = _archive_destination(output_dir, job)
@@ -447,10 +425,7 @@ def _capture_final_output(
             if len(archive_payload) > config.max_final_output_bytes:
                 archive_payload = (
                     archive_payload[: config.max_final_output_bytes]
-                    .decode(
-                        "utf-8",
-                        errors="ignore",
-                    )
+                    .decode("utf-8", errors="ignore")
                     .encode("utf-8")
                 )
             destination.write_bytes(archive_payload)
@@ -462,8 +437,8 @@ def _capture_final_output(
         else:
             os.replace(path, destination)
             reason = (
-                "final output exceeded the QQ preview limit of "
-                f"{config.max_qq_text_chars} characters"
+                "final output exceeded the delivery preview limit of "
+                f"{config.max_delivery_text_chars} characters"
             )
         return _FinalOutputCapture(
             text         = _archived_output_text(decoded, destination, config),
@@ -477,17 +452,16 @@ def _capture_final_output(
 
 
 def _archive_large_message(
-    text: str,
-    *,
-    output_dir: Path,
-    job: Any,
-    config: CodexPluginConfig,
+    text: str, *, output_dir: Path, job: Any, config: CodexPluginConfig
 ) -> _FinalOutputCapture:
     text = text.strip()
     encoded = text.encode("utf-8", errors="replace")
     limited_bytes = encoded[: config.max_final_output_bytes]
     bounded_text = limited_bytes.decode("utf-8", errors="ignore")
-    if len(text) <= config.max_qq_text_chars and len(encoded) <= config.max_final_output_bytes:
+    if (
+        len(text) <= config.max_delivery_text_chars
+        and len(encoded) <= config.max_final_output_bytes
+    ):
         return _FinalOutputCapture(text=text)
 
     destination = _archive_destination(output_dir, job)
@@ -521,10 +495,7 @@ def _process_group_exists(process_group_id: int) -> bool:
     return True
 
 
-async def _wait_for_parent(
-    process: asyncio.subprocess.Process,
-    timeout_seconds: float,
-) -> bool:
+async def _wait_for_parent(process: asyncio.subprocess.Process, timeout_seconds: float) -> bool:
     if process.returncode is not None:
         return True
     try:
@@ -717,13 +688,7 @@ class CodexRunner:
 
     def _base_args(self, cwd: Path) -> list[str]:
         codex_bin = shutil.which(self.config.codex_bin) or self.config.codex_bin
-        args      = [
-            codex_bin,
-            "-C",
-            str(cwd),
-            "--sandbox",
-            self.config.sandbox,
-        ]
+        args      = [codex_bin, "-C", str(cwd), "--sandbox", self.config.sandbox]
         args.extend(["-c", f"approval_policy='{self.config.approval_policy}'"])
         return args
 
@@ -920,7 +885,7 @@ class CodexRunner:
             response = CodexRunResult(
                 exit_code      = process.returncode,
                 thread_id      = stdout.summary.thread_id or thread_id,
-                final_text     = _qq_preview(text, self.config.max_qq_text_chars),
+                final_text     = _delivery_preview(text, self.config.max_delivery_text_chars),
                 stdout_tail    = stdout.tail.text(),
                 stderr_tail    = stderr.tail.text(),
                 timed_out      = outcome.timed_out,

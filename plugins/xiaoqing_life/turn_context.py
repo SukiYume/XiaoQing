@@ -15,12 +15,12 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from . import chat_topics as chat_topics_mod
-from . import knowledge, stats, watch_requests
+from . import knowledge, resonance, stats, watch_requests
 from . import works as works_mod
 from .config import LifeConfig
-from .days import DAY, day_key, episode_day, life_date
 from .lifecycle import expression_status, heard_in_chat, is_experience
 from .safety import is_blocked, is_profane, mentions_topic, normalize_for_match, overlap
+from .stats import DAY, day_key, episode_day, life_date
 from .stores import LifeStore, queue_for_lookup
 
 RESPONSE_VERSION    = 1
@@ -115,7 +115,9 @@ def clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "text"      : text.strip()[:MAX_TEXT_CHARS] if isinstance(text, str) else "",
         "recent"    : texts("recent", MAX_USER_RECENT, 200),
         "bot_recent": texts("bot_recent", MAX_BOT_RECENT, 200),
-        "unknown"   : texts("unknown_terms", MAX_UNKNOWN_TERMS, MAX_UNKNOWN_CHARS, newest=False),
+        "unknown"   : texts("unknown_terms", MAX_UNKNOWN_TERMS, MAX_UNKNOWN_CHARS, newest=False)
+        if payload.get("is_private") is False
+        else [],
         # 朋友请她看的视频：这条消息里发来的链接、这个会话之前的请求编号、聊天侧会不会在看完后去回话，
         # 以及聊天侧回执说过了的请求（``told`` 模式）。
         "links"    : texts("video_links", MAX_LINKS, watch_requests.LINK_CHARS, newest=False),
@@ -450,10 +452,7 @@ def watch_lines(
             continue
         earlier = _watched_link(store, key, now)
         if earlier is not None:
-            turn.lines += [
-                "对方发来的这个视频你之前专门看过：",
-                episode_line(earlier, moment, cfg),
-            ]
+            turn.lines += ["对方发来的这个视频你之前专门看过：", episode_line(earlier, moment, cfg)]
             turn.episode_ids.append(earlier["id"])
             turn.reply = {"id": "", "status": "watched"}
             continue
@@ -755,7 +754,8 @@ def turn_context(
             store.state, req["topics"], moment.timestamp(), cfg.blocked_keywords
         )
     )
-    dirty                  = enqueue_unknown(store, req["unknown"], cfg, moment) or dirty
+    if req["unknown"]:
+        dirty = enqueue_unknown(store, req["unknown"], cfg, moment) or dirty
     result: dict[str, Any] = {
         "version"         : RESPONSE_VERSION,
         "life_lines"      : "",
@@ -781,7 +781,12 @@ def turn_context(
     slang, term_keys, used = build_slang_notes(store, req, now, cfg, rng)
     hint     = build_expression_hint(store, req, now, cfg, rng)
     verified = verified_unknown(store, req["unknown"])
-    dirty    = dirty or used or bool(hint)
+    hearts   = "\n".join(
+        f"- {row['text']}"
+        for row in resonance.kept_growth(store.growth, now)
+        if resonance.took_root(row)
+    )
+    dirty = dirty or used or bool(hint)
     # 只计数，不单为它落盘：随下一次写入一起保存（重启前没写的这几轮会丢，可以接受）。
     stats.bump(
         store.state,
@@ -789,6 +794,7 @@ def turn_context(
         {
             "chat.turns"         : 1,
             "chat.life"          : bool(life_lines),
+            "chat.heart"         : bool(hearts),
             "chat.slang"         : bool(slang),
             "chat.hint"          : bool(hint),
             "chat.topics_heard"  : len(req["topics"]),
@@ -796,11 +802,11 @@ def turn_context(
             "chat.watch_asked"   : bool(watch.reply),
         },
     )
-    if not (life_lines or slang or hint or verified or watch.reply or watch.told):
+    if not (life_lines or hearts or slang or hint or verified or watch.reply or watch.told):
         return None, dirty
     result.update(
         life_lines      = life_lines,
-        heart_notes     = "",
+        heart_notes     = hearts,
         slang_notes     = slang,
         expression_hint = hint,
         episode_ids     = episode_ids,

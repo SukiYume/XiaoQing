@@ -12,29 +12,23 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from core.log import LogEvent
-from core.plugin_base import segments
+from core.sdk.delivery import command_result
+from core.sdk.plugin_base import segments
+from core.shared.log import LogEvent
 
 from .chat_event import event_chat_id
-from .chat_runtime import ai_route_context
-from .handler_context import HandlerContext
+from .chat_runtime import HandlerContext, ai_route_context
 from .life import watch_requests
-from .life.proactive_state import record_key
 from .memory import client as memory_client
-from .memory.person_profile import clear_legacy_files, clear_profiles_and_memory
 from .runtime_state import get_state
+from .store_base import reset_generation
 
 log = logging.getLogger(__name__)
 
 
-async def _clear_stores(chat_id: str, *stores) -> None:
-    for store in stores:
-        await asyncio.to_thread(store.clear, chat_id)
-
-
 async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
-    """清掉这个会话在聊天插件里的全部状态：聊天记录、向量库文档、各 store、审查、推送过的消息键、
-    主动开口的节奏记录（含节律）、推送记录、请她看的视频和停用功能留下的旧文件。
+    """清掉这个会话在聊天插件里的全部状态：聊天记录、向量库文档、各 store、推送过的消息键、
+    主动开口的节奏记录（含节律）、推送记录和请她看的视频。
     媒体注册表按 media_key 全局共享，不能按 chat_id 删除。
 
     按会话一个的文件连同 ``.bak`` 删掉；几个会话共用的文件去掉这个会话的条目后整份写回，备份写成
@@ -45,21 +39,20 @@ async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
     # clear() 需要等待已经进入 asyncio.to_thread()、无法取消的持久化任务，
     # 因此把这段等待也放到事件循环之外。
     await asyncio.to_thread(state.memory_store.clear, chat_id)
-    await asyncio.to_thread(clear_profiles_and_memory, data_dir, chat_id, state.memory_db)
-    await _clear_stores(
-        chat_id,
+    await asyncio.to_thread(reset_generation, data_dir, chat_id)
+    await asyncio.to_thread(state.memory_db.clear_chat, chat_id)
+    for store in (
         state.bw_expr_store,
         state.bw_jargon_store,
         state.bw_recorder,
         state.bw_tracker_store,
-    )
+    ):
+        await asyncio.to_thread(store.clear, chat_id)
     await memory_client.forget_pushed(data_dir, chat_id)
-    await asyncio.to_thread(state.proactive_state.forget, record_key(chat_id))
+    await asyncio.to_thread(state.proactive_state.forget, chat_id)
     await asyncio.to_thread(state.push_log.forget, chat_id)
     await watch_requests.forget_chat(data_dir, chat_id)
     state.clear_transient_chat_state(chat_id)
-    # 旧文件可能一直读不出，放在最后，不耽误清掉上面的
-    await asyncio.to_thread(clear_legacy_files, data_dir, chat_id)
 
 
 async def reset_transient_conversation_state(state, chat_id: str) -> None:
@@ -104,16 +97,17 @@ async def handle_internal(
         confirmation   = str(args or "").strip().casefold()
         # 群里真正清空要走 reset confirm，它在 plugin.json 里只给群管理员，Core 在调用前检查。
         if is_group_reset and confirmation not in {"确认", "confirm"}:
-            return segments(
+            return command_result(
                 f"⚠️ 此操作会让{hctx.bot_name}忘掉本群：聊天记录和她在本群的状态，以及各插件为本群记下的数据"
                 "（记忆、主动素材账本、论文反馈、办事记录等），删了不能恢复。\n"
-                "确认无误后请群主、群管理员或 Bot 管理员发送：/xc 重置 确认"
+                "确认无误后请群主、群管理员或 Bot 管理员发送：/xc 重置 确认",
+                "incomplete",
             )
 
         # 聊天自己的状态和记忆、账本、论文反馈、办事等别的插件的，都由 Core 通知各插件清（main.forget）
         service = context.capabilities.scope_forget
         if service is None:
-            return segments("❌ 当前身份不能重置这个会话")
+            return command_result("❌ 当前身份不能重置这个会话", "error")
         outcome = await service()
         state.inc_stats(chat_id, "resets")
         log.info(
@@ -134,7 +128,9 @@ async def handle_internal(
         ]
         if outcome.unloaded:
             lines.append(f"另有 {len(outcome.unloaded)} 个插件现在没在运行，它们加载时清掉。")
-        return segments("\n".join(lines))
+        return command_result(
+            "\n".join(lines), "unknown" if outcome.failed or outcome.unloaded else "completed"
+        )
 
     if command == "深度对话":
         current   = runtime.cfg.brain_chat.enable_private_brain_chat
@@ -149,9 +145,9 @@ async def handle_internal(
             f"- 采样参数沿用聊天路由\n\n"
             f"提示: 把 plugins/xiaoqing_chat/config/xiaoqing_config.json 里的 brain_chat.enable_private_brain_chat 设为 true 来启用此模式。"
         )
-        return segments(mode_desc)
+        return command_result(mode_desc)
 
-    return segments(f"❌ 未知的内部命令: {command}")
+    return command_result(f"❌ 未知的内部命令: {command}", "error")
 
 
 async def handle_config(_args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
@@ -195,10 +191,6 @@ async def handle_config(_args: str, event: dict[str, Any], context) -> list[dict
     lines.append(f"\n当前 LLM 模型: {model_alias} ({model_name})")
     lines.append("\n提示: 模型路由由 config/config.json 统一配置")
     return segments("\n".join(lines))
-
-
-async def handle_review(args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
-    return segments("行动规划审查已停用。清除本会话的历史策略和审查记录可用 /xc 重置 确认。")
 
 
 async def handle_memory(args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
@@ -258,9 +250,7 @@ async def handle_jargon(_args: str, event: dict[str, Any], context) -> list[dict
         )
 
     jargon_list = sorted(
-        _visible_jargons(jargons, hctx.chat_id),
-        key     = lambda x: x.count,
-        reverse = True,
+        _visible_jargons(jargons, hctx.chat_id), key=lambda x: x.count, reverse=True
     )
     lines = ["🏴‍☠️ 学到的黑话\n", f"共 {len(jargon_list)} 条记录\n"]
     for i, jar in enumerate(jargon_list[:15], 1):
@@ -308,7 +298,7 @@ async def handle_provider(args: str, event: dict[str, Any], context) -> list[dic
     global_scope = parts[0].casefold() in {"global", "全局"}
     if global_scope:
         if len(parts) != 2 or not parts[1].strip():
-            return segments("用法: /xc 模型 global <名称|default>")
+            return command_result("用法: /xc 模型 global <名称|default>", "error")
         selection = parts[1].strip()
     else:
         selection = target
@@ -326,15 +316,15 @@ async def handle_provider(args: str, event: dict[str, Any], context) -> list[dic
             chat_id, list(providers), str(route.get("_default", "") or "")
         )
         model = providers.get(effective, {}).get("model", "?")
-        return segments(
+        return command_result(
             f"✅ 已清除{scope}覆盖；当前生效 {effective} ({model})"
             "\n此切换仅在本次 Bot 运行期间有效。"
         )
     if selection not in providers:
         available = ", ".join(providers.keys()) if providers else "(无)"
-        return segments(f"❌ 未知模型别名 '{selection}'\n可用: {available}")
+        return command_result(f"❌ 未知模型别名 '{selection}'\n可用: {available}", "error")
     apply(selection)
-    return segments(
+    return command_result(
         f"✅ 已将{scope}模型切换到 {selection} ({providers[selection].get('model', '?')})"
         "\n此切换仅在本次 Bot 运行期间有效。"
     )

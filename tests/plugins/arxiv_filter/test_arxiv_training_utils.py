@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import importlib
 import sys
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
@@ -16,10 +15,7 @@ from plugins.arxiv_filter.numerics import (
     stable_softmax,
 )
 from plugins.arxiv_filter.train_model.interest_model import training_utils as interest_utils
-from tests.helpers.arxiv_filter_test_support import (
-    install_fake_encoder,
-    write_knn_model,
-)
+from tests.helpers.arxiv_filter_test_support import install_fake_encoder, write_knn_model
 
 
 def _load_data_prep_module(name: str, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
@@ -37,9 +33,7 @@ def _load_knn_training_module() -> ModuleType:
 
 
 @pytest.fixture
-def inference_modules(
-    monkeypatch: pytest.MonkeyPatch,
-) -> SimpleNamespace:
+def inference_modules(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """为纯推理测试提供 CPU 设备接口。"""
     fake_torch = ModuleType("torch")
     fake_torch.cuda = SimpleNamespace(is_available=lambda: False)  # type: ignore[attr-defined]
@@ -52,7 +46,7 @@ def inference_modules(
     )
 
 
-def test_bert_loader_shuffles_training_but_not_validation() -> None:
+def test_bert_loader_shuffles_training_but_not_validation():
     torch          = pytest.importorskip("torch")
     training_utils = importlib.import_module(
         "plugins.arxiv_filter.train_model.bert_model.training_utils"
@@ -60,37 +54,22 @@ def test_bert_loader_shuffles_training_but_not_validation() -> None:
     dataset = list(range(6))
 
     training = training_utils.create_seeded_data_loader(
-        dataset,
-        collate_fn  = list,
-        batch_size  = 2,
-        random_seed = 17,
+        dataset, collate_fn=list, batch_size=2, random_seed=17
     )
     validation = training_utils.create_seeded_data_loader(
-        dataset,
-        collate_fn  = list,
-        batch_size  = 2,
-        random_seed = 17,
-        shuffle     = False,
+        dataset, collate_fn=list, batch_size=2, random_seed=17, shuffle=False
     )
 
     assert isinstance(training.sampler, torch.utils.data.RandomSampler)
     assert isinstance(validation.sampler, torch.utils.data.SequentialSampler)
 
 
-def test_bert_training_bootstrap_builds_shared_resources_once(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_bert_training_bootstrap_builds_shared_resources_once(tmp_path, capsys):
     torch          = pytest.importorskip("torch")
     training_utils = importlib.import_module(
         "plugins.arxiv_filter.train_model.bert_model.training_utils"
     )
-    frame = pd.DataFrame(
-        {
-            "title": [f"paper {index}" for index in range(8)],
-            "label": [0, 1] * 4,
-        }
-    )
+    frame = pd.DataFrame({"title": [f"paper {index}" for index in range(8)], "label": [0, 1] * 4})
     csv_frame = frame.assign(label=frame["label"].astype(str))
     csv_frame.to_csv(tmp_path / "training.csv", index=False)
     loader_calls: list[dict[str, object]] = []
@@ -172,9 +151,7 @@ def test_bert_training_bootstrap_builds_shared_resources_once(
     assert "test classifier" in capsys.readouterr().out
 
 
-def test_data_prep_month_ranges_preserve_inclusive_day_bounds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_data_prep_month_ranges_preserve_inclusive_day_bounds(monkeypatch):
     step2 = _load_data_prep_module("step2_fetch_all_astro_ph", monkeypatch)
 
     assert step2.generate_monthly_ranges("2026-07-15", "2026-08-06") == [
@@ -188,18 +165,14 @@ def test_data_prep_month_ranges_preserve_inclusive_day_bounds(
         step2.generate_monthly_ranges("2026-08-07", "2026-08-06")
 
 
-def test_data_prep_rejects_invalid_dataset_before_overwriting_output(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_data_prep_rejects_invalid_dataset_before_overwriting_output(tmp_path, monkeypatch):
     step3       = _load_data_prep_module("step3_build_dataset", monkeypatch)
     output_path = tmp_path / "training.csv"
     output_path.write_text("existing\n", encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="为空"):
         step3._write_final_dataset(
-            pd.DataFrame(columns=["arXiv ID", "Title", "Abstract", "label"]),
-            output_path,
+            pd.DataFrame(columns=["arXiv ID", "Title", "Abstract", "label"]), output_path
         )
     with pytest.raises(ValueError, match="缺少列"):
         step3._write_final_dataset(pd.DataFrame({"arXiv ID": ["2608.00001"]}), output_path)
@@ -266,42 +239,27 @@ def test_offline_month_rebuild_preserves_labels_and_last_good_dataset(tmp_path, 
     assert step3.OUTPUT_CSV.read_bytes() == saved
 
 
-def test_knn_config_follows_custom_output_directory(tmp_path: Path) -> None:
+def test_knn_config_follows_custom_output_directory(tmp_path):
     module     = _load_knn_training_module()
     output_dir = tmp_path / "model"
 
     default_cache = module.KNNConfig(output_dir=output_dir)
     explicit_cache = module.KNNConfig(
-        output_dir    = output_dir,
-        emb_cache_dir = tmp_path / "shared-cache",
+        output_dir=output_dir, emb_cache_dir=tmp_path / "shared-cache"
     )
 
     assert default_cache.resolved_emb_cache_dir == output_dir / "emb_cache"
     assert explicit_cache.resolved_emb_cache_dir == tmp_path / "shared-cache"
 
 
-def test_knn_training_reuses_known_embedding_dimension_and_saves_max_len(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_knn_training_reuses_known_embedding_dimension_and_saves_max_len(tmp_path, monkeypatch):
     module  = _load_knn_training_module()
     encoder = install_fake_encoder(monkeypatch)
-    model   = module.KNNInterestModel(
-        embedding_dim   = 2,
-        max_len         = 128,
-        neg_sample_size = 2,
-    )
+    model = module.KNNInterestModel(embedding_dim=2, max_len=128, neg_sample_size=2)
     frame = pd.DataFrame(
-        {
-            "Title"   : ["positive", "negative"],
-            "Abstract": ["wanted", "ignored"],
-            "label"   : [1, 0],
-        }
+        {"Title": ["positive", "negative"], "Abstract": ["wanted", "ignored"], "label": [1, 0]}
     )
-    model.fit(
-        frame,
-        precomputed_embeddings=np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
-    )
+    model.fit(frame, precomputed_embeddings=np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32))
     model.save(tmp_path)
 
     config = (tmp_path / "training_config.json").read_text(encoding="utf-8")
@@ -346,7 +304,7 @@ def test_knn_offline_training_publishes_reusable_ranked_validation(tmp_path, mon
     assert report.read_bytes() == previous
 
 
-def test_stable_softmax_is_finite_normalized_and_shift_invariant() -> None:
+def test_stable_softmax_is_finite_normalized_and_shift_invariant():
     values = np.array([[1000.0, 1001.0], [-1000.0, -999.0]])
 
     probabilities = stable_softmax(values)
@@ -359,13 +317,10 @@ def test_stable_softmax_is_finite_normalized_and_shift_invariant() -> None:
 
 def test_knn_backend_builds_normalized_text_and_applies_negative_penalty(
     inference_modules: SimpleNamespace,
-) -> None:
+):
     knn_backend = inference_modules.knn_backend
     frame       = pd.DataFrame(
-        {
-            "Title"   : ["  First\n title ", None],
-            "Abstract": [" abstract\tvalue ", "second"],
-        }
+        {"Title": ["  First\n title ", None], "Abstract": [" abstract\tvalue ", "second"]}
     )
     assert build_paper_texts(frame, "Title", "Abstract") == [
         "Title: First title\nAbstract: abstract value",
@@ -385,13 +340,11 @@ def test_knn_backend_builds_normalized_text_and_applies_negative_penalty(
 
 
 def test_knn_backend_rejects_an_empty_interest_library(
-    inference_modules: SimpleNamespace,
-    tmp_path: Path,
-) -> None:
+    inference_modules: SimpleNamespace, tmp_path
+):
     knn_backend = inference_modules.knn_backend
     (tmp_path / "meta.json").write_text(
-        '{"encoder_name":"encoder","embed_dim":2,"k":1,"columns":{}}',
-        encoding="utf-8",
+        '{"encoder_name":"encoder","embed_dim":2,"k":1,"columns":{}}', encoding="utf-8"
     )
     np.save(tmp_path / "pos_embeddings.npy", np.empty((0, 2), dtype=np.float32))
 
@@ -399,7 +352,7 @@ def test_knn_backend_rejects_an_empty_interest_library(
         knn_backend.KNNInferenceModel(str(tmp_path), batch_size=1)
 
 
-def test_multi_interest_feature_builder_is_finite_and_preserves_contrast() -> None:
+def test_multi_interest_feature_builder_is_finite_and_preserves_contrast():
     centers = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
 
     features, best_interest, max_sim = build_interest_features(
@@ -417,16 +370,13 @@ def test_multi_interest_feature_builder_is_finite_and_preserves_contrast() -> No
 
 
 def test_inference_runner_copies_input_and_publishes_backend_results(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    inference_modules: SimpleNamespace,
-) -> None:
+    tmp_path, monkeypatch, inference_modules: SimpleNamespace
+):
     runner = inference_modules.runner
     write_knn_model(tmp_path / "model", threshold=0.6, input_mode="title_only")
     # 与兴趣库向量 [1, 0] 的余弦相似度分别是 0.8 和 0.2。
     install_fake_encoder(
-        monkeypatch,
-        {"first": (0.8, 0.6), "second": (0.2, float(np.sqrt(1 - 0.2**2)))},
+        monkeypatch, {"first": (0.8, 0.6), "second": (0.2, float(np.sqrt(1 - 0.2**2)))}
     )
     source = pd.DataFrame({"Title": ["first", "second"]})
 
@@ -444,10 +394,8 @@ def test_inference_runner_copies_input_and_publishes_backend_results(
 
 
 def test_inference_runner_rejects_backend_result_count_mismatch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    inference_modules: SimpleNamespace,
-) -> None:
+    tmp_path, monkeypatch, inference_modules: SimpleNamespace
+):
     write_knn_model(tmp_path / "model", input_mode="title_only")
     encoder               = install_fake_encoder(monkeypatch)
     encoder.drop_last_row = True
@@ -471,7 +419,7 @@ def test_inference_runner_rejects_backend_result_count_mismatch(
         ("model_type", "unknown"),
     ],
 )
-def test_inference_params_reject_invalid_runtime_values(field: str, value: object) -> None:
+def test_inference_params_reject_invalid_runtime_values(field: str, value: object):
     values = {
         "model_path": "model",
         "threshold" : 0.5,
@@ -486,31 +434,21 @@ def test_inference_params_reject_invalid_runtime_values(field: str, value: objec
         InferenceParams(**values)
 
 
-@pytest.mark.parametrize(
-    "backend_result",
-    [
-        ([0.5, float("nan")], [1, 0]),
-        ([0.5, 0.4], [1, True]),
-    ],
-)
+@pytest.mark.parametrize("backend_result", [([0.5, float("nan")], [1, 0]), ([0.5, 0.4], [1, True])])
 def test_inference_runner_rejects_malformed_backend_results(
-    monkeypatch: pytest.MonkeyPatch,
-    inference_modules: SimpleNamespace,
-    backend_result: tuple[list[float], list[int]],
-) -> None:
+    monkeypatch, inference_modules: SimpleNamespace, backend_result: tuple[list[float], list[int]]
+):
     params = InferenceParams("model", 0.5, 2, 32, model_type="knn")
     data = pd.DataFrame({"Title": ["first", "second"]})
     monkeypatch.setattr(
-        inference_modules.knn_backend,
-        "run_knn_inference",
-        lambda *_args: backend_result,
+        inference_modules.knn_backend, "run_knn_inference", lambda *_args: backend_result
     )
 
     with pytest.raises(ValueError, match="inference backend returned"):
         inference_modules.runner._dispatch_inference(params, data)
 
 
-def test_interest_column_resolution_preserves_alias_order_and_required_errors() -> None:
+def test_interest_column_resolution_preserves_alias_order_and_required_errors():
     frame = pd.DataFrame(columns=["Paper Title", "Summary", "Target", "Article ID"])
     aliases = {
         "id"      : ["arxivid", "articleid"],
@@ -520,16 +458,8 @@ def test_interest_column_resolution_preserves_alias_order_and_required_errors() 
     }
 
     assert interest_utils.resolve_columns(
-        frame,
-        aliases,
-        required_fields = {"title", "abstract"},
-        error_prefix    = "missing columns",
-    ) == {
-        "id"      : "Article ID",
-        "title"   : "Paper Title",
-        "abstract": "Summary",
-        "label"   : "Target",
-    }
+        frame, aliases, required_fields={"title", "abstract"}, error_prefix="missing columns"
+    ) == {"id": "Article ID", "title": "Paper Title", "abstract": "Summary", "label": "Target"}
 
     with pytest.raises(ValueError, match=r"missing columns.*候选：\['abstract', 'summary'\]"):
         interest_utils.resolve_columns(
@@ -540,7 +470,7 @@ def test_interest_column_resolution_preserves_alias_order_and_required_errors() 
         )
 
 
-def test_interest_split_supports_deterministic_random_and_time_policies() -> None:
+def test_interest_split_supports_deterministic_random_and_time_policies():
     frame = pd.DataFrame(
         {
             "id"   : list(range(8)),
@@ -549,28 +479,17 @@ def test_interest_split_supports_deterministic_random_and_time_policies() -> Non
         }
     )
     train_a, validation_a = interest_utils.split_dataframe(
-        frame,
-        0.25,
-        "random",
-        seed      = 17,
-        label_col = "label",
+        frame, 0.25, "random", seed=17, label_col="label"
     )
     train_b, validation_b = interest_utils.split_dataframe(
-        frame,
-        0.25,
-        "random",
-        seed      = 17,
-        label_col = "label",
+        frame, 0.25, "random", seed=17, label_col="label"
     )
     assert train_a.equals(train_b)
     assert validation_a.equals(validation_b)
     assert sorted(validation_a["label"].tolist()) == [0, 1]
 
     time_train, time_validation = interest_utils.split_dataframe(
-        frame,
-        0.25,
-        "time",
-        date_col="date",
+        frame, 0.25, "time", date_col="date"
     )
     assert time_train["date"].tolist() == [
         "2030-01-01",
@@ -583,64 +502,40 @@ def test_interest_split_supports_deterministic_random_and_time_policies() -> Non
     assert time_validation["date"].tolist() == ["2030-01-07", "2030-01-08"]
 
     with pytest.raises(ValueError, match="unknown split_mode: other"):
-        interest_utils.split_dataframe(
-            frame,
-            0.25,
-            "other",
-        )
+        interest_utils.split_dataframe(frame, 0.25, "other")
 
 
-def test_interest_metrics_cover_single_class_and_ranked_precision() -> None:
-    assert interest_utils.best_fbeta_threshold(
-        np.array([1, 1]),
-        np.array([0.2, 0.8]),
-    ) == (0.5, 0.0)
+def test_interest_metrics_cover_single_class_and_ranked_precision():
+    assert interest_utils.best_fbeta_threshold(np.array([1, 1]), np.array([0.2, 0.8])) == (0.5, 0.0)
 
     threshold, score = interest_utils.best_fbeta_threshold(
-        np.array([0, 0, 1, 1]),
-        np.array([0.1, 0.4, 0.8, 0.9]),
-        beta=2.0,
+        np.array([0, 0, 1, 1]), np.array([0.1, 0.4, 0.8, 0.9]), beta=2.0
     )
     assert 0.0 <= threshold <= 1.0
     assert score == pytest.approx(1.0)
-    assert (
-        interest_utils.precision_at_k(
-            np.array([0, 1, 1]),
-            np.array([0.1, 0.9, 0.8]),
-            2,
-        )
-        == 1.0
-    )
+    assert interest_utils.precision_at_k(np.array([0, 1, 1]), np.array([0.1, 0.9, 0.8]), 2) == 1.0
     assert interest_utils.precision_at_k(np.array([]), np.array([]), 0) == 0.0
 
 
 @pytest.mark.parametrize("labels", [[0, 2], [True, False], [0, float("nan")], []])
-def test_training_label_normalization_rejects_non_binary_values(labels: list[object]) -> None:
+def test_training_label_normalization_rejects_non_binary_values(labels: list[object]):
     with pytest.raises(ValueError, match="only 0 and 1"):
         interest_utils.coerce_binary_labels(labels)
 
 
-def test_embedding_validation_rejects_wrong_rows_dimensions_and_nan() -> None:
+def test_embedding_validation_rejects_wrong_rows_dimensions_and_nan():
     with pytest.raises(ValueError, match="2 rows"):
         interest_utils.validate_embedding_matrix(np.ones((1, 2)), expected_rows=2)
     with pytest.raises(ValueError, match="dimension 3"):
-        interest_utils.validate_embedding_matrix(
-            np.ones((2, 2)),
-            expected_rows = 2,
-            expected_dim  = 3,
-        )
+        interest_utils.validate_embedding_matrix(np.ones((2, 2)), expected_rows=2, expected_dim=3)
     with pytest.raises(ValueError, match="finite"):
-        interest_utils.validate_embedding_matrix(
-            np.array([[0.0, float("nan")]]),
-            expected_rows=1,
-        )
+        interest_utils.validate_embedding_matrix(np.array([[0.0, float("nan")]]), expected_rows=1)
 
 
-def test_training_csv_reader_preserves_arxiv_id_trailing_zero(tmp_path: Path) -> None:
+def test_training_csv_reader_preserves_arxiv_id_trailing_zero(tmp_path):
     path = tmp_path / "training.csv"
     path.write_text(
-        "arXiv ID,Title,Abstract,label\n2410.03200,title,abstract,1\n",
-        encoding="utf-8",
+        "arXiv ID,Title,Abstract,label\n2410.03200,title,abstract,1\n", encoding="utf-8"
     )
 
     frame = interest_utils.read_training_csv(path)

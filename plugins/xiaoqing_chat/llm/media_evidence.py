@@ -8,7 +8,7 @@ from ..constants import GENERIC_MEDIA_LABELS, MEDIA_SUMMARY_MAX_CHARS
 # 入站媒体在对话文本里渲染成 ``[图片：摘要]`` 这类标记，第 1 组为媒体类型，第 2 组为摘要。
 # 长度上限比摘要上限多留出表情包梗背景的余量。
 INBOUND_MEDIA_MARKER_RE = re.compile(
-    rf"\[(图片|表情包|QQ表情)：([^\]\n]{{1,{MEDIA_SUMMARY_MAX_CHARS + 200}}})\]"
+    rf"\[(图片|表情包|内置表情)：([^\]\n]{{1,{MEDIA_SUMMARY_MAX_CHARS + 200}}})\]"
 )
 
 _VISIBLE_SPEECH_RES = tuple(
@@ -48,20 +48,13 @@ def event_has_current_image(event: dict[str, Any]) -> bool:
     """只接受结构化入站附件与已规范化媒体段，文字中的图片称呼保持为文本。"""
     message = event.get("message")
     if isinstance(message, list) and any(
-        isinstance(part, dict) and part.get("type") in {"image", "mface"} for part in message
+        isinstance(part, dict) and part.get("type") in {"image", "sticker", "emoji"}
+        for part in message
     ):
         return True
     parts = event.get("_xc_effective_user_parts")
     return isinstance(parts, (list, tuple)) and any(
         isinstance(part, dict) and part.get("kind") in {"image", "emoji"} for part in parts
-    )
-
-
-def event_media_all_unreadable(event: dict[str, Any]) -> bool:
-    """当前事件带有媒体，但每一项都只有通用占位标签、没有读出的画面内容。"""
-    parts = event.get("_xc_effective_user_parts") or ()
-    return event_has_current_image(event) and not any(
-        media_part_is_readable(part) for part in parts
     )
 
 

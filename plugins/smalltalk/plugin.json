@@ -1,5 +1,7 @@
 {
     "name": "smalltalk",
+    "owner_data": "migrate_owner",
+    "message_roles": ["default_chat"],
     "version": "2.0.0",
     "description": "基础闲聊、分域问答和可选语音合成",
     "uses_services": ["chat.reply", "voice.synthesize_text"],

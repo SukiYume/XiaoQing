@@ -7,10 +7,10 @@ import socket
 import aiohttp
 import pytest
 
-from core import bounded_http
+from core.shared import bounded_http
 
 
-def test_split_https_url_on_hosts_accepts_only_plain_https_on_listed_hosts() -> None:
+def test_split_https_url_on_hosts_accepts_only_plain_https_on_listed_hosts():
     hosts = frozenset({"img.example"})
 
     accepted = bounded_http.split_https_url_on_hosts("https://IMG.example.:443/a.jpg?x=1", hosts)
@@ -39,7 +39,7 @@ def test_split_https_url_on_hosts_accepts_only_plain_https_on_listed_hosts() -> 
         "http://user:hunter2@proxy.example\x00",
     ],
 )
-def test_validated_proxy_url_errors_never_expose_the_credentials(proxy: str) -> None:
+def test_validated_proxy_url_errors_never_expose_the_credentials(proxy: str):
     with pytest.raises(ValueError) as caught:
         bounded_http.validated_proxy_url(proxy)
 
@@ -134,7 +134,6 @@ def _mock_session(monkeypatch, responses, requested_urls):
     monkeypatch.setattr(aiohttp, "ClientSession", lambda **_: _Session(responses, requested_urls))
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "content_range,body,valid",
     [
@@ -173,7 +172,6 @@ async def test_bounded_byte_ranges_validate_position_size_and_total(
             await request
 
 
-@pytest.mark.asyncio
 async def test_byte_range_refuses_full_download_and_invalid_budget(monkeypatch):
     responses = [_Response(200, headers={"Content-Type": "video/mp4"}, chunks=[b"abcdef"])]
     _FakeDns(monkeypatch)
@@ -206,14 +204,12 @@ def test_rejects_noncanonical_and_private_url_literals():
     assert bounded_http.validate_public_url("https://example.com/path").hostname == "example.com"
 
 
-@pytest.mark.asyncio
 async def test_rejects_dns_result_when_any_address_is_not_public(monkeypatch):
     _FakeDns(monkeypatch, default=("8.8.8.8", "127.0.0.1"))
     with pytest.raises(bounded_http.UnsafeUrlError, match="non-public DNS"):
         await bounded_http.resolve_public_host("rebind.example", 443)
 
 
-@pytest.mark.asyncio
 async def test_public_fetch_pins_each_hop_to_its_validated_dns_answers(monkeypatch):
     answers        = {"source.example": ["8.8.8.8"], "cdn.example": ["1.1.1.1"]}
     dns            = _FakeDns(monkeypatch, answers)
@@ -244,11 +240,8 @@ async def test_public_fetch_pins_each_hop_to_its_validated_dns_answers(monkeypat
             await resolver.resolve("other.example", 443)
 
 
-@pytest.mark.asyncio
 async def test_each_redirect_target_is_validated_before_a_connection(monkeypatch):
-    responses = [
-        _Response(302, headers={"Location": "https://127.0.0.1/internal"}),
-    ]
+    responses = [_Response(302, headers={"Location": "https://127.0.0.1/internal"})]
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch)
@@ -259,7 +252,6 @@ async def test_each_redirect_target_is_validated_before_a_connection(monkeypatch
     assert requested_urls == ["https://example.com/redirect"]
 
 
-@pytest.mark.asyncio
 async def test_fake_dns_opt_in_does_not_follow_cross_host_redirect(monkeypatch):
     responses = [
         _Response(302, headers={"Location": "https://cdn.nasa.gov/apod.html"}),
@@ -300,7 +292,6 @@ async def test_fake_dns_opt_in_does_not_follow_cross_host_redirect(monkeypatch):
     assert requested_urls == ["https://apod.nasa.gov/apod/astropix.html"]
 
 
-@pytest.mark.asyncio
 async def test_fake_dns_opt_in_rejects_same_host_https_downgrade(monkeypatch):
     responses = [_Response(302, headers={"Location": "http://apod.nasa.gov/plain"})]
     requested_urls: list[str] = []
@@ -317,16 +308,13 @@ async def test_fake_dns_opt_in_rejects_same_host_https_downgrade(monkeypatch):
     assert requested_urls == ["https://apod.nasa.gov/apod/astropix.html"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fetcher",
-    [bounded_http.fetch_public_html, bounded_http.fetch_public_bytes],
+    "fetcher", [bounded_http.fetch_public_html, bounded_http.fetch_public_bytes]
 )
 async def test_fake_dns_opt_in_requires_an_explicit_host_allowlist(fetcher):
     with pytest.raises(ValueError, match="explicit host allowlist"):
         await fetcher(
-            "https://apod.nasa.gov/apod/astropix.html",
-            allow_transparent_proxy_fake_dns=True,
+            "https://apod.nasa.gov/apod/astropix.html", allow_transparent_proxy_fake_dns=True
         )
 
 
@@ -343,10 +331,8 @@ async def test_fake_dns_opt_in_requires_an_explicit_host_allowlist(fetcher):
         "http://[fe80::1]/image.png",
     ],
 )
-@pytest.mark.asyncio
 async def test_binary_fetch_rejects_private_redirect_before_next_request(
-    monkeypatch,
-    redirect_target,
+    monkeypatch, redirect_target
 ):
     responses = [_Response(302, headers={"Location": redirect_target})]
     requested_urls: list[str] = []
@@ -359,7 +345,6 @@ async def test_binary_fetch_rejects_private_redirect_before_next_request(
     assert requested_urls == ["https://pbs.twimg.com/start"]
 
 
-@pytest.mark.asyncio
 async def test_binary_fetch_allows_only_declared_redirect_hosts(monkeypatch):
     responses = [
         _Response(302, headers={"Location": "https://ton.twitter.com/final.png"}),
@@ -377,13 +362,9 @@ async def test_binary_fetch_allows_only_declared_redirect_hosts(monkeypatch):
     )
 
     assert response is not None and response.body == b"png"
-    assert requested_urls == [
-        "https://pbs.twimg.com/start",
-        "https://ton.twitter.com/final.png",
-    ]
+    assert requested_urls == ["https://pbs.twimg.com/start", "https://ton.twitter.com/final.png"]
 
 
-@pytest.mark.asyncio
 async def test_binary_fetch_enforces_mime_encoding_and_actual_byte_limit(monkeypatch):
     requested_urls: list[str] = []
 
@@ -410,7 +391,6 @@ async def test_binary_fetch_enforces_mime_encoding_and_actual_byte_limit(monkeyp
         await bounded_http.fetch_public_bytes("https://example.com/image", max_bytes=3)
 
 
-@pytest.mark.asyncio
 async def test_binary_fetch_exact_mime_rejects_spoof_before_body_read(monkeypatch):
     class NeverReadContent:
         def iter_chunked(self, _size):
@@ -425,13 +405,11 @@ async def test_binary_fetch_exact_mime_rejects_spoof_before_body_read(monkeypatc
 
     with pytest.raises(bounded_http.SafeHttpError, match="content type"):
         await bounded_http.fetch_public_bytes(
-            "https://example.com/image",
-            allowed_content_types={"image/jpeg"},
+            "https://example.com/image", allowed_content_types={"image/jpeg"}
         )
     assert requested_urls == ["https://example.com/image"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("fetcher_name", ["fetch_public_html", "fetch_public_bytes"])
 async def test_total_timeout_covers_dns_validation(monkeypatch, fetcher_name):
     dns = _FakeDns(monkeypatch, block=True)
@@ -443,28 +421,20 @@ async def test_total_timeout_covers_dns_validation(monkeypatch, fetcher_name):
     assert dns.cancelled is True
 
 
-@pytest.mark.asyncio
 async def test_redirects_share_one_total_deadline(monkeypatch):
-    responses = [
-        _Response(302, headers={"Location": "/next"}),
-        _Response(200, chunks=[b"<html/>"]),
-    ]
+    responses = [_Response(302, headers={"Location": "/next"}), _Response(200, chunks=[b"<html/>"])]
     requested_urls: list[str] = []
 
     dns = _FakeDns(monkeypatch, delay=0.12)
     _mock_session(monkeypatch, responses, requested_urls)
 
     with pytest.raises(asyncio.TimeoutError):
-        await bounded_http.fetch_public_html(
-            "https://example.com/start",
-            timeout_seconds=0.2,
-        )
+        await bounded_http.fetch_public_html("https://example.com/start", timeout_seconds=0.2)
 
     assert len(dns.lookups) == 2
     assert requested_urls == ["https://example.com/start"]
 
 
-@pytest.mark.asyncio
 async def test_cross_origin_redirect_strips_caller_secrets(monkeypatch):
     responses = [
         _Response(302, headers={"Location": "https://cdn.example.com/final"}),
@@ -481,9 +451,7 @@ async def test_cross_origin_redirect_strips_caller_secrets(monkeypatch):
             return super().get(url, **kwargs)
 
     monkeypatch.setattr(
-        aiohttp,
-        "ClientSession",
-        lambda **_: CapturingSession(responses, requested_urls),
+        aiohttp, "ClientSession", lambda **_: CapturingSession(responses, requested_urls)
     )
 
     result = await bounded_http.fetch_public_html(

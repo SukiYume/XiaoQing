@@ -13,12 +13,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
-from core.atomic_store import AtomicJsonStore, quarantine_corrupt_file
-from core.lifecycle import to_thread_owned
+from core.sdk.address import parse_scope
+from core.sdk.interfaces import OwnerMigration
+from core.shared.atomic_store import AtomicJsonStore, quarantine_corrupt_file
+from core.shared.lifecycle import to_thread_owned
 
 from . import stats
 from .config import LifeConfig
-from .days import DAY
+from .stats import DAY
 
 T = TypeVar("T")
 
@@ -74,7 +76,6 @@ MAX_EXPRESSIONS  = 300
 MAX_INTERESTS    = 200
 MAX_LOOKUP_QUEUE = 20
 MAX_RECENT       = 12
-SEEN_DAYS        = 7
 
 # 模型调用的两份每日预算在 state 里的当天计数，跨日由 ``roll_day`` 清零：
 #   OWN_CALLS   : 她自己的事——上网（含自动上网时点开视频看的那一段）、睡前整理、/life watch 按秒数指定的区间
@@ -137,6 +138,15 @@ def _load_collection(path: Path, empty: Callable[[], Any]) -> Any:
     return value
 
 
+def video_job_scopes(key: str) -> tuple[str, str]:
+    scope, _, actor = key.partition("/")
+    if parse_scope(actor).kind != "private" or (
+        parse_scope(scope).kind == "private" and scope != actor
+    ):
+        raise ValueError("invalid video job owner")
+    return scope, actor
+
+
 class LifeStore:
     """内存快照与落盘的唯一入口。字段直接是 JSON 友好的 list/dict。"""
 
@@ -160,6 +170,30 @@ class LifeStore:
         self.dossiers: dict[str, dict[str, Any]]  = {}
         self.resonances: list[dict[str, Any]]     = []
         self.growth: list[dict[str, Any]]         = []
+
+    def migrate_video_jobs(self, migration: OwnerMigration) -> int:
+        migration.hold_async(self._lock)
+        source, target = migration.source_scope, migration.target_scope
+        jobs                              = self.state.get("video_jobs", [])
+        moved                             = 0
+        merged: dict[str, dict[str, Any]] = {}
+        for job in jobs:
+            scope, actor = video_job_scopes(job["key"])
+            if actor == source:
+                key = f"{target if scope == source else scope}/{target}"
+                job = {**job, "key": key}
+                moved += 1
+            # 原始列表按写入时间排序，同一会话保留最后一条可查询记录。
+            merged.pop(job["key"], None)
+            merged[job["key"]] = job
+        if moved and migration.merge:
+            state = {**self.state, "video_jobs": list(merged.values())}
+            migration.json(self._path("state"), state, backup=True)
+            migration.after.append(lambda: self.state.update(video_jobs=state["video_jobs"]))
+        return moved
+
+    def seen_items(self) -> set[str]:
+        return set(self.seen).union(row["item_id"] for row in self.episodes if row.get("item_id"))
 
     def load(self) -> None:
         """同步读取全部文件；插件初始化时调用一次。"""

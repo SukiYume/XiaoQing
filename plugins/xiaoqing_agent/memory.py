@@ -17,7 +17,7 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from .tasks import AgentTask, Outcome
 
@@ -69,7 +69,7 @@ async def recall_for_session(context: Any, task: AgentTask) -> str:
     promises = str(blocks.get("promises") or "").strip()
     if promises:
         parts.append("你答应过他、还没办完的事：\n" + promises)
-    parts.append(str(blocks.get("group") or "").strip())
+    parts.extend(str(blocks.get(key) or "").strip() for key in ("group", "agenda"))
     return "\n".join(part for part in parts if part)
 
 
@@ -136,7 +136,7 @@ def task_event(
         "actor" : {"role": "user", "user_id": task.chat.user_id, "name": task.sender},
         "origin": "tool",
         "text"  : "\n".join(rows)[:_MAX_TEXT_CHARS],
-        "refs"  : {"task_id": task.task_id, "status": status, "summary": summary},
+        "refs"  : {"task_id": task.task_id, "status": task.status, "summary": summary},
         "key"   : f"task:{task.task_id}",
     }
 

@@ -1,6 +1,6 @@
 # Chat
 
-你在 Coze 上做好的智能体，也可以放进 QQ 里回答问题。配置好凭据后，发送：
+你在 Coze 上做好的智能体，也可以放进聊天窗口里回答问题。配置好凭据后，发送：
 
 ```text
 /chat 用三句话解释快速射电暴
@@ -17,7 +17,7 @@
 - 已创建并发布 Coze 智能体。
 - 已取得 Coze 个人访问令牌和智能体 ID。
 - Core 已加载 `plugins/chat/plugin.json`。
-- 使用 `smalltalk` 时，它的插件 ID 必须在 `chat.reply` 服务的调用者白名单 `callers` 中。
+- `smalltalk` 声明使用 `chat.reply`，Core 按内置服务策略校验调用方。命令和服务按 `principal.person_id` 共用当日额度。
 
 ---
 
@@ -110,7 +110,7 @@ data/chat/chat_quota.json
 
 你的问题会发送给 Coze，由智能体处理。请求中的 `auto_save_history` 为 `true`，因为当前轮询流程需要先保存消息，再读取回答。即使每条 `/chat` 互不接续，Coze 仍会保存这一轮对话。
 
-插件不直接发送 QQ 号。它把 `bot_id` 与调用者 ID 组合后计算 SHA-256 摘要，取前 32 位十六进制字符作为 Coze 用户标识。
+插件不直接发送用户标识。它把 `bot_id` 与调用者 ID 组合后计算 SHA-256 摘要，取前 32 位十六进制字符作为 Coze 用户标识。
 
 日志只记录以下内容，不记录问题、答案、令牌、代理凭据、调用者标识和异常消息：
 

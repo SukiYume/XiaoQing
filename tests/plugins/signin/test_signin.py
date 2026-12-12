@@ -5,12 +5,12 @@ from collections.abc import Mapping
 
 import pytest
 
-from core.interfaces import DeliveryTarget, PluginPrincipal
-from core.message import PluginRequest
+from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
+from core.sdk.message import PluginRequest
 from plugins.signin import main as signin
 from plugins.signin import yingshi
 from tests.helpers.assertions import text_segments_text
-from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
+from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response, json_session
 from tests.helpers.settings_snapshot import settings_snapshot
 
 
@@ -66,20 +66,12 @@ def _queue_success(
         rewards = []
     context.queue(
         {"code": 0, "data": {"checkInId": checkin_id}},
-        {
-            "code": 0,
-            "data": {"desc": description, "times": times, "list": rewards},
-        },
+        {"code": 0, "data": {"desc": description, "times": times, "list": rewards}},
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("target", ["unknown", "sony", "s"])
-async def test_unknown_platform_returns_help(
-    target: str,
-    context: _Context,
-    event: dict[str, object],
-) -> None:
+async def test_unknown_platform_returns_help(target: str, context, event: dict[str, object]):
     result = await signin.handle(PluginRequest(command="signin", args=target, event=event), context)
 
     text = text_segments_text(result)
@@ -88,11 +80,7 @@ async def test_unknown_platform_returns_help(
     assert context.raw_session.requests == []
 
 
-@pytest.mark.asyncio
-async def test_only_the_word_core_resolved_signs_in(
-    context: _Context,
-    event: dict[str, object],
-) -> None:
+async def test_only_the_word_core_resolved_signs_in(context, event: dict[str, object]):
     # 引号、-- 或多余参数让 Core 停在根命令上，插件不把它当成 yingshi，也不发请求。
     for args in ('"yingshi"', "yingshi --", "y extra"):
         result = await signin.handle(
@@ -108,22 +96,14 @@ async def test_only_the_word_core_resolved_signs_in(
     assert "✅ 影视签到" in text_segments_text(result)
 
 
-@pytest.mark.asyncio
-async def test_success_formats_only_valid_reward_records(
-    context: _Context,
-    event: dict[str, object],
-) -> None:
+async def test_success_formats_only_valid_reward_records(context, event: dict[str, object]):
     _queue_success(
         context,
         rewards=[
             None,
             {"isSuccess": False, "times": "忽略"},
             {"isSuccess": True, "times": "第 5 天", "infos": "invalid"},
-            {
-                "isSuccess": True,
-                "times"    : "第 6 天",
-                "infos"    : {"title": "积分", "desc": "+10"},
-            },
+            {"isSuccess": True, "times": "第 6 天", "infos": {"title": "积分", "desc": "+10"}},
         ],
     )
 
@@ -138,8 +118,7 @@ async def test_success_formats_only_valid_reward_records(
     assert "忽略" not in text
 
 
-@pytest.mark.asyncio
-async def test_missing_or_invalid_credentials_fail_before_http(event: dict[str, object]) -> None:
+async def test_missing_or_invalid_credentials_fail_before_http(event: dict[str, object]):
     context = _Context(configured=False)
     context.secrets["plugins"]["signin"]["yingshijufeng"] = {
         "app_id"      : "app",
@@ -156,8 +135,7 @@ async def test_missing_or_invalid_credentials_fail_before_http(event: dict[str, 
     assert context.raw_session.requests == []
 
 
-@pytest.mark.asyncio
-async def test_query_and_checkin_provider_failures_are_reported(context: _Context) -> None:
+async def test_query_and_checkin_provider_failures_are_reported(context):
     context.queue({"code": -1, "msg": "查询失败"})
     query_result = await yingshi.yingshi_sign(context)
     assert "查询失败" in text_segments_text(query_result)
@@ -168,49 +146,27 @@ async def test_query_and_checkin_provider_failures_are_reported(context: _Contex
     assert "今日已签到" in text_segments_text(checkin_result)
 
 
-@pytest.mark.asyncio
-async def test_provider_fields_and_rewards_are_bounded(context: _Context) -> None:
+async def test_provider_fields_and_rewards_are_bounded(context):
     long_text = "x" * 1000
     rewards   = [
         None,
-        {
-            "isSuccess": True,
-            "times"    : " ",
-            "infos"    : {"title": "", "desc": ""},
-        },
+        {"isSuccess": True, "times": " ", "infos": {"title": "", "desc": ""}},
         *[
-            {
-                "isSuccess": True,
-                "times"    : index,
-                "infos"    : {"title": long_text, "desc": long_text},
-            }
+            {"isSuccess": True, "times": index, "infos": {"title": long_text, "desc": long_text}}
             for index in range(30)
         ],
     ]
-    context.queue(
-        {
-            "code": 0,
-            "data": {"desc": long_text, "times": 30, "list": rewards},
-        }
-    )
+    context.queue({"code": 0, "data": {"desc": long_text, "times": 30, "list": rewards}})
 
-    ok, message = await yingshi._do_checkin(
-        context.http_session,
-        "cid",
-        "app",
-        "kdt",
-        "token",
-        {},
-    )
+    ok, message = await yingshi._do_checkin(context.http_session, "cid", "app", "kdt", "token", {})
 
     assert ok is True
-    assert message.count("🎁") == yingshi._MAX_REWARD_LINES
+    assert message.count("🎁") == 20
     assert "…" in message
     assert len(message) < 12_000
 
 
-@pytest.mark.asyncio
-async def test_token_uses_authorization_header_not_query(context: _Context) -> None:
+async def test_token_uses_authorization_header_not_query(context):
     _queue_success(context)
 
     await yingshi.yingshi_sign(context)
@@ -230,8 +186,7 @@ async def test_token_uses_authorization_header_not_query(context: _Context) -> N
         assert "json" not in request_kwargs
 
 
-@pytest.mark.asyncio
-async def test_scheduled_entry_runs_the_signin_flow(context: _Context) -> None:
+async def test_scheduled_entry_runs_the_signin_flow(context):
     _queue_success(context)
 
     (delivery,) = await signin.scheduled_yingshi(context)
@@ -249,16 +204,11 @@ def _assert_transport_guards(call: tuple[str, str, dict]) -> None:
     assert kwargs["headers"]["Accept-Encoding"] == "gzip, deflate"
 
 
-@pytest.mark.asyncio
-async def test_yingshi_uses_bounded_json_and_transport_guards() -> None:
-    session = QueuedAiohttpSession(aiohttp_json_response({"code": 0, "data": {"checkInId": "cid"}}))
+async def test_yingshi_uses_bounded_json_and_transport_guards():
+    session = json_session({"code": 0, "data": {"checkInId": "cid"}})
 
     ok, checkin_id, _message = await yingshi._get_checkin_id(
-        session,
-        "app",
-        "kdt",
-        "secret-token",
-        {"Accept-Encoding": "br"},
+        session, "app", "kdt", "secret-token", {"Accept-Encoding": "br"}
     )
 
     assert (ok, checkin_id) == (True, "cid")

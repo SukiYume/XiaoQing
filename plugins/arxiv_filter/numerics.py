@@ -27,10 +27,7 @@ def stable_softmax(x: np.ndarray, axis: int = 1) -> np.ndarray:
 
     shifted = x - np.max(x, axis=axis, keepdims=True)
     exponentials = np.exp(shifted)
-    return cast(
-        np.ndarray,
-        exponentials / (np.sum(exponentials, axis=axis, keepdims=True) + 1e-12),
-    )
+    return cast(np.ndarray, exponentials / (np.sum(exponentials, axis=axis, keepdims=True) + 1e-12))
 
 
 def interest_feature_names(n_interests: int) -> list[str]:

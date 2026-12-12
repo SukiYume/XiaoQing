@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import threading
 import time
@@ -24,15 +23,16 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
-from core.atomic_store import AtomicJsonStore
-from core.log import LogEvent
+from core.sdk.address import is_group_scope, is_private_scope
+from core.shared.atomic_store import AtomicJsonStore
+from core.shared.log import LogEvent
 
 from ..chat_runtime import optional_capability
 from ..life.open_loops import OpenLoop
 from ..life.self_timeline import SelfEntry
 from ..message_parts import render_stored_message
+from ..store_base import get_profile_generation
 from .memory import StoredMessage, is_conversation_reply
-from .person_profile import get_profile_generation
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +68,7 @@ class Outbox:
     """
 
     def __init__(self, data_dir: Path) -> None:
+        self._root                        = data_dir
         self._store                       = AtomicJsonStore(data_dir / _OUTBOX_FILE)
         self._lock                        = threading.Lock()
         self._data: dict[str, Any] | None = None
@@ -101,7 +102,11 @@ class Outbox:
 
     def pending_scopes(self) -> set[str]:
         with self._lock:
-            return {scope for scope, entry in self._load()["chats"].items() if _queued_ops(entry)}
+            return {
+                scope
+                for scope, entry in self._load()["chats"].items()
+                if _queued_ops(entry) or entry.get("events")
+            }
 
     def _entry(self, chat_id: str, generation: str) -> dict[str, Any]:
         """这个会话这一代的条目（持锁调用）；代际不同或没有时是空的新条目。"""
@@ -121,10 +126,17 @@ class Outbox:
         with self._lock:
             return _queued_ops(self._entry(chat_id, generation))
 
+    def overflow(self, chat_id: str, generation: str) -> list[dict[str, Any]]:
+        """合并后超出近期窗口、等待写入长期记忆的旧消息。"""
+        with self._lock:
+            return list(self._entry(chat_id, generation).get("events", []))
+
     def queue(self, chat_id: str, generation: str, ops: Sequence[dict[str, Any]]) -> None:
         """记下要推的笔记操作，推成之前每次推送都带上。"""
 
         with self._lock:
+            if get_profile_generation(self._root, chat_id) != generation:
+                return
             entry = self._entry(chat_id, generation)
             self._load()["chats"][chat_id] = {
                 **entry,
@@ -137,23 +149,26 @@ class Outbox:
         """推成了：记下这些消息键，等着推的操作里前 ``sent_ops`` 条（这次一起推出去的）去掉。"""
 
         with self._lock:
-            entry  = self._entry(chat_id, generation)
-            merged = list(dict.fromkeys([*entry.get("pushed", []), *keys]))[-_MAX_PUSHED_KEYS:]
+            if get_profile_generation(self._root, chat_id) != generation:
+                return
+            entry = self._entry(chat_id, generation)
+            sent_keys = list(keys)
+            merged = list(dict.fromkeys([*entry.get("pushed", []), *sent_keys]))[-_MAX_PUSHED_KEYS:]
             self._load()["chats"][chat_id] = {
                 "generation": generation,
-                "pushed"    : merged,
-                "ops"       : _queued_ops(entry)[sent_ops:],
-                "at"        : time.time(),
+                "pushed": merged,
+                "events": [row for row in entry.get("events", []) if row["key"] not in sent_keys],
+                "ops": _queued_ops(entry)[sent_ops:],
+                "at": time.time(),
             }
             self._write()
 
     def forget(self, chat_id: str) -> None:
-        """清除该会话的推送进度、待写操作和旧数据导入标记，同时更新备份。"""
+        """清除该会话的推送进度和待写操作，同时更新备份。"""
 
         with self._lock:
             data = self._load()
             data["chats"].pop(chat_id, None)
-            data.get("migrated", {}).pop(chat_id, None)
             self._store.write_with_backup(data)
 
 
@@ -179,16 +194,8 @@ def _push_lock(chat_id: str) -> asyncio.Lock:
     return lock
 
 
-def event_key(generation: str, message: StoredMessage) -> str:
-    """消息的幂等键：重置代际加本地编号；没有编号的旧记录用内容哈希。"""
-
-    marker = hashlib.sha1(generation.encode("utf-8")).hexdigest()[:8] if generation else "0"
-    if message.local_id:
-        return f"chat:{marker}:{message.local_id}"
-    digest = hashlib.sha1(
-        f"{message.role}|{message.user_id}|{message.ts:.3f}|{message.content}".encode()
-    ).hexdigest()[:12]
-    return f"chat:{marker}:h{digest}"
+def event_key(message: StoredMessage) -> str:
+    return f"chat:{message.channel_id}:{message.event_id}"
 
 
 def message_event(message: StoredMessage, key: str, bot_name: str) -> dict[str, Any] | None:
@@ -202,8 +209,12 @@ def message_event(message: StoredMessage, key: str, bot_name: str) -> dict[str, 
         origin = "user"
         actor  = {"role": "user", "name": message.name}
         if message.user_id:
-            actor["user_id"] = int(message.user_id)
+            actor["user_id"] = message.user_id
+            if message.person_id:
+                actor["person_id"] = message.person_id
     refs: dict[str, Any] = {"local_id": message.local_id}
+    if message.channel_id:
+        refs.update(channel_id=message.channel_id, target_id=message.target_id)
     if message.remote_ids():
         refs["message_ids"] = list(message.remote_ids())
     if message.source_plugin:
@@ -238,12 +249,7 @@ async def _call(
 
 
 async def push_pending(
-    context: Any,
-    state: Any,
-    chat_id: str,
-    *,
-    bot_name: str,
-    ops: Sequence[dict[str, Any]] = (),
+    context: Any, state: Any, chat_id: str, *, bot_name: str, ops: Sequence[dict[str, Any]] = ()
 ) -> dict[str, Any] | None:
     """把这个会话还没推送的消息、队列里等着推的笔记操作和要一起提交的 ``ops`` 交给记忆插件。
 
@@ -259,32 +265,53 @@ async def push_pending(
         if capability(context) is None:
             return None
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
-        history = await state.memory_store.get_async(chat_id)
-        pushed = box.pushed(chat_id, generation)
-        events: list[dict[str, Any]] = []
-        keys  : list[str] = []
+        history    = await state.memory_store.get_async(chat_id)
+        pushed     = box.pushed(chat_id, generation)
+        events     = box.overflow(chat_id, generation)
+        keys       = [row["key"] for row in events]
         for message in history:
-            key = event_key(generation, message)
+            key = event_key(message)
             if key in pushed:
                 continue
             event = message_event(message, key, bot_name)
-            keys.append(key)
             if event is not None:
+                keys.append(key)
                 events.append(event)
         queued = box.queued(chat_id, generation)
         if not events and not queued and not ops:
             return None
-        result = await _call(
-            context,
-            "record",
-            {"scope": chat_id, "events": events, "ops": [*queued, *ops]},
-            RECORD_TIMEOUT,
-        )
-        if result is None:
-            return None
-        if keys or queued:
-            await asyncio.to_thread(box.mark, chat_id, generation, keys, len(queued))
-        return result
+        remaining             = [*queued, *ops]
+        saved_ids : list[Any] = []
+        saved_seqs: list[Any] = []
+        rejected  : list[Any] = []
+        while remaining or events:
+            batch, messages = remaining[:40], events[:400]
+            result = await _call(
+                context,
+                "record",
+                {"scope": chat_id, "events": messages, "ops": batch},
+                RECORD_TIMEOUT,
+            )
+            if result is None:
+                return None
+            ids, seqs = result.get("ids", []), result.get("seqs", [])
+            if (
+                not isinstance(ids, list)
+                or not isinstance(seqs, list)
+                or len(ids) > len(batch)
+                or len(seqs) > len(messages)
+            ):
+                return None
+            sent = min(len(queued), len(ids))
+            if sent or seqs:
+                await asyncio.to_thread(box.mark, chat_id, generation, keys[: len(seqs)], sent)
+            saved_ids.extend(ids)
+            saved_seqs.extend(seqs)
+            rejected.extend(result.get("rejected", []))
+            if len(ids) < len(batch) or len(seqs) < len(messages):
+                return None
+            del queued[:sent], remaining[: len(ids)], events[: len(seqs)], keys[: len(seqs)]
+        return {"version": 1, "ids": saved_ids, "seqs": saved_seqs, "rejected": rejected}
 
 
 async def push_lasting(
@@ -314,13 +341,11 @@ async def sync_all(context: Any, state: Any, *, bot_name: str) -> int:
     if capability(context) is None:
         return 0
     scopes = await asyncio.to_thread(box.pending_scopes)
-    scopes.update(path.stem for path in data_dir.glob("[gu][0-9]*.json"))
-    scopes.update(
-        path.name.removesuffix(".json.bak") for path in data_dir.glob("[gu][0-9]*.json.bak")
-    )
+    scopes.update(path.stem for path in data_dir.glob("[gu]*.json"))
+    scopes.update(path.name.removesuffix(".json.bak") for path in data_dir.glob("[gu]*.json.bak"))
     pushed = 0
     for chat_id in sorted(scopes):
-        if not chat_id.startswith(("g", "u")) or not chat_id[1:].isdigit():
+        if not (is_group_scope(chat_id) or is_private_scope(chat_id)):
             continue
         if await push_pending(context, state, chat_id, bot_name=bot_name) is not None:
             pushed += 1
@@ -367,7 +392,7 @@ def open_loop(raw: Mapping[str, Any]) -> OpenLoop | None:
     try:
         return OpenLoop(
             loop_id    = str(raw.get("id") or ""),
-            user_id    = int(raw.get("user_id") or 0),
+            user_id    = raw.get("user_id") or 0,
             user_name  = str(raw.get("user_name") or ""),
             title      = str(raw.get("title") or ""),
             due_at     = float(raw.get("due_at") or 0.0),
@@ -506,7 +531,7 @@ async def recall(
     *,
     purpose: str,
     chat_id: str,
-    speaker_id: int | None           = None,
+    speaker_id: int | str | None     = None,
     speaker_name: str                = "",
     text: str                        = "",
     query: str                       = "",
@@ -528,7 +553,7 @@ async def recall(
         "self_limit"    : self_limit,
     }
     if speaker_id:
-        payload["speaker"] = {"user_id": int(speaker_id), "name": speaker_name[:32]}
+        payload["speaker"] = {"user_id": speaker_id, "name": speaker_name[:32]}
     return parse_recall(await _call(context, "recall", payload, RECALL_TIMEOUT))
 
 

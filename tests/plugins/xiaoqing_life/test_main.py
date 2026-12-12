@@ -6,17 +6,22 @@ import asyncio
 import json
 import random
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from core.message import PluginRequest
+from core.sdk.interfaces import PluginCapabilities
+from core.sdk.message import PluginRequest
 from plugins.xiaoqing_life import main as life_main
-from plugins.xiaoqing_life.config import load_life_config
+from plugins.xiaoqing_life import memory_bridge
+from plugins.xiaoqing_life.config import LifeConfig, load_life_config
+from plugins.xiaoqing_life.stores import LifeStore
+from plugins.xiaoqing_life.wind_down import validate_diary
 from tests.helpers.app_test_support import app_with_plugin_commands
+from tests.helpers.settings_snapshot import FakeAI
 from tests.helpers.xiaoqing_life_test_support import (
-    FakeAI,
     FakeFetcher,
     at,
     bili_reply,
@@ -78,8 +83,7 @@ def _context(tmp_path: Path, ai: FakeAI | None = None, **life: Any):
     return context, runtime
 
 
-@pytest.mark.asyncio
-async def test_only_one_session_is_in_flight(tmp_path: Path, patched) -> None:
+async def test_only_one_session_is_in_flight(tmp_path, patched):
     context, runtime = _context(tmp_path, FakeAI(DIGEST), min_session_gap_minutes=0)
     gate             = Gate()
     patched["fetch"] = gate
@@ -94,10 +98,7 @@ async def test_only_one_session_is_in_flight(tmp_path: Path, patched) -> None:
     assert runtime.store.state["sessions_today"] == 1
 
 
-@pytest.mark.asyncio
-async def test_disabled_or_asleep_ticks_start_nothing_and_write_no_records(
-    tmp_path: Path, patched
-) -> None:
+async def test_disabled_or_asleep_ticks_start_nothing_and_write_no_records(tmp_path, patched):
     context, runtime = _context(tmp_path, FakeAI(DIGEST), enabled=False)
     before = (dict(runtime.store.state), dict(runtime.store.interests))
     await life_main.scheduled_tick(context)
@@ -115,10 +116,9 @@ async def test_disabled_or_asleep_ticks_start_nothing_and_write_no_records(
     )
 
 
-@pytest.mark.asyncio
 async def test_wind_down_window_runs_the_tidy_up_as_a_tracked_task_and_browses_nothing(
-    tmp_path: Path, patched
-) -> None:
+    tmp_path, patched
+):
     diary = {"diary": {"date": "2026-11-05", "text": "今天刷了猫猫视频。", "episode_ids": ["e1"]}}
     # quiet_hours 从 14:20 开始：离睡觉还有 20 分钟，落在收尾窗口里。
     context, runtime = _context(tmp_path, FakeAI(diary), quiet_hours="14:20-23:00")
@@ -144,10 +144,7 @@ async def test_wind_down_window_runs_the_tidy_up_as_a_tracked_task_and_browses_n
     assert runtime.store.state["last_decision"]["reason"] == "winding_down"
 
 
-@pytest.mark.asyncio
-async def test_session_crash_is_contained_and_recorded_as_a_failure(
-    tmp_path: Path, patched
-) -> None:
+async def test_session_crash_is_contained_and_recorded_as_a_failure(tmp_path, patched):
     context, runtime = _context(tmp_path, FakeAI(DIGEST))
 
     class Exploding:
@@ -162,8 +159,7 @@ async def test_session_crash_is_contained_and_recorded_as_a_failure(
     assert runtime.store.episodes == []
 
 
-@pytest.mark.asyncio
-async def test_shutdown_cancels_the_running_session_and_flushes(tmp_path: Path, patched) -> None:
+async def test_shutdown_cancels_the_running_session_and_flushes(tmp_path, patched):
     context, runtime = _context(tmp_path, FakeAI(DIGEST))
     gate             = Gate()
     patched["fetch"] = gate
@@ -177,10 +173,7 @@ async def test_shutdown_cancels_the_running_session_and_flushes(tmp_path: Path, 
     assert runtime.task is task
 
 
-@pytest.mark.asyncio
-async def test_turn_context_service_is_none_when_disabled_and_never_raises(
-    tmp_path: Path, patched
-) -> None:
+async def test_turn_context_service_is_none_when_disabled_and_never_raises(tmp_path, patched):
     context, runtime = _context(tmp_path / "off", enabled=False)
     assert await life_main.turn_context({"text": "最近刷到啥"}, context) is None
 
@@ -205,6 +198,7 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(
             "recent"       : [],
             "bot_recent"   : [],
             "unknown_terms": ["绝绝子"],
+            "is_private"   : False,
         },
         context,
     )
@@ -218,12 +212,11 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(
 
 
 async def _life(context: Any, args: str) -> str:
-    result = await life_main.handle(PluginRequest(command="life", args=args, event={}), context)
+    result = await life_main.handle(PluginRequest(command="life", args=args), context)
     return "".join(seg["data"]["text"] for seg in result)
 
 
-@pytest.mark.asyncio
-async def test_login_and_forget_require_the_owner_at_dispatch(temp_app_root: Path) -> None:
+async def test_login_and_forget_require_the_owner_at_dispatch(temp_app_root):
     handler = AsyncMock(return_value=[{"type": "text", "data": {"text": "ok"}}])
     app = app_with_plugin_commands(temp_app_root, "xiaoqing_life", handler)
     try:
@@ -240,16 +233,19 @@ async def test_login_and_forget_require_the_owner_at_dispatch(temp_app_root: Pat
         await app.scheduler.shutdown_async()
 
 
-@pytest.mark.asyncio
-async def test_life_commands(tmp_path: Path, patched) -> None:
+async def test_life_commands(tmp_path, patched):
     context, runtime = _context(tmp_path, FakeAI(DIGEST))
     status = await _life(context, "")
     assert "网上生活：开启" in status and "今日上网 0/5 次" in status and "此刻空闲" in status
-    assert await _life(context, "recent") == "还没有上网经历。"
-    assert await _life(context, "slang") == "还没有学到词条。"
-    assert await _life(context, "threads") == "没有小课题。"
-    assert await _life(context, "作品") == "还没有作品。"
-    assert await _life(context, "档案") == "还没有主题档案。"
+    for command, subject in (
+        ("recent", "上网经历"),
+        ("slang", "词条"),
+        ("threads", "课题"),
+        ("作品", "作品"),
+        ("档案", "主题档案"),
+    ):
+        empty = await _life(context, command)
+        assert "没" in empty and subject in empty
     assert "梗图" in await _life(context, "memes")
     assert "/life run" in await _life(context, "help")
     assert "未知子命令" in await _life(context, "dance")
@@ -267,10 +263,7 @@ async def test_life_commands(tmp_path: Path, patched) -> None:
     assert "用法" in await _life(context, "forget")
 
 
-@pytest.mark.asyncio
-async def test_life_run_skips_dice_and_gap_but_not_the_switch_or_sleep(
-    tmp_path: Path, patched
-) -> None:
+async def test_life_run_skips_dice_and_gap_but_not_the_switch_or_sleep(tmp_path, patched):
     context, runtime = _context(tmp_path, FakeAI(DIGEST), session_probability=0.0)
     runtime.store.state["last_session_end"] = MOMENT.timestamp() - 60
     assert "已安排一次上网" in await _life(context, "run")
@@ -282,3 +275,117 @@ async def test_life_run_skips_dice_and_gap_but_not_the_switch_or_sleep(
     assert "不上网：asleep" in await _life(context, "run")
     off, _ = _context(tmp_path / "off", enabled=False)
     assert "没有开启" in await _life(off, "run")
+
+
+class FakeMemory:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail                           = fail
+        self.payloads: list[dict[str, Any]] = []
+
+    async def record(self, payload: dict[str, Any]) -> Any:
+        self.payloads.append(payload)
+        if self.fail:
+            return {"version": 1, "error": "life_global_only"}
+        return {"version": 1, "ids": [], "rejected": []}
+
+
+def _store(tmp_path) -> LifeStore:
+    store = LifeStore(tmp_path)
+    store.load()
+    store.episodes.append(
+        {
+            "id"       : "e1",
+            "at"       : 100.0,
+            "day"      : "2026-11-10",
+            "source"   : "bili_popular",
+            "title"    : "猎户座星云怎么拍",
+            "reaction" : "三脚架一定要稳",
+            "feeling"  : "like",
+            "topics"   : ["天文摄影"],
+            "thread_id": "",
+        }
+    )
+    # 研究时为小课题读到的条目不单独发布：她在查的事由日记和查明白的收获代表
+    store.episodes.append({**store.episodes[0], "id": "e2", "at": 150.0, "thread_id": "t1"})
+    # 和睡前整理写进去的一样（``wind_down`` 里是 ``{"kind": "diary", "at": now, **diary}``）。
+    diary = validate_diary(
+        {"date": "2026-11-10", "text": "今天学了拍星云。", "episode_ids": ["e1"]},
+        "2026-11-10",
+        {"e1"},
+        (),
+    )
+    assert diary is not None
+    store.journal.append({"kind": "diary", "at": 200.0, **diary})
+    store.learnings.append(
+        {
+            "id"        : "l1",
+            "topic"     : "星云",
+            "text"      : "拍星云要长曝光",
+            "created_at": 300.0,
+            "confidence": "verified",
+            "sources"   : 2,
+        }
+    )
+    return store
+
+
+async def test_publish_sends_new_items_with_stable_keys_and_moves_the_cursor(tmp_path):
+    store  = _store(tmp_path)
+    memory = FakeMemory()
+    context = SimpleNamespace(capabilities=PluginCapabilities(memory=memory))
+    assert await memory_bridge.publish(context, store, LifeConfig(), now=400.0) == 3
+    ops = memory.payloads[0]["ops"]
+    assert memory.payloads[0]["scope"] == "global"
+    assert [(op["kind"], op["key"]) for op in ops] == [
+        ("episode", "e1"),
+        ("self.diary", "diary:2026-11-10"),
+        ("world.learning", "l1"),
+    ]
+    assert ops[0]["text"] == "在B站看了「猎户座星云怎么拍」：三脚架一定要稳"
+    assert ops[2]["data"]["verified"] is True
+    assert store.state[memory_bridge.CURSOR_KEY] == 400.0
+    assert await memory_bridge.publish(context, store, LifeConfig(), now=500.0) == 0
+
+    for field, when in (("checked_at", 550.0), ("corrected_at", 650.0)):
+        store.learnings[0].update({field: when, "text": f"核实于 {when}"})
+        assert await memory_bridge.publish(context, store, LifeConfig(), now=when + 10) == 1
+        [updated] = memory.payloads[-1]["ops"]
+        assert (updated["key"], updated["observed_at"]) == ("l1", when)
+        assert updated["text"].endswith(f"核实于 {when}")
+        assert await memory_bridge.publish(context, store, LifeConfig(), now=when + 20) == 0
+
+
+async def test_cursor_waits_while_a_session_is_running_so_late_entries_still_go_out(
+    tmp_path,
+):
+    store  = _store(tmp_path)
+    memory = FakeMemory()
+    context = SimpleNamespace(capabilities=PluginCapabilities(memory=memory))
+    # 睡前整理还在跑：已经写下的先发，游标不动。
+    assert await memory_bridge.publish(context, store, LifeConfig(), 400.0, settled=False) == 3
+    assert memory_bridge.CURSOR_KEY not in store.state
+    # 它写下的日记带的是开始时的时间，早于刚才那次检查。
+    diary = validate_diary(
+        {"date": "2026-11-11", "text": "今天把三脚架调稳了。", "episode_ids": ["e1"]},
+        "2026-11-11",
+        {"e1"},
+        (),
+    )
+    assert diary is not None
+    store.journal.append({"kind": "diary", "at": 390.0, **diary})
+    assert await memory_bridge.publish(context, store, LifeConfig(), 500.0) == 4
+    assert "diary:2026-11-11" in [op["key"] for op in memory.payloads[-1]["ops"]]
+    assert store.state[memory_bridge.CURSOR_KEY] == 500.0
+
+
+async def test_cursor_stays_when_memory_refuses_or_is_missing(tmp_path):
+    store = _store(tmp_path)
+    refused = SimpleNamespace(capabilities=PluginCapabilities(memory=FakeMemory(fail=True)))
+    assert await memory_bridge.publish(refused, store, LifeConfig(), now=400.0) == 0
+    assert memory_bridge.CURSOR_KEY not in store.state
+    assert (
+        await memory_bridge.publish(
+            SimpleNamespace(capabilities=PluginCapabilities()), store, LifeConfig(), now=400.0
+        )
+        == 0
+    )

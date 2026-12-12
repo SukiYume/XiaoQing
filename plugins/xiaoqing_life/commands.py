@@ -5,13 +5,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from . import chat_topics, dossier, reinforce, resonance, watch_requests
+from core.sdk.delivery import CommandOutcome
+
+from . import chat_topics, dossier, resonance, stats, watch_requests
 from .config import LifeConfig
-from .days import DAY, day_key
 from .knowledge import HYPOTHESIS
 from .lifecycle import is_experience
 from .persona_bridge import Presence
 from .safety import normalize_for_match
+from .stats import DAY, day_key
 from .stores import OWN_CALLS, WATCH_CALLS, LifeStore, calls_today
 from .works import FORMS
 
@@ -95,11 +97,9 @@ def status_text(
 
 def _source_status_lines(store: LifeStore, now: float) -> list[str]:
     """显示当前来源健康和实际保存的研究记录。"""
-    state            = store.state
+    state = store.state
     lines: list[str] = []
-    down             = [
-        k for k in state.get("source_health", {}) if reinforce.health_factor(state, k, now) < 1.0
-    ]
+    down = [k for k in state.get("source_health", {}) if stats.health_factor(state, k, now) < 1.0]
     if down:
         lines.append(f"近期不稳的来源（权重 ×0.2，6 小时内恢复）：{'、'.join(down)}")
     unsure = sum(1 for r in store.learnings if r.get("confidence") == HYPOTHESIS)
@@ -221,10 +221,10 @@ def methods_text(store: LifeStore) -> str:
     )
 
 
-async def forget_term(store: LifeStore, word: str) -> str:
+async def forget_term(store: LifeStore, word: str) -> CommandOutcome:
     key = normalize_for_match(word)
     if not key:
-        return "用法: /life forget <词>"
+        return CommandOutcome("error", result_text="用法: /life forget <词>")
 
     def apply(s: LifeStore) -> bool:
         found                   = s.terms.pop(key, None) is not None
@@ -232,7 +232,9 @@ async def forget_term(store: LifeStore, word: str) -> str:
         s.state["lookup_queue"] = [q for q in queue if normalize_for_match(q) != key]
         return found
 
-    return "已删除词条。" if await store.mutate(apply) else "没有这个词条。"
+    if await store.mutate(apply):
+        return CommandOutcome("completed", result_text="已删除词条。")
+    return CommandOutcome("error", result_text="没有这个词条。")
 
 
 def works_text(store: LifeStore) -> str:

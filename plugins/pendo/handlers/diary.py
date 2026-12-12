@@ -5,10 +5,10 @@ from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
 
-from core.interfaces import PluginContextProtocol
-from core.plugin_base import run_sync
-from core.public_errors import log_public_error
-from core.session import Session
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.plugin_base import run_sync
+from core.sdk.public_errors import log_public_error
+from core.sdk.session import Session
 
 from ..config import DIARY_TEMPLATES, MOOD_EMOJIS, PendoConfig
 from ..core.types import CommandMessage
@@ -46,8 +46,7 @@ _DIARY_METADATA_RE: Final = re.compile(
     re.IGNORECASE,
 )
 _DIARY_LIST_FILTER_RE: Final = re.compile(
-    r"(?<!\S)(?P<key>mood|cat):(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
-    re.IGNORECASE,
+    r"(?<!\S)(?P<key>mood|cat):(?P<value>\"[^\"]*\"|'[^']*'|\S+)", re.IGNORECASE
 )
 
 
@@ -84,11 +83,7 @@ class DiaryListFilters:
 class DiaryHandler(DbOpsMixin):
     """处理日记写入、查询、模板会话和可选 AI 情绪分析。"""
 
-    def __init__(
-        self,
-        db: "Database",
-        ai_parser: AIParser | None = None,
-    ) -> None:
+    def __init__(self, db: "Database", ai_parser: AIParser | None = None) -> None:
         self.db        = db
         self.ai_parser = ai_parser
         self.templates = cast(dict[str, DiaryTemplate], DIARY_TEMPLATES)
@@ -130,7 +125,11 @@ class DiaryHandler(DbOpsMixin):
         return item
 
     async def handle(
-        self, user_id: str, args: str, context: PluginContextProtocol, group_id: int | None = None
+        self,
+        user_id: str,
+        args: str,
+        context: PluginContextProtocol,
+        group_id: int | str | None = None,
     ) -> CommandMessage:
         """处理日记相关命令
 
@@ -168,7 +167,7 @@ class DiaryHandler(DbOpsMixin):
         return {"status": "error", "message": f"❌ 未知日记命令: {command}\n\n{self._show_help()}"}
 
     async def add_diary(
-        self, user_id: str, args: str, group_id: int | None = None
+        self, user_id: str, args: str, group_id: int | str | None = None
     ) -> CommandMessage:
         """添加日记
 
@@ -223,8 +222,8 @@ class DiaryHandler(DbOpsMixin):
         user_id: str,
         diary_date: str,
         parsed: dict[str, Any],
-        template_id: str | None = None,
-        group_id: int | None    = None,
+        template_id: str | None    = None,
+        group_id: int | str | None = None,
     ) -> CommandMessage:
         """创建日记"""
         user_now = await get_user_local_wall_time(user_id, self.db)
@@ -404,17 +403,13 @@ class DiaryHandler(DbOpsMixin):
         return not filters.tag or filters.tag in (diary.tags or [])
 
     def _format_diary_list(
-        self,
-        diaries: list[DiaryItem],
-        filter_suffix: str,
-        zone: tzinfo | None = None,
+        self, diaries: list[DiaryItem], filter_suffix: str, zone: tzinfo | None = None
     ) -> CommandMessage:
         """格式化已经排序和筛选的日记列表。"""
         lines = [f"📔 日记列表{filter_suffix} (共{len(diaries)}篇)", ""]
         for diary in diaries:
             content_preview = ItemFormatter.truncate_content(
-                diary.content or "",
-                PendoConfig.SEARCH_CONTENT_PREVIEW_LENGTH,
+                diary.content or "", PendoConfig.SEARCH_CONTENT_PREVIEW_LENGTH
             )
             lines.extend(
                 (
@@ -468,10 +463,7 @@ class DiaryHandler(DbOpsMixin):
         }
 
     async def start_template_session(
-        self,
-        user_id: str,
-        template_id: str,
-        context: PluginContextProtocol,
+        self, user_id: str, template_id: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """启动日记模板多轮对话"""
         template = self.templates.get(template_id)
@@ -539,12 +531,7 @@ class DiaryHandler(DbOpsMixin):
                 return {"status": "error", "message": "❌ 会话数据缺失，无法提交模板日记"}
 
             result = await self._submit_template_result(
-                user_id,
-                diary_date,
-                template_id,
-                prompts,
-                answers,
-                session.group_id,
+                user_id, diary_date, template_id, prompts, answers, session.group_id
             )
             if result.get("status") == "success":
                 await context.end_session()
@@ -572,7 +559,7 @@ class DiaryHandler(DbOpsMixin):
         template_id: str,
         prompts: list[str],
         answers: list[str],
-        group_id: int | None,
+        group_id: int | str | None,
     ) -> CommandMessage:
         """提交模板结果"""
         template_answers = [
@@ -689,11 +676,7 @@ class DiaryHandler(DbOpsMixin):
         return moment.strftime("%H:%M")
 
     def _format_diary_entry_detail(
-        self,
-        diary: DiaryItem,
-        *,
-        index: int | None   = None,
-        zone: tzinfo | None = None,
+        self, diary: DiaryItem, *, index: int | None = None, zone: tzinfo | None = None
     ) -> str:
         title_prefix = (
             f"{index}. {diary.title or '日记条目'}" if index else f"{diary.title or '日记条目'}"
@@ -775,10 +758,6 @@ class DiaryHandler(DbOpsMixin):
                 return await self.ai_parser.analyze_diary_mood(content, user_id)
             except Exception as exc:
                 context = getattr(self.ai_parser, "context", None)
-                log_public_error(
-                    context,
-                    exc,
-                    component="pendo.diary.mood_fallback",
-                )
+                log_public_error(context, exc, component="pendo.diary.mood_fallback")
 
         return cast(tuple[str | None, int | None], analyze_diary_mood_rule(content))

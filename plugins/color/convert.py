@@ -15,11 +15,7 @@ STORED_HEX_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
 
 
 def _validate_channels(
-    values: Sequence[object],
-    *,
-    label: str,
-    expected_count: int,
-    maximum: int,
+    values: Sequence[object], *, label: str, expected_count: int, maximum: int
 ) -> tuple[bool, str | None]:
     if len(values) != expected_count:
         return False, f"{label} 需要 {expected_count} 个值，实际提供了 {len(values)} 个"
@@ -35,23 +31,13 @@ def _validate_channels(
 def validate_rgb(rgb: Sequence[object]) -> tuple[bool, str | None]:
     """验证三个精确整数 RGB 通道，布尔值不视为整数。"""
 
-    return _validate_channels(
-        rgb,
-        label          = "RGB",
-        expected_count = 3,
-        maximum        = RGB_MAX,
-    )
+    return _validate_channels(rgb, label="RGB", expected_count=3, maximum=RGB_MAX)
 
 
 def validate_cmyk(cmyk: Sequence[object]) -> tuple[bool, str | None]:
     """验证四个精确整数 CMYK 通道，布尔值不视为整数。"""
 
-    return _validate_channels(
-        cmyk,
-        label          = "CMYK",
-        expected_count = 4,
-        maximum        = CMYK_MAX,
-    )
+    return _validate_channels(cmyk, label="CMYK", expected_count=4, maximum=CMYK_MAX)
 
 
 def _require_rgb(rgb: Sequence[object]) -> tuple[int, int, int]:

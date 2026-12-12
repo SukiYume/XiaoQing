@@ -9,10 +9,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from core.args import quote_token
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.plugin_base import Segments, has_control_characters, image, segments, text
+from core.sdk.args import quote_token
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.plugin_base import Segments, image, segments, text
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 from .convert import STORED_HEX_PATTERN, hex_to_rgb
 from .image_gen import generate_color_image
@@ -71,9 +72,7 @@ def _parse_stellar_row(line: str, *, line_number: int) -> StellarColor:
 
 @lru_cache(maxsize=4)
 def _load_stellar_rows_cached(
-    stellar_file: str,
-    mtime_ns: int,
-    size: int,
+    stellar_file: str, mtime_ns: int, size: int
 ) -> tuple[StellarColor, ...]:
     del mtime_ns, size  # 两项只参与缓存身份。
     path = Path(stellar_file)
@@ -122,9 +121,7 @@ def is_spectral_type(value: str) -> bool:
 
 
 async def query_stellar_color(
-    spec_type: str,
-    context: PluginContextProtocol,
-    image_dir: Path,
+    spec_type: str, context: PluginContextProtocol, image_dir: Path
 ) -> Segments:
     """查询光谱型；重复类型保持论文表顺序并采用第一条温度采样。"""
 
@@ -162,12 +159,7 @@ async def query_stellar_color(
         return segments(f"❌ {exc}")
 
 
-def list_spectral_types(
-    keyword: str,
-    context: PluginContextProtocol,
-    *,
-    page: int = 1,
-) -> Segments:
+def list_spectral_types(keyword: str, context: PluginContextProtocol, *, page: int = 1) -> Segments:
     """按字面子串筛选并列出不重复的光谱型。"""
 
     try:
@@ -201,12 +193,7 @@ def list_spectral_types(
         if navigation:
             suffix += "\n" + "\n".join(navigation)
         log.info(
-            LogEvent(
-                "stellar.list",
-                keyword_chars = len(normalized),
-                page          = page,
-                count         = len(matches),
-            )
+            LogEvent("stellar.list", keyword_chars=len(normalized), page=page, count=len(matches))
         )
         return segments(f"{title}\n{', '.join(displayed)}{suffix}")
     except ValueError as exc:

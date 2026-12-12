@@ -14,18 +14,18 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from . import activity, fetching, resonance, stats, watch_digest, watch_requests
 from .activity import SessionDeps, SessionOutcome, Span
 from .config import REASONING_ROUTE, LifeConfig
-from .days import DAY
 from .digest import DigestResult, extract_json
 from .lifecycle import mark_seen
 from .planner import REQUESTED, Decision
 from .sources import deep, watch
 from .sources import video as media
 from .sources.base import SourceError, SourceItem
+from .stats import DAY
 from .stores import WATCH_CALLS, LifeStore, call_limit, new_id, reserve_llm_call
 from .video import WATCH_FRAMES, comment_times, plan_windows
 
@@ -120,7 +120,7 @@ async def commit(
         activity.learn(s, learned, [row], now)
         if result.resonance is not None:
             resonance.add(s.resonances, result.resonance, row, now)
-        mark_seen(s.seen, [item.item_id], now)
+        mark_seen(s.seen, [item.item_id], now, cfg.episode_keep_days)
         activity.housekeeping(s, cfg, now)
         if again:
             return

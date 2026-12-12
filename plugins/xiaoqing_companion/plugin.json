@@ -1,66 +1,19 @@
 {
+  "owner_data": "migrate_owner",
   "name": "xiaoqing_companion",
   "version": "0.1.0",
   "description": "小青的主动素材账本：每个人、每个群一本，收各插件递来的可以说的事，按到期时间和结局统计排好序交给聊天；默认关",
   "author": "XiaoQing",
   "services": [
-    {
-      "name": "companion.offer",
-      "callback": "offer"
-    },
-    {
-      "name": "companion.retract",
-      "callback": "retract"
-    },
-    {
-      "name": "companion.material",
-      "callback": "material",
-      "callers": [
-        "xiaoqing_chat"
-      ]
-    },
-    {
-      "name": "companion.context",
-      "callback": "context_snapshot",
-      "callers": [
-        "xiaoqing_chat"
-      ]
-    },
-    {
-      "name": "companion.claim",
-      "callback": "claim",
-      "callers": [
-        "xiaoqing_chat"
-      ]
-    },
-    {
-      "name": "companion.report_outcome",
-      "callback": "report_outcome",
-      "callers": [
-        "xiaoqing_chat"
-      ]
-    },
-    {
-      "name": "companion.enabled_scopes",
-      "callback": "enabled_scopes",
-      "callers": [
-        "xiaoqing_chat"
-      ]
-    },
-    {
-      "name": "companion.ledger",
-      "callback": "ledger_view",
-      "callers": [
-        "pendo"
-      ]
-    },
-    {
-      "name": "companion.switch",
-      "callback": "switch",
-      "callers": [
-        "pendo"
-      ]
-    }
+    {"name": "companion.offer", "callback": "offer"},
+    {"name": "companion.retract", "callback": "retract"},
+    {"name": "companion.material", "callback": "material"},
+    {"name": "companion.context", "callback": "context_snapshot"},
+    {"name": "companion.claim", "callback": "claim"},
+    {"name": "companion.report_outcome", "callback": "report_outcome"},
+    {"name": "companion.enabled_scopes", "callback": "enabled_scopes"},
+    {"name": "companion.ledger", "callback": "ledger_view"},
+    {"name": "companion.switch", "callback": "switch"}
   ],
   "uses_services": [
     "memory.page",
@@ -101,7 +54,7 @@
           "effect": "read",
           "examples": [
             "/companion status",
-            "/companion status g123456789"
+            "/companion status g-4-demo-gezdgnbvgy3tqoi"
           ],
           "invalid_examples": [
             "/companion status global"
@@ -118,7 +71,7 @@
           "effect": "write",
           "examples": [
             "/companion on",
-            "/companion on u123456789"
+            "/companion on u-4-demo-gezdgnbvgy3tqoi"
           ],
           "invalid_examples": [
             "/companion on global"
@@ -135,7 +88,7 @@
           "effect": "write",
           "examples": [
             "/companion off",
-            "/companion off g123456789"
+            "/companion off g-4-demo-gezdgnbvgy3tqoi"
           ],
           "invalid_examples": [
             "/companion off global"

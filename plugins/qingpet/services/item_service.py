@@ -53,11 +53,7 @@ class ItemService:
         return _ITEMS
 
     def buy_item(
-        self,
-        user_id: str,
-        group_id: int,
-        identifier: str,
-        amount: int = 1,
+        self, user_id: str, group_id: int, identifier: str, amount: int = 1
     ) -> tuple[bool, str]:
         """校验数量和道具后，以单个数据库事务完成扣款与入库。"""
         valid, message = validate_item_amount(amount)
@@ -71,11 +67,7 @@ class ItemService:
 
         total_cost = item.price * amount
         success, current_coins = self.db.purchase_item_atomic(
-            user_id,
-            group_id,
-            item_id,
-            amount,
-            total_cost,
+            user_id, group_id, item_id, amount, total_cost
         )
         if success:
             return True, f"购买成功！花费{total_cost}金币，获得{amount}个{item.name}"

@@ -1,9 +1,15 @@
 """影视飓风签到的命令路由与定时入口。"""
 
-from core.delivery import ScheduledBroadcastError, ScheduledDelivery, scheduled_broadcast
-from core.interfaces import PluginContextProtocol
-from core.message import PluginRequest
-from core.plugin_base import Segments, bounded_external_text, segments
+from core.sdk.delivery import (
+    ScheduledBroadcastError,
+    ScheduledDelivery,
+    command_result,
+    scheduled_broadcast,
+)
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
+from core.shared.text import bounded_external_text
 
 from . import yingshi
 
@@ -29,18 +35,14 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     target = words[0].casefold()
     if target in _HELP_ALIASES:
         if len(words) != 1:
-            return segments("❌ 用法: /signin help")
+            return command_result("❌ 用法: /signin help", "error")
         return segments(_HELP_TEXT)
     if target in _YINGSHI_ALIASES:
         if len(words) != 1:
-            return segments("❌ 用法: /signin yingshi")
+            return command_result("❌ 用法: /signin yingshi", "error")
         return await yingshi.yingshi_sign(context)
-    visible_target = bounded_external_text(
-        target,
-        max_chars = 32,
-        default   = "未知",
-    )
-    return segments(f"❓ 未知平台: {visible_target}\n\n{_HELP_TEXT}")
+    visible_target = bounded_external_text(target, max_chars=32, default="未知")
+    return command_result(f"❓ 未知平台: {visible_target}\n\n{_HELP_TEXT}", "error")
 
 
 async def scheduled_yingshi(context: PluginContextProtocol) -> list[ScheduledDelivery]:

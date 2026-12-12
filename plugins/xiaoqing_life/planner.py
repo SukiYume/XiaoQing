@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from . import chat_topics, reinforce, watch_requests
+from . import chat_topics, stats, watch_requests
 from .config import LifeConfig
-from .days import day_key, episode_day
 from .persona_bridge import Presence
+from .stats import day_key, episode_day
 from .stores import OWN_CALLS, WATCH_CALLS, calls_today, done_today
 from .works import WORK_ON, best_candidate
 
@@ -271,9 +271,7 @@ def choose(
     elif kind == HOT_SCROLL:
         source = rng.choices(
             hot,
-            weights=[
-                HOT_SOURCE_WEIGHTS[key] * reinforce.health_factor(state, key, now) for key in hot
-            ],
+            weights=[HOT_SOURCE_WEIGHTS[key] * stats.health_factor(state, key, now) for key in hot],
         )[0]
         params = {"source": source, "zone": RANKING_ZONES[int(now // 3600) % len(RANKING_ZONES)]}
         if _affinity_hit(cfg, presence, "meal"):

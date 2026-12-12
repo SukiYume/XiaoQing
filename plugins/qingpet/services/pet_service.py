@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from ..models import Inventory, Pet, User
+from ..utils import utc_now
 from ..utils.constants import (
     ACTION_BASE_COINS,
     AGE_EVOLUTION_THRESHOLDS,
@@ -29,7 +30,6 @@ from ..utils.constants import (
     PetStage,
     PetStatus,
 )
-from ..utils.time import utc_now
 from ..utils.validators import validate_cooling, validate_pet_name
 from .database import Database
 from .item_service import ItemService
@@ -60,10 +60,7 @@ class PetService:
         return f"今日免费喂食次数已达上限({limit}次)，请购买食物后喂食"
 
     @staticmethod
-    def _sync_state(
-        target: Pet | User | Inventory,
-        source: Pet | User | Inventory,
-    ) -> None:
+    def _sync_state(target: Pet | User | Inventory, source: Pet | User | Inventory) -> None:
         """数据库提交成功后，把候选模型的最终版本同步回调用方对象。"""
         target.__dict__.update(source.__dict__)
 
@@ -103,15 +100,18 @@ class PetService:
         evolved, message = self.check_evolution(pet)
         return f"\n\n{message}" if evolved else ""
 
+    def _interaction_blocked(self, pet: Pet, action: str, last: datetime | None) -> str | None:
+        if not pet.can_interact():
+            return self._get_cannot_interact_msg(pet)
+        cooled, remaining = validate_cooling(last, COOLDOWN_TIMES[action])
+        return None if cooled else self._cooldown_message(action, remaining)
+
     def _check_daily_action_limit(self, user: User, action: str) -> tuple[bool, str]:
         limit = DAILY_LIMITS.get(action)
         if limit is None:
             return True, ""
         available, remaining = self.db.check_action_quota(
-            user.user_id,
-            user.group_id,
-            action,
-            limit,
+            user.user_id, user.group_id, action, limit
         )
         if available:
             return True, ""
@@ -200,12 +200,8 @@ class PetService:
         self, pet: Pet, user: User, item_id: str | None = None, spam_decay_factor: float = 1.0
     ) -> tuple[bool, str, int]:
         """喂食宠物，同时执行免费额度、喜好加成和奖励衰减约束。"""
-        if not pet.can_interact():
-            return False, self._get_cannot_interact_msg(pet), 0
-
-        cooled, remaining = validate_cooling(pet.last_feed, COOLDOWN_TIMES["feed"])
-        if not cooled:
-            return False, self._cooldown_message("feed", remaining), 0
+        if reason := self._interaction_blocked(pet, "feed", pet.last_feed):
+            return False, reason, 0
 
         identifier    = item_id or "apple"
         resolved_item = ItemService(self.db).resolve_item(identifier)
@@ -300,12 +296,8 @@ class PetService:
     def clean_pet(
         self, pet: Pet, user: User, spam_decay_factor: float = 1.0
     ) -> tuple[bool, str, int]:
-        if not pet.can_interact():
-            return False, self._get_cannot_interact_msg(pet), 0
-
-        cooled, remaining = validate_cooling(pet.last_clean, COOLDOWN_TIMES["clean"])
-        if not cooled:
-            return False, self._cooldown_message("clean", remaining), 0
+        if reason := self._interaction_blocked(pet, "clean", pet.last_clean):
+            return False, reason, 0
 
         allowed, reason = self._check_daily_action_limit(user, "clean")
         if not allowed:
@@ -355,12 +347,8 @@ class PetService:
     def play_with_pet(
         self, pet: Pet, user: User, spam_decay_factor: float = 1.0
     ) -> tuple[bool, str, int]:
-        if not pet.can_interact():
-            return False, self._get_cannot_interact_msg(pet), 0
-
-        cooled, remaining = validate_cooling(pet.last_play, COOLDOWN_TIMES["play"])
-        if not cooled:
-            return False, self._cooldown_message("play", remaining), 0
+        if reason := self._interaction_blocked(pet, "play", pet.last_play):
+            return False, reason, 0
 
         allowed, reason = self._check_daily_action_limit(user, "play")
         if not allowed:
@@ -410,12 +398,8 @@ class PetService:
     def train_pet(
         self, pet: Pet, user: User, training_type: str = "strength", spam_decay_factor: float = 1.0
     ) -> tuple[bool, str, int]:
-        if not pet.can_interact():
-            return False, self._get_cannot_interact_msg(pet), 0
-
-        cooled, remaining = validate_cooling(pet.last_train, COOLDOWN_TIMES["train"])
-        if not cooled:
-            return False, self._cooldown_message("train", remaining), 0
+        if reason := self._interaction_blocked(pet, "train", pet.last_train):
+            return False, reason, 0
 
         # 未识别的训练类型统一回退，后续概率和展示都使用规范键。
         if training_type not in TRAINING_CONFIG:
@@ -526,12 +510,8 @@ class PetService:
     def explore(
         self, pet: Pet, user: User, location: str = "forest", spam_decay_factor: float = 1.0
     ) -> tuple[bool, str, int]:
-        if not pet.can_interact():
-            return False, self._get_cannot_interact_msg(pet), 0
-
-        cooled, remaining = validate_cooling(pet.last_explore, COOLDOWN_TIMES["explore"])
-        if not cooled:
-            return False, self._cooldown_message("explore", remaining), 0
+        if reason := self._interaction_blocked(pet, "explore", pet.last_explore):
+            return False, reason, 0
 
         # 未识别的地点统一回退，前置条件、事件权重和展示使用同一规范键。
         if location not in EXPLORE_LOCATIONS:
@@ -717,8 +697,7 @@ class PetService:
             latest_valid_expiry = pet.last_update + timedelta(seconds=SLEEP_DURATION_SECONDS)
             stored_expiry    = pet.status_expire_time
             sleep_expires_at = min(
-                max(stored_expiry or latest_valid_expiry, pet.last_update),
-                latest_valid_expiry,
+                max(stored_expiry or latest_valid_expiry, pet.last_update), latest_valid_expiry
             )
             repaired_expiry        = stored_expiry != sleep_expires_at
             pet.status_expire_time = sleep_expires_at
@@ -728,11 +707,8 @@ class PetService:
                 return None
 
             self._finish_sleep(pet, sleep_expires_at)
-            elapsed_minutes = max(
-                0.0,
-                (now - sleep_expires_at).total_seconds() / 60.0,
-            )
-            status_message = f"☀️ {pet.name}睡醒了！"
+            elapsed_minutes = max(0.0, (now - sleep_expires_at).total_seconds() / 60.0)
+            status_message  = f"☀️ {pet.name}睡醒了！"
 
         if pet.status == PetStatus.TRAVELING:
             # 检查旅行是否到期
@@ -836,10 +812,7 @@ class PetService:
         """原子扣除一张加速卡并增加宠物经验。"""
         exp_gain    = int(DEFAULT_ITEMS["acceleration_card"]["exp_gain"])
         updated_pet = self.db.use_acceleration_card_atomic(
-            user.user_id,
-            user.group_id,
-            pet.id,
-            exp_gain,
+            user.user_id, user.group_id, pet.id, exp_gain
         )
         if updated_pet is not None:
             self._sync_state(pet, updated_pet)
@@ -863,9 +836,7 @@ class PetService:
         candidate_inventory.remove_item("trusteeship_coupon")
 
         if self.db.atomic_update_pet_and_user(
-            candidate_pet,
-            candidate_user,
-            inventory=candidate_inventory,
+            candidate_pet, candidate_user, inventory=candidate_inventory
         ):
             self._sync_state(pet, candidate_pet)
             self._sync_state(user, candidate_user)

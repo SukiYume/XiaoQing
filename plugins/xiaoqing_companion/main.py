@@ -10,12 +10,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.constants import now_in_configured_timezone
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, run_sync, segments
-from core.router import resolve_context_command_invocation
+from core.sdk.address import is_private_scope
+from core.sdk.delivery import CommandOutcome, DeliverySegments
+from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, run_sync, segments
+from core.sdk.public_errors import command_error
+from core.sdk.router import resolve_context_command_invocation
+from core.shared.constants import now_in_configured_timezone
+from core.shared.log import LogEvent
 
 from . import ledger
 from .config import CompanionConfig, load_companion_config, valid_scope
@@ -27,7 +30,7 @@ HELP_TEXT  = """/companion 小青的主动素材账本（私聊管自己的，�
 /companion status — 她对你（群里是本群）的了解：记忆页、账本、论文反馈、节律，私聊里还有定时任务和等你点头的事
 /companion on — 打开：开始收各插件递来的素材（群里要群主、群管理员或 Bot 管理员）
 /companion off — 关上：递来的素材不再收（同上）
-Bot 管理员在私聊里可以在后面写范围（u<QQ号> 或 g<群号>）查看或开关任何一本的账本。"""
+Bot 管理员在私聊里可以在后面写会话范围（如 u-4-demo-gezdg、g-4-demo-gq2tm）查看或开关任何一本的账本。"""
 # 向别的插件取一段摘要、或告诉它一件事最多等几秒：取不到时这一段不显示，告诉不到时只记日志。
 # 状态快照每段只等两秒：聊天起草和回复时等着它。
 _ASK_TIMEOUT_SECONDS     = 5.0
@@ -75,8 +78,8 @@ async def _switch(context: PluginContextProtocol, scope: str, on: bool) -> None:
     log.info(
         LogEvent("switch", scope=scope, enabled=on, operator_user_id=context.principal.user_id)
     )
-    notify = context.capabilities.chat_ledger_switched
-    await _ask(None if notify is None else lambda: notify(scope, on))
+    notify = context.capabilities.services.get("chat.ledger_switched")
+    await _ask(None if notify is None else lambda: notify({"scope": scope, "on": on}))
 
 
 # ───────────────────────────── 服务回调 ─────────────────────────────
@@ -104,7 +107,7 @@ async def offer(payload: dict[str, Any], context: PluginContextProtocol) -> dict
     """
 
     answer = await _serve(ledger.offer, payload, context)
-    notify = context.capabilities.chat_urgent_offer
+    notify = context.capabilities.services.get("chat.urgent_offer")
     if not answer.get("accepted") or notify is None:
         return answer
 
@@ -115,7 +118,7 @@ async def offer(payload: dict[str, Any], context: PluginContextProtocol) -> dict
     )
     if urgent:
         scope, offer_id = str(payload["scope"]), str(answer["id"])
-        task    = asyncio.create_task(_ask(lambda: notify(scope, offer_id)))
+        task    = asyncio.create_task(_ask(lambda: notify({"scope": scope, "offer_id": offer_id})))
         pending = context.state.setdefault(_URGENT_TASKS_KEY, set())
         pending.add(task)
         task.add_done_callback(pending.discard)
@@ -219,15 +222,15 @@ async def context_snapshot(
     capabilities = context.capabilities
     pendo, papers, agent = (
         (
-            capabilities.pendo_day_summary,
-            capabilities.paper_feedback_for,
-            capabilities.agent_summary_for,
+            capabilities.services.get("pendo.day_summary"),
+            capabilities.person_services.get("arxiv.feedback"),
+            capabilities.person_services.get("agent.summary"),
         )
-        if scope.startswith("u")
+        if is_private_scope(scope)
         else (None, None, None)
     )
     schedule, feedback, tasks = await asyncio.gather(
-        _ask(None if pendo is None else lambda: pendo(scope), _CONTEXT_TIMEOUT_SECONDS),
+        _ask(None if pendo is None else lambda: pendo({"scope": scope}), _CONTEXT_TIMEOUT_SECONDS),
         _ask(None if papers is None else lambda: papers(scope), _CONTEXT_TIMEOUT_SECONDS),
         _ask(None if agent is None else lambda: agent(scope), _CONTEXT_TIMEOUT_SECONDS),
     )
@@ -293,7 +296,7 @@ async def switch(payload: dict[str, Any], context: PluginContextProtocol) -> dic
         return {"error": "companion switch on must be true or false"}
     scope = context.principal.scope
     if not valid_scope(scope):
-        return {"error": "companion scope must be u<QQ> or g<group>"}
+        return {"error": "companion scope must be private or group"}
     await _switch(context, scope, on)
     return await ledger_view({}, context)
 
@@ -348,21 +351,24 @@ async def _status_text(context: PluginContextProtocol, scope: str, own: bool) ->
 
     # 五个来源同时取：记忆页、论文反馈、节律、agent（私聊）、Pendo 今日日程（私聊）
     capabilities = context.capabilities
-    memory, agent, pendo = (
-        capabilities.memory,
-        capabilities.agent_owner,
-        capabilities.pendo_day_summary,
-    )
+
+    async def lookup(name: str, **payload: str) -> dict[str, Any] | None:
+        call = capabilities.services.get(name)
+        return await _ask(None if call is None else lambda: call(payload))
+
     page, feedback, rhythm, overview, schedule = await asyncio.gather(
-        _ask(None if memory is None else lambda: memory.page({})),
-        _ask(capabilities.paper_feedback),
-        _ask(capabilities.chat_rhythm),
-        _ask(None if agent is None else agent.overview),
-        _ask(None if (pendo is None or not scope.startswith("u")) else lambda: pendo(scope)),
+        lookup("memory.page"),
+        lookup("arxiv.feedback"),
+        lookup("chat.rhythm"),
+        lookup("agent.overview"),
+        lookup("pendo.day_summary", scope=scope) if is_private_scope(scope) else _ask(None),
     )
 
     # 记忆页原样放在最前，其余各一两行
-    blocks = [str(page.get("page") or "记忆页：还没有。")] if page is not None else []
+    profile = (page or {}).get("page") or {}
+    blocks  = [profile.get("brief", "")] if profile else []
+    for section in profile.get("sections", []):
+        blocks.extend(item["text"] for item in section["items"])
     blocks.append("\n".join(lines))
     if schedule is not None:
         if sched_line := _format_schedule_summary(schedule):
@@ -410,10 +416,12 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     principal = context.principal
     is_admin  = context.capabilities.is_bot_admin
     if named and not (is_admin and principal.is_private):
-        return segments("只有 Bot 管理员在私聊里能指定别的账本。")
+        return command_error("只有 Bot 管理员在私聊里能指定别的账本。")
     scope = named or principal.scope
     if not valid_scope(scope):
-        return segments("范围写成 u<QQ号> 或 g<群号>。")
+        return command_error(
+            "范围写成私聊或群聊的完整标识，例如 u-4-demo-gezdg 或 g-4-demo-gq2tm。"
+        )
 
     if action == "status":
         return segments(await _status_text(context, scope, own=scope == principal.scope))
@@ -422,9 +430,12 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if not principal.is_private and not (
         is_admin or principal.can_manage_group(principal.group_id)
     ):
-        return segments("群里的账本由群主、群管理员或 Bot 管理员开关。")
+        return command_error("群里的账本由群主、群管理员或 Bot 管理员开关。")
     on = action == "on"
     await _switch(context, scope, on)
-    if on:
-        return segments(f"账本 {scope} 打开了：各插件递来的素材会收进来。")
-    return segments(f"账本 {scope} 关上了：递来的素材不再收。")
+    status = "打开了：各插件递来的素材会收进来。" if on else "关上了：递来的素材不再收。"
+    return DeliverySegments(segments(f"账本 {scope} {status}"), outcome=CommandOutcome("completed"))
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    return ledger.migrate_owner(_ledgers(context), migration)

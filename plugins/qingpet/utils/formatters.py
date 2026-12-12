@@ -1,8 +1,8 @@
 """生成青宠状态卡、提醒、排行榜和帮助文本。"""
 
 from ..models import Pet, User
+from . import utc_now
 from .constants import DEFAULT_DRESS_ITEMS, MAX_STAT_VALUE, PetStage, PetStatus
-from .time import utc_now
 
 _STAGE_EMOJI = {
     PetStage.EGG   : "🥚",
@@ -20,12 +20,7 @@ _STATUS_EMOJI = {
     PetStatus.DEAD     : "💀",
 }
 
-_DRESS_SLOT_EMOJI = {
-    "帽子": "🎩",
-    "衣服": "👕",
-    "饰品": "🎀",
-    "背景": "🖼️",
-}
+_DRESS_SLOT_EMOJI = {"帽子": "🎩", "衣服": "👕", "饰品": "🎀", "背景": "🖼️"}
 
 _RANKING_FORMAT = {
     "care_score": ("🏆 照顾评分排行", "%"),
@@ -102,12 +97,7 @@ def format_pet_card(pet: Pet, user: User | None = None) -> str:
 
     if user is not None:
         lines.extend(
-            [
-                "",
-                "💰 用户信息",
-                f"  🪙 金币: {user.coins}",
-                f"  ❤️ 友情点: {user.friendship_points}",
-            ]
+            ["", "💰 用户信息", f"  🪙 金币: {user.coins}", f"  ❤️ 友情点: {user.friendship_points}"]
         )
         if user.titles:
             title_line = f"  🏷️ 称号: {'、'.join(user.titles[:3])}"

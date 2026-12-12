@@ -4,12 +4,12 @@ from fastapi import APIRouter
 
 from .auth_routes import router as auth_router
 from .calendar import router as calendar_router
-from .config_routes import router as config_router
-from .dashboard import router as dashboard_router
 from .events import router as events_router
 from .items import router as items_router
 from .search import router as search_router
+from .settings import config_router
 from .settings import router as settings_router
+from .stats import dashboard_router
 from .stats import router as stats_router
 from .transfer import router as transfer_router
 from .widget import router as widget_router

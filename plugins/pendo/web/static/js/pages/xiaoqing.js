@@ -133,12 +133,16 @@ function ledgerPanel(ledger) {
 
 function memoryPanel(memory) {
     if (!isRecord(memory)) return panel('她眼里的你', '统一记忆现在不可用：没有装、关着或正在重载。', '');
-    const page = textValue(memory.page);
-    return panel(
-        '她眼里的你',
-        '她记着的关于你的事，含“在做的事”一节；每一行都出自你说过的话。说“不是这样，是……”，她会改。',
-        page ? `<pre class="xiaoqing-page">${escapeHtml(page)}</pre>` : '<p class="xiaoqing-empty">还没有。</p>',
-    );
+    const page     = memory.page || {};
+    const sections = records(page.sections).map(section => {
+        const rows = records(section.items).map(item =>
+            `<li>${escapeHtml(item.text)} <small>${escapeHtml(item.source)}${item.confirmed_at ? ` · 最近印证 ${escapeHtml(when(item.confirmed_at))}` : ""}</small></li>`
+        );
+        return `<h4 class="xiaoqing-subtitle">${escapeHtml(section.title)}</h4><ul class="xiaoqing-page">${rows.join('')}</ul>`;
+    });
+    const updated = page.updated_at ? `<p>画像更新于 ${escapeHtml(when(page.updated_at))}</p>` : '';
+    const brief   = page.brief ? `<p>${escapeHtml(page.brief)}</p>` : '';
+    return panel('她眼里的你', '画像随记忆整理更新。每条标出来源与最近印证时间，近期安排读取你当前的 Pendo 记录。', updated + brief + sections.join('') || '<p class="xiaoqing-empty">还没有。</p>');
 }
 
 function renderPage() {

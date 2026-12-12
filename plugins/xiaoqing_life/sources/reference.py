@@ -9,11 +9,11 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..safety import clean_text
 from . import baike, deep, wiki
@@ -47,7 +47,7 @@ def key_word(concept: str) -> str:
 class Found:
     items : list[SourceItem]
     errors: int
-    seen  : bool  # 查到了，但都是 7 天内读过的
+    seen  : bool  # 查到的材料都在已读记录或保留的经历中
 
     @property
     def reason(self) -> str:
@@ -67,7 +67,7 @@ async def read(
     *,
     baike_on: bool,
     wiki_on: bool,
-    seen: Mapping[str, float],
+    seen: Collection[str],
     limit: int,
 ) -> Found:
     blocked                 = tuple(blocked)

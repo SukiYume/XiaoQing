@@ -1,4 +1,4 @@
-"""把任务结果变成 QQ 消息：文字和图片同条发送，语音、视频各自单独发送，其他文件走 OneBot 文件上传。"""
+"""把任务结果变成消息：文字和图片同条发送，语音、视频各自单独发送，其他文件走通道文件上传。"""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from core.delivery import OneBotActionCancelledAfterCommit, merge_delivery_outcomes
-from core.interfaces import ACTION_BYPASS_SINK_KEY
-from core.lifecycle import DeferredCancellation, await_owned_task
-from core.log import LogEvent
-from core.plugin_base import build_action, build_file_upload, image, record, text
+from core.sdk.delivery import ActionCancelledAfterCommit, merge_delivery_outcomes
+from core.sdk.plugin_base import audio, build_action, build_file_upload, image, text
+from core.sdk.types import CanonicalAction
+from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.log import LogEvent
 
 from .tasks import ChatRef, Outcome
 
@@ -23,9 +23,7 @@ PartReport = Callable[[list[Path], "bool | None"], Awaitable[None]]
 
 
 async def _sent_part(
-    report: PartReport | None,
-    paths: list[Path],
-    sending: Awaitable[bool | None],
+    report: PartReport | None, paths: list[Path], sending: Awaitable[bool | None]
 ) -> bool | None:
     """等一次发送并立刻回报；发送途中被取消时这部分可能已经发出，按未知回报后继续取消。"""
 
@@ -34,7 +32,7 @@ async def _sent_part(
         sent = await sending
     except asyncio.CancelledError as exc:
         cancellation.capture(exc)
-        sent = exc.delivered if isinstance(exc, OneBotActionCancelledAfterCommit) else None
+        sent = exc.delivered if isinstance(exc, ActionCancelledAfterCommit) else None
     if report is not None:
         await await_owned_task(asyncio.ensure_future(report(paths, sent)), cancellation)
     cancellation.raise_if_requested()
@@ -95,10 +93,10 @@ def outcome_message(outcome: Outcome) -> tuple[list[dict[str, Any]], list[Path],
     return message, images, uploads
 
 
-async def _dispatch(context: Any, action: dict[str, Any], what: str) -> bool | None:
+async def _dispatch(context: Any, action: CanonicalAction, what: str) -> bool | None:
     """发出一个动作：明确失败或出错为 ``False``，结果未知为 ``None``。"""
 
-    action[ACTION_BYPASS_SINK_KEY] = True
+    action.bypass_sink = True
     try:
         sent = await context.send_action(action)
     except Exception as exc:
@@ -108,31 +106,27 @@ async def _dispatch(context: Any, action: dict[str, Any], what: str) -> bool | N
 
 
 async def send_message(context: Any, chat: ChatRef, message: list[dict[str, Any]]) -> bool | None:
-    action = build_action(message, chat.user_id, chat.group_id)
+    action = build_action(message, chat.user_id, chat.group_id, chat.channel_id)
     if action is None:
         return False
     return await _dispatch(context, action, "message_delivery")
 
 
 async def upload_file(context: Any, chat: ChatRef, path: Path) -> bool | None:
-    action = build_file_upload(str(path), path.name, chat.user_id, chat.group_id)
+    action = build_file_upload(str(path), path.name, chat.user_id, chat.group_id, chat.channel_id)
     return await _dispatch(context, action, "file_upload")
 
 
 async def upload_each(
-    context: Any,
-    chat: ChatRef,
-    uploads: list[Path],
-    *,
-    on_result: PartReport | None = None,
+    context: Any, chat: ChatRef, uploads: list[Path], *, on_result: PartReport | None = None
 ) -> list[bool | None]:
-    """语音和视频在 QQ 里必须单独成条，其余文件走文件上传；逐个返回并回报发送结果。"""
+    """语音和视频在消息中必须单独成条，其余文件走文件上传；逐个返回并回报发送结果。"""
 
     results: list[bool | None] = []
     for path in uploads:
         suffix = path.suffix.lower()
         if suffix in AUDIO_SUFFIXES:
-            sending = send_message(context, chat, [record(str(path))])
+            sending = send_message(context, chat, [audio(str(path))])
         elif suffix in VIDEO_SUFFIXES:
             sending = send_message(
                 context, chat, [{"type": "video", "data": {"file": path.as_uri()}}]
@@ -158,7 +152,7 @@ async def deliver_outcome(
 
     message, images, uploads = outcome_message(outcome)
     if mention and chat.group_id is not None:
-        message = [{"type": "at", "data": {"qq": str(chat.user_id)}}, text(" "), *message]
+        message = [{"type": "mention", "data": {"user_id": str(chat.user_id)}}, text(" "), *message]
     sent = await _sent_part(on_result, images, send_message(context, chat, message))
     results = await upload_each(context, chat, uploads, on_result=on_result)
     return merge_delivery_outcomes([sent, *results])

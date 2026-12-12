@@ -1,11 +1,14 @@
 """会话数据、空闲超时与跨任务事务。"""
 
+from __future__ import annotations
+
 import asyncio
 from unittest.mock import Mock
 
 import pytest
 
-from core.session import SessionManager
+from core.sdk.session import SessionManager
+from core.shared.lifecycle import AsyncKeyedLockPool
 
 
 @pytest.fixture
@@ -18,30 +21,22 @@ def session_manager() -> SessionManager:
 def session_clock(monkeypatch):
     clock                   = Mock()
     clock.time.return_value = 100.0
-    monkeypatch.setattr("core.session.time", clock)
+    monkeypatch.setattr("core.sdk.session.time", clock)
     return clock.time
 
 
 class TestSessionManager:
     """SessionManager 类测试"""
 
-    @pytest.mark.asyncio
     async def test_session_isolation_by_group(self, session_manager: SessionManager):
-        """测试同一用户在不同群的会话隔离"""
         # 用户在群 A 的会话
         await session_manager.create(
-            user_id      = 12345,
-            group_id     = 100,
-            plugin_name  = "game_a",
-            initial_data = {"score": 10},
+            user_id=12345, group_id=100, plugin_name="game_a", initial_data={"score": 10}
         )
 
         # 同一用户在群 B 的会话
         await session_manager.create(
-            user_id      = 12345,
-            group_id     = 200,
-            plugin_name  = "game_b",
-            initial_data = {"score": 20},
+            user_id=12345, group_id=200, plugin_name="game_b", initial_data={"score": 20}
         )
 
         # 验证隔离
@@ -56,25 +51,13 @@ class TestSessionManager:
         assert (await session_manager.get(12345, None)).plugin_name == "private_game"
         assert (await session_manager.get(12345, 100)).plugin_name == "game_a"
 
-    @pytest.mark.asyncio
     async def test_cleanup_expired(self, session_manager: SessionManager, session_clock):
-        """测试清理过期会话"""
 
         # 创建一个即将过期的会话
-        await session_manager.create(
-            user_id     = 1,
-            group_id    = None,
-            plugin_name = "test",
-            timeout     = 0.01,
-        )
+        await session_manager.create(user_id=1, group_id=None, plugin_name="test", timeout=0.01)
 
         # 创建一个不会过期的会话
-        await session_manager.create(
-            user_id     = 2,
-            group_id    = None,
-            plugin_name = "test",
-            timeout     = 300.0,
-        )
+        await session_manager.create(user_id=2, group_id=None, plugin_name="test", timeout=300.0)
 
         # 等待第一个过期
         session_clock.return_value += 1
@@ -91,7 +74,6 @@ class TestSessionManager:
 class TestSessionTimeout:
     """测试会话超时机制"""
 
-    @pytest.mark.asyncio
     async def test_only_get_renews_idle_timeout(self, session_clock):
         manager = SessionManager(default_timeout=10)
         created = await manager.create(1, None, "test")
@@ -110,7 +92,6 @@ class TestSessionTimeout:
         session_clock.return_value += 3
         assert await manager.get(1, None) is None
 
-    @pytest.mark.asyncio
     async def test_update_keeps_different_session_keys_parallel(self):
         manager = SessionManager()
         await manager.create(1, 1, "test")
@@ -136,7 +117,6 @@ class TestSessionTimeout:
         release.set()
         await asyncio.gather(first, second)
 
-    @pytest.mark.asyncio
     async def test_cleanup_waits_for_active_transaction_then_keeps_refreshed_session(
         self, session_clock
     ):
@@ -161,7 +141,6 @@ class TestSessionTimeout:
         assert await cleanup_task == 0
         assert await manager.exists(1, 1) is True
 
-    @pytest.mark.asyncio
     async def test_update_allows_handler_to_end_its_own_session(self):
         manager = SessionManager()
         await manager.create(1, 1, "test")
@@ -176,7 +155,6 @@ class TestSessionTimeout:
 class TestSessionTransactions:
     """隔离的会话快照，以及真正的更新事务（提交、回滚、取消、重入）。"""
 
-    @pytest.mark.asyncio
     async def test_create_and_get_return_detached_snapshots(self):
         manager = SessionManager()
         initial = {"nested": {"values": [1]}}
@@ -199,7 +177,6 @@ class TestSessionTransactions:
         all_sessions[0].data["nested"]["values"].append(5)
         assert (await manager.peek(1, None)).data == {"nested": {"values": [1]}}
 
-    @pytest.mark.asyncio
     async def test_exception_and_base_exception_roll_back_value_and_metadata(self):
         class StopTransaction(BaseException):
             pass
@@ -226,7 +203,6 @@ class TestSessionTransactions:
             await manager.update(1, 2, fail_with_base_exception)
         assert await manager.peek(1, 2) == original
 
-    @pytest.mark.asyncio
     async def test_swallowed_callback_cancellation_still_rolls_back_and_propagates(self):
         manager = SessionManager()
         await manager.create(1, 2, "test", {"value": 1})
@@ -251,7 +227,6 @@ class TestSessionTransactions:
             await asyncio.wait_for(task, timeout=1)
         assert await manager.peek(1, 2) == original
 
-    @pytest.mark.asyncio
     async def test_success_commits_once_and_detaches_retained_callback_reference(self):
         manager = SessionManager()
         await manager.create(1, 2, "test", {"nested": {"values": []}})
@@ -279,15 +254,14 @@ class TestSessionTransactions:
         # Windows 时钟可能在一次事务内落在同一刻度；版本递增才是提交顺序。
         assert committed.updated_at >= original.updated_at
         assert committed.created_at == original.created_at
-        assert committed.user_id == 1
-        assert committed.group_id == 2
+        assert committed.user_id == "1"
+        assert committed.group_id == "2"
         assert committed.plugin_name == "test"
         assert committed.session_id == original.session_id
 
         retained[0].data["nested"]["values"].append("late mutation")
         assert (await manager.peek(1, 2)).data["nested"]["values"] == ["committed"]
 
-    @pytest.mark.asyncio
     async def test_custom_copy_hooks_cannot_bypass_snapshot_or_rollback_isolation(self):
         class Sticky:
             def __init__(self):
@@ -311,7 +285,6 @@ class TestSessionTransactions:
             await manager.update(1, 2, inject_custom_value)
         assert await manager.peek(1, 2) == original
 
-    @pytest.mark.asyncio
     async def test_same_task_reentrant_operations_use_staged_view(self):
         manager          = SessionManager()
         original_created = await manager.create(1, 2, "old", {"value": 1})
@@ -346,7 +319,6 @@ class TestSessionTransactions:
         assert committed.session_id == staged_ids[0]
         assert committed.session_id != original_created.session_id
 
-    @pytest.mark.asyncio
     async def test_staged_delete_and_replace_roll_back_on_failure(self):
         manager = SessionManager()
         await manager.create(1, 2, "old", {"value": 1})
@@ -371,7 +343,6 @@ class TestSessionTransactions:
             await manager.update(1, 2, replace_then_fail)
         assert await manager.peek(1, 2) == original
 
-    @pytest.mark.asyncio
     async def test_staged_delete_rolls_back_on_swallowed_cancellation(self):
         manager = SessionManager()
         await manager.create(1, 2, "test", {"value": 1})
@@ -393,15 +364,11 @@ class TestSessionTransactions:
             await asyncio.wait_for(task, timeout=1)
         assert await manager.peek(1, 2) == original
 
-    @pytest.mark.asyncio
     async def test_cross_key_callbacks_fail_fast_instead_of_deadlocking(self):
         manager = SessionManager()
         await manager.create(1, 10, "test", {"value": "first"})
         await manager.create(2, 20, "test", {"value": "second"})
-        originals = (
-            await manager.peek(1, 10),
-            await manager.peek(2, 20),
-        )
+        originals     = (await manager.peek(1, 10), await manager.peek(2, 20))
         both_entered  = asyncio.Event()
         entered_count = 0
 
@@ -412,9 +379,7 @@ class TestSessionTransactions:
                 both_entered.set()
             await both_entered.wait()
             await manager.update(
-                target_user,
-                target_group,
-                lambda target: target.set("cross", True),
+                target_user, target_group, lambda target: target.set("cross", True)
             )
 
         tasks = (
@@ -425,19 +390,13 @@ class TestSessionTransactions:
                 manager.update(2, 20, lambda session: cross_update(session, 1, 10))
             ),
         )
-        results = await asyncio.wait_for(
-            asyncio.gather(*tasks, return_exceptions=True),
-            timeout=1,
-        )
+        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=1)
 
         assert all(isinstance(result, RuntimeError) for result in results)
         assert all("different session key" in str(result) for result in results)
         assert await manager.peek(1, 10) == originals[0]
         assert await manager.peek(2, 20) == originals[1]
-        assert manager._transactions == {}
-        assert manager._key_lock_pool.active_key_count == 0
 
-    @pytest.mark.asyncio
     async def test_precreated_task_is_reclaimed_and_never_becomes_transaction_owner(self):
         manager = SessionManager()
         await manager.create(1, 2, "test", {"value": 1})
@@ -459,10 +418,8 @@ class TestSessionTransactions:
         with pytest.raises(TypeError, match="scheduled Task or Future"):
             await manager.update(1, 2, return_scheduled_task)
         assert child_tasks[0].cancelled()
-        assert manager._transactions == {}
         assert await manager.peek(1, 2) == original
 
-    @pytest.mark.asyncio
     async def test_pending_cancellation_before_sync_callback_cannot_commit(self):
         manager = SessionManager()
         await manager.create(1, 2, "test", {"value": 1})
@@ -475,10 +432,7 @@ class TestSessionTransactions:
             await manager.update(1, 2, lambda session: session.set("value", 2))
 
         assert await manager.peek(1, 2) == original
-        assert manager._transactions == {}
-        assert manager._key_lock_pool.active_key_count == 0
 
-    @pytest.mark.asyncio
     async def test_child_task_does_not_inherit_transaction_and_waits_for_commit(self):
         manager = SessionManager()
         await manager.create(1, 2, "test", {"value": 1})
@@ -496,7 +450,6 @@ class TestSessionTransactions:
         assert observed is not None
         assert observed.data["value"] == 2
 
-    @pytest.mark.asyncio
     async def test_repeated_cancellation_cleans_registry_and_key_lock(self):
         manager = SessionManager()
         await manager.create(1, 2, "test", {"value": 1})
@@ -521,22 +474,123 @@ class TestSessionTransactions:
 
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=1)
-        assert manager._transactions == {}
-        assert manager._key_lock_pool.active_key_count == 0
         committed = await manager.peek(1, 2)
         assert committed is not None and committed.data["value"] == 1
 
-    @pytest.mark.asyncio
     async def test_identity_is_normalized_and_invalid_identity_is_rejected(self):
         manager = SessionManager()
         created = await manager.create("123", "456", " plugin ")
-        assert created.user_id == 123
-        assert created.group_id == 456
+        assert created.user_id == "123"
+        assert created.group_id == "456"
         assert created.plugin_name == "plugin"
 
         with pytest.raises(TypeError):
             await manager.create(True, None, "test")
         with pytest.raises(ValueError):
-            await manager.create(0, None, "test")
+            await manager.create("", None, "test")
         with pytest.raises(ValueError):
             await manager.create(1, None, "   ")
+
+
+async def test_high_cardinality_keys_are_removed_after_use():
+    pool = AsyncKeyedLockPool(max_keys=500)
+
+    async def use(index: int) -> None:
+        async with pool.hold(f"owner:{index}"):
+            await asyncio.sleep(0)
+
+    await asyncio.gather(*(use(index) for index in range(400)))
+    assert pool.active_key_count == 0
+
+
+async def test_same_key_is_strictly_serialized():
+    pool   = AsyncKeyedLockPool()
+    active = 0
+    peak   = 0
+
+    async def use() -> None:
+        nonlocal active, peak
+        async with pool.hold("same"):
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.001)
+            active -= 1
+
+    await asyncio.gather(*(use() for _ in range(20)))
+    assert peak == 1
+    assert pool.active_key_count == 0
+
+
+async def test_cancelled_waiter_does_not_leak_key():
+    pool    = AsyncKeyedLockPool()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def owner() -> None:
+        async with pool.hold("key"):
+            entered.set()
+            await release.wait()
+
+    async def waiter() -> None:
+        async with pool.hold("key"):
+            pass
+
+    owner_task = asyncio.create_task(owner())
+    await entered.wait()
+    waiter_task = asyncio.create_task(waiter())
+    await asyncio.sleep(0)
+    waiter_task.cancel()
+    await asyncio.gather(waiter_task, return_exceptions=True)
+    release.set()
+    await owner_task
+    assert pool.active_key_count == 0
+
+
+async def test_key_length_and_pool_capacity_are_bounded():
+    pool = AsyncKeyedLockPool(max_keys=1, max_key_length=4)
+    with pytest.raises(ValueError):
+        async with pool.hold("12345"):
+            pass
+
+    async with pool.hold("one"):
+        with pytest.raises(RuntimeError, match="capacity"):
+            async with pool.hold("two"):
+                pass
+
+
+async def test_same_task_can_reenter_without_releasing_to_waiter():
+    pool           = AsyncKeyedLockPool()
+    inner_entered  = asyncio.Event()
+    release_outer  = asyncio.Event()
+    waiter_entered = asyncio.Event()
+
+    async def owner() -> None:
+        async with pool.hold((1, None)):
+            async with pool.hold((1, None)):
+                inner_entered.set()
+            await release_outer.wait()
+
+    async def waiter() -> None:
+        async with pool.hold((1, None)):
+            waiter_entered.set()
+
+    owner_task = asyncio.create_task(owner())
+    await inner_entered.wait()
+    waiter_task = asyncio.create_task(waiter())
+    await asyncio.sleep(0)
+    assert waiter_entered.is_set() is False
+
+    release_outer.set()
+    await asyncio.gather(owner_task, waiter_task)
+    assert waiter_entered.is_set()
+    assert pool.active_key_count == 0
+
+
+async def test_unhashable_key_is_rejected_without_allocating_entry():
+    pool = AsyncKeyedLockPool()
+
+    with pytest.raises(ValueError, match="hashable"):
+        async with pool.hold(["not", "hashable"]):  # type: ignore[arg-type]
+            pass
+
+    assert pool.active_key_count == 0

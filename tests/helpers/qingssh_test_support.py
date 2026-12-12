@@ -5,18 +5,17 @@ from __future__ import annotations
 import asyncio
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import paramiko
 import pytest
 
-from core.session import Session, SessionManager
+from core.sdk.session import Session, SessionManager
 from plugins.qingssh import session_handlers as ssh_session_handlers
 from plugins.qingssh import ssh_manager as ssh_manager_module
 from plugins.qingssh.config import SessionKeys
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import settings_context
 
 
 @pytest.fixture(autouse=True)
@@ -52,22 +51,23 @@ async def connected_context():
         actions.append(action)
 
     update = partial(sessions.update, *key)
-    return with_settings_reader(
-        SimpleNamespace(
-            current_user_id  = seed.user_id,
-            current_group_id = seed.group_id,
-            request_id       = "qingssh-transaction-test",
-            actions          = actions,
-            send_action      = send,
-            config           = {
-                "plugins": {
-                    "qingssh": {"qq_send_interval_seconds": 0, "qq_send_timeout_seconds": 0.2}
+    return settings_context(
+        current_user_id  = seed.user_id,
+        current_group_id = seed.group_id,
+        request_id       = "qingssh-transaction-test",
+        actions          = actions,
+        send_action      = send,
+        config           = {
+            "plugins": {
+                "qingssh": {
+                    "delivery_send_interval_seconds": 0,
+                    "delivery_send_timeout_seconds" : 0.2,
                 }
-            },
-            update_session = update,
-            run_parent     = update,
-            get_session    = partial(sessions.peek, *key),
-        )
+            }
+        },
+        update_session = update,
+        run_parent     = update,
+        get_session    = partial(sessions.peek, *key),
     )
 
 
@@ -90,9 +90,7 @@ class CommandGateManager:
     async def stop_command(self, _user_id: str, _group_id: str, _server_name: str):
         self.close_operations.append("stop")
         return ssh_manager_module.CommandTerminationResult(
-            found            = True,
-            local_cleaned    = True,
-            remote_confirmed = True,
+            found=True, local_cleaned=True, remote_confirmed=True
         )
 
     async def execute_command_stream(self, user, group, server, command, callback, *, timeout):

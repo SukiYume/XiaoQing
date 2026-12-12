@@ -7,11 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from core.context import bind_scoped_service
-from core.interfaces import MEMORY_METHODS
+from core.runtime.context import bind_scoped_service
 from plugins.xiaoqing_memory import main as memory_main
 from plugins.xiaoqing_memory.store import MemoryStore
+from tests.helpers.plugin_manager_test_support import shipped_manifest
 from tests.helpers.settings_snapshot import plugin_test_context
+
+MEMORY_METHODS = tuple(item.callback for item in shipped_manifest("xiaoqing_memory").services)
 
 
 class MemoryHarness:

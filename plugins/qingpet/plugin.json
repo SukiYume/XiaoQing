@@ -1,13 +1,14 @@
 {
+  "owner_data": "migrate_owner",
   "name": "qingpet",
   "version": "1.0.0",
-  "description": "QQ群宠物养成系统：领养、喂养、互动与社交",
+  "description": "群宠物养成系统：领养、喂养、互动与社交",
   "author": "XiaoQing",
   "commands": [
     {
       "name": "qingpet",
       "triggers": ["qingpet", "宠物", "pet"],
-      "help": "QQ群宠物养成：领养、照料、道具、社交、玩法和管理。按群保存宠物与资产；群聊使用当前群，私聊自助照料可在子命令之后写群号（如 /宠物 task claim <群号>）。多个群各有宠物时先 status 查看群号。道具和订单 ID 从 shop/backpack/trade list 获取。",
+      "help": "群宠物养成：领养、照料、道具、社交、玩法和管理。按群保存宠物与资产；群聊使用当前群，私聊自助照料可在子命令之后写群号（如 /宠物 task claim <群号>）。多个群各有宠物时先 status 查看群号。道具和订单 ID 从 shop/backpack/trade list 获取。",
       "usage": "/宠物 <子命令> [参数]",
       "effect": "read",
       "examples": ["/宠物 状态", "/宠物 help"],
@@ -29,7 +30,7 @@
         {"name":"shop","aliases":["商店","store"],"help":"查看普通道具商店","usage":"/宠物 shop","examples":["/宠物 shop"],"invalid_examples":["/宠物 shop extra"]},
         {"name":"buy","aliases":["购买"],"help":"按shop返回的道具名或ID购买，数量为1–99整数，默认1；消耗当前群金币并加入背包。","usage":"/宠物 buy <道具> [数量]","effect":"write","examples":["/宠物 buy apple 2"],"invalid_examples":["/宠物 buy"]},
         {"name":"use","aliases":["使用"],"help":"使用背包中的加速卡或托管券","usage":"/宠物 use [群号] <道具>","effect":"write","examples":["/宠物 use acceleration_card"],"invalid_examples":["/宠物 use"]},
-        {"name":"gift","aliases":["送礼"],"help":"向群友赠送道具","usage":"/宠物 gift <@QQ号> <道具> [数量]","effect":"write","examples":["/宠物 gift @10001 apple 1"],"invalid_examples":["/宠物 gift @10001"]},
+        {"name":"gift","aliases":["送礼"],"help":"向群友赠送道具","usage":"/宠物 gift <@用户标识> <道具> [数量]","effect":"write","examples":["/宠物 gift @10001 apple 1"],"invalid_examples":["/宠物 gift @10001"]},
         {
           "name":"dress","aliases":["装扮","outfit"],"help":"查看、购买、穿戴或卸下宠物装扮","usage":"/宠物 dress <view|shop|buy|equip|unequip> [参数]","effect":"read","examples":["/宠物 dress view"],"invalid_examples":["/宠物 dress unknown"],
           "subcommands":[
@@ -40,10 +41,10 @@
             {"name":"unequip","aliases":["卸下","脱"],"help":"卸下指定槽位装扮","usage":"/宠物 dress unequip <帽子|衣服|饰品|背景>","effect":"write","examples":["/宠物 dress unequip 帽子"],"invalid_examples":["/宠物 dress unequip unknown"]}
           ]
         },
-        {"name":"visit","aliases":["互访"],"help":"访问群友的宠物","usage":"/宠物 visit <@QQ号>","effect":"write","examples":["/宠物 visit @10001"],"invalid_examples":["/宠物 visit"]},
-        {"name":"view","aliases":["查看"],"help":"查看群友的宠物资料","usage":"/宠物 view <@QQ号>","examples":["/宠物 view @10001"],"invalid_examples":["/宠物 view"]},
-        {"name":"like","aliases":["摸摸","点赞","pat"],"help":"给群友的宠物点赞或摸摸","usage":"/宠物 like <@QQ号>","effect":"write","examples":["/宠物 like @10001"],"invalid_examples":["/宠物 like"]},
-        {"name":"message","aliases":["留言","msg"],"help":"查看自己的留言或给群友留言","usage":"/宠物 message [@QQ号 <内容>]","effect":"write","examples":["/宠物 message", "/宠物 message @10001 加油"],"invalid_examples":["/宠物 message @10001"]},
+        {"name":"visit","aliases":["互访"],"help":"访问群友的宠物","usage":"/宠物 visit <@用户标识>","effect":"write","examples":["/宠物 visit @10001"],"invalid_examples":["/宠物 visit"]},
+        {"name":"view","aliases":["查看"],"help":"查看群友的宠物资料","usage":"/宠物 view <@用户标识>","examples":["/宠物 view @10001"],"invalid_examples":["/宠物 view"]},
+        {"name":"like","aliases":["摸摸","点赞","pat"],"help":"给群友的宠物点赞或摸摸","usage":"/宠物 like <@用户标识>","effect":"write","examples":["/宠物 like @10001"],"invalid_examples":["/宠物 like"]},
+        {"name":"message","aliases":["留言","msg"],"help":"查看自己的留言或给群友留言","usage":"/宠物 message [@用户标识 <内容>]","effect":"write","examples":["/宠物 message", "/宠物 message @10001 加油"],"invalid_examples":["/宠物 message @10001"]},
         {"name":"ranking","aliases":["排行","rank","top"],"help":"查看照顾、亲密度、经验或金币排行","usage":"/宠物 ranking [care_score|intimacy|experience|coins]","examples":["/宠物 ranking care_score"],"invalid_examples":["/宠物 ranking unknown"]},
         {
           "name":"trade","aliases":["交易","market"],"help":"查看或操作群交易市场","usage":"/宠物 trade [list|sell|buy|cancel] [参数]","effect":"read","examples":["/宠物 trade list"],"invalid_examples":["/宠物 trade unknown"],
@@ -55,9 +56,9 @@
           ]
         },
         {
-          "name":"show","aliases":["展示","展示会"],"help":"查看宠物展示会或投票","usage":"/宠物 show [vote <@QQ号>]","effect":"read","examples":["/宠物 show"],"invalid_examples":["/宠物 show unknown"],
+          "name":"show","aliases":["展示","展示会"],"help":"查看宠物展示会或投票","usage":"/宠物 show [vote <@用户标识>]","effect":"read","examples":["/宠物 show"],"invalid_examples":["/宠物 show unknown"],
           "subcommands":[
-            {"name":"vote","aliases":["投票"],"help":"在当前展示会中给群友宠物投票","usage":"/宠物 show vote <@QQ号>","effect":"write","examples":["/宠物 show vote @10001"],"invalid_examples":["/宠物 show vote"]}
+            {"name":"vote","aliases":["投票"],"help":"在当前展示会中给群友宠物投票","usage":"/宠物 show vote <@用户标识>","effect":"write","examples":["/宠物 show vote @10001"],"invalid_examples":["/宠物 show vote"]}
           ]
         },
         {
@@ -65,7 +66,7 @@
           "subcommands":[
             {"name":"rps","aliases":["猜拳"],"help":"与系统猜拳","usage":"/宠物 game rps <石头|剪刀|布>","effect":"write","examples":["/宠物 game rps 石头"],"invalid_examples":["/宠物 game rps"]},
             {"name":"dice","aliases":["骰子"],"help":"进行一次骰子比大小","usage":"/宠物 game dice","effect":"write","match":"exact","examples":["/宠物 game dice"],"invalid_examples":["/宠物 game dice extra"]},
-            {"name":"race","aliases":["赛跑"],"help":"和群友的宠物赛跑","usage":"/宠物 game race <@QQ号>","effect":"write","examples":["/宠物 game race @10001"],"invalid_examples":["/宠物 game race"]}
+            {"name":"race","aliases":["赛跑"],"help":"和群友的宠物赛跑","usage":"/宠物 game race <@用户标识>","effect":"write","examples":["/宠物 game race @10001"],"invalid_examples":["/宠物 game race"]}
           ]
         },
         {
@@ -93,10 +94,10 @@
                 {"name":"设置","help":"修改一个允许的群配置项","usage":"/宠物 admin config 设置 <key> <value>","effect":"write","examples":["/宠物 admin config 设置 trade_enabled true"],"invalid_examples":["/宠物 admin config 设置 trade_enabled"]}
               ]
             },
-            {"name":"reset","aliases":["重置"],"help":"重置指定用户宠物；同条命令附确认或confirm执行，省略时返回确认提示。","usage":"/宠物 admin reset <@QQ号> [确认]","effect":"delete","examples":["/宠物 admin reset @123456 确认"],"invalid_examples":["/宠物 admin reset"]},
-            {"name":"delete","aliases":["删除"],"help":"永久删除指定用户宠物；同条命令附确认或confirm执行，省略时返回确认提示。","usage":"/宠物 admin delete <@QQ号> [确认]","effect":"delete","examples":["/宠物 admin delete @123456 确认"],"invalid_examples":["/宠物 admin delete"]},
-            {"name":"ban","aliases":["封禁"],"help":"在当前群封禁用户若干天","usage":"/宠物 admin ban <@QQ号> <天数>","effect":"write","examples":["/宠物 admin ban @10001 7"],"invalid_examples":["/宠物 admin ban @10001"]},
-            {"name":"unban","aliases":["解封"],"help":"解除用户在当前群的封禁","usage":"/宠物 admin unban <@QQ号>","effect":"write","examples":["/宠物 admin unban @10001"],"invalid_examples":["/宠物 admin unban"]},
+            {"name":"reset","aliases":["重置"],"help":"重置指定用户宠物；同条命令附确认或confirm执行，省略时返回确认提示。","usage":"/宠物 admin reset <@用户标识> [确认]","effect":"delete","examples":["/宠物 admin reset @123456 确认"],"invalid_examples":["/宠物 admin reset"]},
+            {"name":"delete","aliases":["删除"],"help":"永久删除指定用户宠物；同条命令附确认或confirm执行，省略时返回确认提示。","usage":"/宠物 admin delete <@用户标识> [确认]","effect":"delete","examples":["/宠物 admin delete @123456 确认"],"invalid_examples":["/宠物 admin delete"]},
+            {"name":"ban","aliases":["封禁"],"help":"在当前群封禁用户若干天","usage":"/宠物 admin ban <@用户标识> <天数>","effect":"write","examples":["/宠物 admin ban @10001 7"],"invalid_examples":["/宠物 admin ban @10001"]},
+            {"name":"unban","aliases":["解封"],"help":"解除用户在当前群的封禁","usage":"/宠物 admin unban <@用户标识>","effect":"write","examples":["/宠物 admin unban @10001"],"invalid_examples":["/宠物 admin unban"]},
             {"name":"log","aliases":["日志"],"help":"查看最近 1 至 100 条管理员操作日志","usage":"/宠物 admin log [条数]","examples":["/宠物 admin log 20"],"invalid_examples":["/宠物 admin log 0"]},
             {"name":"stats","aliases":["统计"],"help":"查看当前群宠物聚合统计","usage":"/宠物 admin stats","match":"exact","examples":["/宠物 admin stats"],"invalid_examples":["/宠物 admin stats extra"]},
             {

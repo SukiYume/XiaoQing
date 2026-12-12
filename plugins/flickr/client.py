@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from core.bounded_http import (
+from core.sdk.plugin_base import PluginContextProtocol
+from core.shared.bounded_http import (
     BodyLimits,
     JsonLimits,
     MimePolicy,
@@ -16,7 +17,7 @@ from core.bounded_http import (
     parse_bounded_json,
     split_https_url_on_hosts,
 )
-from core.plugin_base import PluginContextProtocol, has_control_characters
+from core.shared.text import has_control_characters
 
 API_ENDPOINT            = "https://api.flickr.com/services/rest"
 API_TIMEOUT_SECONDS     = 15.0
@@ -199,11 +200,7 @@ def _parse_tags(value: object) -> tuple[str, ...]:
     return tuple(tags.values())
 
 
-def _parse_photo(
-    item: object,
-    *,
-    default_owner_id: str = "",
-) -> FlickrPhoto | None:
+def _parse_photo(item: object, *, default_owner_id: str = "") -> FlickrPhoto | None:
     if not isinstance(item, Mapping) or item.get("media") not in (None, "photo"):
         return None
     photo_id = safe_id(item.get("id"))
@@ -228,10 +225,7 @@ def _parse_photo(
 
 
 def _parse_photo_page(
-    payload: Mapping[str, Any],
-    *,
-    container_name: str,
-    default_owner_id: str = "",
+    payload: Mapping[str, Any], *, container_name: str, default_owner_id: str = ""
 ) -> FlickrPage:
     container = payload.get(container_name)
     if not isinstance(container, Mapping):

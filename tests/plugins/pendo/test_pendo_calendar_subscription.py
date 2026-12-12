@@ -6,12 +6,13 @@ from icalendar import Calendar
 
 from plugins.pendo.web.auth import create_web_session
 from plugins.pendo.web.deps import SESSION_COOKIE_NAME
+from tests.helpers.pendo_test_support import insert_item
 
 
-def test_subscription_preserves_elapsed_time_across_dst(client, temp_db):
+def test_subscription_preserves_elapsed_time_across_dst(client, db):
     """回拨时的两个同名时刻各自按实际时长导出，显式的结束时刻优先。"""
-    temp_db.update_user_settings("owner", {"timezone": "America/New_York"})
-    session = create_web_session("owner", db=temp_db)
+    db.update_user_settings("owner", {"timezone": "America/New_York"})
+    session = create_web_session("owner", db=db)
     client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
     issued = client.post(
         "/api/settings/calendar-subscription", headers={"X-CSRF-Token": session.csrf_token}
@@ -23,16 +24,7 @@ def test_subscription_preserves_elapsed_time_across_dst(client, temp_db):
         ("spring", "2026-03-08T01:30:00-05:00", None),
         ("explicit", "2026-11-01T01:45:00-04:00", "2026-11-01T01:15:00-05:00"),
     ]:
-        temp_db.insert_item(
-            {
-                "id"        : key,
-                "owner_id"  : "owner",
-                "type"      : "event",
-                "title"     : key,
-                "start_time": start,
-                "end_time"  : end,
-            }
-        )
+        insert_item(db, "owner", "event", key, id=key, start_time=start, end_time=end)
 
     events = Calendar.from_ical(client.get(path).content).walk("VEVENT")
     assert {
@@ -49,10 +41,10 @@ def test_subscription_preserves_elapsed_time_across_dst(client, temp_db):
     }
 
 
-def test_private_calendar_subscription_lifecycle(client, temp_db):
+def test_private_calendar_subscription_lifecycle(client, db):
     manage = "/api/settings/calendar-subscription"
     assert client.post(manage).status_code == 401
-    session = create_web_session("owner", db=temp_db)
+    session = create_web_session("owner", db=db)
     client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
     headers = {"X-CSRF-Token": session.csrf_token}
     assert client.post(manage).status_code == 403
@@ -62,9 +54,7 @@ def test_private_calendar_subscription_lifecycle(client, temp_db):
     assert client.get("/api/settings").json()["data"]["calendar_subscription_active"] is True
     path   = "/" + issued.json()["data"]["path"]
     digest = (
-        temp_db.get_connection()
-        .execute("SELECT token_digest FROM calendar_subscriptions")
-        .fetchone()[0]
+        db.get_connection().execute("SELECT token_digest FROM calendar_subscriptions").fetchone()[0]
     )
     assert path.split("key=")[1] != digest
     client.cookies.clear()
@@ -83,22 +73,21 @@ def test_private_calendar_subscription_lifecycle(client, temp_db):
         ("future", "owner", "2071-11-01T10:00:00Z", "2071-11-02", []),
         ("private", "other", "2026-01-01T12:00:00Z", None, []),
     ]:
-        temp_db.insert_item(
-            {
-                "id"          : key,
-                "type"        : "event",
-                "title"       : title,
-                "owner_id"    : owner,
-                "start_time"  : start,
-                "end_time"    : end,
-                "remind_times": reminds,
-                "location"    : "A, B",
-                "notes"       : "第一行\n第二行",
-                "content"     : "正文",
-            }
+        insert_item(
+            db,
+            owner,
+            "event",
+            title,
+            id           = key,
+            start_time   = start,
+            end_time     = end,
+            remind_times = reminds,
+            location     = "A, B",
+            notes        = "第一行\n第二行",
+            content      = "正文",
         )
     # 模拟历史记录中直接存成纯日期 YYYY-MM-DD 的 end_time，验证导出按用户时区当天 23:59:59 处理
-    with temp_db.transaction(immediate=True) as conn:
+    with db.transaction(immediate=True) as conn:
         conn.execute("UPDATE items SET end_time = '2071-11-02' WHERE id = 'future'")
     response = client.get(path)
     assert response.headers["content-type"].startswith("text/calendar")
@@ -116,38 +105,31 @@ def test_private_calendar_subscription_lifecycle(client, temp_db):
     assert str(events[0]["SUMMARY"]) == title
     assert str(events[0]["DESCRIPTION"]) == "正文\n第一行\n第二行"
     assert str(events[0]["LOCATION"]) == "A, B"
-    assert temp_db.update_item(
+    assert db.update_item(
         "old", {"title": "改期", "start_time": "2031-05-01T10:00:00Z"}, owner_id="owner"
     )
-    assert temp_db.delete_item("future", owner_id="owner")
+    assert db.delete_item("future", owner_id="owner")
     (updated,) = Calendar.from_ical(client.get(path).content).walk("VEVENT")
     assert updated["UID"] == events[0]["UID"] and str(updated["SUMMARY"]) == "改期"
     assert updated.decoded("DTSTART") == datetime(2031, 5, 1, 10, tzinfo=UTC)
 
     for kind, role in [("multi_node", "multi_node_child"), ("recurring", "recurring_occurrence")]:
-        temp_db.create_event_collection(
-            {
-                "id"      : kind,
-                "owner_id": "owner",
-                "kind"    : kind,
-                "title"   : "年会",
-                "location": "大会堂",
-            }
+        db.create_event_collection(
+            {"id": kind, "owner_id": "owner", "kind": kind, "title": "年会", "location": "大会堂"}
         )
-        temp_db.insert_item(
-            {
-                "id"                   : role,
-                "owner_id"             : "owner",
-                "type"                 : "event",
-                "title"                : "开幕",
-                "start_time"           : "2026-05-01T10:00:00Z",
-                "end_time"             : "2026-05-03T12:00:00Z",
-                "event_role"           : role,
-                "event_collection_id"  : kind,
-                "event_collection_kind": kind,
-                "event_index"          : 1,
-                "event_node_key"       : "m01",
-            }
+        insert_item(
+            db,
+            "owner",
+            "event",
+            "开幕",
+            id                    = role,
+            start_time            = "2026-05-01T10:00:00Z",
+            end_time              = "2026-05-03T12:00:00Z",
+            event_role            = role,
+            event_collection_id   = kind,
+            event_collection_kind = kind,
+            event_index           = 1,
+            event_node_key        = "m01",
         )
     calendar = {
         str(event["UID"]): event

@@ -66,8 +66,7 @@ Core 的 Dispatcher（消息分派器）先处理命令、会话和静音，剩�
 同一个群的问答供所有成员使用。每个人的私聊问答只在自己的私聊中使用：
 
 ```text
-data/smalltalk/QA_group_<群号>.json
-data/smalltalk/QA_private_<用户号>.json
+data/smalltalk/QA_<scope>.json
 data/smalltalk/QA_audit.json
 ```
 
@@ -137,7 +136,7 @@ data/smalltalk/QA_audit.json
 
 没有固定答案的闲聊会调用 `chat`，所以同时处理的数量和每日额度都由 `chat` 限制。
 
-插件自己的日志只记录操作、长度、数量、状态和错误类别，不记录 QA 回答、闲聊正文和语音文本。处理同一条消息时，Core 会在日志中明文记录 QQ 号和群号。
+插件自己的日志只记录操作、长度、数量、状态和错误类别，不记录 QA 回答、闲聊正文和语音文本。处理同一条消息时，Core 会在日志中明文记录用户标识和群号。
 
 ---
 

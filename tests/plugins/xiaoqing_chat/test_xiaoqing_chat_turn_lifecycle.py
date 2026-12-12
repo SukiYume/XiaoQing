@@ -9,26 +9,30 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from PIL import Image
 
-import tests.helpers.xiaoqing_chat_test_support as _fixture_support
-from core.message import PluginRequest
-from core.public_errors import PUBLIC_ERROR_PREFIX
-from plugins.xiaoqing_chat.memory.memory import MAX_CACHED_MESSAGES_PER_CHAT, StoredMessage
+from core.sdk.message import PluginRequest
+from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
+from plugins.xiaoqing_chat import reply_generator
+from plugins.xiaoqing_chat.media.models import RenderedMedia
+from plugins.xiaoqing_chat.memory.memory import MAX_CACHED_MESSAGES_PER_CHAT
+from plugins.xiaoqing_chat.reply_payload import build_reply_payload_from_parts
 from plugins.xiaoqing_chat.runtime_state import bound_state
+from plugins.xiaoqing_chat.store_base import reset_generation
+from tests.helpers import group_scope
 from tests.helpers.assertions import logged_events, logged_records
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_OPEN,
     ScriptedChatModel,
     ack_reply_delivery,
     chat_message_event,
+    draft_reply,
+    history_message,
     scripted_chat_context,
     settle_chat_background,
 )
 
-mock_context       = _fixture_support.mock_context
-sample_group_event = _fixture_support.sample_group_event
-
-_GROUP_CHAT = "g67890"
+_GROUP_CHAT = group_scope(67890)
 # 群里被她接话的那一句，以及她的回复。
 _TARGET_TEXT = "那个车是不是换了"
 _REPLY_TEXT  = "对，应该是换车底了"
@@ -63,11 +67,7 @@ def _later_texts(count: int) -> list[str]:
 
 
 async def _target_with_later(
-    context,
-    event: dict,
-    later: Sequence[str | tuple[str, str]] = (),
-    *,
-    before: Sequence[str] = (),
+    context, event: dict, later: Sequence[str | tuple[str, str]] = (), *, before: Sequence[str] = ()
 ) -> dict:
     """群里先有人说了几句，再说了她要接的那句，后来又来了 ``later`` 里的消息；返回那句话的事件。
 
@@ -110,7 +110,6 @@ async def _reply_with_later(
     return await handle_smalltalk(PluginRequest(text=_TARGET_TEXT, event=target), context)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("later", "reason"),
     [
@@ -149,7 +148,6 @@ async def test_smalltalk_stale_generation_is_dropped_before_commit(
     # 记录里找不到那句时没有“后来几条”可数。
     drops = logged_events(caplog, "smalltalk.stale.drop")
     assert [drop.fields["reason_code"] for drop in drops] == [reason]
-    await settle_chat_background(mock_context, model)
 
 
 # ---------------------------------------------------------------- 晚到的回复：近的直接接，远的引用，太远或换话题才丢
@@ -170,18 +168,17 @@ def _record_messages(chat_id: str, *entries: tuple[str, str] | tuple[str, str, s
         )
 
 
-@pytest.mark.asyncio
 async def test_reply_is_dropped_after_session_reset_even_without_new_messages(
     mock_context, sample_group_event, caplog
 ):
-    from plugins.xiaoqing_chat.memory.person_profile import clear_profiles_and_memory
+    from plugins.xiaoqing_chat.store_base import reset_generation
 
     caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
     state = bound_state(mock_context)
 
     def reply(_call) -> str:
         # 生成期间会话被重置：聊天记录里没有新消息，要接的那句也还在。
-        clear_profiles_and_memory(mock_context.data_dir, _GROUP_CHAT, state.memory_db)
+        reset_generation(mock_context.data_dir, _GROUP_CHAT)
         return _REPLY_TEXT
 
     model = _delivery_model(reply=reply)
@@ -190,7 +187,6 @@ async def test_reply_is_dropped_after_session_reset_even_without_new_messages(
     assert result == []
     assert [m.role for m in await state.memory_store.get_async(_GROUP_CHAT)] == ["user"]
     assert logged_events(caplog, "smalltalk.stale.drop")
-    await settle_chat_background(mock_context, model)
 
 
 @pytest.mark.parametrize(
@@ -206,9 +202,13 @@ async def test_reply_is_dropped_after_session_reset_even_without_new_messages(
 def test_reply_quotes_the_target_once_it_is_out_of_the_last_five(later, event, quoted):
     from plugins.xiaoqing_chat import turn_delivery
 
-    _record_messages("g1", ("m1", "user"), *((f"m{index + 2}", "user") for index in range(later)))
+    _record_messages(
+        group_scope(1), ("m1", "user"), *((f"m{index + 2}", "user") for index in range(later))
+    )
     finalization = SimpleNamespace(
-        generated=SimpleNamespace(local_id="m1"), hctx=SimpleNamespace(chat_id="g1"), event=event
+        generated=SimpleNamespace(local_id="m1"),
+        hctx=SimpleNamespace(chat_id=group_scope(1)),
+        event=event,
     )
     first   = [{"type": "text", "data": {"text": "对"}}]
     batches = [first, [{"type": "text", "data": {"text": "就是这样"}}]]
@@ -220,7 +220,6 @@ def test_reply_quotes_the_target_once_it_is_out_of_the_last_five(later, event, q
     assert batches[1] == [{"type": "text", "data": {"text": "就是这样"}}]
 
 
-@pytest.mark.asyncio
 async def test_reply_is_dropped_when_its_target_scrolled_out_during_the_typing_wait(
     mock_context, sample_group_event, caplog
 ):
@@ -258,10 +257,8 @@ async def test_reply_is_dropped_when_its_target_scrolled_out_during_the_typing_w
     assert model.calls_of("reasoning") == []
     (drop,) = logged_events(caplog, "smalltalk.stale.drop")
     assert "newer_messages" not in drop.fields
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", [True, False])
 async def test_reply_bubbles_release_the_chat_once_settled(
     mock_context, sample_group_event, outcome
@@ -297,7 +294,6 @@ async def test_reply_bubbles_release_the_chat_once_settled(
     assert len(model.calls_of("reply")) == 2
     if second:
         await ack_reply_delivery(second)
-    await settle_chat_background(mock_context, model)
 
 
 MESSAGE_CANARY = "XIAOQING_PRIVATE_MESSAGE_CANARY"
@@ -306,10 +302,9 @@ MESSAGE_CANARY = "XIAOQING_PRIVATE_MESSAGE_CANARY"
 REPLY_CANARY = "XIAOQING_PRIVATE_REPLY_CANARY"
 
 
-@pytest.mark.asyncio
 async def test_a_turn_logs_its_steps_and_prompt_roles_but_no_conversation_text(
     mock_context, sample_private_event, caplog
-) -> None:
+):
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
 
     caplog.set_level(logging.DEBUG, logger="plugins.xiaoqing_chat")
@@ -334,24 +329,7 @@ async def test_a_turn_logs_its_steps_and_prompt_roles_but_no_conversation_text(
     assert REPLY_CANARY not in logged
 
 
-def _message(
-    content: str,
-    *,
-    ts: float,
-    role: str     = "user",
-    local_id: str = "",
-) -> StoredMessage:
-    return StoredMessage(
-        role     = role,
-        name     = "小青" if role == "assistant" else "群友",
-        content  = content,
-        ts       = ts,
-        local_id = local_id,
-    )
-
-
-@pytest.mark.asyncio
-async def test_idle_boundary_clears_transient_state_once_without_clearing_memory() -> None:
+async def test_idle_boundary_clears_transient_state_once_without_clearing_memory():
     from plugins.xiaoqing_chat.handlers import _maybe_reset_idle_conversation
 
     old_ts       = 1_700_000_000.0
@@ -359,29 +337,28 @@ async def test_idle_boundary_clears_transient_state_once_without_clearing_memory
     memory_store = SimpleNamespace(
         get_recent_async=AsyncMock(
             return_value=[
-                _message("旧话题", ts=old_ts, local_id="old"),
-                _message("新话题", ts=current_ts, local_id="current"),
+                history_message("旧话题", ts=old_ts, local_id="old"),
+                history_message("新话题", ts=current_ts, local_id="current"),
             ]
         ),
         clear=MagicMock(),
     )
-    state = SimpleNamespace(
-        memory_store               = memory_store,
-        clear_transient_chat_state = MagicMock(),
-    )
+    state = SimpleNamespace(memory_store=memory_store, clear_transient_chat_state=MagicMock())
     runtime = SimpleNamespace(
         cfg=SimpleNamespace(memory=SimpleNamespace(conversation_idle_gap_seconds=1800))
     )
     event = {"_xc_user_recorded_local_id": "current"}
 
-    gap = await _maybe_reset_idle_conversation(event, runtime, state, chat_id="g1")
-    repeated_gap = await _maybe_reset_idle_conversation(event, runtime, state, chat_id="g1")
+    gap = await _maybe_reset_idle_conversation(event, runtime, state, chat_id=group_scope(1))
+    repeated_gap = await _maybe_reset_idle_conversation(
+        event, runtime, state, chat_id=group_scope(1)
+    )
 
     assert gap == pytest.approx(3 * 86400)
     assert repeated_gap == 0.0
-    state.clear_transient_chat_state.assert_called_once_with("g1")
+    state.clear_transient_chat_state.assert_called_once_with(group_scope(1))
     memory_store.clear.assert_not_called()
-    memory_store.get_recent_async.assert_awaited_once_with("g1", max_items=2)
+    memory_store.get_recent_async.assert_awaited_once_with(group_scope(1), max_items=2)
 
 
 @pytest.fixture
@@ -395,12 +372,11 @@ def _failing_model_script(call) -> str:
     raise RuntimeError("internal /tmp/secrets/token.txt leak")
 
 
-@pytest.mark.asyncio
 async def test_a_failed_private_turn_gets_one_in_character_line_and_no_error_code(
     mock_context, sample_private_event, caplog, fresh_stalled_notice
-) -> None:
+):
+    from plugins.xiaoqing_chat.constants import STALLED_REPLIES
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
-    from plugins.xiaoqing_chat.reply_fallbacks import STALLED_REPLIES
 
     model = ScriptedChatModel(reply=_failing_model_script)
     scripted_chat_context(mock_context, model)
@@ -423,13 +399,11 @@ async def test_a_failed_private_turn_gets_one_in_character_line_and_no_error_cod
     assert PUBLIC_ERROR_PREFIX not in str(first) and "internal" not in str(first)
     # 诊断信息照常记进日志，供排查。
     assert logged_events(caplog, "public_error")
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_a_failed_group_interjection_is_silent(
     mock_context, sample_group_event, caplog, fresh_stalled_notice
-) -> None:
+):
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
 
     # 概率放行这句插话，模型生成失败。
@@ -452,4 +426,80 @@ async def test_a_failed_group_interjection_is_silent(
     )
     assert len(addressed) == 1 and PUBLIC_ERROR_PREFIX not in str(addressed)
     assert logged_events(caplog, "public_error")
-    await settle_chat_background(mock_context, model)
+
+
+async def test_reply_route_gets_current_image_and_retains_the_text_projection(
+    mock_context, sample_group_event, tmp_path
+):
+    path = tmp_path / "photo.png"
+    Image.new("RGB", (2, 2), "blue").save(path)
+    summary = "[图片：一张蓝色的图]"
+
+    async def reply(call):
+        adapter = call.kwargs["adapt_messages"]
+        direct  = await adapter(call.messages, ("text", "image"))
+        assert direct[1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+        fallback = await adapter(call.messages, ("text",))
+        assert fallback == call.messages
+        assert summary in fallback[1]["content"]
+        return "看到了。"
+
+    model = ScriptedChatModel(reply=reply)
+    scripted_chat_context(mock_context, model)
+    event                             = chat_message_event(sample_group_event, "看这张图")
+    event["_xc_effective_user_parts"] = (
+        {"kind": "text", "text": "看这张图"},
+        {"kind": "image", "description": "一张蓝色的图", "file_path": str(path)},
+    )
+    event["_xc_rendered_media_items"] = [
+        RenderedMedia("image-hash", "image", "一张蓝色的图", (), summary, cached_path=path)
+    ]
+    draft = await draft_reply(mock_context, event, text=f"看这张图{summary}")
+
+    assert draft is not None and draft.text == "看到了。"
+
+
+async def test_generate_reply_draft_exposes_canonical_text_parts(mock_context, sample_group_event):
+    model = ScriptedChatModel(reply="第一句。第二句")
+    scripted_chat_context(mock_context, model)
+
+    draft = await draft_reply(
+        mock_context, chat_message_event(sample_group_event, "你好"), text="你好"
+    )
+
+    assert draft is not None
+    # 分段之间以空行分隔，最终发送按空行拆成与分段结果一致的两个气泡。
+    assert draft.text == "第一句。\n\n第二句"
+    assert draft.text_parts == ("第一句。", "第二句")
+    payload = build_reply_payload_from_parts(draft.parts)
+    assert len(payload.outbound_batches) == 2
+
+
+@pytest.mark.parametrize(
+    "first", ["[想发内置表情：微笑]", "去这里看看 https://unknown.example/link"]
+)
+async def test_unavailable_media_or_unsourced_link_is_repaired_before_delivery(
+    mock_context, sample_group_event, monkeypatch, first
+):
+    model = ScriptedChatModel(reply=[first, "好呀"])
+    scripted_chat_context(mock_context, model)
+    monkeypatch.setattr(reply_generator, "marker_media_part", lambda *args, **kwargs: None)
+    event = chat_message_event(sample_group_event, "好久不见")
+    draft = await draft_reply(mock_context, event, text="好久不见", forced=True)
+    assert draft is not None
+    payload = build_reply_payload_from_parts(draft.parts)
+    assert draft.text_parts == ("好呀",) and draft.media_marker is None
+    assert len(payload.outbound_batches) == 1 and len(model.calls_of("reply")) == 2
+
+
+async def test_reset_during_generation_discards_candidate(mock_context, sample_group_event):
+    event = chat_message_event(sample_group_event, "晚上见", _xc_session_generation="")
+
+    def reset_while_writing(call):
+        reset_generation(mock_context.data_dir, group_scope(event["group_id"]))
+        return "晚上见"
+
+    model = ScriptedChatModel(reply=reset_while_writing)
+    scripted_chat_context(mock_context, model)
+    assert await draft_reply(mock_context, event, text="晚上见", forced=True) is None
+    assert len(model.calls_of("reply")) == 1

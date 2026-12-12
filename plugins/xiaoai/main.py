@@ -9,15 +9,25 @@ import re
 import time
 from typing import Any, cast
 
-from core.delivery import DeliveryReceipt, ScheduledDelivery
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, has_control_characters, segments
+from core.sdk.address import parse_owner_id
+from core.sdk.delivery import CommandOutcome, DeliveryReceipt, ScheduledDelivery, command_result
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 from . import home, login
 from .auth import token_identity
-from .client import AuthRequired, BridgeError, read_json, reserve_request, services, write_json
+from .client import (
+    AuthRequired,
+    BridgeError,
+    account_key,
+    read_json,
+    reserve_request,
+    services,
+    write_json,
+)
 from .feeding import reject_unchecked_forwarding
 
 log = logging.getLogger(__name__)
@@ -69,10 +79,7 @@ def normalize(text: str) -> str:
 
 
 def matching_answer(
-    messages: list[dict[str, Any]],
-    text: str,
-    since_ms: int,
-    seen: set[str],
+    messages: list[dict[str, Any]], text: str, since_ms: int, seen: set[str]
 ) -> str:
     expected_question = normalize(text)
     latest_ms         = int(time.time() * 1000) + 5000
@@ -99,7 +106,9 @@ def matching_answer(
     return ""
 
 
-async def execute(context: Any, text: str, message_id: int | None, *, check: bool = False) -> str:
+async def execute(
+    context: Any, text: str, message_id: int | str | None, *, check: bool = False
+) -> CommandOutcome:
     if not check:
         reject_unchecked_forwarding(text)
     profile = read_json(context.data_dir / "speaker.json")
@@ -109,7 +118,7 @@ async def execute(context: Any, text: str, message_id: int | None, *, check: boo
         raise BridgeError("账号与音箱绑定信息需要更新，请发送 /小爱 登录。")
     # 旧版终端配置在管理员首次使用时登记提醒接收人。
     if not profile.get("notify_user_id") and context.current_user_id is not None:
-        profile["notify_user_id"] = context.current_user_id
+        profile["notify_user_id"] = account_key(context)
         profile["account_id"]     = str(token["userId"])
         write_json(context.data_dir / "speaker.json", profile)
     token = await manager.ensure_fresh()
@@ -122,11 +131,17 @@ async def execute(context: Any, text: str, message_id: int | None, *, check: boo
     if device.get("isOnline") is False:
         raise BridgeError("绑定的小爱音箱当前离线。")
     if check:
-        return f"云端连接正常，已找到音箱：{profile['name']}（{profile['model']}）。"
+        return CommandOutcome(
+            "completed",
+            result_text=f"云端连接正常，已找到音箱：{profile['name']}（{profile['model']}）。",
+        )
 
     digest = hashlib.sha256(normalize(text).encode()).hexdigest()
     if not reserve_request(context, message_id, "requests.json", [digest]):
-        return "本次请求已被重复保护拦截，请核对上次执行结果；相同文本间隔需满 20 秒。"
+        return CommandOutcome(
+            "unknown",
+            result_text="本次请求已被重复保护拦截，请核对上次执行结果；相同文本间隔需满 20 秒。",
+        )
     seen: set[str] = set()
     baseline_ok    = False
     try:
@@ -144,12 +159,18 @@ async def execute(context: Any, text: str, message_id: int | None, *, check: boo
         code = await io.miot_action(profile["did"], (spec["siid"], spec["aiid"]), values)
     except BridgeError as exc:
         log.warning(LogEvent("speaker.submit.unconfirmed", error=exc))
-        return f"本次指令提交结果待确认。{exc}"
+        return CommandOutcome("unknown", result_text=f"本次指令提交结果待确认。{exc}")
     except Exception as exc:
         log.warning(LogEvent("speaker.submit.unconfirmed", error=exc))
-        return "指令提交结果待确认。请核对设备实际状态；本次请求已保留重复保护记录。"
+        return CommandOutcome(
+            "unknown",
+            result_text="指令提交结果待确认。请核对设备实际状态；本次请求已保留重复保护记录。",
+        )
     if code != 0:
-        return "小米云返回动作失败。请检查音箱状态和文字执行能力；本次请求已保留记录。"
+        return CommandOutcome(
+            "error",
+            result_text="小米云返回动作失败。请检查音箱状态和文字执行能力；本次请求已保留记录。",
+        )
     if baseline_ok:
         try:
             async with asyncio.timeout(6):
@@ -158,13 +179,19 @@ async def execute(context: Any, text: str, message_id: int | None, *, check: boo
                     messages = await mina.get_latest_ask(profile["mina_id"])
                     answer   = matching_answer(messages, text, since_ms, seen)
                     if answer:
-                        return f"小爱回复：{answer}\n（音箱应答；设备实际状态以设备回报为准。）"
+                        return CommandOutcome(
+                            "completed",
+                            result_text=f"小爱回复：{answer}\n（音箱应答；设备实际状态以设备回报为准。）",
+                        )
         except AuthRequired as exc:
             log.warning(LogEvent("speaker.answer.failed", error=exc))
-            return f"指令已提交，小爱回答暂未取得。{exc}"
+            return CommandOutcome("unknown", result_text=f"指令已提交，小爱回答暂未取得。{exc}")
         except Exception as exc:
             log.warning(LogEvent("speaker.answer.failed", error=exc))
-    return "指令已提交给小爱。本次暂未取得可匹配的文字回答，设备执行结果待确认。"
+    return CommandOutcome(
+        "unknown",
+        result_text="指令已提交给小爱。本次暂未取得可匹配的文字回答，设备执行结果待确认。",
+    )
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
@@ -184,15 +211,15 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         "help",
         "取消登录",
     }:
-        return segments(f"用法：/米家 {verb}\n完整帮助：/help 米家 {verb}")
+        return command_result(f"用法：/米家 {verb}\n完整帮助：/help 米家 {verb}", "error")
     if text in {"接口", "调用", "天气城市", "份量"}:
-        return segments(f"请补全参数，完整用法：/help 米家 {text}")
+        return command_result(f"请补全参数，完整用法：/help 米家 {text}", "error")
     if text == "设置":
         summary = home.preference_summary(context)
         return segments(SETTINGS_HELP + ("\n\n已保存\n" + summary if summary else ""))
     limit = 6000 if text.startswith("调用 ") else 300
     if len(text) > limit or has_control_characters(text, include_c1=True):
-        return segments(f"指令需为 1–{limit} 字的可显示文本。")
+        return command_result(f"指令需为 1–{limit} 字的可显示文本。", "error")
     if text == "状态":
         pending = login.pending_status(context)
         if pending:
@@ -219,7 +246,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         text = text[3:].strip()
     lock = _lock(context)
     if lock.locked():
-        return segments("上一条小爱请求正在处理，请稍后再试。")
+        return command_result("上一条小爱请求正在处理，请稍后再试。", "error")
     started = time.monotonic()
     outcome = "returned"
     try:
@@ -227,29 +254,30 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             if not explicit:
                 result = await login.command(context, text)
                 if result is not None:
-                    return segments(result)
+                    return result.segments()
             if explicit or text == "检查":
-                return segments(
+                return (
                     await execute(
                         context, text, request.message_id, check=text == "检查" and not explicit
                     )
-                )
-            return segments(await home.handle(context, text, request.message_id))
+                ).segments()
+            return (await home.handle(context, text, request.message_id)).segments()
     except asyncio.CancelledError:
         outcome = "cancelled"
         raise
     except FileNotFoundError:
         outcome = "not_configured"
-        return segments("请私聊发送 /小爱 登录，用米家 App 扫码完成授权。")
+        return command_result("请私聊发送 /小爱 登录，用米家 App 扫码完成授权。", "error")
     except BridgeError as exc:
         outcome = "rejected"
         log.warning(LogEvent("request.rejected", error=exc))
-        return segments(str(exc))
+        return command_result(str(exc), "error")
     except Exception as exc:
         outcome = "failed"
         log.warning(LogEvent("request.failed", error=exc))
-        return segments(
-            "小爱请求未能完成。请核对设备状态，并运行 /小爱 检查；可发送 /小爱 登录 重新授权。"
+        return command_result(
+            "小爱请求未能完成。请核对设备状态，并运行 /小爱 检查；可发送 /小爱 登录 重新授权。",
+            "unknown",
         )
     finally:
         log.info(
@@ -299,7 +327,11 @@ async def scheduled_auth(context: PluginContextProtocol) -> list[ScheduledDelive
             ):
                 return []
             recipient = profile.get("notify_user_id")
-            if type(recipient) is not int or recipient <= 0:
+            if isinstance(recipient, bool) or not isinstance(recipient, (int, str)):
+                return []
+            try:
+                channel, user = parse_owner_id(recipient)
+            except ValueError:
                 return []
             identity = status["identity"]
 
@@ -314,11 +346,12 @@ async def scheduled_auth(context: PluginContextProtocol) -> list[ScheduledDelive
             )
             return [
                 ScheduledDelivery.private(
-                    recipient,
+                    user,
                     segments(
-                        "小爱插件的登录授权已失效，自动续期需要重新授权。请私聊发送 /小爱 登录 扫码恢复。",
+                        "小爱插件的登录授权已失效，自动续期需要重新授权。请私聊发送 /小爱 登录 扫码恢复。"
                     ),
-                    receipt=receipt,
+                    receipt    = receipt,
+                    channel_id = channel,
                 )
             ]
     except FileNotFoundError:

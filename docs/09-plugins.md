@@ -49,7 +49,7 @@
 |---|---|
 | 公开配置 | `config.plugins.<plugin_name>` |
 | 密码、token 等凭据 | `secrets.plugins.<plugin_name>` |
-| AI 功能按什么顺序用哪些模型（AI route） | `config.plugins.<plugin_name>.ai.routes` |
+| 各项任务使用的模型或共享链 | `config.plugins.<plugin_name>.ai.routes` 引用 `ai.models` 或 `ai.chains` |
 
 开头的 `config.` 和 `secrets.` 分别指 `config/config.json` 和 `config/secrets.json` 这两个文件。例如 `secrets.plugins.chat.token` 就是 `config/secrets.json` 里 `plugins` 下 `chat` 的 `token`。没写这两个前缀的 `plugins.xxx` 都在 `config/config.json` 里。
 
@@ -59,7 +59,7 @@
 |---|---|
 | 公开、所有人 | 能和小青聊天的所有人 |
 | 群管理员 | 当前群的群主和群管理员 |
-| Bot 管理员 | `config/secrets.json` 的 `admin_user_ids` 里的 QQ 号 |
+| Bot 管理员 | `config/secrets.json` 的 `admin_user_ids` 里的用户标识 |
 
 ---
 
@@ -113,6 +113,8 @@
 | `/help [查询] [page N]` | 公开 | 浏览或搜索命令目录 |
 | `/help json [查询] [page N]` | 公开 | 返回结构化目录 |
 | `/plugins` | 公开 | 查看已加载插件 |
+| `/link`、`/link status`、`/link <code> [--merge]` | 公开，限私聊 | 获取 10 分钟有效的认领码、查询或[绑定账号](06-configuration.md#绑定同一人的账号)。绑定后共享主账号的全部权限 |
+| `/unlink` | 公开，限私聊 | 解除当前账号的自助绑定，已合并数据留在主账号 |
 | `/reload` | Bot 管理员 | 提示重启进程以应用文件改动 |
 | `/闭嘴 [时长]` | Bot 管理员群聊 | 暂停当前群普通回复 |
 | `/说话` | Bot 管理员群聊 | 恢复当前群普通回复 |
@@ -131,13 +133,13 @@
 - 手工增删密钥字段后重启服务。
 
 > [!WARNING]
-> `/set_secret` 里的值会留在你和小青的 QQ 聊天记录里。聊天记录可能泄露时，请更换这个凭据。
+> `/set_secret` 里的值会留在你和小青的聊天记录里。聊天记录可能泄露时，请更换这个凭据。
 
 静音、密钥和指标都由 Core 的对应服务处理，插件自己不保存数据。全部别名、密钥值的写法和管理方法见 [Bot Core README](../plugins/bot_core/README.md)。
 
 ### `pendo`：个人时间与信息管理
 
-在聊天里记日程、待办、笔记、日记和账目，到点收到提醒，也能搜索、导入和导出。想集中整理时打开 Web 控制台，想在 iPhone 主屏看一眼时用 Scriptable 小组件。所有人都能用，命令只在私聊里有效。每个 QQ 用户的数据互相隔离。
+在聊天里记日程、待办、笔记、日记和账目，到点收到提醒，也能搜索、导入和导出。想集中整理时打开 Web 控制台，想在 iPhone 主屏看一眼时用 Scriptable 小组件。所有人都能用，命令只在私聊里有效。每个用户的数据互相隔离。
 
 Web 控制台支持预览导出包，再用一笔事务导入所选类型的数据。结果逐条列出因来源 ID 已存在而跳过的记录。统计页按所选日期汇总账目、待办、日程、笔记和日记。
 
@@ -306,7 +308,7 @@ Scriptable 主屏小组件最多显示 5 条日程，Web 地址和 Widget Token 
 
 XiaoQing Chat 让小青像普通群友一样参与群聊和私聊。她会判断什么时候接话、接谁的话，看得懂图片和表情包，记得群友说过的事，也会学习本群的说法和黑话。发送前会在本地核对候选回复的依据，需要时由聊天模型修正一次。角色的名字由 `bot_name` 决定。
 
-Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设成 `xiaoqing_chat` 后，普通聊天就由她接。你也可以用 `/xc` 直接跟她说话，Bot 管理员可以在私聊里用 `/qq` 查看和操作她的 QQ。
+Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设成 `xiaoqing_chat` 后，普通聊天就由她接。你也可以用 `/xc` 直接跟她说话，Bot 管理员可以在私聊里用 `/channel` 查看和操作当前通道。
 
 **启用与命令**
 
@@ -331,7 +333,6 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 /xc memory <关键词>
 /xc expression
 /xc jargon
-/xc review
 /xc model [名称|default|global <名称|default>]
 ```
 
@@ -353,24 +354,24 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 
 哪个插件这次没清成，回复里会写出来，Core 之后自动重试。清理范围和重试方法见[忘掉一个范围](02-architecture.md#忘掉一个范围)。
 
-**查看和操作她的 QQ**
+**查看和操作当前通道**
 
 ```text
-/qq groups
-/qq members <群号> [关键词]
-/qq look <g群号|uQQ号> [条数]
-/qq say <g群号|uQQ号> <内容>
-/qq recall <消息ID>
-/qq call <动作名> [JSON 参数]
+/channel groups
+/channel members <群范围键> [关键词]
+/channel look <范围键> [条数]
+/channel say <范围键> <内容>
+/channel recall <消息ID>
+/channel call <动作名> [JSON 参数]
 ```
 
-`/qq` 只给 Bot 管理员，只能在私聊里用。群写成 `g<群号>`，私聊写成 `u<QQ号>`。
+`/channel` 只给 Bot 管理员，只能在私聊里用。使用当前通道的完整范围键。`/channel groups` 列出群范围键。
 
 | 命令 | 结果 |
 |---|---|
 | `groups`、`members` | 列出她所在的群；列出一个群的成员 |
-| `look` | 显示这个会话最近的聊天记录，默认 20 条，最多 100 条。每条带时间、说话人、QQ 号和消息 ID。图片和表情显示她当时看到的识图描述，原图还在本机时附上文件路径 |
-| `say` | 以小青的身份原样发送内容，并记成她在那个会话里的发言。在群里 @ 人时，内容里写 `[CQ:at,qq=QQ号]` |
+| `look` | 显示这个会话最近的聊天记录，默认 20 条，最多 100 条。每条带时间、说话人、用户标识和消息 ID。图片和表情显示她当时看到的识图描述，原图还在本机时附上文件路径 |
+| `say` | 以小青的身份原样发送内容，并记成她在那个会话里的发言。在群里 @ 人时，内容里写 `@账号` |
 | `recall` | 撤回一条消息 |
 | `call` | 调用其他 OneBot 动作（QQ 客户端提供的接口），并返回结果。发消息必须用 `say` |
 
@@ -415,8 +416,8 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 | 项目 | 内容 |
 |---|---|
 | AI route | `chat`（日常回复）、`reasoning`（后台分析）、`vision`（图片） |
-| 能看懂的消息 | `text`、`at`、`reply`、`face`、`mface`、`image`，以及混合消息。事件里的图片失效时，她会通过 `get_msg` / `get_image` 找回 |
-| 能发的媒体 | 模型写下 `[想发表情:描述]`、`[想发QQ表情:描述]` 或 `[想发图片:描述]`，插件找到合适素材后用 `image` / `face` 发出 |
+| 能看懂的消息 | `text`、`mention`、`reply`、`sticker`、`emoji`、`image` 及混合消息。图片链接失效时，插件可通过 `channel_media` 的 `get_message` 和 `get_image` 找回附件 |
+| 能发的媒体 | 模型写下 `[想发表情:描述]`、`[想发内置表情:描述]` 或 `[想发图片:描述]`，插件找到合适素材后用 `image`、`emoji` 或 `sticker` 发出 |
 | 行为配置 | `plugins/xiaoqing_chat/config/xiaoqing_config.json`。它和 `config.plugins.xiaoqing_chat` 逐层合并，后者的值优先 |
 | 运行数据 | `data/xiaoqing_chat/`：近期聊天历史、推给统一记忆的进度、知识库索引、表达与黑话、复盘和媒体库。`life/` 保存每日生活小事、主动开口节奏和其他插件的推送记录。长期记忆在 `xiaoqing_memory` |
 
@@ -433,13 +434,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
   "plugins": {
     "xiaoqing_life": {
       "enabled": true,
-      "ai": {
-        "routes": {
-          "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
-          "vision":    ["gpt-terra", "glm-4.6v"],
-          "transcription": ["gpt-transcribe"]
-        }
-      }
+      "ai": {"routes": {"reasoning": "general", "vision": "vision", "transcription": "gpt-transcribe"}}
     }
   }
 }
@@ -536,11 +531,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
   "plugins": {
     "xiaoqing_memory": {
       "enabled": true,
-      "ai": {
-        "routes": {
-          "reasoning": ["gpt-terra", "deepseek-flash"]
-        }
-      }
+      "ai": {"routes": {"reasoning": "general"}}
     }
   }
 }
@@ -567,8 +558,8 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 | 范围 | 含义 |
 |---|---|
 | `global` | 关于她自己和她学到的东西，哪里都可见 |
-| `g<群号>` | 这个群里说的事，只在这个群可见 |
-| `u<QQ号>` | 和这个人的私聊，只在这个私聊可见 |
+| `g-2-qq-gq2tm` | 这个群里说的事，只在这个群可见 |
+| `u-2-qq-gezdg` | 和这个人的私聊，只在这个私聊可见 |
 
 私聊的事不进群，一个群的事不进另一个群。有一个例外：某个人在群里说过的自己的事，可以带进和他本人的私聊。
 
@@ -579,10 +570,10 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 ```text
 /mem [status]
 /mem stats
-/mem page <范围> [QQ号|group|self]
+/mem page <范围> [用户标识|group|self]
 /mem search <范围> <关键词>
 /mem why <笔记ID>
-/mem forget <范围> [QQ号|笔记ID]
+/mem forget <范围> [用户标识|笔记ID]
 /mem consolidate [范围]
 /mem rebuild <范围>
 /mem help
@@ -599,7 +590,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 普通群友可以用 `/xc memory <关键词>` 查当前会话能看到的记忆。重置会话时，统一记忆里这个会话的内容也会清空。
 
 > [!WARNING]
-> `/mem forget <范围>` 不带后面的 QQ 号或笔记 ID 时，会清空整个范围。
+> `/mem forget <范围>` 不带后面的用户标识或笔记 ID 时，会清空整个范围。
 
 | 项目 | 内容 |
 |---|---|
@@ -613,7 +604,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 
 想让小青在合适的时候主动来找你，就在私聊里发 `/companion on`。截稿日期、今天的日程、刚筛出的论文这类事，会由对应插件递进你的账本（每个插件要递给谁，见后面的表）。小青主动开口时，从账本里挑合适的事来说。
 
-每个人有一本 `u<QQ号>` 账本，每个群有一本 `g<群号>` 账本。账本会按到期时间和过去大家的反应给素材排序，自己不发消息、不调模型，也不读聊天记录。
+每个人有一本 `u-2-qq-gezdg` 账本，每个群有一本 `g-2-qq-gq2tm` 账本。账本会按到期时间和过去大家的反应给素材排序，自己不发消息、不调模型，也不读聊天记录。
 
 **开关**
 
@@ -625,7 +616,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 {
   "plugins": {
     "xiaoqing_companion": {
-      "default_on": ["u123456789"]
+      "default_on": ["u-2-qq-gezdgnbvgy3tqoi"]
     }
   }
 }
@@ -690,7 +681,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 
 `ads_paper` 和 `pendo` 的个人资料只递进那个人的私聊账本，不进群。账本关着或没装本插件时，各来源插件自己的推送和命令照常工作。
 
-插件作者可以用 `core.plugin_base.offer_material` 递素材，用 `retract_material` 撤回来源里已经删除或修改的素材。字段、返回值、排序、权限和全部配置见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md)。
+插件作者可以用 `core.sdk.plugin_base.offer_material` 递素材，用 `retract_material` 撤回来源里已经删除或修改的素材。字段、返回值、排序、权限和全部配置见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md)。
 
 ### `xiaoqing_agent`：任务代理
 
@@ -710,13 +701,7 @@ Bot 管理员还可以让她用 Python 计算和画图、执行 Shell 命令、�
   "plugins": {
     "xiaoqing_agent": {
       "enabled": true,
-      "ai": {
-        "routes": {
-          "agent":  ["gpt-terra", "deepseek-flash"],
-          "triage": ["gpt-terra", "deepseek-flash"],
-          "vision": ["gpt-terra", "glm-4.6v"]
-        }
-      }
+      "ai": {"routes": {"agent": "interactive", "triage": "interactive", "vision": "vision"}}
     }
   }
 }
@@ -745,7 +730,7 @@ Agent 用的是发起人此刻的命令权限，每次执行都会照常检查�
 
 Bot 管理员的任务提示里还会说明她自己的代码、配置、数据、日志和文档放在哪里。你问她自己的状态、配置或运行情况时，她会读这些文件再回答。
 
-在私聊里，Bot 管理员还能让她去其他会话办事。例如看一个群的最近聊天和图片、以她的身份说句话、查群和成员，或者撤回消息。这些操作都通过 `/qq` 完成。
+在私聊里，Bot 管理员还能让她去其他会话办事。例如看一个群的最近聊天和图片、以她的身份说句话、查群和成员，或者撤回消息。这些操作都通过 `/channel` 完成。
 
 > [!WARNING]
 > Bot 管理员通过 Agent 运行的 Python 和 Shell 使用小青进程的系统账户权限，`/shell` 的命令启用列表不适用于 Agent。任务结果会发回发起任务的会话，涉及敏感信息时请在私聊里处理。
@@ -823,7 +808,7 @@ Bot 管理员的任务提示里还会说明她自己的代码、配置、数据�
 - 没有匹配到问答时，插件通过 Core 调用 `chat` 插件的 `chat.reply`。
 - `plugins.smalltalk.voice_probability` 决定纯文字回复有多大概率调用 `voice.synthesize_text` 转成语音。示例配置是 `0`，没写这个字段时是 `0.2`。
 
-数据在 `data/smalltalk/QA_group_<群号>.json`、`QA_private_<用户号>.json` 和 `QA_audit.json`。写入时先加锁，再一次性替换文件，避免留下只写了一半的内容。长度、审计记录和服务授权见 [Smalltalk README](../plugins/smalltalk/README.md)。
+数据在 `data/smalltalk/QA_<scope>.json` 和 `QA_audit.json`。写入时先加锁，再一次性替换文件，避免留下只写了一半的内容。长度、审计记录和服务授权见 [Smalltalk README](../plugins/smalltalk/README.md)。
 
 ### `chat`：Coze 单轮对话
 
@@ -847,7 +832,7 @@ Bot 管理员的任务提示里还会说明她自己的代码、配置、数据�
 
 ### `voice`：Azure Speech 语音合成
 
-发 `/语音 你好，我是小青`，就会收到一条 QQ 语音。所有人都能用，`smalltalk` 也可以通过它提供的 `voice.synthesize_text` 把回复转成语音。
+发 `/语音你好，我是小青`，就会收到一条语音。所有人都能用，`smalltalk` 也可以通过它提供的 `voice.synthesize_text` 把回复转成语音。
 
 ```text
 /语音 <文本>
@@ -856,7 +841,7 @@ Bot 管理员的任务提示里还会说明她自己的代码、配置、数据�
 /语音 help
 ```
 
-三个合成命令作用相同，每次 1～500 个字符。结果以 OneBot `record`（语音消息段）发出。
+三个合成命令作用相同，每次 1～500 个字符。插件返回 `audio` 消息段，通道适配器负责转成平台的语音消息。
 
 在 `secrets.plugins.voice` 里填写 `subscription_key`、`region`、`voice_name`、`style` 和 `role`，需要时再加代理。只有 `subscription_key` 必填，其余字段都有默认值。
 
@@ -909,7 +894,7 @@ Bot 管理员的任务提示里还会说明她自己的代码、配置、数据�
 /arxiv feedback 2 相关
 ```
 
-私聊里的反馈存到 `data/arxiv_filter/feedback/u<QQ号>.jsonl`，群里的存到 `feedback/g<群号>.jsonl`。每本账只用自己的反馈排序，不影响别人的。
+私聊里的反馈存到 `data/arxiv_filter/feedback/u-2-qq-gezdg.jsonl`，群里的存到 `feedback/g-2-qq-gq2tm.jsonl`。每本账只用自己的反馈排序，不影响别人的。
 
 **定时检查**
 
@@ -1010,7 +995,7 @@ bibstem:NatAs collection:planetary year:2020-2024 property:refereed
 
 在 `secrets.plugins.ads_paper.ads_token` 里填 SciX API Token。中文摘要还需要 AI `summary` 路由，Provider（模型服务）和模型在项目级配置里设置。
 
-JSON 数据在 `data/ads_paper/`，个人 BibTeX 保存为 `references_<user_id>.bib`。JSON 会先完整写好，再替换旧文件。数据损坏时，插件保留原文件并另存副本，然后停止读写，等待你修复。检索式、列表选项、摘要来源和全部数据文件见 [ADS Paper README](../plugins/ads_paper/README.md)。
+JSON 数据在 `data/ads_paper/`，个人 BibTeX 保存为 `references_<owner_scope>.bib`。JSON 会先完整写好，再替换旧文件。数据损坏时，插件保留原文件并另存副本，然后停止读写，等待你修复。检索式、列表选项、摘要来源和全部数据文件见 [ADS Paper README](../plugins/ads_paper/README.md)。
 
 ### `astro_tools`：天文计算工具箱
 
@@ -1135,7 +1120,7 @@ Bot 管理员可以在私聊或群聊里把编程任务交给本机的 Codex CLI
 |---|---|
 | `arxiv_filter` | 每日论文摘要写好后发回会话。正文最多取 2000 字，再递进每个收到摘要的群或私聊的 `xiaoqing_companion` 账本，标签为 `arxiv` 和 `astro-ph`，同一天只递一次 |
 | `xiaoqing_life` | 旅行明信片通过 `codex.travel_postcards` 在固定会话 `life-travel` 里绘制，结果交回网上生活插件收录 |
-| `xiaoqing_agent` | 每个 QQ 会话使用一个 `agent-<会话>`。`/xc 重置` 时，这个 Codex 会话会连同对话记录、产物、历史归档和超长输出归档一起删除，不再另存归档 |
+| `xiaoqing_agent` | 每个聊天会话使用一个 `agent-<范围摘要>`。`/xc 重置` 时，这个 Codex 会话会连同对话记录、产物、历史归档和超长输出归档一起删除，不再另存归档 |
 
 除了每日论文摘要，其他任务的结果都不会递进账本。
 
@@ -1227,7 +1212,7 @@ Bot 管理员可以在私聊或群聊里运行 Python。多次执行共用一个
 
 ### `minecraft`：Minecraft RCON 与日志转发
 
-把一个私聊或群连到 Minecraft Java Edition 服务器后，大家可以在 QQ 和游戏里互相说话，也能查看在线玩家。插件通过 RCON（远程管理协议）发送命令，连接只属于当前私聊或群。
+把一个私聊或群连到 Minecraft Java Edition 服务器后，大家可以在当前通道和游戏里互相说话，也能查看在线玩家。插件通过 RCON（远程管理协议）发送命令，连接只属于当前私聊或群。
 
 ```text
 /mc connect <配置名>
@@ -1244,11 +1229,11 @@ Bot 管理员可以在私聊或群聊里运行 Python。多次执行共用一个
 | `status`、`list`、`say`、`tell` | 这个私聊或群里的所有人 |
 | `connect`、`disconnect`、`run` | Bot 管理员 |
 
-`say` 和 `tell` 通过游戏的 `tellraw` 文本组件发送，前面会显示发言人的 QQ 名字。消息里的目标选择器和命令只会显示成文字，不会执行。
+`say` 和 `tell` 通过游戏的 `tellraw` 文本组件发送，前面会显示发言人在当前通道的显示名。消息里的目标选择器和命令只会显示成文字，不会执行。
 
 `config.plugins.minecraft.servers.<profile>` 里填写主机（`host`）、端口（`port`）和 `log_file`。同名的 RCON 密码放在 `secrets.plugins.minecraft.<profile>`。每个私聊或群只有一条连接，命令按顺序执行。
 
-配置 `log_file` 后，插件每 5 秒检查一次日志，把玩家聊天、加入、离开、死亡和进度转发到连接所属的私聊或群。群要同时在 `plugins.minecraft.schedules.check_log.group_ids` 里。没写这个设置时，使用 `default_group_ids`。其他群在连接时会收到提示，说明只能使用命令，不能转发日志。
+配置 `log_file` 后，插件每 5 秒检查玩家事件，转发到连接所属的群或私聊。群目标取 `plugins.minecraft.schedules.check_log.group_ids`，省略时使用各通道的 `default_group_ids`。空列表关闭群转发。每个通道的每个会话独立记录游标和发送额度。
 
 插件把日志摘要交给 Core，每条有独立的 3 秒发送时限。游标保存在 `data/minecraft/log_cursors/`。明确成功或结果未知时推进游标，明确失败时保留原位，后续轮询重试。
 
@@ -1296,7 +1281,7 @@ https://example.com/article
 /github help
 ```
 
-也可以用 `/gh` 和 `/trending`。每次最多读取榜单中的 50 个文章节点，QQ 最多显示 10 个完整的仓库信息。
+也可以用 `/gh` 和 `/trending`。每次最多读取榜单中的 50 个文章节点，聊天窗口最多显示 10 个完整的仓库信息。
 
 每天 08:30，插件把 `daily` 榜单推送到目标群。先用 `plugins.github.schedules.daily.group_ids`，没写时用 `default_group_ids`。
 
@@ -1415,7 +1400,7 @@ https://example.com/article
 
 浏览时使用选项，先后顺序不影响结果。管理订阅时使用 `feed` 子命令，也可以写成 `订阅 列表|添加|删除`。
 
-每个 QQ 用户的订阅列表都由一个匿名 UUID 标识。它由种子和 QQ 号算出。你可以用 `secrets.plugins.adnmb.uuid` 设置全实例使用的种子，没设时用插件的图片缓存目录作为种子。
+每个用户的订阅列表都由一个匿名 UUID 标识。它由种子和用户标识算出。你可以用 `secrets.plugins.adnmb.uuid` 设置全实例使用的种子，没设时用插件的图片缓存目录作为种子。
 
 > [!WARNING]
 > 没设 `uuid` 时，移动数据目录会改变每个人的订阅身份，原来的订阅列表就看不到了。需要长期保留时，请先设置 `uuid`。
@@ -1514,9 +1499,9 @@ https://example.com/article
 
 每局由 Core Session 保存目标数字、当前范围、次数、历史和难度。输入格式错误不会减少机会。每个人在每个私聊或群里最多有一局，范围和输入限制见 [Guess Number README](../plugins/guess_number/README.md)。
 
-### `qingpet`：QQ 群宠物养成
+### `qingpet`：群聊宠物养成
 
-在群里领养一只宠物，每天喂食、清洁和陪它玩。你也可以训练、探索、装扮，或者和其他群友互动。每个 QQ 群的宠物、用户、背包、经济、社交、活动和交易互不相通。群管理员可以设置功能、创建活动，以及管理参与玩法的群成员。
+在群里领养一只宠物，每天喂食、清洁和陪它玩。你也可以训练、探索、装扮，或者和其他群友互动。每个群的宠物、用户、背包、经济、社交、活动和交易互不相通。群管理员可以设置功能、创建活动，以及管理参与玩法的群成员。
 
 先在群里试试：
 
@@ -1550,14 +1535,14 @@ https://example.com/article
 ```text
 /宠物 商店|背包|购买|使用 ...
 /宠物 装扮 <商店|查看|购买|穿戴|卸下> ...
-/宠物 查看|互访|摸摸|送礼|留言 @QQ号 ...
+/宠物 查看|互访|摸摸|送礼|留言 @用户标识 ...
 /宠物 排行 [care_score|intimacy|experience|coins]
 /宠物 游戏 <猜拳|骰子|赛跑> ...
 /宠物 任务 [领取] [群号]
 /宠物 群任务 [领取]
 /宠物 title
 /宠物 活动 [领取 <活动ID>]
-/宠物 展示 [投票 @QQ号]
+/宠物 展示 [投票 @用户标识]
 ```
 
 **交易与管理**
@@ -1566,7 +1551,7 @@ https://example.com/article
 /宠物 交易 <列表|挂单|购买|撤单> ...
 /宠物 管理 <开启|关闭>
 /宠物 管理 配置 <查看|设置> ...
-/宠物 管理 <重置|删除|封禁|解封> @QQ号 ...
+/宠物 管理 <重置|删除|封禁|解封> @用户标识 ...
 /宠物 管理 日志|统计
 /宠物 管理 活动 创建 ...
 /宠物 管理 公告 <展示会|结束展示会> ...
@@ -1601,7 +1586,7 @@ echo 在清单里设置 `max_args_length: 3000`。Core 在调用插件前检查�
 这个示例插件让你在私聊里托小青给别人带句话。它按[接入一个新来源](03-plugin-development.md#接入一个新来源)里的三件事编写，随仓库发行，但默认不加载（`plugin.json` 的 `enabled` 是 `false`）。
 
 ```text
-/relay send <QQ号> <内容>
+/relay send <用户标识> <内容>
 /relay list
 /带话 ...
 ```
@@ -1609,7 +1594,7 @@ echo 在清单里设置 `max_args_length: 3000`。Core 在调用插件前检查�
 - `send` 先保存这句话，再递进对方的主动素材账本，让小青在私聊里找机会说。账本关着时，只保存内容。它的 `effect` 是 `send`，没人在场的定时任务执行它前，会先等主人同意。
 - `list` 让收件人自己查看。它的 `effect` 是 `read`，可以直接执行。
 
-对方私聊重置后，带给他的话也会删除。数据在 `data/example_source/notes/u<QQ号>.json`。启用方法见 [Example Source README](../plugins/example_source/README.md)。
+对方私聊重置后，带给他的话也会删除。数据在 `data/example_source/notes/u-2-qq-gezdg.json`。启用方法见 [Example Source README](../plugins/example_source/README.md)。
 
 ---
 
@@ -1629,6 +1614,8 @@ echo 在清单里设置 `max_args_length: 3000`。Core 在调用插件前检查�
 | `bot_core` | `/help`、`/h`、`/帮助`、`/commands`、`/命令目录`、`/catalog` | 公开 | 私聊、群聊 |
 | `bot_core` | `/reload`、`/重载` | Bot 管理员 | 私聊、群聊 |
 | `bot_core` | `/plugins`、`/插件` | 公开 | 私聊、群聊 |
+| `bot_core` | `/link` | 公开 | 私聊 |
+| `bot_core` | `/unlink` | 公开 | 私聊 |
 | `bot_core` | `/闭嘴`、`/shutup`、`/mute`、`/安静` | Bot 管理员 | 群聊 |
 | `bot_core` | `/说话`、`/speak`、`/unmute` | Bot 管理员 | 群聊 |
 | `bot_core` | `/set_secret`、`/setsecret`、`/设置密钥` | Bot 管理员 | 私聊 |
@@ -1678,7 +1665,7 @@ echo 在清单里设置 `max_args_length: 3000`。Core 在调用插件前检查�
 | `xiaoai` | `/xiaoai`、`/小爱`、`/米家` | Bot 管理员 | 私聊 |
 | `xiaoqing_agent` | `/agent` | 公开（工具按发起人权限） | 私聊、群聊 |
 | `xiaoqing_chat` | `/xc` | 公开 | 私聊、群聊 |
-| `xiaoqing_chat` | `/qq` | Bot 管理员 | 私聊 |
+| `xiaoqing_chat` | `/channel` | Bot 管理员 | 私聊 |
 | `xiaoqing_companion` | `/companion`、`/主动` | 公开（群里开关本群的账本要群管理员） | 私聊、群聊 |
 | `xiaoqing_life` | `/life` | Bot 管理员 | 私聊、群聊 |
 | `xiaoqing_memory` | `/mem` | Bot 管理员 | 私聊 |
@@ -1695,14 +1682,14 @@ echo 在清单里设置 `max_args_length: 3000`。Core 在调用插件前检查�
 |---|---|
 | `broadcast` | 把同一条结果发到这个任务的全部目标群 |
 | `targeted` | 插件逐条指定发到哪个群或私聊。群必须在这个任务的目标群里 |
-| `reply` | 插件逐条发回当初收到请求的会话 |
+| `reply` | 回原会话。私聊保存原端与 `reply_owner`，归属失效时停止交付 |
 | `silent` | 只执行任务，不发消息 |
 
 `broadcast` 和 `targeted` 使用同一份目标群设置，按下面的顺序选用第一份：
 
 1. 部署配置的 `plugins.<插件名>.schedules.<任务 ID>.group_ids`。写空列表时，这个任务不会发到任何群。
 2. 任务条目里的 `group_ids`。
-3. 全局 `default_group_ids`。
+3. 各通道的 `default_group_ids`。
 
 例如，只把 APOD 发到一个群，可以在 `config/config.json` 里这样写：
 
@@ -1712,7 +1699,7 @@ echo 在清单里设置 `max_args_length: 3000`。Core 在调用插件前检查�
     "apod": {
       "schedules": {
         "apod_daily": {
-          "group_ids": [123456789]
+          "group_ids": ["qq:123456789"]
         }
       }
     }
@@ -1776,7 +1763,7 @@ data/<plugin_name>/
 
 | 类型 | 示例 | 备份重点 |
 |---|---|---|
-| SQLite | Pendo、QingPet | 主库、WAL（最近写入的数据）和 SHM（共享状态）文件要一致，备份后检查数据库是否完整 |
+| SQLite | Pendo、QingPet | 身份合并使用 `DELETE` 回滚日志模式。备份使用 SQLite 接口并验证完整性 |
 | 原子 JSON（先写好再整体替换） | Chat、Smalltalk、CHIME、Earthquake | 主文件、备份与隔离副本。普通 JSON 常用 `.bak`，Earthquake 用检查点，损坏文件可能带 `*.corrupt-*` |
 | 媒体缓存 | APOD、Twitter、URL Parser、Color、Voice | 按容量和保留时间（TTL）决定要不要备份。恢复后要能识别文件是否对应原内容，缺少时也能重新获取或生成 |
 | 会话与制品 | Codex、QingSSH | 索引、对话、归档和任务输出一起备份 |
@@ -1785,7 +1772,7 @@ data/<plugin_name>/
 源码、公开配置、密钥、业务数据和日志要分别发布或备份。同步源码不会代替数据备份。
 
 > [!WARNING]
-> 小青还在运行时，不要只复制正在使用的 `.db` 文件，否则可能漏掉 WAL 里的最新数据。请使用 SQLite 的备份接口生成一致的副本。
+> 使用 SQLite 备份接口取得一致快照。旧实例的 WAL 文件可能仍有刚提交的数据。
 
 ---
 

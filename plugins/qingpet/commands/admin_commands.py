@@ -2,25 +2,26 @@
 
 import re
 
-from core.args import parse_int
+from core.sdk.args import parse_int
 
 from ..services.admin_service import log_admin_operation, set_group_config
 from ..services.database import Database
 from ..services.economy_service import EconomyService
 from ..services.social_service import SocialService
 from ..utils.constants import PET_ACTION_LABELS, PET_SHOW_CONFIG
-from .parsing import parse_target_qq, split_first_word
+from . import parse_target_user, split_first_word
 
 _ACTIVITY_TYPES   = tuple(PET_ACTION_LABELS)
-_CONFIRMED_TARGET = re.compile(r"@?(\d+)(?:\s+(确认|confirm))?", re.IGNORECASE)
+_CONFIRMED_TARGET = re.compile(r"(\S+)(?:\s+(确认|confirm))?", re.IGNORECASE)
 
 
 def _parse_confirmed_target(args: str) -> tuple[str, bool] | None:
-    """解析破坏性命令的 ``@QQ号 [确认]``；返回 (QQ号, 是否带了确认词)，格式不对返回 ``None``。"""
+    """解析破坏性命令的 ``@用户标识 [确认]``；返回 (用户标识, 是否带了确认词)，格式不对返回 ``None``。"""
     match = _CONFIRMED_TARGET.fullmatch(args.strip())
     if match is None:
         return None
-    return match.group(1), match.group(2) is not None
+    target = parse_target_user(match.group(1))
+    return (target, match.group(2) is not None) if target else None
 
 
 def handle_manage_enable(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
@@ -30,7 +31,7 @@ def handle_manage_enable(user_id: str, group_id: int, args: str, db: Database) -
 
     if db.update_group_config_field(group_id, "enabled", True):
         log_admin_operation(db, group_id, user_id, "ENABLE", "启用插件")
-        return True, f"✅ 宠物插件已在群 {group_id} 中启用"
+        return True, f"✅ 宠物插件已在群 {db.group_label(group_id)} 中启用"
     return False, "启用失败"
 
 
@@ -41,7 +42,7 @@ def handle_manage_disable(user_id: str, group_id: int, args: str, db: Database) 
 
     if db.update_group_config_field(group_id, "enabled", False):
         log_admin_operation(db, group_id, user_id, "DISABLE", "禁用插件")
-        return True, f"✅ 宠物插件已在群 {group_id} 中禁用"
+        return True, f"✅ 宠物插件已在群 {db.group_label(group_id)} 中禁用"
     return False, "禁用失败"
 
 
@@ -52,7 +53,7 @@ def handle_manage_config(user_id: str, group_id: int, args: str, db: Database) -
     if not raw_args or raw_args == "查看":
         config = db.get_group_config(group_id)
         lines  = [
-            f"⚙️ 群配置 ({config.group_id})",
+            f"⚙️ 群配置 ({db.group_label(config.group_id)})",
             "",
             f"• 插件状态: {'启用' if config.enabled else '禁用'}",
             f"• 经济倍率: {config.economy_multiplier}x",
@@ -88,7 +89,7 @@ def handle_manage_reset(user_id: str, group_id: int, args: str, db: Database) ->
 
     parsed = _parse_confirmed_target(args)
     if parsed is None:
-        return False, "格式错误\n用法: /宠物 管理 重置 @QQ号"
+        return False, "格式错误\n用法: /宠物 管理 重置 @用户标识"
 
     target_user_id, confirmed = parsed
     if not confirmed:
@@ -106,12 +107,14 @@ def handle_manage_reset(user_id: str, group_id: int, args: str, db: Database) ->
 def handle_manage_ban(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     """经管理员授权后在当前群封禁用户。"""
 
-    match = re.fullmatch(r"@?(\d+)\s+([1-9]\d*)", args.strip())
-    if not match:
-        return False, "格式错误\n用法: /宠物 管理 封禁 @QQ号 <天数>\n用法: /宠物 管理 解封 @QQ号"
+    match = re.fullmatch(r"(\S+)\s+([1-9]\d*)", args.strip())
+    if not match or not (target_user_id := parse_target_user(match.group(1))):
+        return (
+            False,
+            "格式错误\n用法: /宠物 管理 封禁 @用户标识 <天数>\n用法: /宠物 管理 解封 @用户标识",
+        )
 
-    target_user_id = match.group(1)
-    days           = int(match.group(2))
+    days = int(match.group(2))
 
     if db.admin_set_ban_atomic(target_user_id, group_id, user_id, days=days):
         return True, f"✅ 用户 {target_user_id} 已被封禁 {days} 天"
@@ -121,9 +124,9 @@ def handle_manage_ban(user_id: str, group_id: int, args: str, db: Database) -> t
 def handle_manage_unban(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     """经管理员授权后解除当前群的用户封禁。"""
 
-    target_user_id = parse_target_qq(args)
+    target_user_id = parse_target_user(args)
     if target_user_id is None:
-        return False, "格式错误\n用法: /宠物 管理 解封 @QQ号"
+        return False, "格式错误\n用法: /宠物 管理 解封 @用户标识"
 
     if db.admin_set_ban_atomic(target_user_id, group_id, user_id, days=None):
         return True, f"✅ 用户 {target_user_id} 已解封"
@@ -202,7 +205,7 @@ def handle_manage_delete(user_id: str, group_id: int, args: str, db: Database) -
 
     parsed = _parse_confirmed_target(args)
     if parsed is None:
-        return False, "格式错误\n用法: /宠物 管理 删除 @QQ号"
+        return False, "格式错误\n用法: /宠物 管理 删除 @用户标识"
 
     target_user_id, confirmed = parsed
     if not confirmed:
@@ -240,7 +243,7 @@ def handle_manage_announce(
             return True, (
                 f"🏆 {title} 已开启！\n\n"
                 f"持续时间: {PET_SHOW_CONFIG['duration_hours']}小时\n"
-                f"投票: /宠物 展示 投票 @QQ号\n"
+                f"投票: /宠物 展示 投票 @用户标识\n"
                 f"每人最多{PET_SHOW_CONFIG['max_votes_per_user']}票"
             )
         return False, "开启失败"

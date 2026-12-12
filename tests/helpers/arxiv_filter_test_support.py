@@ -64,11 +64,7 @@ def install_fake_encoder(monkeypatch, vectors=None):
 
 
 def write_knn_model(
-    model_dir: Path,
-    *,
-    threshold: float = 0.5,
-    version: int     = 1,
-    input_mode: str  = "title_abstract",
+    model_dir: Path, *, threshold: float = 0.5, version: int = 1, input_mode: str = "title_abstract"
 ) -> None:
     """写出一个能被真实 k-NN 后端加载的最小模型：兴趣库只有 [1, 0] 一条。"""
 
@@ -109,9 +105,7 @@ def listing_html(list_date: str, titles: Sequence[str]) -> bytes:
 
 
 def use_plugin_config(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    config: Mapping[str, object],
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: Mapping[str, object]
 ) -> Path:
     """让真实的 ``load_plugin_config`` 读取临时目录里的 config.json。
 
@@ -157,6 +151,5 @@ class ArxivWorld:
         if self.request_error is not None:
             raise self.request_error
         return html_response(
-            body         = listing_html(self.list_date, self.titles),
-            content_type = "text/html; charset=UTF-8",
+            body=listing_html(self.list_date, self.titles), content_type="text/html; charset=UTF-8"
         )

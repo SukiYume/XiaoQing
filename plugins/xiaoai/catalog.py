@@ -11,9 +11,9 @@ from collections import Counter
 from copy import deepcopy
 from typing import Any
 
-from core.atomic_store import keyed_path_lock
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
+from core.shared.atomic_store import keyed_path_lock
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
 
 from .client import SPEC_ROOT, BridgeError, fetch_spec, request_json, write_json
 from .feeding import adapt

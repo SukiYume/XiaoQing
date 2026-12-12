@@ -78,6 +78,8 @@ def private_needles(config_dir: Path = CONFIG_DIR) -> dict[str, str]:
         text = str(value).strip()
         if text in public:
             continue
+        if re.fullmatch(r"[a-z0-9_-]+:[0-9]{6,}", text):
+            text = text.partition(":")[2]
         if (isinstance(value, str) and len(text) >= _MIN_SECRET) or _LONG_ID_RE.match(text):
             needles[f"secrets.{path}"] = text
     for path, value in _leaves(_read_json(config_dir / "config.json")):
@@ -86,6 +88,8 @@ def private_needles(config_dir: Path = CONFIG_DIR) -> dict[str, str]:
         text = str(value).strip()
         if text in public:
             continue
+        if re.fullmatch(r"[a-z0-9_-]+:[0-9]{6,}", text):
+            text = text.partition(":")[2]
         if _LONG_ID_RE.match(text):
             needles[f"config.{path}"] = text
         for root, home in _HOME_RE.findall(text):

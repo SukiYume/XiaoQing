@@ -1,7 +1,6 @@
 """管理员可修改的群配置校验与操作审计日志。"""
 
-from ..models import OperationLog
-from ..models.config import MAX_MULTIPLIER, MIN_MULTIPLIER
+from ..models import MAX_MULTIPLIER, MIN_MULTIPLIER, OperationLog
 from .database import Database
 
 _MULTIPLIER_KEYS = frozenset({"economy_multiplier", "decay_multiplier"})

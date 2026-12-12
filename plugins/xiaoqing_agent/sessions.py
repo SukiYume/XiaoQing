@@ -16,12 +16,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import keyed_path_lock
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
-from core.plugin_base import atomic_write_text
+from core.sdk.address import owner_scope, parse_scope
+from core.sdk.plugin_base import atomic_write_text
+from core.shared.atomic_store import keyed_path_lock
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
 
-from .tasks import CHAT_KEY_RE, ChatRef, run_locked
+from .tasks import ChatRef, run_locked
 
 log = logging.getLogger(__name__)
 
@@ -117,9 +118,10 @@ class SessionStore:
         self._lock = asyncio.Lock()
 
     def _path(self, chat: ChatRef) -> Path:
-        if not CHAT_KEY_RE.fullmatch(chat.key):
-            raise ValueError("invalid chat key")
-        return self.root / f"{chat.key}-{chat.user_id}.json"
+        return self.owner_path(chat.key, owner_scope(chat.owner))
+
+    def owner_path(self, chat_key: str, actor: str) -> Path:
+        return self.root / chat_key / f"{actor}.json"
 
     def _read(self, path: Path) -> tuple[Session | None, int]:
         """返回文件里的会话（没有或已清空为 ``None``）和文件的修订号。
@@ -190,24 +192,22 @@ class SessionStore:
     async def forget(self, chat_key: str) -> None:
         """删掉一个会话里每位发起人的办事会话文件（群里是这个群的每个人，私聊是他本人）。"""
 
-        if not CHAT_KEY_RE.fullmatch(chat_key):
-            raise ValueError("invalid chat key")
+        parse_scope(chat_key)
 
         def wipe() -> None:
-            for path in self.root.glob(f"{chat_key}-*.json"):
+            folder = self.root / chat_key
+            if not folder.exists():
+                return
+            for path in folder.glob("*.json"):
                 with keyed_path_lock(path):
                     path.unlink(missing_ok=True)
+            folder.rmdir()
 
         async with self._lock:
             await to_thread_owned(wipe)
 
     async def append(
-        self,
-        chat: ChatRef,
-        base: Session,
-        turn: dict[str, Any],
-        *,
-        max_turns: int,
+        self, chat: ChatRef, base: Session, turn: dict[str, Any], *, max_turns: int
     ) -> None:
         """把这次任务的一轮接到会话后面。
 

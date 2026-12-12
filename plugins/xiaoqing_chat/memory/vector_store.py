@@ -15,8 +15,8 @@ from typing import Any, TypeAlias, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from core.atomic_store import AtomicJsonStore, atomic_write_bytes
-from core.plugin_base import write_json
+from core.sdk.plugin_base import write_json
+from core.shared.atomic_store import AtomicJsonStore, atomic_write_bytes
 
 _RE_WS                = re.compile(r"\s+")
 FloatArray: TypeAlias = NDArray[np.float32]
@@ -44,10 +44,7 @@ def _docs_content_digest(docs: Sequence[VectorDoc]) -> str:
 
 
 def _validate_cached_matrix(
-    matrix: object,
-    *,
-    expected_rows: int,
-    expected_dim: int,
+    matrix: object, *, expected_rows: int, expected_dim: int
 ) -> FloatArray | None:
     if not isinstance(matrix, np.ndarray):
         return None
@@ -203,9 +200,7 @@ class VectorStore:
                     ):
                         return
                     self._matrix = _validate_cached_matrix(
-                        npz["matrix"],
-                        expected_rows = len(self._docs),
-                        expected_dim  = self._dim,
+                        npz["matrix"], expected_rows=len(self._docs), expected_dim=self._dim
                     )
                     if self._matrix is not None:
                         self._rows = [row.copy() for row in self._matrix]
@@ -246,10 +241,7 @@ def write_vector_store_files(
         write_json(docs_path, docs_payload)
     buffer = io.BytesIO()
     np.savez_compressed(
-        buffer,
-        dim         = np.int32(dim),
-        matrix      = matrix,
-        docs_digest = np.asarray(_docs_content_digest(docs)),
+        buffer, dim=np.int32(dim), matrix=matrix, docs_digest=np.asarray(_docs_content_digest(docs))
     )
     atomic_write_bytes(npz_path, buffer.getvalue())
 

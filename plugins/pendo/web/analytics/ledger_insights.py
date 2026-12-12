@@ -117,9 +117,7 @@ def _query_scalar(conn: sqlite3.Connection, sql: str, params: SqlParams) -> floa
 
 
 def _query_bounds(
-    conn: sqlite3.Connection,
-    where: list[str],
-    params: SqlParams,
+    conn: sqlite3.Connection, where: list[str], params: SqlParams
 ) -> tuple[str | None, str | None]:
     """读取筛选结果中有日期账目的首末日期。"""
 
@@ -169,9 +167,7 @@ def _build_period_delta(
         previous_start = previous_end - timedelta(days=span_days - 1)
 
     previous_filters = replace(
-        filters,
-        start_date = previous_start.isoformat(),
-        end_date   = previous_end.isoformat(),
+        filters, start_date=previous_start.isoformat(), end_date=previous_end.isoformat()
     )
     previous_where, previous_params = build_ledger_where(previous_filters)
     previous_total = _query_scalar(
@@ -185,9 +181,7 @@ def _build_period_delta(
 
 
 def _build_focus_details(
-    conn: sqlite3.Connection,
-    filters: LedgerFilters,
-    focus_total: float,
+    conn: sqlite3.Connection, filters: LedgerFilters, focus_total: float
 ) -> tuple[BucketMode, list[JsonObject], list[JsonObject], list[JsonObject]]:
     """生成当前焦点类型的补零趋势、分类占比和 K 线数据。"""
 
@@ -354,21 +348,12 @@ def build_ledger_insights(
     focus_total = round(totals_by_type.get(focus_transaction_type, 0.0), 2)
     focus_count = counts_by_type.get(focus_transaction_type, 0)
     focus_filters = replace(filters, transaction_type=focus_transaction_type)
-    bucket_mode, trend, categories, candles = _build_focus_details(
-        conn,
-        focus_filters,
-        focus_total,
-    )
+    bucket_mode, trend, categories, candles = _build_focus_details(conn, focus_filters, focus_total)
     delta, first_occurrence = _build_period_delta(
-        conn,
-        focus_filters,
-        focus_total,
-        normalized_compare_mode,
+        conn, focus_filters, focus_total, normalized_compare_mode
     )
     peak_bucket = max(
-        (point for point in trend if point["count"]),
-        key     = lambda point: point["total"],
-        default = None,
+        (point for point in trend if point["count"]), key=lambda point: point["total"], default=None
     )
 
     expense_total   = round(totals_by_type.get("expense", 0.0), 2)

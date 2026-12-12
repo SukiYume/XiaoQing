@@ -11,12 +11,12 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, cast
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from .media.emoji_library import mark_emoji_used_by_hash
 from .media.event_media import render_event_media
 from .media.models import RenderedMedia
-from .media.qq_face_catalog import mark_qq_face_used_by_id
+from .media.sticker_catalog import mark_sticker_used_by_id
 from .media_registry import normalize_media_refs, upsert_registered_media_items
 from .message_parts import (
     build_text_message_parts,
@@ -24,46 +24,13 @@ from .message_parts import (
     normalize_message_parts,
     replace_message_media_parts,
 )
-from .smalltalk_models import GeneratedSmalltalkTurn
+from .reply_payload import GeneratedSmalltalkTurn
 from .task_scheduler import schedule_media_registry_flush
 
 if TYPE_CHECKING:
     from .runtime_state import ChatRuntime, ChatRuntimeState
 
 log = logging.getLogger(__name__)
-
-
-def _first_media_part(
-    parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None,
-) -> dict[str, Any] | None:
-    for part in normalize_message_parts(parts):
-        if is_media_part(part):
-            return dict(part)
-    return None
-
-
-def _drop_empty(detail: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in detail.items() if value}
-
-
-def media_action_detail(
-    parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """从结算后的结构化内容生成行动历史媒体摘要。"""
-
-    part = _first_media_part(parts)
-    if not part:
-        return {}
-    return _drop_empty(
-        {
-            "media_kind"   : str(part.get("kind", "") or ""),
-            "media_marker" : str(part.get("marker", "") or ""),
-            "media_mode"   : str(part.get("mode", "") or ""),
-            "media_hash"   : str(part.get("media_hash", "") or ""),
-            "media_key"    : str(part.get("media_key", "") or ""),
-            "media_face_id": str(part.get("face_id", "") or ""),
-        }
-    )
 
 
 def _serialize_rendered_media_items(
@@ -73,25 +40,18 @@ def _serialize_rendered_media_items(
 
     serialized: list[dict[str, Any]] = []
     for item in rendered_items:
-        marker       = str(item.marker or "").strip()
-        description  = str(item.description or "").strip()
-        media_hash   = str(item.media_hash or "").strip()
-        kind         = str(item.kind or "").strip()
-        face_id      = str(item.face_id or "").strip()
-        emotion_tags = [str(tag).strip() for tag in (item.emotion_tags or ()) if str(tag).strip()]
-        payload      = _drop_empty(
-            {
-                "kind"        : kind,
-                "media_hash"  : media_hash,
-                "face_id"     : face_id,
-                "marker"      : marker,
-                "description" : description,
-                "emotion_tags": emotion_tags,
-                "file_path"   : str(item.cached_path) if item.cached_path is not None else "",
-            }
-        )
-        if kind == "qq_face" and description:
-            payload["label"] = description
+        fields = {
+            "kind"        : item.kind.strip(),
+            "media_hash"  : item.media_hash.strip(),
+            "face_id"     : item.face_id.strip(),
+            "marker"      : item.marker.strip(),
+            "description" : item.description.strip(),
+            "emotion_tags": [tag.strip() for tag in item.emotion_tags if tag.strip()],
+            "file_path"   : str(item.cached_path) if item.cached_path else "",
+        }
+        payload = {key: value for key, value in fields.items() if value}
+        if payload.get("kind") == "builtin_sticker" and "description" in payload:
+            payload["label"] = payload["description"]
         if payload:
             serialized.append(payload)
     return serialized
@@ -131,8 +91,7 @@ def sync_message_parts_to_registry(
     media_items = normalize_media_refs([part for part in normalized_parts if is_media_part(part)])
     media_store = state.media_store
     synced_media_items = cast(
-        list[dict[str, Any]],
-        upsert_registered_media_items(media_items, store=media_store),
+        list[dict[str, Any]], upsert_registered_media_items(media_items, store=media_store)
     )
     if media_items and media_store.is_dirty():
         # 刷盘属于旁路维护；调度失败不能让已经生成的回复消失。
@@ -144,17 +103,12 @@ def sync_message_parts_to_registry(
             )
     return cast(
         tuple[dict[str, Any], ...],
-        replace_message_media_parts(
-            normalized_parts,
-            synced_media_items,
-            store=media_store,
-        ),
+        replace_message_media_parts(normalized_parts, synced_media_items, store=media_store),
     )
 
 
 def prefix_reply_parts(
-    parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None,
-    prefix_text: str,
+    parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None, prefix_text: str
 ) -> tuple[dict[str, Any], ...]:
     """把发送层前缀并入首个文本 part，保持媒体的原始相对顺序。"""
 
@@ -220,14 +174,14 @@ def mark_reply_media_used(context, reply_parts) -> None:
                 log.warning(
                     LogEvent("media.bookkeeping.failed", operation="mark_emoji_hash", error=exc)
                 )
-        elif part["kind"] == "qq_face":
+        elif part["kind"] == "builtin_sticker":
             try:
-                mark_qq_face_used_by_id(
+                mark_sticker_used_by_id(
                     context,
                     str(part.get("face_id", "") or ""),
                     label=str(part.get("label", "") or ""),
                 )
             except Exception as exc:
                 log.warning(
-                    LogEvent("media.bookkeeping.failed", operation="mark_qq_face_id", error=exc)
+                    LogEvent("media.bookkeeping.failed", operation="mark_sticker_id", error=exc)
                 )

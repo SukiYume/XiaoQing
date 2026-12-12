@@ -2,7 +2,7 @@
 
 中文 | [English](en/pendo-scriptable-widget.md)
 
-把 Pendo 的近期日程、待办、账目和笔记放到 iPhone 主屏上，不用先打开网页也能看到。开始前，请准备好 Scriptable、一个手机能访问的 Pendo Web 地址，并在 QQ 私聊中领取个人只读令牌（Widget Token）。
+把 Pendo 的近期日程、待办、账目和笔记放到 iPhone 主屏上，不用先打开网页也能看到。开始前，请准备好 Scriptable、一个手机能访问的 Pendo Web 地址，并在私聊中领取个人只读令牌（Widget Token）。
 
 > [!TIP]
 > 第一次安装，直接按 [iPhone 设置](#iphone-设置) 从第 1 步做到最后。想让日程也出现在系统日历里，再看[订阅 Pendo 日历](#订阅-pendo-日历)。下面两节说明接口、令牌权限和令牌管理。
@@ -36,7 +36,7 @@ Widget Token 是只读的 Bearer 凭据，只能读取上表中的小组件接�
 
 ### 生成 Token
 
-第一次使用，或旧 Token 失效时，在 QQ 私聊中发送：
+第一次使用，或旧 Token 失效时，在私聊中发送：
 
 ```text
 /pendo web widget-token
@@ -49,7 +49,7 @@ Widget Token 是只读的 Bearer 凭据，只能读取上表中的小组件接�
 
 ### 吊销 Token
 
-要停用当前用户所有未过期的 Widget Token，在 QQ 私聊中发送：
+要停用当前用户所有未过期的 Widget Token，在私聊中发送：
 
 ```text
 /pendo web widget-revoke
@@ -72,7 +72,7 @@ const TOKEN = 'PASTE_WIDGET_TOKEN_HERE';
 
 Pendo Web 默认只监听服务器的 `127.0.0.1:12001`。手机上的 `127.0.0.1` 指手机自己，所以不能填它。从局域网或公网访问时，需要使用 TLS 反向代理，具体要求见 [Pendo 插件 README](../plugins/pendo/README.md)。
 
-`TOKEN` 填 `/pendo web widget-token` 返回的完整值，不要带消息里的其他文字。看到 HTTP 401，或提示 Widget Token 已失效或被吊销时，在 QQ 私聊中生成新 Token，再替换脚本顶部的 `TOKEN`。
+`TOKEN` 填 `/pendo web widget-token` 返回的完整值，不要带消息里的其他文字。看到 HTTP 401，或提示 Widget Token 已失效或被吊销时，在私聊中生成新 Token，再替换脚本顶部的 `TOKEN`。
 
 ---
 
@@ -103,7 +103,7 @@ iPad 的两种超大尺寸使用 `large` 的四区布局。在锁屏上，圆形
 按下面的步骤，从脚本设置做到主屏显示：
 
 1. 在 iPhone 上安装 Scriptable。
-2. 在 QQ 私聊中发送 `/pendo web widget-token`，复制小青返回的完整 Token。
+2. 在私聊中发送 `/pendo web widget-token`，复制小青返回的完整 Token。
 3. 打开 Scriptable，新建一个脚本并命名为 `pendo_widget`，再粘贴完整的 `pendo_widget.js`。
 4. 在脚本顶部设置 `BASE_URL` 和 `TOKEN`，保留 `SYNC_CALENDAR_ENABLED = false`。怎么填写，见 [Scriptable 脚本](#scriptable-脚本)。
 5. 在 Scriptable App 内运行脚本。看到大号预览和 Pendo 内容后，再继续。如果出现“组件加载失败”，先按下面显示的原因检查地址或 Token。

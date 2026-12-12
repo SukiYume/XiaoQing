@@ -1,4 +1,4 @@
-"""聊天记录的只读视图：``/qq look`` 和 agent 的 ``chat.history`` 服务共用。
+"""聊天记录的只读视图：``/channel look`` 和 agent 的 ``chat.history`` 服务共用。
 
 看到的就是小青当时记下的：图片带着识图描述，还在本机的图片给出文件路径。agent 只能看发起人
 所在的会话，会话由 Core 写进载荷；这里只按条数、关键词、发言人和“只看带图的”筛选。
@@ -13,13 +13,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from core.args import parse_int
+from core.sdk.args import parse_int
 
+from .life.schedule import format_local
 from .media.sources import figures_inbox_dir
 from .memory.memory import StoredMessage, history_order_key
 from .message_parts import render_stored_message
 from .runtime_state import bound_state
-from .utils.wall_clock import format_local
 
 _IMAGE_KINDS = frozenset({"image", "emoji"})
 # 一条消息连同图片描述最多显示这么多字；截图的识图描述常有几百字。
@@ -91,10 +91,10 @@ def page_cursor(history: Sequence[StoredMessage], index: int) -> str:
     return f"{index}@{_fingerprint(history[index])}"
 
 
-def _cursor_end(history: Sequence[StoredMessage], before: Any) -> int:
+def _cursor_end(history: Sequence[StoredMessage], before: Any, route: str = "") -> int:
     """``before`` 指向的那条记录的位置（只看它之前的）；认不出时抛出 ``ValueError``。
 
-    ``before`` 是翻页位置（``序号@指纹``），或某条消息的 QQ 消息 ID。存档滚动或重载后
+    ``before`` 是翻页位置（``序号@指纹``），或某条消息的消息 ID。存档滚动或重载后
     按指纹在当前存档定位。
     """
 
@@ -109,7 +109,7 @@ def _cursor_end(history: Sequence[StoredMessage], before: Any) -> int:
                 return position
         raise ValueError(f"翻页位置 {token} 已失效，请不带 before 重新查。")
     for position, message in enumerate(history):
-        if token in {str(remote) for remote in message.remote_ids()}:
+        if message.from_route(route) and token in {str(remote) for remote in message.remote_ids()}:
             return position
     raise ValueError(f"本会话没有消息 ID 为 {token} 的记录。")
 
@@ -135,7 +135,11 @@ def _select(
     images_only = payload.get("images_only") is True
     before      = payload.get("before")
     try:
-        end = _cursor_end(history, before) if before not in (None, "") else len(history)
+        end = (
+            _cursor_end(history, before, payload.get("route", ""))
+            if before not in (None, "")
+            else len(history)
+        )
     except ValueError as exc:
         return {"total": len(history), "matched": 0, "messages": [], "error": str(exc)}
     matched = [
@@ -181,5 +185,13 @@ async def read_history(payload: dict[str, Any], context: Any) -> dict[str, Any]:
     history = await bound_state(context).memory_store.get_async(chat)
     inbox   = figures_inbox_dir(context).resolve()
     # 逐张图片确认文件还在要碰磁盘，放到事件循环之外。
-    result = await asyncio.to_thread(_select, history, payload, inbox)
+    result = await asyncio.to_thread(
+        _select,
+        history,
+        {
+            **payload,
+            "route": getattr(getattr(context, "principal", None), "conversation_scope", ""),
+        },
+        inbox,
+    )
     return {"chat": chat, **result}

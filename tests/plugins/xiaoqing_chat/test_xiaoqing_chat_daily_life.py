@@ -11,23 +11,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import tests.helpers.xiaoqing_chat_test_support as _fixture_support
-from core.message import PluginRequest
+from core.sdk.message import PluginRequest
 from plugins.xiaoqing_chat import handlers
-from plugins.xiaoqing_chat.config.config import (
-    ResponsePostProcessConfig,
-    XiaoQingChatConfig,
-)
+from plugins.xiaoqing_chat.config.config import ResponsePostProcessConfig, XiaoQingChatConfig
 from plugins.xiaoqing_chat.life import daily_life
 from plugins.xiaoqing_chat.life import extract as life_extract
-from plugins.xiaoqing_chat.life.daily_life import (
-    DailyLifeStore,
-    DayEvent,
-    DayRecord,
-    today_block,
-)
+from plugins.xiaoqing_chat.life.daily_life import DailyLifeStore, DayEvent, DayRecord, today_block
 from plugins.xiaoqing_chat.llm.postprocess import process_llm_response
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state
+from tests.helpers import group_scope, private_scope
+from tests.helpers.assertions import message_parts
 from tests.helpers.xiaoqing_chat_memory_test_support import (
     MemoryHarness,
     chat_context,
@@ -43,8 +36,6 @@ from tests.helpers.xiaoqing_chat_test_support import (
     settle_chat_background,
     user_message,
 )
-
-mock_context = _fixture_support.mock_context
 
 # 时间都按 Core 配置的时区理解，测试里同样带上时区。
 ZONE = ZoneInfo("Asia/Shanghai")
@@ -76,7 +67,7 @@ def _record(day: str = "2026-10-28") -> DayRecord:
     )
 
 
-def test_today_block_only_reveals_what_already_happened() -> None:
+def test_today_block_only_reveals_what_already_happened():
     block = today_block(_record(), MOMENT)
     assert "早八差点迟到" in block and "糖醋里脊卖完了" in block
     assert "（" not in block.split("\n", 1)[1], "没有细节的旧记录照原样列出"
@@ -85,13 +76,12 @@ def test_today_block_only_reveals_what_already_happened() -> None:
     assert today_block(_record(), datetime(2026, 10, 28, 7, 0, tzinfo=ZONE)) == ""
 
 
-@pytest.mark.asyncio
 async def test_a_chat_turn_arranges_today_once_when_nothing_is_planned_yet(
     mock_context, sample_private_event
-) -> None:
+):
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
     from plugins.xiaoqing_chat.life.daily_life import day_key
-    from plugins.xiaoqing_chat.utils.wall_clock import local_datetime
+    from plugins.xiaoqing_chat.life.schedule import local_datetime
 
     events = [{"at": "00:00", "text": "熬夜看完一集番"}, {"at": "00:01", "text": "泡了碗面"}]
     day = json.dumps({"events": events}, ensure_ascii=False)
@@ -111,13 +101,10 @@ async def test_a_chat_turn_arranges_today_once_when_nothing_is_planned_yet(
     assert len(day_calls) == 1, "今天已经安排过，第二轮不再安排"
 
 
-# ---------------------------------------------------------------- 心境
-
-
 # ---------------------------------------------------------------- 分句气泡
 
 
-def test_unpaired_lenticular_brackets_copied_from_summaries_are_dropped() -> None:
+def test_unpaired_lenticular_brackets_copied_from_summaries_are_dropped():
     cfg = ResponsePostProcessConfig()
     # 实测原样：读图摘要里的【】被抄了半截进回复。
     assert process_llm_response("physlab2026@163.com】【。", cfg, bot_name="小青") == [
@@ -156,8 +143,7 @@ async def _extract(setup, chat_id: str, reply: str, model) -> bool:
     )
 
 
-@pytest.mark.asyncio
-async def test_what_she_says_in_private_stays_there_and_group_words_are_shared(tmp_path) -> None:
+async def test_what_she_says_in_private_stays_there_and_group_words_are_shared(tmp_path):
     state = _state(tmp_path)
 
     def said(*texts: str) -> ScriptedChatModel:
@@ -165,15 +151,22 @@ async def test_what_she_says_in_private_stays_there_and_group_words_are_shared(t
         return ScriptedChatModel(reasoning=json.dumps({"self": rows}, ensure_ascii=False))
 
     assert await _extract(
-        state, "u7", "刚跟你打完电话，现在在宿舍摸鱼", said("刚跟阿梨打完电话", "在宿舍摸鱼")
+        state,
+        private_scope(7),
+        "刚跟你打完电话，现在在宿舍摸鱼",
+        said("刚跟阿梨打完电话", "在宿舍摸鱼"),
     )
-    assert await _extract(state, "g1", "刚下课，在食堂排队", said("在食堂排队"))
+    assert await _extract(state, group_scope(1), "刚下课，在食堂排队", said("在食堂排队"))
     memory = state[1]
     # 私聊里说的只在这个私聊记得；群里说的照旧各处共用
-    assert sorted(await self_texts(memory, "u7")) == sorted(
+    assert sorted(await self_texts(memory, private_scope(7))) == sorted(
         ["刚跟阿梨打完电话", "在宿舍摸鱼", "在食堂排队"]
     )
-    assert await self_texts(memory, "u8") == await self_texts(memory, "g2") == ["在食堂排队"]
+    assert (
+        await self_texts(memory, private_scope(8))
+        == await self_texts(memory, group_scope(2))
+        == ["在食堂排队"]
+    )
 
 
 # ---------------------------------------------------------------- 气泡之间真的停顿
@@ -195,13 +188,11 @@ def _bubble_turn_context(mock_context, reply: str, sent: list, on_send=None):
     return model
 
 
-@pytest.mark.asyncio
 async def test_turn_going_stale_after_a_sent_bubble_records_only_what_went_out(
     mock_context, sample_private_event
-) -> None:
-    from core.interfaces import EVENT_SOURCE_KEY
+):
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
-    from plugins.xiaoqing_chat.memory.local_ids import MAX_REPLY_RECENT_MESSAGES
+    from plugins.xiaoqing_chat.runtime_state import MAX_REPLY_RECENT_MESSAGES
 
     sent: list = []
 
@@ -210,26 +201,29 @@ async def test_turn_going_stale_after_a_sent_bubble_records_only_what_went_out(
         if sent_count == 2:
             for index in range(MAX_REPLY_RECENT_MESSAGES):
                 bound_state(mock_context).memory_store.append(
-                    "u12345", role="user", name="TestUser", user_id=12345, content=f"又一句{index}"
+                    private_scope(12345),
+                    role    = "user",
+                    name    = "TestUser",
+                    user_id = 12345,
+                    content = f"又一句{index}",
                 )
 
-    model = _bubble_turn_context(mock_context, "一\n\n二\n\n三\n\n四", sent, friend_floods_chat)
-    event = chat_message_event(sample_private_event, "你好", **{EVENT_SOURCE_KEY: "upstream_ws"})
+    _bubble_turn_context(mock_context, "一\n\n二\n\n三\n\n四", sent, friend_floods_chat)
+    event = chat_message_event(sample_private_event, "你好", direct_replies=True)
     with patch.object(asyncio, "sleep", AsyncMock()):
         result = await handle_smalltalk(PluginRequest(text="你好", event=event), mock_context)
 
     assert result == []
     assert len(sent) == 2
     # 聊天记录只记发出去的两个气泡，没发出去的最后一个气泡不算她说过。
-    went_out  = [action["params"]["message"][0]["data"]["text"] for action in sent]
-    history   = await bound_state(mock_context).memory_store.get_async("u12345")
+    went_out  = [message_parts(action)[0]["data"]["text"] for action in sent]
+    history   = await bound_state(mock_context).memory_store.get_async(private_scope(12345))
     assistant = [message.content for message in history if message.role == "assistant"]
     assert assistant == ["\n\n".join(went_out)]
     assert "四" not in assistant[0]
-    await settle_chat_background(mock_context, model)
 
 
-def test_event_detail_is_kept_shown_and_survives_reload(tmp_path) -> None:
+def test_event_detail_is_kept_shown_and_survives_reload(tmp_path):
     events = daily_life._parse_events(
         [
             {

@@ -13,11 +13,10 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from core import VERSION
-from core.config import BUNDLED_PERSONA_FILE
-from core.constants import now_in_configured_timezone
-from core.interfaces import PluginContextProtocol, PluginPrincipal
-from core.plugin_base import resolve_bot_name
-from core.router import CommandCatalogNode, command_access
+from core.sdk.interfaces import PluginContextProtocol, PluginPrincipal
+from core.sdk.plugin_base import resolve_bot_name
+from core.sdk.router import CommandCatalogNode, command_access
+from core.shared.constants import BUNDLED_PERSONA_FILE, now_in_configured_timezone
 
 from .tasks import AgentTask, Unattended, describe_record, record_initiator
 
@@ -166,7 +165,10 @@ MEDIA_HISTORY_CHARS = 800
 
 
 def _history_lines(
-    history: Sequence[dict[str, Any]], speaker: int | None, *, media_chars: int = _HISTORY_CHARS
+    history: Sequence[dict[str, Any]],
+    speaker: int | str | None,
+    *,
+    media_chars: int = _HISTORY_CHARS,
 ) -> list[str]:
     """聊天记录逐行列出说话人；发起人本人单独标出，其他人的话只是上下文。"""
 
@@ -185,7 +187,7 @@ def _history_lines(
     return lines
 
 
-def _chat_section(history: Sequence[dict[str, Any]], speaker: int | None) -> str:
+def _chat_section(history: Sequence[dict[str, Any]], speaker: int | str | None) -> str:
     """执行阶段看到的最近聊天；没有可用记录时为空。"""
 
     lines = _history_lines(history, speaker, media_chars=MEDIA_HISTORY_CHARS)
@@ -214,7 +216,7 @@ def build_triage_messages(
     quoted: str                       = "",
     images: int                       = 0,
     capabilities: str                 = "",
-    initiator: int | None             = None,
+    initiator: int | str | None       = None,
     now: str                          = "",
     pending: Sequence[str]            = (),
 ) -> list[dict[str, Any]]:

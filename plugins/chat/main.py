@@ -6,6 +6,7 @@ AI 对话插件 (Coze API)
 import asyncio
 import hashlib
 import logging
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,8 +15,12 @@ from typing import Any
 
 import aiohttp
 
-from core.atomic_store import AtomicJsonStore, keyed_path_lock
-from core.bounded_http import (
+from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, run_sync, segments
+from core.sdk.public_errors import log_public_error
+from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
     BoundedHttpError,
@@ -24,12 +29,9 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.interfaces import PluginContextProtocol
-from core.lifecycle import DeferredCancellation, await_owned_task
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, has_control_characters, run_sync, segments
-from core.public_errors import log_public_error
+from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 log = logging.getLogger(__name__)
 
@@ -54,10 +56,7 @@ _CHAT_STATUSES             = frozenset(
 )
 _PENDING_CHAT_STATUSES = frozenset({"created", "in_progress"})
 _API_SEMAPHORE         = asyncio.Semaphore(2)
-_COZE_BODY_LIMITS      = BodyLimits(
-    max_wire_bytes    = 2 * 1024 * 1024,
-    max_decoded_bytes = 4 * 1024 * 1024,
-)
+_COZE_BODY_LIMITS = BodyLimits(max_wire_bytes=2 * 1024 * 1024, max_decoded_bytes=4 * 1024 * 1024)
 _COZE_JSON_LIMITS = JsonLimits(max_bytes=_COZE_BODY_LIMITS.max_decoded_bytes)
 _QUOTA_LOCK     = asyncio.Lock()
 _QUOTA_FILENAME = "chat_quota.json"
@@ -79,6 +78,25 @@ HELP_TEXT = """
 
 每位用户和全局调用量均受每日额度限制；远端失败不会消耗额度。
 """.strip()
+
+
+_ACTIVE: Counter[tuple[Path, str]] = Counter()
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    path = _quota_path(context)
+    migration.hold_async(_QUOTA_LOCK)
+    if _ACTIVE[path, migration.alias]:
+        raise ValueError("对话额度正在结算，请稍后再绑定。")
+    migration.locks.enter_context(keyed_path_lock(path))
+    raw = AtomicJsonStore(path).read(None, raise_on_error=True)
+    usage = _validated_usage(raw, _business_date(context))
+    users = usage["users"]
+    count = int(users.pop(migration.alias, 0))
+    if count and migration.merge:
+        users[migration.primary] = users.get(migration.primary, 0) + count
+        migration.json(path, usage)
+    return count
 
 
 class ChatQuotaExceeded(RuntimeError):
@@ -129,6 +147,10 @@ class _QuotaReservation:
 
     def commit(self) -> None:
         self.active = False
+        key         = self.path, self.actor
+        _ACTIVE[key] -= 1
+        if not _ACTIVE[key]:
+            del _ACTIVE[key]
 
     async def rollback(self) -> None:
         if not self.active:
@@ -140,7 +162,7 @@ class _QuotaReservation:
                 await run_sync(_rollback_quota_file, self.path, self.window, self.actor)
             finally:
                 # 只有拿到状态锁后才结束预留，避免等待锁时取消导致额度永久泄漏。
-                self.active = False
+                self.commit()
 
 
 def _quota_path(context: PluginContextProtocol) -> Path:
@@ -175,11 +197,7 @@ def _validated_usage(raw: object, window: str) -> dict[str, Any]:
 
 
 def _reserve_quota_file(
-    path: Path,
-    window: str,
-    actor: str,
-    per_user_limit: int,
-    global_limit: int,
+    path: Path, window: str, actor: str, per_user_limit: int, global_limit: int
 ) -> None:
     with keyed_path_lock(path):
         store = AtomicJsonStore(path)
@@ -211,25 +229,14 @@ def _rollback_quota_file(path: Path, window: str, actor: str) -> None:
 
 
 async def _reserve_quota(
-    context: PluginContextProtocol,
-    *,
-    actor: str,
-    per_user_limit: int,
-    global_limit: int,
+    context: PluginContextProtocol, *, actor: str, per_user_limit: int, global_limit: int
 ) -> _QuotaReservation:
     window = _business_date(context)
     path   = _quota_path(context)
     async with _QUOTA_LOCK:
         try:
             pending = asyncio.create_task(
-                run_sync(
-                    _reserve_quota_file,
-                    path,
-                    window,
-                    actor,
-                    per_user_limit,
-                    global_limit,
-                )
+                run_sync(_reserve_quota_file, path, window, actor, per_user_limit, global_limit)
             )
             cancellation = DeferredCancellation()
             await await_owned_task(pending, cancellation)
@@ -240,6 +247,7 @@ async def _reserve_quota(
                 cancellation.raise_if_requested()
         except (OSError, TypeError, ValueError, ChatQuotaStateError) as exc:
             raise ChatQuotaStateError("chat quota state cannot be read or written") from exc
+    _ACTIVE[path, actor] += 1
     return _QuotaReservation(path, window, actor)
 
 
@@ -471,10 +479,7 @@ async def _fetch_coze_messages(
 
 
 async def call_coze_api(
-    query: str,
-    config: Mapping[str, Any],
-    context: PluginContextProtocol,
-    actor_id: int,
+    query: str, config: Mapping[str, Any], context: PluginContextProtocol, actor_id: int | str
 ) -> dict[str, Any] | None:
     """通过 Coze v3 创建对话、轮询完成状态并读取回答消息。"""
 
@@ -496,9 +501,7 @@ async def call_coze_api(
         # Coze v3 的非流式轮询和消息列表接口要求保存本轮历史；不传
         # conversation_id，因此各条 /chat 命令仍是彼此隔离的单轮对话。
         "auto_save_history"  : True,
-        "additional_messages": [
-            {"role": "user", "content": query, "content_type": "text"},
-        ],
+        "additional_messages": [{"role": "user", "content": query, "content_type": "text"}],
     }
     base_request_kwargs: dict[str, Any] = {}
     if proxy:
@@ -608,12 +611,11 @@ def extract_answer(data: object) -> str | None:
 # ============================================================
 
 
-async def _run_chat_query(
-    query: str, actor_id: int | None, context: PluginContextProtocol
-) -> Segments:
+async def _run_chat_query(query: str, context: PluginContextProtocol) -> Segments:
     """按用户主体预留额度，收到答案后提交，失败或取消时回滚。"""
 
-    if actor_id is None:
+    actor_id = context.principal.person_id
+    if not actor_id:
         return segments("❌ 无法确认用户身份，不能使用每日对话额度")
     if len(query) > MAX_QUERY_LENGTH:
         return segments(f"❌ 查询内容过长（{len(query)} 字符），最多支持 {MAX_QUERY_LENGTH} 字符")
@@ -625,26 +627,15 @@ async def _run_chat_query(
 
     quota_config = settings.plugin_config("chat")
     try:
-        per_user_limit = _quota_limit(
-            quota_config,
-            "daily_user_limit",
-            DEFAULT_DAILY_USER_LIMIT,
-        )
-        global_limit = _quota_limit(
-            quota_config,
-            "daily_global_limit",
-            DEFAULT_DAILY_GLOBAL_LIMIT,
-        )
+        per_user_limit = _quota_limit(quota_config, "daily_user_limit", DEFAULT_DAILY_USER_LIMIT)
+        global_limit = _quota_limit(quota_config, "daily_global_limit", DEFAULT_DAILY_GLOBAL_LIMIT)
     except ValueError as exc:
         return segments(f"❌ 配置错误: {exc}")
 
     log.info(LogEvent("query.accepted", query_length=len(query)))
     try:
         reservation = await _reserve_quota(
-            context,
-            actor          = str(actor_id),
-            per_user_limit = per_user_limit,
-            global_limit   = global_limit,
+            context, actor=str(actor_id), per_user_limit=per_user_limit, global_limit=global_limit
         )
     except ChatQuotaExceeded:
         return segments("❌ 今日 AI 对话额度已用完")
@@ -685,16 +676,13 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             return segments(HELP_TEXT)
         return segments("❌ help 子命令不接受额外参数\n用法: /chat help")
 
-    return await _run_chat_query(query, request.user_id, context)
+    return await _run_chat_query(query, context)
 
 
-async def reply(
-    text: str,
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
+async def reply(text: str, context: PluginContextProtocol) -> list[dict[str, Any]]:
     """供 smalltalk 声明调用的最小服务入口，不暴露命令或任意回调名。"""
 
     query = text.strip()
     if not query:
         return segments("💬 请输入要对话的内容")
-    return await _run_chat_query(query, context.principal.user_id, context)
+    return await _run_chat_query(query, context)

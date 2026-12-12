@@ -8,15 +8,18 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from plugins.xiaoqing_memory.config import MemoryConfig
 from plugins.xiaoqing_memory.consolidate.runner import Deps
 from plugins.xiaoqing_memory.ops import apply_record
 from plugins.xiaoqing_memory.scopes import AGENT, CHAT, LIFE, Caller
 from plugins.xiaoqing_memory.store import MemoryStore
+from tests.helpers import group_scope
 
 ZONE  = ZoneInfo("Asia/Shanghai")
 T0    = 1_790_000_000.0
-GROUP = "g300"
+GROUP = group_scope(300)
 ALI   = 456
 BO    = 789
 
@@ -105,3 +108,8 @@ def deps(model: FakeModel, clock: Callable[[], float] = lambda: T0 + 3600) -> De
 
 
 CFG = MemoryConfig()
+
+
+@pytest.fixture(name="store")
+def memory_store(temp_data_dir):
+    return new_store(temp_data_dir)

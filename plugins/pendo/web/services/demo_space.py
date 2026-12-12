@@ -282,10 +282,7 @@ def _seed_demo_items(db: Database, owner_id: str, now: datetime) -> None:
     db.batch_insert_items(items, owner_id)
 
 
-def _recent_demo_requests(
-    client_key: str,
-    now: datetime,
-) -> tuple[str, deque[datetime]]:
+def _recent_demo_requests(client_key: str, now: datetime) -> tuple[str, deque[datetime]]:
     """清理所有过期限流桶，并返回规范化客户端的一小时窗口。"""
 
     cutoff = now - timedelta(hours=1)
@@ -301,10 +298,7 @@ def _recent_demo_requests(
 
 
 def create_demo_session(
-    db: Database,
-    now: datetime | None = None,
-    *,
-    client_key: str = "unknown",
+    db: Database, now: datetime | None = None, *, client_key: str = "unknown"
 ) -> dict[str, Any]:
     """在容量和单客户端速率限制内创建隔离、带样例数据的演示空间。"""
 
@@ -316,8 +310,7 @@ def create_demo_session(
             raise DemoCapacityError("Demo creation rate limit exceeded; please try again later")
         conn   = db.get_connection()
         active = conn.execute(
-            "SELECT COUNT(*) FROM user_settings WHERE user_id LIKE ?",
-            (f"{_DEMO_PREFIX}%",),
+            "SELECT COUNT(*) FROM user_settings WHERE user_id LIKE ?", (f"{_DEMO_PREFIX}%",)
         ).fetchone()[0]
         if active >= PendoConfig.WEB_DEMO_MAX_ACTIVE_SESSIONS:
             raise DemoCapacityError("Demo capacity is currently full; please try again later")
@@ -340,8 +333,4 @@ def create_demo_session(
         request_times.append(now)
         _DEMO_REQUESTS[normalized_client] = request_times
 
-    return {
-        "owner_id"  : owner_id,
-        "expires_at": _iso(expires_at),
-        "demo"      : True,
-    }
+    return {"owner_id": owner_id, "expires_at": _iso(expires_at), "demo": True}

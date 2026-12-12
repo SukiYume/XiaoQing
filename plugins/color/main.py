@@ -9,16 +9,19 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from core.args import FLAG_VALUE, ParsedArgs, parse, parse_int, quote_token
-from core.delivery import CommandOutcome, DeliverySegments
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, has_control_characters, image, run_sync, segments, text
-from core.router import resolve_context_command_invocation
+from core.sdk.args import FLAG_VALUE, ParsedArgs, parse, parse_int, quote_token
+from core.sdk.delivery import CommandOutcome, DeliverySegments, command_result
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, image, run_sync, segments, text
+from core.sdk.public_errors import command_error
+from core.sdk.router import resolve_context_command_invocation
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 from . import convert, data_manager, image_gen, query, stellar
 from .data_manager import ColorRecord
+from .data_manager import migrate_owner as migrate_owner
 
 log         = logging.getLogger(__name__)
 ColorAction = Literal[
@@ -152,10 +155,7 @@ def _parse_page(value: str) -> int:
     return page
 
 
-def _resolve_page(
-    positional: str | None,
-    page_option: tuple[str, str] | None,
-) -> int:
+def _resolve_page(positional: str | None, page_option: tuple[str, str] | None) -> int:
     if positional is not None and page_option is not None:
         raise ColorInputError("页码不能同时使用位置参数和 --page")
     raw_value = positional if positional is not None else page_option[1] if page_option else None
@@ -207,23 +207,13 @@ def _request_from_option(
     page          = _resolve_page(None, page_option) if action in {"keyword", "spectype"} else 1
     maximum       = MAX_DEFINITION_CHARS if action == "write" else MAX_QUERY_CHARS
     cleaned_value = _clean_request_value(
-        raw_value,
-        maximum     = maximum,
-        allow_empty = action == "spectype",
+        raw_value, maximum=maximum, allow_empty=action == "spectype"
     )
-    return ColorRequest(
-        action  = action,
-        value   = cleaned_value,
-        picture = picture,
-        page    = page,
-    )
+    return ColorRequest(action=action, value=cleaned_value, picture=picture, page=page)
 
 
 def _request_from_words(
-    parsed: ParsedArgs,
-    *,
-    picture: bool,
-    page_option: tuple[str, str] | None,
+    parsed: ParsedArgs, *, picture: bool, page_option: tuple[str, str] | None
 ) -> ColorRequest:
     tokens = parsed.tokens
     if not tokens:
@@ -250,11 +240,7 @@ def _request_from_words(
         if picture:
             raise ColorInputError("搜索结果列表不支持 -p/--picture")
         value = _clean_request_value(" ".join(values), maximum=MAX_QUERY_CHARS)
-        return ColorRequest(
-            "keyword",
-            value = value,
-            page  = _resolve_page(None, page_option),
-        )
+        return ColorRequest("keyword", value=value, page=_resolve_page(None, page_option))
     if command_word in _RANDOM_WORDS:
         if values or page_option is not None:
             raise ColorInputError("随机颜色不接受额外参数")
@@ -267,16 +253,8 @@ def _request_from_words(
     if command_word in _SPECTYPE_WORDS:
         if picture:
             raise ColorInputError("光谱型列表不支持 -p/--picture")
-        value = _clean_request_value(
-            " ".join(values),
-            maximum     = MAX_QUERY_CHARS,
-            allow_empty = True,
-        )
-        return ColorRequest(
-            "spectype",
-            value = value,
-            page  = _resolve_page(None, page_option),
-        )
+        value = _clean_request_value(" ".join(values), maximum=MAX_QUERY_CHARS, allow_empty=True)
+        return ColorRequest("spectype", value=value, page=_resolve_page(None, page_option))
     if command_word in _WRITE_WORDS:
         if picture or page_option is not None:
             raise ColorInputError("添加颜色不接受图片或页码选项")
@@ -302,12 +280,7 @@ def _request_from_words(
             return ColorRequest(cast(ColorAction, action), value=value, picture=picture)
 
     value = _clean_request_value(" ".join(tokens), maximum=MAX_QUERY_CHARS)
-    return ColorRequest(
-        "auto",
-        value   = value,
-        picture = picture,
-        page    = _resolve_page(None, page_option),
-    )
+    return ColorRequest("auto", value=value, picture=picture, page=_resolve_page(None, page_option))
 
 
 def _parse_request(args: str) -> ColorRequest:
@@ -319,17 +292,8 @@ def _parse_request(args: str) -> ColorRequest:
     page_option   = _selected_option(parsed, _PAGE_OPTIONS)
     action_option = _selected_action(parsed)
     if action_option is None:
-        return _request_from_words(
-            parsed,
-            picture     = picture,
-            page_option = page_option,
-        )
-    return _request_from_option(
-        parsed,
-        action_option,
-        picture     = picture,
-        page_option = page_option,
-    )
+        return _request_from_words(parsed, picture=picture, page_option=page_option)
+    return _request_from_option(parsed, action_option, picture=picture, page_option=page_option)
 
 
 def _through_mutation_node(context: PluginContextProtocol, args: str) -> bool:
@@ -350,18 +314,12 @@ def _search_page_command(value: str) -> Callable[[int], str]:
 
 
 async def _found_color_response(
-    color: ColorRecord,
-    *,
-    picture: bool,
-    context: PluginContextProtocol,
+    color: ColorRecord, *, picture: bool, context: PluginContextProtocol
 ) -> Segments:
     result = [text(data_manager.format_color_info(color))]
     if picture:
         image_path = await image_gen.generate_color_image(
-            color["name"],
-            color["RGB"],
-            context.data_dir / "images",
-            context,
+            color["name"], color["RGB"], context.data_dir / "images", context
         )
         if image_path:
             result.append(image(image_path))
@@ -386,11 +344,7 @@ def _color_row(color: ColorRecord, index: int) -> str:
 
 
 def _format_color_page(
-    colors: Sequence[ColorRecord],
-    *,
-    title: str,
-    page: int,
-    page_command: Callable[[int], str],
+    colors: Sequence[ColorRecord], *, title: str, page: int, page_command: Callable[[int], str]
 ) -> Segments:
     total = len(colors)
     if total == 0:
@@ -427,10 +381,7 @@ def _format_color_page(
 def _handle_catalog(request: ColorRequest, colors: Sequence[ColorRecord]) -> Segments:
     log.info(LogEvent("catalog.browse", page=request.page, count=len(colors)))
     return _format_color_page(
-        colors,
-        title        = "颜色目录",
-        page         = request.page,
-        page_command = lambda page: f"/color list {page}",
+        colors, title="颜色目录", page=request.page, page_command=lambda page: f"/color list {page}"
     )
 
 
@@ -438,10 +389,7 @@ def _handle_keyword(request: ColorRequest, colors: Sequence[ColorRecord]) -> Seg
     matches = query.find_by_keyword(colors, request.value)
     log.info(
         LogEvent(
-            "keyword.query",
-            query_chars = len(request.value),
-            page        = request.page,
-            count       = len(matches),
+            "keyword.query", query_chars=len(request.value), page=request.page, count=len(matches)
         )
     )
     return _format_color_page(
@@ -453,9 +401,7 @@ def _handle_keyword(request: ColorRequest, colors: Sequence[ColorRecord]) -> Seg
 
 
 async def _handle_name(
-    request: ColorRequest,
-    colors: Sequence[ColorRecord],
-    context: PluginContextProtocol,
+    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
     color = query.find_by_name(colors, request.value)
     log.info(LogEvent("name.query", found=color is not None))
@@ -496,10 +442,7 @@ async def _nearest_color_response(
     ]
     if picture:
         image_path = await image_gen.generate_color_image(
-            "输入颜色",
-            input_rgb,
-            context.data_dir / "images",
-            context,
+            "输入颜色", input_rgb, context.data_dir / "images", context
         )
         if image_path:
             result.append(text("色卡显示输入颜色："))
@@ -508,9 +451,7 @@ async def _nearest_color_response(
 
 
 async def _handle_rgb(
-    request: ColorRequest,
-    colors: Sequence[ColorRecord],
-    context: PluginContextProtocol,
+    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
     rgb = _parse_channels(request.value, label="RGB", count=3, maximum=convert.RGB_MAX)
     exact = query.find_by_rgb(colors, rgb)
@@ -527,9 +468,7 @@ async def _handle_rgb(
 
 
 async def _handle_hex(
-    request: ColorRequest,
-    colors: Sequence[ColorRecord],
-    context: PluginContextProtocol,
+    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
     try:
         rgb = convert.hex_to_rgb(request.value)
@@ -550,9 +489,7 @@ async def _handle_hex(
 
 
 async def _handle_cmyk(
-    request: ColorRequest,
-    colors: Sequence[ColorRecord],
-    context: PluginContextProtocol,
+    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
     cmyk = _parse_channels(request.value, label="CMYK", count=4, maximum=convert.CMYK_MAX)
     exact = query.find_by_cmyk(colors, cmyk)
@@ -570,16 +507,12 @@ async def _handle_cmyk(
 
 
 async def _handle_auto(
-    request: ColorRequest,
-    colors: Sequence[ColorRecord],
-    context: PluginContextProtocol,
+    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
     value = request.value
     if convert.HEX_INPUT_PATTERN.fullmatch(value) is not None:
         return await _handle_hex(
-            ColorRequest("hex", value=value, picture=request.picture),
-            colors,
-            context,
+            ColorRequest("hex", value=value, picture=request.picture), colors, context
         )
 
     channel_parts = [part for part in re.split(r"[,\s]+", value) if part]
@@ -589,9 +522,7 @@ async def _handle_auto(
         action: ColorAction = "rgb" if len(channel_parts) == 3 else "cmyk"
         handler             = _handle_rgb if action == "rgb" else _handle_cmyk
         return await handler(
-            ColorRequest(action, value=value, picture=request.picture),
-            colors,
-            context,
+            ColorRequest(action, value=value, picture=request.picture), colors, context
         )
 
     exact_name = query.find_by_name(colors, value)
@@ -603,12 +534,7 @@ async def _handle_auto(
     exact_pinyin = query.find_by_pinyin(colors, value)
     matches      = exact_pinyin or query.find_by_keyword(colors, value)
     log.info(
-        LogEvent(
-            "auto.query",
-            query_chars = len(value),
-            page        = request.page,
-            matches     = len(matches),
-        )
+        LogEvent("auto.query", query_chars=len(value), page=request.page, matches=len(matches))
     )
     if not matches:
         return DeliverySegments(segments(f"没有找到“{value}”"), outcome=CommandOutcome("completed"))
@@ -667,14 +593,12 @@ def _parse_custom_color(definition: str) -> ColorRecord:
 
 
 async def _add_custom_color(
-    definition: str,
-    colors: Sequence[ColorRecord],
-    context: PluginContextProtocol,
+    definition: str, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
     new_color = _parse_custom_color(definition)
     name      = new_color["name"]
     if query.find_by_name(colors, name) is not None:
-        return segments(f"❌ 「{name}」已经定义过了哦")
+        return command_error(f"❌ 「{name}」已经定义过了哦")
 
     def add(current: list[ColorRecord]) -> Literal["added", "duplicate", "full"]:
         if any(color["name"] == name for color in current):
@@ -686,21 +610,18 @@ async def _add_custom_color(
 
     outcome = await data_manager.mutate_custom_colors_async(context, add)
     if outcome == "duplicate":
-        return segments(f"❌ 「{name}」已经定义过了哦")
+        return command_error(f"❌ 「{name}」已经定义过了哦")
     if outcome == "full":
-        return segments("❌ 当前会话的自定义颜色数量已达上限")
+        return command_error("❌ 当前会话的自定义颜色数量已达上限")
 
     log.info(LogEvent("custom.added"))
     image_path = await image_gen.generate_color_image(
-        name,
-        new_color["RGB"],
-        context.data_dir / "images",
-        context,
+        name, new_color["RGB"], context.data_dir / "images", context
     )
     result = [text(f"✅ 颜色「{name}」添加成功！\n\n{data_manager.format_color_info(new_color)}")]
     if image_path:
         result.append(image(image_path))
-    return result
+    return command_result(result)
 
 
 async def _delete_custom_color(name: str, context: PluginContextProtocol) -> Segments:
@@ -710,15 +631,13 @@ async def _delete_custom_color(name: str, context: PluginContextProtocol) -> Seg
         return len(colors) != original_count
 
     if not await data_manager.mutate_custom_colors_async(context, remove):
-        return segments(f"❌ 自定义颜色中没有「{name}」")
+        return command_error(f"❌ 自定义颜色中没有「{name}」")
     log.info(LogEvent("custom.deleted"))
-    return segments(f"✅ 颜色「{name}」已删除")
+    return command_result(f"✅ 颜色「{name}」已删除")
 
 
 async def _handle_palette_request(
-    request: ColorRequest,
-    colors: Sequence[ColorRecord],
-    context: PluginContextProtocol,
+    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
     if request.action == "catalog":
         return _handle_catalog(request, colors)
@@ -751,19 +670,14 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     try:
         query = _parse_request(request.args)
         log.info(
-            LogEvent(
-                "command.parsed",
-                action  = query.action,
-                picture = query.picture,
-                page    = query.page,
-            )
+            LogEvent("command.parsed", action=query.action, picture=query.picture, page=query.page)
         )
         if query.action == "help":
             return segments(HELP_TEXT)
         if query.action in {"write", "delete"} and not _through_mutation_node(
             context, request.args
         ):
-            return segments(
+            return command_error(
                 "❌ 添加或删除自定义颜色请用 /color add <名称> <颜色> 或 /color delete <名称>"
             )
         if query.action == "spectype":
@@ -777,7 +691,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
         colors = await run_sync(data_manager.load_colors, context)
         if not colors:
-            return segments("❌ 颜色数据加载失败，请检查插件资源")
+            return command_error("❌ 颜色数据加载失败，请检查插件资源")
         return await _handle_palette_request(query, colors, context)
     except ColorInputError as exc:
-        return segments(f"❌ {exc}")
+        return command_error(f"❌ {exc}")

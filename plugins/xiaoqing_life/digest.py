@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from core.constants import WEEKDAY_NAMES
+from core.shared.constants import WEEKDAY_NAMES
 
 from .lifecycle import TOPIC_CHARS
 from .safety import (
@@ -625,11 +625,7 @@ def validate_resonance(
 
 
 def validate(
-    raw: dict[str, Any],
-    items: list[SourceItem],
-    *,
-    max_memes: int,
-    blocked: Iterable[str] = (),
+    raw: dict[str, Any], items: list[SourceItem], *, max_memes: int, blocked: Iterable[str] = ()
 ) -> DigestResult:
     """逐条核对；不通过的条目丢弃，不整体报错。"""
 

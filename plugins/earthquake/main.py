@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -14,7 +13,6 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -22,8 +20,21 @@ import aiohttp
 import requests
 from bs4 import BeautifulSoup
 
-from core.atomic_store import BoundedFileCache, FileCacheLimits, quarantine_corrupt_file
-from core.bounded_http import (
+from core.sdk.delivery import Fanout, ScheduledDelivery, create_pending, default_group_targets
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import (
+    Segments,
+    gather_bounded,
+    image,
+    run_sync,
+    segments,
+    text,
+    write_json,
+)
+from core.sdk.public_errors import log_public_error
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits, quarantine_corrupt_file
+from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     JSON_MIME_POLICY,
     NO_REDIRECTS,
@@ -40,36 +51,14 @@ from core.bounded_http import (
     requests_request_bounded,
     split_https_url_on_hosts,
 )
-from core.delivery import (
-    ScheduledDelivery,
-    confirm_pending,
-    create_pending,
-    default_group_targets,
-    forget_target,
-    prepare_deliveries,
-    settle_pending,
-)
-from core.image_validation import (
+from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
     validate_image_bytes,
 )
-from core.interfaces import PluginContextProtocol
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import (
-    Segments,
-    bounded_external_text,
-    gather_bounded,
-    has_control_characters,
-    image,
-    run_sync,
-    segments,
-    text,
-    write_json,
-)
-from core.public_errors import log_public_error
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
+from core.shared.text import bounded_external_text, has_control_characters
 
 log = logging.getLogger(__name__)
 
@@ -101,14 +90,7 @@ _LATEST_ALIASES      = frozenset({"latest", "最新"})
 _MAGNITUDE_PATTERN   = re.compile(r"发生([0-9]{1,2}(?:\.[0-9]{1,2})?)级地震")
 _DECIMAL_ID_PATTERN  = re.compile(rf"[0-9]{{1,{_MAX_SINCE_ID_DIGITS}}}\Z")
 
-_IMAGE_HOSTS = frozenset(
-    {
-        "wx1.sinaimg.cn",
-        "wx2.sinaimg.cn",
-        "wx3.sinaimg.cn",
-        "wx4.sinaimg.cn",
-    }
-)
+_IMAGE_HOSTS  = frozenset({"wx1.sinaimg.cn", "wx2.sinaimg.cn", "wx3.sinaimg.cn", "wx4.sinaimg.cn"})
 _IMAGE_LIMITS = ImageValidationLimits(
     max_bytes         = 8 * 1024 * 1024,
     max_pixels        = 32_000_000,
@@ -128,9 +110,7 @@ _IMAGE_FORMAT_MODES      = {
     "WEBP": frozenset({"RGB", "RGBA"}),
 }
 _IMAGE_CACHE_LIMITS = FileCacheLimits(
-    max_entries = 64,
-    max_bytes   = 64 * 1024 * 1024,
-    ttl_seconds = 30 * 24 * 60 * 60,
+    max_entries=64, max_bytes=64 * 1024 * 1024, ttl_seconds=30 * 24 * 60 * 60
 )
 
 _VISITOR_MIME_POLICY = MimePolicy(
@@ -178,7 +158,6 @@ _IMAGE_HEADERS                = {
     "Accept-Encoding": "identity",
 }
 
-_DELIVERY_LOCK      = asyncio.Lock()
 _WEIBO_SESSION_LOCK = threading.Lock()
 
 HELP_TEXT = """🌏 地震快讯
@@ -262,10 +241,6 @@ def _checkpoint_path(context: PluginContextProtocol) -> Path:
     return context.data_dir / "earthquake.checkpoint.json"
 
 
-def _fanout_path(context: PluginContextProtocol) -> Path:
-    return context.data_dir / "earthquake_delivery.json"
-
-
 def _canonical_decimal_id(value: object) -> str | None:
     """把整数或不超过 32 位的 ASCII 十进制字符串规范成不带前导零的十进制文本；其他值返回 ``None``。"""
 
@@ -306,10 +281,7 @@ def _read_since_file(path: Path) -> str:
 
 
 def _restore_from_checkpoint(
-    context: PluginContextProtocol,
-    active_path: Path,
-    *,
-    initialize_when_absent: bool,
+    context: PluginContextProtocol, active_path: Path, *, initialize_when_absent: bool
 ) -> str:
     try:
         recovered = _read_since_file(_checkpoint_path(context))
@@ -400,10 +372,7 @@ def _get_cached_session(context: PluginContextProtocol) -> tuple[requests.Sessio
 
 
 def _record_bootstrap_result(
-    context: PluginContextProtocol,
-    session: requests.Session,
-    *,
-    succeeded: bool,
+    context: PluginContextProtocol, session: requests.Session, *, succeeded: bool
 ) -> None:
     record = context.state.get(_WEIBO_SESSION_STATE_KEY)
     if not isinstance(record, dict) or record.get("session") is not session:
@@ -598,10 +567,7 @@ def _extract_clean_text(raw_text: str) -> str:
     visible = str(parsed.get_text(" ", strip=True))
     collapsed = re.sub(r"[\s\u200b]+", " ", visible).strip()
     cleaned   = bounded_external_text(
-        collapsed,
-        max_chars = MAX_CLEAN_TEXT_CHARS,
-        suffix    = "",
-        truncate  = False,
+        collapsed, max_chars=MAX_CLEAN_TEXT_CHARS, suffix="", truncate=False
     )
     if collapsed and not cleaned:
         raise ResponseLimitError("earthquake clean text limit exceeded")
@@ -658,10 +624,7 @@ def _prepare_mblog(mblog: Mapping[str, Any]) -> _PreparedCard | None:
 
 
 def _select_earthquakes(
-    mblogs: Sequence[Mapping[str, Any]],
-    *,
-    since_id: str,
-    force: bool,
+    mblogs: Sequence[Mapping[str, Any]], *, since_id: str, force: bool
 ) -> _FetchBatch:
     """完整扫描有界 feed；去重排序后取最近一条或返回全部新事件。"""
 
@@ -692,21 +655,14 @@ def _select_earthquakes(
     return _FetchBatch(tuple(selected), str(newest_seen))
 
 
-def _fetch_batch(
-    context: PluginContextProtocol,
-    *,
-    since_id: str,
-    force: bool,
-) -> _FetchBatch:
+def _fetch_batch(context: PluginContextProtocol, *, since_id: str, force: bool) -> _FetchBatch:
     """在同一个工作线程和同一个 requests 会话中完成一次微博扫描。"""
 
     with _WEIBO_SESSION_LOCK:
         session, needs_bootstrap = _get_cached_session(context)
         if needs_bootstrap:
             _record_bootstrap_result(
-                context,
-                session,
-                succeeded=_bootstrap_session(session, context),
+                context, session, succeeded=_bootstrap_session(session, context)
             )
         try:
             mblogs = _fetch_weibo(session)
@@ -760,10 +716,7 @@ async def _download_figure(context: PluginContextProtocol, figure_url: str) -> P
     return cast(Path, await run_sync(_validate_and_store_figure, context, response))
 
 
-async def _render_cards(
-    context: PluginContextProtocol,
-    cards: Sequence[_PreparedCard],
-) -> Segments:
+async def _render_cards(context: PluginContextProtocol, cards: Sequence[_PreparedCard]) -> Segments:
     async def render_figure(prepared: _PreparedCard) -> Path | None:
         if not prepared.figure_url:
             return None
@@ -773,10 +726,7 @@ async def _render_cards(
             _report_failure(context, exc, "earthquake.download_image")
             return None
 
-    figure_paths = await gather_bounded(
-        (render_figure(prepared) for prepared in cards),
-        limit=3,
-    )
+    figure_paths = await gather_bounded((render_figure(prepared) for prepared in cards), limit=3)
     output: Segments = []
     for prepared, file_path in zip(cards, figure_paths, strict=True):
         output.append(text(prepared.clean_text))
@@ -831,10 +781,7 @@ def _notification_id(since_id: str, event_ids: object) -> str:
 
     normalized_since = _validate_since_payload({"since_id": since_id})
     material         = json.dumps(
-        {
-            "since_id" : normalized_since,
-            "event_ids": _normalize_notification_event_ids(event_ids),
-        },
+        {"since_id": normalized_since, "event_ids": _normalize_notification_event_ids(event_ids)},
         sort_keys  = True,
         separators = (",", ":"),
     ).encode("utf-8")
@@ -845,37 +792,16 @@ def _commit_notification(context: PluginContextProtocol, commit: dict[str, Any])
     _save_since(context, commit["since_id"])
 
 
-async def forget(scope: str, context: PluginContextProtocol) -> None:
-    async with _DELIVERY_LOCK:
-        await to_thread_owned(
-            forget_target, _fanout_path(context), scope, partial(_commit_notification, context)
-        )
-
-
-async def confirm_delivery(payload: Mapping[str, Any], context: PluginContextProtocol) -> bool:
-    return await to_thread_owned(confirm_pending, _fanout_path(context), payload)
-
-
-async def settle_delivery(
-    payload: Mapping[str, Any],
-    delivered: bool | None,
-    _message_ids: Sequence[Any],
-    _ticket: Mapping[str, Any] | None,
-    context: PluginContextProtocol,
-) -> None:
-    await to_thread_owned(
-        settle_pending,
-        _fanout_path(context),
-        payload,
-        delivered,
-        partial(_commit_notification, context),
-    )
+_notifications   = Fanout("earthquake_delivery.json", _commit_notification)
+forget           = _notifications.forget
+confirm_delivery = _notifications.confirm_delivery
+settle_delivery  = _notifications.settle_delivery
 
 
 async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每次只允许一个轮询/重试事务进入持久投递区。"""
 
-    async with _DELIVERY_LOCK:
+    async with _notifications.lock:
         try:
             return await _scheduled_locked(context)
         except Exception as exc:
@@ -890,9 +816,7 @@ async def shutdown(context: PluginContextProtocol) -> None:
 
 
 async def _scheduled_locked(context: PluginContextProtocol) -> list[ScheduledDelivery]:
-    path     = _fanout_path(context)
-    commit   = partial(_commit_notification, context)
-    existing = await to_thread_owned(prepare_deliveries, path, commit)
+    existing = await _notifications.prepare(context)
     if existing is not None:
         return existing
     since_id = await to_thread_owned(_load_since, context)
@@ -908,7 +832,7 @@ async def _scheduled_locked(context: PluginContextProtocol) -> list[ScheduledDel
     payload = await _render_cards(context, batch.cards)
     pending = await to_thread_owned(
         create_pending,
-        path,
+        _notifications.path(context),
         event_id = _notification_id(batch.newest_seen_id, batch.event_ids),
         payload  = payload,
         targets  = targets,

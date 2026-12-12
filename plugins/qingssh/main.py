@@ -4,12 +4,14 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from core.delivery import ScheduledDelivery
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, segments
-from core.router import resolve_context_command_invocation
+from core.sdk.address import channel_context
+from core.sdk.capabilities import service_text, service_timeout
+from core.sdk.delivery import ScheduledDelivery
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import resolve_context_command_invocation
+from core.shared.log import LogEvent
 
 from .config import COMMAND_TIMEOUT, MAX_HISTORY_LENGTH, SESSION_TIMEOUT, SessionKeys
 from .handlers import (
@@ -30,8 +32,7 @@ from .ssh_manager import SSHManager, get_manager
 log = logging.getLogger(__name__)
 
 CommandHandler = Callable[
-    [str, dict[str, Any], PluginContextProtocol, SSHManager],
-    Awaitable[Segments],
+    [str, dict[str, Any], PluginContextProtocol, SSHManager], Awaitable[Segments]
 ]
 
 _MAIN_COMMANDS                                       = {"ssh"}
@@ -135,7 +136,9 @@ async def agent_command_service(request: dict[str, Any], context: PluginContextP
         return manager.list_server_summaries()
     if request.get("op") != "run":
         raise ValueError("unsupported QingSSH agent operation")
-    server = str(request.get("server") or "").strip()
+    server  = service_text(request, "server")
+    command = service_text(request, "command")
+    timeout = service_timeout(request, 86400)
     if manager.get_server(server) is None:
         return {
             "ok"       : False,
@@ -147,8 +150,8 @@ async def agent_command_service(request: dict[str, Any], context: PluginContextP
     # 插件执行通道外等待，其他用户的 /ssh 和 agent 请求不会被它挡住。
     return manager.start_service_command(
         server,
-        str(request.get("command") or ""),
-        timeout=float(request.get("timeout_seconds") or COMMAND_TIMEOUT),
+        command,
+        timeout=timeout,
     )
 
 
@@ -184,11 +187,12 @@ async def cleanup_orphans(context: PluginContextProtocol) -> list[ScheduledDeliv
     for session in current:
         server = session.get(SessionKeys.SERVER_NAME)
         if isinstance(server, str) and server:
-            active.add(manager.build_connection_key(session.user_id, session.group_id, server))
+            with channel_context(session.channel_id):
+                active.add(manager.build_connection_key(session.user_id, session.group_id, server))
     count = 0
     for key in set(manager.connections) - active:
         try:
-            if manager.disconnect(*manager.parse_connection_key(key)):
+            if manager.disconnect_key(key):
                 count += 1
         except Exception as exc:
             log.error(LogEvent("orphan_cleanup.failed", error=exc))

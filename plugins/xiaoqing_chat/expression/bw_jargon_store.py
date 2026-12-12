@@ -108,9 +108,7 @@ class JargonStore(BaselineMergeStore[JargonRecord]):
             confirmed=coerce_json_bool(item.get("confirmed"), default=False),
             last_inference_count=coerce_int(item.get("last_inference_count"), default=0, minimum=0),
             updated_at=coerce_finite_float(
-                item.get("updated_at"),
-                default = time.time(),
-                minimum = 0.0,
+                item.get("updated_at"), default=time.time(), minimum=0.0
             ),
         )
 
@@ -162,10 +160,7 @@ class JargonStore(BaselineMergeStore[JargonRecord]):
 
     @classmethod
     def _merge_record(
-        cls,
-        latest: JargonRecord | None,
-        baseline: JargonRecord | None,
-        desired: JargonRecord,
+        cls, latest: JargonRecord | None, baseline: JargonRecord | None, desired: JargonRecord
     ) -> JargonRecord:
         if latest is None:
             return deepcopy(desired)
@@ -194,24 +189,15 @@ class JargonStore(BaselineMergeStore[JargonRecord]):
         baseline_meaning = baseline.meaning if baseline is not None else ""
         if desired.meaning != baseline_meaning and latest.meaning == baseline_meaning:
             merged.meaning = desired.meaning
-        for field_name in (
-            "content",
-            "scope_chat_id",
-            "usage",
-            "tone",
-            "source",
-        ):
+        for field_name in ("content", "scope_chat_id", "usage", "tone", "source"):
             baseline_value = getattr(baseline, field_name) if baseline is not None else None
             desired_value  = getattr(desired, field_name)
             latest_value   = getattr(latest, field_name)
             if desired_value != baseline_value and latest_value == baseline_value:
                 setattr(merged, field_name, desired_value)
         merged.confirmed            = latest.confirmed or desired.confirmed
-        merged.last_inference_count = max(
-            latest.last_inference_count,
-            desired.last_inference_count,
-        )
-        merged.updated_at = max(latest.updated_at, desired.updated_at)
+        merged.last_inference_count = max(latest.last_inference_count, desired.last_inference_count)
+        merged.updated_at           = max(latest.updated_at, desired.updated_at)
         return merged
 
     def save(self, items: Sequence[JargonRecord] | dict[str, JargonRecord]) -> None:

@@ -28,9 +28,7 @@ async def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> Non
 
 
 async def resist_cancellation_until_released(
-    entered: asyncio.Event,
-    cancellation_seen: asyncio.Event,
-    release: asyncio.Event,
+    entered: asyncio.Event, cancellation_seen: asyncio.Event, release: asyncio.Event
 ) -> None:
     """记录每次取消并继续等待，直到测试显式释放。"""
     entered.set()
@@ -42,16 +40,11 @@ async def resist_cancellation_until_released(
 
 
 def cancellation_resistant_callback(
-    entered: asyncio.Event,
-    cancellation_seen: asyncio.Event,
-    release: asyncio.Event,
+    entered: asyncio.Event, cancellation_seen: asyncio.Event, release: asyncio.Event
 ) -> Callable[[], Awaitable[None]]:
     """构造无参数的取消抵抗协程回调。"""
     return functools.partial(
-        resist_cancellation_until_released,
-        entered,
-        cancellation_seen,
-        release,
+        resist_cancellation_until_released, entered, cancellation_seen, release
     )
 
 

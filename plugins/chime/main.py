@@ -7,16 +7,19 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from typing import Any
 
 import aiohttp
 
-from core.args import parse
-from core.bounded_http import (
+from core.sdk.args import parse
+from core.sdk.delivery import Fanout, ScheduledDelivery, create_pending, default_group_targets
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, load_json, segments, write_json
+from core.sdk.public_errors import log_public_error
+from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
     BoundedHttpError,
@@ -25,27 +28,9 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.delivery import (
-    ScheduledDelivery,
-    confirm_pending,
-    create_pending,
-    default_group_targets,
-    forget_target,
-    prepare_deliveries,
-    settle_pending,
-)
-from core.interfaces import PluginContextProtocol
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import (
-    Segments,
-    bounded_external_text,
-    load_json,
-    segments,
-    write_json,
-)
-from core.public_errors import log_public_error
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
+from core.shared.text import bounded_external_text
 
 log = logging.getLogger(__name__)
 
@@ -69,10 +54,7 @@ _MIN_TIMESTAMP = datetime.min.replace(tzinfo=UTC)
 _HISTORY_FILENAME = "chime_history.json"
 _FANOUT_FILENAME  = "chime_delivery.json"
 
-_CHIME_BODY_LIMITS = BodyLimits(
-    max_wire_bytes    = 4 * 1024 * 1024,
-    max_decoded_bytes = 8 * 1024 * 1024,
-)
+_CHIME_BODY_LIMITS = BodyLimits(max_wire_bytes=4 * 1024 * 1024, max_decoded_bytes=8 * 1024 * 1024)
 _CHIME_JSON_LIMITS = JsonLimits(
     max_bytes        = _CHIME_BODY_LIMITS.max_decoded_bytes,
     max_depth        = 64,
@@ -82,7 +64,6 @@ _CHIME_JSON_LIMITS = JsonLimits(
 _CHIME_CACHE_KEY         = "chime_catalog_cache"
 _CHIME_CACHE_TTL_SECONDS = 5 * 60
 _CATALOG_FETCH_LOCK      = asyncio.Lock()
-_DELIVERY_LOCK           = asyncio.Lock()
 
 HELP_TEXT = """
 📡 CHIME FRB 重复暴监测
@@ -134,12 +115,7 @@ def _extract_scalar(data: dict[str, Any], key: str) -> str | None:
     value = data.get(key)
     if isinstance(value, dict):
         value = value.get("value")
-    text_value = bounded_external_text(
-        value,
-        max_chars = _MAX_FIELD_CHARS,
-        suffix    = "",
-        truncate  = False,
-    )
+    text_value = bounded_external_text(value, max_chars=_MAX_FIELD_CHARS, suffix="", truncate=False)
     if not text_value or not text_value.isprintable() or text_value.casefold() in _INVALID_VALUES:
         return None
     return text_value
@@ -205,9 +181,7 @@ class FRBData:
 
 
 async def fetch_chime_repeaters(
-    context: PluginContextProtocol,
-    *,
-    force_refresh: bool = False,
+    context: PluginContextProtocol, *, force_refresh: bool = False
 ) -> dict[str, Any] | None:
     """通过旧版官方 JSON 端点读取目录，并合并并发的冷缓存请求。"""
 
@@ -311,10 +285,6 @@ def _history_path(context: PluginContextProtocol) -> Path:
     return Path(context.data_dir) / _HISTORY_FILENAME
 
 
-def _fanout_path(context: PluginContextProtocol) -> Path:
-    return Path(context.data_dir) / _FANOUT_FILENAME
-
-
 def load_history(context: PluginContextProtocol) -> dict[str, str]:
     """严格加载已确认通知的最新时间；文件缺失表示尚无基线。"""
     value: object = load_json(_history_path(context), {}, raise_on_error=True)
@@ -328,8 +298,7 @@ def _commit_notification(context: PluginContextProtocol, commit: dict[str, Any])
 
 
 def find_updates(
-    frb_list: list[FRBData],
-    old_mapping: dict[str, str],
+    frb_list: list[FRBData], old_mapping: dict[str, str]
 ) -> tuple[list[FRBData], list[FRBData]]:
     """只把新增源或严格晚于基线的观测视为更新。"""
     new_repeaters: list[FRBData] = []
@@ -350,21 +319,14 @@ def find_updates(
 
     if new_repeaters or new_pulses:
         log.info(
-            LogEvent(
-                "updates.found",
-                new_repeaters = len(new_repeaters),
-                new_pulses    = len(new_pulses),
-            )
+            LogEvent("updates.found", new_repeaters=len(new_repeaters), new_pulses=len(new_pulses))
         )
     if regressed:
         log.warning(LogEvent("timestamps.regressed", regressed_count=regressed))
     return new_repeaters, new_pulses
 
 
-def merge_history(
-    old_mapping: dict[str, str],
-    frb_list: list[FRBData],
-) -> dict[str, str]:
+def merge_history(old_mapping: dict[str, str], frb_list: list[FRBData]) -> dict[str, str]:
     """保留响应中暂时缺失的源，并且绝不把基线回退到更早时间。"""
     merged = dict(old_mapping)
     for frb in frb_list:
@@ -378,10 +340,7 @@ def merge_history(
 
 
 def format_update_message(
-    new_repeaters: list[FRBData],
-    new_pulses: list[FRBData],
-    *,
-    is_scheduled: bool = False,
+    new_repeaters: list[FRBData], new_pulses: list[FRBData], *, is_scheduled: bool = False
 ) -> str:
     """把增量结果压缩为最多各五条的通知文本。"""
     lines = ["🔔 CHIME FRB 更新通知", ""] if is_scheduled else []
@@ -399,11 +358,7 @@ def format_update_message(
 
 
 def _sorted_frbs_by_latest_timestamp(frb_list: list[FRBData]) -> list[FRBData]:
-    return sorted(
-        frb_list,
-        key     = lambda item: item.observed_at or _MIN_TIMESTAMP,
-        reverse = True,
-    )
+    return sorted(frb_list, key=lambda item: item.observed_at or _MIN_TIMESTAMP, reverse=True)
 
 
 def _parse_request(args: object) -> tuple[str, str] | None:
@@ -426,9 +381,7 @@ def _parse_request(args: object) -> tuple[str, str] | None:
 
 
 def _render_direct_query(
-    mode: str,
-    normalized_query: str,
-    frb_list: list[FRBData],
+    mode: str, normalized_query: str, frb_list: list[FRBData]
 ) -> Segments | None:
     """渲染不依赖通知历史的列表或单源查询；更新预览返回 None。"""
     if mode == "list":
@@ -487,36 +440,15 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     )
 
 
-async def forget(scope: str, context: PluginContextProtocol) -> None:
-    async with _DELIVERY_LOCK:
-        await to_thread_owned(
-            forget_target, _fanout_path(context), scope, partial(_commit_notification, context)
-        )
-
-
-async def confirm_delivery(payload: Mapping[str, Any], context: PluginContextProtocol) -> bool:
-    return await to_thread_owned(confirm_pending, _fanout_path(context), payload)
-
-
-async def settle_delivery(
-    payload: Mapping[str, Any],
-    delivered: bool | None,
-    _message_ids: Sequence[Any],
-    _ticket: Mapping[str, Any] | None,
-    context: PluginContextProtocol,
-) -> None:
-    await to_thread_owned(
-        settle_pending,
-        _fanout_path(context),
-        payload,
-        delivered,
-        partial(_commit_notification, context),
-    )
+_notifications   = Fanout(_FANOUT_FILENAME, _commit_notification)
+forget           = _notifications.forget
+confirm_delivery = _notifications.confirm_delivery
+settle_delivery  = _notifications.settle_delivery
 
 
 async def scheduled_check(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """串行执行定时检查，避免并发任务重复创建同一通知。"""
-    async with _DELIVERY_LOCK:
+    async with _notifications.lock:
         try:
             return await _scheduled_check_locked(context)
         except Exception as exc:
@@ -528,9 +460,7 @@ async def _scheduled_check_locked(context: PluginContextProtocol) -> list[Schedu
     log.debug(LogEvent("scheduled.start"))
 
     # 有未完成 outbox 时只重试投递，不重新请求目录或生成另一份通知。
-    path     = _fanout_path(context)
-    commit   = partial(_commit_notification, context)
-    existing = await to_thread_owned(prepare_deliveries, path, commit)
+    existing = await _notifications.prepare(context)
     if existing is not None:
         return existing
 
@@ -565,15 +495,12 @@ async def _scheduled_check_locked(context: PluginContextProtocol) -> list[Schedu
     try:
         new_mapping       = merge_history(old_mapping, frb_list)
         canonical_history = json.dumps(
-            new_mapping,
-            ensure_ascii = False,
-            sort_keys    = True,
-            separators   = (",", ":"),
+            new_mapping, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
         event_id = f"chime:{hashlib.sha256(canonical_history.encode('utf-8')).hexdigest()}"
         pending  = await to_thread_owned(
             create_pending,
-            _fanout_path(context),
+            _notifications.path(context),
             event_id = event_id,
             payload  = list(segments(message)),
             targets  = targets,

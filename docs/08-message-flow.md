@@ -1,8 +1,10 @@
 # 08 - 消息处理流程
 
+协议转换和认证由通道适配器负责。插件按 `context.principal.scope` 读写私聊资料与群聊历史，按 `context.principal.conversation_scope` 确定实际会话。回复要同时保存 `channel_id`、目标标识和消息 ID。范围由 `core.sdk.address` 的 `format_scope` 和 `parse_scope` 编解码，所有通道使用同一套编码。账号写作 `channel_id:peer_id`。后台任务也可用 `context.resolve_owner(channel_id, user_id)` 查询任意参与者当前的主身份。
+
 中文 | [English](en/08-message-flow.md)
 
-你在 QQ 私聊里发送 `/echo 你好`，小青回复 `你好`。这条消息会经过网络接收、身份核对、命令匹配、插件执行和发送回复。本章按这个顺序讲，也会说明群聊、多轮会话和普通闲聊有什么不同。
+你在私聊里发送 `/echo 你好`，小青回复 `你好`。这条消息会经过网络接收、身份核对、命令匹配、插件执行和发送回复。本章按这个顺序讲，也会说明群聊、多轮会话和普通闲聊有什么不同。
 
 > [!TIP]
 > 阅读本章前，可以先浏览 [项目概览](00-overview.md) 了解 OneBot、Core 与插件的基本分工；读完想定位具体源码文件，再看 [Core 模块](04-core-modules.md)。
@@ -10,10 +12,10 @@
 每条消息都有自己的 request ID。出现漏回或重复回复时，可以用它在日志里找到每一步，再看处理停在哪里。下面是标准 HTTP 上报的 `/echo 你好` 在 INFO 级别留下的主要日志，省略了时间和级别：
 
 ```text
-[3f9a1c2e] core.dispatcher: message.received user_id=123456789 text_length=8 command_prefix=true url_only=false
-[3f9a1c2e] core.dispatcher: command.matched plugin=echo command_name=echo args_length=2
-[3f9a1c2e] core.app_delivery: send.start action=send_private_msg message_length=2
-[3f9a1c2e] core.onebot: send.done transport=HTTP action=send_private_msg target_id=123456789 message_length=2
+[3f9a1c2e] core.runtime.dispatcher: message.received user_id=123456789 text_length=8 command_prefix=true url_only=false
+[3f9a1c2e] core.runtime.dispatcher: command.matched plugin=echo command_name=echo args_length=2
+[3f9a1c2e] core.app.delivery: send.start action=send_private_msg message_length=2
+[3f9a1c2e] core.channels.onebot.transport: send.done transport=HTTP action=send_private_msg target_id=123456789 message_length=2
 ```
 
 用同一个 request ID 可以串起四步记录：收到消息、匹配命令、发送 Action，以及 OneBot 确认。
@@ -24,14 +26,14 @@
 
 ```mermaid
 flowchart TD
-    A["OneBot Event"] --> B["网络接入与鉴权"]
-    B --> C["事件模型校验"]
+    A["OneBot / Telegram / Generic"] --> B["协议适配与鉴权"]
+    B --> C["CanonicalEvent + channel_id"]
     C --> D["MessageContext"]
     D --> E["Dispatcher A-G 流程"]
     E --> F["插件执行 gate"]
     F --> G["插件返回值标准化"]
-    G --> H["OneBot Action"]
-    H --> I["HTTP / WebSocket 投递"]
+    G --> H["CanonicalAction + channel_id"]
+    H --> I["原通道适配器"]
     I --> J["发送回执与指标"]
 ```
 
@@ -39,7 +41,7 @@ flowchart TD
 
 ## 1. 网络接入
 
-消息可以由 OneBot 主动推送给 XiaoQing，也可以由 XiaoQing 连到 OneBot 接收。`/echo 你好` 从哪个入口进来都可以，之后会进入相同的应用处理流程。
+Telegram 用轮询或 Webhook 接收更新。Generic 通过 HTTP 或 WebSocket 接收标准 JSON。OneBot 支持 HTTP 上报和 WebSocket 连接。下文用 OneBot 说明协议报文与标准事件的转换。
 
 ### 被动 Inbound
 
@@ -95,7 +97,7 @@ WebSocket 握手时校验 token，随后逐条解析事件。无效事件和满�
 }
 ```
 
-`message` 可以是字符串，也可以是消息段列表。两种格式都会转换为标准消息段。`core.message` 从中读取文字、引用、@、图片、face、mface 和其他媒体信息。
+`message` 可以是字符串，也可以是消息段列表。两种格式都会转换为标准消息段。`core.sdk.message` 读取适配器解析出的标准文本、引用、提及、图片和贴纸段。
 
 ---
 
@@ -106,7 +108,7 @@ Dispatcher 把后续判断需要的信息放进 `MessageContext`。其中既有�
 | 字段 | 说明 |
 |---|---|
 | `request_id` | 请求追踪 ID |
-| `event` | 校验后的 OneBot 事件 |
+| `event` | 标准化事件的插件视图 |
 | `text` | 消息段提取的文本 |
 | `clean_text` | Bot 名称与命令前缀处理后的文本 |
 | `user_id` | 当前用户 |
@@ -151,7 +153,7 @@ Step A 决定消息能不能进入后面的处理流程。只要满足以下任�
 
 没有通过以上条件的群聊消息，再按类型处理：
 
-- **普通文字**：`smalltalk_provider` 是 `xiaoqing_chat` 时，直接到 G，由聊天插件决定要不要回复。其他 Provider 最多观察这条消息，不会处理回复。
+- **普通文字**　当前闲聊插件声明 `ambient_chat` 时，消息进入 G，插件自行判断是否参与。缺少这个角色时，当前插件只观察消息。
 - **单独的 URL**：不观察，也不解析。
 
 群聊静音不在这一步判断。静音期间，B 跳过 URL 解析，G 跳过闲聊；命令、只叫 Bot 名称和活动 Session 照常处理。
@@ -170,16 +172,13 @@ Step A 决定消息能不能进入后面的处理流程。只要满足以下任�
 
 ### B. URL 解析
 
-`clean_text` 是单个 HTTP/HTTPS URL 时，Dispatcher 调用 URL Provider，也就是 `url_parser` 插件。调用前先检查地址，拒绝访问不安全的目标。插件读取链接内容时也要使用安全网络接口，不能只靠开始时的检查。URL 在这一步处理，所以即使用户有活动 Session，也不会把 URL 交给它。
+`clean_text` 是单个 HTTP/HTTPS URL 时，Dispatcher 调用声明 `url` 角色的插件。随包提供者为 `url_parser`。调用前先检查地址，拒绝访问不安全的目标。插件读取链接内容时也要使用安全网络接口，不能只靠开始时的检查。URL 在这一步处理，所以即使用户有活动 Session，也不会把 URL 交给它。
 
 ### C. Bot 名称回应
 
 用户消息只包含 Bot 名称（或只 @Bot 且没带图）时，Dispatcher 调用 Smalltalk Provider 的 `call_bot_name_only()`，见 [`call_bot_name_only()`](03-plugin-development.md#call_bot_name_only)。这个回应也先于活动 Session。
 
-Provider 无法使用或出错时，Dispatcher 使用备用方式：
-
-1. 如果当前 Provider 既不是 `smalltalk`，也不是 `xiaoqing_chat`，就先尝试 `smalltalk`。
-2. 仍无法回复时，使用 Core 的预设短语。
+名称回应在当前插件不可用或调用失败时使用 Core 预设短语。
 
 ### D. 活跃会话
 
@@ -253,7 +252,7 @@ agent 执行任务时也会调用命令，入口是 `Dispatcher.run_command_text
 
 回复确认发出、聊天记录保存到磁盘后，消息会通过 `memory.record` 写进统一记忆。
 
-`smalltalk` 和 `xiaoqing_chat` 无法使用或出错时，这一轮普通聊天不回复。其他 Provider 失败时，先尝试 `smalltalk`，仍然失败才不回复。
+Dispatcher 使用已选的闲聊插件。当前插件不可用或调用失败时，普通聊天保持静默。
 
 ---
 
@@ -329,7 +328,7 @@ flowchart TD
 | 排队和执行超过总时限 | `⚠️ 插件执行超时，请稍后重试（request_id：…）` |
 | 已关闭插件入口 | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
 
-活动 Session 遇到这些情况时，提示中的“插件”会写成“会话插件”。URL 解析遇到这些情况时不发送提示，会在日志里记录原因。普通聊天按 G 中的备用规则处理，也不会发送上面的执行状态提示。
+活动 Session 的提示中会写明“会话插件”。URL 解析会把原因写入日志。普通聊天按 G 的规则处理，这两类入口都省略上述执行状态提示。
 
 插件遇到没有处理的普通异常时，命令会返回带 request ID 的错误信息，日志里可以找到同一 ID 的 `public_error`。Session 会返回错误信息，并尝试结束当前会话。
 
@@ -337,21 +336,21 @@ flowchart TD
 
 ## 9. 返回值标准化
 
-消息入口返回 OneBot 消息段列表。文字用 `segments("文字")`，已处理且无回复用 `[]`，需要回执时用 `DeliverySegments`。会话入口返回 `None` 时继续匹配命令。Core 校验每个消息段的 `type` 和 `data`，并生成发给当前用户或群的 Action。
+消息入口返回标准消息段列表。文字用 `segments("文字")`，已处理且无回复用 `[]`，需要回执时用 `DeliverySegments`。会话入口返回 `None` 时继续匹配命令。Core 校验每个消息段的 `type` 和 `data`，并生成发给当前用户或群的 Action。
 
-长回复按每条最多 3000 个文字字符拆分，条间等待 0.3 秒。图片、语音等消息段保持原顺序。插件检查媒体来源和大小，使用 `context.send_action()` 主动调用 OneBot。
+适配器负责拆分长回复。OneBot 的纯文本上限为 3,000 字符，Telegram 和 Generic 的纯文本上限为 4,096 字符。Core 将各分片的结果汇总为一份逻辑回执。
 
 ---
 
 ## 10. 出站投递
 
-现在，`你好` 已变成一个 `send_private_msg` Action。发送方式与消息从哪里来有关：
+Core 按 `CanonicalAction.channel_id` 查找适配器。Telegram 通过 Bot API 投递。Generic 按动作关联回执。OneBot 将私聊回复转换为 `send_private_msg`，在该实例的连接中选择发送方式。
 
 - **标准 HTTP 上报和主动 WebSocket 事件**：Core 通过统一发送层发出回复。
 - **Inbound WebSocket 事件**：回复直接发回收到事件的那条连接。
 - **动作列表响应**：发送了 `X-XiaoQing-Response-Mode: actions` 的 HTTP 客户端收到动作列表，再由客户端执行。
 
-统一发送层按以下顺序尝试：
+OneBot 适配器依次尝试以下传输。
 
 1. 使用已连接、可信的主动 WebSocket。
 2. 使用已连接的 Inbound WebSocket。连接不止一条时，会发给所有连接，任意一条写入成功就算已发送。
@@ -382,7 +381,7 @@ flowchart TD
 
 插件通过 `context.send_action()` 主动发送，或由定时任务发送的私聊、群聊 Action 由统一发送层确认成功后，Core 会调用 `core.observe_outgoing_action` 服务的提供者（当前为 `xiaoqing_chat`）。插件通过返回值发送的当轮回复不会再调用这个服务。
 
-`xiaoqing_chat` 自己的回复已在回执提交时记下，所以这里会跳过。设置了 `SENSITIVE_ACTION_KEY` 的 Action 也不通知观察者，例如 Pendo 登录码；这个标记会在交给网络前移除。
+`xiaoqing_chat` 自己的回复已在回执提交时记下，所以这里会跳过。设置了 `CanonicalAction.sensitive` 的 Action 也不通知观察者，例如 Pendo 登录码；这个标记会在交给网络前移除。
 
 ### 回执
 
@@ -413,19 +412,18 @@ HTTP 与 WebSocket 入口使用同一个调度器：
 - 同一私聊用户按接纳顺序串行，也就是依次处理。
 - 同一群与用户组合按接纳顺序串行。
 - 不同会话可以同时处理。
-- `inbound_ws_max_workers` 的配置范围为 `1..128`，限制正在处理的消息数。
-- `ws_queue_size` 的配置范围为 `1..10000`，限制等待的消息数（backlog）。
-- 总接纳容量为 worker 与 backlog 之和，也就是正在处理和等待的总上限，由 HTTP 与 WebSocket 共用。
+- 顶层 `inbound_workers` 控制同时处理的事件数。`inbound_queue_size` 提供额外的等待名额，所有通道共享总容量。
+- OneBot 的 `inbound_ws_max_workers` 只限制广播时的并发写入。Telegram 轮询遇到准入拒绝会保留该条更新的偏移量，退避后重试。Webhook 过载返回 HTTP 503。
 
 两个入口把消息事件放进队列时，会登记到 `InboundBacklog`。事件开始处理时，就移除这项登记。登记按“会话 + 发送者”分开，只用来提供信息，不影响排队顺序。超过 60 秒的登记不再显示为等待中的消息。声明了 `inbound_backlog` capability 的插件，处理一条消息时，可以查看同一个人后面还排着哪些消息。
 
 ### 主动 WebSocket 队列
 
-主动 WebSocket 也按用户和群分别排队。每个队列最多保存 `ws_queue_size` 条消息，所有队列合计最多同时处理 100 条。这里的 `ws_queue_size` 不与 Inbound 共用排队名额。某个队列满时，会丢弃其中最早的事件，再放入新事件，并记录 `ws.queue.full`。
+主动 WebSocket 也使用共享准入。每个私聊用户、每个群和发送者组合另有 `ws_queue_size` 条等待上限，满时移除该队列最早等待的事件。
 
 ### 重复消息
 
-同一条消息可能从多个入口收到。同一个机器人账号、聊天、发送者和消息 ID 都相同时，5 分钟内只处理第一份，后面的记录为 `inbound.drop.duplicate`。Core 最多记住 10000 条，超过后先移除最早的记录，所以消息很多时，去重时间可能短于 5 分钟。
+Core 按通道、机器人、会话类型、群、发送者和消息 ID 去重。数字与对应的字符串 ID 共用同一个键。完成后的记录最多保存 5 分钟，共 10000 条，满时淘汰最早记录。处理中的重复请求触发暂时拒绝。要求发送确认的入口只重试明确拒收、无敏感内容且无回执副作用的剩余普通消息。业务异常和投递结果未知时，缓存期内的重试仍返回失败，避免重复执行。
 
 ### Dispatcher
 
@@ -470,10 +468,10 @@ request ID 从哪里来，取决于消息入口：
 
 两个入口会分别记录收到的事件或请求：
 
-- 主动 WebSocket 收到的每个事件记一条 DEBUG 级的 `ws.event.received`（`core.onebot`），Action 的响应帧不记。
-- 入站 HTTP 监听器每个请求记一条 `inbound.http.access`（`core.server`）。它包含 `method`（标准方法，其他写 `OTHER`）、`status`、`route`（命中的路由模板，没有命中时省略）和 `elapsed_s`。状态码小于 400 记为 DEBUG，400 及以上记为 WARNING。`POST /event` 使用当前事件的 request ID，其他路由使用 `-`。请求路径、查询串、请求头、User-Agent 和对端地址不记录，aiohttp 自带的访问日志也不写。
+- 主动 WebSocket 收到的每个事件记一条 DEBUG 级的 `ws.event.received`（`core.channels.onebot.transport`），Action 的响应帧不记。
+- 入站 HTTP 监听器每个请求记一条 `inbound.http.access`（`core.channels.onebot.server`）。它包含 `method`（标准方法，其他写 `OTHER`）、`status`、`route`（命中的路由模板，没有命中时省略）和 `elapsed_s`。状态码小于 400 记为 DEBUG，400 及以上记为 WARNING。`POST /event` 使用当前事件的 request ID，其他路由使用 `-`。请求路径、查询串、请求头、User-Agent 和对端地址不记录，aiohttp 自带的访问日志也不写。
 
-需要查看 DEBUG 级接收日志时，在 `logging.levels` 中加入 `{"core.onebot": "DEBUG", "core.server": "DEBUG"}`，再重启进程。然后按以下顺序检查：
+需要查看 DEBUG 级接收日志时，在 `logging.levels` 中加入 `{"core.channels.onebot.transport": "DEBUG", "core.channels.onebot.server": "DEBUG"}`，再重启进程。然后按以下顺序检查：
 
 1. Inbound 或主动 WebSocket 是否收到消息
 2. token 与事件模型是否通过检查
@@ -493,19 +491,22 @@ request ID 从哪里来，取决于消息入口：
 
 | 阶段 | 文件 |
 |---|---|
-| Inbound HTTP/WS | `core/server.py` |
-| 主动 WebSocket 与 HTTP Action | `core/onebot.py` |
-| 事件与消息段模型 | `core/models.py`, `core/message.py` |
-| MessageContext 与 A–G 流程 | `core/dispatcher.py` |
-| 命令目录与解析 | `core/router.py` |
-| 权限与场景判断 | `core/router.py` 的 `command_access` |
-| agent 命令执行器 | `core/dispatcher.py` 的 `run_command_text` |
-| Session | `core/session.py` |
-| 排队消息登记 | `core/message.py` |
-| 插件代与执行 | `core/plugin_manager.py`, `core/plugin_execution.py` |
-| 出站回执 | `core/delivery.py`, `core/app_delivery.py` |
-| 配置 revision | `core/config.py`, `core/app_lifecycle.py` |
-| 日志与 request ID 作用域 | `core/log.py` |
+| OneBot HTTP/WS | `core/channels/onebot/server.py` |
+| Telegram | `core/channels/telegram/adapter.py` |
+| Generic HTTP/WS | `core/channels/generic/adapter.py` |
+| ChannelManager | `core/channels/registry.py` |
+| 主动 WebSocket 与 HTTP Action | `core/channels/onebot/transport.py` |
+| 事件与消息段模型 | `core/sdk/types.py`, `core/sdk/message.py` |
+| MessageContext 与 A–G 流程 | `core/runtime/dispatcher.py` |
+| 命令目录与解析 | `core/sdk/router.py` |
+| 权限与场景判断 | `core/sdk/router.py` 的 `command_access` |
+| agent 命令执行器 | `core/runtime/dispatcher.py` 的 `run_command_text` |
+| Session | `core/sdk/session.py` |
+| 排队消息登记 | `core/sdk/message.py` |
+| 插件代与执行 | `core/runtime/plugin_manager.py`, `core/runtime/plugin_execution.py`, `core/sdk/execution.py` |
+| 出站回执 | `core/sdk/delivery.py`, `core/app/delivery.py` |
+| 配置 revision | `core/app/config.py`, `core/app/lifecycle.py` |
+| 日志与 request ID 作用域 | `core/shared/log.py` |
 
 ---
 

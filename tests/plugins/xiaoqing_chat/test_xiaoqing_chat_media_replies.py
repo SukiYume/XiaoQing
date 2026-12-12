@@ -5,31 +5,43 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-import tests.helpers.xiaoqing_chat_test_support as _fixture_support
-from core.ai import AIModelInfo
-from core.message import PluginRequest
+from core.sdk.ai import AIModelInfo
+from core.sdk.message import PluginRequest
+from plugins.xiaoqing_chat.commands import reset_chat_session as _reset_chat_session
+from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
+from plugins.xiaoqing_chat.context_builder import expression_context, jargon_block
+from plugins.xiaoqing_chat.expression.bw_expression_learner import LearnedExpression, upsert_learned
+from plugins.xiaoqing_chat.expression.bw_expression_store import ExpressionRecord
+from plugins.xiaoqing_chat.expression.bw_jargon_miner import mine_jargon
+from plugins.xiaoqing_chat.expression.bw_jargon_store import JargonRecord
 from plugins.xiaoqing_chat.handlers import handle_smalltalk
+from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
+from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.message_parts import message_parts_to_content
-from plugins.xiaoqing_chat.runtime_state import bound_state
-from tests.helpers.xiaoqing_chat_media_test_support import animated_gif_bytes, write_png
+from plugins.xiaoqing_chat.runtime_state import (
+    ChatRuntime,
+    ChatRuntimeState,
+    bind_all_stores,
+    bound_state,
+)
+from tests.helpers import group_scope, private_scope
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_CLOSED,
     ScriptedChatModel,
     ack_reply_delivery,
+    animated_gif_bytes,
     chat_message_event,
     scripted_chat_context,
-    settle_chat_background,
+    write_png,
 )
 
-mock_context       = _fixture_support.mock_context
-sample_group_event = _fixture_support.sample_group_event
-
-_GROUP_CHAT   = "g67890"
-_PRIVATE_CHAT = "u12345"
+_GROUP_CHAT   = group_scope(67890)
+_PRIVATE_CHAT = private_scope(12345)
 # 不额外起后台的识图精修和梗解读，这些轮次里模型只被问到剧本里写了的事。
 _QUIET_MEDIA = {
     "media": {"enable_emoji_refine_background": False, "enable_meme_cultural_hint": False}
@@ -102,7 +114,7 @@ async def _await_media_usage(context, kind: str, key: str) -> int:
     """送达确认后，媒体的使用次数在后台线程里登记到素材库；等它落盘后返回次数。"""
 
     media_dir = context.data_dir / "media"
-    path      = media_dir / ("library/index.json" if kind == "emoji" else "qq_face_catalog.json")
+    path      = media_dir / ("library/index.json" if kind == "emoji" else "stickers.qq.json")
     count     = 0
     for _ in range(500):
         try:
@@ -122,7 +134,6 @@ async def _last_reply_parts(context, chat_id: str) -> tuple[dict, ...]:
     return history[-1].parts
 
 
-@pytest.mark.asyncio
 async def test_smalltalk_emoji_reply_returns_mixed_text_and_image_and_persists_marker(
     mock_context, sample_group_event
 ):
@@ -131,7 +142,7 @@ async def test_smalltalk_emoji_reply_returns_mixed_text_and_image_and_persists_m
     )
     event = chat_message_event(sample_group_event, "你好", _xc_command_forced=True)
 
-    result, model = await _take_turn(mock_context, event, reply="懂了[想发表情：无语]")
+    result, _ = await _take_turn(mock_context, event, reply="懂了[想发表情：无语]")
 
     assert mock_context.send_action.await_count == 0
     assert [segment["type"] for segment in result] == ["text", "emoji"]
@@ -143,10 +154,8 @@ async def test_smalltalk_emoji_reply_returns_mixed_text_and_image_and_persists_m
     assert media_items[0]["media_hash"] == media_hash
     assert media_items[0]["marker"] == "[表情包：无语]"
     assert await _await_media_usage(mock_context, "emoji", media_hash) == 1
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory(
     mock_context, sample_group_event
 ):
@@ -165,7 +174,7 @@ async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory
         _xc_command_forced=True,
     )
 
-    result, model = await _take_turn(
+    result, _ = await _take_turn(
         mock_context, event, text="", reply="[想发表情：无语]", sticker=True
     )
 
@@ -177,10 +186,8 @@ async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory
     assert media_items[0]["media_hash"] == media_hash
     assert media_items[0]["mode"] == "text_with_emoji"
     assert await _await_media_usage(mock_context, "emoji", media_hash) == 1
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
     mock_context, sample_group_event
 ):
@@ -189,9 +196,7 @@ async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
     )
     event = chat_message_event(sample_group_event, "你好", _xc_command_forced=True)
 
-    result, model = await _take_turn(
-        mock_context, event, reply="懂了\n你看这个\n再说[想发表情：无语]"
-    )
+    result, _ = await _take_turn(mock_context, event, reply="懂了\n你看这个\n再说[想发表情：无语]")
 
     assert mock_context.send_action.await_count == 0
     assert [segment["type"] for segment in result] == ["text", "emoji", "text"]
@@ -205,10 +210,8 @@ async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
     assert [part["kind"] for part in parts] == ["text", "emoji", "text", "text"]
     assert media_items[0]["media_hash"] == media_hash
     assert await _await_media_usage(mock_context, "emoji", media_hash) == 1
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_smalltalk_does_not_force_reply_when_new_emoji_collected(
     mock_context, sample_group_event
 ):
@@ -234,4 +237,256 @@ async def test_smalltalk_does_not_force_reply_when_new_emoji_collected(
     assert decision is not None
     assert (decision.should_reply, decision.reason) == (False, "probability")
     assert model.calls_of("reply") == []
-    await settle_chat_background(mock_context, model)
+
+
+MODEL = {
+    "secrets": {},
+    "llm"    : LLMCallConfig(
+        temperature            = 0,
+        top_p                  = 1,
+        max_tokens             = 512,
+        timeout_seconds        = 1,
+        max_retry              = 0,
+        retry_interval_seconds = 0,
+    ),
+}
+
+
+@pytest.fixture
+def state(tmp_path):
+    value = ChatRuntimeState()
+    bind_all_stores(value, tmp_path)
+    return value
+
+
+def test_expression_selection_uses_current_context_and_approval(state, tmp_path):
+    state.bw_expr_store.save(
+        [
+            ExpressionRecord(
+                "popular", group_scope(1), "饭菜难吃", "食堂又刷出隐藏副本", count=99, checked=True
+            ),
+            ExpressionRecord(
+                "relevant", group_scope(1), "赶作业熬夜", "作业最终章", count=1, checked=True
+            ),
+            ExpressionRecord("unchecked", group_scope(1), "赶作业熬夜", "未审核风格", count=999),
+            ExpressionRecord("other", group_scope(2), "赶作业熬夜", "另一个群的表达", checked=True),
+        ]
+    )
+    runtime = ChatRuntime(XiaoQingChatConfig(), [])
+    block   = expression_context(runtime, state, tmp_path, group_scope(1), "又要熬夜赶作业了")
+    assert "作业最终章" in block
+    assert "隐藏副本" not in block and "未审核" not in block and "另一个群" not in block
+    state.memory_store.append(group_scope(1), role="assistant", name="小青", content="作业最终章")
+    assert expression_context(runtime, state, tmp_path, group_scope(1), "又要熬夜赶作业了") == ""
+
+
+def test_local_meme_definition_and_transfer_candidates_are_scoped(state, tmp_path):
+    state.bw_jargon_store.save(
+        [
+            JargonRecord(
+                "电子烧水",
+                scope_chat_id = group_scope(1),
+                meaning       = "动静很大，实际没有进展",
+                usage         = "无效会议和无效忙碌",
+                tone          = "轻松自嘲",
+                confirmed     = True,
+            ),
+            JargonRecord("电子烧水", scope_chat_id=group_scope(2), meaning="另一个群的私有定义"),
+            JargonRecord("电子烧水", meaning="没有会话的旧词条含义"),
+        ]
+    )
+    block = jargon_block(state, tmp_path, group_scope(1), "电子烧水是什么意思")[0]
+    assert "动静很大" in block and "轻松自嘲" in block
+    assert "私有定义" not in block and "旧含义" not in block
+    transfer = jargon_block(state, tmp_path, group_scope(1), "会议开了三小时还没决定")[0]
+    assert "无效会议" in transfer
+    state.memory_store.append(
+        group_scope(1), role="assistant", name="小青", content="又在电子烧水了"
+    )
+    assert jargon_block(state, tmp_path, group_scope(1), "今天又开会")[0] == ""
+
+
+async def test_meme_extraction_accepts_supported_correction(state):
+    text = "纠正一下，本群的空转指忙半天没有进展，适合轻松自嘲。"
+    state.bw_jargon_store.save(
+        [JargonRecord("空转", scope_chat_id=group_scope(1), meaning="旧含义", confirmed=True)]
+    )
+    payload = [
+        {
+            "term"     : "空转",
+            "is_jargon": True,
+            "meaning"  : "忙碌却没有进展",
+            "usage"    : "无效忙碌",
+            "tone"     : "轻松自嘲",
+            "evidence" : text,
+            "explained": True,
+        },
+        {"term": "凭空新词", "is_jargon": True, "meaning": "无来源"},
+    ]
+    response = {"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]}
+    with patch(
+        "plugins.xiaoqing_chat.expression.bw_jargon_miner.chat_completions_raw_with_profile",
+        new=AsyncMock(return_value=(response, "test")),
+    ):
+        await mine_jargon(
+            store    = state.bw_jargon_store,
+            chat_id  = group_scope(1),
+            bot_name = "小青",
+            messages=[StoredMessage(role="user", name="用户", content=text, ts=time.time())],
+            **MODEL,
+        )
+    records = state.bw_jargon_store.load()
+    record  = records[state.bw_jargon_store.key_for("空转", group_scope(1))]
+    assert record.meaning == "忙碌却没有进展" and record.source == text
+    assert record.usage == "无效忙碌" and record.tone == "轻松自嘲"
+    assert record.confirmed is True
+    assert len(records) == 1
+
+
+async def _mine(state, text: str, items: list[dict]) -> None:
+    response = {"choices": [{"message": {"content": json.dumps(items, ensure_ascii=False)}}]}
+    with patch(
+        "plugins.xiaoqing_chat.expression.bw_jargon_miner.chat_completions_raw_with_profile",
+        new=AsyncMock(return_value=(response, "test")),
+    ):
+        await mine_jargon(
+            store    = state.bw_jargon_store,
+            chat_id  = group_scope(1),
+            bot_name = "小青",
+            messages=[StoredMessage(role="user", name="用户", content=text, ts=time.time())],
+            **MODEL,
+        )
+
+
+def _gateway_response(payload) -> dict:
+    return {"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]}
+
+
+def _record(state, term: str) -> JargonRecord:
+    return state.bw_jargon_store.load()[state.bw_jargon_store.key_for(term, group_scope(1))]
+
+
+async def test_candidate_never_overwrites_a_confirmed_meaning(state):
+    state.bw_jargon_store.save(
+        [JargonRecord("空转", scope_chat_id=group_scope(1), meaning="已确认的含义", confirmed=True)]
+    )
+    text = "今天又空转了一天"
+    await _mine(
+        state, text, [{"term": "空转", "is_jargon": True, "meaning": "新猜测", "evidence": text}]
+    )
+    record = _record(state, "空转")
+    assert record.meaning == "已确认的含义" and record.confirmed is True
+
+
+_TWO_USES = ["对方(甲)：来杯快乐水", "对方(乙)：今天又喝了两瓶快乐水"]
+
+
+async def _infer(db: dict, verdict: dict) -> tuple[int, AsyncMock]:
+    from plugins.xiaoqing_chat.expression.bw_jargon_miner import _infer_pending_meanings
+
+    response = {"choices": [{"message": {"content": json.dumps(verdict, ensure_ascii=False)}}]}
+    with patch(
+        "plugins.xiaoqing_chat.expression.bw_jargon_miner.chat_completions_raw_with_profile",
+        new=AsyncMock(return_value=(response, "test")),
+    ) as call:
+        changed = await _infer_pending_meanings(
+            {}, db, MODEL["llm"], chat_id=group_scope(1), infer_threshold=3
+        )
+    return changed, call
+
+
+async def test_inference_confirms_only_with_stated_and_cited_evidence(state):
+    db = {
+        "a": JargonRecord(
+            "快乐水", scope_chat_id=group_scope(1), count=3, raw_content=list(_TWO_USES)
+        ),
+        "b": JargonRecord(
+            "乙", scope_chat_id=group_scope(1), meaning="定论", count=3, confirmed=True
+        ),
+    }
+    changed, call = await _infer(db, {"meaning": "碳酸饮料", "sufficient": True, "support": [1, 2]})
+    assert changed == 1 and call.await_count == 1
+    assert (db["a"].meaning, db["a"].confirmed) == ("碳酸饮料", True)
+    assert db["b"].meaning == "定论"
+    prompt = call.await_args.kwargs["messages"][0]["content"]
+    assert "[1]\n对方(甲)：来杯快乐水" in prompt and "[2]\n对方(乙)" in prompt
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        {"meaning": "可能指饮料，具体含义不明确", "sufficient": True, "support": [1, 2]},
+        {"meaning": "碳酸饮料", "sufficient": False, "support": [1, 2]},
+        {"meaning": "碳酸饮料", "sufficient": "true", "support": [1, 2]},
+        {"meaning": "碳酸饮料", "sufficient": True, "support": [1]},
+        {"meaning": "碳酸饮料", "sufficient": True, "support": [1, 7]},
+        {"meaning": "碳酸饮料", "sufficient": True, "support": [1, 1]},
+        {"meaning": "碳酸饮料", "sufficient": True},
+    ],
+)
+async def test_unsupported_or_hedged_inference_stays_a_candidate(state, verdict):
+    db = {
+        "a": JargonRecord(
+            "快乐水", scope_chat_id=group_scope(1), count=3, raw_content=list(_TWO_USES)
+        )
+    }
+    changed, call = await _infer(db, verdict)
+    assert changed == 1 and call.await_count == 1
+    assert db["a"].confirmed is False and db["a"].meaning == verdict["meaning"]
+    assert db["a"].last_inference_count == 3  # 等出现更多用法再推断
+    assert (await _infer(db, verdict))[1].await_count == 0
+
+
+def test_unconfirmed_meaning_is_a_marked_guess_and_never_a_transfer_candidate(state, tmp_path):
+    state.bw_jargon_store.save(
+        [
+            JargonRecord(
+                "空转",
+                scope_chat_id = group_scope(1),
+                meaning       = "忙碌却没有进展",
+                usage         = "无效忙碌",
+                tone          = "轻松自嘲",
+            )
+        ]
+    )
+    mentioned = jargon_block(state, tmp_path, group_scope(1), "空转是什么意思")[0]
+    assert "空转：忙碌却没有进展" in mentioned and "未经本群确认的猜测" in mentioned
+    assert "无效忙碌" not in mentioned and "轻松自嘲" not in mentioned
+    assert jargon_block(state, tmp_path, group_scope(1), "今天忙了一天没进展")[0] == ""
+
+
+async def test_reset_during_expression_review_drops_new_learned_record(state, tmp_path):
+    started, release = asyncio.Event(), asyncio.Event()
+    approved = _gateway_response({"checked": True, "rejected": False, "reason": "approved"})
+
+    async def review(**kwargs):
+        started.set()
+        await release.wait()
+        return approved, "test"
+
+    # 屏障放在审核表达的那次模型调用上：重置发生在审核进行当中。
+    with patch(
+        "plugins.xiaoqing_chat.expression.bw_expression_learner.chat_completions_raw_with_profile",
+        side_effect=review,
+    ):
+        task = asyncio.create_task(
+            upsert_learned(
+                store        = state.bw_expr_store,
+                chat_id      = group_scope(1),
+                learned      = [LearnedExpression("作业太多", "用副本比喻作业", "m1")],
+                self_reflect = True,
+                max_store    = 2000,
+                bot_name     = "小青",
+                personality  = XiaoQingChatConfig().personality,
+                **MODEL,
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            await _reset_chat_session(state, group_scope(1), tmp_path)
+            release.set()
+            assert await task == 0
+            assert state.bw_expr_store.load() == []
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

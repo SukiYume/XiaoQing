@@ -10,13 +10,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.lifecycle import to_thread_owned
+from core.shared.lifecycle import to_thread_owned
 
-from ..llm.gateway import ai_disabled, chat_completions_raw_with_profile, extract_response_content
+from ..llm.gateway import (
+    ai_disabled,
+    chat_completions_raw_with_profile,
+    extract_response_content,
+    parse_first_json_object,
+)
 from ..memory.memory import MemoryStore
 from ..message_parts import render_dialogue
 from ..store_base import StoreBase, coerce_finite_float, coerce_int
-from ..utils.json_parsing import parse_first_json_object
 from .bw_expression_store import ExpressionRecord, ExpressionStore
 
 _JUDGE_PROMPT = """
@@ -123,11 +127,7 @@ class ReflectTrackerStore(StoreBase):
             )
 
     def set_tracker(
-        self,
-        operator_chat_id: str,
-        expression_id: str,
-        *,
-        max_pending: int = 32,
+        self, operator_chat_id: str, expression_id: str, *, max_pending: int = 32
     ) -> None:
         with self._lock:
             self._ensure_loaded()
@@ -171,11 +171,7 @@ class ReflectTrackerStore(StoreBase):
             self.save(scrub_backup=True)
 
     def consume_tracker(
-        self,
-        operator_chat_id: str,
-        expression_id: str,
-        *,
-        consumed_message_time: float,
+        self, operator_chat_id: str, expression_id: str, *, consumed_message_time: float
     ) -> None:
         with self._lock:
             self._ensure_loaded()
@@ -252,7 +248,7 @@ async def _tick_reflect_tracker_once(
         await to_thread_owned(tracker_store.remove_tracker, operator_chat_id, tracker.expression_id)
         return True
 
-    # 用户消息时间是 OneBot 整数秒，询问登记用的是小数秒本机时间：按同一精度（整秒）比较，
+    # 用户消息时间是通道整数秒，询问登记用的是小数秒本机时间：按同一精度（整秒）比较，
     # 询问后同一秒内到达的答复不会被过滤掉。
     asked_second  = math.floor(tracker.created_time)
     since_tracker = [

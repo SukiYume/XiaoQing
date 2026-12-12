@@ -13,6 +13,8 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
+from core.sdk.address import parse_owner_id, parse_scope, peer_text, scoped_owner
+
 from .text import listing, mapping, squash
 
 GLOBAL = "global"
@@ -75,6 +77,21 @@ def _float(value: Any) -> float:
     return number if math.isfinite(number) else 0.0
 
 
+def actor_id(scope: str, value: Any) -> int | str:
+    """按事件所在通道还原参与者，缺失和无效身份使用既有空值 0。"""
+    if value is None or value == "" or value == 0:
+        return 0
+    try:
+        if scope == GLOBAL:
+            return scoped_owner(*parse_owner_id(value))
+        channel, kind, target = parse_scope(scope)
+        if kind == "private":
+            return scoped_owner(channel, target)
+        return scoped_owner(channel, peer_text(value))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _int(value: Any) -> int:
     if isinstance(value, bool):
         return 0
@@ -89,13 +106,28 @@ def _choice(value: Any, allowed: Collection[str], default: str) -> str:
     return text if text in allowed else default
 
 
-def supported(note_ids: Sequence[str], notes: Mapping[str, Note]) -> bool:
-    """页面的一行（或简介）还有依据：引用的笔记里有有效的，并且没有被撤回的。"""
+def supported(
+    note_ids: Sequence[str], notes: Mapping[str, Note], now: float | None = None, section: str = ""
+) -> bool:
+    """逐条检查页面引用的依据与当前小节的时效。"""
 
-    cited = [notes.get(note_id) for note_id in note_ids]
-    return any(note is not None and note.status == "active" for note in cited) and not any(
-        note is not None and note.status == "retracted" for note in cited
-    )
+    moment = time.time() if now is None else now
+    for key in note_ids:
+        note = notes.get(key)
+        if note is None or not note.is_active(moment):
+            return False
+        if note.kind == "work.task" and (
+            note.data.get("status") not in ("unfinished", "blocked", "needs_user")
+            or section not in ("", "between_us")
+        ):
+            return False
+        if 0 < note.ends_at() <= moment:
+            return False
+        if section == "avoid" and note.usage != "avoid":
+            return False
+        if section == "doing" and moment - (note.observed_at or note.created_at) > 3 * DAY:
+            return False
+    return bool(note_ids)
 
 
 def text_limit(kind: str) -> int:
@@ -130,8 +162,11 @@ class Event:
     key   : str = ""
 
     @property
-    def user_id(self) -> int:
-        return _int(self.actor.get("user_id"))
+    def user_id(self) -> int | str:
+        person = self.actor.get("person_id")
+        if isinstance(person, (str, int)):
+            return person
+        return actor_id(self.scope, self.actor.get("user_id"))
 
     @property
     def role(self) -> str:
@@ -326,7 +361,9 @@ class Page:
     def without_notes(self, note_ids: Collection[str]) -> Page | None:
         """去掉引用了这些笔记的行和简介（它们是照这些笔记写的）；一点不剩时返回 ``None``。"""
 
-        gone     = set(note_ids)
+        gone = set(note_ids)
+        if gone.isdisjoint(self.note_ids()):
+            return self
         sections = {
             name: tuple(line for line in items if gone.isdisjoint(line.note_ids))
             for name, items in self.sections.items()
@@ -339,6 +376,7 @@ class Page:
             sections       = sections,
             brief          = self.brief if keep_brief else "",
             brief_note_ids = self.brief_note_ids if keep_brief else (),
+            prompt_version = 0,
         )
 
     def to_json(self) -> dict[str, Any]:

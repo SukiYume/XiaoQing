@@ -1,62 +1,16 @@
-"""Qingpet 的 SQLite schema、兼容迁移、索引和数据库约束。"""
+"""QingPet 的 SQLite 表、索引与约束。"""
 
-import logging
-import re
 import sqlite3
 
-from core.log import LogEvent
-
-log = logging.getLogger(__name__)
-
-_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-CURRENT_SCHEMA_VERSION = 7
-
-# 旧库缺少的列：(表, 列, 列定义)。每次启动都会按列是否存在补齐。
-_LEGACY_COLUMN_MIGRATIONS = (
-    ("pets", "decay_remainders", "TEXT NOT NULL DEFAULT '{}'"),
-    ("users", "total_feed_count", "INTEGER DEFAULT 0"),
-    ("users", "total_clean_count", "INTEGER DEFAULT 0"),
-    ("users", "total_play_count", "INTEGER DEFAULT 0"),
-    ("users", "total_train_count", "INTEGER DEFAULT 0"),
-    ("users", "total_explore_count", "INTEGER DEFAULT 0"),
-    ("users", "total_visit_count", "INTEGER DEFAULT 0"),
-    ("users", "total_gift_count", "INTEGER DEFAULT 0"),
-    ("users", "titles", "TEXT DEFAULT '[]'"),
-    ("pets", "likes", "INTEGER DEFAULT 0"),
-    ("pets", "dress_hat", "TEXT"),
-    ("pets", "dress_clothes", "TEXT"),
-    ("pets", "dress_accessory", "TEXT"),
-    ("pets", "dress_background", "TEXT"),
-    ("group_configs", "sensitive_words", "TEXT DEFAULT '[]'"),
-    ("tasks", "created_date", "TEXT"),
-    ("users", "today_free_feed_count", "INTEGER DEFAULT 0"),
-    ("users", "today_message_count", "INTEGER DEFAULT 0"),
-    ("users", "total_free_feed_count", "INTEGER DEFAULT 0"),
-    ("users", "total_message_count", "INTEGER DEFAULT 0"),
-    ("users", "version", "INTEGER NOT NULL DEFAULT 0"),
-    ("pets", "version", "INTEGER NOT NULL DEFAULT 0"),
-    ("inventories", "version", "INTEGER NOT NULL DEFAULT 0"),
-    ("trade_listings", "status", "TEXT DEFAULT 'active'"),
-    ("pet_shows", "status", "TEXT DEFAULT 'active'"),
-    ("pet_shows", "settled_at", "TEXT"),
-    ("scheduler_runs", "status", "TEXT NOT NULL DEFAULT 'completed'"),
-    ("scheduler_runs", "lease_until", "TEXT"),
-    ("scheduler_runs", "attempt_count", "INTEGER NOT NULL DEFAULT 1"),
-    ("scheduler_runs", "completed_at", "TEXT"),
-)
-
-
-def _drop_retired_objects(cursor: sqlite3.Cursor) -> None:
-    """第 7 版起不再有的东西：迁移记录表（版本只记在 ``PRAGMA user_version``）和与主键列完全相同的索引。"""
-
-    cursor.execute("DROP TABLE IF EXISTS schema_migrations")
-    cursor.execute("DROP INDEX IF EXISTS idx_daily_likes")
+CURRENT_SCHEMA_VERSION = 9
 
 
 def _create_identity_schema(cursor: sqlite3.Cursor) -> None:
     """创建用户、宠物、背包和群配置等权威数据表。"""
 
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS channel_groups (id INTEGER PRIMARY KEY, scope TEXT NOT NULL UNIQUE)"
+    )
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
             user_id TEXT NOT NULL, group_id INTEGER NOT NULL,
@@ -72,6 +26,8 @@ def _create_identity_schema(cursor: sqlite3.Cursor) -> None:
             total_visit_count INTEGER DEFAULT 0, total_gift_count INTEGER DEFAULT 0,
             last_visit_time TEXT, last_gift_time TEXT,
             trustee_until TEXT, is_banned BOOLEAN DEFAULT 0, ban_until TEXT,
+            today_free_feed_count INTEGER DEFAULT 0, today_message_count INTEGER DEFAULT 0,
+            total_free_feed_count INTEGER DEFAULT 0, total_message_count INTEGER DEFAULT 0,
             titles TEXT DEFAULT '[]', created_at TEXT, last_active TEXT,
             version INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (user_id, group_id)
@@ -92,7 +48,7 @@ def _create_identity_schema(cursor: sqlite3.Cursor) -> None:
             dress_background TEXT,
             last_update TEXT, last_feed TEXT, last_clean TEXT,
             last_play TEXT, last_train TEXT, last_explore TEXT,
-            likes INTEGER DEFAULT 0, created_at TEXT,
+            likes INTEGER DEFAULT 0, created_at TEXT, decay_remainders TEXT NOT NULL DEFAULT '{}',
             version INTEGER NOT NULL DEFAULT 0,
             UNIQUE (user_id, group_id)
         )
@@ -135,7 +91,7 @@ def _create_interaction_schema(cursor: sqlite3.Cursor) -> None:
         message TEXT NOT NULL, created_at TEXT)""")
     cursor.execute("""CREATE TABLE IF NOT EXISTS pet_shows (
         id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL,
-        title TEXT DEFAULT '宠物展示会',
+        title TEXT DEFAULT '宠物展示会', status TEXT DEFAULT 'active', settled_at TEXT,
         start_time TEXT, end_time TEXT, is_active BOOLEAN DEFAULT 0)""")
     cursor.execute("""CREATE TABLE IF NOT EXISTS pet_show_votes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -158,10 +114,7 @@ def _create_interaction_schema(cursor: sqlite3.Cursor) -> None:
     )""")
 
 
-def _sync_daily_coin_cap_trigger(
-    cursor: sqlite3.Cursor,
-    daily_coin_limit: int,
-) -> None:
+def _sync_daily_coin_cap_trigger(cursor: sqlite3.Cursor, daily_coin_limit: int) -> None:
     """重建每日金币触发器，使部署后的上限配置立即成为数据库约束。"""
 
     cursor.execute("DROP TRIGGER IF EXISTS trg_users_daily_coin_cap")
@@ -176,10 +129,7 @@ def _sync_daily_coin_cap_trigger(
         END""")
 
 
-def _create_settlement_schema(
-    cursor: sqlite3.Cursor,
-    daily_coin_limit: int,
-) -> None:
+def _create_settlement_schema(cursor: sqlite3.Cursor, daily_coin_limit: int) -> None:
     """创建幂等结算、资产账本、奖励领取及余额约束结构。"""
 
     cursor.execute("""CREATE TABLE IF NOT EXISTS asset_ledger (
@@ -249,18 +199,10 @@ def _create_market_schema(cursor: sqlite3.Cursor) -> None:
         reward_coins INTEGER DEFAULT 0, description TEXT DEFAULT '',
         created_date TEXT NOT NULL, is_completed BOOLEAN DEFAULT 0,
         UNIQUE (group_id, task_type, created_date))""")
-    _migrate_group_tasks_table(cursor)
     cursor.execute("""CREATE TABLE IF NOT EXISTS dress_inventory (
         user_id TEXT NOT NULL, group_id INTEGER NOT NULL,
         dress_item_id TEXT NOT NULL,
         PRIMARY KEY (user_id, group_id, dress_item_id))""")
-
-
-def _apply_legacy_column_migrations(cursor: sqlite3.Cursor) -> None:
-    """按既定顺序为历史数据库补齐缺失字段。"""
-
-    for table, column, column_type in _LEGACY_COLUMN_MIGRATIONS:
-        _safe_add_column(cursor, table, column, column_type)
 
 
 def _create_auxiliary_schema(cursor: sqlite3.Cursor) -> None:
@@ -275,10 +217,7 @@ def _create_auxiliary_schema(cursor: sqlite3.Cursor) -> None:
         PRIMARY KEY (user_id, group_id, title))""")
 
 
-def _repair_pet_show_schema_and_state(cursor: sqlite3.Cursor) -> None:
-    """升级旧投票键，并保证每个群最多存在一个进行中的展示会。"""
-
-    _migrate_pet_show_votes_table(cursor)
+def _create_activity_indexes(cursor: sqlite3.Cursor) -> None:
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_pet_show_votes_show_voter "
         "ON pet_show_votes(show_id, voter_user_id)"
@@ -286,14 +225,6 @@ def _repair_pet_show_schema_and_state(cursor: sqlite3.Cursor) -> None:
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_pet_show_votes_show_pet "
         "ON pet_show_votes(show_id, pet_user_id)"
-    )
-    cursor.execute(
-        """UPDATE pet_shows SET is_active = 0, status = 'superseded'
-           WHERE is_active = 1 AND EXISTS (
-               SELECT 1 FROM pet_shows AS newer
-               WHERE newer.group_id = pet_shows.group_id
-                 AND newer.is_active = 1 AND newer.id > pet_shows.id
-           )"""
     )
     cursor.execute(
         """CREATE UNIQUE INDEX IF NOT EXISTS uq_pet_shows_one_active_group
@@ -305,31 +236,31 @@ def _repair_pet_show_schema_and_state(cursor: sqlite3.Cursor) -> None:
     )
 
 
-def initialize_schema(
-    conn: sqlite3.Connection,
-    *,
-    daily_coin_limit: int,
-) -> None:
-    """在一个事务中初始化或升级全部 Qingpet 数据库结构。"""
+def initialize_schema(conn: sqlite3.Connection, *, daily_coin_limit: int) -> None:
+    """创建新库或打开当前格式的数据库。"""
 
     cursor = conn.cursor()
     # sqlite3 模块不会为 DDL 隐式开启事务；显式 BEGIN 后建表、触发器与迁移失败时一起回滚。
     cursor.execute("BEGIN IMMEDIATE")
     try:
         stored_version = int(cursor.execute("PRAGMA user_version").fetchone()[0])
-        if stored_version > CURRENT_SCHEMA_VERSION:
-            raise ValueError(
-                f"宠物数据库版本 {stored_version} 高于支持版本 {CURRENT_SCHEMA_VERSION}"
-            )
-        _drop_retired_objects(cursor)
+        if stored_version != CURRENT_SCHEMA_VERSION:
+            if (
+                stored_version
+                or cursor.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1"
+                ).fetchone()
+            ):
+                raise ValueError(
+                    f"QingPet 数据库版本 {stored_version} 与当前版本 {CURRENT_SCHEMA_VERSION} 不符，请先离线迁移"
+                )
         _create_identity_schema(cursor)
         _create_interaction_schema(cursor)
         _create_settlement_schema(cursor, daily_coin_limit)
         _create_market_schema(cursor)
-        _apply_legacy_column_migrations(cursor)
         _create_indexes(cursor)
         _create_auxiliary_schema(cursor)
-        _repair_pet_show_schema_and_state(cursor)
+        _create_activity_indexes(cursor)
         cursor.execute(f"PRAGMA user_version={CURRENT_SCHEMA_VERSION}")
         conn.commit()
     except Exception:
@@ -351,124 +282,3 @@ def _create_indexes(cursor: sqlite3.Cursor) -> None:
     ]
     for idx_sql in indexes:
         cursor.execute(idx_sql)
-
-
-def _migrate_pet_show_votes_table(cursor: sqlite3.Cursor) -> None:
-    row = cursor.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pet_show_votes'"
-    ).fetchone()
-    sql_text = str(row["sql"] or "") if row else ""
-    if "PRIMARY KEY (show_id, voter_user_id)" not in sql_text:
-        return
-
-    cursor.execute("ALTER TABLE pet_show_votes RENAME TO pet_show_votes_old")
-    cursor.execute("""CREATE TABLE pet_show_votes (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        show_id INTEGER NOT NULL,
-        voter_user_id TEXT NOT NULL,
-        pet_user_id TEXT NOT NULL,
-        created_at TEXT)""")
-    cursor.execute(
-        """INSERT INTO pet_show_votes (show_id, voter_user_id, pet_user_id, created_at)
-           SELECT show_id, voter_user_id, pet_user_id, created_at
-           FROM pet_show_votes_old"""
-    )
-    cursor.execute("DROP TABLE pet_show_votes_old")
-
-
-def _migrate_group_tasks_table(cursor: sqlite3.Cursor) -> None:
-    """合并旧版重复群任务，并建立每日任务唯一键。"""
-    table_info            = cursor.execute("PRAGMA table_info(group_tasks)").fetchall()
-    created_date_not_null = any(
-        row["name"] == "created_date" and int(row["notnull"]) == 1 for row in table_info
-    )
-    has_unique_key = False
-    for index in cursor.execute("PRAGMA index_list(group_tasks)").fetchall():
-        if int(index["unique"]) != 1:
-            continue
-        index_name = str(index["name"]).replace('"', '""')
-        columns    = [
-            str(row["name"])
-            for row in cursor.execute(f'PRAGMA index_info("{index_name}")').fetchall()
-        ]
-        if columns == ["group_id", "task_type", "created_date"]:
-            has_unique_key = True
-            break
-    if created_date_not_null and has_unique_key:
-        return
-
-    cursor.execute("DROP TABLE IF EXISTS group_tasks_v2")
-    cursor.execute("""
-        CREATE TABLE group_tasks_v2 (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_id INTEGER NOT NULL,
-            task_type TEXT NOT NULL,
-            target_value INTEGER NOT NULL,
-            current_value INTEGER DEFAULT 0,
-            reward_coins INTEGER DEFAULT 0,
-            description TEXT DEFAULT '',
-            created_date TEXT NOT NULL,
-            is_completed BOOLEAN DEFAULT 0,
-            UNIQUE (group_id, task_type, created_date)
-        )
-    """)
-    cursor.execute("""
-        INSERT INTO group_tasks_v2
-            (id, group_id, task_type, target_value, current_value,
-             reward_coins, description, created_date, is_completed)
-        SELECT
-            keep_id,
-            group_id,
-            task_type,
-            target_value,
-            MIN(current_value, target_value),
-            reward_coins,
-            description,
-            created_date,
-            CASE
-                WHEN was_completed = 1 OR current_value >= target_value THEN 1
-                ELSE 0
-            END
-        FROM (
-            SELECT
-                MIN(id) AS keep_id,
-                group_id,
-                task_type,
-                MAX(COALESCE(target_value, 0)) AS target_value,
-                MAX(COALESCE(current_value, 0)) AS current_value,
-                MAX(COALESCE(reward_coins, 0)) AS reward_coins,
-                MAX(COALESCE(description, '')) AS description,
-                COALESCE(created_date, '1970-01-01') AS created_date,
-                MAX(COALESCE(is_completed, 0)) AS was_completed
-            FROM group_tasks
-            GROUP BY group_id, task_type, COALESCE(created_date, '1970-01-01')
-        ) AS merged
-    """)
-    cursor.execute("DROP TABLE group_tasks")
-    cursor.execute("ALTER TABLE group_tasks_v2 RENAME TO group_tasks")
-
-
-def _safe_add_column(
-    cursor: sqlite3.Cursor,
-    table: str,
-    column: str,
-    col_type: str,
-) -> None:
-    if not _IDENTIFIER_RE.match(table) or not _IDENTIFIER_RE.match(column):
-        log.warning(
-            LogEvent(
-                "schema.column_skipped",
-                reason_code = "invalid_identifier",
-                table       = table,
-                column      = column,
-            )
-        )
-        return
-
-    existing_columns = {
-        str(row["name"]) for row in cursor.execute(f"PRAGMA table_info({table})").fetchall()
-    }
-    if column in existing_columns:
-        return
-    sql = "ALTER TABLE " + table + " ADD COLUMN " + column + " " + col_type
-    cursor.execute(sql)

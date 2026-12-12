@@ -1,5 +1,7 @@
 # 08 - Message flow
 
+A channel owns protocol conversion and authentication. Plugins use `context.principal.scope` for private data and group history. The physical destination is `context.principal.conversation_scope`. Keep `channel_id` with the target and message IDs for replies. Use `format_scope` and `parse_scope` from `core.sdk.address` for scope strings. Each account uses `channel_id:peer_id`. Every channel uses the same scope encoding. `context.resolve_owner(channel_id, user_id)` resolves any participant, including during scheduled work.
+
 [中文](../08-message-flow.md) | English
 
 You send `/echo 你好` to XiaoQing in a private QQ chat, and she replies `你好`. First, the message arrives over the network and XiaoQing checks who sent it. She then finds the command, runs the plugin, and sends the reply. This chapter follows those steps and explains what changes in groups, multi-step conversations, and ordinary chat.
@@ -10,10 +12,10 @@ You send `/echo 你好` to XiaoQing in a private QQ chat, and she replies `你�
 Every message has its own request ID. If a reply is missing or appears twice, use that ID to follow the message through the logs and find where it stopped. These are the main INFO logs for `/echo 你好` sent through a standard HTTP event report. The time and level are left out:
 
 ```text
-[3f9a1c2e] core.dispatcher: message.received user_id=123456789 text_length=8 command_prefix=true url_only=false
-[3f9a1c2e] core.dispatcher: command.matched plugin=echo command_name=echo args_length=2
-[3f9a1c2e] core.app_delivery: send.start action=send_private_msg message_length=2
-[3f9a1c2e] core.onebot: send.done transport=HTTP action=send_private_msg target_id=123456789 message_length=2
+[3f9a1c2e] core.runtime.dispatcher: message.received user_id=123456789 text_length=8 command_prefix=true url_only=false
+[3f9a1c2e] core.runtime.dispatcher: command.matched plugin=echo command_name=echo args_length=2
+[3f9a1c2e] core.app.delivery: send.start action=send_private_msg message_length=2
+[3f9a1c2e] core.channels.onebot.transport: send.done transport=HTTP action=send_private_msg target_id=123456789 message_length=2
 ```
 
 The shared request ID connects the incoming message, matched command, outgoing action and OneBot confirmation.
@@ -22,20 +24,20 @@ The shared request ID connects the incoming message, matched command, outgoing a
 
 ```mermaid
 flowchart TD
-    A["OneBot Event"] --> B["Network input &\nauthentication"]
-    B --> C["Event-model\nvalidation"]
+    A["OneBot / Telegram / Generic"] --> B["Protocol adapter and authentication"]
+    B --> C["CanonicalEvent + channel_id"]
     C --> D["MessageContext"]
     D --> E["Dispatcher A-G stages"]
     E --> F["Plugin execution gate"]
     F --> G["Result normalization"]
-    G --> H["OneBot Action"]
-    H --> I["HTTP / WS delivery"]
+    G --> H["CanonicalAction + channel_id"]
+    H --> I["Source adapter"]
     I --> J["Receipts & metrics"]
 ```
 
 ## 1. Network input
 
-OneBot can send events to XiaoQing, or XiaoQing can connect to OneBot and receive them. `/echo 你好` can use either path. After that, the application processes it in the same way.
+Telegram receives updates through polling or a webhook. Generic accepts the canonical JSON format over HTTP or WebSocket. OneBot supports HTTP reports and WebSocket connections. The following sections trace the OneBot example.
 
 ### Passive inbound
 
@@ -89,7 +91,7 @@ Different OneBot implementations can use slightly different message formats. `On
 }
 ```
 
-`message` can be a string or a list of message segments. XiaoQing converts either one into standard segments. `core.message` then reads the text, quoted message, mentions, images, face and mface data, and other media information.
+`message` can be a string or a list of message segments. XiaoQing converts either one into standard segments. `core.sdk.message` reads standard text, reply, mention, image and sticker segments.
 
 ## 3. MessageContext
 
@@ -98,7 +100,7 @@ Dispatcher stores the information it needs in a `MessageContext`. This includes 
 | Field | Description |
 |---|---|
 | `request_id` | ID used to follow the request |
-| `event` | Validated OneBot event |
+| `event` | Plugin view of the canonical event |
 | `text` | Text taken from the message segments |
 | `clean_text` | Text after removing the Bot's name and command prefix |
 | `user_id` | Current user |
@@ -141,7 +143,7 @@ If the message only calls the Bot by name, XiaoQing doesn't check for an active 
 
 If a group message doesn't meet any of those conditions, its type decides what happens next:
 
-- **Ordinary text:** If `smalltalk_provider` is `xiaoqing_chat`, it goes straight to G so the chat plugin can decide whether to reply. Other providers can observe the message, but not reply to it.
+- **Ordinary text** goes to G when the selected provider declares `ambient_chat`. It decides whether to reply. Otherwise the selected provider can observe the message only.
 - **A URL on its own:** XiaoQing neither observes nor parses it.
 
 This stage doesn't check whether the group is muted. In a muted group, B doesn't parse URLs and G doesn't handle smalltalk. Commands, messages that only call the Bot's name, and active sessions still work as usual.
@@ -158,16 +160,13 @@ This stage creates the message context and decides whether to continue. See [pro
 
 ### B. URL parsing
 
-If `clean_text` is one HTTP/HTTPS URL, Dispatcher calls the URL Provider, the `url_parser` plugin. It checks the address first and blocks unsafe targets. The plugin must also use safe network interfaces when reading the page. The first check isn't enough on its own. Because URLs are handled here, they don't go to an active session even if the user has one.
+If `clean_text` is one HTTP/HTTPS URL, Dispatcher calls the plugin with the `url` role. The bundled provider is `url_parser`. It checks the address first and blocks unsafe targets. The plugin must also use safe network interfaces when reading the page. The first check isn't enough on its own. Because URLs are handled here, they don't go to an active session even if the user has one.
 
 ### C. Bot-name response
 
 If a message only contains the Bot's name (or mentions it without an image), Dispatcher calls the Smalltalk Provider's `call_bot_name_only()`; see [`call_bot_name_only()`](03-plugin-development.md#call_bot_name_only). This also takes priority over an active session.
 
-If the provider isn't available or returns an error, Dispatcher uses these fallbacks:
-
-1. If the current provider is neither `smalltalk` nor `xiaoqing_chat`, it tries `smalltalk`.
-2. If there's still no reply, it uses one of Core's preset replies.
+If the provider is unavailable or fails, Core uses a preset phrase for the name-only response.
 
 ### D. Active session
 
@@ -241,7 +240,7 @@ Before generating a reply, the chat plugin tries to get two kinds of information
 
 After the reply is confirmed as sent and the chat history is saved to disk, `memory.record` adds the message to shared memory.
 
-If `smalltalk` or `xiaoqing_chat` isn't available or returns an error, XiaoQing doesn't reply to that ordinary message. If another provider fails, XiaoQing tries `smalltalk` first and stays quiet only if that also fails.
+Dispatcher uses the selected provider. Ordinary chat stays silent if the provider is unavailable or the call fails.
 
 ## 6. Router
 
@@ -311,25 +310,25 @@ When a plugin can't handle a command, Core explains why and includes the request
 | Waiting and running took longer than the total time limit | `⚠️ 插件执行超时，请稍后重试（request_id：…）` |
 | The plugin execution gate is closed | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
 
-For active sessions, these messages say `会话插件` instead of `插件`. URL parsing doesn't send them, but logs the reason. Ordinary chat follows the fallback rules in G and doesn't send these status messages either.
+Active sessions use the label `会话插件`. URL parsing logs the reason. Ordinary chat follows G. Both URL handling and ordinary chat omit these execution status messages.
 
 If a plugin doesn't handle an ordinary exception, the command returns an error with the request ID. You can find the matching `public_error` in the logs. A session returns the error and tries to close itself.
 
 ## 9. Return-value normalization
 
-Message handlers return a list of OneBot segments. Use `segments("text")` for text, `[]` to finish without a reply, or `DeliverySegments` to attach a receipt. In a session, `None` continues command matching. Core validates each segment’s `type` and `data`, then addresses the action to the current user or group.
+Message handlers return a list of standard segments. Use `segments("text")` for text, `[]` to finish without a reply, or `DeliverySegments` to attach a receipt. In a session, `None` continues command matching. Core validates each segment’s `type` and `data`, then addresses the action to the current user or group.
 
-Core sends long replies in chunks of up to 3000 text characters, with a 0.3-second delay between chunks. It preserves the order of images, audio and other segments. Plugins check the source and size of media and use `context.send_action()` for explicit actions.
+Each adapter prepares the physical messages. OneBot uses a 3,000-character text limit. Telegram and Generic use a 4,096-character limit for plain text. Core records the resulting parts against one logical receipt.
 
 ## 10. Outbound delivery
 
-`你好` is now a `send_private_msg` action. How it's sent depends on how the original message arrived:
+Core looks up the adapter by `CanonicalAction.channel_id`. Telegram uses the Bot API. Generic correlates each action with its receipt. The OneBot adapter converts a private reply to `send_private_msg` and picks a transport for that instance.
 
 - **Standard HTTP event reports and events from active WebSocket** use Core's shared delivery layer.
 - **Inbound WebSocket events** send their reply back through the same connection.
 - **Action-list responses** go to HTTP clients that sent `X-XiaoQing-Response-Mode: actions`. The client then carries out the actions.
 
-The shared delivery layer tries these options in order:
+The OneBot adapter tries these transports in order.
 
 1. Use a connected, trusted active WebSocket.
 2. Use connected inbound WebSockets. If there are several connections, it sends to all of them. If any write succeeds, the message counts as sent.
@@ -360,7 +359,7 @@ Other plugins can send notifications as XiaoQing. The chat plugin needs to see t
 
 When a plugin sends a private or group message through `context.send_action()`, or a scheduled task sends one, Core calls the provider of `core.observe_outgoing_action` (currently `xiaoqing_chat`) after the shared delivery layer confirms success. It doesn't call this service for a reply returned directly by a plugin.
 
-`xiaoqing_chat` already records its own replies when their receipts commit, so it skips them here. Actions with `SENSITIVE_ACTION_KEY`, such as Pendo login codes, aren't sent to the observer. This marker is removed before the action reaches the network.
+`xiaoqing_chat` already records its own replies when their receipts commit, so it skips them here. Actions with `CanonicalAction.sensitive`, such as Pendo login codes, aren't sent to the observer. This marker is removed before the action reaches the network.
 
 ### Receipts
 
@@ -389,19 +388,18 @@ HTTP and WebSocket share one scheduler:
 - Messages from the same person in private chat are handled in the order they were accepted.
 - Messages from the same person in the same group are also handled in order.
 - Different conversations can be processed at the same time.
-- `inbound_ws_max_workers` can be `1..128` and limits how many messages are processed at once.
-- `ws_queue_size` can be `1..10000` and limits how many messages wait (the backlog).
-- The total capacity is the number of workers plus the backlog. This covers both running and waiting messages, and HTTP and WebSocket share it.
+- Top-level `inbound_workers` limits concurrent event handling. `inbound_queue_size` adds waiting slots. All channels share that capacity.
+- OneBot `inbound_ws_max_workers` limits concurrent broadcast writes. Telegram polling retries the rejected update at its current offset after a delay. An overloaded webhook returns HTTP 503.
 
 Both entry points add a message event to `InboundBacklog` when it enters the queue and remove it when processing starts. Entries are separated by conversation and sender. They only provide information and don't affect message order. After 60 seconds, an entry no longer counts as waiting. A plugin that declares the `inbound_backlog` capability can check which messages are still queued from the same person while it handles one.
 
 ### Active WebSocket queues
 
-Active WebSocket also has separate queues for each user and group. Each queue holds up to `ws_queue_size` messages, and up to 100 events can be processed at once across all queues. This doesn't share queue space with inbound, even though both use `ws_queue_size`. If a queue is full, XiaoQing removes its oldest event, adds the new one, and logs `ws.queue.full`.
+Active WebSocket uses shared admission and limits waiting events to `ws_queue_size` per private sender or group and sender pair. At capacity it drops the oldest waiting event in that queue.
 
 ### Duplicate messages
 
-The same message may arrive through more than one entry point. If the Bot account, chat, sender, and message ID all match, XiaoQing processes only the first copy received within 5 minutes. Later copies are logged as `inbound.drop.duplicate`. Core remembers up to 10000 messages and removes the oldest first. If there are many messages, duplicates may be checked for less than 5 minutes.
+Core deduplicates by channel, bot, chat type, group, sender and message ID. Numeric IDs and their string representations match. The cache retains up to 10000 results for five minutes, evicting the oldest first. Concurrent duplicates receive a temporary rejection. For acknowledged delivery, a retry can resend explicitly rejected ordinary messages that carry no sensitive data or receipt callbacks. Processing exceptions and uncertain delivery remain failures during the cache window to avoid repeating side effects.
 
 ### Dispatcher
 
@@ -442,10 +440,10 @@ Keep these special cases in mind:
 
 The two entry points write different logs when something arrives:
 
-- Active WebSocket writes a DEBUG `ws.event.received` (`core.onebot`) entry for every event. Responses to actions aren't included.
-- HTTP inbound writes an `inbound.http.access` (`core.server`) entry for every request. It shows the `method` (a standard method, or `OTHER`), `status`, `route` (the matching route template, omitted if none matched), and `elapsed_s`. It uses DEBUG for status codes below 400 and WARNING for 400 and above. `POST /event` includes the event's request ID, while other routes show `-`. It doesn't log the request path, query string, headers, User-Agent, or peer address, and it doesn't use aiohttp's own access log.
+- Active WebSocket writes a DEBUG `ws.event.received` (`core.channels.onebot.transport`) entry for every event. Responses to actions aren't included.
+- HTTP inbound writes an `inbound.http.access` (`core.channels.onebot.server`) entry for every request. It shows the `method` (a standard method, or `OTHER`), `status`, `route` (the matching route template, omitted if none matched), and `elapsed_s`. It uses DEBUG for status codes below 400 and WARNING for 400 and above. `POST /event` includes the event's request ID, while other routes show `-`. It doesn't log the request path, query string, headers, User-Agent, or peer address, and it doesn't use aiohttp's own access log.
 
-To see the DEBUG entries, add `{"core.onebot": "DEBUG", "core.server": "DEBUG"}` to `logging.levels`, then restart the process. Check these steps in order:
+To see the DEBUG entries, add `{"core.channels.onebot.transport": "DEBUG", "core.channels.onebot.server": "DEBUG"}` to `logging.levels`, then restart the process. Check these steps in order:
 
 1. Did the message arrive through inbound or the active WebSocket?
 2. Did it pass the token and event-model checks?
@@ -463,19 +461,22 @@ If you know which stage has the problem, start with these files:
 
 | Stage | File |
 |---|---|
-| Inbound HTTP/WS | `core/server.py` |
-| Active WebSocket and HTTP actions | `core/onebot.py` |
-| Event and message-segment models | `core/models.py`, `core/message.py` |
-| MessageContext and A–G stages | `core/dispatcher.py` |
-| Command catalog and matching | `core/router.py` |
-| Permission and allowed-chat checks | `command_access` in `core/router.py` |
-| Agent command execution | `run_command_text` in `core/dispatcher.py` |
-| Session | `core/session.py` |
-| Record of queued messages | `core/message.py` |
-| Plugin generations and execution | `core/plugin_manager.py`, `core/plugin_execution.py` |
-| Delivery receipts | `core/delivery.py`, `core/app_delivery.py` |
-| Configuration revision | `core/config.py`, `core/app_lifecycle.py` |
-| Logging and request-ID scope | `core/log.py` |
+| OneBot HTTP/WS | `core/channels/onebot/server.py` |
+| Telegram | `core/channels/telegram/adapter.py` |
+| Generic HTTP/WS | `core/channels/generic/adapter.py` |
+| ChannelManager | `core/channels/registry.py` |
+| Active WebSocket and HTTP actions | `core/channels/onebot/transport.py` |
+| Event and message-segment models | `core/sdk/types.py`, `core/sdk/message.py` |
+| MessageContext and A–G stages | `core/runtime/dispatcher.py` |
+| Command catalog and matching | `core/sdk/router.py` |
+| Permission and allowed-chat checks | `command_access` in `core/sdk/router.py` |
+| Agent command execution | `run_command_text` in `core/runtime/dispatcher.py` |
+| Session | `core/sdk/session.py` |
+| Record of queued messages | `core/sdk/message.py` |
+| Plugin generations and execution | `core/runtime/plugin_manager.py`, `core/runtime/plugin_execution.py`, `core/sdk/execution.py` |
+| Delivery receipts | `core/sdk/delivery.py`, `core/app/delivery.py` |
+| Configuration revision | `core/app/config.py`, `core/app/lifecycle.py` |
+| Logging and request-ID scope | `core/shared/log.py` |
 
 ## Next steps
 

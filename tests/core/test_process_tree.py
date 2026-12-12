@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from core.process_tree import run_process, smart_decode
+from core.shared.process_tree import run_process, smart_decode
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
 
 PY = sys.executable
@@ -29,7 +29,7 @@ def _grandchild_script(marker: Path, delay: float) -> str:
     )
 
 
-def test_run_process_captures_stdout_stderr_and_exit_code(tmp_path: Path) -> None:
+def test_run_process_captures_stdout_stderr_and_exit_code(tmp_path):
     async def scenario() -> None:
         result = await run_process(
             [PY, "-c", "import sys; print('你好'); print('坏了', file=sys.stderr); sys.exit(3)"],
@@ -45,7 +45,7 @@ def test_run_process_captures_stdout_stderr_and_exit_code(tmp_path: Path) -> Non
     run_with_subprocess_loop(scenario)
 
 
-def test_run_process_uses_the_requested_working_directory(tmp_path: Path) -> None:
+def test_run_process_uses_the_requested_working_directory(tmp_path):
     async def scenario() -> None:
         result = await run_process(
             [PY, "-c", "import os; print(os.getcwd())"], cwd=tmp_path, timeout=30
@@ -56,7 +56,7 @@ def test_run_process_uses_the_requested_working_directory(tmp_path: Path) -> Non
 
 
 @pytest.mark.slow
-def test_timeout_terminates_the_whole_process_tree(tmp_path: Path) -> None:
+def test_timeout_terminates_the_whole_process_tree(tmp_path):
     async def scenario() -> None:
         marker  = tmp_path / "grandchild-survived"
         started = time.monotonic()
@@ -74,7 +74,7 @@ def test_timeout_terminates_the_whole_process_tree(tmp_path: Path) -> None:
 
 @pytest.mark.slow
 @pytest.mark.parametrize("cancel_count", [1, 2])
-def test_cancellation_terminates_the_whole_process_tree(tmp_path: Path, cancel_count: int) -> None:
+def test_cancellation_terminates_the_whole_process_tree(tmp_path, cancel_count: int):
     async def scenario() -> None:
         marker  = tmp_path / "grandchild-survived"
         running = asyncio.create_task(
@@ -92,7 +92,7 @@ def test_cancellation_terminates_the_whole_process_tree(tmp_path: Path, cancel_c
     run_with_subprocess_loop(scenario)
 
 
-def test_output_budget_stops_runaway_output(tmp_path: Path) -> None:
+def test_output_budget_stops_runaway_output(tmp_path):
     async def scenario() -> None:
         result = await run_process(
             [PY, "-c", "import sys\nwhile True: sys.stdout.write('x' * 4096)"],
@@ -108,7 +108,7 @@ def test_output_budget_stops_runaway_output(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
-def test_background_child_holding_pipes_does_not_hang_the_call(tmp_path: Path) -> None:
+def test_background_child_holding_pipes_does_not_hang_the_call(tmp_path):
     async def scenario() -> None:
         script = (
             "import subprocess, sys\n"
@@ -124,7 +124,7 @@ def test_background_child_holding_pipes_does_not_hang_the_call(tmp_path: Path) -
     run_with_subprocess_loop(scenario)
 
 
-def test_background_child_with_closed_output_is_reaped_after_normal_exit(tmp_path: Path) -> None:
+def test_background_child_with_closed_output_is_reaped_after_normal_exit(tmp_path):
     marker = tmp_path / "survived.txt"
     child  = f"import time, pathlib; time.sleep(2); pathlib.Path({str(marker)!r}).write_text('x')"
     script = (
@@ -143,15 +143,14 @@ def test_background_child_with_closed_output_is_reaped_after_normal_exit(tmp_pat
     run_with_subprocess_loop(scenario)
 
 
-@pytest.mark.asyncio
-async def test_run_process_rejects_invalid_arguments(tmp_path: Path) -> None:
+async def test_run_process_rejects_invalid_arguments(tmp_path):
     with pytest.raises(ValueError):
         await run_process([], cwd=tmp_path, timeout=1)
     with pytest.raises(ValueError):
         await run_process([PY, "-c", "pass"], cwd=tmp_path, timeout=0)
 
 
-def test_smart_decode_keeps_utf8_when_budget_cuts_a_character() -> None:
+def test_smart_decode_keeps_utf8_when_budget_cuts_a_character():
     data = "温度 25℃".encode()
     assert smart_decode(data[:-1]) == "温度 25"
     assert smart_decode(b"") == ""
@@ -159,12 +158,12 @@ def test_smart_decode_keeps_utf8_when_budget_cuts_a_character() -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="GBK 回退只用于 Windows 本地程序输出")
-def test_smart_decode_falls_back_to_gbk_on_windows() -> None:
+def test_smart_decode_falls_back_to_gbk_on_windows():
     assert smart_decode("驱动器 C 中的卷".encode("gbk")) == "驱动器 C 中的卷"
     assert smart_decode("中".encode("gbk")) == "中"
 
 
-def test_a_child_holding_pipes_gets_no_time_past_the_deadline(tmp_path: Path) -> None:
+def test_a_child_holding_pipes_gets_no_time_past_the_deadline(tmp_path):
     # 父进程立刻退出、留下的子进程占着输出管道：收尾不能超出命令自己的时限。
     marker = tmp_path / "escaped.txt"
     child  = (
@@ -185,6 +184,6 @@ def test_a_child_holding_pipes_gets_no_time_past_the_deadline(tmp_path: Path) ->
     run_with_subprocess_loop(scenario)
 
 
-def test_smart_decode_replaces_unknown_bytes() -> None:
+def test_smart_decode_replaces_unknown_bytes():
     assert smart_decode(b"\xff") == "\ufffd"
     assert smart_decode(b"prefix\xff") == "prefix\ufffd"

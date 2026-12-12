@@ -29,6 +29,7 @@
 | 任务 | 阅读顺序 |
 | --- | --- |
 | 部署私人实例 | [接入 OneBot 并验证回复](01-getting-started.md) → [配置凭据与插件](06-configuration.md) |
+| 开发新通道 | [适配器契约](02-architecture.md#开发新通道) → [配置通道](06-configuration.md) → [消息流程](08-message-flow.md) |
 | 编写插件 | [注册一条命令](03-plugin-development.md) → [调用插件 API](05-api-reference.md) → [添加后台或定时任务](07-advanced.md) |
 | 排查消息未回复 | [追踪事件](08-message-flow.md) → [定位负责的模块](04-core-modules.md) → [核对插件触发条件](09-plugins.md) |
 

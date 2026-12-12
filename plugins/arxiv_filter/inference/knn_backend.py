@@ -20,7 +20,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from .shared import (
     InferenceParams,
@@ -36,12 +36,7 @@ from .shared import (
 log = logging.getLogger(__name__)
 
 
-def _load_embedding_matrix(
-    path: Path,
-    *,
-    expected_dim: int,
-    name: str,
-) -> np.ndarray:
+def _load_embedding_matrix(path: Path, *, expected_dim: int, name: str) -> np.ndarray:
     """加载并验证可信模型目录中的二维有限浮点 embedding。"""
 
     matrix = np.load(path, allow_pickle=False)
@@ -117,9 +112,7 @@ class KNNInferenceModel:
         if not pos_path.exists():
             raise FileNotFoundError(f"pos_embeddings.npy not found at {pos_path}")
         self.pos_embeddings = _load_embedding_matrix(
-            pos_path,
-            expected_dim = self.embed_dim,
-            name         = "pos_embeddings",
+            pos_path, expected_dim=self.embed_dim, name="pos_embeddings"
         )
         rows, dim = self.pos_embeddings.shape
         log.info(LogEvent("embeddings.loaded", kind="pos", rows=rows, dim=dim))
@@ -127,9 +120,7 @@ class KNNInferenceModel:
         neg_path = self.model_dir / "neg_embeddings.npy"
         if neg_path.exists():
             self.neg_embeddings: np.ndarray | None = _load_embedding_matrix(
-                neg_path,
-                expected_dim = self.embed_dim,
-                name         = "neg_embeddings",
+                neg_path, expected_dim=self.embed_dim, name="neg_embeddings"
             )
             rows, dim = self.neg_embeddings.shape
             log.info(LogEvent("embeddings.loaded", kind="neg", rows=rows, dim=dim))
@@ -194,10 +185,7 @@ class KNNInferenceModel:
 # =============================================================================
 
 
-def run_knn_inference(
-    params: InferenceParams,
-    data: pd.DataFrame,
-) -> tuple[list[float], list[int]]:
+def run_knn_inference(params: InferenceParams, data: pd.DataFrame) -> tuple[list[float], list[int]]:
     """被 runner.py 调用，返回 (probs, preds)。"""
 
     return run_cached_embedding_model(params, data, KNNInferenceModel)

@@ -6,18 +6,15 @@ import asyncio
 import base64
 import json
 import threading
-from pathlib import Path
 
 import pytest
 
-from core.plugin_base import (
-    bounded_external_text,
+from core.sdk.plugin_base import (
     build_action,
     config_bool,
     config_float,
     config_int,
     gather_bounded,
-    has_control_characters,
     image_url,
     load_json,
     qr_image,
@@ -28,6 +25,7 @@ from core.plugin_base import (
     text,
     write_json,
 )
+from core.shared.text import bounded_external_text, has_control_characters
 
 
 class TestMessageSegments:
@@ -50,12 +48,7 @@ class TestBoundedExternalText:
     def test_rejects_non_scalars_booleans_and_nonfinite_values(self):
         for value in ({"secret": "value"}, ["value"], True, float("inf")):
             assert (
-                bounded_external_text(
-                    value,
-                    max_chars = 32,
-                    max_bytes = 64,
-                    default   = "fallback",
-                )
+                bounded_external_text(value, max_chars=32, max_bytes=64, default="fallback")
                 == "fallback"
             )
 
@@ -87,13 +80,7 @@ class TestBoundedExternalText:
 
     def test_strict_fields_fall_back_instead_of_using_partial_values(self):
         assert (
-            bounded_external_text(
-                "x" * 20,
-                max_chars = 5,
-                max_bytes = 5,
-                default   = "N/A",
-                truncate  = False,
-            )
+            bounded_external_text("x" * 20, max_chars=5, max_bytes=5, default="N/A", truncate=False)
             == "N/A"
         )
 
@@ -115,7 +102,6 @@ def test_segments(value, expected):
 
 
 class TestAsyncTools:
-    @pytest.mark.asyncio
     async def test_gather_bounded_preserves_order_and_limit(self):
         active = 0
         peak   = 0
@@ -133,12 +119,10 @@ class TestAsyncTools:
         assert result == [0, 1, 2, 3, 4]
         assert peak <= 2
 
-    @pytest.mark.asyncio
     async def test_gather_bounded_rejects_invalid_limit(self):
         with pytest.raises(ValueError, match="positive"):
             await gather_bounded((), limit=0)
 
-    @pytest.mark.asyncio
     async def test_run_sync_runs_callback_off_the_event_loop(self):
         loop_thread = threading.get_ident()
 
@@ -159,20 +143,12 @@ class TestBuildAction:
 
         segs = [{"type": "text", "data": {"text": "Hello"}}]
 
-        group_action = build_action(segs, user_id=12345, group_id=0)
-        private_action = build_action(segs, user_id=0, group_id=None)
-
-        assert group_action == {
-            "action": "send_group_msg",
-            "params": {"group_id": 0, "message": segs},
-        }
-        assert private_action == {
-            "action": "send_private_msg",
-            "params": {"user_id": 0, "message": segs},
-        }
+        group_action = build_action(segs, user_id=12345, group_id=0, channel_id="test")
+        private_action = build_action(segs, user_id=0, group_id=None, channel_id="test")
+        assert (group_action.target.kind, group_action.target.target_id) == ("group", "0")
+        assert (private_action.target.kind, private_action.target.target_id) == ("private", "0")
 
     def test_build_action_no_target(self):
-        """测试无目标返回 None"""
         segs = [{"type": "text", "data": {"text": "Hello"}}]
         action = build_action(segs, user_id=None, group_id=None)
         assert action is None
@@ -181,13 +157,11 @@ class TestBuildAction:
 class TestJsonUtils:
     """JSON 工具函数测试"""
 
-    def test_load_json_with_default(self, tmp_path: Path):
-        """测试加载不存在的文件使用默认值"""
+    def test_load_json_with_default(self, tmp_path):
         result = load_json(tmp_path / "nonexistent.json", {"key": "value"})
         assert result == {"key": "value"}
 
-    def test_write_and_load_json(self, tmp_path: Path):
-        """测试写入和读取 JSON"""
+    def test_write_and_load_json(self, tmp_path):
         json_path = tmp_path / "test.json"
         data      = {"name": "测试", "count": 42, "items": [1, 2, 3]}
 
@@ -198,9 +172,7 @@ class TestJsonUtils:
 
     @pytest.mark.parametrize("payload", [b"{", b"\xff"])
     @pytest.mark.parametrize("with_backup", [False, True])
-    def test_load_json_strict_error_and_recovery(
-        self, tmp_path: Path, payload: bytes, with_backup: bool
-    ) -> None:
+    def test_load_json_strict_error_and_recovery(self, tmp_path, payload: bytes, with_backup: bool):
         path = tmp_path / "state.json"
         path.write_bytes(payload)
         recovered = {"version": 1}
@@ -237,20 +209,8 @@ class TestSplitMessageSegments:
         result = split_message_segments([segment], max_length=3)
 
         assert result == [
-            [
-                {
-                    "type"  : "text",
-                    "data"  : {"text": "abc", "style": "emphasis"},
-                    "source": "plugin",
-                }
-            ],
-            [
-                {
-                    "type"  : "text",
-                    "data"  : {"text": "def", "style": "emphasis"},
-                    "source": "plugin",
-                }
-            ],
+            [{"type": "text", "data": {"text": "abc", "style": "emphasis"}, "source": "plugin"}],
+            [{"type": "text", "data": {"text": "def", "style": "emphasis"}, "source": "plugin"}],
         ]
         assert segment == {
             "type"  : "text",
@@ -295,7 +255,7 @@ def test_split_keeps_each_chunk_within_budget_and_preserves_all_text(content, li
     assert "".join(parts) == content
 
 
-def test_qr_image_returns_inline_png_segment() -> None:
+def test_qr_image_returns_inline_png_segment():
     segment = qr_image("https://example.invalid/login?key=abc")
 
     assert segment["type"] == "image"
@@ -304,14 +264,14 @@ def test_qr_image_returns_inline_png_segment() -> None:
     assert base64.b64decode(file.removeprefix("base64://")).startswith(b"\x89PNG\r\n\x1a\n")
 
 
-def test_config_bool_accepts_only_booleans() -> None:
+def test_config_bool_accepts_only_booleans():
     assert config_bool(False, True) is False
     assert config_bool(1, True) is True
     assert config_bool("false", True) is True
     assert config_bool(None, False) is False
 
 
-def test_config_int_clamps_and_rejects_non_integers() -> None:
+def test_config_int_clamps_and_rejects_non_integers():
     assert config_int(5, 1, minimum=2, maximum=9) == 5
     assert config_int(1, 4, minimum=2, maximum=9) == 2
     assert config_int(99, 4, minimum=2, maximum=9) == 9
@@ -320,7 +280,7 @@ def test_config_int_clamps_and_rejects_non_integers() -> None:
     assert config_int("3", 4, minimum=2, maximum=9) == 4
 
 
-def test_config_float_clamps_and_rejects_non_finite_values() -> None:
+def test_config_float_clamps_and_rejects_non_finite_values():
     assert config_float(0.5, 1.0, minimum=0.0, maximum=2.0) == 0.5
     assert config_float(3, 1.0, minimum=0.0, maximum=2.0) == 2.0
     assert config_float(-1, 1.0, minimum=0.0, maximum=2.0) == 0.0
@@ -334,5 +294,5 @@ def test_config_float_clamps_and_rejects_non_finite_values() -> None:
     ("value", "expected"),
     [("阿青", "阿青"), ("  阿青  ", "阿青"), ("", "小青"), ("  ", "小青"), (None, "小青")],
 )
-def test_resolve_bot_name_strips_and_falls_back_to_default(value, expected) -> None:
+def test_resolve_bot_name_strips_and_falls_back_to_default(value, expected):
     assert resolve_bot_name(value) == expected

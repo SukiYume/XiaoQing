@@ -1,5 +1,6 @@
 {
     "name": "color",
+    "owner_data": "migrate_owner",
     "version": "0.5.0",
     "description": "支持直接查询、拼音搜索、分页浏览和感知近似匹配的颜色工具（内置 526 种中国传统色）",
     "author": "XiaoQing Bot",

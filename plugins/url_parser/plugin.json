@@ -1,5 +1,6 @@
 {
     "name": "url_parser",
+    "message_roles": ["url"],
     "version": "2.0.0",
     "description": "完整单 URL 网页预览 - 提取标题、描述和安全缓存图片",
     "dependencies": [

@@ -6,8 +6,8 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+from .. import utils as pet_time
 from ..models import Inventory, Pet, User
-from ..utils import time as pet_time
 from ..utils.constants import (
     DEFAULT_ITEMS,
     MAX_STAT_VALUE,
@@ -105,11 +105,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             return False, -1
 
     def check_action_quota(
-        self,
-        user_id: str,
-        group_id: int,
-        action: str,
-        daily_limit: int,
+        self, user_id: str, group_id: int, action: str, daily_limit: int
     ) -> tuple[bool, int]:
         """只读检查持久化配额和冷却，不消耗次数。"""
         try:
@@ -181,13 +177,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                ON CONFLICT(user_id, group_id, action, period_date)
                DO UPDATE SET action_count = action_count + 1,
                              available_at = excluded.available_at""",
-            (
-                user_id,
-                group_id,
-                action,
-                today,
-                timestamp + max(0, int(cooldown_seconds)),
-            ),
+            (user_id, group_id, action, today, timestamp + max(0, int(cooldown_seconds))),
         )
         return True, 0
 
@@ -236,12 +226,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
 
     @staticmethod
     def _grant_temporary_title_in_transaction(
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        title: str,
-        *,
-        now: datetime,
+        conn: sqlite3.Connection, user_id: str, group_id: int, title: str, *, now: datetime
     ) -> bool:
         """在调用方事务中更新用户称号列表及对应过期时间。"""
         title_config = TITLES.get(title)
@@ -251,8 +236,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         if duration_days is None:
             return False
         row = conn.execute(
-            "SELECT titles FROM users WHERE user_id = ? AND group_id = ?",
-            (user_id, group_id),
+            "SELECT titles FROM users WHERE user_id = ? AND group_id = ?", (user_id, group_id)
         ).fetchone()
         if row is None:
             return False
@@ -287,13 +271,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
     ) -> None:
         if increment <= 0:
             raise ValueError("daily task increment must be positive")
-        self._ensure_daily_task_templates(
-            conn,
-            user_id,
-            group_id,
-            today   = today,
-            now_iso = now_iso,
-        )
+        self._ensure_daily_task_templates(conn, user_id, group_id, today=today, now_iso=now_iso)
         updated = conn.execute(
             """UPDATE tasks SET current_value = MIN(current_value + ?, target_value)
                WHERE user_id = ? AND group_id = ? AND task_type = ? AND created_date = ?""",
@@ -326,8 +304,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         try:
             with self._transaction() as conn:
                 prior = conn.execute(
-                    "SELECT * FROM minigame_settlements WHERE reference_id = ?",
-                    (reference_id,),
+                    "SELECT * FROM minigame_settlements WHERE reference_id = ?", (reference_id,)
                 ).fetchone()
                 if prior is not None:
                     same_request = (
@@ -395,10 +372,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     return MinigameAtomicResult(False, "你的宠物精力不足")
                 payload      = dict(outcome.payload or {})
                 payload_json = json.dumps(
-                    payload,
-                    ensure_ascii = False,
-                    sort_keys    = True,
-                    separators   = (",", ":"),
+                    payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
                 )
 
                 now_iso    = now.isoformat()
@@ -479,8 +453,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         try:
             with self._transaction() as conn:
                 prior = conn.execute(
-                    "SELECT * FROM visit_settlements WHERE reference_id = ?",
-                    (reference_id,),
+                    "SELECT * FROM visit_settlements WHERE reference_id = ?", (reference_id,)
                 ).fetchone()
                 if prior is not None:
                     same_request = (
@@ -549,10 +522,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     raise RuntimeError("target pet changed during settlement")
 
                 grants = []
-                for recipient, role in (
-                    (visitor_user_id, "visitor"),
-                    (target_user_id, "target"),
-                ):
+                for recipient, role in ((visitor_user_id, "visitor"), (target_user_id, "target")):
                     grant = self._credit_coins_in_transaction(
                         conn,
                         recipient,
@@ -606,11 +576,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             return VisitPetAtomicResult(False, "访问失败")
 
     def use_acceleration_card_atomic(
-        self,
-        user_id: str,
-        group_id: int,
-        pet_id: int,
-        exp_gain: int,
+        self, user_id: str, group_id: int, pet_id: int, exp_gain: int
     ) -> Pet | None:
         """在一个事务中扣除一张加速卡并增加宠物经验。"""
         if exp_gain <= 0:
@@ -634,14 +600,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                            last_update = ?,
                            version = version + 1
                        WHERE id = ? AND user_id = ? AND group_id = ? AND version = ?""",
-                    (
-                        exp_gain,
-                        updated_at,
-                        pet_id,
-                        user_id,
-                        group_id,
-                        int(pet_row["version"]),
-                    ),
+                    (exp_gain, updated_at, pet_id, user_id, group_id, int(pet_row["version"])),
                 )
                 if cursor.rowcount != 1:
                     return None
@@ -833,10 +792,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             return False
 
     def settle_pet_show_atomic(
-        self,
-        group_id: int,
-        *,
-        force: bool = False,
+        self, group_id: int, *, force: bool = False
     ) -> PetShowSettlementResult | None:
         """一次性关闭展示会并提交有效票数、奖励和冠军称号。"""
         try:
@@ -890,11 +846,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     )
                     if index == 0:
                         self._grant_temporary_title_in_transaction(
-                            conn,
-                            user_id,
-                            group_id,
-                            "展示会冠军",
-                            now=now,
+                            conn, user_id, group_id, "展示会冠军", now=now
                         )
 
                     winners.append(
@@ -985,12 +937,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     return TreatPetAtomicResult(False, "背包中没有该药品")
 
                 claimed, remaining = self._claim_action_quota_in_transaction(
-                    conn,
-                    user_id,
-                    group_id,
-                    "treat",
-                    daily_limit,
-                    cooldown_seconds,
+                    conn, user_id, group_id, "treat", daily_limit, cooldown_seconds
                 )
                 if not claimed:
                     reason = "治疗冷却中" if remaining > 0 else "今日治疗次数已达上限"
@@ -1038,11 +985,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         """在同一事务中原子更新宠物、用户与关联动作状态。"""
         return bool(
             self._commit_pet_and_user(
-                pet,
-                user,
-                inventory       = inventory,
-                task_type       = task_type,
-                group_task_type = group_task_type,
+                pet, user, inventory=inventory, task_type=task_type, group_task_type=group_task_type
             ).success
         )
 
@@ -1206,12 +1149,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 now_str = now.isoformat()
                 if task_type:
                     self._increment_task_in_transaction(
-                        conn,
-                        user.user_id,
-                        user.group_id,
-                        task_type,
-                        now_iso = now_str,
-                        today   = today,
+                        conn, user.user_id, user.group_id, task_type, now_iso=now_str, today=today
                     )
                 if group_task_type:
                     self._ensure_group_task_templates(conn, user.group_id, today)
@@ -1227,11 +1165,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                         (user.group_id, group_task_type, today),
                     )
                 if quota_action is not None:
-                    self._advance_activities_in_transaction(
-                        conn,
-                        user.group_id,
-                        quota_action,
-                    )
+                    self._advance_activities_in_transaction(conn, user.group_id, quota_action)
                 conn.commit()
                 pet.__dict__.update(pet_to_persist.__dict__)
                 pet.mark_persisted()

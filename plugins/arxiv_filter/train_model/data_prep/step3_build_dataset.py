@@ -35,8 +35,8 @@ import requests
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from core.atomic_store import atomic_write_text
-from core.bounded_http import (
+from core.shared.atomic_store import atomic_write_text
+from core.shared.bounded_http import (
     XML_MIME_POLICY,
     BodyLimits,
     BoundedHttpError,
@@ -69,9 +69,7 @@ SLEEP_SECONDS    = 3
 API_TIMEOUT      = 120
 MAX_RETRIES      = 3
 ATOM_BODY_LIMITS = BodyLimits(
-    max_wire_bytes          = 8 * 1024 * 1024,
-    max_decoded_bytes       = 16 * 1024 * 1024,
-    max_decompression_ratio = 100,
+    max_wire_bytes=8 * 1024 * 1024, max_decoded_bytes=16 * 1024 * 1024, max_decompression_ratio=100
 )
 ATOM_XML_LIMITS = XmlLimits(
     max_bytes           = ATOM_BODY_LIMITS.max_decoded_bytes,
@@ -83,9 +81,7 @@ ATOM_XML_LIMITS = XmlLimits(
     max_text_chars      = 12 * 1024 * 1024,
 )
 ARXIV_REDIRECT_POLICY = RedirectPolicy(
-    max_hops         = 3,
-    allowed_schemes  = frozenset({"https"}),
-    same_origin_only = True,
+    max_hops=3, allowed_schemes=frozenset({"https"}), same_origin_only=True
 )
 
 
@@ -197,10 +193,7 @@ def _request_feed(params: dict[str, Any]) -> Any:
 
 def fetch_abstracts_batch(arxiv_ids: list[str]) -> dict[str, dict[str, str]]:
     """通过 arXiv API 批量获取论文标题和摘要"""
-    params = {
-        "id_list"    : ",".join(arxiv_ids),
-        "max_results": len(arxiv_ids),
-    }
+    params = {"id_list": ",".join(arxiv_ids), "max_results": len(arxiv_ids)}
 
     for attempt in range(1, MAX_RETRIES + 1):
         try:
@@ -372,11 +365,7 @@ def main() -> None:
 
     # 统一列名
     df_output = df_all.rename(
-        columns={
-            "arxiv_id": "arXiv ID",
-            "title"   : "Title",
-            "abstract": "Abstract",
-        }
+        columns={"arxiv_id": "arXiv ID", "title": "Title", "abstract": "Abstract"}
     )
 
     # 保留目标列

@@ -8,27 +8,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
 
-from core.interfaces import PluginContextProtocol
-from core.plugin_base import run_sync
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
 from ..core.types import CommandMessage
 from ..models.item import ItemType, NoteItem, get_item_type_value
 from ..utils.db_ops import DbOpsMixin
-from ..utils.formatters import (
-    TAG_TOKEN_RE,
-    ItemFormatter,
-    extract_tags,
-)
+from ..utils.formatters import TAG_TOKEN_RE, ItemFormatter, extract_tags
 from ..utils.identifiers import public_id
 from ..utils.settings_utils import resolve_default_category
-from ..utils.time_utils import (
-    TimezoneHelper,
-    _parse_time_range_core,
-    get_user_local_wall_time,
-)
-from ..utils.tokens import shell_tokens
-from ..utils.validators import normalize_note_fields
+from ..utils.time_utils import TimezoneHelper, _parse_time_range_core, get_user_local_wall_time
+from ..utils.validators import normalize_note_fields, shell_tokens
 
 if TYPE_CHECKING:
     from ..services.db import Database
@@ -165,7 +156,11 @@ class NoteHandler(DbOpsMixin):
         self.db = db
 
     async def handle(
-        self, user_id: str, args: str, context: PluginContextProtocol, group_id: int | None = None
+        self,
+        user_id: str,
+        args: str,
+        context: PluginContextProtocol,
+        group_id: int | str | None = None,
     ) -> CommandMessage:
         """处理笔记相关命令
 
@@ -230,7 +225,7 @@ class NoteHandler(DbOpsMixin):
         user_id: str,
         content: str,
         context: PluginContextProtocol,
-        group_id: int | None = None,
+        group_id: int | str | None = None,
     ) -> CommandMessage:
         """创建笔记（支持cat:xxx和#tag语法）"""
         if not content:
@@ -245,8 +240,7 @@ class NoteHandler(DbOpsMixin):
 
         try:
             references, related_items = await self._resolve_note_references(
-                user_id,
-                parsed["reference_ids"],
+                user_id, parsed["reference_ids"]
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
@@ -300,8 +294,7 @@ class NoteHandler(DbOpsMixin):
 
     @staticmethod
     def _merge_references(
-        existing_refs: list[dict[str, Any]] | None,
-        new_refs: list[dict[str, Any]],
+        existing_refs: list[dict[str, Any]] | None, new_refs: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
         merged: list[dict[str, Any]] = []
         seen  : set[str]             = set()
@@ -320,10 +313,7 @@ class NoteHandler(DbOpsMixin):
         return NoteHandler._dedupe_reference_ids([str(ref.get("id") or "") for ref in refs])
 
     async def _resolve_note_references(
-        self,
-        user_id: str,
-        ref_ids: list[str],
-        source_note_id: str | None = None,
+        self, user_id: str, ref_ids: list[str], source_note_id: str | None = None
     ) -> tuple[list[dict[str, Any]], list[str]]:
         references: list[dict[str, Any]] = []
         seen      : set[str]             = set()
@@ -789,12 +779,9 @@ class NoteHandler(DbOpsMixin):
         ):
             return error
 
-        note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value
-        )
-        if wrong_type:
-            return wrong_type
-        note = cast(NoteItem, note)
+        note = await self._typed_item(note_id, user_id, NoteItem)
+        if isinstance(note, dict):
+            return note
 
         current = await get_user_local_wall_time(user_id, self.db)
         last_viewed = normalize_note_fields({"last_viewed": current.isoformat()}, partial=True)
@@ -810,15 +797,8 @@ class NoteHandler(DbOpsMixin):
 
         message = f"📝 {note.title or '无标题'}\n\n"
 
-        display_timezone = await run_sync(
-            TimezoneHelper.get_user_timezone,
-            user_id,
-            self.db,
-        )
-        created_str = ItemFormatter.format_datetime(
-            note.created_at or "",
-            tz=display_timezone,
-        )
+        display_timezone = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
+        created_str = ItemFormatter.format_datetime(note.created_at or "", tz=display_timezone)
         message += f"🗓️ 创建: {created_str}\n"
         message += f"📂 分类: {note.category or PendoConfig.DEFAULT_CATEGORY}\n"
 
@@ -850,11 +830,7 @@ class NoteHandler(DbOpsMixin):
         return {"status": "success", "message": message}
 
     async def _build_edit_updates(
-        self,
-        user_id: str,
-        note_id: str,
-        note: NoteItem,
-        parsed: ParsedNoteText,
+        self, user_id: str, note_id: str, note: NoteItem, parsed: ParsedNoteText
     ) -> dict[str, Any] | None:
         """仅组装用户明确提供的字段；返回 ``None`` 表示没有有效修改。"""
         updates: dict[str, Any] = {"type": ItemType.NOTE.value}
@@ -912,12 +888,9 @@ class NoteHandler(DbOpsMixin):
         note_id     = parts[0].strip()
         new_content = parts[1]
 
-        note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value
-        )
-        if wrong_type:
-            return wrong_type
-        note = cast(NoteItem, note)
+        note = await self._typed_item(note_id, user_id, NoteItem)
+        if isinstance(note, dict):
+            return note
 
         try:
             parsed             = self._parse_note_text(new_content)
@@ -928,11 +901,7 @@ class NoteHandler(DbOpsMixin):
             return {"status": "warning", "message": "⚠️ 未识别到有效修改，或笔记内容没有变化"}
 
         await self._db_update_with_log(
-            note_id,
-            normalized_updates,
-            user_id,
-            action           = "edit_note",
-            expected_version = note.version,
+            note_id, normalized_updates, user_id, action="edit_note", expected_version=note.version
         )
 
         display_title = str(normalized_updates.get("title") or note.title or "无标题笔记")
@@ -953,12 +922,9 @@ class NoteHandler(DbOpsMixin):
         if not addition:
             return {"status": "error", "message": "❌ 请提供要追加的内容"}
 
-        note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value
-        )
-        if wrong_type:
-            return wrong_type
-        note         = cast(NoteItem, note)
+        note = await self._typed_item(note_id, user_id, NoteItem)
+        if isinstance(note, dict):
+            return note
         content      = (note.content or "").rstrip()
         next_content = f"{content}\n\n{addition}" if content else addition
         try:
@@ -970,11 +936,7 @@ class NoteHandler(DbOpsMixin):
         if updates["content"] == (note.content or ""):
             return {"status": "warning", "message": "⚠️ 追加内容清洗后没有产生变化"}
         await self._db_update_with_log(
-            note_id,
-            updates,
-            user_id,
-            action           = "edit_note",
-            expected_version = note.version,
+            note_id, updates, user_id, action="edit_note", expected_version=note.version
         )
         return {
             "status": "success",
@@ -1008,17 +970,13 @@ class NoteHandler(DbOpsMixin):
             return {"status": "error", "message": "❌ 请提供标签"}
         try:
             tags = cast(
-                list[str],
-                normalize_note_fields({"tags": requested_tags}, partial=True)["tags"],
+                list[str], normalize_note_fields({"tags": requested_tags}, partial=True)["tags"]
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
-        note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value
-        )
-        if wrong_type:
-            return wrong_type
-        note    = cast(NoteItem, note)
+        note = await self._typed_item(note_id, user_id, NoteItem)
+        if isinstance(note, dict):
+            return note
         current = list(note.tags or [])
         if remove:
             dropped   = {tag.casefold() for tag in tags}
@@ -1038,11 +996,7 @@ class NoteHandler(DbOpsMixin):
             return {"status": "error", "message": f"❌ {exc}"}
         saved_tags = cast(list[str], updates["tags"])
         await self._db_update_with_log(
-            note_id,
-            updates,
-            user_id,
-            action           = "edit_note",
-            expected_version = note.version,
+            note_id, updates, user_id, action="edit_note", expected_version=note.version
         )
         return {
             "status" : "success",
@@ -1063,12 +1017,9 @@ class NoteHandler(DbOpsMixin):
             return error
         if target_id == note_id:
             return {"status": "error", "message": "❌ 笔记不能关联自身"}
-        note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value
-        )
-        if wrong_type:
-            return wrong_type
-        note = cast(NoteItem, note)
+        note = await self._typed_item(note_id, user_id, NoteItem)
+        if isinstance(note, dict):
+            return note
         try:
             # 身份判断使用取到笔记后的完整 ID：用户可能输入短 ID。
             new_refs, _ = await self._resolve_note_references(
@@ -1092,11 +1043,7 @@ class NoteHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
         await self._db_update_with_log(
-            note_id,
-            updates,
-            user_id,
-            action           = "edit_note",
-            expected_version = note.version,
+            note_id, updates, user_id, action="edit_note", expected_version=note.version
         )
         ref = new_refs[0]
         return {
@@ -1125,10 +1072,7 @@ class NoteHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
         if len(tokens) != 1:
-            return {
-                "status" : "error",
-                "message": "❌ 删除笔记只接受一个ID或一个 cat:分类 参数",
-            }
+            return {"status": "error", "message": "❌ 删除笔记只接受一个ID或一个 cat:分类 参数"}
 
         target = tokens[0]
         if target.startswith("#"):
@@ -1144,12 +1088,9 @@ class NoteHandler(DbOpsMixin):
             return await self._delete_category(user_id, category, ItemType.NOTE)
 
         note_id = target
-        note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value
-        )
-        if wrong_type:
-            return wrong_type
-        note = cast(NoteItem, note)
+        note    = await self._typed_item(note_id, user_id, NoteItem)
+        if isinstance(note, dict):
+            return note
 
         await self._db_soft_delete_with_log(note_id, user_id, item_type=ItemType.NOTE.value)
 

@@ -21,8 +21,9 @@ import re
 from datetime import datetime, time, timedelta
 from typing import Any
 
-from core.plugin_base import PluginContextProtocol
-from core.public_errors import log_public_error
+from core.sdk.address import owner_scope
+from core.sdk.plugin_base import PluginContextProtocol
+from core.sdk.public_errors import log_public_error
 
 from .ai_commands import topic_query
 from .constants import DATE_FORMAT
@@ -89,12 +90,7 @@ def deadline_payloads(
 
 
 def _paper_payload(
-    scope: str,
-    kind: str,
-    reason: str,
-    keywords: list[str],
-    paper: dict[str, Any],
-    now: float,
+    scope: str, kind: str, reason: str, keywords: list[str], paper: dict[str, Any], now: float
 ) -> dict[str, Any]:
     """一篇论文递进账本的载荷：``reason`` 说为什么递给他，接着是这篇论文的信息块；``tags`` 是种类加上
     查到它的关键词 ``keywords``，超过 ``MAX_OFFER_TAG_CHARS`` 字的不用，至多 ``MAX_OFFER_TAGS`` 个。"""
@@ -116,7 +112,7 @@ def _paper_payload(
 async def paper_payloads(
     storage: PaperStorage,
     client: SciXClient,
-    user_id: int,
+    user_id: int | str,
     local_now: datetime,
     context: PluginContextProtocol,
 ) -> list[dict[str, Any]]:
@@ -125,7 +121,7 @@ async def paper_payloads(
     一次 SciX 查询失败时经 ``context`` 记一条 ``public_error``，只少这一种论文。
     """
 
-    scope = f"u{user_id}"
+    scope = owner_scope(user_id)
     now   = local_now.timestamp()
     since = local_now.date() - timedelta(days=LOOKBACK_DAYS)
     identity = await asyncio.to_thread(storage.get_identity, user_id)

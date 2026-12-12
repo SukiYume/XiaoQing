@@ -15,7 +15,7 @@ from typing import cast
 
 import pandas as pd
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..utils import (
     ARXIV_ABS_URL_PREFIX,
@@ -37,8 +37,7 @@ log = logging.getLogger(__name__)
 
 
 def _dispatch_inference(
-    params: InferenceParams,
-    data: pd.DataFrame,
+    params: InferenceParams, data: pd.DataFrame
 ) -> tuple[list[float], list[int]]:
     """根据 params.model_type 调用对应的后端。"""
     log.info(

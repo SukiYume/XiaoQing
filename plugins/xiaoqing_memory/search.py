@@ -54,11 +54,7 @@ def _recency(ts: float, now: float) -> float:
 
 
 def search(
-    store: MemoryStore,
-    payload: Mapping[str, Any],
-    *,
-    scope: str,
-    now: float | None = None,
+    store: MemoryStore, payload: Mapping[str, Any], *, scope: str, now: float | None = None
 ) -> dict[str, Any]:
     moment           = time.time() if now is None else now
     query            = squash(payload.get("query"))[:300]
@@ -96,7 +92,7 @@ def search(
     if include_pages and query:
         for page_scope in dict.fromkeys([scope, GLOBAL]):
             for page in store.pages(page_scope).values():
-                live = live_page(page, notes, scope)
+                live = live_page(page, notes, scope, moment)
                 if live is None:
                     continue
                 for section, index, line in live.lines():

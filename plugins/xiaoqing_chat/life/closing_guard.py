@@ -202,11 +202,11 @@ _MAX_BOT_CHARS  = 80
 
 
 def _compact(text: str) -> str | None:
-    """去掉标点、空白、表情和 QQ 表情标记；含图片等其他媒体标记时返回 None。"""
+    """去掉标点、空白、表情和内置表情标记；含图片等其他媒体标记时返回 None。"""
 
     raw = str(text or "")
     for label in _BRACKET_RE.findall(raw):
-        if not label.startswith(("QQ表情", "表情")):
+        if not label.startswith(("内置表情", "表情")):
             return None
     raw  = _BRACKET_RE.sub("", raw)
     kept = [

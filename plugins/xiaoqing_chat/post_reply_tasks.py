@@ -10,7 +10,7 @@ import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from .chat_runtime import llm_call_config
 from .constants import EXPRESSION_LEARN_MIN_INTERVAL, EXPRESSION_LEARN_MIN_MESSAGES
@@ -18,12 +18,12 @@ from .expression.bw_message_recorder import extract_and_learn
 from .life.extract import extract_life_records
 from .life.open_loops import mentions as reply_mentions_loop
 from .memory import client as memory_client
-from .memory.person_profile import session_is_current
 from .message_parts import render_stored_message
+from .store_base import session_is_current
 from .task_scheduler import spawn_bg_task
 
 if TYPE_CHECKING:
-    from .handler_context import HandlerContext
+    from .chat_runtime import HandlerContext
 
 log = logging.getLogger(__name__)
 
@@ -92,9 +92,7 @@ async def _settle_surfaced_open_loop(
 
 
 async def spawn_post_reply_tasks(
-    hctx: HandlerContext,
-    history_snapshot: list[Any],
-    event: dict[str, Any],
+    hctx: HandlerContext, history_snapshot: list[Any], event: dict[str, Any]
 ) -> None:
     """回复发送后启动表达学习、复盘推送、话头结算和生活记录抽取。"""
     context  = hctx.context

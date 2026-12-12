@@ -14,30 +14,35 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any
 
-from core.delivery import DeliveryReceipt, DeliverySegments
-from core.interfaces import COMMAND_RUNNER_EVENT_KEY
-from core.log import LogEvent
-from core.message import extract_text, sender_display_name
+from core.sdk.delivery import DeliveryReceipt, DeliverySegments
+from core.sdk.interfaces import COMMAND_RUNNER_EVENT_KEY
+from core.sdk.message import extract_text, sender_display_name
+from core.shared.log import LogEvent
 
-from .attention_gate import reply_message_ids
-from .chat_event import event_sender_name
+from .chat_event import event_route, event_sender_name, reply_message_ids
 from .chat_history import image_parts as stored_image_parts
-from .chat_runtime import chat_lock, optional_capability, scheduled_lines
+from .chat_runtime import (
+    HandlerContext,
+    chat_lock,
+    optional_capability,
+    optional_service,
+    scheduled_lines,
+)
 from .follow_ups import burst_text, carry_attention, sender_has_follow_up
-from .handler_context import HandlerContext
 from .life import watch_requests
 from .life.online import probe_online_life
 from .life.self_timeline import self_timeline_block
 from .llm.decorations import tame_decorations
 from .llm.media_evidence import media_part_is_readable
-from .media.marker_resolver import COMMON_QQ_FACE_LABELS
+from .media.marker_resolver import COMMON_BUILTIN_STICKER_LABELS
 from .media.sources import figures_inbox_dir
 from .memory import client as memory_client
-from .memory.local_ids import allocate_local_id
 from .memory.memory import StoredMessage
 from .message_parts import build_text_message_parts, normalize_message_parts, render_stored_message
 from .post_reply_tasks import spawn_life_extraction
-from .smalltalk_models import PreparedSmalltalkTurn
+from .reply_payload import PreparedSmalltalkTurn
+from .runtime_state import allocate_local_id
+from .store_base import get_profile_generation, session_is_current
 from .task_scheduler import schedule_memory_persist
 from .turn_generation import ensure_user_message_recorded
 
@@ -52,7 +57,7 @@ _AGENT_TURN_TIMEOUT_SECONDS   = 50.0
 _HISTORY_ITEMS                = 12
 _HISTORY_LOOKBACK_ITEMS       = 100
 _QUOTE_TIMEOUT_SECONDS        = 5.0
-_FACE_MARKER_RE               = re.compile(r" ?\[想发QQ表情:[^\[\]]{1,24}\]$")
+_FACE_MARKER_RE               = re.compile(r" ?\[(?:想发)?内置表情[:：][^\[\]]{1,24}\]")
 _MAX_QUOTED_CHARS             = 2000
 
 
@@ -75,7 +80,7 @@ async def _quoted_message(event: dict[str, Any], context: Any) -> tuple[str, lis
     """取回被引用消息的文字与图片；“把这张图……”这类要求常常指向引用的消息。"""
 
     reply_ids = reply_message_ids(event)
-    media     = optional_capability(context, "onebot_media")
+    media     = optional_capability(context, "channel_media")
     if not reply_ids or media is None:
         return "", []
     try:
@@ -101,7 +106,7 @@ def _image_files(event: dict[str, Any]) -> list[str]:
 async def _recent_history(
     hctx: HandlerContext, event: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], StoredMessage | None]:
-    """最近的聊天（图片带识图描述），以及发起人用 QQ 回复引用的那条记录。
+    """最近的聊天（图片带识图描述），以及发起人引用的那条记录。
 
     更早的、没有明确引用的内容由 agent 需要时用 chat_history 自己查，这里不猜指代。
     """
@@ -118,7 +123,12 @@ async def _recent_history(
     history = [
         item
         for item in history
-        if not (item.role == "user" and current is not None and item.message_id == current)
+        if not (
+            item.role == "user"
+            and current is not None
+            and item.message_id == current
+            and item.from_route(event_route(event))
+        )
     ]
     referenced = None
     if reply_ids:
@@ -126,7 +136,8 @@ async def _recent_history(
             (
                 item
                 for item in reversed(history)
-                if any(str(remote_id) == reply_ids[0] for remote_id in item.remote_ids())
+                if item.from_route(event_route(event))
+                and any(str(remote_id) == reply_ids[0] for remote_id in item.remote_ids())
             ),
             None,
         )
@@ -152,22 +163,14 @@ async def _recent_history(
 
 
 async def _record_agent_request(
-    text: str,
-    task_id: str,
-    event: dict[str, Any],
-    context: Any,
-    hctx: HandlerContext,
+    text: str, task_id: str, event: dict[str, Any], context: Any, hctx: HandlerContext
 ) -> None:
     """agent 接手的一轮同样写进聊天记录，之后的闲聊能接上这件事。"""
 
     runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
     async with chat_lock(chat_id):
         await ensure_user_message_recorded(
-            text,
-            event,
-            context,
-            runtime,
-            state=state,
+            text, event, context, runtime, state=state, source_plugin=AGENT_PLUGIN
         )
 
 
@@ -176,6 +179,7 @@ async def _record_agent_reply(
     context: Any,
     hctx: HandlerContext,
     message_ids: tuple[Any, ...],
+    generation: str,
 ) -> None:
     """回复确认发出后才记成小青的发言，连同发出的全部消息 ID 一起写入；
     群友引用其中任何一条接着说时，都能认出是在跟小青说。
@@ -184,9 +188,12 @@ async def _record_agent_reply(
     runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
     history: list[Any] = []
     async with chat_lock(chat_id):
+        if not session_is_current(context.data_dir, chat_id, generation):
+            return
         if reply_text:
             state.memory_store.append(
                 chat_id,
+                route         = context.principal.conversation_scope,
                 role          = "assistant",
                 name          = hctx.bot_name,
                 local_id      = allocate_local_id(chat_id),
@@ -218,23 +225,22 @@ async def _record_agent_reply(
 async def _report_delivery(context: Any, task_id: str, delivered: bool | None) -> None:
     """把当轮回复发没发出去告诉 agent，任务记录据此标出没送达的结果。"""
 
-    agent = optional_capability(context, "agent_turn")
+    agent = optional_service(context, "agent.report_delivery")
     if agent is None or not task_id:
         return
     try:
-        await agent.report_delivery(task_id, delivered)
+        await agent({"task_id": task_id, "delivered": delivered})
     except Exception as exc:
         log.warning(LogEvent("smalltalk.agent.delivery_report_failed", error=exc))
 
 
 def _agent_reply_receipt(
-    reply_text: str,
-    task_id: str,
-    context: Any,
-    hctx: HandlerContext,
+    reply_text: str, task_id: str, context: Any, hctx: HandlerContext
 ) -> DeliveryReceipt:
+    generation = get_profile_generation(context.data_dir, hctx.chat_id)
+
     async def commit() -> None:
-        await _record_agent_reply(reply_text, context, hctx, receipt.message_ids)
+        await _record_agent_reply(reply_text, context, hctx, receipt.message_ids, generation)
         await _report_delivery(context, task_id, True)
 
     async def rollback() -> None:
@@ -247,7 +253,7 @@ def _agent_reply_receipt(
 
     async def unknown() -> None:
         # 回执丢失时按已发出记进聊天记录：对方可能已经看到了这条回复。
-        await _record_agent_reply(reply_text, context, hctx, receipt.message_ids)
+        await _record_agent_reply(reply_text, context, hctx, receipt.message_ids, generation)
         await _report_delivery(context, task_id, None)
 
     receipt = DeliveryReceipt(expected_actions=1, commit=commit, rollback=rollback, unknown=unknown)
@@ -259,7 +265,7 @@ def _agent_may_take_over(
 ) -> bool:
     """这一轮能不能交给 agent：装了 agent、话是对她说的（私聊或群里明确跟她说），且不是 agent 自己发起的命令。"""
 
-    agent = optional_capability(context, "agent_turn")
+    agent = optional_service(context, "agent.handle_turn")
     # 私聊里每句话都是对角色说的；开启私聊脑内对话时私聊不算强制召唤，但同样要交给 agent。
     return (
         agent is not None
@@ -306,25 +312,20 @@ async def _agent_recent_self(hctx: HandlerContext) -> str:
 
 
 async def _decide(
-    prepared: PreparedSmalltalkTurn,
-    event: dict[str, Any],
-    context: Any,
-    hctx: HandlerContext,
+    prepared: PreparedSmalltalkTurn, event: dict[str, Any], context: Any, hctx: HandlerContext
 ) -> _AgentPlan | None:
     """只让 agent 判断这一轮要不要接手（通常 1–2 秒）；不接手或出错时返回 ``None``。
 
     调用方先确认过 ``_agent_may_take_over``。
     """
 
-    agent   = context.capabilities.agent_turn
+    agent   = context.capabilities.services["agent.handle_turn"]
     started = time.monotonic()
     try:
         text = burst_text(event, prepared.text)
         # 取引用、读历史和近况互不相干，一起等，判断能早点开始。
         (quoted_text, quoted_images), (history, referenced), recent_self = await asyncio.gather(
-            _quoted_message(event, context),
-            _recent_history(hctx, event),
-            _agent_recent_self(hctx),
+            _quoted_message(event, context), _recent_history(hctx, event), _agent_recent_self(hctx)
         )
         image_files = _image_files(event)
         parts       = normalize_message_parts(event.get("_xc_effective_user_parts"))
@@ -355,8 +356,7 @@ async def _decide(
             "recent_self": recent_self,
         }
         result = await asyncio.wait_for(
-            agent.handle_turn({**turn, "phase": "decide"}),
-            timeout=_AGENT_DECIDE_TIMEOUT_SECONDS,
+            agent({**turn, "phase": "decide"}), timeout=_AGENT_DECIDE_TIMEOUT_SECONDS
         )
     except Exception as exc:
         log.warning(LogEvent("smalltalk.agent.fallback_to_chat", error=exc))
@@ -384,8 +384,10 @@ def _tamed_segments(message: list[Any], history: Any) -> list[Any]:
     for segment in message:
         data = segment.get("data") if isinstance(segment, dict) else None
         if isinstance(segment, dict) and segment.get("type") == "text" and isinstance(data, dict):
-            text    = tame_decorations(str(data.get("text") or ""), recent, COMMON_QQ_FACE_LABELS)
-            text    = _FACE_MARKER_RE.sub("", text).rstrip() or str(data.get("text") or "")
+            text = tame_decorations(
+                str(data.get("text") or ""), recent, COMMON_BUILTIN_STICKER_LABELS
+            )
+            text    = _FACE_MARKER_RE.sub("", text).rstrip()
             segment = {**segment, "data": {**data, "text": text}}
         tamed.append(segment)
     return tamed
@@ -402,7 +404,7 @@ async def _act(
 
     try:
         result = await asyncio.wait_for(
-            context.capabilities.agent_turn.handle_turn(
+            context.capabilities.services["agent.handle_turn"](
                 {**plan.turn, "phase": "act", "decision": plan.decision}
             ),
             timeout=_AGENT_TURN_TIMEOUT_SECONDS,

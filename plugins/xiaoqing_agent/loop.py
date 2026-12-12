@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.ai import AIError
-from core.log import LogEvent
+from core.sdk.ai import AIError
+from core.shared.log import LogEvent
 
 from .tasks import Outcome
 from .tools import Tool, ToolEnv, execute_tool, settled_status
@@ -190,9 +190,7 @@ def compact_messages(messages: list[dict[str, Any]]) -> None:
 
 
 def _append(
-    messages: list[dict[str, Any]],
-    transcript: list[dict[str, Any]] | None,
-    message: dict[str, Any],
+    messages: list[dict[str, Any]], transcript: list[dict[str, Any]] | None, message: dict[str, Any]
 ) -> None:
     messages.append(message)
     if transcript is not None:

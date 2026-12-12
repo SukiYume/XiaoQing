@@ -1,7 +1,7 @@
 """比对同步前后每个定时任务实际投递的目标群。
 
 定时任务的目标群按“部署配置 ``plugins.<插件>.schedules.<任务 ID>.group_ids`` → manifest 的
-``group_ids`` → ``default_group_ids``”依次取（见 ``core.app_scheduling.resolve_schedule_targets``）。
+``group_ids`` → ``default_group_ids``”依次取（见 ``core.sdk.delivery.resolve_schedule_targets``）。
 同步会用本机的 ``config/config.json`` 和仓库里的 ``plugin.json`` 覆盖生产：部署配置里漏了一项，
 任务不会停，而是落到下一级继续投递，推送范围悄悄变了。这里分别按生产现在的文件和本机要同步
 过去的文件算出每个会运行的定时任务的目标群，逐项比对。
@@ -30,9 +30,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.app_scheduling import resolve_schedule_targets  # noqa: E402
-from core.interfaces import GROUP_TARGET_MODES  # noqa: E402
-from core.models import PluginManifest  # noqa: E402
+from core.app.config import normalize_config  # noqa: E402
+from core.runtime.models import PluginManifest  # noqa: E402
+from core.sdk.delivery import resolve_schedule_targets  # noqa: E402
+from core.sdk.interfaces import GROUP_TARGET_MODES  # noqa: E402
+from core.shared.exceptions import ConfigLoadError  # noqa: E402
 
 CONFIG_PATH = "config/config.json"
 # manifest 里决定推送目标的几项；只按它们校验。生产上的 plugin.json 是旧版本，其余字段（服务、
@@ -48,14 +50,14 @@ class SnapshotError(ValueError):
 class Target:
     """一个定时任务这一次会投递到的群，或者群号不合法时的错误（任务会被跳过）。"""
 
-    groups: tuple[int, ...] = ()
-    source: str             = ""
-    error : str             = ""
+    groups: tuple[int | str, ...] = ()
+    source: str                   = ""
+    error : str                   = ""
 
     def describe(self) -> str:
         if self.error:
             return f"群号不合法，任务会被跳过（{self.error}）"
-        groups = "、".join(str(group) for group in sorted(self.groups)) or "（没有群）"
+        groups = "、".join(str(group) for group in sorted(self.groups, key=str)) or "（没有群）"
         return f"{groups}（来自 {self.source}）"
 
 
@@ -106,6 +108,11 @@ def schedule_targets(files: Mapping[str, str]) -> dict[str, Target]:
         raise SnapshotError(f"{CONFIG_PATH} must be a JSON object")
     if config.get("enable_plugin_schedules", True) is False:
         return {}
+    invalid_config = ""
+    try:
+        config = normalize_config(dict(config))
+    except ConfigLoadError as exc:
+        invalid_config = str(exc)
     targets: dict[str, Target] = {}
     for path in sorted(files):
         if not (path.startswith("plugins/") and path.endswith("/plugin.json")):
@@ -127,6 +134,8 @@ def schedule_targets(files: Mapping[str, str]) -> dict[str, Target]:
             schedule_id = entry.id or entry.handler
             key         = f"{manifest.name}/{schedule_id}"
             try:
+                if invalid_config:
+                    raise ValueError(invalid_config)
                 groups, source = resolve_schedule_targets(
                     config, manifest.name, schedule_id, entry.group_ids
                 )

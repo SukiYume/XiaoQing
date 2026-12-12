@@ -78,7 +78,7 @@ def segment_summary_hint(segment: dict[str, Any]) -> str:
 
 def segment_prefers_emoji(segment: dict[str, Any]) -> bool:
     segment_type = str(segment.get("type", "") or "")
-    if segment_type == "mface":
+    if segment_type in {"sticker", "emoji"}:
         return True
 
     data = segment.get("data", {}) or {}
@@ -91,7 +91,7 @@ def segment_prefers_emoji(segment: dict[str, Any]) -> bool:
 
 
 def fallback_kind(source_name: str, *, width: int, height: int, segment_type: str) -> str:
-    if segment_type == "mface":
+    if segment_type in {"sticker", "emoji"}:
         return "emoji"
     if _EMOJI_HINT_RE.search(source_name or ""):
         return "emoji"
@@ -175,7 +175,7 @@ def _normalize_media_label(value: str) -> str:
     text = str(value or "").strip()
     if text.startswith("[") and text.endswith("]"):
         text = text[1:-1].strip()
-    text = re.sub(r"^(QQ表情|表情包|图片)\s*[：:]", "", text)
+    text = re.sub(r"^(内置表情|表情包|图片)\s*[：:]", "", text)
     return re.sub(r"\s+", "", text)
 
 
@@ -231,13 +231,7 @@ def looks_like_structured_media_text(value: str) -> bool:
         return True
     return any(
         phrase in text
-        for phrase in (
-            "用户给的例子",
-            "现在重新分析",
-            "需要提取信息",
-            "只输出 JSON",
-            "只输出JSON",
-        )
+        for phrase in ("用户给的例子", "现在重新分析", "需要提取信息", "只输出 JSON", "只输出JSON")
     )
 
 
@@ -251,10 +245,7 @@ def can_use_raw_media_description(value: str) -> bool:
 
 
 def is_low_quality_rendered_media(
-    rendered: RenderedMedia,
-    *,
-    summary_hint: str,
-    resolved: ResolvedMedia,
+    rendered: RenderedMedia, *, summary_hint: str, resolved: ResolvedMedia
 ) -> bool:
     if looks_like_structured_media_text(rendered.description):
         return True
@@ -289,10 +280,7 @@ def is_low_quality_rendered_media(
 
 
 def build_fallback_render(
-    resolved: ResolvedMedia,
-    *,
-    summary_hint: str  = "",
-    prefer_emoji: bool = False,
+    resolved: ResolvedMedia, *, summary_hint: str = "", prefer_emoji: bool = False
 ) -> RenderedMedia:
     if prefer_emoji:
         kind = "emoji"

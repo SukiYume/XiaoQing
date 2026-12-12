@@ -1,6 +1,6 @@
 """梗图：下载评论区图片、视觉判定、去重落盘、淘汰与分页导出。
 
-图片地址来自外部内容，只能经 ``core.bounded_http.fetch_public_bytes`` 下载并经 ``core.image_validation``
+图片地址来自外部内容，只能经 ``core.shared.bounded_http.fetch_public_bytes`` 下载并经 ``core.shared.image_validation``
 校验。判定走一次 vision 调用（调用前先占预算）；只有 ``is_reaction_meme`` 与 ``safe_for_group``
 都严格为 true 才收下。PIL 缺失时整条链路安静地不工作。
 """
@@ -20,15 +20,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import atomic_write_bytes
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
+from core.sdk.delivery import CommandOutcome
+from core.shared.atomic_store import atomic_write_bytes
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
 
 from .config import LifeConfig
-from .days import DAY
 from .digest import extract_json
 from .safety import clean_text, is_blocked, is_profane
 from .sources.base import SourceItem
+from .stats import DAY
 from .stores import LifeStore, reserve_llm_call
 
 log = logging.getLogger(__name__)
@@ -125,8 +126,8 @@ async def download_image(url: str, max_bytes: int) -> tuple[bytes, str] | None:
     """下载并校验评论图片：固定图床域名、DNS 固定、大小与像素有上限；PIL 缺失时不收。"""
 
     try:
-        from core.bounded_http import SafeHttpError, fetch_public_bytes
-        from core.image_validation import (
+        from core.shared.bounded_http import SafeHttpError, fetch_public_bytes
+        from core.shared.image_validation import (
             WEB_IMAGE_FORMAT_EXTENSIONS,
             ImageValidationError,
             ImageValidationLimits,
@@ -454,22 +455,22 @@ async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> 
     }
 
 
-async def set_enabled(store: LifeStore, short: str, on: bool, now: float) -> str:
-    def apply(s: LifeStore) -> str:
+async def set_enabled(store: LifeStore, short: str, on: bool, now: float) -> CommandOutcome:
+    def apply(s: LifeStore) -> CommandOutcome:
         record = find_by_short(s, short)
         if record is None or record.get("status") == "evicted":
-            return "没有这张梗图。"
+            return CommandOutcome("error", result_text="没有这张梗图。")
         if on:
             record["export_cursor"] = _next_cursor(s, now)
             record["status"]        = "ready"
             record["approved_at"]   = now
             record.pop("revoked_at", None)
-            return "已开启。"
+            return CommandOutcome("completed", result_text="已开启。")
         if record["status"] == "ready":
             record["export_cursor"] = _next_cursor(s, now)
             record["revoked_at"]    = now
         record["status"] = "off"
-        return "已关闭。"
+        return CommandOutcome("completed", result_text="已关闭。")
 
     return await store.mutate(apply)
 

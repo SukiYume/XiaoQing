@@ -3,23 +3,30 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
-from plugins.xiaoqing_memory.forget import forget
+from plugins.xiaoqing_memory.consolidate.runner import consolidate_scope
 from plugins.xiaoqing_memory.model import Note, Page, PageLine
+from plugins.xiaoqing_memory.ops import forget
 from plugins.xiaoqing_memory.recall import recall
 from plugins.xiaoqing_memory.store import MemoryStore
+from tests.helpers import private_scope
 from tests.helpers.xiaoqing_memory_test_support import (
     ALI,
     BO,
     CFG,
     GROUP,
     T0,
+    FakeModel,
+    bot_event,
     chat_user,
-    new_store,
+    deps,
     record,
     user_event,
 )
+from tests.helpers.xiaoqing_memory_test_support import memory_store as memory_store
 
 pytestmark = pytest.mark.unit
 
@@ -29,7 +36,7 @@ def _fact(note_id: str, scope: str, user_id: int, text: str, **extra) -> Note:
         id          = note_id,
         kind        = extra.pop("kind", "person.fact"),
         scope       = scope,
-        subject     = f"person:{user_id}",
+        subject     = f"person:qq:{user_id}",
         text        = text,
         data        = {"name": extra.pop("name", "阿梨"), **extra.pop("data", {})},
         created_at  = T0,
@@ -48,17 +55,17 @@ def _ask(store: MemoryStore, scope: str, speaker: int, text: str, **extra) -> di
     return recall(store, CFG, payload, caller="xiaoqing_chat", scope=scope, now=T0 + 600)
 
 
-def test_private_fact_never_reaches_the_group(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    store.put_notes(f"u{ALI}", [_fact("secret", f"u{ALI}", ALI, "私下说在偷偷准备转专业")])
+def test_private_fact_never_reaches_the_group(store):
+    store.put_notes(
+        private_scope(ALI), [_fact("secret", private_scope(ALI), ALI, "私下说在偷偷准备转专业")]
+    )
     group = _ask(store, GROUP, ALI, "最近在忙啥")
     assert "转专业" not in str(group["blocks"])
-    private = _ask(store, f"u{ALI}", ALI, "最近在忙啥")
+    private = _ask(store, private_scope(ALI), ALI, "最近在忙啥")
     assert "转专业" in private["blocks"]["speaker"]
 
 
-def test_own_public_words_follow_into_private_but_not_others(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
+def test_own_public_words_follow_into_private_but_not_others(store):
     store.put_notes(
         GROUP,
         [
@@ -69,7 +76,7 @@ def test_own_public_words_follow_into_private_but_not_others(temp_data_dir) -> N
     )
     store.put_page(
         Page(
-            subject        = f"person:{ALI}",
+            subject        = f"person:qq:{ALI}",
             scope          = GROUP,
             brief          = "群里的阿梨",
             brief_note_ids = ("own",),
@@ -81,7 +88,7 @@ def test_own_public_words_follow_into_private_but_not_others(temp_data_dir) -> N
             },
         )
     )
-    private = _ask(store, f"u{ALI}", ALI, "秋招好难")
+    private = _ask(store, private_scope(ALI), ALI, "秋招好难")
     assert "秋招" in private["blocks"]["speaker"]
     # 私聊里读到的群里的事标出是在群里说的；在群里读同一页不标。
     assert "在准备秋招，投后端岗（在群里说的）" in private["blocks"]["speaker"]
@@ -89,31 +96,24 @@ def test_own_public_words_follow_into_private_but_not_others(temp_data_dir) -> N
     assert "搬家" not in str(private["blocks"])
     assert "橘猫" not in str(private["blocks"])
     # 别人的私聊看不到。
-    assert "秋招" not in str(_ask(store, f"u{BO}", BO, "秋招好难")["blocks"])
+    assert "秋招" not in str(_ask(store, private_scope(BO), BO, "秋招好难")["blocks"])
 
 
-def test_forgotten_note_takes_its_page_lines_and_brief_with_it(temp_data_dir) -> None:
+def test_forgotten_note_takes_its_page_lines_and_brief_with_it(store):
     """删掉一条笔记后，页面上照它写的那一行和简介都不再出现；别的行照常。"""
 
-    store = new_store(temp_data_dir)
     store.put_notes(
         GROUP,
-        [
-            _fact("major", GROUP, ALI, "在准备转专业"),
-            _fact("cat", GROUP, ALI, "养了一只橘猫"),
-        ],
+        [_fact("major", GROUP, ALI, "在准备转专业"), _fact("cat", GROUP, ALI, "养了一只橘猫")],
     )
     store.put_page(
         Page(
-            subject        = f"person:{ALI}",
+            subject        = f"person:qq:{ALI}",
             scope          = GROUP,
             brief          = "在准备转专业的阿梨",
             brief_note_ids = ("major",),
             sections       = {
-                "stable": (
-                    PageLine("在准备转专业", ("major",)),
-                    PageLine("养了只橘猫", ("cat",)),
-                )
+                "stable": (PageLine("在准备转专业", ("major",)), PageLine("养了只橘猫", ("cat",)))
             },
         )
     )
@@ -124,12 +124,11 @@ def test_forgotten_note_takes_its_page_lines_and_brief_with_it(temp_data_dir) ->
     block = _ask(store, GROUP, ALI, "在吗")["blocks"]["speaker"]
     assert "转专业" not in block
     assert "橘猫" in block
-    page = store.page(GROUP, f"person:{ALI}")
+    page = store.page(GROUP, f"person:qq:{ALI}")
     assert page is not None and page.brief == "" and page.note_ids() == {"cat"}
 
 
-def test_due_loop_ask_then_review(temp_data_dir) -> None:
-    store  = new_store(temp_data_dir)
+def test_due_loop_ask_then_review(store):
     caller = chat_user(GROUP)
     record(
         store, caller, GROUP, events=[user_event("明天数电考试", ALI, "阿梨", "m1")], now=T0 - 86400
@@ -144,7 +143,7 @@ def test_due_loop_ask_then_review(temp_data_dir) -> None:
                 "kind": "person.loop",
                 "text": "数电考试",
                 "data": {"user_id": ALI, "due_at": T0 - 3600},
-            },
+            }
         ],
         now=T0 - 86400,
     )
@@ -161,8 +160,7 @@ def test_due_loop_ask_then_review(temp_data_dir) -> None:
     assert _ask(store, GROUP, ALI, "还行吧")["due"]["mode"] == "review"
 
 
-def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
+def test_work_section_is_given_for_replies_proactive_contact_and_tasks(store):
     store.put_notes(
         GROUP,
         [
@@ -171,12 +169,20 @@ def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data
         ],
     )
     store.put_notes(
-        f"u{ALI}",
-        [_fact("server", f"u{ALI}", ALI, "私下说在用实验室的 gpu3 跑模拟", kind="person.work")],
+        private_scope(ALI),
+        [
+            _fact(
+                "server",
+                private_scope(ALI),
+                ALI,
+                "私下说在用实验室的 gpu3 跑模拟",
+                kind="person.work",
+            )
+        ],
     )
     store.put_page(
         Page(
-            subject  = f"person:{ALI}",
+            subject  = f"person:qq:{ALI}",
             scope    = GROUP,
             sections = {
                 "stable": (PageLine("养了只橘猫", ("cat",)),),
@@ -198,7 +204,7 @@ def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data
                 id          = note_id,
                 kind        = kind,
                 scope       = GROUP,
-                subject     = "group:300",
+                subject     = f"group:{GROUP}",
                 text        = text,
                 confidence  = "reported",
                 created_at  = T0,
@@ -210,7 +216,7 @@ def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data
     # 群页上纯工作、纯闲聊、工作和闲聊写在同一行的各一行；pipeline 是页面之后刚记下的。
     store.put_page(
         Page(
-            subject  = "group:300",
+            subject  = f"group:{GROUP}",
             scope    = GROUP,
             sections = {
                 "work"  : (PageLine("合写望远镜时间申请书", ("proposal",)),),
@@ -231,7 +237,7 @@ def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data
     assert "gpu3" not in str(reply), "私聊里说的在做的事不进群"
     assert "在写矮星系的论文" in ask("proactive", GROUP)["blocks"]["speaker"]
     # 他在群里公开说的在做的事带进和他本人的私聊；私聊里说的只在私聊
-    private = ask("proactive", f"u{ALI}")["blocks"]["speaker"]
+    private = ask("proactive", private_scope(ALI))["blocks"]["speaker"]
     assert "在写矮星系的论文，月底投 ApJ（在群里说的）" in private and "gpu3" in private
     # 群里办事时，同一条这个群一起在做的事也交给 agent；纯闲聊的行不给，和闲聊写在同一行的工作
     # 只给那条笔记的原文。私聊办事没有群的块
@@ -240,17 +246,16 @@ def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data
     assert "合写望远镜时间申请书" in group_task
     assert "\n- 一起在调观测脚本的定标参数" in group_task
     assert "老伙计" not in group_task and "火锅" not in group_task
-    task = ask("task", f"u{ALI}", caller="xiaoqing_agent")["blocks"]
+    task = ask("task", private_scope(ALI), caller="xiaoqing_agent")["blocks"]
     assert "在写矮星系的论文" in task["speaker"] and "gpu3" in task["speaker"]
     assert task["group"] == ""
-    assert "gpu3" not in str(ask("reply", f"u{BO}")["blocks"]), "别人的私聊看不到"
+    assert "gpu3" not in str(ask("reply", private_scope(BO))["blocks"]), "别人的私聊看不到"
 
 
-@pytest.mark.parametrize("scope", ["u7", GROUP])
-def test_task_recall_requires_clean_sources_for_notes_lines_and_briefs(temp_data_dir, scope):
-    store    = new_store(temp_data_dir)
-    personal = scope == "u7"
-    subject  = "person:7" if personal else "group:300"
+@pytest.mark.parametrize("scope", [private_scope(7), GROUP])
+def test_task_recall_requires_clean_sources_for_notes_lines_and_briefs(store, scope):
+    personal = scope == private_scope(7)
+    subject  = "person:qq:7" if personal else f"group:{GROUP}"
     section  = "stable" if personal else "work"
     kind     = "person.pref" if personal else "group.work"
     notes    = [
@@ -300,8 +305,7 @@ def test_task_recall_requires_clean_sources_for_notes_lines_and_briefs(temp_data
         assert hidden not in text
 
 
-def test_unconsolidated_events_show_up_as_hits_outside_the_window(temp_data_dir) -> None:
-    store  = new_store(temp_data_dir)
+def test_unconsolidated_events_show_up_as_hits_outside_the_window(store):
     caller = chat_user(GROUP)
     record(
         store,
@@ -316,3 +320,90 @@ def test_unconsolidated_events_show_up_as_hits_outside_the_window(temp_data_dir)
     assert "螺蛳粉" in out["blocks"]["hits"] and "阿博" in out["blocks"]["hits"]
     inside = _ask(store, GROUP, ALI, "螺蛳粉店在哪来着", recent=["我们宿舍楼下新开了一家螺蛳粉店"])
     assert "螺蛳粉" not in inside["blocks"]["hits"]
+
+
+DAY = 86400.0
+
+
+def _seed(store, scope: str) -> None:
+    record(
+        store,
+        chat_user(scope),
+        scope,
+        events=[
+            user_event("芙莉莲二期第五集看了没，打斗太帅了", ALI, "阿梨", "k1", ts=T0),
+            user_event("我和室友又吵起来了，烦死", BO, "阿博", "k2", ts=T0 + 1),
+            bot_event("【地震快讯】某地发生3级地震", "k3", ts=T0 + 2),
+        ],
+        now=T0 + 10,
+    )
+
+
+_TOPICS = {
+    "notes" : [],
+    "topics": [
+        {
+            "topic": "芙莉莲二期",
+            # 超长的关键词整个不要，不截成半个词。
+            "keywords": ["新番", "打斗场面超级无敌帅", "打斗", "第五集", "多余"],
+            "usage"   : "normal",
+            "source"  : "e1",
+        },
+        {"topic": "和室友吵架", "keywords": ["室友"], "usage": "avoid", "source": "e2"},
+        {"topic": "编号不对", "keywords": [], "usage": "normal", "source": "e99"},
+        {"topic": "x", "keywords": [], "usage": "normal", "source": "e1"},
+        # 机器人推送的内容不是群友在聊的。
+        {"topic": "地震快讯", "keywords": ["地震"], "usage": "normal", "source": "e3"},
+    ],
+}
+
+
+@pytest.mark.unit
+def test_group_topics_keep_scope_and_freshness_until_forgotten(store):
+    _seed(store, GROUP)
+    counters = asyncio.run(
+        consolidate_scope(store, CFG, deps(FakeModel(_TOPICS)), GROUP, force=True, rewrites=0)
+    )
+    kept = store.scope_state(GROUP)["topics"]
+    assert [(row["topic"], row["usage"]) for row in kept] == [
+        ("芙莉莲二期", "normal"),
+        ("和室友吵架", "avoid"),
+    ]
+    assert kept[0]["keywords"] == ["新番", "打斗", "第五集"] and kept[0]["at"] == T0
+    assert counters["topics.heard"] == 2 and counters["extract.rejected"] == 3
+
+    payload = {"purpose": "reply", "text": "在吗", "speaker": {"user_id": ALI, "name": "阿梨"}}
+    result = recall(store, CFG, payload, caller="xiaoqing_chat", scope=GROUP, now=T0 + DAY)
+    assert result["topics"] == [{"topic": "芙莉莲二期", "keywords": ["新番", "打斗", "第五集"]}]
+    stale = recall(store, CFG, payload, caller="xiaoqing_chat", scope=GROUP, now=T0 + 4 * DAY)
+    assert stale["topics"] == []
+    # 她主动开口时拿到的是这个群还记着的全部话题词（过了两三天的也在），私聊照样没有
+    speaking = {"purpose": "proactive"}
+    later = recall(store, CFG, speaking, caller="xiaoqing_chat", scope=GROUP, now=T0 + 4 * DAY)
+    assert later["topics"] == [{"topic": "芙莉莲二期", "keywords": ["新番", "打斗", "第五集"]}]
+    alone = recall(
+        store, CFG, speaking, caller="xiaoqing_chat", scope=private_scope(ALI), now=T0 + DAY
+    )
+    assert "topics" not in alone
+    private = recall(
+        store, CFG, payload, caller="xiaoqing_chat", scope=private_scope(ALI), now=T0 + DAY
+    )
+    assert "topics" not in private
+    task = recall(
+        store, CFG, {**payload, "purpose": "task"}, caller="xiaoqing_agent", scope=GROUP, now=T0
+    )
+    assert "topics" not in task
+
+    store.forget_scope(GROUP)
+    assert store.scope_state(GROUP)["topics"] == []
+
+
+@pytest.mark.unit
+def test_private_chats_never_produce_topic_words(store):
+    _seed(store, private_scope(ALI))
+    model = FakeModel(_TOPICS)
+    asyncio.run(
+        consolidate_scope(store, CFG, deps(model), private_scope(ALI), force=True, rewrites=0)
+    )
+    assert "topics" not in model.calls[0][0]["content"]
+    assert not store.scope_state(private_scope(ALI)).get("topics")

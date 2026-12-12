@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.interfaces import PluginContextProtocol, PluginSettingsSnapshot
-from core.plugin_base import has_control_characters
+from core.sdk.interfaces import PluginContextProtocol, PluginSettingsSnapshot
+from core.shared.text import has_control_characters
 
 DEFAULT_ARXIV_SUMMARY_LABEL = "astro-ph"
 DEFAULT_ARXIV_SUMMARY_METHODOLOGY = "arxiv-summary-methodology.md"
@@ -36,7 +36,7 @@ class CodexPluginConfig:
     max_stderr_bytes         : int
     max_json_line_bytes      : int
     max_final_output_bytes   : int
-    max_qq_text_chars        : int
+    max_delivery_text_chars  : int
     artifact_scan_max_entries: int
     artifact_scan_max_depth  : int
     max_image_artifacts      : int
@@ -44,7 +44,7 @@ class CodexPluginConfig:
     max_image_total_bytes    : int
     max_image_pixels         : int
     max_image_frames         : int
-    max_qq_images            : int
+    max_delivery_images      : int
     sandbox                  : str
     approval_policy          : str
     skip_git_repo_check      : bool
@@ -88,13 +88,7 @@ def _string_tuple(value: Any) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
-def _bounded_int(
-    raw: Mapping[str, Any],
-    key: str,
-    default: int,
-    minimum: int,
-    maximum: int,
-) -> int:
+def _bounded_int(raw: Mapping[str, Any], key: str, default: int, minimum: int, maximum: int) -> int:
     value = raw.get(key, default)
     if type(value) is not int:
         value = default
@@ -121,9 +115,7 @@ def _default_workspace_dir(data_dir: Any) -> str:
 
 
 def load_plugin_config_snapshot(
-    settings: PluginSettingsSnapshot,
-    *,
-    data_dir: Any,
+    settings: PluginSettingsSnapshot, *, data_dir: Any
 ) -> CodexPluginConfig:
     """校验一次已经原子取得的配置快照。"""
 
@@ -150,25 +142,12 @@ def load_plugin_config_snapshot(
     protected_sessions.add(arxiv_summary_label)
     per_session_queue_limit = _bounded_int(raw, "per_session_queue_limit", 10, 1, 1_000)
     emergency_queue_limit   = max(
-        per_session_queue_limit,
-        _bounded_int(raw, "emergency_queue_limit", 1_000, 10, 10_000),
+        per_session_queue_limit, _bounded_int(raw, "emergency_queue_limit", 1_000, 10, 10_000)
     )
-    max_image_bytes = _bounded_int(
-        raw,
-        "max_image_bytes",
-        20 * 1024**2,
-        64 * 1024,
-        100 * 1024**2,
-    )
+    max_image_bytes = _bounded_int(raw, "max_image_bytes", 20 * 1024**2, 64 * 1024, 100 * 1024**2)
     max_image_total_bytes = max(
         max_image_bytes,
-        _bounded_int(
-            raw,
-            "max_image_total_bytes",
-            100 * 1024**2,
-            64 * 1024,
-            512 * 1024**2,
-        ),
+        _bounded_int(raw, "max_image_total_bytes", 100 * 1024**2, 64 * 1024, 512 * 1024**2),
     )
 
     return CodexPluginConfig(
@@ -193,7 +172,9 @@ def load_plugin_config_snapshot(
         max_final_output_bytes=_bounded_int(
             raw, "max_final_output_bytes", 8 * 1024**2, 64 * 1024, 64 * 1024**2
         ),
-        max_qq_text_chars=_bounded_int(raw, "max_qq_text_chars", 60_000, 2_000, 200_000),
+        max_delivery_text_chars=_bounded_int(
+            raw, "max_delivery_text_chars", 60_000, 2_000, 200_000
+        ),
         artifact_scan_max_entries=_bounded_int(raw, "artifact_scan_max_entries", 5_000, 10, 20_000),
         artifact_scan_max_depth=_bounded_int(raw, "artifact_scan_max_depth", 8, 1, 16),
         max_image_artifacts=_bounded_int(raw, "max_image_artifacts", 20, 1, 100),
@@ -201,7 +182,7 @@ def load_plugin_config_snapshot(
         max_image_total_bytes=max_image_total_bytes,
         max_image_pixels=_bounded_int(raw, "max_image_pixels", 40_000_000, 1_024, 100_000_000),
         max_image_frames=_bounded_int(raw, "max_image_frames", 120, 1, 500),
-        max_qq_images=_bounded_int(raw, "max_qq_images", 10, 1, 20),
+        max_delivery_images=_bounded_int(raw, "max_delivery_images", 10, 1, 20),
         sandbox=_choice(raw, "sandbox", "workspace-write", SANDBOX_VALUES),
         approval_policy=_choice(raw, "approval_policy", "never", APPROVAL_POLICY_VALUES),
         skip_git_repo_check=_boolean(raw, "skip_git_repo_check", True),
@@ -212,11 +193,7 @@ def load_plugin_config_snapshot(
         session_ttl_days=_bounded_int(raw, "session_ttl_days", 90, 0, 3_650),
         artifact_retention_days=_bounded_int(raw, "artifact_retention_days", 30, 0, 3_650),
         emergency_disk_bytes=_bounded_int(
-            raw,
-            "emergency_disk_bytes",
-            10 * 1024**3,
-            64 * 1024**2,
-            1024**4,
+            raw, "emergency_disk_bytes", 10 * 1024**3, 64 * 1024**2, 1024**4
         ),
         emergency_queue_limit=emergency_queue_limit,
     )

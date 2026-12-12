@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xiaoqing"
 version = "6.0.0"
-description = "基于 OneBot 协议和 Python asyncio 的轻量级 QQ 机器人框架，内置长期记忆与行为规划"
+description = "基于 Python asyncio 的多通道机器人框架，支持插件、跨端身份和长期记忆"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 authors = [
     {name = "XiaoQing Team"}
 ]
-keywords = ["qqbot", "onebot", "async", "plugin", "chatbot", "ai", "memory"]
+keywords = ["qqbot", "onebot", "telegram", "async", "plugin", "chatbot", "ai", "memory"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Framework :: AsyncIO",
@@ -33,7 +33,7 @@ dependencies = [
     # 3.14.4 起包含 HTTP 解析器和 WebSocket 内存耗尽等安全修复。
     "aiohttp>=3.14.4",
     "websockets>=11.0",
-    # 3.x 私有 drain 能力经 core/scheduler.py 中的行为探测隔离。不满足时使用公开关闭路径。
+    # 3.x 私有 drain 能力经 core/runtime/scheduler.py 中的行为探测隔离。不满足时使用公开关闭路径。
     "apscheduler>=3.11,<4",
     "pydantic>=2.5.0",
     # Pendo Web is enabled by default. Its server dependencies are core dependencies.
@@ -137,6 +137,14 @@ py-modules = ["main"]
 include-package-data = true
 packages = [
     "core",
+    "core.shared",
+    "core.sdk",
+    "core.channels",
+    "core.channels.generic",
+    "core.channels.onebot",
+    "core.channels.telegram",
+    "core.runtime",
+    "core.app",
     "plugins",
     "plugins.adnmb",
     "plugins.ads_paper",
@@ -192,7 +200,6 @@ packages = [
     "plugins.xiaoqing_chat.llm",
     "plugins.xiaoqing_chat.media",
     "plugins.xiaoqing_chat.memory",
-    "plugins.xiaoqing_chat.utils",
     "plugins.xiaoqing_companion",
     "plugins.xiaoqing_life",
     "plugins.xiaoqing_life.sources",
@@ -220,7 +227,7 @@ packages = [
 "core" = ["persona.md"]
 "plugins.xiaoqing_agent" = ["agent.md"]
 "plugins.xiaoqing_chat.config" = ["xiaoqing_config.json"]
-"plugins.xiaoqing_chat.media" = ["qq_face_builtin_catalog.json"]
+"core.channels.onebot" = ["stickers.json"]
 "plugins.xiaoqing_life" = ["site/index.html", "site/assets/*.js", "site/assets/*.webp", "site/assets/live/*.webp", "site/assets/travel/*/*.webp", "site/assets/travel/*/entry.json", "site/assets/*.woff2", "site/assets/FONT-LICENSE.txt"]
 
 # ============================================================
@@ -228,6 +235,7 @@ packages = [
 # ============================================================
 
 [tool.pytest.ini_options]
+asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
@@ -309,7 +317,7 @@ warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
 check_untyped_defs = true
-# 显式检查 core、plugins 内的源码；Core 导入的模块也按 normal 跟踪。
+# 显式检查核心、通道适配器和插件；Core 导入的模块也按 normal 跟踪。
 follow_imports = "skip"
 files = [
     "core",

@@ -10,27 +10,27 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from core.bounded_http import BoundedHttpResponse
-from core.message import PluginRequest
-from core.router import resolve_catalog_invocation
+from core.sdk.message import PluginRequest
+from core.sdk.router import resolve_catalog_invocation
+from core.shared.bounded_http import BoundedHttpResponse
 from plugins.adnmb import adapi
 from plugins.adnmb import adapi as adnmb_adapi
 from plugins.adnmb import main as adnmb_main
 from plugins.adnmb.adapi import AdnmbClient
 from tests.helpers.assertions import text_segments_text
-from tests.helpers.command_catalog_test_support import shipped_commands
-from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession, aiohttp_json_response
-from tests.helpers.payloads import image_bytes
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.http import (
+    AiohttpResponse,
+    QueuedAiohttpSession,
+    aiohttp_json_response,
+    image_bytes,
+)
+from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import settings_context, with_settings_reader
 
 ADNMB_ROOT = shipped_commands("adnmb", adnmb_main.handle)[0].catalog
 
 
-@pytest.mark.asyncio
-async def test_adnmb_image_download_is_bounded_validated_and_hashed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_adnmb_image_download_is_bounded_validated_and_hashed(tmp_path, monkeypatch):
     body  = image_bytes()
     fetch = AsyncMock(
         return_value=BoundedHttpResponse(
@@ -52,15 +52,10 @@ async def test_adnmb_image_download_is_bounded_validated_and_hashed(
     assert fetch.await_args.kwargs["max_bytes"] == adnmb_adapi.MAX_IMAGE_BYTES
 
 
-@pytest.mark.asyncio
-async def test_format_posts_limits_concurrent_image_downloads(tmp_path: Path) -> None:
+async def test_format_posts_limits_concurrent_image_downloads(tmp_path):
     posts = [
         adnmb_adapi.Post(
-            id      = str(index),
-            time    = "",
-            user_id = "",
-            content = f"post-{index}",
-            img     = f"{index}.jpg",
+            id=str(index), time="", user_id="", content=f"post-{index}", img=f"{index}.jpg"
         )
         for index in range(5)
     ]
@@ -103,7 +98,6 @@ def _session_context(tmp_path: Path, *responses) -> tuple[_AdnmbTestContext, Que
     return context, session
 
 
-@pytest.mark.asyncio
 async def test_feed_uses_a_distinct_subscription_for_each_user_and_seed(tmp_path):
     context, session = _session_context(tmp_path, *(aiohttp_json_response([]) for _ in range(4)))
     for seed, user_id in (("uuid-1", 1001), ("uuid-1", 1001), ("uuid-2", 1001), ("uuid-2", 1002)):
@@ -117,7 +111,6 @@ async def test_feed_uses_a_distinct_subscription_for_each_user_and_seed(tmp_path
     assert {first, rotated, other}.isdisjoint({"uuid-1", "uuid-2"})
 
 
-@pytest.mark.asyncio
 async def test_feed_subcommands_list_add_and_delete_on_the_node_core_resolved(tmp_path):
     """订阅的查看、添加和删除各是 Core 解析到的节点，性质标的就是它实际做的事。"""
 
@@ -171,7 +164,6 @@ def test_adnmb_models_normalize_fields_and_ignore_malformed_replies():
     assert [reply.id for reply in thread.replies] == ["11"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
@@ -188,9 +180,7 @@ def test_adnmb_models_normalize_fields_and_ignore_malformed_replies():
     ],
 )
 async def test_adnmb_value_options_reject_missing_values_before_side_effects(
-    tmp_path: Path,
-    args: str,
-    expected: str,
+    tmp_path, args: str, expected: str
 ):
     context          = _AdnmbTestContext(tmp_path)
     context.data_dir = tmp_path
@@ -223,18 +213,15 @@ class _SharedSession:
 
 
 def _adnmb_context(tmp_path: Path) -> SimpleNamespace:
-    return with_settings_reader(
-        SimpleNamespace(
-            current_user_id = None,
-            http_session    = _SharedSession(),
-            secrets         = {"plugins": {"adnmb": {"uuid": "shared"}}},
-            state           = {},
-            data_dir        = tmp_path / "data",
-        )
+    return settings_context(
+        current_user_id = None,
+        http_session    = _SharedSession(),
+        secrets         = {"plugins": {"adnmb": {"uuid": "shared"}}},
+        state           = {},
+        data_dir        = tmp_path / "data",
     )
 
 
-@pytest.mark.asyncio
 async def test_adnmb_client_registry_evicts_lru_and_shutdown_closes_wrappers_only(tmp_path):
     context   = _adnmb_context(tmp_path)
     cache_dir = context.data_dir / "images"
@@ -255,8 +242,7 @@ async def test_adnmb_client_registry_evicts_lru_and_shutdown_closes_wrappers_onl
     assert "adnmb_runtime" not in context.state
 
 
-@pytest.mark.asyncio
-async def test_adnmb_get_uses_bounded_json_stream(tmp_path: Path) -> None:
+async def test_adnmb_get_uses_bounded_json_stream(tmp_path):
     response = AiohttpResponse(
         '[{"forums":[{"name":"综合版1","id":"4"}]}]'.encode(),
         url        = "https://www.nmbxd1.com/Api/getForumList",
@@ -273,11 +259,7 @@ async def test_adnmb_get_uses_bounded_json_stream(tmp_path: Path) -> None:
     assert session.requests[0][2]["auto_decompress"] is False
 
 
-@pytest.mark.asyncio
-async def test_adnmb_image_fetch_is_restricted_to_https_cdn(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_adnmb_image_fetch_is_restricted_to_https_cdn(tmp_path, monkeypatch):
     captured: dict[str, Any] = {}
 
     async def fake_fetch(url: str, **kwargs):

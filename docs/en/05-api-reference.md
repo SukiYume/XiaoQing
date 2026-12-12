@@ -1,5 +1,9 @@
 # 05 - API reference
 
+Adapters turn incoming messages into `CanonicalEvent` objects. The backend returns `CanonicalAction` objects through the original channel. `core.sdk.types` also defines `Sender` and `CanonicalSegment`. `DeliveryTarget` and the owner migration hooks live in `core.sdk.interfaces`. Plugins receive `PluginRequest` from `core.sdk.message`. Use `core.sdk.plugin_base` for message construction and private delivery.
+
+A channel owns protocol conversion and authentication. Plugins use `context.principal.scope` for private data and group history. The physical destination is `context.principal.conversation_scope`. Keep `channel_id` with the target and message IDs for replies. Use `format_scope` and `parse_scope` from `core.sdk.address` for scope strings. Each account uses `channel_id:peer_id`. Every channel uses the same scope encoding. `context.resolve_owner(channel_id, user_id)` resolves any participant, including during scheduled work.
+
 [中文](../05-api-reference.md) | English
 
 Use this page while you write a plugin. For each interface, you can check what it does, what to pass, what it returns, and how it fails. `text` blocks show signatures, and `python` blocks show usage. If an example does not define a function, put it inside one of your plugin's async functions. Core supplies its `context`.
@@ -7,11 +11,11 @@ Use this page while you write a plugin. For each interface, you can check what i
 > [!TIP]
 > If this is your first plugin, get one command working with the example in the [plugin development guide](03-plugin-development.md), then come back here to look things up.
 
-The `core` package itself exports nothing. Import from the specific submodule, for example `from core.args import parse` or `from core.plugin_base import text`.
+The `core` package exports `VERSION` and `get_runtime_version`. Import from the specific submodule, for example `from core.sdk.args import parse` or `from core.sdk.plugin_base import text`.
 
 ## Basic types
 
-Messages in XiaoQing are made of segments. A piece of text is one segment, and an image is another. `Segments` is a list of message segments, and `Event` is one OneBot event. You can import both from `core.plugin_base`:
+Messages in XiaoQing are made of segments. A piece of text is one segment, and an image is another. `Segments` is a list of message segments, and `Event` is the plugin view of a canonical event. You can import both from `core.sdk.plugin_base`:
 
 ```python
 Segments = list[dict[str, Any]]
@@ -27,7 +31,7 @@ Each segment gives its type in `type` and its content in `data`. Here is a text 
 }
 ```
 
-## `core.plugin_base`
+## `core.sdk.plugin_base`
 
 ### Message-segment construction
 
@@ -39,15 +43,15 @@ You don't need to write these dictionaries yourself. Pass the content to one of 
 | `image(file_path)` | `image` | Local image |
 | `emoji(file_path, *, summary="")` | `emoji` | Local emoji image, with an optional summary |
 | `image_url(url)` | `image` | Remote image |
-| `face(face_id)` | `face` | Built-in QQ emoji |
-| `record(file_path)` | `record` | Local audio |
+| `sticker(sticker_id)` | `sticker` | A channel-specific sticker on supported adapters |
+| `audio(file_path)` | `audio` | Local audio |
 | `qr_image(content)` | `image` | Turn text into a QR-code PNG and put it in the segment as `base64://` |
 | `segments(payload)` | `Segments` | Turn a return value into a list of segments |
 
-`image()`, `emoji()`, and `record()` convert local paths to `file://` URIs. `segments()` turns a string into one text segment and returns a list unchanged. `None` and other types become an empty list.
+`image()`, `emoji()`, and `audio()` convert local paths to `file://` URIs. `segments()` turns a string into one text segment and returns a list unchanged. `None` and other types become an empty list.
 
 ```python
-from core.plugin_base import image, segments, text
+from core.sdk.plugin_base import image, segments, text
 
 # Combine text and a local image (image() converts the path to a file:// URI)
 reply = [
@@ -66,20 +70,21 @@ plain_reply = segments("完成")
 
 ### Action construction
 
-`build_action()` combines message segments and a recipient into a OneBot action you can send:
+`build_action()` combines message segments and a recipient into a canonical action you can send:
 
 ```text
 build_action(
     segs: Segments,
-    user_id: int | None,
-    group_id: int | None,
-) -> dict[str, Any] | None
+    user_id: PeerId | None,
+    group_id: PeerId | None,
+    channel_id: str | None = None,
+) -> CanonicalAction | None
 ```
 
-With `group_id`, it creates `send_group_msg`. Without `group_id`, but with `user_id`, it creates `send_private_msg`. It returns `None` for empty segments, or when both `group_id` and `user_id` are `None`.
+A group ID selects a group target. A user ID alone selects a private target. It returns `None` for empty segments, or when both `group_id` and `user_id` are `None`.
 
 ```python
-from core.plugin_base import build_action, segments
+from core.sdk.plugin_base import build_action, segments
 
 # Build an outbound action for the current group or private chat; returns None if neither is set
 action = build_action(segments("处理完成"), context.current_user_id, context.current_group_id)
@@ -89,7 +94,7 @@ if action is not None:
 
 ### Text boundaries
 
-Web page titles and terminal output can be long and may contain control characters. Check or clean this text with the functions below before you send it or put it in a summary.
+The following functions come from `core.shared.text`. Web page titles and terminal output can be long and may contain control characters. Check or clean this text with the functions below before you send it or put it in a summary.
 
 `has_control_characters()` returns `True` when the text contains control characters:
 
@@ -128,7 +133,7 @@ bounded_external_text(
 - A limit that is not a positive integer raises `ValueError`. A `default` or `suffix` that is not a string raises `TypeError`.
 
 ```python
-from core.plugin_base import bounded_external_text
+from core.shared.text import bounded_external_text
 
 # Strip ANSI/control characters, cap at 200 chars, and fall back to default when missing or invalid
 title = bounded_external_text(payload.get("title"), max_chars=200, default="（无标题）")
@@ -156,7 +161,7 @@ It removes all whitespace from both texts before comparing them. An empty excerp
 file_uri_to_path(value: str) -> Path | None
 ```
 
-It accepts `file:///C:/x`, `file://C:/x`, `file://localhost/x`, and UNC paths. It returns `None` for other URI types. To turn a local path into a URI, use `image()`, `emoji()`, or `record()`.
+It accepts `file:///C:/x`, `file://C:/x`, `file://localhost/x`, and UNC paths. It returns `None` for other URI types. To turn a local path into a URI, use `image()`, `emoji()`, or `audio()`.
 
 ### External commands
 
@@ -176,7 +181,7 @@ await run_process(
 `argv` is a list with the program name and its arguments. The function does not start a shell to interpret it. `timeout` is in seconds. `max_capture_bytes` is the maximum number of bytes kept from standard output and standard error combined.
 
 ```python
-from core.process_tree import run_process
+from core.shared.process_tree import run_process
 
 # Run an external command in its own process tree with timeout and output byte limits
 result = await run_process(argv, timeout=30, cwd=workdir, max_capture_bytes=64 * 1024)
@@ -214,7 +219,7 @@ resolve_bot_name(value: object) -> str
 - `resolve_bot_name()` removes whitespace around `bot_name`. If the value is empty or unset, it returns `DEFAULT_BOT_NAME` (`小青`).
 
 ```python
-from core.plugin_base import config_int
+from core.sdk.plugin_base import config_int
 
 # Read an integer setting: fall back to 10 on invalid values and clamp to 1..50
 limit = config_int(context.get_config("limit"), 10, minimum=1, maximum=50)
@@ -233,7 +238,7 @@ await run_sync(func, *args, **kwargs)
 It returns the function's result and raises its exceptions unchanged. Each plugin has limits for worker threads and queued calls. See [plugin execution settings](06-configuration.md#plugin-execution-settings). A full queue raises `PluginExecutionOverloaded`. A plugin that is unloading raises `PluginExecutionClosed`.
 
 ```python
-from core.plugin_base import run_sync
+from core.sdk.plugin_base import run_sync
 
 # Run blocking file I/O on Core's managed thread pool so the event loop stays responsive
 report = await run_sync((context.data_dir / "report.txt").read_text, encoding="utf-8")
@@ -302,7 +307,7 @@ write_json(path: Path, data: Any) -> None
 If a main file is damaged and there is no backup, its data is lost. Besides writing atomically, `AtomicJsonStore` keeps `<file name>.bak` in the same directory:
 
 ```python
-from core.atomic_store import AtomicJsonStore
+from core.shared.atomic_store import AtomicJsonStore
 
 # Write to a temp file, replace atomically, and keep a .bak copy to avoid partial JSON writes
 store = AtomicJsonStore(context.data_dir / "preferences.json")
@@ -330,7 +335,7 @@ The write method decides what the backup contains:
 `quarantine_corrupt_file()` renames a state file that cannot be read, so your plugin can start from an empty state:
 
 ```text
-from core.atomic_store import quarantine_corrupt_file
+from core.shared.atomic_store import quarantine_corrupt_file
 
 quarantine_corrupt_file(path: Path, *, suffix: str | None = None) -> Path | None
 ```
@@ -338,7 +343,7 @@ quarantine_corrupt_file(path: Path, *, suffix: str | None = None) -> Path | None
 Later saves then cannot overwrite the only copy of the original. The function adds `suffix` to the file name and returns the new path. The default suffix, `.corrupt-<nanosecond timestamp>`, never repeats. If you use a fixed suffix, the file replaces an older one with the same name. It returns `None` if the original is already gone. Rename errors are raised unchanged.
 
 ```python
-from core.atomic_store import AtomicJsonStore, quarantine_corrupt_file
+from core.shared.atomic_store import AtomicJsonStore, quarantine_corrupt_file
 
 # Move an unreadable file aside for inspection when both main and backup files are corrupt
 path = context.data_dir / "tasks.json"
@@ -366,7 +371,7 @@ By default, each message has at most 3000 text characters. The function splits a
 
 ## `PluginContext`
 
-Core puts information about the current call and the features you can use in `context`, then passes it to your plugin. `core.interfaces.PluginContextProtocol` defines its public interface.
+Core puts information about the current call and the features you can use in `context`, then passes it to your plugin. `core.sdk.interfaces.PluginContextProtocol` defines its public interface.
 
 ### Identity and path properties
 
@@ -378,8 +383,9 @@ These properties tell you who started the call and where your plugin's files are
 | `plugin_dir` | `Path` | The current plugin's source directory |
 | `data_dir` | `Path` | The directory where the current plugin keeps its long-term data |
 | `runtime_root` | `Path` | Runtime directory that holds `config/` and `logs/`. Use `data_dir` for plugin data |
-| `current_user_id` | `int \| None` | Current user |
-| `current_group_id` | `int \| None` | Current group |
+| `current_channel_id` | `str` | Channel instance ID. `PeerId` means `int` or `str` |
+| `current_user_id` | `PeerId \| None` | Current user |
+| `current_group_id` | `PeerId \| None` | Current group |
 | `request_id` | `str \| None` | Tracking ID for this request, used to match its logs and reply |
 | `principal` | `PluginPrincipal` | Identity Core issued for the current call |
 | `command_invocation` | `CommandInvocation \| None` | Command path and remaining arguments parsed by Core |
@@ -393,14 +399,14 @@ Use these properties for Core's network, sending, metrics, and other features:
 | Property | Type | Description |
 |---|---|---|
 | `http_session` | `aiohttp.ClientSession \| None` | HTTP session shared by every plugin |
-| `send_action` | async callable | Send a OneBot action and return the result |
+| `send_action` | async callable | Send a canonical action and return the result |
 | `session_manager` | `SessionManager \| None` | Core-owned session storage. Plugins use the session methods on their context to work within the current conversation. |
 | `metrics` | `MetricsCollector \| None` | Runtime metrics. When available, read a summary with `await context.metrics.get_summary()` |
 | `capabilities` | `PluginCapabilities` | Features Core gives your plugin based on its manifest and the current identity |
 
 The application creates and closes the shared HTTP session. Use it while handling a request, but don't close it yourself.
 
-`send_action()` lets your plugin send a OneBot action:
+`send_action()` lets your plugin send a canonical action:
 
 ```text
 await context.send_action(action: dict[str, Any]) -> bool | None
@@ -417,24 +423,24 @@ If the text is too long, Core splits the message into several actions. The retur
 > [!WARNING]
 > Don't resend automatically after `None`, or the recipient may get the same message twice. Keep the business state pending.
 
-While Core handles a message, it first collects the actions your plugins send. At this point, `True` only means that Core has accepted the action, not that it was delivered. If you need to update data after the message is actually sent, use a [send receipt](#send-receipts-coredelivery).
+While Core handles a message, it first collects the actions your plugins send. At this point, `True` only means that Core has accepted the action, not that it was delivered. If you need to update data after the message is actually sent, use a [send receipt](#send-receipts-coresdkdelivery).
 
 When a scheduled task sends an action, Core also checks its delivery mode. `broadcast` and `targeted` can send to the task's target groups, and `targeted` can also send private messages. `reply` and `silent` cannot use this method to send. If the target does not match these rules or the action is not a group or private message, the method returns `False` and Core logs `schedule.action_rejected`.
 
 `send_sensitive_private()` sends login codes, tokens, and other credentials in a private message and marks the action as sensitive:
 
 ```python
-from core.delivery import send_sensitive_private
+from core.sdk.plugin_base import send_sensitive_private, segments
 
-# Send sensitive private content straight to OneBot, bypassing the event action collector
+# Send sensitive private content through the originating channel, bypassing the event action collector
 delivered = await send_sensitive_private(context, user_id, segments(message))
 ```
 
 ```text
-await send_sensitive_private(context, recipient: int, message: list[dict[str, Any]]) -> bool | None
+await send_sensitive_private(context, recipient: PeerId, message: list[dict[str, Any]], channel_id: str | None = None) -> bool | None
 ```
 
-It uses the same three return values as `send_action()`. If sending raises an exception, it also returns `False`. To build the action yourself, set the `core.delivery.SENSITIVE_ACTION_KEY` key to `True` for the same result.
+It uses the same three return values as `send_action()`. If sending raises an exception, it also returns `False`. To build the action yourself, set the `CanonicalAction.sensitive` key to `True` for the same result.
 
 Core does not pass marked actions to `core.observe_outgoing_action` observers, so the chat plugin does not add them to its context. Before serialization, Core removes the sensitive marker and internal receipt fields. Pendo uses this method for Web login codes and widget tokens.
 
@@ -448,7 +454,7 @@ context.get_secret(path: str) -> Any
 context.get_settings_snapshot() -> PluginSettingsSnapshot
 context.now() -> datetime
 context.callback_deadline() -> float | None
-context.default_groups() -> list[int]
+context.default_groups() -> list[PeerId]
 ```
 
 | Method | What it does |
@@ -468,7 +474,7 @@ model   = context.get_config("provider.model")
 api_key = context.get_secret("provider.api_key")
 ```
 
-`default_groups()` returns the current task's target groups in `broadcast` and `targeted` tasks, and an empty list in `reply` and `silent` tasks. In command and lifecycle calls, it returns the global `default_group_ids`.
+`default_groups()` returns the current task's target groups in `broadcast` and `targeted` tasks, and an empty list in `reply` and `silent` tasks. In command and lifecycle calls, it returns the current channel’s `default_group_ids`.
 
 `callback_deadline()` uses the `asyncio` event loop's clock, `loop.time()`. Core sets the deadline from the plugin's execution time limit when the request starts waiting in the queue. If the call has not returned by then, Core cancels it and drops its result. The method returns `None` when the plugin has no time limit or the code is not running in a plugin call. Use it to work out how many seconds are left:
 
@@ -510,8 +516,12 @@ Each status is `valid`, `missing`, `invalid`, `unavailable`, or `inconsistent`. 
 | Property | Type | Description |
 |---|---|---|
 | `kind` | `Literal["user", "scheduled_system", "lifecycle"]` | Source: a user (`user`), a plugin's scheduled task (`scheduled_system`), or lifecycle work (`lifecycle`). This page calls them user, system, and lifecycle principals |
-| `user_id` | `int \| None` | The user principal's QQ ID |
-| `group_id` | `int \| None` | The user principal's group |
+| `channel_id` | `str` | Channel instance for this call or session |
+| `person_id` | `str` | Resolved account key for the user |
+| `conversation_scope` | `str` | Original chat address |
+| `scope` | `str` | Linked owner in private chats, channel-specific address in groups |
+| `user_id` | `PeerId \| None` | The user principal's user ID |
+| `group_id` | `PeerId \| None` | The user principal's group |
 | `is_bot_admin` | `bool` | Whether this person was a Bot administrator when Core issued the principal |
 | `is_private` | `bool` | Whether the user principal came from a private chat |
 | `group_role` | `Literal["owner", "admin", "member", "unknown"]` | This person's role in the current group |
@@ -519,7 +529,7 @@ Each status is `valid`, `missing`, `invalid`, `unavailable`, or `inconsistent`. 
 | `schedule_delivery` | `ScheduleDeliveryMode \| None` | Delivery mode of the plugin's scheduled task |
 | `unattended` | `bool` | Core issues a private-chat identity with this set to true when a user's own scheduled task is due. This is an unattended principal. There is no inbound message. Bot administrator status comes from the configuration when Core issues it |
 
-`DeliveryTarget.kind` is `private` or `group`, and `target_id` is a positive integer. `scope` identifies the chat: `g<group ID>` for a group or `u<QQ ID>` for a private chat. The unified memory and proactive material ledger use the same format.
+`DeliveryTarget(kind, target_id, channel_id)` identifies the original recipient. Use `private` or `group` and the channel-specific peer ID. Pass the saved channel explicitly in background jobs. Compute storage keys with `format_scope` or use `principal.scope` for the current person or group.
 
 `principal.scope` returns the user principal's chat scope in this format. It is an empty string for other principals. `principal.is_system` identifies a system principal. `principal.can_manage_group(group_id)` checks whether the user is an owner or administrator of that group. It only works for the user's current group. Being a Bot administrator does not make it return `True`.
 
@@ -528,13 +538,13 @@ Each status is `valid`, `missing`, `invalid`, `unavailable`, or `inconsistent`. 
 Use these methods to pause ordinary smalltalk and automatic URL previews in a group. Commands and active sessions still work:
 
 ```text
-context.mute_group(group_id: int, duration_minutes: float) -> None
-context.unmute_group(group_id: int) -> bool
-context.is_group_muted(group_id: int) -> bool
-context.get_mute_remaining(group_id: int) -> float
+context.mute_group(group_id: PeerId, duration_minutes: float) -> None
+context.unmute_group(group_id: PeerId) -> bool
+context.is_group_muted(group_id: PeerId) -> bool
+context.get_mute_remaining(group_id: PeerId) -> float
 ```
 
-The duration for `mute_group()` is in minutes. It raises `ValueError` if the group ID is not a positive integer or the duration is not a positive finite number. `unmute_group()` returns `True` after it removes a mute, or `False` if the group was not muted. `is_group_muted()` checks the current state. `get_mute_remaining()` returns the remaining mute time in minutes, or `0` if the group is not muted.
+Group mutes apply to the current channel. `mute_group()` validates the peer ID and requires a positive finite duration in minutes. `unmute_group()` returns whether it removed a mute. `is_group_muted()` reports the current state. `get_mute_remaining()` returns the remaining minutes or zero.
 
 ### Application operations
 
@@ -551,17 +561,16 @@ See the [command entry index](09-plugins.md#command-entry-index) for the full li
 
 ## Capability
 
-`context.capabilities` provides features with a specific purpose, called capabilities. Core uses your plugin's declarations and the current principal to decide which ones this call gets. For example, `smalltalk` can use `voice_synthesis` to ask `voice` to turn text into audio:
+`context.capabilities` exposes core capabilities for the current principal. `context.services` and `context.capabilities.services` expose the same read-only service mapping. For example, `smalltalk` requests speech synthesis as follows.
 
 ```python
-# Always check for None: a capability is None when its provider is unloaded or access is denied
-voice = context.capabilities.voice_synthesis
+voice = context.services.get("voice.synthesize_text")
 if voice is None:
     return segments("现在不能合成语音")
 audio = await voice("早上好")
 ```
 
-Except for `is_bot_admin`, `is_system`, and `ai`, a property is `None` if this call does not meet its conditions. Check it before use. The protocol makes service properties optional, so minimal context implementations and test doubles can also use `None` when they don't provide a service.
+Declarations and permissions determine which service keys are present. Use `context.capabilities.person_services` for per-person summaries. Optional core capabilities have the value `None` when unavailable.
 
 When a property has a value, this call meets its conditions. The plugin that provides the service may still be unloaded. If it is, the call raises `RuntimeError`. Handle exceptions unless the descriptions below say that failures return `None` or an error value.
 
@@ -584,8 +593,8 @@ In the table, “follows a command” means that Core provides the capability on
 | Property | Used by | What it does | When available |
 |---|---|---|---|
 | `secret_admin` | Bot Core | Manages secrets with `get(path)` and `set(path, value)` | Follows `/set_secret` |
-| `onebot_media` | XiaoQing Chat | Looks up messages with `get_message(message_id)` and images with `get_image(file_id=...)` or `get_image(file=...)`. A failed lookup returns an empty dictionary | When declared |
-| `onebot_actions` | XiaoQing Chat's `/qq` | Calls OneBot actions with `onebot_actions(action, params)` and returns the implementation's raw response. Returns `None` when there is no available connection or the result is unknown | Follows `/qq` |
+| `channel_media` | XiaoQing Chat | `get_message` and `get_image` read media, `builtin_stickers` and `proxy_media_hosts` describe the adapter | Requires a declared capability and a channel with media support |
+| `channel_actions` | XiaoQing Chat | Runs a raw channel action and returns the response when available | Requires an adapter permission and a fresh authorization check on each call |
 | `inbound_backlog` | XiaoQing Chat | Looks up messages from the same person that are still waiting, as described below | User principals |
 | `command_runner` | XiaoQing Agent | Runs published commands as the initiator, as described below | User principals |
 | `local_tools` | XiaoQing Agent | Checks access with `local_tools()` before running local code or reading and writing files | Follows `/shell` |
@@ -638,39 +647,39 @@ It uses the permission of `/xc reset`, or `/xc reset confirm` in a group. Core c
 
 #### `web_person`
 
-`await run(user_id, work)` uses the logged-in person's current in-person private identity to determine Pendo's capabilities. Core runs `work(capabilities)` on the bot's event loop and returns its result. You can call this from the Web service's own event loop. It raises `ValueError` if `user_id` is not a positive integer. The ID must come from a login session verified by Pendo, never from a request parameter. See [The logged-in person: Pendo Web](03-plugin-development.md#the-logged-in-person-pendo-web) for full details.
+Use `await run((channel_id, user_id), work)` for a verified channel account or `await run(owner_id=owner, work=work)` for a stored account key. Pendo derives this identity from the authenticated session. Core issues a private principal and executes `work(capabilities)` on the bot loop. Pass exactly one identity and a callback.
 
 ### Capabilities provided by other plugins
 
-First, declare the service in the manifest's `uses_services`. Core's service catalog controls who can provide and call each service. “When declared” in the table assumes these rules are met. All other listed conditions still apply.
+Declare dependencies in `uses_services`. The table lists the keys and inputs for `await context.services[name](payload)`. The `memory`, `companion` and `life_context` groups also expose named methods.
 
-| Property | Who uses which service | What it does | When available |
+| Service or group | Consumer | Input and purpose | Conditions |
 |---|---|---|---|
-| `codex_arxiv_summary` | arXiv Filter uses Codex | Submits a paper summary or gets an existing result with `await codex_arxiv_summary(date=..., links=...)` | Scheduled tasks. User calls follow `/codex` |
-| `voice_synthesis` | Smalltalk uses Voice | Turns text into audio with `await voice_synthesis(text)` and returns segments or `None` | When declared |
-| `chat_reply` | Smalltalk uses Chat | Calls `await chat_reply(text)` with the request principal supplied by Core | When declared |
-| `agent_turn` | XiaoQing Chat uses XiaoQing Agent | Gives the agent a chat turn to handle, as described below | User principals |
-| `codex_agent` | XiaoQing Agent uses Codex | Submits a task with `run_task(session=..., prompt=..., cwd=..., timeout_seconds=...)` and waits for text and image results. The time limit must be above 0 and no more than 86400 seconds | Follows `/codex` |
-| `travel_postcards` | XiaoQing Life uses Codex | Draws travel postcards with `await travel_postcards(prompt, references)`. After the task ends, it returns a mapping with the text and image results | System principals |
-| `ssh_agent` | XiaoQing Agent uses QingSSH | Lists servers with `list_servers()` and runs one-time commands with `run(server=..., command=..., timeout_seconds=...)`. The time limit must be above 0 and no more than 86400 seconds | Follows `/ssh` |
+| `codex.enqueue_arxiv_summary` | arXiv Filter | `{"date": date, "links": links}` queues a summary | System or user with `/codex` access |
+| `voice.synthesize_text` | Smalltalk | Text, returns audio segments or `None` | Declared |
+| `chat.reply` | Smalltalk | Text, returns reply segments | Declared |
+| `agent.handle_turn`, `agent.report_delivery`, `agent.schedules` | Chat | Delegate a turn, report delivery or read schedules | User |
+| `codex.agent_task` | Agent | `prompt`, optional `cwd` and `timeout_seconds` in (0, 86400] | `/codex` access |
+| `codex.travel_postcards` | Life | `prompt` and `references` return travel images and text | System |
+| `qingssh.agent_command` | Agent | `{"op": "list"}` or `op="run"` with `server`, `command` and `timeout_seconds` in (0, 86400] | `/ssh` access |
 | `chat.history` | XiaoQing Agent uses XiaoQing Chat | Reads the current chat's history, as described below | User principals |
-| `agent_owner` | XiaoQing Companion and Pendo use XiaoQing Agent | Views and manages the person's own agent state, as described below | The person's in-person private principal, not unattended principals or groups |
-| `paper_feedback`, `chat_rhythm` | XiaoQing Companion uses arXiv Filter and XiaoQing Chat | Gets two summaries of the current scope for `/companion status`, as described below | User principals |
-| `paper_feedback_for`, `agent_summary_for` | XiaoQing Companion uses arXiv Filter and XiaoQing Agent | Gets two summaries of a private-chat person for a state snapshot, as described below | Any principal |
-| `pendo_day_summary` | XiaoQing Companion uses Pendo | Checks a private-chat person's plans for today, as described below | When declared, including system principals |
-| `chat_ledger_switched` | XiaoQing Companion uses XiaoQing Chat | Tells chat that a ledger was switched on or off, as described below | When declared, including system principals |
-| `chat_urgent_offer` | XiaoQing Companion uses XiaoQing Chat | Tells chat about an urgent item, as described below | When declared, including system principals |
+| `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` | Companion reads the overview, Pendo uses all three | Owner tasks and approvals | Attended private chat |
+| `arxiv.feedback`, `chat.rhythm` | XiaoQing Companion uses arXiv Filter and XiaoQing Chat | Gets two summaries of the current scope for `/companion status`, as described below | User principals |
+| `person_services` | Companion | `arxiv.feedback` and `agent.summary` for one person | Private scope |
+| `pendo.day_summary` | XiaoQing Companion uses Pendo | Checks a private-chat person's plans for today, as described below | When declared, including system principals |
+| `chat.ledger_switched` | XiaoQing Companion uses XiaoQing Chat | Tells chat that a ledger was switched on or off, as described below | When declared, including system principals |
+| `chat.urgent_offer` | XiaoQing Companion uses XiaoQing Chat | Tells chat about an urgent item, as described below | When declared, including system principals |
 | `life_context` | XiaoQing Chat uses XiaoQing Life | Reads XiaoQing's own online life, as described below | When declared, including system principals. User identity does not affect access |
 | `memory` | XiaoQing Chat, Agent, Life, Companion, and Pendo use XiaoQing Memory | Reads, writes, or views the unified memory, as described below | When declared, including system principals |
 | `companion` | Uses XiaoQing Companion | Reads and writes XiaoQing's proactive material ledger, as described below | When declared, including system principals |
 
-#### `agent_turn`
+#### `agent.handle_turn`
 
 | Method | What it does |
 |---|---|
-| `handle_turn(turn)` | Asks the agent whether to take over. You can split deciding and running into two steps or do both at once. A result of `None` means chat continues normally |
-| `report_delivery(task_id, delivered)` | Tells the agent whether the current reply was sent. Pass `True`, `False`, or `None` for `delivered` |
-| `schedules()` | Lists the private-chat person's scheduled tasks. Each item has the task in `task`, the next run's Unix time in seconds in `next_run_at`, and the repeat schedule in `repeat`. It returns an empty list in groups and when the agent is off |
+| `context.services["agent.handle_turn"](turn)` | Asks the agent whether to take over. You can split deciding and running into two steps or do both at once. A result of `None` means chat continues normally |
+| `context.services["agent.report_delivery"]({"task_id": task_id, "delivered": delivered})` | Tells the agent whether the current reply was sent. Pass `True`, `False`, or `None` for `delivered` |
+| `context.services["agent.schedules"]({})` | Lists the private-chat person's scheduled tasks. Each item has the task in `task`, the next run's Unix time in seconds in `next_run_at`, and the repeat schedule in `repeat`. It returns an empty list in groups and when the agent is off |
 
 Await all three methods.
 
@@ -685,9 +694,9 @@ Await all three methods.
 
 The result includes `messages`, `total`, `matched`, `earlier`, and a `before` value for the next page. If the page cursor is invalid, it also includes `error`.
 
-#### `agent_owner`
+#### `agent.overview`
 
-`await overview()` returns this person's private-chat tasks, pending approvals, and scheduled tasks. It returns `None` when the agent is off. The result has four parts:
+`await context.services["agent.overview"]({})` returns this person's private-chat tasks, pending approvals, and scheduled tasks. It returns `None` when the agent is off. The result has four parts:
 
 - `running`: Tasks that are running.
 - `recent`: Recently finished tasks.
@@ -696,34 +705,34 @@ The result includes `messages`, `total`, `matched`, `earlier`, and a `before` va
 
 Pendo can also use two other methods:
 
-- `await decide_approval(id, approve)` approves or rejects a pending item. If approved, the agent runs the stored action without changing its arguments. On success, it returns `{"state", "text"}`. If the item does not exist or has expired, or the agent is unavailable, it returns `{"error": description}`.
-- `await cancel_schedule(id)` deletes one of the person's scheduled tasks and returns `{"cancelled": bool}`.
+- `await context.services["agent.decide_approval"]({"id": id, "approve": approve})` approves or rejects a pending item. If approved, the agent runs the stored action without changing its arguments. On success, it returns `{"state", "text"}`. If the item does not exist or has expired, or the agent is unavailable, it returns `{"error": description}`.
+- `await context.services["agent.cancel_schedule"]({"id": id})` deletes one of the person's scheduled tasks and returns `{"cancelled": bool}`.
 
-If the calling plugin did not declare the matching service, the method raises `RuntimeError`.
+The mapping contains only declared and authorized keys.
 
-#### `paper_feedback` and `chat_rhythm`
+#### `arxiv.feedback` and `chat.rhythm`
 
-- `await paper_feedback()` returns `{"relevant", "irrelevant"}` with the number of papers in each group.
-- `await chat_rhythm()` returns `{"messages", "hours"}` with the recorded message count and the hours when people usually talk.
+- `await context.services["arxiv.feedback"]({})` returns `{"relevant", "irrelevant"}` with the number of papers in each group.
+- `await context.services["chat.rhythm"]({})` returns `{"messages", "hours"}` with the recorded message count and the hours when people usually talk.
 
 The plugin that owns the data gets the scope from the user principal. The caller cannot choose it.
 
-#### `paper_feedback_for` and `agent_summary_for`
+#### `person_services`
 
-- `await paper_feedback_for(scope)` returns the paper counts `{"relevant", "irrelevant"}`.
-- `await agent_summary_for(scope)` returns the counts `{"schedules", "approvals"}`, or `None` when the agent is off.
+- `await context.capabilities.person_services["arxiv.feedback"](scope)` returns the paper counts `{"relevant", "irrelevant"}`.
+- `await context.capabilities.person_services["agent.summary"](scope)` returns the counts `{"schedules", "approvals"}`, or `None` when the agent is off.
 
-Any principal can call them, but `scope` must be `u<QQ>`. Any other value raises `ValueError`. Core issues this person's current unattended private principal, then uses it to call the plugin that owns the data. Based on that principal, the plugin returns only the person's own data.
+Any principal can call them, but `scope` must be a private scope such as `u-2-qq-gezdg`. Any other value raises `ValueError`. Core issues this person's current unattended private principal, then uses it to call the plugin that owns the data. Based on that principal, the plugin returns only the person's own data.
 
-#### `pendo_day_summary`
+#### `pendo.day_summary`
 
-`await pendo_day_summary(scope)` checks today's events and to-dos for `u<QQ>`. It returns `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`. `busy_now` is true during an event or when the next one starts within 30 minutes. `next_event_in_minutes` is the number of minutes until the next event, or `None` if nothing else starts today. An invalid `scope` returns `{"error": description}`.
+`await context.services["pendo.day_summary"]({"scope": scope})` checks today's events and to-dos for `u-2-qq-gezdg`. It returns `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`. `busy_now` is true during an event or when the next one starts within 30 minutes. `next_event_in_minutes` is the number of minutes until the next event, or `None` if nothing else starts today. An invalid `scope` returns `{"error": description}`.
 
-#### `chat_ledger_switched` and `chat_urgent_offer`
+#### `chat.ledger_switched` and `chat.urgent_offer`
 
-After changing a ledger's switch, Companion calls `await chat_ledger_switched(scope, on)`. `scope` is `u<QQ>` / `g<group>`, and `on` is the new state. Chat immediately starts or stops recording that chat's rhythm.
+After changing a ledger's switch, Companion calls `await context.services["chat.ledger_switched"]({"scope": scope, "on": on})`. `scope` is `u-2-qq-gezdg` / `g-2-qq-gq2tm`, and `on` is the new state. Chat immediately starts or stops recording that chat's rhythm.
 
-When a ledger accepts high-importance or soon-due material, Companion calls `await chat_urgent_offer(scope, offer_id)`. Core turns the arguments into the payload `{"scope", "offer_id"}`. Chat checks as soon as it can whether it should start a conversation. Both calls raise an exception if the chat plugin is absent.
+When a ledger accepts high-importance or soon-due material, Companion calls `await context.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})`. Core turns the arguments into the payload `{"scope", "offer_id"}`. Chat checks as soon as it can whether it should start a conversation. Both calls raise an exception if the chat plugin is absent.
 
 #### `life_context`
 
@@ -778,8 +787,8 @@ await context.capabilities.ai.complete(
 Most calls only need `route` and `messages`. Keep regular sampling and timeout settings in the route, and pass arguments only when a task needs different values. See [plugin route](06-configuration.md#plugin-route) for ranges and defaults. Replace `chat` below with a route already configured for your plugin:
 
 ```python
-from core.ai import AIConfigError, AIRequestError
-from core.plugin_base import segments
+from core.sdk.ai import AIConfigError, AIRequestError
+from core.sdk.plugin_base import segments
 
 # Handle configuration errors and upstream request failures separately for clear user feedback
 ai = context.capabilities.ai
@@ -864,7 +873,7 @@ Use `content` if you only need text. Read `response` for tool calls and other st
 `first_json_object()` finds the first JSON object in a model's output:
 
 ```text
-from core.ai import first_json_object
+from core.sdk.ai import first_json_object
 
 first_json_object(text: str) -> dict[str, Any] | None
 ```
@@ -872,7 +881,7 @@ first_json_object(text: str) -> dict[str, Any] | None
 Models often add an explanation around JSON or put their answer in a ``` code fence. The function checks each complete fenced block first. If none contains an object, it removes fence markers from the beginning and end, then searches the whole text. It tries to parse from each `{` and returns the first object. If there isn't one, it returns `None` and your code decides what to do.
 
 ```python
-from core.ai import first_json_object
+from core.sdk.ai import first_json_object
 
 answer = first_json_object('结果是：{"score": 8}')
 score = None if answer is None else answer.get("score")  # 8
@@ -929,7 +938,7 @@ node.to_dict() -> dict[str, Any]
 `resolve_context_subcommand()` gives you the first-level subcommand Core has already checked, along with its arguments:
 
 ```text
-from core.router import resolve_context_subcommand
+from core.sdk.router import resolve_context_subcommand
 
 resolve_context_subcommand(context, code: str, args: str) -> tuple[str, str]
 ```
@@ -937,7 +946,7 @@ resolve_context_subcommand(context, code: str, args: str) -> tuple[str, str]
 Write `code` as `"<plugin name>.<command name>"`. If there is no matching subcommand, or the command catalog cannot be read, the subcommand name is empty and whitespace is removed from both ends of `args`.
 
 ```python
-from core.router import resolve_context_subcommand
+from core.sdk.router import resolve_context_subcommand
 
 subcommand, arguments = resolve_context_subcommand(context, "greet_demo.greet_demo", request.args)
 ```
@@ -950,7 +959,7 @@ subcommand, arguments = resolve_context_subcommand(context, "greet_demo.greet_de
 `command_access()` decides whether someone can use a command in the current private chat or group. The whole project uses this one check:
 
 ```text
-from core.router import command_access
+from core.sdk.router import command_access
 
 command_access(node, principal, *, is_bot_admin=None) -> str | None
 ```
@@ -967,7 +976,7 @@ It checks the command's `permission`, then its `contexts`:
 If you pass `is_bot_admin`, it replaces the administrator status saved when Core issued the principal. Long tasks can use this to check the current configuration. Command execution, session continuation, capabilities based on command permissions, and the agent's command list all use this function.
 
 ```python
-from core.router import command_access
+from core.sdk.router import command_access
 
 # Collect every command node the current principal is allowed to invoke
 available = [
@@ -978,7 +987,7 @@ available = [
 ]
 ```
 
-## Send receipts (`core.delivery`)
+## Send receipts (`core.sdk.delivery`)
 
 Suppose your plugin needs to mark a reminder as sent. If it changes the state first and sending then fails, the reminder is lost. A send receipt lets your plugin wait for the actual result before it updates the state:
 
@@ -990,15 +999,15 @@ Suppose your plugin needs to mark a reminder as sent. If it changes the state fi
 | `receipt.resolved` / `committed` / `outcome` | Whether the receipt is settled, whether its commit callback succeeded, and its final result. Check `resolved` before reading `outcome` |
 | `receipt.callback_error` | Exception raised by a settlement callback, or `None` if there was none. It does not change the recorded transport result |
 | `DeliverySegments(values, receipt=None, *, outcome=None)` | Message segments with a receipt. When a plugin entry returns them, Core settles the receipt based on the actual result. The receipt and command outcome are in `delivery_receipt` and `command_outcome` |
-| `CommandOutcome(state, next_command="", result_text="", has_more=None, page=None, confirmation_command="")` | Command status and results that code can read. It is sent through the `outcome` of `DeliverySegments`. The next table explains its fields |
+| `CommandOutcome(state, next_command="", result_text="", has_more=None, page=None, confirmation_command="", record_id="")` | Command status and results that code can read. It is sent through the `outcome` of `DeliverySegments`. The next table explains its fields |
 | `merge_delivery_outcomes(outcomes)` | Combines delivery results from several parts. It is `False` if any part definitely failed, `True` if every part was definitely delivered, and otherwise `None` |
 | `await send_with_receipt(send_action, action, receipt)` | Sends one action with a receipt and returns the result of `send_action`. If Core has taken over the receipt, Core settles it based on the actual result. The function does not settle it again |
 
 `send_with_receipt()` raises exceptions from `send_action` unchanged. A timeout, for example, may mean that the result is unknown. You must decide how to settle it for your transport. In this example, the three callbacks mark a reminder as sent, put it back in the queue, or leave it for review:
 
 ```python
-from core.delivery import DeliveryReceipt, send_with_receipt
-from core.plugin_base import build_action, segments
+from core.sdk.delivery import DeliveryReceipt, send_with_receipt
+from core.sdk.plugin_base import build_action, segments
 
 # Commit, roll back, or mark unknown based on real delivery acknowledgement
 receipt = DeliveryReceipt(
@@ -1019,21 +1028,24 @@ if action is not None:
 
 | Field | Meaning |
 |---|---|
-| `state` | `completed` means done. `accepted` means the background task has been accepted and the original plugin will report completion. `error` means it failed. `incomplete` means it is not done |
+| `state` | `completed` means done, `accepted` delegates completion to the plugin, `error` means failed, `incomplete` requires another step and `unknown` needs verification |
 | `next_command` | Command for the next page |
 | `result_text` | Result text that code can read directly |
 | `has_more` | Whether there is another page. `False` means this is the last page. `None` means it is not known whether all pages were found |
 | `page` | Current page number |
+| `record_id` | Provider-supplied ID of the submitted record. An empty string means the provider omitted the ID |
 | `confirmation_command` | Command that continues a pending action unchanged after the user explicitly agrees |
 
-## Logging (`core.log`)
+Use `core.sdk.delivery.command_result(content, state="completed")` for text or segments. Use `CommandOutcome(..., result_text=...).segments()` for details such as record IDs. Use `core.sdk.public_errors.command_error(message)` for validation failures. Return `unknown` for uncertain partial writes, timeouts or failed readbacks. Agent pauses subsequent actions and blocks repeat submissions in the same task when the outcome is unknown or missing.
+
+## Logging (`core.shared.log`)
 
 `LogEvent` records one event and hides message content and credentials when you create it. Get a logger with `logging.getLogger(__name__)`, then pass the event as its message:
 
 ```python
 import logging
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 # Use module loggers; Core redacts structured fields and attaches the request_id automatically
 log = logging.getLogger(__name__)
@@ -1070,11 +1082,12 @@ The process startup code uses `LoggingSettings`, `setup_logging()`, `bootstrap_l
 
 See [logging settings](06-configuration.md#logging-settings) for the configuration fields.
 
-## Public errors (`core.public_errors`)
+## Public errors (`core.sdk.public_errors`)
 
 When your plugin hits an unexpected error, these functions record a diagnostic log and give the user a clear explanation:
 
 ```text
+command_error(message: str) -> DeliverySegments
 public_error_response(context, exc: BaseException, *, component: str) -> DeliverySegments
 public_error_message(context, exc: BaseException, *, component: str) -> str
 log_public_error(context, exc: BaseException, *, component: str) -> None
@@ -1084,12 +1097,13 @@ PUBLIC_ERROR_PREFIX = "操作失败："
 | Interface | When to use it |
 |---|---|
 | `public_error_message()` | Use this to build your own reply. It records one ERROR-level `public_error` log and returns `操作失败：<reason>（<exception type> @ <location>；request_id：…）` |
+| `command_error()` | Return safe, user-facing validation feedback with `CommandOutcome("error")` |
 | `public_error_response()` | Use this to reply directly. It records the same log and returns segments with that text and `CommandOutcome("error")` |
 | `log_public_error()` | Use this when the user should not be interrupted, for example after a background task fails. It logs the error but returns no explanation |
 | `PUBLIC_ERROR_PREFIX` | Start of every public error message. Programs that can only read reply text, such as the command matrix, use it to recognize errors |
 
 ```python
-from core.public_errors import public_error_response
+from core.sdk.public_errors import public_error_response
 
 # Turn an unexpected exception into a redacted reply with request_id and a public_error log line
 try:
@@ -1100,7 +1114,7 @@ except Exception as exc:
 
 The functions use the exception chain to find the reason. See [error handling in the plugin guide](03-plugin-development.md#error-handling) for categories, messages, and log fields. Exception messages are never included in replies or logs.
 
-`component` is the fixed component name written to the log, for example `hello.handle`. The log uses the `plugins.<plugin>` logger. If `context` has no valid plugin name, it uses `core.public_errors`.
+`component` is the fixed component name written to the log, for example `hello.handle`. The log uses the `plugins.<plugin>` logger. If `context` has no valid plugin name, it uses `core.sdk.public_errors`.
 
 The request ID comes from `context.request_id` first. If its format is invalid, Core uses the ID from the current log scope, then creates a new one if needed. The reply and log have the same ID.
 
@@ -1163,8 +1177,9 @@ Inside the callback, you cannot call `update_session()` again or access another 
 
 | Property | Type | Description |
 |---|---|---|
-| `user_id` | `int` | User ID |
-| `group_id` | `int \| None` | Group ID |
+| `channel_id` | `str` | Channel instance for this call or session |
+| `user_id` | `PeerId` | User ID |
+| `group_id` | `PeerId \| None` | Group ID |
 | `plugin_name` | `str` | Plugin that owns the session |
 | `session_id` | `str` | Unique session ID |
 | `state` | `str` | Business state, initially `active` |
@@ -1203,7 +1218,7 @@ Changes to the `session` passed to `handle_session()` or to the copy in an `upda
 Use these functions when a command needs quoted text, options, or integer ranges:
 
 ```python
-from core.args import chinese_number, parse, parse_int, quote_token, tokenize
+from core.sdk.args import chinese_number, parse, parse_int, quote_token, tokenize
 ```
 
 ### `parse()`
@@ -1273,15 +1288,15 @@ Core calls the entries below by their fixed names, or by the names in your manif
 
 A declared service receives `callback(payload, context)`. Each service defines the type of its payload and result. See [Declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities).
 
-All message hooks receive `(request, context)`. Import `PluginRequest` from `core.message`. Read normalized message text from `request.text`, and the validated OneBot event from `request.event`. The command handler also receives the canonical top-level name and arguments in `request.command` and `request.args`. The identifiers `request.user_id`, `request.group_id` and `request.message_id` are integers when present.
+All message hooks receive `(request, context)`. Import `PluginRequest` from `core.sdk.message`. Read normalized message text from `request.text`, and the standard event view from `request.event`. The command handler also receives the canonical top-level name and arguments in `request.command` and `request.args`. The identifiers `request.user_id`, `request.group_id` and `request.message_id` are integers or strings when present.
 
 | Hook | Result |
 |---|---|
-| `handle`, `handle_smalltalk`, `call_bot_name_only` | OneBot segment list. Use `segments("text")` for text, `[]` for no reply or `DeliverySegments` to attach a receipt |
+| `handle`, `handle_smalltalk`, `call_bot_name_only` | standard segment list. Use `segments("text")` for text, `[]` for no reply or `DeliverySegments` to attach a receipt |
 | `handle_session` | The same replies, or `None` to continue command matching. The working session is `request.session` |
 | `observe_message`, `close_session` | Return `None`. The first observes eligible messages. The second releases session resources using `request.session` |
 
-Each segment has a nonempty string `type` and a dictionary `data`. Core validates the list and constructs the OneBot action. Use `context.send_action()` for an explicit action. The [plugin guide](03-plugin-development.md#runtime-entry-points) covers routing order and session error handling.
+Each segment has a nonempty string `type` and a dictionary `data`. Core validates the list and constructs the canonical action. Use `context.send_action()` for an explicit action. The [plugin guide](03-plugin-development.md#runtime-entry-points) covers routing order and session error handling.
 
 ### Lifecycle
 
@@ -1308,39 +1323,42 @@ What to return depends on `delivery` in the manifest:
 
 | `delivery` | Return value |
 |---|---|
-| `broadcast` | A list of OneBot segments, or `[]` to skip this run |
+| `broadcast` | A list of standard segments, or `[]` to skip this run |
 | `targeted` | `list[ScheduledDelivery]`. Group targets must be in the current schedule's `group_ids` |
 | `reply` | `list[ScheduledDelivery]`. Group targets are the groups where the plugin recorded requests, so the limit above does not apply |
 | `silent` | `None` |
 
-Return `[]` from a `targeted` or `reply` task when there is nothing to deliver. Core checks the targets, builds OneBot actions, and sends them.
+Return `[]` from a `targeted` or `reply` task when there is nothing to deliver. Core checks the targets, builds canonical actions, and sends them.
 
 For `targeted` and `reply`, use these methods to choose the recipient:
 
 ```text
-ScheduledDelivery.group(group_id, message, *, receipt=None)
-ScheduledDelivery.private(user_id, message, *, receipt=None)
-ScheduledDelivery(target, message, confirm="", settle="", payload={}, timeout_seconds=None)
+ScheduledDelivery.group(group_id, message, *, receipt=None, channel_id=None)
+ScheduledDelivery.private(user_id, message, *, receipt=None, channel_id=None, reply_owner="")
+ScheduledDelivery(target, message, receipt=None, confirm="", settle="", payload={}, timeout_seconds=None, reply_owner="")
 ```
+
+Personal `targeted` notifications resolve the primary account at execution time, including private sends through `context.send_action`. A private `reply` requires the original endpoint in `target` and the request-time `principal.person_id` in `reply_owner`. Missing ownership settles as undelivered. Core indexes receipts by owner scope and rechecks the binding after confirmation, before transport. Unlinking cancels pending replies. Forgetting that scope removes its receipts and stops sends still in confirmation. Group replies retain their original channel and group.
 
 Core sends messages in list order by default. To set a send deadline for one message, pass a positive finite number of seconds as `ScheduledDelivery(..., timeout_seconds=seconds)`. Messages with individual deadlines can be sent concurrently. Core preserves an outcome already established by the transport. If delivery is still uncertain at the deadline, Core settles it as unknown.
 
 For example, a `targeted` task can create a message for each target group:
 
 ```python
-from core.delivery import ScheduledDelivery
-from core.plugin_base import segments
+from core.sdk.delivery import ScheduledDelivery
+from core.sdk.plugin_base import segments
 
 
 async def scheduled_group_status(context):
     # Under targeted delivery, return one ScheduledDelivery per target group
     return [
-        ScheduledDelivery.group(group_id, segments("今天的检查已完成"))
-        for group_id in context.default_groups()
+        ScheduledDelivery(target, tuple(segments("今天的检查已完成")))
+        for target in context.principal.delivery_targets
+        if target.kind == "group"
     ]
 ```
 
-Group and QQ IDs must be positive integers, and messages cannot be empty. A target or ID of the wrong type raises `TypeError`. An ID of zero or less, or an empty message, raises `ValueError`.
+Targets use the channel’s own identifier format. Messages must contain content. A target or ID of the wrong type raises `TypeError`. An ID of zero or less, or an empty message, raises `ValueError`.
 
 If you also need to update data after sending, choose one of these methods:
 
@@ -1376,18 +1394,18 @@ For `settle`, both the payload and ticket must be JSON-serializable. Core persis
 > [!WARNING]
 > Recovery and retries can call `settle` more than once. Use a message key in `payload` to recognize repeated calls, and make sure the same result never changes your data twice. Use either `settle` or `receipt`. Using both raises `ValueError`.
 
-## OneBot event fields
+## Standard event fields
 
-Use `request.user_id`, `request.group_id`, `request.message_id` and `request.text` for identity and normalized text. OneBot-specific data such as the sender profile or attached images is available in `request.event`.
+Use `request.user_id`, `request.group_id`, `request.message_id` and `request.text` for identity and normalized text. Standard fields such as the sender profile or attached images is available in `request.event`.
 
 ```python
-from core.message import iter_message_segments, sender_display_name
+from core.sdk.message import iter_message_segments, sender_display_name
 
 images = [part for part in iter_message_segments(request.event) if part["type"] == "image"]
 sender_name = sender_display_name(request.event.get("sender"))
 ```
 
-`sender_display_name()` returns the first nonempty group card, nickname, or name, in that order. If they are all empty, it returns an empty string.
+`sender_display_name()` reads the standard display name supplied by the adapter.
 
 ## Inbound API
 
@@ -1433,30 +1451,16 @@ It returns `501` if no metrics source is set, or `500` if the metrics cannot be 
 
 `/health`, `/metrics`, and `POST /event` work only when HTTP inbound is enabled. They use the same Bearer token as WebSocket handshakes. `inbound_token` cannot be empty when an HTTP or WebSocket listener is enabled.
 
-## OneBot actions
+## Outbound actions
 
-Use `build_action()` in most cases. If you need to build an action yourself, use this format for a group message:
-
-```python
-{
-    "action": "send_group_msg",
-    "params": {
-        "group_id": 123456789,
-        "message": [{"type": "text", "data": {"text": "你好"}}],
-    },
-}
-```
-
-For a private message:
+Both targets below use the current channel.
 
 ```python
-{
-    "action": "send_private_msg",
-    "params": {
-        "user_id": 123456789,
-        "message": [{"type": "text", "data": {"text": "你好"}}],
-    },
-}
+from core.sdk.plugin_base import build_action, segments
+
+channel = context.current_channel_id
+group = build_action(segments("Hi"), None, 123456789, channel)
+private = build_action(segments("Hi"), 123456789, None, channel)
 ```
 
 ## Next steps

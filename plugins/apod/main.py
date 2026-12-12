@@ -13,8 +13,20 @@ from aiohttp import ClientError
 from bs4 import BeautifulSoup
 from bs4.element import Tag
 
-from core.atomic_store import BoundedFileCache, FileCacheLimits
-from core.bounded_http import (
+from core.sdk.delivery import ScheduledDelivery, scheduled_broadcast
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import (
+    PluginContextProtocol,
+    Segments,
+    image,
+    offer_material,
+    run_sync,
+    segments,
+    text,
+)
+from core.sdk.public_errors import log_public_error
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
+from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     SafeHttpError,
     UnsafeUrlError,
@@ -22,27 +34,15 @@ from core.bounded_http import (
     fetch_public_html,
     split_https_url_on_hosts,
 )
-from core.delivery import ScheduledDelivery, scheduled_broadcast
-from core.image_validation import (
+from core.shared.image_validation import (
     WEB_IMAGE_FORMAT_EXTENSIONS,
     WEB_IMAGE_MIME_FORMATS,
     ImageValidationLimits,
     validate_image_bytes,
     validate_image_path,
 )
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import (
-    PluginContextProtocol,
-    Segments,
-    bounded_external_text,
-    image,
-    offer_material,
-    run_sync,
-    segments,
-    text,
-)
-from core.public_errors import log_public_error
+from core.shared.log import LogEvent
+from core.shared.text import bounded_external_text
 
 log = logging.getLogger(__name__)
 
@@ -62,9 +62,7 @@ IMAGE_LIMITS = ImageValidationLimits(
     max_bytes=12 * 1024 * 1024, max_pixels=40_000_000, max_frames=120
 )
 IMAGE_CACHE_LIMITS = FileCacheLimits(
-    max_entries = 90,
-    max_bytes   = 128 * 1024 * 1024,
-    ttl_seconds = 120 * 24 * 60 * 60,
+    max_entries=90, max_bytes=128 * 1024 * 1024, ttl_seconds=120 * 24 * 60 * 60
 )
 DEFAULT_FALLBACK_TITLE  = "Today's Astronomy Picture of the Day"
 NO_EXPLANATION_TEXT     = "No explanation found."
@@ -360,11 +358,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if raw_args:
         if raw_args.lower() in {"help", "帮助"}:
             return segments(_HELP_TEXT)
-        visible_command = bounded_external_text(
-            raw_args,
-            max_chars = 32,
-            default   = "未知",
-        )
+        visible_command = bounded_external_text(raw_args, max_chars=32, default="未知")
         return segments(f"未知命令: {visible_command}\n输入 /apod help 查看帮助")
     return await _fetch_today(context, offer_scopes=())
 
@@ -394,7 +388,7 @@ _HELP_TEXT = """
 
 async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """定时任务入口：每天 13:30 推送 APOD 到配置的群组；图片日还把图片递进部署配置
-    ``plugins.apod.offer_scopes`` 列出的账本（``u<QQ号>`` / ``g<群号>``），每天一次、同一张图只递一次。"""
+    ``plugins.apod.offer_scopes`` 列出的账本（私聊或群聊范围），每天一次、同一张图只递一次。"""
 
     listed = context.get_settings_snapshot().plugin_config("apod").get("offer_scopes", ())
     scopes = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组

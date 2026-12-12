@@ -1,5 +1,9 @@
 # 05 - API 参考
 
+通道把入站消息转为 `CanonicalEvent`，后端按原通道交回 `CanonicalAction`。这两种结构和 `Sender`、`CanonicalSegment` 都由 `core.sdk.types` 定义。`DeliveryTarget` 和主身份迁移钩子在 `core.sdk.interfaces` 中。插件通过 `core.sdk.message` 的 `PluginRequest` 接收请求，使用 `core.sdk.plugin_base` 构造消息或发送敏感私聊。
+
+协议转换和认证由通道适配器负责。插件按 `context.principal.scope` 读写私聊资料与群聊历史，按 `context.principal.conversation_scope` 确定实际会话。回复要同时保存 `channel_id`、目标标识和消息 ID。范围由 `core.sdk.address` 的 `format_scope` 和 `parse_scope` 编解码，所有通道使用同一套编码。账号写作 `channel_id:peer_id`。后台任务也可用 `context.resolve_owner(channel_id, user_id)` 查询任意参与者当前的主身份。
+
 中文 | [English](en/05-api-reference.md)
 
 写插件时，你可以在这里查一个接口能做什么、要传什么、返回什么，以及失败时会怎样。`text` 代码块是签名，`python` 代码块是用法示例。没有写函数定义的示例要放进插件的异步函数里，其中的 `context` 由 Core 传入。
@@ -7,13 +11,13 @@
 > [!TIP]
 > 第一次写插件时，先照 [插件开发指南](03-plugin-development.md) 的示例跑通一条命令，再回来查接口。
 
-`core` 包本身不导出任何名称。导入时要写到具体子模块，例如 `from core.args import parse`、`from core.plugin_base import text`。
+`core` 导出 `VERSION` 和 `get_runtime_version`。插件从具体子模块导入接口，例如 `from core.sdk.args import parse`、`from core.sdk.plugin_base import text`。
 
 ---
 
 ## 基础类型
 
-小青收发的消息由消息段组成。一段文字是一个消息段，一张图片也是一个消息段。`Segments` 是消息段列表，`Event` 是一个 OneBot 事件，两者都能从 `core.plugin_base` 导入：
+小青收发的消息由消息段组成。一段文字是一个消息段，一张图片也是一个消息段。`Segments` 是消息段列表，`Event` 是标准事件的插件字典视图，两者都能从 `core.sdk.plugin_base` 导入：
 
 ```python
 Segments = list[dict[str, Any]]
@@ -31,7 +35,7 @@ Event = dict[str, Any]
 
 ---
 
-## `core.plugin_base`
+## `core.sdk.plugin_base`
 
 ### 消息段构造
 
@@ -43,15 +47,15 @@ Event = dict[str, Any]
 | `image(file_path)` | `image` | 本地图片 |
 | `emoji(file_path, *, summary="")` | `emoji` | 本地表情图片，可以附一句摘要 |
 | `image_url(url)` | `image` | 网络图片 |
-| `face(face_id)` | `face` | QQ 自带表情 |
-| `record(file_path)` | `record` | 本地语音 |
+| `sticker(sticker_id)` | `sticker` | 支持该能力的通道内置贴纸 |
+| `audio(file_path)` | `audio` | 本地语音 |
 | `qr_image(content)` | `image` | 把文字做成二维码 PNG，以 `base64://` 写进消息段 |
 | `segments(payload)` | `Segments` | 把返回值整理成消息段列表 |
 
-`image()`、`emoji()` 和 `record()` 会把本地路径转换为 `file://` URI。`segments()` 把字符串变成一段文字，列表原样返回，`None` 和其他类型变成空列表。
+`image()`、`emoji()` 和 `audio()` 会把本地路径转换为 `file://` URI。`segments()` 把字符串变成一段文字，列表原样返回，`None` 和其他类型变成空列表。
 
 ```python
-from core.plugin_base import image, segments, text
+from core.sdk.plugin_base import image, segments, text
 
 # 组合文字与本地图片（image() 会自动把本地路径转为 file:// URI）
 reply = [
@@ -70,20 +74,21 @@ plain_reply = segments("完成")
 
 ### Action 构造
 
-`build_action()` 把消息段和接收人组成一条可以发送的 OneBot Action：
+`build_action()` 把消息段和接收人组成一条 CanonicalAction：
 
 ```text
 build_action(
     segs: Segments,
-    user_id: int | None,
-    group_id: int | None,
-) -> dict[str, Any] | None
+    user_id: PeerId | None,
+    group_id: PeerId | None,
+    channel_id: str | None = None,
+) -> CanonicalAction | None
 ```
 
-有 `group_id` 时生成 `send_group_msg`。没有 `group_id`、但有 `user_id` 时，生成 `send_private_msg`。消息段为空，或 `group_id` 与 `user_id` 都是 `None` 时，函数返回 `None`。
+有 `group_id` 时生成群聊目标，单独提供 `user_id` 时生成私聊目标。消息段为空，或 `group_id` 与 `user_id` 都是 `None` 时，函数返回 `None`。
 
 ```python
-from core.plugin_base import build_action, segments
+from core.sdk.plugin_base import build_action, segments
 
 # 按当前群或私聊构造发送 Action；无有效目标时返回 None
 action = build_action(segments("处理完成"), context.current_user_id, context.current_group_id)
@@ -93,7 +98,7 @@ if action is not None:
 
 ### 文本边界
 
-网页标题和终端输出可能很长，也可能混入控制字符。把这类文字发给用户或写成摘要前，先用下面的函数检查或整理。
+`core.shared.text` 提供下列函数。网页标题和终端输出可能很长，也可能混入控制字符。把这类文字发给用户或写成摘要前，先用下面的函数检查或整理。
 
 `has_control_characters()` 检查文字里有没有控制字符，有就返回 `True`：
 
@@ -132,7 +137,7 @@ bounded_external_text(
 - 上限不是正整数时抛出 `ValueError`。`default` 或 `suffix` 不是字符串时抛出 `TypeError`。
 
 ```python
-from core.plugin_base import bounded_external_text
+from core.shared.text import bounded_external_text
 
 # 清理 ANSI / 控制字符并截断到 200 字，缺失或非法值时回退到默认文案
 title = bounded_external_text(payload.get("title"), max_chars=200, default="（无标题）")
@@ -160,7 +165,7 @@ quote_in(quote: object, source: object) -> bool
 file_uri_to_path(value: str) -> Path | None
 ```
 
-它接受 `file:///C:/x`、`file://C:/x`、`file://localhost/x` 和 UNC。其他类型的 URI 返回 `None`。要把本地路径变成 URI，使用 `image()`、`emoji()` 或 `record()`。
+它接受 `file:///C:/x`、`file://C:/x`、`file://localhost/x` 和 UNC。其他类型的 URI 返回 `None`。要把本地路径变成 URI，使用 `image()`、`emoji()` 或 `audio()`。
 
 ### 外部命令
 
@@ -180,7 +185,7 @@ await run_process(
 `argv` 是程序名和参数的列表，函数不会另外启动 Shell 来解释它。`timeout` 的单位是秒。`max_capture_bytes` 是 stdout 与 stderr 合起来最多保留的字节数。
 
 ```python
-from core.process_tree import run_process
+from core.shared.process_tree import run_process
 
 # 在独立进程树中运行外部命令，限制超时与输出字节上限
 result = await run_process(argv, timeout=30, cwd=workdir, max_capture_bytes=64 * 1024)
@@ -218,7 +223,7 @@ resolve_bot_name(value: object) -> str
 - `resolve_bot_name()` 去掉 `bot_name` 首尾的空白。值为空或没配置时，返回 `DEFAULT_BOT_NAME`（`小青`）。
 
 ```python
-from core.plugin_base import config_int
+from core.sdk.plugin_base import config_int
 
 # 读取整数配置：非法值回退到 10，超出 1..50 时截断到边界
 limit = config_int(context.get_config("limit"), 10, minimum=1, maximum=50)
@@ -237,7 +242,7 @@ await run_sync(func, *args, **kwargs)
 它返回同步函数的结果，也会原样抛出同步函数的异常。每个插件能占用的线程和排队位置都有限，见 [插件执行配置](06-configuration.md#插件执行配置)。队列已满时抛出 `PluginExecutionOverloaded`，插件正在卸载时抛出 `PluginExecutionClosed`。
 
 ```python
-from core.plugin_base import run_sync
+from core.sdk.plugin_base import run_sync
 
 # 把阻塞的文件读取放到 Core 管理的线程池，避免卡住事件循环
 report = await run_sync((context.data_dir / "report.txt").read_text, encoding="utf-8")
@@ -306,7 +311,7 @@ write_json(path: Path, data: Any) -> None
 主文件损坏时，如果没有备份，插件就只能丢掉数据。`AtomicJsonStore` 在原子写入之外，还会在同一目录保留 `<文件名>.bak`：
 
 ```python
-from core.atomic_store import AtomicJsonStore
+from core.shared.atomic_store import AtomicJsonStore
 
 # 先写临时文件再替换并保留 .bak，避免写入中断导致 JSON 损坏
 store = AtomicJsonStore(context.data_dir / "preferences.json")
@@ -334,7 +339,7 @@ store.write(preferences)
 `quarantine_corrupt_file()` 把读不懂的状态文件改名留存，让你的插件可以从空状态开始：
 
 ```text
-from core.atomic_store import quarantine_corrupt_file
+from core.shared.atomic_store import quarantine_corrupt_file
 
 quarantine_corrupt_file(path: Path, *, suffix: str | None = None) -> Path | None
 ```
@@ -342,7 +347,7 @@ quarantine_corrupt_file(path: Path, *, suffix: str | None = None) -> Path | None
 这样，后面的保存不会覆盖唯一一份原文件。函数把 `suffix` 加到原文件名后面，返回改名后的路径。默认后缀是 `.corrupt-<纳秒时间戳>`，每次都不重名。使用固定后缀时，新文件会覆盖同名的旧留存文件。原文件已经不存在时返回 `None`，改名失败时原样抛出错误。
 
 ```python
-from core.atomic_store import AtomicJsonStore, quarantine_corrupt_file
+from core.shared.atomic_store import AtomicJsonStore, quarantine_corrupt_file
 
 # 主文件与备份都损坏时，隔离坏文件保留现场再以空状态继续
 path = context.data_dir / "tasks.json"
@@ -370,7 +375,7 @@ split_message_segments(
 
 ## `PluginContext`
 
-Core 把这次调用的信息和可用功能放进 `context`，再交给你的插件。公开接口由 `core.interfaces.PluginContextProtocol` 定义。
+Core 把这次调用的信息和可用功能放进 `context`，再交给你的插件。公开接口由 `core.sdk.interfaces.PluginContextProtocol` 定义。
 
 ### 身份与路径属性
 
@@ -382,8 +387,9 @@ Core 把这次调用的信息和可用功能放进 `context`，再交给你的�
 | `plugin_dir` | `Path` | 当前插件的源码目录 |
 | `data_dir` | `Path` | 当前插件保存长期数据的目录 |
 | `runtime_root` | `Path` | 运行目录，`config/` 与 `logs/` 在它下面。保存插件数据时使用 `data_dir` |
-| `current_user_id` | `int \| None` | 当前用户 |
-| `current_group_id` | `int \| None` | 当前群 |
+| `current_channel_id` | `str` | 当前通道的实例名。下文的 `PeerId` 表示整数或字符串 |
+| `current_user_id` | `PeerId \| None` | 当前用户 |
+| `current_group_id` | `PeerId \| None` | 当前群 |
 | `request_id` | `str \| None` | 这次请求的追踪 ID，用来对应日志和回复 |
 | `principal` | `PluginPrincipal` | Core 签发的当前调用身份 |
 | `command_invocation` | `CommandInvocation \| None` | Core 解析出的命令路径和剩余参数 |
@@ -397,14 +403,14 @@ Core 把这次调用的信息和可用功能放进 `context`，再交给你的�
 | 属性 | 类型 | 说明 |
 |---|---|---|
 | `http_session` | `aiohttp.ClientSession \| None` | 所有插件共用的 HTTP Session |
-| `send_action` | async callable | 主动发送 OneBot Action，并返回发送结果 |
+| `send_action` | async callable | 主动发送标准动作，并返回发送结果 |
 | `session_manager` | `SessionManager \| None` | Core 管理的会话存储。插件通过上下文的会话方法操作当前会话。 |
 | `metrics` | `MetricsCollector \| None` | 运行指标。有值时，用 `await context.metrics.get_summary()` 读取汇总 |
 | `capabilities` | `PluginCapabilities` | Core 按 Manifest 和当前身份交给插件使用的功能 |
 
 共享 HTTP Session 由应用创建和关闭。你在处理请求时直接使用它，不要自己关闭。
 
-`send_action()` 主动发送一条 OneBot Action：
+`send_action()` 主动发送一条标准动作：
 
 ```text
 await context.send_action(action: dict[str, Any]) -> bool | None
@@ -421,24 +427,24 @@ await context.send_action(action: dict[str, Any]) -> bool | None
 > [!WARNING]
 > 返回 `None` 时不要自动重发，否则对方可能收到重复消息。把业务状态标成待确认。
 
-Core 处理一条消息期间，会先收集插件发出的 Action。这时 `True` 只表示 Core 已经收下 Action，还没有确认送达。要等消息真正发出后再更新业务数据，请使用下面的 [发送回执](#发送回执coredelivery)。
+Core 处理一条消息期间，会先收集插件发出的 Action。这时 `True` 只表示 Core 已经收下 Action，还没有确认送达。要等消息真正发出后再更新业务数据，请使用下面的 [发送回执](#发送回执coresdkdelivery)。
 
 定时任务主动发送时，Core 还会检查任务的投递模式。`broadcast` 和 `targeted` 可以向任务的目标群发消息，`targeted` 还可以向用户发私聊。`reply` 和 `silent` 都不能主动发送。目标不符合规则，或 Action 不是发送群聊、私聊消息时，返回 `False`，并记下 `schedule.action_rejected`。
 
 `send_sensitive_private()` 用私聊发送登录码、Token 或其他凭据，并给 Action 加上敏感标记：
 
 ```python
-from core.delivery import send_sensitive_private
+from core.sdk.plugin_base import send_sensitive_private, segments
 
-# 敏感私聊直接发给 OneBot，不经过事件收集器，防止回传给测试客户端
+# 敏感私聊交给当前通道，不经过事件收集器，防止回传给测试客户端
 delivered = await send_sensitive_private(context, user_id, segments(message))
 ```
 
 ```text
-await send_sensitive_private(context, recipient: int, message: list[dict[str, Any]]) -> bool | None
+await send_sensitive_private(context, recipient: PeerId, message: list[dict[str, Any]], channel_id: str | None = None) -> bool | None
 ```
 
-它沿用 `send_action()` 的三种返回值。发送时抛出异常，也会返回 `False`。要自己构造 Action 时，把 `core.delivery.SENSITIVE_ACTION_KEY` 键设为 `True`，效果相同。
+它沿用 `send_action()` 的三种返回值。发送时抛出异常，也会返回 `False`。要自己构造 Action 时，把 `CanonicalAction.sensitive` 属性设为 `True`，效果相同。
 
 Core 不会把带标记的 Action 交给 `core.observe_outgoing_action` 观察者，因此聊天插件不会把它记进上下文。Core 在序列化前移除敏感标记和内部收据字段。Pendo 用这种方式发送 Web 登录码与 Widget Token。
 
@@ -452,7 +458,7 @@ context.get_secret(path: str) -> Any
 context.get_settings_snapshot() -> PluginSettingsSnapshot
 context.now() -> datetime
 context.callback_deadline() -> float | None
-context.default_groups() -> list[int]
+context.default_groups() -> list[PeerId]
 ```
 
 | 方法 | 能做什么 |
@@ -472,7 +478,7 @@ model   = context.get_config("provider.model")
 api_key = context.get_secret("provider.api_key")
 ```
 
-`default_groups()` 在 `broadcast` 和 `targeted` 定时任务中返回当前任务的目标群，在 `reply` 和 `silent` 中返回空列表。在命令和生命周期调用中，它返回全局 `default_group_ids`。
+`default_groups()` 在 `broadcast` 和 `targeted` 定时任务中返回当前任务的目标群，在 `reply` 和 `silent` 中返回空列表。在命令和生命周期调用中，它返回当前通道的 `default_group_ids`。
 
 `callback_deadline()` 使用 `asyncio` 事件循环的时钟 `loop.time()`。这次请求开始排队时，Core 就按插件的执行时限定下截止时刻。到时还没返回，Core 会取消调用并丢弃结果。插件不限时，或当前代码不在插件调用中时，函数返回 `None`。你可以用它算出还剩多少秒：
 
@@ -514,8 +520,12 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 | 属性 | 类型 | 说明 |
 |---|---|---|
 | `kind` | `Literal["user", "scheduled_system", "lifecycle"]` | 来源：用户（`user`）、插件的定时任务（`scheduled_system`）或生命周期（`lifecycle`）。下文分别称为用户主体、系统主体和生命周期主体 |
-| `user_id` | `int \| None` | 用户主体的 QQ 号 |
-| `group_id` | `int \| None` | 用户主体所在群 |
+| `channel_id` | `str` | 主体或会话所属的通道实例名 |
+| `person_id` | `str` | 用户认领后的主账号键 |
+| `conversation_scope` | `str` | 原始会话地址 |
+| `scope` | `str` | 私聊使用主身份范围，群聊使用当前通道内的群范围 |
+| `user_id` | `PeerId \| None` | 用户主体的用户标识 |
+| `group_id` | `PeerId \| None` | 用户主体所在群 |
 | `is_bot_admin` | `bool` | 签发时这个人是不是 Bot 管理员 |
 | `is_private` | `bool` | 用户主体是否来自私聊 |
 | `group_role` | `Literal["owner", "admin", "member", "unknown"]` | 这个人在当前群里的身份 |
@@ -523,7 +533,7 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 | `schedule_delivery` | `ScheduleDeliveryMode \| None` | 插件定时任务的投递模式 |
 | `unattended` | `bool` | Core 在用户自己的定时任务到点时签发私聊身份，这一项为真，称为无人值守主体。当时没有入站消息。他是不是 Bot 管理员，按签发时的配置判断 |
 
-`DeliveryTarget.kind` 是 `private` 或 `group`，`target_id` 是正整数。`scope` 是会话范围：群写成 `g<群号>`，私聊写成 `u<QQ号>`。统一记忆和主动素材账本使用同样的写法。
+`DeliveryTarget(kind, target_id, channel_id)` 标识原始收件人。`kind` 取 `private` 或 `group`，`target_id` 使用通道内的标识。后台投递时显式传入保存的通道名。持久化地址使用 `format_scope`，当前个人或群资料使用 `principal.scope`。
 
 `principal.scope` 返回用户主体所在会话的范围，写法相同。其他主体返回空串。`principal.is_system` 表示这是系统主体。`principal.can_manage_group(group_id)` 检查用户是不是指定群的群主或管理员。它只对用户当前所在的群有效，不会因为用户是 Bot 管理员就返回 `True`。
 
@@ -532,13 +542,13 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 这些方法让小青在指定群里暂停普通闲聊和 URL 自动解析，命令和活动会话仍会处理：
 
 ```text
-context.mute_group(group_id: int, duration_minutes: float) -> None
-context.unmute_group(group_id: int) -> bool
-context.is_group_muted(group_id: int) -> bool
-context.get_mute_remaining(group_id: int) -> float
+context.mute_group(group_id: PeerId, duration_minutes: float) -> None
+context.unmute_group(group_id: PeerId) -> bool
+context.is_group_muted(group_id: PeerId) -> bool
+context.get_mute_remaining(group_id: PeerId) -> float
 ```
 
-`mute_group()` 的时长以分钟计算。群号不是正整数，或时长不是有限正数时，它抛出 `ValueError`。`unmute_group()` 解除静音后返回 `True`，原本没有静音时返回 `False`。`is_group_muted()` 查询现在是否静音。`get_mute_remaining()` 返回剩余静音时间（分钟），没有静音时返回 `0`。
+群静音按通道隔离。`mute_group()` 校验群标识，时长须为有限正数，单位为分钟。`unmute_group()` 返回本次是否解除了静音，`is_group_muted()` 查询当前状态，`get_mute_remaining()` 返回剩余分钟数，未静音时返回零。
 
 ### 应用操作
 
@@ -557,17 +567,16 @@ context.get_mute_remaining(group_id: int) -> float
 
 ## Capability
 
-`context.capabilities` 提供一组用途固定的功能（capability）。Core 按插件的声明和当前主体，决定这次调用能用哪些。例如，`smalltalk` 可以用 `voice_synthesis` 把文字交给 `voice` 生成语音：
+`context.capabilities` 提供当前主体可用的核心能力。`context.services` 与 `context.capabilities.services` 指向同一份只读服务表。例如 `smalltalk` 可以请求语音合成。
 
 ```python
-# 每次调用 capability 前先判空，服务未加载或无权限时返回 None
-voice = context.capabilities.voice_synthesis
+voice = context.services.get("voice.synthesize_text")
 if voice is None:
     return segments("现在不能合成语音")
 audio = await voice("早上好")
 ```
 
-除了 `is_bot_admin`、`is_system` 和 `ai`，功能不符合提供条件时，属性值都是 `None`。使用前要先检查。协议把服务属性都写成可选值，所以最小 Context 实现和测试替身也能用 `None` 表示没有这项服务。
+声明和权限决定服务表中有哪些键。按人读取的摘要使用 `context.capabilities.person_services`。可选的核心能力在未授权时取值为 `None`。
 
 属性有值，只说明这次调用符合提供条件。提供服务的插件可能尚未加载，这时调用会抛出 `RuntimeError`。下面没有写明失败时返回 `None` 或错误信息的，你都要处理异常。
 
@@ -590,8 +599,8 @@ audio = await voice("早上好")
 | 属性 | 由谁使用 | 能做什么 | 什么时候提供 |
 |---|---|---|---|
 | `secret_admin` | Bot Core | 用 `get(path)` 和 `set(path, value)` 管理敏感配置 | 跟随 `/set_secret` |
-| `onebot_media` | XiaoQing Chat | 用 `get_message(message_id)` 查询消息，用 `get_image(file_id=...)` 或 `get_image(file=...)` 查询图片。查询失败时返回空字典 | 声明后提供 |
-| `onebot_actions` | XiaoQing Chat 的 `/qq` | 用 `onebot_actions(action, params)` 调用 OneBot 动作，返回实现端的原始响应。没有可用连接或结果未知时返回 `None` | 跟随 `/qq` |
+| `channel_media` | XiaoQing Chat | `get_message`、`get_image` 读取媒体，`builtin_stickers`、`proxy_media_hosts` 描述通道能力 | 需在清单声明，且当前通道支持媒体查询 |
+| `channel_actions` | XiaoQing Chat | 请求通道原始动作并读取响应，结果未知时返回 `None` | 适配器声明权限，Core 在签发和每次调用时检查 |
 | `inbound_backlog` | XiaoQing Chat | 查询同一个人后面还排着哪些消息，见下文 | 用户主体 |
 | `command_runner` | XiaoQing Agent | 以发起人身份执行已发布的命令，见下文 | 用户主体 |
 | `local_tools` | XiaoQing Agent | 在本机执行代码或读写文件前，用 `local_tools()` 确认授权 | 跟随 `/shell` |
@@ -644,39 +653,39 @@ await context.capabilities.command_runner(
 
 #### `web_person`
 
-`await run(user_id, work)` 用登录者此刻在私聊里的当面身份，算出 Pendo 能用的能力。Core 在 Bot 的事件循环上执行 `work(capabilities)`，再返回它的结果。你可以从 Web 服务自己的事件循环里调用它。`user_id` 不是正整数时抛出 `ValueError`。它只能来自 Pendo 验证过的登录会话，不能取自请求参数。完整说明见 [登录的人：Pendo Web](03-plugin-development.md#登录的人pendo-web)。
+Pendo 从已验证的登录会话取得身份。原始账号使用 `await run((channel_id, user_id), work)`，持久化账号键使用 `await run(owner_id=owner, work=work)`。每次提供一种身份和一个回调。Core 按当前私聊身份签发能力，在 Bot 事件循环执行 `work(capabilities)`。
 
 ### 其他插件提供的能力
 
-先在 Manifest 的 `uses_services` 中声明服务。Core 的服务表限定了每项服务由谁提供、谁能调用。下表的“声明后提供”都以此为前提，其余条件也会照常检查。
+在 `uses_services` 声明依赖。下表列出服务键和参数。一般用 `await context.services[name](payload)` 调用。`memory`、`companion` 和 `life_context` 同时提供方法组。
 
-| 属性 | 谁使用谁的服务 | 能做什么 | 什么时候提供 |
+| 服务或方法组 | 使用方 | 输入和用途 | 条件 |
 |---|---|---|---|
-| `codex_arxiv_summary` | arXiv Filter 使用 Codex | 用 `await codex_arxiv_summary(date=..., links=...)` 提交论文摘要，或取回已有结果 | 定时任务可用，用户触发时跟随 `/codex` |
-| `voice_synthesis` | Smalltalk 使用 Voice | 用 `await voice_synthesis(text)` 合成语音，返回消息段或 `None` | 声明后提供 |
-| `chat_reply` | Smalltalk 使用 Chat | 调用 `await chat_reply(text)` 获取回复。Core 提供当前请求的主体身份 | 声明后提供 |
-| `agent_turn` | XiaoQing Chat 使用 XiaoQing Agent | 交给 agent 处理一轮对话，见下文 | 用户主体 |
-| `codex_agent` | XiaoQing Agent 使用 Codex | 用 `run_task(session=..., prompt=..., cwd=..., timeout_seconds=...)` 提交任务，并等待文本与图片结果。时限大于 0、不超过 86400 秒 | 跟随 `/codex` |
-| `travel_postcards` | XiaoQing Life 使用 Codex | 用 `await travel_postcards(prompt, references)` 画旅行明信片。任务结束后返回带文本与图片结果的映射 | 系统主体 |
-| `ssh_agent` | XiaoQing Agent 使用 QingSSH | 用 `list_servers()` 列出服务器，用 `run(server=..., command=..., timeout_seconds=...)` 执行一次性命令。时限大于 0、不超过 86400 秒 | 跟随 `/ssh` |
+| `codex.enqueue_arxiv_summary` | arXiv Filter | `{"date": date, "links": links}` 提交论文摘要 | 系统任务或有 `/codex` 权限的用户 |
+| `voice.synthesize_text` | Smalltalk | 文本，返回语音段或 `None` | 声明后可用 |
+| `chat.reply` | Smalltalk | 文本，返回回复消息段 | 声明后可用 |
+| `agent.handle_turn`、`agent.report_delivery`、`agent.schedules` | Chat | 接管对话、回报投递、查询任务 | 用户主体 |
+| `codex.agent_task` | Agent | `prompt`、可选 `cwd` 和 `timeout_seconds`，时限为 (0, 86400] 秒 | `/codex` 权限 |
+| `codex.travel_postcards` | Life | `prompt` 和 `references`，返回旅行图和文字 | 系统主体 |
+| `qingssh.agent_command` | Agent | `{"op": "list"}` 或 `op="run"` 加 `server`、`command` 和 `timeout_seconds`，时限为 (0, 86400] 秒 | `/ssh` 权限 |
 | `chat.history` | XiaoQing Agent 使用 XiaoQing Chat | 读取当前会话的聊天记录，见下文 | 用户主体 |
-| `agent_owner` | XiaoQing Companion 与 Pendo 使用 XiaoQing Agent | 查看和管理这个人自己的 agent 状态，见下文 | 他本人当面的私聊主体，不包括无人值守主体和群聊 |
-| `paper_feedback`、`chat_rhythm` | XiaoQing Companion 使用 arXiv Filter 与 XiaoQing Chat | 给 `/companion status` 取两段当前范围的摘要，见下文 | 用户主体 |
-| `paper_feedback_for`、`agent_summary_for` | XiaoQing Companion 使用 arXiv Filter 与 XiaoQing Agent | 为状态快照取私聊对象的两段摘要，见下文 | 任何主体 |
-| `pendo_day_summary` | XiaoQing Companion 使用 Pendo | 查询私聊对象今天的安排，见下文 | 声明后提供，包括系统主体 |
-| `chat_ledger_switched` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天账本已开启或关闭，见下文 | 声明后提供，包括系统主体 |
-| `chat_urgent_offer` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天有一条急事，见下文 | 声明后提供，包括系统主体 |
+| `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule` | Companion 读取概览，Pendo 可使用三项 | 个人任务、审批与取消 | 本人当面的私聊 |
+| `arxiv.feedback`、`chat.rhythm` | XiaoQing Companion 使用 arXiv Filter 与 XiaoQing Chat | 给 `/companion status` 取两段当前范围的摘要，见下文 | 用户主体 |
+| `person_services` | Companion | 私聊范围内的 `arxiv.feedback` 和 `agent.summary` | 私聊范围 |
+| `pendo.day_summary` | XiaoQing Companion 使用 Pendo | 查询私聊对象今天的安排，见下文 | 声明后提供，包括系统主体 |
+| `chat.ledger_switched` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天账本已开启或关闭，见下文 | 声明后提供，包括系统主体 |
+| `chat.urgent_offer` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天有一条急事，见下文 | 声明后提供，包括系统主体 |
 | `life_context` | XiaoQing Chat 使用 XiaoQing Life | 读取小青自己的网上生活，见下文 | 声明后提供，包括系统主体，不按用户身份限制 |
 | `memory` | XiaoQing Chat、Agent、Life、Companion 和 Pendo 使用 XiaoQing Memory | 读写或查看统一记忆，见下文 | 声明后提供，包括系统主体 |
 | `companion` | 使用 XiaoQing Companion | 读写小青的主动素材账本，见下文 | 声明后提供，包括系统主体 |
 
-#### `agent_turn`
+#### `agent.handle_turn`
 
 | 方法 | 作用 |
 |---|---|
-| `handle_turn(turn)` | 让 agent 判断是否接手。你可以分成判断与执行两步，也可以一次做完。返回 `None` 时照常聊天 |
-| `report_delivery(task_id, delivered)` | 告诉 agent 当轮回复是否发出。`delivered` 使用 `True`、`False` 或 `None` |
-| `schedules()` | 列出私聊对象自己排着的任务。每项有任务内容 `task`、下次运行的 Unix 秒 `next_run_at` 和重复方式 `repeat`。在群里或 agent 关闭时返回空列表 |
+| `context.services["agent.handle_turn"](turn)` | 让 agent 判断是否接手。你可以分成判断与执行两步，也可以一次做完。返回 `None` 时照常聊天 |
+| `context.services["agent.report_delivery"]({"task_id": task_id, "delivered": delivered})` | 告诉 agent 当轮回复是否发出。`delivered` 使用 `True`、`False` 或 `None` |
+| `context.services["agent.schedules"]({})` | 列出私聊对象自己排着的任务。每项有任务内容 `task`、下次运行的 Unix 秒 `next_run_at` 和重复方式 `repeat`。在群里或 agent 关闭时返回空列表 |
 
 这三个方法都要 `await`。
 
@@ -691,9 +700,9 @@ await context.capabilities.command_runner(
 
 返回值包含 `messages`、`total`、`matched`、`earlier` 和下一页要传的 `before`。翻页位置失效时，还会有 `error`。
 
-#### `agent_owner`
+#### `agent.overview`
 
-`await overview()` 返回这个人私聊中的任务、待批准的事和定时任务。agent 关闭时返回 `None`。返回值有四部分：
+`await context.services["agent.overview"]({})` 返回这个人私聊中的任务、待批准的事和定时任务。agent 关闭时返回 `None`。返回值有四部分：
 
 - `running`：正在运行的任务。
 - `recent`：最近结束的任务。
@@ -702,34 +711,34 @@ await context.capabilities.command_runner(
 
 Pendo 还能使用两个方法：
 
-- `await decide_approval(id, approve)` 批准或拒绝待批准项。批准时，agent 按当初保存的内容执行，不改参数。成功时返回 `{"state", "text"}`。项目不存在、已过期或 agent 不可用时，返回 `{"error": 说明}`。
-- `await cancel_schedule(id)` 删除这个人自己的定时任务，返回 `{"cancelled": 删没删}`。
+- `await context.services["agent.decide_approval"]({"id": id, "approve": approve})` 批准或拒绝待批准项。批准时，agent 按当初保存的内容执行，不改参数。成功时返回 `{"state", "text"}`。项目不存在、已过期或 agent 不可用时，返回 `{"error": 说明}`。
+- `await context.services["agent.cancel_schedule"]({"id": id})` 删除这个人自己的定时任务，返回 `{"cancelled": 删没删}`。
 
-调用方没有声明对应的服务时，方法抛出 `RuntimeError`。
+服务表只包含已声明并通过授权的键。
 
-#### `paper_feedback` 与 `chat_rhythm`
+#### `arxiv.feedback` 与 `chat.rhythm`
 
-- `await paper_feedback()` 返回 `{"relevant", "irrelevant"}`，值是两类论文的篇数。
-- `await chat_rhythm()` 返回 `{"messages", "hours"}`，值是记录的消息条数，以及通常有人说话的钟点。
+- `await context.services["arxiv.feedback"]({})` 返回 `{"relevant", "irrelevant"}`，值是两类论文的篇数。
+- `await context.services["chat.rhythm"]({})` 返回 `{"messages", "hours"}`，值是记录的消息条数，以及通常有人说话的钟点。
 
 拥有数据的插件根据用户主体确定范围，调用方不能指定。
 
-#### `paper_feedback_for` 与 `agent_summary_for`
+#### `person_services`
 
-- `await paper_feedback_for(scope)` 返回 `{"relevant", "irrelevant"}` 两个论文篇数。
-- `await agent_summary_for(scope)` 返回 `{"schedules", "approvals"}` 两个条数。agent 关闭时返回 `None`。
+- `await context.capabilities.person_services["arxiv.feedback"](scope)` 返回 `{"relevant", "irrelevant"}` 两个论文篇数。
+- `await context.capabilities.person_services["agent.summary"](scope)` 返回 `{"schedules", "approvals"}` 两个条数。agent 关闭时返回 `None`。
 
-任何主体都可以调用，但 `scope` 只接受 `u<QQ号>`，写错时抛出 `ValueError`。Core 先为这个人签发此刻的无人值守私聊主体，再调用拥有数据的插件。插件根据主体，只返回他本人的数据。
+任何主体都可以调用，但 `scope` 只接受私聊范围（例如 `u-2-qq-gezdg`），写错时抛出 `ValueError`。Core 先为这个人签发此刻的无人值守私聊主体，再调用拥有数据的插件。插件根据主体，只返回他本人的数据。
 
-#### `pendo_day_summary`
+#### `pendo.day_summary`
 
-`await pendo_day_summary(scope)` 查询 `u<QQ号>` 今天的日程与待办。它返回 `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`。此刻有日程，或下一场会在 30 分钟内开始时，`busy_now` 为真。`next_event_in_minutes` 是离下一场开始的分钟数，今天后面没有日程时为 `None`。`scope` 写错时返回 `{"error": 说明}`。
+`await context.services["pendo.day_summary"]({"scope": scope})` 查询 `u-2-qq-gezdg` 今天的日程与待办。它返回 `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`。此刻有日程，或下一场会在 30 分钟内开始时，`busy_now` 为真。`next_event_in_minutes` 是离下一场开始的分钟数，今天后面没有日程时为 `None`。`scope` 写错时返回 `{"error": 说明}`。
 
-#### `chat_ledger_switched` 与 `chat_urgent_offer`
+#### `chat.ledger_switched` 与 `chat.urgent_offer`
 
-Companion 改完账本开关后，调用 `await chat_ledger_switched(scope, on)`。`scope` 是 `u<QQ号>` / `g<群号>`，`on` 是改完的状态。聊天马上开始或停止记录这个会话的节律。
+Companion 改完账本开关后，调用 `await context.services["chat.ledger_switched"]({"scope": scope, "on": on})`。`scope` 是 `u-2-qq-gezdg` / `g-2-qq-gq2tm`，`on` 是改完的状态。聊天马上开始或停止记录这个会话的节律。
 
-账本收下一条高优或快到期的素材后，Companion 调用 `await chat_urgent_offer(scope, offer_id)`。Core 把它转换成载荷 `{"scope", "offer_id"}`。聊天会尽快检查是否要主动开口。聊天插件不在时，这两个调用都会抛出异常。
+账本收下一条高优或快到期的素材后，Companion 调用 `await context.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})`。Core 把它转换成载荷 `{"scope", "offer_id"}`。聊天会尽快检查是否要主动开口。聊天插件不在时，这两个调用都会抛出异常。
 
 #### `life_context`
 
@@ -784,8 +793,8 @@ await context.capabilities.ai.complete(
 多数调用只需传 `route` 和 `messages`。固定的采样和超时设置放在 route 中，只有这次任务确实需要不同设置时才传参数。可用范围和默认值见 [插件 route](06-configuration.md#插件-route)。下面的 `chat` 要换成插件已经配置的 route 名：
 
 ```python
-from core.ai import AIConfigError, AIRequestError
-from core.plugin_base import segments
+from core.sdk.ai import AIConfigError, AIRequestError
+from core.sdk.plugin_base import segments
 
 # 区分配置缺失与上游请求失败，给用户明确提示
 ai = context.capabilities.ai
@@ -870,7 +879,7 @@ await context.capabilities.ai.transcribe(
 `first_json_object()` 从模型输出中找到第一个 JSON 对象：
 
 ```text
-from core.ai import first_json_object
+from core.sdk.ai import first_json_object
 
 first_json_object(text: str) -> dict[str, Any] | None
 ```
@@ -878,7 +887,7 @@ first_json_object(text: str) -> dict[str, Any] | None
 模型常在 JSON 前后加解释，或把答案包在 ``` 代码围栏里。函数先在每个完整的围栏块中找。围栏里没有对象时，再去掉首尾的围栏标记，并在全文中找。每次都从 `{` 开始尝试解析，返回第一个对象。都找不到时返回 `None`，由你决定怎么处理。
 
 ```python
-from core.ai import first_json_object
+from core.sdk.ai import first_json_object
 
 answer = first_json_object('结果是：{"score": 8}')
 score = None if answer is None else answer.get("score")  # 8
@@ -937,7 +946,7 @@ node.to_dict() -> dict[str, Any]
 `resolve_context_subcommand()` 取得 Core 已检查过权限的一级子命令，以及后面的参数：
 
 ```text
-from core.router import resolve_context_subcommand
+from core.sdk.router import resolve_context_subcommand
 
 resolve_context_subcommand(context, code: str, args: str) -> tuple[str, str]
 ```
@@ -945,7 +954,7 @@ resolve_context_subcommand(context, code: str, args: str) -> tuple[str, str]
 `code` 写成 `"<插件名>.<命令名>"`。没有匹配到子命令，或读不到命令目录时，返回空的子命令名和去掉首尾空白的 `args`。
 
 ```python
-from core.router import resolve_context_subcommand
+from core.sdk.router import resolve_context_subcommand
 
 subcommand, arguments = resolve_context_subcommand(context, "greet_demo.greet_demo", request.args)
 ```
@@ -958,7 +967,7 @@ subcommand, arguments = resolve_context_subcommand(context, "greet_demo.greet_de
 `command_access()` 判断一个人能否在当前私聊或群里使用某条命令。全项目都使用这一处判断：
 
 ```text
-from core.router import command_access
+from core.sdk.router import command_access
 
 command_access(node, principal, *, is_bot_admin=None) -> str | None
 ```
@@ -975,7 +984,7 @@ command_access(node, principal, *, is_bot_admin=None) -> str | None
 `is_bot_admin` 有值时，会代替主体签发时保存的管理员状态，供长任务按当前配置复核。命令执行、会话继续、Core 按命令权限提供的能力和 agent 的命令清单都调用它。
 
 ```python
-from core.router import command_access
+from core.sdk.router import command_access
 
 # 过滤出当前调用者有权限执行的全部命令节点
 available = [
@@ -988,7 +997,7 @@ available = [
 
 ---
 
-## 发送回执（`core.delivery`）
+## 发送回执（`core.sdk.delivery`）
 
 假设插件要把一条提醒标成“已发送”。如果先改状态、再发送，发送失败后提醒就丢了。发送回执让插件等到实际结果，再更新业务状态：
 
@@ -1000,15 +1009,15 @@ available = [
 | `receipt.resolved` / `committed` / `outcome` | 是否已结算、提交回调是否成功、最终结果。先检查 `resolved`，再读取 `outcome` |
 | `receipt.callback_error` | 结算回调抛出的异常，没有异常时为 `None`。它不会改变已记录的传输结果 |
 | `DeliverySegments(values, receipt=None, *, outcome=None)` | 带回执的消息段。插件入口返回它后，Core 按实际发送结果结算。回执和命令结果分别在 `delivery_receipt`、`command_outcome` 属性上 |
-| `CommandOutcome(state, next_command="", result_text="", has_more=None, page=None, confirmation_command="")` | 命令的执行状态与程序可读取的结果，通过 `DeliverySegments` 的 `outcome` 传出，字段见下表 |
+| `CommandOutcome(state, next_command="", result_text="", has_more=None, page=None, confirmation_command="", record_id="")` | 命令的执行状态与程序可读取的结果，通过 `DeliverySegments` 的 `outcome` 传出，字段见下表 |
 | `merge_delivery_outcomes(outcomes)` | 合并几部分的发送结果。任一部分明确失败时为 `False`，全部明确送达时为 `True`，其余情况为 `None` |
 | `await send_with_receipt(send_action, action, receipt)` | 主动发送一条带回执的 Action，返回 `send_action` 的结果。Core 已接管回执时，由 Core 按实际结果结算，函数不会重复结算 |
 
 `send_with_receipt()` 会原样抛出 `send_action` 的异常。例如超时可能表示结果未知，你要按传输方式决定怎样结算。下面的三个回调分别把提醒标成已发送、恢复成待发送，或标成待确认：
 
 ```python
-from core.delivery import DeliveryReceipt, send_with_receipt
-from core.plugin_base import build_action, segments
+from core.sdk.delivery import DeliveryReceipt, send_with_receipt
+from core.sdk.plugin_base import build_action, segments
 
 # 按真实投递结果分别提交、回滚或标记未知，避免未送达就改业务状态
 receipt = DeliveryReceipt(
@@ -1029,23 +1038,26 @@ if action is not None:
 
 | 字段 | 含义 |
 |---|---|
-| `state` | `completed` 表示完成，`accepted` 表示后台已接收且由原插件通知完成，`error` 表示失败，`incomplete` 表示还没有完成 |
+| `state` | `completed` 完成，`accepted` 后台已接收并由插件通知，`error` 失败，`incomplete` 尚有待办，`unknown` 结果待核对 |
 | `next_command` | 用来读取下一页的命令 |
 | `result_text` | 程序可以直接读取的结果文字 |
 | `has_more` | 是否还有下一页。`False` 表示末页，`None` 表示不知道分页是否完整 |
 | `page` | 当前页码 |
+| `record_id` | 插件返回的业务记录编号，用于标识已提交的写入。留空表示未提供编号 |
 | `confirmation_command` | 用户明确同意后，原样继续待确认操作的命令 |
+
+写命令用 `core.sdk.delivery.command_result(content, state="completed")` 返回文本或消息段。记录编号等细节可写入 `CommandOutcome(..., result_text=...).segments()`。验证失败可用 `core.sdk.public_errors.command_error(message)`。部分写入、超时或回读失败导致结果存疑时返回 `unknown`。Agent 遇到该状态或缺失结构化写入结果时，暂停后续操作并防止同一任务重复提交。
 
 ---
 
-## 日志（`core.log`）
+## 日志（`core.shared.log`）
 
 `LogEvent` 把一件事写成日志，并在构造时隐藏字段里的正文和凭据。先用 `logging.getLogger(__name__)` 取得 logger，再把它作为日志消息传入：
 
 ```python
 import logging
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 # 用模块名作为 logger，事件字段由 Core 自动脱敏并关联 request_id
 log = logging.getLogger(__name__)
@@ -1084,11 +1096,12 @@ log.info(LogEvent("reply.done", chat_id=1))
 
 ---
 
-## 公开错误（`core.public_errors`）
+## 公开错误（`core.sdk.public_errors`）
 
 插件遇到意外错误时，这组函数可以记录诊断日志，再给用户一句能看懂的说明：
 
 ```text
+command_error(message: str) -> DeliverySegments
 public_error_response(context, exc: BaseException, *, component: str) -> DeliverySegments
 public_error_message(context, exc: BaseException, *, component: str) -> str
 log_public_error(context, exc: BaseException, *, component: str) -> None
@@ -1098,12 +1111,13 @@ PUBLIC_ERROR_PREFIX = "操作失败："
 | 接口 | 什么时候使用 |
 |---|---|
 | `public_error_message()` | 要自己组织回复时使用。记一条 ERROR 级的 `public_error` 日志，并返回 `操作失败：<原因>（<异常类型> @ <位置>；request_id：…）` |
+| `command_error()` | 返回可公开展示的校验提示与 `CommandOutcome("error")` |
 | `public_error_response()` | 要直接回复用户时使用。它做同样的记录，返回含这段文字的消息段，并带上 `CommandOutcome("error")` |
 | `log_public_error()` | 后台任务等失败不该打扰用户时使用。只记日志，不返回说明 |
 | `PUBLIC_ERROR_PREFIX` | 每条公开错误说明的开头。只能读取回复文字的程序（例如命令矩阵）靠它识别错误 |
 
 ```python
-from core.public_errors import public_error_response
+from core.sdk.public_errors import public_error_response
 
 # 把意外异常转成带 request_id 的公开提示并写一条 public_error 日志
 try:
@@ -1114,7 +1128,7 @@ except Exception as exc:
 
 函数按异常链判断原因。错误类别、说明和日志字段见 [插件开发指南的错误处理](03-plugin-development.md#错误处理)。异常消息既不会写进回复，也不会写进日志。
 
-`component` 是写进日志的固定组件名，例如 `hello.handle`。日志使用 `plugins.<插件名>` logger。`context` 没有合法插件名时，使用 `core.public_errors`。
+`component` 是写进日志的固定组件名，例如 `hello.handle`。日志使用 `plugins.<插件名>` logger。`context` 没有合法插件名时，使用 `core.sdk.public_errors`。
 
 request ID 优先取自 `context.request_id`。它不符合格式时，使用当前日志作用域的 ID，再没有就生成一个。回复和日志带有相同的 ID。
 
@@ -1179,8 +1193,9 @@ saved = await context.update_session(confirm)
 
 | 属性 | 类型 | 说明 |
 |---|---|---|
-| `user_id` | `int` | 用户 ID |
-| `group_id` | `int \| None` | 群 ID |
+| `channel_id` | `str` | 主体或会话所属的通道实例名 |
+| `user_id` | `PeerId` | 用户 ID |
+| `group_id` | `PeerId \| None` | 群 ID |
 | `plugin_name` | `str` | 会话所属插件 |
 | `session_id` | `str` | 会话的唯一 ID |
 | `state` | `str` | 业务状态，初始值是 `active` |
@@ -1219,7 +1234,7 @@ session.is_expired() -> bool
 命令需要带引号的文字、选项或整数范围时，使用这组函数：
 
 ```python
-from core.args import chinese_number, parse, parse_int, quote_token, tokenize
+from core.sdk.args import chinese_number, parse, parse_int, quote_token, tokenize
 ```
 
 ### `parse()`
@@ -1291,15 +1306,15 @@ Core 按名称调用下面的入口，或按 Manifest 中填写的函数名调�
 
 声明式服务使用 `callback(payload, context)`，由具体服务定义载荷和返回值类型。参见[声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。
 
-消息钩子统一接收 `(request, context)`。`PluginRequest` 从 `core.message` 导入。`request.text` 是清理前缀后的正文，`request.event` 是校验后的 OneBot 事件。命令入口从 `request.command` 和 `request.args` 读取顶层命令规范名与实参。`request.user_id`、`request.group_id` 和 `request.message_id` 有值时为整数。
+消息钩子统一接收 `(request, context)`。`PluginRequest` 从 `core.sdk.message` 导入。`request.text` 是清理前缀后的正文，`request.event` 是标准化事件的插件视图。命令入口从 `request.command` 和 `request.args` 读取顶层命令规范名与实参。`request.user_id`、`request.group_id` 和 `request.message_id` 有值时为整数或字符串。
 
 | 入口 | 返回值 |
 |---|---|
-| `handle`、`handle_smalltalk`、`call_bot_name_only` | OneBot 消息段列表。文字用 `segments("文字")`，无回复用 `[]`，需要发送回执时用 `DeliverySegments` |
+| `handle`、`handle_smalltalk`、`call_bot_name_only` | 标准消息段列表。文字用 `segments("文字")`，无回复用 `[]`，需要发送回执时用 `DeliverySegments` |
 | `handle_session` | 同上，也可以返回 `None` 继续匹配命令。用 `request.session` 读写当前会话工作副本 |
 | `observe_message`、`close_session` | 返回 `None`。前者观察可见消息，后者通过 `request.session` 释放会话资源 |
 
-每个消息段包括非空字符串 `type` 和字典 `data`。Core 校验列表，生成 OneBot 动作。主动调用 OneBot 时使用 `context.send_action()`。分发顺序和会话异常处理见[插件开发指南](03-plugin-development.md#运行入口)。
+每个消息段包括非空字符串 `type` 和字典 `data`。Core 校验列表，生成标准动作。主动发送时使用 `context.send_action()`。分发顺序和会话异常处理见[插件开发指南](03-plugin-development.md#运行入口)。
 
 ### 生命周期
 
@@ -1326,39 +1341,42 @@ async def scheduled_handler(
 
 | `delivery` | 返回值 |
 |---|---|
-| `broadcast` | OneBot 消息段列表，返回 `[]` 时跳过本次发送 |
+| `broadcast` | 标准消息段列表，返回 `[]` 时跳过本次发送 |
 | `targeted` | `list[ScheduledDelivery]`。群目标必须属于当前 schedule 的 `group_ids` |
 | `reply` | `list[ScheduledDelivery]`。群目标是插件记下的请求所在群，不受上述限制 |
 | `silent` | `None` |
 
-`targeted` 和 `reply` 返回 `[]` 表示本次没有投递。Core 检查各项目标、生成 OneBot Action 并发送。
+`targeted` 和 `reply` 返回 `[]` 表示本次没有投递。Core 检查各项目标、生成标准动作并发送。
 
 `targeted` 与 `reply` 用这些方法指定接收人：
 
 ```text
-ScheduledDelivery.group(group_id, message, *, receipt=None)
-ScheduledDelivery.private(user_id, message, *, receipt=None)
-ScheduledDelivery(target, message, confirm="", settle="", payload={}, timeout_seconds=None)
+ScheduledDelivery.group(group_id, message, *, receipt=None, channel_id=None)
+ScheduledDelivery.private(user_id, message, *, receipt=None, channel_id=None, reply_owner="")
+ScheduledDelivery(target, message, receipt=None, confirm="", settle="", payload={}, timeout_seconds=None, reply_owner="")
 ```
+
+`targeted` 的个人通知在执行时解析主账号，包括通过 `context.send_action` 发送的私聊。私聊 `reply` 必须将原请求端写入 `target`，将请求时的 `principal.person_id` 写入 `reply_owner`。缺少归属时按未送达结算。Core 以归属范围索引回执，在确认后、交付前复核绑定。解绑后终止旧回话。遗忘该范围会撤销仍在确认的投递并移除回执。群回复保留原通道和群号。
 
 默认按列表顺序发送。需要限定某条消息的发送时长时，在 `ScheduledDelivery(..., timeout_seconds=秒数)` 中指定有限正数。带独立时限的消息可以并发发送。Core 保留传输已确定的结果，到期仍无法确定是否送达时按结果未知结算。
 
 例如，`targeted` 任务可以给每个目标群生成一条消息：
 
 ```python
-from core.delivery import ScheduledDelivery
-from core.plugin_base import segments
+from core.sdk.delivery import ScheduledDelivery
+from core.sdk.plugin_base import segments
 
 
 async def scheduled_group_status(context):
     # targeted 模式下逐群构造要发送的 ScheduledDelivery
     return [
-        ScheduledDelivery.group(group_id, segments("今天的检查已完成"))
-        for group_id in context.default_groups()
+        ScheduledDelivery(target, tuple(segments("今天的检查已完成")))
+        for target in context.principal.delivery_targets
+        if target.kind == "group"
     ]
 ```
 
-群号和 QQ 号必须是正整数，消息不能为空。目标或 ID 的类型不对时，抛出 `TypeError`。ID 不大于 0 或消息为空时，抛出 `ValueError`。
+目标使用平台原始用户或群标识，消息内容必须非空。
 
 发送成功后还要更新数据时，从下面两种方式中选一种：
 
@@ -1396,18 +1414,18 @@ async def settle(payload, delivered, message_ids, ticket, context): ...
 
 ---
 
-## OneBot 事件字段
+## 标准事件字段
 
-通过 `request.user_id`、`request.group_id`、`request.message_id` 和 `request.text` 获取身份与正文。读取图片段、发送者资料等 OneBot 字段时，使用 `request.event`。
+通过 `request.user_id`、`request.group_id`、`request.message_id` 和 `request.text` 获取身份与正文。读取图片段、发送者资料等 标准事件字段时，使用 `request.event`。
 
 ```python
-from core.message import iter_message_segments, sender_display_name
+from core.sdk.message import iter_message_segments, sender_display_name
 
 images = [part for part in iter_message_segments(request.event) if part["type"] == "image"]
 sender_name = sender_display_name(request.event.get("sender"))
 ```
 
-`sender_display_name()` 依次选择第一个非空的群名片、昵称或名称，都没有时返回空串。
+`sender_display_name()` 读取通道解析出的标准显示名，缺省时返回空串。
 
 ---
 
@@ -1457,33 +1475,17 @@ OneBot 实现通过这个接口把事件发给小青：
 
 ---
 
-## OneBot Action
+## 出站动作
 
-通常用 `build_action()` 生成 Action。需要自己构造时，向群里发消息可以写成：
-
-```python
-{
-    "action": "send_group_msg",
-    "params": {
-        "group_id": 123456789,
-        "message": [{"type": "text", "data": {"text": "你好"}}],
-    },
-}
-```
-
-发送私聊消息：
+群聊和私聊目标均使用当前通道。
 
 ```python
-{
-    "action": "send_private_msg",
-    "params": {
-        "user_id": 123456789,
-        "message": [{"type": "text", "data": {"text": "你好"}}],
-    },
-}
-```
+from core.sdk.plugin_base import build_action, segments
 
----
+channel = context.current_channel_id
+group = build_action(segments("Hi"), None, 123456789, channel)
+private = build_action(segments("Hi"), 123456789, None, channel)
+```
 
 ## 下一步
 

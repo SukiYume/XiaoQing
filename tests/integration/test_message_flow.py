@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -10,15 +9,17 @@ import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 
-from core.app_delivery import AppDeliveryMixin
-from core.capabilities import AppIdentityService
-from core.delivery import DeliveryReceipt
-from core.dispatcher import Dispatcher
-from core.message import InboundBacklog
-from core.onebot import OneBotHttpSender
-from core.plugin_execution import PluginExecutionGate
-from core.router import CommandRouter
-from core.session import SessionManager
+from core.app import XiaoQingApp
+from core.channels.onebot.codec import decode_event
+from core.channels.onebot.transport import OneBotHttpSender
+from core.runtime.dispatcher import Dispatcher
+from core.runtime.identity import AppIdentityService
+from core.runtime.plugin_execution import PluginExecutionGate
+from core.sdk.delivery import DeliveryReceipt
+from core.sdk.router import CommandRouter
+from core.sdk.session import SessionManager
+from tests.helpers.app_test_support import attach_test_channel
+from tests.helpers.assertions import message_action, message_event
 from tests.helpers.server_test_support import StandaloneInboundServer
 
 
@@ -26,11 +27,11 @@ class TestMessageFlow:
     """Test complete message processing flow"""
 
     @pytest.fixture
-    def test_dispatcher(self, tmp_path: Path):
+    def test_dispatcher(self, tmp_path):
         """Create a test dispatcher with minimal setup"""
-        from core.config import ConfigManager
+        from core.app.config import ConfigManager
         from plugins.echo.main import handle
-        from tests.helpers.command_catalog_test_support import shipped_commands
+        from tests.helpers.plugin_manager_test_support import shipped_commands
 
         config_file  = tmp_path / "config.json"
         secrets_file = tmp_path / "secrets.json"
@@ -44,7 +45,7 @@ class TestMessageFlow:
             ),
             encoding="utf-8",
         )
-        secrets_file.write_text(json.dumps({"admin_user_ids": [12345]}), encoding="utf-8")
+        secrets_file.write_text(json.dumps({"admin_user_ids": ["qq:12345"]}), encoding="utf-8")
         config_manager  = ConfigManager(config_file, secrets_file)
         session_manager = SessionManager()
         router          = CommandRouter()
@@ -56,7 +57,14 @@ class TestMessageFlow:
         dispatcher = Dispatcher(
             router          = router,
             config_provider = config_manager,
-            plugin_registry=SimpleNamespace(get=Mock(return_value=None)),
+            plugin_registry = SimpleNamespace(
+                get=Mock(return_value=None),
+                provider={
+                    "default_chat": "smalltalk",
+                    "ambient_chat": "xiaoqing_chat",
+                    "url"         : "url_parser",
+                }.get,
+            ),
             identity_service = identity_service,
             build_context    = lambda *args, **kwargs: MagicMock(),
             semaphore        = asyncio.Semaphore(10),
@@ -65,7 +73,6 @@ class TestMessageFlow:
 
         return dispatcher, session_manager
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("command", "reply"),
@@ -90,14 +97,12 @@ class TestMessageFlow:
             "self_id"     : 11111,
         }
 
-        responses = await dispatcher.handle_event(event)
+        responses = await dispatcher.handle_event(decode_event(event, "qq"))
         assert len(responses) > 0
         assert reply in str(responses[0])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_command_handling(self, test_dispatcher):
-        """Test unknown command handling"""
         dispatcher, _ = test_dispatcher
 
         event = {
@@ -109,14 +114,12 @@ class TestMessageFlow:
             "self_id"     : 11111,
         }
 
-        responses = await dispatcher.handle_event(event)
+        responses = await dispatcher.handle_event(message_event(event))
         assert responses
         assert "未知命令" in str(responses)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_group_message_with_bot_mention(self, test_dispatcher):
-        """Test group message with @bot"""
         dispatcher, _ = test_dispatcher
 
         event = {
@@ -126,22 +129,20 @@ class TestMessageFlow:
             "group_id"    : 50001,
             "self_id"     : 11111,
             "message"     : [
-                {"type": "at", "data": {"qq": "11111"}},
+                {"type": "mention", "data": {"user_id": "11111"}},
                 {"type": "text", "data": {"text": " echo hello"}},
             ],
             "raw_message": "[@11111] echo hello",
         }
 
         unaddressed = {**event, "message": "echo hello", "raw_message": "echo hello"}
-        assert await dispatcher.handle_event(unaddressed) == []
-        responses = await dispatcher.handle_event(event)
+        assert await dispatcher.handle_event(message_event(unaddressed)) == []
+        responses = await dispatcher.handle_event(message_event(event))
         assert responses
         assert "hello" in str(responses)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ignore_self_message(self, test_dispatcher):
-        """Test that messages from self are ignored"""
         dispatcher, _ = test_dispatcher
 
         event = {
@@ -154,15 +155,13 @@ class TestMessageFlow:
             "raw_message" : "/echo hello",
         }
 
-        baseline = await dispatcher.handle_event({**event, "user_id": 12345})
+        baseline = await dispatcher.handle_event(message_event({**event, "user_id": 12345}))
         assert baseline and "hello" in str(baseline)
-        responses = await dispatcher.handle_event(event)
+        responses = await dispatcher.handle_event(message_event(event))
         assert len(responses) == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_non_message_event_ignored(self, test_dispatcher):
-        """Test that non-message events are ignored"""
         dispatcher, _ = test_dispatcher
 
         event = {
@@ -172,22 +171,17 @@ class TestMessageFlow:
             "group_id"   : 50001,
         }
 
-        responses = await dispatcher.handle_event(event)
+        responses = await dispatcher.handle_event(message_event(event))
         assert len(responses) == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("exit_word", ["退出", "取消", "exit", " QUIT ", "q"])
     async def test_dispatcher_with_session(self, test_dispatcher, exit_word):
-        """Test dispatcher interaction with session manager"""
         dispatcher, session_manager = test_dispatcher
 
         # Create an active session
         await session_manager.create(
-            user_id      = 12345,
-            group_id     = 50001,
-            plugin_name  = "test",
-            initial_data = {"step": 1},
+            user_id=12345, group_id=50001, plugin_name="test", initial_data={"step": 1}
         )
 
         # Verify session exists
@@ -212,26 +206,22 @@ class TestMessageFlow:
             "self_id"     : 11111,
         }
 
-        responses = await dispatcher.handle_event(event)
+        responses = await dispatcher.handle_event(message_event(event))
         assert responses and "session acknowledged" in str(responses)
         handler.assert_awaited_once()
 
         event["message"]     = [{"type": "text", "data": {"text": exit_word}}]
         event["raw_message"] = exit_word
-        await dispatcher.handle_event(event)
+        await dispatcher.handle_event(message_event(event))
         assert not await session_manager.exists(12345, 50001)
         handler.assert_awaited_once()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dispatcher_serializes_same_session_handler_transactions(self, test_dispatcher):
         """Two inbound events cannot lose a same-session update across an await."""
         dispatcher, session_manager = test_dispatcher
         await session_manager.create(
-            user_id      = 12345,
-            group_id     = 50001,
-            plugin_name  = "stateful",
-            initial_data = {"counter": 0},
+            user_id=12345, group_id=50001, plugin_name="stateful", initial_data={"counter": 0}
         )
 
         async def handle_session(request, _context):
@@ -255,27 +245,25 @@ class TestMessageFlow:
             "self_id"     : 11111,
         }
 
-        await asyncio.gather(dispatcher.handle_event(event), dispatcher.handle_event(event))
+        await asyncio.gather(
+            dispatcher.handle_event(message_event(event)),
+            dispatcher.handle_event(message_event(event)),
+        )
 
         session = await session_manager.peek(12345, 50001)
         assert session is not None
         assert session.get("counter") == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_failed_continuation_rolls_back_before_closing_original_session(
-        self,
-        test_dispatcher,
+        self, test_dispatcher
     ):
         """The close hook and cleanup never observe a handler's partial writes."""
 
         dispatcher, session_manager = test_dispatcher
         original_data = {"step": "ready", "nested": {"items": ["kept"]}}
         await session_manager.create(
-            user_id      = 12345,
-            group_id     = 50001,
-            plugin_name  = "stateful",
-            initial_data = original_data,
+            user_id=12345, group_id=50001, plugin_name="stateful", initial_data=original_data
         )
         close_snapshots: list[dict[str, object]] = []
 
@@ -288,17 +276,11 @@ class TestMessageFlow:
         async def close_session(request, _context):
             session = request.session
             close_snapshots.append(
-                {
-                    "step" : session.get("step"),
-                    "items": list(session.get("nested")["items"]),
-                }
+                {"step": session.get("step"), "items": list(session.get("nested")["items"])}
             )
 
         loaded = SimpleNamespace(
-            module=SimpleNamespace(
-                handle_session = handle_session,
-                close_session  = close_session,
-            ),
+            module=SimpleNamespace(handle_session=handle_session, close_session=close_session),
             execution_gate=None,
         )
         dispatcher.plugin_registry.get.side_effect = lambda name: (
@@ -314,18 +296,16 @@ class TestMessageFlow:
             "self_id"     : 11111,
         }
 
-        response = await dispatcher.handle_event(event)
+        response = await dispatcher.handle_event(message_event(event))
 
         assert response
         assert close_snapshots == [{"step": "ready", "items": ["kept"]}]
         assert await session_manager.peek(12345, 50001) is None
         assert original_data == {"step": "ready", "nested": {"items": ["kept"]}}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_failed_continuation_cleanup_does_not_delete_replacement_generation(
-        self,
-        test_dispatcher,
+        self, test_dispatcher
     ):
         """A replacement committed after failure wins over conditional cleanup."""
 
@@ -353,10 +333,7 @@ class TestMessageFlow:
 
         close_session = MagicMock()
         loaded        = SimpleNamespace(
-            module=SimpleNamespace(
-                handle_session = handle_session,
-                close_session  = close_session,
-            ),
+            module=SimpleNamespace(handle_session=handle_session, close_session=close_session),
             execution_gate=None,
         )
         dispatcher.plugin_registry.get.side_effect = lambda name: (
@@ -370,13 +347,10 @@ class TestMessageFlow:
             "message"     : "continue",
         }
 
-        dispatch_task = asyncio.create_task(dispatcher.handle_event(event))
+        dispatch_task = asyncio.create_task(dispatcher.handle_event(message_event(event)))
         await cleanup_waiting.wait()
         replacement = await session_manager.create(
-            12345,
-            50001,
-            "stateful",
-            {"step": "replacement"},
+            12345, 50001, "stateful", {"step": "replacement"}
         )
         allow_cleanup.set()
         response = await dispatch_task
@@ -389,18 +363,13 @@ class TestMessageFlow:
         assert current.get("step") == "replacement"
         close_session.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_plugin_gate_precedes_session_lock_to_avoid_abba_deadlock(
-        self,
-        test_dispatcher,
-    ):
+    async def test_plugin_gate_precedes_session_lock_to_avoid_abba_deadlock(self, test_dispatcher):
         dispatcher, session_manager = test_dispatcher
         await session_manager.create(12345, 50001, "stateful")
         gate = PluginExecutionGate("sequential", plugin_name="stateful")
         loaded = SimpleNamespace(
-            module=SimpleNamespace(handle_session=MagicMock()),
-            execution_gate=gate,
+            module=SimpleNamespace(handle_session=MagicMock()), execution_gate=gate
         )
         dispatcher.plugin_registry.get.side_effect = lambda name: (
             loaded if name == "stateful" else None
@@ -422,13 +391,12 @@ class TestMessageFlow:
             "group_id"    : 50001,
             "message"     : "continue",
         }
-        session_task = asyncio.create_task(dispatcher.handle_event(event))
+        session_task = asyncio.create_task(dispatcher.handle_event(message_event(event)))
         await asyncio.sleep(0)
 
         allow_command_delete.set()
         command_result, session_result = await asyncio.wait_for(
-            asyncio.gather(command_task, session_task),
-            timeout=1,
+            asyncio.gather(command_task, session_task), timeout=1
         )
 
         assert command_result is True
@@ -436,10 +404,9 @@ class TestMessageFlow:
         assert await session_manager.peek(12345, 50001) is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("retcode, expected_status", [(0, 200), (100, 500)])
 async def test_standard_http_event_reaches_real_action_api(
-    retcode, expected_status, unused_tcp_port
+    retcode, expected_status, unused_tcp_port, temp_app_root
 ):
     """本机双服务贯通上报、Action POST 和收据，验证协议边界。"""
     received  = []
@@ -459,32 +426,20 @@ async def test_standard_http_event_reaches_real_action_api(
     api_app = web.Application()
     api_app.router.add_post("/send_private_msg", action_api)
     async with TestServer(api_app) as upstream, ClientSession() as session:
-        app = AppDeliveryMixin()
-        app.ws_client = None
-        app.inbound_manager = None
-        app.inbound_backlog = InboundBacklog()
-        app.http_sender = OneBotHttpSender(str(upstream.make_url("")), "outgoing", session)
-        app._http_transport_is_trusted = lambda _: True
-        app._claim_inbound_event = Mock(return_value=True)
-        app._notify_outgoing_action_observers = AsyncMock()
-        receipt                               = DeliveryReceipt(
+        app                 = XiaoQingApp(temp_app_root)
+        adapter             = attach_test_channel(app)
+        adapter.http_sender = OneBotHttpSender(str(upstream.make_url("")), "outgoing", session)
+        receipt             = DeliveryReceipt(
             expected_actions = 1,
             commit           = lambda: callbacks.append("commit"),
             rollback         = lambda: callbacks.append("rollback"),
             unknown          = lambda: callbacks.append("unknown"),
         )
-        app._process_event = AsyncMock(
-            return_value={
-                "action": "send_private_msg",
-                "params": {
-                    "user_id": 123,
-                    "message": [{"type": "text", "data": {"text": "review"}}],
-                },
-                "_delivery_receipt": receipt,
-            }
+        app.channel_manager.process = AsyncMock(
+            return_value=message_action("review", user_id=123, receipt=receipt)
         )
         inbound = StandaloneInboundServer(
-            "127.0.0.1", unused_tcp_port, "incoming", app._handle_inbound_event
+            "127.0.0.1", unused_tcp_port, "incoming", adapter._handle_inbound_event
         )
         await inbound.start()
         try:

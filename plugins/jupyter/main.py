@@ -10,20 +10,15 @@ import uuid
 from dataclasses import dataclass
 from typing import Literal
 
-from core.interfaces import PluginContextProtocol
-from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import (
-    Segments,
-    bounded_external_text,
-    has_control_characters,
-    image_url,
-    segments,
-    text,
-)
-from core.public_errors import public_error_message
-from core.session import Session
+from core.sdk.delivery import command_result
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, image_url, segments, text
+from core.sdk.public_errors import public_error_message
+from core.sdk.session import Session
+from core.shared.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
+from core.shared.log import LogEvent
+from core.shared.text import bounded_external_text, has_control_characters
 
 from . import jupyter_manager
 from .jupyter_config import (
@@ -40,7 +35,7 @@ from .jupyter_config import (
     MIN_EXECUTION_TIMEOUT,
     REPL_SESSION_TIMEOUT,
 )
-from .jupyter_models import ExecutionResult
+from .jupyter_manager import ExecutionResult
 
 # 保留稳定的测试/扩展接缝；依赖可用状态始终从模块属性实时读取。
 JupyterKernelManager = jupyter_manager.JupyterKernelManager
@@ -72,13 +67,9 @@ _KERNEL_ACTIONS: dict[str, KernelAction] = {
     **dict.fromkeys({"help", "帮助", "-h", "?"}, "help"),
 }
 _TIMEOUT_OPTION = re.compile(
-    r"\A(?:-t|--timeout)(?:[ \t]+|=)([0-9]+(?:\.[0-9]+)?)(?:[ \t]|\Z)",
-    re.IGNORECASE | re.ASCII,
+    r"\A(?:-t|--timeout)(?:[ \t]+|=)([0-9]+(?:\.[0-9]+)?)(?:[ \t]|\Z)", re.IGNORECASE | re.ASCII
 )
-_TIMEOUT_TOKEN = re.compile(
-    r"\A(?:-t|--timeout)(?=[ \t=]|\Z)",
-    re.IGNORECASE | re.ASCII,
-)
+_TIMEOUT_TOKEN = re.compile(r"\A(?:-t|--timeout)(?=[ \t=]|\Z)", re.IGNORECASE | re.ASCII)
 
 HELP_TEXT = """📓 Jupyter 代码执行器
 
@@ -154,11 +145,7 @@ def _validate_code_text(value: object, *, prefix_allowance: int = 0) -> str:
         raise JupyterCommandError(
             f"代码不能超过 {MAX_CODE_CHARS} 字或 {MAX_CODE_BYTES // 1024} KiB"
         )
-    if has_control_characters(
-        value,
-        allow_formatting_whitespace = True,
-        include_c1                  = True,
-    ):
+    if has_control_characters(value, allow_formatting_whitespace=True, include_c1=True):
         raise JupyterCommandError("代码包含不允许的控制字符")
     return value
 
@@ -237,18 +224,11 @@ def _owner_key(context: PluginContextProtocol) -> str:
     principal = context.principal
     if principal.kind != "user":
         raise RuntimeError("Jupyter execution requires a user principal")
-    return (
-        f"user:{principal.user_id}:private"
-        if principal.group_id is None
-        else f"user:{principal.user_id}:group:{principal.group_id}"
-    )
+    return f"{principal.conversation_scope}:{principal.person_id}"
 
 
 def _build_result_segments(
-    result: ExecutionResult,
-    *,
-    header: str | None = None,
-    footer: str | None = None,
+    result: ExecutionResult, *, header: str | None = None, footer: str | None = None
 ) -> Segments:
     response: Segments = []
     if header:
@@ -268,7 +248,7 @@ def _build_result_segments(
         response.append(image_url(f"base64://{encoded}"))
     if footer:
         response.append(text(footer))
-    return response
+    return command_result(response, "completed" if result.success else "unknown")
 
 
 async def _audited_execute(
@@ -287,11 +267,7 @@ async def _audited_execute(
         if result.failure is not None:
             log.error(
                 LogEvent(
-                    operation,
-                    job_id  = job_id,
-                    status  = "error",
-                    payload = code,
-                    error   = result.failure,
+                    operation, job_id=job_id, status="error", payload=code, error=result.failure
                 )
             )
             result.error = public_error_message(
@@ -317,10 +293,12 @@ async def _handle_execute(args: str, context: PluginContextProtocol) -> Segments
 
     code, timeout = extract_code_and_timeout(args)
     if not code.strip():
-        return segments("请输入要执行的代码\n用法: /py print('hello')\n输入 /py help 查看帮助")
+        return command_result(
+            "请输入要执行的代码\n用法: /py print('hello')\n输入 /py help 查看帮助", "error"
+        )
     result = await _audited_execute(context, "execute", code, timeout)
     if isinstance(result, str):
-        return segments(result)
+        return command_result(result, "unknown")
     return _build_result_segments(result)
 
 
@@ -350,7 +328,7 @@ async def _handle_kernel(action: KernelAction, context: PluginContextProtocol) -
             await to_thread_owned(manager.shutdown_kernel)
             success_text = "⚫ 内核已关闭"
         log.info(LogEvent(f"kernel.{action}", job_id=job_id, status="succeeded"))
-        return segments(success_text)
+        return command_result(success_text)
     except Exception as exc:
         log.error(
             LogEvent(
@@ -361,7 +339,7 @@ async def _handle_kernel(action: KernelAction, context: PluginContextProtocol) -
             )
         )
         if action == "shutdown":
-            return segments("⚠️ 内核关闭状态无法确认，实例已隔离")
+            return command_result("⚠️ 内核关闭状态无法确认，实例已隔离", "unknown")
         raise
 
 
@@ -413,7 +391,7 @@ async def _start_repl_session(context: PluginContextProtocol) -> Segments:
     existing = await context.get_session()
     if existing is not None:
         if existing.plugin_name != PLUGIN_NAME:
-            return segments(OTHER_SESSION_TEXT)
+            return command_result(OTHER_SESSION_TEXT, "error")
         try:
             state = _load_repl_state(existing)
         except InvalidReplState as exc:
@@ -421,18 +399,18 @@ async def _start_repl_session(context: PluginContextProtocol) -> Segments:
             log.warning(LogEvent("repl.state", status="discarded", error=exc))
         else:
             tail = "\n".join(state.lines[-5:]) if state.lines else "（空）"
-            return segments(
+            return command_result(
                 "📝 你已在 Jupyter REPL 会话中\n"
                 f"当前缓冲区（最后 5 行）:\n{_code_preview(tail)}\n\n"
-                "继续输入代码，或输入 run/show/clear；发送「退出」结束会话"
+                "继续输入代码，或输入 run/show/clear；发送「退出」结束会话",
+                "error",
             )
 
     await context.create_session(
-        initial_data = {"code_buffer": [], "execution_count": 0},
-        timeout      = REPL_SESSION_TIMEOUT,
+        initial_data={"code_buffer": [], "execution_count": 0}, timeout=REPL_SESSION_TIMEOUT
     )
     log.info(LogEvent("repl.start", job_id=uuid.uuid4().hex, status="succeeded"))
-    return segments(
+    return command_result(
         "📝 Jupyter REPL 已启动\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "直接输入代码；run 执行，show 查看，clear 清空\n"
@@ -442,9 +420,7 @@ async def _start_repl_session(context: PluginContextProtocol) -> Segments:
 
 
 async def _execute_repl_buffer(
-    state: ReplState,
-    session: Session,
-    context: PluginContextProtocol,
+    state: ReplState, session: Session, context: PluginContextProtocol
 ) -> Segments:
     if not state.code.strip():
         return segments("⚠️ 缓冲区为空，请先输入代码")
@@ -514,7 +490,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             if main_action == "help":
                 return segments(HELP_TEXT)
             if not _dependencies_available():
-                return segments(DEPENDENCY_TEXT)
+                return command_result(DEPENDENCY_TEXT, "error")
             if main_action == "repl":
                 return await _start_repl_session(context)
             return await _handle_execute(request.args, context)
@@ -523,11 +499,11 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             if kernel_action == "help":
                 return segments(KERNEL_HELP_TEXT)
             if not _dependencies_available():
-                return segments(DEPENDENCY_TEXT)
+                return command_result(DEPENDENCY_TEXT, "error")
             return await _handle_kernel(kernel_action, context)
-        return segments("未知 Jupyter 命令")
+        return command_result("未知 Jupyter 命令", "error")
     except JupyterCommandError as exc:
-        return segments(str(exc))
+        return command_result(str(exc), "error")
 
 
 async def shutdown(context: PluginContextProtocol) -> None:

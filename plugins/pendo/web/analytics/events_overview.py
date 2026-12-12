@@ -61,9 +61,7 @@ class _OverviewEvent:
 
 
 def _parse_range(
-    start_date: str,
-    end_date: str,
-    user_timezone: ZoneInfo,
+    start_date: str, end_date: str, user_timezone: ZoneInfo
 ) -> tuple[datetime, datetime]:
     """解析必填闭区间，不用主机当前时间掩盖空值或非法值。"""
 
@@ -79,12 +77,7 @@ def _parse_range(
     return range_start, range_end
 
 
-def _normalize_filters(
-    keyword: str,
-    category: str,
-    kind: str,
-    reminder: str,
-) -> _EventFilters:
+def _normalize_filters(keyword: str, category: str, kind: str, reminder: str) -> _EventFilters:
     """清理文本筛选，并拒绝前端约定之外的枚举值。"""
 
     normalized_kind     = kind.strip().lower()
@@ -124,11 +117,7 @@ def list_event_categories(db: Database, owner_id: str) -> list[str]:
     return [str(row["category"]) for row in rows]
 
 
-def _event_matches_keyword(
-    event: EventItem,
-    keyword: str,
-    collection: JsonObject | None,
-) -> bool:
+def _event_matches_keyword(event: EventItem, keyword: str, collection: JsonObject | None) -> bool:
     """在叶子日程和所属集合的可搜索文本中匹配关键词。"""
 
     if not keyword:
@@ -140,9 +129,7 @@ def _event_matches_keyword(
 
 
 def _select_events(
-    events: list[EventItem],
-    collections_by_id: dict[str, JsonObject],
-    filters: _EventFilters,
+    events: list[EventItem], collections_by_id: dict[str, JsonObject], filters: _EventFilters
 ) -> list[EventWithCollection]:
     """先应用不依赖提醒日志的廉价筛选，减少后续批量读取量。"""
 
@@ -160,10 +147,7 @@ def _select_events(
     return selected
 
 
-def _build_reminder_rows(
-    event: EventItem,
-    reminder_logs: Iterable[JsonObject],
-) -> list[JsonObject]:
+def _build_reminder_rows(event: EventItem, reminder_logs: Iterable[JsonObject]) -> list[JsonObject]:
     """合并计划提醒和发送日志；未写日志的提醒保持待发送状态。"""
 
     log_map = {str(log["remind_time"]): log for log in reminder_logs if log.get("remind_time")}
@@ -223,11 +207,9 @@ def _event_matches_reminder(summary: _ReminderSummary, reminder: str) -> bool:
         return summary.total > 0
     if reminder == "none":
         return summary.total == 0
-    return {
-        "pending"  : summary.pending,
-        "sent"     : summary.sent,
-        "confirmed": summary.confirmed,
-    }.get(reminder, 0) > 0
+    return {"pending": summary.pending, "sent": summary.sent, "confirmed": summary.confirmed}.get(
+        reminder, 0
+    ) > 0
 
 
 def _prepare_overview_events(
@@ -242,8 +224,7 @@ def _prepare_overview_events(
     """批量读取日志后，完成提醒筛选和时间轴展开。"""
 
     logs_by_event = db.get_reminder_logs_by_item_ids(
-        owner_id,
-        [event.id for event, _collection in selected],
+        owner_id, [event.id for event, _collection in selected]
     )
     prepared: list[_OverviewEvent] = []
     for event, collection in selected:
@@ -275,9 +256,7 @@ def _prepare_overview_events(
 
 
 def _build_calendar_views(
-    events: list[_OverviewEvent],
-    range_start_day: date,
-    range_end_day: date,
+    events: list[_OverviewEvent], range_start_day: date, range_end_day: date
 ) -> tuple[dict[str, JsonObject], list[JsonObject]]:
     """一次遍历生成日历格和有内容的时间线日期。"""
 
@@ -297,11 +276,7 @@ def _build_calendar_views(
             items                  = cast(list[JsonObject], calendar["items"])
             if len(items) < 3:
                 items.append(
-                    {
-                        "event_id": event.id,
-                        "kind"    : event.kind,
-                        "label"   : event.title or "无标题",
-                    }
+                    {"event_id": event.id, "kind": event.kind, "label": event.title or "无标题"}
                 )
             timeline_days.setdefault(day, []).extend(
                 {
@@ -345,9 +320,7 @@ def build_events_overview(  # noqa: PLR0913 - 参数对应稳定的 HTTP 查询�
     range_start, range_end = _parse_range(start_date, end_date, user_timezone)
     filters      = _normalize_filters(keyword, category, kind, reminder)
     range_events = db.get_events_for_range(
-        owner_id,
-        range_start.isoformat(timespec="seconds"),
-        range_end.isoformat(timespec="seconds"),
+        owner_id, range_start.isoformat(timespec="seconds"), range_end.isoformat(timespec="seconds")
     )
     collection_ids = [
         event.event_collection_id for event in range_events if event.event_collection_id is not None
@@ -364,9 +337,7 @@ def build_events_overview(  # noqa: PLR0913 - 参数对应稳定的 HTTP 查询�
         user_timezone,
     )
     calendar_days, timeline_days = _build_calendar_views(
-        events,
-        range_start.date(),
-        range_end.date(),
+        events, range_start.date(), range_end.date()
     )
 
     return {
@@ -458,9 +429,7 @@ def _collection_detail(collection: JsonObject, children: list[EventItem]) -> Jso
 
 
 def build_event_collection_detail(
-    db: Database,
-    owner_id: str,
-    collection_id: str,
+    db: Database, owner_id: str, collection_id: str
 ) -> JsonObject | None:
     """返回集合头及节点列表，不为列表页计算未使用的提醒和时间轴。"""
 

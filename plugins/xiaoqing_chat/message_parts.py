@@ -1,6 +1,6 @@
 """结构化消息片段（parts）的规范化、合并，以及与 content/media_items 视图的互相转换。
 
-parts 是聊天记录的唯一事实来源，也是唯一落盘的形式；媒体片段保留哈希、QQ face id、
+parts 是聊天记录的唯一事实来源，也是唯一落盘的形式；媒体片段保留哈希、内置表情 ID、
 文件路径等结构化字段。``StoredMessage`` 另从 parts 派生出 ``content``（媒体位置换成
 ``[[xc_media_N]]`` 占位符的正文）和 ``media_items``（压缩后的媒体引用）供调用方读取，
 这两个视图由 ``message_parts_to_content`` 生成，``build_message_parts`` 反向把它们还原成
@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from core.plugin_base import resolve_bot_name
+from core.sdk.plugin_base import resolve_bot_name
 
 from .media_registry import (
     MEDIA_PLACEHOLDER_RE,
@@ -28,7 +28,7 @@ from .media_registry import (
 if TYPE_CHECKING:
     from .memory.memory import StoredMessage
 
-_MEDIA_KINDS = frozenset({"image", "emoji", "qq_face"})
+_MEDIA_KINDS = frozenset({"image", "emoji", "builtin_sticker"})
 
 
 def clip_text(text: str, max_chars: int) -> str:
@@ -113,21 +113,13 @@ def _normalize_media_items(values: Sequence[dict[str, Any]] | None) -> list[dict
 
 
 def _resolve_media_items(
-    media_items: Sequence[dict[str, Any]] | None,
-    *,
-    store: Any | None = None,
+    media_items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> list[dict[str, Any]]:
     normalized_items = _normalize_media_items(media_items)
-    return cast(
-        list[dict[str, Any]],
-        resolve_registered_media_items(normalized_items, store=store),
-    )
+    return cast(list[dict[str, Any]], resolve_registered_media_items(normalized_items, store=store))
 
 
-def _append_media_part(
-    parts: list[dict[str, Any]],
-    item: dict[str, Any],
-) -> None:
+def _append_media_part(parts: list[dict[str, Any]], item: dict[str, Any]) -> None:
     media_part = _normalize_media_part(item)
     if media_part is not None:
         parts.append(media_part)
@@ -157,10 +149,7 @@ def reply_media_insert_index(parts: Sequence[dict[str, Any]]) -> int:
     return meaningful_text_indexes[existing_media_count] + 1
 
 
-def insert_or_merge_media_part(
-    parts: list[dict[str, Any]],
-    media_part: dict[str, Any],
-) -> None:
+def insert_or_merge_media_part(parts: list[dict[str, Any]], media_part: dict[str, Any]) -> None:
     normalized_media = _normalize_media_part(media_part)
     if normalized_media is None:
         return
@@ -197,8 +186,7 @@ def insert_or_merge_media_part(
 
 
 def merge_reply_media_parts(
-    base_parts: Sequence[dict[str, Any]] | None,
-    media_parts: Sequence[dict[str, Any]] | None,
+    base_parts: Sequence[dict[str, Any]] | None, media_parts: Sequence[dict[str, Any]] | None
 ) -> tuple[dict[str, Any], ...]:
     parts = [dict(part) for part in normalize_message_parts(base_parts)]
 
@@ -250,8 +238,7 @@ def build_text_message_parts(text: Any) -> tuple[dict[str, Any], ...]:
 
 
 def template_with_fallback_placeholders(
-    template: str,
-    media_items: Sequence[dict[str, Any]] | None,
+    template: str, media_items: Sequence[dict[str, Any]] | None
 ) -> str:
     normalized = str(template or "").strip()
     items      = _normalize_media_items(media_items)
@@ -264,10 +251,7 @@ def template_with_fallback_placeholders(
 
 
 def build_message_parts_from_template(
-    template: str,
-    media_items: Sequence[dict[str, Any]] | None,
-    *,
-    store: Any | None = None,
+    template: str, media_items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> tuple[dict[str, Any], ...]:
     resolved_items = _resolve_media_items(media_items, store=store)
     normalized_template = template_with_fallback_placeholders(template, resolved_items)
@@ -303,10 +287,7 @@ def build_message_parts_from_template(
 
 
 def build_message_parts(
-    content: str,
-    media_items: Sequence[dict[str, Any]] | None,
-    *,
-    store: Any | None = None,
+    content: str, media_items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> tuple[dict[str, Any], ...]:
     resolved_items = _resolve_media_items(media_items, store=store)
     raw_text = str(content or "")
@@ -378,9 +359,7 @@ def parts_to_template_and_media(
 
 
 def render_message_parts(
-    parts: Sequence[dict[str, Any]] | None,
-    *,
-    store: Any | None = None,
+    parts: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> str:
     # 渲染使用完整元数据：注册表缺少描述时，消息自身记录的画面摘要仍然可见。
     content, media_items = parts_to_template_and_media(parts)
@@ -394,11 +373,7 @@ def render_stored_message(message: Any, *, store: Any | None = None) -> str:
     return render_message_parts(message.parts, store=store)
 
 
-def render_dialogue(
-    messages: Sequence[StoredMessage],
-    *,
-    bot_name: str,
-) -> str:
+def render_dialogue(messages: Sequence[StoredMessage], *, bot_name: str) -> str:
     """把消息序列渲染为便于阅读的对话文本。"""
     lines: list[str] = []
     for msg in messages[-30:]:

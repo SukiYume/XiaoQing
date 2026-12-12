@@ -35,7 +35,7 @@ python -m pip install -e ".[plugins]"
 2. 发送 `/tw_fetch`。小青会说明抓取已经开始，完成后再通知结果。
 3. 收到成功通知后，发送 `/twimg`。
 
-每天 03:00 会自动抓取一次，时间按 `config.timezone`（默认 `Asia/Shanghai`）计。自动抓取只更新缓存，不直接发送 QQ 消息。
+每天 03:00 会自动抓取一次，时间按 `config.timezone`（默认 `Asia/Shanghai`）计。自动抓取只更新缓存，不直接发送消息。
 
 手动与定时抓取共用一个后台任务。已有任务正在运行时，后来的手动请求会等同一次抓取完成，再分别通知各自的会话。这样不会重复翻页和下载。
 
@@ -84,14 +84,14 @@ API 请求会使用这里的认证头、Cookie 和代理。下载图片时使用
 
 ## 主动素材
 
-想让小青在聊天中分享抓到的新图，可以在 `config/config.json` 的 `plugins.twitter.offer_scopes` 中列出主动素材账本。`u<QQ号>` 表示一个人，`g<群号>` 表示一个群。默认 `[]` 不递：
+想让小青在聊天中分享抓到的新图，可以在 `config/config.json` 的 `plugins.twitter.offer_scopes` 中列出主动素材账本。`u-2-qq-gezdg` 表示一个人，`g-2-qq-gq2tm` 表示一个群。默认 `[]` 不递：
 
 ```json
 {
   "plugins": {
     "twitter": {
       "offer_scopes": [
-        "u123456789"
+        "u-2-qq-gezdgnbvgy3tqoi"
       ]
     }
   }

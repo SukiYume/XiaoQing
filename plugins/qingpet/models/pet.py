@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import ClassVar, cast
 
+from ..utils import utc_now
 from ..utils.constants import (
     DEFAULT_DRESS_ITEMS,
     MAX_STAT_VALUE,
@@ -11,7 +12,6 @@ from ..utils.constants import (
     PetStage,
     PetStatus,
 )
-from ..utils.time import utc_now
 
 _STAT_FIELDS = ("hunger", "mood", "clean", "energy", "health")
 

@@ -54,9 +54,7 @@ def read_training_csv(path: str | Path) -> pd.DataFrame:
 
 
 def best_fbeta_threshold(
-    y_true: np.ndarray,
-    y_score: np.ndarray,
-    beta: float = 1.0,
+    y_true: np.ndarray, y_score: np.ndarray, beta: float = 1.0
 ) -> tuple[float, float]:
     """返回精确率召回率曲线上 F-beta 最大点的阈值和分数。"""
 
@@ -82,9 +80,7 @@ def best_fbeta_threshold(
         return 0.5, 0.0
     beta_squared = beta * beta
     scores       = ((1 + beta_squared) * precision[:-1] * recall[:-1]) / np.clip(
-        (beta_squared * precision[:-1]) + recall[:-1],
-        1e-12,
-        None,
+        (beta_squared * precision[:-1]) + recall[:-1], 1e-12, None
     )
     if np.all(np.isnan(scores)):
         return 0.5, 0.0

@@ -6,7 +6,6 @@ import asyncio
 import json
 import sqlite3
 from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,10 +15,10 @@ from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.services.db import Database
 from plugins.pendo.utils import time_utils
-from tests.helpers.pendo_test_support import freeze_pendo_clock
+from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item
 
 
-def test_existing_operation_logs_are_migrated_without_losing_rows(tmp_path: Path) -> None:
+def test_existing_operation_logs_are_migrated_without_losing_rows(tmp_path):
     db_path = tmp_path / "pendo-operation-migration.db"
     conn    = sqlite3.connect(db_path)
     conn.execute(
@@ -57,18 +56,10 @@ def test_existing_operation_logs_are_migrated_without_losing_rows(tmp_path: Path
         db.cleanup()
 
 
-def test_undo_edit_marks_source_and_appends_audit_record(db) -> None:
+def test_undo_edit_marks_source_and_appends_audit_record(db):
     owner_id = "u-undo-edit-audit"
     item_id  = "note-undo-edit-audit"
-    db.insert_item(
-        {
-            "id"      : item_id,
-            "owner_id": owner_id,
-            "type"    : "note",
-            "title"   : "旧标题",
-            "content" : "正文",
-        }
-    )
+    insert_item(db, owner_id, "note", "旧标题", id=item_id, content="正文")
     assert db.update_item(
         item_id,
         {"title": "新标题"},
@@ -135,11 +126,7 @@ def test_cross_client_edits_undo_in_order_with_versions(db, kind, fields):
         item_id,
         {"title": "聊天修改"},
         owner,
-        operation_log={
-            "user_id"  : owner,
-            "action"   : f"edit_{kind}",
-            "item_type": kind,
-        },
+        operation_log={"user_id": owner, "action": f"edit_{kind}", "item_type": kind},
     )
     update_item(item_id, ItemUpdate(title="Web 修改", version=1), owner, db)
     assert db.undo_edit(owner)["status"] == "success"
@@ -151,26 +138,19 @@ def test_cross_client_edits_undo_in_order_with_versions(db, kind, fields):
 
 def test_undo_preserves_a_later_write_without_an_edit_log(db):
     owner, item_id = "undo-protected", "note-protected"
-    db.insert_item({"id": item_id, "owner_id": owner, "type": "note", "title": "原始"})
+    insert_item(db, owner, "note", "原始", id=item_id)
     db.update_item(
         item_id,
         {"title": "聊天修改"},
         owner,
-        operation_log={
-            "user_id"  : owner,
-            "action"   : "edit_note",
-            "item_type": "note",
-        },
+        operation_log={"user_id": owner, "action": "edit_note", "item_type": "note"},
     )
     db.update_item(item_id, {"title": "导入后的最新内容"}, owner)
     assert db.undo_edit(owner)["status"] == "error"
     assert db.get_item(item_id, owner).title == "导入后的最新内容"
 
 
-def test_latest_undoable_operation_uses_log_id_for_same_second(
-    db,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_latest_undoable_operation_uses_log_id_for_same_second(db, monkeypatch):
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, tzinfo=UTC), time_utils)
     db.log_operation("edit-last", "delete", "event", "event-a")
     db.log_operation("edit-last", "edit_note", "note", "note-a")
@@ -181,16 +161,14 @@ def test_latest_undoable_operation_uses_log_id_for_same_second(
     assert db.get_latest_undoable_operation("delete-last")["type"] == "delete"
 
 
-def test_rrule_generation_stops_iterating_at_the_configured_bound() -> None:
+def test_rrule_generation_stops_iterating_at_the_configured_bound():
     """无界重复规则只返回配置上限内的实例。"""
     from plugins.pendo.config import PendoConfig
 
     start = datetime(2030, 1, 2, 9, 0)
 
     instances = EventHandler._expand_recurring_instances(
-        "FREQ=DAILY",
-        start,
-        datetime(2030, 1, 1, 9, 0),
+        "FREQ=DAILY", start, datetime(2030, 1, 1, 9, 0)
     )
 
     assert len(instances) == PendoConfig.EVENT_MAX_RRULE_COUNT
@@ -200,15 +178,8 @@ def test_rrule_generation_stops_iterating_at_the_configured_bound() -> None:
 def test_undo_delete_restores_owner_category_batch_and_audit(db, kind, category):
     owner = "u-undo-batch"
     for item_id, user in (("first", owner), ("next", owner), ("unrelated", "other")):
-        db.insert_item(
-            {
-                "id"      : item_id,
-                "owner_id": user,
-                "type"    : kind,
-                "category": category,
-                "title"   : f"标题-{item_id}",
-                "content" : "正文",
-            }
+        insert_item(
+            db, user, kind, f"标题-{item_id}", id=item_id, category=category, content="正文"
         )
 
     delete = TaskHandler(db).delete_task if kind == "task" else NoteHandler(db).delete_note
@@ -260,21 +231,20 @@ def test_undo_delete_restores_event_collection_and_children_from_log(db):
         ("coll-undo_m01", 1, "提审", "2030-05-01T10:00:00"),
         ("coll-undo_m02", 2, "上线", "2030-05-02T18:00:00"),
     ):
-        db.insert_item(
-            {
-                "id"                   : item_id,
-                "owner_id"             : owner_id,
-                "type"                 : "event",
-                "title"                : title,
-                "category"             : "项目",
-                "start_time"           : start_time,
-                "event_role"           : "multi_node_child",
-                "event_collection_id"  : "coll-undo",
-                "event_collection_kind": "multi_node",
-                "event_index"          : index,
-                "created_at"           : "2026-04-30T09:00:00",
-                "updated_at"           : "2026-04-30T09:00:00",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "event",
+            title,
+            id                    = item_id,
+            category              = "项目",
+            start_time            = start_time,
+            event_role            = "multi_node_child",
+            event_collection_id   = "coll-undo",
+            event_collection_kind = "multi_node",
+            event_index           = index,
+            created_at            = "2026-04-30T09:00:00",
+            updated_at            = "2026-04-30T09:00:00",
         )
 
     assert db.delete_event_collection("coll-undo", owner_id, cascade=True) is True
@@ -321,13 +291,7 @@ def test_schema_migrations_are_versioned_and_idempotent(db):
     conn.executemany(
         "INSERT INTO items (id, type, created_at, updated_at, owner_id, weather) VALUES (?, ?, ?, ?, 'u1', ?)",
         [
-            (
-                "d-sunny",
-                "diary",
-                "2026-01-01T00:00:00+00:00",
-                "2026-01-01T00:00:00+00:00",
-                "☀️ 晴",
-            ),
+            ("d-sunny", "diary", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", "☀️ 晴"),
             (
                 "d-cloudy",
                 "diary",
@@ -342,13 +306,7 @@ def test_schema_migrations_are_versioned_and_idempotent(db):
                 "2026-01-03T00:00:00+00:00",
                 "☀️ 大晴天",
             ),
-            (
-                "d-plain",
-                "diary",
-                "2026-01-04T00:00:00+00:00",
-                "2026-01-04T00:00:00+00:00",
-                "雨",
-            ),
+            ("d-plain", "diary", "2026-01-04T00:00:00+00:00", "2026-01-04T00:00:00+00:00", "雨"),
         ],
     )
     conn.commit()
@@ -356,34 +314,27 @@ def test_schema_migrations_are_versioned_and_idempotent(db):
     weather = dict(
         db.get_connection().execute("SELECT id, weather FROM items WHERE id LIKE 'd-%'").fetchall()
     )
-    assert weather == {
-        "d-sunny" : "晴",
-        "d-cloudy": "多云",
-        "d-custom": "☀️ 大晴天",
-        "d-plain" : "雨",
-    }
+    assert weather == {"d-sunny": "晴", "d-cloudy": "多云", "d-custom": "☀️ 大晴天", "d-plain": "雨"}
 
 
-@pytest.mark.asyncio
-async def test_event_and_reminder_lists_show_the_matching_collection_titles(db) -> None:
+async def test_event_and_reminder_lists_show_the_matching_collection_titles(db):
     owner = "u-event-range"
     for day, title in ((1, "项目甲"), (2, "项目乙"), (3, "项目丙")):
         when       = f"2030-01-{day:02}T10:00:00"
         collection = db.create_event_collection(
             {"owner_id": owner, "kind": "multi_node", "title": title, "start_time": when}
         )
-        db.insert_item(
-            {
-                "owner_id"             : owner,
-                "type"                 : "event",
-                "title"                : "检查点",
-                "event_collection_id"  : collection,
-                "event_role"           : "multi_node_child",
-                "event_collection_kind": "multi_node",
-                "event_index"          : 1,
-                "start_time"           : when,
-                "remind_times"         : [when],
-            }
+        insert_item(
+            db,
+            owner,
+            "event",
+            "检查点",
+            event_collection_id   = collection,
+            event_role            = "multi_node_child",
+            event_collection_kind = "multi_node",
+            event_index           = 1,
+            start_time            = when,
+            remind_times          = [when],
         )
     handler = EventHandler(db, SimpleNamespace(), SimpleNamespace())
     for listing in (handler.list_events, handler.list_reminders):

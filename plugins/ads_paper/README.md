@@ -155,7 +155,7 @@ SciX 接口不会返回部分出版商的摘要，例如 Springer Nature 各刊�
 
 设置作者身份、研究主题或截稿日期后，小青可以在私聊中提醒你临近的截稿日期，也可以聊起新引用和相关论文。定时任务 `ads_paper_offers` 每天 09:00 执行，时间使用 Bot 配置的时区。它使用 `silent` 模式，只把素材放进账本，不会直接发消息。
 
-素材只会放进你的私聊账本 `u<QQ号>`，不会放进群账本：
+素材只会放进你的私聊账本 `u-2-qq-gezdg`，不会放进群账本：
 
 | 种类 `kind` | 查找内容 | `dedupe_key` | 重要度 `importance` | 主题标签 `tags` | 时间 |
 |---|---|---|---|---|---|
@@ -224,12 +224,12 @@ Core 默认最多等待这次任务 60 秒。超时后，还没查完的论文�
 
 | 文件 | 内容 |
 |---|---|
-| `paper_notes.json` | 每位 QQ 用户自己的论文笔记 |
+| `paper_notes.json` | 每位用户自己的论文笔记 |
 | `writing_ideas.json` | 写作灵感 |
 | `research_topics.json` | 每日推荐使用的研究主题 |
 | `deadlines.json` | 截稿日期，以及尚未完成的提醒撤回 |
 | `author_identities.json` | 每个人的 SciX 作者身份，使用 ORCID 或作者名 |
-| `references_<user_id>.bib` | 个人 BibTeX 文献库 |
+| `references_<owner_scope>.bib` | 个人 BibTeX 文献库 |
 
 > [!WARNING]
 > 在私聊中使用 `/xc 重置` 时，Core 会通过 `plugin.json` 中的 `forget` 删除你的作者身份和研究主题。笔记、写作灵感、截稿日期和文献库会保留。重置后要继续接收新引用和相关论文，需要重新设置作者身份和研究主题。

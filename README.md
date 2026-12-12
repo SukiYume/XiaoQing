@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>快逃科学技术研究院的 QQ 助手</strong><br>
+  <strong>快逃科学技术研究院的多通道助手</strong><br>
   会聊天、记事、查论文和管日程，装上插件还能学会更多事。
 </p>
 
@@ -24,16 +24,18 @@
 
 ## 项目简介
 
-你可以在 QQ 私聊或群里和小青聊天。她看得懂图片，也会记住聊过的事，还能帮你查论文、记待办和管理日程。这些功能都由插件提供，仓库里有 36 个插件，其中 `example_source` 是给开发者参考的示例，默认不加载。
+小青可以通过 QQ、Telegram 或自定义 HTTP / WebSocket 客户端和你聊天。她看得懂图片，也会记住聊过的事，还能帮你查论文、记待办和管理日程。这些功能都由插件提供，仓库里有 36 个插件，其中 `example_source` 是给开发者参考的示例，默认不加载。
 
-连接 QQ 的工作由 OneBot 完成，NapCatQQ 就是一种 OneBot 实现。你发出的消息会这样走一圈：
+每个通道都可以单独运行。用 `/link` 认领账号后，各端共享私聊记忆和主账号权限。即时回复回到发起端，个人定时推送发往签发认领码的主账号。副账号已有个人数据时，先核对清单，再使用 `/link <code> --merge` 确认合并。详见[多通道配置与认领](docs/06-configuration.md)。
+
+在 `ai.models` 统一定义模型，在 `ai.chains` 复用主备顺序，各插件按名称选择。详见 [AI 配置](docs/06-configuration.md#aivlm-注册表)和[通道开发](docs/02-architecture.md#开发新通道)。
 
 ```mermaid
 flowchart LR
-    A["你的 QQ 消息"] --> B["OneBot"]
+    A["QQ / Telegram / HTTP / WS"] --> B["通道适配器"]
     B --> C["XiaoQing Core 选择插件"]
     C --> D["插件处理"]
-    D --> E["OneBot 发回 QQ"]
+    D --> E["原通道回信"]
 ```
 
 | 你想做的事 | 从这里开始 |
@@ -51,7 +53,7 @@ flowchart LR
 
 下面先让小青在本机回复第一条消息。这一步不需要 AI 密钥，所以出问题时，你可以专心检查 OneBot 的连接。
 
-开始前，请准备好 Python 3.11 或更高版本，以及一个 OneBot v11 实现，例如 [NapCatQQ](https://github.com/NapNeko/NapCatQQ)。以下步骤假设它和小青在同一台机器上。
+以下步骤以 QQ 为例。请准备好 Python 3.11 或更高版本，以及一个 OneBot v11 实现，例如 [NapCatQQ](https://github.com/NapNeko/NapCatQQ)。以下步骤假设它和小青在同一台机器上。
 
 ### 1. 安装并创建配置
 
@@ -67,12 +69,14 @@ cp config/secrets.json.example config/secrets.json
 
 ### 2. 填写配置
 
-1. 打开 `config/config.json`，把 `default_group_ids` 改成 `[]`。定时任务没有单独指定群时，会发到这里列出的群。测试通过后，你可以再填入自己的群号。
-2. 打开 `config/secrets.json`，把 `inbound_token` 改成一段随机字符串，再把你的 QQ 号填进 `admin_user_ids`。
+1. 打开 `config/config.json`，把 `channels.qq.default_group_ids` 改成 `[]`。定时任务没有单独指定群时，会发到这里列出的群。测试通过后，你可以再填入自己的群号。
+2. 打开 `config/secrets.json`，把 `channels.qq.inbound_token` 改成一段随机字符串，再将完整账号（如 `qq:123456789`）填进 `admin_user_ids`。
+
+已有数据的实例请在启动前完成[离线地址迁移](docs/06-configuration.md#地址格式和已有实例升级)。
 
 ### 3. 连接 OneBot
 
-1. **让小青能发消息**：启用 OneBot 的 HTTP API，监听 `127.0.0.1:11001`。如果你给它设了 access token，请在 `config/secrets.json` 的 `onebot_token` 里填入相同的值。
+1. **让小青能发消息**：启用 OneBot 的 HTTP API，监听 `127.0.0.1:11001`。如果你给它设了 access token，请在 `config/secrets.json` 的 `channels.qq.onebot_token` 里填入相同的值。
 2. **让小青能收消息**：在 OneBot 的 HTTP 事件上报中填写 `http://127.0.0.1:12000/event`，并添加请求头 `Authorization: Bearer <inbound_token>`。把 `<inbound_token>` 换成上一步设置的字符串。
 
 ### 4. 启动并测试
@@ -92,7 +96,7 @@ python main.py
 | 位置 | 里面有什么 |
 | --- | --- |
 | `config/config.json` | 连接地址、命令前缀、默认群、日志、模型路由和插件设置 |
-| `config/secrets.json` | 收发消息用的 token、管理员 QQ 号和各项服务的密钥 |
+| `config/secrets.json` | 收发消息用的 token、跨通道管理员账号和各项服务的密钥 |
 | `data/<插件名>/` | 插件默认在这里保存数据。迁移或备份前，请先看对应插件的说明 |
 | `logs/xiaoqing.log` | 默认的运行日志。报错回复里有请求 ID 时，可以用它找到对应记录 |
 

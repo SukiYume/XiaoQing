@@ -10,9 +10,9 @@ if TYPE_CHECKING:
     from .runtime_state import ChatRuntime
 
 from .constants import REPLY_RATE_WINDOW_SECONDS, UNKNOWN_WORDS_MAX
+from .life.schedule import describe_now
 from .memory.memory import is_conversation_reply
 from .message_parts import render_stored_message
-from .utils.wall_clock import describe_now
 
 
 def _context_overlap(query: str, description: str) -> int:
@@ -68,9 +68,7 @@ def knowledge_context(runtime: ChatRuntime, state, text: str) -> str:
     if not runtime.cfg.knowledge.enable_knowledge or runtime.cfg.knowledge.top_k <= 0:
         return ""
     kb_items = state.memory_db.query_knowledge(
-        text,
-        top_k     = runtime.cfg.knowledge.top_k,
-        min_score = runtime.cfg.memory.min_score,
+        text, top_k=runtime.cfg.knowledge.top_k, min_score=runtime.cfg.memory.min_score
     )
     if not kb_items:
         return ""
@@ -140,7 +138,7 @@ def tool_status_context(state, bot_name: str, chat_id: str, event: dict[str, Any
         now - stamp < REPLY_RATE_WINDOW_SECONDS for stamp in state.get_reply_timestamps(chat_id)
     )
     group_id = event.get("group_id")
-    channel  = "私聊" if group_id is None else f"群聊(g{group_id})"
+    channel  = "私聊" if group_id is None else f"群聊({group_id})"
     lines    = [
         "可用工具信息：",
         f"- 当前时间：{describe_now()}",

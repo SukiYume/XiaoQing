@@ -8,12 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-import pytest_asyncio
 
-import tests.helpers.xiaoqing_chat_media_test_support as _fixture_support
 from plugins.xiaoqing_chat.runtime_state import get_state
 from tests.helpers.assertions import logged_events
-from tests.helpers.xiaoqing_chat_media_test_support import (
+from tests.helpers.xiaoqing_chat_test_support import (
     PNG_BYTES,
     VISION_GATEWAY,
     make_media_runtime,
@@ -21,10 +19,8 @@ from tests.helpers.xiaoqing_chat_media_test_support import (
     render_event_media_text,
 )
 
-mock_context = _fixture_support.mock_context
 
-
-@pytest_asyncio.fixture
+@pytest.fixture
 async def refine_tasks():
     """真实的后台任务登记：返回当前还在跑的任务，测试里等它们做完；收尾取消没做完的。"""
 
@@ -38,172 +34,88 @@ async def refine_tasks():
         await asyncio.gather(*pending, return_exceptions=True)
 
 
-@pytest.mark.asyncio
-async def test_render_event_media_text_preserves_visible_text_for_text_heavy_screenshot(
-    mock_context,
-):
-    runtime = make_media_runtime()
-    event   = {
-        "message": [{"type": "image", "data": {"url": "https://example.com/news_screenshot.jpg"}}]
-    }
-    captured: dict[str, object] = {}
-
-    async def _fake_chat_raw(**kwargs):
-        messages               = kwargs["messages"]
-        captured["prompt"]     = messages[1]["content"][0]["text"]
-        captured["max_tokens"] = kwargs["max_tokens"]
-        return raw_media_response(
-            json.dumps(
-                {
-                    "kind"        : "image",
-                    "description" : "新闻截图，福岛陆上自卫队射击训练误燃干草引发山火，灭火后下山又遭熊袭击",
-                    "visible_text": "22日福岛县陆上自卫队射击训练误燃干草，花5小时扑灭山火，下山时遭熊袭击导致队员受伤",
-                    "emotion_tags": ["离谱", "惊险"],
-                },
-                ensure_ascii=False,
+@pytest.fixture
+async def image_request(media_context):
+    async def render(response):
+        gateway = AsyncMock(side_effect=response)
+        event = {"message": [{"type": "image", "data": {"url": "https://example.com/notice.png"}}]}
+        with (
+            patch(
+                "plugins.xiaoqing_chat.media.sources._download_url_bytes",
+                return_value=(PNG_BYTES, "image/png"),
+            ),
+            patch(VISION_GATEWAY, new=gateway),
+        ):
+            text = await render_event_media_text(
+                event, context=media_context, runtime=make_media_runtime()
             )
-        )
+        return text, gateway.await_args_list
 
-    with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-            new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
+    return render
+
+
+@pytest.mark.parametrize(
+    "payload,expected",
+    [
+        (
+            {
+                "kind"        : "image",
+                "description" : "新闻截图，福岛陆上自卫队射击训练误燃干草引发山火，灭火后下山又遭熊袭击",
+                "visible_text": "22日福岛县陆上自卫队射击训练误燃干草，花5小时扑灭山火，下山时遭熊袭击导致队员受伤",
+                "emotion_tags": ["离谱", "惊险"],
+            },
+            ("射击训练误燃干草", "5小时", "熊袭击导致队员受伤"),
         ),
-        patch(
-            VISION_GATEWAY,
-            new=AsyncMock(side_effect=_fake_chat_raw),
+        (
+            {
+                "kind"        : "image",
+                "description" : "网页通知截图，蓝色标题栏。",
+                "visible_text": "系统维护通知\n10月25日 0:00-6:00 图书馆数据库无法访问，"
+                "https://lib.example.edu/download?appid=lib 同步停用",
+                "emotion_tags": [],
+            },
+            (
+                "图书馆数据库无法访问",
+                "download?appid=lib",
+                "网页通知截图，蓝色标题栏，文字内容是“系统维护通知 10月25日",
+            ),
         ),
-    ):
-        text = await render_event_media_text(event, context=mock_context, runtime=runtime)
-
-    prompt = str(captured["prompt"])
-    assert "visible_text" in prompt
-    assert captured["max_tokens"] >= 800
-    assert "射击训练误燃干草" in text
-    assert "5小时" in text
-    assert "熊袭击导致队员受伤" in text
-
-
-@pytest.mark.asyncio
-async def test_text_on_the_image_is_not_mistaken_for_a_vision_refusal(mock_context):
-    """图上写着“无法访问”、带下载参数的网址，都是图的内容；读出来的结果照常采用。"""
-
-    runtime = make_media_runtime()
-    event   = {"message": [{"type": "image", "data": {"url": "https://example.com/notice.png"}}]}
-    calls   = 0
-
-    async def _fake_chat_raw(**kwargs):
-        nonlocal calls
-        calls += 1
-        return raw_media_response(
-            json.dumps(
-                {
-                    "kind"        : "image",
-                    "description" : "网页通知截图，蓝色标题栏。",
-                    "visible_text": "系统维护通知\n10月25日 0:00-6:00 图书馆数据库无法访问，"
-                    "https://lib.example.edu/download?appid=lib 同步停用",
-                    "emotion_tags": [],
-                },
-                ensure_ascii=False,
-            )
-        )
-
-    with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-            new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
-        ),
-        patch(
-            VISION_GATEWAY,
-            new=AsyncMock(side_effect=_fake_chat_raw),
-        ),
-    ):
-        text = await render_event_media_text(event, context=mock_context, runtime=runtime)
-
-    assert calls == 1
-    assert "图书馆数据库无法访问" in text
-    assert "download?appid=lib" in text
-    assert "网页通知截图，蓝色标题栏，文字内容是“系统维护通知 10月25日" in text
-
-
-@pytest.mark.asyncio
-async def test_render_event_media_text_falls_back_after_semantic_retry_exhausted(
-    mock_context, caplog
+    ],
+)
+async def test_image_preserves_ocr_including_refusal_words_and_urls(
+    image_request, payload, expected
 ):
-    runtime = make_media_runtime()
-    event = {"message": [{"type": "image", "data": {"url": "https://example.com/cat_photo.png"}}]}
-    used_models: list[str] = []
+    text, calls = await image_request([raw_media_response(json.dumps(payload, ensure_ascii=False))])
+    (request,) = calls
+    assert "visible_text" in request.kwargs["messages"][1]["content"][0]["text"]
+    assert request.kwargs["max_tokens"] >= 800
+    assert all(term in text for term in expected)
 
-    async def _fake_chat_raw(*, secrets, **kwargs):
-        model = secrets["_pinned_model"]
-        used_models.append(model)
-        if model == "glm-4.6v-flash":
-            return raw_media_response('```json\n{"kind":"image","description":"')
-        return raw_media_response(
-            json.dumps({"kind": "image", "description": "窗边猫猫"}, ensure_ascii=False)
-        )
 
-    with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-            new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
-        ),
-        patch(
-            VISION_GATEWAY,
-            new=AsyncMock(side_effect=_fake_chat_raw),
-        ),
-    ):
-        text = await render_event_media_text(event, context=mock_context, runtime=runtime)
-
+@pytest.mark.parametrize(
+    "failures",
+    [[TimeoutError()], [raw_media_response('{"kind":"image","description":"') for _ in range(2)]],
+    ids=["timeout", "semantic_retry"],
+)
+async def test_vision_provider_fallback(image_request, caplog, failures):
+    response = raw_media_response(
+        json.dumps({"kind": "image", "description": "窗边猫猫"}, ensure_ascii=False)
+    )
+    text, calls = await image_request([*failures, response])
     assert text == "[图片：窗边猫猫]"
-    assert used_models == ["glm-4.6v-flash", "glm-4.6v-flash", "glm-4.6v"]
-    assert logged_events(caplog, "media.analyze.provider_retry")
+    assert [call.kwargs["secrets"]["_pinned_model"] for call in calls] == ["glm-4.6v-flash"] * len(
+        failures
+    ) + ["glm-4.6v"]
+    assert bool(logged_events(caplog, "media.analyze.provider_retry")) == (len(failures) == 2)
     fallbacks = logged_events(caplog, "media.analyze.provider_fallback")
     assert [event.fields["to_provider"] for event in fallbacks] == ["glm-4.6v"]
 
 
-@pytest.mark.asyncio
-async def test_render_event_media_text_falls_back_immediately_on_request_timeout(
-    mock_context, caplog
-):
-    runtime = make_media_runtime()
-    event = {"message": [{"type": "image", "data": {"url": "https://example.com/cat_photo.png"}}]}
-    used_models: list[str] = []
-
-    async def _fake_chat_raw(*, secrets, **kwargs):
-        model = secrets["_pinned_model"]
-        used_models.append(model)
-        if model == "glm-4.6v-flash":
-            raise TimeoutError()
-        return raw_media_response(
-            json.dumps({"kind": "image", "description": "草地小狗"}, ensure_ascii=False)
-        )
-
-    with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-            new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
-        ),
-        patch(
-            VISION_GATEWAY,
-            new=AsyncMock(side_effect=_fake_chat_raw),
-        ),
-    ):
-        text = await render_event_media_text(event, context=mock_context, runtime=runtime)
-
-    assert text == "[图片：草地小狗]"
-    assert used_models == ["glm-4.6v-flash", "glm-4.6v"]
-    fallbacks = logged_events(caplog, "media.analyze.provider_fallback")
-    assert [event.fields["to_provider"] for event in fallbacks] == ["glm-4.6v"]
-
-
-@pytest.mark.asyncio
 async def test_render_event_media_text_defers_slow_emoji_refine_and_uses_detail(
-    mock_context, refine_tasks, caplog
+    media_context, refine_tasks, caplog
 ):
     runtime = make_media_runtime(
-        enable_emoji_refine_background = True,
-        emoji_refine_timeout_seconds   = 0.01,
+        enable_emoji_refine_background=True, emoji_refine_timeout_seconds=0.01
     )
     event = {
         "message": [
@@ -238,30 +150,24 @@ async def test_render_event_media_text_defers_slow_emoji_refine_and_uses_detail(
             "plugins.xiaoqing_chat.media.sources._download_url_bytes",
             new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
         ),
-        patch(
-            VISION_GATEWAY,
-            new=AsyncMock(side_effect=_fake_chat_raw),
-        ),
+        patch(VISION_GATEWAY, new=AsyncMock(side_effect=_fake_chat_raw)),
     ):
-        text = await render_event_media_text(event, context=mock_context, runtime=runtime)
+        text = await render_event_media_text(event, context=media_context, runtime=runtime)
         await asyncio.wait_for(asyncio.gather(*refine_tasks()), timeout=5)
 
     assert text == "[表情包：惊讶，警觉]"
     assert logged_events(caplog, "media.analyze.refine.background.timeout")
 
 
-@pytest.mark.asyncio
 async def test_render_event_media_text_does_not_leak_download_query_into_fallback_label(
-    mock_context,
+    media_context,
 ):
     runtime = make_media_runtime()
     event   = {
         "message": [
             {
                 "type": "image",
-                "data": {
-                    "url": "https://example.com/download?appid=1407&fileid=EhR8SaLBMCs4n",
-                },
+                "data": {"url": "https://example.com/download?appid=1407&fileid=EhR8SaLBMCs4n"},
             }
         ]
     }
@@ -283,18 +189,14 @@ async def test_render_event_media_text_does_not_leak_download_query_into_fallbac
             "plugins.xiaoqing_chat.media.sources._download_url_bytes",
             new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
         ),
-        patch(
-            VISION_GATEWAY,
-            new=AsyncMock(side_effect=_fake_chat_raw),
-        ),
+        patch(VISION_GATEWAY, new=AsyncMock(side_effect=_fake_chat_raw)),
     ):
-        text = await render_event_media_text(event, context=mock_context, runtime=runtime)
+        text = await render_event_media_text(event, context=media_context, runtime=runtime)
 
     assert text == "[图片：图片内容暂时无法识别]"
 
 
-@pytest.mark.asyncio
-async def test_render_event_media_text_resolves_remote_url_into_cache(mock_context):
+async def test_render_event_media_text_resolves_remote_url_into_cache(media_context):
     runtime = make_media_runtime()
     event   = {"message": [{"type": "image", "data": {"url": "https://example.com/cat_photo.png"}}]}
 
@@ -303,22 +205,18 @@ async def test_render_event_media_text_resolves_remote_url_into_cache(mock_conte
             "plugins.xiaoqing_chat.media.sources._download_url_bytes",
             new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
         ),
-        patch(
-            VISION_GATEWAY,
-            new=AsyncMock(side_effect=TimeoutError()),
-        ),
+        patch(VISION_GATEWAY, new=AsyncMock(side_effect=TimeoutError())),
     ):
-        text = await render_event_media_text(event, context=mock_context, runtime=runtime)
+        text = await render_event_media_text(event, context=media_context, runtime=runtime)
 
-    cached_files = list((mock_context.data_dir / "media" / "inbox").glob("*"))
+    cached_files = list((media_context.data_dir / "media" / "inbox").glob("*"))
     assert text.startswith("[图片：")
     assert cached_files
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["glm-4.6v-flash", "glm-4.1v-thinking-flash"])
 async def test_vision_request_preserves_configured_budget_and_controls(monkeypatch, model):
-    from plugins.xiaoqing_chat.llm.llm_config import LLMCallConfig
+    from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
     from plugins.xiaoqing_chat.media import event_media_analysis as analysis
 
     runtime = make_media_runtime()
@@ -350,4 +248,3 @@ async def test_vision_request_preserves_configured_budget_and_controls(monkeypat
     assert {key: kwargs[key] for key in llm.as_kwargs()} == llm.as_kwargs()
     assert kwargs["route"] == "vision"
     assert result.used_secrets["_effective_max_tokens"] == 317
-    assert analysis._media_detail_base_max_tokens_for_reason("length_truncated", 317) == 634

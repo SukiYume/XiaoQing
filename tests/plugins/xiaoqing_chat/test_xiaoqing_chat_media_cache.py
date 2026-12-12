@@ -14,11 +14,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-import tests.helpers.xiaoqing_chat_media_test_support as _fixture_support
 from plugins.xiaoqing_chat.llm.gateway import LLMError
-from plugins.xiaoqing_chat.media.event_media import render_local_media_file
 from plugins.xiaoqing_chat.media.marker_resolver import parse_marker, resolve_marker
-from tests.helpers.xiaoqing_chat_media_test_support import (
+from plugins.xiaoqing_chat.media.rendering import render_local_media_file
+from tests.helpers.xiaoqing_chat_test_support import (
     PNG_BYTES,
     VISION_GATEWAY,
     make_media_runtime,
@@ -26,15 +25,9 @@ from tests.helpers.xiaoqing_chat_media_test_support import (
     write_png,
 )
 
-mock_context = _fixture_support.mock_context
-
 
 def _vision_json(
-    description: str,
-    *,
-    kind: str             = "image",
-    visible_text: str     = "",
-    tags: tuple[str, ...] = (),
+    description: str, *, kind: str = "image", visible_text: str = "", tags: tuple[str, ...] = ()
 ):
     """视觉模型的一次成功回答（原始响应形状）。"""
 
@@ -78,10 +71,9 @@ def _read_render_cache(context) -> dict:
     return json.loads(cache_path.read_text(encoding="utf-8"))["items"]
 
 
-@pytest.mark.asyncio
-async def test_identical_media_analysis_is_single_flight(mock_context):
+async def test_identical_media_analysis_is_single_flight(media_context):
     runtime    = make_media_runtime()
-    image_path = write_png(mock_context.data_dir / "same-image.png")
+    image_path = write_png(media_context.data_dir / "same-image.png")
 
     async def slow_answer():
         await asyncio.sleep(0.03)
@@ -91,8 +83,8 @@ async def test_identical_media_analysis_is_single_flight(mock_context):
 
     with patch(VISION_GATEWAY, new=vision):
         first, second = await asyncio.gather(
-            render_local_media_file(image_path, context=mock_context, runtime=runtime),
-            render_local_media_file(image_path, context=mock_context, runtime=runtime),
+            render_local_media_file(image_path, context=media_context, runtime=runtime),
+            render_local_media_file(image_path, context=media_context, runtime=runtime),
         )
 
     assert first is not None and second is not None
@@ -100,7 +92,7 @@ async def test_identical_media_analysis_is_single_flight(mock_context):
     vision.assert_awaited_once()
 
 
-def test_corrupt_image_payload_is_rejected_before_inbox_write(mock_context):
+def test_corrupt_image_payload_is_rejected_before_inbox_write(media_context):
     from plugins.xiaoqing_chat.media.sources import _materialize_resolved_media
 
     with pytest.raises(ValueError, match="image"):
@@ -109,14 +101,14 @@ def test_corrupt_image_payload_is_rejected_before_inbox_write(mock_context):
             segment_type      = "image",
             source_name       = "corrupt.png",
             suffix            = ".png",
-            context           = mock_context,
+            context           = media_context,
             max_pixels        = 16_000_000,
             max_frames        = 120,
             disk_quota_bytes  = 1024 * 1024,
             cache_ttl_seconds = 3600.0,
         )
 
-    assert list((mock_context.data_dir / "media" / "inbox").glob("*")) == []
+    assert list((media_context.data_dir / "media" / "inbox").glob("*")) == []
 
 
 def test_image_probe_rejects_decompression_bomb():
@@ -136,14 +128,14 @@ def test_image_probe_rejects_decompression_bomb():
     assert getattr(raised.value.__cause__, "reason", "") == "decompression_bomb"
 
 
-def test_concurrent_inbox_writes_cannot_race_past_disk_quota(mock_context):
+def test_concurrent_inbox_writes_cannot_race_past_disk_quota(media_context):
     import time
     from concurrent.futures import ThreadPoolExecutor
     from io import BytesIO
 
     from PIL import Image
 
-    from core.atomic_store import atomic_write_bytes as real_atomic_write_bytes
+    from core.shared.atomic_store import atomic_write_bytes as real_atomic_write_bytes
     from plugins.xiaoqing_chat.media.sources import _materialize_resolved_media
 
     def png_bytes(color: str) -> bytes:
@@ -162,7 +154,7 @@ def test_concurrent_inbox_writes_cannot_race_past_disk_quota(mock_context):
             segment_type      = "image",
             source_name       = f"concurrent-{index}.png",
             suffix            = ".png",
-            context           = mock_context,
+            context           = media_context,
             max_pixels        = 16_000_000,
             max_frames        = 120,
             disk_quota_bytes  = quota,
@@ -175,8 +167,7 @@ def test_concurrent_inbox_writes_cannot_race_past_disk_quota(mock_context):
 
     with (
         patch(
-            "plugins.xiaoqing_chat.media.sources.atomic_write_bytes",
-            side_effect=slow_atomic_write,
+            "plugins.xiaoqing_chat.media.sources.atomic_write_bytes", side_effect=slow_atomic_write
         ),
         ThreadPoolExecutor(max_workers=2) as executor,
     ):
@@ -186,32 +177,26 @@ def test_concurrent_inbox_writes_cannot_race_past_disk_quota(mock_context):
         for future in futures:
             future.result(timeout=3)
 
-    inbox_files = list((mock_context.data_dir / "media" / "inbox").glob("*"))
+    inbox_files = list((media_context.data_dir / "media" / "inbox").glob("*"))
     assert sum(path.stat().st_size for path in inbox_files) <= quota
 
 
-@pytest.mark.asyncio
-async def test_local_media_applies_pixel_budget_before_analysis(mock_context):
+async def test_local_media_applies_pixel_budget_before_analysis(media_context):
     from PIL import Image
 
-    image_path = mock_context.data_dir / "too_many_pixels.png"
+    image_path = media_context.data_dir / "too_many_pixels.png"
     Image.new("RGB", (2, 2), "white").save(image_path)
     runtime = make_media_runtime(max_image_pixels=1)
 
     vision = _scripted_vision(AssertionError("oversize image must not reach analysis"))
 
     with patch(VISION_GATEWAY, new=vision):
-        rendered = await render_local_media_file(
-            image_path,
-            context = mock_context,
-            runtime = runtime,
-        )
+        rendered = await render_local_media_file(image_path, context=media_context, runtime=runtime)
 
     assert rendered is None
     vision.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_resolve_image_marker_rejects_history_path_outside_data_root(tmp_path):
     data_root = tmp_path / "data"
     data_root.mkdir()
@@ -233,48 +218,34 @@ async def test_resolve_image_marker_rejects_history_path_outside_data_root(tmp_p
     parsed = parse_marker("看看 [想发图片:outside]")
 
     resolved = await resolve_marker(
-        parsed,
-        context = context,
-        runtime = SimpleNamespace(),
-        history = history,
+        parsed, context=context, runtime=SimpleNamespace(), history=history
     )
 
     assert resolved is None
 
 
-@pytest.mark.asyncio
-async def test_render_local_media_file_retries_failed_analysis_on_next_send(mock_context):
+async def test_render_local_media_file_retries_failed_analysis_on_next_send(media_context):
     runtime    = make_media_runtime()
-    image_path = write_png(mock_context.data_dir / "sticker_retry_probe.jpg")
+    image_path = write_png(media_context.data_dir / "sticker_retry_probe.jpg")
     media_hash = hashlib.sha256(PNG_BYTES).hexdigest()
     service_up = False
 
     def answer():
         if not service_up:
             return LLMError("retryable_http_429:busy")
-        return _vision_json(
-            "一只猫皱着脸，配字是苦鲁西",
-            kind = "emoji",
-            tags = ("委屈", "难受"),
-        )
+        return _vision_json("一只猫皱着脸，配字是苦鲁西", kind="emoji", tags=("委屈", "难受"))
 
     vision = _scripted_vision(answer)
 
     with patch(VISION_GATEWAY, new=vision):
         first = await render_local_media_file(
-            image_path,
-            context      = mock_context,
-            runtime      = runtime,
-            prefer_emoji = True,
+            image_path, context=media_context, runtime=runtime, prefer_emoji=True
         )
-        failed_entry      = _read_render_cache(mock_context)[media_hash]
+        failed_entry      = _read_render_cache(media_context)[media_hash]
         calls_after_first = vision.await_count
         service_up        = True
         second            = await render_local_media_file(
-            image_path,
-            context      = mock_context,
-            runtime      = runtime,
-            prefer_emoji = True,
+            image_path, context=media_context, runtime=runtime, prefer_emoji=True
         )
 
     assert first is not None
@@ -283,4 +254,4 @@ async def test_render_local_media_file_retries_failed_analysis_on_next_send(mock
     assert second is not None
     assert second.marker == "[表情包：委屈，难受]"
     assert vision.await_count > calls_after_first
-    assert _read_render_cache(mock_context)[media_hash]["analysis_source"] == "llm"
+    assert _read_render_cache(media_context)[media_hash]["analysis_source"] == "llm"

@@ -1,5 +1,14 @@
 # XiaoQing 版本记录
 
+## 未发布
+
+- 签发认领码的账号为主账号。个人定时推送、Pendo 提醒和主动私聊统一发往主账号。即时和延迟回复回到请求端。合并账号时同步处理周期投递记录和租约冲突。
+- 通道入口按事件去重，Telegram 过载时保留更新，OneBot 执行队列和并发上限。插件通过 `uses_services` 申请服务，通过 `CommandOutcome` 返回写入状态和记录编号。
+- 离线升级覆盖旧配置、ADS、遗忘请求、跨端聊天事件和宠物流水引用。切换前校验公告和回执，回滚前检查数据指纹。
+
+- 所有通道统一使用 `channel_id:peer_id` 账号和可逆的会话范围键。已有实例需按[配置文档](docs/06-configuration.md#地址格式和已有实例升级)离线转换配置、数据和应用日志，切换后重新签发 Pendo Widget 令牌。
+- 管理员私聊使用 `/channel` 管理当前通道。`groups`、`members`、`look`、`say`、`recall` 和 `call` 的参数见[插件指南](docs/09-plugins.md)。内置表情资源及平台动作转换归通道适配器管理。
+
 ## 6.0.0 — 2026-12-05
 
 ### 升级须知与数据检查
@@ -116,7 +125,7 @@
   - 插件开发指南的 `forget()` 约定写明备份和记账也要清。
 
 - **子命令按 Core 解析与安全修复**（Core、`minecraft`、`xiaoqing_life`、`jupyter`、`signin`、`pendo`、`qingpet`、`adnmb`）：
-  - Core 按空白逐级解析子命令，并按解析到的节点检查权限、场景和性质；几个插件的处理器原来自己重新分词，参数带引号、`--` 或精确命令后多了文字时 Core 停在上一级，处理器却照样进了子命令（其中 `/mc` 的绕过见升级须知）。新函数 `core.router.resolve_context_subcommand(context, 根命令码, args)` 返回 Core 解析到的一级子命令规范名和其后的参数，停在根命令或取不到命令目录时为空串。
+  - Core 按空白逐级解析子命令，并按解析到的节点检查权限、场景和性质；几个插件的处理器原来自己重新分词，参数带引号、`--` 或精确命令后多了文字时 Core 停在上一级，处理器却照样进了子命令（其中 `/mc` 的绕过见升级须知）。新函数 `core.sdk.router.resolve_context_subcommand(context, 根命令码, args)` 返回 Core 解析到的一级子命令规范名和其后的参数，停在根命令或取不到命令目录时为空串。
   - `/mc`、`/life` 按它分发（`commands.route` 的别名表删除），停在根命令的写法回复“没有这个用法”；`/life logout x`、`/life run x` 回复未知子命令，不再删除 B站 凭证或安排上网。`/kernel`、`/signin`、`/pendo settings` 只按空白取子命令词，`/kernel "start"`、`/signin yingshi --`、`/pendo settings -- timezone …` 回复未知操作或用法；`/pendo web` 不再认两个词的 `widget token`、`widget revoke`；`/宠物 管理 公告 结束展示会` 后面多了文字时不结束展示会。
   - `/adnmb`：订阅是 `/adnmb feed list [-p 页码]`、`feed add <串号>`、`feed del <串号>`，处理器按 Core 解析到的节点分发，`feed` 后面认不出的词（包括引号、`--` 包着的 `add`、`del`）只回用法；浏览选项 `-t`、`-f`、`-m`、`-c`、`-r`、`-h`、`-p` 照旧写在根命令上，命令目录里以它们命名的子命令节点去掉，稳定码 `adnmb.adnmb.-t` 等不再存在，浏览都是 `adnmb.adnmb`。性质：根命令、`feed`、`feed list` 是 `read`，`feed add` 是 `write`，`feed del` 是 `delete`。
   - `/宠物`：私聊选群的群号写在子命令之后：`/宠物 任务 [群号]`、`/宠物 任务 领取 [群号]`，领不领只看 Core 是否解析到 `task claim`。性质：`任务`、`管理 公告` 是 `read`，`任务 领取` 是 `write`，`管理 重置`、`管理 删除` 是 `delete`。
@@ -134,7 +143,7 @@
   - `context.callback_deadline()` 给出这次回调必须在什么时刻之前返回（`asyncio` 事件循环时钟），由插件的执行时限算出、排队的时间算在里面；到时没返回，Core 取消这次回调、丢掉结果。插件不限时时为 `None`。
 
 - **`xiaoqing_life`：看视频、网上生活与心得**：
-  - 小青会看视频：按时间区间读 B站 字幕（含 `ai-zh` 等 AI 字幕），截图交给 `vision` 描述画面，没有字幕的区间经新的 `transcription` 路由转写语音（Core 的 `AIService.transcribe`，每段至多 120 秒）。媒体经只绑定本机的一次性 Range 入口交给 ffmpeg，字节、时长和子进程都有上限；CDN 302 到 `smtcdns.com` 的边缘节点时带 Referer 跟着去（`core.safe_http` 的主机允许名单支持以点开头的项）。经历里照实记下看了哪几段、一共多久，聊天和统一记忆照这句说，不说成看完了；画面描述和语音转写进消化时编成可引用的小段，转写可以当她想讲的那句话，不当词条、表达和兴趣的来源。自动上网点开的视频看弹幕最密处的 2 分钟（没有弹幕从头看 2 分钟，4 张截图，没字幕时转写一次）。
+  - 小青会看视频：按时间区间读 B站 字幕（含 `ai-zh` 等 AI 字幕），截图交给 `vision` 描述画面，没有字幕的区间经新的 `transcription` 路由转写语音（Core 的 `AIService.transcribe`，每段至多 120 秒）。媒体经只绑定本机的一次性 Range 入口交给 ffmpeg，字节、时长和子进程都有上限；CDN 302 到 `smtcdns.com` 的边缘节点时带 Referer 跟着去（`core.shared.bounded_http` 的主机允许名单支持以点开头的项）。经历里照实记下看了哪几段、一共多久，聊天和统一记忆照这句说，不说成看完了；画面描述和语音转写进消化时编成可引用的小段，转写可以当她想讲的那句话，不当词条、表达和兴趣的来源。自动上网点开的视频看弹幕最密处的 2 分钟（没有弹幕从头看 2 分钟，4 张截图，没字幕时转写一次）。
   - `/life watch <链接或BV号> [all | 开始秒 结束秒 | 开始秒 all]`（Bot 管理员）在后台读指定区间，`status` / `cancel` 查询和取消；读完后她再整理一次，第一人称的感受、学到的说法和触动她的一刻写进同一条经历。按秒数指定的区间占她自己的每日模型预算；`all` 是让她从头看到尾，不占每日预算（调用另记在 `/life stats` 的 `watch.forced_calls`），停下、取消或重启以后 7 天内再发一次不带开始秒的 `all` 从停下的地方接着读。
   - 朋友发视频给她看：私聊里或群里明确对她说（@、喊名字、引用她）时发来 B站 视频链接、b23 短链接、BV 号或分享卡片，`xiaoqing_chat` 把链接交给网上生活登记，她当场照实回一句。她有空时立刻去看，否则排队（至多 8 个，排三天没开看的过期），作息允许时第一件事去看；长视频按当天剩下的预算挑至多 6 段、每段 2 分钟。看完后 `xiaoqing_chat` 每 5 分钟的定时任务 `scheduled_life_followups`（`reply` 投递模式）用主动开口的起草和自检写一两句，发回请她看的那个会话，群里请的 @ 对方；私聊里的回话和私聊主动联系共用每天的预算（`proactive.private_daily_budget`），起草前和发之前各看一次，用完了等明天；每个人起草前和发之前都按此刻请她看视频的名单确认这个会话还在等这个视频（没被 `/xc 重置` 删掉、没当场答过），发之前还确认会话没被重置、`life.enable_watch_requests` 还开着；投递确认后才告诉网上生活说过了，结果未知时只记进聊天记录。网上生活只拿到链接和不透明的请求编号，谁请她看的记在聊天这边。这样的消息不再交给 agent 当成任务。新配置 `plugins.xiaoqing_life.max_watch_requests_per_day`（默认 5）、`watch_windows`（默认 6）、`watch_window_seconds`（默认 120）、`max_watch_llm_calls_per_day`（默认 65 = 5 个 × 约 13 次，计数在 `state.watch_llm_calls_today`，不占 `max_llm_calls_per_day`）与 `plugins.xiaoqing_chat` 的 `life.enable_watch_requests`（登记新请求还要 `life.enable_online_life` 开着）。`/life stats` 按预算分开记 `llm_calls`、`watch.llm_calls` 和 `watch.forced_calls`。
   - `max_llm_calls_per_day`（默认 60，此前 30）由她自己上网、睡前整理和 `/life watch` 按秒数指定的区间共用。
@@ -175,7 +184,7 @@
   - 忘掉：任何文件（含 `.bak`）里都找不到这个人，只剩两份代际；重置时被停用的插件在加载时清掉。
   - 示例插件递的话进了账本并被说出来。
   - 定时任务与审批：重复触发、重启后补跑一次、写入被拦下、`wake_me`、过期留墓碑、每天上限、到点时按此刻的 Bot 管理员身份、成员权限、免问按一串任务生效、删除和对外发送不能免问、`/agent approve|reject`、`execute` 只免一字不差的那一次、决定只来自本人自己的话，都通过；只有一种说法下模型选了 `schedule_task` 而不是 `wake_me`。
-- 生产同步预演核对了 24 个定时任务。新增的高优先级任务沿用原主动任务的目标群，同步清理旧的 `plugins/xiaoqing_chat/memory/legacy.py`。重启后加载了 35 个插件并恢复 OneBot 连接。
+- 生产同步预演核对了 24 个定时任务。新增的高优先级任务沿用原主动任务的目标群，同步清理旧的 聊天记忆迁移脚本。重启后加载了 35 个插件并恢复 OneBot 连接。
 
 ## 5.5.0 — 2026-11-18
 
@@ -198,7 +207,7 @@
 - **Pendo Web 界面改版**：管理台换成与小青观测站相同的夜色像素风格——像素标题字、金色选中、方角硬投影，侧栏、页面标题和统计分组使用像素图标与模块色标，日记正文和置顶笔记写在米色纸页上，登录页配小青书桌的夜景。各页面的样式从脚本内嵌改为 `css/` 下的静态样式表，颜色、边框和字体统一取自 `css/app.css` 的令牌；各页图表改用同一组色相令牌配色，统计页按模块分组后恢复瀑布流排布。界面里的表情符号全部换成像素图标，包括任务优先级旗标、心情表情、天气、时间地点标记和编辑删除按钮。网页日记的天气选项改存纯文字，旧取值由一次性数据迁移改写（见升级须知）。
 - **小青认得自己的观测站和样子**：人设卡的人物资料写明她的样子和像素风个人小站“小青观测站”（生活直播间、日记、见闻、小课题、旅行明信片、图鉴和统计）。群友发来直播间截图时，她以本人身份接话，问到观测站或长相时答得上来、前后一致。评测剧本 `persona` 增加观测站截图一轮和对应素材图。
 - **Bot 管理员可以在私聊里让小青去别的会话办事，`xiaoqing_chat` 新增 `/qq`**：以前她办事只看得到、只发得回当前会话，私聊里说“去某个群看看新发的图，说句话”只能回答做不到。现在 `/qq`（仅 Bot 管理员、仅私聊）提供六条子命令：`look <g群号|uQQ号> [条数]` 看一个会话最近的聊天记录（读本机保存的近期历史，带时间、说话人和 QQ 号、消息 ID，图片显示她当时看到的识图描述，原图还在时附文件路径）；`say <g群号|uQQ号> <内容>` 以她的身份去那里说话，发出后带着消息 ID 记成她在那个会话里的发言；`groups`、`members <群号> [关键词]` 列出所在的群和群成员；`recall <消息ID>` 撤回；`call <动作名> [JSON 参数]` 调用其他 OneBot 动作并取回返回数据（发消息的动作不经它执行）。管理员自己可以直接发这些命令，agent 办事时走的也是它们。Core 新增 capability `onebot_actions`（只有 `xiaoqing_chat` 能申请）：带响应地调用 OneBot 动作，按 `/qq` 在 plugin.json 里的声明签发，每次调用复核。
-- **agent 给 Bot 管理员办事时了解自己**：系统提示的运行环境后面多一段自述（`plugins/xiaoqing_chat/config/agent.md` 的“自述”一节），写明她的代码目录和各部分对应的插件、配置和密钥文件、各插件的数据目录、日志文件和文档目录，路径按这次运行的实际位置填写：配置和日志取运行目录，数据目录取插件实际拿到的位置（`data_root` 配到别处时也对）。问她自己的状态和配置时，她去读这些文件回答。其他人的任务没有本机工具，提示里不带这一段。运行环境里原来那句“其他会话的文件与记录保持隔离”改为“发起人要你去看时才看”。
+- **agent 给 Bot 管理员办事时了解自己**：系统提示的运行环境后面多一段自述（“自述”一节现见 `plugins/xiaoqing_agent/agent.md`），写明她的代码目录和各部分对应的插件、配置和密钥文件、各插件的数据目录、日志文件和文档目录，路径按这次运行的实际位置填写：配置和日志取运行目录，数据目录取插件实际拿到的位置（`data_root` 配到别处时也对）。问她自己的状态和配置时，她去读这些文件回答。其他人的任务没有本机工具，提示里不带这一段。运行环境里原来那句“其他会话的文件与记录保持隔离”改为“发起人要你去看时才看”。
 - **agent 的命令清单按入口隐藏**：以前整个 `xiaoqing_chat` 插件不列给模型，现在只隐藏 `/agent` 自身和只接受真人消息的聊天入口 `/xc`，同一插件的 `/qq` 照常列出。
 - **`/paper` 改接 SciX，并补齐文献调研需要的命令**（ads_paper 2.0.0）：NASA ADS 已由 SciX 接替，插件的检索、导出和链接全部改到 SciX（`api.scixplorer.org`、`scixplorer.org/abs/…`）。配置不用动：凭据键仍是 `secrets.plugins.ads_paper.ads_token`，原 ADS Token 在 SciX 继续有效，数据目录仍是 `data/ads_paper/`。
   - `search` 原来固定返回被引最高的 5 篇、不说总共命中多少；现在给出命中总数并分页，`--rows`（1–25，默认 10）、`--page`、`--sort relevance|citations|date|reads`（默认按相关度）可调，每篇多列出期刊、文献类型（会议摘要、预印本等）、是否同行评议和 DOI，合作组论文只列前三位作者和总人数。`--abs` 附摘要节选，`--hl` 附摘要和正文里的命中原句；带这两项时每页最多 10 篇，一页的内容 agent 一次能读完。`author` 接受同样的选项。还有后续页时回复末尾给出下一页命令，Agent 带 `all_pages` 时沿它取齐。
@@ -223,22 +232,22 @@
 
 ### 升级须知
 
-- **日志配置改成一个 `logging` 块，旧的 7 个 `log_*` 键不再读取**：写法是 `"logging": {"level": "INFO", "levels": {}, "console": true, "file": true, "keep_days": 5}`。对照：`log_level` → `level`，`log_to_console` → `console`，`log_to_file` → `file`，`log_backup_count` → `keep_days`；`log_use_color`、`log_max_size_mb`、`log_rotation` 没有对应项（见下面“去掉按大小轮转和颜色开关”）。旧键留在配置里不报错，被静默忽略，没迁移的设置会回到默认值：例如原来写着 `"log_level": "DEBUG"` 或 `"log_to_console": false`，升级后是 INFO、照常输出到控制台，所以要手动迁移。`logging` 块里出现其他字段、级别名不是大写或 `keep_days` 超出 1～365 时，配置校验报错。新增的 `levels` 按 logger 名单独设级别，例如 `{"plugins.xiaoqing_chat": "WARNING", "core.ai": "DEBUG"}`。日志设置在启动时生效，改完要重启。
+- **日志配置改成一个 `logging` 块，旧的 7 个 `log_*` 键不再读取**：写法是 `"logging": {"level": "INFO", "levels": {}, "console": true, "file": true, "keep_days": 5}`。对照：`log_level` → `level`，`log_to_console` → `console`，`log_to_file` → `file`，`log_backup_count` → `keep_days`；`log_use_color`、`log_max_size_mb`、`log_rotation` 没有对应项（见下面“去掉按大小轮转和颜色开关”）。旧键留在配置里不报错，被静默忽略，没迁移的设置会回到默认值：例如原来写着 `"log_level": "DEBUG"` 或 `"log_to_console": false`，升级后是 INFO、照常输出到控制台，所以要手动迁移。`logging` 块里出现其他字段、级别名不是大写或 `keep_days` 超出 1～365 时，配置校验报错。新增的 `levels` 按 logger 名单独设级别，例如 `{"plugins.xiaoqing_chat": "WARNING", "core.sdk.ai": "DEBUG"}`。日志设置在启动时生效，改完要重启。
 - **`level` 只管项目自己的代码，第三方库默认 WARNING**：5.3.1 的 `log_level` 是根级别，各个库都跟着它（只有 apscheduler 固定 WARNING），`"log_level": "DEBUG"` 会把 aiohttp、websockets 等库的 DEBUG 日志一起打开，默认的 INFO 下库的 INFO 行也照常写出。现在 `level` 只管 `core`、`plugins`、`scripts` 和进程入口；其他 logger 一律 WARNING，`level` 比 WARNING 更严时跟着更严。`"level": "DEBUG"` 只打开 Core 和插件的 DEBUG，库的要在 `levels` 里按名字单独写，例如 `{"websockets": "DEBUG"}`；`levels` 对项目和库的 logger 都能调高或调低。
 - **只剩一个日志文件，错误日志不再单独写**：`logs/xiaoqing_error.log` 取消，ERROR 记录和其他记录一起写进 `logs/xiaoqing.log`。这个文件每天午夜轮转、保留 `keep_days` 份，错误历史也只保留这么多天（原来错误日志按大小轮转，保留期和主日志分开）。已有的 `xiaoqing_error.log*` 不再更新，可以手动删掉。
 - **去掉按大小轮转和颜色开关**：主日志只按天轮转，`log_rotation: "size"` 和 `log_max_size_mb` 没有替代。控制台颜色只在标准输出是终端时启用，不再有开关。
 - **生产环境建议关掉控制台输出**：Windows 启动链把 Bot 的标准输出写进 `logs/bot-monitor.log`，控制台开着时每条日志在那里再写一份。生产配置设 `"console": false` 后，`bot-monitor.log` 只剩读到配置之前写到控制台的几行（例如配置无效时的诊断）和直接打印到标准输出的内容，`bot-monitor-error.log` 只剩日志出口写不出去时的 `log.output_failed` 和直接打印到标准错误的内容；未捕获的异常也记进日志（见下面“未捕获的异常记成事件”）。
 - **`config.json` 缺失或无效时不再启动**：5.3.1 首次读取 `config/config.json` 时文件缺失、不是合法 JSON、读不了或校验失败，记一条警告或错误后照样启动，用的是空配置（所有设置取默认值）。现在进程不启动：先写出原因——`config.source.missing`，或 `config.source.invalid status=… error=…`（JSON 语法错误带 `error.lineno`、`error.colno`，校验失败带 `field_errors`，并按字段各记一条 `config.field.invalid field=… error_type=…`，最多 20 条）——最后一条 CRITICAL 级的 `process.failed`，以退出码 1 结束；日志目录建不了时同样如此。这几行在配置读到之前写出，只到控制台，Windows 启动链下在 `logs/bot-monitor.log`；监控器按退避间隔反复重启 Bot，配置改好之前这几行反复出现。运行中重新读取配置时照旧沿用 last-known-good 快照。
 - **插件意外错误的回复说出原因、异常类型和位置，错误码去掉**：
-  - 回复：5.3.1 一律是 `操作失败，请稍后重试（错误码：XQ-PLUGIN-UNEXPECTED；request_id：…）`，看不出出了什么错、重试有没有用。现在是一行 `操作失败：<原因>（<异常类型> @ <位置>；request_id：…）`，例如 `操作失败：上游服务返回 HTTP 503，请稍后重试（HttpStatusError @ plugins/hello/main.py:6；request_id：3f9a1c2e）`、`操作失败：插件内部错误，重试无效，请联系管理员（KeyError @ plugins/hello/main.py:16；request_id：3f9a1c2e）`。原因按异常链从外到里第一个能分类的异常定：请求超时、网络连接失败、上游 HTTP 状态（408、425、429 和 5xx 说稍后重试，其他状态说重试无效）、上游数据无法解析、模型服务（按 AI 网关的错误类别细分）、缺少依赖、数据库（忙或被锁时说稍后重试）、文件或系统操作，其余算插件内部错误；只转述下层错误的 `SafeHttpError`、`ResponseTransportError` 让位给它下面能分类的异常。类型和位置取决定分类的那一环，位置是回溯里最深一帧插件代码，没有回溯时只写类型。异常消息不进回复。
+  - 回复：5.3.1 一律是 `操作失败，请稍后重试（错误码：XQ-PLUGIN-UNEXPECTED；request_id：…）`，看不出出了什么错、重试有没有用。现在是一行 `操作失败：<原因>（<异常类型> @ <位置>；request_id：…）`，例如 `操作失败：上游服务返回 HTTP 503，请稍后重试（HttpStatusError @ plugins/<示例插件>/main.py:6；request_id：3f9a1c2e）`、`操作失败：插件内部错误，重试无效，请联系管理员（KeyError @ plugins/<示例插件>/main.py:16；request_id：3f9a1c2e）`。原因按异常链从外到里第一个能分类的异常定：请求超时、网络连接失败、上游 HTTP 状态（408、425、429 和 5xx 说稍后重试，其他状态说重试无效）、上游数据无法解析、模型服务（按 AI 网关的错误类别细分）、缺少依赖、数据库（忙或被锁时说稍后重试）、文件或系统操作，其余算插件内部错误；只转述下层错误的 `SafeHttpError`、`ResponseTransportError` 让位给它下面能分类的异常。类型和位置取决定分类的那一环，位置是回溯里最深一帧插件代码，没有回溯时只写类型。异常消息不进回复。
   - 日志：一条 ERROR 级的 `public_error component=… category=… error=…`，模型错误另带 `reason_code`（AI 网关的错误类别），`error` 展开成类型、位置、异常链最里层的类型和状态码，后面附回溯，request ID 和回复里的相同。5.3.1 的 `error_code`、`exception_type`、`exception_message`、`causes`、`traceback`、`chain_truncated`、`secret_scan_complete` 字段去掉，异常消息不再写进日志。
   - 接口：`public_error_response`、`public_error_message` 去掉 `logger=` 参数，还传会报 `TypeError`；日志记在 `plugins.<插件名>` logger 上。`PUBLIC_ERROR_CODE`、`PUBLIC_ERROR_TEXT` 删除；按文字认公开错误的脚本改认开头的 `PUBLIC_ERROR_PREFIX`（`操作失败：`），命令矩阵已经这样认。新增 `log_public_error(context, exc, *, component)`，只记日志、不回复，用于后台任务和静默降级。
   - 插件执行门拒绝或超时时，回复说出是哪种状态：5.3.1 一律是 `⚠️ 插件暂时不可用，请稍后重试`（会话里是“会话插件”），现在是 `⚠️ 插件执行超时，请稍后重试（request_id：…）`，状态还有“正在重载或已卸载”“繁忙”“当前不可用”，request ID 和同时记下的那条 WARNING 相同。这是普通回复，不是公开错误。
   - 几个插件兜底意外错误的地方改用公开错误：jupyter 的入口、内核启动与重启、执行器故障（5.3.1 分别是“处理请求失败，请稍后重试”“❌ 内核操作失败，请稍后重试”“❌ 执行失败，请稍后重试”，REPL 里是“❌ 执行失败，缓冲区已保留；请稍后重试”；现在 REPL 里是公开错误后面接一行“缓冲区已保留”）；minecraft 的入口和 RCON 连接（5.3.1 是 `❌ 处理 Minecraft 请求失败，请稍后重试`、`❌ RCON 连接初始化失败`）；qingssh 的入口和后台命令（5.3.1 是“处理请求时出错，请查看日志”“❌ 命令执行出错，请查看日志”）；codex 任务执行失败（5.3.1 是 `Codex 执行异常（类型名）。`）；xiaoqing_memory 后台整理失败的私聊通知（“整理没做完”后接公开错误，5.3.1 只有类型名）；xiaoqing_agent 任务记下的错误是公开错误说明，不再存异常原文。入口的公开错误回复带 `CommandOutcome("error")`。
 - **插件写日志的接口变了**：
-  - `PluginContext.logger` 删除，插件一律 `log = logging.getLogger(__name__)`，再 `log.info(LogEvent("事件名", 字段=值))`（`from core.log import LogEvent`）。写法和字段规则见插件开发手册的“日志与指标”。
-  - `core.sensitive_audit` 整个删除（`log_sensitive_operation`、`summarize_sensitive`、`safe_request_id` 等）。敏感操作直接用 `LogEvent`，原文放进 `payload=`，只留长度和指纹；指纹由 `core.log` 生成。
-  - `core.logging_config` 换成 `core.log`：`setup_logging()` 改为接收 `LoggingSettings` 和日志目录，不再返回 `LogManager`。
+  - `PluginContext.logger` 删除，插件一律 `log = logging.getLogger(__name__)`，再 `log.info(LogEvent("事件名", 字段=值))`（`from core.shared.log import LogEvent`）。写法和字段规则见插件开发手册的“日志与指标”。
+  - 敏感操作审计模块 整个删除（`log_sensitive_operation`、`summarize_sensitive`、`safe_request_id` 等）。敏感操作直接用 `LogEvent`，原文放进 `payload=`，只留长度和指纹；指纹由 `core.shared.log` 生成。
+  - `core.shared.log` 换成 `core.shared.log`：`setup_logging()` 改为接收 `LoggingSettings` 和日志目录，不再返回 `LogManager`。
 - **xiaoqing_chat 的 `debug` 配置删除**：`debug.log_steps`、`debug.show_reply_prompt`、`debug.log_latency` 不再读取，留在配置里会被忽略。步骤日志固定记 INFO，没有开关；提示词改为 DEBUG 级的 `reply.prompt`，按消息记角色、序号和正文的长度与指纹，不再能输出完整提示词；`log_latency` 记的耗时和 `smalltalk.done` 的 `elapsed_s` 重复，去掉。
 - **日志格式变了，按旧文字搜索的脚本要跟着改**：
   - 每行固定带 request ID 列，原来的 `[request_id=…]` 改为 `[…]`，不属于任何请求的行是 `[-]`。
@@ -246,7 +255,7 @@
   - logger 名改为模块名：插件原来经 `context.logger` 记在 `plugin.<插件名>` 下，现在是 `plugins.<插件名>.<模块>`。
   - 常用的旧串：`xiaoqing_chat step=<步骤>` 现在直接以步骤名开头（步骤名没变），原因字段 `reason=` 改为 `reason_code=`；聊天重置审计 `reset_audit` 改为 `session.reset`；`xiaoqing_life step=<步骤>` 改为 `decision`、`session`、`wind_down`、`research.round`、`source.failed`、`daily_summary` 等事件，`daily_summary` 的计数在 `counts.<项>` 下；`xiaoqing_agent model call` 改为 `model.call`，耗时键是 `elapsed_s`。
   - 确认重启时找的“日志系统初始化完成”还在，原来的几行合成一行 `日志系统初始化完成 level=… dir=… keep_days=…`。
-- **发送成功的日志不再带正文预览；标识明文，正文只记长度和指纹**：OneBot 发送成功原来记一段截短、打码的消息预览（5.3.1 起敏感私聊记 `[sensitive]`），现在一律是 `send.done`，只记 `message_length`。整个日志按同一套规则记录：QQ 号、群号、`chat_id`、`message_id` 明文（xiaoqing_chat 原来把它们脱敏）；消息正文、回复、提示词、命令、路径、URL、主机名、昵称只记长度和指纹，例如 `<17ch #5948c5c6>`，指纹在同一进程里稳定、重启后更换；凭据键下的值脱敏；数字、日期照写；异常记类型名、位置（`error.at`）、异常链最里层的类型（`error.cause`）和状态码一类的属性（`error.status`、`error.errno` 等），不记异常消息，同样的摘要可以用 `core.log.summarize_exception()` 取到。
+- **发送成功的日志不再带正文预览；标识明文，正文只记长度和指纹**：OneBot 发送成功原来记一段截短、打码的消息预览（5.3.1 起敏感私聊记 `[sensitive]`），现在一律是 `send.done`，只记 `message_length`。整个日志按同一套规则记录：QQ 号、群号、`chat_id`、`message_id` 明文（xiaoqing_chat 原来把它们脱敏）；消息正文、回复、提示词、命令、路径、URL、主机名、昵称只记长度和指纹，例如 `<17ch #5948c5c6>`，指纹在同一进程里稳定、重启后更换；凭据键下的值脱敏；数字、日期照写；异常记类型名、位置（`error.at`）、异常链最里层的类型（`error.cause`）和状态码一类的属性（`error.status`、`error.errno` 等），不记异常消息，同样的摘要可以用 `core.shared.log.summarize_exception()` 取到。
 - **Pendo Web 的 uvicorn 日志进主日志**：原来 uvicorn 按自带的日志配置直接写到标准输出和标准错误，`logs/xiaoqing.log` 里看不到；现在它不再自己配置日志，WARNING 及以上的记录按统一格式写进主日志。
 - **定时任务每次运行带 request ID**：每次运行生成一个 8 位 ID，这次运行的日志和插件拿到的 `context.request_id` 都是它；原来定时任务里的日志没有 request ID。
 
@@ -257,10 +266,10 @@
 - **同一条消息的 Core 行和插件行带同一个 ID**：原来 Core 把 request ID 手写在消息开头（`[…] Received: …`），ID 列是 `-`，只有插件行的 ID 列有值。现在 ID 在消息进入时生成，从收到、解析、插件处理到回复发送（`send.start`、`send.done`）和回执结算，Core 和插件的每一行都在 ID 列带同一个 ID，消息里不再重复。三条入口各自生成：主动 WebSocket 在客户端收到事件时，`ws.event.received`（Action 的响应帧不记这一行）、处理器的日志、回复发送和处理失败的 `ws.handler.failed` / `ws.handler.fatal` 都带它，队列满时丢掉最旧事件的 `ws.queue.full` 记在被丢那个事件的 ID 下；入站 HTTP 按请求，响应写完、回执结算完之前都在这个 ID 下，访问记录 `inbound.http.access` 也带它；入站 WebSocket 每帧一个，随事件交给处理它的 worker。没能发出的入站结果（处理被取消后才返回、被别的请求丢弃、遇上停机）在它自己的 ID 下回滚回执。入站调度的 worker 和主动 WebSocket 按发送者排队的 drainer 依次处理多个事件，自己不带 ID。经 agent 代为执行的命令带 `<原 ID>.command.<操作 ID>`，没给操作 ID 时是 8 位十六进制（原来是 12 位）。插件的加载、初始化、卸载和关闭在没有 ID 的作用域里运行，`/reload` 时插件启动的后台任务不会继承这条命令的 ID；Codex 的任务 worker 和 Jupyter 的空闲监控也不再沿用启动它们的那条请求的 ID，Codex 的每个任务按发起它的请求 ID 记。
 - **未知命令不再整串记录**：原来 `Unknown command: '…'` 记下用户打的整个命令词；现在 `command.unknown` 只记截断后命令词的长度和指纹。
 - **日志里的换行会被转义，长消息会被截断**：原来消息里的换行会让一条记录占好几行，外部文本能借此伪造看起来独立的日志行；现在换行和控制字符转义成 `\n`、`\r`、`\xNN`，超过 4000 个字符的消息截断并注明多出的字符数。
-- **异常回溯不再带异常消息**：原来 `logger.exception()` 和带 `exc_info` 的记录在行后附上标准回溯，异常消息原样写出，里面的正文、路径或凭据都会落盘，文件路径带着本机目录，换行和长度也不受上面的限制。现在异常链上每个异常一段，每段最多留最里面的 48 帧，写成 `文件:行 in 函数`（项目内、第三方包内或标准库内的相对路径），省掉外层帧时注明 `…(+N earlier frames)`；段末的类型行带状态码一类的属性，例如 `core.ai.AIRequestError (status=504)`；整段不超过 8000 个字符。别的 handler 已缓存在记录上的标准回溯也会重新渲染。
+- **异常回溯不再带异常消息**：原来 `logger.exception()` 和带 `exc_info` 的记录在行后附上标准回溯，异常消息原样写出，里面的正文、路径或凭据都会落盘，文件路径带着本机目录，换行和长度也不受上面的限制。现在异常链上每个异常一段，每段最多留最里面的 48 帧，写成 `文件:行 in 函数`（项目内、第三方包内或标准库内的相对路径），省掉外层帧时注明 `…(+N earlier frames)`；段末的类型行带状态码一类的属性，例如 `core.sdk.ai.AIRequestError (status=504)`；整段不超过 8000 个字符。别的 handler 已缓存在记录上的标准回溯也会重新渲染。
 - **第三方库日志的参数按字段规则写出**：原来库的日志按库自己拼好的样子写出，参数里的 URL、请求头、对端地址和报文原样落盘。现在行里保留库代码里的消息模板，参数按 `LogEvent` 的字段规则换掉再填进去：数字和日期原样，异常写类型名，容器写 `[N items]`，文本和其他对象只记长度和指纹（位置参数没有键名，看起来像标识的文本也不例外），例如 `apscheduler.scheduler: Execution of job "<45ch #25c1a32c>" skipped: maximum number of running instances reached (1)`。参数填不进模板时写模板加 ` <arguments do not match the format>`；库自己拼好、不带参数的消息照原样写。
-- **入站 HTTP 的访问记录只留方法、状态码、路由和耗时**：原来由 aiohttp 自带的访问日志每个请求记一行 INFO，带对端地址、完整请求行（含查询串）、Referer 和 User-Agent。现在入站监听器在 `core.server` 上记 `inbound.http.access`：`method`（非标准方法写 `OTHER`）、`status`、命中的路由模板 `route`（没有命中时省略）和 `elapsed_s`；状态码小于 400 记 DEBUG，400 及以上记 WARNING；`POST /event` 这一行带该事件的 request ID，其他路由是 `-`。aiohttp 的 `aiohttp.access` 行不再写。
-- **未捕获的异常记成事件**：原来主线程、其他线程里没捕获的异常和析构时忽略的异常由解释器打印到标准错误，带异常消息和标准回溯，不进日志文件；事件循环里没人处理的异常由 asyncio 的默认处理器记一条消息，拼进 `repr(task)` 和异常消息。现在分别记成 `core.log` 上的 `process.uncaught`（CRITICAL）、`thread.uncaught thread=…`、`process.unraisable` 和 `asyncio` logger 上的 `asyncio.unhandled kind=… task=…`，`kind` 是 `task_exception`、`future_exception`、`callback_exception`、`pending_task_destroyed`、`unclosed_resource` 或 `other`，都附上面的回溯；进程入口以异常结束时记 `process.failed`，退出码 1。进程入口在读配置之前就装好只写控制台的日志，这段时间里的记录也是同样的格式。
+- **入站 HTTP 的访问记录只留方法、状态码、路由和耗时**：原来由 aiohttp 自带的访问日志每个请求记一行 INFO，带对端地址、完整请求行（含查询串）、Referer 和 User-Agent。现在入站监听器在 `core.channels.onebot.server` 上记 `inbound.http.access`：`method`（非标准方法写 `OTHER`）、`status`、命中的路由模板 `route`（没有命中时省略）和 `elapsed_s`；状态码小于 400 记 DEBUG，400 及以上记 WARNING；`POST /event` 这一行带该事件的 request ID，其他路由是 `-`。aiohttp 的 `aiohttp.access` 行不再写。
+- **未捕获的异常记成事件**：原来主线程、其他线程里没捕获的异常和析构时忽略的异常由解释器打印到标准错误，带异常消息和标准回溯，不进日志文件；事件循环里没人处理的异常由 asyncio 的默认处理器记一条消息，拼进 `repr(task)` 和异常消息。现在分别记成 `core.shared.log` 上的 `process.uncaught`（CRITICAL）、`thread.uncaught thread=…`、`process.unraisable` 和 `asyncio` logger 上的 `asyncio.unhandled kind=… task=…`，`kind` 是 `task_exception`、`future_exception`、`callback_exception`、`pending_task_destroyed`、`unclosed_resource` 或 `other`，都附上面的回溯；进程入口以异常结束时记 `process.failed`，退出码 1。进程入口在读配置之前就装好只写控制台的日志，这段时间里的记录也是同样的格式。
 - **日志写不出去时只写一行诊断，午夜轮转被挡住时不再丢日志**：原来出口写不出去时，标准库在标准错误打印 `--- Logging error ---`、回溯和这条记录的消息与参数，每条记录一次；Windows 上午夜轮转遇到文件被别的进程打开着，那条记录丢掉，之后每条记录都再试轮转、再丢掉，直到文件被放开。现在在标准错误写一行 `log.output_failed handler=console|file stage=write|rollover error=…`，同一出口同一阶段第一次立即写，之后每分钟最多一行并带上压下的次数 `suppressed`；轮转失败时记录照常写进当前文件，下一条记录再试轮转。
 - **`console`、`file` 都关时不再往标准错误输出**：原来两个出口都关后根 logger 没有 handler，WARNING 及以上由标准库的兜底 handler 写到标准错误，不带统一格式和 request ID；现在读到配置之后不输出任何日志。
 - **OneBot 重连连续失败只在第一次记 WARNING**：原来主动 WebSocket 每次重连失败都记一条 WARNING，连不上时日志里全是这一行；现在连续失败的第一次是 WARNING，之后降到 DEBUG，重连成功时 INFO 级的 `ws.connected` 带上这期间的失败次数 `failures`。
@@ -273,12 +282,12 @@
 
 - **装成包以后，`xiaoqing` 命令在运行目录里找配置**：原来入口总把 `main.py` 所在的目录当根目录，wheel 安装后那是 site-packages，配置找不到，数据和日志也会写进安装目录。现在配置读运行目录下的 `config/`，数据和日志写到它下面的 `data/`、`logs/`；运行目录用 `--root` 指定，不指定时源码目录里运行是源码目录（和原来一样），装成包以后是当前目录。插件代码总从 `plugins` 包的安装位置加载。
 - **arXiv 推理命令行改到插件里**：`python scripts/arxiv_inference_cli.py` 改为 `python -m plugins.arxiv_filter.inference`，参数不变。
-- **几个脚本换了位置，用法跟着换**：隐私检查改为 `python .githooks/check_private.py [--all]`（pre-commit 钩子照常调用，钩子路径不变）；重复代码检查改为 `python -m pytest tests/tooling/test_check_redundancy.py`；`run_xiaoqing_life_session.py`、`run_xiaoqing_memory_consolidate.py` 改为 `python -m scripts.chat_eval life …`、`python -m scripts.chat_eval consolidate …`，参数不变。
+- **几个脚本换了位置，用法跟着换**：隐私检查改为 `python .githooks/check_private.py [--all]`（pre-commit 钩子照常调用，钩子路径不变）；重复代码检查并入工具测试；`run_xiaoqing_life_session.py`、`run_xiaoqing_memory_consolidate.py` 改为 `python -m scripts.chat_eval life …`、`python -m scripts.chat_eval consolidate …`，参数不变。
 - **全量 UAT 不再改写 `config/config.json`，`--recover` 去掉了**：见下面“脚本整理”。
 - **测试依赖 `aioresponses` 的下限提高到 0.7.9**：0.7.8 在 aiohttp 3.14.5、yarl 1.25.1 下会把查询参数重复编码，xiaoai 的 6 条测试失败。已有开发环境里装着旧版本的，重新安装一次依赖。
 - **同步脚本先比对定时任务的推送目标**：部署配置漏写某个定时任务的目标群时，任务不会停，而是改投 manifest 或 `default_group_ids` 里的群；原来同步前只检查文件在不在、摘要对不对，看不出推送范围变了。现在 `scripts/sync_to_remote.sh` 同步前经 ssh 只读取回部署机上的 `config/config.json` 和各插件的 `plugin.json`，和本机要同步过去的同一组文件分别算出每个会运行、会投递的定时任务发往哪些群，逐个比对（`scripts/check_schedule_targets.py`，与调度器用同一个目标群解析函数）。预览时列出变化；`--apply` 遇到变化就拒绝同步，确认是有意改动再加 `--accept-target-changes`。本机要能运行 Python（默认 `python`，可用 `PYTHON_BIN` 指定），部署机只需要 `sh`。
 - **改监听地址的 `/reload` 失败后的行为变了**：新监听器起不来时，旧监听器在原地址继续收消息，只认当前发布的 token（原来入站监听会断）。见下面“修复”。
-- **直接使用 Core 类的代码要改**（插件拿到的上下文不受影响）：`XiaoQingApp` 只接受根目录和可选的插件目录；`Dispatcher` 的 `semaphore` 必须是 `AdjustableSemaphore`，去掉了 `clock`、`random_gen` 参数；`core.clock` 去掉了 `IClock`、`IRandom`、`SystemClock`、`SystemRandom`；直接构造的 `PluginContext` 要传 `settings_reader`、`secret_reader`，否则读设置和凭据时报错；`InboundServer` 在 `start()` 之后才接纳事件；`core.plugin_manager` 只导出 `PluginManager`，其他名字从 `core.plugin_manager_support` 导入。
+- **直接使用 Core 类的代码要改**（插件拿到的上下文不受影响）：`XiaoQingApp` 只接受根目录和可选的插件目录；`Dispatcher` 的 `semaphore` 必须是 `AdjustableSemaphore`，去掉了 `clock`、`random_gen` 参数；`core.shared.constants` 去掉了 `IClock`、`IRandom`、`SystemClock`、`SystemRandom`；直接构造的 `PluginContext` 要传 `settings_reader`、`secret_reader`，否则读设置和凭据时报错；`InboundServer` 在 `start()` 之后才接纳事件；`core.runtime.plugin_manager` 只导出 `PluginManager`，其他名字从 管理器辅助模块 导入。
 
 ### 修复
 
@@ -300,7 +309,7 @@
 - **去掉 UAT 里隐藏旧插件数据目录的逻辑**：它是为 Core 把 `plugins/<name>/data/` 搬到数据根目录的迁移准备的，这个迁移 5.3.0 已经去掉；留着反而会把插件里真叫 `data` 的源码目录临时挪走。
 - **chat_eval 端到端驱动同样用 `--root` 启动**：不再在子进程里替换 `ConfigManager` 来换配置文件，测试配置和密钥副本放在本次输出目录的 `runtime/config/` 下。
 - **arXiv 推理命令行并进插件**：`scripts/arxiv_inference_cli.py` 移到 `plugins/arxiv_filter/inference/__main__.py`，和插件的训练工具放在一起；在包里不再需要改 `sys.path`。
-- **检查脚本移出 `scripts/`**：`check_private.py` 是 pre-commit 钩子的实现，移到 `.githooks/`；`check_installed_wheel.py` 只有 CI 用，移到 `.github/`；`check_redundancy.py` 本来就随测试跑，代码并进 `tests/tooling/test_check_redundancy.py`，不再单独留一个脚本。`check_schedule_targets.py` 是 `sync_to_remote.sh` 同步前的推送群比对，留在 `scripts/`。
+- **检查脚本移出 `scripts/`**：`check_private.py` 是 pre-commit 钩子的实现，移到 `.githooks/`；`check_installed_wheel.py` 只有 CI 用，移到 `.github/`；`check_redundancy.py` 本来就随测试跑，代码并进 `tests/tooling/`，不再单独留一个脚本。`check_schedule_targets.py` 是 `sync_to_remote.sh` 同步前的推送群比对，留在 `scripts/`。
 - **两个插件真实验证脚本并进 chat_eval**：`run_xiaoqing_life_session.py` 和 `run_xiaoqing_memory_consolidate.py` 合成 `scripts/chat_eval/plugin_runs.py`，作为 `life`、`consolidate` 子命令；读本机配置共用一个函数。顺带修掉 chat_eval 里原有的 3 处类型标注错误。
 - 整理后 `scripts/` 顶层是 `chat_eval/`（真实模型评测与验证）、`run_full_uat.py` + `run_command_matrix.py` + `run_core_pressure.py`（全量 UAT，后两个也能单独对运行中的服务使用）、`sync_to_remote.sh` + `check_schedule_targets.py`（同步到生产）、`format_code.py`，以及 Windows 启动的四个文件（双击启动、双击停服、PowerShell 看护、日志轮转泵，各管一层）：从 19 个文件减到 10 个文件加一个 `chat_eval/` 目录。
 
@@ -311,8 +320,8 @@
 - **插件上下文**：设置和凭据只经 Core 给的读取器，不再从构造时传入的字段回退。
 - **入站服务器**：构造后不接纳事件，`start()` 之后才接纳；HTTP 回复总在 aiohttp 的写边界上发送，原来为测试里的请求替身跳过。
 - **执行门必有之后**：去掉卸载时补建执行门的分支、服务调用里的空门判断、登记新一代时另造已加载对象的回退，以及为“内存中合成的插件”保留的数据目录回退；定时任务执行时总带着已加载的插件对象，去掉了按插件名去找、找不到就不经执行门直接跑的回退；WebSocket 处理函数里多余的启用判断（路由只在启用 WebSocket 时注册）也去掉。
-- **其余**：OneBot 客户端的重连等待和抖动直接用 `asyncio.sleep`、`random.random`，去掉了可替换的实例属性；调度器去掉为测试换类留的 `AsyncIOScheduler` 别名；替换根 logger 的 handler 时一律关闭，不再给 pytest 的捕获 handler 留例外；去掉只有测试读的 `worker_thread_count` 和 `core.plugin_manager` 对其他模块名字的再导出。
-- 相应的测试改为经真实插件目录加载插件（插件源码经 `tests/helpers/plugin_probe.py` 把观察结果交回测试）、真实启动入站服务器发真实请求、真实的 APScheduler、在标准库边界上替换时间和随机；只在测已删接缝本身的测试删掉。
+- **其余**：OneBot 客户端的重连等待和抖动直接用 `asyncio.sleep`、`random.random`，去掉了可替换的实例属性；调度器去掉为测试换类留的 `AsyncIOScheduler` 别名；替换根 logger 的 handler 时一律关闭，不再给 pytest 的捕获 handler 留例外；去掉只有测试读的 `worker_thread_count` 和 `core.runtime.plugin_manager` 对其他模块名字的再导出。
+- 相应的测试改为经真实插件目录加载插件（插件源码经 `tests/helpers/plugin_manager_test_support.py` 把观察结果交回测试）、真实启动入站服务器发真实请求、真实的 APScheduler、在标准库边界上替换时间和随机；只在测已删接缝本身的测试删掉。
 
 ### 测试只覆盖当前功能
 
@@ -332,11 +341,11 @@
   - 第二遍开始时测试节点是 7919 个（第一遍之后先试做的目标清空、入站监听切换两组改写把 6 个节点换成了 12 个），加上 Core 去掉只为测试存在的代码后的改写，结束时 7968 个；覆盖率（`core`、`plugins`、`scripts`）从 82.07% 到 82.96%。按内容对齐后逐行对照：改写中不再被走到的行为都从公开入口补回了测试，例如在忙时主动开口只有一半概率抽空、私聊主动开口带上她的自我页和近况、改日程时模型直接给出的提醒时刻、要接的那句被刷屏挤出记录时丢弃回复、qingssh 读本机 known_hosts 和连接数上限的回退、插件旧一代没有 `init` 或 `init()` 不收上下文时的恢复、命令入口最外层的脱敏兜底。仍不再被执行的产品代码有 70 多行（另有 240 多行随代码一起删掉），都是兜底和竞态防线：xiaoqing_chat 里记录失败时只写调试日志、整轮失败时回脱敏错误的兜底；依赖随机数的分支（qingpet、回复延迟抖动）；回复和文字分段的防御性回退；入站服务器排空超时、停止时取消排队票据和“关闭中拒绝”的几处（真实请求在监听关掉后连不上，走不到这里）；插件热重载期间授权或路径变化的复核失败、别的管理器占着命名空间时的清理路径。
 - **测试辅助**：
   - 多个测试文件共用的替身和辅助都在 `tests/helpers/`，测试文件之间不互相导入。几个文件各写一份的同一个替身合成一份：pendo 的冻结时钟、SQL 语句记录和拒绝插入的触发器，Core 的命令登记，jupyter 内核、qingssh 流式通道、WebSocket 连接、微博、米家云端地址的替身，`os.replace` 按文件名失败，qingpet 让某张表更新失败的触发器，xiaoqing_life 的人设卡文件。
-  - xiaoqing_life、xiaoqing_memory、arxiv_filter 的测试支撑从插件测试目录或测试文件里移到 `tests/helpers/`；从真实 `plugin.json` 构建完整命令目录的辅助在 `tests/helpers/command_catalog_test_support.py`。
+  - xiaoqing_life、xiaoqing_memory、arxiv_filter 的测试支撑从插件测试目录或测试文件里移到 `tests/helpers/`；从真实 `plugin.json` 构建完整命令目录的辅助在 `tests/helpers/plugin_manager_test_support.py`。
   - helpers 里被别的文件导入的名字都是公开名；测试要直接调用产品的私有函数时从产品模块导入，不再经 helpers 转手。没人导入的再导出和辅助去掉。
-  - qingpet 的测试用 conftest 里的两个 fixture：`qingpet_db` 直接测服务和数据库，`qingpet_runtime` 经插件自己的 `init` 打开真实数据库。两个 jupyter 测试共用 `tests/helpers/payloads.py::valid_png`。
+  - qingpet 的测试用 conftest 里的两个 fixture：`qingpet_db` 直接测服务和数据库，`qingpet_runtime` 经插件自己的 `init` 打开真实数据库。两个 jupyter 测试共用 `tests/helpers/http.py::valid_png`。
 - 测试位置与文件名：
-  - `core.ai` 的传输重试测试移到 `tests/core/test_ai.py`。
+  - `core.sdk.ai` 的传输重试测试移到 `tests/core/test_ai.py`。
   - 三个文件按内容改名：`test_xiaoqing_chat_llm_gateway.py`、`test_xiaoqing_chat_memory_db.py`、`test_research_direction.py`。
 - `tests/ci_skip_allowlist.toml` 的条目都与现有测试对应：
   - 两条改成拆分后的测试名；
@@ -354,7 +363,7 @@
 - 新增插件 xiaoqing_memory（小青的统一记忆），默认开启。给它配置 `config.plugins.xiaoqing_memory.ai.routes.reasoning` 后才做夜间整理；不配置时照常记录和取用，只是不整理。发行示例配置已加上这一块（`gpt-terra` 为主模型），本地的 `config/config.json` 需要同样加上。
 - **只属于这个部署的设置都改到 `config/config.json`**，仓库里的其他文件在部署目录里与发布版本一致：同步脚本去掉了保留清单，部署目录里的 `plugin.json` 不再保留、会被仓库版本覆盖。
 - 定时任务的目标群：原来写在部署目录 `plugin.json` 里的目标群移到 `config.plugins.<插件名>.schedules.<任务 ID>.group_ids`：小青主动开口是 `plugins.xiaoqing_chat.schedules` 下的 `xiaoqing_chat.proactive`，地震是 `plugins.earthquake.schedules.poll`。同步脚本会把本机的 `config/config.json` 推上去，同步前确认本机这份已经写好这两项：没写的话这两个任务不会停，而是回到 `default_group_ids`，发往的群可能变多。
-- Minecraft 服务器地址移到 `config.plugins.minecraft.servers.<配置名>`（字段不变），RCON 密码仍在 `secrets.plugins.minecraft.<配置名>`。插件目录下旧的 `plugins/minecraft/config.json` 不再读取，升级前先把里面的服务器写进部署配置；同步脚本和忽略规则里为这个旧文件留的排除项也去掉了，部署目录里残留的这个旧文件会在下一次同步时删除。
+- Minecraft 服务器地址移到 `config.plugins.minecraft.servers.<配置名>`（字段不变），RCON 密码仍在 `secrets.plugins.minecraft.<配置名>`。Minecraft 插件目录下旧的 `config.json` 不再读取，升级前先把里面的服务器写进部署配置；同步脚本和忽略规则里为这个旧文件留的排除项也去掉了，部署目录里残留的这个旧文件会在下一次同步时删除。
 
 #### 配置和数据格式的变化
 
@@ -373,7 +382,7 @@
 - `PluginManager.load_all()` 改为协程（`await plugin_manager.load_all()`），`load_plugin()` 和 `wait_inits()` 去掉。
 - `CommandSpec` 去掉 `admin_only`、`help_text` 和 `usage`，必须带命令声明，用 `CommandSpec.from_manifest(插件名, 命令声明, handler)` 构造；`plugin.json` 的写法没有变化。
 - `InboundServer` 必须传入 `event_dispatcher`。
-- `PluginContext.config_manager` 和 `core.interfaces.ConfigManagerLike` 删除（这个字段原来恒为 `None`）。
+- `PluginContext.config_manager` 和 `core.sdk.interfaces.ConfigManagerLike` 删除（这个字段原来恒为 `None`）。
 - 没有 `handle_session` 的插件不再在会话续接时被以 `handle("__session__", …)` 的形式调用。
 - `ws_queue_size` 在每一层都是正整数：入站服务器和 OneBot 客户端不再各自解释 0（配置层本来就要求 1 到 10000，0 只可能来自直接构造；`OneBotWsClient(queue_size=0)` 现在报错）。
 - 完整 UAT 改为直接运行 `python scripts/run_full_uat.py`，`scripts/run_full_uat.sh` 去掉了；参数不变。报告里 WebSocket 矩阵阶段的名字改为 `ws-matrix`（与 `--phases` 的取值一致），报告 JSON 去掉 `environment_policy`、`python_version_gate`、`version_gate` 三个常量字段。
@@ -390,7 +399,7 @@
 #### 统一记忆
 
 - 统一记忆：xiaoqing_chat、xiaoqing_agent、xiaoqing_life 原来各记各的——聊天只留最近 200 条原文，上面的话题摘要却永久保留、只增不删（部署快照里一个群 163 条，27 条标题和更早的近似重复）；人物资料又少又重复（9 个月 6 份、54 条事实，一个人 22 条里三件事各重复 4 条）；agent 没有跨会话记忆，也看不到聊天侧对这个人的了解；“她自己的生活”有三个来源，隐私范围在三处各自实现。现在收成一个插件：
-  - **四层**：只追加的原始记录（事件，按范围按月 JSONL，保留 365 天）→ 带范围、来源和逐字摘录的笔记 → 关于每个人、每个群和她自己的页面（每行引用笔记，人物页 ≤600 字、群页和自我页 ≤800 字）→ 每轮按预算取出的几行。设计见 `plugins/xiaoqing_memory/DESIGN.md`。
+  - **四层**：只追加的原始记录（事件，按范围按月 JSONL，保留 365 天）→ 带范围、来源和逐字摘录的笔记 → 关于每个人、每个群和她自己的页面（每行引用笔记，人物页 ≤600 字、群页和自我页 ≤800 字）→ 每轮按预算取出的几行。设计见 [记忆插件架构文档](plugins/xiaoqing_memory/ARCHITECTURE.md)。
   - **范围**：`global`、`g<群号>`、`u<QQ号>`，可见性只有一个函数：私聊的事不进群，一个群的事不进另一个群，他在群里说过的自己的事可以带进和他本人的私聊。Core 新增四条服务契约（`memory.record` / `recall` / `search` / `forget`）和 `MemoryService`，把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方不能自己声明；各调用方能写的类型固定。来源链里有网页文字的内容不会交给有命令执行能力的 agent。
   - **夜间整理**：每 30 分钟检查一次，夜间窗口（02:00–05:00）或积压 150 条时整理：从原始记录写笔记（摘录必须出现在被引用的那条原文里，关于某人的事必须出自他本人的话或替他办的事，同一件事只更新印证时间，住址工作这类改口时替换旧说法）→ 并页面（引用不对或超字数时整页作废，没有预算时新笔记确定性追加到“最近”）→ 每晚抽几行对照原文核对（不支持的删掉并撤回笔记）→ 清理。每天模型调用上限 16 次，先占后用。提示词只写记忆是干什么用的、每个小节放什么，不写禁用清单。
   - **xiaoqing_chat**：消息落盘后推给统一记忆（推过的键记在 `memory_outbox.json`，失败时下次补推，`memory_sync` 定时补推）；每轮回复前一次 `memory.recall`，纯内存、不调模型，取说话人页面、群页、与这句话相关的旧事（含还没整理的原始记录、话里点名的群友的页面；迁移来的旧话题摘要只在对方明确回指以前的事时给）、她自己的页面与近况、到期话头。原来每轮可能要等最长 4.5 秒的检索代理（问题生成 + 向量检索 + ReAct 工具循环）、回想缓存、人物事实提取和人物资料都删掉了；她说出口的近况、承诺、往事和群友的未完话头仍由投递后的抽取写，改为写进统一记忆，每条引用她那条发言作出处。会话重置时一并清空统一记忆里的这个会话。主动开口和私聊主动联系从统一记忆取她的近况、群页、这位朋友的页面和到期话头。
@@ -460,9 +469,9 @@
 #### 冗余检查与逐文件通读
 
 - **全仓库冗余检查，并留下一道门禁**。用 vulture（没人调用的代码）、pylint 的相似代码检查和一个按语法树比对函数体的脚本扫了 `core`、`plugins`、`scripts` 共 18 万行非测试代码，再逐条核对引用。结论是存量不多：没人调用的代码工具报了 15 处，核对后都是误报（XML 解析器回调、Windows 启动参数、枚举成员）；没人读的配置字段 0 个；没人导入的模块只有 arxiv_filter 手动运行的离线训练脚本；函数体完全相同的函数 14 组。处理的：
-  - `core/app_plugin_context.py` 里同一个闭包写了三遍（网上生活、统一记忆、agent 三组能力各一份），收成 `_declared_service_caller` 一个方法。
+  - `core/app/plugin_context.py` 里同一个闭包写了三遍（网上生活、统一记忆、agent 三组能力各一份），收成 `_declared_service_caller` 一个方法。
   - arxiv_filter 的 top-k 相似度打分在推理和训练里各有一份，训练改用推理那一份，两边的分数出自同一个实现。
-  - 小爱和网上生活各自实现了一遍“凭据目录只给当前用户、凭据文件 0600 原子写入”，以及“带敏感标记的私聊发送”。前者移到新的 `core/private_files.py`，后者是 `core.delivery.send_sensitive_private`，两个插件都改为调用它们。
+  - 小爱和网上生活各自实现了一遍“凭据目录只给当前用户、凭据文件 0600 原子写入”，以及“带敏感标记的私聊发送”。前者移到新的 `core/shared/atomic_store.py`，后者是 `core.sdk.plugin_base.send_sensitive_private`，两个插件都改为调用它们。
   - 没动的：部署用的启动脚本和 UAT 脚本里相同的 Windows 作业对象代码（两个脚本要能各自单独运行）；几个插件各自的三五行配置取值函数；有文档、按版本计划删除的旧数据迁移。
   - 新增 `scripts/check_redundancy.py` 和对应测试：非测试代码里出现两个函数体一模一样的函数（8 行以上）时测试失败，有意保留的在脚本的 `ALLOWED` 里登记原因。
   - 验证：完整测试 7930 项通过、2 项跳过，Ruff、格式检查和 489 个源文件的类型检查通过。
@@ -471,7 +480,7 @@
     - Pendo 网页的任务和日程统计按 `%W` 分周，日记、笔记和每周记账小结按 ISO 周，同一个 2026 年 3 月里一边是第 11 周、一边是第 12 周，跨年的那一周还会被拆成两段。现在都用 `plugins/pendo/utils/time_utils.py` 的 `iso_week_key`（`YYYY-Www`，ISO 周）。
     - Pendo 记账洞察里，按币种的汇总用的是没去掉首尾空白的分类和账户名，和同一个请求里的主查询口径不同；现在两边用同一份筛选条件。删除日程集合时连带删除的子日程也会递增 `version`。
     - qingpet 送礼双方得到的友情点没有记进资产账本（装扮购买、金币都记了），现在记为 `friendship_points` / `gift`。冷却提示里的动作名原来是英文键（“feed冷却中”），送礼数量超限提示成“单次购买数量”，称号“宠物大师”的说明和实际条件（成熟期且照顾评分 0.9）不符，都改了。
-    - 各插件手写的 `ord(c) < 32` 控制字符判断有 17 处，其中 12 处漏了 DEL（codex 的路径、会话标题和 arXiv 链接，astro_tools 的天体名，小爱的字符串参数，Pendo 的上传文件名，Minecraft 的主机名）。全部改用 `core.plugin_base.has_control_characters`。
+    - 各插件手写的 `ord(c) < 32` 控制字符判断有 17 处，其中 12 处漏了 DEL（codex 的路径、会话标题和 arXiv 链接，astro_tools 的天体名，小爱的字符串参数，Pendo 的上传文件名，Minecraft 的主机名）。全部改用 `core.shared.text.has_control_characters`。
     - `/life ?` 在 `plugin.json` 里声明了，插件自己的别名表里却没有；补上，等同 `/life help`。
     - 插件第一次加载时，`init` 拿到的能力是空的：建上下文时去登记表里查声明，而这一代要等 `init` 跑完才登记（热重载时查到的是上一代的声明）。Pendo 因此在启动后不订阅配置热更新，要等插件自己被热重载一次才订阅。现在 `init` 的上下文按正在加载的这一代的声明建。
     - Pendo：`/pendo export <文件名> 明天` 原来把“明天”当成类型名，报“未知导出类型”，现在按时间范围处理；规则解析认识“本周五”“这个星期五”，和“这周五”落在同一天；提醒时长里的“一百二十分钟”“一百二分钟”都读成 120 分钟（原来自带的中文数字解析把“一百二”读成 102）；撤销删除后重建提醒时，库里的提醒时间不是合法 JSON 的条目按没有提醒处理，不再让整次撤销失败。
@@ -488,29 +497,29 @@
     - astro_tools：`/astro convert`、`/astro const` 不带参数时列出全部单位和常量别名（别名本来就能用，只是没列）。
     - xiaoai：账号和设备绑定不一致时提示 `/小爱 登录`（原来写的是 `/米家 登录`）。qingpet：旅行中不能互动的提示不再把“用法: /宠物 召回”说两遍。adnmb：帮助里写明 `-p` 只配合 `-t/-m/-c/-d`。
     - agent 的本机工具在发起人失去权限后给模型的说明改为“没有使用 /shell 的权限”：这项权限跟随 `/shell` 的声明，原来写死了“不是 Bot 管理员”。
-  - **读取命令前缀只有一种读法**：消息解析、agent 代发命令和聊天的“是不是接着说”原来各读一遍 `command_prefixes`，对空列表和空串的处理不一样；现在配置层保证它能用（见升级须知里的 `command_prefixes` 一条），三处共用 `core.message.configured_command_prefixes`。
-  - **跨插件各写一遍的，收到 core**：浏览器 UA（`core.safe_http.BROWSER_USER_AGENT`）、代理地址校验（`validated_proxy_url`）、“https、主机在名单里、不带用户信息、默认端口”的地址检查（`split_https_url_on_hosts`，twitter、earthquake、flickr、apod 共用）、从模型输出里取 JSON 对象（`core.ai.first_json_object`，答案包在代码围栏里时先取围栏里的）、损坏文件改名留底（`core.atomic_store.quarantine_corrupt_file`）、中文数字（`core.args.chinese_number`：聊天里算式核对和约束提取各一份、Pendo 一份，共三份收成一个函数，“一千五”“三万五”这类省略写法各处结果一致）、二维码图片段和发起人 QQ 号（`core.plugin_base.qr_image`、`requester_user_id`）、配置取值（`config_bool` / `config_int` / `config_float`）、Bot 名字（`resolve_bot_name`）、星期名（`core.clock.WEEKDAY_NAMES`，聊天、统一记忆、网上生活和评测原来各写一份）；`bounded_external_text` 的 `max_bytes` 不传时是 `max_chars * 4`。
+  - **读取命令前缀只有一种读法**：消息解析、agent 代发命令和聊天的“是不是接着说”原来各读一遍 `command_prefixes`，对空列表和空串的处理不一样；现在配置层保证它能用（见升级须知里的 `command_prefixes` 一条），三处共用 `core.sdk.message.configured_command_prefixes`。
+  - **跨插件各写一遍的，收到 core**：浏览器 UA（`core.shared.bounded_http.BROWSER_USER_AGENT`）、代理地址校验（`validated_proxy_url`）、“https、主机在名单里、不带用户信息、默认端口”的地址检查（`split_https_url_on_hosts`，twitter、earthquake、flickr、apod 共用）、从模型输出里取 JSON 对象（`core.sdk.ai.first_json_object`，答案包在代码围栏里时先取围栏里的）、损坏文件改名留底（`core.shared.atomic_store.quarantine_corrupt_file`）、中文数字（`core.sdk.args.chinese_number`：聊天里算式核对和约束提取各一份、Pendo 一份，共三份收成一个函数，“一千五”“三万五”这类省略写法各处结果一致）、二维码图片段和发起人 QQ 号（`core.sdk.plugin_base.qr_image`、`requester_user_id`）、配置取值（`config_bool` / `config_int` / `config_float`）、Bot 名字（`resolve_bot_name`）、星期名（`core.shared.constants.WEEKDAY_NAMES`，聊天、统一记忆、网上生活和评测原来各写一份）；`bounded_external_text` 的 `max_bytes` 不传时是 `max_chars * 4`。
   - **结构清理**。通读里记下的几处“同一件事有几套写法”，各收成一套：
-    - **插件只有一条加载路径**。原来有两条：没有事件循环时走同步的 `load_plugin`，再由 `wait_inits` 汇合初始化；有事件循环时走热加载用的候选代路径。实际启动一直走后者，前者只有测试在用，却带着一整套自己的机制（待发布表、初始化任务表、回滚收尾任务、`wait_inits` 的共享批次）。现在启动就是 `await plugin_manager.load_all()`，和热加载是同一趟收敛；同步 `load_plugin`、`wait_inits` 和那套机制删掉，`core/plugin_generation.py` 从 3039 行减到 2439 行。卸载、重载、回滚里五处各写一遍的“把这一代从路由、服务和登记表里摘掉”收成 `_forget_plugin_generation` 一个方法，哪些场合保留隔离标记和名字归属写在它的说明里。只测同步机制的 24 个测试删掉，其余改成走实际的启动路径。
+    - **插件只有一条加载路径**。原来有两条：没有事件循环时走同步的 `load_plugin`，再由 `wait_inits` 汇合初始化；有事件循环时走热加载用的候选代路径。实际启动一直走后者，前者只有测试在用，却带着一整套自己的机制（待发布表、初始化任务表、回滚收尾任务、`wait_inits` 的共享批次）。现在启动就是 `await plugin_manager.load_all()`，和热加载是同一趟收敛；同步 `load_plugin`、`wait_inits` 和那套机制删掉，插件代管理模块 从 3039 行减到 2439 行。卸载、重载、回滚里五处各写一遍的“把这一代从路由、服务和登记表里摘掉”收成 `_forget_plugin_generation` 一个方法，哪些场合保留隔离标记和名字归属写在它的说明里。只测同步机制的 24 个测试删掉，其余改成走实际的启动路径。
     - **命令权限只存一份**。`CommandSpec` 去掉 `admin_only`，一定带着 `plugin.json` 里的命令声明（`CommandSpec.from_manifest`）；分发器和路由里“命令没有声明时按 `admin_only` 判权”的回退删掉。`plugin.json` 里的 `admin_only: true` 写法不变，仍然归一成 `permission: bot_admin`。
     - **入站服务器不再自带事件分发器**。`InboundServer` 的分发器一律由 `InboundManager` 建好交给它；“没给就自己建一个、第一次收到事件时自己启动、重启时重建”的独立运行模式只有测试在用，挪到了测试辅助里。WebSocket 事件处理里只有测试会走的“直接给字典”分支也去掉。
-    - **Pendo**：网页端五处各写一遍的严格 `YYYY-MM-DD` 解析收成 `plugins/pendo/utils/time_utils.py` 的 `parse_strict_day`（统计页的日期范围原来接受 `20260102` 这种紧凑写法，现在和其他入口一样只认带连字符的），“日期或日期时间取日期”两份收成 `plugins/pendo/web/utils.py` 的 `parse_iso_date`。命令参数分词四份收成 `plugins/pendo/utils/tokens.py` 的 `shell_tokens`：搜索、笔记列表和导出现在和待办一样，词里的撇号（`don't`）不再被当成没闭合的引号；导出参数里引号没闭合时会报错，原来是按空格硬拆。记账的 `key:value` 字段提取两份合成一份。
+    - **Pendo**：网页端五处各写一遍的严格 `YYYY-MM-DD` 解析收成 `plugins/pendo/utils/time_utils.py` 的 `parse_strict_day`（统计页的日期范围原来接受 `20260102` 这种紧凑写法，现在和其他入口一样只认带连字符的），“日期或日期时间取日期”两份收成 `plugins/pendo/web/utils.py` 的 `parse_iso_date`。命令参数分词四份收成 `plugins/pendo/utils/validators.py` 的 `shell_tokens`：搜索、笔记列表和导出现在和待办一样，词里的撇号（`don't`）不再被当成没闭合的引号；导出参数里引号没闭合时会报错，原来是按空格硬拆。记账的 `key:value` 字段提取两份合成一份。
     - **qingpet**：每日次数和冷却原来由三处判定（`action_quotas` 表、`users` 表里的当日计数和上次时间、小游戏自己的 `minigame_cooldowns` 表），照料动作和互访还会两处各判一遍。现在只看 `action_quotas`，送礼和小游戏也记在这张表里；`users` 表的当日计数照旧累加，只用来展示和发称号。群配置里没有任何行为读取的 `natural_trigger_enabled` 去掉。
     - **arxiv_filter**：句向量编码器的加载和截断长度、编码（归一化、有 CUDA 时半精度）、“标题 + 摘要”文本的拼接，训练和推理里原来一共写了五遍，现在都用 `inference/shared.py` 里的一份，两边看到的输入不会再各走各的。摘要为空时两边原来差一个行尾空格，现在一致。
     - **xiaoqing_chat**：三份防抖落盘调度（聊天记录、动作历史和规划状态、媒体注册表）收成 `_schedule_debounced` 一个函数；表达库和黑话库各自实现的“基线 + 增量合并”收进 `expression/baseline_store.py` 的 `BaselineMergeStore`，两个库只留各自的记录解析和字段合并规则。规划器不再自己落盘：`run_pfc_once` 只改调用方给的状态快照，回复确认送达后由 `commit_planner_snapshot` 写回，原来只有测试在用的直接落盘参数和一路的脏标记删掉。
-    - **几部分的送达结果只有一条合并规则**：任一部分明确没发出去就算没发出去，全部确认才算送达，其余算未知（`core.delivery.merge_delivery_outcomes`）。agent 的任务交付状态本来就是这样；命令回执原来在“部分送达”时记未知，现在和命令由本人直接发送时一样回滚，之后可以重来。
+    - **几部分的送达结果只有一条合并规则**：任一部分明确没发出去就算没发出去，全部确认才算送达，其余算未知（`core.sdk.delivery.merge_delivery_outcomes`）。agent 的任务交付状态本来就是这样；命令回执原来在“部分送达”时记未知，现在和命令由本人直接发送时一样回滚，之后可以重来。
   - **删掉的没人用的东西**：
     - xiaoqing_chat 反思会话的 `bad_reply_pattern` 类型和它写的“长期规避”名单：没有任何代码创建这种会话，部署数据里名单全是空的。连同 `reflection.max_avoid_patterns` 和回复策略里的“长期规避”一段一起去掉；旧策略文件里的这个键在下次读取时自动丢弃。
     - xiaoqing_chat 的 `expression.max_injected`（代码里每轮恒取一条，配置不起作用）、规划结果 `PlannedAction` 里三个不起作用的字段和它们一路传下去的参数、规划器里走不到的动作别名表和几个只写不读的状态字段。
     - xiaoqing_life 只有测试在调的 `bilibili.hot_comments`、小课题事件里传了不存的 `reason` / `correction`、经历写入统一记忆时永远为空的 `day`。
-    - 照抄 core 的定义：`plugins/chat` 的 JSON MIME 策略、Pendo 自己写的“带敏感标记的私聊发送”，改为引用 core。`core.plugin_base.__all__` 补上文档里一直当公开接口写的 `bounded_external_text`、`has_control_characters`、`gather_bounded`。
+    - 照抄 core 的定义：`plugins/chat` 的 JSON MIME 策略、Pendo 自己写的“带敏感标记的私聊发送”，改为引用 core。`core.sdk.plugin_base.__all__` 补上文档里一直当公开接口写的 `bounded_external_text`、`has_control_characters`、`gather_bounded`。
     - 接入统一记忆后没人调用的代码：chat 旧存储的 JSON 读取（`_loop_from_json`、`_entry_from_json`）和 `SelfEntry.visible_in`、`write_if_profile_generation`、`MEMORY_RETRIEVAL_TIMEOUT`、只剩测试在用的 `jargon_context` 包装、生成器里没人读的 `max_context`、知识库索引里没人调用的 `MemoryDB.delete`、旧事实抽取留下的 `extract_named_list_field`，以及 Core 插件注册表协议里没有调用方的 `has_capability`。
     - 几个函数去掉传进来却没用的参数：`reset_transient_conversation_state` 的 `data_dir`、回复上下文块的 `event`、网上生活 `episode_rows` 的 `tz`。
     - 几处讲改动经过的注释改成描述现状。
     - 各插件里没人调用的函数、参数、字段和常量，只为旧数据或旧配置写法留着的读取分支（见升级须知里的“配置和数据格式的变化”），以及 Pendo 五个从未抛出过的异常类、提醒服务的进程级单例（提醒轮询和聊天命令共用同一个实例）、qingpet 数据层里恒不生效的 `daily_coin_limit` 参数、qingssh 新导入条目里没人读的 `from_ssh_config` / `ssh_config_host`。qingssh 的 ProxyCommand 里 `-p` 只接受 1–65535 的十进制写法，其余按“不支持的跳板配置”拒绝。xiaoqing_chat 行为配置去掉“`reflection.ask_per_check` 不超过 `max_pending`”这条校验：前者是每次问几条表达，后者是复盘会话的上限，两个数没有关系。
   - **没有合并的**（各处的差别是有意的）：
     - 六个插件“下载图片、校验、缓存”的流程（公共的三步已经在 core，剩下的是各插件自己的策略：命中缓存后是否复核、是否允许动图、失败时返回还是抛错）；color、earthquake、twitter 读取小状态文件（失败后的处理各不相同）；小爱出粮数量的中文数字（拦截型校验，只认 0–99，认不出就拦）；codex 和 ads_paper 的损坏文件留底（是复制，原件必须留在原处）。
-    - xiaoqing_life 五个“预算 → 模型 → 解析”流程（各自的提示词、校验和失败处理都不一样，只是形状像）；`core/public_errors.py` 和 `core/sensitive_audit.py` 各有一条相同的 request_id 正则（合并要给后者加一个只为此存在的判断函数）；jupyter 清理输出时删掉控制字符，core 的同类函数是换成空格，行为不同不能直接换；`PluginManager.reload_plugin` 只有测试在调（实际运行只用 `reload_all_plugins`），是公开接口，留着。
+    - xiaoqing_life 五个“预算 → 模型 → 解析”流程（各自的提示词、校验和失败处理都不一样，只是形状像）；`core/sdk/public_errors.py` 和 敏感操作审计模块 各有一条相同的 request_id 正则（合并要给后者加一个只为此存在的判断函数）；jupyter 清理输出时删掉控制字符，core 的同类函数是换成空格，行为不同不能直接换；`PluginManager.reload_plugin` 只有测试在调（实际运行只用 `reload_all_plugins`），是公开接口，留着。
   - **验证**：
     - 结构清理之后：完整测试 7904 项通过、2 项跳过，Ruff、格式检查、491 个源文件的类型检查和重复代码检查通过。用评测的 live 驱动启动真实 `main.py`（测试配置 + 假 NapCat）：34 个插件全部经新的加载路径发布，日志里没有加载错误，停机时 34 个全部正常卸载。
     - 通读记录逐条处理之后：完整测试 8064 项通过、2 项跳过，Ruff、格式检查、492 个源文件的类型检查、重复代码检查和提交前检查通过。arxiv_filter 四个本地模型改动前后的推理结果逐位相同；qingpet 用部署的数据库的副本读取正常。真实机器人进程端到端跑了 8 个剧本（记账、日程、提醒、各插件代办、只喊名字、人设、接梗、日常），办事全部完成，聊天三组的拟人、参与和对象判断都是 5 分。
@@ -551,7 +560,7 @@
   - **表情不是每条都想带**：可发素材和标记写法每轮都摆在提示词里，基线约三成的闲聊带了表情标记，再靠代码去掉。现在只在对方要表情、要图时一定给；平常她最近 6 条没带过装饰才有三成机会给，其余轮次提示词里只有一句“这一条只发文字”。发出去的表情包也算装饰。复跑里带表情的回复从 18 条降到 6 条（约 115 条回复）。
   - **长内容怎么分条**：“写个 800 字的检讨”被拆成三条、每句的句号都被去掉、一句一行；讲解被从逗号处拆开（“……如果键可能不存在 / 可以用 d.get……”）。现在她自己用空行分了段就一段一个气泡，段内的句子和标点不动；一整段的长内容按句子分成几条、句子连着写；对方要的是一篇有篇幅的成品时整篇作为一条发出。超过 80 字的气泡不再去行尾句号。
   - **安慰不像客服**：基线里对方难受时几乎都是“复述 + 替他总结感受 + 追问”（“面试前紧张很正常，你面的是什么岗位呀？”“……肯定不好受。我陪你待会儿”）。人设卡加一条朋友的反应是什么样，并加一节“同一句话的两种接法”，把客服的说法和她的说法并排放（例句不用评测剧本里的句子）。第一版例句多是问句，复跑时她变成只甩一个问题、被评审指出像做笔录；改成先有一句站在对方那边的话、问不问都行之后，同一批输入的回复是“组会开成批斗会了？老板骂了多久啊”“面试官又不是来抓你背书的……”。
-  - **对方连着发几条时等他说完**：Core 按“群 + 用户”串行处理消息，同一个人后发的几条排在队里，处理第一条的插件看不到，“小青”“我今天”“高数考试挂了”会各回一句。Core 新增 `core/inbound_backlog.py`：两个入站通道在事件进队列时登记、开始处理时注销，经新的 `inbound_backlog` capability（只签发给 xiaoqing_chat）只能查到当前发送者自己在本会话里排着的消息。聊天侧（`follow_ups.py`）看到他后面还有聊天消息时这一轮不回：生成前看一次，生成后、每个气泡发出前再看一次；消息照常记进聊天记录，最后一条看着完整的几条回一次。命令、单独一个链接、@ 了别人的话和空消息不算“接着说”；他原来是在跟她说话的话，后面这几条也算。
+  - **对方连着发几条时等他说完**：Core 按“群 + 用户”串行处理消息，同一个人后发的几条排在队里，处理第一条的插件看不到，“小青”“我今天”“高数考试挂了”会各回一句。Core 新增 入站消息登记模块：两个入站通道在事件进队列时登记、开始处理时注销，经新的 `inbound_backlog` capability（只签发给 xiaoqing_chat）只能查到当前发送者自己在本会话里排着的消息。聊天侧（`follow_ups.py`）看到他后面还有聊天消息时这一轮不回：生成前看一次，生成后、每个气泡发出前再看一次；消息照常记进聊天记录，最后一条看着完整的几条回一次。命令、单独一个链接、@ 了别人的话和空消息不算“接着说”；他原来是在跟她说话的话，后面这几条也算。
   - **一件事分两条说**：“帮我记一笔”“18 块 麻辣烫 微信”原来会先被反问“记什么呀”。让出去的话带到下一轮，连成一句请求交给 agent；agent 当轮结果带上结局，她要反问而对方的下一条已经到了时这句反问不发，下一条接在同一个办事会话后面直接记好。已经办成的结果照常发出。
   - **出故障时不发错误码**：聊天模型全部失败或内部出错时，群里会出现“操作失败，请稍后重试（错误码：XQ-PLUGIN-UNEXPECTED；request_id：…）”。现在顺口接话的轮次安静结束；私聊或被点名时回一句“我这边卡了 消息半天发不出去”这样的话，同一会话十分钟内只说一次；诊断信息照常进日志。`/xc` 管理命令的错误提示不变。
   - **agent 把各个插件都用一遍**：新增端到端剧本 `life_agent_plugins`，颜色、天文工具、词典、地震、随机选择、GitHub Trending、论文检索、CHIME、APOD 各问一句，再加会话式的猜数字和要管理员的服务器命令。11 轮每轮一次命令调用、回报如实（CHIME 在开发机上解析不到域名，她照实说没取到）；每件事从收到到发出 5–10 秒。agent 本身没有发现要改的地方。
@@ -561,7 +570,7 @@
   - **仓库里不带部署的群号**：xiaoqing_chat 主动开口任务的 `group_ids`（`plugin.json`）和行为配置里的 `proactive.group_ids` 从仓库去掉，发行值是“未指定”和空列表，目标群落到 `default_group_ids`。要给这条任务单独指定群的部署，在自己那份 `plugin.json` 的 schedule 里写 `group_ids`，并把该文件列进 `scripts/sync_to_remote.local.sh` 的 `PRESERVE_REMOTE_FILES`（与 earthquake 的做法相同）。
 - AI 配置收成两块：`config.ai` 定义模型，各插件的 `ai.routes` 只写用哪些模型。
   - **route 可以只写模型**：`"chat": ["gpt-terra", "deepseek-flash"]`，也可以是单个模型名；要改参数时才写成对象，原来的对象写法照常可用。
-  - **调用参数由插件声明默认值**：采样温度、输出预算、超时和重试属于任务本身，各插件用 `core.ai.declare_route_defaults` 在代码里声明（xiaoqing_chat 四条、xiaoqing_agent 三条、xiaoqing_life 两条、pendo、xiaoai、ads_paper 各一条，取值沿用原发行配置），主配置不用再逐条抄一遍。取值顺序：主配置里写明的 > 插件声明的 > Core 默认值。
+  - **调用参数由插件声明默认值**：采样温度、输出预算、超时和重试属于任务本身，各插件用 `core.sdk.ai.declare_route_defaults` 在代码里声明（xiaoqing_chat 四条、xiaoqing_agent 三条、xiaoqing_life 两条、pendo、xiaoai、ads_paper 各一条，取值沿用原发行配置），主配置不用再逐条抄一遍。取值顺序：主配置里写明的 > 插件声明的 > Core 默认值。
   - **模型的接口差异写在配置里**：Core 里按模型名硬编码的两处特判（`chat-latest`、`gpt-6-luna`）去掉，改成 `providers.<名字>.max_tokens_field`（OpenAI 当前模型只认 `max_completion_tokens`，`gpt-6.1-terra` 带 `max_tokens` 会直接 400）和 `models.<名字>.fixed_sampling`。
   - **发行示例配置**（`config/config.json.example`）按新写法重排，395 行减到 188 行：模型从 10 个减到 5 个（`gpt-terra`、`deepseek-flash`、`deepseek-pro`、`glm-5.2`、`glm-4.6v`），去掉只为“开不开思考”而重复定义的变体和 `chatgpt`；xiaoqing_chat、xiaoqing_agent、xiaoqing_life 的各条 route 以 `gpt-terra` 为主模型。
   - xiaoqing_agent 新增 `vision` route 的默认参数：`read_image` 一直在用这条 route，但发行配置里从没配过，读图总是失败。
@@ -605,7 +614,7 @@
 - Pendo 日程列表中多节点和重复日程的节点行附上集合 ID，整组修改、删除不必逐个查看节点；跨天日程的结束时间带日期（原来显示为“09:00 - 09:00”）。多节点创建回报列出各节点 ID，之后改某个节点不必先查看集合。新建日程统一走 `event add`，单次、重复还是多节点由插件解析模型判断：`event record` 不再生成 agent 的结构化创建工具（`pendo_event_create`），`event add` 帮助要求代为执行时把原话里的类型说法、节点名称、时间和提醒原样写进内容（生产里 agent 改写原话时丢了“多节点”三个字，才被解析成跨天单次事件）；解析提示词补充节点名称写含义、不用日期充当名称。`event add` 冲突时也提供确认命令，由已解析的结果还原成 `event record` 并带 force，确认轮不再重新解析、不再查询。修改日程也交给解析器：去掉只为 agent 精确改字段加的 `event patch` 和 `pendo_event_update`，节点改名、改时间用 `event edit <节点ID> <原话中的修改>`（帮助写明把修改要求原样写进内容），沿用原 ID、集合与提醒，延期按当地钟点更新并同步提醒。
 - Agent 不再替能自己解析原话的插件干活：米家去掉 `xiaoai_devices`、`xiaoai_capabilities`、`xiaoai_execute` 三个结构化工具，代为执行时把原话写在 `/米家` 后面，由插件自己的规划模型选择设备、生成并校验操作（生产里“关灯泡”“查温湿度”各要 4 轮模型调用，现在一条命令）；`数据`、`接口`、`调用` 保留给手动精确调用。`/米家` 自然语言入口声明为写入：控制设备的结果按人设交代，同一任务里完全相同的指令不重复执行。记账也去掉 `pendo_ledger_add`，agent 理解原话后直接写 `/pendo ledger add` 或 `ledger record`，和待办、笔记一样走通用命令；Core 命令声明去掉 `structured_input`，所有插件都通过通用命令使用。SSH、Codex 工具只按 Core 发出的能力开放，agent 代码里不再写插件名；命令目录的解析合并为一个 `resolve_command`，去掉只为取上一条回报而保存的 `review_reports`；工具说明里的例子改为通用写法。
 - Pendo 笔记没写 `title:` 且正文超过 200 字时，标题改取首行开头 40 字，正文完整保存。此前标题就是整段正文，超过标题上限直接报“文本最多允许 200 个字符”，生产里一段 622 字的提示词让 agent 反复编辑、追加 40 步后失败。
-- xiaoqing_life 清理与结构调整。删掉浏览时的消化推进小课题的旧路径（`progress` / `answered` 只凭一句话就能让小课题进回看，绕过研究的摘录核对、“材料没说明”过滤、谣言过滤和 `done_when`），消化现在只能提议开课题；连带删掉 180 分钟冷却（被“一天只查一次”取代）、给旧笔记补 ID、`_add_note`、`threads` 为一个常量反向依赖 `planner`。`session.py` 拆成 `fetching.py`（取材）、`activity.py`（一次活动的公共部分）和 `session.py`（入口、浏览、查词），`works.py` 的整理活动拆进 `work_on.py`：研究和整理作品此前直接调用 `session` 的 14 个内部函数、`session` 又在函数里反向导入它们，现在依赖是单向的，没有函数内导入。研究和整理作品核实待办共用 `sources/reference.py` 查百科 / 维基（此前作品那份是复制的，没跟上按整词截、取最具体的词、维基回退）；浏览消化和研究共用“看到了什么、学到什么说法”的字段与规则（此前研究的提示词里没有什么算流行语的规则）。去掉兼容层：经历不再另存 `day`（按时间戳现算）、研究不再替没写类型的旧小课题猜问题类型、`done_when` 不再退回 `why`，后续问题也要写类型；一次性迁移收进 `repair.py`（日记日期、“一天一次”的标记收进 `state.done_on`、研究条目的兴趣证据），生产上跑过一次之后删掉。`DAY` 只定义在 `days.py`，`digest` 的“一次最多几条”改名以免和存储总量上限同名，删掉没人用的常量和函数。设计上：只自动核实事实类小课题（做法类只有一个 UP 主很正常，全去核实会把两个名额占满）；给聊天的生活块里同一句不说两遍（真实回放里改正后的说法出现了三次）；网上生活查实的说法经 `turn_context` 的 `verified_terms` 回写给 xiaoqing_chat 的黑话库（改成百科的意思并标成已确认，回写失败不影响这一轮）；新增每天的运行计数 `stats`（跨日记一行 `step=daily_summary`，`/life stats` 看最近 7 天）。测试按内容改名（`test_round*` → `test_research` / `test_reinforce` / `test_deep_read_and_login` 等），12 份相同的存储夹具收进 `support.new_store`；新增活动比例的 14 天模拟（一直有可续做的小课题时续做占 20%，不限一天一次时是 51%、一天最多 3 次）。`DESIGN.md` 改为只写目标、原则、取舍和有意没做的，`ARCHITECTURE.md` 改为现状说明。
+- xiaoqing_life 清理与结构调整。删掉浏览时的消化推进小课题的旧路径（`progress` / `answered` 只凭一句话就能让小课题进回看，绕过研究的摘录核对、“材料没说明”过滤、谣言过滤和 `done_when`），消化现在只能提议开课题；连带删掉 180 分钟冷却（被“一天只查一次”取代）、给旧笔记补 ID、`_add_note`、`threads` 为一个常量反向依赖 `planner`。`session.py` 拆成 `fetching.py`（取材）、`activity.py`（一次活动的公共部分）和 `session.py`（入口、浏览、查词），`works.py` 的整理活动拆进 `work_on.py`：研究和整理作品此前直接调用 `session` 的 14 个内部函数、`session` 又在函数里反向导入它们，现在依赖是单向的，没有函数内导入。研究和整理作品核实待办共用 `sources/reference.py` 查百科 / 维基（此前作品那份是复制的，没跟上按整词截、取最具体的词、维基回退）；浏览消化和研究共用“看到了什么、学到什么说法”的字段与规则（此前研究的提示词里没有什么算流行语的规则）。去掉兼容层：经历不再另存 `day`（按时间戳现算）、研究不再替没写类型的旧小课题猜问题类型、`done_when` 不再退回 `why`，后续问题也要写类型；一次性迁移收进 `repair.py`（日记日期、“一天一次”的标记收进 `state.done_on`、研究条目的兴趣证据），生产上跑过一次之后删掉。`DAY` 只定义在 `stats.py`，`digest` 的“一次最多几条”改名以免和存储总量上限同名，删掉没人用的常量和函数。设计上：只自动核实事实类小课题（做法类只有一个 UP 主很正常，全去核实会把两个名额占满）；给聊天的生活块里同一句不说两遍（真实回放里改正后的说法出现了三次）；网上生活查实的说法经 `turn_context` 的 `verified_terms` 回写给 xiaoqing_chat 的黑话库（改成百科的意思并标成已确认，回写失败不影响这一轮）；新增每天的运行计数 `stats`（跨日记一行 `step=daily_summary`，`/life stats` 看最近 7 天）。测试按内容改名（`test_round*` → `test_research` / `test_reinforce` / `test_deep_read_and_login` 等），12 份相同的存储夹具收进 `support.new_store`；新增活动比例的 14 天模拟（一直有可续做的小课题时续做占 20%，不限一天一次时是 51%、一天最多 3 次）。`DESIGN.md` 改为只写目标、原则、取舍和有意没做的，`ARCHITECTURE.md` 改为现状说明。
 - xiaoqing_life 用 B站登录凭证和真实模型把“做法类先搜 B站”“去看朋友们在聊的话题”“核实只有一个来源的说法”“没确认的说法去百科查”整条跑了一遍，按发现的问题修正：查词的关键词按整词截（此前“不锈钢锅 水滴 预热 莱顿弗罗斯特效应”被截成“……莱顿弗罗斯”），百科卡片取最具体的那个词，维基按全部关键词搜不到相关页面时再只搜那个词；后面的轮次查不到东西也换另一种查法（此前第二轮维基落空整次研究就停了）；核实用的小课题带上原说法当初的依据原文（`claim_basis`），研究提示词写明只核实事实部分、建议不用核实；核实课题已经查到依据、再查不下去时交给睡前整理下结论，不搁置；核实有结论后原小课题的收获和可信度跟着改（此前改过的说法旁边还挂着被推翻的那句）；百科查不到的说法 30 天内不再排队（聊天每次听到没确认的说法都会交过来）；简介只有“-”的视频不再写“讲的是：-”。`scripts/run_xiaoqing_life_session.py` 新增 `--chat-topic`，修复 `term_lookup` 查完后读模型输出报 `KeyError`。回放结果：生产里的“锅具预热”一轮答出（字幕里的水滴测试）；它只有一个 UP 主，睡前开了核实课题，第二轮百科和维基的莱顿弗罗斯特效应对上，睡前 verdict 为 confirmed，收获改为查实（3 个来源）；故意放的错误说法“特氟龙超过 120℃ 就分解”两轮查到百科 / 维基（低于 250℃ 使用、约 260℃ 以上分解），verdict 为 refuted，收获、原小课题和档案更正都换成核实后的说法；“芙莉莲第二季”按她睡前写的搜索词搜到第二季 OP / ED 的 PV，经历记“听群里在聊才去搜的”，话题本身没有变成兴趣；“city不city”经百科查实后聊天里能听懂，“依托答辩”百科没有词条，不再反复查。
 - xiaoqing_life 补上三处。**朋友们在聊什么**：xiaoqing_chat 每轮回复把本群这两三天的话题词交给网上生活（来自它自己的话题摘要，只给话题和关键词、不给原话；只来自群聊，只给 `mention_policy` 判为可以自然提起的），睡前整理时她从中挑 0–2 个自己也想看看的公开话题并写下搜索词（私事、工作、学业、身体、感情不挑），之后按兴趣上网时 +4、一半概率去搜它，刚挑出来的让下一次上网不掷骰子；经历记“听群里在聊才去搜的”，话题本身不算她的兴趣、也不记负面证据。此前聊天交给网上生活的 `unknown_terms` 一直是空的（规划结果里这一项固定为 `[]`），现在改为这句话里出现、本群黑话库还没确认意思的说法，进百科待查队列。**知识门控**：小课题的收获按笔记所引来源判断可信度，同一个 UP 主算一个来源，两个独立来源或百科 / 维基对得上才算查实；只有一个来源的，聊天和档案里照实说还没核实，睡前另开一个核实用的小课题（一天一个）去找第二个来源，对上了改成查实，说法不对就改掉并在原小课题上记一条更正，说不准就保持未核实；营销、标题党、“转发保平安”式的材料不能当研究要点的依据。**偷表情**：xiaoqing_chat 本来就会把群里发的表情收进表情库（看到的消息都会解析，默认开启），此前收录成功和失败都不留日志，现在分别记 `media.emoji.collect`、`media.emoji.collect_error`。真实模型回放：睡前从“星穹铁道新版本 / 芙莉莲第二季 / 某人的审稿意见 / 室友感情问题”里只挑了前两个并写了搜索词；维基 / 百科来源的收获记为查实，没有再开核实课题。
 - xiaoqing_life 滚动活动时长按时段并集计算：手动浏览与尚未走完的名义时段重叠时只算一次（此前两段 13 和 37 分钟被算成 50 分钟，晚上提前进入 `activity_limit`）。
@@ -658,16 +667,16 @@
 本版本删除了 Core 的部分公开导入路径，第三方插件若使用以下写法需要修改；内置插件已全部迁移。
 
 - `core` 包不再重导出任何名称。`from core import X` 改为从子模块导入：
-  - `parse`、`tokenize`、`ParsedArgs` → `core.args`
-  - `text`、`image`、`image_url`、`segments`、`build_action`、`run_sync`、`ensure_dir`、`load_json`、`write_json` → `core.plugin_base`
-  - `ConfigManager`、`ConfigSnapshot`、`materialize_snapshot_value` → `core.config`
-  - `CommandRouter`、`CommandSpec` 等命令目录类型 → `core.router`
-  - `Session`、`SessionManager` → `core.session`
-  - `PluginManager`、`LoadedPlugin` → `core.plugin_manager`；`Dispatcher` → `core.dispatcher`
-  - `setup_logging`、`LogManager` → `core.logging_config`；`MetricsCollector`、`ExecutionStats` → `core.metrics`
-- `core.exceptions` 只保留 `XiaoQingError`、`PluginError`、`PluginLoadError`、`PluginLifecycleFatalError`、`ConfigError`、`ConfigLoadError`。以下类从未被 Core 抛出，已删除：`PluginExecutionError`、`PluginTimeoutError`、`CommandError` 及其子类、`ConfigValidationError`、`SessionError` 及其子类、`CommunicationError`、`OneBotError`、`AuthenticationError`。插件如需自定义异常，请继承 `XiaoQingError` 或在插件内定义。
-- 删除的函数：`core.logging_config` 的 `get_logger`、`get_log_manager`、`set_level`（改用标准库 `logging.getLogger`）；`core.metrics` 的 `get_metrics_collector`、`set_metrics_collector`、`ExecutionTimer`、`timed_async` 等计时辅助；`core.plugin_base.record_url`。
-- `core.scheduler_compat` 已并入 `core.scheduler`。
+  - `parse`、`tokenize`、`ParsedArgs` → `core.sdk.args`
+  - `text`、`image`、`image_url`、`segments`、`build_action`、`run_sync`、`ensure_dir`、`load_json`、`write_json` → `core.sdk.plugin_base`
+  - `ConfigManager`、`ConfigSnapshot`、`materialize_snapshot_value` → `core.runtime.config`
+  - `CommandRouter`、`CommandSpec` 等命令目录类型 → `core.sdk.router`
+  - `Session`、`SessionManager` → `core.sdk.session`
+  - `PluginManager`、`LoadedPlugin` → `core.runtime.plugin_manager`；`Dispatcher` → `core.runtime.dispatcher`
+  - `setup_logging`、`LogManager` → `core.shared.log`；`MetricsCollector`、`ExecutionStats` → `core.shared.log`
+- `core.shared.exceptions` 只保留 `XiaoQingError`、`PluginError`、`PluginLoadError`、`PluginLifecycleFatalError`、`ConfigError`、`ConfigLoadError`。以下类从未被 Core 抛出，已删除：`PluginExecutionError`、`PluginTimeoutError`、`CommandError` 及其子类、`ConfigValidationError`、`SessionError` 及其子类、`CommunicationError`、`OneBotError`、`AuthenticationError`。插件如需自定义异常，请继承 `XiaoQingError` 或在插件内定义。
+- 删除的函数：`core.shared.log` 的 `get_logger`、`get_log_manager`、`set_level`（改用标准库 `logging.getLogger`）；`core.shared.log` 的 `get_metrics_collector`、`set_metrics_collector`、`ExecutionTimer`、`timed_async` 等计时辅助；`record_url`。
+- 调度兼容模块 已并入 `core.runtime.scheduler`。
 
 ### 变化
 
@@ -712,14 +721,14 @@
   - `/xc model` 的查看也需要群管理员、群主或 Bot 管理员（私聊里只给 Bot 管理员）。`/xc reset confirm` 只在群里使用，私聊用 `/xc reset`。
   - Color 的写入与删除只认 `add`、`delete` 子命令及其别名（`-w`、`-d` 等须写在最前）。
   - `/alpha`、`/chat`、`/语音` 对所有人开放。`/codex`、`/py`、`/kernel`、`/shell`、`/ssh` 系列与 Minecraft 可在群里使用，群里的输出全群可见。`/语音` 没有按人限次，`/alpha` 与 `/chat` 的调用量随使用人数增加。
-- 小青的人设移进人设卡 `plugins/xiaoqing_chat/config/persona.md`：`personality.identity`、`personality.reply_style`、`personality.states`、`personality.multiple_reply_style`、`personality.multiple_probability` 和 `brain_chat.brain_identity`、`brain_chat.brain_reply_style` 不再生效，配置里还写着时启动日志会列出来。自定义过人设的，把内容搬进人设卡对应小节，或者另写一份人设卡并用 `personality.persona_file` 指向它。
+- 小青的人设移进人设卡（现为 `core/persona.md`）：`personality.identity`、`personality.reply_style`、`personality.states`、`personality.multiple_reply_style`、`personality.multiple_probability` 和 `brain_chat.brain_identity`、`brain_chat.brain_reply_style` 不再生效，配置里还写着时启动日志会列出来。自定义过人设的，把内容搬进人设卡对应小节，或者另写一份人设卡并用 `personality.persona_file` 指向它。
 - 插件开发接口：
   - 移除 `PluginContext.is_global_admin()`。命令权限只在 `plugin.json` 声明，由 Core 判断。需要不同权限的分支声明成子命令。`context.capabilities.is_bot_admin` 仍可用于对象层面的规则。
   - 移除 Manifest capability `admin_sessions`，声明它的 Manifest 不再通过校验。会话每次继续前按命令声明自动复核，无需声明。
 
 ### 小青聊天：人设卡
 
-- 人设整个写在一个文件里：`plugins/xiaoqing_chat/config/persona.md`。按 `##` 标题分节，标题末尾的标记决定交给谁：不带标记的人物事实给所有地方（聊天、agent、行为规划、表达学习、回复审查），〔聊天〕给聊天回复，〔办事〕给 agent，〔深度对话〕在私聊深度模式下追加，〔心境〕是随机心境。示例里的 `{{name}}` 换成 `bot_name`，`<!-- -->` 注释不交给模型。改人设卡和改配置文件一样，下一条消息生效。
+- 人设集中在一个文件里，现为 `core/persona.md`。按 `##` 标题分节，标题末尾的标记决定交给谁：不带标记的人物事实给所有地方（聊天、agent、行为规划、表达学习、回复审查），〔聊天〕给聊天回复，〔办事〕给 agent，〔深度对话〕在私聊深度模式下追加，〔心境〕是随机心境。示例里的 `{{name}}` 换成 `bot_name`，`<!-- -->` 注释不交给模型。改人设卡和改配置文件一样，下一条消息生效。
 - 重写了默认人设：住校的大二女生，单位是快逃科学技术研究院（读物理本科），家里有只叫小黑的奶牛猫。人设卡写明性格、口味、日常、身份与边界（单位可以直说，城市、生日、家人不透露）和可照做的说话规则，附 20 多组“群友说 / 别这样回 / 可以这样回”的闲聊示例和 agent 办事的回复示例。
 - 生成提示词里人物事实放在开头，说话方式和示例放在系统提示末尾、离对话最近。原先写死在代码里的语气规则移进人设卡，代码里只留理解与分寸（谁在对谁说、群友经历的事实边界、黑话、真实人物传闻）。规划器的告别、补发这类一次性要求叠加在人设的说话方式之后，不再整段替换。
 - 回复审查的人物边界改用人设卡里的“身份与边界”（作为受控人物资料的一部分），不再另附一份写死的运行时人设事实。远程审查不可用时的保密兜底只认人设保密句里点名的资料（新人设写明了单位和专业，问这些照人设答。问城市、生日、家人仍要求按边界回答），此前只要人设提到学校保密，学校、城市、专业、家人等一律按保密处理。
@@ -758,7 +767,7 @@
 
 ### Core：权限只有一套
 
-- 谁能在哪里用哪条命令只写在各插件 `plugin.json` 的 `admin_only`、`permission`、`contexts` 里，只由 `core.router.command_access` 一处判断（先权限、后场景）。以下全部走这里：
+- 谁能在哪里用哪条命令只写在各插件 `plugin.json` 的 `admin_only`、`permission`、`contexts` 里，只由 `core.sdk.router.command_access` 一处判断（先权限、后场景）。以下全部走这里：
   - 真人消息与 agent 代为执行的命令。
   - 会话每次继续前的复核：此人此刻仍能用会话所属插件的至少一条顶层命令，否则关闭会话（取代 `admin_sessions`）。
   - Core 签发的派生能力：agent 的本机工具、SSH、Codex 跟随 `/shell`、`/ssh`、`/codex`，密钥管理跟随 `/set_secret`，arXiv 推荐附带的 Codex 摘要跟随 `/codex`。改了这些命令的声明，对应能力跟着变。
@@ -775,8 +784,8 @@
   - 构造的事件与真实消息一致：保留命令前缀，`[CQ:at,qq=…]` 转成 @ 段，带上发起人的显示名（如 `/mc say` 的署名，不参与权限判断），并带调用方标记，`/xc` 的聊天入口据此拒绝调用。
   - `run(..., operation_id=...)` 让每次调用有独立的请求 ID。命令返回的 `DeliverySegments` 连同回执原样交回调用方。
 - `codex.agent_task` 与 `qingssh.agent_command` 的执行请求只在插件执行通道内启动工作并交回 `asyncio.Task`，由 Core 在通道外等待，调用方取消时一并取消。串行插件不会被一条长命令占住。
-- 插件执行外部命令只有一套：`core.process_tree`（连同 Windows Job 启动握手 `core/windows_job.py`），`/shell` 和 agent 的本机工具共用进程树归属、stdout 与 stderr 共享的输出预算，以及超时、超量、取消时的整树回收。此前 agent 带着一份几乎相同的副本。合并后：命令自己退出、留下的后台子进程还占着输出管道时，最多等到截止时间就整树回收，不会借收尾多跑。输出超出预算后继续读到 EOF，管道能正常关闭。`/shell` 超时或超量时保留已读到的输出。POSIX 上无法识别的字节显示为替换字符，不再按 Latin-1 解成乱码。
-- `file://` URI 解析（`core.plugin_base.file_uri_to_path`）和发送者显示名（`core.message.sender_display_name`）也只保留一份，Codex、聊天、agent 和 Minecraft 共用。此前三处各写一份，`file://localhost/…` 和 `file://C:/…` 在不同插件里解析结果不同。
+- 插件执行外部命令只有一套：`core.shared.process_tree`（连同 Windows Job 启动握手 `core/shared/windows_job.py`），`/shell` 和 agent 的本机工具共用进程树归属、stdout 与 stderr 共享的输出预算，以及超时、超量、取消时的整树回收。此前 agent 带着一份几乎相同的副本。合并后：命令自己退出、留下的后台子进程还占着输出管道时，最多等到截止时间就整树回收，不会借收尾多跑。输出超出预算后继续读到 EOF，管道能正常关闭。`/shell` 超时或超量时保留已读到的输出。POSIX 上无法识别的字节显示为替换字符，不再按 Latin-1 解成乱码。
+- `file://` URI 解析（`core.sdk.plugin_base.file_uri_to_path`）和发送者显示名（`core.sdk.message.sender_display_name`）也只保留一份，Codex、聊天、agent 和 Minecraft 共用。此前三处各写一份，`file://localhost/…` 和 `file://C:/…` 在不同插件里解析结果不同。
 - 命令执行器结束新开会话时，和用户发“退出”走同一个 `close_session` 收尾方法。agent 能力的权限复核集中在一处。
 
 ### 相关插件
@@ -862,12 +871,12 @@
 - 单轮流程拆分为 `turn_generation`（记录消息与三条生成路径）、`reply_plan` / `reply_generator` / `reply_draft` / `reply_fallbacks`（计划、尝试循环、草稿与被拒处理）、`turn_delivery`（延迟、分批、投递后提交与回滚）和 `post_reply_tasks`（投递后后台任务）。`handlers_internal.py` 更名为 `commands.py`，`smalltalk_media_helpers.py` 更名为 `reply_media.py`，新增 `chat_event.py`、`chat_runtime.py`。
 - 审查拆分为 `llm/local_checks.py`（本地规则）、`llm/evidence.py`（证据契约）、`llm/arithmetic.py`（数值核对）和 `llm/check_result.py`（结果类型）。媒体拆分为 `media/sources.py`、`loading.py`、`markers.py`、`render_cache.py`、`models.py`、`settings.py`。
 - 删除无用模块 `llm/llm_client.py`、`helper_utils.py`、`handlers_helper.py`、`media/event_media_common.py`、`reply_splitter.py`、`smalltalk_execution.py`、`utils/tool_info.py`，以及未被读取的配置字段 `think_level`、`max_retry`、`retry_interval_seconds`（旧配置文件中的这些键会被忽略）。
-- 模型调用参数统一为 `LLMCallConfig`，单个后台任务用 `bounded()` 收紧温度和输出预算。文本截断统一为 `utils/text.clip_text`，会话内消息编号统一到 `memory/local_ids.py`。
+- 模型调用参数统一为 `LLMCallConfig`，单个后台任务用 `bounded()` 收紧温度和输出预算。文本截断统一为 `utils/text.clip_text`，会话内消息编号统一到 `runtime_state.py`。
 - 新增 `scripts/run_xiaoqing_chat_live_eval.py`：用真实模型路由并行运行 `otaku`、`addressee`、`participation`、`multimodal`、`persona`、`regress` 六个多人群聊剧本，先做确定性规则检查，再由 `reasoning` 路由逐轮评审并给出活人感、参与时机、聊天对象、多模态和一致性评分。兜底检测依据审查耗尽日志步骤和整句比对兜底文案，“我不是 AI”不再被误报为出戏。
 
 ### Core 与 Pendo
 
-- 新增出站敏感标记 `core.delivery.SENSITIVE_ACTION_KEY`：带标记的 Action 不通知出站观察者，投递前移除标记。Pendo Web 登录码和 Widget Token 使用该标记，聊天上下文不会记录凭据。
+- 新增出站敏感标记 `core.sdk.delivery.SENSITIVE_ACTION_KEY`：带标记的 Action 不通知出站观察者，投递前移除标记。Pendo Web 登录码和 Widget Token 使用该标记，聊天上下文不会记录凭据。
 - Pendo 每日简报、日记提醒、周报和月报按每位用户自己的时区判断到期（任务每分钟检查），已入队周期持有持久租约，进程中断或投递失败后按原周期日期继续投递。已领取的提醒在中断后进入恢复窗口。
 - Pendo Web 停止失败时保留数据库和运行资源，避免关闭仍在服务的 Web 进程所依赖的数据库。
 - Pendo 日程集合整体编辑在写锁内校验版本并原子提交元信息与叶子更新，冲突时提示保留草稿并重新加载。重复规则按日程 IANA 时区展开并校验夏令时墙钟时间。
@@ -1136,7 +1145,7 @@
 ### 全仓代码清理与内部服务边界收敛
 
 - 按 Core、29 个插件、脚本和测试支撑的顺序完成全仓清理。调用链核验覆盖死接口、空生命周期入口、测试专用生产 API、动态入口和公共契约。
-- `core/app.py` 从约 2025 行收敛为 343 行。`app_config_apply.py`、`app_plugin_context.py`、`app_lifecycle.py` 分别承接配置发布、插件能力签发和生命周期。`XiaoQingApp` 保持同一进程稳定门面与既有启动方式。
+- `core/app/__init__.py` 从约 2025 行收敛为 343 行。`app_config_apply.py`、`app_plugin_context.py`、`app_lifecycle.py` 分别承接配置发布、插件能力签发和生命周期。`XiaoQingApp` 保持同一进程稳定门面与既有启动方式。
 - Pendo 保持一个 `Database`、一个 `pendo.db` 和统一事务语义。`db_schema.py`、`db_auth.py`、`db_reminders.py` 分别承接 schema、Web 认证和提醒仓储。`event_editing.py`、`event_views.py` 分别承接日程编辑解析和详情展示。清理已替代的元数据解析器、通用 JWT、测试包装和 Help 顺序常量。
 - XiaoQing Chat 清理 Heartflow 同步层和 `http_session` 透传，统一 JSON 根扫描、动态动作返回与投递提交契约。本地存储按字段收窄畸形值，AI、媒体、后台任务和生命周期采用明确降级边界。
 - 清除全部 45 个 Mypy 文件级排除项，`python -m mypy core plugins` 实际检查 369 个生产模块。统一 48 个格式漂移文件，707 个 Python 文件通过 Ruff formatter 和 lint。
@@ -1228,20 +1237,20 @@
 
 ### 统一 AI/VLM 模型注册表与路由
 
-- 新增 `core/ai.py`，为 OpenAI API 兼容服务提供统一受控路径：公开连接信息位于 `config.ai.providers`，模型 profile 与模态位于 `config.ai.models`，插件在 `config.plugins.<plugin>.ai.routes` 声明有序模型链与调用预算，API Key 位于 `secrets.ai.providers`。
+- 新增 `core/sdk/ai.py`，为 OpenAI API 兼容服务提供统一受控路径：公开连接信息位于 `config.ai.providers`，模型 profile 与模态位于 `config.ai.models`，插件在 `config.plugins.<plugin>.ai.routes` 声明有序模型链与调用预算，API Key 位于 `secrets.ai.providers`。
 - `XiaoQingApp` 为每个插件构造绑定插件名的窄 `AIService`。调用方提供 route、messages 和任务级参数。provider 密钥与配置命名空间由 Core 管理。每次 `complete()`/`list_models()` 读取最新配置快照。
 - route 首个 profile 为主模型，并对可恢复错误按序 fallback。认证与参数错误直接返回，整条链受 `total_timeout_seconds` 约束。管理员可通过 `pinned_model` 指定 profile。响应用 `AICompletionResult` 返回内容、路由和尝试信息。
 - 同步 `docs/04/06` 的统一 AI/VLM 注册表说明。
 
 ### 运行时版本解析
 
-- 新增 `core/version.py`，从 `pyproject.toml` 或已安装 wheel 元数据解析运行时 `VERSION`（当前 `4.2.0`）。`/health`、Inbound Server 等统一读取该值。
+- 新增 版本解析模块，从 `pyproject.toml` 或已安装 wheel 元数据解析运行时 `VERSION`（当前 `4.2.0`）。`/health`、Inbound Server 等统一读取该值。
 
 ### 崩溃安全的定时通知扇出、投递回执与有界文件缓存
 
-- 新增 `core/durable_fanout.py`：为定时通知按目标记录崩溃安全进度，进程重启后从持久检查点继续投递。
-- 新增 `core/delivery.py`：提供进程内投递回执，支持“先确认送达再提交插件状态”（commit-after-ack），HTTP 响应/WS Action 写入失败会回滚已附加的回执。
-- 新增 `core/bounded_file_cache.py`：提供 TTL、LRU、条目与字节上限的崩溃安全磁盘缓存，供插件统一复用。
+- 新增 定时消息投递模块：为定时通知按目标记录崩溃安全进度，进程重启后从持久检查点继续投递。
+- 新增 `core/sdk/delivery.py`：提供进程内投递回执，支持“先确认送达再提交插件状态”（commit-after-ack），HTTP 响应/WS Action 写入失败会回滚已附加的回执。
+- 新增 磁盘缓存模块：提供 TTL、LRU、条目与字节上限的崩溃安全磁盘缓存，供插件统一复用。
 
 ### 打包、CI 与仓库行尾统一
 
@@ -1252,7 +1261,7 @@
 ### 补充清理（代码审查闭环之外）
 
 - 清理代码审查过程文件、覆盖率制品、运行时路径清单和已替代的发布脚本。
-- 清理插件过程文档与已替代的 AI 客户端。Pendo AI 调用统一进入 `core/ai.py`，XiaoQing Chat PFC 阶段由类型化协调器承接。
+- 清理插件过程文档与已替代的 AI 客户端。Pendo AI 调用统一进入 `core/sdk/ai.py`，XiaoQing Chat PFC 阶段由类型化协调器承接。
 
 ### 全量代码审查整改闭环
 
@@ -1279,7 +1288,7 @@
 - 简化 `/pendo todo add` 空参数交互流程：默认询问待办内容和计划日期，计划日期确认后立即创建待办。截止时间、提醒、分类、优先级和标签通过单行快捷参数提供，新增回执聚焦用户填写的字段。
 - `/pendo todo add <内容> ...` 支持 `plan:`、`deadline:`、`remind:`、`cat:`、`p:` 和 `#标签` 等单行高级参数。后续 session 步骤承担交互式扩展字段。
 - 同步 Pendo README、聊天帮助和插件文档，让默认交互与高级参数的分层更清楚。
-- 已执行 `python -m pytest tests/plugins/test_pendo.py -q`、`python -m pytest tests/plugins/test_pendo_review_regressions.py tests/plugins/test_pendo_fixes.py -q`、`python -m compileall plugins/pendo/main.py plugins/pendo/handlers/task.py -q` 和 `git diff --check`。
+- 已执行 `python -m pytest tests/plugins/pendo -q`、`python -m pytest tests/plugins/pendo tests/plugins/pendo -q`、`python -m compileall plugins/pendo/main.py plugins/pendo/handlers/task.py -q` 和 `git diff --check`。
 
 ### arXiv 筛选自动摘要
 
@@ -1287,9 +1296,9 @@
 - Codex `astro-ph` 会话按需自动创建，初次使用会先投递静默初始化任务，再投递当天链接。同日成功结果可直接重发，其他状态会创建摘要任务。
 - 摘要 prompt 引导 Codex 读取工作目录下的 `arxiv-summary-methodology.md`，方法正文由工作区文件统一维护。
 - `astro-ph` 默认受保护，删除需要 `/codex delete astro-ph --force --protected`，历史目录会归档到 `plugins/codex/data/deleted_sessions/`。
-- 将 arXiv 摘要业务收拢到 `plugins/codex/arxiv_summary.py` 和 `plugins/arxiv_filter/codex_summary.py`，Codex 主队列仅保留通用 metadata、队列、归档和发送能力。
+- 将 arXiv 摘要业务收拢到 `plugins/codex/arxiv_summary.py` 和 `plugins/arxiv_filter/main.py`，Codex 主队列仅保留通用 metadata、队列、归档和发送能力。
 - 同步根 README、`docs/00-09` 中涉及 `arxiv_filter` 和 `codex` 的配置、消息流、运行时数据和插件手册说明。
-- 已执行 `python -m pytest tests/plugins/test_arxiv_filter.py tests/plugins/test_codex.py -q`、`git diff --check` 和新增/改动文件尾随空白检查。
+- 已执行 `python -m pytest tests/plugins/arxiv_filter/test_arxiv_filter.py tests/plugins/codex -q`、`git diff --check` 和新增/改动文件尾随空白检查。
 
 ## 2026-05-24
 
@@ -1299,7 +1308,7 @@
 - Pendo 回复作用域辅助逻辑根据隐私配置选择私聊或群聊 session，后续消息沿同一作用域继续处理。
 - 将该逻辑接入待办交互添加、账本交互记账、日记模板和日程补充信息/冲突确认会话，并更新 Pendo README 的群聊隐私模式说明。
 - 补充 Pendo session 回归测试，覆盖群聊隐私模式下的私聊续写，以及隐私模式关闭时继续使用群聊 session。
-- 已执行 `python -m pytest tests/plugins/test_pendo.py -q`、`python -m compileall plugins/pendo/main.py plugins/pendo/utils/session_utils.py plugins/pendo/handlers/task.py plugins/pendo/handlers/ledger.py plugins/pendo/handlers/diary.py plugins/pendo/handlers/event.py` 和 `git diff --check`。
+- 已执行 `python -m pytest tests/plugins/pendo -q`、`python -m compileall plugins/pendo/main.py plugins/pendo/commands/session.py plugins/pendo/handlers/task.py plugins/pendo/handlers/ledger.py plugins/pendo/handlers/diary.py plugins/pendo/handlers/event.py` 和 `git diff --check`。
 
 ## 2026-05-18
 
@@ -1309,7 +1318,7 @@
 - 保留 `/pendo todo add <内容> ...` 的单行快捷添加方式，并继续支持 `plan:`、`deadline:`、`remind:`、`cat:`、`p:` 和 `#标签` 等参数。
 - 交互式添加的扩展字段可输入 `0` 采用默认设置，包括默认计划日期、开放截止时间、提醒关闭、默认分类、优先级 3 和空标签。
 - 补充 Pendo todo 回归测试，覆盖空参数 session、带参数快捷添加、默认值流程和计划日期校验提示。
-- 已执行 `python -m pytest tests/plugins/test_pendo.py -q`、`python -m pytest @files -q`（`files` 为 `tests/plugins/test_pendo*.py`）、`python -m compileall plugins/pendo -q` 和 `git diff --check`。
+- 已执行 `python -m pytest tests/plugins/pendo -q`、`python -m pytest @files -q`（`files` 为 `tests/plugins/test_pendo*.py`）、`python -m compileall plugins/pendo -q` 和 `git diff --check`。
 
 ## 2026-05-15
 
@@ -1358,7 +1367,7 @@
 ### 验证
 
 - 已执行 `git diff --check`。
-- 已在维护者本地 Python 环境执行 `python -m pytest tests/plugins/test_codex.py tests/plugins/test_shell_plugin.py tests/plugins/test_pendo.py -q`，结果为 `180 passed`。
+- 已在维护者本地 Python 环境执行 `python -m pytest tests/plugins/codex tests/plugins/shell/test_shell_plugin.py tests/plugins/pendo -q`，结果为 `180 passed`。
 
 ## 2026-05-08
 
@@ -1367,7 +1376,7 @@
 - 将 Pendo Web 默认端口从 `8765` 调整为 `12001`，避开 Windows TCP excluded port range 导致的 `WinError 10013` 绑定失败。
 - 统一本地端口说明：OneBot/NapCat 保持 `11000`/`11001`，XiaoQing inbound 使用 `12000`，Pendo Web 使用相邻的 `12001`，备用示例使用 `12002`/`12003`。
 - 更新 README、Pendo 文档、配置文档、Scriptable 小组件说明、nginx 反向代理示例和 Pendo 测试说明中的默认地址。
-- 已在生产 Windows 主机上验证 `127.0.0.1:12001` 和 `127.0.0.1:12003` 可绑定。已执行 `pytest tests/test_config.py tests/test_server.py tests/plugins/test_pendo.py tests/plugins/test_pendo_web_widget.py` 验证相关配置、inbound server 和 Pendo 回归覆盖。
+- 已在生产 Windows 主机上验证 `127.0.0.1:12001` 和 `127.0.0.1:12003` 可绑定。已执行 `pytest tests/core/test_config_loading.py tests/transport/test_server_http_ws.py tests/plugins/pendo tests/plugins/pendo` 验证相关配置、inbound server 和 Pendo 回归覆盖。
 
 ## 2026-05-07
 
@@ -1387,7 +1396,7 @@
 - 修复 Pendo Web 待办概览中“今天与滞后”任务最多只返回 6 条的问题，让今天和已滞后的待办完整展示。
 - 调整待办列表页的展示方式，减少多层圆角容器嵌套，改用更扁平的分区和行式任务列表。
 - 优化 Pendo Web 账本页的快速记账和筛选范围表单布局，统一字段网格、标签和金额筛选输入框宽度。
-- 已执行 `pytest tests/plugins/test_pendo_web_items.py tests/plugins/test_pendo_web_tasks.py tests/plugins/test_pendo_web_widget.py -q` 验证相关 Web 回归覆盖。
+- 已执行 `pytest tests/plugins/pendo tests/plugins/pendo tests/plugins/pendo -q` 验证相关 Web 回归覆盖。
 
 ## 4.1.0 — 2026-05-01
 
@@ -1402,7 +1411,7 @@
 ### Pendo 文档与测试资料整理
 
 - 为 `plugins/pendo` 保留插件级 `README.md` 和 `ARCHITECTURE.md` 两个入口。README 面向日常使用和部署，ARCHITECTURE 面向维护者理解数据模型、命令、Web API、调度和导入导出。
-- 删除与 README 高度重复的 `plugins/pendo/Pendo个人时间与信息管理中枢.md`，由 `plugins/pendo/README.md` 统一承载使用说明。
+- 删除与 README 高度重复的 Pendo 旧版使用说明，由 `plugins/pendo/README.md` 统一承载使用说明。
 - Pendo 的正式验证入口统一为仓库内自动化测试。本地黑盒测试说明和执行记录由 Git 忽略规则管理。
 - 清理 Pendo test reports，只保留 final report、关键截图、迁移样例、完整测试脚本和有复盘价值的报告。中间过程文件和一次性结果文件已移出版本控制。
 
@@ -1431,7 +1440,7 @@
 
 - 简化 Pendo 账本添加流程，减少日常记账时需要输入的参数。
 - 调整账本 handler、主入口和相关文档，保证新流程在聊天命令和插件说明中保持一致。
-- 扩展 `tests/plugins/test_pendo.py`，覆盖账本录入的常见参数组合和回归场景。
+- 扩展 `tests/plugins/pendo`，覆盖账本录入的常见参数组合和回归场景。
 
 ### Pendo 文档刷新
 
@@ -1442,7 +1451,7 @@
 
 - 提醒解析支持带时区时间。
 - `plugins/pendo/utils/validators.py` 统一处理带时区的既有提醒记录，迁移和提醒加载采用明确的时间规则。
-- `tests/plugins/test_pendo_event_migration.py` 覆盖带时区提醒的数据升级路径。
+- `tests/plugins/pendo` 覆盖带时区提醒的数据升级路径。
 
 ### 插件测试资料纳入版本控制
 

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, TypeVar
 from unittest.mock import AsyncMock
 
-from core.context import PluginContext, plugin_view
-from core.interfaces import PluginSettingsSnapshot
+from core.runtime.context import PluginContext, plugin_view
+from core.sdk.interfaces import PluginSettingsSnapshot
 
 T = TypeVar("T")
 
@@ -68,3 +70,25 @@ def plugin_test_context(
         runtime_root = root,
         **(defaults | fields),
     )
+
+
+def settings_context(**fields):
+    return with_settings_reader(SimpleNamespace(**fields))
+
+
+class FakeAI:
+    """记录调用的假 ``capabilities.ai``；回复按队列给出。"""
+
+    def __init__(self, *replies: Any) -> None:
+        self.replies                                       = list(replies)
+        self.calls: list[tuple[str, list[dict[str, Any]]]] = []
+
+    async def complete(self, route: str, messages: list[dict[str, Any]], **_: Any) -> Any:
+        return SimpleNamespace(content=await self.complete_text(route, messages))
+
+    async def complete_text(self, route: str, messages: list[dict[str, Any]]) -> str:
+        self.calls.append((route, messages))
+        reply = self.replies.pop(0) if self.replies else ""
+        if isinstance(reply, Exception):
+            raise reply
+        return reply if isinstance(reply, str) else json.dumps(reply)

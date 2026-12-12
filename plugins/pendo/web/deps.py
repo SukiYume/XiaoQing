@@ -7,7 +7,7 @@ from typing import Annotated, Final
 
 from fastapi import Header, HTTPException, Request
 
-from core.capabilities import WebPersonService
+from core.sdk.capabilities import WebPersonService
 
 from ..services.db import Database
 from ..utils.db_ops import set_database_singleton
@@ -52,9 +52,12 @@ def get_web_person() -> WebPersonService:
     return _web_person
 
 
+def data_owner(raw: str) -> str:
+    return get_web_person().resolve(raw) if _web_person is not None else raw
+
+
 def get_current_user(
-    request: Request,
-    authorization: Annotated[str | None, Header()] = None,
+    request: Request, authorization: Annotated[str | None, Header()] = None
 ) -> str:
     """认证 Widget Bearer 或浏览器 Cookie，并对写请求执行 CSRF 校验。"""
     try:
@@ -71,14 +74,14 @@ def get_current_user(
                     status_code = 403,
                     detail      = "Widget token is limited to /api/widget/* read-only requests",
                 )
-            return str(payload["owner_id"])
+            return data_owner(str(payload["owner_id"]))
 
         session = get_current_session(request)
         if request.method not in _SAFE_METHODS:
             csrf = request.headers.get(CSRF_HEADER_NAME, "")
             if not csrf or not secrets.compare_digest(csrf, session.csrf_token):
                 raise HTTPException(status_code=403, detail="Missing or invalid CSRF token")
-        return session.owner_id
+        return session.owner_id if session.demo else data_owner(session.owner_id)
     except AuthError as exc:
         raise HTTPException(status_code=401, detail=exc.message) from exc
 

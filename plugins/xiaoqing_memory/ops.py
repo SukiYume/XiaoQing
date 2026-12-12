@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .events import clean_event
-from .model import DAY, GLOBAL, SELF_KINDS, Event, Note, new_note_id, text_limit
+from .model import DAY, GLOBAL, SELF_KINDS, Event, Note, actor_id, new_note_id, text_limit
 from .scopes import (
     AGENT,
     CHAT,
@@ -25,6 +25,7 @@ from .scopes import (
     may_write_note,
     note_scope_for,
     person_subject,
+    scope_user,
 )
 from .store import MemoryStore
 from .text import clamped, clip, listing, mapping, plain_fields, similarity, squash
@@ -73,7 +74,7 @@ def _work_task_note(event: Event, now: float, keep_days: int) -> Note | None:
     """一次办事结束时自动留一条办事记录，关于发起人；agent 自己不写笔记。"""
 
     user = event.user_id
-    if event.kind != "task" or user <= 0:
+    if event.kind != "task" or not user or isinstance(user, int) and user < 0:
         return None
     summary = clip(event.refs.get("summary") or event.text.splitlines()[0], text_limit("work.task"))
     if not summary:
@@ -110,14 +111,14 @@ def _append_events(
     cleaned: list[dict[str, Any]] = []
     slots  : list[int]            = []
     seqs   : list[int | None]     = [None] * len(raw_events)
-    for index, raw in enumerate(raw_events[:_MAX_EVENTS]):
+    for index, raw in enumerate(raw_events):
         if not isinstance(raw, Mapping) or not may_append(caller, str(raw.get("kind") or "")):
             _reject(rejected, index, "event_kind", "events")
             continue
         if str(raw.get("origin") or "") not in _EVENT_ORIGINS.get(caller.name, frozenset()):
             _reject(rejected, index, "event_origin", "events")
             continue
-        event = clean_event(raw, scope, now)
+        event = clean_event(raw, scope, now, from_chat=caller.name == CHAT)
         if event is None:
             _reject(rejected, index, "event_invalid", "events")
             continue
@@ -134,19 +135,22 @@ def _append_events(
     if added:
         changes["last_event_at"] = max(event.ts for event in added)
     store.update_scope(scope, **changes)
-    tasks = [note for event in added if (note := _work_task_note(event, now, task_keep_days))]
+    tasks = []
+    for item, saved in zip(cleaned, results, strict=True):
+        if item["kind"] != "task":
+            continue
+        if saved is None:
+            saved = store.events.by_key(scope, item["key"])
+        if saved is not None and (note := _work_task_note(saved, saved.ts, task_keep_days)):
+            if store.note(scope, note.id) is None and note.is_active(now):
+                tasks.append(note)
     if tasks:
         store.put_notes(scope, tasks)
     return seqs
 
 
 def _self_note(
-    store: MemoryStore,
-    scope: str,
-    op: Mapping[str, Any],
-    kind: str,
-    target: str,
-    now: float,
+    store: MemoryStore, scope: str, op: Mapping[str, Any], kind: str, target: str, now: float
 ) -> tuple[Note | None, str]:
     sources = [
         event for item in op.get("sources") or () if (event := _source_event(store, scope, item))
@@ -215,15 +219,22 @@ def _loop_note(
 ) -> tuple[Note | None, str]:
     data_raw = mapping(op.get("data"))
     try:
-        user_id = int(data_raw.get("user_id") or 0)
+        user_id = actor_id(scope, data_raw.get("user_id"))
         due_at  = float(data_raw.get("due_at") or 0)
     except (TypeError, ValueError, OverflowError):
         return None, "loop_fields"
     title = squash(op.get("text"))[:24]
-    if user_id <= 0 or not title or not (now - 2 * DAY <= due_at <= now + 60 * DAY):
+    if not user_id or not title or not (now - 2 * DAY <= due_at <= now + 60 * DAY):
         return None, "loop_fields"
     recent = store.events.events(scope)[-_RECENT_SPEAKERS:]
-    spoken = [event for event in recent if event.role == "user" and event.user_id == user_id]
+    spoken = [
+        event
+        for event in recent
+        if event.kind == "message"
+        and event.origin == "user"
+        and event.role == "user"
+        and event.user_id == user_id
+    ]
     if not spoken:
         return None, "speaker_not_in_dialogue"
     name = clip(data_raw.get("user_name") or spoken[-1].name, 32)
@@ -232,6 +243,7 @@ def _loop_note(
             note.kind == "person.loop"
             and note.status == "active"
             and note.subject == person_subject(user_id)
+            and abs(float(note.data["due_at"]) - due_at) < 12 * 3600
             and similarity(note.text, title) >= _SAME_LOOP
         ):
             # 同一件事再次提到：改时间点（比如改期）。
@@ -253,6 +265,7 @@ def _loop_note(
             text    = title,
             data    = {
                 "user_id"  : user_id,
+                "person_id": str(user_id),
                 "user_name": name,
                 "due_at"   : due_at,
                 "loop"     : "open",
@@ -277,11 +290,11 @@ def _pref_note(
 
     data_raw = mapping(op.get("data"))
     try:
-        user_id = int(data_raw.get("user_id") or (scope[1:] if scope.startswith("u") else 0))
+        user_id = actor_id(scope, data_raw.get("user_id")) or scope_user(scope)
     except (TypeError, ValueError, OverflowError):
         return None, "pref_fields"
     text = squash(op.get("text"))[: text_limit("person.pref")]
-    if user_id <= 0 or not text:
+    if not user_id or not text:
         return None, "pref_fields"
     subject = person_subject(user_id)
     for note in store.notes(scope).values():
@@ -292,8 +305,15 @@ def _pref_note(
             and similarity(note.text, text) >= _SAME_LOOP
         ):
             return note.with_changes(text=text, observed_at=now), ""
-    recent  = store.events.events(scope)[-_RECENT_SPEAKERS:]
-    spoken  = [event for event in recent if event.role == "user" and event.user_id == user_id]
+    recent = store.events.events(scope)[-_RECENT_SPEAKERS:]
+    spoken = [
+        event
+        for event in recent
+        if event.kind == "message"
+        and event.origin == "user"
+        and event.role == "user"
+        and event.user_id == user_id
+    ]
     sources = (
         ({"type": "event", "scope": scope, "seq": spoken[-1].seq, "origin": "user"},)
         if spoken
@@ -301,17 +321,21 @@ def _pref_note(
     )
     return (
         Note(
-            id=new_note_id(),
-            kind="person.pref",
-            scope=scope,
-            subject=subject,
-            text=text,
-            data={"user_id": user_id, "source": clip(data_raw.get("source") or "companion", 24)},
-            origin="user",
-            confidence="stated",
-            sources=sources,
-            created_at=now,
-            observed_at=now,
+            id      = new_note_id(),
+            kind    = "person.pref",
+            scope   = scope,
+            subject = subject,
+            text    = text,
+            data    = {
+                "user_id"  : user_id,
+                "person_id": str(user_id),
+                "source"   : clip(data_raw.get("source") or "companion", 24),
+            },
+            origin      = "user",
+            confidence  = "stated",
+            sources     = sources,
+            created_at  = now,
+            observed_at = now,
         ),
         "",
     )
@@ -356,11 +380,7 @@ def _life_note(op: Mapping[str, Any], kind: str, now: float) -> tuple[Note | Non
 
 
 def _change(
-    store: MemoryStore,
-    caller: Caller,
-    scope: str,
-    op: Mapping[str, Any],
-    now: float,
+    store: MemoryStore, caller: Caller, scope: str, op: Mapping[str, Any], now: float
 ) -> str:
     """``update`` / ``close``：只改调用方能写、在这个范围里的笔记。返回空串表示成功。"""
 
@@ -406,60 +426,85 @@ def apply_record(
     now: float | None   = None,
     task_keep_days: int = 90,
 ) -> dict[str, Any]:
-    moment = time.time() if now is None else now
-    rejected: list[dict[str, Any]] = []
-    raw_events = listing(payload.get("events"))
-    seqs = _append_events(store, caller, scope, raw_events, moment, rejected, task_keep_days)
-    ids: list[str | None] = []
-    raw_ops = listing(payload.get("ops"))
-    for index, op in enumerate(raw_ops[:_MAX_OPS]):
-        if not isinstance(op, Mapping):
-            _reject(rejected, index, "op_invalid", "ops")
-            ids.append(None)
-            continue
-        name = str(op.get("op") or "")
-        if name in ("update", "close"):
-            failure = _change(store, caller, scope, op, moment)
-            if failure:
-                _reject(rejected, index, failure, "ops")
-            ids.append(None if failure else str(op.get("id")))
-            continue
-        kind = str(op.get("kind") or "")
-        if name != "add" or not may_write_note(caller, kind):
-            _reject(rejected, index, "op_kind", "ops")
-            ids.append(None)
-            continue
-        note  : Note | None
-        reason: str
-        if kind in SELF_KINDS:
-            target = note_scope_for(caller, kind, scope, op.get("scope"))
-            if target is None:
-                note, reason = None, "scope_not_allowed"
-            else:
-                note, reason = _self_note(store, scope, op, kind, target, moment)
-        elif kind == "person.loop":
-            note, reason = _loop_note(store, scope, op, moment)
-        elif kind == "person.pref":
-            note, reason = _pref_note(store, scope, op, moment)
-        else:
-            note, reason = _life_note(op, kind, moment)
-            if note is not None:
-                old = store.note(GLOBAL, note.id)
-                if old is not None:
-                    note = old.with_changes(
-                        text        = note.text,
-                        data        = note.data,
-                        observed_at = note.observed_at,
-                        expires_at  = note.expires_at,
-                        confidence  = note.confidence,
-                    )
-        if note is None:
-            if reason.startswith("duplicate:"):
-                ids.append(reason.split(":", 1)[1])
+    with store._lock:
+        moment                         = time.time() if now is None else now
+        rejected: list[dict[str, Any]] = []
+        raw_events                     = listing(payload.get("events"))
+        raw_ops                        = listing(payload.get("ops"))
+        if len(raw_ops) > _MAX_OPS or len(raw_events) > _MAX_EVENTS:
+            return {"version": 1, "error": "batch_too_large"}
+        seqs = _append_events(store, caller, scope, raw_events, moment, rejected, task_keep_days)
+        ids: list[str | None] = []
+        for index, op in enumerate(raw_ops):
+            if not isinstance(op, Mapping):
+                _reject(rejected, index, "op_invalid", "ops")
+                ids.append(None)
                 continue
-            _reject(rejected, index, reason, "ops")
-            ids.append(None)
-            continue
-        store.put_notes(note.scope, [note])
-        ids.append(note.id)
-    return {"version": 1, "seqs": seqs, "ids": ids, "rejected": rejected}
+            name = str(op.get("op") or "")
+            if name in ("update", "close"):
+                failure = _change(store, caller, scope, op, moment)
+                if failure:
+                    _reject(rejected, index, failure, "ops")
+                ids.append(None if failure else str(op.get("id")))
+                continue
+            kind = str(op.get("kind") or "")
+            if name != "add" or not may_write_note(caller, kind):
+                _reject(rejected, index, "op_kind", "ops")
+                ids.append(None)
+                continue
+            note  : Note | None
+            reason: str
+            if kind in SELF_KINDS:
+                target = note_scope_for(caller, kind, scope, op.get("scope"))
+                if target is None:
+                    note, reason = None, "scope_not_allowed"
+                else:
+                    note, reason = _self_note(store, scope, op, kind, target, moment)
+            elif kind == "person.loop":
+                note, reason = _loop_note(store, scope, op, moment)
+            elif kind == "person.pref":
+                note, reason = _pref_note(store, scope, op, moment)
+            else:
+                note, reason = _life_note(op, kind, moment)
+                if note is not None:
+                    old = store.note(GLOBAL, note.id)
+                    if old is not None:
+                        note = old.with_changes(
+                            text        = note.text,
+                            data        = note.data,
+                            observed_at = note.observed_at,
+                            expires_at  = note.expires_at,
+                            confidence  = note.confidence,
+                        )
+            if note is None:
+                if reason.startswith("duplicate:"):
+                    ids.append(reason.split(":", 1)[1])
+                    continue
+                _reject(rejected, index, reason, "ops")
+                ids.append(None)
+                continue
+            store.put_notes(note.scope, [note])
+            ids.append(note.id)
+        return {"version": 1, "seqs": seqs, "ids": ids, "rejected": rejected}
+
+
+def forget(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dict[str, Any]:
+    if payload.get("all") is True:
+        generation = store.forget_scope(scope)
+        return {"version": 1, "scope": scope, "generation": generation}
+    removed = 0
+    user_id = payload.get("person_id") or actor_id(scope, payload.get("user_id"))
+    if user_id:
+        removed += store.forget_subject(scope, person_subject(user_id))
+    ids = [str(item) for item in listing(payload.get("ids")) if str(item)]
+    if ids:
+        removed += store.forget_notes(scope, ids)
+        # 从这个会话记进 ``global`` 的自我记录也能删。
+        own = [
+            note_id
+            for note_id in ids
+            if (note := store.note(GLOBAL, note_id)) is not None
+            and note.data.get("origin_scope") == scope
+        ]
+        removed += store.forget_notes(GLOBAL, own)
+    return {"version": 1, "scope": scope, "removed": removed}

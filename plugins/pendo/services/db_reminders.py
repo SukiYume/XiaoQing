@@ -65,11 +65,7 @@ class ReminderRepositoryMixin:
     def cache_invalidate(self, pattern: str | None = None) -> None:
         raise NotImplementedError
 
-    def transaction(
-        self,
-        *,
-        immediate: bool = False,
-    ) -> AbstractContextManager[sqlite3.Connection]:
+    def transaction(self, *, immediate: bool = False) -> AbstractContextManager[sqlite3.Connection]:
         """由最终的 Database 提供事务边界。"""
 
         raise NotImplementedError
@@ -99,11 +95,7 @@ class ReminderRepositoryMixin:
         return value.astimezone(UTC)
 
     @staticmethod
-    def _scheduled_identity(
-        task_name: str,
-        owner_id: str,
-        period_key: str,
-    ) -> tuple[str, str, str]:
+    def _scheduled_identity(task_name: str, owner_id: str, period_key: str) -> tuple[str, str, str]:
         """规范调度投递的三段身份，确保领取、完成和查询使用同一键。"""
         identity = tuple(str(value).strip() for value in (task_name, owner_id, period_key))
         if not all(identity):
@@ -176,11 +168,7 @@ class ReminderRepositoryMixin:
         return f"pendo-{hashlib.sha256(identity).hexdigest()}"
 
     def get_due_scheduled_delivery_periods(
-        self,
-        task_name: str,
-        owner_id: str,
-        *,
-        now: datetime,
+        self, task_name: str, owner_id: str, *, now: datetime
     ) -> list[str]:
         """读取恢复窗口（24 小时）内已尝试且可重试的周期。"""
         current = self._as_utc(now, "scheduled delivery retry time")
@@ -380,11 +368,7 @@ class ReminderRepositoryMixin:
         return token if cursor.rowcount == 1 else None
 
     def complete_reminder_repeat(
-        self,
-        item_id: str,
-        remind_time: str,
-        claim_token: str,
-        expected_repeat_count: int,
+        self, item_id: str, remind_time: str, claim_token: str, expected_repeat_count: int
     ) -> bool:
         require_canonical_utc_timestamp(remind_time, "remind_time")
         now  = utc_now_iso()
@@ -446,12 +430,7 @@ class ReminderRepositoryMixin:
         return cursor.rowcount == 1
 
     def release_reminder_claim(
-        self,
-        item_id: str,
-        remind_time: str,
-        claim_token: str,
-        *,
-        retry_at: datetime | None = None,
+        self, item_id: str, remind_time: str, claim_token: str, *, retry_at: datetime | None = None
     ) -> bool:
         """在暂时失败或静默延迟后释放首次提醒租约。"""
         require_canonical_utc_timestamp(remind_time, "remind_time")
@@ -552,7 +531,7 @@ class ReminderRepositoryMixin:
         """
 
         require_canonical_utc_timestamp(remind_time, "remind_time")
-        normalized_owner = str(owner_id).strip()
+        normalized_owner = str(owner_id) if ":" in str(owner_id) else str(owner_id).strip()
         if not normalized_owner:
             raise ValueError("owner_id is required")
         resolved_id = self.resolve_item_id(normalized_owner, item_id)
@@ -575,11 +554,8 @@ class ReminderRepositoryMixin:
             if remind_time not in parse_remind_times(item_row["remind_times"]):
                 return None
 
-            current = self._as_utc(
-                now or datetime.now(UTC),
-                "future reminder confirmation time",
-            )
-            target = datetime.fromisoformat(remind_time).astimezone(UTC)
+            current = self._as_utc(now or datetime.now(UTC), "future reminder confirmation time")
+            target  = datetime.fromisoformat(remind_time).astimezone(UTC)
             if target <= current:
                 return {"outcome": "expired", "time": remind_time}
 
@@ -691,11 +667,7 @@ class ReminderRepositoryMixin:
         )
         if target_time is None:
             return 0
-        target_time = normalize_datetime_for_storage(
-            target_time,
-            "remind_time",
-            timezone_info,
-        )
+        target_time = normalize_datetime_for_storage(target_time, "remind_time", timezone_info)
         require_canonical_utc_timestamp(target_time, "remind_time")
         # 已有待发送行和没有日志的提醒统一转为 confirmed。
         cursor.execute(
@@ -756,9 +728,7 @@ class ReminderRepositoryMixin:
         return [dict(row) for row in cursor.fetchall()]
 
     def get_reminder_logs_by_item_ids(
-        self,
-        owner_id: str,
-        item_ids: list[str],
+        self, owner_id: str, item_ids: list[str]
     ) -> dict[str, dict[str, dict[str, Any]]]:
         """按 ``item_id -> remind_time -> log`` 分批读取用户范围的提醒日志。"""
         unique_ids = list(dict.fromkeys(str(value) for value in item_ids if value))

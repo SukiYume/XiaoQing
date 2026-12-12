@@ -228,20 +228,14 @@ def _data_fingerprint(df: pd.DataFrame, title_col: str, abstract_col: str) -> st
     digest.update(title_col.encode())
     digest.update(abstract_col.encode())
     row_hashes = pd.util.hash_pandas_object(
-        df.loc[:, [title_col, abstract_col]],
-        index      = True,
-        categorize = True,
+        df.loc[:, [title_col, abstract_col]], index=True, categorize=True
     )
     digest.update(row_hashes.to_numpy(dtype=np.uint64, copy=False).tobytes())
     return digest.hexdigest()
 
 
 def _cache_is_valid(
-    meta_path: Path,
-    npy_path: Path,
-    encoder_name: str,
-    n_rows: int,
-    data_fingerprint: str,
+    meta_path: Path, npy_path: Path, encoder_name: str, n_rows: int, data_fingerprint: str
 ) -> bool:
     """检查缓存是否存在且与当前数据/编码器匹配。"""
     if not meta_path.exists() or not npy_path.exists():
@@ -280,13 +274,7 @@ def load_or_encode(
     npy_path, meta_path = _cache_paths(cache_dir, encoder_identity)
     data_fingerprint = _data_fingerprint(df, title_col, abstract_col)
 
-    if _cache_is_valid(
-        meta_path,
-        npy_path,
-        encoder_identity,
-        len(df),
-        data_fingerprint,
-    ):
+    if _cache_is_valid(meta_path, npy_path, encoder_identity, len(df), data_fingerprint):
         _log(f"[cache] 从磁盘加载 embedding（{npy_path.name}）…")
         try:
             emb = _training.validate_embedding_matrix(
@@ -308,11 +296,7 @@ def load_or_encode(
 
     texts = _training.build_title_abstract_texts(df, title_col, abstract_col)
     emb = _training.encode_normalized(model, texts, batch_size, show_progress=True)
-    emb = _training.validate_embedding_matrix(
-        emb,
-        expected_rows = len(df),
-        name          = "encoded embeddings",
-    )
+    emb = _training.validate_embedding_matrix(emb, expected_rows=len(df), name="encoded embeddings")
 
     # 写入缓存
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -538,10 +522,7 @@ class KNNInterestModel:
             self._load_encoder(), texts, self.batch_size, show_progress=True
         )
         return _training.validate_embedding_matrix(
-            emb,
-            expected_rows = len(texts),
-            expected_dim  = embed_dim,
-            name          = "encoded embeddings",
+            emb, expected_rows=len(texts), expected_dim=embed_dim, name="encoded embeddings"
         )
 
     # ------------------------------------------------------------------
@@ -580,11 +561,7 @@ class KNNInterestModel:
     # 训练
     # ------------------------------------------------------------------
 
-    def fit(
-        self,
-        train_df: pd.DataFrame,
-        precomputed_embeddings: np.ndarray | None = None,
-    ) -> None:
+    def fit(self, train_df: pd.DataFrame, precomputed_embeddings: np.ndarray | None = None) -> None:
         self.columns = resolve_columns(train_df)
         label_col    = self.columns["label"]
         title_col    = self.columns["title"]
@@ -676,9 +653,7 @@ class KNNInterestModel:
     # ------------------------------------------------------------------
 
     def predict_proba(
-        self,
-        df: pd.DataFrame,
-        precomputed_embeddings: np.ndarray | None = None,
+        self, df: pd.DataFrame, precomputed_embeddings: np.ndarray | None = None
     ) -> np.ndarray:
         """返回每篇论文的得分（作为 pseudo-probability 使用）。"""
         if self.pos_embeddings is None:
@@ -708,10 +683,7 @@ class KNNInterestModel:
     # ------------------------------------------------------------------
 
     def evaluate(
-        self,
-        df: pd.DataFrame,
-        name: str                                 = "Eval",
-        precomputed_embeddings: np.ndarray | None = None,
+        self, df: pd.DataFrame, name: str = "Eval", precomputed_embeddings: np.ndarray | None = None
     ) -> dict[str, float]:
         if self.pos_embeddings is None:
             raise RuntimeError("模型未训练")
@@ -875,9 +847,7 @@ def main(config: KNNConfig = CONFIG) -> None:
 
     # ── 阈值校准 ─────────────────────────────────────────────────────────────
     threshold, fbeta = model.select_threshold(
-        val_df,
-        precomputed_embeddings = val_emb,
-        min_threshold          = config.min_threshold,
+        val_df, precomputed_embeddings=val_emb, min_threshold=config.min_threshold
     )
     _log(f"[Validation] threshold={threshold:.4f}  F{config.beta:.1f}={fbeta:.4f}")
 

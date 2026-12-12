@@ -7,10 +7,7 @@ class PendoException(Exception):
     """同时保存内部诊断信息与可公开给用户的固定消息。"""
 
     def __init__(
-        self,
-        message: str,
-        user_message: str | None = None,
-        error_code: str | None   = None,
+        self, message: str, user_message: str | None = None, error_code: str | None = None
     ) -> None:
         super().__init__(message)
         self.user_message = user_message or message
@@ -50,8 +47,7 @@ class ItemVersionConflictException(PendoException):
 
     def __init__(self, item_id: str) -> None:
         super().__init__(
-            f"Item version conflict: {item_id}",
-            "⚠️ 条目已被其他请求修改，请刷新后重试",
+            f"Item version conflict: {item_id}", "⚠️ 条目已被其他请求修改，请刷新后重试"
         )
 
 

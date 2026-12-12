@@ -1,4 +1,4 @@
-"""通过 RCON 管理 Minecraft，并把有界日志事件转发到对应 QQ 目标。"""
+"""通过 RCON 管理 Minecraft，并把有界日志事件转发到对应目标。"""
 
 from __future__ import annotations
 
@@ -13,19 +13,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from core.app_scheduling import resolve_schedule_targets
-from core.delivery import DeliveryReceipt, ScheduledDelivery
-from core.interfaces import DeliveryTarget, PluginContextProtocol
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
-from core.message import PluginRequest, sender_display_name
-from core.plugin_base import (
-    Segments,
-    bounded_external_text,
-    run_sync,
-    segments,
+from core.sdk.address import format_owner_id
+from core.sdk.delivery import (
+    DeliveryReceipt,
+    ScheduledDelivery,
+    command_result,
+    resolve_schedule_targets,
 )
-from core.router import resolve_context_subcommand
+from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol
+from core.sdk.message import PluginRequest, sender_display_name
+from core.sdk.plugin_base import Segments, run_sync, segments
+from core.sdk.router import resolve_context_subcommand
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
+from core.shared.text import bounded_external_text
 
 from .connection import ConnectionManager, McConnection
 from .log_monitor import PLAYER_NAME_PATTERN, LogBatch, LogMonitor, PlayerEvent, PlayerEventType
@@ -39,7 +40,7 @@ from .rcon import (
 
 log = logging.getLogger(__name__)
 
-# QQ 投递与日志洪泛边界。
+# 投递与日志洪泛边界。
 MC_MAX_EVENTS_PER_CONNECTION      = 12
 MC_MAX_ACTION_CHARS               = 1800
 MC_MAX_ACTION_BYTES               = 6000
@@ -53,7 +54,7 @@ MC_MAX_RESPONSE_CHARS    = 4000
 MC_MAX_RESPONSE_BYTES    = 12 * 1024
 MC_MAX_EVENT_FIELD_CHARS = 600
 
-# QQ 用户经 /mc say、/mc tell 发进游戏的文字与署名边界。
+# 用户经 /mc say、/mc tell 发进游戏的文字与署名边界。
 MC_MAX_CHAT_CHARS   = 256
 MC_MAX_SENDER_CHARS = 24
 
@@ -85,8 +86,7 @@ class _EventTokenBucket:
         else:
             elapsed     = max(0.0, now - self.updated_at)
             self.tokens = min(
-                MC_EVENT_BUCKET_CAPACITY,
-                self.tokens + elapsed * MC_EVENT_BUCKET_REFILL_PER_SECOND,
+                MC_EVENT_BUCKET_CAPACITY, self.tokens + elapsed * MC_EVENT_BUCKET_REFILL_PER_SECOND
             )
             self.updated_at = now
         granted = min(max(0, requested), int(self.tokens))
@@ -97,10 +97,10 @@ class _EventTokenBucket:
         self.tokens = min(MC_EVENT_BUCKET_CAPACITY, self.tokens + max(0, granted))
 
 
-_manager                                                           = ConnectionManager()
-_event_buckets: dict[tuple[str, int, str, int], _EventTokenBucket] = {}
-_delivery_cursor                                                   = 0
-_schedule_lock                                                     = asyncio.Lock()
+_manager                                                                 = ConnectionManager()
+_event_buckets: dict[tuple[str, int, DeliveryTarget], _EventTokenBucket] = {}
+_delivery_cursor                                                         = 0
+_schedule_lock                                                           = asyncio.Lock()
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
@@ -118,7 +118,7 @@ HELP_TEXT = (
     "🎮 Minecraft RCON 插件\n"
     "\n"
     "所有人：\n"
-    "/mc say <消息>  用你的 QQ 名字对游戏里所有人说，例如 /mc say 大家好\n"
+    "/mc say <消息>  用你的聊天昵称对游戏里所有人说，例如 /mc say 大家好\n"
     "/mc tell <玩家名> <消息>  悄悄对一名玩家说\n"
     "/mc list  查看在线玩家\n"
     "/mc status  查看本会话的连接和日志监控状态\n"
@@ -204,9 +204,7 @@ def _load_server_config(context: PluginContextProtocol, profile: str) -> _Server
 
 
 def _create_log_monitor(
-    server: _ServerConfig,
-    target: DeliveryTarget,
-    context: PluginContextProtocol,
+    server: _ServerConfig, target: DeliveryTarget, context: PluginContextProtocol
 ) -> LogMonitor | None:
     if not server.log_file:
         return None
@@ -222,14 +220,13 @@ def _create_log_monitor(
             return None
 
         resolved_path = log_path.resolve(strict=True)
-        cursor_material = f"{resolved_path}\0{target.kind}\0{target.target_id}".encode(
-            "utf-8",
-            errors="surrogatepass",
+        address         = format_owner_id(target.channel_id, target.target_id)
+        cursor_material = f"{resolved_path}\0{target.kind}\0{address}".encode(
+            "utf-8", errors="surrogatepass"
         )
         cursor_name = hashlib.sha256(cursor_material).hexdigest() + ".json"
         monitor     = LogMonitor(
-            str(resolved_path),
-            state_path=context.data_dir / "log_cursors" / cursor_name,
+            str(resolved_path), state_path=context.data_dir / "log_cursors" / cursor_name
         )
         return monitor if monitor.initialize() else None
     except Exception as exc:
@@ -243,20 +240,17 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
     target = _target(request)
     if target is None:
-        return segments("❌ 无法识别有效的群或用户目标")
+        return command_result("❌ 无法识别有效的群或用户目标", "error")
     if request.command == "mcconnect":
         return await _handle_connect(request.args, target, context)
     if request.command == "mcdisconnect":
         if request.args.strip():
-            return segments("用法: /mcdisconnect")
+            return command_result("用法: /mcdisconnect", "error")
         return await _handle_disconnect(target)
-    return segments("未知命令")
+    return command_result("未知命令", "error")
 
 
-async def _dispatch_mc_command(
-    request: PluginRequest,
-    context: PluginContextProtocol,
-) -> Segments:
+async def _dispatch_mc_command(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     # 只执行 Core 解析到并按 plugin.json 检查过权限的子命令：connect、disconnect、run 只给 Bot
     # 管理员。引号、``--`` 或多余文字让 Core 停在所有人可用的根命令时，这里按未知用法回复。
     subcommand, rest = resolve_context_subcommand(context, "minecraft.mc", request.args)
@@ -264,7 +258,7 @@ async def _dispatch_mc_command(
         return segments(HELP_TEXT)
     target = _target(request)
     if target is None:
-        return segments("❌ 无法识别有效的群或用户目标")
+        return command_result("❌ 无法识别有效的群或用户目标", "error")
     if subcommand == "connect":
         return await _handle_connect(rest, target, context)
     if subcommand == "disconnect":
@@ -277,28 +271,27 @@ async def _dispatch_mc_command(
         return await _send_chat(rest, request, target, whisper=subcommand == "tell")
     if subcommand == "run":
         if not rest:
-            return segments("用法: /mc run <服务器命令>")
+            return command_result("用法: /mc run <服务器命令>", "error")
         return await _handle_mc_command(rest, target)
-    return segments(
-        "❓ 没有这个用法。聊天用 /mc say、/mc tell，服务器命令用 /mc run <命令>；/mc help 查看全部"
+    return command_result(
+        "❓ 没有这个用法。聊天用 /mc say、/mc tell，服务器命令用 /mc run <命令>；/mc help 查看全部",
+        "error",
     )
 
 
 def _chat_text(raw: object, *, max_chars: int, default: str = "") -> str:
     return bounded_external_text(
-        " ".join(str(raw or "").split()),
-        max_chars = max_chars,
-        default   = default,
+        " ".join(str(raw or "").split()), max_chars=max_chars, default=default
     )
 
 
 def _chat_component(request: PluginRequest, message: str, *, whisper: bool = False) -> str:
-    """QQ 发言作为 tellraw 文本组件发出：带上 QQ 名字，内容不会被当成命令或目标选择器。"""
+    """发言作为 tellraw 文本组件发出：带上聊天昵称，内容不会被当成命令或目标选择器。"""
 
     name = _chat_text(
         sender_display_name(request.event.get("sender")) or request.user_id,
         max_chars = MC_MAX_SENDER_CHARS,
-        default   = "QQ 用户",
+        default   = "用户",
     )
     body = (
         {"text": f"<{name}> 悄悄对你说: {message}", "color": "gray"}
@@ -306,9 +299,7 @@ def _chat_component(request: PluginRequest, message: str, *, whisper: bool = Fal
         else {"text": f"<{name}> {message}"}
     )
     return json.dumps(
-        ["", {"text": "[QQ] ", "color": "aqua"}, body],
-        ensure_ascii = False,
-        separators   = (",", ":"),
+        ["", {"text": "[聊天] ", "color": "aqua"}, body], ensure_ascii=False, separators=(",", ":")
     )
 
 
@@ -319,16 +310,17 @@ async def _send_chat(
     if whisper:
         fields = args.split(maxsplit=1)
         if len(fields) != 2 or _PLAYER_PATTERN.fullmatch(fields[0]) is None:
-            return segments(
-                "用法: /mc tell <玩家名> <消息>（玩家名为 1 至 16 个字母、数字或下划线）"
+            return command_result(
+                "用法: /mc tell <玩家名> <消息>（玩家名为 1 至 16 个字母、数字或下划线）", "error"
             )
         player, args = fields
     message = _chat_text(args, max_chars=MC_MAX_CHAT_CHARS)
     if not message:
-        return segments(
+        return command_result(
             "用法: /mc tell <玩家名> <消息>（玩家名为 1 至 16 个字母、数字或下划线）"
             if whisper
-            else "用法: /mc say <消息>"
+            else "用法: /mc say <消息>",
+            "error",
         )
     component = _chat_component(request, message, whisper=whisper)
     return await _handle_mc_command(
@@ -339,17 +331,15 @@ async def _send_chat(
 
 
 async def _handle_connect(
-    args: str,
-    target: DeliveryTarget,
-    context: PluginContextProtocol,
+    args: str, target: DeliveryTarget, context: PluginContextProtocol
 ) -> Segments:
     profile = args.strip()
     if not profile:
-        return segments(CONNECT_USAGE)
+        return command_result(CONNECT_USAGE, "error")
     try:
         server = _load_server_config(context, profile)
     except _MinecraftConfigError as exc:
-        return segments(f"❌ {exc}")
+        return command_result(f"❌ {exc}", "error")
 
     target_payload = "\0".join((server.host, str(server.port), server.log_file))
     log.info(LogEvent("connect", status="started", payload=target_payload))
@@ -366,9 +356,9 @@ async def _handle_connect(
                 error_kind = error_kind.value if error_kind else "unknown",
             )
         )
-        return segments(f"❌ {connect_result.error_message}")
+        return command_result(f"❌ {connect_result.error_message}", "error")
 
-    forward_blocked = target.kind == "group" and not _group_receives_logs(context, target.target_id)
+    forward_blocked = target.kind == "group" and not _group_receives_logs(context, target)
     monitor         = None if forward_blocked else _create_log_monitor(server, target, context)
     await _manager.replace_connection(
         McConnection(
@@ -389,18 +379,19 @@ async def _handle_connect(
         log_status = "⚠️ 本群不在日志转发的目标群里，游戏消息不会转发到这里"
     else:
         log_status = "⚠️ 配置路径不可用，已仅连接 RCON"
-    return segments(f"✅ 已连接到 {server.host}:{server.port}\n📝 日志监控: {log_status}")
+    return command_result(f"✅ 已连接到 {server.host}:{server.port}\n📝 日志监控: {log_status}")
 
 
-def _group_receives_logs(context: PluginContextProtocol, group_id: int) -> bool:
+def _group_receives_logs(context: PluginContextProtocol, target: DeliveryTarget) -> bool:
     """连接时按 Core 的定时群配置决定是否建立日志监控。"""
     try:
+        defaults = [format_owner_id(target.channel_id, group) for group in context.default_groups()]
         groups, _source = resolve_schedule_targets(
-            context.get_settings_snapshot().config, "minecraft", "check_log", None
+            context.get_settings_snapshot().config, "minecraft", "check_log", defaults
         )
     except (TypeError, ValueError):
         return False
-    return group_id in groups
+    return format_owner_id(target.channel_id, target.target_id) in groups
 
 
 def _schedule_reaches(context: PluginContextProtocol, conn: McConnection) -> bool:
@@ -414,33 +405,30 @@ def _schedule_reaches(context: PluginContextProtocol, conn: McConnection) -> boo
 async def _handle_disconnect(target: DeliveryTarget) -> Segments:
     disconnected = await _manager.disconnect_connection(target)
     if disconnected is None:
-        return segments("❌ 当前无连接")
+        return command_result("❌ 当前无连接", "error")
     log.info(LogEvent("disconnect", status="success"))
-    return segments("✅ 已断开连接")
+    return command_result("✅ 已断开连接")
 
 
 async def _handle_mc_command(
-    args: str,
-    target: DeliveryTarget,
-    *,
-    empty_reply: str = "✅ 命令执行成功（空响应）",
+    args: str, target: DeliveryTarget, *, empty_reply: str = "✅ 命令执行成功（空响应）"
 ) -> Segments:
     conn = _manager.get_connection(target)
     if conn is None:
-        return segments("❌ 未连接到服务器，请 Bot 管理员先使用 /mc connect 连接")
+        return command_result("❌ 未连接到服务器，请 Bot 管理员先使用 /mc connect 连接", "error")
     if conn.rcon_client is None:
-        return segments("❌ RCON 连接已关闭，请重新连接")
+        return command_result("❌ RCON 连接已关闭，请重新连接", "error")
 
     command = args.strip()
     if not command:
-        return segments("❌ 请提供要执行的命令")
+        return command_result("❌ 请提供要执行的命令", "error")
     try:
         result = await conn.rcon_client.command(command)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         log.error(LogEvent("command", status="failed", payload=command, error=exc))
-        return segments("❌ RCON 命令执行失败，请重新连接后重试")
+        return command_result("❌ RCON 命令执行失败，请重新连接后重试", "unknown")
 
     if not result.success:
         log.warning(
@@ -451,11 +439,11 @@ async def _handle_mc_command(
                 error_kind = result.error_kind.value if result.error_kind else "unknown",
             )
         )
-        return segments(f"❌ {result.error_message}")
+        return command_result(f"❌ {result.error_message}", "unknown")
 
     log.info(LogEvent("command", status="success", payload=command, response=result.response))
     if not result.response:
-        return segments(empty_reply)
+        return command_result(empty_reply)
     truncation_warning = "\n⚠️ 响应可能不完整（续包等待超时）" if result.truncated else ""
     response           = bounded_external_text(
         result.response,
@@ -464,7 +452,7 @@ async def _handle_mc_command(
         suffix    = "\n…（响应已截断）",
         strip     = False,
     )
-    return segments(f"📤 {response}{truncation_warning}")
+    return command_result(f"📤 {response}{truncation_warning}")
 
 
 def _handle_status_command(target: DeliveryTarget) -> Segments:
@@ -476,13 +464,8 @@ def _handle_status_command(target: DeliveryTarget) -> Segments:
     return segments(f"📊 连接状态\n服务器: {conn.host}:{conn.port}\n日志监控: {log_status}")
 
 
-def _server_bucket_key(conn: McConnection) -> tuple[str, int, str, int]:
-    return (
-        conn.host.casefold(),
-        conn.port,
-        conn.target.kind,
-        conn.target.target_id,
-    )
+def _server_bucket_key(conn: McConnection) -> tuple[str, int, DeliveryTarget]:
+    return conn.host.casefold(), conn.port, conn.target
 
 
 def _message_fits_budget(message: str) -> bool:
@@ -492,17 +475,9 @@ def _message_fits_budget(message: str) -> bool:
 
 
 def _format_event_message(event: PlayerEvent) -> str:
-    player = bounded_external_text(
-        event.player,
-        max_chars = 16,
-        suffix    = "",
-        strip     = False,
-    )
+    player = bounded_external_text(event.player, max_chars=16, suffix="", strip=False)
     message = bounded_external_text(
-        event.message or "",
-        max_chars = MC_MAX_EVENT_FIELD_CHARS,
-        suffix    = "…",
-        strip     = False,
+        event.message or "", max_chars=MC_MAX_EVENT_FIELD_CHARS, suffix="…", strip=False
     )
     if event.event_type is PlayerEventType.CHAT:
         return f"🎮 [MC] {player}: {message}"
@@ -516,11 +491,7 @@ def _format_event_message(event: PlayerEvent) -> str:
 
 
 def _batch_message(
-    conn: McConnection,
-    batch: LogBatch,
-    bucket: _EventTokenBucket,
-    *,
-    now: float,
+    conn: McConnection, batch: LogBatch, bucket: _EventTokenBucket, *, now: float
 ) -> tuple[str, int, int]:
     candidate_count = min(len(batch.events), MC_MAX_EVENTS_PER_CONNECTION)
     granted = bucket.take(candidate_count, now=now)

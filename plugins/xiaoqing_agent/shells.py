@@ -1,6 +1,6 @@
 """agent 跑命令用哪个 shell：按配置，或按平台默认挑一个能直接执行命令文本的。
 
-命令本身的执行、进程树回收和输出预算在 ``core.process_tree``。
+命令本身的执行、进程树回收和输出预算在 ``core.shared.process_tree``。
 """
 
 from __future__ import annotations

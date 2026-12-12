@@ -102,25 +102,16 @@ def get_events_overview(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {
-        "ok"     : True,
-        "data"   : overview,
-        "message": "",
-    }
+    return {"ok": True, "data": overview, "message": ""}
 
 
 @router.get("/events/categories")
 def get_event_categories(
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """只读取日程分类，避免为分类下拉框构造跨 130 年的完整概览。"""
 
-    return {
-        "ok"     : True,
-        "data"   : {"categories": list_event_categories(db, owner_id)},
-        "message": "",
-    }
+    return {"ok": True, "data": {"categories": list_event_categories(db, owner_id)}, "message": ""}
 
 
 def _normalize_collection_updates(
@@ -145,11 +136,7 @@ def _normalize_collection_updates(
 
     # 集合更新不修改起始时间，但共享规范化器需要时间锚点来校验提醒规则。
     normalized = normalize_event_fields(
-        {
-            "start_time": str(anchor_start_time or "2000-01-01T00:00:00"),
-            **updates,
-        },
-        partial=True,
+        {"start_time": str(anchor_start_time or "2000-01-01T00:00:00"), **updates}, partial=True
     )
     return {field: normalized[field] for field in updates}
 
@@ -264,9 +251,7 @@ def create_event_collection(
 
 @router.get("/events/collections/{collection_id}/detail")
 def get_collection_detail(
-    collection_id: str,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    collection_id: str, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """返回集合头及其全部叶子日程。"""
 
@@ -317,10 +302,7 @@ def update_collection(
         if "reminder_rules" in updates:
             rules         = cast(list[dict[str, int]], updates.pop("reminder_rules"))
             child_updates = {
-                child.id: (
-                    build_remind_times_from_rules(child.start_time, rules),
-                    rules,
-                )
+                child.id: (build_remind_times_from_rules(child.start_time, rules), rules)
                 for child in db.get_collection_events(collection_id, owner_id)
             }
             db.update_event_collection_reminders(
@@ -369,9 +351,7 @@ def update_collection(
 
 @router.delete("/events/collections/{collection_id}")
 def delete_collection(
-    collection_id: str,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    collection_id: str, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """在一个事务内软删除集合、叶子日程和提醒，并写入删除审计。"""
 
@@ -395,20 +375,15 @@ def delete_collection(
     if not success:
         raise HTTPException(status_code=404, detail="Event collection not found")
     return {
-        "ok"  : True,
-        "data": {
-            "id"        : resolved_collection_id,
-            "display_id": public_id(resolved_collection_id),
-        },
+        "ok"     : True,
+        "data"   : {"id": resolved_collection_id, "display_id": public_id(resolved_collection_id)},
         "message": "已删除",
     }
 
 
 @router.get("/events/{event_id}/detail")
 def get_event_detail(
-    event_id: str,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    event_id: str, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """返回一个叶子日程及其提醒和同集合关联信息。"""
 
@@ -429,10 +404,7 @@ def set_event_reminder_confirmation(
 
     try:
         reminder = db.set_future_reminder_confirmation(
-            event_id,
-            body.remind_time,
-            owner_id,
-            confirmed=body.confirmed,
+            event_id, body.remind_time, owner_id, confirmed=body.confirmed
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

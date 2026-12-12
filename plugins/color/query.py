@@ -84,8 +84,7 @@ def _rgb_to_lab(rgb: Sequence[int]) -> tuple[float, float, float]:
 
 
 def find_nearest_by_rgb(
-    colors: Sequence[ColorRecord],
-    rgb: Sequence[int],
+    colors: Sequence[ColorRecord], rgb: Sequence[int]
 ) -> tuple[ColorRecord, float] | None:
     """返回 CIE76 距离最小的颜色；同距时保持词库顺序。"""
 

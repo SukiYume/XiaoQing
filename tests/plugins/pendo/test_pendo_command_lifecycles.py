@@ -6,7 +6,6 @@ import json
 import logging
 from copy import deepcopy
 from datetime import datetime
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NoReturn
 from unittest.mock import AsyncMock
@@ -14,8 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.pendo import main as pendo
 from plugins.pendo.commands.operations import handle_undo
 from plugins.pendo.core.exceptions import ItemNotFoundException
@@ -71,8 +69,7 @@ def _snapshot(item: Any) -> dict[str, Any]:
     return deepcopy(item.to_dict())
 
 
-@pytest.mark.asyncio
-async def test_todo_same_id_covers_all_fields_statuses_invalid_input_and_delete(db) -> None:
+async def test_todo_same_id_covers_all_fields_statuses_invalid_input_and_delete(db):
     """一条待办必须用同一 ID 完成全字段增查改、状态迁移和删除。"""
 
     owner   = "lifecycle-todo"
@@ -92,10 +89,7 @@ async def test_todo_same_id_covers_all_fields_statuses_invalid_input_and_delete(
     assert task.title == "初始待办"
     assert task.plan_date == "2035-01-10"
     assert task.deadline_at == "2035-01-10T10:00:00+00:00"
-    assert task.remind_times == [
-        "2035-01-10T09:00:00+00:00",
-        "2035-01-10T09:30:00+00:00",
-    ]
+    assert task.remind_times == ["2035-01-10T09:00:00+00:00", "2035-01-10T09:30:00+00:00"]
     assert task.category == "深度工作"
     assert task.priority == 2
     assert task.tags == ["初始"]
@@ -150,8 +144,7 @@ async def test_todo_same_id_covers_all_fields_statuses_invalid_input_and_delete(
         await handler.handle(owner, f"view {task_id}", {})
 
 
-@pytest.mark.asyncio
-async def test_note_same_id_covers_fields_mutations_links_invalid_input_and_delete(db) -> None:
+async def test_note_same_id_covers_fields_mutations_links_invalid_input_and_delete(db):
     """笔记编辑、追加、标签和关联必须落在创建返回的同一 ID 上。"""
 
     owner         = "lifecycle-note"
@@ -217,8 +210,7 @@ async def test_note_same_id_covers_fields_mutations_links_invalid_input_and_dele
         assert (await handler.handle(owner, f"delete {target_id}", {}))["status"] == "success"
 
 
-@pytest.mark.asyncio
-async def test_diary_same_id_covers_all_command_fields_and_rejects_invalid_boolean(db) -> None:
+async def test_diary_same_id_covers_all_command_fields_and_rejects_invalid_boolean(db):
     """日记支持的全部显式字段都要持久化，非法收藏值不能创建记录。"""
 
     owner   = "lifecycle-diary"
@@ -275,8 +267,7 @@ async def test_diary_same_id_covers_all_command_fields_and_rejects_invalid_boole
     assert db.get_item(diary_id, owner) is None
 
 
-@pytest.mark.asyncio
-async def test_diary_analysis_uses_only_the_writers_current_consent(db) -> None:
+async def test_diary_analysis_uses_only_the_writers_current_consent(db):
     model = SimpleNamespace(
         complete=AsyncMock(return_value=SimpleNamespace(content='{"mood":"calm","mood_score":6}'))
     )
@@ -298,8 +289,7 @@ async def test_diary_analysis_uses_only_the_writers_current_consent(db) -> None:
     model.complete.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(db) -> None:
+async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(db):
     """一条账目在同一 ID 上覆盖支出、转账、收入及全部可编辑字段。"""
 
     owner   = "lifecycle-ledger"
@@ -352,9 +342,7 @@ async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(
     assert item.currency == "CNY"
 
     to_income = await handler.handle(
-        owner,
-        f"edit {ledger_id} type:income cat:工资 account:银行卡 merchant:单位",
-        {},
+        owner, f"edit {ledger_id} type:income cat:工资 account:银行卡 merchant:单位", {}
     )
     assert to_income["status"] == "success"
     item = db.get_item(ledger_id, owner)
@@ -413,8 +401,7 @@ async def _set_event_updates(handler: EventHandler, updates: dict[str, Any]) -> 
     handler._parse_updates = parse_updates  # type: ignore[method-assign]
 
 
-@pytest.mark.asyncio
-async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_delete(db) -> None:
+async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_delete(db):
     """单次 Event 在同一 ID 上覆盖可用字段、提醒、错误不变性和删除。"""
 
     owner   = "lifecycle-event-single"
@@ -447,10 +434,7 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
     assert event.tags == ["项目", "会议"]
     assert event.notes == "带电脑"
     assert event.context == {"group_id": 71005}
-    assert event.remind_times == [
-        "2035-05-01T00:00:00+00:00",
-        "2035-05-01T01:00:00+00:00",
-    ]
+    assert event.remind_times == ["2035-05-01T00:00:00+00:00", "2035-05-01T01:00:00+00:00"]
 
     before_invalid = _snapshot(event)
     invalid        = await handler.edit_event(owner, event_id)
@@ -481,10 +465,7 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
     assert event.location == "二号会议室"
     assert event.tags == ["已改"]
     assert event.notes == "线上同步"
-    assert event.remind_times == [
-        "2035-05-02T02:00:00+00:00",
-        "2035-05-02T03:00:00+00:00",
-    ]
+    assert event.remind_times == ["2035-05-02T02:00:00+00:00", "2035-05-02T03:00:00+00:00"]
 
     reminders = await handler.set_reminders(owner, f"{event_id} 提前2小时提醒")
     assert reminders["status"] == "success"
@@ -512,7 +493,6 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
     assert (await handler.view_event(owner, event_id))["status"] == "error"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "payload", "child_suffixes"),
     [
@@ -556,7 +536,7 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
 )
 async def test_event_collection_types_cover_collection_and_child_crud(
     db, kind: str, payload: dict[str, Any], child_suffixes: tuple[str, ...]
-) -> None:
+):
     """重复和多节点 Event 都要验证集合 ID 与同一组子 ID 的完整 CRUD。"""
 
     owner   = f"lifecycle-event-{kind}"
@@ -590,6 +570,26 @@ async def test_event_collection_types_cover_collection_and_child_crud(
         assert [child.title for child in children] == ["提审", "灰度", "全量"]
         assert [child.notes for child in children] == ["先提审", "观察", "收尾"]
 
+    await _check_views(handler, owner, collection_id, child_ids, payload, kind)
+    await _edit_collection(db, handler, owner, collection)
+    await _edit_leaf(db, handler, owner, child_ids[1])
+    delete_leaf = await handler.delete_event(owner, child_ids[1])
+    assert delete_leaf["status"] == "success"
+    assert db.get_item(child_ids[1], owner) is None
+    assert db.get_event_collection(collection_id, owner) is not None
+    assert {child.id for child in db.get_collection_events(collection_id, owner)} == {
+        child_ids[0],
+        child_ids[2],
+    }
+
+    delete_collection = await handler.delete_event(owner, collection_id)
+    assert delete_collection["status"] == "success"
+    assert db.get_event_collection(collection_id, owner) is None
+    assert db.get_item(child_ids[0], owner) is None
+    assert db.get_item(child_ids[2], owner) is None
+
+
+async def _check_views(handler, owner, collection_id, child_ids, payload, kind):
     collection_view = await handler.view_event(owner, collection_id)
     child_view      = await handler.view_event(owner, child_ids[1])
     assert collection_view["status"] == child_view["status"] == "success"
@@ -609,30 +609,15 @@ async def test_event_collection_types_cover_collection_and_child_crud(
     if kind == "recurring":
         assert payload["content"] in child_view["message"]
 
+
+async def _edit_collection(db, handler, owner, collection):
+    collection_id     = collection["id"]
     collection_before = deepcopy(collection)
     invalid           = await handler.edit_event(owner, f"{collection_id} 时间改到2035-08-01")
     assert invalid["status"] == "warning"
     assert db.get_event_collection(collection_id, owner) == collection_before
 
-    await _set_event_updates(
-        handler,
-        {
-            "title"     : "集合标题已改",
-            "content"   : "集合内容已改",
-            "category"  : "发布",
-            "location"  : "新地点",
-            "tags"      : ["集合标签"],
-            "notes"     : "集合备注已改",
-            "start_time": "2035-12-31T23:59:00",
-        },
-    )
-    collection_edit = await handler.edit_event(owner, f"{collection_id} 修改集合")
-    assert collection_edit["status"] == "success"
-    collection = db.get_event_collection(collection_id, owner)
-    assert {
-        field: collection[field]
-        for field in ("title", "content", "category", "location", "tags", "notes")
-    } == {
+    changes = {
         "title"   : "集合标题已改",
         "content" : "集合内容已改",
         "category": "发布",
@@ -640,61 +625,42 @@ async def test_event_collection_types_cover_collection_and_child_crud(
         "tags"    : ["集合标签"],
         "notes"   : "集合备注已改",
     }
+    await _set_event_updates(handler, {**changes, "start_time": "2035-12-31T23:59:00"})
+    collection_edit = await handler.edit_event(owner, f"{collection_id} 修改集合")
+    assert collection_edit["status"] == "success"
+    collection = db.get_event_collection(collection_id, owner)
+    assert {key: collection[key] for key in changes} == changes
     assert collection["start_time"] == collection_before["start_time"], (
         "集合编辑不得把单节点时间误写到集合时间"
     )
 
-    leaf_before = db.get_item(child_ids[1], owner)
+
+async def _edit_leaf(db, handler, owner, child):
+    changes = {
+        "title"   : "中间节点已改",
+        "content" : "节点内容",
+        "category": "节点分类",
+        "location": "节点地点",
+        "tags"    : ["节点标签"],
+        "notes"   : "节点备注",
+    }
     await _set_event_updates(
-        handler,
-        {
-            "title"     : "中间节点已改",
-            "content"   : "节点内容",
-            "category"  : "节点分类",
-            "location"  : "节点地点",
-            "tags"      : ["节点标签"],
-            "notes"     : "节点备注",
-            "start_time": "2035-08-02T15:00:00",
-            "end_time"  : "2035-08-02T16:00:00",
-        },
+        handler, {**changes, "start_time": "2035-08-02T15:00:00", "end_time": "2035-08-02T16:00:00"}
     )
-    leaf_edit = await handler.edit_event(owner, f"{child_ids[1]} 修改节点")
+    leaf_edit = await handler.edit_event(owner, f"{child} 修改节点")
     assert leaf_edit["status"] == "success"
-    leaf = db.get_item(child_ids[1], owner)
-    assert leaf.id == leaf_before.id
-    assert leaf.title == "中间节点已改"
-    assert leaf.content == "节点内容"
-    assert leaf.category == "节点分类"
-    assert leaf.location == "节点地点"
-    assert leaf.tags == ["节点标签"]
-    assert leaf.notes == "节点备注"
+    leaf = db.get_item(child, owner)
+    assert leaf.id == child
+    assert {key: getattr(leaf, key) for key in changes} == changes
     assert leaf.start_time == "2035-08-02T07:00:00+00:00"
     assert leaf.end_time == "2035-08-02T08:00:00+00:00"
 
-    reminder_result = await handler.set_reminders(owner, f"{child_ids[1]} 提前30分钟提醒")
+    reminder_result = await handler.set_reminders(owner, f"{child} 提前30分钟提醒")
     assert reminder_result["status"] == "success"
-    assert db.get_item(child_ids[1], owner).remind_times == [
+    assert db.get_item(child, owner).remind_times == [
         "2035-08-02T06:30:00+00:00",
         "2035-08-02T07:00:00+00:00",
     ]
-
-    delete_leaf = await handler.delete_event(owner, child_ids[1])
-    assert delete_leaf["status"] == "success"
-    assert db.get_item(child_ids[1], owner) is None
-    assert db.get_event_collection(collection_id, owner) is not None
-    assert {child.id for child in db.get_collection_events(collection_id, owner)} == {
-        child_ids[0],
-        child_ids[2],
-    }
-
-    delete_collection = await handler.delete_event(owner, collection_id)
-    assert delete_collection["status"] == "success"
-    assert db.get_event_collection(collection_id, owner) is None
-    assert db.get_item(child_ids[0], owner) is None
-    assert db.get_item(child_ids[2], owner) is None
-
-
-temp_app_root = _fixture_support.temp_app_root
 
 
 CANARY = "SECRET_CANARY"
@@ -716,10 +682,9 @@ def _leaking_sync(*_args: object, **_kwargs: object) -> NoReturn:
     raise RuntimeError(SENSITIVE_ERROR)
 
 
-@pytest.mark.asyncio
 async def test_pendo_command_failure_emits_one_redacted_reply_and_log(
-    temp_app_root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+    temp_app_root, monkeypatch, caplog
+):
     monkeypatch.setattr(pendo, "_get_services", _leaking_sync)
     app = app_with_plugin_commands(temp_app_root, "pendo", pendo.handle)
     try:
@@ -743,10 +708,7 @@ async def test_pendo_command_failure_emits_one_redacted_reply_and_log(
         assert forbidden not in text and forbidden not in record.getMessage()
 
 
-@pytest.mark.asyncio
-async def test_pendo_ai_and_llm_degradation_never_logs_raw_exception(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def test_pendo_ai_and_llm_degradation_never_logs_raw_exception(caplog):
     class AI:
         async def complete(self, *_args, **_kwargs):
             raise RuntimeError(SENSITIVE_ERROR)
@@ -767,7 +729,8 @@ async def test_pendo_ai_and_llm_degradation_never_logs_raw_exception(
     parser = AIParser(context=context)
 
     with caplog.at_level(logging.WARNING):
-        assert await parser._call_llm([{"role": "user", "content": "hello"}]) is None
+        result = await parser.parse_event_with_ai("hello", "u1")
+        assert isinstance(result, dict) and CANARY not in str(result)
 
     serialized_logs = "\n".join(record.getMessage() for record in caplog.records)
     [degraded] = logged_events(caplog, "public_error")
@@ -776,14 +739,13 @@ async def test_pendo_ai_and_llm_degradation_never_logs_raw_exception(
     assert CANARY not in serialized_logs
 
 
-@pytest.mark.asyncio
 async def test_chat_command_projects_tasks_and_notes_into_owner_export(pendo_chat, db, tmp_path):
     send, context = pendo_chat
     assert "待办内容" in await send("todo add")
     assert "计划日期" in await send("申请观测时间", followup=True)
     assert "无法解析" in await send("日期待核对", followup=True)
     await send("2031-04-12", followup=True)
-    (task,) = db.get_all_items("1001", {"type": "task"})
+    (task,) = db.get_all_items("qq:1001", {"type": "task"})
     assert task.title == "申请观测时间" and task.plan_date == "2031-04-12"
     await send(f"todo edit {task.display_id} cat:观测 #申请 p:2")
     assert task.title in await send("todo list 观测")
@@ -796,7 +758,7 @@ async def test_chat_command_projects_tasks_and_notes_into_owner_export(pendo_cha
     await send(
         f'note add title:"申请摘要" content 把波段列表附在申请里 cat:观测 #申请 ref:{task.display_id}'
     )
-    (note,) = db.get_all_items("1001", {"type": "note"})
+    (note,) = db.get_all_items("qq:1001", {"type": "note"})
     assert note.related_items == [task.id]
     await send("note add title:时间预算 content 预计需要两晚 cat:观测 #预算")
     await send("note add 其他人的内容 cat:观测 #预算", owner=2002)
@@ -813,13 +775,12 @@ async def test_chat_command_projects_tasks_and_notes_into_owner_export(pendo_cha
     assert "申请摘要" not in await send(f"note view {note.display_id}", owner=2002)
     assert "私聊" in await send("export 项目汇总 all")
     (action,) = context.send_action.await_args.args
-    assert action["params"]["user_id"] == 1001
+    assert action.target.user_id == "1001"
     (report,) = (tmp_path / "exports").rglob("*.md")
     exported = report.read_text(encoding="utf-8")
     assert "时间预算" in exported and "申请观测时间" in exported and "其他人的内容" not in exported
 
 
-@pytest.mark.asyncio
 async def test_chat_command_books_expense_and_transfer_with_recoverable_inputs(pendo_chat, db):
     send, _context = pendo_chat
     assert "金额" in await send("ledger add")
@@ -833,7 +794,7 @@ async def test_chat_command_books_expense_and_transfer_with_recoverable_inputs(p
     assert "无效" in await send("没有这个分类", followup=True)
     assert "商户" in await send("1", followup=True)
     await send("售票处", followup=True)
-    (expense,) = db.get_all_items("1001", {"type": "ledger"})
+    (expense,) = db.get_all_items("qq:1001", {"type": "ledger"})
     assert expense.amount_cents == 2850 and expense.merchant == "售票处"
     assert "售票处" in await send(f"ledger view {expense.display_id}")
     assert "车票" in await send("ledger list month type:expense account:微信")
@@ -849,7 +810,7 @@ async def test_chat_command_books_expense_and_transfer_with_recoverable_inputs(p
     await send("跳过", followup=True)
     (transfer,) = [
         item
-        for item in db.get_all_items("1001", {"type": "ledger"})
+        for item in db.get_all_items("qq:1001", {"type": "ledger"})
         if item.transaction_type == "transfer"
     ]
     assert (transfer.account_name, transfer.counter_account_name, transfer.amount_cents) == (
@@ -860,7 +821,6 @@ async def test_chat_command_books_expense_and_transfer_with_recoverable_inputs(p
     assert transfer.title in await send("ledger list month type:transfer")
 
 
-@pytest.mark.asyncio
 async def test_chat_command_edits_a_series_reminder_without_losing_other_occurrences(
     pendo_chat, db
 ):
@@ -874,7 +834,7 @@ async def test_chat_command_edits_a_series_reminder_without_losing_other_occurre
     }
     await send("event record " + json.dumps(record, ensure_ascii=False))
     first, second = sorted(
-        db.get_all_items("1001", {"type": "event"}), key=lambda event: event.start_time
+        db.get_all_items("qq:1001", {"type": "event"}), key=lambda event: event.start_time
     )
     assert len(first.remind_times) == len(second.remind_times) == 2
     series = first.event_collection_id[:8]
@@ -883,17 +843,17 @@ async def test_chat_command_edits_a_series_reminder_without_losing_other_occurre
     assert "观测值班" in await send(f"event reminders {series}")
     assert "08:30" in await send(f"event reminders list {first.display_id}")
     await send(f"event reminders set {series} 提前1小时提醒")
-    first, second = (db.get_item(item.id, "1001") for item in (first, second))
+    first, second = (db.get_item(item.id, "qq:1001") for item in (first, second))
     assert len(first.remind_times) == len(second.remind_times) == 2
     unchanged = second.remind_times.copy()
     await send(f"event reminders delete {first.display_id} 08:00")
-    assert db.get_item(first.id, "1001").remind_times == [first.start_time]
-    assert db.get_item(second.id, "1001").remind_times == unchanged
+    assert db.get_item(first.id, "qq:1001").remind_times == [first.start_time]
+    assert db.get_item(second.id, "qq:1001").remind_times == unchanged
     assert "观测值班" not in await send(f"event reminders {series}", owner=2002)
     confirmation = f"event reminders confirm {second.display_id} all"
     assert "确认" in await send(confirmation)
     assert "已经确认" in await send(confirmation)
     assert all(row["confirmed_at"] for row in db.get_reminder_logs(second.id))
     await send(f"event delete {first.display_id}")
-    assert db.get_item(first.id, "1001") is None
-    assert db.get_item(second.id, "1001").title == "观测值班"
+    assert db.get_item(first.id, "qq:1001") is None
+    assert db.get_item(second.id, "qq:1001").title == "观测值班"

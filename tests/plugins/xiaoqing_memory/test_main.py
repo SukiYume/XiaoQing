@@ -8,28 +8,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
-from core.message import PluginRequest
+from core.sdk.message import PluginRequest
 from plugins.xiaoqing_memory import main as memory_main
-from tests.helpers.command_catalog_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_snapshot
+from tests.helpers import group_scope
+from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import FakeAI, settings_snapshot
 from tests.helpers.xiaoqing_memory_test_support import ALI, GROUP, bot_event, user_event
 
 MEMORY_ROOTS = tuple(
     spec.catalog for spec in shipped_commands("xiaoqing_memory", memory_main.handle)
 )
-
-
-class FakeAI:
-    def __init__(self, *outputs: Any) -> None:
-        self.outputs = list(outputs)
-        self.calls   = 0
-
-    async def complete(self, route: str, messages: list[dict[str, str]]) -> Any:
-        self.calls += 1
-        output = self.outputs.pop(0) if self.outputs else "{}"
-        return SimpleNamespace(content=output if isinstance(output, str) else json.dumps(output))
 
 
 def _context(
@@ -74,14 +62,13 @@ def _text(result: list[dict[str, Any]]) -> str:
     return "".join(str(item.get("data", {}).get("text", "")) for item in result)
 
 
-@pytest.mark.asyncio
-async def test_services_enforce_scope_and_disabled_switch(temp_data_dir) -> None:
+async def test_services_enforce_scope_and_disabled_switch(temp_data_dir):
     context = _context(temp_data_dir)
     out     = await memory_main.record(
         _payload(GROUP, events=[user_event("在吗", ALI, "阿梨", "k1")]), context
     )
     assert out["seqs"] == [1]
-    refused = await memory_main.recall(_payload(GROUP, scope="g999"), context)
+    refused = await memory_main.recall(_payload(GROUP, scope=group_scope(999)), context)
     assert refused == {"version": 1, "error": "scope_mismatch"}
     recalled = await memory_main.recall(_payload(GROUP, text="在吗"), context)
     assert recalled["version"] == 1 and "blocks" in recalled
@@ -90,8 +77,7 @@ async def test_services_enforce_scope_and_disabled_switch(temp_data_dir) -> None
     assert await memory_main.record(_payload(GROUP), off) is None
 
 
-@pytest.mark.asyncio
-async def test_tick_only_gates_and_spawns_one_consolidation(temp_data_dir) -> None:
+async def test_tick_only_gates_and_spawns_one_consolidation(temp_data_dir):
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -116,7 +102,7 @@ async def test_tick_only_gates_and_spawns_one_consolidation(temp_data_dir) -> No
     first = runtime.task
     assert first is not None and not first.done()
     await memory_main.scheduled_tick(context)
-    assert runtime.task is first and ai.calls == 1, "整理是单飞的"
+    assert runtime.task is first and len(ai.calls) == 1, "整理是单飞的"
     release.set()
     await memory_main.shutdown(context)
 
@@ -124,19 +110,18 @@ async def test_tick_only_gates_and_spawns_one_consolidation(temp_data_dir) -> No
     no_route = _context(temp_data_dir / "noroute", ai=no_route_ai, routes=False)
     await memory_main.record(_payload(GROUP, events=events), no_route)
     await memory_main.scheduled_tick(no_route)
-    assert memory_main.get_runtime(no_route).task is None and no_route_ai.calls == 0, (
+    assert memory_main.get_runtime(no_route).task is None and not no_route_ai.calls, (
         "没有配置模型时不整理"
     )
 
 
-@pytest.mark.asyncio
-async def test_mem_commands_status_consolidate_page_why_forget(temp_data_dir) -> None:
+async def test_mem_commands_status_consolidate_page_why_forget(temp_data_dir):
     ai = FakeAI(
         {
             "notes": [
                 {
                     "kind"  : "person.fact",
-                    "about" : ALI,
+                    "about" : f"qq:{ALI}",
                     "text"  : "下周去杭州面试",
                     "source": "e1",
                     "quote" : "下周去杭州面试",
@@ -167,12 +152,14 @@ async def test_mem_commands_status_consolidate_page_why_forget(temp_data_dir) ->
     assert "开始整理" in reply
     runtime = memory_main.get_runtime(context)
     await runtime.task
-    assert context.sent and "整理完了" in json.dumps(context.sent[-1], ensure_ascii=False)
-    assert context.sent[-1]["params"]["user_id"] == 42
+    assert context.sent and "整理完了" in json.dumps(
+        context.sent[-1].model_dump(), ensure_ascii=False
+    )
+    assert context.sent[-1].target.user_id == "42"
 
     page = _text(
         await memory_main.handle(
-            PluginRequest(command="mem", args=f"page {GROUP} {ALI}", event=event), context
+            PluginRequest(command="mem", args=f"page {GROUP} qq:{ALI}", event=event), context
         )
     )
     assert "杭州" in page
@@ -192,7 +179,7 @@ async def test_mem_commands_status_consolidate_page_why_forget(temp_data_dir) ->
 
     forgot = _text(
         await memory_main.handle(
-            PluginRequest(command="mem", args=f"forget {GROUP} {ALI}", event=event), context
+            PluginRequest(command="mem", args=f"forget {GROUP} qq:{ALI}", event=event), context
         )
     )
     assert "removed" in forgot and runtime.store.notes(GROUP) == {}
@@ -211,20 +198,19 @@ async def test_mem_commands_status_consolidate_page_why_forget(temp_data_dir) ->
     await memory_main.shutdown(context)
 
 
-@pytest.mark.asyncio
-async def test_rebuild_rewrites_pages_from_notes(temp_data_dir) -> None:
+async def test_rebuild_rewrites_pages_from_notes(temp_data_dir):
     ai = FakeAI(
         {
             "notes": [
                 {
                     "kind"  : "person.fact",
-                    "about" : ALI,
+                    "about" : f"qq:{ALI}",
                     "text"  : "养了只猫",
                     "source": "e1",
                     "quote" : "养了只猫",
                 }
             ]
-        },
+        }
     )
     context = _context(temp_data_dir, ai=ai)
     await memory_main.record(
@@ -237,11 +223,11 @@ async def test_rebuild_rewrites_pages_from_notes(temp_data_dir) -> None:
     runtime = memory_main.get_runtime(context)
     await runtime.task
     note_id = next(iter(runtime.store.notes(GROUP)))
-    ai.outputs.append({"brief": "养猫的阿梨", "brief_notes": [note_id], "sections": {}})
+    ai.replies.append({"brief": "养猫的阿梨", "brief_notes": [note_id], "sections": {}})
     await memory_main.handle(
         PluginRequest(command="mem", args=f"rebuild {GROUP}", event=event), context
     )
     await runtime.task
-    assert runtime.store.page(GROUP, f"person:{ALI}").brief == "养猫的阿梨"
-    assert "重写了 1/1" in json.dumps(context.sent[-1], ensure_ascii=False)
+    assert runtime.store.page(GROUP, f"person:qq:{ALI}").brief == "养猫的阿梨"
+    assert "重写了 1/1" in json.dumps(context.sent[-1].model_dump(), ensure_ascii=False)
     await memory_main.shutdown(context)

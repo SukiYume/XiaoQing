@@ -42,8 +42,7 @@ def _collection_version(cursor: sqlite3.Cursor, collection_id: str) -> int:
     """读取集合当前的版本号。"""
     return int(
         cursor.execute(
-            "SELECT version FROM event_collections WHERE id = ?",
-            (collection_id,),
+            "SELECT version FROM event_collections WHERE id = ?", (collection_id,)
         ).fetchone()[0]
     )
 
@@ -86,8 +85,7 @@ def update_collection(
         if new_nodes and current["kind"] != "multi_node":
             raise ValueError("追加节点需要多节点集合")
         normalized = normalize_event_collection_datetimes_for_storage(
-            {"timezone": current["timezone"], **clean, "updated_at": now},
-            user_timezone,
+            {"timezone": current["timezone"], **clean, "updated_at": now}, user_timezone
         )
         clean      = {key: normalized[key] for key in clean}
         child_rows = cursor.execute(
@@ -195,10 +193,7 @@ def update_collection(
             "children"      : changed_children,
         }
         db._log_operation_from_spec(
-            cursor,
-            log,
-            default_item_id   = collection_id,
-            default_item_type = "event",
+            cursor, log, default_item_id=collection_id, default_item_type="event"
         )
     for child_id in changed_children:
         db.cache_invalidate(child_id)

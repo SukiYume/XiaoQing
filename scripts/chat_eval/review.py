@@ -6,7 +6,7 @@ from pathlib import Path
 
 import aiohttp
 
-from plugins.xiaoqing_chat.reply_fallbacks import ALL_FALLBACK_TEXTS
+from plugins.xiaoqing_chat.constants import ALL_FALLBACK_TEXTS
 
 
 def render_message(message: object) -> str:

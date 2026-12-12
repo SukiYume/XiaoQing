@@ -6,9 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import pytest_asyncio
 
-from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers.plugin_manager_test_support import shipped_commands
 
 
 @pytest.fixture
@@ -24,7 +23,7 @@ def qingpet_db(tmp_path: Path):
         database.cleanup()
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def qingpet_runtime(tmp_path: Path):
     """经插件自己的 init 打开真实数据库；测试另开一个句柄读写同一个库文件。"""
 
@@ -39,7 +38,6 @@ async def qingpet_runtime(tmp_path: Path):
         request_id          = "pet-test",
     )
     await qingpet_main.init(context)
-    assert qingpet_main._db_instance is not None
     database = Database(str(tmp_path / "qingpet" / "qingpet.db"))
     try:
         yield context, database

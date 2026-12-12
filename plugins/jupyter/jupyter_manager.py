@@ -16,14 +16,14 @@ from pathlib import Path
 from queue import Empty as QueueEmpty
 from typing import Any, ClassVar
 
-from core.image_validation import (
+from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
     validate_image_bytes,
 )
-from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
-from core.log import LogEvent, log_scope
-from core.plugin_base import bounded_external_text
+from core.shared.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
+from core.shared.log import LogEvent, log_scope
+from core.shared.text import bounded_external_text
 
 from .jupyter_config import (
     AUTO_SHUTDOWN_TIMEOUT,
@@ -35,9 +35,50 @@ from .jupyter_config import (
     MAX_IMAGES,
     MAX_KERNEL_INSTANCES,
     MAX_OUTPUT_BYTES,
+    MAX_OUTPUT_LENGTH,
     MAX_TOTAL_IMAGE_BYTES,
 )
-from .jupyter_models import ExecutionResult
+
+_TRUNCATION_SUFFIX = "\n…（输出已截断）"
+
+
+@dataclass(slots=True)
+class ExecutionResult:
+    """一次内核执行的内存结果；图片必须是已验证 PNG 字节。
+
+    ``failure`` 是执行器自身出的异常（不是用户代码报错）：插件入口记审计日志，并把 ``error``
+    换成公开错误说明（原因、类型、位置和 request id），异常消息不展示。
+    """
+
+    success       : bool = True
+    stdout        : str  = ""
+    stderr        : str  = ""
+    result        : str  = ""
+    images        : list[bytes] = field(default_factory=list)
+    error         : str                  = ""
+    execution_time: float                = 0.0
+    failure       : BaseException | None = None
+
+    def format_output(self) -> str:
+        """合并标准流、表达式结果和错误，并严格限制最终字符数。"""
+
+        parts: list[str] = []
+        if self.stdout:
+            parts.append(self.stdout.strip())
+        if self.result and self.result != "None":
+            parts.append(f">>> {self.result}")
+        if self.stderr:
+            parts.append(f"⚠️ {self.stderr.strip()}")
+        if self.error:
+            parts.append(f"❌ {self.error}")
+        if math.isfinite(self.execution_time) and self.execution_time > 0:
+            parts.append(f"\n⏱️ {self.execution_time:.2f}s")
+
+        output = "\n".join(parts) if parts else "(无输出)"
+        return bounded_external_text(
+            output, max_chars=MAX_OUTPUT_LENGTH, suffix=_TRUNCATION_SUFFIX, strip=False
+        )
+
 
 log = logging.getLogger(__name__)
 
@@ -57,9 +98,7 @@ def validate_png_bytes(image_data: object) -> bool:
         validate_image_bytes(
             image_data,
             limits=ImageValidationLimits(
-                max_bytes  = MAX_IMAGE_BYTES,
-                max_pixels = MAX_IMAGE_PIXELS,
-                max_frames = 1,
+                max_bytes=MAX_IMAGE_BYTES, max_pixels=MAX_IMAGE_PIXELS, max_frames=1
             ),
             format_extensions = _PNG_FORMAT_EXTENSIONS,
             expected_format   = "PNG",
@@ -242,11 +281,7 @@ class JupyterKernelManager:
             await asyncio.gather(*tasks, return_exceptions=True)
         results = await asyncio.gather(
             *(
-                asyncio.to_thread(
-                    instance.shutdown_kernel,
-                    False,
-                    evict_instance=False,
-                )
+                asyncio.to_thread(instance.shutdown_kernel, False, evict_instance=False)
                 for instance in instances
             ),
             return_exceptions=True,
@@ -322,11 +357,7 @@ class JupyterKernelManager:
 
     @classmethod
     def _kernel_alive(
-        cls,
-        km: Any,
-        *,
-        report: KernelCleanupReport | None,
-        stage: str,
+        cls, km: Any, *, report: KernelCleanupReport | None, stage: str
     ) -> bool | None:
         if km is None:
             return False
@@ -342,12 +373,7 @@ class JupyterKernelManager:
 
     @classmethod
     def _wait_for_kernel_exit(
-        cls,
-        km: Any,
-        report: KernelCleanupReport,
-        *,
-        stage: str,
-        timeout: float = 2.0,
+        cls, km: Any, report: KernelCleanupReport, *, stage: str, timeout: float = 2.0
     ) -> bool | None:
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
@@ -390,11 +416,7 @@ class JupyterKernelManager:
         return False
 
     @classmethod
-    def _stop_client_channels(
-        cls,
-        kc: Any,
-        report: KernelCleanupReport,
-    ) -> None:
+    def _stop_client_channels(cls, kc: Any, report: KernelCleanupReport) -> None:
         if kc is None:
             return
         stop_channels = getattr(kc, "stop_channels", None)
@@ -423,11 +445,7 @@ class JupyterKernelManager:
 
     @classmethod
     def _request_resource_cleanup(
-        cls,
-        km: Any,
-        report: KernelCleanupReport,
-        *,
-        after_kill: bool = False,
+        cls, km: Any, report: KernelCleanupReport, *, after_kill: bool = False
     ) -> Any | None:
         cleanup_resources = getattr(km, "cleanup_resources", None)
         if not callable(cleanup_resources):
@@ -442,13 +460,7 @@ class JupyterKernelManager:
         return cleanup_resources
 
     @classmethod
-    def _cleanup_kernel_resources(
-        cls,
-        km: Any,
-        kc: Any,
-        *,
-        context: str,
-    ) -> KernelCleanupReport:
+    def _cleanup_kernel_resources(cls, km: Any, kc: Any, *, context: str) -> KernelCleanupReport:
         report = KernelCleanupReport(context=context)
         cls._stop_client_channels(kc, report)
         if km is None:
@@ -549,9 +561,7 @@ class JupyterKernelManager:
                 self._km     = None
                 self._kc     = None
                 stale_report = self._cleanup_kernel_resources(
-                    stale_km,
-                    stale_kc,
-                    context="stale-before-start",
+                    stale_km, stale_kc, context="stale-before-start"
                 )
                 self._last_cleanup_report = stale_report
                 if not stale_report.orphan_confirmed_absent:
@@ -570,11 +580,7 @@ class JupyterKernelManager:
                 kc.wait_for_ready(timeout=30)
                 self._initialize_matplotlib(kc)
             except Exception as exc:
-                report = self._cleanup_kernel_resources(
-                    km,
-                    kc,
-                    context="start-failure",
-                )
+                report = self._cleanup_kernel_resources(km, kc, context="start-failure")
                 self._last_cleanup_report = report
                 self._km                  = None
                 self._kc                  = None
@@ -630,10 +636,7 @@ except ImportError:
         raise TimeoutError("Jupyter kernel initialization did not become idle")
 
     def shutdown_kernel(
-        self,
-        cancel_idle_task: bool = True,
-        *,
-        evict_instance: bool = True,
+        self, cancel_idle_task: bool = True, *, evict_instance: bool = True
     ) -> None:
         """关闭内核"""
         with self._lifecycle_lock:
@@ -711,17 +714,11 @@ except ImportError:
 
     @staticmethod
     async def _run_tracked_thread(
-        state: _ExecutionState,
-        kind: str,
-        callback: Any,
-        *args: Any,
+        state: _ExecutionState, kind: str, callback: Any, *args: Any
     ) -> Any:
         """在线程调用完成前保留任务引用，供取消清理路径接管。"""
 
-        task = asyncio.create_task(
-            asyncio.to_thread(callback, *args),
-            name=f"jupyter-io-{kind}",
-        )
+        task = asyncio.create_task(asyncio.to_thread(callback, *args), name=f"jupyter-io-{kind}")
         state.pending_task = task
         state.pending_kind = kind
         try:
@@ -737,9 +734,7 @@ except ImportError:
         return value
 
     async def _await_cancel_pending(
-        self,
-        task: asyncio.Task[Any] | None,
-        audit_id: str,
+        self, task: asyncio.Task[Any] | None, audit_id: str
     ) -> tuple[Any, bool]:
         if task is None:
             return None, False
@@ -752,10 +747,7 @@ except ImportError:
             return None, True
 
     async def _shutdown_new_kernel_after_cancel(
-        self,
-        kernel_was_running: bool,
-        audit_id: str,
-        operation: str,
+        self, kernel_was_running: bool, audit_id: str, operation: str
     ) -> None:
         if kernel_was_running or not self.is_running:
             return
@@ -764,12 +756,7 @@ except ImportError:
         except Exception as exc:
             log.error(LogEvent(operation, status="quarantined", job_id=audit_id, error=exc))
 
-    async def _cancel_execution_cleanup(
-        self,
-        *,
-        state: _ExecutionState,
-        audit_id: str,
-    ) -> None:
+    async def _cancel_execution_cleanup(self, *, state: _ExecutionState, audit_id: str) -> None:
         if state.recovery_task is not None:
             try:
                 await await_owned_task(state.recovery_task, DeferredCancellation())
@@ -778,14 +765,11 @@ except ImportError:
             return
 
         pending_value, pending_failed = await self._await_cancel_pending(
-            state.pending_task,
-            audit_id,
+            state.pending_task, audit_id
         )
         if state.pending_kind == "start":
             await self._shutdown_new_kernel_after_cancel(
-                state.kernel_was_running,
-                audit_id,
-                "cancel.new_kernel_shutdown",
+                state.kernel_was_running, audit_id, "cancel.new_kernel_shutdown"
             )
             return
         if state.pending_kind == "submit" and not pending_failed:
@@ -798,9 +782,7 @@ except ImportError:
             return
         if not state.msg_id:
             await self._shutdown_new_kernel_after_cancel(
-                state.kernel_was_running,
-                audit_id,
-                "cancel.new_kernel_cleanup",
+                state.kernel_was_running, audit_id, "cancel.new_kernel_cleanup"
             )
             return
 
@@ -894,8 +876,7 @@ except ImportError:
         if state.msg_id is None:
             raise RuntimeError("Jupyter execution message id is unavailable")
         task = asyncio.create_task(
-            self._interrupt_and_recover(state.msg_id, audit_id),
-            name="jupyter-interrupt-recovery",
+            self._interrupt_and_recover(state.msg_id, audit_id), name="jupyter-interrupt-recovery"
         )
         state.recovery_task = task
         try:
@@ -907,11 +888,7 @@ except ImportError:
             raise
         state.recovery_task = None
 
-    async def _contain_execution_failure(
-        self,
-        state: _ExecutionState,
-        audit_id: str,
-    ) -> None:
+    async def _contain_execution_failure(self, state: _ExecutionState, audit_id: str) -> None:
         """提交状态不确定时恢复已知执行；没有消息 ID 时直接关闭内核。"""
 
         try:
@@ -945,10 +922,7 @@ except ImportError:
                 return
             try:
                 message = await self._run_tracked_thread(
-                    state,
-                    "read",
-                    client.get_iopub_msg,
-                    min(remaining, 0.25),
+                    state, "read", client.get_iopub_msg, min(remaining, 0.25)
                 )
             except (TimeoutError, QueueEmpty):
                 continue
@@ -968,11 +942,7 @@ except ImportError:
             return
 
     async def execute(
-        self,
-        code: str,
-        timeout: float = DEFAULT_TIMEOUT,
-        *,
-        audit_id: str | None = None,
+        self, code: str, timeout: float = DEFAULT_TIMEOUT, *, audit_id: str | None = None
     ) -> ExecutionResult:
         """执行代码，并在外部取消返回前收敛底层 kernel 工作。"""
         async with self._execute_lock:
@@ -992,31 +962,17 @@ except ImportError:
                 self.ensure_idle_monitor()
                 started_at   = time.monotonic()
                 client       = self._require_client()
-                submitted_id = await self._run_tracked_thread(
-                    state,
-                    "submit",
-                    client.execute,
-                    code,
-                )
+                submitted_id = await self._run_tracked_thread(state, "submit", client.execute, code)
                 if not isinstance(submitted_id, str) or not submitted_id:
                     raise RuntimeError("Jupyter kernel returned an invalid message id")
                 state.msg_id = submitted_id
                 await self._collect_execution_messages(
-                    state,
-                    client,
-                    result,
-                    budget,
-                    timeout,
-                    started_at,
-                    audit_id,
+                    state, client, result, budget, timeout, started_at, audit_id
                 )
                 self._execution_count += 1
             except asyncio.CancelledError:
                 cleanup_task = asyncio.create_task(
-                    self._cancel_execution_cleanup(
-                        state    = state,
-                        audit_id = audit_id,
-                    ),
+                    self._cancel_execution_cleanup(state=state, audit_id=audit_id),
                     name="jupyter-cancel-recovery",
                 )
                 try:
@@ -1036,12 +992,7 @@ except ImportError:
             result.execution_time = time.monotonic() - started_at
             return result
 
-    async def _recover_after_interrupt(
-        self,
-        msg_id: str,
-        *,
-        audit_id: str | None = None,
-    ) -> str:
+    async def _recover_after_interrupt(self, msg_id: str, *, audit_id: str | None = None) -> str:
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             try:

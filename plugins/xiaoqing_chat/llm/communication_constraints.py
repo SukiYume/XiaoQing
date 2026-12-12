@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from core.args import chinese_number
+from core.sdk.args import chinese_number
 
 _EXPLICIT_GROUP_DEFINITION_RE = re.compile(
     r"(?:我们|本群|群里|大家)(?:这儿|这里)?(?:管(?:把)?|把|将)"
@@ -84,17 +84,6 @@ def output_allocation_instruction(text: str) -> str:
     return f"本轮显式量词要求总共交付{quantity}内容，受众共同使用这份输出，按此核对数量。"
 
 
-_NO_QUESTION_REQUEST = re.compile(
-    r"(?:别|不要|不用|不必|不许|请勿)(?:再|总是|一直)?"
-    r"(?:反问|追问|提问|问(?:我|问题)?|用问题(?:来)?收尾|以问题收尾)"
-)
-
-
-def forbids_followup_questions(text: str) -> bool:
-    """仅提示本轮可能有交流约束，是否违规交给语义审查。"""
-    return _NO_QUESTION_REQUEST.search(text) is not None
-
-
 def requested_sentence_count(text: str) -> int | None:
     """读取单一的显式句数要求，保留后续受众和语气约束。"""
     direct  = _without_quotes(text)
@@ -110,10 +99,7 @@ def requested_sentence_count(text: str) -> int | None:
     if len(matches) != 1:
         return None
     match = matches[0]
-    if re.search(
-        r"(?:再|接着|然后|另(?:外)?)(?:给|写|补|加|列|输出|提供)",
-        direct[match.end() :],
-    ):
+    if re.search(r"(?:再|接着|然后|另(?:外)?)(?:给|写|补|加|列|输出|提供)", direct[match.end() :]):
         return None
     if re.search(r"(?:不用|不必|不要|无需|别)", _clause_before(direct, match.start())):
         return None
@@ -136,9 +122,6 @@ _AT_LEAST_WORDS = frozenset({"至少", "不少于", "起码", "最少", "以上"
 # 太短的不算篇幅要求（“十字路口”“八字”），太长的群聊里也写不了。
 _MIN_REQUESTED_CHARS = 20
 _MAX_REQUESTED_CHARS = 20000
-_MARKER_RE           = re.compile(
-    r"\[(?:想发表情|想发图片|想发语音|表情包|QQ表情|图片|语音|视频|文件)[:：][^\]\n]*\]"
-)
 
 
 @dataclass(frozen=True)
@@ -147,17 +130,6 @@ class CharTarget:
 
     count: int
     mode : str  # about | at_least | at_most
-
-    def bounds(self) -> tuple[float, float]:
-        if self.mode == "at_most":
-            return 0.0, self.count * 1.05
-        if self.mode == "at_least":
-            return self.count * 0.95, float("inf")
-        return self.count * 0.85, self.count * 1.5
-
-    def accepts(self, chars: int) -> bool:
-        low, high = self.bounds()
-        return low <= chars <= high
 
     def describe(self) -> str:
         if self.mode == "at_most":
@@ -201,22 +173,4 @@ def mentions_length(text: str) -> bool:
         requested_sentence_count(text) is not None
         or requested_char_count(text) is not None
         or _LENGTH_HINT_RE.search(str(text or "")) is not None
-    )
-
-
-def content_char_count(text: str) -> int:
-    """按发出去的字数算：去掉空白和 [想发…] 这类标记，标点照常计入。"""
-
-    return len(re.sub(r"\s+", "", _MARKER_RE.sub("", str(text or ""))))
-
-
-def length_check_instruction(current_text: str, reply: str) -> str:
-    """有篇幅要求时告诉审查模型：字数由本地逐字核对，不要再凭估计按字数判。"""
-
-    target = requested_char_count(current_text)
-    if target is None:
-        return ""
-    return (
-        f"本轮篇幅要求{target.describe()}，候选实际 {content_char_count(reply)} 字；"
-        "篇幅由本地逐字核对，instruction_followed 不按字数判断。"
     )

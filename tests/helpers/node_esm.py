@@ -10,14 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers import REPOSITORY_ROOT
+
 
 def assert_node_esm_contract(
-    module: Path,
-    script: str,
-    *,
-    cwd: Path,
-    setup: str                     = "",
-    imports: dict[str, str] | None = None,
+    module: Path, script: str, *, cwd: Path, setup: str = "", imports: dict[str, str] | None = None
 ) -> None:
     """从文件导入真实 ESM，用指定的浏览器和网络替身运行其对外契约。"""
 
@@ -58,3 +55,47 @@ def assert_node_esm_contract(
         timeout        = 30,
     )
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+FORM_MODULE = """
+    export const buildFormHTML = () => '';
+    export const getFormData = () => ({ ...globalThis.__formData });
+    export const initFormInteractions = () => {};
+    export const captureFormDraft = () => ({ fields: [], groups: [] });
+    export const reopenWithDraft = async open => { await open(); };
+"""
+
+
+def assert_pendo_page(
+    module: Path, script: str, setup: str, imports: dict[str, str] | None = None
+) -> None:
+    """加载真实页面。浏览器窗口、HTTP、弹窗与通知由调用场景控制。"""
+
+    assert_node_esm_contract(
+        module,
+        script,
+        cwd   = REPOSITORY_ROOT,
+        setup = setup
+        + """
+            globalThis.window ??= {};
+            window.addEventListener = () => {};
+            window.removeEventListener = () => {};
+        """,
+        imports={
+            "../api.js": "export const api = globalThis.__api;",
+            "../components/toast.js": "export const showToast = (...args) => __toastCalls.push(args);",
+            "../components/modal.js": """
+                export const showModal = (...args) => { __modalCalls.push(args); return __modalContent; };
+                export const closeModal = () => { globalThis.__closeModalCount += 1; };
+                export const showConfirmModal = async () => __confirmResult;
+                export const safeHtml = value => value;
+            """,
+            "../utils/timezone.js": """
+                export * from './timezone.js?actual';
+                import { setUserTimeZone } from './timezone.js?actual';
+                setUserTimeZone('Asia/Shanghai');
+                export async function fetchUserTimeZone() { return setUserTimeZone('Asia/Shanghai'); }
+            """,
+            **(imports or {}),
+        },
+    )

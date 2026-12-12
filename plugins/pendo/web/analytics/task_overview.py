@@ -143,21 +143,14 @@ def _task_sort_key(task: _TaskRecord) -> tuple[int, str, datetime, datetime]:
     )
 
 
-def _focus_sort_key(
-    task: _TaskRecord,
-    today_key: str,
-) -> tuple[int, int, str, datetime, datetime]:
+def _focus_sort_key(task: _TaskRecord, today_key: str) -> tuple[int, int, str, datetime, datetime]:
     """聚焦列表先展示逾期，再按普通任务顺序展示今天事项。"""
 
     return (0 if task.plan_key < today_key else 1, *_task_sort_key(task))
 
 
 def build_task_widget_overview(
-    db: Database,
-    owner_id: str,
-    today: str | None = None,
-    *,
-    limit: int = 5,
+    db: Database, owner_id: str, today: str | None = None, *, limit: int = 5
 ) -> JsonObject:
     """用有界 SQL 聚合生成 Widget 所需的待办计数和预览。"""
 
@@ -228,11 +221,7 @@ def build_task_widget_overview(
     }
 
 
-def build_task_overview(
-    db: Database,
-    owner_id: str,
-    today: str | None = None,
-) -> JsonObject:
+def build_task_overview(db: Database, owner_id: str, today: str | None = None) -> JsonObject:
     """生成任务页所需的全量任务，以及逾期、聚焦、接下来、更晚和未排期的分组。"""
 
     today_day = resolve_today(db, owner_id, today)

@@ -56,7 +56,7 @@ python -m pip install ".[arxiv-ml]"
 
 `/arxiv feedback <序号|arXiv 编号> <相关|不相关>` 中的序号，按照最近一天的列表计算。你也可以填写以前筛选出的论文编号或链接，没有筛选出来的论文不能标记。
 
-私聊中的反馈写入 `feedback/u<QQ号>.jsonl`，只影响这个人的推荐。群里的反馈写入 `feedback/g<群号>.jsonl`，影响这个群的推荐。不同的人或群不会互相影响。
+私聊中的反馈写入 `feedback/u-2-qq-gezdg.jsonl`，只影响这个人的推荐。群里的反馈写入 `feedback/g-2-qq-gq2tm.jsonl`，影响这个群的推荐。不同的人或群不会互相影响。
 
 每条反馈会记录 arXiv 编号、标题、判断、时间和原话。你直接发送命令时，原话是命令参数。agent 替你操作时，原话来自 Core 交给插件的、你这次说过的话。同一篇标记多次时，以最后一次为准。
 
@@ -66,7 +66,7 @@ python -m pip install ".[arxiv-ml]"
 
 - 这次推送的目标群。
 - 给过论文反馈的人或群。
-- 部署配置 `plugins.arxiv_filter.offer_scopes` 中的人或群，分别写成 `u<QQ号>` 或 `g<群号>`。例如，某人不在推送群里，但模型根据他的笔记训练，就可以把他的范围写在这里。
+- 部署配置 `plugins.arxiv_filter.offer_scopes` 中的人或群，分别写成 `u-2-qq-gezdg` 或 `g-2-qq-gq2tm`。例如，某人不在推送群里，但模型根据他的笔记训练，就可以把他的范围写在这里。
 
 ### 怎样选出两篇
 
@@ -176,14 +176,14 @@ python -m pip install ".[arxiv-ml]"
 > [!WARNING]
 > 使用代理并把 `use_ssl_verify` 设为 `false`，会关闭 TLS 证书检查。别人可能冒充网站，替换传输内容。请尽量改为配置可信证书，并保持 `true`。
 
-`config/config.json` 中的 `plugins.arxiv_filter` 用来设置额外的素材接收范围和关键词。`offer_scopes` 只应写在本机配置中，个人写 `u<QQ号>`，群写 `g<群号>`。仓库中的示例配置使用空列表 `[]`。`offer_keywords` 可以省略，填写后会替换默认关键词表，用法见“论文反馈与主动素材”：
+`config/config.json` 中的 `plugins.arxiv_filter` 用来设置额外的素材接收范围和关键词。`offer_scopes` 只应写在本机配置中，个人写 `u-2-qq-gezdg`，群写 `g-2-qq-gq2tm`。仓库中的示例配置使用空列表 `[]`。`offer_keywords` 可以省略，填写后会替换默认关键词表，用法见“论文反馈与主动素材”：
 
 ```json
 {
   "plugins": {
     "arxiv_filter": {
       "offer_scopes": [
-        "u123456789"
+        "u-2-qq-gezdgnbvgy3tqoi"
       ],
       "offer_keywords": [
         "pulsar",
@@ -254,7 +254,7 @@ data/arxiv_filter/
 ├── update_status.json       # 调度投递状态：处理完的日期，或列表处理完、还要补递素材的日期
 ├── claim-<日期>             # 当天定时推送的占用标记，超过 1 小时视为遗留
 ├── candidates/<日期>.json   # 当天筛出的论文和分数
-└── feedback/<范围>.jsonl    # 一本账（u<QQ号> / g<群号>）的论文反馈
+└── feedback/<范围>.jsonl    # 一本账（u-2-qq-gezdg / g-2-qq-gq2tm）的论文反馈
 ```
 
 模型文件在你配置的模型目录中，运行数据在 `data/arxiv_filter/`。两者要分别备份和部署。
@@ -277,9 +277,8 @@ data/arxiv_filter/
 
 ```text
 plugins/arxiv_filter/
-├── main.py                  # 命令、调度与递论文
+├── main.py                  # 命令、调度、递论文和 Codex 摘要服务调用
 ├── feedback.py              # 当天的候选与每本账的论文反馈
-├── codex_summary.py         # Codex 服务调用
 ├── arxiv_today.py           # astro-ph/new 抓取
 ├── numerics.py              # 训练与推理共用的数值函数
 ├── utils.py                 # 插件配置与推理结果格式的公共工具

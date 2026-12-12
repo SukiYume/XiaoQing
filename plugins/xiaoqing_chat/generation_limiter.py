@@ -17,7 +17,7 @@ class GenerationLimitExceeded(RuntimeError):
 # 排队等会话生成槽时，被同会话更新的请求顶替。
 CHAT_SUPERSEDED = "chat_superseded"
 
-# 上一轮的回复交给 Core 后最多等这么久结算，略长于 Core 默认的 OneBot 回执超时（15 秒），
+# 上一轮的回复交给 Core 后最多等这么久结算，略长于 Core 默认的通道回执超时（15 秒），
 # 正常情况下回执都在这之内结算。再晚到的回执由规划快照的轮次号挡住，不会覆盖后面的轮次。
 DELIVERY_SETTLE_WAIT_SECONDS = 20.0
 

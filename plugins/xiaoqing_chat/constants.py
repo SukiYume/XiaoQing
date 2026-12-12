@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-# 把 local_id（如 m123）还原为正文时，最多向前扫描的消息数。
-FIND_BY_LOCAL_ID_LIMIT = 200
-
 # 每次生成回复时最多查询的未知词或行话数量。
 UNKNOWN_WORDS_MAX = 6
 
@@ -61,3 +58,9 @@ DEFAULT_BOT_NAME_ONLY_REPLIES = (
 
 # 该回却没读到内容时的短句（``fallback_idle_replies`` 的默认值；配置成空列表时也用这份）。
 DEFAULT_FALLBACK_IDLE_REPLIES = ("我在听", "接着说", "我想一下")
+
+
+GENERATION_BUSY_REPLY = "消息有点多，我缓一下再回"
+MISSING_EVIDENCE_REPLY = "这个细节我还不能确认。"
+STALLED_REPLIES = ("我这边卡了 消息半天发不出去", "等等 我这边卡住了", "网卡成 PPT 了")
+ALL_FALLBACK_TEXTS = frozenset((GENERATION_BUSY_REPLY, MISSING_EVIDENCE_REPLY, *STALLED_REPLIES))

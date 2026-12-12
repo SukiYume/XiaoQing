@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
 
-from core.interfaces import PluginContextProtocol
-from core.plugin_base import run_sync
-from core.session import Session
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.plugin_base import run_sync
+from core.sdk.session import Session
 
 from ..config import PendoConfig
 from ..core.exceptions import MissingRequiredFieldException
@@ -27,13 +27,13 @@ from ..utils.time_utils import (
     now_in_timezone,
     parse_date_optional,
 )
-from ..utils.tokens import shell_tokens
 from ..utils.validators import (
     MAX_CATEGORY_CHARS,
     MAX_TAG_CHARS,
     MAX_TITLE_CHARS,
     default_task_plan_date,
     normalize_task_fields,
+    shell_tokens,
     validate_category,
     validate_tag,
     validate_title,
@@ -89,18 +89,7 @@ class _TaskListOptions:
 
 
 _TASK_TIME_KEYWORDS: Final = frozenset(
-    {
-        "today",
-        "tomorrow",
-        "week",
-        "month",
-        "year",
-        "今天",
-        "明天",
-        "本周",
-        "本月",
-        "今年",
-    }
+    {"today", "tomorrow", "week", "month", "year", "今天", "明天", "本周", "本月", "今年"}
 )
 _TASK_STATUS_ALIASES: Final = {
     "done"     : TaskStatus.DONE.value,
@@ -123,14 +112,7 @@ _INLINE_FIELD_ALIASES: Final = {
     "cat"     : "category",
     "p"       : "priority",
 }
-_TITLE_QUOTE_PAIRS: Final = {
-    '"': '"',
-    "'": "'",
-    "“": "”",
-    "‘": "’",
-    "「": "」",
-    "『": "』",
-}
+_TITLE_QUOTE_PAIRS     : Final = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』"}
 _DEFAULT_INPUTS        : Final = frozenset({"0", "默认", "跳过", "skip", "-"})
 _NONE_INPUTS           : Final = frozenset({"无", "不安排", "none", "null", "no", "不要", "清空"})
 _INLINE_NONE_INPUTS    : Final = frozenset({"none", "null", "clear", "unset", "无", "清空", "不安排"})
@@ -236,7 +218,11 @@ class TaskHandler(DbOpsMixin):
         self.db = db
 
     async def handle(
-        self, user_id: str, args: str, context: PluginContextProtocol, group_id: int | None = None
+        self,
+        user_id: str,
+        args: str,
+        context: PluginContextProtocol,
+        group_id: int | str | None = None,
     ) -> CommandMessage:
         """处理待办相关命令
 
@@ -264,8 +250,7 @@ class TaskHandler(DbOpsMixin):
             return await self.start_add_session(context)
 
         handlers: dict[
-            str,
-            Callable[[str, str, PluginContextProtocol], Awaitable[CommandMessage]],
+            str, Callable[[str, str, PluginContextProtocol], Awaitable[CommandMessage]]
         ] = {
             "list"  : self.list_tasks,
             "view"  : self.view_task,
@@ -322,12 +307,8 @@ class TaskHandler(DbOpsMixin):
     async def start_add_session(self, context: PluginContextProtocol) -> CommandMessage:
         """开始交互式添加待办会话。"""
         await context.create_session(
-            initial_data={
-                "type": PendoConfig.SESSION_TYPE_TASK_ADD,
-                "step": "title",
-                "data": {},
-            },
-            timeout=PendoConfig.SESSION_TIMEOUT_SECONDS,
+            initial_data = {"type": PendoConfig.SESSION_TYPE_TASK_ADD, "step": "title", "data": {}},
+            timeout      = PendoConfig.SESSION_TIMEOUT_SECONDS,
         )
 
         return {
@@ -361,7 +342,11 @@ class TaskHandler(DbOpsMixin):
         return {"status": "error", "message": "❌ 会话状态异常"}
 
     async def add_task(
-        self, user_id: str, text: str, context: PluginContextProtocol, group_id: int | None = None
+        self,
+        user_id: str,
+        text: str,
+        context: PluginContextProtocol,
+        group_id: int | str | None = None,
     ) -> CommandMessage:
         """添加待办
 
@@ -383,11 +368,7 @@ class TaskHandler(DbOpsMixin):
             return {"status": "error", "message": f"❌ {exc}"}
 
     async def _create_task_from_parsed(
-        self,
-        user_id: str,
-        parsed: _ParsedTask,
-        group_id: int | None,
-        local_now: datetime,
+        self, user_id: str, parsed: _ParsedTask, group_id: int | str | None, local_now: datetime
     ) -> CommandMessage:
         """规范化并持久化待办，再生成与实际存储值一致的回执。"""
         task_payload = normalize_task_fields(
@@ -429,11 +410,7 @@ class TaskHandler(DbOpsMixin):
             f"📅 计划: {plan_label}",
         ]
         if task_item.deadline_at:
-            display_timezone = await run_sync(
-                TimezoneHelper.get_user_timezone,
-                user_id,
-                self.db,
-            )
+            display_timezone = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
             lines.append(
                 f"⏰ 截止: {ItemFormatter.format_datetime(task_item.deadline_at, tz=display_timezone)}"
             )
@@ -479,7 +456,7 @@ class TaskHandler(DbOpsMixin):
         text: str,
         data: dict[str, Any],
         context: PluginContextProtocol,
-        group_id: int | None,
+        group_id: int | str | None,
     ) -> CommandMessage:
         """解析计划日期，创建待办并结束轻量新增会话。"""
         local_now = await get_user_local_wall_time(user_id, self.db)
@@ -647,10 +624,7 @@ class TaskHandler(DbOpsMixin):
         priority_raw = raw_fields.get("priority")
         priority     = _parse_task_priority(priority_raw) if priority_raw is not None else 3
         plan_date, deadline_at, remind_times = self._parse_task_schedule_fields(
-            raw_fields,
-            user_id,
-            apply_defaults = apply_defaults,
-            default_now    = default_now,
+            raw_fields, user_id, apply_defaults=apply_defaults, default_now=default_now
         )
 
         return {
@@ -752,10 +726,7 @@ class TaskHandler(DbOpsMixin):
 
     @staticmethod
     def _apply_task_list_token(
-        options: _TaskListOptions,
-        seen: set[str],
-        kind: str,
-        value: str,
+        options: _TaskListOptions, seen: set[str], kind: str, value: str
     ) -> None:
         """把一个已分类参数写入查询选项，并拒绝重复或越界值。"""
         if kind in seen:
@@ -934,10 +905,7 @@ class TaskHandler(DbOpsMixin):
             schedule = f"📅 {single_line_text(task.plan_date) or '未安排'}"
             if task.deadline_at:
                 deadline = single_line_text(
-                    ItemFormatter.format_datetime(
-                        task.deadline_at,
-                        tz=display_timezone,
-                    )
+                    ItemFormatter.format_datetime(task.deadline_at, tz=display_timezone)
                 )
                 schedule += f"  ⏰ {deadline}"
             lines.append(f"{indent}   {schedule}")
@@ -945,11 +913,7 @@ class TaskHandler(DbOpsMixin):
         return lines
 
     @classmethod
-    def _format_task_detail(
-        cls,
-        task: TaskItem,
-        display_timezone: tzinfo,
-    ) -> str:
+    def _format_task_detail(cls, task: TaskItem, display_timezone: tzinfo) -> str:
         """格式化待办详情，标题保持单行，正文保留原有段落。"""
         status = task.status.value
         lines  = [f"📝 {single_line_text(task.title) or '无标题'}", ""]
@@ -999,28 +963,14 @@ class TaskHandler(DbOpsMixin):
             task_id, "❌ 待办详情只接受一个ID\n例如: /pendo todo view abc12345"
         ):
             return error
-        task, wrong_type = await self._db_get_typed_item_or_message(
-            task_id, user_id, ItemType.TASK.value
-        )
-        if wrong_type:
-            return wrong_type
-        task             = cast(TaskItem, task)
-        display_timezone = await run_sync(
-            TimezoneHelper.get_user_timezone,
-            user_id,
-            self.db,
-        )
-        return {
-            "status" : "success",
-            "message": self._format_task_detail(task, display_timezone),
-        }
+        task = await self._typed_item(task_id, user_id, TaskItem)
+        if isinstance(task, dict):
+            return task
+        display_timezone = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
+        return {"status": "success", "message": self._format_task_detail(task, display_timezone)}
 
     async def _transition_task_status(
-        self,
-        user_id: str,
-        task_id: str,
-        target_status: str,
-        action: str,
+        self, user_id: str, task_id: str, target_status: str, action: str
     ) -> tuple[str, TaskItem | None, CommandMessage | None]:
         """统一校验 ID、条目类型和状态幂等性，再执行一次状态写入。"""
         task_id = task_id.strip()
@@ -1030,12 +980,9 @@ class TaskHandler(DbOpsMixin):
             task_id, "❌ 待办状态操作只接受一个ID\n例如: /pendo todo done abc12345"
         ):
             return task_id, None, error
-        task, wrong_type = await self._db_get_typed_item_or_message(
-            task_id, user_id, ItemType.TASK.value
-        )
-        if wrong_type:
-            return task_id, None, wrong_type
-        task = cast(TaskItem, task)
+        task = await self._typed_item(task_id, user_id, TaskItem)
+        if isinstance(task, dict):
+            return task_id, None, task
         if task.status.value == target_status:
             # “已是已完成状态”会叠加两个完成体标记；这里使用状态名本身。
             status_text = self._status_text(target_status).removeprefix("已")
@@ -1043,10 +990,7 @@ class TaskHandler(DbOpsMixin):
             return (
                 task_id,
                 task,
-                {
-                    "status" : "success",
-                    "message": f"ℹ️ 待办已是{status_text}状态: {title}",
-                },
+                {"status": "success", "message": f"ℹ️ 待办已是{status_text}状态: {title}"},
             )
 
         updates: dict[str, Any] = {
@@ -1064,11 +1008,7 @@ class TaskHandler(DbOpsMixin):
             )
             updates[timestamp_field] = timestamp
         await self._db_update_with_log(
-            task_id,
-            updates,
-            user_id,
-            action           = action,
-            expected_version = task.version,
+            task_id, updates, user_id, action=action, expected_version=task.version
         )
         return task_id, task, None
 
@@ -1133,10 +1073,7 @@ class TaskHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
         if len(tokens) != 1:
-            return {
-                "status" : "error",
-                "message": "❌ 删除操作只接受一个待办ID或一个 cat:分类 参数",
-            }
+            return {"status": "error", "message": "❌ 删除操作只接受一个待办ID或一个 cat:分类 参数"}
 
         target = tokens[0]
         if not target:
@@ -1149,12 +1086,9 @@ class TaskHandler(DbOpsMixin):
             return await self._delete_category(user_id, category, ItemType.TASK)
 
         task_id = target
-        task, wrong_type = await self._db_get_typed_item_or_message(
-            task_id, user_id, ItemType.TASK.value
-        )
-        if wrong_type:
-            return wrong_type
-        task = cast(TaskItem, task)
+        task    = await self._typed_item(task_id, user_id, TaskItem)
+        if isinstance(task, dict):
+            return task
 
         await self._db_soft_delete_with_log(task_id, user_id, item_type=ItemType.TASK.value)
 
@@ -1167,8 +1101,7 @@ class TaskHandler(DbOpsMixin):
 
     @staticmethod
     def _build_task_edit_updates(
-        parsed: _ParsedTask,
-        title_directive: str | None,
+        parsed: _ParsedTask, title_directive: str | None
     ) -> dict[str, Any]:
         """只收集命令中明确提及的字段。"""
         updates: dict[str, Any] = {}
@@ -1178,14 +1111,7 @@ class TaskHandler(DbOpsMixin):
             updates["title"] = parsed["title"]
 
         explicit = parsed["_explicit_fields"]
-        for field in (
-            "category",
-            "plan_date",
-            "deadline_at",
-            "remind_times",
-            "priority",
-            "tags",
-        ):
+        for field in ("category", "plan_date", "deadline_at", "remind_times", "priority", "tags"):
             if explicit[field]:
                 updates[field] = parsed[field]
         return updates
@@ -1201,12 +1127,9 @@ class TaskHandler(DbOpsMixin):
         task_id     = parts[0].strip()
         new_content = parts[1]
 
-        task, wrong_type = await self._db_get_typed_item_or_message(
-            task_id, user_id, ItemType.TASK.value
-        )
-        if wrong_type:
-            return wrong_type
-        task = cast(TaskItem, task)
+        task = await self._typed_item(task_id, user_id, TaskItem)
+        if isinstance(task, dict):
+            return task
 
         try:
             title_directive, parse_content = self._extract_title_edit_directive(new_content)
@@ -1232,11 +1155,7 @@ class TaskHandler(DbOpsMixin):
             return {"status": "warning", "message": "⚠️ 待办内容没有变化"}
         updates["type"] = ItemType.TASK.value
         await self._db_update_with_log(
-            task_id,
-            updates,
-            user_id,
-            action           = "edit_task",
-            expected_version = task.version,
+            task_id, updates, user_id, action="edit_task", expected_version=task.version
         )
 
         display_title = single_line_text(updates.get("title") or task.title) or "无标题待办"
@@ -1252,7 +1171,6 @@ class TaskHandler(DbOpsMixin):
     @staticmethod
     def _status_text(status: str) -> str:
         """把内部待办状态转换为中文显示文本。"""
-        return {
-            TaskStatus.DONE.value     : "已完成",
-            TaskStatus.CANCELLED.value: "已取消",
-        }.get(status, "未完成")
+        return {TaskStatus.DONE.value: "已完成", TaskStatus.CANCELLED.value: "已取消"}.get(
+            status, "未完成"
+        )

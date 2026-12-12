@@ -12,10 +12,10 @@ from datetime import datetime
 from typing import Any
 
 from .config import LifeConfig
-from .days import DAY
 from .knowledge import HYPOTHESIS, UNVERIFIED_NOTE, VIEWS, VIEWS_NOTE
 from .lifecycle import TOPIC_CHARS
 from .safety import normalize_for_match, overlap
+from .stats import DAY
 from .stores import LifeStore
 from .works import episode_related, liked_episode, topics_match
 
@@ -27,7 +27,6 @@ MAX_DOSSIERS            = 60
 FIRST_KEPT              = 2
 LAST_KEPT               = 4
 RECALL_QUESTIONS        = 3
-SUGGEST_COOLDOWN        = 6 * 3600
 MIN_OVERLAP             = 2
 ORIGIN_CHARS            = 60
 
@@ -110,12 +109,7 @@ def _sync_thread(dossiers: dict[str, dict[str, Any]], thread: Mapping[str, Any])
         pair = (str(fix.get("before", "")), str(fix.get("after", "")))
         if not any((c["before"], c["after"]) == pair for c in corrections):
             corrections.append(
-                {
-                    "before"        : pair[0],
-                    "after"         : pair[1],
-                    "at"            : float(fix.get("at", 0.0)),
-                    "last_suggested": 0.0,
-                }
+                {"before": pair[0], "after": pair[1], "at": float(fix.get("at", 0.0))}
             )
     corrections.sort(key=lambda c: float(c.get("at", 0.0)))
     del corrections[:-MAX_DOSSIER_CORRECTIONS]
@@ -257,33 +251,6 @@ def find_recall(
     if fallback and dossiers:
         return max(dossiers.values(), key=lambda e: float(e["last_active"]))
     return None
-
-
-def correction_line(
-    dossiers: Mapping[str, dict[str, Any]], context: str, now: float
-) -> tuple[str, dict[str, Any] | None]:
-    """话题和某个档案的更正对上：（一行, 那条更正）。同一条更正 6 小时内只给一次。
-
-    ``last_suggested`` 由调用方在这一行真的放进生活块之后再改（被长度预算挤掉的不算给过）。
-    """
-
-    best: tuple[int, dict[str, Any], dict[str, Any]] | None = None
-    for entry in dossiers.values():
-        score = _score(entry, context)
-        if score < MIN_OVERLAP:
-            continue
-        for fix in entry.get("corrections", []):
-            if now - float(fix.get("last_suggested", 0.0)) < SUGGEST_COOLDOWN:
-                continue
-            if best is None or score > best[0]:
-                best = (score, entry, fix)
-    if best is None:
-        return "", None
-    _, entry, fix = best
-    return (
-        f"你在{entry['topic']}上改过一个想法：之前以为{_bare(fix['before'])}，后来发现{_bare(fix['after'])}",
-        fix,
-    )
 
 
 def command_text(entry: Mapping[str, Any], moment: datetime) -> str:

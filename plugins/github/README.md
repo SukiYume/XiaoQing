@@ -83,14 +83,14 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 
 想让小青在聊天时提起你感兴趣的项目，可以配置主动素材账本。定时任务 `github_offers` 每天 09:30 抓取一次每日榜单。它按榜单的热度顺序，查找名称、描述或语言中出现关键词的项目，再选出前两个。
 
-这个任务使用 `silent` 模式，不直接发送 QQ 消息。只有列在部署配置 `plugins.github.offer_scopes` 中的账本会收到素材。没列出账本，或没装 `xiaoqing_companion` 时，插件不会抓取榜单。仓库示例默认使用空列表 `[]`。
+这个任务使用 `silent` 模式，不直接发送消息。只有列在部署配置 `plugins.github.offer_scopes` 中的账本会收到素材。没列出账本，或没装 `xiaoqing_companion` 时，插件不会抓取榜单。仓库示例默认使用空列表 `[]`。
 
 ```json
 {
   "plugins": {
     "github": {
       "offer_scopes": [
-        "u123456789"
+        "u-2-qq-gezdgnbvgy3tqoi"
       ],
       "offer_keywords": [
         "ai",
@@ -103,7 +103,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 }
 ```
 
-在 `offer_scopes` 中，`u<QQ号>` 表示一个人，`g<群号>` 表示一个群。
+在 `offer_scopes` 中，`u-2-qq-gezdg` 表示一个人，`g-2-qq-gq2tm` 表示一个群。
 
 `offer_keywords` 省略时，默认查找 `ai`、`llm`、`agent`、`python`。填写这项配置后，就只使用你写的关键词。匹配规则如下：
 

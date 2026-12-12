@@ -32,10 +32,6 @@ _MAX_STORY_CHARS = 60
 _MAX_NAME_CHARS  = 20
 
 
-def _text_limit(kind: str) -> int:
-    return _MAX_STORY_CHARS if kind == STORY else _MAX_TEXT_CHARS
-
-
 @dataclass(frozen=True)
 class SelfEntry:
     entry_id   : str
@@ -70,7 +66,8 @@ def new_entry(
 ) -> SelfEntry | None:
     """校验一条候选记录；类别不对或内容为空时返回 None。``due_at`` 只有承诺留着。"""
 
-    clean = " ".join(str(text or "").split())[: _text_limit(kind)]
+    limit = _MAX_STORY_CHARS if kind == STORY else _MAX_TEXT_CHARS
+    clean = " ".join(str(text or "").split())[:limit]
     if kind not in KIND_HOURS or not clean or not chat_id:
         return None
     low, high = KIND_HOURS[kind]
@@ -115,10 +112,7 @@ def describe_entry(entry: SelfEntry, now: float) -> str:
 
 
 def self_timeline_block(
-    entries: Sequence[SelfEntry],
-    *,
-    stories: Sequence[SelfEntry] = (),
-    now: float | None            = None,
+    entries: Sequence[SelfEntry], *, stories: Sequence[SelfEntry] = (), now: float | None = None
 ) -> str:
     """给回复模型的“你最近说过的关于自己的事”，以及她讲过的自己以前的事。"""
 

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from scripts import check_schedule_targets as targets
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers import REPOSITORY_ROOT
 
 SCRIPT = REPOSITORY_ROOT / "scripts" / "check_schedule_targets.py"
 
@@ -25,10 +25,17 @@ def _schedule(schedule_id: str = "poll", **fields: Any) -> dict[str, Any]:
 
 
 def _config(*, default: list[int] | None = None, overrides: dict[str, list[int]] | None = None):
-    config: dict[str, Any] = {"default_group_ids": default or []}
+    config: dict[str, Any] = {
+        "channels": {"qq": {"type": "onebot", "default_group_ids": default or []}}
+    }
     if overrides:
         config["plugins"] = {
-            "demo": {"schedules": {key: {"group_ids": value} for key, value in overrides.items()}}
+            "demo": {
+                "schedules": {
+                    key: {"group_ids": [f"qq:{v}" for v in value]}
+                    for key, value in overrides.items()
+                }
+            }
         }
     return json.dumps(config)
 
@@ -64,7 +71,7 @@ def _run(tmp_path: Path, remote: dict[str, str], local: dict[str, str]):
     )
 
 
-def test_identical_targets_pass(tmp_path: Path) -> None:
+def test_identical_targets_pass(tmp_path):
     files = _files(_config(overrides={"poll": [101, 102]}), _manifest(_schedule()))
 
     result = _run(tmp_path, files, files)
@@ -72,7 +79,7 @@ def test_identical_targets_pass(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_manifest_fields_that_do_not_decide_targets_may_differ_between_versions(tmp_path: Path):
+def test_manifest_fields_that_do_not_decide_targets_may_differ_between_versions(tmp_path):
     """生产上的旧 manifest 声明着新版本已经去掉的服务、写法变了的命令时，照样比对目标群。"""
 
     config = _config(overrides={"poll": [101]})
@@ -85,7 +92,7 @@ def test_manifest_fields_that_do_not_decide_targets_may_differ_between_versions(
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_a_dropped_deployment_override_that_falls_back_to_default_groups_blocks(tmp_path: Path):
+def test_a_dropped_deployment_override_that_falls_back_to_default_groups_blocks(tmp_path):
     remote = _files(_config(default=[900], overrides={"poll": [101, 102]}), _manifest(_schedule()))
     local = _files(_config(default=[900]), _manifest(_schedule()))
 
@@ -101,7 +108,7 @@ def test_a_dropped_deployment_override_that_falls_back_to_default_groups_blocks(
     [
         pytest.param(
             _files(_config(overrides={"poll": [101]}), _manifest(_schedule())),
-            _files(_config(), _manifest(_schedule(group_ids=[101]))),
+            _files(_config(), _manifest(_schedule(group_ids=["qq:101"]))),
             ("plugins.demo.schedules.poll.group_ids", "demo plugin.json schedule poll group_ids"),
             id="same-groups-from-another-field",
         ),
@@ -157,7 +164,10 @@ def test_schedules_that_do_not_run_or_deliver_are_not_compared(files):
 
 
 def test_invalid_group_ids_are_reported_as_a_skipped_schedule():
-    files = _files(json.dumps({"default_group_ids": ["abc"]}), _manifest(_schedule()))
+    files = _files(
+        json.dumps({"channels": {"qq": {"type": "onebot", "default_group_ids": ["abc"]}}}),
+        _manifest(_schedule()),
+    )
 
     (target,) = targets.schedule_targets(files).values()
 
@@ -171,7 +181,7 @@ def test_invalid_group_ids_are_reported_as_a_skipped_schedule():
         pytest.param(b"config/config.json\0{not json\0", id="bad-json"),
     ],
 )
-def test_unreadable_remote_snapshot_fails_closed(tmp_path: Path, snapshot: bytes) -> None:
+def test_unreadable_remote_snapshot_fails_closed(tmp_path, snapshot: bytes):
     path = tmp_path / "remote.bin"
     path.write_bytes(snapshot)
     (tmp_path / "local" / "config").mkdir(parents=True)

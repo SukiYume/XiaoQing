@@ -2,7 +2,7 @@
 
 所有请求只发往固定域名；响应体与 JSON 复杂度都有上限。只有目标主机恰好是
 ``api.bilibili.com`` 且存在有效的 B站 登录凭证时才附 Cookie（见 ``bili_auth``），其他主机永远不带。
-图片地址来自外部内容，不在这里下载（梗图下载走 ``core.bounded_http``）。
+图片地址来自外部内容，不在这里下载（梗图下载走 ``core.shared.bounded_http``）。
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from core.bounded_http import (
+from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     XML_MIME_POLICY,
     BodyLimits,
@@ -58,10 +58,7 @@ _JSON_LIMITS = JsonLimits(
 )
 _SUBTITLE_LIMITS = BodyLimits(max_wire_bytes=SUBTITLE_BYTES, max_decoded_bytes=SUBTITLE_BYTES)
 _SUBTITLE_JSON = JsonLimits(
-    max_bytes        = SUBTITLE_BYTES,
-    max_depth        = 8,
-    max_nodes        = 100_000,
-    max_string_chars = SUBTITLE_BYTES,
+    max_bytes=SUBTITLE_BYTES, max_depth=8, max_nodes=100_000, max_string_chars=SUBTITLE_BYTES
 )
 _XML_LIMITS = XmlLimits(max_bytes=8 * 1024 * 1024, max_nodes=200_000)
 # 少数站点会把 JSON 标成 text/*；解析本身仍然严格。
@@ -328,12 +325,7 @@ _PIECE_RE = re.compile(r"(?<=[。！？!?\n])")
 
 
 def segment_text(
-    raw: Any,
-    kind: str,
-    blocked: Iterable[str],
-    *,
-    max_total: int,
-    max_segments: int,
+    raw: Any, kind: str, blocked: Iterable[str], *, max_total: int, max_segments: int
 ) -> list[SourcePassage]:
     """按换行和句末标点切开，逐段清洗、去屏蔽词，再并成 ≤200 字的段；合计不超过 ``max_total`` 字。
 

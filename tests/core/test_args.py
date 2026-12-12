@@ -2,23 +2,20 @@
 
 import pytest
 
-from core.args import chinese_number, parse, parse_int, quote_token, tokenize
+from core.sdk.args import chinese_number, parse, parse_int, quote_token, tokenize
 
 
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [("0", 0), ("+12", 12), ("-7", -7), ("0042", 42)],
-)
-def test_parse_int_accepts_strict_ascii_integer_tokens(raw: str, expected: int) -> None:
+@pytest.mark.parametrize(("raw", "expected"), [("0", 0), ("+12", 12), ("-7", -7), ("0042", 42)])
+def test_parse_int_accepts_strict_ascii_integer_tokens(raw: str, expected: int):
     assert parse_int(raw) == expected
 
 
 @pytest.mark.parametrize("raw", ["", " 1", "1_0", "１２", "1.0"])
-def test_parse_int_rejects_non_protocol_integer_tokens(raw: str) -> None:
+def test_parse_int_rejects_non_protocol_integer_tokens(raw: str):
     assert parse_int(raw) is None
 
 
-def test_parse_int_applies_inclusive_range() -> None:
+def test_parse_int_applies_inclusive_range():
     assert parse_int("5", minimum=5, maximum=5) == 5
     assert parse_int("4", minimum=5) is None
     assert parse_int("6", maximum=5) is None
@@ -46,8 +43,7 @@ class TestTokenize:
         assert result.options == {}
 
     @pytest.mark.parametrize(
-        "value",
-        ["", "乳白", "fast radio burst", "Barnard's", 'a "quoted" value', r"a\b"],
+        "value", ["", "乳白", "fast radio burst", "Barnard's", 'a "quoted" value', r"a\b"]
     )
     def test_quote_token_round_trips_one_value(self, value):
         assert tokenize(quote_token(value), strict=True) == [value]
@@ -113,10 +109,10 @@ def test_parse_separates_positional_tokens_and_options(raw, tokens, options):
         ("三万五", 35000),
     ],
 )
-def test_chinese_number_reads_spoken_numerals(text: str, expected: int) -> None:
+def test_chinese_number_reads_spoken_numerals(text: str, expected: int):
     assert chinese_number(text) == expected
 
 
 @pytest.mark.parametrize("text", ["", "半", "12", "一半", "十点", "１２", "²"])
-def test_chinese_number_rejects_anything_else(text: str) -> None:
+def test_chinese_number_rejects_anything_else(text: str):
     assert chinese_number(text) is None

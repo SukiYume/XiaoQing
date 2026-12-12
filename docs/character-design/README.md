@@ -66,7 +66,7 @@ flowchart LR
 
 ### 桌面宠物
 
-公开仓库不包含 Live2D Cubism SDK for Web 的闭源运行库。首次克隆后需先自行下载官方 **Live2D Cubism SDK for Web**，将 `core/live2dcubismcore.min.js` 与 `CubismWebFramework/` 放入 `vendor/cubism/`（或通过 `CUBISM_VENDOR` 指定路径），再在 `pet/` 安装依赖并构建 Windows 桌宠：
+公开仓库不包含 Live2D Cubism SDK for Web 的闭源运行库。首次克隆后需先自行下载官方 **Live2D Cubism SDK for Web**，将 SDK 中 `core` 目录下的 `live2dcubismcore.min.js` 与 `CubismWebFramework/` 放入 `vendor/cubism/`（或通过 `CUBISM_VENDOR` 指定路径），再在 `pet/` 安装依赖并构建 Windows 桌宠：
 
 ```powershell
 cd pet

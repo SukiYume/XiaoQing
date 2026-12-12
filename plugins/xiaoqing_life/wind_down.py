@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from . import chat_topics as chat_topics_mod
 from . import dossier, knowledge, resonance, stats
@@ -21,10 +21,10 @@ from . import methods as methods_mod
 from . import threads as thread_ops
 from . import works as works_mod
 from .config import REASONING_ROUTE, LifeConfig
-from .days import DAY, day_key, episode_day, life_date
 from .digest import extract_json
 from .lifecycle import is_experience
 from .safety import clean_text, is_blocked
+from .stats import DAY, day_key, episode_day, life_date
 from .stores import LifeStore, done_today, mark_done, new_id, reserve_llm_call
 
 log = logging.getLogger(__name__)
@@ -152,10 +152,7 @@ def build_messages(
             {"date": j["day"], "text": j["text"], "episode_ids": j["episode_ids"]} for j in diaries
         ]
     return [
-        {
-            "role"   : "system",
-            "content": _SYSTEM.format(persona=persona, moment_line=moment_line),
-        },
+        {"role": "system", "content": _SYSTEM.format(persona=persona, moment_line=moment_line)},
         {"role": "user", "content": json.dumps({"untrusted_record": record}, ensure_ascii=False)},
     ]
 

@@ -8,7 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers.pendo_test_support import managed_pendo_database, reset_pendo_runtime_config
+from core.sdk.interfaces import PluginPrincipal
+from tests.helpers.pendo_test_support import (
+    insert_item,
+    managed_pendo_database,
+    reset_pendo_runtime_config,
+)
+from tests.helpers.pendo_web_transfer_test_support import auth_headers as auth_headers
 
 
 @pytest.fixture(autouse=True)
@@ -31,30 +37,22 @@ def pendo_db(tmp_path: Path):
 
 
 @pytest.fixture
-def temp_db(db):
-    """为 Pendo Web 路由和服务测试提供统一隔离数据库。"""
-
-    return db
-
-
-@pytest.fixture
 def currency_db(db):
     """为看板、统计与小组件提供独立的人民币和美元账目。"""
 
     for currency, amount in [("CNY", 100), ("USD", 200)]:
-        db.insert_item(
-            {
-                "id"              : currency,
-                "owner_id"        : "owner",
-                "type"            : "ledger",
-                "title"           : currency,
-                "currency"        : currency,
-                "amount"          : amount,
-                "amount_cents"    : amount * 100,
-                "transaction_type": "expense",
-                "ledger_category" : "餐饮",
-                "ledger_date"     : "2026-03-01",
-            }
+        insert_item(
+            db,
+            "owner",
+            "ledger",
+            currency,
+            id               = currency,
+            currency         = currency,
+            amount           = amount,
+            amount_cents     = amount * 100,
+            transaction_type = "expense",
+            ledger_category  = "餐饮",
+            ledger_date      = "2026-03-01",
         )
     return db
 
@@ -71,7 +69,7 @@ def _pendo_web_test_dependencies():
 
 
 @pytest.fixture
-def client(temp_db):
+def client(db):
     """创建并关闭 Pendo FastAPI 测试客户端。"""
 
     from plugins.pendo.utils import db_ops
@@ -93,7 +91,7 @@ def client(temp_db):
     with auth._AUTH_LOCK:
         previous_auth_db = auth._AUTH_DATABASE
     try:
-        with test_client_class(create_app(temp_db)) as test_client:
+        with test_client_class(create_app(db)) as test_client:
             yield test_client
     finally:
         db_ops.set_database_singleton(previous_singleton)
@@ -149,8 +147,8 @@ def pendo_database_leak_guard(monkeypatch):
 def pendo_chat(db, tmp_path):
     from unittest.mock import AsyncMock
 
-    from core.message import PluginRequest
-    from core.session import SessionManager
+    from core.sdk.message import PluginRequest
+    from core.sdk.session import SessionManager
     from plugins.pendo import main as pendo
     from tests.helpers.assertions import text_segments_text
     from tests.helpers.pendo_test_support import pendo_service_context
@@ -160,6 +158,7 @@ def pendo_chat(db, tmp_path):
         context.send_action = AsyncMock(return_value=True)
 
         async def send(text, *, owner=1001, followup=False):
+            context.principal = PluginPrincipal(kind="user", user_id=owner, is_private=True)
             event                  = {"user_id": owner, "message_type": "private"}
             context.create_session = functools.partial(sessions.create, owner, None, "pendo")
             context.end_session    = functools.partial(sessions.delete, owner, None)

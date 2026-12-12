@@ -10,8 +10,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import AtomicJsonStore, keyed_path_lock
-from core.log import LogEvent
+from core.sdk.interfaces import OwnerMigration
+from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.shared.log import LogEvent
 
 from .config import CompanionConfig, valid_scope
 
@@ -50,11 +51,11 @@ class PayloadError(ValueError):
 
 
 def ledger_scope(payload: Mapping[str, Any]) -> str:
-    """载荷指向的账本范围；不是 ``u<QQ号>`` 或 ``g<群号>`` 时抛出 ``PayloadError``。"""
+    """载荷指向的账本范围；不是 ``私聊范围`` 或 ``群聊范围`` 时抛出 ``PayloadError``。"""
 
     scope = payload.get("scope")
     if not valid_scope(scope):
-        raise PayloadError("companion scope must be u<QQ> or g<group>")
+        raise PayloadError("companion scope must be private or group")
     return str(scope)
 
 
@@ -286,10 +287,7 @@ def _offer_record(payload: Mapping[str, Any], now: float) -> dict[str, Any]:
 
 
 def offer(
-    directory: Path,
-    cfg: CompanionConfig,
-    payload: Mapping[str, Any],
-    now: float,
+    directory: Path, cfg: CompanionConfig, payload: Mapping[str, Any], now: float
 ) -> dict[str, Any]:
     """收一条素材。
 
@@ -350,10 +348,7 @@ def offer(
 
 
 def retract(
-    directory: Path,
-    cfg: CompanionConfig,
-    payload: Mapping[str, Any],
-    now: float,
+    directory: Path, cfg: CompanionConfig, payload: Mapping[str, Any], now: float
 ) -> dict[str, Any]:
     """按范围、来源和去重键撤回尚未认领的素材，返回撤掉的条数。"""
 
@@ -380,10 +375,7 @@ def retract(
 
 
 def material(
-    directory: Path,
-    cfg: CompanionConfig,
-    payload: Mapping[str, Any],
-    now: float,
+    directory: Path, cfg: CompanionConfig, payload: Mapping[str, Any], now: float
 ) -> dict[str, Any]:
     """一本账排好序的素材和开关：``{"enabled": 开没开, "offers": [素材, ...]}``；关着时没有素材，
     在途的不给。每条素材原样带着收下时的字段，``id`` 用来认领和回报结局。"""
@@ -396,10 +388,7 @@ def material(
 
 
 def claim(
-    directory: Path,
-    cfg: CompanionConfig,
-    payload: Mapping[str, Any],
-    now: float,
+    directory: Path, cfg: CompanionConfig, payload: Mapping[str, Any], now: float
 ) -> dict[str, Any]:
     """聊天把一条消息交给传输之前，认领它要说的素材：``{"scope", "ids": [编号, ...]}``，返回
     ``{"enabled": 开没开, "claimed": [获准的编号, 按请求的顺序], "token": 这次认领的标识}``。
@@ -436,10 +425,7 @@ def claim(
 
 
 def view(
-    directory: Path,
-    cfg: CompanionConfig,
-    payload: Mapping[str, Any],
-    now: float,
+    directory: Path, cfg: CompanionConfig, payload: Mapping[str, Any], now: float
 ) -> dict[str, Any]:
     """一本账给它的主人看的样子：``{"scope", "enabled", "default", "offers", "outcomes", "tag_outcomes"}``。
 
@@ -470,10 +456,7 @@ def _offer_ids(payload: Mapping[str, Any], field: str) -> list[str]:
 
 
 def report_outcome(
-    directory: Path,
-    cfg: CompanionConfig,
-    payload: Mapping[str, Any],
-    now: float,
+    directory: Path, cfg: CompanionConfig, payload: Mapping[str, Any], now: float
 ) -> dict[str, Any]:
     """记下说了的素材和说了之后的结局，不论账本开着没有：话已经说出去了。
 
@@ -547,10 +530,7 @@ def report_outcome(
 
 
 def enabled_scopes(
-    directory: Path,
-    cfg: CompanionConfig,
-    payload: Mapping[str, Any],
-    now: float,
+    directory: Path, cfg: CompanionConfig, payload: Mapping[str, Any], now: float
 ) -> dict[str, Any]:
     """开着的账本：``{"scopes": [范围, ...]}``，按范围排序。
 
@@ -580,9 +560,33 @@ def switch(directory: Path, scope: str, on: bool, now: float) -> None:
 
 
 def forget(directory: Path, scope: str) -> None:
-    """删掉一本账（主文件和备份）；范围不是 ``u<QQ号>`` 或 ``g<群号>`` 时抛出 ``PayloadError``。"""
+    """删掉一本账（主文件和备份）；范围不是 ``私聊范围`` 或 ``群聊范围`` 时抛出 ``PayloadError``。"""
 
     store = _store(directory, ledger_scope({"scope": scope}))
     with keyed_path_lock(store.path):
         store.path.unlink(missing_ok=True)
         store.backup_path.unlink(missing_ok=True)
+
+
+def migrate_owner(directory: Path, migration: OwnerMigration) -> int:
+    source = _store(directory, migration.source_scope)
+    target = _store(directory, migration.target_scope)
+    for store in (source, target):
+        migration.locks.enter_context(keyed_path_lock(store.path))
+    if not source.path.exists() and not source.backup_path.exists():
+        return 0
+    old   = _load(directory, migration.source_scope)
+    count = len(old.get("inbox", [])) + len(old.get("spoken", [])) + int("enabled" in old)
+    if migration.merge:
+        main = _load(directory, migration.target_scope)
+        for key in ("inbox", "spoken"):
+            main[key] = list(
+                {row["id"]: row for row in [*old.get(key, []), *main.get(key, [])]}.values()
+            )
+        main["claims"] = {**old.get("claims", {}), **main.get("claims", {})}
+        if "enabled" in old:
+            main.setdefault("enabled", old["enabled"])
+        migration.json(target.path, main, backup=True)
+        migration.stage(source.path, None)
+        migration.stage(source.backup_path, None)
+    return count

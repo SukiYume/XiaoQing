@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import sys
 import tomllib
+from importlib.util import resolve_name
 from types import SimpleNamespace
 
-import pytest
-
-from core.interfaces import PluginCapabilities
-from core.message import PluginRequest
+from core.sdk.interfaces import PluginCapabilities
+from core.sdk.message import PluginRequest
+from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import text_segments_text
-from tests.helpers.paths import REPOSITORY_ROOT
 
 ROOT = REPOSITORY_ROOT
 
@@ -30,13 +30,13 @@ def _names(requirements: list[str]) -> set[str]:
     }
 
 
-def test_default_on_pendo_web_dependencies_are_in_base_install() -> None:
+def test_default_on_pendo_web_dependencies_are_in_base_install():
     base = _names(_project()["dependencies"])
 
     assert {"fastapi", "starlette", "uvicorn", "pyjwt", "python-dateutil"} <= base
 
 
-def test_feature_extras_cover_their_runtime_imports() -> None:
+def test_feature_extras_cover_their_runtime_imports():
     extras = _project()["optional-dependencies"]
 
     assert {"miservice", "qrcode"} <= _names(extras["xiaoai"])
@@ -64,7 +64,31 @@ def test_feature_extras_cover_their_runtime_imports() -> None:
     assert "arxiv-ml" in all_target
 
 
-def test_every_plugin_manifest_declares_well_formed_dependencies() -> None:
+def test_plugins_import_only_their_own_implementation():
+    """跨插件调用使用 Core 服务，插件只依赖公共通道契约。"""
+    from core.channels import BUILTINS
+
+    for manifest in (ROOT / "plugins").glob("*/plugin.json"):
+        package = f"plugins.{manifest.parent.name}"
+        for path in manifest.parent.rglob("*.py"):
+            parent = ".".join(path.parent.relative_to(ROOT).parts)
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+                if isinstance(node, ast.Import):
+                    imports = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    module  = resolve_name("." * node.level + (node.module or ""), parent)
+                    imports = [f"{module}.{alias.name}" for alias in node.names]
+                else:
+                    continue
+                for name in imports:
+                    if name.startswith("plugins."):
+                        assert name == package or name.startswith(package + "."), (path, name)
+                    assert not name.startswith(("core.app.", "core.runtime.")), (path, name)
+                    if name.startswith("core.channels."):
+                        assert name.split(".")[2] not in BUILTINS, (path, name)
+
+
+def test_every_plugin_manifest_declares_well_formed_dependencies():
     """每个插件的 dependencies：描述非空、required 是布尔、同一插件内不重名。"""
 
     manifests = sorted((ROOT / "plugins").glob("*/plugin.json"))
@@ -86,9 +110,7 @@ def test_every_plugin_manifest_declares_well_formed_dependencies() -> None:
             seen.add(name)
 
 
-def test_optional_plugins_return_actionable_install_hints(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_optional_plugins_return_actionable_install_hints(monkeypatch):
     from plugins.arxiv_filter import main as arxiv
     from plugins.jupyter import jupyter_manager
     from plugins.jupyter import main as jupyter
@@ -103,15 +125,12 @@ def test_optional_plugins_return_actionable_install_hints(
     monkeypatch.setattr(arxiv, "_inference_func", None)
 
     jupyter_result = asyncio.run(
-        jupyter.handle(
-            PluginRequest(command="jupyter", args="print(1)", event={}), SimpleNamespace()
-        )
+        jupyter.handle(PluginRequest(command="jupyter", args="print(1)"), SimpleNamespace())
     )
     monkeypatch.setattr(arxiv, "_check_arxiv_update_date", lambda: "2026-08-06")
     arxiv_result = asyncio.run(
         arxiv.handle(
-            PluginRequest(command="arxiv", args="", event={}),
-            SimpleNamespace(capabilities=PluginCapabilities()),
+            PluginRequest(command="arxiv"), SimpleNamespace(capabilities=PluginCapabilities())
         )
     )
 

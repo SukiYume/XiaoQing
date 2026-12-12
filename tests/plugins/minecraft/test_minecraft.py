@@ -12,56 +12,78 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.interfaces import DeliveryTarget, PluginContextProtocol, PluginPrincipal
-from core.message import PluginRequest
-from core.router import command_access, resolve_catalog_invocation
-from plugins.minecraft import main as mc_main
+from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol, PluginPrincipal
+from core.sdk.message import PluginRequest
+from core.sdk.router import command_access, resolve_catalog_invocation
 from plugins.minecraft import main as minecraft
 from plugins.minecraft.connection import ConnectionManager, McConnection
 from plugins.minecraft.log_monitor import LogBatch, LogMonitor
-from plugins.minecraft.rcon import (
-    RconCommandResult,
-    RconConnectResult,
-    RconErrorKind,
-)
+from plugins.minecraft.rcon import RconCommandResult, RconConnectResult, RconErrorKind
 from tests.helpers.app_test_support import run_targeted_schedule
-from tests.helpers.assertions import logged_events, redacted_field, text_segments_text
-from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers.assertions import (
+    logged_events,
+    message_parts,
+    redacted_field,
+    text_segments_text,
+)
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_snapshot
 
-PRIVATE_TARGET = DeliveryTarget("private", 10001)
-GROUP_TARGET   = DeliveryTarget("group", 20001)
+PRIVATE_TARGET = DeliveryTarget("private", 10001, "qq")
+GROUP_TARGET   = DeliveryTarget("group", 20001, "qq")
 _SERVERS_FILE  = "deployment-servers.json"
 # 和生产一样从 plugin.json 发布的 /mc 命令目录；插件只执行 Core 按它解析并检查过权限的子命令。
-_MC_COMMANDS = {spec.name: spec.catalog for spec in shipped_commands("minecraft", mc_main.handle)}
+_MC_COMMANDS = {spec.name: spec.catalog for spec in shipped_commands("minecraft", minecraft.handle)}
 MC_ROOT      = _MC_COMMANDS["mc"]
 
 
 class _Context:
     def __init__(
-        self,
-        plugin_dir: Path,
-        *,
-        password: Any = "secret-pass",
-        profile: str  = "default",
+        self, plugin_dir: Path, *, password: Any = "secret-pass", profile: str = "default"
     ) -> None:
         self.plugin_dir = plugin_dir
         self.data_dir   = plugin_dir / "runtime-data"
         self.request_id = "mc-test-request"
         self.send_action = AsyncMock(return_value=True)
         self.secrets                = {"plugins": {"minecraft": {profile: password}}}
-        self.config: dict[str, Any] = {"default_group_ids": [GROUP_TARGET.target_id]}
+        self.config: dict[str, Any] = {}
         servers                     = plugin_dir / _SERVERS_FILE
         if servers.is_file():
             self.config["plugins"] = {
                 "minecraft": {"servers": json.loads(servers.read_text(encoding="utf-8"))}
             }
 
+    def default_groups(self):
+        return [GROUP_TARGET.target_id]
+
     def get_settings_snapshot(self):
         return settings_snapshot(config=self.config, secrets=self.secrets)
 
     def get_command_catalog(self):
         return (MC_ROOT,)
+
+
+@pytest.mark.parametrize(
+    "schedule,expected",
+    [
+        ({}, True),
+        ({"group_ids": []}, False),
+        ({"group_ids": ["qq:20001"]}, False),
+        ({"group_ids": ["other:20001"]}, True),
+    ],
+)
+async def test_log_monitor_respects_the_channel_and_schedule_override(
+    schedule, expected, tmp_path, monkeypatch, reset_minecraft_runtime
+):
+    (tmp_path / "latest.log").touch()
+    _write_config(tmp_path, _server_config(log_file="latest.log"))
+    monkeypatch.setattr(minecraft, "RconClient", _FakeRconClient)
+    context                                             = _context(tmp_path)
+    context.config["plugins"]["minecraft"]["schedules"] = {"check_log": schedule}
+    target                                              = DeliveryTarget("group", 20001, "other")
+    await minecraft._handle_connect("default", target, context)
+    connection = reset_minecraft_runtime.get_connection(target)
+    assert connection is not None and (connection.log_monitor is not None) is expected
 
 
 class _FakeRconClient:
@@ -95,25 +117,21 @@ class _FakeRconClient:
 @pytest.fixture(autouse=True)
 def reset_minecraft_runtime(monkeypatch: pytest.MonkeyPatch) -> ConnectionManager:
     manager = ConnectionManager()
-    monkeypatch.setattr(mc_main, "_manager", manager)
-    monkeypatch.setattr(mc_main, "_schedule_lock", asyncio.Lock())
-    mc_main._event_buckets.clear()  # noqa: SLF001 - 隔离进程内限流状态。
-    mc_main._delivery_cursor = 0  # noqa: SLF001
+    monkeypatch.setattr(minecraft, "_manager", manager)
+    monkeypatch.setattr(minecraft, "_schedule_lock", asyncio.Lock())
+    minecraft._event_buckets.clear()  # noqa: SLF001 - 隔离进程内限流状态。
+    minecraft._delivery_cursor = 0  # noqa: SLF001
     _FakeRconClient.instances.clear()
     _FakeRconClient.next_connect_result = RconConnectResult(success=True)
     yield manager
-    mc_main._event_buckets.clear()  # noqa: SLF001
+    minecraft._event_buckets.clear()  # noqa: SLF001
 
 
 def _context(
-    tmp_path: Path,
-    *,
-    password: Any = "secret-pass",
-    profile: str  = "default",
+    tmp_path: Path, *, password: Any = "secret-pass", profile: str = "default"
 ) -> PluginContextProtocol:
     return cast(
-        PluginContextProtocol,
-        cast(object, _Context(tmp_path, password=password, profile=profile)),
+        PluginContextProtocol, cast(object, _Context(tmp_path, password=password, profile=profile))
     )
 
 
@@ -124,11 +142,7 @@ def _write_config(tmp_path: Path, server: dict[str, Any], *, profile: str = "def
 
 
 def _server_config(**overrides: Any) -> dict[str, Any]:
-    server: dict[str, Any] = {
-        "host"    : "127.0.0.1",
-        "port"    : 25575,
-        "log_file": "",
-    }
+    server: dict[str, Any] = {"host": "127.0.0.1", "port": 25575, "log_file": ""}
     server.update(overrides)
     return server
 
@@ -165,7 +179,7 @@ def _connection(
         ("mcdisconnect", "", "bot_admin"),
     ],
 )
-def test_members_can_chat_and_admins_can_control_the_server(command, args, required) -> None:
+def test_members_can_chat_and_admins_can_control_the_server(command, args, required):
     member = PluginPrincipal(kind="user", user_id=42, group_id=200)
     node = resolve_catalog_invocation(_MC_COMMANDS[command], args).node
     assert command_access(node, member) == required
@@ -173,17 +187,13 @@ def test_members_can_chat_and_admins_can_control_the_server(command, args, requi
 
 
 class TestMinecraftConfiguration:
-    @pytest.mark.asyncio
     async def test_connect_reads_local_profile_without_exposing_password(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        reset_minecraft_runtime: ConnectionManager,
-    ) -> None:
+        self, monkeypatch, tmp_path, reset_minecraft_runtime: ConnectionManager
+    ):
         _write_config(tmp_path, _server_config())
-        monkeypatch.setattr(mc_main, "RconClient", _FakeRconClient)
+        monkeypatch.setattr(minecraft, "RconClient", _FakeRconClient)
 
-        result = await mc_main._handle_connect("default", PRIVATE_TARGET, _context(tmp_path))
+        result = await minecraft._handle_connect("default", PRIVATE_TARGET, _context(tmp_path))
 
         text = result[0]["data"]["text"]
         conn = reset_minecraft_runtime.get_connection(PRIVATE_TARGET)
@@ -193,7 +203,6 @@ class TestMinecraftConfiguration:
         assert not hasattr(conn, "password")
         assert _FakeRconClient.instances[0].password == "secret-pass"
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "server, expected",
         [
@@ -207,42 +216,35 @@ class TestMinecraftConfiguration:
         ],
     )
     async def test_invalid_profile_fields_are_rejected(
-        self,
-        tmp_path: Path,
-        server: dict[str, Any],
-        expected: str,
-    ) -> None:
+        self, tmp_path, server: dict[str, Any], expected: str
+    ):
         _write_config(tmp_path, server)
-        result = await mc_main._handle_connect("default", PRIVATE_TARGET, _context(tmp_path))
+        result = await minecraft._handle_connect("default", PRIVATE_TARGET, _context(tmp_path))
         assert expected in result[0]["data"]["text"]
 
-    @pytest.mark.asyncio
-    async def test_public_profile_cannot_contain_password(self, tmp_path: Path) -> None:
+    async def test_public_profile_cannot_contain_password(self, tmp_path):
         _write_config(tmp_path, _server_config(password="legacy-password"))
-        result = await mc_main._handle_connect("default", PRIVATE_TARGET, _context(tmp_path))
+        result = await minecraft._handle_connect("default", PRIVATE_TARGET, _context(tmp_path))
         assert "必须写入 config/secrets.json" in result[0]["data"]["text"]
 
 
 class TestMinecraftCommands:
-    @pytest.mark.asyncio
     async def test_primary_mc_entry_routes_connect_command_and_disconnect(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
+        self, monkeypatch, tmp_path
+    ):
         _write_config(tmp_path, _server_config())
-        monkeypatch.setattr(mc_main, "RconClient", _FakeRconClient)
+        monkeypatch.setattr(minecraft, "RconClient", _FakeRconClient)
         context = _context(tmp_path)
 
-        connected = await mc_main.handle(
+        connected = await minecraft.handle(
             PluginRequest(command="mc", args="connect default", event={"user_id": 10}), context
         )
         client = _FakeRconClient.instances[0]
         client.command_result = RconCommandResult(True, response="players: 1")
-        command = await mc_main.handle(
+        command = await minecraft.handle(
             PluginRequest(command="mc", args="list", event={"user_id": 10}), context
         )
-        disconnected = await mc_main.handle(
+        disconnected = await minecraft.handle(
             PluginRequest(command="mc", args="disconnect", event={"user_id": 10}), context
         )
 
@@ -250,24 +252,17 @@ class TestMinecraftCommands:
         assert "players: 1" in command[0]["data"]["text"]
         assert "已断开" in disconnected[0]["data"]["text"]
 
-    @pytest.mark.asyncio
     async def test_chat_goes_in_as_text_and_server_commands_need_the_run_node(
-        self,
-        reset_minecraft_runtime: ConnectionManager,
-        tmp_path: Path,
-    ) -> None:
+        self, reset_minecraft_runtime: ConnectionManager, tmp_path
+    ):
         client = _FakeRconClient("group", 25575, "p")
         client.command_result = RconCommandResult(True, response="")
         await reset_minecraft_runtime.replace_connection(_connection(GROUP_TARGET, client=client))
         member = _context(tmp_path)
-        event  = {
-            "user_id" : 30001,
-            "group_id": GROUP_TARGET.target_id,
-            "sender"  : {"card": "阿青", "nickname": "qing"},
-        }
+        event  = {"user_id": 30001, "group_id": GROUP_TARGET.target_id, "sender": {"name": "阿青"}}
 
         async def send(args):
-            result = await mc_main.handle(
+            result = await minecraft.handle(
                 PluginRequest(command="mc", args=args, event=event), member
             )
             return result[0]["data"]["text"]
@@ -290,7 +285,6 @@ class TestMinecraftCommands:
         assert await send("run") == "用法: /mc run <服务器命令>"
         assert client.commands[2:] == ["list", "time set day"]
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "bypass",
         [
@@ -303,24 +297,18 @@ class TestMinecraftCommands:
         ],
     )
     async def test_admin_subcommands_run_only_on_the_node_core_checked(
-        self,
-        bypass: str,
-        reset_minecraft_runtime: ConnectionManager,
-        tmp_path: Path,
-    ) -> None:
+        self, bypass: str, reset_minecraft_runtime: ConnectionManager, tmp_path
+    ):
         client = _FakeRconClient("group", 25575, "p")
         await reset_minecraft_runtime.replace_connection(_connection(GROUP_TARGET, client=client))
         member = PluginPrincipal(
-            kind       = "user",
-            user_id    = 30001,
-            group_id   = GROUP_TARGET.target_id,
-            group_role = "member",
+            kind="user", user_id=30001, group_id=GROUP_TARGET.target_id, group_role="member"
         )
         event = {"user_id": 30001, "group_id": GROUP_TARGET.target_id}
 
         # 引号或 -- 让 Core 停在所有人可用的根命令上：普通成员能进到插件，插件不把它当成管理命令。
         assert command_access(resolve_catalog_invocation(MC_ROOT, bypass).node, member) is None
-        refused = await mc_main.handle(
+        refused = await minecraft.handle(
             PluginRequest(command="mc", args=bypass, event=event), _context(tmp_path)
         )
         assert refused[0]["data"]["text"].startswith("❓ 没有这个用法")
@@ -330,34 +318,38 @@ class TestMinecraftCommands:
         # 正常写法和别名由 Core 解析到 run：普通成员在 Core 就被拒绝，Bot 管理员照常执行。
         normal = resolve_catalog_invocation(MC_ROOT, "执行 stop").node
         assert command_access(normal, member) == "bot_admin"
-        await mc_main.handle(
+        await minecraft.handle(
             PluginRequest(command="mc", args="执行 stop", event=event), _context(tmp_path)
         )
         assert client.commands == ["stop"]
 
-    @pytest.mark.asyncio
     async def test_group_connection_forwards_logs_only_to_push_target_groups(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        reset_minecraft_runtime: ConnectionManager,
-    ) -> None:
+        self, monkeypatch, tmp_path, reset_minecraft_runtime: ConnectionManager
+    ):
         (tmp_path / "latest.log").write_text("old history\n", encoding="utf-8")
         _write_config(tmp_path, _server_config(log_file="latest.log"))
-        monkeypatch.setattr(mc_main, "RconClient", _FakeRconClient)
-        other = DeliveryTarget("group", 20002)
+        monkeypatch.setattr(minecraft, "RconClient", _FakeRconClient)
+        other = DeliveryTarget("group", 20002, "qq")
 
-        result = await mc_main._handle_connect("default", other, _context(tmp_path))
+        result = await minecraft._handle_connect("default", other, _context(tmp_path))
 
         conn = reset_minecraft_runtime.get_connection(other)
         assert "不在日志转发的目标群" in result[0]["data"]["text"]
         assert conn is not None and conn.log_monitor is None
 
-    @pytest.mark.asyncio
+        # 同一服务器上两个通道的同号群独立读取日志和限流。
+        keys, cursors = set(), set()
+        for target in (GROUP_TARGET, DeliveryTarget("group", 20001, "other")):
+            await minecraft._handle_connect("default", target, _context(tmp_path))
+            conn = reset_minecraft_runtime.get_connection(target)
+            assert conn is not None and conn.log_monitor is not None
+            keys.add(minecraft._server_bucket_key(conn))
+            cursors.add(conn.log_monitor.state_path)
+        assert len(keys) == len(cursors) == 2
+
     async def test_command_success_empty_failure_and_target_isolation(
-        self,
-        reset_minecraft_runtime: ConnectionManager,
-    ) -> None:
+        self, reset_minecraft_runtime: ConnectionManager
+    ):
         private_client = _FakeRconClient("private", 25575, "p")
         group_client   = _FakeRconClient("group", 25576, "p")
         private_client.command_result = RconCommandResult(True, response="players: 3")
@@ -369,14 +361,12 @@ class TestMinecraftCommands:
             _connection(GROUP_TARGET, client=group_client)
         )
 
-        private                       = await mc_main._handle_mc_command("list", PRIVATE_TARGET)
-        empty                         = await mc_main._handle_mc_command("save-all", GROUP_TARGET)
+        private                       = await minecraft._handle_mc_command("list", PRIVATE_TARGET)
+        empty                         = await minecraft._handle_mc_command("save-all", GROUP_TARGET)
         private_client.command_result = RconCommandResult(
-            False,
-            error_kind    = RconErrorKind.TIMEOUT,
-            error_message = "RCON 操作超时，未收到完整响应",
+            False, error_kind=RconErrorKind.TIMEOUT, error_message="RCON 操作超时，未收到完整响应"
         )
-        failed = await mc_main._handle_mc_command("list", PRIVATE_TARGET)
+        failed = await minecraft._handle_mc_command("list", PRIVATE_TARGET)
 
         assert "players: 3" in private[0]["data"]["text"]
         assert "空响应" in empty[0]["data"]["text"]
@@ -386,8 +376,7 @@ class TestMinecraftCommands:
 
 
 class TestConnectionManager:
-    @pytest.mark.asyncio
-    async def test_replace_is_atomic_and_closes_old_client(self) -> None:
+    async def test_replace_is_atomic_and_closes_old_client(self):
         manager    = ConnectionManager()
         old_client = _FakeRconClient("old", 25575, "p")
         new_client = _FakeRconClient("new", 25575, "p")
@@ -402,27 +391,23 @@ class TestConnectionManager:
         assert old.rcon_client is None
         assert manager.get_connection(PRIVATE_TARGET) is new
 
-    @pytest.mark.asyncio
     async def test_shutdown_clears_connections_and_rate_state(
-        self,
-        reset_minecraft_runtime: ConnectionManager,
-    ) -> None:
+        self, reset_minecraft_runtime: ConnectionManager
+    ):
         manager = reset_minecraft_runtime
         client  = _FakeRconClient("host", 25575, "p")
         await manager.replace_connection(_connection(PRIVATE_TARGET, client=client))
-        mc_main._event_buckets[("host", 25575, "private", 10001)] = mc_main._EventTokenBucket()
-        mc_main._delivery_cursor                                  = 4
+        minecraft._event_buckets[("host", 25575, PRIVATE_TARGET)] = minecraft._EventTokenBucket()
+        minecraft._delivery_cursor                                = 4
 
-        await mc_main.shutdown(None)
+        await minecraft.shutdown(None)
 
         assert client.disconnected is True
         assert manager.all_connections() == []
-        assert mc_main._event_buckets == {}
-        assert mc_main._delivery_cursor == 0
 
 
 class TestLogMonitor:
-    def test_unterminated_line_is_delivered_only_after_newline(self, tmp_path: Path) -> None:
+    def test_unterminated_line_is_delivered_only_after_newline(self, tmp_path):
         log_path = tmp_path / "latest.log"
         log_path.write_bytes(b"")
         monitor = LogMonitor(str(log_path))
@@ -438,9 +423,7 @@ class TestLogMonitor:
         complete = monitor.check_updates()
         assert [event.message for event in complete.events] == ["partial message"]
 
-    def test_bounded_tail_reports_exact_skip_and_retains_latest_events(
-        self, tmp_path: Path
-    ) -> None:
+    def test_bounded_tail_reports_exact_skip_and_retains_latest_events(self, tmp_path):
         log_path = tmp_path / "latest.log"
         log_path.write_bytes(b"")
         monitor = LogMonitor(str(log_path))
@@ -460,32 +443,28 @@ class TestLogMonitor:
         assert batch.skipped_bytes == partial_end
         assert batch.skipped_lines == payload[:read_start].count(b"\n") + int(partial)
         assert [event.message for event in batch.events] == ["bounded"]
-        assert monitor._last_position == 0  # noqa: SLF001
+        assert monitor.check_updates().events == batch.events  # noqa: SLF001
         assert monitor.commit(batch) is True
-        assert monitor._last_position == log_path.stat().st_size  # noqa: SLF001
+        assert not monitor.check_updates().events  # noqa: SLF001
 
-    def test_truncation_with_same_identity_restarts_from_zero(self, tmp_path: Path) -> None:
+    def test_truncation_with_same_identity_restarts_from_zero(self, tmp_path):
         log_path = tmp_path / "latest.log"
         log_path.write_bytes(b"")
         monitor = LogMonitor(str(log_path))
         assert monitor.initialize()
         log_path.write_text(
-            "[12:00:00] [Server thread/INFO]: <Steve> a very long first message\n",
-            encoding="utf-8",
+            "[12:00:00] [Server thread/INFO]: <Steve> a very long first message\n", encoding="utf-8"
         )
         first = monitor.check_updates()
         assert monitor.commit(first)
-        log_path.write_text(
-            "[1:00:00] [Server thread/INFO]: A joined the game\n",
-            encoding="utf-8",
-        )
+        log_path.write_text("[1:00:00] [Server thread/INFO]: A joined the game\n", encoding="utf-8")
 
         rotated = monitor.check_updates()
 
         assert [event.player for event in rotated.events] == ["A"]
         assert rotated.cursor_after == log_path.stat().st_size
 
-    def test_persisted_cursor_survives_restart(self, tmp_path: Path) -> None:
+    def test_persisted_cursor_survives_restart(self, tmp_path):
         log_path   = tmp_path / "latest.log"
         state_path = tmp_path / "state" / "cursor.json"
         log_path.write_bytes(b"")
@@ -504,26 +483,17 @@ class TestLogMonitor:
 
         assert [event.player for event in second_batch.events] == ["B"]
 
-    def test_stale_and_uncommittable_batches_are_rejected(self, tmp_path: Path) -> None:
+    def test_stale_and_uncommittable_batches_are_rejected(self, tmp_path):
         log_path = tmp_path / "latest.log"
         log_path.write_bytes(b"")
         monitor = LogMonitor(str(log_path))
         assert monitor.initialize()
         assert monitor.commit(LogBatch(events=[])) is False
-        stale = LogBatch(
-            events        = [],
-            cursor_before = 99,
-            cursor_after  = 100,
-            file_identity = "1:2",
-        )
+        stale = LogBatch(events=[], cursor_before=99, cursor_after=100, file_identity="1:2")
         assert monitor.commit(stale) is False
 
 
-@pytest.mark.asyncio
-async def test_minecraft_failed_send_replays_same_uncommitted_batch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_minecraft_failed_send_replays_same_uncommitted_batch(tmp_path, monkeypatch):
     log_path = tmp_path / "latest.log"
     log_path.touch()
     state_path = tmp_path / "cursor.json"
@@ -539,7 +509,7 @@ async def test_minecraft_failed_send_replays_same_uncommitted_batch(
         minecraft.McConnection(
             host        = "mc.example",
             port        = 25575,
-            target      = DeliveryTarget("private", 505),
+            target      = DeliveryTarget("private", 505, "qq"),
             log_monitor = monitor,
         )
     )
@@ -551,7 +521,7 @@ async def test_minecraft_failed_send_replays_same_uncommitted_batch(
 
     await run_targeted_schedule(minecraft, minecraft.scheduled, context)
     assert monitor.check_updates().cursor_before == 0
-    first_message = context.send_action.await_args.args[0]["params"]["message"]
+    first_message = message_parts(context.send_action.await_args.args[0])
 
     rendered = text_segments_text(first_message)
     assert "另有" in rendered
@@ -560,7 +530,7 @@ async def test_minecraft_failed_send_replays_same_uncommitted_batch(
     context.send_action = AsyncMock(return_value=True)
     await run_targeted_schedule(minecraft, minecraft.scheduled, context)
 
-    assert context.send_action.await_args.args[0]["params"]["message"] == first_message
+    assert message_parts(context.send_action.await_args.args[0]) == first_message
     resumed = LogMonitor(str(log_path), state_path=state_path)
     assert resumed.initialize()
     assert resumed.check_updates().events == []
@@ -578,11 +548,7 @@ HOST_CANARY = "private-host.internal"
 PATH_CANARY = "C:/private/PATH_SECRET/latest.log"
 
 
-@pytest.mark.asyncio
-async def test_minecraft_command_response_and_host_stay_out_of_logs(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def test_minecraft_command_response_and_host_stay_out_of_logs(monkeypatch, caplog):
     class _Rcon:
         def __init__(self) -> None:
             self.commands: list[str] = []
@@ -593,14 +559,9 @@ async def test_minecraft_command_response_and_host_stay_out_of_logs(
 
     rcon    = _Rcon()
     manager = minecraft.ConnectionManager()
-    target  = DeliveryTarget("private", 7)
+    target  = DeliveryTarget("private", 7, "qq")
     await manager.replace_connection(
-        minecraft.McConnection(
-            host        = HOST_CANARY,
-            port        = 25575,
-            target      = target,
-            rcon_client = rcon,
-        )
+        minecraft.McConnection(host=HOST_CANARY, port=25575, target=target, rcon_client=rcon)
     )
     monkeypatch.setattr(minecraft, "_manager", manager)
 

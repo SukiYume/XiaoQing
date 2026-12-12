@@ -20,7 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 from ..core.exceptions import AmbiguousIdentifierException, PendoException
@@ -101,11 +101,7 @@ def create_app(db: Database) -> FastAPI:
         status_code = 409 if isinstance(exc, AmbiguousIdentifierException) else 400
         return JSONResponse(
             status_code = status_code,
-            content     = {
-                "ok"        : False,
-                "message"   : exc.user_message,
-                "error_code": exc.error_code,
-            },
+            content     = {"ok": False, "message": exc.user_message, "error_code": exc.error_code},
         )
 
     app.include_router(create_api_router(), prefix="/api")
@@ -169,10 +165,7 @@ def _validated_timeout(value: float, *, field_name: str) -> float:
 
 
 def _request_thread_stop(
-    server: uvicorn.Server,
-    thread: threading.Thread,
-    *,
-    timeout: float,
+    server: uvicorn.Server, thread: threading.Thread, *, timeout: float
 ) -> bool:
     server.should_exit = True
     thread.join(timeout=timeout)
@@ -212,10 +205,7 @@ def start(db: Database) -> bool:
         )
         server = uvicorn.Server(config)
         thread = threading.Thread(
-            target = _run_server,
-            args   = (server, host, port),
-            daemon = True,
-            name   = "pendo-web",
+            target=_run_server, args=(server, host, port), daemon=True, name="pendo-web"
         )
         _server = server
         _thread = thread

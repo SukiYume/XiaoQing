@@ -12,8 +12,9 @@ from urllib.parse import SplitResult, urlsplit
 
 import aiohttp
 
-from core.atomic_store import write_private_json as write_json
-from core.bounded_http import (
+from core.sdk.address import PeerId, format_owner_id, format_scope
+from core.shared.atomic_store import write_private_json as write_json
+from core.shared.bounded_http import (
     BodyLimits,
     HttpStatusError,
     JsonLimits,
@@ -21,7 +22,7 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 log               = logging.getLogger(__name__)
 MIHOME_USER_AGENT = "APP/com.xiaomi.mihome APPV/11.3.203"
@@ -100,6 +101,11 @@ def speaker_candidates(
     ]
 
 
+def account_key(context: Any) -> PeerId:
+    """扫码会话和续期提醒使用实际登录通道的账号。"""
+    return format_owner_id(context.current_channel_id, context.current_user_id)
+
+
 def save_binding(directory: Path, token: dict[str, Any], profile: dict[str, Any]) -> None:
     """先保存带账号 ID 的音箱档案，再写令牌。中断后调用方可检出账号不匹配。"""
     profile  = profile | {"account_id": str(token["userId"])}
@@ -114,7 +120,7 @@ def save_binding(directory: Path, token: dict[str, Any], profile: dict[str, Any]
 
 
 def reserve_request(
-    context: Any, message_id: int | None, journal_name: str, digests: list[str]
+    context: Any, message_id: int | str | None, journal_name: str, digests: list[str]
 ) -> bool:
     """设备写入前记录请求键，空计划和只读请求直接返回。"""
     if not digests:
@@ -124,7 +130,10 @@ def reserve_request(
     now     = time.time()
     journal = {k: v for k, v in journal.items() if type(v) in {int, float} and 0 <= now - v < 86400}
     message = message_id if message_id is not None else context.request_id
-    key     = f"message:{context.current_user_id}:{message}" if message is not None else ""
+    key     = ""
+    if message is not None:
+        scope = format_scope(context.current_channel_id, "private", context.current_user_id)
+        key   = f"message:{scope}:{message}"
     if (key and key in journal) or any(now - journal.get(d, 0) < 20 for d in digests):
         return False
     if len(journal.keys() | set(digests) | ({key} if key else set())) > 1000:
@@ -191,11 +200,7 @@ class TokenAccount:
         self.refresh = refresh
 
     async def mi_request(
-        self,
-        sid: str,
-        url: str,
-        data: Any,
-        headers: dict[str, str],
+        self, sid: str, url: str, data: Any, headers: dict[str, str]
     ) -> dict[str, Any]:
         read_only = urlsplit(url).path in {
             "/app/home/device_list",
@@ -222,11 +227,7 @@ class TokenAccount:
                 ) from None
 
     async def _request_once(
-        self,
-        sid: str,
-        url: str,
-        data: Any,
-        headers: dict[str, str],
+        self, sid: str, url: str, data: Any, headers: dict[str, str]
     ) -> dict[str, Any]:
         parsed = urlsplit(url)
         host   = parsed.hostname or ""
@@ -300,10 +301,7 @@ class TokenAccount:
 
 
 def services(
-    session: Any,
-    token: dict[str, Any],
-    region: str,
-    refresh: Refresh | None = None,
+    session: Any, token: dict[str, Any], region: str, refresh: Refresh | None = None
 ) -> tuple[Any, Any]:
     try:
         from miservice import MiIOService, MiNAService
@@ -347,9 +345,6 @@ async def fetch_spec(
         raise BridgeError("型号暂无公开规格。")
     chosen = max(matches, key=lambda item: item.get("version", 0))
     spec = await request_json(
-        session,
-        "GET",
-        SPEC_ROOT + "instance",
-        params={"type": chosen["type"]},
+        session, "GET", SPEC_ROOT + "instance", params={"type": chosen["type"]}
     )
     return {"type": chosen["type"], **spec}

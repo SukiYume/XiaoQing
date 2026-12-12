@@ -200,11 +200,7 @@ def build_diary_overview(
         entries = ((str(row[0]), str(row[1] or "")) for row in content_rows)
     else:
         queried_items = db.query_items_by_date_range(
-            owner_id,
-            ItemType.DIARY.value,
-            "diary_date",
-            start.isoformat(),
-            end.isoformat(),
+            owner_id, ItemType.DIARY.value, "diary_date", start.isoformat(), end.isoformat()
         )
         window_items = sorted(
             (item for item in queried_items if isinstance(item, DiaryItem)),
@@ -233,10 +229,7 @@ def build_diary_overview(
     busiest_day = None
     if day_words:
         # 字数和篇数相同时选择较新的日期，保证结果稳定且更贴近近期回顾。
-        busiest_date = max(
-            day_words,
-            key=lambda day: (day_words[day], day_counts.get(day, 0), day),
-        )
+        busiest_date = max(day_words, key=lambda day: (day_words[day], day_counts.get(day, 0), day))
         busiest_day = {
             "date" : busiest_date,
             "count": day_counts.get(busiest_date, 0),
@@ -282,11 +275,7 @@ def build_diary_overview(
     )
 
     mood_breakdown = [
-        {
-            "mood" : mood,
-            "count": count,
-            "share": count / len(window_items) if window_items else 0,
-        }
+        {"mood": mood, "count": count, "share": count / len(window_items) if window_items else 0}
         for mood, count in sorted(mood_counts.items(), key=lambda item: (-item[1], item[0]))
     ]
     template_usage = [

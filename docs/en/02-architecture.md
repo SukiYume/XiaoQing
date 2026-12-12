@@ -1,8 +1,12 @@
 # 02 - Architecture
 
+`core.shared` provides validation and storage helpers. `core.sdk` uses these helpers and owns the message types, address codec and plugin contracts. `core.channels` uses those contracts to implement ingress, delivery and account linking. `core.runtime` reads channel schemas and uses the identity service for dispatch. `core.app` assembles these components and coordinates startup and shutdown. Plugins use `core.sdk` and `core.shared`.
+
+A channel owns protocol conversion and authentication. Plugins use `context.principal.scope` for private data and group history. The physical destination is `context.principal.conversation_scope`. Keep `channel_id` with the target and message IDs for replies. Use `format_scope` and `parse_scope` from `core.sdk.address` for scope strings. Each account uses `channel_id:peer_id`. Every channel uses the same scope encoding. `context.resolve_owner(channel_id, user_id)` resolves any participant, including during scheduled work.
+
 [中文](../02-architecture.md) | English
 
-A QQ message arrives over the network, finds the right plugin, runs that plugin's code, and sends back a reply. This chapter explains which part handles each step, who manages the data, what happens when something fails, and how the five XiaoQing plugins work together. Use the [Core module index](04-core-modules.md) to find source files, or the [plugin API](05-api-reference.md) to find interfaces plugins can use.
+A channel message arrives over the network, finds the right plugin, runs that plugin's code, and sends back a reply. This chapter explains which part handles each step, who manages the data, what happens when something fails, and how the five XiaoQing plugins work together. Use the [Core module index](04-core-modules.md) to find source files, or the [plugin API](05-api-reference.md) to find interfaces plugins can use.
 
 > [!TIP]
 > If this is your first time reading the code, follow one complete message through the [message-flow guide](08-message-flow.md) before coming back here.
@@ -12,19 +16,39 @@ A QQ message arrives over the network, finds the right plugin, runs that plugin'
 ```mermaid
 flowchart TD
     OB["OneBot v11\n(HTTP / WS)"]
+    TG["Telegram Bot API"]
+    BR["Generic Bridge"]
     subgraph Core["XiaoQing Core (XiaoQingApp)"]
+        CM["ChannelManager"]
         CFG["Config +\nsecrets snapshot"]
         DR["Dispatcher +\nRouter"]
         PM["PluginManager\n(startup load)"]
         SCH["Scheduler\n(fan-out)"]
     end
     PL["Plugins\ncommands / services\nsessions / web / jobs"]
-    OB -->|"events"| Core
-    Core -->|"actions"| OB
+    OB <--> CM
+    TG <--> CM
+    BR <--> CM
+    CM <--> DR
     Core -->|"capabilities"| PL
 ```
 
-You'll see these three terms throughout the chapter:
+### Adding a channel
+
+The key under `channels` is a stable instance ID. `work` and `home` can both use `"type": "telegram"` with separate credentials. Keep the same keys in `config.json` and `secrets.json`. Renaming an instance changes its address, history and delivery targets.
+
+All transports use `core/sdk/types.py`. On input the adapter authenticates the sender and maps the payload to `CanonicalEvent`. On output it prepares and sends `CanonicalAction` objects. Both carry `channel_id`. Linking changes the person used for private data. Replies still use the original channel and peer.
+
+The backend reads `segments`. When an event supplies only `raw_text`, Core creates one text segment. When `raw_text` is empty, Core joins the text segments in order. If both fields are present, Core keeps their values.
+
+`XiaoQingApp` supplies event handling, action delivery, queue limits and shutdown settings to `ChannelManager`. Adapters receive `ChannelRuntime`. Account policy lives in `core/runtime/identity.py`. The host and adapters run in one process.
+
+1. Put a built-in protocol under `core/channels/<type>/`. Its `adapter.py` exports `Adapter` and sets `platform`, `config_model` and `capabilities`. Use `generic/adapter.py` as a small example.
+2. Implement the `ChannelAdapter` interface from `base.py`. The constructor receives `(channel_id, config, secrets, runtime)`. `ChannelRuntime` supplies the shared HTTP client and callbacks. Submit validated events through `runtime.receive`. An adapter with its own input queue must share admission and dispatch each accepted event once.
+3. Add the type to `BUILTINS` in `core/channels/__init__.py` and the package to `pyproject.toml`. `ChannelManager` starts instances in configuration order. Shutdown drains admitted events and stops instances in reverse order, including partial startup failures.
+4. External integrations can register `XiaoQingApp(root, channel_types={"custom": ChannelRegistration(ConfigModel, Adapter)})`. Import `ChannelRegistration` from `core.channels.registry`. The factory uses the same signature. Custom types must have distinct names.
+
+Two concepts govern plugin execution.
 
 - A **gate** controls calls to a plugin. It limits how many can run at once, how many can wait, and how long each one can take.
 - A **capability** is a limited set of operations Core gives a plugin, such as sending messages, calling an AI model, or looking up queued messages.
@@ -36,15 +60,16 @@ Core runs asynchronously in one process. Plugins run in that same process.
 
 ## Application facade and internal services
 
-`XiaoQingApp` represents the running application. `core/app.py` creates its components, connects them, and provides a small set of public entry points. The `app_*` modules handle the individual jobs:
+`core/app/__init__.py` assembles `XiaoQingApp`. The modules below divide the work by responsibility.
 
 | Module | What it does |
 |---|---|
-| `app_lifecycle.py` | Applies credentials and settings by configuration revision, starts components in order, and releases resources in dependency order on failure or shutdown |
-| `app_plugin_context.py` | Builds plugin contexts, grants scoped capabilities, and coordinates cleanup and retries for a person or group |
-| `app_delivery.py` | Switches inbound listeners and outbound connections, deduplicates events, sends OneBot actions, and settles receipts |
-| `capabilities.py` | Stores the administrator list, and creates and checks caller identities (principals) |
-| `app_scheduling.py` | Adds and removes scheduled plugin tasks |
+| `app/config.py` | `ConfigManager` reads settings and credentials, validates registered channel schemas, publishes snapshots and persists plugin secret updates |
+| `app/lifecycle.py` | Applies credentials and settings by configuration revision, starts components in order, and releases resources in dependency order on failure or shutdown |
+| `app/plugin_context.py` | Builds plugin contexts, grants scoped capabilities, and coordinates cleanup and retries for a person or group |
+| `app/delivery.py` | Routes canonical actions by channel, aggregates part receipts and notifies observers |
+| `runtime/identity.py` | `IdentityRegistry` stores links. `AppIdentityService` issues principals and checks administrator access against the linked owner. |
+| `app/scheduling.py` | Adds and removes scheduled plugin tasks |
 
 All of these modules belong to one `XiaoQingApp`, so they start and stop together. Keeping them separate makes each part easier to test and makes it easier to find what creates or closes a resource.
 
@@ -54,15 +79,15 @@ Core reads settings and credentials at startup, validates them and creates a sna
 
 ## Network input and output
 
-### Inbound Server
+### OneBot Inbound Server
 
-`server.py` exposes `POST /event`, `WebSocket /ws`, `GET /health` and `GET /metrics`. The two event transports share authentication and per-session ordering. The inbound backlog capability exposes queued messages for the current sender. Restart to apply a new bind address, port or credential.
+`channels/onebot/server.py` exposes `POST /event`, `WebSocket /ws`, `GET /health` and `GET /metrics`. The two event transports share authentication and per-session ordering. The inbound backlog capability exposes queued messages for the current sender. Restart to apply a new bind address, port or credential.
 
 Standard HTTP event reports use the OneBot action API for delivery. Development clients can request the actions directly with `X-XiaoQing-Response-Mode: actions`. Inbound and outbound credentials have separate settings.
 
-### Active WebSocket Client
+### OneBot WebSocket Client
 
-The WebSocket client in `onebot.py` connects to OneBot. It receives events and sends actions over the same connection.
+The WebSocket client in `channels/onebot/transport.py` connects to OneBot. It receives events and sends actions over the same connection.
 
 Reconnection uses exponential backoff starting at five seconds and capped at 60 seconds. A connection that remains stable for at least 30 seconds resets the delay to five seconds.
 
@@ -75,7 +100,7 @@ Plugin replies and proactive messages both go through the application's delivery
 ```mermaid
 flowchart LR
     A["Plugin message\nsegments"] --> B["Delivery"]
-    B --> C["WebSocket or\nHTTP Action"]
+    B --> C["Adapter for channel_id"]
     C --> D["Send result /\nreceipt"]
 ```
 
@@ -89,13 +114,13 @@ A plugin shouldn't treat a message as sent just because it finished writing the 
 
 Long messages are sent as several separate messages. The receipt commits only after every physical message is confirmed. It stores each message's ID in sending order in `message_ids`. A plugin can read these IDs in its commit callback and match its records to the actual messages.
 
-Core checks the structure of message segments and splits long text. The plugin that creates an image or file must check its path, size, type, and how much data is read. It can use shared tools such as `core.image_validation`.
+Core checks the structure of message segments and splits long text. The plugin that creates an image or file must check its path, size, type, and how much data is read. It can use shared tools such as `core.shared.image_validation`.
 
 A plugin may create several replies while handling an event. Core first adds them to that event's queue. **Being in the queue doesn't mean a reply has been sent.** Its receipt commits, rolls back, or records an unknown result only after the queued actions are actually sent.
 
 ## Message dispatch
 
-Dispatcher decides who should handle each message. It turns a OneBot event into a `MessageContext`, then checks stages A–G in order:
+Dispatcher decides who should handle each message. It turns a canonical event into a `MessageContext`, then checks stages A–G in order:
 
 - A. Processing gates: should this message continue?
 - B. URL parsing: is the message just a link?
@@ -117,7 +142,7 @@ The [message-flow guide](08-message-flow.md) follows real messages through each 
 
 At startup, `PluginManager.load_all()` reads manifests in directory order, checks dependencies and import origins, imports modules and constructs their commands and services. Successful asynchronous `init(context)` publishes the entries. Load errors are logged. Restart the application after updating code, manifests or resources.
 
-`plugin_execution.py` bounds parallel calls and admission. The `parallel` policy uses the configured concurrency limit. The `sequential` policy runs one entry at a time. Queueing and execution share a deadline. A full queue rejects new work immediately. A synchronous worker holds its slot until it returns, including after caller cancellation or timeout. Shutdown closes admission, drains or cancels active calls and invokes `shutdown(context)`.
+`runtime/plugin_execution.py` bounds parallel calls and admission. The `parallel` policy uses the configured concurrency limit. The `sequential` policy runs one entry at a time. Queueing and execution share a deadline. A full queue rejects new work immediately. `sdk/execution.py` supplies the shared worker pool. A synchronous worker holds its slot until it returns, including after caller cancellation or timeout. Shutdown closes admission, drains or cancels active calls and invokes `shutdown(context)`.
 
 ## Plugin context and capabilities
 
@@ -132,7 +157,7 @@ Plugins don't need to find administrators, data directories, or network connecti
 - Declared service calls
 - Scheduling operations and mute-state lookups. What a plugin can do depends on the capabilities given to that plugin and caller.
 
-Logging doesn't use the context. Plugins use a standard-library logger with `core.log.LogEvent`. Core's logging system adds request IDs and handles redaction, formats, and levels.
+Logging doesn't use the context. Plugins use a standard-library logger with `core.shared.log.LogEvent`. Core's logging system adds request IDs and handles redaction, formats, and levels.
 
 The identity in a context is called a *principal*. It shows whether a person or the system made the call, and whether it happened in a private or group chat. Core keeps a record of every principal it creates. If a plugin makes a matching object itself, Core won't accept it.
 
@@ -163,18 +188,18 @@ Sessions are best for short conversations that move forward with each user's mes
 
 ## Scheduling and durable delivery
 
-`SchedulerManager` runs tasks at the cron times in manifest `schedule` and links them to the loaded plugin. When a task is due, `app_scheduling.py` checks its targets and then uses its delivery mode:
+`SchedulerManager` runs tasks at the cron times in manifest `schedule` and links them to the loaded plugin. When a task is due, `app/scheduling.py` checks its targets and then uses its delivery mode:
 
 | Delivery mode | What it does |
 |---|---|
 | `broadcast` | Sends the same result to every target group |
 | `targeted` | Sends a different message to each target. Groups must be in the allowed target list; private-chat targets can also be returned |
-| `reply` | Sends the result to the original chat the plugin recorded. Group targets aren't restricted by the allowed target list. The task's context can't send proactive messages |
+| `reply` | Private replies require the original endpoint and `reply_owner`. Group replies return to the original group. The task returns deliveries to Core |
 | `silent` | Runs the task without sending its return value. Its context can't send proactive messages either |
 
 See [schedule fields](03-plugin-development.md#schedule-fields) for how to choose target groups.
 
-CHIME and Earthquake use `delivery.py` to track notification progress for each group. They mark confirmed and unknown deliveries complete and retry definite failures on a later run. After a restart, Core replays pending settlements from disk and the plugin resumes the remaining groups.
+CHIME and Earthquake use `sdk/delivery.py` to track notification progress for each group. They mark confirmed and unknown deliveries complete and retry definite failures on a later run. After a restart, Core replays pending settlements from disk and the plugin resumes the remaining groups.
 
 
 ## Embedded plugin services
@@ -322,9 +347,9 @@ flowchart LR
     PG --> R3
 ```
 
-Core checks every 30 minutes and organizes memories at night or when there are enough unprocessed records. Chat reads them from memory without calling a model, while the agent reads them when a new task session starts. `/companion status` and Pendo Web use `memory.page` to show the page for the current scope.
+Core checks memory every 30 minutes and consolidates it at night or when the backlog reaches its threshold. Private replies, new Agent sessions, and the profile use current evidence. Pendo supplies open tasks and upcoming events through `pendo.current_items`. The Web profile displays each entry’s source and confirmation time.
 
-- There are three scopes: `global` for XiaoQing herself, `g<group>` for a group, and `u<user>` for a person. Things said privately don't appear in a group, and one group's information doesn't appear in another. If someone talks about themselves in a group, XiaoQing can use that in a private chat with the same person. The memory plugin decides what can be seen in every case.
+- There are three scopes: `global` for XiaoQing herself, `g-2-qq-gq2tm` for a group, and `u-2-qq-gezdg` for a person. Things said privately don't appear in a group, and one group's information doesn't appear in another. If someone talks about themselves in a group, XiaoQing can use that in a private chat with the same person. The memory plugin decides what can be seen in every case.
 - When providing `capabilities.memory`, Core adds the caller name, principal type, and the chat the user principal belongs to. A caller can't change these by adding fields with the same names. Calls made as a user can only work with memories for that person's current chat. The memory plugin also sets which record types each caller can write.
 - If any original source contains text from a webpage, that memory is never given to `xiaoqing_agent`.
 - `life.turn_context` selects the online experiences for each chat turn without reading memory. XiaoQing's own page is organized from memory and may also mention what she saw online. If both mention the same experience, something she learned, or a diary entry, chat matches them by life's item key and keeps only life's details. Memory also saves topic words from the group's last two or three days. Chat sends these to life to suggest what XiaoQing might look up next.
@@ -349,7 +374,7 @@ A source plugin can add material or withdraw it if the original item changes. Ch
 
 **Where material can be used**
 
-- Ledgers use the same scopes as memory: `u<QQ ID>` for a person and `g<group ID>` for a group. A person's ledger is used only in their private chat, and a group's ledger only in that group. Material never moves between them.
+- Ledgers use the same scopes as memory: `u-2-qq-gezdg` for a person and `g-2-qq-gq2tm` for a group. A person's ledger is used only in their private chat, and a group's ledger only in that group. Material never moves between them.
 - XiaoQing starts private chats only with people whose ledgers are on. If a group's ledger is off, she can still start messages in that group using the same rules as without this plugin, but not with ledger material.
 - The material comes from tools. Chat uses it to draft a message for the same conversation. It's never saved as a memory.
 
@@ -405,7 +430,7 @@ Core calls the declared `forget` function in all loaded plugins at the same time
 > [!WARNING]
 > A reset deletes the current scope's memories and related data, including its backups. In a private chat, each person can reset only their own data. In a group, the owner, a group administrator, or a Bot administrator must send `/xc reset confirm`. Permissions are the same as for `/xc reset`.
 
-Scopes use the same format as memory and ledgers: `u<QQ ID>` for a private chat and `g<group ID>` for a group.
+Scopes use the same format as memory and ledgers: `u-2-qq-gezdg` for a private chat and `g-2-qq-gq2tm` for a group.
 
 These plugins declare `forget`, and a reset removes the following data:
 
@@ -424,11 +449,11 @@ These plugins declare `forget`, and a reset removes the following data:
 
 Backups are cleaned up too. If a file holds only one scope, it's deleted together with its `.bak`. If several scopes share a file, `write_with_backup()` rewrites it so neither the file nor its backup contains the deleted data. Core handles its task list and `forget_pending.json` in the same way. See [`forget()`](03-plugin-development.md#forget) for the rules plugin developers need to follow.
 
-Core checks every `plugin.json` in the plugin directory that declares `forget`, not just those for loaded plugins:
+Core checks plugin directories, loaded manifests and existing data directories. It records pending work before calling `forget` and clears each entry after successful cleanup. For unreadable manifests, Core logs the plugin name and error and tracks unresolved scopes. Pending erasure blocks linking on either account.
 
-- **The plugin isn't loaded:** It may be disabled, failed to load, missing a dependency, or missing a dependency. Core doesn't call its `forget`. If its data directory has content, Core records the cleanup so it can finish when the plugin loads. If the directory is missing or empty, there's nothing to delete.
+- **Unloaded plugin** cleanup waits for the plugin to load if the directory has data. Empty directories are skipped.
 - **The plugin is loaded but cleanup fails:** Errors, timeouts, and shutdowns all count as failures. Core records the unfinished cleanup and retries every 5 minutes until it succeeds. It also retries immediately when the Bot starts or the timezone changes.
-- **The plugin directory was deleted:** Any cleanup already recorded stays there. It finishes when the plugin is installed again and loaded.
+- **Removed plugin** entries remain pending until the plugin is restored and loaded.
 
 ### Seeing what she keeps: /companion status and Pendo Web
 
@@ -454,7 +479,7 @@ flowchart LR
 
 ## Startup and shutdown order
 
-The app creates its shared HTTP session, loads enabled plugins, starts the scheduler and registers jobs, then starts session maintenance and OneBot transports. Startup failures trigger cleanup of acquired resources.
+The app creates its shared HTTP session, loads enabled plugins, starts the scheduler and registers jobs, then starts session maintenance and the configured channel adapters. Startup failures trigger cleanup of acquired resources.
 
 Shutdown stops session maintenance, drains inbound and active WebSocket transports, stops schedules, closes plugins and synchronous workers, and closes the shared HTTP session. Cleanup retains dependencies while upstream work still owns them so shutdown can be retried.
 
@@ -479,3 +504,64 @@ Keeping these separate lets you sync code without replacing production data, and
 - What each module does: [Core modules](04-core-modules.md)
 - How an event is handled: [message flow](08-message-flow.md)
 - How to build plugins: [plugin development](03-plugin-development.md)
+
+## Channel adapters and the bridge protocol
+
+Each channel owns its transport and credentials. OneBot, Telegram and Generic share admission and dispatch. The channel ID scopes sessions, deduplication, backlog, mute state and persistent delivery targets. Core checks the issued principal and routes replies to the originating channel. Personal schedules send to the primary account. All owner IDs use `channel_id:peer_id`. All conversation scopes use reversible filename-safe encoding. Delivery records confirmed success, explicit failure or unknown outcome. A successful logical reply requires acknowledgement of every physical part.
+
+A Generic bridge authenticates with `Authorization: Bearer <inbound_token>` and submits an event to `POST /event` or the `/ws` WebSocket.
+
+When the queue fills or admission stops, HTTP returns 503. WebSocket sends `{"accepted":false,"message_id":"m1","retryable":true}` with the original event ID. Retry later using that same ID. A `retryable:false` response calls for reconciliation. The socket continues accepting outbound `echo` acknowledgements.
+
+```json
+{
+  "channel_id": "bridge",
+  "platform": "generic",
+  "chat_type": "private",
+  "user_id": "123@chatroom",
+  "message_id": "m1",
+  "segments": [
+    {
+      "type": "text",
+      "data": {
+        "text": "/help"
+      }
+    }
+  ]
+}
+```
+
+Core sends an action on the connected socket with a unique correlation ID.
+
+```json
+{
+  "channel_id": "bridge",
+  "kind": "send_message",
+  "target": {
+    "channel_id": "bridge",
+    "kind": "private",
+    "target_id": "123@chatroom"
+  },
+  "segments": [
+    {
+      "type": "text",
+      "data": {
+        "text": "Hello"
+      }
+    }
+  ],
+  "echo": "opaque-id"
+}
+```
+
+After delivery the bridge returns the same correlation ID, a boolean outcome and an optional native message ID. Timeout or disconnect after submission leaves delivery unknown.
+
+```json
+{
+  "echo": "opaque-id",
+  "delivered": true,
+  "message_id": "out-1"
+}
+```
+
+An HTTP-only bridge sets `action_url` and the secret `outbound_token`. Core posts the same action using Bearer authentication and reads the same receipt from the response. The inbound HTTP response acknowledges event acceptance. Public listeners require a trusted TLS reverse proxy. Standard media segments use `image`, `audio`, `file` and `sticker`. Mentions carry `data.user_id` and replies carry `data.message_id`.

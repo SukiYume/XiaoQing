@@ -12,10 +12,7 @@ JsonObject = dict[str, Any]
 
 
 def _resolve_datetime(
-    value: str | None,
-    timezone_info: tzinfo,
-    *,
-    is_end: bool = False,
+    value: str | None, timezone_info: tzinfo, *, is_end: bool = False
 ) -> tuple[datetime, int] | None:
     """返回用户墙钟和对应的真实时间轴毫秒值。"""
 
@@ -35,10 +32,7 @@ def _resolve_datetime(
 
 
 def ensure_datetime(
-    value: str | None,
-    timezone_info: tzinfo,
-    *,
-    is_end: bool = False,
+    value: str | None, timezone_info: tzinfo, *, is_end: bool = False
 ) -> datetime | None:
     """解析 ISO 日期/时间，并转换为调用方明确指定的墙钟时间。"""
 
@@ -65,10 +59,7 @@ def event_kind(event: EventItem) -> str:
 
 
 def build_event_schedule(
-    event: EventItem,
-    range_start_day: date,
-    range_end_day: date,
-    timezone_info: tzinfo,
+    event: EventItem, range_start_day: date, range_end_day: date, timezone_info: tzinfo
 ) -> JsonObject:
     """把单个日程展开为范围内每天可直接渲染的时间轴条目。"""
 

@@ -9,22 +9,24 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from core.delivery import ScheduledDelivery
-from core.interfaces import COMMAND_RUNNER_EVENT_KEY, PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, segments
-from core.public_errors import log_public_error
-from core.router import (
+from core.sdk.delivery import ScheduledDelivery, command_result
+from core.sdk.interfaces import COMMAND_RUNNER_EVENT_KEY, OwnerMigration, PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
+from core.sdk.public_errors import log_public_error
+from core.sdk.router import (
     CommandCatalogNode,
     format_command_catalog,
     get_context_command_root,
     resolve_context_command_invocation,
 )
+from core.shared.log import LogEvent
 
+from .channel_admin import handle_channel
 from .chat_event import COMMAND_FORCED_EVENT_KEY
 from .chat_history import read_history  # noqa: F401 - agent 经 chat.history 服务调用
 from .chat_runtime import (
@@ -41,34 +43,28 @@ from .commands import (
     handle_jargon,
     handle_memory,
     handle_provider,
-    handle_review,
     reset_chat_session,
 )
 from .handlers import (
+    call_bot_name_only,  # noqa: F401 - Core 在只喊名字、只 @ 时调用
     handle_smalltalk,
     observe_message,  # noqa: F401 - Core 按名称调用观察入口
     observe_outgoing_action,  # noqa: F401
 )
+from .life import proactive
 from .life.daily_life import ensure_today
 from .life.online import probe_online_life, sync_life_memes
-from .life.proactive import (  # noqa: F401 - Core 按名字调用定时消息的发前确认和结算
-    confirm_delivery,
-    run_proactive,
-    run_woken,
-    settle_delivery,
-    usual_hours,
-)
-from .life.proactive_state import record_key
-from .life.watch_requests import run_followups
+from .life.proactive_private import consider_private
+from .life.watch_requests import report_watched, run_followups, waiting_for
 from .media.loading import run_media_blocking
 from .memory.client import outbox_for
 from .memory.client import sync_all as sync_memory
-from .name_call import call_bot_name_only  # noqa: F401 - Core 在只喊名字、只 @ 时调用
-from .qq import handle_qq
 from .runtime_state import bound_state
 from .runtime_state import get_state as _state
 
 log = logging.getLogger(__name__)
+confirm_delivery = partial(proactive.confirm_delivery, waiting_for=waiting_for)
+settle_delivery = partial(proactive.settle_delivery, report_watched=report_watched)
 
 CommandHandler = Callable[[str, dict[str, Any], Any], Awaitable[Segments]]
 
@@ -86,7 +82,6 @@ _HANDLERS: dict[str, CommandHandler] = {
     "expression": handle_expression,
     "jargon"    : handle_jargon,
     "model"     : handle_provider,
-    "review"    : handle_review,
 }
 
 
@@ -142,15 +137,15 @@ def _route_subcommand(args: str, raw_args: str, context) -> tuple[str, str] | st
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    """命令处理入口：``/qq`` 交给 QQ 操作，其余是 ``/xc``，子命令从 ``args`` 解析。"""
-    if request.command == "qq":
-        return await handle_qq(request.args, request.event, context)
+    """命令处理入口：``/channel`` 交给通道管理模块，其余是 ``/xc``，子命令从 ``args`` 解析。"""
+    if request.command == "channel":
+        return await handle_channel(request.args, request.event, context)
     raw_args = request.args.strip()
     if not raw_args:
         return segments(_help_text(context))
     routed = _route_subcommand(request.args, raw_args, context)
     if isinstance(routed, str):
-        return segments(routed)
+        return command_result(routed, "error")
     action, rest = routed
     if action == "help":
         return segments(_help_text(context))
@@ -162,7 +157,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     # 未匹配子命令 → 当作聊天内容（使用 args 而非 raw_message，避免带上 /xc 前缀）
     if request.event.get(COMMAND_RUNNER_EVENT_KEY):
         # 插件调用命令不是有人在说话：不能写进聊天记忆，也不能再转回 agent 形成循环。
-        return segments("/xc 的聊天入口只接受真人消息，不能作为工具调用。")
+        return command_result("/xc 的聊天入口只接受真人消息，不能作为工具调用。", "error")
     # 显式 /xc 命令 → 标记强制回复，跳过概率判断
     request.event[COMMAND_FORCED_EVENT_KEY] = True
     return await handle_smalltalk(replace(request, text=raw_args), context)
@@ -180,21 +175,13 @@ async def _flush_shutdown_state(context: Any, state: Any) -> None:
         try:
             await asyncio.to_thread(flush)
         except Exception as exc:
-            log_public_error(
-                context,
-                exc,
-                component=f"xiaoqing_chat.shutdown.{component}",
-            )
+            log_public_error(context, exc, component=f"xiaoqing_chat.shutdown.{component}")
 
     try:
         if state.memory_db.is_dirty():
             await asyncio.to_thread(state.memory_db.save)
     except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="xiaoqing_chat.shutdown.memory_db",
-        )
+        log_public_error(context, exc, component="xiaoqing_chat.shutdown.memory_db")
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
@@ -275,7 +262,7 @@ async def scheduled_proactive(context: PluginContextProtocol) -> list[ScheduledD
     """定时检查冷群，以群友身份主动开口；``proactive.enabled`` 关闭时什么也不做。"""
 
     try:
-        return await run_proactive(context)
+        return await proactive.run_proactive(context, consider_private)
     except Exception as exc:
         log_public_error(context, exc, component="xiaoqing_chat.proactive")
         return []
@@ -286,16 +273,22 @@ async def scheduled_urgent_proactive(context: PluginContextProtocol) -> list[Sch
     唤醒的会话时什么也不做。"""
 
     try:
-        return await run_woken(context)
+        return await proactive.run_woken(context, consider_private)
     except Exception as exc:
         log_public_error(context, exc, component="xiaoqing_chat.proactive")
         return []
 
 
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    from .memory.ownership import migrate
+
+    return migrate(migration, context.data_dir, bound_state(context))
+
+
 async def forget(scope: str, context) -> None:
     """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：这个会话在聊天插件里的状态全部清掉。
 
-    ``scope`` 就是会话 ID（``u<QQ号>`` / ``g<群号>``）。先停下这个会话还没做完的持久化，再在会话锁里
+    ``scope`` 就是会话 ID（私聊或群聊范围）。先停下这个会话还没做完的持久化，再在会话锁里
     清（``reset_chat_session``），不和正在进行的这一轮交错。有一份没写成时抛出，Core 记下这个范围没清成、
     之后重试，重置的人看到的也是没清成。
     """
@@ -317,8 +310,8 @@ async def rhythm(payload: dict[str, Any], context) -> dict[str, Any]:
     """
 
     del payload
-    table = bound_state(context).proactive_state.get(record_key(context.principal.scope)).rhythm
-    return {"messages": sum(sum(row) for row in table), "hours": usual_hours(table)}
+    table = bound_state(context).proactive_state.get(context.principal.scope).rhythm
+    return {"messages": sum(sum(row) for row in table), "hours": proactive.usual_hours(table)}
 
 
 async def ledger_switched(payload: dict[str, Any], context) -> None:
@@ -326,7 +319,7 @@ async def ledger_switched(payload: dict[str, Any], context) -> None:
     是开关后的状态）。这个会话马上开始或停止记节律，不等下一次定时检查；关上时已记下的节律留着。"""
 
     scope, on = payload["scope"], payload["on"]
-    bound_state(context).proactive_state.count_rhythm_for(record_key(scope), on)
+    bound_state(context).proactive_state.count_rhythm_for(scope, on)
     log.info(LogEvent("proactive.rhythm_switched", chat_id=scope, counting=on))
 
 
@@ -336,7 +329,7 @@ async def urgent_offer(payload: dict[str, Any], context) -> None:
     或正在检查的不再记。只改内存，立即返回。"""
 
     scope = payload["scope"]
-    queued = bound_state(context).proactive_state.wake(record_key(scope), now=time.time())
+    queued = bound_state(context).proactive_state.wake(scope, now=time.time())
     log.info(
         LogEvent("proactive.woken", chat_id=scope, offer_id=payload["offer_id"], queued=queued)
     )

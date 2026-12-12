@@ -5,12 +5,11 @@ from __future__ import annotations
 
 import io
 import os
-from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from core.image_validation import (
+from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
     validate_image_bytes,
@@ -41,20 +40,15 @@ def _limits(**overrides: int) -> ImageValidationLimits:
     )
 
 
-def test_valid_image_is_fully_decoded_and_uses_content_extension() -> None:
+def test_valid_image_is_fully_decoded_and_uses_content_extension():
     validated = validate_image_bytes(_image_bytes(), limits=_limits())
 
     assert (validated.format, validated.extension) == ("PNG", ".png")
-    assert (validated.width, validated.height, validated.frames, validated.mode) == (
-        4,
-        3,
-        1,
-        "RGB",
-    )
+    assert (validated.width, validated.height, validated.frames, validated.mode) == (4, 3, 1, "RGB")
 
 
 @pytest.mark.parametrize("mutation", ("truncated", "trailing"))
-def test_container_boundary_rejects_truncation_and_polyglot_bytes(mutation: str) -> None:
+def test_container_boundary_rejects_truncation_and_polyglot_bytes(mutation: str):
     payload = _image_bytes()
     payload = payload[:-12] if mutation == "truncated" else payload + b"POLYGLOT"
 
@@ -64,7 +58,7 @@ def test_container_boundary_rejects_truncation_and_polyglot_bytes(mutation: str)
     assert exc_info.value.reason in {"invalid_container", "invalid_image"}
 
 
-def test_every_animation_frame_is_decoded_under_the_frame_budget() -> None:
+def test_every_animation_frame_is_decoded_under_the_frame_budget():
     payload = _image_bytes("GIF", frames=3)
 
     with pytest.raises(ImageValidationError) as exc_info:
@@ -73,7 +67,7 @@ def test_every_animation_frame_is_decoded_under_the_frame_budget() -> None:
     assert exc_info.value.reason == "frame_limit"
 
 
-def test_declared_format_and_local_suffix_must_match_real_content(tmp_path: Path) -> None:
+def test_declared_format_and_local_suffix_must_match_real_content(tmp_path):
     payload = _image_bytes()
     with pytest.raises(ImageValidationError) as declared:
         validate_image_bytes(payload, limits=_limits(), expected_format="JPEG")
@@ -86,7 +80,7 @@ def test_declared_format_and_local_suffix_must_match_real_content(tmp_path: Path
     assert suffix.value.reason == "format_mismatch"
 
 
-def test_fd_validation_restores_caller_offset(tmp_path: Path) -> None:
+def test_fd_validation_restores_caller_offset(tmp_path):
     path = tmp_path / "image.png"
     path.write_bytes(_image_bytes())
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
@@ -99,7 +93,7 @@ def test_fd_validation_restores_caller_offset(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("link_kind", ("symlink", "hardlink"))
-def test_local_validation_rejects_links(tmp_path: Path, link_kind: str) -> None:
+def test_local_validation_rejects_links(tmp_path, link_kind: str):
     source = tmp_path / "source.png"
     link   = tmp_path / "linked.png"
     source.write_bytes(_image_bytes())
@@ -117,7 +111,7 @@ def test_local_validation_rejects_links(tmp_path: Path, link_kind: str) -> None:
     assert error.value.reason == link_kind
 
 
-def test_resource_budgets_fail_before_acceptance() -> None:
+def test_resource_budgets_fail_before_acceptance():
     payload = _image_bytes()
     with pytest.raises(ImageValidationError) as bytes_error:
         validate_image_bytes(payload, limits=_limits(max_bytes=len(payload) - 1))

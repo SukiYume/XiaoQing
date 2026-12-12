@@ -6,18 +6,20 @@ import asyncio
 import logging
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from core.log import LogEvent
-from core.plugin_base import resolve_bot_name
+from core.sdk.plugin_base import resolve_bot_name
+from core.shared.log import LogEvent
 
+from .chat_event import event_chat_id
 from .config.config import XiaoQingChatConfig, behavior_config_path, load_xiaoqing_chat_config
-from .llm.llm_config import LLMCallConfig
+from .life.schedule import configure_wall_clock, format_local
+from .llm.gateway import LLMCallConfig
 from .persona import persona_card_path
-from .runtime_state import ChatRuntime
+from .runtime_state import ChatRuntime, bound_state
 from .runtime_state import get_state as _state
-from .utils.wall_clock import configure_wall_clock, format_local
 
 log = logging.getLogger(__name__)
 
@@ -36,9 +38,13 @@ def chat_lock(chat_id: str):
 
 
 def optional_capability(context: Any, name: str) -> Any:
-    """框架提供给插件的某项能力（如 ``agent_turn``、``life_context``）；没有这项能力时是 ``None``。"""
+    """框架提供给插件的某项能力（如 ``life_context``）；没有这项能力时是 ``None``。"""
 
     return getattr(getattr(context, "capabilities", None), name, None)
+
+
+def optional_service(context: Any, name: str) -> Any:
+    return (optional_capability(context, "services") or {}).get(name)
 
 
 # 取私聊对象排着的定时任务最多等多久；取不到就当没有。
@@ -52,11 +58,11 @@ async def scheduled_lines(context: Any, chat_id: str) -> list[str]:
     会话最近一次的（``recent_scheduled_lines``）。agent 不在、关着、群里或没排着的事时为空。
     """
 
-    agent = optional_capability(context, "agent_turn")
+    agent = optional_service(context, "agent.schedules")
     if agent is None:
         return []
     try:
-        entries = await asyncio.wait_for(agent.schedules(), _SCHEDULES_TIMEOUT_SECONDS)
+        entries = await asyncio.wait_for(agent({}), _SCHEDULES_TIMEOUT_SECONDS)
     except Exception as exc:
         log.info(LogEvent("smalltalk.agent.schedules_unavailable", error=exc))
         entries = []
@@ -199,11 +205,7 @@ def ai_route_context(context: Any, *, chat_id: str | None = None) -> dict[str, A
     }
 
 
-def llm_call_config(
-    cfg: XiaoQingChatConfig,
-    *,
-    foreground: bool = False,
-) -> LLMCallConfig:
+def llm_call_config(cfg: XiaoQingChatConfig, *, foreground: bool = False) -> LLMCallConfig:
     """从主配置选取前台聊天或后台推理路由的请求参数。"""
     return cfg.llm_config("chat" if foreground else "reasoning")
 
@@ -217,3 +219,37 @@ def is_ignored_text(text: str, runtime: ChatRuntime) -> bool:
         if w and w in s:
             return True
     return any(regex.search(s) for regex in runtime.compiled_ban_regex)
+
+
+if TYPE_CHECKING:
+    from .runtime_state import ChatRuntime, ChatRuntimeState
+
+
+@dataclass(frozen=True)
+class HandlerContext:
+    """入口处一次性解析出的不可变请求上下文。"""
+
+    chat_id : str
+    runtime : ChatRuntime
+    state   : ChatRuntimeState
+    secrets : dict[str, Any]
+    data_dir: Path
+    bot_name: str
+    context : Any
+
+    @classmethod
+    def from_event(
+        cls, event: dict[str, Any], context: Any, *, runtime: ChatRuntime | None = None
+    ) -> HandlerContext:
+        runtime = runtime or load_runtime(context)
+        state   = bound_state(context)
+        chat_id = event_chat_id(event)
+        return cls(
+            chat_id = chat_id,
+            runtime = runtime,
+            state   = state,
+            secrets=ai_route_context(context, chat_id=chat_id),
+            data_dir = context.data_dir,
+            bot_name = configured_bot_name(context),
+            context  = context,
+        )

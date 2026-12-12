@@ -4,8 +4,8 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final
 
-from core.log import LogEvent
-from core.router import CommandCatalogNode
+from core.sdk.router import CommandCatalogNode
+from core.shared.log import LogEvent
 
 from .types import CommandMessage
 
@@ -41,13 +41,7 @@ class CommandRouter:
                 f"Pendo handlers and command catalog disagree: missing={sorted(missing)}"
             )
 
-    async def route(
-        self,
-        subcommand: str,
-        user_id: str,
-        args: str,
-        context: Any,
-    ) -> CommandMessage:
+    async def route(self, subcommand: str, user_id: str, args: str, context: Any) -> CommandMessage:
         """执行命令；未知命令只返回固定帮助提示。"""
         node = self.root.resolve_child(subcommand)
         if node is None or node.name not in self.commands:
@@ -60,12 +54,7 @@ class CommandRouter:
         log.info(LogEvent("command.route", command_name=node.name, user_id=user_id))
         return await self.commands[node.name](user_id, args, context)
 
-    async def _handle_help(
-        self,
-        _user_id: str,
-        args: str,
-        _context: Any,
-    ) -> CommandMessage:
+    async def _handle_help(self, _user_id: str, args: str, _context: Any) -> CommandMessage:
         """把 help 也作为普通命令返回统一消息结构。"""
         return {
             "status" : "success",

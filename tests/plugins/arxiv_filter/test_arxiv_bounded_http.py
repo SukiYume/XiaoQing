@@ -10,10 +10,7 @@ from typing import Any
 import pytest
 import requests
 
-from core.bounded_http import (
-    BoundedHttpResponse,
-    HttpStatusError,
-)
+from core.shared.bounded_http import BoundedHttpResponse, HttpStatusError
 from tests.helpers.arxiv_filter_test_support import html_response
 
 _ARXIV_TODAY       = "plugins.arxiv_filter.arxiv_today"
@@ -83,15 +80,12 @@ def _bounded_response(
 
 
 def test_runtime_html_uses_streamed_wrapper_and_rejects_wire_overflow(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
+    monkeypatch, load_with_feedparser
+):
     module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
     monkeypatch.delenv("ARXIV_PROXY", raising=False)
-    response = html_response(
-        body         = b"x" * (module._HTML_BODY_LIMITS.max_wire_bytes + 1),
-        content_type = "text/html; charset=UTF-8",
-    )
+    body = b"x" * (module._HTML_BODY_LIMITS.max_wire_bytes + 1)
+    response = html_response(body=body, content_type="text/html; charset=UTF-8")
     request_options: dict[str, Any] = {}
 
     def request(_method: str, _url: str, **kwargs: Any) -> requests.Response:
@@ -101,13 +95,12 @@ def test_runtime_html_uses_streamed_wrapper_and_rejects_wire_overflow(
     monkeypatch.setattr(requests, "request", request)
 
     result = module._fetch_arxiv_page(
-        "https://arxiv.org/list/astro-ph/new",
-        {"arxiv": {"timeout": 7, "use_ssl_verify": True}},
+        "https://arxiv.org/list/astro-ph/new", {"arxiv": {"timeout": 7, "use_ssl_verify": True}}
     )
 
     assert result is None
     assert response.raw.closed
-    assert response.raw.tell() > module._HTML_BODY_LIMITS.max_wire_bytes
+    assert response.raw.tell() == len(body)
     assert request_options["stream"] is True
     assert request_options["allow_redirects"] is False
     assert request_options["headers"]["Accept-Encoding"] == "gzip, deflate"
@@ -120,17 +113,13 @@ def test_runtime_html_uses_streamed_wrapper_and_rejects_wire_overflow(
     assert request_options["verify"] is True
 
 
-def test_runtime_html_rejects_wrong_mime_before_reading_body(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
+def test_runtime_html_rejects_wrong_mime_before_reading_body(monkeypatch, load_with_feedparser):
     module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
     response = html_response(body=b"MIME_BODY_CANARY", content_type="application/json")
     monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
 
     result = module._fetch_arxiv_page(
-        "https://arxiv.org/list/astro-ph/new",
-        {"arxiv": {"timeout": 7, "use_ssl_verify": True}},
+        "https://arxiv.org/list/astro-ph/new", {"arxiv": {"timeout": 7, "use_ssl_verify": True}}
     )
 
     assert result is None
@@ -139,9 +128,8 @@ def test_runtime_html_rejects_wrong_mime_before_reading_body(
 
 
 def test_step2_preserves_paging_and_validates_xml_before_feedparser(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
+    monkeypatch, load_with_feedparser
+):
     parsed: list[bytes] = []
 
     def parse(body: bytes) -> Any:
@@ -172,11 +160,7 @@ def test_step2_preserves_paging_and_validates_xml_before_feedparser(
     assert result.next_offset == 1
     assert result.total_results == 1
     assert result.papers == [
-        {
-            "arxiv_id": "2607.00001",
-            "title"   : "Bounded transport",
-            "abstract": "Safe Atom payload.",
-        }
+        {"arxiv_id": "2607.00001", "title": "Bounded transport", "abstract": "Safe Atom payload."}
     ]
     assert parsed == [_VALID_ATOM]
     assert calls[0]["request_kwargs"]["params"]["start"] == 0
@@ -184,10 +168,7 @@ def test_step2_preserves_paging_and_validates_xml_before_feedparser(
     assert calls[0]["request_kwargs"]["timeout"] == 120
 
 
-def test_step2_entity_payload_never_reaches_feedparser(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
+def test_step2_entity_payload_never_reaches_feedparser(monkeypatch, load_with_feedparser):
     parsed: list[bytes] = []
     module              = load_with_feedparser(_STEP2, lambda body: parsed.append(body))
     monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
@@ -205,17 +186,11 @@ def test_step2_entity_payload_never_reaches_feedparser(
 
 
 def test_step2_resume_preserves_total_results_and_incomplete_state(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
-    module = load_with_feedparser(
-        _STEP2,
-        lambda _body: _AttrDict(feed=_AttrDict(), entries=[]),
-    )
+    monkeypatch, load_with_feedparser
+):
+    module = load_with_feedparser(_STEP2, lambda _body: _AttrDict(feed=_AttrDict(), entries=[]))
     monkeypatch.setattr(
-        module,
-        "requests_request_bounded",
-        lambda *_args, **_kwargs: _bounded_response(_VALID_ATOM),
+        module, "requests_request_bounded", lambda *_args, **_kwargs: _bounded_response(_VALID_ATOM)
     )
     previous = [{"arxiv_id": "2607.00001", "title": "t", "abstract": "a"}]
 
@@ -233,10 +208,7 @@ def test_step2_resume_preserves_total_results_and_incomplete_state(
     assert result.papers == previous
 
 
-def test_step3_preserves_http_400_one_by_one_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
+def test_step3_preserves_http_400_one_by_one_fallback(monkeypatch, load_with_feedparser):
     module = load_with_feedparser(
         _STEP3,
         lambda _body: _AttrDict(
@@ -261,10 +233,7 @@ def test_step3_preserves_http_400_one_by_one_fallback(
     assert module.fetch_abstracts_batch(["2607.00001", "invalid"]) == expected
 
 
-def test_step3_entity_payload_never_reaches_feedparser(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
+def test_step3_entity_payload_never_reaches_feedparser(monkeypatch, load_with_feedparser):
     parsed: list[bytes] = []
     module              = load_with_feedparser(_STEP3, lambda body: parsed.append(body))
     monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)

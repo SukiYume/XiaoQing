@@ -7,7 +7,8 @@ import logging
 import time
 from typing import Any
 
-from core.log import LogEvent
+from core.sdk.delivery import CommandOutcome
+from core.shared.log import LogEvent
 
 from . import catalog, login, planner, weather
 from .client import BridgeError, read_json, services, write_json
@@ -96,7 +97,7 @@ def interface_arguments(raw: str) -> tuple[str, int]:
     return device.strip(), page
 
 
-async def handle(context: Any, text: str, message_id: int | None) -> str:
+async def handle(context: Any, text: str, message_id: int | str | None) -> CommandOutcome:
     profile = read_json(context.data_dir / "speaker.json")
     manager = login.runtime(context).manager
     token   = await manager.ensure_fresh()
@@ -105,7 +106,12 @@ async def handle(context: Any, text: str, message_id: int | None) -> str:
         raise BridgeError("账号与设备绑定信息需要更新，请发送 /小爱 登录。")
     settings = preferences(context, account)
     if text == "天气" or text.startswith("天气 "):
-        return await weather.lookup(context, text[2:].strip() or settings.get("weather_city", ""))
+        return CommandOutcome(
+            "completed",
+            result_text=await weather.lookup(
+                context, text[2:].strip() or settings.get("weather_city", "")
+            ),
+        )
     io, _ = services(context.http_session, token, profile["region"], manager.refresh)
     discovery_started = time.monotonic()
     devices           = await catalog.discover(
@@ -121,20 +127,23 @@ async def handle(context: Any, text: str, message_id: int | None) -> str:
     devices["feeding_grams"] = settings.get("feeding_grams", {})
     saved                    = save_preference(context, settings, text, devices)
     if saved:
-        return saved
+        return CommandOutcome("completed", result_text=saved)
     if text == "数据":
-        return json.dumps(
-            {
-                "devices": {
-                    key: {field: device[field] for field in ("name", "model", "room", "online")}
-                    for key, device in devices["devices"].items()
-                }
-            },
-            ensure_ascii = False,
-            separators   = (",", ":"),
+        return CommandOutcome(
+            "completed",
+            result_text=json.dumps(
+                {
+                    "devices": {
+                        key: {field: device[field] for field in ("name", "model", "room", "online")}
+                        for key, device in devices["devices"].items()
+                    }
+                },
+                ensure_ascii = False,
+                separators   = (",", ":"),
+            ),
         )
     if text in {"设备", "刷新设备", "能力"}:
-        return catalog.inventory(devices)
+        return CommandOutcome("completed", result_text=catalog.inventory(devices))
     if text.startswith(("能力 ", "接口 ")):
         query = text[3:].strip()
         page  = 1
@@ -149,9 +158,12 @@ async def handle(context: Any, text: str, message_id: int | None) -> str:
             and parts[1].isdecimal()
         ):
             query, page = parts[0], int(parts[1])
-        return catalog.describe(devices, query, page, raw=text.startswith("接口 "))
+        return CommandOutcome(
+            "completed",
+            result_text=catalog.describe(devices, query, page, raw=text.startswith("接口 ")),
+        )
     if text in [d["name"] for d in devices["devices"].values()]:
-        return catalog.describe(devices, text)
+        return CommandOutcome("completed", result_text=catalog.describe(devices, text))
     original_request: str | list[str] | None = text
     if text.startswith("调用 "):
         try:
@@ -168,13 +180,18 @@ async def handle(context: Any, text: str, message_id: int | None) -> str:
         question = plan["clarify"]
         if not isinstance(question, str) or not question.strip():
             raise BridgeError("请求需要补充设备或参数。")
-        return question[:600]
+        return CommandOutcome("incomplete", result_text=question[:600])
     if set(plan) == {"weather"}:
         request = plan["weather"]
         if not isinstance(request, dict) or set(request) - {"city", "days"}:
             raise BridgeError("天气参数无效。")
-        return await weather.lookup(
-            context, request.get("city") or settings.get("weather_city", ""), request.get("days", 1)
+        return CommandOutcome(
+            "completed",
+            result_text=await weather.lookup(
+                context,
+                request.get("city") or settings.get("weather_city", ""),
+                request.get("days", 1),
+            ),
         )
     return await execute_plan(
         context, io, devices, plan, message_id, profile, original_request=original_request

@@ -8,12 +8,14 @@ import secrets
 from dataclasses import dataclass
 from typing import Literal
 
-from core.args import tokenize
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, has_control_characters, segments
-from core.session import Session
+from core.sdk.args import tokenize
+from core.sdk.delivery import command_result
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
+from core.sdk.session import Session
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 log = logging.getLogger(__name__)
 
@@ -39,18 +41,11 @@ class Difficulty:
     aliases     : frozenset[str]
 
 
-EASY   = Difficulty("easy", "简单 ⭐", 1, 50, 10, frozenset({"easy", "e", "简单"}))
+EASY = Difficulty("easy", "简单 ⭐", 1, 50, 10, frozenset({"easy", "e", "简单"}))
 NORMAL = Difficulty("normal", "普通 ⭐⭐", 1, 100, 7, frozenset({"normal", "n", "普通"}))
-HARD   = Difficulty("hard", "困难 ⭐⭐⭐", 1, 200, 8, frozenset({"hard", "h", "困难"}))
-HELL   = Difficulty(
-    "hell",
-    "地狱 ⭐⭐⭐⭐⭐",
-    1,
-    1000,
-    10,
-    frozenset({"hell", "nightmare", "地狱"}),
-)
-DIFFICULTIES         = (EASY, NORMAL, HARD, HELL)
+HARD = Difficulty("hard", "困难 ⭐⭐⭐", 1, 200, 8, frozenset({"hard", "h", "困难"}))
+HELL = Difficulty("hell", "地狱 ⭐⭐⭐⭐⭐", 1, 1000, 10, frozenset({"hell", "nightmare", "地狱"}))
+DIFFICULTIES = (EASY, NORMAL, HARD, HELL)
 _DIFFICULTY_BY_ALIAS = {
     alias: difficulty for difficulty in DIFFICULTIES for alias in difficulty.aliases
 }
@@ -217,17 +212,14 @@ def _format_status(state: GameState) -> str:
 
 
 async def _start_game(
-    difficulty: Difficulty,
-    context: PluginContextProtocol,
-    *,
-    restart: bool = False,
+    difficulty: Difficulty, context: PluginContextProtocol, *, restart: bool = False
 ) -> Segments:
     """检测到现有会话时只替换本插件游戏，并创建最小规范状态。"""
 
     existing = await context.get_session()
     if existing is not None:
         if existing.plugin_name != PLUGIN_NAME:
-            return segments(OTHER_SESSION_TEXT)
+            return command_result(OTHER_SESSION_TEXT, "error")
         if restart:
             await context.end_session()
         else:
@@ -237,13 +229,14 @@ async def _start_game(
                 await context.end_session()
                 log.warning(LogEvent("session.discarded_invalid", stage="start"))
             else:
-                return segments(
+                return command_result(
                     "🎮 你已经有一个进行中的游戏！\n"
                     f"当前范围: {state.hint}\n"
                     f"剩余次数: {state.remaining}\n\n"
                     "直接发送数字继续猜测\n"
                     "发送「退出」/「取消」放弃游戏\n"
-                    "发送 /猜数字 restart 重新开始"
+                    "发送 /猜数字 restart 重新开始",
+                    "error",
                 )
 
     target = secrets.randbelow(difficulty.maximum - difficulty.minimum + 1) + difficulty.minimum
@@ -268,7 +261,7 @@ async def _start_game(
             max_attempts = difficulty.max_attempts,
         )
     )
-    return segments(
+    return command_result(
         "🎮 猜数字游戏开始！\n"
         "━━━━━━━━━━━━━━━━━━\n"
         f"难度: {difficulty.label}\n"
@@ -306,18 +299,12 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             return segments(HELP_TEXT)
         if query.action == "status":
             return await _handle_status(context)
-        return await _start_game(
-            query.difficulty,
-            context,
-            restart=query.action == "restart",
-        )
+        return await _start_game(query.difficulty, context, restart=query.action == "restart")
     except GuessNumberCommandError as exc:
-        return segments(str(exc))
+        return command_result(str(exc), "error")
 
 
-def _parse_session_input(
-    text: str,
-) -> int | SessionAction | None:
+def _parse_session_input(text: str) -> int | SessionAction | None:
     """把会话文本归一为控制动作或有界 ASCII 猜测。
 
     活跃会话会先于普通命令路由收到消息，因此这里还要识别完整的

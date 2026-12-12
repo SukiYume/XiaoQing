@@ -20,24 +20,22 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.atomic_store import atomic_write_bytes, keyed_path_lock
-from core.image_validation import ImageValidationError, validate_image_path
-from core.plugin_base import load_json, write_json
+from core.sdk.plugin_base import load_json, write_json
+from core.shared.atomic_store import atomic_write_bytes, keyed_path_lock
+from core.shared.image_validation import ImageValidationError, validate_image_path
 
 from ..task_scheduler import spawn_bg_task
 from .loading import image_validation_limits, run_media_blocking
 from .markers import is_generic_media_label, looks_like_structured_media_text
 from .models import SUPPORTED_IMAGE_SUFFIXES
+from .rendering import render_local_media_file
 
-_EXTERNAL_SOURCE_PREFIX       = "life:"
-_PENDING_DIR_NAME             = "pending"
-_REJECTED_DIR_NAME            = "rejected"
+_EXTERNAL_SOURCE_PREFIX = "life:"
+_PENDING_DIR_NAME = "pending"
+_REJECTED_DIR_NAME = "rejected"
 _EMOJI_REPAIR_TASKS: set[str] = set()
-_LIBRARY_CACHE_MAX_ENTRIES    = 32
-_LIBRARY_CACHE: OrderedDict[
-    str,
-    tuple[tuple[int, int], list[EmojiLibraryEntry]],
-] = OrderedDict()
+_LIBRARY_CACHE_MAX_ENTRIES = 32
+_LIBRARY_CACHE: OrderedDict[str, tuple[tuple[int, int], list[EmojiLibraryEntry]]] = OrderedDict()
 _LIBRARY_CACHE_LOCK = threading.RLock()
 
 if TYPE_CHECKING:
@@ -125,10 +123,7 @@ def _invalidate_library_cache(context) -> None:
             _LIBRARY_CACHE.pop(key, None)
 
 
-def _get_library_cache(
-    key: str,
-    signature: tuple[int, int],
-) -> list[EmojiLibraryEntry] | None:
+def _get_library_cache(key: str, signature: tuple[int, int]) -> list[EmojiLibraryEntry] | None:
     with _LIBRARY_CACHE_LOCK:
         cached = _LIBRARY_CACHE.get(key)
         if cached is None:
@@ -141,9 +136,7 @@ def _get_library_cache(
 
 
 def _store_library_cache(
-    key: str,
-    signature: tuple[int, int],
-    entries: list[EmojiLibraryEntry],
+    key: str, signature: tuple[int, int], entries: list[EmojiLibraryEntry]
 ) -> None:
     with _LIBRARY_CACHE_LOCK:
         _LIBRARY_CACHE[key] = (signature, list(entries))
@@ -169,10 +162,7 @@ def _save_index(context, payload: dict[str, Any]) -> None:
 
 
 def _save_index_if_changed(
-    context,
-    *,
-    original_payload: dict[str, Any],
-    payload: dict[str, Any],
+    context, *, original_payload: dict[str, Any], payload: dict[str, Any]
 ) -> tuple[int, int] | None:
     # 分析可在锁外等待模型；提交只应用本次改动，保留同期收集和使用计数。
     with keyed_path_lock(_emoji_index_path(context)):
@@ -224,10 +214,7 @@ def _hash_file(path: Path) -> str:
 
 
 def _entry_from_render(
-    context,
-    file_path: Path,
-    rendered: RenderedMedia,
-    existing: dict[str, Any] | None = None,
+    context, file_path: Path, rendered: RenderedMedia, existing: dict[str, Any] | None = None
 ) -> EmojiLibraryEntry:
     usage_count, last_used_ts = _record_usage(existing or {})
     return EmojiLibraryEntry(
@@ -317,19 +304,13 @@ def _average_hash(path: Path) -> str:
 
 
 def _is_valid_library_image(
-    path: Path,
-    *,
-    max_bytes: int,
-    max_pixels: int,
-    max_frames: int,
+    path: Path, *, max_bytes: int, max_pixels: int, max_frames: int
 ) -> bool:
     try:
         validate_image_path(
             path,
             limits=image_validation_limits(
-                max_bytes  = max_bytes,
-                max_pixels = max_pixels,
-                max_frames = max_frames,
+                max_bytes=max_bytes, max_pixels=max_pixels, max_frames=max_frames
             ),
         )
     except (ImageValidationError, OSError):
@@ -357,12 +338,7 @@ def _record_matches_file_identity(record: dict[str, Any], size: int, mtime_ns: i
 
 
 def _read_library_snapshot(
-    context,
-    library_dir: Path,
-    *,
-    max_bytes: int,
-    max_pixels: int,
-    max_frames: int,
+    context, library_dir: Path, *, max_bytes: int, max_pixels: int, max_frames: int
 ) -> tuple[dict[str, Any], dict[str, Any], list[_ScannedEmojiFile]]:
     """在有界工作线程中读取表情库快照并计算文件指纹。"""
 
@@ -399,10 +375,7 @@ def _read_library_snapshot(
         )
         # 大小和修改时间都没变的文件上次已经完整校验过：使用计数更新引起的重扫不再逐张解码。
         if not unchanged and not _is_valid_library_image(
-            file_path,
-            max_bytes  = max_bytes,
-            max_pixels = max_pixels,
-            max_frames = max_frames,
+            file_path, max_bytes=max_bytes, max_pixels=max_pixels, max_frames=max_frames
         ):
             continue
         media_hash      = matched_key if unchanged else _hash_file(file_path)
@@ -525,12 +498,7 @@ def _remove_library_file(context, record: dict[str, Any]) -> bool:
 
 
 def _safe_target_file_path(
-    context,
-    *,
-    existing: dict[str, Any] | None,
-    base_dir: Path,
-    record_key: str,
-    suffix: str,
+    context, *, existing: dict[str, Any] | None, base_dir: Path, record_key: str, suffix: str
 ) -> Path:
     """只有索引路径仍位于允许根目录内时才复用。"""
 
@@ -553,12 +521,7 @@ def _copy_into_library_if_needed(source_path: Path, target_path: Path) -> None:
 
 
 def _find_similar_entry(
-    context,
-    runtime,
-    entries: dict[str, Any],
-    *,
-    perceptual_hash: str,
-    source_chat_id: str,
+    context, runtime, entries: dict[str, Any], *, perceptual_hash: str, source_chat_id: str
 ) -> tuple[str, dict[str, Any]] | None:
     """查找同一来源会话可见且感知相似的自动收集条目。
 
@@ -600,11 +563,7 @@ def _find_similar_entry(
 
 
 def _prune_auto_entries(
-    context,
-    runtime: ChatRuntime,
-    payload: dict[str, Any],
-    *,
-    keep_hashes: set[str] | None = None,
+    context, runtime: ChatRuntime, payload: dict[str, Any], *, keep_hashes: set[str] | None = None
 ) -> None:
     """执行自动条目容量限制，同时保留受保护键。
 
@@ -632,9 +591,7 @@ def _prune_auto_entries(
         survivors = {
             media_hash
             for media_hash, _record in sorted(
-                auto_entries,
-                key     = lambda item: (_score_record(item[1]), item[0]),
-                reverse = True,
+                auto_entries, key=lambda item: (_score_record(item[1]), item[0]), reverse=True
             )[:max_entries]
         }
         survivors.update(keep_hashes)
@@ -749,11 +706,7 @@ def _collect_emoji_candidate_locked(
     base_dir = library_dir if status == "active" else _pending_emoji_library_dir(context)
     base_dir.mkdir(parents=True, exist_ok=True)
     target_path = _safe_target_file_path(
-        context,
-        existing   = existing,
-        base_dir   = base_dir,
-        record_key = record_key,
-        suffix     = suffix,
+        context, existing=existing, base_dir=base_dir, record_key=record_key, suffix=suffix
     )
     is_new = existing is None
     if not target_path.exists():
@@ -776,12 +729,7 @@ def _collect_emoji_candidate_locked(
             emotion_tags = tuple(existing.get("emotion_tags", [])),
         )
 
-    entry = _entry_from_render(
-        context,
-        target_path,
-        rendered,
-        existing,
-    )
+    entry      = _entry_from_render(context, target_path, rendered, existing)
     normalized = _normalize_entry_record(
         context          = context,
         file_path        = target_path,
@@ -797,11 +745,7 @@ def _collect_emoji_candidate_locked(
     normalized["media_hash"] = record_key
     entries[record_key]      = normalized
     _prune_auto_entries(context, runtime, payload, keep_hashes={record_key})
-    _save_index_if_changed(
-        context,
-        original_payload = original_payload,
-        payload          = payload,
-    )
+    _save_index_if_changed(context, original_payload=original_payload, payload=payload)
     return entry, is_new
 
 
@@ -917,10 +861,7 @@ def schedule_emoji_library_repair(context, runtime) -> bool:
     async def _run() -> None:
         try:
             await load_emoji_library(
-                context,
-                runtime,
-                repair_invalid             = True,
-                schedule_background_repair = False,
+                context, runtime, repair_invalid=True, schedule_background_repair=False
             )
         finally:
             _EMOJI_REPAIR_TASKS.discard(task_key)
@@ -1008,8 +949,6 @@ async def _render_library_entry(
 ) -> EmojiLibraryEntry | None:
     """重新分析一张库内图片；分析失败或描述不可用时放弃该文件。"""
 
-    from .event_media import render_local_media_file
-
     rendered = await render_local_media_file(
         scanned.file_path, context=context, runtime=runtime, prefer_emoji=True
     )
@@ -1090,10 +1029,7 @@ async def load_emoji_library(
         if payload.get("entries"):
             payload["entries"] = {}
             await run_media_blocking(
-                _save_index_if_changed,
-                context,
-                original_payload = original_payload,
-                payload          = payload,
+                _save_index_if_changed, context, original_payload=original_payload, payload=payload
             )
         return []
 
@@ -1122,10 +1058,7 @@ async def load_emoji_library(
 
     payload["entries"] = retained_entries
     saved_signature    = await run_media_blocking(
-        _save_index_if_changed,
-        context,
-        original_payload = original_payload,
-        payload          = payload,
+        _save_index_if_changed, context, original_payload=original_payload, payload=payload
     )
     if repair_needed and schedule_background_repair and not repair_invalid:
         schedule_emoji_library_repair(context, runtime)
@@ -1136,8 +1069,7 @@ async def load_emoji_library(
 
 
 def _filter_visible_entries(
-    entries: list[EmojiLibraryEntry],
-    chat_id: str | None,
+    entries: list[EmojiLibraryEntry], chat_id: str | None
 ) -> list[EmojiLibraryEntry]:
     """只暴露显式全局条目，或来源属于当前会话的条目。"""
 

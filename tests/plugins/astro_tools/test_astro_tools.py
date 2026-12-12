@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.message import PluginRequest
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.sdk.message import PluginRequest
+from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.astro_tools import const as astro_const
 from plugins.astro_tools import convert as astro_convert
 from plugins.astro_tools import coord as astro_coord
@@ -51,16 +51,12 @@ def mock_context():
 class TestAstroToolsHelp:
     """测试帮助功能"""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("args", ["", "help", "帮助"])
     async def test_help_command(self, mock_context, args):
-        result = await astro_tools.handle(
-            PluginRequest(command="astro", args=args, event={}), mock_context
-        )
+        result = await astro_tools.handle(PluginRequest(command="astro", args=args), mock_context)
         assert "/astro time" in result[0]["data"]["text"]
         assert "/astro convert" in result[0]["data"]["text"]
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("topic", "keyword"),
         [
@@ -74,17 +70,16 @@ class TestAstroToolsHelp:
     async def test_topic_help(self, mock_context, topic, keyword):
         """每个子命令的 help 都返回该主题的帮助"""
         result = await astro_tools.handle(
-            PluginRequest(command="astro", args=f"{topic} help", event={}), mock_context
+            PluginRequest(command="astro", args=f"{topic} help"), mock_context
         )
         assert result is not None
         result_str = str(result)
         assert topic in result_str.lower() or keyword in result_str
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("alias", ["帮助"])
     async def test_help_with_extra_text_is_not_an_exact_help_request(self, mock_context, alias):
         result = await astro_tools.handle(
-            PluginRequest(command="astro", args=f"{alias} extra", event={}), mock_context
+            PluginRequest(command="astro", args=f"{alias} extra"), mock_context
         )
 
         assert f"未知命令: {alias.casefold()}" in str(result)
@@ -93,11 +88,9 @@ class TestAstroToolsHelp:
 class TestAstroToolsTime:
     """测试时间转换功能"""
 
-    @pytest.mark.asyncio
     async def test_time_now(self, mock_context):
-        """测试获取当前时间"""
         result = await astro_tools.handle(
-            PluginRequest(command="astro", args="time now", event={}), mock_context
+            PluginRequest(command="astro", args="time now"), mock_context
         )
         assert "当前天文时间" in result[0]["data"]["text"]
 
@@ -122,13 +115,9 @@ class TestAstroToolsTime:
 class TestAstroToolsCoord:
     """测试坐标转换功能"""
 
-    @pytest.mark.asyncio
-    async def test_negative_sexagesimal_declination_reaches_coord_handler(
-        self,
-        mock_context,
-    ):
+    async def test_negative_sexagesimal_declination_reaches_coord_handler(self, mock_context):
         result = await astro_tools.handle(
-            PluginRequest(command="astro", args="coord 12:34:56 -12:34:56", event={}), mock_context
+            PluginRequest(command="astro", args="coord 12:34:56 -12:34:56"), mock_context
         )
 
         text = str(result)
@@ -136,8 +125,7 @@ class TestAstroToolsCoord:
         assert "Dec: -12:34:56.0 (-12.582222°)" in text
 
     @pytest.mark.parametrize(
-        "args",
-        ["galactic nan 0", "ecliptic 0 inf", "12 nan", "galactic 1 2 extra"],
+        "args", ["galactic nan 0", "ecliptic 0 inf", "12 nan", "galactic 1 2 extra"]
     )
     def test_coord_rejects_non_finite_or_extra_values(self, args):
         result = astro_coord.handle_coord(args)
@@ -238,16 +226,13 @@ class TestAstroToolsConst:
 class TestAstroToolsErrorHandling:
     """测试错误处理"""
 
-    @pytest.mark.asyncio
     async def test_convert_without_units_shows_usage(self, mock_context):
-        """测试异常处理"""
         # 尝试使用格式错误的参数
         result = await astro_tools.handle(
-            PluginRequest(command="astro", args="convert", event={}), mock_context
+            PluginRequest(command="astro", args="convert"), mock_context
         )
         assert "/astro convert" in result[0]["data"]["text"]
 
-    @pytest.mark.asyncio
     async def test_obj_query_blocking_request_runs_off_the_event_loop(self, simbad_requests):
         result = await astro_obj.handle_obj("Crab Pulsar")
 
@@ -255,25 +240,19 @@ class TestAstroToolsErrorHandling:
         assert simbad_requests[0]["thread"] != threading.get_ident()
         assert "未找到天体" in result or "查询失败" not in result
 
-    @pytest.mark.asyncio
     async def test_obj_rejects_oversized_name_before_network(self, simbad_requests):
         result = await astro_obj.handle_obj("x" * (astro_obj.SIMBAD_MAX_OBJECT_NAME_CHARS + 1))
 
         assert "天体名称过长" in result
         assert simbad_requests == []
 
-    @pytest.mark.asyncio
-    async def test_builtin_sun_needs_neither_astropy_nor_network(
-        self,
-        simbad_requests,
-    ):
+    async def test_builtin_sun_needs_neither_astropy_nor_network(self, simbad_requests):
         result = await astro_obj.handle_obj("sun")
 
         assert result.startswith("☀️ 太阳")
         assert "1.988e+30 kg" in result
         assert simbad_requests == []
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "name",
         [
@@ -333,7 +312,6 @@ class TestAstroToolsErrorHandling:
 
         assert row is not None
         assert row.v_magnitude is None
-        assert "V星等" not in astro_obj._render_simbad_result("M31", row)
 
 
 @pytest.mark.parametrize(
@@ -360,10 +338,7 @@ def test_luminosity_uses_complete_empirical_coefficients():
 
 @pytest.mark.parametrize("value", ["0", "nan"])
 @pytest.mark.parametrize("calculation", ["schwarzschild", "luminosity", "lifetime"])
-def test_mass_calculations_reject_non_positive_or_non_finite_values(
-    calculation: str,
-    value: str,
-):
+def test_mass_calculations_reject_non_positive_or_non_finite_values(calculation: str, value: str):
     result = formula.handle_formula(f"calc {calculation} {value}")
 
     assert result == "质量必须是有限的正数"

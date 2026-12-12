@@ -13,13 +13,20 @@ from unittest.mock import AsyncMock
 import pytest
 from PIL import Image
 
-from core.context import PluginContext
-from core.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
-from core.router import build_command_catalog_node
+from core.runtime.context import PluginContext
+from core.sdk.delivery import (
+    ActionCancelledAfterCommit,
+    CommandOutcome,
+    DeliveryReceipt,
+    DeliverySegments,
+)
+from core.sdk.router import build_command_catalog_node
+from plugins.xiaoqing_agent import receipts
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_agent.config import AgentConfig
 from plugins.xiaoqing_agent.runtime import AgentRuntime
-from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef, Unattended
+from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef, Outcome, Unattended
+from tests.helpers import private_scope
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
     GROUP_ID,
@@ -33,12 +40,13 @@ from tests.helpers.xiaoqing_agent_test_support import (
 )
 
 CONFIG = AgentConfig(enabled=True)
-CHAT = ChatRef(ADMIN_ID, None)
-ADMIN = Actor(ADMIN_ID, admin=True)
+CHAT = ChatRef(ADMIN_ID, None, "qq")
+ADMIN = Actor(f"qq:{ADMIN_ID}", admin=True)
 
 
-@pytest.mark.asyncio
-async def test_agent_sends_attachment_to_image_capable_model_without_persisting_pixels(tmp_path):
+async def test_agent_sends_attachment_to_image_capable_model_without_persisting_pixels(
+    runtime, tmp_path
+):
     path = tmp_path / "attachment.png"
     Image.new("RGB", (2, 2), "blue").save(path)
 
@@ -50,14 +58,8 @@ async def test_agent_sends_attachment_to_image_capable_model_without_persisting_
         return ai_response("", [tool_call("final_answer", {"text": "看到了蓝色图片。"})])
 
     context = agent_context(tmp_path, ai=FakeAI([complete]))
-    runtime = AgentRuntime(tmp_path)
-    task    = runtime.start(
-        context,
-        CONFIG,
-        CHAT,
-        request_text = "看看这张图",
-        source       = "chat",
-        image_files  = [str(path)],
+    task = runtime.start(
+        context, CONFIG, CHAT, request_text="看看这张图", source="chat", image_files=[str(path)]
     )
     assert isinstance(task, AgentTask)
     await task.runner
@@ -66,20 +68,13 @@ async def test_agent_sends_attachment_to_image_capable_model_without_persisting_
     assert "data:image" not in transcript.read_text(encoding="utf-8")
 
 
-@pytest.mark.asyncio
-async def test_selected_services_still_use_current_permission_and_catalog(tmp_path):
+async def test_selected_services_still_use_current_permission_and_catalog(runtime, tmp_path):
     root = build_command_catalog_node(
         "inventory",
-        {
-            "name"      : "stock",
-            "triggers"  : ["stock"],
-            "help"      : "库存",
-            "permission": "bot_admin",
-        },
+        {"name": "stock", "triggers": ["stock"], "help": "库存", "permission": "bot_admin"},
         root=True,
     )
     context = agent_context(tmp_path, catalog=(root,), is_admin=False)
-    runtime = AgentRuntime(tmp_path)
     task = AgentTask("selected", CHAT, "查询库存", "chat", plugins=("inventory", "unknown"))
     env, _tools, messages, _session = await runtime._prepare(context, CONFIG, task, [], [])
     assert env.selected_plugins == set()
@@ -100,8 +95,7 @@ def _reservation_root():
     )
 
 
-@pytest.mark.asyncio
-async def test_done_claim_over_a_pending_confirmation_is_recorded_as_needs_user(tmp_path):
+async def test_done_claim_over_a_pending_confirmation_is_recorded_as_needs_user(runtime, tmp_path):
     """说已完成、但写入还在等发起人决定：记成 needs_user；插件给的确认命令写在回报里。"""
 
     runner = SimpleNamespace(
@@ -130,8 +124,7 @@ async def test_done_claim_over_a_pending_confirmation_is_recorded_as_needs_user(
             ]
         ),
     )
-    runtime = AgentRuntime(tmp_path)
-    task    = runtime.start(
+    task = runtime.start(
         context, CONFIG, CHAT, request_text="预约甲", source="chat", plugins=("reservation",)
     )
     await task.runner
@@ -160,16 +153,16 @@ def _records(data_dir: Path, chat: ChatRef = CHAT) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["tasks"]
 
 
-@pytest.mark.asyncio
-async def test_budget_stop_delivers_partial_result_and_preserves_unreadable_history(tmp_path):
+async def test_budget_stop_delivers_partial_result_and_preserves_unreadable_history(
+    runtime, tmp_path
+):
     history = tmp_path / "tasks" / f"{CHAT.key}.json"
     history.parent.mkdir()
     history.write_text("{broken", encoding="utf-8")
     step = tool_call("update_plan", {"steps": [{"step": "查两页", "status": "in_progress"}]})
     ai   = FakeAI([ai_response("", [step]), ai_response("查完了第一页，第二页还没查。")])
     context = agent_context(tmp_path, ai=ai)
-    runtime = AgentRuntime(tmp_path)
-    task    = runtime.start(
+    task = runtime.start(
         context,
         AgentConfig(enabled=True, max_steps=1),
         CHAT,
@@ -189,11 +182,9 @@ async def test_budget_stop_delivers_partial_result_and_preserves_unreadable_hist
     ] == ["{broken"]
 
 
-@pytest.mark.asyncio
-async def test_stop_cancels_without_delivering_and_records_it(tmp_path: Path) -> None:
+async def test_stop_cancels_without_delivering_and_records_it(runtime, tmp_path):
     release = asyncio.Event()
     context = agent_context(tmp_path, ai=FakeAI([_gate(release, _final("不该发出"))]))
-    runtime = AgentRuntime(tmp_path)
     task = runtime.start(context, CONFIG, CHAT, request_text="长任务", source="chat", admin=True)
     await wait_until(lambda: len(context.ai.calls) == 1)
 
@@ -205,10 +196,8 @@ async def test_stop_cancels_without_delivering_and_records_it(tmp_path: Path) ->
     assert await runtime.stop(CHAT, "", ADMIN) == []
 
 
-@pytest.mark.asyncio
-async def test_result_handed_to_a_cancelled_waiter_is_still_delivered(tmp_path: Path) -> None:
+async def test_result_handed_to_a_cancelled_waiter_is_still_delivered(runtime, tmp_path):
     context           = agent_context(tmp_path)
-    runtime           = AgentRuntime(tmp_path)
     release           = asyncio.Event()
     context.ai.script = [_gate(release, _final("结果"))]
     task = runtime.start(context, CONFIG, CHAT, request_text="g", source="chat", admin=True)
@@ -226,8 +215,7 @@ async def test_result_handed_to_a_cancelled_waiter_is_still_delivered(tmp_path: 
     assert _record(tmp_path, task.task_id)["delivery"] == "sent"
 
 
-@pytest.mark.asyncio
-async def test_shutdown_waits_for_a_result_that_is_being_sent(tmp_path: Path) -> None:
+async def test_shutdown_waits_for_a_result_that_is_being_sent(runtime, tmp_path):
     sending = asyncio.Event()
     finish  = asyncio.Event()
     context = agent_context(tmp_path, ai=FakeAI([_final("做完了")]))
@@ -239,7 +227,6 @@ async def test_shutdown_waits_for_a_result_that_is_being_sent(tmp_path: Path) ->
         return await original(action)
 
     context.send_action = slow_send
-    runtime             = AgentRuntime(tmp_path)
     task = runtime.start(context, CONFIG, CHAT, request_text="g", source="chat", admin=True)
     await sending.wait()
     assert runtime.running == {}
@@ -253,11 +240,9 @@ async def test_shutdown_waits_for_a_result_that_is_being_sent(tmp_path: Path) ->
     assert task.status == "done" and task.delivery == "sent"
 
 
-@pytest.mark.asyncio
-async def test_members_cannot_crowd_out_bot_admins(tmp_path: Path) -> None:
+async def test_members_cannot_crowd_out_bot_admins(runtime, tmp_path):
     release = asyncio.Event()
     context = agent_context(tmp_path, ai=FakeAI([_gate(release, _final(name)) for name in "abcd"]))
-    runtime = AgentRuntime(tmp_path)
     config = AgentConfig(enabled=True, max_admin_tasks=2, max_member_tasks=2)
 
     def start(chat: ChatRef, goal: str, *, admin: bool = False):
@@ -283,13 +268,8 @@ async def test_members_cannot_crowd_out_bot_admins(tmp_path: Path) -> None:
     await runtime.shutdown()
 
 
-@pytest.mark.asyncio
-async def test_a_follow_up_that_arrives_during_wrap_up_is_rejected_before_ack(
-    tmp_path: Path,
-) -> None:
+async def test_a_follow_up_that_arrives_during_wrap_up_is_rejected_before_ack(runtime, tmp_path):
     """收尾期间收到补充时，当场告知发起人下一轮继续。"""
-
-    runtime = AgentRuntime(tmp_path)
 
     def wrap_up_with_late_note(_route, _messages, _kwargs):
         assert "下一轮" in runtime.add_note(CHAT, "", "换成红色", ADMIN)
@@ -318,8 +298,7 @@ def _record(data_dir: Path, task_id: str) -> dict:
     return next(item for item in _records(data_dir) if item["task_id"] == task_id)
 
 
-@pytest.mark.asyncio
-async def test_resent_results_are_complete_and_record_their_own_delivery(tmp_path: Path) -> None:
+async def test_resent_results_are_complete_and_record_their_own_delivery(runtime, tmp_path):
     work = tmp_path / "workspaces" / CHAT.key
     work.mkdir(parents=True)
     (work / "table.csv").write_text("a,b", encoding="utf-8")
@@ -327,7 +306,6 @@ async def test_resent_results_are_complete_and_record_their_own_delivery(tmp_pat
     context   = agent_context(
         tmp_path, ai=FakeAI([_final(long_text), _final("表在这", ["table.csv"])])
     )
-    runtime = AgentRuntime(tmp_path)
     task = runtime.start(context, CONFIG, CHAT, request_text="长结果", source="chat", admin=True)
     await wait_until(lambda: task.runner.done() and len(context.actions) == 1)
 
@@ -482,7 +460,6 @@ def _held_id(messages: list) -> str:
     return found.group(1)
 
 
-@pytest.mark.asyncio
 async def test_a_scheduled_run_holds_its_write_and_the_owner_approves_it_in_person(tmp_path):
     """到点时没人在场：写入记成待批准项附在结果后面发到私聊；他当面回“好”，存下来的那条照原样执行。"""
 
@@ -507,10 +484,9 @@ async def test_a_scheduled_run_holds_its_write_and_the_owner_approves_it_in_pers
     (route, act, kwargs) = here.ai.calls[1]
     assert route == "agent" and "已创建预约" in act[-1]["content"]
     assert "decide_approval" not in {tool["function"]["name"] for tool in kwargs["tools"]}
-    assert await runtime.approvals.pending(ADMIN_ID, time.time()) == []
+    assert await runtime.approvals.pending(f"qq:{ADMIN_ID}", time.time()) == []
 
 
-@pytest.mark.asyncio
 async def test_a_decision_quoting_words_he_never_said_runs_nothing(tmp_path):
     """读出的决定引用的“原话”不在他这句话里：一条都不算，这一轮照常进行，还在等的那条交给她问清楚。"""
 
@@ -523,11 +499,10 @@ async def test_a_decision_quoting_words_he_never_said_runs_nothing(tmp_path):
     task = runtime.start(here, CONFIG, CHAT, request_text="嗯，我再想想", source="chat")
     await task.runner
     assert runner.run.await_count == 0
-    assert len(await runtime.approvals.pending(ADMIN_ID, time.time())) == 1
+    assert len(await runtime.approvals.pending(f"qq:{ADMIN_ID}", time.time())) == 1
     assert _RESERVE in here.ai.calls[1][1][-1]["content"]
 
 
-@pytest.mark.asyncio
 async def test_a_yes_inside_tool_output_approves_nothing(tmp_path):
     """这一轮工具回报里写着“同意”：读回答只在开头看他这句话一次，执行模型没有决定的工具，什么都不执行。"""
 
@@ -558,7 +533,7 @@ async def test_a_yes_inside_tool_output_approves_nothing(tmp_path):
     assert [call.args[0] for call in runner.run.await_args_list] == ["/page example.org"]
     assert [route for route, _messages, _kwargs in here.ai.calls].count("triage") == 1
     assert "没有名为 decide_approval 的工具" in str(here.ai.calls[-1][1])
-    assert len(await runtime.approvals.pending(ADMIN_ID, time.time())) == 1
+    assert len(await runtime.approvals.pending(f"qq:{ADMIN_ID}", time.time())) == 1
 
 
 def _redo() -> dict:
@@ -571,17 +546,17 @@ def _no_answer(_route, _messages, _kwargs) -> dict:
     return ai_response('{"decisions": []}')
 
 
-@pytest.mark.asyncio
-async def test_yes_to_an_expired_approval_runs_nothing_and_fences_its_call_for_that_turn(tmp_path):
+async def test_yes_to_an_expired_approval_runs_nothing_and_fences_its_call_for_that_turn(
+    runtime, tmp_path
+):
     """过期以后他才回“好”：什么都不执行；这一轮里照原文重做同一条命令也不执行。
     下一轮他明说要办时照常执行。"""
 
     runner  = _reservation_runner()
-    runtime = AgentRuntime(tmp_path)
     now     = time.time()
     expired = Approval(
         approval_id   = "e1e1e1",
-        owner         = ADMIN_ID,
+        owner         = f"qq:{ADMIN_ID}",
         chain         = "s1",
         name          = "xiaoqing_command",
         args          = {"command": _RESERVE},
@@ -615,7 +590,6 @@ async def test_yes_to_an_expired_approval_runs_nothing_and_fences_its_call_for_t
     assert runner.run.await_args.args == (_RESERVE,) and runner.run.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_yes_again_to_an_approved_item_runs_it_only_once(tmp_path):
     """同一条已经照办过，他又回“好”：不再执行，照原文重做也不执行。"""
 
@@ -639,7 +613,6 @@ async def test_yes_again_to_an_approved_item_runs_it_only_once(tmp_path):
     assert runner.run.await_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("accepted", [True, False])
 async def test_scheduled_results_go_through_the_ledger_unless_it_turns_them_down(
     tmp_path, accepted
@@ -674,9 +647,179 @@ async def test_scheduled_results_go_through_the_ledger_unless_it_turns_them_down
     assert receipt_log.outcomes["unused"] == [False]
     (offered,) = offers
     assert (offered["scope"], offered["kind"], offered["detail"]) == (
-        f"u{ADMIN_ID}",
+        private_scope(ADMIN_ID),
         "schedule_result",
         "这周有两篇新文章。",
     )
     assert (task.delivery == "offered") is accepted
     assert sent_texts(context) == ([] if accepted else ["这周有两篇新文章。"])
+
+
+class _Receipt:
+    def __init__(self) -> None:
+        self.commit   = AsyncMock()
+        self.rollback = AsyncMock()
+        self.unknown  = AsyncMock()
+        self.receipt  = DeliveryReceipt(
+            expected_actions=1, commit=self.commit, rollback=self.rollback, unknown=self.unknown
+        )
+
+    @property
+    def calls(self) -> tuple[int, int, int]:
+        return (self.commit.await_count, self.rollback.await_count, self.unknown.await_count)
+
+
+def _files(tmp_path: Path, *names: str) -> list[Path]:
+    paths = []
+    for name in names:
+        path = tmp_path / name
+        path.write_bytes(b"x")
+        paths.append(path)
+    return paths
+
+
+def _task(task_id: str = "t1") -> AgentTask:
+    return AgentTask(task_id, CHAT, "原话", "chat", admin=True)
+
+
+async def test_receipt_with_several_files_waits_for_all_of_them(tmp_path):
+    first, second = _files(tmp_path, "a.csv", "b.csv")
+    held: list[receipts.HeldReceipt] = []
+    log                              = _Receipt()
+    await receipts.hold(held, log.receipt, [first, second])
+
+    await receipts.settle(held, [first], True)
+    assert log.calls == (0, 0, 0)
+    await receipts.settle(held, [second], False)
+    # 一半送达一半失败：和命令由本人直接发送时一样按没发出去算，命令的预留释放，之后可以重来。
+    assert log.calls == (0, 1, 0)
+    assert held == []
+
+    both = _Receipt()
+    await receipts.hold(held, both.receipt, [first, second])
+    await receipts.settle(held, [first], True)
+    await receipts.settle(held, [second], True)
+    assert both.calls == (1, 0, 0)
+
+
+async def test_release_records_unsent_parts_of_a_kept_receipt(tmp_path):
+    image, table = _files(tmp_path, "a.png", "b.csv")
+    held: list[receipts.HeldReceipt] = []
+    log                              = _Receipt()
+    await receipts.hold(held, log.receipt, [image, table])
+
+    await receipts.release(held, keep=[image])
+    assert log.calls == (0, 0, 0)
+    await receipts.settle(held, [image], False)
+    assert log.calls == (0, 1, 0)
+
+
+async def test_background_result_with_unknown_send_is_recorded_as_unknown(runtime, tmp_path):
+    context              = agent_context(tmp_path)
+    context.send_results = [None]
+    task                 = _task()
+
+    await runtime._deliver(context, task, Outcome("结果"))
+
+    assert task.delivery == "unknown"
+    records = await runtime.store.recent(CHAT.key, 5)
+    assert records[-1]["delivery"] == "unknown"
+    assert "是否送达未确认" in await runtime.history_text(CHAT)
+
+
+@pytest.mark.parametrize("confirmed", [None, False, True])
+async def test_cancelling_a_background_send_settles_every_held_receipt(
+    runtime, tmp_path, confirmed
+):
+    image, table = _files(tmp_path, "a.png", "b.csv")
+    context = agent_context(tmp_path)
+    task    = _task()
+    image_log, table_log = _Receipt(), _Receipt()
+    await receipts.hold(task.held_receipts, image_log.receipt, [image])
+    await receipts.hold(task.held_receipts, table_log.receipt, [table])
+    entered = asyncio.Event()
+    never   = asyncio.Event()
+
+    async def blocking_send(action):
+        entered.set()
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            if confirmed is not None:
+                raise ActionCancelledAfterCommit(delivered=confirmed) from None
+            raise
+
+    context.send_action = blocking_send  # type: ignore[method-assign]
+    sending             = asyncio.create_task(
+        runtime._deliver(context, task, Outcome("结果", [str(image), str(table)]))
+    )
+    await asyncio.wait_for(entered.wait(), 5)
+    sending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sending
+
+    assert task.held_receipts == []
+    # 已有响应的图片保留确认状态，尚未发送的文件回滚。
+    assert image_log.calls == (confirmed is True, confirmed is False, confirmed is None)
+    assert table_log.calls == (0, 1, 0)
+
+
+@pytest.mark.parametrize("has_remaining_upload", [False, True])
+async def test_cancelled_inline_upload_persists_delivery_status(
+    runtime, tmp_path, monkeypatch, has_remaining_upload: bool
+):
+    paths   = _files(tmp_path, "first.csv", "second.csv")
+    uploads = paths if has_remaining_upload else paths[:1]
+    context = agent_context(tmp_path)
+    task    = _task()
+    logs    = [_Receipt() for _ in uploads]
+    for path, log in zip(uploads, logs, strict=True):
+        await receipts.hold(task.held_receipts, log.receipt, [path])
+    entered = asyncio.Event()
+
+    async def blocking_send(action):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(context, "send_action", blocking_send)
+    monkeypatch.setattr("plugins.xiaoqing_agent.runtime._UPLOAD_AFTER_REPLY_SECONDS", 0)
+    await runtime.inline_reply(context, task, Outcome("结果", [str(path) for path in uploads]))
+    sending = next(iter(runtime._active))
+    await runtime.report_delivery(task.task_id, True)
+    await asyncio.wait_for(entered.wait(), 5)
+    sending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(sending, 5)
+
+    expected = "failed" if has_remaining_upload else "unknown"
+    assert task.delivery == expected
+    records = await runtime.store.recent(CHAT.key, 5)
+    assert records[-1]["delivery"] == expected
+    assert task.held_receipts == []
+    assert logs[0].calls == (0, 0, 1)
+    if has_remaining_upload:
+        assert logs[1].calls == (0, 1, 0)
+    await runtime.report_delivery(task.task_id, True)
+    assert task.delivery == expected
+
+
+async def test_shutdown_settles_inline_replies_still_waiting_for_a_report(runtime, tmp_path):
+    image   = _files(tmp_path, "a.png")[0]
+    context = agent_context(tmp_path)
+    task    = _task()
+    log     = _Receipt()
+    await receipts.hold(task.held_receipts, log.receipt, [image])
+
+    await runtime.inline_reply(context, task, Outcome("结果", [str(image)]))
+    assert log.calls == (0, 0, 0)
+    await runtime.shutdown()
+
+    await runtime.report_delivery(task.task_id, True)
+    assert task.held_receipts == []
+    assert log.calls == (0, 0, 1)
+    assert task.delivery == "unknown"
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    return AgentRuntime(tmp_path)

@@ -13,17 +13,17 @@ import re
 import time
 from typing import Any
 
-from core.constants import DEFAULT_COMMAND_PREFIX
-from core.message import configured_command_prefixes, iter_message_segments
+from core.sdk.message import configured_command_prefixes, iter_message_segments
+from core.shared.constants import DEFAULT_COMMAND_PREFIX
 
-from .chat_event import event_chat_id, event_plain_text
+from .chat_event import event_plain_text, event_route
 from .chat_runtime import optional_capability
 
 # 让出回复后，同一个人这么久以内发来的下一条算在接着跟她说。
 CARRY_SECONDS = 45.0
 _MAX_CARRIED  = 512
 # 这些消息段本身就是在说话；只有 @ 和引用的一条不算内容。
-_CONTENT_SEGMENTS = frozenset({"text", "image", "face", "mface", "record", "video", "file"})
+_CONTENT_SEGMENTS = frozenset({"text", "image", "emoji", "sticker", "audio", "video", "file"})
 
 # 一口气最多带这么多条：再多就是刷屏，不是一句话分几条说。
 _MAX_CARRIED_TEXTS = 6
@@ -58,10 +58,10 @@ def _is_chat_follow_up(pending: dict[str, Any], event: dict[str, Any], context: 
         return False
     self_id = str(event.get("self_id") or "")
     for segment in segments:
-        if segment.get("type") != "at":
+        if segment.get("type") != "mention":
             continue
         data   = segment.get("data")
-        target = str(data.get("qq") or "") if isinstance(data, dict) else ""
+        target = str(data.get("user_id") or "") if isinstance(data, dict) else ""
         if target and target != self_id:
             return False
     return bool(text) or any(segment.get("type") in _CONTENT_SEGMENTS for segment in segments)
@@ -84,7 +84,7 @@ def sender_has_follow_up(event: dict[str, Any], context: Any) -> bool:
 
 
 def _key(event: dict[str, Any]) -> tuple[str, str]:
-    return event_chat_id(event), str(event.get("user_id") or "")
+    return event_route(event), str(event.get("user_id") or "")
 
 
 def carry_text(event: dict[str, Any], text: str) -> None:

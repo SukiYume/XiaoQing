@@ -12,10 +12,10 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from dateutil import parser
 
-from core.ai import AIRequestError, declare_route_defaults, first_json_object
-from core.args import chinese_number, parse_int
-from core.log import LogEvent
-from core.public_errors import log_public_error
+from core.sdk.ai import AIRequestError, declare_route_defaults, first_json_object
+from core.sdk.args import chinese_number, parse_int
+from core.sdk.public_errors import log_public_error
+from core.shared.log import LogEvent
 
 from ..config import MOOD_BASE_SCORES, MOOD_EMOJIS, MOOD_WORDS
 from ..utils.settings_utils import parse_custom_settings
@@ -79,10 +79,7 @@ def analyze_diary_mood_rule(content: str) -> tuple[str, int]:
     if counts["grateful"]:
         return "grateful", min(10, MOOD_BASE_SCORES["grateful"] + counts["grateful"])
     if counts["excited"]:
-        return "excited", min(
-            10,
-            MOOD_BASE_SCORES["excited"] + counts["excited"] + positive,
-        )
+        return "excited", min(10, MOOD_BASE_SCORES["excited"] + counts["excited"] + positive)
     if counts["angry"] > negative or counts["angry"] >= 2:
         return "angry", max(1, MOOD_BASE_SCORES["angry"] - counts["angry"])
     if counts["anxious"]:
@@ -245,11 +242,7 @@ class AIParser:
     def _record_degraded_error(self, exc: BaseException, *, component: str) -> None:
         """记录可降级故障，同时避免把原始异常文本暴露到日志。"""
         if self.context is not None:
-            log_public_error(
-                self.context,
-                exc,
-                component=component,
-            )
+            log_public_error(self.context, exc, component=component)
             return
         log.warning(LogEvent("ai_parser.degraded", component=component, error=exc))
 
@@ -271,10 +264,7 @@ class AIParser:
             ai = getattr(getattr(self.context, "capabilities", None), "ai", None)
             if ai is None:
                 return None
-            result = await ai.complete(
-                "parse",
-                messages,
-            )
+            result = await ai.complete("parse", messages)
             return result.content or None
         except AIRequestError as exc:
             # 模型网关超时或出错：调用方降级到规则解析。
@@ -312,12 +302,7 @@ class AIParser:
         return self.build_event_result(parsed, source_text, user_id, partial=partial)
 
     async def parse_event_with_ai(
-        self,
-        text: str,
-        user_id: str,
-        *,
-        partial: bool             = False,
-        fallback_text: str | None = None,
+        self, text: str, user_id: str, *, partial: bool = False, fallback_text: str | None = None
     ) -> dict[str, Any]:
         """使用AI解析日程（专用于event类型）
 
@@ -428,12 +413,7 @@ class AIParser:
             return analyze_diary_mood_rule(text)
 
     def build_event_result(
-        self,
-        parsed: dict[str, Any],
-        source_text: str,
-        user_id: str,
-        *,
-        partial: bool,
+        self, parsed: dict[str, Any], source_text: str, user_id: str, *, partial: bool
     ) -> dict[str, Any]:
         """将 AI/规则解析结果统一整理为 event 字段。"""
         result = self._build_event_base_fields(parsed, source_text, user_id, partial=partial)
@@ -469,11 +449,7 @@ class AIParser:
 
     @staticmethod
     def _build_event_base_fields(
-        parsed: dict[str, Any],
-        source_text: str,
-        user_id: str,
-        *,
-        partial: bool,
+        parsed: dict[str, Any], source_text: str, user_id: str, *, partial: bool
     ) -> dict[str, Any]:
         """构造事件身份字段及完整/局部解析各自的文本字段。"""
         result: dict[str, Any] = {
@@ -527,10 +503,7 @@ class AIParser:
         ai_wall_time               = parsed.get("parse_source") != "rule"
         for field in ("start_time", "end_time"):
             if parsed.get(field):
-                value = cls._normalize_parser_datetime(
-                    parsed[field],
-                    ai_wall_time=ai_wall_time,
-                )
+                value = cls._normalize_parser_datetime(parsed[field], ai_wall_time=ai_wall_time)
                 if value is not None:
                     normalized[field] = value
         return normalized
@@ -594,19 +567,13 @@ class AIParser:
             result["end_time"]   = milestones[-1]["time"]
             if offsets:
                 result["remind_times"] = self.build_remind_times_for_milestones(
-                    milestones,
-                    offsets,
-                    user_id=user_id,
+                    milestones, offsets, user_id=user_id
                 )
         elif len(milestones) == 1 and not result.get("start_time"):
             result["start_time"] = milestones[0]["time"]
 
     def _apply_event_reminders(
-        self,
-        result: dict[str, Any],
-        parsed: dict[str, Any],
-        offsets: list[str],
-        user_id: str,
+        self, result: dict[str, Any], parsed: dict[str, Any], offsets: list[str], user_id: str
     ) -> None:
         """保留规则解析的绝对提醒，并为 AI 偏移量生成时间和语义规则。"""
         explicit_times = parse_remind_times(parsed.get("remind_times"))
@@ -615,9 +582,7 @@ class AIParser:
 
         if not result.get("remind_times") and offsets and result.get("start_time"):
             result["remind_times"] = self.build_remind_times_from_offsets(
-                str(result["start_time"]),
-                offsets,
-                user_id=user_id,
+                str(result["start_time"]), offsets, user_id=user_id
             )
 
         if offsets:
@@ -628,10 +593,7 @@ class AIParser:
                 log.warning(LogEvent("reminder_offsets.invalid", count=len(offsets)))
 
     def build_remind_times_from_offsets(
-        self,
-        start_time: str,
-        offsets: list[str],
-        user_id: str | None = None,
+        self, start_time: str, offsets: list[str], user_id: str | None = None
     ) -> list[str]:
         """根据偏移量构建提醒时间"""
         if not start_time or not offsets:
@@ -665,10 +627,7 @@ class AIParser:
         return normalize_reminder_rules(rules)
 
     def build_remind_times_for_milestones(
-        self,
-        milestones: list[dict[str, Any]],
-        offsets: list[str],
-        user_id: str | None = None,
+        self, milestones: list[dict[str, Any]], offsets: list[str], user_id: str | None = None
     ) -> list[str]:
         """为多个里程碑的每个时间节点应用提醒偏移，返回去重后的平铺列表"""
         all_times: set[str] = set()

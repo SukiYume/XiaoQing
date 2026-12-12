@@ -102,8 +102,7 @@ def build_loader_kwargs(num_workers: int, pin_memory: bool) -> dict[str, object]
 
 
 def move_batch_to_device(
-    batch: dict[str, torch.Tensor],
-    device: torch.device,
+    batch: dict[str, torch.Tensor], device: torch.device
 ) -> dict[str, torch.Tensor]:
     """Move all tensors in one classifier batch to ``device``."""
 
@@ -120,10 +119,7 @@ def forward_logits(
     """Run one title-only or title+abstract classifier batch."""
 
     batch        = move_batch_to_device(batch, device)
-    model_inputs = {
-        "input_ids"     : batch["input_ids"],
-        "attention_mask": batch["attention_mask"],
-    }
+    model_inputs = {"input_ids": batch["input_ids"], "attention_mask": batch["attention_mask"]}
     if "token_type_ids" in batch:
         model_inputs["token_type_ids"] = batch["token_type_ids"]
     with torch.autocast(device_type=device.type, enabled=use_amp, dtype=amp_dtype):
@@ -167,17 +163,12 @@ def log_epoch_header(epoch: int, total_epochs: int, learning_rate: float) -> Non
 
 
 def split_train_validation_frame(
-    df: pd.DataFrame,
-    validation_size: float,
-    random_seed: int,
+    df: pd.DataFrame, validation_size: float, random_seed: int
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Create the deterministic, label-stratified training split."""
 
     train_frame, validation_frame = train_test_split(
-        df,
-        test_size    = validation_size,
-        stratify     = df["label"],
-        random_state = random_seed,
+        df, test_size=validation_size, stratify=df["label"], random_state=random_seed
     )
     return pd.DataFrame(train_frame), pd.DataFrame(validation_frame)
 
@@ -199,11 +190,7 @@ def prepare_training_frame(frame: pd.DataFrame, *, with_abstract: bool) -> pd.Da
 
 
 def create_training_loader(
-    frame: pd.DataFrame,
-    tokenizer: Any,
-    max_len: int,
-    batch_size: int,
-    **loader_options: Any,
+    frame: pd.DataFrame, tokenizer: Any, max_len: int, batch_size: int, **loader_options: Any
 ) -> DataLoader[Any]:
     """按训练表内的文本列编码；补齐与实际推理使用相同的数据接口。"""
 
@@ -286,17 +273,12 @@ def train_epoch(
     return accuracy, average_loss
 
 
-def build_weighted_sampler(
-    labels: list[int],
-    class_weights: torch.Tensor,
-) -> WeightedRandomSampler:
+def build_weighted_sampler(labels: list[int], class_weights: torch.Tensor) -> WeightedRandomSampler:
     """Build a replacement sampler using the configured per-class weights."""
 
     sample_weights = [class_weights[label].item() for label in labels]
     return WeightedRandomSampler(
-        weights     = sample_weights,
-        num_samples = len(sample_weights),
-        replacement = True,
+        weights=sample_weights, num_samples=len(sample_weights), replacement=True
     )
 
 
@@ -324,9 +306,7 @@ def prepare_classifier_training(
     # arXiv ID 可能含前导零，所有入口都必须经字符串 CSV 读取器进入预处理。
     frame = prepare_frame(read_training_csv(config.data_path))
     train_frame, validation_frame = split_train_validation_frame(
-        frame,
-        validation_size = config.validation_size,
-        random_seed     = config.random_seed,
+        frame, validation_size=config.validation_size, random_seed=config.random_seed
     )
 
     class_weights = compute_class_weight(
@@ -336,10 +316,7 @@ def prepare_classifier_training(
     )
     class_weights_tensor = torch.tensor(class_weights, dtype=torch.float, device=device)
     loss_fn = torch.nn.CrossEntropyLoss(weight=class_weights_tensor)
-    sampler = build_weighted_sampler(
-        train_frame.loc[:, "label"].tolist(),
-        class_weights_tensor,
-    )
+    sampler = build_weighted_sampler(train_frame.loc[:, "label"].tolist(), class_weights_tensor)
 
     negative_count = int((train_frame.loc[:, "label"] == 0).sum())
     positive_count = int((train_frame.loc[:, "label"] == 1).sum())
@@ -385,9 +362,7 @@ def prepare_classifier_training(
     model = model_factory.from_pretrained(config.model_name, num_labels=2)
     model.to(device)
     optimizer = create_optimizer(
-        model.parameters(),
-        learning_rate = config.learning_rate,
-        use_fused     = runtime["use_fused"],
+        model.parameters(), learning_rate=config.learning_rate, use_fused=runtime["use_fused"]
     )
     total_steps = len(train_loader) * config.num_epochs
     scheduler   = scheduler_factory(

@@ -12,11 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from core.context import bind_scoped_service
-from core.interfaces import COMPANION_METHODS
+from core.runtime.context import bind_scoped_service
 from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_companion import main as companion_main
+from tests.helpers.plugin_manager_test_support import shipped_manifest
 from tests.helpers.settings_snapshot import plugin_test_context
+
+COMPANION_METHODS = tuple(item.callback for item in shipped_manifest("xiaoqing_companion").services)
 
 
 class CompanionHarness:
@@ -51,7 +53,7 @@ class CompanionHarness:
             name: bind_scoped_service(partial(invoke, name), {"caller": caller})
             for name in COMPANION_METHODS
         }
-        return SimpleNamespace(**calls)
+        return SimpleNamespace(available=lambda: True, **calls)
 
     def switch(self, scope: str, on: bool) -> None:
         """本人开关 ``scope`` 这本账（``/companion on|off``）。"""
@@ -84,4 +86,4 @@ def absent_companion(caller: str) -> SimpleNamespace:
     async def unavailable(_payload: dict[str, Any]) -> Any:
         raise RuntimeError("plugin service is unavailable: companion.offer")
 
-    return SimpleNamespace(**dict.fromkeys(COMPANION_METHODS, unavailable))
+    return SimpleNamespace(available=lambda: False, **dict.fromkeys(COMPANION_METHODS, unavailable))

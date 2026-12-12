@@ -17,7 +17,8 @@ from itertools import chain
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.plugin_base import quote_in
+from core.sdk.address import is_group_scope
+from core.shared.text import quote_in
 
 from .. import topics as topics_mod
 from ..model import DAY, QUOTE_LIMIT, USAGES, Event, Note, new_note_id, text_limit
@@ -28,25 +29,24 @@ from .common import ENDED_KEEP_DAYS, PROMPT_VERSION, day_end, event_line, seq_of
 EXTRACT_KINDS = frozenset({"person.fact", "person.pref", "person.work", "group.fact", "group.work"})
 _SAME_NOTE    = 0.6
 _MAX_NOTES    = 30
-_KNOWN_NOTES  = 25
 _MAX_TOPICS   = 6
 
 SYSTEM = """你是{bot}。下面是你最近在{place}里的一段聊天记录（还有你帮人办事的经过），每条前面有编号 e<数字>。
 
 这份记忆是给以后的你用的：下次和这个人聊天、帮他办事时，哪些事不记下来就会忘，记得就能接得上。聊天记录本身会留着，可以再查，所以不用复述发生了什么，记的是以后用得上的那部分——这个人是什么样的人、他的情况和近况、他手头在做的事、他在意什么、你们之间的约定和梗、办事时他习惯怎么做；群里的话，还有这个群是什么样的、大家一起在做的事、常聊什么、群里的梗。
 
-已经记过的事在“已有记忆”里。同一件事又被提到，放进 same；说法变了（搬家了、换工作了、改主意了），放进 changed，写新的说法；只有真正新的事才放进 notes。没什么值得记的就都给空数组。
+已经记过的事在“已有记忆”里。同一件事又被提到，放进 same；说法变了（搬家了、换工作了、改主意了），放进 changed，写新的说法；用户明确说已完成或取消的事在 changed 里填 ended=true 和完成依据。一次性日程、待办与回执由 Pendo 管理，只摘录长期习惯和持续项目。只有真正新的事才放进 notes。没什么值得记的就都给空数组。
 
 每条都要给出处：source 是那条记录的编号，quote 是从那条原文里原样摘的一小段（不改字、不拼接，10 到 30 字）。关于某个人的事，出处必须是他本人说的话，或者你替他办的那件事。
 
 只输出一个 JSON 对象：
-{{"notes":[{{"kind":"person.fact","about":123,"text":"...","attribute":"","usage":"normal","until":"","source":"e12","quote":"..."}}],
+{{"notes":[{{"kind":"person.fact","about":"demo:123","text":"...","attribute":"","usage":"normal","until":"","source":"e12","quote":"..."}}],
  "same":[{{"id":"n...","source":"e15","quote":"..."}}],
  "changed":[{{"id":"n...","text":"新的说法","until":"","source":"e20","quote":"..."}}]{topics_shape}}}
 
 kind：person.fact 是关于这个人自己的事；person.work 是他手头在做的事：研究方向、在做的项目和做到了哪一步、常用的服务器和工具、一起做的人、要投的期刊和会议——下次帮他做事、聊到这些时你接得上，不用他再讲一遍；person.pref 是以后帮他办事还用得上的：固定的习惯和默认做法、他纠正过你的地方、办事时踩过的坑——某一次具体办了什么不用记，办事记录会留着；group.fact 是关于这个群的事，group.work 是这个群大家一起在做的事（这两种 about 都不填）。
-about 是那个人的 QQ 号（尖括号里的数字）。text 用你自己的话写成一句，不超过 40 字，写清是谁的事；原话里的条件和范围（在群里、某段时间、对某件事）照写，别写成笼统的说法。attribute 在这件事是住址、学校、专业、年级、工作、城市这类同一时间只有一个答案的属性时填属性名，否则留空。
-usage：normal 以后可以自然提起；tone 影响你和他说话的方式和分寸，不必说出来；avoid 是他不想被提起、或者说出来会让他难受的事，除非他自己提起，你不主动说。
+about 是尖括号里的完整用户标识（原样照填，包含通道前缀）。text 用你自己的话写成一句，不超过 40 字，写清是谁的事；原话里的条件和范围（在群里、某段时间、对某件事）照写，别写成笼统的说法。attribute 在这件事是住址、学校、专业、年级、工作、城市这类同一时间只有一个答案的属性时填属性名，否则留空。
+usage：normal 以后可以自然提起；tone 影响你和他说话的方式和分寸，不必说出来；avoid 是他本人明确要求避免主动提起的事，除非他自己提起，你不主动说。
 时间写成具体日期（每条记录前有日期和星期），不写“明天”“下周五”这类说法。until：这件事过了某一天就不再是眼下的事（行程、活动、考试、截止日期、约好的时间、有截止的项目）时，填那一天 YYYY-MM-DD，否则留空。{topics_rule}"""
 
 _TOPICS_SHAPE = """,
@@ -97,11 +97,11 @@ def build_messages(
     zone: ZoneInfo,
     today: str = "",
 ) -> list[dict[str, str]]:
-    place      = "这个群" if scope.startswith("g") else "这段私聊"
+    place      = "这个群" if is_group_scope(scope) else "这段私聊"
     lines      = [event_line(event, zone, bot_name) for event in batch]
     known_rows = [
         {"id": note.id, "about": note.subject, "kind": note.kind, "text": note.text}
-        for note in known[:_KNOWN_NOTES]
+        for note in known
     ]
     user = "\n\n".join(
         part
@@ -115,17 +115,14 @@ def build_messages(
         )
         if part
     )
-    group  = scope.startswith("g")
+    group  = is_group_scope(scope)
     system = SYSTEM.format(
         bot          = bot_name,
         place        = place,
         topics_shape = _TOPICS_SHAPE if group else "",
         topics_rule  = _TOPICS_RULE if group else "",
     )
-    return [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 def _cited(batch_by_seq: Mapping[int, Event], item: Mapping[str, Any]) -> tuple[Event | None, str]:
@@ -148,15 +145,12 @@ def _resolve_subject(
     """（类型，对象，可信度，来源），或者拒绝的原因。"""
 
     if kind.startswith("group."):
-        if not scope.startswith("g"):
+        if not is_group_scope(scope):
             return "group_note_outside_group"
         return kind, group_subject(scope), "reported", event.origin
-    try:
-        about = int(item.get("about") or 0)
-    except (TypeError, ValueError, OverflowError):
-        about = 0
+    about = item.get("about")
     # 关于某人的事，出处必须是他本人说的话，或者替他办的那件事。
-    if about <= 0 or about != event.user_id:
+    if not about or about != event.user_id:
         return "not_speaker"
     if event.kind == "message" and event.role != "user":
         return "not_speaker"
@@ -189,9 +183,7 @@ def parse(
     def touch(note: Note, event: Event, quote: str) -> None:
         sources = [*note.sources, _source(event)][-6:]
         changed = note.with_changes(
-            observed_at = max(note.observed_at, event.ts),
-            sources     = tuple(sources),
-            quote       = note.quote or quote,
+            observed_at=max(note.observed_at, event.ts), sources=tuple(sources), quote=quote
         )
         result.touched.append(changed)
 
@@ -233,15 +225,17 @@ def parse(
         if ends:
             data["ends_at"] = ends
         note = Note(
-            id             = new_note_id(),
-            kind           = kind,
-            scope          = scope,
-            subject        = subject,
-            text           = text,
-            data           = data,
-            origin         = origin,
-            confidence     = confidence,
-            usage          = usage if usage in USAGES else "normal",
+            id         = new_note_id(),
+            kind       = kind,
+            scope      = scope,
+            subject    = subject,
+            text       = text,
+            data       = data,
+            origin     = origin,
+            confidence = confidence,
+            usage      = usage
+            if usage in USAGES and (usage != "avoid" or event.origin == "user")
+            else "normal",
             sources        = (_source(event),),
             quote          = quote,
             created_at     = now,
@@ -281,13 +275,23 @@ def parse(
         previous = known.get(str(item.get("id") or ""))
         cited, failure = _cited(batch_by_seq, item)
         text = squash(item.get("text"))
-        if previous is None or cited is None or not text:
+        if previous is None or cited is None or (not text and item.get("ended") is not True):
             result.reject(failure or "unknown_note")
             continue
         old, event = previous, cited
         text = text[: text_limit(old.kind)]
         if old.subject.startswith("person:") and old.subject != _subject_of(event):
             result.reject("not_speaker")
+            continue
+        if item.get("ended") is True:
+            result.superseded.append(
+                old.with_changes(
+                    status      = "done",
+                    observed_at = event.ts,
+                    sources     = (*old.sources, _source(event))[-6:],
+                    quote       = squash(item.get("quote"))[:QUOTE_LIMIT],
+                )
+            )
             continue
         # 改口时日子按新的说法算：没给新日子就不再算有日子的事。
         ends = day_end(str(item.get("until") or ""), zone, said_at=event.ts) if zone else 0.0
@@ -312,7 +316,7 @@ def parse(
         result.superseded.append(old.with_changes(status="superseded", observed_at=now))
         result.added.append(new)
 
-    if scope.startswith("g"):
+    if is_group_scope(scope):
         _collect_topics(raw, batch_by_seq, result)
     return result
 
@@ -340,7 +344,7 @@ def known_notes(notes: Mapping[str, Note], scope: str, batch: Sequence[Event]) -
     """这一批里出现的人（和这个群）已有的有效笔记，给模型对照用。"""
 
     subjects = {_subject_of(event) for event in batch if event.user_id}
-    if scope.startswith("g"):
+    if is_group_scope(scope):
         subjects.add(group_subject(scope))
     return {
         note_id: note

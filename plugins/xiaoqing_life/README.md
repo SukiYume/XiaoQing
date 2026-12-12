@@ -50,12 +50,6 @@
 
 **梗图。** 在评论区找适合当反应表情的图片，用视觉模型判断是否安全。默认自动加入 `xiaoqing_chat` 的表情库，所有会话都能使用；把 `meme_auto_approve` 设为 `false` 后，要由管理员逐张启用。每次最多检查 `max_vision_per_session` 张，总数不超过 `max_memes`。
 
-**使用后的反馈。** 如果群友看到她用某个词条或表达后笑了、表示认同或跟着使用，就记一次认同；如果表示没懂，就记一次困惑。同一条回复里的同一个说法只评一次。
-
-- 认同多次后，它会成为小青的口头习惯，更常推荐使用。
-- 多次困惑且没有认同时，暂时不再推荐，但小青仍能听懂。
-- 程序只检查聊天插件这一轮提供的最近聊天，不保存聊天原文。每天的认同和困惑次数在 `/life stats` 中分别记为 `chat.said_ok` 和 `chat.said_confused`。
-
 ### 看视频和感受
 
 **看视频。** 小青可以读取视频详情、标签、弹幕和热评。真正看视频时，她按时间段读取内容：先取得 B 站字幕，包括 AI 字幕，再截取画面交给视觉模型描述；没有字幕的部分由 OpenAI 转写语音。
@@ -161,9 +155,9 @@
 - 取用内容时，聊天插件不提供任何用户 ID 或群号。
 - 群里还没确认的说法，只保存词本身和出现日期。至少两天都出现后，才会单独送去百度百科查询，不带上下文或会话信息。如果小青还没有在公开内容里见过，也不会把它放进 B 站搜索词。
 - 日志只保存 ID、数量、原因和错误类型，不保存外部原文。
-- `/life watch` 要让发起人在原会话查询进度，所以 `state.json` 的 `video_jobs` 会保存这条命令的用户 QQ 号和群号，最多 12 条。这项记录与朋友在聊天中请她看视频无关。
+- `/life watch` 要让发起人在原会话查询进度，所以 `state.json` 的 `video_jobs` 会保存这条命令的用户标识和群号，最多 12 条。这项记录与朋友在聊天中请她看视频无关。
 - `/xc 重置` 会删除当前会话的 `video_jobs` 记录，并更新 `state.json.bak`。群里会删除该群所有人的记录，私聊只删除本人在私聊中的记录。属于这个会话的 `/life watch` 如果还在运行，会先取消，也不会再写回记录；已经发出的消息无法撤回。`enabled` 关闭时也会清理。
-- 重置会保留不含 QQ 号和群号的视频经历，以及登录凭证中的管理员 QQ 号。后者由 `/life logout` 删除。`state.json.corrupt` 无法可靠地按会话拆分，所以也会保留，**里面可能仍有已重置会话的 QQ 号或群号**。
+- 重置会保留不含用户标识和群号的视频经历，以及登录凭证中的管理员用户标识。后者由 `/life logout` 删除。`state.json.corrupt` 无法可靠地按会话拆分，所以也会保留，**里面可能仍有已重置会话的用户标识或群号**。
 
 ---
 
@@ -173,18 +167,14 @@
 2. 配置 `reasoning` 模型路由，也就是上网和整理时依次尝试的模型列表。没有配置时，小青不会产生经历，只记录“模型未配置”，过一段时间再试。
 3. 如果要处理梗图、视频画面或语音，再配置对应路由：
 
+下面的路由引用 `config/config.json.example` 中的 `ai.models` 和 `ai.chains`。主备顺序统一在 `ai.chains` 修改，单个任务也可以直接指定模型名或候选列表。
+
 ```json
 {
   "plugins": {
     "xiaoqing_life": {
       "enabled": true,
-      "ai": {
-        "routes": {
-          "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
-          "vision":    ["gpt-terra", "glm-4.6v"],
-          "transcription": ["gpt-transcribe"]
-        }
-      }
+      "ai": {"routes": {"reasoning": "general", "vision": "vision", "transcription": "gpt-transcribe"}}
     }
   }
 }
@@ -196,7 +186,7 @@
 | 读取视频画面或音频 | 在 PATH 中提供 `ffmpeg` 和 `ffprobe`。缺少时，只读字幕和文字 |
 | 语音转写 | `transcription` 路由，使用统一 AI 能力的 OpenAI 兼容 `/audio/transcriptions` 接口 |
 
-要启用语音转写，在主配置的 `ai.models` 中加入 `"gpt-transcribe": {"provider": "openai", "model": "gpt-transcribe", "modalities": ["audio"]}`。再在本插件的 `ai.routes` 中加入 `"transcription": ["gpt-transcribe"]`。它会使用 `secrets.ai.providers.openai.api_key`、供应商地址和代理。示例配置已包含此路由。
+要启用语音转写，在主配置的 `ai.models` 中加入 `"gpt-transcribe": {"provider": "openai", "modalities": ["audio"]}`。再在本插件的 `ai.routes` 中加入 `"transcription": "gpt-transcribe"`。它会使用 `secrets.ai.providers.openai.api_key`、供应商地址和代理。示例配置已包含此路由。
 
 ### 配置字段
 
@@ -258,9 +248,7 @@
 3. 没有视频时，再依次检查她自己的上网次数、模型调用次数、最近的上网时长，以及作息中是否含 `no_browse` 关键词。
 4. 最后检查是否还在上次活动的模拟时段、两次上网的间隔、失败后的等待时间，以及这次是否随机选择上网。如果刚选出一个朋友在聊的话题，并且 `bili_search` 开着，就跳过随机选择。
 
-允许上网后，从继续小课题、看热榜、按兴趣搜索、整理作品和查词中选择。这里不用模型，而是给每种活动打分，再根据分数随机选择。分数和理由会保存，可以用 `/life status` 查看。
-
-同一个课题刚查过时是 18 分，每过一天增加 14 分，3 天后达到 60 分，不再增加。热榜通常是 40 分，按兴趣搜索是 35–43 分，其他规则还会加减分。醒来两小时内，继续课题额外加 6 分。所以，同一个课题一天最多查一次，通常隔一两天再查，最长隔 3 天。按默认每天 5 次上网，查课题约占一到两成。
+允许上网后，规划器从当下具备条件的活动中随机选一种，再选择具体来源或材料。同一课题每天最多续查一次，连续两次查空后暂停。来源故障计入失败退避。
 
 ---
 
@@ -296,10 +284,8 @@
 - 各类活动做了多少次、结果怎样；研究轮数和要点数；小课题开始、完成和核实的次数；查词找到多少次。
 - 聊天使用这些内容的次数。`chat.life` 是提供了经历等素材的轮数，`chat.heart` 是提供了心得的轮数。
 - 新经历总数 `experience`，以及其中符合核心兴趣的数量 `experience.core`。
-- 小青提起经历或小课题的次数 `chat.life_used`。只有连续说出标题里的 4 个字才计数，所以换一种说法时可能统计不到，这是最少次数。
-- 说起素材后有人开口的次数 `chat.life_judged`，以及其中有人接话的次数 `chat.life_engaged`。
-- 作为比较，`chat.reply_judged` 和 `chat.reply_engaged` 用同样的方法统计小青全部回复。每条回复只判断一次。
-- 群友对使用过的词条和表达表示认同或没听懂的次数，分别是 `chat.said_ok` 和 `chat.said_confused`。
+- 续查一轮并解析出结果时计入 `thread_continue.rounds`，经过校验的新发现计入 `thread_continue.findings`。观测站将缺少研究计数的历史日期标为采集不全。
+- 群聊中同一个生词在两个生活日出现后才进入百科待查队列。私聊词汇仅在当前会话使用。
 - 模型调用按用途统计：小青自己的用 `llm_calls`，朋友请她看的视频用 `watch.llm_calls`，`/life watch … all` 用 `watch.forced_calls`。最后一项不受每日次数限制。
 
 每次到新的一天，日志还会写一行 `daily_summary`，前一天的次数放在 `counts.<项>` 中。
@@ -373,7 +359,7 @@ ffmpeg 不直接连接 B 站，而是通过只有本机能访问的一次性 Ran
 
 `/life login` 只登录扫码授权的那一个 B 站账号，**只读取内容**。读取接口都使用 GET，不调用评论、点赞、投币、收藏、关注、弹幕、私信或退出登录接口。
 
-凭证、二维码链接和 `qrcode_key` 不会写入日志、状态、命令回复或提示词。凭证保存在 `data/xiaoqing_life/secrets/bilibili.json`。里面还记着发起登录的管理员 QQ 号，用于提醒登录失效。目录会限制访问权限，文件使用 0600 权限并一次完整写入。它不与其他插件数据一起保存，也不进入备份。
+凭证、二维码链接和 `qrcode_key` 不会写入日志、状态、命令回复或提示词。凭证保存在 `data/xiaoqing_life/secrets/bilibili.json`。里面还记着发起登录的管理员用户标识，用于提醒登录失效。目录会限制访问权限，文件使用 0600 权限并一次完整写入。它不与其他插件数据一起保存，也不进入备份。
 
 如果 B 站返回 `code -101`，表示凭证失效，以后不再附带 Cookie。在下一次上网结束时，小青会私聊提醒发起登录的管理员一次。`/life logout` 只删除本机的凭证文件，不会让 B 站账号在其他地方退出。
 
@@ -391,11 +377,11 @@ ffmpeg 不直接连接 B 站，而是通过只有本机能访问的一次性 Ran
 | 日记和周记 | `journal.json`，保留 8 周 |
 | 触动、心得和念头 | `resonances.json`（触动保留 90 天）、`growth.json`（睡前留下的心得和念头） |
 | 梗图 | `memes.json` 与 `memes/<sha256>.<ext>` |
-| 当前状态和统计 | `state.json`。朋友请求的视频在 `watch_requests`，群里没确认的词和出现日期在 `group_words`。交给聊天、等着看小青有没有说起的内容标题记在 `shown`，保留两小时；已判断有没有人接话的回复只保存文本指纹，记在 `judged_replies` |
+| 当前状态和统计 | `state.json` 保存视频请求、群聊生词的出现日期、查询队列和每日运行计数。 |
 | 旅行明信片 | `travel/<日期>/`，包括当天的图片 `1.webp`、`2.webp` 和手记 `entry.json` |
 | B 站登录凭证 | `secrets/bilibili.json`，不和其他集合一起保存，也不进入备份，见上方 [B 站登录](#b-站登录) |
 
-除 B 站凭证和旅行明信片以外，上表的 JSON 数据都会一次完整写入，并保留 `.bak`。主文件损坏时读取备份。如果两个都损坏，把旧文件改名为 `.corrupt` 保存，再从空数据开始。`state.json.corrupt` 可能含有多个会话的 QQ 号和群号，`/xc 重置` 不会删除它。
+除 B 站凭证和旅行明信片以外，上表的 JSON 数据都会一次完整写入，并保留 `.bak`。主文件损坏时读取备份。如果两个都损坏，把旧文件改名为 `.corrupt` 保存，再从空数据开始。`state.json.corrupt` 可能含有多个会话的用户标识和群号，`/xc 重置` 不会删除它。
 
 ---
 
@@ -440,7 +426,7 @@ python -m plugins.xiaoqing_life.website --port 13002
 ## 测试
 
 ```bash
-python -m pytest tests/plugins/xiaoqing_life tests/core/test_app_life_capabilities.py -q
+python -m pytest tests/plugins/xiaoqing_life tests/core/test_app_plugin_capabilities.py -q
 python -m pytest tests/plugins/xiaoqing_chat/test_xiaoqing_chat_proactive_life.py tests/plugins/xiaoqing_chat/test_xiaoqing_chat_watch_requests.py -q
 ```
 

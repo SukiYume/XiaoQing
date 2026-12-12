@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from core import atomic_store
+from core.shared import atomic_store
 
 
 def fail_replace_onto(monkeypatch: pytest.MonkeyPatch, filename: str, message: str) -> None:

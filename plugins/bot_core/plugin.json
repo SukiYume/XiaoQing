@@ -3,8 +3,19 @@
   "version": "0.5.0",
   "description": "XiaoQing Bot 核心管理插件：提供帮助、重启提示、插件管理、群消息控制、配置管理和性能监控等核心功能",
   "author": "XiaoQing Bot Team",
-  "capabilities": ["secret_admin"],
+  "capabilities": ["secret_admin", "identity_link"],
   "commands": [
+    {
+      "name": "link", "triggers": ["link"], "contexts": ["private"], "effect": "write",
+      "help": "绑定同一人的平台账号，绑定后共享主账号的全部权限。认领码 10 分钟内有效。",
+      "usage": "/link [code|status|<认领码> [--merge]]",
+      "examples": ["/link", "/link status"], "invalid_examples": ["/link code extra"]
+    },
+    {
+      "name": "unlink", "triggers": ["unlink"], "contexts": ["private"], "effect": "delete",
+      "help": "解除当前平台账号的自助绑定，已合并数据留在主账号。",
+      "usage": "/unlink", "examples": ["/unlink"], "invalid_examples": ["/unlink other"]
+    },
     {
       "name": "help",
       "triggers": ["help", "h", "帮助", "commands", "命令目录", "catalog"],

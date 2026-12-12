@@ -7,8 +7,8 @@ import logging
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import TYPE_CHECKING, Any
 
-from core.log import LogEvent
-from core.public_errors import log_public_error
+from core.sdk.public_errors import log_public_error
+from core.shared.log import LogEvent
 
 if TYPE_CHECKING:
     from .runtime_state import ChatRuntime
@@ -20,13 +20,7 @@ from .runtime_state import get_state as _state
 log = logging.getLogger(__name__)
 
 _SINGLEFLIGHT_BG_TASK_KINDS = frozenset(
-    {
-        "daily_life",
-        "expression_learn",
-        "media_refine",
-        "reflection",
-        "review_push",
-    }
+    {"daily_life", "expression_learn", "media_refine", "reflection", "review_push"}
 )
 
 
@@ -69,11 +63,7 @@ def _cancel_pending_task(task: asyncio.Task[Any] | None, *, kind: str) -> None:
 
 
 def _track_bg_task(
-    context: Any,
-    task: asyncio.Task[None],
-    *,
-    name: str,
-    singleflight_key: str | None = None,
+    context: Any, task: asyncio.Task[None], *, name: str, singleflight_key: str | None = None
 ) -> None:
     state = _state()
     tracked = state.add_bg_task(task, key=singleflight_key)
@@ -85,11 +75,7 @@ def _track_bg_task(
         except asyncio.CancelledError:
             return
         except Exception as exc:
-            log_public_error(
-                context,
-                exc,
-                component=f"xiaoqing_chat.bg_task.{name}",
-            )
+            log_public_error(context, exc, component=f"xiaoqing_chat.bg_task.{name}")
 
     task.add_done_callback(_done)
     if not tracked:
@@ -106,12 +92,7 @@ def spawn_bg_task(context: Any, coro, *, name: str) -> None:
     task = create_task_safely(coro)
     if task is None:
         return
-    _track_bg_task(
-        context,
-        task,
-        name             = name,
-        singleflight_key = singleflight_key,
-    )
+    _track_bg_task(context, task, name=name, singleflight_key=singleflight_key)
 
 
 _media_registry_flush_tasks: dict[str, asyncio.Task[Any]] = {}

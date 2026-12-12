@@ -30,10 +30,6 @@ class BaikeEntry:
     meaning: str
 
 
-def _is_slang(desc: str, abstract: str) -> bool:
-    return any(marker in desc or marker in abstract for marker in _SLANG_MARKERS)
-
-
 async def _card(fetch: Fetcher, term: str, source: str) -> dict[str, Any] | None:
     """词条卡片接口的返回；查不到（空结构）是 None，请求出错抛 ``SourceError``。"""
 
@@ -68,7 +64,7 @@ async def lookup(fetch: Fetcher, term: str, blocked: Iterable[str]) -> BaikeEntr
     desc     = clean_text(payload.get("desc"), 80)
     abstract = clean_text(payload.get("abstract"), 300)
     title    = clean_text(payload.get("title"), 30)
-    if not title or not _is_slang(desc, abstract):
+    if not title or not any(marker in desc or marker in abstract for marker in _SLANG_MARKERS):
         return None
     meaning = (abstract or desc)[:120]
     if is_blocked(" ".join((title, meaning)), blocked):

@@ -14,13 +14,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from core.bounded_http import HttpStatusError
-from core.message import PluginRequest
-from core.plugin_execution import PluginExecutionGate, PluginExecutionPolicy, PluginExecutionTimeout
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.runtime.plugin_execution import PluginExecutionGate, PluginExecutionPolicy
+from core.sdk.execution import PluginExecutionTimeout
+from core.sdk.message import PluginRequest
+from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
+from core.shared.bounded_http import HttpStatusError
 from plugins.ads_paper import main as ads_main
 from plugins.ads_paper.scix_client import SciXClient, SearchPage
 from plugins.ads_paper.storage import PaperStorage
+from tests.helpers import private_scope
 from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.http import (
@@ -28,8 +30,9 @@ from tests.helpers.http import (
     QueuedAiohttpSession,
     aiohttp_json_response,
     aiohttp_text_response,
+    json_session,
 )
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import settings_context
 
 CLAY = {
     "bibcode"       : "2018NatAs...2..206B",
@@ -92,6 +95,10 @@ def _search_response(*docs: Any, total: int | None = None, **extra: Any) -> Aioh
     return aiohttp_json_response({"response": {"numFound": found, "docs": list(docs)}, **extra})
 
 
+def _search_session(*docs, **options):
+    return QueuedAiohttpSession(_search_response(*docs, **options))
+
+
 class _RoutedSession:
     """按请求内容应答的 HTTP 会话，供并发发出多个请求的命令使用。"""
 
@@ -112,15 +119,13 @@ def _context(tmp_path: Path, session: Any, *, token: str = "test-token", ai: Any
     secrets = {"ads_token": token} if token else {}
     return cast(
         Any,
-        with_settings_reader(
-            SimpleNamespace(
-                secrets      = {"plugins": {"ads_paper": secrets}},
-                state        = {},
-                data_dir     = tmp_path,
-                http_session = session,
-                request_id   = None,
-                capabilities=SimpleNamespace(ai=ai),
-            )
+        settings_context(
+            secrets      = {"plugins": {"ads_paper": secrets}},
+            state        = {},
+            data_dir     = tmp_path,
+            http_session = session,
+            request_id   = None,
+            capabilities=SimpleNamespace(ai=ai),
         ),
     )
 
@@ -148,9 +153,8 @@ def _queries(session: Any) -> list[str]:
 # ──────────────────── 检索 ────────────────────
 
 
-@pytest.mark.asyncio
-async def test_search_reports_total_page_and_each_paper_with_scix_links(tmp_path: Path) -> None:
-    session = QueuedAiohttpSession(_search_response(CLAY, TALK, total=108))
+async def test_search_reports_total_page_and_each_paper_with_scix_links(tmp_path):
+    session = _search_session(CLAY, TALK, total=108)
     context = _context(tmp_path, session)
 
     text, result = await _paper(context, "search bibstem:NatAs Mars")
@@ -178,9 +182,8 @@ async def test_search_reports_total_page_and_each_paper_with_scix_links(tmp_path
     assert outcome.next_command in text
 
 
-@pytest.mark.asyncio
-async def test_search_options_select_page_size_page_and_order(tmp_path: Path) -> None:
-    session = QueuedAiohttpSession(_search_response(CLAY, total=12))
+async def test_search_options_select_page_size_page_and_order(tmp_path):
+    session = _search_session(CLAY, total=12)
     context = _context(tmp_path, session)
 
     text, result = await _paper(
@@ -196,9 +199,8 @@ async def test_search_options_select_page_size_page_and_order(tmp_path: Path) ->
     assert (result.command_outcome.has_more, result.command_outcome.next_command) == (False, "")
 
 
-@pytest.mark.asyncio
-async def test_next_page_command_keeps_the_options_of_the_current_page(tmp_path: Path) -> None:
-    session = QueuedAiohttpSession(_search_response(TALK, total=40))
+async def test_next_page_command_keeps_the_options_of_the_current_page(tmp_path):
+    session = _search_session(TALK, total=40)
     context = _context(tmp_path, session)
 
     _text, result = await _paper(context, "search mars --rows 5 --sort date --abs --hl")
@@ -208,7 +210,6 @@ async def test_next_page_command_keeps_the_options_of_the_current_page(tmp_path:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "args",
     [
@@ -222,11 +223,15 @@ async def test_next_page_command_keeps_the_options_of_the_current_page(tmp_path:
         "search mars --verbose",
         "search --rows 5",
         "cite 2018NatAs...2..206B --format word",
+        'cite-network 2026ApJ...001..001A" OR *:*',
+        "related 2026ApJ...001..001A*",
+        "summarize citations(bibcode:2026ApJ...001..001A)",
+        "cite-network 2018NatAs...2..206B 2021NatAs...5...63L",
+        "abstract " + " ".join(f"24{index:02d}.12345" for index in range(1, 10)),
+        "cite-network",
     ],
 )
-async def test_malformed_options_are_reported_without_calling_scix(
-    tmp_path: Path, args: str
-) -> None:
+async def test_invalid_arguments_are_reported_without_calling_scix(tmp_path, args: str):
     session = QueuedAiohttpSession()
 
     text, _result = await _paper(_context(tmp_path, session), args)
@@ -235,8 +240,7 @@ async def test_malformed_options_are_reported_without_calling_scix(
     assert session.requests == []
 
 
-@pytest.mark.asyncio
-async def test_search_without_matches_is_a_completed_empty_result(tmp_path: Path) -> None:
+async def test_search_without_matches_is_a_completed_empty_result(tmp_path):
     session = QueuedAiohttpSession(_search_response(), _search_response(total=12))
     context = _context(tmp_path, session)
     query   = '"Nature Astronomy planetary science"'
@@ -252,11 +256,8 @@ async def test_search_without_matches_is_a_completed_empty_result(tmp_path: Path
     assert (past_out.command_outcome.has_more, past_out.command_outcome.next_command) == (False, "")
 
 
-@pytest.mark.asyncio
-async def test_free_text_commands_preserve_quotes_backslashes_and_spacing(
-    tmp_path: Path,
-) -> None:
-    session = QueuedAiohttpSession(_search_response({"title": "ok"}))
+async def test_free_text_commands_preserve_quotes_backslashes_and_spacing(tmp_path):
+    session = _search_session({"title": "ok"})
     context = _context(tmp_path, session)
     query   = r'"fast radio burst" -3σ  C:\papers'
 
@@ -269,13 +270,12 @@ async def test_free_text_commands_preserve_quotes_backslashes_and_spacing(
     note_text = (await _paper(context, f"note 2401.12345 {content}"))[0]
 
     assert "已添加笔记" in note_text
-    notes = context.state["paper_storage"].get_paper_notes("2401.12345", 10001)
+    notes = context.state["paper_storage"].get_paper_notes("2401.12345", "qq:10001")
     assert notes[0]["content"] == content
 
 
-@pytest.mark.asyncio
-async def test_author_search_escapes_the_name_and_lists_newest_first(tmp_path: Path) -> None:
-    session = QueuedAiohttpSession(_search_response(CLAY, total=30))
+async def test_author_search_escapes_the_name_and_lists_newest_first(tmp_path):
+    session = _search_session(CLAY, total=30)
     context = _context(tmp_path, session)
 
     _text, result = await _paper(context, r'author  A\B"C  --rows 5')
@@ -286,22 +286,17 @@ async def test_author_search_escapes_the_name_and_lists_newest_first(tmp_path: P
     assert result.command_outcome.next_command == r'/paper author A\B"C --page 2 --rows 5'
 
 
-@pytest.mark.asyncio
-async def test_search_highlights_show_matching_sentences_from_abstract_and_body(
-    tmp_path: Path,
-) -> None:
-    session = QueuedAiohttpSession(
-        _search_response(
-            {**RADAR, "id": "19738644"},
-            {**CLAY, "id": "7"},
-            highlighting={
-                "19738644": {
-                    "abstract": ["extent of <em>subglacial water</em> in this region"],
-                    "body"    : ["used to detect <em>subglacial water.</em> East Antarctica"],
-                },
-                "7": {},
+async def test_search_highlights_show_matching_sentences_from_abstract_and_body(tmp_path):
+    session = _search_session(
+        {**RADAR, "id": "19738644"},
+        {**CLAY, "id": "7"},
+        highlighting={
+            "19738644": {
+                "abstract": ["extent of <em>subglacial water</em> in this region"],
+                "body"    : ["used to detect <em>subglacial water.</em> East Antarctica"],
             },
-        )
+            "7": {},
+        },
     )
 
     text, _result = await _paper(
@@ -358,10 +353,7 @@ def _abstract_session(*, europe_pmc_status: int = 200) -> _RoutedSession:
     return _RoutedSession(respond)
 
 
-@pytest.mark.asyncio
-async def test_abstract_command_fills_missing_abstracts_from_public_sources(
-    tmp_path: Path,
-) -> None:
+async def test_abstract_command_fills_missing_abstracts_from_public_sources(tmp_path):
     session = _abstract_session()
     context = _context(tmp_path, session)
 
@@ -400,10 +392,7 @@ async def test_abstract_command_fills_missing_abstracts_from_public_sources(
     assert "Authorization" not in by_host["www.ebi.ac.uk"]["headers"]
 
 
-@pytest.mark.asyncio
-async def test_a_failing_public_source_only_leaves_that_paper_without_abstract(
-    tmp_path: Path,
-) -> None:
+async def test_a_failing_public_source_only_leaves_that_paper_without_abstract(tmp_path):
     session = _abstract_session(europe_pmc_status=503)
 
     text, result = await _paper(
@@ -416,8 +405,7 @@ async def test_a_failing_public_source_only_leaves_that_paper_without_abstract(
     assert result.command_outcome.state == "completed"
 
 
-@pytest.mark.asyncio
-async def test_search_with_abstracts_appends_an_excerpt_and_its_source(tmp_path: Path) -> None:
+async def test_search_with_abstracts_appends_an_excerpt_and_its_source(tmp_path):
     session = _abstract_session()
 
     text, _result = await _paper(_context(tmp_path, session), "search mars --abs")
@@ -429,16 +417,12 @@ async def test_search_with_abstracts_appends_an_excerpt_and_its_source(tmp_path:
 
     long_paper = {**TALK, "abstract": "sentence " * 200}
     long_text  = (
-        await _paper(
-            _context(tmp_path, QueuedAiohttpSession(_search_response(long_paper))),
-            "search mars --abs",
-        )
+        await _paper(_context(tmp_path, _search_session(long_paper)), "search mars --abs")
     )[0]
     [excerpt] = [line for line in long_text.splitlines() if "📝" in line]
     assert excerpt.endswith("…") and excerpt.count("sentence") < 60
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("paper_id", "identifier"),
     [
@@ -460,9 +444,9 @@ async def test_search_with_abstracts_appends_an_excerpt_and_its_source(tmp_path:
     ],
 )
 async def test_every_supported_identifier_form_is_looked_up_by_scix_identifier(
-    tmp_path: Path, paper_id: str, identifier: str
-) -> None:
-    session = QueuedAiohttpSession(_search_response())
+    tmp_path, paper_id: str, identifier: str
+):
+    session = _search_session()
 
     text, _result = await _paper(_context(tmp_path, session), f"cite-network {paper_id}")
 
@@ -470,31 +454,7 @@ async def test_every_supported_identifier_form_is_looked_up_by_scix_identifier(
     assert f"SciX 未收录：{identifier}" in text
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "args",
-    [
-        'cite-network 2026ApJ...001..001A" OR *:*',
-        "related 2026ApJ...001..001A*",
-        "summarize citations(bibcode:2026ApJ...001..001A)",
-        "cite-network 2018NatAs...2..206B 2021NatAs...5...63L",
-        "abstract " + " ".join(f"24{index:02d}.12345" for index in range(1, 10)),
-        "cite-network",
-    ],
-)
-async def test_unrecognized_or_excess_identifiers_never_reach_the_query(
-    tmp_path: Path, args: str
-) -> None:
-    session = QueuedAiohttpSession()
-
-    text, _result = await _paper(_context(tmp_path, session), args)
-
-    assert text.startswith("❌")
-    assert session.requests == []
-
-
-@pytest.mark.asyncio
-async def test_preprint_identifier_resolves_to_the_published_record(tmp_path: Path) -> None:
+async def test_preprint_identifier_resolves_to_the_published_record(tmp_path):
     session = QueuedAiohttpSession(
         _search_response(RADAR),
         aiohttp_json_response({"export": " @ARTICLE{2021NatAs...5...63L, title={Radar}} "}),
@@ -525,8 +485,7 @@ async def test_preprint_identifier_resolves_to_the_published_record(tmp_path: Pa
 # ──────────────────── 引用、网络、相关、统计、期刊 ────────────────────
 
 
-@pytest.mark.asyncio
-async def test_cite_exports_several_papers_in_the_requested_format(tmp_path: Path) -> None:
+async def test_cite_exports_several_papers_in_the_requested_format(tmp_path):
     export = aiohttp_json_response({"msg": "Retrieved 2 abstracts", "export": "\\bibitem{a}\n"})
     # 导出端点返回合法 JSON 却不附 Content-Type。
     del export.headers["Content-Type"]
@@ -544,10 +503,7 @@ async def test_cite_exports_several_papers_in_the_requested_format(tmp_path: Pat
     assert "SciX 未收录：2099ApJ...999..999Z" in text
 
 
-@pytest.mark.asyncio
-async def test_cite_network_reports_true_totals_and_most_cited_neighbours(
-    tmp_path: Path,
-) -> None:
+async def test_cite_network_reports_true_totals_and_most_cited_neighbours(tmp_path):
     def respond(_url: str, kwargs: dict[str, Any]) -> AiohttpResponse:
         query = kwargs["params"]["q"]
         if query.startswith("citations("):
@@ -571,10 +527,7 @@ async def test_cite_network_reports_true_totals_and_most_cited_neighbours(
     assert "/paper search references(" not in text
 
 
-@pytest.mark.asyncio
-async def test_related_ranks_by_text_similarity_and_excludes_the_paper_itself(
-    tmp_path: Path,
-) -> None:
+async def test_related_ranks_by_text_similarity_and_excludes_the_paper_itself(tmp_path):
     session = QueuedAiohttpSession(_search_response(RADAR), _search_response(CLAY, total=9000))
 
     text, _result = await _paper(_context(tmp_path, session), "related 2021NatAs...5...63L")
@@ -585,10 +538,7 @@ async def test_related_ranks_by_text_similarity_and_excludes_the_paper_itself(
     assert CLAY["title"][0] in text
 
 
-@pytest.mark.asyncio
-async def test_stats_profiles_a_query_by_citations_year_type_journal_and_keyword(
-    tmp_path: Path,
-) -> None:
+async def test_stats_profiles_a_query_by_citations_year_type_journal_and_keyword(tmp_path):
     facets = {
         "year"              : ["2024", 8, "2017", 4, "2025", 6],
         "doctype_facet_hier": [
@@ -634,8 +584,7 @@ async def test_stats_profiles_a_query_by_citations_year_type_journal_and_keyword
     assert result.command_outcome.state == "completed"
 
 
-@pytest.mark.asyncio
-async def test_stats_without_matches_reports_the_empty_query(tmp_path: Path) -> None:
+async def test_stats_without_matches_reports_the_empty_query(tmp_path):
     def respond(_url: str, kwargs: dict[str, Any]) -> AiohttpResponse:
         name = kwargs["params"].get("facet.field", "")
         return _search_response(total=0, facet_counts={"facet_fields": {name: []}}, stats={})
@@ -646,8 +595,7 @@ async def test_stats_without_matches_reports_the_empty_query(tmp_path: Path) -> 
     assert "共" not in text
 
 
-@pytest.mark.asyncio
-async def test_journal_lookup_lists_bibstems_for_a_name(tmp_path: Path) -> None:
+async def test_journal_lookup_lists_bibstems_for_a_name(tmp_path):
     session = QueuedAiohttpSession(
         aiohttp_json_response(
             {
@@ -676,8 +624,7 @@ async def test_journal_lookup_lists_bibstems_for_a_name(tmp_path: Path) -> None:
 # ──────────────────── AI 摘要与每日推荐 ────────────────────
 
 
-@pytest.mark.asyncio
-async def test_summary_feeds_the_resolved_abstract_to_the_core_ai_route(tmp_path: Path) -> None:
+async def test_summary_feeds_the_resolved_abstract_to_the_core_ai_route(tmp_path):
     captured: dict[str, Any] = {}
 
     class AI:
@@ -702,10 +649,7 @@ async def test_summary_feeds_the_resolved_abstract_to_the_core_ai_route(tmp_path
     assert "统一摘要" in text and "arXiv 预印本" in text
 
 
-@pytest.mark.asyncio
-async def test_summary_without_ai_or_with_failing_ai_shows_the_original_abstract(
-    tmp_path: Path,
-) -> None:
+async def test_summary_without_ai_or_with_failing_ai_shows_the_original_abstract(tmp_path):
     class BrokenAI:
         async def complete(self, _route, _messages):
             raise RuntimeError("model down")
@@ -713,12 +657,10 @@ async def test_summary_without_ai_or_with_failing_ai_shows_the_original_abstract
     paper = {**CLAY, "abstract": "Clays formed in short warm periods."}
 
     plain, _result = await _paper(
-        _context(tmp_path, QueuedAiohttpSession(_search_response(paper))),
-        "summarize 2018NatAs...2..206B",
+        _context(tmp_path, _search_session(paper)), "summarize 2018NatAs...2..206B"
     )
     failed, _result = await _paper(
-        _context(tmp_path, QueuedAiohttpSession(_search_response(paper)), ai=BrokenAI()),
-        "summarize 2018NatAs...2..206B",
+        _context(tmp_path, _search_session(paper), ai=BrokenAI()), "summarize 2018NatAs...2..206B"
     )
 
     assert "Clays formed in short warm periods." in plain
@@ -726,9 +668,8 @@ async def test_summary_without_ai_or_with_failing_ai_shows_the_original_abstract
     assert PUBLIC_ERROR_PREFIX in failed and "model down" not in failed
 
 
-@pytest.mark.asyncio
-async def test_summary_says_so_when_no_public_abstract_exists(tmp_path: Path) -> None:
-    session = QueuedAiohttpSession(_search_response(TALK))
+async def test_summary_says_so_when_no_public_abstract_exists(tmp_path):
+    session = _search_session(TALK)
 
     text, _result = await _paper(_context(tmp_path, session), "summarize 2022EPSC...16..198F")
 
@@ -736,8 +677,7 @@ async def test_summary_says_so_when_no_public_abstract_exists(tmp_path: Path) ->
     assert len(session.requests) == 1
 
 
-@pytest.mark.asyncio
-async def test_daily_reads_topics_off_the_event_loop_thread(tmp_path: Path) -> None:
+async def test_daily_reads_topics_off_the_event_loop_thread(tmp_path):
     threads: dict[str, int] = {}
 
     class Storage(PaperStorage):
@@ -746,10 +686,12 @@ async def test_daily_reads_topics_off_the_event_loop_thread(tmp_path: Path) -> N
             return super().get_topics(user_id)
 
     (tmp_path / "research_topics.json").write_text(
-        json.dumps({"keywords": [{"value": "LLM", "user": 1}, {"value": "agents", "user": 1}]}),
+        json.dumps(
+            {"keywords": [{"value": "LLM", "user": "qq:1"}, {"value": "agents", "user": "qq:1"}]}
+        ),
         encoding="utf-8",
     )
-    session                        = QueuedAiohttpSession(_search_response())
+    session                        = _search_session()
     context                        = _context(tmp_path, session)
     context.state["paper_storage"] = Storage(tmp_path)
 
@@ -768,7 +710,6 @@ async def test_daily_reads_topics_off_the_event_loop_thread(tmp_path: Path) -> N
 # ──────────────────── 错误边界 ────────────────────
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
     [
@@ -778,17 +719,14 @@ async def test_daily_reads_topics_off_the_event_loop_thread(tmp_path: Path) -> N
         {"response": {"docs": []}},
     ],
 )
-async def test_invalid_service_payload_is_an_error_instead_of_empty_results(
-    tmp_path: Path, payload: Any
-) -> None:
-    session = QueuedAiohttpSession(aiohttp_json_response(payload))
+async def test_invalid_service_payload_is_an_error_instead_of_empty_results(tmp_path, payload: Any):
+    session = json_session(payload)
 
     with pytest.raises(ValueError):
         await _paper(_context(tmp_path, session), "search FRB")
 
 
-@pytest.mark.asyncio
-async def test_search_timeout_reaches_command_error_boundary(tmp_path: Path) -> None:
+async def test_search_timeout_reaches_command_error_boundary(tmp_path):
     class TimeoutSession:
         def request(self, *_args, **_kwargs):
             raise TimeoutError
@@ -797,19 +735,14 @@ async def test_search_timeout_reaches_command_error_boundary(tmp_path: Path) -> 
         await _paper(_context(tmp_path, TimeoutSession()), "search FRB")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [
-        (400, "检索式"),
-        (401, "https://scixplorer.org/user/settings/token"),
-        (429, "额度"),
-    ],
+    [(400, "检索式"), (401, "https://scixplorer.org/user/settings/token"), (429, "额度")],
 )
 async def test_scix_statuses_the_caller_can_act_on_get_their_own_reply(
-    tmp_path: Path, status: int, expected: str
-) -> None:
-    session = QueuedAiohttpSession(aiohttp_json_response({"error": "nope"}, status=status))
+    tmp_path, status: int, expected: str
+):
+    session = json_session({"error": "nope"}, status=status)
 
     text, result = await _paper(_context(tmp_path, session), "search ((mars")
 
@@ -818,18 +751,14 @@ async def test_scix_statuses_the_caller_can_act_on_get_their_own_reply(
     assert not text.startswith(PUBLIC_ERROR_PREFIX)
 
 
-@pytest.mark.asyncio
-async def test_other_scix_statuses_are_public_errors(tmp_path: Path) -> None:
-    session = QueuedAiohttpSession(aiohttp_json_response({}, status=503))
+async def test_other_scix_statuses_are_public_errors(tmp_path):
+    session = json_session({}, status=503)
 
     with pytest.raises(HttpStatusError):
         await _paper(_context(tmp_path, session), "search mars")
 
 
-@pytest.mark.asyncio
-async def test_remote_commands_need_a_token_while_help_and_local_data_do_not(
-    tmp_path: Path,
-) -> None:
+async def test_remote_commands_need_a_token_while_help_and_local_data_do_not(tmp_path):
     session = QueuedAiohttpSession()
     context = _context(tmp_path, session, token="")
 
@@ -845,10 +774,9 @@ async def test_remote_commands_need_a_token_while_help_and_local_data_do_not(
     assert session.requests == []
 
 
-@pytest.mark.asyncio
 async def test_local_resource_commands_share_one_user_lifecycle_and_reject_bad_mutations(
-    tmp_path: Path,
-) -> None:
+    tmp_path,
+):
     """所有本地资源都从真实 ``handle`` 入口完成增查错删闭环。"""
 
     context = _context(tmp_path, object(), token="")
@@ -895,7 +823,7 @@ async def test_local_resource_commands_share_one_user_lifecycle_and_reject_bad_m
     assert storage_instance.get_paper_notes("2401.12345", 10001) == []
     assert storage_instance.writing_section_counts(10001) == {}
     assert storage_instance.get_topics(10001) == []
-    assert storage_instance.get_deadlines(10001) == []
+    assert storage_instance.get_deadlines("qq:10001") == []
 
 
 # ──────────────────── 本地存储 ────────────────────
@@ -904,7 +832,6 @@ async def test_local_resource_commands_share_one_user_lifecycle_and_reject_bad_m
 class TestAdsPaperAsyncStorage:
     """存储读写放到工作线程里执行，不占用事件循环线程。"""
 
-    @pytest.mark.asyncio
     async def test_note_write_runs_off_the_event_loop_thread(self, tmp_path):
         threads: dict[str, int] = {}
 
@@ -926,74 +853,76 @@ class TestAdsPaperAsyncStorage:
 
 
 class TestPaperStorageBehavior:
-    def test_storage_owner_accepts_only_integer_or_legacy_numeric_string(self, tmp_path):
+    def test_storage_owner_requires_a_qualified_account(self, tmp_path):
         payload = {
             "paper-1": [
-                {"content": "integer", "user": 1},
+                {"content": "current", "user": "qq:1"},
+                {"content": "other", "user": "tg:1"},
                 {"content": "legacy-string", "user": "1"},
                 {"content": "boolean", "user": True},
                 {"content": "float", "user": 1.0},
                 {"content": "malformed", "user": "owner-1"},
             ]
         }
-        (tmp_path / "paper_notes.json").write_text(
-            json.dumps(payload),
-            encoding="utf-8",
-        )
+        (tmp_path / "paper_notes.json").write_text(json.dumps(payload), encoding="utf-8")
 
-        notes = PaperStorage(tmp_path).get_paper_notes("paper-1", 1)
+        notes = PaperStorage(tmp_path).get_paper_notes("paper-1", "qq:1")
 
-        assert [note["content"] for note in notes] == ["integer", "legacy-string"]
+        assert [note["content"] for note in notes] == ["current"]
 
     def test_storage_filters_notes_and_deadlines_by_user_and_delete_uses_visible_order(
         self, tmp_path
     ):
         storage = PaperStorage(tmp_path)
-        storage.add_paper_note("paper-1", "note-user-1", 10001)
-        storage.add_paper_note("paper-1", "note-user-2", 10002)
-        storage.add_deadline("later", "2026-06-01", 10001)
-        storage.add_deadline("earlier", "2026-05-01", 10001)
-        storage.add_deadline("other-user", "2026-04-01", 10002)
+        storage.add_paper_note("paper-1", "note-user-1", "qq:10001")
+        storage.add_paper_note("paper-1", "note-user-2", "qq:10002")
+        storage.add_deadline("later", "2026-06-01", "qq:10001")
+        storage.add_deadline("earlier", "2026-05-01", "qq:10001")
+        storage.add_deadline("other-user", "2026-04-01", "qq:10002")
 
-        user_notes  = storage.get_paper_notes("paper-1", 10001)
-        other_notes = storage.get_paper_notes("paper-1", 10002)
+        user_notes  = storage.get_paper_notes("paper-1", "qq:10001")
+        other_notes = storage.get_paper_notes("paper-1", "qq:10002")
         assert [note["content"] for note in user_notes] == ["note-user-1"]
         assert [note["content"] for note in other_notes] == ["note-user-2"]
 
-        deadlines = storage.get_deadlines(10001)
+        deadlines = storage.get_deadlines("qq:10001")
         assert [deadline["name"] for deadline in deadlines] == ["earlier", "later"]
 
-        assert storage.delete_deadline(0, 10001)["name"] == "earlier"
-        assert storage.delete_deadline(5, 10001) is None
-        remaining = storage.get_deadlines(10001)
+        assert storage.delete_deadline(0, "qq:10001")["name"] == "earlier"
+        assert storage.delete_deadline(5, "qq:10001") is None
+        remaining = storage.get_deadlines("qq:10001")
         assert [deadline["name"] for deadline in remaining] == ["later"]
-        assert [deadline["name"] for deadline in storage.get_deadlines(10002)] == ["other-user"]
+        assert [deadline["name"] for deadline in storage.get_deadlines("qq:10002")] == [
+            "other-user"
+        ]
 
     def test_storage_instances_share_lock_and_do_not_lose_updates(self, tmp_path):
         from concurrent.futures import ThreadPoolExecutor
 
         def add(index):
-            PaperStorage(tmp_path).add_paper_note("paper", f"note-{index}", 1)
+            PaperStorage(tmp_path).add_paper_note("paper", f"note-{index}", "qq:1")
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(add, range(40)))
 
-        notes = PaperStorage(tmp_path).get_paper_notes("paper", 1)
+        notes = PaperStorage(tmp_path).get_paper_notes("paper", "qq:1")
         assert len(notes) == 40
 
     def test_writing_topics_and_references_are_owner_scoped(self, tmp_path):
         storage = PaperStorage(tmp_path)
-        storage.add_writing_idea("intro", "user-one", 1)
-        storage.add_writing_idea("intro", "user-two", 2)
-        storage.add_topic("FRB", 1)
-        storage.add_topic("AGN", 2)
-        storage.add_reference(1, "bib-1", "@article{bib-1, title={One}}")
-        storage.add_reference(2, "bib-2", "@article{bib-2, title={Two}}")
+        storage.add_writing_idea("intro", "user-one", "qq:1")
+        storage.add_writing_idea("intro", "user-two", "qq:2")
+        storage.add_topic("FRB", "qq:1")
+        storage.add_topic("AGN", "qq:2")
+        storage.add_reference("qq:1", "bib-1", "@article{bib-1, title={One}}")
+        storage.add_reference("qq:2", "bib-2", "@article{bib-2, title={Two}}")
 
-        assert [item["content"] for item in storage.get_writing_ideas("intro", 1)] == ["user-one"]
-        assert storage.get_topics(1) == ["frb"]
-        assert "bib-1" in storage.get_references(1)
-        assert "bib-2" not in storage.get_references(1)
+        assert [item["content"] for item in storage.get_writing_ideas("intro", "qq:1")] == [
+            "user-one"
+        ]
+        assert storage.get_topics("qq:1") == ["frb"]
+        assert "bib-1" in storage.get_references("qq:1")
+        assert "bib-2" not in storage.get_references("qq:1")
 
 
 # ──────────────────── 作者身份与主动素材 ────────────────────
@@ -1002,8 +931,7 @@ ME    = 10001
 OTHER = 10002
 
 
-@pytest.mark.asyncio
-async def test_me_keeps_one_author_identity_per_user(tmp_path: Path) -> None:
+async def test_me_keeps_one_author_identity_per_user(tmp_path):
     context = _context(tmp_path, QueuedAiohttpSession(), token="")
 
     assert "还没有记下" in (await _paper(context, "me"))[0]
@@ -1036,25 +964,24 @@ def _offer_world(tmp_path: Path, companion: Any, *, token: str = "test-token") -
     context.capabilities = SimpleNamespace(ai=None, companion=companion)
     today   = ads_main.now_in_configured_timezone(context).date()
     storage = PaperStorage(tmp_path)
-    storage.set_identity(ME, "orcid", "0000-0002-1825-0097")
-    storage.add_topic("mars", ME)
-    storage.add_deadline("ApJ 修改稿", (today + timedelta(days=3)).isoformat(), ME)
-    storage.add_deadline("年度报告", (today + timedelta(days=30)).isoformat(), ME)
-    storage.add_deadline("组会报告", (today + timedelta(days=2)).isoformat(), OTHER)
+    storage.set_identity(f"qq:{ME}", "orcid", "0000-0002-1825-0097")
+    storage.add_topic("mars", f"qq:{ME}")
+    storage.add_deadline("ApJ 修改稿", (today + timedelta(days=3)).isoformat(), f"qq:{ME}")
+    storage.add_deadline("年度报告", (today + timedelta(days=30)).isoformat(), f"qq:{ME}")
+    storage.add_deadline("组会报告", (today + timedelta(days=2)).isoformat(), f"qq:{OTHER}")
     context.today = today
     return context
 
 
-@pytest.mark.asyncio
-async def test_daily_offers_reach_each_persons_own_ledger_once(tmp_path: Path) -> None:
-    harness = CompanionHarness(tmp_path / "companion", f"u{ME}", f"u{OTHER}")
+async def test_daily_offers_reach_each_persons_own_ledger_once(tmp_path):
+    harness = CompanionHarness(tmp_path / "companion", private_scope(ME), private_scope(OTHER))
     context = _offer_world(tmp_path, harness.service("ads_paper"))
 
     await ads_main.scheduled_offers(context)
 
-    mine = harness.inbox(f"u{ME}")
+    mine = harness.inbox(private_scope(ME))
     assert [(offer["kind"], offer["dedupe_key"]) for offer in mine] == [
-        ("deadline", PaperStorage(tmp_path).get_deadlines(ME)[0]["offer_key"]),
+        ("deadline", PaperStorage(tmp_path).get_deadlines(f"qq:{ME}")[0]["offer_key"]),
         ("citation", CLAY["bibcode"]),
         ("topic_paper", RADAR["bibcode"]),
     ], "同一篇论文只递一次，一周以外的截稿日期不递"
@@ -1074,7 +1001,7 @@ async def test_daily_offers_reach_each_persons_own_ledger_once(tmp_path: Path) -
     )
     assert deadline["due_at"] == deadline["expires_at"] == end_of_day.timestamp()
 
-    theirs = harness.inbox(f"u{OTHER}")
+    theirs = harness.inbox(private_scope(OTHER))
     assert [offer["title"] for offer in theirs] == ["组会报告 截稿"], "别人的资料不进他的账本"
     queries = _queries(context.http_session)
     assert queries[0].startswith('citations(orcid:"0000-0002-1825-0097") entdate:[')
@@ -1082,30 +1009,33 @@ async def test_daily_offers_reach_each_persons_own_ledger_once(tmp_path: Path) -
 
     # 定时任务第二天重查到同样的论文和截稿日期：账本认得出来，不会多出一条
     await ads_main.scheduled_offers(context)
-    assert len(harness.inbox(f"u{ME}")) == 3 and len(harness.inbox(f"u{OTHER}")) == 1
-    ledgers = harness.context.data_dir / "ledgers"
-    assert sorted(path.stem for path in ledgers.glob("*.json")) == [f"u{ME}", f"u{OTHER}"], (
-        "只递进私聊的账本"
+    assert (
+        len(harness.inbox(private_scope(ME))) == 3 and len(harness.inbox(private_scope(OTHER))) == 1
     )
+    ledgers = harness.context.data_dir / "ledgers"
+    assert sorted(path.stem for path in ledgers.glob("*.json")) == [
+        private_scope(ME),
+        private_scope(OTHER),
+    ], "只递进私聊的账本"
 
 
-@pytest.mark.asyncio
-async def test_research_keywords_in_tags_stay_within_the_ledger_limits(tmp_path: Path) -> None:
-    harness = CompanionHarness(tmp_path / "companion", f"u{ME}")
+async def test_research_keywords_in_tags_stay_within_the_ledger_limits(tmp_path):
+    harness = CompanionHarness(tmp_path / "companion", private_scope(ME))
     context = _offer_world(tmp_path, harness.service("ads_paper"))
     storage = PaperStorage(tmp_path)
     for topic in ("frb", "a very long research interest keyword", "magnetar", "pulsar", "gaia"):
-        storage.add_topic(topic, ME)
+        storage.add_topic(topic, f"qq:{ME}")
 
     await ads_main.scheduled_offers(context)
 
     # 超过 24 字的关键词不写进标签，至多 5 个
-    topical = next(offer for offer in harness.inbox(f"u{ME}") if offer["kind"] == "topic_paper")
+    topical = next(
+        offer for offer in harness.inbox(private_scope(ME)) if offer["kind"] == "topic_paper"
+    )
     assert topical["tags"] == ["topic_paper", "mars", "frb", "magnetar", "pulsar"]
 
 
-@pytest.mark.asyncio
-async def test_deadlines_are_not_crowded_out_by_a_full_day_of_papers(tmp_path: Path) -> None:
+async def test_deadlines_are_not_crowded_out_by_a_full_day_of_papers(tmp_path):
     # 新引用和方向上的新论文各 5 篇，正好占满账本每个来源每天 10 条的上限
     def respond(url: str, kwargs: dict[str, Any]) -> AiohttpResponse:
         kind = "citing" if kwargs["params"]["q"].startswith("citations(") else "topical"
@@ -1114,33 +1044,32 @@ async def test_deadlines_are_not_crowded_out_by_a_full_day_of_papers(tmp_path: P
         ]
         return _search_response(*docs)
 
-    harness              = CompanionHarness(tmp_path / "companion", f"u{ME}")
+    harness              = CompanionHarness(tmp_path / "companion", private_scope(ME))
     context              = _offer_world(tmp_path, harness.service("ads_paper"))
     context.http_session = _RoutedSession(respond)
 
     await ads_main.scheduled_offers(context)
 
-    kinds = [offer["kind"] for offer in harness.inbox(f"u{ME}")]
+    kinds = [offer["kind"] for offer in harness.inbox(private_scope(ME))]
     assert kinds == ["deadline", *["citation"] * 5, *["topic_paper"] * 4]
 
 
-@pytest.mark.asyncio
-async def test_slow_scix_queries_never_hold_back_anyones_deadline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_slow_scix_queries_never_hold_back_anyones_deadline(tmp_path, monkeypatch):
     # 三个人各有快到的截稿日期、作者身份和研究兴趣；Core 的回调时限和每次 SciX 查询的耗时都按 1:50
     # 缩短（60 秒和 16 秒），查完第二个人之前就到时限
     scale   = 1 / 50
     people  = (ME, OTHER, ME + 2)
-    harness = CompanionHarness(tmp_path / "companion", *(f"u{person}" for person in people))
+    harness = CompanionHarness(
+        tmp_path / "companion", *(private_scope(person) for person in people)
+    )
     context = _context(tmp_path, None)
     context.capabilities = SimpleNamespace(ai=None, companion=harness.service("ads_paper"))
     storage = PaperStorage(tmp_path)
     due = (ads_main.now_in_configured_timezone(context).date() + timedelta(days=3)).isoformat()
     for person in people:
-        storage.set_identity(person, "orcid", "0000-0002-1825-0097")
-        storage.add_topic("mars", person)
-        storage.add_deadline("ApJ 修改稿", due, person)
+        storage.set_identity(f"qq:{person}", "orcid", "0000-0002-1825-0097")
+        storage.add_topic("mars", f"qq:{person}")
+        storage.add_deadline("ApJ 修改稿", due, f"qq:{person}")
 
     async def slow_search(self: SciXClient, query: str, **kwargs: Any) -> SearchPage:
         await asyncio.sleep(16 * scale)
@@ -1156,17 +1085,16 @@ async def test_slow_scix_queries_never_hold_back_anyones_deadline(
         await gate.run(lambda: ads_main.scheduled_offers(context))
     await gate.close()
 
-    firsts = [harness.inbox(f"u{person}")[:1] for person in people]
+    firsts = [harness.inbox(private_scope(person))[:1] for person in people]
     assert [[offer["dedupe_key"] for offer in first] for first in firsts] == [
-        [storage.get_deadlines(person)[0]["offer_key"]] for person in people
+        [storage.get_deadlines(f"qq:{person}")[0]["offer_key"]] for person in people
     ], "每个人的截稿日期都在查 SciX 之前递完"
 
 
-@pytest.mark.asyncio
 async def test_a_deadline_gets_in_while_yesterdays_papers_still_fill_the_daily_quota(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    harness = CompanionHarness(tmp_path / "companion", f"u{ME}")
+    tmp_path, monkeypatch
+):
+    harness = CompanionHarness(tmp_path / "companion", private_scope(ME))
     service = harness.service("ads_paper")
     context = _offer_world(tmp_path, service)
 
@@ -1176,25 +1104,26 @@ async def test_a_deadline_gets_in_while_yesterdays_papers_still_fill_the_daily_q
         earlier.setattr(time, "time", lambda: yesterday)
         for index in range(10):
             paper = {"kind": "topic_paper", "title": f"paper {index}", "dedupe_key": f"old{index}"}
-            await service.offer({"scope": f"u{ME}", **paper, "expires_at": yesterday + 3 * 86400})
+            await service.offer(
+                {"scope": private_scope(ME), **paper, "expires_at": yesterday + 3 * 86400}
+            )
 
     await ads_main.scheduled_offers(context)
 
-    keys = [offer["dedupe_key"] for offer in harness.inbox(f"u{ME}")]
-    assert PaperStorage(tmp_path).get_deadlines(ME)[0]["offer_key"] in keys
+    keys = [offer["dedupe_key"] for offer in harness.inbox(private_scope(ME))]
+    assert PaperStorage(tmp_path).get_deadlines(f"qq:{ME}")[0]["offer_key"] in keys
     assert len(keys) == 10 and CLAY["bibcode"] not in keys, "今天的论文排不过昨天的，不收"
 
 
-@pytest.mark.asyncio
-async def test_a_deleted_or_moved_deadline_leaves_the_ledger(tmp_path: Path) -> None:
-    harness = CompanionHarness(tmp_path / "companion", f"u{ME}")
+async def test_a_deleted_or_moved_deadline_leaves_the_ledger(tmp_path):
+    harness = CompanionHarness(tmp_path / "companion", private_scope(ME))
     context = _offer_world(tmp_path, harness.service("ads_paper"), token="")
     later = (context.today + timedelta(days=6)).isoformat()
     PaperStorage(tmp_path).add_deadline(
-        "基金申请", (context.today + timedelta(days=5)).isoformat(), ME
+        "基金申请", (context.today + timedelta(days=5)).isoformat(), f"qq:{ME}"
     )
     await ads_main.scheduled_offers(context)
-    assert [offer["title"] for offer in harness.inbox(f"u{ME}")] == [
+    assert [offer["title"] for offer in harness.inbox(private_scope(ME))] == [
         "ApJ 修改稿 截稿",
         "基金申请 截稿",
     ]
@@ -1203,44 +1132,40 @@ async def test_a_deleted_or_moved_deadline_leaves_the_ledger(tmp_path: Path) -> 
     assert "已删除" in (await _paper(context, "deadline del 1"))[0]
     assert "已添加" in (await _paper(context, f"deadline add ApJ 修改稿 {later}"))[0]
     assert "已删除" in (await _paper(context, "deadline del 1"))[0]
-    assert harness.inbox(f"u{ME}") == [], "删掉的和改期前的提醒都撤回了"
+    assert harness.inbox(private_scope(ME)) == [], "删掉的和改期前的提醒都撤回了"
 
     await ads_main.scheduled_offers(context)
-    assert [offer["dedupe_key"] for offer in harness.inbox(f"u{ME}")] == [
-        PaperStorage(tmp_path).get_deadlines(ME)[0]["offer_key"]
+    assert [offer["dedupe_key"] for offer in harness.inbox(private_scope(ME))] == [
+        PaperStorage(tmp_path).get_deadlines(f"qq:{ME}")[0]["offer_key"]
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failing", ["citation", "topic_paper"])
-async def test_a_failed_scix_query_loses_only_that_kind_of_paper(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, failing: str
-) -> None:
+async def test_a_failed_scix_query_loses_only_that_kind_of_paper(tmp_path, caplog, failing: str):
     def respond(url: str, kwargs: dict[str, Any]) -> AiohttpResponse:
         kind = "citation" if kwargs["params"]["q"].startswith("citations(") else "topic_paper"
         if kind == failing:
             raise TimeoutError
         return _search_response(CLAY)
 
-    harness              = CompanionHarness(tmp_path / "companion", f"u{ME}")
+    harness              = CompanionHarness(tmp_path / "companion", private_scope(ME))
     context              = _offer_world(tmp_path, harness.service("ads_paper"))
     context.http_session = _RoutedSession(respond)
 
     await ads_main.scheduled_offers(context)
 
     kept = {"citation": "topic_paper", "topic_paper": "citation"}[failing]
-    assert [offer["kind"] for offer in harness.inbox(f"u{ME}")] == ["deadline", kept]
+    assert [offer["kind"] for offer in harness.inbox(private_scope(ME))] == ["deadline", kept]
     assert [event.fields["component"] for event in logged_events(caplog, "public_error")] == [
         "ads_paper.daily_offers"
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("setup", ["not_declared", "plugin_absent", "ledgers_off", "no_token"])
-async def test_daily_offers_without_a_ledger_or_token_change_nothing(
-    tmp_path: Path, setup: str
-) -> None:
-    harness = CompanionHarness(tmp_path / "companion", *([f"u{ME}"] if setup == "no_token" else []))
+async def test_daily_offers_without_a_ledger_or_token_change_nothing(tmp_path, setup: str):
+    harness = CompanionHarness(
+        tmp_path / "companion", *([private_scope(ME)] if setup == "no_token" else [])
+    )
     companion = {
         "not_declared" : None,
         "plugin_absent": absent_companion("ads_paper"),
@@ -1253,14 +1178,13 @@ async def test_daily_offers_without_a_ledger_or_token_change_nothing(
 
     if setup == "no_token":
         assert _queries(context.http_session) == []
-        assert [offer["kind"] for offer in harness.inbox(f"u{ME}")] == ["deadline"]
+        assert [offer["kind"] for offer in harness.inbox(private_scope(ME))] == ["deadline"]
     else:
         assert not harness.context.data_dir.exists(), "关着的账本不收也不建文件"
     assert "ApJ 修改稿" in (await _paper(context, "deadline"))[0], "原有命令照旧"
 
 
-@pytest.mark.asyncio
-async def test_scix_search_streams_bounded_json_and_preserves_timeout() -> None:
+async def test_scix_search_streams_bounded_json_and_preserves_timeout():
     response = AiohttpResponse(
         b'{"response":{"numFound":1,"docs":[{"bibcode":"2026Test"}]}}',
         media_type="application/json",
@@ -1279,11 +1203,9 @@ async def test_scix_search_streams_bounded_json_and_preserves_timeout() -> None:
     assert kwargs["timeout"].total == 30
 
 
-@pytest.mark.asyncio
-async def test_scix_export_accepts_only_its_bounded_legacy_text_json() -> None:
+async def test_scix_export_accepts_only_its_bounded_legacy_text_json():
     response = AiohttpResponse(
-        b'{"export":"  @article{bounded}  "}',
-        media_type="text/plain; charset=utf-8",
+        b'{"export":"  @article{bounded}  "}', media_type="text/plain; charset=utf-8"
     )
     session = QueuedAiohttpSession(response)
 

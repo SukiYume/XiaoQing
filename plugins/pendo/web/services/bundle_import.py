@@ -54,8 +54,7 @@ _DEFAULT_SOURCE_ZONE    : Final = ZoneInfo(PendoConfig.DEFAULT_TIMEZONE)
 
 
 def _normalization_context(
-    source_zone: ZoneInfo | None,
-    now: datetime | None,
+    source_zone: ZoneInfo | None, now: datetime | None
 ) -> tuple[ZoneInfo, str]:
     """解析来源时区，并生成一次性的 UTC 秒级导入时间戳。"""
 
@@ -74,11 +73,7 @@ def _normalization_context(
     return zone, timestamp
 
 
-def _localize_source_datetime(
-    value: object,
-    field_name: str,
-    source_zone: ZoneInfo,
-) -> str | None:
+def _localize_source_datetime(value: object, field_name: str, source_zone: ZoneInfo) -> str | None:
     """把来源时区中的 ISO 时间转换为 UTC。"""
 
     if value is None or value == "":
@@ -87,9 +82,7 @@ def _localize_source_datetime(
 
 
 def _normalize_source_datetimes(
-    payload: dict[str, Any],
-    fields: tuple[str, ...],
-    source_zone: ZoneInfo,
+    payload: dict[str, Any], fields: tuple[str, ...], source_zone: ZoneInfo
 ) -> dict[str, Any]:
     """复制载荷，并按确定顺序规范普通时间字段和绝对提醒时间。"""
 
@@ -97,9 +90,7 @@ def _normalize_source_datetimes(
     for field_name in fields:
         if field_name in normalized:
             normalized[field_name] = _localize_source_datetime(
-                normalized[field_name],
-                field_name,
-                source_zone,
+                normalized[field_name], field_name, source_zone
             )
     if "remind_times" in normalized:
         reminders = normalized.get("remind_times")
@@ -114,10 +105,7 @@ def _normalize_source_datetimes(
 
 
 def normalize_import_payload(
-    payload: dict[str, Any],
-    *,
-    source_zone: ZoneInfo | None = None,
-    now: datetime | None         = None,
+    payload: dict[str, Any], *, source_zone: ZoneInfo | None = None, now: datetime | None = None
 ) -> dict[str, Any]:
     """规范普通条目，统一来源时间、业务字段和不可信任的存储元数据。"""
 
@@ -147,10 +135,7 @@ def normalize_import_payload(
 
 
 def normalize_import_event_collection(
-    payload: dict[str, Any],
-    *,
-    source_zone: ZoneInfo | None = None,
-    now: datetime | None         = None,
+    payload: dict[str, Any], *, source_zone: ZoneInfo | None = None, now: datetime | None = None
 ) -> dict[str, Any]:
     """规范日程集合头，并拒绝无法安全写入集合表的字段形状。"""
 
@@ -259,13 +244,6 @@ def inspect_bundle_bytes(
                     row["_bundle_line"] = line
                 target.append(row)
             except ValueError as exc:
-                errors.append(
-                    {
-                        "path"   : path,
-                        "line"   : line,
-                        "type"   : kind,
-                        "message": str(exc),
-                    }
-                )
+                errors.append({"path": path, "line": line, "type": kind, "message": str(exc)})
     parsed.event_collections = collections
     return parsed, valid, errors

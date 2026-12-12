@@ -10,10 +10,11 @@ from typing import Annotated, Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
-from core.ai import declare_route_defaults, resolve_route_config
+from core.sdk.address import parse_owner_id
+from core.sdk.ai import declare_route_defaults, resolve_route_config
 
 from ..constants import DEFAULT_BOT_NAME_ONLY_REPLIES, DEFAULT_FALLBACK_IDLE_REPLIES
-from ..llm.llm_config import LLMCallConfig
+from ..llm.gateway import LLMCallConfig
 from ..persona import PersonaCard, bundled_persona_card, load_persona_card, persona_card_path
 
 # 三条 route 各自的调用参数；主配置里只需要给每条 route 指定模型，要改时才在那边写同名字段。
@@ -54,22 +55,10 @@ declare_route_defaults(
 
 Probability = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 UnitWeight = Annotated[float, Field(ge=-1.0, le=1.0, allow_inf_nan=False)]
-NonNegativeSeconds = Annotated[
-    float,
-    Field(ge=0.0, le=365 * 86400.0, allow_inf_nan=False),
-]
-PositiveTimeoutSeconds = Annotated[
-    float,
-    Field(gt=0.0, le=3600.0, allow_inf_nan=False),
-]
-PositiveDurationSeconds = Annotated[
-    float,
-    Field(gt=0.0, le=365 * 86400.0, allow_inf_nan=False),
-]
-ShortDelaySeconds = Annotated[
-    float,
-    Field(ge=0.0, le=300.0, allow_inf_nan=False),
-]
+NonNegativeSeconds = Annotated[float, Field(ge=0.0, le=365 * 86400.0, allow_inf_nan=False)]
+PositiveTimeoutSeconds = Annotated[float, Field(gt=0.0, le=3600.0, allow_inf_nan=False)]
+PositiveDurationSeconds = Annotated[float, Field(gt=0.0, le=365 * 86400.0, allow_inf_nan=False)]
+ShortDelaySeconds = Annotated[float, Field(ge=0.0, le=300.0, allow_inf_nan=False)]
 
 _MAX_REGEX_LENGTH           = 512
 _NESTED_UNBOUNDED_REPEAT_RE = re.compile(
@@ -101,7 +90,7 @@ class ResponseSplitterConfig(BaseModel):
     enable          : bool = True
     max_length      : int = Field(default=256, ge=1, le=4000)
     max_sentence_num: int = Field(default=3, ge=1, le=50)
-    # 气泡数没用完时，把较长的句子按逗号、省略号再拆开，像在 QQ 上一句一句打出来。
+    # 气泡数没用完时，把较长的句子按逗号、省略号再拆开，模拟逐句发送的节奏。
     clause_split          : bool = True
     clause_split_min_chars: int = Field(default=12, ge=2, le=4000)
     # 按逗号拆时，大约每这么多字一个气泡：短回复一两条说完，不把一句话硬拆满。
@@ -206,14 +195,13 @@ class MemoryConfig(BaseModel):
 
 
 class ReflectionConfig(BaseModel):
-    enable_expression_reflection  : bool = False
-    require_approval_for_injection: bool = True
-    operator_user_id              : int = Field(default=0, ge=0)
-    operator_group_id             : int = Field(default=0, ge=0)
+    enable_expression_reflection  : bool               = False
+    require_approval_for_injection: bool               = True
+    operator_user_id              : int | str          = 0
+    operator_group_id             : int | str          = 0
     min_interval_seconds          : NonNegativeSeconds = 3600.0
     max_pending                   : int = Field(default=10, ge=1, le=1000)
     ask_per_check                 : int = Field(default=1, ge=1, le=100)
-    enable_review_sessions        : bool                    = False
     session_timeout_seconds       : PositiveDurationSeconds = 7200.0
     resend_interval_seconds       : PositiveDurationSeconds = 1800.0
     session_cooldown_seconds      : NonNegativeSeconds      = 3600.0
@@ -247,23 +235,19 @@ class KnowledgeConfig(BaseModel):
 
 
 class MediaConfig(BaseModel):
-    enable_inbound_media_context           : bool = True
-    enable_auto_collect_inbound_emoji      : bool = True
-    emoji_auto_collect_requires_approval   : bool = False
-    emoji_auto_collect_max_entries         : int = Field(default=200, ge=1, le=10_000)
+    enable_inbound_media_context: bool         = True
+    enable_auto_collect_inbound_emoji: bool    = True
+    emoji_auto_collect_requires_approval: bool = False
+    emoji_auto_collect_max_entries: int = Field(default=200, ge=1, le=10_000)
     emoji_auto_collect_similarity_threshold: int = Field(default=4, ge=0, le=64)
-    max_media_per_message                  : int = Field(default=1, ge=1, le=20)
-    max_image_pixels                       : int = Field(default=16_000_000, ge=1, le=100_000_000)
-    max_animation_frames                   : int = Field(default=120, ge=1, le=1000)
-    inbox_disk_quota_bytes                 : int = Field(
-        default = 256 * 1024 * 1024,
-        ge      = 1,
-        le      = 10 * 1024 * 1024 * 1024,
-    )
-    inbox_ttl_seconds             : NonNegativeSeconds     = 7 * 86400.0
-    enable_emoji_refine_background: bool                   = True
-    emoji_refine_timeout_seconds  : PositiveTimeoutSeconds = 2.0
-    max_analyze_bytes             : int = Field(default=4 * 1024 * 1024, ge=1, le=64 * 1024 * 1024)
+    max_media_per_message: int = Field(default=1, ge=1, le=20)
+    max_image_pixels: int = Field(default=16_000_000, ge=1, le=100_000_000)
+    max_animation_frames: int = Field(default=120, ge=1, le=1000)
+    inbox_disk_quota_bytes: int = Field(default=256 * 1024 * 1024, ge=1, le=10 * 1024 * 1024 * 1024)
+    inbox_ttl_seconds: NonNegativeSeconds                = 7 * 86400.0
+    enable_emoji_refine_background: bool                 = True
+    emoji_refine_timeout_seconds: PositiveTimeoutSeconds = 2.0
+    max_analyze_bytes: int = Field(default=4 * 1024 * 1024, ge=1, le=64 * 1024 * 1024)
     # 对识别为表情包/梗图、且含有清晰文字的图，做一次额外的 LLM 调用提取梗背景。
     # 模型不知道时返回空，不强行猜。每张梗图额外一次 LLM 调用，量受到表情包出现频率限制。
     enable_meme_cultural_hint         : bool                   = True
@@ -311,7 +295,7 @@ class ProactiveConfig(BaseModel):
 
     enabled: bool = False
     # 允许主动开口的群；留空表示 Core default_group_ids 里的全部群。
-    group_ids: list[int] = Field(default_factory=list, max_length=200)
+    group_ids: list[str] = Field(default_factory=list, max_length=200)
     # 群里至少安静这么久才考虑开口。
     min_group_idle_minutes: float = Field(default=90.0, ge=5.0, le=10080.0, allow_inf_nan=False)
     # 群里超过这么久没人说话就不去打扰（不把死群拉起来）。
@@ -343,10 +327,10 @@ class ProactiveConfig(BaseModel):
 
     @field_validator("group_ids")
     @classmethod
-    def _validate_group_ids(cls, values: list[int]) -> list[int]:
-        if any(int(value) <= 0 for value in values):
-            raise ValueError("group_ids must be positive")
-        return [int(value) for value in values]
+    def _validate_group_ids(cls, values: list[str]) -> list[str]:
+        for value in values:
+            parse_owner_id(value)
+        return values
 
 
 # ---------------------------------------------------------------------------
@@ -469,10 +453,7 @@ def _read_json(path: Path) -> dict[str, Any]:
     return data
 
 
-def _merge_config_mappings(
-    base: Mapping[str, Any],
-    override: Mapping[str, Any],
-) -> dict[str, Any]:
+def _merge_config_mappings(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
     """递归合并配置对象；非对象值始终由高优先级来源整体替换。"""
 
     merged = dict(base)
@@ -492,9 +473,7 @@ def behavior_config_path(plugin_dir: Path) -> Path:
 
 
 def load_xiaoqing_chat_config(
-    *,
-    context_config: Mapping[str, Any] | None,
-    plugin_dir: Path,
+    *, context_config: Mapping[str, Any] | None, plugin_dir: Path
 ) -> XiaoQingChatConfig:
     """合并插件自带的行为文件和部署配置，再读入配置指向的人设卡。
 

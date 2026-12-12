@@ -14,14 +14,20 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from core.lifecycle import to_thread_owned
+from core.shared.lifecycle import to_thread_owned
 
 from ..config.config import PersonalityConfig
-from ..llm.gateway import ai_disabled, chat_completions_raw_with_profile, extract_response_content
-from ..llm.llm_config import LLMCallConfig
+from ..llm.gateway import (
+    LLMCallConfig,
+    ai_disabled,
+    chat_completions_raw_with_profile,
+    extract_response_content,
+    parse_first_json_array,
+    parse_first_json_object,
+    strict_json_bool,
+)
 from ..memory.memory import StoredMessage
 from ..message_parts import clip_text, render_stored_message
-from ..utils.json_parsing import parse_first_json_array, parse_first_json_object, strict_json_bool
 from .bw_expression_store import ExpressionRecord, ExpressionStore
 
 _LEARN_PROMPT = """你是对话表达方式学习器。你会从真实用户发言中抽取可迁移的表达特征。
@@ -47,7 +53,7 @@ _LEARN_PROMPT = """你是对话表达方式学习器。你会从真实用户发�
 只输出以下结构的 JSON 数组：
 [{{"situation":"...","style":"...","source_id":"输入中真实存在的 source_id"}}]"""
 
-_SINGLE_CHECK_PROMPT = """你是表达方式审核器。你要判断一条“表达方式”是否适合用于 QQ 群聊机器人说话。
+_SINGLE_CHECK_PROMPT = """你是表达方式审核器。你要判断一条“表达方式”是否适合用于群聊机器人说话。
 
 机器人设定：
 {persona_text}
@@ -86,10 +92,6 @@ def _mk_id(chat_id: str, situation: str, style: str) -> str:
     return h[:12]
 
 
-def _similarity(a: str, b: str) -> float:
-    return difflib.SequenceMatcher(None, (a or "").strip(), (b or "").strip()).ratio()
-
-
 def _build_dialogue(messages: Sequence[StoredMessage]) -> tuple[str, frozenset[str]]:
     lines     : list[str] = []
     source_ids: set[str]  = set()
@@ -110,10 +112,7 @@ def _build_dialogue(messages: Sequence[StoredMessage]) -> tuple[str, frozenset[s
 
 
 async def learn_from_messages(
-    *,
-    secrets: dict[str, Any],
-    messages: Sequence[StoredMessage],
-    llm: LLMCallConfig,
+    *, secrets: dict[str, Any], messages: Sequence[StoredMessage], llm: LLMCallConfig
 ) -> list[LearnedExpression]:
     if ai_disabled(secrets):
         return []
@@ -191,7 +190,7 @@ def _closest_expression(
     for ex in items:
         if ex.chat_id != chat_id:
             continue
-        score = _similarity(situation, ex.situation)
+        score = difflib.SequenceMatcher(None, situation.strip(), ex.situation.strip()).ratio()
         if ex.rejected:
             if score >= threshold:
                 return None, True

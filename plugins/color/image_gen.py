@@ -11,19 +11,18 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, cast
 
-from core.atomic_store import BoundedFileCache, FileCacheLimits
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.plugin_base import has_control_characters, run_sync
-from core.public_errors import log_public_error
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.plugin_base import run_sync
+from core.sdk.public_errors import log_public_error
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 from .convert import validate_rgb
 from .data_manager import MAX_COLOR_NAME_CHARS
 
 IMAGE_CACHE_LIMITS = FileCacheLimits(
-    max_entries = 256,
-    max_bytes   = 32 * 1024 * 1024,
-    ttl_seconds = 30 * 24 * 60 * 60,
+    max_entries=256, max_bytes=32 * 1024 * 1024, ttl_seconds=30 * 24 * 60 * 60
 )
 
 MATPLOTLIB_AVAILABLE = find_spec("numpy") is not None and find_spec("matplotlib") is not None
@@ -102,10 +101,7 @@ def _render_color_image(name: str, rgb: list[int]) -> bytes:
 
 
 async def generate_color_image(
-    name: str,
-    rgb: list[int],
-    output_dir: Path,
-    context: PluginContextProtocol,
+    name: str, rgb: list[int], output_dir: Path, context: PluginContextProtocol
 ) -> str | None:
     """生成内容寻址色卡；依赖缺失或生成失败时返回 ``None``。"""
 

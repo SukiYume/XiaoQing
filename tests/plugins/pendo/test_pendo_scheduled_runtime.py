@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from core.app import XiaoQingApp
+from core.channels.onebot.transport import OneBotActionOutcomeUnknown
+from core.sdk.interfaces import DeliveryTarget
+from plugins.pendo import main as pendo
 from plugins.pendo import main as pendo_main
+from plugins.pendo.commands import scheduled
+from plugins.pendo.config import PendoConfig
+from plugins.pendo.services.db import Database
+from tests.helpers import app_test_support, private_scope
+from tests.helpers.app_test_support import attach_test_channel
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
+    insert_item,
     pendo_service_context,
+    read_scheduled_delivery,
     settle_pendo_deliveries,
 )
 
@@ -29,7 +40,7 @@ def pendo_context(db, tmp_path):
 def _seed_note(db, owner_id: str) -> None:
     """定时任务只处理至少有一条数据的用户。"""
 
-    db.insert_item({"owner_id": owner_id, "type": "note", "title": f"笔记{owner_id}"})
+    insert_item(db, owner_id, "note", f"笔记{owner_id}")
 
 
 def _set_schedule(db, owner_id: str, timezone_name: str) -> None:
@@ -53,8 +64,7 @@ def _seed_demo_owners(db) -> None:
         ("demo_web_active", "2999-01-01T00:00:00"),
     ):
         db.update_user_settings(
-            owner_id,
-            {"settings_json": {"demo_mode": True, "demo_expires_at": expires_at}},
+            owner_id, {"settings_json": {"demo_mode": True, "demo_expires_at": expires_at}}
         )
         _seed_note(db, owner_id)
 
@@ -73,49 +83,36 @@ class TestScheduledTasks:
         # 2030-01-01 08:00（上海）；同一时刻纽约是 2029-12-31 19:00。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
         for owner_id, timezone_name, start_time in (
-            ("1001", "Asia/Shanghai", "2030-01-01T09:30:00"),
-            ("1002", "America/New_York", "2029-12-31T09:30:00"),
+            ("qq:1001", "Asia/Shanghai", "2030-01-01T09:30:00"),
+            ("qq:1002", "America/New_York", "2029-12-31T09:30:00"),
         ):
             _set_schedule(db, owner_id, timezone_name)
             db.update_user_settings(owner_id, {"settings_json": {"daily_briefing_enabled": True}})
-            db.insert_item(
-                {
-                    "owner_id"  : owner_id,
-                    "type"      : "event",
-                    "title"     : f"晨跑{owner_id}",
-                    "start_time": start_time,
-                }
-            )
+            insert_item(db, owner_id, "event", f"晨跑{owner_id}", start_time=start_time)
         result = asyncio.run(pendo_main.scheduled_daily_briefing(pendo_context))
 
         sent = asyncio.run(settle_pendo_deliveries(result, pendo_context))
-        assert [delivery.target.user_id for delivery in sent] == [1001]
-        assert "晨跑1001" in sent[0].message[0]["data"]["text"]
+        assert [delivery.target.user_id for delivery in sent] == ["1001"]
+        assert "晨跑qq:1001" in sent[0].message[0]["data"]["text"]
         assert (
-            db.get_user_settings("1001")["settings_json"]["last_daily_briefing_date"]
+            db.get_user_settings("qq:1001")["settings_json"]["last_daily_briefing_date"]
             == "2030-01-01"
         )
-        assert "last_daily_briefing_date" not in db.get_user_settings("1002")["settings_json"]
+        assert "last_daily_briefing_date" not in db.get_user_settings("qq:1002")["settings_json"]
 
     def test_migrate_todos_returns_private_delivery(self, db, pendo_context, monkeypatch):
         # 2030-01-02 00:05（上海）：昨天的未完成待办顺延到今天。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 16, 5, tzinfo=UTC))
-        task_id = db.insert_item(
-            {
-                "owner_id" : "1001",
-                "type"     : "task",
-                "title"    : "昨天没做完",
-                "status"   : "open",
-                "plan_date": "2030-01-01",
-            }
+        task_id = insert_item(
+            db, "qq:1001", "task", "昨天没做完", status="open", plan_date="2030-01-01"
         )
 
         result = asyncio.run(pendo_main.scheduled_migrate_todos(pendo_context))
 
         assert len(result) == 1
-        assert result[0].target.user_id == 1001
+        assert result[0].target.user_id == "1001"
         assert not result[0].settle
-        assert db.get_item(task_id, "1001").plan_date == "2030-01-02"
+        assert db.get_item(task_id, "qq:1001").plan_date == "2030-01-02"
 
     def test_diary_reminder_respects_user_timezone_and_existing_diary(
         self, db, pendo_context, monkeypatch
@@ -123,24 +120,17 @@ class TestScheduledTasks:
         # 2030-01-01 21:30（上海）；同一时刻纽约是 08:30。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 13, 30, tzinfo=UTC))
         for owner_id, timezone_name in (
-            ("2001", "Asia/Shanghai"),
-            ("2002", "Asia/Shanghai"),
-            ("2003", "America/New_York"),
+            ("qq:2001", "Asia/Shanghai"),
+            ("qq:2002", "Asia/Shanghai"),
+            ("qq:2003", "America/New_York"),
         ):
             _set_schedule(db, owner_id, timezone_name)
             _seed_note(db, owner_id)
-        db.insert_item(
-            {
-                "owner_id"  : "2002",
-                "type"      : "diary",
-                "title"     : "已写日记",
-                "diary_date": "2030-01-01",
-            }
-        )
+        insert_item(db, "qq:2002", "diary", "已写日记", diary_date="2030-01-01")
         result = asyncio.run(pendo_main.scheduled_diary_reminder(pendo_context))
 
         sent = asyncio.run(settle_pendo_deliveries(result, pendo_context))
-        assert [delivery.target.user_id for delivery in sent] == [2001]
+        assert [delivery.target.user_id for delivery in sent] == ["2001"]
 
     def test_demo_cleanup_scheduled_handler_purges_the_runtime_database(self, db, pendo_context):
         _seed_demo_owners(db)
@@ -155,26 +145,25 @@ class TestScheduledTasks:
     ):
         # 2030-01-01 09:00（上海）到点的提醒。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 1, 0, tzinfo=UTC))
-        db.insert_item(
-            {
-                "owner_id"    : "1001",
-                "type"        : "event",
-                "title"       : "到点提醒",
-                "start_time"  : "2030-01-01T10:00:00",
-                "remind_times": ["2030-01-01T09:00:00"],
-            }
+        insert_item(
+            db,
+            "qq:1001",
+            "event",
+            "到点提醒",
+            start_time   = "2030-01-01T10:00:00",
+            remind_times = ["2030-01-01T09:00:00"],
         )
 
         result = asyncio.run(pendo_main.scheduled(pendo_context))
 
         assert len(result) == 1
-        assert result[0].target.user_id == 1001
+        assert result[0].target.user_id == "1001"
         assert "到点提醒" in result[0].message[0]["data"]["text"]
 
 
 # ──────────────────── 主动素材 ────────────────────
 
-OWNER = "1001"  # 账本开着的 QQ 用户，时区默认上海
+OWNER = "qq:1001"  # 账本开着的 QQ 用户，时区默认上海
 
 
 def _companion_world(db, monkeypatch, instant: datetime):
@@ -204,26 +193,24 @@ class TestCompanionMaterial:
 
     def test_first_reminder_offers_the_item_once_with_its_due_time(self, db, tmp_path, monkeypatch):
         clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 1, 0, tzinfo=UTC))
-        harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
-        meeting = db.insert_item(
-            {
-                "owner_id"    : OWNER,
-                "type"        : "event",
-                "title"       : "组会",
-                "start_time"  : "2030-01-01T10:00:00",
-                "end_time"    : "2030-01-01T11:00:00",
-                "location"    : "A302",
-                "remind_times": ["2030-01-01T09:00:00", "2030-01-01T09:30:00"],
-            }
+        harness = CompanionHarness(tmp_path / "companion", private_scope(1001))
+        meeting = insert_item(
+            db,
+            OWNER,
+            "event",
+            "组会",
+            start_time   = "2030-01-01T10:00:00",
+            end_time     = "2030-01-01T11:00:00",
+            location     = "A302",
+            remind_times = ["2030-01-01T09:00:00", "2030-01-01T09:30:00"],
         )
-        db.insert_item(
-            {
-                "owner_id"  : OWNER,
-                "type"      : "event",
-                "title"     : "答辩彩排",
-                "start_time": "2030-01-01T10:30:00",
-                "end_time"  : "2030-01-01T11:30:00",
-            }
+        insert_item(
+            db,
+            OWNER,
+            "event",
+            "答辩彩排",
+            start_time = "2030-01-01T10:30:00",
+            end_time   = "2030-01-01T11:30:00",
         )
         demo = {"owner_id": "demo_web_active", "type": "event", "title": "演示日程"}
         db.insert_item(
@@ -237,8 +224,8 @@ class TestCompanionMaterial:
             clock.instant = datetime(2030, 1, 1, 1, 30, tzinfo=UTC)
             asyncio.run(pendo_main.scheduled(context))
 
-        assert {action.target.user_id for action in result} == {int(OWNER)}, "提醒照旧"
-        (offer,) = harness.inbox(f"u{OWNER}")
+        assert {action.target.user_id for action in result} == {"1001"}, "提醒照旧"
+        (offer,) = harness.inbox(private_scope(1001))
         starts_at = datetime(2030, 1, 1, 2, 0, tzinfo=UTC).timestamp()
         assert (offer["source"], offer["kind"], offer["title"]) == ("pendo", "event", "组会")
         assert offer["tags"] == ["schedule"]
@@ -253,19 +240,12 @@ class TestCompanionMaterial:
         self, db, tmp_path, monkeypatch
     ):
         clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
-        harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
-        db.insert_item(
-            {
-                "owner_id"  : OWNER,
-                "type"      : "event",
-                "title"     : "晨跑",
-                "start_time": "2030-01-01T09:30:00",
-            }
-        )
+        harness = CompanionHarness(tmp_path / "companion", private_scope(1001))
+        insert_item(db, OWNER, "event", "晨跑", start_time="2030-01-01T09:30:00")
 
         # 账本开着时直接交给小青说，Pendo 记为完成、不再补发模板
         assert _run_briefing(db, tmp_path, harness) == []
-        (offer,) = harness.inbox(f"u{OWNER}")
+        (offer,) = harness.inbox(private_scope(1001))
         assert (offer["kind"], offer["dedupe_key"]) == ("briefing", "daily_briefing:2030-01-01")
         assert offer["tags"] == ["briefing"]
         assert offer["due_at"] == clock.instant.timestamp()
@@ -282,51 +262,28 @@ class TestCompanionMaterial:
         self, db, tmp_path, monkeypatch
     ):
         _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
-        harness      = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        harness      = CompanionHarness(tmp_path / "companion", private_scope(1001))
         harness.down = True
-        db.insert_item(
-            {
-                "owner_id"  : OWNER,
-                "type"      : "event",
-                "title"     : "晨跑",
-                "start_time": "2030-01-01T09:30:00",
-            }
-        )
+        insert_item(db, OWNER, "event", "晨跑", start_time="2030-01-01T09:30:00")
 
         sent = _run_briefing(db, tmp_path, harness)
-        assert [action.target.user_id for action in sent] == [int(OWNER)]
+        assert [action.target.user_id for action in sent] == ["1001"]
         assert "晨跑" in sent[0].message[0]["data"]["text"]
 
     def test_day_summary_reports_today_load_and_whether_she_is_busy(
         self, db, tmp_path, monkeypatch
     ):
         clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
-        db.insert_item(
-            {
-                "owner_id"  : OWNER,
-                "type"      : "event",
-                "title"     : "晨跑",
-                "start_time": "2030-01-01T09:30:00",
-            }
+        insert_item(db, OWNER, "event", "晨跑", start_time="2030-01-01T09:30:00")
+        insert_item(
+            db,
+            OWNER,
+            "event",
+            "组会",
+            start_time = "2030-01-01T13:00:00",
+            end_time   = "2030-01-01T15:00:00",
         )
-        db.insert_item(
-            {
-                "owner_id"  : OWNER,
-                "type"      : "event",
-                "title"     : "组会",
-                "start_time": "2030-01-01T13:00:00",
-                "end_time"  : "2030-01-01T15:00:00",
-            }
-        )
-        db.insert_item(
-            {
-                "owner_id"   : OWNER,
-                "type"       : "task",
-                "title"      : "写周报",
-                "status"     : "open",
-                "deadline_at": "2030-01-01T18:00:00",
-            }
-        )
+        insert_item(db, OWNER, "task", "写周报", status="open", deadline_at="2030-01-01T18:00:00")
 
         def summary_at(local_time: str) -> dict:
             """上海时间 2030-01-01 ``local_time``（``HH:MM``）时的摘要。"""
@@ -334,7 +291,7 @@ class TestCompanionMaterial:
             hour, minute = map(int, local_time.split(":"))
             clock.instant = datetime(2030, 1, 1, hour - 8, minute, tzinfo=UTC)
             with pendo_service_context(db, tmp_path) as context:
-                return asyncio.run(pendo_main.day_summary({"scope": f"u{OWNER}"}, context))
+                return asyncio.run(pendo_main.day_summary({"scope": private_scope(1001)}, context))
 
         morning = summary_at("08:00")
         assert (morning["date"], morning["event_count"], morning["open_tasks"]) == (
@@ -374,14 +331,13 @@ class TestCompanionMaterial:
             "plugin_absent": (absent_companion("pendo"), ["pendo"]),
             "ledger_off"   : (harness.service("pendo"), ["pendo", "xiaoqing_companion"]),
         }[setup]
-        db.insert_item(
-            {
-                "owner_id"    : OWNER,
-                "type"        : "event",
-                "title"       : "晨跑",
-                "start_time"  : "2030-01-01T09:30:00",
-                "remind_times": ["2030-01-01T08:00:00"],
-            }
+        insert_item(
+            db,
+            OWNER,
+            "event",
+            "晨跑",
+            start_time   = "2030-01-01T09:30:00",
+            remind_times = ["2030-01-01T08:00:00"],
         )
 
         with pendo_service_context(
@@ -396,3 +352,145 @@ class TestCompanionMaterial:
         texts = [action.message[0]["data"]["text"] for action in sent]
         assert len(texts) == 2 and "早上好" in texts[0] and "⏰ 提醒" in texts[1]
         assert not harness.context.data_dir.exists()
+
+
+temp_app_root = app_test_support.temp_app_root
+
+
+@pytest.mark.parametrize(
+    ("outcome", "state"), [(True, "sent"), (False, "pending"), (None, "claimed")]
+)
+async def test_core_delivers_owner_reminder_and_settles_lease(
+    db, tmp_path, temp_app_root, monkeypatch, outcome, state
+):
+    fire = datetime(2030, 1, 1, 9, tzinfo=UTC)
+    freeze_pendo_reminder_clock(monkeypatch, fire)
+    db.update_user_settings("qq:1001", {"timezone": "UTC"})
+    event = insert_item(
+        db,
+        "qq:1001",
+        "event",
+        "owner reminder",
+        start_time   = fire.isoformat(),
+        remind_times = [fire.isoformat()],
+    )
+    actions = []
+
+    async def transport(action):
+        actions.append(action)
+        if outcome is None:
+            raise OneBotActionOutcomeUnknown("transport closed after write")
+        return outcome
+
+    app     = XiaoQingApp(temp_app_root)
+    adapter = attach_test_channel(app)
+    name    = "reminder_receipts"
+    try:
+        await app_test_support.load_test_plugin(
+            app, name, "from plugins.pendo.main import confirm_delivery, settle_delivery"
+        )
+        adapter.ws_client = SimpleNamespace(
+            credentials_trusted=True, connected=lambda: True, send_action=transport
+        )
+        principal = app.identity_service.issue(
+            kind="scheduled_system", schedule_delivery="targeted"
+        )
+        with pendo_service_context(
+            db, tmp_path, event={"message_type": "group", "group_id": 2002}
+        ) as context:
+            (delivery,) = await pendo.scheduled(context)
+            assert delivery.target == DeliveryTarget("private", 1001)
+            assert db.get_reminder_logs(event)[0]["state"] == "claimed"
+            await app._deliver_schedule_result([delivery], name, principal, "reminder")
+            assert await pendo.scheduled(context) == []
+        (action,) = actions
+        assert action["action"] == "send_private_msg"
+        assert action["params"]["user_id"] == 1001
+        assert "owner reminder" in action["params"]["message"][0]["data"]["text"]
+        (row,) = db.get_reminder_logs(event)
+        assert row["state"] == state
+        assert bool(row["sent_at"]) is (outcome is True)
+        if outcome is False:
+            assert datetime.fromisoformat(row["next_attempt_at"]) == fire + timedelta(
+                seconds=PendoConfig.REMINDER_REPEAT_INTERVAL_SECONDS
+            )
+    finally:
+        await app.plugin_manager.unload_plugin(name)
+        await app.scheduler.shutdown_async()
+
+
+@pytest.mark.parametrize(
+    ("outcome", "state"), [(True, "sent"), (False, "failed"), (None, "leased")]
+)
+async def test_daily_marker_and_lease_follow_transport_result(
+    db, tmp_path, monkeypatch, outcome, state
+):
+    fire = datetime(2030, 1, 1, tzinfo=UTC)
+    freeze_pendo_reminder_clock(monkeypatch, fire)
+    db.update_user_settings("qq:1001", {"timezone": "UTC", "daily_report_time": "00:00"})
+    insert_item(db, "qq:1001", "note", "用户笔记")
+    with pendo_service_context(db, tmp_path) as context:
+        (delivery,) = await pendo.scheduled_daily_briefing(context)
+        assert (
+            db.get_user_settings("qq:1001")["settings_json"].get("last_daily_briefing_date") is None
+        )
+        await settle_pendo_deliveries([delivery], context, outcome)
+        row = read_scheduled_delivery(db, "daily_briefing", "qq:1001", "2030-01-01")
+        assert row["state"] == state
+        assert bool(row["sent_at"]) is (outcome is True)
+        marker = db.get_user_settings("qq:1001")["settings_json"].get("last_daily_briefing_date")
+        assert marker == ("2030-01-01" if outcome is True else None)
+        if outcome is not False:
+            assert await pendo.scheduled_daily_briefing(context) == []
+
+
+async def test_invalid_reminder_owner_releases_claim():
+    """无法构造 QQ 私聊动作时，已领取的提醒不能滞留到租约超时。"""
+
+    class ReminderService:
+        def check_and_send_reminders(self):
+            return {
+                "messages": [
+                    {
+                        "user_id"    : "demo_web_TEST",
+                        "message"    : "due",
+                        "item_id"    : "evt-1",
+                        "remind_time": "2030-01-01T00:00:00+00:00",
+                        "claim_token": "lease-1",
+                    }
+                ]
+            }
+
+    released: list[tuple] = []
+    db                    = SimpleNamespace(
+        release_reminder_claim=lambda *args, **_kwargs: released.append(args) or True
+    )
+
+    assert await scheduled.check_reminders(SimpleNamespace(), db, ReminderService()) == []
+    assert released == [("evt-1", "2030-01-01T00:00:00+00:00", "lease-1")]
+
+
+async def test_restart_after_scheduler_downtime_replays_due_reminders_once(tmp_path, monkeypatch):
+    start = datetime(2030, 1, 1, 12, tzinfo=UTC)
+    clock = freeze_pendo_reminder_clock(monkeypatch, start)
+    file  = str(tmp_path / "reminders.db")
+    db    = Database(file)
+    try:
+        db.update_user_settings("qq:1001", {"timezone": "UTC"})
+        with pendo_service_context(db, tmp_path) as context:
+            assert await pendo.scheduled(context) == []
+        due = (start + timedelta(minutes=10)).isoformat()
+        item = insert_item(db, "qq:1001", "event", "午间提醒", start_time=due, remind_times=[due])
+    finally:
+        db.cleanup()
+    resumed = Database(file)
+    try:
+        clock.instant = start + timedelta(minutes=30)
+        with pendo_service_context(resumed, tmp_path) as context:
+            (delivery,) = await pendo.scheduled(context)
+            assert delivery.target == DeliveryTarget("private", 1001)
+            await settle_pendo_deliveries([delivery], context, True)
+            assert resumed.get_reminder_logs(item)[0]["state"] == "sent"
+            assert await pendo.scheduled(context) == []
+    finally:
+        resumed.cleanup()

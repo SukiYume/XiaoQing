@@ -47,13 +47,7 @@ PRIORITY_ICONS = {
 }
 
 # 优先级名称
-PRIORITY_NAMES = {
-    1: "紧急",
-    2: "高",
-    3: "中",
-    4: "低",
-    5: "最低",
-}
+PRIORITY_NAMES = {1: "紧急", 2: "高", 3: "中", 4: "低", 5: "最低"}
 
 # 优先级文本映射（图标 + 名称）
 PRIORITY_LABELS = {
@@ -61,20 +55,10 @@ PRIORITY_LABELS = {
 }
 
 # 任务状态图标
-STATUS_ICONS = {
-    "open"     : "⬜",
-    "done"     : "✅",
-    "cancelled": "❌",
-}
+STATUS_ICONS = {"open": "⬜", "done": "✅", "cancelled": "❌"}
 
 # 条目类型图标
-TYPE_ICONS = {
-    "event" : "🗓️",
-    "task"  : "✅",
-    "note"  : "📝",
-    "diary" : "📔",
-    "ledger": "💰",
-}
+TYPE_ICONS = {"event": "🗓️", "task": "✅", "note": "📝", "diary": "📔", "ledger": "💰"}
 
 # 条目类型名称
 TYPE_NAMES = {
@@ -121,12 +105,7 @@ class ItemFormatter:
         return TYPE_ICONS.get(item_type, "📄")
 
     @staticmethod
-    def format_datetime(
-        dt_str: str,
-        fmt: str = "%Y-%m-%d %H:%M",
-        *,
-        tz: tzinfo,
-    ) -> str:
+    def format_datetime(dt_str: str, fmt: str = "%Y-%m-%d %H:%M", *, tz: tzinfo) -> str:
         """按用户时区显示 ISO 时间，解析失败时保留原值。"""
         try:
             parsed = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
@@ -148,10 +127,7 @@ class ItemFormatter:
 
     @staticmethod
     def format_time_range(
-        start_time: str | None,
-        end_time: str | None = None,
-        *,
-        tz: tzinfo,
+        start_time: str | None, end_time: str | None = None, *, tz: tzinfo
     ) -> str:
         """同日显示时分，跨日的结束时间包含日期。"""
         if not start_time:

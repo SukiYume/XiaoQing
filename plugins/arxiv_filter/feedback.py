@@ -1,4 +1,4 @@
-"""每天筛出的候选和每本账（``u<QQ号>`` / ``g<群号>``）自己的论文反馈，存在插件数据目录里。
+"""每天筛出的候选和每本账（私聊或群聊范围）自己的论文反馈，存在插件数据目录里。
 
 ``candidates/<源列表日期>.json`` 是这一天筛出的论文 ``[{arxiv_id, title, score}]``，顺序就是列表里的
 序号；``feedback/<范围>.jsonl`` 一行一条反馈：arXiv 编号、标题、判断（``relevant`` / ``irrelevant``）、
@@ -8,16 +8,42 @@
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import atomic_write_text, keyed_path_lock
+from core.sdk.address import is_group_scope, is_private_scope
+from core.sdk.interfaces import OwnerMigration
+from core.shared.atomic_store import atomic_write_text, keyed_path_lock
 
 from .utils import ARXIV_ID_RE
 
-SCOPE_RE = re.compile(r"[gu][1-9][0-9]{0,19}")
+
+def valid_scope(scope: str) -> bool:
+    return is_private_scope(scope) or is_group_scope(scope)
+
+
+def _path(root: Path, scope: str) -> Path:
+    if not valid_scope(scope):
+        raise ValueError(f"invalid paper feedback scope: {scope!r}")
+    return root / "feedback" / f"{scope}.jsonl"
+
+
+def migrate_owner(root: Path, migration: OwnerMigration) -> int:
+    source = _path(root, migration.source_scope)
+    target = _path(root, migration.target_scope)
+    for path in (source, target):
+        migration.locks.enter_context(keyed_path_lock(path))
+    if not source.exists():
+        return 0
+    rows = source.read_bytes()
+    if migration.merge:
+        existing = target.read_bytes() if target.exists() else b""
+        if existing and not existing.endswith(b"\n"):
+            existing += b"\n"
+        migration.stage(target, existing + rows)
+        migration.stage(source, None)
+    return len(rows.splitlines())
 
 
 def save_candidates(data_dir: Path, source_date: str, papers: list[dict[str, Any]]) -> None:
@@ -52,7 +78,7 @@ def find_candidate(data_dir: Path, reference: str) -> dict[str, Any] | None:
 def record_feedback(data_dir: Path, scope: str, entry: dict[str, Any]) -> None:
     """往这本账的反馈文件末尾追加一条。"""
 
-    path = data_dir / "feedback" / f"{scope}.jsonl"
+    path = _path(data_dir, scope)
     path.parent.mkdir(parents=True, exist_ok=True)
     with keyed_path_lock(path), path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -61,7 +87,7 @@ def record_feedback(data_dir: Path, scope: str, entry: dict[str, Any]) -> None:
 def read_feedback(data_dir: Path, scope: str) -> list[dict[str, Any]]:
     """这本账的反馈，每篇论文一条：同一篇说过几次时按最后一次。"""
 
-    path = data_dir / "feedback" / f"{scope}.jsonl"
+    path = _path(data_dir, scope)
     with keyed_path_lock(path):
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -75,9 +101,7 @@ def feedback_scopes(data_dir: Path) -> list[str]:
     """给过论文反馈的范围。"""
 
     return sorted(
-        path.stem
-        for path in (data_dir / "feedback").glob("*.jsonl")
-        if SCOPE_RE.fullmatch(path.stem)
+        path.stem for path in (data_dir / "feedback").glob("*.jsonl") if valid_scope(path.stem)
     )
 
 
@@ -89,10 +113,8 @@ def verdict_counts(data_dir: Path, scope: str) -> dict[str, int]:
 
 
 def forget(data_dir: Path, scope: str) -> None:
-    """删掉这本账的反馈文件；范围不是 ``u<QQ号>`` 或 ``g<群号>`` 时抛出 ``ValueError``。"""
+    """删掉这本账的反馈文件；范围不是 ``私聊范围`` 或 ``群聊范围`` 时抛出 ``ValueError``。"""
 
-    if SCOPE_RE.fullmatch(scope) is None:
-        raise ValueError(f"paper feedback scope must be u<QQ> or g<group>, not {scope!r}")
-    path = data_dir / "feedback" / f"{scope}.jsonl"
+    path = _path(data_dir, scope)
     with keyed_path_lock(path):
         path.unlink(missing_ok=True)

@@ -74,12 +74,18 @@ function Read-LauncherConfig {
     }
 
     $account = ""
-    $accountProperty = $config.PSObject.Properties["napcat_account"]
-    if ($null -ne $accountProperty -and $null -ne $accountProperty.Value) {
-        if ($accountProperty.Value -isnot [string]) {
-            throw "config.json napcat_account must be a string"
+    $adapters = @($config.channels.PSObject.Properties | Where-Object { $_.Value.type -eq "onebot" })
+    foreach ($adapter in $adapters) {
+        $property = $adapter.Value.PSObject.Properties["napcat_account"]
+        if ($null -ne $property -and $null -ne $property.Value) {
+            if ($property.Value -isnot [string]) {
+                throw "napcat_account must be a string"
+            }
+            if ($property.Value.Trim()) {
+                if ($account) { throw "Specify only one local napcat_account" }
+                $account = $property.Value.Trim()
+            }
         }
-        $account = $accountProperty.Value.Trim()
     }
     if ($account -and $account -notmatch '^\d{5,20}$') {
         throw "config.json napcat_account must contain 5 to 20 decimal digits"
@@ -98,6 +104,7 @@ function Read-LauncherConfig {
     }
 
     return [pscustomobject]@{
+        HasOneBot = $adapters.Count -gt 0
         NapCatAccount = $account
         MklThreadingLayer = $mklThreadingLayer
     }
@@ -165,10 +172,11 @@ if (-not $Stop) {
     if ($null -eq (Get-Command python -CommandType Application -ErrorAction SilentlyContinue)) {
         throw "Python command not found in PATH"
     }
+    $LauncherConfig = Read-LauncherConfig -Path $ConfigFile
+    if (-not $LauncherConfig.HasOneBot) { $DisableNapCat = $true }
     if (-not $DisableNapCat -and -not (Test-Path -LiteralPath $NapCatPath -PathType Leaf)) {
         throw "NapCat executable not found: $NapCatPath (use -DisableNapCat only when an external adapter is intentional)"
     }
-    $LauncherConfig = Read-LauncherConfig -Path $ConfigFile
     $NapCatAccount = $LauncherConfig.NapCatAccount
     $MklThreadingLayer = $LauncherConfig.MklThreadingLayer
     New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null

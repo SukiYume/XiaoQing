@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
+from dataclasses import replace
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..config.config import PersonalityConfig
-from ..llm.llm_config import LLMCallConfig
+from ..llm.gateway import LLMCallConfig
 from ..memory.memory import MemoryStore, StoredMessage
+from ..message_parts import build_text_message_parts
 from ..store_base import StoreBase
 from .bw_expression_learner import learn_from_messages, upsert_learned
 from .bw_expression_store import ExpressionStore
@@ -123,7 +126,17 @@ async def _learning_window(
     # 水位在 await 之前冻结；读取期间及模型调用期间新到的消息时间戳会大于它，
     # 因而留给下一轮，不会因为本轮耗时而被跨过去。
     history = await memory_store.get_async(chat_id)
-    window  = [m for m in history if last_ts < m.ts <= cutoff_ts]
+    window  = []
+    for message in history:
+        if not last_ts < message.ts <= cutoff_ts or message.source_plugin not in (
+            "",
+            "xiaoqing_chat",
+        ):
+            continue
+        plain = " ".join(str(part["text"]) for part in message.parts if part["kind"] == "text")
+        plain = re.sub(r"\[(?:图片|表情包)[：:][^\]]*\]", "", plain).strip()
+        if plain and not plain.startswith("/"):
+            window.append(replace(message, parts=build_text_message_parts(plain)))
     if len(window) < int(min_messages):
         step("bw.learn.skip.messages", {"window": len(window), "min_messages": int(min_messages)})
         return None

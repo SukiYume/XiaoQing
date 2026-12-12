@@ -6,18 +6,28 @@ import asyncio
 import re
 import threading
 import time
+import uuid
 import weakref
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import AtomicJsonStore
-from core.plugin_base import write_json
+from core.sdk.address import format_owner_id, is_group_scope, parse_scope, peer_text, scoped_owner
+from core.sdk.plugin_base import write_json
+from core.shared.atomic_store import AtomicJsonStore
 
 from ..message_parts import build_message_parts, message_parts_to_content, normalize_message_parts
-from ..store_base import coerce_finite_float, coerce_optional_int, delete_json_artifacts
+from ..store_base import coerce_finite_float, delete_json_artifacts
 
 MAX_CACHED_MESSAGES_PER_CHAT = 200
+
+
+def _route_parts(scope: str) -> tuple[str, str]:
+    try:
+        channel, _, target = parse_scope(scope)
+        return channel, target
+    except ValueError:
+        return "", ""
 
 
 def _local_id_order(local_id: Any) -> tuple[int, int, str]:
@@ -37,19 +47,30 @@ class StoredMessage:
     role         : str
     name         : str
     ts           : float
-    user_id      : int | None = None
-    message_id   : int | None = None
-    local_id     : str        = ""
+    user_id      : int | str | None = None
+    message_id   : int | str | None = None
+    local_id     : str              = ""
     parts        : tuple[dict[str, Any], ...] = field(default_factory=tuple)
     content      : str = ""
     media_items  : tuple[dict[str, Any], ...] = field(default_factory=tuple)
     source_plugin: str = ""
-    # 长回复拆成几条发出时，除 ``message_id``（第一条）外其余各条的 QQ 消息 ID。
-    extra_message_ids: tuple[int, ...] = ()
-    delivery_key     : str             = ""
+    # 长回复拆成几条发出时，除 ``message_id``（第一条）外其余各条的消息 ID。
+    extra_message_ids: tuple[int | str, ...] = ()
+    delivery_key     : str                   = ""
 
-    def remote_ids(self) -> tuple[int, ...]:
-        """这条记录对应的全部 QQ 消息 ID；引用其中任何一条都算引用这条记录。"""
+    channel_id: str = ""
+    target_id : str = ""
+    event_id  : str = field(default_factory=lambda: uuid.uuid4().hex)
+    person_id : str = ""
+
+    def from_route(self, route: str) -> bool:
+        if not self.channel_id or not route:
+            return True
+        peer = parse_scope(route)
+        return self.channel_id == peer.channel_id and str(self.target_id) == peer.target_id
+
+    def remote_ids(self) -> tuple[int | str, ...]:
+        """这条记录对应的全部消息 ID；引用其中任何一条都算引用这条记录。"""
 
         first = (self.message_id,) if self.message_id is not None else ()
         return first + self.extra_message_ids
@@ -80,14 +101,24 @@ def is_conversation_reply(message: StoredMessage) -> bool:
     return message.role == "assistant" and message.source_plugin == "xiaoqing_chat"
 
 
-def _message_ids(values: Any) -> tuple[int, ...]:
+def _stored_id(value: Any) -> int | str | None:
+    if not isinstance(value, (str, int)) or isinstance(value, bool):
+        return None
+    try:
+        peer_text(value)
+    except ValueError:
+        return None
+    return value
+
+
+def _message_ids(values: Any) -> tuple[int | str, ...]:
     """规整成整数消息 ID 元组；不是列表或元组、或不能转成整数的项都丢掉。"""
 
     if not isinstance(values, (list, tuple)):
         return ()
-    ids: list[int] = []
+    ids: list[int | str] = []
     for value in values:
-        coerced = coerce_optional_int(value)
+        coerced = _stored_id(value)
         if coerced is not None and coerced not in ids:
             ids.append(coerced)
     return tuple(ids)
@@ -100,9 +131,7 @@ def _valid_message_ts(value: Any) -> float:
 
 
 def active_conversation_suffix(
-    history: list[StoredMessage] | tuple[StoredMessage, ...],
-    *,
-    idle_gap_seconds: float,
+    history: list[StoredMessage] | tuple[StoredMessage, ...], *, idle_gap_seconds: float
 ) -> list[StoredMessage]:
     """返回最近一次长空档后的连续会话片段。
 
@@ -191,10 +220,16 @@ def _serialize_message(message: StoredMessage) -> dict[str, Any]:
         "parts": [dict(part) for part in parts],
         "ts"   : float(message.ts),
     }
+    if message.person_id:
+        payload["person_id"] = message.person_id
+    if message.channel_id:
+        payload.update(channel_id=message.channel_id, target_id=message.target_id)
+    if message.event_id:
+        payload["event_id"] = message.event_id
     if message.user_id is not None:
-        payload["user_id"] = int(message.user_id)
+        payload["user_id"] = message.user_id
     if message.message_id is not None:
-        payload["message_id"] = int(message.message_id)
+        payload["message_id"] = message.message_id
     if message.delivery_key:
         payload["delivery_key"] = message.delivery_key
     if message.extra_message_ids:
@@ -217,7 +252,7 @@ class MemoryStore:
         self._data_dir                                 = data_dir
         self._messages: dict[str, list[StoredMessage]] = {}
         # 同步快照锁：仅用于极短的字典读写，不做 I/O
-        self._sync_lock                                                  = threading.Lock()
+        self._sync_lock                                                  = threading.RLock()
         self._load_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
@@ -264,7 +299,7 @@ class MemoryStore:
         if message.local_id:
             return ("local", message.local_id)
         if message.message_id is not None:
-            return ("remote", message.message_id)
+            return ("remote", message.channel_id, message.target_id, message.message_id)
         return (
             "fallback",
             message.role,
@@ -286,7 +321,7 @@ class MemoryStore:
                 continue
             seen.add(identity)
             merged.append(message)
-        # OneBot 时间只有秒级精度：同秒消息按编号的数值排序（m8 < m10），
+        # 通道时间只有秒级精度：同秒消息按编号的数值排序（m8 < m10），
         # 没有编号的旧记录保持原有先后（sort 是稳定的）。
         merged.sort(key=history_order_key)
         return cls._trim_history(merged)
@@ -297,23 +332,34 @@ class MemoryStore:
         *,
         role: str,
         name: str,
-        user_id: int | None    = None,
-        message_id: int | None = None,
-        local_id: str          = "",
-        content: str           = "",
-        media_items: Any       = None,
-        parts: Any             = None,
-        ts: float | None       = None,
-        source_plugin: str     = "",
-        message_ids: Any       = (),
-        delivery_key: str      = "",
+        user_id: int | str | None    = None,
+        message_id: int | str | None = None,
+        local_id: str                = "",
+        content: str                 = "",
+        media_items: Any             = None,
+        parts: Any                   = None,
+        ts: float | None             = None,
+        source_plugin: str           = "",
+        message_ids: Any             = (),
+        delivery_key: str            = "",
+        route: str                   = "",
     ) -> None:
-        """``message_ids`` 是这条记录发出后的全部 QQ 消息 ID（拆成几条发出时有多个）。"""
+        """``message_ids`` 是这条记录发出后的全部消息 ID（拆成几条发出时有多个）。"""
 
         remote = _message_ids(message_ids)
         if message_id is None and remote:
             message_id, remote = remote[0], remote[1:]
+        channel, target = _route_parts(route or chat_id)
+        # 已绑定群成员的消息可能在解绑后才补写。保留收件时的主身份。
+        person_id = ""
+        if role == "user" and user_id and channel and is_group_scope(chat_id):
+            owner = str(scoped_owner(channel, user_id))
+            if owner != format_owner_id(channel, user_id):
+                person_id = owner
         msg = StoredMessage(
+            person_id         = person_id,
+            channel_id        = channel,
+            target_id         = target,
             role              = role,
             name              = name,
             user_id           = user_id,
@@ -335,6 +381,16 @@ class MemoryStore:
             self._dirty.add(chat_id)
             if len(history) > MAX_CACHED_MESSAGES_PER_CHAT:
                 del history[:-MAX_CACHED_MESSAGES_PER_CHAT]
+
+    def mark_source(self, chat_id: str, local_id: str, source: str) -> None:
+        with self._sync_lock:
+            history = self._messages[chat_id]
+            for index, message in enumerate(history):
+                if message.local_id == local_id and message.source_plugin != source:
+                    history[index] = replace(message, source_plugin=source)
+                    self._dirty.add(chat_id)
+                    self._generations[chat_id] = self._generations.get(chat_id, 0) + 1
+                    break
 
     def _cache_state(self, chat_id: str) -> tuple[list[StoredMessage] | None, int, bool]:
         """读取缓存、代际与删除标记，供加载完成后判断结果是否仍然有效。"""
@@ -441,7 +497,7 @@ class MemoryStore:
 
         out: list[StoredMessage] = []
         for item in raw:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or not item.get("event_id"):
                 continue
             role  = str(item.get("role", ""))
             name  = str(item.get("name", ""))
@@ -451,10 +507,14 @@ class MemoryStore:
             if role and parts:
                 out.append(
                     StoredMessage(
+                        person_id     = str(item.get("person_id") or ""),
+                        channel_id    = str(item.get("channel_id") or ""),
+                        target_id     = str(item.get("target_id") or ""),
+                        event_id      = item["event_id"],
                         role          = role,
                         name          = name,
-                        user_id       = coerce_optional_int(item.get("user_id")),
-                        message_id    = coerce_optional_int(item.get("message_id")),
+                        user_id       = _stored_id(item.get("user_id")),
+                        message_id    = _stored_id(item.get("message_id")),
                         local_id      = str(item.get("local_id", "") or ""),
                         parts         = parts,
                         source_plugin = str(item.get("source_plugin", "") or ""),

@@ -5,17 +5,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.message import PluginRequest
+from core.sdk.message import PluginRequest
 from plugins.choice import main as choice
 from tests.helpers.assertions import text_segments_text
-
-pytestmark = pytest.mark.asyncio
 
 
 async def choose(args):
     context = SimpleNamespace(request_id="choice-test", secrets={})
     return text_segments_text(
-        await choice.handle(PluginRequest(command="choice", args=args, event={}), context)
+        await choice.handle(PluginRequest(command="choice", args=args), context)
     )
 
 

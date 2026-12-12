@@ -22,9 +22,22 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import aiohttp
 
-from core.args import parse
-from core.atomic_store import BoundedFileCache, FileCacheLimits, atomic_write_text
-from core.bounded_http import (
+from core.sdk.address import PeerId, channel_name
+from core.sdk.args import parse
+from core.sdk.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments, ScheduledDelivery
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import (
+    Segments,
+    build_action,
+    gather_bounded,
+    image,
+    offer_material,
+    segments,
+)
+from core.sdk.public_errors import log_public_error, public_error_message
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits, atomic_write_text
+from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     JSON_MIME_POLICY,
     BodyLimits,
@@ -42,20 +55,15 @@ from core.bounded_http import (
     split_https_url_on_hosts,
     validated_proxy_url,
 )
-from core.constants import now_in_configured_timezone
-from core.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments, ScheduledDelivery
-from core.image_validation import (
+from core.shared.constants import now_in_configured_timezone
+from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
     validate_image_bytes,
     validate_image_path,
 )
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, build_action, gather_bounded, image, offer_material, segments
-from core.plugin_base import has_control_characters as _has_control_chars
-from core.public_errors import log_public_error, public_error_message
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters as _has_control_chars
 
 TimelineEntry = dict[str, Any]
 
@@ -130,9 +138,7 @@ MEME_OFFER_IMPORTANCE    = 0.4  # 递进账本的趣图重要度，低于日程�
 MEME_OFFER_FRESH_SECONDS = 3 * 24 * 3600  # 递出去的趣图过了这么久（秒）还没说就不再说
 
 IMAGE_CACHE_LIMITS = FileCacheLimits(
-    max_entries = 5_000,
-    max_bytes   = MAX_IMAGE_CACHE_BYTES,
-    ttl_seconds = 90 * 24 * 60 * 60,
+    max_entries=5_000, max_bytes=MAX_IMAGE_CACHE_BYTES, ttl_seconds=90 * 24 * 60 * 60
 )
 
 _TIMELINE_URL                 = "https://x.com/i/api/graphql/mF05yo9gtSsl1tFPPHNEgQ/UserTweets"
@@ -168,15 +174,10 @@ _TW_FETCH_HELP = (
 )
 
 _API_BODY_LIMITS = BodyLimits(
-    max_wire_bytes          = MAX_API_BYTES,
-    max_decoded_bytes       = MAX_API_BYTES,
-    max_decompression_ratio = 20,
+    max_wire_bytes=MAX_API_BYTES, max_decoded_bytes=MAX_API_BYTES, max_decompression_ratio=20
 )
 _API_JSON_LIMITS = JsonLimits(
-    max_bytes        = MAX_API_BYTES,
-    max_depth        = 48,
-    max_nodes        = 100_000,
-    max_string_chars = 2 * 1024 * 1024,
+    max_bytes=MAX_API_BYTES, max_depth=48, max_nodes=100_000, max_string_chars=2 * 1024 * 1024
 )
 _MEDIA_BODY_LIMITS = BodyLimits(
     max_wire_bytes          = MAX_IMAGE_BYTES,
@@ -230,10 +231,10 @@ _TIMELINE_FIELD_TOGGLES = {"withArticlePlainText": False}
 # 发送状态与整轮抓取分别串行化；普通随机取图仍可与抓取并行。
 _POSTED_LOCK = asyncio.Lock()
 # 同一轮抓取和结果通知共用一个任务。每个会话保留自己的发送上下文。
-_FETCH_TASK        : asyncio.Task[str] | None                                   = None
-_MANUAL_SUBSCRIBERS: dict[tuple[int | None, int | None], PluginContextProtocol] = {}
-_CLOSING                                                                        = False
-_POSTED_RESERVATIONS: dict[str, set[str]]                                       = {}
+_FETCH_TASK        : asyncio.Task[str] | None                                              = None
+_MANUAL_SUBSCRIBERS: dict[tuple[PeerId | None, PeerId | None, str], PluginContextProtocol] = {}
+_CLOSING                                                                                   = False
+_POSTED_RESERVATIONS: dict[str, set[str]]                                                  = {}
 
 
 # ──────────────────── 生命周期与配置 ────────────────────
@@ -322,10 +323,6 @@ def _get_user_id(context: PluginContextProtocol) -> str:
     raise TwitterConfigurationError
 
 
-def _get_cookies(context: PluginContextProtocol) -> dict[str, str]:
-    return _config_strings(context, "cookies", 100, 256, 4096)
-
-
 def _get_max_pages(context: PluginContextProtocol) -> int:
     """读取 1 到 50 之间的整数页数；其他类型使用默认值。"""
 
@@ -382,8 +379,7 @@ def _timeline_cursor(value: object) -> str | None:
 
 
 async def _fetch_timeline(
-    context: PluginContextProtocol,
-    cursor: str | None = None,
+    context: PluginContextProtocol, cursor: str | None = None
 ) -> tuple[list[TimelineEntry], str | None]:
     """获取一页用户时间线，并从不稳定的 GraphQL 结构中提取推文和游标。"""
 
@@ -419,7 +415,7 @@ async def _fetch_timeline(
             headers        = _get_headers(context),
             request_kwargs = {
                 "params" : params,
-                "cookies": _get_cookies(context),
+                "cookies": _config_strings(context, "cookies", 100, 256, 4096),
                 "proxy"  : _get_proxy(context),
                 "timeout": REQUEST_TIMEOUT_SECONDS,
             },
@@ -515,11 +511,8 @@ async def _fetch_media_bytes(url: str, context: PluginContextProtocol) -> bytes 
         mime_policy     = _MEDIA_MIME_POLICY,
         redirect_policy = _MEDIA_REDIRECT_POLICY,
         headers         = headers,
-        request_kwargs  = {
-            "proxy"  : proxy,
-            "timeout": REQUEST_TIMEOUT_SECONDS,
-        },
-        accept_encoding="identity",
+        request_kwargs  = {"proxy": proxy, "timeout": REQUEST_TIMEOUT_SECONDS},
+        accept_encoding = "identity",
     )
     return response.body
 
@@ -556,11 +549,7 @@ async def _download_image(
         log.warning(LogEvent("media.fetch_failed", error=exc))
         return None
     except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="twitter.download_image",
-        )
+        log_public_error(context, exc, component="twitter.download_image")
         return None
 
 
@@ -697,10 +686,11 @@ def _start_fetch(context: PluginContextProtocol) -> bool:
 async def _send_manual_result(
     context: PluginContextProtocol,
     message: str,
-    user_id: int | None,
-    group_id: int | None,
+    user_id: int | str | None,
+    group_id: PeerId | None,
+    channel: str,
 ) -> None:
-    action = build_action(segments(message), user_id, group_id)
+    action = build_action(segments(message), user_id, group_id, channel)
     if action is None:
         return
     try:
@@ -708,11 +698,7 @@ async def _send_manual_result(
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="twitter.manual_fetch_delivery",
-        )
+        log_public_error(context, exc, component="twitter.manual_fetch_delivery")
         return
     if delivered is False:
         log.warning(LogEvent("manual_result.not_acknowledged"))
@@ -851,7 +837,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             return segments("❌ 无法确定抓取结果的通知目标")
         if _CLOSING:
             return segments("Twitter 插件正在关闭，请稍后重试")
-        target     = (None if group_id is not None else user_id, group_id)
+        target     = (None if group_id is not None else user_id, group_id, channel_name())
         subscribed = target in _MANUAL_SUBSCRIBERS
         _MANUAL_SUBSCRIBERS.setdefault(target, context)
         if _start_fetch(context):

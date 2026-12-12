@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.constants import MAX_MESSAGE_TEXT_LENGTH
-from core.delivery import CommandOutcome, DeliverySegments
-from core.router import build_command_catalog_node
+from core.sdk.delivery import CommandOutcome, DeliverySegments
+from core.sdk.router import build_command_catalog_node
+from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 from plugins.xiaoqing_agent.approvals import ApprovalStore, approval_requests
 from plugins.xiaoqing_agent.config import AgentConfig
 from plugins.xiaoqing_agent.shells import resolve_shell
@@ -26,16 +26,13 @@ from plugins.xiaoqing_agent.tools import (
     build_tools,
     decide_approval,
     execute_tool,
+    settled_status,
 )
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
-from tests.helpers.command_catalog_test_support import load_production_catalog
-from tests.helpers.xiaoqing_agent_test_support import (
-    ADMIN_ID,
-    agent_context,
-)
+from tests.helpers.plugin_manager_test_support import load_production_catalog
+from tests.helpers.xiaoqing_agent_test_support import ADMIN_ID, agent_context
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["none", "error", "incomplete", "duplicate", "update"])
 async def test_a_command_list_runs_in_order_and_stops_at_the_first_unfinished_write(tmp_path, stop):
     async def run(command, **_kwargs):
@@ -74,6 +71,69 @@ async def test_a_command_list_runs_in_order_and_stops_at_the_first_unfinished_wr
         # 插件给的确认命令写在回报里，发起人同意后由模型原样执行。
         assert ("/demo add 乙 --force" in result.content) == (stop == "incomplete")
     assert all(command in result.content for command in executed)
+    if stop in {"incomplete", "error"}:
+        await execute_tool(
+            build_tools(env), env, "xiaoqing_command", {"commands": ["/demo add 丁"]}
+        )
+        assert settled_status(env, "done") == (
+            "needs_user" if stop == "incomplete" else "unfinished"
+        )
+        if stop == "incomplete":
+            await execute_tool(
+                build_tools(env), env, "xiaoqing_command", {"commands": ["/demo add 乙 --force"]}
+            )
+            assert settled_status(env, "done") == "done"
+
+
+async def test_corrected_write_settles_its_own_error(tmp_path):
+    async def run(command, **_kwargs):
+        bad = (
+            "abc" in command
+            or "cat:吃饭" in command
+            or command == "/demo add 20"
+            or command.endswith("乙")
+        )
+        text = "参数错误" if bad else "❌ 是这条记录的内容"
+        return DeliverySegments(
+            [{"type": "text", "data": {"text": text}}],
+            outcome=CommandOutcome("error" if bad else "completed"),
+        )
+
+    env = _env(
+        tmp_path, agent_context(tmp_path / "data", catalog=_declared_catalog(), command_runner=run)
+    )
+    env.selected_plugins.add("demo")
+    tools = build_tools(env)
+    first = await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add abc 午饭"]})
+    assert first.state == "error" and first.command_outcome.state == "error"
+    assert "retry_of=" in first.content
+    assert settled_status(env, "done") == "unfinished"
+    await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add 20 午饭"]})
+    assert settled_status(env, "done") == "done"
+
+    # 修改键值选项或补齐漏填参数时，无需 retry_of 也能自动关联同一写入目标。
+    await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add 20 晚饭 cat:吃饭"]})
+    assert settled_status(env, "done") == "unfinished"
+    await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add 20 晚饭 cat:餐饮"]})
+    assert settled_status(env, "done") == "done"
+    await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add 20"]})
+    assert settled_status(env, "done") == "unfinished"
+    await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add 20 夜宵"]})
+    assert settled_status(env, "done") == "done"
+
+    # 批量写入中未完成独立目标乙，转去做丁时仍保持 unfinished；显式指明 retry_of 后结算。
+    await execute_tool(
+        tools, env, "xiaoqing_command", {"commands": ["/demo add 20 乙", "/demo add 20 丙"]}
+    )
+    await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add 20 丁"]})
+    assert settled_status(env, "done") == "unfinished"
+    await execute_tool(
+        tools,
+        env,
+        "xiaoqing_command",
+        {"commands": ["/demo add 20 乙方"], "retry_of": "/demo add 20 乙"},
+    )
+    assert settled_status(env, "done") == "done"
 
 
 PNG_BYTES = base64.b64decode(
@@ -81,7 +141,6 @@ PNG_BYTES = base64.b64decode(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["error", "cycle", "budget", "update"])
 async def test_pagination_preserves_partial_results_and_stops_on_failure_or_update(
     tmp_path, failure
@@ -115,14 +174,10 @@ async def test_pagination_preserves_partial_results_and_stops_on_failure_or_upda
         assert result.state == "error"
 
 
-@pytest.mark.asyncio
 async def test_final_answer_attaches_command_files_without_copying_path(tmp_path):
     runner = AsyncMock(
         return_value=[
-            {
-                "type": "image",
-                "data": {"file": "base64://" + base64.b64encode(PNG_BYTES).decode()},
-            },
+            {"type": "image", "data": {"file": "base64://" + base64.b64encode(PNG_BYTES).decode()}}
         ]
     )
     env = _env(tmp_path, agent_context(tmp_path / "data", command_runner=runner))
@@ -151,7 +206,6 @@ def _grant(env: ToolEnv, *commands: str) -> None:
         env.selected_plugins.add(root.plugin)
 
 
-@pytest.mark.asyncio
 async def test_denied_catalog_and_command_report_blocked_without_running(tmp_path):
     runner  = AsyncMock()
     context = agent_context(
@@ -170,7 +224,6 @@ async def test_denied_catalog_and_command_report_blocked_without_running(tmp_pat
     runner.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_read_image_uses_vision_and_rejects_invalid_input(tmp_path):
     from PIL import Image
 
@@ -206,7 +259,6 @@ class _FakeChatHistory:
         return self.result
 
 
-@pytest.mark.asyncio
 async def test_image_refs_stay_bound_to_the_same_file_across_tasks(tmp_path):
     """办事会话保留前几轮的编号：下一轮同一编号绝不指向另一张图，旧编号要么照旧，要么提示重查。"""
 
@@ -261,7 +313,7 @@ def _env(
     )
 
 
-def test_python_tool_computes_and_reports_new_files(tmp_path: Path) -> None:
+def test_python_tool_computes_and_reports_new_files(tmp_path):
     env   = _env(tmp_path)
     tools = build_tools(env)
 
@@ -287,23 +339,20 @@ def test_python_tool_computes_and_reports_new_files(tmp_path: Path) -> None:
     run_with_subprocess_loop(scenario)
 
 
-def test_python_tool_timeout_is_reported(tmp_path: Path) -> None:
+def test_python_tool_timeout_is_reported(tmp_path):
     env   = _env(tmp_path)
     tools = build_tools(env)
 
     async def scenario() -> None:
         result = await execute_tool(
-            tools,
-            env,
-            "run_python",
-            {"code": "import time\ntime.sleep(30)", "timeout_seconds": 1},
+            tools, env, "run_python", {"code": "import time\ntime.sleep(30)", "timeout_seconds": 1}
         )
         assert "超时" in result.content
 
     run_with_subprocess_loop(scenario)
 
 
-def test_shell_tool_runs_in_the_workspace(tmp_path: Path) -> None:
+def test_shell_tool_runs_in_the_workspace(tmp_path):
     env   = _env(tmp_path)
     tools = build_tools(env)
     (env.workspace / "marker.txt").write_text("hello", encoding="utf-8")
@@ -317,8 +366,7 @@ def test_shell_tool_runs_in_the_workspace(tmp_path: Path) -> None:
     run_with_subprocess_loop(scenario)
 
 
-@pytest.mark.asyncio
-async def test_file_tools_round_trip_and_page_long_files(tmp_path: Path) -> None:
+async def test_file_tools_round_trip_and_page_long_files(tmp_path):
     config = AgentConfig(enabled=True, max_tool_output_chars=1000)
     env = _env(tmp_path, config=config)
     tools = build_tools(env)
@@ -341,7 +389,7 @@ async def test_file_tools_round_trip_and_page_long_files(tmp_path: Path) -> None
     assert bad.content.startswith("错误：")
 
 
-def test_optional_tools_follow_core_capabilities(tmp_path: Path) -> None:
+def test_optional_tools_follow_core_capabilities(tmp_path):
     bare = _env(tmp_path / "bare")
     assert set(build_tools(bare)) == {
         "run_python",
@@ -356,9 +404,8 @@ def test_optional_tools_follow_core_capabilities(tmp_path: Path) -> None:
     }
     context = agent_context(
         tmp_path / "data",
-        command_runner=AsyncMock(),
-        codex_agent=SimpleNamespace(run_task=AsyncMock()),
-        ssh_agent=SimpleNamespace(list_servers=AsyncMock(), run=AsyncMock()),
+        command_runner = AsyncMock(),
+        services       = {"codex.agent_task": AsyncMock(), "qingssh.agent_command": AsyncMock()},
     )
     full = _env(tmp_path / "full", context)
     assert {"xiaoqing_commands", "xiaoqing_command"} <= set(build_tools(full))
@@ -371,10 +418,9 @@ def test_optional_tools_follow_core_capabilities(tmp_path: Path) -> None:
         assert schema["function"]["parameters"]["type"] == "object"
 
 
-@pytest.mark.asyncio
 async def test_members_get_command_tools_only_and_send_only_what_commands_returned(
-    tmp_path: Path,
-) -> None:
+    tmp_path,
+):
     picture = tmp_path / "plugin_data" / "apod.png"
     picture.parent.mkdir()
     picture.write_bytes(PNG_BYTES)
@@ -416,10 +462,7 @@ async def test_members_get_command_tools_only_and_send_only_what_commands_return
     assert kept.final is not None
 
 
-@pytest.mark.asyncio
-async def test_local_tools_stop_working_as_soon_as_the_permission_is_revoked(
-    tmp_path: Path,
-) -> None:
+async def test_local_tools_stop_working_as_soon_as_the_permission_is_revoked(tmp_path):
     """本机工具每次调用都向 Core 复核：发起人失去 /shell 的权限后同一任务里立即失效。"""
 
     context = agent_context(tmp_path / "data")
@@ -479,11 +522,13 @@ def _declared_catalog(**root_overrides: Any) -> tuple[Any, ...]:
     return (root,)
 
 
-@pytest.mark.asyncio
 async def test_identical_write_runs_once_per_task_whatever_the_plugin(tmp_path):
     """声明为写入的命令，同一任务里完全相同的第二次不执行；读命令、不同内容和失败后的重试照常执行。"""
 
-    saved = [{"type": "text", "data": {"text": "✅ 已记下\n🔖 ID：2cfae294"}}]
+    saved = DeliverySegments(
+        [{"type": "text", "data": {"text": "已记下，其他参考号 deadbeef"}}],
+        outcome=CommandOutcome("completed", record_id="2cfae294"),
+    )
     runner = AsyncMock(return_value=saved)
     context = agent_context(tmp_path / "data", catalog=_declared_catalog(), command_runner=runner)
     env                   = _env(tmp_path, context)
@@ -511,9 +556,14 @@ async def test_identical_write_runs_once_per_task_whatever_the_plugin(tmp_path):
     assert runner.await_count == 4
 
     runner.reset_mock()
-    runner.side_effect = [[{"type": "text", "data": {"text": "❌ 暂时不可用"}}], saved]
-    retry_env          = _env(tmp_path / "retry", context)
-    retry              = build_tools(retry_env)
+    runner.side_effect = [
+        DeliverySegments(
+            [{"type": "text", "data": {"text": "暂时不可用"}}], outcome=CommandOutcome("error")
+        ),
+        saved,
+    ]
+    retry_env = _env(tmp_path / "retry", context)
+    retry     = build_tools(retry_env)
     _grant(retry_env, "/demo add 苹果 3")
     await execute_tool(retry, retry_env, "xiaoqing_command", {"commands": ["/demo add 苹果 3"]})
     retried = await execute_tool(
@@ -521,8 +571,18 @@ async def test_identical_write_runs_once_per_task_whatever_the_plugin(tmp_path):
     )
     assert retried.state == "ok" and runner.await_count == 2
 
+    runner.reset_mock(side_effect=True)
+    runner.return_value = [{"type": "text", "data": {"text": "已保存 deadbeef"}}]
+    plain               = _env(tmp_path / "plain", context)
+    _grant(plain, "/demo add 苹果 3")
+    plain_tools = build_tools(plain)
+    args        = {"commands": ["/demo add 苹果 3", "/demo add 苹果 4"]}
+    for _ in range(2):
+        result = await execute_tool(plain_tools, plain, "xiaoqing_command", args)
+        assert result.state == "blocked"
+    assert runner.await_count == 1
 
-@pytest.mark.asyncio
+
 async def test_long_history_pages_drop_whole_records_and_point_before_the_kept_ones(tmp_path):
     """一页超出输出上限时整条略去最早的几条，翻页位置指向留下的最早一条：不截断中间，不跳过记录。"""
 
@@ -613,7 +673,6 @@ def _scheduled_env(
     unattended: Unattended | None = None,
     exempt: frozenset[str]        = frozenset(),
     runner: Any                   = None,
-    ssh: Any                      = None,
 ) -> ToolEnv:
     """私聊里的 agent 环境：按任务主体的权限记录待批准项；``unattended`` 时是定时任务到点的一次运行。"""
 
@@ -622,7 +681,6 @@ def _scheduled_env(
         catalog        = _schedule_catalog(),
         command_runner = runner.run if runner is not None else None,
         unattended     = unattended is not None,
-        ssh_agent      = ssh,
     )
     env           = _env(root, context)
     env.approvals = ApprovalStore(data_dir)
@@ -633,10 +691,12 @@ def _scheduled_env(
 
 
 def _runner(text: str = "好了") -> SimpleNamespace:
-    return SimpleNamespace(run=AsyncMock(return_value=[{"type": "text", "data": {"text": text}}]))
+    saved = DeliverySegments(
+        [{"type": "text", "data": {"text": text}}], outcome=CommandOutcome("completed")
+    )
+    return SimpleNamespace(run=AsyncMock(return_value=saved))
 
 
-@pytest.mark.asyncio
 async def test_unattended_reads_run_and_writes_wait_for_the_owner(tmp_path):
     runner = _runner("两条记录")
     env = _scheduled_env(tmp_path, tmp_path / "data", unattended=_RUN, runner=runner)
@@ -646,7 +706,7 @@ async def test_unattended_reads_run_and_writes_wait_for_the_owner(tmp_path):
     )
     assert [call.args[0] for call in runner.run.await_args_list] == ["/demo list"]
     assert "待批准项" in batch.content and "后面 1 条没有执行" in batch.content
-    (held,) = await env.approvals.pending(ADMIN_ID, time.time())
+    (held,) = await env.approvals.pending(f"qq:{ADMIN_ID}", time.time())
     assert (held.name, held.args, held.effect, held.chain) == (
         "xiaoqing_command",
         {"command": "/demo add 甲"},
@@ -661,7 +721,7 @@ async def test_unattended_reads_run_and_writes_wait_for_the_owner(tmp_path):
     shell = await execute_tool(tools, env, "run_shell", {"command": "echo hi"})
     assert shell.state == "blocked" and "待批准项" in shell.content
     assert runner.run.await_count == 1
-    assert [item.name for item in await env.approvals.pending(ADMIN_ID, time.time())] == [
+    assert [item.name for item in await env.approvals.pending(f"qq:{ADMIN_ID}", time.time())] == [
         *["xiaoqing_command"] * 5,
         "run_shell",
     ]
@@ -669,7 +729,6 @@ async def test_unattended_reads_run_and_writes_wait_for_the_owner(tmp_path):
     assert final.final.status == "needs_user"
 
 
-@pytest.mark.asyncio
 async def test_never_ask_again_spares_writes_but_not_deletes_or_sends(tmp_path):
     """同意时说以后不用问：写入记下命令码；删除和对外发送照样执行这一次，下次还要问。
     无人值守的运行批不了，一条只能用一次。"""
@@ -680,7 +739,7 @@ async def test_never_ask_again_spares_writes_but_not_deletes_or_sends(tmp_path):
     for command in ("/demo add 甲", "/demo drop 乙", "/demo say 你好"):
         await execute_tool(build_tools(away), away, "xiaoqing_command", {"commands": [command]})
     here = _scheduled_env(tmp_path / "here", data_dir, runner=runner)
-    held = await here.approvals.pending(ADMIN_ID, time.time())
+    held = await here.approvals.pending(f"qq:{ADMIN_ID}", time.time())
     with pytest.raises(ToolError):
         await decide_approval(away, held[0].approval_id, True)
     assert runner.run.await_count == 0
@@ -689,13 +748,15 @@ async def test_never_ask_again_spares_writes_but_not_deletes_or_sends(tmp_path):
         done = await decide_approval(here, item.approval_id, True, always=True)
         assert done.state == "ok" and runner.run.await_args.args == (item.args["command"],)
     assert "每周一早上帮我查新文章" in runner.run.await_args.kwargs["request_texts"]
-    assert await here.approvals.exemptions(ADMIN_ID, "s1") == {"demo.demo.add"}
+    assert await here.approvals.exemptions(f"qq:{ADMIN_ID}", "s1") == {"demo.demo.add"}
     with pytest.raises(ToolError):
         await decide_approval(here, held[0].approval_id, True)
-    assert runner.run.await_count == 3 and await here.approvals.pending(ADMIN_ID, time.time()) == []
+    assert (
+        runner.run.await_count == 3
+        and await here.approvals.pending(f"qq:{ADMIN_ID}", time.time()) == []
+    )
 
 
-@pytest.mark.asyncio
 async def test_an_exempted_execute_command_runs_again_only_with_identical_text(tmp_path):
     """运行代码的命令按这一条命令文本免问：一字不差的下一次直接执行，换了代码就还要他点头。"""
 
@@ -706,11 +767,11 @@ async def test_an_exempted_execute_command_runs_again_only_with_identical_text(t
         build_tools(away), away, "xiaoqing_command", {"commands": ["/demo run print(1)"]}
     )
     here = _scheduled_env(tmp_path / "here", data_dir, runner=runner)
-    (asked,) = await here.approvals.pending(ADMIN_ID, time.time())
+    (asked,) = await here.approvals.pending(f"qq:{ADMIN_ID}", time.time())
     done = await decide_approval(here, asked.approval_id, True, always=True)
     assert done.state == "ok" and runner.run.await_count == 1
 
-    exempt = await here.approvals.exemptions(ADMIN_ID, "s1")
+    exempt = await here.approvals.exemptions(f"qq:{ADMIN_ID}", "s1")
     later  = _scheduled_env(
         tmp_path / "later", data_dir, unattended=_RUN, exempt=exempt, runner=runner
     )
@@ -728,7 +789,6 @@ async def test_an_exempted_execute_command_runs_again_only_with_identical_text(t
     assert changed.state == "blocked" and runner.run.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_every_unattended_command_passes_the_one_gate(tmp_path):
     """没人在场时认不出的命令不执行；查询自动翻页时，续页命令是写入的话同样记成待批准项。"""
 
@@ -749,11 +809,10 @@ async def test_every_unattended_command_passes_the_one_gate(tmp_path):
     )
     assert [call.args[0] for call in runner.run.await_args_list] == ["/demo list"]
     assert "待批准项" in paged.content
-    (held,) = await env.approvals.pending(ADMIN_ID, time.time())
+    (held,) = await env.approvals.pending(f"qq:{ADMIN_ID}", time.time())
     assert held.args == {"command": "/demo add 乙"}
 
 
-@pytest.mark.asyncio
 async def test_approvals_are_shown_whole_or_not_recorded(tmp_path):
     """给发起人看的是完整的调用：放不进一条消息的不记、不执行；几条一起时按消息长度分开发。"""
 
@@ -762,11 +821,11 @@ async def test_approvals_are_shown_whole_or_not_recorded(tmp_path):
     code  = "print('第一行')\nprint('第二行')"
     held  = await execute_tool(tools, env, "run_python", {"code": code})
     assert held.state == "blocked" and "待批准项" in held.content
-    (shown,) = await env.approvals.pending(ADMIN_ID, time.time())
+    (shown,) = await env.approvals.pending(f"qq:{ADMIN_ID}", time.time())
     assert code in shown.what
     huge = await execute_tool(tools, env, "run_python", {"code": "x = 1\n" * 1000})
     assert huge.state == "blocked" and "太长" in huge.content
-    assert len(await env.approvals.pending(ADMIN_ID, time.time())) == 1
+    assert len(await env.approvals.pending(f"qq:{ADMIN_ID}", time.time())) == 1
     for index in range(3):
         await execute_tool(tools, env, "run_python", {"code": f"# {index}\n" + "y = 2\n" * 300})
     messages = approval_requests(env.held, env.config.approval_hours)

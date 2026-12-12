@@ -8,11 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import ClientResponse, ClientSession
 
-from core.server import (
-    InboundServer,
-    _InboundEventDispatcher,
-    _parse_positive_int,
-)
+from core.channels.onebot.server import InboundServer, _InboundEventDispatcher, _parse_positive_int
 
 
 class StandaloneInboundServer(InboundServer):
@@ -69,11 +65,7 @@ async def http_request(
 
 
 async def post_event(
-    session: ClientSession,
-    payload: Any,
-    *,
-    token: str | None = "test_token",
-    **kwargs: Any,
+    session: ClientSession, payload: Any, *, token: str | None = "test_token", **kwargs: Any
 ) -> ClientResponse:
     """POST /event；响应模式取 ``actions``，正文带回处理器返回的动作列表。"""
 
@@ -119,10 +111,7 @@ def sample_server(mock_handler, unused_tcp_port):
 
 
 def make_server(
-    mock_handler,
-    port: int,
-    token: str = "test_token",
-    **options: Any,
+    mock_handler, port: int, token: str = "test_token", **options: Any
 ) -> InboundServer:
     """在指定的本机端口创建测试服务器。"""
     options.setdefault("ws_max_workers", 2)

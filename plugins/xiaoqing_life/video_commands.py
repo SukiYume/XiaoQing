@@ -18,21 +18,22 @@ import math
 from dataclasses import replace
 from typing import Any, Literal
 
-from core.delivery import CommandOutcome, DeliverySegments
-from core.log import LogEvent
-from core.plugin_base import build_action, segments
+from core.sdk.address import channel_name, format_scope, owner_scope, scoped_owner
+from core.sdk.delivery import CommandOutcome, DeliverySegments
+from core.sdk.plugin_base import build_action, segments
+from core.shared.log import LogEvent
 
 from . import memory_bridge, watching
 from . import threads as thread_ops
 from .activity import SessionDeps
 from .config import REASONING_ROUTE, LifeConfig, route_configured
-from .days import DAY, day_key
 from .lifecycle import prune_episodes
 from .planner import Decision
 from .sources.base import SourceError, SourceItem
 from .sources.subtitle import format_at
 from .sources.video import MAX_FRAMES, MAX_WINDOW, VideoRequest, parse_request, resolve
-from .stores import FORCED, OWN_CALLS, LifeStore, calls_today, new_id
+from .stats import DAY, day_key
+from .stores import FORCED, OWN_CALLS, LifeStore, calls_today, new_id, video_job_scopes
 from .video import (
     WATCH_KEEP,
     VideoReader,
@@ -53,18 +54,9 @@ def _reply(
     return DeliverySegments(
         segments(text),
         outcome=CommandOutcome(
-            state        = state,
-            result_text  = text,
-            next_command = _STATUS if state == "accepted" else "",
+            state=state, result_text=text, next_command=_STATUS if state == "accepted" else ""
         ),
     )
-
-
-def _scope(key: str) -> str:
-    """从持久化任务键恢复发起群或私聊用户的范围。"""
-
-    group, user = key.split(":")
-    return f"u{user}" if group == "0" else f"g{group}"
 
 
 def _span(part: dict[str, Any]) -> tuple[float, float]:
@@ -313,7 +305,9 @@ class WatchJob:
             return None
         return latest if latest["video"]["next"] < item.duration_s - 1 else None
 
-    async def run(self, context: Any, runtime: Any, user_id: int, group_id: int | None) -> None:
+    async def run(
+        self, context: Any, runtime: Any, user_id: int | str, group_id: int | str | None
+    ) -> None:
         cfg    = self.cfg
         reader = VideoReader(
             context,
@@ -357,7 +351,12 @@ class WatchJob:
         if runtime.closing:
             return
         try:
-            action = build_action(segments(self.record["text"]), user_id, group_id)
+            action = build_action(
+                segments(self.record["text"]),
+                user_id,
+                group_id,
+                getattr(context, "current_channel_id", None),
+            )
             if action:
                 async with asyncio.timeout(20):
                     self.record["delivered"] = await context.send_action(action) is True
@@ -402,17 +401,19 @@ async def command(
     runtime: Any,
     cfg: LifeConfig,
     rest: str,
-    user_id: int | None,
-    group_id: int | None,
+    user_id: int | str | None,
+    group_id: int | str | None,
     deps: SessionDeps,
 ) -> DeliverySegments:
     try:
         if user_id is None:
             return _reply("看视频命令需要发起人的用户 ID。", "error")
-        key  = f"{group_id or 0}:{user_id}"
-        job  = runtime.watch_job
-        same = job is not None and job.record["key"] == key
-        sub  = rest.strip().lower()
+        actor = owner_scope(scoped_owner(channel_name(), user_id))
+        scope = format_scope(channel_name(), "group", group_id) if group_id is not None else actor
+        key   = f"{scope}/{actor}"
+        job   = runtime.watch_job
+        same  = job is not None and job.record["key"] == key
+        sub   = rest.strip().lower()
         if sub in ("status", "状态"):
             record = (
                 job.record
@@ -473,7 +474,7 @@ async def forget(runtime: Any, scope: str) -> None:
     """忘掉一个范围：停下这个范围发起的视频阅读，不发结果，删掉它的任务记录，主文件和备份都重写。"""
 
     job = runtime.watch_job
-    if job is not None and _scope(job.record["key"]) == scope:
+    if job is not None and video_job_scopes(job.record["key"])[0] == scope:
         job.forgotten     = True
         runtime.watch_job = None
         if job.task is not None and not job.task.done():
@@ -482,6 +483,6 @@ async def forget(runtime: Any, scope: str) -> None:
 
     def apply(s: LifeStore) -> None:
         jobs                  = s.state.get("video_jobs", [])
-        s.state["video_jobs"] = [r for r in jobs if _scope(r["key"]) != scope]
+        s.state["video_jobs"] = [r for r in jobs if video_job_scopes(r["key"])[0] != scope]
 
     await runtime.store.mutate(apply, rewrite="state")

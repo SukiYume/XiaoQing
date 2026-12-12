@@ -1,9 +1,14 @@
 """插件管理器测试共享 fixture、导入和私有 helper。"""
 
+from __future__ import annotations
+
 import json
 import os
 import sys
 import textwrap
+from collections import defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -11,12 +16,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.plugin_manager import (
-    LoadedPlugin,
-    PluginManager,
-)
-from core.router import CommandRouter
-from tests.helpers.plugin_probe import PROBE
+from core.runtime.models import PluginManifest
+from core.runtime.plugin_manager import LoadedPlugin, PluginManager
+from core.sdk.router import CommandCatalogNode, CommandInvocation, CommandRouter, CommandSpec
+from tests.helpers import REPOSITORY_ROOT
 
 
 @pytest.fixture(autouse=True)
@@ -70,10 +73,7 @@ def build_manager(tmp_path: Path) -> PluginManager:
 
 
 def write_runtime_manifest(
-    plugin_dir: Path,
-    name: str,
-    entry: str = "main.py",
-    **fields: Any,
+    plugin_dir: Path, name: str, entry: str = "main.py", **fields: Any
 ) -> None:
     """写 ``plugin.json``；``fields`` 里的 ``commands``、``capabilities`` 等覆盖默认值。"""
 
@@ -85,7 +85,7 @@ DEMO_COMMAND = {"name": "demo", "triggers": ["demo"], "help": "demo"}
 
 # 观察都经 PROBE：导入、``init``、``shutdown`` 各记一笔；后两者再执行测试放进 ``PROBE.slots`` 的协程函数。
 HOOKED_PLUGIN_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.plugin_manager_test_support import PROBE
 
 PROBE.log("import").append(1)
 
@@ -107,10 +107,7 @@ async def handle(request, context):
 
 
 def write_plugin(
-    manager: PluginManager,
-    name: str   = "demo",
-    source: str = HOOKED_PLUGIN_SOURCE,
-    **manifest: Any,
+    manager: PluginManager, name: str = "demo", source: str = HOOKED_PLUGIN_SOURCE, **manifest: Any
 ) -> Path:
     """在 ``manager.plugins_dir`` 下写（或改写）一个真实插件目录，返回目录。
 
@@ -152,10 +149,7 @@ def detach_repository_plugin_modules(manager: PluginManager, name: str) -> None:
 
 
 async def load_plugin(
-    manager: PluginManager,
-    name: str   = "demo",
-    source: str = HOOKED_PLUGIN_SOURCE,
-    **manifest: Any,
+    manager: PluginManager, name: str = "demo", source: str = HOOKED_PLUGIN_SOURCE, **manifest: Any
 ) -> LoadedPlugin:
     """写一个真实插件目录并经生产的加载路径装入，返回发布出来的这一代。"""
 
@@ -164,3 +158,69 @@ async def load_plugin(
     loaded = manager.get(name)
     assert loaded is not None, f"插件 {name} 没有加载成功（加载失败只写日志）"
     return loaded
+
+
+class PluginProbe:
+    """按钩子名收录调用、预设返回值，以及需要在测试与插件之间共享的对象。"""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._logs: defaultdict[str, list[Any]]  = defaultdict(list)
+        self._scripted: dict[str, Iterator[Any]] = {}
+        self.slots: dict[str, Any]               = {}
+
+    def log(self, hook: str) -> list[Any]:
+        """``hook`` 的记录列表（实时的同一个列表）：插件往里追加，测试读取。"""
+
+        return self._logs[hook]
+
+    def script(self, hook: str, *results: Any) -> None:
+        """预设 ``hook`` 依次返回的结果；用完后 ``next_result`` 返回 ``None``。"""
+
+        self._scripted[hook] = iter(results)
+
+    def next_result(self, hook: str) -> Any:
+        return next(self._scripted.get(hook, iter(())), None)
+
+
+PROBE = PluginProbe()
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogFixture:
+    roots      : tuple[CommandCatalogNode, ...]
+    router     : CommandRouter
+    invocations: list[CommandInvocation]
+
+
+def shipped_manifest(plugin: str) -> PluginManifest:
+    path = REPOSITORY_ROOT / "plugins" / plugin / "plugin.json"
+    return PluginManifest.model_validate_json(path.read_bytes())
+
+
+def shipped_commands(plugin: str, handler: Any) -> tuple[CommandSpec, ...]:
+    """用发行清单和指定测试处理器生成 Core 的真实命令。"""
+    manifest = shipped_manifest(plugin)
+    return tuple(
+        CommandSpec.from_manifest(manifest.name, command.model_dump(), handler)
+        for command in manifest.commands
+    )
+
+
+def load_production_catalog() -> CatalogFixture:
+    """从生产 manifest 构建与 PluginManager 相同的不可变目录。"""
+
+    router                               = CommandRouter()
+    invocations: list[CommandInvocation] = []
+
+    async def catalog_handler(request, context: Any) -> list[dict[str, Any]]:
+        invocation = context.command_invocation
+        invocations.append(invocation)
+        return [{"type": "text", "data": {"text": invocation.node.code}}]
+
+    for path in sorted((REPOSITORY_ROOT / "plugins").glob("*/plugin.json")):
+        for spec in shipped_commands(path.parent.name, catalog_handler):
+            router.register(spec)
+    return CatalogFixture(router.get_command_catalog(), router, invocations)

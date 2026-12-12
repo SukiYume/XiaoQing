@@ -7,18 +7,11 @@ from collections import defaultdict
 from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from core.plugin_base import run_sync
+from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
 from ..core.types import CommandMessage
-from ..models.item import (
-    DiaryItem,
-    EventItem,
-    LedgerItem,
-    NoteItem,
-    TaskItem,
-    get_item_type_value,
-)
+from ..models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem, get_item_type_value
 from ..utils.currency import currency_label
 from ..utils.formatters import (
     PRIORITY_ICONS,
@@ -37,7 +30,6 @@ from ..utils.time_utils import (
     parse_remind_times,
     parse_search_date_range,
 )
-from ..utils.tokens import shell_tokens
 from ..utils.validators import (
     LEDGER_TRANSACTION_TYPES,
     MAX_CATEGORY_CHARS,
@@ -47,6 +39,7 @@ from ..utils.validators import (
     MAX_TAG_CHARS,
     TASK_STATUSES,
     sanitize_search_keyword,
+    shell_tokens,
     validate_tag,
 )
 
@@ -66,10 +59,7 @@ _FILTER_TOKEN_RE       : Final = re.compile(
     r"^(type|status|category|transaction_type|account|merchant|tag|tags|range)[=:](.*)$",
     re.IGNORECASE,
 )
-_FILTER_KEY_ALIASES: Final = {
-    "account": "account_name",
-    "tag"    : "tags",
-}
+_FILTER_KEY_ALIASES: Final = {"account": "account_name", "tag": "tags"}
 _LEDGER_FILTER_KEYS: Final = frozenset({"transaction_type", "account_name", "merchant"})
 _DATE_FIELD_BY_TYPE: Final = {
     "event" : "start_time",
@@ -103,8 +93,7 @@ class SearchHandler:
         """
         try:
             query, filters = self._parse_search_query(
-                args,
-                await get_user_local_wall_time(user_id, self.db),
+                args, await get_user_local_wall_time(user_id, self.db)
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
@@ -128,18 +117,9 @@ class SearchHandler:
             }
 
         collection_titles = await self._load_event_collection_titles(user_id, results)
-        display_timezone  = await run_sync(
-            TimezoneHelper.get_user_timezone,
-            user_id,
-            self.db,
-        )
-        message = self._format_search_results(
-            results,
-            total,
-            query,
-            filters,
-            collection_titles,
-            display_timezone,
+        display_timezone  = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
+        message           = self._format_search_results(
+            results, total, query, filters, collection_titles, display_timezone
         )
         return {"status": "success", "message": message}
 
@@ -219,11 +199,7 @@ class SearchHandler:
         return normalized
 
     @staticmethod
-    def _apply_date_filter(
-        filters: SearchFilters,
-        range_value: str,
-        user_now: datetime,
-    ) -> None:
+    def _apply_date_filter(filters: SearchFilters, range_value: str, user_now: datetime) -> None:
         start_date, end_date = parse_search_date_range(range_value, now=user_now, strict=True)
         date_field = _DATE_FIELD_BY_TYPE.get(str(filters.get("type") or ""), "created_at")
         filters["date_field"] = date_field
@@ -237,9 +213,7 @@ class SearchHandler:
 
     @classmethod
     def _normalize_search_filters(
-        cls,
-        raw_filters: dict[str, str],
-        user_now: datetime,
+        cls, raw_filters: dict[str, str], user_now: datetime
     ) -> SearchFilters:
         filters: SearchFilters = {}
         item_type              = cls._infer_filter_type(raw_filters)
@@ -269,11 +243,7 @@ class SearchHandler:
         return filters
 
     @classmethod
-    def _parse_search_query(
-        cls,
-        args: str,
-        user_now: datetime,
-    ) -> tuple[str, SearchFilters]:
+    def _parse_search_query(cls, args: str, user_now: datetime) -> tuple[str, SearchFilters]:
         """返回已规范化关键词和可直接交给数据库的筛选条件。"""
         query_tokens, raw_filters = cls._tokenize_search_args(args)
         raw_query = " ".join(query_tokens).strip()
@@ -287,9 +257,7 @@ class SearchHandler:
         return query, cls._normalize_search_filters(raw_filters, user_now)
 
     async def _load_event_collection_titles(
-        self,
-        user_id: str,
-        results: list[SearchItem],
+        self, user_id: str, results: list[SearchItem]
     ) -> dict[str, str]:
         """批量读取当前页日程集合标题，避免在格式化循环中阻塞事件循环。"""
         collection_ids = list(
@@ -303,11 +271,7 @@ class SearchHandler:
             return {}
         collections = cast(
             dict[str, dict[str, Any]],
-            await run_sync(
-                self.db.get_event_collections_by_ids,
-                user_id,
-                collection_ids,
-            ),
+            await run_sync(self.db.get_event_collections_by_ids, user_id, collection_ids),
         )
         return {
             collection_id: str(collection.get("title") or "无标题")
@@ -329,12 +293,8 @@ class SearchHandler:
             item_type = get_item_type_value(item.type, default=str(item.type))
             grouped[item_type].append(item)
 
-        parts: list[str] = [
-            "🔎 搜索结果",
-            f"关键词: {query}",
-            f"命中: {total} 条",
-        ]
-        filter_parts = self._format_filter_summary(filters)
+        parts: list[str] = ["🔎 搜索结果", f"关键词: {query}", f"命中: {total} 条"]
+        filter_parts     = self._format_filter_summary(filters)
         if filter_parts:
             parts.append(f"筛选: {filter_parts}")
         parts.extend(("━━━━━━━━━━━━━━━━━━", ""))
@@ -354,10 +314,7 @@ class SearchHandler:
                 collection_title = collection_titles.get(collection_id or "")
                 parts.append(
                     self._format_item_line(
-                        item,
-                        query,
-                        collection_title,
-                        display_timezone=display_timezone,
+                        item, query, collection_title, display_timezone=display_timezone
                     )
                 )
             parts.append("")
@@ -377,10 +334,7 @@ class SearchHandler:
         return "\n".join(parts)
 
     @staticmethod
-    def _format_item_title(
-        item: SearchItem,
-        collection_title: str | None,
-    ) -> str:
+    def _format_item_title(item: SearchItem, collection_title: str | None) -> str:
         title = single_line_text(item.title)
         if isinstance(item, EventItem) and collection_title:
             title = collection_node_title(single_line_text(collection_title), title)
@@ -426,10 +380,7 @@ class SearchHandler:
         return details
 
     def _format_item_details(
-        self,
-        item: SearchItem,
-        query: str,
-        display_timezone: tzinfo,
+        self, item: SearchItem, query: str, display_timezone: tzinfo
     ) -> list[str]:
         details: list[str] = []
         if time_info := self._get_item_time_info(item, display_timezone):

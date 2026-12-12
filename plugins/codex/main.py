@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from typing import Any
 
-from core.args import FLAG_VALUE, ParsedArgs, parse
-from core.interfaces import PluginContextProtocol
-from core.message import PluginRequest
-from core.plugin_base import Segments, segments
+from core.sdk.address import parse_scope
+from core.sdk.args import FLAG_VALUE, ParsedArgs, parse
+from core.sdk.capabilities import service_text, service_timeout
+from core.sdk.delivery import CommandOutcome, command_result
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
 
 from .arxiv_summary import enqueue_arxiv_summary_service as enqueue_arxiv_summary_service
 from .config import MAX_INT64
@@ -26,10 +30,15 @@ HELP_TEXT = """Codex 会话队列:
 
 路径建议统一输入 / 斜杠，例如 C:/workspace/project。插件会按 bot 所在系统解析。"""
 
-# xiaoqing_agent 给每个 QQ 会话用的 Codex 会话名是这个前缀加会话 ID（见 README“小青 agent 任务”）
-AGENT_SESSION_PREFIX = "agent-"
-_HELP_WORDS          = frozenset({"help", "帮助", "?"})
-_SUBCOMMANDS         = {
+
+def agent_session_label(scope: str) -> str:
+    """用完整范围计算固定长度会话名，避免长通道地址的公共前缀碰撞。"""
+    parse_scope(scope)
+    return "agent-" + hashlib.sha256(scope.encode()).hexdigest()[:26]
+
+
+_HELP_WORDS  = frozenset({"help", "帮助", "?"})
+_SUBCOMMANDS = {
     **dict.fromkeys(("create", "new", "创建"), "create"),
     **dict.fromkeys(("list", "ls", "列表"), "list"),
     **dict.fromkeys(("status", "状态"), "status"),
@@ -47,12 +56,12 @@ async def shutdown(context: PluginContextProtocol) -> None:
 async def forget(scope: str, context: PluginContextProtocol) -> None:
     """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：删掉 agent 在这个会话用的 Codex 会话。
 
-    ``scope`` 是 ``u<QQ号>`` / ``g<群号>``，会话名是 ``agent-<scope>``；里面是这个人或这个群交给
+    ``scope`` 是私聊或群聊范围，会话名由完整范围生成；里面是这个人或这个群交给
     agent 的编程任务原文和结果。别的会话是管理员自己用 ``/codex`` 建的，不属于哪个范围，不动。
     """
 
     manager = await get_manager(context)
-    await manager.forget_session(f"{AGENT_SESSION_PREFIX}{scope}")
+    await manager.forget_session(agent_session_label(scope))
 
 
 async def travel_postcards_service(request: dict, context: PluginContextProtocol) -> asyncio.Task:
@@ -74,8 +83,7 @@ async def travel_postcards_service(request: dict, context: PluginContextProtocol
 
 
 async def agent_task_service(
-    request: dict[str, Any],
-    context: PluginContextProtocol,
+    request: dict[str, Any], context: PluginContextProtocol
 ) -> asyncio.Task[dict[str, Any]]:
     """xiaoqing_agent 的固定 Codex 入口：提交任务并交回 Task，结束后得到文本与图片路径。
 
@@ -83,12 +91,17 @@ async def agent_task_service(
     """
 
     user_id, group_id = (context.current_user_id, context.current_group_id)
+    prompt  = service_text(request, "prompt")
+    timeout = service_timeout(request, 86400)
+    cwd     = request.get("cwd")
+    if cwd is not None and not isinstance(cwd, str):
+        raise ValueError("Codex cwd must be a string or None")
     manager = await get_manager(context)
     return manager.start_agent_task(
-        str(request.get("session") or ""),
-        str(request.get("prompt") or ""),
-        cwd_text        = request.get("cwd") if isinstance(request.get("cwd"), str) else None,
-        timeout_seconds = float(request.get("timeout_seconds") or 0) or 600.0,
+        agent_session_label(context.principal.scope),
+        prompt,
+        cwd_text        = (cwd or "").strip() or None,
+        timeout_seconds = timeout,
         user_id         = user_id,
         group_id        = group_id,
         context         = context,
@@ -114,10 +127,7 @@ def _cwd_from_args(parsed: ParsedArgs) -> tuple[str | None, str | None]:
     """解析 create 的唯一 cwd 来源，拒绝互相覆盖的多种写法。"""
 
     error = _shape_error(
-        parsed,
-        minimum_tokens  = 2,
-        maximum_tokens  = 3,
-        allowed_options = frozenset({"cwd", "C"}),
+        parsed, minimum_tokens=2, maximum_tokens=3, allowed_options=frozenset({"cwd", "C"})
     )
     if error:
         return None, error
@@ -148,36 +158,37 @@ async def _handle_create(
     manager: CodexQueueManager,
     parsed: ParsedArgs,
     *,
-    user_id: int | None,
-    group_id: int | None,
-) -> str:
+    user_id: int | str | None,
+    group_id: int | str | None,
+) -> CommandOutcome:
     cwd, error = _cwd_from_args(parsed)
     if error:
-        return f"{error}\n用法: /codex create <name> [cwd:<path>]"
+        return CommandOutcome(
+            "error", result_text=f"{error}\n用法: /codex create <name> [cwd:<path>]"
+        )
     if parsed.second.casefold() in _SUBCOMMANDS or parsed.second.casefold() in _HELP_WORDS:
         # 任务入口优先把这些词解析为管理命令，用它们命名的会话之后无法提交任务。
-        return f"会话名 {parsed.second} 是 /codex 的管理命令，请换一个名字。"
-    return await manager.create_session(
-        parsed.second,
-        cwd,
-        user_id  = user_id,
-        group_id = group_id,
-    )
+        return CommandOutcome(
+            "error", result_text=f"会话名 {parsed.second} 是 /codex 的管理命令，请换一个名字。"
+        )
+    return await manager.create_session(parsed.second, cwd, user_id=user_id, group_id=group_id)
 
 
-async def _handle_cancel(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
+async def _handle_cancel(manager: CodexQueueManager, parsed: ParsedArgs) -> CommandOutcome:
     error = _shape_error(parsed, minimum_tokens=2, maximum_tokens=3)
     if error:
-        return f"{error}\n用法: /codex cancel <name> [job_id]"
+        return CommandOutcome("error", result_text=f"{error}\n用法: /codex cancel <name> [job_id]")
     job_id = None
     if len(parsed.tokens) == 3:
         job_id = _parse_job_id(parsed.get(2))
         if job_id is None:
-            return "job_id 必须是 1 到 9223372036854775807 的 ASCII 十进制整数。"
+            return CommandOutcome(
+                "error", result_text="job_id 必须是 1 到 9223372036854775807 的 ASCII 十进制整数。"
+            )
     return await manager.cancel(parsed.second, job_id)
 
 
-async def _handle_delete(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
+async def _handle_delete(manager: CodexQueueManager, parsed: ParsedArgs) -> CommandOutcome:
     error = _shape_error(
         parsed,
         minimum_tokens  = 2,
@@ -185,13 +196,13 @@ async def _handle_delete(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
         allowed_options = frozenset({"force", "protected"}),
     )
     if error:
-        return f"{error}\n用法: /codex delete <name> [--force] [--protected]"
+        return CommandOutcome(
+            "error", result_text=f"{error}\n用法: /codex delete <name> [--force] [--protected]"
+        )
     if any(value != FLAG_VALUE for value in parsed.options.values()):
-        return "--force 和 --protected 是无值标志。"
+        return CommandOutcome("error", result_text="--force 和 --protected 是无值标志。")
     return await manager.delete_session(
-        parsed.second,
-        force           = parsed.has("force"),
-        allow_protected = parsed.has("protected"),
+        parsed.second, force=parsed.has("force"), allow_protected=parsed.has("protected")
     )
 
 
@@ -206,13 +217,8 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     manager = await get_manager(context)
 
     if subcommand == "create":
-        message = await _handle_create(
-            manager,
-            parsed,
-            user_id  = user_id,
-            group_id = group_id,
-        )
-        return segments(message)
+        message = await _handle_create(manager, parsed, user_id=user_id, group_id=group_id)
+        return message.segments()
     if subcommand == "list":
         error = _shape_error(parsed, minimum_tokens=1, maximum_tokens=1)
         return segments(error or await manager.list_sessions())
@@ -220,23 +226,21 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         error = _shape_error(parsed, minimum_tokens=1, maximum_tokens=2)
         return segments(error or await manager.status(parsed.second or None))
     if subcommand == "cancel":
-        return segments(await _handle_cancel(manager, parsed))
+        return (await _handle_cancel(manager, parsed)).segments()
     if subcommand == "clear":
         error = _shape_error(parsed, minimum_tokens=2, maximum_tokens=2)
-        return segments(error or await manager.clear_queue(parsed.second))
+        return (
+            command_result(error, "error")
+            if error
+            else (await manager.clear_queue(parsed.second)).segments()
+        )
     if subcommand == "delete":
-        return segments(await _handle_delete(manager, parsed))
+        return (await _handle_delete(manager, parsed)).segments()
 
     task_parts = raw.split(maxsplit=1)
     if len(task_parts) != 2:
-        return segments(f"缺少任务内容。用法: /codex {raw} <任务>")
+        return command_result(f"缺少任务内容。用法: /codex {raw} <任务>", "error")
     label, prompt = task_parts
-    return segments(
-        await manager.enqueue(
-            label,
-            prompt,
-            user_id  = user_id,
-            group_id = group_id,
-            context  = context,
-        )
-    )
+    return (
+        await manager.enqueue(label, prompt, user_id=user_id, group_id=group_id, context=context)
+    ).segments()

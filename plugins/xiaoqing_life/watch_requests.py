@@ -14,8 +14,8 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlsplit
 
-from .days import DAY
 from .sources.video import locate
+from .stats import DAY
 from .stores import new_id
 
 MAX_QUEUED     = 8

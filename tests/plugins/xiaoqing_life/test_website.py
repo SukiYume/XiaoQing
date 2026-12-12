@@ -4,7 +4,6 @@ import json
 import socket
 from datetime import date, datetime
 from io import BytesIO
-from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -20,7 +19,6 @@ from tests.helpers.settings_snapshot import settings_snapshot
 ZONE = ZoneInfo("Asia/Shanghai")
 
 
-@pytest.mark.asyncio
 async def test_plugin_owns_web_listener_and_recovers_after_port_conflict(tmp_path):
     from plugins.xiaoqing_life import main as life
 
@@ -56,7 +54,7 @@ async def test_plugin_owns_web_listener_and_recovers_after_port_conflict(tmp_pat
                 await client.get(url)
 
 
-def test_live_session_expires_and_keeps_query_private(tmp_path: Path):
+def test_live_session_expires_and_keeps_query_private(tmp_path):
     (tmp_path / "config").mkdir()
     (tmp_path / "config/config.json").write_text(
         '{"plugins":{"xiaoqing_life":{"enabled":true}}}', encoding="utf8"
@@ -147,7 +145,6 @@ def test_archive_filters_future_and_private_fields_and_reads_backup_without_writ
         archive(tmp_path, now)
 
 
-@pytest.mark.asyncio
 async def test_site_serves_pages_and_recovers_after_read_failure(tmp_path):
     directory = tmp_path / "data/xiaoqing_life"
     directory.mkdir(parents=True)
@@ -166,7 +163,6 @@ async def test_site_serves_pages_and_recovers_after_read_failure(tmp_path):
         assert response.status == 200 and (await response.json())["journal"] == []
 
 
-@pytest.mark.asyncio
 async def test_travel_publishes_whole_days_and_serves_new_photos_without_restart(tmp_path):
     source = tmp_path / "image.png"
     Image.new("RGB", (64, 36), "green").save(source)

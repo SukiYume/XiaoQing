@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 
-from core.log import LogEvent
-from core.plugin_base import run_sync
+from core.sdk.plugin_base import run_sync
+from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 from ..core.exceptions import (
@@ -20,6 +20,8 @@ from .identifiers import public_id
 
 if TYPE_CHECKING:
     from ..services.db import Database
+
+TItem = TypeVar("TItem", bound=Item)
 
 log = logging.getLogger(__name__)
 
@@ -88,10 +90,7 @@ async def get_user_settings_bundle_map(
 
     settings_map = await run_sync(db.get_user_settings_batch, user_ids)
     return {
-        user_id: {
-            "settings"       : settings,
-            "custom_settings": parse_custom_settings(settings),
-        }
+        user_id: {"settings": settings, "custom_settings": parse_custom_settings(settings)}
         for user_id, settings in settings_map.items()
     }
 
@@ -199,19 +198,16 @@ class DbOpsMixin:
             "message": f"💡 {query_id} 不是{expected_label}ID，它属于{type_label}\n\n请使用 {command}",
         }
 
-    async def _db_get_typed_item_or_message(
-        self,
-        item_id: str,
-        owner_id: str,
-        expected_type: str,
-    ) -> tuple[Any | None, dict[str, Any] | None]:
+    async def _typed_item(
+        self, item_id: str, owner_id: str, expected: type[TItem]
+    ) -> TItem | dict[str, Any]:
+        """验证归属、删除状态和条目类型，类型不符时给出实际条目的查看命令。"""
         item = await self._db_get_and_check(item_id, owner_id)
-        item_type = get_item_type_value(getattr(item, "type", None), default="item")
-        if item_type != expected_type:
-            return None, self._build_wrong_type_message(
-                item_id, self._item_type_label(expected_type), item
+        if get_item_type_value(item.type) != expected.type.value:
+            return self._build_wrong_type_message(
+                item_id, self._item_type_label(expected.type.value), item
             )
-        return item, None
+        return cast(TItem, item)
 
     async def _db_update_with_log(
         self,

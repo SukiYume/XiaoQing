@@ -13,42 +13,32 @@ import threading
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from pydantic import ValidationError
 
 from core.app import XiaoQingApp
-from core.delivery import DeliveryReceipt, attach_receipt
-from core.log import (
+from core.shared.log import (
+    ExecutionStats,
     LogEvent,
     LoggingSettings,
+    MetricsCollector,
     bootstrap_logging,
     current_request_id,
     log_scope,
     setup_logging,
 )
-from core.onebot import OneBotWsClient
+from tests.helpers import private_scope
 from tests.helpers.app_test_support import (
     LoggedLines,
-    command_declaration,
     console_lines,
     event_fields,
     load_test_plugin,
     update_settings_file,
 )
+from tests.helpers.assertions import logged_events
 from tests.helpers.asyncio_tools import wait_until
-from tests.helpers.plugin_manager_test_support import (
-    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
-)
-from tests.helpers.plugin_probe import PROBE
-from tests.helpers.server_test_support import (
-    auth_headers,
-    make_server,
-    onebot_message_payload,
-    post_event,
-    serving,
-)
+from tests.helpers.plugin_manager_test_support import PROBE
 
 try:
     import numpy
@@ -81,9 +71,7 @@ def _file_handlers() -> list[TimedRotatingFileHandler]:
 
 @pytest.mark.usefixtures("restore_logging")
 class TestSetup:
-    def test_file_rotates_daily_and_keeps_the_configured_number_of_copies(
-        self, tmp_path: Path
-    ) -> None:
+    def test_file_rotates_daily_and_keeps_the_configured_number_of_copies(self, tmp_path):
         _setup(tmp_path, keep_days=7)
 
         (handler,) = _file_handlers()
@@ -91,9 +79,7 @@ class TestSetup:
         assert handler.when == "MIDNIGHT"
         assert handler.backupCount == 7
 
-    def test_console_and_file_switch_independently(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_console_and_file_switch_independently(self, tmp_path, capsys):
         console_only = _setup(tmp_path, console=True, file=False)
         log.info("console-only")
         assert "console-only" in capsys.readouterr().out
@@ -109,9 +95,7 @@ class TestSetup:
         captured = capsys.readouterr()
         assert (captured.out, captured.err) == ("", "")
 
-    def test_level_covers_the_project_loggers_and_other_loggers_stay_at_warning(
-        self, tmp_path: Path
-    ) -> None:
+    def test_level_covers_the_project_loggers_and_other_loggers_stay_at_warning(self, tmp_path):
         logged = _setup(tmp_path, level="DEBUG")
         project = ("core.app", "plugins.demo", "scripts.chat_eval", "main", "__main__")
 
@@ -128,8 +112,8 @@ class TestSetup:
         assert "ws-warning" in text
 
     def test_levels_lower_or_raise_single_loggers_and_a_stricter_level_applies_to_all(
-        self, tmp_path: Path
-    ) -> None:
+        self, tmp_path
+    ):
         logged = _setup(
             tmp_path,
             level  = "WARNING",
@@ -156,8 +140,8 @@ class TestSetup:
         assert "strict-other-warning" not in text and "strict-demo-warning" not in text
 
     def test_bootstrap_writes_to_the_console_until_the_configured_setup_replaces_it(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+        self, tmp_path, capsys
+    ):
         bootstrap_logging()
         log.info("before-config")
         logging.getLogger("websockets.client").info("bootstrap-ws-info")
@@ -173,8 +157,8 @@ class TestSetup:
         assert logged.line_with("after-config")["level"] == "INFO"
 
     def test_a_log_directory_that_cannot_be_created_leaves_the_previous_outputs_in_place(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+        self, tmp_path, capsys
+    ):
         bootstrap_logging()
         (tmp_path / "logs").write_text("", encoding="utf-8")  # 同名文件占着，目录建不了
 
@@ -186,9 +170,7 @@ class TestSetup:
             "still-on-console"
         ]
 
-    def test_bootstrap_logs_uncaught_exceptions_as_events_without_their_messages(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_bootstrap_logs_uncaught_exceptions_as_events_without_their_messages(self, capsys):
         canary = "Authorization: Bearer UNCAUGHT-CANARY"
         bootstrap_logging()
 
@@ -226,9 +208,7 @@ class TestSetup:
 
 @pytest.mark.usefixtures("restore_logging")
 class TestRequestId:
-    def test_nested_scopes_restore_the_outer_id_on_exit_even_after_an_error(
-        self, tmp_path: Path
-    ) -> None:
+    def test_nested_scopes_restore_the_outer_id_on_exit_even_after_an_error(self, tmp_path):
         logged = _setup(tmp_path)
 
         with log_scope("outer"):
@@ -242,8 +222,7 @@ class TestRequestId:
         assert logged.request_id_of("back-in-outer") == "outer"
         assert current_request_id() is None
 
-    @pytest.mark.asyncio
-    async def test_tasks_and_threads_started_in_a_scope_keep_its_id(self, tmp_path: Path) -> None:
+    async def test_tasks_and_threads_started_in_a_scope_keep_its_id(self, tmp_path):
         logged = _setup(tmp_path)
 
         async def work() -> None:
@@ -262,9 +241,7 @@ class TestRequestId:
 
 @pytest.mark.usefixtures("restore_logging")
 class TestFormat:
-    def test_line_breaks_and_control_characters_cannot_forge_log_lines(
-        self, tmp_path: Path
-    ) -> None:
+    def test_line_breaks_and_control_characters_cannot_forge_log_lines(self, tmp_path):
         logged = _setup(tmp_path)
 
         log.info("a\nb\r\x00c\x7f\x1bd\tz")
@@ -273,14 +250,14 @@ class TestFormat:
         assert message == "a\\nb\\r\\x00c\\x7f\\x1bd\tz"
         assert len(logged.lines()) == 2  # 初始化那一行 + 这一行
 
-    def test_overlong_messages_are_truncated_with_the_dropped_count(self, tmp_path: Path) -> None:
+    def test_overlong_messages_are_truncated_with_the_dropped_count(self, tmp_path):
         logged = _setup(tmp_path)
 
         log.info("x" * 5000)
 
         assert logged.line_with("xxxx").group("message") == "x" * 4000 + "…(+1000 chars)"
 
-    def test_cached_traceback_keeps_exception_body_private(self, tmp_path: Path) -> None:
+    def test_cached_traceback_keeps_exception_body_private(self, tmp_path):
         _setup(tmp_path)
         canary = "Authorization: Bearer TRACEBACK-CANARY"
         # 别的 handler 先用标准格式缓存在记录上的原始回溯，也不会被带进日志。
@@ -296,7 +273,7 @@ class TestFormat:
         assert "TRACEBACK-CANARY" in (record.exc_text or "")
         assert "TRACEBACK-CANARY" not in handler.format(record)
 
-    def test_library_arguments_stay_private(self, tmp_path: Path):
+    def test_library_arguments_stay_private(self, tmp_path):
         logged = _setup(tmp_path, levels={"websockets": "DEBUG"})
         logging.getLogger("websockets.client").debug(
             "> %s: %s", "Authorization", "Bearer test-secret"
@@ -307,9 +284,7 @@ class TestFormat:
 
 
 @pytest.mark.usefixtures("restore_logging")
-def test_failed_console_write_keeps_private_record_out_of_stderr(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_failed_console_write_keeps_private_record_out_of_stderr(tmp_path, monkeypatch, capsys):
     stream = io.StringIO()
     monkeypatch.setattr(sys, "stdout", stream)
     _setup(tmp_path, console=True, file=False)
@@ -324,13 +299,22 @@ def test_failed_console_write_keeps_private_record_out_of_stderr(
 def test_event_keeps_plugin_and_error_type_and_masks_private_values():
     event = LogEvent(
         "probe",
-        plugin  = "demo",
-        payload = {"nested": "secret-canary"},
-        token   = 12345678,
-        error   = ValueError("secret-canary"),
+        plugin          = "demo",
+        timeout_seconds = 0.275,
+        is_private      = True,
+        user_id         = 12345678,
+        route           = "reasoning",
+        model           = "provider/model-3.2",
+        scope           = private_scope(12345678),
+        payload         = {"nested": "secret-canary"},
+        token           = 12345678,
+        error           = ValueError("secret-canary"),
     )
     assert event.fields["plugin"] == "demo"
     assert event.fields["error"] == "ValueError"
+    assert event.fields["timeout_seconds"] == 0.275 and event.fields["is_private"] is True
+    assert event.fields["route"] == "reasoning"
+    assert event.fields["model"] == "provider/model-3.2"
     assert "secret-canary" not in str(event)
     assert "12345678" not in str(event)
 
@@ -352,17 +336,14 @@ class TestLoggingSettings:
             {"levels": ["plugins.demo"]},
         ],
     )
-    def test_invalid_blocks_are_rejected(self, raw: dict[str, Any]) -> None:
+    def test_invalid_blocks_are_rejected(self, raw: dict[str, Any]):
         with pytest.raises(ValidationError):
             LoggingSettings.model_validate(raw)
 
     @pytest.mark.usefixtures("restore_logging")
     def test_application_applies_configured_log_levels_and_retention(
-        self,
-        temp_app_root: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
+        self, temp_app_root, monkeypatch, capsys
+    ):
         update_settings_file(
             temp_app_root / "config" / "config.json",
             {
@@ -389,26 +370,12 @@ class TestLoggingSettings:
 
 # 入站消息、定时任务、生命周期钩子里的 request id
 
-_PROBE_COMMAND_SOURCE = """
-import logging
-
-from core.log import LogEvent
-from tests.helpers.plugin_probe import PROBE
-
-log = logging.getLogger(__name__)
-
-
-async def handle(request, context):
-    PROBE.log("request_ids").append(context.request_id)
-    log.info(LogEvent("probe.ran"))
-    return [{"type": "text", "data": {"text": "ok"}}]
-"""
 
 _SCHEDULED_SOURCE = """
 import logging
 
-from core.log import LogEvent
-from tests.helpers.plugin_probe import PROBE
+from core.shared.log import LogEvent
+from tests.helpers.plugin_manager_test_support import PROBE
 
 log = logging.getLogger(__name__)
 
@@ -423,8 +390,8 @@ _HOOKS_SOURCE = """
 import asyncio
 import logging
 
-from core.log import LogEvent
-from tests.helpers.plugin_probe import PROBE
+from core.shared.log import LogEvent
+from tests.helpers.plugin_manager_test_support import PROBE
 
 log = logging.getLogger(__name__)
 
@@ -443,99 +410,9 @@ async def shutdown(context):
 """
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("source", "concurrency"),
-    [
-        pytest.param(_PROBE_COMMAND_SOURCE, "parallel", id="async-parallel"),
-        pytest.param(_PROBE_COMMAND_SOURCE, "sequential", id="async-sequential"),
-        pytest.param(
-            _PROBE_COMMAND_SOURCE.replace("async def handle", "def handle"),
-            "sequential",
-            id="sync-sequential",
-        ),
-    ],
-)
-async def test_an_inbound_message_logs_with_one_id_in_the_dispatcher_and_the_plugin(
-    temp_app_root: Path, logged_lines: LoggedLines, source: str, concurrency: str
-) -> None:
-    app                               = XiaoQingApp(temp_app_root)
-    app.ws_client                     = MagicMock()
-    app.ws_client.credentials_trusted = True
-    app.ws_client.connected = Mock(return_value=True)
-    app.ws_client.send_action = AsyncMock(return_value=True)
-    await load_test_plugin(
-        app,
-        "probe",
-        source,
-        commands    = [command_declaration("probe")],
-        concurrency = concurrency,
-    )
-
-    # 上游 WebSocket 事件的 request id 由客户端收到事件时分配，所以从客户端进入。
-    client = OneBotWsClient("ws://example.test/socket", "")
-    await client._dispatch_event(
-        app._handle_upstream_event,
-        {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 67890,
-            "message"     : "/probe",
-        },
-    )
-    await wait_until(lambda: app.ws_client.send_action.await_count == 1)
-    await client.stop()
-
-    (context_request_id,) = PROBE.log("request_ids")
-    assert logged_lines.request_id_of("message.received") == context_request_id
-    assert logged_lines.request_id_of("command.matched") == context_request_id
-    assert logged_lines.request_id_of("probe.ran") == context_request_id
-    assert logged_lines.request_id_of("send.start") == context_request_id
-    app.ws_client.send_action.assert_awaited_once()
-    assert context_request_id != "-"
-    assert logged_lines.line_with("probe.ran").group("logger").startswith("plugins.probe")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("transport", ["websocket", "http-actions"])
-async def test_an_inbound_event_and_its_reply_receipt_log_with_one_id(
-    unused_tcp_port: int, logged_lines: LoggedLines, transport: str
-) -> None:
-    log       = logging.getLogger("plugins.probe")
-    committed = asyncio.Event()
-
-    async def commit() -> None:
-        log.info(LogEvent("probe.committed"))
-        committed.set()
-
-    async def handler(event: dict[str, Any]) -> list[dict[str, Any]]:
-        log.info(LogEvent("probe.handled"))
-        receipt = DeliveryReceipt(
-            expected_actions=1, commit=commit, rollback=commit, unknown=commit
-        )
-        return [attach_receipt({"action": "send_private_msg", "params": {}}, receipt)]
-
-    async with serving(make_server(handler, unused_tcp_port)) as session:
-        if transport == "websocket":
-            ws = await session.ws_connect("/ws", headers=auth_headers())
-            await ws.send_json(onebot_message_payload())
-            await ws.receive_json(timeout=2)
-        else:
-            # actions 响应模式：动作列表写进响应正文，响应写完后才结算回执。
-            assert (await post_event(session, onebot_message_payload())).status == 200
-        await asyncio.wait_for(committed.wait(), timeout=2)
-
-    handled_id = logged_lines.request_id_of("probe.handled")
-    assert handled_id != "-"
-    assert logged_lines.request_id_of("probe.committed") == handled_id
-
-
-@pytest.mark.asyncio
 async def test_a_scheduled_run_gets_its_own_id_shared_by_the_context_and_the_log(
-    temp_app_root: Path, logged_lines: LoggedLines
-) -> None:
-    app = XiaoQingApp(temp_app_root)
+    app, logged_lines: LoggedLines
+):
     try:
         await load_test_plugin(
             app,
@@ -559,11 +436,9 @@ async def test_a_scheduled_run_gets_its_own_id_shared_by_the_context_and_the_log
     assert current_request_id() is None
 
 
-@pytest.mark.asyncio
 async def test_background_work_started_from_a_command_does_not_inherit_its_id(
-    temp_app_root: Path, logged_lines: LoggedLines
-) -> None:
-    app = XiaoQingApp(temp_app_root)
+    app, logged_lines: LoggedLines
+):
 
     with log_scope("command-17"):
         await load_test_plugin(app, "hooks", _HOOKS_SOURCE)
@@ -593,12 +468,9 @@ async def _unretrieved_task_exception() -> None:
     gc.collect()
 
 
-@pytest.mark.asyncio
 async def test_loop_errors_nobody_handled_are_logged_as_events_once_the_app_runs(
-    temp_app_root: Path,
-    logged_lines: LoggedLines,
-) -> None:
-    app = XiaoQingApp(temp_app_root)
+    app, logged_lines: LoggedLines
+):
     await app.start()
     try:
         await _unretrieved_task_exception()
@@ -610,3 +482,65 @@ async def test_loop_errors_nobody_handled_are_logged_as_events_once_the_app_runs
     assert (line["level"], line["logger"], name) == ("ERROR", "asyncio", "asyncio.unhandled")
     assert fields["error"] == "ValueError"
     assert "ASYNCIO-CANARY" not in "\n".join(logged_lines.lines())
+
+
+@pytest.mark.unit
+def test_execution_stats_record_and_rates():
+    stats = ExecutionStats()
+    assert stats.avg_time == 0.0 and stats.success_rate == 1.0
+    assert stats.to_dict()["min_time"] == 0
+
+    stats.record(1.0)
+    stats.record(6.0, slow_threshold=5.0)
+    stats.record(2.0, is_error=True)
+    stats.record(3.0, is_error=True, is_cancelled=True)
+
+    assert stats.to_dict() == {
+        "total_calls" : 4,
+        "total_time"  : 12.0,
+        "avg_time"    : 3.0,
+        "min_time"    : 1.0,
+        "max_time"    : 6.0,
+        "slow_calls"  : 1,
+        "errors"      : 1,
+        "cancelled"   : 1,
+        "success_rate": 0.5,
+    }
+
+
+@pytest.mark.unit
+async def test_collector_summary_counts_plugins_commands_and_slowest():
+    collector = MetricsCollector()
+    await collector.record_plugin_execution("fast", "cmd", 0.1)
+    await collector.record_plugin_execution("slow", "cmd", 3.0)
+    await collector.record_plugin_execution("slow", "other", 1.0, is_error=True)
+
+    summary = await collector.get_summary()
+    assert summary == collector.summary_snapshot() | {"uptime_seconds": summary["uptime_seconds"]}
+    assert summary["plugins_count"] == 2
+    assert summary["commands_count"] == 3
+    assert summary["global"]["total_calls"] == 3
+    assert summary["global"]["errors"] == 1
+    assert [item["plugin"] for item in summary["top_slow_plugins"]] == ["slow", "fast"]
+
+
+@pytest.mark.unit
+async def test_collector_logs_slow_calls(caplog):
+    collector = MetricsCollector(slow_threshold=0.5)
+    with caplog.at_level(logging.WARNING, logger="core.shared.log"):
+        await collector.record_plugin_execution("plugin", "cmd", 1.0)
+    (slow,) = logged_events(caplog, "plugin.slow")
+    assert slow.fields["plugin"] == "plugin"
+    assert slow.fields["command_name"] == "cmd"
+
+
+@pytest.mark.unit
+async def test_collector_concurrent_records_are_all_counted():
+    collector = MetricsCollector()
+
+    async def record_many():
+        for index in range(10):
+            await collector.record_plugin_execution(f"plugin_{index % 3}", f"cmd_{index % 2}", 0.1)
+
+    await asyncio.gather(*(record_many() for _ in range(5)))
+    assert collector.summary_snapshot()["global"]["total_calls"] == 50

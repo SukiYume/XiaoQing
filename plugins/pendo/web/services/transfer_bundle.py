@@ -47,17 +47,10 @@ FILE_NAME_TO_TYPE: Final[Mapping[str, str]] = MappingProxyType(
 )
 # 导出范围按哪个字段取日期；日程按起止区间、待办按计划日（回退截止日、创建日）另行处理，不在此表。
 TIME_FIELD_BY_TYPE: Final[Mapping[str, str]] = MappingProxyType(
-    {
-        "ledger": "ledger_date",
-        "note"  : "created_at",
-        "diary" : "diary_date",
-    }
+    {"ledger": "ledger_date", "note": "created_at", "diary": "diary_date"}
 )
-COMMON_FIELDS: Final[frozenset[str]] = frozenset(COMMON_ITEM_FIELDS) - {
-    "type",
-    "owner_id",
-}
-TYPE_FIELDS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+COMMON_FIELDS: Final[frozenset[str]] = frozenset(COMMON_ITEM_FIELDS) - {"type", "owner_id"}
+TYPE_FIELDS  : Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {item_type: frozenset(fields) for item_type, fields in TYPE_SPECIFIC_ITEM_FIELDS.items()}
 )
 EVENT_COLLECTION_FIELDS: Final[frozenset[str]] = frozenset(
@@ -350,10 +343,7 @@ def _read_manifest(zf: ZipFile, infos: dict[str, ZipInfo]) -> dict[str, Any]:
     if info is None:
         raise BundleValidationError("Bundle is missing manifest.json")
     payload = _read_member_bytes(
-        zf,
-        info,
-        max_bytes = MAX_BUNDLE_MANIFEST_BYTES,
-        label     = "Bundle manifest",
+        zf, info, max_bytes=MAX_BUNDLE_MANIFEST_BYTES, label="Bundle manifest"
     )
     try:
         manifest: object = json.loads(payload.decode("utf-8"))
@@ -529,22 +519,12 @@ def _parse_record_line(line: str, *, item_type: str, path: str, line_number: int
 
 
 def _read_record_member(
-    zf: ZipFile,
-    info: ZipInfo,
-    entry: dict[str, Any],
-    item_type: str,
-    *,
-    remaining_records: int,
+    zf: ZipFile, info: ZipInfo, entry: dict[str, Any], item_type: str, *, remaining_records: int
 ) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]], list[str]]:
     """读取一个 NDJSON 成员，保留合法行并收集可定位的逐行错误。"""
 
-    path       = info.filename
-    file_bytes = _read_member_bytes(
-        zf,
-        info,
-        max_bytes = MAX_BUNDLE_MEMBER_BYTES,
-        label     = path,
-    )
+    path = info.filename
+    file_bytes = _read_member_bytes(zf, info, max_bytes=MAX_BUNDLE_MEMBER_BYTES, label=path)
     warnings: list[str] = []
     expected_sha        = entry.get("sha256")
     if expected_sha is None:
@@ -570,21 +550,11 @@ def _read_record_member(
             raise BundleRecordLimitError("Bundle contains too many total records")
         try:
             records.append(
-                _parse_record_line(
-                    line,
-                    item_type   = item_type,
-                    path        = path,
-                    line_number = line_number,
-                )
+                _parse_record_line(line, item_type=item_type, path=path, line_number=line_number)
             )
         except ValueError as exc:
             errors.append(
-                {
-                    "path"   : path,
-                    "line"   : line_number,
-                    "type"   : item_type,
-                    "message": str(exc),
-                }
+                {"path": path, "line": line_number, "type": item_type, "message": str(exc)}
             )
 
     expected_count = entry.get("count")

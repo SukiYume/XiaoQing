@@ -4,9 +4,8 @@ from datetime import datetime, timedelta
 from itertools import count
 from types import SimpleNamespace
 
-import pytest
-
-from core.message import PluginRequest
+from core.sdk.interfaces import PluginPrincipal
+from core.sdk.message import PluginRequest
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database_types import MinigameOutcome
@@ -163,22 +162,21 @@ def test_resolve_pet_for_self_command_rejects_disabled_group_in_private(qingpet_
     from plugins.qingpet.commands.basic_commands import resolve_pet_for_self_command
 
     user_service = UserService(qingpet_db)
-    user_service.get_or_create_user("test_user", 123456)
+    user_service.get_or_create_user("test_user", qingpet_db.group_key("qq", 123456))
     pet_service = PetService(qingpet_db)
-    pet_service.adopt_pet("test_user", 123456, "小白")
+    pet_service.adopt_pet("test_user", qingpet_db.group_key("qq", 123456), "小白")
 
-    assert qingpet_db.update_group_config_field(123456, "enabled", False) is True
+    assert (
+        qingpet_db.update_group_config_field(qingpet_db.group_key("qq", 123456), "enabled", False)
+        is True
+    )
 
     pet, resolved_group_id, _, err = resolve_pet_for_self_command(
-        qingpet_db,
-        "test_user",
-        0,
-        "123456",
-        "状态",
+        qingpet_db, "test_user", 0, "123456", "状态"
     )
 
     assert pet is None
-    assert resolved_group_id == 123456
+    assert resolved_group_id == qingpet_db.group_key("qq", 123456)
     assert "尚未启用" in err
 
 
@@ -186,7 +184,7 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    from plugins.qingpet.utils import time as pet_time
+    from plugins.qingpet import utils as pet_time
 
     now = datetime(2026, 7, 13, 12)
     monkeypatch.setattr(pet_time, "utc_now", lambda: now)
@@ -250,32 +248,28 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
     assert [row[0] for row in ledger] == [3]
 
 
-def test_qingpet_backup_contains_committed_wal(tmp_path):
-    from plugins.qingpet.services.database import Database
+def test_offline_snapshot_includes_committed_wal(tmp_path):
+    from scripts.migrate_addresses import snapshot
 
-    path   = tmp_path / "pet.db"
-    source = sqlite3.connect(path)
-    source.execute("PRAGMA journal_mode=WAL")
-    source.execute("CREATE TABLE review_marker(value INTEGER)")
-    source.commit()
-    source.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    source.execute("INSERT INTO review_marker VALUES (42)")
-    source.commit()
-    database = Database(str(path))
-    try:
-        backup = sqlite3.connect(str(path) + ".pre-migration-v0.bak")
-        try:
+    rel  = "qingpet/qingpet/qingpet.db"
+    root = tmp_path / "data"
+    path = root / rel
+    path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(path)) as source:
+        source.execute("PRAGMA journal_mode=WAL")
+        source.execute("CREATE TABLE review_marker(value INTEGER)")
+        source.commit()
+        source.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        source.execute("INSERT INTO review_marker VALUES (42)")
+        source.commit()
+        copied = snapshot({"data": root}, tmp_path / "stage")
+        with closing(sqlite3.connect(copied["data"] / rel)) as backup:
             assert backup.execute("SELECT value FROM review_marker").fetchall() == [(42,)]
-        finally:
-            backup.close()
-    finally:
-        database.cleanup()
-        source.close()
 
 
 def test_qingpet_day_boundary_is_shanghai(monkeypatch):
-    from plugins.qingpet.utils import time as clock
-    from plugins.qingpet.utils import time as pet_time
+    from plugins.qingpet import utils as clock
+    from plugins.qingpet import utils as pet_time
 
     for value, expected in [
         (datetime(2030, 1, 1, 15, 59), "2030-01-01"),
@@ -314,22 +308,23 @@ def test_qingpet_decay_persists_fractional_progress(tmp_path, monkeypatch):
         database.cleanup()
 
 
-@pytest.mark.asyncio
 async def test_real_command_entry_reuses_one_pet_and_invalid_steps_do_not_mutate(
-    monkeypatch: pytest.MonkeyPatch,
-    qingpet_runtime,
-) -> None:
+    monkeypatch, qingpet_runtime
+):
     """领养、查看、改名、睡醒和删除必须作用于同一只真实宠物。"""
 
     context, qingpet_db = qingpet_runtime
-    group_id = 880_721_001
-    user_id  = "880721002"
+    group_id = qingpet_db.group_key("qq", 880_721_001)
+    user_id  = "qq:880721002"
     event    = {
         "message_type": "group",
-        "group_id"    : group_id,
-        "user_id"     : int(user_id),
+        "group_id"    : 880_721_001,
+        "user_id"     : "880721002",
         "message_id"  : 1,
     }
+    context.principal = PluginPrincipal(
+        kind="user", user_id=event["user_id"], group_id=event["group_id"]
+    )
     assert qingpet_db.update_group_config_field(group_id, "enabled", True) is True
 
     times = count(1_800_000_000, 11)

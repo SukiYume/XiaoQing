@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
@@ -11,7 +12,7 @@ from aiohttp import ClientResponse
 from aioresponses import CallbackResult, aioresponses
 from yarl import URL
 
-from core.bounded_http import BoundedHttpResponse
+from core.shared.bounded_http import BoundedHttpResponse
 
 
 def bounded_json_response(payload: object, *, url: str) -> BoundedHttpResponse:
@@ -124,3 +125,22 @@ class mocked_aiohttp(aioresponses):  # noqa: N801 - 和 aioresponses 一样当�
     def add(self, url: Any, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("response_class", MockedClientResponse)
         super().add(url, *args, **kwargs)
+
+
+def image_bytes(
+    image_format: str           = "PNG",
+    color: tuple[int, int, int] = (1, 2, 3),
+    *,
+    size: tuple[int, int] = (2, 2),
+) -> bytes:
+    """生成一个最小 RGB 图片，供格式识别和下载边界测试使用。"""
+
+    from PIL import Image
+
+    output = io.BytesIO()
+    Image.new("RGB", size, color).save(output, format=image_format)
+    return output.getvalue()
+
+
+def json_session(payload, **options):
+    return QueuedAiohttpSession(aiohttp_json_response(payload, **options))

@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from core.delivery import ScheduledDelivery
+from core.sdk.address import channel_name, format_scope
+from core.sdk.delivery import ScheduledDelivery
 
 from ..chat_runtime import configured_bot_name
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..memory import client as memory_client
-from ..memory.person_profile import get_profile_generation
-from ..utils.wall_clock import describe_now, local_datetime
+from ..store_base import get_profile_generation
 from .daily_life import day_key
 from .online import fetch_share_candidates
 from .open_loops import OpenLoop, open_loop_block
@@ -27,7 +27,7 @@ from .proactive import (
     share_block,
     tried_recently,
 )
-from .proactive_state import record_key
+from .schedule import describe_now, local_datetime
 from .self_timeline import self_timeline_block
 
 log = logging.getLogger(__name__)
@@ -85,13 +85,13 @@ def unanswered(history: list[Any], last_ts: float) -> bool:
 
 
 async def consider_private(
-    context: Any, runtime: Any, state: Any, user_id: int, *, now: float, life_text: str
+    context: Any, runtime: Any, state: Any, user_id: int | str, *, now: float, life_text: str
 ) -> ScheduledDelivery | None:
     """账本开着的一个人这一次能不能主动找他、说什么。"""
 
     cfg      = runtime.cfg.proactive
-    chat_id  = f"u{user_id}"
-    key      = record_key(chat_id)
+    chat_id  = format_scope(channel_name(), "private", user_id)
+    key      = chat_id
     record   = state.proactive_state.get(key)
     today    = day_key(local_datetime(now))
     interval = cfg.private_min_interval_minutes * 60.0

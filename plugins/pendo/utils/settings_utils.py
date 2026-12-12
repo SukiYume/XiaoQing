@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Final
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 
@@ -92,8 +92,7 @@ def normalize_settings_json(settings_json: Any, *, partial: bool = False) -> dic
         briefing_enabled = normalized.get("daily_briefing_enabled")
         if briefing_enabled is None:
             briefing_enabled = normalized.get(
-                "daily_report_enabled",
-                DEFAULT_SETTINGS_JSON["daily_briefing_enabled"],
+                "daily_report_enabled", DEFAULT_SETTINGS_JSON["daily_briefing_enabled"]
             )
         normalized["daily_briefing_enabled"] = _coerce_setting_bool(
             briefing_enabled,
@@ -138,8 +137,7 @@ def format_plugin_settings_message(settings: dict[str, Any]) -> str:
         "daily_briefing_enabled", DEFAULT_SETTINGS_JSON["daily_briefing_enabled"]
     )
     ai_consent_on = custom.get(
-        "ai_sensitive_data_consent",
-        DEFAULT_SETTINGS_JSON["ai_sensitive_data_consent"],
+        "ai_sensitive_data_consent", DEFAULT_SETTINGS_JSON["ai_sensitive_data_consent"]
     )
 
     lines = ["⚙️ 当前设置"]
@@ -170,9 +168,7 @@ def save_user_setting(user_id: str, key: str, value: Any, db: Database) -> None:
 
 
 def resolve_default_category(
-    db: Database,
-    user_id: str,
-    fallback: str = PendoConfig.DEFAULT_CATEGORY,
+    db: Database, user_id: str, fallback: str = PendoConfig.DEFAULT_CATEGORY
 ) -> str:
     """优先返回用户设置的默认分类，读取失败时使用插件默认值。"""
     try:

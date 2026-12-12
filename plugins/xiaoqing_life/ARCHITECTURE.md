@@ -45,7 +45,7 @@ flowchart TD
 2. 截图每 4 张一起交给 `vision` 描述。
 3. 没有字幕，或字幕因为太长被截断时，把语音切成每段不超过 120 秒，通过 `context.capabilities.ai.transcribe` 使用 `transcription` 路由。它使用全局 AI 配置中的密钥保护、重试、备用模型和时间限制。
 
-`sources.video` 读取 B 站视频信息、字幕和媒体地址。`sources.media_http` 把通过 `core.bounded_http` 检查的 Range 块提供给本机 ffmpeg；每次跳转只能去允许的 B 站媒体地址，并带上 Referer。`core.process_tree` 负责停止和清理 ffmpeg 进程。
+`sources.video` 读取 B 站视频信息、字幕和媒体地址。`sources.media_http` 把通过 `core.shared.bounded_http` 检查的 Range 块提供给本机 ffmpeg；每次跳转只能去允许的 B 站媒体地址，并带上 Referer。`core.shared.process_tree` 负责停止和清理 ffmpeg 进程。
 
 结果保存在 `SourceItem.video`，包括看了哪几段、字幕、转写、截图描述和缺少的内容。`seen` 是给聊天和统一记忆使用的一句话，`coverage` 是给管理员看的实际读取范围。
 
@@ -69,7 +69,6 @@ flowchart TD
 |---|---|
 | `main.py` | `init`（同时启动观测站）、`shutdown`、`/life` 的 `handle`、定时的 `scheduled_tick` 和 `scheduled_travel`、`turn_context`、`export_memes`；`LifeRuntime` 保存存储、唯一的上网任务和登记的后台任务 |
 | `config.py` | `LifeConfig` 读取 `config.plugins.xiaoqing_life`。超出范围的值取边界，类型不对时使用默认值 |
-| `days.py` | 计算小青从凌晨 5 点开始的一天，包括 `day_key` 和 `life_date`；`episode_day` 根据经历的时间戳计算日期；还提供 `DAY` |
 | `video.py` | 读取视频。`VideoReader` 按时间读取字幕、截图和语音，控制模型次数，并给其他活动预留次数；`plan_windows` 选择开头、大家反应最多的时刻、结尾和其他位置；还提供 `comment_times`、`seen_text` 和 `coverage` |
 | `video_commands.py` | `/life watch` 的后台任务、逐段摘要和保存、读完后的整理、发送结果和查询状态；重置时取消并清除对应会话的任务和记录，`WatchJob.forgotten` 防止收尾时写回 |
 | `watch_requests.py` | 登记朋友请她看的视频，避免重复；管理排队数量、过期、开始、看完和失败，以及给聊天的回复和确认。状态保存在 `state["watch_requests"]` |
@@ -88,14 +87,13 @@ flowchart TD
 | `chat_topics.py` | 依次处理群聊话题：听到 `heard_topics`，睡前挑选 `chat_topics`，再去看；两次查看至少隔半天。刚选出的话题可以让下一次上网跳过随机选择。也记录没有确认的说法出现在哪些日期（`group_words`），并找出不能放进搜索词的说法 |
 | `wind_down.py` | 睡前写日记，总结课题和来源，开始或结束核实课题，提出后续问题，整理查法，选择新作品和朋友的话题。周日另写周记 |
 | `lifecycle.py` | 管理词条 candidate → known → fading → 删除、表达、经历保留与 `is_experience`，也管理看过的内容、兴趣证据和变化。`is_experience` 排除带 `thread_id` 的课题资料；`interest_weights` 返回种子兴趣和已稳定的兴趣；快照由纯函数按固定规则生成，见下方[兴趣和快照](#兴趣和快照) |
-| `reinforce.py` | 记录外部来源成功、失败和恢复时间 |
 | `methods.py` | 睡前总结查法，供相近的小课题使用，记录 `wins`，停用没有帮助的方法 |
 | `works.py` / `work_on.py` | 保存小作品、检查改动、为聊天提供作品；执行整理作品的活动，每次至多修改 3 处 |
 | `dossier.py` | 根据小课题、作品和经历按固定规则更新主题档案，供以后查找和更正 |
 | `memes.py` | 从固定图片服务器下载梗图，用 vision 判断是否安全，再以 sha256 去重保存；来源记为 `life:<sha256>`。还处理数量过多、撤销和分页导出。送给 vision 前，先由模型选择，再按固定规则检查：点赞不低于该内容评论的中位数，评论不超过 20 字或没有文字；优先选择 gif、webp 和 png，再考虑大的 jpg。总数受 `max_vision_per_session` 限制 |
 | `memory_bridge.py` | 定时检查后，把新经历、日记和查明白的事写进统一记忆，规则见“与 Core 和聊天的桥” |
 | `turn_context.py` | 按问题选择聊天内容，最多使用 780 字，按重要程度选完整的段落，避免重复。两小时内还会看小青是否使用了这些内容，以及有没有人接话。规则见“turn_context 取用规则” |
-| `stats.py` | 按天记录次数，保留 14 天，供 `/life stats` 查看；到新的一天时写一条汇总日志。`activity.count_experiences` 和 `turn_context` 记录使用效果：`experience` / `experience.core`、`chat.life_used` / `chat.life_judged` / `chat.life_engaged`，以及对照的 `chat.reply_judged` / `chat.reply_engaged` 和 `chat.said_ok` / `chat.said_confused` |
+| `stats.py` | 按生活日保留 14 天计数。续查轮次和发现数写入 `thread_continue.rounds` 和 `thread_continue.findings`。计算小青从凌晨 5 点开始的一天，包括 `day_key` 和 `life_date`；`episode_day` 根据经历的时间戳计算日期；还提供 `DAY`。记录外部来源成功、失败和恢复时间 |
 | `stores.py` | `LifeStore` 保存内存数据，并用 `write_with_backup` 写 JSON 文件；一把 `asyncio.Lock` 让写入按顺序进行，调用被取消时也会等写盘线程结束再放锁。重置会强制重写 `state.json` 和备份。它管理两份每日次数（`OWN_CALLS` / `WATCH_CALLS`）的 `reserve_llm_call` / `calls_today` / `call_limit`，并用 `done_today` / `mark_done` 记录当天是否已做，也记录查不到的词。`read_collection` / `life_data_directory` 让观测站只读数据，也帮助网站和收录命令找到数据目录 |
 | `safety.py` | 清理外部文字，识别模型指令、屏蔽词和脏话；统一原文的写法并检查相似内容 |
 | `bili_auth.py` | B 站扫码登录和只读凭证。Cookie 只发给 `api.bilibili.com`，凭证不写进日志、状态或提示词 |
@@ -219,7 +217,7 @@ flowchart TD
 
 梗图同步用数值游标依次读取上架和撤销记录。同一时刻的变化也各有独立位置。一页最多含 10 张图和 100 条撤销，`has_more` 表示还有待同步的记录。缺失的本地图片占一个分页位置，仅成功读取的图片计入最近导出时间。
 
-Core 在 `core/models.py` 中规定，只有 `xiaoqing_life` 可以提供 `life.turn_context` 和 `life.export_memes`，只有 `xiaoqing_chat` 可以调用。`core/context.py:bind_scoped_service` 校验请求和返回的数据类型。两个插件约定以下字段。
+Core 在 `core/runtime/models.py` 中规定，只有 `xiaoqing_life` 可以提供 `life.turn_context` 和 `life.export_memes`，只有 `xiaoqing_chat` 可以调用。`core/runtime/context.py:bind_scoped_service` 校验请求和返回的数据类型。两个插件约定以下字段。
 
 | 方向 | 字段 |
 |---|---|
@@ -233,7 +231,7 @@ Core 在 `core/models.py` 中规定，只有 `xiaoqing_life` 可以提供 `life.
 
 ### 旅行服务
 
-Core 还规定，只有 `codex` 能提供 `codex.travel_postcards`，只有 `xiaoqing_life` 能使用。Core 只把 `capabilities.travel_postcards` 提供给定时任务的系统主体，也就是不代表任何用户的身份。
+Core 还规定，只有 `codex` 能提供 `codex.travel_postcards`，只有 `xiaoqing_life` 能使用。Core 只把 `context.services["codex.travel_postcards"]` 提供给定时任务的系统主体，也就是不代表任何用户的身份。
 
 `scheduled_travel` 把绘图交给单独的后台任务，不占用上网和聊天的执行通道。当天已经有明信片、上一次还没完成，或插件正在关闭时，不会开始新的绘图。
 
@@ -246,14 +244,13 @@ Core 还规定，只有 `codex` 能提供 `codex.travel_postcards`，只有 `xia
 
 活动选择、跨日课题的完成条件、来源复核和联系时机借鉴 dafeiyu。群内未知词的观察与查证参考 self_learning。话题发现与重复内容识别参考 bilibili_ai_bot。
 
-比较最近 14 天的 `chat.life_engaged / chat.life_judged` 与 `chat.reply_engaged / chat.reply_judged`，可以观察使用生活素材的回复和全部回复分别有多少收到后续互动。两组分母均有观测时才计算比例。
 
 ## 验证
 
 在仓库根目录运行下面的测试。它们使用临时数据目录与合成 HTTP、模型响应，验证来源处理、单次探索与收束、视频请求和记忆范围。
 
 ```bash
-python -m pytest tests/plugins/xiaoqing_life tests/core/test_app_life_capabilities.py tests/plugins/xiaoqing_chat/test_xiaoqing_chat_watch_requests.py -q
+python -m pytest tests/plugins/xiaoqing_life tests/core/test_app_plugin_capabilities.py tests/plugins/xiaoqing_chat/test_xiaoqing_chat_watch_requests.py -q
 ```
 
 B 站排行和搜索有时返回 `-352` 或 HTTP 412。插件记录来源失败，并可使用其他可用来源。

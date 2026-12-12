@@ -9,16 +9,16 @@ This page shows you the parts of XiaoQing, what she can do, and the main concept
 
 ## Project purpose
 
-XiaoQingBot is a QQ assistant written in Python. It sends and receives messages through OneBot v11, gets its features from plugins, and uses Python's `asyncio` for asynchronous work. The project has two parts:
+XiaoQingBot is a Python assistant for QQ, Telegram and custom clients. It sends and receives messages through channel adapters, gets its features from plugins, and uses Python's `asyncio` for asynchronous work. The project has two parts:
 
-- `core/` is the framework, called Core in this manual. It connects to OneBot, sends each message to the right plugin, and manages plugin loading, sessions, scheduled tasks, configuration, execution limits, and runtime metrics.
+- `core/` is the framework, called Core in this manual. It manages the configured adapters, sends each message to the right plugin, and manages plugin loading, sessions, scheduled tasks, configuration, execution limits, and runtime metrics.
 - `plugins/` contains the features: chat, personal management, research tools, remote operations, link parsing, external services, and entertainment.
 
-Your QQ message goes to OneBot first, then Core passes it to a plugin. The reply travels back the other way:
+The adapter converts each message to a standard event. Core passes it to a plugin and routes the reply to the originating channel.
 
 ```mermaid
 flowchart LR
-    A["QQ"] <--> B["OneBot"]
+    A["QQ / Telegram / HTTP / WS"] <--> B["Channel adapters"]
     B <--> C["XiaoQing Core"]
     C <--> D["Plugins"]
 ```
@@ -98,7 +98,7 @@ In QQ, you can browse commands one level at a time. The last command below shows
 
 ### Message segments
 
-A QQ message can contain text, images, and a quoted message. OneBot splits it into **message segments** and keeps them in order. Common types are `text`, `image`, `record`, `face`, `mface`, and `reply`. When you write a plugin, use the functions in `core.plugin_base` to create text, image, audio, or combined replies.
+A message can contain text, images and a quoted message. Each channel adapter preserves their order in **message segments**. Plugins receive standard types such as `text`, `image`, `audio`, `video`, `sticker`, `emoji`, `mention` and `reply`. When you write a plugin, use the functions in `core.sdk.plugin_base` to create text, image, audio, or combined replies.
 
 ### Sessions and background tasks
 
@@ -109,7 +109,7 @@ Use a plugin's background queue for work that takes longer, such as Codex and Xi
 ### Configuration and data
 
 - `config/config.json` stores general settings.
-- `config/secrets.json` stores administrator QQ IDs, tokens, and keys for third-party services.
+- `config/secrets.json` stores administrator IDs, tokens, and keys for third-party services.
 - `data/<plugin_name>/` stores plugin data.
 - `logs/` stores runtime logs.
 
@@ -145,6 +145,11 @@ XiaoQing/
 ├── requirements.txt  Dependencies
 ├── config/  Examples and local config
 ├── core/  Core runtime
+│   ├── shared/  Utilities and validation
+│   ├── sdk/  Message types, addresses and plugin interfaces
+│   ├── channels/  Listeners, adapters and account linking
+│   ├── runtime/  Configuration, dispatch and scheduling
+│   └── app/  Application setup and lifecycle
 ├── plugins/  Plugin source
 ├── data/  Plugin data
 ├── logs/  Runtime logs
@@ -154,17 +159,15 @@ XiaoQing/
 └── test_reports/  Local UAT reports
 ```
 
-The Core code is organized into these groups:
+Core uses five packages.
 
-| Module group | Responsibilities |
+| Package | Responsibilities |
 |---|---|
-| `app.py`, `app_*` | Put the components together; handle startup and shutdown, configuration updates, network connections, and scheduled tasks; and decide which Core features each plugin can use |
-| `dispatcher.py`, `router.py` | Decide what handles a message and find the matching command |
-| `plugin_manager.py`, `plugin_execution.py` | Discover and load plugins at startup, register commands and services, and bound admission and execution |
-| `session.py`, `scheduler.py` | Multi-turn sessions and scheduled tasks |
-| `onebot.py`, `server.py` | `onebot.py` sends messages and manages the active WebSocket connection; `server.py` receives events pushed by OneBot |
-| `context.py`, `interfaces.py`, `plugin_base.py` | Provide the interfaces and utility functions plugins can use |
-| `config.py`, `ai.py`, `log.py` | Configuration, model routing, runtime metrics |
+| `app/` | Builds XiaoQingApp, manages startup and shutdown, and connects plugins, deliveries and schedules |
+| `channels/` | Defines events, actions, identity and admission. Each protocol has its own `<type>/adapter.py` |
+| `runtime/` | Loads settings and plugins, dispatches messages, runs jobs and limits concurrency |
+| `sdk/` | Provides plugins with commands, messages, sessions, model calls and delivery interfaces |
+| `shared/` | Provides reusable utilities for storage, networking, logging, text, images and processes |
 
 See [Core modules](04-core-modules.md) to find out what each module does.
 

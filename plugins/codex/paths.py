@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-from core.plugin_base import has_control_characters
+from core.shared.text import has_control_characters
 
 from .config import CodexPluginConfig
 

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>The QQ assistant of the Escape Institute of Science &amp; Technology</strong><br>
+  <strong>The multi-channel assistant of the Escape Institute of Science &amp; Technology</strong><br>
   She chats, remembers, looks up papers, and manages your calendar. Plugins can teach her more.
 </p>
 
@@ -24,16 +24,18 @@
 
 ## Overview
 
-You can talk to XiaoQing in private QQ chats or groups. She understands images, remembers past conversations, and can help you find papers, track tasks, and manage your calendar. Plugins provide all of these features. The repository includes 36 plugins, one of which, `example_source`, is a developer example that is not loaded by default.
+You can chat with XiaoQing on QQ, Telegram or a custom HTTP/WebSocket client. She understands images, remembers past conversations, and can help you find papers, track tasks, and manage your calendar. Plugins provide all of these features. The repository includes 36 plugins, one of which, `example_source`, is a developer example that is not loaded by default.
 
-A OneBot implementation such as NapCatQQ connects XiaoQing to QQ. Here is the path your message takes:
+Each channel can run independently. Use `/link` to share private memory and permissions. Direct replies return to the originating account. Personal schedules send to the primary account that issued the link code. If the secondary account already has personal data, review the counts and confirm with `/link <code> --merge`. See [Channel configuration and linking](docs/en/06-configuration.md).
+
+Define each model in `ai.models` and reusable fallback lists in `ai.chains`. Each plugin selects one by name. See [AI configuration](docs/en/06-configuration.md#aivlm-registry) and [channel development](docs/en/02-architecture.md#adding-a-channel).
 
 ```mermaid
 flowchart LR
-    A["Your QQ\nmessage"] --> B["OneBot"]
+    A["QQ / Telegram / HTTP / WS"] --> B["Channel adapter"]
     B --> C["XiaoQing Core\npicks a plugin"]
     C --> D["Plugin\nhandles it"]
-    D --> E["OneBot sends\nreply to QQ"]
+    D --> E["Reply via original channel"]
 ```
 
 | What you want to do | Where to start |
@@ -51,7 +53,7 @@ flowchart LR
 
 Start by getting XiaoQing to reply on your own machine. You don't need an AI key for this step, so if something goes wrong, you can focus on the OneBot connection.
 
-You'll need Python 3.11 or later and a OneBot v11 implementation, such as [NapCatQQ](https://github.com/NapNeko/NapCatQQ). These steps assume that OneBot and XiaoQing run on the same machine.
+For this QQ example, use Python 3.11 or later and a OneBot v11 implementation, such as [NapCatQQ](https://github.com/NapNeko/NapCatQQ). These steps assume that OneBot and XiaoQing run on the same machine.
 
 ### 1. Install XiaoQing and create the configuration
 
@@ -67,12 +69,12 @@ cp config/secrets.json.example config/secrets.json
 
 ### 2. Edit the configuration
 
-1. In `config/config.json`, set `default_group_ids` to `[]`. Scheduled tasks without their own target groups send messages to the groups listed here. You can add your group IDs after the test succeeds.
-2. In `config/secrets.json`, set `inbound_token` to a random string and add your QQ ID to `admin_user_ids`.
+1. In `config/config.json`, set `channels.qq.default_group_ids` to `[]`. Scheduled tasks without their own target groups send messages to the groups listed here. You can add your group IDs after the test succeeds.
+2. In `config/secrets.json`, set `channels.qq.inbound_token` to a random string and add your QQ ID to `admin_user_ids`.
 
 ### 3. Connect OneBot
 
-1. **Let XiaoQing send messages:** Enable the OneBot HTTP API on `127.0.0.1:11001`. If you set an access token for the API, use the same value for `onebot_token` in `config/secrets.json`.
+1. **Let XiaoQing send messages:** Enable the OneBot HTTP API on `127.0.0.1:11001`. If you set an access token for the API, use the same value for `channels.qq.onebot_token` in `config/secrets.json`.
 2. **Let XiaoQing receive messages:** Set the OneBot HTTP event reporting URL to `http://127.0.0.1:12000/event`, and add the header `Authorization: Bearer <inbound_token>`. Replace `<inbound_token>` with the string from step 2.
 
 ### 4. Start and test
@@ -92,7 +94,7 @@ Next, send `/plugins` to list the loaded plugins, or `/help pendo` to see how to
 | Location | What's inside |
 | --- | --- |
 | `config/config.json` | Connection addresses, command prefixes, default groups, logging, model routes, and plugin settings |
-| `config/secrets.json` | Tokens for receiving and sending messages, administrator QQ IDs, and service keys |
+| `config/secrets.json` | Tokens for receiving and sending messages, administrator accounts across channels, and service keys |
 | `data/<plugin_name>/` | The default location for plugin data. Check the plugin's guide before you move or back it up |
 | `logs/xiaoqing.log` | The default runtime log. If an error reply includes a request ID, use it to find the matching entry |
 

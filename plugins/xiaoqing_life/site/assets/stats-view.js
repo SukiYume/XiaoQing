@@ -1,6 +1,7 @@
 const activities = {hot_scroll:"刷热榜", interest_dive:"兴趣浏览", thread_continue:"查小课题", work_on:"做小作品", term_lookup:"翻百科", requested_watch:"看朋友推荐"};
-const sum = (rows, key) => rows.reduce((total, day) => total + day[key], 0);
+const sum = (rows, key) => rows.some(day => !Number.isFinite(day[key])) ? "采集不全" : rows.reduce((total, day) => total + day[key], 0);
 const shortDay = day => day.slice(5).replace("-", "/");
+const quantity = (value, unit) => Number.isFinite(value) ? value + "<small>" + unit + "</small>" : value;
 
 export function showStats(main, {week, zone, journal, episodes, learnings, threads}) {
   const tracked      = week.filter(day => day.recorded);
@@ -11,7 +12,7 @@ export function showStats(main, {week, zone, journal, episodes, learnings, threa
     <header class="stats-head"><div><span class="eyebrow">ACTIVITY LOG</span><h1>生活统计</h1></div>
       <div class="stats-dates">${week[0].day.replaceAll("-", ".")} — ${week.at(-1).day.replaceAll("-", ".")}<small>最近七个生活日 · ${zone} 05:00 换日</small></div></header>
     <dl class="stat-readout">${[["有记录的天数",tracked.length,"/ 7 天"],["上网活动",sum(tracked,"sessions"),"次"],["新增经历",sum(tracked,"episodes"),"条"],["研究要点",sum(tracked,"findings"),"条"]].map(([label,n,unit],i) =>
-      `<div><dt>${label}</dt><dd>${!tracked.length && i ? "—" : n}<small>${unit}</small></dd></div>`).join("")}</dl>
+      `<div><dt>${label}</dt><dd>${quantity(!tracked.length && i ? "—" : n, unit)}</dd></div>`).join("")}</dl>
     <div class="stats-chart"><div class="section-title"><h2>每日活动</h2><span class="legend"><i></i>上网活动 <i></i>新增经历</span></div>
       <div class="plot" role="group" aria-label="选择日期查看活动明细">${week.map((day,i) => `<button type="button" class="plot-day" data-i="${i}" aria-pressed="false" aria-label="${day.day}，${day.recorded ? '上网'+day.sessions+'次，新增经历'+day.episodes+'条' : '缺记录'}">
         <span class="bars" aria-hidden="true">${day.recorded ? `<i style="height:${day.sessions/max*100}%"></i><i style="height:${day.episodes/max*100}%"></i><small><b>${day.sessions}</b> · <b>${day.episodes}</b></small>` : '<span class="gap-mark">—</span>'}</span>
@@ -43,7 +44,7 @@ export function showStats(main, {week, zone, journal, episodes, learnings, threa
         const n = rows.reduce((acc, r) => acc + r.activities[key], 0);
         return `<div class="meter-row"><span>${label}</span><span class="meter"><i style="width:${total ? n/total*100 : 0}%"></i></span><b>${n}</b></div>`;
       }).join("")}</section><section><h3>研究与查词</h3>
-      ${[["研究轮次","rounds","轮"],["整理出要点","findings","条"],["词条记录","terms","条"],["查到释义","hits","次"],["查无释义","misses","次"]].map(([label,key,unit])=>`<div class="count-row"><span>${label}</span><b>${sum(rows,key)} <small>${unit}</small></b></div>`).join("")}</section></div>`;
+      ${[["研究轮次","rounds","轮"],["整理出要点","findings","条"],["词条记录","terms","条"],["查到释义","hits","次"],["查无释义","misses","次"]].map(([label,key,unit])=>`<div class="count-row"><span>${label}</span><b>${quantity(sum(rows,key),unit)}</b></div>`).join("")}</section></div>`;
   }
   buttons.forEach((button,i) => button.onclick = () => select(i));
   all.onclick = () => select(-1);

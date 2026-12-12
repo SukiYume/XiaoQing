@@ -10,27 +10,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from core.delivery import DeliveryReceipt, DeliverySegments, send_with_receipt
-from core.interfaces import ACTION_BYPASS_SINK_KEY, EVENT_SOURCE_KEY
-from core.log import LogEvent
-from core.plugin_base import build_action, segments
-from core.public_errors import log_public_error
+from core.sdk.delivery import DeliveryReceipt, DeliverySegments, send_with_receipt
+from core.sdk.plugin_base import build_action, segments
+from core.sdk.public_errors import log_public_error
+from core.shared.log import LogEvent
 
-from .brain_chat import (
-    maybe_add_mode_indicator,
-)
 from .chat_event import COMMAND_FORCED_EVENT_KEY
 from .chat_runtime import chat_lock, configured_bot_name
 from .follow_ups import carry_attention, carry_text, sender_has_follow_up
 from .frequency_control import record_reply_frequency
-from .memory.local_ids import (
-    DIRECT_REPLY_RECENT_MESSAGES,
-    allocate_local_id,
-    split_history_at,
-    stale_reason,
-)
-from .memory.person_profile import session_is_current
+from .media.stickers import supports_builtin
 from .message_parts import build_text_message_parts, is_media_part, normalize_message_parts
+from .persona import maybe_add_mode_indicator
 from .post_reply_tasks import spawn_post_reply_tasks
 from .reply_media import (
     display_reply_text,
@@ -39,19 +30,22 @@ from .reply_media import (
     reply_send_prefix,
     sync_message_parts_to_registry,
 )
-from .reply_payload import ReplyPayload, build_reply_payload_from_parts
-from .runtime_state import bound_state
-from .smalltalk_models import GeneratedSmalltalkTurn
-from .task_scheduler import (
-    schedule_memory_persist,
-    spawn_bg_task,
+from .reply_payload import GeneratedSmalltalkTurn, ReplyPayload, build_reply_payload_from_parts
+from .runtime_state import (
+    DIRECT_REPLY_RECENT_MESSAGES,
+    allocate_local_id,
+    bound_state,
+    split_history_at,
+    stale_reason,
 )
+from .store_base import get_profile_generation, session_is_current
+from .task_scheduler import schedule_memory_persist, spawn_bg_task
 from .turn_generation import accumulate_timing
 
 if TYPE_CHECKING:
-    from .handler_context import HandlerContext
+    from .chat_runtime import HandlerContext
+    from .reply_payload import PreparedSmalltalkTurn
     from .runtime_state import ChatRuntime
-    from .smalltalk_models import PreparedSmalltalkTurn
 
 log = logging.getLogger(__name__)
 
@@ -64,11 +58,7 @@ def _jittered(value: float, ratio: float) -> float:
 
 
 def _compute_typing_delay(
-    runtime: ChatRuntime,
-    *,
-    input_text: str,
-    output_text: str,
-    factor: float = 1.0,
+    runtime: ChatRuntime, *, input_text: str, output_text: str, factor: float = 1.0
 ) -> float:
     """读消息 + 打字的总延迟，单位秒。返回 0 表示禁用。
 
@@ -140,17 +130,19 @@ async def record_bot_reply(
     bot_name: str,
     *,
     forced: bool,
+    route: str                                                      = "",
     parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None = None,
     message_ids: tuple[Any, ...]                                    = (),
 ) -> list[Any]:
     """将助手回复写入聊天记录，并返回最新历史快照。
 
-    ``message_ids`` 是这条回复发出后的全部 QQ 消息 ID（来自发送回执），和记录一起写入。
+    ``message_ids`` 是这条回复发出后的全部消息 ID（来自发送回执），和记录一起写入。
     调用方必须已经持有 ``chat_id`` 对应的异步锁。
     """
     assistant_local_id = allocate_local_id(chat_id)
     state.memory_store.append(
         chat_id,
+        route       = route or context.principal.conversation_scope,
         role        = "assistant",
         name        = bot_name,
         local_id    = assistant_local_id,
@@ -166,19 +158,20 @@ async def record_bot_reply(
 
 
 def spoken_line_receipt(
-    context,
-    runtime,
-    chat_id: str,
-    text: str,
+    context, runtime, chat_id: str, text: str, *, route: str = ""
 ) -> DeliveryReceipt:
     """她不经聊天生成说出的一句话（预设短应答、管理员让她去说的话）：发出后记进这个会话的聊天记录。
 
     结果未知时也按已发出记下：对方可能已经看到了这句话。
     """
 
+    generation = get_profile_generation(context.data_dir, chat_id)
+
     async def commit() -> None:
         state = bound_state(context)
         async with chat_lock(chat_id):
+            if not session_is_current(context.data_dir, chat_id, generation):
+                return
             await record_bot_reply(
                 context,
                 runtime,
@@ -186,6 +179,7 @@ def spoken_line_receipt(
                 chat_id,
                 configured_bot_name(context),
                 forced      = True,
+                route       = route,
                 parts       = build_text_message_parts(text),
                 message_ids = tuple(receipt.message_ids),
             )
@@ -202,9 +196,14 @@ def _build_reply_payload(
     generated: GeneratedSmalltalkTurn,
     *,
     brain_chat_active: bool,
+    context: Any,
     display_parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None,
 ) -> ReplyPayload | None:
     normalized_display_parts = normalize_message_parts(display_parts)
+    if not supports_builtin(context):
+        normalized_display_parts = tuple(
+            part for part in normalized_display_parts if part.get("kind") != "builtin_sticker"
+        )
     if not generated.reply and not normalized_display_parts:
         return None
 
@@ -212,17 +211,12 @@ def _build_reply_payload(
         maybe_add_mode_indicator(generated.reply, runtime) if brain_chat_active else generated.reply
     )
     send_parts = prefix_reply_parts(
-        normalized_display_parts,
-        reply_send_prefix(generated.reply, reply_for_send),
+        normalized_display_parts, reply_send_prefix(generated.reply, reply_for_send)
     )
     return build_reply_payload_from_parts(send_parts, display_parts=normalized_display_parts)
 
 
-def _drop_stale_generated_turn(
-    finalization: _SmalltalkFinalization,
-    *,
-    phase: str,
-) -> bool:
+def _drop_stale_generated_turn(finalization: _SmalltalkFinalization, *, phase: str) -> bool:
     """检查会话重置、目标消息丢失和距离上限。"""
 
     generated = finalization.generated
@@ -308,6 +302,7 @@ def _prepare_smalltalk_reply_output(finalization: _SmalltalkFinalization):
         _build_reply_payload(
             finalization.hctx.runtime,
             generated,
+            context           = finalization.context,
             brain_chat_active = finalization.prepared.brain_chat_active,
             display_parts     = reply_parts,
         )
@@ -333,6 +328,8 @@ async def _commit_smalltalk_delivery(
     finalization: _SmalltalkFinalization,
     reply_parts,
     message_ids: tuple[Any, ...] = (),
+    *,
+    complete: bool = True,
 ) -> None:
     """按已送达或结果未知的范围提交内部状态与消息 ID。"""
 
@@ -352,23 +349,20 @@ async def _commit_smalltalk_delivery(
             parts       = reply_parts,
             message_ids = message_ids,
         )
+        if complete and (ids := finalization.event.get("_xc_watch_told")):
+            from .life.watch_requests import report_watched
+
+            for request_id in ids:
+                await report_watched(finalization.context, hctx.runtime, request_id, hctx.chat_id)
 
     spawn_bg_task(
         finalization.context,
-        spawn_post_reply_tasks(
-            finalization.hctx,
-            history_snapshot,
-            finalization.event,
-        ),
+        spawn_post_reply_tasks(finalization.hctx, history_snapshot, finalization.event),
         name=f"post_reply:{finalization.hctx.chat_id}",
     )
     spawn_bg_task(
         finalization.context,
-        asyncio.to_thread(
-            mark_reply_media_used,
-            finalization.context,
-            reply_parts,
-        ),
+        asyncio.to_thread(mark_reply_media_used, finalization.context, reply_parts),
         name=f"reply_media_used:{finalization.hctx.chat_id}",
     )
     log.info(
@@ -379,21 +373,6 @@ async def _commit_smalltalk_delivery(
             reply_chars = len(display_reply_text(finalization.generated)),
             reply       = display_reply_text(finalization.generated),
             timings     = finalization.generated.timings,
-        )
-    )
-
-
-async def _rollback_smalltalk_delivery(
-    finalization: _SmalltalkFinalization,
-    *,
-    batch_count: int,
-) -> None:
-    log.info(
-        LogEvent(
-            "smalltalk.delivery.rollback",
-            chat_id  = finalization.hctx.chat_id,
-            local_id = finalization.generated.local_id,
-            batches  = batch_count,
         )
     )
 
@@ -445,10 +424,7 @@ class _ReplyBubbles:
             return callback
 
         receipt = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = settle(True),
-            rollback         = settle(False),
-            unknown          = settle(None),
+            expected_actions=1, commit=settle(True), rollback=settle(False), unknown=settle(None)
         )
         return receipt
 
@@ -485,7 +461,14 @@ class _ReplyBubbles:
     async def _settle(self) -> None:
         seen = self._seen()
         if not seen:
-            await _rollback_smalltalk_delivery(self._finalization, batch_count=len(self._batches))
+            log.info(
+                LogEvent(
+                    "smalltalk.delivery.rollback",
+                    chat_id  = self._finalization.hctx.chat_id,
+                    local_id = self._finalization.generated.local_id,
+                    batches  = len(self._batches),
+                )
+            )
             return
         message_ids = tuple(item for index in seen for item in self._message_ids.get(index, ()))
         payload     = self._finalization.generated.reply_payload
@@ -510,13 +493,13 @@ class _ReplyBubbles:
                     batches  = len(self._batches),
                 )
             )
-        await _commit_smalltalk_delivery(self._finalization, parts, message_ids)
+        await _commit_smalltalk_delivery(
+            self._finalization, parts, message_ids, complete=len(seen) == len(self._batches)
+        )
 
 
 async def _apply_smalltalk_presend_delay(
-    finalization: _SmalltalkFinalization,
-    *,
-    has_outbound_batches: bool,
+    finalization: _SmalltalkFinalization, *, has_outbound_batches: bool
 ) -> bool:
     prepared = finalization.prepared
     factor   = float(finalization.event.get("_xc_delay_factor") or 1.0)
@@ -599,26 +582,24 @@ async def _send_smalltalk_intermediate_batches(
 ) -> bool:
     """发送末批之前的所有批次；最后一批由调用方返回给核心层。
 
-    正向 WS 下，Core 会把处理事件期间发出的消息先收起来、处理完再一起发，气泡之间的
-    停顿就没了。这时中间的气泡绕过收集器直接发出，停顿才是对方真实看到的停顿；
-    其他接入方式没有这个问题，保持原样。
+    通道支持即时回复时，中间气泡独立投递，气泡之间按配置停顿。
 
     每个气泡用自己的回执发出；中途停发时整条回复按 :class:`_ReplyBubbles` 的规则结算。
     """
 
     user_id  = finalization.event.get("user_id")
     group_id = finalization.event.get("group_id")
-    direct   = finalization.event.get(EVENT_SOURCE_KEY) == "upstream_ws"
+    direct   = finalization.event.get("direct_replies") is True
     for index, batch in enumerate(outbound_batches[:-1]):
         if not await _confirm_delivery_context(finalization, phase="between_batches"):
             await bubbles.close()
             return False
-        action = build_action(batch, user_id, group_id)
+        action = build_action(batch, user_id, group_id, finalization.event.get("channel_id"))
         if not action:
             await bubbles.close()
             return False
         if direct:
-            action[ACTION_BYPASS_SINK_KEY] = True
+            action.bypass_sink = True
         receipt = bubbles.receipt(index)
         try:
             delivered = await send_with_receipt(finalization.context.send_action, action, receipt)
@@ -671,8 +652,7 @@ async def finalize_smalltalk_turn(
 
     bubbles        = _ReplyBubbles(finalization, reply_parts, outbound_batches)
     apply_humanize = await _apply_smalltalk_presend_delay(
-        finalization,
-        has_outbound_batches=bool(outbound_batches),
+        finalization, has_outbound_batches=bool(outbound_batches)
     )
     if not await _confirm_delivery_context(finalization, phase="after_presend_delay"):
         return []
@@ -681,10 +661,7 @@ async def finalize_smalltalk_turn(
     try:
         if last > 0:
             sent = await _send_smalltalk_intermediate_batches(
-                finalization,
-                outbound_batches,
-                bubbles,
-                apply_humanize=apply_humanize,
+                finalization, outbound_batches, bubbles, apply_humanize=apply_humanize
             )
             if not sent:
                 return []

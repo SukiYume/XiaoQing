@@ -19,27 +19,24 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import AtomicJsonStore
-from core.constants import now_in_configured_timezone
-from core.dispatcher import AdjustableSemaphore
-from core.interfaces import ACTION_BYPASS_SINK_KEY, DeliveryTarget, PluginContextProtocol
-from core.lifecycle import LazyAsyncLock, to_thread_owned
-from core.log import LogEvent, log_scope
-from core.plugin_base import (
+from core.sdk.address import PeerId, channel_name, peer_text
+from core.sdk.delivery import CommandOutcome
+from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol
+from core.sdk.plugin_base import (
     build_action,
-    has_control_characters,
     image,
     offer_material,
     segments,
     split_message_segments,
 )
-from core.public_errors import public_error_message
+from core.sdk.public_errors import public_error_message
+from core.shared.atomic_store import AtomicJsonStore
+from core.shared.constants import now_in_configured_timezone
+from core.shared.lifecycle import LazyAsyncLock, to_thread_owned
+from core.shared.log import LogEvent, log_scope
+from core.shared.text import has_control_characters
 
-from .artifacts import (
-    ArtifactLimits,
-    CodexImageArtifact,
-    collect_image_artifacts,
-)
+from .artifacts import ArtifactLimits, CodexImageArtifact, collect_image_artifacts
 from .config import (
     LABEL_PATTERN,
     MAX_INT64,
@@ -48,15 +45,10 @@ from .config import (
     load_plugin_config_snapshot,
 )
 from .paths import MAX_CWD_CHARS, CwdError, normalize_cwd
-from .runner import (
-    MAX_THREAD_ID_CHARS,
-    CodexRunner,
-    CodexRunResult,
-    synthetic_result,
-)
+from .runner import MAX_THREAD_ID_CHARS, CodexRunner, CodexRunResult, synthetic_result
 
 log                     = logging.getLogger(__name__)
-SESSION_STATE_VERSION   = 1
+SESSION_STATE_VERSION   = 2
 MAX_SESSION_STATE_BYTES = 8 * 1024 * 1024
 MAX_PERSISTED_SESSIONS  = 10_000
 # 保留期清理的最长间隔：配置不变的常驻进程也按这个频率执行维护。
@@ -84,13 +76,11 @@ def _public_path_name(value: str | Path) -> str:
     return name or "unnamed"
 
 
-def _persisted_optional_id(raw: dict[str, Any], name: str) -> int | None:
+def _persisted_optional_id(raw: dict[str, Any], name: str) -> PeerId | None:
     value = raw[name]
     if value is None:
         return None
-    if type(value) is not int or value <= 0:
-        raise TypeError(f"Invalid persisted {name}")
-    return value
+    return peer_text(value)
 
 
 def _persisted_counter(raw: dict[str, Any], name: str) -> int:
@@ -115,29 +105,30 @@ def _safe_usage_counter(usage: dict[str, Any], name: str) -> int:
     return value if type(value) is int and 0 <= value <= MAX_INT64 else 0
 
 
-def optional_positive_id(value: Any, name: str) -> int | None:
-    """校验“正整数或 None”的用户/群 id，不合法抛 ValueError。"""
+def optional_peer_id(value: Any, name: str) -> PeerId | None:
+    """校验当前通道的用户或群 ID，不合法抛 ValueError。"""
 
     if value is None:
         return None
-    if type(value) is not int or value <= 0:
-        raise ValueError(f"{name} must be a positive integer or None")
-    return value
+    try:
+        return peer_text(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid {name}") from exc
 
 
-def targets_from_ids(user_id: int | None, group_id: int | None) -> tuple[DeliveryTarget, ...]:
+def targets_from_ids(
+    user_id: PeerId | None, group_id: PeerId | None, channel: str | None = None
+) -> tuple[DeliveryTarget, ...]:
     """按“群优先、其次私聊”选出结果收件目标；两者都没有时为空。"""
 
     if group_id is not None:
-        return (DeliveryTarget("group", group_id),)
+        return (DeliveryTarget("group", group_id, channel_name(channel)),)
     if user_id is not None:
-        return (DeliveryTarget("private", user_id),)
+        return (DeliveryTarget("private", user_id, channel_name(channel)),)
     return ()
 
 
-def _load_config_generation(
-    context: PluginContextProtocol,
-) -> tuple[CodexPluginConfig, int | None]:
+def _load_config_generation(context: PluginContextProtocol) -> tuple[CodexPluginConfig, int | None]:
     """同时读取配置及生成 config/secrets 两棵设置树的版本号。"""
     settings = context.get_settings_snapshot()
     revision = getattr(settings, "revision", None)
@@ -150,8 +141,8 @@ def _load_config_generation(
 class CodexSession:
     label              : str
     cwd                : str
-    owner_user_id      : int | None
-    target_group_id    : int | None
+    owner_user_id      : PeerId | None
+    target_group_id    : PeerId | None
     thread_id          : str | None = None
     created_at         : float = field(default_factory=time.time)
     updated_at         : float = field(default_factory=time.time)
@@ -159,6 +150,7 @@ class CodexSession:
     input_tokens       : int = 0
     cached_input_tokens: int = 0
     output_tokens      : int = 0
+    channel_id         : str = field(default_factory=channel_name)
 
 
 # sessions.json 中单个会话允许出现的字段，与 ``CodexSession`` 的字段一一对应。
@@ -170,8 +162,8 @@ class RuntimeJob:
     job_id                 : int
     label                  : str
     prompt                 : str
-    user_id                : int | None
-    group_id               : int | None
+    user_id                : int | str | None
+    group_id               : int | str | None
     context                : PluginContextProtocol
     delivery_targets       : tuple[DeliveryTarget, ...] | None = None
     status                 : str                               = "queued"
@@ -191,6 +183,40 @@ class RuntimeJob:
     @property
     def cancel_requested(self) -> bool:
         return self.cancel_event.is_set()
+
+
+class AdjustableSemaphore:
+    """运行中的 Codex 作业保留已占名额，配置变动只影响后续准入。"""
+
+    def __init__(self, capacity: int) -> None:
+        self.in_use   = 0
+        self._changed = asyncio.Event()
+        self.resize(capacity)
+
+    def resize(self, capacity: int) -> None:
+        if type(capacity) is not int or capacity <= 0:
+            raise ValueError("capacity must be a positive integer")
+        self.capacity = capacity
+        self._changed.set()
+
+    def over_capacity(self) -> bool:
+        return self.in_use > self.capacity
+
+    def locked(self) -> bool:
+        return self.in_use >= self.capacity
+
+    async def acquire(self) -> bool:
+        while self.locked():
+            self._changed.clear()
+            await self._changed.wait()
+        self.in_use += 1
+        return True
+
+    def release(self) -> None:
+        if not self.in_use:
+            raise ValueError("semaphore released too many times")
+        self.in_use -= 1
+        self._changed.set()
 
 
 class CodexQueueManager:
@@ -291,11 +317,7 @@ class CodexQueueManager:
 
         context = self.context
         config, revision = _load_config_generation(context)
-        return await self.reconfigure(
-            context,
-            config,
-            settings_revision=revision,
-        )
+        return await self.reconfigure(context, config, settings_revision=revision)
 
     def _load(self) -> None:
         # 每个候选同时通过解析和结构校验后才允许替换最后一个有效备份。
@@ -303,14 +325,14 @@ class CodexQueueManager:
         for source_path in (self.sessions_path, backup_path):
             try:
                 data = self._read_state_file(source_path)
-                sessions, migrated, invalid_record = self._decode_state(data)
+                sessions, invalid_record = self._decode_state(data)
             except (OSError, UnicodeDecodeError, TypeError, ValueError, CwdError):
                 self._quarantine_state(source_path)
                 continue
             self.sessions = sessions
             if invalid_record:
                 self._quarantine_state(source_path)
-            if source_path == backup_path or migrated or invalid_record:
+            if source_path == backup_path or invalid_record:
                 self._rewrite_state_with_backup()
             return
         self.sessions = {}
@@ -338,14 +360,12 @@ class CodexQueueManager:
         log.error(LogEvent("state_quarantine.done", file=target.name))
         return target
 
-    def _decode_state(self, data: Any) -> tuple[dict[str, CodexSession], bool, bool]:
+    def _decode_state(self, data: Any) -> tuple[dict[str, CodexSession], bool]:
         if not isinstance(data, dict):
             raise TypeError("Codex state root must be an object")
         if set(data) - {"schema_version", "sessions"}:
             raise ValueError("Codex state root contains unknown fields")
-        # 版本 0 是尚未写入 schema_version 的早期状态文件：照常读取，并由 _load 立即按当前版本重写。
-        version = data.get("schema_version", 0)
-        if isinstance(version, bool) or not isinstance(version, int) or version not in {0, 1}:
+        if data.get("schema_version") != SESSION_STATE_VERSION:
             raise ValueError("Unsupported Codex state schema version")
         raw_sessions = data.get("sessions", {})
         if not isinstance(raw_sessions, dict) or len(raw_sessions) > MAX_PERSISTED_SESSIONS:
@@ -360,15 +380,19 @@ class CodexQueueManager:
                 invalid_record = True
                 continue
             sessions[label] = session
-        return sessions, version == 0, invalid_record
+        return sessions, invalid_record
 
     def _decode_session(self, label: Any, raw: Any) -> CodexSession:
         if not isinstance(label, str) or re.fullmatch(LABEL_PATTERN, label) is None:
             raise ValueError("Invalid persisted session label")
         if not isinstance(raw, dict) or set(raw) - _SESSION_FIELDS:
             raise TypeError("Invalid persisted session object")
-        required = {"label", "cwd", "owner_user_id", "target_group_id"}
-        if not required.issubset(raw) or raw["label"] != label:
+        required = {"label", "cwd", "owner_user_id", "target_group_id", "channel_id"}
+        if (
+            not required.issubset(raw)
+            or raw["label"] != label
+            or not isinstance(raw["channel_id"], str)
+        ):
             raise ValueError("Persisted session identity mismatch")
 
         cwd = raw["cwd"]
@@ -382,8 +406,11 @@ class CodexQueueManager:
         ):
             raise TypeError("Invalid persisted thread_id")
         return CodexSession(
-            label               = label,
-            cwd                 = str(normalized_cwd),
+            label      = label,
+            cwd        = str(normalized_cwd),
+            channel_id = channel_name(raw["channel_id"] or "")
+            if raw["owner_user_id"] is not None or raw["target_group_id"] is not None
+            else "",
             owner_user_id       = _persisted_optional_id(raw, "owner_user_id"),
             target_group_id     = _persisted_optional_id(raw, "target_group_id"),
             thread_id           = thread_id,
@@ -477,10 +504,7 @@ class CodexQueueManager:
         return await asyncio.to_thread(self._disk_usage_bytes, max_bytes=max_bytes)
 
     def _prune_completed_job_dirs(
-        self,
-        *,
-        cutoff: float,
-        active_jobs: set[tuple[str, int]],
+        self, *, cutoff: float, active_jobs: set[tuple[str, int]]
     ) -> None:
         try:
             session_dirs = tuple(self.session_root.iterdir())
@@ -641,12 +665,12 @@ class CodexQueueManager:
         label: str,
         cwd: Path,
         *,
-        user_id: int | None,
-        group_id: int | None,
+        user_id: int | str | None,
+        group_id: int | str | None,
         metadata: dict[str, Any] | None = None,
     ) -> CodexSession:
-        user_id       = optional_positive_id(user_id, "user_id")
-        group_id      = optional_positive_id(group_id, "group_id")
+        user_id       = optional_peer_id(user_id, "user_id")
+        group_id      = optional_peer_id(group_id, "group_id")
         had_tombstone = label in self.tombstones
         self.tombstones.discard(label)
         session = CodexSession(
@@ -654,6 +678,7 @@ class CodexQueueManager:
             cwd             = str(cwd),
             owner_user_id   = user_id,
             target_group_id = group_id,
+            channel_id      = channel_name() if user_id is not None or group_id is not None else "",
         )
         self.sessions[label] = session
         try:
@@ -681,15 +706,15 @@ class CodexQueueManager:
         session: CodexSession,
         prompt: str,
         *,
-        user_id: int | None,
-        group_id: int | None,
+        user_id: int | str | None,
+        group_id: int | str | None,
         context: PluginContextProtocol,
         metadata: dict[str, Any] | None                     = None,
         delivery_targets: tuple[DeliveryTarget, ...] | None = None,
         disk_usage_bytes: int,
     ) -> tuple[RuntimeJob, int]:
-        user_id  = optional_positive_id(user_id, "user_id")
-        group_id = optional_positive_id(group_id, "group_id")
+        user_id  = optional_peer_id(user_id, "user_id")
+        group_id = optional_peer_id(group_id, "group_id")
         if delivery_targets is not None and (
             not isinstance(delivery_targets, tuple)
             or any(not isinstance(target, DeliveryTarget) for target in delivery_targets)
@@ -787,45 +812,48 @@ class CodexQueueManager:
         label: str,
         cwd_text: str | None,
         *,
-        user_id: int | None,
-        group_id: int | None,
-    ) -> str:
+        user_id: int | str | None,
+        group_id: int | str | None,
+    ) -> CommandOutcome:
         label = label.strip()
         if re.fullmatch(LABEL_PATTERN, label) is None:
-            return _INVALID_LABEL_MESSAGE
+            return CommandOutcome("error", result_text=_INVALID_LABEL_MESSAGE)
         try:
             cwd = normalize_cwd(cwd_text, self.config)
         except CwdError as exc:
-            return str(exc)
+            return CommandOutcome("error", result_text=str(exc))
 
         async with self.lock:
             if label in self.sessions:
-                return f"Codex 会话已存在: {label}"
+                return CommandOutcome("error", result_text=f"Codex 会话已存在: {label}")
             self._create_session_record_locked(
-                label    = label,
-                cwd      = cwd,
-                user_id  = user_id,
-                group_id = group_id,
+                label=label, cwd=cwd, user_id=user_id, group_id=group_id
             )
-        return f"已创建 Codex 会话 {label}\n工作目录名称: {_public_path_name(cwd)}"
+        return CommandOutcome(
+            "completed",
+            result_text=f"已创建 Codex 会话 {label}\n工作目录名称: {_public_path_name(cwd)}",
+        )
 
     async def enqueue(
         self,
         label: str,
         prompt: str,
         *,
-        user_id: int | None,
-        group_id: int | None,
+        user_id: int | str | None,
+        group_id: int | str | None,
         context: PluginContextProtocol,
         metadata: dict[str, Any] | None = None,
-    ) -> str:
+    ) -> CommandOutcome:
         prompt = prompt.strip()
         if not prompt:
-            return "任务内容不能为空。"
+            return CommandOutcome("error", result_text="任务内容不能为空。")
 
         async with self.lock:
             if label not in self.sessions:
-                return f"Codex 会话不存在: {label}\n先用 /codex create {label} 创建。"
+                return CommandOutcome(
+                    "error",
+                    result_text=f"Codex 会话不存在: {label}\n先用 /codex create {label} 创建。",
+                )
         disk_usage_bytes = await self._measure_disk_usage_bytes(
             max_bytes=self.config.emergency_disk_bytes
         )
@@ -833,7 +861,10 @@ class CodexQueueManager:
         async with self.lock:
             session = self.sessions.get(label)
             if not session:
-                return f"Codex 会话不存在: {label}\n先用 /codex create {label} 创建。"
+                return CommandOutcome(
+                    "error",
+                    result_text=f"Codex 会话不存在: {label}\n先用 /codex create {label} 创建。",
+                )
             try:
                 job, tasks_ahead = self._enqueue_job_locked(
                     session,
@@ -845,10 +876,15 @@ class CodexQueueManager:
                     disk_usage_bytes = disk_usage_bytes,
                 )
             except RuntimeError as exc:
-                return str(exc)
+                return CommandOutcome("error", result_text=str(exc))
             if tasks_ahead:
-                return f"已加入 Codex 队列: {label} #{job.job_id}\n前面还有 {tasks_ahead} 个任务。"
-            return f"已收到 Codex 任务: {label} #{job.job_id}\n开始后台执行。"
+                return CommandOutcome(
+                    "accepted",
+                    result_text=f"已加入 Codex 队列: {label} #{job.job_id}\n前面还有 {tasks_ahead} 个任务。",
+                )
+            return CommandOutcome(
+                "accepted", result_text=f"已收到 Codex 任务: {label} #{job.job_id}\n开始后台执行。"
+            )
 
     def start_agent_task(
         self, label: str, prompt: str, **kwargs: Any
@@ -856,8 +892,7 @@ class CodexQueueManager:
         """启动 agent 任务并交回 Task；等待在 Codex 插件执行通道之外进行。"""
 
         task = asyncio.create_task(
-            self.run_agent_task(label, prompt, **kwargs),
-            name=f"codex-agent-task:{label}",
+            self.run_agent_task(label, prompt, **kwargs), name=f"codex-agent-task:{label}"
         )
         self.agent_tasks.add(task)
         task.add_done_callback(self.agent_tasks.discard)
@@ -870,8 +905,8 @@ class CodexQueueManager:
         *,
         cwd_text: str | None,
         timeout_seconds: float,
-        user_id: int | None,
-        group_id: int | None,
+        user_id: int | str | None,
+        group_id: int | str | None,
         context: PluginContextProtocol,
         source: str                                         = "xiaoqing_agent",
         input_images: tuple[str, ...]                       = (),
@@ -894,16 +929,11 @@ class CodexQueueManager:
         async with self.lock:
             exists = label in self.sessions
         if not exists:
-            message = await self.create_session(
-                label,
-                cwd_text,
-                user_id  = user_id,
-                group_id = group_id,
-            )
+            message = await self.create_session(label, cwd_text, user_id=user_id, group_id=group_id)
             async with self.lock:
                 exists = label in self.sessions
             if not exists:
-                return {"status": "error", "error": message}
+                return {"status": "error", "error": message.result_text}
 
         disk_usage_bytes = await self._measure_disk_usage_bytes(
             max_bytes=self.config.emergency_disk_bytes
@@ -1007,8 +1037,7 @@ class CodexQueueManager:
 
         self._mark_job_cancelled(job)
         self._append_history(
-            job.label,
-            {"type": "job.cancelled", "job_id": job.job_id, "status": "queued"},
+            job.label, {"type": "job.cancelled", "job_id": job.job_id, "status": "queued"}
         )
 
     async def _execute_job(
@@ -1059,12 +1088,7 @@ class CodexQueueManager:
             session.thread_id, "任务在进程启动前已取消。", exit_code=None, cancelled=True
         )
 
-    async def _commit_job_result(
-        self,
-        label: str,
-        job: RuntimeJob,
-        result: CodexRunResult,
-    ) -> None:
+    async def _commit_job_result(self, label: str, job: RuntimeJob, result: CodexRunResult) -> None:
         """在同一 manager 锁内发布运行结果、累计用量并持久化。
 
         runner 和制品扫描都在锁外完成；这里只提交仍属于该 label 的运行槽，
@@ -1084,10 +1108,7 @@ class CodexQueueManager:
             stored_session.updated_at = time.time()
             usage                     = result.usage or {}
             stored_session.input_tokens += _safe_usage_counter(usage, "input_tokens")
-            stored_session.cached_input_tokens += _safe_usage_counter(
-                usage,
-                "cached_input_tokens",
-            )
+            stored_session.cached_input_tokens += _safe_usage_counter(usage, "cached_input_tokens")
             stored_session.output_tokens += _safe_usage_counter(usage, "output_tokens")
             self._save()
 
@@ -1222,10 +1243,7 @@ class CodexQueueManager:
             await self._offer_job_result(session, job, result)
 
     async def _offer_job_result(
-        self,
-        session: CodexSession,
-        job: RuntimeJob,
-        result: CodexRunResult,
+        self, session: CodexSession, job: RuntimeJob, result: CodexRunResult
     ) -> None:
         """成功的任务带着 ``offer`` 时，把结果文字递进它投递去的每个会话的账本（群的进群的，私聊的进那个人的）。
 
@@ -1252,13 +1270,13 @@ class CodexQueueManager:
             notices.append(f"拒绝/忽略 {job.artifact_dropped_count} 个图片产物{detail}")
         if job.artifact_scan_truncated:
             notices.append("产物目录扫描达到硬上限，已提前停止")
-        unsent = max(0, len(job.image_artifacts) - config.max_qq_images)
+        unsent = max(0, len(job.image_artifacts) - config.max_delivery_images)
         if unsent:
-            notices.append(f"另有 {unsent} 张合格图片仅归档、未通过 QQ 投递")
+            notices.append(f"另有 {unsent} 张合格图片仅归档、未通过通道投递")
         if not notices:
             return
         notice            = "\n\n[Codex 产物审计] " + "；".join(notices)
-        available         = max(0, config.max_qq_text_chars - len(notice))
+        available         = max(0, config.max_delivery_text_chars - len(notice))
         result.final_text = f"{result.final_text[:available].rstrip()}{notice}"
 
     def _append_job_history(self, job: RuntimeJob, result: CodexRunResult) -> None:
@@ -1296,7 +1314,8 @@ class CodexQueueManager:
     ) -> list[list[dict[str, Any]]]:
         config         = config or self.config
         image_segments = [
-            image(artifact.absolute_path) for artifact in image_artifacts[: config.max_qq_images]
+            image(artifact.absolute_path)
+            for artifact in image_artifacts[: config.max_delivery_images]
         ]
         if not image_segments:
             return [segments(content)]
@@ -1316,15 +1335,15 @@ class CodexQueueManager:
         return f"[codex:{job.label} #{job.job_id}] {title}失败{reason}\n{detail}"
 
     def _delivery_targets(
-        self,
-        session: CodexSession,
-        job: RuntimeJob,
+        self, session: CodexSession, job: RuntimeJob
     ) -> tuple[DeliveryTarget, ...]:
         if job.delivery_targets is not None:
             return job.delivery_targets
-        return targets_from_ids(job.user_id, job.group_id) or targets_from_ids(
-            session.owner_user_id, session.target_group_id
-        )
+        return targets_from_ids(
+            job.user_id,
+            job.group_id,
+            getattr(job.context, "current_channel_id", session.channel_id),
+        ) or targets_from_ids(session.owner_user_id, session.target_group_id, session.channel_id)
 
     def _job_result_content(self, job: RuntimeJob, result: CodexRunResult) -> str:
         if result.cancelled:
@@ -1332,11 +1351,7 @@ class CodexQueueManager:
         detail = result.final_text.strip()
         if result.timed_out:
             return (
-                self._metadata_failure_message(
-                    job,
-                    reason = "：执行超时。",
-                    detail = detail,
-                )
+                self._metadata_failure_message(job, reason="：执行超时。", detail=detail)
                 or f"[codex:{job.label} #{job.job_id}] 执行超时。\n{detail}"
             )
         if result.exit_code not in (0, None):
@@ -1344,19 +1359,14 @@ class CodexQueueManager:
                 detail = f"{detail}\n\nstderr:\n{result.stderr_tail.strip()}"
             return (
                 self._metadata_failure_message(
-                    job,
-                    reason = f"，退出码 {result.exit_code}。",
-                    detail = detail,
+                    job, reason=f"，退出码 {result.exit_code}。", detail=detail
                 )
                 or f"[codex:{job.label} #{job.job_id}] 执行失败，退出码 {result.exit_code}。\n{detail}"
             )
         return f"[codex:{job.label} #{job.job_id}] 完成:\n{detail}"
 
     async def _send_job_result(
-        self,
-        session: CodexSession,
-        job: RuntimeJob,
-        result: CodexRunResult,
+        self, session: CodexSession, job: RuntimeJob, result: CodexRunResult
     ) -> None:
         if job.metadata.get("suppress_delivery"):
             return
@@ -1373,13 +1383,9 @@ class CodexQueueManager:
         )
         for target in self._delivery_targets(session, job):
             for batch in batches:
-                action = build_action(
-                    batch,
-                    target.user_id,
-                    target.group_id,
-                )
+                action = build_action(batch, target.user_id, target.group_id, target.channel_id)
                 if action:
-                    action[ACTION_BYPASS_SINK_KEY] = True
+                    action.bypass_sink = True
                     try:
                         sent = await job.context.send_action(action)
                         if sent is False:
@@ -1479,54 +1485,65 @@ class CodexQueueManager:
         except TimeoutError:
             return False
 
-    async def cancel(self, label: str, job_id: int | None = None) -> str:
+    async def cancel(self, label: str, job_id: int | None = None) -> CommandOutcome:
         async with self.lock:
             if label not in self.sessions:
-                return f"Codex 会话不存在: {label}"
+                return CommandOutcome("error", result_text=f"Codex 会话不存在: {label}")
             queue = self.queues.get(label, deque())
             if job_id is not None:
                 for queued in list(queue):
                     if queued.job_id == job_id:
                         queue.remove(queued)
                         self._cancel_queued_job_locked(queued)
-                        return f"已移除排队任务: {label} #{job_id}"
+                        return CommandOutcome(
+                            "completed", result_text=f"已移除排队任务: {label} #{job_id}"
+                        )
             job = self.running.get(label)
             if job_id is not None and (job is None or job.job_id != job_id):
-                return f"没有找到任务: {label} #{job_id}"
+                return CommandOutcome("error", result_text=f"没有找到任务: {label} #{job_id}")
             if job is None:
-                return f"{label} 当前没有运行中的任务。"
+                return CommandOutcome("error", result_text=f"{label} 当前没有运行中的任务。")
 
         settled = await self._cancel_runtime_job(job)
         if settled:
-            return f"已取消 Codex 任务: {label} #{job.job_id}"
-        return f"已请求取消 Codex 任务: {label} #{job.job_id}，任务仍在收敛中。"
+            return CommandOutcome(
+                "completed", result_text=f"已取消 Codex 任务: {label} #{job.job_id}"
+            )
+        return CommandOutcome(
+            "accepted",
+            result_text=f"已请求取消 Codex 任务: {label} #{job.job_id}，任务仍在收敛中。",
+        )
 
-    async def clear_queue(self, label: str) -> str:
+    async def clear_queue(self, label: str) -> CommandOutcome:
         async with self.lock:
             if label not in self.sessions:
-                return f"Codex 会话不存在: {label}"
+                return CommandOutcome("error", result_text=f"Codex 会话不存在: {label}")
             queue = self.queues.get(label, deque())
             count = len(queue)
             for queued in list(queue):
                 self._cancel_queued_job_locked(queued)
             queue.clear()
-            return f"已清空 {label} 的排队任务 {count} 个。"
+            return CommandOutcome(
+                "completed", result_text=f"已清空 {label} 的排队任务 {count} 个。"
+            )
 
     async def delete_session(
-        self,
-        label: str,
-        *,
-        force: bool           = False,
-        allow_protected: bool = False,
-    ) -> str:
+        self, label: str, *, force: bool = False, allow_protected: bool = False
+    ) -> CommandOutcome:
         async with self.lock:
             if label not in self.sessions:
-                return f"Codex 会话不存在: {label}"
+                return CommandOutcome("error", result_text=f"Codex 会话不存在: {label}")
             if label in self.config.protected_sessions and not (force and allow_protected):
-                return f"{label} 是受保护的 Codex 会话，删除需同时使用 --force --protected。"
+                return CommandOutcome(
+                    "error",
+                    result_text=f"{label} 是受保护的 Codex 会话，删除需同时使用 --force --protected。",
+                )
             running = self.running.get(label)
             if running and not force:
-                return f"{label} 有任务运行中，先 /codex cancel {label}，或使用 /codex delete {label} --force。"
+                return CommandOutcome(
+                    "error",
+                    result_text=f"{label} 有任务运行中，先 /codex cancel {label}，或使用 /codex delete {label} --force。",
+                )
             queued = len(self.queues.get(label, ()))
             self.tombstones.add(label)
             queue = self.queues.get(label, deque())
@@ -1551,17 +1568,13 @@ class CodexQueueManager:
             self.sessions.pop(label, None)
             self.queues.pop(label, None)
             self._save()
-            self._append_history(
-                label,
-                {
-                    "type" : "session.deleted",
-                    "label": label,
-                    "force": force,
-                },
-            )
+            self._append_history(label, {"type": "session.deleted", "label": label, "force": force})
             archive_path = self._archive_session_dir_locked(label)
         suffix = f"\n历史已归档文件夹: {archive_path.name}" if archive_path else ""
-        return f"已删除 Codex 会话 {label}，同时丢弃排队任务 {queued} 个。{suffix}"
+        return CommandOutcome(
+            "completed",
+            result_text=f"已删除 Codex 会话 {label}，同时丢弃排队任务 {queued} 个。{suffix}",
+        )
 
     async def forget_session(self, label: str) -> None:
         """忘掉一个范围时删掉它的会话，不留归档：排队的任务丢弃、运行中的取消，会话记录和 thread、
@@ -1641,9 +1654,7 @@ async def get_manager(context: PluginContextProtocol) -> CodexQueueManager:
             if _MANAGER.data_dir.resolve() != data_dir:
                 raise RuntimeError("Codex manager is already bound to a different data directory")
             changed = await _MANAGER.reconfigure(
-                context,
-                config,
-                settings_revision=settings_revision,
+                context, config, settings_revision=settings_revision
             )
             # 配置稳定的长期运行进程也要按有界频率执行保留期清理。
             stale = time.monotonic() - _MANAGER.last_maintenance_at >= _MAINTENANCE_INTERVAL_SECONDS
@@ -1651,11 +1662,7 @@ async def get_manager(context: PluginContextProtocol) -> CodexQueueManager:
                 await _MANAGER.maintenance()
             return _MANAGER
 
-        manager = CodexQueueManager(
-            context,
-            config            = config,
-            settings_revision = settings_revision,
-        )
+        manager = CodexQueueManager(context, config=config, settings_revision=settings_revision)
         try:
             normalize_cwd(None, manager.config)
             await manager.maintenance()

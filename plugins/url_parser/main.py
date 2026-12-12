@@ -10,8 +10,13 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from core.atomic_store import BoundedFileCache, FileCacheLimits
-from core.bounded_http import (
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, run_sync, segments
+from core.sdk.plugin_base import image as image_segment
+from core.sdk.public_errors import log_public_error
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
+from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     SafeHttpError,
     UnsafeUrlError,
@@ -19,18 +24,13 @@ from core.bounded_http import (
     fetch_public_html,
     validate_public_fetch_target,
 )
-from core.image_validation import (
+from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
     validate_image_bytes,
     validate_image_path,
 )
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, run_sync, segments
-from core.plugin_base import image as image_segment
-from core.public_errors import log_public_error
+from core.shared.log import LogEvent
 
 log = logging.getLogger(__name__)
 
@@ -48,9 +48,7 @@ MAX_CONCURRENT_PREVIEWS = 4
 REQUEST_TIMEOUT         = 10
 
 PREVIEW_CACHE_LIMITS = FileCacheLimits(
-    max_entries = 128,
-    max_bytes   = 128 * 1024 * 1024,
-    ttl_seconds = 7 * 24 * 60 * 60,
+    max_entries=128, max_bytes=128 * 1024 * 1024, ttl_seconds=7 * 24 * 60 * 60
 )
 
 _IMAGE_FORMAT_EXTENSIONS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
@@ -61,9 +59,7 @@ def _image_limits() -> ImageValidationLimits:
     """预览图的字节、像素和帧数上限；每次按当前常量构造。"""
 
     return ImageValidationLimits(
-        max_bytes  = MAX_IMAGE_BYTES,
-        max_pixels = MAX_IMAGE_PIXELS,
-        max_frames = MAX_IMAGE_FRAMES,
+        max_bytes=MAX_IMAGE_BYTES, max_pixels=MAX_IMAGE_PIXELS, max_frames=MAX_IMAGE_FRAMES
     )
 
 
@@ -81,10 +77,7 @@ def _compact_text(value: object, max_chars: int) -> str:
     return f"{compact[: max_chars - 3].rstrip()}..."
 
 
-def _meta_content(
-    soup: BeautifulSoup,
-    selectors: tuple[tuple[str, str], ...],
-) -> str:
+def _meta_content(soup: BeautifulSoup, selectors: tuple[tuple[str, str], ...]) -> str:
     """按优先级读取第一个字符串类型的 ``meta content``。"""
 
     for attribute, value in selectors:
@@ -115,8 +108,7 @@ def _parse_preview_html(html: str) -> tuple[str, str, str]:
         MAX_DESC_LENGTH,
     )
     image_reference = _meta_content(
-        soup,
-        (("property", "og:image"), ("name", "twitter:image")),
+        soup, (("property", "og:image"), ("name", "twitter:image"))
     ).strip()
     if len(image_reference) > MAX_IMAGE_URL_LENGTH:
         image_reference = ""
@@ -138,9 +130,7 @@ def _detect_image_extension(payload: bytes) -> str:
 
     try:
         return validate_image_bytes(
-            payload,
-            limits            = _image_limits(),
-            format_extensions = _IMAGE_FORMAT_EXTENSIONS,
+            payload, limits=_image_limits(), format_extensions=_IMAGE_FORMAT_EXTENSIONS
         ).extension
     except ImageValidationError as exc:
         if exc.reason == "unsupported_format":
@@ -157,10 +147,7 @@ def _detect_image_extension(payload: bytes) -> str:
 # ──────────────────── 预览图校验与缓存 ────────────────────
 
 
-def _validated_cached_preview(
-    cache: BoundedFileCache,
-    names: tuple[str, ...],
-) -> Path | None:
+def _validated_cached_preview(cache: BoundedFileCache, names: tuple[str, ...]) -> Path | None:
     """只返回内容与扩展名均有效的旧缓存，并清除历史损坏项。"""
 
     for name in names:
@@ -169,9 +156,7 @@ def _validated_cached_preview(
             continue
         try:
             validate_image_path(
-                path,
-                limits            = _image_limits(),
-                format_extensions = _IMAGE_FORMAT_EXTENSIONS,
+                path, limits=_image_limits(), format_extensions=_IMAGE_FORMAT_EXTENSIONS
             )
             return path
         except (ImageValidationError, OSError, ValueError):
@@ -183,9 +168,7 @@ def _validated_cached_preview(
 
 
 async def _cache_preview_image(
-    page_url: str,
-    image_reference: str,
-    context: PluginContextProtocol,
+    page_url: str, image_reference: str, context: PluginContextProtocol
 ) -> str | None:
     """验证、下载并缓存可选预览图；失败时保留文字预览。"""
 
@@ -232,9 +215,7 @@ async def _build_preview(url: str, context: PluginContextProtocol) -> Segments:
     """获取页面并组装文字与可选图片消息段。"""
 
     fetched = await fetch_public_html(
-        url,
-        headers         = {"User-Agent": BROWSER_USER_AGENT},
-        timeout_seconds = REQUEST_TIMEOUT,
+        url, headers={"User-Agent": BROWSER_USER_AGENT}, timeout_seconds=REQUEST_TIMEOUT
     )
     if fetched is None or len(fetched.body) > MAX_HTML_BYTES:
         return []

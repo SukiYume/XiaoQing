@@ -8,14 +8,13 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any, NoReturn, TypeVar
 
-from core.args import parse_int
-from core.interfaces import (
-    PluginContextProtocol,
-)
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, run_sync, segments
-from core.router import CommandCatalogNode, resolve_catalog_invocation
+from core.sdk.args import parse_int
+from core.sdk.delivery import command_result
+from core.sdk.interfaces import COMMAND_RUNNER_EVENT_KEY, PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, run_sync, segments, send_sensitive_private
+from core.sdk.router import CommandCatalogNode, resolve_catalog_invocation
+from core.shared.log import LogEvent
 
 logger    = logging.getLogger(__name__)
 _PageItem = TypeVar("_PageItem")
@@ -46,8 +45,7 @@ _NO_ARGUMENT_USAGE                 = {
 
 _SECRET_PATH_PATTERN = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\Z")
 _DURATION_PATTERN    = re.compile(
-    r"(?P<value>(?:\d+(?:\.\d*)?|\.\d+))(?P<unit>h|小时|m|min|分钟)?\Z",
-    flags=re.IGNORECASE,
+    r"(?P<value>(?:\d+(?:\.\d*)?|\.\d+))(?P<unit>h|小时|m|min|分钟)?\Z", flags=re.IGNORECASE
 )
 
 
@@ -79,10 +77,7 @@ def _reject_json_constant(constant: str) -> NoReturn:
 
 
 def _metric_number(
-    values: Mapping[str, Any],
-    key: str,
-    *,
-    maximum: float | None = None,
+    values: Mapping[str, Any], key: str, *, maximum: float | None = None
 ) -> float | None:
     """从指标映射读取有限非负数；损坏字段显示为未知而非零。"""
 
@@ -107,22 +102,32 @@ def _format_metric(value: float | None, spec: str, suffix: str = "") -> str:
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """命令处理入口"""
     logger.info(
-        LogEvent(
-            "command.run",
-            command_name = request.command,
-            args_length  = len(request.args),
-        )
+        LogEvent("command.run", command_name=request.command, args_length=len(request.args))
     )
 
     usage = _NO_ARGUMENT_USAGE.get(request.command)
     if usage is not None and request.args.strip():
-        return segments(f"❌ 该命令不接受参数\n用法: {usage}")
+        return command_result(f"❌ 该命令不接受参数\n用法: {usage}", "error")
+
+    if request.command in {"link", "unlink"}:
+        link = context.capabilities.identity_link
+        if link is None or request.user_id is None or COMMAND_RUNNER_EVENT_KEY in request.event:
+            return command_result("请本人在私聊中操作账号绑定。", "error")
+        try:
+            message, code = await link(request.command, request.args)
+        except ValueError as exc:
+            return command_result(str(exc), "error")
+        if code:
+            sent = await send_sensitive_private(context, request.user_id, segments(code))
+            if sent is not True:
+                return command_result("认领码投递未获确认，请重新签发。", "unknown")
+        return command_result(message)
 
     if request.command == "help":
         return _handle_help(request.args, context)
 
     if request.command == "reload":
-        return segments("请重启小青以应用插件和配置文件的更改。")
+        return command_result("请重启小青以应用插件和配置文件的更改。", "error")
 
     if request.command == "plugins":
         return _handle_plugins(context)
@@ -143,7 +148,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return await _handle_metrics(context)
 
     logger.warning(LogEvent("command.unknown", command_name=request.command))
-    return segments("❌ 未知命令")
+    return command_result("❌ 未知命令", "error")
 
 
 # ============================================================
@@ -151,10 +156,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 # ============================================================
 
 
-def _handle_help(
-    keyword: str,
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
+def _handle_help(keyword: str, context: PluginContextProtocol) -> list[dict[str, Any]]:
     """从 Core 的结构化快照查询、分页或导出完整命令目录。"""
 
     try:
@@ -283,16 +285,13 @@ def _group_catalog_by_plugin(
     for root in catalog:
         grouped.setdefault(root.plugin, []).append(root)
     plugin_names = sorted(
-        grouped,
-        key=lambda plugin: (plugin.casefold() != "bot_core", plugin.casefold()),
+        grouped, key=lambda plugin: (plugin.casefold() != "bot_core", plugin.casefold())
     )
     return tuple((plugin, tuple(grouped[plugin])) for plugin in plugin_names)
 
 
 def _page_slice(
-    items: tuple[_PageItem, ...],
-    page: int,
-    page_size: int,
+    items: tuple[_PageItem, ...], page: int, page_size: int
 ) -> tuple[tuple[_PageItem, ...], int]:
     """返回第 ``page`` 页的条目和总页数（至少 1 页）；页码越界抛 ``ValueError``。"""
 
@@ -303,15 +302,10 @@ def _page_slice(
     return items[start : start + page_size], total_pages
 
 
-def _primary_catalog_root(
-    roots: tuple[CommandCatalogNode, ...],
-) -> CommandCatalogNode:
+def _primary_catalog_root(roots: tuple[CommandCatalogNode, ...]) -> CommandCatalogNode:
     """优先选择子命令最完整的规范入口，而不是兼容快捷入口。"""
 
-    return max(
-        enumerate(roots),
-        key=lambda item: (len(item[1].walk()), -item[0]),
-    )[1]
+    return max(enumerate(roots), key=lambda item: (len(item[1].walk()), -item[0]))[1]
 
 
 def _overview_usage(root: CommandCatalogNode) -> str:
@@ -352,10 +346,7 @@ def _overview_summary(root: CommandCatalogNode) -> str:
     return _truncate_display_text(summary, MAX_PLUGIN_OVERVIEW_SUMMARY_LENGTH)
 
 
-def _format_plugin_overview_entry(
-    plugin: str,
-    roots: tuple[CommandCatalogNode, ...],
-) -> str:
+def _format_plugin_overview_entry(plugin: str, roots: tuple[CommandCatalogNode, ...]) -> str:
     primary    = _primary_catalog_root(roots)
     entrypoint = _overview_usage(primary)
     if plugin == "bot_core":
@@ -367,11 +358,7 @@ def _format_plugin_overview_entry(
     node_count = sum(len(root.walk()) for root in roots)
     label      = "bot_core（Core）" if plugin == "bot_core" else plugin
     return "\n".join(
-        (
-            f"• {label} · {node_count}个命令",
-            f"  {entrypoint}",
-            f"  {_overview_summary(primary)}",
-        )
+        (f"• {label} · {node_count}个命令", f"  {entrypoint}", f"  {_overview_summary(primary)}")
     )
 
 
@@ -396,11 +383,7 @@ def _format_plugin_overview(
     if page < total_pages:
         lines.append(f"➡️ 下一页：/help page {page + 1}")
     lines.extend(
-        (
-            "查看插件：/help pendo",
-            "搜索功能：/help search <关键词>",
-            "JSON 导出：/help json page 1",
-        )
+        ("查看插件：/help pendo", "搜索功能：/help search <关键词>", "JSON 导出：/help json page 1")
     )
     return "\n".join(lines).rstrip()
 
@@ -410,8 +393,7 @@ def _normalized_help_query(query: str) -> str:
 
 
 def _find_plugin_roots(
-    catalog: tuple[CommandCatalogNode, ...],
-    query: str,
+    catalog: tuple[CommandCatalogNode, ...], query: str
 ) -> tuple[CommandCatalogNode, ...]:
     """只在完整插件名命中时返回其顶层入口。"""
 
@@ -436,8 +418,7 @@ def _catalog_exact_terms(node: CommandCatalogNode) -> frozenset[str]:
 
 
 def _find_exact_catalog_nodes(
-    catalog: tuple[CommandCatalogNode, ...],
-    query: str,
+    catalog: tuple[CommandCatalogNode, ...], query: str
 ) -> tuple[CommandCatalogNode, ...]:
     normalized = _normalized_help_query(query)
     tokens     = normalized.replace("/", " ").split()
@@ -454,8 +435,7 @@ def _find_exact_catalog_nodes(
 
 
 def _select_catalog_nodes(
-    catalog: tuple[CommandCatalogNode, ...],
-    query: str,
+    catalog: tuple[CommandCatalogNode, ...], query: str
 ) -> tuple[CommandCatalogNode, ...]:
     """精确查询优先；命中父节点时返回其完整子树。"""
 
@@ -506,10 +486,7 @@ def _compact_help_summary(value: str) -> str:
 
 
 def _wrap_help_tokens(
-    value: str,
-    *,
-    first_prefix: str      = "",
-    subsequent_prefix: str = "  ",
+    value: str, *, first_prefix: str = "", subsequent_prefix: str = "  "
 ) -> list[str]:
     """按手机可读宽度在参数边界换行，不拆开命令 token。"""
 
@@ -538,12 +515,7 @@ def _format_menu_entries(nodes: tuple[CommandCatalogNode, ...]) -> list[str]:
     lines: list[str] = []
     for index, node in enumerate(nodes):
         marker = "▸" if node.children else "•"
-        lines.extend(
-            _wrap_help_tokens(
-                f"/{' '.join(node.path)}",
-                first_prefix=f"{marker} ",
-            )
-        )
+        lines.extend(_wrap_help_tokens(f"/{' '.join(node.path)}", first_prefix=f"{marker} "))
         lines.append(f"  {_compact_help_summary(node.help_text)}")
         if index + 1 < len(nodes):
             lines.append("")
@@ -551,11 +523,7 @@ def _format_menu_entries(nodes: tuple[CommandCatalogNode, ...]) -> list[str]:
 
 
 def _append_text_page_navigation(
-    lines: list[str],
-    *,
-    query: str,
-    page: int,
-    total_pages: int,
+    lines: list[str], *, query: str, page: int, total_pages: int
 ) -> None:
     if page > 1:
         lines.append(f"⬅️ 上一页：/help {query} page {page - 1}")
@@ -583,9 +551,7 @@ def _append_menu_footer(
     lines.append(back)
 
 
-def _plugin_menu_nodes(
-    roots: tuple[CommandCatalogNode, ...],
-) -> tuple[CommandCatalogNode, ...]:
+def _plugin_menu_nodes(roots: tuple[CommandCatalogNode, ...]) -> tuple[CommandCatalogNode, ...]:
     primary             = _primary_catalog_root(roots)
     compatibility_roots = tuple(root for root in roots if root is not primary)
     if primary.children:
@@ -593,11 +559,7 @@ def _plugin_menu_nodes(
     return roots
 
 
-def _format_plugin_menu(
-    roots: tuple[CommandCatalogNode, ...],
-    *,
-    page: int,
-) -> str:
+def _format_plugin_menu(roots: tuple[CommandCatalogNode, ...], *, page: int) -> str:
     primary    = _primary_catalog_root(roots)
     menu_nodes = _plugin_menu_nodes(roots)
     if len(roots) == 1 and not primary.children:
@@ -645,13 +607,7 @@ _CONTEXT_LABELS    = {"private": "私聊", "group": "群聊"}
 
 
 def _format_command_detail(node: CommandCatalogNode) -> str:
-    lines = [
-        "📘 命令详情",
-        "",
-        "用法",
-        *_wrap_help_tokens(node.usage),
-        node.help_text,
-    ]
+    lines = ["📘 命令详情", "", "用法", *_wrap_help_tokens(node.usage), node.help_text]
     if node.aliases:
         lines.extend(("", f"别名：{'、'.join(node.aliases)}"))
     if node.examples:
@@ -690,12 +646,7 @@ def _format_search_results(
         "",
     ]
     # 搜索翻页保留显式 search：查询词是 list、page、json 这类帮助语法词时也能继续翻页。
-    _append_text_page_navigation(
-        lines,
-        query       = f"search {query}",
-        page        = page,
-        total_pages = total_pages,
-    )
+    _append_text_page_navigation(lines, query=f"search {query}", page=page, total_pages=total_pages)
     if nodes:
         lines.append(f"查看详情：/help {_help_query_for_node(nodes[0])}")
     lines.append("返回总览：/help")
@@ -703,10 +654,7 @@ def _format_search_results(
 
 
 def _format_catalog_json(
-    nodes: tuple[CommandCatalogNode, ...],
-    query: str,
-    page: int,
-    total_pages: int,
+    nodes: tuple[CommandCatalogNode, ...], query: str, page: int, total_pages: int
 ) -> str:
     records = []
     for node in nodes:
@@ -736,15 +684,13 @@ def _handle_plugins(context: PluginContextProtocol) -> list[dict[str, Any]]:
 
 
 def _handle_mute(
-    args: str,
-    group_id: int | None,
-    context: PluginContextProtocol,
+    args: str, group_id: int | str | None, context: PluginContextProtocol
 ) -> list[dict[str, Any]]:
     """/闭嘴 [时长]：默认静音 10 分钟，支持 30、30m、1h、1.5h。"""
     # 私聊不支持静音
     if group_id is None:
         logger.info(LogEvent("mute.skip.private"))
-        return segments("❌ 私聊不支持此命令")
+        return command_result("❌ 私聊不支持此命令", "error")
 
     # 只有空参数使用默认值；畸形、非有限或非正数不能静默变成 10 分钟。
     duration_text = args.strip()
@@ -754,13 +700,13 @@ def _handle_mute(
     else:
         parsed_duration = _parse_duration(duration_text)
         if parsed_duration is None or parsed_duration <= 0:
-            return segments("❌ 时长格式错误，请输入有限正数，例如 30m 或 1.5h")
+            return command_result("❌ 时长格式错误，请输入有限正数，例如 30m 或 1.5h", "error")
         duration = parsed_duration
 
     # 限制最大时长
     if duration > MAX_MUTE_MINUTES:
         logger.warning(LogEvent("mute.too_long", minutes=duration, max_minutes=MAX_MUTE_MINUTES))
-        return segments(f"❌ 静音时长过长，最多支持 {MAX_MUTE_MINUTES // 60} 小时")
+        return command_result(f"❌ 静音时长过长，最多支持 {MAX_MUTE_MINUTES // 60} 小时", "error")
 
     # 执行静音
     context.mute_group(group_id, duration)
@@ -768,43 +714,40 @@ def _handle_mute(
     time_str = f"{duration / 60:g} 小时" if duration >= 60 else f"{duration:g} 分钟"
 
     logger.info(LogEvent("mute.set", group_id=group_id, minutes=duration))
-    return segments(f"🤐 好的，我会安静 {time_str}")
+    return command_result(f"🤐 好的，我会安静 {time_str}")
 
 
 def _handle_unmute(
-    group_id: int | None,
-    context: PluginContextProtocol,
+    group_id: int | str | None, context: PluginContextProtocol
 ) -> list[dict[str, Any]]:
     """/说话：解除当前群的静音。"""
     if group_id is None:
         logger.info(LogEvent("unmute.skip.private"))
-        return segments("❌ 私聊不支持此命令")
+        return command_result("❌ 私聊不支持此命令", "error")
 
     # 检查是否在静音中
     remaining = context.get_mute_remaining(group_id)
     if remaining <= 0:
         logger.info(LogEvent("unmute.not_muted", group_id=group_id))
-        return segments("😊 我本来就没闭嘴啊~")
+        return command_result("😊 我本来就没闭嘴啊~")
 
     # 解除静音
     context.unmute_group(group_id)
     logger.info(LogEvent("unmute.done", group_id=group_id, remaining_minutes=round(remaining, 1)))
-    return segments("😊 好的，我又可以说话啦！")
+    return command_result("😊 好的，我又可以说话啦！")
 
 
-async def _handle_set_secret(
-    args: str,
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
+async def _handle_set_secret(args: str, context: PluginContextProtocol) -> list[dict[str, Any]]:
     """/set_secret <路径> <值>：值能按 JSON 解析时保存为对应类型，否则作为字符串。"""
     parts = args.strip().split(maxsplit=1)
     if len(parts) != 2:
-        return segments(
+        return command_result(
             "❌ 用法: /set_secret <路径> <值>\n\n"
             "示例:\n"
             "  /set_secret plugins.signin.yingshijufeng.sid YZ123456\n"
-            "  /set_secret admin_user_ids [123456,789012]\n\n"
-            "💡 提示: 使用 /get_secret 查看现有配置路径"
+            '  /set_secret admin_user_ids ["qq:123456","telegram:789012"]\n\n'
+            "💡 提示: 使用 /get_secret 查看现有配置路径",
+            "error",
         )
 
     path, value = parts
@@ -812,7 +755,7 @@ async def _handle_set_secret(
     try:
         # 验证路径格式
         if _SECRET_PATH_PATTERN.fullmatch(path) is None:
-            return segments("❌ 路径格式错误，请使用 . 分隔，如: plugins.signin.sid")
+            return command_result("❌ 路径格式错误，请使用 . 分隔，如: plugins.signin.sid", "error")
 
         # 尝试解析为 JSON（支持设置数字、布尔值等）
         try:
@@ -824,30 +767,29 @@ async def _handle_set_secret(
         capability = context.capabilities.secret_admin
         if capability is None:
             logger.warning(LogEvent("secret.set.denied"))
-            return segments("❌ 只有 Bot 全局管理员可在私聊中管理密钥")
+            return command_result("❌ 只有 Bot 全局管理员可在私聊中管理密钥", "error")
 
         await run_sync(capability.set, path, parsed_value)
 
         masked_value = mask_secret(parsed_value)
         logger.info(LogEvent("secret.set.done", config_name=path))
-        return segments(f"✅ 已更新 {path}\n新值: {masked_value}")
+        return command_result(f"✅ 已更新 {path}\n新值: {masked_value}")
     except KeyError:
         # 路径不存在。没对上任何配置项的路径是未经核对的输入（可能是贴错位置的密钥），不进日志。
         logger.warning(LogEvent("secret.set.missing"))
-        return segments("❌ 配置路径不存在\n\n💡 提示: 使用 /get_secret 查看现有配置路径")
+        return command_result(
+            "❌ 配置路径不存在\n\n💡 提示: 使用 /get_secret 查看现有配置路径", "error"
+        )
     except ValueError:
         # 路径类型错误；理由同上，路径不进日志。
         logger.warning(LogEvent("secret.set.type_error"))
-        return segments("❌ 配置路径或值格式错误")
+        return command_result("❌ 配置路径或值格式错误", "error")
     except PermissionError:
         logger.warning(LogEvent("secret.set.unauthorized"))
-        return segments("❌ 只有 Bot 全局管理员可在私聊中管理密钥")
+        return command_result("❌ 只有 Bot 全局管理员可在私聊中管理密钥", "error")
 
 
-def _handle_get_secret(
-    args: str,
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
+def _handle_get_secret(args: str, context: PluginContextProtocol) -> list[dict[str, Any]]:
     """/get_secret <路径>：目录只列键名，叶子值打码后显示。"""
     path = args.strip()
     if not path:

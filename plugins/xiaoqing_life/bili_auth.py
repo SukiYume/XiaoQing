@@ -3,7 +3,7 @@
 边界（README「B站登录」一节是对外的说法）：
 
 - 凭证值、二维码链接、``qrcode_key`` 不进日志、状态、命令输出、提示词、异常信息；日志只记步骤与错误类型。
-- 二维码只发给发起人的私聊（动作带 ``SENSITIVE_ACTION_KEY``）。
+- 二维码只发给发起人的私聊（动作带 ``CanonicalAction.sensitive``）。
 - passport 的生成 / 轮询请求不带 Cookie；Cookie 只会附在发往 ``api.bilibili.com`` 的请求上。
 - 凭证文件在 ``<data_dir>/secrets/bilibili.json``，不是 ``LifeStore`` 的集合，不进备份与损坏恢复。
 - 不调用任何写接口（包括远端退出登录）：``logout`` 只删本地文件。
@@ -26,9 +26,12 @@ from urllib.parse import unquote, urlsplit
 
 import aiohttp
 
-from core.atomic_store import protect_directory as protect_directory
-from core.atomic_store import write_private_json
-from core.bounded_http import (
+from core.sdk.address import channel_name, format_owner_id, parse_owner_id
+from core.sdk.delivery import CommandOutcome
+from core.sdk.plugin_base import qr_image, segments, send_sensitive_private
+from core.shared.atomic_store import protect_directory as protect_directory
+from core.shared.atomic_store import write_private_json
+from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     BodyLimits,
     BoundedHttpError,
@@ -37,10 +40,9 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.delivery import send_sensitive_private
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
-from core.plugin_base import has_control_characters, qr_image, segments
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 from .safety import clean_text
 
@@ -161,7 +163,7 @@ class BiliCredential:
         return {
             "uname"   : clean_text(document.get("uname"), UNAME_CHARS),
             "saved_at": float(saved) if isinstance(saved, (int, float)) else 0.0,
-            "owner"   : owner if type(owner) is int and owner > 0 else 0,
+            "owner"   : owner if isinstance(owner, str) else "",
         }
 
     def mark_invalid(self) -> None:
@@ -331,7 +333,7 @@ async def verify_login(session: Any, cookies: Mapping[str, str]) -> dict[str, An
 
 @dataclass(slots=True)
 class PendingLogin:
-    owner: int
+    owner: int | str
     task : asyncio.Task[Any] | None = None
 
 
@@ -397,20 +399,25 @@ class BiliLogin:
 
     # —— 命令 ——
 
-    async def start(self, context: Any, owner: int | None) -> str:
+    async def start(self, context: Any, owner: int | str | None) -> CommandOutcome:
         if owner is None:
-            return MSG_NOT_PRIVATE
+            return CommandOutcome("error", result_text=MSG_NOT_PRIVATE)
         async with self._lock:
-            if self.pending is not None and self.pending.owner != owner:
-                return MSG_BUSY
+            if self.pending is not None and self.pending.owner != format_owner_id(
+                channel_name(), owner
+            ):
+                return CommandOutcome("error", result_text=MSG_BUSY)
             await self.close()
             try:
-                return await self._begin(context, owner)
+                return CommandOutcome("accepted", result_text=await self._begin(context, owner))
             except LoginError as exc:
                 log.warning(LogEvent("bili_login.start_failed", error=exc, reason_code=str(exc)))
-                return MSG_NO_QR_LIB if str(exc) == "qrcode_missing" else MSG_RETRY
+                return CommandOutcome(
+                    "error",
+                    result_text=MSG_NO_QR_LIB if str(exc) == "qrcode_missing" else MSG_RETRY,
+                )
 
-    async def _begin(self, context: Any, owner: int) -> str:
+    async def _begin(self, context: Any, owner: int | str) -> str:
         session = context.http_session
         payload, _ = await _get(session, f"{PASSPORT}/x/passport-login/web/qrcode/generate")
         data = payload.get("data")
@@ -431,7 +438,7 @@ class BiliLogin:
         )
         if sent is False:
             raise LoginError("send_failed")
-        pending      = PendingLogin(owner)
+        pending      = PendingLogin(format_owner_id(channel_name(), owner))
         self.pending = pending
         task         = self.spawn(self._watch(context, pending, key))
         if task is None:
@@ -440,16 +447,16 @@ class BiliLogin:
         pending.task = task
         return MSG_STARTED
 
-    async def cancel(self, owner: int | None) -> str:
+    async def cancel(self, owner: int | str | None) -> CommandOutcome:
         if owner is None:
-            return MSG_NOT_PRIVATE
+            return CommandOutcome("error", result_text=MSG_NOT_PRIVATE)
         async with self._lock:
             if self.pending is None:
-                return "没有进行中的扫码登录。"
-            if self.pending.owner != owner:
-                return MSG_BUSY
+                return CommandOutcome("error", result_text="没有进行中的扫码登录。")
+            if self.pending.owner != format_owner_id(channel_name(), owner):
+                return CommandOutcome("error", result_text=MSG_BUSY)
             await self.close()
-        return "已取消扫码登录。"
+        return CommandOutcome("completed", result_text="已取消扫码登录。")
 
     async def close(self) -> None:
         pending, self.pending = self.pending, None
@@ -506,12 +513,13 @@ class BiliLogin:
             return
         owner = self.credential.info()["owner"]
         if owner:
-            await send_sensitive_private(context, owner, segments(MSG_INVALID))
+            channel, target = parse_owner_id(owner)
+            await send_sensitive_private(context, target, segments(MSG_INVALID), channel)
 
     # —— 后台轮询 ——
 
     async def _watch(self, context: Any, pending: PendingLogin, key: str) -> None:
-        owner = pending.owner
+        _, owner = parse_owner_id(pending.owner)
         try:
             await self._poll(context, owner, key)
         except asyncio.CancelledError:
@@ -529,7 +537,7 @@ class BiliLogin:
             if self.pending is pending:
                 self.pending = None
 
-    async def _poll(self, context: Any, owner: int, key: str) -> None:
+    async def _poll(self, context: Any, owner: int | str, key: str) -> None:
         session  = context.http_session
         deadline = self.monotonic() + self.timeout
         while True:
@@ -550,7 +558,7 @@ class BiliLogin:
             await self.sleep(self.poll_seconds)
 
     async def _finish(
-        self, context: Any, owner: int, data: Mapping[str, Any], headers: Mapping[str, str]
+        self, context: Any, owner: int | str, data: Mapping[str, Any], headers: Mapping[str, str]
     ) -> None:
         session = context.http_session
         cookies = extract_cookies(data, headers)
@@ -575,7 +583,7 @@ class BiliLogin:
             "refresh_token": token if valid_value(token) else "",
             "uid"          : mid if type(mid) is int else cookies["DedeUserID"],
             "uname"        : uname,
-            "owner"        : owner,
+            "owner"        : format_owner_id(channel_name(), owner),
             "saved_at"     : self.clock(),
         }
         await to_thread_owned(protect_directory, self.credential.path.parent)

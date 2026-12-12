@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 
 import aiohttp
 
-from core.bounded_http import (
+from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     XML_MIME_POLICY,
     BodyLimits,
@@ -23,7 +23,7 @@ from core.bounded_http import (
     parse_bounded_json,
     validate_bounded_xml,
 )
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from .formatting import clean_text
 from .identifiers import arxiv_id_of, doi_of

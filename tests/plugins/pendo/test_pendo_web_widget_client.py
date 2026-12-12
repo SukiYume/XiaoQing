@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.node_esm import assert_node_esm_contract
-from tests.helpers.paths import REPOSITORY_ROOT
 
 WIDGET = REPOSITORY_ROOT / "plugins/pendo/web/scriptable/pendo_widget.js"
 
@@ -122,7 +122,7 @@ def widget_script(tmp_path: Path):
     return run
 
 
-def test_cleanup_preserves_manual_events_and_requires_confirmation(widget_script) -> None:
+def test_cleanup_preserves_manual_events_and_requires_confirmation(widget_script):
     widget_script(r"""
         const marker = '[由 Pendo Widget 同步]';
         const removed = [];
@@ -171,7 +171,7 @@ def test_cleanup_preserves_manual_events_and_requires_confirmation(widget_script
     """)
 
 
-def test_calendar_reconciles_owned_events_and_preserves_private_events(widget_script) -> None:
+def test_calendar_reconciles_owned_events_and_preserves_private_events(widget_script):
     widget_script(r"""
         const targetCalendar = { title: 'Pendo', allowsContentModifications: true };
         let removed = 0;
@@ -298,7 +298,7 @@ def test_calendar_reconciles_owned_events_and_preserves_private_events(widget_sc
         """)
 
 
-def test_calendar_reads_all_segments_before_writing_or_advancing_cursor(widget_script) -> None:
+def test_calendar_reads_all_segments_before_writing_or_advancing_cursor(widget_script):
     widget_script(r"""
         const calendar = { title: 'Pendo', allowsContentModifications: true };
         globalThis.Calendar = { forEvents: async () => [calendar] };
@@ -338,7 +338,7 @@ def test_calendar_reads_all_segments_before_writing_or_advancing_cursor(widget_s
 
 
 @pytest.mark.parametrize("zone", ["America/Los_Angeles", "Asia/Shanghai", "Asia/Tokyo"])
-def test_calendar_window_timezone_and_partial_failure(widget_script, monkeypatch, zone) -> None:
+def test_calendar_window_timezone_and_partial_failure(widget_script, monkeypatch, zone):
     monkeypatch.setenv("TZ", zone)
     widget_script(r"""
         const target = { title: 'Pendo', allowsContentModifications: true };

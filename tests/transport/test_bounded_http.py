@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 from multidict import CIMultiDict
 
-from core import bounded_http
-from core.bounded_http import (
+from core.shared import bounded_http
+from core.shared.bounded_http import (
     BodyLimits,
     HttpStatusError,
     JsonLimits,
@@ -41,10 +41,7 @@ def test_deflate_streams_obey_chunk_boundaries_and_shared_budgets(wbits):
     wire = zlib.compress(payload, wbits=wbits)
     for size in (1, 2, 7, 4096):
         chunks = (wire[i : i + size] for i in range(0, len(wire), size))
-        assert read_chunks(chunks, encoding="deflate", limits=BodyLimits()) == (
-            payload,
-            len(wire),
-        )
+        assert read_chunks(chunks, encoding="deflate", limits=BodyLimits()) == (payload, len(wire))
     for limits in (
         BodyLimits(max_decoded_bytes=100),
         BodyLimits(max_decompression_ratio=2, ratio_grace_bytes=40),
@@ -177,7 +174,7 @@ SMALL_LIMITS = BodyLimits(
 )
 
 
-def test_identity_body_accepts_exact_boundary_and_rejects_next_byte() -> None:
+def test_identity_body_accepts_exact_boundary_and_rejects_next_byte():
     limits = BodyLimits(
         max_wire_bytes          = 4,
         max_decoded_bytes       = 4,
@@ -186,28 +183,23 @@ def test_identity_body_accepts_exact_boundary_and_rejects_next_byte() -> None:
         chunk_bytes             = 2,
     )
 
-    assert read_chunks([b"ab", b"cd"], encoding="identity", limits=limits) == (
-        b"abcd",
-        4,
-    )
+    assert read_chunks([b"ab", b"cd"], encoding="identity", limits=limits) == (b"abcd", 4)
     with pytest.raises(ResponseLimitError, match="wire body"):
         read_chunks([b"abcd", b"e"], encoding="identity", limits=limits)
 
 
-def test_false_small_content_length_cannot_bypass_stream_limit() -> None:
+def test_false_small_content_length_cannot_bypass_stream_limit():
     response = SyncResponse(
-        headers = {"Content-Type": "application/json", "Content-Length": "1"},
-        chunks  = [b"x" * 129],
+        headers={"Content-Type": "application/json", "Content-Length": "1"}, chunks=[b"x" * 129]
     )
 
     with pytest.raises(ResponseLimitError, match="wire body"):
         read_requests_response(response, limits=SMALL_LIMITS)
 
 
-def test_declared_oversize_is_rejected_before_reading() -> None:
+def test_declared_oversize_is_rejected_before_reading():
     response = SyncResponse(
-        headers      = {"Content-Type": "application/json", "Content-Length": "129"},
-        fail_if_read = True,
+        headers={"Content-Type": "application/json", "Content-Length": "129"}, fail_if_read=True
     )
 
     with pytest.raises(ResponseLimitError, match="declared response body"):
@@ -215,8 +207,7 @@ def test_declared_oversize_is_rejected_before_reading() -> None:
     assert response.raw.calls == []
 
 
-@pytest.mark.asyncio
-async def test_response_preserves_repeated_cookies_in_an_immutable_snapshot() -> None:
+async def test_response_preserves_repeated_cookies_in_an_immutable_snapshot():
     cookies = [
         "session=stub; Path=/; Secure",
         "csrf=stub; Expires=Wed, 09 Jun 2027 10:18:14 GMT; Path=/",
@@ -234,8 +225,7 @@ async def test_response_preserves_repeated_cookies_in_an_immutable_snapshot() ->
         result.headers["Set-Cookie"] = "changed"
 
 
-@pytest.mark.asyncio
-async def test_async_and_sync_gzip_readers_share_wire_decoded_contract() -> None:
+async def test_async_and_sync_gzip_readers_share_wire_decoded_contract():
     payload = b'{"value":"bounded"}'
     compressed = gzip.compress(payload, mtime=0)
     headers = {
@@ -246,14 +236,10 @@ async def test_async_and_sync_gzip_readers_share_wire_decoded_contract() -> None
     sync_response = SyncResponse(headers=headers, chunks=[compressed[:3], compressed[3:]])
 
     async_result = await read_aiohttp_response(
-        async_response,
-        limits      = SMALL_LIMITS,
-        mime_policy = bounded_http.JSON_MIME_POLICY,
+        async_response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY
     )
     sync_result = read_requests_response(
-        sync_response,
-        limits      = SMALL_LIMITS,
-        mime_policy = bounded_http.JSON_MIME_POLICY,
+        sync_response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY
     )
 
     assert async_result.body == sync_result.body == payload
@@ -271,14 +257,11 @@ async def test_async_and_sync_gzip_readers_share_wire_decoded_contract() -> None
         (gzip.compress(b"x" * 200, mtime=0), "decoded response body"),
         (gzip.compress(b"x" * 100, mtime=0)[:-2], "truncated compressed response"),
         (gzip.compress(b"ok", mtime=0) + b"trailing", "trailing data"),
-        (
-            gzip.compress(b"first", mtime=0) + gzip.compress(b"second", mtime=0),
-            "trailing data",
-        ),
+        (gzip.compress(b"first", mtime=0) + gzip.compress(b"second", mtime=0), "trailing data"),
     ],
     ids=("decoded-limit", "truncated-stream", "trailing-bytes", "concatenated-stream"),
 )
-def test_compressed_body_limits_and_integrity(wire: bytes, expected: str) -> None:
+def test_compressed_body_limits_and_integrity(wire: bytes, expected: str):
     limits = BodyLimits(
         max_wire_bytes          = 512,
         max_decoded_bytes       = 128,
@@ -291,7 +274,7 @@ def test_compressed_body_limits_and_integrity(wire: bytes, expected: str) -> Non
         read_chunks([wire], encoding="gzip", limits=limits)
 
 
-def test_decompression_ratio_is_bounded_during_decode() -> None:
+def test_decompression_ratio_is_bounded_during_decode():
     wire = gzip.compress(b"x" * 512, mtime=0)
     limits = BodyLimits(
         max_wire_bytes          = 512,
@@ -305,31 +288,15 @@ def test_decompression_ratio_is_bounded_during_decode() -> None:
         read_chunks([wire], encoding="gzip", limits=limits)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "headers",
     [
-        CIMultiDict(
-            [
-                ("Content-Type", "application/json"),
-                ("Content-Type", "text/html"),
-            ]
-        ),
-        CIMultiDict(
-            [
-                ("Content-Encoding", "identity"),
-                ("Content-Encoding", "gzip"),
-            ]
-        ),
-        CIMultiDict(
-            [
-                ("Content-Length", "2"),
-                ("Content-Length", "3"),
-            ]
-        ),
+        CIMultiDict([("Content-Type", "application/json"), ("Content-Type", "text/html")]),
+        CIMultiDict([("Content-Encoding", "identity"), ("Content-Encoding", "gzip")]),
+        CIMultiDict([("Content-Length", "2"), ("Content-Length", "3")]),
     ],
 )
-async def test_duplicate_security_headers_are_rejected_before_body_read(headers) -> None:
+async def test_duplicate_security_headers_are_rejected_before_body_read(headers):
     response = AsyncResponse(headers=headers)
     response.content = NeverReadAsyncContent()
 
@@ -347,42 +314,32 @@ async def test_duplicate_security_headers_are_rejected_before_body_read(headers)
         ("not-a-mime", False),
     ],
 )
-def test_mime_policy_is_checked_before_body_read(
-    content_type: str | None,
-    accepted: bool,
-) -> None:
+def test_mime_policy_is_checked_before_body_read(content_type: str | None, accepted: bool):
     headers = {} if content_type is None else {"Content-Type": content_type}
     response = SyncResponse(headers=headers, chunks=[b"{}"], fail_if_read=not accepted)
 
     if accepted:
         assert (
             read_requests_response(
-                response,
-                limits      = SMALL_LIMITS,
-                mime_policy = bounded_http.JSON_MIME_POLICY,
+                response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY
             ).body
             == b"{}"
         )
     else:
         with pytest.raises(ResponseFormatError, match="Content-Type|content type"):
             read_requests_response(
-                response,
-                limits      = SMALL_LIMITS,
-                mime_policy = bounded_http.JSON_MIME_POLICY,
+                response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY
             )
         assert response.raw.calls == []
 
 
-def test_sync_wrapper_never_reads_error_body_and_always_closes() -> None:
+def test_sync_wrapper_never_reads_error_body_and_always_closes():
     response = SyncResponse(status_code=500, fail_if_read=True)
     session = SyncSession([response])
 
     with pytest.raises(HttpStatusError) as caught:
         requests_request_bounded(
-            "GET",
-            "https://example.test/data",
-            limits  = SMALL_LIMITS,
-            session = session,
+            "GET", "https://example.test/data", limits=SMALL_LIMITS, session=session
         )
 
     assert caught.value.status == 500
@@ -390,9 +347,7 @@ def test_sync_wrapper_never_reads_error_body_and_always_closes() -> None:
     assert response.closed is True
 
 
-def test_sync_slow_drip_is_stopped_by_total_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_sync_slow_drip_is_stopped_by_total_deadline(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(bounded_http.time, "monotonic", lambda: clock[0])
     response = SyncResponse(headers={"Content-Type": "application/json"})
@@ -410,9 +365,7 @@ def test_sync_slow_drip_is_stopped_by_total_deadline(
     assert response.closed is True
 
 
-def test_sync_redirects_receive_only_the_remaining_total_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_sync_redirects_receive_only_the_remaining_total_timeout(monkeypatch):
     clock = [10.0]
     monkeypatch.setattr(bounded_http.time, "monotonic", lambda: clock[0])
     redirect = SyncResponse(
@@ -455,18 +408,14 @@ def test_sync_redirects_receive_only_the_remaining_total_timeout(
     assert redirected_timeout.connect_timeout <= redirected_timeout.total
 
 
-@pytest.mark.asyncio
-async def test_async_midstream_transport_failure_is_normalized_and_closed() -> None:
+async def test_async_midstream_transport_failure_is_normalized_and_closed():
     response = AsyncResponse(headers={"Content-Type": "application/json"})
     response.content = FailingAsyncContent()
     session          = AsyncSession([response])
 
     with pytest.raises(ResponseTransportError, match="response body transport failed") as caught:
         await aiohttp_request_bounded(
-            session,
-            "GET",
-            "https://example.test/data",
-            limits=SMALL_LIMITS,
+            session, "GET", "https://example.test/data", limits=SMALL_LIMITS
         )
 
     assert "canary" not in str(caught.value)
@@ -482,8 +431,7 @@ async def test_async_midstream_transport_failure_is_normalized_and_closed() -> N
         ("sync", "headers"),
     ],
 )
-@pytest.mark.asyncio
-async def test_transport_guards_cannot_be_overridden(wrapper: str, reserved: str) -> None:
+async def test_transport_guards_cannot_be_overridden(wrapper: str, reserved: str):
     if wrapper == "async":
         with pytest.raises(ValueError, match="transport guards"):
             await aiohttp_request_bounded(
@@ -504,7 +452,7 @@ async def test_transport_guards_cannot_be_overridden(wrapper: str, reserved: str
             )
 
 
-def test_cross_origin_redirect_strips_credentials_when_explicitly_allowed() -> None:
+def test_cross_origin_redirect_strips_credentials_when_explicitly_allowed():
     redirect = SyncResponse(
         status_code  = 307,
         url          = "https://example.test/start",
@@ -535,12 +483,8 @@ def test_cross_origin_redirect_strips_credentials_when_explicitly_allowed() -> N
     assert redirected_headers["X-Request-ID"] == "safe"
 
 
-def test_post_redirect_is_rejected_without_rewriting_method() -> None:
-    redirect = SyncResponse(
-        status_code  = 303,
-        headers      = {"Location": "/final"},
-        fail_if_read = True,
-    )
+def test_post_redirect_is_rejected_without_rewriting_method():
+    redirect = SyncResponse(status_code=303, headers={"Location": "/final"}, fail_if_read=True)
     with pytest.raises(RedirectPolicyError, match="method"):
         requests_request_bounded(
             "POST",
@@ -551,12 +495,8 @@ def test_post_redirect_is_rejected_without_rewriting_method() -> None:
         )
 
 
-def test_redirect_hop_limit_is_enforced() -> None:
-    redirect = SyncResponse(
-        status_code  = 302,
-        headers      = {"Location": "/again"},
-        fail_if_read = True,
-    )
+def test_redirect_hop_limit_is_enforced():
+    redirect = SyncResponse(status_code=302, headers={"Location": "/again"}, fail_if_read=True)
     with pytest.raises(RedirectPolicyError, match="too many"):
         requests_request_bounded(
             "GET",
@@ -576,7 +516,7 @@ def test_redirect_hop_limit_is_enforced() -> None:
         (b'"abcdef"', JsonLimits(max_bytes=5), "body is too large"),
     ],
 )
-def test_json_resource_limits(payload: bytes, limits: JsonLimits, message: str) -> None:
+def test_json_resource_limits(payload: bytes, limits: JsonLimits, message: str):
     with pytest.raises(ResponseLimitError, match=message):
         parse_bounded_json(payload, limits=limits)
 
@@ -593,7 +533,7 @@ def test_json_resource_limits(payload: bytes, limits: JsonLimits, message: str) 
         (b'"\xff"', "UTF-8"),
     ],
 )
-def test_json_invalid_inputs_fail_closed(payload: bytes, message: str) -> None:
+def test_json_invalid_inputs_fail_closed(payload: bytes, message: str):
     with pytest.raises(ResponseFormatError, match=message):
         parse_bounded_json(payload)
 
@@ -618,7 +558,7 @@ def test_json_invalid_inputs_fail_closed(payload: bytes, message: str) -> None:
         (b"<a/>", XmlLimits(max_bytes=3), "body is too large"),
     ],
 )
-def test_xml_resource_limits(payload: bytes, limits: XmlLimits, message: str) -> None:
+def test_xml_resource_limits(payload: bytes, limits: XmlLimits, message: str):
     with pytest.raises(ResponseLimitError, match=message):
         validate_bounded_xml(payload, limits=limits)
 
@@ -630,12 +570,12 @@ def test_xml_resource_limits(payload: bytes, limits: XmlLimits, message: str) ->
         b'<!DOCTYPE a SYSTEM "https://example.test/external.dtd"><a/>',
     ],
 )
-def test_xml_dtd_and_entities_are_rejected(payload: bytes) -> None:
+def test_xml_dtd_and_entities_are_rejected(payload: bytes):
     with pytest.raises(ResponseFormatError, match="DTD|entities|declarations"):
         validate_bounded_xml(payload)
 
 
-def test_xml_fails_closed_for_unsafe_expat_version(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_xml_fails_closed_for_unsafe_expat_version(monkeypatch):
     monkeypatch.setattr(bounded_http.expat, "version_info", (2, 7, 1))
 
     with pytest.raises(ResponseFormatError, match="parser version"):

@@ -96,15 +96,7 @@ TASK_MUTABLE_FIELDS: Final = frozenset(
 )
 
 NOTE_MUTABLE_FIELDS: Final = frozenset(
-    {
-        "title",
-        "content",
-        "category",
-        "tags",
-        "references",
-        "related_items",
-        "last_viewed",
-    }
+    {"title", "content", "category", "tags", "references", "related_items", "last_viewed"}
 )
 
 DIARY_MUTABLE_FIELDS: Final = frozenset(
@@ -151,10 +143,7 @@ MUTABLE_FIELDS_BY_TYPE: Final[dict[str, frozenset[str]]] = {
 FieldDependency = tuple[frozenset[str], frozenset[str]]
 UPDATE_FIELD_DEPENDENCIES: Final[dict[str, tuple[FieldDependency, ...]]] = {
     "event": (
-        (
-            frozenset({"start_time"}),
-            frozenset({"end_time", "reminder_rules", "remind_times"}),
-        ),
+        (frozenset({"start_time"}), frozenset({"end_time", "reminder_rules", "remind_times"})),
         (
             frozenset({"reminder_rules", "remind_times"}),
             frozenset({"reminder_rules", "remind_times"}),
@@ -171,17 +160,9 @@ UPDATE_FIELD_DEPENDENCIES: Final[dict[str, tuple[FieldDependency, ...]]] = {
         ),
     ),
     "note": (
-        (
-            frozenset({"references", "related_items"}),
-            frozenset({"references", "related_items"}),
-        ),
+        (frozenset({"references", "related_items"}), frozenset({"references", "related_items"})),
     ),
-    "ledger": (
-        (
-            frozenset({"amount", "amount_cents"}),
-            frozenset({"amount", "amount_cents"}),
-        ),
-    ),
+    "ledger": ((frozenset({"amount", "amount_cents"}), frozenset({"amount", "amount_cents"})),),
 }
 
 
@@ -270,9 +251,7 @@ def _collect_note_reference_ids(payload: dict[str, Any]) -> list[str]:
 
 
 def _resolve_note_reference_payload(
-    db: Database,
-    owner_id: str,
-    payload: dict[str, Any],
+    db: Database, owner_id: str, payload: dict[str, Any]
 ) -> dict[str, Any]:
     """在所有者范围内批量验证并补齐笔记引用快照。"""
     ids = _collect_note_reference_ids(payload)
@@ -293,10 +272,7 @@ def _resolve_note_reference_payload(
             seen_canonical.add(resolved_id)
             canonical_ids.append(resolved_id)
     if missing_ids:
-        raise HTTPException(
-            status_code = 422,
-            detail      = f"Referenced item not found: {missing_ids[0]}",
-        )
+        raise HTTPException(status_code=422, detail=f"Referenced item not found: {missing_ids[0]}")
     targets = db.get_items_by_ids(owner_id, canonical_ids)
 
     references: list[dict[str, str]] = []
@@ -342,8 +318,7 @@ def _resolve_category_field(item_type: str | None) -> str:
 
 
 def _normalize_amount_bounds(
-    amount_min: float | None,
-    amount_max: float | None,
+    amount_min: float | None, amount_max: float | None
 ) -> tuple[float | None, float | None]:
     """按账目整数分规则校验金额边界，并拒绝反向区间。"""
 
@@ -361,9 +336,7 @@ def _normalize_amount_bounds(
 
 
 def _merge_date_range_inputs(
-    start_date: str | None,
-    end_date: str | None,
-    date_range: str | None,
+    start_date: str | None, end_date: str | None, date_range: str | None
 ) -> tuple[str, str]:
     """合并两种日期区间输入形式，并拒绝残缺或冲突的参数。"""
 
@@ -373,8 +346,7 @@ def _merge_date_range_inputs(
     if range_text:
         if start_text or end_text:
             raise HTTPException(
-                status_code = 422,
-                detail      = "range cannot be combined with start_date or end_date",
+                status_code=422, detail="range cannot be combined with start_date or end_date"
             )
         parts = [part.strip() for part in range_text.split("..")]
         if len(parts) != 2 or not all(parts):
@@ -382,8 +354,7 @@ def _merge_date_range_inputs(
         start_text, end_text = parts
     if bool(start_text) != bool(end_text):
         raise HTTPException(
-            status_code = 422,
-            detail      = "start_date and end_date must be provided together",
+            status_code=422, detail="start_date and end_date must be provided together"
         )
     return start_text, end_text
 
@@ -422,17 +393,10 @@ def _resolve_date_filters(
             start_text = f"{start_text}T00:00:00"
         if len(end_text) == 10:
             end_text = f"{end_text}T23:59:59"
-    return {
-        "date_field": resolved_field,
-        "start_date": start_text,
-        "end_date"  : end_text,
-    }
+    return {"date_field": resolved_field, "start_date": start_text, "end_date": end_text}
 
 
-def _shift_event_end_time_if_start_moved(
-    current: dict[str, Any],
-    updates: dict[str, Any],
-) -> None:
+def _shift_event_end_time_if_start_moved(current: dict[str, Any], updates: dict[str, Any]) -> None:
     """只修改起始时间时保留原日程持续时长。"""
 
     if "start_time" not in updates or "end_time" in updates:
@@ -453,10 +417,7 @@ def _shift_event_end_time_if_start_moved(
     updates["end_time"] = (new_start_dt + (old_end_dt - old_start_dt)).isoformat(timespec="seconds")
 
 
-def _prepare_event_update(
-    current: dict[str, Any],
-    updates: dict[str, Any],
-) -> None:
+def _prepare_event_update(current: dict[str, Any], updates: dict[str, Any]) -> None:
     """补齐移动日程时必须同步更新的结束时间和相对提醒规则。"""
 
     _shift_event_end_time_if_start_moved(current, updates)
@@ -465,8 +426,7 @@ def _prepare_event_update(
         updates["remind_times"]   = []
     elif "start_time" in updates and "reminder_rules" not in updates:
         old_rules = current.get("reminder_rules") or derive_reminder_rules(
-            current.get("start_time"),
-            current.get("remind_times"),
+            current.get("start_time"), current.get("remind_times")
         )
         if old_rules:
             current["reminder_rules"] = old_rules
@@ -496,8 +456,7 @@ def _resolve_note_reference_update(
     if not reference_fields:
         return
     reference_payload = normalize_note_fields(
-        {field: updates.get(field) or [] for field in reference_fields},
-        partial=True,
+        {field: updates.get(field) or [] for field in reference_fields}, partial=True
     )
     if set(_collect_note_reference_ids(reference_payload)) == set(
         _collect_note_reference_ids(current)
@@ -541,23 +500,13 @@ def _normalize_update_payload(
     merged.update(updates)
     normalized = normalize_item_fields(merged, partial=False)
     if item_type == "note":
-        _resolve_note_reference_update(
-            db,
-            owner_id,
-            current,
-            updates,
-            requested_fields,
-            normalized,
-        )
+        _resolve_note_reference_update(db, owner_id, current, updates, requested_fields, normalized)
     fields_to_apply = requested_fields | _dependent_update_fields(item_type, requested_fields)
     return {field: normalized[field] for field in fields_to_apply if field in normalized}
 
 
 def _build_update_operation_log(
-    owner_id: str,
-    item_type: str,
-    current: dict[str, Any],
-    updates: dict[str, Any],
+    owner_id: str, item_type: str, current: dict[str, Any], updates: dict[str, Any]
 ) -> dict[str, Any]:
     """为所有用户编辑记录前后值，数据库事务补齐实际版本。"""
 
@@ -598,9 +547,7 @@ def aggregate_items(
     if item_type != "ledger":
         raise HTTPException(status_code=422, detail="Aggregate endpoint requires type=ledger")
     transaction_type = normalize_choice_query(
-        transaction_type,
-        LEDGER_TRANSACTION_TYPES,
-        "transaction_type",
+        transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
     )
     amount_min, amount_max = _normalize_amount_bounds(amount_min, amount_max)
     filters: dict[str, Any] = {
@@ -675,8 +622,7 @@ def list_categories(
 
 @router.get("/items/ledger/accounts")
 def list_ledger_accounts(
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """返回账目两侧出现过的账户名；空数据提供现金默认项。"""
 
@@ -772,9 +718,7 @@ def list_items(
     currency         = normalize_currency_query(currency)
     status           = normalize_choice_query(status, TASK_STATUSES, "status")
     transaction_type = normalize_choice_query(
-        transaction_type,
-        LEDGER_TRANSACTION_TYPES,
-        "transaction_type",
+        transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
     )
     if priority is not None and not 1 <= priority <= 5:
         raise HTTPException(status_code=422, detail="priority must be between 1 and 5")
@@ -826,30 +770,19 @@ def list_items(
     filters["sort_order"] = normalized_order
 
     offset = (page - 1) * page_size
-    items  = db.get_items(
-        owner_id,
-        filters   = filters,
-        limit     = page_size,
-        offset    = offset,
-        use_cache = True,
-    )
+    items = db.get_items(owner_id, filters=filters, limit=page_size, offset=offset, use_cache=True)
     total = db.count_items(owner_id, filters)
 
     return {
-        "ok"  : True,
-        "data": {
-            "items": [item_to_dict(item) for item in items],
-            "total": total,
-        },
+        "ok"     : True,
+        "data"   : {"items": [item_to_dict(item) for item in items], "total": total},
         "message": "",
     }
 
 
 @router.get("/items/{item_id}")
 def get_item(
-    item_id: str,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    item_id: str, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """按所有者和 ID 返回一个未删除条目。"""
 
@@ -861,9 +794,7 @@ def get_item(
 
 @router.post("/items", status_code=201)
 def create_item(
-    body: ItemCreate,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    body: ItemCreate, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """统一规范化请求，并原子写入条目及创建审计。"""
 
@@ -894,8 +825,7 @@ def create_item(
         if not item_data.get("entry_time"):
             # 日记发生时间是用户墙钟；数据库入口会按用户时区唯一化并转 UTC。
             item_data["entry_time"] = _entry_time_for_diary_date(
-                local_now_iso,
-                str(item_data.get("diary_date") or ""),
+                local_now_iso, str(item_data.get("diary_date") or "")
             )
     if item_type == "ledger" and not item_data.get("ledger_date"):
         item_data["ledger_date"] = local_now_iso[:10]
@@ -915,11 +845,7 @@ def create_item(
     try:
         item_id = db.insert_item(
             item_data,
-            operation_log={
-                "user_id"  : owner_id,
-                "action"   : "create",
-                "item_type": item_type,
-            },
+            operation_log={"user_id": owner_id, "action": "create", "item_type": item_type},
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -971,17 +897,11 @@ def update_item(
     current_version = int(current.get("version") or 0)
     if body.version is not None and body.version != current_version:
         raise HTTPException(
-            status_code = 409,
-            detail      = "Item changed by another request; refresh and retry",
+            status_code=409, detail="Item changed by another request; refresh and retry"
         )
     try:
         normalized_updates = _normalize_update_payload(
-            db,
-            owner_id,
-            item_type,
-            current,
-            requested_updates,
-            requested_fields,
+            db, owner_id, item_type, current, requested_updates, requested_fields
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -990,12 +910,8 @@ def update_item(
     }
     if not updates:
         return {
-            "ok"  : True,
-            "data": {
-                "id"        : str(item.id),
-                "display_id": item.display_id,
-                "version"   : current_version,
-            },
+            "ok": True,
+            "data": {"id": str(item.id), "display_id": item.display_id, "version": current_version},
             "message": "无变化",
         }
 
@@ -1018,21 +934,15 @@ def update_item(
         )
 
     return {
-        "ok"  : True,
-        "data": {
-            "id"        : str(item.id),
-            "display_id": item.display_id,
-            "version"   : current_version + 1,
-        },
+        "ok": True,
+        "data": {"id": str(item.id), "display_id": item.display_id, "version": current_version + 1},
         "message": "更新成功",
     }
 
 
 @router.delete("/items/{item_id}")
 def delete_item(
-    item_id: str,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    item_id: str, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """原子软删除条目；日程使用图感知删除，避免遗留空集合头。"""
 
@@ -1047,16 +957,11 @@ def delete_item(
         success = db.delete_item(
             item_id,
             owner_id      = owner_id,
-            operation_log = {
-                "user_id"  : owner_id,
-                "action"   : "delete",
-                "item_type": item_type,
-            },
+            operation_log = {"user_id": owner_id, "action": "delete", "item_type": item_type},
         )
     if not success:
         raise HTTPException(
-            status_code = 409,
-            detail      = "Item changed by another request; refresh and retry",
+            status_code=409, detail="Item changed by another request; refresh and retry"
         )
 
     return {

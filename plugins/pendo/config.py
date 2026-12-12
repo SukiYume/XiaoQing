@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Any, ClassVar
 
-from core.plugin_base import has_control_characters
+from core.shared.text import has_control_characters
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,12 +130,7 @@ class PendoConfig:
         return value
 
     @classmethod
-    def configure(
-        cls,
-        config: Mapping[str, Any],
-        *,
-        settings_revision: int | None = None,
-    ) -> bool:
+    def configure(cls, config: Mapping[str, Any], *, settings_revision: int | None = None) -> bool:
         """校验 Web 设置并在锁内发布，通过版本号识别过期和冲突。"""
 
         if not isinstance(config, Mapping):
@@ -150,14 +145,10 @@ class PendoConfig:
             web_host=cls._host(config),
             web_port=cls._port(config),
             web_session_cookie_secure=cls._boolean(
-                config,
-                "web_session_cookie_secure",
-                cls._RUNTIME_DEFAULTS.web_session_cookie_secure,
+                config, "web_session_cookie_secure", cls._RUNTIME_DEFAULTS.web_session_cookie_secure
             ),
             web_demo_enabled=cls._boolean(
-                config,
-                "web_demo_enabled",
-                cls._RUNTIME_DEFAULTS.web_demo_enabled,
+                config, "web_demo_enabled", cls._RUNTIME_DEFAULTS.web_demo_enabled
             ),
         )
 

@@ -19,9 +19,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from .days import DAY
 from .lifecycle import TOPIC_CHARS
 from .safety import clean_text, is_blocked, normalize_for_match, similar
+from .stats import DAY
 
 KEYWORD_CHARS       = 8
 MAX_KEYWORDS        = 3

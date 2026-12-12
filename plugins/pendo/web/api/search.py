@@ -40,16 +40,13 @@ def _build_search_filters(
     ledger_category  = clean_optional_text(ledger_category)
     status           = normalize_choice_query(status, TASK_STATUSES, "status")
     transaction_type = normalize_choice_query(
-        transaction_type,
-        LEDGER_TRANSACTION_TYPES,
-        "transaction_type",
+        transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
     )
     account_name = clean_optional_text(account_name)
     merchant     = clean_optional_text(merchant)
     if category and ledger_category:
         raise HTTPException(
-            status_code = 422,
-            detail      = "category and ledger_category cannot be combined",
+            status_code=422, detail="category and ledger_category cannot be combined"
         )
 
     item_type = infer_item_query_type(
@@ -78,11 +75,7 @@ def _build_search_filters(
     return filters
 
 
-def _serialize_results(
-    db: Database,
-    owner_id: str,
-    results: list[Item],
-) -> list[dict[str, Any]]:
+def _serialize_results(db: Database, owner_id: str, results: list[Item]) -> list[dict[str, Any]]:
     """序列化结果，并一次批量补齐当前所有者的日程集合摘要。"""
 
     payloads       = [item_to_dict(item) for item in results]
@@ -121,13 +114,7 @@ def search_items(
     if not query and not preset:
         raise HTTPException(status_code=422, detail="Search query cannot be empty")
     filters = _build_search_filters(
-        item_type,
-        category,
-        ledger_category,
-        status,
-        transaction_type,
-        account_name,
-        merchant,
+        item_type, category, ledger_category, status, transaction_type, account_name, merchant
     )
     if preset:
         expected_type = "task" if preset == "overdue" else "diary"

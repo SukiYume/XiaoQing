@@ -136,10 +136,7 @@ class MultiInterestInferenceModel:
         texts      = paper_texts_for_mode(df, artifacts.columns, input_mode)
         embeddings = self.encode_texts(texts)
         features, _, _ = build_interest_features(
-            embeddings,
-            artifacts.interest_centers,
-            artifacts.pos_centroid,
-            artifacts.neg_centroid,
+            embeddings, artifacts.interest_centers, artifacts.pos_centroid, artifacts.neg_centroid
         )
         # sklearn 的运行时返回是 ndarray，但其泛型在当前 stubs 中退化为 Any。
         return cast(np.ndarray, artifacts.classifier.predict_proba(features)[:, 1])
@@ -151,8 +148,7 @@ class MultiInterestInferenceModel:
 
 
 def run_multi_interest_inference(
-    params: InferenceParams,
-    data: pd.DataFrame,
+    params: InferenceParams, data: pd.DataFrame
 ) -> tuple[list[float], list[int]]:
     """被 runner.py 调用，返回 (probs, preds)。"""
 

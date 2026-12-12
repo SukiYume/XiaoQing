@@ -62,7 +62,7 @@
                 },
                 {
                     "name": "say",
-                    "help": "用自己的 QQ 名字对游戏里所有人说",
+                    "help": "用自己的聊天昵称对游戏里所有人说",
                     "usage": "/mc say <消息>",
                     "effect": "send",
                     "examples": ["/mc say 大家好"],

@@ -7,8 +7,10 @@ from typing import Any
 
 import pytest
 
-from core.log import LogEvent
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.sdk.interfaces import DeliveryTarget
+from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
+from core.sdk.types import CanonicalAction, CanonicalEvent, CanonicalSegment, Sender
+from core.shared.log import LogEvent
 
 # 公开错误回复：前缀、原因，括号里是异常类型、可选的出错位置和 request id。
 _PUBLIC_ERROR_REPLY = re.compile(
@@ -17,11 +19,7 @@ _PUBLIC_ERROR_REPLY = re.compile(
 )
 
 
-def text_segments_text(
-    segments: list[dict],
-    *,
-    separator: str = "",
-) -> str:
+def text_segments_text(segments: list[dict], *, separator: str = "") -> str:
     """按顺序拼接 OneBot 文本消息段，并允许调用方保留段间分隔。"""
     return separator.join(
         str(segment.get("data", {}).get("text", ""))
@@ -74,3 +72,51 @@ def redacted_field(value: str) -> object:
     """``value`` 在本进程里作为正文字段被日志脱敏后的样子（长度加指纹），用来核对日志记的是哪段原文。"""
 
     return LogEvent("probe", payload=value).fields["payload"]
+
+
+def message_event(fields):
+    message = fields.get("message", [])
+    if isinstance(message, str):
+        message = [{"type": "text", "data": {"text": message}}]
+    sender = fields.get("sender", {})
+    user   = fields.get("user_id", 1)
+    return CanonicalEvent(
+        channel_id     = fields.get("channel_id", "qq"),
+        platform       = "test",
+        event_type     = fields.get("post_type", "message"),
+        chat_type      = "group" if fields.get("group_id") is not None else "private",
+        user_id        = user,
+        group_id       = fields.get("group_id"),
+        self_id        = fields.get("self_id"),
+        message_id     = fields.get("message_id"),
+        source         = fields.get("_source", ""),
+        direct_replies = fields.get("direct_replies", False),
+        raw_text       = fields.get("raw_message", ""),
+        segments       = [CanonicalSegment.model_validate(s) for s in message],
+        sender         = Sender(
+            user_id = user,
+            role    = sender.get("role", "unknown") if sender.get("user_id") == user else "unknown",
+            name    = sender.get("name", sender.get("nickname", "")),
+        ),
+    )
+
+
+def message_action(message, *, user_id=None, group_id=None, channel_id="qq", receipt=None):
+    target = (
+        DeliveryTarget("group", group_id, channel_id)
+        if group_id is not None
+        else DeliveryTarget("private", user_id, channel_id)
+    )
+    if isinstance(message, str):
+        message = [{"type": "text", "data": {"text": message}}]
+    return CanonicalAction(
+        channel_id = channel_id,
+        kind       = "send_message",
+        target     = target,
+        segments   = [CanonicalSegment.model_validate(s) for s in message],
+        receipt    = receipt,
+    )
+
+
+def message_parts(action):
+    return [segment.model_dump() for segment in action.segments]

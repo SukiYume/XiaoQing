@@ -10,21 +10,22 @@ import json
 import os
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from core.ai import AIError, AIMessageAdapter, image_data_url
-from core.delivery import CommandOutcome, DeliverySegments
-from core.plugin_base import file_uri_to_path, head_tail_preview
-from core.process_tree import ProcessResult, run_process
-from core.router import (
+from core.sdk.ai import AIError, AIMessageAdapter, image_data_url
+from core.sdk.delivery import CommandOutcome, DeliverySegments
+from core.sdk.plugin_base import file_uri_to_path
+from core.sdk.router import (
     CommandCatalogNode,
     CommandInvocation,
     command_access,
     resolve_catalog_invocation,
 )
+from core.shared.process_tree import ProcessResult, run_process
+from core.shared.text import head_tail_preview
 
 from . import receipts
 from .approvals import (
@@ -43,30 +44,24 @@ from .tasks import AgentTask, Outcome
 
 ToolHandler = Callable[["ToolEnv", dict[str, Any]], Awaitable["ToolResult"]]
 
-_PLAN_STATUSES        = ("pending", "in_progress", "done")
-_MAX_PLAN_STEPS       = 20
-_MAX_WAIT_SECONDS     = 600.0
-_MAX_PROGRESS         = 8
-_PROGRESS_INTERVAL    = 15.0
-_MAX_CHANGED_FILES    = 30
-_MAX_SCANNED_ENTRIES  = 5000
-_MAX_WRITE_CHARS      = 2_000_000
-_MAX_CATALOG_LINES    = 40
-_READ_SKIP_CHARS      = 1 << 20
-_TRUNCATION_MARKER    = "\n…（中间输出已省略）…\n"
-_CATALOG_CODE_RE      = re.compile(r"命令码：([^；\s]+)；")
-_MAX_BATCH_COMMANDS   = 20
-_NOTES_STOP           = "没有执行：发起人刚补充了要求，剩下的命令按新要求重新安排。"
-_AGENT_DIR            = ".agent"
-_CODEX_SESSION_PREFIX = "agent-"
+_PLAN_STATUSES       = ("pending", "in_progress", "done")
+_MAX_PLAN_STEPS      = 20
+_MAX_WAIT_SECONDS    = 600.0
+_MAX_PROGRESS        = 8
+_PROGRESS_INTERVAL   = 15.0
+_MAX_CHANGED_FILES   = 30
+_MAX_SCANNED_ENTRIES = 5000
+_MAX_WRITE_CHARS     = 2_000_000
+_MAX_CATALOG_LINES   = 40
+_READ_SKIP_CHARS     = 1 << 20
+_TRUNCATION_MARKER   = "\n…（中间输出已省略）…\n"
+_CATALOG_CODE_RE     = re.compile(r"命令码：([^；\s]+)；")
+_MAX_BATCH_COMMANDS  = 20
+_NOTES_STOP          = "没有执行：发起人刚补充了要求，剩下的命令按新要求重新安排。"
+_AGENT_DIR           = ".agent"
 # 按写入处理（去重、先给说明、没完成就停下）的命令性质：改数据的、删数据的、以她的身份对外发出的和
 # 运行参数里的代码的。
 WRITE_EFFECTS = frozenset({"write", "delete", "send", "execute"})
-# 命令回报里的记录 ID（UUID、32 位或 8 位十六进制）：重复写入时用于指明已生成的记录。
-_RECORD_ID_RE = re.compile(
-    r"\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}|[0-9a-f]{8})\b",
-    re.IGNORECASE,
-)
 
 
 @dataclass(slots=True)
@@ -127,8 +122,9 @@ class ToolEnv:
     selected_plugins: set[str] = field(default_factory=set)
     # 本轮实际提供了命令说明的服务，随该轮保存和裁剪。
     catalog_plugins: set[str] = field(default_factory=set)
-    # 失败、待确认、被权限挡住或后台接收、还没有后续成功结果的命令（命令码 → 状态）。
+    # 每项未决写入以命令码和参数区分，插件给出的确认命令指向原写入。
     unresolved_commands: dict[str, str] = field(default_factory=dict)
+    write_targets      : dict[str, str] = field(default_factory=dict)
     # 模型调用次数与累计耗时、工具累计耗时（秒），任务结束时写进日志。
     model_calls  : int   = 0
     model_seconds: float = 0.0
@@ -247,7 +243,7 @@ def _local_allowed(env: ToolEnv) -> bool:
 
 
 def _outgoing_files(env: ToolEnv, items: list[str]) -> list[Path]:
-    """要发到 QQ 的文件。读本机文件和 /shell 同权限：没有这项权限时只能发这次任务的产出。"""
+    """要发送给用户的文件。读本机文件和 /shell 同权限：没有这项权限时只能发这次任务的产出。"""
 
     paths = [resolve_path(env, item) for item in items]
     if _local_allowed(env):
@@ -729,10 +725,7 @@ async def _xiaoqing_commands(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
                 heading = "完整路径未匹配，以下为该入口的相关命令；按列出的用法选择：\n\n"
                 break
     if not lines:
-        return ToolResult(
-            "当前可用目录没有匹配的命令。可查询顶层目录确认能力范围。",
-            state="error",
-        )
+        return ToolResult("当前可用目录没有匹配的命令。可查询顶层目录确认能力范围。", state="error")
     suffix                 = "" if query else "\n（用 query 查某个插件的子命令，例如 query=插件名）"
     pages: list[list[str]] = [[]]
     size                   = 0
@@ -785,9 +778,7 @@ def _save_base64_media(path: Path, payload: str) -> str:
 
 
 async def _segments_to_text(
-    env: ToolEnv,
-    segments: list[dict[str, Any]],
-    result_text: str,
+    env: ToolEnv, segments: list[dict[str, Any]], result_text: str
 ) -> tuple[str, list[str]]:
     """把命令回复段转成模型可读文本；图片、语音、视频和文件给出本地路径，可以放进 final_answer.files。
 
@@ -846,6 +837,7 @@ async def _xiaoqing_command(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
 
     commands  = args.get("commands")
     all_pages = args.get("all_pages", False)
+    retry_of  = args.get("retry_of", "")
     if (
         not isinstance(commands, list)
         or not 1 <= len(commands) <= _MAX_BATCH_COMMANDS
@@ -854,12 +846,14 @@ async def _xiaoqing_command(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
         raise ToolError(f"commands 需要是 1–{_MAX_BATCH_COMMANDS} 条非空命令文本的数组。")
     if type(all_pages) is not bool:
         raise ToolError("all_pages 需要是 true 或 false。")
+    if not isinstance(retry_of, str) or (retry_of and len(commands) != 1):
+        raise ToolError("retry_of 需要与一条修正后的写入命令一起使用。")
     results: list[tuple[str, ToolResult]] = []
     for index, command in enumerate(commands):
         if index and env.task.notes:
             results.append((command, ToolResult(_NOTES_STOP, state="error")))
             break
-        result = await _run_one_command(env, command.strip(), all_pages)
+        result = await _run_one_command(env, command.strip(), all_pages, retry_of=retry_of)
         results.append((command, result))
         if result.halts_batch:
             break
@@ -880,19 +874,14 @@ async def _xiaoqing_command(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
 
 
 async def hold_for_approval(
-    env: ToolEnv,
-    name: str,
-    args: dict[str, Any],
-    *,
-    code: str          = "",
-    effect: str | None = None,
+    env: ToolEnv, name: str, args: dict[str, Any], *, code: str = "", effect: str | None = None
 ) -> ToolResult:
     """没有人在场时不执行这次调用，原样记成待批准项，随这次的结果发给发起人。"""
 
     unattended, store = env.task.unattended, env.approvals
     if unattended is None or store is None:
         raise RuntimeError("only unattended runs hold calls for approval")
-    env.unresolved_commands[code or name] = "incomplete"
+    env.unresolved_commands[json.dumps([name, args], sort_keys=True)] = "incomplete"
     known = next((item for item in env.held if (item.name, item.args) == (name, args)), None)
     if known is not None:
         return ToolResult(
@@ -903,7 +892,7 @@ async def hold_for_approval(
     now      = time.time()
     approval = Approval(
         approval_id   = new_approval_id(),
-        owner         = env.task.chat.user_id,
+        owner         = env.task.chat.owner,
         chain         = unattended.chain,
         name          = name,
         args          = args,
@@ -948,7 +937,9 @@ def fenced_call(env: ToolEnv, name: str, args: dict[str, Any]) -> ToolResult | N
     )
 
 
-async def _run_one_command(env: ToolEnv, command: str, all_pages: bool) -> ToolResult:
+async def _run_one_command(
+    env: ToolEnv, command: str, all_pages: bool, *, retry_of: str = ""
+) -> ToolResult:
     """执行一条命令；查询带 all_pages 时沿插件给的下一页取齐。"""
 
     visited   : set[str]   = set()
@@ -959,7 +950,7 @@ async def _run_one_command(env: ToolEnv, command: str, all_pages: bool) -> ToolR
         visited.add(command)
         resolved = resolve_command(env.context, command)
         try:
-            result = await _run_xiaoqing_command(env, command, resolved)
+            result = await _run_xiaoqing_command(env, command, resolved, retry_of=retry_of)
         except (ToolError, OSError, ValueError, TypeError, RuntimeError) as exc:
             result = ToolResult(f"错误：{type(exc).__name__}: {str(exc)[:500]}", state="error")
         if not outputs and resolved and resolved[1].node.effect in WRITE_EFFECTS:
@@ -1025,8 +1016,60 @@ def resolve_command(
     return None
 
 
+_NUMERIC_TOKEN_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+
+
+def _anchor_tokens(tokens: Sequence[str]) -> set[str]:
+    """写入参数中标识操作对象的实质词，排除标志、键值选项与纯数值。"""
+
+    return {
+        token
+        for token in tokens
+        if not token.startswith("-") and ":" not in token and not _NUMERIC_TOKEN_RE.fullmatch(token)
+    }
+
+
+def _corrected_write(env: ToolEnv, write_key: str, retry_of: str) -> str:
+    """把改正参数后的写入关联到同一项失败。两个独立目标各自结算。"""
+
+    code, *args = write_key.split()
+    if retry_of:
+        original = resolve_command(env.context, retry_of)
+        if original and original[1].node.code == code:
+            prior = env.write_targets.get(
+                retry_of.strip(), code + " " + " ".join(original[1].arguments.split())
+            )
+            if env.unresolved_commands.get(prior) == "error":
+                return prior
+        raise ToolError("retry_of 应指向本任务内同一命令节点的一次未解决错误。")
+    if write_key in env.unresolved_commands:
+        return write_key
+
+    request     = "\n".join((*env.session_requests, env.task.request_text, *env.user_updates))
+    new_set     = set(args)
+    new_anchors = _anchor_tokens(args)
+    matches     = []
+    for key, state in env.unresolved_commands.items():
+        old_code, *old_args = key.split()
+        if state != "error" or old_code != code:
+            continue
+        old_anchors = _anchor_tokens(old_args)
+        removed     = set(old_args) - new_set
+        if any(a in request for a in old_anchors - new_anchors) and any(
+            a in request for a in new_anchors - old_anchors
+        ):
+            continue
+        if not removed or (old_anchors & new_anchors):
+            matches.append(key)
+    return matches[0] if len(matches) == 1 else write_key
+
+
 async def _run_xiaoqing_command(
-    env: ToolEnv, command: str, resolved: tuple[CommandCatalogNode, CommandInvocation] | None
+    env: ToolEnv,
+    command: str,
+    resolved: tuple[CommandCatalogNode, CommandInvocation] | None,
+    *,
+    retry_of: str = "",
 ) -> ToolResult:
     """执行一条命令：所有命令（包括自动翻页的续页和同意后的待批准项）都经过这里。
 
@@ -1037,7 +1080,9 @@ async def _run_xiaoqing_command(
     fenced = fenced_call(env, "xiaoqing_command", {"command": command})
     if fenced is not None:
         return fenced
-    command_key = command.lstrip("/").split(maxsplit=1)[0].casefold()
+    command_key = command.strip()
+    if retry_of and (resolved is None or resolved[1].node.effect not in WRITE_EFFECTS):
+        raise ToolError("retry_of 只用于修正写入参数。")
     is_help    = False
     write_key  = ""
     unattended = env.task.unattended
@@ -1051,7 +1096,8 @@ async def _run_xiaoqing_command(
     if resolved is not None:
         root, invocation = resolved
         scope       = root.plugin
-        command_key = invocation.node.code
+        canonical   = invocation.node.code + " " + " ".join(invocation.arguments.split())
+        command_key = env.write_targets.get(command_key, canonical)
         is_help     = invocation.node.name == "help" or root.name == "help"
         node        = invocation.node
         if command_access(node, env.context.principal):
@@ -1075,11 +1121,13 @@ async def _run_xiaoqing_command(
                     + truncate(usage, env.config.max_tool_output_chars),
                     state="error",
                 )
-            write_key = f"{node.code} " + " ".join(invocation.arguments.split())
+            write_key = canonical
+            if command_key == canonical:
+                command_key = _corrected_write(env, write_key, retry_of)
     if write_key in env.writes:
         written = env.writes[write_key]
         return ToolResult(
-            f"这次写入和本任务前面成功执行的一次完全相同（{('记录 ID：' + written) if written else '见前面的回报'}），"
+            f"这次写入和本任务前面已经提交的一次完全相同（{('记录 ID：' + written) if written else '见前面的回报'}），"
             "没有再执行。",
             state="blocked",
         )
@@ -1090,6 +1138,8 @@ async def _run_xiaoqing_command(
     # 每次调用一个独立的操作标识：插件按它防重复结算时，同一任务里两次独立调用不会被当成一次。
     env.command_counter += 1
     # 发起人本人在这个会话里的原话交给插件，由插件核对写入的字段和数量确实出自原话。
+    if write_key:
+        env.unresolved_commands.setdefault(command_key, "error")
     result = await runner(
         command,
         sender_name   = env.task.sender,
@@ -1111,24 +1161,26 @@ async def _run_xiaoqing_command(
         await receipts.hold(env.task.held_receipts, receipt, files)
     if is_help:
         return ToolResult(body)
-    failed = (outcome is not None and outcome.state in {"error", "incomplete"}) or body.startswith(
-        "❌"
-    )
-    if (
-        failed
-        or (outcome is not None and outcome.state == "accepted")
-        or _TRUNCATION_MARKER in body
-    ):
-        env.unresolved_commands[command_key] = (
-            outcome.state
-            if outcome is not None and outcome.state != "completed"
-            else ("error" if failed else "truncated")
-        )
-    else:
-        env.unresolved_commands.pop(command_key, None)
-    if write_key and not failed:
-        record_match          = _RECORD_ID_RE.search(body)
-        env.writes[write_key] = record_match.group(0) if record_match else ""
+    if write_key and (outcome is None or outcome.state == "unknown"):
+        # 插件可能已产生副作用。保留原文，阻止同一任务再次提交或宣称完成。
+        env.writes[write_key]                = ""
+        env.unresolved_commands[command_key] = "blocked"
+        return ToolResult(body + "\n插件未确认执行状态，请核对结果后再操作。", state="blocked")
+    failed = outcome is not None and outcome.state in {"error", "incomplete"}
+    if write_key and outcome:
+        if outcome.state != "completed":
+            env.unresolved_commands[command_key] = outcome.state
+            if write_key != command_key:
+                env.write_targets[command] = command_key
+            if outcome.confirmation_command:
+                env.write_targets[outcome.confirmation_command.strip()] = command_key
+        else:
+            env.unresolved_commands.pop(command_key, None)
+            env.write_targets = {
+                alias: key for alias, key in env.write_targets.items() if key != command_key
+            }
+        if not failed:
+            env.writes[write_key] = outcome.record_id
     if outcome is not None and outcome.state == "accepted":
         return ToolResult(
             body + "\n执行状态：accepted；后台已接收，完成后由插件通知，不用等待或重复调用。",
@@ -1141,6 +1193,8 @@ async def _run_xiaoqing_command(
             body += f"；下一页：{outcome.next_command}"
         elif outcome.has_more is True:
             body += "；后续分页：存在，续页命令缺失"
+    if write_key and outcome and outcome.state == "error":
+        body += f"\n（若修正参数重试同一项写入，可带 retry_of={command!r}）"
     return ToolResult(
         body,
         state           = "error" if failed else "ok",
@@ -1153,24 +1207,26 @@ async def _run_xiaoqing_command(
 
 
 async def _ssh_servers(env: ToolEnv, _args: dict[str, Any]) -> ToolResult:
-    service = getattr(env.context.capabilities, "ssh_agent", None)
+    service = env.context.services.get("qingssh.agent_command")
     if service is None:
         raise ToolError("SSH 能力不可用")
-    servers = await service.list_servers()
+    servers = await service({"op": "list"})
     if not servers:
         return ToolResult("还没有配置任何 SSH 服务器（管理员可用 /ssh add 添加）。")
     return ToolResult(json.dumps(servers, ensure_ascii=False))
 
 
 async def _ssh_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
-    service = getattr(env.context.capabilities, "ssh_agent", None)
+    service = env.context.services.get("qingssh.agent_command")
     if service is None:
         raise ToolError("SSH 能力不可用")
     server            = string_arg(args, "server").strip()
     command           = string_arg(args, "command")
     timeout           = _timeout(env, args.get("timeout_seconds"))
     env.task.activity = f"在 {server} 上执行命令"
-    result = await service.run(server=server, command=command, timeout_seconds=timeout)
+    result            = await service(
+        {"op": "run", "server": server, "command": command, "timeout_seconds": timeout}
+    )
     if result.get("timed_out"):
         status = "超时，远端命令已终止"
     elif result.get("exit_code") is None:
@@ -1187,12 +1243,8 @@ async def _ssh_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     )
 
 
-def codex_session_label(task: AgentTask) -> str:
-    return f"{_CODEX_SESSION_PREFIX}{task.chat.key}"[:32]
-
-
 async def _codex_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
-    service = getattr(env.context.capabilities, "codex_agent", None)
+    service = env.context.services.get("codex.agent_task")
     if service is None:
         raise ToolError("Codex 能力不可用")
     prompt = string_arg(args, "prompt")
@@ -1204,12 +1256,7 @@ async def _codex_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     if seconds < 30:
         raise ToolError("剩余时间不够跑 Codex 任务")
     env.task.activity = "Codex 正在执行"
-    result            = await service.run_task(
-        session         = codex_session_label(env.task),
-        prompt          = prompt,
-        cwd             = cwd,
-        timeout_seconds = seconds,
-    )
+    result            = await service({"prompt": prompt, "cwd": cwd, "timeout_seconds": seconds})
     if result.get("status") == "error":
         raise ToolError(str(result.get("error") or "Codex 任务未能提交"))
     images = [str(item) for item in result.get("images") or [] if isinstance(item, str)]
@@ -1232,10 +1279,7 @@ async def _codex_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     )
     if not succeeded:
         lines.insert(0, "Codex 任务没有成功完成（失败、超时、被取消或退出码非零）。")
-    return ToolResult(
-        "\n".join(lines),
-        state="ok" if succeeded else "error",
-    )
+    return ToolResult("\n".join(lines), state="ok" if succeeded else "error")
 
 
 # ──────────────────── 待批准项 ────────────────────
@@ -1255,7 +1299,7 @@ async def decide_approval(
 
     if env.task.unattended is not None or not env.task.chat.is_private or env.approvals is None:
         raise ToolError("待批准项只能由发起人在私聊里当面决定。")
-    owner    = env.task.chat.user_id
+    owner    = env.task.chat.owner
     approval = await env.approvals.take(
         owner, approval_id, time.time(), approve=approve, always=always
     )
@@ -1291,67 +1335,46 @@ async def decide_approval(
 # ──────────────────── 工具目录 ────────────────────
 
 
-def build_tools(env: ToolEnv) -> dict[str, Tool]:
-    """按发起人的权限和当前可用能力生成工具表；用不了的工具不出现在模型面前。
+def _local_tools(env: ToolEnv, add: Callable[..., None]) -> None:
+    add(
+        "run_python",
+        _run_python,
+        "在工作目录运行一段 Python 脚本（独立进程，变量不跨调用保留，用文件传递中间结果）。"
+        f"解释器: {env.python}。适合计算、数据处理、画图（matplotlib 已设为 Agg，"
+        "用 savefig 保存 PNG）、生成文件、联网抓取等。返回 stdout/stderr 和新产生的文件。",
+        "code",
+        code            = {"type": "string", "description": "完整的 Python 源码"},
+        timeout_seconds = _TIMEOUT_PROPERTY,
+    )
+    add(
+        "run_shell",
+        _run_shell,
+        f"在工作目录执行一条 shell 命令。Shell: {env.shell.label}。命令必须能自行结束，"
+        "不要启动需要交互输入的程序。",
+        "command",
+        command         = {"type": "string", "description": "要执行的命令文本"},
+        timeout_seconds = _TIMEOUT_PROPERTY,
+    )
+    add(
+        "read_file",
+        _read_file,
+        "读取文本文件内容（相对工作目录或绝对路径），长文件用 offset 分段读。",
+        "path",
+        path   = "string",
+        offset = {"type": "integer", "description": "从第几个字符开始，默认 0"},
+    )
+    add(
+        "write_file",
+        _write_file,
+        "写入（覆盖）一个 UTF-8 文本文件，自动创建目录。",
+        "path",
+        "content",
+        path    = "string",
+        content = "string",
+    )
 
-    执行代码、读写本机文件（``local_tools``）、SSH 与 Codex 都由 Core 只签发给 Bot 管理员，
-    和 ``/shell``、``/ssh``、``/codex`` 同权限，每次调用复核；XiaoQing 命令照常按各自的权限执行。
-    """
 
-    tools: dict[str, Tool] = {}
-    capabilities           = env.context.capabilities
-    local                  = getattr(capabilities, "local_tools", None) is not None
-
-    def add(
-        name: str,
-        handler: ToolHandler,
-        description: str,
-        *required: str,
-        **fields: str | dict[str, Any],
-    ) -> None:
-        properties = {
-            key: {"type": field} if isinstance(field, str) else field
-            for key, field in fields.items()
-        }
-        tools[name] = Tool(name, description, object_schema(properties, list(required)), handler)
-
-    if local:
-        add(
-            "run_python",
-            _run_python,
-            "在工作目录运行一段 Python 脚本（独立进程，变量不跨调用保留，用文件传递中间结果）。"
-            f"解释器: {env.python}。适合计算、数据处理、画图（matplotlib 已设为 Agg，"
-            "用 savefig 保存 PNG）、生成文件、联网抓取等。返回 stdout/stderr 和新产生的文件。",
-            "code",
-            code            = {"type": "string", "description": "完整的 Python 源码"},
-            timeout_seconds = _TIMEOUT_PROPERTY,
-        )
-        add(
-            "run_shell",
-            _run_shell,
-            f"在工作目录执行一条 shell 命令。Shell: {env.shell.label}。命令必须能自行结束，"
-            "不要启动需要交互输入的程序。",
-            "command",
-            command         = {"type": "string", "description": "要执行的命令文本"},
-            timeout_seconds = _TIMEOUT_PROPERTY,
-        )
-        add(
-            "read_file",
-            _read_file,
-            "读取文本文件内容（相对工作目录或绝对路径），长文件用 offset 分段读。",
-            "path",
-            path   = "string",
-            offset = {"type": "integer", "description": "从第几个字符开始，默认 0"},
-        )
-        add(
-            "write_file",
-            _write_file,
-            "写入（覆盖）一个 UTF-8 文本文件，自动创建目录。",
-            "path",
-            "content",
-            path    = "string",
-            content = "string",
-        )
+def _task_tools(add: Callable[..., None]) -> None:
     add(
         "update_plan",
         _update_plan,
@@ -1391,13 +1414,115 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
             "description": "needs_user 要发起人回答或决定，blocked 权限或服务阻碍，unfinished 还有已授权的事没做完；省略时按命令结果判断。",
         },
     )
+
+
+def _command_tools(add: Callable[..., None]) -> None:
+    add(
+        "xiaoqing_commands",
+        _xiaoqing_commands,
+        "查询 XiaoQing 已有命令及用法。上下文里已经有某个服务的命令说明时直接用，不必再查；"
+        "要用其他服务或用法不明时再查，查过的服务随后可以直接执行。"
+        "不带 query 列顶层命令；query 可填完整路径、别名或空格分隔关键词："
+        "完整路径（如“插件名 子命令”）给出该命令的参数、默认值和全部示例，关键词搜索相关命令。按 page 翻页。",
+        query = "string",
+        page  = {"type": "integer", "minimum": 1},
+    )
+    add(
+        "xiaoqing_command",
+        _xiaoqing_command,
+        "以发起人的身份按顺序执行一组 XiaoQing 命令，查询和写入都用它；权限和场景限制与发起人本人发送时相同，"
+        "只支持单次调用的命令。\n"
+        "- 参数按上下文里的命令说明填写。还没有说明的服务：查询可以直接执行，写入会先返回该服务的说明。\n"
+        "- 参数、默认值和确认方式由命令说明定义。接受自然语言的参数保留用户的具体要求，指代补成明确对象；"
+        "结构化参数按说明对应字段。\n"
+        "- 参数已齐备的多条命令放进同一个 commands，按请求的顺序执行；依赖前一条结果的命令在拿到结果后组织。"
+        "某条写入失败、待确认或重复时停在那一条，后面的不执行。\n"
+        "- 单项写入报错后，修正参数时用 retry_of 指明原失败命令。\n"
+        "- 修改作用于原记录；删除限定到指定对象和数量。\n"
+        "- 需要完整分页清单时带 all_pages。\n"
+        "- 需要提及时写 @用户编号。代码执行、远端命令和编程任务在本轮提供时改用 run_python、ssh_run、codex_run；"
+        "插件的会话列表、配置、历史等管理功能通过对应命令查询。",
+        "commands",
+        commands={
+            "type"       : "array",
+            "items"      : {"type": "string"},
+            "minItems"   : 1,
+            "maxItems"   : _MAX_BATCH_COMMANDS,
+            "description": "要执行的命令，按顺序；只有一条时也写成数组。",
+        },
+        retry_of  = {"type": "string", "description": "修正同一写入的参数时填原失败命令。"},
+        all_pages = {
+            "type"       : "boolean",
+            "description": "查询需要完整分页清单时为 true：程序沿插件给的下一页自动取齐，并报告完整性。",
+        },
+    )
+
+
+def _service_tools(env: ToolEnv, add: Callable[..., None]) -> None:
+    if "qingssh.agent_command" in env.context.services:
+        add("ssh_servers", _ssh_servers, "列出已配置的 SSH 服务器。")
+        add(
+            "ssh_run",
+            _ssh_run,
+            "在一台已配置的 SSH 服务器上执行一条命令（每次独立连接，命令需能自行结束）。",
+            "server",
+            "command",
+            server          = {"type": "string", "description": "服务器名称"},
+            command         = "string",
+            timeout_seconds = _TIMEOUT_PROPERTY,
+        )
+    if "codex.agent_task" in env.context.services:
+        add(
+            "codex_run",
+            _codex_run,
+            "把较大的编程或文件处理任务交给本机 Codex CLI 执行并等待结果（通常几分钟）。"
+            "同一会话的 Codex 会记得之前的上下文。Codex 只能在它自己允许的目录里工作，"
+            "通常不填 cwd，用它的默认工作目录；结果文件路径会在回复里给出。"
+            "Codex 产出的图片会返回路径。",
+            "prompt",
+            prompt = {"type": "string", "description": "给 Codex 的完整任务说明"},
+            cwd    = {
+                "type"       : "string",
+                "description": "可选；必须在 Codex 允许的目录内，只在第一次创建会话时生效",
+            },
+            timeout_minutes="integer",
+        )
+
+
+def build_tools(env: ToolEnv) -> dict[str, Tool]:
+    """按发起人的权限和当前可用能力生成工具表；用不了的工具不出现在模型面前。
+
+    执行代码、读写本机文件（``local_tools``）、SSH 与 Codex 都由 Core 只签发给 Bot 管理员，
+    和 ``/shell``、``/ssh``、``/codex`` 同权限，每次调用复核；XiaoQing 命令照常按各自的权限执行。
+    """
+
+    tools: dict[str, Tool] = {}
+    capabilities           = env.context.capabilities
+    local                  = getattr(capabilities, "local_tools", None) is not None
+
+    def add(
+        name: str,
+        handler: ToolHandler,
+        description: str,
+        *required: str,
+        **fields: str | dict[str, Any],
+    ) -> None:
+        properties = {
+            key: {"type": field} if isinstance(field, str) else field
+            for key, field in fields.items()
+        }
+        tools[name] = Tool(name, description, object_schema(properties, list(required)), handler)
+
+    if local:
+        _local_tools(env, add)
+    _task_tools(add)
     if "chat.history" in env.context.services:
         add(
             "chat_history",
             _chat_history,
             "查看发起人所在会话的聊天记录（含图片的识图描述），旧→新列出。"
             "上下文里没有、但可能在之前聊天里出现过的内容，先用它自己找。"
-            "不带条件看最近的记录；query 按空格分隔的关键词筛选，sender 按发言人昵称或 QQ 号筛选，"
+            "不带条件看最近的记录；query 按空格分隔的关键词筛选，sender 按发言人昵称或用户标识筛选，"
             "images_only 只看发过图片的；before 填上一页末尾给出的位置或某条消息的 #ID，看那之前的。",
             count       = {"type": "integer", "minimum": 1, "maximum": 50},
             query       = "string",
@@ -1416,10 +1541,10 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
             image    = "string",
             question = "string",
         )
-    if any(
-        getattr(capabilities, field, None) is not None
-        for field in ("local_tools", "ssh_agent", "codex_agent")
-    ):
+    if capabilities.local_tools is not None or {
+        "qingssh.agent_command",
+        "codex.agent_task",
+    }.intersection(env.context.services):
         add(
             "wait",
             _wait,
@@ -1428,75 +1553,8 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
             seconds="number",
         )
     if getattr(capabilities, "command_runner", None) is not None:
-        add(
-            "xiaoqing_commands",
-            _xiaoqing_commands,
-            "查询 XiaoQing 已有命令及用法。上下文里已经有某个服务的命令说明时直接用，不必再查；"
-            "要用其他服务或用法不明时再查，查过的服务随后可以直接执行。"
-            "不带 query 列顶层命令；query 可填完整路径、别名或空格分隔关键词："
-            "完整路径（如“插件名 子命令”）给出该命令的参数、默认值和全部示例，关键词搜索相关命令。按 page 翻页。",
-            query = "string",
-            page  = {"type": "integer", "minimum": 1},
-        )
-        add(
-            "xiaoqing_command",
-            _xiaoqing_command,
-            "以发起人的身份按顺序执行一组 XiaoQing 命令，查询和写入都用它；权限和场景限制与发起人本人发送时相同，"
-            "只支持单次调用的命令。\n"
-            "- 参数按上下文里的命令说明填写。还没有说明的服务：查询可以直接执行，写入会先返回该服务的说明。\n"
-            "- 参数、默认值和确认方式由命令说明定义。接受自然语言的参数保留用户的具体要求，指代补成明确对象；"
-            "结构化参数按说明对应字段。\n"
-            "- 参数已齐备的多条命令放进同一个 commands，按请求的顺序执行；依赖前一条结果的命令在拿到结果后组织。"
-            "某条写入失败、待确认或重复时停在那一条，后面的不执行。\n"
-            "- 修改作用于原记录；删除限定到指定对象和数量。\n"
-            "- 需要完整分页清单时带 all_pages。\n"
-            "- 需要 @ 某人时写 [CQ:at,qq=QQ号]。代码执行、远端命令和编程任务在本轮提供时改用 run_python、ssh_run、codex_run；"
-            "插件的会话列表、配置、历史等管理功能通过对应命令查询。",
-            "commands",
-            commands={
-                "type"       : "array",
-                "items"      : {"type": "string"},
-                "minItems"   : 1,
-                "maxItems"   : _MAX_BATCH_COMMANDS,
-                "description": "要执行的命令，按顺序；只有一条时也写成数组。",
-            },
-            all_pages={
-                "type"       : "boolean",
-                "description": "查询需要完整分页清单时为 true：程序沿插件给的下一页自动取齐，并报告完整性。",
-            },
-        )
-    if getattr(capabilities, "ssh_agent", None) is not None:
-        add(
-            "ssh_servers",
-            _ssh_servers,
-            "列出已配置的 SSH 服务器。",
-        )
-        add(
-            "ssh_run",
-            _ssh_run,
-            "在一台已配置的 SSH 服务器上执行一条命令（每次独立连接，命令需能自行结束）。",
-            "server",
-            "command",
-            server          = {"type": "string", "description": "服务器名称"},
-            command         = "string",
-            timeout_seconds = _TIMEOUT_PROPERTY,
-        )
-    if getattr(capabilities, "codex_agent", None) is not None:
-        add(
-            "codex_run",
-            _codex_run,
-            "把较大的编程或文件处理任务交给本机 Codex CLI 执行并等待结果（通常几分钟）。"
-            "同一会话的 Codex 会记得之前的上下文。Codex 只能在它自己允许的目录里工作，"
-            "通常不填 cwd，用它的默认工作目录；结果文件路径会在回复里给出。"
-            "Codex 产出的图片会返回路径。",
-            "prompt",
-            prompt = {"type": "string", "description": "给 Codex 的完整任务说明"},
-            cwd    = {
-                "type"       : "string",
-                "description": "可选；必须在 Codex 允许的目录内，只在第一次创建会话时生效",
-            },
-            timeout_minutes="integer",
-        )
+        _command_tools(add)
+    _service_tools(env, add)
     return tools
 
 
@@ -1515,10 +1573,7 @@ def parse_arguments(raw: Any) -> dict[str, Any]:
 
 
 async def execute_tool(
-    tools: dict[str, Tool],
-    env: ToolEnv,
-    name: str,
-    raw_arguments: Any,
+    tools: dict[str, Tool], env: ToolEnv, name: str, raw_arguments: Any
 ) -> ToolResult:
     """执行一次工具调用；参数和业务错误变成给模型看的文字，取消照常向上传播。"""
 

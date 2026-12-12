@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 import jwt
 
-from core.plugin_base import atomic_write_text, has_control_characters
+from core.sdk.plugin_base import atomic_write_text
+from core.shared.text import has_control_characters
 
 from ..config import PendoConfig
 
@@ -116,7 +117,7 @@ def _normalize_owner_id(owner_id: str) -> str:
     """规范化认证主体，并拒绝空值、控制字符和异常大标识。"""
     if not isinstance(owner_id, str):
         raise ValueError("owner_id must be a string")
-    normalized = owner_id.strip()
+    normalized = owner_id if ":" in owner_id else owner_id.strip()
     if not normalized:
         raise ValueError("owner_id is required")
     if len(normalized) > _MAX_OWNER_ID_CHARS:
@@ -158,10 +159,7 @@ def issue_login_code(
         code_digest = _credential_digest(_LOGIN_CODE_DIGEST_DOMAIN, code)
         try:
             registry.register_login_code(
-                code_digest,
-                normalized_owner,
-                issued_at  = now,
-                expires_at = expires_at,
+                code_digest, normalized_owner, issued_at=now, expires_at=expires_at
             )
             return code
         except sqlite3.IntegrityError:
@@ -282,12 +280,7 @@ def list_web_sessions(owner_id: str, *, db: Database | None = None) -> list[WebS
     return [_session_info_from_row(row) for row in rows]
 
 
-def revoke_web_session_device(
-    owner_id: str,
-    device_id: str,
-    *,
-    db: Database | None = None,
-) -> bool:
+def revoke_web_session_device(owner_id: str, device_id: str, *, db: Database | None = None) -> bool:
     """按非秘密设备标识撤销用户自己的一个会话。"""
 
     normalized_owner  = _normalize_owner_id(owner_id)
@@ -297,9 +290,7 @@ def revoke_web_session_device(
     now = int(time.time())
     return bool(
         _resolve_auth_database(db).revoke_web_session_device(
-            normalized_owner,
-            normalized_device,
-            now=now,
+            normalized_owner, normalized_device, now=now
         )
     )
 
@@ -341,9 +332,7 @@ def _get_secret_key() -> str:
 
 
 def _encode_widget_token(
-    owner_id: str,
-    expires_seconds: int,
-    token_id: str,
+    owner_id: str, expires_seconds: int, token_id: str
 ) -> tuple[str, dict[str, Any]]:
     """签发固定声明的只读 Widget JWT，并返回实际载荷供仓储登记。"""
 
@@ -374,11 +363,7 @@ def generate_widget_token(
 
     configure_auth_database(db)
     token_id = secrets.token_urlsafe(24)
-    encoded, payload = _encode_widget_token(
-        owner_id,
-        expires_seconds,
-        token_id,
-    )
+    encoded, payload = _encode_widget_token(owner_id, expires_seconds, token_id)
     db.register_widget_token(
         token_id,
         str(payload["owner_id"]),
@@ -408,7 +393,7 @@ def verify_token(token: str, *, db: Database | None = None) -> dict[str, Any]:
         owner_id                = payload.get("owner_id")
         if not isinstance(owner_id, str) or not owner_id.strip():
             raise AuthError("Token missing owner_id")
-        if owner_id != owner_id.strip() or payload.get("sub") != owner_id:
+        if owner_id != _normalize_owner_id(owner_id) or payload.get("sub") != owner_id:
             raise AuthError("Token subject does not match owner_id")
         if payload.get("typ") != _TOKEN_TYPE:
             raise AuthError("Token has invalid type")

@@ -9,8 +9,8 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import keyed_path_lock
-from core.plugin_base import load_json, write_json
+from core.sdk.plugin_base import load_json, write_json
+from core.shared.atomic_store import keyed_path_lock
 
 from .markers import build_marker, normalize_emotion_tags
 from .models import MEDIA_ANALYSIS_PROMPT_VERSION, RenderedMedia, ResolvedMedia
@@ -26,9 +26,7 @@ def _render_cache_path(data_dir: Path) -> Path:
 
 
 def load_render_cache(
-    data_dir: Path,
-    *,
-    max_bytes: int = _RENDER_CACHE_MAX_BYTES,
+    data_dir: Path, *, max_bytes: int = _RENDER_CACHE_MAX_BYTES
 ) -> dict[str, Any]:
     cache_path = _render_cache_path(data_dir)
     byte_limit = max(0, int(max_bytes))
@@ -68,21 +66,11 @@ def _render_cache_entry_timestamp(item: tuple[str, Any]) -> tuple[float, str]:
 
 
 def _serialized_render_cache_size(cache: dict[str, Any]) -> int:
-    return len(
-        json.dumps(
-            cache,
-            ensure_ascii = False,
-            indent       = 2,
-            allow_nan    = False,
-        ).encode("utf-8")
-    )
+    return len(json.dumps(cache, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"))
 
 
 def _prune_render_cache(
-    cache: dict[str, Any],
-    *,
-    max_entries: int,
-    max_bytes: int,
+    cache: dict[str, Any], *, max_entries: int, max_bytes: int
 ) -> dict[str, Any]:
     items                         = cache.get("items")
     normalized_items              = dict(items) if isinstance(items, dict) else {}
@@ -131,11 +119,7 @@ def write_render_cache_entry(
         cache = load_render_cache(data_dir, max_bytes=max_bytes)
         items                      = cache.setdefault("items", {})
         items[resolved.media_hash] = cache_payload
-        bounded_cache              = _prune_render_cache(
-            cache,
-            max_entries = max_entries,
-            max_bytes   = max_bytes,
-        )
+        bounded_cache = _prune_render_cache(cache, max_entries=max_entries, max_bytes=max_bytes)
         write_json(_render_cache_path(data_dir), bounded_cache)
 
 

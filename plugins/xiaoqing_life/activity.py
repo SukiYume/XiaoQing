@@ -17,7 +17,6 @@ from . import dossier, resonance, stats, watch_requests
 from . import threads as thread_ops
 from . import works as works_mod
 from .config import LifeConfig
-from .days import DAY
 from .lifecycle import (
     add_interest_evidence,
     consolidate,
@@ -36,6 +35,7 @@ from .planner import HOT_SOURCE_WEIGHTS, Decision
 from .safety import normalize_for_match
 from .sources import deep
 from .sources.base import Fetcher, SourceItem
+from .stats import DAY
 from .stores import MAX_RECENT, LifeStore, new_id, queue_for_lookup
 from .video import VideoReader
 
@@ -162,10 +162,7 @@ MIN_TERM_VOICES = 2
 
 
 def learn(
-    store: LifeStore,
-    result: digest_mod.DigestResult,
-    episodes: list[dict[str, Any]],
-    now: float,
+    store: LifeStore, result: digest_mod.DigestResult, episodes: list[dict[str, Any]], now: float
 ) -> None:
     for term in result.terms:
         fresh = normalize_for_match(term.term) not in store.terms
@@ -202,8 +199,7 @@ def learn(
         )
     for row in episodes:
         if row.get("auto") or row.get("chat_topic"):
-            # 自动补的经历和顺着朋友们在聊的话题搜来的经历都不产生兴趣证据：后者是朋友的话题，
-            # 不是她自己挑的（生产里一个机器人群的话题把“QQ机器人”刷成了她的兴趣）。
+            # 只有自主选择的经历可以提供兴趣证据。
             continue
         delta   = FEELING_DELTA.get(row["feeling"], 0.0)
         aspects = row.get("aspects") or {}

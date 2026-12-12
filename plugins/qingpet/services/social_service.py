@@ -99,20 +99,12 @@ class SocialService:
             reward_text = (
                 f"访客获得{result.visitor_grant}金币，宠物主人获得{result.target_grant}金币"
             )
-        return (
-            True,
-            f"访问了{result.pet_name}，宠物亲密度+{result.intimacy_grant}；{reward_text}",
-        )
+        return (True, f"访问了{result.pet_name}，宠物亲密度+{result.intimacy_grant}；{reward_text}")
 
     # ──────────────────── 送礼 ────────────────────
 
     def gift_item(
-        self,
-        from_user_id: str,
-        to_user_id: str,
-        group_id: int,
-        item_id: str,
-        amount: int = 1,
+        self, from_user_id: str, to_user_id: str, group_id: int, item_id: str, amount: int = 1
     ) -> tuple[bool, str]:
         success, reason = self.db.gift_item_atomic(
             from_user_id,
@@ -180,11 +172,7 @@ class SocialService:
             return False, "留言内容不能超过200字"
 
         result = self.db.leave_message_atomic(
-            from_user_id,
-            to_user_id,
-            group_id,
-            message,
-            DAILY_LIMITS["message"],
+            from_user_id, to_user_id, group_id, message, DAILY_LIMITS["message"]
         )
         if result.success:
             return True, f"已给{result.pet_name}留言：{message}"
@@ -220,12 +208,7 @@ class SocialService:
     # ──────────────────── 小游戏 ──────────────────────────────────
 
     def play_rock_paper_scissors(
-        self,
-        user_id: str,
-        group_id: int,
-        player_choice: str,
-        *,
-        message_id: str | None = None,
+        self, user_id: str, group_id: int, player_choice: str, *, message_id: str | None = None
     ) -> tuple[bool, str]:
         """与宠物进行猜拳，并原子结算冷却和奖励。"""
         normalized = _RPS_CHOICES.get(player_choice)
@@ -286,17 +269,12 @@ class SocialService:
             f"{payload['result']}！",
         ]
         message = "\n".join(lines) + self._reward_suffix(
-            settlement,
-            offered_coins=bool(payload.get("offered_coins")),
+            settlement, offered_coins=bool(payload.get("offered_coins"))
         )
         return True, message
 
     def play_dice(
-        self,
-        user_id: str,
-        group_id: int,
-        *,
-        message_id: str | None = None,
+        self, user_id: str, group_id: int, *, message_id: str | None = None
     ) -> tuple[bool, str]:
         """与宠物掷骰子，并原子结算冷却和奖励。"""
         config = MINIGAME_CONFIG["dice"]
@@ -348,18 +326,12 @@ class SocialService:
             f"{payload['result']}！",
         ]
         message = "\n".join(lines) + self._reward_suffix(
-            settlement,
-            offered_coins=bool(payload.get("offered_coins")),
+            settlement, offered_coins=bool(payload.get("offered_coins"))
         )
         return True, message
 
     def race_pet(
-        self,
-        user_id: str,
-        target_user_id: str,
-        group_id: int,
-        *,
-        message_id: str | None = None,
+        self, user_id: str, target_user_id: str, group_id: int, *, message_id: str | None = None
     ) -> tuple[bool, str]:
         """让两只宠物赛跑，并原子结算精力、冷却和奖励。"""
         if user_id == target_user_id:
@@ -393,10 +365,7 @@ class SocialService:
                 requested_coins = coins,
                 experience      = exp,
                 energy_cost     = energy_cost,
-                payload         = {
-                    "result"       : outcome_key,
-                    "offered_coins": coins > 0,
-                },
+                payload         = {"result": outcome_key, "offered_coins": coins > 0},
             )
 
         settlement = self.db.settle_minigame_atomic(
@@ -405,11 +374,7 @@ class SocialService:
             "race",
             opponent_user_id = target_user_id,
             reference_id     = self._minigame_reference(
-                "race",
-                user_id,
-                group_id,
-                opponent_user_id = target_user_id,
-                message_id       = message_id,
+                "race", user_id, group_id, opponent_user_id=target_user_id, message_id=message_id
             ),
             cooldown_seconds = int(config["cooldown"]),
             minimum_energy   = int(config["energy_cost"]),
@@ -430,10 +395,7 @@ class SocialService:
             f"🏃 宠物赛跑\n\n"
             f"{settlement.pet_name} 🆚 {settlement.opponent_pet_name}\n\n"
             f"{outcome_text}"
-        ) + self._reward_suffix(
-            settlement,
-            offered_coins=bool(payload.get("offered_coins")),
-        )
+        ) + self._reward_suffix(settlement, offered_coins=bool(payload.get("offered_coins")))
         return True, message
 
     # ──────────────────── 展示会结算 ────────────────────

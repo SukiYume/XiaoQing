@@ -7,24 +7,23 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from core.log import LogEvent
-from core.plugin_base import config_int
+from core.sdk.address import is_group_scope, is_private_scope
+from core.sdk.plugin_base import config_int
+from core.shared.log import LogEvent
 
 PLUGIN_NAME = "xiaoqing_companion"
 
 log = logging.getLogger(__name__)
 
-# 账本范围：私聊 u<QQ号>、群 g<群号>，和 xiaoqing_memory 的范围写法相同；账本没有 global。
-_SCOPE_RE = re.compile(r"^[gu][1-9][0-9]{0,19}$")
+# 账本范围：私聊和群聊各自使用会话范围，和 xiaoqing_memory 的范围写法相同；账本没有 global。
 
 
 def valid_scope(value: Any) -> bool:
-    return isinstance(value, str) and _SCOPE_RE.fullmatch(value) is not None
+    return is_private_scope(value) or is_group_scope(value)
 
 
 @dataclass(frozen=True, slots=True)

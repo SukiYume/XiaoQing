@@ -11,7 +11,7 @@ from pathlib import Path
 
 import aiohttp
 
-from core.atomic_store import protect_directory
+from core.shared.atomic_store import protect_directory
 
 from .client import (
     BridgeError,

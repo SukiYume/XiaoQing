@@ -11,11 +11,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import tests.helpers.codex_test_support as _fixture_support
-from core.interfaces import PluginPrincipal
-from core.message import PluginRequest
-from core.router import command_access
+from core.sdk.interfaces import PluginPrincipal
+from core.sdk.message import PluginRequest
+from core.sdk.router import command_access
 from plugins.codex import main as codex_main
 from plugins.codex.runner import ProcessTreeTerminationResult
+from tests.helpers import private_scope
+from tests.helpers.assertions import message_parts
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.codex_test_support import (
     FakeRunner,
@@ -23,12 +25,13 @@ from tests.helpers.codex_test_support import (
     install_fake_manager,
     wait_manager_idle,
 )
-from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers.codex_test_support import fake_codex_context as fake_codex_context
+from tests.helpers.plugin_manager_test_support import shipped_commands
 
 reset_codex_manager = _fixture_support.reset_codex_manager
 
 
-def test_codex_manifest_restricts_every_command_to_admins() -> None:
+def test_codex_manifest_restricts_every_command_to_admins():
     member = PluginPrincipal(kind="user", user_id=1, is_private=True)
     commands = shipped_commands("codex", codex_main.handle)
     assert commands and all(
@@ -36,10 +39,8 @@ def test_codex_manifest_restricts_every_command_to_admins() -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_create_session_rejects_cwd_outside_allowed_roots(tmp_path: Path):
-    context = codex_context(tmp_path)
-    runner  = FakeRunner()
+async def test_create_session_rejects_cwd_outside_allowed_roots(context, tmp_path):
+    runner = FakeRunner()
     install_fake_manager(context, runner)
     outside = tmp_path.parent / "outside-codex-test"
     outside.mkdir(exist_ok=True)
@@ -54,9 +55,7 @@ async def test_create_session_rejects_cwd_outside_allowed_roots(tmp_path: Path):
     assert "不在允许范围" in str(result)
 
 
-@pytest.mark.asyncio
-async def test_enqueue_history_failure_rolls_back_without_orphan_job(tmp_path: Path) -> None:
-    context = codex_context(tmp_path)
+async def test_enqueue_history_failure_rolls_back_without_orphan_job(context):
     runner  = FakeRunner()
     manager = install_fake_manager(context, runner)
     await manager.create_session("aaa", None, user_id=1, group_id=None)
@@ -66,14 +65,10 @@ async def test_enqueue_history_failure_rolls_back_without_orphan_job(tmp_path: P
     history_path.rename(saved_path)
     history_path.mkdir()
     response = await manager.enqueue(
-        "aaa",
-        "must not run",
-        user_id  = 1,
-        group_id = None,
-        context  = context,
+        "aaa", "must not run", user_id=1, group_id=None, context=context
     )
 
-    assert "未加入执行队列" in response
+    assert response.state == "error"
     assert manager.sessions["aaa"].total_jobs == 0
     assert not manager.queues.get("aaa")
     assert manager.running == {}
@@ -88,9 +83,7 @@ async def test_enqueue_history_failure_rolls_back_without_orphan_job(tmp_path: P
     assert manager.sessions["aaa"].total_jobs == 1
 
 
-@pytest.mark.asyncio
-async def test_private_job_result_stays_private_when_session_created_in_group(tmp_path: Path):
-    context = codex_context(tmp_path)
+async def test_private_job_result_stays_private_when_session_created_in_group(context):
     runner = FakeRunner(result_text="private reply")
     manager = install_fake_manager(context, runner)
 
@@ -108,14 +101,13 @@ async def test_private_job_result_stays_private_when_session_created_in_group(tm
 
     assert context.send_action.await_count == 1
     action = context.send_action.await_args.args[0]
-    assert action["action"] == "send_private_msg"
-    assert action["params"]["user_id"] == 1
-    assert "group_id" not in action["params"]
-    assert "private reply" in str(action["params"]["message"])
+    assert (action.kind, action.target.kind) == ("send_message", "private")
+    assert action.target.user_id == "1"
+    assert action.target.group_id is None
+    assert "private reply" in str(message_parts(action))
 
 
-@pytest.mark.asyncio
-async def test_labels_execute_in_parallel_and_respect_each_queue_limit(tmp_path: Path):
+async def test_labels_execute_in_parallel_and_respect_each_queue_limit(tmp_path):
     context = codex_context(tmp_path, per_session_queue_limit=1)
     runner  = FakeRunner()
     manager = install_fake_manager(context, runner)
@@ -126,7 +118,7 @@ async def test_labels_execute_in_parallel_and_respect_each_queue_limit(tmp_path:
     assert {label for label, _, _ in runner.calls} == {"aaa", "bbb"}
     await manager.enqueue("aaa", "second", user_id=1, group_id=2, context=context)
     refused = await manager.enqueue("aaa", "overflow", user_id=1, group_id=2, context=context)
-    assert "队列上限" in refused and len(runner.calls) == 2
+    assert refused.state == "error" and len(runner.calls) == 2
     runner.release.set()
     await wait_manager_idle(manager)
     assert [prompt for label, prompt, _ in runner.calls if label == "aaa"] == [
@@ -136,9 +128,7 @@ async def test_labels_execute_in_parallel_and_respect_each_queue_limit(tmp_path:
     assert context.send_action.await_count == 3
 
 
-@pytest.mark.asyncio
-async def test_delivery_failure_does_not_stop_same_label_queue(tmp_path: Path) -> None:
-    context = codex_context(tmp_path)
+async def test_delivery_failure_does_not_stop_same_label_queue(context):
     context.send_action = AsyncMock(side_effect=[OSError("private delivery detail"), None])
     runner  = FakeRunner()
     manager = install_fake_manager(context, runner)
@@ -152,12 +142,7 @@ async def test_delivery_failure_does_not_stop_same_label_queue(tmp_path: Path) -
     assert context.send_action.await_count == 2
 
 
-@pytest.mark.asyncio
-async def test_cancel_while_waiting_for_global_slot_never_spawns(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    context = codex_context(tmp_path)
+async def test_cancel_while_waiting_for_global_slot_never_spawns(context, tmp_path, monkeypatch):
     (tmp_path / "default-cwd").mkdir(parents=True)
     manager = install_fake_manager(context)
     await manager.create_session("race", None, user_id=1, group_id=2)
@@ -167,13 +152,7 @@ async def test_cancel_while_waiting_for_global_slot_never_spawns(
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
 
     try:
-        await manager.enqueue(
-            "race",
-            "must not spawn",
-            user_id  = 1,
-            group_id = 2,
-            context  = context,
-        )
+        await manager.enqueue("race", "must not spawn", user_id=1, group_id=2, context=context)
         await wait_until(lambda: "race" in manager.running)
         job = manager.running["race"]
 
@@ -183,19 +162,14 @@ async def test_cancel_while_waiting_for_global_slot_never_spawns(
         for _ in range(manager.config.max_parallel_jobs):
             manager.global_sem.release()
 
-    assert "已取消" in response
+    assert response.state == "completed"
     spawn.assert_not_awaited()
     assert job.status == "cancelled"
     assert job.finished_event.is_set()
     assert manager.running == {}
 
 
-@pytest.mark.asyncio
-async def test_cancel_during_spawn_never_sends_prompt(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    context = codex_context(tmp_path)
+async def test_cancel_during_spawn_never_sends_prompt(context, tmp_path, monkeypatch):
     (tmp_path / "default-cwd").mkdir(parents=True)
     manager = install_fake_manager(context)
     await manager.create_session("race", None, user_id=1, group_id=2)
@@ -230,7 +204,7 @@ async def test_cancel_during_spawn_never_sends_prompt(
     response = await asyncio.wait_for(cancel_task, timeout=2)
     await wait_manager_idle(manager)
 
-    assert "已取消" in response
+    assert response.state == "completed"
     process.stdin.write.assert_not_called()
     assert job.status == "cancelled"
     assert job.result is not None and job.result.cancelled is True
@@ -252,9 +226,7 @@ async def test_cancel_during_spawn_never_sends_prompt(
     assert assistant_events[0]["cancelled"] is True
 
 
-@pytest.mark.asyncio
-async def test_command_and_agent_return_images_to_their_own_callers(tmp_path):
-    context = codex_context(tmp_path)
+async def test_command_and_agent_return_images_to_their_own_callers(context):
     runner = FakeRunner(result_text="成图", artifact_name="chart.png")
     manager = install_fake_manager(context, runner)
     group   = {"user_id": 1, "group_id": 2}
@@ -263,10 +235,12 @@ async def test_command_and_agent_return_images_to_their_own_callers(tmp_path):
     await wait_manager_idle(manager)
     (sent,) = context.send_action.await_args_list
     action = sent.args[0]
-    assert action["params"]["group_id"] == 2
-    assert any(segment["type"] == "image" for segment in action["params"]["message"])
+    assert action.target.group_id == "2"
+    assert any(segment["type"] == "image" for segment in message_parts(action))
 
-    request = {"session": "agent-u1", "prompt": "画图"}
+    context.principal = PluginPrincipal(kind="user", user_id=1, is_private=True)
+    label   = codex_main.agent_session_label(context.principal.scope)
+    request = {"prompt": "画图", "timeout_seconds": 60}
     pending = await codex_main.agent_task_service(request, context)
     assert isinstance(pending, asyncio.Task)
     reply = await pending
@@ -275,28 +249,26 @@ async def test_command_and_agent_return_images_to_their_own_callers(tmp_path):
     assert Path(image).is_file()
     context.send_action.assert_awaited_once_with(action)
 
-    await manager.delete_session("agent-u1")
+    await manager.delete_session(label)
     again = await codex_main.agent_task_service(request, context)
     assert (await again)["status"] == "done"
     manager.output_dir.mkdir(exist_ok=True)
-    (manager.output_dir / "codex-agent-u1-job-0002-x.txt").write_text("归档", encoding="utf-8")
-    await codex_main.forget("u1", context)
-    await codex_main.forget("u1", context)
+    (manager.output_dir / f"codex-{label}-job-0002-x.txt").write_text("归档", encoding="utf-8")
+    await codex_main.forget(private_scope(1), context)
+    await codex_main.forget(private_scope(1), context)
     for path in context.data_dir.rglob("*"):
-        assert "agent-u1" not in path.name
+        assert label not in path.name
         if path.is_file():
-            assert b"agent-u1" not in path.read_bytes()
+            assert label.encode() not in path.read_bytes()
     assert (context.data_dir / "session" / "aaa" / "images" / "job-0001-01.png").is_file()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["timeout", "cancel"])
-async def test_agent_interruption_releases_the_session(tmp_path, stop):
-    context = codex_context(tmp_path)
+async def test_agent_interruption_releases_the_session(context, stop):
     runner  = FakeRunner()
     manager = install_fake_manager(context, runner)
+    context.principal = PluginPrincipal(kind="user", user_id=1, is_private=True)
     request = {
-        "session"        : "agent-u1",
         "prompt"         : "block",
         "timeout_seconds": 0.2 if stop == "timeout" else 30,
     }
@@ -315,7 +287,6 @@ async def test_agent_interruption_releases_the_session(tmp_path, stop):
     context.send_action.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_queue_controls_and_restart_recover_only_valid_sessions(tmp_path):
     from tests.helpers.assertions import text_segments_text
 
@@ -344,9 +315,8 @@ async def test_queue_controls_and_restart_recover_only_valid_sessions(tmp_path):
     assert "已有上下文" in await command("list")
     await manager.shutdown()
 
-    # 模拟旧版备份和断电截断的主文件，重启后用有效记录续接原来的上下文。
+    # 模拟有效备份和断电截断的主文件，重启后用有效记录续接原来的上下文。
     state = json.loads(manager.sessions_path.read_text(encoding="utf-8"))
-    state.pop("schema_version")
     state["sessions"]["foreign"] = {"label": "foreign", "cwd": str(tmp_path.parent)}
     manager.sessions_path.with_suffix(".json.bak").write_text(json.dumps(state), encoding="utf-8")
     manager.sessions_path.write_bytes(b"{")
@@ -361,7 +331,6 @@ async def test_queue_controls_and_restart_recover_only_valid_sessions(tmp_path):
     assert "还没有" in await command("status")
 
 
-@pytest.mark.asyncio
 async def test_retention_reclaims_finished_files_and_preserves_active_work(tmp_path):
     import os
 

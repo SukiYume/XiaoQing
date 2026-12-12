@@ -18,7 +18,7 @@ from ..auth import (
     revoke_web_session,
     revoke_web_session_device,
 )
-from ..deps import SESSION_COOKIE_NAME, get_current_session, get_current_user, get_db
+from ..deps import SESSION_COOKIE_NAME, data_owner, get_current_session, get_current_user, get_db
 from ..services.demo_space import DemoCapacityError, create_demo_session, purge_demo_owner
 
 router = APIRouter()
@@ -35,7 +35,7 @@ def _session_payload(session: WebSession) -> dict[str, object]:
     """序列化会话启动所需的非秘密字段。"""
 
     return {
-        "owner_id"  : session.owner_id,
+        "owner_id"  : data_owner(session.owner_id),
         "expires_at": int(session.expires_at),
         "csrf_token": session.csrf_token,
         "demo"      : session.demo,
@@ -76,19 +76,11 @@ def _set_session_cookie(response: Response, session: WebSession) -> None:
 
 
 def _create_cookie_session(
-    response: Response,
-    owner_id: str,
-    *,
-    expires_seconds: int,
-    demo: bool = False,
+    response: Response, owner_id: str, *, expires_seconds: int, demo: bool = False
 ) -> WebSession:
     """原子建立服务端会话和 Cookie；Cookie 写入失败时撤销持久会话。"""
 
-    session = create_web_session(
-        owner_id,
-        expires_seconds = expires_seconds,
-        demo            = demo,
-    )
+    session = create_web_session(owner_id, expires_seconds=expires_seconds, demo=demo)
     try:
         _set_session_cookie(response, session)
     except Exception:
@@ -99,28 +91,24 @@ def _create_cookie_session(
 
 @router.post("/auth/exchange")
 def exchange_login_code(
-    body: LoginExchangeRequest,
-    response: Response,
+    body: LoginExchangeRequest, response: Response, db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """原子消费私聊登录码，并交换为服务端浏览器会话。"""
 
     try:
-        owner_id = consume_login_code(body.code)
+        with db.transaction(immediate=True):
+            owner_id = consume_login_code(body.code, db=db)
+            session = _create_cookie_session(
+                response, owner_id, expires_seconds=PendoConfig.WEB_SESSION_EXPIRE_SECONDS
+            )
     except AuthError as exc:
         raise HTTPException(status_code=401, detail=exc.message) from exc
-    session = _create_cookie_session(
-        response,
-        owner_id,
-        expires_seconds=PendoConfig.WEB_SESSION_EXPIRE_SECONDS,
-    )
     return {"ok": True, "data": _session_payload(session), "message": ""}
 
 
 @router.post("/auth/demo")
 def create_demo_auth(
-    request: Request,
-    response: Response,
-    db: Database = Depends(get_db),
+    request: Request, response: Response, db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """在演示容量允许时创建临时数据空间及不超期的浏览器会话。"""
 
@@ -138,8 +126,7 @@ def create_demo_auth(
             response,
             owner_id,
             expires_seconds=min(
-                PendoConfig.WEB_SESSION_EXPIRE_SECONDS,
-                PendoConfig.WEB_DEMO_EXPIRE_HOURS * 60 * 60,
+                PendoConfig.WEB_SESSION_EXPIRE_SECONDS, PendoConfig.WEB_DEMO_EXPIRE_HOURS * 60 * 60
             ),
             demo=True,
         )
@@ -150,18 +137,14 @@ def create_demo_auth(
 
 
 @router.get("/auth/session")
-def get_auth_session(
-    session: WebSession = Depends(get_current_session),
-) -> dict[str, object]:
+def get_auth_session(session: WebSession = Depends(get_current_session)) -> dict[str, object]:
     """返回应用启动所需的当前浏览器会话元数据。"""
 
     return {"ok": True, "data": _session_payload(session), "message": ""}
 
 
 @router.get("/auth/sessions")
-def get_auth_sessions(
-    session: WebSession = Depends(get_current_session),
-) -> dict[str, object]:
+def get_auth_sessions(session: WebSession = Depends(get_current_session)) -> dict[str, object]:
     """列出当前所有者的脱敏设备会话，不暴露任何凭据。"""
 
     sessions = list_web_sessions(session.owner_id)
@@ -180,7 +163,7 @@ def revoke_auth_session(
 ) -> dict[str, object]:
     """在 Cookie 与 CSRF 校验后撤销当前所有者的指定设备会话。"""
 
-    if not revoke_web_session_device(owner_id, device_id):
+    if not revoke_web_session_device(session.owner_id, device_id):
         raise HTTPException(status_code=404, detail="Session device was not found")
     return {"ok": True, "data": {"current": device_id == session.device_id}, "message": ""}
 

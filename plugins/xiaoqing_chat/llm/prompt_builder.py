@@ -9,10 +9,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from core.plugin_base import resolve_bot_name
+from core.sdk.plugin_base import resolve_bot_name
 
 from ..chat_event import is_bare_name_call
 from ..config.config import PersonalityConfig
+from ..life.schedule import describe_now, format_local
 from ..memory.memory import StoredMessage, is_conversation_reply
 from ..message_parts import (
     build_text_message_parts,
@@ -21,7 +22,6 @@ from ..message_parts import (
     render_stored_message,
 )
 from ..persona import SCOPE_CHAT
-from ..utils.wall_clock import describe_now, format_local
 from .communication_constraints import (
     explicit_output_allocation,
     extract_local_term_definitions,
@@ -79,14 +79,12 @@ _UNDERSTANDING_DIRECTIVE = (
 )
 
 _OUTBOUND_MEDIA_MARKER_DIRECTIVE = (
-    "出站媒体格式：有助于表达时可添加一个 `[想发表情:简短描述]`、"
-    "`[想发QQ表情:简短描述]` 或 `[想发图片:简短描述]`，描述最多 12 字。"
-    "每条回复最多一个；候选库没有合适素材时省略。"
-    "`[图片：...]`、`[表情包：...]` 和 `[QQ表情：...]` 用于入站摘要，不用于生成附件。"
+    "有助于表达时可添加一个 `[想发表情:简短描述]`{builtin} 或 `[想发图片:简短描述]`，描述最多 12 字。"
+    "每条回复最多一个。候选库没有合适素材时省略。"
+    "聊天记录中的图片与表情摘要仅供理解。"
 )
-# 这一轮不发表情：聊天记录里那些 `[…]` 是别人发的图和表情读出来的摘要，不是打字的写法。
 _NO_MEDIA_DIRECTIVE = (
-    "这一条只发文字。聊天记录里的 `[图片：...]`、`[表情包：...]` 和 `[QQ表情：...]` 是读出来的摘要，"
+    "这一条只发文字。聊天记录里的 `[图片：...]`、`[表情包：...]` 是读出来的摘要，"
     "回复里不写这类方括号，也不把表情的名字当成字打在句尾。"
 )
 
@@ -117,8 +115,7 @@ def _render_message_content_for_prompt(message: StoredMessage) -> str:
 
 
 def _render_current_turn_content(
-    current_text: str,
-    current_parts: Sequence[dict[str, Any]] | None,
+    current_text: str, current_parts: Sequence[dict[str, Any]] | None
 ) -> str:
     parts = normalize_message_parts(current_parts) or _current_turn_fallback_parts(current_text)
     if parts:
@@ -169,7 +166,7 @@ def _current_turn_fallback_parts(current_text: str) -> tuple[dict[str, Any], ...
         elif media_type == "表情包":
             parts.append({"kind": "emoji", "marker": marker, "description": label})
         else:
-            parts.append({"kind": "qq_face", "marker": marker, "label": label})
+            parts.append({"kind": "builtin_sticker", "marker": marker, "label": label})
         cursor = match.end()
     suffix = text[cursor:].strip()
     if suffix:
@@ -197,11 +194,12 @@ def _media_marker_for_current_turn(part: dict[str, Any]) -> str:
     if kind == "emoji":
         description = str(part.get("description", "") or "").strip() or "一张表情包"
         return f"[表情包：{description}]"
-    if kind == "qq_face":
+    if kind == "builtin_sticker":
         label = (
-            str(part.get("label", "") or part.get("description", "") or "").strip() or "一个QQ表情"
+            str(part.get("label", "") or part.get("description", "") or "").strip()
+            or "一个内置表情"
         )
-        return f"[QQ表情：{label}]"
+        return f"[内置表情：{label}]"
     return ""
 
 
@@ -225,10 +223,7 @@ def _marker_scene(marker: str) -> str:
 
 
 def _media_only_target_block(
-    *,
-    sender: str,
-    media_kinds: Sequence[str],
-    media_markers: Sequence[str],
+    *, sender: str, media_kinds: Sequence[str], media_markers: Sequence[str]
 ) -> str:
     kind_set = set(media_kinds)
     if kind_set == {"emoji"}:
@@ -246,8 +241,7 @@ def _media_only_target_block(
             "",
         )
         scene = next(
-            (scene for scene in (_marker_scene(marker) for marker in media_markers) if scene),
-            "",
+            (scene for scene in (_marker_scene(marker) for marker in media_markers) if scene), ""
         )
         scene_text = f"；画面：{scene}" if scene else ""
         if speech:
@@ -262,14 +256,14 @@ def _media_only_target_block(
             )
         if labels:
             return f"现在{sender}用表情包表达一个反应：{labels}。请结合上下文接住这个反应"
-    if kind_set == {"qq_face"}:
+    if kind_set == {"builtin_sticker"}:
         labels = "、".join(
             label
             for label in (_marker_label_for_prompt(marker) for marker in media_markers)
             if label
         )
         if labels:
-            return f"现在{sender}用 QQ 表情表达一个反应：{labels}。请结合上下文接住这个反应"
+            return f"现在{sender}用内置表情表达一个反应：{labels}。请结合上下文接住这个反应"
     return ""
 
 
@@ -442,16 +436,14 @@ def _current_turn_target_block(
         media_noun = "图片"
     elif kind_set == {"emoji"}:
         media_noun = "表情包"
-    elif kind_set == {"qq_face"}:
-        media_noun = "QQ表情"
+    elif kind_set == {"builtin_sticker"}:
+        media_noun = "内置表情"
     else:
         media_noun = "内容"
 
     if has_media and not has_text:
         media_only_block = _media_only_target_block(
-            sender        = sender,
-            media_kinds   = media_kinds,
-            media_markers = media_markers,
+            sender=sender, media_kinds=media_kinds, media_markers=media_markers
         )
         if media_only_block:
             return media_only_block + "。引起了你的注意"
@@ -533,22 +525,16 @@ def build_dialogue_prompt(
     return "\n".join(lines).strip()
 
 
-def _has_readable_media(message: StoredMessage) -> bool:
-    return any(media_part_is_readable(part) for part in message.parts)
-
-
 def build_recent_media_block(
-    history: Sequence[StoredMessage],
-    *,
-    bot_name: str,
-    dialogue: str,
-    max_items: int = 3,
+    history: Sequence[StoredMessage], *, bot_name: str, dialogue: str, max_items: int = 3
 ) -> str:
     """对话窗口截短或丢掉的近期图片，完整保留读出的画面和文字，供后续追问引用。"""
 
     kept: list[StoredMessage] = []
     for message in reversed(list(history)):
-        if message.role != "user" or not _has_readable_media(message):
+        if message.role != "user" or not any(
+            media_part_is_readable(part) for part in message.parts
+        ):
             continue
         text = _render_message_content_for_prompt(message)
         if not text or text in dialogue:
@@ -603,7 +589,7 @@ def _persona_section(
 ) -> str:
     """人设块：人设卡里的人物事实，加上可创作日常和必须依证据的现实信息边界。"""
 
-    lines = ["角色事实与边界", f"- 场景：正在参与一场 QQ {channel}"]
+    lines = ["角色事实与边界", f"- 场景：正在参与一场{channel}"]
     if facts:
         lines.append(facts)
     if state_text:
@@ -646,11 +632,17 @@ def _system_prompt(
 ) -> str:
     # 表情和图片只在这一轮给了可发素材时才提：每轮都摆着标记的写法，她会句句想带一个。
     offers_media = bool(media_candidates.strip())
-    sections     = [
+    builtin      = "、`[想发内置表情:简短描述]`" if "- 内置表情：" in media_candidates else ""
+    directive    = (
+        _OUTBOUND_MEDIA_MARKER_DIRECTIVE.format(builtin=builtin)
+        if offers_media
+        else _NO_MEDIA_DIRECTIVE
+    )
+    sections = [
         persona,
         _DEFAULT_REPLYER_SYSTEM.strip(),
         _UNDERSTANDING_DIRECTIVE.strip(),
-        _OUTBOUND_MEDIA_MARKER_DIRECTIVE.strip() if offers_media else _NO_MEDIA_DIRECTIVE,
+        directive.strip(),
         media_candidates.strip(),
         "不辱骂、不人身攻击、不恶意挑衅。" if personality.polite_guardrail else "",
         output_allocation_instruction(current_text),

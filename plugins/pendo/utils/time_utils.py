@@ -11,8 +11,8 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, Protocol, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from core.log import LogEvent
-from core.plugin_base import run_sync
+from core.sdk.plugin_base import run_sync
+from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 
@@ -20,12 +20,8 @@ log = logging.getLogger(__name__)
 
 CN_WEEKDAYS: Final[tuple[str, ...]] = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
-_COMMON_STORAGE_DATETIME_FIELDS: Final = (
-    "created_at",
-    "updated_at",
-    "deleted_at",
-)
-_ITEM_STORAGE_DATETIME_FIELDS: Final = {
+_COMMON_STORAGE_DATETIME_FIELDS: Final = ("created_at", "updated_at", "deleted_at")
+_ITEM_STORAGE_DATETIME_FIELDS  : Final = {
     "event" : ("start_time", "end_time"),
     "task"  : ("deadline_at", "completed_at", "cancelled_at"),
     "note"  : ("last_viewed",),
@@ -52,10 +48,7 @@ class TimezoneHelper:
     DEFAULT_TZ = ZoneInfo(PendoConfig.DEFAULT_TIMEZONE)
 
     @staticmethod
-    def get_user_timezone(
-        user_id: str,
-        db: UserTimezoneSettingsReader | None = None,
-    ) -> ZoneInfo:
+    def get_user_timezone(user_id: str, db: UserTimezoneSettingsReader | None = None) -> ZoneInfo:
         """获取用户时区"""
         if db:
             try:
@@ -144,8 +137,7 @@ def iso_week_key(day: date) -> str:
 
 
 def now_in_timezone(
-    user_id: str | None                   = None,
-    db: UserTimezoneSettingsReader | None = None,
+    user_id: str | None = None, db: UserTimezoneSettingsReader | None = None
 ) -> datetime:
     """获取用户时区的当前时间"""
     if user_id and db:
@@ -155,11 +147,7 @@ def now_in_timezone(
     return TimezoneHelper.now(tz)
 
 
-def resolve_source_wall_time(
-    parsed: datetime,
-    field_name: str,
-    source_zone: ZoneInfo,
-) -> datetime:
+def resolve_source_wall_time(parsed: datetime, field_name: str, source_zone: ZoneInfo) -> datetime:
     """Attach a source zone only when a wall time maps to one real instant.
 
     A naive value during a DST gap has no real instant. One during a fold has
@@ -186,11 +174,7 @@ def resolve_source_wall_time(
 
 
 def normalize_datetime_for_storage(
-    value: object,
-    field_name: str,
-    source_zone: ZoneInfo,
-    *,
-    timespec: str = "seconds",
+    value: object, field_name: str, source_zone: ZoneInfo, *, timespec: str = "seconds"
 ) -> str:
     """Convert an ISO datetime or explicit wall time to a UTC-aware ISO value."""
 
@@ -254,8 +238,7 @@ def require_canonical_utc_storage(payload: dict[str, Any]) -> None:
 
 
 def normalize_item_datetimes_for_storage(
-    payload: dict[str, Any],
-    user_timezone: ZoneInfo,
+    payload: dict[str, Any], user_timezone: ZoneInfo
 ) -> dict[str, Any]:
     """Normalize every datetime in one item payload to canonical UTC text.
 
@@ -279,19 +262,13 @@ def normalize_item_datetimes_for_storage(
         value = normalized.get(field_name)
         if value not in (None, ""):
             normalized[field_name] = normalize_datetime_for_storage(
-                value,
-                field_name,
-                user_timezone,
+                value, field_name, user_timezone
             )
 
     for field_name in _ITEM_STORAGE_DATETIME_FIELDS.get(item_type, ()):
         value = normalized.get(field_name)
         if value not in (None, ""):
-            normalized[field_name] = normalize_datetime_for_storage(
-                value,
-                field_name,
-                source_zone,
-            )
+            normalized[field_name] = normalize_datetime_for_storage(value, field_name, source_zone)
 
     if "remind_times" in normalized:
         values = normalized.get("remind_times")
@@ -306,25 +283,18 @@ def normalize_item_datetimes_for_storage(
 
 
 def normalize_event_collection_datetimes_for_storage(
-    payload: dict[str, Any],
-    user_timezone: ZoneInfo,
+    payload: dict[str, Any], user_timezone: ZoneInfo
 ) -> dict[str, Any]:
     """Apply the event timestamp contract to a collection header."""
 
     had_type   = "type" in payload
-    normalized = normalize_item_datetimes_for_storage(
-        {**payload, "type": "event"},
-        user_timezone,
-    )
+    normalized = normalize_item_datetimes_for_storage({**payload, "type": "event"}, user_timezone)
     if not had_type:
         normalized.pop("type", None)
     return normalized
 
 
-async def get_user_local_wall_time(
-    user_id: str,
-    db: UserTimezoneSettingsReader,
-) -> datetime:
+async def get_user_local_wall_time(user_id: str, db: UserTimezoneSettingsReader) -> datetime:
     """在线程池读取用户时区，并返回供日期规则使用的朴素墙钟时间。"""
 
     current = cast(datetime, await run_sync(now_in_timezone, user_id, db))
@@ -342,9 +312,7 @@ def get_user_now_from_settings(settings: dict[str, Any], current_utc: datetime) 
 
 
 def parse_and_localize(
-    dt_str: str,
-    user_id: str | None                   = None,
-    db: UserTimezoneSettingsReader | None = None,
+    dt_str: str, user_id: str | None = None, db: UserTimezoneSettingsReader | None = None
 ) -> datetime:
     """解析时间字符串并本地化"""
     if user_id and db:
@@ -470,9 +438,7 @@ def _parse_structured_time_range(text: str) -> tuple[datetime, datetime] | None:
 
 
 def _parse_time_range_core(
-    time_range: str,
-    now: datetime | None = None,
-    strict: bool         = False,
+    time_range: str, now: datetime | None = None, strict: bool = False
 ) -> tuple[datetime, datetime]:
     """核心时间范围解析，返回 (start_dt, end_dt)；空输入按“今天”处理。
 

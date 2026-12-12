@@ -16,7 +16,7 @@ class MediaPayloadTooLarge(ValueError):
 
 
 MEDIA_ANALYSIS_PROMPT_VERSION = 8
-SUPPORTED_MEDIA_TYPES         = frozenset({"image", "mface", "face"})
+SUPPORTED_MEDIA_TYPES         = frozenset({"image", "sticker", "emoji"})
 
 
 SUPPORTED_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})

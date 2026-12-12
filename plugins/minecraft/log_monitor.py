@@ -11,8 +11,8 @@ from enum import Enum
 from pathlib import Path
 from typing import BinaryIO
 
-from core.atomic_store import AtomicJsonStore
-from core.log import LogEvent
+from core.shared.atomic_store import AtomicJsonStore
+from core.shared.log import LogEvent
 
 log = logging.getLogger(__name__)
 
@@ -123,11 +123,7 @@ class LogMonitor:
         if self.state_path is None:
             return
         AtomicJsonStore(self.state_path).write(
-            {
-                "version"      : 1,
-                "position"     : position,
-                "file_identity": file_identity,
-            }
+            {"version": 1, "position": position, "file_identity": file_identity}
         )
 
     def initialize(self) -> bool:
@@ -138,8 +134,7 @@ class LogMonitor:
                 stat = os.fstat(file.fileno())
             file_identity  = self._identity(stat)
             saved_position = self._load_saved_position(
-                file_identity = file_identity,
-                current_size  = stat.st_size,
+                file_identity=file_identity, current_size=stat.st_size
             )
             self._last_position = stat.st_size if saved_position is None else saved_position
             self._file_identity = file_identity
@@ -180,11 +175,7 @@ class LogMonitor:
         return count
 
     def _bounded_read_start(
-        self,
-        file: BinaryIO,
-        *,
-        read_position: int,
-        current_size: int,
+        self, file: BinaryIO, *, read_position: int, current_size: int
     ) -> tuple[int, int, int | None]:
         if current_size - read_position <= self.MAX_READ_BYTES:
             return read_position, 0, 0
@@ -195,10 +186,7 @@ class LogMonitor:
 
     @staticmethod
     def _drop_partial_prefix(
-        file: BinaryIO,
-        *,
-        read_start: int,
-        content: bytes,
+        file: BinaryIO, *, read_start: int, content: bytes
     ) -> tuple[bytes, int]:
         if read_start <= 0 or not content:
             return content, 0
@@ -229,41 +217,24 @@ class LogMonitor:
             if rotated:
                 log.info(LogEvent("log_monitor.rotated"))
             if current_size == read_position:
-                return _ReadWindow(
-                    b"",
-                    cursor_before,
-                    current_size,
-                    current_identity,
-                )
+                return _ReadWindow(b"", cursor_before, current_size, current_identity)
 
             read_start, skipped_bytes, skipped_lines = self._bounded_read_start(
-                file,
-                read_position = read_position,
-                current_size  = current_size,
+                file, read_position=read_position, current_size=current_size
             )
             file.seek(read_start)
             content = file.read(current_size - read_start)
             content, prefix_bytes = self._drop_partial_prefix(
-                file,
-                read_start = read_start,
-                content    = content,
+                file, read_start=read_start, content=content
             )
             if prefix_bytes:
                 skipped_bytes += prefix_bytes
                 if skipped_lines is not None:
                     skipped_lines += 1
             content_start = read_start + prefix_bytes
-            content, cursor_after = self._keep_complete_lines(
-                content,
-                content_start=content_start,
-            )
+            content, cursor_after = self._keep_complete_lines(content, content_start=content_start)
             return _ReadWindow(
-                content,
-                cursor_before,
-                cursor_after,
-                current_identity,
-                skipped_bytes,
-                skipped_lines,
+                content, cursor_before, cursor_after, current_identity, skipped_bytes, skipped_lines
             )
 
     def check_updates(self) -> LogBatch:
@@ -344,9 +315,7 @@ class LogMonitor:
         match = self.ADVANCEMENT_PATTERN.fullmatch(body)
         if match is not None:
             return PlayerEvent(
-                PlayerEventType.ADVANCEMENT,
-                match.group("player"),
-                match.group("message"),
+                PlayerEventType.ADVANCEMENT, match.group("player"), match.group("message")
             )
 
         match = self.DEATH_PATTERN.fullmatch(body)

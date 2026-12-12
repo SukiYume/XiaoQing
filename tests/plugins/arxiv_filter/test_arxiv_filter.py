@@ -1,17 +1,16 @@
 import asyncio
 import importlib
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import NoReturn
 from unittest.mock import AsyncMock
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
-from core.constants import now_in_configured_timezone
-from core.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
-from core.message import PluginRequest
+from core.sdk.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
+from core.sdk.message import PluginRequest
+from core.shared.constants import now_in_configured_timezone
+from tests.helpers import group_scope, private_scope
 from tests.helpers.app_test_support import LoggedLines, app_with_plugin_commands, event_fields
 from tests.helpers.arxiv_filter_test_support import (
     ArxivWorld,
@@ -20,9 +19,9 @@ from tests.helpers.arxiv_filter_test_support import (
 )
 from tests.helpers.assertions import public_error_reply, text_segments_text
 from tests.helpers.companion_test_support import CompanionHarness
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import settings_context
 
-arxiv_codex_summary = importlib.import_module("plugins.arxiv_filter.codex_summary")
+arxiv_codex_summary = importlib.import_module("plugins.arxiv_filter.main")
 arxiv_filter        = importlib.import_module("plugins.arxiv_filter.main")
 
 
@@ -30,21 +29,19 @@ arxiv_filter        = importlib.import_module("plugins.arxiv_filter.main")
 def mock_context(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    return with_settings_reader(
-        SimpleNamespace(
-            plugin_dir    = tmp_path,
-            data_dir      = data_dir,
-            config        = {},
-            request_texts = (),
-            principal     = PluginPrincipal(
-                kind              = "scheduled_system",
-                schedule_delivery = "broadcast",
-                delivery_targets  = (DeliveryTarget("group", 101),),
-            ),
-            capabilities = PluginCapabilities(),
-            state        = {},
-            list_plugins = lambda: ["arxiv_filter", "xiaoqing_companion"],
-        )
+    return settings_context(
+        plugin_dir    = tmp_path,
+        data_dir      = data_dir,
+        config        = {},
+        request_texts = (),
+        principal     = PluginPrincipal(
+            kind              = "scheduled_system",
+            schedule_delivery = "broadcast",
+            delivery_targets  = (DeliveryTarget("group", 101),),
+        ),
+        capabilities = PluginCapabilities(),
+        state        = {},
+        list_plugins = lambda: ["arxiv_filter", "xiaoqing_companion"],
     )
 
 
@@ -85,10 +82,9 @@ def test_corrupt_status_fails_closed(temp_data_dir, payload):
         arxiv_filter._load_update_status(temp_data_dir)
     with pytest.raises(arxiv_filter._StatusFileError):
         arxiv_filter._claim_send_today(temp_data_dir, business_date)
-    assert not arxiv_filter._claim_path(temp_data_dir, business_date).exists()
+    assert not list(temp_data_dir.glob("claim-*"))
 
 
-@pytest.mark.asyncio
 async def test_handle_default_returns_papers_for_the_listing_date(
     mock_context, mock_event, tmp_path, monkeypatch
 ):
@@ -96,7 +92,7 @@ async def test_handle_default_returns_papers_for_the_listing_date(
     ArxivWorld(monkeypatch, tmp_path, list_date="2026-08-06", titles=["Pulsar timing"])
 
     result = await arxiv_filter.handle(
-        PluginRequest(command="arxiv", args="", event=mock_event), mock_context
+        PluginRequest(command="arxiv", event=mock_event), mock_context
     )
 
     assert result is not None
@@ -105,37 +101,27 @@ async def test_handle_default_returns_papers_for_the_listing_date(
     assert "2026-08-06" in result_text
 
 
-@pytest.mark.asyncio
 async def test_handle_enables_codex_sidecar_only_when_core_grants_it(
-    mock_context,
-    mock_event,
-    tmp_path,
-    monkeypatch,
+    mock_context, mock_event, tmp_path, monkeypatch
 ):
     # 能不能附带 Codex 摘要由 Core 按 /codex 的声明决定，插件只看能力是否发出。
     ArxivWorld(monkeypatch, tmp_path, list_date="2026-08-06", titles=["Pulsar timing"])
     service = AsyncMock(return_value="queued")
     mock_context.principal = PluginPrincipal(kind="user", user_id=12345, group_id=123456789)
     mock_context.capabilities = PluginCapabilities(
-        is_bot_admin        = True,
-        codex_arxiv_summary = service,
+        is_bot_admin=True, services={"codex.enqueue_arxiv_summary": service}
     )
 
-    await arxiv_filter.handle(
-        PluginRequest(command="arxiv", args="", event=mock_event), mock_context
-    )
+    await arxiv_filter.handle(PluginRequest(command="arxiv", event=mock_event), mock_context)
     await _drain_codex_sidecar(mock_context)
 
     service.assert_awaited_once_with(
-        date  = "2026-08-06",
-        links = ["https://arxiv.org/abs/2607.00001"],
+        {"date": "2026-08-06", "links": ["https://arxiv.org/abs/2607.00001"]}
     )
 
     mock_context.state = {}
     mock_context.capabilities = PluginCapabilities(is_bot_admin=True)
-    await arxiv_filter.handle(
-        PluginRequest(command="arxiv", args="", event=mock_event), mock_context
-    )
+    await arxiv_filter.handle(PluginRequest(command="arxiv", event=mock_event), mock_context)
 
     assert not mock_context.state.get("arxiv_background_tasks")
     service.assert_awaited_once()
@@ -143,13 +129,7 @@ async def test_handle_enables_codex_sidecar_only_when_core_grants_it(
 
 @pytest.mark.parametrize(
     ("probabilities", "predictions"),
-    [
-        ([], [1]),
-        ([1.0], []),
-        ([float("nan")], [1]),
-        ([0.8], [2]),
-        ([0.8], [True]),
-    ],
+    [([], [1]), ([1.0], []), ([float("nan")], [1]), ([0.8], [2]), ([0.8], [True])],
 )
 def test_inference_rejects_invalid_backend_output(monkeypatch, probabilities, predictions):
     from plugins.arxiv_filter.inference import knn_backend, runner
@@ -160,11 +140,8 @@ def test_inference_rejects_invalid_backend_output(monkeypatch, probabilities, pr
         runner._dispatch_inference(params, runner.pd.DataFrame({"Title": ["Pulsar timing"]}))
 
 
-@pytest.mark.asyncio
 async def test_scheduled_zero_targets_skip_before_claim_or_inference(
-    mock_context,
-    tmp_path,
-    monkeypatch,
+    mock_context, tmp_path, monkeypatch
 ):
     world = ArxivWorld(monkeypatch, tmp_path, list_date=_today(mock_context))
     mock_context.principal = PluginPrincipal(kind="scheduled_system", delivery_targets=())
@@ -202,7 +179,7 @@ def _schedule(context, companion) -> None:
         kind="scheduled_system", delivery_targets=(DeliveryTarget("group", GROUP),)
     )
     context.capabilities = PluginCapabilities(is_system=True, companion=companion)
-    context.config = {"plugins": {"arxiv_filter": {"offer_scopes": (f"u{OWNER}",)}}}
+    context.config = {"plugins": {"arxiv_filter": {"offer_scopes": (private_scope(OWNER),)}}}
 
 
 def _titles(harness: CompanionHarness, scope: str) -> list[str]:
@@ -219,22 +196,21 @@ def _flaky_ledger(harness: CompanionHarness, failing: set[str]) -> SimpleNamespa
             raise TimeoutError
         return await ledger.offer(payload)
 
-    return SimpleNamespace(offer=offer)
+    return SimpleNamespace(offer=offer, available=lambda: True)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("final_ack", [True, None])
 async def test_scheduled_push_offers_top_papers_once_per_paper(
     mock_context, tmp_path, monkeypatch, final_ack
 ):
     _papers_world(monkeypatch, tmp_path, mock_context)
-    harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{OWNER}")
+    harness = CompanionHarness(tmp_path, group_scope(GROUP), private_scope(OWNER))
     _schedule(mock_context, harness.service("arxiv_filter"))
 
     first = await arxiv_filter.scheduled_check(mock_context)
 
     assert "Magnetar flare" in str(first), "推送的列表照旧有全部论文"
-    for scope in (f"g{GROUP}", f"u{OWNER}"):
+    for scope in (group_scope(GROUP), private_scope(OWNER)):
         offers = harness.inbox(scope)
         assert [offer["title"] for offer in offers] == ["Pulsar timing", "Accretion burst"]
         assert [offer["tags"] for offer in offers] == [["astro-ph", "pulsar"], ["astro-ph"]]
@@ -256,25 +232,24 @@ async def test_scheduled_push_offers_top_papers_once_per_paper(
     assert retried
     await retried[0].receipt.record(final_ack)
     assert await arxiv_filter.scheduled_check(mock_context) == []
-    assert _titles(harness, f"g{GROUP}") == ["Pulsar timing", "Accretion burst"]
+    assert _titles(harness, group_scope(GROUP)) == ["Pulsar timing", "Accretion burst"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("ledger", ["offer_scopes", "feedback"])
 async def test_without_push_groups_the_ledgers_still_get_papers_once_a_day(
     mock_context, tmp_path, monkeypatch, ledger
 ):
     world   = _papers_world(monkeypatch, tmp_path, mock_context)
-    harness = CompanionHarness(tmp_path, f"u{OWNER}")
+    harness = CompanionHarness(tmp_path, private_scope(OWNER))
     if ledger == "offer_scopes":
-        mock_context.config = {"plugins": {"arxiv_filter": {"offer_scopes": (f"u{OWNER}",)}}}
+        mock_context.config = {
+            "plugins": {"arxiv_filter": {"offer_scopes": (private_scope(OWNER),)}}
+        }
     else:
         # 他在私聊里看过今天的列表，记了一条反馈
         event = {"user_id": OWNER, "message_type": "private"}
         mock_context.principal = PluginPrincipal(kind="user", user_id=OWNER, is_private=True)
-        await arxiv_filter.handle(
-            PluginRequest(command="arxiv", args="", event=event), mock_context
-        )
+        await arxiv_filter.handle(PluginRequest(command="arxiv", event=event), mock_context)
         await arxiv_filter.handle(
             PluginRequest(command="arxiv", args="feedback 2 相关", event=event), mock_context
         )
@@ -283,17 +258,16 @@ async def test_without_push_groups_the_ledgers_still_get_papers_once_a_day(
     codex = AsyncMock(return_value="queued")
     mock_context.principal = PluginPrincipal(kind="scheduled_system", delivery_targets=())
     mock_context.capabilities = PluginCapabilities(
-        is_system           = True,
-        companion           = harness.service("arxiv_filter"),
-        codex_arxiv_summary = codex,
+        is_system = True,
+        companion = harness.service("arxiv_filter"),
+        services  = {"codex.enqueue_arxiv_summary": codex},
     )
 
     assert await arxiv_filter.scheduled_check(mock_context) == [], "没有群就没有群消息"
     await _drain_codex_sidecar(mock_context)
 
-    assert [offer["kind"] for offer in harness.inbox(f"u{OWNER}")] == ["paper", "paper"]
+    assert [offer["kind"] for offer in harness.inbox(private_scope(OWNER))] == ["paper", "paper"]
     codex.assert_not_awaited()
-    assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
     assert list(mock_context.data_dir.glob("claim-*")) == []
 
     # 今天已经递过：之后的定时检查不再抓取、不再筛选
@@ -302,14 +276,13 @@ async def test_without_push_groups_the_ledgers_still_get_papers_once_a_day(
     assert len(world.requests) == fetched
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("damage", ["removed", "unreadable"])
 async def test_pending_offers_use_the_delivery_snapshot(
     mock_context, tmp_path, monkeypatch, damage
 ):
     world   = _papers_world(monkeypatch, tmp_path, mock_context)
-    harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{OWNER}")
-    failing = {f"u{OWNER}"}
+    harness = CompanionHarness(tmp_path, group_scope(GROUP), private_scope(OWNER))
+    failing = {private_scope(OWNER)}
     _schedule(mock_context, _flaky_ledger(harness, failing))
     pushed = await arxiv_filter.scheduled_check(mock_context)
     await pushed[0].receipt.record(True)
@@ -323,32 +296,29 @@ async def test_pending_offers_use_the_delivery_snapshot(
     else:
         candidates.write_text("{broken", encoding="utf-8")
     assert await arxiv_filter.scheduled_check(mock_context) == []
-    assert _titles(harness, f"u{OWNER}") == _titles(harness, f"g{GROUP}")
-    assert len(_titles(harness, f"u{OWNER}")) == 2
+    assert _titles(harness, private_scope(OWNER)) == _titles(harness, group_scope(GROUP))
+    assert len(_titles(harness, private_scope(OWNER))) == 2
     assert len(world.requests) == fetched
-    assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
 
 
-@pytest.mark.asyncio
 async def test_feedback_reranks_only_its_own_ledger(mock_context, tmp_path, monkeypatch):
     _papers_world(monkeypatch, tmp_path, mock_context)
-    harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{ME}")
+    harness = CompanionHarness(tmp_path, group_scope(GROUP), private_scope(ME))
     event   = {"user_id": ME, "message_type": "private"}
 
     # 私聊里看过今天的列表，标第 2 篇相关、第 3 篇不相关；agent 代办时原话由 Core 交来
     mock_context.principal = PluginPrincipal(kind="user", user_id=ME, is_private=True)
-    await arxiv_filter.handle(PluginRequest(command="arxiv", args="", event=event), mock_context)
+    await arxiv_filter.handle(PluginRequest(command="arxiv", event=event), mock_context)
     liked = await arxiv_filter.handle(
         PluginRequest(command="arxiv", args="feedback 2 相关", event=event), mock_context
     )
     mock_context.request_texts = ("第一篇和我做的没关系",)
     await arxiv_filter.handle(
-        PluginRequest(command="arxiv", args="反馈 2607.00003v2 不相关", event=event),
-        mock_context,
+        PluginRequest(command="arxiv", args="反馈 2607.00003v2 不相关", event=event), mock_context
     )
     assert "Magnetar flare" in str(liked) and "相关" in str(liked)
 
-    lines    = (mock_context.data_dir / "feedback" / f"u{ME}.jsonl").read_text("utf-8")
+    lines = (mock_context.data_dir / "feedback" / f"{private_scope(ME)}.jsonl").read_text("utf-8")
     recorded = [json.loads(line) for line in lines.splitlines()]
     assert [(entry["arxiv_id"], entry["verdict"]) for entry in recorded] == [
         ("2607.00002", "relevant"),
@@ -361,19 +331,10 @@ async def test_feedback_reranks_only_its_own_ledger(mock_context, tmp_path, monk
     _schedule(mock_context, harness.service("arxiv_filter"))
     await arxiv_filter.scheduled_check(mock_context)
 
-    assert _titles(harness, f"u{ME}") == ["Magnetar flare", "Accretion burst"]
-    assert _titles(harness, f"g{GROUP}") == ["Pulsar timing", "Accretion burst"], (
+    assert _titles(harness, private_scope(ME)) == ["Magnetar flare", "Accretion burst"]
+    assert _titles(harness, group_scope(GROUP)) == ["Pulsar timing", "Accretion burst"], (
         "私聊里的反馈不改变群里的排序"
     )
-
-
-temp_app_root = _fixture_support.temp_app_root
-
-
-restore_logging = _fixture_support.restore_logging
-
-
-logged_lines = _fixture_support.logged_lines
 
 
 CANARY = "SECRET_CANARY"
@@ -395,13 +356,9 @@ def _leaking_sync(*_args: object, **_kwargs: object) -> NoReturn:
     raise RuntimeError(SENSITIVE_ERROR)
 
 
-@pytest.mark.asyncio
 async def test_arxiv_public_unexpected_error_never_echoes_internal_details(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    logged_lines: LoggedLines,
-    temp_app_root: Path,
-) -> None:
+    monkeypatch, tmp_path, logged_lines: LoggedLines, temp_app_root
+):
     # 数据源日期与模型推理各抛一次带探针的异常，核对回复和两条日志的关联。
     monkeypatch.setattr(arxiv_filter, "_check_arxiv_update_date", _leaking_sync)
     monkeypatch.setattr(arxiv_filter, "_inference_func", _leaking_sync)

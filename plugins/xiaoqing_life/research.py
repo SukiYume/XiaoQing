@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from . import activity, fetching
 from . import digest as digest_mod
@@ -173,7 +173,7 @@ async def _material(
             cfg.blocked_keywords,
             baike_on = cfg.source_on("baike_lookup"),
             wiki_on  = cfg.source_on("wiki_read"),
-            seen     = store.seen,
+            seen     = store.seen_items(),
             limit    = MAX_LOOKUP_ITEMS,
         )
         return result.items, result.reason
@@ -183,7 +183,8 @@ async def _material(
     await fetching.record_sources(store, outcomes, now)
     if not found:
         return [], "all_sources_failed" if failures else "nothing_found"
-    fresh = [item for item in found if item.item_id not in store.seen][
+    seen  = store.seen_items()
+    fresh = [item for item in found if item.item_id not in seen][
         : max(1, cfg.max_items_per_session)
     ]
     if not fresh:
@@ -239,7 +240,7 @@ async def run(
     await store.mutate(prepare)
     items, reason = await _material(store, cfg, deps, action)
     if not items:
-        if reason != "all_seen":
+        if reason not in ("all_seen", "nothing_found"):
             return await activity.record_failure(store, reason, decision, span, deps)
 
         def seen(s: LifeStore) -> None:
@@ -314,7 +315,7 @@ async def run(
             )
         elif not result.findings:
             _empty_step(s, cfg, live, now)
-        mark_seen(s.seen, [item.item_id for item in items], now)
+        mark_seen(s.seen, [item.item_id for item in items], now, cfg.episode_keep_days)
         activity.remember_activity(s.state, decision, *span)
         activity.housekeeping(s, cfg, now)
         return True
@@ -327,5 +328,5 @@ async def run(
         items    = len(items),
         episodes = len(rows),
         terms    = len(result.digest.terms),
-        details  = {"findings": len(result.findings)},
+        details  = {"rounds": 1, "findings": len(result.findings)},
     )

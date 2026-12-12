@@ -9,14 +9,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from ..safety import clean_text, is_blocked, normalize_for_match, overlap
-from .base import (
-    Fetcher,
-    SourceItem,
-    as_dict,
-    require_ok,
-    segment_text,
-    to_int,
-)
+from .base import Fetcher, SourceItem, as_dict, require_ok, segment_text, to_int
 
 _API           = "https://zh.wikipedia.org/w/api.php"
 MAX_PAGES      = 2

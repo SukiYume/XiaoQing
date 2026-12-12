@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,15 +14,16 @@ from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.utils.db_ops import DbOpsMixin
-from tests.helpers.pendo_test_support import freeze_pendo_clock, reject_inserts, seed_sent_reminder
+from tests.helpers.pendo_test_support import (
+    freeze_pendo_clock,
+    insert_item,
+    reject_inserts,
+    seed_sent_reminder,
+)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["create", "update", "delete"])
-async def test_qq_crud_and_operation_log_share_one_transaction(
-    tmp_path: Path,
-    operation: str,
-) -> None:
+async def test_qq_crud_and_operation_log_share_one_transaction(tmp_path, operation: str):
     db     = Database(str(tmp_path / "pendo-qq-transaction.db"))
     ledger = LedgerHandler(db)
     owner  = "owner"
@@ -47,8 +47,7 @@ async def test_qq_crud_and_operation_log_share_one_transaction(
         db.cleanup()
 
 
-@pytest.mark.asyncio
-async def test_chat_update_rejects_a_stale_item_version(tmp_path: Path) -> None:
+async def test_chat_update_rejects_a_stale_item_version(tmp_path):
     from plugins.pendo.core.exceptions import ItemVersionConflictException
 
     db       = Database(str(tmp_path / "pendo-chat-cas.db"))
@@ -56,22 +55,11 @@ async def test_chat_update_rejects_a_stale_item_version(tmp_path: Path) -> None:
     ops.db   = db
     owner_id = "chat-cas-user"
     item_id  = "chat-cas-note"
-    db.insert_item(
-        {
-            "id"      : item_id,
-            "owner_id": owner_id,
-            "type"    : "note",
-            "title"   : "original",
-            "content" : "original",
-        }
-    )
+    insert_item(db, owner_id, "note", "original", id=item_id, content="original")
     stale = db.get_item(item_id, owner_id)
     assert stale is not None
     assert db.update_item(
-        item_id,
-        {"title": "concurrent"},
-        owner_id,
-        expected_version=stale.version,
+        item_id, {"title": "concurrent"}, owner_id, expected_version=stale.version
     )
 
     with pytest.raises(ItemVersionConflictException):
@@ -91,54 +79,30 @@ async def test_chat_update_rejects_a_stale_item_version(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("operation", ["update", "delete"])
-def test_event_collection_change_and_operation_log_share_one_transaction(
-    tmp_path: Path,
-    operation: str,
-) -> None:
+def test_event_collection_change_and_operation_log_share_one_transaction(tmp_path, operation: str):
     """集合内容、子日程与审计日志必须在同一事务中提交。"""
     db            = Database(str(tmp_path / f"pendo-collection-{operation}.db"))
     owner_id      = "collection-transaction-user"
     collection_id = "collection-transaction"
     child_id      = "collection-transaction-child"
     db.create_event_collection(
-        {
-            "id"      : collection_id,
-            "owner_id": owner_id,
-            "kind"    : "multi_node",
-            "title"   : "修改前",
-        },
-        [
-            (
-                child_id,
-                {
-                    "title": "子日程",
-                },
-            )
-        ],
+        {"id": collection_id, "owner_id": owner_id, "kind": "multi_node", "title": "修改前"},
+        [(child_id, {"title": "子日程"})],
     )
     baseline_log_count = (
         db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0]
     )
 
     reject_inserts(db, "operation_logs", "注入集合审计失败")
-    operation_log = {
-        "user_id": owner_id,
-        "action" : f"{operation}_event_collection",
-    }
+    operation_log = {"user_id": owner_id, "action": f"{operation}_event_collection"}
     with pytest.raises(sqlite3.Error, match="注入集合审计失败"):
         if operation == "update":
             db.update_event_collection(
-                collection_id,
-                {"title": "修改后"},
-                owner_id,
-                operation_log=operation_log,
+                collection_id, {"title": "修改后"}, owner_id, operation_log=operation_log
             )
         else:
             db.delete_event_collection(
-                collection_id,
-                owner_id,
-                cascade       = True,
-                operation_log = operation_log,
+                collection_id, owner_id, cascade=True, operation_log=operation_log
             )
 
     assert db.get_event_collection(collection_id, owner_id)["title"] == "修改前"
@@ -150,7 +114,7 @@ def test_event_collection_change_and_operation_log_share_one_transaction(
     db.cleanup()
 
 
-def test_event_reminder_shift_preserves_absolute_offset_across_iso_zones() -> None:
+def test_event_reminder_shift_preserves_absolute_offset_across_iso_zones():
     from plugins.pendo.handlers.event_support import recalculate_event_reminders
 
     event = SimpleNamespace(
@@ -159,15 +123,11 @@ def test_event_reminder_shift_preserves_absolute_offset_across_iso_zones() -> No
         reminder_rules = [],
     )
 
-    shifted = recalculate_event_reminders(
-        event,
-        {"start_time": "2030-01-02T09:00:00+08:00"},
-    )
+    shifted = recalculate_event_reminders(event, {"start_time": "2030-01-02T09:00:00+08:00"})
 
     assert shifted == ["2030-01-02T08:00:00+08:00", "2030-01-02T09:00:00+08:00"]
 
 
-@pytest.mark.asyncio
 async def test_event_dialog_retries_conflict_after_staged_replacement_fails(
     pendo_chat, db, monkeypatch
 ):
@@ -215,11 +175,12 @@ async def test_event_dialog_retries_conflict_after_staged_replacement_fails(
     assert conflict.get("type") == PendoConfig.SESSION_TYPE_EVENT_CONFLICT
     await send("是", followup=True)
     assert await manager.peek(1001, None) is None
-    events = {event.title: event.location for event in db.get_all_items("1001", {"type": "event"})}
+    events = {
+        event.title: event.location for event in db.get_all_items("qq:1001", {"type": "event"})
+    }
     assert len(events) == 2 and events["组会"] == "A 会议室"
 
 
-@pytest.mark.asyncio
 async def test_task_dialog_rolls_back_on_service_error(pendo_chat, monkeypatch):
     from plugins.pendo.core.exceptions import PendoException
     from plugins.pendo.handlers.task import TaskHandler
@@ -244,27 +205,25 @@ async def test_task_dialog_rolls_back_on_service_error(pendo_chat, monkeypatch):
 def test_search_items_applies_date_range_filters(db):
     owner_id = "u-search-range"
 
-    db.insert_item(
-        {
-            "id"        : "note_april",
-            "owner_id"  : owner_id,
-            "type"      : "note",
-            "title"     : "会议纪要",
-            "content"   : "四月版本",
-            "created_at": "2026-04-10T09:00:00",
-            "updated_at": "2026-04-10T09:00:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "note",
+        "会议纪要",
+        id         = "note_april",
+        content    = "四月版本",
+        created_at = "2026-04-10T09:00:00",
+        updated_at = "2026-04-10T09:00:00",
     )
-    db.insert_item(
-        {
-            "id"        : "note_january",
-            "owner_id"  : owner_id,
-            "type"      : "note",
-            "title"     : "会议纪要",
-            "content"   : "一月版本",
-            "created_at": "2026-01-10T09:00:00",
-            "updated_at": "2026-01-10T09:00:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "note",
+        "会议纪要",
+        id         = "note_january",
+        content    = "一月版本",
+        created_at = "2026-01-10T09:00:00",
+        updated_at = "2026-01-10T09:00:00",
     )
 
     results, total = db.search_items_page(
@@ -293,15 +252,12 @@ def test_ai_parser_build_remind_times_uses_user_timezone(db, monkeypatch):
     parser = AIParser(db=db)
 
     remind_times = parser.build_remind_times_from_offsets(
-        "2030-01-01T10:00:00",
-        ["提前1小时"],
-        user_id="u-la",
+        "2030-01-01T10:00:00", ["提前1小时"], user_id="u-la"
     )
 
     assert remind_times == ["2030-01-01T09:00:00-08:00"]
 
 
-@pytest.mark.asyncio
 async def test_ai_parser_rule_fallback_preserves_absolute_reminder_times():
     # 没有接入模型能力，解析退回规则；规则按开始时间算出的绝对提醒时间必须原样保留。
     parser = AIParser(now_factory=lambda tz: datetime(2030, 1, 1, 8, 0, tzinfo=tz))
@@ -313,7 +269,6 @@ async def test_ai_parser_rule_fallback_preserves_absolute_reminder_times():
     assert result["remind_times"] == ["2030-01-02T09:00:00+08:00"]
 
 
-@pytest.mark.asyncio
 async def test_cached_pendo_ai_parser_uses_live_core_capability(pendo_chat, db):
     from plugins.pendo.config import PendoConfig
 
@@ -339,7 +294,9 @@ async def test_cached_pendo_ai_parser_uses_live_core_capability(pendo_chat, db):
         )
         await send("地点见通知", followup=True)
         assert complete.await_args.args[0] == "parse"
-    events = sorted(db.get_all_items("1001", {"type": "event"}), key=lambda event: event.start_time)
+    events = sorted(
+        db.get_all_items("qq:1001", {"type": "event"}), key=lambda event: event.start_time
+    )
     assert [event.location for event in events] == ["旧路由会议室", "新路由会议室", ""]
 
 
@@ -360,16 +317,15 @@ def test_reminder_dispatch_uses_owner_timezone(db, monkeypatch):
             "settings_json"    : {"reminder_enabled": True},
         },
     )
-    item_id = db.insert_item(
-        {
-            "owner_id"    : "u-la",
-            "type"        : "event",
-            "title"       : "Morning sync",
-            "start_time"  : "2030-01-01T10:00:00",
-            "end_time"    : "2030-01-01T11:00:00",
-            "remind_times": ["2030-01-01T09:00:00"],
-            "location"    : "Room 1",
-        }
+    item_id = insert_item(
+        db,
+        "u-la",
+        "event",
+        "Morning sync",
+        start_time   = "2030-01-01T10:00:00",
+        end_time     = "2030-01-01T11:00:00",
+        remind_times = ["2030-01-01T09:00:00"],
+        location     = "Room 1",
     )
 
     result = ReminderService(db=db).check_and_send_reminders()
@@ -424,21 +380,15 @@ def test_reminder_filters_task_state_and_settings(db, monkeypatch, repeat, statu
     from plugins.pendo.utils import time_utils
 
     fire  = datetime.fromisoformat("2030-01-01T09:00:00+00:00")
-    owner = "1001"
+    owner = "qq:1001"
     # 首次提醒在提醒点当刻领取；重复提醒在首次发送十分钟后领取。
     now = fire + timedelta(minutes=10) if repeat else fire
     freeze_pendo_clock(monkeypatch, now, reminder_module, time_utils)
     db.update_user_settings(
         owner, {"timezone": "UTC", "settings_json": {"reminder_enabled": enabled}}
     )
-    item_id = db.insert_item(
-        {
-            "owner_id"    : owner,
-            "type"        : "task",
-            "title"       : "提醒验证",
-            "status"      : status,
-            "remind_times": [fire.isoformat()],
-        }
+    item_id = insert_item(
+        db, owner, "task", "提醒验证", status=status, remind_times=[fire.isoformat()]
     )
     if repeat:
         seed_sent_reminder(db, item_id, fire.isoformat())
@@ -452,8 +402,7 @@ def test_reminder_filters_task_state_and_settings(db, monkeypatch, repeat, statu
     claimed  = (
         db.get_connection()
         .execute(
-            "SELECT COUNT(*) FROM reminder_logs WHERE item_id = ? AND state = 'claimed'",
-            (item_id,),
+            "SELECT COUNT(*) FROM reminder_logs WHERE item_id = ? AND state = 'claimed'", (item_id,)
         )
         .fetchone()[0]
     )
@@ -465,18 +414,11 @@ def test_reminder_filters_task_state_and_settings(db, monkeypatch, repeat, statu
 
 
 def test_item_producer_guard_rejects_an_uncovered_timestamp_field_and_rolls_back(
-    db: Database,
-) -> None:
+    db,
+):
     """笔记的 ``start_time`` 不在规范化覆盖的字段里，裸时间到 SQL 写入口会被整次拒绝。"""
 
-    db.insert_item(
-        {
-            "id"      : "guarded-note",
-            "owner_id": "guard-owner",
-            "type"    : "note",
-            "title"   : "原始标题",
-        }
-    )
+    insert_item(db, "guard-owner", "note", "原始标题", id="guarded-note")
 
     with pytest.raises(ValueError, match="start_time must use UTC"):
         db.update_item(
@@ -492,18 +434,17 @@ def test_item_producer_guard_rejects_an_uncovered_timestamp_field_and_rolls_back
     assert getattr(note, "start_time", None) is None
 
 
-def test_undo_normalizes_legacy_wall_time_snapshot_before_writing(db: Database) -> None:
+def test_undo_normalizes_legacy_wall_time_snapshot_before_writing(db):
     owner_id = "guard-owner"
     item_id  = "guarded-undo-event"
-    db.insert_item(
-        {
-            "id"        : item_id,
-            "owner_id"  : owner_id,
-            "type"      : "event",
-            "title"     : "当前值",
-            "timezone"  : "America/Los_Angeles",
-            "start_time": "2030-01-02T09:00:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "当前值",
+        id         = item_id,
+        timezone   = "America/Los_Angeles",
+        start_time = "2030-01-02T09:00:00",
     )
     db.log_operation(
         owner_id,

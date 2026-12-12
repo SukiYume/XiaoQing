@@ -1,5 +1,6 @@
 {
   "name": "xiaoqing_life",
+  "owner_data": "migrate_owner",
   "version": "0.1.0",
   "description": "小青自己的网上生活：按作息和兴趣上网，学流行语、表达方式和梗图，供聊天取用",
   "author": "XiaoQing",
@@ -9,20 +10,8 @@
     "codex.travel_postcards"
   ],
   "services": [
-    {
-      "name": "life.turn_context",
-      "callback": "turn_context",
-      "callers": [
-        "xiaoqing_chat"
-      ]
-    },
-    {
-      "name": "life.export_memes",
-      "callback": "export_memes",
-      "callers": [
-        "xiaoqing_chat"
-      ]
-    }
+    {"name": "life.turn_context", "callback": "turn_context"},
+    {"name": "life.export_memes", "callback": "export_memes"}
   ],
   "commands": [
     {

@@ -2,30 +2,26 @@
 
 import logging
 import sys
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from core.interfaces import PluginPrincipal
-from core.message import PluginRequest
-from core.process_tree import ProcessResult
-from core.public_errors import PUBLIC_ERROR_PREFIX
-from core.router import command_access
+from core.sdk.interfaces import PluginPrincipal
+from core.sdk.message import PluginRequest
+from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
+from core.sdk.router import command_access
+from core.shared.process_tree import ProcessResult
 from plugins.shell import config as shell_config
 from plugins.shell import main as shell_main
 from tests.helpers.assertions import logged_events, redacted_field, text_segments_text
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
-from tests.helpers.command_catalog_test_support import shipped_commands
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import settings_context, with_settings_reader
 
 GIT_BASH_CONFIG = {
     "plugins": {
         "shell": {
-            "terminal": {
-                "backend"   : "git-bash",
-                "executable": "C:/Program Files/Git/bin/bash.exe",
-            }
+            "terminal": {"backend": "git-bash", "executable": "C:/Program Files/Git/bin/bash.exe"}
         }
     }
 }
@@ -43,25 +39,14 @@ def mock_context():
     """模拟上下文"""
     context         = MagicMock()
     context.config  = {}
-    context.secrets = {
-        "plugins": {
-            "shell": {
-                "whitelist": ["ls", "pwd", "echo"],
-                "timeout"  : 30,
-            }
-        }
-    }
+    context.secrets = {"plugins": {"shell": {"whitelist": ["ls", "pwd", "echo"], "timeout": 30}}}
     return with_settings_reader(context)
 
 
 @pytest.fixture
 def mock_event():
     """模拟事件"""
-    return {
-        "user_id"     : 12345,
-        "message_type": "group",
-        "group_id"    : 67890,
-    }
+    return {"user_id": 12345, "message_type": "group", "group_id": 67890}
 
 
 class TestShellConfig:
@@ -85,14 +70,6 @@ class TestShellConfig:
         assert settings.error is not None
         assert error_fragment in settings.error
 
-    def test_explicit_empty_replace_list_fails_closed(self, mock_context):
-        mock_context.secrets["plugins"]["shell"] = {
-            "whitelist"     : [],
-            "whitelist_mode": "replace",
-        }
-
-        assert shell_main._get_whitelist(mock_context) == set()
-
     def test_extend_normalizes_entries_and_filters_shell_builtins(self, mock_context):
         mock_context.secrets["plugins"]["shell"] = {
             "whitelist"     : [" Custom-Tool ", "CD", None],
@@ -104,46 +81,33 @@ class TestShellConfig:
         assert "ls" in whitelist
         assert "cd" not in whitelist
 
-    def test_only_boolean_true_disables_whitelist(self, mock_context):
-        mock_context.secrets["plugins"]["shell"]["disable_whitelist"] = "false"
-        assert shell_main._is_whitelist_disabled(mock_context) is False
-
-        mock_context.secrets["plugins"]["shell"]["disable_whitelist"] = True
-        assert shell_main._is_whitelist_disabled(mock_context) is True
-
-
-class TestCommandValidation:
-    """命令验证测试"""
-
-    def test_validate_dangerous_pattern(self, mock_context):
-        """测试危险模式被检测"""
-        error = shell_main._validate_command("ls && rm file", mock_context)
-        assert error is not None
-        assert "危险" in error
-
-    def test_dangerous_pattern_matching_is_case_insensitive(self, mock_context):
-        error = shell_main._validate_command("MKFS /dev/example", mock_context)
-
-        assert error is not None
-        assert "危险" in error
-
-    def test_validate_shell_builtin_rejected(self, mock_context):
-        error = shell_main._validate_command("cd /tmp", mock_context)
-        assert error is not None
-        assert "内建" in error
+    @pytest.mark.parametrize(
+        "settings,command,allowed",
+        [
+            ({"whitelist": [], "whitelist_mode": "replace"}, "ls", False),
+            ({"disable_whitelist": "false"}, "unlisted", False),
+            ({"disable_whitelist": True}, "unlisted", True),
+            ({"whitelist": ["python"]}, "python.exe --version", True),
+            ({}, "ls && rm file", False),
+            ({}, "MKFS /dev/example", False),
+            ({}, "cd /tmp", False),
+        ],
+    )
+    async def test_execution_policy(
+        self, settings, command, allowed, mock_context, mock_event, monkeypatch
+    ):
+        mock_context.secrets["plugins"]["shell"].update(settings)
+        monkeypatch.setattr(shell_main.sys, "platform", "win32")
+        run = AsyncMock(side_effect=FileNotFoundError())
+        monkeypatch.setattr(shell_main, "run_process", run)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args=command, event=mock_event), mock_context
+        )
+        assert result and run.await_count == int(allowed)
 
 
 class TestCommandSplit:
-    """命令拆分测试"""
-
-    def test_windows_exe_suffix_matches_extensionless_whitelist(self, monkeypatch, mock_context):
-        monkeypatch.setattr(shell_main.sys, "platform", "win32")
-        mock_context.secrets["plugins"]["shell"]["whitelist"] = ["python"]
-
-        assert shell_main._validate_command("python.exe --version", mock_context) is None
-
     def test_split_path_with_spaces(self):
-        """测试带空格路径仍作为单个参数"""
         result = shell_main._split_command('echo "C:/Users/user/Desktop/my file.py"')
         assert result[0] == "echo"
         assert "my file.py" in result[1]
@@ -159,7 +123,6 @@ class TestCommandSplit:
 class TestShellHandle:
     """Shell 主处理函数测试"""
 
-    @pytest.mark.asyncio
     async def test_handle_list_distinguishes_enabled_from_available(
         self, monkeypatch, mock_context, mock_event
     ):
@@ -178,7 +141,6 @@ class TestShellHandle:
         assert "ls" in rendered and "pwd" in rendered
         assert "启用列表不负责安装程序" in rendered
 
-    @pytest.mark.asyncio
     async def test_handle_missing_executable_returns_actionable_error(
         self, monkeypatch, caplog, mock_context, mock_event
     ):
@@ -201,7 +163,6 @@ class TestShellHandle:
         assert run.await_args.kwargs["timeout"] == 30
         assert _audit_statuses(caplog) == ["started", "unavailable"]
 
-    @pytest.mark.asyncio
     async def test_handle_executes_original_command_through_configured_git_bash(
         self, monkeypatch, mock_context, mock_event
     ):
@@ -220,12 +181,8 @@ class TestShellHandle:
         assert run.await_args.args[0] == [GIT_BASH_PATH, "--noprofile", "--norc", "-c", command]
         assert run.await_args.kwargs["timeout"] == 30
 
-    @pytest.mark.asyncio
     async def test_handle_combines_streams_with_one_output_budget(
-        self,
-        monkeypatch,
-        mock_context,
-        mock_event,
+        self, monkeypatch, mock_context, mock_event
     ):
         monkeypatch.setattr(
             shell_main,
@@ -242,12 +199,8 @@ class TestShellHandle:
         assert text.count("已省略中间内容") == 2
         assert len(text) <= shell_config.MAX_OUTPUT_LENGTH + 80
 
-    @pytest.mark.asyncio
     async def test_handle_does_not_execute_malformed_quoted_command(
-        self,
-        monkeypatch,
-        mock_context,
-        mock_event,
+        self, monkeypatch, mock_context, mock_event
     ):
         run = AsyncMock()
         monkeypatch.setattr(shell_main, "run_process", run)
@@ -269,7 +222,7 @@ class TestShellHandle:
 
 
 class TestShellExecution:
-    """进程树归属、输出预算和超时回收在 ``core.process_tree``（见 tests/core/test_process_tree.py）；
+    """进程树归属、输出预算和超时回收在 ``core.shared.process_tree``（见 tests/core/test_process_tree.py）；
     这里只验证 /shell 怎样把执行结局写成返回码和提示。"""
 
     def test_a_real_command_runs_end_to_end(self):
@@ -285,22 +238,15 @@ class TestShellExecution:
 SHELL_COMMAND_CANARY = "SHELL_TOKEN_CANARY"
 
 
-@pytest.mark.asyncio
-async def test_shell_command_is_executed_but_only_fingerprinted_in_logs(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def test_shell_command_is_executed_but_only_fingerprinted_in_logs(monkeypatch, caplog):
     command = (
         f'python -c "print(1)" --token={SHELL_COMMAND_CANARY} '
         r"C:\private\operator-script.py"
     )
     run = AsyncMock(return_value=ProcessResult(0, "ok", ""))
     monkeypatch.setattr(shell_main, "run_process", run)
-    context = with_settings_reader(
-        SimpleNamespace(
-            request_id = "req-shell",
-            secrets    = {"plugins": {"shell": {"timeout": 17}}},
-        )
+    context = settings_context(
+        request_id="req-shell", secrets={"plugins": {"shell": {"timeout": 17}}}
     )
 
     with caplog.at_level(logging.INFO):

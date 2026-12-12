@@ -11,22 +11,12 @@ from collections.abc import Mapping
 from datetime import date as calendar_date
 from typing import Any
 
-from core.interfaces import ACTION_BYPASS_SINK_KEY, DeliveryTarget, PluginContextProtocol
-from core.log import LogEvent
-from core.plugin_base import (
-    build_action,
-    has_control_characters,
-    segments,
-    split_message_segments,
-)
+from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol
+from core.sdk.plugin_base import build_action, segments, split_message_segments
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
-from .manager import (
-    CodexQueueManager,
-    CodexSession,
-    RuntimeJob,
-    get_manager,
-    targets_from_ids,
-)
+from .manager import CodexQueueManager, CodexSession, RuntimeJob, get_manager, targets_from_ids
 from .paths import normalize_cwd
 
 log = logging.getLogger(__name__)
@@ -89,12 +79,7 @@ def _normalize_arxiv_links(links: Any) -> tuple[list[str], str | None]:
     return normalized, None
 
 
-def _summary_identity_matches(
-    metadata: Mapping[str, Any],
-    *,
-    date: str,
-    links: list[str],
-) -> bool:
+def _summary_identity_matches(metadata: Mapping[str, Any], *, date: str, links: list[str]) -> bool:
     """同一摘要必须同时匹配源日期和规范化后的论文集合。"""
 
     if not is_arxiv_summary_metadata(metadata) or metadata.get("date") != date:
@@ -135,8 +120,8 @@ class ArxivSummaryAddon:
         *,
         date: str,
         links: list[str],
-        user_id: int | None,
-        group_id: int | None,
+        user_id: int | str | None,
+        group_id: int | str | None,
         context: PluginContextProtocol,
         delivery_targets: tuple[DeliveryTarget, ...] | None = None,
     ) -> str:
@@ -176,10 +161,7 @@ class ArxivSummaryAddon:
                 )
             else:
                 latest_success = await asyncio.to_thread(
-                    self._latest_successful_summary,
-                    label,
-                    date,
-                    normalized_links,
+                    self._latest_successful_summary, label, date, normalized_links
                 )
                 if latest_success is not None:
                     job_id         = latest_success.get("job_id", "?")
@@ -259,9 +241,7 @@ class ArxivSummaryAddon:
         if existing_message is None:
             return "未执行 arXiv 总结任务。"
         sent = await self._send_text_to_target(
-            existing_message,
-            context          = context,
-            delivery_targets = explicit_targets,
+            existing_message, context=context, delivery_targets=explicit_targets
         )
         if replay_message is None:
             return f"{date} arXiv 总结任务已在队列或运行中。"
@@ -288,11 +268,11 @@ class ArxivSummaryAddon:
         outcome: bool | None = True
         for target in delivery_targets:
             for batch in batches:
-                action = build_action(batch, target.user_id, target.group_id)
+                action = build_action(batch, target.user_id, target.group_id, target.channel_id)
                 if not action:
                     return False
-                action[ACTION_BYPASS_SINK_KEY] = True
-                sent                           = await context.send_action(action)
+                action.bypass_sink = True
+                sent               = await context.send_action(action)
                 if sent is False:
                     return False
                 if sent is not True:
@@ -302,9 +282,7 @@ class ArxivSummaryAddon:
     def _is_summary_job(self, job: RuntimeJob, date: str, links: list[str]) -> bool:
         metadata = job.metadata or {}
         return isinstance(metadata, Mapping) and _summary_identity_matches(
-            metadata,
-            date  = date,
-            links = links,
+            metadata, date=date, links=links
         )
 
     def _is_init_job(self, job: RuntimeJob) -> bool:
@@ -315,10 +293,7 @@ class ArxivSummaryAddon:
         )
 
     def _find_inflight_job_locked(
-        self,
-        label: str,
-        date: str,
-        links: list[str],
+        self, label: str, date: str, links: list[str]
     ) -> RuntimeJob | None:
         running = self.manager.running.get(label)
         if running and self._is_summary_job(running, date, links):
@@ -366,21 +341,14 @@ class ArxivSummaryAddon:
         return events
 
     def _latest_successful_summary(
-        self,
-        label: str,
-        date: str,
-        links: list[str],
+        self, label: str, date: str, links: list[str]
     ) -> dict[str, Any] | None:
         for event in reversed(self._conversation_events(label)):
             metadata = event.get("metadata")
             if (
                 event.get("role") != "assistant"
                 or not isinstance(metadata, Mapping)
-                or not _summary_identity_matches(
-                    metadata,
-                    date  = date,
-                    links = links,
-                )
+                or not _summary_identity_matches(metadata, date=date, links=links)
             ):
                 continue
             if event.get("cancelled") or event.get("timed_out"):
@@ -415,10 +383,7 @@ class ArxivSummaryAddon:
         )
 
     def _ensure_session_locked(
-        self,
-        *,
-        user_id: int | None,
-        group_id: int | None,
+        self, *, user_id: int | str | None, group_id: int | str | None
     ) -> CodexSession:
         label   = self.manager.config.arxiv_summary_label
         session = self.manager.sessions.get(label)

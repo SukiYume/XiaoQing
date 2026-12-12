@@ -19,13 +19,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from core.constants import WEEKDAY_NAMES
+from core.shared.constants import WEEKDAY_NAMES
 
-from ..llm.gateway import LLMError, chat_completions
-from ..llm.llm_config import LLMCallConfig
+from ..llm.gateway import LLMCallConfig, LLMError, chat_completions, parse_first_json_object
 from ..store_base import StoreBase, coerce_finite_float
-from ..utils.json_parsing import parse_first_json_object
-from ..utils.wall_clock import local_datetime
+from .schedule import local_datetime
 from .self_timeline import SelfEntry
 
 _KEEP_DAYS        = 14

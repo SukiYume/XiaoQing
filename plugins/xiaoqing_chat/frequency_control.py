@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import dataclasses
 import random
+import re
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .constants import REPLY_RATE_WINDOW_SECONDS
-from .participation import is_low_information_group_turn
+from .constants import GENERIC_MEDIA_LABELS, REPLY_RATE_WINDOW_SECONDS
+from .llm.media_evidence import media_summary_label
 
 if TYPE_CHECKING:
     from .runtime_state import ChatRuntime
@@ -157,3 +158,27 @@ async def decide_reply(
         )
     state.set_reply_gate_decision(chat_id, decision)
     return decision.should_reply
+
+
+_BUILTIN_TOKEN = re.compile(r"\[内置表情：[^\]\r\n]+\]")
+
+
+_MEDIA_MARKER_RE = re.compile(r"\[(图片|表情包)：([^\]\n]{1,400})\]")
+
+
+def _content_free_media(match: re.Match[str]) -> str:
+    return "" if media_summary_label(match.group(2)) in GENERIC_MEDIA_LABELS else match.group(0)
+
+
+def is_low_information_group_turn(text: str) -> bool:
+    """识别只有协议表情码、无内容媒体和标点的群消息，让群里的纯占位消息跳过回复生成。"""
+
+    value = str(text or "").strip()
+    if not value:
+        return False
+    stripped = _MEDIA_MARKER_RE.sub(_content_free_media, value)
+    if stripped == value and _BUILTIN_TOKEN.search(value) is None:
+        return False
+    residue = _BUILTIN_TOKEN.sub("", stripped)
+    residue = re.sub(r"[\s，,。.!！?？~～…、:：;；]+", "", residue)
+    return not residue

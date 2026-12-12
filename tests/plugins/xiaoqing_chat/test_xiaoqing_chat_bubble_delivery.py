@@ -9,33 +9,35 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-import tests.helpers.app_test_support as _app_support
-import tests.helpers.xiaoqing_chat_test_support as _chat_support
-from core.delivery import resolve_action_handoff
-from core.interfaces import ACTION_RESULT_MESSAGE_ID_KEY
+from core.channels.onebot.codec import ACTION_RESULT_MESSAGE_ID_KEY, resolve_action_handoff
 from plugins.xiaoqing_chat import turn_delivery
-from plugins.xiaoqing_chat.handler_context import HandlerContext
-from plugins.xiaoqing_chat.media.qq_face_catalog import load_qq_face_catalog
+from plugins.xiaoqing_chat.chat_runtime import HandlerContext
+from plugins.xiaoqing_chat.life import watch_requests
+from plugins.xiaoqing_chat.media.sticker_catalog import load_builtin_catalog
 from plugins.xiaoqing_chat.message_parts import build_text_message_parts
+from plugins.xiaoqing_chat.reply_payload import GeneratedSmalltalkTurn, PreparedSmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
-from plugins.xiaoqing_chat.smalltalk_models import GeneratedSmalltalkTurn, PreparedSmalltalkTurn
-from tests.helpers.app_test_support import OneBotActionOutcomeUnknown, XiaoQingApp
+from tests.helpers import private_scope
+from tests.helpers.app_test_support import (
+    OneBotActionOutcomeUnknown,
+    XiaoQingApp,
+    attach_test_channel,
+)
+from tests.helpers.assertions import message_event
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     scripted_chat_context,
     settle_chat_background,
 )
 
-temp_app_root = _app_support.temp_app_root
-mock_context  = _chat_support.mock_context
-
 REPLY   = "在呢\n\n刚下课\n\n你说吧"
-CHAT_ID = "u7"
+CHAT_ID = private_scope(7)
 
 
 class _OneBotWs:
@@ -63,24 +65,24 @@ class _OneBotWs:
         return outcome
 
 
-def _app_with_turn(root: Path, context, ws: _OneBotWs | None):
+def _app_with_turn(root: Path, context, ws: _OneBotWs | None, *, watch_told=()):
     """真实 Core 应用，事件分发到一轮三气泡的回复；中间气泡经 Core 的 ``_send_action`` 发出。
 
     聊天记录、行动历史、媒体登记都用真实的运行时状态（数据在 ``context.data_dir`` 下），
-    要接的那句用户消息（本地 ID ``u1``）已经在聊天记录里。
+    要接的那句用户消息（本地 ID ``u-2-qq-ge``）已经在聊天记录里。
     """
 
     # Core 应用一建好就挡住插件模块的惰性导入，所以先把聊天运行时加载好。
-    hctx                = HandlerContext.from_event(_event(), context)
-    app                 = XiaoQingApp(root)
-    app.ws_client       = ws
-    app.http_sender     = None
-    app.inbound_manager = None
+    hctx    = HandlerContext.from_event(_event(), context)
+    app     = XiaoQingApp(root)
+    adapter = attach_test_channel(app)
+    context.capabilities = replace(context.capabilities, channel_media=adapter.capabilities)
+    adapter.ws_client       = ws
+    adapter.http_sender     = None
+    adapter.inbound_manager = None
 
     generated = GeneratedSmalltalkTurn(
-        local_id    = "u1",
-        reply       = REPLY,
-        reply_parts = build_text_message_parts(REPLY),
+        local_id=private_scope(1), reply=REPLY, reply_parts=build_text_message_parts(REPLY)
     )
     prepared = PreparedSmalltalkTurn(
         text              = "在吗",
@@ -92,13 +94,21 @@ def _app_with_turn(root: Path, context, ws: _OneBotWs | None):
         mood_text         = "",
     )
     bound_state(context).memory_store.append(
-        CHAT_ID, role="user", name="朋友", user_id=7, local_id="u1", content="在吗", ts=time.time()
+        CHAT_ID,
+        role     = "user",
+        name     = "朋友",
+        user_id  = 7,
+        local_id = private_scope(1),
+        content  = "在吗",
+        ts       = time.time(),
     )
     context.send_action = app._send_action
 
     async def finalize(event):
+        payload                   = event.plugin_event()
+        payload["_xc_watch_told"] = watch_told
         return await turn_delivery.finalize_smalltalk_turn(
-            prepared, generated, event, context, hctx, started_at=time.monotonic()
+            prepared, generated, payload, context, hctx, started_at=time.monotonic()
         )
 
     app.dispatcher.handle_event = finalize
@@ -154,7 +164,6 @@ async def _assert_delivery_settled() -> None:
             pass
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcomes,sent_texts,recorded_text,message_ids",
     [
@@ -166,17 +175,20 @@ async def _assert_delivery_settled() -> None:
         ([True, True, False], ["在呢", "刚下课", "你说吧"], "在呢\n\n刚下课", (101, 102)),
         # 三条都发出：整条回复连同每个消息 ID 都记。
         ([True, True, True], ["在呢", "刚下课", "你说吧"], REPLY, (101, 102, 103)),
+        ([True, True, None], ["在呢", "刚下课", "你说吧"], REPLY, (101, 102)),
     ],
 )
 async def test_reply_records_only_bubbles_that_went_out(
     temp_app_root, mock_context, turn_model, outcomes, sent_texts, recorded_text, message_ids
-) -> None:
+):
     ws = _OneBotWs(outcomes)
-    app, _generated = _app_with_turn(temp_app_root, mock_context, ws)
+    app, _generated = _app_with_turn(temp_app_root, mock_context, ws, watch_told=("w1",))
+    await watch_requests.remember(mock_context, "w1", _event())
 
-    await app._handle_upstream_event(_event())
+    await app.channel_manager.dispatch_admitted(message_event({**_event(), "direct_replies": True}))
     await _finish(mock_context, turn_model)
 
+    assert await watch_requests.waiting_for(mock_context, "w1", CHAT_ID) == (recorded_text != REPLY)
     assert ws.texts == sent_texts
     (reply,) = _bot_replies()
     assert reply.parts == build_text_message_parts(recorded_text)
@@ -184,14 +196,13 @@ async def test_reply_records_only_bubbles_that_went_out(
     await _assert_delivery_settled()
 
 
-@pytest.mark.asyncio
 async def test_reply_whose_first_bubble_fails_is_rolled_back(
     temp_app_root, mock_context, turn_model
-) -> None:
+):
     ws = _OneBotWs([False])
     app, _generated = _app_with_turn(temp_app_root, mock_context, ws)
 
-    await app._handle_upstream_event(_event())
+    await app.channel_manager.dispatch_admitted(message_event({**_event(), "direct_replies": True}))
     await _finish(mock_context, turn_model)
 
     assert ws.texts == ["在呢"]
@@ -199,15 +210,14 @@ async def test_reply_whose_first_bubble_fails_is_rolled_back(
     await _assert_delivery_settled()
 
 
-@pytest.mark.asyncio
 async def test_collected_bubbles_settle_when_the_server_actually_sends_them(
     temp_app_root, mock_context, turn_model
-) -> None:
+):
     """反向 WS 下气泡先被 Core 收起来，等服务端真正写出后才有结果，结算也要等到那时。"""
 
     app, _generated = _app_with_turn(temp_app_root, mock_context, None)
 
-    actions = await app._collect_actions_for_event(_event(), default_source="inbound_ws")
+    actions = await app.channel_manager.adapters["qq"]._handle_inbound_event(_event())
     assert len(actions) == 3
     assert _bot_replies() == []
 
@@ -230,18 +240,17 @@ def _emoji_usage(context) -> int:
 async def _face_usage(context, face_id: str) -> int:
     return sum(
         entry.usage_count
-        for entry in await load_qq_face_catalog(context)
+        for entry in await load_builtin_catalog(context)
         if entry.face_id == face_id
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind,media_bubble,outcomes,seen",
     [
         ("image", 1, [True, False], [0]),
         ("emoji", 1, [True, None], [0, 1]),
-        ("qq_face", 0, [False], []),
+        ("builtin_sticker", 0, [False], []),
         ("unicode_face", 2, [True, True, True], [0, 1, 2]),
     ],
 )
@@ -251,14 +260,14 @@ async def test_media_delivery_scope(
     ws = _OneBotWs(outcomes)
     app, generated = _app_with_turn(temp_app_root, mock_context, ws)
     media = {
-        "kind"       : "qq_face" if kind == "unicode_face" else kind,
+        "kind"       : "builtin_sticker" if kind == "unicode_face" else kind,
         "media_key"  : "media:test",
         "marker"     : "[媒体:测试]",
         "mode"       : "text_with_media",
         "description": "测试媒体",
     }
-    if kind in ("qq_face", "unicode_face"):
-        media.update(face_id="14" if kind == "qq_face" else "🚀", label="微笑")
+    if kind in ("builtin_sticker", "unicode_face"):
+        media.update(face_id="14" if kind == "builtin_sticker" else "🚀", label="微笑")
     else:
         media.update(media_hash="test-hash", file_path=str(mock_context.data_dir / "test.png"))
     parts = []
@@ -277,13 +286,13 @@ async def test_media_delivery_scope(
         encoding="utf-8",
     )
 
-    await app._handle_upstream_event(_event())
+    await app.channel_manager.dispatch_admitted(message_event({**_event(), "direct_replies": True}))
     await _finish(mock_context, turn_model)
 
     assert len(ws.messages) == len(outcomes)
     expected_media = media_bubble in seen
     assert _emoji_usage(mock_context) == int(expected_media and kind == "emoji")
-    if kind in ("qq_face", "unicode_face"):
+    if kind in ("builtin_sticker", "unicode_face"):
         assert await _face_usage(mock_context, media["face_id"]) == int(expected_media)
     await _assert_delivery_settled()
     if not seen:
@@ -298,7 +307,6 @@ async def test_media_delivery_scope(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcomes,expected",
     [
@@ -314,7 +322,7 @@ async def test_collected_media_receipts_settle_once(
     generated.reply_parts = (
         {"kind": "image", "media_key": "one", "file_path": str(mock_context.data_dir / "one.png")},
         {"kind": "text", "text": "\n\n"},
-        {"kind": "qq_face", "media_key": "two", "face_id": "14"},
+        {"kind": "builtin_sticker", "media_key": "two", "face_id": "14"},
         {"kind": "text", "text": "\n\n"},
         {
             "kind"      : "emoji",
@@ -323,7 +331,7 @@ async def test_collected_media_receipts_settle_once(
             "file_path" : str(mock_context.data_dir / "three.png"),
         },
     )
-    actions = await app._collect_actions_for_event(_event(), default_source="inbound_ws")
+    actions = await app.channel_manager.adapters["qq"]._handle_inbound_event(_event())
     assert len(actions) == 3
     assert _bot_replies() == []
     # 乱序回执仍按发送顺序合并，并等待全部在途批次结算。
@@ -344,7 +352,6 @@ async def test_collected_media_receipts_settle_once(
         assert _bot_replies() == []
 
 
-@pytest.mark.asyncio
 async def test_full_delivery_excludes_media_without_a_sendable_segment(
     temp_app_root, mock_context, turn_model
 ):
@@ -354,7 +361,7 @@ async def test_full_delivery_excludes_media_without_a_sendable_segment(
         {"kind": "text", "text": "文字"},
         {"kind": "emoji", "media_hash": "missing-file", "marker": "[表情包:缺失]"},
     )
-    await app._handle_upstream_event(_event())
+    await app.channel_manager.dispatch_admitted(message_event({**_event(), "direct_replies": True}))
     await _finish(mock_context, turn_model)
 
     (reply,) = _bot_replies()

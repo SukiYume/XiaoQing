@@ -12,9 +12,9 @@ from collections.abc import Sequence
 from typing import Any
 
 from .config import LifeConfig
-from .days import DAY
 from .lifecycle import TOPIC_CHARS, merge_topic
 from .safety import similar
+from .stats import DAY
 from .stores import new_id
 
 DONE_KEEP_SECONDS = 30 * DAY
@@ -151,13 +151,7 @@ def live_notes(thread: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def add_finding(
-    thread: dict[str, Any],
-    *,
-    episode_id: str,
-    text: str,
-    quote: str,
-    revises: str,
-    now: float,
+    thread: dict[str, Any], *, episode_id: str, text: str, quote: str, revises: str, now: float
 ) -> str:
     """研究要点 → 笔记 ``{id, episode_id, note, quote, at, kind}``；有效 ``revises`` 同时记一条更正。"""
 

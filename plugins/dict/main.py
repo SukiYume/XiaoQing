@@ -12,11 +12,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, cast
 
-from core.args import quote_token, tokenize
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, has_control_characters, run_sync, segments
+from core.sdk.args import quote_token, tokenize
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, run_sync, segments
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 logger = logging.getLogger(__name__)
 
@@ -160,10 +161,7 @@ def _parse_request(args: str) -> DictionaryRequest:
             if index >= len(tokens):
                 raise ValueError("每页条数选项缺少数值")
             max_results = _parse_ascii_int(
-                tokens[index],
-                pattern = _LIMIT_PATTERN,
-                maximum = MAX_RESULTS,
-                label   = "每页条数",
+                tokens[index], pattern=_LIMIT_PATTERN, maximum=MAX_RESULTS, label="每页条数"
             )
             limit_seen = True
         elif options_enabled and token in _PAGE_OPTIONS:
@@ -173,10 +171,7 @@ def _parse_request(args: str) -> DictionaryRequest:
             if index >= len(tokens):
                 raise ValueError("页码选项缺少数值")
             page = _parse_ascii_int(
-                tokens[index],
-                pattern = _PAGE_PATTERN,
-                maximum = MAX_PAGE,
-                label   = "页码",
+                tokens[index], pattern=_PAGE_PATTERN, maximum=MAX_PAGE, label="页码"
             )
             page_seen = True
         elif options_enabled and token.startswith("-") and token != "-":
@@ -195,11 +190,7 @@ def _parse_request(args: str) -> DictionaryRequest:
 
 
 def _query_command(
-    query: str,
-    *,
-    exact_match: bool,
-    max_results: int,
-    page: int | None = None,
+    query: str, *, exact_match: bool, max_results: int, page: int | None = None
 ) -> str:
     """构造查询词优先、可复制执行且无歧义的规范命令。"""
 
@@ -273,18 +264,13 @@ def _resource_spec(manifest: dict[str, Any], direction: QueryDirection) -> Resou
     ):
         raise DictionaryDataError("天文学词典资源清单无效；请重新安装完整发行包")
     return ResourceSpec(
-        cast(str, filename),
-        expected_sha256.casefold(),
-        expected_bytes,
-        expected_entries,
+        cast(str, filename), expected_sha256.casefold(), expected_bytes, expected_entries
     )
 
 
 @lru_cache(maxsize=4)
 def _load_dictionary(
-    dict_file: Path,
-    spec: ResourceSpec,
-    fingerprint: tuple[int, int, int],
+    dict_file: Path, spec: ResourceSpec, fingerprint: tuple[int, int, int]
 ) -> tuple[DictionaryEntry, ...]:
     """一次读取、校验并解析词典；缓存最多保留四代有界词库。"""
 
@@ -365,10 +351,7 @@ def _contains_at_word_boundary(source: str, value: str) -> bool:
 
 
 def _relevance_key(
-    entry: DictionaryEntry,
-    query: str,
-    folded: str,
-    keywords: list[str],
+    entry: DictionaryEntry, query: str, folded: str, keywords: list[str]
 ) -> tuple[int, int]:
     """把原样精确、忽略大小写精确、前缀和词边界匹配依次前置。"""
 
@@ -393,10 +376,7 @@ def _relevance_key(
 
 
 def _sorted_fuzzy_matches(
-    entries: tuple[DictionaryEntry, ...],
-    query: str,
-    folded: str,
-    keywords: list[str],
+    entries: tuple[DictionaryEntry, ...], query: str, folded: str, keywords: list[str]
 ) -> list[DictionaryEntry]:
     """返回满足全部关键词的词条，并按用户感知的相关度稳定排序。"""
 
@@ -408,9 +388,7 @@ def _sorted_fuzzy_matches(
 
 
 def _exact_miss_message(
-    query: str,
-    direction_label: str,
-    suggestions: list[DictionaryEntry],
+    query: str, direction_label: str, suggestions: list[DictionaryEntry]
 ) -> str:
     """为没有完整匹配的查询提供少量模糊结果和可复制命令。"""
 
@@ -425,22 +403,13 @@ def _exact_miss_message(
         f"{index}. {entry.source} → {entry.destination}" for index, entry in enumerate(shown, 1)
     )
     lines.append(
-        "\n查看全部："
-        + _query_command(
-            query,
-            exact_match = False,
-            max_results = DEFAULT_RESULTS,
-        )
+        "\n查看全部：" + _query_command(query, exact_match=False, max_results=DEFAULT_RESULTS)
     )
     return "\n".join(lines)
 
 
 def _query_astrodict_sync(
-    query: str,
-    plugin_dir: Path,
-    exact_match: bool,
-    max_results: int,
-    page: int = 1,
+    query: str, plugin_dir: Path, exact_match: bool, max_results: int, page: int = 1
 ) -> str:
     """在已校验的内置词条中执行确定性的精确或多关键词查询。"""
 
@@ -476,10 +445,7 @@ def _query_astrodict_sync(
     total_pages = (total_found + max_results - 1) // max_results
     if page > total_pages:
         return f"❌ 第 {page} 页超出范围（共 {total_pages} 页）\n最后一页：" + _query_command(
-            query,
-            exact_match = exact_match,
-            max_results = max_results,
-            page        = total_pages,
+            query, exact_match=exact_match, max_results=max_results, page=total_pages
         )
 
     page_start = (page - 1) * max_results
@@ -498,22 +464,12 @@ def _query_astrodict_sync(
     if page > 1:
         navigation.append(
             "上一页："
-            + _query_command(
-                query,
-                exact_match = exact_match,
-                max_results = max_results,
-                page        = page - 1,
-            )
+            + _query_command(query, exact_match=exact_match, max_results=max_results, page=page - 1)
         )
     if page < total_pages:
         navigation.append(
             "下一页："
-            + _query_command(
-                query,
-                exact_match = exact_match,
-                max_results = max_results,
-                page        = page + 1,
-            )
+            + _query_command(query, exact_match=exact_match, max_results=max_results, page=page + 1)
         )
     lines.extend(navigation)
     return "\n".join(lines)

@@ -106,12 +106,7 @@ def format_event_updated(before: Any, after: Any, changed_fields: set[str]) -> s
             else:
                 lines.append(f"🔔 提醒: {len(old_reminders)} 个 → {len(new_reminders)} 个")
 
-    lines.extend(
-        [
-            "",
-            f"💡 /pendo event reminders {display_id} 查看提醒 | /pendo undo 撤销编辑",
-        ]
-    )
+    lines.extend(["", f"💡 /pendo event reminders {display_id} 查看提醒 | /pendo undo 撤销编辑"])
     return "\n".join(lines)
 
 
@@ -144,9 +139,7 @@ def has_time(remind_times: list[str], target: str) -> bool:
 
 
 def _shift_reminders_for_new_start(
-    old_start: datetime,
-    new_start: datetime,
-    remind_times: list[str],
+    old_start: datetime, new_start: datetime, remind_times: list[str]
 ) -> list[str]:
     """保留原提醒与日程的时间差，并兼容历史无时区数据。"""
     shifted: list[str] = []
@@ -177,8 +170,7 @@ def ensure_event_reminders(
 
 
 def ensure_event_reminder_rules(
-    parsed_data: dict[str, Any],
-    remind_times: list[str] | None = None,
+    parsed_data: dict[str, Any], remind_times: list[str] | None = None
 ) -> list[dict[str, int]]:
     """从解析后日程中得到语义化提醒规则。"""
     rules = normalize_reminder_rules(parsed_data.get("reminder_rules"))
@@ -235,12 +227,7 @@ def format_recurring_event_created(
     title: str, instance_count: int, remind_count: int, collection_id: str
 ) -> str:
     display_id = public_id(collection_id)
-    lines      = [
-        "✅ 已创建日程",
-        "",
-        f"🗓️ {title}",
-        f"🔄 共 {instance_count} 个实例",
-    ]
+    lines      = ["✅ 已创建日程", "", f"🗓️ {title}", f"🔄 共 {instance_count} 个实例"]
     if remind_count:
         lines.append(f"⏰ 每项已设置 {remind_count} 个提醒（含默认准点提醒）")
     lines.append(f"\n{display_id}")

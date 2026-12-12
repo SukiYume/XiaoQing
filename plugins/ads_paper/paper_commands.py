@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from core.delivery import CommandOutcome, DeliverySegments
-from core.plugin_base import Segments, segments
+from core.sdk.delivery import CommandOutcome, DeliverySegments
+from core.sdk.plugin_base import Segments, segments
 
 from .abstract_sources import Abstract, resolve_abstracts
 from .constants import (
@@ -295,11 +295,7 @@ async def cmd_author(client: SciXClient, args: str) -> Segments:
 
 
 async def resolve_papers(
-    client: SciXClient,
-    args: str,
-    command: str,
-    *,
-    limit: int = MAX_PAPER_IDS,
+    client: SciXClient, args: str, command: str, *, limit: int = MAX_PAPER_IDS
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """把参数里的论文标识换成 SciX 记录。
 
@@ -372,10 +368,6 @@ async def cmd_abstract(client: SciXClient, args: str) -> Segments:
     return _completed("\n\n".join([*blocks, "\n".join(problems)]).rstrip())
 
 
-def _facet_line(label: str, counts: list[tuple[str, int]]) -> str:
-    return f"{label}：{'｜'.join(f'{name} {count}' for name, count in counts)}"
-
-
 def _year_counts(counts: list[tuple[str, int]]) -> list[tuple[str, int]]:
     """年份升序；年份太多时把较早的合并成一项。"""
 
@@ -438,7 +430,7 @@ async def cmd_stats(client: SciXClient, args: str) -> Segments:
         (f"🏷️ 关键词（前 {STATS_FACET_ROWS}）", keywords),
     ):
         if counts:
-            lines.append(_facet_line(label, counts))
+            lines.append(f"{label}：{'｜'.join(f'{name} {count}' for name, count in counts)}")
     return _completed("\n".join(lines))
 
 

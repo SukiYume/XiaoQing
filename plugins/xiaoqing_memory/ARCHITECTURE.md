@@ -1,5 +1,9 @@
 # XiaoQing Memory 架构
 
+## 跨通道归属
+
+用户私聊按主身份范围读写。群聊按群范围存储。每位说话人的原始标识和主身份分别保存在 `actor.user_id` 与 `actor.person_id` 中。即时调用和系统补推都能按通道解析每位参与者。聊天插件会为已绑定成员保留收件时的主身份，延迟补写可沿用这一归属。私聊检索按说话人的主身份核对群内事件与个人笔记。
+
 原始记录按会话和月份保存。夜间整理从可核对的原话生成笔记，再将笔记归入人物页、群页和自我页。每次聊天按身份和范围取用页面。配置与管理员命令见[使用说明](README.md)。
 
 > [!TIP]
@@ -43,7 +47,7 @@ flowchart TD
   3. 提交失败时，消息留在本地。下一次保存聊天，或 `xiaoqing_chat.memory_sync` 在每小时 13、43 分运行时，再提交一次。
 - **chat 写小青自己的话和群友的话头**：回复发出后，`life/extract.py` 从回复和聊天里找出小青说过的近况、打算、承诺和往事，以及群友还没说完的话头。承诺如果说了时间，会带 `due_at`。这些笔记和还没提交的消息一起写入。每条自我记录都引用小青自己发出的消息，记忆插件会检查。群里的近况、打算和往事可以存进 `global`，私聊里的只能留在这个私聊，由 `scopes.note_scope_for` 检查。
 - **chat 写私聊反馈中的偏好**：小青主动说起账本素材后，`life/proactive.py` 可以把对方明确表达的长期偏好写成 `person.pref`。提交失败时，这次写入会留在 `memory_outbox.json`，等下一次再试。
-- **agent 写事件**：任务结束时，`xiaoqing_agent/memory.py` 写一条 `task` 事件，包括原话、补充、执行的命令和结局、最终回复以及任务结局。记忆插件收到后，自动为发起人留一条 `work.task` 笔记。
+- **agent 写事件**：任务结束时，`plugins/xiaoqing_agent/memory.py` 写一条 `task` 事件，包括原话、补充、执行的命令和结局、最终回复以及任务结局。记忆插件收到后，自动为发起人留一条 `work.task` 笔记。
 - **life 写笔记**：`xiaoqing_life` 的定时检查找出游标之后的新经历、日记和查明白的事，用固定 ID 写成 `episode`、`self.diary` 和 `world.learning`。范围都是 `global`，来源分别标为网页文字或整理产出。重复提交同一个 ID 时，更新同一条笔记。
 - **夜间整理**：从事件写出笔记，再更新页面、核对内容和清理旧数据。
 - **取用**：
@@ -61,10 +65,9 @@ flowchart TD
 | `scopes.py` | 检查范围是否合法，以及谁能看见什么（`note_visible`、`event_visible`、页面行 `line_visible`，整个插件只在这里判断）；检查每个调用方能写什么、处理哪个范围（`request_scope`），以及来源里有没有网页文字 |
 | `events.py` | 按范围和月份保存 JSONL 事件：追加、用幂等键去重、编号、读取时跳过坏行、按月删除 |
 | `store.py` | 状态文件、按范围需要时读取的笔记和页面、每日预算和统计；清空范围，防止已忘掉的内容被写回 |
-| `ops.py` | `memory.record`：追加事件，逐条检查笔记的新增、更新和结束 |
+| `ops.py` | `memory.record`：追加事件，逐条检查笔记的新增、更新和结束。`/mem forget`：清空范围、删一个人、删指定笔记 |
 | `recall.py` | `memory.recall`：选择各段常驻内容，排好顺序并控制字数；选择到期的事（话头和私聊里说好时间的承诺，由 `due_loop` 处理）以及小青自己的记录；按行返回自我页（`self_lines`，见“关键约定”），群聊还返回话题词 |
 | `search.py` | `memory.search`：按关键词、对象和类型查找笔记、页面和事件 |
-| `forget.py` | `/mem forget`：清空范围、删一个人、删指定笔记 |
 | `topics.py` | 整理群里的话题词：清理、合并同一话题（用法取更谨慎的一种）、控制保留时间和数量；回复时取最近两三天能自然提起的，主动开口时取还记着的全部 |
 | `render.py` | 把页面行和笔记写成给模型看的文字，注明怎么用、是否可信和是否已经很旧 |
 | `text.py` | 共用文字处理：合并多余空白、截短文字、用相邻两字重合判断相关程度 |
@@ -90,7 +93,7 @@ flowchart TD
 | `self.promise` | 小青自己 | 原范围 | 回复后整理 | 同上。说好的时间必须在未来 7 天以内 | 最多 7 天。如果说好了时间，至少保留到那之后一天。结束后再留 7 天 |
 | `group.fact` | 某个群 | 该群 | 整理 | 摘录来自这个群的消息，记录说话人，可信度是 `reported` | 有日期的事过了那天会标出，再留 30 天后结束。数量受每个对象的上限限制 |
 | `group.work` | 这个群一起在做的事 | 该群 | 整理 | 同 `group.fact` | 同 `group.fact` |
-| `work.task` | 发起人 | 办事的地方 | 收到 `task` 事件时 | 对应事件存在 | 默认 90 天，由 `task_note_days` 设置 |
+| `work.task` | 发起人 | 办事的地方 | 保存或重试任务事件时补齐 | 供历史检索，保留结构化结局 | 默认 90 天，由 `task_note_days` 设置 |
 | `episode` / `world.learning` | 小青自己 | `global` | life | 使用 life 的检查结果 | 使用 life 提供的保留时间 |
 | `self.diary` | 小青自己 | `global` | life 睡前整理 | 引用经历 | 使用 life 提供的天数（目前是 56 天） |
 
@@ -110,11 +113,11 @@ flowchart TD
 
 ### 核对和取用
 
-- **核对出处。** 夜间整理写的笔记引用事件编号，并附逐字摘录。程序忽略全部空白后，用 `core.plugin_base.quote_in` 检查。小青自己的记录则必须引用她发出的消息。其他笔记按各自类型检查，见[笔记类型](#笔记类型)。
+- **核对出处。** 夜间整理写的笔记引用事件编号，并附逐字摘录。程序忽略全部空白后，用 `core.shared.text.quote_in` 检查。小青自己的记录则必须引用她发出的消息。其他笔记按各自类型检查，见[笔记类型](#笔记类型)。
 - **页面每行都引用笔记。** 读取时，引用的笔记必须全部可见，至少一条仍有效，并且没有被撤回，这一行才显示。清理时，删掉已经没有依据的行。
 - **到期的事。** `due_loop` 为说话人返回至多一件可以接着聊的事。返回格式和 `memory.search` 的话头相同，由 `loop_entry` 生成。
   - `person.loop` 按话头规则返回“顺口问”或“对方在答”。
-  - 如果范围是 `u<X>`，并且说话人就是 X，这里仍有效、带 `data.due_at` 的 `self.promise` 也可以返回。它的 `promise` 为真，对方是 X，名字来自 `counterpart`。只返回“顺口问”。chat 把它标为已问（`data.loop = asked`）后，不再返回。
+  - 如果范围是 X 的私聊范围，并且说话人就是 X，这里仍有效、带 `data.due_at` 的 `self.promise` 也可以返回。它的 `promise` 为真，对方是 X，名字来自 `counterpart`。只返回“顺口问”。chat 把它标为已问（`data.loop = asked`）后，不再返回。
 - **取用时不用等磁盘。** 除第一次加载外，`recall` 只读取内存。它把使用次数先记在内存里，等定时检查或关闭时再保存。
 - **自我页不重复网上经历。** `recall` 返回自我页时，还按行给出 `self_lines`：
   - `life_keys` 是这行引用的网上内容在 xiaoqing_life 里的键。
@@ -146,7 +149,7 @@ flowchart TD
 
 ## Core 服务与调用方
 
-Core 的服务契约（`core/models.py`）规定了四项服务由谁提供、谁能使用：
+Core 的服务契约（`core/runtime/models.py`）规定了四项服务由谁提供、谁能使用：
 
 | 服务 | 调用方 |
 |---|---|
@@ -155,14 +158,14 @@ Core 的服务契约（`core/models.py`）规定了四项服务由谁提供、�
 | `memory.search` | `xiaoqing_chat` |
 | `memory.page` | `xiaoqing_companion`、`pendo`（只接受用户主体） |
 
-清空范围不使用这四项服务。`plugin.json` 声明了入口 `main.forget(scope, context)`。有人 `/xc 重置` 时，Core 会和其他插件一起调用它（`core/app_plugin_context.py`）。没有清除时，由 Core 记录并重试。
+清空范围不使用这四项服务。`plugin.json` 声明了入口 `main.forget(scope, context)`。有人 `/xc 重置` 时，Core 会和其他插件一起调用它（`core/app/plugin_context.py`）。没有清除时，由 Core 记录并重试。
 
-`core/capabilities.py` 的 `MemoryService` 会写入调用方名字、主体类型和所在范围，覆盖调用方自己填写的内容。这里的**主体**就是代表谁在调用的身份凭据。只有在 `plugin.json` 里声明的方法才可用：
+Core 调用记忆服务时写入调用方名字、主体类型和所在范围，覆盖调用方自己填写的内容。这里的**主体**就是代表谁在调用的身份凭据。只有在 `plugin.json` 里声明的方法才可用：
 
 | 调用方 | Core 写入的主体范围 | 可以处理哪个范围 |
 |---|---|---|
-| 群聊里的用户 | `g<群号>` | 只能是这个范围，也可以不填 |
-| 私聊里的用户 | `u<QQ号>` | 只能是这个范围，也可以不填 |
+| 群聊里的用户 | `g-2-qq-gq2tm` | 只能是这个范围，也可以不填 |
+| 私聊里的用户 | `u-2-qq-gezdg` | 只能是这个范围，也可以不填 |
 | 系统主体，例如聊天的定时任务 | 空 | 必须填写一个群或私聊范围，不能使用 `global` |
 | life | 不用于判断 | 只能使用 `global`，也可以不填 |
 
@@ -170,11 +173,11 @@ Core 的服务契约（`core/models.py`）规定了四项服务由谁提供、�
 
 | 插件 | 位置 |
 |---|---|
-| `xiaoqing_chat` | `memory/client.py`（推送、取用、检索）、`task_scheduler.schedule_memory_persist`、`reply_plan.recall_for_reply`、`life/extract.py`、`post_reply_tasks._settle_surfaced_open_loop`、`life/proactive.py`、`life/proactive_private.py`、`agent_bridge._agent_recent_self`、`commands.handle_memory` |
+| `xiaoqing_chat` | `plugins/xiaoqing_chat/memory/client.py`（推送、取用、检索）、`task_scheduler.schedule_memory_persist`、`reply_plan.recall_for_reply`、`plugins/xiaoqing_chat/life/extract.py`、`post_reply_tasks._settle_surfaced_open_loop`、`plugins/xiaoqing_chat/life/proactive.py`、`plugins/xiaoqing_chat/life/proactive_private.py`、`agent_bridge._agent_recent_self`、`commands.handle_memory` |
 | `xiaoqing_companion` | `main._status_text`（`/companion status` 的记忆页） |
-| `pendo` | `web/api/xiaoqing.py`（“小青”页的记忆页） |
-| `xiaoqing_agent` | `memory.py`；`runtime._prepare` 开新会话时取一次，存进 `Session.memory`；`runtime._run` 收尾时写 `task` 事件 |
-| `xiaoqing_life` | `memory_bridge.py`；`main.scheduled_tick` 每次检查后发布 |
+| `pendo` | `plugins/pendo/web/api/xiaoqing.py`（“小青”页的记忆页） |
+| `xiaoqing_agent` | `plugins/xiaoqing_agent/memory.py`；`runtime._prepare` 开新会话时取一次，存进 `Session.memory`；`runtime._run` 收尾时写 `task` 事件 |
+| `xiaoqing_life` | `plugins/xiaoqing_life/memory_bridge.py`；`main.scheduled_tick` 每次检查后发布 |
 
 ## 验证
 

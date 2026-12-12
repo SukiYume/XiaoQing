@@ -1,15 +1,13 @@
 {
+  "owner_data": "migrate_owner",
     "name": "pendo",
     "version": "1.0.0",
     "description": "个人时间与信息管理中枢：统一管理日程、待办、笔记、日记、账本、搜索与提醒",
     "author": "XiaoQing",
     "capabilities": ["web_person"],
     "services": [
-        {
-            "name": "pendo.day_summary",
-            "callback": "day_summary",
-            "callers": ["xiaoqing_companion"]
-        }
+        {"name": "pendo.current_items", "callback": "current_items"},
+        {"name": "pendo.day_summary", "callback": "day_summary"}
     ],
     "uses_services": [
         "companion.offer",

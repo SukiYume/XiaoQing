@@ -1,6 +1,6 @@
 # Pendo 架构
 
-你可以在 QQ 中创建一条日程，再到网页上修改，最后由定时任务发出提醒。这三个入口使用相同的业务服务，也读写同一个 SQLite 数据库。
+你可以在聊天窗口中创建一条日程，再到网页上修改，最后由定时任务发出提醒。这三个入口使用相同的业务服务，也读写同一个 SQLite 数据库。
 
 这份文档沿着一条请求的处理过程，说明各部分怎样协作、怎样避免重复写入，以及怎样确认消息已经发送。日常使用方法见[用户操作](README.md)。
 
@@ -23,12 +23,12 @@
 
 ## 运行时分层
 
-一条 QQ 命令先由 Core 找到 Pendo，再由 `main.py` 交给对应的处理器。处理器读取参数后，通过业务服务读写数据库。Web 和定时任务最终也使用同一个数据库：
+一条聊天命令先由 Core 找到 Pendo，再由 `main.py` 交给对应的处理器。处理器读取参数后，通过业务服务读写数据库。Web 和定时任务最终也使用同一个数据库：
 
 ```mermaid
 flowchart TD
     A["Core: Manifest / Context / Scheduler"] --> B["main.py: lifecycle and entrypoints"]
-    B --> C["core/router.py: catalog-backed routing"]
+    B --> C["core/sdk/router.py: catalog-backed routing"]
     C --> D["handlers: event / task / note / diary / ledger / search / web"]
     D --> E["services: database / reminder / exporter / AI / event graph"]
     E --> F["SQLite: data/pendo/pendo.db"]
@@ -94,7 +94,7 @@ Web 停止后，其余步骤中某一步出错时，会记录错误，再继续�
 
 ```mermaid
 sequenceDiagram
-    participant U as QQ user
+    participant U as user
     participant C as Core Router
     participant M as pendo.main
     participant R as CommandRouter
@@ -111,7 +111,7 @@ sequenceDiagram
     C-->>U: private reply
 ```
 
-处理器返回 `CommandMessage`。`main.handle(request, context)` 把业务结果转成带 `CommandOutcome` 的消息段。Pendo 提供业务错误的公开说明，Core 为意外错误记录诊断和请求号。
+处理器返回 `CommandMessage`。`main.handle(request, context)` 把业务结果转成带 `CommandOutcome` 的消息段。成功创建记录时，`record_id` 取自处理器返回的 `item_id`。Pendo 提供业务错误的公开说明，Core 为意外错误记录诊断和请求号。
 
 快捷命令 `/日程`、`/待办` 和 `/日记` 使用 `TRIGGER_SUBCOMMAND_MAP` 找到对应模块。例如，`/待办 list` 会转换为 `todo list`。
 
@@ -261,7 +261,7 @@ Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据
 
 1. 查找到时间的提醒。每分钟运行的 `scheduled` 和聊天命令使用 Context 中的同一个提醒服务。
 2. 在 `reminder_logs` 中领取提醒（claim）。claim 有时间限制，防止其他任务同时领取。过期后，其他任务可以再次处理。
-3. 返回以条目所有者 QQ 号为目标的 `ScheduledDelivery`。Core 在发送前通过已加载的插件复核租约。
+3. 返回以条目所有者用户标识为目标的 `ScheduledDelivery`。Core 在发送前通过已加载的插件复核租约。
 4. 根据 OneBot 回执处理领取状态。发送成功就完成这次领取，明确失败就释放它，按时间安排重试。结果未知时，保留到领取时间结束，避免立即重复发送。
 
 ### 判断哪些提醒可以补发
@@ -311,7 +311,7 @@ FastAPI 后端和网页文件按下面的目录分工：
 
 | 目录 | 负责什么 |
 | --- | --- |
-| `web/api/` | 检查请求内容和登录状态，并提供 HTTP 路由。`xiaoqing.py` 负责“小青”页面。它使用 `deps.get_web_person()`，从登录会话读取 QQ 号，再调用 Agent、账本和记忆的服务。这个函数返回 `init` 时绑定的 Core `web_person` 能力 |
+| `web/api/` | 检查请求内容和登录状态，并提供 HTTP 路由。`xiaoqing.py` 负责“小青”页面。它使用 `deps.get_web_person()`，从登录会话读取用户标识，再调用 Agent、账本和记忆的服务。这个函数返回 `init` 时绑定的 Core `web_person` 能力 |
 | `web/analytics/` | 为 Dashboard 和其他页面查询统计数据 |
 | `web/services/` | 导入导出 Bundle，并管理 Demo 空间 |
 | `web/static/` | 使用原生 JavaScript 的单页应用（SPA） |
@@ -330,7 +330,7 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `e
 
 ### 浏览器会话
 
-1. 用户在 QQ 私聊中获取随机登录 Code。
+1. 用户在私聊中获取随机登录 Code。
 2. 服务端把 Code 的摘要保存在 `login_code_registry`，有效期为 7 天。
 3. 用户在浏览器中提交 Code。
 4. 服务端先在事务中使用 Code，再创建有效期为 7 天的随机 Session。每个 Code 只能使用一次。
@@ -340,7 +340,7 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `e
 
 ### Widget Token
 
-1. 用户在 QQ 私聊中获取有效期为 365 天的 JWT。
+1. 用户在私聊中获取有效期为 365 天的 JWT。
 2. JWT 包含用户、token ID、签发时间、到期时间和 widget scope。scope 把它限制为只能读取小组件数据。
 3. `widget_token_registry` 保存 token ID、用户、有效期和撤销状态。
 4. `/api/widget/*` 检查 JWT 签名、scope、有效期和数据库中的状态。

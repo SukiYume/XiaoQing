@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, cast
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 from ..models.item import get_item_type_value
@@ -103,11 +103,7 @@ class ReminderService:
         for remind_time in remind_times:
             try:
                 delivery = self._claim_initial_delivery(
-                    item,
-                    remind_time,
-                    current_time,
-                    log_map.get(remind_time),
-                    settings,
+                    item, remind_time, current_time, log_map.get(remind_time), settings
                 )
             except Exception as exc:
                 log.warning(LogEvent("reminder.point_failed", error=exc))
@@ -170,14 +166,17 @@ class ReminderService:
                     remind_time,
                     claim_token,
                     retry_at=self._next_quiet_hours_end(
-                        item.owner_id,
-                        current_time,
-                        settings=settings,
+                        item.owner_id, current_time, settings=settings
                     ),
                 )
                 return None
             message = self._build_reminder_message(item, remind_time, late_seconds=late_seconds)
-            delivery = self._make_msg(item, message, remind_time, claim_token)
+            delivery = self._make_msg(
+                item,
+                message,
+                remind_time,
+                claim_token,
+            )
         except Exception:
             self.db.release_reminder_claim(item.id, remind_time, claim_token)
             raise
@@ -213,9 +212,7 @@ class ReminderService:
         return messages
 
     def _build_repeat_delivery(
-        self,
-        reminder_log: dict[str, Any],
-        current_time: datetime | None,
+        self, reminder_log: dict[str, Any], current_time: datetime | None
     ) -> dict[str, Any] | None:
         """检查一个未确认提醒，必要时领取下一次重复投递。"""
         item_id      = str(reminder_log["item_id"])
@@ -253,20 +250,11 @@ class ReminderService:
                 repeat_count = repeat_count,
             )
         except Exception:
-            self.db.release_reminder_repeat(
-                item_id,
-                remind_time,
-                claim_token,
-                repeat_count,
-            )
+            self.db.release_reminder_repeat(item_id, remind_time, claim_token, repeat_count)
             raise
 
     def _repeat_is_due(
-        self,
-        reminder_log: dict[str, Any],
-        item: Any,
-        user_now: datetime,
-        settings: dict[str, Any],
+        self, reminder_log: dict[str, Any], item: Any, user_now: datetime, settings: dict[str, Any]
     ) -> bool:
         """判断重复间隔、最大次数和静默时段是否允许本次投递。"""
         repeat_count = int(reminder_log["repeat_count"])
@@ -305,11 +293,7 @@ class ReminderService:
         return True
 
     def _should_suppress(
-        self,
-        item: Any,
-        check_time: datetime,
-        *,
-        settings: dict[str, Any] | None = None,
+        self, item: Any, check_time: datetime, *, settings: dict[str, Any] | None = None
     ) -> bool:
         """静默时段抑制普通提醒，但保留重要条目和静默时段内发生的日程。"""
         if not self._is_in_quiet_hours(item.owner_id, check_time, settings=settings):
@@ -443,12 +427,7 @@ class ReminderService:
         return []
 
     def _build_reminder_message(
-        self,
-        item: Any,
-        remind_time: str,
-        repeat_count: int | None = None,
-        *,
-        late_seconds: int = 0,
+        self, item: Any, remind_time: str, repeat_count: int | None = None, *, late_seconds: int = 0
     ) -> str:
         """构建日程或待办提醒：事实各占一行，末尾是确认和稍后再提醒的命令。"""
         facts = self._reminder_facts(item, remind_time, repeat_count, late_seconds=late_seconds)
@@ -457,12 +436,7 @@ class ReminderService:
         return "\n".join([*facts, *commands])
 
     def _reminder_facts(
-        self,
-        item: Any,
-        remind_time: str,
-        repeat_count: int | None = None,
-        *,
-        late_seconds: int = 0,
+        self, item: Any, remind_time: str, repeat_count: int | None = None, *, late_seconds: int = 0
     ) -> list[str]:
         """提醒里的事实行：标题（集合条目同时有集合标题和节点标题）、时间、提醒点、地点和备注。"""
         item_type = get_item_type_value(getattr(item, "type", None), default="")
@@ -498,20 +472,13 @@ class ReminderService:
         )
         target_time = getattr(item, "start_time", None) or getattr(item, "deadline_at", None)
         target_line = self._format_target_line(
-            item_type,
-            collection,
-            target_time,
-            getattr(item, "plan_date", None),
-            display_timezone,
+            item_type, collection, target_time, getattr(item, "plan_date", None), display_timezone
         )
         if target_line:
             lines.append(target_line)
 
         reminder_slot = self._format_reminder_slot(
-            remind_time,
-            target_time,
-            owner_id,
-            display_timezone=display_timezone,
+            remind_time, target_time, owner_id, display_timezone=display_timezone
         )
         if reminder_slot:
             lines.append(f"🔔 对应提醒点: {reminder_slot}")
@@ -562,10 +529,7 @@ class ReminderService:
         try:
             return cast(
                 dict[str, Any] | None,
-                self.db.get_event_collection(
-                    str(collection_id),
-                    getattr(item, "owner_id", None),
-                ),
+                self.db.get_event_collection(str(collection_id), getattr(item, "owner_id", None)),
             )
         except Exception as exc:
             log.warning(LogEvent("event_collection.read_failed", error=exc))
@@ -581,8 +545,7 @@ class ReminderService:
     ) -> str:
         """格式化提醒点，展示相对目标时间的偏移和原始提醒时间。"""
         remind_dt_str = cast(
-            str,
-            ItemFormatter.format_datetime(remind_time, "%m月%d日 %H:%M", tz=display_timezone),
+            str, ItemFormatter.format_datetime(remind_time, "%m月%d日 %H:%M", tz=display_timezone)
         )
         if not target_time:
             return remind_dt_str
@@ -623,11 +586,7 @@ class ReminderService:
         return "".join(parts)
 
     def _is_in_quiet_hours(
-        self,
-        user_id: str,
-        remind_time: datetime,
-        *,
-        settings: dict[str, Any] | None = None,
+        self, user_id: str, remind_time: datetime, *, settings: dict[str, Any] | None = None
     ) -> bool:
         """按用户本地时钟判断提醒是否落在静默时段。"""
         try:
@@ -659,11 +618,7 @@ class ReminderService:
             return False
 
     def _next_quiet_hours_end(
-        self,
-        user_id: str,
-        current_time: datetime,
-        *,
-        settings: dict[str, Any] | None = None,
+        self, user_id: str, current_time: datetime, *, settings: dict[str, Any] | None = None
     ) -> datetime:
         """计算跨午夜静默时段结束后的下一次可投递时刻。"""
         try:
@@ -680,10 +635,7 @@ class ReminderService:
         if end_minutes is None:
             return current_time + timedelta(minutes=1)
         candidate = current_time.replace(
-            hour        = end_minutes // 60,
-            minute      = end_minutes % 60,
-            second      = 0,
-            microsecond = 0,
+            hour=end_minutes // 60, minute=end_minutes % 60, second=0, microsecond=0
         )
         if candidate <= current_time:
             candidate += timedelta(days=1)

@@ -16,7 +16,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from core.image_validation import ImageValidationError, ImageValidationLimits, validate_image_bytes
+from core.shared.image_validation import (
+    ImageValidationError,
+    ImageValidationLimits,
+    validate_image_bytes,
+)
 
 from ..llm.gateway import LLMError, chat_completions
 from ..store_base import StoreBase, coerce_finite_float

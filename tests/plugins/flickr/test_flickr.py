@@ -9,13 +9,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.bounded_http import BoundedHttpResponse
-from core.message import PluginRequest
+from core.sdk.message import PluginRequest
+from core.shared.bounded_http import BoundedHttpResponse
 from plugins.flickr import main as flickr
 from plugins.flickr.client import API_ENDPOINT
-from tests.helpers.http import aiohttp_json_response
-from tests.helpers.payloads import image_bytes
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.http import aiohttp_json_response, image_bytes
+from tests.helpers.settings_snapshot import settings_context
 
 _OWNER_ID = "98765432@N01"
 
@@ -94,15 +93,13 @@ class _ApiSession:
 
 @pytest.fixture
 def context(tmp_path: Path) -> SimpleNamespace:
-    return with_settings_reader(
-        SimpleNamespace(
-            data_dir     = tmp_path,
-            config       = {},
-            secrets      = {"plugins": {"flickr": {"api_key": "test-api-key"}}},
-            http_session = None,
-            state        = {},
-            request_id   = "flickr-test-request",
-        )
+    return settings_context(
+        data_dir     = tmp_path,
+        config       = {},
+        secrets      = {"plugins": {"flickr": {"api_key": "test-api-key"}}},
+        http_session = None,
+        state        = {},
+        request_id   = "flickr-test-request",
     )
 
 
@@ -147,8 +144,7 @@ def _reply_text(result: list[dict]) -> str:
     )
 
 
-@pytest.mark.asyncio
-async def test_help_is_compact_and_does_not_require_api_key(context: SimpleNamespace) -> None:
+async def test_help_is_compact_and_does_not_require_api_key(context):
     context.secrets = {}
 
     result = await flickr.handle(_request("help"), context)
@@ -159,14 +155,9 @@ async def test_help_is_compact_and_does_not_require_api_key(context: SimpleNames
     assert "license=any" in message
 
 
-@pytest.mark.asyncio
-async def test_search_defaults_to_all_licenses_and_parses_filters(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
+async def test_search_defaults_to_all_licenses_and_parses_filters(context, api: _ApiSession):
     await flickr.handle(
-        _request("search Milky Way --tags night,sky --sort interesting --date 2026-08"),
-        context,
+        _request("search Milky Way --tags night,sky --sort interesting --date 2026-08"), context
     )
 
     (options,) = api.calls_to("flickr.photos.search")
@@ -179,11 +170,7 @@ async def test_search_defaults_to_all_licenses_and_parses_filters(
     assert "is_commons" not in options
 
 
-@pytest.mark.asyncio
-async def test_cc_and_commons_filters_are_explicit(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
+async def test_cc_and_commons_filters_are_explicit(context, api: _ApiSession):
     # 典藏结果可含一百条长说明。缺少图片 URL 时仍能从公共 CDN 取得首张有效照片。
     payload = _list_payload(100)
     photos  = payload["photos"]["photo"]
@@ -200,7 +187,6 @@ async def test_cc_and_commons_filters_are_explicit(
     assert options["is_commons"] == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
@@ -216,29 +202,21 @@ async def test_cc_and_commons_filters_are_explicit(
     ],
 )
 async def test_invalid_inputs_return_actionable_errors(
-    context: SimpleNamespace,
-    api: _ApiSession,
-    args: str,
-    expected: str,
-) -> None:
+    context, api: _ApiSession, args: str, expected: str
+):
     result = await flickr.handle(_request(args), context)
 
     assert expected in _reply_text(result)
     assert api.calls == []
 
 
-@pytest.mark.asyncio
-async def test_user_and_album_commands_resolve_owner(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
+async def test_user_and_album_commands_resolve_owner(context, api: _ApiSession):
     await flickr.handle(_request("user Display Name"), context)
     assert [p["username"] for p in api.calls_to("flickr.people.findByUsername")] == ["Display Name"]
     assert [p["user_id"] for p in api.calls_to("flickr.people.getPublicPhotos")] == [_OWNER_ID]
 
     await flickr.handle(
-        _request("album https://www.flickr.com/photos/example/albums/72100000000000000"),
-        context,
+        _request("album https://www.flickr.com/photos/example/albums/72100000000000000"), context
     )
     assert [p["username"] for p in api.calls_to("flickr.people.findByUsername")] == [
         "Display Name",
@@ -249,7 +227,6 @@ async def test_user_and_album_commands_resolve_owner(
     assert album_request["photoset_id"] == "72100000000000000"
 
 
-@pytest.mark.asyncio
 async def test_browse_follows_pages_and_keeps_scope(context, api):
     method = "flickr.interestingness.getList"
 
@@ -272,11 +249,7 @@ async def test_browse_follows_pages_and_keeps_scope(context, api):
     assert [call["page"] for call in api.calls_to(method)] == [1, 2]
 
 
-@pytest.mark.asyncio
-async def test_info_uses_current_or_explicit_photo(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
+async def test_info_uses_current_or_explicit_photo(context, api: _ApiSession):
     await flickr.handle(_request(""), context)
 
     current = await flickr.handle(_request("info"), context)
@@ -297,11 +270,7 @@ async def test_info_uses_current_or_explicit_photo(
     ]
 
 
-@pytest.mark.asyncio
-async def test_configuration_and_api_errors_have_stable_messages(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
+async def test_configuration_and_api_errors_have_stable_messages(context, api: _ApiSession):
     context.secrets = {}
     missing         = await flickr.handle(_request(""), context)
     assert "Flickr API Key 未配置" in _reply_text(missing)
@@ -320,7 +289,6 @@ async def test_configuration_and_api_errors_have_stable_messages(
     assert "暂时不可用" in _reply_text(unavailable)
 
 
-@pytest.mark.asyncio
 async def test_image_cache_uses_only_the_public_cdn(context, api, image_download):
     first = await flickr.handle(_request(""), context)
     assert first == await flickr.handle(_request(""), context)
@@ -330,12 +298,11 @@ async def test_image_cache_uses_only_the_public_cdn(context, api, image_download
     options = image_download.await_args.kwargs
     assert url == "https://live.staticflickr.com/66/1_abc_c.jpg"
     assert options["allowed_hosts"] == {"live.staticflickr.com"}
-    assert options["max_bytes"] == flickr._IMAGE_LIMITS.max_bytes
+    assert options["max_bytes"] == 12 * 1024 * 1024
     assert "test-api-key" not in repr(image_download.await_args)
     assert {"auth", "cookies", "params", "session"}.isdisjoint(options)
 
 
-@pytest.mark.asyncio
 async def test_rejected_media_keeps_attribution_and_link(context, api, image_download):
     from dataclasses import replace
 
@@ -348,8 +315,7 @@ async def test_rejected_media_keeps_attribution_and_link(context, api, image_dow
     assert not list((context.data_dir / "images").glob("*.png"))
 
 
-@pytest.mark.asyncio
-async def test_flickr_empty_queries_do_not_accumulate_locks(context: SimpleNamespace) -> None:
+async def test_flickr_empty_queries_do_not_accumulate_locks(context):
     for user in range(1, 1100):
         await flickr.handle(_request("more", user=user, group=None), context)
     runtime = context.state["flickr_runtime"]

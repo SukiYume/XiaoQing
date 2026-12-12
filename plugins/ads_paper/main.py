@@ -5,19 +5,21 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
-from core.bounded_http import HttpStatusError
-from core.constants import now_in_configured_timezone
-from core.delivery import CommandOutcome, DeliverySegments, ScheduledDelivery
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import (
+from core.sdk.address import channel_name, is_private_scope, owner_scope, parse_scope, scoped_owner
+from core.sdk.delivery import CommandOutcome, DeliverySegments, ScheduledDelivery
+from core.sdk.interfaces import OwnerMigration
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import (
     PluginContextProtocol,
     Segments,
     offer_material,
     retract_material,
     segments,
 )
-from core.public_errors import log_public_error
+from core.sdk.public_errors import log_public_error
+from core.shared.bounded_http import HttpStatusError
+from core.shared.constants import now_in_configured_timezone
+from core.shared.log import LogEvent
 
 from . import ai_commands, daily_offers, note_commands, paper_commands
 from .scix_client import SCIX_TOKEN_URL, SciXClient
@@ -91,6 +93,8 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if user_id is None:
             raise ValueError("ADS Paper requires a user_id")
 
+        user_id = scoped_owner(channel_name(), user_id)
+
         # 本地命令只访问按用户隔离的文件，不应因 SciX 未配置而失效。
         if subcommand == "refs":
             if subcommand_args.strip():
@@ -153,16 +157,17 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:
-    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：一个人（``u<QQ号>``）的作者身份和研究兴趣。
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：一个人（``私聊范围``）的作者身份和研究兴趣。
 
     这两样是递素材用的画像；笔记、写作灵感、截稿日期和文献库是他自己记下的资料，不在这里删。群
-    （``g<群号>``）在本插件里没有数据。
+    （``群聊范围``）在本插件里没有数据。
     """
 
-    if not scope.startswith("u"):
+    if not is_private_scope(scope):
         return
     storage = _get_storage(context)
-    user_id = int(scope[1:])
+    address = parse_scope(scope)
+    user_id = scoped_owner(address.channel_id, address.target_id)
     await asyncio.to_thread(storage.clear_identity, user_id)
     await asyncio.to_thread(storage.clear_topics, user_id)
     log.info(LogEvent("profile.forgotten", scope=scope))
@@ -182,14 +187,14 @@ async def scheduled_offers(context: PluginContextProtocol) -> list[ScheduledDeli
     owners    = await asyncio.to_thread(storage.profile_owners)
 
     for key, owner in await asyncio.to_thread(storage.withdrawals):
-        result = await retract_material(context, {"scope": f"u{owner}", "dedupe_key": key})
+        result = await retract_material(context, {"scope": owner_scope(owner), "dedupe_key": key})
         if result is not None and "retracted" in result:
             await asyncio.to_thread(storage.confirm_withdrawal, key, owner)
 
     # 1. 每个人快到的截稿日期
     for user_id in owners:
         deadlines = await asyncio.to_thread(storage.get_deadlines, user_id)
-        for payload in daily_offers.deadline_payloads(f"u{user_id}", deadlines, local_now):
+        for payload in daily_offers.deadline_payloads(owner_scope(user_id), deadlines, local_now):
             await offer_material(context, payload)
 
     # 2. 每个人的新引用和方向上的新论文：逐人查 SciX，查完一个人就递他的
@@ -262,3 +267,7 @@ _HELP_TEXT = (
     "  /paper abstract 2018NatAs...2..206B 2301.04191\n"
     "  /paper cite 2401.12345 --format aastex"
 )
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    return PaperStorage(context.data_dir).migrate_owner(migration)

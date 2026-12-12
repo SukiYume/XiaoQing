@@ -1,10 +1,10 @@
 """范围与调用方规则：哪条记录在哪里可见，哪个插件能写什么、读什么。全插件只在这里判断。
 
-范围是 ``global``、``g<群号>``、``u<QQ号>``。可见性只有四条：
+范围是 ``global``、``群聊范围``、``私聊范围``。可见性只有四条：
 
 1. ``global`` 的记录都可见；
 2. 记录的范围等于读取方所在范围时可见；
-3. 读取方在 ``u<X>``，记录在某个群、是关于 X 本人、出自 X 自己的原话：可见。他在群里公开说过的事，
+3. 读取方在 X 的私聊，记录在某个群、是关于 X 本人、出自 X 自己的原话：可见。他在群里公开说过的事，
    可以带进和他本人的私聊；
 4. 其余不可见。私聊里的事不进群，一个群的事不进另一个群。
 
@@ -14,10 +14,11 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
+
+from core.sdk.address import is_group_scope, is_private_scope, parse_scope, scoped_owner
 
 from .model import GLOBAL, SELF_KINDS, Event, Note, Page, PageLine
 
@@ -27,7 +28,6 @@ LIFE  = "xiaoqing_life"
 # 只看页面的调用方（/companion status 和 Pendo Web）：只能以用户主体看他自己所在范围的页面。
 PAGE_READERS = frozenset({"xiaoqing_companion", "pendo"})
 
-_SCOPE_RE = re.compile(r"^(?:global|[gu][1-9][0-9]{0,19})$")
 
 # 各调用方能追加的事件类型、能新增或修改的笔记类型。
 EVENT_WRITERS: dict[str, frozenset[str]] = {
@@ -46,21 +46,24 @@ _OWN_WORDS               = frozenset({"stated", "verified"})
 
 
 def valid_scope(scope: Any) -> bool:
-    return isinstance(scope, str) and _SCOPE_RE.fullmatch(scope) is not None
+    return scope == GLOBAL or is_group_scope(scope) or is_private_scope(scope)
 
 
-def scope_user(scope: str) -> int:
-    """私聊范围 ``u<QQ号>`` 的 QQ 号；其他范围为 0。"""
+def scope_user(scope: str) -> int | str:
+    """私聊返回主身份标识，其他范围返回 0。"""
 
-    return int(scope[1:]) if scope.startswith("u") and scope[1:].isdigit() else 0
+    if not is_private_scope(scope):
+        return 0
+    channel, _, user = parse_scope(scope)
+    return scoped_owner(channel, user)
 
 
-def person_subject(user_id: int) -> str:
-    return f"person:{int(user_id)}"
+def person_subject(user_id: int | str) -> str:
+    return f"person:{user_id}"
 
 
 def group_subject(scope: str) -> str:
-    return f"group:{scope[1:]}"
+    return f"group:{scope}"
 
 
 SELF_SUBJECT = "self"
@@ -75,7 +78,11 @@ def note_visible(note: Note, reader: str) -> bool:
     user = scope_user(reader)
     return bool(
         user
-        and note.scope.startswith("g")
+        and is_group_scope(note.scope)
+        and (
+            note.data.get("person_id") == str(user)
+            or parse_scope(note.scope).channel_id == parse_scope(reader).channel_id
+        )
         and note.kind in _PUBLIC_TO_PRIVATE_KINDS
         and note.subject == person_subject(user)
         and note.origin == "user"
@@ -88,7 +95,10 @@ def event_visible(event: Event, reader: str) -> bool:
         return True
     user = scope_user(reader)
     return bool(
-        user and event.scope.startswith("g") and event.role == "user" and event.user_id == user
+        user
+        and is_group_scope(event.scope)
+        and event.role == "user"
+        and str(event.user_id) == str(user)
     )
 
 
@@ -194,7 +204,7 @@ def note_scope_for(caller: Caller, kind: str, request: str, wanted: Any) -> str 
         target == GLOBAL
         and caller.name == CHAT
         and kind in SHAREABLE_SELF
-        and request.startswith("g")
+        and is_group_scope(request)
     ):
         return GLOBAL
     return None

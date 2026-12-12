@@ -3,17 +3,13 @@
 from datetime import datetime, timedelta
 
 import pytest
-import pytest_asyncio
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from core.scheduler import (
-    ScheduledJobSpec,
-    SchedulerManager,
-)
+from core.runtime.scheduler import ScheduledJobSpec, SchedulerManager
 from tests.helpers.asyncio_tools import wait_until
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def scheduler():
     """创建 SchedulerManager 实例"""
     manager = SchedulerManager()
@@ -36,7 +32,6 @@ def _fire_now(manager: SchedulerManager, job_id: str) -> None:
 class TestSchedulerManagerInit:
     """SchedulerManager 初始化测试"""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("kwargs", "expected"),
         [
@@ -51,7 +46,6 @@ class TestSchedulerManagerInit:
         assert str(manager.scheduler.timezone) == expected
         await manager.shutdown_async()
 
-    @pytest.mark.asyncio
     async def test_ensure_started_is_idempotent(self, monkeypatch):
         """重复 ensure_started 只启动一个调度器"""
         starts         = []
@@ -72,7 +66,6 @@ class TestSchedulerManagerInit:
         assert manager.scheduler.running is True
         manager.shutdown()
 
-    @pytest.mark.asyncio
     async def test_shutdown_resets_scheduler_and_allows_lazy_restart(self):
         manager = SchedulerManager()
         first   = manager.scheduler
@@ -87,7 +80,6 @@ class TestSchedulerManagerInit:
         assert manager.scheduler.running is True
         manager.shutdown()
 
-    @pytest.mark.asyncio
     async def test_shutdown_failure_retains_scheduler_for_retry(self, monkeypatch):
         manager   = SchedulerManager()
         scheduler = manager.scheduler
@@ -116,7 +108,6 @@ class TestSchedulerManagerInit:
         assert scheduler.running is False
         assert calls == 2
 
-    @pytest.mark.asyncio
     async def test_constructor_does_not_swallow_scheduler_start_failure(self, monkeypatch):
         def failing_start(instance, *args, **kwargs):
             raise RuntimeError("executor start failed")
@@ -126,7 +117,6 @@ class TestSchedulerManagerInit:
         with pytest.raises(RuntimeError, match="executor start failed"):
             SchedulerManager()
 
-    @pytest.mark.asyncio
     async def test_partially_started_scheduler_is_retained_for_cleanup(self, monkeypatch):
         manager = SchedulerManager()
         manager.shutdown()
@@ -152,9 +142,7 @@ class TestSchedulerManagerInit:
 class TestRemoveJob:
     """remove_job 方法测试"""
 
-    @pytest.mark.asyncio
     async def test_remove_existing_job(self, scheduler: SchedulerManager):
-        """测试移除已存在的任务"""
 
         def dummy():
             pass
@@ -170,9 +158,7 @@ class TestRemoveJob:
 class TestJobExecution:
     """任务执行测试"""
 
-    @pytest.mark.asyncio
     async def test_multiple_jobs_execute(self, scheduler: SchedulerManager):
-        """测试多个任务执行"""
         results = {"a": 0, "b": 0}
 
         def job_a():

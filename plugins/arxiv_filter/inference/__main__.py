@@ -16,29 +16,24 @@ import logging
 import math
 from pathlib import Path
 
-from core.atomic_store import atomic_write_bytes
+from core.shared.atomic_store import atomic_write_bytes
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description     = __doc__,
-        formatter_class = argparse.RawDescriptionHelpFormatter,
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--model-path", help="外部模型目录")
     parser.add_argument("--threshold", type=float, help="分类阈值")
     parser.add_argument("--batch-size", type=int, help="推理批大小")
     parser.add_argument("--max-len", type=int, help="最大 token 长度")
     parser.add_argument(
-        "--output",
-        type    = Path,
-        default = Path("inference_output.csv"),
-        help    = "完整结果 CSV 路径",
+        "--output", type=Path, default=Path("inference_output.csv"), help="完整结果 CSV 路径"
     )
     parser.add_argument("--force", action="store_true", help="允许原子替换已有输出文件")
     parser.add_argument("--test-positive", action="store_true", help="只运行单篇论文冒烟")
     parser.add_argument(
-        "--test-title",
-        default="Diffusion Models for High-Resolution Image Synthesis",
+        "--test-title", default="Diffusion Models for High-Resolution Image Synthesis"
     )
     parser.add_argument(
         "--test-abstract",

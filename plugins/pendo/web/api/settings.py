@@ -8,6 +8,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
 
+from ...config import (
+    DIARY_MOODS,
+    DIARY_TEMPLATES,
+    LEDGER_EXPENSE_CATEGORIES,
+    LEDGER_INCOME_CATEGORIES,
+    MOOD_EMOJIS,
+)
 from ...services.db import Database
 from ...utils.settings_utils import normalize_settings_json
 from ...utils.time_utils import is_valid_timezone
@@ -68,10 +75,7 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def _settings_patch_changes(
-    current: dict[str, Any],
-    updates: dict[str, Any],
-) -> bool:
+def _settings_patch_changes(current: dict[str, Any], updates: dict[str, Any]) -> bool:
     """判断规范化补丁是否会改变标量设置或 JSON 扩展键。"""
 
     for key, value in updates.items():
@@ -91,8 +95,7 @@ def _settings_patch_changes(
 
 @router.get("/settings")
 def get_settings(
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """返回当前所有者的持久化设置或完整默认值。"""
 
@@ -109,9 +112,7 @@ def get_settings(
 
 @router.put("/settings")
 def update_settings(
-    body: SettingsUpdate,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    body: SettingsUpdate, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """校验设置补丁，仅在实际变化时写库并增加版本。"""
 
@@ -129,3 +130,50 @@ def update_settings(
     db.update_user_settings(owner_id, updates)
     settings = db.get_user_settings(owner_id)
     return {"ok": True, "data": settings, "message": "设置已更新"}
+
+
+config_router = APIRouter()
+
+
+@config_router.get("/config/categories")
+def get_categories() -> dict[str, object]:
+    """返回与进程级配置隔离的记账收支分类。"""
+
+    return {
+        "ok"  : True,
+        "data": {
+            "ledger_expense": [dict(category) for category in LEDGER_EXPENSE_CATEGORIES],
+            "ledger_income" : [dict(category) for category in LEDGER_INCOME_CATEGORIES],
+        },
+        "message": "",
+    }
+
+
+@config_router.get("/config/diary/templates")
+def get_diary_templates() -> dict[str, object]:
+    """按配置顺序返回模板及复制后的提示列表。"""
+
+    templates = [
+        {
+            "id"     : template_id,
+            "name"   : template_data.get("name", template_id),
+            "prompts": list(template_data.get("prompts", [])),
+        }
+        for template_id, template_data in DIARY_TEMPLATES.items()
+    ]
+    return {"ok": True, "data": {"templates": templates}, "message": ""}
+
+
+@config_router.get("/config/diary/moods")
+def get_diary_moods() -> dict[str, object]:
+    """返回相互一致且不会反向修改配置的情绪标签、表情和选项。"""
+
+    return {
+        "ok"  : True,
+        "data": {
+            "mood_emojis": dict(MOOD_EMOJIS),
+            "mood_labels": {row["id"]: row["label"] for row in DIARY_MOODS},
+            "moods"      : [dict(mood) for mood in DIARY_MOODS],
+        },
+        "message": "",
+    }

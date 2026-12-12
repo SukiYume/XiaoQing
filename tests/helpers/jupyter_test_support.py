@@ -71,10 +71,7 @@ class KernelBackend:
         return kernel
 
 
-def install_kernel_backend(
-    monkeypatch: pytest.MonkeyPatch,
-    factory: Callable[..., Any],
-) -> None:
+def install_kernel_backend(monkeypatch: pytest.MonkeyPatch, factory: Callable[..., Any]) -> None:
     """让插件认为 jupyter_client 可用，并用 ``factory`` 顶替第三方的 ``KernelManager`` 类。
 
     同时清掉插件缓存的依赖探测结果，使用例按这里装好的替身重新探测。

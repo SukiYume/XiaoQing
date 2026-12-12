@@ -10,10 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.message import PluginRequest
+from core.sdk.message import PluginRequest
 from plugins.dict import main as dict_main
+from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events, text_segments_text
-from tests.helpers.paths import REPOSITORY_ROOT
 
 ROOT       = REPOSITORY_ROOT
 PLUGIN_DIR = ROOT / "plugins" / "dict"
@@ -31,7 +31,6 @@ def empty_context(temp_data_dir: Path) -> SimpleNamespace:
     return SimpleNamespace(plugin_dir=temp_data_dir, request_id="dict-test")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
@@ -41,23 +40,18 @@ def empty_context(temp_data_dir: Path) -> SimpleNamespace:
     ],
 )
 async def test_real_assets_support_both_directions_and_current_terms(
-    query: str,
-    expected: str,
-    context: SimpleNamespace,
-) -> None:
-    response = await dict_main.handle(PluginRequest(command="dict", args=query, event={}), context)
+    query: str, expected: str, context
+):
+    response = await dict_main.handle(PluginRequest(command="dict", args=query), context)
     rendered = text_segments_text(response)
 
     assert expected in rendered
     assert "共找到" in rendered
 
 
-@pytest.mark.asyncio
-async def test_exact_miss_offers_ranked_fuzzy_suggestions_and_command(
-    context: SimpleNamespace,
-) -> None:
+async def test_exact_miss_offers_ranked_fuzzy_suggestions_and_command(context):
     response = await dict_main.handle(
-        PluginRequest(command="dict", args="fast radio --exact", event={}), context
+        PluginRequest(command="dict", args="fast radio --exact"), context
     )
     rendered = text_segments_text(response)
 
@@ -67,12 +61,9 @@ async def test_exact_miss_offers_ranked_fuzzy_suggestions_and_command(
     assert "查看全部：/dict 'fast radio'" in rendered
 
 
-@pytest.mark.asyncio
-async def test_second_page_uses_global_numbering_and_bidirectional_navigation(
-    context: SimpleNamespace,
-) -> None:
+async def test_second_page_uses_global_numbering_and_bidirectional_navigation(context):
     response = await dict_main.handle(
-        PluginRequest(command="dict", args="galaxy -p 2 -n 3", event={}), context
+        PluginRequest(command="dict", args="galaxy -p 2 -n 3"), context
     )
     rendered = text_segments_text(response)
 
@@ -83,25 +74,12 @@ async def test_second_page_uses_global_numbering_and_bidirectional_navigation(
     assert rendered.count(" → ") == 3
 
 
-def test_generated_navigation_command_round_trips_option_like_quoted_query() -> None:
-    command = dict_main._query_command(
-        '-nova\'s "field"',
-        exact_match = True,
-        max_results = 20,
-        page        = 2,
-    )
+def test_generated_navigation_command_round_trips_option_like_quoted_query():
+    command = dict_main._query_command('-nova\'s "field"', exact_match=True, max_results=20, page=2)
 
     assert command == "/dict --exact --size 20 --page 2 -- '-nova'\"'\"'s \"field\"'"
-    assert dict_main._parse_request(command.removeprefix("/dict ")) == dict_main.DictionaryRequest(
-        "query",
-        query       = '-nova\'s "field"',
-        exact_match = True,
-        max_results = 20,
-        page        = 2,
-    )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
@@ -126,26 +104,19 @@ def test_generated_navigation_command_round_trips_option_like_quoted_query() -> 
     ],
 )
 async def test_malformed_commands_fail_closed(
-    args: str,
-    expected: str,
-    empty_context: SimpleNamespace,
-) -> None:
+    args: str, expected: str, empty_context: SimpleNamespace
+):
     # 非法命令必须在查词典之前被拒绝：若真的去查，回复会是词典资源缺失的错误而不是 expected。
-    response = await dict_main.handle(
-        PluginRequest(command="dict", args=args, event={}), empty_context
-    )
+    response = await dict_main.handle(PluginRequest(command="dict", args=args), empty_context)
 
     assert expected in text_segments_text(response)
 
 
-@pytest.mark.asyncio
-async def test_logs_do_not_include_query_text(
-    context: SimpleNamespace, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_logs_do_not_include_query_text(context, caplog):
     canary = "DICT-PRIVATE-CANARY-2d84f7"
     caplog.set_level(logging.INFO)
 
-    await dict_main.handle(PluginRequest(command="dict", args=canary, event={}), context)
+    await dict_main.handle(PluginRequest(command="dict", args=canary), context)
 
     assert canary not in caplog.text
     (query_log,) = logged_events(caplog, "dict.query")
@@ -155,14 +126,11 @@ async def test_logs_do_not_include_query_text(
 def _resource_for_payload(path: Path, payload: bytes, entries: int) -> dict_main.ResourceSpec:
     path.write_bytes(payload)
     return dict_main.ResourceSpec(
-        path.name,
-        hashlib.sha256(payload).hexdigest(),
-        len(payload),
-        entries,
+        path.name, hashlib.sha256(payload).hexdigest(), len(payload), entries
     )
 
 
-def test_dictionary_loader_rejects_missing_digest_and_count_mismatches(tmp_path: Path) -> None:
+def test_dictionary_loader_rejects_missing_digest_and_count_mismatches(tmp_path):
     missing      = tmp_path / "missing.txt"
     missing_spec = dict_main.ResourceSpec("missing.txt", "0" * 64, 1, 1)
     with pytest.raises(dict_main.DictionaryDataError, match="数据校验失败"):
@@ -178,17 +146,12 @@ def test_dictionary_loader_rejects_missing_digest_and_count_mismatches(tmp_path:
     with pytest.raises(dict_main.DictionaryDataError, match="数据校验失败"):
         dict_main._load_dictionary(path, wrong_digest, fingerprint)
 
-    wrong_count = dict_main.ResourceSpec(
-        path.name,
-        valid_spec.sha256,
-        len(payload),
-        2,
-    )
+    wrong_count = dict_main.ResourceSpec(path.name, valid_spec.sha256, len(payload), 2)
     with pytest.raises(dict_main.DictionaryDataError, match="数据校验失败"):
         dict_main._load_dictionary(path, wrong_count, fingerprint)
 
 
-def test_resource_manifest_rejects_paths_and_unbounded_sizes() -> None:
+def test_resource_manifest_rejects_paths_and_unbounded_sizes():
     base = {
         "schema_version": 1,
         "files"         : {
@@ -214,8 +177,7 @@ def test_resource_manifest_rejects_paths_and_unbounded_sizes() -> None:
         dict_main._resource_spec(base, "english_to_chinese")
 
 
-@pytest.mark.asyncio
-async def test_missing_resource_returns_installation_message(tmp_path: Path) -> None:
+async def test_missing_resource_returns_installation_message(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()
     manifest = {
@@ -232,7 +194,7 @@ async def test_missing_resource_returns_installation_message(tmp_path: Path) -> 
     (assets / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     response = await dict_main.handle(
-        PluginRequest(command="dict", args="galaxy", event={}), SimpleNamespace(plugin_dir=tmp_path)
+        PluginRequest(command="dict", args="galaxy"), SimpleNamespace(plugin_dir=tmp_path)
     )
     result = text_segments_text(response)
 

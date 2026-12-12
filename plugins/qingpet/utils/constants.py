@@ -151,12 +151,7 @@ PET_ACTION_LABELS: dict[str, str] = {
 }
 
 # 照料动作的基础金币奖励（再乘群经济倍率和反脚本衰减）。
-ACTION_BASE_COINS: dict[str, int] = {
-    "feed" : 5,
-    "clean": 3,
-    "play" : 5,
-    "train": 10,
-}
+ACTION_BASE_COINS: dict[str, int] = {"feed": 5, "clean": 3, "play": 5, "train": 10}
 
 # 互访：访客和被访者各自请求的金币；送礼：双方各得的友情点。
 VISIT_COIN_REWARD    = 5
@@ -167,12 +162,7 @@ SLEEP_DURATION_SECONDS  = 60
 SLEEP_ENERGY_PER_MINUTE = 2
 
 # 个人每日任务模板：(动作, 目标次数, 奖励金币)
-DAILY_TASK_TEMPLATES = (
-    ("feed", 3, 30),
-    ("clean", 2, 20),
-    ("play", 3, 25),
-    ("visit", 2, 20),
-)
+DAILY_TASK_TEMPLATES = (("feed", 3, 30), ("clean", 2, 20), ("play", 3, 25), ("visit", 2, 20))
 
 # 周排行前三名的金币奖励
 WEEKLY_RANKING_REWARDS = (100, 50, 30)
@@ -243,13 +233,7 @@ MINIGAME_CONFIG = {
         "win_exp"   : 5,
         "cooldown"  : 60,
     },
-    "dice": {
-        "win_coins" : 20,
-        "draw_coins": 5,
-        "lose_coins": 0,
-        "win_exp"   : 8,
-        "cooldown"  : 120,
-    },
+    "dice": {"win_coins": 20, "draw_coins": 5, "lose_coins": 0, "win_exp": 8, "cooldown": 120},
     "race": {
         "win_coins"   : 30,
         "second_coins": 15,
@@ -264,44 +248,17 @@ MINIGAME_CONFIG = {
 
 # 称号可配置有效期；永久称号使用空的期限语义。
 TITLES: dict[str, _TitleConfig] = {
-    "新手铲屎官": {
-        "description"  : "初次领养宠物",
-        "duration_days": None,
-    },  # 永久
-    "勤劳养育员": {
-        "description"  : "累计喂食100次",
-        "duration_days": None,
-    },
-    "亲密伙伴": {
-        "description"  : "宠物亲密度达到100",
-        "duration_days": None,
-    },
-    "探索先锋": {
-        "description"  : "累计探索50次",
-        "duration_days": None,
-    },
-    "社交达人": {
-        "description"  : "累计互访50次",
-        "duration_days": None,
-    },
-    "慷慨之友": {
-        "description"  : "累计送礼30次",
-        "duration_days": None,
-    },
-    "宠物大师": {
-        "description"  : "把宠物养到成熟期，照顾评分达到 0.9",
-        "duration_days": None,
-    },
-    "百万富翁": {
-        "description"  : "拥有10000金币",
-        "duration_days": None,
-    },
+    "新手铲屎官": {"description": "初次领养宠物", "duration_days": None},  # 永久
+    "勤劳养育员": {"description": "累计喂食100次", "duration_days": None},
+    "亲密伙伴" : {"description": "宠物亲密度达到100", "duration_days": None},
+    "探索先锋" : {"description": "累计探索50次", "duration_days": None},
+    "社交达人" : {"description": "累计互访50次", "duration_days": None},
+    "慷慨之友" : {"description": "累计送礼30次", "duration_days": None},
+    "宠物大师" : {"description": "把宠物养到成熟期，照顾评分达到 0.9", "duration_days": None},
+    "百万富翁" : {"description": "拥有10000金币", "duration_days": None},
     # 时效性称号（活动发放）
-    "展示会冠军": {
-        "description"  : "宠物展示会第一名",
-        "duration_days": 7,
-    },
-    "本周之星": {"description": "本周活动第一名", "duration_days": 7},
+    "展示会冠军": {"description": "宠物展示会第一名", "duration_days": 7},
+    "本周之星" : {"description": "本周活动第一名", "duration_days": 7},
 }
 
 # 只有实际喂入宠物喜好食物时才应用以下加成。
@@ -312,15 +269,7 @@ FAVORITE_FOOD_BONUS = {
 }
 
 # 默认敏感词列表；部署方可在此基础上叠加自定义规则。
-DEFAULT_SENSITIVE_WORDS = [
-    "傻逼",
-    "sb",
-    "操你",
-    "fuck",
-    "shit",
-    "死全家",
-    "去死",
-]
+DEFAULT_SENSITIVE_WORDS = ["傻逼", "sb", "操你", "fuck", "shit", "死全家", "去死"]
 
 # 受控交易市场参数
 TRADE_CONFIG: _TradeConfig = {

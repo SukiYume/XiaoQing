@@ -6,9 +6,9 @@ from importlib import import_module
 from types import ModuleType
 from typing import TYPE_CHECKING, Final
 
-from core.delivery import send_sensitive_private
-from core.interfaces import PluginContextProtocol
-from core.plugin_base import run_sync, segments
+from core.sdk.address import channel_name, format_owner_id, parse_owner_id, peer_text
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.plugin_base import run_sync, segments, send_sensitive_private
 
 from ..config import PendoConfig
 from ..core.types import CommandMessage
@@ -44,7 +44,7 @@ class WebHandler:
         user_id: str,
         args: str,
         context: PluginContextProtocol | None = None,
-        group_id: int | None                  = None,
+        group_id: int | str | None            = None,
     ) -> CommandMessage:
         """按精确子命令处理 Web 请求；``group_id`` 仅用于统一 Handler 接口。"""
         components = _load_web_components()
@@ -59,13 +59,20 @@ class WebHandler:
             }
 
         auth, server = components
+        raw_user = getattr(context, "current_user_id", None)
+        # 凭据记录登录来源，每次访问按实时绑定解析数据归属，解绑后现有会话同步收回授权。
+        credential_owner = (
+            format_owner_id(channel_name(getattr(context, "current_channel_id", None)), raw_user)
+            if raw_user is not None
+            else user_id
+        )
         command = " ".join(args.casefold().split())
         if command == "token":
-            return await self._generate_token(user_id, context, auth)
+            return await self._generate_token(credential_owner, context, auth)
         if command in {"widget-token", "widget_token"}:
-            return await self._generate_widget_token(user_id, context, auth)
+            return await self._generate_widget_token(credential_owner, context, auth)
         if command in {"widget-revoke", "widget_revoke"}:
-            return await self._revoke_widget_tokens(user_id)
+            return await self._revoke_widget_tokens(credential_owner)
         # start、stop 在 plugin.json 里只给 Bot 管理员，Core 在调用插件前就检查过了。
         if command == "start":
             return await self._start(server)
@@ -80,10 +87,7 @@ class WebHandler:
         }
 
     async def _generate_token(
-        self,
-        user_id: str,
-        context: PluginContextProtocol | None,
-        auth: ModuleType,
+        self, user_id: str, context: PluginContextProtocol | None, auth: ModuleType
     ) -> CommandMessage:
         """生成一次性登录码，并只在私聊中发送原始 Code。"""
         # 签发要绑定认证仓储并提交登录码：放进同步执行边界，数据库变慢时不占住 Bot 事件循环。
@@ -109,10 +113,7 @@ class WebHandler:
         )
 
     async def _generate_widget_token(
-        self,
-        user_id: str,
-        context: PluginContextProtocol | None,
-        auth: ModuleType,
+        self, user_id: str, context: PluginContextProtocol | None, auth: ModuleType
     ) -> CommandMessage:
         """生成只读小组件令牌，并确保命令回复不包含令牌正文。"""
         token = await run_sync(
@@ -220,16 +221,10 @@ class WebHandler:
                         "🌐 Pendo Web\nℹ️ 服务可访问，但不是由当前插件线程启动；未停止外部服务"
                     ),
                 }
-            return {
-                "status" : "success",
-                "message": "🌐 Pendo Web\nℹ️ 服务当前未在运行",
-            }
+            return {"status": "success", "message": "🌐 Pendo Web\nℹ️ 服务当前未在运行"}
         stopped = await run_sync(server.stop)
         if stopped:
-            return {
-                "status" : "success",
-                "message": "🌐 Pendo Web\n🛑 服务已停止",
-            }
+            return {"status": "success", "message": "🌐 Pendo Web\n🛑 服务已停止"}
         return {"status": "error", "message": "❌ Web UI 停止失败"}
 
     @staticmethod
@@ -269,18 +264,15 @@ class WebHandler:
 
     @staticmethod
     async def _send_private_text(
-        context: PluginContextProtocol | None,
-        user_id: str,
-        message: str,
+        context: PluginContextProtocol | None, user_id: str, message: str
     ) -> bool | None:
         """安全发送私聊，并保留已确认、已拒绝与结果未知三种状态。"""
         if context is None:
             return False
         try:
-            recipient_id = int(user_id)
+            _, target = parse_owner_id(user_id)
+            recipient_id = getattr(context, "current_user_id", None) or peer_text(target)
         except (TypeError, ValueError):
-            return False
-        if recipient_id <= 0:
             return False
         return await send_sensitive_private(context, recipient_id, segments(message))
 
@@ -296,14 +288,7 @@ class WebHandler:
         extra_lines: list[str] | None = None,
     ) -> CommandMessage:
         """统一构造不含凭据正文的公开命令结果。"""
-        lines = [
-            header,
-            success_line,
-            "",
-            *(extra_lines or []),
-            f"⏳ 有效期: {expiry_text}",
-            "",
-        ]
+        lines = [header, success_line, "", *(extra_lines or []), f"⏳ 有效期: {expiry_text}", ""]
         if token_sent is True:
             lines.extend([private_hint, private_copy_hint])
         elif token_sent is None:

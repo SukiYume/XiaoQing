@@ -1,7 +1,7 @@
 """xiaoqing_chat → xiaoqing_agent 的挂钩：只在 agent 接手时改变本轮，否则完全保持原聊天流程。
 
 聊天插件用的是真实的运行时状态、门控、生成和投递代码；agent 是另一个插件，经
-``context.capabilities.agent_turn`` 这条插件间的边界接入，测试里用替身；模型用剧本模型。
+``agent.handle_turn`` 这条插件间的边界接入，测试里用替身；模型用剧本模型。
 """
 
 from __future__ import annotations
@@ -15,36 +15,31 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-import tests.helpers.xiaoqing_chat_test_support as _fixture_support
-from core.delivery import DeliverySegments
-from core.message import PluginRequest
+from core.sdk.delivery import DeliverySegments
+from core.sdk.message import PluginRequest
 from plugins.xiaoqing_chat import agent_bridge, handlers
 from plugins.xiaoqing_chat.chat_event import event_chat_id
+from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.generation_limiter import GenerationLimitExceeded
-from plugins.xiaoqing_chat.handler_context import HandlerContext
 from plugins.xiaoqing_chat.media.sources import figures_inbox_dir
+from plugins.xiaoqing_chat.reply_payload import PreparedSmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import get_state
-from plugins.xiaoqing_chat.smalltalk_models import PreparedSmalltalkTurn
 from plugins.xiaoqing_memory.model import Note
+from tests.helpers import group_scope
+from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     ack_reply_delivery,
     chat_message_event,
     scripted_chat_context,
-    settle_chat_background,
 )
 
-mock_context = _fixture_support.mock_context
-
-CHAT_ID = "g67890"
+CHAT_ID = group_scope(67890)
 
 
 def _prepared(
-    *,
-    forced: bool     = True,
-    is_private: bool = False,
-    text: str        = "小青，帮我画个 sin 图",
+    *, forced: bool = True, is_private: bool = False, text: str = "小青，帮我画个 sin 图"
 ) -> PreparedSmalltalkTurn:
     return PreparedSmalltalkTurn(
         text              = text,
@@ -64,7 +59,7 @@ def _event() -> dict:
         "user_id"     : 12345,
         "group_id"    : 67890,
         "message_id"  : 99,
-        "sender"      : {"user_id": 12345, "card": "主人"},
+        "sender"      : {"user_id": 12345, "name": "主人"},
         "message"     : [
             {"type": "text", "data": {"text": "小青，帮我画个 sin 图"}},
             {"type": "image", "data": {"file": "abc.image", "url": "https://img.example/a.png"}},
@@ -116,12 +111,19 @@ def _hctx(context, agent, *config, seed: bool = True, model=None, **capabilities
     model = model or ScriptedChatModel()
     scripted_chat_context(context, model, *config)
     context.capabilities = replace(
-        context.capabilities, is_bot_admin=True, agent_turn=agent, **capabilities
+        context.capabilities,
+        is_bot_admin = True,
+        services     = {
+            f"agent.{method}": getattr(agent, method)
+            for method in ("handle_turn", "schedules", "report_delivery")
+            if hasattr(agent, method)
+        },
+        **capabilities,
     )
     hctx = HandlerContext.from_event(_event(), context)
     if seed:
         _seed_history()
-    return hctx, model
+    return hctx
 
 
 def _handled(text: str, task_id: str = "a1b2c3", **extra):
@@ -158,11 +160,10 @@ async def _chat_slot_is_free(chat_id: str = CHAT_ID, user_id: object = 12345) ->
         return False
 
 
-@pytest.mark.asyncio
 async def test_handled_turn_returns_agent_reply_and_records_both_sides(mock_context, tmp_path):
     agent = SimpleNamespace(handle_turn=AsyncMock(return_value=_handled("画好了")))
     # 近况来自统一记忆里的自我记录；回复送达后的生活记录抽取要调模型，剧本里答空。
-    hctx, model = _hctx(
+    hctx = _hctx(
         mock_context,
         agent,
         {"life": {"enable_self_timeline": True}},
@@ -214,14 +215,9 @@ async def test_handled_turn_returns_agent_reply_and_records_both_sides(mock_cont
     await result.delivery_receipt.record(True)
     reply = _bot_replies()[-1]
     assert (reply.source_plugin, reply.content) == ("xiaoqing_agent", "画好了")
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("delivered", "recorded"),
-    [(True, True), (False, False), (None, True)],
-)
+@pytest.mark.parametrize(("delivered", "recorded"), [(True, True), (False, False), (None, True)])
 async def test_reply_receipt_reports_the_delivery_back_to_the_agent(
     mock_context, delivered, recorded
 ):
@@ -229,29 +225,21 @@ async def test_reply_receipt_reports_the_delivery_back_to_the_agent(
         handle_turn=AsyncMock(return_value=_handled("画好了")),
         report_delivery=AsyncMock(side_effect=RuntimeError("agent unloaded")),
     )
-    hctx, model = _hctx(mock_context, agent)
+    hctx   = _hctx(mock_context, agent)
     result = await _delegate(_prepared(), _event(), mock_context, hctx)
 
     # 回报失败（比如 agent 刚被卸载）不影响聊天侧的收尾。
     await result.delivery_receipt.record(delivered)
-    agent.report_delivery.assert_awaited_once_with("a1b2c3", delivered)
+    agent.report_delivery.assert_awaited_once_with({"task_id": "a1b2c3", "delivered": delivered})
     assert any(m.source_plugin == "xiaoqing_agent" for m in _bot_replies()) is recorded
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     mock_context, tmp_path
 ):
     from plugins.xiaoqing_agent import main as agent_main
-    from tests.helpers.xiaoqing_agent_test_support import (
-        agent_context as make_agent_context,
-    )
-    from tests.helpers.xiaoqing_agent_test_support import (
-        ai_response,
-        sent_texts,
-        tool_call,
-    )
+    from tests.helpers.xiaoqing_agent_test_support import agent_context as make_agent_context
+    from tests.helpers.xiaoqing_agent_test_support import ai_response, sent_texts, tool_call
 
     release = asyncio.Event()
 
@@ -274,7 +262,7 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
         return await agent_main.handle_turn(turn, agent_context)
 
     agent = SimpleNamespace(handle_turn=handle_turn, report_delivery=AsyncMock())
-    hctx, model = _hctx(mock_context, agent)
+    hctx = _hctx(mock_context, agent)
     chat = AsyncMock(return_value=[{"type": "text", "data": {"text": "普通聊天回复"}}])
     prepared = _prepared(text="帮我记一下，订阅费98，支付宝")
     reply = await agent_bridge.answer_with_agent_or_chat(
@@ -290,7 +278,7 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     assert task.runner is not None
     await task.runner
     assert [text.strip() for text in sent_texts(agent_context)] == ["记好了，98，走的支付宝"]
-    records = await runtime.store.recent("g67890", 5)
+    records = await runtime.store.recent(group_scope(67890), 5)
     assert len(records) == 1 and records[0]["delivery"] == "sent"
 
     agent_context.agent_config["inline_wait_seconds"] = 1
@@ -312,40 +300,62 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     assert [m.content for m in _bot_replies()][-1] == "改好了，走的微信"
     assert sum(m.source_plugin == "xiaoqing_agent" for m in _bot_replies()) == 1
     await agent_main.shutdown(agent_context)
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_agent_is_not_consulted_without_capability_or_explicit_address(mock_context):
     agent = SimpleNamespace(handle_turn=AsyncMock())
-    hctx, model = _hctx(mock_context, agent)
+    hctx = _hctx(mock_context, agent)
     assert await _delegate(_prepared(forced=False), _event(), mock_context, hctx) is None
     agent.handle_turn.assert_not_awaited()
 
-    hctx, model = _hctx(mock_context, None, seed=False, model=model)
+    hctx = _hctx(mock_context, None, seed=False, model=mock_context.capabilities.ai)
     assert await _delegate(_prepared(), _event(), mock_context, hctx) is None
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_private_turns_reach_the_agent_even_without_a_forced_summon(mock_context):
     agent = SimpleNamespace(handle_turn=AsyncMock(return_value=None))
-    _, model = _hctx(mock_context, agent, seed=False)
+    _hctx(mock_context, agent, seed=False)
     prepared = _prepared(forced=False, is_private=True, text="帮我算一下 3 的 50 次方")
     event = _private_event(prepared.text)
     hctx  = HandlerContext.from_event(event, mock_context)
     assert await _delegate(prepared, event, mock_context, hctx) is None
     agent.handle_turn.assert_awaited_once()
     assert agent.handle_turn.await_args.args[0]["text"] == prepared.text
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
+async def test_private_followup_handled_by_agent_records_companion_feedback(mock_context, tmp_path):
+    event     = _private_event("细说一下")
+    chat_id   = event_chat_id(event)
+    companion = CompanionHarness(tmp_path, chat_id)
+    service   = companion.service()
+    agent     = SimpleNamespace(
+        handle_turn=AsyncMock(return_value=_handled("这篇论文讲的是快速射电暴。"))
+    )
+    _hctx(mock_context, agent, seed=False, companion=service)
+    hctx    = HandlerContext.from_event(event, mock_context)
+    said_at = time.time() - 45
+    with patch("time.time", return_value=said_at):
+        offer_id = await companion.offer(chat_id, "FRB 论文")
+        await service.report_outcome({"scope": chat_id, "spoken": [offer_id]})
+        hctx.state.proactive_state.record(
+            chat_id, ts=said_at, day="2026-12-02", offers=[(offer_id, "FRB 论文")]
+        )
+
+    reply = await _delegate(
+        _prepared(forced=False, is_private=True, text="细说一下"), event, mock_context, hctx
+    )
+    assert companion.ledger(chat_id)["spoken"][0]["engaged"] is True
+    assert [m.source_plugin for m in hctx.state.memory_store.get(chat_id) if m.role == "user"] == [
+        "xiaoqing_agent"
+    ]
+    await reply.delivery_receipt.record(True)
+
+
 async def test_stuck_agent_is_abandoned_after_the_bridge_timeout(mock_context):
     async def never(_turn):
         await asyncio.Event().wait()
 
-    hctx, model = _hctx(mock_context, SimpleNamespace(handle_turn=never))
+    hctx = _hctx(mock_context, SimpleNamespace(handle_turn=never))
     # 判断阶段和执行阶段各有自己的兜底时限（25 秒 / 50 秒，没有假时钟可推进，所以缩短它们）。
     with patch.object(agent_bridge, "_AGENT_DECIDE_TIMEOUT_SECONDS", 0.05):
         assert await _delegate(_prepared(), _event(), mock_context, hctx) is None
@@ -358,21 +368,22 @@ async def test_stuck_agent_is_abandoned_after_the_bridge_timeout(mock_context):
             return {"handled": True, "decision": {"action": "task", "goal": "g"}}
         await asyncio.Event().wait()
 
-    hctx, model = _hctx(
-        mock_context, SimpleNamespace(handle_turn=decides_then_hangs), seed=False, model=model
+    hctx = _hctx(
+        mock_context,
+        SimpleNamespace(handle_turn=decides_then_hangs),
+        seed  = False,
+        model = mock_context.capabilities.ai,
     )
     with patch.object(agent_bridge, "_AGENT_TURN_TIMEOUT_SECONDS", 0.05):
         assert await _delegate(_prepared(), _event(), mock_context, hctx) is None
     assert [turn["phase"] for turn in calls] == ["decide", "act"]
     assert calls[1]["decision"] == {"action": "task", "goal": "g"}
-    await settle_chat_background(mock_context, model)
 
 
 def _private_event(text: str) -> dict:
     return chat_message_event(_event(), text, message_type="private", group_id=None)
 
 
-@pytest.mark.asyncio
 async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock_context):
     started   = asyncio.Event()
     cancelled = []
@@ -401,7 +412,7 @@ async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock
         decisions.append(turn["decision"])
         return _handled("交给 agent 了", "t1")
 
-    _, model = _hctx(
+    _hctx(
         mock_context,
         SimpleNamespace(handle_turn=handle_turn),
         seed=False,
@@ -419,10 +430,8 @@ async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock
     assert [
         m.source_plugin for m in get_state().memory_store.get(chat_id) if m.role == "assistant"
     ] == ["xiaoqing_agent"]
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_failed_agent_handoff_generates_one_chat_reply(mock_context):
     phases  = []
     event   = _private_event("画图")
@@ -434,7 +443,7 @@ async def test_failed_agent_handoff_generates_one_chat_reply(mock_context):
             return {"handled": True, "decision": {"action": "task"}}
         return {"handled": False}
 
-    _, model = _hctx(
+    _hctx(
         mock_context,
         SimpleNamespace(handle_turn=handle_turn),
         seed=False,
@@ -450,10 +459,8 @@ async def test_failed_agent_handoff_generates_one_chat_reply(mock_context):
         "聊天回复"
     ]
     assert await _chat_slot_is_free(chat_id)
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_quoted_message_and_downloaded_images_reach_the_agent(mock_context, tmp_path):
     from plugins.xiaoqing_chat.media.models import RenderedMedia
 
@@ -461,7 +468,7 @@ async def test_quoted_message_and_downloaded_images_reach_the_agent(mock_context
     media = SimpleNamespace(
         get_message=AsyncMock(
             return_value={
-                "sender" : {"nickname": "甲"},
+                "sender" : {"name": "甲"},
                 "message": [
                     {"type": "text", "data": {"text": "这是上个月的数据表"}},
                     {"type": "image", "data": {"url": "https://img.example/quoted.png"}},
@@ -469,7 +476,7 @@ async def test_quoted_message_and_downloaded_images_reach_the_agent(mock_context
             }
         )
     )
-    hctx, model = _hctx(mock_context, agent, onebot_media=media)
+    hctx = _hctx(mock_context, agent, channel_media=media)
     cached = tmp_path / "cached.png"
     cached.write_bytes(b"png")
     event = _event()
@@ -486,24 +493,20 @@ async def test_quoted_message_and_downloaded_images_reach_the_agent(mock_context
     assert turn["quoted_text"] == "甲: 这是上个月的数据表"
     assert turn["images"] == ["https://img.example/a.png", "https://img.example/quoted.png"]
     assert turn["image_files"] == [str(cached)]
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_command_runner_events_never_reach_the_agent(mock_context):
-    from core.interfaces import COMMAND_RUNNER_EVENT_KEY
+    from core.sdk.interfaces import COMMAND_RUNNER_EVENT_KEY
 
     agent = SimpleNamespace(handle_turn=AsyncMock())
-    hctx, model = _hctx(mock_context, agent)
+    hctx  = _hctx(mock_context, agent)
     event = {**_event(), COMMAND_RUNNER_EVENT_KEY: "xiaoqing_agent"}
     assert await _delegate(_prepared(), event, mock_context, hctx) is None
     agent.handle_turn.assert_not_awaited()
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_xc_free_chat_refuses_command_runner_tool_calls(mock_context):
-    from core.interfaces import COMMAND_RUNNER_EVENT_KEY
+    from core.sdk.interfaces import COMMAND_RUNNER_EVENT_KEY
     from plugins.xiaoqing_chat import main as chat_main
 
     model = ScriptedChatModel(reply="不该有这句")
@@ -516,10 +519,8 @@ async def test_xc_free_chat_refuses_command_runner_tool_calls(mock_context):
 
     assert model.calls == []
     assert "不能作为工具调用" in reply[0]["data"]["text"]
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_concurrent_replies_keep_their_own_message_ids(mock_context):
     """两条回复几乎同时发出、回执先后顺序打乱，各自的记录仍对应各自的消息。"""
 
@@ -532,7 +533,7 @@ async def test_concurrent_replies_keep_their_own_message_ids(mock_context):
         return _handled(text, task_id)
 
     agent = SimpleNamespace(handle_turn=handle_turn, report_delivery=AsyncMock())
-    hctx, model = _hctx(mock_context, agent, seed=False)
+    hctx = _hctx(mock_context, agent, seed=False)
     store = get_state().memory_store
     _seed_history(earlier=False)
     replies = [await _delegate(_prepared(), _event(), mock_context, hctx) for _ in range(2)]
@@ -549,10 +550,8 @@ async def test_concurrent_replies_keep_their_own_message_ids(mock_context):
         if message.role == "assistant"
     }
     assert by_text == {"回复 A": (501,), "回复 B": (502,)}
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_a_finished_result_is_sent_even_when_more_messages_are_waiting(mock_context):
     agent = SimpleNamespace(
         handle_turn=AsyncMock(
@@ -564,15 +563,13 @@ async def test_a_finished_result_is_sent_even_when_more_messages_are_waiting(moc
         report_delivery=AsyncMock(),
     )
     waiting = ({"message_id": 100, "message": [{"type": "text", "data": {"text": "谢谢"}}]},)
-    hctx, model = _hctx(mock_context, agent, inbound_backlog=lambda: waiting)
+    hctx = _hctx(mock_context, agent, inbound_backlog=lambda: waiting)
 
     result = await _delegate(_prepared(text="小青，记一笔 25 午饭"), _event(), mock_context, hctx)
 
     assert isinstance(result, DeliverySegments)
-    await settle_chat_background(mock_context, model)
 
 
-@pytest.mark.asyncio
 async def test_chat_history_service_filters_the_scoped_chat(mock_context):
     """chat.history 只读 Core 写入的会话；关键词、发言人、只看带图和 before 都在那个会话里筛。"""
 
@@ -613,7 +610,7 @@ async def test_chat_history_service_filters_the_scoped_chat(mock_context):
             message_id = 20 + index,
             content    = f"闲聊 {index}",
         )
-    store.append("g11111", role="user", name="外人", user_id=9, content="漏洞 另一个群")
+    store.append(group_scope(11111), role="user", name="外人", user_id=9, content="漏洞 另一个群")
 
     result = await read_history({"chat": CHAT_ID, "query": "漏洞"}, mock_context)
     assert result["chat"] == CHAT_ID and result["total"] == 5 and result["matched"] == 1
@@ -640,12 +637,11 @@ async def test_chat_history_service_filters_the_scoped_chat(mock_context):
         await read_history({"query": "漏洞"}, mock_context)
 
 
-@pytest.mark.asyncio
 async def test_quotes_reach_the_agent_from_the_whole_archive_with_both_images(mock_context):
     """引用的那条早于最近 100 条也能找到；引用旧图时又发了新图，两张都交给 agent。"""
 
     agent = SimpleNamespace(handle_turn=AsyncMock(return_value=None))
-    hctx, model = _hctx(mock_context, agent, seed=False)
+    hctx = _hctx(mock_context, agent, seed=False)
     store = get_state().memory_store
     inbox = figures_inbox_dir(mock_context)
     inbox.mkdir(parents=True, exist_ok=True)
@@ -676,7 +672,6 @@ async def test_quotes_reach_the_agent_from_the_whole_archive_with_both_images(mo
     turn = agent.handle_turn.await_args.args[0]
     assert turn["image_files"] == [str(old_image), str(new_image)]
     assert any(item.get("referenced") for item in turn["history"])
-    await settle_chat_background(mock_context, model)
 
 
 def test_history_paging_visits_every_record_once_while_the_archive_rolls(tmp_path):

@@ -13,9 +13,22 @@ from typing import Any, Literal, cast
 from bs4 import BeautifulSoup
 from bs4.element import Tag
 
-from core.args import tokenize
-from core.atomic_store import keyed_path_lock
-from core.bounded_http import (
+from core.sdk.address import is_group_scope, is_private_scope
+from core.sdk.args import tokenize
+from core.sdk.delivery import ScheduledDelivery, scheduled_broadcast
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import (
+    Segments,
+    has_companion,
+    offer_material,
+    run_sync,
+    segments,
+    write_json,
+)
+from core.sdk.public_errors import log_public_error
+from core.shared.atomic_store import keyed_path_lock
+from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     HTML_MIME_POLICY,
     MAX_PROXY_URL_CHARS,
@@ -26,31 +39,14 @@ from core.bounded_http import (
     fetch_public_html,
     validated_proxy_url,
 )
-from core.constants import MAX_MESSAGE_TEXT_LENGTH, now_in_configured_timezone
-from core.delivery import ScheduledDelivery, scheduled_broadcast
-from core.interfaces import PluginContextProtocol
-from core.message import PluginRequest
-from core.plugin_base import (
-    Segments,
-    bounded_external_text,
-    has_companion,
-    has_control_characters,
-    offer_material,
-    run_sync,
-    segments,
-    write_json,
-)
-from core.public_errors import log_public_error
+from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH, now_in_configured_timezone
+from core.shared.text import bounded_external_text, has_control_characters
 
 TimeRange      = Literal["daily", "weekly", "monthly"]
 RepositoryData = dict[str, str]
 
 VALID_RANGES                      = frozenset({"daily", "weekly", "monthly"})
-RANGE_NAMES: dict[TimeRange, str] = {
-    "daily"  : "每日",
-    "weekly" : "每周",
-    "monthly": "每月",
-}
+RANGE_NAMES: dict[TimeRange, str] = {"daily": "每日", "weekly": "每周", "monthly": "每月"}
 
 MAX_ARGUMENT_CHARS          = 64
 MAX_HTML_BYTES              = 2 * 1024 * 1024
@@ -78,16 +74,12 @@ _REPOSITORY_PATH_PATTERN = re.compile(
 # 整数（可带千分位）或带 k/M 后缀的小数缩写，例如 1,234、123k、1.2k、12.5M。
 _COUNT_PATTERN = re.compile(r"([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)([kKmM]?)")
 _GAIN_PATTERN  = re.compile(
-    r"\b([0-9]+(?:,[0-9]{3})*)\s+stars?\s+(today|this week|this month)\b",
-    re.IGNORECASE,
+    r"\b([0-9]+(?:,[0-9]{3})*)\s+stars?\s+(today|this week|this month)\b", re.IGNORECASE
 )
 _HISTORY_NAME_PATTERN = re.compile(
     r"trending_(daily|weekly|monthly)_[0-9]{4}-[0-9]{2}-[0-9]{2}\.json\Z"
 )
-_REQUEST_HEADERS = {
-    "User-Agent": BROWSER_USER_AGENT,
-    "Accept"    : "text/html,application/xhtml+xml",
-}
+_REQUEST_HEADERS = {"User-Agent": BROWSER_USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
 _GITHUB_BODY_LIMITS = BodyLimits(
     max_wire_bytes          = MAX_HTML_BYTES,
     max_decoded_bytes       = MAX_HTML_BYTES,
@@ -215,7 +207,7 @@ def _repository_offer(
 
 async def scheduled_offers(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每天一次（``silent``）：抓每日榜单，挑命中关键词的前 ``OFFER_REPOSITORIES`` 个项目，递进部署配置
-    ``plugins.github.offer_scopes`` 列出的账本（``u<QQ号>`` / ``g<群号>``）。
+    ``plugins.github.offer_scopes`` 列出的账本（私聊或群聊范围）。
 
     没写范围或没有账本可递时不抓取；抓取失败只记日志。这次抓取不写历史快照。账本关着、不在或这次
     没答复时什么都不变，也不补递。
@@ -227,7 +219,7 @@ async def scheduled_offers(context: PluginContextProtocol) -> list[ScheduledDeli
         dict.fromkeys(
             scope
             for scope in listed
-            if isinstance(scope, str) and re.fullmatch(r"[ug][1-9][0-9]{0,18}", scope)
+            if isinstance(scope, str) and (is_group_scope(scope) or is_private_scope(scope))
         )
         if isinstance(listed, (list, tuple))
         else {}
@@ -293,10 +285,7 @@ async def _download_trending_html(
     proxy = _get_proxy(context)
     if not proxy:
         fetched = await fetch_public_html(
-            url,
-            headers         = _REQUEST_HEADERS,
-            timeout_seconds = 15,
-            allowed_hosts   = {"github.com"},
+            url, headers=_REQUEST_HEADERS, timeout_seconds=15, allowed_hosts={"github.com"}
         )
         if fetched is None:
             return None
@@ -343,11 +332,7 @@ def _clean_element_text(element: Tag | None, *, fallback: str, max_chars: int) -
     if element is None:
         return fallback
     raw = element.get_text(" ", strip=True)
-    visible = bounded_external_text(
-        raw,
-        max_chars = max_chars,
-        default   = fallback,
-    )
+    visible = bounded_external_text(raw, max_chars=max_chars, default=fallback)
     cleaned = re.sub(r"\s+", " ", visible).strip()
     return cleaned or fallback
 
@@ -396,9 +381,7 @@ def _parse_repository_article(article: Tag) -> RepositoryData | None:
         "full_name"  : f"{owner}/{name}",
         "url"        : f"https://github.com{repository_path}",
         "description": _clean_element_text(
-            article.select_one("p"),
-            fallback  = "无描述",
-            max_chars = MAX_DESCRIPTION_CHARS,
+            article.select_one("p"), fallback="无描述", max_chars=MAX_DESCRIPTION_CHARS
         ),
         "language": _clean_element_text(
             article.select_one("span[itemprop='programmingLanguage']"),
@@ -436,12 +419,9 @@ def _parse_trending_html(html: str) -> list[RepositoryData]:
 
 
 def _format_trending(
-    repositories: Sequence[Mapping[str, str]],
-    time_range: TimeRange,
-    *,
-    now: datetime,
+    repositories: Sequence[Mapping[str, str]], time_range: TimeRange, *, now: datetime
 ) -> str:
-    """在单条 QQ 文本预算内按页面顺序格式化最多十个仓库。"""
+    """在单条文本预算内按页面顺序格式化最多十个仓库。"""
 
     today  = now.strftime("%Y-%m-%d")
     output = f"📈 GitHub {RANGE_NAMES[time_range]}趋势 ({today})\n"

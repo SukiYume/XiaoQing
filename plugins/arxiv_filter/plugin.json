@@ -4,13 +4,10 @@
 	"description": "按 arXiv 源列表日期筛选论文（支持 Transformer 与兴趣模型）",
 	"uses_services": ["codex.enqueue_arxiv_summary", "companion.offer"],
 	"services": [
-		{
-			"name": "arxiv.feedback",
-			"callback": "feedback_summary",
-			"callers": ["xiaoqing_companion"]
-		}
+		{"name": "arxiv.feedback", "callback": "feedback_summary"}
 	],
 	"forget": "forget",
+  "owner_data": "migrate_owner",
 	"commands": [
 		{
 			"name": "arxiv",

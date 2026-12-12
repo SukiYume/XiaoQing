@@ -1,4 +1,5 @@
 {
+  "owner_data": "migrate_owner",
     "name": "ads_paper",
     "version": "2.0.0",
     "description": "论文检索与文献调研助手（SciX API + AI 摘要）",

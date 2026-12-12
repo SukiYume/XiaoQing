@@ -9,49 +9,45 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-import pytest_asyncio
 
 from core.app import XiaoQingApp
-from core.delivery import DeliveryReceipt, DeliverySegments, current_action_sink
-from core.onebot import OneBotActionOutcomeUnknown
-from core.user_schedules import CATCH_UP_DELAY_SECONDS, UserScheduleBook, UserScheduleLimits
+from core.runtime.user_schedules import CATCH_UP_DELAY_SECONDS, UserScheduleBook, UserScheduleLimits
+from core.sdk.delivery import (
+    ActionCollector,
+    DeliveryReceipt,
+    DeliverySegments,
+    current_action_sink,
+)
 from tests.helpers.app_test_support import (
+    attach_test_channel,
     load_test_plugin,
     load_text_command_plugin,
     plugin_context_for,
-    service_declaration,
     set_app_config,
     user_principal,
 )
-from tests.helpers.assertions import public_error_reply, text_segments_text
-from tests.helpers.asyncio_tools import BlockingConcurrencyProbe, wait_until
-from tests.helpers.plugin_manager_test_support import (
-    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
+from tests.helpers.assertions import (
+    message_action,
+    message_event,
+    message_parts,
+    public_error_reply,
+    text_segments_text,
 )
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.asyncio_tools import BlockingConcurrencyProbe, wait_until
+from tests.helpers.plugin_manager_test_support import PROBE
 
 pytestmark = pytest.mark.unit
 
 
 def _trusted_sender(app: XiaoQingApp, *, results=True) -> AsyncMock:
-    """在 OneBot 发送器边界放一个已连接、可信的假 WebSocket 连接，返回它的 ``send_action``。
-
-    插件上下文发送时若没有已连接的 WS，会先等待 WS 最多 2 秒再退到 HTTP；放一个已连接的 WS
-    让发送立刻到达边界。
-
-    ``results`` 为单个值时每次都返回它；为列表时按顺序逐次返回。
-    """
+    """记录调度层交给通道的标准动作，并按指定顺序确认投递。"""
 
     send = (
         AsyncMock(side_effect=list(results))
         if isinstance(results, list)
         else AsyncMock(return_value=results)
     )
-    app.ws_client = SimpleNamespace(
-        credentials_trusted = True,
-        connected           = lambda: True,
-        send_action         = send,
-    )
+    app.channel_manager.adapters["qq"].send_action = send
     return send
 
 
@@ -65,7 +61,7 @@ async def scheduled(context):
 
 # 对外发出的消息交给它观察：记下动作、上下文和来源插件。
 OBSERVER_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.plugin_manager_test_support import PROBE
 
 async def observe(payload, context):
     PROBE.log("observed").append((payload["action"], context, payload["source_plugin"]))
@@ -76,8 +72,8 @@ async def observe(payload, context):
 # 计划任务到期时记下 Core 交给插件的主体，再按 ``PROBE.script("scheduled", ...)`` 预设的结果行事：
 # 异常实例就抛出，其他值原样返回。
 SCHEDULE_RECORDER_SOURCE = """
-from core.delivery import ScheduledBroadcastError, scheduled_broadcast
-from tests.helpers.plugin_probe import PROBE
+from core.sdk.delivery import ScheduledBroadcastError, scheduled_broadcast
+from tests.helpers.plugin_manager_test_support import PROBE
 
 async def scheduled(context):
     PROBE.log("principals").append(context.principal)
@@ -90,11 +86,12 @@ async def scheduled(context):
 """
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def scheduler_app(temp_app_root: Path):
     """真实应用（调度器需要运行中的事件循环）；用例结束时关掉调度器。"""
 
     app = XiaoQingApp(temp_app_root)
+    attach_test_channel(app)
     yield app
     app.scheduler.shutdown()
 
@@ -132,32 +129,26 @@ async def _scheduled_job(
 
 # 自行向 ``context.default_groups()`` 逐个发送、不返回结果的计划任务。
 SELF_DELIVERING_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.assertions import message_action, message_event, message_parts
+from tests.helpers.plugin_manager_test_support import PROBE
 
 async def scheduled(context):
     PROBE.log("principals").append(context.principal)
     for group_id in context.default_groups():
         await context.send_action(
-            {"action": "send_group_msg", "params": {"group_id": group_id, "message": []}}
+            message_action("scheduled", group_id=group_id)
         )
     return []
 """
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("manifest_groups", "expected_groups"),
-    [
-        ([101, 202], [101, 202]),
-        (None, [303]),
-        ([], []),
-    ],
+    [(["qq:101", "qq:202"], ["101", "202"]), (None, ["303"]), ([], [])],
 )
 async def test_app_run_job_exposes_core_resolved_groups_to_self_delivering_plugins(
-    scheduler_app: XiaoQingApp,
-    manifest_groups: list[int] | None,
-    expected_groups: list[int],
-) -> None:
+    scheduler_app, manifest_groups: list[str] | None, expected_groups: list[str]
+):
     """自行确认投递结果的插件也只能使用 Core 解析后的调度目标。"""
 
     app = scheduler_app
@@ -168,7 +159,7 @@ async def test_app_run_job_exposes_core_resolved_groups_to_self_delivering_plugi
 
     await job.func()
 
-    sent_groups = [call.args[0]["params"]["group_id"] for call in send.await_args_list]
+    sent_groups = [call.args[0].target.group_id for call in send.await_args_list]
     assert sent_groups == expected_groups
 
     assert [
@@ -176,11 +167,10 @@ async def test_app_run_job_exposes_core_resolved_groups_to_self_delivering_plugi
     ] == expected_groups
 
 
-@pytest.mark.asyncio
-async def test_invalid_schedule_override_skips_the_run(scheduler_app: XiaoQingApp) -> None:
+async def test_invalid_schedule_override_skips_the_run(scheduler_app):
     app = scheduler_app
     set_app_config(app, plugins={"test_plugin": {"schedules": {"poll": {"group_ids": "123"}}}})
-    job = await _scheduled_job(app, group_ids=[101])
+    job = await _scheduled_job(app, group_ids=["qq:101"])
 
     await job.func()
 
@@ -188,12 +178,11 @@ async def test_invalid_schedule_override_skips_the_run(scheduler_app: XiaoQingAp
     assert PROBE.log("principals") == []
 
 
-@pytest.mark.asyncio
 async def test_app_run_job_rejects_invalid_group_ids_before_plugin_execution(
-    scheduler_app: XiaoQingApp,
+    scheduler_app,
 ):
     app = scheduler_app
-    set_app_config(app, default_group_ids=[123, "invalid"])
+    set_app_config(app, default_group_ids=[123, "bad\x00group"])
     job = await _scheduled_job(app)
 
     await job.func()
@@ -203,24 +192,24 @@ async def test_app_run_job_rejects_invalid_group_ids_before_plugin_execution(
 
 # 静默计划任务：尝试主动发送，并返回一段不该被投递的文字。
 SILENT_SCHEDULE_SOURCE = """
-from core.delivery import ScheduledDelivery
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.assertions import message_action, message_event, message_parts
+from core.sdk.delivery import ScheduledDelivery
+from tests.helpers.plugin_manager_test_support import PROBE
 
 async def scheduled(context):
     PROBE.log("principals").append(context.principal)
     PROBE.log("active_send").append(
         await context.send_action(
-            {"action": "send_group_msg", "params": {"group_id": 123, "message": []}}
+            message_action("scheduled", group_id=123)
         )
     )
     return [ScheduledDelivery.private(42, [{"type": "text", "data": {"text": "must stay silent"}}])]
 """
 
 
-@pytest.mark.asyncio
-async def test_silent_schedule_runs_without_any_delivery_capability(scheduler_app: XiaoQingApp):
+async def test_silent_schedule_runs_without_any_delivery_capability(scheduler_app):
     app = scheduler_app
-    set_app_config(app, default_group_ids=[123, "invalid"])
+    set_app_config(app, default_group_ids=[123, "bad\x00group"])
     send = _trusted_sender(app)
     job = await _scheduled_job(app, SILENT_SCHEDULE_SOURCE, delivery="silent")
 
@@ -235,14 +224,15 @@ async def test_silent_schedule_runs_without_any_delivery_capability(scheduler_ap
 
 # 定向计划任务：主动发送三条，再把三份定向结果交回 Core。
 TARGETED_SCHEDULE_SOURCE = """
-from core.delivery import ScheduledDelivery
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.assertions import message_action, message_event, message_parts
+from core.sdk.delivery import ScheduledDelivery
+from tests.helpers.plugin_manager_test_support import PROBE
 
 async def scheduled(context):
     for action in (
-        {"action": "send_group_msg", "params": {"group_id": 101, "message": []}},
-        {"action": "send_group_msg", "params": {"group_id": 999, "message": []}},
-        {"action": "send_private_msg", "params": {"user_id": 42, "message": []}},
+        message_action("scheduled", group_id=101),
+        message_action("scheduled", group_id=999),
+        message_action("scheduled", user_id=42),
     ):
         PROBE.log("active_outcomes").append(await context.send_action(action))
     return [
@@ -253,48 +243,46 @@ async def scheduled(context):
 """
 
 
-@pytest.mark.asyncio
-async def test_targeted_schedule_validates_returned_and_active_targets(scheduler_app: XiaoQingApp):
+async def test_targeted_schedule_validates_returned_and_active_targets(scheduler_app):
     app  = scheduler_app
     send = _trusted_sender(app)
-    job = await _scheduled_job(app, TARGETED_SCHEDULE_SOURCE, delivery="targeted", group_ids=[101])
+    job  = await _scheduled_job(
+        app, TARGETED_SCHEDULE_SOURCE, delivery="targeted", group_ids=["qq:101"]
+    )
 
     await job.func()
 
     assert PROBE.log("active_outcomes") == [True, False, True]
     actions = [call.args[0] for call in send.await_args_list]
-    assert [
-        (action["action"], action["params"].get("group_id"), action["params"].get("user_id"))
-        for action in actions
-    ] == [
-        ("send_group_msg", 101, None),
-        ("send_private_msg", None, 42),
-        ("send_group_msg", 101, None),
-        ("send_private_msg", None, 42),
+    assert [(action.kind, action.target.group_id, action.target.user_id) for action in actions] == [
+        ("send_message", "101", None),
+        ("send_message", None, "42"),
+        ("send_message", "101", None),
+        ("send_message", None, "42"),
     ]
 
 
 # 回话计划任务：主动发送两条，再把发回两个请求所在会话的回话交给 Core。
 REPLY_SCHEDULE_SOURCE = """
-from core.delivery import ScheduledDelivery
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.assertions import message_action, message_event, message_parts
+from core.sdk.delivery import ScheduledDelivery
+from tests.helpers.plugin_manager_test_support import PROBE
 
 async def scheduled(context):
     for action in (
-        {"action": "send_group_msg", "params": {"group_id": 999, "message": []}},
-        {"action": "send_private_msg", "params": {"user_id": 42, "message": []}},
+        message_action("scheduled", group_id=999),
+        message_action("scheduled", user_id=42),
     ):
         PROBE.log("active_outcomes").append(await context.send_action(action))
     return [
         ScheduledDelivery.group(999, [{"type": "text", "data": {"text": "asking group"}}]),
-        ScheduledDelivery.private(42, [{"type": "text", "data": {"text": "asking friend"}}]),
+        ScheduledDelivery.private(42, [{"type": "text", "data": {"text": "asking friend"}}], reply_owner="qq:42"),
     ]
 """
 
 
-@pytest.mark.asyncio
 async def test_reply_schedule_sends_back_to_any_asking_chat_and_only_through_core(
-    scheduler_app: XiaoQingApp,
+    scheduler_app,
 ):
     app = scheduler_app
     set_app_config(app, default_group_ids=[101])
@@ -306,10 +294,10 @@ async def test_reply_schedule_sends_back_to_any_asking_chat_and_only_through_cor
     # 主动发送一律拒绝；交回的回话不受目标群限制，群里请的回到那个群，私聊请的回私聊。
     assert PROBE.log("active_outcomes") == [False, False]
     actions = [call.args[0] for call in send.await_args_list]
-    assert [
-        (action["action"], action["params"].get("group_id"), action["params"].get("user_id"))
-        for action in actions
-    ] == [("send_group_msg", 999, None), ("send_private_msg", None, 42)]
+    assert [(action.kind, action.target.group_id, action.target.user_id) for action in actions] == [
+        ("send_message", "999", None),
+        ("send_message", None, "42"),
+    ]
 
 
 # 定向计划任务交出三条带发前确认和结算的私聊消息（插件入口里的 confirm / settle，按名字由 Core 调用）：
@@ -318,9 +306,9 @@ async def test_reply_schedule_sends_back_to_any_asking_chat_and_only_through_cor
 CONFIRMED_SCHEDULE_SOURCE = """
 import asyncio
 
-from core.delivery import ScheduledDelivery
-from core.interfaces import DeliveryTarget
-from tests.helpers.plugin_probe import PROBE
+from core.sdk.delivery import ScheduledDelivery
+from core.sdk.interfaces import DeliveryTarget
+from tests.helpers.plugin_manager_test_support import PROBE
 
 GENERATION = "{generation}"
 
@@ -356,9 +344,39 @@ async def shutdown(context):
 """
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_at", [1, 2, None], ids=["first", "middle", "persistent"])
+async def test_receipt_storage_failure_releases_each_lease_and_continues(
+    scheduler_app, monkeypatch, fail_at
+):
+    app  = scheduler_app
+    send = _trusted_sender(app)
+    job  = await _scheduled_job(
+        app, CONFIRMED_SCHEDULE_SOURCE.format(generation="v1"), delivery="targeted"
+    )
+    save  = app.scheduled_settlements.save
+    begun = 0
+
+    def unreliable(path, row):
+        nonlocal begun
+        if not path.exists():
+            begun += 1
+            if fail_at is None or begun == fail_at:
+                raise OSError("full")
+        save(path, row)
+
+    monkeypatch.setattr(app.scheduled_settlements, "save", unreliable)
+    await job.func()
+    assert begun == 3
+    assert send.await_count == int(fail_at is not None)
+    assert [(name, delivered) for _, name, delivered, _ in PROBE.log("settled")] == [
+        ("refused", False),
+        ("broken", False),
+        ("sent", fail_at is not None),
+    ]
+
+
 async def test_targeted_schedule_sends_only_confirmed_messages_and_settles_each_once(
-    scheduler_app: XiaoQingApp,
+    scheduler_app,
 ):
     """每条在交给传输之前过一遍插件的确认：返回假或抛错的不发、按未投递结算（没有票据），接着发下一条；
     发出的按传输结果结算一次，确认交回的票据原样交给结算。"""
@@ -371,7 +389,7 @@ async def test_targeted_schedule_sends_only_confirmed_messages_and_settles_each_
 
     await job.func()
 
-    assert [call.args[0]["params"]["user_id"] for call in send.await_args_list] == [43]
+    assert [call.args[0].target.user_id for call in send.await_args_list] == ["43"]
     assert PROBE.log("confirmed") == [("v1", "refused"), ("v1", "broken"), ("v1", "sent")]
     assert PROBE.log("settled") == [
         ("v1", "refused", False, None),
@@ -380,9 +398,8 @@ async def test_targeted_schedule_sends_only_confirmed_messages_and_settles_each_
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", [True, False, None])
-async def test_pending_receipt_is_settled_after_next_start(scheduler_app: XiaoQingApp, outcome):
+async def test_pending_receipt_is_settled_after_next_start(scheduler_app, outcome):
     """停机时暂存已发出的消息回执，下次启动用持久化票据结算。"""
 
     app = scheduler_app
@@ -394,17 +411,13 @@ async def test_pending_receipt_is_settled_after_next_start(scheduler_app: XiaoQi
     changing: list[asyncio.Task]    = []
 
     async def transport(_action):
-        """模拟 OneBot 在插件关闭期间返回发送结果。"""
+        """模拟通道在插件关闭期间返回发送结果。"""
 
         changing.append(asyncio.create_task(app.plugin_manager.unload_plugin("test_plugin")))
         await wait_until(lambda: bool(PROBE.log("shutdown")))
-        if outcome is None:
-            raise OneBotActionOutcomeUnknown("no response")
         return outcome
 
-    app.ws_client = SimpleNamespace(
-        credentials_trusted=True, connected=lambda: True, send_action=transport
-    )
+    app.channel_manager.adapters["qq"].send_action = transport
     principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="targeted")
 
     await app._deliver_schedule_result([sent], "test_plugin", principal, "req")
@@ -419,8 +432,7 @@ async def test_pending_receipt_is_settled_after_next_start(scheduler_app: XiaoQi
     assert not list((app.scheduled_settlements.root / "test_plugin").glob("*.json"))
 
 
-@pytest.mark.asyncio
-async def test_messages_of_an_unloaded_plugin_are_not_sent(scheduler_app: XiaoQingApp):
+async def test_messages_of_an_unloaded_plugin_are_not_sent(scheduler_app):
     """当前插件不可用时，发送前的确认阻止投递。"""
 
     app  = scheduler_app
@@ -438,25 +450,21 @@ async def test_messages_of_an_unloaded_plugin_are_not_sent(scheduler_app: XiaoQi
     assert PROBE.log("confirmed") == []
 
 
-@pytest.mark.asyncio
 async def test_app_scheduled_delivery_receipt_rolls_back_on_partial_group_failure(
-    scheduler_app: XiaoQingApp,
+    scheduler_app,
 ):
     app         = scheduler_app
     committed   = Mock()
     rolled_back = Mock()
     receipt     = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = committed,
-        rollback         = rolled_back,
-        unknown          = rolled_back,
+        expected_actions=1, commit=committed, rollback=rolled_back, unknown=rolled_back
     )
     PROBE.script(
         "scheduled",
         DeliverySegments([{"type": "text", "data": {"text": "scheduled result"}}], receipt),
     )
     _trusted_sender(app, results=[True, False])
-    job = await _scheduled_job(app, group_ids=[123, 456])
+    job = await _scheduled_job(app, group_ids=["qq:123", "qq:456"])
 
     await job.func()
 
@@ -468,15 +476,14 @@ async def test_app_scheduled_delivery_receipt_rolls_back_on_partial_group_failur
 
 # 到期时交给测试放进 ``PROBE.slots["probe"]`` 的并发探针执行。
 BLOCKING_SCHEDULE_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.plugin_manager_test_support import PROBE
 
 async def scheduled(context):
     return await PROBE.slots["probe"].run(context)
 """
 
 
-@pytest.mark.asyncio
-async def test_app_run_job_uses_plugin_sequential_gate(scheduler_app: XiaoQingApp):
+async def test_app_run_job_uses_plugin_sequential_gate(scheduler_app):
     """Scheduled calls share the same manifest gate as message handlers."""
     app                  = scheduler_app
     entered              = asyncio.Event()
@@ -498,67 +505,56 @@ async def test_app_run_job_uses_plugin_sequential_gate(scheduler_app: XiaoQingAp
     assert probe.maximum_active == 1
 
 
-@pytest.mark.asyncio
-async def test_send_action_resolves_declared_observer_for_external_plugin_text(
-    temp_app_root: Path,
-):
-    app = XiaoQingApp(temp_app_root)
+async def test_send_action_resolves_declared_observer_for_external_plugin_text(app):
+    attach_test_channel(app)
     _trusted_sender(app)
     observed = PROBE.log("observed")
     await load_test_plugin(
         app,
         "xiaoqing_chat",
         OBSERVER_SOURCE,
-        services=[service_declaration("core.observe_outgoing_action", "observe", ("core",))],
+        services=[{"name": "core.observe_outgoing_action", "callback": "observe"}],
     )
 
-    action = {
-        "action": "send_group_msg",
-        "params": {
-            "group_id": 123,
-            "message" : [{"type": "text", "data": {"text": "地震播报"}}],
-        },
-        "_source_plugin": "earthquake",
-    }
+    action = message_action("地震播报", group_id=123)
+    action.source_plugin = "earthquake"
 
     await app._send_action(action)
 
     assert len(observed) == 1
     observed_action, context, source_plugin = observed[0]
-    assert observed_action == action
+    assert observed_action == {**action.model_dump(), "result_message_id": None}
     assert source_plugin == "earthquake"
     assert context.plugin_name == "xiaoqing_chat"
     assert context.current_user_id is None
-    assert context.current_group_id == 123
+    assert context.current_group_id == "123"
     assert context.principal.kind == "lifecycle"
     assert context.principal.group_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcome", [None, ValueError("failed"), asyncio.CancelledError(), "report"]
 )
-async def test_broadcast_sends_only_requested_error_replies(scheduler_app: XiaoQingApp, outcome):
+async def test_broadcast_sends_only_requested_error_replies(scheduler_app, outcome):
     send = _trusted_sender(scheduler_app)
     PROBE.script("scheduled", outcome)
-    job = await _scheduled_job(scheduler_app, group_ids=[123])
+    job = await _scheduled_job(scheduler_app, group_ids=["qq:123"])
     await job.func()
     assert len(PROBE.log("principals")) == 1
     if outcome == "report":
         send.assert_awaited_once()
         action = send.await_args.args[0]
-        assert action["params"]["group_id"] == 123
+        assert action.target.group_id == "123"
         assert (
-            public_error_reply(text_segments_text(action["params"]["message"]))["type_name"]
+            public_error_reply(text_segments_text(message_parts(action)))["type_name"]
             == "ValueError"
         )
     else:
         send.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_app_reschedule_rejects_missing_handler_before_replacement(
-    scheduler_app: XiaoQingApp,
+    scheduler_app,
 ):
     """任何一条任务的处理函数缺失就整体不替换：旧任务还在，合格的那条也没有加进去。"""
 
@@ -578,31 +574,22 @@ async def test_app_reschedule_rejects_missing_handler_before_replacement(
     assert _scheduled_job_ids(app) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("outer_sink", [False, True])
-async def test_inbound_event_returns_reply_and_restores_outer_sender(
-    temp_app_root: Path, outer_sink: bool
-):
-    app = XiaoQingApp(temp_app_root)
+async def test_inbound_event_returns_reply_and_restores_outer_sender(app, outer_sink: bool):
     await load_text_command_plugin(app)
-    sink  = AsyncMock() if outer_sink else None
+    sink  = ActionCollector("other") if outer_sink else None
     token = current_action_sink.set(sink)
     try:
-        actions = await app._handle_inbound_event(
-            {
-                "post_type"   : "message",
-                "message_type": "private",
-                "user_id"     : 12345,
-                "message"     : "/echo",
-            }
+        actions = await app.channel_manager.dispatch_admitted(
+            message_event({"user_id": 12345, "message": "/echo"}), inline=True
         )
         assert current_action_sink.get() is sink
     finally:
         current_action_sink.reset(token)
     [action] = actions
-    assert action["action"] == "send_private_msg" and action["params"]["user_id"] == 12345
+    assert action.kind == "send_message" and action.target.user_id == "12345"
     if sink is not None:
-        sink.assert_not_awaited()
+        assert sink.actions == []
 
 
 # ──────────────────── 用户自己的定时任务 ────────────────────
@@ -611,7 +598,7 @@ OWNER, OTHER = 860001, 860002
 
 # 假的 agent：到点时记下 Core 交来的这一条和签发的主体。
 SCHEDULE_AGENT_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.plugin_manager_test_support import PROBE
 
 async def run_schedule(payload, context):
     PROBE.log("runs").append((payload, context.principal))
@@ -625,7 +612,7 @@ async def _schedule_agent(app: XiaoQingApp) -> None:
         "xiaoqing_agent",
         SCHEDULE_AGENT_SOURCE,
         capabilities = ["user_schedules"],
-        services     = [service_declaration("agent.run_schedule", "run_schedule", ("core",))],
+        services     = [{"name": "agent.run_schedule", "callback": "run_schedule"}],
     )
 
 
@@ -635,15 +622,12 @@ def _schedules_of(app: XiaoQingApp, user_id: int, group_id: int | None = None):
     return plugin_context_for(
         app,
         "xiaoqing_agent",
-        user_id               = user_id,
-        group_id              = group_id,
         principal             = user_principal(app, user_id, group_id),
         manifest_capabilities = frozenset({"user_schedules"}),
     ).capabilities.user_schedules
 
 
-@pytest.mark.asyncio
-async def test_user_schedules_belong_to_their_owner_in_private_chat(scheduler_app: XiaoQingApp):
+async def test_user_schedules_belong_to_their_owner_in_private_chat(scheduler_app):
     """只在私聊里签发；建、列、删都只针对本人，别人看不到也删不了。"""
 
     app = scheduler_app
@@ -659,14 +643,12 @@ async def test_user_schedules_belong_to_their_owner_in_private_chat(scheduler_ap
     assert await mine.entries() == [] and f"user.{entry['id']}" not in _scheduled_job_ids(app)
 
 
-@pytest.mark.asyncio
 async def test_user_schedule_survives_restart_and_fires_with_the_owners_current_rights(
-    temp_app_root: Path,
+    app, temp_app_root
 ):
     """排的时候是 Bot 管理员；重启后照样排上，到点时按现在的配置签发无人值守的私聊主体。"""
 
-    app = XiaoQingApp(temp_app_root)
-    app.identity_service.load_admins({"admin_user_ids": [OWNER]})
+    app.identity_service.load_admins({"admin_user_ids": [f"qq:{OWNER}"]})
     await _schedule_agent(app)
     created = await _schedules_of(app, OWNER).create(
         {"at": time.time() + 3600}, "看看作业跑完没有", {"kind": "wake", "note": "接着看"}
@@ -693,28 +675,33 @@ async def test_user_schedule_survives_restart_and_fires_with_the_owners_current_
         "看看作业跑完没有",
         {"kind": "wake", "note": "接着看"},
     )
-    assert (principal.kind, principal.user_id, principal.group_id) == ("user", OWNER, None)
+    assert (principal.kind, principal.user_id, principal.group_id) == ("user", str(OWNER), None)
     assert principal.unattended and principal.is_private and not principal.is_bot_admin
     # 只跑一次的跑过就删。
-    assert restarted.user_schedules.entries(OWNER) == []
+    assert restarted.user_schedules.entries(f"qq:{OWNER}") == []
 
 
-def test_missed_runs_catch_up_once_within_the_window(tmp_path: Path):
+def test_missed_runs_catch_up_once_within_the_window(tmp_path):
     book = UserScheduleBook(tmp_path / "user_schedules.json")
     limits = UserScheduleLimits(catch_up_hours=12)
     now  = 1_800_000_000.0
     zone = "Asia/Shanghai"
-    once = book.create(OWNER, {"at": now + 3600}, "一次", {}, now=now, limits=limits, timezone=zone)
+    once = book.create(
+        f"qq:{OWNER}", {"at": now + 3600}, "一次", {}, now=now, limits=limits, timezone=zone
+    )
     daily = book.create(
-        OWNER, {"cron": {"hour": 9, "minute": 0}}, "每天", {}, now=now, limits=limits, timezone=zone
+        f"qq:{OWNER}",
+        {"cron": {"hour": 9, "minute": 0}},
+        "每天",
+        {},
+        now      = now,
+        limits   = limits,
+        timezone = zone,
     )
     # 停机错过了那一次，恢复时还在时限之内：恢复后补跑，还没到点的照原时刻。
     back = once["next_run_at"] + 7200
     plan = dict(book.plan(now=back, limits=limits, timezone=zone))
-    assert plan == {
-        once["id"] : back + CATCH_UP_DELAY_SECONDS,
-        daily["id"]: daily["next_run_at"],
-    }
+    assert plan == {once["id"]: back + CATCH_UP_DELAY_SECONDS, daily["id"]: daily["next_run_at"]}
     # 晚跑的一次交给 agent 时带着本该跑的时刻，重复的那条接着排到下一次。
     late = daily["next_run_at"] + 3600
     run = book.begin_run(daily["id"], now=late, limits=limits, timezone=zone)
@@ -724,17 +711,17 @@ def test_missed_runs_catch_up_once_within_the_window(tmp_path: Path):
     far = late + 3 * 86400
     plan = dict(book.plan(now=far, limits=limits, timezone=zone))
     assert once["id"] not in plan and plan[daily["id"]] > far
-    assert [item["id"] for item in book.entries(OWNER)] == [daily["id"]]
+    assert [item["id"] for item in book.entries(f"qq:{OWNER}")] == [daily["id"]]
 
 
-def test_user_schedule_limits_bound_counts_intervals_and_daily_runs(tmp_path: Path):
+def test_user_schedule_limits_bound_counts_intervals_and_daily_runs(tmp_path):
     book = UserScheduleBook(tmp_path / "user_schedules.json")
     limits = UserScheduleLimits(max_per_user=2, min_interval_minutes=10, max_runs_per_day=1)
     now  = 1_800_000_000.0
     zone = "Asia/Shanghai"
 
     def create(trigger, owner=OWNER):
-        return book.create(owner, trigger, "事", {}, now=now, limits=limits, timezone=zone)
+        return book.create(f"qq:{owner}", trigger, "事", {}, now=now, limits=limits, timezone=zone)
 
     for trigger in (
         {"at": now + 60},
@@ -752,17 +739,16 @@ def test_user_schedule_limits_bound_counts_intervals_and_daily_runs(tmp_path: Pa
     create({"at": now + 7200}, owner=OTHER)
     # 所有人合计每天一次：用完以后重复的那条跳过这一次、下一次照常；一次性的原样留着，重排时补跑。
     assert book.begin_run(first["id"], now=now + 600, limits=limits, timezone=zone)["ran"]
-    (other,) = book.entries(OTHER)
-    repeating = book.entries(OWNER)[0]
+    (other,) = book.entries(f"qq:{OTHER}")
+    repeating = book.entries(f"qq:{OWNER}")[0]
     skipped = book.begin_run(repeating["id"], now=now + 7200, limits=limits, timezone=zone)
     assert not skipped["ran"] and skipped["next_run_at"] > now + 7200
     kept = book.begin_run(other["id"], now=now + 7200, limits=limits, timezone=zone)
     assert not kept["ran"] and kept["next_run_at"] == kept["scheduled_at"]
-    assert book.entries(OTHER) == [other]
+    assert book.entries(f"qq:{OTHER}") == [other]
 
 
-@pytest.mark.asyncio
-async def test_isolated_runs_keep_user_schedules_out_of_the_scheduler(scheduler_app: XiaoQingApp):
+async def test_isolated_runs_keep_user_schedules_out_of_the_scheduler(scheduler_app):
     app = scheduler_app
     set_app_config(app, enable_plugin_schedules=False)
     await _schedule_agent(app)
@@ -771,10 +757,7 @@ async def test_isolated_runs_keep_user_schedules_out_of_the_scheduler(scheduler_
     assert f"user.{entry['id']}" not in _scheduled_job_ids(app)
 
 
-@pytest.mark.asyncio
-async def test_a_due_run_is_caught_up_on_schedule_startup(
-    scheduler_app: XiaoQingApp,
-):
+async def test_a_due_run_is_caught_up_on_schedule_startup(scheduler_app):
     """到点时 agent 不在：这一条原样留着；跑定时任务的插件重新加载时日程表重排，按补跑规则补上。"""
 
     app = scheduler_app
@@ -782,10 +765,10 @@ async def test_a_due_run_is_caught_up_on_schedule_startup(
     entry = await _schedules_of(app, OWNER).create({"at": time.time() + 3600}, "事", {})
     await app.plugin_manager.unload_plugin("xiaoqing_agent")
     late = SimpleNamespace(time=lambda: entry["next_run_at"] + 120)
-    with patch("core.app_scheduling.time", late):
+    with patch("core.app.scheduling.time", late):
         await app._run_user_schedule(entry["id"])
         assert PROBE.log("runs") == []
-        assert app.user_schedules.entries(OWNER) == [entry]
+        assert app.user_schedules.entries(f"qq:{OWNER}") == [entry]
         await _schedule_agent(app)
         app._reschedule()
     assert app.scheduler.scheduler is not None

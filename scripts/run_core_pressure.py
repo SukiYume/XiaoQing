@@ -13,7 +13,7 @@ from aiohttp import ClientSession
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.server import InboundManager  # noqa: E402
+from core.channels.onebot.server import InboundManager  # noqa: E402
 
 
 async def post(session: ClientSession, endpoint: str, message_id: int) -> int:

@@ -1,6 +1,6 @@
 """朋友发视频给她看（聊天侧）：认出 B站 视频链接交给网上生活去看，记下是谁请的，看完后她自己回来说。
 
-- 认链接：消息文字里的 bilibili.com/video/BV…、b23.tv 短链接、单独的 BV 号，以及 QQ 分享卡片里的链接；
+- 认链接：消息文字里的 bilibili.com/video/BV…、b23.tv 短链接、单独的 BV 号，以及分享卡片里的链接；
   只在私聊和明确对她说的话（@、喊名字、引用她）里认。
 - 记对象：网上生活只拿到链接和这个会话之前的请求编号（请求里没有用户 ID、群号），交回一个请求编号；
   谁请她看的、在哪个会话，记在 ``data_dir/life/watch_requests.json``，三天后删；会话重置时删掉这个会话的。
@@ -9,8 +9,8 @@
   共用每天的预算（``private_daily_budget``），起草前和发之前都看一次，用完了就等明天。起草前和发之前
   还按此刻的名单确认这个会话还在等这个请求（没被重置删掉、没当场答过），发之前也确认会话没被重置、
   ``life.enable_watch_requests`` 还开着；投递确认后记进聊天记录，并回执（``mode="told"``），结果未知时
-  只记聊天记录、不回执。对方先问起、她当场说了的，网上生活交回 ``watch_told``，这里标成已答，不再回话，
-  下一次定时检查直接回执。
+  只记聊天记录。对方先问起时，整轮回复的气泡都确认送达或结果未知后才从等待名单移除。
+  最后一位等待者收到答复时，将请求编号回执给网上生活。
 """
 
 from __future__ import annotations
@@ -23,28 +23,29 @@ import time
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import AtomicJsonStore, keyed_path_lock
-from core.delivery import ScheduledDelivery
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
-from core.message import sender_display_name
-from core.plugin_base import segments
+from core.sdk.delivery import ScheduledDelivery
+from core.sdk.message import sender_display_name
+from core.sdk.plugin_base import segments
+from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
 
-from ..chat_event import event_chat_id
+from ..chat_event import event_chat_id, event_route
 from ..chat_runtime import ai_route_context, configured_bot_name, load_runtime
 from ..llm.prompt_builder import build_dialogue_prompt
-from ..memory.person_profile import (
-    get_profile_generation,
-    profile_generation_path,
-    session_is_current,
-)
 from ..runtime_state import bound_state
-from ..utils.wall_clock import describe_now, local_datetime
+from ..store_base import get_profile_generation, profile_generation_path, session_is_current
 from .daily_life import day_key
 from .online import fetch_followups, report_told
-from .proactive import DIALOGUE_ITEMS, Outgoing, draft_message, log_skip, outgoing_delivery
-from .proactive_state import record_key
-from .schedule import routine_slot_now
+from .proactive import (
+    DIALOGUE_ITEMS,
+    Outgoing,
+    draft_message,
+    log_skip,
+    outgoing_delivery,
+    route_is_current,
+)
+from .schedule import describe_now, local_datetime, routine_slot_now
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ def _links_in(text: str) -> list[str]:
 
 
 def _card_texts(event: dict[str, Any]) -> list[str]:
-    """QQ 分享卡片（``json`` 消息段）里的全部字符串：卡片结构各家不同，链接在哪一层都认。"""
+    """分享卡片（``json`` 消息段）里的全部字符串：卡片结构各家不同，链接在哪一层都认。"""
 
     texts: list[str] = []
     message          = event.get("message")
@@ -129,7 +130,7 @@ def _store(data_dir: Path) -> AtomicJsonStore:
 
 
 def _read(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
-    """请求编号 -> 请她看的人（会话、QQ 号、群号、称呼、时间）；过了三天的不算。"""
+    """请求编号 -> 请她看的人（会话、用户标识、群号、称呼、时间）；过了三天的不算。"""
 
     value: dict[str, Any] = _store(data_dir).read_shared({})
     cutoff                = time.time() - KEEP_SECONDS
@@ -164,15 +165,16 @@ async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None
     """记下这个请求是谁在哪个会话请她看的（同一个人、同一个会话只记一次）。"""
 
     person = {
-        "chat_id" : event_chat_id(event),
-        "user_id" : int(event.get("user_id") or 0),
-        "group_id": int(event.get("group_id") or 0),
-        "name"    : sender_display_name(event.get("sender")),
-        "at"      : time.time(),
+        "chat_id"  : event_chat_id(event),
+        "recipient": event_route(event),
+        "user_id"  : event.get("user_id") or 0,
+        "group_id" : event.get("group_id") or 0,
+        "name"     : sender_display_name(event.get("sender")),
+        "at"       : time.time(),
     }
     async with _LOCK:
         table = await asyncio.to_thread(_read, context.data_dir)
-        people = [p for p in table.get(request_id, []) if p["chat_id"] != person["chat_id"]]
+        people = [p for p in table.get(request_id, []) if p["recipient"] != person["recipient"]]
         table[request_id] = [*people, person]
         await to_thread_owned(
             _write_for_turn,
@@ -190,7 +192,7 @@ async def pending_ids(context: Any, chat_id: str) -> list[str]:
     return [rid for rid, people in table.items() if any(p["chat_id"] == chat_id for p in people)]
 
 
-async def waiting_for(context: Any, request_id: str, chat_id: str) -> bool:
+async def waiting_for(context: Any, request_id: str, chat_id: str, recipient: str = "") -> bool:
     """这个会话此刻还在等请求 ``request_id`` 的回话：请过，没被重置删掉，也没当场答过。"""
 
     while True:
@@ -198,34 +200,27 @@ async def waiting_for(context: Any, request_id: str, chat_id: str) -> bool:
         table    = await asyncio.to_thread(_read, context.data_dir)
         if revision == _revision:
             break
-    return any(p["chat_id"] == chat_id and not p.get("answered") for p in table.get(request_id, []))
+    return any(
+        p["chat_id"] == chat_id and (not recipient or p["recipient"] == recipient)
+        for p in table.get(request_id, [])
+    )
 
 
-async def mark_answered(
-    context: Any, request_ids: list[str], chat_id: str, *, expected: str | None = None
-) -> None:
-    """对方先问起、她在这个会话当场说了：这个会话不再单独回话。
-
-    记录先留着（这一轮回复被拦下重写时还要用到同一份材料），由定时检查回执后删掉。
-    """
-
-    async with _LOCK:
-        table = await asyncio.to_thread(_read, context.data_dir)
-        for request_id in request_ids:
-            for person in table.get(request_id, []):
-                if person["chat_id"] == chat_id:
-                    person["answered"] = True
-        await to_thread_owned(_write_for_turn, context.data_dir, chat_id, expected, table)
-
-
-async def forget(context: Any, request_ids: list[str], chat_id: str = "") -> list[str]:
+async def forget(
+    context: Any, request_ids: list[str], chat_id: str = "", recipient: str = ""
+) -> list[str]:
     """这几个请求说过了：给了 ``chat_id`` 时只删这个会话的，否则整条删。返回没人再等的请求编号。"""
 
     done: list[str] = []
     async with _LOCK:
         table = await asyncio.to_thread(_read, context.data_dir)
         for request_id in request_ids:
-            people = [p for p in table.get(request_id, []) if chat_id and p["chat_id"] != chat_id]
+            people = [
+                p
+                for p in table.get(request_id, [])
+                if chat_id
+                and (p["chat_id"] != chat_id or (recipient and p["recipient"] != recipient))
+            ]
             if people:
                 table[request_id] = people
             else:
@@ -248,11 +243,13 @@ async def forget_chat(data_dir: Path, chat_id: str) -> None:
         )
 
 
-async def report_watched(context: Any, runtime: Any, request_id: str, chat_id: str) -> None:
+async def report_watched(
+    context: Any, runtime: Any, request_id: str, chat_id: str, recipient: str = ""
+) -> None:
     """这个会话的回话送到了：这个会话不再等；同一个视频还有别的会话在等时先不回执，网上生活过一阵再交回
     这条，给那边的人说。"""
 
-    if await forget(context, [request_id], chat_id):
+    if await forget(context, [request_id], chat_id, recipient):
         await report_told(context, runtime, [request_id])
 
 
@@ -265,11 +262,15 @@ async def _draft(
     """给一个请她看的人起草回话；近期重复、模型不可用或私聊今天的预算用完时这次不发，网上生活过一阵
     会再给。"""
 
-    chat_id = str(person["chat_id"])
-    private = not int(person["group_id"])
-    spent   = state.proactive_state.get(record_key(chat_id)).count_on(day_key(local_datetime(now)))
+    chat_id   = str(person["chat_id"])
+    recipient = person["recipient"]
+    if not route_is_current(context, chat_id, recipient):
+        await report_watched(context, runtime, row["id"], chat_id, recipient)
+        return None
+    private = not person["group_id"]
+    spent   = state.proactive_state.get(chat_id).count_on(day_key(local_datetime(now)))
     if private and spent >= runtime.cfg.proactive.private_daily_budget:
-        log_skip(record_key(chat_id), "private_daily_cap")
+        log_skip(chat_id, "private_daily_cap")
         return None
     secrets = ai_route_context(context, chat_id=chat_id)
     if secrets.get("_ai") is None:
@@ -295,6 +296,7 @@ async def _draft(
     log.info(LogEvent("life.watch.followup", chat_id=chat_id, text=draft))
     out = Outgoing(
         chat_id       = chat_id,
+        recipient     = recipient,
         generation    = generation,
         drafted_at    = now,
         text          = draft,
@@ -304,7 +306,7 @@ async def _draft(
     if private:
         return outgoing_delivery(out, segments(draft))
     message = [
-        {"type": "at", "data": {"qq": str(person["user_id"])}},
+        {"type": "mention", "data": {"user_id": str(person["user_id"])}},
         {"type": "text", "data": {"text": f" {draft}"}},
     ]
     return outgoing_delivery(out, message)
@@ -334,7 +336,7 @@ async def run_followups(context: Any) -> list[ScheduledDelivery]:
     state      = bound_state(context)
     deliveries = []
     for row in rows:
-        waiting = [p for p in table.get(row["id"], []) if not p.get("answered")]
+        waiting = table.get(row["id"], [])
         if not waiting:
             # 都当场说过了，或记不得是谁请的（聊天数据丢了、过了三天）：告诉网上生活说过了，不再给。
             await report_told(context, runtime, [row["id"]])

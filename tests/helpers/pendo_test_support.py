@@ -11,7 +11,7 @@ import pytest
 
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.utils import db_ops
-from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers.plugin_manager_test_support import shipped_commands
 
 
 @contextmanager
@@ -43,9 +43,7 @@ class _ClockType(type):
 
 
 def freeze_pendo_clock(
-    monkeypatch: pytest.MonkeyPatch,
-    instant: datetime,
-    *modules: Any,
+    monkeypatch: pytest.MonkeyPatch, instant: datetime, *modules: Any
 ) -> SimpleNamespace:
     """时钟是产品之外的边界：把 ``modules`` 里的 ``datetime.now`` 固定在 ``instant``。
 
@@ -89,11 +87,7 @@ def pendo_catalog():
 
 
 @contextmanager
-def pendo_service_context(
-    db: Any,
-    data_dir: Path,
-    **attributes: Any,
-) -> Iterator[SimpleNamespace]:
+def pendo_service_context(db: Any, data_dir: Path, **attributes: Any) -> Iterator[SimpleNamespace]:
     """真实服务集合的运行上下文：把 ``db`` 装成 Pendo 数据库单例，退出时清掉。
 
     ``attributes`` 是测试要观察的额外上下文属性，例如 ``send_action`` 或 ``end_session``。
@@ -103,25 +97,15 @@ def pendo_service_context(
     attributes.setdefault("get_command_catalog", pendo_catalog)
     attributes.setdefault("command_invocation", None)
     attributes.setdefault("session_manager", None)
-    attributes.setdefault("list_plugins", lambda: ["pendo", "xiaoqing_companion"])
-    context = SimpleNamespace(
-        state    = {},
-        data_dir = data_dir,
-        **attributes,
-    )
+    attributes.setdefault("capabilities", SimpleNamespace(companion=None))
+    context = SimpleNamespace(state={}, data_dir=data_dir, **attributes)
     try:
         yield context
     finally:
         db_ops.set_database_singleton(None)
 
 
-def reject_inserts(
-    db: Any,
-    table: str,
-    message: str,
-    *,
-    action: str | None = None,
-) -> str:
+def reject_inserts(db: Any, table: str, message: str, *, action: str | None = None) -> str:
     """让存储层拒绝向 ``table`` 插入行并以 ``message`` 中止，模拟写入在前序改动之后失败。
 
     给出 ``action`` 时只拒绝 ``action`` 列等于它的行（用于操作日志）。返回触发器名，
@@ -157,10 +141,7 @@ async def settle_pendo_deliveries(deliveries, context, delivered=True):
 
 
 def read_scheduled_delivery(
-    db: Any,
-    task_name: str,
-    owner_id: str,
-    period_key: str,
+    db: Any, task_name: str, owner_id: str, period_key: str
 ) -> dict[str, Any] | None:
     """测试侧直接读取调度 Outbox，不为只读断言扩张生产仓储接口。"""
 
@@ -174,3 +155,8 @@ def read_scheduled_delivery(
 def assert_cny_aggregate(actual: Any, expected: dict[str, int | float]) -> None:
     """兼验选中币种、各币种汇总和已有整数分计算结果。"""
     assert actual == {**expected, "currency": "CNY", "by_currency": {"CNY": expected}}
+
+
+# 保留真实数据库的默认值、校验、事务和返回 ID。
+def insert_item(db, owner_id, kind, title, **fields):
+    return db.insert_item({"owner_id": owner_id, "type": kind, "title": title, **fields})

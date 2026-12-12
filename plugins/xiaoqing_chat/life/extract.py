@@ -23,15 +23,15 @@ from datetime import datetime
 from typing import Any
 from weakref import WeakValueDictionary
 
-from ..llm.gateway import LLMError, chat_completions
-from ..llm.llm_config import LLMCallConfig
+from core.sdk.address import is_private_scope
+
+from ..constants import ALL_FALLBACK_TEXTS
+from ..llm.gateway import LLMCallConfig, LLMError, chat_completions, parse_first_json_object
 from ..memory import client as memory_client
-from ..memory.person_profile import get_profile_generation
 from ..message_parts import render_stored_message
-from ..reply_fallbacks import ALL_FALLBACK_TEXTS
-from ..utils.json_parsing import parse_first_json_object
-from ..utils.wall_clock import describe_now, local_datetime
+from ..store_base import get_profile_generation
 from .open_loops import OpenLoop, same_topic
+from .schedule import describe_now, local_datetime
 from .self_timeline import SELF_KINDS, STORY, SelfEntry, new_entry
 
 _DIALOGUE_ITEMS = 8
@@ -81,7 +81,7 @@ _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSO
 二、resolved_self：已有自我记录里，本次发言表明已经做完、取消或被新情况取代的条目，给出 id 和 status（done 或 dropped）。
 
 三、loops：近期对话里，群友说到的、发生在他们自己身上、有明确时间点、之后值得关心结果的事（考试、面试、答辩、比赛、体检、出行、交作业）。
-- user_id 必须是对话行里那个人的 <QQ号>；转述别人的事不记，角色自己的事不记。
+- user_id 必须是对话行里尖括号里的完整用户标识（原样照填，如数字或带通道前缀的标识）；转述别人的事不记，角色自己的事不记。
 - due 是这件事发生或截止的当地时间，格式 YYYY-MM-DDTHH:MM，按“现在”换算“明天”“下周三”；只知道日期时用当天 18:00。
 - title 不超过 20 字，如“周五的面试”。日常小事和没有时间点的事不记。
 
@@ -94,22 +94,24 @@ _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSO
 """
 
 
-def _dialogue_lines(history: Sequence[Any], bot_name: str) -> tuple[list[str], str, dict[int, str]]:
+def _dialogue_lines(
+    history: Sequence[Any], bot_name: str
+) -> tuple[list[str], str, dict[int | str, str]]:
     """把本次发言之前的几条对话写成行，返回（对话行，本次发言，可信说话人）。"""
 
     if not history or history[-1].role != "assistant":
         return [], "", {}
-    current                  = render_stored_message(history[-1]).strip()[: _LINE_CHARS * 3]
-    lines   : list[str]      = []
-    speakers: dict[int, str] = {}
+    current                        = render_stored_message(history[-1]).strip()[: _LINE_CHARS * 3]
+    lines   : list[str]            = []
+    speakers: dict[int | str, str] = {}
     for message in history[-1 - _DIALOGUE_ITEMS : -1]:
         text = render_stored_message(message).strip()[:_LINE_CHARS]
         if not text:
             continue
         if message.role == "user" and message.user_id:
-            name                           = (message.name or "用户").strip() or "用户"
-            speakers[int(message.user_id)] = name
-            lines.append(f"{name}<{int(message.user_id)}>：{text}")
+            name                      = (message.name or "用户").strip() or "用户"
+            speakers[message.user_id] = name
+            lines.append(f"{name}<{message.user_id}>：{text}")
         elif message.role == "assistant":
             lines.append(f"{bot_name}：{text}")
     return lines, current, speakers
@@ -212,7 +214,7 @@ def parse_result(
     source: str,
     open_self: Sequence[SelfEntry],
     open_loops: Sequence[OpenLoop],
-    speakers: dict[int, str],
+    speakers: dict[int | str, str],
     now: float,
 ) -> tuple[list[SelfEntry], list[tuple[str, str]], list[dict[str, Any]], set[str], set[str]]:
     """校验模型输出：（新自我记录，结束的自我记录，新话头，结束的话头 ID，问过的话头 ID）。"""
@@ -220,7 +222,7 @@ def parse_result(
     data                   = parse_first_json_object(raw) or {}
     added: list[SelfEntry] = []
     # 群里说的近况、打算和往事各会话共用；私聊里说的只留在这个私聊，那里的话常带着对方的事
-    shared = not chat_id.startswith("u")
+    shared = not is_private_scope(chat_id)
     for item in _list(data, "self")[:_MAX_NEW_SELF]:
         if not isinstance(item, dict) or item.get("kind") not in SELF_KINDS:
             continue
@@ -254,10 +256,9 @@ def parse_result(
     for item in _list(data, "loops")[:_MAX_NEW_LOOPS]:
         if not isinstance(item, dict):
             continue
-        try:
-            user_id = int(str(item.get("user_id")))
-        except (TypeError, ValueError):
-            continue
+        user_id = next(
+            (actor for actor in speakers if str(actor) == str(item.get("user_id"))), None
+        )
         due   = _parse_due(item.get("due"), now)
         title = " ".join(str(item.get("title") or "").split())
         if user_id not in speakers or due is None or not title:
@@ -348,11 +349,11 @@ async def extract_life_records(
     """对最新一条角色发言做一次抽取并写入统一记忆；没有调用模型时返回 False。
 
     同一会话的抽取串行执行，后一条发言能看到前一条写入的记录。办事回复（``source`` 为 agent）
-    只结掉已有记录、记群友的话头；``backing`` 是这时她替对方排着的定时任务，有它撑着的承诺照样记下。
+    只结掉已有自我记录，``backing`` 是这时她替对方排着的定时任务，有它撑着的承诺照样记下。
     """
 
     self_enabled  = bool(life_cfg.enable_self_timeline)
-    loops_enabled = bool(life_cfg.enable_open_loops)
+    loops_enabled = bool(life_cfg.enable_open_loops) and source != AGENT_SOURCE
     new_self      = source != AGENT_SOURCE
     if not (self_enabled or loops_enabled) or secrets.get("_ai") is None:
         return False
@@ -429,7 +430,7 @@ async def extract_life_records(
             loops      = loops,
             closed     = closed,
             asked      = asked,
-            source_key = memory_client.event_key(generation, history[-1]),
+            source_key = memory_client.event_key(history[-1]),
             now        = now,
         )
         if ops:

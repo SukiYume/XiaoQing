@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.public_errors import log_public_error
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.public_errors import log_public_error
+from core.shared.log import LogEvent
 
 from ..core.types import PendoServices
 from ..utils.db_ops import (
@@ -69,9 +69,7 @@ class PendoRuntimeService:
     """管理 Pendo 启动时获取、关闭时释放的资源。"""
 
     def __init__(
-        self,
-        *,
-        web_backend_factory: Callable[[], _WebBackend] = _load_web_backend,
+        self, *, web_backend_factory: Callable[[], _WebBackend] = _load_web_backend
     ) -> None:
         self._database: Database | None  = None
         self._database_path: Path | None = None
@@ -85,11 +83,7 @@ class PendoRuntimeService:
     def database_path(self) -> Path | None:
         return self._database_path
 
-    def open_database(
-        self,
-        context: Any,
-        database_factory: Callable[[str], Database],
-    ) -> Database:
+    def open_database(self, context: Any, database_factory: Callable[[str], Database]) -> Database:
         """打开并登记当前运行实例使用的唯一数据库。"""
 
         if self._database is not None:
@@ -103,19 +97,12 @@ class PendoRuntimeService:
                 database.cleanup()
             except Exception as cleanup_exc:
                 log_public_error(
-                    None,
-                    cleanup_exc,
-                    component="pendo.runtime.database_candidate_cleanup",
+                    None, cleanup_exc, component="pendo.runtime.database_candidate_cleanup"
                 )
             raise
         return database
 
-    def adopt_database(
-        self,
-        database: Database,
-        *,
-        database_path: Path | None = None,
-    ) -> None:
+    def adopt_database(self, database: Database, *, database_path: Path | None = None) -> None:
         """接管已创建的数据库，供当前运行实例使用。"""
 
         if self._database is not None and self._database is not database:
@@ -132,10 +119,7 @@ class PendoRuntimeService:
         singleton                             = detach_database_singleton()
         failures: list[RuntimeCleanupFailure] = []
         seen    : set[int]                    = set()
-        for component, database in (
-            ("runtime_db", owned),
-            ("singleton_db", singleton),
-        ):
+        for component, database in (("runtime_db", owned), ("singleton_db", singleton)):
             if database is None or id(database) in seen:
                 continue
             seen.add(id(database))

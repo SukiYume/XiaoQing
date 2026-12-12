@@ -9,6 +9,8 @@ import sys
 import tomllib
 from types import SimpleNamespace
 
+from tests.helpers.app_test_support import app as app
+
 # Windows 上 torch 必须在 numpy 等依赖之前加载（DLL 搜索顺序问题）
 try:
     import torch  # noqa: F401
@@ -21,19 +23,19 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.capabilities import AppIdentityService
-from core.config import ConfigManager
-from core.dispatcher import (
-    Dispatcher,
-    MessageContext,
-)
-from core.message import parse_text_command_context
-from core.router import CommandRouter
-from core.session import SessionManager
+from core.app.config import ConfigManager
+from core.runtime.dispatcher import Dispatcher
+from core.runtime.identity import AppIdentityService
+from core.sdk.address import channel_context
+from core.sdk.router import CommandRouter
+from core.sdk.session import SessionManager
+from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.app_test_support import logged_lines as logged_lines
 from tests.helpers.app_test_support import restore_logging as restore_logging
 from tests.helpers.app_test_support import temp_app_root as temp_app_root
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
+)
 
 pytest_plugins = ("tests.helpers.server_test_support",)
 
@@ -45,18 +47,34 @@ sys.path.insert(0, str(ROOT))
 logging.getLogger().setLevel(logging.WARNING)
 
 
+@pytest.fixture(autouse=True)
+def message_channel():
+    """模拟一次从测试通道进入的调用。"""
+    with channel_context("qq"):
+        yield
+
+
 @pytest.fixture
 def config_manager(tmp_path: Path) -> ConfigManager:
     """从独立目录加载真实配置，并允许用例通过管理器的路径修改原文件。"""
     config  = tmp_path / "config.json"
     secrets = tmp_path / "secrets.json"
     config.write_text(
-        json.dumps({"bot_name": "测试机器人", "plugins": {"echo": {"enabled": True}}}),
+        json.dumps(
+            {
+                "channels": {"qq": {"type": "onebot"}},
+                "bot_name": "测试机器人",
+                "plugins" : {"echo": {"enabled": True}},
+            }
+        ),
         encoding="utf-8",
     )
     secrets.write_text(
         json.dumps(
-            {"admin_user_ids": [12345, 67890], "plugins": {"echo": {"api_key": "test_key"}}}
+            {
+                "admin_user_ids": ["qq:12345", "qq:67890"],
+                "plugins"       : {"echo": {"api_key": "test_key"}},
+            }
         ),
         encoding="utf-8",
     )
@@ -84,7 +102,7 @@ def sample_private_event() -> dict[str, Any]:
         "user_id"     : 12345,
         "message"     : "你好",
         "raw_message" : "你好",
-        "sender"      : {"user_id": 12345, "nickname": "TestUser"},
+        "sender"      : {"user_id": 12345, "name": "TestUser"},
         "message_id"  : 1,
     }
 
@@ -149,25 +167,10 @@ def reset_xiaoqing_chat_runtime_state(request):
 
 
 @pytest.fixture
-def sample_message_context() -> MessageContext:
-    """创建示例消息上下文"""
-    command = parse_text_command_context("/echo hello", {}, prefixes=("/",))
-    return MessageContext(
-        request_id = "test_001",
-        text       = "/echo hello",
-        command    = command,
-        user_id    = 12345,
-        group_id   = 67890,
-        is_private = False,
-        event      = {},
-    )
-
-
-@pytest.fixture
 def dispatcher():
     """带真实权限与会话管理的调度器，替换插件、路由和外部投递。"""
     identity = AppIdentityService()
-    identity.load_admins({"admin_user_ids": [12345]})
+    identity.load_admins({"admin_user_ids": ["qq:12345"]})
     config = {
         "bot_name"                 : "小青",
         "command_prefixes"         : ["/"],
@@ -177,7 +180,14 @@ def dispatcher():
     return Dispatcher(
         router=Mock(spec=CommandRouter, wraps=CommandRouter()),
         config_provider=SimpleNamespace(config=config),
-        plugin_registry=Mock(get=Mock(return_value=None)),
+        plugin_registry=Mock(
+            get=Mock(return_value=None),
+            provider={
+                "default_chat": "smalltalk",
+                "ambient_chat": "xiaoqing_chat",
+                "url"         : "url_parser",
+            }.get,
+        ),
         identity_service = identity,
         build_context    = lambda plugin, user, group, request, principal: SimpleNamespace(
             principal=principal

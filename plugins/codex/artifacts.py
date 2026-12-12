@@ -12,13 +12,14 @@ from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 
-from core.image_validation import (
+from core.sdk.plugin_base import file_uri_to_path
+from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
     stat_identity,
     validate_image_fd,
 )
-from core.plugin_base import file_uri_to_path, has_control_characters
+from core.shared.text import has_control_characters
 
 from .config import MAX_INT64
 
@@ -143,12 +144,7 @@ def _candidate_paths(raw_value: str, *, cwd: Path, artifact_dir: Path) -> list[P
     return [cwd / path, artifact_dir / path]
 
 
-def _resolve_image_path(
-    raw_value: str,
-    *,
-    cwd: Path,
-    artifact_dir: Path,
-) -> Path | None:
+def _resolve_image_path(raw_value: str, *, cwd: Path, artifact_dir: Path) -> Path | None:
     allowed_roots = [cwd, artifact_dir]
     for candidate in _candidate_paths(raw_value, cwd=cwd, artifact_dir=artifact_dir):
         if candidate.suffix.lower() not in IMAGE_EXTENSIONS:
@@ -174,9 +170,7 @@ def _referenced_image_values(text: str) -> Iterator[str]:
 
 
 def _scan_directory_entries(
-    directory: Path,
-    *,
-    remaining_entries: int,
+    directory: Path, *, remaining_entries: int
 ) -> tuple[list[_ScannedEntry], bool]:
     entries: list[_ScannedEntry] = []
     truncated                    = False
@@ -197,8 +191,7 @@ def _scan_directory_entries(
 
 
 def _scan_root_identity(
-    artifact_dir: Path,
-    result: _ArtifactScanResult,
+    artifact_dir: Path, result: _ArtifactScanResult
 ) -> tuple[int, int, int, int, int] | None:
     try:
         root_info = os.lstat(artifact_dir)
@@ -216,8 +209,7 @@ def _scan_root_identity(
 
 
 def _directory_identity_is_current(
-    directory: Path,
-    expected_identity: tuple[int, int, int, int, int],
+    directory: Path, expected_identity: tuple[int, int, int, int, int]
 ) -> bool:
     try:
         current = os.lstat(directory)
@@ -282,8 +274,7 @@ def _artifact_images(artifact_dir: Path, limits: ArtifactLimits) -> _ArtifactSca
             continue
         try:
             entries, entry_truncated = _scan_directory_entries(
-                directory,
-                remaining_entries=max(0, limits.scan_max_entries - scanned_entries),
+                directory, remaining_entries=max(0, limits.scan_max_entries - scanned_entries)
             )
         except OSError:
             result.truncated = True
@@ -296,11 +287,7 @@ def _artifact_images(artifact_dir: Path, limits: ArtifactLimits) -> _ArtifactSca
 
         for entry in entries:
             _record_scanned_entry(
-                entry,
-                depth       = depth,
-                limits      = limits,
-                directories = directories,
-                result      = result,
+                entry, depth=depth, limits=limits, directories=directories, result=result
             )
 
         if entry_truncated:
@@ -354,11 +341,7 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[written:]
 
 
-def _verify_source_unchanged(
-    source_fd: int,
-    source_path: Path,
-    initial: os.stat_result,
-) -> None:
+def _verify_source_unchanged(source_fd: int, source_path: Path, initial: os.stat_result) -> None:
     try:
         after_fd   = os.fstat(source_fd)
         after_path = os.lstat(source_path)
@@ -381,11 +364,7 @@ def _check_copy_budget(size: int, *, committed_bytes: int, limits: ArtifactLimit
 
 
 def _copy_source_bytes(
-    source_fd: int,
-    temp_fd: int,
-    *,
-    committed_bytes: int,
-    limits: ArtifactLimits,
+    source_fd: int, temp_fd: int, *, committed_bytes: int, limits: ArtifactLimits
 ) -> int:
     copied_bytes = 0
     while True:
@@ -393,11 +372,7 @@ def _copy_source_bytes(
         if not chunk:
             return copied_bytes
         copied_bytes += len(chunk)
-        _check_copy_budget(
-            copied_bytes,
-            committed_bytes = committed_bytes,
-            limits          = limits,
-        )
+        _check_copy_budget(copied_bytes, committed_bytes=committed_bytes, limits=limits)
         _write_all(temp_fd, chunk)
 
 
@@ -411,34 +386,21 @@ def _close_fd(fd: int | None) -> None:
 
 
 def _copy_validated_image(
-    source_path: Path,
-    destination: Path,
-    *,
-    limits: ArtifactLimits,
-    committed_bytes: int,
+    source_path: Path, destination: Path, *, limits: ArtifactLimits, committed_bytes: int
 ) -> tuple[int | None, str | None]:
     source_fd: int | None  = None
     temp_fd  : int | None  = None
     temp_path: Path | None = None
     try:
         source_fd, initial = _safe_open_source(source_path)
-        _check_copy_budget(
-            initial.st_size,
-            committed_bytes = committed_bytes,
-            limits          = limits,
-        )
+        _check_copy_budget(initial.st_size, committed_bytes=committed_bytes, limits=limits)
 
         temp_fd, raw_temp_path = tempfile.mkstemp(
-            prefix = f".{destination.name}.",
-            suffix = ".tmp",
-            dir    = destination.parent,
+            prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
         )
         temp_path    = Path(raw_temp_path)
         copied_bytes = _copy_source_bytes(
-            source_fd,
-            temp_fd,
-            committed_bytes = committed_bytes,
-            limits          = limits,
+            source_fd, temp_fd, committed_bytes=committed_bytes, limits=limits
         )
 
         _verify_source_unchanged(source_fd, source_path, initial)
@@ -569,11 +531,7 @@ def collect_image_artifacts(
     effective_limits = limits or ArtifactLimits()
     session_root, archive_dir = _prepare_archive_directory(session_dir, images_dir)
     candidates, reason_counts, dropped_count, scan_truncated = _discover_candidates(
-        final_text,
-        referenced_paths,
-        cwd          = cwd,
-        artifact_dir = artifact_dir,
-        limits       = effective_limits,
+        final_text, referenced_paths, cwd=cwd, artifact_dir=artifact_dir, limits=effective_limits
     )
 
     artifacts: list[CodexImageArtifact] = []
@@ -594,10 +552,7 @@ def collect_image_artifacts(
         suffix         = source_path.suffix.lower()
         destination    = archive_dir / f"job-{job_id:04d}-{artifact_index:02d}{suffix}"
         copied_bytes, rejection_reason = _copy_validated_image(
-            source_path,
-            destination,
-            limits          = effective_limits,
-            committed_bytes = committed_bytes,
+            source_path, destination, limits=effective_limits, committed_bytes=committed_bytes
         )
         if rejection_reason is not None or copied_bytes is None:
             dropped_count += 1

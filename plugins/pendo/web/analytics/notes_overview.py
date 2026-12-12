@@ -43,11 +43,7 @@ class _NotePeriod:
 
 
 def _resolve_period(
-    db: Database,
-    owner_id: str,
-    today: str | None,
-    start_date: str | None,
-    end_date: str | None,
+    db: Database, owner_id: str, today: str | None, start_date: str | None, end_date: str | None
 ) -> _NotePeriod:
     """校验请求范围，并为当前周期裁掉尚未发生的未来日期。"""
 
@@ -101,9 +97,7 @@ def _cadence_key(day: date, granularity: CadenceGranularity) -> str:
 
 
 def _cadence_slots(
-    start_day: date,
-    end_day: date,
-    granularity: CadenceGranularity,
+    start_day: date, end_day: date, granularity: CadenceGranularity
 ) -> list[tuple[str, JsonObject]]:
     """生成图表轴槽；即使某个周期没有新增也保留零值位置。"""
 
@@ -145,10 +139,7 @@ def _cadence_slots(
 
 
 def _build_cadence(
-    counter: Counter[str],
-    start_day: date,
-    end_day: date,
-    granularity: CadenceGranularity,
+    counter: Counter[str], start_day: date, end_day: date, granularity: CadenceGranularity
 ) -> list[JsonObject]:
     """把数据库返回的创建日计数合并到完整轴槽。"""
 
@@ -159,10 +150,7 @@ def _build_cadence(
 
 
 def _note_where(
-    period: _NotePeriod,
-    owner_id: str,
-    category: str | None,
-    tag_query: str,
+    period: _NotePeriod, owner_id: str, category: str | None, tag_query: str
 ) -> tuple[str, dict[str, Any]]:
     """生成 overview 各条聚合查询共用的笔记过滤条件。"""
 
@@ -170,14 +158,10 @@ def _note_where(
     params: dict[str, Any] = {"owner_id": owner_id}
     if period.range_start is not None:
         where.extend(
-            [
-                f"{_NOTE_CREATED_DAY_SQL} >= :range_start",
-                f"{_NOTE_CREATED_DAY_SQL} <= :range_end",
-            ]
+            [f"{_NOTE_CREATED_DAY_SQL} >= :range_start", f"{_NOTE_CREATED_DAY_SQL} <= :range_end"]
         )
         params.update(
-            range_start = period.cadence_start.isoformat(),
-            range_end   = period.cadence_end.isoformat(),
+            range_start=period.cadence_start.isoformat(), range_end=period.cadence_end.isoformat()
         )
     if category is not None:
         where.append(f"{_NOTE_CATEGORY_SQL} = :category")
@@ -299,10 +283,7 @@ def build_notes_overview(
             cadence_counter[_cadence_key(created_day, period.granularity)] += int(row["item_count"])
 
     cadence = _build_cadence(
-        cadence_counter,
-        period.cadence_start,
-        period.cadence_end,
-        period.granularity,
+        cadence_counter, period.cadence_start, period.cadence_end, period.granularity
     )
     recent_notes = [
         {**dict(row), "display_id": public_id(row["id"])}
@@ -343,11 +324,7 @@ def build_notes_overview(
 
 
 def build_notes_widget_overview(
-    db: Database,
-    owner_id: str,
-    today: str | None = None,
-    *,
-    limit: int = 5,
+    db: Database, owner_id: str, today: str | None = None, *, limit: int = 5
 ) -> JsonObject:
     """用计数与有界预览生成 Widget 笔记摘要。"""
 

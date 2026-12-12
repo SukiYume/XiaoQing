@@ -19,10 +19,7 @@ def _local_datetime(user_timezone: tzinfo, value: datetime | None) -> datetime:
     """把当前时间统一到用户时区下的无时区墙钟。"""
 
     if value is None:
-        return cast(datetime, TimezoneHelper.now(user_timezone)).replace(
-            tzinfo      = None,
-            microsecond = 0,
-        )
+        return cast(datetime, TimezoneHelper.now(user_timezone)).replace(tzinfo=None, microsecond=0)
     if value.tzinfo is not None:
         return value.astimezone(user_timezone).replace(tzinfo=None, microsecond=0)
     return value.replace(microsecond=0)
@@ -119,9 +116,7 @@ def _recent_counts(
 
 
 def build_dashboard_overview(
-    db: Database,
-    owner_id: str,
-    now: datetime | None = None,
+    db: Database, owner_id: str, now: datetime | None = None
 ) -> JsonObject:
     """构建当前用户的完整看板响应。"""
 
@@ -178,12 +173,7 @@ def build_dashboard_overview(
     events_agenda = [entry for day, entry in scheduled_events if day <= agenda_end_date]
 
     recent_diary_count, recent_completed_count = _recent_counts(
-        db,
-        owner_id,
-        user_timezone,
-        month_ago_date,
-        month_ago_time,
-        current,
+        db, owner_id, user_timezone, month_ago_date, month_ago_time, current
     )
 
     def completed_sort_key(item: object) -> float:

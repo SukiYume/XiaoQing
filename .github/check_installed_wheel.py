@@ -13,7 +13,17 @@ def main() -> None:
     prefix = Path(sys.prefix).resolve()
     for name in (
         "core",
+        "core.shared.config",
+        "core.sdk.address",
+        "core.sdk.types",
+        "core.sdk.execution",
+        "core.runtime.identity",
+        "core.app.config",
+        "core.runtime.plugin_execution",
         "core.app",
+        "core.channels.onebot.adapter",
+        "core.channels.telegram.adapter",
+        "core.channels.generic.adapter",
         "plugins.xiaoqing_chat",
         "plugins.xiaoqing_chat.main",
         "plugins.xiaoqing_chat.life",
@@ -29,12 +39,13 @@ def main() -> None:
 
     # 装好的入口：插件从安装环境加载，配置、数据和日志在当前目录，不往安装目录里写。
     import main as entrypoint
+    from core.shared.config import default_root
 
     if not entrypoint._plugins_dir().is_relative_to(prefix):
         raise RuntimeError(f"Installed plugins escaped installation: {entrypoint._plugins_dir()}")
-    if entrypoint._default_root() != Path.cwd():
+    if default_root() != Path.cwd():
         raise RuntimeError(
-            f"Installed entry does not run in the working directory: {entrypoint._default_root()}"
+            f"Installed entry does not run in the working directory: {default_root()}"
         )
 
     assets = {
@@ -42,7 +53,7 @@ def main() -> None:
         "core"                        : ("persona.md",),
         "plugins.xiaoqing_agent"      : ("agent.md",),
         "plugins.xiaoqing_chat.config": ("xiaoqing_config.json",),
-        "plugins.xiaoqing_chat.media" : ("qq_face_builtin_catalog.json",),
+        "core.channels.onebot"        : ("stickers.json",),
         "plugins.dict"                : (
             "assets/manifest.json",
             "assets/astrodict_ce.txt",

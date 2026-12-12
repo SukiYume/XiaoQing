@@ -2,7 +2,7 @@
 
 import re
 
-from core.args import parse_int
+from core.sdk.args import parse_int
 
 from ..models.pet import DRESS_SLOT_FIELDS
 from ..services.admin_service import log_admin_operation
@@ -12,8 +12,8 @@ from ..services.pet_service import PetService
 from ..services.user_service import UserService
 from ..utils.constants import DEFAULT_DRESS_ITEMS, PET_SHOW_CONFIG, TRADE_CONFIG
 from ..utils.formatters import rank_label
+from . import parse_target_user, split_first_word
 from .basic_commands import resolve_pet_for_self_command
-from .parsing import parse_target_qq, split_first_word
 
 # ──────────────────── 召回 ────────────────────
 
@@ -337,7 +337,7 @@ def handle_show(user_id: str, group_id: int, args: str, db: Database) -> tuple[b
 
     if action in {"投票", "vote"}:
         return _show_vote(user_id, group_id, rest, db)
-    return False, "未知展示命令\n用法: /宠物 展示 [投票 <@QQ号>]"
+    return False, "未知展示命令\n用法: /宠物 展示 [投票 <@用户标识>]"
 
 
 def _show_info(group_id: int, db: Database) -> tuple[bool, str]:
@@ -360,18 +360,15 @@ def _show_info(group_id: int, db: Database) -> tuple[bool, str]:
         lines.append("暂无投票")
 
     lines.extend(
-        (
-            "",
-            f"投票: /宠物 展示 投票 @QQ号 (每人最多{PET_SHOW_CONFIG['max_votes_per_user']}票)",
-        )
+        ("", f"投票: /宠物 展示 投票 @用户标识 (每人最多{PET_SHOW_CONFIG['max_votes_per_user']}票)")
     )
     return True, "\n".join(lines)
 
 
 def _show_vote(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    target_id = parse_target_qq(args)
+    target_id = parse_target_user(args)
     if target_id is None:
-        return False, "格式错误\n用法: /宠物 展示 投票 @QQ号"
+        return False, "格式错误\n用法: /宠物 展示 投票 @用户标识"
     if target_id == user_id:
         return False, "不能给自己投票"
 

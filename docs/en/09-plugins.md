@@ -47,7 +47,7 @@ A command code (`code`) is a fixed identifier, such as `pendo.pendo.todo.add`, t
 |---|---|
 | Public settings | `config.plugins.<plugin_name>` |
 | Credentials, such as passwords and tokens | `secrets.plugins.<plugin_name>` |
-| AI routes, which list the models to try and their order | `config.plugins.<plugin_name>.ai.routes` |
+| Model or shared chain used by each task | `config.plugins.<plugin_name>.ai.routes` references `ai.models` or `ai.chains` |
 
 The `config.` and `secrets.` prefixes point to `config/config.json` and `config/secrets.json`. For example, `secrets.plugins.chat.token` means the `token` field inside `chat`, under `plugins`, in `config/secrets.json`. A path that starts with `plugins.` is in `config/config.json`.
 
@@ -57,7 +57,7 @@ There are three permission levels. Each level can also use commands from the lev
 |---|---|
 | Public or everyone | Anyone who can chat with XiaoQing |
 | Group administrator | The current group's owner and administrators |
-| Bot administrator | QQ IDs listed in `admin_user_ids` in `config/secrets.json` |
+| Bot administrator | user IDs listed in `admin_user_ids` in `config/secrets.json` |
 
 ## Core and personal management
 
@@ -111,6 +111,8 @@ Everyone can view the command catalog and loaded plugins. Bot administrators can
 | `/help [query] [page N]` | Public | Browse or search the command catalog. |
 | `/help json [query] [page N]` | Public | Return a structured catalog. |
 | `/plugins` | Public | Show loaded plugins. |
+| `/link`, `/link status`, `/link <code> [--merge]` | Public, private chat | Issue a 10-minute code, check linked accounts, or link to the primary account. Linking shares all its permissions. [Link accounts](06-configuration.md#link-accounts) |
+| `/unlink` | Public, private chat | Remove the current account’s self-service link. Merged data stays with the primary account. |
 | `/reload` | Bot administrator | Display the restart instructions for file changes |
 | `/闭嘴 [duration]` | Bot administrator, group | Pause ordinary replies in this group. |
 | `/说话` | Bot administrator, group | Resume ordinary replies in this group. |
@@ -135,7 +137,7 @@ Core services handle quiet periods, secrets, and metrics, so this plugin stores 
 
 ### `pendo`: Personal time and information management
 
-Keep track of events, tasks, notes, journals, and accounts in chat. Pendo reminds you when something is due, and you can search, import, and export your data. Use the web console when you want to organize everything, or a Scriptable widget for a quick look on your iPhone. Everyone can use Pendo, but its commands work only in private chat. Each QQ user's data is kept separate.
+Keep track of events, tasks, notes, journals, and accounts in chat. Pendo reminds you when something is due, and you can search, import, and export your data. Use the web console when you want to organize everything, or a Scriptable widget for a quick look on your iPhone. Everyone can use Pendo, but its commands work only in private chat. Each user's data is kept separate.
 
 The web console previews an export bundle and imports the selected record types in one transaction. The result lists each record skipped because its source ID already exists. The statistics page summarizes accounts, tasks, events, notes, and journals for the selected dates.
 
@@ -302,7 +304,7 @@ The entries below explain how to turn on and use each plugin, along with its lim
 
 XiaoQing Chat lets XiaoQing join group and private chats like any other member. She decides when to join in and whom to answer. She understands images and memes, remembers what people say, and picks up a group's expressions and slang. Each possible reply must pass local checks before she sends it. The chat model can correct a draft once using the reason supplied by the local checks. Set the character's name with `bot_name`.
 
-`smalltalk_provider` tells Core which plugin should handle ordinary chat. Set it to `xiaoqing_chat` to use this plugin. You can also talk to XiaoQing directly with `/xc`. Bot administrators can use `/qq` in private chat to view and control her QQ account.
+`smalltalk_provider` tells Core which plugin should handle ordinary chat. Set it to `xiaoqing_chat` to use this plugin. You can also talk to XiaoQing directly with `/xc`. Bot administrators can use `/channel` in private chat to view and control the current channel.
 
 **Enable and command**
 
@@ -327,7 +329,6 @@ Send `/xc 你好` (`你好` means “hello”) to check whether she can reply. H
 /xc memory <关键词>
 /xc expression
 /xc jargon
-/xc review
 /xc model [名称|default|global <名称|default>]
 ```
 
@@ -352,20 +353,20 @@ If a plugin can't clear its data, the reply names it and Core retries automatica
 **View and control XiaoQing's QQ account**
 
 ```text
-/qq groups
-/qq members <群号> [关键词]
-/qq look <g群号|uQQ号> [条数]
-/qq say <g群号|uQQ号> <内容>
-/qq recall <消息ID>
-/qq call <动作名> [JSON 参数]
+/channel groups
+/channel members <group scope> [关键词]
+/channel look <scope> [条数]
+/channel say <scope> <内容>
+/channel recall <消息ID>
+/channel call <动作名> [JSON 参数]
 ```
 
-Only Bot administrators can use `/qq`, and only in private chat. Write a group as `g<group-ID>` and a private chat as `u<QQ-ID>`.
+Only Bot administrators can use `/channel`, and only in private chat. Supply the complete scope for the current channel. `/channel groups` lists group scopes.
 
 | Command | Result |
 |---|---|
 | `groups`, `members` | List the groups XiaoQing has joined, or the members of one group |
-| `look` | Show recent messages from a chat. The default is 20 and the maximum is 100. Each message includes its time, speaker, QQ ID, and message ID. Images and memes show the description XiaoQing saw. If the original is still on this computer, you also see its file path. |
+| `look` | Show recent messages from a chat. The default is 20 and the maximum is 100. Each message includes its time, speaker, user ID, and message ID. Images and memes show the description XiaoQing saw. If the original is still on this computer, you also see its file path. |
 | `say` | Send your text unchanged as XiaoQing and save it as her message in that chat. To mention someone in a group, include `[CQ:at,qq=<QQ-ID>]`. |
 | `recall` | Withdraw a message |
 | `call` | Run another OneBot action (a function provided by the QQ client) and show its result. Use `say` to send messages. |
@@ -413,8 +414,8 @@ The plugin tracks delivery for every message bubble. Once OneBot confirms delive
 | Item | Content |
 |---|---|
 | AI routes | `chat` for ordinary replies, `reasoning` for background analysis, and `vision` for images |
-| Messages she understands | `text`, `at`, `reply`, `face`, `mface`, `image`, and mixed messages. If an image link has expired, she can find the image with `get_msg` / `get_image`. |
-| Media she can send | The model can write `[想发表情:描述]`, `[想发QQ表情:描述]`, or `[想发图片:描述]`. The plugin finds suitable media and sends it as `image` / `face`. |
+| Messages she understands | `text`, `mention`, `reply`, `sticker`, `emoji`, `image` and mixed messages. For expired links, the plugin can retrieve attachments through the `get_message` and `get_image` methods of `channel_media`. |
+| Media she can send | The model can write `[想发表情:描述]`, `[想发内置表情:描述]`, or `[想发图片:描述]`. The plugin finds suitable media and sends it as `image`, `emoji` or `sticker`. |
 | Behavior settings | `plugins/xiaoqing_chat/config/xiaoqing_config.json` is merged with `config.plugins.xiaoqing_chat`. If both set a value, the latter wins. |
 | Runtime data | `data/xiaoqing_chat/` stores recent conversations, progress for sending messages to memory, the knowledge index, expressions, slang, reviews, and media. `life/` stores daily events, when she starts conversations, and recent messages from other plugins. Long-term memories are in `xiaoqing_memory`. |
 
@@ -431,13 +432,7 @@ When this plugin is on, XiaoQing follows her interests online when her routine g
   "plugins": {
     "xiaoqing_life": {
       "enabled": true,
-      "ai": {
-        "routes": {
-          "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
-          "vision":    ["gpt-terra", "glm-4.6v"],
-          "transcription": ["gpt-transcribe"]
-        }
-      }
+      "ai": {"routes": {"reasoning": "general", "vision": "vision", "transcription": "gpt-transcribe"}}
     }
   }
 }
@@ -534,11 +529,7 @@ This plugin doesn't talk to people directly and is on by default. If it's off or
   "plugins": {
     "xiaoqing_memory": {
       "enabled": true,
-      "ai": {
-        "routes": {
-          "reasoning": ["gpt-terra", "deepseek-flash"]
-        }
-      }
+      "ai": {"routes": {"reasoning": "general"}}
     }
   }
 }
@@ -565,8 +556,8 @@ Without `reasoning`, the plugin can still save and find memories, but it can't o
 | Scope | Meaning |
 |---|---|
 | `global` | Information about XiaoQing and what she has learned, visible everywhere |
-| `g<group ID>` | Information shared in this group, visible only there |
-| `u<QQ ID>` | Information from your private chat, visible only there |
+| `g-2-qq-gq2tm` | Information shared in this group, visible only there |
+| `u-2-qq-gezdg` | Information from your private chat, visible only there |
 
 Information from a private chat doesn't appear in a group, and one group can't see another group's information. There is one exception: what someone says about themselves in a group can appear in their private chat with XiaoQing.
 
@@ -577,10 +568,10 @@ XiaoQing saves what she says about her recent activities, plans, and past experi
 ```text
 /mem [status]
 /mem stats
-/mem page <范围> [QQ号|group|self]
+/mem page <范围> [用户标识|group|self]
 /mem search <范围> <关键词>
 /mem why <笔记ID>
-/mem forget <范围> [QQ号|笔记ID]
+/mem forget <范围> [用户标识|笔记ID]
 /mem consolidate [范围]
 /mem rebuild <范围>
 /mem help
@@ -597,7 +588,7 @@ Only Bot administrators can use `/mem`, and only in private chat:
 Other users can search memories visible in the current chat with `/xc memory <关键词>`. Resetting a chat also deletes its content from shared memory.
 
 > [!WARNING]
-> `/mem forget <范围>` clears the entire scope unless you add a QQ ID or note ID.
+> `/mem forget <范围>` clears the entire scope unless you add a user ID or note ID.
 
 | Item | Content |
 |---|---|
@@ -611,7 +602,7 @@ See [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md) for mem
 
 If you want XiaoQing to contact you when there's something worth mentioning, send `/companion on` in private chat. Plugins can then offer things such as deadlines, today's events, and recommended papers for your ledger. The table below explains which ledgers each plugin uses. When XiaoQing starts a conversation, she chooses something suitable from the ledger.
 
-Each person has a `u<QQ ID>` ledger, and each group has a `g<group ID>` ledger. The ledger sorts material by due time and how people responded in the past. It doesn't send messages, call models, or read chat history.
+Each person has a `u-2-qq-gezdg` ledger, and each group has a `g-2-qq-gq2tm` ledger. The ledger sorts material by due time and how people responded in the past. It doesn't send messages, call models, or read chat history.
 
 **Switch**
 
@@ -623,7 +614,7 @@ To turn a ledger on by default, add its scope to your local configuration:
 {
   "plugins": {
     "xiaoqing_companion": {
-      "default_on": ["u123456789"]
+      "default_on": ["u-2-qq-gezdgnbvgy3tqoi"]
     }
   }
 }
@@ -664,7 +655,7 @@ If a ledger's main file is missing or damaged, the plugin restores everything el
 
 Send `/companion` or `/companion status` to see what XiaoQing knows about you. In a group, it shows information about that group instead:
 
-1. XiaoQing's saved memory page comes first, with no changes.
+1. The profile shows remembered facts and their sources. Private views include current Pendo plans.
 2. Next are the ledger's on or off state, number of unsaid items, and outcomes by kind.
 3. Then come paper feedback counts and the hours when people usually talk.
 4. Private chat also shows today's events and to-do load, scheduled tasks, and actions waiting for your approval.
@@ -688,7 +679,7 @@ Runtime data is stored in `data/xiaoqing_companion/ledgers/<scope>.json`. Each f
 
 Personal information from `ads_paper` and `pendo` goes only to that person's private ledger, never to a group. The source plugins' own messages and commands still work when a ledger is off or this plugin isn't installed.
 
-Plugin developers can use `core.plugin_base.offer_material` to add an item and `retract_material` to withdraw one that was deleted or changed at its source. [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) explains the fields, results, sorting, permissions, and all settings.
+Plugin developers can use `core.sdk.plugin_base.offer_material` to add an item and `retract_material` to withdraw one that was deleted or changed at its source. [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) explains the fields, results, sorting, permissions, and all settings.
 
 ### `xiaoqing_agent`: Task agent
 
@@ -710,13 +701,7 @@ The first message adds a task to submit a weekly report at 3:00 tomorrow afterno
   "plugins": {
     "xiaoqing_agent": {
       "enabled": true,
-      "ai": {
-        "routes": {
-          "agent":  ["gpt-terra", "deepseek-flash"],
-          "triage": ["gpt-terra", "deepseek-flash"],
-          "vision": ["gpt-terra", "glm-4.6v"]
-        }
-      }
+      "ai": {"routes": {"agent": "interactive", "triage": "interactive", "vision": "vision"}}
     }
   }
 }
@@ -745,7 +730,7 @@ The `plugin.json` files for `/shell`, `/ssh`, and `/codex` currently limit these
 
 For Bot administrators, the task instructions also say where XiaoQing's code, configuration, data, logs, and documentation are. If you ask about her status, configuration, or how she is running, she reads those files before answering.
 
-In private chat, Bot administrators can also ask XiaoQing to work in other chats. She can look at recent messages and images in a group, say something there as herself, look up groups and members, or withdraw messages. She does all of this through `/qq`.
+In private chat, Bot administrators can also ask XiaoQing to work in other chats. She can look at recent messages and images in a group, say something there as herself, look up groups and members, or withdraw messages. She does all of this through `/channel`.
 
 > [!WARNING]
 > When a Bot administrator runs Python or Shell through the agent, it uses the same system account as XiaoQing. The `/shell` allowed-command list doesn't limit the agent. The result goes to the chat where the task started, so use private chat for sensitive information.
@@ -825,7 +810,7 @@ This saves “先看群公告” (“read the group notice first”) as the answ
 - If there's no saved answer, the plugin asks the `chat` plugin for `chat.reply` through Core.
 - `plugins.smalltalk.voice_probability` sets how often a text reply uses `voice.synthesize_text` to become a voice message. The example configuration uses `0`. If you omit this setting, the default is `0.2`.
 
-Data is stored in `data/smalltalk/QA_group_<group-ID>.json`, `QA_private_<user-ID>.json`, and `QA_audit.json`. The plugin locks a file before writing and replaces it all at once, so it doesn't leave a half-written file behind. See the [Smalltalk README (Chinese)](../../plugins/smalltalk/README.md) for length limits, audit logs, and service permissions.
+Data is stored in `data/smalltalk/QA_<scope>.json`, and `QA_audit.json`. The plugin locks a file before writing and replaces it all at once, so it doesn't leave a half-written file behind. See the [Smalltalk README (Chinese)](../../plugins/smalltalk/README.md) for length limits, audit logs, and service permissions.
 
 ### `chat`: Coze single-turn conversation
 
@@ -858,7 +843,7 @@ Send `/语音 你好，我是小青` to get a QQ voice message that says, “Hel
 /语音 help
 ```
 
-All three speech commands do the same thing and accept 1–500 characters. The result is sent as a OneBot `record` segment, which is a voice message.
+All three speech commands do the same thing and accept 1–500 characters. The plugin returns an `audio` segment. The adapter sends it in the platform’s audio format.
 
 Set `subscription_key`, `region`, `voice_name`, `style`, and `role` in `secrets.plugins.voice`. Add a proxy if you need one. Only `subscription_key` is required; the other fields have default values.
 
@@ -909,7 +894,7 @@ Use the list number or arXiv ID to mark a recommended paper as relevant or not. 
 /arxiv feedback 2 相关
 ```
 
-`相关` means “relevant” and `不相关` means “not relevant”. Private feedback is stored in `data/arxiv_filter/feedback/u<QQ ID>.jsonl`, and group feedback in `feedback/g<group ID>.jsonl`. Each ledger uses only its own feedback and doesn't affect any others.
+`相关` means “relevant” and `不相关` means “not relevant”. Private feedback is stored in `data/arxiv_filter/feedback/u-2-qq-gezdg.jsonl`, and group feedback in `feedback/g-2-qq-gq2tm.jsonl`. Each ledger uses only its own feedback and doesn't affect any others.
 
 **Scheduled checks**
 
@@ -1010,7 +995,7 @@ Use `/paper me` to save your SciX author identity as an ORCID or author name. Ma
 
 Set your SciX API token in `secrets.plugins.ads_paper.ads_token`. For Chinese summaries, configure the `summary` AI route. Set AI services (providers) and models in the project's main configuration.
 
-JSON files are in `data/ads_paper/`, while your BibTeX library is saved as `references_<user_id>.bib`. The plugin writes the whole JSON file first, then uses it to replace the old one. If it finds damaged data, it keeps the original, saves another copy, and won't read or write that file until you fix it. See the [ADS Paper README (Chinese)](../../plugins/ads_paper/README.md) for search syntax, options, abstract sources, and every data file.
+JSON files are in `data/ads_paper/`, while your BibTeX library is saved as `references_<owner_scope>.bib`. The plugin writes the whole JSON file first, then uses it to replace the old one. If it finds damaged data, it keeps the original, saves another copy, and won't read or write that file until you fix it. See the [ADS Paper README (Chinese)](../../plugins/ads_paper/README.md) for search syntax, options, abstract sources, and every data file.
 
 ### `astro_tools`: Astronomy calculations
 
@@ -1133,7 +1118,7 @@ Here are all the commands:
 |---|---|
 | `arxiv_filter` | Daily paper summaries are sent back to the chat. The plugin also offers up to 2000 characters of text to the `xiaoqing_companion` ledger for each group or private chat that received the summary. It uses the tags `arxiv` and `astro-ph`, and offers it only once each day. |
 | `xiaoqing_life` | `codex.travel_postcards` sends travel postcard tasks to the fixed `life-travel` session. The finished images go back to XiaoQing Life, which saves them. |
-| `xiaoqing_agent` | Each QQ chat uses a separate `agent-<chat>` session. `/xc reset` deletes it along with its conversation history, output files, old archives, and archived long output. No new archive is saved. |
+| `xiaoqing_agent` | Each chat uses a separate `agent-<scope digest>` session. `/xc reset` deletes it along with its conversation history, output files, old archives, and archived long output. No new archive is saved. |
 
 Apart from daily paper summaries, task results are never offered to a ledger.
 
@@ -1225,7 +1210,7 @@ Kernels start only when needed, and the plugin makes sure they're ready before r
 
 ### `minecraft`: Minecraft RCON and log forwarding
 
-Connect a private chat or group to a Minecraft Java Edition server. People can talk to players in the game from QQ and see who's online. The plugin uses RCON, a remote management protocol, and the connection belongs only to that private chat or group.
+Connect a private chat or group to a Minecraft Java Edition server. People can talk to players from that chat and see who's online. The plugin uses RCON, a remote management protocol, and the connection belongs only to that private chat or group.
 
 ```text
 /mc connect <配置名>
@@ -1242,11 +1227,11 @@ Connect a private chat or group to a Minecraft Java Edition server. People can t
 | `status`, `list`, `say`, `tell` | Everyone in this private chat or group |
 | `connect`, `disconnect`, `run` | Bot administrators |
 
-`say` and `tell` send Minecraft `tellraw` text messages with the sender's QQ name. Target selectors and commands in messages are treated as text and don't run.
+`say` and `tell` send Minecraft `tellraw` text messages with the sender's display name. Target selectors and commands in messages are treated as text and don't run.
 
 Set the server address (`host`), `port`, and `log_file` in `config.plugins.minecraft.servers.<profile>`. Put the RCON password for the same profile in `secrets.plugins.minecraft.<profile>`. Each private chat or group has one connection, and its commands run one at a time.
 
-If `log_file` is set, the plugin checks the log every 5 seconds. It sends player messages, joins, leaves, deaths, and advancements to the connected private chat or group. A group must also be in `plugins.minecraft.schedules.check_log.group_ids`, or `default_group_ids` if that's not set. When another group connects, the plugin explains that it can use commands but can't receive log messages.
+When `log_file` is configured, the plugin checks for player activity every five seconds. It forwards events to the connected chat. Groups use `plugins.minecraft.schedules.check_log.group_ids` or, when omitted, the channel’s `default_group_ids`. An empty override disables group forwarding. Cursors and rate limits are separate for each channel and chat.
 
 The plugin returns log summaries to Core, each with its own 3-second send deadline. It saves its position in `data/minecraft/log_cursors/`. A confirmed or unknown outcome advances the cursor. A definite failure leaves the cursor in place for a later poll.
 
@@ -1411,7 +1396,7 @@ Browse A Island timelines, boards, threads, and replies in QQ, and manage your a
 
 Use options in any order when browsing. To manage subscriptions, use the `feed` subcommands. You can also write them in Chinese as `订阅 列表|添加|删除`.
 
-Each QQ user's subscriptions are linked to an anonymous UUID made from a seed and their QQ ID. You can choose the seed for your whole installation in `secrets.plugins.adnmb.uuid`. Otherwise, it's the path of the plugin's image cache directory.
+Each user's subscriptions are linked to an anonymous UUID made from a seed and their user ID. You can choose the seed for your whole installation in `secrets.plugins.adnmb.uuid`. Otherwise, it's the path of the plugin's image cache directory.
 
 > [!WARNING]
 > If `uuid` isn't set, moving the data directory changes everyone's subscription identity, so their old subscriptions won't appear. To keep subscriptions long term, set `uuid` first.
@@ -1544,14 +1529,14 @@ If you have one pet, commands in private chat find its group automatically. If y
 ```text
 /宠物 商店|背包|购买|使用 ...
 /宠物 装扮 <商店|查看|购买|穿戴|卸下> ...
-/宠物 查看|互访|摸摸|送礼|留言 @QQ号 ...
+/宠物 查看|互访|摸摸|送礼|留言 @用户标识 ...
 /宠物 排行 [care_score|intimacy|experience|coins]
 /宠物 游戏 <猜拳|骰子|赛跑> ...
 /宠物 任务 [领取] [群号]
 /宠物 群任务 [领取]
 /宠物 title
 /宠物 活动 [领取 <活动ID>]
-/宠物 展示 [投票 @QQ号]
+/宠物 展示 [投票 @用户标识]
 ```
 
 **Trading and management**
@@ -1560,7 +1545,7 @@ If you have one pet, commands in private chat find its group automatically. If y
 /宠物 交易 <列表|挂单|购买|撤单> ...
 /宠物 管理 <开启|关闭>
 /宠物 管理 配置 <查看|设置> ...
-/宠物 管理 <重置|删除|封禁|解封> @QQ号 ...
+/宠物 管理 <重置|删除|封禁|解封> @用户标识 ...
 /宠物 管理 日志|统计
 /宠物 管理 活动 创建 ...
 /宠物 管理 公告 <展示会|结束展示会> ...
@@ -1595,7 +1580,7 @@ The plugin provides only `handle()` and has no configuration, credentials, netwo
 This example lets you use private chat to ask XiaoQing to pass on a message. It follows the three steps in [Connecting a new source](03-plugin-development.md#connecting-a-new-source). It comes with the repository but isn't loaded by default (`enabled` is `false` in `plugin.json`).
 
 ```text
-/relay send <QQ号> <内容>
+/relay send <用户标识> <内容>
 /relay list
 /带话 ...
 ```
@@ -1603,7 +1588,7 @@ This example lets you use private chat to ask XiaoQing to pass on a message. It 
 - `send` saves your message, then offers it to the recipient's proactive material ledger. XiaoQing can bring it up in their private chat. If the ledger is off, the message is only saved. This command's `effect` is `send`, so an unattended scheduled task needs its owner's approval first.
 - `list` lets the recipient read their messages. Its `effect` is `read`, so it can run without approval.
 
-Resetting the recipient's private chat also deletes messages left for them. Data is stored in `data/example_source/notes/u<QQ>.json`. See the [Example Source README (Chinese)](../../plugins/example_source/README.md) for how to turn it on.
+Resetting the recipient's private chat also deletes messages left for them. Data is stored in `data/example_source/notes/u-2-qq-gezdg.json`. See the [Example Source README (Chinese)](../../plugins/example_source/README.md) for how to turn it on.
 
 ## Command entry index
 
@@ -1621,6 +1606,8 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `bot_core` | `/help`, `/h`, `/帮助`, `/commands`, `/命令目录`, `/catalog` | Public | Private, Group |
 | `bot_core` | `/reload`, `/重载` | Bot administrator | Private, Group |
 | `bot_core` | `/plugins`, `/插件` | Public | Private, Group |
+| `bot_core` | `/link` | Public | Private |
+| `bot_core` | `/unlink` | Public | Private |
 | `bot_core` | `/闭嘴`, `/shutup`, `/mute`, `/安静` | Bot administrator | Group |
 | `bot_core` | `/说话`, `/speak`, `/unmute` | Bot administrator | Group |
 | `bot_core` | `/set_secret`, `/setsecret`, `/设置密钥` | Bot administrator | Private |
@@ -1670,7 +1657,7 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `xiaoai` | `/xiaoai`, `/小爱`, `/米家` | Bot administrator | Private |
 | `xiaoqing_agent` | `/agent` | Public (tools follow initiator permissions) | Private, Group |
 | `xiaoqing_chat` | `/xc` | Public | Private, Group |
-| `xiaoqing_chat` | `/qq` | Bot administrator | Private |
+| `xiaoqing_chat` | `/channel` | Bot administrator | Private |
 | `xiaoqing_companion` | `/companion`, `/主动` | Public (switching a group's ledger needs a group administrator) | Private, Group |
 | `xiaoqing_life` | `/life` | Bot administrator | Private, Group |
 | `xiaoqing_memory` | `/mem` | Bot administrator | Private |
@@ -1685,7 +1672,7 @@ Times usually use `config.timezone`, which defaults to `Asia/Shanghai`. Tasks ca
 |---|---|
 | `broadcast` | Sends the same result to all the task's target groups |
 | `targeted` | The plugin chooses a group or private chat for each message. Groups must be among the task's target groups. |
-| `reply` | The plugin sends each message to the chat where the request was made |
+| `reply` | Reply to the original chat. Private replies retain the endpoint and `reply_owner`. An invalid binding stops delivery. |
 | `silent` | Runs the task without sending messages |
 
 Both `broadcast` and `targeted` use the same target-group settings. Core uses the first one set in this order:
@@ -1702,7 +1689,7 @@ For example, add this to `config/config.json` to send APOD to only one group:
     "apod": {
       "schedules": {
         "apod_daily": {
-          "group_ids": [123456789]
+          "group_ids": ["qq:123456789"]
         }
       }
     }
@@ -1764,7 +1751,7 @@ Back up each kind of data as follows:
 
 | Type | Examples | What to back up |
 |---|---|---|
-| SQLite | Pendo, QingPet | Keep the main database, WAL (recent writes), and SHM (shared state) files in sync. Check the database after backing it up. |
+| SQLite | Pendo, QingPet | Identity merges use `DELETE` rollback journal mode. Use the SQLite backup API and verify integrity. |
 | Atomic JSON, written in full before it replaces the old file | Chat, Smalltalk, CHIME, Earthquake | Keep the main files, backups, and quarantined copies. Ordinary JSON files often have `.bak` copies, while Earthquake uses a checkpoint. Damaged files might have `*.corrupt-*` in their name. |
 | Media cache | APOD, Twitter, URL Parser, Color, Voice | Use the size limit and lifetime (TTL) to decide whether you need a backup. After restoring it, make sure each file still matches its content. Missing files must also be available to download or create again. |
 | Sessions and artifacts | Codex, QingSSH | Back up indexes, conversations, archives, and task output together |
@@ -1773,7 +1760,7 @@ Back up each kind of data as follows:
 Source code, public configuration, secrets, business data, and logs should be released or backed up separately. Syncing the source code doesn't back up your data.
 
 > [!WARNING]
-> Don't copy just an active `.db` file while XiaoQing is running. It might miss the latest data in the WAL file. Use SQLite's backup API to create a consistent copy.
+> Use the SQLite backup API for a consistent snapshot. WAL files on older installations may contain recent commits.
 
 ## Plugin verification
 

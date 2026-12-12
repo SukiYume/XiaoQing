@@ -14,22 +14,19 @@ from typing import Any
 import pytest
 from multidict import CIMultiDict
 
-from core.delivery import SENSITIVE_ACTION_KEY
-from core.message import PluginRequest
+from core.sdk.message import PluginRequest
 from plugins.xiaoqing_life import bili_auth
 from plugins.xiaoqing_life import main as life_main
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.planner import HOT_SCROLL, Decision
 from plugins.xiaoqing_life.session import run_session
 from plugins.xiaoqing_life.sources import subtitle
-from plugins.xiaoqing_life.sources.base import (
-    BoundedFetcher,
-    SourceError,
-)
+from plugins.xiaoqing_life.sources.base import BoundedFetcher, SourceError
 from plugins.xiaoqing_life.stores import LifeStore
-from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
+from tests.helpers.assertions import message_parts
+from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response, json_session
+from tests.helpers.settings_snapshot import FakeAI
 from tests.helpers.xiaoqing_life_test_support import (
-    FakeAI,
     FakeFetcher,
     at,
     bili_reply,
@@ -41,8 +38,6 @@ from tests.helpers.xiaoqing_life_test_support import (
     new_store,
     popular_payload,
 )
-
-pytestmark = pytest.mark.asyncio
 
 MOMENT = at(14, 0)
 
@@ -86,7 +81,7 @@ def _page(**extra: Any) -> dict[str, Any]:
     }
 
 
-async def test_wbi_mixin_key_and_signature_known_values() -> None:
+async def test_wbi_mixin_key_and_signature_known_values():
     assert subtitle.mixin_key(IMG_URL, SUB_URL) == WBI_KEY
     assert subtitle.mixin_key("https://x/short.png", SUB_URL) == ""
     signed   = subtitle.sign({"bvid": "BV1xx411c7mD", "cid": "123456"}, WBI_KEY, 1700000000)
@@ -143,7 +138,7 @@ def _headers(session: QueuedAiohttpSession, index: int = 0) -> dict[str, str]:
     return {k.lower(): v for k, v in session.requests[index][2]["headers"].items()}
 
 
-async def test_cookie_is_sent_only_to_api_bilibili_com() -> None:
+async def test_cookie_is_sent_only_to_api_bilibili_com():
     credential = StubCredential()
     for url, expect in (
         ("https://api.bilibili.com/x/web-interface/nav", True),
@@ -153,15 +148,15 @@ async def test_cookie_is_sent_only_to_api_bilibili_com() -> None:
         ("https://zh.wikipedia.org/w/api.php", False),
         ("https://top.baidu.com/x", False),
     ):
-        session = QueuedAiohttpSession(aiohttp_json_response({"code": 0}))
+        session = json_session({"code": 0})
         await BoundedFetcher(session, credential).get_json(url)
         assert ("cookie" in _headers(session)) is expect, url
         if expect:
             assert _headers(session)["cookie"] == "SESSDATA=stub"
 
 
-async def test_subtitle_file_fetch_has_no_cookie_and_only_hdslb_https() -> None:
-    session = QueuedAiohttpSession(aiohttp_json_response({"body": []}))
+async def test_subtitle_file_fetch_has_no_cookie_and_only_hdslb_https():
+    session = json_session({"body": []})
     out     = await BoundedFetcher(session, StubCredential()).get_public_json(
         "https://aisubtitle.hdslb.com/bfs/x.json"
     )
@@ -181,7 +176,7 @@ async def test_subtitle_file_fetch_has_no_cookie_and_only_hdslb_https() -> None:
         assert guarded.requests == []
 
 
-async def test_minus_101_with_cookie_marks_credential_invalid_and_stops_cookies() -> None:
+async def test_minus_101_with_cookie_marks_credential_invalid_and_stops_cookies():
     credential = StubCredential()
     session    = QueuedAiohttpSession(
         aiohttp_json_response({"code": -101}), aiohttp_json_response({"code": 0})
@@ -193,7 +188,7 @@ async def test_minus_101_with_cookie_marks_credential_invalid_and_stops_cookies(
     assert "cookie" not in _headers(session, 1)
     # 没带 Cookie 时的 -101（游客）不会把凭证标成失效
     guest = StubCredential(cookie="")
-    plain = QueuedAiohttpSession(aiohttp_json_response({"code": -101}))
+    plain = json_session({"code": -101})
     await BoundedFetcher(plain, guest).get_json("https://api.bilibili.com/x/web-interface/nav")
     assert not guest.invalid
 
@@ -220,10 +215,7 @@ def _session_fetch(
         base = comments_payload(bili_reply("哈基米这也太可爱了吧"))
         if params["oid"] == "1":
             base["data"].update(_page())
-            base["data"]["replies"] = [
-                bili_reply("哈基米这也太可爱了吧"),
-                *_page()["replies"],
-            ]
+            base["data"]["replies"] = [bili_reply("哈基米这也太可爱了吧"), *_page()["replies"]]
         return base
 
     return FakeFetcher(
@@ -256,12 +248,7 @@ DIGEST = {
         {"item": "i2", "reaction": "有点贵", "feeling": "meh", "topics": ["装机"]},
     ],
     "terms": [
-        {
-            "term"   : "纸箱",
-            "meaning": "猫喜欢待的地方",
-            "quote"  : "猫为什么爱纸箱",
-            "refs"   : ["p1.1"],
-        }
+        {"term": "纸箱", "meaning": "猫喜欢待的地方", "quote": "猫为什么爱纸箱", "refs": ["p1.1"]}
     ],
 }
 
@@ -270,9 +257,7 @@ def _calls(fetch: FakeFetcher, fragment: str) -> list[tuple[str, dict[str, str]]
     return [c for c in fetch.calls if fragment in c[0]]
 
 
-async def test_logged_in_session_reads_subtitles_and_marks_the_episode_watched(
-    tmp_path: Path,
-) -> None:
+async def test_logged_in_session_reads_subtitles_and_marks_the_episode_watched(tmp_path):
     store, ai, fetch = new_store(tmp_path), FakeAI(DIGEST), _session_fetch()
     await run_session(store, _cfg(), _hot(), _deps(fetch, ai, subtitles_ok=lambda: True))
     first, second = store.episodes
@@ -291,12 +276,7 @@ async def test_logged_in_session_reads_subtitles_and_marks_the_episode_watched(
 
 def _cookie_doc(sess: str = "old-sess", **extra: Any) -> dict[str, Any]:
     return {
-        "cookies": {
-            "SESSDATA"  : sess,
-            "bili_jct"  : "old-jct",
-            "DedeUserID": "1",
-            **extra,
-        },
+        "cookies"      : {"SESSDATA": sess, "bili_jct": "old-jct", "DedeUserID": "1", **extra},
         "refresh_token": "old-refresh",
         "uid"          : 1,
         "uname"        : "旧账号",
@@ -326,8 +306,7 @@ def _confirmed(*, headers: dict[str, str] | None = None) -> Any:
         f"DedeUserID=4321&DedeUserID__ckMd5=ckmd5&SESSDATA={SECRET_SESS}&bili_jct={SECRET_JCT}"
     )
     return aiohttp_json_response(
-        {"code": 0, "data": {"url": url, "refresh_token": SECRET_REF, "code": 0}},
-        headers=headers,
+        {"code": 0, "data": {"url": url, "refresh_token": SECRET_REF, "code": 0}}, headers=headers
     )
 
 
@@ -380,7 +359,7 @@ class Env:
     def texts(self) -> list[str]:
         out = []
         for action in self.sent:
-            for seg in action["params"]["message"]:
+            for seg in message_parts(action):
                 if seg["type"] == "text":
                     out.append(seg["data"]["text"])
         return out
@@ -402,8 +381,8 @@ def protect_calls(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
 
 
 async def test_login_success_saves_credentials_and_only_api_gets_the_cookie(
-    tmp_path: Path, protect_calls: list[Path], caplog: pytest.LogCaptureFixture
-) -> None:
+    tmp_path, protect_calls: list[Path], caplog
+):
     caplog.set_level(logging.DEBUG)
     env = Env(
         tmp_path,
@@ -415,7 +394,7 @@ async def test_login_success_saves_credentials_and_only_api_gets_the_cookie(
         aiohttp_json_response(NAV_OK),
     )
     reply = await env.login.start(env.context, OWNER)
-    assert reply == bili_auth.MSG_STARTED and env.login.pending is not None
+    assert reply.state == "accepted" and env.login.pending is not None
     await env.finish()
     assert env.login.pending is None
     # 目录权限收紧函数被调用，指向 secrets 目录
@@ -431,7 +410,7 @@ async def test_login_success_saves_credentials_and_only_api_gets_the_cookie(
     }
     assert (saved["uname"], saved["owner"], saved["uid"], saved["refresh_token"]) == (
         "测试账号",
-        OWNER,
+        f"qq:{OWNER}",
         4321,
         SECRET_REF,
     )
@@ -449,15 +428,17 @@ async def test_login_success_saves_credentials_and_only_api_gets_the_cookie(
     assert env.methods() == {"GET"}
     # 二维码只发私聊，带敏感动作标记；完成后另发一条成功提示
     qr = env.sent[0]
-    assert qr["action"] == "send_private_msg" and qr["params"]["user_id"] == OWNER
-    assert qr[SENSITIVE_ACTION_KEY] is True
+    assert (qr.kind, qr.target.kind) == ("send_message", "private") and qr.target.user_id == str(
+        OWNER
+    )
+    assert qr.sensitive is True
     assert any(
         seg["type"] == "image" and seg["data"]["file"].startswith("base64://")
-        for seg in qr["params"]["message"]
+        for seg in message_parts(qr)
     )
-    assert "测试账号" in env.texts()[-1] and env.sent[-1][SENSITIVE_ACTION_KEY] is True
+    assert "测试账号" in env.texts()[-1] and env.sent[-1].sensitive is True
     # 任何地方都没有凭证值或二维码链接
-    blob = caplog.text + "".join(env.texts()) + json.dumps(env.store.state) + reply
+    blob = caplog.text + "".join(env.texts()) + json.dumps(env.store.state) + reply.result_text
     for secret in (SECRET_SESS, SECRET_JCT, SECRET_REF, QR_KEY, QR_URL, "BUVID3-ABC"):
         assert secret not in blob
 
@@ -467,11 +448,8 @@ async def test_login_success_saves_credentials_and_only_api_gets_the_cookie(
     ["", "https://passport.biligame.com/crossDomain", "http://passport.biligame.com/crossDomain"],
 )
 async def test_login_succeeds_with_credentials_only_in_repeated_headers(
-    tmp_path: Path,
-    protect_calls: list[Path],
-    caplog: pytest.LogCaptureFixture,
-    callback_url: str,
-) -> None:
+    tmp_path, protect_calls: list[Path], caplog, callback_url: str
+):
     caplog.set_level(logging.DEBUG)
     confirmed = _poll(0, url=callback_url, refresh_token=SECRET_REF)
     confirmed.headers = CIMultiDict(confirmed.headers)
@@ -482,7 +460,7 @@ async def test_login_succeeds_with_credentials_only_in_repeated_headers(
     ):
         confirmed.headers.add("Set-Cookie", cookie)
     env = Env(tmp_path, _generate(), confirmed, _spi(), aiohttp_json_response(NAV_OK))
-    assert await env.login.start(env.context, OWNER) == bili_auth.MSG_STARTED
+    assert (await env.login.start(env.context, OWNER)).state == "accepted"
     await env.finish()
 
     assert env.credential.usable()
@@ -494,7 +472,7 @@ async def test_login_succeeds_with_credentials_only_in_repeated_headers(
     assert protect_calls == [env.credential.path.parent]
     assert env.store.state["bili_login"]["valid"] is True
     assert env.texts()[-1] == bili_auth.MSG_DONE.format(uname="测试账号")
-    assert env.sent[-1][SENSITIVE_ACTION_KEY] is True
+    assert env.sent[-1].sensitive is True
     assert len(env.session.requests) == 4
     assert env.session.requests[-1][1] == f"{bili_auth.API}/x/web-interface/nav"
     assert f"SESSDATA={SECRET_SESS}" in _headers(env.session, 3)["cookie"]
@@ -505,9 +483,7 @@ async def test_login_succeeds_with_credentials_only_in_repeated_headers(
     )
 
 
-async def test_nav_failure_keeps_the_old_credential_file(
-    tmp_path: Path, protect_calls: list[Path]
-) -> None:
+async def test_nav_failure_keeps_the_old_credential_file(tmp_path, protect_calls: list[Path]):
     env = Env(
         tmp_path,
         _generate(),
@@ -540,9 +516,7 @@ async def _life(context: Any, args: str, user: int = OWNER) -> str:
     return "".join(seg["data"]["text"] for seg in result)
 
 
-async def test_life_login_commands_never_echo_secrets(
-    tmp_path: Path, protect_calls: list[Path], caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_life_login_commands_never_echo_secrets(tmp_path, protect_calls: list[Path], caplog):
     caplog.set_level(logging.DEBUG)
     session = QueuedAiohttpSession(_generate(), _poll(86101), *[_poll(86101) for _ in range(3)])
     context = _command_context(tmp_path, session)
@@ -576,7 +550,7 @@ async def test_life_login_commands_never_echo_secrets(
     await runtime.shutdown()
 
 
-async def test_deep_prompt_and_state_never_carry_credentials(tmp_path: Path) -> None:
+async def test_deep_prompt_and_state_never_carry_credentials(tmp_path):
     """有凭证的完整一次上网：提示词与存储里没有凭证值。"""
 
     store, ai, fetch = new_store(tmp_path), FakeAI(DIGEST), _session_fetch()
@@ -601,8 +575,8 @@ def _confirmed_with(sess: str, host: str = "passport.biligame.com") -> Any:
 
 
 async def test_decoded_cookie_is_tried_only_when_the_raw_one_fails_nav(
-    tmp_path: Path, protect_calls: list[Path]
-) -> None:
+    tmp_path, protect_calls: list[Path]
+):
     env = Env(
         tmp_path,
         _generate(),
@@ -620,7 +594,7 @@ async def test_decoded_cookie_is_tried_only_when_the_raw_one_fails_nav(
     assert bili_auth.decoded_variant({"SESSDATA": "plain", "bili_jct": "x"}) is None
 
 
-async def test_cookie_url_host_must_be_bilibili_or_the_biligame_passport() -> None:
+async def test_cookie_url_host_must_be_bilibili_or_the_biligame_passport():
     for host, ok in (
         ("passport.biligame.com", True),
         ("passport.bilibili.com", True),

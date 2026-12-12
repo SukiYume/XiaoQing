@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
-from core.interfaces import PluginContextProtocol
-from core.session import Session
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.session import Session
 
 from ..config import PendoConfig
 from ..core.types import CommandMessage, PendoServices
@@ -37,10 +37,7 @@ def _require_services(context: PluginContextProtocol) -> PendoServices:
 
 
 def _merge_event_info(
-    base_data: dict[str, Any],
-    parsed: dict[str, Any],
-    ai_parser: AIParser,
-    user_id: str,
+    base_data: dict[str, Any], parsed: dict[str, Any], ai_parser: AIParser, user_id: str
 ) -> dict[str, Any]:
     """只用补充消息填充缺失字段，并按需重建提醒时间。"""
 
@@ -71,9 +68,7 @@ def _merge_event_info(
     )
     if not merged.get("remind_times") and isinstance(start_time, str) and offsets:
         merged["remind_times"] = ai_parser.build_remind_times_from_offsets(
-            start_time,
-            offsets,
-            user_id=user_id,
+            start_time, offsets, user_id=user_id
         )
     if merged.get("remind_times"):
         merged.pop("remind_offsets", None)
@@ -83,10 +78,7 @@ def _merge_event_info(
 
 
 async def handle_session_message(
-    user_id: str,
-    text: str,
-    session: Session,
-    context: PluginContextProtocol,
+    user_id: str, text: str, session: Session, context: PluginContextProtocol
 ) -> CommandMessage:
     """按会话类型分发消息；损坏或过期类型会被清除以便用户重试。"""
 
@@ -116,10 +108,7 @@ async def handle_session_message(
 
 
 async def handle_event_conflict_session(
-    user_id: str,
-    text: str,
-    session: Session,
-    context: PluginContextProtocol,
+    user_id: str, text: str, session: Session, context: PluginContextProtocol
 ) -> CommandMessage:
     """处理冲突确认；肯定和否定回答都会结束当前会话。"""
 
@@ -145,10 +134,7 @@ async def handle_event_conflict_session(
 
 
 async def handle_event_info_session(
-    user_id: str,
-    text: str,
-    session: Session,
-    context: PluginContextProtocol,
+    user_id: str, text: str, session: Session, context: PluginContextProtocol
 ) -> CommandMessage:
     """解析日程补充信息，并根据创建结果替换或结束会话。"""
 
@@ -171,11 +157,8 @@ async def handle_event_info_session(
         raw_conflict_data = result.get("data")
         conflict_data = dict(raw_conflict_data) if isinstance(raw_conflict_data, dict) else merged
         await context.create_session(
-            initial_data={
-                "type": PendoConfig.SESSION_TYPE_EVENT_CONFLICT,
-                "data": conflict_data,
-            },
-            timeout=PendoConfig.SESSION_TIMEOUT_SECONDS,
+            initial_data = {"type": PendoConfig.SESSION_TYPE_EVENT_CONFLICT, "data": conflict_data},
+            timeout      = PendoConfig.SESSION_TIMEOUT_SECONDS,
         )
     elif status == "need_info":
         pending_data = result.get("data")

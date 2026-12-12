@@ -1,4 +1,4 @@
-"""QQ群宠物养成系统的命令与定时任务入口。
+"""群宠物养成系统的命令与定时任务入口。
 
 服务实例在插件初始化时统一创建，命令路由和定时任务复用同一组数据库服务。
 群级限流在频率记录之前执行，反脚本衰减因子则随产出型操作向下传递，避免被
@@ -11,18 +11,20 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from core.delivery import ScheduledDelivery
-from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import PluginContextProtocol, Segments, run_sync, segments
-from core.public_errors import log_public_error
-from core.router import (
+from core.sdk.delivery import ScheduledDelivery, command_result
+from core.sdk.interfaces import OwnerMigration
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import PluginContextProtocol, Segments, run_sync, segments
+from core.sdk.public_errors import command_error, log_public_error
+from core.sdk.router import (
     CommandCatalogNode,
     CommandInvocation,
     resolve_context_command_invocation,
 )
+from core.shared.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
+from core.shared.log import LogEvent
 
+from .commands import split_first_word
 from .commands.admin_commands import (
     handle_manage_activity,
     handle_manage_announce,
@@ -66,20 +68,15 @@ from .commands.basic_commands import (
     handle_status,
     handle_wake,
 )
-from .commands.new_commands import (
-    handle_dress,
-    handle_recall,
-    handle_show,
-    handle_trade,
-)
-from .commands.parsing import split_first_word
+from .commands.new_commands import handle_dress, handle_recall, handle_show, handle_trade
 from .models import GroupConfig, GroupConfigReadError
 from .services.database import Database
+from .services.database_identity import transfer_references
 from .services.pet_service import PetService
 from .services.social_service import SocialService
+from .utils import business_date, business_week
 from .utils.constants import ANTI_SPAM_CONFIG, PET_ACTION_LABELS
 from .utils.formatters import rank_label
-from .utils.time import business_date, business_week
 
 log = logging.getLogger(__name__)
 
@@ -150,31 +147,19 @@ _ADMIN_HANDLERS      = {
 # manifest 负责保存每条命令的用法和说明；这里只维护展示分组，避免帮助文本在
 # Python 与 JSON 中各写一份后逐渐漂移。每个业务命令只归入一个类别。
 _HELP_CATEGORIES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "basic": (
-        "基础照料",
-        ("adopt", "status", "feed", "clean", "play", "sleep", "wake"),
-    ),
-    "advanced": (
-        "进阶成长",
-        ("train", "explore", "treat", "rename", "recall"),
-    ),
-    "item": (
-        "道具与装扮",
-        ("backpack", "shop", "buy", "use", "dress"),
-    ),
-    "social": (
+    "basic"   : ("基础照料", ("adopt", "status", "feed", "clean", "play", "sleep", "wake")),
+    "advanced": ("进阶成长", ("train", "explore", "treat", "rename", "recall")),
+    "item"    : ("道具与装扮", ("backpack", "shop", "buy", "use", "dress")),
+    "social"  : (
         "社交互动",
         ("gift", "visit", "view", "like", "message", "ranking", "trade", "show"),
     ),
-    "gameplay": (
-        "任务与玩法",
-        ("game", "task", "group_task", "title", "activity"),
-    ),
+    "gameplay"  : ("任务与玩法", ("game", "task", "group_task", "title", "activity")),
     "management": ("群管理", ("admin",)),
 }
 
 
-def _extract_first_at_qq(event: dict[str, Any]) -> str:
+def _first_mentioned_user(event: dict[str, Any]) -> str:
     message = event.get("message")
     if not isinstance(message, list):
         return ""
@@ -182,14 +167,15 @@ def _extract_first_at_qq(event: dict[str, Any]) -> str:
     for segment in message:
         if not isinstance(segment, dict):
             continue
-        if segment.get("type") != "at":
+        if segment.get("type") != "mention":
             continue
-        qq = segment.get("data", {}).get("qq")
-        if qq is None:
+        data    = segment.get("data", {})
+        account = data.get("user_id")
+        if account is None:
             continue
-        qq_text = str(qq).strip()
-        if re.fullmatch(r"\d+", qq_text):
-            return qq_text
+        account_text = str(account).strip()
+        if account_text:
+            return account_text if account_text.isdecimal() else f"@{account_text}"
 
     return ""
 
@@ -205,7 +191,7 @@ def _extract_text_after_first_at(event: dict[str, Any]) -> str:
         if not isinstance(segment, dict):
             continue
         seg_type = segment.get("type")
-        if seg_type == "at":
+        if seg_type == "mention":
             at_found = True
             continue
         if at_found and seg_type == "text":
@@ -216,8 +202,8 @@ def _extract_text_after_first_at(event: dict[str, Any]) -> str:
     return "".join(text_parts).strip()
 
 
-def _has_leading_qq_target(text: str) -> bool:
-    return bool(re.match(r"^@?\d+(?:\s|$)", text.strip()))
+def _has_leading_user_target(text: str) -> bool:
+    return bool(re.match(r"^(?:@\S+|\d+)(?:\s|$)", text.strip()))
 
 
 # ──────────────────── 初始化与清理 ────────────────────
@@ -276,10 +262,7 @@ async def shutdown(context: PluginContextProtocol) -> None:
 # ──────────────────── 反脚本 & 群级限流中间件 ────────────────────
 
 
-def _resolve_private_command_group(
-    db: Database,
-    user_id: str,
-) -> tuple[int | None, str | None]:
+def _resolve_private_command_group(db: Database, user_id: str) -> tuple[int | None, str | None]:
     pets = db.get_pets_by_user(user_id)
     if not pets:
         return None, "你还没有宠物，请先在群里领养一只"
@@ -288,7 +271,7 @@ def _resolve_private_command_group(
     if len(group_ids) == 1:
         return group_ids[0], None
 
-    groups = "、".join(str(group_id) for group_id in group_ids)
+    groups = "、".join(db.group_label(group_id) for group_id in group_ids)
     return None, f"你在多个群拥有宠物，请在对应群内使用该命令（可用群号：{groups}）"
 
 
@@ -342,11 +325,7 @@ def _help_text(action: str, args: str, invocation: CommandInvocation) -> str:
 
 
 def _resolve_command_group(
-    db: Database,
-    user_id: str,
-    group_id: int,
-    is_private: bool,
-    canonical_action: str,
+    db: Database, user_id: str, group_id: int, is_private: bool, canonical_action: str
 ) -> tuple[int, str | None]:
     """把私聊命令映射到唯一群作用域；无法安全判定时返回用户提示。"""
 
@@ -363,37 +342,30 @@ def _resolve_command_group(
     return group_id, None
 
 
-def _apply_at_target(
-    canonical_action: str,
-    rest_args: str,
-    event: dict[str, Any],
-) -> str:
-    """仅为支持 @ 目标的命令补齐参数，不覆盖用户显式提供的 QQ 号。"""
+def _apply_at_target(canonical_action: str, rest_args: str, event: dict[str, Any]) -> str:
+    """仅为支持 @ 目标的命令补齐参数，不覆盖用户显式提供的用户标识。"""
 
-    at_qq = _extract_first_at_qq(event)
-    if not at_qq:
+    mention = _first_mentioned_user(event)
+    if not mention:
         return rest_args
     if canonical_action in {"view", "visit", "like"}:
-        return rest_args if _has_leading_qq_target(rest_args) else at_qq
+        return rest_args if _has_leading_user_target(rest_args) else mention
     if canonical_action in {"gift", "message"}:
-        if _has_leading_qq_target(rest_args):
+        if _has_leading_user_target(rest_args):
             return rest_args
         tail_text = _extract_text_after_first_at(event)
-        return f"{at_qq} {tail_text or rest_args.strip()}".strip()
+        return f"{mention} {tail_text or rest_args.strip()}".strip()
     if canonical_action != "game":
         return rest_args
     game_text   = rest_args.strip().lower()
     has_race    = game_text.startswith("赛跑") or game_text.startswith("race")
     race_target = game_text.replace("赛跑", "", 1).replace("race", "", 1).strip()
-    if has_race and not _has_leading_qq_target(race_target):
-        return f"{rest_args.strip()} {at_qq}".strip()
+    if has_race and not _has_leading_user_target(race_target):
+        return f"{rest_args.strip()} {mention}".strip()
     return rest_args
 
 
-def _read_group_config(
-    db: Database,
-    group_id: int,
-) -> tuple[GroupConfig | None, bool]:
+def _read_group_config(db: Database, group_id: int) -> tuple[GroupConfig | None, bool]:
     """区分未配置与配置不可读；后者必须由调用方安全停用。"""
 
     if group_id == 0:
@@ -432,51 +404,45 @@ def _command_access_error(
 
 
 def _execute_qingpet_command(
-    request: PluginRequest,
-    context: PluginContextProtocol,
-    db: Database,
-    actor_id: int,
-) -> str | None:
+    request: PluginRequest, context: PluginContextProtocol, db: Database
+) -> Segments:
     """按 Core 解析的节点完成作用域选择、限流和分发。"""
     invocation = resolve_context_command_invocation(context, "qingpet.qingpet", request.args)
     if invocation is None:
         raise RuntimeError("宠物命令目录不可用")
     if not request.args.strip():
-        return _format_help_overview(invocation.root)
+        return segments(_format_help_overview(invocation.root))
     canonical_action = invocation.chain[1].name if len(invocation.chain) > 1 else ""
-    user_id          = str(actor_id)
+    channel = context.principal.channel_id
+    user_id = context.principal.person_id
+    group = db.group_key(channel, request.group_id) if request.group_id is not None else 0
     effective_group_id, group_error = _resolve_command_group(
-        db, user_id, request.group_id or 0, request.group_id is None, canonical_action
+        db, user_id, group, request.group_id is None, canonical_action
     )
     if group_error:
-        return group_error
+        return command_error(group_error)
 
-    sequence = db.claim_command_slot(user_id, effective_group_id or -actor_id)
+    sequence = db.claim_command_slot(user_id, effective_group_id)
     if sequence is None:
-        return None
+        return []
     if sequence > ANTI_SPAM_CONFIG["hard_block_commands"]:
-        return "⚠️ 操作过于频繁，请稍后再试"
+        return command_error("⚠️ 操作过于频繁，请稍后再试")
     excess     = max(0, sequence - int(ANTI_SPAM_CONFIG["max_commands"]))
     spam_decay = float(ANTI_SPAM_CONFIG["exponential_decay_base"]) ** excess
 
     if not canonical_action:
         action, _ = split_first_word(request.args)
-        return f"未知命令: {action}\n使用 /宠物 帮助 查看所有命令"
+        return command_error(f"未知命令: {action}\n使用 /宠物 帮助 查看所有命令")
     rest_args = _apply_at_target(canonical_action, invocation.remainder_after(1), request.event)
     group_config, config_read_failed = _read_group_config(db, effective_group_id)
     access_error = _command_access_error(
-        db,
-        user_id,
-        effective_group_id,
-        canonical_action,
-        group_config,
-        config_read_failed,
+        db, user_id, effective_group_id, canonical_action, group_config, config_read_failed
     )
     if access_error:
-        return access_error
+        return command_error(access_error)
 
     if canonical_action in _PRIVATE_ALWAYS_ALLOWED_COMMANDS:
-        return _help_text(canonical_action, rest_args, invocation)
+        return segments(_help_text(canonical_action, rest_args, invocation))
     handler_kwargs: dict[str, Any] = {}
     if canonical_action in _SPAM_DECAY_COMMANDS:
         handler_kwargs["spam_decay_factor"] = spam_decay
@@ -486,38 +452,30 @@ def _execute_qingpet_command(
         )
     if canonical_action in _INVOCATION_COMMANDS:
         handler_kwargs["command_invocation"] = invocation
-    _, reply = _COMMAND_HANDLERS[canonical_action](
+    success, reply = _COMMAND_HANDLERS[canonical_action](
         user_id, effective_group_id, rest_args, db, **handler_kwargs
     )
-    return reply
+    return command_result(reply, "completed" if success else "error")
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """把根命令交给隔离线程执行，并统一规范化插件输出。"""
 
     if request.user_id is None:
-        return segments("无法确定当前用户。")
+        return command_error("无法确定当前用户。")
     if _db_instance is None:
-        return segments("宠物系统尚未初始化，请联系管理员")
+        return command_error("宠物系统尚未初始化，请联系管理员")
 
     # 子处理器是同步领域代码；统一交给框架有界 worker，避免阻塞主循环，
     # 也避免每条命令在线程里创建并销毁一套事件循环。
-    result = await run_sync(
-        _execute_qingpet_command, request, context, _db_instance, request.user_id
-    )
-    return segments(result) if result is not None else []
+    return await run_sync(_execute_qingpet_command, request, context, _db_instance)
 
 
 # ──────────────────── 管理命令路由 ────────────────────
 
 
 def _handle_admin_command(
-    user_id: str,
-    group_id: int,
-    args: str,
-    db: Database,
-    *,
-    command_invocation: CommandInvocation,
+    user_id: str, group_id: int, args: str, db: Database, *, command_invocation: CommandInvocation
 ) -> tuple[bool, str]:
     """
     管理命令路由。
@@ -617,7 +575,9 @@ async def scheduled_decay(context: PluginContextProtocol) -> list[ScheduledDeliv
                 is_trustee_override=(pet.user_id, pet.group_id) in trustee_keys,
             )
             if alert_msg:
-                messages.append(ScheduledDelivery.group(pet.group_id, segments(alert_msg)))
+                messages.append(
+                    ScheduledDelivery(db.delivery_group(pet.group_id), tuple(segments(alert_msg)))
+                )
 
         log.info(LogEvent("decay.applied", pets=len(pets)))
         db.cleanup_old_timestamps()
@@ -649,7 +609,9 @@ async def scheduled_pet_show_settlement(context: PluginContextProtocol) -> list[
         for group_id in db.get_all_group_ids():
             result = social_service.settle_pet_show(group_id, force=False)
             if result:
-                messages.append(ScheduledDelivery.group(group_id, segments(result)))
+                messages.append(
+                    ScheduledDelivery(db.delivery_group(group_id), tuple(segments(result)))
+                )
         return messages
 
     return await to_thread_owned(_run_job)
@@ -731,9 +693,59 @@ async def scheduled_weekly_activity(context: PluginContextProtocol) -> list[Sche
                         line += " 🏅本周之星"
                     lines.append(line)
 
-                messages.append(ScheduledDelivery.group(group_id, segments("\n".join(lines))))
+                messages.append(
+                    ScheduledDelivery(
+                        db.delivery_group(group_id), tuple(segments("\n".join(lines)))
+                    )
+                )
 
         log.info(LogEvent("weekly_activity.settled", groups=settled_groups))
         return messages
 
     return await to_thread_owned(_run_job)
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    import sqlite3
+
+    conn = migration.conn
+    path = context.data_dir / "qingpet" / "qingpet.db"
+    if not path.is_file():
+        return 0
+    migration.attach("qingpet", path)
+    if (
+        migration.merge
+        and conn.execute(
+            "SELECT 1 FROM qingpet.pets a JOIN qingpet.pets p ON a.group_id=p.group_id WHERE a.user_id=? AND p.user_id=? LIMIT 1",
+            (migration.alias, migration.primary),
+        ).fetchone()
+    ):
+        raise ValueError(
+            "QingPet 同群宠物冲突。主副账号各有一只宠物，两只宠物、资产和认领码均已保留。"
+        )
+    if migration.merge:
+        transfer_references(conn, migration.alias, migration.primary)
+    count  = 0
+    tables = conn.execute(
+        "SELECT name FROM qingpet.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+    )
+    for (table,) in tables.fetchall():
+        columns = [
+            row[1]
+            for row in conn.execute(f'PRAGMA qingpet.table_info("{table}")')
+            if row[1] == "user_id" or row[1].endswith("_user_id")
+        ]
+        for column in columns:
+            where = f'FROM qingpet."{table}" WHERE "{column}"=?'
+            count += conn.execute("SELECT count(*) " + where, (migration.alias,)).fetchone()[0]
+            if migration.merge:
+                try:
+                    conn.execute(
+                        f'UPDATE qingpet."{table}" SET "{column}"=? WHERE "{column}"=?',
+                        (migration.primary, migration.alias),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError(
+                        "QingPet 同群资产记录冲突，绑定已撤回，两端记录均已保留。"
+                    ) from exc
+    return count

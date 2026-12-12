@@ -12,36 +12,23 @@ from urllib.parse import urlsplit
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
-from core.atomic_store import BoundedFileCache
-from core.bounded_http import BoundedHttpResponse, SafeHttpError, UnsafeUrlError
-from core.message import PluginRequest
+from core.sdk.message import PluginRequest
+from core.shared.bounded_http import BoundedHttpResponse, SafeHttpError, UnsafeUrlError
 from plugins.url_parser import main as url_parser
 from tests.helpers.app_test_support import LoggedLines
-from tests.helpers.payloads import image_bytes as _image_bytes
+from tests.helpers.http import image_bytes as _image_bytes
 
 
 def _html_response(
-    html: str | bytes,
-    *,
-    url: str            = "https://example.com/page",
-    charset: str | None = "utf-8",
+    html: str | bytes, *, url: str = "https://example.com/page", charset: str | None = "utf-8"
 ) -> BoundedHttpResponse:
     body = html.encode("utf-8") if isinstance(html, str) else html
     return BoundedHttpResponse(
-        url     = url,
-        status  = 200,
-        body    = body,
-        charset = charset,
-        headers = {"Content-Type": "text/html"},
+        url=url, status=200, body=body, charset=charset, headers={"Content-Type": "text/html"}
     )
 
 
-def _image_response(
-    payload: bytes,
-    *,
-    content_type: str = "image/png",
-) -> BoundedHttpResponse:
+def _image_response(payload: bytes, *, content_type: str = "image/png") -> BoundedHttpResponse:
     return BoundedHttpResponse(
         url     = "https://example.com/assets/final",
         status  = 200,
@@ -93,7 +80,7 @@ def network(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return SimpleNamespace(page=page, image=image, validator=validator)
 
 
-def test_html_parser_uses_metadata_priority_and_real_text_bounds() -> None:
+def test_html_parser_uses_metadata_priority_and_real_text_bounds():
     html = f"""
     <html><head>
       <title>  Nested page title  </title>
@@ -113,33 +100,21 @@ def test_html_parser_uses_metadata_priority_and_real_text_bounds() -> None:
     assert image_reference == "/assets/cover.png"
 
 
-def test_html_decoder_uses_declared_charset_and_utf8_fallback() -> None:
-    assert url_parser._decode_html("中文".encode("gbk"), "gbk") == "中文"
-    assert url_parser._decode_html(b"<title>ok</title>", "unknown-charset") == ("<title>ok</title>")
-    assert "�" in url_parser._decode_html(b"\xff", None)
+@pytest.mark.parametrize(
+    "encoding,charset", [("gbk", "gbk"), ("utf-8", "unknown-charset"), ("utf-8", None)]
+)
+async def test_preview_title_uses_declared_charset_or_utf8(context, network, encoding, charset):
+    network.page.return_value = _html_response(
+        "<title>中文</title>".encode(encoding), charset=charset
+    )
+    result = await url_parser.handle(PluginRequest(text="https://example.com/input"), context)
+    assert "中文" in result[0]["data"]["text"]
 
 
-def test_cached_preview_rejects_mismatched_and_oversized_files(
-    context: SimpleNamespace,
-) -> None:
-    cache = BoundedFileCache(context.data_dir / "url_previews", url_parser.PREVIEW_CACHE_LIMITS)
-    cache.directory.mkdir()
-    mismatched = cache.directory / "mismatch.jpg"
-    mismatched.write_bytes(_image_bytes("PNG"))
-    assert url_parser._validated_cached_preview(cache, (mismatched.name,)) is None
-    assert not mismatched.exists()
-
-    oversized = cache.directory / "oversized.png"
-    oversized.write_bytes(_png_larger_than(url_parser.MAX_IMAGE_BYTES))
-    assert url_parser._validated_cached_preview(cache, (oversized.name,)) is None
-    assert not oversized.exists()
-
-
-@pytest.mark.asyncio
-async def test_relative_preview_image_is_validated_cached_and_reused(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-) -> None:
+@pytest.mark.parametrize(
+    "stale", [b"invalid", _image_bytes("PNG"), None], ids=["corrupt", "mismatched", "oversized"]
+)
+async def test_relative_preview_image_is_validated_cached_and_reused(context, stale, network):
     page_url                  = "https://example.com/posts/1"
     image_url                 = "https://example.com/assets/cover.jpg"
     network.page.return_value = _html_response(
@@ -152,14 +127,12 @@ async def test_relative_preview_image_is_validated_cached_and_reused(
     cache_dir = context.data_dir / "url_previews"
     cache_dir.mkdir()
     stale_path = cache_dir / f"{digest}.jpg"
-    stale_path.write_bytes(b"invalid cached image")
+    stale_path.write_bytes(
+        stale if stale is not None else _png_larger_than(url_parser.MAX_IMAGE_BYTES)
+    )
 
-    first = await url_parser.handle(
-        PluginRequest(text="https://example.com/input", event={}), context
-    )
-    second = await url_parser.handle(
-        PluginRequest(text="https://example.com/input", event={}), context
-    )
+    first = await url_parser.handle(PluginRequest(text="https://example.com/input"), context)
+    second = await url_parser.handle(PluginRequest(text="https://example.com/input"), context)
 
     expected_name = f"{digest}.png"
     expected_path = context.data_dir / "url_previews" / expected_name
@@ -177,68 +150,45 @@ async def test_relative_preview_image_is_validated_cached_and_reused(
     assert options["allowed_schemes"] == ("http", "https")
 
 
-@pytest.mark.asyncio
-async def test_empty_and_oversized_pages_return_no_preview(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-) -> None:
+async def test_empty_and_oversized_pages_return_no_preview(context, network):
     network.page.return_value = None
-    assert (
-        await url_parser.handle(PluginRequest(text="https://example.com", event={}), context) == []
-    )
+    assert await url_parser.handle(PluginRequest(text="https://example.com"), context) == []
 
     network.page.return_value = _html_response("<html><body>no metadata</body></html>")
-    assert (
-        await url_parser.handle(PluginRequest(text="https://example.com", event={}), context) == []
-    )
+    assert await url_parser.handle(PluginRequest(text="https://example.com"), context) == []
 
     network.page.return_value = _html_response(
         "<title>Valid preview</title>" + " " * url_parser.MAX_HTML_BYTES
     )
-    assert (
-        await url_parser.handle(PluginRequest(text="https://example.com", event={}), context) == []
-    )
+    assert await url_parser.handle(PluginRequest(text="https://example.com"), context) == []
 
 
-@pytest.mark.asyncio
-async def test_unsafe_or_failed_optional_image_keeps_text_preview(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-) -> None:
+async def test_unsafe_or_failed_optional_image_keeps_text_preview(context, network):
     network.page.return_value = _html_response(
         '<title>Safe text</title><meta property="og:image" content="http://127.0.0.1/a.png">'
     )
     network.validator.side_effect = UnsafeUrlError("private image")
-    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com"), context)
     assert len(result) == 1 and result[0]["type"] == "text"
     network.image.assert_not_awaited()
 
     network.validator.side_effect  = None
     network.validator.return_value = (urlsplit("https://example.com/a.png"), ("93.184.216.34",))
     network.image.side_effect      = SafeHttpError("bad image")
-    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com"), context)
     assert len(result) == 1 and result[0]["type"] == "text"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url",
     [pytest.param("https://example.test/" + "x" * url_parser.MAX_INPUT_URL_LENGTH, id="overlong")],
 )
-async def test_invalid_input_url_is_rejected_before_network(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-    url: object,
-) -> None:
-    assert await url_parser.handle(PluginRequest(text=url, event={}), context) == []
+async def test_invalid_input_url_is_rejected_before_network(context, network, url: object):
+    assert await url_parser.handle(PluginRequest(text=url), context) == []
     network.page.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_largest_accepted_url_stays_within_message_budget(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-) -> None:
+async def test_largest_accepted_url_stays_within_message_budget(context, network):
     prefix                    = "https://example.com/"
     url                       = prefix + "x" * (url_parser.MAX_INPUT_URL_LENGTH - len(prefix))
     title                     = "t" * 300
@@ -247,17 +197,12 @@ async def test_largest_accepted_url_stays_within_message_budget(
         f'<title>{title}</title><meta name="description" content="{description}">'
     )
 
-    result = await url_parser.handle(PluginRequest(text=url, event={}), context)
+    result = await url_parser.handle(PluginRequest(text=url), context)
 
     assert len(result[0]["data"]["text"]) <= 3000
 
 
-@pytest.mark.asyncio
-async def test_preview_concurrency_is_bounded(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_preview_concurrency_is_bounded(context, network, monkeypatch):
     active = 0
     peak   = 0
 
@@ -273,18 +218,12 @@ async def test_preview_concurrency_is_bounded(
     monkeypatch.setattr(url_parser, "_PREVIEW_SEMAPHORE", asyncio.Semaphore(2))
     results = await asyncio.gather(
         *(
-            url_parser.handle(PluginRequest(text=f"https://example.com/{index}", event={}), context)
+            url_parser.handle(PluginRequest(text=f"https://example.com/{index}"), context)
             for index in range(6)
         )
     )
     assert all(result and result[0]["type"] == "text" for result in results)
     assert peak == 2
-
-
-restore_logging = _fixture_support.restore_logging
-
-
-logged_lines = _fixture_support.logged_lines
 
 
 CANARY = "SECRET_CANARY"
@@ -302,12 +241,9 @@ SENSITIVE_ERROR = (
 _FORBIDDEN = (CANARY, "Authorization", "Cookie", "user:password", "C:\\Users\\user", "/home/user")
 
 
-@pytest.mark.asyncio
 async def test_url_parser_unexpected_error_is_redacted_even_without_a_reply(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    logged_lines: LoggedLines,
-) -> None:
+    monkeypatch, tmp_path, logged_lines: LoggedLines
+):
     request_id = "req-url-parser"
     context    = SimpleNamespace(
         request_id   = request_id,
@@ -316,14 +252,10 @@ async def test_url_parser_unexpected_error_is_redacted_even_without_a_reply(
         http_session = object(),
     )
     monkeypatch.setattr(
-        url_parser,
-        "fetch_public_html",
-        AsyncMock(side_effect=RuntimeError(SENSITIVE_ERROR)),
+        url_parser, "fetch_public_html", AsyncMock(side_effect=RuntimeError(SENSITIVE_ERROR))
     )
 
-    response = await url_parser.handle(
-        PluginRequest(text="https://example.test", event={}), context
-    )
+    response = await url_parser.handle(PluginRequest(text="https://example.test"), context)
 
     log_text = "\n".join(logged_lines.lines())
     assert response == []

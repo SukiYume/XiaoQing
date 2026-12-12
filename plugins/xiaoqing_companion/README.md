@@ -29,8 +29,8 @@
 
 | 范围 | 账本 |
 |---|---|
-| `u<QQ号>` | 这个人的，只用于和他的私聊 |
-| `g<群号>` | 这个群的，只用于这个群 |
+| `u-2-qq-gezdg` | 这个人的，只用于和他的私聊 |
+| `g-2-qq-gq2tm` | 这个群的，只用于这个群 |
 
 范围写法和 `xiaoqing_memory` 相同，但账本没有 `global`。人和群的账本结构一样，使用同一段代码。一本账保存四类内容：
 
@@ -55,7 +55,9 @@
 分数 = importance × 接话比例 × 标签因子
 ```
 
-**接话比例** 统计来源插件和种类都相同的素材在近 30 天的反应：
+私聊里只分享一条素材时，五分钟内的“细说一下”等顺承追问也计作接话，之后由聊天或办事插件回答均可。群聊和更晚的回应需要能对应到话题。每条素材只结算一次回应。
+
+**接话比例** 统计同一来源、同一种类的素材在近 30 天的反应。
 
 ```text
 接话比例 = (有人接的次数 + 1) / (说过的次数 + 推开的次数 + 2)
@@ -102,7 +104,7 @@
 
 | 段 | 来自 | 内容 |
 |---|---|---|
-| 记忆页 | `xiaoqing_memory`（`memory.page`） | 整页原样放在最前（含“在做的事”一节）；还没有时写“还没有” |
+| 记忆页 | `xiaoqing_memory`（`memory.page`） | 显示画像简介和各小节内容，私聊含当前的 Pendo 安排。 |
 | 账本 | 本插件 | 开关（没自己设过时标出“按配置的默认”）、还没说的素材条数，按（来源插件, 种类）说过几次、有人接了几次、被推开几次 |
 | 今日日程 | `pendo`（`pendo.day_summary`），只在私聊里 | 今天几项日程、接下来的几场，未完成和逾期的待办条数 |
 | 论文反馈 | `arxiv_filter`（`arxiv.feedback`） | 这本账标了几篇相关、几篇不相关 |
@@ -139,15 +141,15 @@
 }
 ```
 
-再用 `core.plugin_base.offer_material` 提交素材，它会调用 `context.capabilities.companion.offer`：
+再用 `core.sdk.plugin_base.offer_material` 提交素材，它会调用 `context.capabilities.companion.offer`：
 
 ```python
-from core.plugin_base import offer_material
+from core.sdk.plugin_base import offer_material
 
 result = await offer_material(
     context,
     {
-        "scope"     : "u123456789",
+        "scope"     : "u-2-qq-gezdgnbvgy3tqoi",
         "kind"      : "mail.reply_needed",
         "title"     : "导师的邮件还没回",
         "dedupe_key": "message-42",
@@ -158,7 +160,7 @@ result = await offer_material(
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
-| `scope` | 是 | `u<QQ号>` 或 `g<群号>` |
+| `scope` | 是 | `u-2-qq-gezdg` 或 `g-2-qq-gq2tm` |
 | `kind` | 是 | 种类，由提交素材的插件命名，至多 64 字。结局统计按它和来源插件分组 |
 | `title` | 是 | 一句话说是什么事，至多 200 字 |
 | `dedupe_key` | 是 | 在同一个来源里标识同一件事，至多 200 字。再次提交时保持不变，账本才能认出重复 |
@@ -210,7 +212,7 @@ Core 会把调用方的插件名写进 `caller`，账本据此记录素材来源
 
 ### 给 Pendo Web 的两项
 
-Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。这两项只给 `pendo` 使用。范围取自 Core 签发的主体，在网页上就是登录者自己的 `u<QQ号>`，请求里填写的范围不算。
+Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。这两项只给 `pendo` 使用。范围取自 Core 签发的主体，在网页上就是登录者自己的 `u-2-qq-gezdg`，请求里填写的范围不算。
 
 - `ledger({})` 返回 `{"scope", "enabled", "default", "offers", "outcomes", "tag_outcomes"}`：
   - `default` 为真，表示没有自己设过开关，正在使用配置的默认值。
@@ -272,7 +274,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
   "plugins": {
     "xiaoqing_companion": {
       "default_on": [
-        "u123456789"
+        "u-2-qq-gezdgnbvgy3tqoi"
       ],
       "max_inbox_offers": 30,
       "max_offers_per_source_per_day": 10
@@ -283,13 +285,13 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `default_on` | `[]` | 默认开着的账本（`u<QQ号>` / `g<群号>`）。不在这里的默认关，自己设过开关的账本按自己设的。写错的范围会记一条 `config.default_on_invalid` 警告 |
+| `default_on` | `[]` | 默认开着的账本（`u-2-qq-gezdg` / `g-2-qq-gq2tm`）。不在这里的默认关，自己设过开关的账本按自己设的。写错的范围会记一条 `config.default_on_invalid` 警告 |
 | `max_inbox_offers` | `30` | 一本账还没说的素材最多几条（1–200），超出后怎么取舍见[两种上限](#两种上限) |
 | `max_offers_per_source_per_day` | `10` | 同一来源最近 24 小时向一本账递交的素材上限，计入待说和已说条目（1–100） |
 
 保存修改并重启小青后，新配置生效。数值超出范围时取最近的边界，类型错误时使用默认值。
 
-仓库的示例配置把 `default_on` 设为 `[]`。照着示例安装后，不会主动私聊任何人。如果要默认打开某个人或群的账本，在本机的 `config/config.json` 中写入 `u<QQ号>` 或 `g<群号>`。
+仓库的示例配置把 `default_on` 设为 `[]`。照着示例安装后，不会主动私聊任何人。如果要默认打开某个人或群的账本，在本机的 `config/config.json` 中写入 `u-2-qq-gezdg` 或 `g-2-qq-gq2tm`。
 
 ---
 

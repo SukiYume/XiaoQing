@@ -16,7 +16,7 @@ from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..safety import clean_text, is_blocked
 from .base import (
@@ -191,11 +191,7 @@ async def read(
 
 
 async def read_body(
-    fetch: Fetcher,
-    bvid: str,
-    cid: int,
-    *,
-    now: Callable[[], float] = time.time,
+    fetch: Fetcher, bvid: str, cid: int, *, now: Callable[[], float] = time.time
 ) -> list[Any]:
     """返回有界字幕文档的原始时间行，供全文节选和指定视频区间共同使用。"""
     key    = await wbi_key(fetch, now)

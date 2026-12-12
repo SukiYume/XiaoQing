@@ -212,10 +212,7 @@ class MultiInterestArxivModel:
     # 兴趣聚类
     # ------------------------------------------------------------------
 
-    def _balance_cluster_input(
-        self,
-        pos_embeddings: np.ndarray,
-    ) -> np.ndarray:
+    def _balance_cluster_input(self, pos_embeddings: np.ndarray) -> np.ndarray:
         """均衡 KMeans 的输入样本，防止高频紧凑话题（如 FRB）占据过多 cluster center。
 
         根本问题：FRB 论文在 embedding 空间里天然聚集（词汇高度相似），KMeans 会把
@@ -262,10 +259,7 @@ class MultiInterestArxivModel:
         return cast(np.ndarray, pos_embeddings[selected_arr])
 
     def _fit_interest_centers(
-        self,
-        pos_embeddings: np.ndarray,
-        pos_raw_texts: list[str],
-        pos_titles: list[str],
+        self, pos_embeddings: np.ndarray, pos_raw_texts: list[str], pos_titles: list[str]
     ) -> tuple[np.ndarray, list[str], list[int], list[list[str]]]:
         if len(pos_embeddings) == 0:
             raise ValueError("训练集中没有 label=1 的正样本，无法构建多兴趣中心。")
@@ -307,11 +301,7 @@ class MultiInterestArxivModel:
     # 训练
     # ------------------------------------------------------------------
 
-    def fit(
-        self,
-        train_df: pd.DataFrame,
-        precomputed_embeddings: np.ndarray | None = None,
-    ) -> None:
+    def fit(self, train_df: pd.DataFrame, precomputed_embeddings: np.ndarray | None = None) -> None:
         columns   = resolve_columns(train_df)
         label_col = columns["label"]
         if label_col is None:
@@ -412,9 +402,7 @@ class MultiInterestArxivModel:
 
         y_true  = _training.coerce_binary_labels(val_df[label_col])
         y_score = self.predict_proba(
-            val_df,
-            sort_output            = False,
-            precomputed_embeddings = precomputed_embeddings,
+            val_df, sort_output=False, precomputed_embeddings=precomputed_embeddings
         )["interest_prob"].to_numpy()
 
         threshold, best_fb = _training.best_fbeta_threshold(y_true, y_score, self.threshold_beta)
@@ -495,10 +483,7 @@ class MultiInterestArxivModel:
     # ------------------------------------------------------------------
 
     def evaluate(
-        self,
-        df: pd.DataFrame,
-        name: str                                 = "Eval",
-        precomputed_embeddings: np.ndarray | None = None,
+        self, df: pd.DataFrame, name: str = "Eval", precomputed_embeddings: np.ndarray | None = None
     ) -> dict[str, float]:
         if self.artifacts is None:
             raise RuntimeError("模型尚未训练或加载。")
@@ -566,10 +551,7 @@ class MultiInterestArxivModel:
 
 
 def save_training_config(
-    output_dir: Path,
-    config: TrainingConfig,
-    optimal_threshold: float,
-    best_fbeta: float,
+    output_dir: Path, config: TrainingConfig, optimal_threshold: float, best_fbeta: float
 ) -> None:
     payload = {
         "model_type"           : "multi_interest",

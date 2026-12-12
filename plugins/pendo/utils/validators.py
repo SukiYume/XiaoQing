@@ -4,8 +4,11 @@
 提供统一的输入验证功能，确保数据安全性和一致性
 """
 
+from __future__ import annotations
+
 import json
 import re
+import shlex
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -350,10 +353,7 @@ def _normalize_common_fields(
         normalized["category"] = validate_category(category)
 
     if "tags" in normalized or not partial:
-        normalized["tags"] = _normalize_tag_list(
-            normalized.get("tags"),
-            field_name="tags",
-        )
+        normalized["tags"] = _normalize_tag_list(normalized.get("tags"), field_name="tags")
 
 
 def validate_item_data(data: dict[str, Any]) -> dict[str, Any]:
@@ -511,10 +511,7 @@ def _normalize_ledger_date_and_currency(normalized: dict[str, Any], *, partial: 
 
 
 def _normalize_ledger_accounts(
-    normalized: dict[str, Any],
-    *,
-    partial: bool,
-    transaction_type: str | None,
+    normalized: dict[str, Any], *, partial: bool, transaction_type: str | None
 ) -> None:
     account = normalized.get("account_name")
     if account is None and not partial:
@@ -572,19 +569,14 @@ def normalize_ledger_fields(data: dict[str, Any], partial: bool = False) -> dict
     _normalize_ledger_amount(normalized, partial=partial)
     transaction_type = _normalize_ledger_kind(normalized, partial=partial)
     _normalize_ledger_date_and_currency(normalized, partial=partial)
-    _normalize_ledger_accounts(
-        normalized,
-        partial          = partial,
-        transaction_type = transaction_type,
-    )
+    _normalize_ledger_accounts(normalized, partial=partial, transaction_type=transaction_type)
     _normalize_ledger_details(normalized, partial=partial)
     return normalized
 
 
 def _coerce_24_hour_iso_datetime(text: str) -> str:
     match = re.fullmatch(
-        r"(\d{4}-\d{2}-\d{2})([T\s])24:00(?::00(?:\.0{1,6})?)?(Z|[+-]\d{2}:\d{2})?",
-        text,
+        r"(\d{4}-\d{2}-\d{2})([T\s])24:00(?::00(?:\.0{1,6})?)?(Z|[+-]\d{2}:\d{2})?", text
     )
     if not match:
         return text
@@ -725,8 +717,7 @@ def _normalize_reminder_fields(
             with_start_time_reminder_rule(derived) if include_anchor_rule else derived
         )
         normalized["remind_times"] = build_remind_times_from_rules(
-            anchor,
-            normalized["reminder_rules"],
+            anchor, normalized["reminder_rules"]
         )
     elif explicitly_cleared:
         normalized["reminder_rules"] = []
@@ -734,8 +725,7 @@ def _normalize_reminder_fields(
     elif not partial and default_rules and anchor:
         normalized["reminder_rules"] = [dict(rule) for rule in default_rules]
         normalized["remind_times"]   = build_remind_times_from_rules(
-            anchor,
-            normalized["reminder_rules"],
+            anchor, normalized["reminder_rules"]
         )
 
 
@@ -932,10 +922,7 @@ def normalize_task_fields(data: dict[str, Any], partial: bool = False) -> dict[s
     _normalize_task_schedule_fields(normalized, partial=partial)
     _normalize_task_priority_and_status(normalized, partial=partial)
     _normalize_reminder_fields(
-        normalized,
-        anchor_field        = "deadline_at",
-        partial             = partial,
-        include_anchor_rule = False,
+        normalized, anchor_field="deadline_at", partial=partial, include_anchor_rule=False
     )
     _sync_task_terminal_timestamps(normalized)
     return normalized
@@ -1028,8 +1015,7 @@ def normalize_note_fields(data: dict[str, Any], partial: bool = False) -> dict[s
     if "references" in normalized:
         related_items               = normalized.get("related_items")
         normalized["related_items"] = _merge_note_related_ids(
-            related_items if isinstance(related_items, list) else [],
-            normalized["references"],
+            related_items if isinstance(related_items, list) else [], normalized["references"]
         )
 
     if "last_viewed" in normalized:
@@ -1106,10 +1092,7 @@ def normalize_diary_fields(data: dict[str, Any], partial: bool = False) -> dict[
     """规范化并验证 diary 字段。"""
     normalized = dict(data)
     _normalize_common_fields(
-        normalized,
-        partial          = partial,
-        title_required   = False,
-        content_required = True,
+        normalized, partial=partial, title_required=False, content_required=True
     )
     _normalize_diary_context_fields(normalized, partial=partial)
     _normalize_diary_mood_fields(normalized, partial=partial)
@@ -1157,3 +1140,24 @@ def normalize_item_fields(data: dict[str, Any], partial: bool = False) -> dict[s
     payload         = dict(data)
     payload["type"] = item_type
     return normalizer(payload, partial)
+
+
+_WORD_APOSTROPHE_RE      : Final = re.compile(r"(?<=\w)'(?=\w)")
+_WORD_APOSTROPHE_SENTINEL: Final = "\ufdd0"
+
+
+def shell_tokens(text: str, what: str) -> list[str]:
+    """按 shell 风格切词：成对的引号括住带空格的一段，词里的撇号（``don't``）是普通字符。
+
+    ``what`` 是这段输入在报错里的叫法（“搜索参数”“待办参数”）；引号没闭合时抛 ``ValueError``。
+    """
+
+    if _WORD_APOSTROPHE_SENTINEL in text:
+        raise ValueError(f"{what}包含不支持的字符")
+    # shlex 会把词里的自然撇号当作引号；先换成哨兵，分词后再原样恢复。
+    protected = _WORD_APOSTROPHE_RE.sub(_WORD_APOSTROPHE_SENTINEL, text)
+    try:
+        tokens = shlex.split(protected, comments=False, posix=True)
+    except ValueError as exc:
+        raise ValueError(f"{what}中的引号未闭合") from exc
+    return [token.replace(_WORD_APOSTROPHE_SENTINEL, "'") for token in tokens]

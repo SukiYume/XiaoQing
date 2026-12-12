@@ -25,11 +25,11 @@ def _config_dir(tmp_path: Path) -> Path:
     (config / "config.json").write_text(
         json.dumps(
             {
-                "default_group_ids": [123456789],
-                "timezone"         : "Asia/Shanghai",
-                "plugins"          : {
+                "channels": {"qq": {"type": "onebot", "default_group_ids": [123456789]}},
+                "timezone": "Asia/Shanghai",
+                "plugins" : {
                     "codex"     : {"default_cwd": "C:/Users/alice/Work"},
-                    "earthquake": {"schedules": {"poll": {"group_ids": [987654321]}}},
+                    "earthquake": {"schedules": {"poll": {"group_ids": ["qq:987654321"]}}},
                 },
             }
         ),
@@ -38,7 +38,7 @@ def _config_dir(tmp_path: Path) -> Path:
     (config / "secrets.json").write_text(
         json.dumps(
             {
-                "admin_user_ids": [1122334455],
+                "admin_user_ids": ["qq:1122334455"],
                 "ai"            : {"providers": {"openai": {"api_key": "sk-real-secret-value"}}},
                 "plugins"       : {"voice": {"region": "eastasia", "pin": "42"}},
             }
@@ -55,7 +55,7 @@ def _config_dir(tmp_path: Path) -> Path:
     return config
 
 
-def test_private_values_come_from_local_config_secrets_and_terms(tmp_path: Path) -> None:
+def test_private_values_come_from_local_config_secrets_and_terms(tmp_path):
     needles = private_needles(_config_dir(tmp_path))
     assert set(needles.values()) == {
         "123456789",
@@ -71,7 +71,7 @@ def test_private_values_come_from_local_config_secrets_and_terms(tmp_path: Path)
     assert "eastasia" not in needles.values() and "42" not in needles.values()
 
 
-def test_user_directory_is_found_in_every_path_spelling(tmp_path: Path) -> None:
+def test_user_directory_is_found_in_every_path_spelling(tmp_path):
     config = _config_dir(tmp_path)
     (config / "config.json").write_text(
         json.dumps({"a": "C:\\Users\\alice\\Work", "b": "/home/bob/work", "c": "/home/user/x"}),
@@ -93,7 +93,7 @@ def test_user_directory_is_found_in_every_path_spelling(tmp_path: Path) -> None:
     }
 
 
-def test_leaks_are_reported_by_label_without_the_value(tmp_path: Path) -> None:
+def test_leaks_are_reported_by_label_without_the_value(tmp_path):
     needles = private_needles(_config_dir(tmp_path))
     leaks   = find_leaks(
         {
@@ -109,7 +109,7 @@ def test_leaks_are_reported_by_label_without_the_value(tmp_path: Path) -> None:
     assert all("987654321" not in label for _, label in leaks)
 
 
-def test_binary_files_are_searched_as_bytes_in_utf8_and_utf16(tmp_path: Path) -> None:
+def test_binary_files_are_searched_as_bytes_in_utf8_and_utf16(tmp_path):
     """二进制文件里写着的值（元数据）照样查得到，UTF-16 的两种字节序也算。"""
 
     needles = private_needles(_config_dir(tmp_path))
@@ -127,7 +127,7 @@ def test_binary_files_are_searched_as_bytes_in_utf8_and_utf16(tmp_path: Path) ->
     }
 
 
-def test_digits_inside_a_longer_run_of_pixel_bytes_are_not_a_leak(tmp_path: Path) -> None:
+def test_digits_inside_a_longer_run_of_pixel_bytes_are_not_a_leak(tmp_path):
     """压缩像素数据里碰巧出现的一段：命中处前后紧挨着字母或数字，不是写在文件里的一个值。"""
 
     needles = private_needles(_config_dir(tmp_path))

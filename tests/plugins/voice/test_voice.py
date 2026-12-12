@@ -11,11 +11,11 @@ from urllib.request import url2pathname
 
 import pytest
 
-from core.bounded_http import BoundedHttpResponse
-from core.message import PluginRequest
+from core.sdk.message import PluginRequest
+from core.shared.bounded_http import BoundedHttpResponse
 from plugins.voice import main as voice
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import settings_context
 
 VALID_CONFIG = {
     "subscription_key": "test-key",
@@ -30,12 +30,10 @@ VALID_CONFIG = {
 def _context(tmp_path: Path, config: object = VALID_CONFIG) -> SimpleNamespace:
     """构造只含 Voice 实际读取字段的测试上下文。"""
 
-    return with_settings_reader(
-        SimpleNamespace(
-            data_dir     = tmp_path / "voice-data",
-            http_session = object(),
-            secrets      = {"plugins": {"voice": config}},
-        )
+    return settings_context(
+        data_dir     = tmp_path / "voice-data",
+        http_session = object(),
+        secrets      = {"plugins": {"voice": config}},
     )
 
 
@@ -52,8 +50,7 @@ def _response(body: bytes, media_type: str) -> BoundedHttpResponse:
 
 
 def _install_response(
-    monkeypatch: pytest.MonkeyPatch,
-    response: BoundedHttpResponse,
+    monkeypatch: pytest.MonkeyPatch, response: BoundedHttpResponse
 ) -> list[tuple[object, str, str, dict[str, object]]]:
     calls: list[tuple[object, str, str, dict[str, object]]] = []
 
@@ -65,8 +62,7 @@ def _install_response(
     return calls
 
 
-@pytest.mark.asyncio
-async def test_tts_builds_escaped_bounded_request(monkeypatch, tmp_path: Path) -> None:
+async def test_tts_builds_escaped_bounded_request(monkeypatch, tmp_path):
     config  = {**VALID_CONFIG, "proxy": "http://127.0.0.1:7890"}
     context = _context(tmp_path, config)
     calls   = _install_response(monkeypatch, _response(b"ID3audio", "audio/mpeg"))
@@ -86,11 +82,7 @@ async def test_tts_builds_escaped_bounded_request(monkeypatch, tmp_path: Path) -
     assert b"&lt;\xe4\xbd\xa0\xe5\xa5\xbd&amp;" in request_kwargs["data"]
 
 
-@pytest.mark.asyncio
-async def test_tts_cache_reuses_valid_audio_and_separates_voice_settings(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
+async def test_tts_cache_reuses_valid_audio_and_separates_voice_settings(monkeypatch, tmp_path):
     context = _context(tmp_path, dict(VALID_CONFIG))
     calls   = _install_response(monkeypatch, _response(b"ID3cached", "audio/mpeg"))
 
@@ -104,8 +96,7 @@ async def test_tts_cache_reuses_valid_audio_and_separates_voice_settings(
     assert len(calls) == 2
 
 
-@pytest.mark.asyncio
-async def test_tts_replaces_corrupt_cached_audio(monkeypatch, tmp_path: Path) -> None:
+async def test_tts_replaces_corrupt_cached_audio(monkeypatch, tmp_path):
     context = _context(tmp_path)
     calls   = _install_response(monkeypatch, _response(b"ID3fresh", "audio/mpeg"))
 
@@ -119,17 +110,12 @@ async def test_tts_replaces_corrupt_cached_audio(monkeypatch, tmp_path: Path) ->
     assert len(calls) == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "text",
     ["", "   ", None, "x" * (voice.MAX_TTS_TEXT_LENGTH + 1)],
     ids=["empty", "whitespace", "non-string", "too-long"],
 )
-async def test_tts_rejects_invalid_text_before_http(
-    monkeypatch,
-    tmp_path: Path,
-    text: object,
-) -> None:
+async def test_tts_rejects_invalid_text_before_http(monkeypatch, tmp_path, text: object):
     request = AsyncMock()
     monkeypatch.setattr(voice, "aiohttp_request_bounded", request)
 
@@ -137,8 +123,7 @@ async def test_tts_rejects_invalid_text_before_http(
     request.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_tts_rejects_missing_key_and_invalid_audio(monkeypatch, tmp_path: Path) -> None:
+async def test_tts_rejects_missing_key_and_invalid_audio(monkeypatch, tmp_path):
     calls = _install_response(monkeypatch, _response(b"not-an-mp3", "audio/mpeg"))
 
     assert await voice.text_to_speech("hello", _context(tmp_path, {})) is None
@@ -152,12 +137,11 @@ def _record_file(result: object) -> Path:
 
     assert isinstance(result, list)
     assert len(result) == 1
-    assert result[0]["type"] == "record"
+    assert result[0]["type"] == "audio"
     return Path(url2pathname(urlsplit(result[0]["data"]["file"]).path))
 
 
-@pytest.mark.asyncio
-async def test_handle_covers_help_empty_success_and_failure(monkeypatch, tmp_path: Path) -> None:
+async def test_handle_covers_help_empty_success_and_failure(monkeypatch, tmp_path):
     context = _context(tmp_path)
     event   = {"user_id": 1}
     calls   = _install_response(monkeypatch, _response(b"ID3audio", "audio/mpeg"))
@@ -165,9 +149,7 @@ async def test_handle_covers_help_empty_success_and_failure(monkeypatch, tmp_pat
     assert "文字转语音" in str(
         await voice.handle(PluginRequest(command="tts", args="帮助", event=event), context)
     )
-    assert "请输入" in str(
-        await voice.handle(PluginRequest(command="tts", args="", event=event), context)
-    )
+    assert "请输入" in str(await voice.handle(PluginRequest(command="tts", event=event), context))
 
     invalid_help = await voice.handle(
         PluginRequest(command="tts", args="help extra", event=event), context
@@ -188,8 +170,7 @@ async def test_handle_covers_help_empty_success_and_failure(monkeypatch, tmp_pat
     )
 
 
-@pytest.mark.asyncio
-async def test_service_callback_builds_record_or_returns_none(monkeypatch, tmp_path: Path) -> None:
+async def test_service_callback_builds_record_or_returns_none(monkeypatch, tmp_path):
     context = _context(tmp_path)
     _install_response(monkeypatch, _response(b"ID3audio", "audio/mpeg"))
 
@@ -202,26 +183,23 @@ async def test_service_callback_builds_record_or_returns_none(monkeypatch, tmp_p
 
 
 def _voice_context(tmp_path: Path) -> SimpleNamespace:
-    return with_settings_reader(
-        SimpleNamespace(
-            data_dir     = tmp_path / "voice-data",
-            http_session = object(),
-            secrets      = {
-                "plugins": {
-                    "voice": {
-                        "subscription_key": "secret",
-                        "region"          : "southeastasia",
-                        "voice_name"      : "zh-CN-XiaomoNeural",
-                        "style"           : "cheerful",
-                        "role"            : "Girl",
-                    }
+    return settings_context(
+        data_dir     = tmp_path / "voice-data",
+        http_session = object(),
+        secrets      = {
+            "plugins": {
+                "voice": {
+                    "subscription_key": "secret",
+                    "region"          : "southeastasia",
+                    "voice_name"      : "zh-CN-XiaomoNeural",
+                    "style"           : "cheerful",
+                    "role"            : "Girl",
                 }
-            },
-        )
+            }
+        },
     )
 
 
-@pytest.mark.asyncio
 async def test_concurrent_synthesis_charges_one_external_request(monkeypatch, tmp_path):
     calls = 0
 
@@ -242,28 +220,25 @@ async def test_concurrent_synthesis_charges_one_external_request(monkeypatch, tm
 
 
 def _voice_context_probe(tmp_path: Path, session: QueuedAiohttpSession) -> SimpleNamespace:
-    return with_settings_reader(
-        SimpleNamespace(
-            secrets={
-                "plugins": {
-                    "voice": {
-                        "subscription_key": "secret",
-                        "region"          : "eastasia",
-                        "voice_name"      : "zh-CN-XiaomoNeural",
-                        "style"           : "cheerful",
-                        "role"            : "Girl",
-                        "proxy"           : "http://127.0.0.1:7890",
-                    }
+    return settings_context(
+        secrets={
+            "plugins": {
+                "voice": {
+                    "subscription_key": "secret",
+                    "region"          : "eastasia",
+                    "voice_name"      : "zh-CN-XiaomoNeural",
+                    "style"           : "cheerful",
+                    "role"            : "Girl",
+                    "proxy"           : "http://127.0.0.1:7890",
                 }
-            },
-            data_dir     = tmp_path,
-            http_session = session,
-        )
+            }
+        },
+        data_dir     = tmp_path,
+        http_session = session,
     )
 
 
-@pytest.mark.asyncio
-async def test_synthesis_uses_configured_proxy_and_saves_mp3(tmp_path: Path) -> None:
+async def test_synthesis_uses_configured_proxy_and_saves_mp3(tmp_path):
     response = AiohttpResponse(b"ID3audio-data", media_type="audio/mpeg")
     session = QueuedAiohttpSession(response)
     context = _voice_context_probe(tmp_path, session)

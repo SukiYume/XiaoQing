@@ -14,20 +14,16 @@ import aiohttp
 import pytest
 import requests
 
-from core.ai import AIConfigError, AIRequestError
-from core.bounded_http import (
+from core.sdk.ai import AIConfigError, AIRequestError
+from core.sdk.delivery import CommandOutcome
+from core.sdk.public_errors import PUBLIC_ERROR_PREFIX, public_error_message, public_error_response
+from core.shared.bounded_http import (
     HttpStatusError,
     ResponseFormatError,
     ResponseTransportError,
     SafeHttpError,
 )
-from core.delivery import CommandOutcome
-from core.log import LogEvent, log_scope
-from core.public_errors import (
-    PUBLIC_ERROR_PREFIX,
-    public_error_message,
-    public_error_response,
-)
+from core.shared.log import LogEvent, log_scope
 from tests.helpers.app_test_support import LoggedLines
 from tests.helpers.assertions import logged_records, public_error_reply
 
@@ -123,10 +119,7 @@ _CATEGORY_CASES: list[tuple[str, Callable[[Path], BaseException]]] = [
     ("network", lambda _tmp: ResponseTransportError("body stream failed")),
     ("upstream_status", lambda _tmp: HttpStatusError(503)),
     ("upstream_status", lambda _tmp: aiohttp.ClientResponseError(None, (), status=404)),
-    (
-        "upstream_status",
-        lambda _tmp: requests.HTTPError(response=SimpleNamespace(status_code=502)),
-    ),
+    ("upstream_status", lambda _tmp: requests.HTTPError(response=SimpleNamespace(status_code=502))),
     ("bad_response", lambda _tmp: aiohttp.ContentTypeError(None, ())),
     ("bad_response", lambda _tmp: json.JSONDecodeError("bad", "{", 0)),
     ("bad_response", lambda _tmp: ResponseFormatError("bad content type")),
@@ -152,11 +145,8 @@ _CATEGORY_CASES: list[tuple[str, Callable[[Path], BaseException]]] = [
     ids=[f"{category}-{index}" for index, (category, _build) in enumerate(_CATEGORY_CASES)],
 )
 def test_reply_names_category_type_location_and_request_id(
-    category: str,
-    build: Callable[[Path], BaseException],
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+    category: str, build: Callable[[Path], BaseException], tmp_path, caplog
+):
     built = build(tmp_path)
     error = built if built.__traceback__ is not None else _raised(built)
 
@@ -177,9 +167,7 @@ def test_reply_names_category_type_location_and_request_id(
     assert logged.fields["error.at"] == _raise_site(error)
 
 
-def test_each_category_has_its_own_reason_and_carries_status_and_module(
-    tmp_path: Path,
-) -> None:
+def test_each_category_has_its_own_reason_and_carries_status_and_module(tmp_path):
     def reason_of(exc: BaseException) -> str:
         message = public_error_message(None, _raised(exc), component="demo")
         return public_error_reply(message)["reason"]
@@ -199,9 +187,7 @@ def test_each_category_has_its_own_reason_and_carries_status_and_module(
     assert reason_of(AIConfigError("route missing")) != reason_of(AIRequestError("timeout"))
 
 
-def test_model_request_errors_log_their_category_as_reason_code(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_model_request_errors_log_their_category_as_reason_code(caplog):
     public_error_message(None, _raised(AIRequestError("rate_limit", status=429)), component="demo")
 
     _, logged = _logged_error(caplog)
@@ -209,9 +195,7 @@ def test_model_request_errors_log_their_category_as_reason_code(
     assert logged.fields["reason_code"] == "rate_limit"
 
 
-def test_first_categorised_link_outermost_first_decides_type_and_location(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_first_categorised_link_outermost_first_decides_type_and_location(caplog):
     timeout_cause = _raised_from(RuntimeError("wrapper"), TimeoutError())
     inner_timeout = timeout_cause.__cause__
     assert inner_timeout is not None
@@ -242,7 +226,7 @@ def test_first_categorised_link_outermost_first_decides_type_and_location(
     assert events[0].fields["error"] == "RuntimeError"
 
 
-def test_location_falls_back_to_the_outer_exception_or_is_omitted() -> None:
+def test_location_falls_back_to_the_outer_exception_or_is_omitted():
     unraised_cause           = _raised(RuntimeError("outer"))
     unraised_cause.__cause__ = TimeoutError()
 
@@ -255,9 +239,7 @@ def test_location_falls_back_to_the_outer_exception_or_is_omitted() -> None:
     assert never_raised["location"] is None
 
 
-def test_response_and_standard_log_preserve_request_id_and_error_location(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_response_and_standard_log_preserve_request_id_and_error_location(caplog):
     marker = "private-standard-handler-canary"
     error  = _raised(ValueError(marker))
 
@@ -277,9 +259,7 @@ def test_response_and_standard_log_preserve_request_id_and_error_location(
     assert marker not in rendered
 
 
-def test_request_id_is_the_contexts_else_the_log_scopes_else_a_new_one(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_request_id_is_the_contexts_else_the_log_scopes_else_a_new_one(caplog):
     error = _raised(RuntimeError("failure"))
 
     from_context = public_error_message(
@@ -300,13 +280,13 @@ def test_request_id_is_the_contexts_else_the_log_scopes_else_a_new_one(
     assert [record.request_id for record in caplog.records] == reply_ids
 
 
-def test_logging_failure_cannot_replace_the_reply() -> None:
+def test_logging_failure_cannot_replace_the_reply():
     class BrokenSink(logging.Filter):
         def filter(self, record: logging.LogRecord) -> bool:
             raise OSError("broken log sink")
 
     sink   = BrokenSink()
-    target = logging.getLogger("core.public_errors")
+    target = logging.getLogger("core.sdk.public_errors")
     target.addFilter(sink)
     try:
         message = public_error_message(
@@ -369,11 +349,8 @@ def _nested_chain() -> BaseException:
     ],
 )
 def test_exception_messages_never_reach_the_reply_or_the_log_file(
-    build: Callable[[], BaseException],
-    category: str,
-    type_name: str,
-    logged_lines: LoggedLines,
-) -> None:
+    build: Callable[[], BaseException], category: str, type_name: str, logged_lines: LoggedLines
+):
     message = public_error_message(
         SimpleNamespace(request_id="req-canary", plugin_name="demo"), build(), component="demo.x"
     )

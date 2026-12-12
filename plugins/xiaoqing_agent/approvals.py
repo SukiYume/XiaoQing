@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.atomic_store import AtomicJsonStore
-from core.constants import MAX_MESSAGE_TEXT_LENGTH
+from core.shared.atomic_store import AtomicJsonStore
+from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 
 from .tasks import run_locked
 
@@ -66,7 +66,7 @@ class Approval:
     """保存执行所需的原始参数、声明的效果、所属任务链和发起人原话。"""
 
     approval_id  : str
-    owner        : int
+    owner        : int | str
     chain        : str
     name         : str
     args         : dict[str, Any]
@@ -122,7 +122,7 @@ class Approval:
 class Ended:
     """近期决定只保留所有者、编号、调用键和有效期，供识别重复确认。"""
 
-    owner      : int
+    owner      : int | str
     approval_id: str
     key        : str
     state      : str
@@ -147,13 +147,13 @@ def _request_header(hours: float) -> str:
 
 
 def fits_one_message(approval: Approval, hours: float) -> bool:
-    """这一条连同开头的说明能不能完整放进一条 QQ 消息：放不下的不记，免得他点头的是没看全的东西。"""
+    """这一条连同开头的说明能不能完整放进一条消息：放不下的不记，免得他点头的是没看全的东西。"""
 
     return len(_request_header(hours)) + 1 + len(approval.what) <= MAX_MESSAGE_TEXT_LENGTH
 
 
 def approval_requests(approvals: list[Approval], hours: float) -> list[str]:
-    """在定时任务的结果之后另外发给发起人的消息：每条都以说明开头，按 QQ 消息长度装进几条。"""
+    """在定时任务的结果之后另外发给发起人的消息：每条都以说明开头，按消息长度装进几条。"""
 
     header              = _request_header(hours)
     messages: list[str] = []
@@ -280,7 +280,9 @@ class ApprovalStore:
 
         return bool(await self._update(work))
 
-    async def snapshot(self, owner: int, now: float) -> tuple[list[Approval], dict[str, Ended]]:
+    async def snapshot(
+        self, owner: int | str, now: float
+    ) -> tuple[list[Approval], dict[str, Ended]]:
         """从同一次读取中取得此人的有效调用和防重记录。"""
         data = await run_locked(self._lock, self.path, self._read)
         _settle(data, now)
@@ -288,12 +290,12 @@ class ApprovalStore:
         ended = {row["approval_id"]: Ended(**row) for row in data["ended"] if row["owner"] == owner}
         return pending, ended
 
-    async def pending(self, owner: int, now: float) -> list[Approval]:
+    async def pending(self, owner: int | str, now: float) -> list[Approval]:
         pending, _ = await self.snapshot(owner, now)
         return pending
 
     async def take(
-        self, owner: int, approval_id: str, now: float, *, approve: bool, always: bool = False
+        self, owner: int | str, approval_id: str, now: float, *, approve: bool, always: bool = False
     ) -> Approval | None:
         """取走这个人还有效的一条（取走就不在了，执行至多一次）；没有或过期时为 ``None``。
 
@@ -322,13 +324,13 @@ class ApprovalStore:
         taken: Approval | None = await self._update(work)
         return taken
 
-    async def exemptions(self, owner: int, chain: str) -> frozenset[str]:
+    async def exemptions(self, owner: int | str, chain: str) -> frozenset[str]:
         """这个人对这一串定时任务的免问项。"""
 
         data = await run_locked(self._lock, self.path, self._read)
         return frozenset(data["exempt"].get(str(owner), {}).get(chain, ()))
 
-    async def forget_owner(self, owner: int) -> None:
+    async def forget_owner(self, owner: int | str) -> None:
         """忘掉这个人：他的待批准项、墓碑和免问清单都删掉。"""
 
         def work(data: dict[str, Any]) -> None:
@@ -338,7 +340,7 @@ class ApprovalStore:
 
         await self._update(work)
 
-    async def keep_chains(self, owner: int, chains: set[str]) -> None:
+    async def keep_chains(self, owner: int | str, chains: set[str]) -> None:
         """这个人的定时任务变了以后，去掉已经没有任务的那几串的免问清单。
 
         待批准项和墓碑不按串删：一次性的定时任务跑完这一串就没有了，它记下的几条还要等他回答、

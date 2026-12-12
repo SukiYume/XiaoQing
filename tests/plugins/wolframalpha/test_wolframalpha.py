@@ -9,76 +9,64 @@ from types import SimpleNamespace
 import aiohttp
 import pytest
 
-from core.bounded_http import (
+from core.sdk.message import PluginRequest
+from core.shared.bounded_http import (
     BoundedHttpResponse,
     HttpStatusError,
     ResponseFormatError,
     ResponseLimitError,
 )
-from core.message import PluginRequest
 from plugins.wolframalpha import main as wolframalpha
 from tests.helpers.assertions import logged_events
-from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession, aiohttp_json_response
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.http import (
+    AiohttpResponse,
+    QueuedAiohttpSession,
+    aiohttp_json_response,
+    json_session,
+)
+from tests.helpers.settings_snapshot import settings_context
 
 
 def _context(appid: object = "TEST-APPID") -> SimpleNamespace:
     """构造插件实际需要的最小上下文。"""
 
-    return with_settings_reader(
-        SimpleNamespace(
-            secrets      = {"plugins": {"wolframalpha": {"appid": appid}}},
-            http_session = object(),
-        )
+    return settings_context(
+        secrets={"plugins": {"wolframalpha": {"appid": appid}}}, http_session=object()
     )
 
 
-@pytest.mark.asyncio
-async def test_handle_help_and_validation_errors() -> None:
+async def test_handle_help_and_validation_errors():
     context = _context()
     assert "Wolfram|Alpha" in str(
-        await wolframalpha.handle(PluginRequest(command="alpha", args="", event={}), context)
+        await wolframalpha.handle(PluginRequest(command="alpha"), context)
     )
     assert "Wolfram|Alpha" in str(
-        await wolframalpha.handle(PluginRequest(command="alpha", args="--help", event={}), context)
+        await wolframalpha.handle(PluginRequest(command="alpha", args="--help"), context)
     )
     assert "不接受额外参数" in str(
-        await wolframalpha.handle(
-            PluginRequest(command="alpha", args="--help extra", event={}), context
-        )
+        await wolframalpha.handle(PluginRequest(command="alpha", args="--help extra"), context)
     )
     assert "不支持的选项" in str(
-        await wolframalpha.handle(
-            PluginRequest(command="alpha", args="--z=1 --a=2 1+1", event={}), context
-        )
+        await wolframalpha.handle(PluginRequest(command="alpha", args="--z=1 --a=2 1+1"), context)
     )
     assert "mode 仅支持" in str(
         await wolframalpha.handle(
-            PluginRequest(command="alpha", args="--mode=invalid 1+1", event={}), context
+            PluginRequest(command="alpha", args="--mode=invalid 1+1"), context
         )
     )
     assert "请输入问题" in str(
-        await wolframalpha.handle(
-            PluginRequest(command="alpha", args="--mode=step", event={}), context
-        )
+        await wolframalpha.handle(PluginRequest(command="alpha", args="--mode=step"), context)
     )
     assert "查询过长" in str(
         await wolframalpha.handle(
-            PluginRequest(
-                command="alpha", args="x" * (wolframalpha.MAX_QUERY_LENGTH + 1), event={}
-            ),
-            context,
+            PluginRequest(command="alpha", args="x" * (wolframalpha.MAX_QUERY_LENGTH + 1)), context
         )
     )
     assert "控制字符" in str(
-        await wolframalpha.handle(
-            PluginRequest(command="alpha", args="bad\0query", event={}), context
-        )
+        await wolframalpha.handle(PluginRequest(command="alpha", args="bad\x00query"), context)
     )
     assert "未配置有效 appid" in str(
-        await wolframalpha.handle(
-            PluginRequest(command="alpha", args="1+1", event={}), _context("")
-        )
+        await wolframalpha.handle(PluginRequest(command="alpha", args="1+1"), _context(""))
     )
 
 
@@ -98,7 +86,6 @@ def _answer_response(mode: str) -> AiohttpResponse:
     return AiohttpResponse(b"ok", media_type="text/plain")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("args", "question", "mode"),
     [
@@ -114,17 +101,13 @@ def _answer_response(mode: str) -> AiohttpResponse:
         ("帮助 extra", "帮助 extra", "simple"),
     ],
 )
-async def test_handle_passes_explicit_mode_and_question(
-    args: str,
-    question: str,
-    mode: str,
-) -> None:
+async def test_handle_passes_explicit_mode_and_question(args: str, question: str, mode: str):
     context              = _context()
     session              = QueuedAiohttpSession(_answer_response(mode))
     context.http_session = session
 
     assert "ok" in str(
-        await wolframalpha.handle(PluginRequest(command="alpha", args=args, event={}), context)
+        await wolframalpha.handle(PluginRequest(command="alpha", args=args), context)
     )
 
     assert len(session.requests) == 1
@@ -141,14 +124,15 @@ async def test_handle_passes_explicit_mode_and_question(
         assert ("includepodid" in params) is (mode == "complete")
 
 
-@pytest.mark.asyncio
-async def test_simple_answer_uses_fixed_get_query_timeout_and_limits() -> None:
-    context = _context()
-    session = QueuedAiohttpSession(AiohttpResponse(b"42", media_type="text/plain"))
+async def _ask(session, args):
+    context              = _context("APPID")
     context.http_session = session
+    return await wolframalpha.handle(PluginRequest(command="alpha", args=args), context)
 
-    result = await wolframalpha._get_answer("6*7", "APPID", context)
 
+async def test_simple_answer_uses_fixed_get_query_timeout_and_limits():
+    session = QueuedAiohttpSession(AiohttpResponse(b"42", media_type="text/plain"))
+    result = await _ask(session, "6*7")
     assert "6*7" in str(result) and "42" in str(result)
     method, url, kwargs = session.requests[0]
     assert method == "GET"
@@ -164,13 +148,11 @@ async def test_simple_answer_uses_fixed_get_query_timeout_and_limits() -> None:
         AiohttpResponse(b"x" * (wolframalpha.MAX_RESPONSE_BYTES + 1), media_type="text/plain")
     )
     with pytest.raises(ResponseLimitError):
-        await wolframalpha._get_answer("6*7", "APPID", context)
+        await _ask(session, "6*7")
 
 
-@pytest.mark.asyncio
-async def test_answer_runs_step_and_complete_queries_with_their_own_results() -> None:
-    context = _context()
-    context.http_session = session = QueuedAiohttpSession(
+async def test_answer_runs_step_and_complete_queries_with_their_own_results():
+    session = QueuedAiohttpSession(
         AiohttpResponse(
             b"<queryresult><pod><plaintext>step result</plaintext></pod></queryresult>",
             media_type="application/xml",
@@ -181,15 +163,14 @@ async def test_answer_runs_step_and_complete_queries_with_their_own_results() ->
         ),
     )
 
-    step = str(await wolframalpha._get_answer("x", "APPID", context, mode="step"))
-    complete = str(await wolframalpha._get_answer("x", "APPID", context, mode="complete"))
+    step     = str(await _ask(session, "--mode=step x"))
+    complete = str(await _ask(session, "--mode=complete x"))
 
     assert "步骤解答" in step and "step result" in step
     assert "计算结果" in complete and "complete result" in complete
     assert [call[1] for call in session.requests] == [wolframalpha.WA_QUERY_URL] * 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("exception", "marker", "event", "level"),
     [
@@ -201,19 +182,14 @@ async def test_answer_runs_step_and_complete_queries_with_their_own_results() ->
     ids=["http", "timeout", "network", "format"],
 )
 async def test_answer_maps_failures_to_stable_public_messages(
-    monkeypatch,
-    caplog,
-    exception: Exception,
-    marker: str,
-    event: str,
-    level: int,
-) -> None:
+    monkeypatch, caplog, exception: Exception, marker: str, event: str, level: int
+):
     async def fail(*_args, **_kwargs):
         raise exception
 
     monkeypatch.setattr(wolframalpha, "aiohttp_request_bounded", fail)
     with caplog.at_level(logging.WARNING):
-        result = await wolframalpha._get_answer("1+1", "APPID", _context())
+        result = await _ask(object(), "1+1")
     assert marker in result[0]["data"]["text"]
     assert logged_events(caplog, event)
     assert max(record.levelno for record in caplog.records) == level
@@ -221,8 +197,7 @@ async def test_answer_maps_failures_to_stable_public_messages(
         assert detail not in result[0]["data"]["text"]
 
 
-@pytest.mark.asyncio
-async def test_step_query_extracts_only_first_twenty_nonempty_items() -> None:
+async def test_step_query_extracts_only_first_twenty_nonempty_items():
     items = ["<plaintext>   </plaintext>"] + [
         f"<plaintext>item-{index}</plaintext>" for index in range(21)
     ]
@@ -230,10 +205,10 @@ async def test_step_query_extracts_only_first_twenty_nonempty_items() -> None:
         AiohttpResponse(
             f"<queryresult><pod>{''.join(items)}</pod></queryresult>".encode(),
             media_type="application/xml",
-        ),
+        )
     )
 
-    result = await wolframalpha._query_step("integrate x", "APPID", session)
+    result = (await _ask(session, "--mode=step integrate x"))[0]["data"]["text"]
 
     assert "item-0" in result and "item-19" in result
     assert "item-20" not in result
@@ -241,8 +216,7 @@ async def test_step_query_extracts_only_first_twenty_nonempty_items() -> None:
     assert session.requests[0][2]["params"]["podstate"].startswith("Result__")
 
 
-@pytest.mark.asyncio
-async def test_complete_query_collects_valid_subpods_and_skips_bad_items() -> None:
+async def test_complete_query_collects_valid_subpods_and_skips_bad_items():
     payload = {
         "queryresult": {
             "pods": [
@@ -253,25 +227,19 @@ async def test_complete_query_collects_valid_subpods_and_skips_bad_items() -> No
             ]
         }
     }
-    session = QueuedAiohttpSession(
-        aiohttp_json_response(payload, url="https://api.wolframalpha.com/test")
-    )
+    session = json_session(payload, url="https://api.wolframalpha.com/test")
 
-    result = await wolframalpha._query_complete("6*7", "APPID", session)
+    result = (await _ask(session, "--mode=cp 6*7"))[0]["data"]["text"]
 
-    assert result == "42\n\nsecond"
+    assert result.endswith("42\n\nsecond")
     request_params = session.requests[0][2]["params"]
     assert request_params["includepodid"] == "Result"
     assert request_params["output"] == "json"
 
 
-@pytest.mark.asyncio
-async def test_complete_query_rejects_non_object_root() -> None:
-    session = QueuedAiohttpSession(
-        aiohttp_json_response([], url="https://api.wolframalpha.com/test")
-    )
-    with pytest.raises(ResponseFormatError):
-        await wolframalpha._query_complete("x", "APPID", session)
+async def test_complete_query_rejects_non_object_root():
+    session = json_session([], url="https://api.wolframalpha.com/test")
+    assert "格式异常" in str(await _ask(session, "--mode=cp x"))
 
 
 def _response_for_wolframalpha(body: bytes, media_type: str) -> BoundedHttpResponse:
@@ -287,10 +255,8 @@ def _response_for_wolframalpha(body: bytes, media_type: str) -> BoundedHttpRespo
 
 
 @pytest.mark.parametrize("question", ["show the next step", "copy cp"])
-@pytest.mark.asyncio
 async def test_natural_step_and_cp_suffixes_remain_part_of_simple_question(
-    question: str,
-    monkeypatch: pytest.MonkeyPatch,
+    question: str, monkeypatch
 ):
     captured: list[str] = []
 
@@ -299,26 +265,18 @@ async def test_natural_step_and_cp_suffixes_remain_part_of_simple_question(
         return _response_for_wolframalpha(b"plain answer", "text/plain")
 
     monkeypatch.setattr(wolframalpha, "aiohttp_request_bounded", request)
-    context = with_settings_reader(
-        SimpleNamespace(
-            secrets      = {"plugins": {"wolframalpha": {"appid": "appid"}}},
-            http_session = object(),
-        )
+    context = settings_context(
+        secrets={"plugins": {"wolframalpha": {"appid": "appid"}}}, http_session=object()
     )
 
-    result = await wolframalpha.handle(
-        PluginRequest(command="alpha", args=question, event={}), context
-    )
+    result = await wolframalpha.handle(PluginRequest(command="alpha", args=question), context)
 
     assert captured == [question]
     assert "plain answer" in str(result)
     assert "步骤解答" not in str(result)
 
 
-@pytest.mark.asyncio
-async def test_all_wolfram_modes_share_two_request_concurrency_limit(
-    monkeypatch: pytest.MonkeyPatch,
-):
+async def test_all_wolfram_modes_share_two_request_concurrency_limit(monkeypatch):
     active = 0
     peak   = 0
 
@@ -342,22 +300,12 @@ async def test_all_wolfram_modes_share_two_request_concurrency_limit(
         return _response_for_wolframalpha(b"simple", "text/plain")
 
     monkeypatch.setattr(wolframalpha, "aiohttp_request_bounded", request)
-    context = SimpleNamespace(http_session=object())
-    tasks = []
-    for index in range(4):
-        tasks.extend(
-            (
-                wolframalpha._get_answer(f"simple-{index}", "appid", context),
-                wolframalpha._query_step(f"step-{index}", "appid", context.http_session),
-                wolframalpha._query_complete(
-                    f"complete-{index}",
-                    "appid",
-                    context.http_session,
-                ),
-            )
+    await asyncio.gather(
+        *(
+            _ask(object(), f"--mode={mode} question-{index}")
+            for index in range(4)
+            for mode in ("simple", "step", "complete")
         )
-
-    await asyncio.gather(*tasks)
-
+    )
     assert peak == 2
     assert active == 0

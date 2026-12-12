@@ -5,7 +5,10 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
-from core.bounded_http import (
+from core.sdk.delivery import command_result
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.plugin_base import Segments
+from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
     JsonLimits,
@@ -13,20 +16,14 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.interfaces import PluginContextProtocol
-from core.plugin_base import Segments, bounded_external_text, segments
+from core.shared.text import bounded_external_text
 
 BASE_URL         = "https://h5.youzan.com"
 _RESPONSE_LIMITS = BodyLimits(
-    max_wire_bytes          = 512 * 1024,
-    max_decoded_bytes       = 1024 * 1024,
-    max_decompression_ratio = 20,
+    max_wire_bytes=512 * 1024, max_decoded_bytes=1024 * 1024, max_decompression_ratio=20
 )
 _JSON_LIMITS = JsonLimits(
-    max_bytes        = 1024 * 1024,
-    max_depth        = 24,
-    max_nodes        = 10_000,
-    max_string_chars = 256_000,
+    max_bytes=1024 * 1024, max_depth=24, max_nodes=10_000, max_string_chars=256_000
 )
 _SUCCESS_STATUSES = range(200, 300)
 _FIELD_CHAR_LIMIT = 256
@@ -48,11 +45,7 @@ def _get_config(context: PluginContextProtocol) -> Mapping[str, Any]:
 def _safe_text(value: object, default: str = "") -> str:
     """按签到字段预算调用统一的第三方文本边界。"""
 
-    return bounded_external_text(
-        value,
-        max_chars = _FIELD_CHAR_LIMIT,
-        default   = default,
-    )
+    return bounded_external_text(value, max_chars=_FIELD_CHAR_LIMIT, default=default)
 
 
 def _credential_text(value: object) -> str | None:
@@ -62,18 +55,6 @@ def _credential_text(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
-
-
-def _build_headers(app_id: str) -> dict[str, str]:
-    return {
-        "content-type": "application/json",
-        "User-Agent": (
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7_1 like Mac OS X) "
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
-            "MicroMessenger/8.0.64(0x1800402b) NetType/WIFI Language/zh_CN"
-        ),
-        "Referer": f"https://servicewechat.com/{app_id}/16/page-frame.html",
-    }
 
 
 def _build_extra_data(sid: str) -> dict[str, str | int]:
@@ -117,11 +98,7 @@ async def _request_json(
 
 
 async def _get_checkin_id(
-    session: Any,
-    app_id: str,
-    kdt_id: str,
-    access_token: str,
-    headers: Mapping[str, str],
+    session: Any, app_id: str, kdt_id: str, access_token: str, headers: Mapping[str, str]
 ) -> tuple[bool, str, str]:
     payload = await _request_json(
         session,
@@ -202,35 +179,28 @@ async def yingshi_sign(context: PluginContextProtocol) -> Segments:
     access_token = _credential_text(config.get("access_token"))
     sid          = _credential_text(config.get("sid"))
     if app_id is None or kdt_id is None or access_token is None or sid is None:
-        return segments("❌ 影视签到未配置")
+        return command_result("❌ 影视签到未配置", "error")
 
     session = context.http_session
     if session is None:
-        return segments("❌ HTTP 会话未初始化")
+        return command_result("❌ HTTP 会话未初始化", "error")
 
-    headers               = _build_headers(app_id)
+    headers = {
+        "content-type": "application/json",
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7_1 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
+            "MicroMessenger/8.0.64(0x1800402b) NetType/WIFI Language/zh_CN"
+        ),
+        "Referer": f"https://servicewechat.com/{app_id}/16/page-frame.html",
+    }
     headers["Extra-Data"] = json.dumps(
-        _build_extra_data(sid),
-        ensure_ascii = False,
-        separators   = (",", ":"),
+        _build_extra_data(sid), ensure_ascii=False, separators=(",", ":")
     )
-    ok, checkin_id, message = await _get_checkin_id(
-        session,
-        app_id,
-        kdt_id,
-        access_token,
-        headers,
-    )
+    ok, checkin_id, message = await _get_checkin_id(session, app_id, kdt_id, access_token, headers)
     if not ok:
-        return segments(f"❌ 影视签到\n{message}")
+        return command_result(f"❌ 影视签到\n{message}", "error")
 
-    ok, message = await _do_checkin(
-        session,
-        checkin_id,
-        app_id,
-        kdt_id,
-        access_token,
-        headers,
-    )
+    ok, message = await _do_checkin(session, checkin_id, app_id, kdt_id, access_token, headers)
     prefix = "✅" if ok else "❌"
-    return segments(f"{prefix} 影视签到\n{message}")
+    return command_result(f"{prefix} 影视签到\n{message}", "completed" if ok else "error")

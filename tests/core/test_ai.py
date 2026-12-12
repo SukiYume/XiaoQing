@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from core.ai import (
+from core.sdk.ai import (
     AIConfigError,
     AIRequestError,
     complete_configured_route,
@@ -23,26 +23,22 @@ from core.ai import (
     resolve_route_config,
     transcribe_configured_route,
 )
-from core.capabilities import AIService
-from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
+from core.sdk.capabilities import AIService
+from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response, json_session
 
 
 def _completion(content: str = "ok", *, model: str = "remote-model") -> dict[str, Any]:
     return {
         "model"  : model,
         "choices": [
-            {
-                "message"      : {"role": "assistant", "content": content},
-                "finish_reason": "stop",
-            }
+            {"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}
         ],
     }
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("transcript", ["望远镜拍到了木星。", ""])
-async def test_audio_route_retries_with_the_same_complete_multipart(transcript):
-    config, secrets = _settings()
+async def test_audio_route_retries_with_the_same_complete_multipart(ai_settings, transcript):
+    config, secrets = ai_settings
     config["ai"]["models"]["primary-text"]["modalities"] = ["audio"]
     config["plugins"]["demo"]["ai"]["routes"]["chat"].update(
         models=["primary-text"], max_retry=1, retry_interval_seconds=0
@@ -71,9 +67,8 @@ async def test_audio_route_retries_with_the_same_complete_multipart(transcript):
     assert forms == [("primary-model", b"audio bytes")] * 2
 
 
-@pytest.mark.asyncio
-async def test_audio_route_validates_format_modalities_and_json_contract():
-    config, secrets = _settings()
+async def test_audio_route_validates_format_modalities_and_json_contract(ai_settings):
+    config, secrets = ai_settings
 
     async def call(audio=b"audio", audio_format="mp3", session=None):
         return await transcribe_configured_route(
@@ -94,10 +89,11 @@ async def test_audio_route_validates_format_modalities_and_json_contract():
     config["ai"]["models"]["primary-text"]["modalities"] = ["audio"]
     config["plugins"]["demo"]["ai"]["routes"]["chat"].update(models=["primary-text"], max_retry=0)
     with pytest.raises(AIRequestError, match="invalid_response"):
-        await call(session=QueuedAiohttpSession(aiohttp_json_response({"text": 42})))
+        await call(session=json_session({"text": 42}))
 
 
-def _settings() -> tuple[dict[str, Any], dict[str, Any]]:
+@pytest.fixture
+def ai_settings() -> tuple[dict[str, Any], dict[str, Any]]:
     config = {
         "ai": {
             "providers": {
@@ -111,14 +107,13 @@ def _settings() -> tuple[dict[str, Any], dict[str, Any]]:
                     "endpoint_path": "/chat/completions",
                 },
             },
+            "chains": {"ordered": ["primary-text", "backup-text"]},
             "models": {
                 "primary-text": {
                     "provider"        : "primary",
                     "model"           : "primary-model",
                     "modalities"      : ["text"],
-                    "request_defaults": {
-                        "thinking": {"type": "disabled"},
-                    },
+                    "request_defaults": {"thinking": {"type": "disabled"}},
                 },
                 "backup-text": {
                     "provider"  : "backup",
@@ -137,21 +132,16 @@ def _settings() -> tuple[dict[str, Any], dict[str, Any]]:
                 "ai": {
                     "routes": {
                         "chat": {
-                            "models"                : ["primary-text", "backup-text"],
+                            "models"                : "ordered",
                             "temperature"           : 0.4,
                             "max_tokens"            : 128,
                             "timeout_seconds"       : 5,
                             "total_timeout_seconds" : 15,
                             "max_retry"             : 0,
                             "retry_interval_seconds": 0,
-                            "request_defaults"      : {
-                                "response_format": {"type": "json_object"},
-                            },
+                            "request_defaults"      : {"response_format": {"type": "json_object"}},
                         },
-                        "vision": {
-                            "models"   : ["backup-vision"],
-                            "max_retry": 0,
-                        },
+                        "vision": {"models": ["backup-vision"], "max_retry": 0},
                     }
                 }
             }
@@ -168,14 +158,23 @@ def _settings() -> tuple[dict[str, Any], dict[str, Any]]:
     return config, secrets
 
 
-def test_ai_model_listing_preserves_order_without_exposing_credentials() -> None:
-    config, secrets = _settings()
-
-    models = list_configured_models(
+async def _chat(session, config, secrets, *, content="hello", **overrides):
+    return await complete_configured_route(
+        session     = session,
         config      = config,
         secrets     = secrets,
         plugin_name = "demo",
         route_name  = "chat",
+        messages    = [{"role": "user", "content": content}],
+        **overrides,
+    )
+
+
+def test_ai_model_listing_preserves_order_without_exposing_credentials(ai_settings):
+    config, secrets = ai_settings
+
+    models = list_configured_models(
+        config=config, secrets=secrets, plugin_name="demo", route_name="chat"
     )
 
     assert [model.name for model in models] == ["primary-text", "backup-text"]
@@ -183,10 +182,9 @@ def test_ai_model_listing_preserves_order_without_exposing_credentials() -> None
     assert all(not hasattr(model, "api_key") for model in models)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["direct", "fallback", "cached", "vision_unavailable"])
-async def test_image_input_follows_the_selected_model_capability(tmp_path, mode) -> None:
-    config, secrets = _settings()
+async def test_image_input_follows_the_selected_model_capability(ai_settings, tmp_path, mode):
+    config, secrets = ai_settings
     config["ai"]["models"]["primary-text"]["modalities"].append("image")
     routes    = config["plugins"]["demo"]["ai"]["routes"]
     responses = (
@@ -245,24 +243,14 @@ async def test_image_input_follows_the_selected_model_capability(tmp_path, mode)
         assert backup_content == content
 
 
-@pytest.mark.asyncio
-async def test_provider_names_the_output_budget_field() -> None:
+async def test_provider_names_the_output_budget_field(ai_settings):
     """有的接口只认 max_completion_tokens：在供应商上写一次，路由照常用 max_tokens。"""
 
-    config, secrets = _settings()
-    config["ai"]["providers"]["primary"]["max_tokens_field"] = "max_completion_tokens"
+    config, secrets = ai_settings
+    config["ai"]["providers"]["primary"]["max_tokens_field"]   = "max_completion_tokens"
     config["ai"]["models"]["primary-text"]["request_defaults"] = {"reasoning_effort": "none"}
-    session = QueuedAiohttpSession(aiohttp_json_response(_completion()))
-    await complete_configured_route(
-        session     = session,
-        config      = config,
-        secrets     = secrets,
-        plugin_name = "demo",
-        route_name  = "chat",
-        messages    = [{"role": "user", "content": "hello"}],
-        max_tokens  = 512,
-        top_p       = 0.9,
-    )
+    session                                                    = json_session(_completion())
+    await _chat(session, config, secrets, max_tokens=512, top_p=0.9)
     payload = session.requests[0][2]["json"]
     assert payload["max_completion_tokens"] == 512
     assert "max_tokens" not in payload
@@ -277,23 +265,13 @@ async def test_provider_names_the_output_budget_field() -> None:
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("budget", [None, 512])
-async def test_fixed_sampling_model_omits_sampling_parameters(budget) -> None:
-    config, secrets = _settings()
+async def test_fixed_sampling_model_omits_sampling_parameters(ai_settings, budget):
+    config, secrets = ai_settings
     config["ai"]["providers"]["primary"]["max_tokens_field"] = "max_completion_tokens"
     config["ai"]["models"]["primary-text"]["fixed_sampling"] = True
-    session = QueuedAiohttpSession(aiohttp_json_response(_completion()))
-    await complete_configured_route(
-        session     = session,
-        config      = config,
-        secrets     = secrets,
-        plugin_name = "demo",
-        route_name  = "chat",
-        messages    = [{"role": "user", "content": "hello"}],
-        max_tokens  = budget,
-        top_p       = 0.9,
-    )
+    session                                                  = json_session(_completion())
+    await _chat(session, config, secrets, max_tokens=budget, top_p=0.9)
     payload = session.requests[0][2]["json"]
     assert payload["max_completion_tokens"] == (128 if budget is None else budget)
     assert "max_tokens" not in payload
@@ -301,8 +279,8 @@ async def test_fixed_sampling_model_omits_sampling_parameters(budget) -> None:
     assert "top_p" not in payload
 
 
-def test_plugin_declared_defaults_fill_what_the_config_leaves_out() -> None:
-    config, _secrets = _settings()
+def test_plugin_declared_defaults_fill_what_the_config_leaves_out(ai_settings):
+    config, _secrets = ai_settings
     routes         = config["plugins"]["demo"]["ai"]["routes"]
     routes["chat"] = ["primary-text"]
     declare_route_defaults(
@@ -319,8 +297,10 @@ def test_plugin_declared_defaults_fill_what_the_config_leaves_out() -> None:
         explicit       = resolve_route_config(config, "demo", "chat")
         assert (explicit.temperature, explicit.max_tokens) == (0.2, 768)
         # 别的插件、别的 route 不受影响。
-        routes["other"] = ["primary-text"]
-        assert resolve_route_config(config, "demo", "other").temperature is None
+        routes["other"] = "ordered"
+        other           = resolve_route_config(config, "demo", "other")
+        assert other.temperature is None
+        assert other.model_names == ("primary-text", "backup-text")
         # 用哪些模型只能在主配置里定。
         with pytest.raises(AIConfigError, match="unsupported keys: models"):
             declare_route_defaults("demo", {"chat": {"models": ["primary-text"]}})
@@ -329,31 +309,18 @@ def test_plugin_declared_defaults_fill_what_the_config_leaves_out() -> None:
         declare_route_defaults("demo", {})
 
 
-@pytest.mark.asyncio
-async def test_ai_route_uses_first_model_and_merges_explicit_request_layers() -> None:
-    config, secrets = _settings()
-    session = QueuedAiohttpSession(aiohttp_json_response(_completion()))
+async def test_ai_route_uses_first_model_and_merges_explicit_request_layers(ai_settings):
+    config, secrets = ai_settings
+    session = json_session(_completion())
 
-    result = await complete_configured_route(
-        session       = session,
-        config        = config,
-        secrets       = secrets,
-        plugin_name   = "demo",
-        route_name    = "chat",
-        messages      = [{"role": "user", "content": "hello"}],
-        top_p         = 0.9,
-        extra_payload = {"seed": 7},
-    )
+    result = await _chat(session, config, secrets, top_p=0.9, extra_payload={"seed": 7})
 
     assert result.content == "ok"
     assert result.profile == "primary-text"
     assert result.provider == "primary"
     assert result.attempts == 1
     method, url, kwargs = session.requests[0]
-    assert (method, url) == (
-        "POST",
-        "https://primary.example/v1/chat/completions",
-    )
+    assert (method, url) == ("POST", "https://primary.example/v1/chat/completions")
     assert kwargs["allow_redirects"] is False
     assert kwargs["auto_decompress"] is False
     assert kwargs["proxy"] == "http://proxy.example:8080"
@@ -371,165 +338,95 @@ async def test_ai_route_uses_first_model_and_merges_explicit_request_layers() ->
     }
 
 
-@pytest.mark.asyncio
-async def test_ai_route_falls_back_in_order_after_rate_limit() -> None:
-    config, secrets = _settings()
-    session = QueuedAiohttpSession(
-        aiohttp_json_response({}, status=429),
+@pytest.mark.parametrize("status,retries", [(429, 0), (500, 1)])
+async def test_ai_exhausts_retry_budget_before_fallback(ai_settings, status, retries):
+    config, secrets = ai_settings
+    config["plugins"]["demo"]["ai"]["routes"]["chat"]["max_retry"] = retries
+    session                                                        = QueuedAiohttpSession(
+        *(aiohttp_json_response({}, status=status) for _ in range(retries + 1)),
         aiohttp_json_response(_completion("backup", model="backup-model")),
     )
-
-    result = await complete_configured_route(
-        session     = session,
-        config      = config,
-        secrets     = secrets,
-        plugin_name = "demo",
-        route_name  = "chat",
-        messages    = [{"role": "user", "content": "hello"}],
+    result = await _chat(session, config, secrets)
+    assert (result.content, result.profile, result.attempts) == (
+        "backup",
+        "backup-text",
+        retries + 2,
     )
-
-    assert result.content == "backup"
-    assert result.profile == "backup-text"
-    assert result.attempts == 2
     assert [call[1] for call in session.requests] == [
-        "https://primary.example/v1/chat/completions",
+        *(["https://primary.example/v1/chat/completions"] * (retries + 1)),
         "https://backup.example/api/chat/completions",
     ]
 
 
-@pytest.mark.asyncio
-async def test_ai_route_accepts_text_from_structured_content_parts() -> None:
-    config, secrets = _settings()
-    session = QueuedAiohttpSession(
-        aiohttp_json_response(
-            {
-                "choices": [
-                    {
-                        "message": {
-                            "role"   : "assistant",
-                            "content": [{"type": "text", "text": "first"}, {"text": "second"}],
-                        },
-                        "finish_reason": "stop",
-                    }
-                ]
-            }
-        )
+async def test_ai_route_accepts_text_from_structured_content_parts(ai_settings):
+    config, secrets = ai_settings
+    session = json_session(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role"   : "assistant",
+                        "content": [{"type": "text", "text": "first"}, {"text": "second"}],
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
     )
 
-    result = await complete_configured_route(
-        session     = session,
-        config      = config,
-        secrets     = secrets,
-        plugin_name = "demo",
-        route_name  = "chat",
-        messages    = [{"role": "user", "content": "hello"}],
-    )
+    result = await _chat(session, config, secrets)
 
     assert result.content == "first\nsecond"
 
 
-@pytest.mark.asyncio
-async def test_ai_route_retries_a_model_before_using_the_next_profile() -> None:
-    config, secrets = _settings()
-    config["plugins"]["demo"]["ai"]["routes"]["chat"]["max_retry"] = 1
-    session                                                        = QueuedAiohttpSession(
-        aiohttp_json_response({}, status=500),
-        aiohttp_json_response({}, status=500),
-        aiohttp_json_response(_completion("backup")),
-    )
-
-    result = await complete_configured_route(
-        session     = session,
-        config      = config,
-        secrets     = secrets,
-        plugin_name = "demo",
-        route_name  = "chat",
-        messages    = [{"role": "user", "content": "hello"}],
-    )
-
-    assert result.profile == "backup-text"
-    assert result.attempts == 3
-    assert [call[1] for call in session.requests] == [
-        "https://primary.example/v1/chat/completions",
-        "https://primary.example/v1/chat/completions",
-        "https://backup.example/api/chat/completions",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_ai_route_does_not_hide_authentication_failure_with_fallback() -> None:
-    config, secrets = _settings()
+async def test_ai_route_does_not_hide_authentication_failure_with_fallback(ai_settings):
+    config, secrets = ai_settings
     session = QueuedAiohttpSession(
-        aiohttp_json_response({}, status=401),
-        aiohttp_json_response(_completion("must-not-run")),
+        aiohttp_json_response({}, status=401), aiohttp_json_response(_completion("must-not-run"))
     )
 
     with pytest.raises(AIRequestError, match="ai_authentication") as captured:
-        await complete_configured_route(
-            session     = session,
-            config      = config,
-            secrets     = secrets,
-            plugin_name = "demo",
-            route_name  = "chat",
-            messages    = [{"role": "user", "content": "hello"}],
-        )
+        await _chat(session, config, secrets)
 
     assert captured.value.status == 401
     assert len(session.requests) == 1
 
 
-@pytest.mark.asyncio
-async def test_ai_pinned_model_is_strict_and_skips_other_profiles() -> None:
-    config, secrets = _settings()
-    session = QueuedAiohttpSession(aiohttp_json_response(_completion("pinned")))
+async def test_ai_pinned_model_is_strict_and_skips_other_profiles(ai_settings):
+    config, secrets = ai_settings
+    session = json_session(_completion("pinned"))
 
-    result = await complete_configured_route(
-        session      = session,
-        config       = config,
-        secrets      = secrets,
-        plugin_name  = "demo",
-        route_name   = "chat",
-        pinned_model = "backup-text",
-        messages     = [{"role": "user", "content": "hello"}],
-    )
+    result = await _chat(session, config, secrets, pinned_model="backup-text")
 
     assert result.content == "pinned"
     assert result.profile == "backup-text"
     assert session.requests[0][1] == "https://backup.example/api/chat/completions"
 
 
-@pytest.mark.asyncio
-async def test_ai_route_rejects_modality_mismatch_before_network() -> None:
-    config, secrets = _settings()
+async def test_ai_route_rejects_modality_mismatch_before_network(ai_settings):
+    config, secrets = ai_settings
     session = QueuedAiohttpSession()
 
     with pytest.raises(AIConfigError, match="does not support"):
-        await complete_configured_route(
-            session             = session,
-            config              = config,
-            secrets             = secrets,
-            plugin_name         = "demo",
-            route_name          = "chat",
-            required_modalities = ("text", "image"),
-            messages            = [{"role": "user", "content": "image"}],
+        await _chat(
+            session, config, secrets, content="image", required_modalities=("text", "image")
         )
 
     assert session.requests == []
 
 
-def test_ai_route_requires_valid_references_and_provider_credentials() -> None:
-    config, secrets = _settings()
-    config["plugins"]["demo"]["ai"]["routes"]["chat"]["models"] = ["missing"]
+def test_ai_route_rejects_missing_model(ai_settings):
+    config, secrets = ai_settings
+    config["ai"]["chains"]["ordered"] = ["missing"]
 
     with pytest.raises(AIConfigError, match="config.ai.models.missing"):
         list_configured_models(
-            config      = config,
-            secrets     = secrets,
-            plugin_name = "demo",
-            route_name  = "chat",
+            config=config, secrets=secrets, plugin_name="demo", route_name="chat"
         )
 
-    config, secrets = _settings()
+
+def test_ai_route_omits_provider_without_credentials(ai_settings):
+    config, secrets = ai_settings
     del secrets["ai"]["providers"]["primary"]["api_key"]
     models = list_configured_models(
         config=config, secrets=secrets, plugin_name="demo", route_name="chat"
@@ -537,60 +434,67 @@ def test_ai_route_requires_valid_references_and_provider_credentials() -> None:
     assert [model.name for model in models] == ["backup-text"]
 
 
-def test_ai_route_rejects_reserved_payload_overrides() -> None:
-    config, secrets = _settings()
+@pytest.mark.parametrize("chain", [[], "primary-text", ["primary-text", "primary-text"], [None]])
+def test_shared_chain_requires_distinct_profiles(ai_settings, chain):
+    config, _ = ai_settings
+    config["ai"]["chains"]["ordered"] = chain
+    with pytest.raises(AIConfigError, match="config.ai.chains.ordered"):
+        resolve_route_config(config, "demo", "chat")
+
+
+async def test_short_profile_selects_its_name_and_defaults_to_text(ai_settings):
+    config, secrets = ai_settings
+    config["ai"]["models"]["quick"]                   = {"provider": "primary"}
+    config["plugins"]["demo"]["ai"]["routes"]["chat"] = "quick"
+    session                                           = json_session(_completion())
+    result                                            = await _chat(session, config, secrets)
+    assert result.profile == session.requests[0][2]["json"]["model"] == "quick"
+    config["ai"]["chains"]["quick"] = ["primary-text"]
+    with pytest.raises(AIConfigError, match="conflicts"):
+        resolve_route_config(config, "demo", "chat")
+
+
+def test_ai_route_rejects_reserved_payload_overrides(ai_settings):
+    config, secrets = ai_settings
     config["ai"]["models"]["primary-text"]["request_defaults"] = {"model": "injected"}
 
     with pytest.raises(AIConfigError, match="reserved"):
         list_configured_models(
-            config      = config,
-            secrets     = secrets,
-            plugin_name = "demo",
-            route_name  = "chat",
+            config=config, secrets=secrets, plugin_name="demo", route_name="chat"
         )
 
-    config, secrets = _settings()
+    config, secrets = ai_settings
     config["plugins"]["demo"]["ai"]["routes"]["chat"]["request_defaults"] = {"temperature": 1.9}
     with pytest.raises(AIConfigError, match="reserved"):
         list_configured_models(
-            config      = config,
-            secrets     = secrets,
-            plugin_name = "demo",
-            route_name  = "chat",
+            config=config, secrets=secrets, plugin_name="demo", route_name="chat"
         )
 
 
-@pytest.mark.asyncio
-async def test_ai_route_total_timeout_bounds_response_reading() -> None:
+async def test_ai_route_total_timeout_bounds_response_reading(ai_settings):
     class _SlowBody:
         async def iter_chunked(self, size: int) -> AsyncIterator[bytes]:
             await asyncio.sleep(1)
             yield b"{}"
 
-    config, secrets = _settings()
+    config, secrets = ai_settings
     config["plugins"]["demo"]["ai"]["routes"]["chat"]["total_timeout_seconds"] = 0.1
     response = aiohttp_json_response(_completion())
     response.content = _SlowBody()
     session = QueuedAiohttpSession(response)
 
     with pytest.raises(AIRequestError, match="ai_route_timeout"):
-        await complete_configured_route(
-            session     = session,
-            config      = config,
-            secrets     = secrets,
-            plugin_name = "demo",
-            route_name  = "chat",
-            messages    = [{"role": "user", "content": "hello"}],
-        )
+        await _chat(session, config, secrets)
 
     assert len(session.requests) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("missing", ["provider", "key", "empty", "whitespace"])
 @pytest.mark.parametrize("provider", ["primary", "backup"])
-async def test_ai_skips_missing_credentials_before_requests(provider: str, missing: str) -> None:
-    config, secrets = _settings()
+async def test_ai_skips_missing_credentials_before_requests(
+    ai_settings, provider: str, missing: str
+):
+    config, secrets = ai_settings
     providers = secrets["ai"]["providers"]
     if missing == "provider":
         del providers[provider]
@@ -603,50 +507,26 @@ async def test_ai_skips_missing_credentials_before_requests(provider: str, missi
         config=config, secrets=secrets, plugin_name="demo", route_name="chat"
     )
     assert [model.provider for model in models] == [expected]
-    session = QueuedAiohttpSession(aiohttp_json_response(_completion()))
-    result  = await complete_configured_route(
-        session     = session,
-        config      = config,
-        secrets     = secrets,
-        plugin_name = "demo",
-        route_name  = "chat",
-        messages    = [{"role": "user", "content": "hi"}],
-    )
+    session = json_session(_completion())
+    result = await _chat(session, config, secrets, content="hi")
     assert result.provider == expected
     assert len(session.requests) == 1
     assert f"{expected}.example" in session.requests[0][1]
 
 
-@pytest.mark.asyncio
-async def test_ai_missing_pinned_key_and_empty_chain_fail_before_network() -> None:
-    config, secrets = _settings()
+async def test_ai_missing_pinned_key_and_empty_chain_fail_before_network(ai_settings):
+    config, secrets = ai_settings
     secrets["ai"]["providers"]["primary"]["api_key"] = ""
     session                                          = QueuedAiohttpSession()
     with pytest.raises(AIConfigError, match="pinned model.*missing API key"):
-        await complete_configured_route(
-            session      = session,
-            config       = config,
-            secrets      = secrets,
-            plugin_name  = "demo",
-            route_name   = "chat",
-            pinned_model = "primary-text",
-            messages     = [{"role": "user", "content": "hi"}],
-        )
+        await _chat(session, config, secrets, content="hi", pinned_model="primary-text")
     with pytest.raises(AIConfigError, match="no models with an API key"):
-        await complete_configured_route(
-            session     = session,
-            config      = config,
-            secrets     = {},
-            plugin_name = "demo",
-            route_name  = "chat",
-            messages    = [{"role": "user", "content": "hi"}],
-        )
+        await _chat(session, config, {}, content="hi")
     assert session.requests == []
 
 
-@pytest.mark.asyncio
-async def test_ai_route_settings_reach_payload_and_log_without_credentials(caplog) -> None:
-    config, secrets = _settings()
+async def test_ai_route_settings_reach_payload_and_log_without_credentials(ai_settings, caplog):
+    config, secrets = ai_settings
     route = config["plugins"]["demo"]["ai"]["routes"]["chat"]
     route.update(
         temperature            = 0.23,
@@ -657,22 +537,15 @@ async def test_ai_route_settings_reach_payload_and_log_without_credentials(caplo
         max_retry              = 2,
         retry_interval_seconds = 0.75,
     )
-    session = QueuedAiohttpSession(aiohttp_json_response(_completion()))
-    with caplog.at_level("DEBUG", logger="core.ai"):
-        await complete_configured_route(
-            session     = session,
-            config      = config,
-            secrets     = secrets,
-            plugin_name = "demo",
-            route_name  = "chat",
-            messages    = [{"role": "user", "content": "private message"}],
-        )
+    session = json_session(_completion())
+    with caplog.at_level("DEBUG", logger="core.sdk.ai"):
+        result = await _chat(session, config, secrets, content="private message")
     request = session.requests[0][2]
     assert request["json"]["temperature"] == 0.23
     assert request["json"]["top_p"] == 0.67
     assert request["json"]["max_tokens"] == 1456
     assert request["timeout"].total == 9
-    assert "max_retry=2" in caplog.text
+    assert result.attempts == 1
     assert "<PRIMARY_API_KEY>" not in caplog.text
     assert "private message" not in caplog.text
 
@@ -698,25 +571,24 @@ async def test_ai_route_settings_reach_payload_and_log_without_credentials(caplo
         ('```\n没有对象\n```\n{"a": 1}', {"a": 1}),
     ],
 )
-def test_first_json_object_extracts_the_first_object(text: str, expected: dict[str, Any]) -> None:
+def test_first_json_object_extracts_the_first_object(text: str, expected: dict[str, Any]):
     assert first_json_object(text) == expected
 
 
 @pytest.mark.parametrize(
     "text", ["", "   ", "没有对象", "[1, 2]", '"字符串"', '{"a": 1', "{不是对象"]
 )
-def test_first_json_object_returns_none_without_an_object(text: str) -> None:
+def test_first_json_object_returns_none_without_an_object(text: str):
     assert first_json_object(text) is None
 
 
-@pytest.mark.asyncio
-async def test_image_payloads_are_scaled_down_and_capped(tmp_path) -> None:
+async def test_image_payloads_are_scaled_down_and_capped(tmp_path):
     """大图缩到 2048 像素内再编码，执行循环每次重发的载荷有上限；小图原样保留。"""
 
     import base64
     import io
 
-    from core.ai import MAX_IMAGE_EDGE, image_data_url
+    from core.sdk.ai import MAX_IMAGE_EDGE, image_data_url
 
     small = tmp_path / "small.png"
     Image.new("RGB", (40, 30), "blue").save(small)
@@ -741,25 +613,17 @@ async def test_image_payloads_are_scaled_down_and_capped(tmp_path) -> None:
     assert len([item for item in message["content"] if item["type"] == "image_url"]) == 4
 
 
-@pytest.mark.asyncio
-async def test_ai_transport_error_does_not_expose_private_provider() -> None:
+async def test_ai_transport_error_does_not_expose_private_provider(ai_settings):
     canary = "private-llm-canary.internal:18443"
 
     class FailingSession:
         def request(self, *_args: Any, **_kwargs: Any):
             raise aiohttp.ClientConnectionError(f"Cannot connect to host {canary}")
 
-    config, secrets = _settings()
+    config, secrets = ai_settings
     config["ai"]["providers"]["primary"]["api_base"]            = f"http://{canary}/v1"
     config["plugins"]["demo"]["ai"]["routes"]["chat"]["models"] = ["primary-text"]
     with pytest.raises(AIRequestError, match="^ai_transport$") as caught:
-        await complete_configured_route(
-            session     = FailingSession(),
-            config      = config,
-            secrets     = secrets,
-            plugin_name = "demo",
-            route_name  = "chat",
-            messages    = [{"role": "user", "content": "hello"}],
-        )
+        await _chat(FailingSession(), config, secrets)
 
     assert canary not in str(caught.value)

@@ -1,5 +1,7 @@
 # 01 - Getting started
 
+This walkthrough uses the OneBot adapter with channel ID `qq`. You can also run Telegram or a Generic HTTP/WS bridge on its own. Configure matching entries under `channels` in both files. See [Channel configuration](06-configuration.md).
+
 [中文](../01-getting-started.md) | English
 
 By the end of this chapter, XiaoQing will answer you on QQ: you send `/echo hello` in a private chat, and she replies `hello`. You don't need a model API key for this. Get it working first, then set up the plugins that need models or external accounts. The shell commands below run in Git Bash, macOS, and Linux.
@@ -54,7 +56,7 @@ These features need a little more setup, so skip them if you don't need them yet
 
 ## 2. Create configuration files
 
-XiaoQing uses two configuration files. `config.json` holds settings that aren't secret, and `secrets.json` holds tokens, API keys, and administrator QQ IDs. Copy the examples first:
+XiaoQing uses two configuration files. `config.json` holds settings that aren't secret, and `secrets.json` holds tokens, API keys, and administrator IDs. Copy the examples first:
 
 ```bash
 cp config/config.json.example config/config.json
@@ -74,16 +76,29 @@ Open `config/config.json` and check the fields below. This is only an excerpt, s
 
 ```json
 {
+  "channels": {
+    "qq": {
+      "type": "onebot",
+      "enable_ws_client": false,
+      "enable_inbound_server": true,
+      "onebot_http_base": "http://127.0.0.1:11001",
+      "inbound_http_base": "http://127.0.0.1:12000",
+      "inbound_trusted_tls_proxy": false
+    }
+  },
   "bot_name": "小青",
-  "command_prefixes": ["/"],
+  "command_prefixes": [
+    "/"
+  ],
   "require_bot_name_in_group": true,
-  "enable_ws_client": false,
-  "enable_inbound_server": true,
-  "onebot_http_base": "http://127.0.0.1:11001",
-  "inbound_http_base": "http://127.0.0.1:12000",
-  "inbound_trusted_tls_proxy": false,
   "timezone": "Asia/Shanghai",
-  "logging": {"level": "INFO", "levels": {}, "console": true, "file": true, "keep_days": 5},
+  "logging": {
+    "level": "INFO",
+    "levels": {},
+    "console": true,
+    "file": true,
+    "keep_days": 5
+  },
   "plugins": {
     "smalltalk_provider": "xiaoqing_chat"
   }
@@ -98,14 +113,14 @@ The two addresses work in opposite directions, so they're easy to mix up:
 | `onebot_http_base` | OneBot | Receives replies from XiaoQing |
 
 > [!WARNING]
-> `default_group_ids` in the example contains the placeholder `123456789`. Scheduled tasks without their own groups send to these groups. Before you start XiaoQing, replace the placeholder with your group IDs or use an empty list (`[]`).
+> `channels.qq.default_group_ids` in the example contains the placeholder `123456789`. Scheduled tasks without their own groups send to these groups. Before you start XiaoQing, replace the placeholder with your group IDs or use an empty list (`[]`).
 
 The example also has two settings that affect the messages XiaoQing sends on her own. Keep both as empty lists (`[]`) for your first setup. They use a *ledger*, a separate list for each person or group of things XiaoQing might bring up:
 
 - `plugins.xiaoqing_companion.default_on` lists people and groups whose ledgers are on by default. XiaoQing can start private chats with people whose ledgers are on.
 - `plugins.arxiv_filter.offer_scopes` lists extra ledgers that receive each day's filtered papers.
 
-Write `u<QQ ID>` for a person or `g<group ID>` for a group, such as `["u123456789"]`. You can also leave the list empty and let each person turn on their own ledger by sending `/companion on` in a private chat.
+Use `format_scope` for every channel. Users can also enable their own ledger with `/companion on` in private chat.
 
 ### Secret configuration
 
@@ -113,13 +128,19 @@ In `config/secrets.json`, change at least these two values and keep the other fi
 
 ```json
 {
-  "inbound_token": "replace-with-a-random-secret",
-  "admin_user_ids": [123456789]
+  "channels": {
+    "qq": {
+      "inbound_token": "replace-with-a-random-secret"
+    }
+  },
+  "admin_user_ids": [
+    "qq:123456789"
+  ]
 }
 ```
 
 - `inbound_token` is the token OneBot presents when it reports a message. Replace it with a long random value. You'll use the same value in OneBot in the next section.
-- `admin_user_ids` lists the QQ IDs of Bot administrators. Replace the placeholder with your own ID so you can use commands such as `/reload`.
+- `admin_user_ids` lists the user IDs of Bot administrators. Replace the placeholder with your channel-qualified account so you can use commands such as `/reload`.
 
 > [!WARNING]
 > Keep `config/secrets.json` on the host where XiaoQing runs, and set its read permissions for the account that runs the Bot. The project's Git ignore rules cover this file. Don't bypass them and commit it.
@@ -136,41 +157,17 @@ Save both files before the first start. Restart after editing deployment setting
 
 ### AI plugin configuration
 
-You can skip this section if you only want to test `/echo`. Features that use models, including `xiaoqing_chat` and Pendo's AI parser, share one set of settings with three parts:
-
-1. `ai.providers` tells XiaoQing where the model services are.
-2. `ai.models` gives a name to each model on those services.
-3. A plugin's `ai.routes` lists the models to try, in order, for each job.
-
-This example lets `xiaoqing_chat` use DeepSeek. Put it in `config/config.json`:
+The `/echo` command works without AI credentials. Define the provider in `ai.providers` and the model in `ai.models` once. Each plugin selects a model or an ordered fallback chain from `ai.chains` through its own `ai.routes`. The following `config/config.json` excerpt shares a text model between chat and Pendo. When the profile name matches the upstream model name, `provider` is enough.
 
 ```json
 {
   "ai": {
-    "providers": {
-      "deepseek": {
-        "api_base": "https://api.deepseek.com",
-        "endpoint_path": "/chat/completions"
-      }
-    },
-    "models": {
-      "deepseek-flash": {
-        "provider": "deepseek",
-        "model": "deepseek-flash",
-        "modalities": ["text"]
-      }
-    }
+    "providers": {"deepseek": {"api_base": "https://api.deepseek.com"}},
+    "models": {"deepseek-flash": {"provider": "deepseek"}}
   },
   "plugins": {
-    "xiaoqing_chat": {
-      "ai": {
-        "routes": {
-          "chat": {
-            "models": ["deepseek-flash"]
-          }
-        }
-      }
-    }
+    "xiaoqing_chat": {"ai": {"routes": {"chat": "deepseek-flash"}}},
+    "pendo": {"ai": {"routes": {"parse": "deepseek-flash"}}}
   }
 }
 ```
@@ -207,7 +204,7 @@ Two tokens protect the two directions:
 | `inbound_token` | From OneBot to XiaoQing | Put it in OneBot's `Authorization` header when it reports events |
 | `onebot_token` | From XiaoQing to OneBot | Use the same value as OneBot |
 
-XiaoQing makes two kinds of requests to OneBot: HTTP actions, which ask OneBot to do something such as send a message, and the active WebSocket connection. Both use top-level `onebot_token` in `config/secrets.json`, whichever connection method you choose. If OneBot has Bearer authentication turned on, enter its token here. If not, leave this value as an empty string.
+XiaoQing makes two kinds of requests to OneBot: HTTP actions, which ask OneBot to do something such as send a message, and the active WebSocket connection. Both use `channels.qq.onebot_token` in `config/secrets.json`, whichever connection method you choose. If OneBot has Bearer authentication turned on, enter its token here. If not, leave this value as an empty string.
 
 When `secrets.json` is valid, an empty string means both sides have agreed to connect without a token. If the file is damaged or can't be read, XiaoQing doesn't switch to an anonymous connection. She stops using both the active WebSocket and HTTP actions.
 
@@ -228,10 +225,15 @@ These are the matching XiaoQing settings:
 
 ```json
 {
-  "enable_ws_client": false,
-  "enable_inbound_server": true,
-  "onebot_http_base": "http://127.0.0.1:11001",
-  "inbound_http_base": "http://127.0.0.1:12000"
+  "channels": {
+    "qq": {
+      "type": "onebot",
+      "enable_ws_client": false,
+      "enable_inbound_server": true,
+      "onebot_http_base": "http://127.0.0.1:11001",
+      "inbound_http_base": "http://127.0.0.1:12000"
+    }
+  }
 }
 ```
 
@@ -250,10 +252,15 @@ With this method, XiaoQing connects to OneBot. Turn on OneBot's WebSocket server
 
 ```json
 {
-  "enable_ws_client": true,
-  "enable_inbound_server": false,
-  "onebot_ws_uri": "ws://127.0.0.1:11000/ws",
-  "onebot_http_base": "http://127.0.0.1:11001"
+  "channels": {
+    "qq": {
+      "type": "onebot",
+      "enable_ws_client": true,
+      "enable_inbound_server": false,
+      "onebot_ws_uri": "ws://127.0.0.1:11000/ws",
+      "onebot_http_base": "http://127.0.0.1:11001"
+    }
+  }
 }
 ```
 
@@ -275,11 +282,11 @@ python main.py
 By default, logs go to the console and to `logs/xiaoqing.log`. With passive inbound, a successful startup includes lines like these. Your times, directory, versions, and number of plugins will be different:
 
 ```text
-2026-11-30 09:00:00 [INFO] [-] core.config: config.loaded config_status=valid secrets_status=valid
-2026-11-30 09:00:00 [INFO] [-] core.log: 日志系统初始化完成 level=INFO dir=<runtime directory>/logs keep_days=5
-2026-11-30 09:00:03 [INFO] [-] core.plugin_manager: plugin.loaded plugin=echo version=0.2.0
+2026-11-30 09:00:00 [INFO] [-] core.app.config: config.loaded config_status=valid secrets_status=valid
+2026-11-30 09:00:00 [INFO] [-] core.shared.log: 日志系统初始化完成 level=INFO dir=<runtime directory>/logs keep_days=5
+2026-11-30 09:00:03 [INFO] [-] core.runtime.plugin_manager: plugin.loaded plugin=echo version=0.2.0
 2026-11-30 09:00:07 [INFO] [-] plugins.pendo.web.server: web.started host="<9ch #919e9389>" port=12001
-2026-11-30 09:00:17 [INFO] [-] core.server: inbound.listening port=12000 http=true ws=true
+2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000 http=true ws=true
 ```
 
 Check the logs in this order:
@@ -403,7 +410,7 @@ python scripts/run_core_pressure.py
 2. `config.source.missing source=config` means there is no `config/config.json` in the runtime directory. Copy it from `.example` as described above.
 3. `config.source.invalid source=config` means the configuration isn't valid. If the line includes `error.lineno` and `error.colno`, fix the JSON at that line and column. If it includes `field_errors`, check each `config.field.invalid` line that follows. `field` gives the path to the problem, and `error_type` tells you what kind of error it is.
 4. With inbound turned on, check for an empty `inbound_token`, a missing or invalid `secrets.json`, or an inbound port that's already in use. Any one of these prevents XiaoQing from starting.
-5. The last line, `process.failed`, shows why the process exited. If `error.at` points to `core/log.py`, check that XiaoQing can create and write to `logs/` in the runtime directory.
+5. The last line, `process.failed`, shows why the process exited. If `error.at` points to `core/shared/log.py`, check that XiaoQing can create and write to `logs/` in the runtime directory.
 6. The Windows monitor keeps restarting the Bot, waiting longer each time. After fixing the configuration, wait for the next attempt or restart manually using the steps above.
 
 See [no valid configuration at startup](06-configuration.md#no-valid-configuration-at-startup) for details about these log events.
@@ -447,7 +454,7 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 
 ### AI plugin calls fail
 
-1. Make sure the names in `config.ai.providers`, `config.ai.models`, and the plugin's route match.
+1. Make sure the names in `config.ai.providers`, `config.ai.models`, `config.ai.chains`, and the plugin's route match.
 2. Check `secrets.ai.providers.<provider>.api_key`.
 3. Check your proxy, network, quota, and model provider's status.
 4. In the plugin logs, find the route, profile, and `reason_code` in `public_error`. The `reason_code` tells you what kind of model-service error occurred, so you can find the request that failed.

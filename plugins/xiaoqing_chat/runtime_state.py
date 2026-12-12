@@ -6,6 +6,7 @@ import asyncio
 import re
 import time
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -20,8 +21,8 @@ from .generation_limiter import GenerationLimiter
 from .life.daily_life import DailyLifeStore
 from .life.proactive_state import ProactiveStateStore
 from .life.push_log import PushLogStore
-from .media_registry import MediaRegistryStore
-from .memory.memory import MemoryStore
+from .media_registry import MediaRegistryStore, current_media_store
+from .memory.memory import MemoryStore, StoredMessage
 from .memory.memory_db import MemoryDB
 
 
@@ -84,10 +85,10 @@ class ChatRuntimeState:
         "_accepting_background_tasks",
     )
 
-    def __init__(self) -> None:
+    def __init__(self, media_store: MediaRegistryStore | None = None) -> None:
         self.memory_store     = MemoryStore()
         self.memory_db        = MemoryDB()
-        self.media_store      = MediaRegistryStore()
+        self.media_store      = media_store or MediaRegistryStore()
         self.bw_expr_store    = ExpressionStore()
         self.bw_tracker_store = ReflectTrackerStore()
         self.bw_recorder      = MessageRecorder()
@@ -116,11 +117,7 @@ class ChatRuntimeState:
         return cached
 
     def set_runtime(
-        self,
-        config_key: str,
-        runtime: ChatRuntime,
-        mtime: tuple[int, int],
-        revision: int,
+        self, config_key: str, runtime: ChatRuntime, mtime: tuple[int, int], revision: int
     ) -> None:
         self._runtime_cache[config_key] = CachedRuntime(runtime, mtime, revision)
         self._runtime_cache.move_to_end(config_key)
@@ -295,12 +292,7 @@ class ChatRuntimeState:
                 return False
         return True
 
-    def add_bg_task(
-        self,
-        task: asyncio.Task[Any],
-        *,
-        key: str | None = None,
-    ) -> bool:
+    def add_bg_task(self, task: asyncio.Task[Any], *, key: str | None = None) -> bool:
         normalized_key = str(key or "").strip()
         if not self.can_add_bg_task(key=normalized_key or None):
             return False
@@ -383,10 +375,7 @@ class ChatRuntimeState:
             self._active_provider_by_chat.popitem(last=False)
 
     def resolve_provider_name(
-        self,
-        chat_id: str | None,
-        provider_names: list[str] | tuple[str, ...],
-        default_name: str,
+        self, chat_id: str | None, provider_names: list[str] | tuple[str, ...], default_name: str
     ) -> str:
         """按会话、全局、配置默认值的顺序解析服务商，并清理过期覆盖项。"""
 
@@ -417,7 +406,7 @@ _global_state: ChatRuntimeState | None = None
 def get_state() -> ChatRuntimeState:
     global _global_state
     if _global_state is None:
-        _global_state = ChatRuntimeState()
+        _global_state = ChatRuntimeState(current_media_store())
     return _global_state
 
 
@@ -445,3 +434,42 @@ def bound_state(context) -> ChatRuntimeState:
 def reset_global_state() -> None:
     global _global_state
     _global_state = None
+    current_media_store.cache_clear()
+
+
+def allocate_local_id(chat_id: str) -> str:
+    n = get_state().fetch_and_increment_local_id(chat_id)
+    return f"m{n}"
+
+
+# 回复离要接的那句有多远（按群里能看到的条数，含小青自己和其他插件的发言）。要接的那句还在
+# 最近 5 条里就直接回；再往上就引用原消息，大家知道她在接哪句；超出最近 15 条才算太远，不再接。
+DIRECT_REPLY_RECENT_MESSAGES = 5
+MAX_REPLY_RECENT_MESSAGES    = 15
+
+
+def split_history_at(
+    chat_id: str, local_id: str
+) -> tuple[list[StoredMessage], list[StoredMessage]] | None:
+    """近期历史在 ``local_id`` 处分成两段：到这条为止（含）和它之后；已不在近期历史里时返回 None。"""
+
+    history = list(get_state().memory_store.get(chat_id))
+    for index in range(len(history) - 1, -1, -1):
+        if history[index].local_id == local_id:
+            return history[: index + 1], history[index + 1 :]
+    return None
+
+
+def stale_reason(after: Sequence[StoredMessage]) -> str:
+    """按保留条数判断回复目标是否仍在当前会话窗口内。"""
+
+    if len(after) >= MAX_REPLY_RECENT_MESSAGES:
+        return "too_far"
+    return ""
+
+
+def reply_is_stale(chat_id: str, local_id: str) -> bool:
+    """要接的那句已经找不到，或之后的消息让这轮回复作废（见 :func:`stale_reason`）。"""
+
+    split = split_history_at(chat_id, local_id)
+    return split is None or bool(stale_reason(split[1]))

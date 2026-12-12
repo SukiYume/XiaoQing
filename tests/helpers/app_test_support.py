@@ -14,21 +14,19 @@ from typing import Any
 import pytest
 
 from core.app import XiaoQingApp
-from core.app_scheduling import AppSchedulingMixin, ScheduledSettlements
-from core.interfaces import DeliveryTarget, PluginPrincipal
-from core.log import LoggingSettings, setup_logging
-from core.onebot import OneBotActionOutcomeUnknown as OneBotActionOutcomeUnknown
-from core.plugin_manager import LoadedPlugin
-from tests.helpers.command_catalog_test_support import shipped_commands
-from tests.helpers.paths import REPOSITORY_ROOT
+from core.app.scheduling import AppSchedulingMixin, ScheduledSettlements
+from core.channels.onebot.transport import OneBotActionOutcomeUnknown as OneBotActionOutcomeUnknown
+from core.runtime.identity import AppIdentityService
+from core.runtime.plugin_manager import LoadedPlugin
+from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
+from core.shared.log import LoggingSettings, setup_logging
+from tests.helpers import REPOSITORY_ROOT, declared_files
 from tests.helpers.plugin_manager_test_support import (
-    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
-)
-from tests.helpers.plugin_manager_test_support import (
+    PROBE,
     detach_repository_plugin_modules,
     load_plugin,
+    shipped_commands,
 )
-from tests.helpers.plugin_probe import PROBE
 
 
 @pytest.fixture
@@ -38,19 +36,26 @@ def temp_app_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config_dir.mkdir()
 
     config = {
-        "bot_name"             : "小青",
-        "command_prefixes"     : ["/"],
-        "onebot_http_base"     : "",
-        "enable_ws_client"     : False,
-        "enable_inbound_server": False,
-        "max_concurrency"      : 5,
-        "session_timeout"      : 300,
-        "timezone"             : "Asia/Shanghai",
-        "default_group_ids"    : [],
-        "admin_user_ids"       : [],
-        "plugins"              : {},
+        "channels": {
+            "qq": {
+                "type"                 : "onebot",
+                "enable_ws_client"     : False,
+                "enable_inbound_server": False,
+                "default_group_ids"    : [],
+            }
+        },
+        "bot_name"        : "小青",
+        "command_prefixes": ["/"],
+        "max_concurrency" : 5,
+        "session_timeout" : 300,
+        "timezone"        : "Asia/Shanghai",
+        "admin_user_ids"  : [],
+        "plugins"         : {},
     }
-    secrets = {"admin_user_ids": [12345, 67890], "onebot_token": "", "inbound_token": ""}
+    secrets = {
+        "admin_user_ids": ["qq:12345", "qq:67890"],
+        "channels"      : {"qq": {"onebot_token": "", "inbound_token": ""}},
+    }
     for filename, data in (("config.json", config), ("secrets.json", secrets)):
         (config_dir / filename).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (tmp_path / "plugins").mkdir()
@@ -146,7 +151,7 @@ class LoggedLines:
             match
             for match in matches
             if match is not None
-            and match.group("logger") != "core.log"
+            and match.group("logger") != "core.shared.log"
             and text in match.group("message")
         ]
 
@@ -182,6 +187,14 @@ def update_settings_file(path: Path, updates: Mapping[str, Any]) -> None:
 
 def set_app_config(app: XiaoQingApp, **updates: Any) -> None:
     config = dict(app.config_manager.config)
+    if "default_group_ids" in updates:
+        config["channels"] = {
+            **config["channels"],
+            "qq": {
+                **config["channels"]["qq"],
+                "default_group_ids": updates.pop("default_group_ids"),
+            },
+        }
     config.update(updates)
     app.config_manager._replace_snapshot(config, app.config_manager._secrets)
 
@@ -196,6 +209,8 @@ def plugin_context_for(
     manifest_capabilities: frozenset[str] = frozenset(),
     uses_services: frozenset[str]         = frozenset(),
 ):
+    if principal is not None and user_id is None and group_id is None:
+        user_id, group_id = principal.user_id, principal.group_id
     plugin_dir = app.root / "plugins" / plugin_name
     data_dir   = app.root / "data" / plugin_name
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -214,10 +229,7 @@ def plugin_context_for(
 
 
 def command_declaration(
-    trigger: str,
-    *,
-    contexts: tuple[str, ...] = ("private", "group"),
-    permission: str           = "public",
+    trigger: str, *, contexts: tuple[str, ...] = ("private", "group"), permission: str = "public"
 ) -> dict[str, Any]:
     """``plugin.json`` 里的一条命令声明；命令名、触发词和帮助都取最简值。"""
 
@@ -230,26 +242,8 @@ def command_declaration(
     }
 
 
-def service_declaration(
-    name: str,
-    callback: str,
-    callers: tuple[str, ...],
-    *,
-    required_capability: str | None = None,
-) -> dict[str, Any]:
-    """``plugin.json`` 里导出的一项插件服务；``callers`` 必须是 Core 为该服务固定的调用方。"""
-
-    declaration: dict[str, Any] = {"name": name, "callback": callback, "callers": list(callers)}
-    if required_capability is not None:
-        declaration["required_capability"] = required_capability
-    return declaration
-
-
 async def load_test_plugin(
-    app: XiaoQingApp,
-    name: str,
-    source: str,
-    **manifest: Any,
+    app: XiaoQingApp, name: str, source: str, **manifest: Any
 ) -> LoadedPlugin:
     """写入测试插件并经应用的真实插件管理器加载。"""
 
@@ -266,14 +260,13 @@ def app_with_plugin_commands(root: Path, plugin: str, handler: Any) -> XiaoQingA
 
 
 async def load_shipped_plugin(app: XiaoQingApp, name: str) -> LoadedPlugin:
-    """把仓库里随发行版提供的插件整个复制进 ``app.plugins_dir``，经同一条真实路径加载。"""
-
+    """用发行清单在隔离目录构建插件，调用正式加载入口。"""
     plugin_dir = app.plugins_dir / name
-    shutil.copytree(
-        REPOSITORY_ROOT / "plugins" / name,
-        plugin_dir,
-        ignore=shutil.ignore_patterns("__pycache__"),
-    )
+    plugin_dir.mkdir()
+    for path in declared_files(name):
+        destination = plugin_dir / path.relative_to("plugins", name)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPOSITORY_ROOT / path, destination)
     detach_repository_plugin_modules(app.plugin_manager, name)
     await app.plugin_manager.load_plugin(plugin_dir)
     loaded = app.plugin_manager.get(name)
@@ -287,7 +280,7 @@ async def handle(request, _context):
 """
 
 _ECHO_COMMAND_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
+from tests.helpers.plugin_manager_test_support import PROBE
 
 async def handle(request, _context):
     PROBE.log("echo").append(request.event)
@@ -304,32 +297,24 @@ async def load_text_command_plugin(app: XiaoQingApp) -> list[dict[str, Any]]:
     return PROBE.log("echo")
 
 
-def user_principal(
-    app: XiaoQingApp,
-    user_id: int,
-    group_id: int | None = None,
-    role: str            = "",
-):
+def user_principal(app: XiaoQingApp, user_id: int, group_id: int | None = None, role: str = ""):
     """按真实入口给某个发送者签发身份：不给 ``group_id`` 是私聊，``role`` 是群内角色。"""
 
     sender = {"user_id": user_id, **({"role": role} if role else {})}
     return app.identity_service.issue_user_principal(
-        {"sender": sender},
-        user_id    = user_id,
-        group_id   = group_id,
-        is_private = group_id is None,
+        {"sender": sender}, user_id=user_id, group_id=group_id, is_private=group_id is None
     )
 
 
 def schedule_delivery_app(module: Any, context: Any, send: Any) -> AppSchedulingMixin:
     """真实调度结算绑定本次插件上下文，传输由调用方提供。"""
     app                       = AppSchedulingMixin()
+    app.identity_service      = AppIdentityService()
     app.scheduled_settlements = ScheduledSettlements(context.data_dir)
     app.plugin_manager        = SimpleNamespace(
         get=lambda _: SimpleNamespace(module=module), build_context=lambda *args, **kwargs: context
     )
-    app._send_action       = send
-    app._tag_action_source = XiaoQingApp._tag_action_source
+    app._send_action = send
     return app
 
 
@@ -342,3 +327,23 @@ async def run_targeted_schedule(module: Any, handler: Any, context: Any) -> None
     )
     name = module.__name__.split(".")[-2]
     await app._deliver_schedule_result(await handler(context), name, principal, "scheduled-test")
+
+
+def attach_test_channel(app):
+    """安装真实的通道适配器。测试自行提供要验证的套接字或 HTTP 传输。"""
+    from core.channels.onebot.adapter import Adapter
+
+    adapter = Adapter(
+        "qq",
+        app.config["channels"]["qq"],
+        app.config_manager.channel_credentials.get("qq", {}),
+        app.channel_runtime(app.http_session),
+    )
+    app.channel_manager.adapters["qq"] = adapter
+    app.channel_manager.accepting      = True
+    return adapter
+
+
+@pytest.fixture
+async def app(temp_app_root):
+    return XiaoQingApp(temp_app_root)

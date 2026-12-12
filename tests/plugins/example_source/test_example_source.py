@@ -12,24 +12,16 @@ import shutil
 import time
 from pathlib import Path
 
-import pytest
-
-import tests.helpers.app_test_support as _fixture_support
-from core.interfaces import ForgetOutcome
+from core.sdk.interfaces import ForgetOutcome
 from plugins.xiaoqing_companion import ledger
+from tests.helpers import REPOSITORY_ROOT, private_scope
 from tests.helpers.app_test_support import (
     XiaoQingApp,
     detach_repository_plugin_modules,
     load_shipped_plugin,
     set_app_config,
 )
-from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.xiaoqing_agent_test_support import run_unattended_schedule
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
-)
 
 ME, FRIEND = 10001, 10002
 
@@ -43,7 +35,7 @@ async def _app(temp_app_root: Path) -> XiaoQingApp:
         app,
         enable_plugin_schedules = False,
         plugins                 = {
-            "xiaoqing_companion": {"default_on": [f"u{FRIEND}"]},
+            "xiaoqing_companion": {"default_on": [private_scope(FRIEND)]},
             "xiaoqing_agent"    : {"enabled": True, "use_memory": False},
         },
     )
@@ -79,14 +71,13 @@ def _inbox(app: XiaoQingApp, scope: str) -> list[dict]:
     return list(ledger.read(directory, scope, time.time())["inbox"])
 
 
-@pytest.mark.asyncio
 async def test_a_relayed_note_reaches_the_ledger_and_is_forgotten_with_the_person(
-    temp_app_root: Path,
-) -> None:
+    temp_app_root,
+):
     app = await _app(temp_app_root)
     try:
         assert "她会找机会跟他说" in await _say(app, f"/relay send {FRIEND} 明天组会改到十点", ME)
-        (offer,) = _inbox(app, f"u{FRIEND}")
+        (offer,) = _inbox(app, private_scope(FRIEND))
         assert (offer["source"], offer["kind"], offer["detail"]) == (
             "example_source",
             "relay.note",
@@ -97,18 +88,17 @@ async def test_a_relayed_note_reaches_the_ledger_and_is_forgotten_with_the_perso
         assert "用法" in await _say(app, "/relay send 0123 你好", ME)
 
         # Core 忘掉这个人时（/xc 重置 走的就是这里），示例插件和账本里他的都清掉
-        assert await app.plugin_context.forget_scope(f"u{FRIEND}") == ForgetOutcome()
+        assert await app.plugin_context.forget_scope(private_scope(FRIEND)) == ForgetOutcome()
         assert "还没有人托她带话" in await _say(app, "/relay list", FRIEND)
-        assert _inbox(app, f"u{FRIEND}") == []
+        assert _inbox(app, private_scope(FRIEND)) == []
         assert "收到" in await _say(app, "/relay list", ME), "别人的不动"
     finally:
         await app.scheduler.shutdown_async()
 
 
-@pytest.mark.asyncio
 async def test_its_send_command_waits_for_the_owner_when_nobody_is_there(
-    temp_app_root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+    temp_app_root, monkeypatch
+):
     app = await _app(temp_app_root)
     try:
         held = await run_unattended_schedule(
@@ -121,6 +111,6 @@ async def test_its_send_command_waits_for_the_owner_when_nobody_is_there(
             "send",
             "example_source.relay.send",
         )
-        assert _inbox(app, f"u{FRIEND}") == [], "没人在场时没有递出去"
+        assert _inbox(app, private_scope(FRIEND)) == [], "没人在场时没有递出去"
     finally:
         await app.scheduler.shutdown_async()

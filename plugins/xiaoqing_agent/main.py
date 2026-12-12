@@ -13,11 +13,13 @@ import time
 from dataclasses import asdict
 from typing import Any
 
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest, sender_display_name
-from core.plugin_base import Segments, segments
-from core.router import resolve_context_command_invocation
+from core.sdk.capabilities import service_text
+from core.sdk.delivery import CommandOutcome, CommandState, command_result
+from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
+from core.sdk.message import PluginRequest, sender_display_name
+from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import resolve_context_command_invocation
+from core.shared.log import LogEvent
 
 from .config import AgentConfig, load_agent_config
 from .delivery import deliver_outcome
@@ -116,7 +118,7 @@ def _stopped_text(stopped: list[AgentTask] | str, *, empty: str) -> str:
 def _actor(context: Any, chat: ChatRef) -> Actor:
     """这一轮说话的人；Bot 管理员身份由 Core 按当前配置签发。"""
 
-    return Actor(chat.user_id, admin=bool(getattr(context.capabilities, "is_bot_admin", False)))
+    return Actor(chat.owner, admin=bool(getattr(context.capabilities, "is_bot_admin", False)))
 
 
 async def _start_and_wait(
@@ -247,7 +249,7 @@ async def _triage(
     running = runtime.running_in(chat)
     started = time.perf_counter()
     session = await runtime.sessions.load(chat, idle_seconds=config.session_idle_minutes * 60)
-    pending  = await runtime.approvals.pending(chat.user_id, time.time()) if chat.is_private else []
+    pending  = await runtime.approvals.pending(chat.owner, time.time()) if chat.is_private else []
     decision = await triage_turn(
         context,
         bot_name = str(turn.get("bot_name") or "") or configured_bot_name(context),
@@ -296,7 +298,7 @@ async def _act(
             segments(
                 "好，停下了。"
                 if isinstance(stopped, list) and stopped
-                else _stopped_text(stopped, empty="现在没有在跑的任务。"),
+                else _stopped_text(stopped, empty="现在没有在跑的任务。")
             )
         )
     if decision.action == "update":
@@ -340,8 +342,11 @@ async def report_delivery(report: dict[str, Any], context: PluginContextProtocol
 
     runtime   = context.state.get(_RUNTIME_KEY)
     delivered = report.get("delivered")
-    if isinstance(runtime, AgentRuntime) and (delivered is None or isinstance(delivered, bool)):
-        await runtime.report_delivery(str(report.get("task_id") or ""), delivered)
+    if delivered is not None and type(delivered) is not bool:
+        raise TypeError("invalid delivery result")
+    task_id = service_text(report, "task_id")
+    if isinstance(runtime, AgentRuntime):
+        await runtime.report_delivery(task_id, delivered)
 
 
 async def schedules(
@@ -415,8 +420,8 @@ async def run_schedule(
 # ──────────────────── 他本人的：/companion status 与 Pendo Web ────────────────────
 
 
-def _owner(context: Any) -> int:
-    """Core 这一次签发的主体是不是他本人当面的私聊主体；是就返回他的 QQ 号。
+def _owner(context: PluginContextProtocol) -> str:
+    """校验 Core 签发的当面私聊主体，返回其生效的所有者标识。
 
     所有者服务和 /agent approve、reject 共用此校验，操作人须以本人身份当面私聊。
     """
@@ -424,7 +429,7 @@ def _owner(context: Any) -> int:
     principal = context.principal
     if principal.kind != "user" or not principal.is_private or principal.unattended:
         raise PermissionError("agent owner services need the owner in person in private chat")
-    return int(principal.user_id)
+    return principal.person_id
 
 
 async def overview(
@@ -439,8 +444,9 @@ async def overview(
     owner = _owner(context)
     if not load_agent_config(context).enabled:
         return None
-    runtime   = get_runtime(context)
-    chat      = ChatRef(owner, None)
+    runtime = get_runtime(context)
+    assert context.principal.user_id is not None
+    chat      = ChatRef(context.principal.user_id, None)
     zone      = configured_zone(context)
     service   = getattr(context.capabilities, "user_schedules", None)
     schedules = await service.entries() if service is not None else []
@@ -500,7 +506,10 @@ async def summary(payload: dict[str, Any], context: PluginContextProtocol) -> di
         return None
     service   = getattr(context.capabilities, "user_schedules", None)
     schedules = await service.entries() if service is not None else []
-    approvals = await get_runtime(context).approvals.pending(int(principal.user_id), time.time())
+    approvals = await get_runtime(context).approvals.pending(
+        principal.person_id,
+        time.time(),
+    )
     return {"schedules": len(schedules), "approvals": len(approvals)}
 
 
@@ -519,7 +528,9 @@ async def decide_approval(
     runtime = get_runtime(context)
     if not (config.enabled and runtime.accepting):
         return {"error": "agent 没有开启或正在关闭。"}
-    approval_id, approve = str(payload["id"]), payload["approve"] is True
+    approval_id, approve = service_text(payload, "id"), payload.get("approve")
+    if type(approve) is not bool:
+        raise TypeError("approve must be True or False")
     try:
         result = await runtime.decide_in_person(
             context,
@@ -545,13 +556,13 @@ async def cancel_schedule(
     if service is None:
         return {"cancelled": False}
     approvals = get_runtime(context).approvals
-    return {"cancelled": await cancel_own(service, approvals, owner, str(payload["id"]))}
+    return {"cancelled": await cancel_own(service, approvals, owner, service_text(payload, "id"))}
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:
     """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：agent 为这个会话记下的一切都删掉。
 
-    私聊（``u<QQ号>``）和群（``g<群号>``）都是：在跑的任务停下，任务记录、执行记录、办事会话和工作目录
+    私聊（``私聊范围``）和群（``群聊范围``）都是：在跑的任务停下，任务记录、执行记录、办事会话和工作目录
     整份删掉；私聊还删掉这个人的待批准项、墓碑和免问清单。见 ``AgentRuntime.forget_scope``。他的定时
     任务在 Core 的日程表里，由 Core 删。
     """
@@ -576,24 +587,26 @@ def _route(args: str, context: Any, depth: int = 1) -> tuple[str, str]:
     return words[depth - 1].casefold(), (rest[depth].strip() if len(rest) > depth else "")
 
 
-async def _schedule_command(context: Any, runtime: AgentRuntime, chat: ChatRef, args: str) -> str:
+async def _schedule_command(
+    context: Any, runtime: AgentRuntime, chat: ChatRef, args: str
+) -> CommandOutcome:
     """``/agent schedule``：列出本人的定时任务和等他点头的事；``cancel <编号>`` 取消一条。"""
 
     service = getattr(context.capabilities, "user_schedules", None)
     if service is None or not chat.is_private:
-        return "定时任务只在私聊里看和取消。"
+        return CommandOutcome("error", result_text="定时任务只在私聊里看和取消。")
     action, target = _route(args, context, depth=2)
     if action == "cancel":
         if not target or len(target.split()) > 1:
-            return "用法: /agent schedule cancel <编号>"
-        if not await cancel_own(service, runtime.approvals, chat.user_id, target):
-            return f"你没有编号为 {target} 的定时任务。"
-        return f"取消了定时任务 [{target}]。"
+            return CommandOutcome("error", result_text="用法: /agent schedule cancel <编号>")
+        if not await cancel_own(service, runtime.approvals, chat.owner, target):
+            return CommandOutcome("error", result_text=f"你没有编号为 {target} 的定时任务。")
+        return CommandOutcome("completed", result_text=f"取消了定时任务 [{target}]。")
     if action:
-        return "用法: /agent schedule [cancel <编号>]"
+        return CommandOutcome("error", result_text="用法: /agent schedule [cancel <编号>]")
     zone    = configured_zone(context)
     entries = await service.entries()
-    pending = await runtime.approvals.pending(chat.user_id, time.time())
+    pending = await runtime.approvals.pending(chat.owner, time.time())
     blocks  = [
         "你排着的定时任务：\n" + "\n".join(describe(entry, zone) for entry in entries)
         if entries
@@ -601,10 +614,12 @@ async def _schedule_command(context: Any, runtime: AgentRuntime, chat: ChatRef, 
     ]
     if pending:
         blocks.append("等你点头的事：\n" + "\n".join(item.what for item in pending))
-    return "\n\n".join(blocks)
+    return CommandOutcome("completed", result_text="\n\n".join(blocks))
 
 
-async def _answer_command(context: Any, runtime: AgentRuntime, approve: bool, target: str) -> str:
+async def _answer_command(
+    context: Any, runtime: AgentRuntime, approve: bool, target: str
+) -> CommandOutcome:
     """``/agent approve|reject <编号>``：他本人在私聊里明确同意或不要一条待批准项，不经过模型。
 
     和 Pendo Web 上的按钮走同一处（``decide_in_person``）：只取他自己的、还有效的，至多执行一次。
@@ -612,11 +627,11 @@ async def _answer_command(context: Any, runtime: AgentRuntime, approve: bool, ta
 
     verb = "approve" if approve else "reject"
     if not target or len(target.split()) > 1:
-        return f"用法: /agent {verb} <编号>"
+        return CommandOutcome("error", result_text=f"用法: /agent {verb} <编号>")
     _owner(context)
     config = load_agent_config(context)
     if not config.enabled:
-        return _DISABLED_TIP
+        return CommandOutcome("error", result_text=_DISABLED_TIP)
     approval_id = target.strip("[]")
     try:
         result = await runtime.decide_in_person(
@@ -628,14 +643,20 @@ async def _answer_command(context: Any, runtime: AgentRuntime, approve: bool, ta
             request_text = f"/agent {verb} {approval_id}",
         )
     except ToolError as exc:
-        return str(exc)
+        return CommandOutcome("error", result_text=str(exc))
     log.info(LogEvent("approval.decided", via="command", approve=approve, state=result.state))
-    return result.content
+    states: dict[str, CommandState] = {
+        "ok"      : "completed",
+        "error"   : "error",
+        "accepted": "accepted",
+        "blocked" : "unknown",
+    }
+    return CommandOutcome(states[result.state], result_text=result.content)
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     if request.user_id is None:
-        return segments("无法确定当前会话。")
+        return command_result("无法确定当前会话。", "error")
     chat    = ChatRef(request.user_id, request.group_id)
     runtime = get_runtime(context)
     action, rest = _route(request.args, context)
@@ -647,22 +668,25 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return segments(runtime.status_text(chat, rest, _actor(context, chat)))
     if action == "stop":
         if len(rest.split()) > 1:
-            return segments("用法: /agent stop [任务ID|all]")
+            return command_result("用法: /agent stop [任务ID|all]", "error")
         stopped = await runtime.stop(chat, rest, _actor(context, chat))
-        return segments(_stopped_text(stopped, empty="没有可以停止的任务。"))
+        return command_result(
+            _stopped_text(stopped, empty="没有可以停止的任务。"),
+            "completed" if stopped else "error",
+        )
     if action == "history":
         if rest:
             return segments("用法: /agent history")
         return segments(await runtime.history_text(chat))
     if action == "new":
         if rest:
-            return segments("用法: /agent new")
+            return command_result("用法: /agent new", "error")
         await runtime.sessions.clear(chat)
-        return segments("好，前面办过的事先放下，下一件从头开始。")
+        return command_result("好，前面办过的事先放下，下一件从头开始。")
     if action == "schedule":
-        return segments(await _schedule_command(context, runtime, chat, request.args))
+        return (await _schedule_command(context, runtime, chat, request.args)).segments()
     if action in {"approve", "reject"}:
-        return segments(await _answer_command(context, runtime, action == "approve", rest))
+        return (await _answer_command(context, runtime, action == "approve", rest)).segments()
     if action == "result":
         if not rest or len(rest.split()) > 1:
             return segments("用法: /agent result <任务ID>")
@@ -670,10 +694,10 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return segments(result) if isinstance(result, str) else result
     if action == "run":
         if not rest:
-            return segments("用法: /agent run <任务>")
+            return command_result("用法: /agent run <任务>", "error")
         config = load_agent_config(context)
         if not config.enabled:
-            return segments(_DISABLED_TIP)
+            return command_result(_DISABLED_TIP, "error")
         message, task = await _start_and_wait(
             context,
             config,
@@ -683,5 +707,13 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             source       = "command",
             sender       = sender_display_name(request.event.get("sender")),
         )
-        return runtime.command_reply(task, message) if task is not None else message
-    return segments(f"未知子命令: {action}\n\n{HELP_TEXT}")
+        return (
+            runtime.command_reply(task, message)
+            if task is not None
+            else command_result(message, "error")
+        )
+    return command_result(f"未知子命令: {action}\n\n{HELP_TEXT}", "error")
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    return get_runtime(context).migrate_owner(migration)

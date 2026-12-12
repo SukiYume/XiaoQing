@@ -19,9 +19,10 @@ from ..message_parts import normalize_message_parts
 from .emoji_library import EmojiLibraryEntry, load_emoji_library, resolve_emoji_file_path
 from .markers import build_marker, split_visible_text
 from .models import SUPPORTED_IMAGE_SUFFIXES
-from .qq_face_catalog import QQFaceEntry, load_qq_face_catalog
+from .sticker_catalog import BuiltinEntry, load_builtin_catalog
+from .stickers import supports_builtin
 
-MediaMarkerKind = Literal["emoji", "qq_face", "image"]
+MediaMarkerKind = Literal["emoji", "builtin_sticker", "image"]
 T               = TypeVar("T")
 
 # 提示词要求描述不超过 OUTBOUND_HINT_MAX_CHARS 字，候选名也按这个长度生成；解析端放宽到
@@ -29,15 +30,15 @@ T               = TypeVar("T")
 OUTBOUND_HINT_MAX_CHARS    = 12
 _OUTBOUND_HINT_PARSE_CHARS = 40
 _OUTBOUND_MARKER_RE        = re.compile(
-    rf"\[想发(表情|QQ表情|图片)[:：]([^\]\n]{{1,{_OUTBOUND_HINT_PARSE_CHARS}}})\]"
+    rf"\[想发(表情|内置表情|图片)[:：]([^\]\n]{{1,{_OUTBOUND_HINT_PARSE_CHARS}}})\]"
 )
 _OUTBOUND_MARKER_RESIDUE_RE = re.compile(r"\[想发[^\]\n]*(?:\]|$)")
-_RENDERED_OUTBOUND_MARKER_RE = re.compile(r"\[(表情包|QQ表情|图片)[:：]([^\]\n]{1,80})\]")
+_RENDERED_OUTBOUND_MARKER_RE = re.compile(r"\[(表情包|内置表情|图片)[:：]([^\]\n]{1,80})\]")
 _TOKEN_PATTERN = r"[\u4e00-\u9fff]{1,4}|[a-z0-9_]+"
 _MARKER_KIND_BY_LABEL: dict[str, MediaMarkerKind] = {
     "表情"  : "emoji",
     "表情包" : "emoji",
-    "QQ表情": "qq_face",
+    "内置表情": "builtin_sticker",
     "图片"  : "image",
 }
 
@@ -63,7 +64,7 @@ class ResolvedMarker:
     kind    : MediaMarkerKind
     hint    : str
     raw_span: tuple[int, int]
-    entry   : EmojiLibraryEntry | QQFaceEntry | ImageLibraryEntry
+    entry   : EmojiLibraryEntry | BuiltinEntry | ImageLibraryEntry
     marker  : str
     mode    : str = "text_with_media"
 
@@ -108,13 +109,6 @@ def strip_outbound_marker_residue(text: str) -> str:
     cleaned = _OUTBOUND_MARKER_RESIDUE_RE.sub("", str(text or ""))
     cleaned = _RENDERED_OUTBOUND_MARKER_RE.sub("", cleaned)
     return _clean_stripped_text(cleaned)
-
-
-def text_without_outbound_marker(text: str) -> str:
-    parsed = parse_marker(text)
-    if parsed is not None:
-        return strip_outbound_marker_residue(strip_marker(text, parsed.raw_span))
-    return strip_outbound_marker_residue(text)
 
 
 def tokenize_media_text(value: str, *, pattern: str = _TOKEN_PATTERN) -> list[str]:
@@ -177,10 +171,7 @@ _HINT_FILLER_CHARS = frozenset("的了着一个张只是在把那这些们和很
 
 
 def _best_character_overlap(
-    candidates: Sequence[T],
-    compact_hint: str,
-    *,
-    key_fn: Callable[[T], Sequence[Any]],
+    candidates: Sequence[T], compact_hint: str, *, key_fn: Callable[[T], Sequence[Any]]
 ) -> T | None:
     """词块对不上时按实义字重合挑选，“瘫着的猫”能找到画着猫的素材，“笑脸”能找到微笑。
 
@@ -270,10 +261,7 @@ def _image_entry_key(entry: ImageLibraryEntry) -> str:
 
 
 def _collect_history_image_entries(
-    history: Sequence[Any],
-    *,
-    data_root: Path,
-    media_store: MediaRegistryStore | None,
+    history: Sequence[Any], *, data_root: Path, media_store: MediaRegistryStore | None
 ) -> list[ImageLibraryEntry]:
     seen_keys: set[str]                = set()
     entries  : list[ImageLibraryEntry] = []
@@ -313,12 +301,7 @@ def _merge_candidate_entries(*entry_groups: Sequence[ImageLibraryEntry]) -> list
 
 
 async def _resolve_emoji_marker(
-    parsed: ParsedMarker,
-    *,
-    context,
-    runtime,
-    chat_id: str,
-    strict: bool = False,
+    parsed: ParsedMarker, *, context, runtime, chat_id: str, strict: bool = False
 ) -> ResolvedMarker | None:
     entries = await load_emoji_library(context, runtime, chat_id=chat_id)
     entry = find_candidate_by_hint(
@@ -344,10 +327,12 @@ async def _resolve_emoji_marker(
     )
 
 
-async def _resolve_qq_face_marker(
+async def _resolve_builtin_marker(
     parsed: ParsedMarker, *, context, strict: bool = False
 ) -> ResolvedMarker | None:
-    entries = await load_qq_face_catalog(context)
+    if not supports_builtin(context):
+        return None
+    entries = await load_builtin_catalog(context)
     entry   = find_candidate_by_hint(
         entries,
         parsed.hint,
@@ -357,7 +342,7 @@ async def _resolve_qq_face_marker(
     if entry is None:
         return None
     return ResolvedMarker(
-        kind     = "qq_face",
+        kind     = "builtin_sticker",
         hint     = parsed.hint,
         raw_span = parsed.raw_span,
         entry    = entry,
@@ -376,9 +361,7 @@ async def _resolve_image_marker(
     entries = _merge_candidate_entries(
         _collect_library_image_entries(context, media_store=media_store),
         _collect_history_image_entries(
-            history or (),
-            data_root   = Path(context.data_dir),
-            media_store = media_store,
+            history or (), data_root=Path(context.data_dir), media_store=media_store
         ),
     )
     entry = find_candidate_by_hint(
@@ -407,32 +390,22 @@ async def resolve_marker(
     chat_id: str                           = "",
     media_store: MediaRegistryStore | None = None,
 ) -> ResolvedMarker | None:
-    # 模型常把“捂脸”“吃瓜”写成表情包、把群里的表情包写成 QQ 表情；本类查不到时
+    # 模型常把“捂脸”“吃瓜”写成表情包、把群里的表情包写成内置表情；本类查不到时
     # 换另一类素材库再找一次，免得整条回复因为类别写错而落空。跨类只认名字或词块
     # 命中，不用逐字重合，避免“不存在”靠一个“不”字配上“不开心”。
     if parsed.kind == "emoji":
         return await _resolve_emoji_marker(
-            parsed,
-            context = context,
-            runtime = runtime,
-            chat_id = chat_id,
-        ) or await _resolve_qq_face_marker(parsed, context=context, strict=True)
-    if parsed.kind == "qq_face":
-        return await _resolve_qq_face_marker(parsed, context=context) or (
+            parsed, context=context, runtime=runtime, chat_id=chat_id
+        ) or await _resolve_builtin_marker(parsed, context=context, strict=True)
+    if parsed.kind == "builtin_sticker":
+        return await _resolve_builtin_marker(parsed, context=context) or (
             await _resolve_emoji_marker(
-                parsed,
-                context = context,
-                runtime = runtime,
-                chat_id = chat_id,
-                strict  = True,
+                parsed, context=context, runtime=runtime, chat_id=chat_id, strict=True
             )
         )
     if parsed.kind == "image":
         return await _resolve_image_marker(
-            parsed,
-            context     = context,
-            history     = history,
-            media_store = media_store,
+            parsed, context=context, history=history, media_store=media_store
         )
     return None
 
@@ -454,11 +427,11 @@ def marker_media_part(context, resolved: ResolvedMarker) -> dict[str, Any] | Non
             "file_path"   : str(resolve_emoji_file_path(context, raw_file_path)),
             "mode"        : resolved.mode,
         }
-    if resolved.kind == "qq_face":
-        if not isinstance(entry, QQFaceEntry):
+    if resolved.kind == "builtin_sticker":
+        if not isinstance(entry, BuiltinEntry):
             return None
         return {
-            "kind"   : "qq_face",
+            "kind"   : "builtin_sticker",
             "face_id": entry.face_id,
             "marker" : resolved.marker,
             "label"  : entry.label,
@@ -483,8 +456,8 @@ def marker_media_part(context, resolved: ResolvedMarker) -> dict[str, Any] | Non
     return None
 
 
-# 内置目录里常用、含义明确的 QQ 表情；模型照这些名字写描述才能稳定命中。
-COMMON_QQ_FACE_LABELS = (
+# 内置目录里常用、含义明确的内置表情；模型照这些名字写描述才能稳定命中。
+COMMON_BUILTIN_STICKER_LABELS = (
     "微笑",
     "呲牙",
     "偷笑",
@@ -522,7 +495,7 @@ def _emoji_candidate_label(entry: EmojiLibraryEntry) -> str:
 async def build_media_candidates_block(
     context, runtime, *, chat_id: str, max_emoji: int = 8
 ) -> str:
-    """列出本群可发的表情包和常用 QQ 表情，让出站描述能对上真实素材。"""
+    """列出本群可发的表情包和常用内置表情，让出站描述能对上真实素材。"""
 
     try:
         entries = await load_emoji_library(context, runtime, chat_id=chat_id)
@@ -532,5 +505,6 @@ async def build_media_candidates_block(
     lines  = ["可发素材（想发时把括号前的名字照抄进描述，括号里是说明；没有合适的就不发）："]
     if labels:
         lines.append("- 表情包：" + " | ".join(labels))
-    lines.append("- QQ表情：" + "、".join(COMMON_QQ_FACE_LABELS))
-    return "\n".join(lines)
+    if supports_builtin(context):
+        lines.append("- 内置表情：" + "、".join(COMMON_BUILTIN_STICKER_LABELS))
+    return "\n".join(lines) if len(lines) > 1 else ""

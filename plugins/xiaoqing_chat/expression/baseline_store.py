@@ -9,7 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
 
-from core.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
 
 from ..store_base import StoreBase
 

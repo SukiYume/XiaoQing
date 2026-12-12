@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from scripts import run_command_matrix as matrix
+from tests.helpers.assertions import message_action
 
 
 def test_cli_exercises_shipped_handlers_in_an_isolated_runtime(tmp_path):
@@ -33,25 +34,19 @@ def test_cli_exercises_shipped_handlers_in_an_isolated_runtime(tmp_path):
     "failure", ["missing", "extra", "wrong_action", "wrong_group", "wrong_text"]
 )
 def test_unsuccessful_replies_exit_nonzero(monkeypatch, capsys, failure):
-    case   = matrix.CASES[1]
-    action = {
-        "action": "send_group_msg",
-        "params": {
-            "group_id": matrix.TEST_GROUP,
-            "message" : [{"type": "text", "data": {"text": case.reply}}],
-        },
-    }
+    case = matrix.CASES[1]
+    action = message_action(case.reply, group_id=matrix.TEST_GROUP)
     actions = [action]
     if failure == "missing":
         actions.clear()
     elif failure == "extra":
         actions.append(action)
     elif failure == "wrong_action":
-        action["action"] = "send_private_msg"
+        actions[0] = message_action(case.reply, user_id=matrix.TEST_USER)
     elif failure == "wrong_group":
-        action["params"]["group_id"] = matrix.TEST_GROUP + 1
+        actions[0] = message_action(case.reply, group_id=matrix.TEST_GROUP + 1)
     else:
-        action["params"]["message"][0]["data"]["text"] = "命令执行失败"
+        action.segments[0].data["text"] = "命令执行失败"
 
     async def smoke():
         matrix._check(case, actions)

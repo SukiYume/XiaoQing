@@ -22,7 +22,7 @@ After upgrading these dependencies, run the Jupyter shutdown and Codex process-t
 
 Suppose group administrators can clear a group's chat history, but only Bot administrators can run server commands. If each plugin made its own checks, a command could get different results when someone sends it directly and when the agent runs it.
 
-The project uses one permission system instead. Each command says who can use it and where in `plugin.json`, and Core's `core.router.command_access` checks these rules for every plugin.
+The project uses one permission system instead. Each command says who can use it and where in `plugin.json`, and Core's `core.sdk.router.command_access` checks these rules for every plugin.
 
 | Declaration | Meaning |
 |---|---|
@@ -33,7 +33,7 @@ Core uses this check when:
 
 - A command runs. The rules are the same when a user sends it and when the agent uses `command_runner`.
 - A session continues. Before each later message, Core checks that this person can use at least one top-level command from the plugin that owns the session. If not, it closes the session. This does not affect plugins without top-level commands.
-- It provides other capabilities. Secret management follows `/set_secret`, QQ operations (`onebot_actions`) follow `/qq`, and arXiv summaries started by users follow `/codex`. The agent's local tools, SSH, and Codex follow `/shell`, `/ssh`, and `/codex`. Forgetting a scope (`scope_forget`) follows `/xc reset` in private chats and `/xc reset confirm` in groups. Core checks the current configuration before every use. The plugin's own scheduled arXiv task runs as the system, so it can use summaries directly.
+- It provides other capabilities. Secret management follows `/set_secret`, QQ operations (`channel_actions`) follow `/channel`, and arXiv summaries started by users follow `/codex`. The agent's local tools, SSH, and Codex follow `/shell`, `/ssh`, and `/codex`. Forgetting a scope (`scope_forget`) follows `/xc reset` in private chats and `/xc reset confirm` in groups. Core checks the current configuration before every use. The plugin's own scheduled arXiv task runs as the system, so it can use summaries directly.
 - The model sees the agent's command list. It includes only commands the initiator can use now.
 
 If one command has actions with different permissions, make them separate subcommands. For example, everyone can use Minecraft's `/mc`, but only Bot administrators can use `/mc run`:
@@ -55,7 +55,7 @@ When handling a command, use the subcommand whose permission Core has checked:
 
 ```python
 # plugins/minecraft/main.py
-from core.router import resolve_context_subcommand
+from core.sdk.router import resolve_context_subcommand
 
 # Dispatch by Core's permission-checked subcommand instead of re-parsing args yourself
 subcommand, arguments = resolve_context_subcommand(context, "minecraft.mc", args)
@@ -87,8 +87,8 @@ In this example, the user guesses a number from 1 to 100. The session ends when 
 # plugins/guess_number/main.py
 import random
 
-from core.args import parse_int
-from core.plugin_base import segments
+from core.sdk.args import parse_int
+from core.sdk.plugin_base import segments
 
 
 async def handle(request, context):
@@ -152,7 +152,7 @@ The worker is the background program that takes tasks from the queue and runs th
 
 See the Codex plugin and XiaoQing Agent for complete implementations.
 
-The agent also handles a special case. A command may reserve an image and return a send receipt before the agent sends the attachment. The agent keeps the receipt and updates the business state when the attachment is actually sent. If sending fails or the task ends first, it releases the reservation. See [send receipts](05-api-reference.md#send-receipts-coredelivery) for how to use them.
+The agent also handles a special case. A command may reserve an image and return a send receipt before the agent sends the attachment. The agent keeps the receipt and updates the business state when the attachment is actually sent. If sending fails or the task ends first, it releases the reservation. See [send receipts](05-api-reference.md#send-receipts-coresdkdelivery) for how to use them.
 
 ## Scheduled tasks
 
@@ -171,17 +171,17 @@ Core does not start another copy of a plugin task that is still running. If seve
 
 At startup Core registers schedules from loaded plugin manifests. Shutdown stops scheduling and waits for running jobs.
 
-For a notice going to several groups, `core.delivery` stores the notice and each group’s progress on disk. The scheduled handler resumes the pending batch and returns a `list[ScheduledDelivery]` for the remaining groups. It returns `[]` when there is nothing to deliver. Core checks each target, sends its message, and passes the outcome to the message’s named `settle` function.
+For a notice going to several groups, `core.sdk.delivery` stores the notice and each group’s progress on disk. The scheduled handler resumes the pending batch and returns a `list[ScheduledDelivery]` for the remaining groups. It returns `[]` when there is nothing to deliver. Core checks each target, sends its message, and passes the outcome to the message’s named `settle` function.
 
 CHIME and Earthquake mark a group complete on confirmed or unknown delivery and keep definite failures pending for a later run. A group with an unknown outcome may miss the notice. Once all groups are complete, the plugin advances its notification baseline or reading position and clears the batch. See [CHIME scheduled notifications (Chinese)](../../plugins/chime/README.md#定时通知) and [Earthquake scheduled delivery (Chinese)](../../plugins/earthquake/README.md#定时投递).
 
-Each progress file keeps one pending notice. Creating another replaces it, so call `load_pending()` first. Each notice can have up to 1000 targets and 1000 message segments. Targets cannot be empty or repeated, and `event_id` has a limit of 256 characters. Invalid data in an existing file raises `DurableFanoutStateError`. Damaged JSON raises its parse error.
+CHIME and Earthquake each construct their own `core.sdk.delivery.Fanout(filename, commit)`. Each instance has a separate lock, progress file and commit callback. While holding the lock, call `await fanout.prepare(context)` and return any result other than `None`, including an empty list. Only `None` permits creating a new notice. Export the bound `confirm_delivery`, `settle_delivery` and `forget` methods from the entry module. Each file holds one notice with up to 1,000 unique targets, up to 1,000 segments and an event ID of at most 256 characters.
 
 ## Declared services
 
 For example, `smalltalk` can ask the `voice` service to synthesize a reply. Core checks the provider’s availability and both plugin declarations.
 
-Core defines every available service. The plugin that provides a service exports a function in `services`. See [declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities) for its fields. The plugin that uses it adds `uses_services`:
+Core defines access rules for built-in services. Plugins can add services in their own namespaces. The plugin that provides a service exports a function in `services`. See [declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities) for its fields. The plugin that uses it adds `uses_services`:
 
 ```json
 {
@@ -189,28 +189,24 @@ Core defines every available service. The plugin that provides a service exports
 }
 ```
 
-Call the service through `capabilities`. For example, `smalltalk` uses `context.capabilities.voice_synthesis(text)`.
+Call authorized services through `context.services`. For example, `smalltalk` uses `await context.services["voice.synthesize_text"](text)`.
 
 Core checks the service name, caller and provider declarations, callback and capability. The provider’s queue, concurrency and timeout policies apply.
 
-Each service is provided by one specific plugin. Most also limit who can call them, but `companion.offer` and `companion.retract` are open services. Their callers in the service catalog are `None`, so any plugin can use them if it declares them in its own `uses_services`. The provider leaves out `callers` when it exports them. Core checks the caller's currently loaded `plugin.json` on every call.
+Core stores built-in service providers, allowed callers, required capabilities and identity checks in `_SERVICE_RULES`. Providers declare the name and callback. Any plugin declaring `companion.offer` or `companion.retract` in `uses_services` can call that service. Core checks the loaded manifest on every call. Services in custom namespaces can restrict access with `callers` in their own manifest.
 
 Any plugin may send bad data to an open service. The provider should return an error description, not raise an exception. Repeated exceptions make Core pause the whole provider plugin, which also stops every other plugin from using it.
 
-Change all of these when you add a service or capability:
+Plugins extend services within their own namespace. The provider lists a name, public async callback and optional `callers` in `services` in `plugin.json`. The consumer declares `uses_services` and calls `await context.services["provider.method"](payload)`. Providers validate their requests and results.
 
-1. Add its name to `PluginServiceName` or `PluginCapabilityName`.
-2. Define who provides and uses the service. Use `None` as the callers for an open service. For a capability, define which plugins can request it.
-3. Add its Protocol or capability type.
-4. Update the manifest.
-5. Test authorization and the plugin lifecycle.
+`ServiceRule` in `core/runtime/models.py` protects reserved names, principals, command permissions and identity fields. Add new privileged capabilities together with their trusted policy, issuance logic and lifecycle tests.
 
 ## Embedded Web services
 
 Some plugins need a web page as well as QQ commands. Pendo, for example, lets you manage your schedule in a browser. A plugin can start FastAPI or another async service in `init(context)` and stop it in `shutdown(context)`:
 
 ```python
-# plugins/example_web/main.py
+# example_web/main.py (under plugins/)
 async def init(context):
     # Attach the embedded server to generation-local state so shutdown() stops it at shutdown
     server = await start_web_server(context)
@@ -263,7 +259,7 @@ A message may link to a public web page or to a device on the internal network. 
 Use the same safe client when your plugin reads public web pages:
 
 ```python
-from core.bounded_http import fetch_public_html
+from core.shared.bounded_http import fetch_public_html
 
 # Validate untrusted URLs and redirects through fetch_public_html before building a preview
 response = await fetch_public_html(url, timeout_seconds=10)
@@ -273,14 +269,16 @@ if response is None:
 
 The function returns `None` if the HTTP status is not successful or the response is not HTML. An unsafe target or too many redirects raises `UnsafeUrlError`. A response that is too large or has an invalid format raises `SafeHttpError`. Timeouts and other network errors also raise exceptions, which your plugin must handle.
 
-`core.bounded_http` checks targets and redirects and limits the download size. For a fixed API address, you can use `core.bounded_http` to limit the response. If users or outside content choose the address, use `core.bounded_http`. Your business code should only handle content that has passed these checks.
+`core.shared.bounded_http` checks targets and redirects and limits the download size. For a fixed API address, you can use `core.shared.bounded_http` to limit the response. If users or outside content choose the address, use `core.shared.bounded_http`. Your business code should only handle content that has passed these checks.
 
 > [!WARNING]
 > Don't use `context.http_session.get()` directly for an address sent by a user. It does not check internal addresses, DNS, or redirects for you. See [HTTP](03-plugin-development.md#http) for a complete example.
 
 ## Smalltalk Provider
 
-One plugin should reply to ordinary chat. Otherwise, every plugin could try to answer the same message. Use `plugins.smalltalk_provider` to choose that plugin. It needs a `handle_smalltalk()` function:
+Plugins declare routing roles in the `message_roles` array in `plugin.json`. `default_chat` handles chat when configuration omits a provider. `ambient_chat` lets the selected provider decide when to join group conversations. `url` handles single links. Each role has one active provider. Unloading releases the role. Ordinary chat stays silent if the explicitly configured provider is unavailable.
+
+`plugins.smalltalk_provider` selects a plugin that implements `handle_smalltalk()`.
 
 ```python
 async def handle_smalltalk(request, context): ...
@@ -313,7 +311,7 @@ The message a user sees depends on which entry reaches a limit. When a command i
 
 Queue overload and call timeout are distinct outcomes. Use the request ID to find the affected entry point and check its limits. [Plugin execution settings](06-configuration.md#plugin-execution-settings)
 
-Your plugin may also run several operations at once. If it needs data from 20 addresses, use `gather_bounded()` to limit how many requests run at the same time:
+`gather_bounded()` returns results in input order. On the first failure or caller cancellation it cancels and awaits the workers and closes unused coroutines. This example limits concurrent requests.
 
 ```python
 # Cap concurrent outbound requests so batch lookups cannot saturate connections or time out
@@ -343,7 +341,7 @@ Downloading the same image every time wastes time and bandwidth, but keeping eve
 - Writes files atomically, so readers never see a partly written one.
 
 ```python
-from core.atomic_store import BoundedFileCache, FileCacheLimits
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 
 # Bound the disk cache by entry count, total bytes, and TTL at the same time
 cache = BoundedFileCache(

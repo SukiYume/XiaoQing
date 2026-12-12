@@ -8,21 +8,54 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from ..models import GroupConfig, GroupConfigReadError, Inventory, Pet, User
-from ..models.config import (
+from .. import utils as pet_time
+from ..models import (
     MAX_MULTIPLIER,
     MAX_SENSITIVE_WORD_LENGTH,
     MAX_SENSITIVE_WORDS,
     MIN_MULTIPLIER,
+    GroupConfig,
+    GroupConfigReadError,
+    Inventory,
+    Pet,
+    User,
 )
-from ..utils import time as pet_time
 from ..utils.constants import PetPersonality, PetStage, PetStatus
 from .database_repository_base import DatabaseRepositorySupport
-from .database_support import (
-    _adjust_item_count,
-    _log_database_failure,
-    _parse_inventory_items,
-)
+from .database_support import _adjust_item_count, _log_database_failure, _parse_inventory_items
+
+# 资产流水中由账号参与生成的引用。其余引用标记独立的业务事件。
+_OWNER_OFFSET = {"account-opening": 2, "weekly": 4, "daily-task": 4, "group-task": 4, "show": 3}
+
+
+def reference_owner(reference: str) -> str | None:
+    """在固定的业务字段后读取完整账号，通道内的 ID 可以含冒号。"""
+    offset = _OWNER_OFFSET.get(reference.partition(":")[0])
+    if offset is None:
+        return None
+    fields = reference.split(":", offset)
+    if len(fields) != offset + 1 or not all(fields):
+        raise ValueError("QingPet 资产引用格式无效。")
+    return fields[-1]
+
+
+def transfer_references(conn: sqlite3.Connection, alias: str, primary: str) -> None:
+    for row_id, reference in conn.execute(
+        "SELECT id,reference_id FROM qingpet.asset_ledger WHERE user_id=? AND reference_id IS NOT NULL",
+        (alias,),
+    ).fetchall():
+        owner = reference_owner(reference)
+        if owner is None:
+            continue
+        if owner != alias:
+            raise ValueError("QingPet 资产流水与账号不一致，请先核对流水。")
+        updated = reference.removesuffix(alias) + primary
+        try:
+            conn.execute(
+                "UPDATE qingpet.asset_ledger SET reference_id=? WHERE id=?", (updated, row_id)
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("QingPet 资产流水冲突，双方记录已保留。") from exc
 
 
 def _stored_enum(raw: str, default: Enum) -> Enum:
@@ -335,10 +368,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
 
     def get_pets_by_user(self, user_id: str) -> list[Pet]:
         conn   = self._get_connection()
-        cursor = conn.execute(
-            "SELECT * FROM pets WHERE user_id = ? ORDER BY group_id",
-            (user_id,),
-        )
+        cursor = conn.execute("SELECT * FROM pets WHERE user_id = ? ORDER BY group_id", (user_id,))
         return [self._row_to_pet(row) for row in cursor.fetchall()]
 
     # ──────────────────── 背包数据 ────────────────────
@@ -364,25 +394,17 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
 
     @staticmethod
     def _load_inventory_items(
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
+        conn: sqlite3.Connection, user_id: str, group_id: int
     ) -> dict[str, int]:
         """在现有连接中读取背包字典；没有记录时返回空背包。"""
         row = conn.execute(
-            "SELECT items FROM inventories WHERE user_id = ? AND group_id = ?",
-            (user_id, group_id),
+            "SELECT items FROM inventories WHERE user_id = ? AND group_id = ?", (user_id, group_id)
         ).fetchone()
         return _parse_inventory_items(row["items"]) if row else {}
 
     @classmethod
     def _add_inventory_item_in_transaction(
-        cls,
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        item_id: str,
-        amount: int,
+        cls, conn: sqlite3.Connection, user_id: str, group_id: int, item_id: str, amount: int
     ) -> None:
         """在调用方事务中给某人的背包加上 ``amount`` 个道具。"""
         items = cls._load_inventory_items(conn, user_id, group_id)
@@ -391,10 +413,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
 
     @staticmethod
     def _save_inventory_items(
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        items: dict[str, int],
+        conn: sqlite3.Connection, user_id: str, group_id: int, items: dict[str, int]
     ) -> None:
         """在调用方事务中写入背包，并推进乐观并发版本号。"""
         conn.execute(
@@ -502,13 +521,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
         )
 
     _GROUP_CONFIG_COLUMNS = frozenset(
-        {
-            "enabled",
-            "economy_multiplier",
-            "decay_multiplier",
-            "trade_enabled",
-            "activity_enabled",
-        }
+        {"enabled", "economy_multiplier", "decay_multiplier", "trade_enabled", "activity_enabled"}
     )
 
     def update_group_config_field(self, group_id: int, field: str, value: Any) -> bool:

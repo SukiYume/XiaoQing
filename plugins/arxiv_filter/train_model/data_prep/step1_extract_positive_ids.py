@@ -26,7 +26,7 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from core.atomic_store import atomic_write_text
+from core.shared.atomic_store import atomic_write_text
 
 # ============================================================
 # 配置
@@ -65,10 +65,7 @@ def extract_from_file(filepath: Path, apod_root: Path) -> tuple[list[dict[str, s
 
     for match in ARXIV_PATTERN.finditer(text):
         ids.append(
-            {
-                "arXiv ID"   : match.group(1),
-                "source_file": str(filepath.relative_to(apod_root)),
-            }
+            {"arXiv ID": match.group(1), "source_file": str(filepath.relative_to(apod_root))}
         )
 
     for match in DATE_HEADER_PATTERN.finditer(text):
@@ -136,10 +133,7 @@ def main() -> None:
 
     # 保存日期范围
     date_range = {"start": date_start, "end": date_end}
-    atomic_write_text(
-        OUTPUT_DATE_RANGE,
-        json.dumps(date_range, ensure_ascii=False, indent=2),
-    )
+    atomic_write_text(OUTPUT_DATE_RANGE, json.dumps(date_range, ensure_ascii=False, indent=2))
     print(f"已保存日期范围到 {OUTPUT_DATE_RANGE}")
 
 

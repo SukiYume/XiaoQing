@@ -12,14 +12,13 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.qingssh import ssh_manager as ssh_manager_module
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
 from tests.helpers.qingssh_test_support import remote_channel
 
 
-@pytest.mark.asyncio
 async def test_remote_stop_uses_control_channel_and_process_group(tmp_path):
     manager = ssh_manager_module.SSHManager(tmp_path)
     key     = manager.build_connection_key("1", "2", "srv")
@@ -37,7 +36,6 @@ async def test_remote_stop_uses_control_channel_and_process_group(tmp_path):
     assert key not in manager.active_channels
 
 
-@pytest.mark.asyncio
 async def test_remote_stop_without_client_reports_unknown_but_cleans_local_state(tmp_path):
     manager                      = ssh_manager_module.SSHManager(tmp_path)
     key                          = manager.build_connection_key("1", "2", "srv")
@@ -53,7 +51,6 @@ async def test_remote_stop_without_client_reports_unknown_but_cleans_local_state
     assert key not in manager.active_channels
 
 
-@pytest.mark.asyncio
 async def test_old_termination_cannot_remove_replacement_command_record(tmp_path):
     manager = ssh_manager_module.SSHManager(tmp_path)
     key     = manager.build_connection_key("1", "2", "srv")
@@ -78,7 +75,6 @@ async def test_old_termination_cannot_remove_replacement_command_record(tmp_path
     assert manager.active_channels[key] is new_record
 
 
-@pytest.mark.asyncio
 async def test_concurrent_stops_close_the_channel_once(tmp_path):
     manager                                = ssh_manager_module.SSHManager(tmp_path)
     key                                    = manager.build_connection_key("1", "2", "srv")
@@ -106,7 +102,6 @@ async def test_concurrent_stops_close_the_channel_once(tmp_path):
     client.exec_command.assert_called_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("replaced", [False, True])
 async def test_stream_cancellation_closes_only_its_own_channel(tmp_path, replaced):
     manager = ssh_manager_module.SSHManager(tmp_path)
@@ -138,17 +133,16 @@ async def test_stream_cancellation_closes_only_its_own_channel(tmp_path, replace
         assert key not in manager.active_channels
 
 
-@pytest.mark.asyncio
 async def test_remove_server_disconnects_every_actor_and_deletes_secret(tmp_path):
     deleted               = []
     context               = Mock()
     context.delete_secret = lambda ref: deleted.append(ref) or True
     manager = ssh_manager_module.SSHManager(tmp_path, context=context)
-    manager.servers["srv"]          = {"password_ref": "passwords.ref"}
-    first                           = Mock()
-    second                          = Mock()
-    manager.connections["1:10:srv"] = first
-    manager.connections["2:20:srv"] = second
+    manager.servers["srv"] = {"password_ref": "passwords.ref"}
+    first = Mock()
+    second = Mock()
+    manager.connections[manager.build_connection_key("1", "10", "srv")] = first
+    manager.connections[manager.build_connection_key("2", "20", "srv")] = second
 
     assert await manager.remove_server("srv") is True
 
@@ -159,7 +153,6 @@ async def test_remove_server_disconnects_every_actor_and_deletes_secret(tmp_path
     assert manager.connections == {}
 
 
-@pytest.mark.asyncio
 async def test_add_server_rolls_back_secret_when_config_write_fails(monkeypatch, tmp_path):
     """配置未落盘时不能留下不可达的孤立密码。"""
 
@@ -185,11 +178,7 @@ async def test_add_server_rolls_back_secret_when_config_write_fails(monkeypatch,
     assert len(deleted) == 1
 
 
-@pytest.mark.asyncio
-async def test_legacy_password_migration_rolls_back_secret_on_save_failure(
-    monkeypatch,
-    tmp_path,
-):
+async def test_legacy_password_migration_rolls_back_secret_on_save_failure(monkeypatch, tmp_path):
     """旧明文迁移必须以配置写盘成功为提交点。"""
 
     (tmp_path / "servers.json").write_text(
@@ -219,7 +208,6 @@ async def test_legacy_password_migration_rolls_back_secret_on_save_failure(
     assert stored == {}
 
 
-@pytest.mark.asyncio
 async def test_download_file_removes_partial_temporary_file_on_failure(tmp_path):
     """SFTP 中途失败时不能在目标目录残留半文件。"""
 
@@ -260,11 +248,7 @@ async def test_download_file_removes_partial_temporary_file_on_failure(tmp_path)
     target                   = tmp_path / "image.png"
 
     success, message = await manager.download_file(
-        "1",
-        "2",
-        "srv",
-        "/remote/image.png",
-        str(target),
+        "1", "2", "srv", "/remote/image.png", str(target)
     )
 
     assert success is False
@@ -277,7 +261,6 @@ async def test_download_file_removes_partial_temporary_file_on_failure(tmp_path)
     assert sftp.closed is True
 
 
-@pytest.mark.asyncio
 async def test_cancelled_config_write_publishes_the_committed_snapshot(monkeypatch, tmp_path):
     """原子写入已经开始后，取消只能延迟交付，不能制造磁盘与内存分叉。"""
 

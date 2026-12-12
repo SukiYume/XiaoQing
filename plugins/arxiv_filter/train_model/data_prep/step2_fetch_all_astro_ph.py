@@ -36,8 +36,8 @@ from typing import cast
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from core.atomic_store import atomic_write_text
-from core.bounded_http import (
+from core.shared.atomic_store import atomic_write_text
+from core.shared.bounded_http import (
     XML_MIME_POLICY,
     BodyLimits,
     RedirectPolicy,
@@ -60,17 +60,14 @@ DATE_RANGE_FILE = CACHE_DIR / "date_range.json"
 API_URL = "https://export.arxiv.org/api/query"
 HEADERS = {
     "User-Agent": os.environ.get(
-        "ARXIV_USER_AGENT",
-        "XiaoQingBot-arxiv-research/2.0 (+https://github.com/SukiYume/XiaoQing)",
+        "ARXIV_USER_AGENT", "XiaoQingBot-arxiv-research/2.0 (+https://github.com/SukiYume/XiaoQing)"
     )
 }
 MAX_RESULTS      = 2000  # 每页最大结果数
 RETRY_LIMIT      = 5  # 单次请求重试次数
 DELAY            = 3  # 请求间隔（秒）
 ATOM_BODY_LIMITS = BodyLimits(
-    max_wire_bytes          = 16 * 1024 * 1024,
-    max_decoded_bytes       = 32 * 1024 * 1024,
-    max_decompression_ratio = 100,
+    max_wire_bytes=16 * 1024 * 1024, max_decoded_bytes=32 * 1024 * 1024, max_decompression_ratio=100
 )
 ATOM_XML_LIMITS = XmlLimits(
     max_bytes           = ATOM_BODY_LIMITS.max_decoded_bytes,
@@ -82,9 +79,7 @@ ATOM_XML_LIMITS = XmlLimits(
     max_text_chars      = 24 * 1024 * 1024,
 )
 ARXIV_REDIRECT_POLICY = RedirectPolicy(
-    max_hops         = 3,
-    allowed_schemes  = frozenset({"https"}),
-    same_origin_only = True,
+    max_hops=3, allowed_schemes=frozenset({"https"}), same_origin_only=True
 )
 
 
@@ -213,11 +208,7 @@ def save_cache(
     atomic_write_text(
         cache_file,
         json.dumps(
-            {
-                "papers"     : papers,
-                "query_range": [api_start, api_end],
-                "completed"  : True,
-            },
+            {"papers": papers, "query_range": [api_start, api_end], "completed": True},
             ensure_ascii=False,
         ),
     )
@@ -342,13 +333,7 @@ def fetch_month(
 
             title    = re.sub(r"\s+", " ", entry.title.strip())
             abstract = re.sub(r"\s+", " ", entry.get("summary", "").strip())
-            batch.append(
-                {
-                    "arxiv_id": arxiv_id,
-                    "title"   : title,
-                    "abstract": abstract,
-                }
-            )
+            batch.append({"arxiv_id": arxiv_id, "title": title, "abstract": abstract})
 
         papers.extend(batch)
 

@@ -15,10 +15,7 @@ from .event_support import MONTH_DAY_TIME, event_display_timezone
 _REMINDER_PREVIEW_LIMIT: Final = 5
 
 
-def format_event_family_detail(
-    family: EventFamily,
-    query_id: str,
-) -> CommandMessage:
+def format_event_family_detail(family: EventFamily, query_id: str) -> CommandMessage:
     """根据事件图类型选择集合详情或叶节点详情。"""
     if family.collection and family.leaf is None:
         return _format_collection_detail(family.collection, family.children)
@@ -29,8 +26,7 @@ def format_event_family_detail(
 
 
 def _format_collection_detail(
-    collection: dict[str, Any],
-    children: list[EventItem],
+    collection: dict[str, Any], children: list[EventItem]
 ) -> CommandMessage:
     """格式化日程集合及其节点摘要。"""
     kind_label = "多时间节点事件" if collection.get("kind") == "multi_node" else "重复日程"
@@ -122,9 +118,7 @@ def _format_full_time_range(
 
 
 def _append_reminder_preview(
-    lines: list[str],
-    remind_times: list[str],
-    timezone_source: EventItem | dict[str, Any],
+    lines: list[str], remind_times: list[str], timezone_source: EventItem | dict[str, Any]
 ) -> None:
     """追加最多五条提醒预览，避免详情消息无限增长。"""
     lines.append("")
@@ -135,21 +129,13 @@ def _append_reminder_preview(
     lines.append(f"🔔 提醒 ({len(remind_times)}个):")
     display_timezone = event_display_timezone(timezone_source)
     for remind_time in remind_times[:_REMINDER_PREVIEW_LIMIT]:
-        formatted = ItemFormatter.format_datetime(
-            remind_time,
-            MONTH_DAY_TIME,
-            tz=display_timezone,
-        )
+        formatted = ItemFormatter.format_datetime(remind_time, MONTH_DAY_TIME, tz=display_timezone)
         lines.append(f"  ⏰ {formatted}")
     if len(remind_times) > _REMINDER_PREVIEW_LIMIT:
         lines.append(f"  … 共{len(remind_times)}个提醒")
 
 
-def _append_sibling_summary(
-    lines: list[str],
-    event: EventItem,
-    children: list[EventItem],
-) -> None:
+def _append_sibling_summary(lines: list[str], event: EventItem, children: list[EventItem]) -> None:
     """追加同集合其他节点的简要索引。"""
     siblings = [child for child in children if child.id != event.id]
     if not siblings:
@@ -157,9 +143,5 @@ def _append_sibling_summary(
 
     lines.extend(["", "同组其他节点:"])
     for sibling in siblings:
-        sibling_time = _format_full_time_range(
-            sibling.start_time,
-            sibling.end_time,
-            sibling,
-        )
+        sibling_time = _format_full_time_range(sibling.start_time, sibling.end_time, sibling)
         lines.append(f"  • {sibling_time} {sibling.title or '无标题'} {sibling.display_id}")

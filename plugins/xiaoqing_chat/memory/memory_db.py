@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..store_base import LockedDirtyStateMixin
 from .vector_store import VectorDoc, VectorStore, write_vector_store_files
@@ -111,6 +111,14 @@ class MemoryDB(LockedDirtyStateMixin):
             self._dirty_version += 1
             return len(doc_ids)
 
+    def clear_chat(self, chat_id: str) -> None:
+        if self._loaded_dir is None:
+            return
+        removed = self.delete_chat(chat_id)
+        docs    = self._loaded_dir / "vdb" / "memory.docs.json"
+        if removed or self.is_dirty() or docs.is_file() or docs.with_suffix(".json.bak").is_file():
+            self.save(scrub_backup=True)
+
     def replace_configured_knowledge(self, documents: Sequence[VectorDoc]) -> bool:
         """原子替换完整的 ``kb:`` 文档命名空间。
 
@@ -182,11 +190,7 @@ class MemoryDB(LockedDirtyStateMixin):
             return True
 
     def query_knowledge(
-        self,
-        question: str,
-        *,
-        top_k: int       = 5,
-        min_score: float = 0.12,
+        self, question: str, *, top_k: int = 5, min_score: float = 0.12
     ) -> list[RetrievedItem]:
         """只查询管理员批准的知识文档。"""
 

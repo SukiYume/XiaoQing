@@ -12,15 +12,13 @@ from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
-import pytest
-
-from core.message import PluginRequest
+from core.sdk.message import PluginRequest
 from plugins.xiaoqing_life import commands, main, watch_requests
 from plugins.xiaoqing_life.digest import Resonance
 from plugins.xiaoqing_life.resonance import add as add_resonance
 from plugins.xiaoqing_life.wind_down import run_wind_down
+from tests.helpers.settings_snapshot import FakeAI
 from tests.helpers.xiaoqing_life_test_support import (
-    FakeAI,
     FakeFetcher,
     at,
     bili_reply,
@@ -30,8 +28,6 @@ from tests.helpers.xiaoqing_life_test_support import (
     make_cfg,
     make_context,
 )
-
-pytestmark = pytest.mark.asyncio
 
 BV       = "BV1Poyaz8Ep4"
 LINK     = f"https://www.bilibili.com/video/{BV}/"
@@ -236,12 +232,12 @@ async def test_a_full_day_of_friends_videos_leaves_her_own_day_alone(tmp_path, m
     assert (state["sessions_today"], state["llm_calls_today"]) == (0, 0)
     stats = "".join(
         seg["data"]["text"]
-        for seg in await main.handle(PluginRequest(command="life", args="stats", event={}), ctx)
+        for seg in await main.handle(PluginRequest(command="life", args="stats"), ctx)
     )
     assert "watch.llm_calls=13" in stats  # /life stats 里两份预算分开记
     ran = "".join(
         seg["data"]["text"]
-        for seg in await main.handle(PluginRequest(command="life", args="run", event={}), ctx)
+        for seg in await main.handle(PluginRequest(command="life", args="run"), ctx)
     )
     assert "已安排一次上网" in ran
     await runtime.task

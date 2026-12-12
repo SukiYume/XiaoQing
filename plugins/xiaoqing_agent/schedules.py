@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.constants import now_in_configured_timezone
+from core.shared.constants import now_in_configured_timezone
 
 from .approvals import ApprovalStore
 from .tools import Tool, ToolEnv, ToolError, ToolResult, object_schema, string_arg
@@ -178,7 +178,7 @@ async def _list_schedules(env: ToolEnv, _args: dict[str, Any]) -> ToolResult:
 async def _cancel_schedule(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     schedule_id = string_arg(args, "id").strip().strip("[]")
     if env.approvals is None or not await cancel_own(
-        _service(env), env.approvals, env.task.chat.user_id, schedule_id
+        _service(env), env.approvals, env.task.chat.owner, schedule_id
     ):
         raise ToolError(f"他没有编号为 {schedule_id} 的定时任务；用 list_schedules 看看现有的。")
     return ToolResult(f"取消了定时任务 [{schedule_id}]。")
@@ -190,7 +190,9 @@ def live_chains(entries: list[dict[str, Any]]) -> set[str]:
     return {str((entry.get("data") or {}).get("chain") or entry["id"]) for entry in entries}
 
 
-async def cancel_own(service: Any, approvals: ApprovalStore, owner: int, schedule_id: str) -> bool:
+async def cancel_own(
+    service: Any, approvals: ApprovalStore, owner: int | str, schedule_id: str
+) -> bool:
     """删掉 ``owner`` 自己的一条定时任务，再去掉已经没有任务的那几串的免问清单；没有这一条时返回假。
 
     ``service`` 是 Core 为他签发的定时任务能力，``cancel_schedule`` 工具、``/agent schedule cancel``

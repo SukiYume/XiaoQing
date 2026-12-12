@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import socket
 import threading
 from pathlib import Path
@@ -11,18 +12,14 @@ from unittest.mock import AsyncMock
 import pytest
 import requests
 
-from core.bounded_http import (
-    BoundedHttpResponse,
-    ResponseLimitError,
-)
-from core.delivery import load_pending
-from core.message import PluginRequest
+from core.sdk.delivery import load_pending
+from core.sdk.message import PluginRequest
+from core.shared.bounded_http import BoundedHttpResponse, ResponseLimitError
 from plugins.earthquake import main as earthquake
-from tests.helpers import app_test_support
+from tests.helpers import app_test_support, group_scope
 from tests.helpers.app_test_support import app_with_plugin_commands, run_targeted_schedule
 from tests.helpers.assertions import logged_events, public_error_reply, text_segments_text
-from tests.helpers.http import bounded_json_response, mocked_aiohttp
-from tests.helpers.payloads import image_bytes
+from tests.helpers.http import bounded_json_response, image_bytes, mocked_aiohttp
 
 temp_app_root = app_test_support.temp_app_root
 
@@ -34,10 +31,7 @@ EARTHQUAKE_TEXT = (
 
 
 def weibo_card(
-    post_id: str = "1234567890",
-    *,
-    magnitude: str        = "4.5",
-    image_url: str | None = None,
+    post_id: str = "1234567890", *, magnitude: str = "4.5", image_url: str | None = None
 ) -> dict:
     """索引里的一张地震快讯卡片：``post_id`` 是微博 id，``magnitude`` 替换正文里的震级，
     给出 ``image_url`` 时带一张原图。"""
@@ -163,17 +157,12 @@ def context(tmp_path: Path):
 
 
 async def query(context, args="latest"):
-    return await earthquake.handle(
-        PluginRequest(command="earthquake", args=args, event={}), context
-    )
+    return await earthquake.handle(PluginRequest(command="earthquake", args=args), context)
 
 
-@pytest.mark.asyncio
 async def test_index_failure_closes_session_and_returns_stable_error(
-    temp_app_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    closed_sessions: list[requests.Session],
-) -> None:
+    temp_app_root, monkeypatch, closed_sessions: list[requests.Session]
+):
     serve_weibo(
         monkeypatch,
         config_payload = {"ok": 1, "data": {}},
@@ -198,157 +187,121 @@ async def test_index_failure_closes_session_and_returns_stable_error(
     assert len(closed_sessions) == 1
 
 
-def test_api_envelope_rejects_excess_cards() -> None:
-    payload = {"ok": 1, "data": {"cards": [{}] * (earthquake._MAX_WEIBO_CARDS + 1)}}
+@pytest.mark.parametrize("nested", [False, True])
+async def test_feed_budget_rejects_oversized_pages(context, monkeypatch, nested):
+    cards = [{}] * 201
+    serve_weibo(monkeypatch, *([{"card_group": cards}] if nested else cards))
     with pytest.raises(ResponseLimitError):
-        earthquake._validate_api_envelope(payload, require_cards=True)
+        await query(context)
 
 
-def test_card_expansion_applies_one_budget_to_nested_nodes() -> None:
-    cards = [{"card_group": [{}] * earthquake._MAX_WEIBO_CARDS}]
-    with pytest.raises(ResponseLimitError, match="nested"):
-        earthquake._iter_mblogs(cards)
+def seed_cursor(context, value):
+    for name in ("earthquake.json", "earthquake.checkpoint.json"):
+        (context.data_dir / name).write_text(json.dumps({"since_id": value}), encoding="utf-8")
 
 
-def test_state_file_size_is_bounded_before_json_decode(context) -> None:
-    earthquake._save_since(context, "23")
-    state_path = context.data_dir / "earthquake.json"
-    state_path.write_bytes(b"0" * (earthquake.MAX_STATE_BYTES + 1))
-
-    assert earthquake._load_since(context) == "23"
-    quarantined = list(context.data_dir.glob("earthquake.json.corrupt-*"))
-    assert len(quarantined) == 1
-    assert quarantined[0].stat().st_size == earthquake.MAX_STATE_BYTES + 1
+def persisted_cursor(context):
+    return json.loads((context.data_dir / "earthquake.json").read_text("utf-8"))["since_id"]
 
 
-def test_state_symlink_is_quarantined_without_touching_target(context) -> None:
-    earthquake._save_since(context, "29")
-    state_path = context.data_dir / "earthquake.json"
-    target     = context.data_dir / "external-state.json"
-    target.write_text('{"since_id":"999"}', encoding="utf-8")
-    state_path.unlink()
-    try:
-        state_path.symlink_to(target.name)
-    except OSError as exc:
-        pytest.skip(f"symlink creation is unavailable: {exc}")
-
-    assert earthquake._load_since(context) == "29"
-    assert target.read_text(encoding="utf-8") == '{"since_id":"999"}'
-    assert not state_path.is_symlink()
-
-
-def test_text_cleaning_removes_hidden_nodes_and_enforces_budget() -> None:
-    raw = (
-        "<script>secret</script><style>hidden</style>"
-        "#地震快讯#<b>中国地震台网正式测定</b>\x00：发生4.0级地震"
-    )
-    cleaned = earthquake._extract_clean_text(raw)
-    assert "secret" not in cleaned
-    assert "hidden" not in cleaned
-    assert "\x00" not in cleaned
-
-    with pytest.raises(ResponseLimitError, match="raw text"):
-        earthquake._extract_clean_text("1" * (earthquake.MAX_RAW_TEXT_CHARS + 1))
+@pytest.mark.parametrize("symlink", [True, False])
+async def test_damaged_state_recovers_checkpoint(context, monkeypatch, symlink):
+    seed_cursor(context, "29")
+    state  = context.data_dir / "earthquake.json"
+    target = context.data_dir / "external.json"
+    target.write_bytes(b'{"since_id":"999"}')
+    if symlink:
+        state.rename(context.data_dir / "previous.json")
+        try:
+            state.symlink_to(target.name)
+        except OSError as exc:
+            pytest.skip(f"symlink creation is unavailable: {exc}")
+    else:
+        state.write_bytes(b"0" * (earthquake.MAX_STATE_BYTES + 1))
+    serve_weibo(monkeypatch, weibo_card("28"))
+    assert await earthquake.scheduled(context) == []
+    assert persisted_cursor(context) == "29" and not state.is_symlink()
+    assert target.read_bytes() == b'{"since_id":"999"}'
+    assert len(list(context.data_dir.glob("earthquake.json.corrupt-*"))) == 1
 
 
-def test_prepared_card_keeps_text_but_drops_untrusted_figure_url() -> None:
-    for figure_url in (
+@pytest.mark.parametrize(
+    "url",
+    [
         "https://example.test/map.jpg",
         "https://[broken",
         "https://user@wx1.sinaimg.cn/map.jpg",
         "https://wx1.sinaimg.cn:444/map.jpg",
-    ):
-        prepared = earthquake._prepare_mblog(
-            {
-                "id"          : "42",
-                "text"        : EARTHQUAKE_TEXT,
-                "original_pic": figure_url,
-            }
-        )
-        assert prepared is not None
-        assert prepared.event_id == "42"
-        assert prepared.figure_url is None
+    ],
+)
+async def test_feed_keeps_valid_text_without_hidden_html_or_untrusted_images(
+    context, monkeypatch, url
+):
+    card = weibo_card("42", image_url=url)
+    card["mblog"]["text"] = "<script>secret</script><style>hidden</style>\x00" + EARTHQUAKE_TEXT
+    oversized             = weibo_card("43")
+    oversized["mblog"]["text"] += "x" * earthquake.MAX_RAW_TEXT_CHARS
+    serve_weibo(monkeypatch, oversized, card)
+    with mocked_aiohttp() as http:
+        (reply,) = await query(context)
+        assert not http.requests
+    text = reply["data"]["text"]
+    assert "4.5级地震" in text and not any(word in text for word in ("secret", "hidden", "\x00"))
 
 
-@pytest.mark.asyncio
 async def test_manual_query_does_not_advance_cursor(
-    context,
-    monkeypatch: pytest.MonkeyPatch,
-    closed_sessions: list[requests.Session],
-) -> None:
-    earthquake._save_since(context, "10")
+    context, monkeypatch, closed_sessions: list[requests.Session]
+):
+    seed_cursor(context, "10")
     serve_weibo(monkeypatch, weibo_card("11"))
 
     result = await query(context)
 
     assert result
-    assert earthquake._load_since(context) == "10"
+    assert persisted_cursor(context) == "10"
     await earthquake.shutdown(context)
     assert len(closed_sessions) == 1
 
 
-@pytest.mark.asyncio
-async def test_scheduled_scan_keeps_scanning_after_low_magnitude(
-    context,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    earthquake._save_since(context, "198")
+async def test_scheduled_scan_filters_sorts_deduplicates_and_stages_cursor(context, monkeypatch):
+    seed_cursor(context, "198")
     serve_weibo(
         monkeypatch,
-        weibo_card("200", magnitude="3.5"),
-        weibo_card("199", magnitude="5.0"),
-        weibo_card("198"),
+        *(
+            weibo_card(code, magnitude=magnitude)
+            for code, magnitude in [
+                ("203", "3.5"),
+                ("201", "5.2"),
+                ("198", "5.4"),
+                ("199", "5.0"),
+                ("201", "6.0"),
+                ("200", "5.1"),
+            ]
+        ),
     )
     _group_context(context, send_result=False)
-
+    assert "3.5级地震" in text_segments_text(await query(context))
     await run_targeted_schedule(earthquake, earthquake.scheduled, context)
-
-    sent = str(context.send_action.await_args.args[0])
-    assert "5.0级地震" in sent
-    assert "3.5级地震" not in sent
-    # 有卡片要投递时，新游标只写在投递记录里，投递确认后才提交为活动游标。
     pending = load_pending(context.data_dir / "earthquake_delivery.json")
-    assert pending is not None
-    assert pending.commit == {"since_id": "200"}
-    assert earthquake._load_since(context) == "198"
+    assert pending.commit == {"since_id": "203"} and persisted_cursor(context) == "198"
+    sent = str(context.send_action.await_args.args[0])
+    assert sent.index("5.0级") < sent.index("5.1级") < sent.index("5.2级")
+    assert not any(value in sent for value in ("3.5级", "5.4级", "6.0级"))
 
 
-def test_feed_selection_scans_sorts_and_deduplicates_out_of_order_events() -> None:
-    mblogs = [
-        weibo_card("198", magnitude="5.0")["mblog"],
-        weibo_card("202", magnitude="5.2")["mblog"],
-        weibo_card("200", magnitude="5.0")["mblog"],
-        weibo_card("202", magnitude="6.0")["mblog"],
-        weibo_card("201", magnitude="5.1")["mblog"],
-    ]
-
-    scheduled = earthquake._select_earthquakes(mblogs, since_id="199", force=False)
-    manual = earthquake._select_earthquakes(mblogs, since_id="199", force=True)
-
-    assert scheduled.event_ids == ("200", "201", "202")
-    assert scheduled.newest_seen_id == "202"
-    assert len(scheduled.cards) == 3
-    assert manual.event_ids == ("202",)
-
-
-@pytest.mark.asyncio
-async def test_scheduled_unknown_delivery_advances_cursor_without_retry(
-    context,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    earthquake._save_since(context, "100")
+async def test_scheduled_unknown_delivery_advances_cursor_without_retry(context, monkeypatch):
+    seed_cursor(context, "100")
     serve_weibo(monkeypatch, weibo_card("200", magnitude="5.0"))
     _group_context(context, send_result=None)
 
     await run_targeted_schedule(earthquake, earthquake.scheduled, context)
 
-    assert earthquake._load_since(context) == "200"
+    assert persisted_cursor(context) == "200"
     assert load_pending(context.data_dir / "earthquake_delivery.json") is None
     await run_targeted_schedule(earthquake, earthquake.scheduled, context)
     context.send_action.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("media_type", ["image/png", "image/jpeg", "text/plain"])
 async def test_figure_transport_persistence_and_text_fallback(
     context, monkeypatch, caplog, media_type
@@ -378,30 +331,22 @@ async def test_figure_transport_persistence_and_text_fallback(
     await earthquake.shutdown(context)
 
 
-@pytest.mark.asyncio
 async def test_scheduled_api_failure_is_not_broadcast_and_keeps_cursor(
-    context,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+    context, monkeypatch, caplog
+):
     _group_context(context, send_result=True)
-    earthquake._save_since(context, "42")
+    seed_cursor(context, "42")
     serve_weibo(monkeypatch, index_error=requests.RequestException("outage-canary"))
 
     result = await earthquake.scheduled(context)
 
     assert result == []
     context.send_action.assert_not_awaited()
-    assert earthquake._load_since(context) == "42"
+    assert persisted_cursor(context) == "42"
     assert _reported(caplog, "upstream.failed", "earthquake.scheduled") == 1
 
 
-@pytest.mark.asyncio
-async def test_scheduled_corrupt_cursor_fails_closed_without_raising(
-    context,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def test_scheduled_corrupt_cursor_fails_closed_without_raising(context, monkeypatch, caplog):
     context.default_groups = lambda: [123]
     (context.data_dir / "earthquake.json").write_text("{broken", encoding="utf-8")
     weibo = serve_weibo(monkeypatch, weibo_card("200", magnitude="5.0"))
@@ -415,11 +360,7 @@ async def test_scheduled_corrupt_cursor_fails_closed_without_raising(
     assert _reported(caplog, "public_error", "earthquake.scheduled") >= 1
 
 
-@pytest.mark.asyncio
-async def test_handle_routes_help_latest_and_default(
-    context,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_handle_routes_help_latest_and_default(context, monkeypatch):
     # 低于推送门槛的快讯：只有手动查询（不限震级）才会返回它。
     weibo = serve_weibo(monkeypatch, weibo_card("7", magnitude="3.5"))
 
@@ -437,7 +378,6 @@ async def test_handle_routes_help_latest_and_default(
     await earthquake.shutdown(context)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "args,expected",
     [
@@ -448,11 +388,8 @@ async def test_handle_routes_help_latest_and_default(
     ],
 )
 async def test_handle_rejects_invalid_commands_without_fetching(
-    context,
-    monkeypatch: pytest.MonkeyPatch,
-    args: str,
-    expected: str,
-) -> None:
+    context, monkeypatch, args: str, expected: str
+):
     weibo = serve_weibo(monkeypatch, weibo_card())
 
     result = await query(context, args)
@@ -461,14 +398,11 @@ async def test_handle_rejects_invalid_commands_without_fetching(
     assert weibo.calls == []
 
 
-@pytest.mark.asyncio
 async def test_earthquake_partial_fanout_retries_only_unacknowledged_group(
-    context,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    context, tmp_path, monkeypatch
+):
     context.default_groups = lambda: [303, 404]
-    earthquake._save_since(context, "100")
+    seed_cursor(context, "100")
     weibo = serve_weibo(monkeypatch, weibo_card("200", magnitude="5.0"))
     context.send_action = AsyncMock(side_effect=[True, False])
 
@@ -476,8 +410,8 @@ async def test_earthquake_partial_fanout_retries_only_unacknowledged_group(
 
     pending = load_pending(tmp_path / "earthquake_delivery.json")
     assert pending is not None
-    assert pending.delivered == {"group:303"}
-    assert earthquake._load_since(context) == "100"
+    assert pending.delivered == {group_scope(303)}
+    assert persisted_cursor(context) == "100"
 
     context.send_action = AsyncMock(return_value=True)
     await run_targeted_schedule(earthquake, earthquake.scheduled, context)
@@ -485,6 +419,6 @@ async def test_earthquake_partial_fanout_retries_only_unacknowledged_group(
 
     assert [call[1] for call in weibo.index_calls] == ["https://m.weibo.cn/api/container/getIndex"]
     assert context.send_action.await_count == 1
-    assert context.send_action.await_args.args[0]["params"]["group_id"] == 404
-    assert earthquake._load_since(context) == "200"
+    assert context.send_action.await_args.args[0].target.group_id == "404"
+    assert persisted_cursor(context) == "200"
     assert load_pending(tmp_path / "earthquake_delivery.json") is None

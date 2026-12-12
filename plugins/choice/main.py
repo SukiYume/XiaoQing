@@ -5,11 +5,11 @@ from __future__ import annotations
 import logging
 import random
 
-from core.args import tokenize
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, segments
+from core.sdk.args import tokenize
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
+from core.shared.log import LogEvent
 
 logger = logging.getLogger(__name__)
 

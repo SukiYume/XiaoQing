@@ -3,15 +3,19 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import pytest
 
+from core.runtime.identity import IdentityRegistry
 from plugins.pendo.commands import scheduled as scheduled_module
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.services.db import Database
+from plugins.pendo.services.db_auth import migrate_database
 from plugins.pendo.services.reminder import ReminderService
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
+    insert_item,
     pendo_service_context,
     read_scheduled_delivery,
     seed_sent_reminder,
@@ -20,17 +24,16 @@ from tests.helpers.pendo_test_support import (
 
 
 def test_claimed_reminder_survives_initial_window_and_reaches_delivery(db, monkeypatch):
-    owner = "1001"
+    owner = "qq:1001"
     fire = datetime(2030, 1, 1, 9, tzinfo=UTC)
     db.update_user_settings(owner, {"timezone": "UTC"})
-    item_id = db.insert_item(
-        {
-            "owner_id"    : owner,
-            "type"        : "event",
-            "title"       : "恢复领取中的提醒",
-            "start_time"  : fire.isoformat(),
-            "remind_times": [fire.isoformat()],
-        }
+    item_id = insert_item(
+        db,
+        owner,
+        "event",
+        "恢复领取中的提醒",
+        start_time   = fire.isoformat(),
+        remind_times = [fire.isoformat()],
     )
     first = db.claim_reminder(item_id, fire.isoformat(), now=fire + timedelta(seconds=30))
     assert first
@@ -50,14 +53,13 @@ def test_claimed_reminder_survives_initial_window_and_reaches_delivery(db, monke
 
 def test_abandoned_claim_expires_after_recovery_retention(db):
     fire = datetime(2030, 1, 1, 9, tzinfo=UTC)
-    item_id = db.insert_item(
-        {
-            "owner_id"    : "1001",
-            "type"        : "event",
-            "title"       : "过期恢复",
-            "start_time"  : fire.isoformat(),
-            "remind_times": [fire.isoformat()],
-        }
+    item_id = insert_item(
+        db,
+        "qq:1001",
+        "event",
+        "过期恢复",
+        start_time   = fire.isoformat(),
+        remind_times = [fire.isoformat()],
     )
     assert db.claim_reminder(item_id, fire.isoformat(), now=fire)
     assert (
@@ -70,15 +72,14 @@ def test_abandoned_claim_expires_after_recovery_retention(db):
 
 
 def test_owner_mismatch_cannot_delete_item_auxiliary_rows(db):
-    item_id = db.insert_item(
-        {
-            "id"          : "owner-isolation-event",
-            "type"        : "event",
-            "owner_id"    : "u-owner",
-            "title"       : "所有者隔离测试",
-            "start_time"  : "2030-01-01T10:00:00+00:00",
-            "remind_times": ["2030-01-01T09:00:00+00:00"],
-        }
+    item_id = insert_item(
+        db,
+        "u-owner",
+        "event",
+        "所有者隔离测试",
+        id           = "owner-isolation-event",
+        start_time   = "2030-01-01T10:00:00+00:00",
+        remind_times = ["2030-01-01T09:00:00+00:00"],
     )
     seed_sent_reminder(db, item_id, "2030-01-01T09:00:00+00:00")
 
@@ -94,22 +95,8 @@ def test_owner_mismatch_cannot_delete_item_auxiliary_rows(db):
 
 def test_batch_soft_delete_logs_and_cleans_only_actual_matches(db):
     for item_id in ("matched-a", "matched-b"):
-        db.insert_item(
-            {
-                "id"      : item_id,
-                "type"    : "note",
-                "owner_id": "u-batch-delete",
-                "title"   : item_id,
-            }
-        )
-    db.insert_item(
-        {
-            "id"      : "wrong-type",
-            "type"    : "task",
-            "owner_id": "u-batch-delete",
-            "title"   : "不应删除",
-        }
-    )
+        insert_item(db, "u-batch-delete", "note", item_id, id=item_id)
+    insert_item(db, "u-batch-delete", "task", "不应删除", id="wrong-type")
     seed_sent_reminder(db, "matched-a", "2030-01-01T00:00:00+00:00")
 
     affected = db.batch_soft_delete(
@@ -147,24 +134,19 @@ def test_future_reminder_confirmation_can_be_reopened_until_target_time(db):
     """提前确认只关闭指定提醒，重新开启后恢复全新的待发送状态。"""
 
     remind_time = "2030-01-01T12:00:00+00:00"
-    item_id     = db.insert_item(
-        {
-            "id"          : "future-confirmation-toggle",
-            "type"        : "event",
-            "owner_id"    : "u-future-confirmation-toggle",
-            "title"       : "未来提醒",
-            "start_time"  : "2030-01-01T13:00:00+00:00",
-            "remind_times": [remind_time, "2030-01-01T12:30:00+00:00"],
-        }
+    item_id     = insert_item(
+        db,
+        "u-future-confirmation-toggle",
+        "event",
+        "未来提醒",
+        id           = "future-confirmation-toggle",
+        start_time   = "2030-01-01T13:00:00+00:00",
+        remind_times = [remind_time, "2030-01-01T12:30:00+00:00"],
     )
     current = datetime(2030, 1, 1, 11, 0, tzinfo=UTC)
 
     confirmed = db.set_future_reminder_confirmation(
-        item_id,
-        remind_time,
-        "u-future-confirmation-toggle",
-        confirmed = True,
-        now       = current,
+        item_id, remind_time, "u-future-confirmation-toggle", confirmed=True, now=current
     )
     assert confirmed is not None and confirmed["status"] == "confirmed"
     logs = {row["remind_time"]: row for row in db.get_reminder_logs(item_id)}
@@ -172,11 +154,7 @@ def test_future_reminder_confirmation_can_be_reopened_until_target_time(db):
     assert logs["2030-01-01T12:30:00+00:00"]["confirmed_at"] is None
 
     reopened = db.set_future_reminder_confirmation(
-        item_id,
-        remind_time,
-        "u-future-confirmation-toggle",
-        confirmed = False,
-        now       = current,
+        item_id, remind_time, "u-future-confirmation-toggle", confirmed=False, now=current
     )
     assert reopened is not None and reopened["status"] == "pending"
     reopened_log = next(
@@ -196,68 +174,28 @@ def test_future_reminder_confirmation_can_be_reopened_until_target_time(db):
     assert expired == {"outcome": "expired", "time": remind_time}
     assert (
         db.set_future_reminder_confirmation(
-            item_id,
-            remind_time,
-            "another-owner",
-            confirmed = True,
-            now       = current,
+            item_id, remind_time, "another-owner", confirmed=True, now=current
         )
         is None
     )
 
 
-def test_reminder_release_respects_next_attempt_time(db):
+@pytest.mark.parametrize("repeat", [False, True])
+def test_released_reminder_waits_for_next_attempt(db, repeat):
     now = datetime(2030, 1, 1, tzinfo=UTC)
-    token = db.claim_reminder("event-2", "2030-01-01T00:00:00+00:00", now=now)
+    fire = now.isoformat()
+    event = insert_item(db, "qq:1001", "event", "retry", start_time=fire, remind_times=[fire])
+    if repeat:
+        seed_sent_reminder(db, event, fire)
+    claim   = db.claim_reminder_repeat if repeat else db.claim_reminder
+    release = db.release_reminder_repeat if repeat else db.release_reminder_claim
+    attempt = (1,) if repeat else ()
+    token = claim(event, fire, *attempt, now=now)
     assert token
-    assert db.release_reminder_claim(
-        "event-2", "2030-01-01T00:00:00+00:00", token, retry_at=now + timedelta(minutes=10)
-    )
-    assert (
-        db.claim_reminder("event-2", "2030-01-01T00:00:00+00:00", now=now + timedelta(minutes=9))
-        is None
-    )
-    assert db.claim_reminder(
-        "event-2", "2030-01-01T00:00:00+00:00", now=now + timedelta(minutes=10)
-    )
-
-
-def test_repeat_release_respects_next_attempt_time(db):
-    now = datetime(2030, 1, 1, tzinfo=UTC)
-    item_id = db.insert_item(
-        {
-            "type"        : "event",
-            "owner_id"    : "1001",
-            "title"       : "repeat retry",
-            "start_time"  : now.isoformat(),
-            "remind_times": [now.isoformat()],
-        }
-    )
-    seed_sent_reminder(db, item_id, now.isoformat())
-    token = db.claim_reminder_repeat(item_id, now.isoformat(), 1, now=now)
-    assert token
-    assert db.release_reminder_repeat(
-        item_id,
-        now.isoformat(),
-        token,
-        1,
-        retry_at=now + timedelta(minutes=10),
-    )
-    assert (
-        db.claim_reminder_repeat(
-            item_id,
-            now.isoformat(),
-            1,
-            now=now + timedelta(minutes=9),
-        )
-        is None
-    )
-    assert db.claim_reminder_repeat(
-        item_id,
-        now.isoformat(),
-        1,
-        now=now + timedelta(minutes=10),
-    )
+    retry = now + timedelta(minutes=10)
+    assert release(event, fire, token, *attempt, retry_at=retry)
+    assert claim(event, fire, *attempt, now=retry - timedelta(seconds=1)) is None
+    assert claim(event, fire, *attempt, now=retry)
 
 
 def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_path, request):
@@ -274,11 +212,7 @@ def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_
         start.wait()
         claims.append(
             database.claim_scheduled_delivery(
-                "daily_briefing",
-                "1001",
-                "2030-01-01",
-                now           = now,
-                lease_seconds = 30,
+                "daily_briefing", "qq:1001", "2030-01-01", now=now, lease_seconds=30
             )
         )
 
@@ -291,25 +225,27 @@ def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_
     winner = next(value for value in claims if value is not None)
     assert sum(value is not None for value in claims) == 1
     assert winner["delivery_key"] == Database.scheduled_delivery_key(
-        "daily_briefing", "1001", "2030-01-01"
+        "daily_briefing", "qq:1001", "2030-01-01"
     )
     assert first_db.release_scheduled_delivery(
-        "daily_briefing", "1001", "2030-01-01", winner["claim_token"], now=now
+        "daily_briefing", "qq:1001", "2030-01-01", winner["claim_token"], now=now
     )
 
-    recovered = second_db.claim_scheduled_delivery("daily_briefing", "1001", "2030-01-01", now=now)
+    recovered = second_db.claim_scheduled_delivery(
+        "daily_briefing", "qq:1001", "2030-01-01", now=now
+    )
     assert recovered is not None
     assert recovered["delivery_key"] == winner["delivery_key"]
     assert second_db.complete_scheduled_delivery(
-        "daily_briefing", "1001", "2030-01-01", recovered["claim_token"], now=now
+        "daily_briefing", "qq:1001", "2030-01-01", recovered["claim_token"], now=now
     )
     assert (
         first_db.claim_scheduled_delivery(
-            "daily_briefing", "1001", "2030-01-01", now=now + timedelta(days=1)
+            "daily_briefing", "qq:1001", "2030-01-01", now=now + timedelta(days=1)
         )
         is None
     )
-    row = read_scheduled_delivery(first_db, "daily_briefing", "1001", "2030-01-01")
+    row = read_scheduled_delivery(first_db, "daily_briefing", "qq:1001", "2030-01-01")
     assert row is not None
     assert row["state"] == "sent"
     assert row["failure_count"] == 1
@@ -318,23 +254,17 @@ def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_
 def test_scheduled_delivery_reclaims_expired_lease_with_same_key(db):
     now = datetime(2030, 1, 1, tzinfo=UTC)
     first = db.claim_scheduled_delivery(
-        "weekly_finance_summary", "1001", "2030-W01", now=now, lease_seconds=30
+        "weekly_finance_summary", "qq:1001", "2030-W01", now=now, lease_seconds=30
     )
     assert first is not None
     assert (
         db.claim_scheduled_delivery(
-            "weekly_finance_summary",
-            "1001",
-            "2030-W01",
-            now=now + timedelta(seconds=29),
+            "weekly_finance_summary", "qq:1001", "2030-W01", now=now + timedelta(seconds=29)
         )
         is None
     )
     recovered = db.claim_scheduled_delivery(
-        "weekly_finance_summary",
-        "1001",
-        "2030-W01",
-        now=now + timedelta(seconds=31),
+        "weekly_finance_summary", "qq:1001", "2030-W01", now=now + timedelta(seconds=31)
     )
     assert recovered is not None
     assert recovered["delivery_key"] == first["delivery_key"]
@@ -350,7 +280,7 @@ def test_unconfirmed_repeat_is_leased_once_across_database_instances(tmp_path, r
     item_id     = first_db.insert_item(
         {
             "type"        : "event",
-            "owner_id"    : "1001",
+            "owner_id"    : "qq:1001",
             "title"       : "leased repeat",
             "start_time"  : remind_time,
             "remind_times": [remind_time],
@@ -385,12 +315,7 @@ def test_unconfirmed_repeat_is_leased_once_across_database_instances(tmp_path, r
     assert message["claim_kind"] == "repeat"
     assert message["claim_token"]
     assert message["delivery_key"].startswith("pendo-reminder-")
-    assert first_db.complete_reminder_repeat(
-        item_id,
-        remind_time,
-        str(message["claim_token"]),
-        1,
-    )
+    assert first_db.complete_reminder_repeat(item_id, remind_time, str(message["claim_token"]), 1)
     log = first_db.get_reminder_logs(item_id)[0]
     assert log["repeat_count"] == 2
 
@@ -403,14 +328,14 @@ def test_daily_briefing_outbox_prevents_duplicate_after_marker_failure(tmp_path,
     # 2030-01-01 08:00（上海）；用户只有一个，两个实例共用同一个库文件。
     freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, tzinfo=UTC))
     first_db.update_user_settings(
-        "1001",
+        "qq:1001",
         {
             "timezone"         : "Asia/Shanghai",
             "daily_report_time": "08:00",
             "settings_json"    : {"daily_briefing_enabled": True},
         },
     )
-    first_db.insert_item({"owner_id": "1001", "type": "note", "title": "占位笔记"})
+    first_db.insert_item({"owner_id": "qq:1001", "type": "note", "title": "占位笔记"})
 
     async def run_both():
         with pendo_service_context(first_db, tmp_path) as context:
@@ -420,7 +345,7 @@ def test_daily_briefing_outbox_prevents_duplicate_after_marker_failure(tmp_path,
             )
             (delivery,) = first + second
             assert delivery.payload["delivery_key"] == Database.scheduled_delivery_key(
-                "daily_briefing", "1001", "2030-01-01"
+                "daily_briefing", "qq:1001", "2030-01-01"
             )
             conn = first_db.get_connection()
             with conn:
@@ -430,23 +355,27 @@ def test_daily_briefing_outbox_prevents_duplicate_after_marker_failure(tmp_path,
             with pytest.raises(sqlite3.IntegrityError, match="marker failed"):
                 await settle_pendo_deliveries([delivery], context)
             assert (
-                read_scheduled_delivery(second_db, "daily_briefing", "1001", "2030-01-01")["state"]
+                read_scheduled_delivery(second_db, "daily_briefing", "qq:1001", "2030-01-01")[
+                    "state"
+                ]
                 == "leased"
             )
             assert (
                 "last_daily_briefing_date"
-                not in second_db.get_user_settings("1001")["settings_json"]
+                not in second_db.get_user_settings("qq:1001")["settings_json"]
             )
             assert await scheduled_module.send_daily_briefings(context, second_db) == []
             with conn:
                 conn.execute("DROP TRIGGER fail_marker")
             await settle_pendo_deliveries([delivery], context)
             assert (
-                read_scheduled_delivery(second_db, "daily_briefing", "1001", "2030-01-01")["state"]
+                read_scheduled_delivery(second_db, "daily_briefing", "qq:1001", "2030-01-01")[
+                    "state"
+                ]
                 == "sent"
             )
             assert (
-                first_db.get_user_settings("1001")["settings_json"]["last_daily_briefing_date"]
+                first_db.get_user_settings("qq:1001")["settings_json"]["last_daily_briefing_date"]
                 == "2030-01-01"
             )
             assert await scheduled_module.send_daily_briefings(context, second_db) == []
@@ -460,7 +389,7 @@ def test_daily_briefing_outbox_prevents_duplicate_after_marker_failure(tmp_path,
 def _ledger_row(item_id: str, title: str, ledger_date: str, amount_cents: int) -> dict:
     return {
         "id"              : item_id,
-        "owner_id"        : "1001",
+        "owner_id"        : "qq:1001",
         "type"            : "ledger",
         "title"           : title,
         "currency"        : "CNY",
@@ -518,27 +447,13 @@ def _ledger_row(item_id: str, title: str, ledger_date: str, amount_cents: int) -
     ],
 )
 def test_scheduled_retry_preserves_original_period_across_boundary(
-    db,
-    tmp_path,
-    monkeypatch,
-    task,
-    start,
-    retry,
-    period,
-    routine,
-    retry_text,
-    ledger_dates,
+    db, tmp_path, monkeypatch, task, start, retry, period, routine, retry_text, ledger_dates
 ):
     clock = freeze_pendo_reminder_clock(monkeypatch, datetime.fromisoformat(start))
     db.update_user_settings(
-        "1001",
-        {
-            "timezone"         : "UTC",
-            "daily_report_time": "23:59",
-            "diary_remind_time": "23:59",
-        },
+        "qq:1001", {"timezone": "UTC", "daily_report_time": "23:59", "diary_remind_time": "23:59"}
     )
-    db.insert_item({"owner_id": "1001", "type": "note", "title": "占位笔记"})
+    insert_item(db, "qq:1001", "note", "占位笔记")
     if ledger_dates is not None:
         # 账目分别落在原周期和重试时所在的新周期：摘要必须只含原周期的那笔。
         in_period, next_period = ledger_dates
@@ -549,14 +464,14 @@ def test_scheduled_retry_preserves_original_period_across_boundary(
     with pendo_service_context(db, tmp_path) as context:
         (first,) = asyncio.run(run(context, db))
         asyncio.run(settle_pendo_deliveries([first], context, False))
-        assert read_scheduled_delivery(db, task, "1001", period)["state"] == "failed"
+        assert read_scheduled_delivery(db, task, "qq:1001", period)["state"] == "failed"
         clock.instant = datetime.fromisoformat(retry)
         (second,) = asyncio.run(run(context, db))
         assert first.payload["delivery_key"] == second.payload["delivery_key"]
         assert first.payload["claim_token"] != second.payload["claim_token"]
         assert not asyncio.run(scheduled_module.confirm_delivery(first.payload, context))
         asyncio.run(settle_pendo_deliveries([second], context))
-        assert read_scheduled_delivery(db, task, "1001", period)["state"] == "sent"
+        assert read_scheduled_delivery(db, task, "qq:1001", period)["state"] == "sent"
         assert asyncio.run(run(context, db)) == []
     retry_message = second.message[0]["data"]["text"]
     assert retry_text in retry_message
@@ -566,46 +481,30 @@ def test_scheduled_retry_preserves_original_period_across_boundary(
 
 def test_scheduled_retry_waits_for_lease_and_stops_after_recovery_window(db):
     now = datetime(2030, 1, 1, tzinfo=UTC)
-    db.claim_scheduled_delivery("daily_briefing", "1001", "2030-01-01", now=now)
-    assert db.get_due_scheduled_delivery_periods("daily_briefing", "1001", now=now) == []
+    db.claim_scheduled_delivery("daily_briefing", "qq:1001", "2030-01-01", now=now)
+    assert db.get_due_scheduled_delivery_periods("daily_briefing", "qq:1001", now=now) == []
     assert db.get_due_scheduled_delivery_periods(
-        "daily_briefing",
-        "1001",
-        now=now + timedelta(minutes=3),
+        "daily_briefing", "qq:1001", now=now + timedelta(minutes=3)
     ) == ["2030-01-01"]
     assert (
         db.get_due_scheduled_delivery_periods(
-            "daily_briefing",
-            "1001",
-            now=now + timedelta(hours=25),
+            "daily_briefing", "qq:1001", now=now + timedelta(hours=25)
         )
         == []
     )
 
 
 def test_item_update_uses_owner_type_and_version_compare_and_swap(db):
-    item_id = db.insert_item({"type": "note", "owner_id": "u1", "title": "before"})
+    item_id = insert_item(db, "u1", "note", "before")
 
     assert db.update_item(
-        item_id,
-        {"title": "after"},
-        owner_id         = "u1",
-        item_type        = "note",
-        expected_version = 0,
+        item_id, {"title": "after"}, owner_id="u1", item_type="note", expected_version=0
     )
     assert not db.update_item(
-        item_id,
-        {"title": "stale"},
-        owner_id         = "u1",
-        item_type        = "note",
-        expected_version = 0,
+        item_id, {"title": "stale"}, owner_id="u1", item_type="note", expected_version=0
     )
     assert not db.update_item(
-        item_id,
-        {"title": "wrong type"},
-        owner_id         = "u1",
-        item_type        = "task",
-        expected_version = 1,
+        item_id, {"title": "wrong type"}, owner_id="u1", item_type="task", expected_version=1
     )
     assert db.get_item(item_id, "u1").title == "after"
 
@@ -683,26 +582,24 @@ def test_reminder_queue_materializes_utc_and_uses_partial_indexes(db):
     owner_id    = "u-reminder-queue"
     due_time    = "2030-01-01T09:00:00"
     future_time = "2030-01-02T09:00:00"
-    db.insert_item(
-        {
-            "id"          : "due-reminder",
-            "type"        : "event",
-            "owner_id"    : owner_id,
-            "title"       : "due",
-            "content"     : "large field must not drive the queue" * 100,
-            "start_time"  : "2030-01-01T10:00:00",
-            "remind_times": [due_time],
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "due",
+        id           = "due-reminder",
+        content      = "large field must not drive the queue" * 100,
+        start_time   = "2030-01-01T10:00:00",
+        remind_times = [due_time],
     )
-    db.insert_item(
-        {
-            "id"          : "future-reminder",
-            "type"        : "event",
-            "owner_id"    : owner_id,
-            "title"       : "future",
-            "start_time"  : "2030-01-02T10:00:00",
-            "remind_times": [future_time],
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "future",
+        id           = "future-reminder",
+        start_time   = "2030-01-02T10:00:00",
+        remind_times = [future_time],
     )
 
     rows = (
@@ -751,14 +648,13 @@ def test_reminder_queue_materializes_utc_and_uses_partial_indexes(db):
 
 def test_timezone_change_preserves_canonical_pending_reminder_instant(db):
     owner_id = "u-reminder-timezone-change"
-    db.insert_item(
-        {
-            "id"          : "timezone-reminder",
-            "type"        : "task",
-            "owner_id"    : owner_id,
-            "title"       : "timezone",
-            "remind_times": ["2030-01-01T09:00:00"],
-        }
+    insert_item(
+        db,
+        owner_id,
+        "task",
+        "timezone",
+        id           = "timezone-reminder",
+        remind_times = ["2030-01-01T09:00:00"],
     )
     conn = db.get_connection()
     assert (
@@ -779,14 +675,13 @@ def test_timezone_change_preserves_canonical_pending_reminder_instant(db):
 
 
 def test_prune_reminder_logs_removes_only_expired_confirmed_history(db):
-    db.insert_item(
-        {
-            "id"          : "retention-reminder",
-            "type"        : "event",
-            "owner_id"    : "u-retention",
-            "title"       : "retention",
-            "remind_times": ["2030-01-01T09:00:00", "2030-01-02T09:00:00"],
-        }
+    insert_item(
+        db,
+        "u-retention",
+        "event",
+        "retention",
+        id           = "retention-reminder",
+        remind_times = ["2030-01-01T09:00:00", "2030-01-02T09:00:00"],
     )
     conn = db.get_connection()
     with conn:
@@ -805,7 +700,7 @@ def test_prune_reminder_logs_removes_only_expired_confirmed_history(db):
     ]
 
 
-def test_reminder_log_public_producers_reject_noncanonical_keys(db: Database) -> None:
+def test_reminder_log_public_producers_reject_noncanonical_keys(db):
     operations = (
         lambda: db.claim_reminder("guard-item", "2030-01-01T09:00:00"),
         lambda: db.claim_reminder_repeat("guard-item", "2030-01-01T09:00:00", 1),
@@ -813,10 +708,7 @@ def test_reminder_log_public_producers_reject_noncanonical_keys(db: Database) ->
         lambda: db.release_reminder_repeat("guard-item", "2030-01-01T09:00:00", "token", 1),
         lambda: db.complete_reminder_claim("guard-item", "2030-01-01T09:00:00", "token"),
         lambda: db.release_reminder_claim("guard-item", "2030-01-01T09:00:00", "token"),
-        lambda: db.confirm_reminder(
-            "guard-item",
-            remind_time="2030-01-01T09:00:00",
-        ),
+        lambda: db.confirm_reminder("guard-item", remind_time="2030-01-01T09:00:00"),
     )
 
     for operation in operations:
@@ -826,27 +718,56 @@ def test_reminder_log_public_producers_reject_noncanonical_keys(db: Database) ->
     assert db.get_reminder_logs("guard-item") == []
 
 
-def test_unsent_confirmation_normalizes_a_legacy_reminder_key(db: Database) -> None:
+def test_unsent_confirmation_normalizes_a_legacy_reminder_key(db):
     owner_id = "guard-owner"
     item_id  = "guarded-confirm-event"
-    db.insert_item(
-        {
-            "id"          : item_id,
-            "owner_id"    : owner_id,
-            "type"        : "event",
-            "title"       : "旧提醒",
-            "timezone"    : "America/Los_Angeles",
-            "start_time"  : "2020-01-02T09:00:00",
-            "remind_times": ["2020-01-01T09:00:00"],
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "旧提醒",
+        id           = item_id,
+        timezone     = "America/Los_Angeles",
+        start_time   = "2020-01-02T09:00:00",
+        remind_times = ["2020-01-01T09:00:00"],
     )
     connection = db.get_connection()
     with connection:
         connection.execute("DELETE FROM reminder_logs WHERE item_id = ?", (item_id,))
         connection.execute(
-            "UPDATE items SET remind_times = ? WHERE id = ?",
-            ('["2020-01-01T09:00:00"]', item_id),
+            "UPDATE items SET remind_times = ? WHERE id = ?", ('["2020-01-01T09:00:00"]', item_id)
         )
 
     assert db.confirm_reminder(item_id, owner_id=owner_id)["status"] == "success"
     assert db.get_reminder_logs(item_id)[0]["remind_time"] == "2020-01-01T17:00:00+00:00"
+
+
+def test_merge_periods_preserves_sent_and_rekeys_retries(db, tmp_path):
+    links = IdentityRegistry(tmp_path / "identity.sqlite3", {})
+    primary, alias = "qq:42", "tg:77"
+    _, code = links.command(primary, "link", "")
+    hooks = {"pendo": partial(migrate_database, db=db)}
+    day = "daily_briefing"
+    past, now = "2030-01-01", "2030-01-02"
+    for owner, finish in (
+        (alias, db.complete_scheduled_delivery),
+        (primary, db.release_scheduled_delivery),
+    ):
+        claim = db.claim_scheduled_delivery(day, owner, past)
+        assert finish(day, owner, past, claim["claim_token"])
+
+    first = db.claim_scheduled_delivery(day, alias, now)
+    with pytest.raises(ValueError):
+        links.command(alias, "link", code + " --merge", hooks)
+    assert links.resolve(alias) == alias
+    assert db.release_scheduled_delivery(day, alias, now, first["claim_token"])
+    links.command(alias, "link", code + " --merge", hooks)
+    assert links.resolve(alias) == primary
+    assert db.claim_scheduled_delivery(day, primary, past) is None
+    retry = db.claim_scheduled_delivery(day, primary, now)
+    assert db.owns_periodic_claim(retry["delivery_key"], retry["claim_token"])
+    assert not db.owns_periodic_claim(first["delivery_key"], retry["claim_token"])
+    links.command(alias, "unlink", "")
+    independent = db.claim_scheduled_delivery(day, alias, now)
+    assert independent["delivery_key"] == first["delivery_key"]
+    assert db.owns_periodic_claim(retry["delivery_key"], retry["claim_token"])

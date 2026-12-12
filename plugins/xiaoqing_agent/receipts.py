@@ -8,8 +8,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core.delivery import DeliveryReceipt, merge_delivery_outcomes
-from core.lifecycle import DeferredCancellation, await_owned_task
+from core.sdk.delivery import DeliveryReceipt, merge_delivery_outcomes
+from core.shared.lifecycle import DeferredCancellation, await_owned_task
 
 
 @dataclass(eq=False)
@@ -38,9 +38,7 @@ async def _record_all(outcomes: Iterable[tuple[DeliveryReceipt, bool | None]]) -
 
 
 async def hold(
-    held: list[HeldReceipt],
-    receipt: DeliveryReceipt,
-    files: Iterable[str | Path],
+    held: list[HeldReceipt], receipt: DeliveryReceipt, files: Iterable[str | Path]
 ) -> None:
     """有附件就等附件发出时结算；只有文字时原消息不会发出，当场回滚。"""
 

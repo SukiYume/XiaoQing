@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from fastapi import HTTPException
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 from ..models.item import ItemType
@@ -78,9 +78,7 @@ def normalize_item_type_query(value: str | None) -> str | None:
 
 
 def normalize_choice_query(
-    value: str | None,
-    allowed: frozenset[str],
-    field_name: str,
+    value: str | None, allowed: frozenset[str], field_name: str
 ) -> str | None:
     """规范枚举查询值，空白视为未提供，未知值明确返回 422。"""
 
@@ -95,10 +93,7 @@ def normalize_choice_query(
 
 
 def infer_item_query_type(
-    item_type: str | None,
-    *,
-    has_task_filters: bool,
-    has_ledger_filters: bool,
+    item_type: str | None, *, has_task_filters: bool, has_ledger_filters: bool
 ) -> str | None:
     """从类型专属筛选推断条目类型，并拒绝互相矛盾的组合。"""
 

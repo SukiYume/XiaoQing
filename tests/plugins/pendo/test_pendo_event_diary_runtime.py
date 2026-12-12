@@ -12,9 +12,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from core.session import Session
+from core.sdk.session import Session
 from plugins.pendo.handlers.event import EventHandler
-from plugins.pendo.services.db import Database
+from tests.helpers.pendo_test_support import insert_item
 
 
 @pytest.mark.parametrize("kind", ["single", "recurring", "multi_node"])
@@ -23,7 +23,7 @@ def test_chat_creation_uses_default_or_user_selected_timezone(db, kind, timezone
     from plugins.pendo.services.ai_parser import AIParser
 
     if timezone_name:
-        db.update_user_settings("1001", {"timezone": timezone_name})
+        db.update_user_settings("qq:1001", {"timezone": timezone_name})
     selected = timezone_name or "Asia/Shanghai"
     parsed   = {"title": "会议", "start_time": "2030-01-02T09:00:00"}
     if kind == "recurring":
@@ -34,9 +34,9 @@ def test_chat_creation_uses_default_or_user_selected_timezone(db, kind, timezone
             {"name": "结束", "time": "2030-01-02T10:00:00"},
         ]
     handler = EventHandler(db, AIParser(db=db), SimpleNamespace())
-    result = asyncio.run(handler.create_event("1001", parsed, allow_conflict=True))
+    result = asyncio.run(handler.create_event("qq:1001", parsed, allow_conflict=True))
     assert result["status"] == "success"
-    items = db.get_all_items("1001", {"type": "event"})
+    items = db.get_all_items("qq:1001", {"type": "event"})
     assert len(items) == (1 if kind == "single" else 2)
     assert {item.timezone for item in items} == {selected}
     starts = sorted(
@@ -50,9 +50,7 @@ def test_recurrence_keeps_local_hour_across_dst_and_accepts_utc_until(rule):
     zone      = ZoneInfo("America/Los_Angeles")
     start     = EventHandler._recurrence_local_time("2030-03-09T09:00:00-08:00", zone)
     instances = EventHandler._expand_recurring_instances(
-        rule,
-        start,
-        datetime(2030, 3, 8, tzinfo=zone),
+        rule, start, datetime(2030, 3, 8, tzinfo=zone)
     )
     assert [item.isoformat() for item in instances] == [
         "2030-03-09T09:00:00-08:00",
@@ -72,10 +70,7 @@ def test_recurrence_reports_dst_gap_and_fold(start):
         )
 
 
-def test_event_collection_reminder_update_rolls_back_every_child(
-    monkeypatch: pytest.MonkeyPatch,
-    db,
-) -> None:
+def test_event_collection_reminder_update_rolls_back_every_child(monkeypatch, db):
     """系列提醒任一节点失败时，节点和集合头都不得部分提交。"""
     owner_id      = "u-reminder-atomic"
     collection_id = "reminder-atomic"
@@ -93,19 +88,18 @@ def test_event_collection_reminder_update_rolls_back_every_child(
     )
     for index, child_id in enumerate(child_ids, 1):
         start_time = f"2030-01-0{index}T10:00:00"
-        db.insert_item(
-            {
-                "id"                   : child_id,
-                "owner_id"             : owner_id,
-                "type"                 : "event",
-                "title"                : f"节点 {index}",
-                "start_time"           : start_time,
-                "remind_times"         : [start_time],
-                "reminder_rules"       : old_rules,
-                "event_role"           : "multi_node_child",
-                "event_collection_id"  : collection_id,
-                "event_collection_kind": "multi_node",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "event",
+            f"节点 {index}",
+            id                    = child_id,
+            start_time            = start_time,
+            remind_times          = [start_time],
+            reminder_rules        = old_rules,
+            event_role            = "multi_node_child",
+            event_collection_id   = collection_id,
+            event_collection_kind = "multi_node",
         )
 
     original_sync = db._sync_reminder_logs
@@ -124,12 +118,7 @@ def test_event_collection_reminder_update_rolls_back_every_child(
         for index, child_id in enumerate(child_ids, 1)
     }
     with pytest.raises(RuntimeError, match="注入系列提醒失败"):
-        db.update_event_collection_reminders(
-            collection_id,
-            owner_id,
-            updates,
-            new_rules,
-        )
+        db.update_event_collection_reminders(collection_id, owner_id, updates, new_rules)
 
     for index, child_id in enumerate(child_ids, 1):
         child = db.get_item(child_id, owner_id)
@@ -138,29 +127,23 @@ def test_event_collection_reminder_update_rolls_back_every_child(
     assert db.get_event_collection(collection_id, owner_id)["reminder_rules"] == old_rules
 
 
-def test_delete_last_multi_node_child_and_undo_restores_whole_family(db) -> None:
+def test_delete_last_multi_node_child_and_undo_restores_whole_family(db):
     owner_id      = "u-last-child"
     collection_id = "last-child-collection"
     child_id      = "last-child-event"
     db.create_event_collection(
-        {
-            "id"      : collection_id,
-            "owner_id": owner_id,
-            "kind"    : "multi_node",
-            "title"   : "只有一个节点",
-        }
+        {"id": collection_id, "owner_id": owner_id, "kind": "multi_node", "title": "只有一个节点"}
     )
-    db.insert_item(
-        {
-            "id"                   : child_id,
-            "owner_id"             : owner_id,
-            "type"                 : "event",
-            "title"                : "唯一节点",
-            "start_time"           : "2030-01-01T09:00:00",
-            "event_role"           : "multi_node_child",
-            "event_collection_id"  : collection_id,
-            "event_collection_kind": "multi_node",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "唯一节点",
+        id                    = child_id,
+        start_time            = "2030-01-01T09:00:00",
+        event_role            = "multi_node_child",
+        event_collection_id   = collection_id,
+        event_collection_kind = "multi_node",
     )
 
     assert db.delete_event_instance(child_id, owner_id) == ("唯一节点", True)
@@ -174,7 +157,7 @@ def test_delete_last_multi_node_child_and_undo_restores_whole_family(db) -> None
     assert db.get_item(child_id, owner_id).title == "唯一节点"
 
 
-def test_event_range_uses_user_timezone_and_two_day_offset_prefilter(db) -> None:
+def test_event_range_uses_user_timezone_and_two_day_offset_prefilter(db):
     owner_id = "u-offset-range"
     db.update_user_settings(owner_id, {"timezone": "Etc/GMT+12"})
     db.insert_item(
@@ -187,71 +170,44 @@ def test_event_range_uses_user_timezone_and_two_day_offset_prefilter(db) -> None
             "start_time": "2030-01-03T00:30:00+14:00",
         }
     )
-    db.insert_item(
-        {
-            "id"        : "spanning-event",
-            "owner_id"  : owner_id,
-            "type"      : "event",
-            "title"     : "跨午夜日程",
-            "start_time": "2030-01-01T23:30:00-12:00",
-            "end_time"  : "2030-01-02T01:00:00-12:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "跨午夜日程",
+        id         = "spanning-event",
+        start_time = "2030-01-01T23:30:00-12:00",
+        end_time   = "2030-01-02T01:00:00-12:00",
     )
 
-    first_day = db.get_events_for_range(
-        owner_id,
-        "2030-01-01T00:00:00",
-        "2030-01-01T23:59:59",
-    )
-    second_day = db.get_events_for_range(
-        owner_id,
-        "2030-01-02T00:00:00",
-        "2030-01-02T23:59:59",
-    )
+    first_day  = db.get_events_for_range(owner_id, "2030-01-01T00:00:00", "2030-01-01T23:59:59")
+    second_day = db.get_events_for_range(owner_id, "2030-01-02T00:00:00", "2030-01-02T23:59:59")
 
     assert "extreme-offset-event" in [event.id for event in first_day]
     assert "spanning-event" in [event.id for event in second_day]
 
 
-def test_event_wall_time_edit_rejects_dst_gap_and_fold() -> None:
-    event = SimpleNamespace(
-        start_time = "2030-03-09T14:00:00-05:00",
-        timezone   = "America/New_York",
-    )
-
-    assert EventHandler._normalize_datetime_candidate("2030-03-10 02:30", event) is None
-    assert EventHandler._normalize_datetime_candidate("2030-11-03 01:30", event) is None
-    assert EventHandler._normalize_datetime_candidate("2030-03-10 03:30", event) == (
-        "2030-03-10T03:30:00-04:00"
-    )
-
-
-@pytest.mark.asyncio
-async def test_far_future_event_reminder_and_corrupt_time_are_handled_safely(
-    db,
-) -> None:
+async def test_far_future_event_reminder_and_corrupt_time_are_handled_safely(db):
     owner_id = "u-far-reminder"
     with pytest.raises(ValueError, match="Invalid remind_times"):
-        db.insert_item(
-            {
-                "id"          : "rejected-corrupt-reminder",
-                "owner_id"    : owner_id,
-                "type"        : "event",
-                "title"       : "损坏提醒必须被写入端拒绝",
-                "start_time"  : "2030-12-31T10:00:00+08:00",
-                "remind_times": ["损坏时间"],
-            }
+        insert_item(
+            db,
+            owner_id,
+            "event",
+            "损坏提醒必须被写入端拒绝",
+            id           = "rejected-corrupt-reminder",
+            start_time   = "2030-12-31T10:00:00+08:00",
+            remind_times = ["损坏时间"],
         )
-    db.insert_item(
-        {
-            "id"            : "far-reminder-event",
-            "owner_id"      : owner_id,
-            "type"          : "event",
-            "title"         : "很久以后的日程",
-            "start_time"    : "2030-12-31T10:00:00+08:00",
-            "remind_times"  : ["2030-01-01T09:00:00+08:00"],
-            "reminder_rules": [{"offset_seconds": 0}],
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "很久以后的日程",
+        id             = "far-reminder-event",
+        start_time     = "2030-12-31T10:00:00+08:00",
+        remind_times   = ["2030-01-01T09:00:00+08:00"],
+        reminder_rules = [{"offset_seconds": 0}],
     )
     stored_reminder = db.get_item("far-reminder-event", owner_id).remind_times[0]
     with db.get_connection() as conn:
@@ -263,10 +219,7 @@ async def test_far_future_event_reminder_and_corrupt_time_are_handled_safely(
     handler = EventHandler(db, SimpleNamespace(), SimpleNamespace())
 
     listed    = await handler.list_reminders(owner_id, "2030-01-01")
-    confirmed = await handler.confirm_event_reminders(
-        owner_id,
-        "far-reminder-event all",
-    )
+    confirmed = await handler.confirm_event_reminders(owner_id, "far-reminder-event all")
 
     assert listed["status"] == "success"
     assert "很久以后的日程" in listed["message"]
@@ -274,11 +227,7 @@ async def test_far_future_event_reminder_and_corrupt_time_are_handled_safely(
     assert "已确认 1 个提醒" in confirmed["message"]
 
 
-@pytest.mark.asyncio
-async def test_diary_relative_dates_and_today_range_use_user_clock(
-    monkeypatch: pytest.MonkeyPatch,
-    db,
-) -> None:
+async def test_diary_relative_dates_and_today_range_use_user_clock(monkeypatch, db):
     from plugins.pendo.handlers.diary import DiaryHandler
     from plugins.pendo.utils import time_utils
 
@@ -292,30 +241,20 @@ async def test_diary_relative_dates_and_today_range_use_user_clock(
     monkeypatch.setattr(time_utils, "datetime", _FrozenDateTime)
     db.update_user_settings("u-diary-clock", {"timezone": "Etc/GMT+12"})
     handler = DiaryHandler(db)
-    created = await handler.add_diary(
+    created = await handler.add_diary("u-diary-clock", "今天 时区边界日记 mood:calm score:5")
+    insert_item(
+        db,
         "u-diary-clock",
-        "今天 时区边界日记 mood:calm score:5",
-    )
-    db.insert_item(
-        {
-            "id"        : "server-day-diary",
-            "owner_id"  : "u-diary-clock",
-            "type"      : "diary",
-            "title"     : "本机日期日记",
-            "content"   : "不应出现在用户今天",
-            "diary_date": "2026-07-14",
-            "entry_time": "2026-07-14T10:00:00",
-        }
+        "diary",
+        "本机日期日记",
+        id         = "server-day-diary",
+        content    = "不应出现在用户今天",
+        diary_date = "2026-07-14",
+        entry_time = "2026-07-14T10:00:00",
     )
 
-    listed = await handler.list_diaries(
-        "u-diary-clock",
-        "today",
-    )
-    invalid_mood = await handler.list_diaries(
-        "u-diary-clock",
-        "today mood:not-a-mood",
-    )
+    listed       = await handler.list_diaries("u-diary-clock", "today")
+    invalid_mood = await handler.list_diaries("u-diary-clock", "today mood:not-a-mood")
 
     saved = db.get_item(created["item_id"], "u-diary-clock")
     assert created["status"] == "success"
@@ -327,17 +266,12 @@ async def test_diary_relative_dates_and_today_range_use_user_clock(
     assert "Invalid diary mood" in invalid_mood["message"]
 
 
-@pytest.mark.asyncio
-async def test_diary_template_session_rejects_corrupt_progress() -> None:
+async def test_diary_template_session_rejects_corrupt_progress():
     from plugins.pendo.handlers.diary import DiaryHandler
 
     class _Session:
         def __init__(self) -> None:
-            self.data = {
-                "prompts": ["第一题", "第二题"],
-                "answers": [],
-                "step"   : 1,
-            }
+            self.data = {"prompts": ["第一题", "第二题"], "answers": [], "step": 1}
 
         def get(self, key, default=None):
             return self.data.get(key, default)
@@ -354,18 +288,14 @@ async def test_diary_template_session_rejects_corrupt_progress() -> None:
 
     context = _Context()
     result  = await DiaryHandler(SimpleNamespace()).handle_session_message(
-        "u-corrupt",
-        "不应写入",
-        context,
-        _Session(),
+        "u-corrupt", "不应写入", context, _Session()
     )
 
     assert result == {"status": "error", "message": "❌ 模板会话状态损坏，请重新开始"}
     assert context.ended is True
 
 
-@pytest.mark.asyncio
-async def test_diary_template_session_uses_scoped_user_identity(db) -> None:
+async def test_diary_template_session_uses_scoped_user_identity(db):
     from plugins.pendo.handlers.diary import DiaryHandler
 
     class _Context:
@@ -400,41 +330,32 @@ async def test_diary_template_session_uses_scoped_user_identity(db) -> None:
     assert db.get_items("u-spoofed", filters={"type": "diary"}) == []
 
 
-@pytest.mark.asyncio
-async def test_web_handler_fails_closed_when_runtime_is_incomplete(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_web_handler_fails_closed_when_runtime_is_incomplete(monkeypatch):
     """任一可选组件缺失时均不得进入半可用状态。"""
     from plugins.pendo.handlers import web as web_module
 
     monkeypatch.setattr(web_module, "_load_web_components", lambda: None)
-    result = await web_module.WebHandler(db=None).handle("1001", "token", context=None)
+    result = await web_module.WebHandler(db=None).handle("qq:1001", "token", context=None)
 
     assert result["status"] == "error"
     assert "无法使用 Web UI" in result["message"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("delivery_mode", ["rejected", "exception"])
-async def test_web_private_delivery_failure_never_echoes_login_code(
-    db: Database,
-    delivery_mode: str,
-) -> None:
+async def test_web_private_delivery_failure_never_echoes_login_code(db, delivery_mode: str):
     """私聊 API 拒收或抛错时，公开回复均不得包含一次性登录码。"""
     from plugins.pendo.handlers import web as web_module
 
     private_messages: list[str] = []
 
     async def fail_send(action: dict[str, Any]) -> bool:
-        private_messages.append(json.dumps(action, ensure_ascii=False))
+        private_messages.append(json.dumps(action.model_dump(), ensure_ascii=False))
         if delivery_mode == "exception":
             raise RuntimeError("私聊发送失败")
         return False
 
     result = await web_module.WebHandler(db).handle(
-        "1001",
-        "token",
-        context=SimpleNamespace(send_action=fail_send),
+        "qq:1001", "token", context=SimpleNamespace(send_action=fail_send)
     )
 
     assert result["status"] == "error"
@@ -442,15 +363,12 @@ async def test_web_private_delivery_failure_never_echoes_login_code(
     assert len(private_messages) == 1
     issued = db.get_connection().execute("SELECT COUNT(*) FROM login_code_registry")
     assert issued.fetchone()[0] == 1
-    login_code = json.loads(private_messages[0])["params"]["message"][0]["data"]["text"]
+    login_code = json.loads(private_messages[0])["segments"][0]["data"]["text"]
     assert login_code
     assert login_code not in result["message"]
 
 
-@pytest.mark.asyncio
-async def test_web_handler_offloads_blocking_runtime_calls(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_web_handler_offloads_blocking_runtime_calls(monkeypatch):
     """网络探测、启停等待和密钥签发不得占用命令事件循环。"""
     from plugins.pendo.handlers import web as web_module
 
@@ -501,11 +419,34 @@ async def test_web_handler_offloads_blocking_runtime_calls(
     handler = web_module.WebHandler(db=None)
     context = SimpleNamespace(send_action=send_action)
 
-    assert (await handler.handle("1001", "start", context=context))["status"] == "success"
-    assert (await handler.handle("1001", "token", context=context))["status"] == "success"
-    assert (await handler.handle("1001", "widget-token", context=context))["status"] == "success"
-    assert (await handler.handle("1001", "status", context=context))["status"] == "success"
-    assert (await handler.handle("1001", "stop", context=context))["status"] == "success"
+    assert (await handler.handle("qq:1001", "start", context=context))["status"] == "success"
+    assert (await handler.handle("qq:1001", "token", context=context))["status"] == "success"
+    assert (await handler.handle("qq:1001", "widget-token", context=context))["status"] == "success"
+    assert (await handler.handle("qq:1001", "status", context=context))["status"] == "success"
+    assert (await handler.handle("qq:1001", "stop", context=context))["status"] == "success"
 
     assert call_threads.keys() == {"is_running", "start", "generate_widget", "issue_login", "stop"}
     assert all(thread_id != event_loop_thread for thread_id in call_threads.values())
+
+
+@pytest.mark.parametrize(
+    "wall,expected",
+    [
+        ("2030-03-10 02:30", None),
+        ("2030-11-03 01:30", None),
+        ("2030-03-10 03:30", "2030-03-10T03:30:00-04:00"),
+    ],
+)
+def test_event_wall_time_resolves_only_unambiguous_instants(wall, expected):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from plugins.pendo.utils.time_utils import resolve_source_wall_time
+
+    local = datetime.fromisoformat(wall)
+    zone  = ZoneInfo("America/New_York")
+    if expected is None:
+        with pytest.raises(ValueError):
+            resolve_source_wall_time(local, "start_time", zone)
+    else:
+        assert resolve_source_wall_time(local, "start_time", zone).isoformat() == expected

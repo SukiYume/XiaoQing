@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from zoneinfo import ZoneInfo
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 from ..models.item import EventItem
@@ -57,15 +57,7 @@ class EventEditingMixin:
         ),
         "content": (r"(?:内容|描述|详情)\s*(?:改为|改成|设为|设置为|为|成|:|：)\s*(.+)",),
     }
-    _AI_EDIT_FIELDS = (
-        "title",
-        "content",
-        "start_time",
-        "end_time",
-        "location",
-        "category",
-        "tags",
-    )
+    _AI_EDIT_FIELDS = ("title", "content", "start_time", "end_time", "location", "category", "tags")
     ai_parser: AIParser
 
     async def _parse_updates(self, changes: str, current_event: EventItem) -> dict[str, Any]:
@@ -82,12 +74,7 @@ class EventEditingMixin:
             explicit_updates = {
                 key: value for key, value in explicit_updates.items() if key in parsed
             }
-        updates = self._merge_ai_edit_updates(
-            changes,
-            current_event,
-            parsed,
-            explicit_updates,
-        )
+        updates = self._merge_ai_edit_updates(changes, current_event, parsed, explicit_updates)
 
         if parsed.get("add_nodes"):
             updates["add_nodes"]           = parsed["add_nodes"]
@@ -145,10 +132,7 @@ class EventEditingMixin:
 
         try:
             parsed = await self.ai_parser.parse_event_with_ai(
-                edit_prompt,
-                current_event.owner_id,
-                partial       = True,
-                fallback_text = changes,
+                edit_prompt, current_event.owner_id, partial=True, fallback_text=changes
             )
         except Exception as exc:
             log.warning(LogEvent("ai_parse.fallback", error=exc))
@@ -181,11 +165,7 @@ class EventEditingMixin:
 
     @classmethod
     def _should_apply_ai_edit_field(
-        cls,
-        key: str,
-        changes: str,
-        current_event: EventItem,
-        candidate: Any,
+        cls, key: str, changes: str, current_event: EventItem, candidate: Any
     ) -> bool:
         """对 AI 候选值应用字段级语义门禁。"""
         if key == "title":
@@ -244,8 +224,7 @@ class EventEditingMixin:
     def _extract_start_time_update(cls, changes: str, current_event: EventItem) -> str | None:
         text  = changes.strip()
         match = re.search(
-            r"(?:开始时间|时间)\s*(?:改为|改成|改到|设为|设置为|调整到|调整为|到|:|：)\s*(.+)",
-            text,
+            r"(?:开始时间|时间)\s*(?:改为|改成|改到|设为|设置为|调整到|调整为|到|:|：)\s*(.+)", text
         )
         if not match:
             match = re.match(r"\s*(?:改到|改为|改成|调整到|调整为)\s*(.+)", text)
@@ -276,8 +255,7 @@ class EventEditingMixin:
             current_dt = None
 
         match = re.fullmatch(
-            r"(\d{4}-\d{2}-\d{2})(?:[T\s]+)(\d{1,2}):(\d{2})(?::(\d{2}))?",
-            candidate,
+            r"(\d{4}-\d{2}-\d{2})(?:[T\s]+)(\d{1,2}):(\d{2})(?::(\d{2}))?", candidate
         )
         if match:
             hour      = int(match.group(2))
@@ -299,8 +277,7 @@ class EventEditingMixin:
             if current_dt is not None:
                 time_part = current_dt.time().isoformat(timespec="seconds")
             return EventEditingMixin._attach_event_timezone(
-                f"{candidate}T{time_part}",
-                event_timezone,
+                f"{candidate}T{time_part}", event_timezone
             )
 
         return candidate or None
@@ -310,15 +287,11 @@ class EventEditingMixin:
         """把日程墙钟时间解析成唯一时刻，并拒绝 DST 缺口和重叠。"""
         try:
             normalized = str(
-                normalize_event_fields(
-                    {"start_time": wall_time},
-                    partial=True,
-                )["start_time"]
+                normalize_event_fields({"start_time": wall_time}, partial=True)["start_time"]
             )
             parsed   = datetime.fromisoformat(normalized)
             resolved = cast(
-                datetime,
-                resolve_source_wall_time(parsed, "start_time", event_timezone),
+                datetime, resolve_source_wall_time(parsed, "start_time", event_timezone)
             )
             return resolved.isoformat(timespec="seconds")
         except (KeyError, TypeError, ValueError):

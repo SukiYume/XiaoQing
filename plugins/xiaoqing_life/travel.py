@@ -11,9 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
-from core.interfaces import PluginContextProtocol
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
+from core.sdk.interfaces import PluginContextProtocol
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
 
 from .stores import life_data_directory
 
@@ -103,10 +103,11 @@ async def generate_travel_day(context: PluginContextProtocol, day: date) -> None
         if already_published(directory, day):
             return
         recent   = await asyncio.to_thread(_read_entries, directory)
-        generate = context.capabilities.travel_postcards
+        generate = context.capabilities.services.get("codex.travel_postcards")
         if generate is None:
             raise RuntimeError("旅行绘图服务未加载")
-        result = await generate(*build_travel_prompt(day, recent))
+        prompt, references = build_travel_prompt(day, recent)
+        result = await generate({"prompt": prompt, "references": references})
         if result["status"] != "done":
             raise RuntimeError(f"Codex 任务状态 {result['status']}")
         text = result["final_text"]
@@ -168,10 +169,10 @@ def publish(
 
 
 def main() -> None:
-    from main import _default_root
+    from core.shared.config import default_root
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=_default_root())
+    parser.add_argument("--root", type=Path, default=default_root())
     parser.add_argument("--date", required=True, type=date.fromisoformat)
     parser.add_argument("--country", required=True)
     parser.add_argument("--city", required=True)

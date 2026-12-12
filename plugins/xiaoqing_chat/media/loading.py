@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from core.image_validation import ImageValidationLimits, validate_image_bytes
+from core.shared.image_validation import ImageValidationLimits, validate_image_bytes
 
 from .models import ImagePayloadInfo, MediaPayloadTooLarge
 
@@ -38,12 +38,7 @@ def _media_blocking_limiter(loop: asyncio.AbstractEventLoop) -> asyncio.Semaphor
         return limiter
 
 
-async def run_media_blocking(
-    callback: Callable[..., Any],
-    /,
-    *args: Any,
-    **kwargs: Any,
-) -> Any:
+async def run_media_blocking(callback: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
     """在事件循环外执行媒体磁盘或编解码工作，并施加插件级背压。"""
 
     loop    = asyncio.get_running_loop()
@@ -183,9 +178,7 @@ def image_validation_limits(
     """从插件媒体预算构造统一的图片校验边界。"""
 
     return ImageValidationLimits(
-        max_bytes  = int(max_bytes),
-        max_pixels = int(max_pixels),
-        max_frames = int(max_frames),
+        max_bytes=int(max_bytes), max_pixels=int(max_pixels), max_frames=int(max_frames)
     )
 
 

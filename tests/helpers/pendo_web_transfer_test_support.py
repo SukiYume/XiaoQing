@@ -14,9 +14,7 @@ from plugins.pendo.services.db import Database
 from plugins.pendo.web.api.transfer import ExportSelection, _build_bundle_bytes
 from plugins.pendo.web.auth import issue_login_code
 from plugins.pendo.web.services import transfer_bundle as transfer_bundle_module
-from plugins.pendo.web.services.transfer_bundle import (
-    build_manifest,
-)
+from plugins.pendo.web.services.transfer_bundle import build_manifest
 
 OWNER_ID = "u-transfer"
 
@@ -95,10 +93,7 @@ def build_sample_bundle_bytes(
     )
 
 
-def build_raw_bundle(
-    manifest: object,
-    members: list[tuple[str, str | bytes]],
-) -> io.BytesIO:
+def build_raw_bundle(manifest: object, members: list[tuple[str, str | bytes]]) -> io.BytesIO:
     """构造可包含故意异常成员的原始 ZIP，供读取边界测试使用。"""
 
     buf = io.BytesIO()
@@ -111,10 +106,7 @@ def build_raw_bundle(
 
 
 def build_single_member_manifest(
-    item_type: str,
-    content: bytes,
-    *,
-    count: int = 1,
+    item_type: str, content: bytes, *, count: int = 1
 ) -> dict[str, Any]:
     """为单个普通数据文件构造完整且自洽的清单。"""
 

@@ -7,14 +7,64 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Mapping
-from typing import Any, cast
+from dataclasses import asdict, dataclass, replace
+from typing import Any, TypedDict, cast
 
-from core.ai import AICompletionResult, AIConfigError, AIMessageAdapter
-from core.ai import AIError as LLMError
-from core.capabilities import AIService
+from core.sdk.ai import AICompletionResult, AIConfigError, AIMessageAdapter
+from core.sdk.ai import AIError as LLMError
+from core.sdk.capabilities import AIService
 
-from ..utils.json_parsing import normalize_llm_text
+# 明确要求长文时输出预算的上限（按每字 1.5 个 token 算约五千字）。
+_LONG_OUTPUT_MAX_TOKENS = 8192
+
+
+class LLMRequestControls(TypedDict):
+    """超时与重试关键字参数。"""
+
+    timeout_seconds       : float
+    total_timeout_seconds : float
+    max_retry             : int
+    retry_interval_seconds: float
+
+
+@dataclass(frozen=True)
+class LLMCallConfig:
+    """一次模型调用的采样、输出预算、超时与重试参数。"""
+
+    timeout_seconds       : float = 30.0
+    total_timeout_seconds : float = 60.0
+    max_retry             : int   = 1
+    retry_interval_seconds: float = 0.5
+    temperature           : float = 0.7
+    top_p                 : float = 1.0
+    max_tokens            : int   = 256
+
+    def request_controls(self) -> LLMRequestControls:
+        """只含超时与重试的关键字参数。"""
+        return {
+            "timeout_seconds"       : self.timeout_seconds,
+            "total_timeout_seconds" : self.total_timeout_seconds,
+            "max_retry"             : self.max_retry,
+            "retry_interval_seconds": self.retry_interval_seconds,
+        }
+
+    def as_kwargs(self) -> dict[str, float | int]:
+        """调用模型所需的全部采样、预算与重试关键字参数。"""
+        return asdict(self)
+
+    def with_room_for(self, chars: int) -> LLMCallConfig:
+        """对方明确要长文时放宽输出预算和超时，按每字约 1.5 个 token 留足余量。"""
+        tokens  = min(_LONG_OUTPUT_MAX_TOKENS, int(chars * 1.5) + 200)
+        timeout = min(90.0, 10.0 + chars / 60)
+        return replace(
+            self,
+            max_tokens            = max(int(self.max_tokens), tokens),
+            timeout_seconds       = max(self.timeout_seconds, timeout),
+            total_timeout_seconds = max(self.total_timeout_seconds, timeout),
+        )
 
 
 def _service(secrets: Mapping[str, Any]) -> AIService:
@@ -84,27 +134,21 @@ async def complete_raw(
     )
 
 
-async def chat_completions(
-    **kwargs: Any,
-) -> str:
+async def chat_completions(**kwargs: Any) -> str:
     """返回文本内容。"""
 
     result: AICompletionResult = await complete_raw(**kwargs)
     return result.content
 
 
-async def chat_completions_with_profile(
-    **kwargs: Any,
-) -> tuple[str, str]:
+async def chat_completions_with_profile(**kwargs: Any) -> tuple[str, str]:
     """返回文本与实际命中的模型 profile。"""
 
     result: AICompletionResult = await complete_raw(**kwargs)
     return result.content, result.profile
 
 
-async def chat_completions_raw_with_profile(
-    **kwargs: Any,
-) -> tuple[dict[str, Any], str]:
+async def chat_completions_raw_with_profile(**kwargs: Any) -> tuple[dict[str, Any], str]:
     """返回原始响应及实际命中的模型 profile。"""
 
     result = await complete_raw(**kwargs)
@@ -144,3 +188,76 @@ __all__ = [
     "extract_response_content",
     "extract_response_finish_reason",
 ]
+
+
+_JSON_BLOCK_RE = re.compile(r"^\s*```json[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$", re.IGNORECASE)
+
+
+def normalize_llm_text(text: str) -> str:
+    """去除首尾空白；仅在整个响应都是 JSON 围栏时拆除围栏。"""
+
+    if not text:
+        return ""
+    s     = str(text).strip()
+    match = _JSON_BLOCK_RE.fullmatch(s)
+    if match:
+        return match.group(1).strip()
+    return s
+
+
+# 合法字符串作为整体匹配，防止修复结构时改写用户正文中的逗号或类似键名的文字。
+_REPAIR_TOKEN = re.compile(
+    r'"(?:\\.|[^"\\])*"|“(?P<quoted>(?:\\.|[^”\\])*)”'
+    r"|(?P<prefix>[{\[,]\s*)(?P<key>[A-Za-z_][\w-]*)(?P<colon>\s*:)"
+    r"|(?P<comma>,)(?=\s*[\]}])"
+)
+
+
+def _repair_token(match: re.Match[str]) -> str:
+    if match["comma"]:
+        return ""
+    if match["key"]:
+        return f'{match["prefix"]}"{match["key"]}"{match["colon"]}'
+    if match["quoted"] is not None:
+        return f'"{match["quoted"]}"'
+    return match[0]
+
+
+def parse_first_json_value(text: str) -> dict[str, Any] | list[dict[str, Any]] | None:
+    """读取完整对象或对象数组；保留明确的空数组，拒绝附带说明的输出。"""
+
+    source = normalize_llm_text(text)
+    if not source.startswith(("{", "[")):
+        return None
+    try:
+        value = json.loads(source)
+    except json.JSONDecodeError:
+        repaired = _REPAIR_TOKEN.sub(_repair_token, source)
+        if repaired == source:
+            return None
+        try:
+            value = json.loads(repaired)
+        except json.JSONDecodeError:
+            return None
+        if value == []:
+            return None
+    if isinstance(value, dict):
+        return value
+    if not value:
+        return []
+    return [item for item in value if isinstance(item, dict)] or None
+
+
+def parse_first_json_object(text: str) -> dict[str, Any] | None:
+    value = parse_first_json_value(text)
+    return value if isinstance(value, dict) else None
+
+
+def parse_first_json_array(text: str) -> list[dict[str, Any]]:
+    value = parse_first_json_value(text)
+    return value if isinstance(value, list) else []
+
+
+def strict_json_bool(value: Any) -> bool | None:
+    """只接受 JSON 布尔值，不接受具有真值语义的字符串或数字。"""
+    return value if type(value) is bool else None

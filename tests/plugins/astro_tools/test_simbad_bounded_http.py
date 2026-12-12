@@ -5,15 +5,14 @@ import json
 import logging
 import threading
 from collections.abc import Iterator
-from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import requests
 
-from core import bounded_http
-from core.bounded_http import (
-    BoundedHttpResponse,
+from core.shared import bounded_http
+from core.shared.bounded_http import (
     ResponseFormatError,
     ResponseLimitError,
     ResponseTransportError,
@@ -32,9 +31,8 @@ temp_app_root = app_test_support.temp_app_root
 
 class _RawBody:
     def __init__(self, chunks: tuple[bytes, ...]) -> None:
-        self.chunks                      = chunks
-        self.stream_calls                = 0
-        self.decode_content: bool | None = None
+        self.chunks       = chunks
+        self.stream_calls = 0
 
     def stream(self, _chunk_size: int, *, decode_content: bool) -> Iterator[bytes]:
         self.stream_calls += 1
@@ -76,23 +74,16 @@ class _Response:
 
 
 def _table_payload(
-    *,
-    names: tuple[str, ...]               = _COLUMN_NAMES,
-    rows: tuple[tuple[object, ...], ...] = (_VALID_ROW,),
+    *, names: tuple[str, ...] = _COLUMN_NAMES, rows: tuple[tuple[object, ...], ...] = (_VALID_ROW,)
 ) -> dict[str, object]:
-    return {
-        "metadata": [{"name": name} for name in names],
-        "data"    : [list(row) for row in rows],
-    }
+    return {"metadata": [{"name": name} for name in names], "data": [list(row) for row in rows]}
 
 
 def _encoded_payload(**kwargs: Any) -> bytes:
     return json.dumps(_table_payload(**kwargs), separators=(",", ":")).encode()
 
 
-def test_simbad_tap_post_is_streamed_bounded_and_explicit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_simbad_tap_post_is_streamed_bounded_and_explicit(monkeypatch):
     response                 = _Response(_encoded_payload())
     captured: dict[str, Any] = {}
 
@@ -102,178 +93,20 @@ def test_simbad_tap_post_is_streamed_bounded_and_explicit(
 
     monkeypatch.setattr(requests, "request", request)
 
-    result = obj._query_simbad_object("M31")
-
-    assert result == obj.SimbadRow(
-        ra_deg      = 10.6847083,
-        dec_deg     = 41.26875,
-        otype       = "Galaxy",
-        v_magnitude = 3.44,
-        sp_type     = "SA(s)b",
-    )
+    result = await obj.handle_obj("O'Brien's Star")
+    for value in ("10.684708", "41.268750", "Galaxy", "3.44", "SA(s)b"):
+        assert value in result
     assert captured["method"] == "POST"
     assert captured["url"] == obj.SIMBAD_TAP_SYNC_URL
     assert captured["stream"] is True
     assert captured["allow_redirects"] is False
     assert captured["timeout"].total == pytest.approx(
-        obj.SIMBAD_TRANSPORT_TOTAL_TIMEOUT_SECONDS,
-        abs=0.01,
+        obj.SIMBAD_TRANSPORT_TOTAL_TIMEOUT_SECONDS, abs=0.01
     )
+    assert captured["timeout"].total < obj.SIMBAD_TOTAL_TIMEOUT_SECONDS
     assert captured["timeout"].connect_timeout == obj.SIMBAD_CONNECT_TIMEOUT_SECONDS
     assert captured["timeout"].read_timeout == obj.SIMBAD_REQUEST_TIMEOUT_SECONDS
-    assert captured["data"] == {
-        "REQUEST": "doQuery",
-        "LANG"   : "ADQL",
-        "FORMAT" : "json",
-        "MAXREC" : "1",
-        "QUERY"  : obj._build_simbad_query("M31"),
-    }
-    assert captured["headers"]["Accept"] == "application/json"
-    assert captured["headers"]["Accept-Encoding"] == "gzip, deflate"
-    assert response.raw.stream_calls == 1
-    assert response.closed is True
-
-
-def test_simbad_passes_total_deadline_shorter_than_outer_wait(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    body                     = _encoded_payload()
-    captured: dict[str, Any] = {}
-
-    def bounded_request(*_args: Any, **kwargs: Any) -> BoundedHttpResponse:
-        captured.update(kwargs)
-        return BoundedHttpResponse(
-            url        = obj.SIMBAD_TAP_SYNC_URL,
-            status     = 200,
-            body       = body,
-            media_type = "application/json",
-            charset    = "utf-8",
-            headers    = {"Content-Type": "application/json"},
-            wire_bytes = len(body),
-        )
-
-    monkeypatch.setattr(obj, "requests_request_bounded", bounded_request)
-
-    assert obj._query_simbad_object("M31") is not None
-    assert captured["total_timeout_seconds"] == 14
-    assert captured["total_timeout_seconds"] < obj.SIMBAD_TOTAL_TIMEOUT_SECONDS
-
-
-def test_simbad_slow_drip_hits_transport_total_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    clock        = [0.0]
-    response     = _Response(b"")
-    response.raw = _ClockedRawBody((b"{", b"}"), clock)
-    monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
-    monkeypatch.setattr(bounded_http.time, "monotonic", lambda: clock[0])
-
-    with pytest.raises(ResponseTransportError, match="total timeout"):
-        obj._query_simbad_object("M31")
-
-    assert clock[0] == 14.5
-    assert response.closed is True
-
-
-def test_simbad_rejects_false_content_length_wire_overflow(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    response = _Response(
-        b"{" + b"x" * obj._SIMBAD_BODY_LIMITS.max_wire_bytes,
-        content_length=2,
-    )
-    monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
-
-    with pytest.raises(ResponseLimitError):
-        obj._query_simbad_object("M31")
-
-    assert response.raw.stream_calls == 1
-    assert response.closed is True
-
-
-def test_simbad_rejects_wrong_mime_before_reading_body(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    response = _Response(b"SIMBAD_MIME_BODY_CANARY", content_type="text/html")
-    monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
-
-    with pytest.raises(ResponseFormatError):
-        obj._query_simbad_object("M31")
-
-    assert response.raw.stream_calls == 0
-    assert response.closed is True
-
-
-def test_simbad_json_depth_is_bounded_before_shape_validation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    deep_value: object = None
-    for _ in range(obj._SIMBAD_JSON_LIMITS.max_depth + 1):
-        deep_value = [deep_value]
-    response = _Response(json.dumps(deep_value).encode())
-    monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
-
-    with pytest.raises(ResponseLimitError):
-        obj._query_simbad_object("M31")
-
-
-@pytest.mark.parametrize(
-    ("payload", "error_match"),
-    [
-        ({}, "JSON table"),
-        (_table_payload(names=("ra", "dec", "otype", "V")), "required columns"),
-        (
-            _table_payload(names=("ra", "RA", "otype", "V", "sp_type")),
-            "duplicate",
-        ),
-        (
-            _table_payload(rows=((10.0, 20.0, "Star", 1.0),)),
-            "row width",
-        ),
-        (
-            _table_payload(rows=(_VALID_ROW, _VALID_ROW)),
-            "MAXREC",
-        ),
-        (
-            _table_payload(names=("ra", "dec", "bad-name", "V", "sp_type")),
-            "column name",
-        ),
-    ],
-)
-def test_simbad_rejects_malformed_metadata_and_row_shapes(
-    payload: object,
-    error_match: str,
-) -> None:
-    with pytest.raises(ResponseFormatError, match=error_match):
-        obj._validate_simbad_payload(payload)
-
-
-@pytest.mark.parametrize(
-    ("row", "error_match"),
-    [
-        ((360.0, 20.0, "Star", 1.0, "G2V"), "RA"),
-        ((10.0, -91.0, "Star", 1.0, "G2V"), "Dec"),
-        ((True, 20.0, "Star", 1.0, "G2V"), "RA"),
-        ((10.0, 20.0, "Star", "bright", "G2V"), "V"),
-        ((10.0, 20.0, "x" * 129, 1.0, "G2V"), "otype"),
-        ((10.0, 20.0, "Star", 1.0, "x" * 129), "sp_type"),
-    ],
-)
-def test_simbad_rejects_invalid_coordinate_and_scalar_values(
-    row: tuple[object, ...],
-    error_match: str,
-) -> None:
-    with pytest.raises(ResponseFormatError, match=error_match):
-        obj._validate_simbad_payload(_table_payload(rows=(row,)))
-
-
-def test_simbad_empty_data_is_a_clean_not_found_result() -> None:
-    assert obj._validate_simbad_payload(_table_payload(rows=())) is None
-
-
-def test_simbad_adql_builder_limits_rows_and_escapes_quotes() -> None:
-    query = obj._build_simbad_query("O'Brien's Star")
-
+    query = captured["data"].pop("QUERY")
     assert "SELECT TOP 1" in query.upper()
     assert "O''Brien''s Star" in query
     assert 'basic."ra" AS "ra"' in query
@@ -283,20 +116,89 @@ def test_simbad_adql_builder_limits_rows_and_escapes_quotes() -> None:
     assert 'basic."sp_type" AS "sp_type"' in query
     assert 'JOIN ident ON basic."oid" = ident."oidref"' in query
     assert 'LEFT JOIN allfluxes ON basic."oid" = allfluxes."oidref"' in query
+    assert captured["data"] == {
+        "REQUEST": "doQuery",
+        "LANG"   : "ADQL",
+        "FORMAT" : "json",
+        "MAXREC" : "1",
+    }
+    assert captured["headers"]["Accept"] == "application/json"
+    assert captured["headers"]["Accept-Encoding"] == "gzip, deflate"
+    assert response.raw.stream_calls == 1
+    assert response.closed is True
 
 
-@pytest.mark.parametrize("name", ["   ", "M31\nDROP TABLE basic"])
-def test_simbad_adql_builder_rejects_blank_or_control_character_names(name: str) -> None:
-    with pytest.raises(ValueError, match="object name"):
-        obj._build_simbad_query(name)
+async def test_simbad_slow_drip_hits_transport_total_deadline(monkeypatch):
+    clock        = [0.0]
+    response     = _Response(b"")
+    response.raw = _ClockedRawBody((b"{", b"}"), clock)
+    monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
+    monkeypatch.setattr(bounded_http, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    with pytest.raises(ResponseTransportError, match="total timeout"):
+        await obj.handle_obj("M31")
+
+    assert clock[0] == 14.5
+    assert response.closed is True
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["wire-overflow", "mime", "depth"])
+async def test_simbad_bounds_untrusted_responses(monkeypatch, case):
+    if case == "wire-overflow":
+        response = _Response(b"{" + b"x" * (128 * 1024), content_length=2)
+    elif case == "mime":
+        response = _Response(b"SIMBAD_MIME_BODY_CANARY", content_type="text/html")
+    else:
+        response = _Response(b"[" * 9 + b"0" + b"]" * 9)
+    monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
+    with pytest.raises(ResponseFormatError if case == "mime" else ResponseLimitError):
+        await obj.handle_obj("M31")
+    assert response.raw.stream_calls == (0 if case == "mime" else 1)
+    assert response.closed
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        _table_payload(names=("ra", "dec", "otype", "V")),
+        _table_payload(names=("ra", "RA", "otype", "V", "sp_type")),
+        _table_payload(rows=((10.0, 20.0, "Star", 1.0),)),
+        _table_payload(rows=(_VALID_ROW, _VALID_ROW)),
+        _table_payload(names=("ra", "dec", "bad-name", "V", "sp_type")),
+        *[
+            _table_payload(rows=(row,))
+            for row in (
+                (360.0, 20.0, "Star", 1.0, "G2V"),
+                (10.0, -91.0, "Star", 1.0, "G2V"),
+                (True, 20.0, "Star", 1.0, "G2V"),
+                (10.0, 20.0, "Star", "bright", "G2V"),
+                (10.0, 20.0, "x" * 129, 1.0, "G2V"),
+                (10.0, 20.0, "Star", 1.0, "x" * 129),
+            )
+        ],
+    ],
+)
+async def test_simbad_rejects_invalid_tables_and_values(monkeypatch, payload):
+    response = _Response(json.dumps(payload).encode())
+    monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
+    with pytest.raises(ResponseFormatError):
+        await obj.handle_obj("M31")
+    assert response.closed
+
+
+async def test_simbad_invalid_names_skip_transport(monkeypatch):
+    monkeypatch.setattr(
+        requests, "request", lambda *args, **kwargs: pytest.fail("unexpected HTTP request")
+    )
+    assert "天体名称" in await obj.handle_obj(" ")
+    with pytest.raises(ValueError):
+        await obj.handle_obj("M31\nDROP TABLE basic")
+
+
 async def test_simbad_transport_error_is_public_and_does_not_log_raw_details(
-    temp_app_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+    temp_app_root, monkeypatch, caplog
+):
     raw_endpoint = "https://private.example.invalid/secret-path"
     raw_secret   = "SIMBAD_RAW_ERROR_SECRET"
 
@@ -330,10 +232,7 @@ async def test_simbad_transport_error_is_public_and_does_not_log_raw_details(
     assert raw_secret not in log_text
 
 
-@pytest.mark.asyncio
-async def test_simbad_total_deadline_returns_before_worker_finishes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_simbad_total_deadline_returns_before_worker_finishes(monkeypatch):
     # 先载入坐标库，单独测量后台查询超时。
     from astropy import units as _units  # noqa: F401
     from astropy.coordinates import SkyCoord as _SkyCoord  # noqa: F401

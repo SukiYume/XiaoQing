@@ -8,9 +8,9 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from core.ai import AIError, first_json_object
-from core.log import LogEvent
-from core.plugin_base import quote_in
+from core.sdk.ai import AIError, first_json_object
+from core.shared.log import LogEvent
+from core.shared.text import quote_in
 
 from .approvals import Approval, Ended
 from .loop import AGENT_ROUTE
@@ -64,11 +64,7 @@ def service_list(value: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(item for item in value if isinstance(item, str)))
 
 
-def parse_decision(
-    text: str,
-    *,
-    running: Sequence[AgentTask],
-) -> TriageDecision:
+def parse_decision(text: str, *, running: Sequence[AgentTask]) -> TriageDecision:
     """解析模型输出；任何不确定都回到普通聊天，不让判断失误打断正常对话。"""
 
     payload = first_json_object(text or "")
@@ -109,7 +105,7 @@ async def triage_turn(
     session: Sequence[dict[str, Any]] = (),
     quoted: str                       = "",
     images: int                       = 0,
-    initiator: int | None             = None,
+    initiator: int | str | None       = None,
     pending: Sequence[str]            = (),
 ) -> TriageDecision:
     """``pending`` 是说话人还没回答的待批准项：分流只据此把回答判为办事，决定由 ``read_answers`` 读。"""
@@ -127,9 +123,7 @@ async def triage_turn(
         quoted       = quoted,
         images       = images,
         capabilities = capability_summary(
-            context.get_command_catalog(),
-            getattr(context, "principal", None),
-            for_triage=True,
+            context.get_command_catalog(), getattr(context, "principal", None), for_triage=True
         ),
         initiator = initiator,
         now       = "（".join(current_time(context)) + "）",

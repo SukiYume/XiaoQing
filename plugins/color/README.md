@@ -122,8 +122,7 @@ Bot 管理员可以添加当前会话专用的颜色，例如：
 添加和删除只接受 `add`、`delete` 子命令以及它们的别名。权限在 `plugin.json` 中声明，由 Core 在命令执行前检查。如果把 `-w` 放在其他参数后面，小青会提示正确用法，不会写入颜色。
 
 ```text
-data/color/custom_colors_group_<群号>.json
-data/color/custom_colors_private_<用户号>.json
+data/color/custom_colors_<scope>.json
 ```
 
 每个群或私聊最多保存 200 条、256 KiB。颜色名为 1～64 个字符，包含空格时要用引号。

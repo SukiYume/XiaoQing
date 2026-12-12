@@ -13,14 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.atomic_store import AtomicJsonStore
-from core.image_validation import (
+from core.shared.atomic_store import AtomicJsonStore
+from core.shared.image_validation import (
     WEB_IMAGE_FORMAT_EXTENSIONS,
     WEB_IMAGE_MIME_FORMATS,
     ImageValidationError,
     validate_image_bytes,
 )
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..chat_runtime import optional_capability
 
@@ -125,14 +125,15 @@ def build_request(
         if isinstance(word, str) and word.strip()
     ]
     request: dict[str, Any] = {
-        "version"      : 1,
-        "mode"         : "reply",
-        "text"         : _clip(text, _MAX_TEXT_CHARS),
-        "recent"       : recent,
-        "bot_recent"   : bot_recent,
-        "is_private"   : bool(is_private),
-        "unknown_terms": list(dict.fromkeys(words))[:_MAX_UNKNOWN_WORDS],
+        "version"   : 1,
+        "mode"      : "reply",
+        "text"      : _clip(text, _MAX_TEXT_CHARS),
+        "recent"    : recent,
+        "bot_recent": bot_recent,
+        "is_private": bool(is_private),
     }
+    if not is_private and words:
+        request["unknown_terms"] = list(dict.fromkeys(words))[:_MAX_UNKNOWN_WORDS]
     if topics and not is_private:
         request["topics"] = list(topics)[:_MAX_LIFE_TOPICS]
     explained = [
@@ -324,7 +325,7 @@ async def fetch_online_life(
     if capability is None or not life_cfg.enable_online_life:
         return EMPTY_ONLINE_LIFE
     jargon: list[str] = []
-    if state is not None and chat_id:
+    if state is not None and chat_id and not is_private:
         try:
             jargon = await asyncio.to_thread(
                 unconfirmed_jargon, state, context.data_dir, chat_id, text
@@ -343,8 +344,7 @@ async def fetch_online_life(
     )
     try:
         raw = await asyncio.wait_for(
-            capability.turn_context(request),
-            timeout=float(life_cfg.online_life_timeout_seconds),
+            capability.turn_context(request), timeout=float(life_cfg.online_life_timeout_seconds)
         )
         online = parse_response(raw)
     except asyncio.CancelledError:
@@ -432,10 +432,6 @@ def _cursor_store(context: Any) -> Any:
 def _read_cursor(context: Any) -> float:
     value = _cursor_store(context).read({}).get("since", 0.0)
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
-
-
-def _write_cursor(context: Any, since: float) -> None:
-    _cursor_store(context).write_with_backup({"since": since})
 
 
 def _decode_meme(
@@ -558,7 +554,7 @@ async def sync_life_memes(context: Any, runtime: ChatRuntime) -> int:
             next_since = page.get("next_since")
             if isinstance(next_since, (int, float)) and not isinstance(next_since, bool):
                 cursor = max(cursor, float(next_since))
-                _write_cursor(context, cursor)
+                _cursor_store(context).write_with_backup({"since": cursor})
             if not page.get("has_more"):
                 break
     except asyncio.CancelledError:

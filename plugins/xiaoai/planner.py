@@ -7,8 +7,8 @@ import logging
 import time
 from typing import Any
 
-from core.ai import AIError, declare_route_defaults, first_json_object
-from core.log import LogEvent
+from core.sdk.ai import AIError, declare_route_defaults, first_json_object
+from core.shared.log import LogEvent
 
 from .catalog import capabilities, resolve_device
 from .client import BridgeError

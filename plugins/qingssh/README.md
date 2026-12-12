@@ -1,6 +1,6 @@
 # QingSSH
 
-Bot 管理员可以在 QQ 私聊或群聊里登录另一台服务器。连上后，直接发文字就能执行远端命令，切换的目录会保留到下一条命令，输出和服务器上的图片会发回聊天。你可以在聊天里添加服务器，也可以从 Bot 主机的 `~/.ssh/config` 导入。命令运行太久时，可以随时终止。
+Bot 管理员可以在私聊或群聊里登录另一台服务器。连上后，直接发文字就能执行远端命令，切换的目录会保留到下一条命令，输出和服务器上的图片会发回聊天。你可以在聊天里添加服务器，也可以从 Bot 主机的 `~/.ssh/config` 导入。命令运行太久时，可以随时终止。
 
 ---
 
@@ -68,7 +68,7 @@ python -m pip install -e ".[ssh]"
 > [!WARNING]
 > `/ssh remove <服务器名>` 会立即删除这台服务器的配置和保存的密码，并断开所有用户到它的连接，没有二次确认。私钥文件不会被删除。
 >
-> `/ssh status` 会列出所有用户的连接，包括 QQ 号和群号。请在私聊中使用，避免把这些信息发到群里。
+> `/ssh status` 会列出所有用户的连接，包括用户标识和群号。请在私聊中使用，避免把这些信息发到群里。
 
 ---
 
@@ -182,13 +182,13 @@ help
 
 ## 输出预算
 
-QQ 按时间或消息长度合并远端输出。每条命令为结束摘要保留一个发送名额。开头字符预算或普通消息名额用尽时，摘要会显示还能容纳的末尾内容。原始输出保存在 Bot 主机的以下位置。
+按时间或消息长度合并远端输出。每条命令为结束摘要保留一个发送名额。开头字符预算或普通消息名额用尽时，摘要会显示还能容纳的末尾内容。原始输出保存在 Bot 主机的以下位置。
 
 ```text
 data/qingssh/command_outputs/ssh-output-*.txt
 ```
 
-保存后，QQ 会显示归档文件名。归档达到自己的上限时，也只保留开头和结尾。
+保存后，聊天窗口会显示归档文件名。归档达到自己的上限时，也只保留开头和结尾。
 
 任务被取消时，插件会尝试终止远端进程，并清理临时归档。如果因命令超时或你发送 `停止` 而终止命令，但无法确认远端状态，Bot 会在聊天中明确提示。
 
@@ -203,13 +203,13 @@ data/qingssh/command_outputs/ssh-output-*.txt
     "qingssh": {
       "command_timeout_seconds": 30,
       "max_connections": 32,
-      "qq_max_actions": 6,
-      "qq_max_text_chars": 10000,
-      "qq_max_message_chars": 1800,
-      "qq_head_chars": 6000,
-      "qq_tail_chars": 2000,
-      "qq_send_interval_seconds": 0.35,
-      "qq_send_timeout_seconds": 5,
+      "delivery_max_actions": 6,
+      "delivery_max_text_chars": 10000,
+      "delivery_max_message_chars": 1800,
+      "delivery_head_chars": 6000,
+      "delivery_tail_chars": 2000,
+      "delivery_send_interval_seconds": 0.35,
+      "delivery_send_timeout_seconds": 5,
       "archive_max_bytes": 67108864,
       "archive_tail_bytes": 1048576,
       "archive_retention_files": 20
@@ -222,21 +222,21 @@ data/qingssh/command_outputs/ssh-output-*.txt
 | --- | --- | --- |
 | `command_timeout_seconds` | 0 或正数 | 交互会话中每条命令的超时秒数 |
 | `max_connections` | 至少 1 | 最多同时保持多少条 SSH 连接 |
-| `qq_max_actions` | 2～20 | 每条命令的输出最多发多少条 QQ 消息 |
-| `qq_max_text_chars` | 1024～60000 | 每条命令的输出最多发送多少字符 |
-| `qq_max_message_chars` | 256～3000 | 每条 QQ 消息最多多少字符 |
-| `qq_head_chars` | 至少 256 | 输出过长时，保留的开头字符数 |
-| `qq_tail_chars` | 至少 128 | 输出过长时，结尾最多保留多少字符。还受单条消息长度限制 |
-| `qq_send_interval_seconds` | 0～60 | 相邻两条消息至少间隔多少秒 |
-| `qq_send_timeout_seconds` | 大于 0，至多 300 | 每条消息最多等待多久发送完成 |
+| `delivery_max_actions` | 2～20 | 每条命令的输出最多发多少条消息 |
+| `delivery_max_text_chars` | 1024～60000 | 每条命令的输出最多发送多少字符 |
+| `delivery_max_message_chars` | 256～3000 | 每条消息最多多少字符 |
+| `delivery_head_chars` | 至少 256 | 输出过长时，保留的开头字符数 |
+| `delivery_tail_chars` | 至少 128 | 输出过长时，结尾最多保留多少字符。还受单条消息长度限制 |
+| `delivery_send_interval_seconds` | 0～60 | 相邻两条消息至少间隔多少秒 |
+| `delivery_send_timeout_seconds` | 大于 0，至多 300 | 每条消息最多等待多久发送完成 |
 | `archive_max_bytes` | 1 MiB～1 GiB | 单个归档文件的字节上限，超过后只保存开头和结尾 |
 | `archive_tail_bytes` | 64 KiB～`archive_max_bytes` 的一半 | 归档过大时，为结尾保留的字节数 |
 | `archive_retention_files` | 1～1000 | 最多保留多少个归档文件 |
 
 除了单个取值，输出设置之间还要满足两个条件：
 
-- `qq_head_chars`、`qq_tail_chars` 与给结束消息预留的 512 字符，合计不能超过 `qq_max_text_chars`。
-- `qq_head_chars` 不能超过 `qq_max_message_chars × (qq_max_actions - 1)`。
+- `delivery_head_chars`、`delivery_tail_chars` 与给结束消息预留的 512 字符，合计不能超过 `delivery_max_text_chars`。
+- `delivery_head_chars` 不能超过 `delivery_max_message_chars × (delivery_max_actions - 1)`。
 
 超时、输出或归档设置不符合要求时，会话中的命令不会执行，Bot 会提示 `❌ QingSSH 输出配置无效` 和具体原因。`max_connections` 的处理不同：不能转换成整数时使用 32，小于 1 时使用 1。达到连接上限后，新连接会被拒绝。
 
@@ -246,7 +246,7 @@ data/qingssh/command_outputs/ssh-output-*.txt
 
 ## 远程图片
 
-在会话中发送 `showimg`，就能把服务器上的图片发到 QQ：
+在会话中发送 `showimg`，就能把服务器上的图片发到聊天窗口：
 
 ```text
 showimg plot.png
@@ -304,5 +304,5 @@ showimg /srv/charts/*.jpg --page 3
 | 提示连接达到上限 | 用 `/ssh status` 查看连接，断开不需要的连接，或调大 `max_connections` |
 | 提示 QingSSH 输出配置无效 | 按“输出预算”检查提示中的字段和两个组合条件 |
 | 命令超时 | 调整 `command_timeout_seconds`，或在会话中发送 `停止`。如果提示远端状态未知，请登录服务器检查 |
-| QQ 只显示部分输出和归档文件名 | 到 Bot 主机的 `data/qingssh/command_outputs/` 查看对应文件 |
+| 聊天窗口只显示部分输出和归档文件名 | 到 Bot 主机的 `data/qingssh/command_outputs/` 查看对应文件 |
 | 会话已经结束 | 重新发送 `/ssh <服务器名>`。如果结束前还有命令在运行，请先登录服务器检查 |

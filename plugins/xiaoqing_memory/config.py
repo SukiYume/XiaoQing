@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from core.ai import declare_route_defaults
+from core.sdk.ai import declare_route_defaults
 
 PLUGIN_NAME = "xiaoqing_memory"
 
@@ -24,7 +24,7 @@ declare_route_defaults(
             "total_timeout_seconds" : 180,
             "max_retry"             : 1,
             "retry_interval_seconds": 2,
-        },
+        }
     },
 )
 

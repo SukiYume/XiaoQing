@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import ClassVar, cast
 
-from ..utils.time import utc_now
+from ..utils import utc_now
 
 _ACTION_NAMES = (
     "feed",

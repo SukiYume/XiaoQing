@@ -7,8 +7,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, TypeAlias
 
-from core.args import parse
-from core.plugin_base import run_sync
+from core.sdk.args import parse
+from core.sdk.plugin_base import run_sync
 
 from ..services.db import Database
 from ..utils.settings_utils import (
@@ -69,10 +69,7 @@ async def _show_settings(user_id: str, db: Database) -> str:
 
 
 async def _update_setting(
-    user_id: str,
-    value: str,
-    db: Database,
-    spec: _SettingSpec,
+    user_id: str, value: str, db: Database, spec: _SettingSpec
 ) -> tuple[bool, str]:
     """校验单值设置，并写入自定义 JSON 或顶层设置列。"""
 

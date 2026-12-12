@@ -1,4 +1,4 @@
-"""获取入站媒体字节：下载、OneBot 补取、data URL/base64 解码、本地路径授权、落盘与资源上限。"""
+"""获取入站媒体字节：下载、通道补取、data URL/base64 解码、本地路径授权、落盘与资源上限。"""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes, urlparse
 
-from core.atomic_store import keyed_path_lock
-from core.bounded_http import SafeHttpError, fetch_public_bytes
-from core.plugin_base import atomic_write_bytes, file_uri_to_path
+from core.sdk.plugin_base import atomic_write_bytes, file_uri_to_path
+from core.shared.atomic_store import keyed_path_lock
+from core.shared.bounded_http import SafeHttpError, fetch_public_bytes
 
 from .loading import (
     inspect_image_payload_details,
@@ -25,10 +25,7 @@ from .loading import (
     run_media_blocking,
     safe_source_name,
 )
-from .markers import (
-    segment_prefers_emoji,
-    segment_summary_hint,
-)
+from .markers import segment_prefers_emoji, segment_summary_hint
 from .models import (
     SUPPORTED_IMAGE_SUFFIXES,
     SUPPORTED_MEDIA_TYPES,
@@ -36,19 +33,19 @@ from .models import (
     ResolvedMedia,
 )
 
-_QQ_MEDIA_FAKE_DNS_HOSTS = frozenset({"multimedia.nt.qq.com.cn"})
-
 
 def figures_inbox_dir(context) -> Path:
     return Path(context.data_dir) / "media" / "inbox"
 
 
-async def _download_url_bytes(url: str, *, max_bytes: int) -> tuple[bytes, str]:
+async def _download_url_bytes(
+    url: str, *, max_bytes: int, proxy_hosts: frozenset[str] = frozenset()
+) -> tuple[bytes, str]:
     """通过 SSRF 防护下载公开图片，并限制响应字节数。"""
     parsed   = urlparse(url)
     fake_dns = (
         parsed.scheme.casefold() == "https"
-        and (parsed.hostname or "").rstrip(".").casefold() in _QQ_MEDIA_FAKE_DNS_HOSTS
+        and (parsed.hostname or "").rstrip(".").casefold() in proxy_hosts
     )
     try:
         response = await fetch_public_bytes(
@@ -56,7 +53,7 @@ async def _download_url_bytes(url: str, *, max_bytes: int) -> tuple[bytes, str]:
             timeout_seconds                  = 20.0,
             max_bytes                        = max(1, int(max_bytes)),
             allowed_content_type_prefixes    = ("image/", "application/octet-stream"),
-            allowed_hosts                    = _QQ_MEDIA_FAKE_DNS_HOSTS if fake_dns else None,
+            allowed_hosts                    = proxy_hosts if fake_dns else None,
             allowed_schemes                  = {"https"} if fake_dns else None,
             allow_transparent_proxy_fake_dns = fake_dns,
         )
@@ -84,8 +81,7 @@ def _segment_identity_key(segment: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def _matching_segments_from_message(
-    original_segment: dict[str, Any],
-    message_segments: list[dict[str, Any]],
+    original_segment: dict[str, Any], message_segments: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     original_key   = _segment_identity_key(original_segment)
     original_data  = original_segment.get("data", {}) or {}
@@ -120,9 +116,7 @@ def _matching_segments_from_message(
 
 
 def _get_image_request_candidates(
-    segment: dict[str, Any],
-    *,
-    allow_inference: bool,
+    segment: dict[str, Any], *, allow_inference: bool
 ) -> list[dict[str, str]]:
     """构造去重后的适配器标识符，不把标识符当作路径。"""
 
@@ -156,12 +150,8 @@ def _get_image_request_candidates(
     return candidates
 
 
-async def _resolve_onebot_image_result(
-    data: dict[str, Any],
-    *,
-    summary_hint: str,
-    context,
-    max_bytes: int,
+async def _resolve_channel_image_result(
+    data: dict[str, Any], *, summary_hint: str, context, max_bytes: int
 ) -> tuple[bytes, str, str] | None:
     """让适配器结果经过常规字节上限和来源策略门控后再解码。"""
 
@@ -184,23 +174,16 @@ async def _resolve_onebot_image_result(
     synthetic_segment = {"type": "image", "data": synthetic_data}
     try:
         return await _resolve_media_bytes(
-            synthetic_segment,
-            context   = context,
-            max_bytes = max_bytes,
-            event     = None,
+            synthetic_segment, context=context, max_bytes=max_bytes, event=None
         )
     except Exception:
         return None
 
 
-async def _recover_media_via_onebot(
-    segment: dict[str, Any],
-    *,
-    event: dict[str, Any] | None,
-    context,
-    max_bytes: int,
+async def _recover_media_via_channel(
+    segment: dict[str, Any], *, event: dict[str, Any] | None, context, max_bytes: int
 ) -> tuple[bytes, str, str] | None:
-    """通过显式 OneBot 媒体能力恢复普通图片和表情的可用来源。
+    """通过显式通道媒体能力恢复普通图片和表情的可用来源。
 
     适配器授权由该能力负责；候选响应仍受 ``max_bytes`` 约束，且绝不视为可信本地路径。
     """
@@ -208,8 +191,8 @@ async def _recover_media_via_onebot(
     if event is None:
         return None
 
-    onebot_media = context.capabilities.onebot_media
-    if onebot_media is None:
+    channel_media = context.capabilities.channel_media
+    if channel_media is None:
         return None
 
     message_id                               = event.get("message_id")
@@ -224,7 +207,7 @@ async def _recover_media_via_onebot(
 
     if message_id is not None:
         try:
-            detail_data = await onebot_media.get_message(message_id)
+            detail_data = await channel_media.get_message(message_id)
         except Exception:
             detail_data = {}
         detail_segments  = _message_segments_from_data(detail_data)
@@ -248,19 +231,15 @@ async def _recover_media_via_onebot(
 
     for params in candidate_requests:
         try:
-            image_data = await onebot_media.get_image(
-                file_id = params.get("file_id"),
-                file    = params.get("file"),
+            image_data = await channel_media.get_image(
+                file_id=params.get("file_id"), file=params.get("file")
             )
         except Exception:
             continue
         if not isinstance(image_data, dict):
             continue
-        resolved = await _resolve_onebot_image_result(
-            image_data,
-            summary_hint = summary_hint,
-            context      = context,
-            max_bytes    = max_bytes,
+        resolved = await _resolve_channel_image_result(
+            image_data, summary_hint=summary_hint, context=context, max_bytes=max_bytes
         )
         if resolved is not None:
             return resolved
@@ -383,9 +362,7 @@ def _segment_suffix_hint(segment: dict[str, Any]) -> str:
 
 
 def _resolve_media_sources(
-    segment: dict[str, Any],
-    *,
-    context: Any | None = None,
+    segment: dict[str, Any], *, context: Any | None = None
 ) -> list[tuple[str, str, Path | None]]:
     """按信任顺序返回去重来源，并排除越界本地路径。"""
 
@@ -425,11 +402,7 @@ def _cached_media_path(context, media_hash: str, suffix: str) -> Path:
 
 
 async def _resolve_media_bytes(
-    segment: dict[str, Any],
-    *,
-    context,
-    max_bytes: int,
-    event: dict[str, Any] | None = None,
+    segment: dict[str, Any], *, context, max_bytes: int, event: dict[str, Any] | None = None
 ) -> tuple[bytes, str, str]:
     """依次尝试有界来源，并保留最后一个类型化错误供降级处理。"""
 
@@ -447,30 +420,28 @@ async def _resolve_media_bytes(
         try:
             if source_path is not None:
                 payload = await run_media_blocking(
-                    read_file_bounded,
-                    source_path,
-                    max_bytes=max_bytes,
+                    read_file_bounded, source_path, max_bytes=max_bytes
                 )
                 return payload, source_name or source_path.stem, source_path.suffix or suffix_hint
 
             if looks_like_base64_source(source_value):
                 payload = await run_media_blocking(
-                    _decode_base64_payload,
-                    source_value[len("base64://") :],
-                    max_bytes=max_bytes,
+                    _decode_base64_payload, source_value[len("base64://") :], max_bytes=max_bytes
                 )
                 return payload, source_name or "image", suffix_hint
 
             if looks_like_data_url(source_value):
                 payload, mime_type = await run_media_blocking(
-                    _decode_data_url,
-                    source_value,
-                    max_bytes=max_bytes,
+                    _decode_data_url, source_value, max_bytes=max_bytes
                 )
                 return payload, source_name or "image", _guess_suffix_from_mime(mime_type)
 
             if looks_like_url(source_value):
-                payload, content_type = await _download_url_bytes(source_value, max_bytes=max_bytes)
+                media = getattr(getattr(context, "capabilities", None), "channel_media", None)
+                hosts: frozenset[str] = getattr(media, "proxy_media_hosts", frozenset())
+                payload, content_type = await _download_url_bytes(
+                    source_value, max_bytes=max_bytes, proxy_hosts=hosts
+                )
                 suffix = Path(urlparse(source_value).path).suffix
                 if not suffix:
                     suffix = _guess_suffix_from_mime(content_type)
@@ -483,11 +454,8 @@ async def _resolve_media_bytes(
             continue
 
     if segment.get("type") in SUPPORTED_MEDIA_TYPES:
-        recovered = await _recover_media_via_onebot(
-            segment,
-            event     = event,
-            context   = context,
-            max_bytes = max_bytes,
+        recovered = await _recover_media_via_channel(
+            segment, event=event, context=context, max_bytes=max_bytes
         )
         if recovered is not None:
             return recovered
@@ -510,10 +478,7 @@ async def resolve_segment_media(
     """解析单个片段，仅在全部资源限制通过后才落盘。"""
 
     payload, source_name, suffix = await _resolve_media_bytes(
-        segment,
-        context   = context,
-        max_bytes = max_bytes,
-        event     = event,
+        segment, context=context, max_bytes=max_bytes, event=event
     )
     materialized = await run_media_blocking(
         _materialize_resolved_media,
@@ -550,10 +515,7 @@ def _materialize_resolved_media(
 
     # 当前配置直接交给唯一的解码校验边界：降低预算时在完整解码前拒绝，提高上限后也能处理。
     info = inspect_image_payload_details(
-        payload,
-        fallback_suffix = suffix,
-        max_pixels      = max_pixels,
-        max_frames      = max_frames,
+        payload, fallback_suffix=suffix, max_pixels=max_pixels, max_frames=max_frames
     )
     media_hash  = hash_media_bytes(payload)
     cached_path = _cached_media_path(context, media_hash, info.suffix)

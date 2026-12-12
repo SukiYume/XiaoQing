@@ -11,8 +11,9 @@ import time
 from decimal import Decimal
 from typing import Any
 
-from core.log import LogEvent
-from core.plugin_base import has_control_characters
+from core.sdk.delivery import CommandOutcome, CommandState
+from core.shared.log import LogEvent
+from core.shared.text import has_control_characters
 
 from .catalog import capabilities, resolve_device
 from .client import BridgeError, reserve_request
@@ -214,16 +215,15 @@ def format_read(
     return f"• {device['name']} · {cap['name']}：{value}（云端最近回报{suffix}）"
 
 
-async def execute_plan(
+def _prepare_plan(
     context: Any,
-    io: Any,
     catalog: dict[str, Any],
     plan: Any,
-    message_id: int | None,
+    message_id: int | str | None,
     profile: dict[str, Any] | None = None,
     *,
     original_request: str | list[str] | None = None,
-) -> str:
+) -> list[dict[str, Any]]:
     items = validate_plan(catalog, plan)
     if original_request is not None:
         texts = [original_request] if isinstance(original_request, str) else original_request
@@ -245,8 +245,152 @@ async def execute_plan(
         if item["operation"]["op"] != "read"
     ]
     if not reserve_request(context, message_id, "device-requests.json", digests):
-        return "本次设备动作已被重复保护拦截；相同操作间隔需满 20 秒，请核对上次执行结果。"
-    lines = ["🏠 设备反馈", "━━━━━━━━━━━━"]
+        return []
+    return items
+
+
+async def _baseline(
+    io: Any, device: dict[str, Any], cap: dict[str, Any], index: int
+) -> dict[str, Any] | None:
+    try:
+        async with asyncio.timeout(BASELINE_TIMEOUT_SECONDS):
+            return await read_property(io, device, cap)
+    except Exception as exc:
+        log.info(LogEvent("device.baseline.unavailable", operation_index=index, error=exc))
+    return None
+
+
+async def _submit(io: Any, item: dict[str, Any], profile: dict[str, Any] | None) -> int | None:
+    op, device, cap = item["operation"], item["device"], item["cap"]
+    if op["op"] == "set":
+        codes = await io.miot_set_props(device["did"], [(cap["siid"], cap["iid"], op["value"])])
+        if isinstance(codes, list) and len(codes) == 1 and type(codes[0]) is int:
+            return int(codes[0])
+        return None
+    if cap.get("transport") == "speaker_silent":
+        assert profile is not None
+        code = await voice_action(io, profile, device, cap, op["args"])
+    else:
+        code = await io.miot_action(
+            device["did"],
+            (cap["siid"], cap["iid"]),
+            item["wire_args"] if item["wire_args"] is not None else op["args"],
+        )
+    return code if type(code) is int else None
+
+
+async def _confirm(
+    io: Any, item: dict[str, Any], index: int, baseline: dict[str, Any] | None, submitted_at: float
+) -> tuple[str, dict[str, Any] | None]:
+    op, device, cap = item["operation"], item["device"], item["cap"]
+    confirmation_started = time.monotonic()
+    result               = None
+    reason               = "timeout"
+    attempts             = 0
+    try:
+        async with asyncio.timeout(CONFIRM_TIMEOUT_SECONDS):
+            for delay in CONFIRM_DELAYS:
+                if delay:
+                    await asyncio.sleep(delay)
+                attempts += 1
+                result = await read_property(io, device, cap, strict=True)
+                stamp  = result["updated_at"]
+                now    = time.time()
+                reason = confirmation_reason(baseline, result, op["value"], submitted_at)
+                log.info(
+                    LogEvent(
+                        "device.confirmation.observed",
+                        operation_index = index,
+                        attempt         = attempts,
+                        reason_code     = reason,
+                        report_age_s    = round(now - stamp, 3) if stamp is not None else None,
+                    )
+                )
+                if reason in CONFIRMED:
+                    break
+    except asyncio.CancelledError:
+        log.info(
+            LogEvent(
+                "device.confirmation.cancelled",
+                operation_index = index,
+                attempts        = attempts,
+                duration_s      = round(time.monotonic() - confirmation_started, 3),
+            )
+        )
+        raise
+    except Exception as exc:
+        reason = "timeout" if isinstance(exc, TimeoutError) else "read_failed"
+        log.warning(LogEvent("device.readback.failed", operation_index=index, error=exc))
+    log.log(
+        logging.INFO if reason in CONFIRMED else logging.WARNING,
+        LogEvent(
+            "device.confirmation.completed",
+            operation_index = index,
+            reason_code     = reason,
+            attempts        = attempts,
+            duration_s      = round(time.monotonic() - confirmation_started, 3),
+        ),
+    )
+    return reason, result
+
+
+def _confirmation_text(reason: str) -> str:
+    if reason == "matched":
+        return "✓ 状态已核对，提交后的回报与目标一致。"
+    elif reason == "already_target":
+        return "✓ 状态已核对，设备提交前已是目标状态。"
+    else:
+        detail = {
+            "stale_report"        : "云端仍返回本次提交前的旧状态",
+            "timestamp_unverified": "云端回报时间无法核验",
+            "value_mismatch"      : "回报值尚未达到目标",
+            "timeout"             : "提交后的状态读取未完成，确认等待已超时",
+            "read_failed"         : "提交后的状态读取未完成",
+        }[reason]
+        return f"{detail}；指令已提交，执行结果待确认，后续操作已停止。"
+
+
+def _unverified_message(
+    device: dict[str, Any], cap: dict[str, Any], op: dict[str, Any], index: int
+) -> str:
+    if device["model"].startswith("miir."):
+        reason  = "infrared"
+        message = (
+            "小爱静默转发已提交，红外执行效果待确认。"
+            if cap.get("transport") == "speaker_silent"
+            else "红外控制请求已提交，设备实际状态需现场确认。"
+        )
+    elif op["op"] == "action":
+        reason  = "action_receipt_only"
+        message = "设备状态待确认。当前回报仅确认已接收指令，动作完成情况需设备事件或现场确认。"
+    else:
+        reason  = "write_only"
+        message = "该属性仅支持写入，执行结果待设备事件或现场确认。"
+    log.info(LogEvent("device.confirmation.unavailable", operation_index=index, reason_code=reason))
+    return message
+
+
+async def execute_plan(
+    context: Any,
+    io: Any,
+    catalog: dict[str, Any],
+    plan: Any,
+    message_id: int | str | None,
+    profile: dict[str, Any] | None = None,
+    *,
+    original_request: str | list[str] | None = None,
+) -> CommandOutcome:
+    items = _prepare_plan(
+        context, catalog, plan, message_id, profile, original_request=original_request
+    )
+    if not items:
+        return CommandOutcome(
+            "unknown",
+            result_text="本次设备动作已被重复保护拦截。相同操作间隔需满 20 秒，请核对上次执行结果。",
+        )
+    state: CommandState = "completed"
+    submitted_count     = 0
+    lines               = ["🏠 设备反馈", "━━━━━━━━━━━━"]
     for index, item in enumerate(items, 1):
         op, device, cap = item["operation"], item["device"], item["cap"]
         title   = f"{device['name']} · {cap['name']}"
@@ -269,43 +413,10 @@ async def execute_plan(
                 and "read" in cap["access"]
                 and not device["model"].startswith("miir.")
             )
-            # 提交前的基准值让确认只依赖云端自身的回报：本来就是目标值时一读即确认，
-            # 从基准变成目标即说明回报已更新，不需要比对本机时钟。基准读不到时退回时间戳判断。
-            baseline = None
-            if confirmable:
-                try:
-                    async with asyncio.timeout(BASELINE_TIMEOUT_SECONDS):
-                        baseline = await read_property(io, device, cap)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    log.info(
-                        LogEvent("device.baseline.unavailable", operation_index=index, error=exc)
-                    )
+            baseline     = await _baseline(io, device, cap, index) if confirmable else None
             submitted_at = time.time()
-            if op["op"] == "set":
-                codes = await io.miot_set_props(
-                    device["did"], [(cap["siid"], cap["iid"], op["value"])]
-                )
-                success      = codes == [0]
-                failure_code = (
-                    codes[0]
-                    if isinstance(codes, list) and len(codes) == 1 and type(codes[0]) is int
-                    else None
-                )
-            else:
-                if cap.get("transport") == "speaker_silent":
-                    assert profile is not None
-                    code = await voice_action(io, profile, device, cap, op["args"])
-                else:
-                    code = await io.miot_action(
-                        device["did"],
-                        (cap["siid"], cap["iid"]),
-                        item["wire_args"] if item["wire_args"] is not None else op["args"],
-                    )
-                success      = type(code) is int and code == 0
-                failure_code = code if type(code) is int else None
-            if not success:
+            failure_code = await _submit(io, item, profile)
+            if failure_code != 0:
                 log.warning(
                     LogEvent(
                         "device.operation.rejected",
@@ -316,7 +427,9 @@ async def execute_plan(
                     )
                 )
                 lines.append(f"{title}：设备返回失败，后续操作已停止。")
+                state = "unknown" if submitted_count or failure_code is None else "error"
                 break
+            submitted_count += 1
             log.info(
                 LogEvent(
                     "device.operation.submitted",
@@ -329,116 +442,17 @@ async def execute_plan(
             if item["wire_args"] is not None:
                 submitted = f"✓ {device['name']}：已提交 {item['wire_args'][0]} 份，按设置估算约 {op['args'][0]} 克。"
             lines.append(submitted)
-            if device["model"].startswith("miir."):
-                log.info(
-                    LogEvent(
-                        "device.confirmation.unavailable",
-                        operation_index = index,
-                        reason_code     = "infrared",
-                    )
-                )
-                lines.append(
-                    "小爱静默转发已提交，红外执行效果待确认。"
-                    if cap.get("transport") == "speaker_silent"
-                    else "红外控制请求已提交；设备实际状态需现场确认。"
-                )
+            if not confirmable:
+                lines.append(_unverified_message(device, cap, op, index))
+                state = "unknown"
                 continue
-            if confirmable:
-                confirmation_started = time.monotonic()
-                result               = None
-                reason               = "timeout"
-                attempts             = 0
-                try:
-                    async with asyncio.timeout(CONFIRM_TIMEOUT_SECONDS):
-                        for delay in CONFIRM_DELAYS:
-                            if delay:
-                                await asyncio.sleep(delay)
-                            attempts += 1
-                            result = await read_property(io, device, cap, strict=True)
-                            stamp  = result["updated_at"]
-                            now    = time.time()
-                            reason = confirmation_reason(
-                                baseline, result, op["value"], submitted_at
-                            )
-                            log.info(
-                                LogEvent(
-                                    "device.confirmation.observed",
-                                    operation_index = index,
-                                    attempt         = attempts,
-                                    reason_code     = reason,
-                                    report_age_s    = round(now - stamp, 3)
-                                    if stamp is not None
-                                    else None,
-                                )
-                            )
-                            if reason in CONFIRMED:
-                                break
-                except asyncio.CancelledError:
-                    log.info(
-                        LogEvent(
-                            "device.confirmation.cancelled",
-                            operation_index = index,
-                            attempts        = attempts,
-                            duration_s      = round(time.monotonic() - confirmation_started, 3),
-                        )
-                    )
-                    raise
-                except TimeoutError as exc:
-                    reason = "timeout"
-                    log.warning(
-                        LogEvent("device.readback.failed", operation_index=index, error=exc)
-                    )
-                except Exception as exc:
-                    reason = "read_failed"
-                    log.warning(
-                        LogEvent("device.readback.failed", operation_index=index, error=exc)
-                    )
-                log.log(
-                    logging.INFO if reason in CONFIRMED else logging.WARNING,
-                    LogEvent(
-                        "device.confirmation.completed",
-                        operation_index = index,
-                        reason_code     = reason,
-                        attempts        = attempts,
-                        duration_s      = round(time.monotonic() - confirmation_started, 3),
-                    ),
-                )
-                if result is not None:
-                    lines.append(format_read(context, device, cap, result))
-                if reason == "matched":
-                    lines.append("✓ 状态已核对，提交后的回报与目标一致。")
-                elif reason == "already_target":
-                    lines.append("✓ 状态已核对，设备提交前已是目标状态。")
-                else:
-                    detail = {
-                        "stale_report"        : "云端仍返回本次提交前的旧状态",
-                        "timestamp_unverified": "云端回报时间无法核验",
-                        "value_mismatch"      : "回报值尚未达到目标",
-                        "timeout"             : "提交后的状态读取未完成，确认等待已超时",
-                        "read_failed"         : "提交后的状态读取未完成",
-                    }[reason]
-                    lines.append(f"{detail}；指令已提交，执行结果待确认，后续操作已停止。")
-                    break
-            elif op["op"] == "action":
-                log.info(
-                    LogEvent(
-                        "device.confirmation.unavailable",
-                        operation_index = index,
-                        reason_code     = "action_receipt_only",
-                    )
-                )
-                lines.append(
-                    "设备状态：待确认；当前回报仅确认已接收指令，动作完成情况需设备事件或现场确认。"
-                )
-            else:
-                log.info(
-                    LogEvent(
-                        "device.confirmation.unavailable",
-                        operation_index = index,
-                        reason_code     = "write_only",
-                    )
-                )
-                lines.append("该属性仅支持写入，执行结果待设备事件或现场确认。")
+            reason, result = await _confirm(io, item, index, baseline, submitted_at)
+            if result is not None:
+                lines.append(format_read(context, device, cap, result))
+            lines.append(_confirmation_text(reason))
+            if reason not in CONFIRMED:
+                state = "unknown"
+                break
         except asyncio.CancelledError:
             log.info(
                 LogEvent(
@@ -460,5 +474,6 @@ async def execute_plan(
                 )
             )
             lines.append(f"{title}：本次结果待确认，后续操作已停止；动作保持单次提交。")
+            state = "unknown"
             break
-    return "\n".join(lines)
+    return CommandOutcome(state, result_text="\n".join(lines))

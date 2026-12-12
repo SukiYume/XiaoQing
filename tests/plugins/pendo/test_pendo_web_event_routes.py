@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from fastapi import HTTPException
@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from plugins.pendo.core.exceptions import ItemNotFoundException, ItemVersionConflictException
 from plugins.pendo.services.db import Database
 from plugins.pendo.web.api import events as events_api
-from tests.helpers.pendo_test_support import reject_inserts
+from tests.helpers.pendo_test_support import insert_item, reject_inserts
 
 
 def _create_collection(
@@ -32,20 +32,18 @@ def _create_collection(
             ),
             children=[
                 events_api.EventCollectionChildCreate(
-                    title      = "提审",
-                    start_time = "2030-05-01T10:00:00",
+                    title="提审", start_time="2030-05-01T10:00:00"
                 ),
                 events_api.EventCollectionChildCreate(
-                    title      = "上线",
-                    start_time = "2030-05-02T18:00:00",
+                    title="上线", start_time="2030-05-02T18:00:00"
                 ),
             ],
         ),
         owner_id = owner_id,
         db       = db,
     )
-    data = cast(dict[str, Any], created["data"])
-    return str(data["id"]), cast(list[str], data["child_ids"])
+    data = created["data"]
+    return str(data["id"]), data["child_ids"]
 
 
 def _operation_rows(db: Database, owner_id: str, action: str) -> list[dict[str, Any]]:
@@ -67,43 +65,31 @@ def test_collection_stale_form_and_changed_child_return_conflict(db):
     owner = "collection-version"
     collection_id, children = _create_collection(db, owner)
     original = db.get_event_collection(collection_id, owner)
-    events_api.update_collection(
-        collection_id,
-        events_api.EventCollectionUpdate(
-            title    = "最新标题",
-            category = "学习",
-            location = "新地点",
-            version  = original["version"],
-        ),
-        owner,
+    update_collection(
         db,
+        owner,
+        collection_id,
+        title    = "最新标题",
+        category = "学习",
+        location = "新地点",
+        version  = original["version"],
     )
     with pytest.raises(HTTPException) as caught:
-        events_api.update_collection(
-            collection_id,
-            events_api.EventCollectionUpdate(
-                title    = original["title"],
-                category = original["category"],
-                location = "旧地点",
-                version  = original["version"],
-            ),
-            owner,
+        update_collection(
             db,
+            owner,
+            collection_id,
+            title    = original["title"],
+            category = original["category"],
+            location = "旧地点",
+            version  = original["version"],
         )
     assert caught.value.status_code == 409
     assert db.get_event_collection(collection_id, owner)["location"] == "新地点"
     before_child_edit = db.get_event_collection(collection_id, owner)["version"]
     db.update_item(children[0], {"title": "节点更新"}, owner)
     with pytest.raises(HTTPException) as caught:
-        events_api.update_collection(
-            collection_id,
-            events_api.EventCollectionUpdate(
-                reminder_rules = [],
-                version        = before_child_edit,
-            ),
-            owner,
-            db,
-        )
+        update_collection(db, owner, collection_id, reminder_rules=[], version=before_child_edit)
     assert caught.value.status_code == 409
 
 
@@ -112,16 +98,14 @@ def test_collection_edit_syncs_category_and_restores_all_children_on_undo(db):
     collection_id, children = _create_collection(db, owner)
     original     = db.get_event_collection(collection_id, owner)
     old_children = {child_id: db.get_item(child_id, owner).to_dict() for child_id in children}
-    events_api.update_collection(
-        collection_id,
-        events_api.EventCollectionUpdate(
-            title          = "新集合标题",
-            category       = "新分类",
-            reminder_rules = [],
-            version        = original["version"],
-        ),
-        owner,
+    update_collection(
         db,
+        owner,
+        collection_id,
+        title          = "新集合标题",
+        category       = "新分类",
+        reminder_rules = [],
+        version        = original["version"],
     )
     assert len(db.get_all_items(owner, {"type": "event", "category": "新分类"})) == 2
     assert all(db.get_item(child_id, owner).remind_times == [] for child_id in children)
@@ -157,23 +141,18 @@ def test_bulk_reminder_edit_checks_the_complete_child_snapshot(db, change):
     elif change == "deleted":
         db.delete_item(children[1], owner_id=owner)
     else:
-        db.insert_item(
-            {
-                "owner_id"             : owner,
-                "type"                 : "event",
-                "title"                : "新增节点",
-                "start_time"           : "2030-05-03T10:00:00+08:00",
-                "event_collection_id"  : collection_id,
-                "event_collection_kind": "multi_node",
-            }
+        insert_item(
+            db,
+            owner,
+            "event",
+            "新增节点",
+            start_time            = "2030-05-03T10:00:00+08:00",
+            event_collection_id   = collection_id,
+            event_collection_kind = "multi_node",
         )
     with pytest.raises(ItemVersionConflictException):
         db.update_event_collection_reminders(
-            collection_id,
-            owner,
-            {children[0]: ([], [])},
-            [],
-            expected_child_versions=versions,
+            collection_id, owner, {children[0]: ([], [])}, [], expected_child_versions=versions
         )
     assert db.get_item(children[0], owner).remind_times == before
 
@@ -183,10 +162,7 @@ def test_moving_deleting_and_restoring_leaf_refreshes_collection_bounds(db):
     collection_id, children = _create_collection(db, owner)
     db.update_item(
         children[1],
-        {
-            "start_time": "2030-07-05T10:00:00+00:00",
-            "end_time"  : "2030-07-05T12:00:00+00:00",
-        },
+        {"start_time": "2030-07-05T10:00:00+00:00", "end_time": "2030-07-05T12:00:00+00:00"},
         owner,
     )
     assert db.get_event_collection(collection_id, owner)["end_time"] == "2030-07-05T12:00:00+00:00"
@@ -207,11 +183,7 @@ def test_event_detail_supplies_version_for_complete_editor_update(db):
     detail   = events_api.get_event_detail(children[0], owner, db)["data"]["event"]
     response = update_item(
         children[0],
-        ItemUpdate(
-            title      = "详情修改",
-            start_time = detail["start_time"],
-            version    = detail["version"],
-        ),
+        ItemUpdate(title="详情修改", start_time=detail["start_time"], version=detail["version"]),
         owner,
         db,
     )
@@ -219,48 +191,39 @@ def test_event_detail_supplies_version_for_complete_editor_update(db):
     assert db.get_item(children[0], owner).title == "详情修改"
 
 
-def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(
-    db: Database,
-) -> None:
+def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(db):
     """Web 只能提前确认并重新开启当前用户日程中的指定未来提醒。"""
 
     owner_id    = "owner-web-reminder-toggle"
     event_id    = "future-web-reminder"
     remind_time = "2099-01-01T08:00:00+00:00"
-    db.insert_item(
-        {
-            "id"          : event_id,
-            "owner_id"    : owner_id,
-            "type"        : "event",
-            "title"       : "未来提醒",
-            "start_time"  : "2099-01-01T09:00:00+00:00",
-            "remind_times": [remind_time],
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "未来提醒",
+        id           = event_id,
+        start_time   = "2099-01-01T09:00:00+00:00",
+        remind_times = [remind_time],
     )
 
     confirmed = events_api.set_event_reminder_confirmation(
         event_id,
-        body=events_api.EventReminderConfirmationUpdate(
-            remind_time = remind_time,
-            confirmed   = True,
-        ),
+        body=events_api.EventReminderConfirmationUpdate(remind_time=remind_time, confirmed=True),
         owner_id = owner_id,
         db       = db,
     )
     assert confirmed["message"] == "提醒已提前确认"
-    assert cast(dict[str, Any], confirmed["data"])["reminder"]["status"] == "confirmed"
+    assert confirmed["data"]["reminder"]["status"] == "confirmed"
 
     reopened = events_api.set_event_reminder_confirmation(
         event_id,
-        body=events_api.EventReminderConfirmationUpdate(
-            remind_time = remind_time,
-            confirmed   = False,
-        ),
+        body=events_api.EventReminderConfirmationUpdate(remind_time=remind_time, confirmed=False),
         owner_id = owner_id,
         db       = db,
     )
     assert reopened["message"] == "提醒已重新开启"
-    reminder = cast(dict[str, Any], reopened["data"])["reminder"]
+    reminder = reopened["data"]["reminder"]
     assert reminder["status"] == "pending"
     assert reminder["confirmed_at"] is None
 
@@ -272,8 +235,7 @@ def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(
             events_api.set_event_reminder_confirmation(
                 event_id,
                 body=events_api.EventReminderConfirmationUpdate(
-                    remind_time = request_time,
-                    confirmed   = True,
+                    remind_time=request_time, confirmed=True
                 ),
                 owner_id = request_owner,
                 db       = db,
@@ -281,31 +243,27 @@ def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(
         assert missing.value.status_code == 404
 
 
-def test_event_reminder_confirmation_route_rejects_expired_or_invalid_time(
-    db: Database,
-) -> None:
+def test_event_reminder_confirmation_route_rejects_expired_or_invalid_time(db):
     """到期提醒和非规范时间不能通过 Web 改写确认状态。"""
 
     owner_id    = "owner-expired-web-reminder"
     event_id    = "expired-web-reminder"
     remind_time = "2000-01-01T08:00:00+00:00"
-    db.insert_item(
-        {
-            "id"          : event_id,
-            "owner_id"    : owner_id,
-            "type"        : "event",
-            "title"       : "已到期提醒",
-            "start_time"  : "2000-01-01T09:00:00+00:00",
-            "remind_times": [remind_time],
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "已到期提醒",
+        id           = event_id,
+        start_time   = "2000-01-01T09:00:00+00:00",
+        remind_times = [remind_time],
     )
 
     with pytest.raises(HTTPException) as expired:
         events_api.set_event_reminder_confirmation(
             event_id,
             body=events_api.EventReminderConfirmationUpdate(
-                remind_time = remind_time,
-                confirmed   = True,
+                remind_time=remind_time, confirmed=True
             ),
             owner_id = owner_id,
             db       = db,
@@ -316,8 +274,7 @@ def test_event_reminder_confirmation_route_rejects_expired_or_invalid_time(
         events_api.set_event_reminder_confirmation(
             event_id,
             body=events_api.EventReminderConfirmationUpdate(
-                remind_time = "2000-01-01T08:00:00",
-                confirmed   = True,
+                remind_time="2000-01-01T08:00:00", confirmed=True
             ),
             owner_id = owner_id,
             db       = db,
@@ -325,7 +282,7 @@ def test_event_reminder_confirmation_route_rejects_expired_or_invalid_time(
     assert invalid.value.status_code == 422
 
 
-def test_create_collection_rejects_wrong_kind_and_too_few_children(db: Database) -> None:
+def test_create_collection_rejects_wrong_kind_and_too_few_children(db):
     """创建入口应在写库前拒绝错误集合类型和单节点伪集合。"""
 
     valid_children = [
@@ -335,9 +292,7 @@ def test_create_collection_rejects_wrong_kind_and_too_few_children(db: Database)
     with pytest.raises(HTTPException) as kind_error:
         events_api.create_event_collection(
             body=events_api.EventCollectionCreate(
-                kind     = "recurring",
-                title    = "错误类型",
-                children = valid_children,
+                kind="recurring", title="错误类型", children=valid_children
             ),
             owner_id = "owner-create-errors",
             db       = db,
@@ -346,25 +301,19 @@ def test_create_collection_rejects_wrong_kind_and_too_few_children(db: Database)
 
     with pytest.raises(HTTPException) as child_error:
         events_api.create_event_collection(
-            body=events_api.EventCollectionCreate(
-                title    = "节点不足",
-                children = valid_children[:1],
-            ),
+            body=events_api.EventCollectionCreate(title="节点不足", children=valid_children[:1]),
             owner_id = "owner-create-errors",
             db       = db,
         )
     assert child_error.value.status_code == 422
 
 
-def test_create_collection_normalizes_shared_fields_and_orders_offset_times(
-    db: Database,
-) -> None:
+def test_create_collection_normalizes_shared_fields_and_orders_offset_times(db):
     """集合头应复用叶子规范值，并按真实时刻而非字符串顺序计算边界。"""
 
     owner_id = "owner-create-normalized"
     db.update_user_settings(
-        owner_id,
-        {"timezone": "America/Los_Angeles", "default_category": "工作手稿"},
+        owner_id, {"timezone": "America/Los_Angeles", "default_category": "工作手稿"}
     )
 
     created = events_api.create_event_collection(
@@ -377,19 +326,17 @@ def test_create_collection_normalizes_shared_fields_and_orders_offset_times(
             notes    = "\x02  集合备注  ",
             children = [
                 events_api.EventCollectionChildCreate(
-                    title      = "早发生但日期字符串较大",
-                    start_time = "2030-01-02T00:30:00+14:00",
+                    title="早发生但日期字符串较大", start_time="2030-01-02T00:30:00+14:00"
                 ),
                 events_api.EventCollectionChildCreate(
-                    title      = "晚发生但日期字符串较小",
-                    start_time = "2030-01-01T23:00:00-10:00",
+                    title="晚发生但日期字符串较小", start_time="2030-01-01T23:00:00-10:00"
                 ),
             ],
         ),
         owner_id = owner_id,
         db       = db,
     )
-    collection_id = str(cast(dict[str, Any], created["data"])["id"])
+    collection_id = str(created["data"]["id"])
     collection    = db.get_event_collection(collection_id, owner_id)
 
     assert collection is not None
@@ -406,19 +353,15 @@ def test_create_collection_normalizes_shared_fields_and_orders_offset_times(
     children = db.get_collection_events(collection_id, owner_id)
     assert [child.category for child in children] == ["工作手稿", "工作手稿"]
     assert [child.tags for child in children] == [["Alpha", "二期"], ["Alpha", "二期"]]
-    assert [child.timezone for child in children] == [
-        "America/Los_Angeles",
-        "America/Los_Angeles",
-    ]
+    assert [child.timezone for child in children] == ["America/Los_Angeles", "America/Los_Angeles"]
 
 
-def test_update_collection_normalizes_metadata_and_all_child_reminders(db: Database) -> None:
+def test_update_collection_normalizes_metadata_and_all_child_reminders(db):
     """混合更新应一次写入规范化集合字段、所有叶子提醒和一条审计。"""
 
     owner_id = "owner-update-normalized"
     db.update_user_settings(
-        owner_id,
-        {"timezone": "America/New_York", "default_category": "默认工作"},
+        owner_id, {"timezone": "America/New_York", "default_category": "默认工作"}
     )
     collection_id, child_ids = _create_collection(db, owner_id)
 
@@ -451,10 +394,7 @@ def test_update_collection_normalizes_metadata_and_all_child_reminders(db: Datab
     assert collection["tags"] == ["Release", "二期"]
     assert collection["notes"] == "新备注"
     assert collection["timezone"] == "America/New_York"
-    assert collection["reminder_rules"] == [
-        {"offset_seconds": 3600},
-        {"offset_seconds": 0},
-    ]
+    assert collection["reminder_rules"] == [{"offset_seconds": 3600}, {"offset_seconds": 0}]
 
     for child_id, expected_times in zip(
         child_ids,
@@ -477,14 +417,12 @@ def test_update_collection_normalizes_metadata_and_all_child_reminders(db: Datab
     assert logged_updates["reminder_rules"] == collection["reminder_rules"]
 
 
-def test_explicit_null_reminder_rules_clear_collection_and_children(db: Database) -> None:
+def test_explicit_null_reminder_rules_clear_collection_and_children(db):
     """显式 null 与空列表都表示清空提醒，不得只清集合头。"""
 
     owner_id = "owner-clear-reminders"
     collection_id, child_ids = _create_collection(
-        db,
-        owner_id,
-        reminder_rules=[{"offset_seconds": 3600}, {"offset_seconds": 0}],
+        db, owner_id, reminder_rules=[{"offset_seconds": 3600}, {"offset_seconds": 0}]
     )
 
     events_api.update_collection(
@@ -504,7 +442,7 @@ def test_explicit_null_reminder_rules_clear_collection_and_children(db: Database
         assert db.get_reminder_logs(child_id) == []
 
 
-def test_mixed_update_rolls_back_metadata_and_reminders_when_audit_fails(db: Database) -> None:
+def test_mixed_update_rolls_back_metadata_and_reminders_when_audit_fails(db):
     """审计写入失败时，集合头和两个叶子提醒必须全部回滚。"""
 
     owner_id = "owner-update-rollback"
@@ -525,8 +463,7 @@ def test_mixed_update_rolls_back_metadata_and_reminders_when_audit_fails(db: Dat
     row = (
         db.get_connection()
         .execute(
-            "SELECT title, reminder_rules FROM event_collections WHERE id = ?",
-            (collection_id,),
+            "SELECT title, reminder_rules FROM event_collections WHERE id = ?", (collection_id,)
         )
         .fetchone()
     )
@@ -536,10 +473,7 @@ def test_mixed_update_rolls_back_metadata_and_reminders_when_audit_fails(db: Dat
     for child_id in child_ids:
         child_row = (
             db.get_connection()
-            .execute(
-                "SELECT reminder_rules, remind_times FROM items WHERE id = ?",
-                (child_id,),
-            )
+            .execute("SELECT reminder_rules, remind_times FROM items WHERE id = ?", (child_id,))
             .fetchone()
         )
         assert child_row is not None
@@ -548,7 +482,7 @@ def test_mixed_update_rolls_back_metadata_and_reminders_when_audit_fails(db: Dat
     assert _operation_rows(db, owner_id, "update_event_collection") == []
 
 
-def test_delete_collection_writes_one_atomic_audit_with_child_ids(db: Database) -> None:
+def test_delete_collection_writes_one_atomic_audit_with_child_ids(db):
     """成功删除应把集合、叶子和一条可撤销审计作为同一事务提交。"""
 
     owner_id = "owner-delete-success"
@@ -564,7 +498,7 @@ def test_delete_collection_writes_one_atomic_audit_with_child_ids(db: Database) 
     assert json.loads(str(delete_rows[0]["details"])) == {"child_ids": child_ids}
 
 
-def test_delete_collection_rolls_back_data_when_audit_fails(db: Database) -> None:
+def test_delete_collection_rolls_back_data_when_audit_fails(db):
     """删除审计失败时不得留下已删除集合或叶子。"""
 
     owner_id = "owner-delete-rollback"
@@ -576,10 +510,7 @@ def test_delete_collection_rolls_back_data_when_audit_fails(db: Database) -> Non
 
     collection_row = (
         db.get_connection()
-        .execute(
-            "SELECT deleted FROM event_collections WHERE id = ?",
-            (collection_id,),
-        )
+        .execute("SELECT deleted FROM event_collections WHERE id = ?", (collection_id,))
         .fetchone()
     )
     assert collection_row is not None and collection_row["deleted"] == 0
@@ -596,10 +527,7 @@ def test_delete_collection_rolls_back_data_when_audit_fails(db: Database) -> Non
     assert _operation_rows(db, owner_id, "delete_event_collection") == []
 
 
-def test_update_collection_translates_repository_races(
-    monkeypatch: pytest.MonkeyPatch,
-    db: Database,
-) -> None:
+def test_update_collection_translates_repository_races(monkeypatch, db):
     """并发删除集合或叶子时应分别返回 404 与可重试的 409。"""
 
     owner_id = "owner-update-races"
@@ -647,7 +575,7 @@ def test_update_collection_translates_repository_races(
     assert changed_collection.value.detail == "Event collection changed; reload and retry"
 
 
-def test_browser_follows_a_calendar_occurrence_to_its_series(client, temp_db):
+def test_browser_follows_a_calendar_occurrence_to_its_series(client, db):
     from plugins.pendo.web.auth import issue_login_code
 
     owner    = "calendar-owner"
@@ -659,7 +587,7 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, temp_db):
         )
         for index, date in enumerate(weeks, 1)
     ]
-    series = temp_db.create_event_collection(
+    series = db.create_event_collection(
         {
             "owner_id"  : owner,
             "kind"      : "recurring",
@@ -670,9 +598,7 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, temp_db):
         children,
     )
     assert (
-        client.post(
-            "/api/auth/exchange", json={"code": issue_login_code(owner, db=temp_db)}
-        ).status_code
+        client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=db)}).status_code
         == 200
     )
     overview = client.get(
@@ -686,3 +612,8 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, temp_db):
     leaf = detail.json()["data"]
     assert leaf["event"]["series_id"] == series
     assert [entry["id"] for entry in leaf["related_instances"]] == ["meeting-2"]
+
+
+def update_collection(db, owner, collection_id, **fields):
+    change = events_api.EventCollectionUpdate(**fields)
+    return events_api.update_collection(collection_id, change, owner, db)

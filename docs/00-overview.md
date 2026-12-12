@@ -11,16 +11,16 @@
 
 ## 项目定位
 
-XiaoQingBot 是一个用 Python 写的 QQ 助手。它通过 OneBot v11 收发消息，用插件提供各种功能，异步处理基于 Python 的 `asyncio`。项目分为两部分：
+XiaoQingBot 是一个用 Python 写的多通道助手。它通过适配器接入 QQ、Telegram 和自定义客户端，用插件提供各种功能，异步处理基于 Python 的 `asyncio`。项目分为两部分：
 
-- `core/` 是框架，下文称为 Core。它连接 OneBot，把消息交给合适的插件，并管理插件的加载、会话、定时任务、配置、执行限制和运行指标。
+- `core/` 是框架，下文称为 Core。它管理通道，把消息交给合适的插件，并管理插件的加载、会话、定时任务、配置、执行限制和运行指标。
 - `plugins/` 里是具体功能，包括聊天、个人管理、科研工具、远程操作、链接解析、外部服务和娱乐。
 
-你在 QQ 里发的消息先到 OneBot，再由 Core 交给插件。回复沿着相反的方向发回：
+适配器把消息转换成标准事件，Core 将事件交给插件，再把回复交回原通道。
 
 ```mermaid
 flowchart LR
-    A["QQ"] <--> B["OneBot"]
+    A["QQ / Telegram / HTTP / WS"] <--> B["Channel adapters"]
     B <--> C["XiaoQing Core"]
     C <--> D["插件"]
 ```
@@ -104,7 +104,7 @@ flowchart LR
 
 ### 消息段
 
-一条 QQ 消息可以同时包含文字、图片和引用。OneBot 会按原来的顺序，把它们拆成一个个**消息段**。常见类型有 `text`、`image`、`record`、`face`、`mface` 和 `reply`。写插件时，你可以用 `core.plugin_base` 提供的函数生成文字、图片、语音或组合回复。
+一条消息可以同时包含文字、图片和引用。各通道适配器会按原来的顺序，把它们拆成一个个**消息段**。插件使用 `text`、`image`、`audio`、`video`、`sticker`、`emoji`、`mention` 和 `reply` 等标准消息段。写插件时，你可以用 `core.sdk.plugin_base` 提供的函数生成文字、图片、语音或组合回复。
 
 ### 会话与后台任务
 
@@ -115,7 +115,7 @@ flowchart LR
 ### 配置与数据
 
 - `config/config.json` 保存一般设置。
-- `config/secrets.json` 保存管理员 QQ 号、token 和第三方服务的密钥。
+- `config/secrets.json` 保存管理员用户标识、token 和第三方服务的密钥。
 - `data/<plugin_name>/` 保存插件数据。
 - `logs/` 保存运行日志。
 
@@ -155,6 +155,11 @@ XiaoQing/
 ├── requirements.txt  直接依赖
 ├── config/  示例与本机配置
 ├── core/  Core 运行时
+│   ├── shared/  通用工具与配置校验
+│   ├── sdk/  消息、地址与插件接口
+│   ├── channels/  监听、适配和身份认领
+│   ├── runtime/  配置、分发与调度
+│   └── app/  应用装配与生命周期
 ├── plugins/  插件源码
 ├── data/  插件数据
 ├── logs/  运行日志
@@ -164,17 +169,15 @@ XiaoQing/
 └── test_reports/  本地 UAT 报告
 ```
 
-Core 的代码按下面几组划分：
+Core 按职责分为五个包。
 
-| 模块组 | 主要职责 |
+| 包 | 主要职责 |
 |---|---|
-| `app.py`, `app_*` | 组装各个组件，处理启动与退出、配置更新、网络连接和定时任务，并决定插件能使用哪些 Core 功能 |
-| `dispatcher.py`, `router.py` | 决定消息由谁处理，找到对应的命令 |
-| `plugin_manager.py`, `plugin_execution.py` | 启动时发现与加载插件，登记命令和服务，限制并发、排队与执行时间 |
-| `session.py`, `scheduler.py` | 多轮会话和定时任务 |
-| `onebot.py`, `server.py` | `onebot.py` 负责发送消息和主动 WebSocket 连接，`server.py` 接收 OneBot 推送的事件 |
-| `context.py`, `interfaces.py`, `plugin_base.py` | 提供插件可以使用的接口和工具函数 |
-| `config.py`, `ai.py`, `log.py` | 配置、模型路由和运行指标 |
+| `app/` | 装配 XiaoQingApp，负责启动、关闭、插件上下文、投递与调度 |
+| `channels/` | 定义事件、动作、身份与入站队列。每个协议有自己的 `<type>/adapter.py` |
+| `runtime/` | 加载配置与插件，分发消息，执行定时任务，限制并发 |
+| `sdk/` | 提供插件使用的命令、消息、会话、模型调用和投递接口 |
+| `shared/` | 提供存储、网络、日志、文本、图片和进程工具 |
 
 想查看每个模块的作用，请看 [Core 模块详解](04-core-modules.md)。
 

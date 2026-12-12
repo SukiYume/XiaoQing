@@ -7,18 +7,14 @@ import logging
 import random
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 if TYPE_CHECKING:
     from .runtime_state import ChatRuntime
-from .brain_chat import (
-    get_brain_chat_max_context,
-    persona_reply_style,
-)
 from .chat_event import event_chat_id, event_sender_name, is_private_event
 from .chat_runtime import (
     ai_route_context,
@@ -37,19 +33,17 @@ from .life import watch_requests
 from .life.daily_life import day_key, past_block, recent_days, refers_to_past, today_block
 from .life.online import EMPTY_ONLINE_LIFE, OnlineLife, fetch_online_life
 from .life.open_loops import open_loop_block
-from .life.schedule import asks_about_routine, routine_block, routine_day_plan
+from .life.schedule import asks_about_routine, local_datetime, routine_block, routine_day_plan
 from .life.self_timeline import self_timeline_block
 from .llm.communication_constraints import requested_char_count
 from .llm.decorations import RECENT_WINDOW, has_decoration
-from .llm.llm_config import LLMCallConfig
-from .media.marker_resolver import (
-    build_media_candidates_block,
-)
+from .llm.gateway import LLMCallConfig
+from .media.marker_resolver import build_media_candidates_block
 from .memory import client as memory_client
 from .memory.memory import StoredMessage, active_conversation_suffix, is_conversation_reply
-from .memory.person_profile import historical_review_note, session_is_current
 from .message_parts import render_stored_message
-from .utils.wall_clock import local_datetime
+from .persona import get_brain_chat_max_context, persona_reply_style
+from .store_base import session_is_current
 
 log = logging.getLogger(__name__)
 
@@ -74,7 +68,6 @@ class ReplyGenerationPlan:
     foreground        : LLMCallConfig
     request_id        : str
     profile_block     : str
-    policy_block      : str
     knowledge_block   : str
     expression_block  : str
     jargon_explanation: str
@@ -93,28 +86,19 @@ class ReplyGenerationPlan:
     # 当前说话人可以顺口关心的一件到期的事。
     open_loop_block: str = ""
     # 统一记忆里的群页和与这句话相关的旧事；说话人的页面在 ``profile_block``。
-    memory_block: str = ""
+    memory_block: str             = ""
+    watch_told  : tuple[str, ...] = ()
 
 
 def _load_reply_context_blocks(
-    *,
-    runtime: ChatRuntime,
-    state: Any,
-    data_dir: Any,
-    chat_id: str,
-    text: str,
-) -> tuple[str, str, str, str, tuple[str, ...]]:
+    *, runtime: ChatRuntime, state: Any, data_dir: Any, chat_id: str, text: str
+) -> tuple[str, str, str, tuple[str, ...]]:
     """在事件循环外构建需要同步读取存储的提示词上下文块；最后一项是黑话块里解释了的说法。"""
 
-    policy_block = (
-        historical_review_note(data_dir, chat_id)
-        if runtime.cfg.reflection.enable_review_sessions
-        else ""
-    )
     knowledge_block  = knowledge_context(runtime, state, text)
     expression_block = expression_context(runtime, state, data_dir, chat_id, text)
     jargon_explanation, explained = jargon_block(state, data_dir, chat_id, text)
-    return policy_block, knowledge_block, expression_block, jargon_explanation, explained
+    return knowledge_block, expression_block, jargon_explanation, explained
 
 
 def _select_reaction_rules(
@@ -354,6 +338,89 @@ async def companion_lines(context: Any, chat_id: str) -> list[str]:
     return [line for line in summary.splitlines() if line.strip()][:_COMPANION_SUMMARY_LINES]
 
 
+async def _online_context(
+    context: Any,
+    runtime: ChatRuntime,
+    state: Any,
+    event: dict[str, Any],
+    text: str,
+    history: list[StoredMessage],
+    forced: bool,
+    recalled: memory_client.Recalled,
+    explained_terms: tuple[str, ...],
+    current: Callable[[], bool],
+) -> tuple[OnlineLife, str, str] | None:
+    chat_id    = event_chat_id(event)
+    is_private = is_private_event(event)
+    # 朋友发视频给她看：只认私聊和明确对她说的话；这个会话之前请她看的一并带上，问起时她能照实说。
+    watching = runtime.cfg.life.enable_watch_requests
+    links = watch_requests.video_links(text, event) if watching and (is_private or forced) else []
+    asked = await watch_requests.pending_ids(context, chat_id) if watching else []
+    if not current():
+        return None
+    online = await fetch_online_life(
+        context,
+        runtime,
+        text            = text,
+        history         = history,
+        is_private      = is_private,
+        chat_id         = chat_id,
+        state           = state,
+        topics          = recalled.topics,
+        explained_terms = explained_terms,
+        video_links     = links,
+        watch_ids       = asked,
+    )
+    if not current():
+        return None
+    if online.watch_id:
+        await watch_requests.remember(context, online.watch_id, event)
+    if not current():
+        return None
+    life_block, loop_block = await asyncio.to_thread(
+        _load_life_blocks,
+        runtime      = runtime,
+        state        = state,
+        event        = event,
+        text         = text,
+        recalled     = recalled,
+        online_shown = online.shown_keys,
+    )
+    if not current():
+        return None
+    _log_online_life(chat_id, online)
+    return online, life_block, loop_block
+
+
+async def _private_context(
+    context: Any, chat_id: str, life_block: str, current: Callable[[], bool]
+) -> str:
+    if scheduled := await scheduled_lines(context, chat_id):
+        block      = "你替对方排好、到时候自己去办的事（定时任务，工具记录）：\n" + "\n".join(scheduled)
+        life_block = f"{life_block}\n{block}" if life_block else block
+    # 账本给的对方此刻状态（今天的日程与待办负荷）同样并进人物事实一节：她知道对方今天忙不忙。
+    if not current():
+        return life_block
+    if status := await companion_lines(context, chat_id):
+        block = (
+            "你从别的插件知道的对方此刻的情况（工具记录；聊到相关的事时自然带一句，不用念给对方听）：\n"
+            + "\n".join(status)
+        )
+        life_block = f"{life_block}\n{block}" if life_block else block
+    return life_block
+
+
+async def _media_for_reply(
+    context: Any, runtime: ChatRuntime, chat_id: str, text: str, history: list[StoredMessage]
+) -> str:
+    if not offers_outbound_media(text, history):
+        return ""
+    try:
+        return await build_media_candidates_block(context, runtime, chat_id=chat_id)
+    except Exception:
+        return ""
+
+
 async def prepare_reply_generation(
     *,
     text: str,
@@ -397,23 +464,19 @@ async def prepare_reply_generation(
     foreground = foreground_call_config(runtime, text)
     request_id = str(context.request_id or "")
     recalled   = await recall_for_reply(
-        context,
-        runtime,
-        chat_id = chat_id,
-        event   = event,
-        text    = text,
-        history = history,
+        context, runtime, chat_id=chat_id, event=event, text=text, history=history
     )
     if not current():
         return None
-    profile_block = recalled.block("speaker")
-    memory_block  = (
+    profile_block = "\n".join(
+        part for part in (recalled.block("speaker"), recalled.block("agenda")) if part
+    )
+    memory_block = (
         "\n\n".join(part for part in (recalled.block("group"), recalled.block("hits")) if part)
         if runtime.cfg.memory.enable_memory_retrieval
         else ""
     )
     (
-        policy_block,
         knowledge_block,
         expression_block,
         jargon_explanation,
@@ -433,82 +496,23 @@ async def prepare_reply_generation(
     if expression_block:
         log.info(LogEvent("reply.expression.pick", chat_id=chat_id, picked=len(expression_block)))
     keyword_rules, regex_rules = _select_reaction_rules(runtime, text)
-    # 朋友发视频给她看：只认私聊和明确对她说的话；这个会话之前请她看的一并带上，问起时她能照实说。
-    watching = runtime.cfg.life.enable_watch_requests
-    links = watch_requests.video_links(text, event) if watching and (is_private or forced) else []
-    asked = await watch_requests.pending_ids(context, chat_id) if watching else []
-    if not current():
-        return None
-    online = await fetch_online_life(
-        context,
-        runtime,
-        text            = text,
-        history         = history,
-        is_private      = is_private,
-        chat_id         = chat_id,
-        state           = state,
-        topics          = recalled.topics,
-        explained_terms = explained_terms,
-        video_links     = links,
-        watch_ids       = asked,
+    life = await _online_context(
+        context, runtime, state, event, text, history, forced, recalled, explained_terms, current
     )
-    if not current():
+    if life is None or not current():
         return None
-    if online.watch_id:
-        await watch_requests.remember(context, online.watch_id, event)
-    if not current():
-        return None
-    if online.watch_told:
-        await watch_requests.mark_answered(
-            context, list(online.watch_told), chat_id, expected=event.get("_xc_session_generation")
-        )
-    if not current():
-        return None
-    life_block, loop_block = await asyncio.to_thread(
-        _load_life_blocks,
-        runtime      = runtime,
-        state        = state,
-        event        = event,
-        text         = text,
-        recalled     = recalled,
-        online_shown = online.shown_keys,
-    )
+    online, life_block, loop_block = life
     life_block, jargon_explanation, expression_block = _merge_online_life(
         online, life_block, jargon_explanation, expression_block
     )
-    # 她替对方排着的定时任务并进人物事实一节：答应以后再办，有它撑着才算数，生成和审查看到同一份。
-    if not current():
-        return None
-    if is_private and (scheduled := await scheduled_lines(context, chat_id)):
-        block      = "你替对方排好、到时候自己去办的事（定时任务，工具记录）：\n" + "\n".join(scheduled)
-        life_block = f"{life_block}\n{block}" if life_block else block
-    # 账本给的对方此刻状态（今天的日程与待办负荷）同样并进人物事实一节：她知道对方今天忙不忙。
-    if not current():
-        return None
-    if is_private and (status := await companion_lines(context, chat_id)):
-        block = (
-            "你从别的插件知道的对方此刻的情况（工具记录；聊到相关的事时自然带一句，不用念给对方听）：\n"
-            + "\n".join(status)
-        )
-        life_block = f"{life_block}\n{block}" if life_block else block
-    _log_online_life(chat_id, online)
-
+    if is_private:
+        life_block = await _private_context(context, chat_id, life_block, current)
+        if not current():
+            return None
     tool_info_block = tool_status_context(
-        state    = state,
-        bot_name = bot_name,
-        chat_id  = chat_id,
-        event    = event,
+        state=state, bot_name=bot_name, chat_id=chat_id, event=event
     )
-
-    media_candidates = ""
-    if not current():
-        return None
-    if offers_outbound_media(text, history):
-        try:
-            media_candidates = await build_media_candidates_block(context, runtime, chat_id=chat_id)
-        except Exception:
-            media_candidates = ""
-
+    media_candidates = await _media_for_reply(context, runtime, chat_id, text, history)
     if not current():
         return None
     return ReplyGenerationPlan(
@@ -530,7 +534,7 @@ async def prepare_reply_generation(
         foreground         = foreground,
         request_id         = request_id,
         profile_block      = profile_block,
-        policy_block       = policy_block,
+        watch_told         = tuple(online.watch_told),
         knowledge_block    = knowledge_block,
         expression_block   = expression_block,
         jargon_explanation = jargon_explanation,

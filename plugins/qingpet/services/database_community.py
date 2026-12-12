@@ -5,8 +5,8 @@ import sqlite3
 import time
 from datetime import datetime, timedelta
 
+from .. import utils as pet_time
 from ..models import OperationLog
-from ..utils import time as pet_time
 from ..utils.constants import (
     ANTI_SPAM_CONFIG,
     DAILY_TASK_TEMPLATES,
@@ -69,10 +69,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         return records
 
     def admin_reset_user_pet_atomic(
-        self,
-        user_id: str,
-        group_id: int,
-        operator_user_id: str,
+        self, user_id: str, group_id: int, operator_user_id: str
     ) -> bool:
         try:
             with self._transaction() as conn:
@@ -112,12 +109,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             return False
 
     def admin_set_ban_atomic(
-        self,
-        user_id: str,
-        group_id: int,
-        operator_user_id: str,
-        *,
-        days: int | None,
+        self, user_id: str, group_id: int, operator_user_id: str, *, days: int | None
     ) -> bool:
         if days is not None and days <= 0:
             return False
@@ -145,17 +137,11 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             _log_database_failure("admin_set_ban_atomic", exc)
             return False
 
-    def admin_delete_pet_atomic(
-        self,
-        user_id: str,
-        group_id: int,
-        operator_user_id: str,
-    ) -> bool:
+    def admin_delete_pet_atomic(self, user_id: str, group_id: int, operator_user_id: str) -> bool:
         try:
             with self._transaction() as conn:
                 cursor = conn.execute(
-                    "DELETE FROM pets WHERE user_id = ? AND group_id = ?",
-                    (user_id, group_id),
+                    "DELETE FROM pets WHERE user_id = ? AND group_id = ?", (user_id, group_id)
                 )
                 if cursor.rowcount != 1:
                     return False
@@ -171,12 +157,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
 
     @staticmethod
     def _ensure_daily_task_templates(
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        *,
-        today: str,
-        now_iso: str,
+        conn: sqlite3.Connection, user_id: str, group_id: int, *, today: str, now_iso: str
     ) -> None:
         """确保用户当天的四类个人任务均已建立。"""
         conn.executemany(
@@ -194,11 +175,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 now   = pet_time.utc_now()
                 today = pet_time.business_date(now)
                 self._ensure_daily_task_templates(
-                    conn,
-                    user_id,
-                    group_id,
-                    today   = today,
-                    now_iso = now.isoformat(),
+                    conn, user_id, group_id, today=today, now_iso=now.isoformat()
                 )
                 rows = conn.execute(
                     "SELECT * FROM tasks WHERE user_id = ? AND group_id = ? AND created_date = ?",
@@ -333,17 +310,13 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
 
     @staticmethod
     def _advance_activities_in_transaction(
-        conn: sqlite3.Connection,
-        group_id: int,
-        activity_type: str,
-        increment: int = 1,
+        conn: sqlite3.Connection, group_id: int, activity_type: str, increment: int = 1
     ) -> int:
         """推进显式宠物活动（群开着且活动功能开着时）。"""
         if increment <= 0:
             return 0
         config = conn.execute(
-            "SELECT enabled, activity_enabled FROM group_configs WHERE group_id = ?",
-            (group_id,),
+            "SELECT enabled, activity_enabled FROM group_configs WHERE group_id = ?", (group_id,)
         ).fetchone()
         if not config or not bool(config["enabled"]) or not bool(config["activity_enabled"]):
             return 0
@@ -388,12 +361,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
     # ──────────────────── 宠物留言板 ────────────────────
 
     def leave_message_atomic(
-        self,
-        from_user_id: str,
-        to_user_id: str,
-        group_id: int,
-        message: str,
-        daily_limit: int,
+        self, from_user_id: str, to_user_id: str, group_id: int, message: str, daily_limit: int
     ) -> LeaveMessageAtomicResult:
         """原子写入留言并消耗发送者的每日留言配额。"""
         if from_user_id == to_user_id:
@@ -503,12 +471,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         return dict(row) if row else None
 
     def _live_listing(
-        self,
-        conn: sqlite3.Connection,
-        listing_id: int,
-        group_id: int,
-        *,
-        seller: str | None = None,
+        self, conn: sqlite3.Connection, listing_id: int, group_id: int, *, seller: str | None = None
     ) -> sqlite3.Row | None:
         row: sqlite3.Row | None = conn.execute(
             """SELECT * FROM trade_listings WHERE id=? AND group_id=? AND is_active=1
@@ -551,11 +514,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             return False
 
     def purchase_trade_listing(
-        self,
-        listing_id: int,
-        buyer_id: str,
-        group_id: int,
-        tax_rate: float,
+        self, listing_id: int, buyer_id: str, group_id: int, tax_rate: float
     ) -> tuple[bool, dict | str]:
         if not math.isfinite(tax_rate) or not 0.0 <= tax_rate <= 1.0:
             return False, "交易税率无效"
@@ -596,11 +555,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                     )
 
                 self._add_inventory_item_in_transaction(
-                    conn,
-                    buyer_id,
-                    group_id,
-                    str(listing["item_id"]),
-                    int(listing["amount"]),
+                    conn, buyer_id, group_id, str(listing["item_id"]), int(listing["amount"])
                 )
 
                 conn.commit()
@@ -622,8 +577,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 now = pet_time.utc_now()
                 end = now + timedelta(hours=duration_hours)
                 existing = conn.execute(
-                    "SELECT 1 FROM pet_shows WHERE group_id = ? AND is_active = 1",
-                    (group_id,),
+                    "SELECT 1 FROM pet_shows WHERE group_id = ? AND is_active = 1", (group_id,)
                 ).fetchone()
                 if existing:
                     return None
@@ -677,9 +631,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
 
     @staticmethod
     def _ensure_group_task_templates(
-        conn: sqlite3.Connection,
-        group_id: int,
-        created_date: str,
+        conn: sqlite3.Connection, group_id: int, created_date: str
     ) -> None:
         conn.executemany(
             """INSERT INTO group_tasks(group_id,task_type,target_value,current_value,reward_coins,description,created_date,is_completed)
@@ -714,12 +666,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             _log_database_failure("get_or_create_group_tasks", exc)
             return []
 
-    def claim_group_task_reward(
-        self,
-        user_id: str,
-        group_id: int,
-        task_type: str,
-    ) -> int | None:
+    def claim_group_task_reward(self, user_id: str, group_id: int, task_type: str) -> int | None:
         try:
             with self._transaction() as conn:
                 now   = pet_time.utc_now()

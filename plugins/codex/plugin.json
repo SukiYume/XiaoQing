@@ -6,26 +6,9 @@
     "uses_services": ["companion.offer"],
     "forget": "forget",
     "services": [
-        {
-            "name": "codex.enqueue_arxiv_summary",
-            "callback": "enqueue_arxiv_summary_service",
-            "callers": [
-                "arxiv_filter"
-            ],
-            "required_capability": "codex_arxiv_summary"
-        },
-        {
-            "name": "codex.travel_postcards",
-            "callback": "travel_postcards_service",
-            "callers": ["xiaoqing_life"]
-        },
-        {
-            "name": "codex.agent_task",
-            "callback": "agent_task_service",
-            "callers": [
-                "xiaoqing_agent"
-            ]
-        }
+        {"name": "codex.enqueue_arxiv_summary", "callback": "enqueue_arxiv_summary_service"},
+        {"name": "codex.travel_postcards", "callback": "travel_postcards_service"},
+        {"name": "codex.agent_task", "callback": "agent_task_service"}
     ],
     "commands": [
         {

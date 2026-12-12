@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.ai import first_json_object
+from core.sdk.ai import first_json_object
 
 from ..events import EventLog
 from ..model import DEFAULT_TEXT_LIMIT, Event, Note, Page, PageLine
@@ -197,6 +197,8 @@ def apply_verdicts(page: Page, verdicts: Sequence[tuple[Candidate, str, str]]) -
                 applied.corrected[candidate.notes[0].id] = rewrite
     applied.confirmed.difference_update(applied.retract)
     applied.page = replace(page, sections={key: tuple(items) for key, items in sections.items()})
+    if page.note_ids() - applied.page.note_ids() - applied.retract:
+        applied.page = replace(applied.page, prompt_version=0)
     return applied
 
 

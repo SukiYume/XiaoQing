@@ -6,14 +6,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.plugin_base import emoji, face, image, segments, text
+from core.sdk.plugin_base import emoji, image, segments, sticker
 
 from .llm.postprocess import LONG_BUBBLE_CHARS, split_chat_reply
 from .media_registry import MEDIA_PLACEHOLDER_RE, rebuild_message_content
-from .message_parts import (
-    parts_to_template_and_media,
-    template_with_fallback_placeholders,
-)
+from .message_parts import parts_to_template_and_media, template_with_fallback_placeholders
 
 # 聊天气泡行尾的单个句号像公文；省略号、连用标点和代码块保持原样。讲解、文稿这类长气泡的标点不动。
 _LONE_FULL_STOP_RE = re.compile(r"(?<![。.…])。$", re.MULTILINE)
@@ -39,14 +36,9 @@ def _media_segment(spec: dict[str, Any]) -> dict[str, Any] | None:
         if file_path:
             return image(file_path)
         return None
-    if kind == "qq_face":
+    if kind == "builtin_sticker":
         face_id = str(spec.get("face_id", "") or "").strip()
-        if face_id.isdigit():
-            return face(face_id)
-        if face_id:
-            # 目录里混有 Unicode emoji（🚀）：OneBot face 段只接受 QQ 表情编号，Unicode 用文字段发送。
-            return text(face_id)
-        return None
+        return sticker(face_id) if face_id else None
     return None
 
 
@@ -123,13 +115,32 @@ def build_reply_payload_from_parts(reply_parts, *, display_parts=None) -> ReplyP
 
     visible_template = template_with_fallback_placeholders(display_template, media_sequence)
     visible_text     = rebuild_message_content(
-        visible_template,
-        media_sequence,
-        resolved_items=media_sequence,
+        visible_template, media_sequence, resolved_items=media_sequence
     )
 
     return ReplyPayload(
-        display_text     = visible_text,
-        outbound_batches = outbound_batches,
-        batch_parts      = batch_parts,
+        display_text=visible_text, outbound_batches=outbound_batches, batch_parts=batch_parts
     )
+
+
+@dataclass(frozen=True)
+class PreparedSmalltalkTurn:
+    text             : str
+    mentioned        : bool
+    is_private       : bool
+    forced           : bool
+    force_reason     : str
+    brain_chat_active: bool
+    mood_text        : str
+
+
+@dataclass
+class GeneratedSmalltalkTurn:
+    local_id          : str                        = ""
+    session_generation: str | None                 = None
+    reply             : str                        = ""
+    reply_parts       : tuple[dict[str, Any], ...] = ()
+    reply_payload     : ReplyPayload | None        = None
+    media_marker      : Any                        = None
+    # 本轮生成、修正与发送前等待的耗时，随 smalltalk.done 记录。
+    timings: dict[str, Any] = field(default_factory=dict)

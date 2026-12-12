@@ -1,11 +1,10 @@
 import pytest
 
-from core.message import PluginRequest
-from core.plugin_base import segments
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import segments
 from plugins.echo.main import HELP_TEXT, handle
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("command", "args", "user_id", "expected"),
     [

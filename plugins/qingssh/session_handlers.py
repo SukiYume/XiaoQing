@@ -16,16 +16,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-from core.args import parse_int
-from core.atomic_store import BoundedFileCache, FileCacheLimits
-from core.interfaces import ACTION_BYPASS_SINK_KEY, PluginContextProtocol
-from core.lifecycle import DeferredCancellation, await_owned_task
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, build_action, image, segments
-from core.plugin_base import text as text_segment
-from core.public_errors import public_error_message
-from core.session import Session
+from core.sdk.address import channel_name
+from core.sdk.args import parse_int
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, build_action, image, segments
+from core.sdk.plugin_base import text as text_segment
+from core.sdk.public_errors import public_error_message
+from core.sdk.session import Session
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
+from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.log import LogEvent
 
 from .config import (
     CANCEL_KEYWORDS,
@@ -57,7 +58,7 @@ from .validators import (
 
 log = logging.getLogger(__name__)
 
-_SessionJobKey = tuple[Any, Any]
+_SessionJobKey = tuple[str, Any, Any]
 
 
 class _ServerDraft(TypedDict, total=False):
@@ -90,11 +91,7 @@ _SHOWIMG_USAGE             = (
 _MAX_ENV_VARS        = 64
 _MAX_ENV_VALUE_CHARS = 4096
 _MAX_ENV_TOTAL_CHARS = 32_768
-_IMAGE_CACHE_LIMITS  = FileCacheLimits(
-    max_entries = 64,
-    max_bytes   = 64 * 1024 * 1024,
-    ttl_seconds = 3600,
-)
+_IMAGE_CACHE_LIMITS = FileCacheLimits(max_entries=64, max_bytes=64 * 1024 * 1024, ttl_seconds=3600)
 _EXPORT_RE                       = re.compile(rf"export\s+({ENV_NAME_RE.pattern})=(.*)", re.ASCII)
 _SENSITIVE_HISTORY_ASSIGNMENT_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_])"
@@ -190,8 +187,7 @@ def _has_shell_expansion(raw_value: str) -> bool:
 
 
 def _parse_export_environment(
-    text: str,
-    env_vars: dict[str, str],
+    text: str, env_vars: dict[str, str]
 ) -> tuple[dict[str, str] | None, str | None]:
     """解析一条 export 赋值，并执行会话环境变量数量与长度预算。"""
 
@@ -245,7 +241,9 @@ class _JobGenerationChanged(Exception):
 
 
 def _session_job_key(context: PluginContextProtocol) -> _SessionJobKey:
-    return (context.current_user_id, context.current_group_id)
+    channel = channel_name()
+    pair    = (context.current_user_id, context.current_group_id)
+    return (channel, *pair)
 
 
 def _contains_sensitive_history_data(command: str) -> bool:
@@ -306,12 +304,7 @@ def _register_job(job: _CommandJob) -> None:
     job.task.add_done_callback(release)
 
 
-def _session_owns_job(
-    session: Session,
-    *,
-    server_name: str,
-    job_id: str,
-) -> bool:
+def _session_owns_job(session: Session, *, server_name: str, job_id: str) -> bool:
     return (
         getattr(session, "plugin_name", None) == "qingssh"
         and session.get(SessionKeys.SERVER_NAME) == server_name
@@ -366,12 +359,20 @@ async def close_session(request: PluginRequest, context: PluginContextProtocol) 
             try:
                 await manager.stop_command(
                     str(context.current_user_id),
-                    str(context.current_group_id),
+                    (
+                        str(context.current_group_id)
+                        if context.current_group_id is not None
+                        else None
+                    ),
                     server_name,
                 )
             except Exception as exc:
                 log.error(LogEvent("close.remote_stop_failed", error=exc))
-        manager.disconnect(str(context.current_user_id), str(context.current_group_id), server_name)
+        manager.disconnect(
+            str(context.current_user_id),
+            (str(context.current_group_id) if context.current_group_id is not None else None),
+            server_name,
+        )
 
 
 async def shutdown_tasks() -> None:
@@ -396,7 +397,7 @@ async def ensure_session_connected(
         await context.end_session()
         return False, "❌ SSH 会话状态无效，请使用 /ssh 重新连接"
     user_id  = str(context.current_user_id)
-    group_id = str(context.current_group_id)
+    group_id = str(context.current_group_id) if context.current_group_id is not None else None
 
     if not manager.is_connected(user_id, group_id, server_name):
         await context.end_session()
@@ -445,13 +446,7 @@ async def _finish_server_add(
         return segments("❌ 添加会话状态无效，请重新执行 /ssh add")
 
     added = await manager.add_server(
-        name,
-        host,
-        port,
-        username,
-        auth_type,
-        password = password,
-        key_path = key_path,
+        name, host, port, username, auth_type, password=password, key_path=key_path
     )
     if not added:
         return segments("❌ 服务器保存失败，请稍后重试")
@@ -543,13 +538,7 @@ async def _handle_adding_session(
 
         if raw_text == "":
             return segments("❌ 密码不能为空")
-        return await _finish_server_add(
-            context,
-            manager,
-            config,
-            "password",
-            password=raw_text,
-        )
+        return await _finish_server_add(context, manager, config, "password", password=raw_text)
 
     if step == "key_path":
         key_path = Path(text).expanduser()
@@ -558,11 +547,7 @@ async def _handle_adding_session(
                 f"⚠️ 密钥文件不存在: {key_path.as_posix()}\n\n请重新输入密钥路径，或确认文件位置:"
             )
         return await _finish_server_add(
-            context,
-            manager,
-            config,
-            "key",
-            key_path=key_path.as_posix(),
+            context, manager, config, "key", key_path=key_path.as_posix()
         )
 
     await context.end_session()
@@ -595,7 +580,7 @@ async def _handle_connected_session(
     text = text.strip()
 
     user_id  = str(context.current_user_id)
-    group_id = str(context.current_group_id)
+    group_id = str(context.current_group_id) if context.current_group_id is not None else None
 
     job_key = _session_job_key(context)
     job     = _COMMAND_JOBS.get(job_key)
@@ -744,7 +729,7 @@ async def _run_background_command(
     server_name: str,
     command: str,
     conn_user_id: str,
-    conn_group_id: str,
+    conn_group_id: str | None,
     user_id: Any,
     group_id: Any,
     output_policy: SSHOutputPolicy,
@@ -765,7 +750,7 @@ async def _run_background_command(
             return
         action = build_action(segments(content), user_id, group_id)
         if action:
-            action[ACTION_BYPASS_SINK_KEY] = True
+            action.bypass_sink = True
             if await send_action(action) is False:
                 raise RuntimeError("SSH output delivery failed")
 
@@ -816,14 +801,14 @@ async def _run_background_command(
             logging.WARNING if summary.delivery_errors else logging.INFO,
             LogEvent(
                 "command",
-                status       = "completed",
-                payload      = command,
-                job_id       = job_id,
-                exit_code    = exit_code,
-                output_chars = summary.total_chars,
-                output_bytes = summary.total_bytes,
-                failures     = summary.delivery_errors,
-                qq_truncated = summary.qq_truncated,
+                status             = "completed",
+                payload            = command,
+                job_id             = job_id,
+                exit_code          = exit_code,
+                output_chars       = summary.total_chars,
+                output_bytes       = summary.total_bytes,
+                failures           = summary.delivery_errors,
+                delivery_truncated = summary.delivery_truncated,
             ),
         )
     except asyncio.CancelledError:
@@ -874,7 +859,7 @@ async def _handle_showimg_command(
         return segments(f"❌ {exc}\n{_SHOWIMG_USAGE}")
 
     user_id  = str(context.current_user_id)
-    group_id = str(context.current_group_id)
+    group_id = str(context.current_group_id) if context.current_group_id is not None else None
 
     raw_cwd = session.get(SessionKeys.CWD)
     cwd     = raw_cwd if isinstance(raw_cwd, str) and raw_cwd.startswith("/") else None
@@ -950,7 +935,7 @@ async def _handle_showimg_command(
                     context.current_group_id,
                 )
                 if action:
-                    action[ACTION_BYPASS_SINK_KEY] = True
+                    action.bypass_sink = True
                     if await context.send_action(action) is False:
                         errors.append(f"{filename}: 图片投递失败")
                     else:
@@ -977,7 +962,7 @@ async def _handle_showimg_command(
 
         return segments("\n\n".join(message_parts))
     finally:
-        # OneBot 已确认接收动作后即可删除临时文件；异常和取消路径同样必须清理。
+        # 通道已确认接收动作后即可删除临时文件；异常和取消路径同样必须清理。
         for local_path in local_paths:
             with suppress(OSError):
                 local_path.unlink(missing_ok=True)

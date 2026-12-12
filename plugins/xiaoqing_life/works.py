@@ -12,7 +12,6 @@ from datetime import datetime
 from typing import Any
 
 from .config import LifeConfig
-from .days import DAY, day_key
 from .lifecycle import TOPIC_CHARS, interest_stage
 from .safety import (
     clean_text,
@@ -23,6 +22,7 @@ from .safety import (
     overlap,
     similar,
 )
+from .stats import DAY, day_key
 from .stores import LifeStore, new_id
 
 WORK_ON = "work_on"
@@ -116,17 +116,13 @@ def _touched(work: Mapping[str, Any]) -> float:
     return float(work.get("last_op_at") or work.get("created_at") or 0.0)
 
 
-def _cited_ids(work: Mapping[str, Any]) -> set[str]:
-    return {str(i) for e in work.get("entries", []) for i in e.get("episode_ids", [])}
-
-
 def related_episodes(
     work: Mapping[str, Any], episodes: Iterable[dict[str, Any]], limit: int = RECORD_EPISODES
 ) -> list[dict[str, Any]]:
     """上次整理以来与话题相关、喜欢或 mixed 的经历（新的在前）。"""
 
     since = _since(work)
-    cited = _cited_ids(work)
+    cited = {str(i) for e in work.get("entries", []) for i in e.get("episode_ids", [])}
     rows  = [
         e
         for e in episodes

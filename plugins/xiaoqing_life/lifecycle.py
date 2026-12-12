@@ -9,9 +9,9 @@ import math
 from typing import Any
 
 from .config import LifeConfig
-from .days import DAY
 from .safety import normalize_for_match, similar
-from .stores import MAX_EXPRESSIONS, MAX_INTERESTS, MAX_TERMS, SEEN_DAYS, new_id
+from .stats import DAY
+from .stores import MAX_EXPRESSIONS, MAX_INTERESTS, MAX_TERMS, new_id
 
 MAX_SOURCES             = 20
 MAX_EVIDENCE            = 20
@@ -125,10 +125,7 @@ def refresh_terms(terms: dict[str, dict[str, Any]], now: float, cfg: LifeConfig)
 
 
 def upsert_expression(
-    expressions: list[dict[str, Any]],
-    fields: dict[str, Any],
-    item_id: str,
-    now: float,
+    expressions: list[dict[str, Any]], fields: dict[str, Any], item_id: str, now: float
 ) -> dict[str, Any] | None:
     key = normalize_for_match(str(fields.get("pattern", "")))
     if not key:
@@ -195,10 +192,10 @@ def prune_episodes(
     ]
 
 
-def mark_seen(seen: dict[str, float], item_ids: list[str], now: float) -> None:
+def mark_seen(seen: dict[str, float], item_ids: list[str], now: float, keep_days: int) -> None:
     for item_id in item_ids:
-        seen.setdefault(item_id, now)
-    cutoff = now - SEEN_DAYS * DAY
+        seen[item_id] = now
+    cutoff = now - keep_days * DAY
     for item_id in [k for k, at in seen.items() if at < cutoff]:
         del seen[item_id]
 

@@ -3,14 +3,9 @@
 
 from collections.abc import Callable
 
-from core.message import PluginRequest
-from core.plugin_base import (
-    PluginContextProtocol,
-    Segments,
-    bounded_external_text,
-    run_sync,
-    segments,
-)
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import PluginContextProtocol, Segments, run_sync, segments
+from core.shared.text import bounded_external_text
 
 from . import const
 from . import convert

@@ -6,8 +6,8 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
-from core.interfaces import DeliveryTarget
-from core.log import LogEvent
+from core.sdk.interfaces import DeliveryTarget
+from core.shared.log import LogEvent
 
 from .log_monitor import LogMonitor
 from .rcon import RconClient
@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class McConnection:
-    """一个 QQ 投递目标当前使用的 Minecraft 连接。"""
+    """一个投递目标当前使用的 Minecraft 连接。"""
 
     host       : str
     port       : int

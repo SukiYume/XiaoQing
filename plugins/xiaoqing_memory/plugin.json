@@ -1,41 +1,15 @@
 {
+  "owner_data": "migrate_owner",
   "name": "xiaoqing_memory",
   "version": "0.1.0",
   "description": "小青的统一记忆：聊天、办事和网上生活共用的原始记录、笔记与页面，每晚整理一次",
   "author": "XiaoQing",
+  "uses_services": ["pendo.current_items"],
   "services": [
-    {
-      "name": "memory.record",
-      "callback": "record",
-      "callers": [
-        "xiaoqing_chat",
-        "xiaoqing_agent",
-        "xiaoqing_life"
-      ]
-    },
-    {
-      "name": "memory.recall",
-      "callback": "recall",
-      "callers": [
-        "xiaoqing_chat",
-        "xiaoqing_agent"
-      ]
-    },
-    {
-      "name": "memory.search",
-      "callback": "search",
-      "callers": [
-        "xiaoqing_chat"
-      ]
-    },
-    {
-      "name": "memory.page",
-      "callback": "page",
-      "callers": [
-        "xiaoqing_companion",
-        "pendo"
-      ]
-    }
+    {"name": "memory.record", "callback": "record"},
+    {"name": "memory.recall", "callback": "recall"},
+    {"name": "memory.search", "callback": "search"},
+    {"name": "memory.page", "callback": "page"}
   ],
   "forget": "forget",
   "commands": [
@@ -96,10 +70,10 @@
             "页面"
           ],
           "help": "看一个范围的页面列表，或某个人、群、她自己的页面",
-          "usage": "/mem page <范围> [QQ号|group|self]",
+          "usage": "/mem page <范围> [用户标识|group|self]",
           "examples": [
             "/mem page global self",
-            "/mem page g123456 group"
+            "/mem page g-4-demo-gezdgnbvgy group"
           ],
           "invalid_examples": [
             "/mem page"
@@ -114,7 +88,7 @@
           "help": "在一个范围里查笔记、页面和原始记录",
           "usage": "/mem search <范围> <关键词>",
           "examples": [
-            "/mem search g123456 面试"
+            "/mem search g-4-demo-gezdgnbvgy 面试"
           ],
           "invalid_examples": [
             "/mem search"
@@ -142,10 +116,10 @@
             "忘记"
           ],
           "help": "清空一个范围，或删一个人、一条笔记",
-          "usage": "/mem forget <范围> [QQ号|笔记ID]",
+          "usage": "/mem forget <范围> [用户标识|笔记ID]",
           "effect": "delete",
           "examples": [
-            "/mem forget u123456"
+            "/mem forget u-4-demo-gezdgnbvgy"
           ],
           "invalid_examples": [
             "/mem forget"
@@ -162,7 +136,7 @@
           "effect": "write",
           "examples": [
             "/mem consolidate",
-            "/mem consolidate g123456"
+            "/mem consolidate g-4-demo-gezdgnbvgy"
           ],
           "invalid_examples": [
             "/mem consolidate x y"
@@ -178,7 +152,7 @@
           "usage": "/mem rebuild <范围>",
           "effect": "write",
           "examples": [
-            "/mem rebuild g123456"
+            "/mem rebuild g-4-demo-gezdgnbvgy"
           ],
           "invalid_examples": [
             "/mem rebuild"

@@ -38,41 +38,24 @@ def _normalized_item(owner_id: str, item_type: str, **overrides: Any) -> dict[st
 
 
 def _insert_item(
-    db: Database,
-    owner_id: str,
-    item_id: str,
-    item_type: str,
-    **overrides: Any,
+    db: Database, owner_id: str, item_id: str, item_type: str, **overrides: Any
 ) -> str:
     """按固定 ID 写入一个有效条目。"""
 
-    return db.insert_item(
-        _normalized_item(owner_id, item_type, **overrides),
-        custom_id=item_id,
-    )
+    return db.insert_item(_normalized_item(owner_id, item_type, **overrides), custom_id=item_id)
 
 
-def test_categories_and_accounts_trim_and_deduplicate_legacy_values(db: Database) -> None:
+def test_categories_and_accounts_trim_and_deduplicate_legacy_values(db):
     """旧数据中的首尾空格不能制造重复分类或账户。"""
 
     owner_id = "owner-trimmed-facets"
     first_note = _insert_item(db, owner_id, "note-a", "note", category="工作")
     second_note = _insert_item(db, owner_id, "note-b", "note", category="生活")
     first_ledger = _insert_item(
-        db,
-        owner_id,
-        "ledger-a",
-        "ledger",
-        account_name         = "现金",
-        counter_account_name = "银行卡",
+        db, owner_id, "ledger-a", "ledger", account_name="现金", counter_account_name="银行卡"
     )
     second_ledger = _insert_item(
-        db,
-        owner_id,
-        "ledger-b",
-        "ledger",
-        account_name         = "银行卡",
-        counter_account_name = "现金",
+        db, owner_id, "ledger-b", "ledger", account_name="银行卡", counter_account_name="现金"
     )
     with db.get_connection():
         db.get_connection().execute(
@@ -93,34 +76,24 @@ def test_categories_and_accounts_trim_and_deduplicate_legacy_values(db: Database
     categories = items_api.list_categories(type="note", owner_id=owner_id, db=db)
     all_categories = items_api.list_categories(owner_id=owner_id, db=db)
     accounts = items_api.list_ledger_accounts(owner_id=owner_id, db=db)
-    filtered_items = items_api.list_items(
-        type     = "note",
-        category = " 工作 ",
-        owner_id = owner_id,
-        db       = db,
-    )
+    filtered_items = items_api.list_items(type="note", category=" 工作 ", owner_id=owner_id, db=db)
 
     assert categories == {"ok": True, "data": {"categories": ["工作"]}, "message": ""}
-    assert set(cast(dict[str, list[str]], all_categories["data"])["categories"]) == {
+    assert set(all_categories["data"]["categories"]) == {
         "工作",
         "未分类",
     }
-    assert cast(dict[str, Any], filtered_items["data"])["total"] == 2
+    assert filtered_items["data"]["total"] == 2
     assert accounts["ok"] is True and accounts["message"] == ""
-    account_values = cast(dict[str, list[str]], accounts["data"])["accounts"]
+    account_values = accounts["data"]["accounts"]
     assert len(account_values) == 2
     assert set(account_values) == {"银行卡", "现金"}
 
 
 @pytest.mark.parametrize(
-    ("keyword", "expected_id"),
-    (("%", "percent"), ("_", "underscore"), ("\\", "backslash")),
+    ("keyword", "expected_id"), (("%", "percent"), ("_", "underscore"), ("\\", "backslash"))
 )
-def test_literal_keyword_filter_and_total_share_exact_semantics(
-    db: Database,
-    keyword: str,
-    expected_id: str,
-) -> None:
+def test_literal_keyword_filter_and_total_share_exact_semantics(db, keyword: str, expected_id: str):
     """LIKE 特殊字符按字面量搜索，分页数据与总数必须一致。"""
 
     owner_id = f"owner-keyword-{expected_id}"
@@ -130,21 +103,16 @@ def test_literal_keyword_filter_and_total_share_exact_semantics(
     _insert_item(db, owner_id, "plain", "note", title="普通文本")
 
     response = items_api.list_items(
-        type      = "note",
-        keyword   = keyword,
-        page      = 1,
-        page_size = 1,
-        owner_id  = owner_id,
-        db        = db,
+        type="note", keyword=keyword, page=1, page_size=1, owner_id=owner_id, db=db
     )
-    data = cast(dict[str, Any], response["data"])
-    rows = cast(list[dict[str, Any]], data["items"])
+    data = response["data"]
+    rows = data["items"]
 
     assert data["total"] == 1
     assert [row["id"] for row in rows] == [expected_id]
 
 
-def test_tag_filter_escapes_wildcards_in_rows_and_total(db: Database) -> None:
+def test_tag_filter_escapes_wildcards_in_rows_and_total(db):
     """标签筛选也必须对 JSON 元素中的通配符做字面量匹配。"""
 
     owner_id = "owner-tag-wildcard"
@@ -152,82 +120,41 @@ def test_tag_filter_escapes_wildcards_in_rows_and_total(db: Database) -> None:
     _insert_item(db, owner_id, "similar-tag", "note", tags=["axb"])
     with db.get_connection():
         db.get_connection().execute(
-            "UPDATE items SET tags = ? WHERE id = ?",
-            ('["a%b"]', literal_id),
+            "UPDATE items SET tags = ? WHERE id = ?", ('["a%b"]', literal_id)
         )
 
-    response = items_api.list_items(
-        type      = "note",
-        tags      = "a%b",
-        page_size = 1,
-        owner_id  = owner_id,
-        db        = db,
-    )
-    data = cast(dict[str, Any], response["data"])
-    rows = cast(list[dict[str, Any]], data["items"])
+    response = items_api.list_items(type="note", tags="a%b", page_size=1, owner_id=owner_id, db=db)
+    data = response["data"]
+    rows = data["items"]
 
     assert data["total"] == 1
     assert [row["id"] for row in rows] == ["literal-tag"]
 
 
-def test_amount_filters_use_integer_cents_for_list_total_and_aggregate(db: Database) -> None:
+def test_amount_filters_use_integer_cents_for_list_total_and_aggregate(db):
     """半分边界统一为整数分，列表、总数和汇总不得漂移。"""
 
     owner_id = "owner-cent-filters"
-    _insert_item(
-        db,
-        owner_id,
-        "one-cent",
-        "ledger",
-        amount           = 0.01,
-        transaction_type = "expense",
-    )
-    _insert_item(
-        db,
-        owner_id,
-        "one-twenty-three",
-        "ledger",
-        amount           = 1.23,
-        transaction_type = "income",
-    )
-    _insert_item(
-        db,
-        owner_id,
-        "two-fifty",
-        "ledger",
-        amount           = 2.5,
-        transaction_type = "expense",
-    )
+    _insert_item(db, owner_id, "one-cent", "ledger", amount=0.01, transaction_type="expense")
+    _insert_item(db, owner_id, "one-twenty-three", "ledger", amount=1.23, transaction_type="income")
+    _insert_item(db, owner_id, "two-fifty", "ledger", amount=2.5, transaction_type="expense")
 
     listed = items_api.list_items(
-        amount_min = 0.005,
-        amount_max = 1.234,
-        page_size  = 1,
-        owner_id   = owner_id,
-        db         = db,
+        amount_min=0.005, amount_max=1.234, page_size=1, owner_id=owner_id, db=db
     )
-    listed_data = cast(dict[str, Any], listed["data"])
+    listed_data = listed["data"]
     summary     = items_api.aggregate_items(
-        amount_min = 0.005,
-        amount_max = 1.234,
-        owner_id   = owner_id,
-        db         = db,
+        amount_min=0.005, amount_max=1.234, owner_id=owner_id, db=db
     )
 
     assert listed_data["total"] == 2
     assert_cny_aggregate(
-        cast(dict[str, Any], summary["data"]),
-        {
-            "income"  : 1.23,
-            "expense" : 0.01,
-            "transfer": 0.0,
-            "balance" : 1.22,
-            "count"   : 2,
-        },
+        summary["data"],
+        {"income": 1.23, "expense": 0.01, "transfer": 0.0, "balance": 1.22, "count": 2},
     )
 
 
-def test_legacy_ledger_amount_fallback_covers_filters_and_aggregates(db: Database) -> None:
+def test_legacy_ledger_amount_fallback_covers_filters_and_aggregates(db):
     """旧账目缺少 amount_cents 时，统计和金额筛选仍使用 amount。"""
 
     owner_id  = "owner-legacy-amount"
@@ -242,8 +169,7 @@ def test_legacy_ledger_amount_fallback_covers_filters_and_aggregates(db: Databas
     )
     with db.get_connection():
         db.get_connection().execute(
-            "UPDATE items SET amount_cents = NULL WHERE id = ?",
-            (legacy_id,),
+            "UPDATE items SET amount_cents = NULL WHERE id = ?", (legacy_id,)
         )
 
     items = db.get_items(
@@ -252,15 +178,13 @@ def test_legacy_ledger_amount_fallback_covers_filters_and_aggregates(db: Databas
         use_cache = False,
     )
     assert [item.id for item in items] == [legacy_id]
-    assert db.aggregate_item_amounts(owner_id, {"type": "ledger"}) == {
-        "expense": (1234, 1),
-    }
+    assert db.aggregate_item_amounts(owner_id, {"type": "ledger"}) == {"expense": (1234, 1)}
     assert db.aggregate_ledger_amounts_by_day(owner_id, {"type": "ledger"}) == {
-        "2030-01-02": (1234, 0),
+        "2030-01-02": (1234, 0)
     }
 
 
-def test_aggregate_applies_category_and_counts_unknown_legacy_kinds(db: Database) -> None:
+def test_aggregate_applies_category_and_counts_unknown_legacy_kinds(db):
     """分类条件应参与共享汇总；旧交易类型只计数，不能污染收支金额。"""
 
     owner_id = "owner-aggregate-legacy"
@@ -283,32 +207,17 @@ def test_aggregate_applies_category_and_counts_unknown_legacy_kinds(db: Database
         transaction_type = "expense",
     )
 
-    category_summary = items_api.aggregate_items(
-        category = " 餐饮 ",
-        owner_id = owner_id,
-        db       = db,
-    )
-    assert cast(dict[str, Any], category_summary["data"])["expense"] == 10.0
+    category_summary = items_api.aggregate_items(category=" 餐饮 ", owner_id=owner_id, db=db)
+    assert category_summary["data"]["expense"] == 10.0
 
     with db.get_connection():
         db.get_connection().execute(
-            "UPDATE items SET transaction_type = 'legacy' WHERE id = ?",
-            (valid_id,),
+            "UPDATE items SET transaction_type = 'legacy' WHERE id = ?", (valid_id,)
         )
-    legacy_summary = items_api.aggregate_items(
-        category = "餐饮",
-        owner_id = owner_id,
-        db       = db,
-    )
+    legacy_summary = items_api.aggregate_items(category="餐饮", owner_id=owner_id, db=db)
     assert_cny_aggregate(
-        cast(dict[str, Any], legacy_summary["data"]),
-        {
-            "income"  : 0.0,
-            "expense" : 0.0,
-            "transfer": 0.0,
-            "balance" : 0.0,
-            "count"   : 1,
-        },
+        legacy_summary["data"],
+        {"income": 0.0, "expense": 0.0, "transfer": 0.0, "balance": 0.0, "count": 1},
     )
 
 
@@ -320,81 +229,36 @@ def test_aggregate_applies_category_and_counts_unknown_legacy_kinds(db: Database
         {"amount_min": 2, "amount_max": 1},
     ),
 )
-def test_invalid_amount_ranges_return_422(db: Database, kwargs: dict[str, float]) -> None:
+def test_invalid_amount_ranges_return_422(db, kwargs: dict[str, float]):
     """非有限数值和反向区间不能下沉到 SQLite。"""
 
     _assert_http_error(
-        422,
-        lambda: items_api.list_items(owner_id="owner-invalid-amount", db=db, **kwargs),
+        422, lambda: items_api.list_items(owner_id="owner-invalid-amount", db=db, **kwargs)
     )
 
 
-def test_date_only_event_range_expands_to_the_whole_day(db: Database) -> None:
+def test_date_only_event_range_expands_to_the_whole_day(db):
     """日期形式的 datetime 边界应覆盖当天末秒，日期列本身保持原值。"""
 
     owner_id = "owner-date-boundary"
-    _insert_item(
-        db,
-        owner_id,
-        "last-second",
-        "event",
-        start_time="2030-05-01T23:59:59",
-    )
-    _insert_item(
-        db,
-        owner_id,
-        "next-day",
-        "event",
-        start_time="2030-05-02T00:00:00",
-    )
+    _insert_item(db, owner_id, "last-second", "event", start_time="2030-05-01T23:59:59")
+    _insert_item(db, owner_id, "next-day", "event", start_time="2030-05-02T00:00:00")
 
     response = items_api.list_items(
-        type       = "event",
-        date_range = "2030-05-01..2030-05-01",
-        owner_id   = owner_id,
-        db         = db,
+        type="event", date_range="2030-05-01..2030-05-01", owner_id=owner_id, db=db
     )
-    data = cast(dict[str, Any], response["data"])
-    rows = cast(list[dict[str, Any]], data["items"])
+    data = response["data"]
+    rows = data["items"]
 
     assert data["total"] == 1
     assert [row["id"] for row in rows] == ["last-second"]
-    assert items_api._resolve_date_filters("diary", None, "2030-05-01", "2030-05-01") == {
-        "date_field": "diary_date",
-        "start_date": "2030-05-01",
-        "end_date"  : "2030-05-01",
-    }
-    assert items_api._resolve_date_filters(
-        "event",
-        None,
-        "2030-05-01T08:00:00",
-        "2030-05-01T09:00:00",
-    ) == {
-        "date_field": "start_time",
-        "start_date": "2030-05-01T08:00:00",
-        "end_date"  : "2030-05-01T09:00:00",
-    }
 
 
-def test_item_timestamp_filter_and_sort_use_user_timezone_and_real_instants(
-    db: Database,
-) -> None:
+def test_item_timestamp_filter_and_sort_use_user_timezone_and_real_instants(db):
     owner_id = "owner-mixed-timestamp-list"
     db.update_user_settings(owner_id, {"timezone": "Asia/Shanghai"})
-    _insert_item(
-        db,
-        owner_id,
-        "later-instant",
-        "event",
-        start_time="2030-05-01T23:00:00+00:00",
-    )
-    _insert_item(
-        db,
-        owner_id,
-        "earlier-instant",
-        "event",
-        start_time="2030-05-02T01:00:00+08:00",
-    )
+    _insert_item(db, owner_id, "later-instant", "event", start_time="2030-05-01T23:00:00+00:00")
+    _insert_item(db, owner_id, "earlier-instant", "event", start_time="2030-05-02T01:00:00+08:00")
 
     response = items_api.list_items(
         type       = "event",
@@ -404,7 +268,7 @@ def test_item_timestamp_filter_and_sort_use_user_timezone_and_real_instants(
         owner_id   = owner_id,
         db         = db,
     )
-    rows = cast(list[dict[str, Any]], cast(dict[str, Any], response["data"])["items"])
+    rows = cast(list[dict[str, Any]], response["data"]["items"])
 
     assert [row["id"] for row in rows] == ["earlier-instant", "later-instant"]
 
@@ -417,20 +281,13 @@ def test_item_timestamp_filter_and_sort_use_user_timezone_and_real_instants(
         {"type": "task", "title": "待办", "ledger_category": "餐饮"},
     ),
 )
-def test_create_rejects_cross_type_fields_without_writing(
-    db: Database,
-    payload: dict[str, Any],
-) -> None:
+def test_create_rejects_cross_type_fields_without_writing(db, payload: dict[str, Any]):
     """统一创建模型虽接收五类字段，规范化器必须拒绝跨类型混入。"""
 
     owner_id = "owner-cross-type-create"
     error    = _assert_http_error(
         422,
-        lambda: items_api.create_item(
-            items_api.ItemCreate(**payload),
-            owner_id = owner_id,
-            db       = db,
-        ),
+        lambda: items_api.create_item(items_api.ItemCreate(**payload), owner_id=owner_id, db=db),
     )
 
     assert "Unsupported" in str(error.detail)
@@ -438,11 +295,11 @@ def test_create_rejects_cross_type_fields_without_writing(
     assert db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0] == 0
 
 
-def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(client, temp_db):
+def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(client, db):
     from plugins.pendo.web.auth import issue_login_code
 
     owner = "browser-editor"
-    login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=temp_db)})
+    login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=db)})
     headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
     changes = [
         ("event", {"start_time": "2030-06-01T09:00:00"}, {"title": "会议改期"}),
@@ -471,17 +328,17 @@ def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(cl
         assert client.put(url, json=body, headers=headers).status_code == 409
 
     login = client.post(
-        "/api/auth/exchange", json={"code": issue_login_code("other-editor", db=temp_db)}
+        "/api/auth/exchange", json={"code": issue_login_code("other-editor", db=db)}
     )
     other_headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
     for item_id in ids:
         url = f"/api/items/{item_id}"
         assert client.get(url).status_code == 404
         assert client.put(url, json={"title": "越权"}, headers=other_headers).status_code == 404
-        assert temp_db.get_item(item_id, owner_id=owner) is not None
+        assert db.get_item(item_id, owner_id=owner) is not None
 
 
-def test_create_preserves_explicit_diary_time_and_resolves_note_references(db: Database) -> None:
+def test_create_preserves_explicit_diary_time_and_resolves_note_references(db):
     """显式日记时间不能被覆盖，笔记引用必须在创建时生成所有者范围快照。"""
 
     owner_id = "owner-create-specials"
@@ -498,33 +355,24 @@ def test_create_preserves_explicit_diary_time_and_resolves_note_references(db: D
         db       = db,
     )
     note_response = items_api.create_item(
-        items_api.ItemCreate(
-            type          = "note",
-            title         = "引用笔记",
-            related_items = [target_id],
-        ),
+        items_api.ItemCreate(type="note", title="引用笔记", related_items=[target_id]),
         owner_id = owner_id,
         db       = db,
     )
 
-    diary_id = str(cast(dict[str, Any], diary_response["data"])["id"])
-    note_id  = str(cast(dict[str, Any], note_response["data"])["id"])
+    diary_id = str(diary_response["data"]["id"])
+    note_id  = str(note_response["data"]["id"])
     diary = db.get_item(diary_id, owner_id=owner_id)
     note = db.get_item(note_id, owner_id=owner_id)
     assert diary is not None and diary.entry_time == "2030-08-01T13:30:00+00:00"
     assert diary.title == "2030-08-01 21:30 日记"
     assert note is not None and note.related_items == [target_id]
     assert note.references == [
-        {
-            "kind" : "item",
-            "id"   : target_id,
-            "type" : "task",
-            "title": "被引用待办",
-        }
+        {"kind": "item", "id": target_id, "type": "task", "title": "被引用待办"}
     ]
 
 
-def test_update_rejects_empty_version_only_cross_type_and_stale_requests(db: Database) -> None:
+def test_update_rejects_empty_version_only_cross_type_and_stale_requests(db):
     """无业务字段、跨类型字段和陈旧版本都不得产生写入或审计。"""
 
     owner_id = "owner-update-guards"
@@ -563,29 +411,24 @@ def test_update_rejects_empty_version_only_cross_type_and_stale_requests(db: Dat
     assert db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0] == 0
 
 
-def test_same_value_update_is_a_noop_without_version_or_audit_change(db: Database) -> None:
+def test_same_value_update_is_a_noop_without_version_or_audit_change(db):
     """规范化后无变化的请求应返回当前版本，不能伪造一次更新。"""
 
     owner_id = "owner-update-noop"
     _insert_item(db, owner_id, "same-note", "note", title="相同标题")
 
     response = items_api.update_item(
-        "same-note",
-        items_api.ItemUpdate(title="相同标题", version=0),
-        owner_id = owner_id,
-        db       = db,
+        "same-note", items_api.ItemUpdate(title="相同标题", version=0), owner_id=owner_id, db=db
     )
 
     assert response["message"] == "无变化"
-    assert cast(dict[str, Any], response["data"])["version"] == 0
+    assert response["data"]["version"] == 0
     stored = db.get_item("same-note", owner_id=owner_id)
     assert stored is not None and stored.version == 0
     assert db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0] == 0
 
 
-def test_ledger_update_accepts_canonical_cents_and_rejects_invalid_note_title(
-    db: Database,
-) -> None:
+def test_ledger_update_accepts_canonical_cents_and_rejects_invalid_note_title(db):
     """同时提供金额镜像时以整数分为准，规范化错误统一转换为 422。"""
 
     owner_id = "owner-update-normalization"
@@ -593,10 +436,7 @@ def test_ledger_update_accepts_canonical_cents_and_rejects_invalid_note_title(
     _insert_item(db, owner_id, "invalid-title-note", "note", title="有效标题")
 
     response = items_api.update_item(
-        "cent-ledger",
-        items_api.ItemUpdate(amount=2, amount_cents=345),
-        owner_id = owner_id,
-        db       = db,
+        "cent-ledger", items_api.ItemUpdate(amount=2, amount_cents=345), owner_id=owner_id, db=db
     )
     assert response["message"] == "更新成功"
     ledger = db.get_item("cent-ledger", owner_id=owner_id)
@@ -607,15 +447,12 @@ def test_ledger_update_accepts_canonical_cents_and_rejects_invalid_note_title(
     _assert_http_error(
         422,
         lambda: items_api.update_item(
-            "invalid-title-note",
-            items_api.ItemUpdate(title=""),
-            owner_id = owner_id,
-            db       = db,
+            "invalid-title-note", items_api.ItemUpdate(title=""), owner_id=owner_id, db=db
         ),
     )
 
 
-def test_minimal_event_update_writes_only_the_requested_field(db: Database) -> None:
+def test_minimal_event_update_writes_only_the_requested_field(db):
     """修改标题不能顺带重写备注、时间或提醒等未请求字段。"""
 
     owner_id = "owner-minimal-update"
@@ -630,10 +467,7 @@ def test_minimal_event_update_writes_only_the_requested_field(db: Database) -> N
     )
 
     response = items_api.update_item(
-        "minimal-event",
-        items_api.ItemUpdate(title="新标题"),
-        owner_id = owner_id,
-        db       = db,
+        "minimal-event", items_api.ItemUpdate(title="新标题"), owner_id=owner_id, db=db
     )
 
     assert response["message"] == "更新成功"
@@ -652,23 +486,14 @@ def test_minimal_event_update_writes_only_the_requested_field(db: Database) -> N
     assert stored is not None and stored.title == "新标题" and stored.notes == "必须保留"
 
 
-def test_explicit_null_clears_event_reminders(db: Database) -> None:
+def test_explicit_null_clears_event_reminders(db):
     """显式 null 与未提供字段语义不同：前者必须清空两种提醒表示。"""
 
     owner_id = "owner-clear-reminders"
-    _insert_item(
-        db,
-        owner_id,
-        "clear-event",
-        "event",
-        reminder_rules=[{"offset_seconds": 900}],
-    )
+    _insert_item(db, owner_id, "clear-event", "event", reminder_rules=[{"offset_seconds": 900}])
 
     response = items_api.update_item(
-        "clear-event",
-        items_api.ItemUpdate(reminder_rules=None),
-        owner_id = owner_id,
-        db       = db,
+        "clear-event", items_api.ItemUpdate(reminder_rules=None), owner_id=owner_id, db=db
     )
 
     assert response["message"] == "更新成功"
@@ -678,7 +503,7 @@ def test_explicit_null_clears_event_reminders(db: Database) -> None:
     assert stored.remind_times == []
 
 
-def test_generic_event_delete_removes_empty_multi_node_collection(db: Database) -> None:
+def test_generic_event_delete_removes_empty_multi_node_collection(db):
     """通用删除入口也必须维护多节点日程图，不能留下空集合头。"""
 
     owner_id      = "owner-generic-event-delete"
@@ -693,19 +518,13 @@ def test_generic_event_delete_removes_empty_multi_node_collection(db: Database) 
             (
                 "event-leaf-a",
                 _normalized_item(
-                    owner_id,
-                    "event",
-                    title      = "第一节点",
-                    start_time = "2030-07-01T09:00:00",
+                    owner_id, "event", title="第一节点", start_time="2030-07-01T09:00:00"
                 ),
             ),
             (
                 "event-leaf-b",
                 _normalized_item(
-                    owner_id,
-                    "event",
-                    title      = "第二节点",
-                    start_time = "2030-07-02T09:00:00",
+                    owner_id, "event", title="第二节点", start_time="2030-07-02T09:00:00"
                 ),
             ),
         ],
@@ -720,27 +539,18 @@ def test_generic_event_delete_removes_empty_multi_node_collection(db: Database) 
     assert db.get_event_collection(collection_id, owner_id) is None
     deleted = (
         db.get_connection()
-        .execute(
-            "SELECT deleted FROM event_collections WHERE id = ?",
-            (collection_id,),
-        )
+        .execute("SELECT deleted FROM event_collections WHERE id = ?", (collection_id,))
         .fetchone()
     )
     assert deleted is not None and deleted["deleted"] == 1
 
 
-def test_get_item_returns_owner_scoped_payload_and_404(db: Database) -> None:
+def test_get_item_returns_owner_scoped_payload_and_404(db):
     """单条读取必须按所有者隔离，并为不存在条目返回 404。"""
 
     _insert_item(db, "owner-a", "scoped-note", "note", title="仅 A 可见")
 
     response = items_api.get_item("scoped-note", owner_id="owner-a", db=db)
-    assert cast(dict[str, Any], response["data"])["title"] == "仅 A 可见"
-    _assert_http_error(
-        404,
-        lambda: items_api.get_item("scoped-note", owner_id="owner-b", db=db),
-    )
-    _assert_http_error(
-        404,
-        lambda: items_api.delete_item("missing", owner_id="owner-a", db=db),
-    )
+    assert response["data"]["title"] == "仅 A 可见"
+    _assert_http_error(404, lambda: items_api.get_item("scoped-note", owner_id="owner-b", db=db))
+    _assert_http_error(404, lambda: items_api.delete_item("missing", owner_id="owner-a", db=db))

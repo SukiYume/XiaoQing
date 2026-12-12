@@ -1,5 +1,7 @@
 # 01 - 快速开始
 
+本节使用通道 ID 为 `qq` 的 OneBot 适配器。Telegram 和 Generic HTTP/WS 也能独立运行。请在两个配置文件的 `channels` 下填写同名通道，详见[通道配置](06-configuration.md)。
+
 中文 | [English](en/01-getting-started.md)
 
 跟着本章做完，你会有一个能在 QQ 里回话的小青：你私聊发 `/echo 你好`，她回 `你好`。这一步不需要模型密钥，先把它跑通，再配置需要模型或外部账号的插件。以下终端命令适用于 Git Bash、macOS 和 Linux。
@@ -9,7 +11,7 @@
 
 整个过程有两个程序在配合：OneBot（例如 NapCatQQ）登录 QQ、收发消息，XiaoQing 处理消息。它们之间有两条路，都通了才能收到回复：
 
-1. **上报**：OneBot 把收到的 QQ 消息交给 XiaoQing。
+1. **上报**：OneBot 把收到的消息交给 XiaoQing。
 2. **回复**：XiaoQing 请 OneBot 把回复发到 QQ。
 
 ---
@@ -60,7 +62,7 @@ python -m pip install -r requirements.txt
 
 ## 2. 创建配置
 
-XiaoQing 有两个配置文件：`config.json` 放可以公开的运行设置，`secrets.json` 放 token、密钥和管理员 QQ。先从示例各复制一份：
+XiaoQing 有两个配置文件：`config.json` 放可以公开的运行设置，`secrets.json` 放 token、密钥和跨通道管理员账号。先从示例各复制一份：
 
 ```bash
 cp config/config.json.example config/config.json
@@ -80,16 +82,29 @@ Copy-Item config/secrets.json.example config/secrets.json
 
 ```json
 {
+  "channels": {
+    "qq": {
+      "type": "onebot",
+      "enable_ws_client": false,
+      "enable_inbound_server": true,
+      "onebot_http_base": "http://127.0.0.1:11001",
+      "inbound_http_base": "http://127.0.0.1:12000",
+      "inbound_trusted_tls_proxy": false
+    }
+  },
   "bot_name": "小青",
-  "command_prefixes": ["/"],
+  "command_prefixes": [
+    "/"
+  ],
   "require_bot_name_in_group": true,
-  "enable_ws_client": false,
-  "enable_inbound_server": true,
-  "onebot_http_base": "http://127.0.0.1:11001",
-  "inbound_http_base": "http://127.0.0.1:12000",
-  "inbound_trusted_tls_proxy": false,
   "timezone": "Asia/Shanghai",
-  "logging": {"level": "INFO", "levels": {}, "console": true, "file": true, "keep_days": 5},
+  "logging": {
+    "level": "INFO",
+    "levels": {},
+    "console": true,
+    "file": true,
+    "keep_days": 5
+  },
   "plugins": {
     "smalltalk_provider": "xiaoqing_chat"
   }
@@ -104,14 +119,14 @@ Copy-Item config/secrets.json.example config/secrets.json
 | `onebot_http_base` | OneBot | 接收 XiaoQing 要发出的回复 |
 
 > [!WARNING]
-> 示例文件中的 `default_group_ids` 是占位值 `123456789`。定时任务没有指定群时会向这些群发送消息，启动前请改成自己的群号或留空 `[]`。
+> 示例文件中的 `channels.qq.default_group_ids` 是占位值 `123456789`。定时任务没有指定群时会向这些群发送消息，启动前请改成自己的群号或留空 `[]`。
 
 示例文件里还有两项控制小青主动发消息的设置，第一次部署可以保持空列表 `[]`。它们都用到“账本”：每个人或每个群各有一本，记着小青可以主动提起的素材。
 
 - `plugins.xiaoqing_companion.default_on`：列出默认打开账本的人或群。账本开着的人，小青会主动私聊。
 - `plugins.arxiv_filter.offer_scopes`：列出每天筛出的论文还要递进哪些账本。
 
-要填时，一个人写成 `u<QQ号>`，一个群写成 `g<群号>`，例如 `["u123456789"]`。也可以不填，由本人私聊发 `/companion on` 打开自己的账本。
+所有通道均使用 `format_scope` 生成范围键。可留空，由本人私聊发送 `/companion on` 开启账本。
 
 ### 敏感配置
 
@@ -119,13 +134,19 @@ Copy-Item config/secrets.json.example config/secrets.json
 
 ```json
 {
-  "inbound_token": "replace-with-a-random-secret",
-  "admin_user_ids": [123456789]
+  "channels": {
+    "qq": {
+      "inbound_token": "replace-with-a-random-secret"
+    }
+  },
+  "admin_user_ids": [
+    "qq:123456789"
+  ]
 }
 ```
 
 - `inbound_token`：OneBot 上报消息时要出示的 token，换成一串足够长的随机字符。下一节在 OneBot 里填同一个值。
-- `admin_user_ids`：Bot 管理员的 QQ 号，换成你自己的。管理员能使用 `/reload` 等管理命令。
+- `admin_user_ids`：Bot 管理员的完整账号，保留通道前缀并替换原始编号。管理员能使用 `/reload` 等管理命令。
 
 > [!WARNING]
 > `config/secrets.json` 只保存在部署主机上，读取权限按运行 Bot 的账号设置。项目的 Git 忽略规则已包含这个文件，不要绕过规则把它提交进仓库。
@@ -142,41 +163,17 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 ### AI 插件配置
 
-只想先跑通 `/echo`，可以跳过这一节。`xiaoqing_chat`、Pendo AI 解析和其他要调用模型的功能都从同一处读取设置，分三层：
-
-1. `ai.providers`：模型服务的地址。
-2. `ai.models`：给某个服务上的模型起一个名字。
-3. 插件的 `ai.routes`：插件的这项用途依次使用哪些模型。
-
-下面让 `xiaoqing_chat` 用 DeepSeek 聊天，写在 `config/config.json` 里：
+`/echo` 可以在没有 AI 凭据时运行。在 `ai.providers` 定义服务地址，在 `ai.models` 定义模型。插件通过各自的 `ai.routes` 引用模型名，多个插件也能引用 `ai.chains` 中的同一组主备模型。下面的 `config/config.json` 片段让聊天和 Pendo 复用同一个文本模型。模型名与上游一致时只需填写 `provider`。
 
 ```json
 {
   "ai": {
-    "providers": {
-      "deepseek": {
-        "api_base": "https://api.deepseek.com",
-        "endpoint_path": "/chat/completions"
-      }
-    },
-    "models": {
-      "deepseek-flash": {
-        "provider": "deepseek",
-        "model": "deepseek-flash",
-        "modalities": ["text"]
-      }
-    }
+    "providers": {"deepseek": {"api_base": "https://api.deepseek.com"}},
+    "models": {"deepseek-flash": {"provider": "deepseek"}}
   },
   "plugins": {
-    "xiaoqing_chat": {
-      "ai": {
-        "routes": {
-          "chat": {
-            "models": ["deepseek-flash"]
-          }
-        }
-      }
-    }
+    "xiaoqing_chat": {"ai": {"routes": {"chat": "deepseek-flash"}}},
+    "pendo": {"ai": {"routes": {"parse": "deepseek-flash"}}}
   }
 }
 ```
@@ -215,7 +212,7 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 | `inbound_token` | OneBot 发给 XiaoQing | 填进 OneBot 上报时的 `Authorization` 请求头 |
 | `onebot_token` | XiaoQing 发给 OneBot | 和 OneBot 一侧的 token 相同 |
 
-XiaoQing 向 OneBot 发起的请求有两种：HTTP Action（用 HTTP 请 OneBot 做一件事，例如发消息）和主动 WebSocket。它们都使用 `config/secrets.json` 顶层的 `onebot_token`，两种接入方式都适用。OneBot 启用了 Bearer 鉴权，就在这里填相同的 token；没有启用，就保持空字符串。
+XiaoQing 向 OneBot 发起的请求有两种：HTTP Action（用 HTTP 请 OneBot 做一件事，例如发消息）和主动 WebSocket。它们都使用 `config/secrets.json` 的 `channels.qq.onebot_token`，两种接入方式都适用。OneBot 启用了 Bearer 鉴权，就在这里填相同的 token；没有启用，就保持空字符串。
 
 `secrets.json` 有效时，空字符串表示双方约定匿名连接。文件损坏或读不了时，XiaoQing 不会改用匿名连接，主动 WebSocket 和 HTTP Action 都会停用。
 
@@ -236,10 +233,15 @@ XiaoQing 一侧对应的配置是：
 
 ```json
 {
-  "enable_ws_client": false,
-  "enable_inbound_server": true,
-  "onebot_http_base": "http://127.0.0.1:11001",
-  "inbound_http_base": "http://127.0.0.1:12000"
+  "channels": {
+    "qq": {
+      "type": "onebot",
+      "enable_ws_client": false,
+      "enable_inbound_server": true,
+      "onebot_http_base": "http://127.0.0.1:11001",
+      "inbound_http_base": "http://127.0.0.1:12000"
+    }
+  }
 }
 ```
 
@@ -258,10 +260,15 @@ OneBot 也可以连到 XiaoQing 的 WebSocket `/ws` 上报。HTTP `/event` 与 W
 
 ```json
 {
-  "enable_ws_client": true,
-  "enable_inbound_server": false,
-  "onebot_ws_uri": "ws://127.0.0.1:11000/ws",
-  "onebot_http_base": "http://127.0.0.1:11001"
+  "channels": {
+    "qq": {
+      "type": "onebot",
+      "enable_ws_client": true,
+      "enable_inbound_server": false,
+      "onebot_ws_uri": "ws://127.0.0.1:11000/ws",
+      "onebot_http_base": "http://127.0.0.1:11001"
+    }
+  }
 }
 ```
 
@@ -285,11 +292,11 @@ python main.py
 默认配置下，日志同时输出到控制台和 `logs/xiaoqing.log`。使用被动 Inbound 启动成功时，你会依次看到类似下面的内容（节选；时间、目录、版本和插件数量以你的实例为准）：
 
 ```text
-2026-11-30 09:00:00 [INFO] [-] core.config: config.loaded config_status=valid secrets_status=valid
-2026-11-30 09:00:00 [INFO] [-] core.log: 日志系统初始化完成 level=INFO dir=<运行目录>/logs keep_days=5
-2026-11-30 09:00:03 [INFO] [-] core.plugin_manager: plugin.loaded plugin=echo version=0.2.0
+2026-11-30 09:00:00 [INFO] [-] core.app.config: config.loaded config_status=valid secrets_status=valid
+2026-11-30 09:00:00 [INFO] [-] core.shared.log: 日志系统初始化完成 level=INFO dir=<运行目录>/logs keep_days=5
+2026-11-30 09:00:03 [INFO] [-] core.runtime.plugin_manager: plugin.loaded plugin=echo version=0.2.0
 2026-11-30 09:00:07 [INFO] [-] plugins.pendo.web.server: web.started host="<9ch #919e9389>" port=12001
-2026-11-30 09:00:17 [INFO] [-] core.server: inbound.listening port=12000 http=true ws=true
+2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000 http=true ws=true
 ```
 
 按这个顺序核对：
@@ -356,9 +363,9 @@ Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-
 
 ## 5. 首次验证
 
-先在 QQ 私聊里给小青发送 `/echo 你好`。收到 `你好`，说明上报和回复两条路都通了，这一步无需模型密钥。没有收到时，按下面的 [服务消息响应排查](#服务消息响应排查) 逐项检查。
+先在私聊里给小青发送 `/echo 你好`。收到 `你好`，说明上报和回复两条路都通了，这一步无需模型密钥。没有收到时，按下面的 [服务消息响应排查](#服务消息响应排查) 逐项检查。
 
-接着用 `admin_user_ids` 中的 QQ 私聊小青，依次发送：
+接着用 `admin_user_ids` 中的私聊小青，依次发送：
 
 ```text
 /help
@@ -417,7 +424,7 @@ python scripts/run_core_pressure.py
 2. 看到 `config.source.missing source=config`，说明运行目录下没有 `config/config.json`，按上文从 `.example` 复制一份。
 3. 看到 `config.source.invalid source=config`，说明配置无效。带 `error.lineno`、`error.colno` 时是 JSON 语法错误，按行列号修改；带 `field_errors` 时，后面每条 `config.field.invalid` 给出出错的字段路径 `field` 和错误类型 `error_type`。
 4. 启用了 Inbound 时，检查 `inbound_token` 是否为空、`secrets.json` 是否缺失或无效，以及 Inbound 端口是否已被占用。任何一种情况都会让启动失败。
-5. 最后一行 `process.failed` 是退出的原因。它的 `error.at` 指向 `core/log.py` 时，检查运行目录下的 `logs/` 能否创建和写入。
+5. 最后一行 `process.failed` 是退出的原因。它的 `error.at` 指向 `core/shared/log.py` 时，检查运行目录下的 `logs/` 能否创建和写入。
 6. Windows 生产启动链的监控器会按逐渐变长的间隔反复重启 Bot。改好配置后，可以等下一次重启，也可以按上文的重启流程手动重启。
 
 事件含义见 [配置详解的启动时读不到有效配置](06-configuration.md#启动时读不到有效配置)。
@@ -461,7 +468,7 @@ python scripts/run_core_pressure.py
 
 ### AI 插件调用异常
 
-1. 核对 `config.ai.providers`、`config.ai.models` 与插件 route 中的名字是否对得上。
+1. 核对 `config.ai.providers`、`config.ai.models`、`config.ai.chains` 与插件 route 中的名字是否对得上。
 2. 核对 `secrets.ai.providers.<provider>.api_key`。
 3. 检查代理、网络、配额和模型服务（provider）的状态。
 4. 在插件日志里查看 route、profile，以及 `public_error` 的 `reason_code`（模型服务的错误类别），据此找到出错的请求。

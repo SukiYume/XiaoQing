@@ -27,7 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.windows_job import WindowsJob  # noqa: E402
+from core.shared.windows_job import WindowsJob  # noqa: E402
 
 _READ_SIZE                = 64 * 1024
 _COPY_SIZE                = 1024 * 1024

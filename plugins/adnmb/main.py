@@ -8,10 +8,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.args import FLAG_VALUE, ParsedArgs, parse, parse_int
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import (
+from core.sdk.address import channel_name, scoped_owner
+from core.sdk.args import FLAG_VALUE, ParsedArgs, parse, parse_int
+from core.sdk.delivery import command_result
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import (
     PluginContextProtocol,
     Segments,
     gather_bounded,
@@ -19,7 +20,8 @@ from core.plugin_base import (
     segments,
     text,
 )
-from core.router import CommandInvocation, resolve_context_command_invocation
+from core.sdk.router import CommandInvocation, resolve_context_command_invocation
+from core.shared.log import LogEvent
 
 from .adapi import AdnmbClient, Post
 
@@ -51,9 +53,7 @@ def _prune_clients(registry: OrderedDict[str, _ClientEntry], now: float) -> None
 
 
 def _get_client(
-    context: PluginContextProtocol,
-    cache_dir: Path,
-    user_id: str | None = None,
+    context: PluginContextProtocol, cache_dir: Path, user_id: str | None = None
 ) -> AdnmbClient:
     runtime_state                            = context.state.setdefault("adnmb_runtime", {})
     owner_key                                = str(user_id or "")
@@ -177,7 +177,7 @@ def _read_value_options(parsed: ParsedArgs) -> tuple[dict[str, str], str | None]
             continue
         if len(present_values) > 1:
             return {}, f"同一选项不能同时使用短名称和长名称: -{names[0]}/--{names[1]}"
-        # core.args 为无值选项写入 FLAG_VALUE；该值不能进入业务 API。
+        # core.sdk.args 为无值选项写入 FLAG_VALUE；该值不能进入业务 API。
         value = next((item for item in present_values if item and item != FLAG_VALUE), "")
         if not value:
             return {}, missing_message
@@ -248,7 +248,7 @@ def _request_error(parsed: ParsedArgs) -> tuple[str | None, str | None]:
     return action, None
 
 
-def _event_client(context: PluginContextProtocol, user_id: int | None) -> AdnmbClient:
+def _event_client(context: PluginContextProtocol, user_id: int | str | None) -> AdnmbClient:
     """取发消息的人的客户端；参数校验通过后才调用，图片缓存目录在这时创建。"""
 
     cache_dir = Path(context.data_dir) / "images"
@@ -257,25 +257,23 @@ def _event_client(context: PluginContextProtocol, user_id: int | None) -> AdnmbC
 
 
 async def _handle_feed(
-    invocation: CommandInvocation,
-    user_id: int | None,
-    context: PluginContextProtocol,
+    invocation: CommandInvocation, user_id: int | str | None, context: PluginContextProtocol
 ) -> Segments:
     """执行 Core 解析到的订阅子命令；``parse`` 只用于子命令之后的串号和页码。"""
 
     action = invocation.node.name if len(invocation.chain) > 2 else ""
     if action not in _FEED_USAGES:
-        return segments("用法:\n" + "\n".join(_FEED_USAGES.values()))
+        return command_result("用法:\n" + "\n".join(_FEED_USAGES.values()), "error")
     if user_id is None:
-        return segments("无法识别当前用户，不能访问个人订阅")
+        return command_result("无法识别当前用户，不能访问个人订阅", "error")
     parsed = parse(invocation.arguments)
 
     if action == "list":
         if parsed.tokens or set(parsed.options) - _PAGE_OPTIONS:
-            return segments(f"❌ 用法: {_FEED_USAGES[action]}")
+            return command_result(f"❌ 用法: {_FEED_USAGES[action]}", "error")
         option_values, value_error = _read_value_options(parsed)
         if value_error:
-            return segments(value_error)
+            return command_result(value_error, "error")
         page = parse_int(option_values.get("p", "1"), minimum=1)
         if page is None:
             return segments("页码必须是正整数，如: /adnmb feed list -p 2")
@@ -288,7 +286,7 @@ async def _handle_feed(
     # add 和 del 只接受一个串号
     if not parsed:
         target = "订阅" if action == "add" else "取消订阅"
-        return segments(f"请指定要{target}的串号，如: /adnmb feed {action} 12345678")
+        return command_result(f"请指定要{target}的串号，如: /adnmb feed {action} 12345678", "error")
     thread_id = parsed.first
     if (
         parsed.options
@@ -296,20 +294,23 @@ async def _handle_feed(
         or len(thread_id) > 20
         or parse_int(thread_id, minimum=1) is None
     ):
-        return segments(f"❌ 只接受一个串号，串号是正整数\n用法: {_FEED_USAGES[action]}")
+        return command_result(
+            f"❌ 只接受一个串号，串号是正整数\n用法: {_FEED_USAGES[action]}", "error"
+        )
     client = _event_client(context, user_id)
     if action == "add":
-        return segments(f"订阅结果: {await client.add_feed(thread_id)}")
-    return segments(f"取消订阅结果: {await client.del_feed(thread_id)}")
+        return command_result(f"订阅结果: {await client.add_feed(thread_id)}", "unknown")
+    return command_result(f"取消订阅结果: {await client.del_feed(thread_id)}", "unknown")
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """命令处理入口：订阅交给 Core 解析到的 feed 子命令，其余参数都是根命令的浏览选项。"""
     # 根命令下只有 feed 一组子命令。Core 停在根命令时（包括引号或 -- 包着的 feed）只浏览，
     # 浏览的选项顺序随意，不会改动订阅。
+    owner = scoped_owner(channel_name(), request.user_id) if request.user_id is not None else None
     invocation = resolve_context_command_invocation(context, "adnmb.adnmb", request.args)
     if invocation is not None and len(invocation.chain) > 1:
-        return await _handle_feed(invocation, request.user_id, context)
+        return await _handle_feed(invocation, owner, context)
 
     parsed = parse(request.args)
 
@@ -337,7 +338,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if len(identifier) > 20 or parse_int(identifier, minimum=1) is None:
             return segments("编号必须是正整数")
 
-    client = _event_client(context, request.user_id)
+    client = _event_client(context, owner)
 
     # 时间线
     if selected_action == "t":

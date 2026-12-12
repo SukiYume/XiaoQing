@@ -10,13 +10,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.ai import first_json_object
+from core.sdk.ai import first_json_object
 
 from ..model import (
     DAY,
@@ -53,12 +53,12 @@ SECTION_USES = {
             "要投的期刊和会议；下次帮他做事、聊到这些时你接得上，不用他再讲一遍"
         ),
         "recent"    : "他这阵子在忙的、有时间点的事",
-        "between_us": "你们之间的约定、梗（叫法照他的原话写在引号里）、你欠着他的事，以及他对你说话方式的要求",
+        "between_us": "你们之间的约定、梗（叫法照他的原话写在引号里）、尚未办完的任务（work.task 只写在这一节），以及他对你说话方式的要求",
         "errands": (
             "你帮他办事时要记得的：他固定的习惯和默认做法、纠正过你的地方、以前办事踩过的坑；"
             "办事记录是一次次的经过，从里面看出来的习惯才写，某一次办了什么不写；同类的合成一行"
         ),
-        "avoid": "他不想被提起、或者说出来会让他难受的事",
+        "avoid": "他本人明确要求避免主动提起的事",
     },
     "group": {
         "about" : "这个群是什么样的群、谁在里面",
@@ -68,7 +68,7 @@ SECTION_USES = {
         "recent": "群里最近几天的事",
     },
     "self": {
-        "doing"    : "你最近在做的事、近况和打算",
+        "doing"    : "最近三天有进展的事，随口的打算过期即移除",
         "interests": "你这阵子的兴趣、在网上常看的东西",
         "stories"  : "你讲过的自己以前的事",
     },
@@ -95,7 +95,7 @@ _PURPOSE = {
 SYSTEM = """你是{bot}。{purpose}
 
 下面给你现有的页面和全部相关笔记（每条有 id）。写出完整的新页面：每一行用你自己的话写，必须在 notes 里列出它依据的笔记 id；没有笔记依据的内容不要写。整页（简介加所有行）不超过 {limit} 字。
-时间写成具体日期，不写“明天”“周五”这类说法（笔记的 date 是说这话的那天）；写着日子的事（带 until 的、行程、活动、截止）过了日子，就改成已经发生的说法或者删掉。
+时间写成具体日期，不写“明天”“周五”这类说法（笔记的 date 是说这话的那天）；写着日子的事（带 until 的、行程、活动、截止）过了日子，且没有后续进展就从近况移除。Pendo 的单次待办、日程和变更回执由业务记录显示。
 笔记里的条件和范围（在群里、某段时间、对某件事）照写，别写成笼统的说法。
 
 小节：
@@ -106,7 +106,11 @@ SYSTEM = """你是{bot}。{purpose}
 
 
 def subject_notes(
-    notes: Mapping[str, Note], page_scope: str, subject: str, now: float
+    notes: Mapping[str, Note],
+    page_scope: str,
+    subject: str,
+    now: float,
+    cited: Collection[str] = (),
 ) -> list[Note]:
     kind    = page_kind(subject)
     allowed = PAGE_NOTE_KINDS.get(kind, frozenset())
@@ -115,7 +119,7 @@ def subject_notes(
         for note in notes.values()
         if note.subject == subject
         and note.kind in allowed
-        and note.status in ("active", "superseded")
+        and supported((note.id,), notes, now)
         and note_visible(note, page_scope)
         and (note.scope == page_scope or kind == "self")
     ]
@@ -127,7 +131,8 @@ def subject_notes(
             if note.kind == "self.story"
             or now - max(note.observed_at, note.created_at) < _SELF_DAYS * DAY
         ]
-    return sorted(found, key=lambda note: note.observed_at)[-_MAX_INPUT_NOTES:]
+    found.sort(key=lambda note: (note.id in cited, note.observed_at), reverse=True)
+    return sorted(found[:_MAX_INPUT_NOTES], key=lambda note: note.observed_at)
 
 
 def _note_row(note: Note, zone: ZoneInfo) -> dict[str, Any]:
@@ -139,16 +144,14 @@ def _note_row(note: Note, zone: ZoneInfo) -> dict[str, Any]:
             "%Y-%m-%d"
         ),
     }
-    if note.status == "superseded":
-        row["status"] = "以前的说法，已被新的替换"
+    if note.kind == "work.task":
+        row["status"] = note.data["status"]
     if note.usage != "normal":
         row["usage"] = note.usage
     if note.confidence in ("hypothesis", "reported"):
         row["confidence"] = note.confidence
     if note.kind in ("episode", "world.learning", "self.diary"):
         row["from"] = "你上网的经历" if note.kind != "self.diary" else "你的日记"
-    if note.kind == "work.task":
-        row["from"] = "一次办事的记录"
     ends = note.ends_at()
     if ends:
         row["until"] = datetime.fromtimestamp(ends - 1, zone).strftime("%Y-%m-%d")
@@ -196,20 +199,11 @@ def build_messages(
         "现有页面：" + json.dumps(_page_rows(page), ensure_ascii=False),
         "笔记：" + json.dumps([_note_row(note, zone) for note in notes], ensure_ascii=False),
     ]
-    return [
-        {"role": "system", "content": system},
-        {"role": "user", "content": "\n\n".join(parts)},
-    ]
+    return [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(parts)}]
 
 
 def parse_page(
-    raw: str,
-    *,
-    subject: str,
-    scope: str,
-    notes: Sequence[Note],
-    old: Page | None,
-    now: float,
+    raw: str, *, subject: str, scope: str, notes: Sequence[Note], old: Page | None, now: float
 ) -> tuple[Page | None, str]:
     """校验模型写的页面；不合格时返回（None, 原因），调用方保留旧页面。"""
 
@@ -239,6 +233,8 @@ def parse_page(
             if not text or ids is None:
                 # 没有出处的行整页作废，不部分写入。
                 return None, "uncited_line"
+            if not supported(ids, allowed, now, name):
+                return None, "unsupported_line"
             dates = [allowed[note_id].observed_at for note_id in ids]
             lines.append(
                 PageLine(text=clip(text, 120), note_ids=ids, since=min(dates), last=max(dates))
@@ -249,8 +245,10 @@ def parse_page(
         return None, "unknown_section"
     brief     = squash(data.get("brief"))[:120]
     brief_ids = cited(data.get("brief_notes")) if brief else ()
-    if brief and brief_ids is None:
+    if brief and (not brief_ids or not supported(brief_ids, allowed, now, "brief")):
         return None, "uncited_brief"
+    if kind == "self" and not brief:
+        return None, "empty_brief"
     names = listing(data.get("names"))
     page  = Page(
         subject        = subject,
@@ -271,50 +269,68 @@ def parse_page(
 
 
 def append_fallback(
-    page: Page | None, subject: str, scope: str, fresh: Sequence[Note]
+    page: Page | None, subject: str, scope: str, fresh: Sequence[Note], now: float | None = None
 ) -> Page | None:
-    """确定性追加：没被页面引用的新笔记各占一行放进“最近”，超出上限时先丢最旧的追加行。"""
+    """按小节和剩余字数追加独立笔记，留待下次整理合并。"""
 
     if not fresh:
         return page
-    kind    = page_kind(subject)
-    section = FALLBACK_SECTION[kind]
-    base = page or Page(subject=subject, scope=scope, sections={}, updated_at=0.0)
-    cited = base.note_ids()
-    lines = list(base.sections.get(section, ()))
+    kind = page_kind(subject)
+    base = page or Page(subject=subject, scope=scope)
+    cited    = {key for _, _, row in base.lines() for key in row.note_ids}
+    sections = dict(base.sections)
+    size     = base.char_count()
     for note in fresh:
-        if note.id in cited:
+        section = FALLBACK_SECTION[kind]
+        if note.kind == "work.task":
+            section = "between_us"
+        elif kind == "person" and note.usage == "avoid":
+            section = "avoid"
+        elif note.kind == "self.story":
+            section = "stories"
+        if note.id in cited or not supported((note.id,), {note.id: note}, now, section):
             continue
-        lines.append(
-            PageLine(
-                text=note.text, note_ids=(note.id,), since=note.observed_at, last=note.observed_at
-            )
+        if size + len(note.text) > PAGE_LIMITS[kind]:
+            continue
+        line = PageLine(
+            text=note.text, note_ids=(note.id,), since=note.observed_at, last=note.observed_at
         )
-    candidate = replace(
-        base, subject=subject, scope=scope, sections={**base.sections, section: tuple(lines)}
-    )
-    while candidate.char_count() > PAGE_LIMITS[kind] and candidate.sections[section]:
-        trimmed = {**candidate.sections, section: candidate.sections[section][1:]}
-        candidate = replace(candidate, sections=trimmed)
-    return candidate
+        sections[section] = (*sections.get(section, ()), line)
+        size += len(note.text)
+        cited.add(note.id)
+    return replace(base, sections=sections, prompt_version=0) if sections != base.sections else page
 
 
-def drop_dead_lines(page: Page, notes: Mapping[str, Note]) -> Page | None:
-    """去掉引用的笔记都已不在的行（被清理、撤回或替换掉）；整页空了返回 ``None``。"""
+def drop_dead_lines(page: Page, notes: Mapping[str, Note], now: float | None = None) -> Page | None:
+    """每行的全部依据都要有效。去掉缺少依据的行和简介，整页空了返回 ``None``。"""
 
     sections = {
-        name: tuple(line for line in items if supported(line.note_ids, notes))
+        name: tuple(line for line in items if supported(line.note_ids, notes, now, name))
         for name, items in page.sections.items()
     }
-    brief_ok = bool(page.brief) and supported(page.brief_note_ids, notes)
-    if not any(sections.values()) and not brief_ok:
-        return None
-    return replace(
+    brief_ok = bool(page.brief) and supported(page.brief_note_ids, notes, now, "brief")
+    clean    = replace(
         page,
         sections       = sections,
         brief          = page.brief if brief_ok else "",
         brief_note_ids = page.brief_note_ids if brief_ok else (),
     )
+    if clean != page:
+        # 混写的句子整体去掉，仅按仍有效的笔记原文补回独立条目。
+        old_rows  = {key for _, _, row in page.lines() for key in row.note_ids}
+        kept_rows = {key for _, _, row in clean.lines() for key in row.note_ids}
+        uncited   = (old_rows - kept_rows) | (set(page.brief_note_ids) - clean.note_ids())
+        survivors = [
+            notes[key]
+            for key in sorted(uncited)
+            if key in notes
+            and notes[key].subject == page.subject
+            and notes[key].kind in PAGE_NOTE_KINDS[page_kind(page.subject)]
+            and note_visible(notes[key], page.scope)
+        ]
+        clean = replace(clean, prompt_version=0)
+        clean = append_fallback(clean, page.subject, page.scope, survivors, now) or clean
+    return clean if clean.brief or any(clean.sections.values()) else None
 
 
 def pending_subjects(
@@ -325,33 +341,30 @@ def pending_subjects(
 
     counts: dict[str, int] = {}
     cited                  = {subject: page.note_ids() for subject, page in pages.items()}
+    changed                = {
+        subject for subject, page in pages.items() if drop_dead_lines(page, notes, now) != page
+    }
     for note in notes.values():
-        if note.status != "active" or note.scope != scope:
+        if note.scope != scope or not supported((note.id,), notes, now):
             continue
         kind = page_kind(note.subject)
         if kind not in ("person", "group") or note.kind not in PAGE_NOTE_KINDS[kind]:
             continue
         page = pages.get(note.subject)
-        if page is not None and (
-            note.id in cited[note.subject] or note.created_at <= page.updated_at
-        ):
-            # 已经写进页面，或者写页面时就有了（模型判断不值得写）。
-            passed = page.updated_at < note.ends_at() <= now
-            if page.prompt_version >= PROMPT_VERSION and not (
-                passed and note.id in cited[note.subject]
-            ):
+        if page and page.prompt_version >= PROMPT_VERSION and note.subject not in changed:
+            if note.id in cited[note.subject] or note.created_at <= page.updated_at:
                 continue
         counts[note.subject] = counts.get(note.subject, 0) + 1
     return sorted(counts.items(), key=lambda item: -item[1])
 
 
-def self_pending(notes: Mapping[str, Note], page: Page | None) -> int:
-    updated = page.updated_at if page is not None else 0.0
-    return sum(
-        1
-        for note in notes.values()
-        if note.scope == GLOBAL
-        and note.subject == SELF_SUBJECT
-        and note.status == "active"
-        and note.created_at > updated
-    )
+def self_pending(notes: Mapping[str, Note], page: Page | None, now: float) -> int:
+    eligible = subject_notes(notes, GLOBAL, SELF_SUBJECT, now)
+    if (
+        page is None
+        or not page.brief
+        or page.prompt_version < PROMPT_VERSION
+        or drop_dead_lines(page, notes, now) != page
+    ):
+        return len(eligible)
+    return sum(note.created_at > page.updated_at for note in eligible)

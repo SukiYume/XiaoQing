@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..utils import load_plugin_config
 
@@ -76,9 +76,7 @@ def clean_paper_text(value: object) -> str:
 
 
 def build_paper_texts(
-    dataframe: pd.DataFrame,
-    title_column: str | None,
-    abstract_column: str | None,
+    dataframe: pd.DataFrame, title_column: str | None, abstract_column: str | None
 ) -> list[str]:
     """按模型约定拼接标题和摘要；标题列是所有后端的必需输入。"""
     if title_column is None or title_column not in dataframe.columns:
@@ -149,9 +147,7 @@ def encode_normalized(
 
 
 def resolve_dataframe_column(
-    dataframe: pd.DataFrame,
-    trained_column: str | None,
-    fallbacks: tuple[str, ...],
+    dataframe: pd.DataFrame, trained_column: str | None, fallbacks: tuple[str, ...]
 ) -> str | None:
     """优先使用训练元数据中的列名，否则依次尝试通用列名。"""
     if trained_column and trained_column in dataframe.columns:
@@ -160,11 +156,7 @@ def resolve_dataframe_column(
 
 
 def topk_mean_similarity(
-    query: np.ndarray,
-    references: np.ndarray,
-    k: int,
-    *,
-    chunk_rows: int = 1024,
+    query: np.ndarray, references: np.ndarray, k: int, *, chunk_rows: int = 1024
 ) -> np.ndarray:
     """每个查询与参考集最相似 k 项的平均相似度。
 
@@ -315,10 +307,7 @@ def detect_model_type(training_config: Mapping[str, Any]) -> str:
     return "transformers"
 
 
-def resolve_multi_interest_model_path(
-    model_path: str,
-    training_config: Mapping[str, Any],
-) -> str:
+def resolve_multi_interest_model_path(model_path: str, training_config: Mapping[str, Any]) -> str:
     """多兴趣模型可能把 artifacts 放在子目录，从 training_config 中解析实际路径。"""
     for key in ("multi_interest_model_path", "runtime_model_path", "artifacts_path", "model_path"):
         val = training_config.get(key)
@@ -344,9 +333,7 @@ def cached_embedding_model(params: InferenceParams, factory: Callable[..., Any])
 
 
 def run_cached_embedding_model(
-    params: InferenceParams,
-    data: pd.DataFrame,
-    factory: Callable[..., Any],
+    params: InferenceParams, data: pd.DataFrame, factory: Callable[..., Any]
 ) -> tuple[list[float], list[int]]:
     """k-NN 与多兴趣后端共用的推理入口：取缓存的模型打分，分数不低于阈值的判为正例。"""
 

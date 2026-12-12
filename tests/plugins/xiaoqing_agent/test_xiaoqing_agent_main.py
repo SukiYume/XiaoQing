@@ -11,16 +11,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.ai import AIRequestError
-from core.context import PluginContext
-from core.delivery import CommandOutcome, DeliverySegments
-from core.message import PluginRequest
-from core.router import build_command_catalog_node
+from core.runtime.context import PluginContext
+from core.sdk.ai import AIRequestError
+from core.sdk.delivery import CommandOutcome, DeliverySegments
+from core.sdk.message import PluginRequest
+from core.sdk.router import build_command_catalog_node
 from plugins.xiaoqing_agent import main as agent_main
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_agent.config import AgentConfig
+from plugins.xiaoqing_agent.sessions import Session, SessionStore, settle_turn
 from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef
-from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers import private_scope
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
     GROUP_ID,
@@ -42,7 +44,6 @@ def _triage(action: str, **fields: str) -> dict:
     return ai_response(json.dumps({"action": action, **fields}, ensure_ascii=False))
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("write", [False, True])
 async def test_one_flow_for_reads_and_writes_with_a_persona_reply(tmp_path, write):
     """分流选服务 → 说明已在上下文 → 写出命令执行 → final_answer 按人设回复；查询和写入同一条路。"""
@@ -108,7 +109,6 @@ async def test_one_flow_for_reads_and_writes_with_a_persona_reply(tmp_path, writ
     await agent_main.shutdown(context)
 
 
-@pytest.mark.asyncio
 async def test_plugin_confirmation_is_a_normal_follow_up_in_the_same_session(tmp_path):
     command = "/reserve accept reservation-123"
     root    = build_command_catalog_node(
@@ -210,8 +210,7 @@ def context(tmp_path: Path) -> PluginContext:
     return agent_context(tmp_path, catalog=_catalog())
 
 
-@pytest.mark.asyncio
-async def test_disabled_or_empty_turns_stay_ordinary_chat(tmp_path: Path) -> None:
+async def test_disabled_or_empty_turns_stay_ordinary_chat(tmp_path):
     disabled = agent_context(tmp_path / "a", agent_config={"enabled": False})
     assert await agent_main.handle_turn(_turn("画个图"), disabled) is None
     empty = agent_context(tmp_path / "c")
@@ -219,8 +218,7 @@ async def test_disabled_or_empty_turns_stay_ordinary_chat(tmp_path: Path) -> Non
     assert disabled.ai.calls == empty.ai.calls == []
 
 
-@pytest.mark.asyncio
-async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path: Path) -> None:
+async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path):
     release = asyncio.Event()
 
     async def slow_final(_route, _messages, _kwargs):
@@ -261,10 +259,7 @@ async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path: Path) -> 
     await agent_main.shutdown(admin)
 
 
-@pytest.mark.asyncio
-async def test_chat_decision_and_triage_failure_fall_back_to_chat(
-    context: PluginContext,
-) -> None:
+async def test_chat_decision_and_triage_failure_fall_back_to_chat(context):
     context.ai.script = [
         _triage("conversation"),
         AIRequestError("timeout"),
@@ -279,10 +274,9 @@ async def test_chat_decision_and_triage_failure_fall_back_to_chat(
     assert "主人: 之前聊的" in messages[1]["content"]
 
 
-@pytest.mark.asyncio
 async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
-    context: PluginContext,
-) -> None:
+    context,
+):
     release = asyncio.Event()
 
     async def slow(_route, _messages, _kwargs):
@@ -299,12 +293,11 @@ async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
     release.set()
     await wait_until(lambda: sent_texts(context) == ["跑完了"])
     action = context.actions[0]
-    assert action["action"] == "send_private_msg"
-    assert action["params"]["user_id"] == ADMIN_ID
+    assert (action.kind, action.target.kind) == ("send_message", "private")
+    assert action.target.user_id == str(ADMIN_ID)
     await agent_main.shutdown(context)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "add_args,edit_args,expected_cents,expected_account",
     [
@@ -319,11 +312,7 @@ async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
     ],
 )
 async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
-    tmp_path,
-    add_args,
-    edit_args,
-    expected_cents,
-    expected_account,
+    tmp_path, add_args, edit_args, expected_cents, expected_account
 ):
     from plugins.pendo.handlers.ledger import LedgerHandler
     from tests.helpers.pendo_test_support import managed_pendo_database, pendo_catalog
@@ -334,19 +323,14 @@ async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
         async def run(command, **_kwargs):
             assert command.startswith("/pendo ledger ")
             outcome = await ledger.handle(
-                str(ADMIN_ID),
-                command.removeprefix("/pendo ledger "),
-                SimpleNamespace(),
+                str(ADMIN_ID), command.removeprefix("/pendo ledger "), SimpleNamespace()
             )
             assert outcome["status"] == "success", outcome
             return [{"type": "text", "data": {"text": outcome["message"]}}]
 
         runner = SimpleNamespace(run=AsyncMock(side_effect=run))
         context = agent_context(
-            tmp_path / "agent",
-            is_admin       = False,
-            catalog        = pendo_catalog(),
-            command_runner = runner.run,
+            tmp_path / "agent", is_admin=False, catalog=pendo_catalog(), command_runner=runner.run
         )
 
         def write_from_help(_route, messages, _kwargs):
@@ -354,8 +338,7 @@ async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
             assert all(field in help_text for field in ("account:", "to:", "remark:", "currency:"))
             assert "现金" in help_text and "CNY" in help_text
             return ai_response(
-                "",
-                [tool_call("xiaoqing_command", {"commands": ["/pendo ledger add " + add_args]})],
+                "", [tool_call("xiaoqing_command", {"commands": ["/pendo ledger add " + add_args]})]
             )
 
         context.ai.script = [
@@ -408,17 +391,16 @@ async def _command(context: PluginContext, args: str, group_id: int | None = Non
     )
 
 
-@pytest.mark.asyncio
-async def test_init_sweeps_unfinished_records_and_shutdown_stops_tasks(tmp_path: Path) -> None:
+async def test_init_sweeps_unfinished_records_and_shutdown_stops_tasks(tmp_path):
     tasks_dir = tmp_path / "tasks"
     tasks_dir.mkdir()
-    (tasks_dir / "u10001.json").write_text(
+    (tasks_dir / "u-2-qq-geydambr.json").write_text(
         json.dumps({"version": 1, "tasks": [{"task_id": "aaaaaa", "status": "running"}]}),
         encoding="utf-8",
     )
     context = agent_context(tmp_path)
     await agent_main.init(context)
-    records = json.loads((tasks_dir / "u10001.json").read_text(encoding="utf-8"))["tasks"]
+    records = json.loads((tasks_dir / "u-2-qq-geydambr.json").read_text(encoding="utf-8"))["tasks"]
     assert records[0]["status"] == "interrupted"
 
     release = asyncio.Event()
@@ -430,11 +412,7 @@ async def test_init_sweeps_unfinished_records_and_shutdown_stops_tasks(tmp_path:
     context.ai.script = [slow]
     runtime           = agent_main.get_runtime(context)
     task              = runtime.start(
-        context,
-        AgentConfig(enabled=True),
-        ChatRef(ADMIN_ID, None),
-        request_text = "g",
-        source       = "chat",
+        context, AgentConfig(enabled=True), ChatRef(ADMIN_ID, None), request_text="g", source="chat"
     )
     await wait_until(lambda: len(context.ai.calls) == 1)
     await agent_main.shutdown(context)
@@ -442,17 +420,11 @@ async def test_init_sweeps_unfinished_records_and_shutdown_stops_tasks(tmp_path:
     assert await agent_main.handle_turn(_turn("再来"), context) is None
 
 
-@pytest.mark.asyncio
-async def test_quoted_message_and_images_reach_triage_and_the_task(
-    context: PluginContext, tmp_path: Path
-) -> None:
+async def test_quoted_message_and_images_reach_triage_and_the_task(context, tmp_path):
     picture = tmp_path / "quoted.png"
     picture.write_bytes(b"png")
-    context.ai.script = [
-        _triage("task"),
-        _final("转好了"),
-    ]
-    turn = _turn(
+    context.ai.script = [_triage("task"), _final("转好了")]
+    turn              = _turn(
         "把这张图转成黑白",
         quoted_text = "甲: 看这张图",
         images      = ["https://img.example/q.png"],
@@ -470,29 +442,26 @@ async def test_quoted_message_and_images_reach_triage_and_the_task(
     await agent_main.shutdown(context)
 
 
-@pytest.mark.asyncio
-async def test_undelivered_inline_reply_is_reported_into_history(context: PluginContext) -> None:
+async def test_undelivered_inline_reply_is_reported_into_history(context):
     context.ai.script = [_triage("task"), _final("好了")]
     result            = await agent_main.handle_turn(_turn("算一下"), context)
     assert result is not None and result["reply_text"] == "好了"
 
-    await agent_main.report_delivery({"task_id": result["task_id"], "delivered": "no"}, context)
+    with pytest.raises(TypeError):
+        await agent_main.report_delivery({"task_id": result["task_id"], "delivered": "no"}, context)
     assert "结果没发出去" not in await _command(context, "history")
     await agent_main.report_delivery({"task_id": result["task_id"], "delivered": False}, context)
     assert "结果没发出去" in await _command(context, "history")
     await agent_main.shutdown(context)
 
 
-@pytest.mark.asyncio
-async def test_only_the_initiators_own_updates_are_recorded_as_requirements(
-    tmp_path: Path,
-) -> None:
+async def test_only_the_initiators_own_updates_are_recorded_as_requirements(tmp_path):
     runtime                       = agent_main.AgentRuntime(tmp_path)
     task                          = AgentTask("run001", ChatRef(MEMBER_ID, 1001), "画一张图", "chat")
     runtime.running[task.task_id] = task
     chat                          = ChatRef(MEMBER_ID, 1001)
-    runtime.add_note(chat, "", "换成红色", Actor(MEMBER_ID), "群友")
-    runtime.add_note(chat, "", "再加个边框", Actor(ADMIN_ID, admin=True), "管理员")
+    runtime.add_note(chat, "", "换成红色", Actor(f"qq:{MEMBER_ID}"), "群友")
+    runtime.add_note(chat, "", "再加个边框", Actor(f"qq:{ADMIN_ID}", admin=True), "管理员")
     assert len(task.notes) == 2  # 两条都交给运行中的任务
     assert task.updates == ["换成红色"] and task.record()["updates"] == ["换成红色"]
 
@@ -502,7 +471,7 @@ def _held(approval_id: str, *, owner: int = ADMIN_ID, expires_at: float) -> Appr
 
     return Approval(
         approval_id   = approval_id,
-        owner         = owner,
+        owner         = f"qq:{owner}",
         chain         = "s1",
         name          = "xiaoqing_command",
         args          = {"command": "/demo add 甲"},
@@ -513,7 +482,6 @@ def _held(approval_id: str, *, owner: int = ADMIN_ID, expires_at: float) -> Appr
     )
 
 
-@pytest.mark.asyncio
 async def test_agent_approve_and_reject_answer_only_the_owners_live_approvals(tmp_path):
     """/agent approve 照原样执行他自己的一条，用过就没了；reject 作罢；别人的、过期的都不动。"""
 
@@ -549,8 +517,8 @@ async def test_agent_approve_and_reject_answer_only_the_owners_live_approvals(tm
         assert "没有待批准项" in await _command(context, args)
     assert "作罢" in await _command(context, "拒绝 b2b2b2")
     assert runner.run.await_count == 1
-    assert await store.pending(ADMIN_ID, now) == []
-    assert [item.approval_id for item in await store.pending(MEMBER_ID, now)] == ["c3c3c3"]
+    assert await store.pending(f"qq:{ADMIN_ID}", now) == []
+    assert [item.approval_id for item in await store.pending(f"qq:{MEMBER_ID}", now)] == ["c3c3c3"]
 
 
 def _holding(root: Path, qq: int) -> set[str]:
@@ -559,11 +527,11 @@ def _holding(root: Path, qq: int) -> set[str]:
     return {
         path.relative_to(root).parts[0]
         for path in root.rglob("*")
-        if str(qq) in path.name or (path.is_file() and str(qq).encode() in path.read_bytes())
+        if private_scope(qq) in path.name
+        or (path.is_file() and str(qq).encode() in path.read_bytes())
     }
 
 
-@pytest.mark.asyncio
 async def test_forgetting_a_private_scope_leaves_nothing_of_that_person(tmp_path):
     """忘掉 u<QQ号>：在跑的任务停下，任务记录、执行记录、办事会话、工作目录、待批准项、墓碑和免问清单
     都删掉，备份里也没有；数据目录里再找不到这个 QQ 号，另一个人的照旧。"""
@@ -577,8 +545,7 @@ async def test_forgetting_a_private_scope_leaves_nothing_of_that_person(tmp_path
 
     data_dir = tmp_path / "agent"
     context  = agent_context(
-        data_dir,
-        ai=FakeAI([ai_response("查好了。"), ai_response("也查好了。"), hang]),
+        data_dir, ai=FakeAI([ai_response("查好了。"), ai_response("也查好了。"), hang])
     )
     runtime = agent_main.get_runtime(context)
     config = AgentConfig(enabled=True)
@@ -595,11 +562,11 @@ async def test_forgetting_a_private_scope_leaves_nothing_of_that_person(tmp_path
     now = time.time()
     for owner, approval_id in ((gone, "a1a1a1"), (gone, "b2b2b2"), (kept, "c3c3c3")):
         await runtime.approvals.add(_held(approval_id, owner=owner, expires_at=now + 3600), now)
-    await runtime.approvals.take(gone, "b2b2b2", now, approve=True, always=True)
+    await runtime.approvals.take(f"qq:{gone}", "b2b2b2", now, approve=True, always=True)
     grant = _held("d4d4d4", owner=kept, expires_at=now + 3600)
     grant.chain = "s2"
     await runtime.approvals.add(grant, now)
-    await runtime.approvals.take(kept, grant.approval_id, now, approve=True, always=True)
+    await runtime.approvals.take(f"qq:{kept}", grant.approval_id, now, approve=True, always=True)
     assert _holding(data_dir, gone) == {
         "tasks",
         "transcripts",
@@ -609,11 +576,151 @@ async def test_forgetting_a_private_scope_leaves_nothing_of_that_person(tmp_path
         "approvals.json.bak",
     }
 
-    await agent_main.forget(f"u{gone}", context)
+    await agent_main.forget(private_scope(gone), context)
     assert running.runner.done() and running.status == "cancelled"
     assert _holding(data_dir, gone) == set()
-    assert [record["request_text"] for record in await runtime.store.recent(f"u{kept}", 5)] == [
-        "帮我查一下后天的天气"
+    assert [
+        record["request_text"] for record in await runtime.store.recent(private_scope(kept), 5)
+    ] == ["帮我查一下后天的天气"]
+    assert [item.approval_id for item in await runtime.approvals.pending(f"qq:{kept}", now)] == [
+        "c3c3c3"
     ]
-    assert [item.approval_id for item in await runtime.approvals.pending(kept, now)] == ["c3c3c3"]
-    assert await runtime.approvals.exemptions(kept, "s2") == {"demo.demo.add"}
+    assert await runtime.approvals.exemptions(f"qq:{kept}", "s2") == {"demo.demo.add"}
+
+
+CHAT = ChatRef(ADMIN_ID, GROUP_ID, "qq")
+
+
+def _call(call_id: str, name: str = "xiaoqing_command") -> dict:
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}}
+
+
+def _session_turn(task_id: str, text: str) -> dict:
+    return {
+        "task_id" : task_id,
+        "messages": [
+            {"role": "user", "content": text},
+            {"role": "assistant", "content": f"回复：{text}"},
+        ],
+    }
+
+
+def test_settle_turn_closes_unfinished_calls_and_records_what_was_sent():
+    messages = [
+        {"role": "user", "content": "记两笔"},
+        {"role": "assistant", "content": "", "tool_calls": [_call("a"), _call("b")]},
+        {"role": "tool", "tool_call_id": "a", "content": "已记下甲"},
+    ]
+    settled = settle_turn(messages, "这件事超时了，没能做完。")
+    # 停下时没有结果的调用补一条回报，接口要求每个调用都有回报。
+    assert settled[3] == {"role": "tool", "tool_call_id": "b", "content": settled[3]["content"]}
+    # 最后不是模型的回复：把实际发出的话补成一条模型回复。
+    assert settled[-1] == {"role": "assistant", "content": "这件事超时了，没能做完。"}
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        [{"role": "assistant", "content": "记好了"}],
+        [
+            {"role": "assistant", "content": "", "tool_calls": [_call("f", "final_answer")]},
+            {"role": "tool", "tool_call_id": "f", "content": "已交付"},
+        ],
+    ],
+)
+def test_settle_turn_keeps_a_turn_the_model_finished(ending):
+    messages = [{"role": "user", "content": "记一笔"}, *ending]
+    assert settle_turn(messages, "记好了") == messages
+
+
+async def test_turns_append_per_initiator_and_trim_oldest(tmp_path):
+    store = SessionStore(tmp_path)
+    base  = Session({"role": "system", "content": "系统"})
+    for index in range(4):
+        turn            = _session_turn(f"t{index}", f"第{index}件")
+        turn["plugins"] = ["pendo"] if index == 0 else []
+        await store.append(CHAT, base, turn, max_turns=3)
+        if index == 0:
+            loaded = await store.load(CHAT, idle_seconds=60)
+            assert loaded.plugins == ["pendo"]
+    session = await store.load(CHAT, idle_seconds=60)
+    assert session is not None and [turn["task_id"] for turn in session.turns] == ["t1", "t2", "t3"]
+    assert session.plugins == [] and session.messages()[0]["content"] == "系统"
+    assert await store.load(ChatRef(MEMBER_ID, GROUP_ID), idle_seconds=60) is None
+    assert await store.load(CHAT, idle_seconds=0) is None
+
+
+async def test_tasks_finishing_together_both_keep_their_turns(tmp_path):
+    store = SessionStore(tmp_path)
+    base  = Session({"role": "system", "content": "系统"})
+    await store.append(CHAT, base, _session_turn("t0", "先"), max_turns=8)
+    loaded = await store.load(CHAT, idle_seconds=60)
+    assert loaded is not None
+    # 两个任务从同一份会话开始；先结束的追加后，后结束的接在它后面，不互相覆盖。
+    await store.append(CHAT, loaded, _session_turn("a", "甲"), max_turns=8)
+    await store.append(CHAT, loaded, _session_turn("b", "乙"), max_turns=8)
+    session = await store.load(CHAT, idle_seconds=60)
+    assert session is not None and [turn["task_id"] for turn in session.turns] == ["t0", "a", "b"]
+
+
+async def test_a_new_session_replaces_an_expired_one_and_size_is_bounded(tmp_path):
+    store = SessionStore(tmp_path)
+    old   = Session({"role": "system", "content": "旧"})
+    await store.append(CHAT, old, _session_turn("old", "旧事"), max_turns=8)
+    path = store.root / CHAT.key / f"{private_scope(CHAT.user_id)}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["updated_at"] = time.time() - 3600
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert await store.load(CHAT, idle_seconds=60) is None
+
+    fresh = await store.new_session(CHAT, {"role": "system", "content": "新"})
+    await store.append(CHAT, fresh, _session_turn("big", "长" * 150_000), max_turns=8)
+    await store.append(CHAT, fresh, _session_turn("next", "长" * 150_000), max_turns=8)
+    session = await store.load(CHAT, idle_seconds=60)
+    # 过期的会话不会被接上；总字数超限时从最早的一轮丢，最后一轮总会留下。
+    assert session is not None and session.messages()[0]["content"] == "新"
+    assert [turn["task_id"] for turn in session.turns] == ["next"]
+    await store.clear(CHAT)
+    assert await store.load(CHAT, idle_seconds=60) is None
+
+
+async def _saved_session(store: SessionStore, task_id: str) -> Session:
+    """开一份新会话并存下一轮，返回之后任务开始时读到的那份会话。"""
+
+    base = await store.new_session(CHAT, {"role": "system", "content": "办事"})
+    await store.append(CHAT, base, _session_turn(task_id, f"{task_id} 的话"), max_turns=8)
+    loaded = await store.load(CHAT, idle_seconds=60)
+    assert loaded is not None
+    return loaded
+
+
+async def test_a_task_that_ends_after_agent_new_does_not_bring_the_old_session_back(tmp_path):
+    store       = SessionStore(tmp_path)
+    old_session = await _saved_session(store, "old")
+
+    await store.clear(CHAT)
+    await store.append(CHAT, old_session, _session_turn("late", "迟到的一轮"), max_turns=8)
+
+    assert await store.load(CHAT, idle_seconds=60) is None
+
+
+@pytest.mark.parametrize("replaced_by", ["clear", "expiration"])
+async def test_late_task_keeps_the_replacement_session(tmp_path, replaced_by):
+    store       = SessionStore(tmp_path)
+    old_session = await _saved_session(store, "old")
+    if replaced_by == "clear":
+        await store.clear(CHAT)
+    else:
+        path = store.root / CHAT.key / f"{private_scope(CHAT.user_id)}.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["updated_at"] = time.time() - 3600
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        assert await store.load(CHAT, idle_seconds=60) is None
+
+    fresh = await store.new_session(CHAT, {"role": "system", "content": "新会话"})
+    await store.append(CHAT, fresh, _session_turn("new", "新的一件事"), max_turns=8)
+    await store.append(CHAT, old_session, _session_turn("late", "迟到的一轮"), max_turns=8)
+
+    session = await store.load(CHAT, idle_seconds=60)
+    assert session is not None and session.session_id == fresh.session_id
+    assert [turn["task_id"] for turn in session.turns] == ["new"]

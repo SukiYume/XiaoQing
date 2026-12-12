@@ -83,9 +83,7 @@ async def popular(fetch: Fetcher, blocked: Iterable[str], limit: int = 20) -> li
     payload = require_ok(
         "bili_popular",
         await fetch.get_json(
-            f"{API}/x/web-interface/popular",
-            params  = {"ps": "20", "pn": "1"},
-            referer = REFERER,
+            f"{API}/x/web-interface/popular", params={"ps": "20", "pn": "1"}, referer=REFERER
         ),
     )
     rows = as_list(as_dict(payload.get("data")).get("list"))
@@ -200,11 +198,4 @@ def comments_of(
     return tuple(comments)
 
 
-__all__ = [
-    "aid_of",
-    "comments_of",
-    "popular",
-    "ranking",
-    "reply_page",
-    "search",
-]
+__all__ = ["aid_of", "comments_of", "popular", "ranking", "reply_page", "search"]

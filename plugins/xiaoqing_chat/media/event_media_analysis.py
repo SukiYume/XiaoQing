@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..constants import MEDIA_SUMMARY_MAX_CHARS
 from ..llm.gateway import (
@@ -26,11 +26,11 @@ from ..llm.gateway import (
     chat_completions_raw_with_profile,
     extract_response_content,
     extract_response_finish_reason,
+    parse_first_json_object,
 )
 from ..media_registry import quality_score
 from ..message_parts import clip_text
 from ..task_scheduler import spawn_bg_task
-from ..utils.json_parsing import parse_first_json_object
 from .loading import (
     normalize_source_label,
     read_file_bounded,
@@ -125,10 +125,7 @@ def _vision_candidates(context) -> list[dict[str, Any]]:
     if ai_service is None:
         return []
     try:
-        models = ai_service.list_models(
-            "vision",
-            required_modalities=("text", "image"),
-        )
+        models = ai_service.list_models("vision", required_modalities=("text", "image"))
     except Exception:
         return []
     return [
@@ -147,10 +144,7 @@ def _vision_candidates(context) -> list[dict[str, Any]]:
 
 
 def _looks_like_source_placeholder(
-    rendered: RenderedMedia,
-    *,
-    summary_hint: str,
-    resolved: ResolvedMedia,
+    rendered: RenderedMedia, *, summary_hint: str, resolved: ResolvedMedia
 ) -> bool:
     if rendered.kind != "image":
         return False
@@ -183,9 +177,7 @@ def should_refresh_cached_render(
     normalized_source = str(cached_source or "").strip().lower()
     if normalized_source == "llm":
         if cached_quality == "generic" or is_low_quality_rendered_media(
-            cached_rendered,
-            summary_hint = summary_hint,
-            resolved     = resolved,
+            cached_rendered, summary_hint=summary_hint, resolved=resolved
         ):
             return True
         return cached_prompt_version < MEDIA_ANALYSIS_PROMPT_VERSION
@@ -194,9 +186,7 @@ def should_refresh_cached_render(
     return same_rendered_media(
         cached_rendered, fallback_rendered
     ) or _looks_like_source_placeholder(
-        cached_rendered,
-        summary_hint = summary_hint,
-        resolved     = resolved,
+        cached_rendered, summary_hint=summary_hint, resolved=resolved
     )
 
 
@@ -213,8 +203,7 @@ def _checked_prepared(prepared: PreparedMediaForLLM) -> PreparedMediaForLLM:
 
 
 def _prepare_media_for_llm(
-    resolved: ResolvedMedia,
-    payload: bytes | None = None,
+    resolved: ResolvedMedia, payload: bytes | None = None
 ) -> PreparedMediaForLLM:
     """把有界字节规范化为服务商安全的静态图或联系表。
 
@@ -319,11 +308,7 @@ def _merge_visible_text(description: str, visible_text: str) -> str:
 
 
 async def _call_media_llm(
-    *,
-    context,
-    runtime,
-    messages: list[dict[str, Any]],
-    max_tokens: int,
+    *, context, runtime, messages: list[dict[str, Any]], max_tokens: int
 ) -> tuple[str, dict[str, Any]]:
     """调用统一视觉 route；传输错误的有序 fallback 由 core 完成。"""
 
@@ -333,20 +318,13 @@ async def _call_media_llm(
     route_context                  = candidates[0]
     route_context["_pinned_model"] = None
     result                         = await _call_media_llm_once(
-        runtime    = runtime,
-        secrets    = route_context,
-        messages   = messages,
-        max_tokens = max_tokens,
+        runtime=runtime, secrets=route_context, messages=messages, max_tokens=max_tokens
     )
     return result.text, result.used_secrets
 
 
 async def _call_media_llm_once(
-    *,
-    runtime,
-    secrets: Mapping[str, Any],
-    messages: list[dict[str, Any]],
-    max_tokens: int,
+    *, runtime, secrets: Mapping[str, Any], messages: list[dict[str, Any]], max_tokens: int
 ) -> MediaLLMCallResult:
     """发起一次有界视觉请求，只保留可安全脱敏的元数据。"""
 
@@ -366,10 +344,7 @@ async def _call_media_llm_once(
     )
     text = extract_response_content(response_data)
     try:
-        models = secrets["_ai"].list_models(
-            "vision",
-            required_modalities=("text", "image"),
-        )
+        models = secrets["_ai"].list_models("vision", required_modalities=("text", "image"))
         matched = next((item for item in models if item.name == used_profile), None)
     except Exception:
         matched = None
@@ -392,10 +367,7 @@ async def _call_media_llm_once(
 
 
 def _parse_detail_analysis_output(
-    output: str,
-    *,
-    resolved: ResolvedMedia,
-    prefer_emoji: bool,
+    output: str, *, resolved: ResolvedMedia, prefer_emoji: bool
 ) -> MediaAnalysisDraft:
     """规范化不可信服务商文本，不把畸形 JSON 当作有效事实。"""
 
@@ -414,19 +386,10 @@ def _parse_detail_analysis_output(
         kind = "emoji"
 
     description = _extract_first_text_value(
-        data,
-        "detailed_description",
-        "detail_description",
-        "detail",
-        "description",
-        "summary",
+        data, "detailed_description", "detail_description", "detail", "description", "summary"
     )
     visible_text = _extract_first_text_value(
-        data,
-        "visible_text",
-        "ocr_text",
-        "text",
-        "caption_text",
+        data, "visible_text", "ocr_text", "text", "caption_text"
     )
     if not description:
         raw_output = str(output or "").strip().strip("`")
@@ -449,10 +412,7 @@ def _parse_detail_analysis_output(
 
 
 def _finalize_media_analysis(
-    *,
-    detail: MediaAnalysisDraft,
-    refined: MediaAnalysisDraft | None,
-    resolved: ResolvedMedia,
+    *, detail: MediaAnalysisDraft, refined: MediaAnalysisDraft | None, resolved: ResolvedMedia
 ) -> tuple[RenderedMedia, bool, str]:
     """构造确定性渲染结果，并报告是否使用了来源降级。"""
 
@@ -494,9 +454,7 @@ def _finalize_media_analysis(
     quality = (
         "generic"
         if is_low_quality_rendered_media(
-            rendered,
-            summary_hint = resolved.source_name,
-            resolved     = resolved,
+            rendered, summary_hint=resolved.source_name, resolved=resolved
         )
         else "detailed"
     )
@@ -535,11 +493,7 @@ def _semantic_retry_reason(
 
 
 async def _refine_emoji_analysis_with_llm(
-    draft: MediaAnalysisDraft,
-    *,
-    resolved: ResolvedMedia,
-    context,
-    runtime,
+    draft: MediaAnalysisDraft, *, resolved: ResolvedMedia, context, runtime
 ) -> tuple[MediaAnalysisDraft, dict[str, Any]]:
     """压缩已验证的表情草稿，同时保留可见文字。"""
 
@@ -605,12 +559,7 @@ def _rendered_quality(rendered: RenderedMedia) -> float:
 
 
 async def _refine_committed_emoji(
-    rendered: RenderedMedia,
-    resolved: ResolvedMedia,
-    *,
-    context,
-    runtime,
-    timeout: float,
+    rendered: RenderedMedia, resolved: ResolvedMedia, *, context, runtime, timeout: float
 ) -> None:
     """后台重新分析已提交的表情；只有语义可信且质量明显提升时才覆盖同一哈希的缓存。"""
 
@@ -638,7 +587,7 @@ async def _refine_committed_emoji(
             timeout=timeout,
         )
     except TimeoutError:
-        emit(logging.WARNING, "timeout", timeout_seconds=f"{timeout:.3f}")
+        emit(logging.WARNING, "timeout", timeout_seconds=round(timeout, 3))
         return
     except Exception as exc:
         emit(logging.WARNING, "fail", error=exc)
@@ -688,11 +637,7 @@ async def _refine_committed_emoji(
 
 
 def schedule_background_emoji_refine(
-    rendered: RenderedMedia,
-    resolved: ResolvedMedia,
-    *,
-    context,
-    runtime,
+    rendered: RenderedMedia, resolved: ResolvedMedia, *, context, runtime
 ) -> None:
     """在媒体哈希隔离下异步优化已经提交的表情分析。
 
@@ -714,10 +659,7 @@ def schedule_background_emoji_refine(
 
 
 def _resolve_media_analysis_candidates(
-    resolved: ResolvedMedia,
-    *,
-    context,
-    runtime,
+    resolved: ResolvedMedia, *, context, runtime
 ) -> tuple[Any, list[dict[str, Any]]] | None:
     """验证媒体配置，并按优先级返回不含凭据的模型 profile。"""
 
@@ -736,11 +678,7 @@ def _resolve_media_analysis_candidates(
     return runtime.cfg.media, candidates
 
 
-def _build_media_analysis_prompt(
-    prepared: PreparedMediaForLLM,
-    *,
-    prefer_emoji: bool,
-) -> str:
+def _build_media_analysis_prompt(prepared: PreparedMediaForLLM, *, prefer_emoji: bool) -> str:
     """构造稳定的视觉提示词，并包含来源特定指引。"""
 
     prompt = (
@@ -779,17 +717,12 @@ def _build_media_analysis_prompt(
 
 
 async def _prepare_media_analysis_request(
-    resolved: ResolvedMedia,
-    *,
-    cfg,
-    prefer_emoji: bool,
+    resolved: ResolvedMedia, *, cfg, prefer_emoji: bool
 ) -> _PreparedMediaAnalysisRequest | None:
     """在调用服务商前加载、限制、规范化并编码媒体。"""
 
     prepared, image_b64, payload_size = await run_media_blocking(
-        _load_and_prepare_media_for_llm,
-        resolved,
-        max_bytes=int(cfg.max_analyze_bytes),
+        _load_and_prepare_media_for_llm, resolved, max_bytes=int(cfg.max_analyze_bytes)
     )
     if prepared is None:
         log.warning(
@@ -859,9 +792,7 @@ async def _run_media_analysis_attempt(
         max_tokens = attempt_base_max_tokens,
     )
     detail = _parse_detail_analysis_output(
-        llm_result.text,
-        resolved     = resolved,
-        prefer_emoji = prefer_emoji,
+        llm_result.text, resolved=resolved, prefer_emoji=prefer_emoji
     )
     log.info(
         LogEvent(
@@ -882,9 +813,7 @@ async def _run_media_analysis_attempt(
         )
     )
     rendered, used_summary_fallback, quality = _finalize_media_analysis(
-        detail   = detail,
-        refined  = None,
-        resolved = resolved,
+        detail=detail, refined=None, resolved=resolved
     )
     return _MediaAnalysisAttempt(
         llm_result            = llm_result,
@@ -932,11 +861,7 @@ def _log_invalid_media_analysis(
 
 
 async def _commit_media_analysis_attempt(
-    attempt: _MediaAnalysisAttempt,
-    *,
-    context,
-    runtime,
-    resolved: ResolvedMedia,
+    attempt: _MediaAnalysisAttempt, *, context, runtime, resolved: ResolvedMedia
 ) -> RenderedMedia:
     """应用可选增强、写入成功审计并返回结果。"""
 
@@ -1037,10 +962,7 @@ async def _analyze_media_with_provider(
         )
         if not semantic_reason:
             rendered = await _commit_media_analysis_attempt(
-                attempt,
-                context  = context,
-                runtime  = runtime,
-                resolved = resolved,
+                attempt, context=context, runtime=runtime, resolved=resolved
             )
             return _MediaProviderOutcome(rendered=rendered)
 
@@ -1074,28 +996,16 @@ async def _analyze_media_with_provider(
 
 
 async def analyze_media_with_llm(
-    resolved: ResolvedMedia,
-    *,
-    context,
-    runtime,
-    prefer_emoji: bool,
+    resolved: ResolvedMedia, *, context, runtime, prefer_emoji: bool
 ) -> RenderedMedia | None:
     """通过有界重试和服务商降级分析一个已准备的媒体项。"""
 
-    candidate_setup = _resolve_media_analysis_candidates(
-        resolved,
-        context = context,
-        runtime = runtime,
-    )
+    candidate_setup = _resolve_media_analysis_candidates(resolved, context=context, runtime=runtime)
     if candidate_setup is None:
         return None
     cfg, complete_candidates = candidate_setup
 
-    request = await _prepare_media_analysis_request(
-        resolved,
-        cfg          = cfg,
-        prefer_emoji = prefer_emoji,
-    )
+    request = await _prepare_media_analysis_request(resolved, cfg=cfg, prefer_emoji=prefer_emoji)
     if request is None:
         return None
 
@@ -1137,9 +1047,7 @@ async def analyze_media_with_llm(
 
 
 def _load_and_prepare_media_for_llm(
-    resolved: ResolvedMedia,
-    *,
-    max_bytes: int,
+    resolved: ResolvedMedia, *, max_bytes: int
 ) -> tuple[PreparedMediaForLLM | None, str, int]:
     """只读取一次，执行字节上限后再解码、转码和编码。"""
 
@@ -1153,9 +1061,7 @@ def _load_and_prepare_media_for_llm(
 
 
 def _should_extract_cultural_hint(
-    rendered: RenderedMedia,
-    detail: MediaAnalysisDraft,
-    runtime,
+    rendered: RenderedMedia, detail: MediaAnalysisDraft, runtime
 ) -> bool:
     cfg = runtime.cfg.media
     if not cfg.enable_meme_cultural_hint:
@@ -1214,7 +1120,7 @@ async def _extract_cultural_hint(
             LogEvent(
                 "media.cultural_hint.timeout",
                 media_hash      = resolved.media_hash[:12],
-                timeout_seconds = f"{timeout:.3f}",
+                timeout_seconds = round(timeout, 3),
             )
         )
         return ""

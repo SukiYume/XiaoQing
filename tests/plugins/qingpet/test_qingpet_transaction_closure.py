@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-import pytest
-
 from plugins.qingpet import main as qingpet_main
+from plugins.qingpet import utils as qingpet_time
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.user_service import UserService
-from plugins.qingpet.utils import time as qingpet_time
 from plugins.qingpet.utils.constants import PetStage
 
 
@@ -73,13 +71,11 @@ def test_daily_reset_failure_rolls_back_users_pets_and_scheduler_then_retries(tm
         database.cleanup()
 
 
-@pytest.mark.asyncio
 async def test_weekly_failure_is_retryable_and_announcement_uses_actual_ledger_grant(
-    qingpet_runtime,
-    monkeypatch,
+    qingpet_runtime, monkeypatch
 ):
     context, database = qingpet_runtime
-    user = _seed_keeper(database, group_id=73003)
+    user = _seed_keeper(database, group_id=database.group_key("qq", 73003))
     limited_user = database.get_user(user.user_id, user.group_id)
     assert limited_user is not None
     limited_user.today_coins_earned = 498

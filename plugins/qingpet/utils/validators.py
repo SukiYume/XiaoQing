@@ -3,13 +3,12 @@
 from collections.abc import Sequence
 from datetime import datetime
 
+from . import utc_now
 from .constants import DEFAULT_SENSITIVE_WORDS
-from .time import utc_now
 
 
 def validate_sensitive_content(
-    text: str,
-    sensitive_words: Sequence[str] | None = None,
+    text: str, sensitive_words: Sequence[str] | None = None
 ) -> tuple[bool, str]:
     """检查文本是否包含默认或调用方补充的敏感词。"""
     normalized_text = text.casefold()
@@ -19,10 +18,7 @@ def validate_sensitive_content(
     return True, ""
 
 
-def validate_pet_name(
-    name: str,
-    sensitive_words: Sequence[str] | None = None,
-) -> tuple[bool, str]:
+def validate_pet_name(name: str, sensitive_words: Sequence[str] | None = None) -> tuple[bool, str]:
     """校验宠物名字是否非空、长度合规且适合公开展示。"""
     if not name.strip():
         return False, "宠物名字不能为空"

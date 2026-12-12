@@ -13,6 +13,7 @@ from plugins.pendo.services.exporter import ExporterService
 from plugins.pendo.web.api.items import aggregate_items, list_items
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
+    insert_item,
     pendo_service_context,
     read_scheduled_delivery,
     settle_pendo_deliveries,
@@ -63,34 +64,33 @@ class TestPendoFinanceSummaries:
         period_key, period_end, period_label, period_title = period_args
         titles = ("区间首日支出", "区间末日支出", "区间前一天支出", "区间后一天支出")
         for index, (title, ledger_date) in enumerate(zip(titles, dates, strict=True)):
-            db.insert_item(
-                {
-                    "id"              : f"summary-item-{index}",
-                    "owner_id"        : "1001",
-                    "type"            : "ledger",
-                    "title"           : title,
-                    "amount_cents"    : 1234 + index,
-                    "transaction_type": "expense",
-                    "ledger_category" : "餐饮",
-                    "ledger_date"     : ledger_date,
-                }
+            insert_item(
+                db,
+                "qq:1001",
+                "ledger",
+                title,
+                id               = f"summary-item-{index}",
+                amount_cents     = 1234 + index,
+                transaction_type = "expense",
+                ledger_category  = "餐饮",
+                ledger_date      = ledger_date,
             )
-        db.update_user_settings("1001", {"timezone": "Asia/Shanghai"})
+        db.update_user_settings("qq:1001", {"timezone": "Asia/Shanghai"})
 
         freeze_pendo_reminder_clock(monkeypatch, datetime(*now_utc, tzinfo=UTC))
         with pendo_service_context(db, tmp_path) as context:
             deliveries = asyncio.run(getattr(scheduled_module, sender_name)(context, db))
             asyncio.run(settle_pendo_deliveries(deliveries, context))
         (delivery,) = deliveries
-        assert delivery.target.user_id == 1001
+        assert delivery.target.user_id == "1001"
         text = delivery.message[0]["data"]["text"]
         assert period_title in text
         assert period_label in text
         # 区间首日、末日两笔计入（12.34 + 12.35），区间前后一天的两笔不计入。
         assert "共 2 笔流水" in text
         assert "支出: ¥24.69" in text
-        assert parse_custom_settings(db.get_user_settings("1001"))[marker_name] == period_end
-        outbox = read_scheduled_delivery(db, task_name, "1001", period_key)
+        assert parse_custom_settings(db.get_user_settings("qq:1001"))[marker_name] == period_end
+        outbox = read_scheduled_delivery(db, task_name, "qq:1001", period_key)
         assert outbox is not None
         assert outbox["state"] == "sent"
 
@@ -100,64 +100,59 @@ class TestPendoFinanceSummaries:
 
         owner_id = "u-finance-summary"
 
-        db.insert_item(
-            {
-                "id"              : "sum_expense",
-                "owner_id"        : owner_id,
-                "type"            : "ledger",
-                "title"           : "午饭",
-                "amount_cents"    : 12345,
-                "transaction_type": "expense",
-                "ledger_category" : "餐饮",
-                "ledger_date"     : "2026-05-02",
-                "account_name"    : "微信",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "ledger",
+            "午饭",
+            id               = "sum_expense",
+            amount_cents     = 12345,
+            transaction_type = "expense",
+            ledger_category  = "餐饮",
+            ledger_date      = "2026-05-02",
+            account_name     = "微信",
         )
-        db.insert_item(
-            {
-                "id"              : "sum_income",
-                "owner_id"        : owner_id,
-                "type"            : "ledger",
-                "title"           : "工资",
-                "amount_cents"    : 500000,
-                "transaction_type": "income",
-                "ledger_category" : "工资",
-                "ledger_date"     : "2026-05-03",
-                "account_name"    : "招商银行卡",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "ledger",
+            "工资",
+            id               = "sum_income",
+            amount_cents     = 500000,
+            transaction_type = "income",
+            ledger_category  = "工资",
+            ledger_date      = "2026-05-03",
+            account_name     = "招商银行卡",
         )
-        db.insert_item(
-            {
-                "id"                  : "sum_transfer",
-                "owner_id"            : owner_id,
-                "type"                : "ledger",
-                "title"               : "转入储蓄",
-                "amount_cents"        : 20000,
-                "transaction_type"    : "transfer",
-                "ledger_category"     : "转账",
-                "ledger_date"         : "2026-05-04",
-                "account_name"        : "招商银行卡",
-                "counter_account_name": "储蓄卡",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "ledger",
+            "转入储蓄",
+            id                   = "sum_transfer",
+            amount_cents         = 20000,
+            transaction_type     = "transfer",
+            ledger_category      = "转账",
+            ledger_date          = "2026-05-04",
+            account_name         = "招商银行卡",
+            counter_account_name = "储蓄卡",
         )
-        db.insert_item(
-            {
-                "id"              : "sum_outside",
-                "owner_id"        : owner_id,
-                "type"            : "ledger",
-                "title"           : "范围外支出",
-                "amount_cents"    : 999999,
-                "transaction_type": "expense",
-                "ledger_category" : "测试",
-                "ledger_date"     : "2026-06-01",
-                "account_name"    : "微信",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "ledger",
+            "范围外支出",
+            id               = "sum_outside",
+            amount_cents     = 999999,
+            transaction_type = "expense",
+            ledger_category  = "测试",
+            ledger_date      = "2026-06-01",
+            account_name     = "微信",
         )
         conn = db.get_connection()
         with conn:
             conn.execute(
-                "UPDATE items SET amount = 0 WHERE id IN (?, ?)",
-                ("sum_expense", "sum_income"),
+                "UPDATE items SET amount = 0 WHERE id IN (?, ?)", ("sum_expense", "sum_income")
             )
         db.cache_clear()
 
@@ -166,11 +161,7 @@ class TestPendoFinanceSummaries:
                 db,
                 owner_id,
                 scheduled_module._FinancePeriod(
-                    "2026-05",
-                    "2026-05-01",
-                    "2026-05-31",
-                    "2026/05/01 - 2026/05/31",
-                    "测试财务总结",
+                    "2026-05", "2026-05-01", "2026-05-31", "2026/05/01 - 2026/05/31", "测试财务总结"
                 ),
             )
         )
@@ -198,11 +189,7 @@ class TestPendoFinanceSummaries:
         metrics = scheduled_module._summarize_finance_items(
             [
                 Item(type=ItemType.LEDGER, title="错误模型"),
-                LedgerItem(
-                    title            = "有效支出",
-                    amount_cents     = 1250,
-                    transaction_type = "expense",
-                ),
+                LedgerItem(title="有效支出", amount_cents=1250, transaction_type="expense"),
             ]
         )
 
@@ -216,16 +203,15 @@ def test_currency_aggregation_keeps_independent_totals(tmp_path):
     db = Database(str(tmp_path / "currency.db"))
     try:
         for code, amount in [("CNY", 100), ("USD", 230)]:
-            db.insert_item(
-                {
-                    "owner_id"        : "review",
-                    "type"            : "ledger",
-                    "title"           : code,
-                    "amount"          : amount,
-                    "currency"        : code,
-                    "transaction_type": "expense",
-                    "ledger_date"     : "2030-01-01",
-                }
+            insert_item(
+                db,
+                "review",
+                "ledger",
+                code,
+                amount           = amount,
+                currency         = code,
+                transaction_type = "expense",
+                ledger_date      = "2030-01-01",
             )
         data = aggregate_items(owner_id="review", db=db)["data"]
         assert data["expense"] == 100
@@ -242,7 +228,6 @@ def test_currency_aggregation_keeps_independent_totals(tmp_path):
         db.cleanup()
 
 
-@pytest.mark.asyncio
 async def test_currency_statistics_keep_independent_amounts(db, tmp_path):
     from plugins.pendo.commands.scheduled import (
         _FinancePeriod,
@@ -252,19 +237,18 @@ async def test_currency_statistics_keep_independent_amounts(db, tmp_path):
     from plugins.pendo.handlers.ledger import LedgerHandler
 
     for code in ["CNY", "USD"]:
-        db.insert_item(
-            {
-                "owner_id"        : "u",
-                "type"            : "ledger",
-                "title"           : code,
-                "currency"        : code,
-                "amount_cents"    : 10000,
-                "transaction_type": "expense",
-                "ledger_date"     : "2030-01-01",
-                "ledger_category" : "餐饮",
-            }
+        insert_item(
+            db,
+            "http:u",
+            "ledger",
+            code,
+            currency         = code,
+            amount_cents     = 10000,
+            transaction_type = "expense",
+            ledger_date      = "2030-01-01",
+            ledger_category  = "餐饮",
         )
-    items   = db.get_items("u")
+    items   = db.get_items("http:u")
     metrics = _summarize_finance_items(items)
     assert metrics.total_expense == 0
     assert {code: value.total_expense for code, value in metrics.by_currency.items()} == {
@@ -276,11 +260,11 @@ async def test_currency_statistics_keep_independent_amounts(db, tmp_path):
     assert "¥100.00" in report and "USD 100.00" in report and ("200.00" not in report)
     handler = LedgerHandler(db)
     for result in [
-        await handler.summary("u", "2030-01"),
-        await handler.list_ledger("u", "2030-01 all"),
+        await handler.summary("http:u", "2030-01"),
+        await handler.list_ledger("http:u", "2030-01 all"),
     ]:
         assert result["status"] == "success"
         assert "¥100.00" in result["message"] and "USD 100.00" in result["message"]
         assert "200.00" not in result["message"]
-    result = ExporterService(db, tmp_path).export_markdown("u", "ledger 2030-01 ledger")
+    result = ExporterService(db, tmp_path).export_markdown("http:u", "ledger 2030-01 ledger")
     assert "USD 100.00" in Path(result["file_path"]).read_text(encoding="utf-8")

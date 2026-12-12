@@ -106,9 +106,7 @@ def parse_by_rules(text: str, user_id: str, *, now: datetime | None = None) -> d
 
 
 def _apply_time_fields(
-    result: dict[str, Any],
-    item_type: ItemType,
-    time_info: dict[str, str] | None,
+    result: dict[str, Any], item_type: ItemType, time_info: dict[str, str] | None
 ) -> None:
     """把通用时间解析结果映射到事件或待办字段。"""
     if not time_info:
@@ -189,8 +187,7 @@ def _extract_relative_time(text: str, now: datetime) -> dict[str, str]:
     if weekday:
         monday = now - timedelta(days=now.weekday())
         target_date = monday + timedelta(
-            weeks = _WEEK_OFFSETS.get(weekday.group(1), 0),
-            days  = _WEEKDAY_INDEX[weekday.group(2)],
+            weeks=_WEEK_OFFSETS.get(weekday.group(1), 0), days=_WEEKDAY_INDEX[weekday.group(2)]
         )
     start_match = re.search(r"(\d{1,2})[点:：](\d{1,2})?", text)
     clock       = _clock_on_date(target_date, start_match)
@@ -302,10 +299,7 @@ def _extract_reminders(text: str, time_info: dict[str, str] | None, now: datetim
     reminders: set[str] = set()
     start_time          = datetime.fromisoformat(time_info["start_time"])
 
-    patterns = [
-        r"提前(\d+)(分钟|小时|天)",
-        r"(\d+)(分钟|小时|天)前提醒",
-    ]
+    patterns = [r"提前(\d+)(分钟|小时|天)", r"(\d+)(分钟|小时|天)前提醒"]
 
     for pattern in patterns:
         for match in re.finditer(pattern, text):

@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from core.ai import declare_route_defaults
-from core.plugin_base import config_bool, config_float, config_int
+from core.sdk.ai import declare_route_defaults
+from core.sdk.plugin_base import config_bool, config_float, config_int
 
 PLUGIN_NAME = "xiaoqing_agent"
 
@@ -113,16 +113,10 @@ def parse_agent_config(raw: Any) -> AgentConfig:
             maximum = 25.0,
         ),
         max_admin_tasks=config_int(
-            options.get("max_admin_tasks"),
-            defaults.max_admin_tasks,
-            minimum = 1,
-            maximum = 20,
+            options.get("max_admin_tasks"), defaults.max_admin_tasks, minimum=1, maximum=20
         ),
         max_member_tasks=config_int(
-            options.get("max_member_tasks"),
-            defaults.max_member_tasks,
-            minimum = 0,
-            maximum = 50,
+            options.get("max_member_tasks"), defaults.max_member_tasks, minimum=0, maximum=50
         ),
         max_tasks_per_member=config_int(
             options.get("max_tasks_per_member"),
@@ -137,10 +131,7 @@ def parse_agent_config(raw: Any) -> AgentConfig:
             maximum = 100000,
         ),
         history_tasks=config_int(
-            options.get("history_tasks"),
-            defaults.history_tasks,
-            minimum = 0,
-            maximum = 20,
+            options.get("history_tasks"), defaults.history_tasks, minimum=0, maximum=20
         ),
         session_idle_minutes=config_float(
             options.get("session_idle_minutes"),
@@ -149,17 +140,11 @@ def parse_agent_config(raw: Any) -> AgentConfig:
             maximum = 1440.0,
         ),
         session_max_turns=config_int(
-            options.get("session_max_turns"),
-            defaults.session_max_turns,
-            minimum = 1,
-            maximum = 50,
+            options.get("session_max_turns"), defaults.session_max_turns, minimum=1, maximum=50
         ),
         use_memory     = config_bool(options.get("use_memory"), defaults.use_memory),
         approval_hours = config_float(
-            options.get("approval_hours"),
-            defaults.approval_hours,
-            minimum = 1.0,
-            maximum = 168.0,
+            options.get("approval_hours"), defaults.approval_hours, minimum=1.0, maximum=168.0
         ),
         python = _text(options.get("python")),
         shell  = _text(options.get("shell")),

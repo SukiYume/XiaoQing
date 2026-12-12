@@ -2,7 +2,7 @@
 
 中文 | [English](en/06-configuration.md)
 
-小青的设置分在两个文件里。服务地址、命令前缀和模型选择写在公开配置 `config/config.json`，token、API Key 和管理员 QQ 写在敏感配置 `config/secrets.json`。各插件的专用字段见[插件手册](09-plugins.md)。
+小青的设置分在两个文件里。服务地址、命令前缀和模型选择写在公开配置 `config/config.json`，token、API Key 和跨通道管理员账号 写在敏感配置 `config/secrets.json`。各插件的专用字段见[插件手册](09-plugins.md)。
 
 > [!TIP]
 > 第一次部署请先按[快速开始](01-getting-started.md)把小青跑起来。小青已经在运行时，改文件之前先看[改完怎么生效](#改完怎么生效)。
@@ -55,10 +55,10 @@ Core 启动时读取两份配置和插件清单。手工修改文件后重启进
 例如把 `bot_name` 写成数字、把 `ws_queue_size` 写成 `0`，会看到下面这些行（节选）：
 
 ```text
-2026-11-17 09:30:12 [ERROR] [-] core.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/config.py:244 error.cause=ValidationError field_errors=2
-2026-11-17 09:30:12 [ERROR] [-] core.config: config.field.invalid source=config field=bot_name error_type=string_type
-2026-11-17 09:30:12 [ERROR] [-] core.config: config.field.invalid source=config field=ws_queue_size error_type=greater_than_equal
-2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app.py:102
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/runtime/config.py:244 error.cause=ValidationError field_errors=2
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=bot_name error_type=string_type
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=channels.qq.ws_queue_size error_type=greater_than_equal
+2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:102
 ```
 
 日志不会打印配置里的值、地址和异常消息。
@@ -84,12 +84,14 @@ Core 启动时读取两份配置和插件清单。手工修改文件后重启进
 | `persona_file` | string | `""` | Chat、Agent 和 Life 共用的人设卡。空值使用 `core/persona.md`，相对路径从部署的 `config/` 目录算起，也接受绝对路径。Chat 可用 `personality.persona_file` 单独指定卡片。 |
 | `command_prefixes` | 非空 string[]，每项非空 | `["/"]` | 命令前缀列表，不写时是 `["/"]` |
 | `require_bot_name_in_group` | boolean | `true` | 是否要求群里的普通文本提到 Bot 名称。为 `true` 时，以命令前缀开头的消息、@ 她的消息和进行中的会话照常处理，其余普通消息仍可交给闲聊插件观察 |
-| `default_group_ids` | positive integer[] | `[123456789]` | `broadcast` / `targeted` 定时任务没有指定 `group_ids` 时，发往这些群。主动 WebSocket 连上后，上线通知也发往这里 |
+| `channels.<channel_id>.default_group_ids` | (integer or string)[] | `[123456789]` | `broadcast` / `targeted` 定时任务没有指定 `group_ids` 时，发往这些群。主动 WebSocket 连上后，上线通知也发往这里 |
 | `timezone` | IANA timezone | `"Asia/Shanghai"` | Scheduler（定时任务调度器）、`context.now()` 和业务日期使用的时区 |
 
 `command_prefixes` 可以写多个前缀。空列表，或者列表里有空串时，配置校验不通过。Manifest（插件的 `plugin.json`）里的 `triggers` 只写命令词，不带前缀。Core 解析消息时先去掉前缀，再由 Router 匹配命令词。
 
 ### OneBot 通信
+
+所有通道共用 Core 入站队列。顶层 `inbound_workers`（默认 8）和 `inbound_queue_size`（默认 200）控制处理并发数和排队上限。下表的字段写在单个 OneBot 通道内，例如 `channels.qq`。令牌写在 `secrets.json` 的同名通道内。
 
 接入方式、网络地址和认证 token 在启动时读取。更换 token 时，在维护窗口内同时更新小青和 OneBot。
 
@@ -103,11 +105,11 @@ Core 启动时读取两份配置和插件清单。手工修改文件后重启进
 | `enable_ws_client` | boolean | `false` | 是否启用主动 OneBot WebSocket Client |
 | `onebot_ws_uri` | absolute URL | `ws://127.0.0.1:11000/ws` | 主动 WebSocket 地址，支持 `ws` 与 `wss` |
 | `onebot_http_base` | absolute URL | `http://127.0.0.1:11001` | 发送 OneBot HTTP Action 的地址，支持 `http` 与 `https` |
-| `ws_queue_size` | integer | `200`，`1..10000` | 主动 WS 的事件队列长度，也是 Inbound 最多能排队等待的事件数 |
+| `ws_queue_size` | integer | `200`，`1..10000` | 主动 WS 的事件队列长度 |
 | `enable_inbound_server` | boolean | `true` | 是否启用 HTTP/WS Inbound Server |
 | `inbound_http_base` | 明文监听 URL | `http://127.0.0.1:12000` | HTTP `/event` 的监听基址，必须写端口，路径只能是根路径 |
 | `inbound_ws_uri` | 明文监听 URL | `ws://127.0.0.1:12000/ws` | WebSocket 监听地址，必须写端口 |
-| `inbound_ws_max_workers` | integer | `8`，`1..128` | 同时处理 Inbound 事件的 worker 数，也是 WS 同时向多个连接发送时的上限 |
+| `inbound_ws_max_workers` | integer | `8`，`1..128` | 通道内并行向 WebSocket 连接发送消息的上限 |
 | `inbound_ws_broadcast_timeout_seconds` | number | `5.0`，`0 < value <= 300` | 单次 WebSocket 广播最多用多少秒 |
 | `inbound_trusted_tls_proxy` | boolean | `false` | 确认非本机的明文监听位于受控的代理网络里，开启条件见下一节 |
 
@@ -115,17 +117,17 @@ Core 启动时读取两份配置和插件清单。手工修改文件后重启进
 
 接入时按下面的规则配置认证和回复：
 
-- 启用 HTTP 或 WebSocket Inbound 时，`secrets.json` 顶层的 `inbound_token` 必须是非空字符串。两个入口共用这个 token、接纳队列和会话排序。
+- 启用 HTTP 或 WebSocket Inbound 时，`secrets.json` 的 `channels.qq.inbound_token` 必须是非空字符串。两个入口共用这个 token、接纳队列和会话排序。
 - HTTP 上报端用请求头 `Authorization: Bearer <inbound_token>` 认证。
 - 收到标准 HTTP 上报后，小青通过 `onebot_http_base` 的 Action API 发送回复。每条回复都确认送达后，上报请求才返回 `{}`。有一条没得到确认时，请求返回 HTTP 500。因此，用 HTTP 上报时还要配置可用的回复通道及其 `onebot_token`。
 - 开发验收程序可以主动加上 `X-XiaoQing-Response-Mode: actions`，直接取得动作列表，并自己负责执行这些动作。
 - OneBot 的 `secret` / `X-Signature` 使用 HMAC 签名。当前入站接口只验证 Bearer token，只配置 HMAC 会收到 401。
-- 主动 WebSocket 与 HTTP Action 使用 `secrets.json` 顶层的 `onebot_token` 做 Bearer 鉴权。双方约定匿名连接时，在有效的 secrets 里把它设为空字符串，不写这个字段也是匿名连接。secrets 文件读取失败时不会变成匿名连接。
+- 主动 WebSocket 与 HTTP Action 使用 `secrets.json` 的 `channels.qq.onebot_token` 做 Bearer 鉴权。双方约定匿名连接时，在有效的 secrets 里把它设为空字符串，不写这个字段也是匿名连接。secrets 文件读取失败时不会变成匿名连接。
 
-消息很多时，两种接入方式处理排队的方法不同：
+所有入站通道共用 `inbound_workers` 和 `inbound_queue_size`。OneBot 的两种连接方式在此基础上处理过载。
 
-- **Inbound** 最多接纳 `inbound_ws_max_workers + ws_queue_size` 个事件，包括正在处理的和排队的。使用示例值时一共是 208 个。同一私聊用户的事件按接纳顺序逐个处理，同一群里同一用户的事件也一样，其他会话共用 worker 并行处理。满了以后，新事件不会处理。HTTP 返回 503，WebSocket 发回一条消息，内容都是 `{"error": "Inbound event queue overloaded"}`。
-- **主动 WebSocket** 为每个私聊用户、每个“群 + 用户”组合各开一条长度为 `ws_queue_size` 的队列。队列满时，丢掉最早排队的事件，并记一条 `ws.queue.full` 警告。
+- **Inbound** 最多接纳 `inbound_workers + inbound_queue_size` 个事件，包括正在处理的和排队的。使用示例值时一共是 208 个。同一私聊用户的事件按接纳顺序逐个处理，同一群里同一用户的事件也一样，其他会话共用 worker 并行处理。满了以后，新事件不会处理。HTTP 返回 503，WebSocket 发回一条消息，内容都是 `{"error": "Inbound event queue overloaded"}`。
+- **主动 WebSocket** 在共享上限内按通道、群和用户限制等待数。达到 `ws_queue_size` 时，移除该会话最早的等待事件，记录 `ws.queue.full`。已开始执行的事件继续运行。`inbound_ws_max_workers` 控制反向连接的并行广播写入数。
 
 ### Inbound 网络边界
 
@@ -185,7 +187,7 @@ flowchart LR
 
 | 字段 | 示例 | 可以填什么 | 用途 |
 |---|---|---|---|
-| `napcat_account` | `"1234567890"` | 空字符串，或 5～20 位十进制数字 | 启动 NapCat 时传入的账号位置参数 |
+| `channels.qq.napcat_account` | `"1234567890"` | 空字符串，或 5～20 位十进制数字 | 启动 NapCat 时传入的账号位置参数 |
 | `mkl_threading_layer` | `"TBB"` | 空字符串，或最长 64 字符的字母、数字、点、下划线和连字符 | 设置 Bot 子进程的 `MKL_THREADING_LAYER` |
 
 `scripts/run-bot-monitor.ps1` 会在创建子进程前读取这两项，然后调用当前 `PATH` 中的 Python。解释器和依赖由你的部署环境管理。
@@ -252,7 +254,7 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 - 插件模块写 `plugins.<插件名>.<模块>`。
 - 第三方库写库自己的 logger 名。
 
-例如，`{"plugins.xiaoqing_chat": "WARNING", "core.ai": "DEBUG"}` 只显示聊天插件的警告及更严重的日志，同时打开 AI 调用参数的 DEBUG 日志。`{"websockets": "DEBUG"}` 打开 websockets 库自己的 DEBUG 日志。
+例如，`{"plugins.xiaoqing_chat": "WARNING", "core.sdk.ai": "DEBUG"}` 只显示聊天插件的警告及更严重的日志，同时打开 AI 调用参数的 DEBUG 日志。`{"websockets": "DEBUG"}` 打开 websockets 库自己的 DEBUG 日志。
 
 ### 日志行
 
@@ -283,7 +285,7 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 
 处理后的参数可能填不进原模板，例如 `%d` 要数字，参数却换成了带指纹的文本。这时日志写原模板，并在后面加上 ` <arguments do not match the format>`。库代码没有传参数时，消息原样写出。
 
-记录带异常时，后面会附上回溯，也就是出错时的调用位置。异常链上的每个异常各占一段，每段最多保留最里面的 48 个调用位置，写成 `文件:行 in 函数`。外层位置有省略时，先写 `…(+N earlier frames)`。每段最后写异常类型和状态码一类的属性，例如 `core.ai.AIRequestError (status=504)`。
+记录带异常时，后面会附上回溯，也就是出错时的调用位置。异常链上的每个异常各占一段，每段最多保留最里面的 48 个调用位置，写成 `文件:行 in 函数`。外层位置有省略时，先写 `…(+N earlier frames)`。每段最后写异常类型和状态码一类的属性，例如 `core.sdk.ai.AIRequestError (status=504)`。
 
 文件位置使用项目内、第三方包内或标准库内的相对路径，不会露出本机目录。异常消息可能包含正文或凭据，所以不会写进日志。每次最多保留 8000 个字符的回溯，超出时截断并注明多出多少个字符。
 
@@ -293,9 +295,9 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 
 | 事件 | logger 与级别 | 什么时候出现 |
 |---|---|---|
-| `process.uncaught` | `core.log`，CRITICAL | 主线程里有异常没有处理 |
-| `thread.uncaught thread=<线程名>` | `core.log`，ERROR | 其他线程里有异常没有处理 |
-| `process.unraisable` | `core.log`，ERROR | 析构函数、垃圾回收等位置的异常无法继续向外抛出 |
+| `process.uncaught` | `core.shared.log`，CRITICAL | 主线程里有异常没有处理 |
+| `thread.uncaught thread=<线程名>` | `core.shared.log`，ERROR | 其他线程里有异常没有处理 |
+| `process.unraisable` | `core.shared.log`，ERROR | 析构函数、垃圾回收等位置的异常无法继续向外抛出 |
 | `asyncio.unhandled kind=<种类> task=<任务名>` | `asyncio`，ERROR | 事件循环里有异常没人处理。`kind` 是 `task_exception`、`future_exception`、`callback_exception`、`pending_task_destroyed`、`unclosed_resource` 或 `other`。没有异常时不带 `error` |
 
 线程名或任务名不是简单标识时，不写进日志。启动或运行因异常结束时，进程入口会记一条 CRITICAL 级的 `process.failed`，然后以退出码 1 结束。
@@ -303,7 +305,7 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 磁盘已满，或日志文件被别的进程占用时，日志可能写不出去。这时 Core 在标准错误中写一行诊断，不会附上原来的日志内容。例如，Windows 上午夜轮转被挡住时会看到：
 
 ```text
-2026-11-17 00:00:03 [ERROR] [-] core.log: log.output_failed handler=file stage=rollover error=PermissionError error.at=core/log.py:700 error.errno=13 error.winerror=32
+2026-11-17 00:00:03 [ERROR] [-] core.shared.log: log.output_failed handler=file stage=rollover error=PermissionError error.at=core/shared/log.py:700 error.errno=13 error.winerror=32
 ```
 
 `handler` 是 `console` 或 `file`，`stage` 是 `write` 或 `rollover`（轮转）。同一个输出位置在同一阶段第一次失败时，马上写诊断。之后每分钟最多一行，用 `suppressed` 给出这期间省掉了几次。
@@ -314,39 +316,36 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 
 ## AI/VLM 注册表
 
-公开配置指定模型服务、候选模型和任务路由，API Key 放在密钥文件中。修改配置文件后重启小青。
+在 `config/config.json` 统一定义服务、模型和主备顺序。在 `config/secrets.json` 的 `ai.providers.<name>.api_key` 为每家服务填写密钥。手动修改文件后，重启进程加载新配置。
 
-1. **模型**（`config.ai`）：`providers` 写服务地址，`models` 给每个要用的模型起名。一个名字对应的模型设置，也叫模型 profile。
-2. **谁用哪个模型**（`config.plugins.<name>.ai.routes`）：每个插件按任务分成多条 route。你给每条 route 列出模型名，第一个是主模型，后面的依次备用。
-3. `secrets.ai.providers`：保存各家服务的 API Key。
+- `ai.providers` 保存连接设置，`ai.models` 为每个模型定义一个名称。
+- `ai.chains` 给按尝试顺序排列的模型列表起名。调整一处顺序，所有引用它的路由一起生效。
+- `plugins.<name>.ai.routes` 为插件的各项任务选择模型或主备列表。每项任务独立声明采样、超时和重试默认值。
 
-采样温度、最多输出多少 token、超时和重试次数，由每项任务的需要决定。日常聊天希望回复有变化，分流要快，所以插件已经在代码里声明了默认值。主配置通常只写模型名。确实要改某一项时，再把那条 route 写成对象。
-
-下面的例子让日常回复和后台分析先用 `gpt-terra`，再以 `deepseek-flash` 备用：
+下面的示例让聊天和记忆共用 `general`。Agent 的任务执行和分流共用 `interactive`。
 
 ```json
 {
   "ai": {
     "providers": {
-      "openai":   {"api_base": "https://api.openai.com/v1", "max_tokens_field": "max_completion_tokens"},
+      "openai": {"api_base": "https://api.openai.com/v1", "max_tokens_field": "max_completion_tokens"},
       "deepseek": {"api_base": "https://api.deepseek.com"},
-      "zhipu":    {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
+      "zhipu": {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
     },
     "models": {
-      "gpt-terra":      {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
-      "deepseek-flash": {"provider": "deepseek", "model": "deepseek-flash", "modalities": ["text"], "request_defaults": {"thinking": {"type": "disabled"}}},
-      "glm-5.2":        {"provider": "zhipu", "model": "glm-5.2", "modalities": ["text"]}
+      "gpt-terra": {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
+      "deepseek-flash": {"provider": "deepseek", "request_defaults": {"thinking": {"type": "disabled"}}},
+      "glm-5.2": {"provider": "zhipu"}
+    },
+    "chains": {
+      "general": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "interactive": ["gpt-terra", "deepseek-flash"]
     }
   },
   "plugins": {
-    "xiaoqing_chat": {
-      "ai": {
-        "routes": {
-          "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
-          "reasoning": ["gpt-terra", "deepseek-flash"]
-        }
-      }
-    }
+    "xiaoqing_chat": {"ai": {"routes": {"chat": "general", "reasoning": "general"}}},
+    "xiaoqing_memory": {"ai": {"routes": {"reasoning": "general"}}},
+    "xiaoqing_agent": {"ai": {"routes": {"agent": "interactive", "triage": "interactive"}}}
   }
 }
 ```
@@ -369,8 +368,8 @@ Provider 是提供模型接口的服务。换服务地址、代理或接口字�
 | 字段 | 类型 | 规则 |
 |---|---|---|
 | `provider` | string | `config.ai.providers` 中的名称 |
-| `model` | string | 发给上游 API 的模型名 |
-| `modalities` | string[] | 支持的输入类型。列表不能为空，可用 `text`、`image`、`audio` |
+| `model` | string | 发给上游的模型名，省略时使用当前模型的配置名 |
+| `modalities` | string[] | 默认 `["text"]`。显式配置时填写非空列表，可用 `text`、`image`、`audio` |
 | `request_defaults` | object | 每次请求这个模型都带上的附加字段，例如关闭思考。不能在这里写 `model`、`messages`、`stream`、采样参数和工具字段 |
 | `fixed_sampling` | bool，默认 `false` | 模型自己固定采样方式，不接受 `temperature` / `top_p` 时设为 `true`。Core 不会发送这两个字段 |
 
@@ -378,14 +377,16 @@ Provider 是提供模型接口的服务。换服务地址、代理或接口字�
 
 ### 插件 route
 
-route 最简单的写法是一个模型名。要安排备用模型时，按使用顺序写成列表。只有需要改调用参数时，才写成对象：
+路由可以填写单个模型名、共享链名或内联列表，例如 `["deepseek-flash", "glm-5.2"]`。共享链与模型使用不同的名称。链内直接填写互不重复的模型名，首项是主模型，后续依次备用。Core 会检查候选模型是否支持任务所需的输入类型。
+
+需要覆盖任务参数时，用对象的 `models` 字段指定同样的内容。下例只调整 `reasoning` 的单次请求超时。
 
 ```json
 {
   "routes": {
-    "triage":  "gpt-terra",
-    "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
-    "reasoning": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 20}
+    "chat": "general",
+    "reasoning": {"models": "interactive", "timeout_seconds": 20},
+    "vision": "gpt-terra"
   }
 }
 ```
@@ -394,7 +395,7 @@ route 最简单的写法是一个模型名。要安排备用模型时，按使�
 
 | 字段 | Core 默认值与范围 | 说明 |
 |---|---|---|
-| `models` | 必填，一个名字或非空列表 | 按使用顺序写主模型和备用模型 |
+| `models` | 必填 | 单个模型名、共享链名或非空模型名列表 |
 | `temperature` | 可选，`0..2` | 这条 route 的采样温度 |
 | `top_p` | 可选，`0..1` | 累积概率采样（nucleus sampling）的上限 |
 | `max_tokens` | 可选，`1..1000000` | 最多输出多少 token |
@@ -440,7 +441,7 @@ XiaoQing Chat 每次加载设置时，会把这些 route 的参数检查好，�
 
 人设、记忆和参与聊天的方式写在 `plugins/xiaoqing_chat/config/xiaoqing_config.json`。`temperature`、`top_p`、`max_tokens`、前后台超时与重试和视觉请求参数，都写在对应的 route 里。深度聊天也使用聊天 route 的采样参数，默认模型由 route 里的顺序决定。行为文件里写了这些 AI 字段或 `ai` 注册表时，加载会报错，并指出应该写在主配置的哪里。
 
-要查看实际的调用参数，在 `logging.levels` 里写 `{"core.ai": "DEBUG"}`，重启后查看 `ai.request.settings` 日志。它会记录选用的 route、模型 profile、采样值、输出 token 上限、单次请求超时、重试次数和间隔。日志只记录这些调用参数，不记录密钥和消息正文。
+要查看实际的调用参数，在 `logging.levels` 里写 `{"core.sdk.ai": "DEBUG"}`，重启后查看 `ai.request.settings` 日志。它会记录选用的 route、模型 profile、采样值、输出 token 上限、单次请求超时、重试次数和间隔。日志只记录这些调用参数，不记录密钥和消息正文。
 
 ### Provider secret
 
@@ -504,7 +505,7 @@ context.get_settings_snapshot()
 
 ### 只属于这个部署的设置
 
-群号、QQ 号、服务器地址和本机路径因部署而异，写在 `config/config.json` 里，凭据写在 `config/secrets.json` 里。`plugin.json`、插件目录和小青的行为文件随仓库发布，不写真实部署信息。部署机上的这些文件应与仓库版本一致。
+群号、用户标识、服务器地址和本机路径因部署而异，写在 `config/config.json` 里，凭据写在 `config/secrets.json` 里。`plugin.json`、插件目录和小青的行为文件随仓库发布，不写真实部署信息。部署机上的这些文件应与仓库版本一致。
 
 | 路径 | 什么时候写 |
 |---|---|
@@ -568,7 +569,7 @@ python .githooks/check_private.py --all
 
 | 路径 | 示例 | 说明 |
 |---|---|---|
-| `plugins.smalltalk_provider` | `"xiaoqing_chat"` | 没有其他功能处理普通消息时，Dispatcher 使用哪个闲聊 provider。可选 `smalltalk` 或 `xiaoqing_chat`，不写时使用 `smalltalk` |
+| `plugins.smalltalk_provider` | `"xiaoqing_chat"` | 指定已加载的闲聊插件 ID。省略时使用 `default_chat` 提供方。指定的插件不可用时普通消息保持静默 |
 
 ### Chat 与 Pendo
 
@@ -583,7 +584,7 @@ Chat 的额度用来限制用户每天成功调用多少次。Pendo 的设置用
 | `plugins.pendo.web_port` | `12001` | Web 监听端口，范围 `1..65535` |
 | `plugins.pendo.web_session_cookie_secure` | `false` | 是否给浏览器会话 Cookie 加上 Secure（浏览器只在安全连接中发送）。用 HTTPS 部署时设为 `true` |
 | `plugins.pendo.web_demo_enabled` | `false` | 是否启用 Web Demo 空间 |
-| `plugins.pendo.ai.routes.parse` | 模型名列表 | 把自然语言解析成日程、待办等结构化内容时使用的模型 |
+| `plugins.pendo.ai.routes.parse` | 模型名、链名或列表 | 把自然语言解析成日程、待办等结构化内容时使用的模型 |
 
 Pendo 把五个 Web 字段作为一组检查，通过后用新 revision 一次换上，不会混用新旧值。`web_host` 或 `web_port` 变化时，会停止插件自己启动的 Web Server，再用新地址启动。
 
@@ -677,7 +678,7 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
 
 | 路径 | 默认 | 说明 |
 |---|---|---|
-| `plugins.xiaoqing_companion.default_on` | `[]` | 默认打开哪些账本，写成 `u<QQ号>` / `g<群号>`，只写在本机配置里。用户自己设过开关的，以用户的设置为准。范围写错时，会记一条 `config.default_on_invalid` 警告 |
+| `plugins.xiaoqing_companion.default_on` | `[]` | 默认打开哪些账本，使用私聊或群聊范围，例如 `u-2-qq-gezdg` / `g-2-qq-gq2tm`，只写在本机配置里。用户自己设过开关的，以用户的设置为准。范围写错时，会记一条 `config.default_on_invalid` 警告 |
 | `plugins.xiaoqing_companion.max_inbox_offers` | `30` | 一本账里最多留几条还没说的素材。满了以后，去掉排在最后的那条 |
 | `plugins.xiaoqing_companion.max_offers_per_source_per_day` | `10` | 最近 24 小时内，同一个插件最多给同一本账放几条素材。已经说出的和还没说的都算 |
 
@@ -692,8 +693,8 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
   "plugins": {
     "xiaoqing_chat": {
       "schedules": {
-        "xiaoqing_chat.proactive": {"group_ids": [987654321]},
-        "xiaoqing_chat.urgent_proactive": {"group_ids": [987654321]}
+        "xiaoqing_chat.proactive": {"group_ids": ["qq:987654321"]},
+        "xiaoqing_chat.urgent_proactive": {"group_ids": ["qq:987654321"]}
       }
     }
   }
@@ -723,21 +724,21 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
 | `plugins.apod.offer_scopes` | `[]` | 每天 13:30 的定时任务抓到图片后，把图和本地缓存放进哪些账本。手动使用 `/apod` 时不放 |
 | `plugins.twitter.offer_scopes` | `[]` | 每轮抓到新图后，把最新一张图和本地缓存放进哪些账本。每本账每天最多放一张 |
 
-账本范围写成 `u<QQ号>` / `g<群号>`，只写在本机配置里。范围写错时，账本不收素材，并记一条 `companion.offer_rejected` 警告。
+账本范围使用私聊或群聊范围，例如 `u-2-qq-gezdg` / `g-2-qq-gq2tm`，只写在本机配置里。范围写错时，账本不收素材，并记一条 `companion.offer_rejected` 警告。
 
 ### QingSSH
 
-QQ 按时间或消息长度合并输出，并为结束摘要预留一个发送名额。正文超过开头字符预算或耗尽普通消息名额时，摘要会报告截断和归档结果。
+按时间或消息长度合并输出，并为结束摘要预留一个发送名额。正文超过开头字符预算或耗尽普通消息名额时，摘要会报告截断和归档结果。
 
-远端命令经常超时、QQ 消息太长或发送太快时，调整 `plugins.qingssh` 里的公开设置。想保留更多完整输出时，再改归档上限。
+远端命令经常超时、消息太长或发送太快时，调整 `plugins.qingssh` 里的公开设置。想保留更多完整输出时，再改归档上限。
 
 | 要调整什么 | 字段和示例值 | 作用 |
 |---|---|---|
 | 命令 | `command_timeout_seconds=30` | 一条远端命令最多运行多少秒。`0` 表示不限时，由管理员主动停止 |
-| QQ action | `qq_max_actions=6` | 一次结果最多发几条 QQ 消息（action） |
-| QQ 文本 | `qq_max_text_chars=10000`、`qq_max_message_chars=1800` | 一次结果的总字数上限，以及每条消息的字数上限 |
-| 首尾预览 | `qq_head_chars=6000`、`qq_tail_chars=2000` | 输出太长时，开头和结尾各最多预览多少字符 |
-| 投递 | `qq_send_interval_seconds=0.35`、`qq_send_timeout_seconds=5` | 两条 QQ 消息间隔几秒，以及每次发送最多等几秒 |
+| 消息条数 | `delivery_max_actions=6` | 一次结果最多发几条消息（action） |
+| 文本 | `delivery_max_text_chars=10000`、`delivery_max_message_chars=1800` | 一次结果的总字数上限，以及每条消息的字数上限 |
+| 首尾预览 | `delivery_head_chars=6000`、`delivery_tail_chars=2000` | 输出太长时，开头和结尾各最多预览多少字符 |
+| 投递 | `delivery_send_interval_seconds=0.35`、`delivery_send_timeout_seconds=5` | 两条消息间隔几秒，以及每次发送最多等几秒 |
 | 归档 | `archive_max_bytes=67108864`、`archive_tail_bytes=1048576`、`archive_retention_files=20` | 每份归档最大多少字节、超出时保留结尾多少字节，以及最多保留几份 |
 
 还有一些数据保存在别处。备份时，下面这些都要包括：
@@ -767,7 +768,7 @@ QQ 按时间或消息长度合并输出，并为结束摘要预留一个发送�
 | 队列 | `max_parallel_jobs=2`、`per_session_queue_limit=10` | 全局最多同时运行几个任务，每个会话最多排队几个任务 |
 | 进程 | `spawn_timeout_seconds=30`、`job_timeout_seconds=3600` | 最多等待 CLI 启动多少秒，以及一个任务最多运行多少秒 |
 | 输出 | `max_stdout_bytes`、`max_stderr_bytes`、`max_json_line_bytes`、`max_final_output_bytes` | stdout、stderr、一行 JSONL 和最终结果各最多多少字节 |
-| QQ | `max_qq_text_chars=60000`、`max_qq_images=10` | QQ 文本最多多少字符，以及最多发送几张图片 |
+| 投递 | `max_delivery_text_chars=60000`、`max_delivery_images=10` | 文本最多多少字符，以及最多发送几张图片 |
 | 扫描任务生成的文件 | `artifact_scan_max_entries=5000`、`artifact_scan_max_depth=8` | 最多检查多少个项目，以及最多进入几层目录 |
 | 图片 | `max_image_artifacts`、`max_image_bytes`、`max_image_total_bytes`、`max_image_pixels`、`max_image_frames` | 图片数量、单张和总字节数、解码后的像素数和帧数上限 |
 | 沙箱（执行环境限制） | `sandbox="workspace-write"` | 可选 `read-only`、`workspace-write`、`danger-full-access` |
@@ -799,9 +800,9 @@ Core 使用这些顶层字段：
 
 | 字段 | 用途 |
 |---|---|
-| `inbound_token` | HTTP/WS Inbound 的 Bearer token |
-| `onebot_token` | 主动 WebSocket 与 HTTP Action 的 Bearer token |
-| `admin_user_ids` | Bot 管理员的 QQ 列表 |
+| `channels.qq.inbound_token` | HTTP/WS Inbound 的 Bearer token |
+| `channels.qq.onebot_token` | 主动 WebSocket 与 HTTP Action 的 Bearer token |
+| `admin_user_ids` | Bot 管理员的完整账号列表 |
 | `ai.providers.<name>.api_key` | AI Provider 的 API Key |
 | `plugins.<name>` | 插件的私有凭据 |
 
@@ -809,7 +810,7 @@ Core 使用这些顶层字段：
 
 - 启用 Inbound 监听时，`inbound_token` 要使用高熵字符串，也就是足够长的随机值，且不能为空。
 - `onebot_token` 要和 OneBot 中设置的 token 一致。双方约定匿名连接时，两边都留空。
-- `admin_user_ids` 使用正整数 QQ 列表，例如 `[123456789]`。列表格式不正确时，Core 会清空整个管理员名单。
+- `admin_user_ids` 使用完整主账号列表，例如 `["qq:123456789", "telegram:987654321"]`。Core 按认领后的主身份核对管理员权限。手工编辑时应保留正确的通道名和账号格式。
 
 示例 secrets 里有这些插件字段：
 
@@ -834,9 +835,9 @@ QingSSH 的 `/ssh add` 会把密码写进自己的 secret 命名空间，删除�
 管理员可以私聊更新现有密钥。手工修改配置或插件文件后重启服务。`/reload` 会提示重启。
 ### 更换已有密钥
 
-只换一项已有密钥时，可以在 QQ 私聊中完成，不用编辑文件。下面以 Flickr API Key 为例：
+只换一项已有密钥时，可以在私聊中完成，不用编辑文件。下面以 Flickr API Key 为例：
 
-1. 用管理员 QQ 私聊小青，查看已有字段。目录只显示字段名，单项值会打码：
+1. 用管理员私聊小青，查看已有字段。目录只显示字段名，单项值会打码：
 
    ```text
    /get_secret plugins.flickr
@@ -855,7 +856,7 @@ QingSSH 的 `/ssh add` 会把密码写进自己的 secret 命名空间，删除�
 `/set_secret` 只能修改已经存在的路径。路径不存在时，小青会回复 `❌ 配置路径不存在`。要新增字段，使用下面替换 `secrets.json` 的步骤。磁盘上的 secrets 已被其他程序改过时，这次写入会被拒绝，先核对并确认外部改动，再重试命令。
 
 > [!WARNING]
-> `/set_secret` 会先按 JSON 判断值的类型。`123456` 会保存为数字，`"123456"` 才是字符串。token 写成数字后会失效。修改管理员时必须传入完整列表，例如 `/set_secret admin_user_ids [123456789]`。列表格式错误会让所有管理员失去权限。
+> `/set_secret` 会先按 JSON 判断值的类型。`123456` 会保存为数字，`"123456"` 才是字符串。token 写成数字后会失效。修改管理员时必须传入完整列表，例如 `/set_secret admin_user_ids ["qq:123456789"]`。命令会在写入前核对账号和通道，校验失败时保留原配置。
 
 > [!WARNING]
 > 更换 `inbound_token` 或 `onebot_token` 时，在维护窗口同步更新小青和 OneBot，重启后验证连接。见[生效矩阵](#生效矩阵)。
@@ -875,7 +876,7 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 
 上线前，逐项确认：
 
-- `bot_name`、命令前缀和默认群符合实际使用的 QQ 场景。
+- `bot_name`、命令前缀和默认群符合已启用的消息通道。
 - `inbound_token` 是高熵随机值。
 - Inbound Listener 只绑定 loopback 或受控的代理网络。
 - 反向代理已配置 TLS、允许的来源和速率限制。
@@ -896,3 +897,109 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 - 首次部署：[快速开始](01-getting-started.md)
 - 插件字段：[插件使用手册](09-plugins.md)
 - 网络与消息路径：[消息处理流程](08-message-flow.md)
+
+## QQ、Telegram 与自定义通道
+
+`channels` 的键是实例名。名称由 1 到 32 个小写英文字母、数字、下划线或连字符组成，以字母或数字开头。`type` 指定协议。两个 Telegram 机器人使用不同的实例名和凭据。所有跨通道配置统一使用 `<channel_id>:<peer_id>`。
+
+单通道和多通道都在配置与密钥文件的 `channels.<channel_id>` 下填写同名条目。示例启用 `qq`。可从 `_example_channels` 复制所需条目到 `channels`，删除未启用的通道。每个监听器使用独立端口。下面的例子同时启用 QQ 和 Telegram。
+
+```json
+{
+  "channels": {
+    "qq": {
+      "type": "onebot",
+      "enable_ws_client": false,
+      "enable_inbound_server": true,
+      "onebot_http_base": "http://127.0.0.1:11001",
+      "inbound_http_base": "http://127.0.0.1:12000",
+      "default_group_ids": ["123456789"]
+    },
+    "telegram": {
+      "type": "telegram",
+      "mode": "polling",
+      "poll_timeout_seconds": 30,
+      "default_group_ids": ["-1001234567890"]
+    }
+  }
+}
+```
+
+在 `secrets.json` 中填入对应的凭据。
+
+```json
+{
+  "channels": {
+    "qq": {
+      "onebot_token": "",
+      "inbound_token": "replace-with-private-qq-token"
+    },
+    "telegram": {
+      "bot_token": "replace-with-botfather-token"
+    }
+  }
+}
+```
+
+通过 BotFather 创建机器人并取得令牌。启动后私聊机器人发送 `/help`。群内可使用 `/help@机器人用户名`。轮询使用出站 HTTPS；切换回轮询前先调用 Telegram 的 `deleteWebhook`。Webhook 模式下设置 `mode: "webhook"`、`webhook_listen: "http://127.0.0.1:12004"`，在通道密钥中设置 `webhook_secret_token`。用 HTTPS 反向代理暴露 `/event`，通过 Telegram 的 `setWebhook` 注册该地址和相同的 `secret_token`。可选 `api_base` 及 `proxy` 分别指定 Bot API 服务和代理。私聊过机器人的用户可接收私信。详见 [Telegram Bot API](https://core.telegram.org/bots/api)。
+
+通道内的 `default_group_ids` 使用平台原始群号。任务的 `group_ids` 可以混用 `qq:123456789` 和 `telegram:-1001234567890`。顶层 `admin_user_ids` 用相同的格式填写用户标识。通道密钥中的 `admin_user_ids` 使用该通道的原始用户标识。
+
+### Generic HTTP 与 WebSocket
+
+在两份文件中把 `_example_channels.bridge` 复制到 `channels.bridge`，替换 `inbound_token`。示例的 `listen` 是 `http://127.0.0.1:12003`。WebSocket 客户端连接 `/ws`，用 `echo` 确认出站动作。HTTP 客户端通过 `POST /event` 上报事件。仅用 HTTP 收发时，配置 `action_url` 和独立的 `outbound_token`。默认回执超时为 10 秒。详见[事件与回执示例](02-architecture.md)。
+
+队列满或入口停收时，HTTP 返回 503。WebSocket 返回 `{"accepted":false,"message_id":"m1","retryable":true}`，其中 `message_id` 沿用入站编号。客户端可以稍后用原编号重试。`retryable:false` 表示处理结果需要核对。连接仍可接收出站动作的 `echo` 回执。
+
+### 绑定同一人的账号
+
+1. 在主账号私聊中发送 `/link`，取得 10 分钟有效的一次性认领码。
+2. 在副账号私聊中发送 `/link <code>`。Core 列出副账号在近期聊天、待写记忆、论文反馈、长期记忆、主动素材账本、Agent、个人定时任务、Pendo、论文库和 QingPet 中的已有数据。核对各项数量后，用 `/link <code> --merge` 确认迁移。主账号已有设置优先。同群两端各有宠物时，本次绑定整体回滚，双方资产和认领码保留。 核对范围还包括 Life 视频任务、小聊问答、个人色库和 Chat 当日额度。
+3. `/link status` 显示当前账号、主账号和已绑定账号。绑定立即共享主账号的全部权限，包括管理员命令、SSH、Shell 和 Agent 审批。
+4. 在任一端执行 `/pendo web token`，登录码发回该私聊。Web 和 Bot 共享记忆、账本、Agent 和 Pendo 空间。副账号执行 `/unlink` 后恢复独立身份，合并过的数据和任务留在主账号。
+
+部署者也可在顶层设置 `"identity_links": {"telegram:987654321": "qq:123456"}`。静态授权通过配置管理。配置示例中的 `_example_identity_links` 仅供复制。
+
+副账号已有个人数据或定时任务时，静态映射会阻止启动。先移除该映射，再用认领码核对数量并显式合并。双方的待重试遗忘、来源账号的未结回执、运行中的视频任务或归属存储异常都会阻止认领。小聊问答在容量内去重合并，同名异色会中止合并。视频任务按会话和发起人保留最近记录。聊天命令和服务共用主账号的当日额度。已迁移数据在解绑后保留在主账号。
+
+绑定事务通过 SQLite 回滚日志协调身份库、Pendo 和 QingPet。`data/identity.recovery` 保存待恢复的文件和备份信息。进程中断后，启动时根据提交状态恢复或保留变更，完成后移除恢复文件。请限制数据目录的访问权限。
+
+签发认领码的账号接收全部个人定时推送，包括 Agent 任务结果、Pendo 提醒、周期简报和主动私聊。例如在 QQ 签发认领码，Telegram 绑定后从 Telegram 创建的日程也会提醒到 QQ。主通道离线时，各任务按自己的投递失败规则处理。两个账号在同一周期都有投递记录时，Pendo 优先保留已送达状态，否则保留主账号进度。正在发送的提醒或冲突周期占有有效租约时，等结算后再绑定。
+
+各端共享私聊记忆与活跃节律。即时回复和用户请求的视频回话使用请求端，视频回话发送前复核绑定。任一端私聊执行 `/xc reset` 都会清理共同的私聊范围。群任务按指定通道和群地址发送。 视频回话在起草前后和最终确认时校验原端归属，失效的请求会被清理。
+
+### 地址格式和已有实例升级
+
+账号使用 `channel_id:peer_id`。例如 `qq:123` 和 `telegram:123` 属于两个独立账号。`/link` 可以将账号归到同一主身份。私聊记忆、个人任务和权限按主身份读取，回复按实际收件通道投递。通道内的原始编号保留字符串内容，消息 ID 和外部服务账号各自独立。
+
+`core.sdk.address.format_scope` 生成完整范围键。`u` 表示私聊，`g` 表示群聊。其余三段依次是通道名长度、通道名和原始编号 UTF-8 字节的小写 Base32 编码（省略填充）。在项目根目录执行以下命令可以取得范围键。`/channel groups` 也会在支持群管理的通道列出群范围键。
+
+```bash
+python -c "from core.sdk.address import format_scope; print(format_scope('qq', 'private', '123'))"
+```
+
+新实例首次启动时会在空数据目录写入 `.address-format`。已有数据的实例先停止机器人、监控和所有写入进程，再使用与新代码配套的 Python 环境从源码目录执行以下命令。`--root` 指向包含 `config` 和 `logs` 的运行目录，数据目录取自 `data_root`。`--legacy-channel qq` 指定历史裸编号的来源实例。两个输出目录分别使用同一磁盘上尚未创建的独立路径。
+
+```bash
+python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
+python scripts/migrate_addresses.py --root . --legacy-channel qq --apply --output work/backups/addresses
+python scripts/migrate_addresses.py --root . --verify
+```
+
+演练在 `candidate` 中转换配置、数据和应用日志。历史顶层 OneBot 设置和令牌一起归入 `channels.<legacy-channel>`。同名取值冲突或缺少必需凭据时，脚本停止切换。切换前检查地址冲突、SQLite 完整性、未决投递和源文件指纹。`--apply` 保留 `original` 下的原始目录、`sqlite` 中含已提交 WAL 的数据库快照和 `state.json`。输出含密钥和私有数据，仅供受信任的运维人员访问。正文、外部进程日志和历史备份保留原义。Pendo Widget 的签名包含旧身份，切换后需要重新签发。QingPet 支持从版本 7 或 8 离线升级到 9。脚本遇到无法核对的结算记录时会在切换前停止。
+
+已带 `data/.address-format` 标记的旧版本可用 `--repair` 离线修复 `state.json` 视频任务、`watch_requests.json` 及其备份、聊天回执的归属与请求端、重复的 Chat 额度。校验同时检查回执结构和 QingPet 账本引用。停止写入后，使用同盘的两个全新目录分别演练和切换。回滚时指定切换目录 `work/backups/repair-apply`。恢复失败会保留 `.address-migration.lock`。此时保持停写，核对 `state.json` 中的指纹以及 `original`、`candidate` 和运行目录。
+
+```bash
+python scripts/migrate_addresses.py --root . --legacy-channel qq --repair --dry-run --output work/backups/repair-review
+python scripts/migrate_addresses.py --root . --legacy-channel qq --repair --apply --output work/backups/repair-apply
+python scripts/migrate_addresses.py --root . --verify
+```
+
+若 Codex 默认目录已经丢失且与唯一的允许目录相同，可在演练和切换命令中加上 `--relocate-missing-codex-workspace`。脚本会新建空的 `<data_root>/codex/workspaces`，并同步配置中的两个路径与会话记录。旧目录中的工作文件需要另从备份恢复。
+
+核对结果后再启动服务。已迁移的实例重复执行 `--apply` 时只做验证。需要撤回时，在恢复写入前执行以下命令并使用原版本程序。指纹变化会阻止自动覆盖。意外中断后若运行目录仍有 `.address-migration.lock`，先根据锁内路径核对备份和三个目录，恢复同一版本后再解除锁。
+
+```bash
+python scripts/migrate_addresses.py --root . --rollback --output work/backups/addresses
+```

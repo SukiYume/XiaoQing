@@ -21,11 +21,12 @@ from pathlib import Path
 from typing import Any, TypedDict, TypeVar, cast
 from weakref import WeakValueDictionary
 
-from core.args import parse_int
-from core.lifecycle import DeferredCancellation, await_owned_task
-from core.log import LogEvent
-from core.plugin_base import atomic_write_text
-from core.public_errors import public_error_message
+from core.sdk.address import channel_name, format_scope, parse_scope
+from core.sdk.args import parse_int
+from core.sdk.plugin_base import atomic_write_text
+from core.sdk.public_errors import public_error_message
+from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.log import LogEvent
 
 from .config import (
     COMMAND_TIMEOUT,
@@ -52,8 +53,7 @@ except ImportError:
 
 log                                              = logging.getLogger(__name__)
 _CURRENT_REQUEST_CONTEXT: ContextVar[Any | None] = ContextVar(
-    "qingssh_current_request_context",
-    default=None,
+    "qingssh_current_request_context", default=None
 )
 
 _SSH_OPTIONS_WITH_ARG = {
@@ -159,10 +159,7 @@ def _open_sftp_bounded(client: Any) -> Any:
 
 
 async def _finish_blocking_call(
-    function: Callable[..., _T],
-    /,
-    *args: Any,
-    **kwargs: Any,
+    function: Callable[..., _T], /, *args: Any, **kwargs: Any
 ) -> tuple[_T, bool]:
     """即使调用方被取消也等阻塞写操作结束，并返回是否收到过取消请求。"""
 
@@ -294,11 +291,7 @@ def _parse_proxyjump_command(proxycommand: str) -> dict[str, Any] | None:
     if not jump_host or jump_user == "":
         return None
 
-    return {
-        "jump_host": jump_host,
-        "jump_user": jump_user,
-        "jump_port": jump_port,
-    }
+    return {"jump_host": jump_host, "jump_user": jump_user, "jump_port": jump_port}
 
 
 def _parse_proxyjump_spec(proxyjump: str) -> dict[str, Any] | None:
@@ -346,11 +339,7 @@ def _parse_proxyjump_spec(proxyjump: str) -> dict[str, Any] | None:
 
     if not jump_host:
         return None
-    return {
-        "jump_host": jump_host,
-        "jump_user": jump_user,
-        "jump_port": jump_port,
-    }
+    return {"jump_host": jump_host, "jump_user": jump_user, "jump_port": jump_port}
 
 
 def _open_command_channel(transport: Any, command: str, cancelled: threading.Event) -> Any:
@@ -464,9 +453,7 @@ class SSHManager:
             )
         payload = json.dumps(snapshot, ensure_ascii=False, indent=4)
         _, cancellation_requested = await _finish_blocking_call(
-            atomic_write_text,
-            self.servers_file,
-            payload,
+            atomic_write_text, self.servers_file, payload
         )
         return cancellation_requested
 
@@ -517,9 +504,7 @@ class SSHManager:
                     password_ref = f"passwords.{uuid.uuid4().hex}"
                     created_refs.append(password_ref)
                     _, cancellation_requested = await _finish_blocking_call(
-                        set_secret,
-                        password_ref,
-                        password,
+                        set_secret, password_ref, password
                     )
                     if cancellation_requested:
                         raise asyncio.CancelledError
@@ -618,8 +603,7 @@ class SSHManager:
         return None
 
     def _build_imported_server(
-        self,
-        host_name: str,
+        self, host_name: str
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """把一个 OpenSSH Host 条目转换为插件持久化格式。"""
 
@@ -730,9 +714,7 @@ class SSHManager:
                     password_ref = f"passwords.{uuid.uuid4().hex}"
                     created_refs.append(password_ref)
                     _, secret_cancelled = await _finish_blocking_call(
-                        set_secret,
-                        password_ref,
-                        password,
+                        set_secret, password_ref, password
                     )
                     if secret_cancelled:
                         raise asyncio.CancelledError
@@ -786,7 +768,7 @@ class SSHManager:
                 log.error(LogEvent("secret_delete.failed", error=exc))
         for key in list(self.connections):
             if self.parse_connection_key(key)[2] == name:
-                self._disconnect_key(key, send_interrupt=True)
+                self.disconnect_key(key, send_interrupt=True)
         if cancellation_requested:
             raise asyncio.CancelledError
         return True
@@ -808,12 +790,19 @@ class SSHManager:
     def build_connection_key(user_id: object, group_id: object | None, name: str) -> str:
         """生成 ``用户:群:服务器`` 隔离键。"""
 
+        user_id = format_scope(channel_name(), "private", str(user_id))
+        if group_id is not None:
+            group_id = format_scope(channel_name(), "group", str(group_id))
         return f"{user_id}:{group_id}:{name}"
 
     @staticmethod
     def parse_connection_key(key: str) -> tuple[str, str | None, str]:
         user_id, group_id, name = key.split(":", 2)
-        return user_id, None if group_id == "None" else group_id, name
+        return (
+            parse_scope(user_id).target_id,
+            None if group_id == "None" else parse_scope(group_id).target_id,
+            name,
+        )
 
     def _close_channel(self, channel: Any, send_interrupt: bool = False) -> bool:
         if channel is None:
@@ -827,7 +816,7 @@ class SSHManager:
 
         return _close_resource(channel)
 
-    def _disconnect_key(self, key: str, *, send_interrupt: bool) -> bool:
+    def disconnect_key(self, key: str, *, send_interrupt: bool = True) -> bool:
         active  = self.active_channels.pop(key, None)
         channel = active["channel"] if active else None
         if channel is not None:
@@ -851,10 +840,7 @@ class SSHManager:
         return max(1, configured)
 
     def resolve_server(
-        self,
-        name: str,
-        *,
-        username_override: str | None = None,
+        self, name: str, *, username_override: str | None = None
     ) -> dict[str, Any] | None:
         """解析已保存配置；找不到时再回退到显式声明的 OpenSSH Host，并套用用户名覆盖。"""
 
@@ -937,11 +923,7 @@ class SSHManager:
                 raise SSHConfigurationError("密码凭据读取失败") from exc
             if not isinstance(password, str) or not password:
                 raise SSHConfigurationError("密码凭据不存在或为空")
-            connect_kwargs.update(
-                password      = password,
-                allow_agent   = False,
-                look_for_keys = False,
-            )
+            connect_kwargs.update(password=password, allow_agent=False, look_for_keys=False)
         elif auth_type == "agent":
             connect_kwargs["allow_agent"]   = True
             connect_kwargs["look_for_keys"] = True
@@ -993,8 +975,7 @@ class SSHManager:
 
         jump = self._new_client(cleanup, known_hosts_path)
         await asyncio.wait_for(
-            _owned_blocking_call(jump.connect, **jump_kwargs),
-            timeout=CONNECT_TIMEOUT + 5,
+            _owned_blocking_call(jump.connect, **jump_kwargs), timeout=CONNECT_TIMEOUT + 5
         )
         transport = jump.get_transport()
         if transport is None:
@@ -1002,17 +983,14 @@ class SSHManager:
 
         def create_proxy_socket() -> None:
             sock = transport.open_channel(
-                "direct-tcpip",
-                (server["host"], server["port"]),
-                ("0.0.0.0", 0),
+                "direct-tcpip", (server["host"], server["port"]), ("0.0.0.0", 0)
             )
 
             cleanup.callback(_close_resource, sock)
             connect_kwargs["sock"] = sock
 
         await asyncio.wait_for(
-            _owned_blocking_call(create_proxy_socket),
-            timeout=CONNECT_TIMEOUT + 5,
+            _owned_blocking_call(create_proxy_socket), timeout=CONNECT_TIMEOUT + 5
         )
         client._jump_client = jump
         log.info(LogEvent("jump_connect", status="success", payload=jump_host_name))
@@ -1048,11 +1026,7 @@ class SSHManager:
         return self._unexpected_error_message(exc, component="qingssh.connect")
 
     async def _connect_resolved_server(
-        self,
-        *,
-        key: str,
-        name: str,
-        server: dict[str, Any],
+        self, *, key: str, name: str, server: dict[str, Any]
     ) -> tuple[bool, str]:
         cleanup     = ExitStack()
         audit_value = self._connection_audit_value(name, server)
@@ -1061,16 +1035,11 @@ class SSHManager:
             client           = self._new_client(cleanup, known_hosts_path)
             connect_kwargs   = self._target_connect_kwargs(server)
             await self._configure_proxy_jump(
-                server,
-                connect_kwargs,
-                client,
-                cleanup,
-                known_hosts_path=known_hosts_path,
+                server, connect_kwargs, client, cleanup, known_hosts_path=known_hosts_path
             )
             log.info(LogEvent("connect", status="started", payload=audit_value))
             await asyncio.wait_for(
-                _owned_blocking_call(client.connect, **connect_kwargs),
-                timeout=CONNECT_TIMEOUT + 5,
+                _owned_blocking_call(client.connect, **connect_kwargs), timeout=CONNECT_TIMEOUT + 5
             )
             previous = self.connections.pop(key, None)
             if previous is not None and previous is not client:
@@ -1080,10 +1049,7 @@ class SSHManager:
             log.info(LogEvent("connect", status="success", payload=audit_value))
             return True, f"✅ 成功连接到 {name} ({server['host']})"
         except UnsupportedProxyCommand:
-            return (
-                False,
-                "❌ 仅支持单跳 ProxyJump 或安全的 ssh -W ProxyCommand，请检查 SSH 配置",
-            )
+            return (False, "❌ 仅支持单跳 ProxyJump 或安全的 ssh -W ProxyCommand，请检查 SSH 配置")
         except SSHConfigurationError as exc:
             return False, f"❌ 服务器配置无效: {exc}"
         except paramiko.AuthenticationException as exc:
@@ -1102,11 +1068,7 @@ class SSHManager:
             cleanup.close()
 
     async def connect(
-        self,
-        user_id: str,
-        group_id: str | None,
-        name: str,
-        username_override: str | None = None,
+        self, user_id: str, group_id: str | None, name: str, username_override: str | None = None
     ) -> tuple[bool, str]:
         """解析配置、预留容量并原子安装一个隔离的 SSH 客户端。"""
 
@@ -1133,7 +1095,7 @@ class SSHManager:
     def disconnect(self, user_id: str, group_id: str | None, name: str) -> bool:
         """断开连接（用户+群隔离）"""
         key = self.build_connection_key(user_id, group_id, name)
-        return self._disconnect_key(key, send_interrupt=True)
+        return self.disconnect_key(key, send_interrupt=True)
 
     def is_connected(self, user_id: str, group_id: str | None, name: str) -> bool:
         """检查是否已连接（用户+群隔离）"""
@@ -1151,7 +1113,7 @@ class SSHManager:
         except Exception:
             active = False
         if not active:
-            self._disconnect_key(key, send_interrupt=False)
+            self.disconnect_key(key, send_interrupt=False)
             return None
         return client
 
@@ -1163,9 +1125,9 @@ class SSHManager:
             try:
                 user_id, group_id, server_name = self.parse_connection_key(key)
             except ValueError:
-                self._disconnect_key(key, send_interrupt=False)
+                self.disconnect_key(key, send_interrupt=False)
                 continue
-            if not self.is_connected(user_id, group_id, server_name):
+            if self._connected_client(key) is None:
                 continue
             active_list.append(
                 {"user_id": user_id, "group_id": group_id, "server_name": server_name}
@@ -1175,10 +1137,7 @@ class SSHManager:
     # ──────────────────── 远端命令执行与终止 ────────────────────
 
     async def stop_command(
-        self,
-        user_id: str,
-        group_id: str | None,
-        name: str,
+        self, user_id: str, group_id: str | None, name: str
     ) -> CommandTerminationResult:
         """
         停止指定服务器上正在运行的命令（用户+群隔离）
@@ -1206,11 +1165,7 @@ class SSHManager:
             if stale is not None and getattr(stale, "closed", False) is not True:
                 _close_resource(stale)
         if captured is None or (expected is not None and expected is not captured):
-            return CommandTerminationResult(
-                found            = False,
-                local_cleaned    = True,
-                remote_confirmed = False,
-            )
+            return CommandTerminationResult(found=False, local_cleaned=True, remote_confirmed=False)
         channel           = captured["channel"]
         pid               = captured["remote_pid"]
         remote_pid        = pid if type(pid) is int and pid > 0 else None
@@ -1242,8 +1197,7 @@ class SSHManager:
                     )
                     try:
                         await asyncio.wait_for(
-                            asyncio.to_thread(client.exec_command, command),
-                            timeout=5,
+                            asyncio.to_thread(client.exec_command, command), timeout=5
                         )
                     except Exception as exc:
                         errors.append(f"{signal_name} error_type={type(exc).__name__}")
@@ -1305,8 +1259,7 @@ class SSHManager:
             return int(EXIT_CODE_TIMEOUT)
         except asyncio.CancelledError:
             cleanup = asyncio.create_task(
-                self._terminate_active_command(key, record),
-                name="qingssh-remote-command-cleanup",
+                self._terminate_active_command(key, record), name="qingssh-remote-command-cleanup"
             )
             try:
                 # 重复取消也不能打断远端收尾；下面的 raise 重新抛出原取消。
@@ -1316,11 +1269,7 @@ class SSHManager:
             raise
 
     async def _execute_command_stream_impl(
-        self,
-        key: str,
-        record: _ActiveCommand,
-        command: str,
-        output_callback: OutputCallback,
+        self, key: str, record: _ActiveCommand, command: str, output_callback: OutputCallback
     ) -> int:
         client = self._connected_client(key)
         if client is None:
@@ -1417,11 +1366,7 @@ class SSHManager:
             raise
         except Exception as exc:
             await output_callback(
-                "\n❌ "
-                + self._unexpected_error_message(
-                    exc,
-                    component="qingssh.execute_stream",
-                )
+                "\n❌ " + self._unexpected_error_message(exc, component="qingssh.execute_stream")
             )
             log.error(LogEvent("execute_stream", status="failed", payload=command, error=exc))
             return int(EXIT_CODE_ERROR)
@@ -1455,10 +1400,7 @@ class SSHManager:
                 return False, output
             return True, output
         except Exception as exc:
-            return False, self._unexpected_error_message(
-                exc,
-                component="qingssh.execute",
-            )
+            return False, self._unexpected_error_message(exc, component="qingssh.execute")
 
     def list_server_summaries(self) -> list[dict[str, Any]]:
         """返回不含认证材料的服务器摘要，供 agent 选择目标。"""
@@ -1477,11 +1419,7 @@ class SSHManager:
         return summaries
 
     def start_service_command(
-        self,
-        name: str,
-        command: str,
-        *,
-        timeout: float,
+        self, name: str, command: str, *, timeout: float
     ) -> asyncio.Task[dict[str, Any]]:
         """在后台启动一次性命令并交回 Task；插件串行执行通道不必等远端命令结束。"""
 
@@ -1513,12 +1451,7 @@ class SSHManager:
             if not connected:
                 return {"ok": False, "exit_code": None, "output": message, "timed_out": False}
             exit_code = await self.execute_command_stream(
-                owner,
-                None,
-                name,
-                command,
-                collector,
-                timeout=timeout,
+                owner, None, name, command, collector, timeout=timeout
             )
             return {
                 "ok"       : exit_code == 0,
@@ -1593,21 +1526,13 @@ class SSHManager:
                     error   = exc,
                 )
             )
-            return False, self._unexpected_error_message(
-                exc,
-                component="qingssh.download",
-            )
+            return False, self._unexpected_error_message(exc, component="qingssh.download")
         finally:
             with suppress(OSError):
                 temporary_path.unlink(missing_ok=True)
 
     async def list_files(
-        self,
-        user_id: str,
-        group_id: str | None,
-        name: str,
-        remote_dir: str,
-        pattern: str = "*",
+        self, user_id: str, group_id: str | None, name: str, remote_dir: str, pattern: str = "*"
     ) -> tuple[bool, list[str]]:
         """列出远端目录中全部区分大小写的匹配文件名。"""
 
@@ -1625,7 +1550,7 @@ class SSHManager:
                 )
                 # SFTP ``listdir`` 已经一次性取得完整目录，随后 ``sorted`` 也已
                 # 构造完整匹配列表；在这里截断不会降低读取或峰值内存，只会让
-                # showimg 的后续页永久不可达。下载和 QQ 发送仍由上层按每页五张控制。
+                # showimg 的后续页永久不可达。下载和发送仍由上层按每页五张控制。
                 return True, files
         except Exception as exc:
             log.warning(
@@ -1646,7 +1571,7 @@ class SSHManager:
         log.info(LogEvent("connections.close_all", count=len(self.connections)))
 
         for key in set(self.connections) | set(self.active_channels):
-            self._disconnect_key(key, send_interrupt=False)
+            self.disconnect_key(key, send_interrupt=False)
         self.active_channels.clear()
 
     async def shutdown(self) -> None:

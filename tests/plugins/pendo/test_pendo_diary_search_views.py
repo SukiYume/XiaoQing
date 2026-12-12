@@ -14,7 +14,7 @@ from plugins.pendo.handlers.search import SearchHandler
 from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.utils import time_utils
-from tests.helpers.pendo_test_support import freeze_pendo_clock
+from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item
 
 
 def test_diary_list_supports_cat_tag_and_rejects_invalid_range(db):
@@ -22,37 +22,35 @@ def test_diary_list_supports_cat_tag_and_rejects_invalid_range(db):
 
     owner_id = "u-diary-list-filters"
 
-    db.insert_item(
-        {
-            "id"        : "diary-a",
-            "owner_id"  : owner_id,
-            "type"      : "diary",
-            "title"     : "CmdAudit 日记",
-            "content"   : "CmdAudit 今天完成接口巡检",
-            "category"  : "日记",
-            "tags"      : ["cmdaudit", "复盘"],
-            "diary_date": "2026-05-10",
-            "entry_time": "2026-05-10T22:10:00",
-            "mood"      : "happy",
-            "created_at": "2026-05-10T22:10:00",
-            "updated_at": "2026-05-10T22:10:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "diary",
+        "CmdAudit 日记",
+        id         = "diary-a",
+        content    = "CmdAudit 今天完成接口巡检",
+        category   = "日记",
+        tags       = ["cmdaudit", "复盘"],
+        diary_date = "2026-05-10",
+        entry_time = "2026-05-10T22:10:00",
+        mood       = "happy",
+        created_at = "2026-05-10T22:10:00",
+        updated_at = "2026-05-10T22:10:00",
     )
 
     for item_id, category, tags in [
         ("other-cat", "工作", ["cmdaudit"]),
         ("other-tag", "日记", ["other"]),
     ]:
-        db.insert_item(
-            {
-                "id"        : item_id,
-                "owner_id"  : owner_id,
-                "type"      : "diary",
-                "title"     : item_id,
-                "category"  : category,
-                "tags"      : tags,
-                "diary_date": "2026-05-10",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "diary",
+            item_id,
+            id         = item_id,
+            category   = category,
+            tags       = tags,
+            diary_date = "2026-05-10",
         )
     handler = DiaryHandler(db)
     by_tag  = asyncio.run(handler.list_diaries(owner_id, "2026-05 #cmdaudit"))
@@ -74,35 +72,33 @@ def test_search_supports_tag_filter_and_ledger_category_filter(db):
 
     owner_id = "u-search-filters"
 
-    db.insert_item(
-        {
-            "id"        : "note-cmd",
-            "owner_id"  : owner_id,
-            "type"      : "note",
-            "title"     : "CmdAudit RustDesk",
-            "content"   : "CmdAudit note body: don't forget.",
-            "category"  : "资料",
-            "tags"      : ["cmdaudit"],
-            "created_at": "2026-05-01T09:00:00",
-            "updated_at": "2026-05-01T09:00:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "note",
+        "CmdAudit RustDesk",
+        id         = "note-cmd",
+        content    = "CmdAudit note body: don't forget.",
+        category   = "资料",
+        tags       = ["cmdaudit"],
+        created_at = "2026-05-01T09:00:00",
+        updated_at = "2026-05-01T09:00:00",
     )
-    db.insert_item(
-        {
-            "id"              : "ledger-cmd",
-            "owner_id"        : owner_id,
-            "type"            : "ledger",
-            "title"           : "CmdAudit 超市采购",
-            "content"         : "CmdAudit receipt",
-            "category"        : "记账",
-            "ledger_category" : "餐饮",
-            "transaction_type": "expense",
-            "amount"          : 57,
-            "amount_cents"    : 5700,
-            "ledger_date"     : "2026-05-10",
-            "created_at"      : "2026-05-10T09:00:00",
-            "updated_at"      : "2026-05-10T09:00:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "ledger",
+        "CmdAudit 超市采购",
+        id               = "ledger-cmd",
+        content          = "CmdAudit receipt",
+        category         = "记账",
+        ledger_category  = "餐饮",
+        transaction_type = "expense",
+        amount           = 57,
+        amount_cents     = 5700,
+        ledger_date      = "2026-05-10",
+        created_at       = "2026-05-10T09:00:00",
+        updated_at       = "2026-05-10T09:00:00",
     )
 
     handler = SearchHandler(db)
@@ -121,10 +117,7 @@ def test_search_supports_tag_filter_and_ledger_category_filter(db):
     assert "ledger-cmd" in by_ledger_category["message"]
 
     by_ledger_start_day = asyncio.run(
-        handler.search(
-            owner_id,
-            "CmdAudit type=ledger range=2026-05-10..2026-05-10",
-        )
+        handler.search(owner_id, "CmdAudit type=ledger range=2026-05-10..2026-05-10")
     )
     assert by_ledger_start_day["status"] == "success"
     assert "ledger-cmd" in by_ledger_start_day["message"]
@@ -158,29 +151,28 @@ def test_search_supports_tag_filter_and_ledger_category_filter(db):
         "x" * 2_001,
     ],
 )
-def test_search_parser_rejects_ambiguous_or_unsafe_input(args: str) -> None:
+def test_search_parser_rejects_ambiguous_or_unsafe_input(args: str):
     from plugins.pendo.handlers.search import SearchHandler
 
     with pytest.raises(ValueError):
         SearchHandler._parse_search_query(args, datetime(2032, 1, 15, 12, 0, 0))
 
 
-def test_search_handler_reports_exact_total_and_limits_display(db) -> None:
+def test_search_handler_reports_exact_total_and_limits_display(db):
     from plugins.pendo.handlers.search import SearchHandler
 
     owner_id = "search-total"
     for index in range(20):
         timestamp = f"2032-01-{index + 1:02d}T09:00:00"
-        db.insert_item(
-            {
-                "id"        : f"search-note-{index:02d}",
-                "owner_id"  : owner_id,
-                "type"      : "note",
-                "title"     : f"Needle result {index}",
-                "content"   : "Needle body",
-                "created_at": timestamp,
-                "updated_at": timestamp,
-            }
+        insert_item(
+            db,
+            owner_id,
+            "note",
+            f"Needle result {index}",
+            id         = f"search-note-{index:02d}",
+            content    = "Needle body",
+            created_at = timestamp,
+            updated_at = timestamp,
         )
 
     result = asyncio.run(SearchHandler(db).search(owner_id, "Needle type=note"))
@@ -210,9 +202,7 @@ def test_search_ledger_display_uses_integer_cents_and_remark_preview():
         remark          = "needle\nremark",
     )
     line = SearchHandler(SimpleNamespace())._format_item_line(
-        item,
-        "needle",
-        display_timezone=ZoneInfo("Asia/Shanghai"),
+        item, "needle", display_timezone=ZoneInfo("Asia/Shanghai")
     )
 
     assert "超市 采购" in line
@@ -234,9 +224,7 @@ def test_chat_search_lists_a_recurring_series_once(db):
         db, {"title": "周会", "start_time": "2031-05-05T10:00", "rrule": "FREQ=WEEKLY;COUNT=30"}
     )
     _record_search_event(db, {"title": "周会材料准备", "start_time": "2031-05-04T10:00"})
-    db.insert_item(
-        {"owner_id": "10001", "type": "note", "title": "周会纪要", "content": "第一版正文"}
-    )
+    insert_item(db, "10001", "note", "周会纪要", content="第一版正文")
 
     result  = asyncio.run(SearchHandler(db).search("10001", "周会"))
     message = result["message"]

@@ -1,6 +1,6 @@
 # Codex
 
-Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机上的 Codex CLI。提交任务后不用一直等，做完后文字和图片会发回原来的聊天。
+Bot 管理员可以在私聊或群聊里，把编程任务交给 Bot 主机上的 Codex CLI。提交任务后不用一直等，做完后文字和图片会发回原来的聊天。
 
 每项工作可以使用一个会话标签，例如 `research`。每个标签各自保存工作目录、Codex 上下文、任务队列和对话记录。同一标签的任务按顺序执行，后面的任务能接着前面的内容继续。不同标签的任务可以同时执行。
 
@@ -20,7 +20,7 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 
 请为任务准备专用工作目录，把 `allowed_cwd_roots` 限制到需要的范围，并只把 Bot 管理员权限交给可信的人。`allowed_cwd_roots` 只检查任务从哪个目录启动，启动后能访问什么，仍由沙箱和 Bot 账户决定。
 
-`/codex` 在 Manifest 中标记为 `permission: bot_admin`。只有 `config/secrets.json` 的 `admin_user_ids` 中的用户能使用，私聊和群聊都支持。群里的任务进度和结果全群可见，不要在群里提交敏感信息。插件没有在 QQ 中批准 Codex 操作的步骤，提交任务前请检查 `sandbox` 和 `approval_policy`。
+`/codex` 在 Manifest 中标记为 `permission: bot_admin`。只有 `config/secrets.json` 的 `admin_user_ids` 中的用户能使用，私聊和群聊都支持。群里的任务进度和结果全群可见，不要在群里提交敏感信息。插件没有在聊天窗口中批准 Codex 操作的步骤，提交任务前请检查 `sandbox` 和 `approval_policy`。
 
 ---
 
@@ -112,7 +112,7 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 
 ## 资源预算
 
-下面的设置用来避免任务无限占用时间、内存、磁盘或 QQ 消息。整数小于允许范围时使用最小值，大于允许范围时使用最大值。下面是主要的默认值，字段名以 `_bytes` 结尾时单位是字节：
+下面的设置用来避免任务无限占用时间、内存、磁盘或消息。整数小于允许范围时使用最小值，大于允许范围时使用最大值。下面是主要的默认值，字段名以 `_bytes` 结尾时单位是字节：
 
 | 类别 | 字段与默认值 | 作用 |
 | --- | --- | --- |
@@ -120,10 +120,10 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 | 提示 | `max_prompt_chars=200000` | 每个用户任务或插件内部任务最多多少字符 |
 | 进程 | `spawn_timeout_seconds=30`、`job_timeout_seconds=3600` | 启动 CLI 和执行一个任务分别最多等待多少秒 |
 | 输出 | `max_stdout_bytes=16777216`、`max_stderr_bytes=4194304`、`max_json_line_bytes=1048576` | CLI 的标准输出、标准错误和单条 JSON 消息大小 |
-| 结果 | `max_final_output_bytes=8388608`、`max_qq_text_chars=60000` | 最终结果的大小，以及 QQ 最多显示多少字符 |
+| 结果 | `max_final_output_bytes=8388608`、`max_delivery_text_chars=60000` | 最终结果的大小，以及 最多显示多少字符 |
 | 扫描 | `artifact_scan_max_entries=5000`、`artifact_scan_max_depth=8` | 查找图片时最多检查多少个条目、进入多少层目录 |
 | 图片 | `max_image_artifacts=20`、`max_image_bytes=20971520`、`max_image_total_bytes=104857600` | 最多处理多少张图片、单张大小和总大小 |
-| 解码 | `max_image_pixels=40000000`、`max_image_frames=120`、`max_qq_images=10` | 图片的最大像素数和帧数，以及每次最多发送多少张到 QQ |
+| 解码 | `max_image_pixels=40000000`、`max_image_frames=120`、`max_delivery_images=10` | 图片的最大像素数和帧数，以及每次最多发送多少张到 投递 |
 | 保留 | `session_ttl_days=90`、`artifact_retention_days=30` | 会话多久没用后自动归档，以及图片、输出和归档等文件保留多少天。设为 0 表示不按时间自动清理 |
 | 磁盘 | `emergency_disk_bytes=10737418240` | 数据目录达到这个大小时，不再接收新任务 |
 
@@ -131,8 +131,8 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 
 - **队列、任务文字或磁盘达到上限**：不会加入新任务，Bot 会说明原因。磁盘达到上限后，请清理制品，或提高配置上限。
 - **CLI 输出流或最终输出达到硬上限**：插件会终止任务，并保存不超过上限的内容。
-- **QQ 文字过长**：QQ 会显示开头、结尾和归档文件名。最终结果没有超过自己的上限时，归档中是完整内容，超过时只有一部分。
-- **图片太多或不符合要求**：不符合要求的图片不会发送。合格图片超过 QQ 发送数量时，多余的图片只归档，不发送。Bot 会在结果中说明数量。
+- **回信文字过长**：聊天窗口会显示开头、结尾和归档文件名。最终结果没有超过自己的上限时，归档中是完整内容，超过时只有一部分。
+- **图片太多或不符合要求**：不符合要求的图片不会发送。合格图片超过通道发送数量时，多余的图片只归档，不发送。Bot 会在结果中说明数量。
 
 插件会检查图片是否位于允许的目录，复制时文件有没有变化，以及图片的格式、能否解码、字节数、像素数和帧数。
 
@@ -175,7 +175,7 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 
 摘要成功后会照常发到聊天，另外还会把不超过 2000 字的正文交给 `xiaoqing_companion` 的主动素材账本。这样小青以后主动聊天时，可以挑出与你或群里正在做的事相关的内容。
 
-每个收到摘要的聊天都会分别保存素材：群聊写入 `g<群号>`，私聊写入 `u<QQ号>`。这条素材会记录：
+每个收到摘要的聊天都会分别保存素材：群聊写入 `g-2-qq-gq2tm`，私聊写入 `u-2-qq-gezdg`。这条素材会记录：
 
 - 种类：`arxiv_daily_summary`。
 - 标题：“<日期> 的 arXiv 论文摘要”。
@@ -193,7 +193,7 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 
 `xiaoqing_agent` 可以通过 `codex.agent_task` 服务把编程任务交给 Codex，等任务完成后再告诉你结果。只有 `xiaoqing_agent` 能调用这个服务，发起任务的人还必须有权使用 `/codex`，也就是必须是 Bot 管理员。
 
-- 每个 QQ 会话使用名为 `agent-<会话>` 的 Codex 会话。后续任务使用同一个 thread，也就是同一段 Codex 对话上下文。
+- Codex 会话名由 `agent-` 和完整范围键 SHA-256 的前 26 个十六进制字符组成。后续任务使用同一个 thread，也就是同一段 Codex 对话上下文。
 - 第一次创建会话时，使用请求中的 `cwd`，没有指定时使用默认工作目录。目录必须位于 `allowed_cwd_roots` 内。会话创建后，后续任务继续使用原来的目录。
 - 任务带有 `suppress_delivery` 标记，表示 Codex 不直接发消息。文字和图片路径会交给 agent，再由 agent 告诉你。
 - agent 请求可以指定等待时间，没有指定时最多等待 600 秒。等待超时或 agent 任务停止时，排队中的 Codex 任务会移出队列，正在运行的任务及其子进程会被终止。
@@ -201,13 +201,13 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 这些会话也会出现在 `/codex list` 中，你可以用 `/codex status` 查看，用 `/codex cancel` 取消任务。
 
 > [!WARNING]
-> 有人使用 `/xc 重置` 时，Core 会清除对应用户或群的数据。`plugin.json` 的 `forget` 让本插件同时删除对应的 `agent-<会话>`，**不保留归档**。管理员用 `/codex create` 建立的会话不属于某个人或群，不受影响。
+> 有人使用 `/xc 重置` 时，Core 会清除对应用户或群的数据。`plugin.json` 的 `forget` 让本插件同时删除对应的 `agent-<范围摘要>`，**不保留归档**。管理员用 `/codex create` 建立的会话不属于某个人或群，不受影响。
 
 重置会删除下面这些内容：
 
 - 排队任务和 `sessions.json` 中的会话记录、thread，正在运行的任务也会取消。
-- `session/agent-<会话>/`。
-- 以前因删除或过期留下的 `deleted_sessions/agent-<会话>-<时刻>/`。
+- `session/agent-<范围摘要>/`。
+- 以前因删除或过期留下的 `deleted_sessions/agent-<范围摘要>-<时刻>/`。
 - `outputs/` 中这个会话因输出过长而留下的归档。
 
 `sessions.json.bak` 也会更新成删除后的内容。Codex CLI 自己在 Bot 主机上保存的会话记录不在插件数据目录内，重置时**不会删除**。如果需要彻底清理，管理员还要另外检查 Codex CLI 的本机记录。
@@ -234,7 +234,7 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 | `sessions.json` | 会话标签、工作目录、所有者、thread ID 和任务计数等 |
 | `quarantine/sessions-*.json` | 检查失败时保存的状态文件副本 |
 | `session/<name>/conversation.jsonl` | 用户任务、Codex 回复和任务状态 |
-| `session/<name>/images/` | 已归档的图片，包括因超过发送数量而没有发到 QQ 的图片 |
+| `session/<name>/images/` | 已归档的图片，包括因超过发送数量而没有发到聊天窗口的图片 |
 | `session/<name>/jobs/job-<id>/artifacts/` | 单次任务的临时制品目录，收集图片后删除 |
 | `deleted_sessions/<name>-<time>/` | 删除或自动过期后的会话历史。`/xc 重置` 时，会删除对应 agent 会话的归档，见“小青 agent 任务” |
 | `outputs/` | Codex CLI 的临时输出，以及因输出过长而保存的归档 |
@@ -282,7 +282,7 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 | 提示达到磁盘上限 | 清理不再需要的制品，或提高 `emergency_disk_bytes` |
 | 任务超时或输出超限 | 查看任务状态和运行日志，再核对“资源预算”中的对应设置 |
 | 插件无法加载，日志提示缺少 `PIL` | 运行 `python -m pip install -e ".[plugins]"`，再重启 Bot |
-| 有图片路径但没有发出图片 | 核对图片是否在工作目录或制品目录内，再检查格式、大小和 QQ 发送数量 |
+| 有图片路径但没有发出图片 | 核对图片是否在工作目录或制品目录内，再检查格式、大小和通道发送数量 |
 | arXiv 方法文件读取失败 | 核对 `arxiv_summary.cwd` 与 `methodology`，并确认工作目录中有这个文件 |
 
 ---

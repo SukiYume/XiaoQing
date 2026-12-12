@@ -14,7 +14,7 @@ recursive-include plugins/pendo/web/services/assets *.zip
 include plugins/xiaoqing_chat/config/xiaoqing_config.json
 include core/persona.md
 include plugins/xiaoqing_agent/agent.md
-include plugins/xiaoqing_chat/media/qq_face_builtin_catalog.json
+include core/channels/onebot/stickers.json
 recursive-include plugins/xiaoqing_life/site *.html *.js *.webp *.woff2 FONT-LICENSE.txt
 recursive-include plugins/xiaoqing_life/site/assets/travel entry.json
 

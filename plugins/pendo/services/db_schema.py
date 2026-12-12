@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, TypeVar, cast
 from zoneinfo import ZoneInfo
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from ..models.item import ItemType
 from ..utils.time_utils import TimezoneHelper, utc_now_iso
@@ -174,10 +174,7 @@ _ITEM_INDEXES = (
 )
 
 
-def _is_expected_duplicate_column_error(
-    error: sqlite3.OperationalError,
-    sql: str,
-) -> bool:
+def _is_expected_duplicate_column_error(error: sqlite3.OperationalError, sql: str) -> bool:
     """仅当报错列名正是当前 ADD COLUMN 目标时返回真。"""
     prefix  = "duplicate column name:"
     message = str(error).strip()

@@ -22,7 +22,7 @@
                 "hello",
                 "你好"
             ],
-            "help": "无参数，按当前 QQ 号打招呼；带参数时返回 /hello 用法。",
+            "help": "无参数，按当前用户标识打招呼；带参数时返回 /hello 用法。",
             "max_args_length": 3000,
             "usage": "/hello",
             "effect": "read",

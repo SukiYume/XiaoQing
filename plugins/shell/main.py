@@ -18,11 +18,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from core.interfaces import PluginContextProtocol
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, head_tail_preview, segments
-from core.process_tree import run_process
+from core.sdk.delivery import command_result
+from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, segments
+from core.shared.log import LogEvent
+from core.shared.process_tree import run_process
+from core.shared.text import head_tail_preview
 
 from .config import (
     DANGEROUS_PATTERNS,
@@ -71,35 +73,28 @@ def _get_terminal_settings(context: PluginContextProtocol) -> TerminalSettings:
         return TerminalSettings(backend=_TERMINAL_DIRECT)
     if not isinstance(raw, Mapping):
         return TerminalSettings(
-            backend = _TERMINAL_DIRECT,
-            error   = "config.plugins.shell.terminal 必须是对象",
+            backend=_TERMINAL_DIRECT, error="config.plugins.shell.terminal 必须是对象"
         )
 
     backend = raw.get("backend", _TERMINAL_DIRECT)
     if not isinstance(backend, str) or not backend.strip():
         return TerminalSettings(
-            backend = _TERMINAL_DIRECT,
-            error   = "terminal.backend 必须是 direct 或 git-bash",
+            backend=_TERMINAL_DIRECT, error="terminal.backend 必须是 direct 或 git-bash"
         )
     normalized_backend = backend.strip().casefold()
     if normalized_backend == _TERMINAL_DIRECT:
         return TerminalSettings(backend=_TERMINAL_DIRECT)
     if normalized_backend != _TERMINAL_GIT_BASH:
         return TerminalSettings(
-            backend = normalized_backend,
-            error   = "terminal.backend 必须是 direct 或 git-bash",
+            backend=normalized_backend, error="terminal.backend 必须是 direct 或 git-bash"
         )
 
     executable = raw.get("executable")
     if not isinstance(executable, str) or not executable.strip():
         return TerminalSettings(
-            backend = _TERMINAL_GIT_BASH,
-            error   = "Git Bash 终端需要非空 terminal.executable",
+            backend=_TERMINAL_GIT_BASH, error="Git Bash 终端需要非空 terminal.executable"
         )
-    return TerminalSettings(
-        backend    = _TERMINAL_GIT_BASH,
-        executable = executable.strip(),
-    )
+    return TerminalSettings(backend=_TERMINAL_GIT_BASH, executable=executable.strip())
 
 
 def _terminal_label(settings: TerminalSettings) -> str:
@@ -268,10 +263,7 @@ def _split_command(cmd_line: str) -> list[str] | None:
 
 
 def _validate_command(
-    cmd_line: str,
-    context: PluginContextProtocol,
-    *,
-    parsed_args: list[str] | None = None,
+    cmd_line: str, context: PluginContextProtocol, *, parsed_args: list[str] | None = None
 ) -> str | None:
     """验证命令文本和入口名称，返回拒绝原因或 ``None``。"""
 
@@ -318,9 +310,7 @@ def _resolve_terminal_executable(settings: TerminalSettings) -> str | None:
 
 
 def _prepare_execution_args(
-    cmd_line: str,
-    cmd_args: list[str],
-    settings: TerminalSettings,
+    cmd_line: str, cmd_args: list[str], settings: TerminalSettings
 ) -> tuple[list[str] | None, str | None]:
     """按配置选择直接执行或无 profile 的 Git Bash 单命令执行。"""
 
@@ -353,7 +343,7 @@ def _command_not_found_message(command: str) -> str:
 
 
 async def _execute_command(args: list[str], timeout: float) -> tuple[int, str, str]:
-    """异步执行命令，返回 ``(返回码, stdout, stderr)``；进程树归属与回收见 ``core.process_tree``。"""
+    """异步执行命令，返回 ``(返回码, stdout, stderr)``；进程树归属与回收见 ``core.shared.process_tree``。"""
 
     result = await run_process(args, timeout=timeout, max_capture_bytes=_MAX_CAPTURE_BYTES)
     if result.output_limited:
@@ -385,31 +375,27 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
     cmd_args = _split_command(cmd_line)
     if not cmd_args:
-        return segments("❌ 无法解析命令参数")
+        return command_result("❌ 无法解析命令参数", "error")
 
     first = cmd_args[0].casefold()
     if first in {"help", "帮助", "?", "-h", "--help"}:
         if len(cmd_args) != 1:
-            return segments("❌ 用法: /shell help")
+            return command_result("❌ 用法: /shell help", "error")
         return segments(_show_help(context))
 
     if first in {"list", "列表", "-l", "--list"}:
         if len(cmd_args) != 1:
-            return segments("❌ 用法: /shell list")
+            return command_result("❌ 用法: /shell list", "error")
         return await _list_whitelist(context)
 
     error = _validate_command(cmd_line, context, parsed_args=cmd_args)
     if error:
-        return segments(f"❌ 拒绝执行: {error}")
+        return command_result(f"❌ 拒绝执行: {error}", "error")
 
     terminal = _get_terminal_settings(context)
-    execution_args, terminal_error = _prepare_execution_args(
-        cmd_line,
-        cmd_args,
-        terminal,
-    )
+    execution_args, terminal_error = _prepare_execution_args(cmd_line, cmd_args, terminal)
     if execution_args is None:
-        return segments(_terminal_error_message(terminal_error or "未知配置错误"))
+        return command_result(_terminal_error_message(terminal_error or "未知配置错误"), "error")
 
     log.info(LogEvent("execute", status="started", payload=cmd_line))
     timeout = _get_timeout(context)
@@ -418,8 +404,10 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     except FileNotFoundError:
         log.warning(LogEvent("execute", status="unavailable", payload=cmd_line))
         if terminal.backend == _TERMINAL_GIT_BASH:
-            return segments(_terminal_error_message("配置的 Git Bash 可执行文件已不可用"))
-        return segments(_command_not_found_message(cmd_args[0]))
+            return command_result(
+                _terminal_error_message("配置的 Git Bash 可执行文件已不可用"), "unknown"
+            )
+        return command_result(_command_not_found_message(cmd_args[0]), "error")
 
     streams                 = [("📤 stdout", stdout), ("⚠️ stderr", stderr)]
     populated_streams       = [(label, text) for label, text in streams if text]
@@ -444,7 +432,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             payload     = cmd_line,
         )
     )
-    return segments(header + "\n".join(output_parts))
+    return command_result(header + "\n".join(output_parts), "completed" if code == 0 else "unknown")
 
 
 def _show_help(context: PluginContextProtocol) -> str:
@@ -490,7 +478,7 @@ def _show_help(context: PluginContextProtocol) -> str:
         "示例\n"
         f"{examples}\n"
         "路径\n"
-        "• QQ 中建议使用 /，例如 C:/workspace/example.py\n"
+        "• 聊天中建议使用 /，例如 C:/workspace/example.py\n"
         "• 含空格的路径必须加引号\n"
         "\n"
         "⚠️ 仅限 Bot 管理员，群里的输出全群可见；启用列表不是安全沙箱。"
@@ -498,9 +486,7 @@ def _show_help(context: PluginContextProtocol) -> str:
 
 
 async def _git_bash_available_commands(
-    settings: TerminalSettings,
-    whitelist: list[str],
-    timeout: float,
+    settings: TerminalSettings, whitelist: list[str], timeout: float
 ) -> tuple[set[str], str | None]:
     """在一次无 profile Git Bash 进程中查询全部入口。"""
 
@@ -510,15 +496,7 @@ async def _git_bash_available_commands(
     script = 'for name in "$@"; do command -v -- "$name" >/dev/null 2>&1 && printf "%s\\n" "$name"; done; exit 0'
     try:
         code, stdout, _stderr = await _execute_command(
-            [
-                executable,
-                "--noprofile",
-                "--norc",
-                "-c",
-                script,
-                "xiaoqing-shell-list",
-                *whitelist,
-            ],
+            [executable, "--noprofile", "--norc", "-c", script, "xiaoqing-shell-list", *whitelist],
             min(timeout, _TERMINAL_QUERY_TIMEOUT),
         )
     except FileNotFoundError:
@@ -546,9 +524,7 @@ async def _list_whitelist(context: PluginContextProtocol) -> Segments:
     terminal_error: str | None = None
     if terminal.backend == _TERMINAL_GIT_BASH:
         available_set, terminal_error = await _git_bash_available_commands(
-            terminal,
-            whitelist,
-            _get_timeout(context),
+            terminal, whitelist, _get_timeout(context)
         )
         available = [name for name in whitelist if name in available_set]
         scope     = "Git Bash"

@@ -8,7 +8,7 @@
 
 签到成功时，小青会回复 `✅ 影视签到`，再显示签到说明、累计次数和本次奖励。失败时，它会显示有赞返回的原因，或用 `操作失败：…` 说明请求为什么失败。
 
-插件使用部署者提供的同一组有赞／影视飓风凭据。无论由哪位管理员触发，都会给这个账号签到，不会给发送命令的 QQ 用户签到。只有 Bot 管理员可以执行命令。
+插件使用部署者提供的同一组有赞／影视飓风凭据。无论由哪位管理员触发，都会给这个账号签到，不会给发送命令的用户签到。只有 Bot 管理员可以执行命令。
 
 ---
 
@@ -25,7 +25,7 @@
 
 每天 00:30 会自动签到一次，时间按 `config.timezone`（默认 `Asia/Shanghai`）计。成功或失败的结果都会以 Core `broadcast` 模式发到所有目标群。
 
-目标群由 `config/config.json` 的 `plugins.signin.schedules.yingshi.group_ids` 指定，没写时使用全局 `default_group_ids`。
+目标群由 `config/config.json` 的 `plugins.signin.schedules.yingshi.group_ids` 指定，没写时使用当前通道的 `default_group_ids`。
 
 插件的并发模式是 `sequential`，所以手动和自动签到会按调用顺序一个接一个完成，不会同时使用同一组凭据。
 

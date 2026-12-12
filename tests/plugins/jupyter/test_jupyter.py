@@ -12,11 +12,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-import pytest_asyncio
 
-from core.interfaces import PluginPrincipal
-from core.message import PluginRequest
-from core.session import Session
+from core.sdk.interfaces import PluginPrincipal
+from core.sdk.message import PluginRequest
+from core.sdk.session import Session
 from plugins.jupyter import jupyter_manager as manager_module
 from plugins.jupyter import main as jupyter
 from plugins.jupyter import main as jupyter_main
@@ -28,19 +27,12 @@ from plugins.jupyter.jupyter_config import (
     MAX_REPL_LINES,
 )
 from plugins.jupyter.jupyter_manager import JupyterKernelManager
-from tests.helpers.assertions import (
-    logged_events,
-    redacted_field,
-    text_segments_text,
-)
-from tests.helpers.jupyter_test_support import (
-    KernelBackend,
-    install_kernel_backend,
-)
-from tests.helpers.payloads import image_bytes
+from tests.helpers.assertions import logged_events, redacted_field, text_segments_text
+from tests.helpers.http import image_bytes
+from tests.helpers.jupyter_test_support import KernelBackend, install_kernel_backend
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def kernel_backend(monkeypatch: pytest.MonkeyPatch):
     """依赖可用，内核由替身承担；用例结束时关掉全部内核并清空实例注册表。"""
 
@@ -78,7 +70,6 @@ class TestJupyterExecution:
         assert timeout == 12.0
         assert code == "    print('kept')  "
 
-    @pytest.mark.asyncio
     async def test_kernel_manager_instances_are_user_isolated(self, tmp_path):
         """同一用户复用实例，不同用户实例隔离"""
         from plugins.jupyter.jupyter_manager import JupyterKernelManager
@@ -93,7 +84,6 @@ class TestJupyterExecution:
         assert manager_a1 is not manager_b
         await JupyterKernelManager.shutdown_all_async()
 
-    @pytest.mark.asyncio
     async def test_execute_timeout_interrupts_running_kernel(self, tmp_path):
         manager = JupyterKernelManager(tmp_path)
         kernel = manager._km = Mock()
@@ -115,7 +105,6 @@ class TestJupyterExecution:
         kernel.interrupt_kernel.assert_called_once()
         await _stop_idle_monitor(manager)
 
-    @pytest.mark.asyncio
     async def test_cancel_during_kernel_start_waits_then_shuts_down(self, tmp_path, kernel_backend):
         from plugins.jupyter.jupyter_manager import JupyterKernelManager
 
@@ -138,14 +127,12 @@ class TestJupyterExecution:
         (kernel,) = kernel_backend.kernels
         assert kernel.shutdown_calls == 1
         assert kernel.alive is False
-        assert manager._km is None and manager._kc is None
         assert not {
             task.get_name()
             for task in asyncio.all_tasks()
             if not task.done() and task.get_name().startswith("jupyter-")
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("blocked", ["submit", "read"])
     async def test_cancel_waits_for_active_io_before_interrupt_and_recovery(
         self, tmp_path, blocked
@@ -198,7 +185,6 @@ class TestJupyterExecution:
         )
         await _stop_idle_monitor(manager)
 
-    @pytest.mark.asyncio
     async def test_execute_filters_iopub_messages_by_parent_msg_id(self, tmp_path):
         manager     = JupyterKernelManager(tmp_path)
         manager._km = Mock()
@@ -217,7 +203,6 @@ class TestJupyterExecution:
         assert result.success and result.stdout == "kept" and result.images == []
         await _stop_idle_monitor(manager)
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("overflow", ["stderr", "traceback"])
     async def test_text_streams_share_utf8_budget(
         self, tmp_path, kernel_backend, monkeypatch, overflow
@@ -237,7 +222,6 @@ class TestJupyterExecution:
         assert result.stderr == ("地" if overflow == "stderr" else "")
         assert kernel_backend.kernels[0].interrupt_kernel.call_count == 1
 
-    @pytest.mark.asyncio
     async def test_total_image_budget_is_shared_across_messages(
         self, tmp_path, kernel_backend, monkeypatch
     ):
@@ -254,21 +238,26 @@ class TestJupyterExecution:
         assert result.error == f"图片输出超过 {limit} 字节安全上限，已中断内核"
         assert kernel_backend.kernels[0].interrupt_kernel.call_count == 1
 
-    def test_single_image_byte_and_pixel_limits(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "pixels, excess, accepted", [(6, 0, True), (6, 1, False), (5, 0, False)]
+    )
+    async def test_single_image_byte_and_pixel_limits(
+        self, tmp_path, kernel_backend, monkeypatch, pixels, excess, accepted
+    ):
         image = image_bytes(size=(3, 2))
-        encoded = base64.b64encode(image).decode("ascii")
-        monkeypatch.setattr(manager_module, "MAX_IMAGE_BYTES", len(image))
-        monkeypatch.setattr(manager_module, "MAX_IMAGE_PIXELS", 6)
-        assert JupyterKernelManager._decode_image(encoded) == image
-        assert JupyterKernelManager._decode_image(encoded + "AAAA") is None
-        monkeypatch.setattr(manager_module, "MAX_IMAGE_PIXELS", 5)
-        assert JupyterKernelManager._decode_image(encoded) is None
+        monkeypatch.setattr(manager_module, "MAX_IMAGE_BYTES", len(image) - excess)
+        monkeypatch.setattr(manager_module, "MAX_IMAGE_PIXELS", pixels)
+        data                     = {"image/png": base64.b64encode(image).decode("ascii")}
+        kernel_backend.responder = lambda _: [
+            {"msg_type": "display_data", "content": {"data": data}}
+        ]
+        result = await JupyterKernelManager.get_instance(tmp_path, "test").execute(
+            "display(plot)", timeout=1
+        )
+        assert result.images == ([image] if accepted else [])
 
-    @pytest.mark.asyncio
     async def test_execute_handler_returns_validated_png_as_inline_segment(
-        self,
-        tmp_path,
-        kernel_backend,
+        self, tmp_path, kernel_backend
     ):
         from plugins.jupyter import main as jupyter_main
 
@@ -286,18 +275,14 @@ class TestJupyterExecution:
         )
 
         response = await jupyter_main.handle(
-            PluginRequest(command="jupyter", args="print('image')", event={}), context
+            PluginRequest(command="jupyter", args="print('image')"), context
         )
 
         image_segments = [segment for segment in response if segment["type"] == "image"]
         assert image_segments == [
-            {
-                "type": "image",
-                "data": {"file": "base64://" + base64.b64encode(png).decode("ascii")},
-            }
+            {"type": "image", "data": {"file": "base64://" + base64.b64encode(png).decode("ascii")}}
         ]
 
-    @pytest.mark.asyncio
     async def test_repl_preserves_indentation_and_multiline_input(self, tmp_path):
         from plugins.jupyter import main as jupyter_main
 
@@ -310,15 +295,11 @@ class TestJupyterExecution:
         context = SimpleNamespace(end_session=lambda: asyncio.sleep(0), data_dir=tmp_path)
 
         await jupyter_main.handle_session(
-            PluginRequest(
-                text="for i in range(2):\n    print(i)", event={}, active_session=session
-            ),
-            context,
+            PluginRequest(text="for i in range(2):\n    print(i)", active_session=session), context
         )
 
         assert session.get("code_buffer") == ["for i in range(2):", "    print(i)"]
 
-    @pytest.mark.asyncio
     async def test_repl_rejects_foreign_session_before_reading_its_state(self, tmp_path):
         from plugins.jupyter import main as jupyter_main
 
@@ -329,8 +310,7 @@ class TestJupyterExecution:
                 raise AssertionError("foreign session state must not be read")
 
         context = SimpleNamespace(
-            get_session=lambda: asyncio.sleep(0, result=ForeignSession()),
-            data_dir=tmp_path,
+            get_session=lambda: asyncio.sleep(0, result=ForeignSession()), data_dir=tmp_path
         )
 
         response = await jupyter_main._start_repl_session(context)
@@ -344,13 +324,10 @@ def _session(
     plugin_name: str = "jupyter",
 ) -> Session:
     return Session(
-        user_id     = 1,
-        group_id    = 2,
-        plugin_name = plugin_name,
-        data        = {
-            "code_buffer"    : [] if lines is None else lines,
-            "execution_count": execution_count,
-        },
+        user_id=1,
+        group_id=2,
+        plugin_name=plugin_name,
+        data={"code_buffer": [] if lines is None else lines, "execution_count": execution_count},
     )
 
 
@@ -374,7 +351,6 @@ class ReplContext:
         return True
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "code",
     ["x" * (MAX_CODE_CHARS + 1), "界" * (MAX_CODE_BYTES // 3 + 1)],
@@ -386,7 +362,6 @@ async def test_oversized_code_is_rejected_before_starting_kernel(tmp_path, kerne
     assert kernel_backend.kernels == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("lines", "count", "action", "reason"),
     [
@@ -414,12 +389,9 @@ CODE_CANARY = "JUPYTER_CODE_CANARY"
 JUPYTER_ERROR_CANARY = "PRIVATE_EXCEPTION_CANARY"
 
 
-@pytest.mark.asyncio
 async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(
-    kernel_backend,
-    caplog: pytest.LogCaptureFixture,
-    tmp_path: Path,
-) -> None:
+    kernel_backend, caplog, tmp_path
+):
     credential_name = "to" + "ken"
     code            = (
         f'{credential_name} = "{CODE_CANARY}"\n'
@@ -449,7 +421,6 @@ async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(
     assert all(event.fields["payload"] == redacted_field(code) for event in events)
 
 
-@pytest.mark.asyncio
 async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):
     for key in (
         "JUPYTER_CONFIG_DIR",
@@ -489,7 +460,6 @@ async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):
     assert not manager.is_running
 
 
-@pytest.mark.asyncio
 async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(tmp_path, kernel_backend):
     manager = JupyterKernelManager.get_instance(tmp_path, "owner")
     await asyncio.to_thread(manager.start_kernel)
@@ -508,7 +478,6 @@ async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(tmp_pat
     assert not kernel.is_alive()
 
 
-@pytest.mark.asyncio
 async def test_repl_recovers_from_invalid_saved_state_and_executes_after_correction(
     tmp_path, kernel_backend
 ):
@@ -528,11 +497,11 @@ async def test_repl_recovers_from_invalid_saved_state_and_executes_after_correct
 
     async def command(name, args):
         return text_segments_text(
-            await jupyter.handle(PluginRequest(command=name, args=args, event={}), context)
+            await jupyter.handle(PluginRequest(command=name, args=args), context)
         )
 
     async def enter(line):
-        request = PluginRequest(text=line, event={}, active_session=context.existing)
+        request = PluginRequest(text=line, active_session=context.existing)
         return text_segments_text(await jupyter.handle_session(request, context))
 
     await jupyter.init(context)

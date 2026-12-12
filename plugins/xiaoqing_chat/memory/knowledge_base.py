@@ -187,11 +187,7 @@ def _prepare_documents(*, files: Sequence[str], plugin_dir: Path) -> list[Vector
 
 
 def ensure_knowledge_index(
-    *,
-    memory_db: MemoryDB,
-    data_dir: Path,
-    plugin_dir: Path,
-    files: Sequence[str],
+    *, memory_db: MemoryDB, data_dir: Path, plugin_dir: Path, files: Sequence[str]
 ) -> bool:
     """发布完整的配置文件快照，并在内容变化时持久化。"""
     documents = _prepare_documents(files=files, plugin_dir=plugin_dir)

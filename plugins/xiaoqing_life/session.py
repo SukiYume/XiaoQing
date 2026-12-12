@@ -10,16 +10,15 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
-from . import activity, fetching, reinforce, research, resonance, stats, watching, work_on
+from . import activity, fetching, research, resonance, stats, watching, work_on
 from . import chat_topics as chat_topics_mod
 from . import digest as digest_mod
 from . import memes as memes_mod
 from . import threads as thread_ops
 from .activity import SessionDeps, SessionOutcome, Span
 from .config import REASONING_ROUTE, LifeConfig
-from .days import day_key
 from .lifecycle import mark_seen, upsert_term
 from .planner import (
     HOT_SCROLL,
@@ -34,6 +33,7 @@ from .planner import (
 from .safety import normalize_for_match
 from .sources import baike
 from .sources.base import SourceError, SourceItem
+from .stats import day_key
 from .stores import LifeStore, record_lookup_misses, reserve_llm_call, roll_day
 from .works import liked_episode
 
@@ -124,7 +124,7 @@ async def _commit(
             new_known       = len(activity.known_keys(s.terms) - known_before),
             new_expressions = max(0, len(s.expressions) - expr_before),
         )
-        mark_seen(s.seen, [item.item_id for item in items], now)
+        mark_seen(s.seen, [item.item_id for item in items], now, cfg.episode_keep_days)
         activity.housekeeping(s, cfg, now)
         activity.remember_activity(s.state, decision, start, end)
 
@@ -222,7 +222,7 @@ async def _browse(
     unhealthy                 = frozenset(
         k
         for k in (*HOT_SOURCE_WEIGHTS, "bili_search")
-        if reinforce.health_factor(store.state, k, span[0]) < 1.0
+        if stats.health_factor(store.state, k, span[0]) < 1.0
     )
     items, failures = await fetching.gather(cfg, decision, deps.fetch, outcomes, unhealthy)
     await fetching.record_sources(store, outcomes, deps.now().timestamp())
@@ -232,7 +232,8 @@ async def _browse(
         reason = "all_sources_failed" if failures else "nothing_found"
         return await activity.record_failure(store, reason, decision, span, deps)
     cap   = int(decision.params.get("item_cap") or cfg.max_items_per_session)
-    fresh = [i for i in items if i.item_id not in store.seen][: max(1, cap)]
+    seen  = store.seen_items()
+    fresh = [i for i in items if i.item_id not in seen][: max(1, cap)]
     if not fresh:
         return await _no_news(store, decision, span)
     fresh = await fetching.open_items(

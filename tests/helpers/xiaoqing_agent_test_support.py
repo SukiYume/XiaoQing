@@ -12,10 +12,10 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
-from core.ai import AICompletionResult
-from core.context import PluginContext
-from core.interfaces import PluginCapabilities, PluginPrincipal
-from tests.helpers.assertions import text_segments_text
+from core.runtime.context import PluginContext
+from core.sdk.ai import AICompletionResult
+from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
+from tests.helpers.assertions import message_parts, text_segments_text
 from tests.helpers.asyncio_tools import wait_until as wait_until
 from tests.helpers.settings_snapshot import plugin_test_context
 
@@ -34,9 +34,7 @@ def tool_call(name: str, arguments: dict[str, Any] | str, call_id: str = "") -> 
 
 
 def ai_response(
-    content: str                       = "",
-    calls: list[dict[str, Any]] | None = None,
-    **extra: Any,
+    content: str = "", calls: list[dict[str, Any]] | None = None, **extra: Any
 ) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "assistant", "content": content, **extra}
     if calls:
@@ -55,10 +53,7 @@ class FakeAI:
         self.calls: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
 
     async def complete(
-        self,
-        route: str,
-        messages: list[dict[str, Any]],
-        **kwargs: Any,
+        self, route: str, messages: list[dict[str, Any]], **kwargs: Any
     ) -> AICompletionResult:
         self.calls.append((route, copy.deepcopy(messages), kwargs))
         if not self.script:
@@ -95,8 +90,10 @@ def agent_context(
     model   = ai or FakeAI()
     if is_admin:
         capabilities.setdefault("local_tools", Mock(return_value=None))
-    history   = capabilities.pop("chat_history", None)
-    services  = {"chat.history": history.read} if history else {}
+    history  = capabilities.pop("chat_history", None)
+    services = capabilities.pop("services", {})
+    if history:
+        services["chat.history"] = history.read
     principal = PluginPrincipal(
         kind         = "user",
         user_id      = user_id,
@@ -140,7 +137,7 @@ def agent_context(
 
 
 def sent_texts(context: PluginContext) -> list[str]:
-    return [text_segments_text(action["params"]["message"]) for action in context.actions]
+    return [text_segments_text(message_parts(action)) for action in context.actions]
 
 
 async def run_unattended_schedule(
@@ -161,11 +158,11 @@ async def run_unattended_schedule(
     async def scripted(**request: Any) -> AICompletionResult:
         return await model.complete(request["route_name"], request["messages"])
 
-    monkeypatch.setattr("core.app_plugin_context.complete_configured_route", scripted)
+    monkeypatch.setattr("core.app.plugin_context.complete_configured_route", scripted)
     monkeypatch.setattr(app, "http_session", SimpleNamespace(closed=False))
     task  = "每周一帮我处理一下"
     entry = await app._create_user_schedule(
-        owner,
+        f"qq:{owner}",
         {"at": time.time() + 3600},
         task,
         {"kind": "task", "request_texts": [task], "on_time": True},
@@ -175,4 +172,4 @@ async def run_unattended_schedule(
     runtime = app.plugin_manager.get("xiaoqing_agent").module.get_runtime(context)
     await asyncio.gather(*(task.runner for task in list(runtime.running.values())))
     assert not model.script, "假模型的脚本没有走完"
-    return list(await runtime.approvals.pending(owner, time.time()))
+    return list(await runtime.approvals.pending(f"qq:{owner}", time.time()))

@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog        = "xiaoqing",
-        description = "XiaoQing QQ Bot framework",
+        description = "XiaoQing multi-channel bot framework",
     )
     parser.add_argument(
         "--root",
@@ -25,13 +25,6 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     return parser
-
-
-def _default_root() -> Path:
-    """源码目录里运行就用源码目录；装成 wheel 后 main.py 在 site-packages 里，改用当前目录。"""
-
-    here = Path(__file__).resolve().parent
-    return here if (here / "pyproject.toml").is_file() else Path.cwd()
 
 
 def _plugins_dir() -> Path:
@@ -72,9 +65,10 @@ def _install_stop_signal_handlers(
 async def main(root: Path | None = None) -> None:
     _prepare_runtime()
     from core.app import XiaoQingApp
-    from core.lifecycle import DeferredCancellation, await_owned_task
+    from core.shared.config import default_root
+    from core.shared.lifecycle import DeferredCancellation, await_owned_task
 
-    app = XiaoQingApp((root or _default_root()).resolve(), plugins_dir=_plugins_dir())
+    app = XiaoQingApp((root or default_root()).resolve(), plugins_dir=_plugins_dir())
     stop_event = asyncio.Event()
 
     def request_stop() -> None:
@@ -107,7 +101,7 @@ def cli(argv: Sequence[str] | None = None) -> None:
     """
 
     args = _build_parser().parse_args(argv)
-    from core.log import LogEvent, bootstrap_logging
+    from core.shared.log import LogEvent, bootstrap_logging
 
     bootstrap_logging()
     try:

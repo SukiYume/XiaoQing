@@ -13,12 +13,12 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
-from core.constants import DEFAULT_CONFIG_TIMEZONE
+from core.shared.constants import DEFAULT_CONFIG_TIMEZONE
 
 from .config import SESSION_MINUTES, parse_life_config
-from .days import day_key, life_date
 from .lifecycle import is_experience
 from .persona_bridge import read_persona
+from .stats import day_key, life_date
 from .stores import life_data_directory, read_collection
 from .travel import travel_entries
 
@@ -157,16 +157,18 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
         activities = {choice: counts[f"session.{choice}"] for choice in SESSION_MINUTES}
         week.append(
             {
-                "day"       : day,
-                "recorded"  : day in stats,
-                "episodes"  : counts["episodes"],
-                "sessions"  : sum(activities.values()),
+                "day": day,
+                "recorded": day in stats,
+                "episodes": counts["episodes"],
+                "sessions": sum(activities.values()),
                 "activities": activities,
-                "rounds"    : counts["thread_continue.rounds"],
-                "findings"  : counts["thread_continue.findings"],
-                "terms"     : counts["terms_seen"],
-                "hits"      : counts["term_lookup.hits"],
-                "misses"    : counts["term_lookup.misses"],
+                "rounds": row.get("thread_continue.rounds") if activities["thread_continue"] else 0,
+                "findings": row.get("thread_continue.findings")
+                if activities["thread_continue"]
+                else 0,
+                "terms" : counts["terms_seen"],
+                "hits"  : counts["term_lookup.hits"],
+                "misses": counts["term_lookup.misses"],
             }
         )
     return {
@@ -250,10 +252,10 @@ def web_port(value: object) -> int:
 
 
 def main() -> None:
-    from main import _default_root
+    from core.shared.config import default_root
 
     parser = argparse.ArgumentParser(description="小青观测站")
-    parser.add_argument("--root", type=Path, default=_default_root(), help="小青的运行目录")
+    parser.add_argument("--root", type=Path, default=default_root(), help="小青的运行目录")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument(
         "--port", type=int, help=f"覆盖 plugins.xiaoqing_life.web_port（默认 {DEFAULT_WEB_PORT}）"

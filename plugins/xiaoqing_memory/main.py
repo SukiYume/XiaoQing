@@ -15,15 +15,15 @@ from collections.abc import Coroutine, Mapping
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.constants import now_in_configured_timezone
-from core.delivery import ScheduledDelivery
-from core.interfaces import PluginContextProtocol
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import Segments, build_action, resolve_bot_name, segments
-from core.public_errors import public_error_message
-from core.router import resolve_context_subcommand
+from core.sdk.delivery import ScheduledDelivery, command_result
+from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import Segments, build_action, resolve_bot_name, segments
+from core.sdk.public_errors import public_error_message
+from core.sdk.router import resolve_context_subcommand
+from core.shared.constants import now_in_configured_timezone
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
 
 from . import commands
 from .config import MemoryConfig, load_memory_config, route_configured
@@ -35,17 +35,18 @@ from .consolidate.runner import (
     nightly_pass,
     rewrite_page,
 )
-from .forget import forget as forget_records
-from .model import GLOBAL
+from .model import GLOBAL, SECTION_TITLES, actor_id
 from .ops import apply_record
+from .ops import forget as forget_records
+from .recall import live_page, person_pages, visible_notes
 from .recall import recall as recall_blocks
 from .scopes import (
     SELF_SUBJECT,
     ScopeError,
     caller_of,
     group_subject,
-    person_subject,
     request_scope,
+    scope_user,
     valid_scope,
 )
 from .search import search as search_records
@@ -53,6 +54,18 @@ from .store import MemoryStore
 
 log = logging.getLogger(__name__)
 
+_SOURCE_LABELS = {
+    "user"     : "用户原话",
+    "tool"     : "办事记录",
+    "assistant": "小青的回复",
+    "bot"      : "小青的回复",
+    "web"      : "网络材料",
+    "import"   : "导入记录",
+    "life"     : "生活记录",
+    "self"     : "小青的记录",
+    "admin"    : "管理员记录",
+    "derived"  : "整理归纳",
+}
 _RUNTIME_KEY  = "xiaoqing_memory.runtime"
 _DISABLED_TIP = "统一记忆没有开启：把 config.plugins.xiaoqing_memory.enabled 设为 true 后再试。"
 
@@ -137,12 +150,7 @@ def make_deps(context: Any) -> Deps:
 # ───────────────────────────── 服务回调 ─────────────────────────────
 
 
-async def _serve(
-    name: str,
-    payload: Any,
-    context: Any,
-    work: Any,
-) -> dict[str, Any] | None:
+async def _serve(name: str, payload: Any, context: Any, work: Any) -> dict[str, Any] | None:
     try:
         cfg = load_memory_config(context)
         if not cfg.enabled:
@@ -155,10 +163,7 @@ async def _serve(
         except ScopeError as exc:
             log.warning(
                 LogEvent(
-                    f"{name}.rejected",
-                    caller      = caller.name or None,
-                    error       = exc,
-                    reason_code = str(exc),
+                    f"{name}.rejected", caller=caller.name or None, error=exc, reason_code=str(exc)
                 )
             )
             return {"version": 1, "error": str(exc)}
@@ -207,13 +212,36 @@ async def record(payload: dict[str, Any], context: PluginContextProtocol) -> dic
     return await _serve("record", payload, context, work)
 
 
+async def _current_items(context: PluginContextProtocol, scope: str) -> list[dict[str, Any]]:
+    service = getattr(context, "services", {}).get("pendo.current_items")
+    if service is None or not scope_user(scope):
+        return []
+    try:
+        response = await service({})
+    except (LookupError, RuntimeError, OSError, TimeoutError) as exc:
+        log.warning(LogEvent("agenda.unavailable", error=exc))
+        return []
+    rows = (response or {}).get("items", [])
+    return (
+        [row for row in rows if isinstance(row, dict) and isinstance(row.get("text"), str)]
+        if isinstance(rows, list)
+        else []
+    )
+
+
 async def recall(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any] | None:
     async def work(
         runtime: MemoryRuntime, cfg: MemoryConfig, data: Any, caller: Any, scope: str
     ) -> dict[str, Any]:
         result = recall_blocks(runtime.store, cfg, data, caller=caller.name, scope=scope)
-        day    = _today(context)
-        blocks = result.get("blocks") or {}
+        blocks = result["blocks"]
+        if caller.is_user and result["purpose"] in ("reply", "task"):
+            items = await _current_items(context, scope)
+            if items:
+                blocks["agenda"] = "Pendo 当前安排：\n" + "\n".join(
+                    f"- [{item['source']}] {item['text']}" for item in items
+                )
+        day = _today(context)
         runtime.store.bump(
             day,
             {
@@ -238,19 +266,65 @@ async def search(payload: dict[str, Any], context: PluginContextProtocol) -> dic
 
 
 async def page(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any] | None:
-    """``memory.page``：用户主体所在范围的页面，写法和 ``/mem page`` 相同。
-
-    私聊里是他本人的人物页，群里是群页；还没有页面时 ``page`` 为空串。
-    """
+    """返回供本人查看的结构化画像和当前安排。"""
 
     async def work(
         runtime: MemoryRuntime, cfg: MemoryConfig, data: Any, caller: Any, scope: str
     ) -> dict[str, Any]:
         if not caller.is_user:
             raise ScopeError("user_only")
-        subject = group_subject(scope) if scope.startswith("g") else person_subject(int(scope[1:]))
-        found   = runtime.store.pages(scope).get(subject)
-        return {"version": 1, "scope": scope, "page": commands.render_page(found) if found else ""}
+        notes = visible_notes(runtime.store, scope)
+        owner = scope_user(scope)
+        if owner:
+            views = person_pages(runtime.store, scope, owner, notes, time.time())
+        else:
+            group = live_page(runtime.store.page(scope, group_subject(scope)), notes, scope)
+            views = [group] if group else []
+        by_section: dict[str, list[dict[str, Any]]] = {}
+        for view in views:
+            for key, lines in view.sections.items():
+                for line in lines:
+                    cited             = [notes[note_id] for note_id in line.note_ids]
+                    origins: set[str] = set()
+                    for note in cited:
+                        if any(s.get("type") == "legacy" for s in note.sources):
+                            origins.add("import")
+                            origins.update(
+                                str(s["origin"]) for s in note.sources if s.get("origin")
+                            )
+                        else:
+                            origins.update(note.source_origins())
+                    source = "、".join(
+                        _SOURCE_LABELS.get(origin, origin) for origin in sorted(origins)
+                    )
+                    if any(note.confidence in ("hypothesis", "reported") for note in cited):
+                        source += " · 推断"
+                    if view.scope != scope:
+                        source = "群聊 · " + source
+                    by_section.setdefault(key, []).append(
+                        {
+                            "text"        : line.text,
+                            "source"      : source,
+                            "confirmed_at": max(
+                                max(note.observed_at, note.verified_at) for note in cited
+                            ),
+                        }
+                    )
+        sections = [
+            {"title": SECTION_TITLES[key], "items": entries} for key, entries in by_section.items()
+        ]
+        agenda = await _current_items(context, scope)
+        if agenda:
+            sections.append({"title": "近期安排", "items": agenda})
+        return {
+            "version": 1,
+            "scope"  : scope,
+            "page"   : {
+                "brief"     : next((view.brief for view in views if view.scope == scope), ""),
+                "updated_at": max((view.updated_at for view in views), default=0),
+                "sections"  : sections,
+            },
+        }
 
     return await _serve("page", payload, context, work)
 
@@ -259,14 +333,14 @@ async def page(payload: dict[str, Any], context: PluginContextProtocol) -> dict[
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:
-    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：清空 ``u<QQ号>`` / ``g<群号>`` 的记忆。
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：清空私聊或群聊范围的记忆。
 
     笔记、页面和原始记录都删掉，代际加一，之后不会被还在进行的整理写回。``enabled`` 关着时同样清：
     数据还在磁盘上。范围写错时抛出 ``ValueError``。
     """
 
     if not valid_scope(scope) or scope == GLOBAL:
-        raise ValueError(f"memory forgets u<QQ> or g<group> scopes, not {scope!r}")
+        raise ValueError(f"memory forgets private or group scopes, not {scope!r}")
     runtime = get_runtime(context)
     async with runtime.store.locks.hold(f"write:{scope}"):
         generation = await to_thread_owned(runtime.store.forget_scope, scope)
@@ -356,7 +430,7 @@ def _in_background(
 
     if runtime.running:
         work.close()
-        return segments("上一次整理还没做完，等它做完再试。")
+        return command_result("上一次整理还没做完，等它做完再试。", "error")
 
     async def run() -> None:
         try:
@@ -366,12 +440,12 @@ def _in_background(
         except Exception as exc:
             failure = public_error_message(context, exc, component="xiaoqing_memory.background")
             text = f"整理没做完\n{failure}"
-        action = build_action(segments(text), int(user_id), None) if user_id else None
+        action = build_action(segments(text), user_id, None) if user_id else None
         if action is not None:
             await context.send_action(action)
 
     runtime.task = runtime.spawn(run())
-    return segments("开始整理了，做完把结果发给你。")
+    return command_result("开始整理了，做完把结果发给你。", "accepted")
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
@@ -396,7 +470,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return segments(commands.stats_text(store))
     if action == "page":
         if not parts:
-            return segments("用法：/mem page <范围> [QQ号|group|self]")
+            return segments("用法：/mem page <范围> [用户标识|group|self]")
         return segments(commands.page_text(store, parts[0], parts[1] if len(parts) > 1 else ""))
     if action == "search":
         if len(parts) < 2 or not valid_scope(parts[0]):
@@ -419,30 +493,36 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if action == "why":
         return segments(commands.why_text(store, rest, zone) if rest else "用法：/mem why <笔记ID>")
     if not cfg.enabled:
-        return segments(_DISABLED_TIP)
+        return command_result(_DISABLED_TIP, "error")
     if action == "forget":
         if not parts or not valid_scope(parts[0]):
-            return segments("用法：/mem forget <范围> [QQ号|笔记ID]")
+            return command_result("用法：/mem forget <范围> [用户标识|笔记ID]", "error")
         target                  = parts[1] if len(parts) > 1 else ""
         payload: dict[str, Any] = {"all": True}
-        if target.isdigit():
-            payload = {"user_id": int(target)}
+        if person := actor_id(GLOBAL, target):
+            payload = {"person_id": person}
         elif target:
             payload = {"ids": [target]}
         async with store.locks.hold(f"write:{parts[0]}"):
             result = await to_thread_owned(forget_records, store, payload, scope=parts[0])
-        return segments(f"已处理：{result}")
+        return command_result(f"已处理：{result}")
     if action == "consolidate":
         scope = parts[0] if parts else ""
         if scope and not valid_scope(scope):
-            return segments("范围写成 global、g<群号> 或 u<QQ号>。")
+            return command_result(
+                "范围写成 global 或完整的会话标识，例如 g-4-demo-gq2tm、u-4-demo-gezdg。", "error"
+            )
         return _in_background(
             context, runtime, request.user_id, consolidate_now(context, runtime, cfg, scope)
         )
     if action == "rebuild":
         if not parts or not valid_scope(parts[0]):
-            return segments("用法：/mem rebuild <范围>")
+            return command_result("用法：/mem rebuild <范围>", "error")
         return _in_background(
             context, runtime, request.user_id, _rebuild(context, runtime, cfg, parts[0])
         )
     return segments(commands.help_text(context))
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    return get_runtime(context).store.migrate_owner(migration)

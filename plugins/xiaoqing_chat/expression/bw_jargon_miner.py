@@ -8,19 +8,20 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-from core.lifecycle import to_thread_owned
-from core.log import LogEvent
+from core.shared.lifecycle import to_thread_owned
+from core.shared.log import LogEvent
 
 from ..llm.gateway import (
+    LLMCallConfig,
     LLMError,
     ai_disabled,
     chat_completions_raw_with_profile,
     extract_response_content,
+    parse_first_json_array,
+    parse_first_json_object,
 )
-from ..llm.llm_config import LLMCallConfig
 from ..memory.memory import StoredMessage
 from ..message_parts import render_dialogue, render_stored_message
-from ..utils.json_parsing import parse_first_json_array, parse_first_json_object
 from .bw_jargon_store import JargonRecord, JargonStore
 
 log = logging.getLogger(__name__)

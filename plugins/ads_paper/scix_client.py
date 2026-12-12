@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 import aiohttp
 
-from core.bounded_http import (
+from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
     JsonLimits,
@@ -25,10 +25,7 @@ _SCIX_ABSTRACT_URL = "https://scixplorer.org/abs/{}/abstract"
 _DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10, sock_read=20)
 # similar() 这类算子要在整个库里算相似度，实测十几秒才返回。
 SLOW_QUERY_TIMEOUT = aiohttp.ClientTimeout(total=45, connect=10, sock_read=40)
-_BODY_LIMITS = BodyLimits(
-    max_wire_bytes    = 2 * 1024 * 1024,
-    max_decoded_bytes = 4 * 1024 * 1024,
-)
+_BODY_LIMITS = BodyLimits(max_wire_bytes=2 * 1024 * 1024, max_decoded_bytes=4 * 1024 * 1024)
 _JSON_LIMITS = JsonLimits(
     max_bytes        = _BODY_LIMITS.max_decoded_bytes,
     max_depth        = 32,
@@ -36,14 +33,8 @@ _JSON_LIMITS = JsonLimits(
     max_string_chars = 3 * 1024 * 1024,
 )
 _EXPORT_MIME_POLICY = MimePolicy(
-    exact=frozenset(
-        {
-            "application/json",
-            "text/json",
-            "text/plain",
-        }
-    ),
-    structured_suffixes=frozenset({"+json"}),
+    exact               = frozenset({"application/json", "text/json", "text/plain"}),
+    structured_suffixes = frozenset({"+json"}),
     # 导出端点返回合法 JSON 却不附 Content-Type。
     # 这里只放宽 MIME；正文仍受字节、深度、节点和字符串长度限制并严格解析 JSON。
     allow_missing=True,
@@ -155,10 +146,7 @@ class SciXClient:
         return parse_bounded_json(response, limits=_JSON_LIMITS)
 
     async def _query(
-        self,
-        params: dict[str, Any],
-        *,
-        timeout: aiohttp.ClientTimeout = _DEFAULT_TIMEOUT,
+        self, params: dict[str, Any], *, timeout: aiohttp.ClientTimeout = _DEFAULT_TIMEOUT
     ) -> dict[str, Any]:
         """执行一次检索请求，并确认响应带有结果块。"""
 
@@ -211,10 +199,7 @@ class SciXClient:
         return SearchPage(total, papers, _highlights_by_bibcode(data, papers))
 
     async def lookup(
-        self,
-        paper_ids: Sequence[PaperId],
-        *,
-        fields: Sequence[str] = PAPER_DETAIL_FIELDS,
+        self, paper_ids: Sequence[PaperId], *, fields: Sequence[str] = PAPER_DETAIL_FIELDS
     ) -> list[dict[str, Any] | None]:
         """一次请求取回多篇论文，结果与 paper_ids 一一对应，未收录的为 None。
 
@@ -226,10 +211,7 @@ class SciXClient:
             return []
         terms = " OR ".join(f'"{escape_query_term(item.identifier)}"' for item in paper_ids)
         page  = await self.search(
-            f"identifier:({terms})",
-            fields = fields,
-            rows   = 2 * len(paper_ids),
-            sort   = "date desc",
+            f"identifier:({terms})", fields=fields, rows=2 * len(paper_ids), sort="date desc"
         )
         by_identifier: dict[str, dict[str, Any]] = {}
         for doc in page.docs:
@@ -270,13 +252,7 @@ class SciXClient:
         """命中总数，以及这批论文被引次数的 sum、mean、max 等统计。"""
 
         data = await self._query(
-            {
-                "q"          : query,
-                "fl"         : "id",
-                "rows"       : 0,
-                "stats"      : "true",
-                "stats.field": "citation_count",
-            }
+            {"q": query, "fl": "id", "rows": 0, "stats": "true", "stats.field": "citation_count"}
         )
         total = data["response"].get("numFound")
         if type(total) is not int:
@@ -303,9 +279,7 @@ class SciXClient:
         """按刊名或缩写查期刊，返回 (bibstem, 刊名)。"""
 
         data = await self._request_json(
-            "GET",
-            f"/journals/journal/{quote(term.strip(), safe='')}",
-            request_kwargs={},
+            "GET", f"/journals/journal/{quote(term.strip(), safe='')}", request_kwargs={}
         )
         entries = data.get("journal") if isinstance(data, dict) else None
         if not isinstance(entries, list):

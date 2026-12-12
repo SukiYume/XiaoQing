@@ -11,8 +11,8 @@ from typing import Any, cast
 
 import aiohttp
 
-from core.atomic_store import BoundedFileCache, FileCacheLimits
-from core.bounded_http import (
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
+from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
     JsonLimits,
@@ -21,7 +21,7 @@ from core.bounded_http import (
     fetch_public_bytes,
     parse_bounded_json,
 )
-from core.image_validation import (
+from core.shared.image_validation import (
     WEB_IMAGE_FORMAT_EXTENSIONS,
     WEB_IMAGE_MIME_FORMATS,
     ImageValidationError,
@@ -29,8 +29,8 @@ from core.image_validation import (
     validate_image_bytes,
     validate_image_path,
 )
-from core.log import LogEvent
-from core.plugin_base import bounded_external_text
+from core.shared.log import LogEvent
+from core.shared.text import bounded_external_text
 
 log = logging.getLogger(__name__)
 
@@ -47,14 +47,9 @@ MAX_EXTERNAL_RESULT_CHARS = 512
 FORUM_CACHE_TTL_SECONDS   = 60 * 60
 MAX_FORUM_CACHE_ENTRIES   = 1_000
 IMAGE_CACHE_LIMITS        = FileCacheLimits(
-    max_entries = 256,
-    max_bytes   = 256 * 1024 * 1024,
-    ttl_seconds = 7 * 24 * 60 * 60,
+    max_entries=256, max_bytes=256 * 1024 * 1024, ttl_seconds=7 * 24 * 60 * 60
 )
-_ADNMB_BODY_LIMITS = BodyLimits(
-    max_wire_bytes    = 4 * 1024 * 1024,
-    max_decoded_bytes = 8 * 1024 * 1024,
-)
+_ADNMB_BODY_LIMITS = BodyLimits(max_wire_bytes=4 * 1024 * 1024, max_decoded_bytes=8 * 1024 * 1024)
 _ADNMB_JSON_LIMITS = JsonLimits(
     max_bytes        = _ADNMB_BODY_LIMITS.max_decoded_bytes,
     max_depth        = 32,
@@ -139,12 +134,7 @@ class Thread:
 class AdnmbClient:
     """A岛 API 异步客户端"""
 
-    def __init__(
-        self,
-        session: aiohttp.ClientSession,
-        cache_dir: Path,
-        uuid: str,
-    ) -> None:
+    def __init__(self, session: aiohttp.ClientSession, cache_dir: Path, uuid: str) -> None:
         self.session                             = session
         self.cache_dir                           = cache_dir
         self.uuid                                = uuid
@@ -178,10 +168,7 @@ class AdnmbClient:
             url,
             limits         = _ADNMB_BODY_LIMITS,
             mime_policy    = JSON_MIME_POLICY,
-            request_kwargs = {
-                "params" : request_params,
-                "timeout": REQUEST_TIMEOUT,
-            },
+            request_kwargs = {"params": request_params, "timeout": REQUEST_TIMEOUT},
         )
         return parse_bounded_json(response, limits=_ADNMB_JSON_LIMITS)
 
@@ -253,11 +240,7 @@ class AdnmbClient:
         """订阅增删接口返回一段提示文本，按外部文本边界截断。"""
 
         result = await self._get(endpoint, tid=thread_id, uuid=self.uuid)
-        return bounded_external_text(
-            result,
-            max_chars = MAX_EXTERNAL_RESULT_CHARS,
-            default   = default,
-        )
+        return bounded_external_text(result, max_chars=MAX_EXTERNAL_RESULT_CHARS, default=default)
 
     async def add_feed(self, thread_id: str) -> str:
         return await self._change_feed("add_feed", thread_id, "添加订阅失败")
@@ -313,8 +296,7 @@ class AdnmbClient:
             expected_format = WEB_IMAGE_MIME_FORMATS.get(content_type)
             if expected_format is None:
                 raise ImageValidationError(
-                    "unsupported_format",
-                    "ADNMB image Content-Type is not supported",
+                    "unsupported_format", "ADNMB image Content-Type is not supported"
                 )
             validated = await asyncio.to_thread(
                 validate_image_bytes,
@@ -325,8 +307,7 @@ class AdnmbClient:
             )
             filename = f"{digest}{validated.extension}"
             return cast(
-                Path | None,
-                await asyncio.to_thread(self._image_cache.put, filename, fetched.body),
+                Path | None, await asyncio.to_thread(self._image_cache.put, filename, fetched.body)
             )
         except (SafeHttpError, ValueError) as exc:
             log.warning(LogEvent("image.download_rejected", error=exc))

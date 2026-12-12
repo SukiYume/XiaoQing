@@ -11,14 +11,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.session import Session
+from core.sdk.session import Session
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.services.db import Database
-from tests.helpers.pendo_test_support import freeze_pendo_clock
+from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item
 
 
 @pytest.mark.parametrize("raw_amount", ["NaN", "Infinity", "-Infinity"])
-def test_ledger_rejects_non_finite_amounts(raw_amount: str) -> None:
+def test_ledger_rejects_non_finite_amounts(raw_amount: str):
     from plugins.pendo.handlers.ledger import LedgerHandler
     from plugins.pendo.utils.validators import normalize_ledger_fields
 
@@ -30,7 +30,7 @@ def test_ledger_rejects_non_finite_amounts(raw_amount: str) -> None:
         normalize_ledger_fields({"amount": raw_amount}, partial=False)
 
 
-def test_ledger_list_filters_use_cents_and_validate_boundaries() -> None:
+def test_ledger_list_filters_use_cents_and_validate_boundaries():
     from plugins.pendo.handlers.ledger import LedgerHandler
 
     filters = LedgerHandler._parse_list_filters(
@@ -45,13 +45,7 @@ def test_ledger_list_filters_use_cents_and_validate_boundaries() -> None:
     assert filters.page == 2
     assert filters.show_extra is True
 
-    for invalid in (
-        "amount:20..10",
-        "amount:NaN",
-        "page:0",
-        "type:unknown",
-        "cat:餐饮 cat:交通",
-    ):
+    for invalid in ("amount:20..10", "amount:NaN", "page:0", "type:unknown", "cat:餐饮 cat:交通"):
         with pytest.raises(ValueError):
             LedgerHandler._parse_list_filters(invalid)
 
@@ -62,8 +56,7 @@ def test_ledger_list_filters_use_cents_and_validate_boundaries() -> None:
     assert parsed["title"] == "购买资料 https://example.com"
 
 
-@pytest.mark.asyncio
-async def test_ledger_session_uses_scoped_identity_and_rejects_corrupt_state(db) -> None:
+async def test_ledger_session_uses_scoped_identity_and_rejects_corrupt_state(db):
     from plugins.pendo.handlers.ledger import LedgerHandler
 
     class _Context:
@@ -121,10 +114,7 @@ async def test_ledger_session_uses_scoped_identity_and_rejects_corrupt_state(db)
     assert corrupt_context.end_calls == 1
 
 
-@pytest.mark.asyncio
-async def test_ledger_month_ranges_use_user_clock_and_integer_cents(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ledger_month_ranges_use_user_clock_and_integer_cents(db, monkeypatch):
     from plugins.pendo.handlers.ledger import LedgerHandler
     from plugins.pendo.utils import time_utils
 
@@ -135,21 +125,20 @@ async def test_ledger_month_ranges_use_user_clock_and_integer_cents(
         ("jan-income", "一月收入", "income", 205, "2030-01-02"),
         ("jan-transfer", "一月转账", "transfer", 305, "2030-01-03"),
     ):
-        db.insert_item(
-            {
-                "id"                  : item_id,
-                "owner_id"            : owner_id,
-                "type"                : "ledger",
-                "title"               : title,
-                "amount_cents"        : cents,
-                "transaction_type"    : transaction_type,
-                "ledger_category"     : "转账" if transaction_type == "transfer" else "其他",
-                "ledger_date"         : ledger_date,
-                "account_name"        : "现金",
-                "counter_account_name": "银行卡" if transaction_type == "transfer" else "",
-                "created_at"          : f"{ledger_date}T12:00:00",
-                "updated_at"          : f"{ledger_date}T12:00:00",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "ledger",
+            title,
+            id                   = item_id,
+            amount_cents         = cents,
+            transaction_type     = transaction_type,
+            ledger_category      = "转账" if transaction_type == "transfer" else "其他",
+            ledger_date          = ledger_date,
+            account_name         = "现金",
+            counter_account_name = "银行卡" if transaction_type == "transfer" else "",
+            created_at           = f"{ledger_date}T12:00:00",
+            updated_at           = f"{ledger_date}T12:00:00",
         )
 
     # 用户（默认 Asia/Shanghai）此刻是 2030-01-01 00:30，服务器 UTC 还在 2029-12-31。
@@ -175,27 +164,26 @@ async def test_ledger_month_ranges_use_user_clock_and_integer_cents(
     assert "无法解析时间范围" in invalid_summary["message"]
 
 
-def test_ledger_type_switch_clears_transfer_fields_and_rejects_ambiguous_edits(db) -> None:
+def test_ledger_type_switch_clears_transfer_fields_and_rejects_ambiguous_edits(db):
     from plugins.pendo.handlers.ledger import LedgerHandler
 
     owner_id = "u-ledger-switch"
     item_id  = "ledger-transfer"
-    db.insert_item(
-        {
-            "id"                  : item_id,
-            "owner_id"            : owner_id,
-            "type"                : "ledger",
-            "title"               : "账户调拨",
-            "amount_cents"        : 5000,
-            "transaction_type"    : "transfer",
-            "currency"            : "CNY",
-            "ledger_category"     : "转账",
-            "ledger_date"         : "2030-01-01",
-            "account_name"        : "微信",
-            "counter_account_name": "银行卡",
-            "created_at"          : "2030-01-01T12:00:00",
-            "updated_at"          : "2030-01-01T12:00:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "ledger",
+        "账户调拨",
+        id                   = item_id,
+        amount_cents         = 5000,
+        transaction_type     = "transfer",
+        currency             = "CNY",
+        ledger_category      = "转账",
+        ledger_date          = "2030-01-01",
+        account_name         = "微信",
+        counter_account_name = "银行卡",
+        created_at           = "2030-01-01T12:00:00",
+        updated_at           = "2030-01-01T12:00:00",
     )
     handler = LedgerHandler(db)
 
@@ -224,30 +212,26 @@ def test_daily_briefing_resolves_mixed_iso_values_in_user_timezone(db):
     owner_id = "u-briefing-mixed-timezones"
 
     db.update_user_settings(owner_id, {"timezone": "Asia/Shanghai"})
-    db.insert_item(
-        {
-            "id"        : "event-after-local-midnight",
-            "owner_id"  : owner_id,
-            "type"      : "event",
-            "title"     : "UTC 前一天、上海今天",
-            "start_time": "2026-04-22T16:30:00+00:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "UTC 前一天、上海今天",
+        id         = "event-after-local-midnight",
+        start_time = "2026-04-22T16:30:00+00:00",
     )
-    db.insert_item(
-        {
-            "id"         : "task-after-local-midnight",
-            "owner_id"   : owner_id,
-            "type"       : "task",
-            "title"      : "上海今天截止",
-            "status"     : "open",
-            "deadline_at": "2026-04-22T17:00:00+00:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "task",
+        "上海今天截止",
+        id          = "task-after-local-midnight",
+        status      = "open",
+        deadline_at = "2026-04-22T17:00:00+00:00",
     )
 
     events, tasks, overdue = db.get_briefing_items(
-        owner_id,
-        "2026-04-23T00:00:00",
-        "2026-04-24T00:00:00",
+        owner_id, "2026-04-23T00:00:00", "2026-04-24T00:00:00"
     )
 
     assert [event.id for event in events] == ["event-after-local-midnight"]
@@ -256,8 +240,7 @@ def test_daily_briefing_resolves_mixed_iso_values_in_user_timezone(db):
 
 
 def test_daily_migration_rechecks_business_state_and_rolls_back_marker_with_audit_failure(
-    db,
-    monkeypatch,
+    db, monkeypatch
 ):
     owner_id = "u-task-migration-atomic"
     for item_id, status, plan_date, deleted in (
@@ -266,18 +249,17 @@ def test_daily_migration_rechecks_business_state_and_rolls_back_marker_with_audi
         ("rescheduled", "open", "2026-05-02", False),
         ("deleted", "open", "2026-05-01", True),
     ):
-        db.insert_item(
-            {
-                "id"        : item_id,
-                "owner_id"  : owner_id,
-                "type"      : "task",
-                "title"     : item_id,
-                "status"    : status,
-                "plan_date" : plan_date,
-                "deleted"   : deleted,
-                "created_at": "2026-05-01T00:00:00",
-                "updated_at": "2026-05-01T00:00:00",
-            }
+        insert_item(
+            db,
+            owner_id,
+            "task",
+            item_id,
+            id         = item_id,
+            status     = status,
+            plan_date  = plan_date,
+            deleted    = deleted,
+            created_at = "2026-05-01T00:00:00",
+            updated_at = "2026-05-01T00:00:00",
         )
 
     def fail_log(*_args, **_kwargs):
@@ -308,25 +290,14 @@ def test_daily_migration_is_atomic_across_database_instances(db):
     db2      = Database(db.db_path)
     owner_id = "u-task-migration-instances"
     try:
-        db.insert_item(
-            {
-                "id"       : "move-once",
-                "owner_id" : owner_id,
-                "type"     : "task",
-                "title"    : "Move once",
-                "status"   : "open",
-                "plan_date": "2026-05-03",
-            }
+        insert_item(
+            db, owner_id, "task", "Move once", id="move-once", status="open", plan_date="2026-05-03"
         )
         barrier = threading.Barrier(2)
 
         def migrate(db):
             barrier.wait(timeout=5)
-            return db.migrate_undone_tasks_to_date(
-                owner_id,
-                "2026-05-03",
-                "2026-05-04",
-            )
+            return db.migrate_undone_tasks_to_date(owner_id, "2026-05-03", "2026-05-04")
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             results = list(executor.map(migrate, (db, db2)))
@@ -359,16 +330,7 @@ def test_task_today_shortcut_uses_user_timezone(monkeypatch, db):
         ("la", "LA today", "2030-01-01"),
         ("server", "Server tomorrow", "2030-01-02"),
     ]:
-        db.insert_item(
-            {
-                "id"       : key,
-                "owner_id" : "u-la",
-                "type"     : "task",
-                "title"    : title,
-                "status"   : "open",
-                "plan_date": day,
-            }
-        )
+        insert_item(db, "u-la", "task", title, id=key, status="open", plan_date=day)
     # 洛杉矶此刻是 2030-01-01 23:30，服务器 UTC 已是 01-02。
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 2, 7, 30, tzinfo=UTC), time_utils)
     result = asyncio.run(TaskHandler(db).list_tasks("u-la", "today", SimpleNamespace()))
@@ -388,19 +350,18 @@ def test_task_today_shortcut_uses_user_timezone(monkeypatch, db):
 )
 def test_todo_edits_preserve_unmentioned_fields(db, args, title, category, deadline, reminders):
     owner = "todo-edit"
-    db.insert_item(
-        {
-            "id"          : "todo",
-            "owner_id"    : owner,
-            "type"        : "task",
-            "title"       : "原标题",
-            "category"    : "原分类",
-            "plan_date"   : "2026-05-01",
-            "deadline_at" : "2026-05-01T18:00:00",
-            "priority"    : 2,
-            "status"      : "open",
-            "remind_times": [],
-        }
+    insert_item(
+        db,
+        owner,
+        "task",
+        "原标题",
+        id           = "todo",
+        category     = "原分类",
+        plan_date    = "2026-05-01",
+        deadline_at  = "2026-05-01T18:00:00",
+        priority     = 2,
+        status       = "open",
+        remind_times = [],
     )
     result = asyncio.run(TaskHandler(db).edit_task(owner, f"todo {args}", SimpleNamespace()))
     assert result["status"] == "success"

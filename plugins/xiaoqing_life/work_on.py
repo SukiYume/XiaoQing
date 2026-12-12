@@ -7,20 +7,19 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from core.log import LogEvent
+from core.shared.log import LogEvent
 
 from . import activity, fetching
 from . import digest as digest_mod
 from .config import REASONING_ROUTE, LifeConfig
-from .days import episode_day
 from .lifecycle import mark_seen
 from .safety import clean_text
 from .sources import reference
 from .sources.base import SourceItem
+from .stats import episode_day
 from .stores import LifeStore, reserve_llm_call
 from .works import (
     INTRO_CHARS,
@@ -122,19 +121,8 @@ def build_messages(
     ]
 
 
-def _blob(episode: Mapping[str, Any]) -> str:
-    return (
-        f"{episode.get('title', '')} {episode.get('gist', '')} {' '.join(episode.get('tags', []))}"
-    )
-
-
 async def run(
-    store: LifeStore,
-    cfg: LifeConfig,
-    decision: Any,
-    deps: Any,
-    span: tuple[float, float],
-    day: str,
+    store: LifeStore, cfg: LifeConfig, decision: Any, deps: Any, span: tuple[float, float], day: str
 ) -> Any:
     """一次整理：可选的 todo 查证 → 1 次 reasoning → 核对 → 提交。"""
 
@@ -156,7 +144,7 @@ async def run(
             cfg.blocked_keywords,
             baike_on = cfg.source_on("baike_lookup"),
             wiki_on  = cfg.source_on("wiki_read"),
-            seen     = store.seen,
+            seen     = store.seen_items(),
             limit    = READ_ITEMS,
         )
         items = found.items
@@ -195,7 +183,10 @@ async def run(
     )
     rows                    = activity.episode_rows(result, items, decision, start, end)
     by_item                 = {r["item_id"]: r["id"] for r in rows}
-    grounds: dict[str, str] = {e["id"]: _blob(e) for e in record_eps}
+    grounds: dict[str, str] = {
+        e["id"]: f"{e.get('title', '')} {e.get('gist', '')} {' '.join(e.get('tags', []))}"
+        for e in record_eps
+    }
     reading: dict[str, str] = {}
     for index, item in enumerate(items, start=1):
         if item.item_id in by_item:
@@ -207,7 +198,7 @@ async def run(
     def apply(s: LifeStore) -> None:
         live = get_work(s.works, work_id)
         s.episodes.extend(rows)
-        mark_seen(s.seen, [i.item_id for i in items], now)
+        mark_seen(s.seen, [i.item_id for i in items], now, cfg.episode_keep_days)
         if live is not None:
             applied.extend(apply_ops(live, raw.get("ops"), grounds, reading, blocked, now))
             intro = raw.get("intro")

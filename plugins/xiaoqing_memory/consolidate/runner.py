@@ -14,13 +14,13 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.ai import first_json_object
-from core.log import LogEvent
+from core.sdk.ai import first_json_object
+from core.shared.log import LogEvent
 
 from .. import topics as topics_mod
 from ..config import MemoryConfig
@@ -28,6 +28,7 @@ from ..model import GLOBAL, GROUP_SECTIONS, PERSON_SECTIONS, Event, Note, Page, 
 from ..render import page_lines
 from ..scopes import SELF_SUBJECT, person_subject
 from ..store import MemoryStore
+from ..text import overlap, tokens
 from . import extract, pages, prune, verify
 from .common import Complete, today_line
 
@@ -67,6 +68,9 @@ def _pages_text(
     rows: list[str] = []
     for subject in sorted(subjects):
         page = store.page(scope, subject)
+        if page is None:
+            continue
+        page = pages.drop_dead_lines(page, notes, now)
         if page is None:
             continue
         order = GROUP_SECTIONS if subject.startswith("group:") else PERSON_SECTIONS
@@ -125,11 +129,21 @@ async def extract_scope(
             person_subject(event.user_id) for event in batch if event.user_id
         }
         pages_text = _pages_text(store, scope, subjects, notes, now)
-        messages   = extract.build_messages(
+        cited      = set().union(
+            *(page.note_ids() for subject in subjects if (page := store.page(scope, subject)))
+        )
+        keywords = tokens(" ".join(event.text for event in batch))
+        others   = sorted(
+            (note for note in known.values() if note.id not in cited),
+            key     = lambda note: (overlap(keywords, note.text), note.observed_at),
+            reverse = True,
+        )
+        context_notes = [*(note for note in known.values() if note.id in cited), *others[:25]]
+        messages      = extract.build_messages(
             bot_name   = deps.bot_name,
             scope      = scope,
             batch      = batch,
-            known      = list(known.values()),
+            known      = context_notes,
             pages_text = pages_text,
             zone       = deps.zone,
             today      = today_line(now, deps.zone),
@@ -160,12 +174,7 @@ async def extract_scope(
             counters.add("extract.abandoned")
             continue
         result = extract.parse(
-            parsed,
-            scope = scope,
-            batch = batch,
-            known = known,
-            now   = now,
-            zone  = deps.zone,
+            parsed, scope=scope, batch=batch, known=known, now=now, zone=deps.zone
         )
         merged = {note.id: note for note in (*result.touched, *result.added, *result.superseded)}
         if not store.put_consolidated(scope, merged.values(), generation=generation):
@@ -223,13 +232,18 @@ async def rewrite_page(
 ) -> Counters:
     """第二步：重写一个对象的页面；没有预算或失败时确定性追加。"""
 
-    counters   = Counters()
-    now        = deps.clock()
-    generation = store.generation(scope)
-    readable   = store.notes_for([scope, GLOBAL])
-    notes      = pages.subject_notes(readable, scope, subject, now)
-    old        = store.page(scope, subject)
+    counters     = Counters()
+    now          = deps.clock()
+    generation   = store.generation(scope)
+    readable     = store.notes_for([scope, GLOBAL])
+    current_page = store.page(scope, subject)
+    old          = pages.drop_dead_lines(current_page, readable, now) if current_page else None
+    notes        = pages.subject_notes(
+        readable, scope, subject, now, current_page.note_ids() if current_page else ()
+    )
     if not notes:
+        if current_page is not None and old is None:
+            store.drop_pages(scope, [subject])
         return counters
     page: Page | None = None
     if allow_model and _reserve(store, cfg, deps, counters, force=force):
@@ -249,7 +263,7 @@ async def rewrite_page(
                 )
             )
             page, reason = pages.parse_page(
-                raw, subject=subject, scope=scope, notes=notes, old=old, now=now
+                raw, subject=subject, scope=scope, notes=notes, old=current_page, now=now
             )
             if page is None:
                 counters.add(f"pages.invalid.{reason}")
@@ -259,16 +273,22 @@ async def rewrite_page(
     if page is None:
         cited = old.note_ids() if old else set()
         fresh = [note for note in notes if note.status == "active" and note.id not in cited]
-        page  = pages.append_fallback(old, subject, scope, fresh)
-        if page is None or (old is not None and page == old):
+        page  = pages.append_fallback(old, subject, scope, fresh, now)
+        if page is None or page == current_page:
             return counters
+        page = replace(
+            page,
+            updated_at     = now,
+            version        = (current_page.version if current_page else 0) + 1,
+            prompt_version = 0,
+        )
         rewritten = False
     else:
         rewritten = True
     # 模型在写的时候这个范围被清空了，或者页面引用的笔记被忘掉了：不把旧内容写回去。
     current = (
         store.generation(scope) == generation
-        and store.page(scope, subject) == old
+        and store.page(scope, subject) == current_page
         and _sources_current(store, notes)
     )
     written = store.put_page(page) if current else None
@@ -336,7 +356,7 @@ async def consolidate_self(
     counters = Counters()
     async with store.locks.hold("consolidate:global"):
         notes = store.notes(GLOBAL)
-        if force or pages.self_pending(notes, store.page(GLOBAL, SELF_SUBJECT)):
+        if force or pages.self_pending(notes, store.page(GLOBAL, SELF_SUBJECT), deps.clock()):
             counters.merge(await rewrite_page(store, cfg, deps, GLOBAL, SELF_SUBJECT, force=force))
         counters.merge(prune_scope(store, cfg, GLOBAL, deps.clock()))
     return counters
@@ -428,12 +448,12 @@ def prune_scope(store: MemoryStore, cfg: MemoryConfig, scope: str, now: float) -
     counters.add("events.pruned", len(dead))
     notes = store.notes_for([scope, GLOBAL])
     for subject, page in store.pages(scope).items():
-        kept = pages.drop_dead_lines(page, notes)
+        kept = pages.drop_dead_lines(page, notes, now)
         if kept is None:
             store.drop_pages(scope, [subject])
             counters.add("pages.dropped")
         elif kept != page:
-            store.put_page(kept)
+            store.put_page(replace(kept, updated_at=now, version=page.version + 1))
     return counters
 
 

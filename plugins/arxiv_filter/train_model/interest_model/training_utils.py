@@ -9,12 +9,7 @@ from typing import cast
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import (
-    average_precision_score,
-    classification_report,
-    f1_score,
-    roc_auc_score,
-)
+from sklearn.metrics import average_precision_score, classification_report, f1_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 
 # 文本拼接、编码器和打分都用线上推理的那一份：训练和推理看到的输入、算出的分数才一致。
@@ -76,11 +71,7 @@ def resolve_columns(
     return resolved
 
 
-def build_paired_texts(
-    frame: pd.DataFrame,
-    title_column: str,
-    abstract_column: str,
-) -> list[str]:
+def build_paired_texts(frame: pd.DataFrame, title_column: str, abstract_column: str) -> list[str]:
     """拼接正样本标题和摘要，用于提取各兴趣簇的关键词。"""
 
     titles    = frame[title_column].fillna("").astype(str).tolist()
@@ -92,11 +83,7 @@ def build_paired_texts(
 
 
 def validate_embedding_matrix(
-    value: object,
-    *,
-    expected_rows: int,
-    expected_dim: int | None = None,
-    name: str                = "embeddings",
+    value: object, *, expected_rows: int, expected_dim: int | None = None, name: str = "embeddings"
 ) -> np.ndarray:
     """验证预计算 embedding 的行数、维度和有限性，并统一为 float32。"""
 
@@ -113,10 +100,7 @@ def validate_embedding_matrix(
 
 
 def fbeta_at_threshold(
-    y_true: np.ndarray,
-    y_score: np.ndarray,
-    threshold: float,
-    beta: float = 1.0,
+    y_true: np.ndarray, y_score: np.ndarray, threshold: float, beta: float = 1.0
 ) -> float:
     """按实际部署阈值（score >= threshold 为正）计算 F-beta。"""
 
@@ -131,12 +115,7 @@ def fbeta_at_threshold(
 
 
 def report_interest_metrics(
-    y_true: np.ndarray,
-    y_score: np.ndarray,
-    y_pred: np.ndarray,
-    *,
-    threshold: float,
-    name: str,
+    y_true: np.ndarray, y_score: np.ndarray, y_pred: np.ndarray, *, threshold: float, name: str
 ) -> dict[str, float]:
     """兴趣模型的评估指标：计算、打印并返回（k-NN 与多兴趣训练共用）。"""
 
@@ -236,19 +215,12 @@ def split_dataframe(
             raise ValueError(f"label column not found: {label_col}")
         try:
             train_frame, validation_frame = train_test_split(
-                working,
-                test_size    = val_size,
-                stratify     = working[label_col],
-                random_state = seed,
+                working, test_size=val_size, stratify=working[label_col], random_state=seed
             )
             return train_frame.reset_index(drop=True), validation_frame.reset_index(drop=True)
         except ValueError:
             timestamp_log("分层抽样失败，按同一随机种子划分训练集与验证集")
-    train_frame, validation_frame = train_test_split(
-        working,
-        test_size    = val_size,
-        random_state = seed,
-    )
+    train_frame, validation_frame = train_test_split(working, test_size=val_size, random_state=seed)
     return train_frame.reset_index(drop=True), validation_frame.reset_index(drop=True)
 
 

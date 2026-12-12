@@ -16,25 +16,20 @@ from pathlib import Path
 from typing import Any, cast
 from weakref import WeakValueDictionary
 
-from core.args import FLAG_VALUE, ParsedArgs, parse, parse_int
-from core.atomic_store import BoundedFileCache, FileCacheLimits
-from core.bounded_http import SafeHttpError, UnsafeUrlError, fetch_public_bytes
-from core.image_validation import (
+from core.sdk.address import channel_name, format_scope
+from core.sdk.args import FLAG_VALUE, ParsedArgs, parse, parse_int
+from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import PluginContextProtocol, Segments, image, run_sync, text
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
+from core.shared.bounded_http import SafeHttpError, UnsafeUrlError, fetch_public_bytes
+from core.shared.image_validation import (
     WEB_IMAGE_FORMAT_EXTENSIONS,
     WEB_IMAGE_MIME_FORMATS,
     ImageValidationLimits,
     validate_image_bytes,
 )
-from core.log import LogEvent
-from core.message import PluginRequest
-from core.plugin_base import (
-    PluginContextProtocol,
-    Segments,
-    bounded_external_text,
-    image,
-    run_sync,
-    text,
-)
+from core.shared.log import LogEvent
+from core.shared.text import bounded_external_text
 
 from .client import (
     FLICKR_PAGE_HOSTS,
@@ -56,15 +51,10 @@ SESSION_TTL_SECONDS = 15 * 60
 MAX_SESSIONS        = 512
 MAX_MORE_COUNT      = 5
 _IMAGE_LIMITS       = ImageValidationLimits(
-    max_bytes     = 12 * 1024 * 1024,
-    max_pixels    = 40_000_000,
-    max_dimension = 12_000,
-    max_frames    = 1,
+    max_bytes=12 * 1024 * 1024, max_pixels=40_000_000, max_dimension=12_000, max_frames=1
 )
 _IMAGE_CACHE_LIMITS = FileCacheLimits(
-    max_entries = 256,
-    max_bytes   = 256 * 1024 * 1024,
-    ttl_seconds = 60 * 60,
+    max_entries=256, max_bytes=256 * 1024 * 1024, ttl_seconds=60 * 60
 )
 
 _SORTS = {
@@ -198,9 +188,10 @@ def _session_lock(runtime: dict[str, Any], key: object) -> asyncio.Lock:
 
 
 def _session_scope(
-    request: PluginRequest,
-    context: PluginContextProtocol,
-) -> tuple[dict[str, Any], float, tuple[str, int, int] | tuple[str, int], asyncio.Lock]:
+    request: PluginRequest, context: PluginContextProtocol
+) -> tuple[
+    dict[str, Any], float, tuple[str, int | str, int | str] | tuple[str, int | str], asyncio.Lock
+]:
     """回收过期会话，并返回运行时、当前时刻、会话键和该键的锁。"""
 
     runtime = _runtime(context)
@@ -208,10 +199,11 @@ def _session_scope(
     _prune_runtime(runtime, now=now)
     if request.user_id is None:
         raise FlickrUsageError("无法识别当前用户，不能保存 Flickr 翻页状态")
-    key = (
-        ("group", request.group_id, request.user_id)
-        if request.group_id is not None
-        else ("private", request.user_id)
+    channel = channel_name()
+    actor   = format_scope(channel, "private", request.user_id)
+    key     = (
+        format_scope(channel, "group", request.group_id) if request.group_id is not None else actor,
+        actor,
     )
     return runtime, now, key, _session_lock(runtime, key)
 
@@ -251,11 +243,7 @@ def _taken_date_range(value: str) -> tuple[str, str]:
 
 def _parse_search(parsed: ParsedArgs) -> _SearchRequest:
     _require_option_values(parsed, {"tags", "sort", "license", "date"})
-    query = bounded_external_text(
-        " ".join(parsed.tokens[1:]),
-        max_chars = 300,
-        truncate  = False,
-    )
+    query = bounded_external_text(" ".join(parsed.tokens[1:]), max_chars=300, truncate=False)
     raw_tags = parsed.opt("tags")
     tags     = ",".join(
         tag
@@ -348,22 +336,10 @@ def _parse_photo_reference(value: str) -> str:
 
 
 def _photo_caption(
-    photo: FlickrPhoto,
-    *,
-    index: int | None,
-    total: int | None,
-    detailed: bool,
+    photo: FlickrPhoto, *, index: int | None, total: int | None, detailed: bool
 ) -> str:
-    title_value = bounded_external_text(
-        photo.title,
-        max_chars = 180,
-        default   = "无标题",
-    )
-    owner = bounded_external_text(
-        photo.owner_name,
-        max_chars = 100,
-        default   = photo.owner_id,
-    )
+    title_value = bounded_external_text(photo.title, max_chars=180, default="无标题")
+    owner = bounded_external_text(photo.owner_name, max_chars=100, default=photo.owner_id)
     license_name, license_url = _LICENSES.get(
         photo.license_id, (f"Flickr License #{photo.license_id}", "")
     )
@@ -376,10 +352,7 @@ def _photo_caption(
         tags = " · ".join(f"#{tag}" for tag in photo.tags[:8])
         lines.append(f"🏷️ {tags}")
     if detailed and photo.description:
-        description = bounded_external_text(
-            photo.description,
-            max_chars=700,
-        )
+        description = bounded_external_text(photo.description, max_chars=700)
         lines.extend(("", description))
     lines.extend(("", f"🔗 {photo.page_url}"))
     if index is not None and total is not None:
@@ -454,33 +427,19 @@ async def _open_page(
     runtime, now, key, lock = _session_scope(request, context)
     async with lock:
         session = runtime["sessions"][key] = _BrowseSession(
-            photos  = page.photos,
-            shown   = 1,
-            summary = bounded_external_text(
-                summary,
-                max_chars = 100,
-                default   = "当前 Flickr 结果",
-            ),
+            photos = page.photos,
+            shown  = 1,
+            summary=bounded_external_text(summary, max_chars=100, default="当前 Flickr 结果"),
             expires_at = now + SESSION_TTL_SECONDS,
             fetch_page = fetch_page,
             page       = page.page,
             pages      = page.pages,
             total      = page.total,
         )
-        return await _render_photo(
-            page.photos[0],
-            context,
-            index = 0,
-            total = session.display_total,
-        )
+        return await _render_photo(page.photos[0], context, index=0, total=session.display_total)
 
 
-async def _more(
-    count: int,
-    *,
-    request: PluginRequest,
-    context: PluginContextProtocol,
-) -> Segments:
+async def _more(count: int, *, request: PluginRequest, context: PluginContextProtocol) -> Segments:
     runtime, now, key, lock = _session_scope(request, context)
     async with lock:
         session = runtime["sessions"].get(key)
@@ -522,9 +481,7 @@ async def _more(
 
 
 async def _last_photo(
-    *,
-    request: PluginRequest,
-    context: PluginContextProtocol,
+    *, request: PluginRequest, context: PluginContextProtocol
 ) -> FlickrPhoto | None:
     runtime, now, key, lock = _session_scope(request, context)
     async with lock:
@@ -535,9 +492,7 @@ async def _last_photo(
 
 
 async def _dispatch(
-    parsed: ParsedArgs,
-    request: PluginRequest,
-    context: PluginContextProtocol,
+    parsed: ParsedArgs, request: PluginRequest, context: PluginContextProtocol
 ) -> Segments:
     action = _normalize_action(parsed.first) if parsed.first else "interesting"
     if action == "help":
