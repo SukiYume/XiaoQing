@@ -370,6 +370,35 @@ async def test_reply_commit_sees_every_message_id_of_a_split_reply(temp_app_root
     assert committed == [(4242, 4243)]
 
 
+@pytest.mark.parametrize(
+    ("results", "sent", "outcome"),
+    [
+        ([False], 1, False),
+        ([None, True, True], 3, None),
+        ([True, False, True], 3, None),
+    ],
+)
+async def test_split_reply_keeps_going_unless_its_first_chunk_is_rejected(
+    app, monkeypatch, results, sent, outcome
+):
+    adapter = attach_test_channel(app)
+    deliver = AsyncMock(side_effect=results)
+    monkeypatch.setattr(adapter, "send_action", deliver)
+    settled: list[bool | None] = []
+    long_text                  = "x" * (2 * MAX_MESSAGE_TEXT_LENGTH + 17)
+    action = message_action([{"type": "text", "data": {"text": long_text}}], group_id=1)
+    action.receipt = DeliveryReceipt(
+        expected_actions = 1,
+        commit           = lambda: settled.append(True),
+        rollback         = lambda: settled.append(False),
+        unknown          = lambda: settled.append(None),
+    )
+
+    assert await app._send_action(action) is outcome
+    assert deliver.await_count == sent
+    assert settled == [outcome]
+
+
 async def test_cancel_after_a_delivered_chunk_settles_the_split_reply_as_unknown(app, monkeypatch):
     """首段已送达、在下一段之前的间隔里取消：整份回执记为未知，不能回滚业务预留。"""
 

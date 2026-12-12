@@ -372,6 +372,8 @@ Suppose a plugin sends a reminder and must wait until it's really sent before ma
 
 Waiting for confirmation before committing state is called commit-after-ack. One receipt tracks every physical action needed for a single reply. If a long reply is split into several messages, Core records the message ID of each confirmed part before recording its delivery result. Once everything is confirmed, the commit callback can read every ID from `message_ids`. `xiaoqing_chat` uses these IDs to match what XiaoQing said to the real messages. If someone quotes any part, it can find the original reply.
 
+If the first part of a long message is definitely rejected, the whole message counts as failed and the rest isn't sent. If a later part fails or its result is unknown, Core still sends the remaining parts and the receipt records an unknown result.
+
 During an event, the action sink stores actions temporarily and leaves their receipts pending until they're actually sent. If `send_with_receipt` sees that an action has only been stored, it doesn't confirm the receipt. Plugin helpers and network delivery share the same receipt, so a split message isn't counted as successful more than once.
 
 When active WebSocket connects, it can send an online notification while still receiving messages. The receiving loop handles the notification's `echo` receipt. When the connection closes, Core cancels unfinished notifications and handles any requests still waiting for a response.

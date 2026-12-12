@@ -80,8 +80,11 @@ class AppDeliveryMixin:
             if receipt:
                 await asyncio.shield(receipt.record(False))
             raise
-        adapter   = self.channel_manager.adapters.get(action.channel_id)
-        confirmed = False
+        adapter = self.channel_manager.adapters.get(action.channel_id)
+        last    = len(actions) - 1
+        # 第一条就被明确拒绝时整条消息没有发出，可以重来；之后某条失败或结果不明时照样发完其余几条，
+        # 整条记为未知。
+        outcome: bool | None = True
         logger.info(LogEvent("send.start", action=action.kind, channel=action.channel_id))
         for index, part in enumerate(actions):
             try:
@@ -90,34 +93,33 @@ class AppDeliveryMixin:
                 with channel_context(action.channel_id):
                     sent = await adapter.send_action(part) if adapter else False
             except BaseException as exc:
-                known   = exc.delivered if isinstance(exc, ActionCancelledAfterCommit) else False
-                outcome = known
-                if (confirmed and known is False) or (known is True and index + 1 < len(actions)):
-                    outcome = None
+                known = exc.delivered if isinstance(exc, ActionCancelledAfterCommit) else False
+                # 一条都没发出、或每一条都已发出时才有确定结果。
+                certain = index == 0 if known is False else index == last and outcome is True
+                settled = known if certain else None
                 if receipt:
-                    await asyncio.shield(receipt.record(outcome))
-                if isinstance(exc, ActionCancelledAfterCommit) and outcome is not known:
-                    raise ActionCancelledAfterCommit(*exc.args, delivered=outcome) from exc
+                    await asyncio.shield(receipt.record(settled))
+                if isinstance(exc, ActionCancelledAfterCommit) and settled is not known:
+                    raise ActionCancelledAfterCommit(*exc.args, delivered=settled) from exc
                 raise
-            if receipt:
-                try:
-                    await asyncio.shield(
-                        receipt.record(None if confirmed and sent is False else sent)
-                    )
-                except asyncio.CancelledError:
-                    if sent is True and index + 1 < len(actions):
-                        await asyncio.shield(receipt.record(None))
-                    raise
+            if sent is False and index == 0:
+                if receipt:
+                    await asyncio.shield(receipt.record(False))
+                return False
             if sent is not True:
-                return None if confirmed else sent
-            confirmed = True
+                outcome = None
+                continue
             try:
+                if receipt:
+                    await asyncio.shield(receipt.record(True))
                 await self._notify_outgoing_action_observers(part)
             except BaseException:
-                if receipt and index + 1 < len(actions):
+                if receipt:
                     await asyncio.shield(receipt.record(None))
                 raise
-        return True
+        if outcome is None and receipt:
+            await asyncio.shield(receipt.record(None))
+        return outcome
 
     async def _notify_outgoing_action_observers(self, action: CanonicalAction) -> None:
         source_plugin = action.source_plugin
