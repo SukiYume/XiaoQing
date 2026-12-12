@@ -1,6 +1,7 @@
 """通道能力、传输契约与 HTTP 监听配置。"""
 
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -15,7 +16,8 @@ from core.sdk.plugin_base import split_message_segments
 from core.sdk.types import CanonicalAction, CanonicalEvent, CanonicalSegment
 from core.shared.config import InboundTransport, is_loopback_host, validate_inbound_listener
 
-InboundHandler = Callable[[CanonicalEvent], Coroutine[Any, Any, None]]
+# 接纳一条事件，队列满时抛 ``InboundEventUnavailable``。返回的任务在处理和回发结束后完成。
+InboundHandler = Callable[[CanonicalEvent], asyncio.Task[None]]
 
 
 @dataclass(frozen=True)

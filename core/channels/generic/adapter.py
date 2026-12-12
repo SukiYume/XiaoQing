@@ -112,7 +112,7 @@ class Adapter:
         except (ValueError, BoundedHttpError):
             raise web.HTTPBadRequest() from None
         try:
-            await self.receive(event)
+            await asyncio.shield(self.receive(event))
         except InboundEventUnavailable:
             raise web.HTTPServiceUnavailable() from None
         return web.json_response({"accepted": True})
@@ -154,7 +154,7 @@ class Adapter:
 
     async def _receive_ws(self, socket: web.WebSocketResponse, event: CanonicalEvent) -> None:
         try:
-            await self.receive(event)
+            await asyncio.shield(self.receive(event))
         except InboundEventUnavailable:
             await self._reject(socket, event, retryable=True)
         except Exception:

@@ -52,11 +52,14 @@ async def telegram():
     offsets  = []
     closed   = asyncio.Event()
 
-    async def collect(event):
+    def collect(event):
         if str(event.message_id) == "8" and len(offsets) == 1:
             raise InboundEventUnavailable("queue full")
         events.append(event)
-        received.set()
+        if len(events) == 3:
+            received.set()
+        # 第一条一直没处理完，后面的照样收下
+        return asyncio.create_task(closed.wait() if len(events) == 1 else asyncio.sleep(0))
 
     delivered = []
 
@@ -120,7 +123,7 @@ async def telegram():
         assert len(offsets) <= polls + 1
 
 
-async def test_poll_retries_refused_update_and_keeps_member_roles(telegram):
+async def test_poll_admits_past_a_slow_update_and_retries_a_refused_one(telegram):
     adapter, received, events, offsets, _ = telegram
     await asyncio.wait_for(received.wait(), 3)
     event = events[0]
@@ -262,3 +265,52 @@ async def test_media_input_classification(telegram, field, meta, kind):
         }
     )
     assert event.segments[0].type == kind and event.segments[0].data["file_id"] == "abc"
+
+
+async def test_unreachable_server_is_retried_and_rejected_token_stops_startup(unused_tcp_port):
+    """启动时连不上就在后台重试，恢复后照常收消息。令牌被拒才中止启动。"""
+
+    from types import SimpleNamespace
+
+    from core.channels.telegram.adapter import Adapter
+
+    accepted = asyncio.Event()
+    token_ok = True
+
+    async def api(request):
+        if not token_ok:
+            return web.json_response({"ok": False, "error_code": 401}, status=401)
+        if request.match_info["method"] == "getMe":
+            return web.json_response({"ok": True, "result": {"id": 99, "username": "test_bot"}})
+        if accepted.is_set():
+            await asyncio.sleep(60)
+        update = {"message_id": 1, "chat": {"type": "private"}, "from": {"id": 42}, "text": "hi"}
+        return web.json_response({"ok": True, "result": [{"update_id": 1, "message": update}]})
+
+    def receive(_event):
+        accepted.set()
+        return asyncio.create_task(asyncio.sleep(0))
+
+    upstream = web.Application()
+    upstream.router.add_post("/botTOKEN/{method}", api)
+    remote = TestServer(upstream, port=unused_tcp_port)
+    async with aiohttp.ClientSession() as session:
+
+        def build():
+            return Adapter(
+                "tg",
+                {"api_base": f"http://127.0.0.1:{unused_tcp_port}"},
+                {"bot_token": "TOKEN"},
+                SimpleNamespace(http_session=session, receive=receive),
+            )
+
+        adapter = build()
+        await adapter.start()
+        try:
+            async with remote:
+                await asyncio.wait_for(accepted.wait(), 5)
+                token_ok = False
+                with pytest.raises(RuntimeError, match="bot_token"):
+                    await build().start()
+        finally:
+            await adapter.stop()

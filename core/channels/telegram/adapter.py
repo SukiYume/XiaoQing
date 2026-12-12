@@ -49,6 +49,13 @@ _MEDIA_FIELDS = {
 log   = logging.getLogger(__name__)
 _BODY = BodyLimits()
 _MEDIA = BodyLimits(max_wire_bytes=16 << 20, max_decoded_bytes=16 << 20)
+# 网络不通、服务端故障或响应不合约定，稍后可以重试。
+_API_ERRORS      = (aiohttp.ClientError, OSError, BoundedHttpError, ValueError, KeyError, TypeError)
+_STARTUP_SECONDS = 10
+
+
+class TelegramTokenRejected(RuntimeError):
+    pass
 
 
 def text_entities(
@@ -159,7 +166,7 @@ class Adapter:
         ] = OrderedDict()
         self.username                          = ""
         self.self_id                           = ""
-        self.poller: asyncio.Task[None] | None = None
+        self.worker: asyncio.Task[None] | None = None
         self.runner: web.AppRunner | None      = None
 
     async def _api(self, method: str, payload: dict[str, Any] | aiohttp.FormData) -> dict[str, Any]:
@@ -217,16 +224,15 @@ class Adapter:
                             self.roles.move_to_end(key)
                             if len(self.roles) > 1024:
                                 self.roles.popitem(last=False)
-                except (
-                    aiohttp.ClientError,
-                    OSError,
-                    BoundedHttpError,
-                    ValueError,
-                    KeyError,
-                    TypeError,
-                ):
+                except _API_ERRORS:
                     log.warning("Telegram 群成员身份查询失败 channel=%s", self.channel_id)
-        await self.receive(event)
+        self.receive(event).add_done_callback(self._finished)
+
+    def _finished(self, task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (error := task.exception()):
+            log.warning(
+                "Telegram 入站处理失败 channel=%s error=%s", self.channel_id, type(error).__name__
+            )
 
     def event(self, update: dict[str, Any]) -> CanonicalEvent | None:
         msg = update.get("message")
@@ -297,24 +303,48 @@ class Adapter:
             ),
         )
 
-    async def start(self) -> None:
-        try:
-            result = await self._api("getMe", {})
-        except (aiohttp.ClientError, BoundedHttpError, OSError, ValueError):
-            raise RuntimeError("Telegram getMe request failed") from None
+    async def _identify(self) -> None:
+        """取得机器人自己的编号和用户名，认出 @ 时要用。"""
+
+        result = await self._api("getMe", {})
         if not result["ok"]:
+            if result["error_code"] in (401, 404):
+                raise TelegramTokenRejected("Telegram rejected bot_token")
             raise ValueError("Telegram getMe failed")
-        self.self_id  = str(result["result"]["id"])
         self.username = result["result"].get("username", "")
+        self.self_id  = str(result["result"]["id"])
+
+    async def start(self) -> None:
+        """令牌被拒时抛出。网络不通时照常启动，由后台继续重试，其他通道不受影响。"""
+
+        try:
+            async with asyncio.timeout(_STARTUP_SECONDS):
+                await self._identify()
+        except _API_ERRORS:
+            log.warning("Telegram 暂时连不上，后台继续重试 channel=%s", self.channel_id)
+        if self.config.get("mode") == "webhook":
+            app = web.Application(client_max_size=1 << 20)
+            app.router.add_post("/event", self._webhook)
+            self.runner = web.AppRunner(app, access_log=None)
+            await start_listener(self.runner, self.config["webhook_listen"], self.config)
+        self.worker = asyncio.create_task(self._run())
+
+    async def _run(self) -> None:
+        while not self.self_id:
+            await asyncio.sleep(1)
+            try:
+                await self._identify()
+            except _API_ERRORS:
+                continue
+            except TelegramTokenRejected:
+                log.error("Telegram 拒绝了 bot_token，通道停用 channel=%s", self.channel_id)
+                return
         if self.config.get("mode") != "webhook":
-            self.poller = asyncio.create_task(self._poll())
-            return
-        app = web.Application(client_max_size=1 << 20)
-        app.router.add_post("/event", self._webhook)
-        self.runner = web.AppRunner(app, access_log=None)
-        await start_listener(self.runner, self.config["webhook_listen"], self.config)
+            await self._poll()
 
     async def _poll(self) -> None:
+        """逐条接纳更新。进入处理队列就算收下，慢命令不挡住后面的人。"""
+
         offset = 0
         while True:
             try:
@@ -343,21 +373,13 @@ class Adapter:
                         break
                     except Exception as exc:
                         log.warning(
-                            "Telegram 入站处理失败 channel=%s update=%s error=%s",
+                            "Telegram 更新无法解析 channel=%s update=%s error=%s",
                             self.channel_id,
                             update_id,
                             type(exc).__name__,
                         )
                     offset = update_id + 1
-            except (
-                aiohttp.ClientError,
-                OSError,
-                BoundedHttpError,
-                ValueError,
-                RuntimeError,
-                KeyError,
-                TypeError,
-            ):
+            except _API_ERRORS:
                 log.warning("Telegram 轮询失败 channel=%s offset=%d", self.channel_id, offset)
                 await asyncio.sleep(1)
 
@@ -367,6 +389,8 @@ class Adapter:
             self.secret.encode(),
         ):
             raise web.HTTPUnauthorized()
+        if not self.self_id:
+            raise web.HTTPServiceUnavailable()
         try:
             event = self.event(parse_bounded_json(await request.read()))
         except (BoundedHttpError, TypeError, ValueError, KeyError):
@@ -379,10 +403,10 @@ class Adapter:
         return web.json_response({"ok": True})
 
     async def stop(self) -> None:
-        if self.poller:
-            self.poller.cancel()
-            await asyncio.gather(self.poller, return_exceptions=True)
-            self.poller = None
+        if self.worker:
+            self.worker.cancel()
+            await asyncio.gather(self.worker, return_exceptions=True)
+            self.worker = None
         if self.runner:
             await self.runner.cleanup()
             self.runner = None

@@ -81,7 +81,9 @@ class ChannelManager:
             self.adapters[channel_id] = adapter
             await adapter.start()
 
-    async def receive(self, event: CanonicalEvent) -> None:
+    def receive(self, event: CanonicalEvent) -> asyncio.Task[None]:
+        """接纳一条事件并排队处理，不等处理结束。"""
+
         if not self.accepting:
             raise InboundEventUnavailable("channels are stopping")
         with channel_context(event.channel_id):
@@ -90,7 +92,7 @@ class ChannelManager:
             async def process() -> None:
                 await self.dispatch_admitted(event)
 
-            await asyncio.shield(self.admission.submit(payload, process, self.arrived))
+            return self.admission.submit(payload, process, self.arrived)
 
     async def dispatch_admitted(
         self, event: CanonicalEvent, *, inline: bool = False, require_ack: bool = False

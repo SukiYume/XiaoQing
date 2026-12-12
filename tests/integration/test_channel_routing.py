@@ -74,6 +74,9 @@ class Channels:
         before = len(received)
         async with self.client.post(url + "/event", headers=headers, json=payload) as response:
             assert response.status == 200
+        # Telegram 收下更新就应答，回复随后才发出
+        while self.app.channel_manager.admission.pending:
+            await asyncio.sleep(0.01)
         assert len(received) > before
         if channel == "qq":
             assert received[-1]["user_id"] == user
