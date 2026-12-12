@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import secrets
-import shutil
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -308,29 +306,14 @@ class TaskStore:
         payload = {"tasks": [*running, *records[-MAX_RECORDS_PER_CHAT:]]}
         atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
-    def orphan_artifacts(self) -> list[Path]:
-        """按保留任务、会话轮次和引用的产物路径确认可回收的文件。"""
+    def _stale_transcripts(self) -> list[Path]:
+        """任务记录和办事会话都不再提到的执行记录。"""
 
-        kept     = self.active_ids()
-        data_dir = self.root.parent
-        for path in (*self.root.glob("*.json"), *(data_dir / "sessions").rglob("*.json")):
-            raw = path.read_text(encoding="utf-8")
-            data = json.loads(raw)
-            for row in data.get("tasks", data.get("turns", [])):
-                kept.add(str(row["task_id"]))
-            kept.update(re.findall(r"(?<![\w.-])out[/\\]+([0-9a-f]{6})(?![\w.-])", raw))
-        roots = [(path, path.stem) for path in self.transcript_root.glob("*.json")]
-        roots.extend(
-            (path, path.name) for path in (data_dir / "workspaces").glob("*/out/*") if path.is_dir()
-        )
-        return [
-            path
-            for path, task_id in roots
-            if re.fullmatch(r"[0-9a-f]{6}", task_id)
-            and task_id not in kept
-            and path.resolve().is_relative_to(data_dir.resolve())
-            and not path.is_symlink()
-        ]
+        kept = self.active_ids()
+        for path in (*self.root.glob("*.json"), *(self.root.parent / "sessions").rglob("*.json")):
+            data = json.loads(path.read_bytes())
+            kept.update(str(row["task_id"]) for row in data.get("tasks", data.get("turns", [])))
+        return [path for path in self.transcript_root.glob("*.json") if path.stem not in kept]
 
     async def recent(self, chat_key: str, limit: int) -> list[dict[str, Any]]:
         if limit <= 0:
@@ -349,11 +332,8 @@ class TaskStore:
             self._write(path, records)
             if len(records) > MAX_RECORDS_PER_CHAT:
                 try:
-                    for stale in self.orphan_artifacts():
-                        if stale.is_dir():
-                            shutil.rmtree(stale)
-                        else:
-                            stale.unlink(missing_ok=True)
+                    for stale in self._stale_transcripts():
+                        stale.unlink(missing_ok=True)
                 except (OSError, ValueError, KeyError) as exc:
                     log.warning(LogEvent("task.cleanup.deferred", error=exc))
 

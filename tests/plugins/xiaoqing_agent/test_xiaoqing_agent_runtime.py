@@ -25,7 +25,14 @@ from plugins.xiaoqing_agent import receipts
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_agent.config import AgentConfig
 from plugins.xiaoqing_agent.runtime import AgentRuntime
-from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef, Outcome, Unattended
+from plugins.xiaoqing_agent.tasks import (
+    MAX_RECORDS_PER_CHAT,
+    Actor,
+    AgentTask,
+    ChatRef,
+    Outcome,
+    Unattended,
+)
 from tests.helpers import private_scope
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
@@ -823,3 +830,20 @@ async def test_shutdown_settles_inline_replies_still_waiting_for_a_report(runtim
 @pytest.fixture
 def runtime(tmp_path):
     return AgentRuntime(tmp_path)
+
+
+async def test_old_task_records_leave_their_output_files_in_place(runtime, tmp_path):
+    """会话的任务记录只留最近几条；更早任务的执行记录随之清掉，产出文件留给用户。"""
+
+    store = runtime.store
+    for number in range(MAX_RECORDS_PER_CHAT + 1):
+        task = AgentTask(f"{number:06x}", CHAT, "画一张图", "chat", status="done")
+        output = tmp_path / "workspaces" / CHAT.key / "out" / task.task_id / "plot.png"
+        output.parent.mkdir(parents=True)
+        output.write_bytes(b"png")
+        await store.save_transcript(task, [])
+        await store.save(task)
+
+    assert len(await store.recent(CHAT.key, 100)) == MAX_RECORDS_PER_CHAT
+    assert len(list(store.transcript_root.glob("*.json"))) == MAX_RECORDS_PER_CHAT
+    assert len(list((tmp_path / "workspaces").rglob("plot.png"))) == MAX_RECORDS_PER_CHAT + 1
