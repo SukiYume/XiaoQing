@@ -213,7 +213,7 @@ def test_reply_quotes_the_target_once_it_is_out_of_the_last_five(later, event, q
     batches = [first, [{"type": "text", "data": {"text": "就是这样"}}]]
     turn_delivery._quote_far_target(finalization, batches)
     if quoted:
-        assert batches[0] == [{"type": "reply", "data": {"id": "555"}}, *first]
+        assert batches[0] == [{"type": "reply", "data": {"message_id": 555}}, *first]
     else:
         assert batches[0] == first
     assert batches[1] == [{"type": "text", "data": {"text": "就是这样"}}]

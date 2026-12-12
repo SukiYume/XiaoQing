@@ -169,7 +169,7 @@ def onebot_segment(segment: CanonicalSegment) -> dict[str, Any]:
             return {"type": "text", "data": {"text": f"@{user}"}}
         kind, data = "at", {"qq": "all" if data.get("all") else user}
     elif kind == "reply" and "message_id" in data:
-        data["id"] = data.pop("message_id")
+        data["id"] = str(data.pop("message_id"))
     elif kind == "sticker":
         kind = {"builtin": "face", "animated": "mface"}.get(data.pop("format", ""), "image")
         if kind == "face" and not re.fullmatch(r"[0-9]+", str(data.get("id"))):

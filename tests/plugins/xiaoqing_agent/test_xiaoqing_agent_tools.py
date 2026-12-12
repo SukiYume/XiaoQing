@@ -174,18 +174,17 @@ async def test_pagination_preserves_partial_results_and_stops_on_failure_or_upda
         assert result.state == "error"
 
 
-async def test_final_answer_attaches_command_files_without_copying_path(tmp_path):
+@pytest.mark.parametrize("kind", ["image", "audio"])
+async def test_final_answer_attaches_command_files_without_copying_path(tmp_path, kind):
     runner = AsyncMock(
         return_value=[
-            {"type": "image", "data": {"file": "base64://" + base64.b64encode(PNG_BYTES).decode()}}
+            {"type": kind, "data": {"file": "base64://" + base64.b64encode(PNG_BYTES).decode()}}
         ]
     )
     env = _env(tmp_path, agent_context(tmp_path / "data", command_runner=runner))
-    result = await execute_tool(
-        build_tools(env), env, "xiaoqing_command", {"commands": ["/picture"]}
-    )
+    result = await execute_tool(build_tools(env), env, "xiaoqing_command", {"commands": ["/media"]})
     assert result.final is None
-    result = await execute_tool(build_tools(env), env, "final_answer", {"text": "图片给你了"})
+    result = await execute_tool(build_tools(env), env, "final_answer", {"text": "给你了"})
     assert result.final is not None and len(result.final.files) == 1
     assert Path(result.final.files[0]).read_bytes() == PNG_BYTES
     text_only = await execute_tool(

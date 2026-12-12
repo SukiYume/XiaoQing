@@ -224,7 +224,7 @@ def _quote_far_target(finalization: _SmalltalkFinalization, batches: list[Any]) 
     split = split_history_at(finalization.hctx.chat_id, finalization.generated.local_id)
     if split is None or len(split[1]) < DIRECT_REPLY_RECENT_MESSAGES:
         return
-    batches[0] = [{"type": "reply", "data": {"id": str(message_id)}}, *batches[0]]
+    batches[0] = [{"type": "reply", "data": {"message_id": message_id}}, *batches[0]]
 
 
 async def _commit_smalltalk_delivery(

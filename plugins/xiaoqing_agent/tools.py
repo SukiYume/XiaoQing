@@ -755,18 +755,18 @@ async def _xiaoqing_commands(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
 
 
 _MEDIA_LABELS = {
-    "image" : "图片",
-    "emoji" : "图片",
-    "record": "语音",
-    "video" : "视频",
-    "file"  : "文件",
+    "image": "图片",
+    "emoji": "图片",
+    "audio": "语音",
+    "video": "视频",
+    "file" : "文件",
 }
 _BASE64_SUFFIX = {
-    "image" : ".png",
-    "emoji" : ".png",
-    "record": ".mp3",
-    "video" : ".mp4",
-    "file"  : ".bin",
+    "image": ".png",
+    "emoji": ".png",
+    "audio": ".mp3",
+    "video": ".mp4",
+    "file" : ".bin",
 }
 
 
