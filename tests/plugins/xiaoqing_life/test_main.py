@@ -346,14 +346,6 @@ async def test_publish_sends_new_items_with_stable_keys_and_moves_the_cursor(tmp
     assert store.state[memory_bridge.CURSOR_KEY] == 400.0
     assert await memory_bridge.publish(context, store, LifeConfig(), now=500.0) == 0
 
-    for field, when in (("checked_at", 550.0), ("corrected_at", 650.0)):
-        store.learnings[0].update({field: when, "text": f"核实于 {when}"})
-        assert await memory_bridge.publish(context, store, LifeConfig(), now=when + 10) == 1
-        [updated] = memory.payloads[-1]["ops"]
-        assert (updated["key"], updated["observed_at"]) == ("l1", when)
-        assert updated["text"].endswith(f"核实于 {when}")
-        assert await memory_bridge.publish(context, store, LifeConfig(), now=when + 20) == 0
-
 
 async def test_cursor_waits_while_a_session_is_running_so_late_entries_still_go_out(
     tmp_path,

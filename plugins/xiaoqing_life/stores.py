@@ -109,7 +109,7 @@ def default_state() -> dict[str, Any]:
         "diary"           : {},
         "heard_topics"    : [],
         "chat_topics"     : [],
-        # 一天只做一次的事最近一次是哪天做的：wind_down / followup / method / verify。
+        # 一天只做一次的事最近一次是哪天做的：wind_down / method。
         "done_on": {},
         # 这里只放启动就要有的键；按需出现的键（stats、lookup_misses、last_work_on_at、
         # last_work_start 等）由写它们的函数直接写入，读的一侧都带默认值。

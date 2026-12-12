@@ -101,11 +101,9 @@ def learning_op(row: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | None:
         "kind"       : "world.learning",
         "key"        : str(row["id"]),
         "text"       : (f"关于{topic}：{text}" if topic else text)[:160],
-        "observed_at": max(
-            float(row.get(key) or 0) for key in ("created_at", "corrected_at", "checked_at")
-        ),
-        "keep_days": cfg.learning_keep_days,
-        "data"     : {
+        "observed_at": float(row.get("created_at") or 0),
+        "keep_days"  : cfg.learning_keep_days,
+        "data"       : {
             "topic"   : topic,
             "verified": row.get("confidence") == VERIFIED,
             "sources" : int(row.get("sources") or 0),
@@ -130,8 +128,7 @@ def pending_ops(store: LifeStore, cfg: LifeConfig, cursor: float) -> list[dict[s
     ops += [
         learning_op(row, cfg)
         for row in store.learnings
-        if max(float(row.get(key) or 0) for key in ("created_at", "corrected_at", "checked_at"))
-        > cursor
+        if float(row.get("created_at") or 0) > cursor
     ]
     return [op for op in ops if op is not None]
 

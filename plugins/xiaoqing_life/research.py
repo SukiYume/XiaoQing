@@ -43,7 +43,7 @@ _SYSTEM = """{persona}
   "status": "progress|answered|stuck|none",
   "stuck_reason": "卡在哪里"
 }
-若 question.claim 有值，注意依据是否能独立核实其中的事实。每条发现都须引用本次材料的编号和对应原文。剩下的疑问写入 open_question，有直接依据才写 answered。
+每条发现都须引用本次材料的编号和对应原文。剩下的疑问写入 open_question，有直接依据才写 answered。
 {learn_rules}"""
 
 
@@ -72,20 +72,15 @@ def build_messages(
     moment: datetime | None = None,
     activity: str           = "",
 ) -> list[dict[str, str]]:
-    question = {
-        key: clean_text(thread.get(key), limit)
-        for key, limit in (
-            ("title", thread_ops.TITLE_CHARS),
-            ("why", thread_ops.WHY_CHARS),
-            ("done_when", thread_ops.DONE_WHEN_CHARS),
-            ("open_question", QUESTION_CHARS),
-            ("claim", 80),
-        )
-    }
     data = {
         "question": {
-            **question,
-            "claim_basis": [clean_text(q, 60) for q in thread.get("claim_basis", [])[:3]],
+            key: clean_text(thread.get(key), limit)
+            for key, limit in (
+                ("title", thread_ops.TITLE_CHARS),
+                ("why", thread_ops.WHY_CHARS),
+                ("done_when", thread_ops.DONE_WHEN_CHARS),
+                ("open_question", QUESTION_CHARS),
+            )
         },
         "own_notes": [
             {"id": note["id"], "note": note["note"]} for note in thread_ops.live_notes(thread)
@@ -155,7 +150,7 @@ def first_action(
     query   = keywords(thread.get("next_query") or thread.get("title"), 30)
     concept = keywords(thread.get("next_query") or thread.get("topic") or thread.get("title"), 16)
     lookup  = fetching.lookup_usable(cfg) and bool(concept)
-    if lookup and (thread.get("kind") == "fact" or thread.get("claim")):
+    if lookup and thread.get("kind") == "fact":
         return "lookup", concept
     if query and fetching.search_usable(cfg, state, now):
         return "search", query
@@ -306,8 +301,6 @@ async def run(
             )
         if result.status == "answered" and result.findings:
             live["open_question"] = ""
-            thread_ops.mark_answered(live, now)
-        elif result.status == "stuck" and live.get("claim") and thread_ops.live_notes(live):
             thread_ops.mark_answered(live, now)
         elif result.status == "stuck":
             thread_ops.park(

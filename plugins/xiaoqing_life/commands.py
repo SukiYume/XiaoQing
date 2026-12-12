@@ -24,7 +24,7 @@ HELP_TEXT = """🌐 小青的网上生活
 /life slang           词条前 15
 /life threads         小课题（含搁置原因、最新要点、更正数）
 /life methods         她自己摸索出的查法
-/life stats           最近 14 天的运行计数（上网、研究、小课题、核实、查词、交给聊天的）
+/life stats           最近 14 天的运行计数（上网、研究、小课题、查词、交给聊天的）
 /life works           她在慢慢整理的小作品
 /life dossier [话题]  主题档案（不带话题列出全部）
 /life memes           梗图列表

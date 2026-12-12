@@ -85,7 +85,7 @@ flowchart TD
 | `threads.py` | 管理小课题的状态、笔记、更正和已查次数：open → reviewing → done / parked / dropped |
 | `knowledge.py` | 判断来源是否可靠。`assess` 把同一 UP 主算成一个来源，百科、维基或两个独立来源算 verified；看法类标为 `views`。`is_rumor` 排除谣言写法，`hedge` 注明没有核实或说法不一 |
 | `chat_topics.py` | 依次处理群聊话题：听到 `heard_topics`，睡前挑选 `chat_topics`，再去看；两次查看至少隔半天。刚选出的话题可以让下一次上网跳过随机选择。也记录没有确认的说法出现在哪些日期（`group_words`），并找出不能放进搜索词的说法 |
-| `wind_down.py` | 睡前写日记，总结课题和来源，给还在进行的核实课题定结论，整理查法，选择新作品和朋友的话题。周日另写周记 |
+| `wind_down.py` | 睡前写日记，总结课题和来源，整理查法，选择新作品和朋友的话题。周日另写周记 |
 | `lifecycle.py` | 管理词条 candidate → known → fading → 删除、表达、经历保留与 `is_experience`，也管理看过的内容、兴趣证据和变化。`is_experience` 排除带 `thread_id` 的课题资料；`interest_weights` 返回种子兴趣和已稳定的兴趣；快照由纯函数按固定规则生成，见下方[兴趣和快照](#兴趣和快照) |
 | `methods.py` | 睡前总结查法，供相近的小课题使用，记录 `wins`，停用没有帮助的方法 |
 | `works.py` / `work_on.py` | 保存小作品、检查改动、为聊天提供作品；执行整理作品的活动，每次至多修改 3 处 |
@@ -157,7 +157,7 @@ flowchart TD
 
 ### 时间和调用次数
 
-小青的一天从凌晨 5 点开始。次数、睡前整理、日记日期，以及“昨天 / 前天”都按它计算，所以周一凌晨仍可写周日的周记。经历只保存时间戳，需要日期时现算。一天只做一次的事，记录在 `state.done_on` 的 wind_down、followup、method 和 verify 中。
+小青的一天从凌晨 5 点开始。次数、睡前整理、日记日期，以及“昨天 / 前天”都按它计算，所以周一凌晨仍可写周日的周记。经历只保存时间戳，需要日期时现算。一天只做一次的事，记录在 `state.done_on` 的 wind_down 和 method 中。
 
 每次调用模型前，先用 `reserve_llm_call` 把次数加 1 并保存。调用失败也不退回。两份每日次数都会在新的一天清零：
 
