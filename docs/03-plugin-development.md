@@ -1,6 +1,6 @@
 # 03 - 插件开发指南
 
-协议转换和认证由通道适配器负责。插件按 `context.principal.scope` 读写私聊资料与群聊历史，按 `context.principal.conversation_scope` 确定实际会话。回复要同时保存 `channel_id`、目标标识和消息 ID。范围由 `core.sdk.address` 的 `format_scope` 和 `parse_scope` 编解码，所有通道使用同一套编码。账号写作 `channel_id:peer_id`。后台任务也可用 `context.resolve_owner(channel_id, user_id)` 查询任意参与者当前的主身份。
+账号、范围和回复目标的约定见[系统架构](02-architecture.md)。
 
 中文 | [English](en/03-plugin-development.md)
 

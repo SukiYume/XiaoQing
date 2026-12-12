@@ -2,7 +2,7 @@
 
 `core.shared` provides validation and storage helpers. `core.sdk` uses these helpers and owns the message types, address codec and plugin contracts. `core.channels` uses those contracts to implement ingress, delivery and account linking. `core.runtime` reads channel schemas and uses the identity service for dispatch. `core.app` assembles these components and coordinates startup and shutdown. Plugins use `core.sdk` and `core.shared`.
 
-A channel owns protocol conversion and authentication. Plugins use `context.principal.scope` for private data and group history. The physical destination is `context.principal.conversation_scope`. Keep `channel_id` with the target and message IDs for replies. Use `format_scope` and `parse_scope` from `core.sdk.address` for scope strings. Each account uses `channel_id:peer_id`. Every channel uses the same scope encoding. `context.resolve_owner(channel_id, user_id)` resolves any participant, including during scheduled work.
+A channel owns protocol conversion and authentication. Plugins use `context.principal.scope` for private data and group history. The physical destination is `context.principal.conversation_scope`. Keep `channel_id` with the target and message IDs for replies. Use `format_scope` and `parse_scope` from `core.sdk.address` for scope strings. Each account uses `channel_id:peer_id`. Every channel uses the same scope encoding. `core.sdk.address.scoped_owner(channel_id, user_id)` resolves the primary identity of any participant. It works in commands, scheduled tasks, services and forget callbacks.
 
 [中文](../02-architecture.md) | English
 
@@ -70,6 +70,8 @@ Core runs asynchronously in one process. Plugins run in that same process.
 | `app/delivery.py` | Routes canonical actions by channel, aggregates part receipts and notifies observers |
 | `runtime/identity.py` | `IdentityRegistry` stores links. `AppIdentityService` issues principals and checks administrator access against the linked owner. |
 | `app/scheduling.py` | Adds and removes scheduled plugin tasks |
+
+A service table in `core/runtime/models.py` fixes the provider, callers and principal rules for services between built-in plugins, and privileged capabilities go only to the plugins named there. You can disable any plugin on its own, and its services become unavailable. Replacing the provider of a built-in service also means editing this table. Custom plugins offer services under their own namespace and only declare them in the manifest.
 
 All of these modules belong to one `XiaoQingApp`, so they start and stop together. Keeping them separate makes each part easier to test and makes it easier to find what creates or closes a resource.
 

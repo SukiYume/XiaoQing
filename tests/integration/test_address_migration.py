@@ -1,124 +1,235 @@
-"""从停写的实例升级，使用运行时消费者核对，最后恢复原文件。"""
+"""从停写的 6.0.0 实例升级，用运行时的加载代码核对，再恢复原目录。"""
 
 import json
+import shutil
+import sqlite3
 import sys
+from contextlib import closing
 
 import pytest
 
-from core.sdk.address import format_scope, owner_scope
+from core.app.config import ConfigManager
+from core.sdk.address import format_scope
 from plugins.ads_paper.storage import PaperStorage
+from plugins.pendo.services.db import Database
+from plugins.pendo.services.db_schema import configure_connection, initialize_schema
+from plugins.qingpet.services.database import Database as PetDatabase
+from plugins.qingpet.utils.constants import PetPersonality, PetStatus
 from plugins.xiaoqing_chat.memory.client import Outbox, event_key
 from plugins.xiaoqing_chat.memory.memory import MemoryStore
 from scripts import migrate_addresses as migration
 
+USER, GROUP = 1234567, 7654321
+OWNER       = f"qq:{USER}"
+PRIVATE     = format_scope("qq", "private", USER)
+GROUP_SCOPE = format_scope("qq", "group", GROUP)
 
-def test_offline_upgrade_and_rollback(tmp_path, monkeypatch):
+
+@pytest.fixture
+def old_instance(tmp_path):
+    """6.0.0 的平铺配置和几份结构不同的数据文件。"""
+
     root = tmp_path / "app"
-    out  = tmp_path / "backup"
-    for name in ("data", "logs", "config"):
-        (root / name).mkdir(parents=True)
 
-    def run(mode):
-        monkeypatch.setattr(
-            sys,
-            "argv",
-            [
-                "migrate_addresses",
-                "--root",
-                str(root),
-                "--legacy-channel",
-                "qq",
-                "--output",
-                str(out),
-                mode,
-            ],
-        )
-        migration.main()
+    def put(name, value, *, backup=False):
+        for path in (root / name, root / (name + ".bak")) if backup else (root / name,):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value), encoding="utf-8")
 
-    def put(path, obj):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(obj), encoding="utf-8")
-
-    data   = root / "data"
-    chat   = data / "xiaoqing_chat"
-    papers = data / "ads_paper"
+    (root / "logs").mkdir(parents=True)
     put(
-        root / "config/config.json",
+        "config/config.json",
         {
-            "channels"             : {"tg": {"type": "telegram", "mode": "polling"}},
             "enable_inbound_server": True,
-            "default_group_ids"    : [456],
-            "identity_links"       : {"tg:77": 123},
+            "default_group_ids"    : [GROUP],
+            "plugins"              : {
+                "codex"             : {"max_qq_text_chars": 5000},
+                "xiaoqing_companion": {"default_on": [f"u{USER}"]},
+                "earthquake"        : {"schedules": {"poll": {"group_ids": [GROUP]}}},
+            },
         },
     )
-    secrets = root / "config/secrets.json"
+    put("config/secrets.json", {"admin_user_ids": [USER], "inbound_token": "sample"})
+    put("data/ads_paper/author_identities.json", {str(USER): {"field": "author", "value": "Jane"}})
     put(
-        secrets,
+        "data/ads_paper/deadlines.json",
         {
-            "admin_user_ids": [123],
-            "inbound_token" : "sample",
-            "channels"      : {"tg": {"bot_token": "sample"}},
+            # 早期的截稿日期没有投递键，日期可以不补零
+            "deadlines"  : [{"name": "ApJ", "date": "2026-2-1", "user": USER}],
+            "withdrawals": {f"u{USER}:deadline:k": USER, "deadline:AAS:2026-01-09": USER},
         },
     )
-    put(papers / "author_identities.json", {"123": {"field": "author", "value": "Jane"}})
-    put(papers / "deadlines.json", {"deadlines": [], "withdrawals": {"u123:deadline:k": "123"}})
-    put(papers / "writing_ideas.json", {"u123": [{"user": 123, "content": "u123"}]})
-    for name in ("forget_pending.json", "forget_pending.json.bak"):
-        put(data / name, {"version": 1, "pending": {"chat": ["u123"]}})
+    put("data/forget_pending.json", {"version": 1, "pending": {"chat": [f"u{USER}"]}}, backup=True)
     put(
-        chat / "u123.json",
+        "data/xiaoqing_life/state.json",
+        {"video_jobs": [{"key": f"0:{USER}"}, {"key": f"{GROUP}:{USER}"}]},
+        backup=True,
+    )
+    put(
+        f"data/xiaoqing_chat/u{USER}.json",
         [
             {
-                "role"      : "user",
-                "name"      : "Q",
-                "ts"        : 1700000000,
-                "user_id"   : "77",
-                "channel_id": "tg",
-                "target_id" : "77",
-                "local_id"  : "m1",
-                "parts"     : [{"kind": "text", "text": "hi"}],
+                "role"    : "user",
+                "name"    : "Q",
+                "ts"      : 1700000000,
+                "user_id" : USER,
+                "local_id": "m1",
+                # 用户原话里形如范围的文字保持原样
+                "parts": [{"kind": "text", "text": f"u{USER}"}],
             }
         ],
     )
     put(
-        chat / "memory_outbox.json",
-        {"chats": {"u123": {"generation": "", "pushed": ["chat:0:m1"]}}},
+        "data/xiaoqing_chat/memory_outbox.json",
+        {"chats": {f"u{USER}": {"generation": "", "pushed": ["chat:0:m1"]}}},
     )
-    life = data / "xiaoqing_life"
-    for name in ("state.json", "state.json.bak"):
-        put(life / name, {"video_jobs": [{"key": "0:123"}, {"key": "456:123"}]})
-    before = migration.fingerprint(migration.roots(root))
-    run("--apply")
-    run("--verify")
-    run("--apply")
-    assert migration.read(secrets)["channels"]["qq"]["inbound_token"] == "sample"
-    owner = "qq:123"
-    scope = owner_scope(owner)
-    for path in life.glob("state.json*"):
-        jobs = migration.read(path)["video_jobs"]
-        assert [row["key"] for row in jobs] == [
-            f"{scope}/{scope}",
-            f"{format_scope('qq', 'group', 456)}/{scope}",
-        ]
-    storage = PaperStorage(papers)
-    assert storage.get_identity(owner)["value"] == "Jane"
-    assert storage.withdrawals() == [("deadline:k", owner)]
-    assert migration.read(papers / "writing_ideas.json") == {
-        "u123": [{"user": owner, "content": "u123"}]
-    }
-    for path in data.glob("forget_pending.json*"):
-        assert migration.read(path) == {"version": 1, "pending": {"chat": [scope]}}
-    history = MemoryStore()
-    history.bind_data_dir(chat)
-    (message,) = history.get(scope)
-    assert (message.channel_id, message.target_id, message.person_id) == ("tg", "77", owner)
-    assert Outbox(chat).pushed(scope, "") == {event_key(message)}
+    put(
+        "data/xiaoqing_chat/media/library/index.json",
+        {"entries": {"ab": {"media_hash": "ab", "source_chat_ids": [f"g{GROUP}"]}}},
+    )
+    put(f"data/pendo/exports/{USER}/todo.md", "")
+    put(
+        "data/qingssh/servers.json",
+        {
+            "lab": {
+                "host"     : "lab",
+                "port"     : 22,
+                "username" : "me",
+                "auth_type": "password",
+                "password" : "secret",
+            }
+        },
+    )
+    (root / "data/qingpet/qingpet").mkdir(parents=True)
+    pets = root / "data/qingpet/qingpet/qingpet.db"
+    PetDatabase(str(pets)).cleanup()
+    with closing(sqlite3.connect(pets)) as db, db:
+        db.executemany(
+            "INSERT INTO pets(user_id, group_id, name, stage, status, personality) VALUES (?, ?, ?, '幼年', ?, ?)",
+            [
+                (str(USER), GROUP, "小黑", "DEAD", "SHY"),
+                (str(USER), GROUP + 1, "小白", "已死亡", "怕生"),
+            ],
+        )
+        db.execute("PRAGMA user_version=8")
+    with closing(sqlite3.connect(root / "running.db")) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        with db:
+            configure_connection(db)
+            initialize_schema(db.cursor())
+            # 早期账目只有元金额，旧简报开关用另一个键名
+            db.execute(
+                "INSERT INTO items(id, type, owner_id, title, amount, ledger_date, created_at, updated_at)"
+                " VALUES ('old', 'ledger', ?, '午饭', 12.5, '2026-01-02', '2026-01-02', '2026-01-02')",
+                (str(USER),),
+            )
+            db.execute(
+                "INSERT INTO user_settings(user_id, settings_json) VALUES (?, ?)",
+                (str(USER), json.dumps({"daily_report_enabled": "off"})),
+            )
+            db.execute(
+                "INSERT INTO scheduled_delivery_outbox(task_name, owner_id, period_key, delivery_key, state, created_at, updated_at)"
+                " VALUES ('digest', ?, 'day', 'old-key', 'sent', 'now', 'now')",
+                (str(USER),),
+            )
+        # 停机时没有合并的 -wal 留在主文件旁边
+        for suffix in ("", "-wal"):
+            shutil.copy(root / f"running.db{suffix}", root / f"data/pendo/pendo.db{suffix}")
+    return root
 
-    extra = data / "report-shm"
+
+def run(monkeypatch, root, mode, output):
+    options = ["--root", str(root), "--legacy-channel", "qq", "--output", str(output), mode]
+    monkeypatch.setattr(sys, "argv", ["migrate_addresses", *options])
+    migration.main()
+
+
+def contents(root):
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_offline_upgrade_and_rollback(old_instance, tmp_path, monkeypatch):
+    root, backup = old_instance, tmp_path / "backup"
+    before = contents(root)
+    run(monkeypatch, root, "--dry-run", tmp_path / "rehearsal")
+    assert contents(root) == before
+    run(monkeypatch, root, "--apply", backup)
+    run(monkeypatch, root, "--apply", tmp_path / "unused")
+
+    loaded = ConfigManager(root / "config/config.json", root / "config/secrets.json").snapshot()
+    assert loaded.secrets["channels"]["qq"]["inbound_token"] == "sample"
+    assert loaded.secrets["admin_user_ids"] == (OWNER,)
+    assert loaded.config["channels"]["qq"]["default_group_ids"] == (str(GROUP),)
+    plugins = loaded.config["plugins"]
+    assert plugins["codex"] == {"max_delivery_text_chars": 5000}
+    assert plugins["xiaoqing_companion"]["default_on"] == (PRIVATE,)
+    assert plugins["earthquake"]["schedules"]["poll"]["group_ids"] == (f"qq:{GROUP}",)
+
+    data    = root / "data"
+    storage = PaperStorage(shutil.copytree(data / "ads_paper", tmp_path / "ads_paper"))
+    assert storage.get_identity(OWNER)["value"] == "Jane"
+    assert sorted(storage.withdrawals()) == [
+        ("deadline:AAS:2026-01-09", OWNER),
+        ("deadline:k", OWNER),
+    ]
+    (deadline,) = storage.get_deadlines(OWNER)
+    assert (deadline["date"], deadline["offer_key"]) == ("2026-02-01", "deadline:ApJ:2026-2-1")
+    for key, owner in storage.withdrawals():
+        storage.confirm_withdrawal(key, owner)
+    assert storage.withdrawals() == []
+    for suffix in ("", ".bak"):
+        pending = json.loads((data / f"forget_pending.json{suffix}").read_bytes())
+        assert pending["pending"] == {"chat": [PRIVATE]}
+        jobs = json.loads((data / f"xiaoqing_life/state.json{suffix}").read_bytes())["video_jobs"]
+        assert [job["key"] for job in jobs] == [f"{PRIVATE}/{PRIVATE}", f"{GROUP_SCOPE}/{PRIVATE}"]
+    stickers = json.loads((data / "xiaoqing_chat/media/library/index.json").read_bytes())
+    assert stickers["entries"]["ab"]["source_chat_ids"] == [GROUP_SCOPE]
+    assert (data / "pendo/exports" / PRIVATE / "todo.md").is_file()
+
+    history = MemoryStore()
+    history.bind_data_dir(data / "xiaoqing_chat")
+    (message,) = history.get(PRIVATE)
+    assert (message.channel_id, message.target_id, message.person_id) == ("qq", str(USER), OWNER)
+    assert message.content == f"u{USER}"
+    assert Outbox(data / "xiaoqing_chat").pushed(PRIVATE, "") == {event_key(message)}
+
+    pets  = PetDatabase(shutil.copy2(data / "qingpet/qingpet/qingpet.db", tmp_path))
+    group = pets.find_group(f"qq:{GROUP}")
+    pet   = pets.get_pet(OWNER, group)
+    pets.cleanup()
+    assert (pet.status, pet.personality) == (PetStatus.NORMAL, PetPersonality.SHY)
+
+    ledger = Database(shutil.copy2(data / "pendo/pendo.db", tmp_path))
+    (row,) = ledger.get_items(OWNER, {"type": "ledger"})
+    settings = ledger.get_user_settings(OWNER)
+    ledger.cleanup()
+    assert (row.amount_cents, row.currency, row.account_name) == (1250, "CNY", "现金")
+    assert settings["settings_json"]["daily_briefing_enabled"] is False
+    server = json.loads((data / "qingssh/servers.json").read_bytes())["lab"]
+    key    = server.pop("password_ref").removeprefix("passwords.")
+    assert "password" not in server
+    assert loaded.secrets["plugins"]["qingssh"]["passwords"] == {key: "secret"}
+
+    extra = data / "new-write"
     extra.write_bytes(b"new")
-    with pytest.raises(ValueError, match="changed"):
-        run("--rollback")
-    assert extra.read_bytes() == b"new"
-    extra.rename(tmp_path / extra.name)
-    run("--rollback")
-    assert migration.fingerprint(migration.roots(root)) == before
+    with pytest.raises(ValueError, match="新的写入"):
+        run(monkeypatch, root, "--rollback", backup)
+    extra.unlink()
+    run(monkeypatch, root, "--rollback", backup)
+    assert contents(root) == before
+
+
+def test_leftover_address_stops_the_switch(old_instance, tmp_path, monkeypatch):
+    """脚本不认识的字段里留有旧编号时，指出位置并保持原目录。"""
+
+    before  = contents(old_instance)
+    strange = old_instance / "data/xiaoqing_life/works.json"
+    strange.write_text(json.dumps([{"asked_by": USER}]), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"xiaoqing_life/works\.json\[\]/asked_by"):
+        run(monkeypatch, old_instance, "--apply", tmp_path / "backup")
+    strange.unlink()
+    assert contents(old_instance) == before

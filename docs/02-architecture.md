@@ -2,7 +2,7 @@
 
 `core.shared` 提供配置校验、快照读取和存储工具。`core.sdk` 使用这些工具，定义消息、地址和插件接口。`core.channels` 按接口实现协议收发、入站准入和账号认领。`core.runtime` 读取通道配置模型，在分发时使用身份服务。`core.app` 装配这些组件并管理启停。插件只依赖 `core.sdk` 和 `core.shared`。
 
-协议转换和认证由通道适配器负责。插件按 `context.principal.scope` 读写私聊资料与群聊历史，按 `context.principal.conversation_scope` 确定实际会话。回复要同时保存 `channel_id`、目标标识和消息 ID。范围由 `core.sdk.address` 的 `format_scope` 和 `parse_scope` 编解码，所有通道使用同一套编码。账号写作 `channel_id:peer_id`。后台任务也可用 `context.resolve_owner(channel_id, user_id)` 查询任意参与者当前的主身份。
+协议转换和认证由通道适配器负责。插件按 `context.principal.scope` 读写私聊资料与群聊历史，按 `context.principal.conversation_scope` 确定实际会话。回复要同时保存 `channel_id`、目标标识和消息 ID。范围由 `core.sdk.address` 的 `format_scope` 和 `parse_scope` 编解码，所有通道使用同一套编码。账号写作 `channel_id:peer_id`。要查询其他参与者当前的主身份，用 `core.sdk.address.scoped_owner(channel_id, user_id)`，它在命令、定时任务、服务和清除回调里都可用。
 
 中文 | [English](en/02-architecture.md)
 
@@ -74,6 +74,8 @@ Core 在一个进程里用异步方式处理所有工作，插件也在这个进
 | `app/delivery.py` | 按通道分发标准动作，汇总分片回执并通知观察者 |
 | `runtime/identity.py` | `IdentityRegistry` 保存认领关系。`AppIdentityService` 签发主体，按主身份核对管理员权限。 |
 | `app/scheduling.py` | 登记和撤下插件定时任务 |
+
+内置插件之间的服务由 `core/runtime/models.py` 的服务表固定提供方、调用方和主体要求，特权能力也只发给表中写明的插件。任何一个插件都可以单独停用，对应的服务随之不可用。要用另一个插件接替内置服务，需要同时修改这张表。自定义插件在自己的命名空间里提供服务，直接在清单中声明。
 
 这些模块属于同一个 `XiaoQingApp` 实例，一起启动和关闭。拆成不同文件后，你可以单独测试一部分，也更容易找到是谁创建或关闭了某个资源。
 

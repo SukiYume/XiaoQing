@@ -2,7 +2,7 @@
 
 Adapters turn incoming messages into `CanonicalEvent` objects. The backend returns `CanonicalAction` objects through the original channel. `core.sdk.types` also defines `Sender` and `CanonicalSegment`. `DeliveryTarget` and the owner migration hooks live in `core.sdk.interfaces`. Plugins receive `PluginRequest` from `core.sdk.message`. Use `core.sdk.plugin_base` for message construction and private delivery.
 
-A channel owns protocol conversion and authentication. Plugins use `context.principal.scope` for private data and group history. The physical destination is `context.principal.conversation_scope`. Keep `channel_id` with the target and message IDs for replies. Use `format_scope` and `parse_scope` from `core.sdk.address` for scope strings. Each account uses `channel_id:peer_id`. Every channel uses the same scope encoding. `context.resolve_owner(channel_id, user_id)` resolves any participant, including during scheduled work.
+See [System architecture](02-architecture.md) for accounts, scopes and reply targets.
 
 [中文](../05-api-reference.md) | English
 
@@ -401,7 +401,7 @@ Use these properties for Core's network, sending, metrics, and other features:
 | `http_session` | `aiohttp.ClientSession \| None` | HTTP session shared by every plugin |
 | `send_action` | async callable | Send a canonical action and return the result |
 | `session_manager` | `SessionManager \| None` | Core-owned session storage. Plugins use the session methods on their context to work within the current conversation. |
-| `metrics` | `MetricsCollector \| None` | Runtime metrics. When available, read a summary with `await context.metrics.get_summary()` |
+| `metrics` | `MetricsCollector` | Runtime metrics. Read a summary with `context.metrics.summary_snapshot()` |
 | `capabilities` | `PluginCapabilities` | Features Core gives your plugin based on its manifest and the current identity |
 
 The application creates and closes the shared HTTP session. Use it while handling a request, but don't close it yourself.

@@ -429,7 +429,7 @@ Each time XiaoQing Chat loads its settings, it checks these route settings and c
 
 Normal calls use the route settings. If you send `/xc model default`, Chat automatically uses the first available model in `routes.chat`. If a user asks for a long response, Chat raises the output token limit and timeout. If image analysis is cut off because the output is too long, Chat raises its token limit. Optional work and the Agent task as a whole still have their own time limits.
 
-Persona, memory, and chat participation settings are in `plugins/xiaoqing_chat/config/xiaoqing_config.json`. Put `temperature`, `top_p`, `max_tokens`, foreground and background timeouts and retries, and image request settings in the matching route. Deep chat also uses the chat route's sampling settings. The order of models in the route decides the default model. If these AI fields or an `ai` registry appear in the behavior file, loading fails with an error that tells you where to put them in the main configuration.
+Persona, memory, and chat participation settings are in `plugins/xiaoqing_chat/config/xiaoqing_config.json`. Put `temperature`, `top_p`, `max_tokens`, foreground and background timeouts and retries, and image request settings in the matching route. The order of models in the route decides the default model. If these AI fields or an `ai` registry appear in the behavior file, loading fails with an error that tells you where to put them in the main configuration.
 
 To see the exact call settings, set `{"core.sdk.ai": "DEBUG"}` in `logging.levels`, restart, and look for `ai.request.settings` in the logs. It shows the route and model profile used, sampling values, output token limit, timeout for one request, and number of retries and retry interval. It includes only these call settings, never API keys or message text.
 
@@ -935,15 +935,34 @@ When the queue fills or admission stops, HTTP returns 503. WebSocket sends `{"ac
 
 ### Link accounts
 
-Send `/link` privately from the primary account. Send `/link <code>` privately from the secondary account within ten minutes. Core checks chat history, pending memory writes, paper feedback, long-term memory, companion ledgers, Agent data, schedules, Pendo, ADS Paper and QingPet. Review the counts and use `/link <code> --merge` to move them. Existing primary settings take precedence. Two pets in the same group cause the entire merge to roll back. Both pets and the link code remain available. Merged data and schedules stay with the primary account after unlinking. Both accounts share **all primary privileges**, including bot administration, SSH, Shell and Agent approvals. `/link status` lists the linked accounts. `/pendo web token` sends the login code to the requesting platform. `/unlink` on the secondary account restores independent access. Merged data stays with the primary account. Administrators can also configure static links, for example `"identity_links": {"telegram:987654321": "qq:123456"}`. Counts also cover Life video jobs, Smalltalk answers, personal colors and Chat usage for the day.
+1. Send `/link` privately from the primary account. The account that issues the code is the primary account. The code works once within ten minutes.
+2. Send `/link <code>` privately from the secondary account. If it already has data, Core lists the number of records per plugin. Review them, then confirm with `/link <code> --merge`.
+3. `/link status` shows the current, primary and linked accounts.
+4. `/unlink` on the secondary account restores its own identity. The primary account detaches one secondary account with `/unlink <account>`, for example `/unlink telegram:987654321`. Merged data and schedules stay with the primary account.
 
-A static link blocks startup when the secondary account already has personal data or schedules. Remove that mapping and use a link code to review counts and confirm the merge. Pending erasure on either account, unsettled source receipts, active video work or inaccessible owner storage block linking. Smalltalk merges deduplicated answers within capacity. A name collision between different colors aborts the merge. Video history keeps the latest job per chat and initiator. Chat commands and service calls share the primary daily allowance. Merged data stays with the primary account after unlinking.
+> [!WARNING]
+> Linking shares **all primary privileges** at once, including administrator commands, SSH, Shell and Agent approvals. If a secondary account is lost or no longer trusted, run `/unlink <account>` on the primary account right away.
 
-Linking uses SQLite rollback journals across the identity, Pendo and QingPet databases. `data/identity.recovery` holds recovery data for files and backups. After an interruption, startup checks the commit, restores or retains the changes and removes the recovery file on success. Restrict access to the data directory.
+Administrator rights follow the primary account. Linking is refused when the current account is a bot administrator and the primary account is not. Add the primary account to `admin_user_ids` first, or issue the code from the administrator account.
 
-The primary account that issued the link code receives all personal scheduled messages, including Agent results, Pendo reminders, periodic digests and proactive private messages. A reminder created on Telegram goes to QQ when QQ is primary. Each job follows its delivery failure policy if the primary channel is offline. Pendo keeps a confirmed delivery when both accounts have records for the same period. Otherwise the primary record wins. Retry linking after any active reminder or conflicting period lease settles.
+**Merge rules**
 
-Linked accounts share private history, memory and activity. Immediate replies and requested video follow-ups return to the request account. Follow-ups recheck the link before delivery. `/xc reset` clears the shared private scope from either account. Group jobs keep their configured channel and group. Video replies check endpoint ownership before and after drafting and at confirmation. Expired bindings invalidate those requests.
+- When both accounts have the same setting, the primary one stays. Smalltalk answers are deduplicated within capacity, video history keeps the latest job per chat and initiator, and Chat usage for the day is added up.
+- The Codex session used by the Agent moves to the primary account. If the primary account already has one, the secondary history goes into the primary account's archive.
+- Two pets in the same group, a color name with two different values, or Agent workspace files with the same name roll back the whole link. Both sides keep their data and the code stays valid.
+- Pending erasure, unsettled deliveries, running Agent, Codex or video work, or a plugin whose data cannot be checked block linking. Resolve them, then use the same code.
+
+**After linking**
+
+- Both accounts share private memory, activity, ledger, Agent and Pendo data. `/xc reset` in either private chat clears the shared private scope.
+- Immediate replies and requested video follow-ups return to the requesting account. Follow-ups recheck the link before and after drafting and at confirmation, and stop once the link is gone.
+- All personal scheduled messages go to the primary account, including Agent results, Pendo reminders, digests and proactive private messages. A reminder created on Telegram arrives on QQ when QQ is primary. If the primary channel is offline, each job follows its own delivery failure policy.
+- Group jobs keep their configured channel and group.
+- `/pendo web token` sends the login code to the requesting private chat.
+
+Deployers can also set `"identity_links": {"telegram:987654321": "qq:123456"}` at the top level, where the key is the secondary account and the value is the primary one. Such a link can only be removed by editing the configuration and restarting. A static link blocks startup when the secondary account already has personal data or schedules. Remove the mapping and merge with a link code instead.
+
+Linking coordinates the identity, Pendo and QingPet databases through SQLite rollback journals. After an interruption, startup uses `data/identity.recovery` to restore the files or keep the committed change. Restrict access to the data directory.
 
 ### Address format and offline upgrade
 
@@ -955,28 +974,28 @@ Accounts use `channel_id:peer_id`. For example, `qq:123` and `telegram:123` are 
 python -c "from core.sdk.address import format_scope; print(format_scope('qq', 'private', '123'))"
 ```
 
-A new instance writes `.address-format` in its empty data directory at startup. For an existing instance, stop the bot, monitor and other writers. Use the Python environment for the new code. Set `--root` to the directory containing `config` and `logs`. The script reads `data_root` from the configuration. Set `--legacy-channel` to the instance that owned the original numeric IDs. Choose two new output directories on the same volume.
+A new instance writes `.address-format` in its empty data directory at startup. A 6.0.0 instance must be upgraded offline first. Without this marker the application refuses to start.
 
-```bash
-python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
-python scripts/migrate_addresses.py --root . --legacy-channel qq --apply --output work/backups/addresses
-python scripts/migrate_addresses.py --root . --verify
-```
+1. Stop the bot, monitor and every other writer, then install the new version. When you deploy with `sync_to_remote.sh`, the public configuration may already use the new format while the credentials file on the host is still the old one. The script handles both.
+2. Rehearse in the source directory on the deployment host, then switch. `--root` is the directory containing `config` and `logs`, and the data directory comes from `data_root`. `--legacy-channel` names the channel that owned the old numeric IDs. `--output` is a directory on the same disk that does not exist yet. Use a different one for each run.
 
-The dry run converts configuration, data and application logs under `candidate`. The script moves flat OneBot settings and credentials into the selected channel. Conflicts and missing required credentials stop the upgrade. Checks cover collisions, database integrity, pending deliveries and source fingerprints. Applying the migration keeps the original directories under `original`, SQLite snapshots including committed WAL transactions under `sqlite` and the fingerprints in `state.json`. Restrict these directories to trusted operators. They contain credentials and private records. Message bodies, external logs and historical backups retain their original meaning. Reissue Pendo Widget tokens after the switch because their signatures bind the old identity. QingPet schemas 7 and 8 upgrade offline to version 9. Unresolved settlement records halt the switch.
+   ```bash
+   python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
+   python scripts/migrate_addresses.py --root . --legacy-channel qq --apply --output work/backups/addresses
+   python scripts/migrate_addresses.py --root . --verify
+   ```
 
-Older installations marked by `data/.address-format` can use offline `--repair` for video jobs in `state.json`, `watch_requests.json` and their backups, chat receipt ownership and destinations, and duplicate Chat quota entries. Verification checks receipt structure and QingPet ledger references. Stop writers first. Use separate fresh directories on the same volume. Use `work/backups/repair-apply` for rollback. If recovery fails, the `.address-migration.lock` file remains. Keep writers stopped and reconcile the fingerprints in `state.json` with `original`, `candidate` and the live directories.
+3. Start the bot and reissue the Pendo Widget tokens.
 
-```bash
-python scripts/migrate_addresses.py --root . --legacy-channel qq --repair --dry-run --output work/backups/repair-review
-python scripts/migrate_addresses.py --root . --legacy-channel qq --repair --apply --output work/backups/repair-apply
-python scripts/migrate_addresses.py --root . --verify
-```
+The script converts configuration, databases, JSON files and file names on a copy under `<output>/candidate`, checks the copy with the runtime loaders and scans it for old addresses. Anything left over stops the run with a list of files and fields. After the checks pass it swaps whole directories and keeps the originals under `<output>/original`. A failure during the swap is undone automatically. If that is impossible, `.address-migration.lock` stays in place and the application will not start. Compare `original`, `candidate` and the live directories using the path in the lock file before removing it.
 
-When the Codex default workspace is missing and matches its only allowed root, add `--relocate-missing-codex-workspace` to both conversion commands to create a new empty `<data_root>/codex/workspaces`. This updates both configuration paths and the matching session records. Files from a missing directory require a separate backup.
+Message bodies, logs and historical backups keep their original text. Running `--apply` on an upgraded instance only verifies it. The output directory contains credentials and private data, so delete it once the upgrade is confirmed.
 
-Verify the result before starting the service. Running `--apply` again verifies an upgraded instance. To roll back before any new writes, run the following command and restore the original code version. Changed fingerprints block rollback. If `.address-migration.lock` remains after an interruption, inspect the recorded backup path and restore matching versions of the three directories before clearing the lock.
+> [!WARNING]
+> Rollback only works before the new version writes any data. Once the bot has started, `--rollback` refuses because the directories have changed. Review the results of `--dry-run` and `--verify` before starting.
 
 ```bash
 python scripts/migrate_addresses.py --root . --rollback --output work/backups/addresses
 ```
+
+ADNMB subscriptions are stored on the remote server under an anonymous ID derived from the account. The channel name is now part of the account, so the ID changes. Add the subscriptions again with `/adnmb feed add` after the upgrade.

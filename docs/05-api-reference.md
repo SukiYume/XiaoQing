@@ -2,7 +2,7 @@
 
 通道把入站消息转为 `CanonicalEvent`，后端按原通道交回 `CanonicalAction`。这两种结构和 `Sender`、`CanonicalSegment` 都由 `core.sdk.types` 定义。`DeliveryTarget` 和主身份迁移钩子在 `core.sdk.interfaces` 中。插件通过 `core.sdk.message` 的 `PluginRequest` 接收请求，使用 `core.sdk.plugin_base` 构造消息或发送敏感私聊。
 
-协议转换和认证由通道适配器负责。插件按 `context.principal.scope` 读写私聊资料与群聊历史，按 `context.principal.conversation_scope` 确定实际会话。回复要同时保存 `channel_id`、目标标识和消息 ID。范围由 `core.sdk.address` 的 `format_scope` 和 `parse_scope` 编解码，所有通道使用同一套编码。账号写作 `channel_id:peer_id`。后台任务也可用 `context.resolve_owner(channel_id, user_id)` 查询任意参与者当前的主身份。
+账号、范围和回复目标的约定见[系统架构](02-architecture.md)。
 
 中文 | [English](en/05-api-reference.md)
 
@@ -405,7 +405,7 @@ Core 把这次调用的信息和可用功能放进 `context`，再交给你的�
 | `http_session` | `aiohttp.ClientSession \| None` | 所有插件共用的 HTTP Session |
 | `send_action` | async callable | 主动发送标准动作，并返回发送结果 |
 | `session_manager` | `SessionManager \| None` | Core 管理的会话存储。插件通过上下文的会话方法操作当前会话。 |
-| `metrics` | `MetricsCollector \| None` | 运行指标。有值时，用 `await context.metrics.get_summary()` 读取汇总 |
+| `metrics` | `MetricsCollector` | 运行指标，用 `context.metrics.summary_snapshot()` 读取汇总 |
 | `capabilities` | `PluginCapabilities` | Core 按 Manifest 和当前身份交给插件使用的功能 |
 
 共享 HTTP Session 由应用创建和关闭。你在处理请求时直接使用它，不要自己关闭。

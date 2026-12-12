@@ -439,7 +439,7 @@ XiaoQing Chat 每次加载设置时，会把这些 route 的参数检查好，�
 
 平常调用按 route 参数运行。发送 `/xc model default` 后，自动选择 `routes.chat` 中第一个可用模型。用户明确要求长文时，聊天会提高输出 token 上限和超时。图片分析因输出太长而被截断时，会提高 token 上限。可选工作和整个 Agent 任务仍遵守各自的总时限。
 
-人设、记忆和参与聊天的方式写在 `plugins/xiaoqing_chat/config/xiaoqing_config.json`。`temperature`、`top_p`、`max_tokens`、前后台超时与重试和视觉请求参数，都写在对应的 route 里。深度聊天也使用聊天 route 的采样参数，默认模型由 route 里的顺序决定。行为文件里写了这些 AI 字段或 `ai` 注册表时，加载会报错，并指出应该写在主配置的哪里。
+人设、记忆和参与聊天的方式写在 `plugins/xiaoqing_chat/config/xiaoqing_config.json`。`temperature`、`top_p`、`max_tokens`、前后台超时与重试和视觉请求参数，都写在对应的 route 里。默认模型由 route 里的顺序决定。行为文件里写了这些 AI 字段或 `ai` 注册表时，加载会报错，并指出应该写在主配置的哪里。
 
 要查看实际的调用参数，在 `logging.levels` 里写 `{"core.sdk.ai": "DEBUG"}`，重启后查看 `ai.request.settings` 日志。它会记录选用的 route、模型 profile、采样值、输出 token 上限、单次请求超时、重试次数和间隔。日志只记录这些调用参数，不记录密钥和消息正文。
 
@@ -953,20 +953,34 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 
 ### 绑定同一人的账号
 
-1. 在主账号私聊中发送 `/link`，取得 10 分钟有效的一次性认领码。
-2. 在副账号私聊中发送 `/link <code>`。Core 列出副账号在近期聊天、待写记忆、论文反馈、长期记忆、主动素材账本、Agent、个人定时任务、Pendo、论文库和 QingPet 中的已有数据。核对各项数量后，用 `/link <code> --merge` 确认迁移。主账号已有设置优先。同群两端各有宠物时，本次绑定整体回滚，双方资产和认领码保留。 核对范围还包括 Life 视频任务、小聊问答、个人色库和 Chat 当日额度。
-3. `/link status` 显示当前账号、主账号和已绑定账号。绑定立即共享主账号的全部权限，包括管理员命令、SSH、Shell 和 Agent 审批。
-4. 在任一端执行 `/pendo web token`，登录码发回该私聊。Web 和 Bot 共享记忆、账本、Agent 和 Pendo 空间。副账号执行 `/unlink` 后恢复独立身份，合并过的数据和任务留在主账号。
+1. 在主账号私聊中发送 `/link`，取得 10 分钟有效的一次性认领码。签发认领码的一方是主账号。
+2. 在副账号私聊中发送 `/link <code>`。副账号已有数据时，Core 列出每个插件的条数，核对后用 `/link <code> --merge` 确认合并。
+3. `/link status` 显示当前账号、主账号和已绑定账号。
+4. 副账号发送 `/unlink` 恢复独立身份。主账号发送 `/unlink <账号>` 解除指定的副账号，例如 `/unlink telegram:987654321`。已合并的数据和任务留在主账号。
 
-部署者也可在顶层设置 `"identity_links": {"telegram:987654321": "qq:123456"}`。静态授权通过配置管理。配置示例中的 `_example_identity_links` 仅供复制。
+> [!WARNING]
+> 绑定立即共享主账号的全部权限，包括管理员命令、SSH、Shell 和 Agent 审批。副账号丢失或不再可信时，立即在主账号执行 `/unlink <账号>`。
 
-副账号已有个人数据或定时任务时，静态映射会阻止启动。先移除该映射，再用认领码核对数量并显式合并。双方的待重试遗忘、来源账号的未结回执、运行中的视频任务或归属存储异常都会阻止认领。小聊问答在容量内去重合并，同名异色会中止合并。视频任务按会话和发起人保留最近记录。聊天命令和服务共用主账号的当日额度。已迁移数据在解绑后保留在主账号。
+管理权限按主账号核对。当前账号是 Bot 管理员而主账号不是时，绑定会被拒绝。先把主账号加入 `admin_user_ids`，或改由管理员账号签发认领码。
 
-绑定事务通过 SQLite 回滚日志协调身份库、Pendo 和 QingPet。`data/identity.recovery` 保存待恢复的文件和备份信息。进程中断后，启动时根据提交状态恢复或保留变更，完成后移除恢复文件。请限制数据目录的访问权限。
+**合并规则**
 
-签发认领码的账号接收全部个人定时推送，包括 Agent 任务结果、Pendo 提醒、周期简报和主动私聊。例如在 QQ 签发认领码，Telegram 绑定后从 Telegram 创建的日程也会提醒到 QQ。主通道离线时，各任务按自己的投递失败规则处理。两个账号在同一周期都有投递记录时，Pendo 优先保留已送达状态，否则保留主账号进度。正在发送的提醒或冲突周期占有有效租约时，等结算后再绑定。
+- 同一项设置两边都有时，保留主账号的。小聊问答在容量内去重合并，视频任务按会话和发起人保留最近记录，Chat 当日额度合计计算。
+- Agent 用的 Codex 会话交给主账号。主账号已有会话时，副账号的历史归入主账号的归档。
+- 同群两端各有宠物、个人色库同名异色、Agent 工作区文件重名时，整次绑定回滚，双方数据和认领码都保留。
+- 有待重试的清除、未结算的投递、正在运行的 Agent、Codex 或视频任务，或者某个插件的数据归属无法核对时，先处理完再用同一认领码绑定。
 
-各端共享私聊记忆与活跃节律。即时回复和用户请求的视频回话使用请求端，视频回话发送前复核绑定。任一端私聊执行 `/xc reset` 都会清理共同的私聊范围。群任务按指定通道和群地址发送。 视频回话在起草前后和最终确认时校验原端归属，失效的请求会被清理。
+**绑定之后**
+
+- 两端共享私聊记忆、活跃节律、账本、Agent 和 Pendo。任一端私聊执行 `/xc reset` 都会清理共同的私聊范围。
+- 即时回复和用户请求的视频回话发回请求端。视频回话在起草前后和最终确认时核对绑定，绑定已解除就不再发送。
+- 个人定时推送全部发往主账号，包括 Agent 任务结果、Pendo 提醒、周期简报和主动私聊。例如在 QQ 签发认领码，从 Telegram 创建的日程也提醒到 QQ。主通道离线时，各任务按自己的投递失败规则处理。
+- 群任务按指定通道和群地址发送。
+- 在任一端执行 `/pendo web token`，登录码发回该私聊。
+
+部署者也可以在顶层设置 `"identity_links": {"telegram:987654321": "qq:123456"}`，键是副账号，值是主账号。这种绑定只能改配置后重启来解除。副账号已有个人数据或定时任务时，静态映射会阻止启动，请先移除映射，再用认领码合并。
+
+绑定通过 SQLite 回滚日志协调身份库、Pendo 和 QingPet。进程中断后，启动时按 `data/identity.recovery` 恢复文件或保留已提交的变更。请限制数据目录的访问权限。
 
 ### 地址格式和已有实例升级
 
@@ -978,28 +992,28 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 python -c "from core.sdk.address import format_scope; print(format_scope('qq', 'private', '123'))"
 ```
 
-新实例首次启动时会在空数据目录写入 `.address-format`。已有数据的实例先停止机器人、监控和所有写入进程，再使用与新代码配套的 Python 环境从源码目录执行以下命令。`--root` 指向包含 `config` 和 `logs` 的运行目录，数据目录取自 `data_root`。`--legacy-channel qq` 指定历史裸编号的来源实例。两个输出目录分别使用同一磁盘上尚未创建的独立路径。
+新实例首次启动时会在空数据目录写入 `.address-format`。6.0.0 的实例要先离线升级，没有这个标记时应用拒绝启动。
 
-```bash
-python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
-python scripts/migrate_addresses.py --root . --legacy-channel qq --apply --output work/backups/addresses
-python scripts/migrate_addresses.py --root . --verify
-```
+1. 停止机器人、监控和其他写入进程，把程序换成新版本。用 `sync_to_remote.sh` 部署时，公开配置可以已经是新格式，密钥仍用部署机上的旧文件，脚本会一起处理。
+2. 在部署机的源码目录演练，再正式切换。`--root` 指向包含 `config` 和 `logs` 的运行目录，数据目录取自 `data_root`。`--legacy-channel` 是旧编号所属的通道名。`--output` 是同一磁盘上尚未创建的目录，演练和切换各用一个。
 
-演练在 `candidate` 中转换配置、数据和应用日志。历史顶层 OneBot 设置和令牌一起归入 `channels.<legacy-channel>`。同名取值冲突或缺少必需凭据时，脚本停止切换。切换前检查地址冲突、SQLite 完整性、未决投递和源文件指纹。`--apply` 保留 `original` 下的原始目录、`sqlite` 中含已提交 WAL 的数据库快照和 `state.json`。输出含密钥和私有数据，仅供受信任的运维人员访问。正文、外部进程日志和历史备份保留原义。Pendo Widget 的签名包含旧身份，切换后需要重新签发。QingPet 支持从版本 7 或 8 离线升级到 9。脚本遇到无法核对的结算记录时会在切换前停止。
+   ```bash
+   python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
+   python scripts/migrate_addresses.py --root . --legacy-channel qq --apply --output work/backups/addresses
+   python scripts/migrate_addresses.py --root . --verify
+   ```
 
-已带 `data/.address-format` 标记的旧版本可用 `--repair` 离线修复 `state.json` 视频任务、`watch_requests.json` 及其备份、聊天回执的归属与请求端、重复的 Chat 额度。校验同时检查回执结构和 QingPet 账本引用。停止写入后，使用同盘的两个全新目录分别演练和切换。回滚时指定切换目录 `work/backups/repair-apply`。恢复失败会保留 `.address-migration.lock`。此时保持停写，核对 `state.json` 中的指纹以及 `original`、`candidate` 和运行目录。
+3. 启动机器人，重新签发 Pendo Widget 令牌。
 
-```bash
-python scripts/migrate_addresses.py --root . --legacy-channel qq --repair --dry-run --output work/backups/repair-review
-python scripts/migrate_addresses.py --root . --legacy-channel qq --repair --apply --output work/backups/repair-apply
-python scripts/migrate_addresses.py --root . --verify
-```
+脚本在 `<output>/candidate` 的副本上转换配置、数据库、JSON 文件和文件名，用运行时的加载代码校验，再扫描一遍旧地址。有残留时列出文件和字段位置并停止。校验通过后整目录换位，原目录留在 `<output>/original`。换位中途失败会自动换回，换不回去时留下 `.address-migration.lock`，应用不会启动，按锁文件里的路径核对 `original`、`candidate` 和运行目录后再解除。
 
-若 Codex 默认目录已经丢失且与唯一的允许目录相同，可在演练和切换命令中加上 `--relocate-missing-codex-workspace`。脚本会新建空的 `<data_root>/codex/workspaces`，并同步配置中的两个路径与会话记录。旧目录中的工作文件需要另从备份恢复。
+聊天正文、日志和历史备份保留原文。已升级的实例重复执行 `--apply` 只做校验。输出目录含密钥和私有数据，确认升级无误后删除。
 
-核对结果后再启动服务。已迁移的实例重复执行 `--apply` 时只做验证。需要撤回时，在恢复写入前执行以下命令并使用原版本程序。指纹变化会阻止自动覆盖。意外中断后若运行目录仍有 `.address-migration.lock`，先根据锁内路径核对备份和三个目录，恢复同一版本后再解除锁。
+> [!WARNING]
+> 回滚只在新版本写入任何数据之前有效。启动过机器人之后，`--rollback` 会因为目录有新写入而拒绝。因此先用 `--dry-run` 和 `--verify` 核对，再启动。
 
 ```bash
 python scripts/migrate_addresses.py --root . --rollback --output work/backups/addresses
 ```
+
+A 岛订阅保存在对方服务器上，由账号算出的匿名标识读取。账号带上通道名后标识随之变化，升级后用 `/adnmb feed add` 重新添加。

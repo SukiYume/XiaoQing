@@ -112,7 +112,7 @@ Everyone can view the command catalog and loaded plugins. Bot administrators can
 | `/help json [query] [page N]` | Public | Return a structured catalog. |
 | `/plugins` | Public | Show loaded plugins. |
 | `/link`, `/link status`, `/link <code> [--merge]` | Public, private chat | Issue a 10-minute code, check linked accounts, or link to the primary account. Linking shares all its permissions. [Link accounts](06-configuration.md#link-accounts) |
-| `/unlink` | Public, private chat | Remove the current account’s self-service link. Merged data stays with the primary account. |
+| `/unlink [account]` | Public, private chat | Remove the current account’s self-service link. The primary account names a secondary account to detach it. Merged data stays with the primary account. |
 | `/reload` | Bot administrator | Display the restart instructions for file changes |
 | `/闭嘴 [duration]` | Bot administrator, group | Pause ordinary replies in this group. |
 | `/说话` | Bot administrator, group | Resume ordinary replies in this group. |
@@ -1049,7 +1049,7 @@ If your query contains CJK Unified Ideographs, the plugin searches the Chinese-t
 | `--size`, `-n`, `--num`, `--page-size` | Show 1–100 results per page |
 | `--` | Use everything after it as the query. This is useful when a term starts with `-`. |
 
-The dictionary uses `astrodict_ec.txt`, `astrodict_ce.txt`, and `assets/manifest.json`. On first use, the plugin checks the number of bytes and lines, SHA-256, UTF-8, columns, and duplicate entries. It keeps the result in a cache and reads the dictionary again only if the file changes. See the [Dict README (Chinese)](../../plugins/dict/README.md) for its source and terms of use.
+The dictionary uses `astrodict_ec.txt`, `astrodict_ce.txt`, and `assets/manifest.json`. The plugin reads them on first use and keeps the result in memory. Restart after replacing a file. See the [Dict README (Chinese)](../../plugins/dict/README.md) for its source and terms of use.
 
 ### `chime`: CHIME/FRB repeater catalog
 
@@ -1447,7 +1447,7 @@ If an RGB, HEX, or CMYK color isn't listed, the plugin converts it to D65 CIE L\
 - You can look up colors in groups or private chats. Only Bot administrators can add or delete custom colors.
 - Color names can contain spaces. Groups store colors by group ID, while private chats store them by user. Each group or user can have up to 200 custom colors or 256 KiB.
 
-Traditional colors are in `color.json`, and star colors are in `stellar_colors.txt`. The plugin checks their counts, duplicates, and fields when it loads them. Color cards are cached in `data/color/images/`, with up to 256 entries or 32 MiB kept for 30 days. See the [Color README (Chinese)](../../plugins/color/README.md) for color conversion and data sources.
+Traditional colors are in `color.json`, and star colors are in `stellar_colors.txt`. Color cards are cached in `data/color/images/`, with up to 256 entries or 32 MiB kept for 30 days. See the [Color README (Chinese)](../../plugins/color/README.md) for color conversion and data sources.
 
 ### `wolframalpha`: Wolfram|Alpha calculations
 
@@ -1605,7 +1605,7 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `bot_core` | `/reload`, `/重载` | Bot administrator | Private, Group |
 | `bot_core` | `/plugins`, `/插件` | Public | Private, Group |
 | `bot_core` | `/link` | Public | Private |
-| `bot_core` | `/unlink` | Public | Private |
+| `bot_core` | `/unlink [account]` | Public | Private |
 | `bot_core` | `/闭嘴`, `/shutup`, `/mute`, `/安静` | Bot administrator | Group |
 | `bot_core` | `/说话`, `/speak`, `/unmute` | Bot administrator | Group |
 | `bot_core` | `/set_secret`, `/setsecret`, `/设置密钥` | Bot administrator | Private |

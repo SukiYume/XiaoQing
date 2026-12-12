@@ -2,12 +2,30 @@
 
 ## 未发布
 
-- 签发认领码的账号为主账号。个人定时推送、Pendo 提醒和主动私聊统一发往主账号。即时和延迟回复回到请求端。合并账号时同步处理周期投递记录和租约冲突。
-- 通道入口按事件去重，Telegram 过载时保留更新，OneBot 执行队列和并发上限。插件通过 `uses_services` 申请服务，通过 `CommandOutcome` 返回写入状态和记录编号。
-- 离线升级覆盖旧配置、ADS、遗忘请求、跨端聊天事件和宠物流水引用。切换前校验公告和回执，回滚前检查数据指纹。
+### 升级须知
 
-- 所有通道统一使用 `channel_id:peer_id` 账号和可逆的会话范围键。已有实例需按[配置文档](docs/06-configuration.md#地址格式和已有实例升级)离线转换配置、数据和应用日志，切换后重新签发 Pendo Widget 令牌。
-- 管理员私聊使用 `/channel` 管理当前通道。`groups`、`members`、`look`、`say`、`recall` 和 `call` 的参数见[插件指南](docs/09-plugins.md)。内置表情资源及平台动作转换归通道适配器管理。
+- **已有实例要先离线升级。** 账号统一写成 `channel_id:peer_id`，会话范围使用可逆的新格式，平台连接设置移到 `channels.<channel_id>`。停机后按[配置文档](docs/06-configuration.md#地址格式和已有实例升级)运行 `scripts/migrate_addresses.py`，先演练再切换。没有升级标记的数据目录会让应用拒绝启动。脚本同时把 6.0.0 的 Pendo、QingPet、ADS、QingSSH 和小爱数据改成现在的写法，各插件运行时只认新写法。升级后重新签发 Pendo Widget 令牌，并用 `/adnmb feed add` 重新添加 A 岛订阅。
+- **投递上限的配置项改名**：`plugins.qingssh` 的 `qq_max_actions`、`qq_max_text_chars`、`qq_max_message_chars`、`qq_head_chars`、`qq_tail_chars`、`qq_send_interval_seconds`、`qq_send_timeout_seconds` 改用 `delivery_` 前缀；`plugins.codex` 的 `max_qq_text_chars`、`max_qq_images` 改为 `max_delivery_text_chars`、`max_delivery_images`。升级脚本会改好 `config.json`。
+- **Chat 移除三项默认关闭的功能**：本地知识库、表达复盘和私聊深度对话，连同 `/xc brain` 命令。配置里的 `knowledge`、`reflection`、`brain_chat`、`memory.min_score`、`active_topic_reply_probability` 和 `media.emoji_auto_collect_requires_approval` 不再读取，可以删掉。自定义人设卡里有〔深度对话〕标记的小节要先删掉或换成〔聊天〕，否则人设卡加载失败。
+- **自己写的插件要改导入路径**：插件接口在 `core.sdk`，通用工具在 `core.shared`，运行时和通道实现分别在 `core.runtime` 和 `core.channels`。账号参数是带通道名的字符串。`context.platform`、事件里的 `platform_extra` 和 `metrics.get_summary()` 已移除，指标改用 `context.metrics.summary_snapshot()`。
+- **自定义 Bridge 上报事件时只接受文档列出的字段**，多余字段返回 HTTP 400 或关闭 WebSocket。
+
+### 通道与账号
+
+- **同一个实例可以同时接多个通道**：QQ（OneBot）、Telegram 和自定义 Bridge，各自配置凭据、默认群和监听端口。事件按通道去重，Telegram 在队列满时保留更新并稍后重试。
+- **`/link` 把不同通道的账号绑到一个主账号**：签发认领码的一方是主账号。绑定后共用记忆、日程、任务和权限，回复发回提问的通道，定时推送和主动私聊发往主账号。副账号已有的数据先列出条数，确认后合并。非管理员的主账号不能绑定管理员账号。
+- **`/unlink` 双方都能解除绑定**：副账号直接发送，主账号用 `/unlink <账号>`。
+- 绑定时，副账号的 Codex 会话交给主账号继续使用。主账号已有同名会话时，副账号的会话归档到主账号名下。Chat 收藏的表情按来源会话合并。
+- 管理员私聊用 `/channel` 管理当前通道，`groups`、`members`、`look`、`say`、`recall` 和 `call` 的参数见[插件指南](docs/09-plugins.md)。
+- 插件在 `uses_services` 里申请其他插件的服务，用 `CommandOutcome` 返回写入状态和记录编号。
+
+### 变化
+
+- Codex 会话的工作目录不在 `allowed_cwd_roots` 时，会话保留，执行任务时才拒绝。
+- ADS Paper 的数据文件损坏时保留原文件并停止读写，等待人工修复。
+- 天文词典在首次查询时读取一次，换文件后需要重启。
+- Pendo 笔记页的趋势图在 7 天以内按日、62 天以内按周、更长按月分段。概览页的日期参数只接受 `YYYY-MM-DD`。日程节点与所属集合同名时，小组件和日历订阅只显示一次标题。
+- QingPet 移除从未触发过的“已死亡”状态。
 
 ## 6.0.0 — 2026-12-05
 

@@ -1,6 +1,6 @@
 # 08 - Message flow
 
-A channel owns protocol conversion and authentication. Plugins use `context.principal.scope` for private data and group history. The physical destination is `context.principal.conversation_scope`. Keep `channel_id` with the target and message IDs for replies. Use `format_scope` and `parse_scope` from `core.sdk.address` for scope strings. Each account uses `channel_id:peer_id`. Every channel uses the same scope encoding. `context.resolve_owner(channel_id, user_id)` resolves any participant, including during scheduled work.
+See [System architecture](02-architecture.md) for accounts, scopes and reply targets.
 
 [中文](../08-message-flow.md) | English
 
@@ -106,7 +106,6 @@ Dispatcher stores the information it needs in a `MessageContext`. This includes 
 | `user_id` | Current user |
 | `group_id` | Current group, or empty in private chat |
 | `is_private` | Whether this is a private chat |
-| `has_bot_name` | The text contains the Bot's name anywhere |
 | `has_command_prefix` | The original message starts with a command prefix |
 | `has_prefix` | The original message starts with a command prefix, contains the Bot's name, or mentions the Bot |
 | `is_only_bot_name` | The message is only the Bot's name, or only mentions the Bot without an image |

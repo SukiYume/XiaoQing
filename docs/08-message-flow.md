@@ -1,6 +1,6 @@
 # 08 - 消息处理流程
 
-协议转换和认证由通道适配器负责。插件按 `context.principal.scope` 读写私聊资料与群聊历史，按 `context.principal.conversation_scope` 确定实际会话。回复要同时保存 `channel_id`、目标标识和消息 ID。范围由 `core.sdk.address` 的 `format_scope` 和 `parse_scope` 编解码，所有通道使用同一套编码。账号写作 `channel_id:peer_id`。后台任务也可用 `context.resolve_owner(channel_id, user_id)` 查询任意参与者当前的主身份。
+账号、范围和回复目标的约定见[系统架构](02-architecture.md)。
 
 中文 | [English](en/08-message-flow.md)
 
@@ -114,7 +114,6 @@ Dispatcher 把后续判断需要的信息放进 `MessageContext`。其中既有�
 | `user_id` | 当前用户 |
 | `group_id` | 当前群，私聊为空 |
 | `is_private` | 私聊标记 |
-| `has_bot_name` | 文本任意位置包含 Bot 名称 |
 | `has_command_prefix` | 原消息以命令前缀开头 |
 | `has_prefix` | 原消息以命令前缀开头、包含 Bot 名称或 @Bot |
 | `is_only_bot_name` | 只叫 Bot 名称，或只 @Bot 且没带图 |

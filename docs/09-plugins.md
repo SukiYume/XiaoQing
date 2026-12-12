@@ -114,7 +114,7 @@
 | `/help json [查询] [page N]` | 公开 | 返回结构化目录 |
 | `/plugins` | 公开 | 查看已加载插件 |
 | `/link`、`/link status`、`/link <code> [--merge]` | 公开，限私聊 | 获取 10 分钟有效的认领码、查询或[绑定账号](06-configuration.md#绑定同一人的账号)。绑定后共享主账号的全部权限 |
-| `/unlink` | 公开，限私聊 | 解除当前账号的自助绑定，已合并数据留在主账号 |
+| `/unlink [账号]` | 公开，限私聊 | 解除当前账号的自助绑定。主账号写明账号时解除那个副账号。已合并数据留在主账号 |
 | `/reload` | Bot 管理员 | 提示重启进程以应用文件改动 |
 | `/闭嘴 [时长]` | Bot 管理员群聊 | 暂停当前群普通回复 |
 | `/说话` | Bot 管理员群聊 | 恢复当前群普通回复 |
@@ -993,7 +993,7 @@ bibstem:NatAs collection:planetary year:2020-2024 property:refereed
 
 在 `secrets.plugins.ads_paper.ads_token` 里填 SciX API Token。中文摘要还需要 AI `summary` 路由，Provider（模型服务）和模型在项目级配置里设置。
 
-JSON 数据在 `data/ads_paper/`，个人 BibTeX 保存为 `references_<owner_scope>.bib`。JSON 会先完整写好，再替换旧文件。数据损坏时，插件保留原文件并另存副本，然后停止读写，等待你修复。检索式、列表选项、摘要来源和全部数据文件见 [ADS Paper README](../plugins/ads_paper/README.md)。
+JSON 数据在 `data/ads_paper/`，个人 BibTeX 保存为 `references_<owner_scope>.bib`。JSON 会先完整写好，再替换旧文件。数据损坏时，插件保留原文件并停止读写，等待你修复。检索式、列表选项、摘要来源和全部数据文件见 [ADS Paper README](../plugins/ads_paper/README.md)。
 
 ### `astro_tools`：天文计算工具箱
 
@@ -1049,7 +1049,7 @@ JSON 数据在 `data/ads_paper/`，个人 BibTeX 保存为 `references_<owner_sc
 | `--size`、`-n`、`--num`、`--page-size` | 设置每页显示 1～100 条 |
 | `--` | 后面的内容全部当成查询词，适合查询以 `-` 开头的词 |
 
-词典由 `astrodict_ec.txt`、`astrodict_ce.txt` 和 `assets/manifest.json` 三份文件组成。第一次查询时会检查字节数、行数、SHA-256、UTF-8 编码、列结构和重复记录。解析结果会缓存下来，换了文件才重新读取。数据来源和使用约定见 [Dict README](../plugins/dict/README.md)。
+词典由 `astrodict_ec.txt`、`astrodict_ce.txt` 和 `assets/manifest.json` 三份文件组成。第一次查询时读取并缓存，换了文件后需要重启。数据来源和使用约定见 [Dict README](../plugins/dict/README.md)。
 
 ### `chime`：CHIME/FRB 重复暴目录
 
@@ -1453,7 +1453,7 @@ https://example.com/article
 - 群聊和私聊都能查询。只有 Bot 管理员能添加或删除自定义色。
 - 颜色名可以包含空格。群聊按群号保存，私聊按用户保存。每个群或用户最多 200 条、256 KiB。
 
-传统色在 `color.json`，恒星色在 `stellar_colors.txt`。加载时会检查数量、重复项和字段。色卡缓存位于 `data/color/images/`，最多 256 项、32 MiB，保留 30 天。转换格式和数据来源见 [Color README](../plugins/color/README.md)。
+传统色在 `color.json`，恒星色在 `stellar_colors.txt`。色卡缓存位于 `data/color/images/`，最多 256 项、32 MiB，保留 30 天。转换格式和数据来源见 [Color README](../plugins/color/README.md)。
 
 ### `wolframalpha`：Wolfram|Alpha 计算
 
@@ -1613,7 +1613,7 @@ echo 在清单里设置 `max_args_length: 3000`。Core 在调用插件前检查�
 | `bot_core` | `/reload`、`/重载` | Bot 管理员 | 私聊、群聊 |
 | `bot_core` | `/plugins`、`/插件` | 公开 | 私聊、群聊 |
 | `bot_core` | `/link` | 公开 | 私聊 |
-| `bot_core` | `/unlink` | 公开 | 私聊 |
+| `bot_core` | `/unlink [账号]` | 公开 | 私聊 |
 | `bot_core` | `/闭嘴`、`/shutup`、`/mute`、`/安静` | Bot 管理员 | 群聊 |
 | `bot_core` | `/说话`、`/speak`、`/unmute` | Bot 管理员 | 群聊 |
 | `bot_core` | `/set_secret`、`/setsecret`、`/设置密钥` | Bot 管理员 | 私聊 |
