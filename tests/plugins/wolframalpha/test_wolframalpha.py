@@ -250,7 +250,6 @@ def _response_for_wolframalpha(body: bytes, media_type: str) -> BoundedHttpRespo
         media_type = media_type,
         charset    = "utf-8",
         headers    = {},
-        wire_bytes = len(body),
     )
 
 

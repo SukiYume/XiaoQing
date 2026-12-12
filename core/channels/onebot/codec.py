@@ -12,7 +12,6 @@ from core.sdk.message import validate_message_segments
 from core.sdk.types import CanonicalAction, CanonicalEvent, CanonicalSegment, Sender
 
 ACTION_RESULT_MESSAGE_ID_KEY = "_result_message_id"
-EVENT_SOURCE_KEY             = "_source"
 _CQ_AT_RE                    = re.compile(r"\[CQ:at,qq=(\d{1,20}|all)\]")
 
 
@@ -227,7 +226,6 @@ def decode_event(event: dict[str, Any], channel_id: str) -> CanonicalEvent | Non
     event = OneBotEvent.model_validate(event).model_dump()
     if event.get("post_type") != "message" or event.get("user_id") is None:
         return None
-    channel = channel_id
     group   = event.get("group_id")
     message = event.get("message") or event.get("raw_message") or []
     if isinstance(message, str):
@@ -235,7 +233,7 @@ def decode_event(event: dict[str, Any], channel_id: str) -> CanonicalEvent | Non
     sender = event["sender"] if isinstance(event.get("sender"), dict) else {}
     role   = str(sender.get("role", "unknown"))
     return CanonicalEvent(
-        channel_id = channel,
+        channel_id = channel_id,
         platform   = "onebot",
         event_type = "message",
         chat_type  = "private" if group is None else "group",
@@ -252,10 +250,8 @@ def decode_event(event: dict[str, Any], channel_id: str) -> CanonicalEvent | Non
             and role in {"member", "owner", "admin"}
             else "unknown",
         ),
-        segments       = decode_segments(message, event.get("raw_message") or ""),
-        source         = str(event.get("_source", "")),
-        raw_text       = event.get("raw_message") or "",
-        platform_extra = dict(event),
+        segments = decode_segments(message, event.get("raw_message") or ""),
+        raw_text = event.get("raw_message") or "",
     )
 
 

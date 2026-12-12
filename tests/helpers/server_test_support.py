@@ -8,30 +8,25 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import ClientResponse, ClientSession
 
-from core.channels.onebot.server import InboundServer, _InboundEventDispatcher, _parse_positive_int
+from core.channels.admission import InboundAdmission
+from core.channels.onebot.server import InboundServer, _InboundEventDispatcher
+from core.channels.onebot.transport import OneBotWsClient
 
 
 class StandaloneInboundServer(InboundServer):
     """测试里单独起的入站服务器，自己带一个事件分发器并管它的启停。
 
-    生产上分发器由 ``InboundManager`` 建好交给服务器；这里替测试做同一件事。事件处理函数
-    在执行时才从 ``server.handler`` 取，测试中途换掉它也生效。
+    生产上分发器由 ``InboundManager`` 建好交给服务器；这里替测试做同一件事。
     """
 
     def __init__(self, host: str, port: int, token: str, handler: Any, **options: Any) -> None:
-        dispatcher = _InboundEventDispatcher(
-            self._call_current_handler,
-            max_workers=max(1, _parse_positive_int(options.get("ws_max_workers", 8), default=1)),
-            queue_size=_parse_positive_int(options.get("ws_queue_size", 200), default=200),
-        )
-        super().__init__(host, port, token, handler, event_dispatcher=dispatcher, **options)
+        dispatcher = _InboundEventDispatcher(handler, admission=InboundAdmission(8, 200))
+        super().__init__(host, port, token, event_dispatcher=dispatcher, **options)
 
-    async def _call_current_handler(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
-        return await self.handler(payload)
-
-    async def start(self, *, accept_events: bool = True) -> None:
-        await super().start(accept_events=accept_events)
+    async def start(self) -> None:
+        await super().start()
         await self._event_dispatcher.start()
+        self.commit_admission()
 
     async def stop(self) -> None:
         try:
@@ -110,10 +105,11 @@ def sample_server(mock_handler, unused_tcp_port):
     return make_server(mock_handler, unused_tcp_port)
 
 
-def make_server(
-    mock_handler, port: int, token: str = "test_token", **options: Any
-) -> InboundServer:
+def make_server(mock_handler, port: int, token: str = "test_token") -> InboundServer:
     """在指定的本机端口创建测试服务器。"""
-    options.setdefault("ws_max_workers", 2)
-    options.setdefault("ws_queue_size", 10)
-    return StandaloneInboundServer("127.0.0.1", port, token, mock_handler, **options)
+    return StandaloneInboundServer("127.0.0.1", port, token, mock_handler)
+
+
+def make_ws_client(uri: str = "ws://localhost:3000", token: str = "") -> OneBotWsClient:
+    """未连接的主动 WebSocket 客户端，独占一份准入配额。"""
+    return OneBotWsClient(uri, token, queue_size=200, admission=InboundAdmission(8, 200))

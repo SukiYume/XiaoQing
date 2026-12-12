@@ -35,6 +35,9 @@ from core.shared.config import materialize_snapshot_value
 from core.shared.image_validation import ImageValidationLimits, validate_image_bytes
 from core.shared.log import LogEvent
 
+if TYPE_CHECKING:
+    from core.sdk.capabilities import AIService
+
 logger           = logging.getLogger(__name__)
 T                = TypeVar("T")
 AIMessageAdapter = Callable[
@@ -962,10 +965,6 @@ async def transcribe_configured_route(
     return result.content
 
 
-if TYPE_CHECKING:
-    from core.sdk.capabilities import AIService
-
-log           = logging.getLogger(__name__)
 _IMAGE_LIMITS = ImageValidationLimits(
     max_bytes=8 * 1024 * 1024, max_pixels=20_000_000, max_frames=1
 )
@@ -1056,7 +1055,7 @@ class ImageEvidence:
                         required_modalities=("text", "image"),
                     )
                     self.transcription = result.content[:4000].strip()
-                    log.info(
+                    logger.info(
                         LogEvent(
                             "ai.image.transcription.ok",
                             profile = result.profile,
@@ -1065,7 +1064,7 @@ class ImageEvidence:
                     )
                 except AIError as exc:
                     self.transcription = ""
-                    log.warning(LogEvent("ai.image.description_unavailable", error=exc))
+                    logger.warning(LogEvent("ai.image.description_unavailable", error=exc))
             return self.transcription
 
     def adapter(self, anchor: dict[str, Any] | None, *, fresh: bool = False) -> ImageAdapter:

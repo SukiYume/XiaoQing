@@ -89,7 +89,6 @@ def message_event(fields):
         group_id       = fields.get("group_id"),
         self_id        = fields.get("self_id"),
         message_id     = fields.get("message_id"),
-        source         = fields.get("_source", ""),
         direct_replies = fields.get("direct_replies", False),
         raw_text       = fields.get("raw_message", ""),
         segments       = [CanonicalSegment.model_validate(s) for s in message],

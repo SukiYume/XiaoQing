@@ -25,8 +25,6 @@ MAX_INBOUND_EVENT_DEDUP_KEYS    = 10000
 
 # 时间换算
 SECONDS_PER_MINUTE = 60
-SECONDS_PER_HOUR   = 3600
-SECONDS_PER_DAY    = 86400
 
 # 会话交互
 EXIT_COMMANDS_SET               = frozenset({"退出", "取消", "exit", "quit", "q"})

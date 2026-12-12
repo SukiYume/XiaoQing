@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from core.shared.config import ConfigSourceStatus, materialize_snapshot_value
+from core.shared.config import ConfigSourceStatus
 
 _MAX_CONFIG_TREE_DEPTH = 64
 _MAX_CONFIG_TREE_NODES = 100_000
@@ -83,54 +84,12 @@ def freeze_config_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
     return cast(Mapping[str, Any], checked_config_value(value, freeze=True))
 
 
-class ConfigSnapshot(tuple[Any, ...]):
-    __slots__ = ()
+@dataclass(frozen=True, slots=True)
+class ConfigSnapshot:
+    """同一代配置和密钥，两棵树都已由 ``freeze_config_mapping`` 冻结。"""
 
-    def __new__(
-        cls,
-        config: Mapping[str, Any],
-        secrets: Mapping[str, Any],
-        revision: int                      = 0,
-        config_status: ConfigSourceStatus  = ConfigSourceStatus.VALID,
-        secrets_status: ConfigSourceStatus = ConfigSourceStatus.VALID,
-    ) -> ConfigSnapshot:
-        if isinstance(revision, bool) or not isinstance(revision, int):
-            raise TypeError("Config snapshot revision must be an integer")
-        if revision < 0:
-            raise ValueError("Config snapshot revision cannot be negative")
-        return tuple.__new__(
-            cls,
-            (
-                freeze_config_mapping(config),
-                freeze_config_mapping(secrets),
-                revision,
-                ConfigSourceStatus(config_status),
-                ConfigSourceStatus(secrets_status),
-            ),
-        )
-
-    @property
-    def config(self) -> Mapping[str, Any]:
-        return cast(Mapping[str, Any], self[0])
-
-    @property
-    def secrets(self) -> Mapping[str, Any]:
-        return cast(Mapping[str, Any], self[1])
-
-    @property
-    def revision(self) -> int:
-        return cast(int, self[2])
-
-    @property
-    def config_status(self) -> ConfigSourceStatus:
-        return cast(ConfigSourceStatus, self[3])
-
-    @property
-    def secrets_status(self) -> ConfigSourceStatus:
-        return cast(ConfigSourceStatus, self[4])
-
-    def mutable_config(self) -> dict[str, Any]:
-        return cast(dict[str, Any], materialize_snapshot_value(self.config))
-
-    def mutable_secrets(self) -> dict[str, Any]:
-        return cast(dict[str, Any], materialize_snapshot_value(self.secrets))
+    config        : Mapping[str, Any]
+    secrets       : Mapping[str, Any]
+    revision      : int
+    config_status : ConfigSourceStatus
+    secrets_status: ConfigSourceStatus

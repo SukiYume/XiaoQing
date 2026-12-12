@@ -44,18 +44,16 @@ class SchedulerManager:
     def ensure_started(self) -> AsyncIOScheduler:
         if self._closing:
             raise RuntimeError("scheduler shutdown is incomplete")
-        if self.scheduler is None:
-            scheduler = AsyncIOScheduler(timezone=self.timezone)
-            try:
-                scheduler.start()
-            finally:
-                # 部分启动也必须保留实例，供应用启动回滚回收。
-                if scheduler.running:
-                    self.scheduler = scheduler
-
-        if self.scheduler is None:
-            raise RuntimeError("scheduler failed to start")
-        return self.scheduler
+        if self.scheduler is not None:
+            return self.scheduler
+        scheduler = AsyncIOScheduler(timezone=self.timezone)
+        try:
+            scheduler.start()
+        finally:
+            # 部分启动也必须保留实例，供应用启动回滚回收。
+            if scheduler.running:
+                self.scheduler = scheduler
+        return scheduler
 
     def _tracked(self, func: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(func)

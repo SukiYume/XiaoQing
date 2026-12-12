@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -16,6 +18,7 @@ from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import segments
 from core.sdk.router import command_access
+from core.shared.config import materialize_snapshot_value
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, get_state, reset_global_state
 from tests.helpers import group_scope, private_scope
 from tests.helpers.app_test_support import (
@@ -250,7 +253,7 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
             "chat"     : {"chat_key": "c"},
         },
     }
-    config            = app.config_manager.snapshot().mutable_config()
+    config            = materialize_snapshot_value(app.config_manager.config)
     config["plugins"] = {
         "smalltalk": {"source_option": 1},
         "voice"    : {"target_option": 2},
@@ -431,7 +434,7 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
     from plugins.xiaoqing_chat.commands import handle_provider
 
     app          = XiaoQingApp(temp_app_root)
-    config       = app.config_manager.snapshot().mutable_config()
+    config       = materialize_snapshot_value(app.config_manager.config)
     config["ai"] = {
         "providers": {
             "deepseek": {"api_base": "https://a.example", "endpoint_path": "/chat/completions"},
@@ -454,7 +457,7 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
             }
         }
     }
-    secrets       = app.config_manager.snapshot().mutable_secrets()
+    secrets       = materialize_snapshot_value(app.config_manager.secrets)
     secrets["ai"] = {
         "providers": {
             "deepseek": {"api_key": "<DEEPSEEK_API_KEY>"},
@@ -610,7 +613,9 @@ async def test_chat_can_use_only_the_declared_life_export(app):
     assert await life.export_memes({"limit": 1}) == {"limit": 1}
 
 
-async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(temp_app_root):
+async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
+    temp_app_root, monkeypatch
+):
     from PIL import Image
 
     from tests.helpers.codex_test_support import FakeRunner
@@ -678,15 +683,20 @@ async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(temp_ap
         assert len(references) == 3 and all(Path(p).is_file() for p in references)
         assert queued["metadata"]["source"] == "xiaoqing_life"
         assert queued["metadata"]["model"] == "postcard-test-model"
+        launches = []
+
+        async def refuse_spawn(*args, **_options):
+            launches.append(args)
+            raise OSError("测试不启动 Codex")
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse_spawn)
+        job = SimpleNamespace(label=label, metadata=queued["metadata"])
         for thread in (None, "resumed-thread"):
-            args = real_runner._build_args(
-                temp_app_root,
-                thread,
-                temp_app_root / "out",
-                references,
-                folder,
-                queued["metadata"]["model"],
-            )
+            with pytest.raises(OSError):
+                await real_runner.run(
+                    cwd=temp_app_root, prompt=prompt, thread_id=thread, job=job, artifact_dir=folder
+                )
+            args = launches[-1]
             assert args[args.index("--model") + 1] == "postcard-test-model"
             assert [args[n + 1] for n, arg in enumerate(args) if arg == "--image"] == references
             assert args[args.index("--add-dir") + 1] == str(folder)

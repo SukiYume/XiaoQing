@@ -45,7 +45,6 @@ def _response(body: bytes, media_type: str) -> BoundedHttpResponse:
         media_type = media_type,
         charset    = "utf-8" if media_type == "application/json" else None,
         headers    = {"Content-Type": media_type},
-        wire_bytes = len(body),
     )
 
 
@@ -112,10 +111,10 @@ async def test_tts_replaces_corrupt_cached_audio(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(
     "text",
-    ["", "   ", None, "x" * (voice.MAX_TTS_TEXT_LENGTH + 1)],
-    ids=["empty", "whitespace", "non-string", "too-long"],
+    ["", "   ", "x" * (voice.MAX_TTS_TEXT_LENGTH + 1)],
+    ids=["empty", "whitespace", "too-long"],
 )
-async def test_tts_rejects_invalid_text_before_http(monkeypatch, tmp_path, text: object):
+async def test_tts_rejects_invalid_text_before_http(monkeypatch, tmp_path, text: str):
     request = AsyncMock()
     monkeypatch.setattr(voice, "aiohttp_request_bounded", request)
 

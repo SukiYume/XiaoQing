@@ -113,8 +113,11 @@ async def telegram():
             yield adapter, received, events, offsets, delivered
         finally:
             await adapter.stop()
+            polls = len(offsets)
             closed.set()
-        assert not adapter.health_snapshot()["running"]
+        # 停止时在途的轮询至多一条，之后不再取更新。
+        await asyncio.sleep(0.05)
+        assert len(offsets) <= polls + 1
 
 
 async def test_poll_retries_refused_update_and_keeps_member_roles(telegram):

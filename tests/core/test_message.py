@@ -81,7 +81,6 @@ class TestParseTextCommandContext:
             text, {"message": text}, bot_name="小青", prefixes=("/",)
         )
         assert result.clean_text == clean
-        assert result.has_bot_name == named
         assert result.has_command_prefix == command
         assert result.has_prefix == (command or named)
         assert result.is_only_bot_name == name_only

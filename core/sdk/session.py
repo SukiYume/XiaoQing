@@ -288,7 +288,7 @@ class SessionManager:
         async with self._view(user_id, group_id, channel_id) as (key, store):
             return key in store
 
-    async def _remove_matching(self, matches: Callable[[Session], bool]) -> int:
+    async def cleanup_expired(self) -> int:
         if asyncio.current_task() in self._transactions:
             raise RuntimeError(
                 "bulk session operations must run outside a session transaction callback"
@@ -297,20 +297,10 @@ class SessionManager:
         for key in tuple(self._sessions):
             async with self._key_lock_pool.hold(key):
                 session = self._sessions.get(key)
-                if session is not None and matches(session):
+                if session is not None and session.is_expired():
                     del self._sessions[key]
                     removed += 1
         return removed
-
-    async def cleanup_expired(self) -> int:
-        return await self._remove_matching(Session.is_expired)
-
-    async def count(self) -> int:
-        return self.active_count
-
-    async def clear_plugin_sessions(self, plugin_name: str) -> int:
-        name = _nonempty_text(plugin_name, "plugin_name")
-        return await self._remove_matching(lambda session: session.plugin_name == name)
 
     async def get_all_sessions(self, plugin_name: str | None = None) -> list[Session]:
         name = None if plugin_name is None else _nonempty_text(plugin_name, "plugin_name")

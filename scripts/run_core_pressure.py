@@ -13,7 +13,9 @@ from aiohttp import ClientSession
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from core.channels.admission import InboundAdmission  # noqa: E402
 from core.channels.onebot.server import InboundManager  # noqa: E402
+from core.sdk.address import channel_context  # noqa: E402
 
 
 async def post(session: ClientSession, endpoint: str, message_id: int) -> int:
@@ -56,11 +58,11 @@ async def probe() -> None:
         inbound_ws_uri    = "",
         token             = token,
         handler           = handle,
-        ws_max_workers    = 1,
-        ws_queue_size     = 1,
-        on_event_admitted = on_admit,
+        admission=InboundAdmission(workers=1, queued=1),
+        on_event_admitted=on_admit,
     )
-    await server.start()
+    with channel_context("qq"):
+        await server.start()
     try:
         async with ClientSession(headers={"Authorization": f"Bearer {token}"}) as session:
             endpoint = base + "/event"

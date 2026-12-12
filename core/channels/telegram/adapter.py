@@ -306,16 +306,13 @@ class Adapter:
             raise ValueError("Telegram getMe failed")
         self.self_id  = str(result["result"]["id"])
         self.username = result["result"].get("username", "")
-        mode          = self.config.get("mode", "polling")
-        if mode == "polling":
+        if self.config.get("mode") != "webhook":
             self.poller = asyncio.create_task(self._poll())
-        elif mode == "webhook" and self.secret:
-            app = web.Application(client_max_size=1 << 20)
-            app.router.add_post("/event", self._webhook)
-            self.runner = web.AppRunner(app, access_log=None)
-            await start_listener(self.runner, self.config["webhook_listen"], self.config)
-        else:
-            raise ValueError("invalid Telegram mode or missing webhook secret")
+            return
+        app = web.Application(client_max_size=1 << 20)
+        app.router.add_post("/event", self._webhook)
+        self.runner = web.AppRunner(app, access_log=None)
+        await start_listener(self.runner, self.config["webhook_listen"], self.config)
 
     async def _poll(self) -> None:
         offset = 0
@@ -541,9 +538,3 @@ class Adapter:
             request_kwargs = {"proxy": self.config.get("proxy")},
         )
         return {"base64": base64.b64encode(response.body).decode("ascii")}
-
-    def health_snapshot(self) -> dict[str, Any]:
-        return {
-            "platform": self.platform,
-            "running" : bool(self.runner or self.poller and not self.poller.done()),
-        }

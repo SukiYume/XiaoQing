@@ -199,11 +199,10 @@ class ScheduledSettlements:
 RUN_SCHEDULE_SERVICE = "agent.run_schedule"
 
 if TYPE_CHECKING:
+    from core.app.plugin_context import PluginContextFactory
     from core.runtime.plugin_manager import LoadedPlugin, PluginManager
     from core.runtime.scheduler import SchedulerManager
     from core.runtime.user_schedules import UserScheduleBook
-
-    from .plugin_context import PluginContextFactory
 
 
 class AppSchedulingMixin:

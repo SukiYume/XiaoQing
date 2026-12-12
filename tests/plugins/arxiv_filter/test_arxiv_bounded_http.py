@@ -11,7 +11,7 @@ import pytest
 import requests
 
 from core.shared.bounded_http import BoundedHttpResponse, HttpStatusError
-from tests.helpers.arxiv_filter_test_support import html_response
+from tests.helpers.arxiv_filter_test_support import html_response, use_plugin_config
 
 _ARXIV_TODAY       = "plugins.arxiv_filter.arxiv_today"
 _STEP2             = "plugins.arxiv_filter.train_model.data_prep.step2_fetch_all_astro_ph"
@@ -75,12 +75,11 @@ def _bounded_response(
         media_type = content_type,
         charset    = "UTF-8",
         headers    = {"Content-Type": content_type},
-        wire_bytes = len(body),
     )
 
 
 def test_runtime_html_uses_streamed_wrapper_and_rejects_wire_overflow(
-    monkeypatch, load_with_feedparser
+    monkeypatch, tmp_path, load_with_feedparser
 ):
     module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
     monkeypatch.delenv("ARXIV_PROXY", raising=False)
@@ -94,9 +93,9 @@ def test_runtime_html_uses_streamed_wrapper_and_rejects_wire_overflow(
 
     monkeypatch.setattr(requests, "request", request)
 
-    result = module._fetch_arxiv_page(
-        "https://arxiv.org/list/astro-ph/new", {"arxiv": {"timeout": 7, "use_ssl_verify": True}}
-    )
+    use_plugin_config(monkeypatch, tmp_path, {"arxiv": {"timeout": 7, "use_ssl_verify": True}})
+
+    result = module.check_arxiv_update_date()
 
     assert result is None
     assert response.raw.closed
@@ -113,14 +112,16 @@ def test_runtime_html_uses_streamed_wrapper_and_rejects_wire_overflow(
     assert request_options["verify"] is True
 
 
-def test_runtime_html_rejects_wrong_mime_before_reading_body(monkeypatch, load_with_feedparser):
+def test_runtime_html_rejects_wrong_mime_before_reading_body(
+    monkeypatch, tmp_path, load_with_feedparser
+):
     module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
     response = html_response(body=b"MIME_BODY_CANARY", content_type="application/json")
     monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
 
-    result = module._fetch_arxiv_page(
-        "https://arxiv.org/list/astro-ph/new", {"arxiv": {"timeout": 7, "use_ssl_verify": True}}
-    )
+    use_plugin_config(monkeypatch, tmp_path, {"arxiv": {"timeout": 7, "use_ssl_verify": True}})
+
+    result = module.check_arxiv_update_date()
 
     assert result is None
     assert response.raw.closed

@@ -169,7 +169,6 @@ class BoundedHttpResponse:
     charset   : str | None
     headers   : Mapping[str, str]
     media_type: str | None = None
-    wire_bytes: int        = 0
 
 
 def _validate_media_type_pattern(value: str, *, prefix: bool) -> None:
@@ -326,7 +325,6 @@ class _ResponseBody:
             self.charset,
             CIMultiDictProxy(headers),
             self.media_type,
-            size,
         )
 
     async def read_async(self) -> BoundedHttpResponse:

@@ -254,8 +254,7 @@ def app_with_plugin_commands(root: Path, plugin: str, handler: Any) -> XiaoQingA
     """注册发行命令到临时应用，以真实分发器和请求上下文执行处理器。"""
     (root / "plugins" / plugin).mkdir()
     app = XiaoQingApp(root)
-    for spec in shipped_commands(plugin, handler):
-        app.router.register(spec)
+    app.router.replace_plugin(plugin, shipped_commands(plugin, handler))
     return app
 
 

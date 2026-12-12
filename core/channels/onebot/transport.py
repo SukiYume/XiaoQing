@@ -1,22 +1,22 @@
-"""
-OneBot 协议支持
-
-提供 HTTP 发送器和 WebSocket 客户端。
-"""
+"""OneBot 的 HTTP 发送器和主动 WebSocket 客户端。"""
 
 import asyncio
+import inspect
 import json
 import logging
-import math
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
 
 from core.channels.admission import InboundAdmission, InboundEventOverloaded
+from core.channels.onebot.codec import (
+    ACTION_RESULT_MESSAGE_ID_KEY,
+    onebot_action_succeeded,
+    wire_action,
+)
 from core.sdk.delivery import ActionCancelledAfterCommit, message_length
 from core.shared.bounded_http import (
     BodyLimits,
@@ -25,15 +25,8 @@ from core.shared.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.shared.lifecycle import LazyAsyncLock as _LazyAsyncLock
-from core.shared.lifecycle import run_owned_operation
+from core.shared.lifecycle import LazyAsyncLock, run_owned_operation
 from core.shared.log import LogEvent, log_scope, new_request_id
-
-from .codec import ACTION_RESULT_MESSAGE_ID_KEY, onebot_action_succeeded
-from .codec import wire_action as _normalize_action_for_onebot
-
-DEFAULT_ONEBOT_HTTP_TIMEOUT_SECONDS      = 15.0
-DEFAULT_ONEBOT_WS_ACTION_TIMEOUT_SECONDS = 15.0
 
 logger = logging.getLogger(__name__)
 
@@ -46,20 +39,7 @@ class OneBotActionOutcomeUnknown(RuntimeError):
         super().__init__(f"OneBot WebSocket action outcome is unknown: {action_name}")
 
 
-@dataclass(frozen=True, slots=True)
-class _EndpointAuthState:
-    endpoint           : str
-    token              : str
-    credentials_trusted: bool = True
-
-    def __post_init__(self) -> None:
-        if type(self.endpoint) is not str or type(self.token) is not str:
-            raise TypeError("OneBot endpoint and token must be strings")
-        if type(self.credentials_trusted) is not bool:
-            raise TypeError("OneBot credential trust flag must be a boolean")
-
-
-_ONEBOT_HTTP_TIMEOUT = aiohttp.ClientTimeout(total=DEFAULT_ONEBOT_HTTP_TIMEOUT_SECONDS)
+_ONEBOT_HTTP_TIMEOUT = aiohttp.ClientTimeout(total=15.0)
 _ONEBOT_BODY_LIMITS = BodyLimits(
     max_wire_bytes=2 * 1024 * 1024, max_decoded_bytes=2 * 1024 * 1024, max_decompression_ratio=20
 )
@@ -73,7 +53,8 @@ _ONEBOT_JSON_MIME_POLICY = MimePolicy(
 )
 _ONEBOT_SUCCESS_STATUSES = range(200, 300)
 
-_ONEBOT_WS_SHUTDOWN_TIMEOUT_SECONDS  = 5.0
+# 动作发出后等待 echo 回执的期限，超过按结果未知处理。
+_ONEBOT_WS_ACTION_TIMEOUT_SECONDS    = 15.0
 _ONEBOT_WS_RECONNECT_INITIAL_SECONDS = 5.0
 _ONEBOT_WS_RECONNECT_MAX_SECONDS     = 60.0
 _ONEBOT_WS_RECONNECT_STABLE_SECONDS  = 30.0
@@ -125,8 +106,6 @@ def _finalize_onebot_action(
 def _select_connect_header_parameter(websockets_module, token: str) -> str | None:
     if not token:
         return None
-    import inspect
-
     try:
         parameters = {
             p.name
@@ -146,47 +125,19 @@ def _select_connect_header_parameter(websockets_module, token: str) -> str | Non
     )
 
 
-class _EndpointAuthHolder:
-    _endpoint_auth: _EndpointAuthState
-
-    @property
-    def auth_token(self) -> str:
-        return self._endpoint_auth.token
-
-    @property
-    def credentials_trusted(self) -> bool:
-        return self._endpoint_auth.credentials_trusted
-
-
-class OneBotHttpSender(_EndpointAuthHolder):
+class OneBotHttpSender:
     """OneBot HTTP 发送器"""
 
-    def __init__(
-        self,
-        http_base: str,
-        auth_token: str,
-        session: aiohttp.ClientSession,
-        *,
-        credentials_trusted: bool = True,
-    ) -> None:
-        self._endpoint_auth = _EndpointAuthState(
-            http_base.rstrip("/"), auth_token, credentials_trusted=credentials_trusted
-        )
-        self.session = session
-
-    @property
-    def http_base(self) -> str:
-        return self._endpoint_auth.endpoint
+    def __init__(self, http_base: str, auth_token: str, session: aiohttp.ClientSession) -> None:
+        self.http_base  = http_base.rstrip("/")
+        self.auth_token = auth_token
+        self.session    = session
 
     async def request_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
-        normalized_action = _normalize_action_for_onebot(action)
-        endpoint_auth     = self._endpoint_auth
-        if not endpoint_auth.endpoint or not endpoint_auth.credentials_trusted:
-            return None
-
-        url     = f"{endpoint_auth.endpoint}/{normalized_action['action']}"
-        headers = {"Authorization": f"Bearer {endpoint_auth.token}"} if endpoint_auth.token else {}
-        params  = normalized_action.get("params", {})
+        request = wire_action(action)
+        url     = f"{self.http_base}/{request['action']}"
+        headers = {"Authorization": f"Bearer {self.auth_token}"} if self.auth_token else {}
+        params  = request.get("params", {})
 
         try:
             bounded_response = await aiohttp_request_bounded(
@@ -211,39 +162,20 @@ class OneBotHttpSender(_EndpointAuthHolder):
     async def send_action(self, action: dict[str, Any]) -> bool | None:
         """返回成功、明确失败或已提交且结果未知三种状态。"""
 
-        endpoint_auth = self._endpoint_auth
-        if not endpoint_auth.endpoint or not endpoint_auth.credentials_trusted:
-            return False
         response = await self.request_action(action)
         if response is None:
             return None
         return _finalize_onebot_action("HTTP", action, response)
 
 
-class OneBotWsClient(_EndpointAuthHolder):
+class OneBotWsClient:
     """OneBot WebSocket 客户端"""
 
     def __init__(
-        self,
-        ws_uri: str,
-        auth_token: str,
-        max_pending_events: int                = 100,
-        queue_size: int                        = 100,
-        action_response_timeout_seconds: float = DEFAULT_ONEBOT_WS_ACTION_TIMEOUT_SECONDS,
-        *,
-        credentials_trusted: bool          = True,
-        admission: InboundAdmission | None = None,
+        self, ws_uri: str, auth_token: str, *, queue_size: int, admission: InboundAdmission
     ) -> None:
-        if type(max_pending_events) is not int or max_pending_events <= 0:
-            raise ValueError("max_pending_events must be a positive integer")
-        if type(queue_size) is not int or queue_size <= 0:
-            raise ValueError("queue_size must be a positive integer")
-        value = action_response_timeout_seconds
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise ValueError("action_response_timeout_seconds must be a positive finite number")
-        self._endpoint_auth = _EndpointAuthState(
-            ws_uri, auth_token, credentials_trusted=credentials_trusted
-        )
+        self.ws_uri = ws_uri
+        self.auth_token = auth_token
         self._ws: Any | None = None
         self._running = False
         self._accepting_events = True
@@ -252,14 +184,12 @@ class OneBotWsClient(_EndpointAuthHolder):
         self._waiting: dict[tuple[str, str], dict[asyncio.Task[None], dict[str, Any]]] = {}
         self._on_event_dropped: Callable[[dict[str, Any]], None] | None = None
         self._on_event_queued: Callable[[dict[str, Any]], None] | None = None
-        self._admission = admission or InboundAdmission(max_pending_events, queue_size)
+        self._admission = admission
         self._events: set[asyncio.Task[None]] = set()
         self._main_task: asyncio.Task[Any] | None = None
         self._close_task: asyncio.Task[Any] | None = None
-        self._stop_lock = _LazyAsyncLock()
-        self._shutdown_timeout_seconds = _ONEBOT_WS_SHUTDOWN_TIMEOUT_SECONDS
+        self._stop_lock = LazyAsyncLock()
         self._pending_action_futures: dict[str, tuple[Any, asyncio.Future[dict[str, Any]]]] = {}
-        self._action_response_timeout_seconds = max(0.1, float(action_response_timeout_seconds))
 
     def set_on_connect(self, callback: Callable[[], Awaitable[None]]) -> None:
         """设置连接成功回调"""
@@ -268,21 +198,17 @@ class OneBotWsClient(_EndpointAuthHolder):
     def set_on_event_queued(
         self,
         callback: Callable[[dict[str, Any]], None],
-        dropped: Callable[[dict[str, Any]], None] | None = None,
+        dropped: Callable[[dict[str, Any]], None],
     ) -> None:
-        """事件放进按发送者排队的队列时通知一声（只是登记，不影响排队）。"""
+        """事件进入按发送者排队的队列，或因队列已满被移出时各通知一声（只登记，不影响排队）。"""
         self._on_event_queued  = callback
         self._on_event_dropped = dropped
 
-    @property
-    def ws_uri(self) -> str:
-        return self._endpoint_auth.endpoint
-
     def _connected_target(self) -> Any:
-        """仅在初始凭据可信且套接字仍开放时发送。"""
+        """当前仍开放的套接字；没有时为 ``None``。"""
 
         ws = self._ws
-        if ws is None or not self.credentials_trusted:
+        if ws is None:
             return None
         try:
             if getattr(ws, "closed", False) is True:
@@ -297,7 +223,7 @@ class OneBotWsClient(_EndpointAuthHolder):
         except Exception as exc:
             logger.debug(LogEvent("ws.state.inspect_failed", error=exc))
             return None
-        return ws if ws is self._ws else None
+        return ws
 
     def connected(self) -> bool:
         """是否已连接"""
@@ -305,7 +231,7 @@ class OneBotWsClient(_EndpointAuthHolder):
         return self._connected_target() is not None
 
     async def request_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
-        request     = _normalize_action_for_onebot(action)
+        request     = wire_action(action)
         action_name = request["action"]
         echo        = uuid.uuid4().hex
         payload = json.dumps({**request, "echo": echo}, ensure_ascii=False)
@@ -317,7 +243,7 @@ class OneBotWsClient(_EndpointAuthHolder):
         try:
             await ws.send(payload)
             response = await asyncio.wait_for(
-                asyncio.shield(response_future), timeout=self._action_response_timeout_seconds
+                asyncio.shield(response_future), timeout=_ONEBOT_WS_ACTION_TIMEOUT_SECONDS
             )
             return response
         except asyncio.CancelledError as exc:
@@ -396,8 +322,6 @@ class OneBotWsClient(_EndpointAuthHolder):
     async def _connect_once(self, handler: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
         import websockets
 
-        if not self.credentials_trusted:
-            raise _UnsupportedWebSocketAuthentication("OneBot credential source is unavailable")
         header  = _select_connect_header_parameter(websockets, self.auth_token)
         options = {header: {"Authorization": f"Bearer {self.auth_token}"}} if header else {}
         async with websockets.connect(self.ws_uri, **options) as ws:
@@ -477,7 +401,7 @@ class OneBotWsClient(_EndpointAuthHolder):
         except BaseException as exc:
             logger.error(LogEvent("ws.handler.failed", error=exc))
 
-    async def stop(self, *, timeout_seconds: float | None = None) -> None:
+    async def stop(self, timeout_seconds: float) -> None:
         async with self._stop_lock.get():
             self._running = self._accepting_events = False
             self._fail_pending_action_futures("WebSocket client stopped")
@@ -492,12 +416,7 @@ class OneBotWsClient(_EndpointAuthHolder):
             if self._close_task is not None:
                 tasks.add(self._close_task)
             if tasks:
-                timeout = (
-                    self._shutdown_timeout_seconds
-                    if timeout_seconds is None
-                    else min(timeout_seconds, self._shutdown_timeout_seconds)
-                )
-                done, pending = await asyncio.wait(tasks, timeout=timeout)
+                done, pending = await asyncio.wait(tasks, timeout=timeout_seconds)
                 if self._close_task in done:
                     close            = self._close_task
                     self._close_task = None

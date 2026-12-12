@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -18,19 +18,6 @@ Handler = Callable[["PluginRequest", "PluginContext"], Awaitable[list[dict[str, 
 
 class CommandConflictError(ValueError):
     """两条命令以相同的显式优先级占用同一触发词。"""
-
-    def __init__(
-        self, *, trigger: str, priority: int, first: CommandSpec, second: CommandSpec
-    ) -> None:
-        self.trigger  = trigger
-        self.priority = priority
-        self.first    = first
-        self.second   = second
-        super().__init__(
-            "ambiguous command trigger "
-            f"{trigger!r} at priority {priority}: "
-            f"{first.plugin}.{first.name} conflicts with {second.plugin}.{second.name}"
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,7 +349,8 @@ class CommandRouter:
                 previous = owners.get(key)
                 if previous is not None:
                     raise CommandConflictError(
-                        trigger=trigger, priority=spec.priority, first=previous, second=spec
+                        f"ambiguous command trigger {trigger!r} at priority {spec.priority}: "
+                        f"{previous.plugin}.{previous.name} conflicts with {spec.plugin}.{spec.name}"
                     )
                 owners[key] = spec
 
@@ -376,22 +364,15 @@ class CommandRouter:
             candidates.sort(key=lambda item: (item[0].priority, len(item[1])), reverse=True)
         return index
 
-    def register(self, spec: CommandSpec) -> None:
-        with self._lock:
-            replacement = [*self._commands, spec]
-            self._validate_unambiguous(replacement)
-            self._commands      = replacement
-            self._trigger_index = None
+    def replace_plugin(self, plugin_name: str, specs: Iterable[CommandSpec]) -> None:
+        """把一个插件的命令整批换成 ``specs``；触发词有冲突时抛错并保留原来的命令。"""
 
-    def replace_plugin(self, plugin_name: str, specs: list[CommandSpec]) -> tuple[CommandSpec, ...]:
         with self._lock:
-            previous = tuple(command for command in self._commands if command.plugin == plugin_name)
             replacement = [command for command in self._commands if command.plugin != plugin_name]
             replacement.extend(specs)
             self._validate_unambiguous(replacement)
             self._commands      = replacement
             self._trigger_index = None
-            return previous
 
     def clear_plugin(self, plugin_name: str) -> None:
         self.replace_plugin(plugin_name, [])

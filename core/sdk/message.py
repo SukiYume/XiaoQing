@@ -210,9 +210,8 @@ def is_clean_text_url_only(clean_text: str) -> bool:
 class TextCommandContext:
     clean_text        : str
     is_at_me          : bool
-    has_bot_name      : bool
-    has_command_prefix: bool  # text.startswith(any configured command prefix)
-    has_prefix        : bool  # has_command_prefix OR has_bot_name OR is_at_me
+    has_command_prefix: bool  # 以任一配置的命令前缀开头
+    has_prefix        : bool  # 有命令前缀、提到 Bot 名称或 @Bot
     is_only_bot_name  : bool
     is_url_only       : bool
 
@@ -233,9 +232,8 @@ def parse_text_command_context(
     clean_text = strip_message_prefix(
         text, bot_name=bot_name, prefixes=prefixes, bot_name_pattern=bot_name_pattern
     )
-    has_bot_name       = contains_bot_name(text, bot_name)
     has_command_prefix = any(text.startswith(p) for p in prefixes)
-    has_prefix         = has_command_prefix or has_bot_name or is_at_me
+    has_prefix         = has_command_prefix or contains_bot_name(text, bot_name) or is_at_me
     # "@bot" or the bare name alone is a call; with a picture attached it is a message about the picture.
     is_only_bot_name = not message_scan.has_picture and (
         (text.strip() == bot_name) or (is_at_me and not clean_text)
@@ -244,7 +242,6 @@ def parse_text_command_context(
     return TextCommandContext(
         clean_text         = clean_text,
         is_at_me           = is_at_me,
-        has_bot_name       = has_bot_name,
         has_command_prefix = has_command_prefix,
         has_prefix         = has_prefix,
         is_only_bot_name   = is_only_bot_name,

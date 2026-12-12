@@ -223,6 +223,6 @@ def load_production_catalog() -> CatalogFixture:
         return [{"type": "text", "data": {"text": invocation.node.code}}]
 
     for path in sorted((REPOSITORY_ROOT / "plugins").glob("*/plugin.json")):
-        for spec in shipped_commands(path.parent.name, catalog_handler):
-            router.register(spec)
+        plugin = path.parent.name
+        router.replace_plugin(plugin, shipped_commands(plugin, catalog_handler))
     return CatalogFixture(router.get_command_catalog(), router, invocations)

@@ -11,14 +11,13 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from core.channels import builtin_adapter
+from core.channels.admission import InboundAdmission, InboundEventUnavailable
+from core.channels.base import ChannelAdapter, ChannelRuntime
 from core.sdk.address import channel_context
 from core.sdk.delivery import ActionCollector, current_action_sink
 from core.sdk.types import CanonicalAction, CanonicalEvent
 from core.shared.constants import INBOUND_EVENT_DEDUP_TTL_SECONDS, MAX_INBOUND_EVENT_DEDUP_KEYS
-
-from . import builtin_adapter
-from .admission import InboundAdmission, InboundEventUnavailable
-from .base import ChannelAdapter, ChannelRuntime
 
 ChannelFactory = Callable[
     [str, Mapping[str, Any], Mapping[str, Any], ChannelRuntime], ChannelAdapter
@@ -69,7 +68,7 @@ class ChannelManager:
     async def start(
         self, channels: Mapping[str, Any], secrets: Mapping[str, Any], runtime: ChannelRuntime
     ) -> None:
-        if not isinstance(channels, Mapping) or not channels:
+        if not channels:
             raise ValueError("channels must be a non-empty object")
         self.accepting           = True
         self.admission.accepting = True
@@ -204,6 +203,3 @@ class ChannelManager:
                 del self.adapters[name]
         if errors:
             raise ExceptionGroup("channel shutdown", errors)
-
-    def health_snapshot(self) -> dict[str, Any]:
-        return {name: adapter.health_snapshot() for name, adapter in self.adapters.items()}

@@ -58,9 +58,7 @@ from core.shared.lifecycle import LazyAsyncLock, to_thread_owned
 from core.shared.log import LogEvent, log_scope, new_request_id
 
 if TYPE_CHECKING:
-    from core.runtime.config import ConfigSnapshot
-
-    from . import XiaoQingApp
+    from core.app import XiaoQingApp
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +179,6 @@ class PluginContextFactory:
             metrics=self.app.metrics,
             session_manager=self.app.session_manager,
             channel_id=principal.channel_id,
-            platform=channel_settings.get("type", ""),
             channel_groups=tuple(channel_settings.get("default_group_ids", ())),
             current_user_id=principal.user_id if principal.kind == "user" else user_id,
             current_group_id=principal.group_id if principal.kind == "user" else group_id,
@@ -673,11 +670,9 @@ class PluginContextFactory:
             functools.partial(call_ai, transcribe_configured_route),
         )
 
-    def settings(
-        self, plugin_name: str, snapshot: ConfigSnapshot | None = None
-    ) -> PluginSettingsSnapshot:
+    def settings(self, plugin_name: str) -> PluginSettingsSnapshot:
         """配置和密钥取自同一代快照，并且只暴露给当前插件。"""
-        source = self.app.config_manager.snapshot() if snapshot is None else snapshot
+        source = self.app.config_manager.snapshot()
         cached = self._settings.get(plugin_name)
         if cached is not None and cached.revision == source.revision:
             return cached

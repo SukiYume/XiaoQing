@@ -1,4 +1,3 @@
-# pyright: reportConstantRedefinition=false
 """复核消息来源和命令权限，按网址、会话、命令与闲聊顺序分发。"""
 
 from __future__ import annotations
@@ -20,7 +19,6 @@ from core.sdk.address import (
     channel_context,
     channel_name,
     format_scope,
-    peer_text,
 )
 from core.sdk.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
 from core.sdk.execution import (
@@ -53,6 +51,7 @@ from core.sdk.router import (
     command_access,
     resolve_catalog_invocation,
 )
+from core.sdk.session import Session, SessionManager
 from core.sdk.types import CanonicalEvent
 from core.shared import constants
 from core.shared.bounded_http import UnsafeUrlError, validate_public_url
@@ -67,7 +66,6 @@ from core.shared.text import has_control_characters
 
 if TYPE_CHECKING:
     from core.runtime.plugin_manager import PluginManager
-    from core.sdk.session import Session, SessionManager
 
 
 class ConfigProvider(Protocol):
@@ -155,63 +153,13 @@ class MessageContext:
     request_id: str  # 请求追踪 ID
     text      : str  # 原始文本
     command   : TextCommandContext
-    user_id   : PeerId | None
+    user_id   : PeerId
     group_id  : PeerId | None
     is_private: bool
     event     : dict[str, Any]  # 原始事件
     is_empty  : bool = False  # 无文本、媒体或 @；仅允许活跃会话消费
     # 在锁内复核会话身份，过期消息不能进入替换后的会话。
     cached_session: Session | None = None
-
-
-class MessageParser:
-    """解析消息事件并构建 MessageContext"""
-
-    def __init__(self, config_provider: ConfigProvider) -> None:
-        config                 = config_provider.config
-        self._cached_bot_name  = config.get("bot_name", "")
-        self._cached_prefixes  = configured_command_prefixes(config)
-        self._bot_name_pattern = compile_bot_name_pattern(self._cached_bot_name)
-
-    def parse(
-        self, event: dict[str, Any], *, allow_empty_session_input: bool = False
-    ) -> MessageContext | None:
-        """解析消息事件，构建消息上下文"""
-        self_id = str(event.get("self_id", "") or "")
-        message = event.get("message")
-        message_scan = scan_message(message, self_id=self_id)
-        text     = message_scan.text.strip()
-        user_id  = event.get("user_id")
-        group_id = event.get("group_id")
-
-        is_empty = not text and not message_scan.has_media and not message_scan.is_at_me
-        if is_empty and not allow_empty_session_input:
-            return None
-
-        # 忽略来自自己的消息，防止循环触发
-        if self_id and user_id and str(user_id) == self_id:
-            return None
-
-        parsed = parse_text_command_context(
-            text,
-            event,
-            bot_name         = self._cached_bot_name,
-            prefixes         = self._cached_prefixes,
-            self_id          = self_id,
-            bot_name_pattern = self._bot_name_pattern,
-            message_scan     = message_scan,
-        )
-
-        return MessageContext(
-            request_id = current_request_id() or new_request_id(),
-            text       = text,
-            command    = parsed,
-            user_id    = user_id,
-            group_id   = group_id,
-            is_private = group_id is None,
-            event      = event,
-            is_empty   = is_empty,
-        )
 
 
 class Dispatcher:
@@ -225,8 +173,8 @@ class Dispatcher:
         identity_service: AppIdentityService,
         build_context: ContextFactory,
         semaphore: asyncio.Semaphore,
-        session_manager: SessionManager | None = None,
-        metrics: MetricsCollector | None       = None,
+        session_manager: SessionManager,
+        metrics: MetricsCollector,
     ) -> None:
         self.router           = router
         self.config_provider  = config_provider
@@ -236,7 +184,12 @@ class Dispatcher:
         self.semaphore        = semaphore
         self.session_manager  = session_manager
         self.metrics          = metrics
-        self.parser           = MessageParser(config_provider)
+
+        # 命令前缀与 Bot 名称启动后不变。
+        config                 = config_provider.config
+        self._bot_name         = config.get("bot_name", "")
+        self._bot_name_pattern = compile_bot_name_pattern(self._bot_name)
+        self._prefixes         = configured_command_prefixes(config)
 
         # 静音管理：{group_id: unmute_time}
         self._muted_groups: dict[str, float] = {}
@@ -250,16 +203,42 @@ class Dispatcher:
     async def _dispatch(self, event: dict[str, Any]) -> list[dict[str, Any]]:
         self._prune_expired_mutes()
         async with self.semaphore:
-            ctx = self.parser.parse(event, allow_empty_session_input=True)
+            ctx = self._parse(event)
             if ctx is None:
-                return []
-            if ctx.user_id is None:
                 return []
             with log_scope(ctx.request_id):
                 return await self._route_message(ctx)
 
+    def _parse(self, event: dict[str, Any]) -> MessageContext | None:
+        """解析消息事件；Bot 自己发出的消息返回 ``None``，防止循环触发。"""
+
+        self_id = str(event["self_id"] or "")
+        user_id = event["user_id"]
+        if user_id == self_id:
+            return None
+        group_id = event["group_id"]
+        scan = scan_message(event["message"], self_id=self_id)
+        text = scan.text.strip()
+        return MessageContext(
+            request_id = current_request_id() or new_request_id(),
+            text       = text,
+            command    = parse_text_command_context(
+                text,
+                event,
+                bot_name         = self._bot_name,
+                prefixes         = self._prefixes,
+                self_id          = self_id,
+                bot_name_pattern = self._bot_name_pattern,
+                message_scan     = scan,
+            ),
+            user_id    = user_id,
+            group_id   = group_id,
+            is_private = group_id is None,
+            event      = event,
+            is_empty   = not text and not scan.has_media and not scan.is_at_me,
+        )
+
     def mute_group(self, group_id: PeerId, duration_minutes: float) -> None:
-        peer_text(group_id)
         if (
             isinstance(duration_minutes, bool)
             or not isinstance(duration_minutes, (int, float))
@@ -325,11 +304,7 @@ class Dispatcher:
                 url_only       = command.is_url_only,
             )
         )
-        if (
-            self.session_manager is not None
-            and ctx.user_id is not None
-            and not command.is_only_bot_name
-        ):
+        if not command.is_only_bot_name:
             ctx.cached_session = await self.session_manager.peek(ctx.user_id, ctx.group_id)
         if ctx.is_empty and ctx.cached_session is None:
             return []
@@ -370,7 +345,7 @@ class Dispatcher:
                 ctx, "call_bot_name_only", random.choice(constants.DEFAULT_BOT_NAME_RESPONSES_LIST)
             )
         if ctx.cached_session is not None:
-            reply = await self._try_handle_session(ctx)
+            reply = await self._try_handle_session(ctx, ctx.cached_session)
             if reply is not None:
                 return reply
         if resolved:
@@ -449,10 +424,9 @@ class Dispatcher:
             result = public_error_response(
                 context, exc, component=f"dispatcher.command.{spec.plugin}.{spec.name}"
             )
-        if self.metrics:
-            await self.metrics.record_plugin_execution(
-                spec.plugin, spec.name, time.perf_counter() - start_time, is_error=failed
-            )
+        await self.metrics.record_plugin_execution(
+            spec.plugin, spec.name, time.perf_counter() - start_time, is_error=failed
+        )
         return result
 
     async def run_command_text(
@@ -472,17 +446,14 @@ class Dispatcher:
         mention_segments: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """使用发起人的身份执行命令，将本次交互隔离在临时会话空间内。"""
-        text     = str(command_text or "").strip()
-        prefixes = configured_command_prefixes(self.config_provider.config)
-        used     = next((prefix for prefix in prefixes if text.startswith(prefix)), prefixes[0])
-        text     = text.removeprefix(used).lstrip()
+        text = command_text.strip()
+        used = next((p for p in self._prefixes if text.startswith(p)), self._prefixes[0])
+        text = text.removeprefix(used).lstrip()
         if not text:
             return command_error("命令为空")
         resolved = self.router.resolve(text)
         if resolved is None:
-            safe_cmd = Dispatcher._truncate_text(
-                text.split()[0], max_len=_UNKNOWN_COMMAND_PREVIEW_CHARS
-            )
+            safe_cmd = self._truncate_text(text.split()[0], max_len=_UNKNOWN_COMMAND_PREVIEW_CHARS)
             return command_error(f"❓ 未知命令: /{safe_cmd}")
         spec, _args = resolved
         if spec.plugin in excluded_plugins:
@@ -513,7 +484,6 @@ class Dispatcher:
         command = TextCommandContext(
             clean_text         = text,
             is_at_me           = False,
-            has_bot_name       = False,
             has_command_prefix = True,
             has_prefix         = True,
             is_only_bot_name   = False,
@@ -530,8 +500,6 @@ class Dispatcher:
         )
         # 命令在一次性的会话空间里执行：插件看不到用户正在进行的交互，命令新开的会话
         # 也不会替换用户原有会话或接走用户之后的消息。
-        from core.sdk.session import SessionManager
-
         sandbox                 = SessionManager()
         channel                 = channel_name(channel_id)
         ctx.event["channel_id"] = channel
@@ -567,7 +535,6 @@ class Dispatcher:
         """结束命令执行器里新开的会话：和用户发“退出”一样先交给插件的 ``close_session``
         收回连接、后台任务等资源，再删除会话。"""
 
-        user_id                 = cast(PeerId, ctx.user_id)
         plugin                  = self.plugin_registry.get(opened.plugin_name)
         context                 = self._build_event_context(opened.plugin_name, ctx)
         context.session_manager = sandbox
@@ -579,7 +546,7 @@ class Dispatcher:
         except Exception as exc:
             log_public_error(context, exc, component=component)
         finally:
-            await sandbox.delete(user_id, ctx.group_id)
+            await sandbox.delete(ctx.user_id, ctx.group_id)
 
     async def _close_plugin_session(
         self, plugin: Any, ctx: MessageContext, context: Any, session: Session
@@ -605,14 +572,9 @@ class Dispatcher:
         )
         return not roots or any(command_access(root, principal) is None for root in roots)
 
-    async def _try_handle_session(self, ctx: MessageContext) -> list[dict[str, Any]] | None:
-        session_manager = self.session_manager
-        user_id         = ctx.user_id
-        if session_manager is None or user_id is None:
-            return None
-        observed = ctx.cached_session or await session_manager.peek(user_id, ctx.group_id)
-        if observed is None:
-            return None
+    async def _try_handle_session(
+        self, ctx: MessageContext, observed: Session
+    ) -> list[dict[str, Any]] | None:
         plugin  = self.plugin_registry.get(observed.plugin_name)
         context = self._build_event_context(observed.plugin_name, ctx)
 
@@ -632,7 +594,7 @@ class Dispatcher:
             )
             if denied or ctx.text.strip().lower() in constants.EXIT_COMMANDS_SET:
                 await close(session)
-                await session_manager.delete(user_id, ctx.group_id)
+                await self.session_manager.delete(ctx.user_id, ctx.group_id)
                 message = "你在这里已经不能再用这个功能，会话已关闭" if denied else "已退出当前对话"
                 return [text_segment(message)]
             hook = getattr(getattr(plugin, "module", None), "handle_session", None)
@@ -644,7 +606,9 @@ class Dispatcher:
             return cast(list[dict[str, Any]] | None, await hook(request, context))
 
         async def run_transaction() -> list[dict[str, Any]] | None:
-            return await session_manager.update(user_id, ctx.group_id, handle_active_session)
+            return await self.session_manager.update(
+                ctx.user_id, ctx.group_id, handle_active_session
+            )
 
         try:
             result = await invoke_loaded_plugin(plugin, run_transaction)
@@ -661,8 +625,8 @@ class Dispatcher:
 
             await _clear_failed_session(
                 plugin,
-                session_manager,
-                user_id,
+                self.session_manager,
+                ctx.user_id,
                 ctx.group_id,
                 (observed.plugin_name, observed.session_id),
                 close,

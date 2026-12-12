@@ -124,10 +124,15 @@ async def channels(temp_app_root: Path, unused_tcp_port_factory, monkeypatch):
         qq          = f"http://127.0.0.1:{unused_tcp_port_factory()}"
         config_path = temp_app_root / "config/config.json"
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        config.setdefault("plugins", {})["pendo"] = {"web_enabled": False}
-        config["plugins"].update(
-            smalltalk_provider="xiaoqing_chat", xiaoqing_chat=QUIET_CHAT_CONFIG
-        )
+        config["ai"] = {
+            "providers": {"test": {"api_base": "https://model.invalid"}},
+            "models"   : {"test": {"provider": "test"}},
+        }
+        config["plugins"] = {
+            "pendo"             : {"web_enabled": False},
+            "smalltalk_provider": "xiaoqing_chat",
+            "xiaoqing_chat"     : {**QUIET_CHAT_CONFIG, "ai": {"routes": {"chat": "test"}}},
+        }
         config["channels"] = {
             "qq": {
                 "type"                 : "onebot",
@@ -152,7 +157,8 @@ async def channels(temp_app_root: Path, unused_tcp_port_factory, monkeypatch):
                         "tg"    : {"bot_token": "TOKEN", "webhook_secret_token": "secret"},
                         "qq"    : {"inbound_token": "key"},
                         "bridge": {"inbound_token": "key"},
-                    }
+                    },
+                    "ai": {"providers": {"test": {"api_key": "key"}}},
                 }
             ),
             encoding="utf-8",
@@ -161,7 +167,13 @@ async def channels(temp_app_root: Path, unused_tcp_port_factory, monkeypatch):
         model = ScriptedChatModel(
             reply=["我也喜欢月亮", "拍到了吗", "一起看星图吧[想发内置表情：微笑]"]
         )
-        monkeypatch.setattr(app.plugin_context, "_plugin_ai", lambda name: model)
+
+        async def scripted(
+            *, route_name, messages, plugin_name, session, config, secrets, **options
+        ):
+            return await model.complete(route_name, messages, **options)
+
+        monkeypatch.setattr("core.app.plugin_context.complete_configured_route", scripted)
         await app.start()
         try:
             async with aiohttp.ClientSession() as client:
@@ -715,7 +727,7 @@ async def test_second_adapter_failure_releases_first_listener(temp_app_root, unu
     app = XiaoQingApp(temp_app_root)
     with pytest.raises(ValueError, match="bot_token"):
         await app.start()
-    assert app.channel_manager.health_snapshot() == {} and app.http_session is None
+    assert not app.channel_manager.adapters and app.http_session is None
     async with await asyncio.start_server(lambda _r, _w: None, "127.0.0.1", unused_tcp_port):
         assert app.shutdown_errors == ()
 

@@ -515,8 +515,7 @@ async def test_collector_summary_counts_plugins_commands_and_slowest():
     await collector.record_plugin_execution("slow", "cmd", 3.0)
     await collector.record_plugin_execution("slow", "other", 1.0, is_error=True)
 
-    summary = await collector.get_summary()
-    assert summary == collector.summary_snapshot() | {"uptime_seconds": summary["uptime_seconds"]}
+    summary = collector.summary_snapshot()
     assert summary["plugins_count"] == 2
     assert summary["commands_count"] == 3
     assert summary["global"]["total_calls"] == 3

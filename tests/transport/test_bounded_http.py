@@ -31,8 +31,7 @@ from core.shared.bounded_http import (
 
 def read_chunks(chunks, *, encoding, limits):
     response = SyncResponse(headers={"Content-Encoding": encoding}, chunks=list(chunks))
-    result = read_requests_response(response, limits=limits)
-    return result.body, result.wire_bytes
+    return read_requests_response(response, limits=limits).body
 
 
 @pytest.mark.parametrize("wbits", [zlib.MAX_WBITS, -zlib.MAX_WBITS], ids=["zlib", "raw"])
@@ -41,7 +40,7 @@ def test_deflate_streams_obey_chunk_boundaries_and_shared_budgets(wbits):
     wire = zlib.compress(payload, wbits=wbits)
     for size in (1, 2, 7, 4096):
         chunks = (wire[i : i + size] for i in range(0, len(wire), size))
-        assert read_chunks(chunks, encoding="deflate", limits=BodyLimits()) == (payload, len(wire))
+        assert read_chunks(chunks, encoding="deflate", limits=BodyLimits()) == payload
     for limits in (
         BodyLimits(max_decoded_bytes=100),
         BodyLimits(max_decompression_ratio=2, ratio_grace_bytes=40),
@@ -183,7 +182,7 @@ def test_identity_body_accepts_exact_boundary_and_rejects_next_byte():
         chunk_bytes             = 2,
     )
 
-    assert read_chunks([b"ab", b"cd"], encoding="identity", limits=limits) == (b"abcd", 4)
+    assert read_chunks([b"ab", b"cd"], encoding="identity", limits=limits) == b"abcd"
     with pytest.raises(ResponseLimitError, match="wire body"):
         read_chunks([b"abcd", b"e"], encoding="identity", limits=limits)
 
@@ -243,7 +242,6 @@ async def test_async_and_sync_gzip_readers_share_wire_decoded_contract():
     )
 
     assert async_result.body == sync_result.body == payload
-    assert async_result.wire_bytes == sync_result.wire_bytes == len(compressed)
     assert async_result.media_type == "application/problem+json"
     assert async_result.charset == "utf-8"
     assert async_response.content.requested_chunk_sizes == [17]

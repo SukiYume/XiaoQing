@@ -25,14 +25,14 @@ from core.shared.constants import (
 )
 from core.shared.log import LogEvent
 
+if TYPE_CHECKING:
+    from core.channels.registry import ChannelManager
+
 logger = logging.getLogger(__name__)
 
 
 class AppDeliveryMixin:
-    if TYPE_CHECKING:
-        from ..channels.registry import ChannelManager
-
-        channel_manager: ChannelManager
+    channel_manager : ChannelManager
     dispatcher      : Dispatcher
     inbound_backlog : InboundBacklog
     plugin_manager  : PluginManager

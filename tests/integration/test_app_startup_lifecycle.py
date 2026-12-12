@@ -5,16 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from aiohttp import ClientConnectorError, ClientSession
+from aiohttp import ClientConnectorError, ClientSession, web
+from aiohttp.test_utils import TestServer
 
 from core.app import XiaoQingApp
-from core.shared.config import ConfigSourceStatus
-from tests.helpers.app_test_support import attach_test_channel, update_settings_file
+from tests.helpers.app_test_support import update_settings_file
+from tests.helpers.assertions import message_action
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import write_plugin
 
 _INBOUND_TOKEN = "token"
@@ -280,7 +281,22 @@ async def test_app_start_tracks_and_stops_background_tasks(temp_app_root):
     mock_ws_client.stop.assert_awaited_once()
 
 
-async def test_unreadable_credentials_revoke_admin_and_transport_access(temp_app_root, monkeypatch):
+@pytest.mark.parametrize("problem", ["unreadable", "malformed-token"])
+async def test_unusable_credentials_neither_connect_nor_send(temp_app_root, monkeypatch, problem):
+    reached = []
+
+    async def upstream(request):
+        reached.append((request.path, request.headers.get("Authorization")))
+        if request.path != "/ws":
+            return web.json_response({"status": "ok", "retcode": 0, "data": {}})
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        async for frame in socket:
+            await socket.send_json({"echo": frame.json()["echo"], "status": "ok", "retcode": 0})
+        return socket
+
+    server = web.Application()
+    server.router.add_route("*", "/{path:.*}", upstream)
     secrets       = temp_app_root / "config" / "secrets.json"
     original_open = Path.open
 
@@ -289,41 +305,47 @@ async def test_unreadable_credentials_revoke_admin_and_transport_access(temp_app
             raise PermissionError("测试进程无读取权限")
         return original_open(path, *args, **kwargs)
 
-    with monkeypatch.context() as permission:
-        permission.setattr(Path, "open", open_without_secrets)
-        denied = XiaoQingApp(temp_app_root)
-    from tests.helpers.assertions import message_action
-
-    denied_adapter = attach_test_channel(denied)
-    assert denied.config_manager.snapshot().secrets_status is ConfigSourceStatus.UNAVAILABLE
-    transport                  = AsyncMock()
-    denied_adapter.http_sender = SimpleNamespace(
-        credentials_trusted = True,
-        request_action      = transport,
-        send_action         = transport,
-        http_base           = "http://127.0.0.1",
-    )
-    try:
-        assert not denied.identity_service.is_admin(12345)
-        assert await denied_adapter.request_raw("get_status", {}) is None
-        assert not await denied_adapter.send_action(message_action("probe", user_id=42))
-        transport.assert_not_awaited()
-    finally:
-        denied_adapter.http_sender = None
-        await denied.stop()
-
-    restored         = XiaoQingApp(temp_app_root)
-    restored_adapter = attach_test_channel(restored)
-    try:
-        restored.config_manager.update_secret("admin_user_ids", ["qq:42"])
-        assert restored.identity_service.is_admin(42)
-        assert not restored.identity_service.is_admin(12345)
-        restored_adapter.http_sender = SimpleNamespace(
-            request_action=transport, send_action=transport, http_base="http://127.0.0.1"
+    async with TestServer(server) as remote:
+        settings = {
+            "type"            : "onebot",
+            "onebot_http_base": str(remote.make_url("")),
+            "onebot_ws_uri"   : str(remote.make_url("/ws").with_scheme("ws")),
+        }
+        update_settings_file(
+            temp_app_root / "config" / "config.json", {"channels": {"qq": settings}}
         )
-        assert await restored_adapter.request_raw("get_status", {}) is None
-        assert not await restored_adapter.send_action(message_action("probe", user_id=42))
-        transport.assert_not_awaited()
-    finally:
-        restored_adapter.http_sender = None
-        await restored.stop()
+        update_settings_file(secrets, {"channels": {"qq": {"onebot_token": 7}}})
+        with monkeypatch.context() as permission:
+            if problem == "unreadable":
+                permission.setattr(Path, "open", open_without_secrets)
+            denied = XiaoQingApp(temp_app_root)
+        # 密钥读不出时管理员名单一并作废。
+        assert denied.identity_service.is_admin(12345) is (problem != "unreadable")
+        await denied.start()
+        try:
+            adapter = denied.channel_manager.adapters["qq"]
+            assert adapter.ws_client is None and adapter.http_sender is None
+            assert await adapter.request_raw("get_status", {}) is None
+            assert await adapter.send_action(message_action("probe", user_id=42)) is False
+        finally:
+            await denied.stop()
+        assert reached == []
+
+        # 换上可用的令牌，同一份配置就会连接并发送。
+        update_settings_file(secrets, {"channels": {"qq": {"onebot_token": "token"}}})
+        restored = XiaoQingApp(temp_app_root)
+        await restored.start()
+        try:
+            adapter = restored.channel_manager.adapters["qq"]
+            await wait_until(lambda: adapter.ws_client.connected())
+            assert await adapter.send_action(message_action("probe", user_id=42)) is True
+        finally:
+            await restored.stop()
+        assert reached == [("/ws", "Bearer token")]
+
+
+def test_saved_admin_list_takes_effect_at_once(temp_app_root):
+    app = XiaoQingApp(temp_app_root)
+    app.config_manager.update_secret("admin_user_ids", ["qq:42"])
+    assert app.identity_service.is_admin(42)
+    assert not app.identity_service.is_admin(12345)

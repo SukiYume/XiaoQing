@@ -15,7 +15,7 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, TypeVar, cast
+from typing import Annotated, Any, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -39,6 +39,7 @@ from core.runtime.config import (
 )
 from core.runtime.identity import admin_accounts
 from core.sdk.address import channel_name, format_owner_id, parse_owner_id
+from core.sdk.interfaces import plugin_namespace
 from core.shared.atomic_store import (
     MISSING_ETAG,
     atomic_write_bytes,
@@ -48,7 +49,6 @@ from core.shared.atomic_store import (
 from core.shared.config import (
     ConfigSourceStatus,
     lookup_dotted,
-    materialize_snapshot_value,
     secret_path_parts,
 )
 from core.shared.constants import VALID_PLUGIN_NAME_PATTERN
@@ -219,23 +219,12 @@ def _field_errors(error: BaseException | None) -> list[tuple[str, str]]:
 
 
 def _check_secrets_file_permissions(path: Path) -> None:
-    """
-    检查 secrets 文件权限（Unix-like 系统）
+    """Unix 上密钥文件对组或其他用户可读时记一条警告；Windows 使用 ACL，只记一条 INFO。"""
 
-    Args:
-        path: secrets.json 文件路径
-
-    Note:
-        - Unix: 检查文件是否对所有者可读，但不应对组/其他人可读
-        - Windows: 记录警告（Windows 文件权限模型不同）
-        - 如果文件不存在则跳过检查
-    """
     if not path.exists():
         return
 
     if platform.system() == "Windows":
-        # Windows 使用 ACL，标准 Unix 权限检查不适用
-        # 记录提醒，建议用户手动检查
         logger.info(LogEvent("config.secrets_permissions.skipped", platform="windows"))
         return
 
@@ -243,7 +232,6 @@ def _check_secrets_file_permissions(path: Path) -> None:
         st   = os.stat(path)
         mode = st.st_mode
 
-        # 检查是否对组或其他用户可读
         group_readable  = bool(mode & stat.S_IRGRP)
         others_readable = bool(mode & stat.S_IROTH)
 
@@ -302,16 +290,12 @@ class ConfigManager:
         channel_schemas: Mapping[str, type[BaseModel]] | None = None,
     ) -> None:
         self.channel_schemas = channel_schemas
-        self.config_path = Path(config_path)
-        self.secrets_path = Path(secrets_path)
-        self._config: dict[str, Any] = {}
-        self._secrets: dict[str, Any] = {}
-        self._config_view: Mapping[str, Any] = freeze_config_mapping({})
-        self._secrets_view: Mapping[str, Any] = freeze_config_mapping({})
-        self._config_source = _SourceRead(ConfigSourceStatus.MISSING, MISSING_ETAG)
-        self._secrets_source = _SourceRead(ConfigSourceStatus.MISSING, MISSING_ETAG)
-        self._revision = 0
-        self._lock = threading.RLock()
+        self.config_path     = Path(config_path)
+        self.secrets_path    = Path(secrets_path)
+        self._revision       = 0
+        self._lock           = threading.RLock()
+
+        # 密钥写盘并发布后调用，参数是新一代只读密钥。
         self.on_secrets_committed: Callable[[Mapping[str, Any]], None] | None = None
         with keyed_path_lock(self.secrets_path):
             self._config_source  = self._read_source_unlocked(self.config_path)
@@ -322,72 +306,40 @@ class ConfigManager:
         ):
             self._secrets_source = _SourceRead(ConfigSourceStatus.INCONSISTENT, MISSING_ETAG)
         self._replace_snapshot(self._config_source.value or {}, self._secrets_source.value or {})
-        self._log_loaded_sources(self._config_source, self._secrets_source, "config.loaded")
-
-    def _log_loaded_sources(
-        self, config_read: _SourceRead, secrets_read: _SourceRead, event_name: str
-    ) -> None:
-        self._log_source_problem("config", config_read)
-        self._log_source_problem("secrets", secrets_read)
+        self._log_source_problem("config", self._config_source)
+        self._log_source_problem("secrets", self._secrets_source)
         logger.info(
             LogEvent(
-                event_name,
-                config_status  = config_read.status.value,
-                secrets_status = secrets_read.status.value,
+                "config.loaded",
+                config_status  = self._config_source.status.value,
+                secrets_status = self._secrets_source.status.value,
             )
         )
         _check_secrets_file_permissions(self.secrets_path)
 
     @property
     def channel_credentials(self) -> Mapping[str, Any]:
-        with self._lock:
-            if self._secrets_source.status is not ConfigSourceStatus.VALID:
-                return {}
-            secrets = self._secrets_view
-            if "channels" in secrets:
-                channels = secrets["channels"]
-                if not isinstance(channels, Mapping) or any(
-                    not isinstance(credentials, Mapping) for credentials in channels.values()
-                ):
-                    raise ConfigLoadError(
-                        "secrets.channels must map channel IDs to credential objects"
-                    )
-                return channels
-            return {}
+        channels = self.secrets.get("channels", {})
+        if not isinstance(channels, Mapping) or any(
+            not isinstance(credentials, Mapping) for credentials in channels.values()
+        ):
+            raise ConfigLoadError("secrets.channels must map channel IDs to credential objects")
+        return channels
 
     @property
     def config(self) -> Mapping[str, Any]:
         with self._lock:
-            return self._config_view
+            return self._config
 
     @property
     def secrets(self) -> Mapping[str, Any]:
         with self._lock:
-            return self._secrets_view
-
-    def _snapshot_locked(self) -> ConfigSnapshot:
-        # 发布时两棵树已冻结。读取只组装快照，复用这一代不可变的数据。
-        return tuple.__new__(
-            ConfigSnapshot,
-            (
-                self._config_view,
-                self._secrets_view,
-                self._revision,
-                self._config_source.status,
-                self._secrets_source.status,
-            ),
-        )
+            return self._secrets
 
     def _replace_snapshot(self, config: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
-        config_view  = freeze_config_mapping(config)
-        secrets_view = freeze_config_mapping(secrets)
-        config_copy  = cast(dict[str, Any], materialize_snapshot_value(config_view))
-        secrets_copy = cast(dict[str, Any], materialize_snapshot_value(secrets_view))
-        # Commit only after every copy and validation step succeeds.
-        self._config       = config_copy
-        self._secrets      = secrets_copy
-        self._config_view  = config_view
-        self._secrets_view = secrets_view
+        """两棵树都通过检查并冻结后才一起发布。"""
+
+        self._config, self._secrets = freeze_config_mapping(config), freeze_config_mapping(secrets)
 
     def _commit_secrets_mutation(self, mutate: Callable[[dict[str, Any]], tuple[bool, T]]) -> T:
         """按路径串行提交；外部编辑须重启加载，失败时保留上次成功的内容。"""
@@ -408,8 +360,7 @@ class ConfigManager:
                 self._secrets_source = self._write_secrets_unlocked(
                     candidate, expected_etag=current.etag
                 )
-                self._secrets      = cast(dict[str, Any], materialize_snapshot_value(view))
-                self._secrets_view = view
+                self._secrets = view
                 self._revision += 1
                 if self.on_secrets_committed is not None:
                     self.on_secrets_committed(view)
@@ -453,11 +404,7 @@ class ConfigManager:
     def get_plugin_secret(self, plugin_name: str, path: str) -> Any:
         secret_path_parts(path)
         secret_path_parts(plugin_name)
-        with self._lock:
-            plugins = self._secrets.get("plugins", {})
-            if not isinstance(plugins, dict):
-                return None
-            return lookup_dotted(plugins.get(plugin_name, {}), path)
+        return lookup_dotted(plugin_namespace(self.secrets, plugin_name), path)
 
     def set_plugin_secret(self, plugin_name: str, path: str, value: Any) -> None:
         parts = secret_path_parts(path)
@@ -503,12 +450,13 @@ class ConfigManager:
 
     def snapshot(self) -> ConfigSnapshot:
         with self._lock:
-            return self._snapshot_locked()
-
-    @property
-    def revision(self) -> int:
-        with self._lock:
-            return self._revision
+            return ConfigSnapshot(
+                self._config,
+                self._secrets,
+                self._revision,
+                self._config_source.status,
+                self._secrets_source.status,
+            )
 
     def _read_source_unlocked(self, path: Path) -> _SourceRead:
         try:
@@ -572,8 +520,7 @@ class ConfigManager:
     def _write_secrets_unlocked(
         self, candidate: Mapping[str, Any], *, expected_etag: str
     ) -> _SourceRead:
-        # 管理器持有密钥路径锁，先验证新内容和当前磁盘版本，再原子发布。
-        checked_config_value(candidate)
+        # 管理器持有密钥路径锁，核对当前磁盘版本后原子发布。
         payload = _encode_secrets(candidate)
         if len(payload) > _MAX_CONFIG_SOURCE_BYTES:
             raise ValueError(f"secrets exceed {_MAX_CONFIG_SOURCE_BYTES} bytes")
@@ -589,9 +536,7 @@ class ConfigManager:
                 os.replace(replacement, self.secrets_path)
         else:
             atomic_write_bytes(self.secrets_path, payload)
-        return _SourceRead(
-            ConfigSourceStatus.VALID, _payload_etag(payload), value=json.loads(payload)
-        )
+        return _SourceRead(ConfigSourceStatus.VALID, _payload_etag(payload))
 
     @staticmethod
     def _secret_source_error(source: _SourceRead) -> ConfigLoadError:

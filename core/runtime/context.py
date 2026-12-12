@@ -106,18 +106,18 @@ class PluginContext:
     send_action        : SendAction
     get_command_catalog: Callable[[], tuple["CommandCatalogNode", ...]]
     list_plugins       : Callable[[], list[str]]
-    metrics            : "MetricsCollector | None" = None
+    metrics            : "MetricsCollector"
     # 会话管理器（用于多轮对话）
-    session_manager: "SessionManager | None" = None
-    # 当前事件的 user_id 和 group_id（由 dispatcher 注入）
-    current_user_id : PeerId | None = None
-    current_group_id: PeerId | None = None
+    session_manager: "SessionManager"
     # 静音控制接口
-    mute_control: "Dispatcher | None" = None
-    settings_reader: Callable[[], PluginSettingsSnapshot] | None = field(default=None, repr=False)
-    secret_reader: Callable[[str], Any] | None = field(default=None, repr=False)
-    secret_writer: Callable[[str, Any], None] | None = field(default=None, repr=False)
-    secret_deleter: Callable[[str], bool] | None = field(default=None, repr=False)
+    mute_control   : "Dispatcher"
+    settings_reader: Callable[[], PluginSettingsSnapshot] = field(repr=False)
+    secret_reader  : Callable[[str], Any] = field(repr=False)
+    secret_writer  : Callable[[str, Any], None] = field(repr=False)
+    secret_deleter : Callable[[str], bool] = field(repr=False)
+    # 当前事件的 user_id 和 group_id（由 dispatcher 注入）
+    current_user_id: PeerId | None  = None
+    current_group_id: PeerId | None = None
     principal: PluginPrincipal = field(default_factory=lambda: PluginPrincipal(kind="lifecycle"))
     capabilities: PluginCapabilities = field(default_factory=PluginCapabilities)
     request_id: str | None                         = None
@@ -127,7 +127,6 @@ class PluginContext:
     state        : dict[str, Any] = field(default_factory=dict)
 
     channel_id    : str = field(default_factory=current_channel.get)
-    platform      : str                = ""
     channel_groups: tuple[PeerId, ...] = ()
 
     @property
@@ -156,13 +155,9 @@ class PluginContext:
         return list(self.channel_groups)
 
     def get_secret(self, path: str) -> Any:
-        if self.secret_reader is None:
-            raise RuntimeError("plugin secret reader unavailable")
         return self.secret_reader(path)
 
     def get_settings_snapshot(self) -> PluginSettingsSnapshot:
-        if self.settings_reader is None:
-            raise RuntimeError("plugin settings reader unavailable")
         return self.settings_reader()
 
     def now(self):
@@ -182,34 +177,27 @@ class PluginContext:
         return lookup_dotted(settings.plugin_config(self.plugin_name), path)
 
     def set_secret(self, path: str, value: Any) -> None:
-        if self.secret_writer is None:
-            raise RuntimeError("plugin secret writer unavailable")
         self.secret_writer(path, value)
 
     def delete_secret(self, path: str) -> bool:
-        if self.secret_deleter is None:
-            raise RuntimeError("plugin secret deleter unavailable")
         return self.secret_deleter(path)
 
     def mute_group(self, group_id: int | str, duration_minutes: float) -> None:
-        if self.mute_control:
-            self.mute_control.mute_group(group_id, duration_minutes)
+        self.mute_control.mute_group(group_id, duration_minutes)
 
     def unmute_group(self, group_id: int | str) -> bool:
-        return bool(self.mute_control and self.mute_control.unmute_group(group_id))
+        return self.mute_control.unmute_group(group_id)
 
     def is_group_muted(self, group_id: int | str) -> bool:
-        return bool(self.mute_control and self.mute_control.is_muted(group_id))
+        return self.mute_control.is_muted(group_id)
 
     def get_mute_remaining(self, group_id: int | str) -> float:
-        return self.mute_control.get_mute_remaining(group_id) if self.mute_control else 0
+        return self.mute_control.get_mute_remaining(group_id)
 
     async def create_session(
         self, initial_data: dict[str, Any] | None = None, timeout: float | None = None
     ) -> "Session":
         """创建当前用户和插件的会话，返回隔离副本。"""
-        if not self.session_manager:
-            raise RuntimeError("SessionManager not available")
         if self.current_user_id is None:
             raise RuntimeError("No current user context")
 
@@ -224,7 +212,7 @@ class PluginContext:
 
     async def get_session(self) -> "Session | None":
         """获取隔离副本并刷新空闲超时。"""
-        if self.session_manager is None or self.current_user_id is None:
+        if self.current_user_id is None:
             return None
 
         return await self.session_manager.get(
@@ -233,7 +221,7 @@ class PluginContext:
 
     async def update_session(self, callback: Callable[["Session"], Any]) -> Any:
         """回调可异步修改会话的私有副本，成功返回才同时提交数据和元信息。异常或取消会回滚。"""
-        if self.session_manager is None or self.current_user_id is None:
+        if self.current_user_id is None:
             return None
         return await self.session_manager.update(
             user_id    = self.current_user_id,
@@ -243,7 +231,7 @@ class PluginContext:
         )
 
     async def end_session(self) -> bool:
-        if self.session_manager is None or self.current_user_id is None:
+        if self.current_user_id is None:
             return False
 
         return await self.session_manager.delete(
@@ -252,7 +240,7 @@ class PluginContext:
 
     async def has_session(self) -> bool:
         """检查当前用户是否有活跃会话，不刷新空闲超时。"""
-        if self.session_manager is None or self.current_user_id is None:
+        if self.current_user_id is None:
             return False
         return await self.session_manager.exists(
             self.current_user_id, self.current_group_id, channel_id=self.channel_id

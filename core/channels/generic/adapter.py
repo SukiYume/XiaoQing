@@ -260,12 +260,3 @@ class Adapter:
         self, *, file_id: str | None = None, file: str | None = None
     ) -> dict[str, Any]:
         return {}
-
-    def health_snapshot(self) -> dict[str, Any]:
-        return {
-            "platform" : self.platform,
-            "running"  : self.runner is not None,
-            "connected": bool(
-                self.action_url or self.socket is not None and not self.socket.closed
-            ),
-        }

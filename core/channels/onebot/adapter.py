@@ -8,21 +8,13 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from pydantic import Field, ValidationError, ValidationInfo, field_validator, model_validator
 
 from core.channels.base import ChannelCapabilities, ChannelConfig, ChannelRuntime, split_text_action
-from core.sdk.address import channel_context
-from core.sdk.plugin_base import build_action, text
-from core.sdk.types import CanonicalAction, CanonicalSegment
-from core.shared.constants import DEFAULT_INBOUND_WS_QUEUE_SIZE, MAX_MESSAGE_TEXT_LENGTH
-from core.shared.lifecycle import run_background_operation
-from core.shared.log import LogEvent
-
-from .codec import (
+from core.channels.onebot.codec import (
     ACTION_RESULT_MESSAGE_ID_KEY,
-    EVENT_SOURCE_KEY,
     OneBotEvent,
     decode_event,
     decode_segments,
@@ -30,29 +22,20 @@ from .codec import (
     encode_action,
     onebot_action_succeeded,
 )
-from .server import BroadcastResult, InboundManager
-from .transport import OneBotActionOutcomeUnknown, OneBotHttpSender, OneBotWsClient
+from core.channels.onebot.server import InboundManager
+from core.channels.onebot.transport import (
+    OneBotActionOutcomeUnknown,
+    OneBotHttpSender,
+    OneBotWsClient,
+)
+from core.sdk.address import channel_context
+from core.sdk.plugin_base import build_action, text
+from core.sdk.types import CanonicalAction, CanonicalSegment
+from core.shared.constants import DEFAULT_INBOUND_WS_QUEUE_SIZE, MAX_MESSAGE_TEXT_LENGTH
+from core.shared.lifecycle import run_background_operation
+from core.shared.log import LogEvent
 
 logger = logging.getLogger(__name__)
-
-
-def _parse_positive_ids(raw_ids: object, *, field_name: str) -> tuple[int, ...]:
-    """整份列表通过正整数检查后才接受。"""
-
-    if not isinstance(raw_ids, (list, tuple)):
-        raise TypeError(f"{field_name} must be a list")
-    parsed: list[int] = []
-    for raw_id in raw_ids:
-        if type(raw_id) is int:
-            user_id = raw_id
-        elif type(raw_id) is str and raw_id and raw_id.isascii() and raw_id.isdecimal():
-            user_id = int(raw_id)
-        else:
-            raise TypeError(f"{field_name} entries must be integers or decimal strings")
-        if user_id <= 0:
-            raise ValueError(f"{field_name} entries must be positive")
-        parsed.append(user_id)
-    return tuple(parsed)
 
 
 @dataclass(frozen=True)
@@ -176,35 +159,29 @@ class Adapter:
         secrets: Mapping[str, Any],
         runtime: ChannelRuntime,
     ) -> None:
-        self.channel_id                          = channel_id
-        self.config                              = config
-        self.runtime                             = runtime
-        self._last_connect_notification_ts       = 0.0
-        self._stopping                           = False
-        self._runtime_onebot_credentials_trusted = runtime.credentials_valid and isinstance(
-            secrets.get("onebot_token", ""), str
-        )
-        self._runtime_onebot_token                      = secrets.get("onebot_token", "")
-        self._runtime_inbound_token                     = secrets.get("inbound_token", "")
+        token                              = secrets.get("onebot_token", "")
+        self.channel_id                    = channel_id
+        self.config                        = config
+        self.runtime                       = runtime
+        self._last_connect_notification_ts = 0.0
+        self._stopping                     = False
+        # 凭据不可用时为 None，启动时不创建主动连接和 HTTP 发送器。
+        self._onebot_token = token if runtime.credentials_valid and isinstance(token, str) else None
+        self._inbound_token = secrets.get("inbound_token", "")
         self._ws_client_task: asyncio.Task[None] | None = None
-        self.ws_client: OneBotWsClient | None           = None
-        self.inbound_manager: InboundManager | None     = None
-        self.http_sender: OneBotHttpSender | None       = None
-        self.media                                      = OneBotMediaService(self.request_raw)
+        self.ws_client: OneBotWsClient | None = None
+        self.inbound_manager: InboundManager | None = None
+        self.http_sender: OneBotHttpSender | None = None
+        self.media = OneBotMediaService(self.request_raw)
 
     async def start(self) -> None:
         self._stopping = False
         base           = self.config.get("onebot_http_base")
-        if base:
-            assert self.runtime.http_session
-            self.http_sender = OneBotHttpSender(
-                base,
-                self._runtime_onebot_token,
-                self.runtime.http_session,
-                credentials_trusted=self._runtime_onebot_credentials_trusted,
-            )
+        if base and self._onebot_token is not None:
+            self.http_sender = OneBotHttpSender(base, self._onebot_token, self.runtime.http_session)
         with channel_context(self.channel_id):
-            await self._start_onebot(self.config)
+            self._start_ws_client()
+            await self._start_inbound()
 
     async def stop(self) -> None:
         self._stopping          = True
@@ -217,7 +194,7 @@ class Adapter:
                 errors.append(exc)
         if self.ws_client:
             try:
-                await self.ws_client.stop(timeout_seconds=self.runtime.shutdown_timeout)
+                await self.ws_client.stop(self.runtime.shutdown_timeout)
                 self.ws_client = None
             except Exception as exc:
                 errors.append(exc)
@@ -243,31 +220,6 @@ class Adapter:
         self, *, file_id: str | None = None, file: str | None = None
     ) -> dict[str, Any]:
         return await self.media.get_image(file_id=file_id, file=file)
-
-    def health_snapshot(self) -> dict[str, Any]:
-        return {
-            "platform" : self.platform,
-            "connected": bool(self.ws_client and self.ws_client.connected()),
-            "outbound" : bool(self.http_sender or self.ws_client and self.ws_client.connected()),
-            "listening": self.inbound_manager is not None,
-        }
-
-    def _ws_transport_is_trusted(self, client: Any) -> bool:
-        return (
-            self._runtime_onebot_credentials_trusted
-            and client is not None
-            and getattr(client, "credentials_trusted", None) is True
-            and client is self.ws_client
-        )
-
-    def _http_transport_is_trusted(self, sender: Any) -> bool:
-        return (
-            self._runtime_onebot_credentials_trusted
-            and sender is not None
-            and getattr(sender, "credentials_trusted", None) is True
-            and bool(getattr(sender, "http_base", ""))
-            and sender is self.http_sender
-        )
 
     async def request_admin(self, name: str, params: dict[str, Any]) -> dict[str, Any] | None:
         """通道管理接口在适配器内转换 OneBot 动作、原生编号和错误信息。"""
@@ -305,11 +257,7 @@ class Adapter:
             return None
         action    = {"action": action_name, "params": dict(params)}
         ws_client = self.ws_client
-        if (
-            ws_client is not None
-            and self._ws_transport_is_trusted(ws_client)
-            and ws_client.connected()
-        ):
+        if ws_client is not None and ws_client.connected():
             try:
                 response = await ws_client.request_action(action)
             except OneBotActionOutcomeUnknown:
@@ -318,10 +266,9 @@ class Adapter:
                 )
                 return None
             if response is not None:
-                return cast(dict[str, Any], response)
-        http_sender = self.http_sender
-        if http_sender is not None and self._http_transport_is_trusted(http_sender):
-            return cast(dict[str, Any] | None, await http_sender.request_action(action))
+                return response
+        if self.http_sender is not None:
+            return await self.http_sender.request_action(action)
         return None
 
     async def _send_onebot_wire(
@@ -329,7 +276,7 @@ class Adapter:
     ) -> bool | None:
         try:
             client = self.ws_client
-            if client and self._ws_transport_is_trusted(client) and client.connected():
+            if client and client.connected():
                 if await client.send_action(action):
                     return True
                 # 当前连接已给出失败回执，此动作下一次交给其他传输。
@@ -337,26 +284,22 @@ class Adapter:
             manager = self.inbound_manager
             if manager and manager.has_active_ws_clients():
                 try:
-                    result = await manager.broadcast(action)
+                    delivered = await manager.broadcast(action)
                 except Exception as exc:
                     logger.warning(LogEvent("broadcast.failed", error=exc))
                 else:
-                    if isinstance(result, BroadcastResult):
-                        if result.delivered:
-                            return True
-                        if result.timeout_count:
-                            return None
+                    if delivered is not False:
+                        return delivered
             deadline = time.monotonic() + wait_ws_seconds
             while time.monotonic() < deadline:
                 client = self.ws_client
-                if client and self._ws_transport_is_trusted(client) and client.connected():
+                if client and client.connected():
                     if await client.send_action(action):
                         return True
                     break
                 await asyncio.sleep(0.1)
-            sender = self.http_sender
-            if sender and self._http_transport_is_trusted(sender):
-                return await sender.send_action(action)
+            if self.http_sender:
+                return await self.http_sender.send_action(action)
             return False
         except OneBotActionOutcomeUnknown:
             logger.warning(LogEvent("send.outcome_unknown"))
@@ -365,28 +308,20 @@ class Adapter:
     async def _on_ws_connected(self) -> None:
         """WebSocket 连接成功回调"""
         groups = self.config.get("default_group_ids", ())
-        if not self.ws_client or not groups:
-            return
-        try:
-            targets = _parse_positive_ids(groups, field_name="default_group_ids")
-        except (TypeError, ValueError) as exc:
-            logger.error(LogEvent("connect_notice.skip.invalid_groups", error=exc))
+        if not groups:
             return
         message = self.config.get("connect_notification")
         if message is None:
             message = f"🟢 {self.runtime.bot_name}已上线~"
-        try:
-            interval = float(self.config.get("connect_notification_min_interval_seconds", 300))
-        except (TypeError, ValueError):
-            interval = 300.0
-        now = time.monotonic()
+        interval = self.config.get("connect_notification_min_interval_seconds", 300.0)
+        now      = time.monotonic()
         if not message or (
             self._last_connect_notification_ts
             and now - self._last_connect_notification_ts < interval
         ):
             return
         self._last_connect_notification_ts = now
-        for group in targets:
+        for group in groups:
             action = build_action([text(message)], None, group, self.channel_id)
             if action:
                 await self.runtime.send(action)
@@ -406,13 +341,9 @@ class Adapter:
     def command_segments(text: str) -> list[CanonicalSegment]:
         return decode_segments([{"type": "text", "data": {"text": text}}], "")
 
-    async def _handle_upstream_event(
-        self, event: dict[str, Any], *, source_client: OneBotWsClient
-    ) -> None:
-        if not self._ws_transport_is_trusted(source_client):
-            return
+    async def _handle_upstream_event(self, event: dict[str, Any]) -> None:
         try:
-            canonical = decode_event({**event, EVENT_SOURCE_KEY: "upstream_ws"}, self.channel_id)
+            canonical = decode_event(event, self.channel_id)
         except (ValidationError, ValueError, TypeError):
             logger.warning(LogEvent("event.invalid", channel=self.channel_id))
             return
@@ -443,41 +374,32 @@ class Adapter:
                     await asyncio.shield(action.receipt.record(False))
             raise
 
-    async def _start_onebot(self, config: Mapping[str, Any]) -> None:
-        queue_size = int(config.get("ws_queue_size", DEFAULT_INBOUND_WS_QUEUE_SIZE))
-        admission  = self.runtime.admission
-        uri        = str(config.get("onebot_ws_uri") or "").strip()
-        if (
-            uri
-            and config.get("enable_ws_client", True)
-            and self._runtime_onebot_credentials_trusted
-        ):
-            client = OneBotWsClient(
-                uri,
-                self._runtime_onebot_token,
-                queue_size          = queue_size,
-                admission           = admission,
-                credentials_trusted = True,
-            )
-            self.ws_client = client
-            client.set_on_connect(self._on_ws_connected)
-            client.set_on_event_queued(
-                self._event_queued, lambda event: self._event_queued(event, discarded=True)
-            )
+    def _start_ws_client(self) -> None:
+        uri = self.config.get("onebot_ws_uri")
+        if not uri or not self.config.get("enable_ws_client", True) or self._onebot_token is None:
+            return
+        client = OneBotWsClient(
+            uri,
+            self._onebot_token,
+            queue_size = self.config.get("ws_queue_size", DEFAULT_INBOUND_WS_QUEUE_SIZE),
+            admission  = self.runtime.admission,
+        )
+        self.ws_client = client
+        client.set_on_connect(self._on_ws_connected)
+        client.set_on_event_queued(
+            self._event_queued, lambda event: self._event_queued(event, discarded=True)
+        )
+        self._ws_client_task = asyncio.create_task(
+            run_background_operation(lambda: client.connect_and_listen(self._handle_upstream_event))
+        )
 
-            async def handle(event: dict[str, Any]) -> None:
-                await self._handle_upstream_event(event, source_client=client)
-
-            self._ws_client_task = asyncio.create_task(
-                run_background_operation(lambda: client.connect_and_listen(handle))
-            )
-
+    async def _start_inbound(self) -> None:
         manager = InboundManager.from_config(
-            config            = config,
-            token             = self._runtime_inbound_token,
+            config            = self.config,
+            token             = self._inbound_token,
             handler           = self._handle_inbound_event,
             on_event_admitted = self._event_queued,
-            admission         = admission,
+            admission         = self.runtime.admission,
         )
         if manager is not None:
             self.inbound_manager = manager

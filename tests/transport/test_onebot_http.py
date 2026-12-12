@@ -14,13 +14,10 @@ from aiohttp.test_utils import RawTestServer, TestServer
 from pydantic import ValidationError
 
 from core.channels.onebot.codec import OneBotEvent
-from core.channels.onebot.transport import (
-    OneBotActionOutcomeUnknown,
-    OneBotHttpSender,
-    OneBotWsClient,
-)
+from core.channels.onebot.transport import OneBotActionOutcomeUnknown, OneBotHttpSender
 from tests.helpers.asyncio_tools import cancellation_resistant_callback
 from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
+from tests.helpers.server_test_support import make_ws_client
 
 
 class TestOneBotHttpSender:
@@ -29,18 +26,6 @@ class TestOneBotHttpSender:
     @pytest.fixture
     def sender(self):
         return OneBotHttpSender("http://localhost:3000", "test_token", MagicMock())
-
-    async def test_revoked_credentials_never_start_an_anonymous_http_request(
-        self, sender: OneBotHttpSender, monkeypatch
-    ):
-        request = AsyncMock()
-        monkeypatch.setattr("core.channels.onebot.transport.aiohttp_request_bounded", request)
-
-        sender = OneBotHttpSender(sender.http_base, "", sender.session, credentials_trusted=False)
-
-        assert sender.credentials_trusted is False
-        assert await sender.request_action({"action": "get_status", "params": {}}) is None
-        request.assert_not_awaited()
 
     @pytest.mark.parametrize(
         "envelope",
@@ -109,17 +94,6 @@ class TestOneBotHttpSender:
 
         with pytest.raises(TypeError, match="segment data"):
             await sender.send_action(action)
-        request.assert_not_awaited()
-
-    async def test_send_action_with_empty_base(self, monkeypatch):
-        request = AsyncMock()
-        monkeypatch.setattr("core.channels.onebot.transport.aiohttp_request_bounded", request)
-        assert (
-            await OneBotHttpSender("", "", MagicMock()).send_action(
-                {"action": "test", "params": {}}
-            )
-            is False
-        )
         request.assert_not_awaited()
 
     async def test_send_action_rejects_nonzero_onebot_retcode(self, sender, monkeypatch):
@@ -229,11 +203,10 @@ class TestOneBotWebSocketLifecycle:
     """按单一传输职责组织的 OneBot WebSocket 测试。"""
 
     async def test_stop_bounds_and_retains_cancellation_resistant_queue_worker(self):
-        client                           = OneBotWsClient("ws://localhost:3000", "")
-        client._shutdown_timeout_seconds = 0.01
-        entered                          = asyncio.Event()
-        cancelled                        = asyncio.Event()
-        release                          = asyncio.Event()
+        client    = make_ws_client()
+        entered   = asyncio.Event()
+        cancelled = asyncio.Event()
+        release   = asyncio.Event()
 
         resistant_worker = cancellation_resistant_callback(entered, cancelled, release)
 
@@ -243,32 +216,32 @@ class TestOneBotWebSocketLifecycle:
         await asyncio.wait_for(entered.wait(), 5)
 
         with pytest.raises(RuntimeError, match="ignored cancellation"):
-            await asyncio.wait_for(client.stop(), timeout=0.5)
+            await asyncio.wait_for(client.stop(0.01), timeout=0.5)
 
         assert cancelled.is_set()
         assert not task.done()
 
         release.set()
         await asyncio.wait_for(task, timeout=1)
-        await client.stop()
+        await client.stop(1)
 
     async def test_stop_isolates_websocket_close_fatal_and_allows_retry(self):
         class CloseFatal(BaseException):
             pass
 
-        client = OneBotWsClient("ws://localhost:3000", "")
+        client = make_ws_client()
         socket = AsyncMock()
         socket.close = AsyncMock(side_effect=[CloseFatal("fatal close"), None])
         client._ws = socket
 
         with pytest.raises(RuntimeError, match="WebSocket close"):
-            await client.stop()
+            await client.stop(1)
 
-        await client.stop()
+        await client.stop(1)
         assert socket.close.await_count == 2
 
     async def test_reconnect_backoff_caps_and_resets_after_a_stable_connection(self, monkeypatch):
-        client    = OneBotWsClient("ws://localhost:3000", "")
+        client    = make_ws_client()
         durations = iter([0, None, 0, 0, 0, 0, 31, 0])
         clock     = 0.0
         delays    = []
@@ -298,7 +271,7 @@ class TestOneBotWebSocketLifecycle:
         monkeypatch.setattr("websockets.connect", connect)
         with pytest.raises(asyncio.CancelledError):
             await client.connect_and_listen(AsyncMock())
-        await client.stop()
+        await client.stop(1)
         assert delays == [5, 10, 20, 40, 60, 60, 5, 10]
 
 
@@ -344,14 +317,11 @@ async def test_local_websocket_pairs_out_of_order_echoes_and_recovers_after_disc
     app = web.Application()
     app.router.add_get("/upstream", accept)
     monkeypatch.setattr("core.channels.onebot.transport._ONEBOT_WS_RECONNECT_INITIAL_SECONDS", 0.01)
+    monkeypatch.setattr("core.channels.onebot.transport._ONEBOT_WS_ACTION_TIMEOUT_SECONDS", 1.0)
     async with TestServer(app) as peer, asyncio.timeout(20):
-        url = str(peer.make_url("/upstream").with_scheme("ws"))
-        revoked = OneBotWsClient(url, "", credentials_trusted=False)
-        with pytest.raises(RuntimeError, match="credential source"):
-            await revoked.connect_and_listen(handle)
-        assert connections.empty()
-        client = OneBotWsClient(url, "local-token", action_response_timeout_seconds=1.0)
-        ready = asyncio.Event()
+        url    = str(peer.make_url("/upstream").with_scheme("ws"))
+        client = make_ws_client(url, "local-token")
+        ready  = asyncio.Event()
 
         async def connected():
             ready.set()
@@ -395,5 +365,5 @@ async def test_local_websocket_pairs_out_of_order_echoes_and_recovers_after_disc
                 "private-frame-canary" not in line and "local-token" not in line for line in logs
             )
         finally:
-            await client.stop()
+            await client.stop(5)
             await asyncio.gather(listener, return_exceptions=True)

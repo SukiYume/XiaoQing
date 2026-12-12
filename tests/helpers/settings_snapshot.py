@@ -7,10 +7,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, TypeVar
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from core.runtime.context import PluginContext, plugin_view
-from core.sdk.interfaces import PluginSettingsSnapshot
+from core.runtime.dispatcher import Dispatcher
+from core.sdk.interfaces import PluginSettingsSnapshot, plugin_namespace
+from core.sdk.session import SessionManager
+from core.shared.config import lookup_dotted
+from core.shared.log import MetricsCollector
 
 T = TypeVar("T")
 
@@ -60,7 +64,13 @@ def plugin_test_context(
         "send_action"        : AsyncMock(return_value=True),
         "get_command_catalog": tuple,
         "list_plugins"       : lambda: [name],
+        "metrics"            : MetricsCollector(),
+        "session_manager"    : SessionManager(),
+        "mute_control"       : Mock(spec=Dispatcher),
         "settings_reader"    : read_settings,
+        "secret_reader"      : lambda path: lookup_dotted(plugin_namespace(secrets, name), path),
+        "secret_writer"      : Mock(),
+        "secret_deleter"     : Mock(),
     }
     return PluginContext(
         config       = config,

@@ -4,12 +4,11 @@ PluginContext 单元测试
 
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
-from core.runtime.config import ConfigSnapshot
+from core.runtime.config import freeze_config_mapping
 from core.runtime.context import PluginContext
 from core.sdk.interfaces import (
     DeliveryTarget,
@@ -18,91 +17,33 @@ from core.sdk.interfaces import (
     PluginSettingsSnapshot,
 )
 from core.sdk.session import SessionManager
-from core.shared.config import lookup_dotted
-
-
-def _settings_generation(
-    config: dict[str, Any], secrets: dict[str, Any], revision: int = 0
-) -> PluginSettingsSnapshot:
-    """按 Core 的方式冻结一代配置，交给读取器返回。"""
-
-    frozen = ConfigSnapshot(config=config, secrets=secrets, revision=revision)
-    return PluginSettingsSnapshot(
-        config=frozen.config, secrets=frozen.secrets, revision=frozen.revision
-    )
-
-
-def _readers(plugin_name: str, settings: PluginSettingsSnapshot) -> dict[str, Any]:
-    """Core 交给插件上下文的两个读取器：同一代配置里读设置与密钥。"""
-
-    return {
-        "settings_reader": lambda: settings,
-        "secret_reader"  : lambda path: lookup_dotted(settings.plugin_secrets(plugin_name), path),
-    }
+from tests.helpers.settings_snapshot import plugin_test_context, settings_snapshot
 
 
 @pytest.fixture
 def sample_context(tmp_path: Path) -> PluginContext:
     """创建示例 PluginContext"""
-    config  = {"bot_name": "测试机器人", "command_prefixes": ["/"]}
-    secrets = {
-        "admin_user_ids": ["qq:12345"],
-        "plugins"       : {"echo": {"api_key": "plugin-key"}, "other": {"hidden": True}},
-    }
-    return PluginContext(
-        config       = config,
-        secrets      = secrets,
-        plugin_name  = "echo",
-        plugin_dir   = tmp_path / "plugins" / "echo",
-        data_dir     = tmp_path / "data" / "echo",
-        runtime_root = tmp_path,
-        http_session = None,
-        send_action=AsyncMock(return_value=True),
-        get_command_catalog = lambda: (),
-        list_plugins        = lambda: [],
-        current_user_id     = 12345,
-        current_group_id    = 67890,
+    return plugin_test_context(
+        tmp_path,
+        "echo",
+        config={"bot_name": "测试机器人", "command_prefixes": ["/"]},
+        secrets={"plugins": {"echo": {"api_key": "plugin-key"}, "other": {"hidden": True}}},
+        current_user_id=12345,
+        current_group_id=67890,
         principal=PluginPrincipal(kind="user", user_id=12345, is_bot_admin=True),
         capabilities=PluginCapabilities(is_bot_admin=True),
-        request_id = "test_request_001",
-        state      = {},
-        **_readers("echo", _settings_generation(config, secrets)),
+        request_id="test_request_001",
     )
-
-
-class TestPluginContextInit:
-    """PluginContext 初始化测试"""
-
-    def test_default_groups_and_nested_secrets_are_detached(self, sample_context: PluginContext):
-        snapshot = ConfigSnapshot(
-            config  = {"channels": {"test": {"default_group_ids": [123, 456]}}},
-            secrets = {
-                "plugins": {
-                    "echo": {"api_key": "snapshot-key", "payload": {"items": [{"value": 1}]}}
-                }
-            },
-        )
-        sample_context.channel_groups = tuple(
-            snapshot.config["channels"]["test"]["default_group_ids"]
-        )
-        sample_context.config  = snapshot.config
-        sample_context.secrets = snapshot.secrets
-        for name, reader in _readers(
-            "echo", PluginSettingsSnapshot(snapshot.config, snapshot.secrets, 0)
-        ).items():
-            setattr(sample_context, name, reader)
-        assert sample_context.default_groups() == [123, 456]
-        assert isinstance(sample_context.default_groups(), list)
-        assert sample_context.get_secret("api_key") == "snapshot-key"
-        payload = sample_context.get_secret("payload")
-        assert isinstance(payload, dict)
-        assert isinstance(payload["items"], list)
-        payload["items"][0]["value"] = 2
-        assert snapshot.secrets["plugins"]["echo"]["payload"]["items"][0]["value"] == 1
 
 
 class TestPluginContextAccess:
     """PluginContext 属性访问测试"""
+
+    def test_default_groups_of_an_ordinary_call_come_from_the_channel(
+        self, sample_context: PluginContext
+    ):
+        sample_context.channel_groups = (123, 456)
+        assert sample_context.default_groups() == [123, 456]
 
     @pytest.mark.parametrize(
         ("delivery_targets", "expected"),
@@ -131,14 +72,8 @@ class TestPluginContextAccess:
 
     def test_atomic_settings_reader_and_detached_config_access(self, sample_context: PluginContext):
         """成组配置读取只消费一代快照，返回值不能反向修改快照。"""
-        source = ConfigSnapshot(
-            config   = {"plugins": {"echo": {"nested": {"items": [{"value": 1}]}}}},
-            secrets  = {"plugins": {"echo": {"api_key": "current"}}},
-            revision = 7,
-        )
-        settings = PluginSettingsSnapshot(
-            config=source.config, secrets=source.secrets, revision=source.revision
-        )
+        config = freeze_config_mapping({"plugins": {"echo": {"nested": {"items": [{"value": 1}]}}}})
+        settings = settings_snapshot(config=config, revision=7)
         reads: list[int] = []
 
         def read_settings() -> PluginSettingsSnapshot:
@@ -154,29 +89,14 @@ class TestPluginContextAccess:
         assert reads == [7, 7]
         assert nested == {"items": [{"value": 1}]}
         nested["items"][0]["value"] = 2
-        assert source.config["plugins"]["echo"]["nested"]["items"][0]["value"] == 1
+        assert config["plugins"]["echo"]["nested"]["items"][0]["value"] == 1
 
     def test_clock_uses_current_settings_timezone(self, sample_context: PluginContext):
         for timezone, offset in (("UTC", 0), ("Asia/Shanghai", 8 * 3600)):
-            sample_context.settings_reader = lambda tz=timezone: _settings_generation(
-                {"timezone": tz}, {}
+            sample_context.settings_reader = lambda tz=timezone: settings_snapshot(
+                config={"timezone": tz}
             )
             assert sample_context.now().utcoffset().total_seconds() == offset
-
-    def test_settings_and_secret_reads_fail_without_core_readers(
-        self, sample_context: PluginContext
-    ):
-        """没有 Core 读取器时报错，不再从自己的 config / secrets 字段回退。"""
-
-        sample_context.settings_reader = None
-        sample_context.secret_reader   = None
-
-        with pytest.raises(RuntimeError, match="settings reader unavailable"):
-            sample_context.get_settings_snapshot()
-        with pytest.raises(RuntimeError, match="settings reader unavailable"):
-            sample_context.get_config("api_key")
-        with pytest.raises(RuntimeError, match="secret reader unavailable"):
-            sample_context.get_secret("api_key")
 
     def test_settings_snapshot_extracts_only_the_scoped_plugin_namespaces(
         self, sample_context: PluginContext

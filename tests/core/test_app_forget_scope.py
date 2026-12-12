@@ -278,14 +278,13 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
     context = _context(app, "xiaoqing_chat", user_id)
     package = chat.__name__.rsplit(".", 1)[0]
 
-    # 聊天：会话历史、节律、学习水位和反思队列、推送记录、请她看的视频
+    # 聊天：会话历史、节律、学习水位、推送记录、请她看的视频
     state = chat.bound_state(context)
     state.memory_store.append(
         scope, role="user", name="阿梨", user_id=user_id, content="我在写论文"
     )
     state.proactive_state.record(private_scope(user_id), ts=time.time(), day="2026-11-26")
     state.bw_recorder.set_last_time(scope, time.time())
-    state.bw_tracker_store.set_tracker(scope, "e1")
     push = importlib.import_module(f"{package}.life.push_log").Push
     state.push_log.append(
         scope, push(ts=time.time(), source="arxiv_filter", local_id="m0", text="推荐")

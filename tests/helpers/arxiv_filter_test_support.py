@@ -80,6 +80,7 @@ def write_knn_model(
                 "embed_dim"   : 2,
                 "k"           : 1,
                 "neg_k"       : 0,
+                "neg_weight"  : 0.5,
                 "columns"     : {},
                 "version"     : version,
             }

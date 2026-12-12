@@ -17,25 +17,27 @@ from core.shared.constants import (
     DEFAULT_HTTP_KEEPALIVE_SECONDS,
     DEFAULT_HTTP_TIMEOUT_SECONDS,
 )
-from core.shared.lifecycle import ApplicationLifecycleFatalError, run_background_operation
-from core.shared.lifecycle import DeferredCancellation as _DeferredCancellation
-from core.shared.lifecycle import await_owned_task as _await_owned_task
-from core.shared.lifecycle import run_owned_operation as _run_owned_operation
+from core.shared.lifecycle import (
+    ApplicationLifecycleFatalError,
+    DeferredCancellation,
+    await_owned_task,
+    run_background_operation,
+    run_owned_operation,
+)
 from core.shared.log import LogEvent, asyncio_exception_handler
 
 if TYPE_CHECKING:
+    from core.app.plugin_context import PluginContextFactory
+    from core.channels.base import ChannelRuntime
+    from core.channels.registry import ChannelManager
     from core.runtime.plugin_manager import PluginManager
     from core.runtime.scheduler import SchedulerManager
     from core.sdk.session import SessionManager
 
-    from ..channels.base import ChannelRuntime
-    from ..channels.registry import ChannelManager
-    from .plugin_context import PluginContextFactory
-
 logger = logging.getLogger(__name__)
 
 
-class _AppLifecycleState(Enum):
+class AppLifecycleState(Enum):
     NEW      = "new"
     STARTING = "starting"
     RUNNING  = "running"
@@ -59,7 +61,7 @@ class AppLifecycleMixin:
     channel_manager                      : ChannelManager
     _background_task_stop_timeout_seconds: float
     _last_shutdown_errors                : tuple[str, ...]
-    _lifecycle_state                     : _AppLifecycleState
+    _lifecycle_state                     : AppLifecycleState
     _session_cleanup_task                : asyncio.Task[None] | None
     _shutdown_task                       : asyncio.Task[None] | None
     _stopping                            : bool
@@ -79,26 +81,26 @@ class AppLifecycleMixin:
         # asyncio 自带的处理器会把异常消息拼进日志。
         asyncio.get_running_loop().set_exception_handler(asyncio_exception_handler)
         async with self._lifecycle_lock.get():
-            if not self._stopping and self._lifecycle_state is _AppLifecycleState.RUNNING:
+            if not self._stopping and self._lifecycle_state is AppLifecycleState.RUNNING:
                 return
-            if self._stopping or self._lifecycle_state is not _AppLifecycleState.NEW:
+            if self._stopping or self._lifecycle_state is not AppLifecycleState.NEW:
                 raise RuntimeError(
                     f"Cannot start application in lifecycle state {self._lifecycle_state.value}"
                 )
 
-            self._lifecycle_state      = _AppLifecycleState.STARTING
+            self._lifecycle_state      = AppLifecycleState.STARTING
             self._last_shutdown_errors = ()
             try:
                 await self._start_runtime()
             except BaseException as start_error:
                 self._stopping             = True
                 rollback_errors: list[str] = []
-                deferred_cancellation      = _DeferredCancellation()
+                deferred_cancellation      = DeferredCancellation()
                 cleanup_task               = asyncio.create_task(
-                    _run_owned_operation(lambda: self._cleanup_runtime(rollback_errors))
+                    run_owned_operation(lambda: self._cleanup_runtime(rollback_errors))
                 )
                 try:
-                    await _await_owned_task(cleanup_task, deferred_cancellation)
+                    await await_owned_task(cleanup_task, deferred_cancellation)
                 except BaseException as cleanup_exc:
                     rollback_errors.append(
                         f"rollback task: {type(cleanup_exc).__name__}: {cleanup_exc}"
@@ -106,12 +108,12 @@ class AppLifecycleMixin:
                     logger.exception(LogEvent("startup.rollback.failed"), exc_info=cleanup_exc)
                 self._last_shutdown_errors = tuple(rollback_errors)
                 if rollback_errors:
-                    self._lifecycle_state = _AppLifecycleState.FAILED
+                    self._lifecycle_state = AppLifecycleState.FAILED
                     logger.error(
                         LogEvent("startup.rollback.incomplete", errors=len(rollback_errors))
                     )
                 else:
-                    self._lifecycle_state = _AppLifecycleState.NEW
+                    self._lifecycle_state = AppLifecycleState.NEW
                     self._stopping        = self._shutdown_task is not None
                 if isinstance(start_error, asyncio.CancelledError):
                     raise
@@ -120,7 +122,7 @@ class AppLifecycleMixin:
                     raise
                 raise ApplicationLifecycleFatalError(start_error) from None
 
-            self._lifecycle_state = _AppLifecycleState.RUNNING
+            self._lifecycle_state = AppLifecycleState.RUNNING
 
     async def _start_runtime(self) -> None:
         config            = self.config_manager.config
@@ -149,13 +151,11 @@ class AppLifecycleMixin:
     async def stop(self) -> None:
         """优雅停止应用，并让并发调用共享同一次关停。"""
         task = self._shutdown_task
-        if task is None or (
-            task.done() and self._lifecycle_state is not _AppLifecycleState.STOPPED
-        ):
+        if task is None or (task.done() and self._lifecycle_state is not AppLifecycleState.STOPPED):
             # 先冻结所有会重建运行时组件的入口，再异步执行逐阶段清理。
             self._stopping = True
             self.channel_manager.accepting = False
-            task = asyncio.create_task(_run_owned_operation(self._stop_async))
+            task = asyncio.create_task(run_owned_operation(self._stop_async))
             self._shutdown_task = task
 
         if task is asyncio.current_task():
@@ -166,31 +166,31 @@ class AppLifecycleMixin:
             if (
                 task.done()
                 and self._shutdown_task is task
-                and self._lifecycle_state is not _AppLifecycleState.STOPPED
+                and self._lifecycle_state is not AppLifecycleState.STOPPED
             ):
                 self._shutdown_task = None
 
     async def _stop_async(self) -> None:
         async with self._lifecycle_lock.get():
-            if self._lifecycle_state is _AppLifecycleState.STOPPED:
+            if self._lifecycle_state is AppLifecycleState.STOPPED:
                 return
-            self._lifecycle_state = _AppLifecycleState.STOPPING
+            self._lifecycle_state = AppLifecycleState.STOPPING
             logger.info(LogEvent("shutdown.start"))
             errors: list[str] = []
             await self._cleanup_runtime(errors)
 
             self._last_shutdown_errors = tuple(errors)
             if errors:
-                self._lifecycle_state = _AppLifecycleState.FAILED
+                self._lifecycle_state = AppLifecycleState.FAILED
                 logger.error(LogEvent("shutdown.incomplete", errors=len(errors)))
             else:
-                self._lifecycle_state = _AppLifecycleState.STOPPED
+                self._lifecycle_state = AppLifecycleState.STOPPED
                 logger.info(LogEvent("shutdown.done"))
 
     async def _cleanup_runtime(self, errors: list[str]) -> None:
         """按依赖顺序释放资源，保留下游尚在使用的所有者以便重试。"""
         if not await self._run_shutdown_step(
-            "session maintenance", lambda: self._cancel_task("_session_cleanup_task"), errors
+            "session maintenance", self._stop_session_cleanup, errors
         ):
             return
 
@@ -262,29 +262,22 @@ class AppLifecycleMixin:
             self.http_session = None
             logger.info(LogEvent("http_session.closed"))
 
-    async def _cancel_task(self, attr_name: str) -> None:
-        task = getattr(self, attr_name, None)
-        if not task:
+    async def _stop_session_cleanup(self) -> None:
+        task = self._session_cleanup_task
+        if task is None:
             return
-        if task is asyncio.current_task():
-            logger.warning(LogEvent("shutdown.task.skip_current", task=attr_name))
-            raise RuntimeError(f"cannot synchronously stop current task {attr_name}")
         task.cancel()
         _done, pending = await asyncio.wait(
             {task}, timeout=self._background_task_stop_timeout_seconds
         )
         if pending:
             raise RuntimeError(
-                f"task {attr_name} did not finish after cancellation within "
+                "session cleanup task did not finish after cancellation within "
                 f"{self._background_task_stop_timeout_seconds:.3f}s"
             )
-        try:
+        self._session_cleanup_task = None
+        if not task.cancelled():
             task.result()
-        except asyncio.CancelledError:
-            pass
-        finally:
-            if getattr(self, attr_name, None) is task:
-                setattr(self, attr_name, None)
 
     async def _cleanup_sessions_loop(self) -> None:
         while True:

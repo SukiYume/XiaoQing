@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from core.app import XiaoQingApp
 from tests.helpers.app_test_support import load_test_plugin
 from tests.helpers.asyncio_tools import cancellation_resistant_callback
 from tests.helpers.plugin_manager_test_support import PROBE
@@ -23,24 +20,7 @@ async def shutdown(context):
     PROBE.log("shutdowns").append(__name__.split(".")[1])
 """
 
-SCHEDULED_SOURCE = """
-async def scheduled(context):
-    return None
-"""
-
-
-async def _register_plugin_with_shutdown_log(
-    app: XiaoQingApp, name: str, *, scheduled=False, schedule=()
-) -> list[str]:
-    """经真实的插件目录加载一个带关闭钩子的插件；返回的列表记录关闭钩子被执行的次数。"""
-
-    await load_test_plugin(
-        app,
-        name,
-        SHUTDOWN_SOURCE + (SCHEDULED_SOURCE if scheduled else ""),
-        schedule=list(schedule),
-    )
-    return PROBE.log("shutdowns")
+STUCK_SHUTDOWN_SOURCE = SHUTDOWN_SOURCE + '    await PROBE.slots["release"].wait()\n'
 
 
 async def test_app_retains_http_until_sync_broker_drain_retry_succeeds(app):
@@ -68,47 +48,25 @@ async def test_app_retains_http_until_sync_broker_drain_retry_succeeds(app):
     session.close.assert_awaited_once()
 
 
-async def test_plugin_batch_shutdown_uses_one_absolute_budget(app):
+async def test_plugins_share_one_shutdown_budget(app):
+    """第一个插件耗尽全局期限后，其余插件留到下一次关闭。"""
 
-    class SlowPluginManager:
-        execution_drain_timeout_seconds = 0.04
+    app.plugin_manager.configure_execution({"drain_timeout_seconds": 0.1})
+    release = PROBE.slots["release"] = asyncio.Event()
+    for name in ("first", "second"):
+        await load_test_plugin(app, name, STUCK_SHUTDOWN_SOURCE)
 
-        def __init__(self) -> None:
-            self.runtime                                      = ["first", "second"]
-            self.unload_calls: list[tuple[str, float | None]] = []
-            self.broker_close_calls                           = 0
+    await app.stop()
 
-        def list_runtime_plugins(self) -> list[str]:
-            return list(self.runtime)
+    assert PROBE.log("shutdowns") == ["first"]
+    assert app.shutdown_errors
+    assert app.plugin_manager.list_runtime_plugins() == ["first", "second"]
 
-        async def unload_plugin(
-            self, name: str, *, drain_timeout_seconds: float | None = None
-        ) -> None:
-            self.unload_calls.append((name, drain_timeout_seconds))
-            await asyncio.sleep(10)
-
-        async def close(self, *, timeout_seconds: float):
-            self.broker_close_calls += 1
-            return SimpleNamespace(drained=True)
-
-    manager            = SlowPluginManager()
-    app.plugin_manager = manager  # type: ignore[assignment]
-    errors: list[str]  = []
-    started            = time.monotonic()
-
-    completed = await asyncio.wait_for(app._unload_plugins_for_shutdown(errors), timeout=0.2)
-
-    elapsed = time.monotonic() - started
-    assert completed is False
-    assert elapsed < 0.15
-    assert len(manager.unload_calls) == 1
-    assert manager.unload_calls[0][0] == "first"
-    assert 0 < (manager.unload_calls[0][1] or 0) <= 0.040001
-    assert manager.broker_close_calls == 0
-    assert any("plugin first" in error for error in errors)
-    assert any("budget exhausted" in error for error in errors)
-
-    app.scheduler.shutdown()
+    release.set()
+    app.plugin_manager.configure_execution({"drain_timeout_seconds": 5})
+    await app.stop()
+    assert PROBE.log("shutdowns") == ["first", "first", "second"]
+    assert not app.shutdown_errors
 
 
 @pytest.mark.unit
@@ -119,7 +77,8 @@ async def test_app_retains_plugins_and_http_until_scheduler_jobs_stop(app):
     started           = asyncio.Event()
     cancellation_seen = asyncio.Event()
     release           = asyncio.Event()
-    shutdowns         = await _register_plugin_with_shutdown_log(app, "scheduled_plugin")
+    shutdowns         = PROBE.log("shutdowns")
+    await load_test_plugin(app, "scheduled_plugin", SHUTDOWN_SOURCE)
 
     resistant_job = cancellation_resistant_callback(started, cancellation_seen, release)
 

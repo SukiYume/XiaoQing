@@ -17,6 +17,7 @@ from core.runtime.plugin_execution import PluginExecutionGate
 from core.sdk.delivery import DeliveryReceipt
 from core.sdk.router import CommandRouter
 from core.sdk.session import SessionManager
+from core.shared.log import MetricsCollector
 from tests.helpers.app_test_support import attach_test_channel, identity_service
 from tests.helpers.assertions import message_action, message_event
 from tests.helpers.server_test_support import StandaloneInboundServer
@@ -48,8 +49,7 @@ class TestMessageFlow:
         config_manager  = ConfigManager(config_file, secrets_file)
         session_manager = SessionManager()
         router          = CommandRouter()
-        for command in shipped_commands("echo", handle):
-            router.register(command)
+        router.replace_plugin("echo", shipped_commands("echo", handle))
 
         identity   = identity_service(*config_manager.secrets["admin_user_ids"])
         dispatcher = Dispatcher(
@@ -67,6 +67,7 @@ class TestMessageFlow:
             build_context    = lambda *args, **kwargs: MagicMock(),
             semaphore        = asyncio.Semaphore(10),
             session_manager  = session_manager,
+            metrics          = MetricsCollector(),
         )
 
         return dispatcher, session_manager

@@ -36,9 +36,6 @@ class CanonicalEvent(BaseModel):
     sender        : Sender | None = None
     segments      : list[CanonicalSegment] = Field(default_factory=list, max_length=4096)
     raw_text      : str = ""
-    source        : str = ""
-    platform_extra: dict[str, Any] = Field(default_factory=dict)
-
     direct_replies: bool = Field(default=False, exclude=True)
 
     @model_validator(mode="after")
@@ -79,8 +76,6 @@ class CanonicalEvent(BaseModel):
             "sender"        : sender,
             "message"       : [s.model_dump() for s in self.segments],
             "raw_message"   : self.raw_text,
-            "platform_extra": self.platform_extra,
-            "_source"       : self.source,
             "direct_replies": self.direct_replies,
         }
 

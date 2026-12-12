@@ -26,7 +26,6 @@ def bounded_json_response(payload: object, *, url: str) -> BoundedHttpResponse:
         media_type = "application/json",
         charset    = "utf-8",
         headers    = {"Content-Type": "application/json"},
-        wire_bytes = len(body),
     )
 
 

@@ -17,7 +17,7 @@ from core.app.config import (
     normalize_config,
 )
 from core.runtime.config import _MAX_CONFIG_TREE_DEPTH, _MAX_CONFIG_TREE_NODES
-from core.shared.config import ConfigSourceStatus
+from core.shared.config import ConfigSourceStatus, materialize_snapshot_value
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events
 
@@ -25,10 +25,10 @@ from tests.helpers.assertions import logged_events
 class TestConfigManagerInit:
     """ConfigManager 初始化测试"""
 
-    def test_snapshot_mutable_exports_are_detached(self, config_manager):
+    def test_published_settings_are_read_only_and_their_copies_are_detached(self, config_manager):
         snapshot                              = config_manager.snapshot()
-        config                                = snapshot.mutable_config()
-        secrets                               = snapshot.mutable_secrets()
+        config                                = materialize_snapshot_value(snapshot.config)
+        secrets                               = materialize_snapshot_value(snapshot.secrets)
         config["plugins"]["echo"]["enabled"]  = False
         secrets["plugins"]["echo"]["api_key"] = "changed"
 
@@ -67,7 +67,7 @@ class TestStartupConfig:
         self, config_manager, caplog, field: str, value: Any
     ):
         original  = config_manager.config
-        candidate = config_manager.snapshot().mutable_config()
+        candidate = materialize_snapshot_value(config_manager.config)
         if field.startswith(("ws_", "onebot_", "inbound_")):
             candidate["channels"]["qq"][field] = value
         else:
@@ -101,7 +101,7 @@ class TestStartupConfig:
     def test_startup_accepts_plaintext_inbound_on_loopback(
         self, config_manager, http_base: str, ws_uri: str
     ):
-        candidate = config_manager.snapshot().mutable_config()
+        candidate = materialize_snapshot_value(config_manager.config)
         candidate["channels"]["qq"].update(
             {"inbound_http_base": http_base, "inbound_ws_uri": ws_uri}
         )
@@ -115,7 +115,7 @@ class TestStartupConfig:
     def test_startup_accepts_non_loopback_only_with_trusted_tls_proxy_acknowledgement(
         self, config_manager
     ):
-        candidate = config_manager.snapshot().mutable_config()
+        candidate = materialize_snapshot_value(config_manager.config)
         candidate["channels"]["qq"].update(
             {
                 "inbound_http_base"        : "http://0.0.0.0:12000",
@@ -244,19 +244,19 @@ class TestConfigManagerSecretTransactions:
 
         assert json.loads(config_manager.secrets_path.read_text(encoding="utf-8")) == external
         assert config_manager.snapshot().secrets_status is ConfigSourceStatus.VALID
-        assert config_manager.snapshot().mutable_secrets() == original.mutable_secrets()
+        assert config_manager.secrets == original.secrets
 
         config_manager = ConfigManager(config_manager.config_path, config_manager.secrets_path)
         confirmed      = config_manager.snapshot()
         assert confirmed.secrets_status is ConfigSourceStatus.VALID
-        assert confirmed.mutable_secrets() == external
+        assert materialize_snapshot_value(confirmed.secrets) == external
         config_manager.set_plugin_secret("qingssh", "passwords.ref-1", "new")
 
         disk = json.loads(config_manager.secrets_path.read_text(encoding="utf-8"))
         assert disk["plugins"]["echo"]["api_key"] == "rotated"
         assert disk["plugins"]["external"]["preserve"] is True
         assert disk["plugins"]["qingssh"]["passwords"]["ref-1"] == "new"
-        assert config_manager.snapshot().mutable_secrets() == disk
+        assert materialize_snapshot_value(config_manager.secrets) == disk
 
     @pytest.mark.parametrize("non_finite", [float("nan"), float("inf"), float("-inf")])
     def test_non_finite_mutation_never_changes_live_or_disk(
@@ -269,7 +269,7 @@ class TestConfigManagerSecretTransactions:
             config_manager.update_secret("admin_user_ids", [non_finite])
 
         after = config_manager.snapshot()
-        assert after.mutable_secrets() == before.mutable_secrets()
+        assert after.secrets == before.secrets
         assert after.revision == before.revision
         assert config_manager.secrets_path.read_bytes() == before_disk
 
@@ -293,8 +293,8 @@ class TestConfigManagerSecretTransactions:
 
         after = config_manager.snapshot()
         assert after.revision == before.revision
-        assert after.mutable_config() == before.mutable_config()
-        assert after.mutable_secrets() == before.mutable_secrets()
+        assert after.config == before.config
+        assert after.secrets == before.secrets
         assert config_manager.secrets_path.read_bytes() == before_disk
 
     def test_tuple_input_is_canonicalized_and_live_matches_disk(self, config_manager):
@@ -312,8 +312,12 @@ class TestConfigManagerSecretTransactions:
         assert isinstance(ordered, tuple)
         assert ordered[0] == "first"
         assert ordered[1]["nested"] == (1, 2)
-        assert snapshot.mutable_secrets() == disk
+        assert materialize_snapshot_value(snapshot.secrets) == disk
         assert disk["plugins"]["qingssh"]["passwords"]["ordered"] == ["first", {"nested": [1, 2]}]
+        # 插件读到的是副本，改动不影响已发布的密钥。
+        detached = config_manager.get_plugin_secret("qingssh", "passwords.ordered")
+        detached[1]["nested"].append(3)
+        assert ordered[1]["nested"] == (1, 2)
 
 
 @pytest.mark.parametrize("commit_admin", [False, True])

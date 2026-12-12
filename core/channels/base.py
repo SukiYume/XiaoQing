@@ -9,12 +9,11 @@ from urllib.parse import urlsplit
 from aiohttp import ClientSession, web
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from core.channels.admission import InboundAdmission
 from core.sdk.address import peer_text
 from core.sdk.plugin_base import split_message_segments
 from core.sdk.types import CanonicalAction, CanonicalEvent, CanonicalSegment
 from core.shared.config import InboundTransport, is_loopback_host, validate_inbound_listener
-
-from .admission import InboundAdmission
 
 InboundHandler = Callable[[CanonicalEvent], Coroutine[Any, Any, None]]
 
@@ -105,7 +104,6 @@ class ChannelAdapter(Protocol):
     async def get_image(
         self, *, file_id: str | None = None, file: str | None = None
     ) -> dict[str, Any]: ...
-    def health_snapshot(self) -> dict[str, Any]: ...
 
 
 async def start_listener(runner: web.AppRunner, listen: str, settings: Mapping[str, Any]) -> None:

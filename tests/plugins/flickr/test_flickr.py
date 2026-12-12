@@ -122,7 +122,6 @@ def image_download(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
         charset    = None,
         headers    = {"Content-Type": "image/png"},
         media_type = "image/png",
-        wire_bytes = len(data),
     )
     fetch = AsyncMock(return_value=response)
     monkeypatch.setattr(flickr, "fetch_public_bytes", fetch)

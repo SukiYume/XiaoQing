@@ -21,11 +21,10 @@ def test_main_module_is_declared_for_wheel_and_sdist():
     assert "main" in pyproject["tool"]["setuptools"]["py-modules"]
 
 
-def test_cli_help_exits_before_loading_runtime(monkeypatch, capsys):
+def test_cli_help_exits_before_loading_runtime(monkeypatch):
     monkeypatch.setitem(sys.modules, "core.app", None)
 
     with pytest.raises(SystemExit) as exc_info:
         main_module.cli(["--help"])
 
     assert exc_info.value.code == 0
-    assert "XiaoQing multi-channel bot framework" in capsys.readouterr().out

@@ -22,7 +22,8 @@ from aiohttp import (
 from aiohttp.test_utils import TestServer
 
 from core.app import XiaoQingApp
-from core.channels.onebot.server import InboundAdmission, InboundManager
+from core.channels.admission import InboundAdmission
+from core.channels.onebot.server import InboundManager
 from core.channels.onebot.transport import OneBotWsClient
 from core.sdk.delivery import ActionCancelledAfterCommit, DeliveryReceipt, DeliverySegments
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
@@ -251,7 +252,6 @@ async def test_server_post_event_normalizes_raw_message_only_payload(unused_tcp_
         response = await post_event(session, payload)
 
     assert response.status == 200
-    assert received[0]["_source"] == "inbound_http"
     assert received[0]["message"] == [{"type": "text", "data": {"text": "/help"}}]
 
 
@@ -414,12 +414,8 @@ def _http_reply_app(temp_app_root: Path, reply, sent: bool) -> tuple[XiaoQingApp
     async def echo(request, context):
         return reply
 
-    app    = app_with_plugin_commands(temp_app_root, "echo", echo)
-    sender = SimpleNamespace(
-        http_base           = "http://127.0.0.1:1",
-        credentials_trusted = True,
-        send_action=AsyncMock(return_value=sent),
-    )
+    app = app_with_plugin_commands(temp_app_root, "echo", echo)
+    sender = SimpleNamespace(send_action=AsyncMock(return_value=sent))
     adapter             = attach_test_channel(app)
     adapter.http_sender = sender
     return adapter, sender
@@ -431,7 +427,6 @@ def _standard_http_echo_event() -> dict[str, Any]:
         "message_type"         : "private",
         "user_id"              : 12345,
         "message"              : "/echo",
-        "_source"              : "inbound_http",
         "_http_action_delivery": True,
     }
 
@@ -492,7 +487,7 @@ async def test_live_broadcast_cancellation_after_handoff_can_be_retried(sample_s
                 await interrupted
             assert error.value.delivered is None
             retried = await sample_server.broadcast({"action": "retry"})
-            assert retried.delivered and (await receiver.receive_json())["action"] == "retry"
+            assert retried is True and (await receiver.receive_json())["action"] == "retry"
 
 
 async def _occupy(port: int) -> asyncio.Server:
@@ -535,6 +530,7 @@ async def test_inbound_manager_stop_waits_for_concurrent_start(unused_tcp_port):
         inbound_ws_uri    = "",
         token             = "test_token",
         handler=AsyncMock(return_value=[]),
+        admission=InboundAdmission(8, 200),
     )
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -606,6 +602,7 @@ async def test_inbound_manager_second_listener_failure_stops_first(unused_tcp_po
         inbound_ws_uri    = f"ws://127.0.0.1:{ws_port}/ws",
         token             = "test_token",
         handler=AsyncMock(return_value=[]),
+        admission=InboundAdmission(8, 200),
     )
     occupier = await _occupy(ws_port)
     try:
@@ -673,7 +670,7 @@ async def test_http_and_websocket_share_capacity_and_recover_after_overload(
         ClientSession(base_url=f"http://127.0.0.1:{http_port}") as session,
     ):
         client = OneBotWsClient(
-            str(remote.make_url("/").with_scheme("ws")), "", admission=admission
+            str(remote.make_url("/").with_scheme("ws")), "", queue_size=10, admission=admission
         )
         await manager.start()
         listening = asyncio.create_task(client.connect_and_listen(handle))
@@ -700,7 +697,7 @@ async def test_http_and_websocket_share_capacity_and_recover_after_overload(
                 assert (await ws.receive()).type == WSMsgType.CLOSE
         finally:
             release.set()
-            await client.stop()
+            await client.stop(5)
             await asyncio.gather(listening, return_exceptions=True)
             await manager.stop()
     for port in {http_port, ws_port}:
@@ -756,10 +753,10 @@ async def test_stopping_listener_settles_only_accepted_work(unused_tcp_port):
 @pytest.mark.parametrize(("token", "trusted"), [("local-token", False), ("", True)])
 def test_public_listener_requires_both_proxy_acknowledgment_and_authentication(token, trusted):
     with pytest.raises(ValueError):
-        InboundManager(
-            inbound_http_base = "http://0.0.0.0:18000",
-            inbound_ws_uri    = "",
-            token             = token,
-            handler           = AsyncMock(),
-            trusted_tls_proxy = trusted,
+        InboundManager.from_config(
+            config={"inbound_http_base": "http://0.0.0.0:18000", "trusted_tls_proxy": trusted},
+            token=token,
+            handler=AsyncMock(),
+            on_event_admitted=Mock(),
+            admission=InboundAdmission(1, 1),
         )

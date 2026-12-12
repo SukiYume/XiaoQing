@@ -17,11 +17,10 @@ if TYPE_CHECKING:
     from core.runtime.plugin_execution import PluginExecutionGate
 
 T = TypeVar("T")
-# 同步舱壁与执行策略的默认值和上限：broker 构造、manager 配置落地和策略夹取共用。
+# 同步舱壁与执行策略的默认值。
 # 同步线程实际退出后执行器才运行下一项。
 DEFAULT_SYNC_WORKERS            = 4
 DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT = 256
-MAX_GLOBAL_SYNC_QUEUE_LIMIT     = 100000
 DEFAULT_DRAIN_TIMEOUT_SECONDS   = 5.0
 
 

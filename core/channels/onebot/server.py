@@ -1,9 +1,7 @@
-"""
-Inbound Server 模块
+"""HTTP/WebSocket 入站服务器，接收来自外部的事件推送。
 
-提供 HTTP/WebSocket 入站服务器，接收来自外部的事件推送。本文件还包含两个监听器共用的
-事件分发器（有界、按会话串行）、WebSocket 广播，以及按配置创建、启动和停止监听器的
-``InboundManager``。
+本文件还包含两个监听器共用的事件分发器（有界、按会话串行）、WebSocket 广播，以及按配置创建、
+启动和停止监听器的 ``InboundManager``。
 """
 
 import asyncio
@@ -12,7 +10,6 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -26,21 +23,21 @@ from core.channels.admission import (
     InboundEventOverloaded,
     InboundEventUnavailable,
 )
+from core.channels.onebot.codec import OneBotEvent, resolve_action_handoff, wire_action
 from core.sdk.address import channel_context, channel_name
 from core.sdk.delivery import ActionCancelledAfterCommit
-from core.shared.config import is_loopback_host, validate_inbound_listener, verify_bearer_token
+from core.shared.config import validate_inbound_listener, verify_bearer_token
 from core.shared.constants import (
     DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS,
     DEFAULT_INBOUND_WS_MAX_WORKERS,
-    DEFAULT_INBOUND_WS_QUEUE_SIZE,
 )
-from core.shared.lifecycle import DeferredCancellation as _DeferredCancellation
-from core.shared.lifecycle import FatalErrorCarrier as _FatalErrorCarrier
-from core.shared.lifecycle import LazyAsyncLock as _LazyAsyncLock
-from core.shared.lifecycle import await_owned_task as _await_cleanup_task
+from core.shared.lifecycle import (
+    DeferredCancellation,
+    FatalErrorCarrier,
+    LazyAsyncLock,
+    await_owned_task,
+)
 from core.shared.log import LogEvent, current_request_id, log_scope, new_request_id
-
-from .codec import EVENT_SOURCE_KEY, OneBotEvent, resolve_action_handoff, wire_action
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +56,8 @@ async def _resolve_delivery_actions(
         for action in actions:
             await resolve_action_handoff(action, delivered=delivered)
 
-    cancellation = _DeferredCancellation()
-    await _await_cleanup_task(asyncio.create_task(settle()), cancellation)
+    cancellation = DeferredCancellation()
+    await await_owned_task(asyncio.create_task(settle()), cancellation)
     cancellation.raise_if_requested()
 
 
@@ -131,29 +128,13 @@ class _InboundAccessLogger(AbstractAccessLogger):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class BroadcastResult:
-    target_count : int = 0
-    success_count: int = 0
-    failure_count: int = 0
-    timeout_count: int = 0
+def _broadcast_outcome(outcomes: list[bool | None]) -> bool | None:
+    """任一连接收到即送达；没有送达但有连接超时，结果未知。"""
 
-    def __post_init__(self) -> None:
-        counts = (self.target_count, self.success_count, self.failure_count, self.timeout_count)
-        if any(type(count) is not int or count < 0 for count in counts):
-            raise ValueError("broadcast counts must be non-negative integers")
-        if self.target_count != self.success_count + self.failure_count + self.timeout_count:
-            raise ValueError("target_count must equal the sum of broadcast outcomes")
-
-    @property
-    def delivered(self) -> bool:
-        return self.success_count > 0
-
-    def __bool__(self) -> bool:
-        return self.delivered
+    return True if True in outcomes else None if None in outcomes else False
 
 
-class _InboundHandlerFatalError(_FatalErrorCarrier, RuntimeError):
+class _InboundHandlerFatalError(FatalErrorCarrier, RuntimeError):
     pass
 
 
@@ -176,19 +157,17 @@ class _InboundEventDispatcher:
         self,
         handler: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]],
         *,
-        max_workers: int,
-        queue_size: int,
-        drain_timeout_seconds: float                      = _DRAIN_TIMEOUT_SECONDS,
+        admission: InboundAdmission,
         on_admit: Callable[[dict[str, Any]], None] | None = None,
-        admission: InboundAdmission | None                = None,
     ) -> None:
-        self.channel_id = channel_name()
-        self._handler = handler
-        self._on_admit = on_admit
-        self._admission = admission or InboundAdmission(max_workers, queue_size)
-        self._drain_timeout_seconds = drain_timeout_seconds
+        self.channel_id             = channel_name()
+        self._handler               = handler
+        self._on_admit              = on_admit
+        self._admission             = admission
+        self._drain_timeout_seconds = _DRAIN_TIMEOUT_SECONDS
+        self._accepting             = False
+
         self._pending: set[asyncio.Task[list[dict[str, Any]]]] = set()
-        self._accepting = False
 
     @property
     def is_stopped(self) -> bool:
@@ -274,33 +253,24 @@ class InboundServer:
         host: str,
         port: int,
         token: str,
-        handler: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]],
         *,
         enable_http: bool                   = True,
         enable_ws: bool                     = True,
         ws_path: str                        = "/ws",
-        ws_max_workers: int                 = 8,
-        ws_queue_size: int                  = 200,
+        ws_max_workers: int                 = DEFAULT_INBOUND_WS_MAX_WORKERS,
         ws_broadcast_timeout_seconds: float = DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS,
-        trusted_tls_proxy: bool             = False,
         event_dispatcher: _InboundEventDispatcher,
     ) -> None:
-        if type(trusted_tls_proxy) is not bool:
-            raise TypeError("trusted_tls_proxy must be a boolean")
         self._broadcast_slots              = asyncio.Semaphore(ws_max_workers)
         self.host                          = host
         self.port                          = port
         self.ws_path                       = ws_path
         self._token                        = token
-        self.handler                       = handler
-        self.enable_http                   = bool(enable_http)
-        self.enable_ws                     = bool(enable_ws)
-        self.trusted_tls_proxy             = trusted_tls_proxy
-        self._ws_broadcast_timeout_seconds = _parse_positive_float(
-            ws_broadcast_timeout_seconds, default=DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS
-        )
-        self.app = web.Application()
-        routes   = []
+        self.enable_http                   = enable_http
+        self.enable_ws                     = enable_ws
+        self._ws_broadcast_timeout_seconds = ws_broadcast_timeout_seconds
+        self.app                           = web.Application()
+        routes                             = []
         if self.enable_http:
             routes.extend(
                 [
@@ -318,7 +288,7 @@ class InboundServer:
         self._request_count                = 0
         self._runner: web.AppRunner | None = None
         self._running                      = False
-        self._lifecycle_lock               = _LazyAsyncLock()
+        self._lifecycle_lock               = LazyAsyncLock()
 
         self._ws_replies: set[asyncio.Task[Any]]      = set()
         self._ws_close_tasks: set[asyncio.Task[None]] = set()
@@ -333,10 +303,6 @@ class InboundServer:
         # 全部端口就绪后开放准入。
         self._accepting_events                             = False
         self._active_handler_tasks: set[asyncio.Task[Any]] = set()
-
-    @property
-    def token(self) -> str:
-        return self._token
 
     def set_status_providers(self, **providers: Callable[[], Any]) -> None:
         self._status_providers.update(providers)
@@ -488,7 +454,6 @@ class InboundServer:
             except ValueError as exc:
                 return web.json_response({"error": str(exc)}, status=400)
             try:
-                normalized[EVENT_SOURCE_KEY] = "inbound_http"
                 # 只有显式请求 action-envelope 的开发验收客户端接收动作列表。
                 # 标准 HTTP 上报由应用通过 action API 投递，响应正文仅确认接收。
                 normalized["_http_action_delivery"] = (
@@ -536,9 +501,8 @@ class InboundServer:
                     continue
                 self._request_count += 1
                 try:
-                    normalized                   = self._validate_payload(json.loads(msg.data))
-                    normalized[EVENT_SOURCE_KEY] = "inbound_ws"
-                    reply                        = self._event_dispatcher.admit(
+                    normalized = self._validate_payload(json.loads(msg.data))
+                    reply      = self._event_dispatcher.admit(
                         normalized, functools.partial(self._deliver_ws, ws)
                     )
                 except json.JSONDecodeError:
@@ -560,8 +524,8 @@ class InboundServer:
             self._active_sockets.discard(ws)
         return ws
 
-    async def broadcast(self, action: dict[str, Any]) -> BroadcastResult:
-        """向当前所有 WebSocket 客户端并发广播，并报告实际投递结果。"""
+    async def broadcast(self, action: dict[str, Any]) -> bool | None:
+        """向当前所有 WebSocket 客户端并发广播，返回投递结果。"""
         text = json.dumps(wire_action(action), ensure_ascii=False)
         sockets                     = tuple(self._active_sockets)
         outcomes: list[bool | None] = [False] * len(sockets)
@@ -574,11 +538,9 @@ class InboundServer:
         try:
             await asyncio.gather(*(send(index, ws) for index, ws in enumerate(sockets)))
         except asyncio.CancelledError as exc:
-            delivered = True if True in outcomes else None if None in outcomes else False
+            delivered = _broadcast_outcome(outcomes)
             raise ActionCancelledAfterCommit(*exc.args, delivered=delivered) from exc
-        return BroadcastResult(
-            len(outcomes), outcomes.count(True), outcomes.count(False), outcomes.count(None)
-        )
+        return _broadcast_outcome(outcomes)
 
     def active_ws_connections(self) -> int:
         return len(self._active_sockets)
@@ -598,21 +560,15 @@ class InboundServer:
         finally:
             await _resolve_delivery_actions(actions[remaining:], delivered=False)
 
-    async def start(self, *, accept_events: bool = True) -> None:
+    async def start(self) -> None:
+        """绑定端口；``commit_admission`` 之后才接收事件。"""
+
         async with self._lifecycle_lock.get():
             if self._running:
-                if accept_events:
-                    self.commit_admission()
                 return
             pending = self._ws_replies | self._ws_close_tasks | self._active_handler_tasks
             if self._runner is not None or any(not task.done() for task in pending):
                 raise RuntimeError("inbound server has an incomplete previous start")
-            if not self.token.strip():
-                raise ValueError("inbound server requires a non-empty inbound token")
-            if not is_loopback_host(self.host) and not self.trusted_tls_proxy:
-                raise ValueError(
-                    "non-loopback inbound server bind is plaintext and requires trusted_tls_proxy=true"
-                )
             runner = web.AppRunner(
                 self.app, access_log_class=_InboundAccessLogger, access_log=logger
             )
@@ -624,8 +580,7 @@ class InboundServer:
                 await runner.cleanup()
                 self._runner = None
                 raise
-            self._running          = True
-            self._accepting_events = accept_events
+            self._running = True
             logger.info(
                 LogEvent(
                     "inbound.listening", port=self.port, http=self.enable_http, ws=self.enable_ws
@@ -633,8 +588,6 @@ class InboundServer:
             )
 
     def commit_admission(self) -> None:
-        if not self._running:
-            raise RuntimeError("cannot commit admission before inbound server start")
         self._accepting_events = True
 
     async def stop(self) -> None:
@@ -672,24 +625,6 @@ class InboundServer:
             self._active_handler_tasks.discard(task)
 
 
-def _parse_positive_int(value: Any, *, default: int) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        parsed = int(default)
-    return max(1, parsed)
-
-
-def _parse_positive_float(value: Any, *, default: float) -> float:
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        parsed = float(default)
-    if not 0 < parsed <= 300:
-        parsed = float(default)
-    return parsed
-
-
 class InboundManager:
     def __init__(
         self,
@@ -698,27 +633,18 @@ class InboundManager:
         inbound_ws_uri: str,
         token: str,
         handler: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]],
+        admission: InboundAdmission,
         ws_max_workers: int = DEFAULT_INBOUND_WS_MAX_WORKERS,
-        ws_queue_size: int = DEFAULT_INBOUND_WS_QUEUE_SIZE,
         ws_broadcast_timeout_seconds: float = DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS,
         trusted_tls_proxy: bool = False,
         on_event_admitted: Callable[[dict[str, Any]], None] | None = None,
-        admission: InboundAdmission | None = None,
     ) -> None:
-        if type(trusted_tls_proxy) is not bool:
-            raise TypeError("trusted_tls_proxy must be a boolean")
         http_parts = validate_inbound_listener(
             inbound_http_base, "http", trusted_tls_proxy=trusted_tls_proxy
         )
         ws_parts = validate_inbound_listener(
             inbound_ws_uri, "ws", trusted_tls_proxy=trusted_tls_proxy
         )
-        non_loopback = any(
-            parts is not None and not is_loopback_host(parts.hostname or "")
-            for parts in (http_parts, ws_parts)
-        )
-        if non_loopback and not token.strip():
-            raise ValueError("non-loopback inbound listeners require a non-empty inbound token")
         # 合并同一地址上的 HTTP 与 WebSocket；启动和端口冲突检查共用这份已校验的监听计划。
         self._listeners: dict[tuple[str, int], tuple[bool, str | None]] = {}
         if http_parts is not None:
@@ -728,26 +654,18 @@ class InboundManager:
             assert ws_parts.hostname is not None and ws_parts.port is not None
             address                  = (ws_parts.hostname, ws_parts.port)
             self._listeners[address] = (address in self._listeners, ws_parts.path or "/ws")
-        self._trusted_tls_proxy = trusted_tls_proxy
-        self._token             = token
-        self._admission         = admission
-        self._handler           = handler
-        self._on_event_admitted = on_event_admitted
-        self._ws_max_workers    = _parse_positive_int(
-            ws_max_workers, default=DEFAULT_INBOUND_WS_MAX_WORKERS
-        )
-        self._ws_queue_size = _parse_positive_int(
-            ws_queue_size, default=DEFAULT_INBOUND_WS_QUEUE_SIZE
-        )
-        self._ws_broadcast_timeout_seconds = _parse_positive_float(
-            ws_broadcast_timeout_seconds, default=DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS
-        )
+        self._token                        = token
+        self._admission                    = admission
+        self._handler                      = handler
+        self._on_event_admitted            = on_event_admitted
+        self._ws_max_workers               = ws_max_workers
+        self._ws_broadcast_timeout_seconds = ws_broadcast_timeout_seconds
 
         self.http_server: InboundServer | None                 = None
         self.ws_server: InboundServer | None                   = None
         self._event_dispatcher: _InboundEventDispatcher | None = None
         self._running                                          = False
-        self._lifecycle_lock                                   = _LazyAsyncLock()
+        self._lifecycle_lock                                   = LazyAsyncLock()
         self._status_providers: dict[str, Callable[[], Any]]   = {}
         if trusted_tls_proxy:
             logger.warning(LogEvent("inbound.listener.non_loopback"))
@@ -768,28 +686,23 @@ class InboundManager:
         config: Mapping[str, Any],
         token: str,
         handler: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]],
-        on_event_admitted: Callable[[dict[str, Any]], None] | None = None,
-        admission: InboundAdmission | None                         = None,
+        on_event_admitted: Callable[[dict[str, Any]], None],
+        admission: InboundAdmission,
     ) -> "InboundManager | None":
         if not config.get("enable_inbound_server", True):
             return None
-        http = str(config.get("inbound_http_base") or "").strip()
-        ws   = str(config.get("inbound_ws_uri") or "").strip()
+        http = config.get("inbound_http_base", "")
+        ws   = config.get("inbound_ws_uri", "")
         if not (http or ws):
             return None
         cls.validate_token(config, token)
-        proxy = config.get("inbound_trusted_tls_proxy", False) or config.get(
-            "trusted_tls_proxy", False
-        )
-        if type(proxy) is not bool:
-            raise ValueError("inbound_trusted_tls_proxy must be a boolean")
+        proxy = config.get("inbound_trusted_tls_proxy") or config.get("trusted_tls_proxy", False)
         return cls(
             inbound_http_base=http,
             inbound_ws_uri=ws,
             token=token,
             handler=handler,
             ws_max_workers=config.get("inbound_ws_max_workers", DEFAULT_INBOUND_WS_MAX_WORKERS),
-            ws_queue_size=config.get("ws_queue_size", DEFAULT_INBOUND_WS_QUEUE_SIZE),
             ws_broadcast_timeout_seconds=config.get(
                 "inbound_ws_broadcast_timeout_seconds", DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS
             ),
@@ -798,9 +711,9 @@ class InboundManager:
             admission         = admission,
         )
 
-    async def broadcast(self, action: dict[str, Any]) -> BroadcastResult:
+    async def broadcast(self, action: dict[str, Any]) -> bool | None:
         if self.ws_server is None:
-            return BroadcastResult()
+            return False
         return await self.ws_server.broadcast(action)
 
     def active_ws_connections(self) -> int:
@@ -812,79 +725,51 @@ class InboundManager:
     def set_status_providers(self, **providers: Callable[[], Any]) -> None:
         self._status_providers.update(providers)
 
-    def _publish_server(
-        self, host: str, port: int, dispatcher: Any, *, http: bool, ws_path: str | None
-    ) -> InboundServer:
-        # 同地址的 HTTP 和 WS 共用一个监听器。
-        server = InboundServer(
-            host,
-            port,
-            self._token,
-            self._handler,
-            enable_http                  = http,
-            enable_ws                    = ws_path is not None,
-            ws_broadcast_timeout_seconds = self._ws_broadcast_timeout_seconds,
-            trusted_tls_proxy            = self._trusted_tls_proxy,
-            event_dispatcher             = dispatcher,
-            ws_path                      = ws_path or "/ws",
-            ws_max_workers               = self._ws_max_workers,
-            ws_queue_size                = self._ws_queue_size,
-        )
-        server._status_providers = self._status_providers
-        if http:
-            self.http_server = server
-        if ws_path is not None:
-            self.ws_server = server
-        return server
-
-    async def start(self, *, accept_events: bool = True) -> None:
+    async def start(self) -> None:
         async with self._lifecycle_lock.get():
             if self._running:
-                if accept_events:
-                    self.commit_admission()
                 return
-            if not self._token.strip():
-                raise ValueError("inbound manager requires a non-empty inbound token")
             if self._event_dispatcher is not None:
                 await self._stop_servers()
             try:
-                await self._start_servers(accept_events=accept_events)
+                await self._start_servers()
             except BaseException:
                 await self._stop_servers()
                 raise
             self._running = True
 
-    async def _start_servers(self, *, accept_events: bool = True) -> None:
-        if not self._listeners:
-            return
-
+    async def _start_servers(self) -> None:
         dispatcher = _InboundEventDispatcher(
-            self._handler,
-            max_workers           = self._ws_max_workers,
-            queue_size            = self._ws_queue_size,
-            drain_timeout_seconds = _DRAIN_TIMEOUT_SECONDS,
-            on_admit              = self._on_event_admitted,
-            admission             = self._admission,
+            self._handler, admission=self._admission, on_admit=self._on_event_admitted
         )
         self._event_dispatcher = dispatcher
         await dispatcher.start()
 
+        servers = []
         for (host, port), (http, ws_path) in self._listeners.items():
-            server = self._publish_server(host, port, dispatcher, http=http, ws_path=ws_path)
-            await server.start(accept_events=False)
+            # 同地址的 HTTP 和 WS 共用一个监听器。
+            server = InboundServer(
+                host,
+                port,
+                self._token,
+                enable_http                  = http,
+                enable_ws                    = ws_path is not None,
+                ws_path                      = ws_path or "/ws",
+                ws_max_workers               = self._ws_max_workers,
+                ws_broadcast_timeout_seconds = self._ws_broadcast_timeout_seconds,
+                event_dispatcher             = dispatcher,
+            )
+            server.set_status_providers(**self._status_providers)
+            if http:
+                self.http_server = server
+            if ws_path is not None:
+                self.ws_server = server
+            servers.append(server)
+            await server.start()
 
         # 全部端口绑定成功后，在同一轮事件循环中开放所有监听器。
-        if accept_events:
-            self.commit_admission()
-
-    def commit_admission(self) -> None:
-        """所有分期启动的监听器在同一轮事件循环同步开放。"""
-
-        if not self._running and self.http_server is None and self.ws_server is None:
-            raise RuntimeError("cannot commit admission before inbound manager start")
-        for server in {self.http_server, self.ws_server}:
-            if server is not None:
-                server.commit_admission()
+        for server in servers:
+            server.commit_admission()
 
     async def stop(self) -> None:
         async with self._lifecycle_lock.get():

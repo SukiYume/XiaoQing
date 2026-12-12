@@ -66,10 +66,10 @@ class TestCommandRouter:
             pytest.param("回显 测试内容", "测试内容", id="chinese-trigger"),
         ],
     )
-    def test_register_and_resolve_basic(self, router: CommandRouter, text: str, expected_args: str):
+    def test_resolve_basic(self, router: CommandRouter, text: str, expected_args: str):
         """已注册命令的任一触发词都能解析出命令和参数"""
         spec = make_spec("echo", ["echo", "回显"])
-        router.register(spec)
+        router.replace_plugin("test", [spec])
 
         result = router.resolve(text)
         assert result is not None
@@ -78,14 +78,14 @@ class TestCommandRouter:
 
     def test_resolve_no_match(self, router: CommandRouter):
         spec = make_spec("echo", ["echo"])
-        router.register(spec)
+        router.replace_plugin("test", [spec])
 
         result = router.resolve("unknown command")
         assert result is None
 
     def test_resolve_empty_args(self, router: CommandRouter):
         spec = make_spec("help", ["help", "帮助"])
-        router.register(spec)
+        router.replace_plugin("test", [spec])
 
         result = router.resolve("help")
         assert result is not None
@@ -95,8 +95,7 @@ class TestCommandRouter:
     def test_longer_trigger_priority(self, router: CommandRouter):
         spec1 = make_spec("dict", ["dict", "字典"])
         spec2 = make_spec("dict_add", ["dict_add", "字典添加"])
-        router.register(spec1)
-        router.register(spec2)
+        router.replace_plugin("test", [spec1, spec2])
 
         # "dict_add xxx" 应该匹配 dict_add 而不是 dict
         result = router.resolve("dict_add new_word")
@@ -105,10 +104,8 @@ class TestCommandRouter:
         assert result[1] == "new_word"
 
     def test_clear_plugin(self, router: CommandRouter):
-        spec1 = make_spec("cmd1", ["cmd1"], plugin="plugin_a")
-        spec2 = make_spec("cmd2", ["cmd2"], plugin="plugin_b")
-        router.register(spec1)
-        router.register(spec2)
+        for name, plugin in (("cmd1", "plugin_a"), ("cmd2", "plugin_b")):
+            router.replace_plugin(plugin, [make_spec(name, [name], plugin=plugin)])
 
         # 清除 plugin_a 的命令
         router.clear_plugin("plugin_a")
@@ -121,31 +118,15 @@ class TestCommandRouter:
         old_second = make_spec("old_second", ["old_second"], plugin="plugin_a")
         unrelated = make_spec("other", ["other"], plugin="plugin_b")
         replacement = make_spec("new", ["new"], plugin="plugin_a")
-        router.register(old_first)
-        router.register(unrelated)
-        router.register(old_second)
+        router.replace_plugin("plugin_a", [old_first, old_second])
+        router.replace_plugin("plugin_b", [unrelated])
 
-        previous = router.replace_plugin("plugin_a", [replacement])
+        router.replace_plugin("plugin_a", [replacement])
 
-        assert previous == (old_first, old_second)
         assert router.resolve("old_first") is None
         assert router.resolve("old_second") is None
         assert router.resolve("new") == (replacement, "")
         assert router.resolve("other") == (unrelated, "")
-
-    def test_register_rejects_equal_priority_trigger_conflict_without_mutation(
-        self, router: CommandRouter
-    ):
-        first = make_spec("first", ["exec"], plugin="plugin_a", priority=10)
-        second = make_spec("second", ["exec"], plugin="plugin_b", priority=10)
-        router.register(first)
-
-        with pytest.raises(CommandConflictError, match="plugin_a.first conflicts") as raised:
-            router.register(second)
-
-        assert raised.value.trigger == "exec"
-        assert raised.value.priority == 10
-        assert router.resolve("exec") == (first, "")
 
     def test_replace_rejects_conflict_and_preserves_previous_generation(
         self, router: CommandRouter
@@ -153,10 +134,10 @@ class TestCommandRouter:
         existing = make_spec("existing", ["exec"], plugin="plugin_a", priority=10)
         old = make_spec("old", ["old"], plugin="plugin_b", priority=10)
         conflicting = make_spec("new", ["exec"], plugin="plugin_b", priority=10)
-        router.register(existing)
-        router.register(old)
+        router.replace_plugin("plugin_a", [existing])
+        router.replace_plugin("plugin_b", [old])
 
-        with pytest.raises(CommandConflictError, match="plugin_a.existing conflicts"):
+        with pytest.raises(CommandConflictError, match="plugin_a.existing"):
             router.replace_plugin("plugin_b", [conflicting])
 
         assert router.resolve("exec") == (existing, "")
@@ -166,16 +147,15 @@ class TestCommandRouter:
         lower = make_spec("lower", ["exec"], plugin="plugin_a", priority=10)
         higher = make_spec("higher", ["exec"], plugin="plugin_b", priority=20)
 
-        router.register(lower)
-        router.register(higher)
+        router.replace_plugin("plugin_a", [lower])
+        router.replace_plugin("plugin_b", [higher])
 
         assert router.resolve("exec") == (higher, "")
 
     def test_get_command_catalog_builds_structured_fallback(self, router: CommandRouter):
         spec1 = make_spec("echo", ["echo", "回显"])
         spec2 = make_spec("help", ["help"])
-        router.register(spec1)
-        router.register(spec2)
+        router.replace_plugin("test", [spec1, spec2])
 
         catalog = router.get_command_catalog()
 
@@ -204,7 +184,7 @@ class TestCommandRouter:
             usage     = "/echo <text>",
             children  = (child,),
         )
-        router.register(spec)
+        router.replace_plugin("test", [spec])
 
         catalog = router.get_command_catalog()
 
@@ -215,7 +195,7 @@ class TestCommandRouter:
     def test_admin_only_command_keeps_bot_admin_permission(self, router: CommandRouter):
         """管理员命令解析出来后，目录节点带着 bot_admin 权限。"""
         spec = make_spec("reload", ["reload"], permission="bot_admin")
-        router.register(spec)
+        router.replace_plugin("test", [spec])
 
         result = router.resolve("reload plugins")
         assert result is not None
@@ -294,12 +274,12 @@ class TestCommandRouter:
 )
 def test_special_characters_are_literal_triggers(router, trigger, arguments):
     spec = make_spec("special", [trigger])
-    router.register(spec)
+    router.replace_plugin("test", [spec])
     assert router.resolve(f"{trigger} {arguments}") == (spec, arguments)
 
 
 def test_empty_trigger_matches_neither_empty_nor_nonempty_text(router):
-    router.register(make_spec("test", [""]))
+    router.replace_plugin("test", [make_spec("test", [""])])
     assert router.resolve("") is None
     assert router.resolve("test") is None
 

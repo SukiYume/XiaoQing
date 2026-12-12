@@ -14,11 +14,11 @@ from aiohttp import ClientSession
 
 from core.app import XiaoQingApp
 from core.channels.onebot.codec import decode_event
-from core.channels.onebot.transport import OneBotActionOutcomeUnknown, OneBotWsClient
 from core.runtime.dispatcher import Dispatcher
 from core.sdk.delivery import DeliveryReceipt
 from core.sdk.interfaces import PluginPrincipal
-from core.shared.log import LogEvent
+from core.sdk.session import SessionManager
+from core.shared.log import LogEvent, MetricsCollector
 from tests.helpers.app_test_support import (
     UNUSED_COMMAND_SOURCE,
     LoggedLines,
@@ -34,29 +34,11 @@ from tests.helpers.server_test_support import (
     StandaloneInboundServer,
     auth_headers,
     make_server,
+    make_ws_client,
     onebot_message_payload,
     post_event,
     serving,
 )
-
-
-async def test_onebot_request_does_not_fallback_after_committed_ws_outcome_unknown(app):
-    adapter           = attach_test_channel(app)
-    adapter.ws_client = SimpleNamespace(
-        credentials_trusted = True,
-        connected           = lambda: True,
-        request_action=AsyncMock(side_effect=OneBotActionOutcomeUnknown("get_msg")),
-    )
-    adapter.http_sender = SimpleNamespace(
-        http_base           = "http://onebot",
-        credentials_trusted = True,
-        request_action=AsyncMock(return_value={"status": "ok", "retcode": 0}),
-    )
-
-    assert await adapter.request_raw("get_msg", {"message_id": 42}) is None
-
-    adapter.ws_client.request_action.assert_awaited_once()
-    adapter.http_sender.request_action.assert_not_awaited()
 
 
 async def test_xiaoqing_media_capability_validates_and_crops_onebot_responses(app):
@@ -69,9 +51,7 @@ async def test_xiaoqing_media_capability_validates_and_crops_onebot_responses(ap
             {"status": "failed", "retcode": 100, "data": {"secret": "ignored"}},
         ]
     )
-    adapter.ws_client = SimpleNamespace(
-        credentials_trusted=True, connected=lambda: True, request_action=request_action
-    )
+    adapter.ws_client = SimpleNamespace(connected=lambda: True, request_action=request_action)
     context = plugin_context_for(
         app, "xiaoqing_chat", user_id=42, manifest_capabilities=frozenset({"channel_media"})
     )
@@ -109,9 +89,7 @@ async def test_channel_actions_follow_the_channel_command_and_are_rechecked_on_e
     )
     response = {"status": "ok", "retcode": 0, "data": [{"group_id": 42}]}
     request_action = AsyncMock(return_value=response)
-    adapter.ws_client = SimpleNamespace(
-        credentials_trusted=True, connected=lambda: True, request_action=request_action
-    )
+    adapter.ws_client = SimpleNamespace(connected=lambda: True, request_action=request_action)
 
     def granted(user_id: int, group_id: int | None = None):
         principal = app.identity_service.issue_user_principal(
@@ -168,7 +146,7 @@ async def test_app_stop_continues_after_cleanup_failures(app):
         await stop_scheduler(**kwargs)
 
     failed_inbound = SimpleNamespace(stop=AsyncMock(side_effect=lambda: visit("inbound")))
-    failed_ws = SimpleNamespace(stop=AsyncMock(side_effect=lambda **kwargs: visit("ws")))
+    failed_ws = SimpleNamespace(stop=AsyncMock(side_effect=lambda _timeout: visit("ws")))
     failed_http = SimpleNamespace(close=AsyncMock(side_effect=lambda: visit("http")))
     adapter.inbound_manager      = failed_inbound
     adapter.ws_client            = failed_ws
@@ -202,13 +180,10 @@ async def test_app_stop_continues_after_cleanup_failures(app):
 async def test_app_ws_stop_starts_close_before_waiting_for_cancel_resistant_attempt(
     temp_app_root, monkeypatch
 ):
-    from core.channels.onebot.transport import OneBotWsClient
-
     app                                       = XiaoQingApp(temp_app_root)
     app._background_task_stop_timeout_seconds = 0.1
     adapter                                   = attach_test_channel(app)
-    client                                    = OneBotWsClient("ws://old/ws", "")
-    client._shutdown_timeout_seconds          = 0.1
+    client                                    = make_ws_client()
     attempt_entered                           = asyncio.Event()
     attempt_cancelled                         = asyncio.Event()
     release_attempt                           = asyncio.Event()
@@ -276,9 +251,8 @@ async def handle(request, context):
 async def test_an_inbound_message_logs_with_one_id_in_the_dispatcher_and_the_plugin(
     app, logged_lines: LoggedLines, source: str, concurrency: str
 ):
-    adapter                               = attach_test_channel(app)
-    adapter.ws_client                     = MagicMock()
-    adapter.ws_client.credentials_trusted = True
+    adapter           = attach_test_channel(app)
+    adapter.ws_client = MagicMock()
     adapter.ws_client.connected = Mock(return_value=True)
     adapter.ws_client.send_action = AsyncMock(return_value=True)
     await load_test_plugin(
@@ -286,9 +260,9 @@ async def test_an_inbound_message_logs_with_one_id_in_the_dispatcher_and_the_plu
     )
 
     # 上游 WebSocket 事件的 request id 由客户端收到事件时分配，所以从客户端进入。
-    client = OneBotWsClient("ws://example.test/socket", "")
+    client = make_ws_client()
     await client._dispatch_event(
-        lambda event: adapter._handle_upstream_event(event, source_client=adapter.ws_client),
+        adapter._handle_upstream_event,
         {
             "post_type"   : "message",
             "message_type": "group",
@@ -298,7 +272,7 @@ async def test_an_inbound_message_logs_with_one_id_in_the_dispatcher_and_the_plu
         },
     )
     await wait_until(lambda: adapter.ws_client.send_action.await_count == 1)
-    await client.stop()
+    await client.stop(1)
 
     (context_request_id,) = PROBE.log("request_ids")
     assert logged_lines.request_id_of("message.received") == context_request_id
@@ -386,16 +360,15 @@ async def _start_event_server(
         identity_service = identity_service(*["qq:10001"] * is_admin),
         build_context    = build_context,
         semaphore        = asyncio.Semaphore(10),
+        session_manager  = SessionManager(),
+        metrics          = MetricsCollector(),
     )
     server = StandaloneInboundServer(
-        host           = "127.0.0.1",
-        port           = port,
-        token          = "catalog-test-token",
-        handler        = lambda event: dispatcher.handle_event(decode_event(event, "qq")),
-        enable_http    = True,
-        enable_ws      = False,
-        ws_max_workers = 1,
-        ws_queue_size  = 1,
+        host      = "127.0.0.1",
+        port      = port,
+        token     = "catalog-test-token",
+        handler   = lambda event: dispatcher.handle_event(decode_event(event, "qq")),
+        enable_ws = False,
     )
     await server.start()
     return server

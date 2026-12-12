@@ -16,12 +16,7 @@ from aiohttp.test_utils import TestServer
 from core.app import XiaoQingApp
 from core.app.delivery import AppDeliveryMixin
 from core.channels.onebot.adapter import Adapter
-from core.channels.onebot.server import BroadcastResult
-from core.channels.onebot.transport import (
-    OneBotActionOutcomeUnknown,
-    OneBotHttpSender,
-    OneBotWsClient,
-)
+from core.channels.onebot.transport import OneBotActionOutcomeUnknown, OneBotHttpSender
 from core.sdk.delivery import (
     ActionCollector,
     DeliveryReceipt,
@@ -39,6 +34,7 @@ from tests.helpers.app_test_support import (
 from tests.helpers.assertions import logged_events, message_action, message_event
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import PROBE
+from tests.helpers.server_test_support import make_ws_client
 
 # 命令回一段超长文字加一张图；和测试里的 ``original_text``、``image_segment`` 逐字相同。
 LONG_REPLY_SOURCE = """
@@ -115,8 +111,7 @@ async def test_app_handle_upstream_event(app):
     adapter = attach_test_channel(app)
 
     # Mock ws_client
-    adapter.ws_client                     = MagicMock()
-    adapter.ws_client.credentials_trusted = True
+    adapter.ws_client = MagicMock()
     adapter.ws_client.connected = Mock(return_value=True)
     adapter.ws_client.send_action = AsyncMock()
     await load_text_command_plugin(app)
@@ -197,31 +192,14 @@ async def test_dedupe_capacity_releases_oldest_event(temp_app_root, monkeypatch)
 @pytest.mark.parametrize(
     ("clients", "result", "http_available", "use_http", "expected"),
     [
-        pytest.param(False, BroadcastResult(), True, True, True, id="no-clients"),
-        pytest.param(True, BroadcastResult(), True, True, True, id="no-target"),
-        pytest.param(
-            True,
-            BroadcastResult(target_count=2, failure_count=2),
-            True,
-            True,
-            True,
-            id="all-failed",
-        ),
-        pytest.param(
-            True,
-            BroadcastResult(target_count=3, success_count=1, failure_count=1, timeout_count=1),
-            True,
-            False,
-            True,
-            id="one-delivered",
-        ),
-        pytest.param(
-            True, BroadcastResult(target_count=2, timeout_count=2), True, False, None, id="unknown"
-        ),
+        pytest.param(False, False, True, True, True, id="no-clients"),
+        pytest.param(True, False, True, True, True, id="none-delivered"),
+        pytest.param(True, True, True, False, True, id="delivered"),
+        pytest.param(True, None, True, False, None, id="unknown"),
         pytest.param(
             True, ConnectionError("broadcast failed"), True, True, True, id="transport-error"
         ),
-        pytest.param(True, BroadcastResult(), False, False, False, id="no-fallback"),
+        pytest.param(True, False, False, False, False, id="no-fallback"),
     ],
 )
 async def test_broadcast_outcome_controls_http_fallback(
@@ -237,11 +215,7 @@ async def test_broadcast_outcome_controls_http_fallback(
     adapter.inbound_manager = SimpleNamespace(
         has_active_ws_clients=lambda: clients, broadcast=broadcast
     )
-    adapter.http_sender = (
-        SimpleNamespace(http_base="http://onebot", credentials_trusted=True, send_action=send)
-        if http_available
-        else None
-    )
+    adapter.http_sender = SimpleNamespace(send_action=send) if http_available else None
     action = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
     assert await adapter.send_action(message_action([], group_id=1)) is expected
     assert broadcast.await_count == int(clients)
@@ -251,45 +225,41 @@ async def test_broadcast_outcome_controls_http_fallback(
 
 
 @pytest.mark.unit
-async def test_app_send_does_not_fallback_after_committed_ws_outcome_unknown(app):
-    adapter           = attach_test_channel(app)
-    adapter.ws_client = SimpleNamespace(
-        credentials_trusted = True,
-        connected           = lambda: True,
-        send_action=AsyncMock(side_effect=OneBotActionOutcomeUnknown("send_group_msg")),
-    )
+@pytest.mark.parametrize("operation", ["send", "request"])
+async def test_committed_ws_action_with_unknown_outcome_never_reaches_other_transports(
+    app, operation
+):
+    adapter = attach_test_channel(app)
+    ws = AsyncMock(side_effect=OneBotActionOutcomeUnknown("send_group_msg"))
+    http = AsyncMock(return_value={"status": "ok", "retcode": 0})
+    adapter.ws_client = SimpleNamespace(connected=lambda: True, send_action=ws, request_action=ws)
     adapter.inbound_manager = SimpleNamespace(
         has_active_ws_clients=lambda: True, broadcast=AsyncMock()
     )
-    adapter.http_sender = SimpleNamespace(
-        http_base="http://onebot", send_action=AsyncMock(return_value=True)
-    )
+    adapter.http_sender = SimpleNamespace(send_action=http, request_action=http)
     action = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
 
-    assert await adapter.send_action(message_action([], group_id=1)) is None
+    if operation == "send":
+        assert await adapter.send_action(message_action([], group_id=1)) is None
+    else:
+        assert await adapter.request_raw(action["action"], action["params"]) is None
 
-    adapter.ws_client.send_action.assert_awaited_once_with(action)
+    ws.assert_awaited_once_with(action)
     adapter.inbound_manager.broadcast.assert_not_awaited()
-    adapter.http_sender.send_action.assert_not_awaited()
+    http.assert_not_awaited()
 
 
 @pytest.mark.unit
-async def test_app_wait_ws_follows_a_trusted_client_rotation(app):
+async def test_app_wait_ws_follows_a_client_rotation(app):
     adapter = attach_test_channel(app)
     old_send = AsyncMock(return_value=True)
     new_send = AsyncMock(return_value=True)
-    old_client = SimpleNamespace(
-        credentials_trusted=True, connected=lambda: False, send_action=old_send
-    )
-    new_client = SimpleNamespace(
-        credentials_trusted=True, connected=lambda: True, send_action=new_send
-    )
-    adapter.ws_client = old_client
-    action            = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
+    adapter.ws_client = SimpleNamespace(connected=lambda: False, send_action=old_send)
+    action = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
 
     sending = asyncio.create_task(adapter._send_onebot_wire(action, wait_ws_seconds=0.3))
     await asyncio.sleep(0.03)
-    adapter.ws_client = new_client
+    adapter.ws_client = SimpleNamespace(connected=lambda: True, send_action=new_send)
 
     assert await sending is True
     old_send.assert_not_awaited()
@@ -297,35 +267,10 @@ async def test_app_wait_ws_follows_a_trusted_client_rotation(app):
 
 
 @pytest.mark.unit
-async def test_http_fallback_does_not_dereference_or_use_a_holder_detached_during_gate(app):
-    adapter = attach_test_channel(app)
-    send = AsyncMock(return_value=True)
-
-    class DetachingHttpHolder:
-        http_base   = "http://onebot"
-        send_action = send
-
-        @property
-        def credentials_trusted(self) -> bool:
-            adapter.http_sender = None
-            return True
-
-    adapter.http_sender = DetachingHttpHolder()  # type: ignore[assignment]
-
-    assert await adapter.send_action(message_action([], group_id=1)) is False
-    send.assert_not_awaited()
-
-
-@pytest.mark.unit
 async def test_app_send_action_propagates_onebot_business_rejection(app, temp_app_root):
     """Plugin callers can distinguish an acknowledged send from a OneBot rejection."""
-    adapter                       = attach_test_channel(app)
-    adapter.http_sender           = MagicMock()
-    adapter.http_sender.http_base = "http://localhost:5700"
-    # 符合发送契约的可信发送器：否则会在无发送器分支提前返回 False，业务拒绝路径根本没被执行。
-    adapter.http_sender.credentials_trusted     = True
-    adapter._runtime_onebot_credentials_trusted = True
-    adapter.http_sender.send_action = AsyncMock(return_value=False)
+    adapter = attach_test_channel(app)
+    adapter.http_sender = SimpleNamespace(send_action=AsyncMock(return_value=False))
 
     action = message_action([], group_id=1)
     context = app.plugin_context.build("test", temp_app_root, temp_app_root, {})
@@ -360,14 +305,10 @@ async def test_captured_receipt_waits_for_transport_failure():
 
 
 async def test_receipt_helper_does_not_count_core_partial_success_twice(temp_app_root):
-    callbacks           = []
-    app                 = XiaoQingApp(temp_app_root)
-    adapter             = attach_test_channel(app)
-    adapter.http_sender = SimpleNamespace(
-        http_base           = "http://onebot",
-        credentials_trusted = True,
-        send_action=AsyncMock(return_value=True),
-    )
+    callbacks = []
+    app       = XiaoQingApp(temp_app_root)
+    adapter   = attach_test_channel(app)
+    adapter.http_sender = SimpleNamespace(send_action=AsyncMock(return_value=True))
     receipt = DeliveryReceipt(
         expected_actions = 2,
         commit           = lambda: callbacks.append("commit"),
@@ -406,8 +347,7 @@ async def test_reply_commit_sees_every_message_id_of_a_split_reply(temp_app_root
         action[ACTION_RESULT_MESSAGE_ID_KEY] = next(next_id)
         return True
 
-    adapter.ws_client                     = MagicMock()
-    adapter.ws_client.credentials_trusted = True
+    adapter.ws_client = MagicMock()
     adapter.ws_client.connected = Mock(return_value=True)
     adapter.ws_client.send_action = AsyncMock(side_effect=send)
 
@@ -476,8 +416,6 @@ async def test_cancel_after_a_delivered_chunk_settles_the_split_reply_as_unknown
 async def test_cancelled_action_settles_known_transport_result(
     temp_app_root, monkeypatch, sample_server, transport, expected
 ):
-    from core.channels.onebot.transport import OneBotHttpSender, OneBotWsClient
-
     started  = asyncio.Event()
     outcomes = []
 
@@ -485,14 +423,13 @@ async def test_cancelled_action_settles_known_transport_result(
         started.set()
         await asyncio.Event().wait()
 
-    app                                         = XiaoQingApp(temp_app_root)
-    adapter                                     = attach_test_channel(app)
-    adapter._runtime_onebot_credentials_trusted = True
+    app     = XiaoQingApp(temp_app_root)
+    adapter = attach_test_channel(app)
     if transport == "http":
         monkeypatch.setattr("core.channels.onebot.transport.aiohttp_request_bounded", blocked)
         adapter.http_sender = OneBotHttpSender("http://example.invalid", "", MagicMock())
     elif transport.startswith("ws"):
-        client = OneBotWsClient("ws://example.invalid", "")
+        client = make_ws_client()
         socket = AsyncMock()
 
         async def send(frame):
@@ -583,7 +520,7 @@ async def test_http_delivery_keeps_the_code_out_of_logs(caplog):
 
 
 async def test_ws_delivery_keeps_the_code_out_of_logs_and_off_the_wire(caplog):
-    client            = OneBotWsClient("ws://localhost:3000", "")
+    client            = make_ws_client()
     client._ws        = AsyncMock()
     adapter           = _adapter()
     adapter.ws_client = client
@@ -610,9 +547,9 @@ async def test_inbound_broadcast_receives_the_action_without_the_marker():
         def has_active_ws_clients(self) -> bool:
             return True
 
-        async def broadcast(self, action: dict[str, Any]) -> BroadcastResult:
+        async def broadcast(self, action: dict[str, Any]) -> bool:
             broadcast.append(json.loads(json.dumps(action, ensure_ascii=False)))
-            return BroadcastResult(target_count=1, success_count=1)
+            return True
 
     adapter                 = _adapter()
     adapter.inbound_manager = _Inbound()

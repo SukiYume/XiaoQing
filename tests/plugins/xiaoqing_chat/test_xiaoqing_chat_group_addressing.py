@@ -264,11 +264,11 @@ async def _run_group_turn(mock_context, sample_group_event, text: str, entry: st
 
 
 async def test_handle_provider_list_mode_shows_the_fallback_chain(mock_context, sample_group_event):
-    from core.runtime.config import ConfigSnapshot
+    from core.runtime.config import freeze_config_mapping
     from plugins.xiaoqing_chat.commands import handle_provider
 
-    state = get_state()
-    mock_context.secrets = ConfigSnapshot(config={}, secrets={}).secrets
+    state                = get_state()
+    mock_context.secrets = freeze_config_mapping({})
     set_context_principal(mock_context, sample_group_event, group_role="admin")
 
     result = await handle_provider("", sample_group_event, mock_context)

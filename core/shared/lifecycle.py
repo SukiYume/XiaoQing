@@ -1,15 +1,14 @@
 """核心生命周期任务的取消与致命异常处理。
 
 应用、入站服务器和部分插件都需要在调用方被取消后继续完成自己拥有的回滚任务。本模块提供
-这组语义的共用部件。插件生命周期的致命异常由 ``exceptions.PluginLifecycleFatalError``
-承载（带插件名）。
+这组语义的共用部件。
 """
 
 from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, TypeVar, cast
@@ -106,6 +105,19 @@ async def await_owned_task(task: asyncio.Future[Any], cancellation: DeferredCanc
     return task.result()
 
 
+async def await_owned(awaitable: Awaitable[T]) -> T:
+    """等收尾工作做完，再传播期间收到的取消。"""
+
+    cancellation = DeferredCancellation()
+    try:
+        result = await await_owned_task(asyncio.ensure_future(awaitable), cancellation)
+    except BaseException as exc:
+        cancellation.raise_if_requested(cause=exc)
+        raise
+    cancellation.raise_if_requested()
+    return cast(T, result)
+
+
 async def to_thread_owned(function: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     """在线程中运行阻塞工作，调用方取消时仍等线程结束，再把取消传播出去。
 
@@ -113,15 +125,33 @@ async def to_thread_owned(function: Callable[..., T], /, *args: Any, **kwargs: A
     工作若在锁释放后才落地，会覆盖后来者的结果；这里让等待范围覆盖线程的真实生命周期。
     """
 
-    task         = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
-    cancellation = DeferredCancellation()
-    try:
-        result = await await_owned_task(task, cancellation)
-    except BaseException as exc:
-        cancellation.raise_if_requested(cause=exc)
-        raise
-    cancellation.raise_if_requested()
-    return cast(T, result)
+    return await await_owned(asyncio.to_thread(function, *args, **kwargs))
+
+
+class BackgroundTasks:
+    """登记一个对象启动的后台任务，关闭时一起取消并等它们结束。"""
+
+    def __init__(self) -> None:
+        self.closing                        = False
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    def spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any] | None:
+        """登记一个后台任务；关闭中不再接新任务。"""
+
+        if self.closing:
+            coro.close()
+            return None
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def close(self) -> None:
+        self.closing = True
+        pending      = tuple(self._tasks)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 # 按键互斥池：引用计数覆盖等待者和持有者，空闲锁按容量回收。

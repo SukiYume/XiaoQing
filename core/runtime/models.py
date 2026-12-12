@@ -93,10 +93,6 @@ CommandPermission = Literal["public", "bot_admin", "group_admin"]
 CommandEffect = Literal["read", "write", "send", "delete", "execute"]
 
 
-def _default_command_contexts() -> list[CommandContext]:
-    return ["private", "group"]
-
-
 _MAX_COMMAND_TOKEN_CHARS   = 64
 _MAX_COMMAND_TEXT_CHARS    = 2_000
 _MAX_COMMAND_EXAMPLE_CHARS = 5_000
@@ -105,47 +101,16 @@ _MAX_COMMAND_EXAMPLE_CHARS = 5_000
 def _validate_command_token(value: str, *, description: str) -> str:
     """校验用户可见的命令词；允许中文和连字符，但禁止层级分隔符与空白。"""
 
-    if type(value) is not str:
-        raise ValueError(f"{description} must be a string")
-    normalized = value.strip()
     if (
-        not normalized
-        or len(normalized) > _MAX_COMMAND_TOKEN_CHARS
-        or normalized != value
-        or "." in normalized
-        or any(character.isspace() or ord(character) < 32 for character in normalized)
+        not value
+        or len(value) > _MAX_COMMAND_TOKEN_CHARS
+        or "." in value
+        or any(character.isspace() or ord(character) < 32 for character in value)
     ):
         raise ValueError(
             f"{description} must be a non-empty token without dots, whitespace, or controls"
         )
-    return normalized
-
-
-def _validate_command_text(value: str, message: str) -> str:
-    """命令的 help / usage：必须是非空且不超长的字符串，返回去掉首尾空白的结果。"""
-
-    if type(value) is not str or not value.strip() or len(value) > _MAX_COMMAND_TEXT_CHARS:
-        raise ValueError(message)
-    return value.strip()
-
-
-def _validate_command_contexts(values: list[CommandContext]) -> list[CommandContext]:
-    """命令可用的场景：非空且不重复。"""
-
-    if not values or len(values) != len(set(values)):
-        raise ValueError("command contexts must be non-empty and unique")
-    return values
-
-
-def _validate_command_examples(values: list[str]) -> list[str]:
-    if any(
-        type(value) is not str or not value.strip() or len(value) > _MAX_COMMAND_EXAMPLE_CHARS
-        for value in values
-    ):
-        raise ValueError("command examples must be non-empty bounded strings")
-    if len(values) != len(set(values)):
-        raise ValueError("command examples must not contain duplicates")
-    return values
+    return value
 
 
 def _validate_command_children(
@@ -166,18 +131,14 @@ def _validate_command_children(
     return children
 
 
-class PluginCommandNodeManifest(BaseModel):
-    """一个可递归查询的用户命令节点，不包含处理器实现。"""
+class _CommandManifest(BaseModel):
+    """顶层命令和子命令共有的字段与校验。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    name   : str
-    aliases: list[str] = Field(default_factory=list, max_length=32)
-    help   : str
-    usage  : str
-    match  : Literal["prefix", "exact"] = "prefix"
-    # 省略时继承父命令；Core 发布目录时会展开为最终有效值。
-    permission: CommandPermission | None  = None
+    name: str
+    help: str
+    usage: str | None                     = None
     contexts: list[CommandContext] | None = None
     examples: list[str] = Field(default_factory=list, max_length=16)
     invalid_examples: list[str] = Field(default_factory=list, max_length=16)
@@ -189,31 +150,51 @@ class PluginCommandNodeManifest(BaseModel):
     def _validate_name(cls, value: str) -> str:
         return _validate_command_token(value, description="command name")
 
-    @field_validator("aliases")
-    @classmethod
-    def _validate_aliases(cls, values: list[str]) -> list[str]:
-        normalized = [
-            _validate_command_token(value, description="command alias") for value in values
-        ]
-        if len({value.casefold() for value in normalized}) != len(normalized):
-            raise ValueError("command aliases must not contain duplicates")
-        return normalized
-
     @field_validator("help", "usage")
     @classmethod
-    def _validate_required_text(cls, value: str) -> str:
-        return _validate_command_text(
-            value, "command help and usage must be non-empty bounded strings"
-        )
+    def _validate_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip() or len(value) > _MAX_COMMAND_TEXT_CHARS:
+            raise ValueError("command help and usage must be non-empty bounded strings")
+        return value.strip()
 
     @field_validator("contexts")
     @classmethod
     def _validate_contexts(cls, values: list[CommandContext] | None) -> list[CommandContext] | None:
-        return None if values is None else _validate_command_contexts(values)
+        if values is not None and (not values or len(values) != len(set(values))):
+            raise ValueError("command contexts must be non-empty and unique")
+        return values
 
-    _validate_examples = field_validator("examples", "invalid_examples")(_validate_command_examples)
+    @field_validator("examples", "invalid_examples")
+    @classmethod
+    def _validate_examples(cls, values: list[str]) -> list[str]:
+        if any(not value.strip() or len(value) > _MAX_COMMAND_EXAMPLE_CHARS for value in values):
+            raise ValueError("command examples must be non-empty bounded strings")
+        if len(values) != len(set(values)):
+            raise ValueError("command examples must not contain duplicates")
+        return values
 
     _validate_subcommands = field_validator("subcommands")(_validate_command_children)
+
+
+class PluginCommandNodeManifest(_CommandManifest):
+    """一个可递归查询的用户命令节点，不包含处理器实现。"""
+
+    aliases: list[str] = Field(default_factory=list, max_length=32)
+    usage  : str
+    match  : Literal["prefix", "exact"] = "prefix"
+    # 省略时继承父命令；Core 发布目录时会展开为最终有效值。
+    permission: CommandPermission | None = None
+
+    @field_validator("aliases")
+    @classmethod
+    def _validate_aliases(cls, values: list[str]) -> list[str]:
+        for value in values:
+            _validate_command_token(value, description="command alias")
+        if len({value.casefold() for value in values}) != len(values):
+            raise ValueError("command aliases must not contain duplicates")
+        return values
 
     @model_validator(mode="after")
     def _validate_own_aliases(self) -> "PluginCommandNodeManifest":
@@ -222,59 +203,23 @@ class PluginCommandNodeManifest(BaseModel):
         return self
 
 
-class PluginCommandManifest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name            : str
-    triggers        : list[str]
-    list_in_agent   : bool = Field(default=True, strict=True)
-    help            : str
-    priority        : int = 0
-    max_args_length : int | None = Field(default=None, gt=0, strict=True)
-    usage           : str | None        = None
-    permission      : CommandPermission = "public"
-    contexts        : list[CommandContext] = Field(default_factory=_default_command_contexts)
-    examples        : list[str] = Field(default_factory=list, max_length=16)
-    invalid_examples: list[str] = Field(default_factory=list, max_length=16)
-    effect          : CommandEffect | None = None
-    subcommands     : list[PluginCommandNodeManifest] = Field(default_factory=list, max_length=128)
-
-    @field_validator("name")
-    @classmethod
-    def _validate_name(cls, value: str) -> str:
-        return _validate_command_token(value, description="command name")
+class PluginCommandManifest(_CommandManifest):
+    triggers       : list[str]
+    list_in_agent  : bool = Field(default=True, strict=True)
+    priority       : int = 0
+    max_args_length: int | None = Field(default=None, gt=0, strict=True)
+    permission     : CommandPermission = "public"
+    contexts       : list[CommandContext] = Field(default_factory=lambda: ["private", "group"])
 
     @field_validator("triggers")
     @classmethod
     def _validate_triggers(cls, values: list[str]) -> list[str]:
-        normalized = [
-            _validate_command_token(value, description="command trigger") for value in values
-        ]
+        for value in values:
+            _validate_command_token(value, description="command trigger")
         # 顶层路由当前区分大小写；例如 qingssh 明确同时接受 ``ssh`` 与 ``SSH``。
-        if not normalized or len(set(normalized)) != len(normalized):
+        if not values or len(set(values)) != len(values):
             raise ValueError("command triggers must be non-empty and unique")
-        return normalized
-
-    @field_validator("contexts")
-    @classmethod
-    def _validate_contexts(cls, values: list[CommandContext]) -> list[CommandContext]:
-        return _validate_command_contexts(values)
-
-    @field_validator("help")
-    @classmethod
-    def _validate_help(cls, value: str) -> str:
-        return _validate_command_text(value, "command help must be a non-empty bounded string")
-
-    @field_validator("usage")
-    @classmethod
-    def _validate_usage(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return _validate_command_text(value, "command usage must be a non-empty bounded string")
-
-    _validate_examples = field_validator("examples", "invalid_examples")(_validate_command_examples)
-
-    _validate_subcommands = field_validator("subcommands")(_validate_command_children)
+        return values
 
 
 class PluginScheduleManifest(BaseModel):

@@ -1,17 +1,23 @@
 """XiaoQing 主应用：组装配置、插件、调度、会话与通道收发链路。
 
-生命周期、插件上下文、通道收发与定时调度分别由四个模块承担。"""
+生命周期、插件上下文、通道收发与定时调度分别由四个模块承担。
+"""
 
 import asyncio
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import aiohttp
 
 from core.app.config import ConfigManager
+from core.app.delivery import AppDeliveryMixin
+from core.app.lifecycle import AppLifecycleMixin, AppLifecycleState
+from core.app.plugin_context import PluginContextFactory
+from core.app.scheduling import AppSchedulingMixin, ScheduledSettlements
 from core.channels.base import ChannelRuntime
+from core.channels.registry import ChannelManager, ChannelRegistration
 from core.runtime.dispatcher import Dispatcher
 from core.runtime.identity import AppIdentityService, IdentityRegistry
 from core.runtime.plugin_manager import PluginManager
@@ -28,15 +34,8 @@ from core.shared.constants import (
     DEFAULT_SESSION_TIMEOUT_SEC,
 )
 from core.shared.exceptions import ConfigLoadError
-from core.shared.lifecycle import ApplicationLifecycleFatalError
-from core.shared.lifecycle import LazyAsyncLock as _LazyAsyncLock
+from core.shared.lifecycle import ApplicationLifecycleFatalError, LazyAsyncLock
 from core.shared.log import LoggingSettings, MetricsCollector, setup_logging
-
-from ..channels.registry import ChannelManager, ChannelRegistration
-from .delivery import AppDeliveryMixin
-from .lifecycle import AppLifecycleMixin, _AppLifecycleState
-from .plugin_context import PluginContextFactory
-from .scheduling import AppSchedulingMixin, ScheduledSettlements
 
 logger = logging.getLogger(__name__)
 
@@ -70,9 +69,8 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         )
         initial_snapshot = self.config_manager.snapshot()
         config           = initial_snapshot.config
-        config_status    = initial_snapshot.config_status
-        if config_status is not ConfigSourceStatus.VALID:
-            raise ConfigLoadError(f"config.json is {config_status.value}")
+        if initial_snapshot.config_status is not ConfigSourceStatus.VALID:
+            raise ConfigLoadError(f"config.json is {initial_snapshot.config_status.value}")
         data_root = root / config.get("data_root", "data")
         data_root.mkdir(parents=True, exist_ok=True)
         marker = data_root / ".address-format"
@@ -138,24 +136,20 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
             self.metrics,
         )
 
-        self._session_cleanup_task: asyncio.Task[None] | None = None
-        secrets                                               = (
-            initial_snapshot.secrets
-            if initial_snapshot.secrets_status is ConfigSourceStatus.VALID
-            else {}
-        )
         for alias in links:
             if self.user_schedules.entries(alias):
                 raise ConfigLoadError(
                     "identity_links 副账号已有日程，请先移除映射并用 /link 合并。"
                 )
-        self.identity_service.load_admins(secrets)
-        self._shutdown_task: asyncio.Task[None] | None = None
-        self._lifecycle_lock                           = _LazyAsyncLock()
-        self._lifecycle_state                          = _AppLifecycleState.NEW
-        self._stopping                                 = False
-        self._background_task_stop_timeout_seconds     = 5.0
-        self._last_shutdown_errors: tuple[str, ...]    = ()
+        self.identity_service.load_admins(initial_snapshot.secrets)
+
+        self._session_cleanup_task: asyncio.Task[None] | None = None
+        self._shutdown_task: asyncio.Task[None] | None        = None
+        self._lifecycle_lock                                  = LazyAsyncLock()
+        self._lifecycle_state                                 = AppLifecycleState.NEW
+        self._stopping                                        = False
+        self._background_task_stop_timeout_seconds            = 5.0
+        self._last_shutdown_errors: tuple[str, ...]           = ()
 
         # 注册回调
         self.scheduled_settlements        = ScheduledSettlements(self.plugin_manager.data_root)
@@ -202,8 +196,4 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
 
     @property
     def config(self) -> Mapping[str, Any]:
-        return cast(Mapping[str, Any], self.config_manager.config)
-
-    @property
-    def secrets(self) -> Mapping[str, Any]:
-        return cast(Mapping[str, Any], self.config_manager.secrets)
+        return self.config_manager.config
