@@ -35,7 +35,7 @@ from core.shared.constants import (
 )
 from core.shared.exceptions import ConfigLoadError
 from core.shared.lifecycle import ApplicationLifecycleFatalError, LazyAsyncLock
-from core.shared.log import LoggingSettings, MetricsCollector, setup_logging
+from core.shared.log import LogEvent, LoggingSettings, MetricsCollector, setup_logging
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,9 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         # 装成 wheel 后由入口传入安装位置。
         self.root: Path = root
         if (root / ".address-migration.lock").exists():
+            logger.critical(
+                LogEvent("startup.refused", reason_code="address_migration_in_progress")
+            )
             raise ConfigLoadError("address migration is in progress")
 
         # 加载配置。首次读取没有可沿用的有效配置：缺失、损坏、读不了都不启动，
@@ -77,6 +80,7 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         if not any(data_root.iterdir()):
             marker.write_text("1\n", encoding="utf-8")
         if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != "1":
+            logger.critical(LogEvent("startup.refused", reason_code="address_migration_required"))
             raise ConfigLoadError(
                 "unsupported data address format, run scripts/migrate_addresses.py offline"
             )
@@ -138,6 +142,9 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
 
         for alias in links:
             if self.user_schedules.entries(alias):
+                logger.critical(
+                    LogEvent("startup.refused", reason_code="linked_alias_has_schedules")
+                )
                 raise ConfigLoadError(
                     "identity_links 副账号已有日程，请先移除映射并用 /link 合并。"
                 )
