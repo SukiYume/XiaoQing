@@ -1,4 +1,4 @@
-"""QingPet 数据库的组合入口：连接生命周期、迁移前备份和初始化。"""
+"""QingPet 数据库的组合入口：连接生命周期和初始化。"""
 
 import logging
 import sqlite3

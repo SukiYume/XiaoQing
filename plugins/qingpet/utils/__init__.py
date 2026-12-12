@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 
 def utc_now() -> datetime:
-    """返回不受主机时区影响、兼容旧列的无时区 UTC 时间。"""
+    """返回不受主机时区影响的无时区 UTC 时间，数据库的时间列都存这种形式。"""
     return datetime.now(UTC).replace(tzinfo=None)
 
 
@@ -18,7 +18,7 @@ def _business_time(value: datetime | None = None) -> datetime:
 
 
 def business_date(value: datetime | None = None) -> str:
-    """返回上海业务日期；兼容数据库中保存的无时区 UTC 时间。"""
+    """返回上海业务日期；无时区的值按 UTC 解释。"""
     return _business_time(value).date().isoformat()
 
 

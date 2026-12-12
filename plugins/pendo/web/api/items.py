@@ -8,7 +8,6 @@ from typing import Annotated, Any, Final
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictInt
 
-from ...models.item import get_item_type_value
 from ...services.db import Database
 from ...utils.identifiers import public_id
 from ...utils.time_utils import TimezoneHelper, now_in_timezone
@@ -233,21 +232,9 @@ class ItemUpdate(_ItemPayload):
 def _collect_note_reference_ids(payload: dict[str, Any]) -> list[str]:
     """按首次出现顺序合并笔记引用对象和关联 ID。"""
 
-    ids : list[str] = []
-    seen: set[str]  = set()
-    for ref in payload.get("references") or []:
-        if not isinstance(ref, dict):
-            continue
-        ref_id = str(ref.get("id") or "").strip()
-        if ref_id and ref_id not in seen:
-            seen.add(ref_id)
-            ids.append(ref_id)
-    for raw_id in payload.get("related_items") or []:
-        ref_id = str(raw_id or "").strip()
-        if ref_id and ref_id not in seen:
-            seen.add(ref_id)
-            ids.append(ref_id)
-    return ids
+    return list(
+        dict.fromkeys([*(ref["id"] for ref in payload["references"]), *payload["related_items"]])
+    )
 
 
 def _resolve_note_reference_payload(
@@ -278,13 +265,12 @@ def _resolve_note_reference_payload(
     references: list[dict[str, str]] = []
     for ref_id in canonical_ids:
         target = targets[ref_id]
-        item_type = get_item_type_value(getattr(target, "type", None), default="item")
         references.append(
             {
                 "kind" : "item",
                 "id"   : ref_id,
-                "type" : item_type,
-                "title": getattr(target, "title", "") or "无标题",
+                "type" : target.type.value,
+                "title": target.title or "无标题",
             }
         )
 
@@ -461,17 +447,10 @@ def _resolve_note_reference_update(
     if set(_collect_note_reference_ids(reference_payload)) == set(
         _collect_note_reference_ids(current)
     ):
-        references                         = current.get("references")
-        reference_payload["references"]    = references if isinstance(references, list) else []
-        related_items                      = current.get("related_items")
-        reference_payload["related_items"] = (
-            related_items
-            if isinstance(related_items, list)
-            else _collect_note_reference_ids({"references": reference_payload["references"]})
-        )
+        reference_payload = {field: current[field] for field in ("references", "related_items")}
     else:
         reference_payload = _resolve_note_reference_payload(db, owner_id, reference_payload)
-    if str(current.get("id") or "") in _collect_note_reference_ids(reference_payload):
+    if current["id"] in _collect_note_reference_ids(reference_payload):
         raise ValueError("笔记关联目标需要选择其他条目")
     normalized["references"]    = reference_payload["references"]
     normalized["related_items"] = reference_payload["related_items"]
@@ -503,25 +482,6 @@ def _normalize_update_payload(
         _resolve_note_reference_update(db, owner_id, current, updates, requested_fields, normalized)
     fields_to_apply = requested_fields | _dependent_update_fields(item_type, requested_fields)
     return {field: normalized[field] for field in fields_to_apply if field in normalized}
-
-
-def _build_update_operation_log(
-    owner_id: str, item_type: str, current: dict[str, Any], updates: dict[str, Any]
-) -> dict[str, Any]:
-    """为所有用户编辑记录前后值，数据库事务补齐实际版本。"""
-
-    edited = {field: value for field, value in updates.items() if field != "last_viewed"}
-    if not edited:
-        return {"user_id": owner_id, "action": "update", "item_type": item_type}
-    return {
-        "user_id"  : owner_id,
-        "action"   : f"edit_{item_type}",
-        "item_type": item_type,
-        "details"  : {
-            "updates"   : edited,
-            "old_values": {field: current.get(field) for field in edited if field in current},
-        },
-    }
 
 
 @router.get("/items/aggregate")
@@ -567,25 +527,13 @@ def aggregate_items(
         filters["ledger_category"] = category
     filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date))
 
-    currency = normalize_currency_query(currency) or "CNY"
-    summary = db.aggregate_item_amounts(owner_id, filters, currency=currency)
-    amounts: dict[str, int] = dict.fromkeys(LEDGER_TRANSACTION_TYPES, 0)
-    count                   = 0
-    for kind, (amount_cents, item_count) in summary.items():
-        if kind in amounts:
-            amounts[kind] = amount_cents
-        count += item_count
+    currency    = normalize_currency_query(currency) or "CNY"
+    by_currency = db.aggregate_ledger_by_currency(owner_id, filters)
+    empty       = dict.fromkeys(("income", "expense", "transfer", "balance", "count"), 0)
+    totals      = by_currency.get(currency, empty)
     return {
-        "ok"  : True,
-        "data": {
-            "currency"   : currency,
-            "by_currency": db.aggregate_ledger_by_currency(owner_id, filters),
-            "income"     : amounts["income"] / 100,
-            "expense"    : amounts["expense"] / 100,
-            "transfer"   : amounts["transfer"] / 100,
-            "balance"    : (amounts["income"] - amounts["expense"]) / 100,
-            "count"      : count,
-        },
+        "ok"     : True,
+        "data"   : {"currency": currency, "by_currency": by_currency, **totals},
         "message": "",
     }
 
@@ -598,22 +546,16 @@ def list_categories(
 ) -> dict[str, object]:
     """返回当前所有者指定类型的非空去重分类。"""
 
-    item_type      = normalize_item_type_query(type)
-    conn           = db.get_connection()
-    category_field = _resolve_category_field(item_type)
-    where          = [
-        "owner_id = ?",
-        "deleted = 0",
-        f"{category_field} IS NOT NULL",
-        f"TRIM({category_field}) != ''",
-    ]
+    item_type         = normalize_item_type_query(type)
+    conn              = db.get_connection()
+    category_field    = _resolve_category_field(item_type)
+    where             = ["owner_id = ?", "deleted = 0"]
     params: list[Any] = [owner_id]
     if item_type:
         where.append("type = ?")
         params.append(item_type)
     rows = conn.execute(
-        f"SELECT DISTINCT TRIM({category_field}) AS category "
-        f"FROM items WHERE {' AND '.join(where)} ORDER BY category",
+        f"SELECT DISTINCT {category_field} FROM items WHERE {' AND '.join(where)} ORDER BY {category_field}",
         params,
     ).fetchall()
     categories = [str(row[0]) for row in rows]
@@ -629,20 +571,16 @@ def list_ledger_accounts(
     conn = db.get_connection()
     rows = conn.execute(
         """
-        SELECT TRIM(account_name) AS account FROM items
+        SELECT account_name AS account FROM items
         WHERE owner_id = ? AND type = 'ledger' AND deleted = 0
-          AND account_name IS NOT NULL AND TRIM(account_name) != ''
         UNION
-        SELECT TRIM(counter_account_name) AS account FROM items
-        WHERE owner_id = ? AND type = 'ledger' AND deleted = 0
-          AND counter_account_name IS NOT NULL AND TRIM(counter_account_name) != ''
+        SELECT counter_account_name AS account FROM items
+        WHERE owner_id = ? AND type = 'ledger' AND deleted = 0 AND counter_account_name != ''
         ORDER BY account
         """,
         (owner_id, owner_id),
     ).fetchall()
-    accounts = [str(row[0]) for row in rows if row[0]]
-    if not accounts:
-        accounts = ["现金"]
+    accounts = [str(row[0]) for row in rows] or ["现金"]
     return {"ok": True, "data": {"accounts": accounts}, "message": ""}
 
 
@@ -876,7 +814,7 @@ def update_item(
     if not requested_fields:
         raise HTTPException(status_code=422, detail="No fields to update")
 
-    item_type = get_item_type_value(getattr(item, "type", None), default="")
+    item_type      = item.type.value
     allowed_fields = MUTABLE_FIELDS_BY_TYPE[item_type]
     invalid_fields = requested_fields - allowed_fields
     if invalid_fields:
@@ -893,8 +831,8 @@ def update_item(
     }.get(item_type, set())
     if form_fields and form_fields <= requested_fields and body.version is None:
         raise HTTPException(status_code=422, detail="Full item edits require version")
-    current         = {str(key): value for key, value in item.to_dict().items()}
-    current_version = int(current.get("version") or 0)
+    current         = item.to_dict()
+    current_version = item.version
     if body.version is not None and body.version != current_version:
         raise HTTPException(
             status_code=409, detail="Item changed by another request; refresh and retry"
@@ -915,7 +853,8 @@ def update_item(
             "message": "无变化",
         }
 
-    operation_log = _build_update_operation_log(owner_id, item_type, current, updates)
+    # 前后值和版本由 update_item 在写事务中记录；只更新查看时间的请求不进入撤销。
+    action = "update" if updates.keys() == {"last_viewed"} else f"edit_{item_type}"
 
     try:
         success = db.update_item(
@@ -924,7 +863,7 @@ def update_item(
             owner_id         = owner_id,
             expected_version = current_version,
             item_type        = item_type,
-            operation_log    = operation_log,
+            operation_log    = {"user_id": owner_id, "action": action, "item_type": item_type},
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -950,7 +889,7 @@ def delete_item(
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
 
-    item_type = get_item_type_value(getattr(item, "type", None), default="")
+    item_type = item.type.value
     if item_type == "event":
         success = db.delete_event_instance(item_id, owner_id) is not None
     else:

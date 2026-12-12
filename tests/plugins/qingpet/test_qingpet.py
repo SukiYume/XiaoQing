@@ -9,8 +9,8 @@ from core.sdk.message import PluginRequest
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database_types import MinigameOutcome
-from plugins.qingpet.services.economy_service import EconomyService
-from plugins.qingpet.services.item_service import ItemService
+from plugins.qingpet.services.economy_service import format_group_stats
+from plugins.qingpet.services.item_service import buy_item
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
@@ -23,9 +23,11 @@ def test_group_economy_stats_detect_unledgered_balance_drift(qingpet_db):
     pet_service  = PetService(qingpet_db)
     user_service.get_or_create_user("ledger-user", 123456)
     pet_service.adopt_pet("ledger-user", 123456, "账本宠")
-    service = EconomyService(qingpet_db)
 
-    baseline   = service.get_group_stats(123456)
+    def stats():
+        return qingpet_db.get_group_economy_snapshot(123456)
+
+    _, baseline = stats()
     settlement = qingpet_db.settle_minigame_atomic(
         "ledger-user",
         123456,
@@ -34,44 +36,38 @@ def test_group_economy_stats_detect_unledgered_balance_drift(qingpet_db):
         cooldown_seconds = 0,
         outcome_factory=lambda _pet, _opponent: MinigameOutcome(requested_coins=25),
     )
-    consistent = service.get_group_stats(123456)
-    user       = qingpet_db.get_user("ledger-user", 123456)
+    credited, consistent = stats()
+    user = qingpet_db.get_user("ledger-user", 123456)
     user.coins -= 10
     assert qingpet_db.update_user(user) is True
-    after_user_update = service.get_group_stats(123456)
+    spent, after_user_update = stats()
     bought_item, _ = qingpet_db.purchase_item_atomic("ledger-user", 123456, "apple", 1, 5)
-    after_item_purchase = service.get_group_stats(123456)
+    fed, after_item_purchase = stats()
     bought_dress, _ = qingpet_db.purchase_dress_atomic(
         "ledger-user", 123456, "red_hat", "coins", 50
     )
-    after_dress_purchase = service.get_group_stats(123456)
-    connection           = qingpet_db._get_connection()
+    dressed, after_dress_purchase = stats()
+    connection = qingpet_db._get_connection()
     connection.execute(
         "UPDATE users SET coins = coins + 7 WHERE user_id = ? AND group_id = ?",
         ("ledger-user", 123456),
     )
     connection.commit()
-    mismatched = service.get_group_stats(123456)
+    drifted, mismatched = stats()
 
-    assert baseline["ledger_status"] == "baseline_created"
-    assert settlement.success is True
-    assert settlement.coin_grant == 25
-    assert consistent["total_coins"] == 125
-    assert consistent["ledger_status"] == "consistent"
-    assert consistent["ledger_difference"] == 0
-    assert after_user_update["total_coins"] == 115
-    assert after_user_update["ledger_consistent"] is True
+    assert baseline.status == "baseline_created"
+    assert settlement.success is True and settlement.coin_grant == 25
+    assert credited.total_coins == 125
+    assert (consistent.status, consistent.difference) == ("consistent", 0)
+    assert spent.total_coins == 115 and after_user_update.consistent
     assert bought_item is True
-    assert after_item_purchase["total_coins"] == 110
-    assert after_item_purchase["ledger_consistent"] is True
+    assert fed.total_coins == 110 and after_item_purchase.consistent
     assert bought_dress is True
-    assert after_dress_purchase["total_coins"] == 60
-    assert after_dress_purchase["ledger_consistent"] is True
-    assert mismatched["total_coins"] == 67
-    assert mismatched["ledger_expected_coins"] == 60
-    assert mismatched["ledger_difference"] == 7
-    assert mismatched["ledger_consistent"] is False
-    assert "⚠️ 金币账本" in service.format_stats(123456)
+    assert dressed.total_coins == 60 and after_dress_purchase.consistent
+    assert drifted.total_coins == 67
+    assert (mismatched.expected_balance, mismatched.difference) == (60, 7)
+    assert mismatched.consistent is False
+    assert "+7" in format_group_stats(qingpet_db, 123456)
 
 
 def test_pet_feed(qingpet_db):
@@ -81,22 +77,18 @@ def test_pet_feed(qingpet_db):
     pet_service = PetService(qingpet_db)
     pet_service.adopt_pet("test_user", 123456, "小白")
 
-    pet = qingpet_db.get_pet("test_user", 123456)
-    success, _message, coins = pet_service.feed_pet(pet, user, "apple")
-    assert success
-    assert coins > 0
+    pet    = qingpet_db.get_pet("test_user", 123456)
+    before = user.coins
+    assert pet_service.feed_pet(pet, user, "apple")[0]
+    assert user.coins > before
 
 
-def test_item_service(qingpet_db):
-    item_service = ItemService(qingpet_db)
-    user_service = UserService(qingpet_db)
-    _user        = user_service.get_or_create_user("test_user", 123456)
+def test_bought_items_arrive_in_the_backpack(qingpet_db):
+    UserService(qingpet_db).get_or_create_user("test_user", 123456)
 
-    success, _message = item_service.buy_item("test_user", 123456, "apple", 5)
-    assert success
+    assert buy_item(qingpet_db, "test_user", 123456, "apple", 5)[0]
 
-    inventory = item_service.get_inventory("test_user", 123456)
-    assert inventory.get_item_count("apple") == 5
+    assert qingpet_db.get_or_create_inventory("test_user", 123456).items == {"apple": 5}
 
 
 def test_social_visit(qingpet_db):
@@ -161,23 +153,20 @@ def test_admin_reset_clears_pet_cooldowns_and_social_cooldowns(qingpet_db):
 def test_resolve_pet_for_self_command_rejects_disabled_group_in_private(qingpet_db):
     from plugins.qingpet.commands.basic_commands import resolve_pet_for_self_command
 
-    user_service = UserService(qingpet_db)
-    user_service.get_or_create_user("test_user", qingpet_db.group_key("qq", 123456))
-    pet_service = PetService(qingpet_db)
-    pet_service.adopt_pet("test_user", qingpet_db.group_key("qq", 123456), "小白")
+    group = qingpet_db.group_key("qq", 123456)
+    UserService(qingpet_db).get_or_create_user("test_user", group)
+    PetService(qingpet_db).adopt_pet("test_user", group, "小白")
 
-    assert (
-        qingpet_db.update_group_config_field(qingpet_db.group_key("qq", 123456), "enabled", False)
-        is True
-    )
+    def resolve():
+        return resolve_pet_for_self_command(qingpet_db, "test_user", 0, "123456 苹果", "喂食")
 
-    pet, resolved_group_id, _, err = resolve_pet_for_self_command(
-        qingpet_db, "test_user", 0, "123456", "状态"
-    )
+    assert qingpet_db.update_group_config_field(group, "enabled", False) is True
+    assert isinstance(resolve(), str)
 
-    assert pet is None
-    assert resolved_group_id == qingpet_db.group_key("qq", 123456)
-    assert "尚未启用" in err
+    # 同一条命令只在群重新开启后才选中宠物，并去掉参数里的群号。
+    assert qingpet_db.update_group_config_field(group, "enabled", True) is True
+    pet, resolved_group, rest = resolve()
+    assert (pet.name, resolved_group, rest) == ("小白", group, "苹果")
 
 
 def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monkeypatch):
@@ -196,8 +185,7 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
         assert PetService(db).adopt_pet(actor, group, actor)[0]
     outsider = users.get_or_create_user("first", group + 1)
     assert db.purchase_item_atomic("seller", group, "apple", 6, 0)[0]
-    economy = EconomyService(db)
-    assert economy.get_group_stats(group)["ledger_status"] == "baseline_created"
+    assert db.get_group_economy_snapshot(group)[1].status == "baseline_created"
 
     def list_apples():
         assert db.create_trade_listing_atomic("seller", group, "apple", 3, 90, 1, 5)
@@ -226,7 +214,7 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
         if won:
             assert receipt["tax"] == 4
         assert db.get_user(name, group).coins == (10 if won else 100)
-        assert db.get_or_create_inventory(name, group).get_item_count("apple") == (3 if won else 0)
+        assert db.get_or_create_inventory(name, group).items == ({"apple": 3} if won else {})
 
     expiring = list_apples()
     now += timedelta(hours=1)
@@ -240,31 +228,12 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
     assert db.get_or_create_inventory("seller", group).items == {"apple": 3}
     assert db.get_user("seller", group).coins == 186
     assert db.get_active_listings(group) == []
-    stats = economy.get_group_stats(group)
-    assert stats["total_coins"] == 296 and stats["ledger_consistent"]
+    stats, reconciliation = db.get_group_economy_snapshot(group)
+    assert stats.total_coins == 296 and reconciliation.consistent
     ledger = db._get_connection().execute(
         "SELECT delta FROM asset_ledger WHERE reference_id=?", (f"trade-expire:{expiring}",)
     )
     assert [row[0] for row in ledger] == [3]
-
-
-def test_offline_snapshot_includes_committed_wal(tmp_path):
-    from scripts.migrate_addresses import snapshot
-
-    rel  = "qingpet/qingpet/qingpet.db"
-    root = tmp_path / "data"
-    path = root / rel
-    path.parent.mkdir(parents=True)
-    with closing(sqlite3.connect(path)) as source:
-        source.execute("PRAGMA journal_mode=WAL")
-        source.execute("CREATE TABLE review_marker(value INTEGER)")
-        source.commit()
-        source.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        source.execute("INSERT INTO review_marker VALUES (42)")
-        source.commit()
-        copied = snapshot({"data": root}, tmp_path / "stage")
-        with closing(sqlite3.connect(copied["data"] / rel)) as backup:
-            assert backup.execute("SELECT value FROM review_marker").fetchall() == [(42,)]
 
 
 def test_qingpet_day_boundary_is_shanghai(monkeypatch):

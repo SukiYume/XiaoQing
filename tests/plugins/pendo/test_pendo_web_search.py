@@ -133,19 +133,17 @@ def test_search_route_pages_results_and_preserves_total(db):
     assert {page[0]["id"] for page in pages} == {f"search-page-{i}" for i in range(3)}
 
 
-def test_event_collection_category_search_trims_legacy_values_and_keeps_total_aligned(
-    db,
-):
-    """旧集合分类的首尾空格不能造成搜索总数有值但当前页为空。"""
+def test_event_collection_category_search_ignores_surrounding_spaces(db):
+    """集合分类写入和搜索时都去掉首尾空格，总数与当前页一致。"""
 
-    owner_id      = "owner-search-legacy-category"
+    owner_id      = "owner-search-category"
     collection_id = db.create_event_collection(
         {
-            "id"      : "legacy-category-collection",
+            "id"      : "category-collection",
             "owner_id": owner_id,
             "kind"    : "multi_node",
-            "title"   : "旧分类会议",
-            "category": "学术",
+            "title"   : "分类会议",
+            "category": " 学术 ",
         }
     )
     insert_item(
@@ -153,26 +151,22 @@ def test_event_collection_category_search_trims_legacy_values_and_keeps_total_al
         owner_id,
         "event",
         "子节点标题",
-        id                    = "legacy-category-event",
+        id                    = "category-event",
         category              = "其他",
         start_time            = "2030-10-01T09:00:00",
         event_collection_id   = collection_id,
         event_collection_kind = "multi_node",
         event_role            = "multi_node_child",
     )
-    with db.get_connection():
-        db.get_connection().execute(
-            "UPDATE event_collections SET category = ' 学术 ' WHERE id = ?", (collection_id,)
-        )
 
     response = search_api.search_items(
-        q="旧分类会议", item_type="event", category=" 学术 ", owner_id=owner_id, db=db
+        q="分类会议", item_type="event", category=" 学术 ", owner_id=owner_id, db=db
     )
     data = response["data"]
     rows = data["items"]
 
     assert data["total"] == 1
-    assert [row["id"] for row in rows] == ["legacy-category-event"]
+    assert [row["id"] for row in rows] == ["category-event"]
 
 
 def test_database_search_preserves_fts_rank_before_newer_like_only_rows(db):

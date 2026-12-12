@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date, datetime, timedelta, tzinfo
-from typing import Any, cast
+from datetime import date, timedelta, tzinfo
+from typing import Any
 
 from ...models.item import DiaryItem, ItemType
 from ...services.db import Database
 from ...utils.identifiers import public_id
-from ...utils.time_utils import TimezoneHelper, iso_week_key, month_bounds, now_in_timezone
-from ..utils import parse_iso_date
-
-_ALLOWED_CADENCE_GRANULARITIES = frozenset({"day", "week", "month", "year", "auto"})
+from ...utils.time_utils import TimezoneHelper, iso_week_key, month_bounds
+from ..utils import bucket_granularity, parse_day_range, resolve_today
 
 
 def _resolve_period(
@@ -24,21 +22,11 @@ def _resolve_period(
     """把自然月或显式日期范围归一为闭区间。"""
 
     if start_date is not None or end_date is not None:
-        start = parse_iso_date(start_date)
-        end   = parse_iso_date(end_date)
-        if start is None or end is None:
-            raise ValueError("start_date and end_date must be valid YYYY-MM-DD strings")
-        if start > end:
-            raise ValueError("start_date must not be after end_date")
-        return start, end
+        return parse_day_range(start_date, end_date)
 
     if year is None or month is None:
         raise ValueError("year and month are required when start_date/end_date are not provided")
-    try:
-        start = date(year, month, 1)
-    except ValueError as exc:
-        raise ValueError("year and month must form a valid calendar month") from exc
-    return start, month_bounds(start)[1]
+    return month_bounds(date(year, month, 1))
 
 
 def _load_diary_days(db: Database, owner_id: str) -> set[date]:
@@ -48,35 +36,23 @@ def _load_diary_days(db: Database, owner_id: str) -> set[date]:
         """
         SELECT DISTINCT diary_date
         FROM items
-        WHERE owner_id = ? AND type = ? AND deleted = 0 AND diary_date IS NOT NULL
+        WHERE owner_id = ? AND type = 'diary' AND deleted = 0 AND diary_date IS NOT NULL
         """,
-        (owner_id, ItemType.DIARY.value),
+        (owner_id,),
     )
-    days: set[date] = set()
-    for row in rows:
-        value  = row[0]
-        parsed = parse_iso_date(value if isinstance(value, str) else None)
-        if parsed is not None:
-            days.add(parsed)
-    return days
+    return {date.fromisoformat(row[0]) for row in rows}
 
 
 def _entry_sort_key(item: DiaryItem) -> str:
-    """优先按日记发生时间排序，旧数据再回退到通用时间字段。"""
+    """优先按日记发生时间排序，没有填写时按创建时间。"""
 
-    return item.entry_time or item.created_at or item.updated_at or item.diary_date or ""
+    return item.entry_time or item.created_at
 
 
 def _entry_label(item: DiaryItem, user_timezone: tzinfo) -> str:
-    """提取列表使用的 HH:MM 标签；没有具体时间的条目标记为全天。"""
+    """提取列表使用的 HH:MM 标签。"""
 
-    raw = _entry_sort_key(item)
-    if len(raw) < 16 or raw[10] not in {"T", " "}:
-        return "全天"
-    try:
-        return cast(datetime, TimezoneHelper.parse(raw, user_timezone)).strftime("%H:%M")
-    except (OverflowError, TypeError, ValueError):
-        return "全天"
+    return TimezoneHelper.parse(_entry_sort_key(item), user_timezone).strftime("%H:%M")
 
 
 def _current_streak(days: set[date], today: date) -> int:
@@ -103,25 +79,6 @@ def _longest_streak(days: set[date]) -> int:
     return longest
 
 
-def _resolve_cadence_granularity(start: date, end: date, granularity: str) -> str:
-    """校验粒度，并为自动模式选择不会过密的时间桶。"""
-
-    if granularity not in _ALLOWED_CADENCE_GRANULARITIES:
-        allowed = ", ".join(sorted(_ALLOWED_CADENCE_GRANULARITIES))
-        raise ValueError(f"cadence_granularity must be one of: {allowed}")
-    if granularity != "auto":
-        return granularity
-
-    span_days = (end - start).days + 1
-    if start.year != end.year:
-        return "year"
-    if span_days > 62:
-        return "month"
-    if span_days > 7:
-        return "week"
-    return "day"
-
-
 def _build_cadence(
     start: date,
     end: date,
@@ -131,7 +88,9 @@ def _build_cadence(
 ) -> tuple[str, list[dict[str, Any]]]:
     """按指定粒度补齐范围内的空桶并汇总篇数和字数。"""
 
-    resolved = _resolve_cadence_granularity(start, end, cadence_granularity)
+    resolved = (
+        bucket_granularity(start, end) if cadence_granularity == "auto" else cadence_granularity
+    )
     buckets: dict[str, dict[str, Any]] = {}
 
     for offset in range((end - start).days + 1):
@@ -182,13 +141,7 @@ def build_diary_overview(
     """生成指定自然月或显式日期范围的日记概览。"""
 
     start, end = _resolve_period(year=year, month=month, start_date=start_date, end_date=end_date)
-    if today is None:
-        today_day = now_in_timezone(owner_id, db).date()
-    else:
-        parsed_today = parse_iso_date(today)
-        if parsed_today is None:
-            raise ValueError("today must be a valid YYYY-MM-DD string")
-        today_day = parsed_today
+    today_day = resolve_today(db, owner_id, today)
 
     window_items: list[DiaryItem] = []
     if summary_only:
@@ -208,15 +161,12 @@ def build_diary_overview(
             reverse = True,
         )
         entries = ((str(item.diary_date), item.content) for item in window_items)
-    day_counts : Counter[str] = Counter()
-    day_words  : Counter[str] = Counter()
-    period_days: set[date]    = set()
+    day_counts: Counter[str] = Counter()
+    day_words : Counter[str] = Counter()
     for key, content in entries:
-        day = parse_iso_date(key)
-        if day is not None:
-            period_days.add(day)
-            day_counts[key] += 1
-            day_words[key] += len(content.strip())
+        day_counts[key] += 1
+        day_words[key] += len(content.strip())
+    period_days = {date.fromisoformat(key) for key in day_counts}
     entry_count, total_words = sum(day_counts.values()), sum(day_words.values())
 
     all_days              = _load_diary_days(db, owner_id)

@@ -1,10 +1,9 @@
-"""Web、撤销、索引和数据库迁移。"""
+"""撤销、审计与集合标题。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -13,47 +12,8 @@ import pytest
 from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.handlers.task import TaskHandler
-from plugins.pendo.services.db import Database
 from plugins.pendo.utils import time_utils
-from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item
-
-
-def test_existing_operation_logs_are_migrated_without_losing_rows(tmp_path):
-    db_path = tmp_path / "pendo-operation-migration.db"
-    conn    = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        CREATE TABLE operation_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT NOT NULL,
-            action TEXT NOT NULL,
-            item_type TEXT,
-            item_id TEXT,
-            details TEXT,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO operation_logs
-            (user_id, action, item_type, item_id, details, created_at)
-        VALUES ('legacy-owner', 'edit_note', 'note', 'legacy-note', '{}', '2030-01-01')
-        """
-    )
-    conn.commit()
-    conn.close()
-
-    db = Database(str(db_path))
-    try:
-        row = (
-            db.get_connection()
-            .execute("SELECT user_id, action, undone_at, undo_log_id FROM operation_logs")
-            .fetchone()
-        )
-        assert tuple(row) == ("legacy-owner", "edit_note", None, None)
-    finally:
-        db.cleanup()
+from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item, pendo_context
 
 
 def test_undo_edit_marks_source_and_appends_audit_record(db):
@@ -183,7 +143,7 @@ def test_undo_delete_restores_owner_category_batch_and_audit(db, kind, category)
         )
 
     delete = TaskHandler(db).delete_task if kind == "task" else NoteHandler(db).delete_note
-    result = asyncio.run(delete(owner, f"cat:{category}", SimpleNamespace()))
+    result = asyncio.run(delete(owner, f"cat:{category}", pendo_context()))
     assert result["status"] == "success"
     assert all(db.get_item(key, owner) is None for key in ("first", "next"))
     assert db.get_item("unrelated", "other").title == "标题-unrelated"
@@ -247,8 +207,7 @@ def test_undo_delete_restores_event_collection_and_children_from_log(db):
             updated_at            = "2026-04-30T09:00:00",
         )
 
-    assert db.delete_event_collection("coll-undo", owner_id, cascade=True) is True
-    db.log_operation(owner_id, "delete_event_collection", item_type="event", item_id="coll-undo")
+    assert db.delete_event_collection("coll-undo", owner_id) is True
     assert db.get_event_collection("coll-undo", owner_id) is None
     assert db.get_item("coll-undo_m01", owner_id) is None
 
@@ -258,63 +217,6 @@ def test_undo_delete_restores_event_collection_and_children_from_log(db):
     assert db.get_event_collection("coll-undo", owner_id)["title"] == "项目发布"
     assert db.get_item("coll-undo_m01", owner_id).title == "提审"
     assert db.get_item("coll-undo_m02", owner_id).title == "上线"
-
-
-def test_schema_migrations_are_versioned_and_idempotent(db):
-    from plugins.pendo.services import db_schema
-
-    rows_before = (
-        db.get_connection()
-        .execute("SELECT version, name, sql FROM schema_migrations ORDER BY version")
-        .fetchall()
-    )
-    assert rows_before
-    add_column_count = len(db_schema._ADD_COLUMN_MIGRATIONS)
-    add_column_rows  = rows_before[:add_column_count]
-    assert [row["version"] for row in add_column_rows] == list(range(1, add_column_count + 1))
-    assert all(row["name"].startswith("add-column-") for row in add_column_rows)
-    assert all("ADD COLUMN" in row["sql"] for row in add_column_rows)
-    data_rows = rows_before[add_column_count:]
-    assert [row["version"] for row in data_rows] == [1001]
-
-    db._init_database()
-    rows_after = (
-        db.get_connection()
-        .execute("SELECT version, name, sql FROM schema_migrations ORDER BY version")
-        .fetchall()
-    )
-    assert [tuple(row) for row in rows_after] == [tuple(row) for row in rows_before]
-
-    # 旧库里网页天气选项存下的带符号取值在迁移时改成纯文字，用户自己写的天气保持原样。
-    conn = db.get_connection()
-    conn.execute("DELETE FROM schema_migrations WHERE version = 1001")
-    conn.executemany(
-        "INSERT INTO items (id, type, created_at, updated_at, owner_id, weather) VALUES (?, ?, ?, ?, 'u1', ?)",
-        [
-            ("d-sunny", "diary", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", "☀️ 晴"),
-            (
-                "d-cloudy",
-                "diary",
-                "2026-01-02T00:00:00+00:00",
-                "2026-01-02T00:00:00+00:00",
-                "⛅ 多云",
-            ),
-            (
-                "d-custom",
-                "diary",
-                "2026-01-03T00:00:00+00:00",
-                "2026-01-03T00:00:00+00:00",
-                "☀️ 大晴天",
-            ),
-            ("d-plain", "diary", "2026-01-04T00:00:00+00:00", "2026-01-04T00:00:00+00:00", "雨"),
-        ],
-    )
-    conn.commit()
-    db._init_database()
-    weather = dict(
-        db.get_connection().execute("SELECT id, weather FROM items WHERE id LIKE 'd-%'").fetchall()
-    )
-    assert weather == {"d-sunny": "晴", "d-cloudy": "多云", "d-custom": "☀️ 大晴天", "d-plain": "雨"}
 
 
 async def test_event_and_reminder_lists_show_the_matching_collection_titles(db):
@@ -342,15 +244,3 @@ async def test_event_and_reminder_lists_show_the_matching_collection_titles(db):
         assert result["status"] == "success"
         assert "项目甲" in result["message"] and "项目乙" in result["message"]
         assert "项目丙" not in result["message"]
-
-
-CANARY = "SECRET_CANARY"
-
-
-SENSITIVE_ERROR = (
-    f"用户原话 {CANARY} "
-    f"Authorization: Bearer {CANARY} token={CANARY} Cookie: session={CANARY} "
-    f'{{"api_key": "{CANARY}"}} '
-    f"https://user:password@example.test/api?token={CANARY} "
-    rf"C:\Users\user\{CANARY}.txt /home/user/{CANARY}"
-)

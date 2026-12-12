@@ -99,8 +99,7 @@ def _open_runtime(context: PluginContextProtocol) -> None:
         db              = _runtime_service.open_database(context, Database)
         database_opened = True
         # “小青”页经 Core 按登录的人的身份取 agent、账本和记忆的数据
-        web_person = context.capabilities.web_person
-        set_web_person(web_person)
+        set_web_person(context.capabilities.web_person)
         log.info(LogEvent("plugin.initialized"))
 
         if PendoConfig.runtime().web_enabled:
@@ -148,7 +147,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     raw_message = request.event.get("raw_message") or f"{request.command} {request.args}".strip()
     route_args  = _normalize_trigger_args(request.command, request.args)
 
-    if _is_explicit_pendo_command(raw_message) and context.session_manager is not None:
+    if _is_explicit_pendo_command(raw_message):
         active = await context.session_manager.peek(request.user_id, request.group_id)
         if active is not None and active.plugin_name == "pendo":
             await context.end_session()
@@ -419,7 +418,7 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
             build_file_upload(
                 upload_path,
                 file_name,
-                getattr(ctx, "current_user_id", None) or parse_owner_id(user_id)[1],
+                ctx.current_user_id or parse_owner_id(user_id)[1],
             )
         )
 
@@ -474,16 +473,6 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
         ok, message = await handle_settings_result(user_id, args, db)
         return success_result(message) if ok else cast(dict[str, Any], error_result(message))
 
-    async def _confirm_cmd(user_id: str, args: str, ctx: Any) -> dict[str, Any]:
-        # confirm 返回结构化状态，直接透传，不能从展示文本前缀推断成功与否。
-        return cast(dict[str, Any], await handle_confirm(user_id, args, db))
-
-    async def _snooze_cmd(user_id: str, args: str, ctx: Any) -> dict[str, Any]:
-        return cast(dict[str, Any], await handle_snooze(user_id, args, db))
-
-    async def _undo_cmd(user_id: str, args: str, ctx: Any) -> dict[str, Any]:
-        return cast(dict[str, Any], await handle_undo(user_id, args, db))
-
     def _help_or_exec(handler_method, help_key):
         """Helper to return help if args is empty, otherwise execute handler"""
 
@@ -504,9 +493,9 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
         "export"  : _export_cmd,
         "import"  : _import_cmd,
         "settings": _settings_cmd,
-        "confirm" : _confirm_cmd,
-        "snooze"  : _snooze_cmd,
-        "undo"    : _undo_cmd,
+        "confirm" : lambda user_id, args, ctx: handle_confirm(user_id, args, db),
+        "snooze"  : lambda user_id, args, ctx: handle_snooze(user_id, args, db),
+        "undo"    : lambda user_id, args, ctx: handle_undo(user_id, args, db),
         "web"     : _help_or_exec(web_handler.handle, "web"),
     }
 
@@ -814,11 +803,9 @@ def _show_help(root: CommandCatalogNode, subcommand: str = "") -> str:
 
 
 async def _record_metric(
-    context: PluginContextProtocol | None, name: str, duration: float, is_error: bool = False
+    context: PluginContextProtocol, name: str, duration: float, is_error: bool = False
 ) -> None:
-    metrics = getattr(context, "metrics", None) if context is not None else None
-    if metrics is not None:
-        await metrics.record_plugin_execution("pendo", name, duration, is_error=is_error)
+    await context.metrics.record_plugin_execution("pendo", name, duration, is_error=is_error)
 
 
 def _get_services(context: PluginContextProtocol) -> PendoServices:
@@ -828,32 +815,21 @@ def _get_services(context: PluginContextProtocol) -> PendoServices:
         return cached_services
 
     db               = get_database(context)
-    ai_parser        = AIParser(context)
-    ai_parser.db     = db
+    ai_parser        = AIParser(context, db)
     reminder_service = ReminderService(db)
-    exporter         = ExporterService(db, Path(context.data_dir) / "exports")
-
-    # Event/Diary 需要 AI 能力
-    event_handler = EventHandler(db, ai_parser, reminder_service)
-    task_handler  = TaskHandler(db)
-    note_handler  = NoteHandler(db)
-    diary_handler = DiaryHandler(db, ai_parser=ai_parser)
-    search_handler = SearchHandler(db)
-    ledger_handler = LedgerHandler(db)
-    web_handler    = WebHandler(db)
 
     services: PendoServices = {
         "db"              : db,
         "ai_parser"       : ai_parser,
         "reminder_service": reminder_service,
-        "exporter"        : exporter,
-        "event_handler"   : event_handler,
-        "task_handler"    : task_handler,
-        "note_handler"    : note_handler,
-        "diary_handler"   : diary_handler,
-        "search_handler"  : search_handler,
-        "ledger_handler"  : ledger_handler,
-        "web_handler"     : web_handler,
+        "exporter"        : ExporterService(db, context.data_dir / "exports"),
+        "event_handler"   : EventHandler(db, ai_parser, reminder_service),
+        "task_handler"    : TaskHandler(db),
+        "note_handler"    : NoteHandler(db),
+        "diary_handler"   : DiaryHandler(db, ai_parser=ai_parser),
+        "search_handler"  : SearchHandler(db),
+        "ledger_handler"  : LedgerHandler(db),
+        "web_handler"     : WebHandler(db),
     }
 
     get_plugin_runtime_state(context)["services"] = services
@@ -861,19 +837,26 @@ def _get_services(context: PluginContextProtocol) -> PendoServices:
     return services
 
 
-async def current_items(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
-    scope = str(payload.get("scope") or "")
+def _scope_owner(payload: dict[str, Any], context: PluginContextProtocol) -> str | None:
+    """私聊范围对应的数据归属人；不是私聊范围时为 ``None``。"""
+
+    scope = str(payload.get("scope") or "").strip()
     if not is_private_scope(scope):
-        return {"error": "private_scope_required"}
+        return None
     person  = parse_scope(scope)
     owner   = format_owner_id(person.channel_id, person.target_id)
     service = context.capabilities.web_person
-    if service:
-        owner = service.resolve(owner)
+    return service.resolve(owner) if service else owner
+
+
+async def current_items(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
+    owner = _scope_owner(payload, context)
+    if owner is None:
+        return {"error": "private_scope_required"}
     try:
         items = await run_sync(current_agenda, owner, get_database(context))
     except sqlite3.Error as exc:
-        logging.getLogger(__name__).warning(LogEvent("agenda.unavailable", error=exc))
+        log.warning(LogEvent("agenda.unavailable", error=exc))
         return {"error": "database_unavailable"}
     return {"items": items}
 
@@ -881,15 +864,10 @@ async def current_items(payload: dict[str, Any], context: PluginContextProtocol)
 async def day_summary(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
     """``pendo.day_summary``：返回指定私聊范围今天的日程与待办负荷摘要，只给 xiaoqing_companion。"""
 
-    scope = str(payload.get("scope") or "").strip()
-    if not is_private_scope(scope):
+    owner = _scope_owner(payload, context)
+    if owner is None:
         return {"error": "pendo day_summary scope must be private"}
-    person  = parse_scope(scope)
-    db      = get_database(context)
-    raw     = format_owner_id(person.channel_id, person.target_id)
-    service = getattr(getattr(context, "capabilities", None), "web_person", None)
-    owner   = service.resolve(raw) if service else raw
-    return await summarize_day(owner, db)
+    return await summarize_day(owner, get_database(context))
 
 
 def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:

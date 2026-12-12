@@ -3,24 +3,22 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date, datetime
+from datetime import date
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...config import PendoConfig
-from ...models.item import EventItem
 from ...services.db import Database
 from ...utils.currency import currency_code
-from ...utils.time_utils import TimezoneHelper, month_bounds, now_in_timezone, parse_strict_day
+from ...utils.time_utils import TimezoneHelper, month_bounds, now_in_timezone
 from ..analytics.dashboard_overview import build_dashboard_overview
 from ..analytics.diary_overview import build_diary_overview
 from ..analytics.ledger_insights import CompareMode, TransactionType, build_ledger_insights
 from ..analytics.notes_overview import build_notes_overview
 from ..analytics.task_overview import build_task_overview
 from ..deps import get_current_user, get_db
-from ..utils import clean_optional_text, preset_range
+from ..utils import clean_optional_text, parse_day_range, preset_range
 
 router     = APIRouter()
 JsonObject = dict[str, Any]
@@ -33,30 +31,6 @@ def _today(db: Database, owner_id: str) -> date:
     """集中提供用户时区下的当前日期，保证同次统计使用一致时钟并便于确定性测试。"""
 
     return now_in_timezone(owner_id, db).date()
-
-
-def _local_datetime(value: object, user_timezone: ZoneInfo) -> datetime | None:
-    """把混合 ISO 时间转换到用户时区；损坏值不进入统计。"""
-
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        return TimezoneHelper.parse(text, user_timezone)
-    except (OverflowError, TypeError, ValueError):
-        return None
-
-
-def _validate_date_bounds(start: str, end: str) -> tuple[str, str]:
-    """校验并规范化闭区间日期，拒绝模糊日期和反向区间。"""
-
-    start_day = parse_strict_day(start.strip() if isinstance(start, str) else start)
-    end_day   = parse_strict_day(end.strip() if isinstance(end, str) else end)
-    if start_day is None or end_day is None:
-        raise ValueError("日期范围必须使用 YYYY-MM-DD 格式")
-    if start_day > end_day:
-        raise ValueError("开始日期不能晚于结束日期")
-    return start_day.isoformat(), end_day.isoformat()
 
 
 def _parse_range(range_str: str | None, *, today: date) -> tuple[str, str]:
@@ -72,7 +46,7 @@ def _parse_range(range_str: str | None, *, today: date) -> tuple[str, str]:
         parts = value.split("..")
         if len(parts) != 2:
             raise ValueError("日期范围只能包含一个 '..' 分隔符")
-        return _validate_date_bounds(parts[0], parts[1])
+        start_day, end_day = parse_day_range(parts[0], parts[1])
     elif len(value) == 7 and value[4] == "-":
         try:
             start_day = date.fromisoformat(f"{value}-01")
@@ -101,10 +75,9 @@ def _resolve_stats_range(
     """
 
     try:
-        if (start_date is None) != (end_date is None):
-            raise ValueError("start_date 与 end_date 必须同时提供")
-        if start_date is not None and end_date is not None:
-            return _validate_date_bounds(start_date, end_date)
+        if start_date is not None or end_date is not None:
+            start_day, end_day = parse_day_range(start_date, end_date)
+            return start_day.isoformat(), end_day.isoformat()
         if str(range_str or "").strip() == "all":
             bounds = db.get_item_date_bounds(owner_id, item_type, currency=currency)
             fallback = today.isoformat()
@@ -162,13 +135,12 @@ def ledger_visual_insights(
 ) -> JsonObject:
     """返回账本页视觉卡片所需的紧凑洞察。"""
 
-    if (start_date is None) != (end_date is None):
-        raise HTTPException(status_code=422, detail="start_date 与 end_date 必须同时提供")
-    if start_date is not None and end_date is not None:
+    if start_date is not None or end_date is not None:
         try:
-            start_date, end_date = _validate_date_bounds(start_date, end_date)
+            start_day, end_day = parse_day_range(start_date, end_date)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        start_date, end_date = start_day.isoformat(), end_day.isoformat()
     if amount_min is not None and amount_max is not None and amount_min > amount_max:
         raise HTTPException(status_code=422, detail="amount_min 不能大于 amount_max")
 
@@ -202,8 +174,7 @@ def task_stats(
         range_str, today=_today(db, owner_id), db=db, owner_id=owner_id, item_type="task"
     )
     zone = TimezoneHelper.get_user_timezone(owner_id, db).key
-    # 旧任务可能混用带偏移和无偏移时间；转换到用户的本地日后再计数。
-    row = (
+    row  = (
         db.get_connection()
         .execute(
             """SELECT COUNT(*) FILTER (WHERE pendo_local_date(created_at, :zone) BETWEEN :start AND :end) AS created_count,
@@ -307,23 +278,19 @@ def event_stats(
     end_day = date.fromisoformat(end)
     user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
     events = db.get_events_for_range(owner_id, f"{start}T00:00:00", f"{end}T23:59:59.999999")
-    collection_ids = [
-        event.event_collection_id
-        for event in events
-        if isinstance(event, EventItem) and event.event_collection_id
-    ]
+    collection_ids = [event.event_collection_id for event in events if event.event_collection_id]
     collections = db.get_event_collections_by_ids(owner_id, collection_ids)
 
     categories: Counter[str] = Counter()
     for event in events:
-        local = _local_datetime(event.start_time, user_timezone)
-        if local is None or not start_day <= local.date() <= end_day:
+        local = TimezoneHelper.parse(event.start_time or "", user_timezone)
+        if not start_day <= local.date() <= end_day:
             continue
-        category = str(event.category or "").strip()
-        if not category or category == PendoConfig.DEFAULT_CATEGORY:
-            collection = collections.get(str(event.event_collection_id or ""), {})
-            category   = str(collection.get("category") or "").strip()
-        categories[category or PendoConfig.DEFAULT_CATEGORY] += 1
+        category = event.category
+        if category == PendoConfig.DEFAULT_CATEGORY:
+            collection = collections.get(event.event_collection_id or "", {})
+            category   = collection.get("category") or category
+        categories[category] += 1
     rows = [
         {"category": category, "count": count}
         for category, count in sorted(categories.items(), key=lambda entry: (-entry[1], entry[0]))

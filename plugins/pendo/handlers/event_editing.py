@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from zoneinfo import ZoneInfo
-
-from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 from ..models.item import EventItem
@@ -18,8 +15,6 @@ from .event_support import event_display_timezone, format_event_edit_datetime
 
 if TYPE_CHECKING:
     from ..services.ai_parser import AIParser
-
-log = logging.getLogger(__name__)
 
 
 class EventEditingMixin:
@@ -65,7 +60,7 @@ class EventEditingMixin:
 
         先做显式规则解析（标题、地点、分类、内容、备注、开始时间），再请 AI 解析；
         AI 的字段只补显式规则没覆盖的部分，并且要通过字段级语义门禁，避免把编辑指令
-        误当成标题。AI 调用失败时 ``_parse_ai_edit_updates`` 退回规则解析。
+        误当成标题。AI 调用失败时解析器自己退回规则解析。
         """
         explicit_updates = self._parse_explicit_edit_updates(changes, current_event)
         parsed           = await self._parse_ai_edit_updates(changes, current_event)
@@ -95,7 +90,7 @@ class EventEditingMixin:
         if (
             not explicit_updates
             and parsed.get("notes") is not None
-            and parsed.get("notes") != getattr(current_event, "notes", None)
+            and parsed.get("notes") != current_event.notes
         ):
             updates["notes"] = parsed["notes"]
 
@@ -104,19 +99,16 @@ class EventEditingMixin:
     async def _parse_ai_edit_updates(
         self, changes: str, current_event: EventItem
     ) -> dict[str, Any]:
-        """请 AI 只返回用户明确要修改的字段，失败时回退规则解析。"""
-        current_title = getattr(current_event, "title", "") or ""
+        """请 AI 只返回用户明确要修改的字段。"""
         # 存储的是 UTC 时刻，直接写进提示会让模型把 UTC 钟点当成用户的墙钟时间。
         display_tz = event_display_timezone(current_event)
-        start_text = format_event_edit_datetime(
-            getattr(current_event, "start_time", None), display_tz
-        )
-        times = f"原时间：{start_text}"
-        if getattr(current_event, "end_time", None):
+        start_text = format_event_edit_datetime(current_event.start_time, display_tz)
+        times      = f"原时间：{start_text}"
+        if current_event.end_time:
             end_text = format_event_edit_datetime(current_event.end_time, display_tz)
             times += f"，原结束时间：{end_text}"
         edit_prompt = (
-            f"[编辑现有日程] 原标题：{current_title}，{times}。"
+            f"[编辑现有日程] 原标题：{current_event.title}，{times}。"
             f"用户修改指令：{changes}。"
             f"相对说法（如“两周后的同一时间”）以原时间为基准换算。"
             f"请只返回需要修改的字段，未提及的字段不要更改。"
@@ -130,14 +122,9 @@ class EventEditingMixin:
                 "新增节点的名称放在name中，集合标题保持原值；明确要求改集合标题时返回title。"
             )
 
-        try:
-            parsed = await self.ai_parser.parse_event_with_ai(
-                edit_prompt, current_event.owner_id, partial=True, fallback_text=changes
-            )
-        except Exception as exc:
-            log.warning(LogEvent("ai_parse.fallback", error=exc))
-            parsed = self.ai_parser.parse_natural_language(changes, current_event.owner_id)
-        return parsed
+        return await self.ai_parser.parse_event_with_ai(
+            edit_prompt, current_event.owner_id, partial=True, fallback_text=changes
+        )
 
     def _merge_ai_edit_updates(
         self,
@@ -154,9 +141,8 @@ class EventEditingMixin:
                 continue
             if explicit_updates and key in explicit_only_fields:
                 continue
-            candidate   = parsed.get(key)
-            current_val = getattr(current_event, key, None)
-            if candidate in (None, "", [], {}) or candidate == current_val:
+            candidate = parsed.get(key)
+            if candidate in (None, "", [], {}) or candidate == getattr(current_event, key):
                 continue
             if not self._should_apply_ai_edit_field(key, changes, current_event, candidate):
                 continue
@@ -197,15 +183,15 @@ class EventEditingMixin:
 
         for field, patterns in cls._EDIT_PATTERNS.items():
             value = cls._extract_edit_value(changes, patterns)
-            if value is not None and value != getattr(current_event, field, None):
+            if value is not None and value != getattr(current_event, field):
                 updates[field] = value
         notes = cls._extract_notes_update(changes)
-        if notes is not None and notes != getattr(current_event, "notes", None):
+        if notes is not None and notes != current_event.notes:
             updates["notes"] = notes
 
         if not updates:
             start_time = cls._extract_start_time_update(changes, current_event)
-            if start_time is not None and start_time != getattr(current_event, "start_time", None):
+            if start_time is not None and start_time != current_event.start_time:
                 updates["start_time"] = start_time
 
         return updates
@@ -245,14 +231,8 @@ class EventEditingMixin:
 
     @staticmethod
     def _normalize_datetime_candidate(candidate: str, current_event: EventItem) -> str | None:
-        current_start  = getattr(current_event, "start_time", None)
         event_timezone = event_display_timezone(current_event)
-        try:
-            current_dt = (
-                TimezoneHelper.parse(current_start, event_timezone) if current_start else None
-            )
-        except (TypeError, ValueError):
-            current_dt = None
+        current_dt     = TimezoneHelper.try_parse(current_event.start_time or "", event_timezone)
 
         match = re.fullmatch(
             r"(\d{4}-\d{2}-\d{2})(?:[T\s]+)(\d{1,2}):(\d{2})(?::(\d{2}))?", candidate
@@ -309,8 +289,7 @@ class EventEditingMixin:
         if any(marker in title for marker in cls._TITLE_SCAFFOLD_MARKERS):
             return False
 
-        current_title = (getattr(current_event, "title", "") or "").strip()
-        if title == current_title:
+        if title == current_event.title.strip():
             return False
 
         normalized_changes = changes.strip()

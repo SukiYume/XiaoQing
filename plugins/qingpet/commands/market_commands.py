@@ -1,4 +1,4 @@
-"""召回、装扮、交易和展示会命令。"""
+"""装扮商店与交易市场命令。"""
 
 import re
 
@@ -7,32 +7,9 @@ from core.sdk.args import parse_int
 from ..models.pet import DRESS_SLOT_FIELDS
 from ..services.admin_service import log_admin_operation
 from ..services.database import Database
-from ..services.item_service import ItemService
-from ..services.pet_service import PetService
-from ..services.user_service import UserService
-from ..utils.constants import DEFAULT_DRESS_ITEMS, PET_SHOW_CONFIG, TRADE_CONFIG
-from ..utils.formatters import rank_label
-from . import parse_target_user, split_first_word
-from .basic_commands import resolve_pet_for_self_command
-
-# ──────────────────── 召回 ────────────────────
-
-
-def handle_recall(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """召回旅行中的宠物。"""
-    pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
-        db, user_id, group_id, args, "召回"
-    )
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
-    if resolved_args.strip():
-        return False, "召回命令不接受额外参数\n用法: /宠物 召回 [群号]"
-
-    user = UserService(db).get_or_create_user(user_id, resolved_group_id)
-    return PetService(db).recall_pet(pet, user)
-
+from ..services.item_service import ITEMS
+from ..utils.constants import DEFAULT_DRESS_ITEMS, TRADE_CONFIG
+from . import split_first_word
 
 # ──────────────────── 装扮系统 ────────────────────
 
@@ -156,15 +133,12 @@ def _dress_equip(user_id: str, group_id: int, item_id: str, db: Database) -> tup
     if pet is None:
         return False, "你还没有宠物"
 
-    item       = DEFAULT_DRESS_ITEMS[item_id]
-    slot       = item["slot"]
-    field_name = DRESS_SLOT_FIELDS.get(slot.value)
-    if field_name is None:
-        return False, "装扮槽位无效"
-    setattr(pet, field_name, item_id)
+    item = DEFAULT_DRESS_ITEMS[item_id]
+    slot = item["slot"].value
+    setattr(pet, DRESS_SLOT_FIELDS[slot], item_id)
     if not db.update_pet(pet):
         return False, "穿戴失败，请稍后重试"
-    return True, f"✅ 已穿戴 {item['name']}（{slot.value}）"
+    return True, f"✅ 已穿戴 {item['name']}（{slot}）"
 
 
 def _dress_unequip(user_id: str, group_id: int, slot_name: str, db: Database) -> tuple[bool, str]:
@@ -228,10 +202,9 @@ def _trade_list(group_id: int, db: Database) -> tuple[bool, str]:
     if not listings:
         return True, "🏪 当前没有挂单"
 
-    lines        = ["🏪 交易市场", ""]
-    item_service = ItemService(db)
+    lines = ["🏪 交易市场", ""]
     for listing in listings:
-        item = item_service.get_item(listing["item_id"])
+        item = ITEMS.get(listing["item_id"])
         name = item.name if item is not None else listing["item_id"]
         lines.append(
             f"📌 #{listing['id']} | {name} x{listing['amount']}"
@@ -274,14 +247,11 @@ def _trade_buy(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
     if listing_id is None:
         return False, "请指定订单号\n用法: /宠物 交易 购买 <订单号>"
 
-    success, result = db.purchase_trade_listing(
+    _success, listing = db.purchase_trade_listing(
         listing_id, user_id, group_id, TRADE_CONFIG["tax_rate"]
     )
-    if not success:
-        return False, str(result)
-    if not isinstance(result, dict):
-        return False, "购买结果异常，请稍后重试"
-    listing = result
+    if isinstance(listing, str):
+        return False, listing
 
     # 成交后记录买卖双方与金额，保持经济变更可追溯。
     log_admin_operation(
@@ -323,65 +293,3 @@ def _trade_cancel(user_id: str, group_id: int, args: str, db: Database) -> tuple
     )
 
     return True, "✅ 已撤单，道具已退还"
-
-
-# ──────────────────── 宠物展示会 ────────────────────
-
-
-def handle_show(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """展示当前比赛信息或提交投票。"""
-    if not args.strip():
-        return _show_info(group_id, db)
-
-    action, rest = split_first_word(args)
-
-    if action in {"投票", "vote"}:
-        return _show_vote(user_id, group_id, rest, db)
-    return False, "未知展示命令\n用法: /宠物 展示 [投票 <@用户标识>]"
-
-
-def _show_info(group_id: int, db: Database) -> tuple[bool, str]:
-    show = db.get_active_pet_show(group_id)
-    if show is None:
-        return True, (
-            "🏆 宠物展示会\n\n当前没有进行中的展示会\n管理员可使用 /宠物 管理 公告 展示会 来开启"
-        )
-
-    votes = db.get_pet_show_votes(show["id"])
-    lines = [f"🏆 {show['title']}", "", f"截止时间: {show['end_time']}", ""]
-
-    if votes:
-        lines.append("当前排名:")
-        for index, (target_user_id, count) in enumerate(votes.items()):
-            pet  = db.get_pet(target_user_id, group_id)
-            name = pet.name if pet is not None else target_user_id
-            lines.append(f"{rank_label(index)} {name} ({target_user_id}) - {count}票")
-    else:
-        lines.append("暂无投票")
-
-    lines.extend(
-        ("", f"投票: /宠物 展示 投票 @用户标识 (每人最多{PET_SHOW_CONFIG['max_votes_per_user']}票)")
-    )
-    return True, "\n".join(lines)
-
-
-def _show_vote(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    target_id = parse_target_user(args)
-    if target_id is None:
-        return False, "格式错误\n用法: /宠物 展示 投票 @用户标识"
-    if target_id == user_id:
-        return False, "不能给自己投票"
-
-    show = db.get_active_pet_show(group_id)
-    if show is None:
-        return False, "当前没有进行中的展示会"
-
-    target_pet = db.get_pet(target_id, group_id)
-    if target_pet is None:
-        return False, "对方没有宠物"
-
-    if not db.vote_pet_show_atomic(
-        show["id"], user_id, target_id, PET_SHOW_CONFIG["max_votes_per_user"]
-    ):
-        return False, f"你已投满{PET_SHOW_CONFIG['max_votes_per_user']}票或投票失败"
-    return True, f"✅ 成功为 {target_pet.name} 投票！"

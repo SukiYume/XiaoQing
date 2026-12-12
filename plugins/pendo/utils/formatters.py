@@ -22,21 +22,6 @@ def collection_node_title(collection_title: Any, node_title: Any) -> str:
     return collection_text if collection_text == node_text else f"{collection_text} · {node_text}"
 
 
-def ledger_amount_yuan(item: Any) -> float:
-    """读取账目金额（元），优先使用当前规范的整数分字段。"""
-
-    cents = getattr(item, "amount_cents", None)
-    if cents not in (None, ""):
-        try:
-            return int(cents) / 100
-        except (TypeError, ValueError):
-            pass
-    try:
-        return float(getattr(item, "amount", 0) or 0)
-    except (TypeError, ValueError):
-        return 0.0
-
-
 # 优先级图标映射
 PRIORITY_ICONS = {
     1: "🔴",  # 紧急

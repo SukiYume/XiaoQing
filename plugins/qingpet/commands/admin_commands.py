@@ -6,7 +6,7 @@ from core.sdk.args import parse_int
 
 from ..services.admin_service import log_admin_operation, set_group_config
 from ..services.database import Database
-from ..services.economy_service import EconomyService
+from ..services.economy_service import format_group_stats
 from ..services.social_service import SocialService
 from ..utils.constants import PET_ACTION_LABELS, PET_SHOW_CONFIG
 from . import parse_target_user, split_first_word
@@ -168,7 +168,7 @@ def handle_manage_stats(user_id: str, group_id: int, args: str, db: Database) ->
     if args.strip():
         return False, "用法: /宠物 管理 统计"
 
-    return True, EconomyService(db).format_stats(group_id)
+    return True, format_group_stats(db, group_id)
 
 
 def handle_manage_activity(
@@ -233,9 +233,8 @@ def handle_manage_announce(
     action, rest = split_first_word(args)
 
     if action in {"展示会", "show"}:
-        title    = rest if rest else "宠物展示会"
-        existing = db.get_active_pet_show(group_id)
-        if existing is not None:
+        title = rest or "宠物展示会"
+        if db.get_active_pet_show(group_id) is not None:
             return False, "已有进行中的展示会"
 
         show_id = db.create_pet_show(group_id, title, PET_SHOW_CONFIG["duration_hours"])
@@ -250,12 +249,9 @@ def handle_manage_announce(
 
     # 结束展示会是精确命令：后面多了文字时 Core 停在“公告”上，这里同样按未知公告命令回复。
     if action in {"结束展示会", "end_show"} and not rest:
-        show = db.get_active_pet_show(group_id)
-        if show is None:
+        if db.get_active_pet_show(group_id) is None:
             return False, "没有进行中的展示会"
-
-        social_service = SocialService(db)
-        result = social_service.settle_pet_show(group_id, force=True)
-        return True, result if result else "展示会已结束（无投票数据）"
+        result = SocialService(db).settle_pet_show(group_id, force=True)
+        return True, result or "展示会已结束（无投票数据）"
 
     return False, "未知公告命令"

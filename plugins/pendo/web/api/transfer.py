@@ -19,9 +19,10 @@ from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
 from ...config import PendoConfig
+from ...models.item import EventItem, Item, TaskItem
 from ...services.db import Database, ImportDependencyError
-from ...utils.time_utils import is_valid_timezone, parse_strict_day
-from ...utils.validators import get_item_normalizer
+from ...utils.time_utils import is_valid_timezone
+from ...utils.validators import ITEM_NORMALIZERS
 from ..deps import get_current_user, get_db
 from ..services.bundle_import import inspect_bundle_bytes
 from ..services.transfer_bundle import (
@@ -39,7 +40,7 @@ from ..services.transfer_bundle import (
     serialize_item,
     write_bundle,
 )
-from ..utils import parse_iso_date, preset_range
+from ..utils import parse_day_range, parse_iso_date, preset_range
 
 router     = APIRouter()
 log        = logging.getLogger(__name__)
@@ -108,57 +109,28 @@ def resolve_range(
         return bounds
     if preset != "custom":
         raise HTTPException(status_code=422, detail=f"Unsupported export preset: {preset}")
-    if not selection.start or not selection.end:
-        raise HTTPException(status_code=422, detail="Custom range requires start and end")
-    start = _parse_date(selection.start)
-    end   = _parse_date(selection.end)
-    if start > end:
-        raise HTTPException(status_code=422, detail="Custom range start must be before end")
-    return start, end
-
-
-def _parse_date(value: str) -> date:
-    """严格解析 ``YYYY-MM-DD`` 日期。"""
-
-    parsed = parse_strict_day(value.strip())
-    if parsed is None:
-        raise HTTPException(status_code=422, detail=f"Invalid date: {value}")
-    return parsed
-
-
-def _extract_item_date(item: object, item_type: str, zone: ZoneInfo | None = None) -> date | None:
-    """按条目类型选择导出范围所依据的日期字段。"""
-
-    if item_type == "task":
-        primary = (
-            getattr(item, "plan_date", None)
-            or getattr(item, "deadline_at", None)
-            or getattr(item, "created_at", None)
-        )
-        return parse_iso_date(primary, zone)
-    field_name = TIME_FIELD_BY_TYPE[item_type]
-    value      = getattr(item, field_name, None)
-    return parse_iso_date(value, zone)
+    try:
+        return parse_day_range(selection.start, selection.end)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def item_matches_range(
-    item: object, item_type: str, start: date | None, end: date | None, zone: ZoneInfo | None = None
+    item: Item, start: date | None, end: date | None, zone: ZoneInfo | None = None
 ) -> bool:
-    """判断条目是否与导出闭区间相交。"""
+    """判断条目是否与导出闭区间相交；待办按计划日，没有计划日时依次取截止日和创建日。"""
 
     if start is None or end is None:
         return True
-    if item_type == "event":
-        start_date = parse_iso_date(getattr(item, "start_time", None), zone)
-        end_date   = parse_iso_date(getattr(item, "end_time", None), zone)
-        if start_date is None:
-            return False
-        end_date = end_date or start_date
-        return start_date <= end and end_date >= start
-    item_date = _extract_item_date(item, item_type, zone)
-    if item_date is None:
-        return False
-    return start <= item_date <= end
+    if isinstance(item, EventItem):
+        first = parse_iso_date(item.start_time, zone)
+        last  = parse_iso_date(item.end_time, zone) or first
+    elif isinstance(item, TaskItem):
+        first = last = parse_iso_date(item.plan_date or item.deadline_at or item.created_at, zone)
+    else:
+        value = getattr(item, TIME_FIELD_BY_TYPE[item.type.value])
+        first = last = parse_iso_date(value, zone)
+    return first is not None and last is not None and first <= end and last >= start
 
 
 def query_items_for_types(
@@ -190,17 +162,14 @@ def _normalize_selection(selection: ExportSelection) -> list[str]:
 
 
 def _export_record_warning(record: JsonObject) -> str | None:
-    """校验历史记录能否通过当前规范；导出仍保留原始序列化内容。"""
+    """提示导入时会被拒绝的记录，例如聊天里把结束时间改到开始之前；导出仍保留原内容。"""
 
-    item_type  = record.get("_type")
-    normalizer = get_item_normalizer(str(item_type or ""))
-    if not normalizer:
-        return None
+    item_type = record["_type"]
     try:
-        normalizer(record, True)
+        ITEM_NORMALIZERS[item_type](record, True)
         return None
-    except (ValueError, TypeError, KeyError):
-        return f"{item_type}/{record.get('id', '?')}: 记录字段校验失败"
+    except ValueError:
+        return f"{item_type}/{record['id']}: 记录字段校验失败"
 
 
 def _collect_event_collection_records(
@@ -242,7 +211,7 @@ def _build_export_dataset(
     for item_type, items in items_by_type.items():
         matched: list[JsonObject] = []
         for item in items:
-            if not item_matches_range(item, item_type, start, end, zone):
+            if not item_matches_range(item, start, end, zone):
                 continue
             record  = serialize_item(item)
             warning = _export_record_warning(record)

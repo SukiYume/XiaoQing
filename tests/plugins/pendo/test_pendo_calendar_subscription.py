@@ -70,7 +70,7 @@ def test_private_calendar_subscription_lifecycle(client, db):
     title = "旧日程,含分号;和中文" * 12
     for key, owner, start, end, reminds in [
         ("old", "owner", "2001-01-01T09:00:00+08:00", None, ["2001-01-01T08:30:00+08:00"]),
-        ("future", "owner", "2071-11-01T10:00:00Z", "2071-11-02", []),
+        ("future", "owner", "2071-11-01T10:00:00Z", "2071-11-02T23:59:59+08:00", []),
         ("private", "other", "2026-01-01T12:00:00Z", None, []),
     ]:
         insert_item(
@@ -86,9 +86,6 @@ def test_private_calendar_subscription_lifecycle(client, db):
             notes        = "第一行\n第二行",
             content      = "正文",
         )
-    # 模拟历史记录中直接存成纯日期 YYYY-MM-DD 的 end_time，验证导出按用户时区当天 23:59:59 处理
-    with db.transaction(immediate=True) as conn:
-        conn.execute("UPDATE items SET end_time = '2071-11-02' WHERE id = 'future'")
     response = client.get(path)
     assert response.headers["content-type"].startswith("text/calendar")
     assert all(len(line) <= 75 for line in response.content.split(b"\r\n"))

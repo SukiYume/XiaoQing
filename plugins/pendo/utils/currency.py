@@ -2,15 +2,12 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import TypeVar
 
-from ..models.item import Item
-
-T = TypeVar("T", bound=Item)
+from ..models.item import LedgerItem
 
 
 def currency_code(value: object) -> str:
-    """旧记录的空币种按历史默认人民币解释。"""
+    """规范币种代码；为空时按人民币解释。"""
     return str(value or "CNY").strip().upper() or "CNY"
 
 
@@ -20,9 +17,9 @@ def currency_label(value: object) -> str:
     return "¥" if code == "CNY" else f"{code} "
 
 
-def group_by_currency(items: Iterable[T]) -> dict[str, list[T]]:
+def group_by_currency(items: Iterable[LedgerItem]) -> dict[str, list[LedgerItem]]:
     """按币种分组后再聚合，禁止先相加再补单位。"""
-    groups: dict[str, list[T]] = defaultdict(list)
+    groups: dict[str, list[LedgerItem]] = defaultdict(list)
     for item in items:
-        groups[currency_code(getattr(item, "currency", None))].append(item)
+        groups[currency_code(item.currency)].append(item)
     return dict(sorted(groups.items()))

@@ -6,15 +6,13 @@ import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
 from core.sdk.session import Session
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.services.db import Database
-from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item
+from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item, pendo_context
 
 
 @pytest.mark.parametrize("raw_amount", ["NaN", "Infinity", "-Infinity"])
@@ -59,22 +57,13 @@ def test_ledger_list_filters_use_cents_and_validate_boundaries():
 async def test_ledger_session_uses_scoped_identity_and_rejects_corrupt_state(db):
     from plugins.pendo.handlers.ledger import LedgerHandler
 
-    class _Context:
-        def __init__(self) -> None:
-            self.end_calls = 0
-
-        async def end_session(self):
-            self.end_calls += 1
-            return True
-
     handler = LedgerHandler(db)
-    create  = AsyncMock()
-    started = await handler.start_add_session(SimpleNamespace(create_session=create))
+    context = pendo_context()
+    started = await handler.start_add_session(context)
     assert started["status"] == "success"
-    create.assert_awaited_once()
-    assert create.await_args.kwargs["initial_data"]["step"] == "amount"
+    context.create_session.assert_awaited_once()
+    assert context.create_session.await_args.kwargs["initial_data"]["step"] == "amount"
 
-    context = _Context()
     session = Session(
         1,
         42,
@@ -96,14 +85,14 @@ async def test_ledger_session_uses_scoped_identity_and_rejects_corrupt_state(db)
     result = await handler.handle_session_step("u-scoped", "0", session, context)
 
     assert result["status"] == "success"
-    assert context.end_calls == 1
+    context.end_session.assert_awaited_once()
     saved = db.get_item(result["item_id"], "u-scoped")
     assert saved is not None
     assert saved.title == "午饭"
     assert saved.context == {"group_id": 42}
     assert db.get_items("u-spoofed", filters={"type": "ledger"}) == []
 
-    corrupt_context = _Context()
+    corrupt_context = pendo_context()
     corrupt         = await handler.handle_session_step(
         "u-scoped",
         "12",
@@ -111,7 +100,7 @@ async def test_ledger_session_uses_scoped_identity_and_rejects_corrupt_state(db)
         corrupt_context,
     )
     assert corrupt == {"status": "error", "message": "❌ 记账会话状态损坏，请重新开始"}
-    assert corrupt_context.end_calls == 1
+    corrupt_context.end_session.assert_awaited_once()
 
 
 async def test_ledger_month_ranges_use_user_clock_and_integer_cents(db, monkeypatch):
@@ -333,7 +322,7 @@ def test_task_today_shortcut_uses_user_timezone(monkeypatch, db):
         insert_item(db, "u-la", "task", title, id=key, status="open", plan_date=day)
     # 洛杉矶此刻是 2030-01-01 23:30，服务器 UTC 已是 01-02。
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 2, 7, 30, tzinfo=UTC), time_utils)
-    result = asyncio.run(TaskHandler(db).list_tasks("u-la", "today", SimpleNamespace()))
+    result = asyncio.run(TaskHandler(db).list_tasks("u-la", "today", pendo_context()))
     assert "LA today" in result["message"]
     assert "Server tomorrow" not in result["message"]
 
@@ -363,7 +352,7 @@ def test_todo_edits_preserve_unmentioned_fields(db, args, title, category, deadl
         status       = "open",
         remind_times = [],
     )
-    result = asyncio.run(TaskHandler(db).edit_task(owner, f"todo {args}", SimpleNamespace()))
+    result = asyncio.run(TaskHandler(db).edit_task(owner, f"todo {args}", pendo_context()))
     assert result["status"] == "success"
     task = db.get_item("todo", owner)
     assert (task.title, task.category, task.priority, task.tags) == (title, category, 2, [])

@@ -2,27 +2,24 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta, tzinfo
 from math import isfinite
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from fastapi import HTTPException
 
-from core.shared.log import LogEvent
-
 from ..config import PendoConfig
-from ..models.item import ItemType
+from ..models.item import Item, ItemType
 from ..utils.identifiers import public_id
 from ..utils.settings_utils import resolve_default_category
-from ..utils.time_utils import now_in_timezone
+from ..utils.time_utils import now_in_timezone, parse_strict_day
 from ..utils.validators import ledger_amount_filter_to_cents
 
 if TYPE_CHECKING:
     from ..services.db import Database
 
-log                               = logging.getLogger(__name__)
+BucketGranularity                 = Literal["day", "week", "month", "year"]
 _COLLECTION_PAYLOAD_FIELDS: Final = (
     "id",
     "version",
@@ -129,20 +126,10 @@ def collection_payload(collection: Mapping[str, Any] | None) -> dict[str, Any] |
     return payload
 
 
-def item_to_dict(item: object) -> dict[str, Any]:
-    """把条目或映射复制为字符串键字典，并记录异常形状。"""
-    payload: object = item
-    if not isinstance(payload, Mapping):
-        serializer = getattr(item, "to_dict", None)
-        if not callable(serializer):
-            log.warning(LogEvent("item.serialization_skipped", value_type=type(item).__name__))
-            return {}
-        payload = serializer()
-    if not isinstance(payload, Mapping):
-        log.warning(LogEvent("item.serializer_non_mapping", value_type=type(payload).__name__))
-        return {}
-    result               = {str(key): value for key, value in payload.items()}
-    result["display_id"] = public_id(result.get("id"))
+def item_to_dict(item: Item) -> dict[str, Any]:
+    """把条目转成 API 返回的字典，并给条目和它引用的条目补上展示 ID。"""
+    result               = item.to_dict()
+    result["display_id"] = public_id(item.id)
     references           = result.get("references")
     if isinstance(references, list):
         result["references"] = [
@@ -178,21 +165,43 @@ def parse_iso_date(value: object, zone: tzinfo | None = None) -> date | None:
     return parsed.date()
 
 
-def parse_argument_day(value: str | None, field_name: str) -> date | None:
-    """解析可选日期参数；空白视为未提供，显式的非法值抛 ``ValueError``。"""
+def parse_day_range(start: str | None, end: str | None) -> tuple[date, date]:
+    """解析闭区间两端的 ``YYYY-MM-DD``；缺一端、格式不对或先后颠倒都抛 ``ValueError``。
 
-    if value is None or not value.strip():
-        return None
-    parsed = parse_iso_date(value)
-    if parsed is None:
-        raise ValueError(f"{field_name} must be a valid ISO date")
-    return cast(date, parsed)
+    HTTP 状态码由各路由决定。
+    """
+
+    if not start or not end:
+        raise ValueError("start_date 与 end_date 必须同时提供")
+    start_day = parse_strict_day(start.strip())
+    end_day   = parse_strict_day(end.strip())
+    if start_day is None or end_day is None:
+        raise ValueError("日期范围必须使用 YYYY-MM-DD 格式")
+    if start_day > end_day:
+        raise ValueError("开始日期不能晚于结束日期")
+    return start_day, end_day
+
+
+def bucket_granularity(start: date, end: date) -> BucketGranularity:
+    """按闭区间的天数选趋势图粒度：7 天及以内按日，8 到 62 天按周，更长按月，跨年按年。"""
+
+    if start.year != end.year:
+        return "year"
+    days = (end - start).days + 1
+    if days > 62:
+        return "month"
+    return "week" if days > 7 else "day"
 
 
 def resolve_today(db: Database, owner_id: str, today: str | None = None) -> date:
     """显式给出的 ``today`` 优先（非法值抛 ``ValueError``），缺省是用户时区的今天。"""
 
-    return parse_argument_day(today, "today") or now_in_timezone(owner_id, db).date()
+    if today is None or not today.strip():
+        return cast(date, now_in_timezone(owner_id, db).date())
+    parsed = parse_iso_date(today)
+    if parsed is None:
+        raise ValueError("today must be a valid ISO date")
+    return parsed
 
 
 def preset_range(preset: str, today: date) -> tuple[date, date] | None:

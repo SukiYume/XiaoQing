@@ -13,7 +13,7 @@ from types import MappingProxyType
 from typing import Any, BinaryIO, Final, cast
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
-from ...models.item import Item, get_item_type_value
+from ...models.item import Item
 from ...utils.time_utils import is_valid_timezone
 from ...utils.validators import COMMON_ITEM_FIELDS, SUPPORTED_ITEM_TYPES, TYPE_SPECIFIC_ITEM_FIELDS
 
@@ -175,13 +175,11 @@ def _business_fields(
     return result
 
 
-def serialize_item(item: Item | dict[str, Any]) -> dict[str, Any]:
+def serialize_item(item: Item) -> dict[str, Any]:
     """只导出当前类型的业务字段，所有者由目标账户决定。"""
-    raw       = item.to_dict() if isinstance(item, Item) else item
-    item_type = get_item_type_value(raw.get("type"))
-    if item_type not in SUPPORTED_TYPES:
-        raise BundleValidationError(f"Unsupported item type: {item_type}")
-    return {"_type": item_type, "_schema": TRANSFER_VERSION, **_business_fields(raw, item_type)}
+    item_type = item.type.value
+    fields    = _business_fields(item.to_dict(), item_type)
+    return {"_type": item_type, "_schema": TRANSFER_VERSION, **fields}
 
 
 def serialize_event_collection(collection: dict[str, Any]) -> dict[str, Any]:

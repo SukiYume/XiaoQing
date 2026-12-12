@@ -1,4 +1,4 @@
-"""数据库升级、命令作用域、事务回滚与调度边界测试。"""
+"""数据库版本、命令作用域、事务回滚与调度边界测试。"""
 
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -17,14 +17,13 @@ from plugins.qingpet.commands.advanced_commands import handle_treat
 from plugins.qingpet.commands.basic_commands import handle_feed
 from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database import Database
-from plugins.qingpet.services.item_service import ItemService
+from plugins.qingpet.services.item_service import buy_item
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils.constants import PetStage, PetStatus
 from tests.helpers import app_test_support
-from tests.helpers.app_test_support import app_with_plugin_commands
-from tests.helpers.assertions import public_error_reply, text_segments_text
+from tests.helpers.assertions import text_segments_text
 
 temp_app_root = app_test_support.temp_app_root
 logged_lines  = app_test_support.logged_lines
@@ -40,29 +39,48 @@ def test_existing_database_requires_the_current_address_format(tmp_path):
         assert connection.execute("PRAGMA user_version").fetchone() == (7,)
 
 
-async def test_database_failure_stops_command_and_redacts_details(
-    qingpet_runtime, temp_app_root, monkeypatch, logged_lines
-):
-    sensitive = "password=do-not-log C:\\private\\qingpet.db"
+async def test_database_failure_stops_the_command(qingpet_runtime):
+    """读用户失败时命令直接中止，不按“没有宠物”之类的正常结果回复。"""
 
-    def failed_read(*_args):
-        raise sqlite3.OperationalError(sensitive)
+    context, database = qingpet_runtime
+    context.principal = PluginPrincipal(kind="user", user_id=10013, group_id=70099)
+    connection = database._get_connection()
+    connection.execute("ALTER TABLE users RENAME TO users_lost")
+    connection.commit()
+    event = {"user_id": 10013, "group_id": 70099, "message_type": "group"}
+    with pytest.raises(sqlite3.OperationalError):
+        await qingpet_main.handle(PluginRequest(command="pet", args="状态", event=event), context)
 
-    monkeypatch.setattr(qingpet_main._db_instance, "get_user", failed_read)
-    app = app_with_plugin_commands(temp_app_root, "qingpet", qingpet_main.handle)
-    try:
-        response = await app.dispatcher.run_command_text(
-            "/宠物 状态", user_id=10013, group_id=70099, request_id="pet", operation_id="read"
+
+@pytest.mark.parametrize("args", ["购买 apple 1", "送礼 @10015 apple", "互访 @10015"])
+@pytest.mark.parametrize("days", [None, 3])
+async def test_banned_user_cannot_move_assets(qingpet_runtime, args, days):
+    """同一条命令只有未封禁时改动发起人的金币、背包或次数。"""
+
+    context, database = qingpet_runtime
+    group = database.group_key("qq", 70100)
+    for user_id in ("qq:10014", "qq:10015"):
+        UserService(database).get_or_create_user(user_id, group)
+        PetService(database).adopt_pet(user_id, group, "宠物")
+    assert buy_item(database, "qq:10014", group, "apple", 2)[0]
+    if days:
+        assert database.admin_set_ban_atomic("qq:10014", group, "qq:1", days=days)
+
+    def assets():
+        user = database.get_user("qq:10014", group)
+        return (
+            user.coins,
+            user.friendship_points,
+            database.get_or_create_inventory("qq:10014", group).items,
         )
-    finally:
-        await app.scheduler.shutdown_async()
-    text  = text_segments_text(response)
-    reply = public_error_reply(text)
-    assert reply["type_name"] == "OperationalError"
-    assert reply["request_id"] == "pet.command.read"
-    assert sensitive not in text
-    assert logged_lines.request_ids_of("public_error") == [reply["request_id"]]
-    assert sensitive not in "\n".join(logged_lines.lines())
+
+    before            = assets()
+    context.principal = PluginPrincipal(
+        kind="user", user_id=10014, group_id=70100, person_id="qq:10014"
+    )
+    event = {"user_id": 10014, "group_id": 70100, "message_type": "group"}
+    await qingpet_main.handle(PluginRequest(command="pet", args=args, event=event), context)
+    assert (assets() == before) is bool(days)
 
 
 @pytest.mark.parametrize(
@@ -89,15 +107,13 @@ async def test_private_backpack_uses_real_group_scope_and_private_rate_bucket(qi
     context, qingpet_db = qingpet_runtime
     user_service = UserService(qingpet_db)
     pet_service  = PetService(qingpet_db)
-    item_service = ItemService(qingpet_db)
 
     context.principal = PluginPrincipal(
         kind="user", user_id="private_owner", is_private=True, channel_id="qq"
     )
     user_service.get_or_create_user("qq:private_owner", 81001)
     pet_service.adopt_pet("qq:private_owner", 81001, "私聊宠")
-    ok, _ = item_service.buy_item("qq:private_owner", 81001, "apple", 2)
-    assert ok is True
+    assert buy_item(qingpet_db, "qq:private_owner", 81001, "apple", 2)[0]
 
     event = {
         "user_id"     : "private_owner",
@@ -205,7 +221,7 @@ def test_feed_updates_daily_task_before_task_panel_initialized(qingpet_db):
     pet = qingpet_db.get_pet("task_feed_user", 70011)
     assert pet is not None
 
-    ok, _, _ = pet_service.feed_pet(pet, user, "apple")
+    ok, _ = pet_service.feed_pet(pet, user, "apple")
     tasks = qingpet_db.get_or_create_daily_tasks("task_feed_user", 70011)
 
     assert ok is True
@@ -286,7 +302,7 @@ def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
     assert persisted_pet is not None
     assert persisted_pet.health == 60
     assert persisted_pet.status == PetStatus.NORMAL
-    assert persisted_inventory.get_item_count("rare_medicine") == 0
+    assert persisted_inventory.items == {}
     assert quota_available is False
     assert quota_remaining > 0
 
@@ -321,7 +337,7 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
     assert (pet.health, pet.clean, pet.status, pet.version) == before
     assert persisted_pet is not None
     assert (persisted_pet.health, persisted_pet.clean, persisted_pet.status) == before[:3]
-    assert persisted_inventory.get_item_count("rare_medicine") == 1
+    assert persisted_inventory.items == {"rare_medicine": 1}
     assert quota_available is True
     assert quota_remaining == 0
 
@@ -379,9 +395,7 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
     assert qingpet_db.get_user(user_id, group_id).coins > coins_before
 
 
-def test_activity_storage_rejects_invalid_parameters_and_hides_expired_rows(qingpet_db):
-    assert qingpet_db.create_activity(70029, "feed", "无效目标", 0, 20) is None
-    assert qingpet_db.create_activity(70029, " ", "空类型", 10, 20) is None
+def test_expired_activity_is_hidden(qingpet_db):
     activity_id = qingpet_db.create_activity(70029, "feed", "限时活动", 10, 20)
     assert activity_id is not None
     qingpet_db._get_connection().execute(

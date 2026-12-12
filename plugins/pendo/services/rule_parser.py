@@ -5,8 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from ..models.item import ItemType
-from ..utils.formatters import extract_tags
-from ..utils.time_utils import CN_WEEKDAYS, TimezoneHelper
+from ..utils.time_utils import CN_WEEKDAYS
 
 TIME_KEYWORDS: Final[tuple[tuple[str, int], ...]] = (
     # 长词必须在短词前，避免“下下周”先命中“下周”。
@@ -18,14 +17,6 @@ TIME_KEYWORDS: Final[tuple[tuple[str, int], ...]] = (
     ("明晚", 1),
     ("这周", 0),
     ("下周", 7),
-)
-PRIORITY_KEYWORDS: Final[tuple[tuple[str, int], ...]] = (
-    ("高优先级", 2),
-    ("低优先级", 4),
-    ("紧急", 1),
-    ("重要", 2),
-    ("普通", 3),
-    ("低", 4),
 )
 REPEAT_KEYWORDS: Final[tuple[tuple[str, str], ...]] = (
     ("每天", "DAILY"),
@@ -74,77 +65,33 @@ CATEGORY_KEYWORDS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
 )
 
 
-def parse_by_rules(text: str, user_id: str, *, now: datetime | None = None) -> dict[str, Any]:
-    """解析自然语言，返回结构化数据"""
-    item_type              = _detect_type(text)
+def parse_by_rules(text: str, now: datetime) -> dict[str, Any]:
+    """按关键词解析一条日程；``now`` 带用户时区，缺开始时间时由调用方追问。
+
+    像待办的句子（提交、截止……）只认截止时间，把它当作日程的开始；像笔记的句子不认时间。
+    """
     result: dict[str, Any] = {
-        "type"              : item_type,
-        "title"             : text[:50],
-        "content"           : text,
-        "tags"              : extract_tags(text),
-        "category"          : _extract_category(text) or "未分类",
-        "owner_id"          : user_id,
-        "needs_confirmation": [],
+        "title"   : text[:50],
+        "category": _extract_category(text) or "未分类",
     }
+    item_type = _detect_type(text)
+    if item_type is ItemType.NOTE:
+        return result
 
-    current_time = now or TimezoneHelper.now()
-    if current_time.tzinfo is None:
-        raise ValueError("rule-parser now must be timezone-aware")
-    time_info = _extract_time(text, current_time)
-    if time_info and time_info.pop("invalid_time", None):
-        # “25点”这类非法钟点不能悄悄换成 09:00：保留为缺少时间，进入补充信息流程。
-        result["invalid_time"] = True
-    _apply_time_fields(result, item_type, time_info)
-    _apply_type_metadata(result, item_type, text)
-
-    remind_times = _extract_reminders(text, time_info, current_time)
-    if remind_times and item_type in {ItemType.EVENT, ItemType.TASK}:
+    time_info = _extract_time(text, now)
+    if item_type is ItemType.TASK:
+        found = {"start_time": time_info.get("deadline_at")}
+    else:
+        found = {
+            "start_time": time_info.get("start_time"),
+            "end_time"  : time_info.get("end_time"),
+            "location"  : _extract_location(text),
+            "rrule"     : _extract_rrule(text),
+        }
+    result.update((name, value) for name, value in found.items() if value)
+    if remind_times := _extract_reminders(text, time_info, now):
         result["remind_times"] = remind_times
-
-    _append_missing_fields(result, item_type)
     return result
-
-
-def _apply_time_fields(
-    result: dict[str, Any], item_type: ItemType, time_info: dict[str, str] | None
-) -> None:
-    """把通用时间解析结果映射到事件或待办字段。"""
-    if not time_info:
-        return
-    if item_type == ItemType.EVENT:
-        for field in ("start_time", "end_time"):
-            if value := time_info.get(field):
-                result[field] = value
-        return
-    if item_type == ItemType.TASK:
-        deadline_at = time_info.get("deadline_at")
-        start_time  = time_info.get("start_time")
-        if deadline_at:
-            result["deadline_at"] = deadline_at
-            result["plan_date"]   = deadline_at[:10]
-        elif start_time:
-            result["plan_date"] = start_time[:10]
-
-
-def _apply_type_metadata(result: dict[str, Any], item_type: ItemType, text: str) -> None:
-    """提取只属于事件或待办的元数据。"""
-    if item_type == ItemType.EVENT:
-        if location := _extract_location(text):
-            result["location"] = location
-        if rrule := _extract_rrule(text):
-            result["rrule"] = rrule
-    elif item_type == ItemType.TASK:
-        if priority := _extract_priority(text):
-            result["priority"] = priority
-
-
-def _append_missing_fields(result: dict[str, Any], item_type: ItemType) -> None:
-    """记录后续交互仍需用户补充的关键字段。"""
-    missing = result["needs_confirmation"]
-    if item_type == ItemType.EVENT and not result.get("start_time"):
-        missing.append("start_time")
-    if item_type == ItemType.TASK and not result.get("plan_date"):
-        missing.append("plan_date")
 
 
 def _detect_type(text: str) -> ItemType:
@@ -163,22 +110,21 @@ def _detect_type(text: str) -> ItemType:
     return ItemType.NOTE
 
 
-def _extract_time(text: str, now: datetime) -> dict[str, str] | None:
-    """提取时间信息"""
+def _extract_time(text: str, now: datetime) -> dict[str, str]:
+    """提取开始、结束时间；句子说的是截止时只给 ``deadline_at``。"""
     result = _extract_relative_time(text, now)
-    if result.get("invalid_time"):
-        return result
+    if result is None:
+        # “25点”这类非法钟点不能悄悄换成 09:00，按没有时间处理。
+        return {}
     if absolute_start := _extract_absolute_start(text, now):
         result["start_time"] = absolute_start
-
     if ("截止" in text or "deadline" in text.lower()) and "start_time" in result:
-        result["deadline_at"] = result.pop("start_time")
-        result.pop("end_time", None)
-    return result or None
+        return {"deadline_at": result["start_time"]}
+    return result
 
 
-def _extract_relative_time(text: str, now: datetime) -> dict[str, str]:
-    """解析今天、明天、下周等相对日期。"""
+def _extract_relative_time(text: str, now: datetime) -> dict[str, str] | None:
+    """解析今天、明天、下周等相对日期；钟点不合法时返回 ``None``。"""
     weekday     = _WEEKDAY_PATTERN.search(text)
     days_offset = next((days for keyword, days in TIME_KEYWORDS if keyword in text), None)
     if days_offset is None and weekday is None:
@@ -192,7 +138,7 @@ def _extract_relative_time(text: str, now: datetime) -> dict[str, str]:
     start_match = re.search(r"(\d{1,2})[点:：](\d{1,2})?", text)
     clock       = _clock_on_date(target_date, start_match)
     if start_match is not None and clock is None:
-        return {"invalid_time": "1"}
+        return None
     start_time = clock or target_date.replace(hour=9, minute=0, second=0, microsecond=0)
     result    = {"start_time": start_time.isoformat()}
     end_match = re.search(
@@ -282,18 +228,9 @@ def _extract_rrule(text: str) -> str | None:
     return None
 
 
-def _extract_priority(text: str) -> int | None:
-    """提取优先级"""
-    text_lower = text.lower()
-    for keyword, priority in PRIORITY_KEYWORDS:
-        if keyword in text_lower:
-            return priority
-    return None
-
-
-def _extract_reminders(text: str, time_info: dict[str, str] | None, now: datetime) -> list[str]:
+def _extract_reminders(text: str, time_info: dict[str, str], now: datetime) -> list[str]:
     """提取提醒时间"""
-    if not time_info or "start_time" not in time_info:
+    if "start_time" not in time_info:
         return []
 
     reminders: set[str] = set()

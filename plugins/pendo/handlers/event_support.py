@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..models.item import EventItem
 from ..utils.formatters import ItemFormatter
 from ..utils.identifiers import public_id
 from ..utils.time_utils import CN_WEEKDAYS, TimezoneHelper, parse_remind_times
@@ -28,22 +29,19 @@ _REMINDER_STATUS_LABELS: Final[dict[str, str]] = {
 }
 
 
-def event_display_timezone(event: Any) -> ZoneInfo:
-    """Return the explicit timezone attached to an event or collection."""
-    raw = event.get("timezone") if isinstance(event, dict) else getattr(event, "timezone", None)
+def event_display_timezone(event: EventItem | dict[str, Any]) -> ZoneInfo:
+    """日程或集合自带的时区；没有或无效时用默认时区。"""
+    raw = event.get("timezone") if isinstance(event, dict) else event.timezone
     try:
         return ZoneInfo(str(raw or TimezoneHelper.DEFAULT_TZ.key))
     except (ZoneInfoNotFoundError, ValueError):
         return TimezoneHelper.DEFAULT_TZ
 
 
-def format_event_edit_datetime(value: Any, display_timezone: ZoneInfo) -> str:
+def format_event_edit_datetime(value: str | None, display_timezone: ZoneInfo) -> str:
     if not value:
         return "未设置"
-    try:
-        parsed = TimezoneHelper.parse(str(value), display_timezone)
-    except (TypeError, ValueError):
-        return str(value)
+    parsed  = TimezoneHelper.parse(value, display_timezone)
     weekday = CN_WEEKDAYS[parsed.weekday()]
     return f"{parsed.strftime('%Y年%m月%d日')} {weekday} {parsed.strftime('%H:%M')}"
 
@@ -57,12 +55,10 @@ def _format_event_edit_value(value: Any, *, tags: bool = False) -> str:
     return ItemFormatter.truncate_content(compact, 60)
 
 
-def format_event_updated(before: Any, after: Any, changed_fields: set[str]) -> str:
+def format_event_updated(before: EventItem, after: EventItem, changed_fields: set[str]) -> str:
     """展示数据库最终状态中的日程编辑差异。"""
-    title            = _format_event_edit_value(getattr(after, "title", None))
-    display_id       = public_id(getattr(after, "id", ""))
     display_timezone = event_display_timezone(after)
-    lines            = [f"✅ 已更新日程: {title}", ""]
+    lines            = [f"✅ 已更新日程: {_format_event_edit_value(after.title)}", ""]
 
     fields = (
         ("title", "🗓️ 标题"),
@@ -76,7 +72,7 @@ def format_event_updated(before: Any, after: Any, changed_fields: set[str]) -> s
     )
     time_changed = False
     for name, label in fields:
-        old_value, new_value = getattr(before, name, None), getattr(after, name, None)
+        old_value, new_value = getattr(before, name), getattr(after, name)
         if name not in changed_fields or old_value == new_value:
             continue
         if name in ("start_time", "end_time"):
@@ -96,8 +92,7 @@ def format_event_updated(before: Any, after: Any, changed_fields: set[str]) -> s
             lines.append(f"🌐 时区: {before_timezone} → {after_timezone}")
 
     if "remind_times" in changed_fields:
-        old_reminders = parse_remind_times(getattr(before, "remind_times", []))
-        new_reminders = parse_remind_times(getattr(after, "remind_times", []))
+        old_reminders, new_reminders = before.remind_times, after.remind_times
         if old_reminders != new_reminders:
             if not new_reminders:
                 lines.append("🔔 提醒: 已清空")
@@ -106,12 +101,14 @@ def format_event_updated(before: Any, after: Any, changed_fields: set[str]) -> s
             else:
                 lines.append(f"🔔 提醒: {len(old_reminders)} 个 → {len(new_reminders)} 个")
 
-    lines.extend(["", f"💡 /pendo event reminders {display_id} 查看提醒 | /pendo undo 撤销编辑"])
+    lines.extend(
+        ["", f"💡 /pendo event reminders {after.display_id} 查看提醒 | /pendo undo 撤销编辑"]
+    )
     return "\n".join(lines)
 
 
 def _align_timezone(value: datetime, reference: datetime) -> datetime:
-    """把 ``value`` 对齐到 ``reference`` 的时区口径，兼容历史无时区数据。
+    """把 ``value`` 对齐到 ``reference`` 的时区口径；解析出的日程时间是不带时区的墙钟。
 
     参照无时区时丢掉 ``value`` 的时区，``value`` 无时区时补上参照的时区，两者都有则换算。
     """
@@ -141,16 +138,13 @@ def has_time(remind_times: list[str], target: str) -> bool:
 def _shift_reminders_for_new_start(
     old_start: datetime, new_start: datetime, remind_times: list[str]
 ) -> list[str]:
-    """保留原提醒与日程的时间差，并兼容历史无时区数据。"""
-    shifted: list[str] = []
-    for remind_time in remind_times:
-        try:
-            remind_dt = datetime.fromisoformat(remind_time)
-        except (ValueError, TypeError):
-            continue
-        remind_dt = _align_timezone(remind_dt, old_start)
-        shifted.append((new_start - (old_start - remind_dt)).isoformat())
-    return shifted
+    """保留原提醒与日程的时间差。"""
+    return [
+        (
+            new_start - (old_start - _align_timezone(datetime.fromisoformat(value), old_start))
+        ).isoformat()
+        for value in remind_times
+    ]
 
 
 def ensure_event_reminders(
@@ -170,19 +164,16 @@ def ensure_event_reminders(
 
 
 def ensure_event_reminder_rules(
-    parsed_data: dict[str, Any], remind_times: list[str] | None = None
+    parsed_data: dict[str, Any], remind_times: list[str]
 ) -> list[dict[str, int]]:
     """从解析后日程中得到语义化提醒规则。"""
     rules = normalize_reminder_rules(parsed_data.get("reminder_rules"))
     if rules:
         return with_start_time_reminder_rule(rules)
 
-    start_time = parsed_data.get("start_time")
-    reminders  = remind_times if remind_times is not None else parsed_data.get("remind_times")
-    if start_time and reminders:
-        return with_start_time_reminder_rule(derive_reminder_rules(start_time, reminders))
-
-    return [{"offset_seconds": 0}] if start_time else []
+    return with_start_time_reminder_rule(
+        derive_reminder_rules(parsed_data["start_time"], remind_times)
+    )
 
 
 def ensure_start_time_reminder(remind_times: list[str], start_time: str | None) -> list[str]:
@@ -194,33 +185,24 @@ def ensure_start_time_reminder(remind_times: list[str], start_time: str | None) 
     return normalized
 
 
-def recalculate_event_reminders(event: Any, updates: dict[str, Any]) -> list[str]:
-    """日程开始时间改变时，按原偏移量重算提醒。"""
-    reminder_rules = normalize_reminder_rules(getattr(event, "reminder_rules", None) or [])
-    target_start   = updates.get("start_time") or getattr(event, "start_time", None)
-    if reminder_rules and target_start:
-        return build_remind_times_from_rules(target_start, reminder_rules)
-
-    existing = parse_remind_times(event.remind_times)
+def recalculate_event_reminders(event: EventItem, new_start: str) -> list[str]:
+    """日程开始时间改成 ``new_start`` 时，按原偏移量重算提醒。"""
+    if event.reminder_rules:
+        return build_remind_times_from_rules(new_start, event.reminder_rules)
     # 空规则和空时间表示用户已明确清空全部提醒。编辑日程时间时必须保留
     # 这个状态，不能把创建日程时使用的默认提醒重新补回来。
-    if not existing:
+    if not event.remind_times:
         return []
-
-    new_start = updates.get("start_time")
-    if not new_start:
-        remind_times = existing
-        start        = event.start_time
-    else:
-        if existing and event.start_time:
-            old_start    = datetime.fromisoformat(event.start_time)
-            new_start_dt = datetime.fromisoformat(new_start)
-            remind_times = _shift_reminders_for_new_start(old_start, new_start_dt, existing)
-        else:
-            remind_times = []
-        start = new_start
-
-    return ensure_start_time_reminder(remind_times, start)
+    shifted = (
+        _shift_reminders_for_new_start(
+            datetime.fromisoformat(event.start_time),
+            datetime.fromisoformat(new_start),
+            event.remind_times,
+        )
+        if event.start_time
+        else []
+    )
+    return ensure_start_time_reminder(shifted, new_start)
 
 
 def format_recurring_event_created(
@@ -236,13 +218,8 @@ def format_recurring_event_created(
 
 
 def format_milestone_event_created(event: dict[str, Any]) -> str:
-    raw_milestones = event.get("milestones", [])
-    milestones     = (
-        [milestone for milestone in raw_milestones if isinstance(milestone, dict)]
-        if isinstance(raw_milestones, list)
-        else []
-    )
-    remind_count     = len(event.get("remind_times", []))
+    milestones       = event["milestones"]
+    remind_count     = len(event["remind_times"])
     display_timezone = event_display_timezone(event)
 
     lines = [
@@ -251,14 +228,11 @@ def format_milestone_event_created(event: dict[str, Any]) -> str:
         f"🗓️ {event.get('title', '无标题')}",
         f"🗺️ 多时间节点事件 ({len(milestones)}个节点)",
     ]
-    raw_node_ids = event.get("node_ids")
-    node_ids     = raw_node_ids if isinstance(raw_node_ids, list) else []
-    for index, milestone in enumerate(milestones):
+    for milestone, node_id in zip(milestones, event["node_ids"], strict=True):
         milestone_time = ItemFormatter.format_datetime(
-            milestone.get("time", ""), SHORT_MONTH_DAY_TIME, tz=display_timezone
+            milestone["time"], SHORT_MONTH_DAY_TIME, tz=display_timezone
         )
-        node_id = f"  {public_id(node_ids[index])}" if index < len(node_ids) else ""
-        lines.append(f"📌 {milestone.get('name', '')}  {milestone_time}{node_id}")
+        lines.append(f"📌 {milestone.get('name', '')}  {milestone_time}  {public_id(node_id)}")
 
     if event.get("location"):
         lines.append(f"📍 {event['location']}")
@@ -334,26 +308,25 @@ def get_remind_status_label(log: dict[str, Any] | None) -> str:
     return _REMINDER_STATUS_LABELS[get_remind_status(log)]
 
 
-def format_event_reminders(event: Any, log_map: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    remind_times     = parse_remind_times(getattr(event, "remind_times", []))
-    title            = getattr(event, "title", "") or "无标题"
-    start_time       = getattr(event, "start_time", "") or ""
-    notes            = getattr(event, "notes", None) or ""
+def format_event_reminders(event: EventItem, log_map: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    title            = event.title or "无标题"
     display_timezone = event_display_timezone(event)
 
-    if not remind_times:
+    if not event.remind_times:
         return {"status": "info", "message": f"🔔 日程: {title}\n\n未设置提醒"}
 
     lines: list[str] = []
     lines.append(f"🔔 {title} 的提醒列表")
-    event_time_str = ItemFormatter.format_datetime(start_time, MONTH_DAY_TIME, tz=display_timezone)
+    event_time_str = ItemFormatter.format_datetime(
+        event.start_time or "", MONTH_DAY_TIME, tz=display_timezone
+    )
     lines.append(f"🗓️ 日程时间: {event_time_str}")
-    if notes:
-        lines.append(f"📝 {notes}")
+    if event.notes:
+        lines.append(f"📝 {event.notes}")
     lines.append("─" * 30)
     lines.append("")
 
-    for index, remind_time in enumerate(remind_times, 1):
+    for index, remind_time in enumerate(event.remind_times, 1):
         time_str = ItemFormatter.format_datetime(remind_time, MONTH_DAY_TIME, tz=display_timezone)
         status = get_remind_status_label(log_map.get(remind_time))
         lines.append(f"⏰ 提醒 {index}: {time_str}  {status}")

@@ -6,10 +6,11 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
+from ...models.item import TaskItem
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
 from ..utils import collection_payload, item_to_dict
-from .event_schedule import build_event_schedule, ensure_datetime
+from .event_schedule import build_event_schedule, ensure_datetime, event_display_fields
 
 JsonObject     = dict[str, Any]
 ScheduledEvent = tuple[date, JsonObject]
@@ -43,22 +44,21 @@ def _scheduled_events(
         if not rows:
             continue
         row        = rows[0]
-        collection = collections.get(str(item.event_collection_id or ""))
-        header     = collection if collection and collection.get("kind") == "multi_node" else {}
-        title      = str(header.get("title") or "").strip() or row["title"]
+        collection = collections.get(item.event_collection_id or "")
+        header     = collection if collection and collection["kind"] == "multi_node" else None
+        title      = header["title"] if header else row["title"]
         entries.append(
             (
                 day,
                 {
                     **item_to_dict(item),
+                    **event_display_fields(item, header),
                     "title"           : title,
                     "display_title"   : title,
                     "node_title"      : row["title"],
                     "display_subtitle": row["title"] if row["title"] != title else row["subtitle"],
                     "collection"      : collection_payload(collection),
                     "entry_kind"      : row["kind"],
-                    "location"        : row["location"] or header.get("location") or "",
-                    "category"        : row["category"] or header.get("category") or "",
                     **{
                         key: row[key]
                         for key in ("start_time", "end_time", "start_epoch_ms", "end_epoch_ms")
@@ -73,14 +73,10 @@ def _recent_counts(
     db: Database,
     owner_id: str,
     user_timezone: ZoneInfo,
-    start_date: date,
     start_time: datetime,
     end_time: datetime,
 ) -> tuple[int, int]:
     """用一次聚合查询统计近三十天日记和已完成任务。"""
-
-    start_epoch = TimezoneHelper.parse(start_time.isoformat(), user_timezone).timestamp()
-    end_epoch   = TimezoneHelper.parse(end_time.isoformat(), user_timezone).timestamp()
 
     row = (
         db.get_connection()
@@ -93,26 +89,23 @@ def _recent_counts(
           COUNT(CASE
             WHEN type = 'task'
              AND status = 'done'
-             AND pendo_utc_epoch(
-                   COALESCE(NULLIF(completed_at, ''), NULLIF(updated_at, '')), ?
-                 ) BETWEEN ? AND ?
+             AND completed_at BETWEEN ? AND ?
             THEN 1
           END) AS recent_completed_count
         FROM items
         WHERE owner_id = ? AND deleted = 0
         """,
             (
-                start_date.isoformat(),
+                start_time.date().isoformat(),
                 end_time.date().isoformat(),
-                user_timezone.key,
-                start_epoch,
-                end_epoch,
+                TimezoneHelper.format_for_storage(start_time.replace(tzinfo=user_timezone)),
+                TimezoneHelper.format_for_storage(end_time.replace(tzinfo=user_timezone)),
                 owner_id,
             ),
         )
         .fetchone()
     )
-    return (int(row[0]), int(row[1])) if row else (0, 0)
+    return int(row[0]), int(row[1])
 
 
 def build_dashboard_overview(
@@ -127,22 +120,23 @@ def build_dashboard_overview(
     agenda_end_date = (current + timedelta(days=21)).date()
     coverage_end_date = max(month_end_date, agenda_end_date)
     today             = today_date.isoformat()
-    month_ago_date = today_date - timedelta(days=30)
-    month_ago_time = current - timedelta(days=30)
 
     active_task_filters = {"type": "task", "status": "open"}
     active_task_count   = db.count_items(owner_id, active_task_filters)
     active_tasks = db.get_active_task_preview(owner_id, limit=8)
-    tasks_completed = db.get_items(
-        owner_id,
-        filters={
-            "type"      : "task",
-            "status"    : "done",
-            "sort_field": "updated_at",
-            "sort_order": "DESC",
-        },
-        limit     = 16,
-        use_cache = True,
+    tasks_completed = cast(
+        list[TaskItem],
+        db.get_items(
+            owner_id,
+            filters={
+                "type"      : "task",
+                "status"    : "done",
+                "sort_field": "updated_at",
+                "sort_order": "DESC",
+            },
+            limit     = 16,
+            use_cache = True,
+        ),
     )
 
     month_filters = {
@@ -173,17 +167,9 @@ def build_dashboard_overview(
     events_agenda = [entry for day, entry in scheduled_events if day <= agenda_end_date]
 
     recent_diary_count, recent_completed_count = _recent_counts(
-        db, owner_id, user_timezone, month_ago_date, month_ago_time, current
+        db, owner_id, user_timezone, current - timedelta(days=30), current
     )
-
-    def completed_sort_key(item: object) -> float:
-        value = getattr(item, "completed_at", "") or getattr(item, "updated_at", "") or ""
-        try:
-            return cast(datetime, TimezoneHelper.parse(str(value), user_timezone)).timestamp()
-        except (OverflowError, TypeError, ValueError):
-            return float("-inf")
-
-    tasks_completed.sort(key=completed_sort_key, reverse=True)
+    tasks_completed.sort(key=lambda task: task.completed_at or task.updated_at, reverse=True)
 
     return {
         "summary": {

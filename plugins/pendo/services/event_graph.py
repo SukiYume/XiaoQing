@@ -18,9 +18,8 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class EventFamily:
-    """一个事件叶节点或集合及其完整子节点。"""
+    """一个事件叶节点或集合及其完整子节点；两者都为空表示没有找到。"""
 
-    kind      : str
     collection: dict[str, Any] | None = None
     leaf      : EventItem | None      = None
     children  : list[EventItem] = field(default_factory=list)
@@ -43,28 +42,9 @@ def load_event_family(db: Database, owner_id: str, event_or_collection_id: str) 
             raise AmbiguousIdentifierException(query, [item_id, collection_id])
 
     item = db.get_item(item_id, owner_id=owner_id) if item_id else None
-    if isinstance(item, EventItem):
-        collection                = None
-        children: list[EventItem] = []
-        kind                      = "single"
-        if item.event_collection_id:
-            collection = db.get_event_collection(item.event_collection_id, owner_id)
-            if collection:
-                kind     = str(collection.get("kind") or item.event_collection_kind or "single")
-                children = db.get_collection_events(item.event_collection_id, owner_id)
-            else:
-                kind = item.event_collection_kind or "single"
-        return EventFamily(kind=kind, collection=collection, leaf=item, children=children)
-
+    leaf = item if isinstance(item, EventItem) else None
+    if leaf is not None:
+        collection_id = leaf.event_collection_id
     collection = db.get_event_collection(collection_id, owner_id) if collection_id else None
-    if collection:
-        resolved_collection_id = str(collection["id"])
-        children               = db.get_collection_events(resolved_collection_id, owner_id)
-        return EventFamily(
-            kind       = str(collection.get("kind") or "single"),
-            collection = collection,
-            leaf       = None,
-            children   = children,
-        )
-
-    return EventFamily(kind="missing")
+    children   = db.get_collection_events(collection["id"], owner_id) if collection else []
+    return EventFamily(collection, leaf, children)

@@ -11,13 +11,10 @@ from ..models import Inventory, Pet, User
 from ..utils.constants import (
     DEFAULT_ITEMS,
     MAX_STAT_VALUE,
-    PET_ACTION_LABELS,
     PET_SHOW_CONFIG,
     TITLES,
-    ItemType,
     PetStatus,
 )
-from ..utils.validators import validate_item_amount
 from .database_repository_base import DatabaseRepositorySupport
 from .database_support import (
     _DAILY_COIN_LIMIT,
@@ -72,10 +69,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
     def purchase_item_atomic(
         self, user_id: str, group_id: int, item_id: str, amount: int, total_cost: int
     ) -> tuple[bool, int]:
-        if type(amount) is not int or amount <= 0 or item_id not in DEFAULT_ITEMS:
-            return False, -1
-        if type(total_cost) is not int or total_cost < 0:
-            return False, -1
         try:
             with self._transaction() as conn:
                 cursor = conn.execute(
@@ -296,11 +289,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
 
         结算会保存随机结果；消息投递重试时复用原结果，避免重复随机展示与既有资产奖励不一致。
         """
-        if not str(reference_id).strip():
-            return MinigameAtomicResult(False, "小游戏请求标识不能为空")
-        normalized_opponent = str(opponent_user_id or "")
-        if normalized_opponent and normalized_opponent == user_id:
-            return MinigameAtomicResult(False, "不能和自己的宠物进行对战")
+        normalized_opponent = opponent_user_id or ""
         try:
             with self._transaction() as conn:
                 prior = conn.execute(
@@ -447,9 +436,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         """在单个 ``BEGIN IMMEDIATE`` 事务中仅结算一次完整互访。"""
         if visitor_user_id == target_user_id:
             return VisitPetAtomicResult(False, "不能访问自己的宠物")
-        if not reference_id:
-            return VisitPetAtomicResult(False, "访问请求缺少唯一标识")
-
         try:
             with self._transaction() as conn:
                 prior = conn.execute(
@@ -579,8 +565,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         self, user_id: str, group_id: int, pet_id: int, exp_gain: int
     ) -> Pet | None:
         """在一个事务中扣除一张加速卡并增加宠物经验。"""
-        if exp_gain <= 0:
-            return None
         try:
             with self._transaction() as conn:
                 pet_row = conn.execute(
@@ -606,7 +590,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     return None
                 updated_row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet_id,)).fetchone()
                 conn.commit()
-                return self._row_to_pet(updated_row) if updated_row else None
+                return self._row_to_pet(updated_row)
         except Exception as exc:
             _log_database_failure("use_acceleration_card_atomic", exc)
             return None
@@ -624,15 +608,8 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
     ) -> tuple[bool, str]:
         if from_user_id == to_user_id:
             return False, "不能给自己送礼物"
-        if type(amount) is not int:
-            return False, "礼物数量必须是整数"
-        valid, message = validate_item_amount(amount)
-        if not valid:
-            return False, message
         if item_id not in DEFAULT_ITEMS:
             return False, "道具不存在或不可赠送"
-        if friendship_gain < 0 or daily_limit <= 0 or cooldown_seconds < 0:
-            return False, "送礼参数无效"
 
         try:
             with self._transaction() as conn:
@@ -691,9 +668,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         expire_hours: int,
         max_listings: int,
     ) -> bool:
-        values = (amount, price, expire_hours, max_listings)
-        if any(type(value) is not int or value <= 0 for value in values):
-            return False
         if item_id not in DEFAULT_ITEMS:
             return False
         try:
@@ -732,10 +706,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
     def purchase_dress_atomic(
         self, user_id: str, group_id: int, dress_item_id: str, currency: str, price: int
     ) -> tuple[bool, str]:
-        if currency not in {"coins", "friendship"} or not dress_item_id:
-            return False, "装扮参数无效"
-        if type(price) is not int or price < 0:
-            return False, "装扮价格无效"
         column = "friendship_points" if currency == "friendship" else "coins"
         try:
             with self._transaction() as conn:
@@ -769,8 +739,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
     def vote_pet_show_atomic(
         self, show_id: int, voter_id: str, pet_user_id: str, max_votes: int
     ) -> bool:
-        if max_votes <= 0 or str(voter_id) == str(pet_user_id):
-            return False
         try:
             with self._transaction() as conn:
                 now  = pet_time.utc_now().isoformat()
@@ -872,8 +840,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
     def like_pet_atomic(
         self, user_id: str, target_user_id: str, group_id: int, daily_limit: int
     ) -> bool:
-        if user_id == target_user_id or daily_limit <= 0:
-            return False
         try:
             with self._transaction() as conn:
                 today = pet_time.business_date(pet_time.utc_now())
@@ -918,11 +884,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         cooldown_seconds: int,
     ) -> TreatPetAtomicResult:
         """在同一事务中领取治疗配额、扣除药品并更新宠物状态。"""
-        item = DEFAULT_ITEMS.get(item_id)
-        if item is None or item.get("type") != ItemType.MEDICINE:
-            return TreatPetAtomicResult(False, "该道具不是药品")
-        if health_gain < 0 or clean_gain < 0 or daily_limit <= 0 or cooldown_seconds < 0:
-            return TreatPetAtomicResult(False, "治疗参数无效")
         try:
             with self._transaction() as conn:
                 pet_row = conn.execute(
@@ -965,8 +926,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 if updated.rowcount != 1:
                     raise RuntimeError("pet changed during treatment")
                 updated_row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet_id,)).fetchone()
-                if updated_row is None:
-                    raise RuntimeError("treated pet disappeared before commit")
                 conn.commit()
                 return TreatPetAtomicResult(True, pet=self._row_to_pet(updated_row))
         except Exception as exc:
@@ -1006,8 +965,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         group_task_type: str | None             = None,
     ) -> PetActionAtomicResult:
         """统一提交动作配额、资源、状态、计数器和任务进度。"""
-        if action not in PET_ACTION_LABELS:
-            return PetActionAtomicResult(False, reason="invalid_action")
         return self._commit_pet_and_user(
             pet,
             user,
@@ -1068,7 +1025,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 if user_row is None:
                     return PetActionAtomicResult(False, reason="missing_user")
                 user_to_persist                          = self._row_to_user(user_row)
-                granted_coins                            = 0
                 inventory_items  : dict[str, int] | None = None
                 inventory_version: int | None            = None
                 if quota_action is not None:
@@ -1179,7 +1135,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     inventory.items   = inventory_items
                     inventory.version = inventory_version
                     inventory.mark_persisted()
-                return PetActionAtomicResult(True, coins_granted=granted_coins)
+                return PetActionAtomicResult(True)
         except Exception as exc:
             _log_database_failure("atomic_update_pet_and_user", exc)
             return PetActionAtomicResult(False, reason="persistence")

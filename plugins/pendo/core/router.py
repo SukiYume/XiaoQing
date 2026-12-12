@@ -47,21 +47,15 @@ class CommandRouter:
         if node is None or node.name not in self.commands:
             log.info(LogEvent("command.unknown", text=subcommand))
             return {
-                "status"    : "error",
-                "message"   : f"❓ 未知命令: {subcommand}\n\n请使用 /pendo help 查看所有可用命令",
-                "error_code": None,
+                "status" : "error",
+                "message": f"❓ 未知命令: {subcommand}\n\n请使用 /pendo help 查看所有可用命令",
             }
         log.info(LogEvent("command.route", command_name=node.name, user_id=user_id))
         return await self.commands[node.name](user_id, args, context)
 
     async def _handle_help(self, _user_id: str, args: str, _context: Any) -> CommandMessage:
         """把 help 也作为普通命令返回统一消息结构。"""
-        return {
-            "status" : "success",
-            "message": self.get_help_message(args.strip()),
-            "item_id": None,
-            "data"   : None,
-        }
+        return {"status": "success", "message": self.get_help_message(args)}
 
     def get_help_message(self, args: str = "") -> str:
         return self.help_provider(args.strip())

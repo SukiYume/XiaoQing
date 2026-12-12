@@ -35,6 +35,7 @@ from ..utils.validators import (
     ledger_cents_to_amount,
     normalize_ledger_fields,
     parse_ledger_transaction_type,
+    parse_page,
 )
 
 _CATEGORIES      = {item["name"] for item in LEDGER_EXPENSE_CATEGORIES + LEDGER_INCOME_CATEGORIES}
@@ -484,8 +485,6 @@ class LedgerHandler(DbOpsMixin):
             await context.end_session()
             return {"status": "error", "message": "❌ 记账会话状态损坏，请重新开始"}
 
-        # 会话持久化字段可能来自旧版本，写入主体始终取本次入口校验的用户。
-        data.pop("owner_id", None)
         text = text.strip()
         if raw_step == "merchant":
             return await self._step_merchant(user_id, text, data, context, session.group_id)
@@ -883,10 +882,6 @@ class LedgerHandler(DbOpsMixin):
         flags      = {token.lower() for token in tokens}
         range_text = " ".join(token for token in tokens if token.lower() not in {"all", "ex"})
 
-        raw_page = fields.get("page", "1")
-        if not raw_page.isdecimal() or int(raw_page) < 1:
-            raise ValueError(f"无效页码: {raw_page}")
-
         raw_type         = fields.get("type")
         transaction_type = (
             parse_ledger_transaction_type(raw_type or "") if raw_type is not None else None
@@ -900,7 +895,7 @@ class LedgerHandler(DbOpsMixin):
             range_text       = range_text,
             show_all         = "all" in flags,
             show_extra       = "ex" in flags,
-            page             = int(raw_page),
+            page             = parse_page(fields.get("page", "1")),
             transaction_type = transaction_type,
             category         = fields.get("cat"),
             account          = fields.get("account"),

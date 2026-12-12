@@ -162,15 +162,3 @@ ITEM_TYPE_CLASS_MAP: dict[ItemType, type[Item]] = {
     ItemType.DIARY : DiaryItem,
     ItemType.LEDGER: LedgerItem,
 }
-
-
-def get_item_type_value(item_type: Any, default: str = "item") -> str:
-    """统一存储枚举及其字符串形式。"""
-    value = getattr(item_type, "value", None)
-    if isinstance(value, str):
-        return value
-
-    if isinstance(item_type, str) and item_type:
-        return item_type
-
-    return default

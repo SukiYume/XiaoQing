@@ -11,12 +11,9 @@ from ...services.db import Database
 from ..auth import (
     AuthError,
     WebSession,
-    WebSessionInfo,
     consume_login_code,
     create_web_session,
-    list_web_sessions,
     revoke_web_session,
-    revoke_web_session_device,
 )
 from ..deps import SESSION_COOKIE_NAME, data_owner, get_current_session, get_current_user, get_db
 from ..services.demo_space import DemoCapacityError, create_demo_session, purge_demo_owner
@@ -39,17 +36,6 @@ def _session_payload(session: WebSession) -> dict[str, object]:
         "expires_at": int(session.expires_at),
         "csrf_token": session.csrf_token,
         "demo"      : session.demo,
-    }
-
-
-def _device_payload(session: WebSessionInfo, current_session: WebSession) -> dict[str, object]:
-    """序列化设备列表项，并标记当前浏览器会话。"""
-
-    return {
-        "device_id" : session.device_id,
-        "created_at": int(session.created_at),
-        "expires_at": int(session.expires_at),
-        "current"   : session.device_id == current_session.device_id,
     }
 
 
@@ -141,31 +127,6 @@ def get_auth_session(session: WebSession = Depends(get_current_session)) -> dict
     """返回应用启动所需的当前浏览器会话元数据。"""
 
     return {"ok": True, "data": _session_payload(session), "message": ""}
-
-
-@router.get("/auth/sessions")
-def get_auth_sessions(session: WebSession = Depends(get_current_session)) -> dict[str, object]:
-    """列出当前所有者的脱敏设备会话，不暴露任何凭据。"""
-
-    sessions = list_web_sessions(session.owner_id)
-    return {
-        "ok"     : True,
-        "data"   : {"sessions": [_device_payload(item, session) for item in sessions]},
-        "message": "",
-    }
-
-
-@router.delete("/auth/sessions/{device_id}")
-def revoke_auth_session(
-    device_id: str,
-    session: WebSession = Depends(get_current_session),
-    owner_id: str       = Depends(get_current_user),
-) -> dict[str, object]:
-    """在 Cookie 与 CSRF 校验后撤销当前所有者的指定设备会话。"""
-
-    if not revoke_web_session_device(session.owner_id, device_id):
-        raise HTTPException(status_code=404, detail="Session device was not found")
-    return {"ok": True, "data": {"current": device_id == session.device_id}, "message": ""}
 
 
 @router.post("/auth/logout")

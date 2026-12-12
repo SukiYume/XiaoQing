@@ -43,8 +43,8 @@ class WebHandler:
         self,
         user_id: str,
         args: str,
-        context: PluginContextProtocol | None = None,
-        group_id: int | str | None            = None,
+        context: PluginContextProtocol,
+        group_id: int | str | None = None,
     ) -> CommandMessage:
         """按精确子命令处理 Web 请求；``group_id`` 仅用于统一 Handler 接口。"""
         components = _load_web_components()
@@ -59,11 +59,10 @@ class WebHandler:
             }
 
         auth, server = components
-        raw_user = getattr(context, "current_user_id", None)
         # 凭据记录登录来源，每次访问按实时绑定解析数据归属，解绑后现有会话同步收回授权。
         credential_owner = (
-            format_owner_id(channel_name(getattr(context, "current_channel_id", None)), raw_user)
-            if raw_user is not None
+            format_owner_id(channel_name(context.current_channel_id), context.current_user_id)
+            if context.current_user_id is not None
             else user_id
         )
         command = " ".join(args.casefold().split())
@@ -87,7 +86,7 @@ class WebHandler:
         }
 
     async def _generate_token(
-        self, user_id: str, context: PluginContextProtocol | None, auth: ModuleType
+        self, user_id: str, context: PluginContextProtocol, auth: ModuleType
     ) -> CommandMessage:
         """生成一次性登录码，并只在私聊中发送原始 Code。"""
         # 签发要绑定认证仓储并提交登录码：放进同步执行边界，数据库变慢时不占住 Bot 事件循环。
@@ -113,7 +112,7 @@ class WebHandler:
         )
 
     async def _generate_widget_token(
-        self, user_id: str, context: PluginContextProtocol | None, auth: ModuleType
+        self, user_id: str, context: PluginContextProtocol, auth: ModuleType
     ) -> CommandMessage:
         """生成只读小组件令牌，并确保命令回复不包含令牌正文。"""
         token = await run_sync(
@@ -191,10 +190,8 @@ class WebHandler:
                     "🔑 下一步: 发送 /pendo web token 获取一次性登录 Code"
                 ),
             }
-        error_reader = getattr(server, "get_last_error", None)
-        raw_detail   = error_reader() if callable(error_reader) else None
-        detail       = " ".join(str(raw_detail).split()) if raw_detail else None
-        lines        = [
+        detail = server.get_last_error()
+        lines  = [
             "🌐 Pendo Web",
             "❌ 服务启动失败",
             "",
@@ -264,14 +261,12 @@ class WebHandler:
 
     @staticmethod
     async def _send_private_text(
-        context: PluginContextProtocol | None, user_id: str, message: str
+        context: PluginContextProtocol, user_id: str, message: str
     ) -> bool | None:
         """安全发送私聊，并保留已确认、已拒绝与结果未知三种状态。"""
-        if context is None:
-            return False
         try:
             _, target = parse_owner_id(user_id)
-            recipient_id = getattr(context, "current_user_id", None) or peer_text(target)
+            recipient_id = context.current_user_id or peer_text(target)
         except (TypeError, ValueError):
             return False
         return await send_sensitive_private(context, recipient_id, segments(message))

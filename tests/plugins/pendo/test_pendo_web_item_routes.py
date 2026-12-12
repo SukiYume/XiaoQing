@@ -45,49 +45,31 @@ def _insert_item(
     return db.insert_item(_normalized_item(owner_id, item_type, **overrides), custom_id=item_id)
 
 
-def test_categories_and_accounts_trim_and_deduplicate_legacy_values(db):
-    """旧数据中的首尾空格不能制造重复分类或账户。"""
+def test_categories_and_accounts_list_each_value_once(db):
+    """分类按类型取对应的列去重；账户取账目两侧的名字，空的转入账户不算。"""
 
-    owner_id = "owner-trimmed-facets"
-    first_note = _insert_item(db, owner_id, "note-a", "note", category="工作")
-    second_note = _insert_item(db, owner_id, "note-b", "note", category="生活")
-    first_ledger = _insert_item(
-        db, owner_id, "ledger-a", "ledger", account_name="现金", counter_account_name="银行卡"
+    owner_id = "owner-facets"
+    _insert_item(db, owner_id, "note-a", "note", category="工作")
+    _insert_item(db, owner_id, "note-b", "note", category="工作")
+    _insert_item(db, owner_id, "ledger-a", "ledger", account_name="现金", ledger_category="餐饮")
+    _insert_item(
+        db,
+        owner_id,
+        "ledger-b",
+        "ledger",
+        account_name         = "银行卡",
+        counter_account_name = "现金",
+        transaction_type     = "transfer",
     )
-    second_ledger = _insert_item(
-        db, owner_id, "ledger-b", "ledger", account_name="银行卡", counter_account_name="现金"
-    )
-    with db.get_connection():
-        db.get_connection().execute(
-            "UPDATE items SET category = ' 工作 ' WHERE id = ?", (first_note,)
-        )
-        db.get_connection().execute(
-            "UPDATE items SET category = '工作' WHERE id = ?", (second_note,)
-        )
-        db.get_connection().execute(
-            "UPDATE items SET account_name = ' 现金 ', counter_account_name = ' 银行卡 ' WHERE id = ?",
-            (first_ledger,),
-        )
-        db.get_connection().execute(
-            "UPDATE items SET account_name = '银行卡', counter_account_name = '现金' WHERE id = ?",
-            (second_ledger,),
-        )
 
-    categories = items_api.list_categories(type="note", owner_id=owner_id, db=db)
-    all_categories = items_api.list_categories(owner_id=owner_id, db=db)
-    accounts = items_api.list_ledger_accounts(owner_id=owner_id, db=db)
-    filtered_items = items_api.list_items(type="note", category=" 工作 ", owner_id=owner_id, db=db)
+    def values(**query):
+        return items_api.list_categories(**query, owner_id=owner_id, db=db)["data"]["categories"]
 
-    assert categories == {"ok": True, "data": {"categories": ["工作"]}, "message": ""}
-    assert set(all_categories["data"]["categories"]) == {
-        "工作",
-        "未分类",
-    }
-    assert filtered_items["data"]["total"] == 2
-    assert accounts["ok"] is True and accounts["message"] == ""
-    account_values = accounts["data"]["accounts"]
-    assert len(account_values) == 2
-    assert set(account_values) == {"银行卡", "现金"}
+    assert values(type="note") == ["工作"]
+    assert set(values(type="ledger")) == {"餐饮", "转账"}
+    assert set(values()) == {"工作", "未分类"}
+    accounts = items_api.list_ledger_accounts(owner_id=owner_id, db=db)["data"]["accounts"]
+    assert sorted(accounts) == ["现金", "银行卡"]
 
 
 @pytest.mark.parametrize(
@@ -154,70 +136,22 @@ def test_amount_filters_use_integer_cents_for_list_total_and_aggregate(db):
     )
 
 
-def test_legacy_ledger_amount_fallback_covers_filters_and_aggregates(db):
-    """旧账目缺少 amount_cents 时，统计和金额筛选仍使用 amount。"""
+def test_aggregate_applies_category_and_counts_every_transaction_type(db):
+    """分类条件参与汇总；转账计入笔数和转账额，不影响结余。"""
 
-    owner_id  = "owner-legacy-amount"
-    legacy_id = _insert_item(
-        db,
-        owner_id,
-        "legacy-ledger",
-        "ledger",
-        amount           = 12.34,
-        transaction_type = "expense",
-        ledger_date      = "2030-01-02",
-    )
-    with db.get_connection():
-        db.get_connection().execute(
-            "UPDATE items SET amount_cents = NULL WHERE id = ?", (legacy_id,)
-        )
+    owner_id = "owner-aggregate"
+    for item_id, fields in {
+        "food" : {"amount": 10, "ledger_category": "餐饮"},
+        "other": {"amount": 30, "ledger_category": "其他"},
+        "move" : {"amount": 5, "transaction_type": "transfer", "counter_account_name": "银行卡"},
+    }.items():
+        _insert_item(db, owner_id, item_id, "ledger", **fields)
 
-    items = db.get_items(
-        owner_id,
-        filters   = {"type": "ledger", "amount_min": 12.34, "amount_max": 12.34},
-        use_cache = False,
-    )
-    assert [item.id for item in items] == [legacy_id]
-    assert db.aggregate_item_amounts(owner_id, {"type": "ledger"}) == {"expense": (1234, 1)}
-    assert db.aggregate_ledger_amounts_by_day(owner_id, {"type": "ledger"}) == {
-        "2030-01-02": (1234, 0)
-    }
-
-
-def test_aggregate_applies_category_and_counts_unknown_legacy_kinds(db):
-    """分类条件应参与共享汇总；旧交易类型只计数，不能污染收支金额。"""
-
-    owner_id = "owner-aggregate-legacy"
-    valid_id = _insert_item(
-        db,
-        owner_id,
-        "food-expense",
-        "ledger",
-        amount           = 10,
-        ledger_category  = "餐饮",
-        transaction_type = "expense",
-    )
-    _insert_item(
-        db,
-        owner_id,
-        "other-expense",
-        "ledger",
-        amount           = 30,
-        ledger_category  = "其他",
-        transaction_type = "expense",
-    )
-
-    category_summary = items_api.aggregate_items(category=" 餐饮 ", owner_id=owner_id, db=db)
-    assert category_summary["data"]["expense"] == 10.0
-
-    with db.get_connection():
-        db.get_connection().execute(
-            "UPDATE items SET transaction_type = 'legacy' WHERE id = ?", (valid_id,)
-        )
-    legacy_summary = items_api.aggregate_items(category="餐饮", owner_id=owner_id, db=db)
+    food = items_api.aggregate_items(category=" 餐饮 ", owner_id=owner_id, db=db)
+    assert (food["data"]["expense"], food["data"]["count"]) == (10.0, 1)
     assert_cny_aggregate(
-        legacy_summary["data"],
-        {"income": 0.0, "expense": 0.0, "transfer": 0.0, "balance": 0.0, "count": 1},
+        items_api.aggregate_items(owner_id=owner_id, db=db)["data"],
+        {"income": 0.0, "expense": 40.0, "transfer": 5.0, "balance": -40.0, "count": 3},
     )
 
 

@@ -15,7 +15,6 @@ from ..utils.settings_utils import (
     PLUGIN_SETTINGS_HELP_LINES,
     format_plugin_settings_message,
     parse_toggle_value,
-    save_user_setting,
 )
 from ..utils.time_utils import is_valid_timezone
 
@@ -77,11 +76,11 @@ async def _update_setting(
     if not is_valid:
         return False, str(processed_value)
 
-    if spec.custom:
-        await run_sync(save_user_setting, user_id, spec.key, processed_value, db)
-    else:
-        # 只提交这一个键：数据库在同一事务里合并，读取后其他入口提交的设置不会被旧快照覆盖。
-        await run_sync(db.update_user_settings, user_id, {spec.key: processed_value})
+    # 只提交这一个键：数据库在同一事务里合并，读取后其他入口提交的设置不会被旧快照覆盖。
+    patch = {spec.key: processed_value}
+    await run_sync(
+        db.update_user_settings, user_id, {"settings_json": patch} if spec.custom else patch
+    )
 
     return True, spec.formatter(processed_value)
 

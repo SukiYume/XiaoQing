@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
 
-from ...config import PendoConfig
 from ...models.item import EventItem
 from ...services.db import Database
 from ...services.db_reminders import ReminderStatus, reminder_status
@@ -16,7 +15,7 @@ from ...services.event_graph import load_event_family
 from ...utils.identifiers import public_id
 from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import EVENT_COLLECTION_KINDS
-from ..utils import collection_payload
+from ..utils import collection_payload, parse_day_range
 from .event_schedule import build_event_schedule, daterange, ensure_datetime, event_kind
 
 JsonObject          = dict[str, Any]
@@ -60,23 +59,6 @@ class _OverviewEvent:
     reminder_summary: _ReminderSummary
 
 
-def _parse_range(
-    start_date: str, end_date: str, user_timezone: ZoneInfo
-) -> tuple[datetime, datetime]:
-    """解析必填闭区间，不用主机当前时间掩盖空值或非法值。"""
-
-    try:
-        range_start = ensure_datetime(start_date, user_timezone)
-        range_end = ensure_datetime(end_date, user_timezone, is_end=True)
-    except ValueError as exc:
-        raise ValueError("start_date and end_date must be valid ISO dates") from exc
-    if range_start is None or range_end is None:
-        raise ValueError("start_date and end_date are required")
-    if range_end < range_start:
-        raise ValueError("end_date must not precede start_date")
-    return range_start, range_end
-
-
 def _normalize_filters(keyword: str, category: str, kind: str, reminder: str) -> _EventFilters:
     """清理文本筛选，并拒绝前端约定之外的枚举值。"""
 
@@ -97,22 +79,10 @@ def _normalize_filters(keyword: str, category: str, kind: str, reminder: str) ->
 def list_event_categories(db: Database, owner_id: str) -> list[str]:
     """直接查询当前用户的日程分类，避免实例化全部历史条目。"""
 
-    rows = (
-        db.get_connection()
-        .execute(
-            """
-        SELECT DISTINCT
-            CASE
-                WHEN category IS NULL OR TRIM(category) = '' THEN ?
-                ELSE TRIM(category)
-            END AS category
-        FROM items
-        WHERE owner_id = ? AND type = 'event' AND deleted = 0
-        ORDER BY category
-        """,
-            (PendoConfig.DEFAULT_CATEGORY, owner_id),
-        )
-        .fetchall()
+    rows = db.get_connection().execute(
+        """SELECT DISTINCT category FROM items
+           WHERE owner_id = ? AND type = 'event' AND deleted = 0 ORDER BY category""",
+        (owner_id,),
     )
     return [str(row["category"]) for row in rows]
 
@@ -317,11 +287,9 @@ def build_events_overview(  # noqa: PLR0913 - 参数对应稳定的 HTTP 查询�
     """返回指定范围的最小日程概览响应。"""
 
     user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
-    range_start, range_end = _parse_range(start_date, end_date, user_timezone)
-    filters      = _normalize_filters(keyword, category, kind, reminder)
-    range_events = db.get_events_for_range(
-        owner_id, range_start.isoformat(timespec="seconds"), range_end.isoformat(timespec="seconds")
-    )
+    start_day, end_day = parse_day_range(start_date, end_date)
+    filters = _normalize_filters(keyword, category, kind, reminder)
+    range_events = db.get_events_for_range(owner_id, f"{start_day}T00:00:00", f"{end_day}T23:59:59")
     collection_ids = [
         event.event_collection_id for event in range_events if event.event_collection_id is not None
     ]
@@ -331,14 +299,12 @@ def build_events_overview(  # noqa: PLR0913 - 参数对应稳定的 HTTP 查询�
         db,
         owner_id,
         selected,
-        range_start.date(),
-        range_end.date(),
+        start_day,
+        end_day,
         filters.reminder,
         user_timezone,
     )
-    calendar_days, timeline_days = _build_calendar_views(
-        events, range_start.date(), range_end.date()
-    )
+    calendar_days, timeline_days = _build_calendar_views(events, start_day, end_day)
 
     return {
         "summary": {

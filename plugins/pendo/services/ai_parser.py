@@ -14,11 +14,11 @@ from dateutil import parser
 
 from core.sdk.ai import AIRequestError, declare_route_defaults, first_json_object
 from core.sdk.args import chinese_number, parse_int
+from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.public_errors import log_public_error
 from core.shared.log import LogEvent
 
 from ..config import MOOD_BASE_SCORES, MOOD_EMOJIS, MOOD_WORDS
-from ..utils.settings_utils import parse_custom_settings
 from ..utils.time_utils import (
     CN_WEEKDAYS,
     TimezoneHelper,
@@ -224,8 +224,8 @@ class AIParser:
 
     def __init__(
         self,
-        context: Any | None = None,
-        db: Database | None = None,
+        context: PluginContextProtocol | None = None,
+        db: Database | None                   = None,
         *,
         now_factory: Callable[[Any], datetime] | None = None,
     ) -> None:
@@ -239,55 +239,32 @@ class AIParser:
             return self._now_factory(tz)
         return datetime.now(tz)
 
-    def _record_degraded_error(self, exc: BaseException, *, component: str) -> None:
-        """记录可降级故障，同时避免把原始异常文本暴露到日志。"""
-        if self.context is not None:
-            log_public_error(self.context, exc, component=component)
-            return
-        log.warning(LogEvent("ai_parser.degraded", component=component, error=exc))
-
     def has_sensitive_data_consent(self, user_id: str) -> bool:
         """返回用户是否明确允许把日记内容交给外部 AI 分析。"""
         if self.db is None:
             return False
         try:
             settings = self.db.get_user_settings(user_id)
-            return bool(parse_custom_settings(settings).get("ai_sensitive_data_consent", False))
+            return bool(settings["settings_json"]["ai_sensitive_data_consent"])
         except Exception as exc:
-            self._record_degraded_error(exc, component="pendo.ai_parser.consent")
+            log_public_error(self.context, exc, component="pendo.ai_parser.consent")
             return False
 
     async def _call_llm(self, messages: list[dict[str, str]]) -> str | None:
         """通过 core 的 pendo.parse route 调用模型。"""
 
+        if self.context is None or self.context.capabilities.ai is None:
+            return None
         try:
-            ai = getattr(getattr(self.context, "capabilities", None), "ai", None)
-            if ai is None:
-                return None
-            result = await ai.complete("parse", messages)
+            result = await self.context.capabilities.ai.complete("parse", messages)
             return result.content or None
         except AIRequestError as exc:
             # 模型网关超时或出错：调用方降级到规则解析。
             log.warning(LogEvent("llm.failed", reason_code=exc.category, status=exc.status))
             return None
         except Exception as exc:
-            self._record_degraded_error(exc, component="pendo.ai_parser.llm")
+            log_public_error(self.context, exc, component="pendo.ai_parser.llm")
             return None
-
-    def parse_natural_language(self, text: str, user_id: str) -> dict[str, Any]:
-        """同步规则解析（固定返回 event 类型），也用作 AI 解析的降级路径"""
-        user_timezone = TimezoneHelper.get_user_timezone(user_id, self.db)
-        parsed = parse_by_rules(text, user_id, now=self._now(user_timezone))
-        parsed["timezone"]     = user_timezone.key
-        parsed["parse_source"] = "rule"
-        parsed["type"]         = "event"
-        # 规则层把“截止/提交”识别成待办时间；日程入口按事件契约把它映射为开始时间，不能丢掉。
-        if parsed.get("deadline_at") and not parsed.get("start_time"):
-            parsed["start_time"] = parsed.pop("deadline_at")
-            parsed.pop("plan_date", None)
-            if "start_time" in parsed.get("needs_confirmation", []):
-                parsed["needs_confirmation"].remove("start_time")
-        return parsed
 
     def _prompt_time_context(self, user_id: str) -> tuple[str, str]:
         """返回用户本地的当前时间文本和星期文本。"""
@@ -298,7 +275,8 @@ class AIParser:
         self, source_text: str, user_id: str, *, partial: bool
     ) -> dict[str, Any]:
         """规则解析兜底并统一整理返回结果。"""
-        parsed = self.parse_natural_language(source_text, user_id)
+        zone   = TimezoneHelper.get_user_timezone(user_id, self.db)
+        parsed = {**parse_by_rules(source_text, self._now(zone)), "parse_source": "rule"}
         return self.build_event_result(parsed, source_text, user_id, partial=partial)
 
     async def parse_event_with_ai(
@@ -354,7 +332,7 @@ class AIParser:
             return self.build_event_result(parsed, source_text, user_id, partial=partial)
 
         except Exception as exc:
-            self._record_degraded_error(exc, component="pendo.ai_parser.event")
+            log_public_error(self.context, exc, component="pendo.ai_parser.event")
             return self._fallback_event_result(source_text, user_id, partial=partial)
 
     async def analyze_diary_mood(self, text: str, user_id: str) -> tuple[str | None, int | None]:
@@ -409,7 +387,7 @@ class AIParser:
                 return mood, None
             return mood, min(10, max(1, score))
         except Exception as exc:
-            self._record_degraded_error(exc, component="pendo.ai_parser.diary_mood")
+            log_public_error(self.context, exc, component="pendo.ai_parser.diary_mood")
             return analyze_diary_mood_rule(text)
 
     def build_event_result(
@@ -560,7 +538,7 @@ class AIParser:
         offsets: list[str],
         user_id: str,
     ) -> None:
-        """把多节点事件或误判的单节点事件映射到兼容返回结构。"""
+        """把多节点写入结果；只给出一个节点时当作单次日程的开始时间。"""
         if len(milestones) >= 2:
             result["milestones"] = milestones
             result["start_time"] = milestones[0]["time"]

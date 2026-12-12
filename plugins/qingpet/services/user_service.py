@@ -51,21 +51,15 @@ class UserService:
             return []
         return new_titles
 
-    def get_user_titles(self, user_id: str, group_id: int) -> list[str]:
-        """返回用户称号副本，避免调用方修改持久化模型。"""
-        user = self.db.get_user(user_id, group_id)
-        return [] if user is None else list(user.titles)
-
     def format_titles(self, user_id: str, group_id: int) -> str:
         """生成用户称号及其说明文本。"""
-        titles = self.get_user_titles(user_id, group_id)
+        user   = self.db.get_user(user_id, group_id)
+        titles = user.titles if user else []
         if not titles:
             return "🏅 暂无称号\n\n继续努力，解锁更多称号吧！"
 
         lines = ["🏅 我的称号", ""]
         for title in titles:
-            title_config = TITLES.get(title)
-            description  = title_config["description"] if title_config is not None else ""
-            suffix       = f" — {description}" if description else ""
-            lines.append(f"• {title}{suffix}")
+            config = TITLES.get(title)
+            lines.append(f"• {title} — {config['description']}" if config else f"• {title}")
         return "\n".join(lines) + "\n"

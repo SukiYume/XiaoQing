@@ -5,28 +5,26 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Literal
+from typing import Any
 
-from ...config import PendoConfig
 from ...services.db import Database
 from ...utils.identifiers import public_id
 from ...utils.time_utils import TimezoneHelper, iso_week_key, months_in_range
-from ..utils import clean_optional_text, parse_argument_day, parse_iso_date, resolve_today
+from ..utils import (
+    BucketGranularity,
+    bucket_granularity,
+    clean_optional_text,
+    parse_day_range,
+    resolve_today,
+)
 
-JsonObject         = dict[str, Any]
-CadenceGranularity = Literal["day", "week", "month", "year"]
+JsonObject = dict[str, Any]
 
-_NOTE_CATEGORY_SQL    = f"COALESCE(NULLIF(TRIM(i.category), ''), '{PendoConfig.DEFAULT_CATEGORY}')"
 _NOTE_CREATED_DAY_SQL = "pendo_local_date(i.created_at, :timezone)"
 _NOTE_TAGS_SQL        = "CASE WHEN json_valid(i.tags) THEN i.tags ELSE '[]' END"
 # “近 7 天新增”含今天，窗口从 :week_start 到 :today，调用方传入这两个参数。
 _NOTE_WEEK_NEW_COUNT_SQL = f"""COALESCE(SUM(CASE WHEN {_NOTE_CREATED_DAY_SQL} BETWEEN :week_start AND :today
                                  THEN 1 ELSE 0 END), 0) AS week_new_count"""
-# 最近更新在前；没有更新时间时按创建时间，时间相同按 ID 稳定排序。
-_NOTE_RECENT_ORDER_SQL = """ORDER BY pendo_utc_epoch(
-                       COALESCE(NULLIF(i.updated_at, ''), i.created_at), :timezone
-                     ) DESC,
-                     i.id DESC"""
 _WEEK_NEW_WINDOW_DAYS = 7
 
 
@@ -39,7 +37,7 @@ class _NotePeriod:
     range_end    : date | None
     cadence_start: date
     cadence_end  : date
-    granularity  : CadenceGranularity
+    granularity  : BucketGranularity
 
 
 def _resolve_period(
@@ -47,12 +45,9 @@ def _resolve_period(
 ) -> _NotePeriod:
     """校验请求范围，并为当前周期裁掉尚未发生的未来日期。"""
 
-    today_day   = resolve_today(db, owner_id, today)
-    range_start = parse_argument_day(start_date, "start_date")
-    range_end   = parse_argument_day(end_date, "end_date")
-    if (range_start is None) != (range_end is None):
-        raise ValueError("start_date and end_date must be provided together")
-    if range_start is None or range_end is None:
+    today_day = resolve_today(db, owner_id, today)
+    start, end = clean_optional_text(start_date), clean_optional_text(end_date)
+    if start is None and end is None:
         return _NotePeriod(
             today       = today_day,
             range_start = None,
@@ -61,30 +56,18 @@ def _resolve_period(
             cadence_end = today_day,
             granularity = "day",
         )
-    if range_start > range_end:
-        raise ValueError("start_date must not be after end_date")
-
-    cadence_end = today_day if range_start <= today_day <= range_end else range_end
-    span_days   = (range_end - range_start).days
-    if range_start.year != range_end.year:
-        granularity: CadenceGranularity = "year"
-    elif span_days > 62:
-        granularity = "month"
-    elif span_days > 7:
-        granularity = "week"
-    else:
-        granularity = "day"
+    range_start, range_end = parse_day_range(start, end)
     return _NotePeriod(
         today         = today_day,
         range_start   = range_start,
         range_end     = range_end,
         cadence_start = range_start,
-        cadence_end   = cadence_end,
-        granularity   = granularity,
+        cadence_end   = today_day if range_start <= today_day <= range_end else range_end,
+        granularity   = bucket_granularity(range_start, range_end),
     )
 
 
-def _cadence_key(day: date, granularity: CadenceGranularity) -> str:
+def _cadence_key(day: date, granularity: BucketGranularity) -> str:
     """把新增日期映射到日、ISO 周、月或年桶。"""
 
     if granularity == "year":
@@ -97,7 +80,7 @@ def _cadence_key(day: date, granularity: CadenceGranularity) -> str:
 
 
 def _cadence_slots(
-    start_day: date, end_day: date, granularity: CadenceGranularity
+    start_day: date, end_day: date, granularity: BucketGranularity
 ) -> list[tuple[str, JsonObject]]:
     """生成图表轴槽；即使某个周期没有新增也保留零值位置。"""
 
@@ -139,7 +122,7 @@ def _cadence_slots(
 
 
 def _build_cadence(
-    counter: Counter[str], start_day: date, end_day: date, granularity: CadenceGranularity
+    counter: Counter[str], start_day: date, end_day: date, granularity: BucketGranularity
 ) -> list[JsonObject]:
     """把数据库返回的创建日计数合并到完整轴槽。"""
 
@@ -164,7 +147,7 @@ def _note_where(
             range_start=period.cadence_start.isoformat(), range_end=period.cadence_end.isoformat()
         )
     if category is not None:
-        where.append(f"{_NOTE_CATEGORY_SQL} = :category")
+        where.append("i.category = :category")
         params["category"] = category
     if tag_query:
         where.append(
@@ -210,13 +193,13 @@ def build_notes_overview(
         """,
         {**params, "week_start": week_start.isoformat(), "today": period.today.isoformat()},
     ).fetchone()
-    total_count  = int(summary["total_count"] or 0)
-    total_length = int(summary["total_length"] or 0)
-    tagged_count = int(summary["tagged_count"] or 0)
+    total_count  = summary["total_count"]
+    total_length = summary["total_length"]
+    tagged_count = summary["tagged_count"]
 
     summary_data = {
         "total_count"   : total_count,
-        "week_new_count": int(summary["week_new_count"] or 0),
+        "week_new_count": summary["week_new_count"],
         "average_length": round(total_length / total_count, 1) if total_count else 0,
         "tagged_rate"   : round(tagged_count / total_count, 4) if total_count else 0,
         "range_start"   : period.range_start.isoformat() if period.range_start else None,
@@ -227,18 +210,18 @@ def build_notes_overview(
 
     category_rows = conn.execute(
         f"""
-        SELECT {_NOTE_CATEGORY_SQL} AS category_name, COUNT(*) AS item_count
+        SELECT i.category, COUNT(*) AS item_count
         FROM items AS i
         WHERE {where}
-        GROUP BY category_name
-        ORDER BY item_count DESC, category_name
+        GROUP BY i.category
+        ORDER BY item_count DESC, i.category
         LIMIT 6
         """,
         params,
     ).fetchall()
     categories = [
         {
-            "category": str(row["category_name"]),
+            "category": str(row["category"]),
             "count"   : int(row["item_count"]),
             "share"   : int(row["item_count"]) / total_count if total_count else 0,
         }
@@ -278,9 +261,8 @@ def build_notes_overview(
     ).fetchall()
     cadence_counter: Counter[str] = Counter()
     for row in cadence_rows:
-        created_day = parse_iso_date(str(row["created_day"] or ""))
-        if created_day is not None:
-            cadence_counter[_cadence_key(created_day, period.granularity)] += int(row["item_count"])
+        created_day = date.fromisoformat(row["created_day"])
+        cadence_counter[_cadence_key(created_day, period.granularity)] += row["item_count"]
 
     cadence = _build_cadence(
         cadence_counter, period.cadence_start, period.cadence_end, period.granularity
@@ -289,24 +271,22 @@ def build_notes_overview(
         {**dict(row), "display_id": public_id(row["id"])}
         for row in conn.execute(
             f"""
-            SELECT i.id, i.title, i.content, {_NOTE_CATEGORY_SQL} AS category,
-                   i.created_at, i.updated_at
+            SELECT i.id, i.title, i.content, i.category, i.created_at, i.updated_at
             FROM items AS i
             WHERE {where}
-            {_NOTE_RECENT_ORDER_SQL}
+            ORDER BY i.updated_at DESC, i.id DESC
             LIMIT 6
             """,
             params,
         ).fetchall()
     ]
     all_categories = [
-        str(row["category_name"])
+        str(row["category"])
         for row in conn.execute(
-            f"""
-            SELECT DISTINCT {_NOTE_CATEGORY_SQL} AS category_name
-            FROM items AS i
-            WHERE i.owner_id = ? AND i.type = 'note' AND i.deleted = 0
-            ORDER BY category_name
+            """
+            SELECT DISTINCT category FROM items
+            WHERE owner_id = ? AND type = 'note' AND deleted = 0
+            ORDER BY category
             """,
             (owner_id,),
         ).fetchall()
@@ -324,13 +304,10 @@ def build_notes_overview(
 
 
 def build_notes_widget_overview(
-    db: Database, owner_id: str, today: str | None = None, *, limit: int = 5
+    db: Database, owner_id: str, today_day: date, *, limit: int
 ) -> JsonObject:
     """用计数与有界预览生成 Widget 笔记摘要。"""
 
-    if limit <= 0:
-        raise ValueError("limit must be positive")
-    today_day = resolve_today(db, owner_id, today)
     week_start = today_day - timedelta(days=_WEEK_NEW_WINDOW_DAYS - 1)
     timezone_name = TimezoneHelper.get_user_timezone(owner_id, db).key
     conn          = db.get_connection()
@@ -351,20 +328,14 @@ def build_notes_widget_overview(
     recent_notes = [
         {**dict(row), "display_id": public_id(row["id"])}
         for row in conn.execute(
-            f"""
-            SELECT i.id, i.title, i.content, {_NOTE_CATEGORY_SQL} AS category
+            """
+            SELECT i.id, i.title, i.content, i.category
             FROM items AS i
-            WHERE i.owner_id = :owner_id AND i.type = 'note' AND i.deleted = 0
-            {_NOTE_RECENT_ORDER_SQL}
-            LIMIT :limit
+            WHERE i.owner_id = ? AND i.type = 'note' AND i.deleted = 0
+            ORDER BY i.updated_at DESC, i.id DESC
+            LIMIT ?
             """,
-            {"owner_id": owner_id, "timezone": timezone_name, "limit": limit},
+            (owner_id, limit),
         ).fetchall()
     ]
-    return {
-        "summary": {
-            "total_count"   : int(summary["total_count"] or 0),
-            "week_new_count": int(summary["week_new_count"] or 0),
-        },
-        "recent_notes": recent_notes,
-    }
+    return {"summary": dict(summary), "recent_notes": recent_notes}

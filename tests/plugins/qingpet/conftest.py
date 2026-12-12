@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
 from tests.helpers.plugin_manager_test_support import shipped_commands
 
 
@@ -36,6 +37,8 @@ async def qingpet_runtime(tmp_path: Path):
         get_command_catalog = lambda: catalog,
         command_invocation  = None,
         request_id          = "pet-test",
+        capabilities        = PluginCapabilities(),
+        principal=PluginPrincipal(kind="lifecycle"),
     )
     await qingpet_main.init(context)
     database = Database(str(tmp_path / "qingpet" / "qingpet.db"))

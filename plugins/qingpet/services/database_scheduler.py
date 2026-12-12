@@ -316,17 +316,17 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
                     else ("mismatch" if difference else "consistent")
                 )
                 reconciliation = CoinLedgerReconciliation(
-                    status, balance, expected, difference, difference == 0
+                    status, expected, difference, difference == 0
                 )
                 conn.commit()
         except Exception as exc:
             _log_database_failure("get_group_economy_snapshot", exc)
-            return GroupEconomySnapshot(), CoinLedgerReconciliation("unavailable", 0, 0, 0, False)
+            return GroupEconomySnapshot(), CoinLedgerReconciliation("unavailable", 0, 0, False)
         if not reconciliation.consistent:
             log.error(LogEvent("ledger.mismatch", difference=reconciliation.difference))
         return snapshot, reconciliation
 
-    def get_coins_ranking(self, group_id: int, limit: int = 10) -> list[dict]:
+    def get_coins_ranking(self, group_id: int, limit: int) -> list[dict]:
         """通过单次 JOIN 查询返回金币排行，避免逐用户读取宠物。"""
         conn   = self._get_connection()
         cursor = conn.execute(
@@ -338,24 +338,21 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
             ORDER BY u.coins DESC
             LIMIT ?
         """,
-            (group_id, max(0, int(limit))),
+            (group_id, limit),
         )
         return [dict(row) for row in cursor.fetchall()]
 
-    def get_pet_ranking(self, group_id: int, ranking_type: str, limit: int = 10) -> list[dict]:
-        expressions = {
+    def get_pet_ranking(self, group_id: int, ranking_type: str, limit: int) -> list[dict]:
+        expression = {
             "care_score": _CARE_SCORE_SQL,
             "intimacy"  : "intimacy",
             "experience": "experience",
-        }
-        expression = expressions.get(ranking_type)
-        if expression is None:
-            return []
+        }[ranking_type]
         conn = self._get_connection()
         rows = conn.execute(
             f"""SELECT user_id, name AS pet_name, {expression} AS score
                 FROM pets WHERE group_id = ? ORDER BY score DESC LIMIT ?""",
-            (group_id, max(0, int(limit))),
+            (group_id, limit),
         ).fetchall()
         return [dict(row) for row in rows]
 

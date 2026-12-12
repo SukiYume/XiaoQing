@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Final, TypeAlias
@@ -23,9 +23,6 @@ DEFAULT_EVENT_TIMEZONE: Final = ZoneInfo(PendoConfig.DEFAULT_TIMEZONE)
 EVENT_ROLES: Final = frozenset({"single", "multi_node_child", "recurring_occurrence"})
 EVENT_COLLECTION_KINDS: Final = frozenset({"multi_node", "recurring"})
 TASK_STATUSES: Final = frozenset({"open", "done", "cancelled"})
-LEGACY_TASK_FIELDS: Final = frozenset(
-    {"due_time", "estimate", "subtasks", "dependencies", "progress"}
-)
 
 LEDGER_TRANSACTION_TYPES       : Final = frozenset({"expense", "income", "transfer"})
 LEDGER_TRANSACTION_TYPE_ALIASES: Final = {
@@ -844,14 +841,6 @@ def normalize_event_fields(data: dict[str, Any], partial: bool = False) -> dict[
     return normalized
 
 
-def _reject_legacy_task_fields(normalized: dict[str, Any]) -> None:
-    """拒绝已经退出持久化模型的旧待办字段。"""
-    legacy_fields = LEGACY_TASK_FIELDS & normalized.keys()
-    if legacy_fields:
-        field_list = ", ".join(sorted(legacy_fields))
-        raise ValueError(f"Unsupported legacy task field: {field_list}")
-
-
 def _normalize_task_schedule_fields(normalized: dict[str, Any], *, partial: bool) -> None:
     """规范待办计划日期、截止时间和重复规则。"""
     plan_date = normalized.get("plan_date")
@@ -917,7 +906,6 @@ def _sync_task_terminal_timestamps(normalized: dict[str, Any]) -> None:
 def normalize_task_fields(data: dict[str, Any], partial: bool = False) -> dict[str, Any]:
     """规范化并验证 task 字段。"""
     normalized = dict(data)
-    _reject_legacy_task_fields(normalized)
     _normalize_common_fields(normalized, partial=partial, title_required=True)
     _normalize_task_schedule_fields(normalized, partial=partial)
     _normalize_task_priority_and_status(normalized, partial=partial)
@@ -1110,21 +1098,9 @@ ITEM_NORMALIZERS: Final[dict[str, ItemNormalizer]] = {
 }
 
 
-def get_item_normalizer(item_type: str) -> ItemNormalizer | None:
-    """Return the strict field normalizer for a supported item type."""
-    return ITEM_NORMALIZERS.get(str(item_type or "").strip())
-
-
-def get_allowed_item_fields(item_type: str) -> set[str]:
-    """Return the complete top-level field set accepted for a persisted item."""
-    item_type = str(item_type or "").strip()
-    return set(COMMON_ITEM_FIELDS) | set(TYPE_SPECIFIC_ITEM_FIELDS.get(item_type, set()))
-
-
 def _reject_unknown_item_fields(item_type: str, data: dict[str, Any]) -> None:
     """拒绝不在该类型字段白名单里的顶层字段。"""
-    allowed = get_allowed_item_fields(item_type)
-    unknown = sorted(key for key in data if key not in allowed)
+    unknown = sorted(data.keys() - COMMON_ITEM_FIELDS - TYPE_SPECIFIC_ITEM_FIELDS[item_type])
     if unknown:
         raise ValueError(f"Unsupported {item_type} field: {', '.join(unknown)}")
 
@@ -1132,14 +1108,11 @@ def _reject_unknown_item_fields(item_type: str, data: dict[str, Any]) -> None:
 def normalize_item_fields(data: dict[str, Any], partial: bool = False) -> dict[str, Any]:
     """Normalize a full item payload and reject fields outside the new schema."""
     item_type  = str(data.get("type") or "").strip()
-    normalizer = get_item_normalizer(item_type)
+    normalizer = ITEM_NORMALIZERS.get(item_type)
     if not normalizer:
         raise ValueError(f"Unsupported record type: {item_type}")
-
     _reject_unknown_item_fields(item_type, data)
-    payload         = dict(data)
-    payload["type"] = item_type
-    return normalizer(payload, partial)
+    return normalizer({**data, "type": item_type}, partial)
 
 
 _WORD_APOSTROPHE_RE      : Final = re.compile(r"(?<=\w)'(?=\w)")
@@ -1161,3 +1134,36 @@ def shell_tokens(text: str, what: str) -> list[str]:
     except ValueError as exc:
         raise ValueError(f"{what}中的引号未闭合") from exc
     return [token.replace(_WORD_APOSTROPHE_SENTINEL, "'") for token in tokens]
+
+
+def split_named_tokens(
+    tokens: Iterable[str], aliases: Mapping[str, str], separators: str = ":"
+) -> tuple[list[str], dict[str, str]]:
+    """从切好的词里拆出 ``key:value`` 参数，返回其余的词和 ``{字段: 值}``。
+
+    ``aliases`` 把不分大小写的键映射到字段名，不在其中的键按普通词处理；
+    值为空或同一个字段出现两次时抛 ``ValueError``。
+    """
+
+    rest  : list[str]      = []
+    fields: dict[str, str] = {}
+    for token in tokens:
+        key, *value = re.split(f"[{separators}]", token, maxsplit=1)
+        field = aliases.get(key.casefold()) if value else None
+        if field is None:
+            rest.append(token)
+            continue
+        if not value[0].strip():
+            raise ValueError(f"{key}: 后面需要参数值")
+        if field in fields:
+            raise ValueError(f"参数不能重复: {key}")
+        fields[field] = value[0].strip()
+    return rest, fields
+
+
+def parse_page(value: str) -> int:
+    """解析 ``page:`` 的页码；不是从 1 开始的整数时抛 ``ValueError``。"""
+
+    if not value.isdecimal() or int(value) < 1:
+        raise ValueError(f"无效页码: {value}")
+    return int(value)

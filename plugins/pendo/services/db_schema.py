@@ -1,35 +1,18 @@
-"""Pendo SQLite 表结构、迁移、索引和连接级 SQL 函数。"""
+"""Pendo SQLite 表结构、索引和连接级 SQL 函数。"""
 
 from __future__ import annotations
 
-import logging
-import re
 import sqlite3
 from collections.abc import Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, TypeVar, cast
 from zoneinfo import ZoneInfo
 
-from core.shared.log import LogEvent
-
 from ..models.item import ItemType
-from ..utils.time_utils import TimezoneHelper, utc_now_iso
-from ..utils.validators import EVENT_ROLES
-
-log = logging.getLogger(__name__)
-
-_ADD_COLUMN_NAME = re.compile(
-    r"\bADD\s+COLUMN\s+(?:\"(?P<double>[^\"]+)\"|`(?P<backtick>[^`]+)`|"
-    r"\[(?P<bracket>[^\]]+)\]|(?P<bare>[A-Za-z_][A-Za-z0-9_]*))",
-    re.IGNORECASE,
-)
+from ..utils.time_utils import TimezoneHelper
 
 # SQLite 默认绑定变量上限留有余量；按 ID 批量读写统一用这个分片大小。
 SQLITE_ID_BATCH_SIZE = 500
-
-# 可进入调度（提醒、冲突检测）的日程角色，与 validators.EVENT_ROLES 同源，供 SQL 的 IN 子句使用。
-EVENT_ROLES_SQL = "(" + ", ".join(f"'{role}'" for role in sorted(EVENT_ROLES)) + ")"
-
 
 _Id = TypeVar("_Id", str, int)
 
@@ -62,103 +45,6 @@ def _sqlite_local_date(value: Any, timezone_name: Any) -> str:
         return ""
 
 
-def _sqlite_local_wall(value: object, timezone_name: str) -> str:
-    """待办筛选沿用本地墙钟比较，并把有效值固定为可排序格式。"""
-    if not value:
-        return ""
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except ValueError:
-        return ""
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(ZoneInfo(timezone_name))
-    return parsed.replace(tzinfo=None).isoformat(timespec="microseconds")
-
-
-def _sqlite_utc_epoch(value: Any, timezone_name: Any) -> float | None:
-    """按显式时区把存储的墙钟时间转换为绝对排序键。"""
-
-    text      = str(value or "").strip()
-    zone_name = str(timezone_name or "").strip()
-    if not text or not zone_name:
-        return None
-    try:
-        parsed = cast(datetime, TimezoneHelper.parse(text, ZoneInfo(zone_name)))
-        return parsed.timestamp()
-    except (OverflowError, TypeError, ValueError):
-        return None
-
-
-# 给早期版本建出的旧库补列。新库的 CREATE TABLE 已带齐这些列，执行时会因列已存在被忽略；
-# 迁移按序号记入 schema_migrations，每个库每条只执行一次。
-_ADD_COLUMN_MIGRATIONS = (
-    "ALTER TABLE items ADD COLUMN notes TEXT",
-    "ALTER TABLE items ADD COLUMN amount REAL",
-    "ALTER TABLE items ADD COLUMN amount_cents INTEGER",
-    "ALTER TABLE items ADD COLUMN currency TEXT",
-    "ALTER TABLE items ADD COLUMN transaction_type TEXT",
-    "ALTER TABLE items ADD COLUMN ledger_category TEXT",
-    "ALTER TABLE items ADD COLUMN ledger_date TEXT",
-    "ALTER TABLE items ADD COLUMN account_name TEXT",
-    "ALTER TABLE items ADD COLUMN counter_account_name TEXT",
-    "ALTER TABLE items ADD COLUMN merchant TEXT",
-    "ALTER TABLE items ADD COLUMN remark TEXT",
-    'ALTER TABLE items ADD COLUMN "references" TEXT',
-    "ALTER TABLE items ADD COLUMN last_viewed TEXT",
-    "ALTER TABLE items ADD COLUMN related_items TEXT",
-    "ALTER TABLE items ADD COLUMN reminder_rules TEXT",
-    "ALTER TABLE items ADD COLUMN event_role TEXT",
-    "ALTER TABLE items ADD COLUMN event_collection_id TEXT",
-    "ALTER TABLE items ADD COLUMN event_collection_kind TEXT",
-    "ALTER TABLE items ADD COLUMN event_index INTEGER",
-    "ALTER TABLE items ADD COLUMN event_node_key TEXT",
-    "ALTER TABLE items ADD COLUMN source_item_id TEXT",
-    "ALTER TABLE items ADD COLUMN plan_date TEXT",
-    "ALTER TABLE items ADD COLUMN deadline_at TEXT",
-    "ALTER TABLE items ADD COLUMN repeat_rule TEXT",
-    "ALTER TABLE items ADD COLUMN cancelled_at TEXT",
-    "ALTER TABLE items ADD COLUMN entry_time TEXT",
-    "ALTER TABLE items ADD COLUMN template_answers TEXT",
-    "ALTER TABLE items ADD COLUMN is_favorite INTEGER DEFAULT 0",
-    "ALTER TABLE items ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE reminder_logs ADD COLUMN repeat_count INTEGER NOT NULL DEFAULT 1",
-    "ALTER TABLE reminder_logs ADD COLUMN last_sent_at TEXT",
-    "ALTER TABLE reminder_logs ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'",
-    "ALTER TABLE reminder_logs ADD COLUMN claim_token TEXT",
-    "ALTER TABLE reminder_logs ADD COLUMN claim_expires_at TEXT",
-    "ALTER TABLE reminder_logs ADD COLUMN next_attempt_at TEXT",
-    "ALTER TABLE reminder_logs ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE user_settings ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE operation_logs ADD COLUMN undone_at TEXT",
-    "ALTER TABLE operation_logs ADD COLUMN undo_log_id INTEGER",
-    "ALTER TABLE reminder_logs ADD COLUMN fire_at_utc TEXT",
-    "ALTER TABLE event_collections ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
-)
-
-# 网页天气选项存过带装饰符号的取值，统一成聊天命令使用的纯文字。
-_DIARY_WEATHER_PLAIN_TEXT = {
-    "☀️ 晴": "晴",
-    "⛅ 多云": "多云",
-    "🌧️ 雨": "雨",
-    "❄️ 雪": "雪",
-    "🌫️ 雾": "雾",
-    "💨 风" : "风",
-}
-
-# 数据修正迁移和加列迁移记在同一张 schema_migrations 里，同样每个库只执行一次。
-# 版本号从 1001 起，与加列迁移各自往后追加，互不占用对方的序号。
-_DATA_MIGRATION_BASE = 1000
-_DATA_MIGRATIONS     = (
-    (
-        "diary-weather-plain-text",
-        "UPDATE items SET weather = CASE weather "
-        + " ".join(f"WHEN '{old}' THEN '{new}'" for old, new in _DIARY_WEATHER_PLAIN_TEXT.items())
-        + f" END WHERE type = '{ItemType.DIARY.value}' AND weather IN ("
-        + ", ".join(f"'{old}'" for old in _DIARY_WEATHER_PLAIN_TEXT)
-        + ")",
-    ),
-)
-
 _ITEM_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_owner_type ON items(owner_id, type, deleted)",
     f"CREATE INDEX IF NOT EXISTS idx_start_time ON items(start_time) WHERE type='{ItemType.EVENT.value}'",
@@ -174,31 +60,8 @@ _ITEM_INDEXES = (
 )
 
 
-def _is_expected_duplicate_column_error(error: sqlite3.OperationalError, sql: str) -> bool:
-    """仅当报错列名正是当前 ADD COLUMN 目标时返回真。"""
-    prefix  = "duplicate column name:"
-    message = str(error).strip()
-    if not message.casefold().startswith(prefix):
-        return False
-    match = _ADD_COLUMN_NAME.search(sql)
-    if match is None:
-        return False
-    expected = next(value for value in match.groupdict().values() if value is not None)
-    actual   = message[len(prefix) :].strip().strip('"`[]')
-    return actual.casefold() == expected.casefold()
-
-
-def _execute_add_column_migration(cursor: sqlite3.Cursor, sql: str) -> None:
-    """执行一条加列迁移，只忽略该列已存在的可预期错误。"""
-    try:
-        cursor.execute(sql)
-    except sqlite3.OperationalError as exc:
-        if not _is_expected_duplicate_column_error(exc, sql):
-            raise
-
-
 def _create_core_schema(cursor: sqlite3.Cursor) -> None:
-    """创建版本化加列迁移所依赖的基础表。"""
+    """创建条目、提醒记录和用户设置表。"""
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS items (
@@ -294,46 +157,10 @@ def _create_core_schema(cursor: sqlite3.Cursor) -> None:
             version INTEGER NOT NULL DEFAULT 0
         )
     """)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-            version INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            sql TEXT NOT NULL,
-            applied_at TEXT NOT NULL
-        )
-    """)
-
-
-def _record_migration(cursor: sqlite3.Cursor, version: int, name: str, sql: str) -> None:
-    cursor.execute(
-        """
-        INSERT INTO schema_migrations (version, name, sql, applied_at)
-        VALUES (?, ?, ?, ?)
-        """,
-        (version, name, sql, utc_now_iso()),
-    )
-
-
-def _apply_schema_migrations(cursor: sqlite3.Cursor) -> None:
-    """按版本记录逐条执行尚未应用的加列迁移和数据修正迁移。"""
-
-    applied_versions = {
-        int(row[0]) for row in cursor.execute("SELECT version FROM schema_migrations").fetchall()
-    }
-    for version, sql in enumerate(_ADD_COLUMN_MIGRATIONS, start=1):
-        if version in applied_versions:
-            continue
-        _execute_add_column_migration(cursor, sql)
-        _record_migration(cursor, version, f"add-column-{version:03d}", sql)
-    for version, (name, sql) in enumerate(_DATA_MIGRATIONS, start=_DATA_MIGRATION_BASE + 1):
-        if version in applied_versions:
-            continue
-        cursor.execute(sql)
-        _record_migration(cursor, version, name, sql)
 
 
 def _create_item_indexes(cursor: sqlite3.Cursor) -> None:
-    """在迁移补齐列后创建条目索引。"""
+    """创建条目索引。"""
 
     for statement in _ITEM_INDEXES:
         cursor.execute(statement)
@@ -387,18 +214,6 @@ def _create_search_schema(cursor: sqlite3.Cursor) -> None:
             id UNINDEXED, title, content, tags, category
         )
     """)
-
-
-def reminder_fire_at_utc(remind_time: str, timezone_name: str) -> str | None:
-    """把提醒墙钟时间解析成可索引的 UTC ISO 时间。"""
-
-    try:
-        user_timezone = ZoneInfo(timezone_name)
-        parsed        = cast(datetime, TimezoneHelper.parse(remind_time, user_timezone))
-    except (KeyError, TypeError, ValueError):
-        log.warning(LogEvent("reminder_schedule.invalid"))
-        return None
-    return parsed.astimezone(UTC).isoformat()
 
 
 def _create_reminder_indexes(cursor: sqlite3.Cursor) -> None:
@@ -464,7 +279,7 @@ def _create_scheduled_delivery_schema(cursor: sqlite3.Cursor) -> None:
 
 
 def _create_audit_schema(cursor: sqlite3.Cursor) -> None:
-    """创建操作、传输和导入幂等性审计表。"""
+    """创建操作、传输和导入幂等性审计表，以及撤销查询和保留期清理所需的索引。"""
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS operation_logs (
@@ -504,11 +319,6 @@ def _create_audit_schema(cursor: sqlite3.Cursor) -> None:
             PRIMARY KEY (owner_id, bundle_id)
         )
     """)
-
-
-def _create_audit_indexes(cursor: sqlite3.Cursor) -> None:
-    """创建用户撤销查询和保留期清理所需索引。"""
-
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_operation_logs_user_time "
         "ON operation_logs(user_id, created_at DESC)"
@@ -582,29 +392,14 @@ def configure_connection(connection: sqlite3.Connection) -> None:
 
     connection.create_function("pendo_casefold", 1, _sqlite_casefold, deterministic=True)
     connection.create_function("pendo_local_date", 2, _sqlite_local_date, deterministic=True)
-    connection.create_function("pendo_utc_epoch", 2, _sqlite_utc_epoch, deterministic=True)
-    connection.create_function("pendo_local_wall", 2, _sqlite_local_wall, deterministic=True)
 
 
 def _create_event_projection_triggers(cursor: sqlite3.Cursor) -> None:
     """叶子写入同步集合日期范围和版本，覆盖编辑、导入、删除与恢复。"""
-    # 库里还没有投影触发器时（旧库第一次升级；新库第一次建表时表是空的）按现有子节点回填一次
-    # 集合起止时间和版本。之后由触发器同步，回填不再执行。
-    if (
-        cursor.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'event_collection_projection_update'"
-        ).fetchone()
-        is None
-    ):
-        cursor.execute("""UPDATE event_collections SET
-        start_time = (SELECT MIN(start_time) FROM items WHERE event_collection_id = event_collections.id AND deleted = 0),
-        end_time = (SELECT MAX(COALESCE(end_time, start_time)) FROM items WHERE event_collection_id = event_collections.id AND deleted = 0),
-        version = version + 1
-        WHERE deleted = 0 AND EXISTS (SELECT 1 FROM items WHERE event_collection_id = event_collections.id AND deleted = 0)""")
     # 只有影响投影的列真正变化时才重算整组聚合：批量修改分类、提醒等字段不再让每一行都
     # 扫描全部子节点。其他子节点变化仍递增集合版本，旧表单照常收到冲突。
     # 聚合子查询带上 type='event' AND deleted=0，才能命中 idx_items_event_collection 部分索引。
-    # 每次初始化都按当前定义重建触发器，已有数据库同样升级到新的触发条件。
+    # 每次初始化都按当前定义重建触发器。
     in_collection = "(OLD.event_collection_id IS NOT NULL OR NEW.event_collection_id IS NOT NULL)"
     unchanged     = (
         "NEW.start_time IS OLD.start_time AND NEW.end_time IS OLD.end_time"
@@ -652,15 +447,12 @@ def _create_event_projection_triggers(cursor: sqlite3.Cursor) -> None:
 
 
 def initialize_schema(cursor: sqlite3.Cursor) -> None:
-    """按依赖顺序在调用方事务内创建表、执行迁移并补齐索引。"""
+    """在调用方事务内创建表、索引和触发器。"""
 
     _create_core_schema(cursor)
-    # 加列迁移会改 operation_logs 和 event_collections，这两张表必须先建好。
-    _create_audit_schema(cursor)
-    _create_event_schema(cursor)
-    _apply_schema_migrations(cursor)
     _create_item_indexes(cursor)
-    _create_audit_indexes(cursor)
+    _create_event_schema(cursor)
+    _create_audit_schema(cursor)
     _create_event_projection_triggers(cursor)
     _create_search_schema(cursor)
     _create_reminder_indexes(cursor)

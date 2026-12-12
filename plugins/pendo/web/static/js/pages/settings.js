@@ -26,31 +26,8 @@ let _lifecycleVersion   = 0;
 let _loadError          = '';
 let _subscriptionActive = null;
 
-// 数据边界：只接收可解释的后端值，并为旧数据补齐稳定默认值。
-function booleanValue(value, fallback) {
-    if (typeof value === 'boolean') return value;
-    if (value === 1 || value === '1') return true;
-    if (value === 0 || value === '0') return false;
-    if (typeof value !== 'string') return fallback;
-
-    const normalized = value.trim().toLowerCase();
-    if (['true', 'yes', 'on'].includes(normalized)) return true;
-    if (['false', 'no', 'off'].includes(normalized)) return false;
-    return fallback;
-}
-
 function normalizeToggleSettings(settingsJson) {
-    const raw    = isRecord(settingsJson) ? settingsJson : {};
-    const active = { ...raw };
-    delete active.privacy_mode;
-    return {
-        ...active,
-        reminder_enabled: booleanValue(raw.reminder_enabled, DEFAULT_SETTINGS.settings_json.reminder_enabled),
-        daily_briefing_enabled: booleanValue(
-            raw.daily_briefing_enabled,
-            DEFAULT_SETTINGS.settings_json.daily_briefing_enabled,
-        ),
-    };
+    return { ...DEFAULT_SETTINGS.settings_json, ...(isRecord(settingsJson) ? settingsJson : {}) };
 }
 
 function normalizeSettings(value) {

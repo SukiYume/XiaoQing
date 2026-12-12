@@ -72,10 +72,9 @@ class LeaveMessageAtomicResult:
 class PetActionAtomicResult:
     """一次受配额约束的宠物动作提交结果。"""
 
-    success      : bool
-    reason       : str = ""
-    remaining    : int = 0
-    coins_granted: int = 0
+    success  : bool
+    reason   : str = ""
+    remaining: int = 0
 
 
 @dataclass(frozen=True)
@@ -125,7 +124,6 @@ class CoinLedgerReconciliation:
     """基于检查点比较权威余额与资产账本增量的结果。"""
 
     status          : str
-    current_balance : int
     expected_balance: int
     difference      : int
     consistent      : bool

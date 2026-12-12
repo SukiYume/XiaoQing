@@ -17,64 +17,52 @@ def with_pet_name(pet: Pet, message: str) -> str:
     return f"{header}\n{message}"
 
 
-def _validate_pet_scope(
-    db: Database, user_id: str, pet: Pet, resolved_group_id: int, resolved_args: str
-) -> tuple[Pet | None, int, str, str | None]:
-    """确认目标群已启用宠物系统，且当前用户没有被封禁。"""
-    group_config = db.get_group_config(resolved_group_id)
-    if not group_config.enabled:
-        return None, resolved_group_id, resolved_args, "🚫 宠物系统在该群尚未启用"
-    user = db.get_user(user_id, resolved_group_id)
-    if user is not None and user.is_banned_active():
-        return None, resolved_group_id, resolved_args, "⛔ 你已被封禁，无法使用宠物系统"
-    return pet, resolved_group_id, resolved_args, None
+def action_reply(pet: Pet, success: bool, message: str) -> tuple[bool, str]:
+    """照料动作的回复：带宠物名，成功时附上照料提醒。"""
+    if success:
+        message = f"{message}\n\n{format_status_text(pet)}"
+    return success, with_pet_name(pet, message)
 
 
 def resolve_pet_for_self_command(
     db: Database, user_id: str, group_id: int, args: str, command_name: str
-) -> tuple[Pet | None, int, str, str | None]:
+) -> tuple[Pet, int, str] | str:
+    """选出本次命令作用的宠物，返回 (宠物, 群键, 其余参数)；不能执行时返回提示文本。
+
+    私聊里参数可以先写群号；只在一个群有宠物时不用写。
+    """
     if group_id != 0:
         pet = db.get_pet(user_id, group_id)
         if pet is None:
-            return None, group_id, args, "你还没有宠物"
-        return _validate_pet_scope(db, user_id, pet, group_id, args)
+            return "你还没有宠物"
+    else:
+        pets = {pet.group_id: pet for pet in db.get_pets_by_user(user_id)}
+        if not pets:
+            return "你还没有宠物"
+        groups = "、".join(db.group_label(group) for group in sorted(pets))
+        choice, remaining = split_first_word(args)
+        if choice.isdecimal() or ":" in choice:
+            selected = db.find_group(choice)
+            if selected not in pets:
+                return f"未找到群 {choice} 的宠物，可用群号: {groups}"
+            pet, args = pets[selected], remaining
+        elif len(pets) == 1:
+            (pet,) = pets.values()
+        else:
+            return f"私聊下请先指定群号\n用法: /宠物 {command_name} <群号> [原参数]\n可用群号: {groups}"
 
-    pets = db.get_pets_by_user(user_id)
-    if not pets:
-        return None, 0, args, "你还没有宠物"
-
-    choice, remaining = split_first_word(args)
-    selected_group = (
-        db.find_group(choice) if choice and (choice.isdecimal() or ":" in choice) else None
-    )
-    group_to_pet = {pet.group_id: pet for pet in pets}
-
-    if choice.isdecimal() or ":" in choice:
-        selected_pet = group_to_pet.get(selected_group) if selected_group is not None else None
-        if selected_pet is None or selected_group is None:
-            groups = "、".join(db.group_label(gid) for gid in sorted(group_to_pet))
-            return None, 0, args, f"未找到群 {choice} 的宠物，可用群号: {groups}"
-        return _validate_pet_scope(db, user_id, selected_pet, selected_group, remaining)
-
-    if len(pets) == 1:
-        only_pet = pets[0]
-        return _validate_pet_scope(db, user_id, only_pet, only_pet.group_id, args)
-
-    groups = "、".join(db.group_label(gid) for gid in sorted(group_to_pet))
-    return (
-        None,
-        0,
-        args,
-        (f"私聊下请先指定群号\n用法: /宠物 {command_name} <群号> [原参数]\n可用群号: {groups}"),
-    )
+    if not db.get_group_config(pet.group_id).enabled:
+        return "🚫 宠物系统在该群尚未启用"
+    user = db.get_user(user_id, pet.group_id)
+    if user is not None and user.is_banned_active():
+        return "⛔ 你已被封禁，无法使用宠物系统"
+    return pet, pet.group_id, args
 
 
 def handle_adopt(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    if not args.strip():
-        return False, "请提供宠物名字\n用法: /宠物 领养 <名字>"
-
     name = args.strip()
-
+    if not name:
+        return False, "请提供宠物名字\n用法: /宠物 领养 <名字>"
     return PetService(db).adopt_pet(user_id, group_id, name)
 
 
@@ -112,8 +100,7 @@ def handle_status(user_id: str, group_id: int, args: str, db: Database) -> tuple
     new_titles = user_service.check_and_award_titles(user_id, group_id)
     # 重新获取 user 以包含新称号
     if new_titles:
-        refreshed_user = db.get_user(user_id, group_id)
-        user           = refreshed_user or user_service.get_or_create_user(user_id, group_id)
+        user = user_service.get_or_create_user(user_id, group_id)
 
     result = format_pet_card(pet, user)
 
@@ -126,41 +113,29 @@ def handle_status(user_id: str, group_id: int, args: str, db: Database) -> tuple
 def handle_feed(
     user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
-    pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
-        db, user_id, group_id, args, "喂食"
-    )
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "喂食")
+    if isinstance(selected, str):
+        return False, selected
+    pet, resolved_group_id, resolved_args = selected
 
     user_service = UserService(db)
     user         = user_service.get_or_create_user(user_id, resolved_group_id)
 
-    item_id = resolved_args.strip() if resolved_args.strip() else "apple"
+    item_id = resolved_args.strip() or "apple"
 
     pet_service = PetService(db)
-    success, message, _coins = pet_service.feed_pet(
-        pet, user, item_id, spam_decay_factor=spam_decay_factor
-    )
+    success, message = pet_service.feed_pet(pet, user, item_id, spam_decay_factor=spam_decay_factor)
 
-    if success:
-        status_text = format_status_text(pet)
-        message     = f"{message}\n\n{status_text}"
-
-    return success, with_pet_name(pet, message)
+    return action_reply(pet, success, message)
 
 
 def handle_clean(
     user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
-    pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
-        db, user_id, group_id, args, "清洁"
-    )
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "清洁")
+    if isinstance(selected, str):
+        return False, selected
+    pet, resolved_group_id, resolved_args = selected
     if resolved_args.strip():
         return False, "清洁命令不接受额外参数\n用法: /宠物 清洁 [群号]"
 
@@ -168,25 +143,18 @@ def handle_clean(
     user_service = UserService(db)
     user         = user_service.get_or_create_user(user_id, resolved_group_id)
 
-    success, message, _coins = pet_service.clean_pet(pet, user, spam_decay_factor=spam_decay_factor)
+    success, message = pet_service.clean_pet(pet, user, spam_decay_factor=spam_decay_factor)
 
-    if success:
-        status_text = format_status_text(pet)
-        message     = f"{message}\n\n{status_text}"
-
-    return success, with_pet_name(pet, message)
+    return action_reply(pet, success, message)
 
 
 def handle_play(
     user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
-    pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
-        db, user_id, group_id, args, "玩耍"
-    )
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "玩耍")
+    if isinstance(selected, str):
+        return False, selected
+    pet, resolved_group_id, resolved_args = selected
     if resolved_args.strip():
         return False, "玩耍命令不接受额外参数\n用法: /宠物 玩耍 [群号]"
 
@@ -194,23 +162,16 @@ def handle_play(
     user_service = UserService(db)
     user         = user_service.get_or_create_user(user_id, resolved_group_id)
 
-    success, message, _coins = pet_service.play_with_pet(
-        pet, user, spam_decay_factor=spam_decay_factor
-    )
+    success, message = pet_service.play_with_pet(pet, user, spam_decay_factor=spam_decay_factor)
 
-    if success:
-        status_text = format_status_text(pet)
-        message     = f"{message}\n\n{status_text}"
-
-    return success, with_pet_name(pet, message)
+    return action_reply(pet, success, message)
 
 
 def handle_sleep(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    pet, _, resolved_args, err = resolve_pet_for_self_command(db, user_id, group_id, args, "睡觉")
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "睡觉")
+    if isinstance(selected, str):
+        return False, selected
+    pet, _, resolved_args = selected
     if resolved_args.strip():
         return False, "睡觉命令不接受额外参数\n用法: /宠物 睡觉 [群号]"
 
@@ -220,18 +181,13 @@ def handle_sleep(user_id: str, group_id: int, args: str, db: Database) -> tuple[
 
 
 def handle_wake(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    pet, _, resolved_args, err = resolve_pet_for_self_command(db, user_id, group_id, args, "起床")
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "起床")
+    if isinstance(selected, str):
+        return False, selected
+    pet, _, resolved_args = selected
     if resolved_args.strip():
         return False, "起床命令不接受额外参数\n用法: /宠物 起床 [群号]"
 
     success, message = PetService(db).wake_pet(pet)
 
-    if success:
-        status_text = format_status_text(pet)
-        message     = f"{message}\n\n{status_text}"
-
-    return success, with_pet_name(pet, message)
+    return action_reply(pet, success, message)

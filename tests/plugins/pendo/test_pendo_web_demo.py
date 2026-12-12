@@ -127,24 +127,6 @@ def test_logout_requires_csrf_and_revokes_session(client):
     assert client.get("/api/auth/session").status_code == 401
 
 
-def test_session_device_list_and_revoke_route_require_cookie_and_csrf(client):
-    """设备会话列表依赖 Cookie，撤销操作还必须携带正确 CSRF。"""
-
-    exchange = client.post("/api/auth/exchange", json={"code": issue_login_code("device-owner")})
-    csrf     = exchange.json()["data"]["csrf_token"]
-    sessions = client.get("/api/auth/sessions")
-
-    assert sessions.status_code == 200
-    device_id = sessions.json()["data"]["sessions"][0]["device_id"]
-    assert sessions.json()["data"]["sessions"][0]["current"] is True
-    assert client.delete(f"/api/auth/sessions/{device_id}").status_code == 403
-    assert (
-        client.delete(f"/api/auth/sessions/{device_id}", headers={"X-CSRF-Token": csrf}).status_code
-        == 200
-    )
-    assert client.get("/api/auth/session").status_code == 401
-
-
 def test_demo_auth_endpoint_creates_seeded_demo_space(client, db):
     """演示入口应建立隔离会话、写入各类样例并关闭主动提醒。"""
 

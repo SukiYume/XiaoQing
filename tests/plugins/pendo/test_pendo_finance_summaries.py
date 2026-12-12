@@ -59,7 +59,6 @@ class TestPendoFinanceSummaries:
         from datetime import datetime
 
         from plugins.pendo.commands import scheduled as scheduled_module
-        from plugins.pendo.utils.settings_utils import parse_custom_settings
 
         period_key, period_end, period_label, period_title = period_args
         titles = ("区间首日支出", "区间末日支出", "区间前一天支出", "区间后一天支出")
@@ -89,7 +88,7 @@ class TestPendoFinanceSummaries:
         # 区间首日、末日两笔计入（12.34 + 12.35），区间前后一天的两笔不计入。
         assert "共 2 笔流水" in text
         assert "支出: ¥24.69" in text
-        assert parse_custom_settings(db.get_user_settings("qq:1001"))[marker_name] == period_end
+        assert db.get_user_settings("qq:1001")["settings_json"][marker_name] == period_end
         outbox = read_scheduled_delivery(db, task_name, "qq:1001", period_key)
         assert outbox is not None
         assert outbox["state"] == "sent"
@@ -180,23 +179,6 @@ class TestPendoFinanceSummaries:
         assert "转账流向:" in summary
         assert "招商银行卡 → 储蓄卡 ¥200.00" in summary
         assert "范围外支出" not in summary
-
-    def test_finance_metrics_ignore_non_ledger_models(self):
-
-        from plugins.pendo.commands import scheduled as scheduled_module
-        from plugins.pendo.models.item import Item, ItemType, LedgerItem
-
-        metrics = scheduled_module._summarize_finance_items(
-            [
-                Item(type=ItemType.LEDGER, title="错误模型"),
-                LedgerItem(title="有效支出", amount_cents=1250, transaction_type="expense"),
-            ]
-        )
-
-        assert metrics.item_count == 1
-        assert metrics.total_expense == 12.5
-        assert metrics.top_expense is not None
-        assert metrics.top_expense.title == "有效支出"
 
 
 def test_currency_aggregation_keeps_independent_totals(tmp_path):

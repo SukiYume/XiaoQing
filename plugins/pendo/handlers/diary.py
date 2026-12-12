@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
 
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
-from core.sdk.public_errors import log_public_error
 from core.sdk.session import Session
 
 from ..config import DIARY_TEMPLATES, MOOD_EMOJIS, PendoConfig
@@ -98,17 +97,16 @@ class DiaryHandler(DbOpsMixin):
             start_date,
             end_date,
         )
-        diaries = [item for item in items if isinstance(item, DiaryItem)]
-        diaries.sort(
+        return sorted(
+            cast(list[DiaryItem], items),
             key=lambda diary: (
                 diary.diary_date or "",
-                diary.entry_time or diary.created_at or diary.updated_at or "",
-                diary.updated_at or "",
-                str(diary.id),
+                diary.entry_time or diary.created_at,
+                diary.updated_at,
+                diary.id,
             ),
             reverse=True,
         )
-        return diaries
 
     @staticmethod
     def _entry_time_for_diary_date(user_now: datetime, diary_date: str) -> str:
@@ -227,14 +225,10 @@ class DiaryHandler(DbOpsMixin):
     ) -> CommandMessage:
         """创建日记"""
         user_now = await get_user_local_wall_time(user_id, self.db)
-        content  = str(parsed.get("content") or "")
+        content  = parsed["content"]
 
-        manual_mood  = parsed.get("mood")
-        manual_score = parsed.get("mood_score")
-        if manual_mood or manual_score not in (None, ""):
-            mood       = manual_mood
-            mood_score = manual_score
-        else:
+        mood, mood_score = parsed.get("mood"), parsed.get("mood_score")
+        if not mood and not mood_score:
             mood, mood_score = await self._analyze_mood(content, user_id)
 
         entry_time = parsed.get("entry_time") or self._entry_time_for_diary_date(
@@ -242,7 +236,6 @@ class DiaryHandler(DbOpsMixin):
         )
         item_data = {
             "owner_id"        : user_id,
-            "title"           : str(parsed.get("title") or "").strip(),
             "content"         : content,
             "diary_date"      : diary_date,
             "entry_time"      : entry_time,
@@ -250,7 +243,7 @@ class DiaryHandler(DbOpsMixin):
             "mood_score"      : mood_score,
             "weather"         : parsed.get("weather") or "",
             "location"        : parsed.get("location") or "",
-            "template_id"     : parsed.get("template_id") or template_id,
+            "template_id"     : template_id,
             "template_answers": parsed.get("template_answers") or [],
             "is_favorite"     : parsed.get("is_favorite", False),
             "tags"            : parsed.get("tags") or [],
@@ -264,12 +257,9 @@ class DiaryHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-        entry_label = datetime.fromisoformat(str(item_data["entry_time"])).strftime("%H:%M")
-
-        if not str(item_data.get("title") or "").strip():
-            item_data["title"] = f"{diary_date} {entry_label} 日记"
-
-        diary_item = DiaryItem(**item_data)
+        entry_label        = datetime.fromisoformat(item_data["entry_time"]).strftime("%H:%M")
+        item_data["title"] = f"{diary_date} {entry_label} 日记"
+        diary_item         = DiaryItem(**item_data)
 
         # 保存到数据库
         item_id = await self._db_create_with_log(
@@ -396,14 +386,14 @@ class DiaryHandler(DbOpsMixin):
     @staticmethod
     def _matches_list_filters(diary: DiaryItem, filters: DiaryListFilters) -> bool:
         """判断一条日记是否满足全部元数据筛选。"""
-        if filters.mood and (diary.mood or "").lower() != filters.mood:
+        if filters.mood and diary.mood != filters.mood:
             return False
-        if filters.category and (diary.category or "") != filters.category:
+        if filters.category and diary.category != filters.category:
             return False
-        return not filters.tag or filters.tag in (diary.tags or [])
+        return not filters.tag or filters.tag in diary.tags
 
     def _format_diary_list(
-        self, diaries: list[DiaryItem], filter_suffix: str, zone: tzinfo | None = None
+        self, diaries: list[DiaryItem], filter_suffix: str, zone: tzinfo
     ) -> CommandMessage:
         """格式化已经排序和筛选的日记列表。"""
         lines = [f"📔 日记列表{filter_suffix} (共{len(diaries)}篇)", ""]
@@ -466,15 +456,9 @@ class DiaryHandler(DbOpsMixin):
         self, user_id: str, template_id: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """启动日记模板多轮对话"""
-        template = self.templates.get(template_id)
-        if not template:
-            return {"status": "error", "message": "❌ 模板不存在"}
-
+        template   = self.templates[template_id]
+        prompts    = template["prompts"]
         diary_date = (await get_user_local_wall_time(user_id, self.db)).strftime("%Y-%m-%d")
-        prompts    = template.get("prompts", [])
-
-        if not prompts:
-            return {"status": "error", "message": "❌ 该模板没有预设问题"}
 
         # 创建会话
         await context.create_session(
@@ -563,9 +547,8 @@ class DiaryHandler(DbOpsMixin):
     ) -> CommandMessage:
         """提交模板结果"""
         template_answers = [
-            {"prompt": q, "answer": a}
-            for q, a in zip(prompts, answers, strict=True)
-            if str(q or "").strip() or str(a or "").strip()
+            {"prompt": prompt, "answer": answer}
+            for prompt, answer in zip(prompts, answers, strict=True)
         ]
         content = "\n\n".join(f"**{row['prompt']}**\n{row['answer']}" for row in template_answers)
 
@@ -592,7 +575,7 @@ class DiaryHandler(DbOpsMixin):
             return self._show_template_list()
 
         arg    = args.strip()
-        usable = self._get_usable_templates()
+        usable = list(self.templates.items())
 
         # 纯数字按展示编号匹配，其他输入再按名称或模板 ID 匹配。
         if arg.isdecimal():
@@ -608,7 +591,7 @@ class DiaryHandler(DbOpsMixin):
                 return await self.start_template_session(user_id, tid, context)
 
         # 按ID匹配
-        if arg in self.templates and self.templates[arg].get("prompts"):
+        if arg in self.templates:
             return await self.start_template_session(user_id, arg, context)
 
         return {
@@ -616,17 +599,11 @@ class DiaryHandler(DbOpsMixin):
             "message": f"❌ 未找到模板: {arg}\n\n{self._show_template_list()['message']}",
         }
 
-    def _get_usable_templates(self) -> list[tuple[str, DiaryTemplate]]:
-        """获取至少包含一个问题的可用模板列表。"""
-        return [(tid, tpl) for tid, tpl in self.templates.items() if tpl.get("prompts")]
-
     def _show_template_list(self) -> CommandMessage:
         """显示模板列表"""
-        usable = self._get_usable_templates()
-
         message = "📋 日记模板\n\n"
-        for i, (_tid, tpl) in enumerate(usable, 1):
-            prompts = tpl.get("prompts", [])
+        for i, tpl in enumerate(self.templates.values(), 1):
+            prompts = tpl["prompts"]
             message += f"{i}. {tpl['name']}\n"
             for prompt in prompts[:2]:
                 message += f"  • {prompt}\n"
@@ -639,8 +616,9 @@ class DiaryHandler(DbOpsMixin):
 
     def _show_help(self) -> str:
         """显示日记帮助信息"""
-        usable        = self._get_usable_templates()
-        template_hint = " | ".join(f"{i}.{tpl['name']}" for i, (_, tpl) in enumerate(usable, 1))
+        template_hint = " | ".join(
+            f"{i}.{tpl['name']}" for i, tpl in enumerate(self.templates.values(), 1)
+        )
 
         return (
             "📔 日记帮助\n\n"
@@ -663,28 +641,19 @@ class DiaryHandler(DbOpsMixin):
         return cast(tzinfo, await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db))
 
     @staticmethod
-    def _format_entry_time(diary: DiaryItem, zone: tzinfo | None = None) -> str:
+    def _format_entry_time(diary: DiaryItem, zone: tzinfo) -> str:
         """存储层把时刻统一为 UTC；展示时换回用户时区，否则会差出整段时差。"""
 
-        raw = diary.entry_time or diary.created_at or ""
-        try:
-            moment = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-        except ValueError:
-            return ""
-        if moment.tzinfo is not None and zone is not None:
-            moment = moment.astimezone(zone)
-        return moment.strftime("%H:%M")
+        return ItemFormatter.format_time(diary.entry_time or diary.created_at, tz=zone)
 
     def _format_diary_entry_detail(
-        self, diary: DiaryItem, *, index: int | None = None, zone: tzinfo | None = None
+        self, diary: DiaryItem, *, index: int | None = None, zone: tzinfo
     ) -> str:
-        title_prefix = (
-            f"{index}. {diary.title or '日记条目'}" if index else f"{diary.title or '日记条目'}"
-        )
-        lines      = [title_prefix]
-        entry_time = self._format_entry_time(diary, zone)
-        if entry_time:
-            lines.append(f"🕘 时间: {entry_time}")
+        title = diary.title or "日记条目"
+        lines = [
+            f"{index}. {title}" if index else title,
+            f"🕘 时间: {self._format_entry_time(diary, zone)}",
+        ]
         if diary.mood:
             lines.append(_format_mood_line(diary.mood, diary.mood_score))
         if diary.weather:
@@ -735,8 +704,7 @@ class DiaryHandler(DbOpsMixin):
                 result["mood_score"] = value
             elif key in {"tags", "tag"}:
                 new_tags       = [item.strip() for item in re.split(r"[,，]", value) if item.strip()]
-                old_tags       = result["tags"] if isinstance(result["tags"], list) else []
-                result["tags"] = list(dict.fromkeys([*old_tags, *new_tags]))
+                result["tags"] = list(dict.fromkeys([*result["tags"], *new_tags]))
             elif key in {"favorite", "fav"}:
                 normalized_value = value.casefold()
                 if normalized_value in _TRUE_METADATA_VALUES:
@@ -752,12 +720,7 @@ class DiaryHandler(DbOpsMixin):
         return result
 
     async def _analyze_mood(self, content: str, user_id: str) -> tuple[str | None, int | None]:
-        """优先使用 AI 判别日记情绪，失败时降级到规则分析。"""
+        """有 AI 解析器时由它判别日记情绪（失败时它自己降级），没有时用规则分析。"""
         if self.ai_parser is not None:
-            try:
-                return await self.ai_parser.analyze_diary_mood(content, user_id)
-            except Exception as exc:
-                context = getattr(self.ai_parser, "context", None)
-                log_public_error(context, exc, component="pendo.diary.mood_fallback")
-
-        return cast(tuple[str | None, int | None], analyze_diary_mood_rule(content))
+            return await self.ai_parser.analyze_diary_mood(content, user_id)
+        return analyze_diary_mood_rule(content)

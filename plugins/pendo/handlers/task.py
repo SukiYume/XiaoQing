@@ -33,7 +33,9 @@ from ..utils.validators import (
     MAX_TITLE_CHARS,
     default_task_plan_date,
     normalize_task_fields,
+    parse_page,
     shell_tokens,
+    split_named_tokens,
     validate_category,
     validate_tag,
     validate_title,
@@ -67,7 +69,7 @@ class _ParsedTask(TypedDict):
     _explicit_fields: _ExplicitTaskFields
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class _TaskListOptions:
     """一次待办列表查询的规范化选项。"""
 
@@ -112,6 +114,7 @@ _INLINE_FIELD_ALIASES: Final = {
     "cat"     : "category",
     "p"       : "priority",
 }
+_LIST_FIELD_ALIASES    : Final = {"page": "page", "p": "priority", "cat": "category"}
 _TITLE_QUOTE_PAIRS     : Final = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』"}
 _DEFAULT_INPUTS        : Final = frozenset({"0", "默认", "跳过", "skip", "-"})
 _NONE_INPUTS           : Final = frozenset({"无", "不安排", "none", "null", "no", "不要", "清空"})
@@ -143,17 +146,6 @@ def _validate_task_category(value: str) -> str:
 
 def _validate_task_tag(value: str) -> str:
     return _task_field(value, "标签名", MAX_TAG_CHARS, validate_tag)
-
-
-def _parse_task_page(value: str) -> int:
-    """解析从 1 开始的待办页码。"""
-    try:
-        page = int(value)
-    except ValueError as exc:
-        raise ValueError(f"无效页码: page:{value}") from exc
-    if page < 1:
-        raise ValueError(f"无效页码: page:{value}")
-    return page
 
 
 def _parse_task_priority(value: str) -> int:
@@ -302,7 +294,11 @@ class TaskHandler(DbOpsMixin):
         if not rest:
             # 单个未知词按分类简写处理，例如 `/pendo todo 工作`。
             return True
-        return all(cls._classify_task_list_token(token)[0] != "category" for token in rest.split())
+        return all(
+            token.partition(":")[0].casefold() in _LIST_FIELD_ALIASES
+            or cls._classify_task_list_token(token)[0] != "category"
+            for token in rest.split()
+        )
 
     async def start_add_session(self, context: PluginContextProtocol) -> CommandMessage:
         """开始交互式添加待办会话。"""
@@ -519,45 +515,21 @@ class TaskHandler(DbOpsMixin):
             raise ValueError("待办参数包含不允许的控制字符")
         return shell_tokens(text, "待办参数")
 
-    @staticmethod
-    def _parse_inline_task_token(token: str) -> tuple[str, str]:
-        """把一个 token 识别为标题、标签或规范字段。"""
-        if token.startswith("#"):
-            return "tag", token[1:]
-        key, separator, value = token.partition(":")
-        field = _INLINE_FIELD_ALIASES.get(key.casefold()) if separator else None
-        if field is None:
-            return "title", token
-        if not value.strip():
-            raise ValueError(f"{key}: 后面需要参数值")
-        return field, value.strip()
-
     @classmethod
     def _collect_inline_task_tokens(
         cls, tokens: list[str]
     ) -> tuple[list[str], dict[str, str], list[str]]:
-        """一次遍历收集标题、字段和标签，并拒绝重复字段。"""
+        """分开标题、字段和标签；标签不分大小写去重。"""
+        words, raw_fields = split_named_tokens(tokens, _INLINE_FIELD_ALIASES)
         title_tokens: list[str]      = []
-        raw_fields  : dict[str, str] = {}
-        tags        : list[str]      = []
-        seen        : set[str]       = set()
-        for token in tokens:
-            field, value = cls._parse_inline_task_token(token)
-            if field == "title":
-                title_tokens.append(value)
-                continue
-            if field != "tag":
-                if field in raw_fields:
-                    raise ValueError(f"待办参数不能重复: {field}")
-                raw_fields[field] = value
-                continue
-            tag = _validate_task_tag(value)
-            key = tag.casefold()
-            if key in seen:
-                continue
-            seen.add(key)
-            tags.append(tag)
-        return title_tokens, raw_fields, tags
+        tags        : dict[str, str] = {}
+        for word in words:
+            if word.startswith("#"):
+                tag = _validate_task_tag(word[1:])
+                tags.setdefault(tag.casefold(), tag)
+            else:
+                title_tokens.append(word)
+        return title_tokens, raw_fields, list(tags.values())
 
     def _parse_task_schedule_fields(
         self,
@@ -707,7 +679,7 @@ class TaskHandler(DbOpsMixin):
 
     @staticmethod
     def _classify_task_list_token(token: str) -> tuple[str, str]:
-        """识别一个列表参数；未命中控制语法时按分类名处理。"""
+        """识别一个没写参数名的列表参数；未命中控制语法时按分类名处理。"""
         lower = token.casefold()
         if lower in _TASK_STATUS_ALIASES:
             return "status", _TASK_STATUS_ALIASES[lower]
@@ -715,54 +687,36 @@ class TaskHandler(DbOpsMixin):
             return "all", "all"
         if token.startswith("#"):
             return "tag", token[1:]
-        key, separator, value = token.partition(":")
-        if separator and key.casefold() in {"page", "p", "cat"}:
-            return {"page": "page", "p": "priority", "cat": "category"}[key.casefold()], value
         if lower in _TASK_LIST_SHORTCUTS:
             return "shortcut", lower
         if _looks_like_task_time_range(token):
             return "range", token
         return "category", token
 
-    @staticmethod
-    def _apply_task_list_token(
-        options: _TaskListOptions, seen: set[str], kind: str, value: str
-    ) -> None:
-        """把一个已分类参数写入查询选项，并拒绝重复或越界值。"""
-        if kind in seen:
-            raise ValueError(f"待办列表参数不能重复: {kind}")
-        seen.add(kind)
-        if kind == "status":
-            options.status = value
-        elif kind == "all":
-            options.show_all = True
-        elif kind == "page":
-            options.page = _parse_task_page(value)
-        elif kind == "priority":
-            options.priority = _parse_task_priority(value)
-        elif kind == "category":
-            options.category = _validate_task_category(value)
-        elif kind == "tag":
-            options.tag = _validate_task_tag(value)
-        elif kind == "range":
-            options.range_token = value
-        elif kind == "shortcut":
-            options.shortcut = value
-
     @classmethod
     def _parse_task_list_options(cls, filter_str: str) -> _TaskListOptions:
         """单次分词并规范化列表参数。"""
-        tokens         = cls._tokenize_task_text(filter_str)
-        options        = _TaskListOptions()
-        seen: set[str] = set()
-        for token in tokens:
-            kind, value = cls._classify_task_list_token(token)
-            cls._apply_task_list_token(options, seen, kind, value)
-        if options.show_all and "page" in seen:
+        words, fields = split_named_tokens(cls._tokenize_task_text(filter_str), _LIST_FIELD_ALIASES)
+        for word in words:
+            kind, value = cls._classify_task_list_token(word)
+            if kind in fields:
+                raise ValueError(f"参数不能重复: {word}")
+            fields[kind] = value
+        if "all" in fields and "page" in fields:
             raise ValueError("all 与 page: 不能同时使用")
-        if options.range_token and options.shortcut:
+        if "range" in fields and "shortcut" in fields:
             raise ValueError("时间范围与 overdue/upcoming/inbox 不能同时使用")
-        return options
+        category, tag, priority = (fields.get(name) for name in ("category", "tag", "priority"))
+        return _TaskListOptions(
+            status      = fields.get("status"),
+            priority    = None if priority is None else _parse_task_priority(priority),
+            show_all    = "all" in fields,
+            page        = parse_page(fields.get("page", "1")),
+            category    = None if category is None else _validate_task_category(category),
+            tag         = None if tag is None else _validate_task_tag(tag),
+            range_token = fields.get("range"),
+            shortcut    = fields.get("shortcut"),
+        )
 
     @classmethod
     def _task_list_label(cls, options: _TaskListOptions, time_label: str | None) -> str:
@@ -909,7 +863,7 @@ class TaskHandler(DbOpsMixin):
                 )
                 schedule += f"  ⏰ {deadline}"
             lines.append(f"{indent}   {schedule}")
-        lines.append(f"{indent}   {public_id(getattr(task, 'id', ''))}")
+        lines.append(f"{indent}   {task.display_id}")
         return lines
 
     @classmethod
@@ -920,7 +874,7 @@ class TaskHandler(DbOpsMixin):
         lines.append(f"{ItemFormatter.format_status_icon(status)} 状态: {cls._status_text(status)}")
         lines.append(
             f"{ItemFormatter.format_priority_icon(task.priority)} "
-            f"优先级: {ItemFormatter.format_priority(task.priority or 3)}"
+            f"优先级: {ItemFormatter.format_priority(task.priority)}"
         )
         lines.append(f"📂 分类: {_task_category_label(task)}")
         if task.plan_date:
@@ -942,7 +896,7 @@ class TaskHandler(DbOpsMixin):
         lines.append("")
         if task.content:
             lines.extend((task.content, ""))
-        display_id = public_id(getattr(task, "id", ""))
+        display_id = task.display_id
         lines.extend(
             (
                 f"{display_id}",

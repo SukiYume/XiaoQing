@@ -58,11 +58,6 @@ def transfer_references(conn: sqlite3.Connection, alias: str, primary: str) -> N
             raise ValueError("QingPet 资产流水冲突，双方记录已保留。") from exc
 
 
-def _stored_enum(raw: str, default: Enum) -> Enum:
-    # 存量记录兼有中文枚举值与英文成员名。
-    return next((member for member in type(default) if raw in (member.value, member.name)), default)
-
-
 def _sql_values(entity: Pet | User) -> dict[str, Any]:
     values = {name: value for name, value in vars(entity).items() if not name.startswith("_")}
     for name, value in values.items():
@@ -142,8 +137,8 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
         )
         values.update(
             stage            = PetStage(row["stage"]),
-            personality      = _stored_enum(row["personality"], PetPersonality.LIVELY),
-            status           = _stored_enum(row["status"], PetStatus.NORMAL),
+            personality      = PetPersonality(row["personality"]),
+            status           = PetStatus(row["status"]),
             decay_remainders = json.loads(row["decay_remainders"]),
         )
         pet = Pet(**values)

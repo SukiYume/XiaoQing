@@ -49,8 +49,10 @@ from .commands.advanced_commands import (
     handle_message,
     handle_minigame,
     handle_ranking,
+    handle_recall,
     handle_rename,
     handle_shop,
+    handle_show,
     handle_task,
     handle_title,
     handle_train,
@@ -68,7 +70,7 @@ from .commands.basic_commands import (
     handle_status,
     handle_wake,
 )
-from .commands.new_commands import handle_dress, handle_recall, handle_show, handle_trade
+from .commands.market_commands import handle_dress, handle_trade
 from .models import GroupConfig, GroupConfigReadError
 from .services.database import Database
 from .services.database_identity import transfer_references

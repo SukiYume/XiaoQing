@@ -9,7 +9,7 @@ from core.sdk.args import parse, parse_int
 from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
-from ..models.item import EventItem, Item, TaskItem, get_item_type_value
+from ..models.item import EventItem, Item, TaskItem
 from ..services.db import Database
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import error_result, success_result
@@ -32,15 +32,9 @@ _EDIT_ACTION_NAMES: Final = {
 def _confirmed_item_message(item: Item, item_id: str, now: datetime) -> str:
     """构造确认成功消息，并统计同一条目后续仍有效的提醒。"""
 
-    item_type    = get_item_type_value(item.type)
-    icon         = _CONFIRM_ICONS.get(item_type, "📌")
-    remind_times = item.remind_times if isinstance(item, (EventItem, TaskItem)) else []
-    timezone     = now.tzinfo or TimezoneHelper.DEFAULT_TZ
-    future_count = 0
-    for remind_time in remind_times:
-        remind_at = TimezoneHelper.try_parse(remind_time, timezone)
-        if remind_at is not None and remind_at > now:
-            future_count += 1
+    icon          = _CONFIRM_ICONS.get(item.type.value, "📌")
+    remind_times  = item.remind_times if isinstance(item, (EventItem, TaskItem)) else []
+    future_count  = sum(datetime.fromisoformat(time) > now for time in remind_times)
     reminder_note = f"后续还有 {future_count} 个提醒" if future_count else "没有更多提醒了"
     return (
         f"✅ 已确认{icon} {item.title or '无标题'}\n\n"
@@ -82,14 +76,10 @@ async def _apply_snooze(
     if snoozed_remind_time is not None and snoozed_remind_time in item.remind_times:
         other_times = [value for value in item.remind_times if value != snoozed_remind_time]
     else:
-        other_times = []
-        for remind_time in item.remind_times:
-            remind_at = TimezoneHelper.try_parse(remind_time, timezone)
-            if remind_at is not None and remind_at > user_now:
-                other_times.append(remind_time)
-    new_remind_times = list(dict.fromkeys([*other_times, new_remind_time]))
-    latest = datetime.max.replace(tzinfo=timezone)
-    new_remind_times.sort(key=lambda value: TimezoneHelper.try_parse(value, timezone) or latest)
+        other_times = [
+            time for time in item.remind_times if datetime.fromisoformat(time) > user_now
+        ]
+    new_remind_times = sorted({*other_times, new_remind_time}, key=datetime.fromisoformat)
 
     updated = await run_sync(
         db.update_item,
@@ -147,9 +137,7 @@ async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandResul
     item = result.get("item")
     if item is None:
         return success_result(str(result.get("message") or "✅ 已恢复条目"))
-    if not isinstance(item, Item):
-        return error_result("撤销结果缺少有效条目")
-    type_name = DbOpsMixin._item_type_label(get_item_type_value(item.type, default=""))
+    type_name = DbOpsMixin._item_type_label(item.type.value)
     return success_result(f"✅ 已恢复{type_name}: {item.title or '无标题'} ({item.display_id})")
 
 

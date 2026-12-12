@@ -7,28 +7,27 @@ import sqlite3
 import uuid
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, Literal, cast
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from ..config import PendoConfig
-from ..models.item import Item, ItemType
+from ..models.item import Item
 from ..utils.time_utils import (
-    TimezoneHelper,
-    normalize_datetime_for_storage,
     parse_remind_times,
     require_canonical_utc_timestamp,
     utc_now_iso,
 )
-from .db_schema import EVENT_ROLES_SQL, id_batches
+from .db_schema import id_batches
 
 # 提醒行对应的时刻仍在条目当前的 remind_times 里（查询里条目别名 i、提醒行别名 rl）。
 # 已从条目上移除的提醒会留下历史行，不能再进入投递队列。
 _REMINDER_STILL_SCHEDULED_SQL = """EXISTS (
     SELECT 1
-    FROM json_each(CASE WHEN json_valid(i.remind_times) THEN i.remind_times ELSE '[]' END)
-         AS active_reminder
-    WHERE CAST(active_reminder.value AS TEXT) = rl.remind_time
+    FROM json_each(i.remind_times) AS active_reminder
+    WHERE active_reminder.value = rl.remind_time
 )"""
+
+# 待办只有未完成才进入提醒；其他类型不受这条限制（条目别名 i）。
+_OPEN_TASK_SQL = "(i.type != 'task' OR i.status = 'open')"
 
 # 周期任务投递记录的恢复窗口：创建时间早于它的记录不再重试。
 _SCHEDULED_DELIVERY_RECOVERY_WINDOW: Final = timedelta(hours=24)
@@ -41,49 +40,18 @@ def reminder_status(sent_at: object, confirmed_at: object) -> ReminderStatus:
     return "confirmed" if confirmed_at else "sent" if sent_at else "pending"
 
 
-def _event_role_sql(prefix: str = "") -> str:
-    """日程只有角色已知（或旧数据的角色为空）才进入提醒；其他类型不受这条限制。"""
-    return (
-        f"({prefix}type != 'event' OR {prefix}event_role IS NULL"
-        f" OR {prefix}event_role IN {EVENT_ROLES_SQL})"
-    )
-
-
-def _open_task_sql(prefix: str = "") -> str:
-    """待办只有未完成才进入提醒；其他类型不受这条限制。"""
-    return f"({prefix}type != 'task' OR COALESCE({prefix}status, 'open') = 'open')"
-
-
 class ReminderRepositoryMixin:
     """集中管理提醒状态机和周期任务投递租约。"""
 
-    def get_connection(self) -> sqlite3.Connection:
-        """由最终的 Database 提供线程本地连接。"""
-
-        raise NotImplementedError
-
-    def cache_invalidate(self, pattern: str | None = None) -> None:
-        raise NotImplementedError
-
-    def transaction(self, *, immediate: bool = False) -> AbstractContextManager[sqlite3.Connection]:
-        """由最终的 Database 提供事务边界。"""
-
-        raise NotImplementedError
-
-    def _row_to_item(self, row: sqlite3.Row) -> Item | None:
-        """由最终的 Database 提供条目反序列化。"""
-
-        raise NotImplementedError
-
-    def get_user_settings(self, user_id: str) -> dict[str, Any]:
-        """由最终的 Database 提供用户时区等设置。"""
-
-        raise NotImplementedError
-
-    def resolve_item_id(self, owner_id: str, reference: str) -> str | None:
-        """由最终的 Database 解析用户命名空间内的公开短标识。"""
-
-        raise NotImplementedError
+    if TYPE_CHECKING:
+        # 由最终的 Database 提供。
+        def get_connection(self) -> sqlite3.Connection: ...
+        def transaction(
+            self, *, immediate: bool = False
+        ) -> AbstractContextManager[sqlite3.Connection]: ...
+        def cache_invalidate(self, pattern: str | None = None) -> None: ...
+        def resolve_item_id(self, owner_id: str, reference: str) -> str | None: ...
+        def _row_to_item(self, row: sqlite3.Row) -> Item | None: ...
 
     # ==================== 提醒相关 ====================
 
@@ -143,22 +111,16 @@ class ReminderRepositoryMixin:
         with conn:
             cursor = conn.execute(
                 """
-                INSERT INTO reminder_logs
-                    (item_id, remind_time, state, claim_token, claim_expires_at, repeat_count, failure_count)
-                VALUES (?, ?, 'claimed', ?, ?, 0, 0)
-                ON CONFLICT(item_id, remind_time) DO UPDATE SET
-                    state = 'claimed', claim_token = excluded.claim_token,
-                    claim_expires_at = excluded.claim_expires_at
-                WHERE reminder_logs.confirmed_at IS NULL
-                  AND reminder_logs.sent_at IS NULL
-                  AND (reminder_logs.next_attempt_at IS NULL OR reminder_logs.next_attempt_at <= ?)
-                  AND (reminder_logs.state != 'claimed'
-                       OR reminder_logs.claim_expires_at IS NULL
-                       OR reminder_logs.claim_expires_at <= ?)
+                UPDATE reminder_logs
+                SET state = 'claimed', claim_token = ?, claim_expires_at = ?
+                WHERE item_id = ? AND remind_time = ? AND confirmed_at IS NULL
+                  AND sent_at IS NULL
+                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+                  AND (state != 'claimed' OR claim_expires_at IS NULL OR claim_expires_at <= ?)
                 """,
-                (item_id, remind_time, token, lease_text, now_text, now_text),
+                (token, lease_text, item_id, remind_time, now_text, now_text),
             )
-        return token if cursor.rowcount > 0 else None
+        return token if cursor.rowcount == 1 else None
 
     @staticmethod
     def scheduled_delivery_key(task_name: str, owner_id: str, period_key: str) -> str:
@@ -287,11 +249,10 @@ class ReminderRepositoryMixin:
                 conn.execute(
                     """
                     INSERT INTO user_settings(user_id, settings_json, updated_at) VALUES (?, json_object(?, ?), ?)
-                    ON CONFLICT(user_id) DO UPDATE SET settings_json = json_patch(
-                        CASE WHEN json_valid(user_settings.settings_json) THEN user_settings.settings_json ELSE '{}' END,
-                        excluded.settings_json), updated_at = excluded.updated_at, version = user_settings.version + 1
-                    WHERE COALESCE(json_extract(CASE WHEN json_valid(user_settings.settings_json) THEN user_settings.settings_json
-                        ELSE '{}' END, ?), '') < ?
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        settings_json = json_patch(COALESCE(user_settings.settings_json, '{}'), excluded.settings_json),
+                        updated_at = excluded.updated_at, version = user_settings.version + 1
+                    WHERE COALESCE(json_extract(user_settings.settings_json, ?), '') < ?
                     """,
                     (owner, name, value, current, f"$.{name}", value),
                 )
@@ -462,7 +423,7 @@ class ReminderRepositoryMixin:
         if owner_id is not None:
             resolved_id = self.resolve_item_id(owner_id, item_id)
             if resolved_id is None:
-                return {"status": "success", "message": f"已记录: {user_action}"}
+                return {"status": "success", "message": f"已记录: {user_action}", "confirmed": 0}
             item_id = resolved_id
         conn   = self.get_connection()
         cursor = conn.cursor()
@@ -531,10 +492,7 @@ class ReminderRepositoryMixin:
         """
 
         require_canonical_utc_timestamp(remind_time, "remind_time")
-        normalized_owner = str(owner_id) if ":" in str(owner_id) else str(owner_id).strip()
-        if not normalized_owner:
-            raise ValueError("owner_id is required")
-        resolved_id = self.resolve_item_id(normalized_owner, item_id)
+        resolved_id = self.resolve_item_id(owner_id, item_id)
         if resolved_id is None:
             return None
         item_id = resolved_id
@@ -546,32 +504,14 @@ class ReminderRepositoryMixin:
                 FROM items
                 WHERE id = ? AND owner_id = ? AND type = 'event' AND deleted = 0
                 """,
-                (item_id, normalized_owner),
+                (item_id, owner_id),
             ).fetchone()
-            if item_row is None:
+            if item_row is None or remind_time not in parse_remind_times(item_row["remind_times"]):
                 return None
 
-            if remind_time not in parse_remind_times(item_row["remind_times"]):
-                return None
-
-            current = self._as_utc(now or datetime.now(UTC), "future reminder confirmation time")
-            target  = datetime.fromisoformat(remind_time).astimezone(UTC)
-            if target <= current:
+            now_text = self._now_text(now, "future reminder confirmation time")
+            if remind_time <= now_text:
                 return {"outcome": "expired", "time": remind_time}
-
-            now_text = current.isoformat(timespec="seconds")
-            # 正常写入流程会物化提醒行；导入或异常恢复留下的合法日程也通过
-            # 同一条幂等写入进入提醒状态机，无需启动时扫描业务数据。
-            conn.execute(
-                """
-                INSERT INTO reminder_logs
-                    (item_id, remind_time, fire_at_utc, state, repeat_count, failure_count)
-                VALUES (?, ?, ?, 'pending', 0, 0)
-                ON CONFLICT(item_id, remind_time) DO UPDATE SET
-                    fire_at_utc = COALESCE(reminder_logs.fire_at_utc, excluded.fire_at_utc)
-                """,
-                (item_id, remind_time, remind_time),
-            )
 
             if confirmed:
                 conn.execute(
@@ -611,15 +551,13 @@ class ReminderRepositoryMixin:
                 (item_id, remind_time),
             ).fetchone()
 
-        if updated is None:
-            return None
         return {
             "outcome"     : "updated",
-            "time"        : str(updated["remind_time"]),
+            "time"        : updated["remind_time"],
             "status"      : reminder_status(updated["sent_at"], updated["confirmed_at"]),
             "sent_at"     : updated["sent_at"],
             "confirmed_at": updated["confirmed_at"],
-            "repeat_count": int(updated["repeat_count"] or 0),
+            "repeat_count": updated["repeat_count"],
         }
 
     def _insert_confirm_for_unsent(
@@ -640,35 +578,19 @@ class ReminderRepositoryMixin:
             item_where.append("owner_id = ?")
             item_params.append(owner_id)
         cursor.execute(
-            f"SELECT owner_id, type, timezone, remind_times "
-            f"FROM items WHERE {' AND '.join(item_where)}",
-            item_params,
+            f"SELECT remind_times FROM items WHERE {' AND '.join(item_where)}", item_params
         )
         row          = cursor.fetchone()
         remind_times = parse_remind_times(row["remind_times"]) if row else []
-        if not remind_times:
+        # UTC 秒级文本可以直接比较；只有显式授权时才允许选中指定的未来提醒。
+        candidates = [
+            time
+            for time in remind_times
+            if remind_time in (None, time)
+            and (time <= now or (allow_future and remind_time == time))
+        ]
+        if not candidates:
             return 0
-
-        user_id       = str(row["owner_id"])
-        user_timezone = TimezoneHelper.get_user_timezone(user_id, self)
-        timezone_info = user_timezone
-        if str(row["type"] or "") == ItemType.EVENT.value and row["timezone"]:
-            try:
-                timezone_info = ZoneInfo(str(row["timezone"]))
-            except (ZoneInfoNotFoundError, ValueError) as exc:
-                raise ValueError("Invalid event timezone") from exc
-        now_dt      = datetime.fromisoformat(now)
-        target_time = self._latest_confirmable_time(
-            remind_times,
-            requested_time = remind_time,
-            allow_future   = allow_future,
-            now            = now_dt,
-            timezone_info  = timezone_info,
-        )
-        if target_time is None:
-            return 0
-        target_time = normalize_datetime_for_storage(target_time, "remind_time", timezone_info)
-        require_canonical_utc_timestamp(target_time, "remind_time")
         # 已有待发送行和没有日志的提醒统一转为 confirmed。
         cursor.execute(
             """
@@ -685,32 +607,9 @@ class ReminderRepositoryMixin:
                 next_attempt_at = NULL
             WHERE reminder_logs.confirmed_at IS NULL
             """,
-            (item_id, target_time, now, user_action),
+            (item_id, max(candidates), now, user_action),
         )
         return max(0, cursor.rowcount)
-
-    @staticmethod
-    def _latest_confirmable_time(
-        remind_times: list[str],
-        *,
-        requested_time: str | None,
-        allow_future: bool,
-        now: datetime,
-        timezone_info: ZoneInfo,
-    ) -> str | None:
-        """选择最近一个已到期提醒；显式授权时也可选择指定未来提醒。"""
-        candidates: list[tuple[datetime, str]] = []
-        for raw_time in remind_times:
-            if requested_time is not None and raw_time != requested_time:
-                continue
-            parsed_time = TimezoneHelper.try_parse(raw_time, timezone_info)
-            if parsed_time is None:
-                continue
-            if parsed_time <= now or (allow_future and raw_time == requested_time):
-                candidates.append((parsed_time, raw_time))
-        if not candidates:
-            return None
-        return max(candidates, key=lambda candidate: candidate[0])[1]
 
     def get_reminder_logs(self, item_id: str) -> list[dict[str, Any]]:
         """获取某个条目的所有提醒日志"""
@@ -791,7 +690,7 @@ class ReminderRepositoryMixin:
                 UPDATE reminder_logs
                 SET confirmed_at = ?, user_action = 'expired', state = 'confirmed',
                     claim_token = NULL, claim_expires_at = NULL, next_attempt_at = NULL
-                WHERE sent_at IS NULL AND confirmed_at IS NULL AND fire_at_utc IS NOT NULL
+                WHERE sent_at IS NULL AND confirmed_at IS NULL
                   AND (
                     (failure_count = 0 AND state != 'claimed' AND fire_at_utc < ?)
                     OR ((failure_count > 0 OR state = 'claimed') AND fire_at_utc < ?)
@@ -808,7 +707,7 @@ class ReminderRepositoryMixin:
                 FROM reminder_logs AS rl
                 JOIN items AS i ON i.id = rl.item_id
                 WHERE rl.sent_at IS NULL AND rl.confirmed_at IS NULL
-                  AND rl.fire_at_utc IS NOT NULL AND rl.fire_at_utc <= ?
+                  AND rl.fire_at_utc <= ?
                   AND (
                     (rl.failure_count = 0 AND rl.state != 'claimed' AND rl.fire_at_utc >= ?)
                     OR ((rl.failure_count > 0 OR rl.state = 'claimed') AND rl.fire_at_utc >= ?)
@@ -820,8 +719,7 @@ class ReminderRepositoryMixin:
                     OR rl.claim_expires_at <= ?
                   )
                   AND i.deleted = 0 AND i.type IN ('event', 'task')
-                  AND {_open_task_sql("i.")}
-                  AND {_event_role_sql("i.")}
+                  AND {_OPEN_TASK_SQL}
                   AND {_REMINDER_STILL_SCHEDULED_SQL}
                 GROUP BY i.id
                 ORDER BY due_at_utc, i.id
@@ -856,7 +754,7 @@ class ReminderRepositoryMixin:
             FROM reminder_logs rl
             JOIN items i ON rl.item_id = i.id
                 AND i.deleted = 0
-                AND {_open_task_sql("i.")}
+                AND {_OPEN_TASK_SQL}
             WHERE rl.sent_at IS NOT NULL AND rl.confirmed_at IS NULL
               AND {_REMINDER_STILL_SCHEDULED_SQL}
             ORDER BY rl.sent_at
@@ -871,19 +769,12 @@ class ReminderRepositoryMixin:
         不按条目的开始时间截断：“提前数天”的提醒可能已到期，
         即使日程本身仍在较远的将来。
         """
-        conn   = self.get_connection()
-        cursor = conn.cursor()
-
-        conditions = [
-            f"type IN ('{ItemType.EVENT.value}', '{ItemType.TASK.value}')",
-            "deleted = 0",
-            _event_role_sql(),
-            _open_task_sql(),
-            "remind_times IS NOT NULL",
-            "remind_times != '[]'",
-            "owner_id = ?",
-        ]
-
-        cursor.execute(f"SELECT * FROM items WHERE {' AND '.join(conditions)}", (owner_id,))
-
-        return [item for row in cursor.fetchall() if (item := self._row_to_item(row)) is not None]
+        rows = self.get_connection().execute(
+            f"""
+            SELECT * FROM items AS i
+            WHERE i.owner_id = ? AND i.type IN ('event', 'task') AND i.deleted = 0
+              AND i.remind_times != '[]' AND {_OPEN_TASK_SQL}
+            """,
+            (owner_id,),
+        )
+        return [item for row in rows if (item := self._row_to_item(row)) is not None]

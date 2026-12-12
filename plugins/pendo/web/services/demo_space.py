@@ -19,7 +19,6 @@ from .bundle_import import inspect_bundle_bytes
 _DEMO_PREFIX         : Final = "demo_web_"
 _DEMO_TEMPLATE_PATH  : Final = Path(__file__).resolve().parent / "assets" / "demo_bundle.pendo.zip"
 _DEMO_TEMPLATE_ANCHOR: Final = date(2026, 4, 8)
-_DEMO_ITEM_TYPES     : Final = ("event", "task", "ledger", "note", "diary")
 _MAX_CLIENT_KEY_CHARS: Final = 128
 _DATE_FIELDS         : Final = ("ledger_date", "diary_date", "plan_date")
 _DATETIME_FIELDS     : Final = (
@@ -144,17 +143,10 @@ def purge_expired_demo_users(db: Database, now: datetime | None = None) -> int:
 
     expired_user_ids: list[str] = []
     for row in cursor.fetchall():
-        user_id = str(row["user_id"])
-        try:
-            loaded_settings: object = json.loads(row["settings_json"] or "{}")
-        except (TypeError, json.JSONDecodeError, ValueError):
-            loaded_settings = None
-        settings_json = loaded_settings if isinstance(loaded_settings, dict) else None
-        if settings_json is None or settings_json.get("demo_mode") is not True:
-            expired_user_ids.append(user_id)
-            continue
-        expires_at = _coerce_expiry(settings_json.get("demo_expires_at"))
-        if _is_expired(expires_at, now):
+        user_id    = row["user_id"]
+        settings   = json.loads(row["settings_json"] or "{}")
+        expires_at = _coerce_expiry(settings.get("demo_expires_at"))
+        if settings.get("demo_mode") is not True or _is_expired(expires_at, now):
             expired_user_ids.append(user_id)
 
     for owner_id in expired_user_ids:
@@ -168,10 +160,9 @@ def ensure_demo_access(db: Database, owner_id: str, now: datetime | None = None)
     if not _is_demo_owner(owner_id):
         return
 
-    now      = now or datetime.now()
-    settings = db.get_user_settings(owner_id)
-    custom   = settings.get("settings_json") or {}
-    if not isinstance(custom, dict) or custom.get("demo_mode") is not True:
+    now    = now or datetime.now()
+    custom = db.get_user_settings(owner_id)["settings_json"]
+    if custom.get("demo_mode") is not True:
         purge_demo_owner(db, owner_id)
         raise AuthError("Demo session is unavailable")
 
@@ -181,94 +172,48 @@ def ensure_demo_access(db: Database, owner_id: str, now: datetime | None = None)
         raise AuthError("Demo session has expired")
 
 
-def _shift_date_text(value: object, delta_days: int) -> object:
-    """把模板纯日期平移到当前演示窗口，坏值保持原样交由存储层校验。"""
+def _shift_date_text(value: str, days: int) -> str:
+    """把模板里的纯日期平移到当前演示窗口。"""
 
-    text = str(value or "").strip()
-    if not text:
-        return value
-    try:
-        return (date.fromisoformat(text) + timedelta(days=delta_days)).isoformat()
-    except (OverflowError, ValueError):
-        return value
+    return (date.fromisoformat(value) + timedelta(days=days)).isoformat()
 
 
-def _shift_datetime_text(value: object, delta_days: int) -> object:
-    """平移模板 ISO 时间并去掉微秒，无法解析或越界时保留原值。"""
+def _shift_datetime_text(value: str, days: int) -> str:
+    """把模板里的 ISO 时间平移到当前演示窗口。"""
 
-    text = str(value or "").strip()
-    if not text:
-        return value
-    try:
-        return (
-            (datetime.fromisoformat(text) + timedelta(days=delta_days))
-            .replace(microsecond=0)
-            .isoformat()
-        )
-    except (OverflowError, ValueError):
-        return value
+    return (datetime.fromisoformat(value) + timedelta(days=days)).isoformat()
 
 
 def _load_demo_template_records() -> list[dict[str, Any]]:
-    """读取并验证内置演示包，按清单类型顺序返回全部条目。"""
+    """读取内置演示包的全部条目。"""
 
-    if not _DEMO_TEMPLATE_PATH.exists():
-        raise RuntimeError(f"Missing demo template bundle: {_DEMO_TEMPLATE_PATH}")
-    parsed, records, errors = inspect_bundle_bytes(_DEMO_TEMPLATE_PATH.read_bytes())
+    _parsed, records, errors = inspect_bundle_bytes(_DEMO_TEMPLATE_PATH.read_bytes())
     if errors:
         raise RuntimeError(f"Invalid demo template bundle with {len(errors)} errors")
-    if parsed.event_collections:
-        raise RuntimeError("Demo template bundle must not contain event collections")
-
-    ordered_types = tuple(str(summary.get("type") or "") for summary in parsed.file_summaries)
-    if len(ordered_types) != len(_DEMO_ITEM_TYPES) or set(ordered_types) != set(_DEMO_ITEM_TYPES):
-        raise RuntimeError("Demo template bundle must contain each demo item type once")
-
-    records_by_type: dict[str, list[dict[str, Any]]] = {
-        item_type: [] for item_type in _DEMO_ITEM_TYPES
-    }
-    for record in records:
-        item_type = str(record.get("type") or "")
-        if item_type not in records_by_type:
-            raise RuntimeError(f"Unsupported demo template item type: {item_type}")
-        records_by_type[item_type].append(record)
-    if any(not records_by_type[item_type] for item_type in _DEMO_ITEM_TYPES):
-        raise RuntimeError("Demo template bundle contains an empty item type")
-
-    return [record for item_type in ordered_types for record in records_by_type[item_type]]
+    return records
 
 
 def _transform_demo_record(
-    record: dict[str, Any], id_map: dict[str, str], delta_days: int
+    record: dict[str, Any], id_map: dict[str, str], days: int
 ) -> dict[str, Any]:
     """复制模板条目，同时平移日期并重写条目 ID 与内部引用。"""
 
-    transformed = dict(record)
-
-    source_id = str(record.get("id") or "")
-    if source_id and source_id in id_map:
-        transformed["id"] = id_map[source_id]
-
-    for field in _DATE_FIELDS:
-        if field in transformed:
-            transformed[field] = _shift_date_text(transformed.get(field), delta_days)
-
-    for field in _DATETIME_FIELDS:
-        if field in transformed:
-            transformed[field] = _shift_datetime_text(transformed.get(field), delta_days)
-
-    remind_times = transformed.get("remind_times")
-    if isinstance(remind_times, list):
+    transformed = {**record, "id": id_map[record["id"]]}
+    for fields, shift in (
+        (_DATE_FIELDS, _shift_date_text),
+        (_DATETIME_FIELDS, _shift_datetime_text),
+    ):
+        for field in fields:
+            if transformed.get(field):
+                transformed[field] = shift(transformed[field], days)
+    if "remind_times" in transformed:
         transformed["remind_times"] = [
-            _shift_datetime_text(value, delta_days) for value in remind_times
+            _shift_datetime_text(value, days) for value in transformed["remind_times"]
         ]
-
-    related_items = transformed.get("related_items")
-    if isinstance(related_items, list):
+    if "related_items" in transformed:
         transformed["related_items"] = [
-            id_map.get(value, value) if isinstance(value, str) else value for value in related_items
+            id_map.get(value, value) for value in transformed["related_items"]
         ]
-
     return transformed
 
 
@@ -277,7 +222,7 @@ def _seed_demo_items(db: Database, owner_id: str, now: datetime) -> None:
 
     records    = _load_demo_template_records()
     delta_days = (now.date() - _DEMO_TEMPLATE_ANCHOR).days
-    id_map     = {str(record["id"]): new_internal_id() for record in records if record.get("id")}
+    id_map     = {record["id"]: new_internal_id() for record in records}
     items      = [_transform_demo_record(record, id_map, delta_days) for record in records]
     db.batch_insert_items(items, owner_id)
 

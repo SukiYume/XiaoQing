@@ -131,15 +131,12 @@ def migrate_database(migration: OwnerMigration, db: Database) -> int:
 class WebAuthRepositoryMixin:
     """把 Web 认证持久化职责从主数据库外观中分离出来。"""
 
-    def get_connection(self) -> sqlite3.Connection:
-        """由最终的 Database 提供线程本地连接。"""
-
-        raise NotImplementedError
-
-    def transaction(self, *, immediate: bool = False) -> AbstractContextManager[sqlite3.Connection]:
-        """由最终的 Database 提供事务边界。"""
-
-        raise NotImplementedError
+    if TYPE_CHECKING:
+        # 由最终的 Database 提供。
+        def get_connection(self) -> sqlite3.Connection: ...
+        def transaction(
+            self, *, immediate: bool = False
+        ) -> AbstractContextManager[sqlite3.Connection]: ...
 
     # ==================== Web 登录认证 ====================
 
@@ -253,49 +250,12 @@ class WebAuthRepositoryMixin:
         )
         return dict(row) if row is not None else None
 
-    def list_web_session_records(self, owner_id: str, *, now: int) -> list[dict[str, object]]:
-        """按最新优先列出用户仍有效的浏览器会话。"""
-
-        owner = self._validate_auth_owner(owner_id)
-        now   = _require_unix_time(now, "web session listing time is invalid")
-        with self.transaction(immediate=True) as conn:
-            conn.execute("DELETE FROM web_session_registry WHERE expires_at <= ?", (now,))
-            rows = conn.execute(
-                """
-                SELECT device_id, owner_id, created_at, expires_at, demo
-                FROM web_session_registry
-                WHERE owner_id = ? AND expires_at > ?
-                ORDER BY created_at DESC, device_id DESC
-                """,
-                (owner, now),
-            ).fetchall()
-        return [dict(row) for row in rows]
-
     def revoke_web_session(self, session_digest: str) -> None:
         """按持久化摘要幂等撤销一个浏览器会话。"""
 
         digest = self._validate_auth_digest(session_digest, "web session digest")
         with self.transaction(immediate=True) as conn:
             conn.execute("DELETE FROM web_session_registry WHERE session_digest = ?", (digest,))
-
-    def revoke_web_session_device(self, owner_id: str, device_id: str, *, now: int) -> bool:
-        """撤销指定用户拥有的一条有效浏览器会话。"""
-
-        owner  = self._validate_auth_owner(owner_id)
-        device = str(device_id or "").strip()
-        if not device:
-            return False
-        now = _require_unix_time(now, "web session revocation time is invalid")
-        with self.transaction(immediate=True) as conn:
-            conn.execute("DELETE FROM web_session_registry WHERE expires_at <= ?", (now,))
-            cursor = conn.execute(
-                """
-                DELETE FROM web_session_registry
-                WHERE owner_id = ? AND device_id = ? AND expires_at > ?
-                """,
-                (owner, device, now),
-            )
-            return cursor.rowcount > 0
 
     # ==================== Web Widget 令牌认证 ====================
 

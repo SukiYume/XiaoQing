@@ -145,8 +145,6 @@ def pendo_database_leak_guard(monkeypatch):
 
 @pytest.fixture
 def pendo_chat(db, tmp_path):
-    from unittest.mock import AsyncMock
-
     from core.sdk.message import PluginRequest
     from core.sdk.session import SessionManager
     from plugins.pendo import main as pendo
@@ -155,7 +153,6 @@ def pendo_chat(db, tmp_path):
 
     sessions = SessionManager()
     with pendo_service_context(db, tmp_path, session_manager=sessions) as context:
-        context.send_action = AsyncMock(return_value=True)
 
         async def send(text, *, owner=1001, followup=False):
             context.principal = PluginPrincipal(kind="user", user_id=owner, is_private=True)

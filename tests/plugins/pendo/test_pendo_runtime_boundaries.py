@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.sdk.interfaces import PluginCapabilities
 from plugins.pendo.core.exceptions import AmbiguousIdentifierException
 from plugins.pendo.models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
 from plugins.pendo.services.event_graph import load_event_family
@@ -20,7 +19,11 @@ from plugins.pendo.utils import db_ops
 from plugins.pendo.utils.identifiers import is_canonical_internal_id, public_id, public_id_matches
 from tests.helpers import private_scope
 from tests.helpers.assertions import logged_events
-from tests.helpers.pendo_test_support import insert_item, reset_pendo_runtime_config
+from tests.helpers.pendo_test_support import (
+    insert_item,
+    pendo_context,
+    reset_pendo_runtime_config,
+)
 
 
 class TestPendoRuntimeBoundaries:
@@ -50,11 +53,9 @@ class TestPendoRuntimeBoundaries:
             config   = {"plugins": {"pendo": {"web_enabled": False, "web_demo_enabled": True}}},
             revision = 1,
         )
-        context = SimpleNamespace(
+        context = pendo_context(
             config                = initial_snapshot.config,
             config_manager        = None,
-            capabilities          = PluginCapabilities(),
-            state                 = {},
             data_dir              = tmp_path / "plugin-data" / "pendo",
             get_settings_snapshot = lambda: initial_snapshot,
         )
@@ -165,7 +166,7 @@ class TestPendoRuntimeBoundaries:
         monkeypatch.setattr(web_server, "stop", lambda *_args, **_kwargs: stopped[0])
         monkeypatch.setattr(web_server, "is_managed_running", lambda: not stopped[0])
         runtime = {"services": {"ready": True}, "lifecycle_service": service}
-        context = SimpleNamespace(state={"pendo_runtime": runtime})
+        context = pendo_context(state={"pendo_runtime": runtime})
 
         asyncio.run(pendo_main.shutdown(context))
         assert cleaned == []
@@ -187,7 +188,7 @@ class TestPendoRuntimeBoundaries:
                 assert plugin == "pendo"
                 metrics.append((name, duration, is_error))
 
-        context = SimpleNamespace(metrics=_Metrics())
+        context = pendo_context(metrics=_Metrics())
 
         async def cancelled_task():
             raise asyncio.CancelledError()
@@ -217,7 +218,7 @@ class TestPendoRuntimeBoundaries:
                 )
         handler = TaskHandler(db)
 
-        result = asyncio.run(handler.list_tasks("u1", "done page:2", {}))
+        result = asyncio.run(handler.list_tasks("u1", "done page:2", pendo_context()))
 
         assert result["status"] == "success"
         message = result["message"]
@@ -239,12 +240,12 @@ class _DummyDatabase:
 def test_runtime_owns_database_path_and_closes_shared_object_once(tmp_path):
     db_ops.set_database_singleton(None)
     service = PendoRuntimeService()
-    context = SimpleNamespace(data_dir=tmp_path / "pendo")
+    context = pendo_context(data_dir=tmp_path / "pendo")
 
     database = service.open_database(context, _DummyDatabase)
     assert service.database is database
     assert service.database_path == context.data_dir / "pendo.db"
-    assert db_ops.get_database(SimpleNamespace()) is database
+    assert db_ops.get_database(pendo_context()) is database
 
     assert service.close_databases() == ()
     assert database.cleanup_count == 1
@@ -265,12 +266,12 @@ def test_runtime_never_overwrites_another_database_generation(tmp_path):
 
     try:
         with pytest.raises(RuntimeError, match="already owned"):
-            service.open_database(SimpleNamespace(data_dir=tmp_path), factory)
+            service.open_database(pendo_context(data_dir=tmp_path), factory)
 
         assert service.database is None
         assert len(candidates) == 1
         assert candidates[0].cleanup_count == 1
-        assert db_ops.get_database(SimpleNamespace()) is existing
+        assert db_ops.get_database(pendo_context()) is existing
     finally:
         db_ops.set_database_singleton(None)
 

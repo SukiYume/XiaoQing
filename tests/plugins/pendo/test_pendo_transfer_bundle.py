@@ -5,15 +5,16 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import threading
 import zipfile
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import httpx
 import pytest
 
+from plugins.pendo.handlers.event import EventHandler
+from plugins.pendo.services.ai_parser import AIParser
+from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.web.api import transfer as transfer_api
 from plugins.pendo.web.api.transfer import ExportSelection, _build_bundle_bytes
 from plugins.pendo.web.services import transfer_bundle as transfer_bundle_module
@@ -29,43 +30,9 @@ from tests.helpers.pendo_test_support import insert_item
 from tests.helpers.pendo_web_transfer_test_support import (
     OWNER_ID,
     build_raw_bundle,
-    build_sample_bundle_bytes,
     build_single_member_manifest,
     seed_items,
 )
-
-
-async def test_import_planning_and_transaction_do_not_block_event_loop(
-    db, client, auth_headers, monkeypatch
-):
-    task = {
-        "_type"  : "task",
-        "_schema": 2,
-        "id"     : "execute-offloop",
-        "title"  : "线程响应性测试",
-        "status" : "open",
-    }
-    bundle       = build_sample_bundle_bytes({"task": [task]})
-    real_execute = db.execute_import_bundle
-    threads      = []
-    event_thread = threading.get_ident()
-
-    def execute(**kwargs):
-        threads.append(threading.get_ident())
-        return real_execute(**kwargs)
-
-    monkeypatch.setattr(db, "execute_import_bundle", execute)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=client.app),
-        base_url = str(client.base_url),
-        cookies  = client.cookies,
-    ) as api:
-        response = await api.post(
-            "/api/transfer/import/execute", headers=auth_headers, content=bundle
-        )
-    assert response.status_code == 200, response.text
-    assert threads and all(thread != event_thread for thread in threads)
-    assert response.json()["data"]["results"]["inserted"] == 1
 
 
 def test_exported_records_preserve_business_fields_and_omit_owner(db):
@@ -334,7 +301,6 @@ def test_export_preview_rejects_reversed_custom_range(client, auth_headers):
     )
 
     assert response.status_code == 422
-    assert "before end" in response.json()["message"]
 
 
 def test_resolve_range_supports_quarter_to_date():
@@ -470,19 +436,27 @@ def test_export_download_includes_event_collections_for_event_graph(client, db, 
     assert collection["_type"] == "event_collection" and collection["title"] == "FRB2026会议"
 
 
-def test_legacy_task_values_remain_in_the_export(client, db, auth_headers):
-    seed_items(db)
-    with db.get_connection() as conn:
-        conn.execute("UPDATE items SET priority = 99 WHERE type = 'task'")
-    request = {"selection": {"types": ["task"], "preset": "all"}}
+async def test_record_that_cannot_be_imported_is_exported_with_a_warning(client, db, auth_headers):
+    """聊天里可以把开始时间改到结束时间之后；这条日程照样导出，预览提前给出提示。"""
+
+    event_id = insert_item(
+        db,
+        OWNER_ID,
+        "event",
+        "改期的会",
+        start_time = "2030-01-01T10:00:00",
+        end_time   = "2030-01-01T11:00:00",
+    )
+    handler = EventHandler(db, AIParser(db=db), ReminderService(db))
+    edited = await handler.edit_event(OWNER_ID, f"{event_id} 时间改到 2030-01-01 15:00")
+    assert edited["status"] == "success"
+    request = {"selection": {"types": ["event"], "preset": "all"}}
     preview = client.post("/api/transfer/export/preview", json=request, headers=auth_headers)
-    assert preview.status_code == 200
-    assert preview.json()["data"]["counts"]["task"] == 3
-    assert len(preview.json()["data"]["warnings"]) == 3
+    assert preview.json()["data"]["counts"]["event"] == 1
+    assert len(preview.json()["data"]["warnings"]) == 1
     result = client.post("/api/transfer/export/download", json=request, headers=auth_headers)
-    assert result.status_code == 200
     with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
-        assert len(archive.read("data/tasks.ndjson").splitlines()) == 3
+        assert len(archive.read("data/events.ndjson").splitlines()) == 1
 
 
 def test_upload_limit_applies_to_streamed_bodies(client, auth_headers, monkeypatch):

@@ -13,7 +13,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from plugins.pendo.commands.settings import handle_settings_result
-from plugins.pendo.utils.settings_utils import save_user_setting
 from plugins.pendo.web.analytics.ledger_insights import build_ledger_insights
 from plugins.pendo.web.api import items as items_api
 from plugins.pendo.web.api import settings as settings_api
@@ -337,7 +336,7 @@ def test_concurrent_single_setting_patches_preserve_both_keys(db):
 
     def save(key: str) -> None:
         barrier.wait(timeout=5)
-        save_user_setting(owner_id, key, True, db)
+        db.update_user_settings(owner_id, {"settings_json": {key: True}})
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         list(executor.map(save, ("extension_a", "extension_b")))

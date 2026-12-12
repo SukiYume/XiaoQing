@@ -6,14 +6,11 @@ import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
-from ...config import PendoConfig
-from ...services.db import Database
-from ...utils.currency import currency_code
-from ...utils.time_utils import months_in_range, parse_strict_day
-from ...utils.validators import LEDGER_TRANSACTION_TYPES
-from ..utils import amount_filter_cents, clean_optional_text
+from ...services.db import CURRENCY_CODE_SQL, Database
+from ...utils.time_utils import months_in_range
+from ..utils import amount_filter_cents
 
 JsonObject      = dict[str, Any]
 SqlParams       = list[str | int]
@@ -21,17 +18,12 @@ TransactionType = Literal["expense", "income", "transfer"]
 CompareMode     = Literal["previous_period", "previous_year_to_date", "none"]
 BucketMode      = Literal["day", "month"]
 
-_COMPARE_MODES = frozenset({"previous_period", "previous_year_to_date", "none"})
 _DELTA_LABELS: dict[CompareMode, str] = {
     "previous_period"      : "较上一周期",
     "previous_year_to_date": "较去年同期",
     "none"                 : "无对比周期",
 }
-LEDGER_AMOUNT_EXPR       = Database._LEDGER_AMOUNT_CENTS_EXPR
-LEDGER_AMOUNT_TOTAL_EXPR = f"ROUND(COALESCE(SUM({LEDGER_AMOUNT_EXPR}), 0) / 100.0, 2)"
-LEDGER_CATEGORY_EXPR     = (
-    f"COALESCE(NULLIF(TRIM(ledger_category), ''), '{PendoConfig.DEFAULT_CATEGORY}')"
-)
+LEDGER_AMOUNT_TOTAL_EXPR = "ROUND(COALESCE(SUM(amount_cents), 0) / 100.0, 2)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,21 +41,12 @@ class LedgerFilters:
     amount_max      : float | None           = None
 
 
-def _parse_date(value: str) -> date:
-    """严格解析 YYYY-MM-DD，避免宽松格式进入 SQL 日期边界。"""
-
-    parsed = parse_strict_day(value)
-    if parsed is None:
-        raise ValueError(f"日期必须是有效的 YYYY-MM-DD：{value}")
-    return parsed
-
-
 def _bucket_label(key: str, mode: BucketMode) -> str:
     """把内部桶键转换为图表横轴标签。"""
 
     if mode == "month":
         return key
-    current = _parse_date(key)
+    current = date.fromisoformat(key)
     return f"{current.month}/{current.day}"
 
 
@@ -82,7 +65,7 @@ def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:
     """生成参数化账本查询条件；金额始终以整数分字段比较。"""
 
     where = ["type = 'ledger'", "owner_id = ?", "deleted = 0"]
-    where.append("COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') = ?")
+    where.append(f"{CURRENCY_CODE_SQL} = ?")
     params: SqlParams = [filters.owner_id, filters.currency]
 
     if filters.transaction_type:
@@ -101,10 +84,10 @@ def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:
         where.append("ledger_date <= ?")
         params.append(filters.end_date)
     if filters.amount_min is not None:
-        where.append(f"{LEDGER_AMOUNT_EXPR} >= ?")
+        where.append("amount_cents >= ?")
         params.append(amount_filter_cents(filters.amount_min))
     if filters.amount_max is not None:
-        where.append(f"{LEDGER_AMOUNT_EXPR} <= ?")
+        where.append("amount_cents <= ?")
         params.append(amount_filter_cents(filters.amount_max))
     return where, params
 
@@ -156,8 +139,8 @@ def _build_period_delta(
     if compare_mode == "none" or not filters.start_date or not filters.end_date:
         return None, False
 
-    start = _parse_date(filters.start_date)
-    end   = _parse_date(filters.end_date)
+    start = date.fromisoformat(filters.start_date)
+    end   = date.fromisoformat(filters.end_date)
     if compare_mode == "previous_year_to_date":
         previous_start = _previous_year_day(start)
         previous_end   = _previous_year_day(end)
@@ -193,12 +176,12 @@ def _build_focus_details(
     if not focus_start or not focus_end:
         return "day", [], [], []
 
-    start                   = _parse_date(focus_start)
-    end                     = _parse_date(focus_end)
+    start                   = date.fromisoformat(focus_start)
+    end                     = date.fromisoformat(focus_end)
     bucket_mode: BucketMode = "day" if (end - start).days <= 62 else "month"
     bucket_keys             = _iter_bucket_keys(start, end, bucket_mode)
     trend_rows              = conn.execute(
-        f"""SELECT ledger_date, ROUND({LEDGER_AMOUNT_EXPR} / 100.0, 2), created_at, id
+        f"""SELECT ledger_date, ROUND(amount_cents / 100.0, 2), created_at, id
             FROM items
             WHERE {" AND ".join(where)} AND ledger_date IS NOT NULL
             ORDER BY ledger_date, created_at, id""",
@@ -209,8 +192,7 @@ def _build_focus_details(
     bucket_counts: defaultdict[str, int]   = defaultdict(int)
     candle_map   : dict[str, JsonObject]   = {}
     for ledger_date, amount, _created_at, _item_id in trend_rows:
-        ledger_day = _parse_date(str(ledger_date))
-        key = ledger_day.isoformat() if bucket_mode == "day" else ledger_day.strftime("%Y-%m")
+        key            = ledger_date if bucket_mode == "day" else ledger_date[:7]
         numeric_amount = float(amount or 0)
         bucket_totals[key] += numeric_amount
         bucket_counts[key] += 1
@@ -260,23 +242,22 @@ def _build_focus_details(
 
     category_rows = conn.execute(
         f"""
-        SELECT {LEDGER_CATEGORY_EXPR} AS category,
+        SELECT ledger_category AS category,
                {LEDGER_AMOUNT_TOTAL_EXPR} AS total,
                COUNT(*) AS count
         FROM items
         WHERE {" AND ".join(where)}
-        GROUP BY {LEDGER_CATEGORY_EXPR}
+        GROUP BY ledger_category
         ORDER BY total DESC, category ASC
         """,
         params,
     ).fetchall()
     categories: list[JsonObject] = [
         {
-            "category": str(row[0] or PendoConfig.DEFAULT_CATEGORY).strip()
-            or PendoConfig.DEFAULT_CATEGORY,
-            "total": round(float(row[1] or 0), 2),
-            "count": int(row[2] or 0),
-            "share": round(float(row[1] or 0) / focus_total, 4) if focus_total else 0,
+            "category": str(row[0]),
+            "total"   : round(float(row[1] or 0), 2),
+            "count"   : int(row[2] or 0),
+            "share"   : round(float(row[1] or 0) / focus_total, 4) if focus_total else 0,
         }
         for row in category_rows
     ]
@@ -286,53 +267,30 @@ def _build_focus_details(
 def build_ledger_insights(
     db: Database,
     owner_id: str,
-    transaction_type: str | None = None,
-    category: str | None         = None,
-    account_name: str | None     = None,
-    start_date: str | None       = None,
-    end_date: str | None         = None,
-    amount_min: float | None     = None,
-    amount_max: float | None     = None,
-    compare_mode: str            = "previous_period",
-    currency: str                = "CNY",
+    transaction_type: TransactionType | None = None,
+    category: str | None                     = None,
+    account_name: str | None                 = None,
+    start_date: str | None                   = None,
+    end_date: str | None                     = None,
+    amount_min: float | None                 = None,
+    amount_max: float | None                 = None,
+    compare_mode: CompareMode                = "previous_period",
+    currency: str                            = "CNY",
 ) -> JsonObject:
     """生成账本页和 Widget 共用的筛选洞察。"""
 
-    normalized_transaction_type = clean_optional_text(transaction_type)
-    if (
-        normalized_transaction_type is not None
-        and normalized_transaction_type not in LEDGER_TRANSACTION_TYPES
-    ):
-        raise ValueError("transaction_type must be expense, income, transfer, or None")
-    if compare_mode not in _COMPARE_MODES:
-        raise ValueError("compare_mode must be previous_period, previous_year_to_date, or none")
-    if amount_min is not None and amount_min < 0:
-        raise ValueError("amount_min must not be negative")
-    if amount_max is not None and amount_max < 0:
-        raise ValueError("amount_max must not be negative")
-    if amount_min is not None and amount_max is not None and amount_min > amount_max:
-        raise ValueError("amount_min must not be greater than amount_max")
-
-    normalized_start = start_date or None
-    normalized_end   = end_date or None
-    start_day        = _parse_date(normalized_start) if normalized_start else None
-    end_day          = _parse_date(normalized_end) if normalized_end else None
-    if start_day and end_day and start_day > end_day:
-        raise ValueError("start_date must not be after end_date")
-
     filters = LedgerFilters(
         owner_id         = owner_id,
-        currency         = currency_code(currency),
-        transaction_type = cast(TransactionType | None, normalized_transaction_type),
-        category         = clean_optional_text(category),
-        account_name     = clean_optional_text(account_name),
-        start_date       = normalized_start,
-        end_date         = normalized_end,
+        currency         = currency,
+        transaction_type = transaction_type,
+        category         = category,
+        account_name     = account_name,
+        start_date       = start_date,
+        end_date         = end_date,
         amount_min       = amount_min,
         amount_max       = amount_max,
     )
-    normalized_compare_mode = cast(CompareMode, compare_mode)
-    conn                    = db.get_connection()
+    conn = db.get_connection()
     base_where, base_params = build_ledger_where(filters)
     totals_rows = conn.execute(
         f"""SELECT transaction_type, {LEDGER_AMOUNT_TOTAL_EXPR}, COUNT(*)
@@ -349,9 +307,7 @@ def build_ledger_insights(
     focus_count = counts_by_type.get(focus_transaction_type, 0)
     focus_filters = replace(filters, transaction_type=focus_transaction_type)
     bucket_mode, trend, categories, candles = _build_focus_details(conn, focus_filters, focus_total)
-    delta, first_occurrence = _build_period_delta(
-        conn, focus_filters, focus_total, normalized_compare_mode
-    )
+    delta, first_occurrence = _build_period_delta(conn, focus_filters, focus_total, compare_mode)
     peak_bucket = max(
         (point for point in trend if point["count"]), key=lambda point: point["total"], default=None
     )
@@ -362,11 +318,11 @@ def build_ledger_insights(
     grouped_filters = {
         "type"            : "ledger",
         "date_field"      : "ledger_date",
-        "start_date"      : normalized_start,
-        "end_date"        : normalized_end,
-        "transaction_type": normalized_transaction_type,
-        "category"        : filters.category,
-        "account_name"    : filters.account_name,
+        "start_date"      : start_date,
+        "end_date"        : end_date,
+        "transaction_type": transaction_type,
+        "category"        : category,
+        "account_name"    : account_name,
         "amount_min"      : amount_min,
         "amount_max"      : amount_max,
     }
@@ -385,7 +341,7 @@ def build_ledger_insights(
             "bucket_mode"           : bucket_mode,
             "peak_bucket_label"     : peak_bucket["label"] if peak_bucket else "",
             "peak_bucket_total"     : peak_bucket["total"] if peak_bucket else 0,
-            "delta_label"           : _DELTA_LABELS[normalized_compare_mode],
+            "delta_label"           : _DELTA_LABELS[compare_mode],
             "delta_vs_previous"     : round(delta, 4) if delta is not None else None,
             "first_occurrence"      : first_occurrence,
         },

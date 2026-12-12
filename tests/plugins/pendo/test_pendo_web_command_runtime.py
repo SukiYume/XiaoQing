@@ -15,7 +15,7 @@ from plugins.pendo.web import server as pendo_web_server
 from plugins.pendo.web import server as web_server
 from tests.helpers.app_test_support import app_with_plugin_commands
 from tests.helpers.assertions import message_parts
-from tests.helpers.pendo_test_support import insert_item
+from tests.helpers.pendo_test_support import insert_item, pendo_context
 
 
 async def test_web_start_and_stop_require_bot_admin_dispatch(temp_app_root):
@@ -44,7 +44,7 @@ async def test_private_code_opens_only_its_owners_browser_session(client, db):
         return True
 
     result = await WebHandler(db=db).handle(
-        "qq:1001", "token", context=SimpleNamespace(send_action=deliver)
+        "qq:1001", "token", context=pendo_context(send_action=deliver)
     )
     (action,) = sent
     code = message_parts(action)[0]["data"]["text"]
@@ -70,7 +70,7 @@ async def test_widget_command_credential_is_private_read_only_and_revocable(clie
 
     handler = WebHandler(db=db)
     result = await handler.handle(
-        "qq:1001", "widget-token", context=SimpleNamespace(send_action=deliver)
+        "qq:1001", "widget-token", context=pendo_context(send_action=deliver)
     )
     token = message_parts(sent[0])[0]["data"]["text"].splitlines()[1]
     assert sent[0].target.user_id == "1001" and token not in result["message"]
@@ -83,9 +83,9 @@ async def test_widget_command_credential_is_private_read_only_and_revocable(clie
         ).status_code
         == 403
     )
-    await handler.handle("1002", "widget-revoke")
+    await handler.handle("1002", "widget-revoke", context=pendo_context())
     assert client.get("/api/widget/summary", headers=headers).status_code == 200
-    await handler.handle("qq:1001", "widget-revoke")
+    await handler.handle("qq:1001", "widget-revoke", context=pendo_context())
     assert client.get("/api/widget/summary", headers=headers).status_code == 401
 
 
@@ -122,7 +122,7 @@ async def test_core_link_merge_and_web_principal(client, db, temp_app_root, monk
         return True
 
     async def login():
-        context = SimpleNamespace(
+        context = pendo_context(
             current_user_id="123", current_channel_id="telegram", send_action=deliver
         )
         await WebHandler(db).handle(identity.resolve(alias), "token", context=context)

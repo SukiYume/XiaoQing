@@ -8,15 +8,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from ...config import (
-    DIARY_MOODS,
-    DIARY_TEMPLATES,
-    LEDGER_EXPENSE_CATEGORIES,
-    LEDGER_INCOME_CATEGORIES,
-    MOOD_EMOJIS,
-)
+from ...config import DIARY_MOODS, DIARY_TEMPLATES, MOOD_EMOJIS
 from ...services.db import Database
-from ...utils.settings_utils import normalize_settings_json
+from ...utils.settings_utils import normalize_settings_patch
 from ...utils.time_utils import is_valid_timezone
 from ...utils.validators import validate_category
 from ..deps import get_current_user, get_db
@@ -68,9 +62,7 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
         normalized["default_category"] = validate_category(category or "未分类")
 
     if normalized.get("settings_json") is not None:
-        normalized["settings_json"] = normalize_settings_json(
-            normalized["settings_json"], partial=True
-        )
+        normalized["settings_json"] = normalize_settings_patch(normalized["settings_json"])
 
     return normalized
 
@@ -78,19 +70,13 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
 def _settings_patch_changes(current: dict[str, Any], updates: dict[str, Any]) -> bool:
     """判断规范化补丁是否会改变标量设置或 JSON 扩展键。"""
 
-    for key, value in updates.items():
-        if key != "settings_json":
-            if current.get(key) != value:
-                return True
-            continue
-        current_custom = current.get("settings_json")
-        current_custom = current_custom if isinstance(current_custom, dict) else {}
-        if any(
-            current_custom.get(custom_key) != custom_value
-            for custom_key, custom_value in value.items()
-        ):
-            return True
-    return False
+    custom = current["settings_json"]
+    return any(
+        any(custom.get(name) != item for name, item in value.items())
+        if key == "settings_json"
+        else current[key] != value
+        for key, value in updates.items()
+    )
 
 
 @router.get("/settings")
@@ -133,20 +119,6 @@ def update_settings(
 
 
 config_router = APIRouter()
-
-
-@config_router.get("/config/categories")
-def get_categories() -> dict[str, object]:
-    """返回与进程级配置隔离的记账收支分类。"""
-
-    return {
-        "ok"  : True,
-        "data": {
-            "ledger_expense": [dict(category) for category in LEDGER_EXPENSE_CATEGORIES],
-            "ledger_income" : [dict(category) for category in LEDGER_INCOME_CATEGORIES],
-        },
-        "message": "",
-    }
 
 
 @config_router.get("/config/diary/templates")

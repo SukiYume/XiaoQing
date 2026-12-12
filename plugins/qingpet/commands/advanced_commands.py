@@ -1,4 +1,4 @@
-"""训练、道具、社交、任务与小游戏等进阶宠物命令。"""
+"""训练、召回、道具、社交、任务、小游戏与展示会等进阶宠物命令。"""
 
 import re
 
@@ -6,15 +6,15 @@ from core.sdk.args import parse_int
 from core.sdk.router import CommandInvocation
 
 from ..services.database import Database
-from ..services.item_service import ItemService
+from ..services.item_service import ITEMS, buy_item, resolve_item
 from ..services.pet_service import PetService
 from ..services.social_service import SocialService
 from ..services.user_service import UserService
-from ..utils.constants import COOLDOWN_TIMES, DAILY_LIMITS, ItemType
-from ..utils.formatters import RANKING_TYPES, format_ranking_list, format_status_text
+from ..utils.constants import COOLDOWN_TIMES, DAILY_LIMITS, PET_SHOW_CONFIG, ItemType
+from ..utils.formatters import RANKING_TYPES, format_ranking_list, rank_label
 from ..utils.validators import validate_item_amount
 from . import parse_target_user, split_first_word
-from .basic_commands import resolve_pet_for_self_command, with_pet_name
+from .basic_commands import action_reply, resolve_pet_for_self_command, with_pet_name
 
 _TRAINING_TYPES = {
     "体力"       : "strength",
@@ -38,25 +38,13 @@ _CLAIM_WORDS = frozenset({"领取", "claim"})
 _TASK_NAMES  = {"feed": "喂食宠物", "clean": "清洁宠物", "play": "玩耍互动", "visit": "访问他人宠物"}
 
 
-def _extract_target_user_id(args: str) -> str:
-    """从命令参数读取用户编号。"""
-    text   = args.strip()
-    target = parse_target_user(text)
-    if target is not None:
-        return target
-    return ""
-
-
 def handle_train(
     user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
-    pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
-        db, user_id, group_id, args, "训练"
-    )
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "训练")
+    if isinstance(selected, str):
+        return False, selected
+    pet, resolved_group_id, resolved_args = selected
 
     requested_type = resolved_args.strip()
     if requested_type and requested_type not in _TRAINING_TYPES:
@@ -67,27 +55,20 @@ def handle_train(
 
     pet_service   = PetService(db)
     training_type = _TRAINING_TYPES.get(requested_type, "strength")
-    success, message, _coins = pet_service.train_pet(
+    success, message = pet_service.train_pet(
         pet, user, training_type=training_type, spam_decay_factor=spam_decay_factor
     )
 
-    if success:
-        status_text = format_status_text(pet)
-        message     = f"{message}\n\n{status_text}"
-
-    return success, with_pet_name(pet, message)
+    return action_reply(pet, success, message)
 
 
 def handle_explore(
     user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
-    pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
-        db, user_id, group_id, args, "探索"
-    )
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "探索")
+    if isinstance(selected, str):
+        return False, selected
+    pet, resolved_group_id, resolved_args = selected
 
     requested_location = resolved_args.strip()
     if requested_location and requested_location not in _EXPLORE_LOCATIONS:
@@ -98,30 +79,20 @@ def handle_explore(
 
     pet_service = PetService(db)
     location    = _EXPLORE_LOCATIONS.get(requested_location, "forest")
-    success, message, _coins = pet_service.explore(
+    success, message = pet_service.explore(
         pet, user, location=location, spam_decay_factor=spam_decay_factor
     )
 
-    if success:
-        status_text = format_status_text(pet)
-        message     = f"{message}\n\n{status_text}"
-
-    return success, with_pet_name(pet, message)
+    return action_reply(pet, success, message)
 
 
 def handle_treat(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
-        db, user_id, group_id, args, "治疗"
-    )
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "治疗")
+    if isinstance(selected, str):
+        return False, selected
+    pet, resolved_group_id, resolved_args = selected
 
-    item_id = resolved_args.strip() or "medicine"
-
-    item_service  = ItemService(db)
-    resolved_item = item_service.resolve_item(item_id)
+    resolved_item = resolve_item(resolved_args.strip() or "medicine")
     if resolved_item is None:
         return False, "该药品不存在"
     item_id, item = resolved_item
@@ -140,32 +111,39 @@ def handle_treat(user_id: str, group_id: int, args: str, db: Database) -> tuple[
         cooldown_seconds = COOLDOWN_TIMES["treat"],
     )
     if result.success and result.pet is not None:
-        pet.__dict__.update(result.pet.__dict__)
-        status_text = format_status_text(pet)
-        return True, with_pet_name(
-            pet, f"治疗成功！恢复了{item.health_gain}健康值\n\n{status_text}"
-        )
+        return action_reply(result.pet, True, f"治疗成功！恢复了{item.health_gain}健康值")
     if result.remaining > 0:
         return False, with_pet_name(pet, f"治疗冷却中，请等待{result.remaining}秒")
     return False, with_pet_name(pet, result.reason or "治疗失败")
 
 
+def handle_recall(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
+    """召回旅行中的宠物。"""
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "召回")
+    if isinstance(selected, str):
+        return False, selected
+    pet, resolved_group_id, resolved_args = selected
+    if resolved_args.strip():
+        return False, "召回命令不接受额外参数\n用法: /宠物 召回 [群号]"
+
+    user = UserService(db).get_or_create_user(user_id, resolved_group_id)
+    return PetService(db).recall_pet(pet, user)
+
+
 def handle_backpack(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     if args.strip():
         return False, "背包命令不接受额外参数\n用法: /宠物 背包"
-    item_service = ItemService(db)
-    inventory    = item_service.get_inventory(user_id, group_id)
-
+    inventory = db.get_or_create_inventory(user_id, group_id)
     if not inventory.items:
         return True, "你的背包是空的\n使用 /宠物 商店 查看可购买的道具"
 
     items_list: list[str] = []
     for item_id, count in inventory.items.items():
-        item = item_service.get_item(item_id)
+        item = ITEMS.get(item_id)
         if item is not None:
             items_list.append(f"• {item.name} x{count} ({item.rarity.value})")
         else:
-            # 历史背包可能残留已下架 ID；保留可见性，便于管理员排查数据。
+            # 背包里可能有已下架的道具；保留可见性，便于管理员排查数据。
             items_list.append(f"• [{item_id}] 未知道具 x{count}")
 
     return True, "📦 背包内容\n\n" + "\n".join(items_list)
@@ -174,11 +152,8 @@ def handle_backpack(user_id: str, group_id: int, args: str, db: Database) -> tup
 def handle_shop(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     if args.strip():
         return False, "商店命令不接受额外参数\n用法: /宠物 商店"
-    item_service = ItemService(db)
-    items        = item_service.get_all_items()
-
     shop_list: list[str] = []
-    for item_id, item in items.items():
+    for item_id, item in ITEMS.items():
         effects: list[str] = []
         if item.hunger_gain > 0:
             effects.append(f"+{item.hunger_gain}饥饿")
@@ -216,27 +191,19 @@ def handle_buy(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
         if parsed_amount is None:
             return False, "数量必须是整数"
         amount = parsed_amount
-
-    user_service = UserService(db)
-    user         = user_service.get_or_create_user(user_id, group_id)
-    if user.is_banned_active():
-        return False, "你已被封禁，无法操作"
-
-    item_service = ItemService(db)
-    success, message = item_service.buy_item(user_id, group_id, item_id, amount)
-
-    return success, message
+    UserService(db).get_or_create_user(user_id, group_id)
+    valid, message = validate_item_amount(amount)
+    if not valid:
+        return False, message
+    return buy_item(db, user_id, group_id, item_id, amount)
 
 
 def handle_use(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     """使用道具（加速卡、托管券等）"""
-    pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
-        db, user_id, group_id, args, "使用"
-    )
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "使用")
+    if isinstance(selected, str):
+        return False, selected
+    pet, resolved_group_id, resolved_args = selected
 
     item_id = resolved_args.strip()
     if not item_id:
@@ -245,8 +212,7 @@ def handle_use(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
     user_service = UserService(db)
     user         = user_service.get_or_create_user(user_id, resolved_group_id)
 
-    item_service  = ItemService(db)
-    resolved_item = item_service.resolve_item(item_id)
+    resolved_item = resolve_item(item_id)
     if resolved_item is None:
         return False, "道具不存在"
     item_id, _item = resolved_item
@@ -277,16 +243,8 @@ def handle_gift(user_id: str, group_id: int, args: str, db: Database) -> tuple[b
     if not valid:
         return False, message
 
-    user_service = UserService(db)
-    user         = user_service.get_or_create_user(user_id, group_id)
-
-    if user.is_banned_active():
-        return False, "你已被封禁，无法操作"
-
-    social_service = SocialService(db)
-    success, message = social_service.gift_item(user_id, target_user_id, group_id, item_id, amount)
-
-    return success, message
+    UserService(db).get_or_create_user(user_id, group_id)
+    return SocialService(db).gift_item(user_id, target_user_id, group_id, item_id, amount)
 
 
 def handle_visit(
@@ -296,24 +254,14 @@ def handle_visit(
     if target_user_id is None:
         return False, "格式错误\n用法: /宠物 互访 @用户标识"
 
-    user_service = UserService(db)
-    user         = user_service.get_or_create_user(user_id, group_id)
-
-    if user.is_banned_active():
-        return False, "你已被封禁，无法操作"
-
-    social_service = SocialService(db)
-    success, message = social_service.visit_pet(
-        user_id, target_user_id, group_id, message_id=message_id
-    )
-
-    return success, message
+    UserService(db).get_or_create_user(user_id, group_id)
+    return SocialService(db).visit_pet(user_id, target_user_id, group_id, message_id=message_id)
 
 
 def handle_view_pet(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     """查看同群另一用户的宠物卡片。"""
-    target_user_id = _extract_target_user_id(args)
-    if not target_user_id:
+    target_user_id = parse_target_user(args)
+    if target_user_id is None:
         return False, "格式错误\n用法: /宠物 查看 @用户标识"
 
     social_service = SocialService(db)
@@ -384,13 +332,12 @@ def handle_activity(user_id: str, group_id: int, args: str, db: Database) -> tup
 
     lines = ["🎉 群活动", ""]
     for act in activities:
-        title    = act.get("title", act.get("activity_type", "未知活动"))
-        current  = act.get("current_value", 0)
-        target   = act.get("target_value", 0)
-        reward   = act.get("reward_coins", 0)
-        progress = min(100, int(current / target * 100)) if target > 0 else 0
+        current  = act["current_value"]
+        target   = act["target_value"]
+        reward   = act["reward_coins"]
+        progress = min(100, int(current / target * 100))
 
-        lines.append(f"📌 #{act['id']} {title}")
+        lines.append(f"📌 #{act['id']} {act['title']}")
         lines.extend((f"  进度: {current}/{target} ({progress}%)", f"  奖励: {reward}金币", ""))
 
     lines.append("完成后使用 /宠物 活动 领取 <活动ID>")
@@ -405,18 +352,17 @@ def handle_task(
     领不领只看 Core 解析到的节点，不从参数里认“领取”。子命令之后只剩私聊时选群的群号：
     ``任务 [群号]``、``任务 领取 [群号]``；``args`` 是 ``task`` 之后的原文。
     """
-    claim = command_invocation.node.code == "qingpet.qingpet.task.claim"
-    pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
+    claim    = command_invocation.node.code == "qingpet.qingpet.task.claim"
+    selected = resolve_pet_for_self_command(
         db,
         user_id,
         group_id,
         command_invocation.arguments if claim else args,
         "任务 领取" if claim else "任务",
     )
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    if isinstance(selected, str):
+        return False, selected
+    pet, resolved_group_id, resolved_args = selected
     if resolved_args.strip():
         return False, "未知任务命令\n用法: /宠物 任务 [群号]\n领取奖励: /宠物 任务 领取 [群号]"
 
@@ -476,16 +422,16 @@ def handle_group_task(user_id: str, group_id: int, args: str, db: Database) -> t
         claimed: list[str] = []
         total              = 0
         for task in tasks:
-            reward = db.claim_group_task_reward(user_id, group_id, str(task["task_type"]))
+            reward = db.claim_group_task_reward(user_id, group_id, task["task_type"])
             if reward is not None:
-                claimed.append(str(task.get("description") or task["task_type"]))
+                claimed.append(task["description"])
                 total += reward
         if not claimed:
             return False, "暂无可领取的群任务奖励（未完成或已领取）"
         return True, f"🎁 已领取群任务奖励：{total}金币\n" + "\n".join(claimed)
     lines = ["📋 今日群任务"]
     for task in tasks:
-        done = int(task["current_value"]) >= int(task["target_value"])
+        done = task["current_value"] >= task["target_value"]
         lines.append(
             f"• {task['description']} {task['current_value']}/{task['target_value']} "
             f"{'🎁 可领取' if done else ''} - {task['reward_coins']}金币"
@@ -498,11 +444,10 @@ def handle_rename(user_id: str, group_id: int, args: str, db: Database) -> tuple
     if not args.strip():
         return False, "请提供新名字\n用法: /宠物 改名 <新名字>"
 
-    pet, _, resolved_args, err = resolve_pet_for_self_command(db, user_id, group_id, args, "改名")
-    if err:
-        return False, err
-    if pet is None:
-        return False, "你还没有宠物"
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "改名")
+    if isinstance(selected, str):
+        return False, selected
+    pet, _, resolved_args = selected
 
     new_name = resolved_args.strip()
     if not new_name:
@@ -560,3 +505,62 @@ def handle_minigame(
         return social_service.race_pet(user_id, target_user_id, group_id, message_id=message_id)
 
     return False, f"未知游戏类型: {game_type}\n可用游戏: 猜拳, 骰子, 赛跑"
+
+
+def handle_show(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
+    """展示当前比赛信息或提交投票。"""
+    if not args.strip():
+        return _show_info(group_id, db)
+
+    action, rest = split_first_word(args)
+
+    if action in {"投票", "vote"}:
+        return _show_vote(user_id, group_id, rest, db)
+    return False, "未知展示命令\n用法: /宠物 展示 [投票 <@用户标识>]"
+
+
+def _show_info(group_id: int, db: Database) -> tuple[bool, str]:
+    show = db.get_active_pet_show(group_id)
+    if show is None:
+        return True, (
+            "🏆 宠物展示会\n\n当前没有进行中的展示会\n管理员可使用 /宠物 管理 公告 展示会 来开启"
+        )
+
+    votes = db.get_pet_show_votes(show["id"])
+    lines = [f"🏆 {show['title']}", "", f"截止时间: {show['end_time']}", ""]
+
+    if votes:
+        lines.append("当前排名:")
+        for index, (target_user_id, count) in enumerate(votes.items()):
+            pet  = db.get_pet(target_user_id, group_id)
+            name = pet.name if pet is not None else target_user_id
+            lines.append(f"{rank_label(index)} {name} ({target_user_id}) - {count}票")
+    else:
+        lines.append("暂无投票")
+
+    lines.extend(
+        ("", f"投票: /宠物 展示 投票 @用户标识 (每人最多{PET_SHOW_CONFIG['max_votes_per_user']}票)")
+    )
+    return True, "\n".join(lines)
+
+
+def _show_vote(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
+    target_id = parse_target_user(args)
+    if target_id is None:
+        return False, "格式错误\n用法: /宠物 展示 投票 @用户标识"
+    if target_id == user_id:
+        return False, "不能给自己投票"
+
+    show = db.get_active_pet_show(group_id)
+    if show is None:
+        return False, "当前没有进行中的展示会"
+
+    target_pet = db.get_pet(target_id, group_id)
+    if target_pet is None:
+        return False, "对方没有宠物"
+
+    if not db.vote_pet_show_atomic(
+        show["id"], user_id, target_id, PET_SHOW_CONFIG["max_votes_per_user"]
+    ):
+        return False, f"你已投满{PET_SHOW_CONFIG['max_votes_per_user']}票或投票失败"
+    return True, f"✅ 成功为 {target_pet.name} 投票！"

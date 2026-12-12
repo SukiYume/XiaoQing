@@ -11,18 +11,20 @@ import pytest
 
 from core.app import XiaoQingApp
 from core.channels.onebot.transport import OneBotActionOutcomeUnknown
-from core.sdk.interfaces import DeliveryTarget
+from core.sdk.interfaces import DeliveryTarget, PluginCapabilities
 from plugins.pendo import main as pendo
 from plugins.pendo import main as pendo_main
 from plugins.pendo.commands import scheduled
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.services.db import Database
+from plugins.pendo.services.reminder import ReminderService
 from tests.helpers import app_test_support, private_scope
 from tests.helpers.app_test_support import attach_test_channel
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
     insert_item,
+    pendo_context,
     pendo_service_context,
     read_scheduled_delivery,
     settle_pendo_deliveries,
@@ -30,7 +32,7 @@ from tests.helpers.pendo_test_support import (
 
 
 @pytest.fixture
-def pendo_context(db, tmp_path):
+def service_context(db, tmp_path):
     """定时入口、命名回执与测试共用同一个数据库。"""
 
     with pendo_service_context(db, tmp_path) as context:
@@ -78,7 +80,7 @@ def _assert_only_active_demo_owner_remains(db) -> None:
 
 class TestScheduledTasks:
     def test_daily_briefing_respects_user_timezone_and_configured_time(
-        self, db, pendo_context, monkeypatch
+        self, db, service_context, monkeypatch
     ):
         # 2030-01-01 08:00（上海）；同一时刻纽约是 2029-12-31 19:00。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
@@ -89,9 +91,9 @@ class TestScheduledTasks:
             _set_schedule(db, owner_id, timezone_name)
             db.update_user_settings(owner_id, {"settings_json": {"daily_briefing_enabled": True}})
             insert_item(db, owner_id, "event", f"晨跑{owner_id}", start_time=start_time)
-        result = asyncio.run(pendo_main.scheduled_daily_briefing(pendo_context))
+        result = asyncio.run(pendo_main.scheduled_daily_briefing(service_context))
 
-        sent = asyncio.run(settle_pendo_deliveries(result, pendo_context))
+        sent = asyncio.run(settle_pendo_deliveries(result, service_context))
         assert [delivery.target.user_id for delivery in sent] == ["1001"]
         assert "晨跑qq:1001" in sent[0].message[0]["data"]["text"]
         assert (
@@ -100,14 +102,14 @@ class TestScheduledTasks:
         )
         assert "last_daily_briefing_date" not in db.get_user_settings("qq:1002")["settings_json"]
 
-    def test_migrate_todos_returns_private_delivery(self, db, pendo_context, monkeypatch):
+    def test_migrate_todos_returns_private_delivery(self, db, service_context, monkeypatch):
         # 2030-01-02 00:05（上海）：昨天的未完成待办顺延到今天。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 16, 5, tzinfo=UTC))
         task_id = insert_item(
             db, "qq:1001", "task", "昨天没做完", status="open", plan_date="2030-01-01"
         )
 
-        result = asyncio.run(pendo_main.scheduled_migrate_todos(pendo_context))
+        result = asyncio.run(pendo_main.scheduled_migrate_todos(service_context))
 
         assert len(result) == 1
         assert result[0].target.user_id == "1001"
@@ -115,7 +117,7 @@ class TestScheduledTasks:
         assert db.get_item(task_id, "qq:1001").plan_date == "2030-01-02"
 
     def test_diary_reminder_respects_user_timezone_and_existing_diary(
-        self, db, pendo_context, monkeypatch
+        self, db, service_context, monkeypatch
     ):
         # 2030-01-01 21:30（上海）；同一时刻纽约是 08:30。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 13, 30, tzinfo=UTC))
@@ -127,21 +129,21 @@ class TestScheduledTasks:
             _set_schedule(db, owner_id, timezone_name)
             _seed_note(db, owner_id)
         insert_item(db, "qq:2002", "diary", "已写日记", diary_date="2030-01-01")
-        result = asyncio.run(pendo_main.scheduled_diary_reminder(pendo_context))
+        result = asyncio.run(pendo_main.scheduled_diary_reminder(service_context))
 
-        sent = asyncio.run(settle_pendo_deliveries(result, pendo_context))
+        sent = asyncio.run(settle_pendo_deliveries(result, service_context))
         assert [delivery.target.user_id for delivery in sent] == ["2001"]
 
-    def test_demo_cleanup_scheduled_handler_purges_the_runtime_database(self, db, pendo_context):
+    def test_demo_cleanup_scheduled_handler_purges_the_runtime_database(self, db, service_context):
         _seed_demo_owners(db)
 
-        result = asyncio.run(pendo_main.scheduled_cleanup_demo_data(pendo_context))
+        result = asyncio.run(pendo_main.scheduled_cleanup_demo_data(service_context))
 
         assert result == []
         _assert_only_active_demo_owner_remains(db)
 
     def test_reminder_scheduled_handler_uses_the_shared_services(
-        self, db, pendo_context, monkeypatch
+        self, db, service_context, monkeypatch
     ):
         # 2030-01-01 09:00（上海）到点的提醒。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 1, 0, tzinfo=UTC))
@@ -154,7 +156,7 @@ class TestScheduledTasks:
             remind_times = ["2030-01-01T09:00:00"],
         )
 
-        result = asyncio.run(pendo_main.scheduled(pendo_context))
+        result = asyncio.run(pendo_main.scheduled(service_context))
 
         assert len(result) == 1
         assert result[0].target.user_id == "1001"
@@ -181,7 +183,7 @@ def _run_briefing(db, data_dir, harness: CompanionHarness):
     with pendo_service_context(
         db,
         data_dir,
-        capabilities=SimpleNamespace(companion=harness.service("pendo")),
+        capabilities=PluginCapabilities(companion=harness.service("pendo")),
         list_plugins=lambda: ["pendo", "xiaoqing_companion"],
     ) as context:
         return asyncio.run(pendo_main.scheduled_daily_briefing(context))
@@ -218,7 +220,7 @@ class TestCompanionMaterial:
         )
 
         with pendo_service_context(
-            db, tmp_path, capabilities=SimpleNamespace(companion=harness.service("pendo"))
+            db, tmp_path, capabilities=PluginCapabilities(companion=harness.service("pendo"))
         ) as context:
             result = asyncio.run(pendo_main.scheduled(context))
             clock.instant = datetime(2030, 1, 1, 1, 30, tzinfo=UTC)
@@ -343,7 +345,7 @@ class TestCompanionMaterial:
         with pendo_service_context(
             db,
             tmp_path,
-            capabilities=SimpleNamespace(companion=companion),
+            capabilities=PluginCapabilities(companion=companion),
             list_plugins=lambda: installed,
         ) as context:
             sent = asyncio.run(pendo_main.scheduled_daily_briefing(context))
@@ -389,9 +391,7 @@ async def test_core_delivers_owner_reminder_and_settles_lease(
         await app_test_support.load_test_plugin(
             app, name, "from plugins.pendo.main import confirm_delivery, settle_delivery"
         )
-        adapter.ws_client = SimpleNamespace(
-            credentials_trusted=True, connected=lambda: True, send_action=transport
-        )
+        adapter.ws_client = SimpleNamespace(connected=lambda: True, send_action=transport)
         principal = app.identity_service.issue(
             kind="scheduled_system", schedule_delivery="targeted"
         )
@@ -444,30 +444,23 @@ async def test_daily_marker_and_lease_follow_transport_result(
             assert await pendo.scheduled_daily_briefing(context) == []
 
 
-async def test_invalid_reminder_owner_releases_claim():
-    """无法构造 QQ 私聊动作时，已领取的提醒不能滞留到租约超时。"""
+async def test_invalid_reminder_owner_releases_claim(db, monkeypatch):
+    """演示空间的所有者没有私聊地址，已领取的提醒不能滞留到租约超时。"""
 
-    class ReminderService:
-        def check_and_send_reminders(self):
-            return {
-                "messages": [
-                    {
-                        "user_id"    : "demo_web_TEST",
-                        "message"    : "due",
-                        "item_id"    : "evt-1",
-                        "remind_time": "2030-01-01T00:00:00+00:00",
-                        "claim_token": "lease-1",
-                    }
-                ]
-            }
-
-    released: list[tuple] = []
-    db                    = SimpleNamespace(
-        release_reminder_claim=lambda *args, **_kwargs: released.append(args) or True
+    fire = datetime(2030, 1, 1, tzinfo=UTC)
+    freeze_pendo_reminder_clock(monkeypatch, fire)
+    event = insert_item(
+        db,
+        "demo_web_TEST",
+        "event",
+        "演示日程",
+        start_time   = fire.isoformat(),
+        remind_times = [fire.isoformat()],
     )
 
-    assert await scheduled.check_reminders(SimpleNamespace(), db, ReminderService()) == []
-    assert released == [("evt-1", "2030-01-01T00:00:00+00:00", "lease-1")]
+    assert await scheduled.check_reminders(pendo_context(), db, ReminderService(db)) == []
+    (row,) = db.get_reminder_logs(event)
+    assert (row["state"], row["sent_at"], row["claim_expires_at"]) == ("pending", None, None)
 
 
 async def test_restart_after_scheduler_downtime_replays_due_reminders_once(tmp_path, monkeypatch):

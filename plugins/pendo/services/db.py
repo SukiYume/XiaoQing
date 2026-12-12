@@ -11,9 +11,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, cast
-from zoneinfo import ZoneInfo
 
 from core.shared.log import LogEvent
 
@@ -25,7 +24,7 @@ from ..core.exceptions import (
 )
 from ..models.item import ITEM_TYPE_CLASS_MAP, EventItem, Item, ItemType, TaskItem, TaskStatus
 from ..utils.identifiers import is_public_id_reference, new_internal_id, public_id_matches
-from ..utils.settings_utils import normalize_settings_json
+from ..utils.settings_utils import DEFAULT_SETTINGS_JSON, normalize_settings_patch
 from ..utils.time_utils import (
     TimezoneHelper,
     normalize_event_collection_datetimes_for_storage,
@@ -37,27 +36,30 @@ from ..utils.time_utils import (
 )
 from ..utils.validators import (
     ledger_amount_filter_to_cents,
-    normalize_bool_flag,
     sanitize_search_keyword,
+    validate_category,
     validate_item_data,
 )
 from .db_auth import WebAuthRepositoryMixin
 from .db_reminders import ReminderRepositoryMixin
-from .db_schema import (
-    EVENT_ROLES_SQL,
-    configure_connection,
-    id_batches,
-    initialize_schema,
-    reminder_fire_at_utc,
-)
+from .db_schema import configure_connection, id_batches, initialize_schema
 from .event_collection_mutations import restore_collection_edit, update_collection
 
 log             = logging.getLogger(__name__)
 _CACHE_MISS     = object()
 _SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-# ISO 文本里偏移不统一，全球合法偏移最多差 26 小时；SQL 用日期前缀粗筛时前后各放宽这么多，
-# 精确的时刻判断留给 Python 或 pendo_utc_epoch。
-_DATE_PREFIX_SLACK = timedelta(days=2)
+# 账目币种代码；币种为空时按 CNY 解释。
+CURRENCY_CODE_SQL = "COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY')"
+
+
+def _utc_bound(moment: datetime) -> str:
+    """查询边界的 UTC 文本；库里的时间戳都是 UTC 秒级 ISO 文本，字典序就是时间先后。"""
+    try:
+        return moment.astimezone(UTC).isoformat()
+    except OverflowError:
+        # 贴着可表示范围两端的边界换到 UTC 会越界，取那一端的极值。
+        edge = datetime.min if moment.year == 1 else datetime.max
+        return edge.replace(tzinfo=UTC).isoformat()
 
 
 class ImportDependencyError(ValueError):
@@ -83,10 +85,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     }
     _DATE_ONLY_FIELDS = frozenset({"plan_date", "diary_date", "ledger_date"})
     _TIMESTAMP_FIELDS = frozenset(ALLOWED_DATE_FIELDS - _DATE_ONLY_FIELDS)
-    # 账本金额以 amount_cents（分）为准；早期只写了 amount（元）的行回落到它换算。
-    _LEDGER_AMOUNT_CENTS_EXPR = (
-        "COALESCE(amount_cents, CAST(ROUND(COALESCE(amount, 0) * 100.0) AS INTEGER), 0)"
-    )
     _EXACT_FILTER_FIELDS: ClassVar[tuple[str, ...]] = (
         "type",
         "category",
@@ -318,7 +316,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     # ==================== 数据库初始化 ====================
 
     def _init_database(self) -> None:
-        """在一个原子事务中初始化全部表、迁移和索引。"""
+        """在一个原子事务中初始化全部表和索引。"""
 
         with self.transaction() as conn:
             cursor = conn.cursor()
@@ -912,6 +910,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             raise ValueError("event collection owner_id is required")
         if not collection.get("title"):
             raise ValueError("event collection title is required")
+        collection["category"] = validate_category(collection["category"])
         return collection
 
     def _row_to_event_collection(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -1190,14 +1189,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             self.cache_invalidate(f"event_collections|{owner_id}")
         return title, collection_deleted
 
-    def delete_event_collection(
-        self,
-        collection_id: str,
-        owner_id: str,
-        *,
-        cascade: bool                        = True,
-        operation_log: dict[str, Any] | None = None,
-    ) -> bool:
+    def delete_event_collection(self, collection_id: str, owner_id: str) -> bool:
+        """原子删除集合头和全部子日程，并记录供撤销使用的子日程 ID。"""
         resolved_id = self.resolve_event_collection_id(owner_id, collection_id)
         if resolved_id is None:
             return False
@@ -1215,11 +1208,12 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             )
             affected             = cursor.rowcount
             child_ids: list[str] = []
-            if affected and cascade:
+            if affected:
                 rows = cursor.execute(
                     """
                     SELECT id FROM items
                     WHERE owner_id = ? AND type = ? AND deleted = 0 AND event_collection_id = ?
+                    ORDER BY event_index, start_time, id
                     """,
                     (owner_id, ItemType.EVENT.value, collection_id),
                 ).fetchall()
@@ -1232,12 +1226,14 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                         [now, now] + child_ids + [owner_id],
                     )
                     self._drop_deleted_item_queues(cursor, child_ids)
-            if affected:
-                self._log_operation_from_spec(
+                self._log_operation_with_cursor(
                     cursor,
-                    operation_log,
-                    default_item_id   = collection_id,
-                    default_item_type = ItemType.EVENT.value,
+                    user_id    = owner_id,
+                    action     = "delete_event_collection",
+                    item_type  = ItemType.EVENT.value,
+                    item_id    = collection_id,
+                    details    = {"child_ids": child_ids},
+                    created_at = now,
                 )
         if affected:
             for child_id in child_ids:
@@ -1379,17 +1375,16 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     def _resolve_item_filters(
         self, owner_id: str, filters: dict[str, Any] | None
     ) -> dict[str, Any]:
-        """Copy filters and attach the explicit user zone needed by timestamp SQL."""
+        """复制筛选条件，把时间戳边界按用户时区换成 UTC 文本，并附上逾期判断所需的时区。"""
 
-        resolved   = dict(filters or {})
-        date_field = str(resolved.get("date_field") or "")
-        sort_field = str(resolved.get("sort_field") or "created_at")
-        if (
-            date_field in self._TIMESTAMP_FIELDS
-            or sort_field in self._TIMESTAMP_FIELDS
-            or resolved.get("overdue_date")
-        ):
-            resolved["_user_timezone"] = TimezoneHelper.get_user_timezone(owner_id, self).key
+        resolved      = dict(filters or {})
+        has_timestamp = resolved.get("date_field") in self._TIMESTAMP_FIELDS
+        if has_timestamp or resolved.get("overdue_date"):
+            zone                       = TimezoneHelper.get_user_timezone(owner_id, self)
+            resolved["_user_timezone"] = zone.key
+            for key in ("start_date", "end_date"):
+                if has_timestamp and resolved.get(key):
+                    resolved[key] = _utc_bound(TimezoneHelper.parse(str(resolved[key]), zone))
         return resolved
 
     def get_items(
@@ -1425,13 +1420,13 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         """读取一页并返回 (可解码条目, 数据库原始行数)；分页推进依据原始行数。"""
 
         where, params = self._resolved_list_conditions(owner_id, resolved_filters)
-        sort_field, sort_order, sort_params = self._resolve_item_sort(resolved_filters)
+        sort_field, sort_order = self._resolve_item_sort(resolved_filters)
 
         sql = (
             f"SELECT * FROM items WHERE {' AND '.join(where)} "
             f"ORDER BY {sort_field} {sort_order} LIMIT ? OFFSET ?"
         )
-        rows = self.get_connection().execute(sql, [*params, *sort_params, limit, offset]).fetchall()
+        rows  = self.get_connection().execute(sql, [*params, limit, offset]).fetchall()
         items = [item for row in rows if (item := self._row_to_item(row)) is not None]
         if len(items) < len(rows):
             log.warning(
@@ -1449,7 +1444,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     ) -> dict[str, str]:
         """按用户时区独立聚合有效条目的最早日期与最晚日期。"""
         fields_by_type = {
-            "event" : ("start_time", "COALESCE(NULLIF(end_time, ''), start_time)"),
+            "event" : ("start_time", "COALESCE(end_time, start_time)"),
             "task"  : ("plan_date", "created_at", "completed_at", "cancelled_at", "deadline_at"),
             "note"  : ("created_at",),
             "diary" : ("diary_date",),
@@ -1507,40 +1502,31 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         if priority is not None:
             where.append("priority = ?")
             params.append(priority)
-        zone = TimezoneHelper.get_user_timezone(owner_id, self).key
+        zone = TimezoneHelper.get_user_timezone(owner_id, self)
         if time_range is not None:
             start, end = time_range
-            where.append(
-                "(substr(plan_date, 1, 10) BETWEEN ? AND ? OR pendo_local_wall(deadline_at, ?) BETWEEN ? AND ?)"
-            )
+            where.append("(plan_date BETWEEN ? AND ? OR deadline_at BETWEEN ? AND ?)")
             params.extend(
                 (
                     start.date().isoformat(),
                     end.date().isoformat(),
-                    zone,
-                    start.isoformat(timespec="microseconds"),
-                    end.isoformat(timespec="microseconds"),
+                    _utc_bound(start.replace(tzinfo=zone)),
+                    _utc_bound(end.replace(tzinfo=zone)),
                 )
             )
         elif shortcut in {"overdue", "upcoming"}:
             if now is None:
                 raise ValueError("task time filter requires current local time")
             operator = "<" if shortcut == "overdue" else ">"
-            where.append(
-                f"((COALESCE(plan_date, '') != '' AND substr(plan_date, 1, 10) {operator} ?) OR (pendo_local_wall(deadline_at, ?) != '' AND pendo_local_wall(deadline_at, ?) {operator} ?))"
-            )
-            params.extend(
-                (now.date().isoformat(), zone, zone, now.isoformat(timespec="microseconds"))
-            )
+            where.append(f"(plan_date {operator} ? OR deadline_at {operator} ?)")
+            params.extend((now.date().isoformat(), _utc_bound(now.replace(tzinfo=zone))))
         elif shortcut == "inbox":
-            where.append("COALESCE(plan_date, '') = ''")
+            where.append("plan_date IS NULL")
         condition                             = " AND ".join(where)
         conn                                  = self.get_connection()
         categories: dict[str, dict[str, int]] = {}
-        # 分类在写入边界规范为单行；空分类沿用命令端的展示名称。
-        category_sql = "COALESCE(NULLIF(TRIM(category), ''), '未分类')"
         for row in conn.execute(
-            f"SELECT {category_sql} AS category, COALESCE(status, 'open') AS status, COUNT(*) AS count FROM items WHERE {condition} GROUP BY {category_sql}, status",
+            f"SELECT category, status, COUNT(*) AS count FROM items WHERE {condition} GROUP BY category, status",
             params,
         ):
             counts = categories.setdefault(
@@ -1551,8 +1537,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         total = sum(sum(counts.values()) for counts in categories.values())
         if overview:
             return [], total, categories
-        order = (category_sql + ", ") if group_by_category else ""
-        order += "COALESCE(NULLIF(priority, 0), 3), COALESCE(NULLIF(TRIM(plan_date), ''), '9999-12-31'), COALESCE(NULLIF(TRIM(deadline_at), ''), '9999-12-31T99:99:99'), COALESCE(created_at, ''), id"
+        order = "category, " if group_by_category else ""
+        order += "priority, plan_date NULLS LAST, deadline_at NULLS LAST, created_at, id"
         tasks = self._command_page(condition, params, order, limit, offset)
         return tasks, total, categories
 
@@ -1588,12 +1574,12 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         categories: dict[str, tuple[int, set[str]]] = {}
         if overview:
             for row in conn.execute(f"SELECT category, tags FROM items WHERE {condition}", params):
-                category = str(row["category"] or "未分类")
+                category = str(row["category"])
                 count, tags = categories.get(category, (0, set()))
                 tags.update(self._decode_json_field("tags", row["tags"]) or [])
                 categories[category] = (count + 1, tags)
             return [], total, categories
-        order = "COALESCE(updated_at, '') DESC, COALESCE(created_at, '') DESC, id DESC"
+        order = "updated_at DESC, created_at DESC, id DESC"
         return self._command_page(condition, params, order, limit, offset), total, categories
 
     def get_note_backlinks(self, owner_id: str, note_id: str, *, limit: int = 10) -> list[Item]:
@@ -1601,8 +1587,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
         if limit <= 0:
             return []
-        timezone_name = TimezoneHelper.get_user_timezone(owner_id, self).key
-        rows          = (
+        rows = (
             self.get_connection()
             .execute(
                 """
@@ -1626,23 +1611,10 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                     AND CAST(json_extract(reference.value, '$.id') AS TEXT) = ?
                 )
               )
-            ORDER BY pendo_utc_epoch(
-                       COALESCE(NULLIF(i.updated_at, ''), i.created_at), ?
-                     ) DESC,
-                     pendo_utc_epoch(i.created_at, ?) DESC,
-                     i.id DESC
+            ORDER BY i.updated_at DESC, i.created_at DESC, i.id DESC
             LIMIT ?
             """,
-                (
-                    owner_id,
-                    ItemType.NOTE.value,
-                    note_id,
-                    note_id,
-                    note_id,
-                    timezone_name,
-                    timezone_name,
-                    limit,
-                ),
+                (owner_id, ItemType.NOTE.value, note_id, note_id, note_id, limit),
             )
             .fetchall()
         )
@@ -1668,8 +1640,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         rows = (
             self.get_connection()
             .execute(
-                f"""SELECT COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') AS code,
-                       transaction_type, SUM({self._LEDGER_AMOUNT_CENTS_EXPR}), COUNT(*)
+                f"""SELECT {CURRENCY_CODE_SQL} AS code,
+                       transaction_type, SUM(amount_cents), COUNT(*)
                 FROM items WHERE {" AND ".join(where)}
                 GROUP BY code, transaction_type ORDER BY code""",
                 params,
@@ -1687,60 +1659,22 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             totals["balance"] = round(totals["income"] - totals["expense"], 2)
         return result
 
-    def _single_currency_conditions(
-        self, owner_id: str, filters: dict[str, Any] | None, currency: str
-    ) -> tuple[list[str], list[Any]]:
-        """列表筛选条件再限定一个币种；没写币种的历史账目按 CNY 算。"""
-        where, params = self._item_list_conditions(owner_id, filters)
-        where.append("COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') = ?")
-        params.append(currency.strip().upper() or "CNY")
-        return where, params
-
-    def aggregate_item_amounts(
-        self, owner_id: str, filters: dict[str, Any] | None = None, *, currency: str = "CNY"
-    ) -> dict[str, tuple[int, int]]:
-        """按交易类型汇总单币种金额；缺失币种按历史默认 CNY 解释。"""
-
-        where, params = self._single_currency_conditions(owner_id, filters, currency)
-        rows = (
-            self.get_connection()
-            .execute(
-                f"""
-            SELECT transaction_type,
-                   COALESCE(SUM({self._LEDGER_AMOUNT_CENTS_EXPR}), 0) AS amount_cents,
-                   COUNT(*) AS item_count
-            FROM items
-            WHERE {" AND ".join(where)}
-            GROUP BY transaction_type
-            """,
-                params,
-            )
-            .fetchall()
-        )
-        return {
-            str(row["transaction_type"] or ""): (
-                int(row["amount_cents"] or 0),
-                int(row["item_count"] or 0),
-            )
-            for row in rows
-        }
-
     def aggregate_ledger_amounts_by_day(
         self, owner_id: str, filters: dict[str, Any] | None = None, *, currency: str = "CNY"
     ) -> dict[str, tuple[int, int]]:
         """按账目日期汇总单币种收支分值，不物化账目行。"""
 
-        where, params = self._single_currency_conditions(owner_id, filters, currency)
+        where, params = self._item_list_conditions(
+            owner_id, {**(filters or {}), "currency": currency}
+        )
         rows = (
             self.get_connection()
             .execute(
                 f"""
             SELECT ledger_date,
-                   COALESCE(SUM(CASE WHEN transaction_type = 'expense'
-                                     THEN {self._LEDGER_AMOUNT_CENTS_EXPR} ELSE 0 END), 0)
+                   SUM(CASE WHEN transaction_type = 'expense' THEN amount_cents ELSE 0 END)
                      AS expense_cents,
-                   COALESCE(SUM(CASE WHEN transaction_type = 'income'
-                                     THEN {self._LEDGER_AMOUNT_CENTS_EXPR} ELSE 0 END), 0)
+                   SUM(CASE WHEN transaction_type = 'income' THEN amount_cents ELSE 0 END)
                      AS income_cents
             FROM items
             WHERE {" AND ".join(where)}
@@ -1768,11 +1702,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 """
             SELECT * FROM items
             WHERE owner_id = ? AND type = ? AND deleted = 0
-              AND COALESCE(status, 'open') = 'open'
-            ORDER BY CASE WHEN priority BETWEEN 1 AND 5 THEN priority ELSE 3 END,
-                     COALESCE(NULLIF(plan_date, ''), '9999-12-31'),
-                     COALESCE(NULLIF(deadline_at, ''), '9999-12-31T23:59:59'),
-                     created_at, id
+              AND status = 'open'
+            ORDER BY priority,
+                     plan_date NULLS LAST, deadline_at NULLS LAST, created_at, id
             LIMIT ?
             """,
                 (owner_id, ItemType.TASK.value, limit),
@@ -1793,13 +1725,13 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             where.append(condition)
             params.extend(keyword_params)
         if "amount_min" in filters:
-            where.append(f"{self._LEDGER_AMOUNT_CENTS_EXPR} >= ?")
+            where.append("amount_cents >= ?")
             params.append(ledger_amount_filter_to_cents(filters["amount_min"]))
         if "amount_max" in filters:
-            where.append(f"{self._LEDGER_AMOUNT_CENTS_EXPR} <= ?")
+            where.append("amount_cents <= ?")
             params.append(ledger_amount_filter_to_cents(filters["amount_max"]))
 
-    def _resolve_item_sort(self, filters: dict[str, Any]) -> tuple[str, str, list[Any]]:
+    def _resolve_item_sort(self, filters: dict[str, Any]) -> tuple[str, str]:
         """把外部排序值收敛到固定列名和 ASC/DESC。"""
         requested_field = str(filters.get("sort_field") or "created_at")
         requested_order = str(filters.get("sort_order") or "DESC").upper()
@@ -1807,14 +1739,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             requested_field if requested_field in self._ALLOWED_SORT_FIELDS else "created_at"
         )
         sort_order = requested_order if requested_order in {"ASC", "DESC"} else "DESC"
-        if sort_field in self._TIMESTAMP_FIELDS:
-            timezone_name = str(filters.get("_user_timezone") or "")
-            try:
-                ZoneInfo(timezone_name)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("timestamp sorting requires a valid user timezone") from exc
-            return f"pendo_utc_epoch({sort_field}, ?)", sort_order, [timezone_name]
-        return sort_field, sort_order, []
+        return sort_field, sort_order
 
     def get_all_items(
         self, owner_id: str, filters: dict[str, Any] | None = None, *, page_size: int = 200
@@ -1982,37 +1907,11 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         return affected > 0
 
     def _sync_reminder_logs(
-        self,
-        cursor: sqlite3.Cursor,
-        item_id: str,
-        remind_times: list[str] | None,
-        *,
-        timezone_name: str | None = None,
+        self, cursor: sqlite3.Cursor, item_id: str, remind_times: list[str] | None
     ) -> None:
-        """同步当前提醒点的物化 UTC 队列，并保留已发送历史。"""
+        """同步当前提醒点的 UTC 队列，并保留已发送历史。"""
 
-        requested_times = sorted(
-            {str(remind_time) for remind_time in (remind_times or []) if remind_time}
-        )
-        if timezone_name is None:
-            row = cursor.execute(
-                """
-                SELECT COALESCE(NULLIF(us.timezone, ''), ?) AS timezone_name
-                FROM items AS i
-                LEFT JOIN user_settings AS us ON us.user_id = i.owner_id
-                WHERE i.id = ?
-                """,
-                (PendoConfig.DEFAULT_TIMEZONE, item_id),
-            ).fetchone()
-            if row is None:
-                return
-            timezone_name = str(row["timezone_name"])
-        schedules = [
-            (remind_time, fire_at_utc)
-            for remind_time in requested_times
-            if (fire_at_utc := reminder_fire_at_utc(remind_time, timezone_name)) is not None
-        ]
-        active_times = [remind_time for remind_time, _fire_at_utc in schedules]
+        active_times = sorted(set(remind_times or []))
         if not active_times:
             cursor.execute(
                 "DELETE FROM reminder_logs WHERE item_id = ? AND sent_at IS NULL", (item_id,)
@@ -2026,7 +1925,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 AND remind_time NOT IN ({placeholders})""",
             [item_id] + active_times,
         )
-        for remind_time, fire_at_utc in schedules:
+        for remind_time in active_times:
             cursor.execute(
                 """
                 INSERT INTO reminder_logs
@@ -2036,7 +1935,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                     fire_at_utc = excluded.fire_at_utc
                 WHERE reminder_logs.sent_at IS NULL AND reminder_logs.confirmed_at IS NULL
                 """,
-                (item_id, remind_time, fire_at_utc),
+                (item_id, remind_time, remind_time),
             )
 
     def _apply_filters(
@@ -2051,23 +1950,17 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             return
         if filters.get("overdue_date"):
             where.append(
-                f"COALESCE(NULLIF(TRIM({column_prefix}plan_date), ''), "
+                f"COALESCE({column_prefix}plan_date, "
                 f"NULLIF(pendo_local_date({column_prefix}deadline_at, ?), '')) < ?"
             )
             params.extend([filters["_user_timezone"], filters["overdue_date"]])
         if filters.get("currency"):
-            where.append(f"COALESCE(NULLIF(UPPER(TRIM({column_prefix}currency)), ''), 'CNY') = ?")
+            where.append(f"{CURRENCY_CODE_SQL} = ?")
             params.append(str(filters["currency"]).strip().upper())
         for key in self._EXACT_FILTER_FIELDS:
             if key in filters:
-                column = f"{column_prefix}{key}"
-                # 兼容清理规范化前写入的首尾空格，避免下拉框显示出的
-                # 分类值反而筛不到同一批旧条目。
-                trim_value = key in {"category", "ledger_category"}
-                column     = f"TRIM({column})" if trim_value else column
-                value      = str(filters[key]).strip() if trim_value else filters[key]
-                where.append(f"{column} = ?")
-                params.append(value)
+                where.append(f"{column_prefix}{key} = ?")
+                params.append(filters[key])
         if "account_name" in filters:
             where.append(
                 f"({column_prefix}account_name = ? OR {column_prefix}counter_account_name = ?)"
@@ -2082,31 +1975,10 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             return
         if date_field not in self.ALLOWED_DATE_FIELDS:
             raise ValueError(f"Invalid date field: {date_field}")
-        column    = f"{column_prefix}{date_field}"
-        zone_name = str(filters.get("_user_timezone") or "")
-        zone      = None
-        if date_field not in self._DATE_ONLY_FIELDS:
-            try:
-                zone = ZoneInfo(zone_name)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("timestamp filters require a valid user timezone") from exc
-        for key, operator, slack in (
-            ("start_date", ">=", -_DATE_PREFIX_SLACK),
-            ("end_date", "<=", _DATE_PREFIX_SLACK),
-        ):
-            if key not in filters:
-                continue
-            if zone is None:
-                where.append(f"{column} {operator} ?")
+        for key, operator in (("start_date", ">="), ("end_date", "<=")):
+            if filters.get(key) is not None:
+                where.append(f"{column_prefix}{date_field} {operator} ?")
                 params.append(filters[key])
-            elif filters[key] is not None:
-                instant = TimezoneHelper.parse(str(filters[key]), zone)
-                where.append(
-                    f"substr({column}, 1, 10) {operator} ? AND pendo_utc_epoch({column}, ?) {operator} ?"
-                )
-                params.extend(
-                    [(instant + slack).date().isoformat(), zone_name, instant.timestamp()]
-                )
 
     def _search_fts_ids(
         self, cursor: sqlite3.Cursor, owner_id: str, query: str, filters: dict[str, Any] | None
@@ -2118,18 +1990,15 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             where             = ["items_fts MATCH ?", "i.owner_id = ?", "i.deleted = 0"]
             params: list[Any] = [query, owner_id]
             self._apply_filters(where, params, filters, column_prefix="i.")
-            timezone_name = str((filters or {}).get("_user_timezone") or "")
-            rows          = cursor.execute(
+            rows = cursor.execute(
                 f"""
                 SELECT i.id
                 FROM items_fts
                 JOIN items i ON i.id = items_fts.id
                 WHERE {" AND ".join(where)}
-                ORDER BY bm25(items_fts),
-                         pendo_utc_epoch(i.updated_at, ?) DESC,
-                         pendo_utc_epoch(i.created_at, ?) DESC
+                ORDER BY bm25(items_fts), i.updated_at DESC, i.created_at DESC
                 """,
-                [*params, timezone_name, timezone_name],
+                params,
             ).fetchall()
         except Exception as exc:
             log.warning(LogEvent("search.fts_failed", fallback="like", error=exc))
@@ -2159,17 +2028,15 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         like_where : list[str] = ["owner_id = ?", "deleted = 0", keyword_clause]
         like_params: list[Any] = [owner_id, *keyword_params]
         self._apply_filters(like_where, like_params, filters)
-        timezone_name = str((filters or {}).get("_user_timezone") or "")
 
         cursor.execute(
             f"""
             SELECT id
             FROM items
             WHERE {" AND ".join(like_where)}
-            ORDER BY pendo_utc_epoch(updated_at, ?) DESC,
-                     pendo_utc_epoch(created_at, ?) DESC
+            ORDER BY updated_at DESC, created_at DESC
             """,
-            [*like_params, timezone_name, timezone_name],
+            like_params,
         )
         like_ids = [row[0] for row in cursor.fetchall()]
 
@@ -2190,7 +2057,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             collection_params: list[Any] = [owner_id, owner_id, like, like, like, like, like, like]
             if filters:
                 if filters.get("category"):
-                    collection_where.append("(TRIM(i.category) = ? OR TRIM(c.category) = ?)")
+                    collection_where.append("(i.category = ? OR c.category = ?)")
                     collection_params.extend([filters["category"], filters["category"]])
                 for key in (
                     "ledger_category",
@@ -2216,10 +2083,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 FROM event_collections c
                 JOIN items i ON i.event_collection_id = c.id
                 WHERE {" AND ".join(collection_where)}
-                ORDER BY pendo_utc_epoch(i.updated_at, ?) DESC,
-                         pendo_utc_epoch(i.created_at, ?) DESC
+                ORDER BY i.updated_at DESC, i.created_at DESC
                 """,
-                [*collection_params, timezone_name, timezone_name],
+                collection_params,
             )
             collection_ids = [row[0] for row in cursor.fetchall()]
 
@@ -2254,13 +2120,13 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         if category_filter is not None:
             base_where.append(
                 """(
-                    TRIM(category) = ?
+                    category = ?
                     OR (
                         type = ?
                         AND event_collection_id IN (
                             SELECT id
                             FROM event_collections
-                            WHERE owner_id = ? AND deleted = 0 AND TRIM(category) = ?
+                            WHERE owner_id = ? AND deleted = 0 AND category = ?
                         )
                     )
                 )"""
@@ -2503,48 +2369,19 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         item_ids   = [item_id]
         log_ids    = [int(log_row["id"])]
         if collection:
-            item_ids = [str(child_id) for child_id in (details.get("child_ids") or []) if child_id]
-            if not item_ids and item_id:
-                item_ids = [
-                    str(row["id"])
-                    for row in cursor.execute(
-                        """
-                        SELECT id FROM items
-                        WHERE owner_id = ? AND event_collection_id = ? AND deleted = 1
-                        ORDER BY COALESCE(event_index, 999999), start_time, id
-                        """,
-                        (owner_id, item_id),
-                    ).fetchall()
-                ]
-
+            item_ids = details["child_ids"]
         elif batched:
-            batch_id = details.get("delete_batch_id")
-            if isinstance(batch_id, str) and batch_id:
-                # 按操作身份选取同批记录。
-                params: list[Any] = [owner_id, action, batch_id]
-                batch_clause      = "json_extract(details, '$.delete_batch_id') = ?"
-            else:
-                # 旧版本写的记录没有批次标识，只能沿用同一时间戳的分组。撤销窗口只有
-                # UNDO_WINDOW_MINUTES 分钟，升级后窗口一过这条分支就不会再命中，可以删除。
-                params       = [owner_id, action, log_row["created_at"]]
-                batch_clause = (
-                    "created_at = ? AND json_extract(details, '$.delete_batch_id') IS NULL"
-                )
-            item_type_clause = ""
-            if log_row["item_type"] is not None:
-                item_type_clause = " AND item_type = ?"
-                params.append(log_row["item_type"])
             batch_rows = cursor.execute(
-                f"""
+                """
                 SELECT id, item_id FROM operation_logs
-                WHERE user_id = ? AND action = ? AND {batch_clause}
-                    AND undone_at IS NULL{item_type_clause}
+                WHERE user_id = ? AND undone_at IS NULL
+                    AND json_extract(details, '$.delete_batch_id') = ?
                 ORDER BY id
                 """,
-                params,
+                (owner_id, details["delete_batch_id"]),
             ).fetchall()
             log_ids  = [int(row["id"]) for row in batch_rows]
-            item_ids = [str(row["item_id"]) for row in batch_rows if row["item_id"]]
+            item_ids = [str(row["item_id"]) for row in batch_rows]
 
         collection_affected = 0
         item                = None
@@ -2690,133 +2527,54 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         if not row:
             return {"status": "error", "message": f"未找到{minutes}分钟内的编辑操作"}
 
-        log_id  = row[0]
-        item_id = row[1]
-        action  = row[2]
-        details = self._parse_operation_details(row[4])
-
+        log_id  = int(row["id"])
+        item_id = str(row["item_id"])
+        action  = str(row["action"])
+        details = self._parse_operation_details(row["details"])
         if details.get("target_kind") == "event_collection":
-            return restore_collection_edit(
-                self, owner_id, str(item_id), details, int(log_id), str(action)
-            )
-        old_values = details.get("old_values")
-        if not isinstance(old_values, dict) or not old_values:
+            return restore_collection_edit(self, owner_id, item_id, details, log_id, action)
+        if not details.get("old_values"):
             return {"status": "error", "message": "该编辑操作没有保存旧值快照，无法撤销"}
-        if not isinstance(details.get("after_version"), int):
-            # 旧版本写的编辑记录没有版本号；升级后撤销窗口一过就不会再命中。
-            return {"status": "error", "message": "该旧编辑记录缺少版本信息，当前内容已保留"}
-
-        instance_ids = details.get("instance_ids", [item_id])
-        if not isinstance(instance_ids, list):
-            instance_ids = [item_id]
-        requested_ids = list(
-            dict.fromkeys(str(instance_id) for instance_id in instance_ids if instance_id)
-        )
-        restorable_ids = self._select_owner_item_ids(cursor, owner_id, requested_ids, deleted=False)
-        if not restorable_ids:
+        if not self._select_owner_item_ids(cursor, owner_id, [item_id], deleted=False):
             return {"status": "error", "message": "该编辑操作对应的条目已不存在"}
-
         try:
-            affected = self._restore_edit_snapshot(
-                conn,
-                cursor,
-                owner_id,
-                restorable_ids,
-                old_values,
-                int(log_id),
-                str(action),
-                row[3],
-                details,
-            )
+            self._restore_edit_snapshot(owner_id, item_id, row, details)
         except ItemVersionConflictException:
             return {"status": "error", "message": "条目已有后续修改，请先处理最新操作"}
-
-        return {
-            "status"        : "success",
-            "item_id"       : item_id,
-            "action"        : action,
-            "affected"      : affected,
-            "instance_count": len(restorable_ids),
-        }
+        return {"status": "success", "item_id": item_id, "action": action}
 
     def _restore_edit_snapshot(
-        self,
-        conn: sqlite3.Connection,
-        cursor: sqlite3.Cursor,
-        owner_id: str,
-        item_ids: list[str],
-        old_values: dict[str, Any],
-        log_id: int,
-        source_action: str,
-        item_type: str | None,
-        details: dict[str, Any],
-    ) -> int:
-        """在一个事务内恢复编辑快照并把来源日志标记为已撤销。"""
-        restore_values = dict(old_values)
-        for field in self._IMMUTABLE_UPDATE_FIELDS:
-            restore_values.pop(field, None)
-        restore_values["updated_at"] = utc_now_iso()
-        current_row                  = cursor.execute(
-            "SELECT type, timezone FROM items WHERE id = ? AND owner_id = ? AND deleted = 0",
-            (item_ids[0], owner_id),
-        ).fetchone()
-        if current_row is None:
-            raise ItemNotFoundException(item_ids[0])
-        user_timezone         = TimezoneHelper.get_user_timezone(owner_id, self)
-        normalization_context = {
-            "type"    : str(current_row["type"] or item_type or ""),
-            "timezone": str(current_row["timezone"] or user_timezone.key),
-            **restore_values,
-        }
-        normalized_context = normalize_item_datetimes_for_storage(
-            normalization_context, user_timezone
-        )
-        restore_values = {key: normalized_context[key] for key in restore_values}
-        restore_data   = self._prepare_data(restore_values)
-        set_clause     = ", ".join(f"{self._quote_col(key)} = ?" for key in restore_data)
-        affected       = 0
-
-        with self.transaction(immediate=True):
-            for restored_id in item_ids:
-                version_row = cursor.execute(
-                    "SELECT version FROM items WHERE id = ? AND owner_id = ? AND deleted = 0",
-                    (restored_id, owner_id),
-                ).fetchone()
-                if version_row is None or int(version_row["version"]) != details["after_version"]:
-                    raise ItemVersionConflictException(restored_id)
-            for batch, placeholders in id_batches(item_ids):
-                cursor.execute(
-                    f"UPDATE items SET {set_clause}, version = version + 1 "
-                    f"WHERE id IN ({placeholders}) AND owner_id = ? AND deleted = 0",
-                    [*restore_data.values(), *batch, owner_id],
-                )
-                affected += cursor.rowcount
-                if "remind_times" in restore_values:
-                    for restored_id in batch:
-                        self._sync_reminder_logs(
-                            cursor,
-                            restored_id,
-                            cast(list[str] | None, restore_values.get("remind_times")),
-                        )
-            if self._FTS_FIELDS & restore_data.keys():
-                for restored_id in item_ids:
-                    self._refresh_fts(restored_id, conn)
-            if len(item_ids) == 1:
-                self._rebase_previous_item_edit(cursor, owner_id, item_ids[0], log_id, details)
+        self, owner_id: str, item_id: str, log_row: sqlite3.Row, details: dict[str, Any]
+    ) -> None:
+        """在一个事务内恢复编辑快照并把来源日志标记为已撤销；条目有后续修改时抛出版本冲突。"""
+        restored   = {**details["old_values"], "updated_at": utc_now_iso()}
+        data       = self._prepare_data(restored)
+        set_clause = ", ".join(f"{self._quote_col(key)} = ?" for key in data)
+        with self.transaction(immediate=True) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE items SET {set_clause}, version = version + 1 "
+                "WHERE id = ? AND owner_id = ? AND deleted = 0 AND version = ?",
+                [*data.values(), item_id, owner_id, details["after_version"]],
+            )
+            if cursor.rowcount != 1:
+                raise ItemVersionConflictException(item_id)
+            if "remind_times" in restored:
+                self._sync_reminder_logs(cursor, item_id, restored["remind_times"])
+            if self._FTS_FIELDS & data.keys():
+                self._refresh_fts(item_id, conn)
+            self._rebase_previous_item_edit(cursor, owner_id, item_id, int(log_row["id"]), details)
             self._mark_operation_logs_undone(
                 cursor,
                 owner_id          = owner_id,
-                log_ids           = [log_id],
-                source_action     = source_action,
-                item_type         = item_type,
-                item_id           = item_ids[0] if len(item_ids) == 1 else None,
-                restored_item_ids = item_ids,
+                log_ids           = [int(log_row["id"])],
+                source_action     = str(log_row["action"]),
+                item_type         = log_row["item_type"],
+                item_id           = item_id,
+                restored_item_ids = [item_id],
             )
-
-        for restored_id in item_ids:
-            self.cache_invalidate(restored_id)
+        self.cache_invalidate(item_id)
         self.cache_invalidate(f"items|{owner_id}")
-        return affected
 
     def _rebase_previous_item_edit(
         self,
@@ -2891,49 +2649,16 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         range_end     = TimezoneHelper.parse(end_date, user_timezone)
         if range_end < range_start:
             raise ValueError("event range end must not precede start")
-
-        # ISO 文本可能混合无偏移和带偏移值，字典序不等于绝对时间，因此 SQL 只用放宽后的
-        # 日期前缀缩小候选集；最终重叠判定仍在 Python 完成。
-        start_day = range_start.date()
-        end_day = range_end.date()
-        minimum_expanded_day = date.min + _DATE_PREFIX_SLACK
-        maximum_expanded_day = date.max - _DATE_PREFIX_SLACK
-        lower_day = date.min if start_day < minimum_expanded_day else start_day - _DATE_PREFIX_SLACK
-        upper_day = date.max if end_day > maximum_expanded_day else end_day + _DATE_PREFIX_SLACK
-        lower_date = lower_day.isoformat()
-        upper_date = upper_day.isoformat()
-        conn = self.get_connection()
-        rows = conn.execute(
+        rows = self.get_connection().execute(
             f"""
-            SELECT * FROM items WHERE owner_id = ? AND type = '{ItemType.EVENT.value}' AND deleted = 0
-            AND (event_role IS NULL OR event_role IN {EVENT_ROLES_SQL})
-            AND start_time IS NOT NULL AND substr(start_time, 1, 10) <= ?
-            AND (
-                (end_time IS NOT NULL AND end_time != '' AND substr(end_time, 1, 10) >= ?)
-                OR ((end_time IS NULL OR end_time = '') AND substr(start_time, 1, 10) >= ?)
-            )
+            SELECT * FROM items
+            WHERE owner_id = ? AND type = '{ItemType.EVENT.value}' AND deleted = 0
+              AND start_time <= ? AND COALESCE(end_time, start_time) >= ?
+            ORDER BY start_time
             """,
-            (user_id, upper_date, lower_date, lower_date),
-        ).fetchall()
-
-        matches: list[tuple[datetime, EventItem]] = []
-        for row in rows:
-            item = self._row_to_item(row)
-            if not isinstance(item, EventItem) or not item.start_time:
-                continue
-            try:
-                event_start = TimezoneHelper.parse(item.start_time, user_timezone)
-                event_end   = (
-                    TimezoneHelper.parse(item.end_time, user_timezone)
-                    if item.end_time
-                    else event_start
-                )
-            except (TypeError, ValueError):
-                continue
-            if event_start <= range_end and event_end >= range_start:
-                matches.append((event_start, item))
-        matches.sort(key=lambda pair: pair[0])
-        return [item for _start, item in matches]
+            (user_id, _utc_bound(range_end), _utc_bound(range_start)),
+        )
+        return [item for row in rows if isinstance((item := self._row_to_item(row)), EventItem)]
 
     def get_briefing_items(
         self, user_id: str, today_iso: str, tomorrow_iso: str
@@ -2954,78 +2679,29 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         if tomorrow_start <= today_start:
             raise ValueError("briefing end must be after start")
 
-        # 与 get_events_for_range 共用“日期前缀粗筛 + Python 真实时刻判定”。
         events = self.get_events_for_range(
             user_id,
             today_start.isoformat(),
             (tomorrow_start - timedelta(microseconds=1)).isoformat(),
         )
-
-        today_date = today_start.date().isoformat()
-        lower_date = (today_start - _DATE_PREFIX_SLACK).date().isoformat()
-        upper_date = (tomorrow_start + _DATE_PREFIX_SLACK).date().isoformat()
-        cursor     = self.get_connection().cursor()
-        rows       = cursor.execute(
-            f"""
-            SELECT * FROM items
-            WHERE owner_id = ? AND type = '{ItemType.TASK.value}' AND deleted = 0
-              AND status = 'open'
-              AND (
-                plan_date = ?
-                OR (
-                  deadline_at IS NOT NULL AND deadline_at != ''
-                  AND substr(deadline_at, 1, 10) BETWEEN ? AND ?
-                )
-              )
-            """,
-            (user_id, today_date, lower_date, upper_date),
-        ).fetchall()
-
-        task_matches: list[tuple[int, datetime, str, TaskItem]] = []
-        for row in rows:
-            item = self._row_to_item(row)
-            if not isinstance(item, TaskItem):
-                continue
-            deadline: datetime | None = None
-            if item.deadline_at:
-                try:
-                    deadline = TimezoneHelper.parse(item.deadline_at, user_timezone)
-                except (TypeError, ValueError):
-                    pass
-            if item.plan_date != today_date and not (
-                deadline is not None and today_start <= deadline < tomorrow_start
-            ):
-                continue
-            priority  = item.priority if isinstance(item.priority, int) else 3
-            sort_time = deadline or tomorrow_start
-            task_matches.append((priority, sort_time, item.created_at, item))
-        task_matches.sort(key=lambda match: match[:3])
-        tasks = [match[3] for match in task_matches[:10]]
-
-        # 截止时间也按真实时刻比较；前缀只负责排除肯定在未来的候选。
-        overdue_rows = cursor.execute(
-            f"""
-            SELECT * FROM items
-            WHERE owner_id = ? AND type = '{ItemType.TASK.value}' AND deleted = 0
-              AND status = 'open' AND deadline_at IS NOT NULL AND deadline_at != ''
-              AND substr(deadline_at, 1, 10) <= ?
-            """,
-            (user_id, upper_date),
-        ).fetchall()
-        overdue_matches: list[tuple[datetime, TaskItem]] = []
-        for row in overdue_rows:
-            item = self._row_to_item(row)
-            if not isinstance(item, TaskItem) or not item.deadline_at:
-                continue
-            try:
-                deadline = TimezoneHelper.parse(item.deadline_at, user_timezone)
-            except (TypeError, ValueError):
-                continue
-            if deadline < today_start:
-                overdue_matches.append((deadline, item))
-        overdue_matches.sort(key=lambda match: match[0])
-        overdue_tasks = [match[1] for match in overdue_matches[:10]]
-
+        open_tasks = (
+            f"SELECT * FROM items WHERE owner_id = ? AND type = '{ItemType.TASK.value}' "
+            "AND deleted = 0 AND status = 'open'"
+        )
+        today, tomorrow = _utc_bound(today_start), _utc_bound(tomorrow_start)
+        conn      = self.get_connection()
+        task_rows = conn.execute(
+            f"""{open_tasks} AND (plan_date = ? OR (deadline_at >= ? AND deadline_at < ?))
+            ORDER BY priority, COALESCE(deadline_at, ?), created_at LIMIT 10""",
+            (user_id, today_start.date().isoformat(), today, tomorrow, tomorrow),
+        )
+        overdue_rows = conn.execute(
+            f"{open_tasks} AND deadline_at < ? ORDER BY deadline_at LIMIT 10", (user_id, today)
+        )
+        tasks, overdue_tasks = (
+            [item for row in rows if isinstance((item := self._row_to_item(row)), TaskItem)]
+            for rows in (task_rows, overdue_rows)
+        )
         return events, tasks, overdue_tasks
 
     def has_diary_for_date(self, user_id: str, diary_date: str) -> bool:
@@ -3106,13 +2782,12 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             "daily_report_time": PendoConfig.DEFAULT_DAILY_REPORT_TIME,
             "diary_remind_time": PendoConfig.DEFAULT_DIARY_REMIND_TIME,
             "default_category" : PendoConfig.DEFAULT_CATEGORY,
-            "settings_json"    : normalize_settings_json({}),
+            "settings_json"    : dict(DEFAULT_SETTINGS_JSON),
         }
 
     def _hydrate_user_settings_row(self, settings: dict[str, Any]) -> dict[str, Any]:
-        settings["settings_json"] = normalize_settings_json(
-            self._parse_operation_details(settings.get("settings_json"))
-        )
+        stored                    = json.loads(settings["settings_json"] or "{}")
+        settings["settings_json"] = {**DEFAULT_SETTINGS_JSON, **stored}
         return settings
 
     def update_user_settings(self, user_id: str, settings: dict[str, Any]) -> None:
@@ -3128,11 +2803,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 if row
                 else self._default_user_settings(user_id)
             )
-            merged           = {**current, **settings}
-            timezone_changed = "timezone" in settings and merged.get("timezone") != current.get(
-                "timezone"
-            )
-            custom_patch = normalize_settings_json(settings.get("settings_json", {}), partial=True)
+            merged       = {**current, **settings}
+            custom_patch = normalize_settings_patch(settings.get("settings_json", {}))
             cursor.execute(
                 """
                 INSERT INTO user_settings
@@ -3152,39 +2824,16 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 """,
                 (
                     user_id,
-                    merged.get("timezone", PendoConfig.DEFAULT_TIMEZONE),
-                    merged.get("quiet_hours_start", PendoConfig.DEFAULT_QUIET_HOURS_START),
-                    merged.get("quiet_hours_end", PendoConfig.DEFAULT_QUIET_HOURS_END),
-                    merged.get("daily_report_time", PendoConfig.DEFAULT_DAILY_REPORT_TIME),
-                    merged.get("diary_remind_time", PendoConfig.DEFAULT_DIARY_REMIND_TIME),
-                    merged.get("default_category", PendoConfig.DEFAULT_CATEGORY),
+                    merged["timezone"],
+                    merged["quiet_hours_start"],
+                    merged["quiet_hours_end"],
+                    merged["daily_report_time"],
+                    merged["diary_remind_time"],
+                    merged["default_category"],
                     json.dumps(custom_patch, ensure_ascii=False),
                     utc_now_iso(),
                 ),
             )
-            if timezone_changed:
-                reminder_rows = cursor.execute(
-                    """
-                    SELECT id, remind_times
-                    FROM items
-                    WHERE owner_id = ? AND deleted = 0 AND type IN ('event', 'task')
-                      AND remind_times IS NOT NULL AND remind_times != '[]'
-                    """,
-                    (user_id,),
-                ).fetchall()
-                timezone_name = str(merged.get("timezone") or PendoConfig.DEFAULT_TIMEZONE)
-                for reminder_row in reminder_rows:
-                    decoded_remind_times = self._decode_json_field(
-                        "remind_times", reminder_row["remind_times"]
-                    )
-                    remind_times = (
-                        [value for value in decoded_remind_times if isinstance(value, str)]
-                        if isinstance(decoded_remind_times, list)
-                        else []
-                    )
-                    self._sync_reminder_logs(
-                        cursor, str(reminder_row["id"]), remind_times, timezone_name=timezone_name
-                    )
 
         self.cache_invalidate(self._cache_key("settings", user_id))
 
@@ -3322,16 +2971,11 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         return results
 
     def has_imported_bundle(self, owner_id: str, bundle_id: str) -> bool:
-        """检查某个 bundle_id 是否已被成功导入过。
-
-        ``imported_bundles`` 建表之前的导入只在 ``transfer_logs`` 里有记录，所以两处都要查。
-        """
+        """检查某个 bundle_id 是否已被成功导入过。"""
         row = (
             self.get_connection()
             .execute(
-                """SELECT 1 FROM imported_bundles WHERE owner_id = ?1 AND bundle_id = ?2
-               UNION ALL SELECT 1 FROM transfer_logs
-               WHERE owner_id = ?1 AND bundle_id = ?2 AND action = 'import' LIMIT 1""",
+                "SELECT 1 FROM imported_bundles WHERE owner_id = ? AND bundle_id = ?",
                 (owner_id, bundle_id),
             )
             .fetchone()
@@ -3409,11 +3053,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     def _decode_json_field(self, field: str, raw_value: Any) -> list[Any] | dict[str, Any]:
         """解码一个 JSON 字段，并按模型声明的容器类型安全降级。"""
         default: list[Any] | dict[str, Any] = [] if field in self._JSON_LIST_FIELDS else {}
-        if raw_value in (None, ""):
-            return default
         try:
-            decoded = json.loads(raw_value) if isinstance(raw_value, str) else raw_value
-        except (json.JSONDecodeError, TypeError, ValueError):
+            decoded = json.loads(raw_value or "null")
+        except (TypeError, ValueError):
             return default
         if field in self._JSON_LIST_FIELDS and isinstance(decoded, list):
             return decoded
@@ -3422,44 +3064,23 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         return default
 
     def _row_to_item(self, row: sqlite3.Row) -> Item | None:
-        """把数据库行解码成对应的条目 dataclass；损坏行记录告警并跳过。"""
-        data = dict(row)
-
-        if isinstance(data.get("type"), str):
-            try:
-                data["type"] = ItemType(data["type"])
-            except (TypeError, ValueError):
-                log.warning(LogEvent("row.unknown_item_type"))
-                return None
-
-        for field in self._JSON_FIELDS:
-            data[field] = self._decode_json_field(field, data.get(field))
-
-        if data.get("notes") is None:
-            data["notes"] = ""
-
-        data["deleted"]     = bool(data.get("deleted"))
-        data["is_favorite"] = normalize_bool_flag(data.get("is_favorite", False))
-
-        item_type = data.get("type")
-        if not isinstance(item_type, ItemType):
-            return None
-        if item_type is ItemType.TASK:
-            raw_status = data.get("status") or TaskStatus.OPEN.value
-            try:
-                data["status"] = TaskStatus(raw_status)
-            except (TypeError, ValueError):
-                log.warning(LogEvent("row.unknown_task_status"))
-                return None
-
-        item_class    = ITEM_TYPE_CLASS_MAP.get(item_type, Item)
-        valid_fields  = {field.name for field in item_class.__dataclass_fields__.values()}
-        filtered_data = {key: value for key, value in data.items() if key in valid_fields}
+        """把数据库行解码成对应的条目 dataclass，空列取字段默认值；损坏行记录告警并跳过。"""
+        data = {key: value for key, value in dict(row).items() if value is not None}
         try:
-            return item_class(**filtered_data)
-        except (TypeError, ValueError):
-            log.warning(LogEvent("row.invalid", item_type=item_type.value))
+            item_type = ItemType(data["type"])
+            if "status" in data:
+                data["status"] = TaskStatus(data["status"])
+        except ValueError:
+            log.warning(LogEvent("row.unknown_type_or_status"))
             return None
+        data["type"] = item_type
+        for field in self._JSON_FIELDS & data.keys():
+            data[field] = self._decode_json_field(field, data[field])
+        data["deleted"]     = bool(data.get("deleted"))
+        data["is_favorite"] = bool(data.get("is_favorite"))
+        item_class          = ITEM_TYPE_CLASS_MAP[item_type]
+        fields              = item_class.__dataclass_fields__
+        return item_class(**{key: value for key, value in data.items() if key in fields})
 
     def _refresh_fts(self, item_id: str, conn: sqlite3.Connection | None = None) -> None:
         """从数据库当前行刷新 FTS 索引（用于 update/undo 等场景）"""

@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 
+from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
 from core.shared.log import LogEvent
 
@@ -15,8 +16,7 @@ from ..core.exceptions import (
     ItemNotFoundException,
     ItemVersionConflictException,
 )
-from ..models.item import Item, ItemType, get_item_type_value
-from .identifiers import public_id
+from ..models.item import DiaryItem, Item, ItemType
 
 if TYPE_CHECKING:
     from ..services.db import Database
@@ -52,47 +52,21 @@ def detach_database_singleton() -> Database | None:
     return database
 
 
-def resolve_database_path(context: Any) -> Path:
+def resolve_database_path(context: PluginContextProtocol) -> Path:
     """从 Core 分配的插件数据目录取得数据库路径。"""
 
-    from ..config import PendoConfig
-
-    raw_data_dir = getattr(context, "data_dir", None)
-    if raw_data_dir is None:
-        raise RuntimeError("Pendo requires context.data_dir")
-    try:
-        data_dir = Path(raw_data_dir)
-    except TypeError as exc:
-        raise RuntimeError("Pendo context.data_dir must be path-like") from exc
-    data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return data_dir / PendoConfig.DB_FILENAME
+    context.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return context.data_dir / PendoConfig.DB_FILENAME
 
 
-def get_database(context: Any) -> Database:
+def get_database(context: PluginContextProtocol) -> Database:
     """返回进程内唯一数据库实例，首次访问时按插件数据目录创建。"""
     global _db_singleton
     from ..services.db import Database
 
     if _db_singleton is None:
-        db_path       = resolve_database_path(context)
-        _db_singleton = Database(str(db_path))
+        _db_singleton = Database(str(resolve_database_path(context)))
     return _db_singleton
-
-
-async def get_user_settings_bundle_map(
-    user_ids: list[str], db: Database
-) -> dict[str, dict[str, Any]]:
-    """批量读取定时任务需要的原始设置和自定义设置。"""
-    from .settings_utils import parse_custom_settings
-
-    if not user_ids:
-        return {}
-
-    settings_map = await run_sync(db.get_user_settings_batch, user_ids)
-    return {
-        user_id: {"settings": settings, "custom_settings": parse_custom_settings(settings)}
-        for user_id, settings in settings_map.items()
-    }
 
 
 class DbOpsMixin:
@@ -129,16 +103,15 @@ class DbOpsMixin:
     async def _db_update_item(
         self,
         item_id: str,
-        updates: dict[str, Any] | Item,
-        owner_id: str | None = None,
+        updates: dict[str, Any],
+        owner_id: str,
         *,
         expected_version: int,
         operation_log: dict[str, Any] | None = None,
         touch: bool                          = True,
     ) -> None:
-        """更新条目；给了 ``owner_id`` 时先把短标识解析成完整主键。"""
-        if owner_id:
-            item_id = await self._db_resolve_item_id(item_id, owner_id)
+        """把短标识解析成完整主键后更新条目；版本对不上时抛出冲突。"""
+        item_id = await self._db_resolve_item_id(item_id, owner_id)
         updated = await run_sync(
             self.db.update_item,
             item_id,
@@ -168,30 +141,17 @@ class DbOpsMixin:
         return cls._ITEM_TYPE_LABELS.get(item_type, "其他条目")
 
     @staticmethod
-    def _build_view_hint_for_item(item: Any) -> str:
-        item_id = public_id(getattr(item, "id", ""))
-        item_type = get_item_type_value(getattr(item, "type", None), default="item")
-
-        if item_type == ItemType.DIARY.value:
-            diary_date = getattr(item, "diary_date", None)
-            if diary_date:
-                return f"/pendo diary view {item_id} 或 /pendo diary view {diary_date}"
-            return f"/pendo diary view {item_id}"
-
-        commands = {
-            ItemType.EVENT.value : f"/pendo event view {item_id}",
-            ItemType.TASK.value  : f"/pendo todo view {item_id}",
-            ItemType.NOTE.value  : f"/pendo note view {item_id}",
-            ItemType.LEDGER.value: f"/pendo ledger view {item_id}",
-        }
-        return commands.get(item_type, f"/pendo search {item_id}")
+    def _build_view_hint_for_item(item: Item) -> str:
+        if isinstance(item, DiaryItem) and item.diary_date:
+            return f"/pendo diary view {item.display_id} 或 /pendo diary view {item.diary_date}"
+        command = "todo" if item.type is ItemType.TASK else item.type.value
+        return f"/pendo {command} view {item.display_id}"
 
     @classmethod
     def _build_wrong_type_message(
-        cls, query_id: str, expected_label: str, item: Any
+        cls, query_id: str, expected_label: str, item: Item
     ) -> dict[str, Any]:
-        item_type = get_item_type_value(getattr(item, "type", None), default="item")
-        type_label = cls._item_type_label(item_type)
+        type_label = cls._item_type_label(item.type.value)
         command    = cls._build_view_hint_for_item(item)
         return {
             "status" : "success",
@@ -203,24 +163,22 @@ class DbOpsMixin:
     ) -> TItem | dict[str, Any]:
         """验证归属、删除状态和条目类型，类型不符时给出实际条目的查看命令。"""
         item = await self._db_get_and_check(item_id, owner_id)
-        if get_item_type_value(item.type) != expected.type.value:
+        if not isinstance(item, expected):
             return self._build_wrong_type_message(
                 item_id, self._item_type_label(expected.type.value), item
             )
-        return cast(TItem, item)
+        return item
 
     async def _db_update_with_log(
         self,
         item_id: str,
-        updates: dict[str, Any] | Item,
+        updates: dict[str, Any],
         owner_id: str,
         action: str,
         expected_version: int,
-        details: dict[str, Any] | None = None,
     ) -> None:
         """在同一事务写入版本化变更和可撤销的编辑快照。"""
         # 旧值和版本由 Database.update_item 在实际写事务中从同一行读取。
-        values = updates.to_dict() if isinstance(updates, Item) else dict(updates)
         await self._db_update_item(
             item_id,
             updates,
@@ -229,8 +187,8 @@ class DbOpsMixin:
             operation_log    = {
                 "user_id"  : owner_id,
                 "action"   : action,
-                "item_type": get_item_type_value(values.get("type"), default="unknown"),
-                "details"  : {**(details or {}), "updates": values},
+                "item_type": updates.get("type", "unknown"),
+                "details"  : {"updates": updates},
             },
         )
         log.info(LogEvent("item.updated", user_id=owner_id, item_id=item_id, action=action))
@@ -278,32 +236,19 @@ class DbOpsMixin:
             "message": f"🗑️ 已删除分类 {category} 下的 {count} 个{label}\n\n{PendoConfig.UNDO_HINT}",
         }
 
-    async def _db_create_with_log(
-        self,
-        item_data: dict[str, Any] | Item,
-        owner_id: str,
-        action: str           = "create",
-        custom_id: str | None = None,
-    ) -> str:
+    async def _db_create_with_log(self, item: Item, owner_id: str, action: str = "create") -> str:
         """在同一事务创建条目并审计其初始字段。"""
-        # 处理 item_data 可能是 Item 对象的情况
-        if isinstance(item_data, Item):
-            log_data = item_data.to_dict()
-        else:
-            log_data = dict(item_data)
-
-        item_type = get_item_type_value(log_data.get("type"), default="unknown")
-        item_id = cast(
+        item_type = item.type.value
+        item_id   = cast(
             str,
             await run_sync(
                 self.db.insert_item,
-                item_data,
-                custom_id,
+                item,
                 operation_log={
                     "user_id"  : owner_id,
                     "action"   : action,
                     "item_type": item_type,
-                    "details"  : {"item_data": log_data},
+                    "details"  : {"item_data": item.to_dict()},
                 },
             ),
         )

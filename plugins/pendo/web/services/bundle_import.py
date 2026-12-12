@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from ...config import PendoConfig
 from ...utils.time_utils import is_valid_timezone, normalize_datetime_for_storage
 from ...utils.validators import (
+    EVENT_COLLECTION_KINDS,
     MAX_LONG_TEXT_CHARS,
     normalize_bool_flag,
     normalize_item_fields,
@@ -48,37 +49,7 @@ _COLLECTION_DATETIME_FIELDS: Final = (
     "start_time",
     "end_time",
 )
-_COLLECTION_KINDS       : Final = frozenset({"multi_node", "recurring"})
 _COLLECTION_VISIBILITIES: Final = frozenset({"private", "group_scope"})
-_DEFAULT_SOURCE_ZONE    : Final = ZoneInfo(PendoConfig.DEFAULT_TIMEZONE)
-
-
-def _normalization_context(
-    source_zone: ZoneInfo | None, now: datetime | None
-) -> tuple[ZoneInfo, str]:
-    """解析来源时区，并生成一次性的 UTC 秒级导入时间戳。"""
-
-    zone    = source_zone if source_zone is not None else _DEFAULT_SOURCE_ZONE
-    current = now if now is not None else datetime.now(UTC)
-    try:
-        offset = current.utcoffset()
-    except (OverflowError, ValueError) as exc:
-        raise ValueError("import clock is invalid") from exc
-    if offset is None:
-        raise ValueError("import clock must be timezone-aware")
-    try:
-        timestamp = current.astimezone(UTC).isoformat(timespec="seconds")
-    except (OverflowError, ValueError) as exc:
-        raise ValueError("import clock is outside the supported range") from exc
-    return zone, timestamp
-
-
-def _localize_source_datetime(value: object, field_name: str, source_zone: ZoneInfo) -> str | None:
-    """把来源时区中的 ISO 时间转换为 UTC。"""
-
-    if value is None or value == "":
-        return value
-    return normalize_datetime_for_storage(value, field_name, source_zone)
 
 
 def _normalize_source_datetimes(
@@ -88,8 +59,8 @@ def _normalize_source_datetimes(
 
     normalized = dict(payload)
     for field_name in fields:
-        if field_name in normalized:
-            normalized[field_name] = _localize_source_datetime(
+        if normalized.get(field_name) not in (None, ""):
+            normalized[field_name] = normalize_datetime_for_storage(
                 normalized[field_name], field_name, source_zone
             )
     if "remind_times" in normalized:
@@ -105,20 +76,19 @@ def _normalize_source_datetimes(
 
 
 def normalize_import_payload(
-    payload: dict[str, Any], *, source_zone: ZoneInfo | None = None, now: datetime | None = None
+    payload: dict[str, Any], *, source_zone: ZoneInfo, now: datetime
 ) -> dict[str, Any]:
     """规范普通条目，统一来源时间、业务字段和不可信任的存储元数据。"""
 
-    zone, default_timestamp = _normalization_context(source_zone, now)
-    item_type = str(payload.get("type") or "").strip()
-    base      = _normalize_source_datetimes(payload, _ITEM_DATETIME_FIELDS, zone)
+    default_timestamp = now.isoformat(timespec="seconds")
+    item_type = payload["type"]
+    base      = _normalize_source_datetimes(payload, _ITEM_DATETIME_FIELDS, source_zone)
     base.pop("_bundle_line", None)
     base.pop("version", None)
-    base["type"]       = item_type
     base["created_at"] = base.get("created_at") or default_timestamp
     base["updated_at"] = base.get("updated_at") or base["created_at"]
     if item_type == "event" and not base.get("timezone"):
-        base["timezone"] = zone.key
+        base["timezone"] = source_zone.key
     if item_type == "task" and base.get("status") == "done":
         base["completed_at"] = base.get("completed_at") or default_timestamp
     if item_type == "task" and base.get("status") == "cancelled":
@@ -135,14 +105,14 @@ def normalize_import_payload(
 
 
 def normalize_import_event_collection(
-    payload: dict[str, Any], *, source_zone: ZoneInfo | None = None, now: datetime | None = None
+    payload: dict[str, Any], *, source_zone: ZoneInfo, now: datetime
 ) -> dict[str, Any]:
     """规范日程集合头，并拒绝无法安全写入集合表的字段形状。"""
 
-    zone, default_timestamp = _normalization_context(source_zone, now)
-    normalized = _normalize_source_datetimes(payload, _COLLECTION_DATETIME_FIELDS, zone)
+    default_timestamp = now.isoformat(timespec="seconds")
+    normalized = _normalize_source_datetimes(payload, _COLLECTION_DATETIME_FIELDS, source_zone)
     kind       = str(normalized.get("kind") or "").strip()
-    if kind not in _COLLECTION_KINDS:
+    if kind not in EVENT_COLLECTION_KINDS:
         raise ValueError("Invalid event collection kind")
     title = str(normalized.get("title") or "").strip()
     if not title:
@@ -171,7 +141,7 @@ def normalize_import_event_collection(
         raise ValueError("Invalid event collection visibility")
     normalized["visibility"] = visibility
 
-    timezone_name = sanitize_text(str(normalized.get("timezone") or zone.key), 80)
+    timezone_name = sanitize_text(str(normalized.get("timezone") or source_zone.key), 80)
     if not is_valid_timezone(timezone_name):
         raise ValueError("Invalid event collection timezone")
     normalized["timezone"]       = timezone_name

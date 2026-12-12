@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -11,7 +10,7 @@ from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
 from ..core.types import CommandMessage
-from ..models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem, get_item_type_value
+from ..models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
 from ..utils.currency import currency_label
 from ..utils.formatters import (
     PRIORITY_ICONS,
@@ -20,14 +19,12 @@ from ..utils.formatters import (
     UNSAFE_CONTROL_RE,
     ItemFormatter,
     collection_node_title,
-    ledger_amount_yuan,
     single_line_text,
 )
 from ..utils.identifiers import public_id
 from ..utils.time_utils import (
     TimezoneHelper,
     get_user_local_wall_time,
-    parse_remind_times,
     parse_search_date_range,
 )
 from ..utils.validators import (
@@ -40,6 +37,7 @@ from ..utils.validators import (
     TASK_STATUSES,
     sanitize_search_keyword,
     shell_tokens,
+    split_named_tokens,
     validate_tag,
 )
 
@@ -55,11 +53,17 @@ _SEARCH_RESULT_LIMIT   : Final = 15
 _SEARCH_INPUT_MAX_CHARS: Final = 2_000
 _SEARCH_QUERY_MAX_CHARS: Final = 100
 _SEARCH_TITLE_MAX_CHARS: Final = 60
-_FILTER_TOKEN_RE       : Final = re.compile(
-    r"^(type|status|category|transaction_type|account|merchant|tag|tags|range)[=:](.*)$",
-    re.IGNORECASE,
-)
-_FILTER_KEY_ALIASES: Final = {"account": "account_name", "tag": "tags"}
+_FILTER_KEY_ALIASES    : Final = {
+    "type"            : "type",
+    "status"          : "status",
+    "category"        : "category",
+    "transaction_type": "transaction_type",
+    "account"         : "account_name",
+    "merchant"        : "merchant",
+    "tag"             : "tags",
+    "tags"            : "tags",
+    "range"           : "range",
+}
 _LEDGER_FILTER_KEYS: Final = frozenset({"transaction_type", "account_name", "merchant"})
 _DATE_FIELD_BY_TYPE: Final = {
     "event" : "start_time",
@@ -124,45 +128,26 @@ class SearchHandler:
         return {"status": "success", "message": message}
 
     @staticmethod
-    def _parse_filter_token(token: str) -> tuple[str, str] | None:
-        """识别一个筛选 token；普通关键词返回 ``None``。"""
-        if token.startswith("#"):
-            tag_match = TAG_TOKEN_RE.fullmatch(token)
-            if not tag_match:
-                raise ValueError(f"无效标签: {token}")
-            return "tags", tag_match.group(1)
-
-        filter_match = _FILTER_TOKEN_RE.fullmatch(token)
-        if not filter_match:
-            return None
-        raw_key, raw_value = filter_match.groups()
-        key   = _FILTER_KEY_ALIASES.get(raw_key.casefold(), raw_key.casefold())
-        value = raw_value.strip()
-        if not value:
-            raise ValueError(f"{raw_key} 筛选值不能为空")
-        return key, value
-
-    @classmethod
-    def _tokenize_search_args(cls, args: str) -> tuple[list[str], dict[str, str]]:
+    def _tokenize_search_args(args: str) -> tuple[list[str], dict[str, str]]:
         """一次分词，分离关键词与筛选条件，并拒绝重复条件。"""
         if len(args) > _SEARCH_INPUT_MAX_CHARS:
             raise ValueError(f"搜索参数不能超过 {_SEARCH_INPUT_MAX_CHARS} 字")
         if UNSAFE_CONTROL_RE.search(args):
             raise ValueError("搜索参数包含不允许的控制字符")
-        tokens = shell_tokens(args, "搜索参数")
-
-        query_tokens: list[str]      = []
-        raw_filters : dict[str, str] = {}
-        for token in tokens:
-            parsed = cls._parse_filter_token(token)
-            if parsed is None:
-                query_tokens.append(token)
+        words, raw_filters = split_named_tokens(
+            shell_tokens(args, "搜索参数"), _FILTER_KEY_ALIASES, separators=":="
+        )
+        query_words: list[str] = []
+        for word in words:
+            if not word.startswith("#"):
+                query_words.append(word)
                 continue
-            key, value = parsed
-            if key in raw_filters:
-                raise ValueError(f"筛选条件不能重复: {key}")
-            raw_filters[key] = value
-        return query_tokens, raw_filters
+            if not TAG_TOKEN_RE.fullmatch(word):
+                raise ValueError(f"无效标签: {word}")
+            if "tags" in raw_filters:
+                raise ValueError(f"参数不能重复: {word}")
+            raw_filters["tags"] = word[1:]
+        return query_words, raw_filters
 
     @staticmethod
     def _infer_filter_type(raw_filters: dict[str, str]) -> str | None:
@@ -260,22 +245,17 @@ class SearchHandler:
         self, user_id: str, results: list[SearchItem]
     ) -> dict[str, str]:
         """批量读取当前页日程集合标题，避免在格式化循环中阻塞事件循环。"""
-        collection_ids = list(
-            dict.fromkeys(
+        collections = await run_sync(
+            self.db.get_event_collections_by_ids,
+            user_id,
+            [
                 item.event_collection_id
                 for item in results
                 if isinstance(item, EventItem) and item.event_collection_id
-            )
-        )
-        if not collection_ids:
-            return {}
-        collections = cast(
-            dict[str, dict[str, Any]],
-            await run_sync(self.db.get_event_collections_by_ids, user_id, collection_ids),
+            ],
         )
         return {
-            collection_id: str(collection.get("title") or "无标题")
-            for collection_id, collection in collections.items()
+            collection_id: collection["title"] for collection_id, collection in collections.items()
         }
 
     def _format_search_results(
@@ -290,8 +270,7 @@ class SearchHandler:
         """按固定类型顺序展示当前页（``results`` 非空），并保留数据库返回的精确总数。"""
         grouped: dict[str, list[SearchItem]] = defaultdict(list)
         for item in results:
-            item_type = get_item_type_value(item.type, default=str(item.type))
-            grouped[item_type].append(item)
+            grouped[item.type.value].append(item)
 
         parts: list[str] = ["🔎 搜索结果", f"关键词: {query}", f"命中: {total} 条"]
         filter_parts     = self._format_filter_summary(filters)
@@ -299,16 +278,11 @@ class SearchHandler:
             parts.append(f"筛选: {filter_parts}")
         parts.extend(("━━━━━━━━━━━━━━━━━━", ""))
 
-        ordered_types: list[str] = [
-            item_type for item_type in _SEARCH_TYPE_ORDER if item_type in grouped
-        ]
-        ordered_types.extend(sorted(set(grouped).difference(_SEARCH_TYPE_ORDER)))
-        single_type = len(grouped) == 1
+        ordered_types = [item_type for item_type in _SEARCH_TYPE_ORDER if item_type in grouped]
         for item_type in ordered_types:
             items = grouped[item_type]
-            if not single_type:
-                type_name = TYPE_NAMES.get(item_type, item_type)
-                parts.append(f"【{type_name}】本页 {len(items)} 条")
+            if len(grouped) > 1:
+                parts.append(f"【{TYPE_NAMES[item_type]}】本页 {len(items)} 条")
             for item in items:
                 collection_id    = item.event_collection_id if isinstance(item, EventItem) else None
                 collection_title = collection_titles.get(collection_id or "")
@@ -323,13 +297,8 @@ class SearchHandler:
         if remaining > 0:
             parts.append(f"...还有 {remaining} 条结果，请添加筛选条件缩小范围")
 
-        hints = [
-            _TYPE_ACTION_HINTS[item_type]
-            for item_type in _SEARCH_TYPE_ORDER
-            if item_type in grouped
-        ]
-        if hints:
-            parts.extend(("", f"💡 操作: {' | '.join(hints)}"))
+        hints = " | ".join(_TYPE_ACTION_HINTS[item_type] for item_type in ordered_types)
+        parts.extend(("", f"💡 操作: {hints}"))
 
         return "\n".join(parts)
 
@@ -344,12 +313,11 @@ class SearchHandler:
 
     @staticmethod
     def _format_item_heading(item: SearchItem, title: str) -> str:
-        item_type = get_item_type_value(item.type, default=str(item.type))
-        icon      = ItemFormatter.format_type_icon(item_type)
+        icon      = ItemFormatter.format_type_icon(item.type.value)
         main_line = f"• {icon} {title}"
         if isinstance(item, LedgerItem):
             sign = _TRANSACTION_SIGNS.get(item.transaction_type, "-")
-            main_line += f"  {sign}{currency_label(item.currency)}{ledger_amount_yuan(item):.2f}"
+            main_line += f"  {sign}{currency_label(item.currency)}{item.amount_cents / 100:.2f}"
         elif isinstance(item, TaskItem):
             main_line += f" {ItemFormatter.format_status_icon(item.status.value)}"
             if item.priority <= 2:
@@ -390,9 +358,7 @@ class SearchHandler:
         else:
             details.extend(self._common_detail_parts(item))
         if isinstance(item, EventItem) and item.remind_times:
-            remind_times = parse_remind_times(item.remind_times)
-            if remind_times:
-                details.append(f"🔔{len(remind_times)}个提醒")
+            details.append(f"🔔{len(item.remind_times)}个提醒")
         if (
             isinstance(item, EventItem)
             and item.event_collection_kind == "recurring"

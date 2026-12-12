@@ -25,7 +25,7 @@ _web_person: WebPersonService | None = None
 
 
 def set_db(db: Database) -> None:
-    """设置 Web 依赖和遗留同步工具共用的数据库实例。"""
+    """设置 Web 依赖和聊天命令共用的数据库实例。"""
     global _db_instance
     _db_instance = db
     set_database_singleton(db)

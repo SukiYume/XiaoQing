@@ -85,23 +85,12 @@ class AuthError(Exception):
 
 @dataclass(frozen=True)
 class WebSession:
-    """由服务端持久化、可按设备撤销的浏览器会话。"""
+    """由服务端持久化、可撤销的浏览器会话。"""
 
     session_id: str
     device_id : str
     owner_id  : str
     csrf_token: str
-    created_at: int
-    expires_at: int
-    demo      : bool = False
-
-
-@dataclass(frozen=True)
-class WebSessionInfo:
-    """不含浏览器 Bearer 凭据的会话设备记录。"""
-
-    device_id : str
-    owner_id  : str
     created_at: int
     expires_at: int
     demo      : bool = False
@@ -187,7 +176,7 @@ def create_web_session(
     demo: bool           = False,
     db: Database | None  = None,
 ) -> WebSession:
-    """创建含 CSRF 令牌、可跨重启并可按设备撤销的浏览器会话。"""
+    """创建含 CSRF 令牌、可跨重启并可撤销的浏览器会话。"""
 
     normalized_owner = _normalize_owner_id(owner_id)
     registry         = _resolve_auth_database(db)
@@ -236,18 +225,6 @@ def _session_from_row(session_id: str, row: Mapping[str, object]) -> WebSession:
     )
 
 
-def _session_info_from_row(row: Mapping[str, object]) -> WebSessionInfo:
-    """把会话行转换为不含 Bearer 凭据的设备列表项。"""
-
-    return WebSessionInfo(
-        device_id  = str(row["device_id"]),
-        owner_id   = str(row["owner_id"]),
-        created_at = cast(int, row["created_at"]),
-        expires_at = cast(int, row["expires_at"]),
-        demo       = bool(row["demo"]),
-    )
-
-
 def get_web_session(session_id: str | None, *, db: Database | None = None) -> WebSession:
     """读取未过期会话；缺失、撤销或过期均按认证失败处理。"""
 
@@ -269,30 +246,6 @@ def revoke_web_session(session_id: str | None, *, db: Database | None = None) ->
         return
     session_digest = _credential_digest(_WEB_SESSION_DIGEST_DOMAIN, session_id.strip())
     _resolve_auth_database(db).revoke_web_session(session_digest)
-
-
-def list_web_sessions(owner_id: str, *, db: Database | None = None) -> list[WebSessionInfo]:
-    """按最新优先列出用户的内部会话记录，供设备视图脱敏展示。"""
-
-    normalized_owner = _normalize_owner_id(owner_id)
-    now              = int(time.time())
-    rows = _resolve_auth_database(db).list_web_session_records(normalized_owner, now=now)
-    return [_session_info_from_row(row) for row in rows]
-
-
-def revoke_web_session_device(owner_id: str, device_id: str, *, db: Database | None = None) -> bool:
-    """按非秘密设备标识撤销用户自己的一个会话。"""
-
-    normalized_owner  = _normalize_owner_id(owner_id)
-    normalized_device = str(device_id or "").strip()
-    if not normalized_device:
-        return False
-    now = int(time.time())
-    return bool(
-        _resolve_auth_database(db).revoke_web_session_device(
-            normalized_owner, normalized_device, now=now
-        )
-    )
 
 
 def _get_secret_key() -> str:

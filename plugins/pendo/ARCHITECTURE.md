@@ -62,7 +62,7 @@ flowchart TD
 1. `main.init()` 通过 `_apply_runtime_config()` 从 Core 读取一份完整的配置快照。快照中的设置来自同一版本，读取过程中不会混入新旧设置。
 2. `PendoConfig.configure()` 检查设置，通过后再一起更新。
 3. `PendoRuntimeService.open_database()` 打开 `context.data_dir/pendo.db`。
-4. `Database` 设置连接，并完成数据库结构升级（schema migration）。
+4. `Database` 设置连接，并创建缺少的表、索引和触发器。
 5. `PendoRuntimeService` 登记这个数据库，供当前插件使用。程序中只发布这一个共用的数据库实例（singleton）。
 6. `web_enabled` 为 `true` 时，启动 Web 线程。
 
@@ -188,9 +188,8 @@ Schema 是数据库的表结构。主要表如下：
 | `web_session_registry` | 浏览器会话的摘要、设备信息和有效期 |
 | `calendar_subscriptions` | 每个账户的私有日历订阅密钥摘要 |
 | `widget_token_registry` | Widget Token 的 ID、有效期和撤销状态 |
-| `schema_migrations` | 已经执行的数据库结构升级 |
 
-`services/db_schema.py` 创建基础表，并按版本增加新列。启动时，数据库结构变化和升级记录会在同一个事务中提交。失败时会一起撤销。
+`services/db_schema.py` 定义完整的表结构。启动时在一个事务中创建缺少的表、索引和触发器，失败时一起撤销。运行时只读写当前结构，旧版本的数据库先用[一次性迁移脚本](../../scripts/migrate_addresses.py)离线升级，步骤见[配置文档](../../docs/06-configuration.md)。
 
 ### 时间与金额
 
@@ -336,7 +335,7 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `e
 4. 服务端先在事务中使用 Code，再创建有效期为 7 天的随机 Session。每个 Code 只能使用一次。
 5. 浏览器收到 HttpOnly Cookie，网页脚本不能直接读取它。
 6. 后续请求根据 Session 的摘要查询 `web_session_registry`，确认是否仍然有效。
-7. 退出登录或撤销设备时，删除对应的登录记录。
+7. 退出登录时，删除对应的登录记录。
 
 ### Widget Token
 
@@ -418,6 +417,6 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 
 增加聊天命令时，在 `plugin.json` 声明路径、别名、用法和示例，在对应处理器实现业务。新增顶层模块还需登记到 `main.py` 的处理器映射。
 
-增加持久字段时，同步修改 `models/item.py`、`services/db_schema.py` 的旧库迁移、读写映射、搜索和 Bundle。验证旧库升级、写后读取、并发更新及导入导出。
+增加持久字段时，同步修改 `models/item.py`、`services/db_schema.py` 的表结构、读写映射、搜索和 Bundle，并在离线迁移脚本中给已有数据库补列。验证旧库升级、写后读取、并发更新及导入导出。
 
 Web 路由从 `web/deps.py` 读取登录身份和数据库。页面模块位于 `web/static/js/pages/`，样式在 `web/static/css/`，由 `index.html` 加载。页面验证覆盖授权、跨用户隔离和浏览器实际操作。[开发验证](README.md#开发验证)

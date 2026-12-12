@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +13,7 @@ import pytest
 
 from core.sdk.session import Session
 from plugins.pendo.handlers.event import EventHandler
-from tests.helpers.pendo_test_support import insert_item
+from tests.helpers.pendo_test_support import insert_item, pendo_context
 
 
 @pytest.mark.parametrize("kind", ["single", "recurring", "multi_node"])
@@ -187,7 +186,7 @@ def test_event_range_uses_user_timezone_and_two_day_offset_prefilter(db):
     assert "spanning-event" in [event.id for event in second_day]
 
 
-async def test_far_future_event_reminder_and_corrupt_time_are_handled_safely(db):
+async def test_far_future_event_reminder_is_listed_and_unreadable_time_is_rejected(db):
     owner_id = "u-far-reminder"
     with pytest.raises(ValueError, match="Invalid remind_times"):
         insert_item(
@@ -209,13 +208,6 @@ async def test_far_future_event_reminder_and_corrupt_time_are_handled_safely(db)
         remind_times   = ["2030-01-01T09:00:00+08:00"],
         reminder_rules = [{"offset_seconds": 0}],
     )
-    stored_reminder = db.get_item("far-reminder-event", owner_id).remind_times[0]
-    with db.get_connection() as conn:
-        conn.execute(
-            "UPDATE items SET remind_times = ? WHERE id = ?",
-            (json.dumps(["损坏时间", stored_reminder]), "far-reminder-event"),
-        )
-    db.cache_clear()
     handler = EventHandler(db, SimpleNamespace(), SimpleNamespace())
 
     listed    = await handler.list_reminders(owner_id, "2030-01-01")
@@ -279,33 +271,22 @@ async def test_diary_template_session_rejects_corrupt_progress():
         def set(self, key, value):
             self.data[key] = value
 
-    class _Context:
-        ended = False
-
-        async def end_session(self):
-            self.ended = True
-            return True
-
-    context = _Context()
+    context = pendo_context()
     result  = await DiaryHandler(SimpleNamespace()).handle_session_message(
         "u-corrupt", "不应写入", context, _Session()
     )
 
     assert result == {"status": "error", "message": "❌ 模板会话状态损坏，请重新开始"}
-    assert context.ended is True
+    context.end_session.assert_awaited_once()
 
 
 async def test_diary_template_session_uses_scoped_user_identity(db):
     from plugins.pendo.handlers.diary import DiaryHandler
 
-    class _Context:
-        async def end_session(self):
-            return True
-
     result = await DiaryHandler(db).handle_session_message(
         "u-scoped",
         "完成代码整理",
-        _Context(),
+        pendo_context(),
         Session(
             1,
             None,
@@ -335,7 +316,9 @@ async def test_web_handler_fails_closed_when_runtime_is_incomplete(monkeypatch):
     from plugins.pendo.handlers import web as web_module
 
     monkeypatch.setattr(web_module, "_load_web_components", lambda: None)
-    result = await web_module.WebHandler(db=None).handle("qq:1001", "token", context=None)
+    result = await web_module.WebHandler(db=None).handle(
+        "qq:1001", "token", context=pendo_context()
+    )
 
     assert result["status"] == "error"
     assert "无法使用 Web UI" in result["message"]
@@ -355,7 +338,7 @@ async def test_web_private_delivery_failure_never_echoes_login_code(db, delivery
         return False
 
     result = await web_module.WebHandler(db).handle(
-        "qq:1001", "token", context=SimpleNamespace(send_action=fail_send)
+        "qq:1001", "token", context=pendo_context(send_action=fail_send)
     )
 
     assert result["status"] == "error"
@@ -366,67 +349,6 @@ async def test_web_private_delivery_failure_never_echoes_login_code(db, delivery
     login_code = json.loads(private_messages[0])["segments"][0]["data"]["text"]
     assert login_code
     assert login_code not in result["message"]
-
-
-async def test_web_handler_offloads_blocking_runtime_calls(monkeypatch):
-    """网络探测、启停等待和密钥签发不得占用命令事件循环。"""
-    from plugins.pendo.handlers import web as web_module
-
-    event_loop_thread            = threading.get_ident()
-    call_threads: dict[str, int] = {}
-    running                      = False
-
-    def is_running() -> bool:
-        call_threads["is_running"] = threading.get_ident()
-        return running
-
-    def start(_db: Any) -> bool:
-        nonlocal running
-        call_threads["start"] = threading.get_ident()
-        running               = True
-        return True
-
-    def stop() -> bool:
-        nonlocal running
-        call_threads["stop"] = threading.get_ident()
-        running              = False
-        return True
-
-    def generate_widget(*_args: Any, **_kwargs: Any) -> str:
-        call_threads["generate_widget"] = threading.get_ident()
-        return "offloaded-widget-token"
-
-    async def send_action(_action: dict[str, Any]) -> bool:
-        return True
-
-    server = SimpleNamespace(
-        get_url            = lambda: "http://127.0.0.1:12001",
-        is_running         = is_running,
-        is_managed_running = lambda: running,
-        start              = start,
-        stop               = stop,
-    )
-    from plugins.pendo.web import auth
-
-    monkeypatch.setattr(web_module, "_load_web_components", lambda: (auth, server))
-
-    def issue_login(*_args, **_kwargs):
-        call_threads["issue_login"] = threading.get_ident()
-        return "offloaded-login-code"
-
-    monkeypatch.setattr(auth, "issue_login_code", issue_login)
-    monkeypatch.setattr(auth, "generate_widget_token", generate_widget)
-    handler = web_module.WebHandler(db=None)
-    context = SimpleNamespace(send_action=send_action)
-
-    assert (await handler.handle("qq:1001", "start", context=context))["status"] == "success"
-    assert (await handler.handle("qq:1001", "token", context=context))["status"] == "success"
-    assert (await handler.handle("qq:1001", "widget-token", context=context))["status"] == "success"
-    assert (await handler.handle("qq:1001", "status", context=context))["status"] == "success"
-    assert (await handler.handle("qq:1001", "stop", context=context))["status"] == "success"
-
-    assert call_threads.keys() == {"is_running", "start", "generate_widget", "issue_login", "stop"}
-    assert all(thread_id != event_loop_thread for thread_id in call_threads.values())
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 from ...models.item import EventItem
+from ...utils.formatters import collection_node_title
 from ...utils.validators import EVENT_COLLECTION_KINDS
 
 JsonObject = dict[str, Any]
@@ -56,6 +57,20 @@ def event_kind(event: EventItem) -> str:
     if collection_kind in EVENT_COLLECTION_KINDS:
         return collection_kind
     return "single"
+
+
+def event_display_fields(event: EventItem, collection: JsonObject | None) -> JsonObject:
+    """日程在日历和小组件里的标题、地点和分类；自己没填的地点、分类取所属集合的。"""
+
+    header = collection or {}
+    title  = event.title or "无标题"
+    if header.get("kind") == "multi_node":
+        title = collection_node_title(header["title"], title)
+    return {
+        "title"   : title,
+        "location": event.location or header.get("location") or "",
+        "category": event.category or header.get("category") or "",
+    }
 
 
 def build_event_schedule(

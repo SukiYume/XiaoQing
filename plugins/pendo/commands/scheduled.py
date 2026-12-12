@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
@@ -18,12 +19,12 @@ from core.sdk.public_errors import log_public_error
 from core.shared.log import LogEvent
 
 from ..config import PendoConfig
-from ..models.item import EventItem, Item, ItemType, LedgerItem, TaskItem
+from ..models.item import EventItem, ItemType, LedgerItem, TaskItem
 from ..services.db import Database
 from ..services.reminder import ReminderService
 from ..utils.currency import currency_label, group_by_currency
-from ..utils.db_ops import get_database, get_user_settings_bundle_map
-from ..utils.formatters import collection_node_title, ledger_amount_yuan
+from ..utils.db_ops import get_database
+from ..utils.formatters import collection_node_title
 from ..utils.time_utils import (
     CN_WEEKDAYS,
     TimezoneHelper,
@@ -37,24 +38,7 @@ log = logging.getLogger(__name__)
 
 JsonObject        = dict[str, Any]
 DeliveryList      = list[ScheduledDelivery]
-SettingsBundle    = dict[str, JsonObject]
-ReminderClaimKind = Literal["initial", "repeat"]
 FinancePeriodKind = Literal["weekly", "monthly"]
-
-
-@dataclass(frozen=True, slots=True)
-class _ReminderDelivery:
-    """通过校验的单条提醒投递。"""
-
-    user_id           : str
-    message           : str
-    item_id           : str
-    remind_time       : str
-    claim_token       : str
-    claim_kind        : ReminderClaimKind
-    claim_repeat_count: int
-    delivery_key      : str | None
-    material          : JsonObject | None = None  # 首次提醒同时递给主动开口的素材，重复提醒没有
 
 
 @dataclass(slots=True)
@@ -100,6 +84,10 @@ class _FinanceSchedule:
     title      : str
 
 
+def _amounts() -> defaultdict[str, float]:
+    return defaultdict(float)
+
+
 @dataclass(slots=True)
 class _FinanceMetrics:
     """单次遍历账目后得到的财务总结指标。"""
@@ -111,12 +99,14 @@ class _FinanceMetrics:
     total_expense      : float = 0.0
     total_transfer     : float = 0.0
     transfer_count     : int   = 0
-    expense_by_category: dict[str, float] = field(default_factory=dict)
-    income_by_category : dict[str, float] = field(default_factory=dict)
-    account_flow       : dict[str, dict[str, float]] = field(default_factory=dict)
-    transfer_flow      : dict[str, float] = field(default_factory=dict)
-    top_expense        : LedgerItem | None = None
-    top_expense_amount : float             = 0.0
+    expense_by_category: defaultdict[str, float] = field(default_factory=_amounts)
+    income_by_category : defaultdict[str, float] = field(default_factory=_amounts)
+    account_flow       : defaultdict[str, dict[str, float]] = field(
+        default_factory=lambda: defaultdict(lambda: {"income": 0.0, "expense": 0.0})
+    )
+    transfer_flow     : defaultdict[str, float] = field(default_factory=_amounts)
+    top_expense       : LedgerItem | None = None
+    top_expense_amount: float             = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +119,16 @@ class _BriefingEvent:
     title    : str
     location : str
 
+
+# 提醒回执要带回的租约字段。
+_REMINDER_PAYLOAD_FIELDS: Final = (
+    "item_id",
+    "remind_time",
+    "claim_kind",
+    "claim_token",
+    "claim_repeat_count",
+    "delivery_key",
+)
 
 _WEEKLY_FINANCE: Final = _FinanceSchedule(
     "weekly",
@@ -166,78 +166,27 @@ def purge_expired_demo_users(db: Database, now: datetime | None = None) -> int:
     return cast(int, _purge_expired_demo_users(db, now=now))
 
 
-def _parse_reminder_delivery(raw: object) -> _ReminderDelivery | None:
-    """把提醒服务的动态结果收敛为可安全投递的内部结构。"""
-
-    if not isinstance(raw, Mapping):
-        return None
-    user_value = raw.get("user_id")
-    message    = raw.get("message")
-    item_id, remind_time, claim_token = (
-        raw.get("item_id"),
-        raw.get("remind_time"),
-        raw.get("claim_token"),
-    )
-    if not all(isinstance(part, str) and part for part in (item_id, remind_time, claim_token)):
-        return None
-    if user_value in (None, "") or not isinstance(message, str):
-        return None
-    claim_kind: ReminderClaimKind = "repeat" if raw.get("claim_kind") == "repeat" else "initial"
-    repeat_count                  = raw.get("claim_repeat_count", 0)
-    material                      = raw.get("material")
-    return _ReminderDelivery(
-        user_id            = str(user_value),
-        message            = message,
-        item_id            = str(item_id),
-        remind_time        = str(remind_time),
-        claim_token        = str(claim_token),
-        claim_kind         = claim_kind,
-        claim_repeat_count = repeat_count if isinstance(repeat_count, int) else 0,
-        delivery_key       = str(raw["delivery_key"]) if raw.get("delivery_key") else None,
-        material           = dict(material) if isinstance(material, Mapping) else None,
-    )
-
-
 async def _settle_reminder_delivery(
-    db: Database, delivery: _ReminderDelivery, *, delivered: bool
+    db: Database, claim: Mapping[str, Any], *, delivered: bool
 ) -> None:
     """按通道确认结果完成或释放提醒租约。"""
 
-    if delivery.claim_kind == "repeat":
-        if delivered:
-            await run_sync(
-                db.complete_reminder_repeat,
-                delivery.item_id,
-                delivery.remind_time,
-                delivery.claim_token,
-                delivery.claim_repeat_count,
-            )
-        else:
-            await run_sync(
-                db.release_reminder_repeat,
-                delivery.item_id,
-                delivery.remind_time,
-                delivery.claim_token,
-                delivery.claim_repeat_count,
-                retry_at=_next_reminder_retry_at(),
-            )
-        return
-    if delivered:
-        await run_sync(
-            db.complete_reminder_claim, delivery.item_id, delivery.remind_time, delivery.claim_token
-        )
-        return
-
+    identity: tuple[Any, ...] = (claim["item_id"], claim["remind_time"], claim["claim_token"])
     # 通道暂时离线时不能每分钟重新领取同一批历史提醒，否则每条消息的
     # 网络超时会串成持续刷屏。复用“未确认提醒”的配置间隔，把失败租约延后
     # 到下一次允许尝试的时间；提醒本身仍保持 pending，不会被误记为已送达。
-    await run_sync(
-        db.release_reminder_claim,
-        delivery.item_id,
-        delivery.remind_time,
-        delivery.claim_token,
-        retry_at=_next_reminder_retry_at(),
-    )
+    if claim["claim_kind"] == "repeat":
+        identity = (*identity, claim["claim_repeat_count"])
+        if delivered:
+            await run_sync(db.complete_reminder_repeat, *identity)
+        else:
+            await run_sync(
+                db.release_reminder_repeat, *identity, retry_at=_next_reminder_retry_at()
+            )
+    elif delivered:
+        await run_sync(db.complete_reminder_claim, *identity)
+    else:
+        await run_sync(db.release_reminder_claim, *identity, retry_at=_next_reminder_retry_at())
 
 
 async def confirm_delivery(payload: Mapping[str, Any], context: PluginContextProtocol) -> bool:
@@ -287,9 +236,7 @@ async def _settle_lease(db: Database, payload: Mapping[str, Any], delivered: boo
         else:
             await run_sync(db.release_scheduled_delivery, *identity)
         return
-    await _settle_reminder_delivery(
-        db, _ReminderDelivery(user_id="", message="", **payload), delivered=delivered
-    )
+    await _settle_reminder_delivery(db, payload, delivered=delivered)
 
 
 def _private_delivery(
@@ -317,32 +264,22 @@ async def check_reminders(
     """领取到期提醒，交出命名回执；每次首次提醒同时进入该用户的主动素材账本。"""
     messages: DeliveryList = []
     result = cast(JsonObject, await run_sync(reminder_service.check_and_send_reminders))
-    claims = [
-        delivery
-        for raw in result["messages"]
-        if (delivery := _parse_reminder_delivery(raw)) is not None
-    ]
+    claims = result["messages"]
     try:
-        for delivery in claims:
-            payload = {
-                "item_id"           : delivery.item_id,
-                "remind_time"       : delivery.remind_time,
-                "claim_kind"        : delivery.claim_kind,
-                "claim_token"       : delivery.claim_token,
-                "claim_repeat_count": delivery.claim_repeat_count,
-                "delivery_key"      : delivery.delivery_key,
-            }
-            outgoing = _private_delivery(delivery.user_id, delivery.message, payload)
+        for claim in claims:
+            payload  = {key: claim[key] for key in _REMINDER_PAYLOAD_FIELDS}
+            outgoing = _private_delivery(claim["user_id"], claim["message"], payload)
             if outgoing is None:
-                await _settle_reminder_delivery(db, delivery, delivered=False)
+                await _settle_reminder_delivery(db, claim, delivered=False)
                 continue
             messages.append(outgoing)
-            if delivery.material is not None:
-                await _offer(context, delivery.user_id, {**delivery.material, "tags": ["schedule"]})
+            # 首次提醒同时递给主动开口，重复提醒没有素材。
+            if material := claim.get("material"):
+                await _offer(context, claim["user_id"], {**material, "tags": ["schedule"]})
     except BaseException:
         # 整批仍在本次回调中，Core 尚未收到任何一条。
-        for delivery in claims:
-            await _settle_reminder_delivery(db, delivery, delivered=False)
+        for claim in claims:
+            await _settle_reminder_delivery(db, claim, delivered=False)
         raise
     return messages
 
@@ -363,18 +300,17 @@ async def _periods_to_deliver(
 
 
 async def _send_daily_briefing_for_user(
-    run: _ScheduleRun, user_id: str, bundle: SettingsBundle
+    run: _ScheduleRun, user_id: str, settings: JsonObject
 ) -> None:
     """在单用户边界内领取、投递并标记每日简报。"""
 
-    custom_settings = bundle["custom_settings"]
-    user_settings   = bundle["settings"]
-    user_now        = cast(datetime, get_user_now_from_settings(user_settings, run.current_utc))
-    current_date    = user_now.date().isoformat()
-    if not custom_settings.get("daily_briefing_enabled", True):
+    custom = settings["settings_json"]
+    if not custom["daily_briefing_enabled"]:
         return
-    report_time = str(user_settings.get("daily_report_time") or "08:00")
-    first_due   = custom_settings.get(
+    user_now     = get_user_now_from_settings(settings, run.current_utc)
+    current_date = user_now.date().isoformat()
+    report_time  = settings["daily_report_time"]
+    first_due    = custom.get(
         "last_daily_briefing_date"
     ) != current_date and _is_within_schedule_window(user_now, report_time)
     periods = await _periods_to_deliver(
@@ -431,35 +367,21 @@ async def _deliver_daily_briefing(
     )
 
 
-async def _active_user_bundles(db: Database) -> tuple[list[str], dict[str, SettingsBundle]]:
-    """读取活跃用户及其设置；定时任务据此判断每个用户的本地触发时刻。"""
-
-    user_ids = await _get_active_user_ids(db)
-    return user_ids, cast(
-        dict[str, SettingsBundle], await get_user_settings_bundle_map(user_ids, db)
-    )
-
-
 async def _run_for_active_users(
     context: PluginContextProtocol,
     db: Database,
     component: str,
-    deliver: Callable[[_ScheduleRun, str, SettingsBundle], Awaitable[None]],
-    *,
-    load_settings: bool = True,
+    deliver: Callable[[_ScheduleRun, str, JsonObject], Awaitable[None]],
 ) -> DeliveryList:
-    """对每个活跃用户执行一次定时投递。
+    """对每个活跃用户执行一次定时投递，``deliver`` 按设置判断该用户的本地触发时刻。
 
     读不到用户或设置时整轮跳过；单个用户出错只记录，不影响其他用户。
-    ``load_settings`` 为假时不读取设置，``deliver`` 收到的设置包为空字典。
     """
 
     run = _ScheduleRun(context, db, datetime.now(UTC))
     try:
-        if load_settings:
-            user_ids, bundles = await _active_user_bundles(db)
-        else:
-            user_ids, bundles = await _get_active_user_ids(db), {}
+        user_ids     = await run_sync(db.get_active_user_ids)
+        settings_map = await run_sync(db.get_user_settings_batch, user_ids)
     except Exception as exc:
         log_public_error(context, exc, component=f"pendo.scheduled.{component}")
         return run.messages
@@ -467,7 +389,7 @@ async def _run_for_active_users(
     try:
         for user_id in user_ids:
             try:
-                await deliver(run, user_id, bundles[user_id] if load_settings else {})
+                await deliver(run, user_id, settings_map[user_id])
             except Exception as exc:
                 log_public_error(context, exc, component=f"pendo.scheduled.{component}_user")
     except asyncio.CancelledError:
@@ -485,19 +407,15 @@ async def send_daily_briefings(context: PluginContextProtocol, db: Database) -> 
 
 
 async def _send_diary_reminder_for_user(
-    run: _ScheduleRun, user_id: str, bundle: SettingsBundle
+    run: _ScheduleRun, user_id: str, settings: JsonObject
 ) -> None:
     """在单用户边界内检查日记并投递当日提醒。"""
 
-    custom_settings = bundle["custom_settings"]
-    user_settings   = bundle["settings"]
-    user_now        = cast(datetime, get_user_now_from_settings(user_settings, run.current_utc))
-    current_date    = user_now.date().isoformat()
-    first_due       = custom_settings.get(
+    user_now     = get_user_now_from_settings(settings, run.current_utc)
+    current_date = user_now.date().isoformat()
+    first_due    = settings["settings_json"].get(
         "last_diary_remind_date"
-    ) != current_date and _is_within_schedule_window(
-        user_now, str(user_settings.get("diary_remind_time") or "21:30")
-    )
+    ) != current_date and _is_within_schedule_window(user_now, settings["diary_remind_time"])
     periods = await _periods_to_deliver(
         run, "diary_reminder", user_id, current_date if first_due else None
     )
@@ -563,11 +481,11 @@ def _finance_period(user_now: datetime, schedule: _FinanceSchedule) -> _FinanceP
 
 
 async def _send_finance_summary_for_user(
-    run: _ScheduleRun, user_id: str, bundle: SettingsBundle, schedule: _FinanceSchedule
+    run: _ScheduleRun, user_id: str, settings: JsonObject, schedule: _FinanceSchedule
 ) -> None:
     """领取并投递一个用户的周/月财务总结。"""
 
-    user_now      = cast(datetime, get_user_now_from_settings(bundle["settings"], run.current_utc))
+    user_now      = get_user_now_from_settings(settings, run.current_utc)
     current_date  = user_now.date().isoformat()
     is_period_end = (
         user_now.weekday() == 6
@@ -577,7 +495,7 @@ async def _send_finance_summary_for_user(
     first_due = (
         is_period_end
         and _is_within_schedule_window(user_now, "21:00")
-        and bundle["custom_settings"].get(schedule.marker_name) != current_date
+        and settings["settings_json"].get(schedule.marker_name) != current_date
     )
     periods = await _periods_to_deliver(
         run,
@@ -618,8 +536,8 @@ async def _send_finance_summaries(
 ) -> DeliveryList:
     """周报和月报共用同一套用户遍历，只有调度常量不同。"""
 
-    async def deliver(run: _ScheduleRun, user_id: str, bundle: SettingsBundle) -> None:
-        await _send_finance_summary_for_user(run, user_id, bundle, schedule)
+    async def deliver(run: _ScheduleRun, user_id: str, settings: JsonObject) -> None:
+        await _send_finance_summary_for_user(run, user_id, settings, schedule)
 
     return await _run_for_active_users(context, db, schedule.component, deliver)
 
@@ -673,35 +591,20 @@ async def _offer(
     )
 
 
-async def _get_active_user_ids(db: Database) -> list[str]:
-    """在线程池中读取至少有一条有效数据的用户。"""
-
-    return cast(list[str], await run_sync(db.get_active_user_ids))
-
-
 async def _claim_periodic_delivery(
     db: Database, task_name: str, owner_id: str, period_key: str, current_time: datetime
 ) -> _PeriodicClaim | None:
-    """领取周期投递租约；数据库返回的领取记录缺少令牌或投递键时视为契约被破坏并抛出。"""
+    """领取周期投递租约；已送达、租约有效或未到重试时间时为 ``None``。"""
 
-    raw = cast(
-        JsonObject | None,
-        await run_sync(
-            db.claim_scheduled_delivery,
-            task_name,
-            owner_id,
-            period_key,
-            now           = current_time.astimezone(UTC),
-            lease_seconds = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
-        ),
+    claim = await run_sync(
+        db.claim_scheduled_delivery,
+        task_name,
+        owner_id,
+        period_key,
+        now           = current_time,
+        lease_seconds = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
     )
-    if raw is None:
-        return None
-    claim_token  = raw.get("claim_token")
-    delivery_key = raw.get("delivery_key")
-    if not isinstance(claim_token, str) or not isinstance(delivery_key, str):
-        raise ValueError("scheduled delivery claim is missing token or delivery key")
-    return _PeriodicClaim(task_name, owner_id, period_key, claim_token, delivery_key)
+    return _PeriodicClaim(task_name, owner_id, period_key, **claim) if claim else None
 
 
 async def _deliver_periodic(
@@ -764,7 +667,7 @@ async def _generate_finance_summary_content(
     """读取指定周期的账目，并生成可直接投递的总结。"""
 
     items = cast(
-        list[Item],
+        list[LedgerItem],
         await run_sync(
             db.query_items_by_date_range,
             user_id,
@@ -778,10 +681,10 @@ async def _generate_finance_summary_content(
     return _format_finance_summary(metrics, period) if metrics.item_count else ""
 
 
-def _summarize_finance_items(items: Sequence[Item]) -> _FinanceMetrics:
+def _summarize_finance_items(items: Sequence[LedgerItem]) -> _FinanceMetrics:
     """单次遍历账目，汇总金额、分类、账户和转账流向。"""
 
-    groups = group_by_currency(item for item in items if isinstance(item, LedgerItem))
+    groups = group_by_currency(items)
     if len(groups) > 1:
         return _FinanceMetrics(
             item_count  = sum(len(rows) for rows in groups.values()),
@@ -789,43 +692,25 @@ def _summarize_finance_items(items: Sequence[Item]) -> _FinanceMetrics:
         )
     metrics = _FinanceMetrics(currency=next(iter(groups), "CNY"))
     for item in items:
-        if not isinstance(item, LedgerItem):
-            continue
         metrics.item_count += 1
-        amount = ledger_amount_yuan(item)
-
-        if item.transaction_type == "income":
-            metrics.total_income += amount
-            category                             = item.ledger_category or "其他"
-            metrics.income_by_category[category] = (
-                metrics.income_by_category.get(category, 0.0) + amount
-            )
-            account = item.account_name or "现金"
-            flow    = metrics.account_flow.setdefault(account, {"income": 0.0, "expense": 0.0})
-            flow["income"] += amount
-            continue
-
-        if item.transaction_type == "expense":
-            metrics.total_expense += amount
-            category                              = item.ledger_category or "其他"
-            metrics.expense_by_category[category] = (
-                metrics.expense_by_category.get(category, 0.0) + amount
-            )
-            account = item.account_name or "现金"
-            flow    = metrics.account_flow.setdefault(account, {"income": 0.0, "expense": 0.0})
-            flow["expense"] += amount
-            if metrics.top_expense is None or amount > metrics.top_expense_amount:
-                metrics.top_expense        = item
-                metrics.top_expense_amount = amount
-            continue
+        amount = item.amount_cents / 100
 
         if item.transaction_type == "transfer":
             metrics.total_transfer += amount
             metrics.transfer_count += 1
-            source                           = item.account_name or "现金"
-            destination                      = item.counter_account_name or "未指定账户"
-            flow_name                        = f"{source} → {destination}"
-            metrics.transfer_flow[flow_name] = metrics.transfer_flow.get(flow_name, 0.0) + amount
+            metrics.transfer_flow[f"{item.account_name} → {item.counter_account_name}"] += amount
+            continue
+
+        metrics.account_flow[item.account_name][item.transaction_type] += amount
+        if item.transaction_type == "income":
+            metrics.total_income += amount
+            metrics.income_by_category[item.ledger_category] += amount
+            continue
+        metrics.total_expense += amount
+        metrics.expense_by_category[item.ledger_category] += amount
+        if amount > metrics.top_expense_amount:
+            metrics.top_expense        = item
+            metrics.top_expense_amount = amount
 
     return metrics
 
@@ -850,7 +735,7 @@ def _format_finance_summary(metrics: _FinanceMetrics, period: _FinancePeriod) ->
         f"💸 支出: {label}{metrics.total_expense:.2f}",
         f"📊 结余: {balance_prefix}{label}{balance:.2f}",
     ]
-    _append_finance_highlights(lines, metrics, period)
+    _append_finance_highlights(lines, metrics)
 
     if metrics.expense_by_category:
         lines.extend(("", "支出前 3 分类:"))
@@ -886,9 +771,7 @@ def _format_finance_summary(metrics: _FinanceMetrics, period: _FinancePeriod) ->
     return "\n".join(lines)
 
 
-def _append_finance_highlights(
-    lines: list[str], metrics: _FinanceMetrics, period: _FinancePeriod
-) -> None:
+def _append_finance_highlights(lines: list[str], metrics: _FinanceMetrics) -> None:
     """追加转账合计、主要分类和最大单笔支出。"""
 
     label = currency_label(metrics.currency)
@@ -910,10 +793,10 @@ def _append_finance_highlights(
             f"📥 主要收入来源: {top_income_category[0]} {label}{top_income_category[1]:.2f}"
         )
     if metrics.top_expense is not None:
-        title       = metrics.top_expense.title or "未命名支出"
-        ledger_date = metrics.top_expense.ledger_date or period.start_date
+        title = metrics.top_expense.title or "未命名支出"
         lines.append(
-            f"🔥 最大单笔支出: {title} {label}{metrics.top_expense_amount:.2f} ({ledger_date})"
+            f"🔥 最大单笔支出: {title} {label}{metrics.top_expense_amount:.2f} "
+            f"({metrics.top_expense.ledger_date})"
         )
 
 
@@ -928,16 +811,10 @@ async def _daily_agenda(
         await run_sync(db.get_briefing_items, user_id, today.isoformat(), tomorrow.isoformat()),
     )
 
-    collection_ids = [
-        event.event_collection_id for event in events if event.event_collection_id is not None
-    ]
-    collections = (
-        cast(
-            dict[str, dict[str, Any]],
-            await run_sync(db.get_event_collections_by_ids, user_id, collection_ids),
-        )
-        if collection_ids
-        else {}
+    collections = await run_sync(
+        db.get_event_collections_by_ids,
+        user_id,
+        [event.event_collection_id for event in events if event.event_collection_id],
     )
     user_timezone = TimezoneHelper.get_user_timezone(user_id, db)
     event_entries = _build_briefing_event_entries(
@@ -963,11 +840,10 @@ async def _generate_briefing_content(
     if overdue_tasks:
         overdue_lines = ["", f"⚠️ 逾期待办 ({len(overdue_tasks)}项):"]
         for task in overdue_tasks[:_BRIEFING_OVERDUE_LIMIT]:
-            deadline = _normalize_briefing_datetime(task.deadline_at, user_timezone)
-            if deadline is not None:
-                overdue_lines.append(
-                    f"  - {task.title or '无标题'} (截止: {deadline.strftime('%m-%d')})"
-                )
+            deadline = _local_wall(task.deadline_at or "", user_timezone)
+            overdue_lines.append(
+                f"  - {task.title or '无标题'} (截止: {deadline.strftime('%m-%d')})"
+            )
         briefing = f"{briefing}\n" + "\n".join(overdue_lines)
 
     return briefing
@@ -979,17 +855,14 @@ def current_agenda(owner: str, db: Database) -> list[dict[str, Any]]:
     now = now_in_timezone(owner, db)
     events = db.get_events_for_range(owner, now.isoformat(), (now + timedelta(days=14)).isoformat())
     zone = TimezoneHelper.get_user_timezone(owner, db)
-    rows = []
-    for event in events[:16]:
-        moment = _normalize_briefing_datetime(event.start_time, zone)
-        if moment is not None:
-            rows.append(
-                {
-                    "text"        : f"{moment:%Y-%m-%d %H:%M} {event.title}",
-                    "source"      : "Pendo 日程",
-                    "confirmed_at": now.timestamp(),
-                }
-            )
+    rows = [
+        {
+            "text": f"{_local_wall(event.start_time or '', zone):%Y-%m-%d %H:%M} {event.title}",
+            "source": "Pendo 日程",
+            "confirmed_at": now.timestamp(),
+        }
+        for event in events[:16]
+    ]
     for task in db.get_active_task_preview(owner):
         rows.append({"text": task.title, "source": "Pendo 待办", "confirmed_at": now.timestamp()})
     return rows
@@ -1021,18 +894,10 @@ async def summarize_day(user_id: str, db: Database) -> dict[str, Any]:
     }
 
 
-def _normalize_briefing_datetime(value: str | None, user_timezone: tzinfo) -> datetime | None:
-    """将 ISO 时间归一化为用户时区的无时区对象，非法值直接忽略。"""
+def _local_wall(value: str, user_timezone: tzinfo) -> datetime:
+    """存储的 UTC 时间换成用户时区的无时区墙钟。"""
 
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(user_timezone).replace(tzinfo=None)
-    return parsed
+    return TimezoneHelper.parse(value, user_timezone).replace(tzinfo=None)
 
 
 def _build_briefing_event_entries(
@@ -1047,13 +912,11 @@ def _build_briefing_event_entries(
     entries: list[_BriefingEvent] = []
     for event in events:
         title = event.title or "无标题"
-        if event.event_collection_id:
-            collection_title = collections.get(event.event_collection_id, {}).get("title")
-            if isinstance(collection_title, str) and collection_title:
-                title = collection_node_title(collection_title, title)
-        start_time = _normalize_briefing_datetime(event.start_time, user_timezone)
-        if start_time is not None and today <= start_time < tomorrow:
-            end_time = _normalize_briefing_datetime(event.end_time, user_timezone)
+        if collection := collections.get(event.event_collection_id or ""):
+            title = collection_node_title(collection["title"], title)
+        start_time = _local_wall(event.start_time or "", user_timezone)
+        if today <= start_time < tomorrow:
+            end_time = _local_wall(event.end_time, user_timezone) if event.end_time else None
             entries.append(
                 _BriefingEvent(
                     start_time,
@@ -1092,10 +955,8 @@ def _format_daily_briefing(
     if tasks:
         lines.append("✅ 今日待办")
         for task in tasks[:_BRIEFING_LIST_LIMIT]:
-            title         = task.title or "无标题"
-            priority      = task.priority if isinstance(task.priority, int) else 3
-            priority_mark = "🔴" if priority <= 2 else "🟡" if priority == 3 else "⚪"
-            lines.append(f"  {priority_mark} {title}")
+            priority_mark = "🔴" if task.priority <= 2 else "🟡" if task.priority == 3 else "⚪"
+            lines.append(f"  {priority_mark} {task.title or '无标题'}")
         if len(tasks) > _BRIEFING_LIST_LIMIT:
             lines.append(f"  ...还有 {len(tasks) - _BRIEFING_LIST_LIMIT} 项")
         lines.append("")
@@ -1110,8 +971,8 @@ def _format_daily_briefing(
 async def migrate_undone_todos(context: PluginContextProtocol, db: Database) -> DeliveryList:
     """按用户本地日期，原子迁移昨天仍未完成的待办。"""
 
-    async def migrate(run: _ScheduleRun, user_id: str, _bundle: SettingsBundle) -> None:
-        current_time = now_in_timezone(user_id, db)
+    async def migrate(run: _ScheduleRun, user_id: str, settings: JsonObject) -> None:
+        current_time = get_user_now_from_settings(settings, run.current_utc)
         yesterday = (current_time - timedelta(days=1)).date().isoformat()
         today          = current_time.date().isoformat()
         migrated_count = cast(
@@ -1134,4 +995,4 @@ async def migrate_undone_todos(context: PluginContextProtocol, db: Database) -> 
             )
         )
 
-    return await _run_for_active_users(context, db, "todo_migration", migrate, load_settings=False)
+    return await _run_for_active_users(context, db, "todo_migration", migrate)

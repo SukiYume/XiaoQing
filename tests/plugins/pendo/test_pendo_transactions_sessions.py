@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from core.sdk.interfaces import PluginCapabilities
 from plugins.pendo.handlers.ledger import LedgerHandler
+from plugins.pendo.models.item import EventItem
 from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.reminder import ReminderService
@@ -17,6 +19,7 @@ from plugins.pendo.utils.db_ops import DbOpsMixin
 from tests.helpers.pendo_test_support import (
     freeze_pendo_clock,
     insert_item,
+    pendo_context,
     reject_inserts,
     seed_sent_reminder,
 )
@@ -29,7 +32,7 @@ async def test_qq_crud_and_operation_log_share_one_transaction(tmp_path, operati
     owner  = "owner"
     try:
         create    = 'record {"amount_cents":1037,"title":"午餐","currency":"USD"}'
-        entry     = await ledger.handle(owner, create, {})
+        entry     = await ledger.handle(owner, create, pendo_context())
         canonical = entry["item_id"]
         command   = {
             "create": create,
@@ -38,7 +41,7 @@ async def test_qq_crud_and_operation_log_share_one_transaction(tmp_path, operati
         }[operation]
         reject_inserts(db, "operation_logs", "injected QQ audit failure")
         with pytest.raises(sqlite3.Error, match="injected QQ audit failure"):
-            await ledger.handle(owner, command, {})
+            await ledger.handle(owner, command, pendo_context())
         db.cache_clear()
         rows = db.get_all_items(owner)
         assert [(r.id, r.amount_cents, r.currency) for r in rows] == [(canonical, 1037, "USD")]
@@ -101,9 +104,7 @@ def test_event_collection_change_and_operation_log_share_one_transaction(tmp_pat
                 collection_id, {"title": "修改后"}, owner_id, operation_log=operation_log
             )
         else:
-            db.delete_event_collection(
-                collection_id, owner_id, cascade=True, operation_log=operation_log
-            )
+            db.delete_event_collection(collection_id, owner_id)
 
     assert db.get_event_collection(collection_id, owner_id)["title"] == "修改前"
     assert db.get_item(child_id, owner_id) is not None
@@ -117,13 +118,11 @@ def test_event_collection_change_and_operation_log_share_one_transaction(tmp_pat
 def test_event_reminder_shift_preserves_absolute_offset_across_iso_zones():
     from plugins.pendo.handlers.event_support import recalculate_event_reminders
 
-    event = SimpleNamespace(
-        start_time     = "2030-01-01T09:00:00+08:00",
-        remind_times   = ["2030-01-01T00:00:00+00:00"],
-        reminder_rules = [],
+    event = EventItem(
+        start_time="2030-01-01T09:00:00+08:00", remind_times=["2030-01-01T00:00:00+00:00"]
     )
 
-    shifted = recalculate_event_reminders(event, {"start_time": "2030-01-02T09:00:00+08:00"})
+    shifted = recalculate_event_reminders(event, "2030-01-02T09:00:00+08:00")
 
     assert shifted == ["2030-01-02T08:00:00+08:00", "2030-01-02T09:00:00+08:00"]
 
@@ -146,8 +145,7 @@ async def test_event_dialog_retries_conflict_after_staged_replacement_fails(
         {"type": PendoConfig.SESSION_TYPE_EVENT_INFO, "data": {"title": "组会"}},
     )
     ai = AsyncMock(return_value=SimpleNamespace(content='{"location":"A 会议室"}'))
-    context.capabilities = SimpleNamespace(ai=SimpleNamespace(complete=ai))
-    context.request_id = None
+    context.capabilities = PluginCapabilities(ai=SimpleNamespace(complete=ai))
     await send("地点待确认", followup=True)
     pending = await manager.peek(1001, None)
     assert (
@@ -273,7 +271,6 @@ async def test_cached_pendo_ai_parser_uses_live_core_capability(pendo_chat, db):
     from plugins.pendo.config import PendoConfig
 
     send, context = pendo_chat
-    context.request_id = None
     for index, outcome in enumerate(
         (
             '{"location":"旧路由会议室"}',
@@ -287,7 +284,7 @@ async def test_cached_pendo_ai_parser_uses_live_core_capability(pendo_chat, db):
             if isinstance(outcome, Exception)
             else AsyncMock(return_value=SimpleNamespace(content=outcome))
         )
-        context.capabilities = SimpleNamespace(ai=SimpleNamespace(complete=complete))
+        context.capabilities = PluginCapabilities(ai=SimpleNamespace(complete=complete))
         data = {"title": f"第{index}次", "start_time": f"2030-01-0{index}T10:00:00"}
         await context.session_manager.create(
             1001, None, "pendo", {"type": PendoConfig.SESSION_TYPE_EVENT_INFO, "data": data}
@@ -432,28 +429,3 @@ def test_item_producer_guard_rejects_an_uncovered_timestamp_field_and_rolls_back
     assert note is not None
     assert note.title == "原始标题"
     assert getattr(note, "start_time", None) is None
-
-
-def test_undo_normalizes_legacy_wall_time_snapshot_before_writing(db):
-    owner_id = "guard-owner"
-    item_id  = "guarded-undo-event"
-    insert_item(
-        db,
-        owner_id,
-        "event",
-        "当前值",
-        id         = item_id,
-        timezone   = "America/Los_Angeles",
-        start_time = "2030-01-02T09:00:00",
-    )
-    db.log_operation(
-        owner_id,
-        "edit_event",
-        item_type = "event",
-        item_id   = item_id,
-        details   = {"old_values": {"start_time": "2030-01-01T09:00:00"}, "after_version": 0},
-    )
-
-    assert db.undo_edit(owner_id)["status"] == "success"
-    db.cache_clear()
-    assert db.get_item(item_id, owner_id).start_time == "2030-01-01T17:00:00+00:00"

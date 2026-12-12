@@ -5,25 +5,44 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
+from core.sdk.interfaces import PluginCapabilities
 from plugins.pendo.core.exceptions import ItemVersionConflictException
 from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.models.item import EventItem
 from plugins.pendo.services.ai_parser import AIParser, RateLimiter
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.reminder import ReminderService
+from tests.helpers.pendo_test_support import pendo_context
+
+
+class _ScriptedAi:
+    """模型边界替身：每次 `complete` 都返回最近一次 `say` 设定的 JSON 文本。"""
+
+    def __init__(self) -> None:
+        self.complete = AsyncMock(return_value=SimpleNamespace(content=None))
+
+    def say(self, payload: dict) -> None:
+        self.complete.return_value = SimpleNamespace(
+            content=json.dumps(payload, ensure_ascii=False)
+        )
+
+
+def _handler(db) -> tuple[EventHandler, _ScriptedAi]:
+    ai = _ScriptedAi()
+    context = pendo_context(capabilities=PluginCapabilities(ai=ai))
+    parser = AIParser(context=context, db=db)
+    parser._rate_limiter = RateLimiter(max_calls=1000)
+    return EventHandler(db, parser, ReminderService(db)), ai
 
 
 @pytest.fixture
 def event_collection(tmp_path):
     db = Database(str(tmp_path / "append.db"))
-    parser = AIParser(context=None, db=db)
-    parser._rate_limiter = RateLimiter(max_calls=100)
-    parser._call_llm = AsyncMock()
-    handler = EventHandler(db=db, ai_parser=parser, reminder_service=Mock())
+    handler, ai = _handler(db)
     collection_id = db.create_event_collection(
         {
             "id"            : "collection123",
@@ -61,13 +80,13 @@ def event_collection(tmp_path):
             ),
         ],
     )
-    yield db, parser, handler, collection_id
+    yield db, ai, handler, collection_id
     db.cleanup()
 
 
 @pytest.mark.parametrize("count,explicit", [(1, False), (2, True)])
 def test_append_through_ai_preserves_nodes_and_can_undo(event_collection, count, explicit):
-    db, parser, handler, collection_id = event_collection
+    db, ai, handler, collection_id = event_collection
     before   = [node.to_dict() for node in db.get_collection_events(collection_id, "u1")]
     original = db.get_event_collection(collection_id, "u1")
     payload  = {
@@ -78,8 +97,8 @@ def test_append_through_ai_preserves_nodes_and_can_undo(event_collection, count,
     }
     if explicit:
         payload["remind_offsets"] = ["提前30分钟"]
-    parser._call_llm.return_value = json.dumps(payload)
-    result                        = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加验收节点"))
+    ai.say(payload)
+    result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加验收节点"))
     assert result["status"] == "success"
     nodes = db.get_collection_events(collection_id, "u1")
     assert len(nodes) == 2 + count
@@ -134,11 +153,9 @@ def test_append_through_ai_preserves_nodes_and_can_undo(event_collection, count,
     ],
 )
 def test_invalid_append_is_all_or_nothing(event_collection, bad_node):
-    db, parser, handler, collection_id = event_collection
-    before                        = db.get_event_collection(collection_id, "u1")
-    parser._call_llm.return_value = json.dumps(
-        {"add_nodes": [{"name": "有效", "time": "2030-05-03T15:00:00"}, bad_node]}
-    )
+    db, ai, handler, collection_id = event_collection
+    before = db.get_event_collection(collection_id, "u1")
+    ai.say({"add_nodes": [{"name": "有效", "time": "2030-05-03T15:00:00"}, bad_node]})
     result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加两个节点"))
     assert result["status"] == "error"
     assert len(db.get_collection_events(collection_id, "u1")) == 2
@@ -146,20 +163,18 @@ def test_invalid_append_is_all_or_nothing(event_collection, bad_node):
 
 
 def test_append_target_and_owner_are_checked(event_collection):
-    db, parser, handler, collection_id = event_collection
-    parser._call_llm.return_value = json.dumps(
-        {"add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}]}
-    )
+    db, ai, handler, collection_id = event_collection
+    ai.say({"add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}]})
     result = asyncio.run(handler.edit_event("u2", f"{collection_id} 添加节点"))
     assert result["status"] == "error"
-    parser._call_llm.assert_not_awaited()
+    ai.complete.assert_not_awaited()
     result = asyncio.run(handler.edit_event("u1", "node1 添加节点"))
     assert result["status"] == "warning"
     assert len(db.get_collection_events(collection_id, "u1")) == 2
 
 
 def test_append_transaction_rolls_back_and_checks_version(event_collection):
-    db, _parser, _handler, collection_id = event_collection
+    db, _ai, _handler, collection_id = event_collection
     before = db.get_event_collection(collection_id, "u1")
     nodes  = [
         EventItem(id="new1", owner_id="u1", title="新节点", start_time="2030-05-03T15:00:00"),
@@ -177,10 +192,8 @@ def test_append_transaction_rolls_back_and_checks_version(event_collection):
 
 
 def test_undo_append_preserves_later_node_edit(event_collection):
-    db, parser, handler, collection_id = event_collection
-    parser._call_llm.return_value = json.dumps(
-        {"add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}]}
-    )
+    db, ai, handler, collection_id = event_collection
+    ai.say({"add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}]})
     asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点"))
     node = db.get_collection_events(collection_id, "u1")[-1]
     db.update_item(node.id, {"title": "验收更新"}, owner_id="u1")
@@ -189,9 +202,9 @@ def test_undo_append_preserves_later_node_edit(event_collection):
 
 
 def test_append_and_metadata_change_undo_together(event_collection):
-    db, parser, handler, collection_id = event_collection
-    original                      = db.get_event_collection(collection_id, "u1")
-    parser._call_llm.return_value = json.dumps(
+    db, ai, handler, collection_id = event_collection
+    original = db.get_event_collection(collection_id, "u1")
+    ai.say(
         {
             "add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}],
             "title"    : "发布计划",
@@ -210,10 +223,8 @@ def test_append_and_metadata_change_undo_together(event_collection):
 
 
 def test_multiple_appends_keep_unique_indices_and_undo_in_order(event_collection):
-    db, parser, handler, collection_id = event_collection
-    parser._call_llm.return_value = json.dumps(
-        {"add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}]}
-    )
+    db, ai, handler, collection_id = event_collection
+    ai.say({"add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}]})
     for _ in range(2):
         assert (
             asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点"))["status"]
@@ -231,22 +242,20 @@ def test_multiple_appends_keep_unique_indices_and_undo_in_order(event_collection
 
 
 def test_recurring_collection_rejects_append(event_collection):
-    db, parser, handler, _collection_id = event_collection
+    db, ai, handler, _collection_id = event_collection
     db.create_event_collection(
         {"id": "recurring123", "owner_id": "u1", "kind": "recurring", "title": "例会"}
     )
-    parser._call_llm.return_value = json.dumps(
-        {"add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}]}
-    )
+    ai.say({"add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}]})
     result = asyncio.run(handler.edit_event("u1", "recurring123 添加节点"))
     assert result["status"] == "warning"
     assert db.get_collection_events("recurring123", "u1") == []
 
 
 def test_append_reminder_offset_crosses_dst_as_elapsed_time(event_collection):
-    db, parser, handler, collection_id = event_collection
+    db, ai, handler, collection_id = event_collection
     db.update_event_collection(collection_id, {"timezone": "America/Los_Angeles"}, "u1")
-    parser._call_llm.return_value = json.dumps(
+    ai.say(
         {
             "add_nodes"     : [{"name": "验收", "time": "2030-03-10T03:30:00"}],
             "remind_offsets": ["提前1小时"],
@@ -262,32 +271,14 @@ def test_append_reminder_offset_crosses_dst_as_elapsed_time(event_collection):
 USER = "10001"
 
 
-class _ScriptedAi:
-    """模型边界替身：每次 `complete` 都返回最近一次 `say` 设定的 JSON 文本。"""
-
-    def __init__(self) -> None:
-        self.content: str | None = None
-
-    async def complete(self, route, messages, **_kwargs):
-        return SimpleNamespace(content=self.content)
-
-
 @pytest.fixture
 def events(db):
-    ai = _ScriptedAi()
-    parser = AIParser(context=SimpleNamespace(capabilities=SimpleNamespace(ai=ai)), db=db)
-    parser._rate_limiter = RateLimiter(max_calls=1000)
-    reminder = ReminderService(db)
-    handler = EventHandler(db=db, ai_parser=parser, reminder_service=reminder)
-
-    def say(payload: dict) -> None:
-        ai.content = json.dumps(payload, ensure_ascii=False)
-
-    return db, handler, reminder, say
+    handler, ai = _handler(db)
+    return db, handler, handler.reminder_service, ai.say
 
 
 def _add(handler, text: str) -> dict:
-    return asyncio.run(handler.add_event(USER, text, SimpleNamespace(create_session=AsyncMock())))
+    return asyncio.run(handler.add_event(USER, text, pendo_context()))
 
 
 def _edit(handler, item_id: str, changes: str) -> dict:
@@ -341,7 +332,7 @@ def test_recurring_collection_edit_reaches_occurrences_and_undo_restores_them(ev
         "location"  : "A101",
         "rrule"     : "FREQ=WEEKLY;COUNT=3",
     }
-    context = SimpleNamespace(create_session=AsyncMock())
+    context  = pendo_context()
     recorded = asyncio.run(handler.handle(USER, "record " + json.dumps(payload), context))
     assert recorded["status"] == "success"
     collection_id = recorded["item_id"]
@@ -432,7 +423,9 @@ def test_record_offsets_are_not_replaced_by_content_wording(events):
         "remind_offsets": ["提前2小时"],
     }
 
-    result = asyncio.run(handler.record_event(USER, json.dumps(payload, ensure_ascii=False), {}))
+    result = asyncio.run(
+        handler.record_event(USER, json.dumps(payload, ensure_ascii=False), pendo_context())
+    )
 
     assert db.get_item(result["item_id"], USER).reminder_rules == [
         {"offset_seconds": 7200},
@@ -503,7 +496,7 @@ def test_recurrence_node_keys_stay_unique_within_a_day(events):
 
 async def test_conflict_confirmation_creates_only_the_requested_occurrence(events):
     db, handler, _reminder, _say = events
-    context = SimpleNamespace(create_session=AsyncMock())
+    context   = pendo_context()
     same_time = {"kind": "single", "start_time": "2031-05-05T10:00"}
     first     = await handler.handle(
         USER, "record " + json.dumps({**same_time, "title": "组会"}), context

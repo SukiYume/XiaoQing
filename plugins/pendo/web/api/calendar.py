@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from datetime import UTC, date, timedelta
-from sqlite3 import Row
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from icalendar import Alarm, Calendar, Event
 
+from ...models.item import EventItem
 from ...services.db import Database
-from ...services.db_schema import EVENT_ROLES_SQL
-from ...utils.time_utils import TimezoneHelper, parse_remind_times, parse_strict_day
+from ...utils.time_utils import TimezoneHelper
+from ..analytics.event_schedule import event_display_fields
 from ..auth import WebSession
 from ..deps import get_current_session, get_current_user, get_db
 
@@ -58,58 +58,40 @@ def revoke_subscription(
     return {"ok": True, "message": ""}
 
 
-def _calendar_event(row: Row, timezone: ZoneInfo) -> Event | None:
+def _calendar_event(item: EventItem, collection: dict[str, Any] | None) -> Event:
     """每个可调度节点对应一个稳定 UID，跨天日程保留为同一事件。"""
 
-    start_raw = str(row["start_time"] or "").strip()
-    start     = TimezoneHelper.try_parse(start_raw, timezone)
-    if start is None:
-        return None
-    end_raw = str(row["end_time"] or "").strip()
-    stamp   = TimezoneHelper.try_parse(row["updated_at"], timezone) or start
+    header  = collection or {}
+    display = event_display_fields(item, collection)
     event   = Event()
-    event.add("uid", f"{row['id']}@pendo")
-    event.add("dtstamp", stamp.astimezone(UTC))
-    event.add("sequence", row["version"] or 0)
-    title = row["title"] or "无标题"
-    if row["kind"] == "multi_node":
-        title = f"{row['collection_title'] or '多节点日程'} · {title}"
-    event.add("summary", title)
-    if parse_strict_day(start_raw) is not None:
-        event.add("dtstart", start.date())
-        end = TimezoneHelper.try_parse(end_raw, timezone)
-        if end and start.date() <= end.date() < date.max:
-            event.add("dtend", end.date() + timedelta(days=1))
-    else:
-        end_day = parse_strict_day(end_raw)
-        end     = (
-            TimezoneHelper.try_parse(f"{end_day.isoformat()}T23:59:59", timezone)
-            if end_day is not None
-            else TimezoneHelper.try_parse(end_raw, timezone)
-        )
-        # 定时日程按实际经过的时间补足一小时，跨夏令时切换也保持相同时长。
-        start_utc = start.astimezone(UTC)
-        end_utc   = end.astimezone(UTC) if end else None
-        if end_utc is None or end_utc <= start_utc:
-            end_utc = start_utc + timedelta(hours=1)
-        event.add("dtstart", start_utc)
-        event.add("dtend", end_utc)
+    event.add("uid", f"{item.id}@pendo")
+    event.add(
+        "dtstamp", datetime.fromisoformat(max(item.updated_at, header.get("updated_at") or ""))
+    )
+    event.add("sequence", item.version + header.get("version", 0))
+    event.add("summary", display["title"])
+    start = datetime.fromisoformat(item.start_time or "")
+    end   = datetime.fromisoformat(item.end_time) if item.end_time else start
+    event.add("dtstart", start)
+    event.add("dtend", end if end > start else start + timedelta(hours=1))
 
-    description = "\n".join(dict.fromkeys(part for part in (row["content"], row["notes"]) if part))
+    description = "\n".join(
+        dict.fromkeys(
+            part
+            for part in (item.content or header.get("content"), item.notes or header.get("notes"))
+            if part
+        )
+    )
     if description:
         event.add("description", description)
-    if row["location"]:
-        event.add("location", row["location"])
-    if row["category"]:
-        event.add("categories", [row["category"]])
-    for raw_remind in dict.fromkeys(parse_remind_times(row["remind_times"])):
-        remind_dt = TimezoneHelper.try_parse(raw_remind, timezone)
-        if remind_dt is None:
-            continue
+    if display["location"]:
+        event.add("location", display["location"])
+    event.add("categories", [display["category"]])
+    for remind_time in dict.fromkeys(item.remind_times):
         alarm = Alarm()
         alarm.add("action", "DISPLAY")
-        alarm.add("description", title)
-        alarm.add("trigger", remind_dt.astimezone(UTC))
+        alarm.add("description", display["title"])
+        alarm.add("trigger", datetime.fromisoformat(remind_time))
         event.add_component(alarm)
     return event
 
@@ -128,30 +110,23 @@ def download_calendar(key: str = "", db: Database = Depends(get_db)) -> Response
     ).fetchone()
     if owner is None:
         return Response(status_code=404, headers=headers)
-    timezone = TimezoneHelper.get_user_timezone(owner[0], db)
+    owner_id = owner[0]
     calendar = Calendar()
     calendar.add("prodid", "-//Pendo//Private Calendar//ZH")
     calendar.add("version", "2.0")
     calendar.add("x-wr-calname", "Pendo")
-    calendar.add("x-wr-timezone", str(timezone))
-    rows = conn.execute(
-        f"""SELECT i.id, i.title, c.title AS collection_title, c.kind,
-                   COALESCE(NULLIF(i.content, ''), c.content) AS content,
-                   COALESCE(NULLIF(i.notes, ''), c.notes) AS notes,
-                   COALESCE(NULLIF(i.location, ''), c.location) AS location,
-                   COALESCE(NULLIF(i.category, ''), c.category) AS category,
-                   i.start_time, i.end_time, i.remind_times,
-                   MAX(i.updated_at, COALESCE(c.updated_at, '')) AS updated_at,
-                   i.version + COALESCE(c.version, 0) AS version
-            FROM items AS i LEFT JOIN event_collections AS c
-              ON c.id = i.event_collection_id AND c.owner_id = i.owner_id AND c.deleted = 0
-            WHERE i.owner_id = ? AND i.type = 'event' AND i.deleted = 0
-              AND (i.event_role IS NULL OR i.event_role IN {EVENT_ROLES_SQL})
-              AND i.start_time IS NOT NULL ORDER BY i.start_time, i.id""",
-        (owner[0],),
+    calendar.add("x-wr-timezone", TimezoneHelper.get_user_timezone(owner_id, db).key)
+    events = [
+        item
+        for item in cast(list[EventItem], db.get_all_items(owner_id, {"type": "event"}))
+        if item.start_time
+    ]
+    events.sort(key=lambda item: (item.start_time, item.id))
+    collections = db.get_event_collections_by_ids(
+        owner_id, [item.event_collection_id for item in events if item.event_collection_id]
     )
-    for row in rows:
-        event = _calendar_event(row, timezone)
-        if event is not None:
-            calendar.add_component(event)
+    for item in events:
+        calendar.add_component(
+            _calendar_event(item, collections.get(item.event_collection_id or ""))
+        )
     return Response(calendar.to_ical(), media_type="text/calendar; charset=utf-8", headers=headers)

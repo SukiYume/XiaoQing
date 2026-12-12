@@ -17,7 +17,6 @@ _STATUS_EMOJI = {
     PetStatus.SICK     : "🤒",
     PetStatus.SLEEPING : "😴",
     PetStatus.TRAVELING: "✈️",
-    PetStatus.DEAD     : "💀",
 }
 
 _DRESS_SLOT_EMOJI = {"帽子": "🎩", "衣服": "👕", "饰品": "🎀", "背景": "🖼️"}

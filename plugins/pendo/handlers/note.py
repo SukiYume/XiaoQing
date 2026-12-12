@@ -13,13 +13,13 @@ from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
 from ..core.types import CommandMessage
-from ..models.item import ItemType, NoteItem, get_item_type_value
+from ..models.item import ItemType, NoteItem
 from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import TAG_TOKEN_RE, ItemFormatter, extract_tags
 from ..utils.identifiers import public_id
 from ..utils.settings_utils import resolve_default_category
 from ..utils.time_utils import TimezoneHelper, _parse_time_range_core, get_user_local_wall_time
-from ..utils.validators import normalize_note_fields, shell_tokens
+from ..utils.validators import normalize_note_fields, parse_page, shell_tokens, split_named_tokens
 
 if TYPE_CHECKING:
     from ..services.db import Database
@@ -90,56 +90,6 @@ class NoteListFilters:
     @property
     def has_semantic_filter(self) -> bool:
         return bool(self.category or self.tag or self.start_date or self.end_date)
-
-
-def _split_note_control_tokens(tokens: list[str]) -> tuple[list[str], bool, int, bool]:
-    """提取独立的 ``all`` 与 ``page:N``，不误伤 ``#all``。"""
-    remaining: list[str] = []
-    show_all             = False
-    page                 = 1
-    page_seen            = False
-    for token in tokens:
-        normalized = token.casefold()
-        if normalized == "all":
-            if show_all:
-                raise ValueError("all 参数不能重复")
-            show_all = True
-            continue
-        if normalized.startswith("page:"):
-            if page_seen:
-                raise ValueError("page:N 参数不能重复")
-            raw_page = token.split(":", 1)[1]
-            if not raw_page.isdecimal() or int(raw_page) < 1:
-                raise ValueError(f"无效页码: {token}")
-            page      = int(raw_page)
-            page_seen = True
-            continue
-        remaining.append(token)
-    if show_all and page_seen:
-        raise ValueError("all 与 page:N 不能同时使用")
-    return remaining, show_all, page, page_seen
-
-
-def _split_note_named_tokens(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
-    """提取 cat:、since: 与单个 #tag，保留裸时间/分类参数。"""
-    remaining: list[str]      = []
-    named    : dict[str, str] = {}
-    for token in tokens:
-        normalized = token.casefold()
-        prefix, separator, value = token.partition(":")
-        normalized_prefix = prefix.casefold()
-        if separator and normalized_prefix in {"cat", "since"}:
-            if not value or normalized_prefix in named:
-                raise ValueError(f"无效或重复的 {prefix}: 参数")
-            named[normalized_prefix] = value
-            continue
-        if normalized.startswith("#"):
-            if not TAG_TOKEN_RE.fullmatch(token) or "tag" in named:
-                raise ValueError(f"无效或重复的标签: {token}")
-            named["tag"] = token[1:]
-            continue
-        remaining.append(token)
-    return remaining, named
 
 
 def _looks_like_note_time_range(value: str) -> bool:
@@ -330,12 +280,11 @@ class NoteHandler(DbOpsMixin):
             if resolved_ref_id in seen:
                 continue
             seen.add(resolved_ref_id)
-            item_type = get_item_type_value(target.type, default="item")
             references.append(
                 {
                     "kind" : "item",
                     "id"   : resolved_ref_id,
-                    "type" : item_type,
+                    "type" : target.type.value,
                     "title": target.title or "无标题",
                 }
             )
@@ -401,7 +350,7 @@ class NoteHandler(DbOpsMixin):
 
     @classmethod
     def _split_explicit_title(cls, text: str) -> tuple[str | None, str]:
-        """拆分 title: 前缀，兼容 inline content 和换行正文。"""
+        """拆出 title: 前缀，正文可以接在同一行，也可以另起一行。"""
         content_text = (text or "").strip()
         if not content_text.casefold().startswith("title:"):
             return None, content_text
@@ -636,22 +585,32 @@ class NoteHandler(DbOpsMixin):
 
     @classmethod
     def _parse_list_filters(cls, filter_text: str, user_now: datetime) -> NoteListFilters:
-        tokens = shell_tokens((filter_text or "").strip(), "列表参数")
-
-        tokens, show_all, page, page_explicit = _split_note_control_tokens(tokens)
-        tokens, named = _split_note_named_tokens(tokens)
+        words, fields = split_named_tokens(
+            shell_tokens(filter_text.strip(), "列表参数"),
+            {"cat": "cat", "since": "since", "page": "page"},
+        )
+        show_all = [word for word in words if word.casefold() == "all"]
+        if len(show_all) > 1:
+            raise ValueError("参数不能重复: all")
+        if show_all and "page" in fields:
+            raise ValueError("all 与 page:N 不能同时使用")
+        tags = [word for word in words if word.startswith("#")]
+        if len(tags) > 1 or not all(map(TAG_TOKEN_RE.fullmatch, tags)):
+            raise ValueError(f"无效或重复的标签: {' '.join(tags)}")
         category, start_date, end_date, time_label = cls._resolve_bare_list_tokens(
-            tokens, named, user_now
+            [word for word in words if word not in show_all + tags],
+            fields,
+            user_now,
         )
         return NoteListFilters(
             category      = category,
-            tag           = named.get("tag"),
+            tag           = tags[0][1:] if tags else None,
             start_date    = start_date,
             end_date      = end_date,
             time_label    = time_label,
-            show_all      = show_all,
-            page          = page,
-            page_explicit = page_explicit,
+            show_all      = bool(show_all),
+            page          = parse_page(fields.get("page", "1")),
+            page_explicit = "page" in fields,
         )
 
     async def _load_notes(
@@ -863,7 +822,7 @@ class NoteHandler(DbOpsMixin):
             return None
         normalized = normalize_note_fields(updates, partial=True)
         changed = any(
-            key != "type" and getattr(note, key, None) != value for key, value in normalized.items()
+            key != "type" and getattr(note, key) != value for key, value in normalized.items()
         )
         return normalized if changed else None
 

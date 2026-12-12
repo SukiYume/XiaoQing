@@ -72,7 +72,3 @@ class Inventory:
         if self.items[item_id] == 0:
             del self.items[item_id]
         return True
-
-    def get_item_count(self, item_id: str) -> int:
-        """返回指定道具数量；背包中不存在时返回 0。"""
-        return self.items.get(item_id, 0)

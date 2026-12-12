@@ -21,7 +21,7 @@ from core.sdk.address import owner_scope
 from core.sdk.plugin_base import atomic_write_text
 from core.shared.log import LogEvent
 
-from ..models.item import get_item_type_value
+from ..models.item import DiaryItem, EventItem, Item, LedgerItem, NoteItem, TaskItem
 from ..utils.currency import currency_label
 from ..utils.error_handlers import error_result, success_result
 from ..utils.formatters import PRIORITY_NAMES, collection_node_title
@@ -36,11 +36,6 @@ log                                  = logging.getLogger(__name__)
 _EXPORT_TIMEZONE: ContextVar[tzinfo] = ContextVar(
     "pendo_export_timezone", default=TimezoneHelper.DEFAULT_TZ
 )
-
-
-def _sanitize_user_id(user_id: str) -> str:
-    """清洗用户 ID，避免路径遍历。"""
-    return owner_scope(user_id)
 
 
 _MAX_EXPORT_STEM_CHARS  = 80
@@ -109,7 +104,7 @@ class ExporterService:
 
     def __init__(self, db: Database, export_root: Path) -> None:
         self.db           = db
-        self._export_root = Path(export_root)
+        self._export_root = export_root
 
     def prune_uploads(self) -> None:
         """每日清理失去上传回执或进程中断后遗留一天的交付快照。"""
@@ -149,7 +144,7 @@ class ExporterService:
                 f"时间范围: {params['range_label']}\n类型: {params['type_label']}"
             )
 
-        export_dir = self._export_root / _sanitize_user_id(user_id)
+        export_dir = self._export_root / owner_scope(user_id)
         file_path  = export_dir / params["filename"]
 
         counts   = self._build_counts(items)
@@ -283,46 +278,34 @@ class ExporterService:
 
     def _collect_items(
         self, user_id: str, selected_types: list[str], start_date: str | None, end_date: str | None
-    ) -> list[Any]:
-        items: list[Any] = []
-        start_dt         = self._parse_datetime(start_date)
-        end_dt           = self._parse_datetime(end_date)
+    ) -> list[Item]:
+        items: list[Item] = []
+        start_dt          = self._parse_datetime(start_date)
+        end_dt            = self._parse_datetime(end_date)
         for item_type in selected_types:
             type_items = self.db.get_all_items(user_id, filters={"type": item_type}, page_size=500)
             for item in type_items:
                 if start_dt is not None and end_dt is not None:
-                    item_dt = self._get_sort_datetime(item, item_type)
+                    item_dt = self._get_sort_datetime(item)
                     if item_dt is None or not start_dt <= item_dt <= end_dt:
                         continue
                 items.append(item)
         return items
 
-    def _get_sort_datetime(self, item: Any, item_type: str) -> datetime | None:
-        candidates: list[str | None] = []
-        if item_type == "event":
-            candidates = [getattr(item, "start_time", None), getattr(item, "created_at", None)]
-        elif item_type == "task":
-            candidates = [
-                getattr(item, "plan_date", None),
-                getattr(item, "deadline_at", None),
-                getattr(item, "created_at", None),
-            ]
-        elif item_type == "ledger":
-            candidates = [getattr(item, "ledger_date", None), getattr(item, "created_at", None)]
-        elif item_type == "diary":
-            candidates = [
-                getattr(item, "entry_time", None),
-                getattr(item, "diary_date", None),
-                getattr(item, "created_at", None),
-            ]
-        else:
-            candidates = [getattr(item, "created_at", None)]
-
-        for raw in candidates:
-            parsed = self._parse_datetime(raw)
-            if parsed is not None:
-                return parsed
-        return None
+    def _get_sort_datetime(self, item: Item) -> datetime | None:
+        candidates: tuple[str | None, ...] = (item.created_at,)
+        if isinstance(item, EventItem):
+            candidates = (item.start_time, item.created_at)
+        elif isinstance(item, TaskItem):
+            candidates = (item.plan_date, item.deadline_at, item.created_at)
+        elif isinstance(item, LedgerItem):
+            candidates = (item.ledger_date, item.created_at)
+        elif isinstance(item, DiaryItem):
+            candidates = (item.entry_time, item.diary_date, item.created_at)
+        return next(
+            (parsed for raw in candidates if (parsed := self._parse_datetime(raw)) is not None),
+            None,
+        )
 
     def _parse_datetime(self, value: str | None) -> datetime | None:
         if not value:
@@ -345,16 +328,14 @@ class ExporterService:
             return dt.astimezone(_EXPORT_TIMEZONE.get()).replace(tzinfo=None)
         return dt
 
-    def _build_counts(self, items: list[Any]) -> dict[str, int]:
+    def _build_counts(self, items: list[Item]) -> dict[str, int]:
         counts = dict.fromkeys(self._TYPE_ORDER, 0)
         for item in items:
-            item_type = get_item_type_value(getattr(item, "type", None))
-            if item_type in counts:
-                counts[item_type] += 1
+            counts[item.type.value] += 1
         return counts
 
     def _render_markdown_document(
-        self, user_id: str, items: list[Any], params: dict[str, Any], counts: dict[str, int]
+        self, user_id: str, items: list[Item], params: dict[str, Any], counts: dict[str, int]
     ) -> str:
         now = TimezoneHelper.now(_EXPORT_TIMEZONE.get()).isoformat(timespec="seconds")
         sections: list[str] = []
@@ -393,11 +374,7 @@ class ExporterService:
             )
 
         for item_type in self._TYPE_ORDER:
-            type_items = [
-                item
-                for item in items
-                if get_item_type_value(getattr(item, "type", None)) == item_type
-            ]
+            type_items = [item for item in items if item.type.value == item_type]
             if not type_items:
                 continue
             sections.append(self._render_type_section(item_type, type_items))
@@ -406,10 +383,8 @@ class ExporterService:
 
         return "\n".join(header + sections + footer)
 
-    def _render_type_section(self, item_type: str, items: list[Any]) -> str:
-        sorted_items = sorted(
-            items, key=lambda item: self._get_sort_datetime(item, item_type) or datetime.min
-        )
+    def _render_type_section(self, item_type: str, items: list[Item]) -> str:
+        sorted_items = sorted(items, key=lambda item: self._get_sort_datetime(item) or datetime.min)
         blocks = [
             f"## {self._TYPE_LABELS[item_type]}",
             "",
@@ -418,9 +393,7 @@ class ExporterService:
         ]
         collections: dict[str, dict[str, Any] | None] = {}
         for index, item in enumerate(sorted_items, start=1):
-            collection_id = (
-                getattr(item, "event_collection_id", None) if item_type == "event" else None
-            )
+            collection_id = item.event_collection_id if isinstance(item, EventItem) else None
             if collection_id and collection_id not in collections:
                 try:
                     collections[collection_id] = self.db.get_event_collection(
@@ -430,32 +403,27 @@ class ExporterService:
                     log.warning(LogEvent("export.collection_read_failed", error=exc))
                     collections[collection_id] = None
             blocks.append(
-                self._render_item_block(
-                    item_type, item, index, collections.get(collection_id or "")
-                )
+                self._render_item_block(item, index, collections.get(collection_id or ""))
             )
         return "\n".join(blocks)
 
-    def _render_item_block(
-        self, item_type: str, item: Any, index: int, collection: dict[str, Any] | None
-    ) -> str:
-        title      = re.sub(r"[\r\n]+", " ", self._display_title(item, collection)).strip()
-        meta_rows  = self._build_common_meta_rows(item_type, item, collection)
-        extra_rows = self._build_type_specific_rows(item_type, item, collection)
-        all_rows   = meta_rows + extra_rows
-
+    def _render_item_block(self, item: Item, index: int, collection: dict[str, Any] | None) -> str:
+        title = re.sub(r"[\r\n]+", " ", self._display_title(item, collection)).strip()
         lines = [
             f"### {index:02d}. {title}",
             "",
-            f"> `{self._TYPE_EXPORT_NAMES[item_type]}` · `id:{getattr(item, 'id', 'N/A')}`",
+            f"> `{self._TYPE_EXPORT_NAMES[item.type.value]}` · `id:{item.id}`",
             "",
             "| 字段 | 内容 |",
             "| --- | --- |",
         ]
-        for label, value in all_rows:
-            lines.append(f"| {label} | {value} |")
+        for label, value in [
+            *self._build_common_meta_rows(item, collection),
+            *self._build_type_specific_rows(item, collection),
+        ]:
+            lines.append(f"| {label} | {self._escape_table(value)} |")
 
-        body_sections = self._build_body_sections(item_type, item, collection)
+        body_sections = self._build_body_sections(item, collection)
         if body_sections:
             lines.extend([""] + body_sections)
 
@@ -463,180 +431,89 @@ class ExporterService:
         return "\n".join(lines)
 
     def _build_common_meta_rows(
-        self, item_type: str, item: Any, collection: dict[str, Any] | None
+        self, item: Item, collection: dict[str, Any] | None
     ) -> list[tuple[str, str]]:
-        category = getattr(item, "category", "")
-        if collection and str(category or "").strip() in {"", "未分类"}:
-            category = collection.get("category") or category
-        rows = [
-            ("分类", self._escape_table(self._value_or_dash(category))),
-            ("标签", self._escape_table(self._format_tags(getattr(item, "tags", [])))),
-            (
-                "创建时间",
-                self._escape_table(self._format_time_value(getattr(item, "created_at", None))),
-            ),
-            (
-                "更新时间",
-                self._escape_table(self._format_time_value(getattr(item, "updated_at", None))),
-            ),
+        category = item.ledger_category if isinstance(item, LedgerItem) else item.category
+        if collection and category == "未分类":
+            category = collection["category"]
+        return [
+            ("分类", self._value_or_dash(category)),
+            ("标签", " ".join(f"`#{tag}`" for tag in item.tags) or "无"),
+            ("创建时间", self._format_time_value(item.created_at)),
+            ("更新时间", self._format_time_value(item.updated_at)),
         ]
-        if item_type == "ledger":
-            rows[0] = (
-                "分类",
-                self._escape_table(self._value_or_dash(getattr(item, "ledger_category", ""))),
-            )
-        return rows
 
     def _build_type_specific_rows(
-        self, item_type: str, item: Any, collection: dict[str, Any] | None
+        self, item: Item, collection: dict[str, Any] | None
     ) -> list[tuple[str, str]]:
-        if item_type == "event":
+        if isinstance(item, EventItem):
+            location = item.location or (collection or {}).get("location")
             return [
-                (
-                    "开始时间",
-                    self._escape_table(self._format_time_value(getattr(item, "start_time", None))),
-                ),
-                (
-                    "结束时间",
-                    self._escape_table(self._format_time_value(getattr(item, "end_time", None))),
-                ),
-                (
-                    "地点",
-                    self._escape_table(
-                        self._value_or_dash(
-                            getattr(item, "location", "")
-                            or ((collection or {}).get("location") or "")
-                        )
-                    ),
-                ),
-                (
-                    "提醒",
-                    self._escape_table(
-                        self._format_time_list(getattr(item, "remind_times", []), empty="未设置")
-                    ),
-                ),
+                ("开始时间", self._format_time_value(item.start_time)),
+                ("结束时间", self._format_time_value(item.end_time)),
+                ("地点", self._value_or_dash(location)),
+                ("提醒", self._format_reminders(item.remind_times)),
             ]
-
-        if item_type == "task":
+        if isinstance(item, TaskItem):
+            statuses = {"open": "待处理", "done": "已完成", "cancelled": "已取消"}
             return [
-                (
-                    "计划日期",
-                    self._escape_table(self._format_time_value(getattr(item, "plan_date", None))),
-                ),
-                (
-                    "截止时间",
-                    self._escape_table(self._format_time_value(getattr(item, "deadline_at", None))),
-                ),
-                (
-                    "优先级",
-                    self._escape_table(self._format_priority(getattr(item, "priority", None))),
-                ),
-                (
-                    "状态",
-                    self._escape_table(self._format_task_status(getattr(item, "status", None))),
-                ),
-                (
-                    "完成时间",
-                    self._escape_table(
-                        self._format_time_value(getattr(item, "completed_at", None))
-                    ),
-                ),
-                (
-                    "取消时间",
-                    self._escape_table(
-                        self._format_time_value(getattr(item, "cancelled_at", None))
-                    ),
-                ),
-                (
-                    "提醒",
-                    self._escape_table(
-                        self._format_time_list(getattr(item, "remind_times", []), empty="未设置")
-                    ),
-                ),
+                ("计划日期", self._format_time_value(item.plan_date)),
+                ("截止时间", self._format_time_value(item.deadline_at)),
+                ("优先级", f"P{item.priority} / {PRIORITY_NAMES[item.priority]}"),
+                ("状态", statuses[item.status.value]),
+                ("完成时间", self._format_time_value(item.completed_at)),
+                ("取消时间", self._format_time_value(item.cancelled_at)),
+                ("提醒", self._format_reminders(item.remind_times)),
             ]
-
-        if item_type == "note":
-            return []
-
-        if item_type == "ledger":
-            amount           = getattr(item, "amount", None)
-            transaction_type = getattr(item, "transaction_type", "")
-            amount_text      = self._format_ledger_amount(
-                amount, transaction_type, getattr(item, "currency", "CNY")
-            )
+        if isinstance(item, LedgerItem):
+            kinds = {"income": "收入", "expense": "支出", "transfer": "转账"}
+            kind  = kinds[item.transaction_type]
             return [
-                (
-                    "记账日期",
-                    self._escape_table(self._format_time_value(getattr(item, "ledger_date", None))),
-                ),
-                ("交易类型", self._escape_table(self._format_transaction_type(transaction_type))),
-                ("金额", self._escape_table(amount_text)),
-                ("币种", self._escape_table(self._value_or_dash(getattr(item, "currency", "")))),
-                (
-                    "账户",
-                    self._escape_table(self._value_or_dash(getattr(item, "account_name", ""))),
-                ),
-                (
-                    "转入账户",
-                    self._escape_table(
-                        self._value_or_dash(getattr(item, "counter_account_name", ""))
-                    ),
-                ),
-                ("商户", self._escape_table(self._value_or_dash(getattr(item, "merchant", "")))),
-                ("备注", self._escape_table(self._value_or_dash(getattr(item, "remark", "")))),
+                ("记账日期", self._format_time_value(item.ledger_date)),
+                ("交易类型", kind),
+                ("金额", f"{kind} {currency_label(item.currency)}{item.amount_cents / 100:.2f}"),
+                ("币种", item.currency),
+                ("账户", self._value_or_dash(item.account_name)),
+                ("转入账户", self._value_or_dash(item.counter_account_name)),
+                ("商户", self._value_or_dash(item.merchant)),
+                ("备注", self._value_or_dash(item.remark)),
             ]
-
-        if item_type == "diary":
+        if isinstance(item, DiaryItem):
             return [
-                (
-                    "日记日期",
-                    self._escape_table(self._format_time_value(getattr(item, "diary_date", None))),
-                ),
-                (
-                    "记录时间",
-                    self._escape_table(self._format_time_value(getattr(item, "entry_time", None))),
-                ),
-                ("天气", self._escape_table(self._value_or_dash(getattr(item, "weather", "")))),
-                ("地点", self._escape_table(self._value_or_dash(getattr(item, "location", "")))),
-                ("心情", self._escape_table(self._value_or_dash(getattr(item, "mood", "")))),
-                (
-                    "心情分数",
-                    self._escape_table(self._value_or_dash(getattr(item, "mood_score", ""))),
-                ),
-                ("收藏", "是" if getattr(item, "is_favorite", False) else "否"),
-                ("模板", self._escape_table(self._value_or_dash(getattr(item, "template_id", "")))),
+                ("日记日期", self._format_time_value(item.diary_date)),
+                ("记录时间", self._format_time_value(item.entry_time)),
+                ("天气", self._value_or_dash(item.weather)),
+                ("地点", self._value_or_dash(item.location)),
+                ("心情", self._value_or_dash(item.mood)),
+                ("心情分数", self._value_or_dash(item.mood_score)),
+                ("收藏", "是" if item.is_favorite else "否"),
+                ("模板", self._value_or_dash(item.template_id)),
             ]
-
         return []
 
-    def _display_title(self, item: Any, collection: dict[str, Any] | None) -> str:
-        title = (getattr(item, "title", "") or "").strip() or "无标题"
-        if not collection:
-            return title
-        collection_title = str(collection.get("title") or "").strip()
-        if not collection_title:
-            return title
-        return collection_node_title(collection_title, title)
+    def _display_title(self, item: Item, collection: dict[str, Any] | None) -> str:
+        title = item.title.strip() or "无标题"
+        return collection_node_title(collection["title"], title) if collection else title
 
-    def _build_body_sections(
-        self, item_type: str, item: Any, collection: dict[str, Any] | None
-    ) -> list[str]:
+    def _build_body_sections(self, item: Item, collection: dict[str, Any] | None) -> list[str]:
         sections: list[str] = []
-        content             = (getattr(item, "content", "") or "").strip()
-        if content:
-            self._append_body_section(sections, "**正文**", [content])
-
-        if item_type == "note":
-            references = self._format_note_references(getattr(item, "references", []))
+        content             = item.content.strip()
+        self._append_body_section(sections, "**正文**", [content] if content else [])
+        if isinstance(item, NoteItem):
+            references = [
+                f"- {self._TYPE_LABELS.get(ref.get('type', ''), '条目')}: "
+                f"{self._value_or_dash(ref.get('title'))} (`{public_id(ref['id'])}`)"
+                for ref in item.references
+            ]
             self._append_body_section(sections, "**关联条目**", references)
-
-        if item_type == "event":
+        if isinstance(item, EventItem):
             self._append_event_body_sections(sections, item, collection)
-
-        if item_type == "diary":
-            answers = self._format_template_answers(getattr(item, "template_answers", []))
+        if isinstance(item, DiaryItem):
+            answers = [
+                f"- {self._value_or_dash(row['prompt'])}: {self._value_or_dash(row['answer'])}"
+                for row in item.template_answers
+            ]
             self._append_body_section(sections, "**模板回答**", answers)
-
         return sections
 
     @staticmethod
@@ -649,7 +526,7 @@ class ExporterService:
         sections.extend([heading, "", *lines])
 
     def _append_event_body_sections(
-        self, sections: list[str], item: Any, collection: dict[str, Any] | None
+        self, sections: list[str], item: EventItem, collection: dict[str, Any] | None
     ) -> None:
         """追加日程集合上下文和节点备注。"""
         if collection:
@@ -662,83 +539,8 @@ class ExporterService:
                 collection_lines.append(f"- 集合备注: {collection_notes}")
             self._append_body_section(sections, "**所属日程集合**", collection_lines)
 
-        notes = str(getattr(item, "notes", "") or "").strip()
+        notes = item.notes.strip()
         self._append_body_section(sections, "**补充备注**", [notes] if notes else [])
-
-    def _format_tags(self, tags: Any) -> str:
-        if not tags:
-            return "无"
-        if isinstance(tags, list):
-            filtered = [str(tag).strip() for tag in tags if str(tag).strip()]
-            return " ".join(f"`#{tag}`" for tag in filtered) if filtered else "无"
-        return str(tags)
-
-    def _format_note_references(self, references: Any) -> list[str]:
-        if not isinstance(references, list):
-            return []
-        labels = {
-            "event" : "日程",
-            "task"  : "待办",
-            "note"  : "笔记",
-            "diary" : "日记",
-            "ledger": "账目",
-            "item"  : "条目",
-        }
-        lines: list[str] = []
-        seen : set[str]  = set()
-        for ref in references:
-            if not isinstance(ref, dict):
-                continue
-            ref_id = str(ref.get("id") or "").strip()
-            if not ref_id or ref_id in seen:
-                continue
-            seen.add(ref_id)
-            ref_type = str(ref.get("type") or ref.get("kind") or "item").strip()
-            label    = labels.get(ref_type, labels.get(str(ref.get("kind") or ""), "条目"))
-            title    = self._value_or_dash(ref.get("title"))
-            lines.append(f"- {label}: {title} (`{public_id(ref_id)}`)")
-        return lines
-
-    def _format_template_answers(self, answers: Any) -> list[str]:
-        if not isinstance(answers, list):
-            return []
-        lines: list[str] = []
-        for item in answers:
-            if not isinstance(item, dict):
-                continue
-            prompt = self._value_or_dash(item.get("prompt"))
-            answer = self._value_or_dash(item.get("answer"))
-            if prompt == "无" and answer == "无":
-                continue
-            lines.append(f"- {prompt}: {answer}")
-        return lines
-
-    def _format_priority(self, value: Any) -> str:
-        raw = getattr(value, "value", value)
-        try:
-            level = int(raw)
-        except (TypeError, ValueError):
-            return self._value_or_dash(raw)
-        name = PRIORITY_NAMES.get(level)
-        return f"P{level} / {name}" if name else str(raw)
-
-    def _format_task_status(self, value: Any) -> str:
-        mapping = {"open": "待处理", "done": "已完成", "cancelled": "已取消"}
-        raw     = getattr(value, "value", value)
-        return mapping.get(str(raw), self._value_or_dash(raw))
-
-    def _format_transaction_type(self, value: Any) -> str:
-        mapping = {"income": "收入", "expense": "支出", "transfer": "转账"}
-        return mapping.get(str(value), self._value_or_dash(value))
-
-    def _format_ledger_amount(
-        self, amount: Any, transaction_type: Any, currency: Any = "CNY"
-    ) -> str:
-        transaction_type_text = self._format_transaction_type(transaction_type)
-        try:
-            return f"{transaction_type_text} {currency_label(currency)}{float(amount):.2f}"
-        except (TypeError, ValueError):
-            return self._value_or_dash(amount)
 
     def _format_time_value(self, value: Any) -> str:
         if value in (None, ""):
@@ -755,27 +557,22 @@ class ExporterService:
             return parsed.strftime("%Y-%m-%d")
         return parsed.replace(tzinfo=_EXPORT_TIMEZONE.get()).isoformat(sep=" ", timespec="minutes")
 
-    def _format_time_list(self, values: Any, empty: str = "无") -> str:
-        if not values:
-            return empty
-        if not isinstance(values, list):
-            return self._format_time_value(values)
-        rendered = [self._format_time_value(value) for value in values if value]
-        return "、".join(rendered) if rendered else empty
+    def _format_reminders(self, times: list[str]) -> str:
+        return "、".join(self._format_time_value(time) for time in times) or "未设置"
 
     def _value_or_dash(self, value: Any) -> str:
         text = str(value).strip() if value not in (None, "") else ""
         return text or "无"
 
     def _escape_table(self, text: str) -> str:
-        return str(text).replace("|", "\\|").replace("\n", "<br>")
+        return text.replace("|", "\\|").replace("\n", "<br>")
 
     def _log_export(
         self,
         user_id: str,
         params: dict[str, Any],
         file_path: Path,
-        items: list[Any],
+        items: list[Item],
         counts: dict[str, int],
     ) -> None:
         try:

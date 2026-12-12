@@ -217,30 +217,30 @@ def _create_auxiliary_schema(cursor: sqlite3.Cursor) -> None:
         PRIMARY KEY (user_id, group_id, title))""")
 
 
-def _create_activity_indexes(cursor: sqlite3.Cursor) -> None:
-    cursor.execute(
-        "CREATE INDEX IF NOT EXISTS idx_pet_show_votes_show_voter "
-        "ON pet_show_votes(show_id, voter_user_id)"
-    )
-    cursor.execute(
-        "CREATE INDEX IF NOT EXISTS idx_pet_show_votes_show_pet "
-        "ON pet_show_votes(show_id, pet_user_id)"
-    )
-    cursor.execute(
-        """CREATE UNIQUE INDEX IF NOT EXISTS uq_pet_shows_one_active_group
-           ON pet_shows(group_id) WHERE is_active = 1"""
-    )
-    cursor.execute(
-        "CREATE INDEX IF NOT EXISTS idx_trade_expiry "
-        "ON trade_listings(is_active, expires_at, group_id)"
-    )
+def _create_indexes(cursor: sqlite3.Cursor) -> None:
+    """创建常用查询索引和“一群同时只有一场展示会”的唯一约束。"""
+    for statement in (
+        "INDEX IF NOT EXISTS idx_cmd_ts_user ON command_timestamps(user_id, group_id, timestamp)",
+        "INDEX IF NOT EXISTS idx_cmd_ts_group ON command_timestamps(group_id, timestamp)",
+        "INDEX IF NOT EXISTS idx_op_logs ON operation_logs(group_id, created_at)",
+        "INDEX IF NOT EXISTS idx_tasks_date ON tasks(user_id, group_id, created_date)",
+        "INDEX IF NOT EXISTS idx_pets_group ON pets(group_id)",
+        "INDEX IF NOT EXISTS idx_trade_group ON trade_listings(group_id, is_active)",
+        "INDEX IF NOT EXISTS idx_trade_expiry ON trade_listings(is_active, expires_at, group_id)",
+        "INDEX IF NOT EXISTS idx_shows_group ON pet_shows(group_id, is_active)",
+        "UNIQUE INDEX IF NOT EXISTS uq_pet_shows_one_active_group ON pet_shows(group_id) WHERE is_active = 1",
+        "INDEX IF NOT EXISTS idx_pet_show_votes_show_voter ON pet_show_votes(show_id, voter_user_id)",
+        "INDEX IF NOT EXISTS idx_pet_show_votes_show_pet ON pet_show_votes(show_id, pet_user_id)",
+        "INDEX IF NOT EXISTS idx_group_tasks ON group_tasks(group_id, created_date)",
+    ):
+        cursor.execute(f"CREATE {statement}")
 
 
 def initialize_schema(conn: sqlite3.Connection, *, daily_coin_limit: int) -> None:
     """创建新库或打开当前格式的数据库。"""
 
     cursor = conn.cursor()
-    # sqlite3 模块不会为 DDL 隐式开启事务；显式 BEGIN 后建表、触发器与迁移失败时一起回滚。
+    # sqlite3 模块不会为 DDL 隐式开启事务；显式 BEGIN 后建表和触发器失败时一起回滚。
     cursor.execute("BEGIN IMMEDIATE")
     try:
         stored_version = int(cursor.execute("PRAGMA user_version").fetchone()[0])
@@ -258,27 +258,10 @@ def initialize_schema(conn: sqlite3.Connection, *, daily_coin_limit: int) -> Non
         _create_interaction_schema(cursor)
         _create_settlement_schema(cursor, daily_coin_limit)
         _create_market_schema(cursor)
-        _create_indexes(cursor)
         _create_auxiliary_schema(cursor)
-        _create_activity_indexes(cursor)
+        _create_indexes(cursor)
         cursor.execute(f"PRAGMA user_version={CURRENT_SCHEMA_VERSION}")
         conn.commit()
     except Exception:
         conn.rollback()
         raise
-
-
-def _create_indexes(cursor: sqlite3.Cursor) -> None:
-    """在所有兼容迁移完成后创建常用查询索引。"""
-    indexes = [
-        "CREATE INDEX IF NOT EXISTS idx_cmd_ts_user ON command_timestamps(user_id, group_id, timestamp)",
-        "CREATE INDEX IF NOT EXISTS idx_cmd_ts_group ON command_timestamps(group_id, timestamp)",
-        "CREATE INDEX IF NOT EXISTS idx_op_logs ON operation_logs(group_id, created_at)",
-        "CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(user_id, group_id, created_date)",
-        "CREATE INDEX IF NOT EXISTS idx_pets_group ON pets(group_id)",
-        "CREATE INDEX IF NOT EXISTS idx_trade_group ON trade_listings(group_id, is_active)",
-        "CREATE INDEX IF NOT EXISTS idx_shows_group ON pet_shows(group_id, is_active)",
-        "CREATE INDEX IF NOT EXISTS idx_group_tasks ON group_tasks(group_id, created_date)",
-    ]
-    for idx_sql in indexes:
-        cursor.execute(idx_sql)

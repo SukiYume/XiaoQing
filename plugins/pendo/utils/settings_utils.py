@@ -39,80 +39,34 @@ PLUGIN_SETTINGS_HELP_LINES = (
     "  - 例: /pendo settings ai_consent off",
 )
 
-# 统一的布尔值解析字符串集合，供 _coerce_setting_bool 和 parse_toggle_value 共用
+# 统一的布尔值解析字符串集合，供 _setting_toggle 和 parse_toggle_value 共用
 _TRUTHY = frozenset({"on", "true", "1", "yes", "是", "开启", "开"})
 _FALSY  = frozenset({"off", "false", "0", "no", "否", "关闭", "关"})
 
 
-def _coerce_setting_bool(value: Any, default: bool, *, strict: bool = False) -> bool:
-    """把设置值转为布尔值，只接受布尔、0/1 和明确的开关别名。
-
-    未知值（拼错的 ``flase``、对象等）不能按 ``bool(value)`` 当成开启：输入边界
-    （``strict``）直接报字段错误，读取历史数据时回退默认值。
-    """
+def _setting_toggle(key: str, value: Any) -> bool:
+    """把开关值转为布尔；只接受布尔、0/1 和明确的开关别名，``None`` 取默认值。"""
     if value is None:
-        return default
+        return DEFAULT_SETTINGS_JSON[key]
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)) and value in (0, 1):
         return bool(value)
     if isinstance(value, str):
         normalized = value.strip().lower()
-        if not normalized and not strict:
-            return default
         if normalized in _TRUTHY:
             return True
         if normalized in _FALSY:
             return False
-    if strict:
-        raise ValueError("setting toggle must be on/off, true/false or 1/0")
-    return default
+    raise ValueError("setting toggle must be on/off, true/false or 1/0")
 
 
-def normalize_settings_json(settings_json: Any, *, partial: bool = False) -> dict[str, Any]:
-    """规范自定义设置，并保留其他插件扩展键。"""
-    normalized = dict(settings_json) if isinstance(settings_json, dict) else {}
-    # privacy_mode 是早已移除的设置项，旧数据里残留的值不再保留。
-    normalized.pop("privacy_mode", None)
-
-    for key in ("reminder_enabled", "ai_sensitive_data_consent"):
-        if key in normalized or not partial:
-            # 部分更新来自输入边界，未知值必须报错；完整规范化读取历史数据，回退默认值。
-            normalized[key] = _coerce_setting_bool(
-                normalized.get(key),
-                DEFAULT_SETTINGS_JSON[key],
-                strict=partial and key in normalized,
-            )
-
-    # daily_report_enabled 是每日简报开关的旧键名：新键没有值时沿用它，规范化后只保留新键。
-    briefing_present = (
-        "daily_briefing_enabled" in normalized or "daily_report_enabled" in normalized
-    )
-    if briefing_present or not partial:
-        briefing_enabled = normalized.get("daily_briefing_enabled")
-        if briefing_enabled is None:
-            briefing_enabled = normalized.get(
-                "daily_report_enabled", DEFAULT_SETTINGS_JSON["daily_briefing_enabled"]
-            )
-        normalized["daily_briefing_enabled"] = _coerce_setting_bool(
-            briefing_enabled,
-            DEFAULT_SETTINGS_JSON["daily_briefing_enabled"],
-            strict=partial and briefing_present,
-        )
-
-    normalized.pop("daily_report_enabled", None)
-
-    return normalized
-
-
-def parse_custom_settings(settings: dict[str, Any]) -> dict[str, Any]:
-    """读取数据库层已规范化的自定义设置。"""
-    raw_settings = settings.get("settings_json")
-    if isinstance(raw_settings, dict):
-        return normalize_settings_json(raw_settings)
-    if raw_settings not in (None, ""):
-        log.warning(LogEvent("settings.unexpected_type", value_type=type(raw_settings).__name__))
-    return normalize_settings_json({})
+def normalize_settings_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    """校验设置补丁里的开关并转为布尔，其他扩展键原样保留。"""
+    return {
+        key: _setting_toggle(key, value) if key in DEFAULT_SETTINGS_JSON else value
+        for key, value in patch.items()
+    }
 
 
 def parse_toggle_value(value: str) -> tuple[bool, bool | str]:
@@ -130,41 +84,22 @@ def parse_toggle_value(value: str) -> tuple[bool, bool | str]:
 
 def format_plugin_settings_message(settings: dict[str, Any]) -> str:
     """从统一规范化结果生成聊天端设置说明。"""
-    custom = parse_custom_settings(settings)
-
-    reminder_on = custom.get("reminder_enabled", DEFAULT_SETTINGS_JSON["reminder_enabled"])
-    briefing_on = custom.get(
-        "daily_briefing_enabled", DEFAULT_SETTINGS_JSON["daily_briefing_enabled"]
+    custom   = settings["settings_json"]
+    reminder = "开启" if custom["reminder_enabled"] else "关闭"
+    briefing = "开启" if custom["daily_briefing_enabled"] else "关闭"
+    return "\n".join(
+        [
+            "⚙️ 当前设置",
+            f"\n🌍 时区: {settings['timezone']}",
+            f"🔕 静默时段: {settings['quiet_hours_start']} - {settings['quiet_hours_end']}",
+            f"🔔 提醒: {reminder}",
+            f"🗓️ 每日简报: {briefing} ({settings['daily_report_time']})",
+            f"📝 日记提醒: {settings['diary_remind_time']}",
+            f"🤖 日记 AI 数据共享: {'允许' if custom['ai_sensitive_data_consent'] else '禁止'}",
+            "\n修改设置:",
+            *PLUGIN_SETTINGS_HELP_LINES[1:],
+        ]
     )
-    ai_consent_on = custom.get(
-        "ai_sensitive_data_consent", DEFAULT_SETTINGS_JSON["ai_sensitive_data_consent"]
-    )
-
-    lines = ["⚙️ 当前设置"]
-    lines.append(f"\n🌍 时区: {settings.get('timezone', PendoConfig.DEFAULT_TIMEZONE)}")
-    lines.append(
-        f"🔕 静默时段: {settings.get('quiet_hours_start', PendoConfig.DEFAULT_QUIET_HOURS_START)} - "
-        f"{settings.get('quiet_hours_end', PendoConfig.DEFAULT_QUIET_HOURS_END)}"
-    )
-    lines.append(f"🔔 提醒: {'开启' if reminder_on else '关闭'}")
-    lines.append(
-        f"🗓️ 每日简报: {'开启' if briefing_on else '关闭'} "
-        f"({settings.get('daily_report_time', PendoConfig.DEFAULT_DAILY_REPORT_TIME)})"
-    )
-    lines.append(
-        f"📝 日记提醒: {settings.get('diary_remind_time', PendoConfig.DEFAULT_DIARY_REMIND_TIME)}"
-    )
-    lines.append(f"🤖 日记 AI 数据共享: {'允许' if ai_consent_on else '禁止'}")
-
-    lines.append("\n修改设置:")
-    lines.extend(PLUGIN_SETTINGS_HELP_LINES[1:])
-    return "\n".join(lines)
-
-
-def save_user_setting(user_id: str, key: str, value: Any, db: Database) -> None:
-    """以单键补丁保存用户设置，避免并发写入覆盖其他自定义键。"""
-    custom_patch = normalize_settings_json({key: value}, partial=True)
-    db.update_user_settings(user_id, {"settings_json": custom_patch})
 
 
 def resolve_default_category(

@@ -9,9 +9,11 @@ _TRUE_VALUES     = frozenset({"true", "1", "yes"})
 _FALSE_VALUES    = frozenset({"false", "0", "no"})
 
 
-### 校验并原子更新一个允许公开配置的群级字段；倍率限定在 MIN_MULTIPLIER~MAX_MULTIPLIER，开关只认 true/false/1/0/yes/no
 def set_group_config(db: Database, group_id: int, key: str, value: str) -> bool:
+    """校验并原子更新一个允许公开配置的群级字段。
 
+    倍率限定在 ``MIN_MULTIPLIER``～``MAX_MULTIPLIER``，开关只认 true/false/1/0/yes/no。
+    """
     new_value: float | bool
     if key in _MULTIPLIER_KEYS:
         try:
@@ -31,7 +33,6 @@ def set_group_config(db: Database, group_id: int, key: str, value: str) -> bool:
     return db.update_group_config_field(group_id, key, new_value)
 
 
-### 记录一条非事务型管理操作日志
 def log_admin_operation(
     db: Database,
     group_id: int,
@@ -40,7 +41,7 @@ def log_admin_operation(
     params: str                = "",
     target_user_id: str | None = None,
 ) -> bool:
-
+    """记录一条非事务型管理操作日志。"""
     return db.log_operation(
         OperationLog(
             id             = 0,

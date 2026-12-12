@@ -22,7 +22,6 @@ from ..analytics.events_overview import (
     build_event_collection_detail,
     build_event_detail,
     build_events_overview,
-    list_event_categories,
 )
 from ..deps import get_current_user, get_db
 from ..utils import category_or_default, timezone_name_of
@@ -103,15 +102,6 @@ def get_events_overview(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "data": overview, "message": ""}
-
-
-@router.get("/events/categories")
-def get_event_categories(
-    owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
-) -> dict[str, object]:
-    """只读取日程分类，避免为分类下拉框构造跨 130 年的完整概览。"""
-
-    return {"ok": True, "data": {"categories": list_event_categories(db, owner_id)}, "message": ""}
 
 
 def _normalize_collection_updates(
@@ -358,25 +348,12 @@ def delete_collection(
     collection = db.get_event_collection(collection_id, owner_id)
     if collection is None:
         raise HTTPException(status_code=404, detail="Event collection not found")
-    resolved_collection_id = str(collection["id"])
-    child_ids = [child.id for child in db.get_collection_events(resolved_collection_id, owner_id)]
-    success = db.delete_event_collection(
-        resolved_collection_id,
-        owner_id,
-        cascade       = True,
-        operation_log = {
-            "user_id"  : owner_id,
-            "action"   : "delete_event_collection",
-            "item_type": "event",
-            "item_id"  : resolved_collection_id,
-            "details"  : {"child_ids": child_ids},
-        },
-    )
-    if not success:
+    resolved_id = str(collection["id"])
+    if not db.delete_event_collection(resolved_id, owner_id):
         raise HTTPException(status_code=404, detail="Event collection not found")
     return {
         "ok"     : True,
-        "data"   : {"id": resolved_collection_id, "display_id": public_id(resolved_collection_id)},
+        "data"   : {"id": resolved_id, "display_id": public_id(resolved_id)},
         "message": "已删除",
     }
 

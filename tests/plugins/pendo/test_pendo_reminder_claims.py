@@ -94,16 +94,17 @@ def test_owner_mismatch_cannot_delete_item_auxiliary_rows(db):
 
 
 def test_batch_soft_delete_logs_and_cleans_only_actual_matches(db):
+    first, second = "2030-01-01T00:00:00+00:00", "2030-01-02T00:00:00+00:00"
     for item_id in ("matched-a", "matched-b"):
-        insert_item(db, "u-batch-delete", "note", item_id, id=item_id)
-    insert_item(db, "u-batch-delete", "task", "不应删除", id="wrong-type")
-    seed_sent_reminder(db, "matched-a", "2030-01-01T00:00:00+00:00")
+        insert_item(db, "u-batch-delete", "task", item_id, id=item_id, remind_times=[first, second])
+    insert_item(db, "u-batch-delete", "note", "不应删除", id="wrong-type")
+    seed_sent_reminder(db, "matched-a", first)
 
     affected = db.batch_soft_delete(
         ["matched-a", "missing", "wrong-type", "matched-b", "matched-a"],
         "u-batch-delete",
-        item_type        = "note",
-        operation_action = "delete_note",
+        item_type        = "task",
+        operation_action = "delete_task",
     )
 
     assert affected == 2
@@ -111,12 +112,8 @@ def test_batch_soft_delete_logs_and_cleans_only_actual_matches(db):
     assert db.get_item("matched-b", "u-batch-delete") is None
     assert db.get_item("wrong-type", "u-batch-delete") is not None
     conn = db.get_connection()
-    assert (
-        conn.execute(
-            "SELECT COUNT(*) FROM reminder_logs WHERE item_id = 'matched-a' AND sent_at IS NULL"
-        ).fetchone()[0]
-        == 0
-    )
+    assert [row["remind_time"] for row in db.get_reminder_logs("matched-a")] == [first]
+    assert db.get_reminder_logs("matched-b") == []
     assert (
         conn.execute(
             "SELECT COUNT(*) FROM items_fts WHERE id IN ('matched-a', 'matched-b')"
@@ -716,30 +713,6 @@ def test_reminder_log_public_producers_reject_noncanonical_keys(db):
             operation()
 
     assert db.get_reminder_logs("guard-item") == []
-
-
-def test_unsent_confirmation_normalizes_a_legacy_reminder_key(db):
-    owner_id = "guard-owner"
-    item_id  = "guarded-confirm-event"
-    insert_item(
-        db,
-        owner_id,
-        "event",
-        "旧提醒",
-        id           = item_id,
-        timezone     = "America/Los_Angeles",
-        start_time   = "2020-01-02T09:00:00",
-        remind_times = ["2020-01-01T09:00:00"],
-    )
-    connection = db.get_connection()
-    with connection:
-        connection.execute("DELETE FROM reminder_logs WHERE item_id = ?", (item_id,))
-        connection.execute(
-            "UPDATE items SET remind_times = ? WHERE id = ?", ('["2020-01-01T09:00:00"]', item_id)
-        )
-
-    assert db.confirm_reminder(item_id, owner_id=owner_id)["status"] == "success"
-    assert db.get_reminder_logs(item_id)[0]["remind_time"] == "2020-01-01T17:00:00+00:00"
 
 
 def test_merge_periods_preserves_sent_and_rekeys_retries(db, tmp_path):

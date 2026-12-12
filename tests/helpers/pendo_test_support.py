@@ -6,9 +6,12 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from core.sdk.interfaces import PluginCapabilities
+from core.shared.log import MetricsCollector
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.utils import db_ops
 from tests.helpers.plugin_manager_test_support import shipped_commands
@@ -86,21 +89,36 @@ def pendo_catalog():
     return tuple(spec.catalog for spec in shipped_commands("pendo", pendo.handle))
 
 
-@contextmanager
-def pendo_service_context(db: Any, data_dir: Path, **attributes: Any) -> Iterator[SimpleNamespace]:
-    """真实服务集合的运行上下文：把 ``db`` 装成 Pendo 数据库单例，退出时清掉。
+def pendo_context(**attributes: Any) -> SimpleNamespace:
+    """补齐 Pendo 读取的上下文字段：默认没有会话、没有可选能力，也没有当前用户。
 
-    ``attributes`` 是测试要观察的额外上下文属性，例如 ``send_action`` 或 ``end_session``。
+    ``attributes`` 是测试要观察或改变的字段，例如 ``send_action`` 或 ``capabilities``。
     """
 
+    defaults = {
+        "state"              : {},
+        "metrics"            : MetricsCollector(),
+        "capabilities"       : PluginCapabilities(),
+        "current_channel_id" : "qq",
+        "current_user_id"    : None,
+        "request_id"         : None,
+        "session_manager"    : None,
+        "command_invocation" : None,
+        "get_command_catalog": pendo_catalog,
+        "create_session"     : AsyncMock(),
+        "end_session"        : AsyncMock(return_value=True),
+        "send_action"        : AsyncMock(return_value=True),
+    }
+    return SimpleNamespace(**defaults | attributes)
+
+
+@contextmanager
+def pendo_service_context(db: Any, data_dir: Path, **attributes: Any) -> Iterator[SimpleNamespace]:
+    """真实服务集合的运行上下文：把 ``db`` 装成 Pendo 数据库单例，退出时清掉。"""
+
     db_ops.set_database_singleton(db)
-    attributes.setdefault("get_command_catalog", pendo_catalog)
-    attributes.setdefault("command_invocation", None)
-    attributes.setdefault("session_manager", None)
-    attributes.setdefault("capabilities", SimpleNamespace(companion=None))
-    context = SimpleNamespace(state={}, data_dir=data_dir, **attributes)
     try:
-        yield context
+        yield pendo_context(data_dir=data_dir, **attributes)
     finally:
         db_ops.set_database_singleton(None)
 

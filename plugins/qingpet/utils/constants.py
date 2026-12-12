@@ -74,8 +74,6 @@ class PetStatus(enum.Enum):
     SICK      = "生病"
     SLEEPING  = "睡觉中"
     TRAVELING = "旅行中"
-    # 现行规则不会再让宠物死亡；保留它只为正确读取旧版本写入的数据。
-    DEAD = "已死亡"
 
 
 class ItemType(enum.Enum):

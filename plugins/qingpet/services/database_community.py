@@ -1,6 +1,5 @@
 """Qingpet 管理、任务、活动、社交和交易市场的 SQLite 仓储。"""
 
-import math
 import sqlite3
 import time
 from datetime import datetime, timedelta
@@ -111,8 +110,6 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
     def admin_set_ban_atomic(
         self, user_id: str, group_id: int, operator_user_id: str, *, days: int | None
     ) -> bool:
-        if days is not None and days <= 0:
-            return False
         try:
             with self._transaction() as conn:
                 is_banned = days is not None
@@ -266,21 +263,6 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         reward_coins: int,
         duration_hours: int = 24,
     ) -> int | None:
-        if not isinstance(activity_type, str) or not isinstance(title, str):
-            return None
-        activity_type = activity_type.strip()
-        title         = title.strip()
-        if (
-            not activity_type
-            or not title
-            or type(target_value) is not int
-            or target_value <= 0
-            or type(reward_coins) is not int
-            or reward_coins < 0
-            or type(duration_hours) is not int
-            or duration_hours <= 0
-        ):
-            return None
         try:
             with self._transaction() as conn:
                 now    = pet_time.utc_now()
@@ -313,8 +295,6 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn: sqlite3.Connection, group_id: int, activity_type: str, increment: int = 1
     ) -> int:
         """推进显式宠物活动（群开着且活动功能开着时）。"""
-        if increment <= 0:
-            return 0
         config = conn.execute(
             "SELECT enabled, activity_enabled FROM group_configs WHERE group_id = ?", (group_id,)
         ).fetchone()
@@ -364,9 +344,6 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         self, from_user_id: str, to_user_id: str, group_id: int, message: str, daily_limit: int
     ) -> LeaveMessageAtomicResult:
         """原子写入留言并消耗发送者的每日留言配额。"""
-        if from_user_id == to_user_id:
-            return LeaveMessageAtomicResult(False, "不能给自己留言")
-        limit = max(0, int(daily_limit))
         try:
             with self._transaction() as conn:
                 target = conn.execute(
@@ -391,11 +368,11 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                            last_active = ?, version = version + 1
                        WHERE user_id = ? AND group_id = ?
                          AND today_message_count < ?""",
-                    (now_iso, from_user_id, group_id, limit),
+                    (now_iso, from_user_id, group_id, daily_limit),
                 )
                 if updated.rowcount != 1:
                     return LeaveMessageAtomicResult(
-                        False, f"留言用户不存在或今日留言次数已达上限({limit}次)"
+                        False, f"留言用户不存在或今日留言次数已达上限({daily_limit}次)"
                     )
                 conn.commit()
                 return LeaveMessageAtomicResult(True, pet_name=str(target["name"]))
@@ -516,8 +493,6 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
     def purchase_trade_listing(
         self, listing_id: int, buyer_id: str, group_id: int, tax_rate: float
     ) -> tuple[bool, dict | str]:
-        if not math.isfinite(tax_rate) or not 0.0 <= tax_rate <= 1.0:
-            return False, "交易税率无效"
         try:
             with self._transaction() as conn:
                 row = self._live_listing(conn, listing_id, group_id)
@@ -568,8 +543,6 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
     # ──────────────────── 宠物展示会 ────────────────────
 
     def create_pet_show(self, group_id: int, title: str, duration_hours: int) -> int | None:
-        if duration_hours <= 0:
-            return None
         # 到期记录必须先完整结算，不能仅为新活动让路而丢失奖励。
         self.settle_pet_show_atomic(group_id, force=False)
         try:

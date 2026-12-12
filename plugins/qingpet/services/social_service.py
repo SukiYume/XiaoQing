@@ -186,22 +186,19 @@ class SocialService:
 
         lines = ["📝 留言板", ""]
         for msg in messages:
-            created = msg.get("created_at", "未知时间")
-            if isinstance(created, str) and len(created) > 16:
-                created = created[:16]
+            created = msg["created_at"][:16]
             lines.append(f"• [{created}] 来自 {msg['from_user_id']}: {msg['message']}")
         return True, "\n".join(lines)
 
     # ──────────────────── 排行榜（展示持久化 care_score）───────────
 
     def get_ranking(
-        self, group_id: int, ranking_type: str = "care_score", limit: int = 10
+        self, group_id: int, ranking_type: str, limit: int
     ) -> list[tuple[str, str, float]]:
         if ranking_type == "coins":
             # 排行榜由数据库一次 JOIN 聚合，避免随榜单长度增加查询次数。
             rows = self.db.get_coins_ranking(group_id, limit)
             return [(row["user_id"], row["pet_name"], row["coins"]) for row in rows]
-        # 数据库只认 care_score / intimacy / experience，其他类型返回空榜。
         rows = self.db.get_pet_ranking(group_id, ranking_type, limit)
         return [(row["user_id"], row["pet_name"], round(float(row["score"]), 1)) for row in rows]
 
