@@ -964,7 +964,7 @@ Deployers can also set `"identity_links": {"telegram:987654321": "qq:123456"}` a
 
 Linking coordinates the identity, Pendo and QingPet databases through SQLite rollback journals. After an interruption, startup uses `data/identity.recovery` to restore the files or keep the committed change. Restrict access to the data directory.
 
-### Address format and offline upgrade
+### Address format
 
 Accounts use `channel_id:peer_id`. For example, `qq:123` and `telegram:123` are separate accounts. `/link` assigns them a shared primary identity. Private memory, tasks and privileges follow that identity. Replies follow the originating channel. Native IDs preserve their text. Message IDs and external service accounts keep their own meanings.
 
@@ -973,29 +973,3 @@ Accounts use `channel_id:peer_id`. For example, `qq:123` and `telegram:123` are 
 ```bash
 python -c "from core.sdk.address import format_scope; print(format_scope('qq', 'private', '123'))"
 ```
-
-A new instance writes `.address-format` in its empty data directory at startup. A 6.0.0 instance must be upgraded offline first. Without this marker the application refuses to start.
-
-1. Stop the bot, monitor and every other writer, then install the new version. When you deploy with `sync_to_remote.sh`, the public configuration may already use the new format while the credentials file on the host is still the old one. The script handles both.
-2. Rehearse in the source directory on the deployment host, then switch. `--root` is the directory containing `config` and `logs`, and the data directory comes from `data_root`. `--legacy-channel` names the channel that owned the old numeric IDs. `--output` is a directory on the same disk that does not exist yet. Use a different one for each run.
-
-   ```bash
-   python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
-   python scripts/migrate_addresses.py --root . --legacy-channel qq --apply --output work/backups/addresses
-   python scripts/migrate_addresses.py --root . --verify
-   ```
-
-3. Start the bot and reissue the Pendo Widget tokens.
-
-The script converts configuration, databases, JSON files and file names on a copy under `<output>/candidate`, checks the copy with the runtime loaders and scans it for old addresses. Anything left over stops the run with a list of files and fields. After the checks pass it swaps whole directories and keeps the originals under `<output>/original`. A failure during the swap is undone automatically. If that is impossible, `.address-migration.lock` stays in place and the application will not start. Compare `original`, `candidate` and the live directories using the path in the lock file before removing it.
-
-Message bodies, logs and historical backups keep their original text. Running `--apply` on an upgraded instance only verifies it. The output directory contains credentials and private data, so delete it once the upgrade is confirmed.
-
-> [!WARNING]
-> Rollback only works before the new version writes any data. Once the bot has started, `--rollback` refuses because the directories have changed. Review the results of `--dry-run` and `--verify` before starting.
-
-```bash
-python scripts/migrate_addresses.py --root . --rollback --output work/backups/addresses
-```
-
-ADNMB subscriptions are stored on the remote server under an anonymous ID derived from the account. The channel name is now part of the account, so the ID changes. Add the subscriptions again with `/adnmb feed add` after the upgrade.

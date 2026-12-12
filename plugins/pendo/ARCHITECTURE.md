@@ -189,7 +189,7 @@ Schema 是数据库的表结构。主要表如下：
 | `calendar_subscriptions` | 每个账户的私有日历订阅密钥摘要 |
 | `widget_token_registry` | Widget Token 的 ID、有效期和撤销状态 |
 
-`services/db_schema.py` 定义完整的表结构。启动时在一个事务中创建缺少的表、索引和触发器，失败时一起撤销。运行时只读写当前结构，旧版本的数据库先用[一次性迁移脚本](../../scripts/migrate_addresses.py)离线升级，步骤见[配置文档](../../docs/06-configuration.md)。
+`services/db_schema.py` 定义完整的表结构。启动时在一个事务中创建缺少的表、索引和触发器，失败时一起撤销。运行时只读写当前结构。
 
 ### 时间与金额
 
@@ -417,6 +417,6 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 
 增加聊天命令时，在 `plugin.json` 声明路径、别名、用法和示例，在对应处理器实现业务。新增顶层模块还需登记到 `main.py` 的处理器映射。
 
-增加持久字段时，同步修改 `models/item.py`、`services/db_schema.py` 的表结构、读写映射、搜索和 Bundle，并在离线迁移脚本中给已有数据库补列。验证旧库升级、写后读取、并发更新及导入导出。
+增加持久字段时，同步修改 `models/item.py`、`services/db_schema.py` 的表结构、读写映射、搜索和 Bundle，并给已有数据库补列。验证写后读取、并发更新及导入导出。
 
 Web 路由从 `web/deps.py` 读取登录身份和数据库。页面模块位于 `web/static/js/pages/`，样式在 `web/static/css/`，由 `index.html` 加载。页面验证覆盖授权、跨用户隔离和浏览器实际操作。[开发验证](README.md#开发验证)

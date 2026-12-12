@@ -1,11 +1,24 @@
-"""把 6.0.0 实例的配置和数据离线升级到通道地址格式。
+"""把 6.0.0 实例的配置和数据离线升级到通道地址格式。一次性脚本，各实例升级完后删除。
+
+先停掉机器人、监控和其他写入进程，把程序换成新版本。``sync_to_remote.sh`` 会带来新格式的公开配置，
+密钥仍是部署机上的旧文件，脚本会一起处理。然后在部署机的源码目录依次运行::
+
+    python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
+    python scripts/migrate_addresses.py --root . --legacy-channel qq --apply --output work/backups/addresses
+    python scripts/migrate_addresses.py --root . --verify
+
+``--output`` 是同一磁盘上尚未创建的目录，里面有密钥和私有数据，确认升级无误后删除。启动后重新签发
+Pendo Widget 令牌，并用 ``/adnmb feed add`` 重新添加 A 岛订阅（匿名标识由账号算出，账号写法变了）。
+
+转换过程：
 
 1. 把 ``config`` 和数据目录复制到 ``<output>/candidate``，原目录全程不打开。
-2. 在副本上转换配置、数据库、JSON 文件和文件名。
+2. 在副本上转换配置、数据库、JSON 文件和文件名。聊天正文、日志和历史备份保留原文。
 3. 用运行时的加载代码校验副本，并按形状扫描旧地址残留，有残留就报出位置。
-4. ``--apply`` 时整目录换位，原目录留在 ``<output>/original``，``--rollback`` 换回。
+4. ``--apply`` 时整目录换位，原目录留在 ``<output>/original``。中途失败会自动换回，换不回去时留下
+   ``.address-migration.lock``，应用不会启动，按锁文件里的路径核对后再解除。
 
-命令、停机要求和回滚条件见 ``docs/06-configuration.md``。
+启动机器人之前可以把 ``--apply`` 换成 ``--rollback`` 恢复原目录。机器人写过数据后会拒绝回滚。
 """
 
 from __future__ import annotations

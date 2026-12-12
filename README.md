@@ -72,8 +72,6 @@ cp config/secrets.json.example config/secrets.json
 1. 打开 `config/config.json`，把 `channels.qq.default_group_ids` 改成 `[]`。定时任务没有单独指定群时，会发到这里列出的群。测试通过后，你可以再填入自己的群号。
 2. 打开 `config/secrets.json`，把 `channels.qq.inbound_token` 改成一段随机字符串，再将完整账号（如 `qq:123456789`）填进 `admin_user_ids`。
 
-已有数据的实例请在启动前完成[离线地址迁移](docs/06-configuration.md#地址格式和已有实例升级)。
-
 ### 3. 连接 OneBot
 
 1. **让小青能发消息**：启用 OneBot 的 HTTP API，监听 `127.0.0.1:11001`。如果你给它设了 access token，请在 `config/secrets.json` 的 `channels.qq.onebot_token` 里填入相同的值。

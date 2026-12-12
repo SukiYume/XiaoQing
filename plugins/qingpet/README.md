@@ -288,7 +288,7 @@ data/qingpet/qingpet/qingpet.db
 > [!WARNING]
 > Bot 运行时，不要只复制 `qingpet.db`。最近的修改可能还在 SQLite 的 WAL 文件中，直接复制会漏掉这些内容。请使用 SQLite 的 `sqlite3.Connection.backup()` 创建备份。需要检查或修复数据时，只操作备份副本，并使用单独的数据目录。
 
-数据库结构版本保存在 SQLite 的 `PRAGMA user_version` 中，当前版本是 9。`channel_groups` 将群范围键映射到库内主键。已有的 7、8 版数据由[一次性迁移脚本](../../scripts/migrate_addresses.py)统一转换，步骤见[配置文档](../../docs/06-configuration.md)。
+数据库结构版本保存在 SQLite 的 `PRAGMA user_version` 中，当前版本是 9。`channel_groups` 将群范围键映射到库内主键。版本不符时插件拒绝启动。
 
 ---
 

@@ -4,7 +4,7 @@
 
 ### 升级须知
 
-- **已有实例要先离线升级。** 账号统一写成 `channel_id:peer_id`，会话范围使用可逆的新格式，平台连接设置移到 `channels.<channel_id>`。停机后按[配置文档](docs/06-configuration.md#地址格式和已有实例升级)运行 `scripts/migrate_addresses.py`，先演练再切换。没有升级标记的数据目录会让应用拒绝启动。脚本同时把 6.0.0 的 Pendo、QingPet、ADS、QingSSH 和小爱数据改成现在的写法，各插件运行时只认新写法。升级后重新签发 Pendo Widget 令牌，并用 `/adnmb feed add` 重新添加 A 岛订阅。
+- **已有实例要先离线升级。** 账号统一写成 `channel_id:peer_id`，会话范围使用可逆的新格式，平台连接设置移到 `channels.<channel_id>`。停机后运行 `scripts/migrate_addresses.py`，先演练再切换，步骤写在脚本开头。没有升级标记的数据目录会让应用拒绝启动。脚本同时把 6.0.0 的 Pendo、QingPet、ADS、QingSSH 和小爱数据改成现在的写法，各插件运行时只认新写法。升级后重新签发 Pendo Widget 令牌，并用 `/adnmb feed add` 重新添加 A 岛订阅。
 - **投递上限的配置项改名**：`plugins.qingssh` 的 `qq_max_actions`、`qq_max_text_chars`、`qq_max_message_chars`、`qq_head_chars`、`qq_tail_chars`、`qq_send_interval_seconds`、`qq_send_timeout_seconds` 改用 `delivery_` 前缀；`plugins.codex` 的 `max_qq_text_chars`、`max_qq_images` 改为 `max_delivery_text_chars`、`max_delivery_images`。升级脚本会改好 `config.json`。
 - **Chat 移除三项默认关闭的功能**：本地知识库、表达复盘和私聊深度对话，连同 `/xc brain` 命令。配置里的 `knowledge`、`reflection`、`brain_chat`、`memory.min_score`、`active_topic_reply_probability` 和 `media.emoji_auto_collect_requires_approval` 不再读取，可以删掉。自定义人设卡里有〔深度对话〕标记的小节要先删掉或换成〔聊天〕，否则人设卡加载失败。
 - **自己写的插件要改导入路径**：插件接口在 `core.sdk`，通用工具在 `core.shared`，运行时和通道实现分别在 `core.runtime` 和 `core.channels`。账号参数是带通道名的字符串。`context.platform`、事件里的 `platform_extra` 和 `metrics.get_summary()` 已移除，指标改用 `context.metrics.summary_snapshot()`。

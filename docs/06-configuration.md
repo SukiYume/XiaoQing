@@ -982,7 +982,7 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 
 绑定通过 SQLite 回滚日志协调身份库、Pendo 和 QingPet。进程中断后，启动时按 `data/identity.recovery` 恢复文件或保留已提交的变更。请限制数据目录的访问权限。
 
-### 地址格式和已有实例升级
+### 地址格式
 
 账号使用 `channel_id:peer_id`。例如 `qq:123` 和 `telegram:123` 属于两个独立账号。`/link` 可以将账号归到同一主身份。私聊记忆、个人任务和权限按主身份读取，回复按实际收件通道投递。通道内的原始编号保留字符串内容，消息 ID 和外部服务账号各自独立。
 
@@ -991,29 +991,3 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 ```bash
 python -c "from core.sdk.address import format_scope; print(format_scope('qq', 'private', '123'))"
 ```
-
-新实例首次启动时会在空数据目录写入 `.address-format`。6.0.0 的实例要先离线升级，没有这个标记时应用拒绝启动。
-
-1. 停止机器人、监控和其他写入进程，把程序换成新版本。用 `sync_to_remote.sh` 部署时，公开配置可以已经是新格式，密钥仍用部署机上的旧文件，脚本会一起处理。
-2. 在部署机的源码目录演练，再正式切换。`--root` 指向包含 `config` 和 `logs` 的运行目录，数据目录取自 `data_root`。`--legacy-channel` 是旧编号所属的通道名。`--output` 是同一磁盘上尚未创建的目录，演练和切换各用一个。
-
-   ```bash
-   python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
-   python scripts/migrate_addresses.py --root . --legacy-channel qq --apply --output work/backups/addresses
-   python scripts/migrate_addresses.py --root . --verify
-   ```
-
-3. 启动机器人，重新签发 Pendo Widget 令牌。
-
-脚本在 `<output>/candidate` 的副本上转换配置、数据库、JSON 文件和文件名，用运行时的加载代码校验，再扫描一遍旧地址。有残留时列出文件和字段位置并停止。校验通过后整目录换位，原目录留在 `<output>/original`。换位中途失败会自动换回，换不回去时留下 `.address-migration.lock`，应用不会启动，按锁文件里的路径核对 `original`、`candidate` 和运行目录后再解除。
-
-聊天正文、日志和历史备份保留原文。已升级的实例重复执行 `--apply` 只做校验。输出目录含密钥和私有数据，确认升级无误后删除。
-
-> [!WARNING]
-> 回滚只在新版本写入任何数据之前有效。启动过机器人之后，`--rollback` 会因为目录有新写入而拒绝。因此先用 `--dry-run` 和 `--verify` 核对，再启动。
-
-```bash
-python scripts/migrate_addresses.py --root . --rollback --output work/backups/addresses
-```
-
-A 岛订阅保存在对方服务器上，由账号算出的匿名标识读取。账号带上通道名后标识随之变化，升级后用 `/adnmb feed add` 重新添加。
