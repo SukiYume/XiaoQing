@@ -255,7 +255,7 @@ async def _dispatch_mc_command(request: PluginRequest, context: PluginContextPro
     # 管理员。引号、``--`` 或多余文字让 Core 停在所有人可用的根命令时，这里按未知用法回复。
     subcommand, rest = resolve_context_subcommand(context, "minecraft.mc", request.args)
     if subcommand == "help" or not request.args.strip():
-        return segments(HELP_TEXT)
+        return command_result(HELP_TEXT)
     target = _target(request)
     if target is None:
         return command_result("❌ 无法识别有效的群或用户目标", "error")

@@ -6,7 +6,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from core.sdk.address import channel_name, is_private_scope, owner_scope, parse_scope, scoped_owner
-from core.sdk.delivery import CommandOutcome, DeliverySegments, ScheduledDelivery
+from core.sdk.delivery import ScheduledDelivery, command_result
 from core.sdk.interfaces import OwnerMigration
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import (
@@ -120,10 +120,11 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if subcommand == "daily" and subcommand_args.strip():
             return segments("❌ 用法: /paper daily")
         if not token:
-            return segments(
+            return command_result(
                 "❌ 未配置 SciX Token\n"
                 f"在 {SCIX_TOKEN_URL} 生成后写入 secrets.json:\n"
-                '  "plugins": {"ads_paper": {"ads_token": "your-token"}}'
+                '  "plugins": {"ads_paper": {"ads_token": "your-token"}}',
+                "error",
             )
         return await remote_handler()
 
@@ -133,7 +134,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if reply is None:
             raise
         log.warning(LogEvent("scix.request_rejected", status=exc.status))
-        return DeliverySegments(segments(reply), outcome=CommandOutcome("error"))
+        return command_result(reply, "error")
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:

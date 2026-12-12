@@ -454,7 +454,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return segments(commands.HELP_TEXT)
     if action == "status" or not request.args.strip():
         presence = persona_bridge.availability(context, cfg, moment)
-        return segments(
+        return command_result(
             commands.status_text(store, cfg, presence, moment, bili=runtime.login.status_line())
         )
     if action == "recent":

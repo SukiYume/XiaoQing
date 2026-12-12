@@ -248,7 +248,7 @@ async def handle_provider(args: str, event: dict[str, Any], context) -> list[dic
 
     target = args.strip()
     if not target:
-        return segments(_provider_listing(state, chat_id, providers, route["_provider_name"]))
+        return command_result(_provider_listing(state, chat_id, providers, route["_provider_name"]))
 
     parts = target.split(maxsplit=1)
     global_scope = parts[0].casefold() in {"global", "全局"}

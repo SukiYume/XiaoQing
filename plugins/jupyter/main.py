@@ -278,7 +278,7 @@ async def _handle_kernel(action: KernelAction, context: PluginContextProtocol) -
         if action == "status":
             status = await asyncio.to_thread(manager.get_status)
             marker = "🟢" if status["running"] else "⚫"
-            return segments(f"{marker} {status['message']}")
+            return command_result(f"{marker} {status['message']}")
 
         log.info(LogEvent(f"kernel.{action}", job_id=job_id, status="started"))
         if action in {"start", "restart"}:

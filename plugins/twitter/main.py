@@ -24,7 +24,7 @@ import aiohttp
 
 from core.sdk.address import PeerId, channel_name
 from core.sdk.args import parse
-from core.sdk.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments, ScheduledDelivery
+from core.sdk.delivery import DeliveryReceipt, DeliverySegments, ScheduledDelivery, command_result
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import (
@@ -820,7 +820,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     asks_for_help = bool(parsed and parsed.first.casefold() in _HELP_ALIASES)
     if parsed and (len(parsed) != 1 or parsed.options or not asks_for_help):
         usage = "/tw_fetch [help]" if request.command == "tw_fetch" else "/twimg [help]"
-        return segments(f"❌ 用法: {usage}")
+        return command_result(f"❌ 用法: {usage}", "error")
 
     if request.command == "tw_fetch":
         if asks_for_help:
@@ -828,9 +828,9 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         user_id  = context.current_user_id
         group_id = context.current_group_id
         if user_id is None and group_id is None:
-            return segments("❌ 无法确定抓取结果的通知目标")
+            return command_result("❌ 无法确定抓取结果的通知目标", "error")
         if _CLOSING:
-            return segments("Twitter 插件正在关闭，请稍后重试")
+            return command_result("Twitter 插件正在关闭，请稍后重试", "error")
         target     = (None if group_id is not None else user_id, group_id, channel_name())
         subscribed = target in _MANUAL_SUBSCRIBERS
         _MANUAL_SUBSCRIBERS.setdefault(target, context)
@@ -840,9 +840,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             status = "⏳ Twitter 图片正在后台抓取"
         else:
             status = "🔄 已加入正在进行的 Twitter 抓取"
-        return DeliverySegments(
-            segments(f"{status}，完成后会通知你"), outcome=CommandOutcome("accepted")
-        )
+        return command_result(f"{status}，完成后会通知你", "accepted")
 
     if asks_for_help:
         return segments(_TWIMG_HELP)

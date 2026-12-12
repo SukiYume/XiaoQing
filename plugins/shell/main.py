@@ -346,7 +346,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     cmd_line = request.args.strip()
 
     if not cmd_line:
-        return segments(_show_help(context))
+        return command_result(_show_help(context))
 
     cmd_args = _split_command(cmd_line)
     if not cmd_args:

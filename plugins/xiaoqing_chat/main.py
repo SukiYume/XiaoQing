@@ -134,7 +134,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return await handle_channel(request.args, request.event, context)
     raw_args = request.args.strip()
     if not raw_args:
-        return segments(_help_text(context))
+        return command_result(_help_text(context))
     routed = _route_subcommand(request.args, raw_args, context)
     if isinstance(routed, str):
         return command_result(routed, "error")

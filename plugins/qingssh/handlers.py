@@ -53,7 +53,7 @@ def _show_ssh_help(manager: SSHManager) -> Segments:
         lines.append("")
         lines.append("💡 使用 /ssh add 手动添加服务器")
 
-    return segments(format_section("🖥️ SSH 远程控制", *lines))
+    return command_result(format_section("🖥️ SSH 远程控制", *lines))
 
 
 async def _connect_to_server(
@@ -350,8 +350,9 @@ async def handle_ssh_import(
     """从 ``~/.ssh/config`` 导入服务器。"""
 
     if not ssh_config_path().exists():
-        return segments(
-            f"❌ 未找到 ~/.ssh/config 文件\n{DIVIDER}\n请确保文件存在，或使用 /ssh add 手动添加服务器"
+        return command_result(
+            f"❌ 未找到 ~/.ssh/config 文件\n{DIVIDER}\n请确保文件存在，或使用 /ssh add 手动添加服务器",
+            "error",
         )
 
     await manager.reload_ssh_config()
@@ -424,7 +425,7 @@ async def handle_ssh_import(
     lines.append("  /ssh import <Host名> - 导入单个")
     lines.append("  /ssh import all - 导入全部")
 
-    return segments("\n".join(lines))
+    return command_result("\n".join(lines))
 
 
 async def handle_ssh_config_list(

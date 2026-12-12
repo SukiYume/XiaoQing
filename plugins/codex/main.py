@@ -224,7 +224,7 @@ async def _handle_delete(manager: CodexQueueManager, parsed: ParsedArgs) -> Comm
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     raw = request.args.strip()
     if not raw or raw.lower() in _HELP_WORDS:
-        return segments(HELP_TEXT)
+        return command_result(HELP_TEXT)
 
     parsed     = parse(raw)
     subcommand = _SUBCOMMANDS.get(parsed.first.casefold())

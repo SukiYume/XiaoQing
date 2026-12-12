@@ -30,7 +30,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     # 和 Core 一样只按空白分词：引号包着的平台名或 ``--`` 不是 Core 解析到的子命令。
     words = request.args.split()
     if not words:
-        return segments(_HELP_TEXT)
+        return command_result(_HELP_TEXT)
 
     target = words[0].casefold()
     if target in _HELP_ALIASES:

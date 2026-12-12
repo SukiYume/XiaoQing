@@ -196,7 +196,7 @@ async def execute(
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     text = request.args.strip()
     if not text or text in {"help", "帮助"}:
-        return segments(HELP)
+        return command_result(HELP)
     verb, _, argument = text.partition(" ")
     if argument and verb in {
         "设备",
