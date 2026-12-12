@@ -30,16 +30,15 @@ def _route_parts(scope: str) -> tuple[str, str]:
         return "", ""
 
 
-def _local_id_order(local_id: Any) -> tuple[int, int, str]:
+def _local_id_order(local_id: str) -> tuple[int, int, str]:
     """本地消息编号的排序键：数值部分按数值比较，无编号排在同秒消息的原有位置。"""
 
-    text  = str(local_id or "")
-    match = re.search(r"(\d+)$", text)
-    if not text:
+    if not local_id:
         return (0, 0, "")
+    match = re.search(r"(\d+)$", local_id)
     if match is None:
-        return (1, 0, text)
-    return (1, int(match.group(1)), text[: match.start()])
+        return (1, 0, local_id)
+    return (1, int(match.group(1)), local_id[: match.start()])
 
 
 @dataclass(frozen=True)
@@ -135,18 +134,17 @@ def active_conversation_suffix(
 ) -> list[StoredMessage]:
     """返回最近一次长空档后的连续会话片段。
 
-    原始 ``MemoryStore`` 不会被裁剪；这里只为即时生成与规划建立短期会话边界，
+    原始 ``MemoryStore`` 不会被裁剪；这里只为即时生成建立短期会话边界，
     因而用户明确追溯旧事时仍可走持久记忆检索。
     """
 
-    items     = list(history)
-    threshold = max(0.0, float(idle_gap_seconds or 0.0))
-    if len(items) < 2 or threshold <= 0:
+    items = list(history)
+    if len(items) < 2 or idle_gap_seconds <= 0:
         return items
     for index in range(len(items) - 1, 0, -1):
         current_ts  = _valid_message_ts(items[index].ts)
         previous_ts = _valid_message_ts(items[index - 1].ts)
-        if current_ts and previous_ts and current_ts - previous_ts > threshold:
+        if current_ts and previous_ts and current_ts - previous_ts > idle_gap_seconds:
             return items[index:]
     return items
 
@@ -163,10 +161,9 @@ def idle_gap_before_turn(
     if not items:
         return 0.0
 
-    local_id = str(current_local_id or "").strip()
-    if local_id:
+    if current_local_id:
         for index in range(len(items) - 1, -1, -1):
-            if items[index].local_id.strip() != local_id:
+            if items[index].local_id != current_local_id:
                 continue
             if index == 0:
                 return 0.0
@@ -213,19 +210,17 @@ def _normalize_media_items(values: Any) -> tuple[dict[str, Any], ...]:
 
 
 def _serialize_message(message: StoredMessage) -> dict[str, Any]:
-    parts                   = normalize_message_parts(message.parts)
     payload: dict[str, Any] = {
-        "role" : str(message.role or ""),
-        "name" : str(message.name or ""),
-        "parts": [dict(part) for part in parts],
-        "ts"   : float(message.ts),
+        "role"    : message.role,
+        "name"    : message.name,
+        "parts"   : [dict(part) for part in message.parts],
+        "ts"      : float(message.ts),
+        "event_id": message.event_id,
     }
     if message.person_id:
         payload["person_id"] = message.person_id
     if message.channel_id:
         payload.update(channel_id=message.channel_id, target_id=message.target_id)
-    if message.event_id:
-        payload["event_id"] = message.event_id
     if message.user_id is not None:
         payload["user_id"] = message.user_id
     if message.message_id is not None:
@@ -235,7 +230,7 @@ def _serialize_message(message: StoredMessage) -> dict[str, Any]:
     if message.extra_message_ids:
         payload["extra_message_ids"] = list(message.extra_message_ids)
     if message.local_id:
-        payload["local_id"] = str(message.local_id)
+        payload["local_id"] = message.local_id
     if message.source_plugin:
         payload["source_plugin"] = message.source_plugin
     return payload
@@ -364,8 +359,8 @@ class MemoryStore:
             name              = name,
             user_id           = user_id,
             message_id        = message_id,
-            local_id          = local_id or "",
-            content           = str(content or ""),
+            local_id          = local_id,
+            content           = content,
             media_items       = media_items,
             parts             = normalize_message_parts(parts),
             ts                = ts if ts is not None else time.time(),
@@ -441,10 +436,7 @@ class MemoryStore:
         return list(cached)
 
     async def get_recent_async(self, chat_id: str, *, max_items: int) -> list[StoredMessage]:
-        history = await self.get_async(chat_id)
-        if max_items <= 0:
-            return []
-        return history[-max_items:]
+        return (await self.get_async(chat_id))[-max_items:]
 
     def persist(self, chat_id: str) -> None:
         """同步持久化方法，可在 asyncio.to_thread() 中安全调用。

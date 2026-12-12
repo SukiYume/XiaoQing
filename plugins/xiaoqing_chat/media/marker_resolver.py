@@ -66,63 +66,55 @@ class ResolvedMarker:
     raw_span: tuple[int, int]
     entry   : EmojiLibraryEntry | BuiltinEntry | ImageLibraryEntry
     marker  : str
-    mode    : str = "text_with_media"
+    mode    : str
 
 
 def parse_marker(text: str) -> ParsedMarker | None:
     """解析第一条当前 marker；渲染格式只作为模型偏差的安全归一化入口。"""
 
-    raw_text        = str(text or "")
-    match           = _OUTBOUND_MARKER_RE.search(raw_text)
+    match           = _OUTBOUND_MARKER_RE.search(text)
     rendered_format = match is None
     if match is None:
         # 模型偶尔会直接输出渲染格式；识别后仍走同一候选授权流程，不能把内部标记
         # 当普通文字泄露，也不能仅凭这段文本直接发送媒体。
-        match = _RENDERED_OUTBOUND_MARKER_RE.search(raw_text)
+        match = _RENDERED_OUTBOUND_MARKER_RE.search(text)
         if match is None:
             return None
-    label = str(match.group(1) or "").strip()
-    hint  = str(match.group(2) or "").strip()
+    hint = match.group(2).strip()
     if rendered_format:
         hint = media_summary_label(hint)
-    kind = _MARKER_KIND_BY_LABEL.get(label)
-    if kind is None or not hint:
+    if not hint:
         return None
-    return ParsedMarker(kind=kind, hint=hint, raw_span=(match.start(), match.end()))
+    return ParsedMarker(
+        kind=_MARKER_KIND_BY_LABEL[match.group(1)], hint=hint, raw_span=match.span()
+    )
 
 
 def _clean_stripped_text(text: str) -> str:
-    cleaned = re.sub(r"[ \t]{2,}", " ", str(text or ""))
+    cleaned = re.sub(r"[ \t]{2,}", " ", text)
     cleaned = re.sub(r" *\n *", "\n", cleaned)
     return cleaned.strip()
 
 
 def strip_marker(text: str, span: tuple[int, int]) -> str:
     start, end = span
-    raw   = str(text or "")
-    start = max(0, min(int(start), len(raw)))
-    end   = max(start, min(int(end), len(raw)))
-    return _clean_stripped_text(raw[:start] + raw[end:])
+    return _clean_stripped_text(text[:start] + text[end:])
 
 
 def strip_outbound_marker_residue(text: str) -> str:
-    cleaned = _OUTBOUND_MARKER_RESIDUE_RE.sub("", str(text or ""))
+    cleaned = _OUTBOUND_MARKER_RESIDUE_RE.sub("", text)
     cleaned = _RENDERED_OUTBOUND_MARKER_RE.sub("", cleaned)
     return _clean_stripped_text(cleaned)
 
 
-def tokenize_media_text(value: str, *, pattern: str = _TOKEN_PATTERN) -> list[str]:
-    raw = str(value or "").lower()
-    if not raw:
-        return []
-    tokens             = re.findall(pattern, raw)
+def tokenize_media_text(value: str) -> list[str]:
+    tokens             = re.findall(_TOKEN_PATTERN, value.lower())
     ordered: list[str] = []
     for token in tokens:
-        cleaned = token.strip()
-        if len(cleaned) <= 1 and not re.search(r"[\u4e00-\u9fff]", cleaned):
+        if len(token) <= 1 and not re.search(r"[\u4e00-\u9fff]", token):
             continue
-        if cleaned not in ordered:
-            ordered.append(cleaned)
+        if token not in ordered:
+            ordered.append(token)
     return ordered
 
 
@@ -133,18 +125,14 @@ def find_candidate_by_hint(
     key_fn: Callable[[T], Sequence[Any]],
     strict: bool = False,
 ) -> T | None:
-    normalized_hint = str(hint or "").strip()
-    if not normalized_hint:
-        return None
-
-    lowered_hint = normalized_hint.lower()
+    lowered_hint = hint.lower()
     for entry in candidates:
         keys = [str(value or "").strip() for value in key_fn(entry)]
         if any(lowered_hint == key.lower() for key in keys if key):
             return entry
 
     compact_hint                 = re.sub(r"\s+", "", lowered_hint)
-    hint_tokens                  = tokenize_media_text(normalized_hint)
+    hint_tokens                  = tokenize_media_text(hint)
     best: tuple[float, T] | None = None
     for entry in candidates:
         for key in key_fn(entry):
@@ -166,6 +154,8 @@ def find_candidate_by_hint(
     return _best_character_overlap(candidates, compact_hint, key_fn=key_fn)
 
 
+# 每轮摆给她的表情包候选条数（取库里排在最后的几条）。
+_MAX_CANDIDATES = 8
 # 描述里不承载画面含义的字，不参与逐字匹配。
 _HINT_FILLER_CHARS = frozenset("的了着一个张只是在把那这些们和很有点就也都发来去给")
 
@@ -265,11 +255,11 @@ def _collect_history_image_entries(
 ) -> list[ImageLibraryEntry]:
     seen_keys: set[str]                = set()
     entries  : list[ImageLibraryEntry] = []
-    for message in reversed(history or ()):
+    for message in reversed(history):
         if message.role != "assistant":
             continue
         for part in normalize_message_parts(message.parts):
-            if str(part.get("kind", "") or "").strip() != "image":
+            if part["kind"] != "image":
                 continue
             resolved = resolve_registered_media_items([part], store=media_store)[0]
             file_path = str(resolved.get("file_path", "") or "").strip()
@@ -355,13 +345,13 @@ async def _resolve_image_marker(
     parsed: ParsedMarker,
     *,
     context,
-    history: Sequence[Any] | None,
+    history: Sequence[Any],
     media_store: MediaRegistryStore | None,
 ) -> ResolvedMarker | None:
     entries = _merge_candidate_entries(
         _collect_library_image_entries(context, media_store=media_store),
         _collect_history_image_entries(
-            history or (), data_root=Path(context.data_dir), media_store=media_store
+            history, data_root=Path(context.data_dir), media_store=media_store
         ),
     )
     entry = find_candidate_by_hint(
@@ -386,8 +376,8 @@ async def resolve_marker(
     *,
     context,
     runtime,
-    history: Sequence[Any] | None          = None,
-    chat_id: str                           = "",
+    chat_id: str,
+    history: Sequence[Any]                 = (),
     media_store: MediaRegistryStore | None = None,
 ) -> ResolvedMarker | None:
     # 模型常把“捂脸”“吃瓜”写成表情包、把群里的表情包写成内置表情；本类查不到时
@@ -403,57 +393,44 @@ async def resolve_marker(
                 parsed, context=context, runtime=runtime, chat_id=chat_id, strict=True
             )
         )
-    if parsed.kind == "image":
-        return await _resolve_image_marker(
-            parsed, context=context, history=history, media_store=media_store
-        )
-    return None
+    return await _resolve_image_marker(
+        parsed, context=context, history=history, media_store=media_store
+    )
 
 
 def marker_media_part(context, resolved: ResolvedMarker) -> dict[str, Any] | None:
     entry = resolved.entry
-    if resolved.kind == "emoji":
-        if not isinstance(entry, EmojiLibraryEntry):
-            return None
-        raw_file_path = str(entry.file_path or "").strip()
-        if not raw_file_path:
-            return None
+    if isinstance(entry, EmojiLibraryEntry):
         return {
             "kind"        : "emoji",
             "media_hash"  : entry.media_hash,
             "marker"      : resolved.marker,
             "description" : entry.description,
-            "emotion_tags": [tag for tag in entry.emotion_tags if str(tag).strip()],
-            "file_path"   : str(resolve_emoji_file_path(context, raw_file_path)),
+            "emotion_tags": list(entry.emotion_tags),
+            "file_path"   : str(resolve_emoji_file_path(context, entry.file_path)),
             "mode"        : resolved.mode,
         }
-    if resolved.kind == "builtin_sticker":
-        if not isinstance(entry, BuiltinEntry):
-            return None
+    if isinstance(entry, BuiltinEntry):
         return {
             "kind"   : "builtin_sticker",
             "face_id": entry.face_id,
             "marker" : resolved.marker,
             "label"  : entry.label,
-            "aliases": [alias for alias in entry.aliases if str(alias).strip()],
+            "aliases": list(entry.aliases),
             "mode"   : resolved.mode,
         }
-    if resolved.kind == "image":
-        if not isinstance(entry, ImageLibraryEntry):
-            return None
-        file_path = _resolve_authorized_image_path(Path(context.data_dir), entry.file_path)
-        if file_path is None:
-            return None
-        return {
-            "kind"       : "image",
-            "media_key"  : entry.media_key,
-            "media_hash" : entry.media_hash,
-            "marker"     : resolved.marker,
-            "description": entry.description,
-            "file_path"  : str(file_path),
-            "mode"       : resolved.mode,
-        }
-    return None
+    file_path = _resolve_authorized_image_path(Path(context.data_dir), entry.file_path)
+    if file_path is None:
+        return None
+    return {
+        "kind"       : "image",
+        "media_key"  : entry.media_key,
+        "media_hash" : entry.media_hash,
+        "marker"     : resolved.marker,
+        "description": entry.description,
+        "file_path"  : str(file_path),
+        "mode"       : resolved.mode,
+    }
 
 
 # 内置目录里常用、含义明确的内置表情；模型照这些名字写描述才能稳定命中。
@@ -492,16 +469,14 @@ def _emoji_candidate_label(entry: EmojiLibraryEntry) -> str:
     return f"{name}（{note}）" if note and note != name else name
 
 
-async def build_media_candidates_block(
-    context, runtime, *, chat_id: str, max_emoji: int = 8
-) -> str:
+async def build_media_candidates_block(context, runtime, *, chat_id: str) -> str:
     """列出本群可发的表情包和常用内置表情，让出站描述能对上真实素材。"""
 
     try:
         entries = await load_emoji_library(context, runtime, chat_id=chat_id)
     except Exception:
         entries = []
-    labels = [label for label in map(_emoji_candidate_label, entries[-max_emoji:]) if label]
+    labels = [label for label in map(_emoji_candidate_label, entries[-_MAX_CANDIDATES:]) if label]
     lines  = ["可发素材（想发时把括号前的名字照抄进描述，括号里是说明；没有合适的就不发）："]
     if labels:
         lines.append("- 表情包：" + " | ".join(labels))

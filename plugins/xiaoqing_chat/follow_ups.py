@@ -16,7 +16,7 @@ from typing import Any
 from core.sdk.message import configured_command_prefixes, iter_message_segments
 from core.shared.constants import DEFAULT_COMMAND_PREFIX
 
-from .chat_event import event_plain_text, event_route
+from .chat_event import COMMAND_FORCED_EVENT_KEY, event_plain_text, event_route
 from .chat_runtime import optional_capability
 
 # 让出回复后，同一个人这么久以内发来的下一条算在接着跟她说。
@@ -94,7 +94,7 @@ def carry_text(event: dict[str, Any], text: str) -> None:
     for stale in [key for key, (at, _) in _carried_texts.items() if now - at >= CARRY_SECONDS]:
         del _carried_texts[stale]
     earlier = [item for item in event.get(BURST_TEXTS_KEY) or () if isinstance(item, str)]
-    texts   = [item for item in (*earlier, str(text or "").strip()) if item]
+    texts   = [item for item in (*earlier, text.strip()) if item]
     if texts and len(_carried_texts) < _MAX_CARRIED:
         _carried_texts[_key(event)] = (now, texts[-_MAX_CARRIED_TEXTS:])
 
@@ -130,3 +130,17 @@ def take_carried_attention(event: dict[str, Any]) -> bool:
 
     until = _carried.pop(_key(event), None)
     return until is not None and time.monotonic() < until
+
+
+def yields_to_follow_up(event: dict[str, Any], context: Any) -> bool:
+    """对方还在接着发消息，这一轮该不回、等排在后面的那一轮一起回；显式命令（``/xc 内容``）照常回复。"""
+
+    return not event.get(COMMAND_FORCED_EVENT_KEY) and sender_has_follow_up(event, context)
+
+
+def carry_turn(event: dict[str, Any], text: str, *, addressed: bool) -> None:
+    """让出这一轮：没回的话留给下一轮，``addressed`` 时下一轮也算在跟她说。"""
+
+    if addressed:
+        carry_attention(event)
+    carry_text(event, text)

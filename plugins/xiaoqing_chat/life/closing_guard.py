@@ -14,7 +14,10 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..memory.memory import StoredMessage
 
 # 强收尾：角色说了这些就算已经把对话收住。
 _GOODNIGHT = (
@@ -204,11 +207,10 @@ _MAX_BOT_CHARS  = 80
 def _compact(text: str) -> str | None:
     """去掉标点、空白、表情和内置表情标记；含图片等其他媒体标记时返回 None。"""
 
-    raw = str(text or "")
-    for label in _BRACKET_RE.findall(raw):
+    for label in _BRACKET_RE.findall(text):
         if not label.startswith(("内置表情", "表情")):
             return None
-    raw  = _BRACKET_RE.sub("", raw)
+    raw  = _BRACKET_RE.sub("", text)
     kept = [
         char for char in raw if not char.isspace() and unicodedata.category(char)[0] not in "PSCZ"
     ]
@@ -218,10 +220,9 @@ def _compact(text: str) -> str | None:
 def closing_kinds(text: str) -> frozenset[str]:
     """整句只由收尾用语和语气词组成时返回其类别；否则返回空集。"""
 
-    raw = str(text or "")
-    if _QUESTION_RE.search(raw):
+    if _QUESTION_RE.search(text):
         return frozenset()
-    compact = _compact(raw)
+    compact = _compact(text)
     if not compact or len(compact) > _MAX_USER_CHARS or _GREETING_RE.search(compact):
         return frozenset()
     index, kinds = 0, set[str]()
@@ -244,7 +245,7 @@ def bot_closed(text: str) -> bool:
     “晚安，周五交报告别忘啦”这类先道别、再补一句叮嘱的也算收尾。
     """
 
-    raw = str(text or "").strip()
+    raw = text.strip()
     if not raw or len(raw) > _MAX_BOT_CHARS or _QUESTION_RE.search(raw):
         return False
     clauses    = [part for part in re.split(r"[，,。！!～~…\s]+", raw) if part.strip()]
@@ -254,7 +255,7 @@ def bot_closed(text: str) -> bool:
 
 def should_stay_silent(
     current_text: str,
-    history: Sequence[Any],
+    history: Sequence[StoredMessage],
     *,
     now: float,
     window_seconds: float,
@@ -273,15 +274,15 @@ def should_stay_silent(
         last = messages[-1]
         if last.role == "user" and (
             (current_message_id is not None and last.message_id == current_message_id)
-            or str(last.content or "").strip() == str(current_text or "").strip()
+            or last.content.strip() == current_text.strip()
         ):
             messages.pop()
     for message in reversed(messages):
         if message.role == "assistant":
-            if now - float(message.ts or 0.0) > window_seconds:
+            if now - message.ts > window_seconds:
                 return False
-            return bot_closed(str(message.content or ""))
-        if message.role == "user" and not closing_kinds(str(message.content or "")):
+            return bot_closed(message.content)
+        if message.role == "user" and not closing_kinds(message.content):
             # 角色收尾之后对方说过别的内容，那一句还没被接住。
             return False
     return False

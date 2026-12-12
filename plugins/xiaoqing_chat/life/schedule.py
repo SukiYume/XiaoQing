@@ -13,10 +13,13 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from core.shared.constants import DEFAULT_CONFIG_TIMEZONE, WEEKDAY_NAMES
+
+if TYPE_CHECKING:
+    from ..persona import PersonaCard
 
 Availability = Literal["free", "busy", "asleep"]
 
@@ -79,7 +82,7 @@ def parse_routine(lines: Sequence[str]) -> tuple[RoutineSlot, ...]:
 
     slots: list[RoutineSlot] = []
     for line in lines:
-        match = _LINE_RE.match(str(line or "").strip())
+        match = _LINE_RE.match(line.strip())
         if match is None:
             raise ValueError(f"作息条目要写成“日子 开始-结束 在做什么（忙/睡/闲）”：{line}")
         start, end = parse_clock(match.group("start")), parse_clock(match.group("end"))
@@ -144,18 +147,17 @@ _ROUTINE_TAG_RE = re.compile(r"\s*[（(][忙睡闲][)）]\s*$")
 
 
 def asks_about_routine(text: str) -> bool:
-    return _ROUTINE_QUESTION_RE.search(str(text or "")) is not None
+    return _ROUTINE_QUESTION_RE.search(text) is not None
 
 
 def routine_block(lines: Sequence[str]) -> str:
     """被问到作息时交给模型的日程原文：她自己当然知道几点起、几点有课。"""
 
-    items = [_ROUTINE_TAG_RE.sub("", str(line).strip()) for line in lines if str(line).strip()]
-    if not items:
+    if not lines:
         return ""
     return (
         "你的作息（对方问到几点起、几点睡、什么时候有课时照这个说，说个大概就行，不用背课表）：\n"
-        + "\n".join(f"- {item}" for item in items)
+        + "\n".join("- " + _ROUTINE_TAG_RE.sub("", line) for line in lines)
     )
 
 
@@ -182,7 +184,7 @@ def _clock(minute: int) -> str:
 def day_plan_text(slots: Sequence[RoutineSlot], moment: datetime) -> str:
     """她今天按作息的安排，按开始时间排。
 
-    回复和审查只知道“此刻在做什么”时，被问到“今天下午有课吗”“早八上完回宿舍了吗”就无从说起：
+    只知道“此刻在做什么”时，被问到“今天下午有课吗”“早八上完回宿舍了吗”就无从说起：
     怎么答都没有依据。今天具体发生了什么仍以生活记录为准，这里只是这一天的框架。
     """
 
@@ -198,28 +200,19 @@ def day_plan_text(slots: Sequence[RoutineSlot], moment: datetime) -> str:
     )
 
 
-def routine_day_plan(card, moment: datetime) -> str:
-    """从人设卡读取作息，给出她今天的安排；没写作息或格式不对时为空。"""
+def routine_day_plan(card: PersonaCard, moment: datetime) -> str:
+    """人设卡〔作息〕里她今天的安排；没写作息时为空。"""
 
-    lines = getattr(card, "routine", ())
-    if not lines:
-        return ""
-    try:
-        return day_plan_text(_parsed_routine(tuple(lines)), moment)
-    except ValueError:
-        return ""
+    return day_plan_text(_parsed_routine(card.routine), moment)
 
 
-def routine_slot_now(card, moment: datetime) -> RoutineSlot | None:
-    """从人设卡读取作息并取此刻的时段；人设卡没写作息时返回 None。
+def routine_slot_now(card: PersonaCard, moment: datetime) -> RoutineSlot | None:
+    """人设卡〔作息〕里此刻的时段；自由时间和没写作息时为 None。
 
     每条消息都会问一次，解析结果按作息原文缓存，人设卡改了才重新解析。
     """
 
-    lines = getattr(card, "routine", ())
-    if not lines:
-        return None
-    return current_slot(_parsed_routine(tuple(lines)), moment)
+    return current_slot(_parsed_routine(card.routine), moment)
 
 
 _zone: tzinfo = ZoneInfo(DEFAULT_CONFIG_TIMEZONE)

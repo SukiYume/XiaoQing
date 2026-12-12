@@ -51,7 +51,7 @@ async def _download_url_bytes(
         response = await fetch_public_bytes(
             url,
             timeout_seconds                  = 20.0,
-            max_bytes                        = max(1, int(max_bytes)),
+            max_bytes                        = max_bytes,
             allowed_content_type_prefixes    = ("image/", "application/octet-stream"),
             allowed_hosts                    = proxy_hosts if fake_dns else None,
             allowed_schemes                  = {"https"} if fake_dns else None,
@@ -247,11 +247,9 @@ async def _recover_media_via_channel(
     return None
 
 
-def _is_allowed_local_media_path(path: Path, context: Any | None) -> bool:
+def _is_allowed_local_media_path(path: Path, context: Any) -> bool:
     """只允许解析到插件自有数据或代码根目录下的本地路径。"""
 
-    if context is None:
-        return False
     allowed_roots: list[Path] = []
     for attr in ("data_dir", "plugin_dir"):
         root = getattr(context, attr, None)
@@ -270,9 +268,7 @@ def _is_allowed_local_media_path(path: Path, context: Any | None) -> bool:
     return any(resolved == root or root in resolved.parents for root in allowed_roots)
 
 
-def _resolve_media_source_path(value: str, *, context: Any | None = None) -> Path | None:
-    if not value:
-        return None
+def _resolve_media_source_path(value: str, *, context: Any) -> Path | None:
     if looks_like_base64_source(value) or looks_like_data_url(value) or looks_like_url(value):
         return None
     path: Path | None = file_uri_to_path(value) if value.startswith("file://") else Path(value)
@@ -285,23 +281,22 @@ def _resolve_media_source_path(value: str, *, context: Any | None = None) -> Pat
     return resolved if _is_allowed_local_media_path(resolved, context) else None
 
 
-def _decode_base64_payload(payload: str, *, max_bytes: int = 0) -> bytes:
-    normalized = re.sub(r"\s+", "", payload or "")
+def _decode_base64_payload(payload: str, *, max_bytes: int) -> bytes:
+    normalized = re.sub(r"\s+", "", payload)
     if not normalized:
         raise ValueError("empty base64 payload")
-    limit = int(max_bytes)
-    if limit > 0 and len(normalized) > ((limit + 2) // 3) * 4 + 4:
-        raise MediaPayloadTooLarge((len(normalized) * 3) // 4, limit)
+    if len(normalized) > ((max_bytes + 2) // 3) * 4 + 4:
+        raise MediaPayloadTooLarge((len(normalized) * 3) // 4, max_bytes)
     try:
         decoded = base64.b64decode(normalized, validate=False)
     except (ValueError, binascii.Error) as exc:
         raise ValueError("invalid base64 payload") from exc
-    if limit > 0 and len(decoded) > limit:
-        raise MediaPayloadTooLarge(len(decoded), limit)
+    if len(decoded) > max_bytes:
+        raise MediaPayloadTooLarge(len(decoded), max_bytes)
     return decoded
 
 
-def _decode_data_url(value: str, *, max_bytes: int = 0) -> tuple[bytes, str]:
+def _decode_data_url(value: str, *, max_bytes: int) -> tuple[bytes, str]:
     """解码 data URL，并在展开前后都执行字节上限。"""
 
     header, sep, payload = value.partition(",")
@@ -323,17 +318,16 @@ def _decode_data_url(value: str, *, max_bytes: int = 0) -> tuple[bytes, str]:
 
     if is_base64:
         return _decode_base64_payload(payload, max_bytes=max_bytes), mime_type
-    limit = int(max_bytes)
-    if limit > 0 and len(payload) > limit * 3:
-        raise MediaPayloadTooLarge((len(payload) + 2) // 3, limit)
+    if len(payload) > max_bytes * 3:
+        raise MediaPayloadTooLarge((len(payload) + 2) // 3, max_bytes)
     decoded = unquote_to_bytes(payload)
-    if limit > 0 and len(decoded) > limit:
-        raise MediaPayloadTooLarge(len(decoded), limit)
+    if len(decoded) > max_bytes:
+        raise MediaPayloadTooLarge(len(decoded), max_bytes)
     return decoded, mime_type
 
 
 def _guess_suffix_from_mime(mime_type: str) -> str:
-    normalized = str(mime_type or "").split(";", 1)[0].strip().lower()
+    normalized = mime_type.split(";", 1)[0].strip().lower()
     if not normalized:
         return ".png"
     suffix = mimetypes.guess_extension(normalized)
@@ -362,7 +356,7 @@ def _segment_suffix_hint(segment: dict[str, Any]) -> str:
 
 
 def _resolve_media_sources(
-    segment: dict[str, Any], *, context: Any | None = None
+    segment: dict[str, Any], *, context: Any
 ) -> list[tuple[str, str, Path | None]]:
     """按信任顺序返回去重来源，并排除越界本地路径。"""
 
@@ -402,19 +396,16 @@ def _cached_media_path(context, media_hash: str, suffix: str) -> Path:
 
 
 async def _resolve_media_bytes(
-    segment: dict[str, Any], *, context, max_bytes: int, event: dict[str, Any] | None = None
+    segment: dict[str, Any], *, context, max_bytes: int, event: dict[str, Any] | None
 ) -> tuple[bytes, str, str]:
     """依次尝试有界来源，并保留最后一个类型化错误供降级处理。"""
 
     sources = await run_media_blocking(_resolve_media_sources, segment, context=context)
-    summary_hint                 = segment_summary_hint(segment)
-    suffix_hint                  = _segment_suffix_hint(segment)
-    last_error: Exception | None = None
+    summary_hint          = segment_summary_hint(segment)
+    suffix_hint           = _segment_suffix_hint(segment)
+    last_error: Exception = FileNotFoundError("segment has no supported media source")
 
-    if not sources:
-        last_error = FileNotFoundError("segment has no supported media source")
-
-    for source_key, source_value, source_path in sources:
+    for _key, source_value, source_path in sources:
         embedded    = looks_like_base64_source(source_value) or looks_like_data_url(source_value)
         source_name = safe_source_name(summary_hint or ("image" if embedded else source_value))
         try:
@@ -447,21 +438,15 @@ async def _resolve_media_bytes(
                     suffix = _guess_suffix_from_mime(content_type)
                 return payload, source_name or Path(urlparse(source_value).path).stem, suffix
 
-            if last_error is None:
-                last_error = FileNotFoundError(f"unsupported media source: {source_key}")
         except Exception as exc:
             last_error = exc
-            continue
 
-    if segment.get("type") in SUPPORTED_MEDIA_TYPES:
-        recovered = await _recover_media_via_channel(
-            segment, event=event, context=context, max_bytes=max_bytes
-        )
-        if recovered is not None:
-            return recovered
-    if last_error is not None:
-        raise last_error
-    raise FileNotFoundError("segment has no supported media source")
+    recovered = await _recover_media_via_channel(
+        segment, event=event, context=context, max_bytes=max_bytes
+    )
+    if recovered is not None:
+        return recovered
+    raise last_error
 
 
 async def resolve_segment_media(
@@ -473,14 +458,14 @@ async def resolve_segment_media(
     max_frames: int,
     disk_quota_bytes: int,
     cache_ttl_seconds: float,
-    event: dict[str, Any] | None = None,
-) -> ResolvedMedia | None:
+    event: dict[str, Any],
+) -> ResolvedMedia:
     """解析单个片段，仅在全部资源限制通过后才落盘。"""
 
     payload, source_name, suffix = await _resolve_media_bytes(
         segment, context=context, max_bytes=max_bytes, event=event
     )
-    materialized = await run_media_blocking(
+    resolved: ResolvedMedia = await run_media_blocking(
         _materialize_resolved_media,
         payload,
         segment_type      = str(segment.get("type", "") or ""),
@@ -492,7 +477,7 @@ async def resolve_segment_media(
         disk_quota_bytes  = disk_quota_bytes,
         cache_ttl_seconds = cache_ttl_seconds,
     )
-    return materialized if isinstance(materialized, ResolvedMedia) else None
+    return resolved
 
 
 def _materialize_resolved_media(
@@ -567,8 +552,6 @@ def _prune_media_inbox(
             files.append((stat.st_mtime, stat.st_size, path))
         except OSError:
             continue
-    if quota_bytes <= 0:
-        return
     total = sum(size for _mtime, size, _path in files)
     for _mtime, size, path in sorted(files):
         if total + incoming_bytes <= quota_bytes:

@@ -69,16 +69,6 @@
           "invalid_examples": ["/xc stats extra"]
         },
         {
-          "name": "brain",
-          "aliases": ["深度"],
-          "help": "查看深度对话模式状态和参数",
-          "usage": "/xc brain",
-          "effect": "read",
-          "match": "exact",
-          "examples": ["/xc brain"],
-          "invalid_examples": ["/xc brain on"]
-        },
-        {
           "name": "config",
           "aliases": ["配置"],
           "help": "查看聊天、记忆、表达学习和模型配置概要",
@@ -275,10 +265,6 @@
     {
       "name": "aiohttp",
       "description": "聊天模型与媒体客户端在入口导入链中直接使用 aiohttp"
-    },
-    {
-      "name": "numpy",
-      "description": "管理员知识库的向量索引在入口导入链中直接使用 NumPy"
     },
     {
       "name": "pydantic",

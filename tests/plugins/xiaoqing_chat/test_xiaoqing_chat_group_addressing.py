@@ -458,7 +458,6 @@ async def test_current_chat_command_views_show_only_its_history_and_settings(
     assert "上下文消息数: 1" in await command("统计")
     settings = await command("配置")
     assert "插件配置概要" in settings and "test_key" not in settings
-    assert "深度对话模式" in await command("brain")
     assert "表达" in await command("expression")
     assert "黑话" in await command("jargon")
     assert "使用方法" in await command("记忆")

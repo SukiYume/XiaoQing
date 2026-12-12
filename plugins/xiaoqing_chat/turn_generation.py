@@ -18,7 +18,6 @@ from .message_parts import build_message_parts, build_text_message_parts, normal
 from .reply_generator import generate_reply_draft
 from .reply_media import (
     event_media_items_for_memory,
-    normalize_generated_reply_state,
     sync_message_parts_to_registry,
 )
 from .reply_payload import GeneratedSmalltalkTurn
@@ -40,11 +39,7 @@ def accumulate_timing(timings: dict[str, Any], key: str, seconds: float) -> None
 
 
 def _fallback_idle_reply(runtime: ChatRuntime) -> str:
-    candidates = [
-        str(item or "").strip()
-        for item in runtime.cfg.fallback_idle_replies
-        if str(item or "").strip()
-    ]
+    candidates = [item.strip() for item in runtime.cfg.fallback_idle_replies if item.strip()]
     return random.choice(candidates or DEFAULT_FALLBACK_IDLE_REPLIES)
 
 
@@ -60,29 +55,23 @@ async def generate_smalltalk_turn(
         generated.local_id              = await ensure_user_message_recorded(
             prepared.text, event, context, runtime, state=state
         )
-    generated.reply, generated.reply_parts, generated.media_marker = await _generate_reply_result(
-        text          = prepared.text,
-        event         = event,
-        context       = context,
-        runtime       = runtime,
-        state         = state,
-        forced        = prepared.forced,
-        bot_name      = hctx.bot_name,
-        secrets       = hctx.secrets,
-        state_text    = prepared.mood_text,
-        is_brain_chat = prepared.brain_chat_active,
-        timings       = generated.timings,
+    draft = await generate_reply_draft(
+        text       = prepared.text,
+        event      = event,
+        context    = context,
+        runtime    = runtime,
+        state      = state,
+        forced     = prepared.forced,
+        bot_name   = hctx.bot_name,
+        secrets    = hctx.secrets,
+        state_text = prepared.mood_text,
+        timings    = generated.timings,
     )
-    if (
-        (prepared.forced or prepared.is_private)
-        and not generated.reply
-        and not generated.reply_parts
-    ):
+    if draft is not None:
+        generated.reply, generated.reply_parts = draft.text, draft.parts
+    elif prepared.forced:
         generated.reply       = _fallback_idle_reply(runtime)
         generated.reply_parts = build_text_message_parts(generated.reply)
-    normalize_generated_reply_state(
-        generated, reply_text=generated.reply, reply_parts=generated.reply_parts
-    )
     return generated
 
 
@@ -108,15 +97,15 @@ async def ensure_user_message_recorded(
 
     state.set_last_observe_ts(chat_id, time.time())
 
-    route             = event_route(event)
-    msg_id            = event.get("message_id")
-    history           = await state.memory_store.get_async(chat_id)
-    existing_local_id = str(event.get("_xc_user_recorded_local_id") or "").strip()
+    route                  = event_route(event)
+    msg_id                 = event.get("message_id")
+    history                = await state.memory_store.get_async(chat_id)
+    existing_local_id: str = event.get("_xc_user_recorded_local_id", "")
 
     if not existing_local_id and msg_id is not None:
         for msg in reversed(history[-40:]):
             if msg.role == "user" and msg.message_id == msg_id and msg.from_route(route):
-                existing_local_id = (msg.local_id or "").strip()
+                existing_local_id = msg.local_id
                 if existing_local_id:
                     break
 
@@ -124,7 +113,6 @@ async def ensure_user_message_recorded(
         if source_plugin:
             state.memory_store.mark_source(chat_id, existing_local_id, source_plugin)
             schedule_memory_persist(context, runtime, chat_id=chat_id)
-        event["_xc_user_recorded"]          = True
         event["_xc_user_recorded_local_id"] = existing_local_id
         return existing_local_id
 
@@ -178,17 +166,5 @@ async def ensure_user_message_recorded(
     ):
         schedule_proactive_state_flush(context, runtime)
     log.info(LogEvent("smalltalk.memory.append_user", chat_id=chat_id, local_id=local_id))
-    event["_xc_user_recorded"]          = True
     event["_xc_user_recorded_local_id"] = local_id
     return local_id
-
-
-async def _generate_reply_result(**kwargs) -> tuple[str, tuple[dict[str, Any], ...], Any]:
-    draft = await generate_reply_draft(**kwargs)
-    if draft is None:
-        return "", (), None
-    reply_text  = draft.text.strip()
-    reply_parts = normalize_message_parts(draft.parts)
-    if reply_text and not reply_parts:
-        reply_parts = build_text_message_parts(reply_text)
-    return reply_text, reply_parts, draft.media_marker

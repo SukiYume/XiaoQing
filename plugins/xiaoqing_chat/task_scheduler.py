@@ -19,17 +19,11 @@ from .runtime_state import get_state as _state
 
 log = logging.getLogger(__name__)
 
-_SINGLEFLIGHT_BG_TASK_KINDS = frozenset(
-    {"daily_life", "expression_learn", "media_refine", "reflection", "review_push"}
-)
+_SINGLEFLIGHT_BG_TASK_KINDS = frozenset({"daily_life", "expression_learn", "media_refine"})
 
 
 def _singleflight_key(name: str) -> str | None:
-    normalized_name = str(name or "").strip()
-    kind, separator, _scope = normalized_name.partition(":")
-    if separator and kind in _SINGLEFLIGHT_BG_TASK_KINDS:
-        return normalized_name
-    return None
+    return name if name.partition(":")[0] in _SINGLEFLIGHT_BG_TASK_KINDS else None
 
 
 def _close_awaitable(awaitable: Any) -> None:
@@ -87,7 +81,7 @@ def spawn_bg_task(context: Any, coro, *, name: str) -> None:
     singleflight_key = _singleflight_key(name)
     if not state.can_add_bg_task(key=singleflight_key):
         _close_awaitable(coro)
-        log.debug(LogEvent("task.dropped", kind=str(name or "").partition(":")[0] or "unknown"))
+        log.debug(LogEvent("task.dropped", kind=name.partition(":")[0]))
         return
     task = create_task_safely(coro)
     if task is None:
@@ -117,7 +111,7 @@ def _schedule_debounced(
     任务登记在 ``registry[key]``，结束后自己摘掉；``kind`` 用在取消旧任务的日志里。
     """
 
-    delay = max(0.0, runtime.cfg.io_persist_debounce_seconds)
+    delay = runtime.cfg.io_persist_debounce_seconds
     _cancel_pending_task(registry.get(key), kind=kind)
 
     async def _run() -> None:

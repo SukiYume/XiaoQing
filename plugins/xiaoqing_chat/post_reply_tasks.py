@@ -1,6 +1,6 @@
-"""调度回复成功后的表达学习、复盘、未完话头结算和生活记录任务。
+"""调度回复成功后的表达学习、未完话头结算和生活记录任务。
 
-关于人和群的长期记忆由统一记忆从事件日志里每晚整理，这里不再提取人物事实。
+关于人和群的长期记忆由统一记忆从事件日志里每晚整理，不在这里提取。
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 
 from core.shared.log import LogEvent
 
-from .chat_runtime import llm_call_config
 from .constants import EXPRESSION_LEARN_MIN_INTERVAL, EXPRESSION_LEARN_MIN_MESSAGES
 from .expression.bw_message_recorder import extract_and_learn
 from .life.extract import extract_life_records
@@ -55,7 +54,7 @@ def spawn_life_extraction(
             state    = state,
             life_cfg = life,
             secrets  = secrets,
-            llm=llm_call_config(runtime.cfg, foreground=False),
+            llm      = runtime.cfg.llm_config("reasoning"),
             chat_id  = chat_id,
             bot_name = bot_name,
             history  = list(history),
@@ -94,7 +93,7 @@ async def _settle_surfaced_open_loop(
 async def spawn_post_reply_tasks(
     hctx: HandlerContext, history_snapshot: list[Any], event: dict[str, Any]
 ) -> None:
-    """回复发送后启动表达学习、复盘推送、话头结算和生活记录抽取。"""
+    """回复发送后启动表达学习、话头结算和生活记录抽取。"""
     context  = hctx.context
     runtime  = hctx.runtime
     state    = hctx.state
@@ -104,14 +103,11 @@ async def spawn_post_reply_tasks(
     if not session_is_current(context.data_dir, chat_id, event.get("_xc_session_generation")):
         return
 
-    bg = llm_call_config(runtime.cfg, foreground=False)
-
     # 锁外调度后台任务（不阻塞其他请求）
     if runtime.cfg.expression.enable_expression_learning:
         spawn_bg_task(
             context,
             extract_and_learn(
-                context              = context,
                 secrets              = secrets,
                 bot_name             = bot_name,
                 chat_id              = chat_id,
@@ -122,9 +118,8 @@ async def spawn_post_reply_tasks(
                 personality          = runtime.cfg.personality,
                 min_interval_seconds = EXPRESSION_LEARN_MIN_INTERVAL,
                 min_messages         = EXPRESSION_LEARN_MIN_MESSAGES,
-                self_reflect         = True,
-                max_store            = int(runtime.cfg.expression.max_store),
-                llm                  = bg,
+                max_store            = runtime.cfg.expression.max_store,
+                llm                  = runtime.cfg.llm_config("reasoning"),
             ),
             name=f"expression_learn:{chat_id}",
         )

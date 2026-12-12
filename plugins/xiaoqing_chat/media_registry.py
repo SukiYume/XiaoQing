@@ -23,7 +23,7 @@ from core.sdk.plugin_base import load_json
 from core.shared.atomic_store import keyed_path_lock
 
 from .media.markers import emoji_summary_marker, is_generic_media_label, split_visible_text
-from .store_base import LockedDirtyStateMixin, StoreBase
+from .store_base import StoreBase
 
 _MARKER_PREFIX              = r"(?:图片|表情包|内置表情)："
 _MEDIA_MARKER_RE            = re.compile(rf"\[{_MARKER_PREFIX}[^\]\n]{{0,1000}}\]")
@@ -250,20 +250,17 @@ def resolve_registered_media_items(
 
 
 def upsert_registered_media_items(
-    items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
+    items: Sequence[dict[str, Any]], *, store: MediaRegistryStore
 ) -> list[dict[str, Any]]:
     """尽力更新注册表，返回带完整元数据的媒体引用；压缩成落盘形式是调用方的事。"""
 
     normalized_items = normalize_media_refs(items)
     if not normalized_items:
         return []
-    if store is not None:
-        try:
-            resolved = normalize_media_refs(store.upsert_media_items(normalized_items))
-        except Exception:
-            resolved = []
-        normalized_items = resolved or normalized_items
-    return normalized_items
+    try:
+        return normalize_media_refs(store.upsert_media_items(normalized_items)) or normalized_items
+    except Exception:
+        return normalized_items
 
 
 def compact_message_content(content: str, media_items: Sequence[dict[str, Any]] | None) -> str:
@@ -281,8 +278,6 @@ def compact_message_content(content: str, media_items: Sequence[dict[str, Any]] 
     matches = list(_MEDIA_MARKER_RE.finditer(text))
     if not matches:
         placeholders = [media_placeholder(index) for index in range(1, len(items) + 1)]
-        if not placeholders:
-            return text
         return "\n".join([part for part in [text, *placeholders] if part]).strip()
 
     parts: list[str] = []
@@ -317,7 +312,7 @@ def _merge_media_record(existing: dict[str, Any], incoming: dict[str, Any]) -> d
     """
 
     now    = float(time.time())
-    merged = dict(existing) if isinstance(existing, dict) else {}
+    merged = dict(existing)
 
     incoming_score = quality_score(incoming)
     existing_score = float(merged.get("quality_score", 0.0) or 0.0)
@@ -445,7 +440,7 @@ def resolve_message_content(
     return rebuild_message_content(content, items, resolved_items=resolved_items)
 
 
-class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
+class MediaRegistryStore(StoreBase):
     """线程安全、显式刷盘的持久化媒体元数据缓存。
 
     修改操作只把内存索引标记为脏，不在组装每条消息时执行 I/O；生命周期代码必须
@@ -472,6 +467,10 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
             self._pending_observations = []
             self._dirty                = False
             self._revision += 1
+
+    def is_dirty(self) -> bool:
+        with self._lock:
+            return self._dirty
 
     def _index_path(self) -> Path | None:
         return cast(Path | None, self._resolve_path("media", "index.json"))
@@ -561,7 +560,7 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
                     resolved_items.append(item)
                     continue
                 existing = entries.get(media_key, {})
-                merged   = _merge_media_record(existing if isinstance(existing, dict) else {}, item)
+                merged   = _merge_media_record(existing, item)
                 # 合并必然刷新观测时间和次数，所以每条带标识的观测都要记录。
                 entries[media_key] = merged
                 self._pending_observations.append(item)
@@ -592,9 +591,6 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
         if not media_key:
             return dict(item)
         existing = entries.get(media_key, {})
-        if not isinstance(existing, dict):
-            return dict(item)
-
         resolved = dict(item)
         for field in (
             "kind",
@@ -618,5 +614,5 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
 
 @cache
 def current_media_store() -> MediaRegistryStore:
-    """当前聊天实例内共用的媒体注册表，运行时重置时一起释放。"""
+    """本进程共用的媒体注册表；渲染聊天记录时不经过运行时状态也能取到。"""
     return MediaRegistryStore()

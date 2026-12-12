@@ -43,8 +43,6 @@ CHAT_ID = private_scope(7)
 class _OneBotWs:
     """按顺序给出每条消息的传输结果：True 发出并带回消息 ID，False 明确失败，None 结果未知。"""
 
-    credentials_trusted = True
-
     def __init__(self, outcomes: list[bool | None]) -> None:
         self._outcomes                  = list(outcomes)
         self.texts: list[str]           = []
@@ -85,13 +83,10 @@ def _app_with_turn(root: Path, context, ws: _OneBotWs | None, *, watch_told=()):
         local_id=private_scope(1), reply=REPLY, reply_parts=build_text_message_parts(REPLY)
     )
     prepared = PreparedSmalltalkTurn(
-        text              = "在吗",
-        mentioned         = True,
-        is_private        = True,
-        forced            = True,
-        force_reason      = "test",
-        brain_chat_active = False,
-        mood_text         = "",
+        text         = "在吗",
+        forced       = True,
+        force_reason = "test",
+        mood_text    = "",
     )
     bound_state(context).memory_store.append(
         CHAT_ID,
@@ -156,10 +151,11 @@ async def _assert_delivery_settled() -> None:
         async with get_state().generation_limiter.admit(
             chat_id                    = CHAT_ID,
             user_id                    = "7",
-            max_global                 = 0,
-            max_per_chat               = 0,
-            max_per_user               = 0,
-            max_calls_per_user_per_day = 0,
+            max_global                 = 4,
+            max_per_chat               = 1,
+            max_per_user               = 4,
+            max_calls_per_user_per_day = 200,
+            chat_wait_seconds          = 0.0,
         ):
             pass
 

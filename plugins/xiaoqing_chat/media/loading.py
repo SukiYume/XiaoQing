@@ -11,12 +11,15 @@ import threading
 import weakref
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
 
 from core.shared.image_validation import ImageValidationLimits, validate_image_bytes
 
 from .models import ImagePayloadInfo, MediaPayloadTooLarge
+
+if TYPE_CHECKING:
+    from ..config.config import MediaConfig
 
 _MEDIA_BLOCKING_MAX_CONCURRENCY = 2
 
@@ -68,14 +71,12 @@ def read_file_bounded(path: Path, *, max_bytes: int) -> bytes:
     file_stat = path.stat()
     if not stat.S_ISREG(file_stat.st_mode):
         raise FileNotFoundError(f"media source is not a regular file: {path}")
-    limit = int(max_bytes)
-    if limit > 0 and file_stat.st_size > limit:
-        raise MediaPayloadTooLarge(file_stat.st_size, limit)
-    read_size = limit + 1 if limit > 0 else -1
+    if file_stat.st_size > max_bytes:
+        raise MediaPayloadTooLarge(file_stat.st_size, max_bytes)
     with path.open("rb") as handle:
-        payload = handle.read(read_size)
-    if limit > 0 and len(payload) > limit:
-        raise MediaPayloadTooLarge(len(payload), limit)
+        payload = handle.read(max_bytes + 1)
+    if len(payload) > max_bytes:
+        raise MediaPayloadTooLarge(len(payload), max_bytes)
     return payload
 
 
@@ -172,31 +173,28 @@ def _guess_mime_type(path: Path) -> str:
     return mime_type or "image/png"
 
 
-def image_validation_limits(
-    *, max_bytes: int, max_pixels: int, max_frames: int
-) -> ImageValidationLimits:
-    """从插件媒体预算构造统一的图片校验边界。"""
+def image_validation_limits(media: MediaConfig) -> ImageValidationLimits:
+    """插件媒体预算对应的图片校验边界。"""
 
     return ImageValidationLimits(
-        max_bytes=int(max_bytes), max_pixels=int(max_pixels), max_frames=int(max_frames)
+        max_bytes  = media.max_analyze_bytes,
+        max_pixels = media.max_image_pixels,
+        max_frames = media.max_animation_frames,
     )
 
 
 def inspect_image_payload_details(
     payload: bytes,
     *,
-    fallback_suffix: str  = ".png",
-    max_bytes: int | None = None,
+    fallback_suffix: str = ".png",
     max_pixels: int,
     max_frames: int,
 ) -> ImagePayloadInfo:
     try:
         validated = validate_image_bytes(
             payload,
-            limits=image_validation_limits(
-                max_bytes  = len(payload) if max_bytes is None else max_bytes,
-                max_pixels = max_pixels,
-                max_frames = max_frames,
+            limits=ImageValidationLimits(
+                max_bytes=len(payload), max_pixels=max_pixels, max_frames=max_frames
             ),
         )
         suffix = str(validated.extension or fallback_suffix).strip().lower()
@@ -206,7 +204,6 @@ def inspect_image_payload_details(
             width       = validated.width,
             height      = validated.height,
             is_animated = validated.frames > 1,
-            frame_count = validated.frames,
         )
     except Exception as exc:
         raise ValueError("invalid or undecodable image payload") from exc

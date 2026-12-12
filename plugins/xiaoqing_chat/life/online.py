@@ -25,7 +25,8 @@ from core.shared.log import LogEvent
 from ..chat_runtime import optional_capability
 
 if TYPE_CHECKING:
-    from ..runtime_state import ChatRuntime
+    from ..memory.memory import StoredMessage
+    from ..runtime_state import ChatRuntime, ChatRuntimeState
 
 log = logging.getLogger(__name__)
 
@@ -85,17 +86,17 @@ def _count(value: Any) -> int:
     return len(value) if isinstance(value, list) else 0
 
 
-def _history_texts(history: Any) -> tuple[list[str], list[str]]:
+def _history_texts(history: Sequence[StoredMessage]) -> tuple[list[str], list[str]]:
     """最近对话正文与小青自己最近的回复，供对方挑相关内容和去回声。"""
 
     recent    : list[str] = []
     bot_recent: list[str] = []
-    for message in list(history or [])[-_MAX_RECENT_ITEMS:]:
-        content = _clip(getattr(message, "content", ""), _MAX_ITEM_CHARS)
+    for message in history[-_MAX_RECENT_ITEMS:]:
+        content = _clip(message.content, _MAX_ITEM_CHARS)
         if not content:
             continue
         recent.append(content)
-        if getattr(message, "role", "") == "assistant":
+        if message.role == "assistant":
             bot_recent.append(content)
     return recent, bot_recent[-_MAX_BOT_RECENT:]
 
@@ -103,13 +104,13 @@ def _history_texts(history: Any) -> tuple[list[str], list[str]]:
 def build_request(
     *,
     text: str,
-    history: Any,
+    history: Sequence[StoredMessage],
     is_private: bool,
-    unknown_words: list[str],
-    topics: Sequence[dict[str, Any]] = (),
-    explained_terms: Sequence[str]   = (),
-    video_links: Sequence[str]       = (),
-    watch_ids: Sequence[str]         = (),
+    unknown_words: Sequence[str],
+    topics: Sequence[dict[str, Any]],
+    explained_terms: Sequence[str],
+    video_links: Sequence[str],
+    watch_ids: Sequence[str],
 ) -> dict[str, Any]:
     """请求体不含任何用户 ID 和群号；``topics`` 只有群聊才带。
 
@@ -119,44 +120,36 @@ def build_request(
     """
 
     recent, bot_recent = _history_texts(history)
-    words = [
-        word.strip()[:_MAX_UNKNOWN_CHARS]
-        for word in unknown_words or []
-        if isinstance(word, str) and word.strip()
-    ]
     request: dict[str, Any] = {
         "version"   : 1,
         "mode"      : "reply",
         "text"      : _clip(text, _MAX_TEXT_CHARS),
         "recent"    : recent,
         "bot_recent": bot_recent,
-        "is_private": bool(is_private),
+        "is_private": is_private,
     }
-    if not is_private and words:
-        request["unknown_terms"] = list(dict.fromkeys(words))[:_MAX_UNKNOWN_WORDS]
+    if unknown_words:
+        request["unknown_terms"] = list(unknown_words)
     if topics and not is_private:
         request["topics"] = list(topics)[:_MAX_LIFE_TOPICS]
-    explained = [
-        word.strip()[:_MAX_UNKNOWN_CHARS] for word in explained_terms if isinstance(word, str)
-    ]
-    if any(explained):
-        request["explained_terms"] = list(dict.fromkeys(w for w in explained if w))[:6]
+    if explained_terms:
+        request["explained_terms"] = list(
+            dict.fromkeys(word[:_MAX_UNKNOWN_CHARS] for word in explained_terms)
+        )
     if video_links:
-        request["video_links"] = list(video_links)[:1]
+        request["video_links"] = list(video_links)
         request["followup"]    = True
     if watch_ids:
         request["watch_ids"] = list(watch_ids)[:3]
     return request
 
 
-def unconfirmed_jargon(state: Any, data_dir: Any, chat_id: str, text: str) -> list[str]:
+def unconfirmed_jargon(state: ChatRuntimeState, chat_id: str, text: str) -> list[str]:
     """这一轮原话里出现、本群还没确认意思的说法：交给网上生活去百科查一查。"""
 
-    store = state.bw_jargon_store
-    store.bind(Path(data_dir))
     found = [
         rec.content
-        for rec in store.load().values()
+        for rec in state.bw_jargon_store.load().values()
         if rec.visible_to(chat_id)
         and not rec.confirmed
         and 2 <= len(rec.content) <= _MAX_UNKNOWN_CHARS
@@ -207,11 +200,10 @@ def _verified_terms(value: Any) -> tuple[tuple[str, str], ...]:
     return tuple(rows[:_MAX_UNKNOWN_WORDS])
 
 
-def confirm_jargon(state: Any, data_dir: Any, chat_id: str, rows: Sequence[tuple[str, str]]) -> int:
+def confirm_jargon(state: ChatRuntimeState, chat_id: str, rows: Sequence[tuple[str, str]]) -> int:
     """网上生活查实的说法：本群黑话库里还没确认的那条改成百科的意思并标成已确认。返回改了几条。"""
 
-    store = state.bw_jargon_store
-    store.bind(Path(data_dir))
+    store   = state.bw_jargon_store
     records = store.load()
     changed = 0
     for term, meaning in rows:
@@ -219,7 +211,6 @@ def confirm_jargon(state: Any, data_dir: Any, chat_id: str, rows: Sequence[tuple
         if record is not None and not record.confirmed:
             record.meaning   = meaning
             record.confirmed = True
-            record.source    = "百科"
             changed += 1
     if changed:
         store.save(records)
@@ -255,7 +246,7 @@ async def fetch_share_candidates(
     """她手里可以拿出来说的事（``turn_context(mode="proactive")``）；任何失败或关闭都是空。
 
     ``topics`` 是这个群还记着的话题词（只在群聊里给，最多 ``_MAX_KNOWN_TOPICS`` 个）：对方据此认出
-    哪些经历是这个群聊到才去搜的，在候选里标成 ``heard_here``。
+    哪些经历是这个群聊到才去搜的，写进候选的说明里。
     """
 
     life_cfg   = runtime.cfg.life
@@ -289,14 +280,7 @@ async def fetch_share_candidates(
         about = [t.strip()[:12] for t in row.get("topics", []) if isinstance(t, str) and t.strip()][
             :5
         ]
-        found.append(
-            {
-                "episode_id": row["episode_id"][:40],
-                "line"      : line,
-                "topics"    : about,
-                "heard_here": row.get("heard_here") is True,
-            }
-        )
+        found.append({"episode_id": row["episode_id"][:40], "line": line, "topics": about})
     return found[:_MAX_SHARE_CANDIDATES]
 
 
@@ -305,18 +289,18 @@ async def fetch_online_life(
     runtime: ChatRuntime,
     *,
     text: str,
-    history: Any,
+    history: Sequence[StoredMessage],
     is_private: bool,
-    chat_id: str                     = "",
-    state: Any                       = None,
-    topics: Sequence[dict[str, Any]] = (),
-    explained_terms: Sequence[str]   = (),
-    video_links: Sequence[str]       = (),
-    watch_ids: Sequence[str]         = (),
+    chat_id: str,
+    state: ChatRuntimeState,
+    topics: Sequence[dict[str, Any]],
+    explained_terms: Sequence[str],
+    video_links: Sequence[str],
+    watch_ids: Sequence[str],
 ) -> OnlineLife:
     """取这一轮的网上生活；能力缺失、开关关闭、超时或异常都返回空。
 
-    ``topics`` 是记忆里本群这两三天的话题词（只在群聊里交过去）；给了 ``state`` 时顺带交过去
+    ``topics`` 是记忆里本群这两三天的话题词（只在群聊里交过去），群里还顺带交过去
     这一轮原话里本群还没确认意思的说法。``video_links`` / ``watch_ids`` 见 ``build_request``。
     """
 
@@ -325,11 +309,9 @@ async def fetch_online_life(
     if capability is None or not life_cfg.enable_online_life:
         return EMPTY_ONLINE_LIFE
     jargon: list[str] = []
-    if state is not None and chat_id and not is_private:
+    if not is_private:
         try:
-            jargon = await asyncio.to_thread(
-                unconfirmed_jargon, state, context.data_dir, chat_id, text
-            )
+            jargon = await asyncio.to_thread(unconfirmed_jargon, state, chat_id, text)
         except Exception:
             jargon = []
     request = build_request(
@@ -352,8 +334,8 @@ async def fetch_online_life(
     except Exception as exc:
         log.info(LogEvent("reply.online_life.error", chat_id=chat_id, error=exc))
         return EMPTY_ONLINE_LIFE
-    if online.verified_terms and state is not None and chat_id:
-        await _confirm_verified(context, state, chat_id, online.verified_terms)
+    if online.verified_terms:
+        await _confirm_verified(state, chat_id, online.verified_terms)
     return online
 
 
@@ -405,12 +387,12 @@ async def report_told(context: Any, runtime: ChatRuntime, ids: Sequence[str]) ->
 
 
 async def _confirm_verified(
-    context: Any, state: Any, chat_id: str, rows: Sequence[tuple[str, str]]
+    state: ChatRuntimeState, chat_id: str, rows: Sequence[tuple[str, str]]
 ) -> None:
     """回写黑话库失败只记日志，不影响这一轮拿到的网上生活。"""
 
     try:
-        changed = await asyncio.to_thread(confirm_jargon, state, context.data_dir, chat_id, rows)
+        changed = await asyncio.to_thread(confirm_jargon, state, chat_id, rows)
     except Exception as exc:
         log.info(LogEvent("reply.online_life.jargon_confirm_error", chat_id=chat_id, error=exc))
         return
@@ -434,10 +416,8 @@ def _read_cursor(context: Any) -> float:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
-def _decode_meme(
-    raw: Any, runtime: ChatRuntime
-) -> tuple[bytes, str, str, tuple[str, ...], str] | None:
-    """校验一张导出的梗图；返回 (字节, 后缀, 名字, 标签, sha256)，不合格返回 None。"""
+def _decode_meme(raw: Any, runtime: ChatRuntime) -> tuple[bytes, str, str, tuple[str, ...]] | None:
+    """校验一张导出的梗图；返回 (字节, 后缀, 名字, 标签)，不合格返回 None。"""
 
     import base64
     import binascii
@@ -467,7 +447,7 @@ def _decode_meme(
         for t in (tags_raw if isinstance(tags_raw, list) else [])
         if isinstance(t, str) and t.strip()
     )[:3]
-    return image, suffix, label.strip()[:8], tags, sha
+    return image, suffix, label.strip()[:8], tags
 
 
 def _valid_meme_image(image: bytes, runtime: ChatRuntime, mime: str) -> bool:
@@ -475,16 +455,10 @@ def _valid_meme_image(image: bytes, runtime: ChatRuntime, mime: str) -> bool:
 
     from ..media.loading import image_validation_limits
 
-    media  = runtime.cfg.media
-    limits = image_validation_limits(
-        max_bytes  = media.max_analyze_bytes,
-        max_pixels = media.max_image_pixels,
-        max_frames = media.max_animation_frames,
-    )
     try:
         validate_image_bytes(
             image,
-            limits            = limits,
+            limits            = image_validation_limits(runtime.cfg.media),
             format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
             expected_format   = WEB_IMAGE_MIME_FORMATS.get(mime),
         )
@@ -504,7 +478,7 @@ async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) 
         decoded = await run_media_blocking(_decode_meme, raw, runtime)
         if decoded is None:
             continue
-        image, suffix, label, tags, sha = decoded
+        image, suffix, label, tags = decoded
         try:
             changed += bool(
                 await run_media_blocking(
@@ -515,7 +489,6 @@ async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) 
                     description  = label,
                     emotion_tags = tags,
                     marker       = build_marker("emoji", label, tags),
-                    source       = f"life:{sha}",
                 )
             )
         except Exception as exc:

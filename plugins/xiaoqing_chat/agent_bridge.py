@@ -55,7 +55,6 @@ MAX_AGENT_MEMORY_CHARS = 1000
 _AGENT_DECIDE_TIMEOUT_SECONDS = 25.0
 _AGENT_TURN_TIMEOUT_SECONDS   = 50.0
 _HISTORY_ITEMS                = 12
-_HISTORY_LOOKBACK_ITEMS       = 100
 _QUOTE_TIMEOUT_SECONDS        = 5.0
 _FACE_MARKER_RE               = re.compile(r" ?\[(?:想发)?内置表情[:：][^\[\]]{1,24}\]")
 _MAX_QUOTED_CHARS             = 2000
@@ -98,8 +97,7 @@ async def _quoted_message(event: dict[str, Any], context: Any) -> tuple[str, lis
 def _image_files(event: dict[str, Any]) -> list[str]:
     """xiaoqing_chat 已经下载并校验过的本轮图片，agent 可以直接打开本地文件。"""
 
-    items = event.get("_xc_rendered_media_items")
-    paths = [getattr(item, "cached_path", None) for item in items or ()]
+    paths = [item.cached_path for item in event.get("_xc_rendered_media_items") or ()]
     return [str(path) for path in paths if path is not None and path.is_file()]
 
 
@@ -163,7 +161,7 @@ async def _recent_history(
 
 
 async def _record_agent_request(
-    text: str, task_id: str, event: dict[str, Any], context: Any, hctx: HandlerContext
+    text: str, event: dict[str, Any], context: Any, hctx: HandlerContext
 ) -> None:
     """agent 接手的一轮同样写进聊天记录，之后的闲聊能接上这件事。"""
 
@@ -266,12 +264,7 @@ def _agent_may_take_over(
     """这一轮能不能交给 agent：装了 agent、话是对她说的（私聊或群里明确跟她说），且不是 agent 自己发起的命令。"""
 
     agent = optional_service(context, "agent.handle_turn")
-    # 私聊里每句话都是对角色说的；开启私聊脑内对话时私聊不算强制召唤，但同样要交给 agent。
-    return (
-        agent is not None
-        and bool(prepared.mentioned or prepared.is_private)
-        and not event.get(COMMAND_RUNNER_EVENT_KEY)
-    )
+    return agent is not None and prepared.forced and not event.get(COMMAND_RUNNER_EVENT_KEY)
 
 
 async def _shares_video(
@@ -305,7 +298,7 @@ async def _agent_recent_self(hctx: HandlerContext) -> str:
         hctx.context,
         purpose    = "self",
         chat_id    = hctx.chat_id,
-        self_limit = int(life.self_timeline_max_injected),
+        self_limit = life.self_timeline_max_injected,
     )
     block: str = self_timeline_block(recalled.self_entries)
     return block
@@ -422,7 +415,7 @@ async def _act(
         if isinstance(segment, dict) and segment.get("type") == "text"
     ).strip()
     task_id = str(result.get("task_id") or "")
-    await _record_agent_request(prepared.text, task_id, event, context, hctx)
+    await _record_agent_request(prepared.text, event, context, hctx)
     if result.get("status") == "needs_user" and sender_has_follow_up(event, context):
         # 她要问的话对方已经在下一条里说了（“帮我记一笔”“18 块 麻辣烫”）：这句追问不发，
         # 下一条接在同一个办事会话后面，直接办完。

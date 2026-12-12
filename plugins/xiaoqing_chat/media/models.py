@@ -61,13 +61,12 @@ class PreparedMediaForLLM:
 
 @dataclass(frozen=True)
 class MediaAnalysisDraft:
-    kind         : str
-    description  : str
-    visible_text : str
-    emotion_tags : tuple[str, ...]
-    raw_output   : str  = ""
-    parsed_json  : bool = False
-    cultural_hint: str  = ""
+    kind        : str
+    description : str
+    visible_text: str
+    emotion_tags: tuple[str, ...]
+    raw_output  : str  = ""
+    parsed_json : bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,4 +76,3 @@ class ImagePayloadInfo:
     width      : int
     height     : int
     is_animated: bool
-    frame_count: int

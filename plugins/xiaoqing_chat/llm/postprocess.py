@@ -271,7 +271,7 @@ def _merge_to_limit(pieces: list[str], limit: int, *, joiner: str) -> list[str]:
     """气泡数超出上限时，把合起来最短的相邻两段并成一条，直到不超出。"""
 
     merged = list(pieces)
-    while len(merged) > max(1, limit):
+    while len(merged) > limit:
         pair = min(range(len(merged) - 1), key=lambda i: len(merged[i]) + len(merged[i + 1]))
         merged[pair : pair + 2] = [merged[pair] + joiner + merged[pair + 1]]
     return merged
@@ -295,7 +295,7 @@ def process_llm_response(
 
     对方要的是一篇成品（检讨、文案）时调用方关掉 ``enable_splitter``，整篇作为一条发出。
     """
-    text = response_text or ""
+    text = response_text
     if cfg.enable_response_post_process:
         text = _strip_prefix(text, bot_name=bot_name)
     # 整条回复本身是 JSON 时原样发出，不分句也不清洗。
@@ -316,7 +316,7 @@ def process_llm_response(
 
     splitter: ResponseSplitterConfig = cfg.splitter
     if splitter.enable and enable_splitter:
-        limit      = max(1, splitter.max_sentence_num)
+        limit      = splitter.max_sentence_num
         paragraphs = split_chat_reply(text)
         if len(paragraphs) > 1:
             return _merge_to_limit(paragraphs, limit, joiner="\n")
@@ -368,7 +368,7 @@ def join_reply(parts: Sequence[str]) -> str:
     关闭分段时整段回复仍是一个气泡，开启分句时每句各成一个气泡。
     """
 
-    cleaned = [_without_blank_lines(p) for p in parts if p and p.strip()]
+    cleaned = [_without_blank_lines(part) for part in parts]
     return "\n\n".join(part for part in cleaned if part).strip()
 
 

@@ -19,7 +19,7 @@ from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import segments
 from core.sdk.router import command_access
 from core.shared.config import materialize_snapshot_value
-from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, get_state, reset_global_state
+from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, get_state
 from tests.helpers import group_scope, private_scope
 from tests.helpers.app_test_support import (
     UNUSED_COMMAND_SOURCE,
@@ -33,6 +33,7 @@ from tests.helpers.app_test_support import (
 )
 from tests.helpers.assertions import message_event
 from tests.helpers.plugin_manager_test_support import PROBE, shipped_commands
+from tests.helpers.xiaoqing_chat_test_support import reset_chat_state
 
 pytestmark = pytest.mark.unit
 
@@ -99,9 +100,9 @@ async def enqueue_arxiv_summary(payload, context):
 def chat_runtime_state():
     """聊天插件的进程内运行状态是单例：每条用到它的测试从全新状态开始、结束后清掉。"""
 
-    reset_global_state()
+    reset_chat_state()
     yield get_state()
-    reset_global_state()
+    reset_chat_state()
 
 
 async def test_app_grants_only_plugin_scoped_capabilities(temp_app_root):

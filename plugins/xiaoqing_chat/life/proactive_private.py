@@ -137,8 +137,8 @@ async def consider_private(
         chat_id        = chat_id,
         speaker_id     = user_id,
         history        = history,
-        followup_hours = float(life.open_loop_followup_hours),
-        self_limit     = int(life.self_timeline_max_injected),
+        followup_hours = life.open_loop_followup_hours,
+        self_limit     = life.self_timeline_max_injected,
     )
     # 这位朋友的页面（她记得的关于他的事）用来判断分享候选对不对他的兴趣。
     facts                            = recalled.block("speaker")

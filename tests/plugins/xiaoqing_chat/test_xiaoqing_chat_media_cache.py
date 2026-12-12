@@ -17,6 +17,7 @@ import pytest
 from plugins.xiaoqing_chat.llm.gateway import LLMError
 from plugins.xiaoqing_chat.media.marker_resolver import parse_marker, resolve_marker
 from plugins.xiaoqing_chat.media.rendering import render_local_media_file
+from tests.helpers import group_scope
 from tests.helpers.xiaoqing_chat_test_support import (
     PNG_BYTES,
     VISION_GATEWAY,
@@ -218,7 +219,7 @@ async def test_resolve_image_marker_rejects_history_path_outside_data_root(tmp_p
     parsed = parse_marker("看看 [想发图片:outside]")
 
     resolved = await resolve_marker(
-        parsed, context=context, runtime=SimpleNamespace(), history=history
+        parsed, context=context, runtime=SimpleNamespace(), chat_id=group_scope(1), history=history
     )
 
     assert resolved is None

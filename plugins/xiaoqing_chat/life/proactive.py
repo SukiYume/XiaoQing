@@ -36,7 +36,6 @@ from ..chat_runtime import (
     ai_route_context,
     chat_lock,
     configured_bot_name,
-    llm_call_config,
     load_runtime,
     optional_capability,
 )
@@ -156,7 +155,7 @@ async def push_notices(
 
 
 def clean_text(text: str) -> str:
-    cleaned = _MARKER_RE.sub("", str(text or "")).strip().strip("“”\"'")
+    cleaned = _MARKER_RE.sub("", text).strip().strip("“”\"'")
     return cleaned[:_MAX_TEXT_CHARS].strip()
 
 
@@ -660,7 +659,7 @@ async def draft_message(
             route="chat",
             secrets=secrets,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": material}],
-            **llm_call_config(runtime.cfg, foreground=True).as_kwargs(),
+            **runtime.cfg.llm_config("chat").as_kwargs(),
         )
     except LLMError:
         log_skip(chat_id, "draft_failed")
@@ -785,7 +784,7 @@ async def _consider_group(
         purpose    = "proactive",
         chat_id    = chat_id,
         history    = history,
-        self_limit = int(life.self_timeline_max_injected),
+        self_limit = life.self_timeline_max_injected,
     )
     # 这个群还记着的话题词交过去：对方据此标出哪些事是这个群聊到她才去搜的。
     candidates = await fetch_share_candidates(
@@ -955,11 +954,8 @@ async def run_proactive(
     # 群聊遵守安静时段；私聊普通检查另看作息，高优唤醒可在忙时发。
     urgent_run = only is not None
     moment     = local_datetime(now)
-    try:
-        slot = routine_slot_now(runtime.cfg.personality.card, moment)
-    except ValueError:
-        slot = None
-    speaking = False
+    slot       = routine_slot_now(runtime.cfg.personality.card, moment)
+    speaking   = False
     if not within_active_hours(
         cfg.active_hours_start, cfg.active_hours_end, moment.hour * 60 + moment.minute
     ):

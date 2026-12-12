@@ -40,22 +40,19 @@ from .chat_runtime import (
     chat_lock,
     configured_bot_name,
     is_ignored_text,
-    llm_call_config,
     load_runtime,
     recent_scheduled_lines,
 )
-from .commands import reset_transient_conversation_state
 from .constants import DEFAULT_BOT_NAME_ONLY_REPLIES, GENERATION_BUSY_REPLY, STALLED_REPLIES
-from .expression.bw_expression_reflector import maybe_ask_for_reflection
-from .expression.bw_reflect_tracker import tick_reflect_tracker
 from .follow_ups import (
     BURST_TEXTS_KEY,
     carry_attention,
-    carry_text,
+    carry_turn,
     command_prefixes,
     sender_has_follow_up,
     take_carried_attention,
     take_carried_texts,
+    yields_to_follow_up,
 )
 from .frequency_control import decide_reply
 from .generation_limiter import CHAT_SUPERSEDED, GenerationLimitExceeded
@@ -68,17 +65,22 @@ from .life.schedule import state_text as routine_state_text
 from .media.event_media import build_effective_user_text
 from .memory.memory import idle_gap_before_turn, is_conversation_reply
 from .message_parts import build_text_message_parts
-from .persona import is_brain_chat_active
 from .post_reply_tasks import spawn_life_extraction
 from .reply_payload import PreparedSmalltalkTurn
-from .runtime_state import SELF_MOOD_KEY, allocate_local_id, bound_state
+from .runtime_state import (
+    SELF_MOOD_KEY,
+    ChatRuntime,
+    ChatRuntimeState,
+    allocate_local_id,
+    bound_state,
+)
 from .task_scheduler import schedule_memory_persist, spawn_bg_task
 from .turn_delivery import finalize_smalltalk_turn, spoken_line_receipt
 from .turn_generation import ensure_user_message_recorded, generate_smalltalk_turn
 
 log = logging.getLogger(__name__)
 
-# 会话状态、重置与长空档判定
+# 会话状态与长空档判定
 
 
 _SLEEPY_MOOD_RE = re.compile(r"困|睡|迷糊")
@@ -87,7 +89,7 @@ _QUIET_MOOD_RE  = re.compile(r"听|话少|轻一点|困")
 _last_mood_check_at = 0.0
 
 
-def _refresh_mood_state(runtime, state, *, availability: str = "free") -> str:
+def _refresh_mood_state(runtime: ChatRuntime, state: ChatRuntimeState, *, availability: str) -> str:
     """挑选或复用角色此刻的心境。
 
     规则：
@@ -97,19 +99,18 @@ def _refresh_mood_state(runtime, state, *, availability: str = "free") -> str:
     - 作息是睡觉时换成犯困的心境（人设卡里有的话）；上课等忙碌时段偏向安静的心境。
     - 没有可用心境 → 按 state_probability 摇是否进入某个心境；命中后随机一个时长。
     """
-    cfg               = runtime.cfg.personality
-    states: list[str] = list(cfg.card.moods)
+    cfg    = runtime.cfg.personality
+    states = list(cfg.card.moods)
     if not states:
         return ""
 
     global _last_mood_check_at
     now                 = time.time()
     last_check          = _last_mood_check_at
-    idle_threshold      = max(0.0, cfg.state_force_refresh_after_idle_seconds)
+    idle_threshold      = cfg.state_force_refresh_after_idle_seconds
     _last_mood_check_at = now
 
-    current_value = state.get_mood_state(SELF_MOOD_KEY)
-    current       = current_value if isinstance(current_value, str) else ""
+    current = state.get_mood_state(SELF_MOOD_KEY)
     if current and idle_threshold > 0 and last_check and (now - last_check) > idle_threshold:
         # 静默太久，强制让下面的逻辑走"重新决定"
         current = ""
@@ -151,9 +152,8 @@ _EXTERNAL_HEADLINE_CHARS   = 160
 # 同一会话已有一轮在生成时，新一轮最多排队这么久；旧一轮看到新消息会在下一个检查点退出。
 _CHAT_GENERATION_QUEUE_SECONDS = 20.0
 
-# 被叫到却出了故障（模型全挂、内部异常）时说的话：像手机卡了，不许诺回头再说。
-
-# 故障多半会持续一阵：同一会话这么久内只说一次，之后就当没接上。
+# 被叫到却出了故障（模型全挂、内部异常）时说一句“卡了”。故障多半会持续一阵：同一会话这么久内
+# 只说一次，之后就当没接上。
 _STALLED_NOTICE_GAP_SECONDS            = 600.0
 _FORCED_EVENT_KEY                      = "_xc_forced"
 _last_stalled_notice: dict[str, float] = {}
@@ -182,53 +182,34 @@ def _reply_after_failure(context, exc: Exception, event: dict[str, Any]) -> list
     return segments(random.choice(STALLED_REPLIES))
 
 
-def _should_skip_external_bot_memory(text: str, source_plugin: str, cfg: Any) -> bool:
-    source        = str(source_plugin or "").strip().lower()
-    noisy_plugins = {
-        str(item or "").strip().lower()
-        for item in cfg.noisy_external_source_plugins
-        if str(item or "").strip()
-    }
-    if source in noisy_plugins:
-        return True
-    compact = str(text or "").strip()
-    if not compact:
-        return True
-    if len(compact) > _MAX_EXTERNAL_MEMORY_CHARS:
-        return True
-    return bool(_SENSITIVE_EXTERNAL_TEXT_RE.search(compact))
-
-
 def _external_headline(text: str) -> str:
     """长推送的开头一段：标题加正文起头，够知道推送的是什么，后面的长篇不记。"""
 
-    compact = " ".join(str(text or "").split())
+    compact = " ".join(text.split())
     return compact[:_EXTERNAL_HEADLINE_CHARS].rstrip() + "…（内容较长，只记下开头）"
 
 
 async def _maybe_reset_idle_conversation(
     event: dict[str, Any], runtime, state, *, chat_id: str
-) -> float:
-    """识别本轮前的长时间空档，并且每个事件最多重置一次。"""
+) -> None:
+    """本轮之前空了很久时清掉旧话题的临时状态，聊天历史和心境照留；每个事件至多清一次。"""
 
     if event.get("_xc_idle_context_checked"):
-        return 0.0
+        return
     event["_xc_idle_context_checked"] = True
 
-    threshold = max(0.0, float(runtime.cfg.memory.conversation_idle_gap_seconds))
+    threshold = runtime.cfg.memory.conversation_idle_gap_seconds
     if threshold <= 0:
-        return 0.0
+        return
 
     history = await state.memory_store.get_recent_async(chat_id, max_items=2)
-    idle_gap = float(
-        idle_gap_before_turn(
-            history, current_local_id=str(event.get("_xc_user_recorded_local_id") or "")
-        )
+    idle_gap = idle_gap_before_turn(
+        history, current_local_id=event.get("_xc_user_recorded_local_id", "")
     )
     if idle_gap <= threshold:
-        return 0.0
+        return
 
-    await reset_transient_conversation_state(state, chat_id)
+    state.clear_transient_chat_state(chat_id)
     log.info(
         LogEvent(
             "smalltalk.context.reset_idle",
@@ -237,7 +218,6 @@ async def _maybe_reset_idle_conversation(
             threshold_seconds = round(threshold, 3),
         )
     )
-    return idle_gap
 
 
 # 入站聊天与外部出站动作观察
@@ -245,8 +225,7 @@ async def _maybe_reset_idle_conversation(
 
 async def handle_smalltalk(request: PluginRequest, context: Any) -> Segments:
     try:
-        hctx = HandlerContext.from_event(request.event, context, runtime=load_runtime(context))
-        return await _maybe_reply_smalltalk(request.text, request.event, context, hctx=hctx)
+        return await _maybe_reply_smalltalk(request.text, request.event, context)
     except Exception as exc:
         return _reply_after_failure(context, exc, request.event)
 
@@ -254,7 +233,7 @@ async def handle_smalltalk(request: PluginRequest, context: Any) -> Segments:
 def _chat_text_with_addressee(clean_text: str, event: dict[str, Any], bot_name: str) -> str:
     """恢复 Core 为命令路由剥掉的句首称呼，聊天历史才能分清这句话是对谁说的。"""
 
-    text = str(clean_text or "").strip()
+    text = clean_text.strip()
     if event.get(MENTION_LABELS_KEY):
         text = text_with_mentions(event) or text
     if not text and bot_name and is_bot_mentioned(event):
@@ -297,8 +276,8 @@ async def _chat_text_for_turn(
 
 
 def _command_token(text: str) -> str:
-    stripped = str(text or "").strip()
-    return stripped.split(maxsplit=1)[0].lower() if stripped else ""
+    words = text.split(maxsplit=1)
+    return words[0].lower() if words else ""
 
 
 def _is_prefixed_xc_command_observation(clean_text: str, event: dict[str, Any], context) -> bool:
@@ -370,7 +349,7 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
         if event is None:
             return
         if source_plugin == "xiaoqing_chat":
-            # 聊天自己的回复在发送回执提交时已经连同消息 ID 记下；审查提示等其他外发不进对话。
+            # 聊天自己的回复在发送回执提交时已经连同消息 ID 记下。
             return
 
         text      = extract_text(action["segments"]).strip()
@@ -378,13 +357,12 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
         if source_plugin == AGENT_PLUGIN:
             # 群友常常只引用结果接着说；记不下这条，就认不出那是在跟小青说话。
             text = text[:MAX_AGENT_MEMORY_CHARS]
-        elif len(
-            text.strip()
-        ) > _MAX_EXTERNAL_MEMORY_CHARS and not _SENSITIVE_EXTERNAL_TEXT_RE.search(text):
+        # 截成开头之前先看整段里有没有登录凭据这类敏感内容。
+        sensitive = _SENSITIVE_EXTERNAL_TEXT_RE.search(text)
+        if source_plugin != AGENT_PLUGIN and len(text) > _MAX_EXTERNAL_MEMORY_CHARS:
             text = _external_headline(text)
-        if is_ignored_text(text, runtime):
-            return
-        if _should_skip_external_bot_memory(text, source_plugin, runtime.cfg):
+        noisy = {item.strip().lower() for item in runtime.cfg.noisy_external_source_plugins}
+        if sensitive or source_plugin.lower() in noisy or is_ignored_text(text, runtime):
             return
 
         chat_id = event_chat_id(event)
@@ -454,11 +432,10 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
 async def _resolve_attention(text: str, event: dict[str, Any], hctx: HandlerContext):
     """判断本轮是否在叫机器人、是否必须回复，并记录接收日志。"""
 
-    runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
-    brain_chat_enabled = runtime.cfg.brain_chat.enable_private_brain_chat
-    direct_mentioned   = is_bot_mentioned(event)
-    is_private         = is_private_event(event)
-    command_forced     = bool(event.get(COMMAND_FORCED_EVENT_KEY))
+    chat_id          = hctx.chat_id
+    direct_mentioned = is_bot_mentioned(event)
+    is_private       = is_private_event(event)
+    command_forced   = bool(event.get(COMMAND_FORCED_EVENT_KEY))
     # @ 了别人、没 @ 她时，句子里的名字多半是在跟别人说她。
     called_by_name = (
         not is_private
@@ -466,39 +443,34 @@ async def _resolve_attention(text: str, event: dict[str, Any], hctx: HandlerCont
         and is_called_by_name(text, hctx.bot_name)
     )
     attention = await decide_attention(
-        event                     = event,
-        state                     = state,
-        chat_id                   = chat_id,
-        is_private                = is_private,
-        command_forced            = command_forced,
-        direct_mentioned          = direct_mentioned,
-        enable_private_brain_chat = brain_chat_enabled,
-        called_by_name            = called_by_name,
+        event            = event,
+        state            = hctx.state,
+        chat_id          = chat_id,
+        is_private       = is_private,
+        command_forced   = command_forced,
+        direct_mentioned = direct_mentioned,
+        called_by_name   = called_by_name,
     )
     # 他上一条是在跟她说话、她等他说完没回：接着发的这一条也算在跟她说（@ 了别人的除外）。
     continued = take_carried_attention(event) and not other_mentions(event)
     if continued and not attention.forced:
-        attention = dataclasses.replace(
-            attention, mentioned=True, forced=True, force_reason="continued"
-        )
+        attention = dataclasses.replace(attention, forced=True, force_reason="continued")
     log.info(
         LogEvent(
             "smalltalk.recv",
-            chat_id            = chat_id,
-            is_private         = is_private,
-            mentioned          = attention.mentioned,
-            direct_mentioned   = direct_mentioned,
-            called_by_name     = called_by_name,
-            reply_to_bot       = attention.reply_to_bot,
-            forced             = attention.forced,
-            force_reason_code  = attention.force_reason,
-            continued          = continued,
-            brain_chat_enabled = brain_chat_enabled,
-            msg_id             = event.get("message_id"),
-            user_id            = event.get("user_id"),
-            group_id           = event.get("group_id"),
-            text               = text,
-            new_emoji_count    = max(0, int(event.get("_xc_new_emoji_count", 0) or 0)),
+            chat_id           = chat_id,
+            is_private        = is_private,
+            direct_mentioned  = direct_mentioned,
+            called_by_name    = called_by_name,
+            reply_to_bot      = attention.reply_to_bot,
+            forced            = attention.forced,
+            force_reason_code = attention.force_reason,
+            continued         = continued,
+            msg_id            = event.get("message_id"),
+            user_id           = event.get("user_id"),
+            group_id          = event.get("group_id"),
+            text              = text,
+            new_emoji_count   = event.get("_xc_new_emoji_count", 0),
         )
     )
     return attention, is_private
@@ -512,35 +484,6 @@ async def _log_reply_gate_skip(hctx: HandlerContext, text: str) -> None:
     log.info(LogEvent("smalltalk.no_reply", chat_id=hctx.chat_id, **fields))
 
 
-def _spawn_expression_reflection(context, hctx: HandlerContext) -> None:
-    runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
-    reflection = runtime.cfg.reflection
-    bg = llm_call_config(runtime.cfg, foreground=False)
-
-    async def _run_reflection() -> None:
-        await tick_reflect_tracker(
-            operator_chat_id = chat_id,
-            memory_store     = state.memory_store,
-            expr_store       = state.bw_expr_store,
-            tracker_store    = state.bw_tracker_store,
-            secrets          = hctx.secrets,
-            bot_name         = hctx.bot_name,
-            **bg.request_controls(),
-        )
-        await maybe_ask_for_reflection(
-            context              = context,
-            expr_store           = state.bw_expr_store,
-            tracker_store        = state.bw_tracker_store,
-            operator_user_id     = reflection.operator_user_id,
-            operator_group_id    = reflection.operator_group_id,
-            min_interval_seconds = float(reflection.min_interval_seconds),
-            ask_per_check        = int(reflection.ask_per_check),
-        )
-
-    spawn_bg_task(context, _run_reflection(), name=f"reflection:{chat_id}")
-    log.info(LogEvent("smalltalk.reflection.spawn", chat_id=chat_id))
-
-
 async def _private_closing_settled(text: str, event: dict[str, Any], hctx: HandlerContext) -> bool:
     """私聊里对方只回了句收尾，而角色已经收过尾：这一轮不接话，避免互道晚安停不下来。"""
 
@@ -552,7 +495,7 @@ async def _private_closing_settled(text: str, event: dict[str, Any], hctx: Handl
         text,
         history,
         now                = time.time(),
-        window_seconds     = float(life.closing_guard_window_seconds),
+        window_seconds     = life.closing_guard_window_seconds,
         current_message_id = event.get("message_id"),
     )
 
@@ -568,12 +511,12 @@ def spawn_daily_life(context, runtime, state, secrets: dict[str, Any], *, bot_na
 
     async def generate() -> None:
         await ensure_today(
-            store   = state.daily_life,
-            persona = card.facts(bot_name),
-            routine = card.routine,
-            secrets = secrets,
-            llm=llm_call_config(runtime.cfg, foreground=False),
-            online_life=await probe_online_life(context, runtime),
+            store       = state.daily_life,
+            persona     = card.facts(bot_name),
+            routine     = card.routine,
+            secrets     = secrets,
+            llm         = runtime.cfg.llm_config("reasoning"),
+            online_life = await probe_online_life(context, runtime),
         )
 
     spawn_bg_task(context, generate(), name="daily_life:today")
@@ -612,11 +555,8 @@ def _apply_routine(event: dict[str, Any], hctx: HandlerContext) -> float:
     life = hctx.runtime.cfg.life
     if not life.enable_schedule_state:
         return 1.0
-    try:
-        slot = routine_slot_now(hctx.runtime.cfg.personality.card, local_datetime())
-    except ValueError:
-        return 1.0
-    event["_xc_routine_text"]         = routine_state_text(slot)
+    slot = routine_slot_now(hctx.runtime.cfg.personality.card, local_datetime())
+    event["_xc_routine_text"] = routine_state_text(slot)
     event["_xc_routine_availability"] = slot.availability if slot is not None else "free"
     if not life.schedule_affects_pacing:
         return 1.0
@@ -655,17 +595,13 @@ async def _prepare_smalltalk_turn(
     routine_factor = _apply_routine(event, hctx)
     spawn_daily_life(context, runtime, state, hctx.secrets, bot_name=hctx.bot_name)
     elsewhere, followup = (
-        (False, False)
-        if attention.forced or is_private
-        else await _group_audience(text, event, hctx)
+        (False, False) if attention.forced else await _group_audience(text, event, hctx)
     )
     reply_gate_allowed = attention.forced or await decide_reply(
         runtime,
         state,
         chat_id,
         text,
-        is_private,
-        runtime.cfg.brain_chat.enable_private_brain_chat,
         routine_factor      = routine_factor,
         follows_own_reply   = followup,
         addressed_elsewhere = elsewhere,
@@ -673,18 +609,13 @@ async def _prepare_smalltalk_turn(
     if not reply_gate_allowed:
         await _log_reply_gate_skip(hctx, text)
         return None
-    if runtime.cfg.reflection.enable_expression_reflection:
-        _spawn_expression_reflection(context, hctx)
 
     return PreparedSmalltalkTurn(
-        text              = text,
-        mentioned         = attention.mentioned,
-        is_private        = is_private,
-        forced            = attention.forced,
-        force_reason      = attention.force_reason,
-        brain_chat_active = is_brain_chat_active(runtime, is_private),
-        mood_text         = _refresh_mood_state(
-            runtime, state, availability=str(event.get("_xc_routine_availability") or "free")
+        text         = text,
+        forced       = attention.forced,
+        force_reason = attention.force_reason,
+        mood_text    = _refresh_mood_state(
+            runtime, state, availability=event.get("_xc_routine_availability", "free")
         ),
     )
 
@@ -692,20 +623,15 @@ async def _prepare_smalltalk_turn(
 async def _yields_to_follow_up(
     prepared: PreparedSmalltalkTurn, event: dict[str, Any], context, hctx: HandlerContext
 ) -> bool:
-    """对方还在接着发消息：这一条记下不回，等排在后面的那一轮看着完整的几条一起回。
+    """对方还在接着发消息：这一条记下不回，等排在后面的那一轮看着完整的几条一起回。"""
 
-    显式命令（``/xc 内容``）照常回复。
-    """
-
-    if event.get(COMMAND_FORCED_EVENT_KEY) or not sender_has_follow_up(event, context):
+    if not yields_to_follow_up(event, context):
         return False
     async with chat_lock(hctx.chat_id):
         await ensure_user_message_recorded(
             prepared.text, event, context, hctx.runtime, state=hctx.state
         )
-    if prepared.forced:
-        carry_attention(event)
-    carry_text(event, prepared.text)
+    carry_turn(event, prepared.text, addressed=prepared.forced)
     log.info(
         LogEvent(
             "smalltalk.yield_to_follow_up",
@@ -718,7 +644,7 @@ async def _yields_to_follow_up(
 
 
 async def _maybe_reply_smalltalk(
-    clean_text: str, event: dict[str, Any], context, *, hctx: HandlerContext | None = None
+    clean_text: str, event: dict[str, Any], context
 ) -> list[dict[str, Any]]:
     """协调闲聊门控、限流、生成和投递确认。
 
@@ -726,7 +652,7 @@ async def _maybe_reply_smalltalk(
     已记录，并在锁外生成回复。机器人状态只在外发成功后提交，摘要和表达
     学习等后台任务也只在投递确认后启动。
     """
-    hctx    = hctx or HandlerContext.from_event(event, context)
+    hctx    = HandlerContext.from_event(event, context)
     runtime = hctx.runtime
 
     if not runtime.cfg.enable_smalltalk:
@@ -817,8 +743,8 @@ async def call_bot_name_only(request: PluginRequest, context: Any) -> Segments:
     event = request.event
     try:
         runtime = load_runtime(context)
-        replies = [str(item).strip() for item in runtime.cfg.bot_name_only_replies]
-        replies = [item for item in replies if item] or list(DEFAULT_BOT_NAME_ONLY_REPLIES)
+        replies = [item.strip() for item in runtime.cfg.bot_name_only_replies if item.strip()]
+        replies = replies or list(DEFAULT_BOT_NAME_ONLY_REPLIES)
         chat_id = event_chat_id(request.event)
         carry_attention(event, seconds=NAME_CALL_FOLLOW_SECONDS)
         if sender_has_follow_up(event, context):

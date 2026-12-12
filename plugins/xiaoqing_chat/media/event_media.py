@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import replace
 from typing import Any, cast
 
 from core.sdk.message import iter_message_segments
@@ -41,9 +42,7 @@ from .stickers import describe_face_segment
 log = logging.getLogger(__name__)
 
 
-def _event_id_fields(event: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(event, dict):
-        return {}
+def _event_id_fields(event: dict[str, Any]) -> dict[str, Any]:
     return {
         "message_id": event.get("message_id"),
         "group_id"  : event.get("group_id"),
@@ -51,21 +50,21 @@ def _event_id_fields(event: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _log_resolved_media(resolved: ResolvedMedia, *, event: dict[str, Any] | None = None) -> None:
-    fields = _event_id_fields(event)
-    fields.update(
-        {
-            "media_hash"  : resolved.media_hash[:12],
-            "segment_type": resolved.segment_type,
-            "source_hint" : resolved.source_name,
-            "mime_type"   : resolved.mime_type,
-            "animated"    : resolved.is_animated,
-            "width"       : resolved.width,
-            "height"      : resolved.height,
-            "cached_path" : resolved.cached_path,
-        }
+def _log_resolved_media(resolved: ResolvedMedia, *, event: dict[str, Any]) -> None:
+    log.info(
+        LogEvent(
+            "media.resolve.ok",
+            **_event_id_fields(event),
+            media_hash   = resolved.media_hash[:12],
+            segment_type = resolved.segment_type,
+            source_hint  = resolved.source_name,
+            mime_type    = resolved.mime_type,
+            animated     = resolved.is_animated,
+            width        = resolved.width,
+            height       = resolved.height,
+            cached_path  = resolved.cached_path,
+        )
     )
-    log.info(LogEvent("media.resolve.ok", **fields))
 
 
 def _render_summary_only_media(
@@ -143,51 +142,31 @@ def _upgrade_rendered_media_from_registry(
 ) -> list[RenderedMedia]:
     """只有持久化元数据能提高渲染质量时才合并，绝不允许降级。"""
 
-    if not rendered_items:
-        return rendered_items
-    from ..runtime_state import get_state as _state
+    from ..runtime_state import get_state
 
-    store = _state().media_store
-
-    refs: list[dict[str, Any]] = []
-    for item in rendered_items:
-        ref: dict[str, Any] = {
-            "kind"        : str(item.kind or ""),
-            "media_hash"  : str(item.media_hash or ""),
-            "face_id"     : str(item.face_id or ""),
-            "marker"      : str(item.marker or ""),
-            "description" : str(item.description or ""),
-            "emotion_tags": [str(tag) for tag in item.emotion_tags if str(tag).strip()],
+    refs: list[dict[str, Any]] = [
+        {
+            "kind"        : item.kind,
+            "media_hash"  : item.media_hash,
+            "face_id"     : item.face_id,
+            "marker"      : item.marker,
+            "description" : item.description,
+            "emotion_tags": item.emotion_tags,
+            "file_path"   : item.cached_path or "",
         }
-        if item.cached_path is not None:
-            ref["file_path"] = str(item.cached_path)
-        refs.append(ref)
-
-    resolved_refs = resolve_registered_media_items(refs, store=store)
-    if not resolved_refs:
-        return rendered_items
-
-    upgraded: list[RenderedMedia] = []
-    for original, resolved in zip(rendered_items, resolved_refs, strict=False):
-        if not isinstance(resolved, dict):
-            upgraded.append(original)
-            continue
-        tags = tuple(
-            str(tag).strip() for tag in resolved.get("emotion_tags", []) if str(tag).strip()
+        for item in rendered_items
+    ]
+    resolved_refs = resolve_registered_media_items(refs, store=get_state().media_store)
+    return [
+        replace(
+            original,
+            kind         = resolved.get("kind", original.kind),
+            description  = resolved.get("description", original.description),
+            emotion_tags = tuple(resolved.get("emotion_tags", original.emotion_tags)),
+            marker       = resolved.get("marker", original.marker),
         )
-        upgraded.append(
-            RenderedMedia(
-                media_hash    = str(resolved.get("media_hash", "") or original.media_hash),
-                kind          = str(resolved.get("kind", "") or original.kind),
-                description   = str(resolved.get("description", "") or original.description),
-                emotion_tags  = tags or original.emotion_tags,
-                marker        = str(resolved.get("marker", "") or original.marker),
-                cached_path   = original.cached_path,
-                face_id       = str(resolved.get("face_id", "") or original.face_id),
-                cultural_hint = original.cultural_hint,
-            )
-        )
-    return upgraded
+        for original, resolved in zip(rendered_items, resolved_refs, strict=True)
+    ]
 
 
 def _trim_ordered_text_segments(text_parts: list[str], clean_text: str) -> list[str]:
@@ -197,7 +176,7 @@ def _trim_ordered_text_segments(text_parts: list[str], clean_text: str) -> list[
         return []
 
     raw_text = "".join(text_parts)
-    target   = (clean_text or "").strip()
+    target   = clean_text.strip()
     if not raw_text:
         return text_parts
 
@@ -279,35 +258,25 @@ def _compose_effective_user_text(
         block = item if isinstance(item, str) else build_context_marker(item).strip()
         if block:
             blocks.append(block)
-    return "\n".join(blocks).strip() or (clean_text or "").strip()
+    return "\n".join(blocks).strip() or clean_text.strip()
 
 
-def _rendered_media_to_message_part(rendered: RenderedMedia) -> dict[str, Any]:
+def rendered_media_to_message_part(rendered: RenderedMedia) -> dict[str, Any]:
     """只序列化模型安全的媒体元数据，排除来源字节和凭据。"""
 
-    # 标记带上梗背景：结构化消息、提示词和持久化历史都保留这段分析。
-    payload: dict[str, Any] = {
-        "kind"      : str(rendered.kind or "").strip(),
-        "media_hash": str(rendered.media_hash or "").strip(),
-        "marker"    : build_context_marker(rendered) or str(rendered.marker or "").strip(),
+    fields = {
+        "kind"      : rendered.kind,
+        "media_hash": rendered.media_hash,
+        # 标记带上梗背景：结构化消息、提示词和持久化历史都保留这段分析。
+        "marker"       : build_context_marker(rendered),
+        "cultural_hint": rendered.cultural_hint,
+        "description"  : rendered.description,
+        "label"        : rendered.description if rendered.kind == "builtin_sticker" else "",
+        "emotion_tags" : list(rendered.emotion_tags),
+        "file_path"    : str(rendered.cached_path or ""),
+        "face_id"      : rendered.face_id,
     }
-    cultural_hint = str(rendered.cultural_hint or "").strip()
-    if cultural_hint:
-        payload["cultural_hint"] = cultural_hint
-    description = str(rendered.description or "").strip()
-    if description:
-        payload["description"] = description
-        if payload["kind"] == "builtin_sticker":
-            payload["label"] = description
-    emotion_tags = [str(tag).strip() for tag in rendered.emotion_tags if str(tag).strip()]
-    if emotion_tags:
-        payload["emotion_tags"] = emotion_tags
-    if rendered.cached_path is not None:
-        payload["file_path"] = str(rendered.cached_path)
-    face_id = rendered.face_id.strip()
-    if face_id:
-        payload["face_id"] = face_id
-    return payload
+    return {name: value for name, value in fields.items() if value}
 
 
 def _compose_effective_user_parts(
@@ -318,14 +287,14 @@ def _compose_effective_user_parts(
     ordered_parts: list[dict[str, Any]] = [
         {"kind": "text", "text": item}
         if isinstance(item, str)
-        else _rendered_media_to_message_part(item)
+        else rendered_media_to_message_part(item)
         for item in _ordered_text_and_media(
             clean_text=clean_text, event=event, rendered_items=rendered_items
         )
     ]
     if ordered_parts:
         return cast(tuple[dict[str, Any], ...], normalize_message_parts(ordered_parts))
-    return cast(tuple[dict[str, Any], ...], build_text_message_parts((clean_text or "").strip()))
+    return cast(tuple[dict[str, Any], ...], build_text_message_parts(clean_text.strip()))
 
 
 def _render_face_with_observation(segment: dict[str, Any], *, context) -> RenderedMedia:
@@ -369,7 +338,7 @@ async def _collected_new_emoji(
     if rendered.kind != "emoji" or rendered.cached_path is None:
         return False
     try:
-        collected = await run_media_blocking(
+        is_new = await run_media_blocking(
             collect_emoji_candidate,
             context,
             runtime,
@@ -381,15 +350,20 @@ async def _collected_new_emoji(
             source_user_id=str(event.get("user_id") or ""),
         )
     except Exception as exc:
-        # 收不进来也不影响这一轮回复，但要留下痕迹：此前失败是静默的，生产上看不出偷没偷到图。
+        # 收不进来不影响这一轮回复，但要留下痕迹，生产上才看得出收没收到图。
         log.warning(LogEvent("media.emoji.collect_error", **_event_id_fields(event), error=exc))
         return False
-    if collected is None:
+    if is_new is None:
         return False
-    fields = _event_id_fields(event)
-    fields.update({"media_hash": rendered.media_hash[:12], "new": bool(collected[1])})
-    log.info(LogEvent("media.emoji.collect", **fields))
-    return bool(collected[1])
+    log.info(
+        LogEvent(
+            "media.emoji.collect",
+            **_event_id_fields(event),
+            media_hash = rendered.media_hash[:12],
+            new        = is_new,
+        )
+    )
+    return bool(is_new)
 
 
 async def render_event_media(event: dict[str, Any], *, context, runtime) -> list[RenderedMedia]:
@@ -406,14 +380,13 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
     if not cfg.enable_inbound_media_context:
         return []
 
-    rendered_items   : list[RenderedMedia] = []
-    new_emoji_markers: list[str]           = []
-    max_media                              = max(0, cfg.max_media_per_message)
+    rendered_items: list[RenderedMedia] = []
+    new_emoji_count                     = 0
     for segment in iter_message_segments(event):
         segment_type = str(segment.get("type", "") or "")
         if segment_type not in SUPPORTED_MEDIA_TYPES:
             continue
-        if max_media == 0 or len(rendered_items) >= max_media:
+        if len(rendered_items) >= cfg.max_media_per_message:
             break
         summary_hint = segment_summary_hint(segment)
         prefer_emoji = segment_prefers_emoji(segment)
@@ -443,8 +416,6 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
         except Exception as exc:
             rendered_items.append(_render_unresolvable_segment(segment, exc, log_fields))
             continue
-        if resolved is None:
-            continue
         _log_resolved_media(resolved, event=event)
         rendered = await render_resolved_media(
             resolved,
@@ -455,11 +426,10 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
         )
         rendered_items.append(rendered)
         if await _collected_new_emoji(rendered, event, context=context, runtime=runtime):
-            new_emoji_markers.append(rendered.marker)
+            new_emoji_count += 1
     rendered_items                    = _upgrade_rendered_media_from_registry(rendered_items)
     event["_xc_rendered_media_items"] = rendered_items
-    event["_xc_new_emoji_markers"]    = new_emoji_markers
-    event["_xc_new_emoji_count"]      = len(new_emoji_markers)
+    event["_xc_new_emoji_count"]      = new_emoji_count
     return rendered_items
 
 
@@ -468,9 +438,8 @@ async def build_effective_user_text(
 ) -> str:
     """把文本与已解析媒体合成为本轮回复使用的统一消息表示。"""
 
-    cached       = str(event.get("_xc_effective_user_text", "") or "").strip()
-    cached_parts = normalize_message_parts(event.get("_xc_effective_user_parts"))
-    if cached and cached_parts:
+    cached: str = event.get("_xc_effective_user_text", "")
+    if cached:
         return cached
     rendered_items = await render_event_media(event, context=context, runtime=runtime)
     effective = _compose_effective_user_text(

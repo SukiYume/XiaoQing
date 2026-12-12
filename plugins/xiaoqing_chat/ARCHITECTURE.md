@@ -38,7 +38,7 @@ Core 负责读取配置、权限、模型密钥与网络请求、数据目录、
 
 | 名字 | 代码里表示什么 |
 |---|---|
-| `forced` | 直接起草，跳过概率抽取；`/xc`、私聊或群里明确叫她时使用。深度对话的普通私聊是例外 |
+| `forced` | 直接起草，跳过概率抽取；`/xc`、私聊或群里明确叫她时使用 |
 | 快照 | 这一轮开始时的一份配置，避免中途更新把它改掉 |
 | 重置代际 | 保存在 `.generation` 的标记。会话重置就换成新的，旧后台任务不能把旧内容写回来 |
 | 回执 | Core 对每条消息的发送结果：已发出、没发出或结果未知 |
@@ -74,15 +74,15 @@ flowchart TD
 | `main.py` | 启动和关闭插件，处理 `/xc` 并把 `/channel` 交给 `channel_admin.py`。还提供 Core 需要的观察、定时任务、账本通知（`ledger_switched` / `urgent_offer`），以及定时消息发送前确认和结果处理（`confirm_delivery` / `settle_delivery`，由 `life/proactive.py` 导出） |
 | `handlers.py` | 记录收到的消息、判断要不要聊天、限制同时生成的数量，并处理 `observe_outgoing_action`。没预料到的聊天错误由 `_reply_after_failure` 处理。`call_bot_name_only` 从 `bot_name_only_replies` 挑一句短应答。确认发出或结果未知时写进聊天；同一个人一分钟内的下一句算在叫她，后面已有消息时不单独回复 |
 | `agent_bridge.py` | 把私聊和群里明确叫她的话交给 agent 判断，同时继续生成聊天回复。没人叫她的群消息不会进入 agent。连续几条请求会合在一起；agent 正要问的问题如果下一条已经回答，就不发送这个问题。任务结果和发送回执也写回原来的聊天 |
-| `commands.py` | `/xc` 的统计、重置、配置、记忆搜索、表达、黑话、复盘和模型切换。重置通过 `capabilities.scope_forget` 通知 Core |
+| `commands.py` | `/xc` 的统计、重置、配置、记忆搜索、表达、黑话和模型切换。重置通过 `capabilities.scope_forget` 通知 Core |
 | `channel_admin.py` | `/channel` 的查看和操作。`look` 显示近期记录、消息 ID 和图片描述；`say` 用 `context.send_action` 发送，再通过 `spoken_line_receipt` 记成她的话；`groups`、`members`、`recall`、`call` 使用 `channel_actions` |
 | `chat_history.py` | 给 `/channel look` 和 agent 的 `chat.history` 服务查看聊天记录。`read_history` 按条数、关键词、发言人或是否有图筛选；会话由 Core 写进请求 |
 | `chat_event.py` | 从标准消息里取会话、发送者，以及是否在叫她。记录 `@`、引用、叫名字或命令，设置直接回复标记 |
-| `chat_runtime.py` | 自动加载配置，准备 AI route、`llm_call_config`、屏蔽规则和会话锁。`scheduled_lines` 用 `agent.schedules` 取私聊对象的定时任务，同时保存这个会话最近一次结果；私聊回复和办事记录都能使用。`recent_scheduled_lines` 把这份结果留给没有用户身份的 agent 后台回调。保存一轮要用的 runtime、state、chat_id、bot_name 和 AI route 句柄（内部字段名为 `secrets`，不含 API Key）；命令抛出的异常由 Core 调度器记录和回复 |
-| `follow_ups.py` | 用 `inbound_backlog` 检查同一个人后面有没有聊天消息。命令、单独的链接、`@` 别人和空消息不算。把刚才没回答的话和“仍在跟她说”的状态交给下一条，45 秒内有效 |
+| `chat_runtime.py` | 自动加载配置，准备 AI route、屏蔽规则和会话锁。`scheduled_lines` 用 `agent.schedules` 取私聊对象的定时任务，同时保存这个会话最近一次结果；私聊回复和办事记录都能使用。`recent_scheduled_lines` 把这份结果留给没有用户身份的 agent 后台回调。保存一轮要用的 runtime、state、chat_id、bot_name 和 AI route 句柄（内部字段名为 `secrets`，不含 API Key）；命令抛出的异常由 Core 调度器记录和回复 |
+| `follow_ups.py` | 用 `inbound_backlog` 检查同一个人后面有没有聊天消息。命令、单独的链接、`@` 别人和空消息不算。`yields_to_follow_up` 决定这一轮让不让，`carry_turn` 把没回答的话和“仍在跟她说”的状态交给下一条，45 秒内有效；生成前和投递前都用它们 |
 | `frequency_control.py` | 检查间隔、冷却和参与概率，记录当前会话的参与决定。找出只有内置表情、没有内容的图片和标点的群消息，按低信息群消息处理 |
 | `generation_limiter.py` | 限制所有聊天、单个会话和单个用户同时生成多少回复，以及每个用户每天最多生成多少次。同一会话的下一轮会先等上一条回复保存结果 |
-| `persona.py` | 读取名字和 `core/persona.md`，按标记取出人物事实、聊天方式、示例、办事规则和心情。判断是否启用私聊深度对话，加入人设卡的〔深度对话〕一节，并设置思考等级和上下文长度 |
+| `persona.py` | 读取名字和 `core/persona.md`，按标记取出人物事实、聊天方式、示例、办事规则、心情和作息 |
 | `turn_generation.py` | 在会话锁内写入用户消息，取得本轮参与决定；获准后准备回复所需材料 |
 | `reply_plan.py` | 汇集当轮资料、人设、统一记忆与近期对话 |
 | `reply_generator.py` | 请求生成并解析草稿、核对依据，必要时携带具体原因修正一次。保存草稿和每次尝试的结果，整理分段，并把图片接到回复里 |
@@ -92,7 +92,7 @@ flowchart TD
 | `reply_payload.py` | 把文字和图片变成要显示的内容和按顺序发送的消息。保存准备好的消息（`PreparedSmalltalkTurn`）和生成结果（`GeneratedSmalltalkTurn`） |
 | `message_parts.py` | 在消息片段与 `content` / `media_items` 之间转换，渲染单条消息和学习用的对话 |
 | `media_registry.py` | 给历史图片保留短小、稳定的引用 |
-| `context_builder.py` | 准备知识库、表达、黑话、时间和回复频率等补充信息 |
+| `context_builder.py` | 准备表达、黑话、时间和回复频率等补充信息 |
 | `runtime_state.py` | 保存各个 store、会话锁、后台任务、模型选择和生成数量限制。给会话消息分配 `mN`，并用编号查找或替换文字 |
 | `task_scheduler.py` | 登记后台任务，把短时间内多次保存合成一次；聊天记录保存后，再交给统一记忆 |
 | `store_base.py` / `runtime_state.py` | 前者负责 JSON 保存、恢复和记忆代次管理，后者把各个 store 连接到 `context.data_dir` |
@@ -115,15 +115,12 @@ flowchart TD
 | `communication_constraints.py` | 从原话里读出停聊、句数、条数和字数要求，以及群里自己定义的词 |
 | `media_evidence.py` | 标记图片是否已经读取、哪里没有看清。`INBOUND_MEDIA_MARKER_RE` 找出图片标记，`marker_visible_speech` 取出图片里的台词 |
 
-### `memory/`：记忆与知识
+### `memory/`：记忆
 
 | 模块 | 负责什么 |
 |---|---|
 | `client.py` | 读写统一记忆。按会话的重置代际保存待发送的操作，失败后可重试。正常关闭前，先保存到磁盘 |
 | `memory.py` | 保存最近的 `StoredMessage`，每个会话一份。保存会话重置代际，后台任务在提交前核对代际。 |
-| `memory_db.py` | 管理知识库和旧版会话使用的向量文档。重置时，去掉当前会话的文档并更新备份，保留其他会话和全局知识 |
-| `vector_store.py` | 在本地计算文本哈希、查找相似内容，并让文档和缓存保持一致 |
-| `knowledge_base.py` | 只读取管理员允许的知识文件。所有文件都通过检查后才更新索引，有一份出错就保留原来的内容 |
 
 ### `life/`：生活连续性
 
@@ -174,11 +171,9 @@ flowchart TD
 
 | 模块 | 负责什么 |
 |---|---|
-| `bw_expression_learner.py` | 从用户消息里找出表达，检查合不合适，再保存 |
+| `bw_expression_learner.py` | 从用户消息里找出表达，由模型自动审核，再保存。没通过审核的不会用进回复 |
 | `baseline_store.py` | 表达和黑话一起使用的保存方法。读取时记住原来的内容，写回时只更新这次改过的部分，再与磁盘上的新内容合并。清理会话失败就报错，还会更新备份 |
 | `bw_expression_store.py` | 保存表达。几处同时修改一条记录时，按字段合并 |
-| `bw_expression_reflector.py` | 挑出还没审核的表达，发给负责审核的人 |
-| `bw_reflect_tracker.py` | 保存待审核内容，处理对方的答复 |
 | `bw_jargon_miner.py` | 找出黑话和它的前后文。原句解释或更正过，或者至少两段不重叠的用法能互相印证（模型明确说证据充分，引用至少两段，解释也不含糊），才把 `confirmed` 设为真；其他都先当候选 |
 | `bw_jargon_store.py` | 保存每个会话的黑话。`JargonRecord.visible_to` 决定哪些会话能看见，回复、网上生活和 `/xc` 统计页都用同一规则。没有会话的旧记录保留原样，但任何会话都不能使用 |
 | `bw_message_recorder.py` | 记录已经学到哪里（学习水位），避免重复处理消息 |
@@ -193,7 +188,7 @@ flowchart TD
 | `sources.py` | 下载图片或用 OneBot 找回，也处理 data URL、base64 和允许读取的本地路径；检查大小并保存 |
 | `loading.py` | 限制占用时间较长的图片任务，检查和读取文件，并处理动图 |
 | `markers.py` | 生成 `[图片：…]` / `[表情包：…]`，判断描述是否有用，必要时使用简短描述 |
-| `render_cache.py` | 按图片哈希保存摘要，限制数量和保存时间；提示词更新后重新生成 |
+| `render_cache.py` | 按图片哈希保存摘要，限制条数和文件大小；提示词更新后重新生成 |
 | `models.py` | 定义媒体类型以及分析缓存使用的版本 |
 | `emoji_library.py` | 保存表情并限制谁能使用，同时更新图片的补充信息 |
 | `marker_resolver.py` | 读取想发的图片描述，再找到允许使用的实际素材 |
@@ -275,7 +270,7 @@ flowchart TD
 
 ### 持久化
 
-大部分需要跨重启保存的状态使用 `StoreBase`，向量库有自己的保存方法。`runtime_state.py` 把它们都连接到 `context.data_dir`。JSON 先写临时文件再替换，保留 `.bak`，还会检查根对象、整数、有限浮点数、布尔值和列表内容。主文件坏了，就尝试使用备份。
+大部分需要跨重启保存的状态使用 `StoreBase`。`runtime_state.py` 把它们都连接到 `context.data_dir`。JSON 先写临时文件再替换，保留 `.bak`，还会检查根对象、整数、有限浮点数、布尔值和列表内容。主文件坏了，就尝试使用备份。
 
 如果主文件和备份都不能用，处理方式取决于数据是什么：普通 store 可能使用默认值；几个会话共用的数据会报错，防止误删其他会话。`io_persist_debounce_seconds` 决定把短时间内多次保存合在一起时要等待多久。
 
@@ -284,8 +279,8 @@ flowchart TD
 | 聊天里的 `mN` 编号 | 第一次分配时，从历史里找到最大的 `mN`。重启、长时间没聊天或缓存清空后，都从后面继续编号 |
 | 消息编号 | 收到发送结果时，把所有 ID 一起保存。`message_id` 是第一条，其他放进 `extra_message_ids`，之后不再补写。别人引用任意一条，都能找到原来的回复 |
 | 同一会话按顺序修改 | 会话锁保存在缓存里，也通过弱引用继续管理。缓存移除后，已经在等的人仍使用同一把锁，不会同时修改 |
-| 重置后不写回旧内容 | 重置先清聊天历史并更新会话代际，再清除该会话的向量、学习记录、统一记忆推送队列、主动消息和视频回话记录。 |
-| 重置真的清掉当前会话的数据 | 共用文件用 `StoreBase._save_json` 的 `scrub_backup`，把备份写成同样内容；任何删除或写入失败都会报错，让 Core 再试。旧文件按文件名或条目的 `chat_id` 清理，范围见 [README 的运行数据](README.md#运行数据) |
+| 重置后不写回旧内容 | 重置先清聊天历史并更新会话代际，再清除该会话的学习记录、统一记忆推送队列、主动消息和视频回话记录。 |
+| 重置真的清掉当前会话的数据 | 共用文件用 `StoreBase._save_json` 的 `scrub_backup`，把备份写成同样内容；任何删除或写入失败都会报错，让 Core 再试 |
 | 重置怎样开始 | `/xc 重置` 先由 `commands.py` 通过 `capabilities.scope_forget` 通知 Core，再调用每个插件的 `forget`。本插件从 `main.forget` 进入上面的过程。统一记忆、账本、论文反馈、作者身份，agent 在这个会话的任务、执行记录、办事会话和工作目录，以及使用的 Codex 会话，都由对应插件清理。私聊还要清待批准项、免问清单和用户定时任务，定时任务由 Core 清理。没清成的插件会写进回复，没加载但存过数据的只显示数量；它们稍后由 Core 处理。既没加载、也没存过数据的插件直接略过，代码在 `core/app/plugin_context.py` |
 | 两边同时修改表达或黑话 | 读取时记住原来的内容，保存时只合并这次的改动，保留磁盘上别人的新内容 |
 | 同时更新表情库 | 添加素材和使用次数时持有索引锁。花时间的分析在锁外进行；写回前检查旧内容，只更新改过的部分 |
@@ -339,7 +334,6 @@ flowchart TD
 | `smalltalk.stale.drop` | 原消息太早、话题变了、会话重置，或者对方继续发了新消息（`reason_code=sender_continued`） |
 | `smalltalk.agent.decided` / `declined` / `handled` / `question_withheld` | agent 决定接手 / 不接手 / 已返回本轮结果 / 对方已经回答，所以不再提问 |
 | `smalltalk.generation_limited` | 没有生成名额 |
-| `reply.check.exhausted.accept` / `forced_fallback` / `proactive_silence` | 重写后发送原稿 / 使用兜底句 / 没人叫她时保持安静；人设和图片另有 `persona_grounding` / `media_grounding` 步骤 |
 
 ---
 
@@ -361,6 +355,6 @@ flowchart TD
 | 怎样选择并发送图片 | `media/marker_resolver.py`、`reply_payload.py` |
 | 聊天怎样使用长期记忆 | `memory/client.py`；保存和整理在 `plugins/xiaoqing_memory/` |
 | 怎样学表达和黑话 | `expression/` |
-| 数据怎样保存和恢复 | `store_base.py`；文本向量和行动记录还要看各自模块 |
+| 数据怎样保存和恢复 | `store_base.py` |
 
 新增一个独立功能时，补它自己的单元测试。要是会经过收消息、生成和发送几个阶段，再补 `handle_smalltalk()` 测试或真实模型剧本。改动保存方式时，还要检查损坏数据、同时写入和重启后的结果。具体命令与验收步骤见 [xiaoqing_chat测试.md](xiaoqing_chat%E6%B5%8B%E8%AF%95.md)。

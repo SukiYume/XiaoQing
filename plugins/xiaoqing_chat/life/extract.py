@@ -20,7 +20,7 @@ import re
 import time
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
 from core.sdk.address import is_private_scope
@@ -33,6 +33,9 @@ from ..store_base import get_profile_generation
 from .open_loops import OpenLoop, same_topic
 from .schedule import describe_now, local_datetime
 from .self_timeline import SELF_KINDS, STORY, SelfEntry, new_entry
+
+if TYPE_CHECKING:
+    from ..config.config import LifeConfig
 
 _DIALOGUE_ITEMS = 8
 # 办事回复的来源名（agent 当轮回复和后台结果）。
@@ -99,7 +102,7 @@ def _dialogue_lines(
 ) -> tuple[list[str], str, dict[int | str, str]]:
     """把本次发言之前的几条对话写成行，返回（对话行，本次发言，可信说话人）。"""
 
-    if not history or history[-1].role != "assistant":
+    if history[-1].role != "assistant":
         return [], "", {}
     current                        = render_stored_message(history[-1]).strip()[: _LINE_CHARS * 3]
     lines   : list[str]            = []
@@ -125,8 +128,8 @@ def worth_extracting(
     open_loops: Sequence[OpenLoop],
     self_enabled: bool,
     loops_enabled: bool,
-    state_read_due: bool = True,
-    new_self: bool       = True,
+    state_read_due: bool,
+    new_self: bool,
 ) -> bool:
     """没有任何可能产生记录的线索时省掉这次调用。
 
@@ -155,7 +158,7 @@ def build_messages(
     open_self: Sequence[SelfEntry],
     open_loops: Sequence[OpenLoop],
     now: float,
-    backing: Sequence[str] = (),
+    backing: Sequence[str],
 ) -> list[dict[str, str]]:
     """``backing`` 是办事回复时她替对方排着的定时任务（每条一行）：只有它撑着的承诺记下。"""
 
@@ -337,7 +340,7 @@ async def extract_life_records(
     *,
     context: Any,
     state: Any,
-    life_cfg: Any,
+    life_cfg: LifeConfig,
     secrets: dict[str, Any],
     llm: LLMCallConfig,
     chat_id: str,
@@ -352,16 +355,16 @@ async def extract_life_records(
     只结掉已有自我记录，``backing`` 是这时她替对方排着的定时任务，有它撑着的承诺照样记下。
     """
 
-    self_enabled  = bool(life_cfg.enable_self_timeline)
-    loops_enabled = bool(life_cfg.enable_open_loops) and source != AGENT_SOURCE
+    self_enabled  = life_cfg.enable_self_timeline
+    loops_enabled = life_cfg.enable_open_loops and source != AGENT_SOURCE
     new_self      = source != AGENT_SOURCE
     if not (self_enabled or loops_enabled) or secrets.get("_ai") is None:
         return False
     if memory_client.capability(context) is None:
         return False
     dialogue, reply, speakers = _dialogue_lines(history, bot_name)
-    if not reply or reply.strip() in ALL_FALLBACK_TEXTS:
-        # 审查耗尽后的兜底句不是她真想说的话，不能当成近况记下来。
+    if not reply or reply in ALL_FALLBACK_TEXTS:
+        # 兜底句不是她真想说的话，不能当成近况记下来。
         return False
     async with _chat_lock(chat_id):
         now        = time.time()
@@ -375,7 +378,7 @@ async def extract_life_records(
             if loops_enabled
             else []
         )
-        interval       = float(getattr(life_cfg, "self_state_extract_interval_seconds", 0.0))
+        interval       = life_cfg.self_state_extract_interval_seconds
         state_read_due = now - _last_state_read.get(chat_id, 0.0) >= interval
         if not worth_extracting(
             reply          = reply,

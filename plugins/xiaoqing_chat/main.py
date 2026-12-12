@@ -19,7 +19,6 @@ from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
 from core.sdk.public_errors import log_public_error
 from core.sdk.router import (
-    CommandCatalogNode,
     format_command_catalog,
     get_context_command_root,
     resolve_context_command_invocation,
@@ -33,16 +32,16 @@ from .chat_runtime import (
     ai_route_context,
     chat_lock,
     configured_bot_name,
-    llm_call_config,
     load_runtime,
 )
 from .commands import (
     handle_config,
     handle_expression,
-    handle_internal,
     handle_jargon,
     handle_memory,
     handle_provider,
+    handle_reset,
+    handle_stats,
     reset_chat_session,
 )
 from .handlers import (
@@ -74,9 +73,8 @@ _COMMAND_ROOT = "xiaoqing_chat.xc"
 # 子命令只在这里绑定业务处理器；名称、别名、权限和帮助以 manifest 目录为准，
 # 目录暂不可用时才按这里的键认子命令。
 _HANDLERS: dict[str, CommandHandler] = {
-    "reset"     : lambda rest, ev, ctx: handle_internal("重置", rest, ev, ctx),
-    "stats"     : lambda rest, ev, ctx: handle_internal("统计", rest, ev, ctx),
-    "brain"     : lambda rest, ev, ctx: handle_internal("深度对话", rest, ev, ctx),
+    "reset"     : handle_reset,
+    "stats"     : handle_stats,
     "config"    : handle_config,
     "memory"    : handle_memory,
     "expression": handle_expression,
@@ -85,14 +83,8 @@ _HANDLERS: dict[str, CommandHandler] = {
 }
 
 
-def _catalog_root(context: Any) -> CommandCatalogNode | None:
-    """优先复用 Dispatcher 注入的快照，直接调用时再查同一 Core 目录。"""
-
-    return get_context_command_root(context, _COMMAND_ROOT)
-
-
 def _help_text(context: Any) -> str:
-    root  = _catalog_root(context)
+    root  = get_context_command_root(context, _COMMAND_ROOT)
     title = f"💬 {configured_bot_name(context)}智能对话"
     if root is None:
         return f"{title}\n\n完整命令目录暂不可用，请使用 /help xiaoqing_chat"
@@ -109,7 +101,7 @@ async def init(context: PluginContextProtocol) -> None:
 def _route_subcommand(args: str, raw_args: str, context) -> tuple[str, str] | str:
     """解析 ``(子命令, 剩余参数)``；子命令为空表示当作聊天内容，参数错误时返回提示文本。"""
     raw_parts = raw_args.split(maxsplit=1)
-    catalog_root = _catalog_root(context)
+    catalog_root = get_context_command_root(context, _COMMAND_ROOT)
     first_node   = catalog_root.resolve_child(raw_parts[0]) if catalog_root else None
     if len(raw_parts) > 1 and (
         (first_node is not None and first_node.name == "help")
@@ -177,12 +169,6 @@ async def _flush_shutdown_state(context: Any, state: Any) -> None:
         except Exception as exc:
             log_public_error(context, exc, component=f"xiaoqing_chat.shutdown.{component}")
 
-    try:
-        if state.memory_db.is_dirty():
-            await asyncio.to_thread(state.memory_db.save)
-    except Exception as exc:
-        log_public_error(context, exc, component="xiaoqing_chat.shutdown.memory_db")
-
 
 async def shutdown(context: PluginContextProtocol) -> None:
     """停止新后台工作，完整落盘，再取消后台任务并做最终落盘。"""
@@ -219,12 +205,12 @@ async def scheduled_daily_life(context: PluginContextProtocol) -> list[Scheduled
             return []
         card = runtime.cfg.personality.card
         await ensure_today(
-            store   = bound_state(context).daily_life,
-            persona = card.facts(configured_bot_name(context)),
-            routine = card.routine,
-            secrets = ai_route_context(context),
-            llm=llm_call_config(runtime.cfg, foreground=False),
-            online_life=await probe_online_life(context, runtime),
+            store       = bound_state(context).daily_life,
+            persona     = card.facts(configured_bot_name(context)),
+            routine     = card.routine,
+            secrets     = ai_route_context(context),
+            llm         = runtime.cfg.llm_config("reasoning"),
+            online_life = await probe_online_life(context, runtime),
         )
     except Exception as exc:
         log_public_error(context, exc, component="xiaoqing_chat.daily_life")

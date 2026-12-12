@@ -23,7 +23,6 @@ class ExpressionRecord:
     last_active_time: float = field(default_factory=lambda: time.time())
     checked         : bool = False
     rejected        : bool = False
-    modified_by     : str  = "ai"
 
 
 class ExpressionSnapshot(list[ExpressionRecord]):
@@ -68,7 +67,6 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
             ),
             checked=coerce_json_bool(item.get("checked"), default=False),
             rejected=coerce_json_bool(item.get("rejected"), default=False),
-            modified_by=str(item.get("modified_by", "ai") or "ai"),
         )
 
     def _read_records(self) -> dict[str, ExpressionRecord]:
@@ -83,12 +81,9 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
     def clear(self, chat_id: str) -> None:
         """删除一个会话的表达学习记录，并保留其它会话的记录。"""
 
-        target = str(chat_id or "").strip()
-        if not target:
-            return
         self._rewrite(
             lambda latest: {
-                key: record for key, record in latest.items() if record.chat_id != target
+                key: record for key, record in latest.items() if record.chat_id != chat_id
             }
         )
 
@@ -109,9 +104,6 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
         additions = [item for item in desired.content_list if item not in original_content]
         merged.content_list = [item for item in latest.content_list if item not in removed]
         merged.content_list.extend(item for item in additions if item not in merged.content_list)
-        preserve_rejection = (
-            latest.rejected and not desired.rejected and desired.modified_by != "user"
-        )
         for field_name in (
             "chat_id",
             "situation",
@@ -119,10 +111,7 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
             "last_active_time",
             "checked",
             "rejected",
-            "modified_by",
         ):
-            if preserve_rejection and field_name in {"checked", "rejected", "modified_by"}:
-                continue
             original      = getattr(baseline, field_name) if baseline is not None else None
             desired_value = getattr(desired, field_name)
             if baseline is None or desired_value != original:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -27,6 +26,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     make_media_runtime,
     raw_media_response,
     render_event_media_text,
+    serve_media,
     write_png,
 )
 
@@ -199,10 +199,7 @@ async def test_render_event_media_text_transcodes_octet_stream_sticker_for_visio
         )
 
     with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-            new=AsyncMock(return_value=(animated_gif_bytes(), "application/octet-stream")),
-        ),
+        serve_media(animated_gif_bytes(), "application/octet-stream"),
         patch(VISION_GATEWAY, new=AsyncMock(side_effect=_fake_chat_raw)),
     ):
         text = await render_event_media_text(event, context=media_context, runtime=runtime)
@@ -214,13 +211,11 @@ async def test_render_event_media_text_transcodes_octet_stream_sticker_for_visio
     assert event["_xc_new_emoji_count"] == 1
 
 
-def test_prepare_media_for_llm_never_sends_original_when_decode_fails(media_context):
-    image_path = media_context.data_dir / "decode_failure.png"
-    image_path.write_bytes(b"not an image")
-    resolved = SimpleNamespace(mime_type="image/png", cached_path=image_path, is_animated=False)
+def test_prepare_media_for_llm_never_sends_original_when_decode_fails():
+    resolved = SimpleNamespace(mime_type="image/png", is_animated=False)
 
     with pytest.raises(ValueError, match="decode"):
-        _prepare_media_for_llm(resolved)
+        _prepare_media_for_llm(resolved, b"not an image")
 
 
 async def test_render_event_media_text_fetches_mface_image_via_onebot_apis(media_context):
@@ -283,8 +278,7 @@ async def test_render_event_media_text_falls_back_to_store_emoji_summary_when_do
     }
 
     with patch(
-        "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-        new=AsyncMock(side_effect=FileNotFoundError("expired")),
+        "plugins.xiaoqing_chat.media.sources.fetch_public_bytes", new=AsyncMock(return_value=None)
     ):
         text = await render_event_media_text(event, context=media_context, runtime=runtime)
 
@@ -310,7 +304,7 @@ async def test_auto_emoji_remains_chat_scoped(tmp_path):
         cached_path  = source,
     )
 
-    result = collect_emoji_candidate(
+    assert collect_emoji_candidate(
         context,
         runtime,
         rendered,
@@ -318,48 +312,8 @@ async def test_auto_emoji_remains_chat_scoped(tmp_path):
         source_chat_id = group_scope(100),
         source_user_id = private_scope(1),
     )
-    assert result is not None
     assert len(await load_emoji_library(context, runtime, chat_id=group_scope(100))) == 1
     assert await load_emoji_library(context, runtime, chat_id=group_scope(200)) == []
-
-
-@pytest.mark.parametrize("damage", ["deleted", "truncated", "tampered"])
-async def test_pending_emoji_index_damage_never_promotes_to_global(tmp_path, damage: str):
-    context = SimpleNamespace(data_dir=tmp_path)
-    runtime = make_media_runtime(emoji_auto_collect_requires_approval=True)
-    source = tmp_path / "pending-source.png"
-    source.write_bytes(_PNG)
-    rendered = RenderedMedia(
-        media_hash   = hashlib.sha256(_PNG).hexdigest(),
-        kind         = "emoji",
-        description  = "待审核猫猫",
-        emotion_tags = ("疑惑",),
-        marker       = "[表情包：待审核猫猫]",
-        cached_path  = source,
-    )
-    assert collect_emoji_candidate(
-        context, runtime, rendered, source_path=source, source_chat_id=group_scope(100)
-    )
-    index_path = tmp_path / "media" / "library" / "index.json"
-    if damage == "deleted":
-        index_path.unlink()
-    elif damage == "truncated":
-        index_path.write_text("{", encoding="utf-8")
-    else:
-        payload = json.loads(index_path.read_text(encoding="utf-8"))
-        record = payload["entries"][rendered.media_hash]
-        record.update({"status": "active", "visibility": "global", "global_approved": True})
-        index_path.write_text(json.dumps(payload), encoding="utf-8")
-
-    assert (
-        await load_emoji_library(context, runtime, repair_invalid=False, chat_id=group_scope(200))
-        == []
-    )
-    repaired = json.loads(index_path.read_text(encoding="utf-8"))
-    record = repaired["entries"][rendered.media_hash]
-    assert record["status"] == "pending"
-    assert record["visibility"] == "chat"
-    assert record["global_approved"] is False
 
 
 async def test_generation_limiter_applies_to_every_admitted_request():
@@ -375,6 +329,7 @@ async def test_generation_limiter_applies_to_every_admitted_request():
             max_per_chat               = 1,
             max_per_user               = 1,
             max_calls_per_user_per_day = 2,
+            chat_wait_seconds          = 0.0,
         ):
             entered.set()
             await release.wait()
@@ -389,6 +344,7 @@ async def test_generation_limiter_applies_to_every_admitted_request():
             max_per_chat               = 1,
             max_per_user               = 1,
             max_calls_per_user_per_day = 2,
+            chat_wait_seconds          = 0.0,
         ):
             pass
     release.set()

@@ -13,15 +13,10 @@ _EXPLICIT_GROUP_DEFINITION_RE = re.compile(
 )
 
 
-def extract_local_term_definitions(
-    records: dict[str, str], *, latest_only: bool = True
-) -> list[dict[str, Any]]:
-    """明示命名句保留定义原文。
+def extract_local_term_definitions(records: dict[str, str]) -> list[dict[str, Any]]:
+    """明示命名句保留定义原文；同一个词只采用当前对话里最后一次明确定义。"""
 
-    ``latest_only`` 时同一个词只采用当前对话里最后一次明确定义；否则连被后来更正的旧定义一起返回。
-    """
-    definitions    : dict[str, dict[str, Any]] = {}
-    all_definitions: list[dict[str, Any]]      = []
+    definitions: dict[str, dict[str, Any]] = {}
     for identifier, source in records.items():
         for match in _EXPLICIT_GROUP_DEFINITION_RE.finditer(source):
             term    = match["term"].strip(" \t‘’“”\"'「」『』")
@@ -33,8 +28,7 @@ def extract_local_term_definitions(
                     "source_ids": [identifier],
                     "evidence"  : [source],
                 }
-                all_definitions.append(definitions[term])
-    return list(definitions.values()) if latest_only else all_definitions
+    return list(definitions.values())
 
 
 _QUOTED_RE = re.compile(r'[“‘「『"].*?[”’」』"]')
@@ -172,5 +166,5 @@ def mentions_length(text: str) -> bool:
     return (
         requested_sentence_count(text) is not None
         or requested_char_count(text) is not None
-        or _LENGTH_HINT_RE.search(str(text or "")) is not None
+        or _LENGTH_HINT_RE.search(text) is not None
     )

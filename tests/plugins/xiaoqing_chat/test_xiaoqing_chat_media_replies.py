@@ -37,6 +37,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     animated_gif_bytes,
     chat_message_event,
     scripted_chat_context,
+    serve_media,
     write_png,
 )
 
@@ -49,7 +50,7 @@ _QUIET_MEDIA = {
 
 
 def _seed_emoji_library(context, chat_id: str, *, name: str, marker: str, tags: list[str]) -> str:
-    """在表情库里放一张已审核通过、本会话可用的表情，返回它的哈希。"""
+    """在表情库里放一张本会话可用的表情，返回它的哈希。"""
 
     library_dir = context.data_dir / "media" / "library"
     image_path  = write_png(library_dir / f"{name}.png")
@@ -62,7 +63,6 @@ def _seed_emoji_library(context, chat_id: str, *, name: str, marker: str, tags: 
         "usage_count"    : 0,
         "last_used_ts"   : 0.0,
         "marker"         : marker,
-        "status"         : "active",
         "source"         : "manual",
         "source_chat_ids": [chat_id],
         "visibility"     : "chat",
@@ -102,8 +102,7 @@ async def _take_turn(
     if not sticker:
         config.append({"media": {"enable_inbound_media_context": False}})
     scripted_chat_context(context, model, *config)
-    download = AsyncMock(return_value=(animated_gif_bytes(), "image/gif"))
-    with patch("plugins.xiaoqing_chat.media.sources._download_url_bytes", new=download):
+    with serve_media(animated_gif_bytes(), "image/gif"):
         result = await handle_smalltalk(PluginRequest(text=text, event=event), context)
     if result:
         await ack_reply_delivery(result)
@@ -259,7 +258,7 @@ def state(tmp_path):
     return value
 
 
-def test_expression_selection_uses_current_context_and_approval(state, tmp_path):
+def test_expression_selection_uses_current_context_and_approval(state):
     state.bw_expr_store.save(
         [
             ExpressionRecord(
@@ -273,14 +272,14 @@ def test_expression_selection_uses_current_context_and_approval(state, tmp_path)
         ]
     )
     runtime = ChatRuntime(XiaoQingChatConfig(), [])
-    block   = expression_context(runtime, state, tmp_path, group_scope(1), "又要熬夜赶作业了")
+    block   = expression_context(runtime, state, group_scope(1), "又要熬夜赶作业了")
     assert "作业最终章" in block
     assert "隐藏副本" not in block and "未审核" not in block and "另一个群" not in block
     state.memory_store.append(group_scope(1), role="assistant", name="小青", content="作业最终章")
-    assert expression_context(runtime, state, tmp_path, group_scope(1), "又要熬夜赶作业了") == ""
+    assert expression_context(runtime, state, group_scope(1), "又要熬夜赶作业了") == ""
 
 
-def test_local_meme_definition_and_transfer_candidates_are_scoped(state, tmp_path):
+def test_local_meme_definition_and_transfer_candidates_are_scoped(state):
     state.bw_jargon_store.save(
         [
             JargonRecord(
@@ -295,15 +294,15 @@ def test_local_meme_definition_and_transfer_candidates_are_scoped(state, tmp_pat
             JargonRecord("电子烧水", meaning="没有会话的旧词条含义"),
         ]
     )
-    block = jargon_block(state, tmp_path, group_scope(1), "电子烧水是什么意思")[0]
+    block = jargon_block(state, group_scope(1), "电子烧水是什么意思")[0]
     assert "动静很大" in block and "轻松自嘲" in block
     assert "私有定义" not in block and "旧含义" not in block
-    transfer = jargon_block(state, tmp_path, group_scope(1), "会议开了三小时还没决定")[0]
+    transfer = jargon_block(state, group_scope(1), "会议开了三小时还没决定")[0]
     assert "无效会议" in transfer
     state.memory_store.append(
         group_scope(1), role="assistant", name="小青", content="又在电子烧水了"
     )
-    assert jargon_block(state, tmp_path, group_scope(1), "今天又开会")[0] == ""
+    assert jargon_block(state, group_scope(1), "今天又开会")[0] == ""
 
 
 async def test_meme_extraction_accepts_supported_correction(state):
@@ -329,15 +328,16 @@ async def test_meme_extraction_accepts_supported_correction(state):
         new=AsyncMock(return_value=(response, "test")),
     ):
         await mine_jargon(
-            store    = state.bw_jargon_store,
-            chat_id  = group_scope(1),
-            bot_name = "小青",
+            store               = state.bw_jargon_store,
+            chat_id             = group_scope(1),
+            bot_name            = "小青",
+            expected_generation = "",
             messages=[StoredMessage(role="user", name="用户", content=text, ts=time.time())],
             **MODEL,
         )
     records = state.bw_jargon_store.load()
     record  = records[state.bw_jargon_store.key_for("空转", group_scope(1))]
-    assert record.meaning == "忙碌却没有进展" and record.source == text
+    assert record.meaning == "忙碌却没有进展"
     assert record.usage == "无效忙碌" and record.tone == "轻松自嘲"
     assert record.confirmed is True
     assert len(records) == 1
@@ -350,9 +350,10 @@ async def _mine(state, text: str, items: list[dict]) -> None:
         new=AsyncMock(return_value=(response, "test")),
     ):
         await mine_jargon(
-            store    = state.bw_jargon_store,
-            chat_id  = group_scope(1),
-            bot_name = "小青",
+            store               = state.bw_jargon_store,
+            chat_id             = group_scope(1),
+            bot_name            = "小青",
+            expected_generation = "",
             messages=[StoredMessage(role="user", name="用户", content=text, ts=time.time())],
             **MODEL,
         )
@@ -389,9 +390,7 @@ async def _infer(db: dict, verdict: dict) -> tuple[int, AsyncMock]:
         "plugins.xiaoqing_chat.expression.bw_jargon_miner.chat_completions_raw_with_profile",
         new=AsyncMock(return_value=(response, "test")),
     ) as call:
-        changed = await _infer_pending_meanings(
-            {}, db, MODEL["llm"], chat_id=group_scope(1), infer_threshold=3
-        )
+        changed = await _infer_pending_meanings({}, db, MODEL["llm"], chat_id=group_scope(1))
     return changed, call
 
 
@@ -437,7 +436,7 @@ async def test_unsupported_or_hedged_inference_stays_a_candidate(state, verdict)
     assert (await _infer(db, verdict))[1].await_count == 0
 
 
-def test_unconfirmed_meaning_is_a_marked_guess_and_never_a_transfer_candidate(state, tmp_path):
+def test_unconfirmed_meaning_is_a_marked_guess_and_never_a_transfer_candidate(state):
     state.bw_jargon_store.save(
         [
             JargonRecord(
@@ -449,10 +448,10 @@ def test_unconfirmed_meaning_is_a_marked_guess_and_never_a_transfer_candidate(st
             )
         ]
     )
-    mentioned = jargon_block(state, tmp_path, group_scope(1), "空转是什么意思")[0]
+    mentioned = jargon_block(state, group_scope(1), "空转是什么意思")[0]
     assert "空转：忙碌却没有进展" in mentioned and "未经本群确认的猜测" in mentioned
     assert "无效忙碌" not in mentioned and "轻松自嘲" not in mentioned
-    assert jargon_block(state, tmp_path, group_scope(1), "今天忙了一天没进展")[0] == ""
+    assert jargon_block(state, group_scope(1), "今天忙了一天没进展")[0] == ""
 
 
 async def test_reset_during_expression_review_drops_new_learned_record(state, tmp_path):
@@ -471,13 +470,13 @@ async def test_reset_during_expression_review_drops_new_learned_record(state, tm
     ):
         task = asyncio.create_task(
             upsert_learned(
-                store        = state.bw_expr_store,
-                chat_id      = group_scope(1),
-                learned      = [LearnedExpression("作业太多", "用副本比喻作业", "m1")],
-                self_reflect = True,
-                max_store    = 2000,
-                bot_name     = "小青",
-                personality  = XiaoQingChatConfig().personality,
+                store               = state.bw_expr_store,
+                chat_id             = group_scope(1),
+                learned             = [LearnedExpression("作业太多", "用副本比喻作业", "m1")],
+                max_store           = 2000,
+                expected_generation = "",
+                bot_name            = "小青",
+                personality         = XiaoQingChatConfig().personality,
                 **MODEL,
             )
         )

@@ -15,7 +15,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from core.shared.log import LogEvent
@@ -71,8 +71,7 @@ _VISION_REFUSAL_RE          = re.compile(
 
 
 def _media_detail_base_max_tokens_for_reason(reason: str, max_tokens: int) -> int:
-    normalized = str(reason or "").strip().lower()
-    if normalized.endswith("length_truncated"):
+    if reason.endswith("length_truncated"):
         return max_tokens * 2
     return max_tokens
 
@@ -202,20 +201,16 @@ def _checked_prepared(prepared: PreparedMediaForLLM) -> PreparedMediaForLLM:
     return prepared
 
 
-def _prepare_media_for_llm(
-    resolved: ResolvedMedia, payload: bytes | None = None
-) -> PreparedMediaForLLM:
+def _prepare_media_for_llm(resolved: ResolvedMedia, payload: bytes) -> PreparedMediaForLLM:
     """把有界字节规范化为服务商安全的静态图或联系表。
 
     动画采样在保留时间顺序的同时限制帧数和图像尺寸；原始及转换后的 MIME 元数据
     仍保留供审计使用。
     """
 
-    if payload is None:
-        payload = resolved.cached_path.read_bytes()
     source_mime = str(resolved.mime_type).split(";", 1)[0].strip().lower() or "image/png"
     if not resolved.is_animated and source_mime in _PASSTHROUGH_IMAGE_MIMES:
-        # 静态 JPEG/PNG/WebP 不再一律转 PNG：转码会把小体积 JPEG 放大十几倍。
+        # 静态 JPEG/PNG/WebP 不转码：转成 PNG 会把小体积 JPEG 放大十几倍。
         # 原样发送前仍用解码器确认结构完整，无法解码的原始字节绝不发出。
         try:
             from PIL import Image
@@ -329,15 +324,14 @@ async def _call_media_llm_once(
     """发起一次有界视觉请求，只保留可安全脱敏的元数据。"""
 
     llm                                   = runtime.cfg.llm_config("vision")
-    effective_max_tokens                  = max_tokens
     used_secrets                          = dict(secrets)
-    used_secrets["_effective_max_tokens"] = effective_max_tokens
+    used_secrets["_effective_max_tokens"] = max_tokens
     response_data, used_profile = await chat_completions_raw_with_profile(
         secrets             = secrets,
         route               = "vision",
         required_modalities = ("text", "image"),
         messages            = messages,
-        max_tokens          = effective_max_tokens,
+        max_tokens          = max_tokens,
         temperature         = llm.temperature,
         top_p               = llm.top_p,
         **llm.request_controls(),
@@ -619,9 +613,8 @@ async def _refine_committed_emoji(
         context.data_dir,
         resolved,
         refined_rendered,
-        source         = "llm",
-        quality        = quality,
-        prompt_version = MEDIA_ANALYSIS_PROMPT_VERSION,
+        source  = "llm",
+        quality = quality,
     )
     emit(
         logging.INFO,
@@ -656,26 +649,6 @@ def schedule_background_emoji_refine(
         ),
         name=f"media_refine:{resolved.media_hash[:12]}",
     )
-
-
-def _resolve_media_analysis_candidates(
-    resolved: ResolvedMedia, *, context, runtime
-) -> tuple[Any, list[dict[str, Any]]] | None:
-    """验证媒体配置，并按优先级返回不含凭据的模型 profile。"""
-
-    candidates = _vision_candidates(context)
-    if not candidates:
-        log.info(
-            LogEvent(
-                "media.analyze.skip",
-                reason_code  = "vision_not_configured",
-                media_hash   = resolved.media_hash[:12],
-                segment_type = resolved.segment_type,
-            )
-        )
-        return None
-
-    return runtime.cfg.media, candidates
 
 
 def _build_media_analysis_prompt(prepared: PreparedMediaForLLM, *, prefer_emoji: bool) -> str:
@@ -849,13 +822,11 @@ def _log_invalid_media_analysis(
         log.warning(
             LogEvent(
                 "media.analyze.provider_retry",
-                **(
-                    {
-                        key: value
-                        for key, value in fields.items()
-                        if key not in {"description", "quality"}
-                    }
-                ),
+                **{
+                    key: value
+                    for key, value in fields.items()
+                    if key not in {"description", "quality"}
+                },
             )
         )
 
@@ -876,16 +847,7 @@ async def _commit_media_analysis_attempt(
             runtime  = runtime,
         )
         if cultural_hint:
-            rendered = RenderedMedia(
-                media_hash    = rendered.media_hash,
-                kind          = rendered.kind,
-                description   = rendered.description,
-                emotion_tags  = rendered.emotion_tags,
-                marker        = rendered.marker,
-                cached_path   = rendered.cached_path,
-                face_id       = rendered.face_id,
-                cultural_hint = cultural_hint,
-            )
+            rendered = replace(rendered, cultural_hint=cultural_hint)
 
     llm_result = attempt.llm_result
     log.info(
@@ -1000,18 +962,27 @@ async def analyze_media_with_llm(
 ) -> RenderedMedia | None:
     """通过有界重试和服务商降级分析一个已准备的媒体项。"""
 
-    candidate_setup = _resolve_media_analysis_candidates(resolved, context=context, runtime=runtime)
-    if candidate_setup is None:
+    candidates = _vision_candidates(context)
+    if not candidates:
+        log.info(
+            LogEvent(
+                "media.analyze.skip",
+                reason_code  = "vision_not_configured",
+                media_hash   = resolved.media_hash[:12],
+                segment_type = resolved.segment_type,
+            )
+        )
         return None
-    cfg, complete_candidates = candidate_setup
 
-    request = await _prepare_media_analysis_request(resolved, cfg=cfg, prefer_emoji=prefer_emoji)
+    request = await _prepare_media_analysis_request(
+        resolved, cfg=runtime.cfg.media, prefer_emoji=prefer_emoji
+    )
     if request is None:
         return None
 
     previous_provider: dict[str, Any] | None = None
     previous_reason                          = ""
-    for index, provider_secrets in enumerate(complete_candidates):
+    for index, provider_secrets in enumerate(candidates):
         if previous_provider is not None:
             log.warning(
                 LogEvent(
@@ -1034,7 +1005,7 @@ async def analyze_media_with_llm(
             provider_secrets      = provider_secrets,
             prefer_emoji          = prefer_emoji,
             previous_reason       = previous_reason,
-            has_fallback_provider = index + 1 < len(complete_candidates),
+            has_fallback_provider = index + 1 < len(candidates),
         )
         if outcome.rendered is not None:
             return outcome.rendered
@@ -1083,8 +1054,7 @@ async def _extract_cultural_hint(
 ) -> str:
     """在独立超时和输出上限内请求可选的简短梗背景。"""
 
-    cfg     = runtime.cfg.media
-    timeout = max(1.0, cfg.meme_cultural_hint_timeout_seconds)
+    timeout = max(1.0, runtime.cfg.media.meme_cultural_hint_timeout_seconds)
 
     visible_text = detail.visible_text.strip()
     description  = str(rendered.description or "").strip()

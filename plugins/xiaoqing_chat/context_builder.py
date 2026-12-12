@@ -1,4 +1,4 @@
-"""为回复生成组装知识、表达、黑话和工具上下文；记忆和人物资料由统一记忆的取用给出。"""
+"""为回复生成组装表达、黑话和工具上下文；记忆和人物资料由统一记忆的取用给出。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .runtime_state import ChatRuntime
+    from .runtime_state import ChatRuntime, ChatRuntimeState
 
 from .constants import REPLY_RATE_WINDOW_SECONDS, UNKNOWN_WORDS_MAX
 from .life.schedule import describe_now
@@ -27,72 +27,58 @@ def _context_overlap(query: str, description: str) -> int:
     return len(tokens(query) & tokens(description))
 
 
-def expression_context(runtime: ChatRuntime, state, data_dir, chat_id: str, text: str = "") -> str:
+def _recent_bot_text(state: ChatRuntimeState, chat_id: str) -> str:
+    """她在最近几条消息里说过的话，用来避开刚用过的说法和梗。"""
+
+    return "\n".join(
+        render_stored_message(message)
+        for message in state.memory_store.get(chat_id)[-8:]
+        if is_conversation_reply(message)
+    )
+
+
+def expression_context(
+    runtime: ChatRuntime, state: ChatRuntimeState, chat_id: str, text: str
+) -> str:
+    """本群学到的表达里最贴合这句话的一条；没有贴合的时为空。"""
+
     if not runtime.cfg.expression.enable_expression_selector:
         return ""
-    state.bw_expr_store.bind(data_dir)
-    expr_items = state.bw_expr_store.load()
-    candidates = []
-    recent     = state.memory_store.get(chat_id)[-8:] if text else []
-    recent_bot = "\n".join(
-        render_stored_message(message) for message in recent if is_conversation_reply(message)
-    )
-    for ex in expr_items:
-        if ex.rejected:
-            continue
-        if ex.chat_id != chat_id:
-            continue
-        require_checked = runtime.cfg.reflection.require_approval_for_injection
-        if require_checked and not ex.checked:
-            # 表达先通过自动自审或管理员审查，使用次数保持独立。
-            continue
-        relevance = _context_overlap(text, ex.situation)
-        if text and (relevance == 0 or ex.style in recent_bot):
-            continue
-        candidates.append((relevance, ex))
-    candidates.sort(key=lambda item: (-item[0], -item[1].last_active_time, -item[1].count))
-    # 每轮只给一个贴合语境的表达提示。
-    picked = candidates[:1]
-    if not picked:
+    recent_bot = _recent_bot_text(state, chat_id)
+    candidates = [
+        (relevance, ex)
+        for ex in state.bw_expr_store.load()
+        # 只用通过了自动审核的表达，使用次数多不等于合适。
+        if ex.chat_id == chat_id
+        and ex.checked
+        and ex.style not in recent_bot
+        and (relevance := _context_overlap(text, ex.situation))
+    ]
+    if not candidates:
         return ""
-    lines = []
-    for _, ex in picked:
-        situation = str(ex.situation or "").strip()
-        prefix    = "" if situation.startswith("当") else "当"
-        lines.append(f"- {prefix}{situation}：{ex.style}")
-    return "表达习惯（可参考，别生硬照抄）：\n" + "\n".join(lines)
+    _, ex = max(candidates, key=lambda item: (item[0], item[1].last_active_time, item[1].count))
+    prefix = "" if ex.situation.startswith("当") else "当"
+    return f"表达习惯（可参考，别生硬照抄）：\n- {prefix}{ex.situation}：{ex.style}"
 
 
-def knowledge_context(runtime: ChatRuntime, state, text: str) -> str:
-    """查询全局知识库并构造提示词片段。"""
-    if not runtime.cfg.knowledge.enable_knowledge or runtime.cfg.knowledge.top_k <= 0:
-        return ""
-    kb_items = state.memory_db.query_knowledge(
-        text, top_k=runtime.cfg.knowledge.top_k, min_score=runtime.cfg.memory.min_score
-    )
-    if not kb_items:
-        return ""
-    kb_lines = [f"- {it.text.strip()}" for it in kb_items if it.text.strip()]
-    if not kb_lines:
-        return ""
-    return "你掌握的相关知识：\n" + "\n".join(kb_lines) + "\n"
-
-
-def jargon_block(state, data_dir, chat_id: str, text: str = "") -> tuple[str, tuple[str, ...]]:
+def jargon_block(state: ChatRuntimeState, chat_id: str, text: str) -> tuple[str, tuple[str, ...]]:
     """（本群黑话块, 块里按本群已确认的释义解释了的说法）。
 
     优先读取本群释义，并提供少量可迁移的表达候选。解释了的说法交给网上生活，同一个词不再解释
     第二遍；本群只有猜测的不算，网上生活查实的意思照常给。
     """
-    state.bw_jargon_store.bind(data_dir)
-    jargon_db  = state.bw_jargon_store.load()
-    recent     = state.memory_store.get(chat_id)[-8:] if text else []
-    recent_bot = "\n".join(
-        render_stored_message(message) for message in recent if is_conversation_reply(message)
-    )
-    visible = [rec for rec in jargon_db.values() if rec.meaning and rec.visible_to(chat_id)]
-    # 主动活用的候选只取释义有依据的；没有依据的释义仅在本轮提到时作为猜测给出。
-    scoped = [rec for rec in visible if rec.confirmed]
+    recent_bot = _recent_bot_text(state, chat_id)
+    visible    = [
+        rec
+        for rec in state.bw_jargon_store.load().values()
+        if rec.meaning and rec.visible_to(chat_id)
+    ]
+    # 主动活用的候选只取释义有依据的；近期用过的梗仅在本轮明确提及时重现。
+    scoped = [
+        rec
+        for rec in visible
+        if rec.confirmed and (rec.content in text or rec.content not in recent_bot)
+    ]
     scoped.sort(
         key=lambda rec: (
             rec.content in text,
@@ -101,31 +87,27 @@ def jargon_block(state, data_dir, chat_id: str, text: str = "") -> tuple[str, tu
         ),
         reverse=True,
     )
-    # 小批候选让模型判断场景迁移；近期用过的梗仅在本轮明确提及时重现。
-    candidates = [rec for rec in scoped if rec.content in text or rec.content not in recent_bot]
-    guesses = [rec.content for rec in visible if not rec.confirmed and rec.content in text]
-    selected = list(dict.fromkeys([*[rec.content for rec in candidates[:3] if text], *guesses]))
-    items = []
-    words: list[str] = []
-    for w in selected[:UNKNOWN_WORDS_MAX]:
-        rec = jargon_db.get(state.bw_jargon_store.key_for(w, chat_id))
-        if rec and rec.visible_to(chat_id) and rec.meaning:
-            details = f"{w}：{rec.meaning}"
-            if not rec.confirmed:
-                details += "（未经本群确认的猜测，不当作共识，也不主动玩这个梗）"
-            else:
-                if rec.usage:
-                    details += f"；适用场景：{rec.usage}"
-                if rec.tone:
-                    details += f"；情绪：{rec.tone}"
-                words.append(w)
-            items.append(details)
+    # 小批候选让模型判断场景迁移；没有依据的释义仅在本轮提到时作为猜测给出。
+    guesses              = [rec for rec in visible if not rec.confirmed and rec.content in text]
+    items    : list[str] = []
+    explained: list[str] = []
+    for rec in [*scoped[:3], *guesses][:UNKNOWN_WORDS_MAX]:
+        details = f"{rec.content}：{rec.meaning}"
+        if rec.confirmed:
+            if rec.usage:
+                details += f"；适用场景：{rec.usage}"
+            if rec.tone:
+                details += f"；情绪：{rec.tone}"
+            explained.append(rec.content)
+        else:
+            details += "（未经本群确认的猜测，不当作共识，也不主动玩这个梗）"
+        items.append(details)
     if not items:
         return "", ()
     return (
         "本群梗与缩写候选（先匹配含义和情绪，贴合时最多活用一个；自然回应优先，认真和难过时收住玩笑）：\n- "
         + "\n- ".join(items)
-    ), tuple(words)
+    ), tuple(explained)
 
 
 def tool_status_context(state, bot_name: str, chat_id: str, event: dict[str, Any]) -> str:

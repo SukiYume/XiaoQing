@@ -157,11 +157,9 @@ def text_with_mentions(event: dict[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class AttentionDecision:
-    mentioned       : bool
-    forced          : bool
-    force_reason    : str  = ""
-    direct_mentioned: bool = False
-    reply_to_bot    : bool = False
+    forced      : bool
+    force_reason: str
+    reply_to_bot: bool
 
 
 async def decide_attention(
@@ -172,25 +170,19 @@ async def decide_attention(
     is_private: bool,
     command_forced: bool,
     direct_mentioned: bool,
-    enable_private_brain_chat: bool,
-    called_by_name: bool = False,
+    called_by_name: bool,
 ) -> AttentionDecision:
-    """私聊按配置选择直接回复路径；群里明确在跟她说话时走同一条直接回复路径。"""
+    """私聊每句都直接回复；群里明确在跟她说话时走同一条直接回复路径。"""
     reply_to_bot = await is_reply_to_bot(event=event, state=state, chat_id=chat_id)
-    addressed = command_forced or direct_mentioned or reply_to_bot or called_by_name
-    if is_private:
-        forced = addressed or not enable_private_brain_chat
-        reason = "command" if command_forced else "private"
+    if command_forced:
+        reason = "command"
+    elif is_private:
+        reason = "private"
+    elif direct_mentioned or reply_to_bot or called_by_name:
+        reason = "addressed"
     else:
-        forced = addressed
-        reason = "command" if command_forced else "addressed"
-    return AttentionDecision(
-        mentioned        = addressed or is_private,
-        forced           = forced,
-        force_reason     = reason if forced else "",
-        direct_mentioned = direct_mentioned,
-        reply_to_bot     = reply_to_bot,
-    )
+        reason = ""
+    return AttentionDecision(forced=bool(reason), force_reason=reason, reply_to_bot=reply_to_bot)
 
 
 async def is_reply_to_bot(*, event: dict[str, Any], state: Any, chat_id: str) -> bool:

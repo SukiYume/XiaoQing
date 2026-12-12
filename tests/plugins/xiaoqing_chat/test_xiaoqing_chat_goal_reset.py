@@ -12,19 +12,18 @@ import pytest
 from core.sdk.interfaces import ForgetOutcome
 from core.sdk.router import command_access, resolve_catalog_invocation
 from plugins.xiaoqing_chat import main as xiaoqing_chat
-from plugins.xiaoqing_chat.commands import handle_internal
+from plugins.xiaoqing_chat.commands import handle_reset
 from plugins.xiaoqing_chat.memory.client import push_pending
-from plugins.xiaoqing_chat.memory.vector_store import VectorDoc
 from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers import group_scope
 from tests.helpers.assertions import logged_events
 from tests.helpers.filesystem_faults import fail_next_write
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
-from tests.helpers.xiaoqing_chat_test_support import set_context_principal, write_memory_snapshot
+from tests.helpers.xiaoqing_chat_test_support import set_context_principal
 
 
-async def test_handle_internal_reset_removes_per_chat_files_and_atomic_backups(
+async def test_group_reset_removes_per_chat_files_and_atomic_backups(
     mock_context, sample_group_event, tmp_path, caplog
 ):
     """重置后不得从旁路缓存或原子备份恢复旧会话。"""
@@ -51,11 +50,11 @@ async def test_handle_internal_reset_removes_per_chat_files_and_atomic_backups(
     task                         = asyncio.create_task(asyncio.Event().wait())
     state.persist_tasks[chat_id] = task
     try:
-        prompt = await handle_internal("重置", "", sample_group_event, mock_context)
+        prompt = await handle_reset("", sample_group_event, mock_context)
         assert "/xc 重置 确认" in prompt[0]["data"]["text"]
         assert all(path.exists() for path in json_paths) and not task.done()
         assert not logged_events(caplog, "session.reset")
-        result = await handle_internal("重置", "确认", sample_group_event, mock_context)
+        result = await handle_reset("确认", sample_group_event, mock_context)
         assert result[0]["data"]["text"].startswith("✅")
         assert task.cancelled() and chat_id not in state.persist_tasks
     finally:
@@ -79,11 +78,7 @@ async def test_a_reset_whose_shared_file_write_fails_reports_it_and_clears_every
 
     chat_id               = group_scope(67890)
     mock_context.data_dir = tmp_path
-    documents             = []
-    for n in range(2):
-        documents.append(VectorDoc(f"topic{n}", f"旧原文{n}", {"chat_id": chat_id}))
-        write_memory_snapshot(tmp_path, *documents)
-    state = bound_state(mock_context)
+    state                 = bound_state(mock_context)
     for n in range(2):  # 每份写两次：.bak 里也是旧内容
         state.proactive_state.record(
             chat_id, ts=time.time() + n, day="d", shared_life_ids=[f"旧原文{n}"]
@@ -92,9 +87,8 @@ async def test_a_reset_whose_shared_file_write_fails_reports_it_and_clears_every
             chat_id, Push(ts=time.time() + n, source="rss", local_id=f"p{n}", text=f"旧原文{n}")
         )
         state.bw_recorder.set_last_time(chat_id, 100.0 + n)
-        state.bw_tracker_store.set_tracker(chat_id, f"expr{n}")
 
-    shared_file = "memory.docs.json"
+    shared_file = "proactive_state.json"
     failed      = fail_next_write(monkeypatch, shared_file)
     with pytest.raises(OSError):
         await xiaoqing_chat.forget(chat_id, mock_context)
@@ -162,12 +156,12 @@ async def test_private_chat_retries_memory_and_resumes_after_scoped_reset(
     assert events[-1].origin == "self"
 
     available = False
-    result    = await handle_internal("重置", "", sample_private_event, mock_context)
+    result    = await handle_reset("", sample_private_event, mock_context)
     text      = result[0]["data"]["text"]
     assert "xiaoqing_memory" in text and "offline" not in text and "✅" not in text
     assert not state.memory_store.get(scope)
     available = True
-    result    = await handle_internal("重置", "", sample_private_event, mock_context)
+    result    = await handle_reset("", sample_private_event, mock_context)
     assert result[0]["data"]["text"].startswith("✅")
     assert logged_events(caplog, "session.reset")[-1].fields["scope"] == "private"
     assert not harness.store.events.events(scope)

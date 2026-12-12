@@ -34,9 +34,7 @@ _MEDIA_KINDS = frozenset({"image", "emoji", "builtin_sticker"})
 def clip_text(text: str, max_chars: int) -> str:
     """去掉首尾空白后截到最多 ``max_chars`` 个字符，超长时以省略号收尾。"""
 
-    value = str(text or "").strip()
-    if max_chars <= 0:
-        return ""
+    value = text.strip()
     if len(value) <= max_chars:
         return value
     return value[: max_chars - 1].rstrip() + "…"
@@ -44,7 +42,7 @@ def clip_text(text: str, max_chars: int) -> str:
 
 def is_media_part(part: dict[str, Any]) -> bool:
     """规范化后的片段是图片、表情这类媒体片段（不是文本）。"""
-    return str(part.get("kind", "") or "").strip() in _MEDIA_KINDS
+    return part["kind"] in _MEDIA_KINDS
 
 
 def _normalize_text_part(value: Any) -> dict[str, Any] | None:
@@ -55,8 +53,6 @@ def _normalize_text_part(value: Any) -> dict[str, Any] | None:
 
 
 def _normalize_media_part(value: dict[str, Any]) -> dict[str, Any] | None:
-    if not isinstance(value, dict):
-        return None
     kind = str(value.get("kind", "") or "").strip()
     if kind not in _MEDIA_KINDS:
         return None
@@ -133,17 +129,12 @@ def _append_text_part(parts: list[dict[str, Any]], text: str) -> None:
 
 def reply_media_insert_index(parts: Sequence[dict[str, Any]]) -> int:
     meaningful_text_indexes = [
-        index
-        for index, item in enumerate(parts)
-        if str(item.get("kind", "") or "").strip() == "text"
-        and str(item.get("text", "") or "").strip()
+        index for index, item in enumerate(parts) if item["kind"] == "text" and item["text"].strip()
     ]
     if not meaningful_text_indexes:
         return len(parts)
 
-    existing_media_count = sum(
-        1 for item in parts if str(item.get("kind", "") or "").strip() != "text"
-    )
+    existing_media_count = sum(1 for item in parts if item["kind"] != "text")
     if existing_media_count >= len(meaningful_text_indexes):
         return len(parts)
     return meaningful_text_indexes[existing_media_count] + 1
@@ -154,30 +145,22 @@ def insert_or_merge_media_part(parts: list[dict[str, Any]], media_part: dict[str
     if normalized_media is None:
         return
 
-    media_kind = str(normalized_media.get("kind", "") or "").strip()
-    identity   = {
-        field: str(normalized_media.get(field, "") or "").strip()
-        for field in ("face_id", "media_hash", "media_key")
-        if str(normalized_media.get(field, "") or "").strip()
+    identity = {
+        field: normalized_media[field]
+        for field in ("kind", "face_id", "media_hash", "media_key")
+        if field in normalized_media
     }
 
     # 没有稳定身份的图片/表情不能仅凭 kind 判重，否则第二张匿名图片会覆盖第一张。
-    if identity:
+    if len(identity) > 1:
         for index, item in enumerate(parts):
-            if str(item.get("kind", "") or "").strip() != media_kind:
-                continue
-            if any(
-                str(item.get(field, "") or "").strip() != value for field, value in identity.items()
-            ):
-                continue
-            merged = dict(item)
-            merged.update(normalized_media)
-            parts[index] = merged
-            return
+            if all(item.get(field) == value for field, value in identity.items()):
+                parts[index] = {**item, **normalized_media}
+                return
 
     insert_at = reply_media_insert_index(parts)
     if insert_at >= len(parts):
-        if parts and str(parts[-1].get("kind", "") or "").strip() != "text":
+        if parts and parts[-1]["kind"] != "text":
             parts.append({"kind": "text", "text": "\n"})
         parts.append(normalized_media)
         return
@@ -212,7 +195,7 @@ def replace_message_media_parts(
     media_index                   = 0
     rebuilt: list[dict[str, Any]] = []
     for part in normalized_parts:
-        if str(part.get("kind", "") or "").strip() == "text":
+        if part["kind"] == "text":
             rebuilt.append(dict(part))
             continue
         replacement = None
@@ -240,7 +223,7 @@ def build_text_message_parts(text: Any) -> tuple[dict[str, Any], ...]:
 def template_with_fallback_placeholders(
     template: str, media_items: Sequence[dict[str, Any]] | None
 ) -> str:
-    normalized = str(template or "").strip()
+    normalized = template.strip()
     items      = _normalize_media_items(media_items)
     if not items:
         return normalized
@@ -276,7 +259,7 @@ def build_message_parts_from_template(
         if index not in consumed_indexes
     ]
     if trailing_items:
-        if parts and str(parts[-1].get("kind", "") or "").strip() != "text":
+        if parts and parts[-1]["kind"] != "text":
             _append_text_part(parts, "\n")
         for index, item in enumerate(trailing_items):
             if index > 0:
@@ -290,7 +273,7 @@ def build_message_parts(
     content: str, media_items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> tuple[dict[str, Any], ...]:
     resolved_items = _resolve_media_items(media_items, store=store)
-    raw_text = str(content or "")
+    raw_text = content
 
     if not resolved_items:
         return build_text_message_parts(raw_text)
@@ -325,9 +308,8 @@ def parts_to_template_and_media(
     pending_text_prefix                  = ""
     total_parts                          = len(normalized_parts)
     for index, part in enumerate(normalized_parts):
-        kind = str(part.get("kind", "") or "").strip()
-        if kind == "text":
-            raw_text = str(part.get("text", "") or "")
+        if part["kind"] == "text":
+            raw_text = part["text"]
             if pending_text_prefix and raw_text.startswith("\n"):
                 pending_newlines = len(pending_text_prefix) - len(pending_text_prefix.lstrip("\n"))
                 raw_newlines = len(raw_text) - len(raw_text.lstrip("\n"))
@@ -337,7 +319,7 @@ def parts_to_template_and_media(
             pending_text_prefix = ""
             next_kind           = ""
             if index + 1 < total_parts:
-                next_kind = str(normalized_parts[index + 1].get("kind", "") or "").strip()
+                next_kind = normalized_parts[index + 1]["kind"]
             if next_kind and next_kind != "text" and text.endswith("\n") and text.strip("\n"):
                 # 媒体前的换行在旧格式里属于媒体后的分隔符；暂存后与下一文本的
                 # 前导换行取最大值，避免 parts 与模板 往返时逐次累加空行。

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -45,17 +45,6 @@ def coerce_json_bool(value: Any, *, default: bool) -> bool:
     return value if isinstance(value, bool) else default
 
 
-class LockedDirtyStateMixin:
-    """为带同步锁和 ``_dirty`` 标志的存储提供唯一的线程安全读取实现。"""
-
-    _lock : AbstractContextManager[Any]
-    _dirty: bool
-
-    def is_dirty(self) -> bool:
-        with self._lock:
-            return bool(self._dirty)
-
-
 def delete_json_artifacts(path: Path) -> None:
     """删除一个原子 JSON 存储的主文件和备份文件。
 
@@ -82,7 +71,7 @@ class StoreBase:
     """
     存储基类，提供通用的数据目录绑定和文件操作方法。
 
-    按会话存 JSON 的存储继承它；``ActionHistoryStore`` 和向量库 ``MemoryDB`` 各有自己的落盘方式。
+    按会话存 JSON 的存储继承它。
     """
 
     def __init__(self) -> None:

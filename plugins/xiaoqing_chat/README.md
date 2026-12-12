@@ -15,7 +15,7 @@
 | 能力 | 你会看到什么 |
 |---|---|
 | 群聊参与 | `@` 她、引用她的话或叫她名字，她直接回复。没人叫她时，她先看自己最近是不是说得太多，再结合话题决定插一句还是继续听 |
-| 私聊 | 默认每条都回。命中屏蔽词、双方已经道过别、你还在连着发消息时例外。可以另外打开“深度对话”模式 |
+| 私聊 | 每条都回。命中屏蔽词、双方已经道过别、你还在连着发消息时例外 |
 | 人设 | 天文专业大二女生，设定为真人群友：活泼机灵，有自己的口味和观点。被问是不是 AI 时，她像真人那样开个玩笑带过 |
 | 看图和表情 | 读得懂文字、`@`、引用、内置表情、NapCat 表情包和图片。图片内容会写成文字摘要，之后你只发文字追问，她也能接着答 |
 | 发图和表情 | 她会发表情包、内置表情或图片，素材来自本地库和聊过的图片 |
@@ -96,7 +96,6 @@ Core 按顺序尝试有密钥的模型，遇到允许切换的错误时使用下
 | 模块 | 是否必需 | 用途 |
 |---|---|---|
 | `aiohttp` | 必需 | 媒体下载与 HTTP 客户端 |
-| `numpy` | 必需 | 管理员知识库的本地向量索引 |
 | `pydantic` | 必需 | 行为配置校验 |
 | `PIL`（Pillow） | 可选 | 图片与动图分析。没装时，纯文本聊天照常运行 |
 
@@ -140,12 +139,10 @@ python main.py
 | `/xc reset` | `重置`、`清空` | 私聊：本人 | 立刻忘掉自己的私聊：会话状态，以及各插件为这个私聊记着的数据 |
 | `/xc reset confirm` | `重置 确认` | 群管理员、群主、Bot 管理员 | 忘掉当前群：会话状态，以及各插件为这个群记着的数据。群里不带 `confirm` 时，只返回二次确认提示 |
 | `/xc stats` | `统计`、`状态` | 所有人 | 当前会话的上下文、学习与运行统计 |
-| `/xc brain` | `深度` | 所有人 | 查看私聊深度对话模式的开关和参数 |
 | `/xc config` | `配置` | 所有人 | 查看行为、频控、记忆和模型配置摘要 |
 | `/xc memory <关键词>` | `记忆` | 所有人 | 在统一记忆里搜索当前会话能看到的笔记、页面和聊天记录 |
 | `/xc expression` | `表达` | 所有人 | 查看当前会话学到的表达 |
 | `/xc jargon` | `黑话` | 所有人 | 查看当前会话能看到的黑话及释义 |
-| `/xc review` | `审查` | 群管理员、群主、Bot 管理员 | 查看当前会话历史策略和审查记录的清理方法 |
 | `/xc model` | `模型`、`provider`、`供应商` | 群管理员、群主、Bot 管理员（私聊只给 Bot 管理员） | 查看可选模型、当前选择和备用顺序 |
 | `/xc model <名称>` | — | 群管理员、群主、Bot 管理员（私聊只给 Bot 管理员） | 让当前会话的 `chat` 固定使用这个模型 |
 | `/xc model default` | `默认`、`reset` | 群管理员、群主、Bot 管理员（私聊只给 Bot 管理员） | 当前会话改回配置里的模型顺序 |
@@ -158,10 +155,8 @@ python main.py
 
 - **模型切换**只影响 `chat`，`reasoning`、`vision` 始终按各自配置的顺序运行。当前会话的选择优先于全局选择。固定模型后只用这一个，失败时不换备用模型。选择只存在内存里，Bot 重启后，就回到配置的顺序。
 - **会话重置**让所有插件一起忘掉这个会话。Core 会通知每个为它存过数据的插件清理，私聊写作 `u-2-qq-gezdg`，群写作 `g-2-qq-gq2tm`：
-  - **聊天记录**包含本会话历史、表达与黑话、学习水位和反思队列。
+  - **聊天记录**包含本会话历史、表达与黑话和学习水位。
   - **主动联系的记录**：主动开口的节奏和节律（通常几点有人说话）、推送记录、请她看的视频，以及推给统一记忆的进度。
-  - **旧版向量数据**：`vdb/` 里属于这个会话的文档。
-  - **停用功能留下的旧文件**：旧人物资料、话题摘要、回想记录、早期回复日志、事实抽取进度、未完话头和自我陈述，范围见[运行数据](#运行数据)。
   - **其他插件和 Core 的数据**：统一记忆里这个会话的原始记录、笔记、页面，以及从这里记下的她自己的近况；主动素材账本和论文反馈；`xiaoqing_life` 里从这个会话发起的 `/life watch` 任务和进度记录；`ads_paper` 的作者身份和研究兴趣；agent 的任务记录、执行记录、办事会话和工作目录（私聊还有待批准项和免问清单）；agent 在这里用的 Codex 会话；私聊里排着的定时任务。这些由各自的插件或 Core 清理。
   - **备份**：对应的 `.bak` 也一起清（见下文[运行数据](#运行数据)）。
 - **重置后会留下什么**：本插件为这个会话保留 `person_profiles/<会话>/.generation`。这是重置代际标记，内容会换成新的。重置前已经开始的后台任务（生活记录抽取、表达学习）保存结果前会核对它，发现会话重置过就作废，不会写回旧内容。媒体注册表按图片内容由所有会话共用，不随单个会话清除。
@@ -196,7 +191,7 @@ python main.py
 一条消息进来后，先看它是不是明确在跟她说话。下面几种情况都按“直接回复”处理，跳过插话概率，马上起草：
 
 - 用 `/xc` 说的话。
-- 私聊。打开深度对话后例外，见下文[私聊与内容屏蔽](#私聊与内容屏蔽)。
+- 私聊。
 - 群里 `@` 她、引用她发过的消息，或者叫她名字。只 `@` 了别人的话不算叫她名字，但引用她的仍算在跟她说话。
 
 开启 XiaoQing Agent 后，这些话会同时交给聊天和 agent。agent 判断是闲聊，就发已经在生成的聊天回复；判断要办事，就放弃这次聊天生成并接手。agent 接手后出错时，照常聊天。
@@ -212,7 +207,7 @@ python main.py
 群里有人直接叫她时进入起草流程。其余消息先检查内容、最近回复间隔、每分钟上限和连续回复冷却；普通群聊再使用配置的参与概率。通过后进入同一条回复生成流程。
 ### 私聊与内容屏蔽
 
-私聊直接起草。开启深度对话时，普通私聊也使用回复频率限制，以及人设卡中的深度对话资料。
+私聊直接起草，不看插话概率和回复频率。
 
 agent 的判断和聊天回复同时进行（规则见上文）。agent 只能使用发起人本来就有的权限。它收到的内容、回复和后台结果都会写进对应会话的聊天历史。
 
@@ -282,7 +277,6 @@ Agent 从[行动规则](../xiaoqing_agent/agent.md)读取四个小节。“判�
 | 〔聊天〕 | 聊天回复 | 和群友相处、聊天时的节奏、同一句话的两种接法、闲聊回复示例 |
 | 〔办事〕 | Agent 帮忙办事时 | 帮忙办事时、办事回复示例 |
 | 〔聊天〕〔办事〕 | 两边都用 | 说话方式 |
-| 〔深度对话〕 | 私聊深度对话模式开启时追加在说话方式之后 | 深度对话时 |
 | 〔心境〕 | 每一条是一种随机心境，只调节语气 | 心境 |
 | 〔作息〕 | 每一条是一个作息时段，决定“此刻大概在做什么”和回复节奏，不作为人物事实交给模型 | 作息 |
 
@@ -562,15 +556,14 @@ Core 拿到发送结果后，通过 `ScheduledDelivery.settle` 交给插件当�
 
 ## 记忆与学习
 
-她能接上以前的话，靠的是短期聊天记录和长期记忆。学到的表达、黑话和管理员提供的知识另外保存：
+她能接上以前的话，靠的是短期聊天记录和长期记忆。学到的表达和黑话另外保存：
 
 | 内容 | 作用 | 配置开关 |
 |---|---|---|
 | 聊天历史 | 每个会话保留最近 200 条原文，生成时按上下文上限和最近长空档选取材料 | `max_context_size` |
 | 统一记忆 | 把消息交给 `xiaoqing_memory`，每轮只取一次，具体内容见下文“记忆取用” | `memory.enable_memory_retrieval`、`xiaoqing_memory` 插件 |
-| 表达 | 记住本群常用的说法，审核后按相关度每轮最多选一条；最近 8 条记录里她刚用过的说法不再选 | `expression.enable_expression_learning`、`enable_expression_selector` |
-| 黑话 | 记住词的意思、用在什么场景、语气和来源。把没把握的意思标为候选 | 随表达学习开启 |
-| 知识库 | 管理员指定的文件，最多 32 个、每个不超过 1 MiB、合计不超过 4 MiB | `knowledge.enable_knowledge`、`knowledge.files` |
+| 表达 | 记住本群常用的说法，由模型自动审核，通过的按相关度每轮最多选一条；最近 8 条记录里她刚用过的说法不再选 | `expression.enable_expression_learning`、`enable_expression_selector` |
+| 黑话 | 记住词的意思、用在什么场景和语气。把没把握的意思标为候选 | 随表达学习开启 |
 
 黑话什么时候能放心用，看有没有确认：原句自己解释或更正过词义，就算确认；也可以靠至少两段不重叠的用法互相印证，但模型必须明确说证据充分、引用具体片段，而且解释不含糊。网上生活查实的解释也算确认。其他都只是候选：只有对方提到时，才作为未经确认的猜测给她看；她只会主动使用已确认的本群说法。`/xc jargon` 会标出“待确认”。
 
@@ -595,12 +588,6 @@ Core 拿到发送结果后，通过 `ScheduledDelivery.settle` 交给插件当�
 - 推送全文最多保存 3000 字，本地配图路径也单独保存。每个会话最多 6 条，保留一天半，供她主动开口时使用。
 - 计算连续回复和比较重复时，只看她自己的聊天回复。
 - 不想记录某个插件的消息，就把插件名写进 `noisy_external_source_plugins`。Pendo 登录码等敏感内容不会保存。
-
-### 复盘与反思
-
-表达反思默认关闭。
-
-- **表达反思**（`reflection.enable_expression_reflection`）：定期挑出等待审核的表达，发给 `operator_user_id` / `operator_group_id` 指定的人，问是否合适。`require_approval_for_injection` 为真时，只有审核通过的表达才能使用；自动审核通过的也算。
 
 ---
 
@@ -646,7 +633,6 @@ Core 拿到发送结果后，通过 `ScheduledDelivery.settle` 交给插件当�
 |---|---|---|
 | `enable_smalltalk` | `true` | 总开关。关闭后不聊天，也不记录普通聊天。仍可使用 `/xc` 管理命令、`/channel` 和只喊名字的短应答 |
 | `reply_probability_base` | `0.75` | 普通群聊的基础插话概率 |
-| `active_topic_reply_probability` | `0.72` | 活跃话题至少使用这个基础概率。比 `reply_probability_base` 小时没有额外效果；发行值就是这样 |
 | `min_reply_interval_seconds` | `8` | 没人叫她时，距上次回复至少多久 |
 | `active_topic_min_reply_interval` | `3.0` | 活跃话题或紧接她的回复时，最多等多久；普通间隔更短时仍使用普通间隔 |
 | `max_replies_per_minute` | `4` | 每分钟最多回复次数 |
@@ -662,18 +648,15 @@ Core 拿到发送结果后，通过 `ScheduledDelivery.settle` 交给插件当�
 
 `chat` 用于日常回复，`reasoning` 用于需要推理的回复和后台任务，`vision` 用于看图。采样、输出长度和超时在对应的 `ai.routes` 项中配置。
 
-### 记忆、学习与知识
+### 记忆、表达与黑话
 
 | 字段 | 发行值 | 说明 |
 |---|---|---|
 | `memory.enable_memory_retrieval` | `true` | 回复时是否使用统一记忆里的群页和相关旧事；说话人的页面总会带上 |
 | `memory.conversation_idle_gap_seconds` | `1800` | 隔多久没说话就算新的一段对话 |
-| `memory.top_k` / `min_score` | `3` / `0.12` | 前者是 `/xc 记忆` 最多返回几条，后者是知识库内容的最低得分；知识库条数由 `knowledge.top_k` 决定 |
+| `memory.top_k` | `3` | `/xc 记忆` 最多返回几条 |
 | `expression.enable_expression_learning` / `enable_expression_selector` | `true` / `true` | 是否学习本群表达，以及能否在回复中使用 |
 | `expression.max_store` | `200` | 最多保存多少条表达；每轮最多选一条 |
-| `knowledge.enable_knowledge` / `files` / `top_k` | `false` / `[]` / `3` | 是否打开知识库、使用哪些文件，以及每轮最多取几条 |
-| `reflection.*` | 关闭 | 表达反思和历史策略读取 |
-| `brain_chat.enable_private_brain_chat` | `false` | 打开私聊深度对话。它不按概率抽取，但仍检查回复频率；还会在提示词中加入人设卡的〔深度对话〕一节。思考等级和上下文长度取 `brain_chat.brain_think_level`、`brain_chat.brain_max_context_size`（发行值 `2` / `30`），采样参数沿用聊天 route |
 
 ### 媒体
 
@@ -752,10 +735,9 @@ Core 拿到发送结果后，通过 `ScheduledDelivery.settle` 交给插件当�
 ```text
 data/xiaoqing_chat/
 ├── g-2-qq-gq2tm.json / u-2-qq-gezdg.json   # 聊天历史
-├── person_profiles/<会话>/       # .generation 是重置代际标记，重置后继续保留；其余是旧人物资料，重置时删除
-├── memory_outbox.json            # 已推送消息的键和等待同步的笔记操作；旧的 migrated 标记随对应会话清除
-├── bw_learner/                   # 表达、黑话、学习水位与反思队列
-├── vdb/                          # 知识库的向量索引；旧版会话文档在重置对应会话时删除
+├── person_profiles/<会话>/       # .generation 是重置代际标记，重置后继续保留
+├── memory_outbox.json            # 已推送消息的键和等待同步的笔记操作
+├── bw_learner/                   # 表达、黑话与学习水位
 ├── life/
 │   ├── days/<日期>.json          # 每天的生活小事，保留两周
 │   ├── proactive_state.json      # 每个会话主动开口的时间、当天次数、分享过的经历、已送达且待账本确认的素材编号，以及账本开着的会话的节律（星期 × 小时的消息条数）
@@ -774,26 +756,12 @@ data/xiaoqing_chat/
 大多数 JSON 通过 Core 先写临时文件、再替换正式文件，保留 `.bak`，避免写到一半损坏数据。读取时检查内容；主文件损坏时，使用有效的备份。重置会话也会删除对应的备份：
 
 - 每个会话单独一份的文件，连 `.bak` 一起删除。
-- 几个会话共用的文件，比如 `memory_outbox.json`、`life/` 里的节奏、推送和视频记录，以及 `bw_learner/` 和 `vdb/` 里的文件，去掉当前会话后，再把主文件和 `.bak` 写成相同内容。
+- 几个会话共用的文件，比如 `memory_outbox.json`、`life/` 里的节奏、推送和视频记录，以及 `bw_learner/` 里的文件，去掉当前会话后，再把主文件和 `.bak` 写成相同内容。
 - 任意文件没能删除或保存，这次重置就会报失败，Core 稍后再试。确认重置成功后，列出的当前格式数据在主文件和备份里都会清掉。
 
 平时保存节奏记录或统一记忆的待发内容失败时，新改动会留在内存里，下次再写。写入时机包括间隔后的保存、插件关闭前，以及下次推送。
 
-> [!WARNING]
-> 下面的清理不能恢复，还没有导入统一记忆的旧资料也会永久丢失。需要保留时，先停止 Bot 并备份数据目录。
-
-数据目录里可能有停用功能留下的旧文件，插件不再从中读取聊天内容。`/xc reset` 会清掉当前会话的部分，连同 `.bak`：
-
-| 旧数据 | 重置时怎么清 |
-| --- | --- |
-| `person_profiles/<会话>/` | 删除除 `.generation` 以外的文件 |
-| `hippo_memorizer/<会话>.json`、`life/open_loops/<会话>.json` | 删除文件 |
-| `thinking_back/<会话>.jsonl`、`plan_reply_log/<会话>.jsonl` | 按文件名中的会话删除。现有代码历史无法确认 `plan_reply_log/` 的内容归属，所以只看文件名。如果里面混有其他会话的内容，也会一起删除。写入中断留下的临时文件不随重置删除 |
-| `fact_extraction/<会话 ID 的 SHA-256>.json` | 删除文件 |
-| `life/self_timeline.json` | 由多个会话共用。删除 `chat_id` 是当前会话的条目，其他会话可见（`shared`）的也删。其他会话和没有 `chat_id` 的条目保留 |
-| `memory_outbox.json` 的 `migrated` | 删除当前会话的导入标记 |
-
-`self_timeline.json` 的主文件和备份都读不出时，插件会先清完其他数据，再报告没清成，由 Core 稍后重试。
+数据目录里可能有停用功能留下的旧文件，例如 `vdb/`、`bw_learner/reflect_trackers.json`、`hippo_memorizer/`、`thinking_back/`、`plan_reply_log/`、`fact_extraction/`、`life/open_loops/`、`life/self_timeline.json`，以及 `person_profiles/<会话>/` 里 `.generation` 以外的文件。插件不读取它们，重置会话时也不清理。里面可能有旧的聊天内容：停止 Bot 并备份需要保留的资料后，手动删除，连同 `.bak`。
 
 > [!NOTE]
 > 远程模型会收到当前消息，以及这一轮需要的历史、记忆或图片。部署者要按 provider 的条款管理数据用途、保存和删除。运行日志的规则见[插件开发指南的日志与指标](../../docs/03-plugin-development.md#日志与指标)：用户标识、群号、`chat_id`、profile 和原因码会直接显示；消息正文、回复、提示词和 URL 只记录长度和指纹，错误只记录异常类型等安全信息。
@@ -827,11 +795,11 @@ python -m scripts.chat_eval run --endpoint http://127.0.0.1:19080/event --out-di
 1. 先确认 `plugins.smalltalk_provider` 是 `xiaoqing_chat`，而且这个群没有使用 `/闭嘴`。
 2. 用 `/xc config` 看看说话频率和概率。
 3. 检查 `smalltalk.no_reply` 的原因和 `smalltalk.generation_limited`。`chat_superseded` 表示排队期间又收到了新消息。
-5. 她太爱插话，就调低 `reply_probability_base` 和 `active_topic_reply_probability`，或者调高 `min_reply_interval_seconds`。
+5. 她太爱插话，就调低 `reply_probability_base`，或者调高 `min_reply_interval_seconds`。
 
 ### 被叫了却没回
 
-1. 搜索 `smalltalk.recv`，通过 `mentioned`、`direct_mentioned`、`called_by_name`、`reply_to_bot`、`continued`、`forced` 和 `force_reason_code` 查看她有没有认出你在叫她。叫名字、`@`、引用和刚才没说完的话都会显示。
+1. 搜索 `smalltalk.recv`，通过 `direct_mentioned`、`called_by_name`、`reply_to_bot`、`continued`、`forced` 和 `force_reason_code` 查看她有没有认出你在叫她。叫名字、`@`、引用和刚才没说完的话都会显示。
 2. 核对生成路由是否返回了内容，以及发送回执是否到达。
 4. 搜索 `smalltalk.yield_to_follow_up`，或 `smalltalk.stale.drop` 里的 `reason_code=sender_continued`。这表示你还在继续发，这一条让给后面的轮次一起回答。
 5. 搜索 `public_error`，`component` 是 `xiaoqing_chat.smalltalk`。这一轮出错后，根据 `category`、`error`（异常类型）、`error.at`（出错位置）和 request ID 排查。用同一个 ID，可以找到这一轮的其他步骤。聊天里会看到什么，见“出故障时”。

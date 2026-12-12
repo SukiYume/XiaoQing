@@ -1,6 +1,6 @@
 """xiaoqing_chat 到 core AI capability 的薄适配层。
 
-插件内部仍然可以针对主回复、规划、记忆和视觉任务设置不同的温度与 token 预算，
+插件内部可以针对主回复、记忆和视觉任务设置不同的温度与 token 预算，
 但 provider 凭据、模型链和跨模型 fallback 全部由 core route 统一处理。本模块同时
 提供 OpenAI 兼容响应的文本与结束原因提取。
 """

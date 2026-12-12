@@ -20,7 +20,7 @@ _LONE_FULL_STOP_RE = re.compile(r"(?<![。.…])。$", re.MULTILINE)
 class ReplyPayload:
     display_text    : str
     outbound_batches: list[list[dict[str, Any]]]
-    batch_parts     : list[list[dict[str, object]]] = field(default_factory=list)
+    batch_parts     : list[list[dict[str, object]]]
 
 
 def _media_segment(spec: dict[str, Any]) -> dict[str, Any] | None:
@@ -45,16 +45,12 @@ def _media_segment(spec: dict[str, Any]) -> dict[str, Any] | None:
 def _build_batch_segments(
     batch_text: str, media_sequence: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[int], list[dict[str, object]]]:
-    batch = str(batch_text or "")
-    if not batch:
-        return [], [], []
-
     built           : list[dict[str, Any]]    = []
     consumed_indexes: list[int]               = []
     batch_parts     : list[dict[str, object]] = []
     cursor                                    = 0
-    for match in MEDIA_PLACEHOLDER_RE.finditer(batch):
-        text_prefix = batch[cursor : match.start()].strip("\r\n")
+    for match in MEDIA_PLACEHOLDER_RE.finditer(batch_text):
+        text_prefix = batch_text[cursor : match.start()].strip("\r\n")
         if text_prefix.strip():
             built.extend(segments(text_prefix))
             batch_parts.append({"kind": "text", "text": text_prefix})
@@ -66,26 +62,20 @@ def _build_batch_segments(
                 consumed_indexes.append(media_index)
                 batch_parts.append(dict(media_sequence[media_index]))
         cursor = match.end()
-    suffix = batch[cursor:].lstrip("\r\n")
+    suffix = batch_text[cursor:].lstrip("\r\n")
     if suffix.strip():
         built.extend(segments(suffix))
         batch_parts.append({"kind": "text", "text": suffix})
     return built, consumed_indexes, batch_parts
 
 
-def build_reply_payload_from_parts(reply_parts, *, display_parts=None) -> ReplyPayload:
+def build_reply_payload_from_parts(reply_parts) -> ReplyPayload:
     reply_template, media_sequence = parts_to_template_and_media(reply_parts)
-    display_template = (
-        reply_template if display_parts is None else parts_to_template_and_media(display_parts)[0]
-    )
     template = template_with_fallback_placeholders(reply_template, media_sequence)
-    parts = split_chat_reply(template) if template else []
     outbound_batches: list[list[dict[str, Any]]] = []
     batch_parts     : list[list[dict[str, object]]] = []
     consumed_indexes: set[int] = set()
-    for part in parts:
-        if not part or not part.strip():
-            continue
+    for part in split_chat_reply(template):
         if not part.lstrip().startswith("```") and len(part) <= LONG_BUBBLE_CHARS:
             part = _LONE_FULL_STOP_RE.sub("", part)
         batch_segments, batch_indexes, structured_parts = _build_batch_segments(
@@ -113,10 +103,7 @@ def build_reply_payload_from_parts(reply_parts, *, display_parts=None) -> ReplyP
             outbound_batches.append(trailing_segments)
             batch_parts.append(trailing_parts)
 
-    visible_template = template_with_fallback_placeholders(display_template, media_sequence)
-    visible_text     = rebuild_message_content(
-        visible_template, media_sequence, resolved_items=media_sequence
-    )
+    visible_text = rebuild_message_content(template, media_sequence, resolved_items=media_sequence)
 
     return ReplyPayload(
         display_text=visible_text, outbound_batches=outbound_batches, batch_parts=batch_parts
@@ -125,13 +112,10 @@ def build_reply_payload_from_parts(reply_parts, *, display_parts=None) -> ReplyP
 
 @dataclass(frozen=True)
 class PreparedSmalltalkTurn:
-    text             : str
-    mentioned        : bool
-    is_private       : bool
-    forced           : bool
-    force_reason     : str
-    brain_chat_active: bool
-    mood_text        : str
+    text        : str
+    forced      : bool
+    force_reason: str
+    mood_text   : str
 
 
 @dataclass
@@ -140,7 +124,5 @@ class GeneratedSmalltalkTurn:
     session_generation: str | None                 = None
     reply             : str                        = ""
     reply_parts       : tuple[dict[str, Any], ...] = ()
-    reply_payload     : ReplyPayload | None        = None
-    media_marker      : Any                        = None
     # 本轮生成、修正与发送前等待的耗时，随 smalltalk.done 记录。
     timings: dict[str, Any] = field(default_factory=dict)

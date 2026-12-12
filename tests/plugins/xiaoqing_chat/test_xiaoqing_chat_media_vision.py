@@ -17,6 +17,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     make_media_runtime,
     raw_media_response,
     render_event_media_text,
+    serve_media,
 )
 
 
@@ -40,10 +41,7 @@ async def image_request(media_context):
         gateway = AsyncMock(side_effect=response)
         event = {"message": [{"type": "image", "data": {"url": "https://example.com/notice.png"}}]}
         with (
-            patch(
-                "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-                return_value=(PNG_BYTES, "image/png"),
-            ),
+            serve_media(PNG_BYTES),
             patch(VISION_GATEWAY, new=gateway),
         ):
             text = await render_event_media_text(
@@ -146,10 +144,7 @@ async def test_render_event_media_text_defers_slow_emoji_refine_and_uses_detail(
         await asyncio.sleep(60)
 
     with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-            new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
-        ),
+        serve_media(PNG_BYTES),
         patch(VISION_GATEWAY, new=AsyncMock(side_effect=_fake_chat_raw)),
     ):
         text = await render_event_media_text(event, context=media_context, runtime=runtime)
@@ -185,10 +180,7 @@ async def test_render_event_media_text_does_not_leak_download_query_into_fallbac
         )
 
     with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-            new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
-        ),
+        serve_media(PNG_BYTES),
         patch(VISION_GATEWAY, new=AsyncMock(side_effect=_fake_chat_raw)),
     ):
         text = await render_event_media_text(event, context=media_context, runtime=runtime)
@@ -201,10 +193,7 @@ async def test_render_event_media_text_resolves_remote_url_into_cache(media_cont
     event   = {"message": [{"type": "image", "data": {"url": "https://example.com/cat_photo.png"}}]}
 
     with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-            new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
-        ),
+        serve_media(PNG_BYTES),
         patch(VISION_GATEWAY, new=AsyncMock(side_effect=TimeoutError())),
     ):
         text = await render_event_media_text(event, context=media_context, runtime=runtime)

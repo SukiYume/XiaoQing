@@ -111,7 +111,7 @@ def _maybe_truncate_message(text: str, *, ratio: float) -> str:
 
 
 def _render_message_content_for_prompt(message: StoredMessage) -> str:
-    return str(render_stored_message(message)).strip()
+    return render_stored_message(message).strip()
 
 
 def _render_current_turn_content(
@@ -119,8 +119,8 @@ def _render_current_turn_content(
 ) -> str:
     parts = normalize_message_parts(current_parts) or _current_turn_fallback_parts(current_text)
     if parts:
-        return str(render_message_parts(parts)).strip()
-    return str(current_text or "").strip()
+        return render_message_parts(parts).strip()
+    return current_text.strip()
 
 
 def _history_without_current_turn(
@@ -148,7 +148,7 @@ def _history_without_current_turn(
 
 
 def _current_turn_fallback_parts(current_text: str) -> tuple[dict[str, Any], ...]:
-    text = str(current_text or "").strip()
+    text = current_text.strip()
     if not text:
         return ()
 
@@ -158,9 +158,9 @@ def _current_turn_fallback_parts(current_text: str) -> tuple[dict[str, Any], ...
         prefix = text[cursor : match.start()].strip()
         if prefix:
             parts.append({"kind": "text", "text": prefix})
-        marker     = str(match.group(0) or "").strip()
-        media_type = str(match.group(1) or "").strip()
-        label      = str(match.group(2) or "").strip()
+        marker     = match.group(0)
+        media_type = match.group(1)
+        label      = match.group(2).strip()
         if media_type == "图片":
             parts.append({"kind": "image", "marker": marker, "description": label})
         elif media_type == "表情包":
@@ -178,47 +178,23 @@ def _current_turn_fallback_parts(current_text: str) -> tuple[dict[str, Any], ...
 
 
 def _media_marker_for_current_turn(part: dict[str, Any]) -> str:
-    kind   = str(part.get("kind", "") or "").strip()
-    marker = str(part.get("marker", "") or "").strip()
-    if kind == "emoji" and part.get("description"):
+    if part["kind"] == "emoji":
         # 表情包短标记只有情绪标签；当前轮需要连同读出的文字和画面一起交给模型。
-        rendered = render_message_parts([part]).strip()
-        if rendered:
-            return rendered
-    if marker:
-        return marker
-
-    if kind == "image":
-        description = str(part.get("description", "") or "").strip() or "一张图片"
-        return f"[图片：{description}]"
-    if kind == "emoji":
-        description = str(part.get("description", "") or "").strip() or "一张表情包"
-        return f"[表情包：{description}]"
-    if kind == "builtin_sticker":
-        label = (
-            str(part.get("label", "") or part.get("description", "") or "").strip()
-            or "一个内置表情"
-        )
-        return f"[内置表情：{label}]"
-    return ""
+        return render_message_parts([part])
+    marker: str = part["marker"]
+    return marker
 
 
 def _marker_label_for_prompt(marker: str) -> str:
-    text = str(marker or "").strip()
-    if not text:
-        return ""
-    match = INBOUND_MEDIA_MARKER_RE.match(text)
-    if not match:
-        return text
-    label = str(match.group(2) or "").strip()
-    return media_summary_label(label)
+    match = INBOUND_MEDIA_MARKER_RE.match(marker)
+    return media_summary_label(match.group(2)) if match else marker
 
 
 _MARKER_SCENE_RE = re.compile(r"内容：(.+?)(?:；写着“|；梗背景：|\]$)")
 
 
 def _marker_scene(marker: str) -> str:
-    match = _MARKER_SCENE_RE.search(str(marker or "").strip())
+    match = _MARKER_SCENE_RE.search(marker)
     return match.group(1).strip() if match else ""
 
 
@@ -388,16 +364,14 @@ def _current_turn_target_block(
     sender: str,
     current_text: str,
     current_parts: Sequence[dict[str, Any]] | None,
-    bot_name: str = "",
+    bot_name: str,
 ) -> str:
     parts = normalize_message_parts(current_parts) or _current_turn_fallback_parts(current_text)
-    if not any(str(part.get("kind", "") or "") != "text" for part in parts) and is_bare_name_call(
-        current_text, bot_name
-    ):
+    if all(part["kind"] == "text" for part in parts) and is_bare_name_call(current_text, bot_name):
         # 像被人喊了一声那样应一下：结合刚才在聊什么和自己此刻的状态，不必问“有事吗”。
         return f"现在{sender}喊了你一声，没说别的事。引起了你的注意"
     if not parts:
-        text = str(current_text or "").strip()
+        text = current_text.strip()
         return f"现在{sender}说的：{text}。引起了你的注意" if text else ""
 
     text_parts   : list[str] = []
@@ -405,9 +379,9 @@ def _current_turn_target_block(
     media_kinds  : list[str] = []
     addressed_to_bot         = False
     for part in parts:
-        kind = str(part.get("kind", "") or "").strip()
+        kind = part["kind"]
         if kind == "text":
-            text = str(part.get("text", "") or "").strip()
+            text = part["text"].strip()
             if text and not text_parts and bot_name:
                 without_vocative = re.sub(
                     rf"^{re.escape(bot_name)}\s*[，,:：、]\s*", "", text, count=1
@@ -417,10 +391,8 @@ def _current_turn_target_block(
             if text:
                 text_parts.append(text)
             continue
-        marker = _media_marker_for_current_turn(part)
-        if marker:
-            media_markers.append(marker)
-            media_kinds.append(kind)
+        media_markers.append(_media_marker_for_current_turn(part))
+        media_kinds.append(kind)
 
     text_part  = "\n".join(text_parts).strip()
     media_part = " ".join(media_markers).strip()
@@ -429,7 +401,7 @@ def _current_turn_target_block(
     speaking   = "对你说的" if addressed_to_bot else "说的"
 
     if not has_media:
-        return f"现在{sender}{speaking}：{text_part or str(current_text or '').strip()}。引起了你的注意"
+        return f"现在{sender}{speaking}：{text_part or current_text.strip()}。引起了你的注意"
 
     kind_set = set(media_kinds)
     if kind_set == {"image"}:
@@ -441,7 +413,7 @@ def _current_turn_target_block(
     else:
         media_noun = "内容"
 
-    if has_media and not has_text:
+    if not has_text:
         media_only_block = _media_only_target_block(
             sender=sender, media_kinds=media_kinds, media_markers=media_markers
         )
@@ -460,10 +432,7 @@ def build_dialogue_prompt(
     max_chars: int = 1400,
     max_items: int = 20,
 ) -> str:
-    """把聊天记录写成逐行对话。截短时最多留最近 ``max_items`` 条、``max_chars`` 字。
-
-    回复、规划和审查用的是同一份截法：她看得到的那段对话，审查也看得到。
-    """
+    """把聊天记录写成逐行对话。截短时最多留最近 ``max_items`` 条、``max_chars`` 字。"""
 
     lines: list[str] = []
     truncated        = False
@@ -546,7 +515,7 @@ def build_recent_media_block(
         return ""
     lines = build_dialogue_prompt(list(reversed(kept)), bot_name=bot_name, truncate=False)
     # 聊天记录里同一条图片消息可能只剩截短的一行；这里补的是同一条的完整读图结果，
-    # 写明不是重发，免得审查和回复把它当成又发了一张。
+    # 写明不是重发，免得模型把它当成又发了一张。
     return (
         "——近期图片消息的完整读图内容（与聊天记录里同一时间、同一人的那条是同一条消息，"
         f"不是又发了一张；图上读出的内容照常有效）——\n{lines}"
@@ -621,7 +590,6 @@ def _system_prompt(
     persona: str,
     personality: PersonalityConfig,
     style: str,
-    turn_note: str,
     media_candidates: str,
     current_text: str,
     current_image_attached: bool | None,
@@ -648,7 +616,6 @@ def _system_prompt(
         output_allocation_instruction(current_text),
         image_evidence_block(current_image_attached, history_available=history_has_image(history)),
         style,
-        "这一条的额外要求：" + turn_note if turn_note else "",
         tool_info_block.strip(),
         f"当前时间\n{now}",
         f"请求ID\n{request_id}" if request_id else "",
@@ -695,7 +662,6 @@ def build_prompt_messages(
     is_private: bool,
     bot_name: str,
     sender_name: str,
-    think_level: int,
     history: Sequence[StoredMessage],
     current_text: str,
     personality: PersonalityConfig,
@@ -707,9 +673,6 @@ def build_prompt_messages(
     expression_habits_block: str                   = "",
     jargon_explanation: str                        = "",
     tool_info_block: str                           = "",
-    persona_facts: str                             = "",
-    persona_style: str                             = "",
-    turn_note: str                                 = "",
     state_override: str                            = "",
     request_id: str,
     earlier_context: str                     = "",
@@ -722,11 +685,9 @@ def build_prompt_messages(
     sender   = sender_name.strip() if sender_name else "用户"
     now      = describe_now()
     # 人物事实放在最前，说话方式和示例放在系统提示末尾、离对话最近。
-    facts   = (persona_facts or personality.card.facts(bot_name)).strip()
-    style   = (persona_style or personality.card.scoped(SCOPE_CHAT, bot_name)).strip()
     persona = _persona_section(
         channel     = "私聊" if is_private else "群聊",
-        facts       = facts,
+        facts       = personality.card.facts(bot_name),
         state_text  = (state_override or "").strip(),
         personality = personality,
         life_block  = life_block.strip(),
@@ -734,8 +695,7 @@ def build_prompt_messages(
     system_prompt = _system_prompt(
         persona                = persona,
         personality            = personality,
-        style                  = style,
-        turn_note              = turn_note.strip(),
+        style                  = personality.card.scoped(SCOPE_CHAT, bot_name),
         media_candidates       = media_candidates,
         current_text           = current_text,
         current_image_attached = current_image_attached,
@@ -798,10 +758,7 @@ def build_prompt_messages(
     ]
     user_prompt = re.sub(r"\n{3,}", "\n\n", "\n\n".join(b for b in user_blocks if b).strip())
 
-    msgs = [
+    return [
         ChatMessage(role="system", content=system_prompt),
         ChatMessage(role="user", content=user_prompt),
     ]
-    if think_level >= 2:
-        msgs.append(ChatMessage(role="user", content="思考可以更深入一点，但别写出思考过程。"))
-    return msgs

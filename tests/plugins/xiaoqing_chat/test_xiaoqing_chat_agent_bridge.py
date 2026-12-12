@@ -21,6 +21,7 @@ from plugins.xiaoqing_chat import agent_bridge, handlers
 from plugins.xiaoqing_chat.chat_event import event_chat_id
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.generation_limiter import GenerationLimitExceeded
+from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.media.sources import figures_inbox_dir
 from plugins.xiaoqing_chat.reply_payload import PreparedSmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import get_state
@@ -38,17 +39,12 @@ from tests.helpers.xiaoqing_chat_test_support import (
 CHAT_ID = group_scope(67890)
 
 
-def _prepared(
-    *, forced: bool = True, is_private: bool = False, text: str = "小青，帮我画个 sin 图"
-) -> PreparedSmalltalkTurn:
+def _prepared(*, forced: bool = True, text: str = "小青，帮我画个 sin 图") -> PreparedSmalltalkTurn:
     return PreparedSmalltalkTurn(
-        text              = text,
-        mentioned         = forced,
-        is_private        = is_private,
-        forced            = forced,
-        force_reason      = "mentioned" if forced else "",
-        brain_chat_active = False,
-        mood_text         = "",
+        text         = text,
+        forced       = forced,
+        force_reason = "mentioned" if forced else "",
+        mood_text    = "",
     )
 
 
@@ -150,10 +146,11 @@ async def _chat_slot_is_free(chat_id: str = CHAT_ID, user_id: object = 12345) ->
             async with get_state().generation_limiter.admit(
                 chat_id                    = chat_id,
                 user_id                    = str(user_id),
-                max_global                 = 0,
+                max_global                 = 4,
                 max_per_chat               = 1,
-                max_per_user               = 0,
-                max_calls_per_user_per_day = 0,
+                max_per_user               = 4,
+                max_calls_per_user_per_day = 200,
+                chat_wait_seconds          = 0.0,
             ):
                 return True
     except GenerationLimitExceeded:
@@ -312,17 +309,6 @@ async def test_agent_is_not_consulted_without_capability_or_explicit_address(moc
     assert await _delegate(_prepared(), _event(), mock_context, hctx) is None
 
 
-async def test_private_turns_reach_the_agent_even_without_a_forced_summon(mock_context):
-    agent = SimpleNamespace(handle_turn=AsyncMock(return_value=None))
-    _hctx(mock_context, agent, seed=False)
-    prepared = _prepared(forced=False, is_private=True, text="帮我算一下 3 的 50 次方")
-    event = _private_event(prepared.text)
-    hctx  = HandlerContext.from_event(event, mock_context)
-    assert await _delegate(prepared, event, mock_context, hctx) is None
-    agent.handle_turn.assert_awaited_once()
-    assert agent.handle_turn.await_args.args[0]["text"] == prepared.text
-
-
 async def test_private_followup_handled_by_agent_records_companion_feedback(mock_context, tmp_path):
     event     = _private_event("细说一下")
     chat_id   = event_chat_id(event)
@@ -341,9 +327,7 @@ async def test_private_followup_handled_by_agent_records_companion_feedback(mock
             chat_id, ts=said_at, day="2026-12-02", offers=[(offer_id, "FRB 论文")]
         )
 
-    reply = await _delegate(
-        _prepared(forced=False, is_private=True, text="细说一下"), event, mock_context, hctx
-    )
+    reply = await _delegate(_prepared(text="细说一下"), event, mock_context, hctx)
     assert companion.ledger(chat_id)["spoken"][0]["engaged"] is True
     assert [m.source_plugin for m in hctx.state.memory_store.get(chat_id) if m.role == "user"] == [
         "xiaoqing_agent"
@@ -462,8 +446,6 @@ async def test_failed_agent_handoff_generates_one_chat_reply(mock_context):
 
 
 async def test_quoted_message_and_downloaded_images_reach_the_agent(mock_context, tmp_path):
-    from plugins.xiaoqing_chat.media.models import RenderedMedia
-
     agent = SimpleNamespace(handle_turn=AsyncMock(return_value=None))
     media = SimpleNamespace(
         get_message=AsyncMock(
@@ -665,9 +647,11 @@ async def test_quotes_reach_the_agent_from_the_whole_archive_with_both_images(mo
             {"type": "reply", "data": {"id": "12"}},
             {"type": "text", "data": {"text": "小青，对比一下这两张"}},
         ],
+        "_xc_rendered_media_items": [
+            RenderedMedia("h1", "image", "新版公告", (), "[图片：新版公告]", cached_path=new_image)
+        ],
     }
-    with patch.object(agent_bridge, "_image_files", return_value=[str(new_image)]):
-        await _delegate(_prepared(text="小青，对比一下这两张"), event, mock_context, hctx)
+    await _delegate(_prepared(text="小青，对比一下这两张"), event, mock_context, hctx)
 
     turn = agent.handle_turn.await_args.args[0]
     assert turn["image_files"] == [str(old_image), str(new_image)]

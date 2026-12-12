@@ -33,7 +33,7 @@ class OpenLoop:
 
 
 def _bigrams(text: str) -> set[str]:
-    compact = re.sub(r"\s+", "", str(text or ""))
+    compact = re.sub(r"\s+", "", text)
     return {compact[i : i + 2] for i in range(len(compact) - 1)} or {compact}
 
 
@@ -45,7 +45,7 @@ def same_topic(left: str, right: str) -> bool:
 def mentions(reply: str, loop: OpenLoop) -> bool:
     """回复里是否真的提到了这件事（标题里至少两组相邻字出现在回复中）。"""
 
-    compact = re.sub(r"\s+", "", str(reply or ""))
+    compact = re.sub(r"\s+", "", reply)
     pairs   = _bigrams(loop.title)
     hits    = sum(1 for pair in pairs if len(pair) == 2 and pair in compact)
     return hits >= min(2, len(pairs))

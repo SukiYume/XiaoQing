@@ -13,6 +13,7 @@ from .constants import GENERIC_MEDIA_LABELS, REPLY_RATE_WINDOW_SECONDS
 from .llm.media_evidence import media_summary_label
 
 if TYPE_CHECKING:
+    from .config.config import XiaoQingChatConfig
     from .runtime_state import ChatRuntime
 
 
@@ -63,23 +64,20 @@ def record_reply_frequency(chat_id: str, runtime: ChatRuntime, state, *, forced:
 
     c = state.get_continuous_reply_count(chat_id) + 1
     state.set_continuous_reply_count(chat_id, c)
-    if runtime.cfg.continuous_reply_limit > 0 and c >= runtime.cfg.continuous_reply_limit:
-        state.set_continuous_cooldown_until(
-            chat_id, now + max(0.0, runtime.cfg.continuous_cooldown_seconds)
-        )
+    if c >= runtime.cfg.continuous_reply_limit:
+        state.set_continuous_cooldown_until(chat_id, now + runtime.cfg.continuous_cooldown_seconds)
         state.set_continuous_reply_count(chat_id, 0)
 
 
-def _min_reply_interval(cfg, *, active_topic: bool) -> float:
-    interval = float(cfg.min_reply_interval_seconds)
+def _min_reply_interval(cfg: XiaoQingChatConfig, *, active_topic: bool) -> float:
     if active_topic:
-        # 群聊中连续话题允许更快回复；别人紧接着追问时不再套用普通群聊的长间隔。
-        interval = min(interval, max(0.0, cfg.active_topic_min_reply_interval))
-    return interval
+        # 群聊中连续话题允许更快回复；别人紧接着追问时不套用普通群聊的长间隔。
+        return min(cfg.min_reply_interval_seconds, cfg.active_topic_min_reply_interval)
+    return cfg.min_reply_interval_seconds
 
 
 def _hard_limit_reason(
-    cfg, decision: ReplyGateDecision, text: str, *, is_private: bool, follow_up: bool = False
+    cfg: XiaoQingChatConfig, decision: ReplyGateDecision, text: str, *, follow_up: bool = False
 ) -> str:
     """限流、冷却和明显不该接的消息无论其他信号如何都拦下。
 
@@ -87,9 +85,7 @@ def _hard_limit_reason(
     对方答“番”，不能因为这一分钟说得多就不理；最小间隔和连续冷却照旧。
     """
 
-    if decision.min_interval_seconds > 0 and (
-        decision.seconds_since_last_reply < decision.min_interval_seconds
-    ):
+    if decision.seconds_since_last_reply < decision.min_interval_seconds:
         return "min_interval"
     if (
         not follow_up
@@ -99,7 +95,7 @@ def _hard_limit_reason(
         return "max_replies_per_minute"
     if decision.cooldown_left_seconds > 0:
         return "continuous_cooldown"
-    if not is_private and is_low_information_group_turn(text):
+    if is_low_information_group_turn(text):
         return "low_information"
     return ""
 
@@ -109,14 +105,12 @@ async def decide_reply(
     state,
     chat_id: str,
     text: str,
-    is_private: bool,
-    enable_private_brain_chat: bool,
     *,
     routine_factor: float     = 1.0,
     follows_own_reply: bool   = False,
     addressed_elsewhere: bool = False,
 ) -> bool:
-    """群聊按频率、作息及最近一次接话判定。明确呼叫通过入站召唤判断直接响应。"""
+    """没有明确叫她的群消息按频率、作息及最近一次接话判定；私聊和明确呼叫不经过这里，直接回复。"""
     cfg    = runtime.cfg
     now    = time.time()
     last   = state.get_last_reply_ts(chat_id)
@@ -135,18 +129,12 @@ async def decide_reply(
     )
     if addressed_elsewhere:
         decision = dataclasses.replace(decision, reason="addressed_elsewhere")
-    elif reason := _hard_limit_reason(
-        cfg, decision, text, is_private=is_private, follow_up=follows_own_reply
-    ):
+    elif reason := _hard_limit_reason(cfg, decision, text, follow_up=follows_own_reply):
         decision = dataclasses.replace(decision, reason=reason)
-    elif enable_private_brain_chat and is_private:
-        # 深度对话模式下跳过概率控制。
-        decision = dataclasses.replace(decision, should_reply=True, reason="private_brain_chat")
-    elif follows_own_reply and not is_private:
+    elif follows_own_reply:
         decision = dataclasses.replace(decision, should_reply=True, reason="follows_own_reply")
     else:
-        factor      = 1.0 if is_private else max(0.0, min(1.0, routine_factor))
-        probability = max(0.0, min(1.0, float(cfg.reply_probability_base))) * factor
+        probability = cfg.reply_probability_base * routine_factor
         roll        = random.random()
         decision    = dataclasses.replace(
             decision,
@@ -154,7 +142,7 @@ async def decide_reply(
             reason         = "allowed" if roll < probability else "probability",
             probability    = probability,
             roll           = roll,
-            routine_factor = factor,
+            routine_factor = routine_factor,
         )
     state.set_reply_gate_decision(chat_id, decision)
     return decision.should_reply
@@ -173,9 +161,7 @@ def _content_free_media(match: re.Match[str]) -> str:
 def is_low_information_group_turn(text: str) -> bool:
     """识别只有协议表情码、无内容媒体和标点的群消息，让群里的纯占位消息跳过回复生成。"""
 
-    value = str(text or "").strip()
-    if not value:
-        return False
+    value    = text.strip()
     stripped = _MEDIA_MARKER_RE.sub(_content_free_media, value)
     if stripped == value and _BUILTIN_TOKEN.search(value) is None:
         return False

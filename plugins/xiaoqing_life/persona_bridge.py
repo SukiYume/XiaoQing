@@ -106,7 +106,7 @@ def read_persona(config: Mapping[str, Any]) -> LifePersona:
         raise ValueError("人设卡是空的")
     for title, body in zip(["", *parts[1::2]], parts[::2], strict=True):
         tags = {tag.strip() for tag in re.findall(r"〔([^〕]*)〕", title)}
-        if tags - {"聊天", "办事", "深度对话", "心境", "作息"}:
+        if tags - {"聊天", "办事", "心境", "作息"}:
             raise ValueError(f"人设卡「{title}」含未知标记")
         title = re.sub(r"〔[^〕]*〕", "", title).strip()
         body  = body.strip()

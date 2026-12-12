@@ -13,7 +13,6 @@ from PIL import Image
 
 from core.sdk.message import PluginRequest
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
-from plugins.xiaoqing_chat import reply_generator
 from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.memory.memory import MAX_CACHED_MESSAGES_PER_CHAT
 from plugins.xiaoqing_chat.reply_payload import build_reply_payload_from_parts
@@ -349,13 +348,9 @@ async def test_idle_boundary_clears_transient_state_once_without_clearing_memory
     )
     event = {"_xc_user_recorded_local_id": "current"}
 
-    gap = await _maybe_reset_idle_conversation(event, runtime, state, chat_id=group_scope(1))
-    repeated_gap = await _maybe_reset_idle_conversation(
-        event, runtime, state, chat_id=group_scope(1)
-    )
+    for _ in range(2):
+        await _maybe_reset_idle_conversation(event, runtime, state, chat_id=group_scope(1))
 
-    assert gap == pytest.approx(3 * 86400)
-    assert repeated_gap == 0.0
     state.clear_transient_chat_state.assert_called_once_with(group_scope(1))
     memory_store.clear.assert_not_called()
     memory_store.get_recent_async.assert_awaited_once_with(group_scope(1), max_items=2)
@@ -449,7 +444,12 @@ async def test_reply_route_gets_current_image_and_retains_the_text_projection(
     event                             = chat_message_event(sample_group_event, "看这张图")
     event["_xc_effective_user_parts"] = (
         {"kind": "text", "text": "看这张图"},
-        {"kind": "image", "description": "一张蓝色的图", "file_path": str(path)},
+        {
+            "kind"       : "image",
+            "marker"     : summary,
+            "description": "一张蓝色的图",
+            "file_path"  : str(path),
+        },
     )
     event["_xc_rendered_media_items"] = [
         RenderedMedia("image-hash", "image", "一张蓝色的图", (), summary, cached_path=path)
@@ -479,11 +479,10 @@ async def test_generate_reply_draft_exposes_canonical_text_parts(mock_context, s
     "first", ["[想发内置表情：微笑]", "去这里看看 https://unknown.example/link"]
 )
 async def test_unavailable_media_or_unsourced_link_is_repaired_before_delivery(
-    mock_context, sample_group_event, monkeypatch, first
+    mock_context, sample_group_event, first
 ):
     model = ScriptedChatModel(reply=[first, "好呀"])
     scripted_chat_context(mock_context, model)
-    monkeypatch.setattr(reply_generator, "marker_media_part", lambda *args, **kwargs: None)
     event = chat_message_event(sample_group_event, "好久不见")
     draft = await draft_reply(mock_context, event, text="好久不见", forced=True)
     assert draft is not None

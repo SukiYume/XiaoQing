@@ -63,6 +63,8 @@ _INFER_PROMPT = """你是黑话/缩写解释器。只根据下面几段本群对
 请严格输出 JSON：
 {{"meaning": "", "sufficient": false, "support": []}}"""
 
+# 出现这么多次的词条才值得推断。
+_INFER_THRESHOLD = 3
 # 一个上下文窗口只是一次用法；至少两段互不重叠的用法才值得推断词义。
 _MIN_INFER_CONTEXTS = 2
 _MAX_INFER_CONTEXTS = 6
@@ -178,11 +180,10 @@ def _apply_candidate(
     key = store.key_for(term, chat_id)
     rec = db.get(key)
     if not rec:
-        rec = JargonRecord(content=term, scope_chat_id=chat_id, count=0, updated_at=now)
+        rec = JargonRecord(content=term, scope_chat_id=chat_id)
         db[key] = rec
-    rec.count          = int(rec.count or 0) + 1
-    rec.updated_at     = now
-    rec.chat_id_counts = store.bump_chat_count(rec.chat_id_counts, chat_id)
+    rec.count += 1
+    rec.updated_at = now
     context = _term_context(messages, rendered, term, bot_name=bot_name)
     if context and context not in rec.raw_content:
         rec.raw_content.append(context)
@@ -195,9 +196,8 @@ def _apply_candidate(
         # 没有原句依据的释义只是候选，等多处上下文推断再确认。
         rec.meaning = meaning[:120].strip()
     if supported:
-        rec.source = evidence[:240]
-        rec.usage  = str(item.get("usage", "") or "").strip()[:160]
-        rec.tone   = str(item.get("tone", "") or "").strip()[:60]
+        rec.usage = str(item.get("usage", "") or "").strip()[:160]
+        rec.tone  = str(item.get("tone", "") or "").strip()[:60]
     return True
 
 
@@ -207,7 +207,6 @@ async def _infer_pending_meanings(
     llm: LLMCallConfig,
     *,
     chat_id: str,
-    infer_threshold: int,
 ) -> int:
     """出现够多、且有几段互不重叠用法的未确认词条，用这些上下文让模型推断一次。
 
@@ -220,7 +219,7 @@ async def _infer_pending_meanings(
         for rec in db.values()
         if rec.scope_chat_id == chat_id
         and not rec.confirmed
-        and rec.count >= int(infer_threshold)
+        and rec.count >= _INFER_THRESHOLD
         and rec.last_inference_count < rec.count
         and len(contexts := _independent_contexts(rec)) >= _MIN_INFER_CONTEXTS
     ]
@@ -295,16 +294,10 @@ async def mine_jargon(
     messages: Sequence[StoredMessage],
     llm: LLMCallConfig,
     bot_name: str,
-    infer_threshold: int            = 3,
-    expected_generation: str | None = None,
+    expected_generation: str,
 ) -> int:
     """抽取一批黑话并返回实际变更数；AI 不可用时保持原库不变。"""
 
-    generation = (
-        await to_thread_owned(store.generation, chat_id)
-        if expected_generation is None
-        else expected_generation
-    )
     if ai_disabled(secrets):
         return 0
     dialogue = render_dialogue(messages, bot_name=bot_name)
@@ -330,12 +323,10 @@ async def mine_jargon(
         )
         for item in candidates[:12]
     )
-    changed += await _infer_pending_meanings(
-        secrets, db, llm, chat_id=chat_id, infer_threshold=infer_threshold
-    )
+    changed += await _infer_pending_meanings(secrets, db, llm, chat_id=chat_id)
 
     def commit() -> int:
-        with store.generation_guard(chat_id, generation) as current:
+        with store.generation_guard(chat_id, expected_generation) as current:
             if not current:
                 return 0
             store.save(db)

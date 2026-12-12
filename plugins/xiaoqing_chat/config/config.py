@@ -54,7 +54,6 @@ declare_route_defaults(
 )
 
 Probability = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
-UnitWeight = Annotated[float, Field(ge=-1.0, le=1.0, allow_inf_nan=False)]
 NonNegativeSeconds = Annotated[float, Field(ge=0.0, le=365 * 86400.0, allow_inf_nan=False)]
 PositiveTimeoutSeconds = Annotated[float, Field(gt=0.0, le=3600.0, allow_inf_nan=False)]
 PositiveDurationSeconds = Annotated[float, Field(gt=0.0, le=365 * 86400.0, allow_inf_nan=False)]
@@ -72,7 +71,7 @@ _NESTED_UNBOUNDED_REPEAT_RE = re.compile(
 
 
 def _validated_regex_pattern(value: str) -> str:
-    pattern = str(value or "").strip()
+    pattern = value.strip()
     if not pattern:
         raise ValueError("regex pattern must not be empty")
     if len(pattern) > _MAX_REGEX_LENGTH:
@@ -186,39 +185,11 @@ class KeywordReactionConfig(BaseModel):
 class MemoryConfig(BaseModel):
     # 回复时带上统一记忆里的群页和与这句话相关的旧事（说话人的页面总是带）。
     enable_memory_retrieval: bool = True
-    # 两条相邻消息超过这个间隔时，生成与规划只使用空档后的当前会话片段。
+    # 两条相邻消息超过这个间隔时，生成只使用空档后的当前会话片段。
     # 原始历史仍完整保留，更早的事由统一记忆按需取用。
     conversation_idle_gap_seconds: NonNegativeSeconds = 1800.0
-    # /xc 记忆 的条数；知识库的最低相关度（知识库条数是 knowledge.top_k）。
-    top_k    : int = Field(default=3, ge=1, le=100)
-    min_score: UnitWeight = 0.12
-
-
-class ReflectionConfig(BaseModel):
-    enable_expression_reflection  : bool               = False
-    require_approval_for_injection: bool               = True
-    operator_user_id              : int | str          = 0
-    operator_group_id             : int | str          = 0
-    min_interval_seconds          : NonNegativeSeconds = 3600.0
-    max_pending                   : int = Field(default=10, ge=1, le=1000)
-    ask_per_check                 : int = Field(default=1, ge=1, le=100)
-    session_timeout_seconds       : PositiveDurationSeconds = 7200.0
-    resend_interval_seconds       : PositiveDurationSeconds = 1800.0
-    session_cooldown_seconds      : NonNegativeSeconds      = 3600.0
-
-
-class BrainChatConfig(BaseModel):
-    """深度对话模式配置 - 更智能、更深入的对话体验"""
-
-    enable_private_brain_chat: bool = False
-    # 深度对话思考级别 (0-3)
-    brain_think_level: int = Field(default=2, ge=0, le=3)
-    # 深度对话最大上下文
-    brain_max_context_size: int = Field(default=30, ge=1, le=200)
-    # 深度对话提示词前缀 (显示在对话开始)
-    brain_mode_indicator: str = "🧠 深度对话模式"
-    # 是否在回复中显示模式标识
-    show_mode_indicator: bool = False
+    # /xc 记忆 的条数。
+    top_k: int = Field(default=3, ge=1, le=100)
 
 
 class ExpressionConfig(BaseModel):
@@ -228,16 +199,9 @@ class ExpressionConfig(BaseModel):
     max_store                 : int = Field(default=200, ge=1, le=10_000)
 
 
-class KnowledgeConfig(BaseModel):
-    enable_knowledge: bool = False
-    files           : list[str] = Field(default_factory=list, max_length=100)
-    top_k           : int = Field(default=3, ge=1, le=100)
-
-
 class MediaConfig(BaseModel):
-    enable_inbound_media_context: bool         = True
-    enable_auto_collect_inbound_emoji: bool    = True
-    emoji_auto_collect_requires_approval: bool = False
+    enable_inbound_media_context: bool      = True
+    enable_auto_collect_inbound_emoji: bool = True
     emoji_auto_collect_max_entries: int = Field(default=200, ge=1, le=10_000)
     emoji_auto_collect_similarity_threshold: int = Field(default=4, ge=0, le=64)
     max_media_per_message: int = Field(default=1, ge=1, le=20)
@@ -301,7 +265,7 @@ class ProactiveConfig(BaseModel):
     # 群里超过这么久没人说话就不去打扰（不把死群拉起来）。
     max_group_dormant_hours: float = Field(default=12.0, gt=0.0, le=720.0, allow_inf_nan=False)
     min_interval_hours     : float = Field(default=4.0, ge=0.0, le=720.0, allow_inf_nan=False)
-    # 起草后没发出去（模型选择不说或自检拦下）时，这段时间内不再尝试。
+    # 起草后没发出去（模型选择不说，或发前确认没通过）时，这段时间内不再尝试。
     retry_after_skip_minutes: float = Field(default=120.0, ge=0.0, le=10080.0, allow_inf_nan=False)
     max_per_group_per_day   : int = Field(default=2, ge=0, le=50)
     active_hours_start      : str = "09:00"
@@ -318,7 +282,7 @@ class ProactiveConfig(BaseModel):
     @field_validator("active_hours_start", "active_hours_end")
     @classmethod
     def _validate_clock(cls, value: str) -> str:
-        text  = str(value or "").strip()
+        text  = value.strip()
         match = re.fullmatch(r"(\d{1,2}):(\d{2})", text)
         hours, minutes = (int(match.group(1)), int(match.group(2))) if match else (-1, -1)
         if not match or hours > 24 or minutes > 59 or (hours == 24 and minutes):
@@ -369,7 +333,6 @@ class XiaoQingChatConfig(BaseModel):
                     "max_tokens",
                 },
                 "reply_check": {"timeout_seconds", "max_tokens"},
-                "brain_chat" : {"brain_temperature"},
                 "media"      : {
                     "vision_timeout_seconds",
                     "vision_max_retry",
@@ -388,7 +351,6 @@ class XiaoQingChatConfig(BaseModel):
 
     enable_smalltalk                     : bool               = True
     reply_probability_base               : Probability        = 0.55
-    active_topic_reply_probability       : Probability        = 0.72
     min_reply_interval_seconds           : NonNegativeSeconds = 12.0
     active_topic_min_reply_interval      : NonNegativeSeconds = 3.0
     max_replies_per_minute               : int = Field(default=6, ge=0, le=600)
@@ -412,10 +374,7 @@ class XiaoQingChatConfig(BaseModel):
     personality     : PersonalityConfig = Field(default_factory=PersonalityConfig)
     keyword_reaction: KeywordReactionConfig = Field(default_factory=KeywordReactionConfig)
     memory          : MemoryConfig = Field(default_factory=MemoryConfig)
-    reflection      : ReflectionConfig = Field(default_factory=ReflectionConfig)
-    brain_chat      : BrainChatConfig = Field(default_factory=BrainChatConfig)
     expression      : ExpressionConfig = Field(default_factory=ExpressionConfig)
-    knowledge       : KnowledgeConfig = Field(default_factory=KnowledgeConfig)
     media           : MediaConfig = Field(default_factory=MediaConfig)
     postprocess     : ResponsePostProcessConfig = Field(default_factory=ResponsePostProcessConfig)
     humanize        : HumanizeConfig = Field(default_factory=HumanizeConfig)
@@ -473,20 +432,18 @@ def behavior_config_path(plugin_dir: Path) -> Path:
 
 
 def load_xiaoqing_chat_config(
-    *, context_config: Mapping[str, Any] | None, plugin_dir: Path
+    *, context_config: Mapping[str, Any], plugin_dir: Path
 ) -> XiaoQingChatConfig:
     """合并插件自带的行为文件和部署配置，再读入配置指向的人设卡。
 
     仓库里的行为文件是默认值；部署配置 ``config.plugins.xiaoqing_chat`` 里写了的字段覆盖它
-    （逐层合并），所以只属于这一部署的值（谁收复盘推送、主动开口的目标群）都写在私有配置里。
+    （逐层合并），所以只属于这一部署的值（主动开口的目标群等）都写在私有配置里。
     """
 
-    deployment: Mapping[str, Any] = {}
-    if isinstance(context_config, Mapping):
-        plugins       = context_config.get("plugins", {})
-        plugin_config = plugins.get("xiaoqing_chat", {}) if isinstance(plugins, Mapping) else {}
-        if isinstance(plugin_config, Mapping):
-            deployment = plugin_config
+    plugins    = context_config.get("plugins", {})
+    deployment = plugins.get("xiaoqing_chat", {}) if isinstance(plugins, Mapping) else {}
+    if not isinstance(deployment, Mapping):
+        deployment = {}
 
     data: dict[str, Any] = {}
     behavior_path        = behavior_config_path(plugin_dir)
@@ -497,21 +454,19 @@ def load_xiaoqing_chat_config(
         data = dict(behavior)
     data = _merge_config_mappings(data, deployment)
 
-    personality  = dict(data.get("personality") or {})
-    persona_file = str(
-        personality.get("persona_file") or (context_config or {}).get("persona_file") or ""
-    )
+    personality = dict(data.get("personality") or {})
+    persona_file = str(personality.get("persona_file") or context_config.get("persona_file") or "")
     personality["persona_file"] = persona_file
-    personality["card"]         = load_persona_card(persona_card_path(plugin_dir, persona_file))
-    data["personality"]         = personality
-    cfg: XiaoQingChatConfig     = XiaoQingChatConfig.model_validate(data)
+    personality["card"] = load_persona_card(persona_card_path(plugin_dir, persona_file))
+    data["personality"] = personality
+    cfg: XiaoQingChatConfig = XiaoQingChatConfig.model_validate(data)
     # 模型路由从部署配置读取，防止插件行为文件覆盖已选的提供方。
     plugin_ai = deployment.get("ai")
     routes    = plugin_ai.get("routes", {}) if isinstance(plugin_ai, Mapping) else {}
     for name in routes:
         if name not in cfg._llm_configs:
             continue
-        route                  = resolve_route_config(context_config or {}, "xiaoqing_chat", name)
+        route                  = resolve_route_config(context_config, "xiaoqing_chat", name)
         defaults               = LLMCallConfig()
         cfg._llm_configs[name] = LLMCallConfig(
             timeout_seconds=route.timeout_seconds,

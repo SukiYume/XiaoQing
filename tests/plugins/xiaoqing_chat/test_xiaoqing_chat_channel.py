@@ -54,8 +54,7 @@ def _admin_private(context, channel: ScriptedChannel | None = None) -> None:
 async def _channel(context, args: str, *mentions: int) -> list[dict[str, Any]]:
     """管理员在私聊里发 ``/channel <args>``；``mentions`` 是命令里 ``[CQ:at,qq=…]`` 拆出的 @ 段。"""
 
-    context.platform = "channel"
-    message          = [{"type": "mention", "data": {"user_id": str(qq)}} for qq in mentions]
+    message = [{"type": "mention", "data": {"user_id": str(qq)}} for qq in mentions]
     message.append({"type": "text", "data": {"text": f"/channel {args}"}})
     event = {
         "post_type"   : "message",

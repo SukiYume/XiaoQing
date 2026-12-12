@@ -1,4 +1,4 @@
-"""构建、生成并审查一轮小青回复候选。"""
+"""生成一轮小青回复候选，并在本地核对依据。"""
 
 from __future__ import annotations
 
@@ -6,18 +6,11 @@ import logging
 import re
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from core.sdk.ai import ImageEvidence, load_image_evidence
 from core.shared.log import LogEvent
-
-from .llm.postprocess import join_reply
-from .media.marker_resolver import ResolvedMarker, marker_media_part
-from .message_parts import build_text_message_parts, is_media_part, merge_reply_media_parts
-
-if TYPE_CHECKING:
-    from .runtime_state import ChatRuntime
 
 from .chat_event import event_sender_name
 from .constants import MISSING_EVIDENCE_REPLY
@@ -25,21 +18,31 @@ from .llm.communication_constraints import mentions_length, requested_char_count
 from .llm.decorations import strip_junk_tail, tame_decorations
 from .llm.gateway import chat_completions_with_profile
 from .llm.media_evidence import event_has_current_image, media_part_is_readable
-from .llm.postprocess import check_reply, process_llm_response
+from .llm.postprocess import check_reply, join_reply, process_llm_response
 from .llm.prompt_builder import ChatMessage, build_earlier_context_block, build_prompt_messages
 from .media.marker_resolver import (
     COMMON_BUILTIN_STICKER_LABELS,
+    ResolvedMarker,
+    marker_media_part,
     parse_marker,
     resolve_marker,
     strip_marker,
     strip_outbound_marker_residue,
 )
 from .media.stickers import supports_builtin
-from .memory.memory import StoredMessage, is_conversation_reply
-from .message_parts import normalize_message_parts, render_stored_message
+from .memory.memory import is_conversation_reply
+from .message_parts import (
+    build_text_message_parts,
+    merge_reply_media_parts,
+    normalize_message_parts,
+    render_stored_message,
+)
 from .reply_plan import ReplyGenerationPlan, prepare_reply_generation, with_requested_length_room
 from .runtime_state import reply_is_stale
 from .store_base import session_is_current
+
+if TYPE_CHECKING:
+    from .runtime_state import ChatRuntime
 
 log = logging.getLogger(__name__)
 
@@ -56,12 +59,6 @@ def append_timing(timings: dict[str, Any], key: str, value: Any) -> None:
     """逐次记录：按 1、2、3… 编号存进子字典，每一次都能单独看到。"""
     bucket                       = timings.setdefault(key, {})
     bucket[str(len(bucket) + 1)] = value
-
-
-def _allows_clause_bubbles(text: str) -> bool:
-    """对方提到了几句话或多少字时按原句分段，分句气泡会让句数和篇幅看起来不对。"""
-
-    return not mentions_length(text)
 
 
 # 对方要的篇幅到这个字数，要的就是一篇成品。
@@ -83,39 +80,22 @@ def _split_reply_text(plan: ReplyGenerationPlan, text: str) -> list[str]:
         plan.runtime.cfg.postprocess,
         bot_name        = plan.bot_name,
         enable_splitter = not _wants_whole_document(plan.text),
-        clause_split    = _allows_clause_bubbles(plan.text),
+        # 对方提到了几句话或多少字时按原句分段，分句气泡会让句数和篇幅看起来不对。
+        clause_split=not mentions_length(plan.text),
     )
 
 
 def _needs_reasoning_route(text: str) -> bool:
     """数值、单位和科学关系优先交给推理模型，普通闲聊继续使用低延迟 route。"""
 
-    return _REASONING_TURN_RE.search(str(text or "")) is not None
+    return _REASONING_TURN_RE.search(text) is not None
 
 
 def _is_turn_stale(chat_id: str, event: dict[str, Any]) -> bool:
-    """回复目标超出历史保留范围时提前结束生成与审查；消息语义在投递前复核。"""
+    """回复目标超出历史保留范围时提前结束生成；消息语义在投递前复核。"""
 
-    local_id = str(event.get("_xc_user_recorded_local_id") or "").strip()
-    if not local_id:
-        return False
-    return reply_is_stale(chat_id, local_id)
-
-
-# 提示词审计日志与生成
-
-
-def _log_prompt_audit_metadata(messages: list[ChatMessage]) -> None:
-    """调试级：每条提示词消息只记角色、长度和指纹，不写入提示词正文。"""
-
-    if not log.isEnabledFor(logging.DEBUG):
-        return
-    for index, message in enumerate(messages):
-        role = (
-            message.role if message.role in {"system", "user", "assistant", "tool"} else "unknown"
-        )
-        content = message.content if isinstance(message.content, str) else ""
-        log.debug(LogEvent("reply.prompt", role=role, role_index=index, content=content))
+    local_id: str = event.get("_xc_user_recorded_local_id", "")
+    return bool(local_id) and reply_is_stale(chat_id, local_id)
 
 
 # 上下文准备与单次候选请求
@@ -124,10 +104,9 @@ def _log_prompt_audit_metadata(messages: list[ChatMessage]) -> None:
 def _strip_sender_vocative(text: str, sender: str) -> str:
     """回复本来就接着对方的话，句首再喊一次对方名字显得生硬；只去掉明确的称呼。"""
 
-    name = str(sender or "").strip()
-    if len(name) < 2:
+    if len(sender) < 2:
         return text
-    stripped = re.sub(rf"^\s*{re.escape(name)}\s*[，,、:：]\s*", "", text, count=1)
+    stripped = re.sub(rf"^\s*{re.escape(sender)}\s*[，,、:：]\s*", "", text, count=1)
     return stripped if stripped.strip() else text
 
 
@@ -140,25 +119,20 @@ def _recent_reply_texts(plan: ReplyGenerationPlan) -> list[str]:
 
 
 def _load_attempt_memory(plan: ReplyGenerationPlan) -> str:
-    """这一轮交给生成的低信任参考：知识库、复盘策略、说话人页面、群页和相关旧事。"""
+    """这一轮交给生成的低信任参考：说话人页面、群页和相关旧事。"""
 
-    parts = (plan.knowledge_block.strip(), plan.profile_block.strip(), plan.memory_block.strip())
-    block = "\n\n".join(part for part in parts if part)
+    block = "\n\n".join(part for part in (plan.profile_block, plan.memory_block) if part)
     return block + "\n" if block else ""
 
 
 def _build_attempt_messages(
-    plan: ReplyGenerationPlan,
-    attempt: ReplyAttemptState,
-    trimmed_history: Sequence[StoredMessage],
-    memory_block: str,
+    plan: ReplyGenerationPlan, attempt: ReplyAttemptState, memory_block: str
 ) -> list[dict[str, str]]:
     messages = build_prompt_messages(
         is_private=plan.is_private,
         bot_name=plan.bot_name,
         sender_name=event_sender_name(plan.event),
-        think_level=plan.think_level,
-        history=trimmed_history,
+        history=plan.history,
         current_text=plan.text,
         personality=plan.runtime.cfg.personality,
         keyword_rules=plan.keyword_rules,
@@ -169,9 +143,6 @@ def _build_attempt_messages(
         expression_habits_block=plan.expression_block,
         jargon_explanation=plan.jargon_explanation,
         tool_info_block=plan.tool_info_block,
-        persona_facts=plan.effective_identity,
-        persona_style=plan.effective_style,
-        turn_note=plan.turn_note,
         state_override=plan.state_text,
         request_id=plan.request_id,
         earlier_context=build_earlier_context_block(plan.earlier_history, bot_name=plan.bot_name),
@@ -182,8 +153,14 @@ def _build_attempt_messages(
     )
     if attempt.extra_check_hint:
         messages.append(ChatMessage(role="user", content=attempt.extra_check_hint))
-    _log_prompt_audit_metadata(messages)
-    plan.state.inc_stats(plan.chat_id, "calls")
+    # 调试级：每条提示词消息只记角色、长度和指纹，不写入提示词正文。
+    if log.isEnabledFor(logging.DEBUG):
+        for index, message in enumerate(messages):
+            log.debug(
+                LogEvent(
+                    "reply.prompt", role=message.role, role_index=index, content=message.content
+                )
+            )
     return [{"role": message.role, "content": message.content} for message in messages]
 
 
@@ -210,8 +187,6 @@ async def _request_reply_candidate(
     foreground      = plan.foreground
     request_secrets = plan.secrets
     route_name      = str(plan.secrets.get("_route") or "chat")
-    # 计划里的输出预算会为明确要求的长文放宽（见 reply_plan），不低于配置值。
-    request_max_tokens = foreground.max_tokens
     if (
         plan.secrets.get("_ai") is not None
         and not plan.secrets.get("_pinned_model")
@@ -222,7 +197,6 @@ async def _request_reply_candidate(
         request_secrets["_pinned_model"] = None
         route_name = "reasoning"
         foreground = with_requested_length_room(plan.runtime.cfg.llm_config("reasoning"), plan.text)
-        request_max_tokens = foreground.max_tokens
     log.info(
         LogEvent(
             "reply.llm.start",
@@ -232,7 +206,7 @@ async def _request_reply_candidate(
             messages   = len(payload_messages),
             timeout_s  = foreground.timeout_seconds,
             max_retry  = foreground.max_retry,
-            max_tokens = request_max_tokens,
+            max_tokens = foreground.max_tokens,
         )
     )
     started_at = time.monotonic()
@@ -247,11 +221,8 @@ async def _request_reply_candidate(
     raw, used_profile = await chat_completions_with_profile(
         secrets        = request_secrets,
         messages       = payload_messages,
-        temperature    = foreground.temperature,
-        top_p          = foreground.top_p,
-        max_tokens     = request_max_tokens,
         adapt_messages = adapt_messages,
-        **foreground.request_controls(),
+        **foreground.as_kwargs(),
     )
     attempt.images_seen = adapt_messages.mode if adapt_messages is not None else ""
     raw                 = _strip_sender_vocative(raw, event_sender_name(plan.event))
@@ -272,15 +243,13 @@ async def _request_reply_candidate(
             chat_id      = plan.chat_id,
             elapsed_s    = round(time.monotonic() - started_at, 3),
             used_profile = used_profile,
-            raw_chars    = len(raw or ""),
+            raw_chars    = len(raw),
         )
     )
     return raw
 
 
-def _link_sources(
-    plan: ReplyGenerationPlan, trimmed_history: Sequence[StoredMessage], memory_block: str
-) -> list[str]:
+def _link_sources(plan: ReplyGenerationPlan, memory_block: str) -> list[str]:
     """她能转述的网址和邮箱出自哪里：别人发的消息和插件通知、读图结果、生活记录、工具信息和记忆。
 
     她自己之前的聊天回复不算：上一条凭空带出的链接不能给下一条当依据。
@@ -288,7 +257,7 @@ def _link_sources(
 
     said = [
         render_stored_message(message)
-        for message in trimmed_history
+        for message in (*plan.earlier_history, *plan.history)
         if not is_conversation_reply(message)
     ]
     return [
@@ -296,16 +265,14 @@ def _link_sources(
         plan.text,
         plan.life_block,
         plan.tool_info_block,
-        plan.effective_identity,
+        plan.runtime.cfg.personality.card.facts(plan.bot_name),
         plan.open_loop_block,
         plan.jargon_explanation,
         memory_block,
     ]
 
 
-async def _resolve_candidate_draft(
-    plan: ReplyGenerationPlan, raw: str, trimmed_history: Sequence[StoredMessage]
-) -> ReplyDraft | None:
+async def _resolve_candidate_draft(plan: ReplyGenerationPlan, raw: str) -> ReplyDraft | None:
     parsed                                 = parse_marker(raw)
     resolved_marker: ResolvedMarker | None = None
     marker_text                            = strip_outbound_marker_residue(
@@ -317,14 +284,13 @@ async def _resolve_candidate_draft(
                 parsed,
                 context     = plan.context,
                 runtime     = plan.runtime,
-                history     = trimmed_history,
+                history     = plan.history,
                 chat_id     = plan.chat_id,
                 media_store = plan.state.media_store,
             )
         except Exception as exc:
             log.warning(LogEvent("reply.marker.miss", chat_id=plan.chat_id, error=exc))
-    parts = _split_reply_text(plan, marker_text)
-    draft = build_reply_draft(parts)
+    draft = build_reply_draft(_split_reply_text(plan, marker_text))
     return attach_reply_media_marker(draft, context=plan.context, resolved_marker=resolved_marker)
 
 
@@ -336,25 +302,21 @@ async def generate_reply_draft(
     runtime: ChatRuntime,
     state: Any,
     forced: bool,
-    bot_name: str                  = "",
-    secrets: dict[str, Any] | None = None,
-    turn_note: str                 = "",
-    state_text: str                = "",
-    is_brain_chat: bool            = False,
-    timings: dict[str, Any] | None = None,
+    bot_name: str,
+    secrets: dict[str, Any],
+    state_text: str,
+    timings: dict[str, Any],
 ) -> ReplyDraft | None:
     plan = await prepare_reply_generation(
-        text          = text,
-        event         = event,
-        context       = context,
-        runtime       = runtime,
-        state         = state,
-        forced        = forced,
-        bot_name      = bot_name,
-        secrets       = secrets,
-        turn_note     = turn_note,
-        state_text    = state_text,
-        is_brain_chat = is_brain_chat,
+        text       = text,
+        event      = event,
+        context    = context,
+        runtime    = runtime,
+        state      = state,
+        forced     = forced,
+        bot_name   = bot_name,
+        secrets    = secrets,
+        state_text = state_text,
     )
     if plan is None:
         return None
@@ -364,13 +326,12 @@ async def generate_reply_draft(
             context.data_dir, plan.chat_id, event.get("_xc_session_generation")
         ) or _is_turn_stale(plan.chat_id, event)
 
-    attempt = ReplyAttemptState(timings={} if timings is None else timings)
+    attempt = ReplyAttemptState(timings)
     if stale():
         return None
     attempt.images = await _turn_images(plan)
-    history = plan.history[-plan.max_context_size :] if plan.max_context_size > 0 else []
     memory = _load_attempt_memory(plan)
-    sources = _link_sources(plan, [*plan.earlier_history, *history], memory)
+    sources = _link_sources(plan, memory)
     media = normalize_message_parts(plan.event.get("_xc_effective_user_parts"))
     readable = [str(part.get("description", "")) for part in media if media_part_is_readable(part)]
     sources.extend(readable)
@@ -392,13 +353,13 @@ async def generate_reply_draft(
     for generation in range(2):
         if stale():
             return None
-        messages = _build_attempt_messages(plan, attempt, history, memory)
+        messages = _build_attempt_messages(plan, attempt, memory)
         started  = time.monotonic()
         raw      = await _request_reply_candidate(plan, messages, attempt)
         append_timing(attempt.timings, "gen_s", round(time.monotonic() - started, 3))
         if raw is None or stale():
             return None
-        draft = await _resolve_candidate_draft(plan, raw, history)
+        draft = await _resolve_candidate_draft(plan, raw)
         if stale():
             return None
         reason = "请给出可以直接发送的内容。"
@@ -426,10 +387,6 @@ async def generate_reply_draft(
     return None
 
 
-if TYPE_CHECKING:
-    from core.sdk.ai import ImageEvidence
-
-
 @dataclass(frozen=True)
 class ReplyDraft:
     """规范化后的文字和实际可发送的媒体。"""
@@ -440,46 +397,35 @@ class ReplyDraft:
     media_marker: ResolvedMarker | None = None
 
 
-def _normalize_reply_text_parts(values: Any) -> tuple[str, ...]:
-    if not isinstance(values, (list, tuple)):
-        return ()
-    return tuple(item.strip() for item in values if isinstance(item, str) and item.strip())
-
-
-def build_reply_draft(text_parts: Any) -> ReplyDraft | None:
-    normalized_text_parts = _normalize_reply_text_parts(text_parts)
-    reply_text            = join_reply(normalized_text_parts)
+def build_reply_draft(text_parts: Sequence[str]) -> ReplyDraft | None:
+    normalized = tuple(item.strip() for item in text_parts if item.strip())
+    reply_text = join_reply(normalized)
     if not reply_text:
         return None
     return ReplyDraft(
-        text       = reply_text,
-        text_parts = normalized_text_parts,
-        parts      = build_text_message_parts(reply_text),
+        text=reply_text, text_parts=normalized, parts=build_text_message_parts(reply_text)
     )
 
 
 def attach_reply_media_marker(
-    draft: ReplyDraft | None, *, context: Any, resolved_marker: ResolvedMarker | None = None
+    draft: ReplyDraft | None, *, context: Any, resolved_marker: ResolvedMarker | None
 ) -> ReplyDraft | None:
     if resolved_marker is None:
         return draft
     media_part = marker_media_part(context, resolved_marker)
     if media_part is None:
         return draft
-    parts = merge_reply_media_parts(draft.parts if draft else (), (media_part,))
-    if not any(is_media_part(part) for part in parts):
-        return draft
     return ReplyDraft(
         text         = draft.text if draft else resolved_marker.marker,
         text_parts   = draft.text_parts if draft else (),
-        parts        = parts,
+        parts        = merge_reply_media_parts(draft.parts if draft else (), (media_part,)),
         media_marker = resolved_marker,
     )
 
 
 @dataclass
 class ReplyAttemptState:
-    timings         : dict[str, Any] = field(default_factory=dict)
+    timings         : dict[str, Any]
     extra_check_hint: str                  = ""
     images          : ImageEvidence | None = None
     images_seen     : str                  = ""

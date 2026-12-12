@@ -77,17 +77,15 @@ def _reply_context(tmp_path: Path, life: Life) -> SimpleNamespace:
 async def _reply(context: Any, text: str, *, forced: bool, private: bool = False) -> None:
     event = {"user_id": 7, "sender": {"name": "阿梨"}, **({} if private else {"group_id": 1})}
     await prepare_reply_generation(
-        text          = text,
-        event         = event,
-        context       = context,
-        runtime       = load_runtime(context),
-        state         = bound_state(context),
-        forced        = forced,
-        bot_name      = "小青",
-        secrets       = {"model": "m"},
-        turn_note     = "",
-        state_text    = "",
-        is_brain_chat = False,
+        text       = text,
+        event      = event,
+        context    = context,
+        runtime    = load_runtime(context),
+        state      = bound_state(context),
+        forced     = forced,
+        bot_name   = "小青",
+        secrets    = {"model": "m"},
+        state_text = "",
     )
 
 
@@ -236,13 +234,10 @@ async def test_a_shared_video_stays_with_her_own_life_instead_of_the_agent(mock_
     event    = {"post_type": "message", "group_id": 67890, "user_id": 1, "message": []}
     hctx     = HandlerContext.from_event(event, mock_context)
     prepared = PreparedSmalltalkTurn(
-        text              = ASK,
-        mentioned         = True,
-        is_private        = False,
-        forced            = True,
-        force_reason      = "mentioned",
-        brain_chat_active = False,
-        mood_text         = "",
+        text         = ASK,
+        forced       = True,
+        force_reason = "mentioned",
+        mood_text    = "",
     )
     chatted: list[Any] = []
 

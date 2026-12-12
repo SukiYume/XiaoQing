@@ -1,4 +1,4 @@
-"""单轮投递：拟人化延迟、分批外发，并只在投递确认后提交记忆、规划与行动状态。"""
+"""单轮投递：拟人化延迟、分批外发，并只在投递确认后提交聊天记录和后续任务。"""
 
 from __future__ import annotations
 
@@ -6,30 +6,22 @@ import asyncio
 import logging
 import random
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from core.sdk.delivery import DeliveryReceipt, DeliverySegments, send_with_receipt
-from core.sdk.plugin_base import build_action, segments
+from core.sdk.plugin_base import build_action
 from core.sdk.public_errors import log_public_error
 from core.shared.log import LogEvent
 
-from .chat_event import COMMAND_FORCED_EVENT_KEY
 from .chat_runtime import chat_lock, configured_bot_name
-from .follow_ups import carry_attention, carry_text, sender_has_follow_up
+from .follow_ups import carry_turn, yields_to_follow_up
 from .frequency_control import record_reply_frequency
 from .media.stickers import supports_builtin
-from .message_parts import build_text_message_parts, is_media_part, normalize_message_parts
-from .persona import maybe_add_mode_indicator
+from .message_parts import build_text_message_parts, is_media_part
 from .post_reply_tasks import spawn_post_reply_tasks
-from .reply_media import (
-    display_reply_text,
-    mark_reply_media_used,
-    prefix_reply_parts,
-    reply_send_prefix,
-    sync_message_parts_to_registry,
-)
+from .reply_media import mark_reply_media_used, sync_message_parts_to_registry
 from .reply_payload import GeneratedSmalltalkTurn, ReplyPayload, build_reply_payload_from_parts
 from .runtime_state import (
     DIRECT_REPLY_RECENT_MESSAGES,
@@ -51,63 +43,36 @@ log = logging.getLogger(__name__)
 
 
 def _jittered(value: float, ratio: float) -> float:
-    if ratio <= 0:
-        return value
-    factor = 1.0 + random.uniform(-ratio, ratio)
-    return max(0.0, value * factor)
+    return value * (1.0 + random.uniform(-ratio, ratio))
 
 
 def _compute_typing_delay(
-    runtime: ChatRuntime, *, input_text: str, output_text: str, factor: float = 1.0
+    runtime: ChatRuntime, *, input_text: str, output_text: str, factor: float
 ) -> float:
     """读消息 + 打字的总延迟，单位秒。返回 0 表示禁用。
 
     ``factor`` 来自作息：上课或睡觉时整体放慢，封顶也随之放宽。
     """
     cfg = runtime.cfg.humanize
-    if not bool(cfg.enable_typing_delay):
+    if not cfg.enable_typing_delay:
         return 0.0
-    read_base = float(cfg.read_base_seconds)
-    read_per  = float(cfg.read_per_char_seconds)
-    type_per  = float(cfg.type_per_char_seconds)
-    jitter    = float(cfg.jitter_ratio)
-    cap       = float(cfg.max_total_delay_seconds)
-    in_len    = len(str(input_text or ""))
-    out_len   = len(str(output_text or ""))
-    scale     = max(1.0, float(factor))
-    raw       = ((read_base + read_per * in_len) + (type_per * out_len)) * scale
-    raw       = _jittered(raw, jitter)
-    if cap > 0:
-        raw = min(raw, cap * scale)
-    return max(0.0, raw)
+    read   = cfg.read_base_seconds + cfg.read_per_char_seconds * len(input_text)
+    typing = cfg.type_per_char_seconds * len(output_text)
+    delay  = _jittered((read + typing) * factor, cfg.jitter_ratio)
+    return min(delay, cfg.max_total_delay_seconds * factor)
 
 
 def _compute_interbubble_delay(runtime: ChatRuntime) -> float:
     cfg = runtime.cfg.humanize
-    if not bool(cfg.enable_typing_delay):
+    if not cfg.enable_typing_delay:
         return 0.0
-    lo = max(0.0, float(cfg.interbubble_min_seconds))
-    hi = max(lo, float(cfg.interbubble_max_seconds))
-    if hi <= 0:
-        return 0.0
-    return random.uniform(lo, hi)
+    return random.uniform(cfg.interbubble_min_seconds, cfg.interbubble_max_seconds)
 
 
-def _batch_text_length(batch: Any) -> int:
-    """估算一批 segment 的文本字符数，用于 inter-bubble 节奏。"""
-    if isinstance(batch, dict):
-        batch = [batch]
-    total = 0
-    if not isinstance(batch, (list, tuple)):
-        return 0
-    for seg in batch:
-        if not isinstance(seg, dict):
-            continue
-        data = seg.get("data") or {}
-        text = data.get("text")
-        if isinstance(text, str):
-            total += len(text)
-    return total
+def _batch_text_length(batch: list[dict[str, Any]]) -> int:
+    """一个气泡里的文本字符数，用于气泡之间的节奏。"""
+
+    return sum(len(segment["data"]["text"]) for segment in batch if segment["type"] == "text")
 
 
 @dataclass
@@ -120,6 +85,8 @@ class _SmalltalkFinalization:
     context   : Any
     hctx      : HandlerContext
     started_at: float
+    # 出站气泡和展示文本，过了提交前的核对才构造。
+    payload: ReplyPayload = field(init=False)
 
 
 async def record_bot_reply(
@@ -130,9 +97,9 @@ async def record_bot_reply(
     bot_name: str,
     *,
     forced: bool,
-    route: str                                                      = "",
-    parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None = None,
-    message_ids: tuple[Any, ...]                                    = (),
+    parts: Sequence[dict[str, Any]],
+    message_ids: tuple[Any, ...],
+    route: str = "",
 ) -> list[Any]:
     """将助手回复写入聊天记录，并返回最新历史快照。
 
@@ -191,31 +158,6 @@ def spoken_line_receipt(
     return receipt
 
 
-def _build_reply_payload(
-    runtime,
-    generated: GeneratedSmalltalkTurn,
-    *,
-    brain_chat_active: bool,
-    context: Any,
-    display_parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None,
-) -> ReplyPayload | None:
-    normalized_display_parts = normalize_message_parts(display_parts)
-    if not supports_builtin(context):
-        normalized_display_parts = tuple(
-            part for part in normalized_display_parts if part.get("kind") != "builtin_sticker"
-        )
-    if not generated.reply and not normalized_display_parts:
-        return None
-
-    reply_for_send = (
-        maybe_add_mode_indicator(generated.reply, runtime) if brain_chat_active else generated.reply
-    )
-    send_parts = prefix_reply_parts(
-        normalized_display_parts, reply_send_prefix(generated.reply, reply_for_send)
-    )
-    return build_reply_payload_from_parts(send_parts, display_parts=normalized_display_parts)
-
-
 def _drop_stale_generated_turn(finalization: _SmalltalkFinalization, *, phase: str) -> bool:
     """检查会话重置、目标消息丢失和距离上限。"""
 
@@ -248,11 +190,9 @@ def _yield_to_follow_up(finalization: _SmalltalkFinalization, *, phase: str) -> 
     """生成期间对方又发来了消息：这条回复不发，让排在后面的那一轮看着完整的几条一起回。"""
 
     event = finalization.event
-    if event.get(COMMAND_FORCED_EVENT_KEY) or not sender_has_follow_up(event, finalization.context):
+    if not yields_to_follow_up(event, finalization.context):
         return False
-    if finalization.prepared.forced:
-        carry_attention(event)
-    carry_text(event, finalization.prepared.text)
+    carry_turn(event, finalization.prepared.text, addressed=finalization.prepared.forced)
     log.info(
         LogEvent(
             "smalltalk.stale.drop",
@@ -287,49 +227,12 @@ def _quote_far_target(finalization: _SmalltalkFinalization, batches: list[Any]) 
     batches[0] = [{"type": "reply", "data": {"id": str(message_id)}}, *batches[0]]
 
 
-def _prepare_smalltalk_reply_output(finalization: _SmalltalkFinalization):
-    """提交前构造展示输出并同步媒体引用。"""
-
-    generated   = finalization.generated
-    reply_parts = sync_message_parts_to_registry(
-        finalization.hctx.state,
-        generated.reply_parts if generated.reply else (),
-        context = finalization.context,
-        runtime = finalization.hctx.runtime,
-    )
-    generated.reply_parts   = reply_parts
-    generated.reply_payload = (
-        _build_reply_payload(
-            finalization.hctx.runtime,
-            generated,
-            context           = finalization.context,
-            brain_chat_active = finalization.prepared.brain_chat_active,
-            display_parts     = reply_parts,
-        )
-        if generated.reply
-        else None
-    )
-    return reply_parts
-
-
-def _smalltalk_outbound_batches(finalization: _SmalltalkFinalization) -> list[Any]:
-    generated        = finalization.generated
-    outbound_batches = (
-        generated.reply_payload.outbound_batches
-        if generated.reply_payload is not None
-        else segments(generated.reply)
-    )
-    if outbound_batches and isinstance(outbound_batches[0], dict):
-        outbound_batches = [outbound_batches]
-    return list(outbound_batches or [])
-
-
 async def _commit_smalltalk_delivery(
     finalization: _SmalltalkFinalization,
-    reply_parts,
-    message_ids: tuple[Any, ...] = (),
+    reply_parts: Sequence[dict[str, Any]],
+    message_ids: tuple[Any, ...],
     *,
-    complete: bool = True,
+    complete: bool,
 ) -> None:
     """按已送达或结果未知的范围提交内部状态与消息 ID。"""
 
@@ -370,8 +273,8 @@ async def _commit_smalltalk_delivery(
             "smalltalk.done",
             chat_id     = finalization.hctx.chat_id,
             elapsed_s   = round(time.monotonic() - finalization.started_at, 3),
-            reply_chars = len(display_reply_text(finalization.generated)),
-            reply       = display_reply_text(finalization.generated),
+            reply_chars = len(finalization.payload.display_text),
+            reply       = finalization.payload.display_text,
             timings     = finalization.generated.timings,
         )
     )
@@ -408,7 +311,7 @@ class _ReplyBubbles:
         """第 ``index`` 个气泡交给发送层之前领取它自己的回执。"""
 
         if self._release_hold is None:
-            # 第一个气泡发出前登记：结算之前，同会话后面的轮次不开始规划。
+            # 第一个气泡发出前登记：结算之前，同会话后面的轮次不开始生成。
             finalization       = self._finalization
             self._release_hold = finalization.hctx.state.generation_limiter.hold_for_delivery(
                 finalization.hctx.chat_id
@@ -471,8 +374,7 @@ class _ReplyBubbles:
             )
             return
         message_ids = tuple(item for index in seen for item in self._message_ids.get(index, ()))
-        payload     = self._finalization.generated.reply_payload
-        assert payload is not None
+        payload     = self._finalization.payload
         if len(seen) == len(self._batches):
             emitted_media = [
                 part for batch in payload.batch_parts for part in batch if is_media_part(part)
@@ -498,11 +400,9 @@ class _ReplyBubbles:
         )
 
 
-async def _apply_smalltalk_presend_delay(
-    finalization: _SmalltalkFinalization, *, has_outbound_batches: bool
-) -> bool:
+async def _apply_smalltalk_presend_delay(finalization: _SmalltalkFinalization) -> bool:
     prepared = finalization.prepared
-    factor   = float(finalization.event.get("_xc_delay_factor") or 1.0)
+    factor   = finalization.event.get("_xc_delay_factor", 1.0)
     # 上课或睡觉时被叫到也回，只是回得慢一点；显式命令照旧立刻回。
     routine_slowdown = factor > 1.0 and prepared.force_reason != "command"
     apply_humanize   = (
@@ -510,15 +410,15 @@ async def _apply_smalltalk_presend_delay(
         or finalization.hctx.runtime.cfg.humanize.apply_to_forced
         or routine_slowdown
     )
-    if not apply_humanize or not has_outbound_batches:
-        return apply_humanize
+    if not apply_humanize:
+        return False
     target = _compute_typing_delay(
         finalization.hctx.runtime,
         input_text  = prepared.text,
-        output_text = display_reply_text(finalization.generated),
+        output_text = finalization.payload.display_text,
         factor      = factor,
     )
-    # 读消息和打字的时间从收到消息算起；理解、规划和生成已经花掉的时间不再重复等待。
+    # 读消息和打字的时间从收到消息算起；理解和生成已经花掉的时间不重复等待。
     elapsed = max(0.0, time.monotonic() - finalization.started_at)
     delay   = max(0.0, target - elapsed)
     if delay > 0:
@@ -534,16 +434,13 @@ async def _apply_smalltalk_presend_delay(
         )
         await asyncio.sleep(delay)
         accumulate_timing(finalization.generated.timings, "send_wait_s", delay)
-    return apply_humanize
+    return True
 
 
 def _smalltalk_interbubble_delay(runtime: ChatRuntime, batch: Any) -> float:
     gap         = _compute_interbubble_delay(runtime)
     batch_chars = _batch_text_length(batch)
-    if not batch_chars:
-        return gap
-    type_per = float(runtime.cfg.humanize.type_per_char_seconds)
-    return gap + min(1.2, type_per * batch_chars * 0.6)
+    return gap + min(1.2, runtime.cfg.humanize.type_per_char_seconds * batch_chars * 0.6)
 
 
 def _sent_bubble_parts(batches: list[list[dict[str, object]]]) -> tuple[dict[str, object], ...]:
@@ -642,18 +539,21 @@ async def finalize_smalltalk_turn(
         if _drop_stale_generated_turn(finalization, phase="before_commit"):
             return []
 
-    reply_parts = _prepare_smalltalk_reply_output(finalization)
     if not generated.reply:
         return []
-
-    outbound_batches = _smalltalk_outbound_batches(finalization)
+    reply_parts = sync_message_parts_to_registry(
+        hctx.state, generated.reply_parts, context=context, runtime=hctx.runtime
+    )
+    can_send_builtin     = supports_builtin(context)
+    finalization.payload = build_reply_payload_from_parts(
+        [part for part in reply_parts if can_send_builtin or part["kind"] != "builtin_sticker"]
+    )
+    outbound_batches = finalization.payload.outbound_batches
     if not outbound_batches:
         return []
 
     bubbles        = _ReplyBubbles(finalization, reply_parts, outbound_batches)
-    apply_humanize = await _apply_smalltalk_presend_delay(
-        finalization, has_outbound_batches=bool(outbound_batches)
-    )
+    apply_humanize = await _apply_smalltalk_presend_delay(finalization)
     if not await _confirm_delivery_context(finalization, phase="after_presend_delay"):
         return []
     _quote_far_target(finalization, outbound_batches)

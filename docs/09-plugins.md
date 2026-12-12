@@ -328,7 +328,6 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 /xc help
 /xc reset [confirm]
 /xc stats
-/xc brain
 /xc config
 /xc memory <关键词>
 /xc expression
@@ -339,18 +338,17 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 | 命令 | 作用 | 谁能用 |
 |---|---|---|
 | `/xc <内容>`、`help` | 跟她说话；查看命令 | 所有人 |
-| `stats`、`config`、`brain` | 查看当前会话统计、配置摘要、私聊深度对话的开关和参数 | 所有人 |
+| `stats`、`config` | 查看当前会话统计、配置摘要 | 所有人 |
 | `memory`、`expression`、`jargon` | 查当前会话能看到的记忆；查看她在这里学到的表达和黑话 | 所有人 |
 | `reset` | 清空自己的私聊会话 | 私聊本人 |
 | `reset confirm` | 清空当前群的会话。在群里只发 `reset` 时，她会先请你确认 | 群管理员 |
-| `review`（`审查`） | 查看当前会话历史审查记录的清理说明 | 群管理员 |
 | `model` | 查看或切换当前会话用的模型 | 群管理员，私聊里只给 Bot 管理员 |
 | `model global` | 切换全部会话用的模型 | Bot 管理员 |
 
 切换模型只影响 `chat` 路由（日常回复）。选择保存在进程内，重启后按配置恢复。
 
 > [!WARNING]
-> 重置会清掉这个会话留在多个插件里的数据：聊天状态、停用聊天功能的旧文件、从这里发起的 `/life watch` 任务和进度记录、记忆、主动素材账本、论文反馈、`ads_paper` 的作者身份和研究兴趣，以及 Agent 的任务记录、执行记录、办事会话和工作目录。Agent 在这个会话用的 Codex 会话也会删除。私聊重置还会删除待批准项、免问清单（你说过以后不用再问的操作）和排着的定时任务。
+> 重置会清掉这个会话留在多个插件里的数据：聊天状态、从这里发起的 `/life watch` 任务和进度记录、记忆、主动素材账本、论文反馈、`ads_paper` 的作者身份和研究兴趣，以及 Agent 的任务记录、执行记录、办事会话和工作目录。Agent 在这个会话用的 Codex 会话也会删除。私聊重置还会删除待批准项、免问清单（你说过以后不用再问的操作）和排着的定时任务。
 
 哪个插件这次没清成，回复里会写出来，Core 之后自动重试。清理范围和重试方法见[忘掉一个范围](02-architecture.md#忘掉一个范围)。
 
@@ -419,7 +417,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 | 能看懂的消息 | `text`、`mention`、`reply`、`sticker`、`emoji`、`image` 及混合消息。图片链接失效时，插件可通过 `channel_media` 的 `get_message` 和 `get_image` 找回附件 |
 | 能发的媒体 | 模型写下 `[想发表情:描述]`、`[想发内置表情:描述]` 或 `[想发图片:描述]`，插件找到合适素材后用 `image`、`emoji` 或 `sticker` 发出 |
 | 行为配置 | `plugins/xiaoqing_chat/config/xiaoqing_config.json`。它和 `config.plugins.xiaoqing_chat` 逐层合并，后者的值优先 |
-| 运行数据 | `data/xiaoqing_chat/`：近期聊天历史、推给统一记忆的进度、知识库索引、表达与黑话、复盘和媒体库。`life/` 保存每日生活小事、主动开口节奏和其他插件的推送记录。长期记忆在 `xiaoqing_memory` |
+| 运行数据 | `data/xiaoqing_chat/`：近期聊天历史、推给统一记忆的进度、表达与黑话和媒体库。`life/` 保存每日生活小事、主动开口节奏和其他插件的推送记录。长期记忆在 `xiaoqing_memory` |
 
 参与规则、全部配置和排障见[用户手册](../plugins/xiaoqing_chat/README.md)，模块与数据流见[架构文档](../plugins/xiaoqing_chat/ARCHITECTURE.md)，自动化测试和真实模型评测见[上线验收指南](../plugins/xiaoqing_chat/xiaoqing_chat%E6%B5%8B%E8%AF%95.md)。
 

@@ -157,13 +157,13 @@ def reset_xiaoqing_chat_runtime_state(request):
         yield
         return
 
-    from plugins.xiaoqing_chat.runtime_state import reset_global_state
+    from tests.helpers.xiaoqing_chat_test_support import reset_chat_state
 
-    reset_global_state()
+    reset_chat_state()
     try:
         yield
     finally:
-        reset_global_state()
+        reset_chat_state()
 
 
 @pytest.fixture

@@ -45,25 +45,23 @@ _JUNK_TAIL_SPAN = 6
 def strip_junk_tail(text: str, context: str) -> str:
     """去掉句尾带出来的垃圾词和它后面的几个字；对话里本来就在说这个词时不动。"""
 
-    original = str(text or "")
-    for match in _JUNK_TAIL_RE.finditer(original):
+    for match in _JUNK_TAIL_RE.finditer(text):
         word = match.group(0).strip()
-        if len(original) - match.end() > _JUNK_TAIL_SPAN or word.casefold() in context.casefold():
+        if len(text) - match.end() > _JUNK_TAIL_SPAN or word.casefold() in context.casefold():
             continue
-        head = original[: match.start()].rstrip()
-        return head or original
-    return original
+        head = text[: match.start()].rstrip()
+        return head or text
+    return text
 
 
 def has_decoration(text: str) -> bool:
     """这条已经发出的回复里有没有 emoji、波浪号、内置表情、表情包或括号动作。"""
 
-    body = str(text or "")
     return bool(
-        _EMOJI_RE.search(body)
-        or _TILDE_RE.search(body)
-        or _BUILTIN_STICKER_SENT_RE.search(body)
-        or _ACTION_RE.search(body)
+        _EMOJI_RE.search(text)
+        or _TILDE_RE.search(text)
+        or _BUILTIN_STICKER_SENT_RE.search(text)
+        or _ACTION_RE.search(text)
     )
 
 
@@ -87,11 +85,10 @@ def tame_decorations(text: str, recent_replies: Sequence[str], face_labels: Sequ
     - 清单、代码、长文不动；去掉以后什么都不剩（对方就是要一个表情）时保持原样。
     """
 
-    original = str(text or "")
-    if not original.strip() or not _is_casual(original):
-        return original
-    used_recently = any(has_decoration(reply) for reply in list(recent_replies)[-RECENT_WINDOW:])
-    result        = original
+    if not text.strip() or not _is_casual(text):
+        return text
+    used_recently = any(has_decoration(reply) for reply in recent_replies[-RECENT_WINDOW:])
+    result        = text
     face_word     = _face_word_re(face_labels)
     match         = face_word.search(result) if face_word is not None else None
     if match is not None:
@@ -106,4 +103,4 @@ def tame_decorations(text: str, recent_replies: Sequence[str], face_labels: Sequ
         result = _EMOJI_RE.sub("", result)
         result = _TILDE_RE.sub("", result)
         result = re.sub(r"[ \t]{2,}", " ", result).strip()
-    return result if result.strip() else original
+    return result if result.strip() else text

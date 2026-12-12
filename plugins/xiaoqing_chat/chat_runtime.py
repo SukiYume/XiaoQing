@@ -1,4 +1,4 @@
-"""插件运行时访问：配置热加载、AI 路由上下文、模型调用参数、屏蔽规则、会话锁，以及私聊对象排着的定时任务。"""
+"""插件运行时访问：配置热加载、AI 路由上下文、屏蔽规则、会话锁，以及私聊对象排着的定时任务。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from core.sdk.plugin_base import resolve_bot_name
 from core.shared.log import LogEvent
@@ -16,9 +16,8 @@ from core.shared.log import LogEvent
 from .chat_event import event_chat_id
 from .config.config import XiaoQingChatConfig, behavior_config_path, load_xiaoqing_chat_config
 from .life.schedule import configure_wall_clock, format_local
-from .llm.gateway import LLMCallConfig
 from .persona import persona_card_path
-from .runtime_state import ChatRuntime, bound_state
+from .runtime_state import ChatRuntime, ChatRuntimeState, bound_state
 from .runtime_state import get_state as _state
 
 log = logging.getLogger(__name__)
@@ -54,7 +53,7 @@ _SCHEDULES_TIMEOUT_SECONDS = 2.0
 async def scheduled_lines(context: Any, chat_id: str) -> list[str]:
     """私聊对象自己排着、到时候由她去办的事（agent 的定时任务），每条一行“- 时间（怎么重复）：要做的事”。
 
-    她答应以后再办，有它撑着才算数：私聊的回复和审查、办事回复的抽取都用这一份；取到的同时记成这个
+    她答应以后再办，有它撑着才算数：私聊的回复、办事回复的抽取都用这一份；取到的同时记成这个
     会话最近一次的（``recent_scheduled_lines``）。agent 不在、关着、群里或没排着的事时为空。
     """
 
@@ -113,14 +112,6 @@ def load_runtime(context: Any) -> ChatRuntime:
         cfg = load_xiaoqing_chat_config(context_config=settings.config, plugin_dir=plugin_dir)
         # ban_regex 在配置校验时已经确认都能编译。
         runtime = ChatRuntime(cfg=cfg, compiled_ban_regex=[re.compile(p) for p in cfg.ban_regex])
-        from .memory.knowledge_base import ensure_knowledge_index
-
-        ensure_knowledge_index(
-            memory_db  = state.memory_db,
-            data_dir   = context.data_dir,
-            plugin_dir = plugin_dir,
-            files      = cfg.knowledge.files if cfg.knowledge.enable_knowledge else (),
-        )
     except Exception as exc:
         if cached is None:
             raise
@@ -205,11 +196,6 @@ def ai_route_context(context: Any, *, chat_id: str | None = None) -> dict[str, A
     }
 
 
-def llm_call_config(cfg: XiaoQingChatConfig, *, foreground: bool = False) -> LLMCallConfig:
-    """从主配置选取前台聊天或后台推理路由的请求参数。"""
-    return cfg.llm_config("chat" if foreground else "reasoning")
-
-
 def is_ignored_text(text: str, runtime: ChatRuntime) -> bool:
     """根据屏蔽词和正则规则判断是否忽略文本。"""
     s = text.strip()
@@ -219,10 +205,6 @@ def is_ignored_text(text: str, runtime: ChatRuntime) -> bool:
         if w and w in s:
             return True
     return any(regex.search(s) for regex in runtime.compiled_ban_regex)
-
-
-if TYPE_CHECKING:
-    from .runtime_state import ChatRuntime, ChatRuntimeState
 
 
 @dataclass(frozen=True)
@@ -238,10 +220,8 @@ class HandlerContext:
     context : Any
 
     @classmethod
-    def from_event(
-        cls, event: dict[str, Any], context: Any, *, runtime: ChatRuntime | None = None
-    ) -> HandlerContext:
-        runtime = runtime or load_runtime(context)
+    def from_event(cls, event: dict[str, Any], context: Any) -> HandlerContext:
+        runtime = load_runtime(context)
         state   = bound_state(context)
         chat_id = event_chat_id(event)
         return cls(

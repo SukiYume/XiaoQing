@@ -39,7 +39,7 @@ _MEDIA_RENDER_LOCKS_BY_LOOP: weakref.WeakKeyDictionary = weakref.WeakKeyDictiona
 
 
 async def render_resolved_media(
-    resolved: ResolvedMedia, *, context, runtime, prefer_emoji: bool, summary_hint: str = ""
+    resolved: ResolvedMedia, *, context, runtime, prefer_emoji: bool, summary_hint: str
 ) -> RenderedMedia:
     """同一事件循环内合并相同媒体的并发渲染，并复用持久缓存。"""
 
@@ -109,7 +109,7 @@ def _reusable_cached_render(
 
 
 async def _render_resolved_media_locked(
-    resolved: ResolvedMedia, *, context, runtime, prefer_emoji: bool, summary_hint: str = ""
+    resolved: ResolvedMedia, *, context, runtime, prefer_emoji: bool, summary_hint: str
 ) -> RenderedMedia:
     """在缓存与视觉分析之间选择，同时禁止质量倒退。
 
@@ -121,7 +121,7 @@ async def _render_resolved_media_locked(
         _load_cached_render_entry, context.data_dir, resolved.media_hash
     )
 
-    if isinstance(cached, dict):
+    if cached is not None:
         reusable = _reusable_cached_render(
             cached, resolved, context=context, prefer_emoji=prefer_emoji, summary_hint=summary_hint
         )
@@ -169,9 +169,7 @@ async def _render_resolved_media_locked(
 
 def _load_cached_render_entry(data_dir: Path, media_hash: str) -> dict[str, Any] | None:
     with render_cache_lock(data_dir):
-        cache  = load_render_cache(data_dir)
-        items  = cache.setdefault("items", {})
-        cached = items.get(media_hash)
+        cached = load_render_cache(data_dir)["items"].get(media_hash)
         return dict(cached) if isinstance(cached, dict) else None
 
 

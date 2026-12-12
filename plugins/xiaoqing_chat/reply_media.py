@@ -1,30 +1,22 @@
 """闲聊链路的媒体桥接。
 
-把入站媒体转成可持久化记录、把出站 parts 同步到媒体注册表、在消息确认送达后登记媒体
-使用次数，并给回复加发送前缀、整理展示文本。消息 parts 始终是结构事实来源，展示文本和
-``content + media_items`` 仅在边界处派生，避免三套表示各自演化。
+把入站媒体转成可持久化记录、把出站 parts 同步到媒体注册表，并在消息确认送达后登记媒体使用
+次数。消息 parts 始终是结构事实来源，展示文本和 ``content + media_items`` 仅在边界处派生，
+避免三套表示各自演化。
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, cast
 
 from core.shared.log import LogEvent
 
 from .media.emoji_library import mark_emoji_used_by_hash
-from .media.event_media import render_event_media
-from .media.models import RenderedMedia
+from .media.event_media import render_event_media, rendered_media_to_message_part
 from .media.sticker_catalog import mark_sticker_used_by_id
 from .media_registry import normalize_media_refs, upsert_registered_media_items
-from .message_parts import (
-    build_text_message_parts,
-    is_media_part,
-    normalize_message_parts,
-    replace_message_media_parts,
-)
-from .reply_payload import GeneratedSmalltalkTurn
+from .message_parts import is_media_part, normalize_message_parts, replace_message_media_parts
 from .task_scheduler import schedule_media_registry_flush
 
 if TYPE_CHECKING:
@@ -33,46 +25,17 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def _serialize_rendered_media_items(
-    rendered_items: Iterable[RenderedMedia],
-) -> list[dict[str, Any]]:
-    """把本轮渲染对象压成记忆层可持久化的普通字典。"""
-
-    serialized: list[dict[str, Any]] = []
-    for item in rendered_items:
-        fields = {
-            "kind"        : item.kind.strip(),
-            "media_hash"  : item.media_hash.strip(),
-            "face_id"     : item.face_id.strip(),
-            "marker"      : item.marker.strip(),
-            "description" : item.description.strip(),
-            "emotion_tags": [tag.strip() for tag in item.emotion_tags if tag.strip()],
-            "file_path"   : str(item.cached_path) if item.cached_path else "",
-        }
-        payload = {key: value for key, value in fields.items() if value}
-        if payload.get("kind") == "builtin_sticker" and "description" in payload:
-            payload["label"] = payload["description"]
-        if payload:
-            serialized.append(payload)
-    return serialized
-
-
 async def event_media_items_for_memory(
     event: dict[str, Any], *, context, runtime
 ) -> list[dict[str, Any]]:
-    """复用事件级渲染缓存；解析失败时让文字消息继续进入记忆。"""
+    """这条消息里的媒体；解析失败时让文字照常进入记忆。"""
 
-    cached_items = event.get("_xc_rendered_media_items")
-    if isinstance(cached_items, list):
-        return _serialize_rendered_media_items(
-            item for item in cached_items if isinstance(item, RenderedMedia)
-        )
     try:
         rendered_items = await render_event_media(event, context=context, runtime=runtime)
     except Exception as exc:
         log.warning(LogEvent("media.bookkeeping.failed", operation="render_for_memory", error=exc))
         return []
-    return _serialize_rendered_media_items(rendered_items)
+    return [rendered_media_to_message_part(item) for item in rendered_items]
 
 
 def sync_message_parts_to_registry(
@@ -107,80 +70,20 @@ def sync_message_parts_to_registry(
     )
 
 
-def prefix_reply_parts(
-    parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None, prefix_text: str
-) -> tuple[dict[str, Any], ...]:
-    """把发送层前缀并入首个文本 part，保持媒体的原始相对顺序。"""
-
-    normalized_parts = cast(tuple[dict[str, Any], ...], normalize_message_parts(parts))
-    prefix           = str(prefix_text or "")
-    if not prefix:
-        return normalized_parts
-    if not normalized_parts:
-        return cast(tuple[dict[str, Any], ...], build_text_message_parts(prefix))
-
-    merged_parts = [dict(part) for part in normalized_parts]
-    if str(merged_parts[0].get("kind", "") or "").strip() == "text":
-        merged_parts[0]["text"] = prefix + str(merged_parts[0].get("text", "") or "")
-    else:
-        merged_parts.insert(0, {"kind": "text", "text": prefix})
-    return cast(tuple[dict[str, Any], ...], normalize_message_parts(merged_parts))
-
-
-def display_reply_text(generated: GeneratedSmalltalkTurn) -> str:
-    if generated.reply_payload is not None:
-        return str(generated.reply_payload.display_text)
-    return str(generated.reply)
-
-
-def reply_send_prefix(reply_text: str, reply_for_send: str) -> str:
-    reply     = str(reply_text or "")
-    send_text = str(reply_for_send or "")
-    if reply and send_text != reply and send_text.endswith(reply):
-        return send_text[: -len(reply)]
-    return ""
-
-
-def normalize_generated_reply_state(
-    generated: GeneratedSmalltalkTurn,
-    *,
-    reply_text: str,
-    reply_parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None,
-) -> None:
-    """重写回复后清掉旧 payload，强制后续阶段从最新 parts 重建。"""
-
-    generated.reply = str(reply_text or "").strip()
-    if not generated.reply:
-        generated.reply_parts   = ()
-        generated.reply_payload = None
-        return
-
-    normalized_parts = normalize_message_parts(reply_parts)
-    if not normalized_parts:
-        normalized_parts = build_text_message_parts(generated.reply)
-
-    generated.reply_parts   = normalized_parts
-    generated.reply_payload = None
-
-
 def mark_reply_media_used(context, reply_parts) -> None:
     """按结算后的结构化内容登记媒体使用次数。"""
 
     for part in normalize_message_parts(reply_parts):
         if part["kind"] == "emoji":
             try:
-                mark_emoji_used_by_hash(context, str(part.get("media_hash", "") or ""))
+                mark_emoji_used_by_hash(context, part.get("media_hash", ""))
             except Exception as exc:
                 log.warning(
                     LogEvent("media.bookkeeping.failed", operation="mark_emoji_hash", error=exc)
                 )
         elif part["kind"] == "builtin_sticker":
             try:
-                mark_sticker_used_by_id(
-                    context,
-                    str(part.get("face_id", "") or ""),
-                    label=str(part.get("label", "") or ""),
-                )
+                mark_sticker_used_by_id(context, part.get("face_id"), label=part.get("label", ""))
             except Exception as exc:
                 log.warning(
                     LogEvent("media.bookkeeping.failed", operation="mark_sticker_id", error=exc)

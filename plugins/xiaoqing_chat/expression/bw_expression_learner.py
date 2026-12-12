@@ -10,7 +10,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -78,6 +78,10 @@ _SINGLE_CHECK_PROMPT = """你是表达方式审核器。你要判断一条“表
   "modified_situation": "",
   "modified_style": ""
 }}"""
+
+
+# 情景相似到这个程度的算同一条表达。
+_SIMILARITY_THRESHOLD = 0.72
 
 
 @dataclass(frozen=True)
@@ -153,13 +157,15 @@ async def single_expression_check(
     situation: str,
     style: str,
     llm: LLMCallConfig,
-) -> tuple[bool, bool, str, str, str]:
+) -> tuple[bool, bool, str, str]:
+    """返回（合适, 不合适, 修正后的情景, 修正后的风格）；模型没给出完整判断时两项都是假。"""
+
     if ai_disabled(secrets):
-        return False, False, "", "", ""
+        return False, False, "", ""
 
     persona_text = personality.card.facts(bot_name)
     prompt       = _SINGLE_CHECK_PROMPT.format(
-        persona_text=persona_text, situation=situation.strip(), style=style.strip()
+        persona_text=persona_text, situation=situation, style=style
     )
     resp, _ = await chat_completions_raw_with_profile(
         route    = "reasoning",
@@ -170,19 +176,18 @@ async def single_expression_check(
     content = extract_response_content(resp)
     obj     = parse_first_json_object(str(content))
     if obj is None or not str(obj.get("reason") or "").strip():
-        return False, False, "", "", ""
+        return False, False, "", ""
     checked  = strict_json_bool(obj.get("checked"))
     rejected = strict_json_bool(obj.get("rejected"))
     if checked is None or rejected is None:
-        return False, False, "", "", ""
-    reason = str(obj.get("reason", "") or "").strip()
-    ms     = str(obj.get("modified_situation", "") or "").strip()
-    mt     = str(obj.get("modified_style", "") or "").strip()
-    return checked, rejected, reason, ms, mt
+        return False, False, "", ""
+    ms = str(obj.get("modified_situation", "") or "").strip()
+    mt = str(obj.get("modified_style", "") or "").strip()
+    return checked, rejected, ms, mt
 
 
 def _closest_expression(
-    items: Sequence[ExpressionRecord], chat_id: str, situation: str, threshold: float
+    items: Sequence[ExpressionRecord], chat_id: str, situation: str
 ) -> tuple[ExpressionRecord | None, bool]:
     """返回本群最相近且达到阈值的有效表达；命中已否决的表达时第二项为 True。"""
     best: ExpressionRecord | None = None
@@ -190,14 +195,14 @@ def _closest_expression(
     for ex in items:
         if ex.chat_id != chat_id:
             continue
-        score = difflib.SequenceMatcher(None, situation.strip(), ex.situation.strip()).ratio()
+        score = difflib.SequenceMatcher(None, situation, ex.situation).ratio()
         if ex.rejected:
-            if score >= threshold:
+            if score >= _SIMILARITY_THRESHOLD:
                 return None, True
             continue
         if score > best_score:
             best, best_score = ex, score
-    return (best if best_score >= threshold else None), False
+    return (best if best_score >= _SIMILARITY_THRESHOLD else None), False
 
 
 def _merge_learned(
@@ -205,17 +210,14 @@ def _merge_learned(
     learned: Sequence[LearnedExpression],
     *,
     chat_id: str,
-    threshold: float,
     now: float,
 ) -> tuple[int, dict[str, ExpressionRecord]]:
     """把新学到的表达并入相近记录或新建记录；被否决过的相近情境不再学习。"""
     changed                              = 0
     touched: dict[str, ExpressionRecord] = {}
     for it in learned:
-        sit, sty = it.situation.strip(), it.style.strip()
-        if not sit or not sty:
-            continue
-        best, rejected_match = _closest_expression(items, chat_id, sit, threshold)
+        sit, sty = it.situation, it.style
+        best, rejected_match = _closest_expression(items, chat_id, sit)
         if rejected_match:
             continue
         if best is None:
@@ -224,7 +226,6 @@ def _merge_learned(
                 chat_id       = chat_id,
                 situation     = sit,
                 style         = sty,
-                content_list  = [],
                 count         = 0,
             )
             items.append(best)
@@ -233,25 +234,23 @@ def _merge_learned(
         best.count += 1
         best.last_active_time = now
         best.checked          = False
-        best.rejected         = False
-        best.modified_by      = "ai"
         changed += 1
         touched[best.expression_id] = best
     return changed, touched
 
 
 async def _self_review(
-    records: Sequence[ExpressionRecord],
+    records: Iterable[ExpressionRecord],
     *,
     secrets: dict[str, Any],
     bot_name: str,
     personality: PersonalityConfig,
     llm: LLMCallConfig,
 ) -> None:
+    """本轮学到的表达逐条过一遍自动审核；没有明确结论的留着待审，不会用进回复。"""
+
     for ex in records:
-        if ex.checked or ex.rejected:
-            continue
-        checked, rejected, _reason, ms, mt = await single_expression_check(
+        checked, rejected, ms, mt = await single_expression_check(
             secrets     = secrets,
             bot_name    = bot_name,
             personality = personality,
@@ -260,13 +259,13 @@ async def _self_review(
             llm         = llm,
         )
         if rejected:
-            ex.checked, ex.rejected, ex.modified_by = False, True, "ai"
+            ex.rejected = True
         elif checked:
             if ms:
                 ex.situation = ms[:80].strip()
             if mt:
                 ex.style = mt[:80].strip()
-            ex.checked, ex.rejected, ex.modified_by = True, False, "ai"
+            ex.checked = True
 
 
 async def upsert_learned(
@@ -275,43 +274,28 @@ async def upsert_learned(
     chat_id: str,
     learned: Sequence[LearnedExpression],
     max_store: int,
-    self_reflect: bool,
-    similarity_threshold: float = 0.72,
     secrets: dict[str, Any],
     bot_name: str,
     personality: PersonalityConfig,
     llm: LLMCallConfig,
-    expected_generation: str | None = None,
+    expected_generation: str,
 ) -> int:
-    generation = (
-        await to_thread_owned(store.generation, chat_id)
-        if expected_generation is None
-        else expected_generation
-    )
     items = await to_thread_owned(store.load)
-    changed, touched = _merge_learned(
-        items, learned, chat_id=chat_id, threshold=float(similarity_threshold), now=time.time()
-    )
+    changed, touched = _merge_learned(items, learned, chat_id=chat_id, now=time.time())
     if not changed:
         return 0
-    if self_reflect:
-        # 同一记录本轮可能被多个候选命中，按 expression_id 去重后至多审核一次。
-        await _self_review(
-            list(touched.values())[-20:],
-            secrets     = secrets,
-            bot_name    = bot_name,
-            personality = personality,
-            llm         = llm,
-        )
+    # 同一记录本轮可能被多个候选命中，按 expression_id 去重后至多审核一次。
+    await _self_review(
+        touched.values(), secrets=secrets, bot_name=bot_name, personality=personality, llm=llm
+    )
 
     scoped = [item for item in items if item.chat_id == chat_id]
     other  = [item for item in items if item.chat_id != chat_id]
     scoped.sort(key=lambda item: (item.last_active_time, item.count), reverse=True)
-    limit    = max(0, int(max_store))
-    items[:] = other + (scoped[:limit] if limit else [])
+    items[:] = other + scoped[:max_store]
 
     def commit() -> int:
-        with store.generation_guard(chat_id, generation) as current:
+        with store.generation_guard(chat_id, expected_generation) as current:
             if not current:
                 return 0
             store.save(items)

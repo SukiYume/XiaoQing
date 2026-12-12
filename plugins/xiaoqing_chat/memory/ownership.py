@@ -175,53 +175,32 @@ def _life(plan: OwnerMigration, root: Path, state: ChatRuntimeState, ids: LocalI
 
 def _learner(plan: OwnerMigration, root: Path, state: ChatRuntimeState) -> int:
     source, target = plan.source_scope, plan.target_scope
-    count = 0
-    for name in ("expressions", "jargon"):
-        path = root / f"{name}.json"
-        plan.locks.enter_context(keyed_path_lock(path))
-        rows: list[dict[str, Any]] = AtomicJsonStore(path).read_shared([])
-        if name == "expressions":
-            changed = [row for row in rows if row.get("chat_id") == source]
-            count += len(changed)
-            if plan.merge and changed:
-                for row in changed:
-                    row["chat_id"] = target
-                plan.json(path, rows, backup=True)
-            continue
+    path = root / "expressions.json"
+    plan.locks.enter_context(keyed_path_lock(path))
+    rows: list[dict[str, Any]] = AtomicJsonStore(path).read_shared([])
+    learned                    = [row for row in rows if row.get("chat_id") == source]
+    count                      = len(learned)
+    if plan.merge and learned:
+        for row in learned:
+            row["chat_id"] = target
+        plan.json(path, rows, backup=True)
 
-        jargon                          = state.bw_jargon_store
+    jargon = state.bw_jargon_store
+    path   = root / "jargon.json"
+    plan.locks.enter_context(keyed_path_lock(path))
+    rows    = AtomicJsonStore(path).read_shared([])
+    records = [record for row in rows if (record := jargon._parse(row)) is not None]
+    moved   = [record for record in records if record.scope_chat_id == source]
+    count += len(moved)
+    if plan.merge and moved:
+        for record in moved:
+            record.scope_chat_id = target
         merged: dict[str, JargonRecord] = {}
-        changed_count                   = 0
-        for row in rows:
-            record = jargon._parse(row)
-            if record is None:
-                continue
-            counts = jargon._count_map(record.chat_id_counts)
-            if record.scope_chat_id == source or source in counts:
-                changed_count += 1
-                if record.scope_chat_id == source:
-                    record.scope_chat_id = target
-                if source in counts:
-                    counts[target]        = counts.get(target, 0) + counts.pop(source)
-                    record.chat_id_counts = jargon._count_pairs(counts)
+        for record in records:
             key         = jargon._key(record)
             merged[key] = jargon._merge_record(merged.get(key), None, record)
-        count += changed_count
-        if plan.merge and changed_count:
-            plan.json(path, [asdict(record) for record in merged.values()], backup=True)
-    tracker = state.bw_tracker_store
-    plan.locks.enter_context(tracker._lock)
-    path = root / "reflect_trackers.json"
-    plan.locks.enter_context(keyed_path_lock(path))
-    queues: dict[str, list[dict[str, Any]]] = AtomicJsonStore(path).read_shared({})
-    if source in queues:
-        count += len(queues[source])
-        if plan.merge:
-            queues.setdefault(target, []).extend(
-                dict(item, operator_chat_id=target) for item in queues.pop(source)
-            )
-            plan.json(path, queues, backup=True)
-            plan.after.append(lambda: setattr(tracker, "_cache", None))
+        plan.json(path, [asdict(record) for record in merged.values()], backup=True)
+
     path = root / "message_recorder.json"
     plan.locks.enter_context(keyed_path_lock(path))
     times = state.bw_recorder._last_times().copy()

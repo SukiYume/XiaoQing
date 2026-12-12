@@ -322,11 +322,8 @@ async def run_followups(context: Any) -> list[ScheduledDelivery]:
     runtime = load_runtime(context)
     if not (runtime.cfg.enable_smalltalk and runtime.cfg.life.enable_watch_requests):
         return []
-    now = time.time()
-    try:
-        slot = routine_slot_now(runtime.cfg.personality.card, local_datetime(now))
-    except ValueError:
-        slot = None
+    now  = time.time()
+    slot = routine_slot_now(runtime.cfg.personality.card, local_datetime(now))
     if slot is not None and slot.availability == "asleep":
         return []  # 睡着时不取：取走的请求会记一次交付，醒了再说
     rows = await fetch_followups(context, runtime)

@@ -8,6 +8,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, NamedTuple
 from weakref import WeakValueDictionary
@@ -16,14 +17,12 @@ from .config.config import XiaoQingChatConfig
 from .expression.bw_expression_store import ExpressionStore
 from .expression.bw_jargon_store import JargonStore
 from .expression.bw_message_recorder import MessageRecorder
-from .expression.bw_reflect_tracker import ReflectTrackerStore
 from .generation_limiter import GenerationLimiter
 from .life.daily_life import DailyLifeStore
 from .life.proactive_state import ProactiveStateStore
 from .life.push_log import PushLogStore
-from .media_registry import MediaRegistryStore, current_media_store
+from .media_registry import current_media_store
 from .memory.memory import MemoryStore, StoredMessage
-from .memory.memory_db import MemoryDB
 
 
 @dataclass
@@ -66,10 +65,8 @@ SELF_MOOD_KEY = "__self__"
 class ChatRuntimeState:
     __slots__ = (
         "memory_store",
-        "memory_db",
         "media_store",
         "bw_expr_store",
-        "bw_tracker_store",
         "bw_recorder",
         "bw_jargon_store",
         "proactive_state",
@@ -85,17 +82,15 @@ class ChatRuntimeState:
         "_accepting_background_tasks",
     )
 
-    def __init__(self, media_store: MediaRegistryStore | None = None) -> None:
-        self.memory_store     = MemoryStore()
-        self.memory_db        = MemoryDB()
-        self.media_store      = media_store or MediaRegistryStore()
-        self.bw_expr_store    = ExpressionStore()
-        self.bw_tracker_store = ReflectTrackerStore()
-        self.bw_recorder      = MessageRecorder()
-        self.bw_jargon_store  = JargonStore()
-        self.proactive_state  = ProactiveStateStore()
-        self.daily_life       = DailyLifeStore()
-        self.push_log         = PushLogStore()
+    def __init__(self) -> None:
+        self.memory_store    = MemoryStore()
+        self.media_store     = current_media_store()
+        self.bw_expr_store   = ExpressionStore()
+        self.bw_recorder     = MessageRecorder()
+        self.bw_jargon_store = JargonStore()
+        self.proactive_state = ProactiveStateStore()
+        self.daily_life      = DailyLifeStore()
+        self.push_log        = PushLogStore()
 
         self._runtime_cache: OrderedDict[str, CachedRuntime] = OrderedDict()
 
@@ -236,11 +231,11 @@ class ChatRuntimeState:
         self._per_chat.scheduled_lines[chat_id] = lines
 
     def get_stats(self, chat_id: str) -> dict[str, int]:
-        return self._per_chat.stats.get(chat_id, {"replies": 0, "calls": 0})
+        return self._per_chat.stats.get(chat_id, {})
 
     def inc_stats(self, chat_id: str, key: str) -> None:
-        d      = self._per_chat.stats.setdefault(chat_id, {"replies": 0, "calls": 0})
-        d[key] = int(d.get(key, 0)) + 1
+        stats      = self._per_chat.stats.setdefault(chat_id, {})
+        stats[key] = stats.get(key, 0) + 1
 
     @property
     def persist_tasks(self) -> dict[str, asyncio.Task[Any]]:
@@ -285,20 +280,15 @@ class ChatRuntimeState:
             return False
         if len(self._bg_tasks) >= self._MAX_BACKGROUND_TASKS:
             return False
-        normalized_key = str(key or "").strip()
-        if normalized_key:
-            current = self._bg_tasks_by_key.get(normalized_key)
-            if current is not None and not current.done():
-                return False
-        return True
+        current = self._bg_tasks_by_key.get(key) if key else None
+        return current is None or current.done()
 
     def add_bg_task(self, task: asyncio.Task[Any], *, key: str | None = None) -> bool:
-        normalized_key = str(key or "").strip()
-        if not self.can_add_bg_task(key=normalized_key or None):
+        if not self.can_add_bg_task(key=key):
             return False
         self._bg_tasks.add(task)
-        if normalized_key:
-            self._bg_tasks_by_key[normalized_key] = task
+        if key:
+            self._bg_tasks_by_key[key] = task
         return True
 
     def remove_bg_task(self, task: asyncio.Task[Any]) -> None:
@@ -338,9 +328,7 @@ class ChatRuntimeState:
             return ""
         return mood_text
 
-    def set_mood_state(
-        self, chat_id: str, mood_text: str, duration_seconds: float = 1800.0
-    ) -> None:
+    def set_mood_state(self, chat_id: str, mood_text: str, *, duration_seconds: float) -> None:
         """在指定时长内保存当前会话的情绪状态。"""
         self._per_chat.mood_state[chat_id] = (mood_text, time.time() + duration_seconds)
 
@@ -400,14 +388,10 @@ class ChatRuntimeState:
         return ordered_names[0] if ordered_names else ""
 
 
-_global_state: ChatRuntimeState | None = None
-
-
+@cache
 def get_state() -> ChatRuntimeState:
-    global _global_state
-    if _global_state is None:
-        _global_state = ChatRuntimeState(current_media_store())
-    return _global_state
+    """本进程共用的运行时状态，第一次用到时创建。"""
+    return ChatRuntimeState()
 
 
 def bind_all_stores(state: ChatRuntimeState, data_dir: Path) -> None:
@@ -415,10 +399,8 @@ def bind_all_stores(state: ChatRuntimeState, data_dir: Path) -> None:
     state.memory_store.bind_data_dir(data_dir)
     state.media_store.bind(data_dir)
     state.bw_expr_store.bind(data_dir)
-    state.bw_tracker_store.bind(data_dir)
     state.bw_recorder.bind(data_dir)
     state.bw_jargon_store.bind(data_dir)
-    state.memory_db.bind(data_dir)
     state.proactive_state.bind(data_dir)
     state.daily_life.bind(data_dir)
     state.push_log.bind(data_dir)
@@ -429,12 +411,6 @@ def bound_state(context) -> ChatRuntimeState:
     state = get_state()
     bind_all_stores(state, context.data_dir)
     return state
-
-
-def reset_global_state() -> None:
-    global _global_state
-    _global_state = None
-    current_media_store.cache_clear()
 
 
 def allocate_local_id(chat_id: str) -> str:
@@ -453,7 +429,7 @@ def split_history_at(
 ) -> tuple[list[StoredMessage], list[StoredMessage]] | None:
     """近期历史在 ``local_id`` 处分成两段：到这条为止（含）和它之后；已不在近期历史里时返回 None。"""
 
-    history = list(get_state().memory_store.get(chat_id))
+    history = get_state().memory_store.get(chat_id)
     for index in range(len(history) - 1, -1, -1):
         if history[index].local_id == local_id:
             return history[: index + 1], history[index + 1 :]

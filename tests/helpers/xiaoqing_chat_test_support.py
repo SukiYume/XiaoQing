@@ -11,7 +11,7 @@ from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -19,18 +19,14 @@ from core.sdk.address import parse_scope
 from core.sdk.ai import AICompletionResult, AIModelInfo
 from core.sdk.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincipal
 from plugins.xiaoqing_chat import main as xiaoqing_chat
-from plugins.xiaoqing_chat.chat_runtime import load_runtime
+from plugins.xiaoqing_chat.chat_runtime import ai_route_context, load_runtime
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig, _merge_config_mappings
 from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig, LLMError
 from plugins.xiaoqing_chat.media.event_media import render_event_media
+from plugins.xiaoqing_chat.media_registry import current_media_store
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
-from plugins.xiaoqing_chat.memory.vector_store import (
-    VectorDoc,
-    VectorStore,
-    write_vector_store_files,
-)
 from plugins.xiaoqing_chat.reply_generator import ReplyDraft, generate_reply_draft
-from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state, reset_global_state
+from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state, get_state
 from tests.helpers import group_scope
 from tests.helpers.app_test_support import schedule_delivery_app
 from tests.helpers.assertions import logged_events
@@ -38,6 +34,13 @@ from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import plugin_test_context, with_settings_reader
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
+
+
+def reset_chat_state() -> None:
+    """聊天插件的运行时状态和媒体注册表是进程内单例：清掉后下一次用到时重新创建。"""
+
+    get_state.cache_clear()
+    current_media_store.cache_clear()
 
 
 def set_context_principal(
@@ -83,17 +86,6 @@ async def ack_reply_delivery(result, *, delivered: bool = True):
     assert receipt is not None
     await receipt.record(delivered)
     return receipt
-
-
-def write_memory_snapshot(data_dir: Path, *documents: VectorDoc) -> None:
-    """写入一代本地会话向量快照，再次写入时保留上一代文档备份。"""
-    store = VectorStore()
-    for document in documents:
-        store.upsert(document)
-    docs, matrix = store.snapshot()
-    write_vector_store_files(
-        dir_path=data_dir / "vdb", name="memory", docs=docs, dim=store.dim, matrix=matrix
-    )
 
 
 def chat_context(tmp_path: Path):
@@ -274,13 +266,16 @@ async def draft_reply(
     """用真实的运行时配置和状态直接起草一条回复（模型调用由 ``context`` 里的剧本模型回答）。"""
 
     return await generate_reply_draft(
-        text     = text,
-        event    = event,
-        context  = context,
-        runtime  = load_runtime(context),
-        state    = bound_state(context),
-        forced   = forced,
-        bot_name = "小青",
+        text       = text,
+        event      = event,
+        context    = context,
+        runtime    = load_runtime(context),
+        state      = bound_state(context),
+        forced     = forced,
+        bot_name   = "小青",
+        secrets    = ai_route_context(context),
+        state_text = "",
+        timings    = {},
     )
 
 
@@ -356,7 +351,7 @@ def scene(
     ``companion`` 为 None 时没装 xiaoqing_companion。
     """
 
-    reset_global_state()
+    reset_chat_state()
     # 和 Core 一样，插件的数据目录在插件运行前就建好
     context.data_dir = tmp_path / f"scene{next(SCENE_IDS)}"
     context.data_dir.mkdir(parents=True)
@@ -446,6 +441,18 @@ async def commit(run: Run) -> None:
 VISION_GATEWAY = (
     "plugins.xiaoqing_chat.media.event_media_analysis.chat_completions_raw_with_profile"
 )
+
+
+def serve_media(payload: bytes, content_type: str = "image/png"):
+    """公网下载这条边界上的替身：任何图片地址都返回 ``payload``。"""
+
+    return patch(
+        "plugins.xiaoqing_chat.media.sources.fetch_public_bytes",
+        new=AsyncMock(
+            return_value=SimpleNamespace(body=payload, headers={"Content-Type": content_type})
+        ),
+    )
+
 
 PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4////fwAJ+wP9KobjigAAAABJRU5ErkJggg=="

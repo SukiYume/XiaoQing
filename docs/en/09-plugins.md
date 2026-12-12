@@ -324,7 +324,6 @@ Send `/xc 你好` (`你好` means “hello”) to check whether she can reply. H
 /xc help
 /xc reset [confirm]
 /xc stats
-/xc brain
 /xc config
 /xc memory <关键词>
 /xc expression
@@ -335,18 +334,17 @@ Send `/xc 你好` (`你好` means “hello”) to check whether she can reply. H
 | Command | What it does | Who can use it |
 |---|---|---|
 | `/xc <内容>`, `help` | Talk to XiaoQing, or see the available commands | Everyone |
-| `stats`, `config`, `brain` | Show current chat statistics, a summary of the settings, or the private deep-chat switch and settings | Everyone |
+| `stats`, `config` | Show current chat statistics or a summary of the settings | Everyone |
 | `memory`, `expression`, `jargon` | Search memories visible in this chat, or see the expressions and slang she has learned here | Everyone |
 | `reset` | Clear your private chat | The private-chat user |
 | `reset confirm` | Clear the current group chat. If you send only `reset` in a group, XiaoQing asks you to confirm first. | Group administrators |
-| `review` (`审查`) | Show how to clear historical review records for this chat | Group administrators |
 | `model` | View or change the model used in this chat | Group administrators. In private chat, only Bot administrators can use it. |
 | `model global` | Change the model used in all chats | Bot administrators |
 
 Changing the model affects only the `chat` route, which handles ordinary replies. The choice stays in memory and returns to your configured models after a restart.
 
 > [!WARNING]
-> Resetting a chat deletes its data from several plugins. This includes chat state, old files from retired chat features, `/life watch` tasks and progress records started there, memories, the proactive material ledger, paper feedback, and the author identity and research topics in `ads_paper`. It also deletes the agent's task and execution records, task sessions, working directory, and the Codex session it used for that chat. A private-chat reset also removes pending approvals, actions you said don't need approval again, and scheduled tasks.
+> Resetting a chat deletes its data from several plugins. This includes chat state, `/life watch` tasks and progress records started there, memories, the proactive material ledger, paper feedback, and the author identity and research topics in `ads_paper`. It also deletes the agent's task and execution records, task sessions, working directory, and the Codex session it used for that chat. A private-chat reset also removes pending approvals, actions you said don't need approval again, and scheduled tasks.
 
 If a plugin can't clear its data, the reply names it and Core retries automatically. See [Forgetting a scope](02-architecture.md#forgetting-a-scope) for what gets deleted and how retries work.
 
@@ -417,7 +415,7 @@ The plugin tracks delivery for every message bubble. Once OneBot confirms delive
 | Messages she understands | `text`, `mention`, `reply`, `sticker`, `emoji`, `image` and mixed messages. For expired links, the plugin can retrieve attachments through the `get_message` and `get_image` methods of `channel_media`. |
 | Media she can send | The model can write `[想发表情:描述]`, `[想发内置表情:描述]`, or `[想发图片:描述]`. The plugin finds suitable media and sends it as `image`, `emoji` or `sticker`. |
 | Behavior settings | `plugins/xiaoqing_chat/config/xiaoqing_config.json` is merged with `config.plugins.xiaoqing_chat`. If both set a value, the latter wins. |
-| Runtime data | `data/xiaoqing_chat/` stores recent conversations, progress for sending messages to memory, the knowledge index, expressions, slang, reviews, and media. `life/` stores daily events, when she starts conversations, and recent messages from other plugins. Long-term memories are in `xiaoqing_memory`. |
+| Runtime data | `data/xiaoqing_chat/` stores recent conversations, progress for sending messages to memory, expressions, slang, and media. `life/` stores daily events, when she starts conversations, and recent messages from other plugins. Long-term memories are in `xiaoqing_memory`. |
 
 The [user manual (Chinese)](../../plugins/xiaoqing_chat/README.md) covers when she joins in, every setting, and troubleshooting. The [architecture guide (Chinese)](../../plugins/xiaoqing_chat/ARCHITECTURE.md) explains its modules and data flow. The [acceptance guide (Chinese)](../../plugins/xiaoqing_chat/xiaoqing_chat%E6%B5%8B%E8%AF%95.md) covers automated tests and checks with real models.
 

@@ -48,9 +48,6 @@ class SelfEntry:
     # 答应的事说好什么时候办（Unix 秒，只有承诺有）；没说时为 0。
     due_at: float = 0.0
 
-    def is_active(self, now: float) -> bool:
-        return self.status == "active" and self.expires_at > now
-
 
 def new_entry(
     *,
@@ -116,8 +113,6 @@ def self_timeline_block(
 ) -> str:
     """给回复模型的“你最近说过的关于自己的事”，以及她讲过的自己以前的事。"""
 
-    entries           = [entry for entry in entries if isinstance(entry, SelfEntry)]
-    told              = [entry for entry in stories if isinstance(entry, SelfEntry)]
     moment            = time.time() if now is None else now
     blocks: list[str] = []
     if entries:
@@ -127,8 +122,8 @@ def self_timeline_block(
             "和作息底色冲突时以这里为准；被问到或正好相关时顺着说，没必要时不复述；"
             "答应的事办完了再说办完）：\n" + lines
         )
-    if told:
-        lines = "\n".join(f"- {entry.text}" for entry in told)
+    if stories:
+        lines = "\n".join(f"- {entry.text}" for entry in stories)
         blocks.append(
             "你以前讲过的自己的事（讲过就是你的经历：再被问到时还是这个版本，"
             "没人问时不用主动再讲）：\n" + lines

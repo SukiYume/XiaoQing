@@ -6,7 +6,7 @@
 各会话看到的是同一份，她在群里和私聊里说的今天是一致的。被问到昨天、前几天时，再把那几天
 的小事和她当时说过的近况交给模型。
 
-小事只是人物的日常创作，不涉及真实群友，也不带需要兑现的承诺；回复审查把它们当作人物资料。
+小事只是人物的日常创作，不涉及真实群友，也不带需要兑现的承诺。
 """
 
 from __future__ import annotations
@@ -258,7 +258,7 @@ def today_block(record: DayRecord | None, moment: datetime, *, header: str = _TO
 
 
 def refers_to_past(text: str) -> bool:
-    return _PAST_REFERENCE_RE.search(str(text or "")) is not None
+    return _PAST_REFERENCE_RE.search(text) is not None
 
 
 def past_block(
