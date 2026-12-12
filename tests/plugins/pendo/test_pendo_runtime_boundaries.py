@@ -27,20 +27,6 @@ from tests.helpers.pendo_test_support import (
 
 
 class TestPendoRuntimeBoundaries:
-    def test_runtime_config_rejects_stale_and_conflicting_revisions(self):
-        from plugins.pendo.config import PendoConfig
-
-        reset_pendo_runtime_config()
-        assert PendoConfig.configure({"web_port": 12_010}, settings_revision=10)
-
-        assert not PendoConfig.configure({"web_port": 12_009}, settings_revision=9)
-        assert PendoConfig.runtime().web_port == 12_010
-
-        with pytest.raises(RuntimeError, match="same revision"):
-            PendoConfig.configure({"web_port": 12_011}, settings_revision=10)
-
-        assert PendoConfig.runtime().web_port == 12_010
-
     async def test_init_reads_demo_switch_from_global_config(self, monkeypatch, tmp_path):
         from plugins.pendo import main as pendo_main
         from plugins.pendo.config import PendoConfig

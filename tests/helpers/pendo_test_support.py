@@ -33,9 +33,7 @@ def managed_pendo_database(tmp_path: Path):
 def reset_pendo_runtime_config() -> None:
     """复位测试修改的进程内配置，不给生产配置类增加测试入口。"""
 
-    with PendoConfig._runtime_lock:
-        PendoConfig._runtime_settings = PendoConfig._RUNTIME_DEFAULTS
-        PendoConfig._runtime_revision = None
+    PendoConfig._runtime_settings = PendoConfig._RUNTIME_DEFAULTS
 
 
 class _ClockType(type):

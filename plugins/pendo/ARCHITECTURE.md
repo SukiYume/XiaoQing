@@ -59,8 +59,8 @@ flowchart TD
 
 ### 初始化
 
-1. `main.init()` 通过 `_apply_runtime_config()` 从 Core 读取一份完整的配置快照。快照中的设置来自同一版本，读取过程中不会混入新旧设置。
-2. `PendoConfig.configure()` 检查设置，通过后再一起更新。
+1. `main.init()` 从 Core 读取 `plugins.pendo` 的设置。
+2. `PendoConfig.configure()` 检查设置，写错时插件加载失败。
 3. `PendoRuntimeService.open_database()` 打开 `context.data_dir/pendo.db`。
 4. `Database` 设置连接，并创建缺少的表、索引和触发器。
 5. `PendoRuntimeService` 登记这个数据库，供当前插件使用。程序中只发布这一个共用的数据库实例（singleton）。

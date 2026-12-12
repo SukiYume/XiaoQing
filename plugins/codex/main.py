@@ -16,7 +16,7 @@ from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
 
 from .arxiv_summary import enqueue_arxiv_summary_service as enqueue_arxiv_summary_service
-from .config import MAX_INT64
+from .config import MAX_INT64, load_plugin_config
 from .manager import CodexQueueManager, get_manager, shutdown_existing_manager
 
 HELP_TEXT = """Codex 会话队列:
@@ -47,6 +47,12 @@ _SUBCOMMANDS = {
     **dict.fromkeys(("delete", "del", "remove", "rm", "删除"), "delete"),
 }
 _POSITIVE_INTEGER_RE = re.compile(r"[1-9][0-9]{0,18}")
+
+
+async def init(context: PluginContextProtocol) -> None:
+    """设置写错时插件在启动时就加载失败，日志写明字段。"""
+
+    load_plugin_config(context.get_settings_snapshot(), data_dir=context.data_dir)
 
 
 async def shutdown(context: PluginContextProtocol) -> None:

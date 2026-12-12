@@ -79,19 +79,12 @@ def _get_runtime_service(context: PluginContextProtocol) -> PendoRuntimeService:
     return _runtime_service
 
 
-def _apply_runtime_config(context: PluginContextProtocol) -> bool:
-    settings = context.get_settings_snapshot()
-    return PendoConfig.configure(
-        settings.plugin_config("pendo"), settings_revision=settings.revision
-    )
-
-
 async def init(context: PluginContextProtocol) -> None:
     await to_thread_owned(_open_runtime, context)
 
 
 def _open_runtime(context: PluginContextProtocol) -> None:
-    _apply_runtime_config(context)
+    PendoConfig.configure(context.get_settings_snapshot().plugin_config("pendo"))
     runtime_state                      = get_plugin_runtime_state(context)
     runtime_state["lifecycle_service"] = _runtime_service
     database_opened                    = False

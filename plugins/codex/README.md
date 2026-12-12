@@ -104,7 +104,7 @@ Bot 管理员可以在私聊或群聊里，把编程任务交给 Bot 主机上�
 | `skip_git_repo_check` | 默认 `true`，允许在 Git 仓库外执行任务 |
 | `protected_sessions` | 受保护的会话标签，默认为空。列出的会话必须使用 `/codex delete … --force --protected` 才能删除，arXiv 摘要会话会自动加入 |
 
-`codex` 配置也可以写在 `config/secrets.json` 的 `plugins.codex` 下。同一个字段两边都有时，使用 `config/secrets.json` 中的值。字段类型不对或选项不受支持时，使用默认值。其中，`allowed_cwd_roots` 会忽略无效项，没有有效项时只允许默认工作目录。
+`codex` 配置也可以写在 `config/secrets.json` 的 `plugins.codex` 下。同一个字段两边都有时，使用 `config/secrets.json` 中的值。字段类型不对、超出范围或选项不受支持时，插件加载失败，日志写明是哪个字段。`allowed_cwd_roots` 不写时只允许默认工作目录。修改后重启 Bot 生效。
 
 修改配置后，正在运行的任务继续使用启动时的配置，之后启动的任务使用新配置，包括已经在排队的任务。
 

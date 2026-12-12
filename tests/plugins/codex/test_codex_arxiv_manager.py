@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from types import SimpleNamespace
-
 import pytest
 
 import tests.helpers.codex_test_support as _fixture_support
@@ -12,7 +9,6 @@ from core.sdk.interfaces import (
     DeliveryTarget,
     PluginCapabilities,
     PluginPrincipal,
-    PluginSettingsSnapshot,
 )
 from plugins.codex import main as codex_main
 from plugins.codex import manager as codex_manager
@@ -150,79 +146,6 @@ async def test_arxiv_summary_public_entrypoint_rejects_wrong_context(tmp_path):
         await codex_main.enqueue_arxiv_summary_service(
             {"date": "2026-05-19", "links": ["https://arxiv.org/abs/2605.16917"]}, context
         )
-
-
-async def test_cached_codex_manager_reads_live_private_override_rotation_and_deletion(tmp_path):
-    import plugins.codex.manager as manager_module
-    from core.app.config import ConfigManager
-
-    default_cwd  = tmp_path / "default-cwd"
-    config_path  = tmp_path / "config.json"
-    secrets_path = tmp_path / "secrets.json"
-    config_path.write_text(
-        json.dumps(
-            {
-                "plugins": {
-                    "codex": {
-                        "default_cwd"      : str(default_cwd),
-                        "allowed_cwd_roots": [str(tmp_path)],
-                        "max_parallel_jobs": 1,
-                        "approval_policy"  : "never",
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    secrets_path.write_text(
-        json.dumps(
-            {"plugins": {"codex": {"max_parallel_jobs": 2, "approval_policy": "on-request"}}}
-        ),
-        encoding="utf-8",
-    )
-    source         = ConfigManager(config_path, secrets_path)
-    stale_snapshot = source.snapshot()
-
-    def read_settings() -> PluginSettingsSnapshot:
-        snapshot = source.snapshot()
-        return PluginSettingsSnapshot(
-            config         = snapshot.config,
-            secrets        = snapshot.secrets,
-            revision       = snapshot.revision,
-            config_status  = snapshot.config_status.value,
-            secrets_status = snapshot.secrets_status.value,
-        )
-
-    context = SimpleNamespace(
-        data_dir              = tmp_path / "plugin-data",
-        config                = stale_snapshot.config,
-        secrets               = stale_snapshot.secrets,
-        get_settings_snapshot = read_settings,
-        get_secret            = lambda _path: (_ for _ in ()).throw(
-            AssertionError("paired Codex settings must not use field reads")
-        ),
-    )
-
-    manager      = await manager_module.get_manager(context)
-    first_runner = manager.runner
-    limiter      = manager.global_sem
-    assert manager.config.approval_policy == "on-request"
-    assert manager.config.max_parallel_jobs == 2
-
-    source.set_plugin_secret("codex", "approval_policy", "on-failure")
-    source.set_plugin_secret("codex", "max_parallel_jobs", 3)
-    assert await manager_module.get_manager(context) is manager
-    assert manager.runner is not first_runner
-    assert manager.global_sem is limiter
-    assert manager.config.approval_policy == "on-failure"
-    assert manager.config.max_parallel_jobs == 3
-
-    assert source.delete_plugin_secret("codex", "approval_policy") is True
-    assert source.delete_plugin_secret("codex", "max_parallel_jobs") is True
-    assert await manager_module.get_manager(context) is manager
-    assert manager.config.approval_policy == "never"
-    assert manager.config.max_parallel_jobs == 1
-    assert stale_snapshot.secrets["plugins"]["codex"]["approval_policy"] == "on-request"
 
 
 async def test_finished_summary_is_offered_to_the_ledger_of_every_chat_it_went_to(tmp_path):

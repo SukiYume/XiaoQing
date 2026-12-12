@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from threading import Lock
 from typing import Any, ClassVar
 
 from core.shared.text import has_control_characters
@@ -92,15 +91,12 @@ class PendoConfig:
     WEB_DEMO_REQUESTS_PER_HOUR                        = 3
     _RUNTIME_DEFAULTS: ClassVar[PendoRuntimeSettings] = PendoRuntimeSettings()
     _runtime_settings: ClassVar[PendoRuntimeSettings] = _RUNTIME_DEFAULTS
-    _runtime_revision: ClassVar[int | None]           = None
-    _runtime_lock    : ClassVar[Lock]                 = Lock()
 
     @classmethod
     def runtime(cls) -> PendoRuntimeSettings:
-        """读取当前版本的 Web 设置。"""
+        """当前的 Web 设置。"""
 
-        with cls._runtime_lock:
-            return cls._runtime_settings
+        return cls._runtime_settings
 
     @staticmethod
     def _boolean(config: Mapping[str, Any], key: str, default: bool) -> bool:
@@ -130,47 +126,19 @@ class PendoConfig:
         return value
 
     @classmethod
-    def configure(cls, config: Mapping[str, Any], *, settings_revision: int | None = None) -> bool:
-        """校验 Web 设置并在锁内发布，通过版本号识别过期和冲突。"""
+    def configure(cls, config: Mapping[str, Any]) -> None:
+        """校验并采用部署配置里的 Web 设置。"""
 
-        if not isinstance(config, Mapping):
-            raise TypeError("plugins.pendo must be a mapping")
-        if settings_revision is not None and (
-            type(settings_revision) is not int or settings_revision < 0
-        ):
-            raise ValueError("Pendo settings revision must be a non-negative integer")
-
-        candidate = PendoRuntimeSettings(
-            web_enabled=cls._boolean(config, "web_enabled", cls._RUNTIME_DEFAULTS.web_enabled),
-            web_host=cls._host(config),
-            web_port=cls._port(config),
-            web_session_cookie_secure=cls._boolean(
-                config, "web_session_cookie_secure", cls._RUNTIME_DEFAULTS.web_session_cookie_secure
+        defaults              = cls._RUNTIME_DEFAULTS
+        cls._runtime_settings = PendoRuntimeSettings(
+            web_enabled               = cls._boolean(config, "web_enabled", defaults.web_enabled),
+            web_host                  = cls._host(config),
+            web_port                  = cls._port(config),
+            web_session_cookie_secure = cls._boolean(
+                config, "web_session_cookie_secure", defaults.web_session_cookie_secure
             ),
-            web_demo_enabled=cls._boolean(
-                config, "web_demo_enabled", cls._RUNTIME_DEFAULTS.web_demo_enabled
-            ),
+            web_demo_enabled=cls._boolean(config, "web_demo_enabled", defaults.web_demo_enabled),
         )
-
-        with cls._runtime_lock:
-            current_revision = cls._runtime_revision
-            if (
-                settings_revision is not None
-                and current_revision is not None
-                and settings_revision < current_revision
-            ):
-                return False
-            if (
-                settings_revision is not None
-                and settings_revision == current_revision
-                and candidate != cls._runtime_settings
-            ):
-                raise RuntimeError("conflicting Pendo settings for the same revision")
-            changed               = candidate != cls._runtime_settings
-            cls._runtime_settings = candidate
-            if settings_revision is not None:
-                cls._runtime_revision = settings_revision
-            return changed
 
 
 # 日记模板配置

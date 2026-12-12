@@ -6,6 +6,7 @@ import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -244,8 +245,10 @@ def test_settings_http_rejects_unknown_fields_and_returns_defaults(db):
     owner_id = "owner-settings-http"
     app      = FastAPI()
     app.include_router(settings_api.router)
-    app.dependency_overrides[settings_api.get_current_user] = lambda: owner_id
-    app.dependency_overrides[settings_api.get_db]           = lambda: db
+    session = SimpleNamespace(owner_id=owner_id)
+    app.dependency_overrides[settings_api.get_current_user]    = lambda: owner_id
+    app.dependency_overrides[settings_api.get_current_session] = lambda: session
+    app.dependency_overrides[settings_api.get_db]              = lambda: db
 
     with TestClient(app) as client:
         defaults = client.get("/settings")

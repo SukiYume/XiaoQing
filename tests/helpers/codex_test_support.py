@@ -115,9 +115,8 @@ def install_fake_manager(
     config = load_plugin_config(context.get_settings_snapshot(), data_dir=context.data_dir)
     manager = CodexQueueManager(
         context,
-        config            = config,
-        settings_revision = 0,
-        runner            = runner or CodexRunner(config, context.data_dir / "outputs"),
+        config = config,
+        runner = runner or CodexRunner(config, context.data_dir / "outputs"),
     )
     codex_manager_module._MANAGER = manager
     return manager

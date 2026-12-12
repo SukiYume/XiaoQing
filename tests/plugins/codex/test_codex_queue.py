@@ -15,6 +15,7 @@ from core.sdk.interfaces import PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.router import command_access
 from plugins.codex import main as codex_main
+from plugins.codex.config import load_plugin_config
 from plugins.codex.runner import ProcessTreeTerminationResult
 from tests.helpers import private_scope
 from tests.helpers.assertions import message_parts
@@ -27,6 +28,7 @@ from tests.helpers.codex_test_support import (
 )
 from tests.helpers.codex_test_support import fake_codex_context as fake_codex_context
 from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import plugin_test_context
 
 reset_codex_manager = _fixture_support.reset_codex_manager
 
@@ -362,7 +364,7 @@ async def test_queue_controls_and_restart_recover_sessions(tmp_path):
     assert "outside" in await command("list")
     await command("outside continue")
     await wait_manager_idle(restored)
-    assert "工作目录策略已变更" in str(context.send_action.await_args)
+    assert "工作目录不可用" in str(context.send_action.await_args)
     await command("desk continue")
     await wait_manager_idle(restored)
     assert runner.calls[-1] == ("desk", "continue", "thread-desk")
@@ -405,3 +407,24 @@ async def test_retention_reclaims_finished_files_and_preserves_active_work(tmp_p
     await manager.maintenance()
     assert not output.exists()
     assert (await manager.status("working")).startswith("working cwd=")
+
+
+@pytest.mark.parametrize(
+    "mistake",
+    [{"approval_policy": "nevr"}, {"max_parallel_jobs": "2"}, {"allowed_cwd_roots": "C:/work"}],
+)
+async def test_mistyped_settings_stop_the_plugin(tmp_path, mistake):
+    with pytest.raises(ValueError, match=next(iter(mistake))):
+        await codex_main.init(codex_context(tmp_path, **mistake))
+
+
+def test_secrets_override_public_settings(tmp_path):
+    public  = {"approval_policy": "never", "max_parallel_jobs": 1}
+    context = plugin_test_context(
+        tmp_path,
+        "codex",
+        config  = {"plugins": {"codex": public}},
+        secrets = {"plugins": {"codex": {"approval_policy": "on-request"}}},
+    )
+    config = load_plugin_config(context.get_settings_snapshot(), data_dir=tmp_path)
+    assert (config.approval_policy, config.max_parallel_jobs) == ("on-request", 1)
