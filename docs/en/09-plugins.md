@@ -1758,7 +1758,7 @@ Back up each kind of data as follows:
 Source code, public configuration, secrets, business data, and logs should be released or backed up separately. Syncing the source code doesn't back up your data.
 
 > [!WARNING]
-> Use the SQLite backup API for a consistent snapshot. WAL files on older installations may contain recent commits.
+> While the bot is running, use the SQLite backup API for a consistent snapshot. Don't copy a database file that is being written.
 
 ## Plugin verification
 

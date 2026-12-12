@@ -161,7 +161,7 @@ sequenceDiagram
 数据库事务会把相关修改放在一起。例如，修改日程时间和更新提醒要么一起完成，要么都不生效。数据库连接按下面的规则使用：
 
 - 每个工作线程使用自己的 SQLite 连接，不与其他线程共用。
-- 所有连接启用 WAL、`synchronous=NORMAL` 和外键检查。WAL 允许读取数据时进行写入。数据库忙碌时，使用 Python `sqlite3` 默认的 5 秒 busy timeout（等待锁的时间）。
+- 所有连接使用磁盘回滚日志（`journal_mode=DELETE`）和外键检查。合并账号时，身份库和 Pendo 库要在同一个事务里提交，SQLite 需要两边都用这种日志。读取和写入会互相等待，使用 Python `sqlite3` 默认的 5 秒 busy timeout（等待锁的时间）。
 - `Database` 登记打开过的连接。关闭插件时，`PendoRuntimeService` 会逐个关闭这些连接。
 - 写入使用显式事务和数据库锁，避免只完成一部分修改。
 - 条目和用户设置都有 `version` 字段。保存时检查版本，可以发现其他人已经修改了数据，这称为乐观并发控制。

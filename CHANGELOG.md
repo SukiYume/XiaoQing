@@ -6,9 +6,12 @@
 
 - **已有实例要先离线升级。** 账号统一写成 `channel_id:peer_id`，会话范围使用可逆的新格式，平台连接设置移到 `channels.<channel_id>`。先把整个旧部署目录另外复制一份，停机后运行 `scripts/migrate_addresses.py`，先演练再切换，步骤写在脚本开头。没有升级标记的数据目录会让应用拒绝启动。脚本同时把 6.0.0 的 Pendo、QingPet、ADS、QingSSH 和小爱数据改成现在的写法，各插件运行时只认新写法。升级后重新签发 Pendo Widget 令牌，并用 `/adnmb feed add` 重新添加 A 岛订阅。
 - **投递上限的配置项改名**：`plugins.qingssh` 的 `qq_max_actions`、`qq_max_text_chars`、`qq_max_message_chars`、`qq_head_chars`、`qq_tail_chars`、`qq_send_interval_seconds`、`qq_send_timeout_seconds` 改用 `delivery_` 前缀；`plugins.codex` 的 `max_qq_text_chars`、`max_qq_images` 改为 `max_delivery_text_chars`、`max_delivery_images`。升级脚本会改好 `config.json`。
-- **Chat 移除三项默认关闭的功能**：本地知识库、表达复盘和私聊深度对话，连同 `/xc brain` 命令。配置里的 `knowledge`、`reflection`、`brain_chat`、`memory.min_score`、`active_topic_reply_probability` 和 `media.emoji_auto_collect_requires_approval` 不再读取，可以删掉。自定义人设卡里有〔深度对话〕标记的小节要先删掉或换成〔聊天〕，否则人设卡加载失败。
+- **Chat 移除三项默认关闭的功能**：本地知识库、表达复盘和私聊深度对话，连同 `/xc brain` 命令。配置里的 `knowledge`、`reflection`、`brain_chat`、`memory.min_score`、`active_topic_reply_probability` 和 `media.emoji_auto_collect_requires_approval` 不再读取，可以删掉。自定义人设卡里有〔深度对话〕标记的小节要先删掉或换成〔聊天〕，否则人设卡加载失败。表情库里 `pending`、`rejected` 子目录的图片也会被使用，不想用的先删掉。
+- **`/qq` 改名为 `/channel`，会话范围改用完整范围键。** `/channel`、`/companion` 和 `/mem` 不再接受 `u<QQ号>`、`g<群号>`。群的范围键用 `/channel groups` 查，私聊的范围键按[地址格式](docs/06-configuration.md#地址格式)生成。
 - **Codex 设置写错时插件加载失败**，日志写明是哪个字段，不再悄悄换成默认值。
 - **Smalltalk 只喊名字的短句只读 `小青.json`**，`responses.json` 不再使用，要保留的内容移到 `小青.json` 的 `小青` 数组。
+- **其他闲聊插件没有回复时不再转给 Smalltalk。**
+- **不用的通道地址要删掉整个字段**，`onebot_http_base`、`onebot_ws_uri` 写成空字符串会被拒绝。不主动连接 WebSocket 时写 `"enable_ws_client": false`。
 - **插件目录名以 `_deprecated` 结尾时不再自动跳过**，停用插件请在 `plugin.json` 写 `"enabled": false`。
 - **自己写的插件要改导入路径**：插件接口在 `core.sdk`，通用工具在 `core.shared`，运行时和通道实现分别在 `core.runtime` 和 `core.channels`。账号参数是带通道名的字符串。`context.platform`、事件里的 `platform_extra` 和 `metrics.get_summary()` 已移除，指标改用 `context.metrics.summary_snapshot()`。
 - **自定义 Bridge 上报事件时只接受文档列出的字段**，多余字段返回 HTTP 400 或关闭 WebSocket。
@@ -24,6 +27,14 @@
 
 ### 变化
 
+- `ai.chains` 可以给一组主备模型起名，多个插件共用。`ai.models` 里模型名与上游一致时只需填写 `provider`。
+- 所有通道共用一个入站队列，容量由顶层的 `inbound_workers` 和 `inbound_queue_size` 决定，默认仍是 8 和 200。
+- 小青代办时，写入类命令没有返回执行状态就先核对结果，不再往下执行。执行记录随任务记录和办事会话保留，不再固定留 200 份。
+- 长消息拆成几条发送时，第一条就被拒绝则不再发后面几条。
+- Pendo 和 QingPet 的数据库改用磁盘回滚日志，绑定账号时可以和身份库一起提交。
+- Pendo 移除没有页面使用的网页接口：`/auth/sessions`、`/config/categories` 和 `/events/categories`。
+- `/companion status` 不再显示页面编号和笔记编号。
+- Codex 的会话索引和备份都损坏时插件报错并保留原文件，不再从空列表开始。
 - Codex 会话的工作目录不在 `allowed_cwd_roots` 时，会话保留，执行任务时才拒绝。
 - ADS Paper 的数据文件损坏时保留原文件并停止读写，等待人工修复。
 - 天文词典在首次查询时读取一次，换文件后需要重启。
