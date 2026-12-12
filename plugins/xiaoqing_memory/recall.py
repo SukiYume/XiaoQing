@@ -571,7 +571,7 @@ def recall(
     notes                      = visible_notes(store, scope)
     task                       = caller == AGENT or req.purpose == "task"
     blocks: dict[str, str]     = {}
-    result: dict[str, Any]     = {"version": 1, "purpose": req.purpose, "blocks": blocks}
+    result: dict[str, Any]     = {"purpose": req.purpose, "blocks": blocks}
     picked: dict[str, _Picked] = {}
     if task:
         # 任务页面的每行都须由干净笔记支持，混合来源的简介整段省略。

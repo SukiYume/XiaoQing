@@ -208,26 +208,25 @@ class Event:
 
 @dataclass(frozen=True, slots=True)
 class Note:
-    id            : str
-    kind          : str
-    scope         : str
-    subject       : str
-    text          : str
-    data          : dict[str, Any] = field(default_factory=dict)
-    origin        : str                        = "user"
-    confidence    : str                        = "stated"
-    usage         : str                        = "normal"
-    sources       : tuple[dict[str, Any], ...] = ()
-    quote         : str                        = ""
-    created_at    : float                      = 0.0
-    observed_at   : float                      = 0.0
-    expires_at    : float                      = 0.0
-    status        : str                        = "active"
-    supersedes    : str                        = ""
-    last_used_at  : float                      = 0.0
-    use_count     : int                        = 0
-    prompt_version: int                        = 0
-    verified_at   : float                      = 0.0
+    id          : str
+    kind        : str
+    scope       : str
+    subject     : str
+    text        : str
+    data        : dict[str, Any] = field(default_factory=dict)
+    origin      : str                        = "user"
+    confidence  : str                        = "stated"
+    usage       : str                        = "normal"
+    sources     : tuple[dict[str, Any], ...] = ()
+    quote       : str                        = ""
+    created_at  : float                      = 0.0
+    observed_at : float                      = 0.0
+    expires_at  : float                      = 0.0
+    status      : str                        = "active"
+    supersedes  : str                        = ""
+    last_used_at: float                      = 0.0
+    use_count   : int                        = 0
+    verified_at : float                      = 0.0
 
     def is_active(self, now: float | None = None) -> bool:
         moment = time.time() if now is None else now
@@ -272,26 +271,25 @@ class Note:
         data    = mapping(raw.get("data"))
         sources = listing(raw.get("sources"))
         return cls(
-            id             = note_id[:24],
-            kind           = kind,
-            scope          = scope,
-            subject        = str(raw.get("subject") or ""),
-            text           = text,
-            data           = data,
-            origin         = _choice(raw.get("origin"), ORIGINS, "user"),
-            confidence     = _choice(raw.get("confidence"), CONFIDENCES, "stated"),
-            usage          = _choice(raw.get("usage"), USAGES, "normal"),
-            sources        = tuple(dict(item) for item in sources if isinstance(item, dict)),
-            quote          = squash(raw.get("quote"))[:QUOTE_LIMIT],
-            created_at     = _float(raw.get("created_at")),
-            observed_at    = _float(raw.get("observed_at")),
-            expires_at     = _float(raw.get("expires_at")),
-            status         = _choice(raw.get("status"), STATUSES, "active"),
-            supersedes     = str(raw.get("supersedes") or ""),
-            last_used_at   = _float(raw.get("last_used_at")),
-            use_count      = max(0, _int(raw.get("use_count"))),
-            prompt_version = max(0, _int(raw.get("prompt_version"))),
-            verified_at    = _float(raw.get("verified_at")),
+            id           = note_id[:24],
+            kind         = kind,
+            scope        = scope,
+            subject      = str(raw.get("subject") or ""),
+            text         = text,
+            data         = data,
+            origin       = _choice(raw.get("origin"), ORIGINS, "user"),
+            confidence   = _choice(raw.get("confidence"), CONFIDENCES, "stated"),
+            usage        = _choice(raw.get("usage"), USAGES, "normal"),
+            sources      = tuple(dict(item) for item in sources if isinstance(item, dict)),
+            quote        = squash(raw.get("quote"))[:QUOTE_LIMIT],
+            created_at   = _float(raw.get("created_at")),
+            observed_at  = _float(raw.get("observed_at")),
+            expires_at   = _float(raw.get("expires_at")),
+            status       = _choice(raw.get("status"), STATUSES, "active"),
+            supersedes   = str(raw.get("supersedes") or ""),
+            last_used_at = _float(raw.get("last_used_at")),
+            use_count    = max(0, _int(raw.get("use_count"))),
+            verified_at  = _float(raw.get("verified_at")),
         )
 
 

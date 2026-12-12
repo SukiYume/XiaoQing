@@ -36,6 +36,20 @@ def reset_pendo_runtime_config() -> None:
     PendoConfig._runtime_settings = PendoConfig._RUNTIME_DEFAULTS
 
 
+def log_operation(db, user_id, action, item_type=None, item_id=None, details=None) -> None:
+    """直接写入一条操作日志，供撤销和清理用例准备数据。"""
+
+    with db.transaction() as conn:
+        db._log_operation_with_cursor(
+            conn.cursor(),
+            user_id   = user_id,
+            action    = action,
+            item_type = item_type,
+            item_id   = item_id,
+            details   = details,
+        )
+
+
 class _ClockType(type):
     """让真实的 ``datetime`` 实例通过对冻结类的 ``isinstance`` 检查。"""
 

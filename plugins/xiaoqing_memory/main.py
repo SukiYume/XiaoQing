@@ -134,7 +134,7 @@ async def _serve(name: str, payload: Any, context: Any, work: Any) -> dict[str, 
         if not cfg.enabled:
             return None
         if not isinstance(payload, Mapping):
-            return {"version": 1, "error": "payload"}
+            return {"error": "payload"}
         caller = caller_of(payload)
         try:
             scope = request_scope(payload, caller)
@@ -144,7 +144,7 @@ async def _serve(name: str, payload: Any, context: Any, work: Any) -> dict[str, 
                     f"{name}.rejected", caller=caller.name or None, error=exc, reason_code=str(exc)
                 )
             )
-            return {"version": 1, "error": str(exc)}
+            return {"error": str(exc)}
         runtime                = get_runtime(context)
         started                = time.monotonic()
         result: dict[str, Any] = await work(runtime, cfg, payload, caller, scope)
@@ -295,9 +295,8 @@ async def page(payload: dict[str, Any], context: PluginContextProtocol) -> dict[
         if agenda:
             sections.append({"title": "近期安排", "items": agenda})
         return {
-            "version": 1,
-            "scope"  : scope,
-            "page"   : {
+            "scope": scope,
+            "page" : {
                 "brief"     : next((view.brief for view in views if view.scope == scope), ""),
                 "updated_at": max((view.updated_at for view in views), default=0),
                 "sections"  : sections,

@@ -132,4 +132,4 @@ def search(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dic
                 )
             )
     items.sort(key=lambda row: -row[0])
-    return {"version": 1, "items": [item for _, item in items[:limit]]}
+    return {"items": [item for _, item in items[:limit]]}

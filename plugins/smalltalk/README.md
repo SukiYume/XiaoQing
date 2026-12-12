@@ -76,13 +76,7 @@ data/smalltalk/QA_audit.json
 
 ## 名字短回复
 
-想换掉只喊名字时的回答，可以自己准备一组短句。小青按以下顺序查找，使用第一组有效内容：
-
-1. `data/smalltalk/小青.json` 的 `小青` 数组。
-2. `data/smalltalk/responses.json` 的 `responses` 数组。
-3. 插件内置的短回复。
-
-从下面两种文件中任选一种。第一种是 `小青.json`：
+想换掉只喊名字时的回答，把自己的短句写进 `data/smalltalk/小青.json`：
 
 ```json
 {
@@ -90,15 +84,7 @@ data/smalltalk/QA_audit.json
 }
 ```
 
-第二种是 `responses.json`：
-
-```json
-{
-  "responses": ["在的在的", "嗯？"]
-}
-```
-
-就算把 `bot_name` 改成其他名字，文件中的键仍固定为 `小青` 和 `responses`。每组最多使用 200 条不同的非空文字，每条最长 1000 个字符。不符合条件的内容会被忽略。
+就算把 `bot_name` 改成其他名字，文件中的键仍是 `小青`。最多使用 200 条不同的非空文字，每条最长 1000 个字符，不符合条件的内容会被忽略。没有有效内容时使用插件内置的短回复。
 
 ---
 

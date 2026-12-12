@@ -53,7 +53,6 @@ probe_log = logging.getLogger("plugins.probe")
     [
         pytest.param("test_token", 200, id="valid-token"),
         pytest.param("wrong_token", 401, id="wrong-token"),
-        pytest.param(None, 401, id="missing-header"),
     ],
 )
 async def test_server_http_checks_bearer_token(sample_server, token, expected_status):

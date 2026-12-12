@@ -583,7 +583,7 @@ async def test_forget_deletes_exactly_one_ledger(temp_app_root):
 MEMORY_STUB = """
 async def page(payload, context):
     scope = payload["principal_scope"]
-    return {"version": 1, "scope": scope, "page": {"brief": f"《{scope} 的页》", "sections": []}}
+    return {"scope": scope, "page": {"brief": f"《{scope} 的页》", "sections": []}}
 """
 ARXIV_STUB = """
 from tests.helpers.plugin_manager_test_support import PROBE

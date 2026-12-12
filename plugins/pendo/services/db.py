@@ -2830,28 +2830,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
     # ==================== 日志操作 ====================
 
-    def log_operation(
-        self,
-        user_id: str,
-        action: str,
-        item_type: str | None          = None,
-        item_id: str | None            = None,
-        details: dict[str, Any] | None = None,
-    ) -> bool:
-        """记录操作日志"""
-        conn   = self.get_connection()
-        cursor = conn.cursor()
-        with conn:
-            self._log_operation_with_cursor(
-                cursor,
-                user_id   = user_id,
-                action    = action,
-                item_type = item_type,
-                item_id   = item_id,
-                details   = details,
-            )
-        return True
-
     def prune_operation_logs(
         self,
         *,

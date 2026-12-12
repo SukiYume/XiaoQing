@@ -69,9 +69,9 @@ async def test_services_enforce_scope_and_disabled_switch(temp_data_dir):
     )
     assert out["seqs"] == [1]
     refused = await memory_main.recall(_payload(GROUP, scope=group_scope(999)), context)
-    assert refused == {"version": 1, "error": "scope_mismatch"}
+    assert refused == {"error": "scope_mismatch"}
     recalled = await memory_main.recall(_payload(GROUP, text="在吗"), context)
-    assert recalled["version"] == 1 and "blocks" in recalled
+    assert "blocks" in recalled
     off = _context(temp_data_dir / "off", enabled=False)
     assert await memory_main.recall(_payload(GROUP), off) is None
     assert await memory_main.record(_payload(GROUP), off) is None

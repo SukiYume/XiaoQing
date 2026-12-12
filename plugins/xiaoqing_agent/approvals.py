@@ -254,7 +254,7 @@ class ApprovalStore:
         def locked() -> Any:
             data   = self._read()
             result = work(data)
-            self._store.write_with_backup({"version": 2, **data})
+            self._store.write_with_backup(data)
             return result
 
         return await run_locked(self._lock, self.path, locked)

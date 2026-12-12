@@ -240,9 +240,7 @@ class PluginManager:
         return sorted(
             p
             for p in self.plugins_dir.iterdir()
-            if p.is_dir()
-            and not p.name.startswith((".", "__"))
-            and not p.name.endswith("_deprecated")
+            if p.is_dir() and not p.name.startswith((".", "__"))
         )
 
     def _read_manifest(self, directory: Path) -> PluginManifest:

@@ -23,7 +23,6 @@ from .safety import is_blocked, is_profane, mentions_topic, normalize_for_match,
 from .stats import DAY, day_key, episode_day, life_date
 from .stores import LifeStore, queue_for_lookup
 
-RESPONSE_VERSION    = 1
 MAX_TEXT_CHARS      = 500
 MAX_USER_RECENT     = 8
 MAX_BOT_RECENT      = 6
@@ -739,13 +738,13 @@ def turn_context(
 
     req = clean_payload(payload)
     if req["mode"] == "probe":
-        return {"version": RESPONSE_VERSION, "online_life": True}, False
+        return {"online_life": True}, False
     if req["mode"] == "followups":
         found = followups(store, moment, cfg)
-        return ({"version": RESPONSE_VERSION, "followups": found} if found else None), bool(found)
+        return ({"followups": found} if found else None), bool(found)
     if req["mode"] == "told":
         changed = watch_requests.mark_told(store.state, req["told"])
-        return {"version": RESPONSE_VERSION, "told": req["told"]}, changed
+        return {"told": req["told"]}, changed
     # 主动开口带来的话题词只用来认出“这个会话聊到才去搜的”经历；回复那几轮已经记过，不重复计数。
     dirty = bool(
         req["topics"]
@@ -757,7 +756,6 @@ def turn_context(
     if req["unknown"]:
         dirty = enqueue_unknown(store, req["unknown"], cfg, moment) or dirty
     result: dict[str, Any] = {
-        "version"         : RESPONSE_VERSION,
         "life_lines"      : "",
         "slang_notes"     : "",
         "expression_hint" : "",

@@ -395,7 +395,7 @@ async def test_init_sweeps_unfinished_records_and_shutdown_stops_tasks(tmp_path)
     tasks_dir = tmp_path / "tasks"
     tasks_dir.mkdir()
     (tasks_dir / "u-2-qq-geydambr.json").write_text(
-        json.dumps({"version": 1, "tasks": [{"task_id": "aaaaaa", "status": "running"}]}),
+        json.dumps({"tasks": [{"task_id": "aaaaaa", "status": "running"}]}),
         encoding="utf-8",
     )
     context = agent_context(tmp_path)

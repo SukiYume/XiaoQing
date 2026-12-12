@@ -277,11 +277,6 @@ class TestChatPlugin:
         result_text = str(result)
         assert "过长" in result_text or "字符" in result_text
 
-    async def test_declared_reply_service_uses_same_handler(self, mock_context):
-        result = await chat.reply("测试", mock_context)
-
-        assert "测试回答" in str(result)
-
 
 async def test_chat_cancel_compensates_quota(tmp_path, monkeypatch):
     context = _chat_context(tmp_path)

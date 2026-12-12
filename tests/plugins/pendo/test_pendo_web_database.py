@@ -13,7 +13,12 @@ from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.utils import time_utils
-from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item, pendo_context
+from tests.helpers.pendo_test_support import (
+    freeze_pendo_clock,
+    insert_item,
+    log_operation,
+    pendo_context,
+)
 
 
 def test_undo_edit_marks_source_and_appends_audit_record(db):
@@ -112,10 +117,10 @@ def test_undo_preserves_a_later_write_without_an_edit_log(db):
 
 def test_latest_undoable_operation_uses_log_id_for_same_second(db, monkeypatch):
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, tzinfo=UTC), time_utils)
-    db.log_operation("edit-last", "delete", "event", "event-a")
-    db.log_operation("edit-last", "edit_note", "note", "note-a")
-    db.log_operation("delete-last", "edit_note", "note", "note-b")
-    db.log_operation("delete-last", "delete", "event", "event-b")
+    log_operation(db, "edit-last", "delete", "event", "event-a")
+    log_operation(db, "edit-last", "edit_note", "note", "note-a")
+    log_operation(db, "delete-last", "edit_note", "note", "note-b")
+    log_operation(db, "delete-last", "delete", "event", "event-b")
 
     assert db.get_latest_undoable_operation("edit-last")["type"] == "edit"
     assert db.get_latest_undoable_operation("delete-last")["type"] == "delete"

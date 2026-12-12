@@ -311,7 +311,7 @@ async def push_pending(
             if len(ids) < len(batch) or len(seqs) < len(messages):
                 return None
             del queued[:sent], remaining[: len(ids)], events[: len(seqs)], keys[: len(seqs)]
-        return {"version": 1, "ids": saved_ids, "seqs": saved_seqs, "rejected": rejected}
+        return {"ids": saved_ids, "seqs": saved_seqs, "rejected": rejected}
 
 
 async def push_lasting(

@@ -71,8 +71,7 @@ class MemoryStore:
             raw = {}
         scopes = mapping(raw.get("scopes"))
         state  = {
-            "version": 1,
-            "scopes" : {
+            "scopes": {
                 str(scope): {**_scope_state(), **value}
                 for scope, value in scopes.items()
                 if valid_scope(scope) and isinstance(value, dict)

@@ -214,7 +214,7 @@ async def test_outbox_acknowledges_each_batch(mock_context, sample_private_event
         batches.append(len(ids))
         if len(batches) == 2:
             ids = ids[:5]
-        return {"version": 1, "ids": ids, "seqs": [], "rejected": []}
+        return {"ids": ids, "seqs": [], "rejected": []}
 
     from types import SimpleNamespace
 

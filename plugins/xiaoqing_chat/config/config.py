@@ -314,41 +314,6 @@ class XiaoQingChatConfig(BaseModel):
         """取得指定路由的已解析请求参数。"""
         return self._llm_configs[route]
 
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_retired_ai_parameters(cls, value: object) -> object:
-        if isinstance(value, Mapping):
-            retired = {
-                "": {
-                    "timeout_seconds",
-                    "foreground_timeout_seconds",
-                    "foreground_max_retry",
-                    "foreground_retry_interval_seconds",
-                    "background_timeout_seconds",
-                    "background_max_retry",
-                    "background_retry_interval_seconds",
-                    "pfc_planner_timeout_seconds",
-                    "temperature",
-                    "top_p",
-                    "max_tokens",
-                },
-                "reply_check": {"timeout_seconds", "max_tokens"},
-                "media"      : {
-                    "vision_timeout_seconds",
-                    "vision_max_retry",
-                    "vision_retry_interval_seconds",
-                },
-            }
-            for section, keys in retired.items():
-                source = value.get(section, {}) if section else value
-                if isinstance(source, Mapping) and keys.intersection(source):
-                    names = ", ".join(sorted(keys.intersection(source)))
-                    raise ValueError(
-                        f"AI parameters {section or 'xiaoqing_chat'}: {names} moved to "
-                        "config.plugins.xiaoqing_chat.ai.routes"
-                    )
-        return value
-
     enable_smalltalk                     : bool               = True
     reply_probability_base               : Probability        = 0.55
     min_reply_interval_seconds           : NonNegativeSeconds = 12.0

@@ -184,7 +184,7 @@ class SessionStore:
 
         def wipe() -> None:
             _, revision = self._read(path)
-            payload = {"version": 1, "revision": revision + 1, "cleared": True}
+            payload = {"revision": revision + 1, "cleared": True}
             atomic_write_text(path, json.dumps(payload, ensure_ascii=False) + "\n")
 
         await run_locked(self._lock, path, wipe)
@@ -233,7 +233,6 @@ class SessionStore:
             # 工具说明随所在轮次一起保留；裁掉该轮后，下一次使用时重新加载说明。
             plugins = dict.fromkeys(plugin for item in turns for plugin in item.get("plugins", ()))
             payload = {
-                "version"   : 1,
                 "revision"  : revision + 1,
                 "session_id": base.session_id,
                 "updated_at": time.time(),

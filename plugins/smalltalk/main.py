@@ -126,25 +126,16 @@ def _clean_strings(value: object, *, max_items: int, max_length: int) -> list[st
 
 
 def _load_responses(context: PluginContextProtocol) -> list[str]:
-    """按优先级读取两种兼容格式，主文件缺失或损坏时尝试从备份恢复，均无有效值时使用内置回复。"""
+    """``小青.json`` 里的短句，主文件缺失或损坏时从备份恢复，没有有效内容时用内置回复。"""
 
-    for filename, key in (("小青.json", "小青"), ("responses.json", "responses")):
-        path  = context.data_dir / filename
-        store = AtomicJsonStore(path)
-        if not path.exists() and not store.backup_path.exists():
-            continue
-        try:
-            payload: object = store.read_shared({})
-        except ValueError:
-            continue
-        if not isinstance(payload, Mapping):
-            continue
-        responses = _clean_strings(
-            payload.get(key), max_items=MAX_CUSTOM_RESPONSES, max_length=MAX_RANDOM_RESPONSE_LENGTH
-        )
-        if responses:
-            return responses
-    return list(DEFAULT_RESPONSES)
+    try:
+        payload: object = AtomicJsonStore(context.data_dir / "小青.json").read_shared({})
+    except ValueError:
+        payload = {}
+    responses = payload.get("小青") if isinstance(payload, Mapping) else None
+    return _clean_strings(
+        responses, max_items=MAX_CUSTOM_RESPONSES, max_length=MAX_RANDOM_RESPONSE_LENGTH
+    ) or list(DEFAULT_RESPONSES)
 
 
 async def call_bot_name_only(request: PluginRequest, context: PluginContextProtocol) -> Segments:

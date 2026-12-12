@@ -152,7 +152,7 @@ class UserScheduleBook:
     def _save(self, book: dict[str, Any], *, scrub_backup: bool = False) -> None:
         """整份写回；``scrub_backup`` 时备份也写成这一份，删掉的条目不留在上一代的 ``.bak`` 里。"""
 
-        payload = {"version": 1, **book}
+        payload = dict(book)
         if scrub_backup:
             self._store.write_with_backup(payload)
         else:
@@ -213,7 +213,7 @@ class UserScheduleBook:
         if mine and migration.merge:
             for item in mine:
                 item["owner"] = migration.primary
-            migration.json(self._store.path, {"version": 1, **book}, backup=True)
+            migration.json(self._store.path, dict(book), backup=True)
         return len(mine)
 
     def entries(self, owner: str) -> list[dict[str, Any]]:

@@ -34,15 +34,6 @@ CODEX_SERVICE = {
 }
 
 
-async def test_startup_skips_deprecated_plugins(tmp_path):
-    manager = build_manager(tmp_path)
-    write_plugin(manager, "memo_deprecated")
-    write_plugin(manager, "live")
-    await manager.load_all()
-    assert manager.list_plugins() == ["live"]
-    assert len(PROBE.log("import")) == 1
-
-
 async def test_plugin_modules_use_only_the_plugins_namespace(tmp_path):
     import sys
 

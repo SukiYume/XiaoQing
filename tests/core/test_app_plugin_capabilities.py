@@ -585,8 +585,8 @@ async def test_declared_memory_and_companion_services_receive_the_real_chat_iden
 async def test_name_only_event_uses_installed_smalltalk_response(app, sample_private_event):
     try:
         await load_shipped_plugin(app, "smalltalk")
-        responses = app.plugin_manager.data_root / "smalltalk" / "responses.json"
-        responses.write_text(json.dumps({"responses": ["这句来自闲聊插件"]}), encoding="utf-8")
+        responses = app.plugin_manager.data_root / "smalltalk" / "小青.json"
+        responses.write_text(json.dumps({"小青": ["这句来自闲聊插件"]}), encoding="utf-8")
         event = {**sample_private_event, "message": "小青", "raw_message": "小青"}
         assert await app.dispatcher.handle_event(message_event(event)) == segments(
             "这句来自闲聊插件"

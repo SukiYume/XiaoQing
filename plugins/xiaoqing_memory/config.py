@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from core.sdk.ai import declare_route_defaults
+from core.sdk.plugin_base import config_int
 
 PLUGIN_NAME = "xiaoqing_memory"
 
@@ -59,18 +59,7 @@ class MemoryConfig:
 
 
 def _int(raw: Mapping[str, Any], key: str, default: int, low: int, high: int) -> int:
-    value = raw.get(key, default)
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return min(high, max(low, value))
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return default
-    if not math.isfinite(number):
-        return default
-    return int(min(high, max(low, number)))
+    return config_int(raw.get(key), default, minimum=low, maximum=high)
 
 
 def _minute(value: Any, default: int) -> int:

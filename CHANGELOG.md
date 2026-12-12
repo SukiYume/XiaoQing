@@ -4,17 +4,20 @@
 
 ### 升级须知
 
-- **已有实例要先离线升级。** 账号统一写成 `channel_id:peer_id`，会话范围使用可逆的新格式，平台连接设置移到 `channels.<channel_id>`。停机后运行 `scripts/migrate_addresses.py`，先演练再切换，步骤写在脚本开头。没有升级标记的数据目录会让应用拒绝启动。脚本同时把 6.0.0 的 Pendo、QingPet、ADS、QingSSH 和小爱数据改成现在的写法，各插件运行时只认新写法。升级后重新签发 Pendo Widget 令牌，并用 `/adnmb feed add` 重新添加 A 岛订阅。
+- **已有实例要先离线升级。** 账号统一写成 `channel_id:peer_id`，会话范围使用可逆的新格式，平台连接设置移到 `channels.<channel_id>`。先把整个旧部署目录另外复制一份，停机后运行 `scripts/migrate_addresses.py`，先演练再切换，步骤写在脚本开头。没有升级标记的数据目录会让应用拒绝启动。脚本同时把 6.0.0 的 Pendo、QingPet、ADS、QingSSH 和小爱数据改成现在的写法，各插件运行时只认新写法。升级后重新签发 Pendo Widget 令牌，并用 `/adnmb feed add` 重新添加 A 岛订阅。
 - **投递上限的配置项改名**：`plugins.qingssh` 的 `qq_max_actions`、`qq_max_text_chars`、`qq_max_message_chars`、`qq_head_chars`、`qq_tail_chars`、`qq_send_interval_seconds`、`qq_send_timeout_seconds` 改用 `delivery_` 前缀；`plugins.codex` 的 `max_qq_text_chars`、`max_qq_images` 改为 `max_delivery_text_chars`、`max_delivery_images`。升级脚本会改好 `config.json`。
 - **Chat 移除三项默认关闭的功能**：本地知识库、表达复盘和私聊深度对话，连同 `/xc brain` 命令。配置里的 `knowledge`、`reflection`、`brain_chat`、`memory.min_score`、`active_topic_reply_probability` 和 `media.emoji_auto_collect_requires_approval` 不再读取，可以删掉。自定义人设卡里有〔深度对话〕标记的小节要先删掉或换成〔聊天〕，否则人设卡加载失败。
+- **Codex 设置写错时插件加载失败**，日志写明是哪个字段，不再悄悄换成默认值。
+- **Smalltalk 只喊名字的短句只读 `小青.json`**，`responses.json` 不再使用，要保留的内容移到 `小青.json` 的 `小青` 数组。
+- **插件目录名以 `_deprecated` 结尾时不再自动跳过**，停用插件请在 `plugin.json` 写 `"enabled": false`。
 - **自己写的插件要改导入路径**：插件接口在 `core.sdk`，通用工具在 `core.shared`，运行时和通道实现分别在 `core.runtime` 和 `core.channels`。账号参数是带通道名的字符串。`context.platform`、事件里的 `platform_extra` 和 `metrics.get_summary()` 已移除，指标改用 `context.metrics.summary_snapshot()`。
 - **自定义 Bridge 上报事件时只接受文档列出的字段**，多余字段返回 HTTP 400 或关闭 WebSocket。
 
 ### 通道与账号
 
-- **同一个实例可以同时接多个通道**：QQ（OneBot）、Telegram 和自定义 Bridge，各自配置凭据、默认群和监听端口。事件按通道去重，Telegram 在队列满时保留更新并稍后重试。
+- **同一个实例可以同时接多个通道**：QQ（OneBot）、Telegram 和自定义 Bridge，各自配置凭据、默认群和监听端口。事件按通道去重，Telegram 在队列满时保留更新并稍后重试，启动时连不上就在后台重连，其他通道照常工作。
 - **`/link` 把不同通道的账号绑到一个主账号**：签发认领码的一方是主账号。绑定后共用记忆、日程、任务和权限，回复发回提问的通道，定时推送和主动私聊发往主账号。副账号已有的数据先列出条数，确认后合并。非管理员的主账号不能绑定管理员账号。
-- **`/unlink` 双方都能解除绑定**：副账号直接发送，主账号用 `/unlink <账号>`。
+- **`/unlink` 双方都能解除绑定**：副账号直接发送，主账号用 `/unlink <账号>`。解绑后，副账号登录网页时生成的 Pendo 日历订阅不再显示主账号的日程。
 - 绑定时，副账号的 Codex 会话交给主账号继续使用。主账号已有同名会话时，副账号的会话归档到主账号名下。Chat 收藏的表情按来源会话合并。
 - 管理员私聊用 `/channel` 管理当前通道，`groups`、`members`、`look`、`say`、`recall` 和 `call` 的参数见[插件指南](docs/09-plugins.md)。
 - 插件在 `uses_services` 里申请其他插件的服务，用 `CommandOutcome` 返回写入状态和记录编号。

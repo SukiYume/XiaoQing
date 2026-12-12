@@ -58,7 +58,7 @@ class Life:
     async def turn_context(self, payload: dict[str, Any]) -> Any:
         self.requests.append(payload)
         watch = {"id": "w1", "status": "now"} if payload.get("video_links") else None
-        return {"version": 1, "life_lines": "（网上生活）", "watch": watch, "watch_told": self.told}
+        return {"life_lines": "（网上生活）", "watch": watch, "watch_told": self.told}
 
 
 def _reply_context(tmp_path: Path, life: Life) -> SimpleNamespace:
@@ -127,10 +127,10 @@ class FollowupLife:
     async def turn_context(self, payload: dict[str, Any]) -> Any:
         self.requests.append(payload)
         if payload["mode"] == "followups":
-            return {"version": 1, "followups": self.rows} if self.rows else None
+            return {"followups": self.rows} if self.rows else None
         if payload["mode"] == "told":
             self.told.append(list(payload["told_ids"]))
-            return {"version": 1, "told": payload["told_ids"]}
+            return {"told": payload["told_ids"]}
         return None
 
 

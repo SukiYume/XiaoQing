@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import threading
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -329,24 +327,6 @@ def test_settings_update_persists_normalized_patch_and_maps_storage_failure(db, 
         ),
     )
     assert invalid.detail == "Invalid daily_report_time, expected HH:MM"
-
-
-def test_concurrent_single_setting_patches_preserve_both_keys(db):
-    """并发聊天设置写入只能合并各自键，不能回写陈旧全量快照。"""
-
-    owner_id = "u-settings-concurrent"
-    barrier  = threading.Barrier(2)
-
-    def save(key: str) -> None:
-        barrier.wait(timeout=5)
-        db.update_user_settings(owner_id, {"settings_json": {key: True}})
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        list(executor.map(save, ("extension_a", "extension_b")))
-
-    custom = db.get_user_settings(owner_id)["settings_json"]
-    assert custom["extension_a"] is True
-    assert custom["extension_b"] is True
 
 
 def test_web_saved_settings_reflect_in_plugin_settings_output(db):

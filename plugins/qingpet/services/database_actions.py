@@ -826,7 +826,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 conn.commit()
 
                 return PetShowSettlementResult(
-                    show_id = int(show["id"]),
                     title   = str(show["title"] or "展示会"),
                     winners = tuple(winners),
                 )

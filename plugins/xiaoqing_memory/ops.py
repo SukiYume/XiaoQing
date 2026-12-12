@@ -421,7 +421,7 @@ def apply_record(
         raw_events                     = listing(payload.get("events"))
         raw_ops                        = listing(payload.get("ops"))
         if len(raw_ops) > _MAX_OPS or len(raw_events) > _MAX_EVENTS:
-            return {"version": 1, "error": "batch_too_large"}
+            return {"error": "batch_too_large"}
         seqs = _append_events(store, caller, scope, raw_events, moment, rejected, task_keep_days)
         ids: list[str | None] = []
         for index, op in enumerate(raw_ops):
@@ -474,13 +474,13 @@ def apply_record(
                 continue
             store.put_notes(note.scope, [note])
             ids.append(note.id)
-        return {"version": 1, "seqs": seqs, "ids": ids, "rejected": rejected}
+        return {"seqs": seqs, "ids": ids, "rejected": rejected}
 
 
 def forget(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dict[str, Any]:
     if payload.get("all") is True:
         generation = store.forget_scope(scope)
-        return {"version": 1, "scope": scope, "generation": generation}
+        return {"scope": scope, "generation": generation}
     removed = 0
     user_id = payload.get("person_id") or actor_id(scope, payload.get("user_id"))
     if user_id:
@@ -496,4 +496,4 @@ def forget(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dic
             and note.data.get("origin_scope") == scope
         ]
         removed += store.forget_notes(GLOBAL, own)
-    return {"version": 1, "scope": scope, "removed": removed}
+    return {"scope": scope, "removed": removed}

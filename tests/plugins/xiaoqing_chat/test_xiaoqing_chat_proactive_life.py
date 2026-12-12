@@ -73,7 +73,7 @@ class FakeLife:
     async def turn_context(self, payload: dict[str, Any]) -> Any:
         self.requests.append(payload)
         kept = [r for r in self.rows if r["episode_id"] not in payload.get("exclude_ids", [])]
-        return {"version": 1, "life_lines": "", "share_candidates": kept} if kept else None
+        return {"life_lines": "", "share_candidates": kept} if kept else None
 
 
 class _NoLife:
@@ -627,7 +627,7 @@ class _Life:
 
     async def turn_context(self, payload: dict[str, Any]) -> Any:
         self.requests.append(payload)
-        return {"version": 1, "share_candidates": self.rows}
+        return {"share_candidates": self.rows}
 
 
 # ---- 起草时她看到的全部材料 -------------------------------------------------------------------

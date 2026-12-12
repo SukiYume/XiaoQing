@@ -16,6 +16,7 @@ from plugins.pendo.services.reminder import ReminderService
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
     insert_item,
+    log_operation,
     pendo_service_context,
     read_scheduled_delivery,
     seed_sent_reminder,
@@ -508,7 +509,7 @@ def test_item_update_uses_owner_type_and_version_compare_and_swap(db):
 
 def test_operation_log_retention_redacts_snapshots_then_deletes_expired_rows(db):
     old = datetime(2030, 1, 1, tzinfo=UTC)
-    db.log_operation("u1", "edit_note", details={"old_values": {"content": "secret"}})
+    log_operation(db, "u1", "edit_note", details={"old_values": {"content": "secret"}})
     conn = db.get_connection()
     conn.execute(
         "UPDATE operation_logs SET created_at = ?", ((old - timedelta(minutes=10)).isoformat(),)
@@ -526,8 +527,8 @@ def test_operation_log_retention_redacts_snapshots_then_deletes_expired_rows(db)
 
 def test_daily_log_prune_preserves_snapshots_inside_active_undo_window(db):
     cleanup_time = datetime(2030, 1, 2, 0, 15, tzinfo=UTC)
-    db.log_operation("u1", "edit_note", details={"old_values": {"content": "fresh"}})
-    db.log_operation("u1", "edit_note", details={"old_values": {"content": "expired"}})
+    log_operation(db, "u1", "edit_note", details={"old_values": {"content": "fresh"}})
+    log_operation(db, "u1", "edit_note", details={"old_values": {"content": "expired"}})
     conn = db.get_connection()
     rows = conn.execute("SELECT id FROM operation_logs ORDER BY id").fetchall()
     conn.execute(

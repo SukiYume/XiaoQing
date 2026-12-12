@@ -155,7 +155,7 @@ class AgentRuntime:
             for chain, keys in chains.items():
                 main[chain] = sorted(set(main.get(chain, ())) | set(keys))
         if count and migration.merge:
-            migration.json(approvals, {"version": 2, **data}, backup=True)
+            migration.json(approvals, data, backup=True)
 
         return count
 
@@ -192,7 +192,7 @@ class AgentRuntime:
                 for row in old:
                     move_record(row)
                 merged = {row["task_id"]: row for row in [*old, *self.store._read(destination)]}
-                migration.json(destination, {"version": 1, "tasks": list(merged.values())})
+                migration.json(destination, {"tasks": list(merged.values())})
                 migration.stage(tasks, None)
         for path in self.store.transcript_root.glob("*.json"):
             record = json.loads(path.read_bytes())

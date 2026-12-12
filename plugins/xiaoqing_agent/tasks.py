@@ -305,7 +305,7 @@ class TaskStore:
     @staticmethod
     def _write(path: Path, records: list[dict[str, Any]]) -> None:
         running = [row for row in records[:-MAX_RECORDS_PER_CHAT] if row.get("status") == "running"]
-        payload = {"version": 1, "tasks": [*running, *records[-MAX_RECORDS_PER_CHAT:]]}
+        payload = {"tasks": [*running, *records[-MAX_RECORDS_PER_CHAT:]]}
         atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
     def orphan_artifacts(self) -> list[Path]:

@@ -121,7 +121,6 @@ def build_request(
 
     recent, bot_recent = _history_texts(history)
     request: dict[str, Any] = {
-        "version"   : 1,
         "mode"      : "reply",
         "text"      : _clip(text, _MAX_TEXT_CHARS),
         "recent"    : recent,
@@ -226,7 +225,7 @@ async def probe_online_life(context: Any, runtime: ChatRuntime) -> bool:
         return False
     try:
         raw = await asyncio.wait_for(
-            capability.turn_context({"version": 1, "mode": "probe"}),
+            capability.turn_context({"mode": "probe"}),
             timeout=float(life_cfg.online_life_timeout_seconds),
         )
         return isinstance(raw, dict) and raw.get("online_life") is True
@@ -252,8 +251,7 @@ async def fetch_share_candidates(
     capability = optional_capability(context, "life_context")
     if capability is None or not life_cfg.enable_life_share:
         return []
-    request = {
-        "version"    : 1,
+    request: dict[str, Any] = {
         "mode"       : "proactive",
         "exclude_ids": [str(i) for i in exclude_ids][-20:],
     }
@@ -348,7 +346,7 @@ async def fetch_followups(context: Any, runtime: ChatRuntime) -> list[dict[str, 
         return []
     try:
         raw = await asyncio.wait_for(
-            capability.turn_context({"version": 1, "mode": "followups"}),
+            capability.turn_context({"mode": "followups"}),
             timeout=float(runtime.cfg.life.online_life_timeout_seconds),
         )
     except asyncio.CancelledError:
@@ -375,7 +373,7 @@ async def report_told(context: Any, runtime: ChatRuntime, ids: Sequence[str]) ->
         return
     try:
         await asyncio.wait_for(
-            capability.turn_context({"version": 1, "mode": "told", "told_ids": list(ids)}),
+            capability.turn_context({"mode": "told", "told_ids": list(ids)}),
             timeout=float(runtime.cfg.life.online_life_timeout_seconds),
         )
     except asyncio.CancelledError:

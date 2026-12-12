@@ -107,7 +107,6 @@ def setup(tmp_path, monkeypatch, *, hour: int = 14, replies: tuple[Any, ...] = (
 
 def ask(link: str = LINK, *, text: str = "你看一下这个视频呗", **extra: Any) -> dict[str, Any]:
     return {
-        "version"    : 1,
         "mode"       : "reply",
         "text"       : text,
         "video_links": [link] if link else [],
@@ -155,13 +154,13 @@ async def test_video_sent_in_chat_is_watched_now_then_handed_back_once(tmp_path,
     # 6 次截图描述 + 6 次转写 + 1 次整理，都占看视频的那份预算，她自己上网的那份一次没动。
     assert (store.state["watch_llm_calls_today"], store.state["llm_calls_today"]) == (13, 0)
 
-    handed = await main.turn_context({"version": 1, "mode": "followups"}, ctx)
+    handed = await main.turn_context({"mode": "followups"}, ctx)
     line   = handed["followups"][0]["line"]
     assert handed["followups"][0]["id"] == watch["id"]
     assert "你答应看的那个视频看完了" in line and "跳着看了6段" in line and LINE in line
     # 交出去以后等回执：隔一阵才会再给；回执后不再给。
-    assert await main.turn_context({"version": 1, "mode": "followups"}, ctx) is None
-    told = await main.turn_context({"version": 1, "mode": "told", "told_ids": [watch["id"]]}, ctx)
+    assert await main.turn_context({"mode": "followups"}, ctx) is None
+    told = await main.turn_context({"mode": "told", "told_ids": [watch["id"]]}, ctx)
     assert told["told"] == [watch["id"]]
     assert watch_requests.get(store.state, watch["id"])["status"] == "told"
 
@@ -340,7 +339,7 @@ async def test_what_stirred_her_reaches_replies_bedtime_and_sharing(tmp_path):
     add_resonance(store.resonances, felt, episode, now - 3600)
     runtime.clock = fixed_clock(at(14))
     # 主动开口引用这次真实经历及当时的感受。
-    shared = await main.turn_context({"version": 1, "mode": "proactive"}, ctx)
+    shared = await main.turn_context({"mode": "proactive"}, ctx)
     line   = next(c["line"] for c in shared["share_candidates"] if c["episode_id"] == "e1")
     assert episode["title"] in line and episode["reaction"] in line
     # 睡前整理：她从今天的触动里留下一点。第一次留下的只是存着的念头，不交给聊天。
@@ -348,7 +347,7 @@ async def test_what_stirred_her_reaches_replies_bedtime_and_sharing(tmp_path):
     result             = await _keep_at_bedtime(store, 5, store.resonances[-1], prompts)
     assert result.details["growth"] == 1 and store.growth[0]["text"] == "舍不得的时候说出来"
     assert store.resonances[-1]["reflected"] and "resonances_today" in prompts[-1]
-    chat          = {"version": 1, "mode": "reply", "text": "食堂二楼的饺子还行", "is_private": True}
+    chat          = {"mode": "reply", "text": "食堂二楼的饺子还行", "is_private": True}
     runtime.clock = fixed_clock(at(23, 30))
     assert "舍不得的时候说出来" not in str(await main.turn_context(chat, ctx))
     assert "念头（只留下过一天，还没生效）：舍不得的时候说出来" in commands.resonance_text(

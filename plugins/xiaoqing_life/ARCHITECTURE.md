@@ -227,7 +227,7 @@ Core 在 `core/runtime/models.py` 中规定，只有 `xiaoqing_life` 可以提�
 | 聊天 → life（`mode=told`） | `told_ids` 表示回复已经发出，或对方先问时已经当场回答，之后不再提供 |
 | 聊天 → life（`mode=proactive`） | `exclude_ids` 是已经说过的内容。群聊还提供 `is_private=false` 和 `topics`，只用来认出哪些经历是因为本群才去看的，不再记成“听到” |
 | life → 聊天（`mode=proactive`） | `share_candidates`，每项有 `episode_id`（经历 ID、`resonance:<ID>`、`learning:<ID>` 或 `work:<ID>:<日期>`）、`line`、`topics` 和 `heard_here` |
-| `mode=probe` | 返回 `{"version":1,"online_life":true}`。插件关闭或没有安装时返回 `None`。`xiaoqing_chat` 据此在生成每日小事时加上一条：网上看过的具体视频和帖子已有真实记录，不再编写 |
+| `mode=probe` | 返回 `{"online_life":true}`。插件关闭或没有安装时返回 `None`。`xiaoqing_chat` 据此在生成每日小事时加上一条：网上看过的具体视频和帖子已有真实记录，不再编写 |
 
 ### 旅行服务
 

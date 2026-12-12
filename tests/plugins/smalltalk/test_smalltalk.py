@@ -70,7 +70,7 @@ async def test_bot_name_only_uses_clean_response(monkeypatch, context):
         text_segments_text(await smalltalk.call_bot_name_only(PluginRequest(), context))
         == smalltalk.DEFAULT_RESPONSES[-1]
     )
-    _write_json(context.data_dir / "responses.json", {"responses": ["第一", "第二"]})
+    _write_json(context.data_dir / "小青.json", {"小青": ["第一", "第二"]})
 
     assert (
         text_segments_text(await smalltalk.call_bot_name_only(PluginRequest(), context)) == "第二"
@@ -121,8 +121,8 @@ async def test_qa_backup_tracks_latest_generation_across_first_write_update_and_
 async def test_bot_name_only_recovers_responses_from_backup_when_primary_missing(
     monkeypatch, context
 ):
-    backup = context.data_dir / "responses.json.bak"
-    _write_json(backup, {"responses": ["备份回复"]})
+    backup = context.data_dir / "小青.json.bak"
+    _write_json(backup, {"小青": ["备份回复"]})
     monkeypatch.setattr(smalltalk.random, "choice", lambda values: values[0])
 
     reply = await smalltalk.call_bot_name_only(PluginRequest(), context)

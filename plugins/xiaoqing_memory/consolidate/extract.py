@@ -24,7 +24,7 @@ from .. import topics as topics_mod
 from ..model import DAY, QUOTE_LIMIT, USAGES, Event, Note, new_note_id, text_limit
 from ..scopes import group_subject, person_subject
 from ..text import clip, listing, similarity, squash
-from .common import ENDED_KEEP_DAYS, PROMPT_VERSION, day_end, event_line, seq_of
+from .common import ENDED_KEEP_DAYS, day_end, event_line, seq_of
 
 EXTRACT_KINDS = frozenset({"person.fact", "person.pref", "person.work", "group.fact", "group.work"})
 _SAME_NOTE    = 0.6
@@ -236,12 +236,11 @@ def parse(
             usage      = usage
             if usage in USAGES and (usage != "avoid" or event.origin == "user")
             else "normal",
-            sources        = (_source(event),),
-            quote          = quote,
-            created_at     = now,
-            observed_at    = event.ts,
-            expires_at     = ends + ENDED_KEEP_DAYS * DAY if ends else 0.0,
-            prompt_version = PROMPT_VERSION,
+            sources     = (_source(event),),
+            quote       = quote,
+            created_at  = now,
+            observed_at = event.ts,
+            expires_at  = ends + ENDED_KEEP_DAYS * DAY if ends else 0.0,
         )
         # 同一时间只有一个答案的属性：旧说法被替换，页面里留一句“以前是……”。
         if attribute:
@@ -299,19 +298,18 @@ def parse(
         if ends:
             data["ends_at"] = ends
         new = old.with_changes(
-            id             = new_note_id(),
-            text           = text,
-            data           = data,
-            expires_at     = ends + ENDED_KEEP_DAYS * DAY if ends else 0.0,
-            sources        = (_source(event),),
-            quote          = squash(item.get("quote"))[:QUOTE_LIMIT],
-            created_at     = now,
-            observed_at    = event.ts,
-            supersedes     = old.id,
-            status         = "active",
-            use_count      = 0,
-            last_used_at   = 0.0,
-            prompt_version = PROMPT_VERSION,
+            id           = new_note_id(),
+            text         = text,
+            data         = data,
+            expires_at   = ends + ENDED_KEEP_DAYS * DAY if ends else 0.0,
+            sources      = (_source(event),),
+            quote        = squash(item.get("quote"))[:QUOTE_LIMIT],
+            created_at   = now,
+            observed_at  = event.ts,
+            supersedes   = old.id,
+            status       = "active",
+            use_count    = 0,
+            last_used_at = 0.0,
         )
         result.superseded.append(old.with_changes(status="superseded", observed_at=now))
         result.added.append(new)

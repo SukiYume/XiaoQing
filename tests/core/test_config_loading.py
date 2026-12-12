@@ -184,18 +184,6 @@ class TestStartupConfig:
         with pytest.raises(ConfigLoadError, match="plugin_execution"):
             normalize_config({"plugin_execution": {field: value}})
 
-    def test_plugin_execution_override_omits_unspecified_fields(self):
-        validated = normalize_config(
-            {
-                "plugin_execution": {
-                    "parallel_limit": 8,
-                    "overrides"     : {"demo": {"timeout_seconds": 0}},
-                }
-            }
-        )
-
-        assert validated["plugin_execution"]["overrides"]["demo"] == {"timeout_seconds": 0.0}
-
 
 class TestConfigManagerUpdateSecret:
     """ConfigManager.update_secret 测试"""

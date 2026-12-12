@@ -105,7 +105,7 @@ flowchart TD
 
 ### 整理与重建
 
-- **重建页面。** `/mem rebuild` 从笔记重新写页面。笔记和页面都记录 `prompt_version`，当前版本是 2。修改提示词后，可以只处理旧版本。夜间检查会在 `max_page_rewrites` 限制内，逐份重写版本较旧的页面。
+- **重建页面。** `/mem rebuild` 从笔记重新写页面。页面记录写它时的 `prompt_version`，当前版本是 2。修改提示词后，可以只处理旧版本。夜间检查会在 `max_page_rewrites` 限制内，逐份重写版本较旧的页面。
 - **无法读懂模型返回时重试。** 第一步由 `runner.extract_scope` 处理。如果模型输出里没有 JSON 对象，就不前移水位，也就是这一批仍未整理。程序把 `unparsed` 存进范围状态，其中 `first_seq` 是这一批第一条事件的编号，`tries` 是连续失败次数。这个范围先停在这一批，下次再试。只有再次遇到相同的 `first_seq` 才增加次数。
   - 连续第 3 次（`_UNPARSED_TRIES`）仍读不出时，跳过这一批：水位移到它末尾，清掉 `unparsed`，继续后面的内容。统计里另记一次 `extract.abandoned`。
   - 每次读不出都记一次 `extract.unparsed`。只要能读出对象，就正常前移并清掉 `unparsed`。空对象表示没有需要记住的事，也属于正常情况。

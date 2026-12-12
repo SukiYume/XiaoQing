@@ -29,7 +29,6 @@ class PetShowWinner:
 
 @dataclass(frozen=True)
 class PetShowSettlementResult:
-    show_id: int
     title  : str
     winners: tuple[PetShowWinner, ...] = ()
 

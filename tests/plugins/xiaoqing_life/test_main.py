@@ -192,7 +192,6 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(tmp_p
     )
     response = await life_main.turn_context(
         {
-            "version"      : 1,
             "mode"         : "reply",
             "text"         : "最近刷到啥好玩的",
             "recent"       : [],
@@ -202,7 +201,7 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(tmp_p
         },
         context,
     )
-    assert response and "猫猫的一天" in response["life_lines"] and response["version"] == 1
+    assert response and "猫猫的一天" in response["life_lines"]
     await life_main.shutdown(context)
     saved = json.loads((runtime.store.data_dir / "state.json").read_bytes())
     assert "绝绝子" in saved["group_words"]
@@ -285,8 +284,8 @@ class FakeMemory:
     async def record(self, payload: dict[str, Any]) -> Any:
         self.payloads.append(payload)
         if self.fail:
-            return {"version": 1, "error": "life_global_only"}
-        return {"version": 1, "ids": [], "rejected": []}
+            return {"error": "life_global_only"}
+        return {"ids": [], "rejected": []}
 
 
 def _store(tmp_path) -> LifeStore:
