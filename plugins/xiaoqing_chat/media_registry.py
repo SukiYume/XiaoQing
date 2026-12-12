@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import threading
 import time
@@ -21,9 +22,12 @@ from typing import Any, cast
 
 from core.sdk.plugin_base import load_json
 from core.shared.atomic_store import keyed_path_lock
+from core.shared.log import LogEvent
 
 from .media.markers import emoji_summary_marker, is_generic_media_label, split_visible_text
 from .store_base import StoreBase
+
+log = logging.getLogger(__name__)
 
 _MARKER_PREFIX              = r"(?:图片|表情包|内置表情)："
 _MEDIA_MARKER_RE            = re.compile(rf"\[{_MARKER_PREFIX}[^\]\n]{{0,1000}}\]")
@@ -234,7 +238,7 @@ def compact_media_items(items: Sequence[dict[str, Any]] | None) -> list[dict[str
 def resolve_registered_media_items(
     items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> list[dict[str, Any]]:
-    """通过存储解析引用，任何失败都原样降级。"""
+    """通过存储解析引用，读不出来时原样返回。"""
 
     normalized_items = normalize_media_refs(items)
     if not normalized_items:
@@ -242,7 +246,8 @@ def resolve_registered_media_items(
     if store is not None:
         try:
             resolved = normalize_media_refs(store.resolve_media_items(normalized_items))
-        except Exception:
+        except Exception as exc:
+            log.warning(LogEvent("media.registry.resolve_failed", error=exc))
             resolved = []
         if resolved:
             return resolved
@@ -259,7 +264,8 @@ def upsert_registered_media_items(
         return []
     try:
         return normalize_media_refs(store.upsert_media_items(normalized_items)) or normalized_items
-    except Exception:
+    except Exception as exc:
+        log.warning(LogEvent("media.registry.update_failed", error=exc))
         return normalized_items
 
 

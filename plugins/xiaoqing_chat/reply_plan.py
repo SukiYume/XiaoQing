@@ -377,10 +377,7 @@ async def _media_for_reply(
 ) -> str:
     if not offers_outbound_media(text, history):
         return ""
-    try:
-        return await build_media_candidates_block(context, runtime, chat_id=chat_id)
-    except Exception:
-        return ""
+    return await build_media_candidates_block(context, runtime, chat_id=chat_id)
 
 
 async def prepare_reply_generation(

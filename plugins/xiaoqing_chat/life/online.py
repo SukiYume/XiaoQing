@@ -230,9 +230,8 @@ async def probe_online_life(context: Any, runtime: ChatRuntime) -> bool:
             timeout=float(life_cfg.online_life_timeout_seconds),
         )
         return isinstance(raw, dict) and raw.get("online_life") is True
-    except asyncio.CancelledError:
-        raise
-    except Exception:
+    except Exception as exc:
+        log.info(LogEvent("life.probe_error", error=exc))
         return False
 
 
@@ -265,9 +264,8 @@ async def fetch_share_candidates(
         raw = await asyncio.wait_for(
             capability.turn_context(request), timeout=float(life_cfg.online_life_timeout_seconds)
         )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
+    except Exception as exc:
+        log.info(LogEvent("life.share_candidates_error", error=exc))
         return []
     rows                        = raw.get("share_candidates") if isinstance(raw, dict) else None
     found: list[dict[str, Any]] = []
@@ -312,8 +310,8 @@ async def fetch_online_life(
     if not is_private:
         try:
             jargon = await asyncio.to_thread(unconfirmed_jargon, state, chat_id, text)
-        except Exception:
-            jargon = []
+        except Exception as exc:
+            log.info(LogEvent("reply.online_life.jargon_read_error", chat_id=chat_id, error=exc))
     request = build_request(
         text            = text,
         history         = history,

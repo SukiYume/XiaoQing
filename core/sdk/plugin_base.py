@@ -156,7 +156,8 @@ async def send_sensitive_private(
         action.sensitive = True
         result           = await context.send_action(action)
         return result if result is True or result is False else None
-    except Exception:
+    except Exception as exc:
+        logger.warning(LogEvent("sensitive_private.send_failed", error=exc))
         return False
 
 

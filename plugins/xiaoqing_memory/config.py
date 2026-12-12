@@ -112,7 +112,7 @@ def parse_memory_config(raw: Mapping[str, Any]) -> MemoryConfig:
 
 
 def load_memory_config(context: Any) -> MemoryConfig:
-    """每次调用都读当前配置快照，改动在下一次调用时生效。"""
+    """``plugins.xiaoqing_memory`` 的设置。修改 ``config.json`` 后重启生效。"""
 
     return parse_memory_config(context.get_settings_snapshot().plugin_config(PLUGIN_NAME))
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import logging
 import mimetypes
 import re
 import time
@@ -15,6 +16,7 @@ from urllib.parse import unquote_to_bytes, urlparse
 from core.sdk.plugin_base import atomic_write_bytes, file_uri_to_path
 from core.shared.atomic_store import keyed_path_lock
 from core.shared.bounded_http import SafeHttpError, fetch_public_bytes
+from core.shared.log import LogEvent
 
 from .loading import (
     inspect_image_payload_details,
@@ -32,6 +34,8 @@ from .models import (
     MediaPayloadTooLarge,
     ResolvedMedia,
 )
+
+log = logging.getLogger(__name__)
 
 
 def figures_inbox_dir(context) -> Path:
@@ -176,7 +180,8 @@ async def _resolve_channel_image_result(
         return await _resolve_media_bytes(
             synthetic_segment, context=context, max_bytes=max_bytes, event=None
         )
-    except Exception:
+    except Exception as exc:
+        log.debug(LogEvent("media.source.image_failed", error=exc))
         return None
 
 
@@ -208,7 +213,8 @@ async def _recover_media_via_channel(
     if message_id is not None:
         try:
             detail_data = await channel_media.get_message(message_id)
-        except Exception:
+        except Exception as exc:
+            log.debug(LogEvent("media.source.message_failed", error=exc))
             detail_data = {}
         detail_segments  = _message_segments_from_data(detail_data)
         matched_segments = _matching_segments_from_message(segment, detail_segments)
@@ -217,7 +223,8 @@ async def _recover_media_via_channel(
                 return await _resolve_media_bytes(
                     detail_segment, context=context, max_bytes=max_bytes, event=None
                 )
-            except Exception:
+            except Exception as exc:
+                log.debug(LogEvent("media.source.segment_failed", error=exc))
                 continue
         _extend_requests(
             [
@@ -234,7 +241,8 @@ async def _recover_media_via_channel(
             image_data = await channel_media.get_image(
                 file_id=params.get("file_id"), file=params.get("file")
             )
-        except Exception:
+        except Exception as exc:
+            log.debug(LogEvent("media.source.image_failed", error=exc))
             continue
         if not isinstance(image_data, dict):
             continue

@@ -14,7 +14,6 @@ import time
 from typing import Any
 
 from core.sdk.message import configured_command_prefixes, iter_message_segments
-from core.shared.constants import DEFAULT_COMMAND_PREFIX
 
 from .chat_event import COMMAND_FORCED_EVENT_KEY, event_plain_text, event_route
 from .chat_runtime import optional_capability
@@ -37,13 +36,7 @@ _carried_texts: dict[tuple[str, str], tuple[float, list[str]]] = {}
 
 
 def command_prefixes(context: Any) -> tuple[str, ...]:
-    """配置里的命令前缀；读不到配置时用 ``/``。"""
-
-    try:
-        config = context.get_settings_snapshot().config
-    except Exception:
-        return (DEFAULT_COMMAND_PREFIX,)
-    return configured_command_prefixes(config)
+    return configured_command_prefixes(context.get_settings_snapshot().config)
 
 
 def _is_chat_follow_up(pending: dict[str, Any], event: dict[str, Any], context: Any) -> bool:
@@ -68,18 +61,14 @@ def _is_chat_follow_up(pending: dict[str, Any], event: dict[str, Any], context: 
 
 
 def sender_has_follow_up(event: dict[str, Any], context: Any) -> bool:
-    """这位发送者在本会话里是不是还有聊天消息排着没处理。能力不可用或出错时当没有。"""
+    """这位发送者在本会话里是不是还有聊天消息排着没处理。能力不可用时当没有。"""
 
     backlog = optional_capability(context, "inbound_backlog")
     if backlog is None:
         return False
-    try:
-        waiting = backlog()
-    except Exception:
-        return False
     return any(
         isinstance(pending, dict) and _is_chat_follow_up(pending, event, context)
-        for pending in waiting
+        for pending in backlog()
     )
 
 

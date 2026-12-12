@@ -84,7 +84,8 @@ async def _quoted_message(event: dict[str, Any], context: Any) -> tuple[str, lis
         return "", []
     try:
         data = await asyncio.wait_for(media.get_message(reply_ids[0]), _QUOTE_TIMEOUT_SECONDS)
-    except Exception:
+    except Exception as exc:
+        log.warning(LogEvent("smalltalk.agent.quote_failed", error=exc))
         return "", []
     message = data.get("message")
     name    = sender_display_name(data.get("sender"))

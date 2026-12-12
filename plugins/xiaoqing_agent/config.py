@@ -152,6 +152,6 @@ def parse_agent_config(raw: Any) -> AgentConfig:
 
 
 def load_agent_config(context: Any) -> AgentConfig:
-    """每次调用都读当前配置快照，改 ``enabled`` 后下一条消息即生效。"""
+    """``plugins.xiaoqing_agent`` 的设置。修改 ``config.json`` 后重启生效。"""
 
     return parse_agent_config(context.get_settings_snapshot().plugin_config(PLUGIN_NAME))

@@ -132,7 +132,8 @@ async def _render_resolved_media_locked(
         rendered = await analyze_media_with_llm(
             resolved, context=context, runtime=runtime, prefer_emoji=prefer_emoji
         )
-    except Exception:
+    except Exception as exc:
+        log.warning(LogEvent("media.analyze.failed", media_hash=resolved.media_hash, error=exc))
         rendered = None
     rendered_source = "fallback" if rendered is None else "llm"
     if rendered is None:

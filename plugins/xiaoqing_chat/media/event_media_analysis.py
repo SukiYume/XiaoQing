@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from core.sdk.ai import AIConfigError
 from core.shared.log import LogEvent
 
 from ..constants import MEDIA_SUMMARY_MAX_CHARS
@@ -125,7 +126,7 @@ def _vision_candidates(context) -> list[dict[str, Any]]:
         return []
     try:
         models = ai_service.list_models("vision", required_modalities=("text", "image"))
-    except Exception:
+    except AIConfigError:
         return []
     return [
         {
@@ -337,11 +338,8 @@ async def _call_media_llm_once(
         **llm.request_controls(),
     )
     text = extract_response_content(response_data)
-    try:
-        models = secrets["_ai"].list_models("vision", required_modalities=("text", "image"))
-        matched = next((item for item in models if item.name == used_profile), None)
-    except Exception:
-        matched = None
+    models = secrets["_ai"].list_models("vision", required_modalities=("text", "image"))
+    matched = next((item for item in models if item.name == used_profile), None)
     if matched is not None:
         used_secrets.update(
             {

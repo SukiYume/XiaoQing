@@ -7,11 +7,14 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeVar
+
+from core.shared.log import LogEvent
 
 from ..llm.media_evidence import media_summary_label
 from ..media_registry import MediaRegistryStore, resolve_registered_media_items
@@ -21,6 +24,8 @@ from .markers import build_marker, split_visible_text
 from .models import SUPPORTED_IMAGE_SUFFIXES
 from .sticker_catalog import BuiltinEntry, load_builtin_catalog
 from .stickers import supports_builtin
+
+log = logging.getLogger(__name__)
 
 MediaMarkerKind = Literal["emoji", "builtin_sticker", "image"]
 T               = TypeVar("T")
@@ -474,7 +479,8 @@ async def build_media_candidates_block(context, runtime, *, chat_id: str) -> str
 
     try:
         entries = await load_emoji_library(context, runtime, chat_id=chat_id)
-    except Exception:
+    except Exception as exc:
+        log.warning(LogEvent("media.library.load_failed", chat_id=chat_id, error=exc))
         entries = []
     labels = [label for label in map(_emoji_candidate_label, entries[-_MAX_CANDIDATES:]) if label]
     lines  = ["可发素材（想发时把括号前的名字照抄进描述，括号里是说明；没有合适的就不发）："]
