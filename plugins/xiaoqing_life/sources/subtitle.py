@@ -178,16 +178,11 @@ def split_subtitle(body: Any, blocked: Iterable[str]) -> tuple[list[SourcePassag
 
 
 async def read(
-    fetch: Fetcher,
-    bvid: str,
-    cid: int,
-    blocked: Iterable[str],
-    *,
-    now: Callable[[], float] = time.time,
+    fetch: Fetcher, bvid: str, cid: int, blocked: Iterable[str]
 ) -> tuple[list[SourcePassage], bool]:
     """取字幕并切段；没有字幕轨道返回 ``([], False)``，网络 / 结构问题抛 ``SourceError``。"""
 
-    return split_subtitle(await read_body(fetch, bvid, cid, now=now), blocked)
+    return split_subtitle(await read_body(fetch, bvid, cid), blocked)
 
 
 async def read_body(

@@ -102,15 +102,13 @@ def format_plugin_settings_message(settings: dict[str, Any]) -> str:
     )
 
 
-def resolve_default_category(
-    db: Database, user_id: str, fallback: str = PendoConfig.DEFAULT_CATEGORY
-) -> str:
+def resolve_default_category(db: Database, user_id: str) -> str:
     """优先返回用户设置的默认分类，读取失败时使用插件默认值。"""
     try:
         settings = db.get_user_settings(user_id)
     except Exception as exc:
         log.warning(LogEvent("settings.default_category_failed", error=exc))
-        return fallback
+        return PendoConfig.DEFAULT_CATEGORY
 
     category = str(settings.get("default_category") or "").strip()
-    return category or fallback
+    return category or PendoConfig.DEFAULT_CATEGORY

@@ -290,14 +290,11 @@ class WebAuthRepositoryMixin:
                 (token_id, owner, issued, expires),
             )
 
-    def revoke_widget_tokens(self, owner_id: str, *, revoked_at: int | None = None) -> int:
+    def revoke_widget_tokens(self, owner_id: str) -> int:
         """撤销指定用户全部未过期的 Widget 凭据。"""
 
         owner     = _bounded_text(owner_id, "widget token owner_id is invalid")
-        timestamp = _require_unix_time(
-            int(time.time()) if revoked_at is None else revoked_at,
-            "widget token revocation time is invalid",
-        )
+        timestamp = int(time.time())
         with self.transaction(immediate=True) as conn:
             cursor = conn.execute(
                 """

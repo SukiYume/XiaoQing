@@ -198,9 +198,7 @@ class SciXClient:
         papers = [doc for doc in docs if isinstance(doc, dict)]
         return SearchPage(total, papers, _highlights_by_bibcode(data, papers))
 
-    async def lookup(
-        self, paper_ids: Sequence[PaperId], *, fields: Sequence[str] = PAPER_DETAIL_FIELDS
-    ) -> list[dict[str, Any] | None]:
+    async def lookup(self, paper_ids: Sequence[PaperId]) -> list[dict[str, Any] | None]:
         """一次请求取回多篇论文，结果与 paper_ids 一一对应，未收录的为 None。
 
         ``identifier`` 字段同时收录正式 bibcode、曾用 bibcode、DOI 和 arXiv 编号，
@@ -211,7 +209,10 @@ class SciXClient:
             return []
         terms = " OR ".join(f'"{escape_query_term(item.identifier)}"' for item in paper_ids)
         page  = await self.search(
-            f"identifier:({terms})", fields=fields, rows=2 * len(paper_ids), sort="date desc"
+            f"identifier:({terms})",
+            fields = PAPER_DETAIL_FIELDS,
+            rows   = 2 * len(paper_ids),
+            sort   = "date desc",
         )
         by_identifier: dict[str, dict[str, Any]] = {}
         for doc in page.docs:

@@ -234,9 +234,9 @@ def template_with_fallback_placeholders(
 
 
 def build_message_parts_from_template(
-    template: str, media_items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
+    template: str, media_items: Sequence[dict[str, Any]] | None
 ) -> tuple[dict[str, Any], ...]:
-    resolved_items = _resolve_media_items(media_items, store=store)
+    resolved_items      = _resolve_media_items(media_items)
     normalized_template = template_with_fallback_placeholders(template, resolved_items)
     if not normalized_template and not resolved_items:
         return ()
@@ -350,9 +350,9 @@ def render_message_parts(
     return cast(str, resolve_message_content(content, media_items, store=store))
 
 
-def render_stored_message(message: Any, *, store: Any | None = None) -> str:
+def render_stored_message(message: Any) -> str:
     """渲染这条消息的结构化片段。"""
-    return render_message_parts(message.parts, store=store)
+    return render_message_parts(message.parts)
 
 
 def render_dialogue(messages: Sequence[StoredMessage], *, bot_name: str) -> str:

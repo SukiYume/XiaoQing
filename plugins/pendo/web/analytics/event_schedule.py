@@ -32,12 +32,10 @@ def _resolve_datetime(
     return local, round(instant.timestamp() * 1000)
 
 
-def ensure_datetime(
-    value: str | None, timezone_info: tzinfo, *, is_end: bool = False
-) -> datetime | None:
+def ensure_datetime(value: str | None, timezone_info: tzinfo) -> datetime | None:
     """解析 ISO 日期/时间，并转换为调用方明确指定的墙钟时间。"""
 
-    resolved = _resolve_datetime(value, timezone_info, is_end=is_end)
+    resolved = _resolve_datetime(value, timezone_info)
     return resolved[0] if resolved is not None else None
 
 

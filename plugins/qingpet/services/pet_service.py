@@ -131,12 +131,12 @@ class PetService:
         **settlement: Any,
     ) -> PetActionAtomicResult:
         """按动作的每日次数和冷却提交候选状态，成功后同步回调用方的宠物和用户。"""
-        result = self.db.commit_pet_action(
+        result = self.db.commit_pet_and_user(
             pet,
             user,
-            action           = action,
-            daily_limit      = DAILY_LIMITS[action],
-            cooldown_seconds = COOLDOWN_TIMES[action],
+            quota_action           = action,
+            quota_daily_limit      = DAILY_LIMITS[action],
+            quota_cooldown_seconds = COOLDOWN_TIMES[action],
             **settlement,
         )
         if result.success:

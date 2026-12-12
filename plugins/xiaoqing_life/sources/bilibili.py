@@ -90,9 +90,7 @@ async def popular(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
     return _collect("bili_popular", rows, blocked, 20)
 
 
-async def ranking(
-    fetch: Fetcher, blocked: Iterable[str], limit: int = RANKING_CAP, rid: str = "0"
-) -> list[SourceItem]:
+async def ranking(fetch: Fetcher, blocked: Iterable[str], rid: str = "0") -> list[SourceItem]:
     """排行榜；``rid`` 是分区（0 全站，1 动画，4 游戏，36 知识，3 音乐，119 鬼畜，188 科技）。"""
 
     payload = require_ok(
@@ -104,12 +102,10 @@ async def ranking(
         ),
     )
     rows = as_list(as_dict(payload.get("data")).get("list"))[:RANKING_CAP]
-    return _collect("bili_ranking", rows, blocked, limit)
+    return _collect("bili_ranking", rows, blocked, RANKING_CAP)
 
 
-async def search(
-    fetch: Fetcher, keyword: str, blocked: Iterable[str], limit: int = 10
-) -> list[SourceItem]:
+async def search(fetch: Fetcher, keyword: str, blocked: Iterable[str]) -> list[SourceItem]:
     """搜索可能随时要求 wbi 签名；返回非 0 码按来源失败处理。"""
 
     payload = require_ok(
@@ -121,7 +117,7 @@ async def search(
         ),
     )
     rows = as_list(as_dict(payload.get("data")).get("result"))
-    return _collect("bili_search", rows, blocked, limit)
+    return _collect("bili_search", rows, blocked, 10)
 
 
 def _picture_urls(content: dict[str, Any]) -> tuple[str, ...]:

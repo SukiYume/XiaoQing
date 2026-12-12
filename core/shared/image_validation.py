@@ -207,11 +207,8 @@ def validate_image_fd(
     fd: int,
     *,
     limits: ImageValidationLimits,
-    expected_suffix: str | None                         = None,
-    format_extensions: Mapping[str, str]                = DEFAULT_IMAGE_FORMAT_EXTENSIONS,
-    format_suffixes: Mapping[str, Collection[str]]      = DEFAULT_IMAGE_FORMAT_SUFFIXES,
-    allowed_modes: Mapping[str, Collection[str]] | None = None,
-    allow_animation: bool                               = True,
+    expected_suffix: str | None          = None,
+    format_extensions: Mapping[str, str] = DEFAULT_IMAGE_FORMAT_EXTENSIONS,
 ) -> ValidatedImage:
     """对已打开的描述符最多多读一个字节以识别超限。"""
 
@@ -235,16 +232,10 @@ def validate_image_fd(
     except OSError as exc:
         raise ImageValidationError("source_read_error", "image file could not be read") from exc
 
-    validated = validate_image_bytes(
-        payload,
-        limits            = limits,
-        format_extensions = format_extensions,
-        allowed_modes     = allowed_modes,
-        allow_animation   = allow_animation,
-    )
+    validated = validate_image_bytes(payload, limits=limits, format_extensions=format_extensions)
     suffix = str(expected_suffix or "").casefold()
     if suffix and suffix not in {
-        item.casefold() for item in format_suffixes.get(validated.format, ())
+        item.casefold() for item in DEFAULT_IMAGE_FORMAT_SUFFIXES.get(validated.format, ())
     }:
         raise ImageValidationError("format_mismatch", "image extension does not match its content")
     return validated
@@ -258,11 +249,7 @@ def validate_image_path(
     path: Path,
     *,
     limits: ImageValidationLimits,
-    require_matching_suffix: bool                       = True,
-    format_extensions: Mapping[str, str]                = DEFAULT_IMAGE_FORMAT_EXTENSIONS,
-    format_suffixes: Mapping[str, Collection[str]]      = DEFAULT_IMAGE_FORMAT_SUFFIXES,
-    allowed_modes: Mapping[str, Collection[str]] | None = None,
-    allow_animation: bool                               = True,
+    format_extensions: Mapping[str, str] = DEFAULT_IMAGE_FORMAT_EXTENSIONS,
 ) -> ValidatedImage:
     """打开文件后核验其实际身份再解码，避免路径检查与读取之间的替换。"""
 
@@ -300,11 +287,8 @@ def validate_image_path(
         validated = validate_image_fd(
             fd,
             limits            = limits,
-            expected_suffix   = source.suffix if require_matching_suffix else None,
+            expected_suffix   = source.suffix,
             format_extensions = format_extensions,
-            format_suffixes   = format_suffixes,
-            allowed_modes     = allowed_modes,
-            allow_animation   = allow_animation,
         )
         check_identity()
         return validated

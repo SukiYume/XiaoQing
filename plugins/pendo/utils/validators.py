@@ -182,34 +182,26 @@ def sanitize_text(text: str, max_length: int = 10000) -> str:
     return text.strip()
 
 
-def validate_category(category: str, max_length: int = MAX_CATEGORY_CHARS) -> str:
-    """校验分类名称的长度和允许字符。"""
-    if not category:
-        raise ValueError("分类名不能为空")
+def _validated_name(value: str, label: str, maximum: int, *, spaces: bool) -> str:
+    """清洗分类名或标签名并核对字符。"""
 
-    # 清洗并限制长度
-    category = sanitize_text(category, max_length)
+    if not value:
+        raise ValueError(f"{label}不能为空")
+    name = sanitize_text(value, maximum)
+    if not re.fullmatch(
+        r"[\u4e00-\u9fa5a-zA-Z0-9_\-\s]+" if spaces else r"[\u4e00-\u9fa5a-zA-Z0-9_\-]+", name
+    ):
+        allowed = "短横线和空格" if spaces else "短横线"
+        raise ValueError(f"{label}只能包含中文、英文、数字、下划线和{allowed}")
+    return name
 
-    # 验证字符集（只允许中文、英文、数字、下划线、短横线、空格）
-    if not re.match(r"^[\u4e00-\u9fa5a-zA-Z0-9_\-\s]+$", category):
-        raise ValueError("分类名只能包含中文、英文、数字、下划线、短横线和空格")
 
-    return category
+def validate_category(category: str) -> str:
+    return _validated_name(category, "分类名", MAX_CATEGORY_CHARS, spaces=True)
 
 
-def validate_tag(tag: str, max_length: int = MAX_TAG_CHARS) -> str:
-    """校验标签的长度和允许字符。"""
-    if not tag:
-        raise ValueError("标签名不能为空")
-
-    # 清洗并限制长度
-    tag = sanitize_text(tag, max_length)
-
-    # 验证字符集（不允许空格）
-    if not re.match(r"^[\u4e00-\u9fa5a-zA-Z0-9_\-]+$", tag):
-        raise ValueError("标签名只能包含中文、英文、数字、下划线和短横线")
-
-    return tag
+def validate_tag(tag: str) -> str:
+    return _validated_name(tag, "标签名", MAX_TAG_CHARS, spaces=False)
 
 
 def default_task_plan_date(now: datetime | None = None) -> str:
@@ -283,13 +275,9 @@ def normalize_bool_flag(value: Any) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "y", "on", "是", "收藏"}
 
 
-def validate_location(location: str, max_length: int = MAX_LOCATION_CHARS) -> str:
-    """清理可选地点并校验长度。"""
-    if not location:
-        return ""
-
-    # 清洗并限制长度
-    return sanitize_text(location, max_length)
+def validate_location(location: str) -> str:
+    """清理可选地点并限制长度。"""
+    return sanitize_text(location, MAX_LOCATION_CHARS) if location else ""
 
 
 def validate_priority(priority: Any) -> int:

@@ -34,10 +34,9 @@ def _utf8_prefix(value: str, max_bytes: int) -> str:
     return value.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
 
 
-def _normalize_external_text(value: str, *, strip_ansi: bool, strip: bool) -> str:
+def _normalize_external_text(value: str, *, strip: bool) -> str:
     normalized = value.replace("\r\n", "\n").replace("\r", "\n")
-    if strip_ansi:
-        normalized = _EXTERNAL_ANSI_PATTERN.sub("", normalized)
+    normalized = _EXTERNAL_ANSI_PATTERN.sub("", normalized)
     normalized = _EXTERNAL_CONTROL_PATTERN.sub(" ", normalized)
     normalized = normalized.encode("utf-8", errors="replace").decode("utf-8")
     return normalized.strip() if strip else normalized
@@ -50,7 +49,6 @@ def bounded_external_text(
     max_bytes: int | None = None,
     default: str          = "",
     suffix: str           = "…",
-    strip_ansi: bool      = True,
     strip: bool           = True,
     truncate: bool        = True,
 ) -> str:
@@ -65,13 +63,13 @@ def bounded_external_text(
     if not isinstance(default, str) or not isinstance(suffix, str):
         raise TypeError("default and suffix must be strings")
 
-    fallback = _normalize_external_text(default, strip_ansi=strip_ansi, strip=strip)
+    fallback = _normalize_external_text(default, strip=strip)
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         candidate = fallback
     elif isinstance(value, float) and not math.isfinite(value):
         candidate = fallback
     else:
-        candidate = _normalize_external_text(str(value), strip_ansi=strip_ansi, strip=strip)
+        candidate = _normalize_external_text(str(value), strip=strip)
         if not candidate:
             candidate = fallback
 
@@ -82,7 +80,7 @@ def bounded_external_text(
         if len(candidate) <= max_chars and len(candidate.encode("utf-8")) <= max_bytes:
             return candidate
 
-    bounded_suffix = _normalize_external_text(suffix, strip_ansi=True, strip=False)
+    bounded_suffix = _normalize_external_text(suffix, strip=False)
     bounded_suffix = _utf8_prefix(bounded_suffix[:max_chars], max_bytes)
     char_budget    = max(0, max_chars - len(bounded_suffix))
     byte_budget    = max(0, max_bytes - len(bounded_suffix.encode("utf-8")))

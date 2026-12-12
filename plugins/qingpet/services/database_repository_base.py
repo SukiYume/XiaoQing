@@ -68,7 +68,7 @@ class DatabaseRepositorySupport:
             self, conn: sqlite3.Connection, user_id: str, group_id: int, *, today: str, now_iso: str
         ) -> None: ...
         def _advance_activities_in_transaction(
-            self, conn: sqlite3.Connection, group_id: int, activity_type: str, increment: int = 1
+            self, conn: sqlite3.Connection, group_id: int, activity_type: str
         ) -> int: ...
         def _grant_temporary_title_in_transaction(
             self,

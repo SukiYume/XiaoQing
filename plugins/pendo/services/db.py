@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -790,9 +790,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         item_ids: list[str],
         owner_id: str,
         *,
-        item_type: str | None                                   = None,
-        operation_action: str | None                            = None,
-        details_factory: Callable[[str], dict[str, Any]] | None = None,
+        item_type: str | None        = None,
+        operation_action: str | None = None,
     ) -> int:
         """原子软删除真实匹配的条目，并同步附属数据和可选审计日志。"""
         unique_ids = list(dict.fromkeys(str(item_id) for item_id in item_ids if item_id))
@@ -822,21 +821,13 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 # 每次删除操作有自己的批次标识：同一秒内的两次独立删除不会被一次撤销一起恢复。
                 batch_id = uuid.uuid4().hex
                 for item_id in deleted_ids:
-                    details = {
-                        **(
-                            details_factory(item_id)
-                            if details_factory is not None
-                            else {"soft_delete": True}
-                        ),
-                        "delete_batch_id": batch_id,
-                    }
                     self._log_operation_with_cursor(
                         cursor,
                         user_id    = owner_id,
                         action     = operation_action,
                         item_type  = item_type,
                         item_id    = item_id,
-                        details    = details,
+                        details    = {"soft_delete": True, "delete_batch_id": batch_id},
                         created_at = now,
                     )
 

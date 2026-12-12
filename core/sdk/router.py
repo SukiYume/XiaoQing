@@ -81,12 +81,10 @@ class CommandCatalogNode:
         }
 
 
-def format_command_catalog(
-    root: CommandCatalogNode, *, title: str | None = None, include_examples: bool = False
-) -> str:
+def format_command_catalog(root: CommandCatalogNode, *, title: str) -> str:
     """把一个目录子树渲染成可读帮助；命令码和用法始终完整保留。"""
 
-    lines = [title or f"📚 {root.plugin} 命令目录", ""]
+    lines = [title, ""]
     for node in root.walk():
         depth  = max(0, len(node.path) - len(root.path))
         marker = "  " * depth + "•"
@@ -97,11 +95,6 @@ def format_command_catalog(
         if node.permission != "public" or node.contexts != ("private", "group"):
             context_label = "/".join(node.contexts)
             lines.append(f"{'  ' * (depth + 1)}权限: {node.permission}; 场景: {context_label}")
-        if include_examples:
-            if node.examples:
-                lines.append(f"{'  ' * (depth + 1)}示例: {node.examples[0]}")
-            if node.invalid_examples:
-                lines.append(f"{'  ' * (depth + 1)}错误示例: {node.invalid_examples[0]}")
     return "\n".join(lines)
 
 

@@ -59,16 +59,11 @@ class Inventory:
                 merged.pop(item_id, None)
         return merged
 
-    def has_item(self, item_id: str, amount: int = 1) -> bool:
-        """判断指定道具是否达到所需数量。"""
-        return self.items.get(item_id, 0) >= amount
+    def has_item(self, item_id: str) -> bool:
+        return self.items.get(item_id, 0) > 0
 
-    def remove_item(self, item_id: str, amount: int = 1) -> bool:
-        """库存充足时扣除道具，并在数量归零时移除键。"""
-        current = self.items.get(item_id, 0)
-        if current < amount:
-            return False
-        self.items[item_id] = current - amount
+    def remove_item(self, item_id: str) -> None:
+        """扣除一件道具，数量归零时移除键。"""
+        self.items[item_id] -= 1
         if self.items[item_id] == 0:
             del self.items[item_id]
-        return True

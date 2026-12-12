@@ -45,10 +45,8 @@ class Deps:
     zone    : ZoneInfo
     clock   : Callable[[], float] = time.time
 
-    def day(self, now: float | None = None) -> str:
-        return datetime.fromtimestamp(self.clock() if now is None else now, self.zone).strftime(
-            "%Y-%m-%d"
-        )
+    def day(self) -> str:
+        return datetime.fromtimestamp(self.clock(), self.zone).strftime("%Y-%m-%d")
 
 
 class Counters(dict[str, int]):

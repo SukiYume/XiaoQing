@@ -583,21 +583,19 @@ def requests_request_bounded(
     limits: BodyLimits,
     mime_policy: MimePolicy | None           = None,
     redirect_policy: RedirectPolicy          = NO_REDIRECTS,
-    success_statuses: Collection[int]        = _DEFAULT_SUCCESS_STATUSES,
     headers: Mapping[str, str] | None        = None,
     request_kwargs: Mapping[str, Any] | None = None,
     session: Any                             = None,
-    accept_encoding: str                     = "gzip, deflate",
     total_timeout_seconds: float | None      = None,
 ) -> BoundedHttpResponse:
     route = _RequestRoute(
         method,
         url,
         headers,
-        accept_encoding,
+        "gzip, deflate",
         request_kwargs,
         redirect_policy,
-        success_statuses,
+        _DEFAULT_SUCCESS_STATUSES,
         _RESERVED_REQUESTS_KWARGS,
     )
     configured = route.options.setdefault("timeout", 30.0)
@@ -991,14 +989,10 @@ async def resolve_public_host(
     return tuple(addresses)
 
 
-async def validate_public_fetch_target(
-    url: str, *, allow_transparent_proxy_fake_dns: bool = False
-) -> tuple[SplitResult, tuple[str, ...]]:
+async def validate_public_fetch_target(url: str) -> tuple[SplitResult, tuple[str, ...]]:
     parsed    = validate_public_url(url)
     addresses = await resolve_public_host(
-        parsed.hostname or "",
-        parsed.port or DEFAULT_PORTS[parsed.scheme.lower()],
-        allow_transparent_proxy_fake_dns=allow_transparent_proxy_fake_dns,
+        parsed.hostname or "", parsed.port or DEFAULT_PORTS[parsed.scheme.lower()]
     )
     return parsed, addresses
 

@@ -103,11 +103,9 @@ def _resolve_contained(
     return resolved
 
 
-def resolve_contained_regular_file(
-    root: Path, relative: str, *, description: str = "file", reject_root_link: bool = True
-) -> Path:
+def resolve_contained_regular_file(root: Path, relative: str, *, description: str = "file") -> Path:
     return _resolve_contained(
-        root, relative, description=description, reject_root_link=reject_root_link, want_dir=False
+        root, relative, description=description, reject_root_link=True, want_dir=False
     )
 
 

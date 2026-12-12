@@ -1067,19 +1067,16 @@ class ImageEvidence:
                     logger.warning(LogEvent("ai.image.description_unavailable", error=exc))
             return self.transcription
 
-    def adapter(self, anchor: dict[str, Any] | None, *, fresh: bool = False) -> ImageAdapter:
-        return ImageAdapter(self, anchor, fresh=fresh)
+    def adapter(self, anchor: dict[str, Any] | None) -> ImageAdapter:
+        return ImageAdapter(self, anchor)
 
 
 class ImageAdapter:
     """mode 记录最后一个目标实际收到的内容。路由在首次成功时结束，复核可据此重建作答模型的输入。"""
 
-    def __init__(
-        self, evidence: ImageEvidence, anchor: dict[str, Any] | None, *, fresh: bool = False
-    ) -> None:
+    def __init__(self, evidence: ImageEvidence, anchor: dict[str, Any] | None) -> None:
         self.evidence = evidence
         self.anchor   = anchor
-        self.fresh    = fresh
         self.mode     = ""
 
     async def __call__(
@@ -1104,7 +1101,7 @@ class ImageAdapter:
                 *self.evidence.parts,
             ]
         else:
-            text = await self.evidence.text(fresh=self.fresh)
+            text = await self.evidence.text()
             if not text:
                 return messages
             self.mode   = "text"

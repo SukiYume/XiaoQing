@@ -493,7 +493,7 @@ def test_execution_stats_record_and_rates():
     stats.record(1.0)
     stats.record(6.0, slow_threshold=5.0)
     stats.record(2.0, is_error=True)
-    stats.record(3.0, is_error=True, is_cancelled=True)
+    stats.record(3.0)
 
     assert stats.to_dict() == {
         "total_calls" : 4,
@@ -503,8 +503,7 @@ def test_execution_stats_record_and_rates():
         "max_time"    : 6.0,
         "slow_calls"  : 1,
         "errors"      : 1,
-        "cancelled"   : 1,
-        "success_rate": 0.5,
+        "success_rate": 0.75,
     }
 
 

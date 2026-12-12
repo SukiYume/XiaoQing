@@ -16,7 +16,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from http.cookies import CookieError, SimpleCookie
@@ -115,10 +115,10 @@ def build_cookie_header(cookies: Mapping[str, Any]) -> str:
 class BiliCredential:
     """懒加载凭证文件，按文件 mtime 失效重读；已标记失效、无文件或读失败时 ``cookie_header()`` 为空。"""
 
-    def __init__(self, data_dir: Path, *, on_invalid: Callable[[], None] | None = None) -> None:
+    def __init__(self, data_dir: Path) -> None:
         self.path = Path(data_dir) / SECRET_DIR / SECRET_FILE
         self.invalid = False
-        self.on_invalid = on_invalid
+        self.on_invalid: Callable[[], None] | None = None
         self._cache: tuple[tuple[int, int], dict[str, Any]] | None = None
 
     def _document(self) -> dict[str, Any] | None:
@@ -348,22 +348,14 @@ class BiliLogin:
         credential: BiliCredential,
         store: Any,
         spawn: Spawn,
-        *,
-        clock: Callable[[], float]               = time.time,
-        monotonic: Callable[[], float]           = time.monotonic,
-        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
-        poll_seconds: float                      = POLL_SECONDS,
-        timeout: float                           = LOGIN_TIMEOUT,
     ) -> None:
         self.credential                   = credential
         self.store                        = store
         self.spawn                        = spawn
-        self.clock                        = clock
-        self.monotonic                    = monotonic
-        self.sleep                        = sleep
-        self.poll_seconds                 = poll_seconds
-        self.timeout                      = timeout
         self.pending: PendingLogin | None = None
+        self.clock                        = time.time
+        self.monotonic                    = time.monotonic
+        self.sleep                        = asyncio.sleep
         self._lock                        = asyncio.Lock()
 
     # —— 状态记录（不含任何凭证值） ——
@@ -537,7 +529,7 @@ class BiliLogin:
 
     async def _poll(self, context: Any, owner: int | str, key: str) -> None:
         session  = context.http_session
-        deadline = self.monotonic() + self.timeout
+        deadline = self.monotonic() + LOGIN_TIMEOUT
         while True:
             if self.monotonic() >= deadline:
                 raise LoginError("timeout")
@@ -553,7 +545,7 @@ class BiliLogin:
                 return
             if status not in (86101, 86090):  # 86038 过期，其余未知码
                 raise LoginError("qr_expired" if status == 86038 else "poll_unexpected")
-            await self.sleep(self.poll_seconds)
+            await self.sleep(POLL_SECONDS)
 
     async def _finish(
         self, context: Any, owner: int | str, data: Mapping[str, Any], headers: Mapping[str, str]

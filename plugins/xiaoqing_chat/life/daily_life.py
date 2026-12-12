@@ -194,12 +194,11 @@ async def ensure_today(
     routine: Sequence[str],
     secrets: dict[str, Any],
     llm: LLMCallConfig,
-    now: float | None = None,
     online_life: bool = False,
 ) -> DayRecord | None:
     """今天的小事还没安排时生成一次；已经有了直接返回。生成失败时今天就没有小事。"""
 
-    moment = local_datetime(now)
+    moment = local_datetime()
     day    = day_key(moment)
     if (record := await asyncio.to_thread(store.get, day)) is not None:
         return record

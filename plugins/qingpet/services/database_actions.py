@@ -260,15 +260,12 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         *,
         now_iso: str,
         today: str,
-        increment: int = 1,
     ) -> None:
-        if increment <= 0:
-            raise ValueError("daily task increment must be positive")
         self._ensure_daily_task_templates(conn, user_id, group_id, today=today, now_iso=now_iso)
         updated = conn.execute(
-            """UPDATE tasks SET current_value = MIN(current_value + ?, target_value)
+            """UPDATE tasks SET current_value = MIN(current_value + 1, target_value)
                WHERE user_id = ? AND group_id = ? AND task_type = ? AND created_date = ?""",
-            (increment, user_id, group_id, task_type, today),
+            (user_id, group_id, task_type, today),
         )
         if updated.rowcount != 1:
             raise RuntimeError("daily task changed during settlement")
@@ -933,54 +930,12 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             return TreatPetAtomicResult(False, "治疗失败")
 
     def atomic_update_pet_and_user(
-        self,
-        pet: Pet,
-        user: User,
-        *,
-        inventory: Inventory | None = None,
-        task_type: str | None       = None,
-        group_task_type: str | None = None,
+        self, pet: Pet, user: User, *, inventory: Inventory | None = None
     ) -> bool:
-        """在同一事务中原子更新宠物、用户与关联动作状态。"""
-        return bool(
-            self._commit_pet_and_user(
-                pet, user, inventory=inventory, task_type=task_type, group_task_type=group_task_type
-            ).success
-        )
+        """在同一事务中原子更新宠物、用户和背包。"""
+        return bool(self.commit_pet_and_user(pet, user, inventory=inventory).success)
 
-    def commit_pet_action(
-        self,
-        pet: Pet,
-        user: User,
-        *,
-        action: str,
-        daily_limit: int,
-        cooldown_seconds: int,
-        requested_coins: int                    = 0,
-        consume_item_id: str | None             = None,
-        inventory_grants: dict[str, int] | None = None,
-        free_feed_increment: int                = 0,
-        free_feed_limit: int                    = 0,
-        task_type: str | None                   = None,
-        group_task_type: str | None             = None,
-    ) -> PetActionAtomicResult:
-        """统一提交动作配额、资源、状态、计数器和任务进度。"""
-        return self._commit_pet_and_user(
-            pet,
-            user,
-            task_type              = task_type,
-            group_task_type        = group_task_type,
-            quota_action           = action,
-            quota_daily_limit      = daily_limit,
-            quota_cooldown_seconds = cooldown_seconds,
-            requested_coins        = requested_coins,
-            consume_item_id        = consume_item_id,
-            inventory_grants       = inventory_grants,
-            free_feed_increment    = free_feed_increment,
-            free_feed_limit        = free_feed_limit,
-        )
-
-    def _commit_pet_and_user(
+    def commit_pet_and_user(
         self,
         pet: Pet,
         user: User,

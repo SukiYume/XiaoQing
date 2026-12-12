@@ -270,11 +270,10 @@ def is_managed_running() -> bool:
         return _thread is not None and _thread.is_alive()
 
 
-def is_reachable(timeout: float = 0.3) -> bool:
+def is_reachable() -> bool:
     """Check whether a web service is reachable at the configured URL."""
-    normalized_timeout = _validated_timeout(timeout, field_name="timeout")
     try:
-        with urlopen(get_url(), timeout=normalized_timeout) as response:
+        with urlopen(get_url(), timeout=0.3) as response:
             return 200 <= int(response.status) < 500
     except (OSError, URLError, TimeoutError):
         return False

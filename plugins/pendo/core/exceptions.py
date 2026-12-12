@@ -54,6 +54,5 @@ class ItemVersionConflictException(PendoException):
 class MissingRequiredFieldException(PendoException):
     """创建或修改条目时缺少必填字段。"""
 
-    def __init__(self, field_name: str, field_desc: str | None = None) -> None:
-        description = field_desc or field_name
-        super().__init__(f"Missing required field: {field_name}", f"❓ 请提供{description}")
+    def __init__(self, field_name: str) -> None:
+        super().__init__(f"Missing required field: {field_name}", f"❓ 请提供{field_name}")

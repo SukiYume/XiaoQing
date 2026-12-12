@@ -369,26 +369,20 @@ class ExecutionStats:
     max_time   : float = 0.0
     slow_calls : int   = 0  # 超过阈值的调用次数
     errors     : int   = 0
-    cancelled  : int   = 0
 
     def record(
         self,
         duration: float,
         slow_threshold: float = 5.0,
         is_error: bool        = False,
-        is_cancelled: bool    = False,
     ) -> None:
-
         self.total_calls += 1
         self.total_time += duration
         self.min_time = min(self.min_time, duration)
         self.max_time = max(self.max_time, duration)
         if duration > slow_threshold:
             self.slow_calls += 1
-        # 取消与普通错误分开计数
-        if is_cancelled:
-            self.cancelled += 1
-        elif is_error:
+        if is_error:
             self.errors += 1
 
     @property
@@ -399,7 +393,7 @@ class ExecutionStats:
     def success_rate(self) -> float:
         if self.total_calls == 0:
             return 1.0
-        return (self.total_calls - self.errors - self.cancelled) / self.total_calls
+        return (self.total_calls - self.errors) / self.total_calls
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -410,7 +404,6 @@ class ExecutionStats:
             "max_time"    : round(self.max_time, 3),
             "slow_calls"  : self.slow_calls,
             "errors"      : self.errors,
-            "cancelled"   : self.cancelled,
             "success_rate": round(self.success_rate, 4),
         }
 
@@ -440,15 +433,14 @@ class MetricsCollector:
         plugin_name: str,
         command_name: str,
         duration: float,
-        is_error: bool     = False,
-        is_cancelled: bool = False,
+        is_error: bool = False,
     ) -> None:
         """按插件和全局统计执行情况，记录出现过的命令。"""
 
         with self._lock:
             self._commands.add((plugin_name, command_name))
             for stats in (self._plugin_stats[plugin_name], self._global_stats):
-                stats.record(duration, self._slow_threshold, is_error, is_cancelled)
+                stats.record(duration, self._slow_threshold, is_error)
         if duration > self._slow_threshold:
             logger.warning(
                 LogEvent(

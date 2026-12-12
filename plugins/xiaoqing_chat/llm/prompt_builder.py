@@ -522,23 +522,17 @@ def build_recent_media_block(
     )
 
 
-def build_earlier_context_block(
-    earlier: Sequence[StoredMessage],
-    *,
-    bot_name: str,
-    now: float | None = None,
-    max_chars: int    = 500,
-) -> str:
+def build_earlier_context_block(earlier: Sequence[StoredMessage], *, bot_name: str) -> str:
     """把长空档前的最后几条聊天整理成回忆材料，并标明大致过去了多久。"""
 
     items = [message for message in earlier if _render_message_content_for_prompt(message)]
     if not items:
         return ""
-    lines = build_dialogue_prompt(items, bot_name=bot_name, truncate=True, max_chars=max_chars)
+    lines = build_dialogue_prompt(items, bot_name=bot_name, truncate=True, max_chars=500)
     if not lines:
         return ""
     last_ts = float(items[-1].ts or 0.0)
-    elapsed = (time.time() if now is None else now) - last_ts if last_ts else 0.0
+    elapsed = time.time() - last_ts if last_ts else 0.0
     if elapsed >= 86400:
         ago = f"约{int(elapsed // 86400)}天前"
     elif elapsed >= 3600:

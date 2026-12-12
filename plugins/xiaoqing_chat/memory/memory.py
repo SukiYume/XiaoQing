@@ -153,7 +153,6 @@ def idle_gap_before_turn(
     history: list[StoredMessage] | tuple[StoredMessage, ...],
     *,
     current_local_id: str = "",
-    now: float | None     = None,
 ) -> float:
     """计算本轮消息与上一条消息之间的空档；没有可靠时间时返回零。"""
 
@@ -174,7 +173,7 @@ def idle_gap_before_turn(
             return max(0.0, current_ts - previous_ts)
 
     previous_ts = _valid_message_ts(items[-1].ts)
-    current_ts  = _valid_message_ts(time.time() if now is None else now)
+    current_ts  = _valid_message_ts(time.time())
     if not current_ts or not previous_ts:
         return 0.0
     return max(0.0, current_ts - previous_ts)

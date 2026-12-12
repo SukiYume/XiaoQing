@@ -68,12 +68,9 @@ class RuntimeCleanupFailure:
 class PendoRuntimeService:
     """管理 Pendo 启动时获取、关闭时释放的资源。"""
 
-    def __init__(
-        self, *, web_backend_factory: Callable[[], _WebBackend] = _load_web_backend
-    ) -> None:
+    def __init__(self) -> None:
         self._database: Database | None  = None
         self._database_path: Path | None = None
-        self._web_backend_factory        = web_backend_factory
 
     @property
     def database(self) -> Database | None:
@@ -133,7 +130,7 @@ class PendoRuntimeService:
         """Start the Web UI after replacing a server owned by the same process."""
 
         try:
-            web_server = self._web_backend_factory()
+            web_server = _load_web_backend()
             if web_server.is_running():
                 stopped = web_server.stop()
                 if not stopped and web_server.is_running():
@@ -150,7 +147,7 @@ class PendoRuntimeService:
 
     def stop_web(self) -> bool:
         try:
-            backend = self._web_backend_factory()
+            backend = _load_web_backend()
             if backend.stop():
                 return True
             return not backend.is_managed_running()

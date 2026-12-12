@@ -108,7 +108,6 @@ class DbOpsMixin:
         *,
         expected_version: int,
         operation_log: dict[str, Any] | None = None,
-        touch: bool                          = True,
     ) -> None:
         """把短标识解析成完整主键后更新条目；版本对不上时抛出冲突。"""
         item_id = await self._db_resolve_item_id(item_id, owner_id)
@@ -119,7 +118,6 @@ class DbOpsMixin:
             owner_id,
             expected_version = expected_version,
             operation_log    = operation_log,
-            touch            = touch,
         )
         if not updated:
             raise ItemVersionConflictException(item_id)

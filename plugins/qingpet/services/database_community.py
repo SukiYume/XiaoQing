@@ -292,7 +292,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
 
     @staticmethod
     def _advance_activities_in_transaction(
-        conn: sqlite3.Connection, group_id: int, activity_type: str, increment: int = 1
+        conn: sqlite3.Connection, group_id: int, activity_type: str
     ) -> int:
         """推进显式宠物活动（群开着且活动功能开着时）。"""
         config = conn.execute(
@@ -301,10 +301,10 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         if not config or not bool(config["enabled"]) or not bool(config["activity_enabled"]):
             return 0
         cursor = conn.execute(
-            """UPDATE activities SET current_value = MIN(current_value + ?, target_value)
+            """UPDATE activities SET current_value = MIN(current_value + 1, target_value)
                WHERE group_id = ? AND activity_type = ? AND is_active = 1
                AND (end_time IS NULL OR end_time > ?)""",
-            (increment, group_id, activity_type, pet_time.utc_now().isoformat()),
+            (group_id, activity_type, pet_time.utc_now().isoformat()),
         )
         return cursor.rowcount
 

@@ -173,9 +173,7 @@ def resolve_source_wall_time(parsed: datetime, field_name: str, source_zone: Zon
     return next(iter(candidates.values()))
 
 
-def normalize_datetime_for_storage(
-    value: object, field_name: str, source_zone: ZoneInfo, *, timespec: str = "seconds"
-) -> str:
+def normalize_datetime_for_storage(value: object, field_name: str, source_zone: ZoneInfo) -> str:
     """Convert an ISO datetime or explicit wall time to a UTC-aware ISO value."""
 
     if isinstance(value, datetime):
@@ -191,17 +189,17 @@ def normalize_datetime_for_storage(
     try:
         if parsed.utcoffset() is None:
             parsed = resolve_source_wall_time(parsed, field_name, source_zone)
-        return parsed.astimezone(UTC).isoformat(timespec=timespec)
+        return parsed.astimezone(UTC).isoformat(timespec="seconds")
     except (OverflowError, ValueError) as exc:
         if str(exc).startswith(("Ambiguous ", "Nonexistent ", "Invalid ")):
             raise
         raise ValueError(f"Invalid {field_name}, outside supported datetime range") from exc
 
 
-def utc_now_iso(*, timespec: str = "seconds") -> str:
+def utc_now_iso() -> str:
     """Return one canonical UTC-aware timestamp for persistence."""
 
-    return datetime.now(UTC).isoformat(timespec=timespec)
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def require_canonical_utc_timestamp(value: object, field_name: str) -> None:

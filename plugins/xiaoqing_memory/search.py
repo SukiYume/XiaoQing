@@ -53,10 +53,8 @@ def _recency(ts: float, now: float) -> float:
     return 0.0
 
 
-def search(
-    store: MemoryStore, payload: Mapping[str, Any], *, scope: str, now: float | None = None
-) -> dict[str, Any]:
-    moment           = time.time() if now is None else now
+def search(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dict[str, Any]:
+    moment           = time.time()
     query            = squash(payload.get("query"))[:300]
     query_tokens     = tokens(query)
     kinds            = {str(kind) for kind in listing(payload.get("kinds"))}

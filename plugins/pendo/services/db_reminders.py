@@ -267,24 +267,22 @@ class ReminderRepositoryMixin:
         period_key: str,
         claim_token: str,
         *,
-        retry_at: datetime | None = None,
-        now: datetime | None      = None,
+        now: datetime | None = None,
     ) -> bool:
-        """释放失败租约，使其他 worker 可在指定时间后重试。"""
+        """释放失败租约，其他 worker 可以立即重试。"""
         task, owner, period = self._scheduled_identity(task_name, owner_id, period_key)
-        current    = self._now_text(now, "scheduled delivery release time")
-        retry_text = self._retry_text(retry_at, "scheduled delivery retry time")
-        conn       = self.get_connection()
+        current = self._now_text(now, "scheduled delivery release time")
+        conn    = self.get_connection()
         with conn:
             cursor = conn.execute(
                 """
                 UPDATE scheduled_delivery_outbox
                 SET state = 'failed', claim_token = NULL, claim_expires_at = NULL,
-                    next_attempt_at = ?, failure_count = failure_count + 1, updated_at = ?
+                    next_attempt_at = NULL, failure_count = failure_count + 1, updated_at = ?
                 WHERE task_name = ? AND owner_id = ? AND period_key = ?
                   AND state = 'leased' AND claim_token = ?
                 """,
-                (retry_text, current, task, owner, period, claim_token),
+                (current, task, owner, period, claim_token),
             )
         return cursor.rowcount == 1
 

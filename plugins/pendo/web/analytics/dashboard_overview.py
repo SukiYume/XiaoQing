@@ -16,16 +16,6 @@ JsonObject     = dict[str, Any]
 ScheduledEvent = tuple[date, JsonObject]
 
 
-def _local_datetime(user_timezone: tzinfo, value: datetime | None) -> datetime:
-    """把当前时间统一到用户时区下的无时区墙钟。"""
-
-    if value is None:
-        return cast(datetime, TimezoneHelper.now(user_timezone)).replace(tzinfo=None, microsecond=0)
-    if value.tzinfo is not None:
-        return value.astimezone(user_timezone).replace(tzinfo=None, microsecond=0)
-    return value.replace(microsecond=0)
-
-
 def _scheduled_events(
     db: Database, owner_id: str, start: date, end: date, zone: tzinfo
 ) -> list[ScheduledEvent]:
@@ -108,14 +98,12 @@ def _recent_counts(
     return int(row[0]), int(row[1])
 
 
-def build_dashboard_overview(
-    db: Database, owner_id: str, now: datetime | None = None
-) -> JsonObject:
+def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
     """构建当前用户的完整看板响应。"""
 
     user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
-    current       = _local_datetime(user_timezone, now)
-    today_date    = current.date()
+    current = TimezoneHelper.now(user_timezone).replace(tzinfo=None, microsecond=0)
+    today_date = current.date()
     month_start_date, month_end_date = month_bounds(today_date)
     agenda_end_date = (current + timedelta(days=21)).date()
     coverage_end_date = max(month_end_date, agenda_end_date)
