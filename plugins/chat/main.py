@@ -28,7 +28,7 @@ from core.shared.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.shared.lifecycle import DeferredCancellation, await_owned, await_owned_task
+from core.shared.lifecycle import await_owned
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
@@ -199,16 +199,9 @@ async def _reserve_quota(
     window = _business_date(context)
     path   = _quota_path(context)
     async with _QUOTA_LOCK:
-        pending = asyncio.create_task(
+        await await_owned(
             run_sync(_reserve_quota_file, path, window, actor, per_user_limit, global_limit)
         )
-        cancellation = DeferredCancellation()
-        await await_owned_task(pending, cancellation)
-        if cancellation.error is not None:
-            # 成功预留后尚未交给调用方，当前事务负责补偿，锁覆盖真实写入。
-            rollback = asyncio.create_task(run_sync(_rollback_quota_file, path, window, actor))
-            await await_owned_task(rollback, cancellation)
-            cancellation.raise_if_requested()
     _ACTIVE[path, actor] += 1
     return _QuotaReservation(path, window, actor)
 

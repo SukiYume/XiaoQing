@@ -4,7 +4,6 @@ import asyncio
 import gzip
 import json
 import logging
-import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -276,33 +275,6 @@ class TestChatPlugin:
         assert result is not None
         result_text = str(result)
         assert "过长" in result_text or "字符" in result_text
-
-
-async def test_chat_cancel_compensates_quota(tmp_path, monkeypatch):
-    context = _chat_context(tmp_path)
-    started, release = (threading.Event(), threading.Event())
-    original = chat._reserve_quota_file
-
-    def delayed(*args):
-        started.set()
-        assert release.wait(3)
-        original(*args)
-
-    monkeypatch.setattr(chat, "_reserve_quota_file", delayed)
-    task = asyncio.create_task(_ask(context))
-    try:
-        assert await asyncio.to_thread(started.wait, 3)
-        task.cancel()
-        await asyncio.sleep(0)
-        task.cancel()
-        release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        state = json.loads((tmp_path / "chat_quota.json").read_text())
-        assert state["total"] == 0 and state["users"] == {}
-    finally:
-        release.set()
-        await asyncio.gather(task, return_exceptions=True)
 
 
 def _chat_context(data_dir, *, day=14, channel="qq", person_id="", user_id=7):

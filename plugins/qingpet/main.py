@@ -5,7 +5,6 @@
 拒绝的请求污染计数或不同入口产生不一致的经济状态。
 """
 
-import asyncio
 import logging
 import re
 from collections.abc import Callable
@@ -21,7 +20,7 @@ from core.sdk.router import (
     CommandInvocation,
     resolve_context_command_invocation,
 )
-from core.shared.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
+from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
 
 from .commands import split_first_word
@@ -208,36 +207,14 @@ def _has_leading_user_target(text: str) -> bool:
 # ──────────────────── 初始化与清理 ────────────────────
 
 
-async def _open_database_owned(db_path: str) -> Database:
-    """在线程中打开数据库；调用方取消时，迟到的构造结果会被关闭而不是泄漏连接。"""
-
-    task         = asyncio.create_task(asyncio.to_thread(Database, db_path))
-    cancellation = DeferredCancellation()
-    try:
-        database: Database = await await_owned_task(task, cancellation)
-    except BaseException as exc:
-        cancellation.raise_if_requested(cause=exc)
-        raise
-    if cancellation.error is not None:
-        await to_thread_owned(database.cleanup)
-        cancellation.raise_if_requested()
-    return database
-
-
 async def init(context: PluginContextProtocol) -> None:
     global _db_instance
-    if _db_instance is not None:
-        await shutdown(context)
-    db_path  = context.data_dir / "qingpet" / "qingpet.db"
-    database = await _open_database_owned(str(db_path))
+    database = await to_thread_owned(Database, str(context.data_dir / "qingpet" / "qingpet.db"))
     try:
         # 启动时补结算已有周期的群。单次结算失败保留插件服务，下次调度可以重试。
         await to_thread_owned(_settle_daily_reset, database, scheduled=False)
     except Exception as exc:
         log_public_error(context, exc, component="qingpet.init.daily_reset")
-    except BaseException:
-        await to_thread_owned(database.cleanup)
-        raise
     _db_instance = database
     log.info(LogEvent("plugin.initialized"))
 
