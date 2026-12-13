@@ -152,10 +152,10 @@ class IdentityRegistry:
     ) -> tuple[str, str]:
         """执行 ``/link`` 和 ``/unlink``，返回回复文字和需要私密投递的认领码。"""
 
-        words = args.split()
         with keyed_path_lock(self.path):
             if command == "unlink":
-                return self._unlink(raw, words), ""
+                return self._unlink(raw, args.strip()), ""
+            words = args.split()
             if words == ["status"]:
                 primary = self.resolve(raw)
                 aliases = "、".join(self.aliases(primary)) or "无"
@@ -168,17 +168,16 @@ class IdentityRegistry:
                 raise ValueError("用法 /link <code> [--merge]")
             return self._bind(raw, words[0], len(words) == 2, hooks, loop), ""
 
-    def _unlink(self, raw: str, words: list[str]) -> str:
+    def _unlink(self, raw: str, account: str) -> str:
         """副账号解除自己的绑定。主账号写明账号时解除那个副账号。"""
 
-        if len(words) > 1:
-            raise ValueError("用法 /unlink [账号]")
-        alias = format_owner_id(*parse_owner_id(words[0])) if words else raw
+        alias = format_owner_id(*parse_owner_id(account)) if account else raw
         if alias in self.static and raw in (alias, self.static[alias]):
             raise ValueError("这个绑定写在配置的 identity_links 里，请修改配置后重启。")
         if alias not in self.linked or raw not in (alias, self.linked[alias]):
             raise ValueError(f"{alias} 没有可由当前账号解除的绑定。")
-        with self.transaction() as conn:
+        # 绑定关系还要用来判断上次合并有没有提交，恢复日志清掉之前不能删。
+        with self._binding() as conn:
             conn.execute("DELETE FROM owner_link_registry WHERE alias_owner_id=?", (alias,))
         del self.linked[alias]
         return (
