@@ -119,7 +119,7 @@ async def test_science_image_and_metadata(context, network, heading, credit):
     assert "Announcement" not in message and "next image" not in message
 
 
-async def test_legacy_image_cache_reuse_and_corruption_recovery(context, network):
+async def test_legacy_image_cache_reuse(context, network):
     page(network, OLD_PAGE, repeat=True)
     network.get(OLD_IMAGE, body=png(), content_type="image/png", repeat=True)
     first = await query(context)
@@ -131,9 +131,6 @@ async def test_legacy_image_cache_reuse_and_corruption_recovery(context, network
     assert await query(context) == first
     requests = network.requests[("GET", URL(OLD_IMAGE))]
     assert len(requests) == 1
-    cached.write_bytes(b"truncated")
-    assert await query(context) == first
-    assert len(requests) == 2 and cached.read_bytes() == png()
 
 
 @pytest.mark.parametrize(

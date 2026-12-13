@@ -128,7 +128,7 @@ data/chat/chat_quota.json
 | --- | --- |
 | `❌ 配置错误: …` | 核对提示中的字段。凭据看 `token` 与 `bot_id` 的层级、拼写和内容，额度看两个整数是否在范围内 |
 | `❌ 今日 AI 对话额度已用完` | 核对两项每日额度及 Core 的 `timezone` |
-| `❌ 今日 AI 对话额度状态异常，请联系管理员` | 检查 `data/chat/chat_quota.json` 能否读写、内容是否损坏 |
+| `操作失败：…` | 额度文件读不懂时会走这条通用错误回复。检查 `data/chat/chat_quota.json` 能否读写、内容是否损坏 |
 | `❌ AI 对话失败，请稍后重试` | 检查 Coze 服务、代理连通性和运行日志中的 `coze.timeout`、`coze.request_failed`、`coze.http_error` 与 `coze.business_error` |
 | `❌ 未能获取到有效回答` | 检查智能体是否返回了 `answer` 文本，以及日志中的 `answer.missing` |
 | `smalltalk` 调用被拒绝 | 核对 `plugin.json` 的服务调用者白名单与调用签名 |

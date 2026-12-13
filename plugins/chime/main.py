@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -49,9 +50,8 @@ _INVALID_VALUES     = frozenset({"", "n/a", "na", "none", "null", "unknown", "-"
 _MAX_ARGUMENT_CHARS = 128
 _MAX_FIELD_CHARS    = 128
 _MAX_FRB_RECORDS    = 5_000
-_MIN_TIMESTAMP = datetime.min.replace(tzinfo=UTC)
-_HISTORY_FILENAME = "chime_history.json"
-_FANOUT_FILENAME  = "chime_delivery.json"
+_HISTORY_FILENAME   = "chime_history.json"
+_FANOUT_FILENAME    = "chime_delivery.json"
 
 _CHIME_BODY_LIMITS = BodyLimits(max_wire_bytes=4 * 1024 * 1024, max_decoded_bytes=8 * 1024 * 1024)
 _CHIME_JSON_LIMITS = JsonLimits(
@@ -120,48 +120,17 @@ def _extract_scalar(data: dict[str, Any], key: str) -> str | None:
     return text_value
 
 
+@dataclass(frozen=True, slots=True)
 class FRBData:
     """一个已规范化的重复暴条目。"""
 
-    __slots__ = (
-        "dec",
-        "dm",
-        "latest_pulse",
-        "name",
-        "observed_at",
-        "pulses",
-        "ra",
-        "snr",
-        "timestamp",
-    )
-
-    def __init__(self, name: str, info: object) -> None:
-        normalized_name = name.strip().upper()
-        self.name       = normalized_name if _FRB_NAME_RE.fullmatch(normalized_name) else ""
-        record          = info if isinstance(info, dict) else {}
-
-        # 先解析实际日期再排序，避免跨世纪时按字符串把 99 年误排在 00 年之后。
-        pulse_dates: list[tuple[datetime, str]] = []
-        for key in record:
-            pulse_date = _parse_pulse_date(key)
-            if pulse_date is not None:
-                pulse_dates.append((pulse_date, key))
-        self.pulses       = tuple(key for _, key in sorted(pulse_dates))
-        self.latest_pulse = self.pulses[-1] if self.pulses else None
-        pulse             = record.get(self.latest_pulse) if self.latest_pulse else None
-        pulse_data        = pulse if isinstance(pulse, dict) else {}
-
-        raw_timestamp    = _extract_scalar(pulse_data, "timestamp")
-        self.observed_at = _parse_timestamp(raw_timestamp) if raw_timestamp else None
-        self.timestamp   = raw_timestamp if self.observed_at is not None else None
-        self.dm          = _extract_scalar(pulse_data, "dm")
-        self.snr         = _extract_scalar(pulse_data, "snr")
-        self.ra          = _extract_scalar(record, "ra")
-        self.dec         = _extract_scalar(record, "dec")
-
-    def is_valid(self) -> bool:
-        """名称、最新脉冲和观测时间都可信时才允许进入后续流程。"""
-        return bool(self.name and self.latest_pulse and self.observed_at)
+    name       : str
+    timestamp  : str
+    observed_at: datetime
+    dm         : str | None
+    snr        : str | None
+    ra         : str | None
+    dec        : str | None
 
     def format_info(self) -> str:
         """生成有界、可直接发送的 FRB 摘要。"""
@@ -175,6 +144,33 @@ class FRBData:
                 f"SNR: {self.snr or 'N/A'}",
             )
         )
+
+
+def _parse_frb(name: str, info: object) -> FRBData | None:
+    """名称、最新脉冲和观测时间都可信时才生成条目，否则返回 ``None``。"""
+
+    name = name.strip().upper()
+    if not _FRB_NAME_RE.fullmatch(name) or not isinstance(info, dict):
+        return None
+    # 先解析实际日期再取最新，避免跨世纪时按字符串把 99 年误排在 00 年之后。
+    pulses = [(date, key) for key in info if (date := _parse_pulse_date(key)) is not None]
+    if not pulses:
+        return None
+    pulse       = info[max(pulses)[1]]
+    pulse       = pulse if isinstance(pulse, dict) else {}
+    timestamp   = _extract_scalar(pulse, "timestamp")
+    observed_at = _parse_timestamp(timestamp) if timestamp else None
+    if timestamp is None or observed_at is None:
+        return None
+    return FRBData(
+        name        = name,
+        timestamp   = timestamp,
+        observed_at = observed_at,
+        dm          = _extract_scalar(pulse, "dm"),
+        snr         = _extract_scalar(pulse, "snr"),
+        ra          = _extract_scalar(info, "ra"),
+        dec         = _extract_scalar(info, "dec"),
+    )
 
 
 async def fetch_chime_repeaters(
@@ -244,8 +240,8 @@ def parse_frb_data(data: dict[str, Any]) -> list[FRBData]:
     seen_names: set[str]      = set()
     invalid_count             = 0
     for name, info in data.items():
-        frb = FRBData(name, info)
-        if not frb.is_valid():
+        frb = _parse_frb(name, info)
+        if frb is None:
             invalid_count += 1
             continue
         if frb.name in seen_names:
@@ -287,7 +283,7 @@ def find_updates(
             new_repeaters.append(frb)
             continue
         old_observed_at = _parse_timestamp(old_timestamp)
-        if old_observed_at is None or frb.observed_at is None:
+        if old_observed_at is None:
             raise ChimeHistoryError("CHIME history comparison timestamp is invalid")
         if frb.observed_at > old_observed_at:
             new_pulses.append(frb)
@@ -307,8 +303,6 @@ def merge_history(old_mapping: dict[str, str], frb_list: list[FRBData]) -> dict[
     """保留响应中暂时缺失的源，并且绝不把基线回退到更早时间。"""
     merged = dict(old_mapping)
     for frb in frb_list:
-        if frb.timestamp is None or frb.observed_at is None:
-            raise ValueError("cannot merge an invalid FRB record")
         previous      = merged.get(frb.name)
         previous_time = _parse_timestamp(previous) if previous else None
         if previous_time is None or frb.observed_at > previous_time:
@@ -335,7 +329,7 @@ def format_update_message(
 
 
 def _sorted_frbs_by_latest_timestamp(frb_list: list[FRBData]) -> list[FRBData]:
-    return sorted(frb_list, key=lambda item: item.observed_at or _MIN_TIMESTAMP, reverse=True)
+    return sorted(frb_list, key=lambda item: item.observed_at, reverse=True)
 
 
 def _parse_request(args: str) -> tuple[str, str] | None:
@@ -452,11 +446,7 @@ async def _scheduled_check_locked(context: PluginContextProtocol) -> list[Schedu
         return []
     # 手动查询不与定时投递共用发送锁；目录读取是只读的，最多观察到已提交历史
     # 之前的快照，不会改变 outbox 的提交顺序。
-    try:
-        old_mapping = await to_thread_owned(load_history, context)
-    except Exception as exc:
-        log_public_error(context, exc, component="chime.load_history")
-        return []
+    old_mapping = await to_thread_owned(load_history, context)
 
     new_repeaters, new_pulses = find_updates(frb_list, old_mapping)
     if not new_repeaters and not new_pulses:
@@ -469,21 +459,16 @@ async def _scheduled_check_locked(context: PluginContextProtocol) -> list[Schedu
         return []
 
     message = format_update_message(new_repeaters, new_pulses, is_scheduled=True)
-    try:
-        new_mapping       = merge_history(old_mapping, frb_list)
-        canonical_history = json.dumps(
-            new_mapping, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
-        event_id = f"chime:{hashlib.sha256(canonical_history.encode('utf-8')).hexdigest()}"
-        pending  = await to_thread_owned(
-            create_pending,
-            _notifications.path(context),
-            event_id = event_id,
-            payload  = list(segments(message)),
-            targets  = targets,
-            commit   = {"history": new_mapping},
-        )
-        return pending.deliveries()
-    except Exception as exc:
-        log_public_error(context, exc, component="chime.delivery_state")
-    return []
+    new_mapping = merge_history(old_mapping, frb_list)
+    event_id    = (
+        "chime:" + hashlib.sha256(json.dumps(new_mapping, sort_keys=True).encode()).hexdigest()
+    )
+    pending = await to_thread_owned(
+        create_pending,
+        _notifications.path(context),
+        event_id = event_id,
+        payload  = list(segments(message)),
+        targets  = targets,
+        commit   = {"history": new_mapping},
+    )
+    return pending.deliveries()

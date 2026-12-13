@@ -27,7 +27,6 @@ from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
     validate_image_bytes,
-    validate_image_path,
 )
 from core.shared.log import LogEvent
 from core.shared.text import bounded_external_text
@@ -100,35 +99,21 @@ class Post:
             img     = img,
         )
 
-    def format_text(self) -> str:
-        """格式化为可读文本"""
-        return f"{self.id} - {self.user_id}\n{self.time}\n{self.content}"
 
+def thread_posts(data: dict[str, Any]) -> list[Post]:
+    """串的主帖和回复；跳过畸形回复、Admin 回复和特殊 ID (9999999)。"""
 
-@dataclass(frozen=True, slots=True)
-class Thread:
-    """串数据结构（包含主帖和回复）"""
-
-    main_post: Post
-    replies  : list[Post]
-
-    @classmethod
-    def from_json(cls, data: dict[str, Any]) -> "Thread":
-        """从 API JSON 响应构建 Thread 对象"""
-        main_post           = Post.from_json(data)
-        replies: list[Post] = []
-        raw_replies         = data.get("Replies", [])
-        if not isinstance(raw_replies, list):
-            raw_replies = []
-        for reply_data in raw_replies:
-            if not isinstance(reply_data, dict):
-                continue
-            # 跳过 Admin 回复和特殊 ID (9999999)
-            if reply_data.get("user_hash") == "Admin" or str(reply_data.get("id")) == "9999999":
-                continue
-            replies.append(Post.from_json(reply_data))
-
-        return cls(main_post=main_post, replies=replies)
+    raw_replies = data.get("Replies")
+    return [
+        Post.from_json(data),
+        *(
+            Post.from_json(reply)
+            for reply in (raw_replies if isinstance(raw_replies, list) else [])
+            if isinstance(reply, dict)
+            and reply.get("user_hash") != "Admin"
+            and str(reply.get("id")) != "9999999"
+        ),
+    ]
 
 
 @dataclass(slots=True)
@@ -191,29 +176,31 @@ class AdnmbClient:
         return forum_list
 
     @staticmethod
-    def _threads(data: Any) -> list[Thread]:
-        """解析串列表，跳过畸形条目和管理员串。"""
+    def _posts(data: Any) -> list[Post]:
+        """解析串列表里的主帖，跳过畸形条目和管理员串。"""
 
         if not isinstance(data, list):
             return []
         return [
-            Thread.from_json(item)
+            Post.from_json(item)
             for item in data
             if isinstance(item, dict) and item.get("user_hash") != "Admin"
         ]
 
-    async def get_timeline(self, page: int = 1) -> list[Thread]:
-        return self._threads(await self._get("timeline", id="-1", page=page))
+    async def get_timeline(self, page: int = 1) -> list[Post]:
+        return self._posts(await self._get("timeline", id="-1", page=page))
 
-    async def get_forum(self, forum_name: str, page: int = 1) -> list[Thread]:
+    async def get_forum(self, forum_name: str, page: int = 1) -> list[Post]:
         forum_id = (await self.get_forum_list()).get(forum_name)
         if not forum_id:
             return []
-        return self._threads(await self._get("forum", id=forum_id, page=page))
+        return self._posts(await self._get("forum", id=forum_id, page=page))
 
-    async def get_thread(self, thread_id: str, page: int = 1) -> Thread | None:
+    async def get_thread(self, thread_id: str, page: int = 1) -> list[Post]:
+        """串的主帖加回复；串不存在时是空列表。"""
+
         data = await self._get("thread", id=thread_id, page=page)
-        return Thread.from_json(data) if isinstance(data, dict) else None
+        return thread_posts(data) if isinstance(data, dict) else []
 
     async def get_ref(self, ref_id: str) -> Post | None:
         data = await self._get("ref", id=ref_id, page=1)
@@ -244,26 +231,14 @@ class AdnmbClient:
 
         url = f"{IMAGE_CDN}/image/{img_path}"
 
-        # 缓存文件名取 URL 摘要；先查缓存并复验，失效则删除重新下载
+        # 缓存文件名取 URL 摘要
         digest      = hashlib.sha256(url.encode("utf-8")).hexdigest()
         cached_path = await asyncio.to_thread(
             self._image_cache.get_any,
             tuple(f"{digest}{extension}" for extension in WEB_IMAGE_FORMAT_EXTENSIONS.values()),
         )
         if cached_path is not None:
-            try:
-                await asyncio.to_thread(
-                    validate_image_path,
-                    cached_path,
-                    limits            = IMAGE_LIMITS,
-                    format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
-                )
-                return cached_path
-            except (ImageValidationError, OSError):
-                try:
-                    await asyncio.to_thread(cached_path.unlink, missing_ok=True)
-                except OSError as exc:
-                    log.error(LogEvent("cache.corrupt_unlink_failed", error=exc))
+            return cached_path
 
         try:
             fetched = await fetch_public_bytes(

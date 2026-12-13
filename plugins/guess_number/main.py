@@ -91,25 +91,6 @@ class CommandRequest:
     difficulty: Difficulty = NORMAL
 
 
-@dataclass(frozen=True, slots=True)
-class GameState:
-    target      : int
-    minimum     : int
-    maximum     : int
-    attempts    : int
-    max_attempts: int
-    history     : tuple[int, ...]
-    difficulty  : Difficulty
-
-    @property
-    def remaining(self) -> int:
-        return self.max_attempts - self.attempts
-
-    @property
-    def hint(self) -> str:
-        return f"{self.minimum}-{self.maximum}"
-
-
 def _parse_request(args: str) -> CommandRequest:
     """完整消费单参数命令，拒绝静默忽略和未知难度回退。"""
 
@@ -136,33 +117,19 @@ def _parse_request(args: str) -> CommandRequest:
     return CommandRequest("start", difficulty)
 
 
-def _game_state(session: Session) -> GameState:
-    """读出 ``_start_game`` 写进会话的游戏状态。"""
-
-    return GameState(
-        target       = session["target"],
-        minimum      = session["min"],
-        maximum      = session["max"],
-        attempts     = session["attempts"],
-        max_attempts = session["max_attempts"],
-        history      = tuple(session["history"]),
-        difficulty   = _DIFFICULTY_BY_ALIAS[session["difficulty"]],
-    )
-
-
-def _format_history(history: tuple[int, ...]) -> str:
+def _format_history(history: list[int]) -> str:
     return " → ".join(str(guess) for guess in history) if history else "（尚未开始）"
 
 
-def _format_status(state: GameState) -> str:
+def _format_status(session: Session) -> str:
     return (
         "📊 游戏状态\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"难度: {state.difficulty.label}\n"
-        f"当前范围: {state.hint}\n"
-        f"剩余次数: {state.remaining}/{state.max_attempts}\n"
-        f"已猜次数: {state.attempts}\n"
-        f"猜测历史: {_format_history(state.history)}\n"
+        f"难度: {_DIFFICULTY_BY_ALIAS[session['difficulty']].label}\n"
+        f"当前范围: {session['min']}-{session['max']}\n"
+        f"剩余次数: {session['max_attempts'] - session['attempts']}/{session['max_attempts']}\n"
+        f"已猜次数: {session['attempts']}\n"
+        f"猜测历史: {_format_history(session['history'])}\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "继续直接发送数字猜测"
     )
@@ -178,11 +145,10 @@ async def _start_game(
         if existing.plugin_name != PLUGIN_NAME:
             return command_result(OTHER_SESSION_TEXT, "error")
         if not restart:
-            state = _game_state(existing)
             return command_result(
                 "🎮 你已经有一个进行中的游戏！\n"
-                f"当前范围: {state.hint}\n"
-                f"剩余次数: {state.remaining}\n\n"
+                f"当前范围: {existing['min']}-{existing['max']}\n"
+                f"剩余次数: {existing['max_attempts'] - existing['attempts']}\n\n"
                 "直接发送数字继续猜测\n"
                 "发送「退出」/「取消」放弃游戏\n"
                 "发送 /猜数字 restart 重新开始",
@@ -224,17 +190,6 @@ async def _start_game(
     )
 
 
-async def _handle_status(context: PluginContextProtocol) -> Segments:
-    """查看本插件进行中的游戏。"""
-
-    session = await context.get_session()
-    if session is None:
-        return segments("📊 当前没有进行中的游戏\n发送 /猜数字 开始新游戏")
-    if session.plugin_name != PLUGIN_NAME:
-        return segments(OTHER_SESSION_TEXT)
-    return segments(_format_status(_game_state(session)))
-
-
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理开始、状态、重开和帮助命令；普通猜测由会话入口处理。"""
 
@@ -243,7 +198,12 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if query.action == "help":
             return segments(HELP_TEXT)
         if query.action == "status":
-            return await _handle_status(context)
+            session = await context.get_session()
+            if session is None:
+                return segments("📊 当前没有进行中的游戏\n发送 /猜数字 开始新游戏")
+            if session.plugin_name != PLUGIN_NAME:
+                return segments(OTHER_SESSION_TEXT)
+            return segments(_format_status(session))
         return await _start_game(query.difficulty, context, restart=query.action == "restart")
     except GuessNumberCommandError as exc:
         return command_result(str(exc), "error")
@@ -277,62 +237,58 @@ def _parse_session_input(text: str) -> int | SessionAction | None:
 async def handle_session(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """在框架的单会话事务内处理一次状态查询或数字猜测。"""
 
-    state  = _game_state(request.session)
-    parsed = _parse_session_input(request.text)
+    session = request.session
+    parsed  = _parse_session_input(request.text)
     if parsed == "status":
-        return segments(_format_status(state))
+        return segments(_format_status(session))
     if parsed == "restart":
         return await _start_game(NORMAL, context, restart=True)
     if parsed == "help":
         return segments(HELP_TEXT)
+    minimum, maximum, target = session["min"], session["max"], session["target"]
     if parsed is None:
         return segments(
-            f"❓ 请输入一个 ASCII 数字（{state.minimum}-{state.maximum}）\n"
-            "💡 输入「退出」/「取消」可以放弃游戏"
+            f"❓ 请输入一个 ASCII 数字（{minimum}-{maximum}）\n💡 输入「退出」/「取消」可以放弃游戏"
         )
     guess = parsed
-    if not state.minimum <= guess <= state.maximum:
-        return segments(f"⚠️ 请输入 {state.minimum} 到 {state.maximum} 之间的数字！")
+    if not minimum <= guess <= maximum:
+        return segments(f"⚠️ 请输入 {minimum} 到 {maximum} 之间的数字！")
 
-    attempts  = state.attempts + 1
-    remaining = state.max_attempts - attempts
-    history   = (*state.history, guess)
-    if guess == state.target:
+    attempts  = session["attempts"] + 1
+    remaining = session["max_attempts"] - attempts
+    history   = [*session["history"], guess]
+    if guess == target:
         await context.end_session()
-        log.info(LogEvent("game.won", difficulty=state.difficulty.key, attempts=attempts))
+        log.info(LogEvent("game.won", difficulty=session["difficulty"], attempts=attempts))
         return segments(
             "🎉 恭喜你猜对了！\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            f"答案是: {state.target}\n"
+            f"答案是: {target}\n"
             f"尝试次数: {attempts} 次\n"
             f"猜测历史: {_format_history(history)}\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            f"{_get_rating(attempts, state.max_attempts)}"
+            f"{_get_rating(attempts, session['max_attempts'])}"
         )
     if remaining == 0:
         await context.end_session()
-        log.info(LogEvent("game.lost", difficulty=state.difficulty.key))
+        log.info(LogEvent("game.lost", difficulty=session["difficulty"]))
         return segments(
             "😢 游戏结束，次数用尽！\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            f"正确答案是: {state.target}\n"
+            f"正确答案是: {target}\n"
             f"你的猜测: {_format_history(history)}\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "再接再厉！发送 /猜数字 开始新游戏"
         )
 
-    request.session.set("attempts", attempts)
-    request.session.set("history", list(history))
-    if guess < state.target:
-        minimum = guess + 1
-        maximum = state.maximum
-        hint    = "📈 太小了！"
-        request.session.set("min", minimum)
+    session["attempts"] = attempts
+    session["history"]  = history
+    if guess < target:
+        minimum = session["min"] = guess + 1
+        hint = "📈 太小了！"
     else:
-        minimum = state.minimum
-        maximum = guess - 1
-        hint    = "📉 太大了！"
-        request.session.set("max", maximum)
+        maximum = session["max"] = guess - 1
+        hint = "📉 太大了！"
     return segments(f"{hint}\n剩余次数: {remaining}\n当前范围: {minimum}-{maximum}")
 
 

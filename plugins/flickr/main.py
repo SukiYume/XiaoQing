@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from weakref import WeakValueDictionary
 
 from core.sdk.address import channel_name, format_scope
@@ -40,7 +40,6 @@ from .client import (
     FlickrError,
     FlickrPage,
     FlickrPhoto,
-    FlickrProtocolError,
     safe_id,
     split_web_url,
 )
@@ -130,10 +129,10 @@ class _BrowseSession:
     summary   : str
     expires_at: float
     # 远端分页状态：当前页耗尽后按需请求下一页，完成提示依据远端页数。
-    fetch_page: Callable[[int], Awaitable[FlickrPage]] | None = None
-    page      : int                                           = 1
-    pages     : int                                           = 1
-    total     : int                                           = 0
+    fetch_page: Callable[..., Awaitable[FlickrPage]]
+    page      : int
+    pages     : int
+    total     : int
 
     @property
     def display_total(self) -> int:
@@ -152,51 +151,21 @@ class _SearchRequest:
     max_taken_date: str | None
 
 
-def _runtime(context: PluginContextProtocol) -> dict[str, Any]:
-    runtime = context.state.get("flickr_runtime")
-    if runtime is None:
-        runtime = context.state["flickr_runtime"] = {"sessions": {}, "locks": WeakValueDictionary()}
-    return cast(dict[str, Any], runtime)
-
-
-def _prune_runtime(runtime: dict[str, Any], *, now: float) -> None:
-    sessions = runtime["sessions"]
-    locks    = runtime["locks"]
-    for key, session in tuple(sessions.items()):
-        if session.expires_at <= now and key not in locks:
-            del sessions[key]
-    if len(sessions) <= MAX_SESSIONS:
-        return
-    excess = len(sessions) - MAX_SESSIONS
-    oldest = sorted(sessions.items(), key=lambda item: item[1].expires_at)
-    for key, _session in oldest:
-        if excess <= 0:
-            break
-        if key in locks:
-            continue
-        sessions.pop(key, None)
-        excess -= 1
-
-
-def _session_lock(runtime: dict[str, Any], key: object) -> asyncio.Lock:
-    locks: WeakValueDictionary[object, asyncio.Lock] = runtime["locks"]
-    lock                                             = locks.get(key)
-    if lock is None:
-        lock       = asyncio.Lock()
-        locks[key] = lock
-    return lock
-
-
 def _session_scope(
     request: PluginRequest, context: PluginContextProtocol
-) -> tuple[
-    dict[str, Any], float, tuple[str, int | str, int | str] | tuple[str, int | str], asyncio.Lock
-]:
-    """回收过期会话，并返回运行时、当前时刻、会话键和该键的锁。"""
+) -> tuple[dict[Any, _BrowseSession], Any, asyncio.Lock]:
+    """回收过期和超出上限的会话，返回会话表、当前用户在当前范围的会话键和该键的锁。"""
 
-    runtime = _runtime(context)
-    now     = time.monotonic()
-    _prune_runtime(runtime, now=now)
+    runtime: dict[str, Any] = context.state.setdefault(
+        "flickr_runtime", {"sessions": {}, "locks": WeakValueDictionary()}
+    )
+    sessions = runtime["sessions"]
+    now      = time.monotonic()
+    for key in [key for key, session in sessions.items() if session.expires_at <= now]:
+        del sessions[key]
+    oldest = sorted(sessions, key=lambda key: sessions[key].expires_at)
+    for key in oldest[: max(0, len(sessions) - MAX_SESSIONS)]:
+        del sessions[key]
     if request.user_id is None:
         raise FlickrUsageError("无法识别当前用户，不能保存 Flickr 翻页状态")
     channel = channel_name()
@@ -205,7 +174,7 @@ def _session_scope(
         format_scope(channel, "group", request.group_id) if request.group_id is not None else actor,
         actor,
     )
-    return runtime, now, key, _session_lock(runtime, key)
+    return sessions, key, runtime["locks"].setdefault(key, asyncio.Lock())
 
 
 def _normalize_action(value: str) -> str:
@@ -235,7 +204,7 @@ def _taken_date_range(value: str) -> tuple[str, str]:
         day = date.fromisoformat(value)
         if day.isoformat() != value:
             raise ValueError("expected YYYY-MM-DD")
-    except (ValueError, OverflowError) as exc:
+    except ValueError as exc:
         raise FlickrUsageError("--date 需使用有效的 YYYY-MM 或 YYYY-MM-DD") from exc
     rendered = day.isoformat()
     return f"{rendered} 00:00:00", f"{rendered} 23:59:59"
@@ -415,22 +384,22 @@ async def _render_photo(
 
 
 async def _open_page(
-    page: FlickrPage,
-    *,
-    summary: str,
     request: PluginRequest,
     context: PluginContextProtocol,
-    fetch_page: Callable[[int], Awaitable[FlickrPage]] | None = None,
+    *,
+    page: FlickrPage,
+    summary: str,
+    fetch_page: Callable[..., Awaitable[FlickrPage]],
 ) -> Segments:
     if not page.photos:
         return [text("🔍 没有找到可发送的 Flickr 公共照片")]
-    runtime, now, key, lock = _session_scope(request, context)
+    sessions, key, lock = _session_scope(request, context)
     async with lock:
-        session = runtime["sessions"][key] = _BrowseSession(
+        session = sessions[key] = _BrowseSession(
             photos = page.photos,
             shown  = 1,
             summary=bounded_external_text(summary, max_chars=100, default="当前 Flickr 结果"),
-            expires_at = now + SESSION_TTL_SECONDS,
+            expires_at = time.monotonic() + SESSION_TTL_SECONDS,
             fetch_page = fetch_page,
             page       = page.page,
             pages      = page.pages,
@@ -440,27 +409,22 @@ async def _open_page(
 
 
 async def _more(count: int, *, request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    runtime, now, key, lock = _session_scope(request, context)
+    sessions, key, lock = _session_scope(request, context)
     async with lock:
-        session = runtime["sessions"].get(key)
-        if not isinstance(session, _BrowseSession) or session.expires_at <= now:
-            runtime["sessions"].pop(key, None)
+        session = sessions.get(key)
+        if session is None:
             return [text("⏳ 当前没有可继续的 Flickr 结果，请先搜索或浏览精选")]
-        while (
-            count >= len(session.photos)
-            and session.fetch_page is not None
-            and session.page < session.pages
-        ):
-            following = await session.fetch_page(session.page + 1)
+        while count >= len(session.photos) and session.page < session.pages:
+            following = await session.fetch_page(page=session.page + 1)
             if following.page != session.page + 1:
-                raise FlickrProtocolError("Flickr returned an unexpected page number")
+                raise FlickrError("Flickr returned an unexpected page number")
             session.page   = following.page
             session.pages  = following.pages
             session.photos = (*session.photos, *following.photos)
             if not following.photos:
                 break
         if len(session.photos) == 1:
-            if session.page < session.pages and session.fetch_page is not None:
+            if session.page < session.pages:
                 return [text("当前页没有可发送的照片，可用 /flickr more 继续浏览")]
             return [text(f"✅ {session.summary}已经浏览完")]
         end             = min(count + 1, len(session.photos))
@@ -480,17 +444,6 @@ async def _more(count: int, *, request: PluginRequest, context: PluginContextPro
         return reply
 
 
-async def _last_photo(
-    *, request: PluginRequest, context: PluginContextProtocol
-) -> FlickrPhoto | None:
-    runtime, now, key, lock = _session_scope(request, context)
-    async with lock:
-        session = runtime["sessions"].get(key)
-        if not isinstance(session, _BrowseSession) or session.expires_at <= now:
-            return None
-        return session.photos[0]
-
-
 async def _dispatch(
     parsed: ParsedArgs, request: PluginRequest, context: PluginContextProtocol
 ) -> Segments:
@@ -499,74 +452,6 @@ async def _dispatch(
         if len(parsed.tokens) != 1 or parsed.options:
             raise FlickrUsageError("用法：/flickr help")
         return [text(HELP_TEXT)]
-
-    if action == "interesting":
-        if parsed.tokens or parsed.options:
-            raise FlickrUsageError("用法：/flickr")
-        client = FlickrClient(context)
-        page   = await client.interesting()
-        return await _open_page(
-            page,
-            summary = "今日精选",
-            request = request,
-            context = context,
-            fetch_page=lambda number: client.interesting(page=number),
-        )
-
-    if action in {"search", "commons"}:
-        query  = _parse_search(parsed)
-        client = FlickrClient(context)
-        search = partial(
-            client.search,
-            query          = query.query,
-            tags           = query.tags,
-            sort           = query.sort,
-            license_ids    = query.license_ids,
-            min_taken_date = query.min_taken_date,
-            max_taken_date = query.max_taken_date,
-            commons_only   = action == "commons",
-        )
-        page    = await search()
-        summary = "Flickr Commons" if action == "commons" else "Flickr 搜索"
-        return await _open_page(
-            page,
-            summary = summary,
-            request = request,
-            context = context,
-            fetch_page=lambda number: search(page=number),
-        )
-
-    if action == "user":
-        _require_option_values(parsed, set())
-        reference = " ".join(parsed.tokens[1:]).strip()
-        if not reference:
-            raise FlickrUsageError("用法：/flickr user <用户名或个人页 URL>")
-        client  = FlickrClient(context)
-        user_id = await client.resolve_user(reference)
-        page    = await client.public_photos(user_id)
-        return await _open_page(
-            page,
-            summary = f"用户 {reference}",
-            request = request,
-            context = context,
-            fetch_page=lambda number: client.public_photos(user_id, page=number),
-        )
-
-    if action == "album":
-        _require_option_values(parsed, set())
-        owner_reference, album_id = _parse_album_reference(parsed.tokens[1:])
-        client  = FlickrClient(context)
-        user_id = await client.resolve_user(owner_reference)
-        page = await client.album_photos(user_id=user_id, album_id=album_id)
-        return await _open_page(
-            page,
-            summary    = f"相册 {album_id}",
-            request    = request,
-            context    = context,
-            fetch_page = lambda number: client.album_photos(
-                user_id=user_id, album_id=album_id, page=number
-            ),
-        )
 
     if action == "more":
         _require_option_values(parsed, set())
@@ -587,15 +472,56 @@ async def _dispatch(
             raise FlickrUsageError("用法：/flickr info [照片ID或 URL]")
         photo: FlickrPhoto | None
         if len(parsed.tokens) == 2:
-            client = FlickrClient(context)
-            photo  = await client.photo_info(_parse_photo_reference(parsed.tokens[1]))
+            photo = await FlickrClient(context).photo_info(_parse_photo_reference(parsed.tokens[1]))
         else:
-            photo = await _last_photo(request=request, context=context)
+            sessions, key, _lock = _session_scope(request, context)
+            photo = sessions[key].photos[0] if key in sessions else None
         if photo is None:
             return [text("⏳ 当前没有 Flickr 照片，请先搜索或提供照片 ID")]
         return await _render_photo(photo, context, index=None, total=None, detailed=True)
 
-    raise FlickrUsageError("未知 Flickr 命令，请使用 /flickr help")
+    # 其余动作都是浏览：先得到“按 page 关键字取一页”的函数和结果名称，再取第一页并开始会话。
+    fetch_page: Callable[..., Awaitable[FlickrPage]]
+    if action == "interesting":
+        if parsed.tokens or parsed.options:
+            raise FlickrUsageError("用法：/flickr")
+        client     = FlickrClient(context)
+        summary    = "今日精选"
+        fetch_page = client.interesting
+    elif action in {"search", "commons"}:
+        query      = _parse_search(parsed)
+        client     = FlickrClient(context)
+        summary    = "Flickr Commons" if action == "commons" else "Flickr 搜索"
+        fetch_page = partial(
+            client.search,
+            query          = query.query,
+            tags           = query.tags,
+            sort           = query.sort,
+            license_ids    = query.license_ids,
+            min_taken_date = query.min_taken_date,
+            max_taken_date = query.max_taken_date,
+            commons_only   = action == "commons",
+        )
+    elif action == "user":
+        _require_option_values(parsed, set())
+        reference = " ".join(parsed.tokens[1:]).strip()
+        if not reference:
+            raise FlickrUsageError("用法：/flickr user <用户名或个人页 URL>")
+        client     = FlickrClient(context)
+        user_id    = await client.resolve_user(reference)
+        summary    = f"用户 {reference}"
+        fetch_page = partial(client.public_photos, user_id)
+    elif action == "album":
+        _require_option_values(parsed, set())
+        owner_reference, album_id = _parse_album_reference(parsed.tokens[1:])
+        client  = FlickrClient(context)
+        user_id = await client.resolve_user(owner_reference)
+        summary = f"相册 {album_id}"
+        fetch_page = partial(client.album_photos, user_id=user_id, album_id=album_id)
+    else:
+        raise FlickrUsageError("未知 Flickr 命令，请使用 /flickr help")
+    page = await fetch_page(page=1)
+    return await _open_page(request, context, page=page, summary=summary, fetch_page=fetch_page)
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:

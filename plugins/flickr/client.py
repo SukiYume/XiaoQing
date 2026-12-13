@@ -50,19 +50,11 @@ _NSID             = re.compile(r"[A-Za-z0-9_-]+@N[A-Za-z0-9_-]+\Z", re.IGNORECAS
 
 
 class FlickrError(RuntimeError):
-    """Flickr 插件可以转成稳定用户提示的基础异常。"""
+    """Flickr 插件可以转成稳定用户提示的异常：传输失败，或响应不满足 JSON 契约。"""
 
 
 class FlickrConfigurationError(FlickrError):
     """Flickr API Key 缺失或格式非法。"""
-
-
-class FlickrTransportError(FlickrError):
-    """远端传输失败。"""
-
-
-class FlickrProtocolError(FlickrError):
-    """远端响应不满足已声明的 JSON 契约。"""
 
 
 class FlickrApiError(FlickrError):
@@ -163,10 +155,11 @@ def split_web_url(value: str) -> tuple[str, list[str]] | None:
 def _validated_image_url(value: object) -> str | None:
     if not isinstance(value, str) or len(value) > 2_048:
         return None
-    parsed = split_https_url_on_hosts(value.strip(), (STATIC_IMAGE_HOST,))
+    url    = value.strip()
+    parsed = split_https_url_on_hosts(url, (STATIC_IMAGE_HOST,))
     if parsed is None or parsed.query or parsed.fragment or not parsed.path.startswith("/"):
         return None
-    return value.strip()
+    return url
 
 
 def _select_media_url(item: Mapping[str, Any], *, photo_id: str) -> str | None:
@@ -203,8 +196,8 @@ def _parse_photo(item: object, *, default_owner_id: str = "") -> FlickrPhoto | N
     if not isinstance(item, Mapping) or item.get("media") not in (None, "photo"):
         return None
     photo_id = safe_id(item.get("id"))
-    owner_id = safe_id(item.get("owner")) or safe_id(default_owner_id)
-    if photo_id is None or owner_id is None:
+    owner_id = safe_id(item.get("owner")) or default_owner_id
+    if photo_id is None or not owner_id:
         return None
     media_url = _select_media_url(item, photo_id=photo_id)
     if media_url is None:
@@ -227,10 +220,10 @@ def _parse_photo_page(
 ) -> FlickrPage:
     container = payload.get(container_name)
     if not isinstance(container, Mapping):
-        raise FlickrProtocolError("Flickr photo list container is missing")
+        raise FlickrError("Flickr photo list container is missing")
     raw_photos = container.get("photo", [])
     if not isinstance(raw_photos, list):
-        raise FlickrProtocolError("Flickr photo list has an invalid shape")
+        raise FlickrError("Flickr photo list has an invalid shape")
     photos = tuple(
         photo
         for item in raw_photos
@@ -250,14 +243,12 @@ class FlickrClient:
     def __init__(self, context: PluginContextProtocol) -> None:
         self.context = context
         value        = context.get_settings_snapshot().plugin_secrets("flickr").get("api_key")
-        if not isinstance(value, str) or not _SAFE_API_KEY.fullmatch(value.strip()):
+        api_key      = value.strip() if isinstance(value, str) else ""
+        if not _SAFE_API_KEY.fullmatch(api_key):
             raise FlickrConfigurationError("Flickr api_key is missing or invalid")
-        self.api_key = value.strip()
+        self.api_key = api_key
 
     async def _call(self, method: str, **parameters: object) -> Mapping[str, Any]:
-        session = self.context.http_session
-        if session is None:
-            raise FlickrTransportError("Flickr HTTP session is unavailable")
         query = {
             **parameters,
             "method"        : method,
@@ -267,7 +258,7 @@ class FlickrClient:
         }
         try:
             response = await aiohttp_request_bounded(
-                session,
+                self.context.http_session,
                 "GET",
                 API_ENDPOINT,
                 limits         = API_BODY_LIMITS,
@@ -276,16 +267,16 @@ class FlickrClient:
             )
             payload = parse_bounded_json(response, limits=API_JSON_LIMITS)
         except (OSError, TimeoutError, RuntimeError, ValueError) as exc:
-            raise FlickrTransportError("Flickr request failed") from exc
+            raise FlickrError("Flickr request failed") from exc
 
         if not isinstance(payload, Mapping):
-            raise FlickrProtocolError("Flickr response root is not an object")
+            raise FlickrError("Flickr response root is not an object")
         status = payload.get("stat")
         if status == "fail":
             code = str(payload.get("code", ""))
             raise FlickrApiError(code if re.fullmatch(r"[0-9]{1,16}", code) else "unknown")
         if status != "ok":
-            raise FlickrProtocolError("Flickr response has no success status")
+            raise FlickrError("Flickr response has no success status")
         return payload
 
     async def _page(self, method: str, page: int, /, **parameters: object) -> FlickrPage:
@@ -300,7 +291,7 @@ class FlickrClient:
         return _parse_photo_page(
             payload,
             container_name   = "photoset" if album else "photos",
-            default_owner_id = safe_id(parameters.get("user_id")) or "",
+            default_owner_id = str(parameters.get("user_id", "")),
         )
 
     async def interesting(self, *, page: int = 1) -> FlickrPage:
@@ -341,18 +332,18 @@ class FlickrClient:
         if _NSID.fullmatch(candidate):
             return candidate
         if not candidate or len(candidate) > 512 or has_control_characters(candidate):
-            raise FlickrProtocolError("Flickr user reference is invalid")
+            raise FlickrError("Flickr user reference is invalid")
 
         if "://" in candidate:
             try:
                 split = split_web_url(candidate)
             except ValueError as exc:
-                raise FlickrProtocolError("Flickr user URL is invalid") from exc
+                raise FlickrError("Flickr user URL is invalid") from exc
             if split is None or split[0] not in FLICKR_PAGE_HOSTS:
-                raise FlickrProtocolError("Flickr user URL is invalid")
+                raise FlickrError("Flickr user URL is invalid")
             parts = split[1]
             if len(parts) < 2 or parts[0].casefold() not in {"photos", "people"}:
-                raise FlickrProtocolError("Flickr user URL is invalid")
+                raise FlickrError("Flickr user URL is invalid")
             slug = parts[1]
             if _NSID.fullmatch(slug):
                 return slug
@@ -363,7 +354,7 @@ class FlickrClient:
         user    = payload.get("user")
         user_id = safe_id(user.get("id")) if isinstance(user, Mapping) else None
         if user_id is None:
-            raise FlickrProtocolError("Flickr user response has no valid id")
+            raise FlickrError("Flickr user response has no valid id")
         return user_id
 
     async def public_photos(self, user_id: str, *, page: int = 1) -> FlickrPage:
@@ -384,7 +375,7 @@ class FlickrClient:
         payload = await self._call("flickr.photos.getInfo", photo_id=photo_id)
         photo = payload.get("photo")
         if not isinstance(photo, Mapping) or not isinstance(owner := photo.get("owner"), Mapping):
-            raise FlickrProtocolError("Flickr photo or owner is missing")
+            raise FlickrError("Flickr photo or owner is missing")
         dates = photo.get("dates")
         # 详情把作者和日期嵌入对象，映射到与列表相同的照片、媒体域名校验。
         item = {
@@ -395,18 +386,5 @@ class FlickrClient:
         }
         result = _parse_photo(item)
         if result is None:
-            raise FlickrProtocolError("Flickr photo has invalid identifiers or media")
+            raise FlickrError("Flickr photo has invalid identifiers or media")
         return result
-
-
-__all__ = [
-    "API_ENDPOINT",
-    "FlickrApiError",
-    "FlickrClient",
-    "FlickrConfigurationError",
-    "FlickrError",
-    "FlickrPage",
-    "FlickrPhoto",
-    "FlickrProtocolError",
-    "FlickrTransportError",
-]

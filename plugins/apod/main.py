@@ -13,6 +13,7 @@ from aiohttp import ClientError
 from bs4 import BeautifulSoup
 from bs4.element import Tag
 
+from core.sdk.args import parse_int
 from core.sdk.delivery import ScheduledDelivery, scheduled_broadcast
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import (
@@ -38,7 +39,6 @@ from core.shared.image_validation import (
     WEB_IMAGE_MIME_FORMATS,
     ImageValidationLimits,
     validate_image_bytes,
-    validate_image_path,
 )
 from core.shared.log import LogEvent
 from core.shared.text import bounded_external_text
@@ -93,20 +93,8 @@ async def _safe_download_image(url: str, images_dir: Path, allowed_hosts: set[st
     cache = BoundedFileCache(images_dir, IMAGE_CACHE_LIMITS)
     stem  = hashlib.sha256(url.encode("utf-8")).hexdigest()
 
-    def read_cached() -> Path | None:
-        names = tuple(stem + ext for ext in WEB_IMAGE_FORMAT_EXTENSIONS.values())
-        path  = cache.get_any(names)
-        if path is not None:
-            try:
-                validate_image_path(
-                    path, limits=IMAGE_LIMITS, format_extensions=WEB_IMAGE_FORMAT_EXTENSIONS
-                )
-            except (OSError, ValueError):
-                path.unlink(missing_ok=True)
-                return None
-        return path
-
-    cached = await run_sync(read_cached)
+    names  = tuple(stem + ext for ext in WEB_IMAGE_FORMAT_EXTENSIONS.values())
+    cached = await run_sync(cache.get_any, names)
     if cached is not None:
         return cached
     fetched = await fetch_public_bytes(
@@ -144,15 +132,9 @@ def _image_sources(element: Tag) -> list[str]:
     for entry in (_tag_source(element, "srcset") or "").split(","):
         parts = entry.split()
         if len(parts) == 2 and parts[1].endswith("w"):
-            digits = parts[1][:-1].lstrip("0")
-            if (
-                0 < len(digits) <= len(str(MAX_DISPLAY_IMAGE_WIDTH))
-                and digits.isascii()
-                and digits.isdigit()
-            ):
-                width = int(digits)
-                if width <= MAX_DISPLAY_IMAGE_WIDTH:
-                    responsive.append((width, parts[0]))
+            width = parse_int(parts[1][:-1], minimum=1, maximum=MAX_DISPLAY_IMAGE_WIDTH)
+            if width is not None:
+                responsive.append((width, parts[0]))
     sources = [url for _, url in sorted(responsive, reverse=True)]
     sources.extend(source for attr in ("src", "data-src") if (source := _tag_source(element, attr)))
     return sources

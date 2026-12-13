@@ -195,33 +195,11 @@ async def test_feed_budget_rejects_oversized_pages(context, monkeypatch, nested)
 
 
 def seed_cursor(context, value):
-    for name in ("earthquake.json", "earthquake.checkpoint.json"):
-        (context.data_dir / name).write_text(json.dumps({"since_id": value}), encoding="utf-8")
+    (context.data_dir / "earthquake.json").write_text(json.dumps({"since_id": value}), "utf-8")
 
 
 def persisted_cursor(context):
     return json.loads((context.data_dir / "earthquake.json").read_text("utf-8"))["since_id"]
-
-
-@pytest.mark.parametrize("symlink", [True, False])
-async def test_damaged_state_recovers_checkpoint(context, monkeypatch, symlink):
-    seed_cursor(context, "29")
-    state  = context.data_dir / "earthquake.json"
-    target = context.data_dir / "external.json"
-    target.write_bytes(b'{"since_id":"999"}')
-    if symlink:
-        state.rename(context.data_dir / "previous.json")
-        try:
-            state.symlink_to(target.name)
-        except OSError as exc:
-            pytest.skip(f"symlink creation is unavailable: {exc}")
-    else:
-        state.write_bytes(b"0" * (earthquake.MAX_STATE_BYTES + 1))
-    serve_weibo(monkeypatch, weibo_card("28"))
-    assert await earthquake.scheduled(context) == []
-    assert persisted_cursor(context) == "29" and not state.is_symlink()
-    assert target.read_bytes() == b'{"since_id":"999"}'
-    assert len(list(context.data_dir.glob("earthquake.json.corrupt-*"))) == 1
 
 
 @pytest.mark.parametrize(

@@ -49,8 +49,7 @@ def _payload(
 
 
 def _frb(name: str = "FRB20260714A", timestamp: str = "2026-07-14T00:00:00") -> chime.FRBData:
-    data = _payload(name, timestamp)
-    return chime.FRBData(name, data[name])
+    return chime.parse_frb_data(_payload(name, timestamp))[0]
 
 
 def _history_path(context: SimpleNamespace) -> Path:
@@ -374,15 +373,6 @@ async def test_chime_commit_before_outbox_clear_does_not_resend(tmp_path, monkey
     assert load_pending(tmp_path / "chime_delivery.json") is None
 
 
-def _context(tmp_path: Path, session: QueuedAiohttpSession, *, proxy: str = "") -> SimpleNamespace:
-    return settings_context(
-        http_session = session,
-        data_dir     = tmp_path,
-        state        = {},
-        secrets      = {"plugins": {"github": {"proxy": proxy}}},
-    )
-
-
 async def test_chime_reads_bounded_json(tmp_path):
     response = AiohttpResponse(
         b'{"FRB1":{"240101":{"timestamp":{"value":"new"}}}}',
@@ -391,7 +381,9 @@ async def test_chime_reads_bounded_json(tmp_path):
     )
     session = QueuedAiohttpSession(response)
 
-    result = await chime.fetch_chime_repeaters(_context(tmp_path, session))
+    result = await chime.fetch_chime_repeaters(
+        settings_context(http_session=session, data_dir=tmp_path, state={})
+    )
 
     assert result == {"FRB1": {"240101": {"timestamp": {"value": "new"}}}}
     method, url, kwargs = session.requests[0]

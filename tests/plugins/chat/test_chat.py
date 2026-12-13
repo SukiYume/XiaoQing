@@ -327,6 +327,10 @@ async def _ask(context):
     return text_segments_text(await chat.handle(request, context))
 
 
+def _usage(data_dir):
+    return json.loads((data_dir / "chat_quota.json").read_text("utf-8"))
+
+
 @pytest.fixture
 def coze(monkeypatch):
     api = AsyncMock(return_value=[{"type": "answer", "content": "ok"}])
@@ -339,20 +343,10 @@ async def test_daily_quota_follows_the_person_across_services_and_fresh_contexts
     linked = _chat_context(tmp_path, channel="tg", user_id=44, person_id="qq:7")
     assert "额度已用完" in text_segments_text(await chat.reply("hello", linked))
     assert await _ask(_chat_context(tmp_path, channel="tg")) == "ok"
-    usage = chat.AtomicJsonStore(tmp_path / "chat_quota.json")
-    assert usage.read(None)["users"] == {"qq:7": 1, "tg:7": 1}
+    assert _usage(tmp_path)["users"] == {"qq:7": 1, "tg:7": 1}
     assert await _ask(_chat_context(tmp_path, day=15)) == "ok"
-    assert usage.read(None) == {"window": "2026-07-15", "users": {"qq:7": 1}, "total": 1}
+    assert _usage(tmp_path) == {"window": "2026-07-15", "users": {"qq:7": 1}, "total": 1}
     assert coze.await_count == 3
-
-
-async def test_invalid_usage_blocks_access_and_preserves_the_store(tmp_path, coze):
-    usage   = chat.AtomicJsonStore(tmp_path / "chat_quota.json")
-    corrupt = {"window": "2026-07-14", "users": [], "total": -1}
-    usage.write(corrupt)
-    assert "额度状态异常" in await _ask(_chat_context(tmp_path))
-    coze.assert_not_awaited()
-    assert usage.read(None) == corrupt
 
 
 @pytest.mark.parametrize("next_day", [False, True])
@@ -377,7 +371,7 @@ async def test_concurrent_chat_and_late_failure_only_release_their_own_reservati
         release.set()
         failed = await first
     assert "对话失败" in failed
-    usage = chat.AtomicJsonStore(tmp_path / "chat_quota.json").read(None)
+    usage = _usage(tmp_path)
     if next_day:
         assert usage == {"window": "2026-07-15", "users": {"qq:7": 1}, "total": 1}
     else:

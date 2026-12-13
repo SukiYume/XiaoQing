@@ -16,9 +16,9 @@ import aiohttp
 
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
-from core.sdk.plugin_base import Segments, run_sync, segments
+from core.sdk.plugin_base import Segments, load_json, run_sync, segments, write_json
 from core.sdk.public_errors import log_public_error
-from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.shared.atomic_store import keyed_path_lock
 from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
@@ -88,10 +88,9 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
     if _ACTIVE[path, migration.alias]:
         raise ValueError("对话额度正在结算，请稍后再绑定。")
     migration.locks.enter_context(keyed_path_lock(path))
-    raw = AtomicJsonStore(path).read(None, raise_on_error=True)
-    usage = _validated_usage(raw, _business_date(context))
-    users = usage["users"]
-    count = int(users.pop(migration.alias, 0))
+    usage      = _read_usage(path, _business_date(context))
+    users      = usage["users"]
+    count: int = users.pop(migration.alias, 0)
     if count and migration.merge:
         users[migration.primary] = users.get(migration.primary, 0) + count
         migration.json(path, usage)
@@ -100,10 +99,6 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
 
 class ChatQuotaExceeded(RuntimeError):
     """无法预留当日对话额度。"""
-
-
-class ChatQuotaStateError(RuntimeError):
-    """本地额度状态损坏，不能安全地把额度重置为零。"""
 
 
 def _config_string(value: Any, *, allow_empty: bool = False) -> str | None:
@@ -162,63 +157,40 @@ def _quota_path(context: PluginContextProtocol) -> Path:
     return context.data_dir / _QUOTA_FILENAME
 
 
-def _empty_usage(window: str) -> dict[str, Any]:
-    return {"window": window, "users": {}, "total": 0}
+def _read_usage(path: Path, window: str) -> dict[str, Any]:
+    """读当日额度；文件不存在或是别的日期时从零开始，内容读不懂时抛错而不是把额度清零。"""
 
-
-def _validated_usage(raw: object, window: str) -> dict[str, Any]:
-    if raw is None:
-        return _empty_usage(window)
-    if not isinstance(raw, Mapping):
-        raise ChatQuotaStateError("chat quota state root is invalid")
-    if raw.get("window") != window:
-        return _empty_usage(window)
-    users = raw.get("users")
-    total = raw.get("total")
-    if (
-        not isinstance(users, Mapping)
-        or type(total) is not int
-        or total < 0
-        or any(
-            type(key) is not str or type(count) is not int or count < 0
-            for key, count in users.items()
-        )
-        or sum(users.values()) != total
-    ):
-        raise ChatQuotaStateError("chat quota state contents are invalid")
-    return {"window": window, "users": dict(users), "total": total}
+    usage = load_json(path, raise_on_error=True)
+    return usage if usage.get("window") == window else {"window": window, "users": {}, "total": 0}
 
 
 def _reserve_quota_file(
     path: Path, window: str, actor: str, per_user_limit: int, global_limit: int
 ) -> None:
     with keyed_path_lock(path):
-        store = AtomicJsonStore(path)
-        usage = _validated_usage(store.read(None, raise_on_error=True), window)
+        usage       = _read_usage(path, window)
         users       = usage["users"]
         actor_count = users.get(actor, 0)
         if actor_count >= per_user_limit or usage["total"] >= global_limit:
             raise ChatQuotaExceeded
         users[actor] = actor_count + 1
         usage["total"] += 1
-        store.write(usage)
+        write_json(path, usage)
 
 
 def _rollback_quota_file(path: Path, window: str, actor: str) -> None:
     with keyed_path_lock(path):
-        store = AtomicJsonStore(path)
-        usage = _validated_usage(store.read(None, raise_on_error=True), window)
-        # `_validated_usage` 已把其他日期映射为空的当前窗口；这里只需按计数决定是否回滚。
+        usage       = _read_usage(path, window)
         users       = usage["users"]
         actor_count = users.get(actor, 0)
-        if actor_count <= 0 or usage["total"] <= 0:
+        if actor_count == 0:
             return
         if actor_count == 1:
-            users.pop(actor, None)
+            del users[actor]
         else:
             users[actor] = actor_count - 1
         usage["total"] -= 1
-        store.write(usage)
+        write_json(path, usage)
 
 
 async def _reserve_quota(
@@ -227,19 +199,16 @@ async def _reserve_quota(
     window = _business_date(context)
     path   = _quota_path(context)
     async with _QUOTA_LOCK:
-        try:
-            pending = asyncio.create_task(
-                run_sync(_reserve_quota_file, path, window, actor, per_user_limit, global_limit)
-            )
-            cancellation = DeferredCancellation()
-            await await_owned_task(pending, cancellation)
-            if cancellation.error is not None:
-                # 成功预留后尚未交给调用方，当前事务负责补偿，锁覆盖真实写入。
-                rollback = asyncio.create_task(run_sync(_rollback_quota_file, path, window, actor))
-                await await_owned_task(rollback, cancellation)
-                cancellation.raise_if_requested()
-        except (OSError, TypeError, ValueError, ChatQuotaStateError) as exc:
-            raise ChatQuotaStateError("chat quota state cannot be read or written") from exc
+        pending = asyncio.create_task(
+            run_sync(_reserve_quota_file, path, window, actor, per_user_limit, global_limit)
+        )
+        cancellation = DeferredCancellation()
+        await await_owned_task(pending, cancellation)
+        if cancellation.error is not None:
+            # 成功预留后尚未交给调用方，当前事务负责补偿，锁覆盖真实写入。
+            rollback = asyncio.create_task(run_sync(_rollback_quota_file, path, window, actor))
+            await await_owned_task(rollback, cancellation)
+            cancellation.raise_if_requested()
     _ACTIVE[path, actor] += 1
     return _QuotaReservation(path, window, actor)
 
@@ -265,67 +234,57 @@ def _config_error(config: Mapping[str, Any]) -> str | None:
 # ============================================================
 
 
+def _time_left(deadline: float) -> float:
+    """整轮对话预算的剩余秒数；用完时抛 ``TimeoutError``。"""
+
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise TimeoutError
+    return min(REQUEST_TIMEOUT, remaining)
+
+
 async def _request_coze_json(
     context: PluginContextProtocol,
+    config: Mapping[str, Any],
     method: str,
     url: str,
     *,
-    headers: dict[str, str],
-    request_kwargs: dict[str, Any],
+    timeout: float,
+    **request_kwargs: Any,
 ) -> dict[str, Any] | None:
-    """发送一次有界 Coze JSON 请求，并统一检查 HTTP 与业务错误。"""
+    """发送一次有界 Coze JSON 请求；``timeout`` 同时约束 aiohttp 和整次调用，HTTP 与业务错误记日志后返回 ``None``。"""
 
+    if config.get("proxy"):
+        request_kwargs["proxy"] = config["proxy"]
+    headers = {
+        "Authorization": f"Bearer {config['token']}",
+        "Content-Type" : "application/json",
+        "Accept"       : "application/json",
+    }
     try:
-        response = await aiohttp_request_bounded(
-            context.http_session,
-            method,
-            url,
-            limits         = _COZE_BODY_LIMITS,
-            mime_policy    = JSON_MIME_POLICY,
-            headers        = headers,
-            request_kwargs = request_kwargs,
-        )
+        async with asyncio.timeout(timeout):
+            response = await aiohttp_request_bounded(
+                context.http_session,
+                method,
+                url,
+                limits         = _COZE_BODY_LIMITS,
+                mime_policy    = JSON_MIME_POLICY,
+                headers        = headers,
+                request_kwargs = {**request_kwargs, "timeout": timeout},
+            )
+            payload = parse_bounded_json(response, limits=_COZE_JSON_LIMITS)
     except HttpStatusError as exc:
         log.warning(LogEvent("coze.http_error", status=exc.status))
         return None
 
-    payload = parse_bounded_json(response, limits=_COZE_JSON_LIMITS)
     if not isinstance(payload, dict):
         raise ValueError("Coze API 响应必须是 JSON 对象")
-
     code = payload.get("code", 0)
     if type(code) is not int or code != 0:
         safe_code = code if type(code) is int else "invalid"
         log.warning(LogEvent("coze.business_error", code=safe_code))
         return None
     return payload
-
-
-async def _request_coze_json_before_deadline(
-    context: PluginContextProtocol,
-    method: str,
-    url: str,
-    *,
-    headers: dict[str, str],
-    request_kwargs: Mapping[str, Any],
-    deadline: float,
-) -> dict[str, Any] | None:
-    """用整轮剩余预算同时约束 aiohttp 和不遵守参数的替代实现。"""
-
-    # 截止时刻相减可能产生浮点舍入误差，单次请求始终受配置上限约束。
-    remaining = min(REQUEST_TIMEOUT, deadline - asyncio.get_running_loop().time())
-    if remaining <= 0:
-        raise TimeoutError
-    return await asyncio.wait_for(
-        _request_coze_json(
-            context,
-            method,
-            url,
-            headers        = headers,
-            request_kwargs = {**request_kwargs, "timeout": remaining},
-        ),
-        timeout=remaining,
-    )
 
 
 def _coze_identifier(value: Any) -> str | None:
@@ -363,29 +322,18 @@ def _chat_state(payload: Mapping[str, Any]) -> tuple[str, str, str] | None:
 
 
 async def _cancel_chat(
-    context: PluginContextProtocol,
-    *,
-    chat_id: str,
-    conversation_id: str,
-    headers: dict[str, str],
-    request_kwargs: dict[str, Any],
+    context: PluginContextProtocol, config: Mapping[str, Any], chat_id: str, conversation_id: str
 ) -> None:
     """超时后尽力取消远端任务，取消失败不覆盖原始超时结果。"""
 
     try:
-        await asyncio.wait_for(
-            _request_coze_json(
-                context,
-                "POST",
-                COZE_CANCEL_URL,
-                headers        = headers,
-                request_kwargs = {
-                    **request_kwargs,
-                    "timeout": _CANCEL_TIMEOUT_SECONDS,
-                    "params" : {"conversation_id": conversation_id, "chat_id": chat_id},
-                },
-            ),
-            timeout=_CANCEL_TIMEOUT_SECONDS,
+        await _request_coze_json(
+            context,
+            config,
+            "POST",
+            COZE_CANCEL_URL,
+            timeout = _CANCEL_TIMEOUT_SECONDS,
+            params  = {"conversation_id": conversation_id, "chat_id": chat_id},
         )
     except (aiohttp.ClientError, TimeoutError, BoundedHttpError) as exc:
         log.warning(LogEvent("coze.cancel_failed", error=exc))
@@ -395,31 +343,22 @@ async def _cancel_chat(
 
 async def _poll_coze_chat(
     context: PluginContextProtocol,
+    config: Mapping[str, Any],
     state: tuple[str, str, str],
-    *,
-    headers: dict[str, str],
-    request_kwargs: dict[str, Any],
     deadline: float,
 ) -> tuple[str, str, str] | None:
     """按官方 v3 非流式流程轮询，直到进入终态或超时。"""
 
     chat_id, conversation_id, status = state
     while status in _PENDING_CHAT_STATUSES:
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= 0:
-            raise TimeoutError
-
-        await asyncio.sleep(min(POLL_INTERVAL_SECONDS, remaining))
-        response = await _request_coze_json_before_deadline(
+        await asyncio.sleep(min(POLL_INTERVAL_SECONDS, _time_left(deadline)))
+        response = await _request_coze_json(
             context,
+            config,
             "GET",
             COZE_RETRIEVE_URL,
-            headers        = headers,
-            request_kwargs = {
-                **request_kwargs,
-                "params": {"conversation_id": conversation_id, "chat_id": chat_id},
-            },
-            deadline=deadline,
+            timeout = _time_left(deadline),
+            params  = {"conversation_id": conversation_id, "chat_id": chat_id},
         )
         if response is None:
             return None
@@ -431,55 +370,14 @@ async def _poll_coze_chat(
     return chat_id, conversation_id, status
 
 
-async def _fetch_coze_messages(
-    context: PluginContextProtocol,
-    *,
-    chat_id: str,
-    conversation_id: str,
-    headers: dict[str, str],
-    request_kwargs: dict[str, Any],
-    deadline: float,
-) -> list[Any] | None:
-    """读取一次已完成对话的消息列表。"""
-
-    response = await _request_coze_json_before_deadline(
-        context,
-        "GET",
-        COZE_MESSAGES_URL,
-        headers        = headers,
-        request_kwargs = {
-            **request_kwargs,
-            "params": {"conversation_id": conversation_id, "chat_id": chat_id},
-        },
-        deadline=deadline,
-    )
-    if response is None:
-        return None
-    messages = response.get("data")
-    if not isinstance(messages, list):
-        log.warning(LogEvent("coze.messages_invalid"))
-        return None
-    return messages
-
-
 async def call_coze_api(
     query: str, config: Mapping[str, Any], context: PluginContextProtocol, actor_id: str
 ) -> list[Any] | None:
     """通过 Coze v3 创建对话、轮询完成状态并读取回答消息。"""
 
-    token           = config["token"]
-    bot_id          = config["bot_id"]
-    identity_source = f"{bot_id}:{actor_id}"
-    user_id         = hashlib.sha256(identity_source.encode("utf-8")).hexdigest()[:32]
-    proxy           = config.get("proxy") or None
-
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type" : "application/json",
-        "Accept"       : "application/json",
-    }
+    user_id = hashlib.sha256(f"{config['bot_id']}:{actor_id}".encode()).hexdigest()[:32]
     payload = {
-        "bot_id" : bot_id,
+        "bot_id" : config["bot_id"],
         "user_id": user_id,
         "stream" : False,
         # Coze v3 的非流式轮询和消息列表接口要求保存本轮历史；不传
@@ -487,22 +385,18 @@ async def call_coze_api(
         "auto_save_history"  : True,
         "additional_messages": [{"role": "user", "content": query, "content_type": "text"}],
     }
-    base_request_kwargs: dict[str, Any] = {}
-    if proxy:
-        base_request_kwargs["proxy"] = proxy
-        log.debug(LogEvent("coze.proxy_enabled"))
 
     state: tuple[str, str, str] | None = None
     try:
         async with _API_SEMAPHORE:
             deadline = asyncio.get_running_loop().time() + REQUEST_TIMEOUT
-            created  = await _request_coze_json_before_deadline(
+            created  = await _request_coze_json(
                 context,
+                config,
                 "POST",
                 COZE_API_URL,
-                headers        = headers,
-                request_kwargs = {**base_request_kwargs, "json": payload},
-                deadline       = deadline,
+                timeout = _time_left(deadline),
+                json    = payload,
             )
             if created is None:
                 return None
@@ -511,13 +405,7 @@ async def call_coze_api(
             if state is None:
                 log.warning(LogEvent("coze.state_invalid", stage="create"))
                 return None
-            state = await _poll_coze_chat(
-                context,
-                state,
-                headers        = headers,
-                request_kwargs = base_request_kwargs,
-                deadline       = deadline,
-            )
+            state = await _poll_coze_chat(context, config, state, deadline)
             if state is None:
                 return None
             chat_id, conversation_id, status = state
@@ -526,30 +414,26 @@ async def call_coze_api(
                 log.warning(LogEvent("coze.chat_incomplete", status=status))
                 return None
 
-            messages = await _fetch_coze_messages(
+            response = await _request_coze_json(
                 context,
-                chat_id         = chat_id,
-                conversation_id = conversation_id,
-                headers         = headers,
-                request_kwargs  = base_request_kwargs,
-                deadline        = deadline,
+                config,
+                "GET",
+                COZE_MESSAGES_URL,
+                timeout = _time_left(deadline),
+                params  = {"conversation_id": conversation_id, "chat_id": chat_id},
             )
-            if messages is None:
+            if response is None:
+                return None
+            messages = response.get("data")
+            if not isinstance(messages, list):
+                log.warning(LogEvent("coze.messages_invalid"))
                 return None
             log.info(LogEvent("coze.done", message_count=len(messages)))
             return messages
 
     except (TimeoutError, asyncio.CancelledError) as exc:
         if state is not None and state[2] in _PENDING_CHAT_STATUSES:
-            await await_owned(
-                _cancel_chat(
-                    context,
-                    chat_id         = state[0],
-                    conversation_id = state[1],
-                    headers         = headers,
-                    request_kwargs  = base_request_kwargs,
-                )
-            )
+            await await_owned(_cancel_chat(context, config, state[0], state[1]))
         if isinstance(exc, asyncio.CancelledError):
             raise
         log.warning(LogEvent("coze.timeout", timeout_s=REQUEST_TIMEOUT))
@@ -610,9 +494,6 @@ async def _run_chat_query(query: str, context: PluginContextProtocol) -> Segment
         )
     except ChatQuotaExceeded:
         return segments("❌ 今日 AI 对话额度已用完")
-    except ChatQuotaStateError:
-        log.error(LogEvent("quota.state_invalid"))
-        return segments("❌ 今日 AI 对话额度状态异常，请联系管理员")
 
     try:
         messages = await call_coze_api(query, config, context, actor_id)

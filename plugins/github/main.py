@@ -4,10 +4,8 @@
 from __future__ import annotations
 
 import re
-import stat
 from collections.abc import Sequence
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Literal, cast
 
 from bs4 import BeautifulSoup
@@ -31,7 +29,6 @@ from core.shared.atomic_store import keyed_path_lock
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     HTML_MIME_POLICY,
-    MAX_PROXY_URL_CHARS,
     BodyLimits,
     HttpStatusError,
     RedirectPolicy,
@@ -73,9 +70,6 @@ _REPOSITORY_PATH_PATTERN = re.compile(
 _COUNT_PATTERN = re.compile(r"([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)([kKmM]?)")
 _GAIN_PATTERN  = re.compile(
     r"\b([0-9]+(?:,[0-9]{3})*)\s+stars?\s+(today|this week|this month)\b", re.IGNORECASE
-)
-_HISTORY_NAME_PATTERN = re.compile(
-    r"trending_(daily|weekly|monthly)_[0-9]{4}-[0-9]{2}-[0-9]{2}\.json\Z"
 )
 _REQUEST_HEADERS = {"User-Agent": BROWSER_USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
 _GITHUB_BODY_LIMITS = BodyLimits(
@@ -136,18 +130,10 @@ def _get_proxy(context: PluginContextProtocol) -> str:
     """读取并验证管理员配置的 HTTP(S) 代理；代理值始终作为 secret 处理。"""
 
     raw_proxy = context.get_settings_snapshot().plugin_secrets("github").get("proxy")
-    if raw_proxy is None:
+    if raw_proxy is None or raw_proxy == "":
         return ""
-    if type(raw_proxy) is not str:
+    if not isinstance(raw_proxy, str):
         raise GitHubCommandError("GitHub 代理配置必须是字符串")
-    if not raw_proxy:
-        return ""
-    if (
-        len(raw_proxy) > MAX_PROXY_URL_CHARS
-        or raw_proxy != raw_proxy.strip()
-        or has_control_characters(raw_proxy, include_c1=True)
-    ):
-        raise GitHubCommandError("GitHub 代理配置格式无效")
     try:
         return validated_proxy_url(raw_proxy)
     except ValueError as exc:
@@ -311,10 +297,10 @@ async def _fetch_trending(time_range: TimeRange, context: PluginContextProtocol)
 def _clean_element_text(element: Tag | None, *, fallback: str, max_chars: int) -> str:
     if element is None:
         return fallback
-    raw = element.get_text(" ", strip=True)
-    visible = bounded_external_text(raw, max_chars=max_chars, default=fallback)
-    cleaned = re.sub(r"\s+", " ", visible).strip()
-    return cleaned or fallback
+    visible = bounded_external_text(
+        element.get_text(" ", strip=True), max_chars=max_chars, default=fallback
+    )
+    return re.sub(r"\s+", " ", visible)
 
 
 def _normalize_count(value: str) -> str:
@@ -415,49 +401,25 @@ def _format_trending(
     return output.rstrip()
 
 
-def _prune_history(history_dir: Path, time_range: TimeRange) -> None:
-    """每个时间范围只保留按文件名排序最新的有限快照。"""
-
-    candidates: list[Path] = []
-    for path in history_dir.iterdir():
-        match = _HISTORY_NAME_PATTERN.fullmatch(path.name)
-        if match is None or match.group(1) != time_range or path.is_symlink():
-            continue
-        try:
-            if stat.S_ISREG(path.lstat().st_mode):
-                candidates.append(path)
-        except FileNotFoundError:
-            continue
-    candidates.sort(key=lambda path: path.name, reverse=True)
-    for expired in candidates[MAX_HISTORY_FILES_PER_RANGE:]:
-        expired.unlink(missing_ok=True)
-
-
 def _save_history(
     repositories: Sequence[RepositoryData],
     time_range: TimeRange,
     context: PluginContextProtocol,
     now: datetime,
 ) -> None:
-    """原子更新 latest/当日快照，并在同一锁内执行保留策略。"""
+    """原子更新 latest/当日快照，并在同一锁内按文件名只保留每个时间范围最新的有限份快照。"""
 
-    data_dir = Path(context.data_dir)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    if not stat.S_ISDIR(data_dir.lstat().st_mode):
-        raise ValueError("GitHub data directory must be a real directory")
-    history_dir = data_dir / "history"
-    history_dir.mkdir(parents=True, exist_ok=True)
-    if not stat.S_ISDIR(history_dir.lstat().st_mode):
-        raise ValueError("GitHub history directory must be a real directory")
-
-    payload = {
+    history_dir = context.data_dir / "history"
+    payload     = {
         "date"        : now.isoformat(),
         "time_range"  : time_range,
         "count"       : len(repositories),
         "repositories": repositories,
     }
-    latest_path = data_dir / f"trending_{time_range}_latest.json"
+    latest_path = context.data_dir / f"trending_{time_range}_latest.json"
     with keyed_path_lock(latest_path):
         write_json(latest_path, payload)
         write_json(history_dir / f"trending_{time_range}_{now:%Y-%m-%d}.json", payload)
-        _prune_history(history_dir, time_range)
+        snapshots = sorted(history_dir.glob(f"trending_{time_range}_????-??-??.json"), reverse=True)
+        for expired in snapshots[MAX_HISTORY_FILES_PER_RANGE:]:
+            expired.unlink()

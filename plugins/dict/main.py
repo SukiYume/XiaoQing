@@ -7,9 +7,9 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
-from core.sdk.args import quote_token, tokenize
+from core.sdk.args import parse_int, quote_token, tokenize
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, run_sync, segments
@@ -24,12 +24,12 @@ MAX_RESULTS        = 100
 DEFAULT_RESULTS    = 10
 MAX_PAGE           = 50_000
 
-_HELP_ALIASES    = frozenset({"help", "帮助"})
-_EXACT_OPTIONS   = frozenset({"-e", "--exact"})
-_LIMIT_OPTIONS   = frozenset({"-n", "--num", "--size", "--page-size"})
-_PAGE_OPTIONS    = frozenset({"-p", "--page"})
-_LIMIT_PATTERN   = re.compile(r"[1-9][0-9]{0,2}\Z")
-_PAGE_PATTERN    = re.compile(r"[1-9][0-9]{0,4}\Z")
+_HELP_ALIASES  = frozenset({"help", "帮助"})
+_EXACT_OPTIONS = frozenset({"-e", "--exact"})
+_VALUE_OPTIONS = {
+    **dict.fromkeys(("-n", "--num", "--size", "--page-size"), ("size", "每页条数", MAX_RESULTS)),
+    **dict.fromkeys(("-p", "--page"), ("page", "页码", MAX_PAGE)),
+}
 _CHINESE_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]")
 
 HELP_TEXT = """📖 天文学词典
@@ -64,13 +64,12 @@ class DictionaryEntry(NamedTuple):
 
 @dataclass(frozen=True)
 class DictionaryRequest:
-    """一次已经消除选项歧义的词典请求。"""
+    """一次已经消除选项歧义的词典查询请求。"""
 
-    action     : Literal["help", "query"]
-    query      : str  = ""
-    exact_match: bool = False
-    max_results: int  = DEFAULT_RESULTS
-    page       : int  = 1
+    query      : str
+    exact_match: bool
+    max_results: int
+    page       : int
 
 
 def _clean_query(value: str) -> str:
@@ -86,16 +85,8 @@ def _clean_query(value: str) -> str:
     return cleaned
 
 
-def _parse_ascii_int(value: str, *, pattern: re.Pattern[str], maximum: int, label: str) -> int:
-    """解析 1 到 ``maximum`` 的 ASCII 整数；``pattern`` 先限制位数，再比较上限。"""
-
-    if pattern.fullmatch(value) is None or int(value) > maximum:
-        raise ValueError(f"{label}必须是 1 到 {maximum} 的 ASCII 整数")
-    return int(value)
-
-
-def _parse_request(args: str) -> DictionaryRequest:
-    """解析词典的分页、精确匹配和选项终止符。"""
+def _parse_request(args: str) -> DictionaryRequest | None:
+    """解析词典的分页、精确匹配和选项终止符；空参数或 help 返回 ``None``。"""
 
     if len(args) > MAX_ARGUMENT_CHARS:
         raise ValueError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
@@ -106,60 +97,44 @@ def _parse_request(args: str) -> DictionaryRequest:
     except ValueError as exc:
         raise ValueError("命令中的引号没有闭合") from exc
     if not tokens:
-        return DictionaryRequest("help")
+        return None
     if tokens[0].casefold() in _HELP_ALIASES:
         if len(tokens) == 1:
-            return DictionaryRequest("help")
+            return None
         raise ValueError("help 子命令不接受额外参数；用法：/dict help")
 
-    exact_match             = False
-    limit_seen              = False
-    page_seen               = False
-    max_results             = DEFAULT_RESULTS
-    page                    = 1
-    query_tokens: list[str] = []
-    options_enabled         = True
-    index                   = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if options_enabled and token == "--":
-            options_enabled = False
-        elif options_enabled and token in _EXACT_OPTIONS:
+    exact_match                  = False
+    numbers     : dict[str, int] = {}
+    query_tokens: list[str]      = []
+    remaining                    = iter(tokens)
+    for token in remaining:
+        if token == "--":
+            query_tokens.extend(remaining)
+        elif token in _EXACT_OPTIONS:
             if exact_match:
                 raise ValueError("精确匹配选项不能重复")
             exact_match = True
-        elif options_enabled and token in _LIMIT_OPTIONS:
-            if limit_seen:
-                raise ValueError("每页条数选项不能重复")
-            index += 1
-            if index >= len(tokens):
-                raise ValueError("每页条数选项缺少数值")
-            max_results = _parse_ascii_int(
-                tokens[index], pattern=_LIMIT_PATTERN, maximum=MAX_RESULTS, label="每页条数"
-            )
-            limit_seen = True
-        elif options_enabled and token in _PAGE_OPTIONS:
-            if page_seen:
-                raise ValueError("页码选项不能重复")
-            index += 1
-            if index >= len(tokens):
-                raise ValueError("页码选项缺少数值")
-            page = _parse_ascii_int(
-                tokens[index], pattern=_PAGE_PATTERN, maximum=MAX_PAGE, label="页码"
-            )
-            page_seen = True
-        elif options_enabled and token.startswith("-") and token != "-":
+        elif token in _VALUE_OPTIONS:
+            name, label, maximum = _VALUE_OPTIONS[token]
+            if name in numbers:
+                raise ValueError(f"{label}选项不能重复")
+            value = next(remaining, None)
+            if value is None:
+                raise ValueError(f"{label}选项缺少数值")
+            number = parse_int(value, minimum=1, maximum=maximum)
+            if number is None:
+                raise ValueError(f"{label}必须是 1 到 {maximum} 的 ASCII 整数")
+            numbers[name] = number
+        elif token.startswith("-") and token != "-":
             raise ValueError(f"未知选项：{token}")
         else:
             query_tokens.append(token)
-        index += 1
 
     return DictionaryRequest(
-        "query",
         query       = _clean_query(" ".join(query_tokens)),
         exact_match = exact_match,
-        max_results = max_results,
-        page        = page,
+        max_results = numbers.get("size", DEFAULT_RESULTS),
+        page        = numbers.get("page", 1),
     )
 
 
@@ -317,18 +292,16 @@ def _query_astrodict_sync(
     lines.append(
         f"\n共找到 {total_found} 条结果｜第 {page}/{total_pages} 页｜每页 {max_results} 条"
     )
-    navigation: list[str] = []
     if page > 1:
-        navigation.append(
+        lines.append(
             "上一页："
             + _query_command(query, exact_match=exact_match, max_results=max_results, page=page - 1)
         )
     if page < total_pages:
-        navigation.append(
+        lines.append(
             "下一页："
             + _query_command(query, exact_match=exact_match, max_results=max_results, page=page + 1)
         )
-    lines.extend(navigation)
     return "\n".join(lines)
 
 
@@ -339,7 +312,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         query = _parse_request(request.args)
     except ValueError as exc:
         return segments(f"❌ {exc}")
-    if query.action == "help":
+    if query is None:
         return segments(HELP_TEXT)
     logger.info(
         LogEvent(

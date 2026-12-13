@@ -12,7 +12,6 @@ import pytest
 from core.sdk.message import PluginRequest
 from core.sdk.router import resolve_catalog_invocation
 from core.shared.bounded_http import BoundedHttpResponse
-from plugins.adnmb import adapi
 from plugins.adnmb import adapi as adnmb_adapi
 from plugins.adnmb import main as adnmb_main
 from plugins.adnmb.adapi import AdnmbClient
@@ -41,7 +40,7 @@ async def test_adnmb_image_download_is_bounded_validated_and_hashed(tmp_path, mo
         )
     )
     monkeypatch.setattr(adnmb_adapi, "fetch_public_bytes", fetch)
-    client = AdnmbClient(object(), tmp_path, adapi.ForumCache())
+    client = AdnmbClient(object(), tmp_path, adnmb_adapi.ForumCache())
 
     result = await client.download_image("folder/a.png")
 
@@ -145,8 +144,8 @@ async def test_feed_subcommands_list_add_and_delete_on_the_node_core_resolved(tm
 
 
 def test_adnmb_models_normalize_fields_and_ignore_malformed_replies():
-    post   = adnmb_adapi.Post.from_json({"id": 1, "now": 2, "user_hash": 3, "content": None})
-    thread = adnmb_adapi.Thread.from_json(
+    post  = adnmb_adapi.Post.from_json({"id": 1, "now": 2, "user_hash": 3, "content": None})
+    posts = adnmb_adapi.thread_posts(
         {
             "id"     : "10",
             "content": "main",
@@ -160,7 +159,7 @@ def test_adnmb_models_normalize_fields_and_ignore_malformed_replies():
     )
 
     assert (post.id, post.time, post.user_id, post.content) == ("1", "2", "3", "")
-    assert [reply.id for reply in thread.replies] == ["11"]
+    assert [item.id for item in posts] == ["10", "11"]
 
 
 @pytest.mark.parametrize(
@@ -193,13 +192,11 @@ async def test_adnmb_value_options_reject_missing_values_before_side_effects(
 
 
 def test_adnmb_malformed_html_is_bounded():
-    from plugins.adnmb.adapi import Post
-
     start = time.monotonic()
-    post  = Post.from_json({"content": "<" * 500000})
+    post  = adnmb_adapi.Post.from_json({"content": "<" * 500000})
     assert len(post.content) == 65536
     assert time.monotonic() - start < 1
-    assert Post.from_json({"content": "a<b>c</b>"}).content == "ac"
+    assert adnmb_adapi.Post.from_json({"content": "a<b>c</b>"}).content == "ac"
 
 
 async def test_forum_list_is_fetched_once_an_hour_for_everyone(tmp_path):
@@ -220,7 +217,7 @@ async def test_adnmb_get_uses_bounded_json_stream(tmp_path):
         media_type = "application/json",
     )
     session = QueuedAiohttpSession(response)
-    client  = AdnmbClient(session, tmp_path, adapi.ForumCache())
+    client  = AdnmbClient(session, tmp_path, adnmb_adapi.ForumCache())
 
     result = await client.get_forum_list()
 
@@ -238,8 +235,8 @@ async def test_adnmb_image_fetch_is_restricted_to_https_cdn(tmp_path, monkeypatc
         captured.update(kwargs)
         return None
 
-    monkeypatch.setattr(adapi, "fetch_public_bytes", fake_fetch)
-    client = AdnmbClient(object(), tmp_path, adapi.ForumCache())
+    monkeypatch.setattr(adnmb_adapi, "fetch_public_bytes", fake_fetch)
+    client = AdnmbClient(object(), tmp_path, adnmb_adapi.ForumCache())
 
     assert await client.download_image("2026-07/test.jpg") is None
     assert urlsplit(captured["url"]).path == "/image/2026-07/test.jpg"

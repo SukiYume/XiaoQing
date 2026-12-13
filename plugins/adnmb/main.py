@@ -61,7 +61,7 @@ async def format_posts(posts: list[Post], client: AdnmbClient) -> Segments:
     for post, path in zip(posts, paths, strict=True):
         if result:
             result.append(text("\n\n"))
-        result.append(text(post.format_text()))
+        result.append(text(f"{post.id} - {post.user_id}\n{post.time}\n{post.content}"))
         if path:
             result.append(image(str(path)))
     return result
@@ -123,6 +123,10 @@ def _read_value_options(parsed: ParsedArgs) -> tuple[dict[str, str], str | None]
             return {}, missing_message
         values[canonical_name] = value
     return values, None
+
+
+def _is_numeric_id(value: str) -> bool:
+    return len(value) <= 20 and parse_int(value, minimum=1) is not None
 
 
 def _has_any_option(parsed: ParsedArgs, names: Iterable[str]) -> bool:
@@ -220,12 +224,7 @@ async def _handle_feed(
         target = "订阅" if action == "add" else "取消订阅"
         return command_result(f"请指定要{target}的串号，如: /adnmb feed {action} 12345678", "error")
     thread_id = parsed.first
-    if (
-        parsed.options
-        or len(parsed) != 1
-        or len(thread_id) > 20
-        or parse_int(thread_id, minimum=1) is None
-    ):
+    if parsed.options or len(parsed) != 1 or not _is_numeric_id(thread_id):
         return command_result(
             f"❌ 只接受一个串号，串号是正整数\n用法: {_FEED_USAGES[action]}", "error"
         )
@@ -268,16 +267,16 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
     if selected_action in _NUMERIC_ID_ACTIONS:
         identifier = option_values[selected_action]
-        if len(identifier) > 20 or parse_int(identifier, minimum=1) is None:
+        if not _is_numeric_id(identifier):
             return segments("编号必须是正整数")
 
     client = _client(context)
 
     # 时间线
     if selected_action == "t":
-        threads = await client.get_timeline(page)
-        log.info(LogEvent("timeline.fetched", page=page, thread_count=len(threads)))
-        return await format_posts([thread.main_post for thread in threads[:10]], client)
+        posts = await client.get_timeline(page)
+        log.info(LogEvent("timeline.fetched", page=page, thread_count=len(posts)))
+        return await format_posts(posts[:10], client)
 
     # 板块列表
     if selected_action == "f":
@@ -292,28 +291,28 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     # 板块内容
     if selected_action == "m":
         forum_name = option_values["m"]
-        threads    = await client.get_forum(forum_name, page)
-        log.info(LogEvent("forum.fetched", query=forum_name, page=page, thread_count=len(threads)))
-        if not threads:
+        posts      = await client.get_forum(forum_name, page)
+        log.info(LogEvent("forum.fetched", query=forum_name, page=page, thread_count=len(posts)))
+        if not posts:
             return segments("该板块不存在或暂无内容")
-        return await format_posts([thread.main_post for thread in threads[:10]], client)
+        return await format_posts(posts[:10], client)
 
     # 串内容
     if selected_action == "c":
         thread_id = option_values["c"]
-        thread    = await client.get_thread(thread_id, page)
+        posts     = await client.get_thread(thread_id, page)
         log.info(
             LogEvent(
                 "thread.fetched",
                 thread_id   = thread_id,
                 page        = page,
-                found       = bool(thread),
-                reply_count = len(thread.replies) if thread else None,
+                found       = bool(posts),
+                reply_count = len(posts) - 1 if posts else None,
             )
         )
-        if not thread:
+        if not posts:
             return segments("该串不存在")
-        return await format_posts([thread.main_post, *thread.replies], client)
+        return await format_posts(posts, client)
 
     # 单条回复
     post = await client.get_ref(option_values["r"])

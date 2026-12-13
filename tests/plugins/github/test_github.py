@@ -270,19 +270,6 @@ def test_github_history_remains_valid_under_concurrent_writers(tmp_path):
     assert latest["repositories"][0]["full_name"].startswith("owner/repo-")
 
 
-async def test_save_history_refuses_symlinked_history_directory(context, tmp_path):
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    history = context.data_dir / "history"
-    try:
-        history.symlink_to(outside, target_is_directory=True)
-    except OSError as exc:
-        pytest.skip(f"directory symlinks are unavailable: {exc}")
-    with pytest.raises(ValueError, match="real directory"):
-        await _trending(context, SAMPLE_TRENDING_HTML)
-    assert not list(outside.iterdir())
-
-
 # ──────────────────── 主动素材 ────────────────────
 
 OWNER = 10001  # 部署配置 offer_scopes 里写的人

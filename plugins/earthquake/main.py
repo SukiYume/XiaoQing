@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
-import shlex
-import stat
 import threading
 import time
 import uuid
@@ -20,6 +17,7 @@ import aiohttp
 import requests
 from bs4 import BeautifulSoup
 
+from core.sdk.args import tokenize
 from core.sdk.delivery import Fanout, ScheduledDelivery, create_pending, default_group_targets
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
@@ -27,13 +25,14 @@ from core.sdk.plugin_base import (
     Segments,
     gather_bounded,
     image,
+    load_json,
     run_sync,
     segments,
     text,
     write_json,
 )
 from core.sdk.public_errors import log_public_error
-from core.shared.atomic_store import BoundedFileCache, FileCacheLimits, quarantine_corrupt_file
+from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     JSON_MIME_POLICY,
@@ -77,7 +76,6 @@ MAX_ARGUMENT_CHARS   = 64
 MAX_RAW_TEXT_CHARS   = 64 * 1024
 MAX_CLEAN_TEXT_CHARS = 16 * 1024
 MAX_FIGURE_URL_CHARS = 2_048
-MAX_STATE_BYTES      = 4 * 1024
 
 WEIBO_UID            = "1904228041"
 CONTAINER_ID         = "1076031904228041"
@@ -140,18 +138,15 @@ _INDEX_JSON_LIMITS = JsonLimits(
     max_string_chars = 512 * 1024,
     max_number_chars = 128,
 )
-# 这些字段来自当前微博访客端点契约，不接受用户配置覆盖。若端点变更，连续失败会在
-# 达到阈值后升级日志等级，避免长期静默重试。
-_WEIBO_VISITOR_VERSION        = "20250916"
-_WEIBO_VISITOR_RID            = "01Cn_5z8ew6CZHvNiTdPeyK2Qf740"
-_BOOTSTRAP_FAILURE_ESCALATION = 3
-_WEIBO_SESSION_TTL_SECONDS    = 15 * 60
+# 这些字段来自当前微博访客端点契约，不接受用户配置覆盖。
+_WEIBO_VISITOR_VERSION     = "20250916"
+_WEIBO_VISITOR_RID         = "01Cn_5z8ew6CZHvNiTdPeyK2Qf740"
+_WEIBO_SESSION_TTL_SECONDS = 15 * 60
 # 每个微博请求的 (连接, 读取) 超时，以及整个请求（含读取响应体）的总期限。
-_WEIBO_REQUEST_TIMEOUT        = (5.0, 15.0)
-_WEIBO_TOTAL_TIMEOUT_SECONDS  = 20.0
-_WEIBO_SESSION_STATE_KEY      = "earthquake_weibo_session"
-_BOOTSTRAP_FAILURES_STATE_KEY = "earthquake_bootstrap_failures"
-_IMAGE_HEADERS                = {
+_WEIBO_REQUEST_TIMEOUT       = (5.0, 15.0)
+_WEIBO_TOTAL_TIMEOUT_SECONDS = 20.0
+_WEIBO_SESSION_STATE_KEY     = "earthquake_weibo_session"
+_IMAGE_HEADERS               = {
     "User-Agent"     : BROWSER_USER_AGENT,
     "Referer"        : "https://m.weibo.cn/",
     "Accept"         : "image/*",
@@ -206,10 +201,6 @@ class EarthquakeCommandError(ValueError):
     """表示可以直接向用户说明的命令格式错误。"""
 
 
-class EarthquakeStateCorruptionError(RuntimeError):
-    """表示活动游标及检查点都已无法信任。"""
-
-
 def _parse_action(args: str) -> Literal["help", "latest"]:
     """解析这个只有两个动作的命令，避免通用解析器产生隐式默认分支。"""
 
@@ -218,7 +209,7 @@ def _parse_action(args: str) -> Literal["help", "latest"]:
     if has_control_characters(args, include_c1=True):
         raise EarthquakeCommandError("命令参数不能包含控制字符")
     try:
-        tokens = shlex.split(args, posix=True)
+        tokens = tokenize(args, strict=True)
     except ValueError as exc:
         raise EarthquakeCommandError("命令中的引号没有闭合") from exc
     if not tokens:
@@ -242,10 +233,6 @@ def _since_path(context: PluginContextProtocol) -> Path:
     return context.data_dir / "earthquake.json"
 
 
-def _checkpoint_path(context: PluginContextProtocol) -> Path:
-    return context.data_dir / "earthquake.checkpoint.json"
-
-
 def _canonical_decimal_id(value: object) -> str | None:
     """把整数或不超过 32 位的 ASCII 十进制字符串规范成不带前导零的十进制文本；其他值返回 ``None``。"""
 
@@ -260,84 +247,20 @@ def _canonical_decimal_id(value: object) -> str | None:
     return str(int(candidate))
 
 
-def _validate_since_payload(data: object) -> str:
-    """只接受单字段 JSON 对象及非负 ASCII 十进制游标。"""
+def _load_since(context: PluginContextProtocol) -> str:
+    """读取游标；文件不存在按首次运行从 0 开始，内容不对时抛错，由定时任务的错误路径记日志。"""
 
-    if not isinstance(data, dict) or set(data) != {"since_id"}:
-        raise ValueError("earthquake state must contain only since_id")
-    since_id = _canonical_decimal_id(data["since_id"])
+    data = load_json(_since_path(context), raise_on_error=True)
+    if not data:
+        return "0"
+    since_id = _canonical_decimal_id(data.get("since_id")) if isinstance(data, dict) else None
     if since_id is None:
-        raise ValueError("earthquake since_id must be a non-negative ASCII decimal integer")
+        raise ValueError("earthquake cursor file must be an object with a decimal since_id")
     return since_id
 
 
-def _read_since_file(path: Path) -> str:
-    """有界读取普通文件；拒绝链接、设备文件和读取期间发生变化的文件。"""
-
-    file_info = path.lstat()
-    if not stat.S_ISREG(file_info.st_mode) or file_info.st_size > MAX_STATE_BYTES:
-        raise ValueError("earthquake state file is not a bounded regular file")
-    with path.open("rb") as stream:
-        payload = stream.read(MAX_STATE_BYTES + 1)
-    if len(payload) != file_info.st_size:
-        raise ValueError("earthquake state changed while reading")
-    decoded: object = json.loads(payload.decode("utf-8"))
-    return _validate_since_payload(decoded)
-
-
-def _restore_from_checkpoint(
-    context: PluginContextProtocol, active_path: Path, *, initialize_when_absent: bool
-) -> str:
-    try:
-        recovered = _read_since_file(_checkpoint_path(context))
-    except FileNotFoundError as exc:
-        if initialize_when_absent:
-            _save_since(context, "0")
-            return "0"
-        raise EarthquakeStateCorruptionError(
-            "earthquake cursor is corrupt and no checkpoint is available; "
-            "restore the checkpoint or delete the recovery-required marker to rebuild"
-        ) from exc
-    except (ValueError, OSError, TypeError) as exc:
-        raise EarthquakeStateCorruptionError("earthquake checkpoint is invalid") from exc
-    write_json(active_path, {"since_id": recovered})
-    return recovered
-
-
-def _load_since(context: PluginContextProtocol) -> str:
-    """读取活动游标；损坏时隔离原件并从检查点恢复。
-
-    损坏后若没有可用检查点，持久留下“待恢复”标记：下一次轮询看到活动文件缺失时不会按
-    全新安装写入零游标重推旧消息。检查点恢复成功，或管理员删除标记明确重建后才继续。
-    """
-
-    path   = _since_path(context)
-    marker = path.with_name(f"{path.name}.recovery-required")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        return _read_since_file(path)
-    except FileNotFoundError:
-        recovering = marker.exists()
-        recovered = _restore_from_checkpoint(context, path, initialize_when_absent=not recovering)
-        marker.unlink(missing_ok=True)
-        return recovered
-    except (ValueError, OSError, TypeError) as exc:
-        log_public_error(context, exc, component="earthquake.load_state")
-        write_json(marker, {"reason": "active cursor corrupt"})
-        # 原子改名移走损坏文件；不读它的内容（损坏文件可能任意大），名字用随机后缀。
-        quarantine_corrupt_file(path, suffix=f".corrupt-{uuid.uuid4().hex[:16]}")
-        recovered = _restore_from_checkpoint(context, path, initialize_when_absent=False)
-        marker.unlink(missing_ok=True)
-        return recovered
-
-
-def _save_since(context: PluginContextProtocol, since_id: str | int) -> None:
-    """先写活动游标，再写恢复检查点；两份文件均使用原子替换。"""
-
-    normalized = _validate_since_payload({"since_id": since_id})
-    path       = _since_path(context)
-    write_json(path, {"since_id": normalized})
-    write_json(_checkpoint_path(context), {"since_id": normalized})
+def _save_since(context: PluginContextProtocol, since_id: str) -> None:
+    write_json(_since_path(context), {"since_id": since_id})
 
 
 # ---------------------------------------------------------------------------
@@ -487,19 +410,6 @@ def _bootstrap_session(session: requests.Session, context: PluginContextProtocol
     except Exception as exc:
         succeeded = False
         _report_failure(context, exc, "earthquake.bootstrap")
-    if succeeded:
-        context.state.pop(_BOOTSTRAP_FAILURES_STATE_KEY, None)
-    else:
-        failures = context.state.get(_BOOTSTRAP_FAILURES_STATE_KEY, 0) + 1
-        context.state[_BOOTSTRAP_FAILURES_STATE_KEY] = failures
-        if failures >= _BOOTSTRAP_FAILURE_ESCALATION:
-            log.error(
-                LogEvent(
-                    "weibo.bootstrap.failing",
-                    failures  = failures,
-                    threshold = _BOOTSTRAP_FAILURE_ESCALATION,
-                )
-            )
     return succeeded
 
 
@@ -725,17 +635,6 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     )
 
 
-def _notification_id(batch: _FetchBatch) -> str:
-    """根据游标和事件集合生成稳定、无外部原文的幂等键；卡片已按事件 ID 去重排序。"""
-
-    material = json.dumps(
-        {"since_id": batch.newest_seen_id, "event_ids": [card.event_id for card in batch.cards]},
-        sort_keys  = True,
-        separators = (",", ":"),
-    ).encode("utf-8")
-    return f"earthquake:{hashlib.sha256(material).hexdigest()}"
-
-
 def _commit_notification(context: PluginContextProtocol, commit: dict[str, Any]) -> None:
     _save_since(context, commit["since_id"])
 
@@ -781,7 +680,7 @@ async def _scheduled_locked(context: PluginContextProtocol) -> list[ScheduledDel
     pending = await to_thread_owned(
         create_pending,
         _notifications.path(context),
-        event_id = _notification_id(batch),
+        event_id = f"earthquake:{batch.newest_seen_id}",
         payload  = payload,
         targets  = targets,
         commit   = {"since_id": batch.newest_seen_id},
