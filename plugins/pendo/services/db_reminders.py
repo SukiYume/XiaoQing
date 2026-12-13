@@ -189,19 +189,17 @@ class ReminderRepositoryMixin:
         current = _utc_text(now or datetime.now(UTC))
         conn    = self.get_connection()
         with conn:
-            completed = (
-                conn.execute(
-                    """
+            cursor = conn.execute(
+                """
                 UPDATE scheduled_delivery_outbox
                 SET state = 'sent', sent_at = COALESCE(sent_at, ?), updated_at = ?,
                     claim_token = NULL, claim_expires_at = NULL, next_attempt_at = NULL
                 WHERE task_name = ? AND owner_id = ? AND period_key = ?
                   AND state = 'leased' AND claim_token = ?
                 """,
-                    (current, current, task_name, owner_id, period_key, claim_token),
-                ).rowcount
-                == 1
+                (current, current, task_name, owner_id, period_key, claim_token),
             )
+            completed = cursor.rowcount == 1
             if completed and marker is not None:
                 name, value = marker
                 conn.execute(
