@@ -446,12 +446,13 @@ async def test_service_command_uses_a_private_connection_and_always_disconnects(
 
 
 async def test_service_command_truncates_output_and_reports_timeout(monkeypatch, tmp_path):
-    remote = _FakeRemote(monkeypatch, output=b"a" * 30 + b"b" * 30, hang=True)
+    limit = ssh_manager_module.SERVICE_OUTPUT_CHARS
+    remote = _FakeRemote(monkeypatch, output=b"a" * limit + b"b" * 30, hang=True)
     manager = await _ready_manager(tmp_path)
 
-    result = await manager.run_service_command("lab", "yes", timeout=0.2, max_output_chars=40)
+    result = await manager.run_service_command("lab", "yes", timeout=0.2)
 
-    assert result["output"] == "a" * 30 + "b" * 10
+    assert result["output"] == "a" * limit
     assert result["truncated"] is True
     assert result["timed_out"] is True
     assert result["ok"] is False

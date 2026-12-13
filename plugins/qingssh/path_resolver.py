@@ -1,4 +1,4 @@
-"""集中处理 SSH 会话中的工作目录、环境变量和远程路径。
+"""集中处理 SSH 会话中的工作目录和环境变量。
 
 核心原则：
 - CWD 始终保存远端绝对路径；
@@ -78,14 +78,3 @@ def strip_cwd_markers(text: str) -> str:
     return "".join(
         line for line in text.splitlines(keepends=True) if not line.startswith(_CWD_MARKER)
     )
-
-
-def resolve_remote_path(filename: str, cwd: str | None = None) -> str:
-    """相对文件名使用当前远端目录解析，绝对路径原样返回。"""
-    if filename.startswith("/"):
-        return filename
-
-    if cwd:
-        return f"{cwd.rstrip('/')}/{filename}"
-
-    return filename

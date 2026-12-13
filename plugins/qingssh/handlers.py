@@ -1,6 +1,5 @@
 """处理 QingSSH 的连接、配置和状态等一次性命令。"""
 
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,7 @@ from .validators import validate_hostname, validate_port, validate_server_name, 
 
 def _show_ssh_help(manager: SSHManager) -> Segments:
     """显示已保存目标、SSH config 目标和常用入口。"""
-    servers          = manager.list_servers()
+    servers          = manager.servers
     ssh_config_hosts = manager.get_ssh_config_hosts()
 
     lines: list[str] = []
@@ -92,8 +91,7 @@ async def _connect_to_server(
         )
     except BaseException:
         # 会话没有建立时不能留下无法再由用户管理的 SSH 客户端。
-        with suppress(Exception):
-            manager.disconnect(user_id, group_id, server_name)
+        manager.disconnect(user_id, group_id, server_name)
         raise
 
     return command_result(
@@ -203,7 +201,7 @@ async def handle_ssh_list(
     """列出已保存服务器及当前用户的连接状态。"""
     if args.strip():
         return segments("❌ 用法: /ssh list")
-    servers = manager.list_servers()
+    servers = manager.servers
 
     if not servers:
         return segments(
@@ -393,7 +391,7 @@ async def handle_ssh_import(
             "error",
         )
 
-    servers = manager.list_servers()
+    servers = manager.servers
 
     lines = ["📥 从 ~/.ssh/config 导入", DIVIDER]
     lines.append("可导入的 Host:")
@@ -447,7 +445,7 @@ async def handle_ssh_config_list(
 
     lines = ["🔧 ~/.ssh/config 配置", DIVIDER]
 
-    servers = manager.list_servers()
+    servers = manager.servers
 
     for host in hosts[:20]:
         config   = manager.get_ssh_config_for_host(host)

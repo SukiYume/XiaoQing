@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,21 @@ def codex_context(tmp_path, **options):
     return plugin_test_context(
         tmp_path, "codex", config={"plugins": {"codex": config}}, data_dir=tmp_path / "plugin-data"
     )
+
+
+def spawn_script_as_codex(monkeypatch: pytest.MonkeyPatch, script: str) -> list[Any]:
+    """用一段 Python 脚本代替 Codex 程序，其余参数（``-o <文件>`` 等）照原样放进 ``sys.argv``。"""
+
+    real_spawn          = asyncio.create_subprocess_exec
+    launched: list[Any] = []
+
+    async def spawn(*args: Any, **kwargs: Any) -> Any:
+        process = await real_spawn(sys.executable, "-u", "-c", script, *args[1:], **kwargs)
+        launched.append(process)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    return launched
 
 
 class FakeRunner:

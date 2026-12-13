@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -16,10 +16,9 @@ from core.sdk.message import PluginRequest
 from core.sdk.router import command_access
 from plugins.codex import main as codex_main
 from plugins.codex.config import load_plugin_config
-from plugins.codex.runner import ProcessTreeTerminationResult
 from tests.helpers import private_scope
 from tests.helpers.assertions import message_parts
-from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.asyncio_tools import run_with_subprocess_loop, wait_until
 from tests.helpers.codex_test_support import (
     FakeRunner,
     codex_context,
@@ -57,7 +56,7 @@ async def test_create_session_rejects_cwd_outside_allowed_roots(context, tmp_pat
     assert "不在允许范围" in str(result)
 
 
-async def test_enqueue_history_failure_rolls_back_without_orphan_job(context):
+async def test_enqueue_history_failure_leaves_no_orphan_job(context):
     runner  = FakeRunner()
     manager = install_fake_manager(context, runner)
     await manager.create_session("aaa", None, user_id=1, group_id=None)
@@ -71,7 +70,6 @@ async def test_enqueue_history_failure_rolls_back_without_orphan_job(context):
     )
 
     assert response.state == "error"
-    assert manager.sessions["aaa"].total_jobs == 0
     assert not manager.queues.get("aaa")
     assert manager.running == {}
     assert manager.workers == {}
@@ -82,7 +80,6 @@ async def test_enqueue_history_failure_rolls_back_without_orphan_job(context):
     await wait_manager_idle(manager)
 
     assert [prompt for _, prompt, _ in runner.calls] == ["second"]
-    assert manager.sessions["aaa"].total_jobs == 1
 
 
 async def test_private_job_result_stays_private_when_session_created_in_group(context):
@@ -171,61 +168,60 @@ async def test_cancel_while_waiting_for_global_slot_never_spawns(context, tmp_pa
     assert manager.running == {}
 
 
-async def test_cancel_during_spawn_never_sends_prompt(context, tmp_path, monkeypatch):
-    (tmp_path / "default-cwd").mkdir(parents=True)
-    manager = install_fake_manager(context)
-    await manager.create_session("race", None, user_id=1, group_id=2)
-    process = SimpleNamespace(
-        pid=43210, returncode=None, stdin=Mock(), wait=AsyncMock(return_value=-15)
+def test_cancel_during_spawn_never_sends_prompt(context, tmp_path, monkeypatch):
+    marker = tmp_path / "prompt-seen"
+    script = (
+        "import sys, time\n"
+        f"open({str(marker)!r}, 'wb').write(sys.stdin.buffer.read())\n"
+        "time.sleep(30)\n"
     )
+    real_spawn    = asyncio.create_subprocess_exec
     spawn_started = asyncio.Event()
     allow_spawn   = asyncio.Event()
 
-    async def delayed_spawn(*_args, **_kwargs):
+    async def delayed_spawn(*_args, **kwargs):
         spawn_started.set()
         await asyncio.wait_for(allow_spawn.wait(), timeout=10)
-        return process
+        return await real_spawn(sys.executable, "-c", script, **kwargs)
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", delayed_spawn)
+    async def exercise():
+        (tmp_path / "default-cwd").mkdir(parents=True)
+        manager = install_fake_manager(context)
+        await manager.create_session("race", None, user_id=1, group_id=2)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", delayed_spawn)
 
-    async def reap(child):
-        child.returncode = -15
-        return ProcessTreeTerminationResult(tree_confirmed=True, parent_reaped=True, forced=False)
+        await manager.enqueue("race", "side effect", user_id=1, group_id=2, context=context)
+        await asyncio.wait_for(spawn_started.wait(), timeout=10)
+        job         = manager.running["race"]
+        cancel_task = asyncio.create_task(manager.cancel("race", job.job_id))
+        await asyncio.sleep(0)
+        assert cancel_task.done() is False
 
-    terminate = AsyncMock(side_effect=reap)
-    monkeypatch.setattr("plugins.codex.runner.terminate_process_tree", terminate)
+        allow_spawn.set()
+        response = await asyncio.wait_for(cancel_task, timeout=10)
+        await wait_manager_idle(manager)
 
-    await manager.enqueue("race", "side effect", user_id=1, group_id=2, context=context)
-    await asyncio.wait_for(spawn_started.wait(), timeout=10)
-    job         = manager.running["race"]
-    cancel_task = asyncio.create_task(manager.cancel("race", job.job_id))
-    await asyncio.sleep(0)
-    assert cancel_task.done() is False
+        assert response.state == "completed"
+        assert not marker.exists()
+        assert job.status == "cancelled"
+        assert job.result is not None and job.result.cancelled is True
+        assert job.finished_event.is_set()
+        history = [
+            json.loads(line)
+            for line in (context.data_dir / "session" / "race" / "conversation.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        assistant_events = [
+            event
+            for event in history
+            if event.get("role") == "assistant" and event.get("job_id") == job.job_id
+        ]
+        assert len(assistant_events) == 1
+        assert assistant_events[0]["status"] == "cancelled"
+        assert assistant_events[0]["cancelled"] is True
 
-    allow_spawn.set()
-    response = await asyncio.wait_for(cancel_task, timeout=2)
-    await wait_manager_idle(manager)
-
-    assert response.state == "completed"
-    process.stdin.write.assert_not_called()
-    assert job.status == "cancelled"
-    assert job.result is not None and job.result.cancelled is True
-    assert job.finished_event.is_set()
-    assert terminate.await_count >= 1
-    history = [
-        json.loads(line)
-        for line in (context.data_dir / "session" / "race" / "conversation.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    ]
-    assistant_events = [
-        event
-        for event in history
-        if event.get("role") == "assistant" and event.get("job_id") == job.job_id
-    ]
-    assert len(assistant_events) == 1
-    assert assistant_events[0]["status"] == "cancelled"
-    assert assistant_events[0]["cancelled"] is True
+    run_with_subprocess_loop(exercise)
 
 
 async def test_command_and_agent_return_images_to_their_own_callers(context):

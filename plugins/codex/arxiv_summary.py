@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
-import stat
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import date as calendar_date
 from typing import Any
 
@@ -16,7 +17,7 @@ from core.sdk.plugin_base import build_action, segments, split_message_segments
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
-from .manager import CodexQueueManager, CodexSession, RuntimeJob, get_manager, targets_from_ids
+from .manager import CodexQueueManager, CodexSession, get_manager, targets_from_ids
 from .paths import normalize_cwd
 
 log = logging.getLogger(__name__)
@@ -27,7 +28,6 @@ ARXIV_SUMMARY_INIT_KIND     = "arxiv_summary_init"
 MAX_ARXIV_LINKS             = 512
 MAX_ARXIV_LINK_CHARS        = 2_048
 MAX_CONVERSATION_READ_BYTES = 8 * 1024 * 1024
-MAX_CONVERSATION_LINE_BYTES = 1024 * 1024
 ARXIV_LINK_RE               = re.compile(
     r"https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/"
     r"(?P<identifier>[0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?(?:\.pdf)?/?(?:[?#].*)?",
@@ -35,30 +35,25 @@ ARXIV_LINK_RE               = re.compile(
 )
 
 
-def _normalize_date(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    cleaned = value.strip()
+def _normalize_date(value: str) -> str | None:
+    """日期必须正好是 ``YYYY-MM-DD``；``fromisoformat`` 还接受别的写法，所以再核对一遍。"""
+
     try:
-        parsed = calendar_date.fromisoformat(cleaned)
+        parsed = calendar_date.fromisoformat(value)
     except ValueError:
         return None
-    return cleaned if parsed.isoformat() == cleaned else None
+    return value if parsed.isoformat() == value else None
 
 
-def _normalize_arxiv_links(links: Any) -> tuple[list[str], str | None]:
+def _normalize_arxiv_links(links: list[str]) -> tuple[list[str], str | None]:
     """把受限 arXiv URL 规范化为无版本的 HTTPS abs 链接。"""
 
-    if not isinstance(links, list):
-        return [], "arXiv 链接必须是字符串列表。"
     if len(links) > MAX_ARXIV_LINKS:
         return [], f"单次 arXiv 总结最多接受 {MAX_ARXIV_LINKS} 个链接。"
 
     normalized: list[str] = []
     seen      : set[str]  = set()
     for link in links:
-        if not isinstance(link, str):
-            return [], "arXiv 链接必须是字符串列表。"
         value = link.strip()
         if not value or len(value) > MAX_ARXIV_LINK_CHARS or has_control_characters(value):
             return [], "arXiv 链接为空、含控制字符或超过长度上限。"
@@ -135,9 +130,10 @@ class ArxivSummaryAddon:
 
         async with self.manager.lock:
             session = self._ensure_session_locked(user_id=user_id, group_id=group_id)
-            jobs                   = self._inflight_jobs_locked(label)
+            running = self.manager.running.get(label)
+            jobs = [*([running] if running else []), *self.manager.queues.get(label, ())]
             replay: dict[str, Any] = {}
-            inflight               = next(
+            inflight = next(
                 (
                     job
                     for job in jobs
@@ -258,34 +254,21 @@ class ArxivSummaryAddon:
                     outcome = None
         return outcome
 
-    def _inflight_jobs_locked(self, label: str) -> list[RuntimeJob]:
-        running = self.manager.running.get(label)
-        return [*([running] if running else []), *self.manager.queues.get(label, ())]
-
     def _conversation_events(self, label: str) -> list[dict[str, Any]]:
-        path = self.manager._conversation_path(label)
-        try:
-            info = path.lstat()
-        except OSError:
-            return []
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-            return []
+        """会话记录只增不减，只读末尾 ``MAX_CONVERSATION_READ_BYTES`` 字节里的完整行。"""
 
         events: list[dict[str, Any]] = []
         try:
-            with path.open("rb") as handle:
-                if info.st_size > MAX_CONVERSATION_READ_BYTES:
-                    handle.seek(info.st_size - MAX_CONVERSATION_READ_BYTES)
+            with self.manager._conversation_path(label).open("rb") as handle:
+                size = handle.seek(0, os.SEEK_END)
+                if size > MAX_CONVERSATION_READ_BYTES:
+                    handle.seek(size - MAX_CONVERSATION_READ_BYTES)
                     handle.readline()  # 丢弃从文件中部截到的半行。
+                else:
+                    handle.seek(0)
                 for raw_line in handle:
-                    if len(raw_line) > MAX_CONVERSATION_LINE_BYTES:
-                        continue
-                    try:
-                        event = json.loads(raw_line)
-                    except (UnicodeDecodeError, json.JSONDecodeError):
-                        continue
-                    if isinstance(event, dict):
-                        events.append(event)
+                    with suppress(ValueError):
+                        events.append(json.loads(raw_line))
         except OSError:
             return []
         return events
@@ -294,11 +277,8 @@ class ArxivSummaryAddon:
         """最近一次写成的同一份摘要；没有时为空字典。"""
 
         for event in reversed(self._conversation_events(label)):
-            metadata = event.get("metadata")
-            if (
-                event.get("role") != "assistant"
-                or not isinstance(metadata, Mapping)
-                or not _summary_identity_matches(metadata, date=date, links=links)
+            if event.get("role") != "assistant" or not _summary_identity_matches(
+                event.get("metadata") or {}, date=date, links=links
             ):
                 continue
             if event.get("cancelled") or event.get("timed_out"):

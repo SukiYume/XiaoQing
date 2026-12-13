@@ -14,6 +14,8 @@ import re
 import shutil
 import time
 from collections import deque
+from collections.abc import Collection
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -52,12 +54,6 @@ def _convergence_timeout_seconds(config: CodexPluginConfig) -> int:
     """取消或关闭时等待任务/worker 收敛的上限：至少 10 秒，并覆盖进程启动超时。"""
 
     return max(10, config.spawn_timeout_seconds + 5)
-
-
-def _warn_dangerous_config(config: CodexPluginConfig) -> None:
-    if config.sandbox == "danger-full-access":
-        # 该沙箱模式让 CLI 拥有不受限的本机文件系统与进程权限，只应配合可信管理员配置使用。
-        log.warning(LogEvent("config.dangerous_sandbox", sandbox=config.sandbox))
 
 
 def _public_path_name(value: str | Path) -> str:
@@ -114,10 +110,9 @@ class RuntimeJob:
     context                : PluginContextProtocol
     delivery_targets       : tuple[DeliveryTarget, ...] | None = None
     status                 : str                               = "queued"
-    created_at             : float = field(default_factory=time.time)
-    started_at             : float | None          = None
-    finished_at            : float | None          = None
-    result                 : CodexRunResult | None = None
+    started_at             : float | None                      = None
+    finished_at            : float | None                      = None
+    result                 : CodexRunResult | None             = None
     image_artifacts        : list[CodexImageArtifact] = field(default_factory=list)
     artifact_dropped_count : int = 0
     artifact_drop_reasons  : dict[str, int] = field(default_factory=dict)
@@ -142,7 +137,9 @@ class CodexQueueManager:
         self.context             = context
         self.config              = config
         self.last_maintenance_at = time.monotonic()
-        _warn_dangerous_config(self.config)
+        if config.sandbox == "danger-full-access":
+            # 该沙箱模式让 CLI 拥有不受限的本机文件系统与进程权限，只应配合可信管理员配置使用。
+            log.warning(LogEvent("config.dangerous_sandbox", sandbox=config.sandbox))
         self.data_dir = Path(context.data_dir).resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.sessions_path        = self.data_dir / "sessions.json"
@@ -168,15 +165,11 @@ class CodexQueueManager:
         state: dict[str, Any] = AtomicJsonStore(self.sessions_path).read_shared({"sessions": {}})
         self.sessions = {label: CodexSession(**row) for label, row in state["sessions"].items()}
 
-    def _save(self) -> None:
-        AtomicJsonStore(self.sessions_path).write(self._session_state_payload())
-
-    def _session_state_payload(self) -> dict[str, Any]:
+    def _state(self) -> dict[str, Any]:
         return {"sessions": {label: asdict(session) for label, session in self.sessions.items()}}
 
-    def _rewrite_state_with_backup(self) -> None:
-        """替换不可信状态，并用干净副本重建崩溃恢复备份。"""
-        AtomicJsonStore(self.sessions_path).write_with_backup(self._session_state_payload())
+    def _save(self) -> None:
+        AtomicJsonStore(self.sessions_path).write(self._state())
 
     def _session_dir(self, label: str) -> Path:
         path = self.session_root / label
@@ -205,19 +198,6 @@ class CodexQueueManager:
 
     def _conversation_path(self, label: str) -> Path:
         return self._session_dir(label) / "conversation.jsonl"
-
-    def _session_images_dir(self, label: str) -> Path:
-        path = self._session_dir(label) / "images"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
-    def _job_artifact_path(self, label: str, job_id: int) -> Path:
-        return self.session_root / label / "jobs" / f"job-{job_id:04d}" / "artifacts"
-
-    def _job_artifact_dir(self, label: str, job_id: int) -> Path:
-        path = self._job_artifact_path(label, job_id)
-        path.mkdir(parents=True, exist_ok=True)
-        return path
 
     def _artifact_limits(self) -> ArtifactLimits:
         config = self.config
@@ -248,61 +228,21 @@ class CodexQueueManager:
 
         return await asyncio.to_thread(self._disk_usage_bytes, max_bytes=max_bytes)
 
-    def _prune_completed_job_dirs(
-        self, *, cutoff: float, active_jobs: set[tuple[str, int]]
-    ) -> None:
-        try:
-            session_dirs = tuple(self.session_root.iterdir())
-        except OSError:
-            return
-        referenced = {
-            str(Path(artifact.absolute_path))
-            for job in (
-                *self.running.values(),
-                *(queued for queue in self.queues.values() for queued in queue),
-            )
-            for artifact in job.image_artifacts
-        }
-        for session_dir in session_dirs:
-            self._prune_session_images(session_dir / "images", cutoff, referenced)
-            jobs_dir = session_dir / "jobs"
-            if (
-                not session_dir.is_dir()
-                or session_dir.is_symlink()
-                or not jobs_dir.is_dir()
-                or jobs_dir.is_symlink()
-            ):
-                continue
-            for job_dir in jobs_dir.iterdir():
-                match    = re.fullmatch(r"job-([0-9]{1,19})", job_dir.name)
-                identity = (session_dir.name, int(match.group(1))) if match else None
-                if identity not in active_jobs and self._is_expired_path(job_dir, cutoff):
-                    self._remove_owned_path(job_dir, jobs_dir)
-            try:
-                jobs_dir.rmdir()
-            except OSError:
-                pass
+    def _prune_completed_job_dirs(self, cutoff: float) -> None:
+        """删除过期的归档图片和已结束任务的目录；排队或运行中的任务目录保留。"""
 
-    def _prune_session_images(self, images_dir: Path, cutoff: float, referenced: set[str]) -> None:
-        """归档图片同样受保留期约束；仍被待投递结果引用的文件保留。"""
-
-        if not images_dir.is_dir() or images_dir.is_symlink():
-            return
-        try:
-            entries = tuple(images_dir.iterdir())
-        except OSError:
-            return
-        for path in entries:
-            if str(path) not in referenced and self._is_expired_path(path, cutoff):
-                self._remove_owned_path(path, images_dir)
-
-    def _prune_retention_paths(self, cutoff: float) -> None:
-        if not self.running:
-            self._prune_expired_children(self.output_dir, cutoff)
-        self._prune_expired_children(self.deleted_session_root, cutoff)
-        for temp_path in self.data_dir.glob(f".{self.sessions_path.name}.*"):
-            if self._is_expired_path(temp_path, cutoff):
-                self._remove_owned_path(temp_path, self.data_dir)
+        active_jobs = [
+            *self.running.values(),
+            *(queued for queue in self.queues.values() for queued in queue),
+        ]
+        for session_dir in self.session_root.iterdir():
+            active = {
+                f"job-{job.job_id:04d}" for job in active_jobs if job.label == session_dir.name
+            }
+            self._prune_expired_children(session_dir / "images", cutoff)
+            self._prune_expired_children(session_dir / "jobs", cutoff, active)
+            with suppress(OSError):
+                (session_dir / "jobs").rmdir()
 
     def _expired_session_labels(self, cutoff: float) -> list[str]:
         return [
@@ -322,16 +262,14 @@ class CodexQueueManager:
         async with self.lock:
             retention_days = self.config.artifact_retention_days
             if retention_days > 0:
-                cutoff      = now - retention_days * 86400
-                active_jobs = {
-                    (job.label, job.job_id)
-                    for job in (
-                        *self.running.values(),
-                        *(queued for queue in self.queues.values() for queued in queue),
-                    )
-                }
-                self._prune_completed_job_dirs(cutoff=cutoff, active_jobs=active_jobs)
-                self._prune_retention_paths(cutoff)
+                cutoff = now - retention_days * 86400
+                self._prune_completed_job_dirs(cutoff)
+                if not self.running:
+                    self._prune_expired_children(self.output_dir, cutoff)
+                self._prune_expired_children(self.deleted_session_root, cutoff)
+                for temp_path in self.data_dir.glob(f".{self.sessions_path.name}.*"):
+                    if self._is_expired_path(temp_path, cutoff):
+                        self._remove_path(temp_path)
 
             session_ttl_days = self.config.session_ttl_days
             if session_ttl_days > 0:
@@ -352,43 +290,33 @@ class CodexQueueManager:
         except OSError:
             return False
 
-    def _remove_owned_path(self, path: Path, root: Path) -> None:
+    @staticmethod
+    def _remove_path(path: Path) -> None:
         try:
-            root_resolved = root.resolve(strict=False)
-            if (
-                root_resolved != root
-                or not root.is_relative_to(self.data_dir)
-                or path.parent != root
-            ):
-                raise ValueError("Refusing to remove a path outside its owned root")
-            is_junction = getattr(path, "is_junction", lambda: False)
-            if is_junction():
-                raise ValueError("Refusing to recurse into a directory junction")
             if path.is_symlink() or path.is_file():
                 path.unlink()
+            elif getattr(path, "is_junction", lambda: False)():
+                raise OSError("Refusing to recurse into a directory junction")
             elif path.is_dir():
                 shutil.rmtree(path)
-        except (OSError, ValueError) as exc:
+        except OSError as exc:
             log.error(LogEvent("prune.failed", file=path.name, error=exc))
 
-    def _prune_expired_children(self, root: Path, cutoff: float) -> None:
+    def _prune_expired_children(
+        self, root: Path, cutoff: float, keep: Collection[str] = ()
+    ) -> None:
         try:
             children = tuple(root.iterdir())
         except OSError:
             return
         for child in children:
-            if self._is_expired_path(child, cutoff):
-                self._remove_owned_path(child, root)
+            if child.name not in keep and self._is_expired_path(child, cutoff):
+                self._remove_path(child)
 
     def _append_history(self, label: str, payload: dict[str, Any]) -> None:
-        """追加一条有界事件，并保持 manager 事务中的事件顺序。
+        """追加一条事件；顺序敏感的调用方已经持有 ``self.lock``，所以保持同步。"""
 
-        顺序敏感的调用方已经持有 ``self.lock``；这里仅做很短的本地追加，保持同步
-        可以避免把同一事务拆散后交给线程执行器。
-        """
-
-        event = {"ts": time.time(), **payload}
-        line = json.dumps(event, ensure_ascii=False, allow_nan=False)
+        line = json.dumps({"ts": time.time(), **payload}, ensure_ascii=False, allow_nan=False)
         with self._conversation_path(label).open("a", encoding="utf-8") as file:
             file.write(line + "\n")
 
@@ -401,9 +329,8 @@ class CodexQueueManager:
         group_id: int | str | None,
         metadata: dict[str, Any] | None = None,
     ) -> CodexSession:
-        user_id       = optional_peer_id(user_id, "user_id")
-        group_id      = optional_peer_id(group_id, "group_id")
-        had_tombstone = label in self.tombstones
+        user_id  = optional_peer_id(user_id, "user_id")
+        group_id = optional_peer_id(group_id, "group_id")
         self.tombstones.discard(label)
         session = CodexSession(
             label           = label,
@@ -413,14 +340,7 @@ class CodexQueueManager:
             channel_id      = channel_name() if user_id is not None or group_id is not None else "",
         )
         self.sessions[label] = session
-        try:
-            self._save()
-        except BaseException:
-            # 发布失败时恢复内存状态：否则后续 create 报已存在，下次其他保存还会把它写进磁盘。
-            self.sessions.pop(label, None)
-            if had_tombstone:
-                self.tombstones.add(label)
-            raise
+        self._save()
         payload: dict[str, Any] = {
             "type"           : "session.created",
             "label"          : label,
@@ -467,8 +387,6 @@ class CodexQueueManager:
             )
         if len(prompt) > self.config.max_prompt_chars:
             raise RuntimeError(f"任务内容超过 {self.config.max_prompt_chars} 字符上限。")
-        previous_total_jobs = session.total_jobs
-        previous_updated_at = session.updated_at
         session.total_jobs += 1
         session.updated_at = time.time()
         tasks_ahead        = len(queue) + (1 if session.label in self.running else 0)
@@ -482,10 +400,8 @@ class CodexQueueManager:
             delivery_targets = delivery_targets,
             metadata         = job_metadata,
         )
-        state_saved = False
         try:
             self._save()
-            state_saved = True
             self._append_history(
                 session.label,
                 {
@@ -504,22 +420,13 @@ class CodexQueueManager:
                     "metadata": job.metadata,
                 },
             )
-            # ``create_task`` 不会在当前同步临界区内执行 worker；先确保 worker
-            # 可创建，再发布队列元素，失败时不会留下无人管理的任务。
-            self._ensure_worker_locked(session.label)
-            queue.append(job)
-        except Exception as exc:
-            session.total_jobs = previous_total_jobs
-            session.updated_at = previous_updated_at
-            if state_saved:
-                try:
-                    self._save()
-                except Exception as rollback_exc:
-                    log.error(
-                        LogEvent("enqueue.rollback_failed", label=session.label, error=rollback_exc)
-                    )
+        except OSError as exc:
             log.error(LogEvent("enqueue.persist_failed", label=session.label, error=exc))
             raise RuntimeError("Codex 任务保存失败，未加入执行队列。") from exc
+        worker = self.workers.get(session.label)
+        if worker is None or worker.done():
+            self.workers[session.label] = asyncio.create_task(self._worker(session.label))
+        queue.append(job)
 
         log.info(
             LogEvent(
@@ -673,9 +580,9 @@ class CodexQueueManager:
             await asyncio.wait_for(job.finished_event.wait(), timeout=timeout_seconds)
         except TimeoutError:
             wait_timed_out = True
-            await self._cancel_agent_job(label, job)
+            await self._cancel_job(job)
         except asyncio.CancelledError:
-            await asyncio.shield(self._cancel_agent_job(label, job))
+            await asyncio.shield(self._cancel_job(job))
             raise
 
         result = job.result
@@ -699,22 +606,6 @@ class CodexQueueManager:
             },
         }
 
-    async def _cancel_agent_job(self, label: str, job: RuntimeJob) -> None:
-        """排队中的任务直接出队；已认领的任务走统一的进程树取消。"""
-
-        async with self.lock:
-            queue = self.queues.get(label)
-            if queue is not None and job in queue:
-                queue.remove(job)
-                self._cancel_queued_job_locked(job)
-                return
-        await self._cancel_runtime_job(job)
-
-    def _ensure_worker_locked(self, label: str) -> None:
-        worker = self.workers.get(label)
-        if worker is None or worker.done():
-            self.workers[label] = asyncio.create_task(self._worker(label))
-
     async def _acquire_execution_slot(self, job: RuntimeJob) -> bool:
         """等待全局执行许可，同时允许任务在创建进程前取消。"""
 
@@ -729,17 +620,13 @@ class CodexQueueManager:
             return True
         return False
 
-    @staticmethod
-    def _mark_job_cancelled(job: RuntimeJob) -> None:
+    def _cancel_queued_job_locked(self, job: RuntimeJob) -> None:
+        """标记已出队（或即将清空）的排队任务为取消，并记入会话历史。"""
+
         job.cancel_event.set()
         job.status      = "cancelled"
         job.finished_at = time.time()
         job.finished_event.set()
-
-    def _cancel_queued_job_locked(self, job: RuntimeJob) -> None:
-        """标记已出队（或即将清空）的排队任务为取消，并记入会话历史。"""
-
-        self._mark_job_cancelled(job)
         self._append_history(
             job.label, {"type": "job.cancelled", "job_id": job.job_id, "status": "queued"}
         )
@@ -782,29 +669,6 @@ class CodexQueueManager:
         finally:
             self.global_sem.release()
 
-    async def _commit_job_result(self, label: str, job: RuntimeJob, result: CodexRunResult) -> None:
-        """在同一 manager 锁内发布运行结果、累计用量并持久化。
-
-        runner 和制品扫描都在锁外完成；这里只提交仍属于该 label 的运行槽，
-        防止取消/删除与迟到结果交错后复活已移除任务。
-        """
-
-        async with self.lock:
-            stored_session = self.sessions.get(label)
-            if (
-                self.running.get(label) is not job
-                or stored_session is None
-                or label in self.tombstones
-            ):
-                return
-            if result.thread_id:
-                stored_session.thread_id = result.thread_id
-            stored_session.updated_at = time.time()
-            stored_session.input_tokens += result.usage.get("input_tokens", 0)
-            stored_session.cached_input_tokens += result.usage.get("cached_input_tokens", 0)
-            stored_session.output_tokens += result.usage.get("output_tokens", 0)
-            self._save()
-
     def _collect_job_artifacts(
         self,
         label: str,
@@ -821,7 +685,6 @@ class CodexQueueManager:
                     cwd              = Path(session.cwd),
                     artifact_dir     = artifact_dir,
                     session_dir      = self._session_dir(label),
-                    images_dir       = self._session_images_dir(label),
                     job_id           = job.job_id,
                     limits           = self._artifact_limits(),
                 )
@@ -839,7 +702,7 @@ class CodexQueueManager:
             job.artifact_drop_reasons[reason] = job.artifact_drop_reasons.get(reason, 0) + 1
             self._append_artifact_notice(result, job)
         finally:
-            self._remove_owned_path(artifact_dir, artifact_dir.parent)
+            self._remove_path(artifact_dir)
 
     async def _finalize_job(
         self,
@@ -870,8 +733,24 @@ class CodexQueueManager:
             )
         )
         try:
+            # 只提交仍属于该 label 的运行槽，取消或删除与迟到结果交错时不会复活已移除的会话
             try:
-                await self._commit_job_result(label, job, result)
+                async with self.lock:
+                    stored_session = self.sessions.get(label)
+                    if (
+                        self.running.get(label) is job
+                        and stored_session is not None
+                        and label not in self.tombstones
+                    ):
+                        if result.thread_id:
+                            stored_session.thread_id = result.thread_id
+                        stored_session.updated_at = time.time()
+                        stored_session.input_tokens += result.usage.get("input_tokens", 0)
+                        stored_session.cached_input_tokens += result.usage.get(
+                            "cached_input_tokens", 0
+                        )
+                        stored_session.output_tokens += result.usage.get("output_tokens", 0)
+                        self._save()
             except Exception as exc:
                 log.error(LogEvent("job.commit_failed", label=label, job_id=job.job_id, error=exc))
             # 图片归档会遍历、复制、完整解码并 fsync；放进工作线程，完成后才继续发布结果。
@@ -914,10 +793,9 @@ class CodexQueueManager:
                 del self.workers[label]
 
     async def _run_claimed_job(self, label: str, session: CodexSession, job: RuntimeJob) -> None:
-        artifact_dir = self._job_artifact_path(label, job.job_id)
+        artifact_dir = self.session_root / label / "jobs" / f"job-{job.job_id:04d}" / "artifacts"
         try:
-            artifact_dir = self._job_artifact_dir(label, job.job_id)
-            result       = await self._execute_job(session, job, artifact_dir)
+            result = await self._execute_job(session, job, artifact_dir)
         except asyncio.CancelledError:
             job.cancel_event.set()
             result = CodexRunResult(
@@ -942,7 +820,7 @@ class CodexQueueManager:
         """
 
         spec = job.metadata.get("offer")
-        if not isinstance(spec, dict) or job.status != "done":
+        if not spec or job.status != "done":
             return
         detail     = result.final_text.strip()[:OFFER_DETAIL_CHARS]
         expires_at = time.time() + OFFER_FRESH_SECONDS
@@ -1145,40 +1023,42 @@ class CodexQueueManager:
                 lines.append(f"Codex 数据目录: {disk_usage} bytes")
             return "\n".join(lines)
 
-    async def _cancel_runtime_job(self, job: RuntimeJob) -> bool:
-        """执行者负责进程树退出和产物收尾，取消方仅通知并等待终态。"""
-        if job.finished_event.is_set():
-            return True
-        if job.result is None:
+    async def _cancel_job(self, job: RuntimeJob) -> bool:
+        """取消一个任务并等它到达终态：排队中的直接出队，已开始的由执行者负责进程树和收尾。
+
+        返回是否已经收敛；超过等待上限仍在收敛时为 False。
+        """
+
+        async with self.lock:
+            queue = self.queues.get(job.label)
+            if queue is not None and job in queue:
+                queue.remove(job)
+                self._cancel_queued_job_locked(job)
+                return True
+        if job.result is None and not job.finished_event.is_set():
             job.cancel_event.set()
             job.status = "cancelling"
         try:
             async with asyncio.timeout(_convergence_timeout_seconds(self.config)):
                 await job.finished_event.wait()
-            return True
         except TimeoutError:
             return False
+        return True
 
     async def cancel(self, label: str, job_id: int | None = None) -> CommandOutcome:
         async with self.lock:
             if label not in self.sessions:
                 return CommandOutcome("error", result_text=f"Codex 会话不存在: {label}")
-            queue = self.queues.get(label, deque())
-            if job_id is not None:
-                for queued in list(queue):
-                    if queued.job_id == job_id:
-                        queue.remove(queued)
-                        self._cancel_queued_job_locked(queued)
-                        return CommandOutcome(
-                            "completed", result_text=f"已移除排队任务: {label} #{job_id}"
-                        )
-            job = self.running.get(label)
+            queued = next((job for job in self.queues.get(label, ()) if job.job_id == job_id), None)
+            job    = queued or self.running.get(label)
             if job_id is not None and (job is None or job.job_id != job_id):
                 return CommandOutcome("error", result_text=f"没有找到任务: {label} #{job_id}")
             if job is None:
                 return CommandOutcome("error", result_text=f"{label} 当前没有运行中的任务。")
 
-        settled = await self._cancel_runtime_job(job)
+        settled = await self._cancel_job(job)
+        if queued:
+            return CommandOutcome("completed", result_text=f"已移除排队任务: {label} #{job_id}")
         if settled:
             return CommandOutcome(
                 "completed", result_text=f"已取消 Codex 任务: {label} #{job.job_id}"
@@ -1222,7 +1102,7 @@ class CodexQueueManager:
             self.tombstones.add(label)
             queue = self.queues.get(label, deque())
             for queued_job in queue:
-                self._mark_job_cancelled(queued_job)
+                self._cancel_queued_job_locked(queued_job)
             queue.clear()
             worker = self.workers.get(label)
 
@@ -1268,17 +1148,17 @@ class CodexQueueManager:
             (self.output_dir, re.compile(rf"codex-{name}-job-\d+-.*")),
         )
         async with self.lock:
-            self._rewrite_state_with_backup()
+            AtomicJsonStore(self.sessions_path).write_with_backup(self._state())
             paths = [
-                (root, path)
+                path
                 for root, pattern in owned
                 if root.is_dir()
                 for path in root.iterdir()
                 if pattern.fullmatch(path.name)
             ]
-            for root, path in paths:
-                self._remove_owned_path(path, root)
-        left = [path.name for _root, path in paths if path.exists()]
+            for path in paths:
+                self._remove_path(path)
+        left = [path.name for path in paths if path.exists()]
         if left:
             raise OSError(f"Codex 会话 {label} 的这些文件删不掉: {left}")
 
@@ -1320,7 +1200,7 @@ class CodexQueueManager:
                 job.cancel_event.set()
             for queue in self.queues.values():
                 while queue:
-                    self._mark_job_cancelled(queue.popleft())
+                    self._cancel_queued_job_locked(queue.popleft())
         if tasks:
             _, pending = await asyncio.wait(
                 tasks, timeout=_convergence_timeout_seconds(self.config)

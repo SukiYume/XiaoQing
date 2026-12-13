@@ -53,11 +53,4 @@ def normalize_cwd(raw_cwd: str | None, config: CodexPluginConfig) -> Path:
 
     if not candidate.is_dir():
         raise CwdError(f"工作目录不存在: {candidate}")
-    try:
-        candidate = candidate.resolve(strict=True)
-    except OSError as exc:
-        raise CwdError("工作目录无法解析。") from exc
-    if not any(candidate.is_relative_to(root) for root in allowed_roots):
-        raise CwdError("工作目录在解析后越出允许范围。")
-
     return candidate

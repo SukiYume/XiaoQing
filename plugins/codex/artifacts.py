@@ -7,7 +7,8 @@ import re
 import stat
 import tempfile
 from collections import Counter, deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
@@ -26,6 +27,8 @@ MARKDOWN_IMAGE_RE         = re.compile(r"!\[[^\]]*\]\(([^)\n]+)\)")
 IMAGE_LINE_RE             = re.compile(r"(?im)^\s*(?:图片|image|img|artifact)\s*[:：]\s*(.+?)\s*$")
 COPY_CHUNK_BYTES          = 1024 * 1024
 MAX_REFERENCED_PATH_CHARS = 32_768
+# 扫描目录本身受限或出错的原因，不计入被丢弃的图片数
+_SCAN_REASONS = frozenset({"scan_error", "unsafe_scan_root", "scan_max_entries", "scan_max_depth"})
 
 
 @dataclass(frozen=True)
@@ -51,27 +54,12 @@ class ArtifactLimits:
 
 @dataclass
 class ArtifactCollectionResult:
-    """已归档图片和有界丢弃诊断；调用方必须显式读取 ``artifacts``。"""
+    """已归档图片和有界丢弃诊断。"""
 
     artifacts     : list[CodexImageArtifact] = field(default_factory=list)
     dropped_count : int = 0
     reasons       : dict[str, int] = field(default_factory=dict)
     scan_truncated: bool = False
-
-
-@dataclass(frozen=True)
-class _ScannedEntry:
-    path      : Path
-    info      : os.stat_result | None
-    is_symlink: bool
-
-
-@dataclass
-class _ArtifactScanResult:
-    paths          : list[Path] = field(default_factory=list)
-    dropped_reasons: Counter[str] = field(default_factory=Counter)
-    scan_reasons   : Counter[str] = field(default_factory=Counter)
-    truncated      : bool = False
 
 
 class _ArtifactRejected(Exception):
@@ -91,11 +79,7 @@ def _clean_path_text(value: str) -> str:
 
 
 def _is_within(path: Path, root: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-    except (OSError, ValueError):
-        return False
-    return True
+    return path.resolve().is_relative_to(root.resolve())
 
 
 def _path_key(path: Path) -> str:
@@ -110,10 +94,7 @@ def _same_identity(left: os.stat_result, right: os.stat_result) -> bool:
 
 def _candidate_paths(raw_value: str, *, cwd: Path, artifact_dir: Path) -> list[Path]:
     value = _clean_path_text(raw_value)
-    if not value:
-        return []
-    lowered = value.lower()
-    if lowered.startswith(("http://", "https://")):
+    if not value or value.lower().startswith(("http://", "https://")):
         return []
     file_uri_path = file_uri_to_path(value)
     if file_uri_path is not None:
@@ -126,156 +107,61 @@ def _candidate_paths(raw_value: str, *, cwd: Path, artifact_dir: Path) -> list[P
 
 
 def _resolve_image_path(raw_value: str, *, cwd: Path, artifact_dir: Path) -> Path | None:
-    allowed_roots = [cwd, artifact_dir]
     for candidate in _candidate_paths(raw_value, cwd=cwd, artifact_dir=artifact_dir):
         if candidate.suffix.lower() not in IMAGE_EXTENSIONS:
             continue
         try:
-            before = os.lstat(candidate)
-            if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
+            info = os.lstat(candidate)
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
                 continue
             resolved = candidate.resolve(strict=True)
-            after = os.lstat(candidate)
         except OSError:
             continue
-        if not _same_identity(before, after):
-            continue
-        if any(_is_within(resolved, root) for root in allowed_roots):
+        if _is_within(resolved, cwd) or _is_within(resolved, artifact_dir):
             return resolved
     return None
 
 
-def _referenced_image_values(text: str) -> Iterator[str]:
-    yield from (match.group(1) for match in MARKDOWN_IMAGE_RE.finditer(text or ""))
-    yield from (match.group(1) for match in IMAGE_LINE_RE.finditer(text or ""))
-
-
-def _scan_directory_entries(
-    directory: Path, *, remaining_entries: int
-) -> tuple[list[_ScannedEntry], bool]:
-    entries: list[_ScannedEntry] = []
-    truncated                    = False
-    with os.scandir(directory) as iterator:
-        for entry in iterator:
-            if len(entries) >= remaining_entries:
-                truncated = True
-                break
-            try:
-                entry_info = entry.stat(follow_symlinks=False)
-                is_symlink = entry.is_symlink() or stat.S_ISLNK(entry_info.st_mode)
-            except OSError:
-                entry_info = None
-                is_symlink = False
-            entries.append(_ScannedEntry(Path(entry.path), entry_info, is_symlink))
-    entries.sort(key=lambda item: item.path.name.casefold())
-    return entries, truncated
-
-
-def _scan_root_identity(
-    artifact_dir: Path, result: _ArtifactScanResult
-) -> tuple[int, int, int, int, int] | None:
-    try:
-        root_info = os.lstat(artifact_dir)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        result.truncated = True
-        result.scan_reasons["scan_error"] += 1
-        return None
-    if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
-        result.truncated = True
-        result.scan_reasons["unsafe_scan_root"] += 1
-        return None
-    return stat_identity(root_info)
-
-
-def _directory_identity_is_current(
-    directory: Path, expected_identity: tuple[int, int, int, int, int]
-) -> bool:
-    try:
-        current = os.lstat(directory)
-    except OSError:
-        return False
-    return (
-        not stat.S_ISLNK(current.st_mode)
-        and stat.S_ISDIR(current.st_mode)
-        and stat_identity(current) == expected_identity
-    )
-
-
-def _record_scanned_entry(
-    entry: _ScannedEntry,
-    *,
-    depth: int,
-    limits: ArtifactLimits,
-    directories: deque[tuple[Path, int, tuple[int, int, int, int, int]]],
-    result: _ArtifactScanResult,
-) -> None:
-    suffix_is_image = entry.path.suffix.lower() in IMAGE_EXTENSIONS
-    if entry.info is None:
-        if suffix_is_image:
-            result.dropped_reasons["metadata_error"] += 1
-        return
-    if entry.is_symlink:
-        if suffix_is_image:
-            result.dropped_reasons["symlink"] += 1
-        return
-    if stat.S_ISDIR(entry.info.st_mode):
-        if depth >= limits.scan_max_depth:
-            result.truncated = True
-            result.scan_reasons["scan_max_depth"] += 1
-        else:
-            directories.append((entry.path, depth + 1, stat_identity(entry.info)))
-        return
-    if not suffix_is_image:
-        return
-    if stat.S_ISREG(entry.info.st_mode):
-        result.paths.append(entry.path)
-    else:
-        result.dropped_reasons["not_regular_file"] += 1
-
-
-def _artifact_images(artifact_dir: Path, limits: ArtifactLimits) -> _ArtifactScanResult:
+def _artifact_images(
+    artifact_dir: Path, limits: ArtifactLimits, reasons: Counter[str]
+) -> list[Path]:
     """按条目数和深度预算扫描本任务目录，不跟随任何链接。"""
 
-    result        = _ArtifactScanResult()
-    root_identity = _scan_root_identity(artifact_dir, result)
-    if root_identity is None:
-        return result
+    if not artifact_dir.is_symlink() and not artifact_dir.exists():
+        return []
+    if artifact_dir.is_symlink() or not artifact_dir.is_dir():
+        reasons["unsafe_scan_root"] += 1
+        return []
 
-    directories: deque[tuple[Path, int, tuple[int, int, int, int, int]]] = deque(
-        [(artifact_dir, 0, root_identity)]
-    )
-    scanned_entries = 0
+    paths      : list[Path]              = []
+    directories: deque[tuple[Path, int]] = deque([(artifact_dir, 0)])
+    scanned                              = 0
     while directories:
-        directory, depth, expected_identity = directories.popleft()
-        if not _directory_identity_is_current(directory, expected_identity):
-            result.truncated = True
-            result.scan_reasons["scan_source_changed"] += 1
-            continue
+        directory, depth = directories.popleft()
         try:
-            entries, entry_truncated = _scan_directory_entries(
-                directory, remaining_entries=max(0, limits.scan_max_entries - scanned_entries)
-            )
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if scanned >= limits.scan_max_entries:
+                        reasons["scan_max_entries"] += 1
+                        return sorted(paths, key=lambda item: str(item).casefold())
+                    scanned += 1
+                    is_image = Path(entry.name).suffix.lower() in IMAGE_EXTENSIONS
+                    if entry.is_symlink():
+                        if is_image:
+                            reasons["symlink"] += 1
+                    elif entry.is_dir(follow_symlinks=False):
+                        if depth >= limits.scan_max_depth:
+                            reasons["scan_max_depth"] += 1
+                        else:
+                            directories.append((Path(entry.path), depth + 1))
+                    elif is_image:
+                        if entry.is_file(follow_symlinks=False):
+                            paths.append(Path(entry.path))
+                        else:
+                            reasons["not_regular_file"] += 1
         except OSError:
-            result.truncated = True
-            result.scan_reasons["scan_error"] += 1
-            continue
-        scanned_entries += len(entries)
-        if entry_truncated:
-            result.truncated = True
-            result.scan_reasons["scan_max_entries"] += 1
-
-        for entry in entries:
-            _record_scanned_entry(
-                entry, depth=depth, limits=limits, directories=directories, result=result
-            )
-
-        if entry_truncated:
-            break
-
-    result.paths.sort(key=lambda item: str(item).casefold())
-    return result
+            reasons["scan_error"] += 1
+    return sorted(paths, key=lambda item: str(item).casefold())
 
 
 def _safe_open_source(source_path: Path) -> tuple[int, os.stat_result]:
@@ -313,27 +199,6 @@ def _safe_open_source(source_path: Path) -> tuple[int, os.stat_result]:
     return source_fd, opened
 
 
-def _write_all(fd: int, data: bytes) -> None:
-    view = memoryview(data)
-    while view:
-        view = view[os.write(fd, view) :]
-
-
-def _verify_source_unchanged(source_fd: int, source_path: Path, initial: os.stat_result) -> None:
-    try:
-        after_fd   = os.fstat(source_fd)
-        after_path = os.lstat(source_path)
-    except OSError as exc:
-        raise _ArtifactRejected("source_changed") from exc
-    if (
-        after_fd.st_nlink != 1
-        or stat.S_ISLNK(after_path.st_mode)
-        or not _same_identity(initial, after_fd)
-        or not _same_identity(after_fd, after_path)
-    ):
-        raise _ArtifactRejected("source_changed")
-
-
 def _check_copy_budget(size: int, *, committed_bytes: int, limits: ArtifactLimits) -> None:
     if size > limits.max_single_bytes:
         raise _ArtifactRejected("single_bytes_limit")
@@ -341,51 +206,25 @@ def _check_copy_budget(size: int, *, committed_bytes: int, limits: ArtifactLimit
         raise _ArtifactRejected("total_bytes_limit")
 
 
-def _copy_source_bytes(
-    source_fd: int, temp_fd: int, *, committed_bytes: int, limits: ArtifactLimits
-) -> int:
-    copied_bytes = 0
-    while True:
-        chunk = os.read(source_fd, COPY_CHUNK_BYTES)
-        if not chunk:
-            return copied_bytes
-        copied_bytes += len(chunk)
-        _check_copy_budget(copied_bytes, committed_bytes=committed_bytes, limits=limits)
-        _write_all(temp_fd, chunk)
-
-
-def _close_fd(fd: int | None) -> None:
-    if fd is None:
-        return
-    try:
-        os.close(fd)
-    except OSError:
-        pass
-
-
 def _copy_validated_image(
     source_path: Path, destination: Path, *, limits: ArtifactLimits, committed_bytes: int
 ) -> int:
     """复制并校验一张图片，返回字节数；不合格时抛出 ``_ArtifactRejected``。"""
 
-    source_fd: int | None  = None
+    source_fd, initial = _safe_open_source(source_path)
     temp_fd  : int | None  = None
     temp_path: Path | None = None
     try:
-        source_fd, initial = _safe_open_source(source_path)
         _check_copy_budget(initial.st_size, committed_bytes=committed_bytes, limits=limits)
-
         temp_fd, raw_temp_path = tempfile.mkstemp(
             prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
         )
         temp_path    = Path(raw_temp_path)
-        copied_bytes = _copy_source_bytes(
-            source_fd, temp_fd, committed_bytes=committed_bytes, limits=limits
-        )
-
-        _verify_source_unchanged(source_fd, source_path, initial)
-        if copied_bytes != initial.st_size:
-            raise _ArtifactRejected("source_changed")
+        copied_bytes = 0
+        while chunk := os.read(source_fd, COPY_CHUNK_BYTES):
+            copied_bytes += len(chunk)
+            _check_copy_budget(copied_bytes, committed_bytes=committed_bytes, limits=limits)
+            os.write(temp_fd, chunk)
         try:
             validate_image_fd(
                 temp_fd,
@@ -403,77 +242,20 @@ def _copy_validated_image(
                 else exc.reason
             )
             raise _ArtifactRejected(reason) from exc
-        os.fsync(temp_fd)
-
         os.close(temp_fd)
         temp_fd = None
-        os.close(source_fd)
-        source_fd = None
         os.replace(temp_path, destination)
         temp_path = None
         return copied_bytes
     except OSError as exc:
         raise _ArtifactRejected("copy_error") from exc
     finally:
-        _close_fd(temp_fd)
-        _close_fd(source_fd)
+        os.close(source_fd)
+        if temp_fd is not None:
+            os.close(temp_fd)
         if temp_path is not None:
-            try:
+            with suppress(OSError):
                 temp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-
-
-def _prepare_archive_directory(session_dir: Path, images_dir: Path) -> tuple[Path, Path]:
-    """确认图片归档目录是会话目录内的真实目录，而不是链接跳板。"""
-
-    try:
-        session_root = session_dir.resolve(strict=True)
-        images_dir.mkdir(parents=True, exist_ok=True)
-        archive_info = os.lstat(images_dir)
-        if stat.S_ISLNK(archive_info.st_mode) or not stat.S_ISDIR(archive_info.st_mode):
-            raise ValueError("Codex image archive must be a regular directory")
-        archive_dir = images_dir.resolve(strict=True)
-    except OSError as exc:
-        raise ValueError("Codex image archive could not be prepared") from exc
-    if not archive_dir.is_relative_to(session_root):
-        raise ValueError("Codex image archive must stay inside the session directory")
-    return session_root, archive_dir
-
-
-def _discover_candidates(
-    final_text: str,
-    referenced_paths: Sequence[str],
-    *,
-    cwd: Path,
-    artifact_dir: Path,
-    limits: ArtifactLimits,
-) -> tuple[list[tuple[Path, str, str]], Counter[str], int, bool]:
-    candidates: list[tuple[Path, str, str]] = []
-    seen      : set[str]                    = set()
-    reasons   : Counter[str]                = Counter()
-
-    for raw_value in chain(referenced_paths, _referenced_image_values(final_text)):
-        resolved = _resolve_image_path(raw_value, cwd=cwd, artifact_dir=artifact_dir)
-        if resolved is None:
-            continue
-        key = _path_key(resolved)
-        if key in seen:
-            continue
-        seen.add(key)
-        candidates.append((resolved, "reference", _clean_path_text(raw_value)))
-
-    scan_result = _artifact_images(artifact_dir, limits)
-    reasons.update(scan_result.dropped_reasons)
-    reasons.update(scan_result.scan_reasons)
-    for path in scan_result.paths:
-        key = _path_key(path)
-        if key in seen:
-            continue
-        seen.add(key)
-        candidates.append((path, "artifact", str(path)))
-    dropped_count = sum(scan_result.dropped_reasons.values())
-    return candidates, reasons, dropped_count, scan_result.truncated
 
 
 def collect_image_artifacts(
@@ -483,47 +265,57 @@ def collect_image_artifacts(
     cwd: Path,
     artifact_dir: Path,
     session_dir: Path,
-    images_dir: Path,
     job_id: int,
     limits: ArtifactLimits,
 ) -> ArtifactCollectionResult:
-    """收集显式引用或本任务目录中的图片，并复制到会话归档。"""
+    """收集显式引用或本任务目录中的图片，复制到会话的 ``images`` 归档目录。"""
 
-    session_root, archive_dir = _prepare_archive_directory(session_dir, images_dir)
-    candidates, reason_counts, dropped_count, scan_truncated = _discover_candidates(
-        final_text, referenced_paths, cwd=cwd, artifact_dir=artifact_dir, limits=limits
+    archive_dir = session_dir / "images"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    reasons: Counter[str] = Counter()
+
+    # 候选：(路径, 来源, 原始写法)；文字里的引用在前，目录里扫到的在后，同一文件只取一次
+    candidates: list[tuple[Path, str, str]] = []
+    seen      : set[str]                    = set()
+    text_values                             = (
+        match.group(1)
+        for pattern in (MARKDOWN_IMAGE_RE, IMAGE_LINE_RE)
+        for match in pattern.finditer(final_text)
     )
+    for raw_value in chain(referenced_paths, text_values):
+        resolved = _resolve_image_path(raw_value, cwd=cwd, artifact_dir=artifact_dir)
+        if resolved is not None and _path_key(resolved) not in seen:
+            seen.add(_path_key(resolved))
+            candidates.append((resolved, "reference", _clean_path_text(raw_value)))
+    for path in _artifact_images(artifact_dir, limits, reasons):
+        if _path_key(path) not in seen:
+            seen.add(_path_key(path))
+            candidates.append((path, "artifact", str(path)))
 
     artifacts: list[CodexImageArtifact] = []
     committed_bytes                     = 0
     for source_path, source, original_path in candidates:
         if len(artifacts) >= limits.max_artifacts:
-            dropped_count += 1
-            reason_counts["artifact_count_limit"] += 1
+            reasons["artifact_count_limit"] += 1
             continue
 
         allowed_roots = [artifact_dir] if source == "artifact" else [cwd, artifact_dir]
         if not any(_is_within(source_path, root) for root in allowed_roots):
-            dropped_count += 1
-            reason_counts["unsafe_source_path"] += 1
+            reasons["unsafe_source_path"] += 1
             continue
 
-        artifact_index = len(artifacts) + 1
-        suffix         = source_path.suffix.lower()
-        destination    = archive_dir / f"job-{job_id:04d}-{artifact_index:02d}{suffix}"
+        name        = f"job-{job_id:04d}-{len(artifacts) + 1:02d}{source_path.suffix.lower()}"
+        destination = archive_dir / name
         try:
             committed_bytes += _copy_validated_image(
                 source_path, destination, limits=limits, committed_bytes=committed_bytes
             )
         except _ArtifactRejected as exc:
-            dropped_count += 1
-            reason_counts[exc.reason] += 1
+            reasons[exc.reason] += 1
             continue
-
-        relative_path = destination.relative_to(session_root).as_posix()
         artifacts.append(
             CodexImageArtifact(
-                path          = relative_path,
+                path          = f"images/{name}",
                 absolute_path = str(destination.resolve()),
                 source        = source,
                 original_path = original_path,
@@ -531,8 +323,10 @@ def collect_image_artifacts(
         )
 
     return ArtifactCollectionResult(
-        artifacts      = artifacts,
-        dropped_count  = dropped_count,
-        reasons        = dict(sorted(reason_counts.items())),
-        scan_truncated = scan_truncated,
+        artifacts     = artifacts,
+        dropped_count = sum(
+            count for reason, count in reasons.items() if reason not in _SCAN_REASONS
+        ),
+        reasons        = dict(sorted(reasons.items())),
+        scan_truncated = any(reason in _SCAN_REASONS for reason in reasons),
     )

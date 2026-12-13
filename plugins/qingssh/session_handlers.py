@@ -44,7 +44,6 @@ from .path_resolver import (
     build_command,
     extract_cwd_from_output,
     is_cd_command,
-    resolve_remote_path,
     strip_cwd_markers,
 )
 from .ssh_manager import SSHManager, get_manager
@@ -587,10 +586,9 @@ async def _run_background_command(
 ) -> None:
     """核验会话代次后执行命令、投影输出，并用 CAS 提交最终状态。"""
 
-    cd_output_tail               = ""
-    relay: SSHOutputRelay | None = None
-    relay_finished               = False
-    resolved_cwd: str | None     = None
+    cd_output_tail                      = ""
+    relay       : SSHOutputRelay | None = None
+    resolved_cwd: str | None            = None
 
     async def send_text(content: str) -> None:
         if not await _update_owned_job(update_session, server_name, job_id):
@@ -639,8 +637,7 @@ async def _run_background_command(
             if is_cd:
                 resolved_cwd = extract_cwd_from_output(cd_output_tail)
 
-        summary        = await relay.finish(result_msg)
-        relay_finished = True
+        summary = await relay.finish(result_msg)
         log.log(
             logging.WARNING if summary.delivery_errors else logging.INFO,
             LogEvent(
@@ -665,13 +662,12 @@ async def _run_background_command(
                 await relay.finish(
                     public_error_message(manager.context, exc, component="qingssh.command")
                 )
-                relay_finished = True
             except Exception as finalize_exc:
                 log.error(LogEvent("projection.finalize_failed", job_id=job_id, error=finalize_exc))
     finally:
 
         async def settle() -> None:
-            if relay is not None and not relay_finished:
+            if relay is not None:
                 try:
                     await relay.abort()
                 except Exception as exc:
@@ -744,7 +740,7 @@ async def _handle_showimg_command(
     errors          : list[str]                   = []
     try:
         for global_index, filename in enumerate(page_files, page_start + 1):
-            remote_path = resolve_remote_path(filename, remote_dir)
+            remote_path = posixpath.join(remote_dir, filename)
             local_path  = images_dir / f"{uuid.uuid4().hex}{Path(filename).suffix}"
             local_paths.append(local_path)
             success, message = await manager.download_file(

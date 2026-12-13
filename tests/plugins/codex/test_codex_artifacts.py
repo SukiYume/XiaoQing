@@ -1,11 +1,6 @@
 from __future__ import annotations
 
-import asyncio
-import json
 import os
-import sys
-import tempfile
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,16 +12,6 @@ from plugins.codex.artifacts import (
     ArtifactLimits,
     collect_image_artifacts,
 )
-from plugins.codex.config import CodexPluginConfig, load_plugin_config
-from plugins.codex.manager import RuntimeJob
-from plugins.codex.runner import (
-    CodexRunner,
-    OutputBudgetExceeded,
-    _capture_final_output,
-    _StderrAccumulator,
-)
-from tests.helpers.asyncio_tools import run_with_subprocess_loop
-from tests.helpers.codex_test_support import codex_context
 
 
 def _save_png(path: Path, *, size: tuple[int, int] = (8, 8), color: str = "red") -> None:
@@ -57,14 +42,13 @@ def _collect(
     final_text: str                   = "",
     referenced_paths: tuple[str, ...] = (),
 ) -> ArtifactCollectionResult:
-    cwd, session_dir, artifact_dir, images_dir = _paths(base)
+    cwd, session_dir, artifact_dir, _ = _paths(base)
     return collect_image_artifacts(
         final_text,
         referenced_paths = referenced_paths,
         cwd              = cwd,
         artifact_dir     = artifact_dir,
         session_dir      = session_dir,
-        images_dir       = images_dir,
         job_id           = 1,
         limits           = limits,
     )
@@ -216,218 +200,16 @@ def test_rejects_hardlinks(tmp_path):
     assert hardlink_result.reasons["hardlink"] == 1
 
 
-def test_copy_failure_and_source_identity_failure_clean_random_temp_files(tmp_path, monkeypatch):
-    replace_base = tmp_path / "replace"
-    _, _, replace_artifacts, replace_images = _paths(replace_base)
-    _save_png(replace_artifacts / "image.png")
+def test_copy_failure_cleans_temp_files(tmp_path, monkeypatch):
+    _, _, artifacts, images = _paths(tmp_path)
+    _save_png(artifacts / "image.png")
 
     def fail_replace(_source: Path, _destination: Path) -> None:
         raise OSError("injected replace failure")
 
     monkeypatch.setattr(artifact_module.os, "replace", fail_replace)
-    replace_result = _collect(replace_base)
+    result = _collect(tmp_path)
 
-    assert len(replace_result.artifacts) == 0
-    assert replace_result.reasons["copy_error"] == 1
-    assert not list(replace_images.glob(".*.tmp"))
-
-    monkeypatch.undo()
-    identity_base = tmp_path / "identity"
-    _, _, identity_artifacts, identity_images = _paths(identity_base)
-    _save_png(identity_artifacts / "image.png")
-
-    # 复制过程中源文件从路径上消失（在 OS 层让复制开始后对它的 lstat 失败）。
-    real_lstat   = os.lstat
-    real_mkstemp = tempfile.mkstemp
-    copying      = False
-
-    def start_copy(*args, **kwargs):
-        nonlocal copying
-        copying = True
-        return real_mkstemp(*args, **kwargs)
-
-    def vanished_source(path, *args, **kwargs):
-        if copying and Path(path).name == "image.png":
-            raise FileNotFoundError(path)
-        return real_lstat(path, *args, **kwargs)
-
-    monkeypatch.setattr(tempfile, "mkstemp", start_copy)
-    monkeypatch.setattr(os, "lstat", vanished_source)
-    identity_result = _collect(identity_base)
-
-    assert len(identity_result.artifacts) == 0
-    assert identity_result.reasons["source_changed"] == 1
-    assert not list(identity_images.glob(".*.tmp"))
-
-
-def test_archive_directory_must_stay_inside_session(tmp_path):
-    cwd, session_dir, artifact_dir, _ = _paths(tmp_path)
-    _save_png(artifact_dir / "image.png")
-
-    with pytest.raises(ValueError, match="inside the session"):
-        collect_image_artifacts(
-            "",
-            cwd          = cwd,
-            artifact_dir = artifact_dir,
-            session_dir  = session_dir,
-            images_dir   = tmp_path / "outside-images",
-            job_id       = 1,
-            limits       = ArtifactLimits(),
-        )
-
-
-@pytest.fixture
-def codex_config(tmp_path: Path) -> CodexPluginConfig:
-    context = codex_context(
-        tmp_path,
-        max_stdout_bytes       = 65_536,
-        max_stderr_bytes       = 65_536,
-        max_json_line_bytes    = 16_384,
-        max_final_output_bytes = 65_536,
-        max_image_artifacts    = 2,
-    )
-    return load_plugin_config(context.get_settings_snapshot(), data_dir=context.data_dir)
-
-
-def _job(label: str = "budget-test", job_id: int = 1) -> RuntimeJob:
-    return RuntimeJob(job_id, label, "", user_id=None, group_id=None, context=None)  # type: ignore[arg-type]
-
-
-def _launch_script_instead_of_codex(monkeypatch: pytest.MonkeyPatch, script: str):
-    """只替换 Codex 程序；系统回收工具按真实路径运行。"""
-    real_spawn = asyncio.create_subprocess_exec
-    launched   = []
-
-    async def spawn(*args, **kwargs):
-        if args and args[0] == "taskkill":
-            return await real_spawn(*args, **kwargs)
-        process = await real_spawn(sys.executable, "-u", "-c", script, **kwargs)
-        launched.append(process)
-        return process
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
-    return launched
-
-
-def test_stderr_budget_is_a_hard_limit(codex_config: CodexPluginConfig):
-    accumulator = _StderrAccumulator(codex_config.max_stderr_bytes)
-    accumulator.feed(b"e" * codex_config.max_stderr_bytes)
-
-    with pytest.raises(OutputBudgetExceeded, match="stderr exceeded"):
-        accumulator.feed(b"!")
-
-
-def test_oversized_final_file_is_read_and_archived_with_a_hard_bound(
-    tmp_path, codex_config: CodexPluginConfig
-):
-    output_dir = tmp_path / "outputs"
-    output_dir.mkdir()
-    raw_output = output_dir / "raw.txt"
-    raw_output.write_bytes(b"a" * (codex_config.max_final_output_bytes + 4096))
-
-    capture = _capture_final_output(
-        raw_output,
-        output_dir = output_dir,
-        job        = _job("bounded", 7),
-        config     = codex_config,
-    )
-
-    assert capture.limited is True
-    assert capture.archive_path is not None
-    archive = Path(capture.archive_path)
-    assert archive.parent == output_dir.resolve()
-    assert archive.stat().st_size <= codex_config.max_final_output_bytes
-    assert not raw_output.exists()
-    assert "bytes omitted" in archive.read_text(encoding="utf-8")
-
-
-def test_delivery_preview_limit_preserves_the_complete_bounded_file(
-    tmp_path, codex_config: CodexPluginConfig
-):
-    output_dir = tmp_path / "outputs"
-    output_dir.mkdir()
-    raw_output = output_dir / "raw.txt"
-    original   = "q" * (codex_config.max_delivery_text_chars + 100)
-    raw_output.write_text(original, encoding="utf-8")
-
-    capture = _capture_final_output(
-        raw_output,
-        output_dir = output_dir,
-        job        = _job("qq", 8),
-        config     = codex_config,
-    )
-
-    assert capture.limited is True
-    assert capture.archive_path is not None
-    assert Path(capture.archive_path).read_text(encoding="utf-8") == original
-    assert len(capture.text) <= codex_config.max_delivery_text_chars
-    assert str(output_dir.resolve()) not in capture.text
-    assert Path(capture.archive_path).name in capture.text
-    assert not raw_output.exists()
-
-
-def test_runner_streams_real_subprocess_events(
-    tmp_path, codex_config: CodexPluginConfig, monkeypatch
-):
-    events = [
-        {"type": "thread.started", "thread_id": "thread-real"},
-        {"type": "item.completed", "item": {"type": "agent_message", "text": "not final"}},
-        {
-            "type": "item.completed",
-            "item": {"type": "agent_message", "text": "real final", "image": "C:/tmp/real.png"},
-        },
-        {"type": "turn.completed", "usage": {"input_tokens": 21, "output_tokens": 34}},
-    ]
-    encoded_events = json.dumps(events, separators=(",", ":"))
-    script = (
-        "import json,sys\n"
-        "sys.stdin.buffer.read()\n"
-        f"events=json.loads({encoded_events!r})\n"
-        "for event in events:\n"
-        " print(json.dumps(event,separators=(',',':')),flush=True)\n"
-    )
-    runner = CodexRunner(codex_config, tmp_path / "outputs")
-    _launch_script_instead_of_codex(monkeypatch, script)
-
-    async def exercise_runner():
-        result = await asyncio.wait_for(
-            runner.run(cwd=tmp_path, prompt="stream events", thread_id=None, job=_job()), 10
-        )
-        assert result.exit_code == 0 and not result.output_limited
-        assert result.thread_id == "thread-real" and result.final_text == "real final"
-        assert result.usage == {"input_tokens": 21, "output_tokens": 34}
-        assert result.image_paths == ["C:/tmp/real.png"]
-
-    run_with_subprocess_loop(exercise_runner)
-
-
-@pytest.mark.parametrize("reason", ["stdout", "timeout", "cancel"])
-def test_runner_reaps_real_subprocess_when_stopped(tmp_path, codex_config, monkeypatch, reason):
-    script = "import sys,time\nsys.stdin.buffer.read()\n"
-    if reason == "stdout":
-        script += "sys.stdout.buffer.write((b'x'*1023+b'\\n')*80)\nsys.stdout.flush()\n"
-    script += "time.sleep(30)\n"
-    launched = _launch_script_instead_of_codex(monkeypatch, script)
-    config = replace(codex_config, job_timeout_seconds=0.2) if reason == "timeout" else codex_config
-    output_dir = tmp_path / "outputs"
-    runner     = CodexRunner(config, output_dir)
-
-    async def exercise():
-        job = _job()
-        task = asyncio.create_task(runner.run(cwd=tmp_path, prompt="test", thread_id=None, job=job))
-        async with asyncio.timeout(10):
-            if reason == "cancel":
-                while not launched and not task.done():
-                    await asyncio.sleep(0.01)
-                job.cancel_event.set()
-            result = await task
-        assert len(launched) == 1 and launched[0].returncode is not None
-        assert not list(output_dir.glob("codex-last-*.txt"))
-        if reason == "stdout":
-            assert result.output_limited and "stdout exceeded" in result.final_text
-        elif reason == "timeout":
-            assert result.timed_out
-        else:
-            assert result.cancelled
-
-    run_with_subprocess_loop(exercise)
+    assert len(result.artifacts) == 0
+    assert result.reasons["copy_error"] == 1
+    assert not list(images.glob(".*.tmp"))

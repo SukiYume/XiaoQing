@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from core.shared.lifecycle import await_owned, to_thread_owned
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters, head_tail_preview
+from core.shared.windows_job import WindowsJob
 
 from .artifacts import IMAGE_EXTENSIONS, MAX_REFERENCED_PATH_CHARS
 from .config import MAX_INT64, CodexPluginConfig
@@ -32,6 +34,9 @@ MAX_THREAD_ID_CHARS = 512
 # 排错用的输出尾部：内存里留多少字节，交出去多少字符
 _TAIL_BYTES = 8 * 1024
 _TAIL_CHARS = 1600
+# 杀掉进程树后等待父进程退出的上限，父进程退出后继续读管道尾部的上限（秒）
+_STOP_TIMEOUT_SECONDS = 5
+_PIPE_DRAIN_SECONDS   = 5
 
 
 @dataclass
@@ -48,15 +53,12 @@ class CodexRunResult:
     usage         : dict[str, int] = field(default_factory=dict)
 
 
-@dataclass(frozen=True)
-class ProcessTreeTerminationResult:
-    tree_confirmed: bool
-    parent_reaped : bool
-    forced        : bool = False
-
-
 class OutputBudgetExceeded(RuntimeError):
     """子进程输出流或结果文件超过预算时使用的内部异常。"""
+
+
+class _JobCancelled(Exception):
+    """任务被取消，用来结束读写协程组。"""
 
 
 def _extract_image_paths(value: Any, *, max_items: int = 100, _depth: int = 0) -> list[str]:
@@ -241,36 +243,34 @@ async def _remove_output_path_with_retry(path: Path) -> None:
     log.error(LogEvent("output_remove.failed", file=path.name, error=error))
 
 
-def _remove_partial_archive(path: Path) -> None:
-    """尽力回滚从未发布到结果中的半成品归档。"""
-
-    try:
-        path.unlink(missing_ok=True)
-    except OSError as exc:
-        log.error(LogEvent("archive_rollback.failed", file=path.name, error=exc))
-
-
 async def _read_stream(
-    stream: asyncio.StreamReader, accumulator: _StdoutEventAccumulator | _StderrAccumulator
+    stream: asyncio.StreamReader,
+    feed: Callable[[bytes], None],
+    finish: Callable[[], None] = lambda: None,
 ) -> None:
     while chunk := await stream.read(64 * 1024):
-        accumulator.feed(chunk)
-    if isinstance(accumulator, _StdoutEventAccumulator):
-        accumulator.finish()
+        feed(chunk)
+    finish()
 
 
 async def _write_process_stdin(
     writer: asyncio.StreamWriter, payload: bytes, cancel_event: asyncio.Event
 ) -> None:
     try:
-        if cancel_event.is_set():
-            return
-        writer.write(payload)
-        await writer.drain()
+        if not cancel_event.is_set():
+            writer.write(payload)
+            await writer.drain()
+    except ConnectionError:
+        pass
     finally:
         writer.close()
         with suppress(ConnectionError, RuntimeError):
             await writer.wait_closed()
+
+
+async def _raise_when_cancelled(cancel_event: asyncio.Event) -> None:
+    await cancel_event.wait()
+    raise _JobCancelled
 
 
 async def _monitor_output_file(path: Path, max_bytes: int) -> None:
@@ -346,36 +346,32 @@ def _capture_final_output(
         return _FinalOutputCapture(text=decoded)
 
     destination = _archive_destination(output_dir, job)
-    try:
-        if exceeds_disk_budget:
-            archive_payload = decoded.encode("utf-8", errors="replace")
-            if len(archive_payload) > config.max_final_output_bytes:
-                archive_payload = (
-                    archive_payload[: config.max_final_output_bytes]
-                    .decode("utf-8", errors="ignore")
-                    .encode("utf-8")
-                )
-            destination.write_bytes(archive_payload)
-            path.unlink(missing_ok=True)
-            reason = (
-                f"final output was {observed_size} bytes; archived a bounded "
-                f"{len(archive_payload)}-byte head/tail capture"
+    if exceeds_disk_budget:
+        archive_payload = decoded.encode("utf-8", errors="replace")
+        if len(archive_payload) > config.max_final_output_bytes:
+            archive_payload = (
+                archive_payload[: config.max_final_output_bytes]
+                .decode("utf-8", errors="ignore")
+                .encode("utf-8")
             )
-        else:
-            os.replace(path, destination)
-            reason = (
-                "final output exceeded the delivery preview limit of "
-                f"{config.max_delivery_text_chars} characters"
-            )
-        return _FinalOutputCapture(
-            text         = _archived_output_text(decoded, destination, config),
-            archive_path = str(destination.resolve()),
-            limited      = True,
-            reason       = reason,
+        destination.write_bytes(archive_payload)
+        path.unlink(missing_ok=True)
+        reason = (
+            f"final output was {observed_size} bytes; archived a bounded "
+            f"{len(archive_payload)}-byte head/tail capture"
         )
-    except BaseException:
-        _remove_partial_archive(destination)
-        raise
+    else:
+        os.replace(path, destination)
+        reason = (
+            "final output exceeded the delivery preview limit of "
+            f"{config.max_delivery_text_chars} characters"
+        )
+    return _FinalOutputCapture(
+        text         = _archived_output_text(decoded, destination, config),
+        archive_path = str(destination.resolve()),
+        limited      = True,
+        reason       = reason,
+    )
 
 
 def _archive_large_message(
@@ -392,149 +388,39 @@ def _archive_large_message(
         return _FinalOutputCapture(text=text)
 
     destination = _archive_destination(output_dir, job)
-    try:
-        destination.write_bytes(limited_bytes)
-        return _FinalOutputCapture(
-            text         = _archived_output_text(bounded_text, destination, config),
-            archive_path = str(destination.resolve()),
-            limited      = True,
-            reason       = "agent message exceeded a configured output budget",
-        )
-    except BaseException:
-        _remove_partial_archive(destination)
-        raise
+    destination.write_bytes(limited_bytes)
+    return _FinalOutputCapture(
+        text         = _archived_output_text(bounded_text, destination, config),
+        archive_path = str(destination.resolve()),
+        limited      = True,
+        reason       = "agent message exceeded a configured output budget",
+    )
 
 
-def _signal_process_group(process_group_id: int, group_signal: int) -> None:
-    kill_group = getattr(os, "killpg", None)
-    if not callable(kill_group):
-        raise OSError("process-group signals are unavailable on this platform")
-    kill_group(process_group_id, group_signal)
+def _final_output(
+    path: Path, message: str, *, output_dir: Path, job: RuntimeJob, config: CodexPluginConfig
+) -> _FinalOutputCapture:
+    """最终文字取自 ``-o`` 文件；没有时用事件流里最后一条 agent 消息。"""
 
-
-def _process_group_exists(process_group_id: int) -> bool:
-    try:
-        _signal_process_group(process_group_id, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-async def _wait_for_parent(process: asyncio.subprocess.Process, timeout_seconds: float) -> bool:
-    if process.returncode is not None:
-        return True
-    try:
-        await asyncio.wait_for(process.wait(), timeout=max(0.01, timeout_seconds))
-    except (TimeoutError, OSError, RuntimeError):
-        return process.returncode is not None
-    return True
-
-
-async def terminate_process_tree(
-    process: asyncio.subprocess.Process,
-    *,
-    term_grace_seconds: float     = 5,
-    kill_timeout_seconds: float   = 5,
-    helper_timeout_seconds: float = 10,
-) -> ProcessTreeTerminationResult:
-    """按平台终止整棵进程树，分别记录树退出确认与父进程回收。"""
-    if sys.platform != "win32":
-        denied = False
-        forced = False
-        loop   = asyncio.get_running_loop()
-        for sig, delay in (
-            (signal.SIGTERM, term_grace_seconds),
-            (getattr(signal, "SIGKILL", 9), kill_timeout_seconds),
-        ):
-            if sig != signal.SIGTERM:
-                if not _process_group_exists(process.pid):
-                    break
-                forced = True
-            try:
-                _signal_process_group(process.pid, sig)
-            except ProcessLookupError:
-                break
-            except PermissionError:
-                denied = True
-                break
-            deadline = loop.time() + max(0, delay)
-            while _process_group_exists(process.pid) and loop.time() < deadline:
-                await asyncio.sleep(0.05)
-        parent = await _wait_for_parent(process, kill_timeout_seconds)
-        return ProcessTreeTerminationResult(
-            not denied and not _process_group_exists(process.pid), parent, forced
-        )
-
-    helper = None
-    code   = None
-    try:
-        async with asyncio.timeout(max(0.01, helper_timeout_seconds)):
-            helper = await asyncio.create_subprocess_exec(
-                "taskkill",
-                "/PID",
-                str(process.pid),
-                "/T",
-                "/F",
-                stdout = asyncio.subprocess.DEVNULL,
-                stderr = asyncio.subprocess.DEVNULL,
-            )
-            code = await helper.wait()
-    except (TimeoutError, OSError, RuntimeError):
-        pass
-    finally:
-        if helper is not None and code is None and helper.returncode is None:
-            with suppress(OSError, RuntimeError):
-                helper.kill()
-            await _wait_for_parent(helper, kill_timeout_seconds)
-    parent = await _wait_for_parent(process, kill_timeout_seconds)
-    forced = not parent
-    if forced:
-        with suppress(OSError, RuntimeError):
-            process.kill()
-        parent = await _wait_for_parent(process, kill_timeout_seconds)
-    # taskkill 返回 128 时，只有父进程已自行退出才可确认清理。
-    confirmed = code == 0 or (code == 128 and parent and not forced)
-    return ProcessTreeTerminationResult(confirmed, parent, forced)
-
-
-async def _drain_process_after_termination(process: asyncio.subprocess.Process) -> None:
-    """关闭管道并有界等待；停止后的剩余字节直接丢弃，收尾也受内存上限约束。"""
-    if process.stdin is not None:
-        with suppress(OSError, RuntimeError):
-            process.stdin.close()
-    transport = getattr(process, "_transport", None)
-    if transport is not None:
-        for descriptor in (0, 1, 2):
-            with suppress(AttributeError, OSError, RuntimeError):
-                pipe = transport.get_pipe_transport(descriptor)
-                if pipe is not None:
-                    pipe.close()
-    await _wait_for_parent(process, 5)
-
-
-async def _terminate_and_drain_process(
-    process: asyncio.subprocess.Process,
-) -> ProcessTreeTerminationResult:
-    try:
-        result = await terminate_process_tree(process)
-    except Exception:
-        with suppress(OSError, RuntimeError):
-            process.kill()
-        result = ProcessTreeTerminationResult(False, await _wait_for_parent(process, 5), True)
-    finally:
-        await _drain_process_after_termination(process)
-    if not result.tree_confirmed or not result.parent_reaped:
-        log.error(
-            LogEvent(
-                "process_tree.unconfirmed",
-                pid            = process.pid,
-                tree_confirmed = result.tree_confirmed,
-                parent_reaped  = result.parent_reaped,
-            )
-        )
+    result = _capture_final_output(path, output_dir=output_dir, job=job, config=config)
+    if not result.text and message:
+        result = _archive_large_message(message, output_dir=output_dir, job=job, config=config)
     return result
+
+
+async def _stop_process_tree(process: asyncio.subprocess.Process, job: WindowsJob | None) -> None:
+    """杀掉整棵进程树，读完管道里剩下的内容，再等父进程退出。已经退出的树重复调用也无妨。"""
+
+    if job is not None:
+        job.close()
+    elif sys.platform == "win32":
+        with suppress(OSError):
+            process.kill()
+    else:
+        with suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+    with suppress(TimeoutError):
+        await asyncio.wait_for(process.communicate(), _STOP_TIMEOUT_SECONDS)
 
 
 async def _run_streaming_io(
@@ -544,56 +430,43 @@ async def _run_streaming_io(
     cancel_event: asyncio.Event,
     config: CodexPluginConfig,
 ) -> tuple[_StdoutEventAccumulator, _StderrAccumulator, _StreamIoOutcome]:
-    """同时读取两条管道，直到进程退出、工作取消或任一输出达到上限。"""
-    if process.stdin is None or process.stdout is None or process.stderr is None:
-        raise RuntimeError("streaming Codex process is missing a configured pipe")
+    """写入提示词并读两条管道，直到进程退出、取消、超时或任一输出达到上限。"""
+
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
     stdout  = _StdoutEventAccumulator(config)
     stderr  = _StderrAccumulator(config.max_stderr_bytes)
-    writer  = asyncio.create_task(_write_process_stdin(process.stdin, prompt_payload, cancel_event))
-    parent  = asyncio.create_task(process.wait())
-    monitor = asyncio.create_task(_monitor_output_file(output_path, config.max_final_output_bytes))
-    readers = [
-        asyncio.create_task(_read_stream(process.stdout, stdout)),
-        asyncio.create_task(_read_stream(process.stderr, stderr)),
-    ]
-    cancel                        = asyncio.create_task(cancel_event.wait())
-    tasks: set[asyncio.Task[Any]] = {writer, parent, monitor, cancel, *readers}
-    pending                       = tasks.copy()
-    deadline                      = asyncio.get_running_loop().time() + config.job_timeout_seconds
-    outcome                       = _StreamIoOutcome()
+    outcome = _StreamIoOutcome()
     try:
-        while pending:
-            done, pending = await asyncio.wait(
-                pending,
-                timeout     = max(0, deadline - asyncio.get_running_loop().time()),
-                return_when = asyncio.FIRST_COMPLETED,
-            )
-            if not done:
-                outcome = _StreamIoOutcome(timed_out=True)
-                break
-            for task in done:
-                if task is writer:
-                    with suppress(BrokenPipeError, ConnectionError):
-                        task.result()
-                else:
-                    task.result()
-            if cancel in done:
+        async with asyncio.timeout(config.job_timeout_seconds):
+            try:
+                async with asyncio.TaskGroup() as group:
+                    group.create_task(
+                        _write_process_stdin(process.stdin, prompt_payload, cancel_event)
+                    )
+                    watchers = [
+                        group.create_task(
+                            _monitor_output_file(output_path, config.max_final_output_bytes)
+                        ),
+                        group.create_task(_raise_when_cancelled(cancel_event)),
+                    ]
+                    readers = [
+                        group.create_task(_read_stream(process.stdout, stdout.feed, stdout.finish)),
+                        group.create_task(_read_stream(process.stderr, stderr.feed)),
+                    ]
+                    await process.wait()
+                    # 父进程退出后仍读完管道尾部；继承管道的子进程最多再占用五秒。
+                    _, lingering = await asyncio.wait(readers, timeout=_PIPE_DRAIN_SECONDS)
+                    for task in (*watchers, *lingering):
+                        task.cancel()
+                    outcome = _StreamIoOutcome(timed_out=bool(lingering))
+            except* OutputBudgetExceeded as errors:
+                outcome = _StreamIoOutcome(
+                    output_limited=True, limit_reason=str(errors.exceptions[0])
+                )
+            except* _JobCancelled:
                 outcome = _StreamIoOutcome(cancelled=True)
-                break
-            if parent in done:
-                # 父进程退出后仍读完管道尾部；继承管道的子进程最多占用五秒。
-                deadline = min(deadline, asyncio.get_running_loop().time() + 5)
-            if parent.done() and all(reader.done() for reader in readers):
-                # 同一轮就绪的读取可能晚于父进程报告，逐条检查最后的限额。
-                for reader in readers:
-                    reader.result()
-                break
-    except OutputBudgetExceeded as exc:
-        outcome = _StreamIoOutcome(output_limited=True, limit_reason=str(exc))
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+    except TimeoutError:
+        outcome = _StreamIoOutcome(timed_out=True)
     return stdout, stderr, outcome
 
 
@@ -602,16 +475,7 @@ class CodexRunner:
         self.config     = config
         self.output_dir = output_dir
 
-    def _base_args(self, cwd: Path) -> list[str]:
-        codex_bin = shutil.which(self.config.codex_bin) or self.config.codex_bin
-        args      = [codex_bin, "-C", str(cwd), "--sandbox", self.config.sandbox]
-        args.extend(["-c", f"approval_policy='{self.config.approval_policy}'"])
-        return args
-
-    def _prompt_with_artifact_instruction(self, prompt: str, artifact_dir: Path | None) -> str:
-        if artifact_dir is None:
-            return prompt
-        artifact_dir.mkdir(parents=True, exist_ok=True)
+    def _prompt_with_artifact_instruction(self, prompt: str, artifact_dir: Path) -> str:
         artifact_path = artifact_dir.resolve().as_posix()
         return (
             f"{prompt.rstrip()}\n\n"
@@ -627,13 +491,14 @@ class CodexRunner:
         cwd: Path,
         thread_id: str | None,
         output_path: Path,
-        input_images: tuple[str, ...] = (),
-        artifact_dir: Path | None     = None,
-        model: str                    = "",
+        input_images: tuple[str, ...],
+        artifact_dir: Path,
+        model: str,
     ) -> list[str]:
-        args = self._base_args(cwd)
-        args.append("exec")
-        if input_images and artifact_dir is not None and self.config.sandbox == "workspace-write":
+        codex_bin = shutil.which(self.config.codex_bin) or self.config.codex_bin
+        args      = [codex_bin, "-C", str(cwd), "--sandbox", self.config.sandbox]
+        args.extend(["-c", f"approval_policy='{self.config.approval_policy}'", "exec"])
+        if input_images and self.config.sandbox == "workspace-write":
             args.extend(["--add-dir", str(artifact_dir.resolve())])
         if thread_id:
             args.extend(["resume", thread_id])
@@ -661,125 +526,72 @@ class CodexRunner:
         ) as temporary:
             return Path(temporary.name)
 
-    async def _spawn_process(
-        self,
-        *,
-        cwd: Path,
-        prompt_payload: str,
-        thread_id: str | None,
-        output_path: Path,
-        job: RuntimeJob,
-        artifact_dir: Path | None = None,
-    ) -> asyncio.subprocess.Process:
-        platform_kwargs: dict[str, Any]
-        if sys.platform == "win32":
-            platform_kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-        else:
-            platform_kwargs = {"start_new_session": True}
-        args = self._build_args(
-            cwd,
-            thread_id,
-            output_path,
-            job.metadata.get("input_images", ()),
-            artifact_dir,
-            job.metadata.get("model", ""),
-        )
-        log.info(
-            LogEvent(
-                "cli.start",
-                label        = job.label,
-                thread       = thread_id or "new",
-                cwd          = cwd,
-                prompt_chars = len(prompt_payload),
-                prompt_lines = len(prompt_payload.splitlines()),
-            )
-        )
-        spawning = asyncio.create_task(
-            asyncio.create_subprocess_exec(
-                *args,
-                stdin  = asyncio.subprocess.PIPE,
-                stdout = asyncio.subprocess.PIPE,
-                stderr = asyncio.subprocess.PIPE,
-                **platform_kwargs,
-            )
-        )
-
-        async def abandon_spawn() -> None:
-            # 取消与进程创建同一时刻完成时，接收迟到的句柄并回收它。
-            spawning.cancel()
-            with suppress(asyncio.CancelledError, OSError, RuntimeError):
-                late = await spawning
-                await _terminate_and_drain_process(late)
-
+    async def run(
+        self, *, cwd: Path, prompt: str, thread_id: str | None, job: RuntimeJob, artifact_dir: Path
+    ) -> CodexRunResult:
+        path = self._create_output_path()
         try:
-            async with asyncio.timeout(self.config.spawn_timeout_seconds):
-                return await asyncio.shield(spawning)
-        except (asyncio.CancelledError, TimeoutError) as exc:
-            await await_owned(abandon_spawn())
-            if isinstance(exc, TimeoutError):
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            payload = self._prompt_with_artifact_instruction(prompt, artifact_dir)
+            args    = self._build_args(
+                cwd,
+                thread_id,
+                path,
+                job.metadata.get("input_images", ()),
+                artifact_dir,
+                job.metadata.get("model", ""),
+            )
+            log.info(
+                LogEvent(
+                    "cli.start",
+                    label        = job.label,
+                    thread       = thread_id or "new",
+                    cwd          = cwd,
+                    prompt_chars = len(payload),
+                    prompt_lines = len(payload.splitlines()),
+                )
+            )
+            # 独立的进程组（POSIX）或 Job 对象（Windows）让终止时整棵进程树一起结束
+            if sys.platform == "win32":
+                group_options: dict[str, Any] = {
+                    "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+                }
+            else:
+                group_options = {"start_new_session": True}
+            try:
+                async with asyncio.timeout(self.config.spawn_timeout_seconds):
+                    process = await asyncio.create_subprocess_exec(
+                        *args,
+                        stdin  = asyncio.subprocess.PIPE,
+                        stdout = asyncio.subprocess.PIPE,
+                        stderr = asyncio.subprocess.PIPE,
+                        **group_options,
+                    )
+            except TimeoutError as exc:
                 raise RuntimeError(
                     f"Codex process spawn timed out after {self.config.spawn_timeout_seconds}s"
                 ) from exc
-            raise
+            tree = WindowsJob.try_attach(process.pid)
 
-    async def run(
-        self,
-        *,
-        cwd: Path,
-        prompt: str,
-        thread_id: str | None,
-        job: RuntimeJob,
-        artifact_dir: Path | None = None,
-    ) -> CodexRunResult:
-        path                                             = self._create_output_path()
-        process      : asyncio.subprocess.Process | None = None
-        owned_archive: Path | None                       = None
-        completed                                        = False
-        reap                                             = True
-
-        async def cleanup() -> None:
             try:
-                if process is not None and reap:
-                    await _terminate_and_drain_process(process)
+                if job.cancel_requested:
+                    return CodexRunResult(
+                        None, thread_id, "任务在 prompt 发送前已取消。", cancelled=True
+                    )
+                stdout, stderr, outcome = await _run_streaming_io(
+                    process, payload.encode("utf-8"), path, job.cancel_event, self.config
+                )
             finally:
-                await _remove_output_path_with_retry(path)
+                await await_owned(_stop_process_tree(process, tree))
 
-        def capture(message: str) -> _FinalOutputCapture:
-            nonlocal owned_archive
-            result = _capture_final_output(
-                path, output_dir=self.output_dir, job=job, config=self.config
+            result = await to_thread_owned(
+                _final_output,
+                path,
+                stdout.summary.last_message,
+                output_dir = self.output_dir,
+                job        = job,
+                config     = self.config,
             )
-            if not result.text and message:
-                result = _archive_large_message(
-                    message, output_dir=self.output_dir, job=job, config=self.config
-                )
-            if result.archive_path:
-                owned_archive = Path(result.archive_path)
-            return result
-
-        try:
-            payload = self._prompt_with_artifact_instruction(prompt, artifact_dir)
-            process = await self._spawn_process(
-                cwd            = cwd,
-                prompt_payload = payload,
-                thread_id      = thread_id,
-                output_path    = path,
-                job            = job,
-                artifact_dir   = artifact_dir,
-            )
-            if job.cancel_requested:
-                termination = await _terminate_and_drain_process(process)
-                reap        = not (termination.tree_confirmed and termination.parent_reaped)
-                return CodexRunResult(
-                    process.returncode, thread_id, "任务在 prompt 发送前已取消。", cancelled=True
-                )
-            stdout, stderr, outcome = await _run_streaming_io(
-                process, payload.encode("utf-8"), path, job.cancel_event, self.config
-            )
-            if outcome.timed_out or outcome.cancelled or outcome.output_limited:
-                termination = await _terminate_and_drain_process(process)
-                reap        = not (termination.tree_confirmed and termination.parent_reaped)
-            result = await to_thread_owned(capture, stdout.summary.last_message)
             text   = result.text
             reason = outcome.limit_reason or result.reason
             if reason:
@@ -791,7 +603,7 @@ class CodexRunner:
                     text = "Codex 执行超时。"
                 else:
                     text = stderr.tail.text() or stdout.tail.text() or "Codex 没有返回文本结果。"
-            response = CodexRunResult(
+            return CodexRunResult(
                 exit_code      = process.returncode,
                 thread_id      = stdout.summary.thread_id or thread_id,
                 final_text     = _delivery_preview(text, self.config.max_delivery_text_chars),
@@ -803,16 +615,5 @@ class CodexRunner:
                 image_paths    = stdout.summary.image_paths,
                 usage          = stdout.summary.usage,
             )
-            if not (outcome.timed_out or outcome.cancelled or outcome.output_limited):
-                reap = response.cancelled
-            completed = True
-            return response
         finally:
-            try:
-                await await_owned(cleanup())
-            except BaseException:
-                completed = False
-                raise
-            finally:
-                if not completed and owned_archive is not None:
-                    await await_owned(_remove_output_path_with_retry(owned_archive))
+            await await_owned(_remove_output_path_with_retry(path))

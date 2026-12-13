@@ -6,7 +6,6 @@ import asyncio
 import codecs
 import math
 import os
-import stat
 import subprocess
 import tempfile
 import uuid
@@ -131,15 +130,6 @@ class _Archive:
             return
         try:
             if self.file is None:
-                if self.directory.is_symlink() or (
-                    os.name == "nt"
-                    and self.directory.exists()
-                    and bool(
-                        getattr(self.directory.lstat(), "st_file_attributes", 0)
-                        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-                    )
-                ):
-                    raise OSError("unsafe archive directory")
                 self.created_directory = not self.directory.exists()
                 protect_directory(self.directory)
                 fd, name = tempfile.mkstemp(

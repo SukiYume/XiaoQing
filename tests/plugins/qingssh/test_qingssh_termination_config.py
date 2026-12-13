@@ -50,30 +50,6 @@ async def test_remote_stop_without_client_reports_unknown_but_cleans_local_state
     assert key not in manager.active_channels
 
 
-async def test_old_termination_cannot_remove_replacement_command_record(tmp_path):
-    manager = ssh_manager_module.SSHManager(tmp_path)
-    key     = manager.build_connection_key("1", "2", "srv")
-    old_channel = remote_channel(finished=True)
-    new_channel = remote_channel(finished=True)
-    old_record = {"channel": old_channel, "remote_pid": 321}
-    new_record = {"channel": new_channel, "remote_pid": 654}
-
-    class Client:
-        def exec_command(self, _command):
-            manager.active_channels[key] = new_record
-            return None, None, None
-
-    manager.connections[key]     = cast(Any, Client())
-    manager.active_channels[key] = old_record
-
-    termination = await manager.stop_command("1", "2", "srv")
-
-    assert termination.remote_confirmed is True
-    assert old_channel.closed is True
-    assert new_channel.closed is False
-    assert manager.active_channels[key] is new_record
-
-
 async def test_concurrent_stops_close_the_channel_once(tmp_path):
     manager                                = ssh_manager_module.SSHManager(tmp_path)
     key                                    = manager.build_connection_key("1", "2", "srv")
@@ -101,8 +77,7 @@ async def test_concurrent_stops_close_the_channel_once(tmp_path):
     client.exec_command.assert_called_once()
 
 
-@pytest.mark.parametrize("replaced", [False, True])
-async def test_stream_cancellation_closes_only_its_own_channel(tmp_path, replaced):
+async def test_cancelled_command_closes_its_channel(tmp_path):
     manager = ssh_manager_module.SSHManager(tmp_path)
     key = manager.build_connection_key("1", "2", "srv")
     channel = remote_channel()
@@ -115,21 +90,13 @@ async def test_stream_cancellation_closes_only_its_own_channel(tmp_path, replace
     async with asyncio.timeout(10):
         while key not in manager.active_channels:
             await asyncio.sleep(0.01)
-    assert manager.active_channels[key]["remote_pid"] is None
-
-    replacement = {"channel": remote_channel(), "remote_pid": None}
-    if replaced:
-        manager.active_channels[key] = replacement
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
     assert channel.closed is True
-    if replaced:
-        assert manager.active_channels[key] is replacement and not replacement["channel"].closed
-    else:
-        assert key not in manager.active_channels
+    assert key not in manager.active_channels
 
 
 async def test_remove_server_disconnects_every_actor_and_deletes_secret(tmp_path):

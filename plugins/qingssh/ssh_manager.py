@@ -8,7 +8,6 @@ import logging
 import os
 import re
 import shlex
-import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextlib import ExitStack, asynccontextmanager, suppress
@@ -26,9 +25,7 @@ from core.sdk.args import parse_int
 from core.sdk.plugin_base import atomic_write_text
 from core.sdk.public_errors import public_error_message
 from core.shared.lifecycle import (
-    DeferredCancellation,
     await_owned,
-    await_owned_task,
     to_thread_owned,
 )
 from core.shared.log import LogEvent
@@ -166,14 +163,6 @@ class _BoundedOutputCollector:
 _SFTP_IO_TIMEOUT_SECONDS = 30.0
 
 
-def _open_sftp_bounded(client: Any) -> Any:
-    """打开 SFTP 会话并给底层通道设置读写超时，阻塞读取到期即抛错，线程得以结束。"""
-
-    sftp = client.open_sftp()
-    sftp.get_channel().settimeout(_SFTP_IO_TIMEOUT_SECONDS)
-    return sftp
-
-
 def _owned_edit(
     method: Callable[_P, Coroutine[Any, Any, _T]],
 ) -> Callable[_P, Coroutine[Any, Any, _T]]:
@@ -213,14 +202,6 @@ def ssh_config_path() -> Path:
     """当前用户的 OpenSSH 客户端配置文件路径。"""
 
     return Path.home() / ".ssh" / "config"
-
-
-def _expand_proxycommand(proxycommand: str, server: dict[str, Any]) -> str:
-    return (
-        proxycommand.replace("%h", server["host"])
-        .replace("%p", str(server["port"]))
-        .replace("%r", server["username"])
-    )
 
 
 def _parse_proxyjump_command(proxycommand: str) -> dict[str, Any] | None:
@@ -351,29 +332,25 @@ def _parse_proxyjump_spec(proxyjump: str) -> dict[str, Any] | None:
     return {"jump_host": jump_host, "jump_user": jump_user, "jump_port": jump_port}
 
 
-def _open_command_channel(transport: Any, command: str, cancelled: threading.Event) -> Any:
-    ch = transport.open_session()
-    try:
-        if cancelled.is_set():
-            ch.close()
-            return None
-        ch.set_combine_stderr(True)
-        # setsid 让命令独占进程组，停止时能整组收回；Git Bash 和 macOS 没有 setsid，
-        # 退回普通后台进程，停止时只能直接结束该进程。
-        quoted  = shlex.quote(command)
-        wrapped = (
-            f"if command -v setsid >/dev/null 2>&1; then setsid sh -c {quoted} & "
-            f"else sh -c {quoted} & fi; pid=$!; "
-            'printf \'__XQ_PID__%s\\n\' "$pid"; wait "$pid"'
-        )
-        if cancelled.is_set():
-            ch.close()
-            return None
-        ch.exec_command(wrapped)
-        return ch
-    except BaseException:
-        ch.close()
-        raise
+def _open_command_channel(
+    transport: Any, command: str, cancelled: Callable[[], bool], record: _ActiveCommand
+) -> None:
+    """在线程里开通道并启动命令；调用方已被取消时不再发出命令。通道交给 ``record`` 管理。"""
+
+    channel = record["channel"] = transport.open_session()
+    channel.set_combine_stderr(True)
+    # setsid 让命令独占进程组，停止时能整组收回；Git Bash 和 macOS 没有 setsid，
+    # 退回普通后台进程，停止时只能直接结束该进程。
+    quoted  = shlex.quote(command)
+    wrapped = (
+        f"if command -v setsid >/dev/null 2>&1; then setsid sh -c {quoted} & "
+        f"else sh -c {quoted} & fi; pid=$!; "
+        'printf \'__XQ_PID__%s\\n\' "$pid"; wait "$pid"'
+    )
+    if cancelled():
+        channel.close()
+    else:
+        channel.exec_command(wrapped)
 
 
 class SSHManager:
@@ -393,9 +370,8 @@ class SSHManager:
         self._config_lock                               = asyncio.Lock()
         self._initialize_lock                           = asyncio.Lock()
         # 持有者与等待者持有强引用，最后一个协程离开后该键自动释放。
-        self._connection_locks: WeakValueDictionary[str, asyncio.Lock]  = WeakValueDictionary()
-        self._termination_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-        self._pending_connection_keys: set[str]                         = set()
+        self._connection_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._pending_connection_keys: set[str]                        = set()
         # xiaoqing_agent 的一次性连接不属于任何会话，孤儿清理必须跳过它们。
         self.service_connection_keys: set[str]                 = set()
         self._service_tasks: set[asyncio.Task[dict[str, Any]]] = set()
@@ -422,19 +398,16 @@ class SSHManager:
         async with self._initialize_lock:
             if self._initialized:
                 return
-            await self._load_servers()
+            try:
+                text = await asyncio.to_thread(self.servers_file.read_text, encoding="utf-8")
+                self.servers = json.loads(text)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError) as exc:
+                log.error(LogEvent("servers.load_failed", error=exc))
+                self._servers_load_failed = True
             await self.reload_ssh_config()
             self._initialized = True
-
-    async def _load_servers(self) -> None:
-        try:
-            text = await asyncio.to_thread(self.servers_file.read_text, encoding="utf-8")
-            self.servers = json.loads(text)
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError) as exc:
-            log.error(LogEvent("servers.load_failed", error=exc))
-            self._servers_load_failed = True
 
     async def _save_servers(self, servers: dict[str, dict[str, Any]]) -> None:
         """原子写盘成功后才换上新配置。"""
@@ -611,15 +584,10 @@ class SSHManager:
         return True
 
     def get_server(self, name: str) -> dict[str, Any] | None:
-        """返回单个配置副本，防止调用方绕过持久化事务修改状态。"""
+        """返回单个配置的副本；调用方可以改它（例如套用用户名覆盖），不影响已保存的配置。"""
 
         server = self.servers.get(name)
         return deepcopy(server) if server is not None else None
-
-    def list_servers(self) -> dict[str, dict[str, Any]]:
-        """返回全部配置的防御性副本。"""
-
-        return deepcopy(self.servers)
 
     # ──────────────────── 连接索引与资源回收 ────────────────────
 
@@ -640,15 +608,10 @@ class SSHManager:
             name,
         )
 
-    def disconnect_key(self, key: str, *, send_interrupt: bool = True) -> bool:
+    def disconnect_key(self, key: str) -> bool:
         active = self.active_channels.pop(key, None)
         if active is not None:
-            channel = active["channel"]
-            if send_interrupt:
-                with suppress(Exception):
-                    if channel.send_ready():
-                        channel.send("\x03")
-            _close_resource(channel)
+            _close_resource(active["channel"])
 
         client = self.connections.pop(key, None)
         if client is not None:
@@ -709,9 +672,13 @@ class SSHManager:
         if server.get("proxyjump"):
             jump_target = _parse_proxyjump_spec(server["proxyjump"])
         else:
-            jump_target = _parse_proxyjump_command(
-                _expand_proxycommand(server["proxycommand"], server)
+            proxycommand = (
+                server["proxycommand"]
+                .replace("%h", server["host"])
+                .replace("%p", str(server["port"]))
+                .replace("%r", server["username"])
             )
+            jump_target = _parse_proxyjump_command(proxycommand)
         if not jump_target:
             raise UnsupportedProxyCommand
 
@@ -864,13 +831,9 @@ class SSHManager:
         client = self.connections.get(key)
         if client is None:
             return None
-        try:
-            transport = client.get_transport()
-            active    = transport is not None and transport.is_active()
-        except Exception:
-            active = False
-        if not active:
-            self.disconnect_key(key, send_interrupt=False)
+        transport = client.get_transport()
+        if transport is None or not transport.is_active():
+            self.disconnect_key(key)
             return None
         return client
 
@@ -896,30 +859,22 @@ class SSHManager:
 
         先尝试向远端进程组发送 TERM/KILL，再无条件关闭本地通道。
         """
-        key = self.build_connection_key(user_id, group_id, name)
-        return await self._terminate_active_command(key)
+        return await self._terminate_command(self.build_connection_key(user_id, group_id, name))
 
-    async def _terminate_active_command(
-        self, key: str, expected: _ActiveCommand | None = None
+    async def _terminate_command(
+        self, key: str, record: _ActiveCommand | None = None
     ) -> CommandTerminationResult:
-        """串行清理同一隔离键，避免停止、超时和取消重复操作同一通道。"""
+        """终止隔离键上登记的命令；先摘掉登记的先到者负责，其余调用得到“没有命令”。
 
-        async with self._termination_locks.setdefault(key, asyncio.Lock()):
-            return await self._terminate_active_command_locked(key, expected)
+        ``record`` 不为空时只处理它自己登记的命令，同键的新命令不受影响。
+        """
 
-    async def _terminate_active_command_locked(
-        self, key: str, expected: _ActiveCommand | None
-    ) -> CommandTerminationResult:
-        captured = self.active_channels.get(key)
-        if expected is not None and expected is not captured:
-            # 旧任务迟到的取消只回收自己取得的通道；同键的新任务继续运行。
-            stale = expected["channel"]
-            if stale is not None and not stale.closed:
-                _close_resource(stale)
-        if captured is None or (expected is not None and expected is not captured):
+        active = self.active_channels.get(key)
+        if active is None or (record is not None and active is not record):
             return CommandTerminationResult(found=False, local_cleaned=True, remote_confirmed=False)
-        channel          = captured["channel"]
-        remote_pid       = captured["remote_pid"]
+        del self.active_channels[key]
+        channel          = active["channel"]
+        remote_pid       = active["remote_pid"]
         client           = self.connections.get(key)
         remote_confirmed = False
 
@@ -949,8 +904,6 @@ class SSHManager:
                         break
         finally:
             local_cleaned = _close_resource(channel)
-            if self.active_channels.get(key) is captured:
-                self.active_channels.pop(key, None)
 
         if not remote_confirmed:
             log.warning(LogEvent("terminate", status="remote_unknown", payload=key))
@@ -971,28 +924,32 @@ class SSHManager:
         """
         流式执行命令（用户+群隔离），``timeout`` 为 0 时不限时。
 
-        通过回调函数实时推送命令输出。
+        通过回调函数实时推送命令输出。超时或被取消时先终止远端命令，再关闭本地通道。
         """
         key                    = self.build_connection_key(user_id, group_id, name)
         record: _ActiveCommand = {"channel": None, "remote_pid": None}
         try:
             async with asyncio.timeout(timeout or None):
-                return await self._execute_command_stream_impl(
-                    key, record, command, output_callback
-                )
+                return await self._stream_command(key, record, command, output_callback)
         except TimeoutError:
-            termination = await self._terminate_active_command(key, record)
+            termination = await self._terminate_command(key, record)
             if termination.remote_unknown:
                 await output_callback("\n⚠️ 远端进程终止状态未知，请登录服务器确认")
             return int(EXIT_CODE_TIMEOUT)
         except asyncio.CancelledError:
             try:
-                await await_owned(self._terminate_active_command(key, record))
+                await await_owned(self._terminate_command(key, record))
             except Exception as exc:
                 log.error(LogEvent("cancel_cleanup", status="failed", payload=key, error=exc))
             raise
+        finally:
+            # 没被终止流程接管的登记和通道在这里收回
+            if self.active_channels.get(key) is record:
+                del self.active_channels[key]
+            if record["channel"] is not None and not record["channel"].closed:
+                await to_thread_owned(_close_resource, record["channel"])
 
-    async def _execute_command_stream_impl(
+    async def _stream_command(
         self, key: str, record: _ActiveCommand, command: str, output_callback: OutputCallback
     ) -> int:
         client = self._connected_client(key)
@@ -1000,28 +957,15 @@ class SSHManager:
             await output_callback("❌ 未连接到服务器")
             return int(EXIT_CODE_ERROR)
 
-        channel: Any                         = None
-        keep_registered                      = False
-        active_record: _ActiveCommand | None = None
-
         try:
-            # 建通道线程持有资源直至交接；取消标记阻止尚未发出的远端执行。
-            cancelled = threading.Event()
-            opening   = asyncio.create_task(
-                asyncio.to_thread(_open_command_channel, client.get_transport(), command, cancelled)
+            task = asyncio.current_task()
+            assert task is not None
+            # 线程等到开通道结束才返回；取消在这期间到达时，线程据 ``cancelling`` 放弃执行命令
+            await to_thread_owned(
+                _open_command_channel, client.get_transport(), command, task.cancelling, record
             )
-            try:
-                channel = await asyncio.shield(opening)
-            except asyncio.CancelledError as exc:
-                cancelled.set()
-                cancellation = DeferredCancellation()
-                cancellation.capture(exc)
-                channel = await await_owned_task(opening, cancellation)
-                cancellation.raise_if_requested()
-
-            record["channel"]         = channel
-            active_record             = record
-            self.active_channels[key] = active_record
+            channel                   = record["channel"]
+            self.active_channels[key] = record
 
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
@@ -1043,8 +987,8 @@ class SSHManager:
                 for line in lines:
                     match = re.fullmatch(r"__XQ_PID__(\d+)\r?\n?", line)
                     if match:
-                        if self.active_channels.get(key) is active_record:
-                            active_record["remote_pid"] = int(match.group(1))
+                        if self.active_channels.get(key) is record:
+                            record["remote_pid"] = int(match.group(1))
                         marker_seen = True
                     elif line:
                         await output_callback(line)
@@ -1059,7 +1003,7 @@ class SSHManager:
                 else:
                     await asyncio.sleep(0.05)
 
-                if self.active_channels.get(key) is not active_record:
+                if self.active_channels.get(key) is not record:
                     return int(EXIT_CODE_INTERRUPTED)
 
             # recv_ready() 不能代表 EOF，命令结束后继续读取到空字节。
@@ -1077,63 +1021,35 @@ class SSHManager:
 
             return int(channel.exit_status)
 
-        except asyncio.CancelledError:
-            # 已注册的通道交给外层取消处理发送 TERM/KILL；注册前则由 finally 回收。
-            keep_registered = active_record is not None
-            raise
         except Exception as exc:
             await output_callback(
                 "\n❌ " + self._unexpected_error_message(exc, component="qingssh.execute_stream")
             )
             log.error(LogEvent("execute_stream", status="failed", payload=command, error=exc))
             return int(EXIT_CODE_ERROR)
-        finally:
-            if not keep_registered and self.active_channels.get(key) is active_record:
-                self.active_channels.pop(key, None)
-            if channel is not None and not keep_registered:
-                await to_thread_owned(_close_resource, channel)
 
     async def execute_command(
         self, user_id: PeerId | None, group_id: PeerId | None, name: str, command: str
     ) -> tuple[bool, str]:
-        """以默认超时执行命令；输出超过 ``MAX_OUTPUT_LENGTH`` 个字符时截断并附提示。"""
-        if not self.is_connected(user_id, group_id, name):
-            return False, "❌ 未连接到服务器"
+        """以默认超时执行命令，返回（是否正常退出, 最多 ``MAX_OUTPUT_LENGTH`` 个字符的输出）。"""
 
         collector = _BoundedOutputCollector(MAX_OUTPUT_LENGTH)
-
-        try:
-            exit_code = await self.execute_command_stream(
-                user_id, group_id, name, command, collector
-            )
-
-            if exit_code == EXIT_CODE_TIMEOUT:
-                return False, f"❌ 命令执行超时 ({COMMAND_TIMEOUT}s)"
-            result = collector.text
-            if collector.truncated:
-                result += "\n\n... (输出被截断)"
-            output = result.strip() or "(无输出)"
-            if exit_code != 0:
-                return False, output
-            return True, output
-        except Exception as exc:
-            return False, self._unexpected_error_message(exc, component="qingssh.execute")
+        exit_code = await self.execute_command_stream(user_id, group_id, name, command, collector)
+        return exit_code == 0, collector.text.strip()
 
     def list_server_summaries(self) -> list[dict[str, Any]]:
         """返回不含认证材料的服务器摘要，供 agent 选择目标。"""
 
-        summaries: list[dict[str, Any]] = []
-        for name, config in sorted(self.servers.items()):
-            summaries.append(
-                {
-                    "name"    : name,
-                    "host"    : config["host"],
-                    "port"    : config["port"],
-                    "username": config["username"],
-                    "via_jump": has_jump_host(config),
-                }
-            )
-        return summaries
+        return [
+            {
+                "name"    : name,
+                "host"    : config["host"],
+                "port"    : config["port"],
+                "username": config["username"],
+                "via_jump": has_jump_host(config),
+            }
+            for name, config in sorted(self.servers.items())
+        ]
 
     def start_service_command(
         self, name: str, command: str, *, timeout: float
@@ -1154,14 +1070,13 @@ class SSHManager:
         command: str,
         *,
         timeout: float,
-        max_output_chars: int = SERVICE_OUTPUT_CHARS,
     ) -> dict[str, Any]:
         """用独立的一次性连接执行命令，结束后立即断开，不占用任何用户会话。"""
 
         owner = f"agent-{uuid.uuid4().hex[:12]}"
         key   = self.build_connection_key(owner, None, name)
         self.service_connection_keys.add(key)
-        collector = _BoundedOutputCollector(max_output_chars)
+        collector = _BoundedOutputCollector(SERVICE_OUTPUT_CHARS)
 
         try:
             connected, message = await self.connect(owner, None, name)
@@ -1188,8 +1103,14 @@ class SSHManager:
         """打开带读写超时的 SFTP 会话；取消和失败路径都会等线程收尾并关闭会话。"""
 
         opened: list[Any] = []
+
+        def open_sftp() -> None:
+            opened.append(client.open_sftp())
+            # 读写超时到期即抛错，阻塞在线程里的读取得以结束
+            opened[0].get_channel().settimeout(_SFTP_IO_TIMEOUT_SECONDS)
+
         try:
-            await to_thread_owned(lambda: opened.append(_open_sftp_bounded(client)))
+            await to_thread_owned(open_sftp)
             yield opened[0]
         finally:
             for sftp in opened:
@@ -1281,7 +1202,7 @@ class SSHManager:
         log.info(LogEvent("connections.close_all", count=len(self.connections)))
 
         for key in set(self.connections) | set(self.active_channels):
-            self.disconnect_key(key, send_interrupt=False)
+            self.disconnect_key(key)
 
     async def shutdown(self) -> None:
         pending = tuple(self._service_tasks)

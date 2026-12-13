@@ -1,193 +1,175 @@
+"""用真实子进程代替 Codex CLI，核对输出、预算和停止后没有残留进程。"""
+
 from __future__ import annotations
 
 import asyncio
+import json
 import os
-import signal
 import sys
-from unittest.mock import AsyncMock
+import time
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from plugins.codex import runner
+from plugins.codex.config import CodexPluginConfig, load_plugin_config
+from plugins.codex.manager import RuntimeJob
+from plugins.codex.runner import CodexRunner, CodexRunResult
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
+from tests.helpers.codex_test_support import codex_context, spawn_script_as_codex
+
+# 假 Codex：先起一个会睡 60 秒的孙进程并记下它的 pid，再读提示词，然后按 ``BEHAVIOUR`` 行事。
+_PROLOGUE = """
+import json, subprocess, sys, time
+out = sys.argv[sys.argv.index('-o') + 1]
+grandchild = subprocess.Popen(
+    [sys.executable, '-c', 'import time; time.sleep(60)'],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+open(PIDFILE, 'w').write(str(grandchild.pid))
+sys.stdin.buffer.read()
+"""
+_BEHAVIOUR = {
+    "exit": "pass",
+    "timeout": "time.sleep(60)",
+    "cancel": "time.sleep(60)",
+    "stdout": "sys.stdout.buffer.write((b'x' * 1023 + b'\\n') * 80); sys.stdout.flush(); time.sleep(60)",
+    "stderr": "sys.stderr.buffer.write(b'e' * 70000); sys.stderr.flush(); time.sleep(60)",
+}
 
 
-class _FakeProcess:
-    def __init__(self, *, pid: int = 43210, returncode: int | None = None) -> None:
-        self.pid        = pid
-        self.returncode = returncode
-        self.exited     = asyncio.Event()
-        self.kill_calls = 0
-        if returncode is not None:
-            self.exited.set()
-
-    async def wait(self) -> int | None:
-        await self.exited.wait()
-        return self.returncode
-
-    def kill(self) -> None:
-        self.kill_calls += 1
-        self.returncode = -9
-        self.exited.set()
+@pytest.fixture
+def codex_config(tmp_path: Path) -> CodexPluginConfig:
+    context = codex_context(
+        tmp_path,
+        max_stdout_bytes       = 65_536,
+        max_stderr_bytes       = 65_536,
+        max_json_line_bytes    = 16_384,
+        max_final_output_bytes = 65_536,
+        max_image_artifacts    = 2,
+    )
+    return load_plugin_config(context.get_settings_snapshot(), data_dir=context.data_dir)
 
 
-class _FakeTaskkill(_FakeProcess):
-    def __init__(self, target: _FakeProcess, *, code: int = 0, hang: bool = False) -> None:
-        super().__init__(pid=9876)
-        self.target = target
-        self.code   = code
-        self.hang   = hang
-
-    async def wait(self) -> int:
-        if self.hang:
-            await self.exited.wait()
-            return int(self.returncode or 0)
-        self.returncode = self.code
-        self.exited.set()
-        if self.code == 0:
-            self.target.returncode = -15
-            self.target.exited.set()
-        return self.code
+def _job() -> RuntimeJob:
+    return RuntimeJob(1, "test", "", user_id=None, group_id=None, context=None)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(("helper_code", "hang"), [(1, False), (0, True)])
-async def test_windows_taskkill_failure_or_timeout_falls_back_to_parent_kill(
-    monkeypatch, helper_code, hang
-):
-    monkeypatch.setattr(runner.sys, "platform", "win32")
-    target = _FakeProcess()
-    helper = _FakeTaskkill(target, code=helper_code, hang=hang)
-    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", AsyncMock(return_value=helper))
-
-    result = await runner.terminate_process_tree(
-        target,  # type: ignore[arg-type]
-        helper_timeout_seconds = 0.01,
-        kill_timeout_seconds   = 0.01,
+async def _run(
+    runner: CodexRunner, tmp_path: Path, job: RuntimeJob | None = None
+) -> CodexRunResult:
+    job = job or _job()
+    return await asyncio.wait_for(
+        runner.run(
+            cwd=tmp_path, prompt="go", thread_id=None, job=job, artifact_dir=tmp_path / "artifacts"
+        ),
+        30,
     )
 
-    assert result.tree_confirmed is False
-    assert result.parent_reaped is True
-    assert result.forced is True
-    assert target.kill_calls == 1
-    if hang:
-        assert helper.kill_calls == 1
 
+def _alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        import ctypes
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows process-tree integration test")
-@pytest.mark.parametrize("pause_stderr", [False, True])
-def test_real_windows_parent_child_and_grandchild_are_reaped(pause_stderr):
-    run_with_subprocess_loop(lambda: _exercise_real_windows_process_tree(pause_stderr))
-
-
-async def _exercise_real_windows_process_tree(pause_stderr: bool) -> None:
-    import ctypes
-    import subprocess
-
-    def process_alive(pid: int) -> bool:
         handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
         if not handle:
             return False
         try:
             code = ctypes.c_ulong()
-            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
+            ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
             return code.value == 259
         finally:
             ctypes.windll.kernel32.CloseHandle(handle)
-
-    grandchild_code = "import time; time.sleep(60)"
-    child_code      = (
-        "import subprocess,sys,time; "
-        f"grandchild=subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); "
-        "print(grandchild.pid, flush=True); time.sleep(60)"
-    )
-    parent_code = (
-        "import subprocess,sys,time; "
-        f"child=subprocess.Popen([sys.executable, '-c', {child_code!r}], stdout=subprocess.PIPE, text=True); "
-        "grandchild_pid=child.stdout.readline().strip(); "
-        "print(f'{child.pid} {grandchild_pid}', flush=True); time.sleep(60)"
-    )
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
-        parent_code,
-        stdout        = asyncio.subprocess.PIPE,
-        stderr        = asyncio.subprocess.PIPE,
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW,
-    )
-    descendants = []
     try:
-        assert process.stdout is not None
-        descendants = list(
-            map(int, (await asyncio.wait_for(process.stdout.readline(), timeout=5)).split())
-        )
-        assert len(descendants) == 2
-        assert all(process_alive(pid) for pid in descendants)
-        pipes = [process._transport.get_pipe_transport(fd) for fd in (1, 2)]
-        if pause_stderr:
-            assert process.stderr is not None
-            process.stderr.feed_data(b"x" * (256 * 1024))
-            assert not pipes[1].is_reading()
-        result = await runner.terminate_process_tree(
-            process, helper_timeout_seconds=5, kill_timeout_seconds=5
-        )
-        assert result.parent_reaped is True
-        assert result.tree_confirmed is True
-        async with asyncio.timeout(5):
-            while any(process_alive(pid) for pid in descendants):
-                await asyncio.sleep(0.05)
-    finally:
-        if process.returncode is None:
-            await runner.terminate_process_tree(
-                process, helper_timeout_seconds=5, kill_timeout_seconds=5
-            )
-        for pid in descendants:
-            if process_alive(pid):
-                subprocess.run(
-                    ["taskkill", "/PID", str(pid), "/T", "/F"],
-                    check          = False,
-                    capture_output = True,
-                    timeout        = 10,
-                )
-        await runner._drain_process_after_termination(process)
-    assert all(pipe.is_closing() for pipe in pipes)
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group integration test")
-async def test_real_posix_parent_and_term_ignoring_child_are_reaped():
-    child_code = "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
-    parent_code = (
-        "import subprocess,sys,time; "
-        f"child=subprocess.Popen([sys.executable, '-c', {child_code!r}]); "
-        "print(child.pid, flush=True); "
-        "time.sleep(60)"
+def test_runner_streams_real_subprocess_events(tmp_path, codex_config, monkeypatch):
+    events = [
+        {"type": "thread.started", "thread_id": "thread-real"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "not final"}},
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "text": "real final", "image": "C:/tmp/real.png"},
+        },
+        {"type": "turn.completed", "usage": {"input_tokens": 21, "output_tokens": 34}},
+    ]
+    script = (
+        "import json,sys\n"
+        "sys.stdin.buffer.read()\n"
+        f"for event in json.loads({json.dumps(events)!r}):\n"
+        " print(json.dumps(event,separators=(',',':')),flush=True)\n"
     )
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
-        parent_code,
-        stdout            = asyncio.subprocess.PIPE,
-        stderr            = asyncio.subprocess.PIPE,
-        start_new_session = True,
-    )
-    child_pid = None
-    try:
-        assert process.stdout is not None
-        child_pid = int((await asyncio.wait_for(process.stdout.readline(), timeout=2)).strip())
-        result = await runner.terminate_process_tree(
-            process, term_grace_seconds=0.2, kill_timeout_seconds=2
-        )
-        assert result.parent_reaped is True
-        assert result.tree_confirmed is True
-        with pytest.raises(ProcessLookupError):
-            os.kill(child_pid, 0)
-    finally:
-        if process.returncode is None:
-            await runner.terminate_process_tree(
-                process, term_grace_seconds=0.2, kill_timeout_seconds=2
-            )
-        if child_pid is not None:
-            try:
-                os.kill(child_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+    spawn_script_as_codex(monkeypatch, script)
+
+    async def exercise():
+        result = await _run(CodexRunner(codex_config, tmp_path / "outputs"), tmp_path)
+        assert result.exit_code == 0 and not result.output_limited
+        assert result.thread_id == "thread-real" and result.final_text == "real final"
+        assert result.usage == {"input_tokens": 21, "output_tokens": 34}
+        assert result.image_paths == ["C:/tmp/real.png"]
+
+    run_with_subprocess_loop(exercise)
+
+
+@pytest.mark.parametrize("size", ["bytes", "chars"])
+def test_oversized_final_output_is_archived_and_previewed(
+    tmp_path, codex_config, monkeypatch, size
+):
+    count = codex_config.max_final_output_bytes + 4096
+    if size == "chars":
+        count = codex_config.max_delivery_text_chars + 100
+    script = f"import sys\nsys.stdin.buffer.read()\nopen(sys.argv[sys.argv.index('-o') + 1], 'w').write('q' * {count})\n"
+    spawn_script_as_codex(monkeypatch, script)
+    outputs = tmp_path / "outputs"
+
+    async def exercise():
+        result = await _run(CodexRunner(codex_config, outputs), tmp_path)
+        assert result.output_limited and result.output_path is not None
+        archive = Path(result.output_path)
+        assert archive.parent == outputs.resolve() and archive.name in result.final_text
+        assert len(result.final_text) <= codex_config.max_delivery_text_chars
+        assert str(outputs.resolve()) not in result.final_text
+        assert archive.stat().st_size <= codex_config.max_final_output_bytes
+        if size == "chars":
+            assert archive.read_text(encoding="utf-8") == "q" * count
+        assert not list(outputs.glob("codex-last-*.txt"))
+
+    run_with_subprocess_loop(exercise)
+
+
+@pytest.mark.parametrize("reason", list(_BEHAVIOUR))
+def test_runner_leaves_no_process_behind(tmp_path, codex_config, monkeypatch, reason):
+    pid_file = tmp_path / "grandchild.pid"
+    script   = _PROLOGUE.replace("PIDFILE", repr(str(pid_file))) + _BEHAVIOUR[reason]
+    launched = spawn_script_as_codex(monkeypatch, script)
+    config = replace(codex_config, job_timeout_seconds=3) if reason == "timeout" else codex_config
+    outputs = tmp_path / "outputs"
+
+    async def exercise():
+        job  = _job()
+        task = asyncio.create_task(_run(CodexRunner(config, outputs), tmp_path, job))
+        if reason == "cancel":
+            async with asyncio.timeout(10):
+                while not pid_file.exists():
+                    await asyncio.sleep(0.05)
+            job.cancel_event.set()
+        result = await task
+
+        assert len(launched) == 1 and launched[0].returncode is not None
+        assert not list(outputs.glob("codex-last-*.txt"))
+        assert result.timed_out == (reason == "timeout")
+        assert result.cancelled == (reason == "cancel")
+        assert result.output_limited == (reason in {"stdout", "stderr"})
+        if reason in {"stdout", "stderr"}:
+            assert f"{reason} exceeded" in result.final_text
+        grandchild = int(pid_file.read_text())
+        deadline   = time.monotonic() + 5
+        while _alive(grandchild) and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        assert not _alive(grandchild)
+
+    run_with_subprocess_loop(exercise)
