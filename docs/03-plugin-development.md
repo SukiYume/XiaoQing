@@ -612,19 +612,16 @@ async def forget(scope: str, context) -> None:
     ...  # 删掉这个范围的数据；清不掉时抛出异常
 ```
 
-例如，`greet_demo` 想记住每个人上次用的名字，可以给每个范围存一个文件。下面的 `forget(scope, context)` 会把它连同备份一起删掉：
+例如，`greet_demo` 想记住每个人上次用的名字，可以给每个范围存一个文件。下面的 `forget(scope, context)` 会把它删掉：
 
 ```python
 # greet_demo/main.py (位于 plugins/ 下)
-from core.shared.atomic_store import AtomicJsonStore
 from core.sdk.plugin_base import run_sync
 
 
 async def forget(scope: str, context) -> None:
-    # 同时删掉主文件与 .bak 备份，避免已遗忘的数据从备份恢复
-    store = AtomicJsonStore(context.data_dir / "names" / f"{scope}.json")
-    await run_sync(store.path.unlink, missing_ok=True)
-    await run_sync(store.backup_path.unlink, missing_ok=True)
+    path = context.data_dir / "names" / f"{scope}.json"
+    await run_sync(path.unlink, missing_ok=True)
 ```
 
 Core 在有人发送 `/xc 重置` 时调用它。`scope` 取决于发送命令的会话：私聊是这个人自己的 `u-2-qq-gezdg`，群聊是这个群的 `g-2-qq-gq2tm`。
@@ -646,10 +643,10 @@ Core 会找出插件目录里每个在 `plugin.json` 声明了 `forget` 的插�
 - 群里关于某个人的数据不随他的私聊范围删除。
 - 用户的定时任务在 Core 的日程表里。重置私聊范围时，由 Core 自己删。Core 也会清掉该范围里还没结算的定时投递记录，私聊和群聊都一样。
 
-**也要清掉备份和记录：** 用 `AtomicJsonStore` 存数据时：
+**也要清掉留下的记录：**
 
-- 每个范围有自己的文件：把主文件和 `<文件名>.bak` 一起删掉。
-- 多个范围共用一个文件：先去掉这个范围的条目，再用 `write_with_backup()` 写回整个文件。即使文件里没有这个范围，也要写。`write()` 留下的 `.bak` 是上一代，里面可能还有旧数据。
+- 每个范围有自己的文件：删掉这个文件。
+- 多个范围共用一个文件：去掉这个范围的条目，再写回整个文件。
 - 给这个范围留的记录也一起删，例如推过哪些消息、有没有导入过旧数据、某个时刻以后的水位。
 - 只有代际计数可以留下：有些写入在重置前开始，重置后才提交，代际计数能挡住它们。如果删掉计数，它就会回到初始值，旧任务认不出这个范围已经清过。
 
@@ -1245,16 +1242,16 @@ data_file.parent.mkdir(parents=True, exist_ok=True)
 ```python
 from core.sdk.plugin_base import load_json, write_json
 
-# 读不到或文件损坏时回退到 default；write_json 先写临时文件再原子替换
-state = load_json(data_file, default={})
+# 文件不存在时返回 default；write_json 先写临时文件再原子替换
+state = load_json(data_file, {})
 state["count"] = int(state.get("count", 0)) + 1
 write_json(data_file, state)
 ```
 
-文件不存在时，这里的 `load_json()` 返回 `{}`。`write_json()` 先写临时文件，再替换原文件，所以写到一半失败也不会弄坏旧文件；如果旧文件能正常读取，还会在 `.bak` 里留一份。读写文件会占住当前线程，文件较大或读写频繁时，把函数交给 [`run_sync()`](#同步库)。
+文件不存在时，这里的 `load_json()` 返回 `{}`。`write_json()` 先写临时文件，再替换原文件，所以写到一半失败也不会弄坏旧文件。读写文件会占住当前线程，文件较大或读写频繁时，把函数交给 [`run_sync()`](#同步库)。
 
 > [!WARNING]
-> 主文件损坏时，`load_json()` 会用 `.bak` 恢复上一份数据。两份都不能用时，它直接返回 `default`，不会报错；接着写入会覆盖损坏的主文件。不能接受这种情况时，传 `raise_on_error=True`，主文件一损坏就抛出异常，不使用备份。
+> 文件内容不是合法 JSON 时，`load_json()` 抛出 `ValueError`。不要把它当成空数据继续保存，那样会覆盖原来的文件。
 
 > [!NOTE]
 > 这两个函数只保证单次读取或写入的安全。如果几次调用会同时读、改、写同一个文件，就把这三步放进同一把锁里，不然会丢掉其中一些修改。

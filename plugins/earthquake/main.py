@@ -250,7 +250,7 @@ def _canonical_decimal_id(value: object) -> str | None:
 def _load_since(context: PluginContextProtocol) -> str:
     """读取游标；文件不存在按首次运行从 0 开始，内容不对时抛错，由定时任务的错误路径记日志。"""
 
-    data = load_json(_since_path(context), raise_on_error=True)
+    data: dict[str, Any] = load_json(_since_path(context), {})
     if not data:
         return "0"
     since_id = _canonical_decimal_id(data.get("since_id")) if isinstance(data, dict) else None

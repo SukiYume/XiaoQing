@@ -4,7 +4,6 @@ plugin_base 工具函数单元测试
 
 import asyncio
 import base64
-import json
 import threading
 
 import pytest
@@ -166,29 +165,18 @@ class TestJsonUtils:
         data      = {"name": "测试", "count": 42, "items": [1, 2, 3]}
 
         write_json(json_path, data)
-        loaded = load_json(json_path)
+        loaded = load_json(json_path, {})
 
         assert loaded == data
 
     @pytest.mark.parametrize("payload", [b"{", b"\xff"])
-    @pytest.mark.parametrize("with_backup", [False, True])
-    def test_load_json_strict_error_and_recovery(self, tmp_path, payload: bytes, with_backup: bool):
+    def test_load_json_raises_on_damaged_file(self, tmp_path, payload: bytes):
         path = tmp_path / "state.json"
         path.write_bytes(payload)
-        recovered = {"version": 1}
-        if with_backup:
-            path.with_suffix(".json.bak").write_text(json.dumps(recovered), encoding="utf-8")
 
-        with pytest.raises((json.JSONDecodeError, UnicodeDecodeError)):
-            load_json(path, raise_on_error=True)
+        with pytest.raises(ValueError):
+            load_json(path, {})
         assert path.read_bytes() == payload
-
-        fallback = {"missing": True}
-        assert load_json(path, fallback) == (recovered if with_backup else fallback)
-        if with_backup:
-            assert json.loads(path.read_text(encoding="utf-8")) == recovered
-        else:
-            assert path.read_bytes() == payload
 
 
 class TestSplitMessageSegments:

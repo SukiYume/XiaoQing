@@ -26,12 +26,13 @@ from core.sdk.interfaces import DeliveryTarget, OwnerMigration, PluginContextPro
 from core.sdk.plugin_base import (
     build_action,
     image,
+    load_json,
     offer_material,
     segments,
     split_message_segments,
+    write_json,
 )
 from core.sdk.public_errors import public_error_message
-from core.shared.atomic_store import AtomicJsonStore
 from core.shared.constants import now_in_configured_timezone
 from core.shared.lifecycle import LazyAsyncLock, to_thread_owned
 from core.shared.log import LogEvent, log_scope
@@ -160,16 +161,16 @@ class CodexQueueManager:
         self._load()
 
     def _load(self) -> None:
-        """主文件损坏时用备份恢复，两份都读不出就报错。工作目录在每次执行前核对。"""
+        """读出会话表；工作目录在每次执行前核对。"""
 
-        state: dict[str, Any] = AtomicJsonStore(self.sessions_path).read_shared({"sessions": {}})
+        state: dict[str, Any] = load_json(self.sessions_path, {"sessions": {}})
         self.sessions = {label: CodexSession(**row) for label, row in state["sessions"].items()}
 
     def _state(self) -> dict[str, Any]:
         return {"sessions": {label: asdict(session) for label, session in self.sessions.items()}}
 
     def _save(self) -> None:
-        AtomicJsonStore(self.sessions_path).write(self._state())
+        write_json(self.sessions_path, self._state())
 
     def _session_dir(self, label: str) -> Path:
         path = self.session_root / label
@@ -1148,7 +1149,7 @@ class CodexQueueManager:
             (self.output_dir, re.compile(rf"codex-{name}-job-\d+-.*")),
         )
         async with self.lock:
-            AtomicJsonStore(self.sessions_path).write_with_backup(self._state())
+            self._save()
             paths = [
                 path
                 for root, pattern in owned
@@ -1177,7 +1178,7 @@ class CodexQueueManager:
         if moved and target not in sessions:
             sessions[target] = replace(moved, label=target)
         rows = {label: asdict(session) for label, session in sessions.items()}
-        migration.json(self.sessions_path, {"sessions": rows}, backup=True)
+        migration.json(self.sessions_path, {"sessions": rows})
 
         def publish() -> None:
             self.sessions = sessions

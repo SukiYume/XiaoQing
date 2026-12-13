@@ -604,19 +604,16 @@ async def forget(scope: str, context) -> None:
     ...  # delete this scope's data; raise when it cannot
 ```
 
-For example, if `greet_demo` remembers the last name each person used, it can keep one file for each scope. This function deletes that file and its backup:
+For example, if `greet_demo` remembers the last name each person used, it can keep one file for each scope. This function deletes that file:
 
 ```python
 # greet_demo/main.py (under plugins/)
-from core.shared.atomic_store import AtomicJsonStore
 from core.sdk.plugin_base import run_sync
 
 
 async def forget(scope: str, context) -> None:
-    # Remove both the main file and its .bak backup so forgotten data cannot recover
-    store = AtomicJsonStore(context.data_dir / "names" / f"{scope}.json")
-    await run_sync(store.path.unlink, missing_ok=True)
-    await run_sync(store.backup_path.unlink, missing_ok=True)
+    path = context.data_dir / "names" / f"{scope}.json"
+    await run_sync(path.unlink, missing_ok=True)
 ```
 
 Core calls it when someone sends `/xc reset`. `scope` depends on where they send the command: in a private chat, it is that person's own `u-2-qq-gezdg`; in a group, it is the group's `g-2-qq-gq2tm`.
@@ -638,10 +635,10 @@ A plugin can be disabled, missing a dependency or unavailable after a load failu
 - Resetting a private scope does not delete data about that person from a group.
 - Users' scheduled tasks are stored in Core's own schedule. Core removes them when someone resets their private chat. It also removes unfinished scheduled-delivery records for the scope, whether it is private or a group.
 
-**Delete backups and tracking records too.** If you use `AtomicJsonStore`:
+**Delete tracking records too:**
 
-- If each scope has its own file, delete both the main file and `<name>.bak`.
-- If several scopes share one file, remove the entries for this scope, then write the whole file back with `write_with_backup()`. Do this even if there are no entries for the scope. The `.bak` file that `write()` leaves behind contains the previous version, which may still have the old data.
+- If each scope has its own file, delete that file.
+- If several scopes share one file, remove the entries for this scope, then write the whole file back.
 - Delete tracking records for the scope too, such as which messages were pushed, whether old data was imported, or a watermark after a certain time.
 - You can keep only the generation counter that blocks writes started before the reset but finished afterward. If you delete it, the counter goes back to its initial value, and those old tasks cannot tell that the scope was cleared.
 
@@ -1228,16 +1225,16 @@ For simple JSON data, use Core's helpers. This example reads the count, adds one
 ```python
 from core.sdk.plugin_base import load_json, write_json
 
-# Fall back to default if missing or corrupt; write_json replaces atomically via a temp file
-state = load_json(data_file, default={})
+# Returns default if the file is missing; write_json replaces atomically via a temp file
+state = load_json(data_file, {})
 state["count"] = int(state.get("count", 0)) + 1
 write_json(data_file, state)
 ```
 
-If the file does not exist, `load_json()` returns `{}` here. `write_json()` writes to a temporary file before replacing the original, so a failed write does not damage the old file. If the old file is readable, it also keeps a copy as `.bak`. Reading and writing files blocks the current thread. For larger files or frequent access, pass the function to [`run_sync()`](#synchronous-libraries).
+If the file does not exist, `load_json()` returns `{}` here. `write_json()` writes to a temporary file before replacing the original, so a failed write does not damage the old file. Reading and writing files blocks the current thread. For larger files or frequent access, pass the function to [`run_sync()`](#synchronous-libraries).
 
 > [!WARNING]
-> If the main file is damaged, `load_json()` restores the previous version from `.bak`. If neither file can be used, it returns `default` without raising an error. If you then save the data, you overwrite the damaged main file. If this is not acceptable, pass `raise_on_error=True`. The function will then raise an exception as soon as it finds a damaged main file, without trying the backup.
+> If the file is not valid JSON, `load_json()` raises `ValueError`. Do not treat that as empty data and save again, because that overwrites the original file.
 
 > [!NOTE]
 > These functions make each individual read or write safe. If several calls might read, change, and write the same file at the same time, protect all three steps with the same lock. Otherwise, some changes could be lost.

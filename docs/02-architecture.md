@@ -478,7 +478,7 @@ Core 会同时调用已加载插件声明的 `forget`，每个调用最多等 10
 | `xiaoqing_life` | 从这个会话发起的 `/life watch` 任务和进度记录 |
 | `example_source`（默认不加载） | 带给这个人的话 |
 
-备份也要一起清理。只存一个范围的文件，连同 `.bak` 一起删除；多个范围共用的文件，用 `write_with_backup()` 重写，让文件和备份都不再包含被清理的数据。Core 自己的任务列表和 `forget_pending.json` 也这样处理。插件开发规则见 [`forget()`](03-plugin-development.md#forget)。
+只存一个范围的文件直接删除；多个范围共用的文件，去掉这个范围的内容后整份重写。Core 自己的任务列表和 `forget_pending.json` 也这样处理。插件开发规则见 [`forget()`](03-plugin-development.md#forget)。
 
 Core 核对插件目录、已加载清单和已有数据目录。在调用 `forget` 前写入待清项，每个范围只在清理成功后销账。清单损坏或读取失败时，Core 记录插件名和错误，保留待处理的范围。待清期间，这个账号作为主账号或副账号的认领都会被阻止。
 

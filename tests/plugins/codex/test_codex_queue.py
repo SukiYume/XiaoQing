@@ -346,15 +346,14 @@ async def test_queue_controls_and_restart_recover_sessions(tmp_path):
     assert "已有上下文" in await command("list")
     await manager.shutdown()
 
-    # 模拟有效备份和断电截断的主文件，重启后用有效记录续接原来的上下文。
+    # 重启后用存下来的记录续接原来的上下文。
     state = json.loads(manager.sessions_path.read_text(encoding="utf-8"))
     state["sessions"]["outside"] = {
         **state["sessions"]["desk"],
         "label": "outside",
         "cwd"  : str(tmp_path.parent),
     }
-    manager.sessions_path.with_suffix(".json.bak").write_text(json.dumps(state), encoding="utf-8")
-    manager.sessions_path.write_bytes(b"{")
+    manager.sessions_path.write_text(json.dumps(state), encoding="utf-8")
     restored = install_fake_manager(context, runner)
     # 工作目录不在允许范围里的会话照样保留，执行时才拒绝。
     assert "outside" in await command("list")

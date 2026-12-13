@@ -21,9 +21,16 @@ from core.sdk.address import channel_name, is_private_scope, owner_scope, scoped
 from core.sdk.delivery import command_result
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
-from core.sdk.plugin_base import Segments, offer_material, run_sync, segments
+from core.sdk.plugin_base import (
+    Segments,
+    load_json,
+    offer_material,
+    run_sync,
+    segments,
+    write_json,
+)
 from core.sdk.router import resolve_context_command_invocation
-from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.shared.atomic_store import keyed_path_lock
 
 _ROOT_CODE = "example_source.relay"
 HELP_TEXT  = (
@@ -31,13 +38,13 @@ HELP_TEXT  = (
 )
 
 
-def _box(context: Any, scope: str) -> AtomicJsonStore:
-    return AtomicJsonStore(Path(context.data_dir) / "notes" / f"{scope}.json")
+def _box(context: Any, scope: str) -> Path:
+    return Path(context.data_dir) / "notes" / f"{scope}.json"
 
 
-def _append(box: AtomicJsonStore, note: dict[str, Any]) -> None:
-    with keyed_path_lock(box.path):
-        box.write([*box.read([]), note])
+def _append(box: Path, note: dict[str, Any]) -> None:
+    with keyed_path_lock(box):
+        write_json(box, [*load_json(box, []), note])
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
@@ -46,7 +53,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return segments(HELP_TEXT)
     action = invocation.chain[1].name
     if action == "list":
-        notes = await run_sync(_box(context, context.principal.scope).read, [])
+        notes = await run_sync(load_json, _box(context, context.principal.scope), [])
         lines = [f"{note['from']} 托她带话：{note['text']}" for note in notes]
         return segments("\n".join(lines) or "还没有人托她带话。")
 
@@ -84,19 +91,16 @@ async def forget(scope: str, context: Any) -> None:
     """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：删掉带给这个人的话（群没有数据）。"""
 
     if is_private_scope(scope):
-        box = _box(context, scope)
-        await run_sync(box.path.unlink, missing_ok=True)
-        await run_sync(box.backup_path.unlink, missing_ok=True)
+        await run_sync(_box(context, scope).unlink, missing_ok=True)
 
 
 def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
     source = _box(context, migration.source_scope)
     target = _box(context, migration.target_scope)
     for box in (source, target):
-        migration.locks.enter_context(keyed_path_lock(box.path))
-    notes: list[dict[str, Any]] = source.read([])
+        migration.locks.enter_context(keyed_path_lock(box))
+    notes: list[dict[str, Any]] = load_json(source, [])
     if notes and migration.merge:
-        migration.json(target.path, [*target.read([]), *notes], backup=True)
-        migration.stage(source.path, None)
-        migration.stage(source.backup_path, None)
+        migration.json(target, [*load_json(target, []), *notes])
+        migration.stage(source, None)
     return len(notes)

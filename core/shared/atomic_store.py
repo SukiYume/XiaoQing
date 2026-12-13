@@ -92,6 +92,28 @@ def atomic_write_text(path: Path, payload: str) -> None:
     atomic_write_bytes(path, payload.encode("utf-8"))
 
 
+def load_json(path: Path, default: T) -> T:
+    """读取 JSON 文件；文件不存在时返回 ``default``，内容损坏时照常抛错。
+
+    读和写共用一把按路径的锁：Windows 上替换一个正被打开的文件会失败。
+    """
+
+    with keyed_path_lock(path):
+        try:
+            value: T = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return default
+    return value
+
+
+def write_json(path: Path, value: Any) -> None:
+    """原子写入 JSON 文件：中途失败时旧文件保持原样。"""
+
+    payload = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)
+    with keyed_path_lock(path):
+        atomic_write_text(path, payload)
+
+
 def quarantine_corrupt_file(path: Path, *, suffix: str | None = None) -> Path | None:
     """把读不懂的文件改名留底，返回留底后的路径；文件此时已不存在则返回 ``None``。
 

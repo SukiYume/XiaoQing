@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.shared.atomic_store import AtomicJsonStore
+from core.sdk.plugin_base import load_json, write_json
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 
 from .tasks import run_locked
@@ -219,23 +219,19 @@ class ApprovalStore:
     """待批准项、墓碑和免问清单，整份读写一个文件。"""
 
     def __init__(self, data_dir: Path) -> None:
-        self.path   = data_dir / "approvals.json"
-        self._store = AtomicJsonStore(self.path)
-        self._lock  = asyncio.Lock()
+        self.path  = data_dir / "approvals.json"
+        self._lock = asyncio.Lock()
 
     def _read(self) -> dict[str, Any]:
-        return {"pending": [], "ended": [], "exempt": {}, **self._store.read({})}
+        return {"pending": [], "ended": [], "exempt": {}, **load_json(self.path, {})}
 
     async def _update(self, work: Any) -> Any:
-        """在锁里读出整份、交给 ``work`` 改，再整份写回；返回 ``work`` 的返回值。
-
-        备份和主文件写成同一代：这一份是几个人共用的，删掉某人的数据以后，备份里也不能还留着。
-        """
+        """在锁里读出整份、交给 ``work`` 改，再整份写回；返回 ``work`` 的返回值。"""
 
         def locked() -> Any:
             data   = self._read()
             result = work(data)
-            self._store.write_with_backup(data)
+            write_json(self.path, data)
             return result
 
         return await run_locked(self._lock, self.path, locked)

@@ -449,7 +449,7 @@ These plugins declare `forget`, and a reset removes the following data:
 | `xiaoqing_life` | `/life watch` tasks and progress records started from that chat |
 | `example_source` (not loaded by default) | Messages saved for that person |
 
-Backups are cleaned up too. If a file holds only one scope, it's deleted together with its `.bak`. If several scopes share a file, `write_with_backup()` rewrites it so neither the file nor its backup contains the deleted data. Core handles its task list and `forget_pending.json` in the same way. See [`forget()`](03-plugin-development.md#forget) for the rules plugin developers need to follow.
+If a file holds only one scope, it's deleted. If several scopes share a file, the file is rewritten without that scope's data. Core handles its task list and `forget_pending.json` in the same way. See [`forget()`](03-plugin-development.md#forget) for the rules plugin developers need to follow.
 
 Core checks plugin directories, loaded manifests and existing data directories. It records pending work before calling `forget` and clears each entry after successful cleanup. For unreadable manifests, Core logs the plugin name and error and tracks unresolved scopes. Pending erasure blocks linking on either account.
 

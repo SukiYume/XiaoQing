@@ -297,7 +297,7 @@ has_companion(context) -> bool
 ```text
 atomic_write_bytes(path: Path, payload: bytes) -> None
 atomic_write_text(path: Path, payload: str) -> None
-load_json(path: Path, default=None, *, raise_on_error=False)
+load_json(path: Path, default: T) -> T
 write_json(path: Path, data: Any) -> None
 ```
 
@@ -305,58 +305,8 @@ write_json(path: Path, data: Any) -> None
 |---|---|
 | `atomic_write_bytes()` | 先写同目录的临时文件，执行 `fsync`，再一次性替换目标文件 |
 | `atomic_write_text()` | 把文字编码成 UTF-8，再用同样的方法保存 |
-| `load_json()` | 用 `AtomicJsonStore` 读取 JSON。文件不存在时返回 `default`，没有传默认值就返回空字典 |
-| `write_json()` | 用 `AtomicJsonStore.write()` 保存 JSON |
-
-主文件损坏时，如果没有备份，插件就只能丢掉数据。`AtomicJsonStore` 在原子写入之外，还会在同一目录保留 `<文件名>.bak`：
-
-```python
-from core.shared.atomic_store import AtomicJsonStore
-
-# 先写临时文件再替换并保留 .bak，避免写入中断导致 JSON 损坏
-store = AtomicJsonStore(context.data_dir / "preferences.json")
-preferences = store.read(default={})
-preferences["theme"] = "dark"
-store.write(preferences)
-```
-
-备份里存哪一份，由你选择的写入方法决定：
-
-| 方法 | 主文件 | `.bak` 备份 |
-|---|---|---|
-| `write()` | 新内容 | 写入前的内容。旧主文件无法解析时，不更新备份 |
-| `write_with_backup()` | 新内容 | 与主文件相同的新内容 |
-
-`read()` 按下面的规则读取：
-
-- 主文件不存在时，直接返回 `default`。
-- 主文件无法解析时，读取备份，并把备份写回主文件。
-- 没有可用备份时，返回 `default`。
-- `raise_on_error=True` 时，不使用备份。主文件无法解析时，函数直接抛出解析错误。授权记录不能悄悄退回旧状态，适合这样读。
-
-`read_shared(default)` 用于读取多个使用者共用的一份集合。它按顺序检查主文件和备份，并要求数据类型与 `default` 相同。有文件损坏或类型不对、又没有可用的另一份时，它抛出 `ValueError`。这样你不会把读取失败当成空集合，再覆盖别人的数据。两份文件都不存在时，它返回 `default`。
-
-`quarantine_corrupt_file()` 把读不懂的状态文件改名留存，让你的插件可以从空状态开始：
-
-```text
-from core.shared.atomic_store import quarantine_corrupt_file
-
-quarantine_corrupt_file(path: Path, *, suffix: str | None = None) -> Path | None
-```
-
-这样，后面的保存不会覆盖唯一一份原文件。函数把 `suffix` 加到原文件名后面，返回改名后的路径。默认后缀是 `.corrupt-<纳秒时间戳>`，每次都不重名。使用固定后缀时，新文件会覆盖同名的旧留存文件。原文件已经不存在时返回 `None`，改名失败时原样抛出错误。
-
-```python
-from core.shared.atomic_store import AtomicJsonStore, quarantine_corrupt_file
-
-# 主文件与备份都损坏时，隔离坏文件保留现场再以空状态继续
-path = context.data_dir / "tasks.json"
-try:
-    tasks = AtomicJsonStore(path).read(default={}, raise_on_error=True)
-except ValueError:
-    quarantine_corrupt_file(path)
-    tasks = {}
-```
+| `load_json()` | 读取 JSON。文件不存在时返回 `default`，内容不是合法 JSON 时抛出 `ValueError` |
+| `write_json()` | 用 `atomic_write_text()` 保存 JSON |
 
 ### 长消息拆分
 

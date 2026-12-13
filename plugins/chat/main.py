@@ -160,7 +160,7 @@ def _quota_path(context: PluginContextProtocol) -> Path:
 def _read_usage(path: Path, window: str) -> dict[str, Any]:
     """读当日额度；文件不存在或是别的日期时从零开始，内容读不懂时抛错而不是把额度清零。"""
 
-    usage = load_json(path, raise_on_error=True)
+    usage: dict[str, Any] = load_json(path, {})
     return usage if usage.get("window") == window else {"window": window, "users": {}, "total": 0}
 
 

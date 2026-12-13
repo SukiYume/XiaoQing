@@ -13,14 +13,19 @@ import math
 import re
 from collections.abc import Awaitable, Iterable
 from pathlib import Path
-from typing import Any, TypeVar, cast, overload
+from typing import Any, TypeVar
 from urllib.parse import unquote, urlparse
 
 from core.sdk.address import PeerId, channel_name
 from core.sdk.execution import offload_plugin_sync as run_sync
 from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol
 from core.sdk.types import CanonicalAction, CanonicalSegment
-from core.shared.atomic_store import AtomicJsonStore, atomic_write_bytes, atomic_write_text
+from core.shared.atomic_store import (
+    atomic_write_bytes,
+    atomic_write_text,
+    load_json,
+    write_json,
+)
 from core.shared.constants import DEFAULT_BOT_NAME, MAX_MESSAGE_TEXT_LENGTH
 from core.shared.log import LogEvent
 
@@ -315,36 +320,6 @@ def config_float(value: Any, default: float, *, minimum: float, maximum: float) 
 def resolve_bot_name(value: object) -> str:
     """配置里的 ``bot_name``：去掉首尾空白；为空或没配时用 ``DEFAULT_BOT_NAME``。"""
     return str(value or "").strip() or DEFAULT_BOT_NAME
-
-
-# ============================================================
-# 文件工具
-# ============================================================
-
-
-@overload
-def load_json(
-    path: Path, default: None = None, *, raise_on_error: bool = False
-) -> dict[str, Any]: ...
-
-
-@overload
-def load_json(path: Path, default: T, *, raise_on_error: bool = False) -> T: ...
-
-
-def load_json(
-    path: Path, default: T | None = None, *, raise_on_error: bool = False
-) -> T | dict[str, Any]:
-    """加载 JSON 文件"""
-    fallback: T | dict[str, Any] = default if default is not None else {}
-    return cast(
-        T | dict[str, Any], AtomicJsonStore(path).read(fallback, raise_on_error=raise_on_error)
-    )
-
-
-def write_json(path: Path, data: Any) -> None:
-    """写入 JSON 文件"""
-    AtomicJsonStore(path).write(data)
 
 
 # ============================================================

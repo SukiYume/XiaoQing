@@ -261,7 +261,7 @@ def _history_path(context: PluginContextProtocol) -> Path:
 
 def load_history(context: PluginContextProtocol) -> dict[str, str]:
     """已确认通知的最新时间（FRB 名称 → 时间）；文件缺失表示尚无基线，读不懂时报错。"""
-    history: dict[str, str] = load_json(_history_path(context), {}, raise_on_error=True)
+    history: dict[str, str] = load_json(_history_path(context), {})
     return history
 
 

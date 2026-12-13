@@ -155,7 +155,7 @@ class AgentRuntime:
             for chain, keys in chains.items():
                 main[chain] = sorted(set(main.get(chain, ())) | set(keys))
         if count and migration.merge:
-            migration.json(approvals, data, backup=True)
+            migration.json(approvals, data)
 
         return count
 

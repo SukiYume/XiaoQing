@@ -54,10 +54,10 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
     )
     for path in (source, target):
         migration.locks.enter_context(keyed_path_lock(path))
-    old: list[ColorRecord] = load_json(source, [], raise_on_error=True)
+    old: list[ColorRecord] = load_json(source, [])
     if old and migration.merge:
-        existing: list[ColorRecord] = load_json(target, [], raise_on_error=True)
-        merged = {item["name"]: item for item in existing}
+        existing: list[ColorRecord] = load_json(target, [])
+        merged                      = {item["name"]: item for item in existing}
         for item in old:
             if merged.setdefault(item["name"], item) != item:
                 raise ValueError("两端有同名不同值的颜色，请先修改颜色名称。")
@@ -92,7 +92,7 @@ def load_colors(context: PluginContextProtocol) -> list[ColorRecord]:
 def load_custom_colors(context: PluginContextProtocol) -> list[ColorRecord]:
     """加载当前会话或私聊作用域的自定义颜色。"""
 
-    return load_json(_custom_file(context), [], raise_on_error=True)
+    return load_json(_custom_file(context), [])
 
 
 def mutate_custom_colors(
@@ -102,9 +102,9 @@ def mutate_custom_colors(
 
     custom_file = _custom_file(context)
     with keyed_path_lock(custom_file):
-        colors: list[ColorRecord] = load_json(custom_file, [], raise_on_error=True)
-        original = copy.deepcopy(colors)
-        result   = callback(colors)
+        colors: list[ColorRecord] = load_json(custom_file, [])
+        original                  = copy.deepcopy(colors)
+        result                    = callback(colors)
         if colors != original:
             write_json(custom_file, colors)
         return result

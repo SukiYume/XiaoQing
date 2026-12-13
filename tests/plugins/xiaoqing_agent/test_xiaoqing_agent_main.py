@@ -573,7 +573,6 @@ async def test_forgetting_a_private_scope_leaves_nothing_of_that_person(tmp_path
         "sessions",
         "workspaces",
         "approvals.json",
-        "approvals.json.bak",
     }
 
     await agent_main.forget(private_scope(gone), context)

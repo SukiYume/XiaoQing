@@ -293,7 +293,7 @@ These functions create directories and save files safely. Keep your plugin's lon
 ```text
 atomic_write_bytes(path: Path, payload: bytes) -> None
 atomic_write_text(path: Path, payload: str) -> None
-load_json(path: Path, default=None, *, raise_on_error=False)
+load_json(path: Path, default: T) -> T
 write_json(path: Path, data: Any) -> None
 ```
 
@@ -301,58 +301,8 @@ write_json(path: Path, data: Any) -> None
 |---|---|
 | `atomic_write_bytes()` | Writes a temporary file in the same directory, calls `fsync`, then replaces the target in one step |
 | `atomic_write_text()` | Encodes text as UTF-8 and saves it the same way |
-| `load_json()` | Reads JSON with `AtomicJsonStore`. If the file is missing, it returns `default`, or an empty dictionary if you gave no default |
-| `write_json()` | Saves JSON with `AtomicJsonStore.write()` |
-
-If a main file is damaged and there is no backup, its data is lost. Besides writing atomically, `AtomicJsonStore` keeps `<file name>.bak` in the same directory:
-
-```python
-from core.shared.atomic_store import AtomicJsonStore
-
-# Write to a temp file, replace atomically, and keep a .bak copy to avoid partial JSON writes
-store = AtomicJsonStore(context.data_dir / "preferences.json")
-preferences = store.read(default={})
-preferences["theme"] = "dark"
-store.write(preferences)
-```
-
-The write method decides what the backup contains:
-
-| Method | Main file | `.bak` backup |
-|---|---|---|
-| `write()` | New content | Content from before the write. If the old main file could not be parsed, the backup is not updated |
-| `write_with_backup()` | New content | The same new content as the main file |
-
-`read()` follows these rules:
-
-- If the main file does not exist, it returns `default`.
-- If it cannot parse the main file, it reads the backup and copies it back to the main file.
-- If there is no usable backup, it returns `default`.
-- With `raise_on_error=True`, it never uses the backup. If it cannot parse the main file, it raises the parse error. Use this for authorization records, which must not quietly go back to an older state.
-
-`read_shared(default)` reads a collection shared by several users. It checks the main file and then the backup, and their data type must match `default`. If one is damaged or has the wrong type and there is no usable alternative, it raises `ValueError`. You won't mistake a failed read for an empty collection and overwrite someone else's data. It returns `default` only when neither file exists.
-
-`quarantine_corrupt_file()` renames a state file that cannot be read, so your plugin can start from an empty state:
-
-```text
-from core.shared.atomic_store import quarantine_corrupt_file
-
-quarantine_corrupt_file(path: Path, *, suffix: str | None = None) -> Path | None
-```
-
-Later saves then cannot overwrite the only copy of the original. The function adds `suffix` to the file name and returns the new path. The default suffix, `.corrupt-<nanosecond timestamp>`, never repeats. If you use a fixed suffix, the file replaces an older one with the same name. It returns `None` if the original is already gone. Rename errors are raised unchanged.
-
-```python
-from core.shared.atomic_store import AtomicJsonStore, quarantine_corrupt_file
-
-# Move an unreadable file aside for inspection when both main and backup files are corrupt
-path = context.data_dir / "tasks.json"
-try:
-    tasks = AtomicJsonStore(path).read(default={}, raise_on_error=True)
-except ValueError:
-    quarantine_corrupt_file(path)
-    tasks = {}
-```
+| `load_json()` | Reads JSON. If the file is missing, it returns `default`. If the content is not valid JSON, it raises `ValueError` |
+| `write_json()` | Saves JSON with `atomic_write_text()` |
 
 ### Long-message splitting
 
