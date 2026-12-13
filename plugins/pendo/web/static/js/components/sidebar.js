@@ -7,69 +7,29 @@ const NAV_SECTIONS = [
     {
         label: '工作区',
         items: [
-            {
-                path: 'dashboard',
-                label: '总览',
-                hint: '今日状态',
-            },
-            {
-                path: 'events',
-                label: '日程',
-                hint: '安排与提醒',
-            },
-            {
-                path: 'tasks',
-                label: '待办',
-                hint: '执行清单',
-            },
-            {
-                path: 'ledger',
-                label: '记账',
-                hint: '收支脉搏',
-            },
-            {
-                path: 'notes',
-                label: '笔记',
-                hint: '知识沉淀',
-            },
-            {
-                path: 'diary',
-                label: '日记',
-                hint: '月度书写',
-            },
-            {
-                path: 'search',
-                label: '搜索',
-                hint: '跨模块检索',
-            },
-            {
-                path: 'stats',
-                label: '统计',
-                hint: '整体分析',
-            },
-            {
-                path: 'xiaoqing',
-                label: '小青',
-                hint: '她替你办的事',
-            },
+            { path: 'dashboard', label: '总览', hint: '今日状态' },
+            { path: 'events', label: '日程', hint: '安排与提醒' },
+            { path: 'tasks', label: '待办', hint: '执行清单' },
+            { path: 'ledger', label: '记账', hint: '收支脉搏' },
+            { path: 'notes', label: '笔记', hint: '知识沉淀' },
+            { path: 'diary', label: '日记', hint: '月度书写' },
+            { path: 'search', label: '搜索', hint: '跨模块检索' },
+            { path: 'stats', label: '统计', hint: '整体分析' },
+            { path: 'xiaoqing', label: '小青', hint: '她替你办的事' },
         ],
     },
-    {
-        label: '偏好',
-        items: [
-            {
-                path: 'settings',
-                label: '设置',
-                hint: '偏好与安全',
-            },
-        ],
-    },
+    { label: '偏好', items: [{ path: 'settings', label: '设置', hint: '偏好与安全' }] },
 ];
+
+/** 路径对应的页面标题：导航项名称，加上不在导航里的数据迁移页。 */
+export const PAGE_TITLES = Object.freeze({
+    ...Object.fromEntries(NAV_SECTIONS.flatMap(({ items }) => items.map(({ path, label }) => [path, label]))),
+    transfer: '数据迁移',
+});
 
 function createNavItem(item) {
     const link = document.createElement('a');
     link.href = `#/${item.path}`;
-    link.tabIndex = 0;
     link.className = 'nav-item';
     link.dataset.path = item.path;
     link.dataset.module = item.path;
@@ -95,8 +55,6 @@ function createNavItem(item) {
 }
 
 export function renderSidebar(container) {
-    if (!container?.replaceChildren) throw new TypeError('侧栏容器无效');
-
     const backdrop = document.createElement('button');
     backdrop.type = 'button';
     backdrop.className = 'sidebar-backdrop';
@@ -149,7 +107,7 @@ export function renderSidebar(container) {
     let backgroundInert = false;
     const background    = document.querySelector('.main-wrapper');
     const setMobileOpen = (open) => {
-        const shouldOpen = mobileMedia.matches && Boolean(open);
+        const shouldOpen = mobileMedia.matches && open;
         const wasOpen    = sidebar.classList.contains('mobile-open');
         if (shouldOpen && !wasOpen) {
             previousFocus = document.activeElement;
@@ -158,7 +116,6 @@ export function renderSidebar(container) {
         sidebar.classList.toggle('mobile-open', shouldOpen);
         sidebar.setAttribute('aria-hidden', mobileMedia.matches && !shouldOpen ? 'true' : 'false');
         backdrop.classList.toggle('visible', shouldOpen);
-        backdrop.tabIndex = -1;
         backdrop.setAttribute('aria-hidden', shouldOpen ? 'false' : 'true');
         document.body.classList.toggle('sidebar-open', shouldOpen);
         sidebar.inert = mobileMedia.matches && !shouldOpen;
@@ -177,16 +134,14 @@ export function renderSidebar(container) {
                 }
             };
             focusNavigation();
-            window.setTimeout?.(focusNavigation, 0);
+            setTimeout(focusNavigation, 0);
         }
         if (!shouldOpen && wasOpen) previousFocus?.focus?.();
     };
-    const closeFromUserAction = () => {
-        setMobileOpen(false);
-    };
+    const closeMenu = () => setMobileOpen(false);
 
-    backdrop.addEventListener('click', closeFromUserAction);
-    closeButton.addEventListener('click', closeFromUserAction);
+    backdrop.addEventListener('click', closeMenu);
+    closeButton.addEventListener('click', closeMenu);
     document.addEventListener('pendo:toggle-sidebar', () => {
         setMobileOpen(!sidebar.classList.contains('mobile-open'));
     });
@@ -195,7 +150,7 @@ export function renderSidebar(container) {
         if (!sidebar.classList.contains('mobile-open')) return;
         if (event.key === 'Escape') {
             event.preventDefault();
-            closeFromUserAction();
+            closeMenu();
         } else if (event.key === 'Tab') {
             const links   = [...sidebar.querySelectorAll('.nav-item'), closeButton];
             const current = links.indexOf(document.activeElement);
@@ -205,7 +160,7 @@ export function renderSidebar(container) {
             }
         }
     });
-    mobileMedia.addEventListener('change', () => setMobileOpen(false));
+    mobileMedia.addEventListener('change', closeMenu);
 
     onRouteChange((path) => {
         sidebar.querySelectorAll('.nav-item').forEach((link) => {
@@ -215,6 +170,6 @@ export function renderSidebar(container) {
             if (active) link.setAttribute('aria-current', currentPage ? 'page' : 'location');
             else link.removeAttribute('aria-current');
         });
-        setMobileOpen(false);
+        closeMenu();
     });
 }

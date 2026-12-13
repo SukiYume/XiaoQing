@@ -24,49 +24,7 @@ WIDGET_SETUP = r"""
         set: (key, value) => __keychain.set(key, value),
         remove: (key) => __keychain.delete(key),
     };
-    globalThis.Color = class Color {
-        constructor(value, alpha = 1) { this.value = value; this.alpha = alpha; }
-        static dynamic(light, dark) { return { light, dark }; }
-    };
-        class FakeStack {
-            constructor(root = null) {
-                this.root = root || this;
-                if (!root) this.texts = [];
-            }
-            addStack() { return new FakeStack(this.root); }
-            addSpacer() {}
-            addText(value) {
-                const node = {};
-                this.root.texts.push(String(value));
-                return node;
-            }
-            addImage() { return {}; }
-            layoutHorizontally() {}
-            layoutVertically() {}
-            centerAlignContent() {}
-            setPadding() {}
-        }
-        globalThis.Size = class Size { constructor(width, height) { this.width = width; this.height = height; } };
-        globalThis.Rect = class Rect { constructor(...args) { this.args = args; } };
-        globalThis.LinearGradient = class LinearGradient {};
-        globalThis.DrawContext = class DrawContext {
-            setFillColor() {}
-            fillEllipse() {}
-            setStrokeColor() {}
-            setLineWidth() {}
-            strokeEllipse() {}
-            getImage() { return {}; }
-        };
-        globalThis.ListWidget = class ListWidget extends FakeStack {};
-        globalThis.Font = {
-            systemFont: (size) => ({ size }),
-            mediumSystemFont: (size) => ({ size }),
-            mediumMonospacedSystemFont: (size) => ({ size }),
-            semiboldSystemFont: (size) => ({ size }),
-        };
-        globalThis.SFSymbol = { named: (name) => ({ name, image: {} }) };
-
-    globalThis.Script = { complete() {}, setWidget(widget) { globalThis.widget = widget; } };
+    globalThis.Script = { complete() {} };
     globalThis.messages = [];
     globalThis.Notification = class { async schedule() { messages.push(this.body); } };
 """

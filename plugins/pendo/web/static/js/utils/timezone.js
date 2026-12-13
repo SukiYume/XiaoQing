@@ -1,6 +1,7 @@
 /** Pendo Web 的用户时区读取与严格墙钟转换。 */
 
 import { api } from '../api.js';
+import { pad2 } from './format.js';
 
 const DATE_KEY_PATTERN      = /^\d{4}-\d{2}-\d{2}$/;
 const WALL_DATETIME_PATTERN =     /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?$/;
@@ -97,15 +98,17 @@ function sameWallTime(left, right) {
     );
 }
 
+function dateKey(parts) {
+    return `${String(parts.year).padStart(4, '0')}-${pad2(parts.month)}-${pad2(parts.day)}`;
+}
+
 function inputValue(parts) {
-    const pad = (value) => String(value).padStart(2, '0');
-    return `${String(parts.year).padStart(4, '0')}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hour)}:${pad(parts.minute)}`;
+    return `${dateKey(parts)}T${pad2(parts.hour)}:${pad2(parts.minute)}`;
 }
 
 function wallDateTimeValue(parts) {
-    const pad      = (value) => String(value).padStart(2, '0');
     const fraction = parts.millisecond ? `.${String(parts.millisecond).padStart(3, '0')}` : '';
-    return `${String(parts.year).padStart(4, '0')}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hour)}:${pad(parts.minute)}:${pad(parts.second)}${fraction}`;
+    return `${inputValue(parts)}:${pad2(parts.second)}${fraction}`;
 }
 
 export function setUserTimeZone(timeZone) {
@@ -122,8 +125,7 @@ export function getUserTimeZone() {
 
 export async function fetchUserTimeZone() {
     const response = await api.get('/settings');
-    const timeZone = String(response?.data?.timezone ?? '').trim();
-    return setUserTimeZone(timeZone);
+    return setUserTimeZone(response.data.timezone);
 }
 
 /** 把日期、旧墙钟或带偏移时刻解析成用户时区的展示字段。 */
@@ -131,9 +133,7 @@ export function zonedDateParts(value, timeZone = '') {
     if (typeof value === 'string') {
         const text = value.trim();
         if (!text) return null;
-        if (DATE_KEY_PATTERN.test(text)) {
-            return wallParts(`${text}T00:00:00`);
-        }
+        if (DATE_KEY_PATTERN.test(text)) return wallParts(`${text}T00:00:00`);
         const wall = wallParts(text);
         if (wall && !AWARE_SUFFIX_PATTERN.test(text)) return wall;
     }
@@ -155,16 +155,12 @@ export function zonedDateParts(value, timeZone = '') {
 
 export function zonedDateKey(value, timeZone = '') {
     const parts = zonedDateParts(value, timeZone);
-    if (!parts) return '';
-    const pad = (part) => String(part).padStart(2, '0');
-    return `${String(parts.year).padStart(4, '0')}-${pad(parts.month)}-${pad(parts.day)}`;
+    return parts ? dateKey(parts) : '';
 }
 
 export function formatZonedTime(value, fallback = '未知时间', timeZone = '') {
     const parts = zonedDateParts(value, timeZone);
-    if (!parts) return fallback;
-    const pad = (part) => String(part).padStart(2, '0');
-    return `${pad(parts.hour)}:${pad(parts.minute)}`;
+    return parts ? `${pad2(parts.hour)}:${pad2(parts.minute)}` : fallback;
 }
 
 export function formatZonedMonthDay(value, fallback = '未知时间', timeZone = '') {
@@ -190,10 +186,7 @@ export function zonedInstantEpoch(value, timeZone = '') {
     if (typeof value === 'number') return Number.isFinite(value) ? value : Number.NaN;
     const text = String(value ?? '').trim();
     if (!text) return Number.NaN;
-    if (AWARE_SUFFIX_PATTERN.test(text)) {
-        const aware = new Date(text);
-        return aware.getTime();
-    }
+    if (AWARE_SUFFIX_PATTERN.test(text)) return new Date(text).getTime();
     const wall = DATE_KEY_PATTERN.test(text) ? wallParts(`${text}T00:00:00`) : wallParts(text);
     if (!wall) return Number.NaN;
     try {

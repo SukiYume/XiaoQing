@@ -22,6 +22,7 @@ const calendarSyncCursorKey               = (calendarName = SYNC_CALENDAR_NAME) 
 const CALENDAR_SYNC_CURSOR_KEY = calendarSyncCursorKey();
 const CALENDAR_EVENT_ID_PREFIX = 'Pendo-ID: ';
 const PANEL_SECTIONS           = new Set(['tasks', 'ledger', 'notes']);
+const TRANSACTION_TYPES        = new Set(['expense', 'income', 'transfer']);
 
 // ---------- 主题（日夜自动切换） ----------
 const LIGHT = {
@@ -266,7 +267,7 @@ function normalizeBaseUrl(value) {
 }
 
 function appUrl(path) {
-    return `${BASE_URL}/${textValue(path, '#/dashboard').replace(/^\/+/, '')}`;
+    return `${BASE_URL}/${path.replace(/^\/+/, '')}`;
 }
 
 function truncate(text, limit) {
@@ -290,9 +291,7 @@ function normalizePanel(value) {
                   return {
                       title: textValue(item.title, '无标题', 100),
                       meta: textValue(item.meta, '', 120),
-                      transaction_type: ['expense', 'income', 'transfer'].includes(transactionType)
-                          ? transactionType
-                          : '',
+                      transaction_type: TRANSACTION_TYPES.has(transactionType) ? transactionType : '',
                       amount_text: textValue(item.amount_text, '', 60),
                   };
               })
@@ -377,11 +376,11 @@ function getSectionIcon(section) {
     if (section === 'ledger') return 'creditcard';
     if (section === 'tasks') return 'checkmark.circle';
     if (section === 'notes') return 'doc.plaintext';
-    if (section === 'events' || section === 'agenda') return 'calendar';
+    if (section === 'events') return 'calendar';
     return 'square.grid.2x2.fill';
 }
 
-function renderSectionTitle(stack, title, { size = TYPE_SCALE.sectionTitle, icon } = {}) {
+function renderSectionTitle(stack, title, { size, icon }) {
     const row = stack.addStack();
     row.layoutHorizontally();
     row.centerAlignContent();
@@ -432,8 +431,8 @@ function parseDateKey(value) {
 }
 
 function agendaLeadLabel(item, data) {
-    const dayInfo   = parseDateKey(item?.day);
-    const todayInfo = parseDateKey(textValue(data?.generated_at, '', 10));
+    const dayInfo   = parseDateKey(item.day);
+    const todayInfo = parseDateKey(textValue(data.generated_at, '', 10));
     let dayText     = '--/--';
     if (dayInfo && todayInfo && dayInfo.key === todayInfo.key) {
         dayText = '今天';
@@ -451,13 +450,13 @@ function agendaLeadLabel(item, data) {
     if (dayInfo && dayText === '--/--') {
         dayText = `${dayInfo.date.getMonth() + 1}/${dayInfo.date.getDate()}`;
     }
-    const timeText = firstMetaPart(item?.meta || item?.subtitle || '');
+    const timeText = firstMetaPart(item.meta || item.subtitle);
     return timeText ? `${dayText} ${timeText}` : dayText;
 }
 
 function ledgerAmountKind(item) {
     const explicit = textValue(item?.transaction_type).toLowerCase();
-    if (['expense', 'income', 'transfer'].includes(explicit)) return explicit;
+    if (TRANSACTION_TYPES.has(explicit)) return explicit;
 
     const text = textValue(item?.amount_text);
     if (text.startsWith('↔')) return 'transfer';
@@ -466,10 +465,10 @@ function ledgerAmountKind(item) {
 }
 
 // ---------- 数据请求 ----------
-function resolveWidgetSection(familyValue = family, parameter = args.widgetParameter) {
-    if (familyValue === 'large') return 'all';
-    if (familyValue !== 'medium') return 'auto';
-    const section = textValue(parameter, DEFAULT_MEDIUM_SECTION, 16).toLowerCase();
+function resolveWidgetSection() {
+    if (family === 'large') return 'all';
+    if (family !== 'medium') return 'auto';
+    const section = textValue(args.widgetParameter, DEFAULT_MEDIUM_SECTION, 16).toLowerCase();
     return section === 'auto' || PANEL_SECTIONS.has(section) ? section : DEFAULT_MEDIUM_SECTION;
 }
 
@@ -481,12 +480,12 @@ async function fetchData(section, token) {
 async function fetchWidgetApi(url, token) {
     const request = new Request(url);
     request.method = 'GET';
-    request.headers = { Authorization: `Bearer ${textValue(token, '', 4096)}` };
+    request.headers = { Authorization: `Bearer ${token}` };
     request.timeoutInterval = 20;
     const raw       = await request.loadString();
     const status    = Number(request.response?.statusCode);
     const hasStatus = Number.isInteger(status) && status > 0;
-    if (hasStatus && status === 401) {
+    if (status === 401) {
         throw new Error('Widget Token 已失效或被吊销；请更新脚本顶部的 TOKEN');
     }
     let result;
@@ -504,7 +503,7 @@ async function fetchWidgetApi(url, token) {
 }
 
 // ---------- 渲染组件 ----------
-function renderDateHeader(stack, data, { dateSize = 19, weekdaySize = 13 } = {}) {
+function renderDateHeader(stack, data, { dateSize, weekdaySize }) {
     const line = stack.addStack();
     line.layoutHorizontally();
     line.centerAlignContent();
@@ -517,7 +516,7 @@ function renderDateHeader(stack, data, { dateSize = 19, weekdaySize = 13 } = {})
     pill.centerAlignContent();
     pill.spacing = 4;
 
-    addText(pill, data.agenda.date.weekday || '--', {
+    addText(pill, data.agenda.date.weekday, {
         size: weekdaySize,
         color: COLORS.accent,
         font: FONTS.section(weekdaySize),
@@ -534,7 +533,7 @@ function renderDateHeader(stack, data, { dateSize = 19, weekdaySize = 13 } = {})
     return line;
 }
 
-function renderCountsInline(stack, data, { size = 10 } = {}) {
+function renderCountsInline(stack, data, { size }) {
     addText(stack, '今天', { size, color: COLORS.subtext });
     stack.addSpacer(2);
     addText(stack, `${data.agenda.today_count}`, {
@@ -553,7 +552,7 @@ function renderCountsInline(stack, data, { size = 10 } = {}) {
 }
 
 // 日程顶栏：日期 + 今天/明天计数。
-function renderAgendaSummaryBar(parent, data, { width = 0, url, header } = {}) {
+function renderAgendaSummaryBar(parent, data, { width = 0, url, header }) {
     const bar = parent.addStack();
     bar.layoutHorizontally();
     bar.centerAlignContent();
@@ -568,19 +567,9 @@ function renderAgendaSummaryBar(parent, data, { width = 0, url, header } = {}) {
 }
 
 // 日程列表：使用固定宽度等宽字体的前导列，保证日期/时间视觉对齐、不随内容跳动。
-function renderAgendaList(stack, data, opts = {}) {
-    const {
-        limit = 5,
-        size = TYPE_SCALE.item,
-        leadSize,
-        leadWidth = 56,
-        gap = 4,
-        titleLimit = 7,
-        columnWidth = 0,
-        rowGap = 5,
-    } = opts;
-    const actualLeadSize = leadSize ?? Math.max(9, size - 2);
-    const items          = data.agenda.items;
+function renderAgendaList(stack, data, opts) {
+    const { limit, size, leadSize, leadWidth, gap, titleLimit = 7, columnWidth = 0, rowGap } = opts;
+    const items = data.agenda.items;
     if (!items.length) {
         addText(stack, data.agenda.empty_text, {
             size,
@@ -598,12 +587,12 @@ function renderAgendaList(stack, data, opts = {}) {
         row.centerAlignContent();
         row.spacing = gap;
         if (columnWidth) row.size = new Size(columnWidth, 0);
-        const titleText = titleLimit ? truncate(item.title, titleLimit) : item.title;
+        const titleText = truncate(item.title, titleLimit);
 
         addSizedTextColumn(row, agendaLeadLabel(item, data), leadWidth, {
-            size: actualLeadSize,
+            size: leadSize,
             color: COLORS.subtext,
-            font: FONTS.bodyMono(actualLeadSize),
+            font: FONTS.bodyMono(leadSize),
             lineLimit: 1,
         });
 
@@ -637,31 +626,23 @@ function panelItemMarker(section, item) {
         return { icon: 'arrow.up.right', color: COLORS.good };
     }
     if (section === 'notes') return { icon: 'doc.text.fill', color: COLORS.subtext };
-    const status = firstMetaPart(item?.meta || '');
+    const status = firstMetaPart(item.meta);
     if (status === '已完成') return { icon: 'checkmark.circle.fill', color: COLORS.good };
     if (status === '已取消') return { icon: 'xmark.circle.fill', color: COLORS.subtext };
     return { icon: 'circle', color: COLORS.subtext };
 }
 
 // 统一面板列表渲染器，覆盖 tasks / ledger / notes。差异仅在标记样式、标题截断和尾部文字。
-function renderPanelList(stack, panel, data, opts = {}) {
-    const {
-        limit = 5,
-        size = TYPE_SCALE.item,
-        titleLimit,
-        columnWidth = 0,
-        markerWidth = 14,
-        markerGap = 4,
-        rowGap = 4,
-    } = opts;
+function renderPanelList(stack, panel, opts) {
+    const { limit, size, titleLimit, columnWidth, markerWidth, markerGap, rowGap } = opts;
     if (!panel) {
         addText(stack, '暂无内容', { size, color: COLORS.subtext });
         return;
     }
     const section = panelSectionKey(panel);
-    const items   = panel.items || [];
+    const items   = panel.items;
     if (!items.length) {
-        addText(stack, panel.empty_text || '暂无内容', {
+        addText(stack, panel.empty_text, {
             size,
             color: COLORS.subtext,
             lineLimit: 2,
@@ -671,7 +652,7 @@ function renderPanelList(stack, panel, data, opts = {}) {
     const slice = items.slice(0, limit);
     for (let i = 0; i < slice.length; i++) {
         const item      = slice[i];
-        const titleText = titleLimit ? truncate(item.title, titleLimit) : item.title;
+        const titleText = truncate(item.title, titleLimit);
         const row       = stack.addStack();
         row.layoutHorizontally();
         row.centerAlignContent();
@@ -703,18 +684,11 @@ function renderPanelList(stack, panel, data, opts = {}) {
 
         if (item.amount_text) {
             row.addSpacer();
-            const amountKind = ledgerAmountKind(item);
-            addText(row, item.amount_text, {
-                size,
-                color:
-                    amountKind === 'expense' ? COLORS.accent : amountKind === 'transfer' ? COLORS.subtext : COLORS.good,
-                font: FONTS.body(size),
-            });
+            addText(row, item.amount_text, { size, color: marker.color, font: FONTS.body(size) });
         } else if (section === 'tasks') {
-            const metaParts = getMetaParts(item.meta || '');
-            const status    = truncate(metaParts[metaParts.length - 1] || '', 6);
+            const status = truncate(getMetaParts(item.meta).at(-1) ?? '', 6);
             if (status) {
-                if (opts.inlineTaskStatus) row.addSpacer(opts.statusGap ?? 8);
+                if (opts.inlineTaskStatus) row.addSpacer(8);
                 else row.addSpacer();
                 addText(row, status, {
                     size: size - 1,
@@ -742,15 +716,12 @@ function renderSmall(widget, data) {
 
     widget.addSpacer(layout.headerBodyGap);
 
-    renderAgendaList(widget, data, { ...layout.agenda });
+    renderAgendaList(widget, data, layout.agenda);
 }
 
 function renderMedium(widget, data) {
     const layout = LAYOUTS.medium;
     widget.setPadding(...layout.padding);
-
-    const leftColWidth  = layout.leftColWidth;
-    const rightColWidth = layout.rightColWidth;
 
     const top = widget.addStack();
     top.layoutHorizontally();
@@ -758,7 +729,7 @@ function renderMedium(widget, data) {
     top.spacing = layout.topSpacing;
 
     renderAgendaSummaryBar(top, data, {
-        width: leftColWidth,
+        width: layout.leftColWidth,
         url: appUrl(data.links.events),
         header: layout.header,
     });
@@ -766,10 +737,8 @@ function renderMedium(widget, data) {
     const rightHead = top.addStack();
     rightHead.layoutHorizontally();
     rightHead.centerAlignContent();
-    if (layout.header.rightTitleOffset) {
-        rightHead.setPadding(layout.header.rightTitleOffset, 0, 0, 0);
-    }
-    rightHead.size = new Size(rightColWidth, 0);
+    rightHead.setPadding(layout.header.rightTitleOffset, 0, 0, 0);
+    rightHead.size = new Size(layout.rightColWidth, 0);
     rightHead.url = appUrl(data.panel?.path || data.links.dashboard);
     const panelSection = panelSectionKey(data.panel);
 
@@ -792,27 +761,21 @@ function renderMedium(widget, data) {
 
     const left = body.addStack();
     left.layoutVertically();
-    left.size = new Size(leftColWidth, 0);
+    left.size = new Size(layout.leftColWidth, 0);
     left.url = appUrl(data.links.events);
-    renderAgendaList(left, data, { ...layout.agenda, columnWidth: leftColWidth });
+    renderAgendaList(left, data, { ...layout.agenda, columnWidth: layout.leftColWidth });
 
     const right = body.addStack();
     right.layoutVertically();
-    right.size = new Size(rightColWidth, 0);
+    right.size = new Size(layout.rightColWidth, 0);
     right.url = rightHead.url;
-    renderPanelList(right, data.panel, data, {
+    renderPanelList(right, data.panel, {
         ...layout.panel,
-        columnWidth: rightColWidth,
+        columnWidth: layout.rightColWidth,
     });
 }
 
-function renderQuadrant(
-    parent,
-    title,
-    url,
-    bodyFn,
-    { width = 150, titleSize = TYPE_SCALE.sectionTitle, icon, titleBottomGap = 5 } = {},
-) {
+function renderQuadrant(parent, title, url, bodyFn, { width, titleSize, icon, titleBottomGap }) {
     const col = parent.addStack();
     col.layoutVertically();
     col.size = new Size(width, 0);
@@ -861,11 +824,10 @@ function renderLarge(widget, data) {
                 width: layout.rightQuadWidth,
                 iconSection: 'tasks',
                 render: (stack) => {
-                    renderPanelList(stack, tasks, data, {
+                    renderPanelList(stack, tasks, {
                         ...layout.panel,
                         columnWidth: layout.rightQuadWidth,
                         inlineTaskStatus: true,
-                        statusGap: 8,
                     });
                 },
             },
@@ -877,7 +839,7 @@ function renderLarge(widget, data) {
                 width: quadWidth,
                 iconSection: 'ledger',
                 render: (stack) => {
-                    renderPanelList(stack, ledger, data, {
+                    renderPanelList(stack, ledger, {
                         ...layout.panel,
                         titleLimit: layout.ledger.titleLimit,
                         columnWidth: quadWidth,
@@ -890,7 +852,7 @@ function renderLarge(widget, data) {
                 width: layout.rightQuadWidth,
                 iconSection: 'notes',
                 render: (stack) => {
-                    renderPanelList(stack, notes, data, {
+                    renderPanelList(stack, notes, {
                         ...layout.panel,
                         titleLimit: layout.notes.titleLimit,
                         columnWidth: layout.rightQuadWidth,
@@ -925,16 +887,16 @@ function renderLarge(widget, data) {
 // ---------- 刷新调度 ----------
 function parseItemStartDate(item) {
     // 优先使用后端传来的结构化 start_time，避免从 meta 字符串解析
-    const raw = textValue(item?.start_time, '', 64);
+    const raw = textValue(item.start_time, '', 64);
     if (raw.length >= 16) {
         const parsed = new Date(raw);
         if (!Number.isNaN(parsed.getTime())) return parsed;
     }
 
     // 兜底：从 day + meta/subtitle 推断
-    const dayInfo = parseDateKey(item?.day);
+    const dayInfo = parseDateKey(item.day);
     if (!dayInfo) return null;
-    const time  = firstMetaPart(item?.meta || item?.subtitle || '');
+    const time  = firstMetaPart(item.meta || item.subtitle);
     const match = /^([01]\d|2[0-3]):([0-5]\d)/.exec(time);
     if (match) {
         const parsed = new Date(dayInfo.date);
@@ -951,9 +913,8 @@ function parseItemStartDate(item) {
 //      若事件已在 5 分钟内，改为 1 分钟后尽快刷新
 //   2. 次日 00:05 —— 跨天时更新"今天/明天"计数
 //   3. 兜底 30 分钟
-function computeNextRefresh(data, currentTime = new Date()) {
-    const now =
-        currentTime instanceof Date && !Number.isNaN(currentTime.getTime()) ? new Date(currentTime) : new Date();
+function computeNextRefresh(data) {
+    const now        = new Date();
     const candidates = [];
 
     const rollover = new Date(now);
@@ -962,7 +923,7 @@ function computeNextRefresh(data, currentTime = new Date()) {
     candidates.push(rollover);
 
     const earliest = new Date(now.getTime() + 60 * 1000);
-    for (const item of data?.agenda?.items || []) {
+    for (const item of data.agenda.items) {
         const start = parseItemStartDate(item);
         if (start && start > now) {
             // 提前 5 分钟刷新。若事件已在 5 分钟内，则尽快（1 分钟后）刷新
@@ -997,9 +958,8 @@ function addLocalDays(value, days) {
     return result;
 }
 
-function buildCalendarSyncWindow(currentTime = new Date(), referenceDay = '') {
-    const now =
-        currentTime instanceof Date && !Number.isNaN(currentTime.getTime()) ? new Date(currentTime) : new Date();
+function buildCalendarSyncWindow(referenceDay) {
+    const now        = new Date();
     const today      = parseDateKey(referenceDay)?.date || new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const plannedEnd = addLocalDays(today, CALENDAR_SYNC_LOOKAHEAD_DAYS);
     let lastSuccess  = null;
@@ -1184,8 +1144,7 @@ function parseCalendarSyncItem(item, rangeStart, rangeEnd, dayStart, dayEnd) {
     };
 }
 
-function prepareCalendarSyncItems(items, rangeStart, rangeEnd, dayStart = rangeStart, dayEnd = rangeEnd) {
-    if (!Array.isArray(items)) throw new Error('日历同步响应结构无效');
+function prepareCalendarSyncItems(items, rangeStart, rangeEnd, dayStart, dayEnd) {
     const prepared   = [];
     const identities = new Set();
     for (const rawItem of items) {
@@ -1215,8 +1174,7 @@ function indexExistingCalendarEvents(existing) {
         managedLegacyByKey: new Map(),
         unmanagedByLegacyKey: new Map(),
     };
-    for (const event of Array.isArray(existing) ? existing : []) {
-        if (!(event?.startDate instanceof Date) || Number.isNaN(event.startDate.getTime())) continue;
+    for (const event of existing) {
         const metadata = calendarSyncMetadata(event.notes);
         if (metadata.id) {
             addIndexedCalendarEvent(index.managedById, metadata.id, event);
@@ -1289,7 +1247,7 @@ function formatCalendarSyncCounts(counts) {
     return `同步完成：${parts.join('，')}`;
 }
 
-async function applyAgendaItemsToCalendar(items, rangeStart, rangeEnd, dayStart = rangeStart, dayEnd = rangeEnd) {
+async function applyAgendaItemsToCalendar(items, rangeStart, rangeEnd, dayStart, dayEnd) {
     const preparedItems  = prepareCalendarSyncItems(items, rangeStart, rangeEnd, dayStart, dayEnd);
     const targetCalendar = await findWritableSyncCalendar();
     if (!targetCalendar) {
@@ -1319,8 +1277,8 @@ async function applyAgendaItemsToCalendar(items, rangeStart, rangeEnd, dayStart 
     return { completed: true, message: formatCalendarSyncCounts(counts) };
 }
 
-async function syncCalendarFromServer(token, currentTime = new Date(), referenceDay = '') {
-    const window = buildCalendarSyncWindow(currentTime, referenceDay);
+async function syncCalendarFromServer(token, referenceDay) {
+    const window = buildCalendarSyncWindow(referenceDay);
     const data   = await fetchCalendarSyncData(window, token);
     // 服务端提供用户时区自然日对应的绝对时间，结束时刻采用右开边界。
     const result = await applyAgendaItemsToCalendar(data.items, data.rangeStart, data.rangeEnd, data.dayStart, data.dayEnd);
@@ -1481,7 +1439,7 @@ async function runWidget() {
 
     if (calendarOnly && widgetData) {
         try {
-            syncMessage = await syncCalendarFromServer(widgetToken, new Date(), widgetData.generated_at.slice(0, 10));
+            syncMessage = await syncCalendarFromServer(widgetToken, widgetData.generated_at.slice(0, 10));
             console.log(syncMessage);
         } catch (syncErr) {
             syncMessage = `日历同步失败：${errorMessage(syncErr)}`;

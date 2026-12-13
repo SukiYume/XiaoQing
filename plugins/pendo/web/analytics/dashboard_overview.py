@@ -6,14 +6,29 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from ...models.item import TaskItem
+from ...models.item import Item, TaskItem
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
-from ..utils import collection_payload, item_to_dict
 from .event_schedule import build_event_schedule, ensure_datetime, event_display_fields
 
 JsonObject     = dict[str, Any]
 ScheduledEvent = tuple[date, JsonObject]
+
+# 看板页每类条目只读取这些字段。
+_ACTIVE_TASK_FIELDS    = ("id", "title", "priority", "category", "deadline_at", "plan_date")
+_COMPLETED_TASK_FIELDS = ("title", "completed_at", "updated_at")
+_LEDGER_FIELDS         = (
+    "title",
+    "ledger_category",
+    "ledger_date",
+    "amount",
+    "currency",
+    "transaction_type",
+)
+
+
+def _fields(item: Item, names: tuple[str, ...]) -> JsonObject:
+    return {name: getattr(item, name) for name in names}
 
 
 def _scheduled_events(
@@ -41,13 +56,9 @@ def _scheduled_events(
             (
                 day,
                 {
-                    **item_to_dict(item),
-                    **event_display_fields(item, header),
                     "title"           : title,
-                    "display_title"   : title,
-                    "node_title"      : row["title"],
                     "display_subtitle": row["title"] if row["title"] != title else row["subtitle"],
-                    "collection"      : collection_payload(collection),
+                    "location"        : event_display_fields(item, header)["location"],
                     "entry_kind"      : row["kind"],
                     **{
                         key: row[key]
@@ -109,8 +120,7 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
     coverage_end_date = max(month_end_date, agenda_end_date)
     today             = today_date.isoformat()
 
-    active_task_filters = {"type": "task", "status": "open"}
-    active_task_count   = db.count_items(owner_id, active_task_filters)
+    active_task_count = db.count_items(owner_id, {"type": "task", "status": "open"})
     active_tasks = db.get_active_task_preview(owner_id, limit=8)
     tasks_completed = cast(
         list[TaskItem],
@@ -122,8 +132,7 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
                 "sort_field": "updated_at",
                 "sort_order": "DESC",
             },
-            limit     = 16,
-            use_cache = True,
+            limit=16,
         ),
     )
 
@@ -151,7 +160,7 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
     )
 
     # 三天的日程算一场；月视图和议程均从本月第一天开始。
-    events_month  = [entry for day, entry in scheduled_events if day <= month_end_date]
+    events_month  = sum(day <= month_end_date for day, _entry in scheduled_events)
     events_agenda = [entry for day, entry in scheduled_events if day <= agenda_end_date]
 
     recent_diary_count, recent_completed_count = _recent_counts(
@@ -161,19 +170,18 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
 
     return {
         "summary": {
-            "events_month"        : len(events_month),
+            "events_month"        : events_month,
             "tasks_pending"       : active_task_count,
             "tasks_done_recent"   : recent_completed_count,
             "ledger_month_expense": round(month_expense, 2),
             "diary_recent"        : recent_diary_count,
         },
-        "events_month" : events_month,
         "events_agenda": events_agenda,
         "tasks"        : {
-            "active"   : [item_to_dict(task) for task in active_tasks],
-            "completed": [item_to_dict(task) for task in tasks_completed[:4]],
+            "active"   : [_fields(task, _ACTIVE_TASK_FIELDS) for task in active_tasks],
+            "completed": [_fields(task, _COMPLETED_TASK_FIELDS) for task in tasks_completed[:4]],
         },
-        "recent_ledger"     : [item_to_dict(item) for item in recent_ledger],
+        "recent_ledger"     : [_fields(item, _LEDGER_FIELDS) for item in recent_ledger],
         "spending_trend"    : spending_trend,
         "ledger_by_currency": by_currency,
         "month_summary"     : {

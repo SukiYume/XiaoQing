@@ -1,53 +1,26 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
-import { showModal, closeModal, showConfirmModal, safeHtml } from '../components/modal.js';
-import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
+import { confirmAndDelete } from '../components/confirm_delete.js';
+import { showModal, closeModal, safeHtml } from '../components/modal.js';
+import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
 import { initFormInteractions } from '../components/form.js';
-import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS, todayRangeKey } from '../utils/date_ranges.js';
-import { isoDate, isValidDateInput, pad2, parseDate } from '../utils/format.js';
+import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
+import { errorMessage, isoDate, isValidDateInput, pad2, parseDate } from '../utils/format.js';
 import {
+    createInstantMemory,
     fetchUserTimeZone,
     formatZonedDateTime,
-    zonedDateTimeToInput,
-    zonedInputToUtcIso,
+    todayInUserTimeZone,
     zonedInstantEpoch,
 } from '../utils/timezone.js';
-import { createInstantMemory } from '../utils/timezone.js';
-import {
-    bindEnterAction,
-    bindFormSubmit,
-    escapeHtml,
-    subscribeDataChanges,
-} from '../utils/ui.js';
+import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
 
-const CALENDAR_VISIBLE_ITEM_LIMIT = 3;
-const WEEKDAYS                    = Object.freeze(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
-const EVENT_KINDS                 = new Set(['single', 'multi_node', 'recurring']);
-const REMINDER_STATUSES           = new Set(['pending', 'sent', 'confirmed']);
-const EVENT_FILTER_KINDS          = new Set(['', 'all', ...EVENT_KINDS]);
-const REMINDER_FILTERS            = new Set(['', 'all', 'with', 'none', ...REMINDER_STATUSES]);
+const WEEKDAYS = Object.freeze(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
 
 let _container              = null;
 let _unsubscribeDataChanges = null;
-let _loadVersion            = 0;
-let _state                  = {
-    viewMode: 'calendar',
-    monthCursor: firstDayOfMonth(parseDate('1970-01-01')),
-    selectedDate: '',
-    listRange: 'month',
-    customStart: '',
-    customEnd: '',
-    allRangeStart: '',
-    allRangeEnd: '',
-    filters: {
-        keyword: '',
-        category: '',
-        kind: 'all',
-        reminder: 'all',
-    },
-    overview: null,
-    loading: false,
-};
+const _loadGate             = createLatestGate();
+let _state                  = null;
 
 function firstDayOfMonth(value) {
     return new Date(value.getFullYear(), value.getMonth(), 1);
@@ -71,46 +44,52 @@ function formatMonthLabel(value) {
 
 function formatDateLabel(day) {
     const date = parseDate(day);
-    return date ? `${date.getMonth() + 1}月${date.getDate()}日` : '未知日期';
+    return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
 function formatWeekday(day) {
-    const date = parseDate(day);
-    return date ? WEEKDAYS[weekdayIndexMonday(date)] : '未知星期';
+    return WEEKDAYS[weekdayIndexMonday(parseDate(day))];
 }
 
-function finiteCount(value) {
-    try {
-        const number = Number(value);
-        return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
-    } catch {
-        return 0;
-    }
+function initialState(todayKey) {
+    return {
+        viewMode: 'calendar',
+        monthCursor: firstDayOfMonth(parseDate(todayKey)),
+        selectedDate: todayKey,
+        listRange: 'month',
+        customStart: '',
+        customEnd: '',
+        allRangeStart: '',
+        allRangeEnd: '',
+        filters: {
+            keyword: '',
+            category: '',
+            kind: 'all',
+            reminder: 'all',
+        },
+        overview: null,
+        loading: false,
+    };
 }
 
-function normalizedKind(value) {
-    return EVENT_KINDS.has(value) ? value : 'single';
+function eventsById() {
+    return new Map(_state.overview.events.map((event) => [event.id, event]));
 }
 
-function normalizedReminderStatus(value) {
-    return REMINDER_STATUSES.has(value) ? value : 'pending';
+function canToggleReminder(value) {
+    return zonedInstantEpoch(value) > Date.now();
 }
 
-function canToggleReminder(value, nowMs = Date.now()) {
-    const remindAt = zonedInstantEpoch(value);
-    return Number.isFinite(remindAt) && remindAt > nowMs;
-}
-
+// 提醒时间一到就禁用对应按钮：定时器停在最近一个未到期的提醒上。
 function watchReminderExpiry(content) {
     let timerId   = null;
     const refresh = () => {
         timerId = null;
         const nowMs       = Date.now();
         let nearestFuture = Number.POSITIVE_INFINITY;
-        const buttons     = content?.querySelectorAll?.('[data-toggle-reminder]') ?? [];
-        for (const button of buttons) {
+        for (const button of content.querySelectorAll('[data-toggle-reminder]')) {
             const remindAt = zonedInstantEpoch(button.dataset.reminderTime);
-            if (!Number.isFinite(remindAt) || remindAt <= nowMs) {
+            if (remindAt <= nowMs) {
                 button.disabled = true;
                 continue;
             }
@@ -144,6 +123,9 @@ function reminderMetaLabel(status, repeatCount, wasSent = false, missed = false)
     return '等待发送';
 }
 
+// 当前编辑器的原始时刻记忆：未改动的开始、结束和提醒时间原样提交，不做分钟级往返转换。
+let _editorInstants = createInstantMemory();
+
 function hasInvalidDatePrefix(value) {
     const text = typeof value === 'string' ? value.trim() : '';
     return /^\d{4}-\d{2}-\d{2}/.test(text) && !isValidDateInput(text.slice(0, 10));
@@ -152,9 +134,6 @@ function hasInvalidDatePrefix(value) {
 function formatEventDateTime(value) {
     return hasInvalidDatePrefix(value) ? '未知时间' : formatZonedDateTime(value);
 }
-
-// 当前编辑器的原始时刻记忆：未改动的开始、结束和提醒时间原样提交，不做分钟级往返转换。
-let _editorInstants = createInstantMemory();
 
 /** 把接口日期转成用户设置时区的 YYYY-MM-DDTHH:mm，非法值不进入表单。 */
 function toInputDateTime(value, userTimeZone) {
@@ -168,50 +147,13 @@ function inputToIso(value, userTimeZone) {
 }
 
 function reminderRulesFromTimes(startTime, remindTimes) {
-    const start = zonedInstantEpoch(startTime);
-    if (!Number.isFinite(start)) return [];
+    const start   = zonedInstantEpoch(startTime);
     const offsets = new Set();
-    for (const value of Array.isArray(remindTimes) ? remindTimes : []) {
-        const remind = zonedInstantEpoch(value);
-        if (!Number.isFinite(remind)) continue;
-        const offset = Math.round((start - remind) / 1000);
+    for (const value of remindTimes) {
+        const offset = Math.round((start - zonedInstantEpoch(value)) / 1000);
         if (offset >= 0) offsets.add(offset);
     }
     return [...offsets].sort((a, b) => b - a).map((offset) => ({ offset_seconds: offset }));
-}
-
-/** 接口边界只保留渲染所需结构，异常字段统一收敛为空值或非负整数。 */
-function normalizeOverview(value) {
-    const raw        = value && typeof value === 'object' ? value : {};
-    const summary    = raw.summary && typeof raw.summary === 'object' ? raw.summary : {};
-    const categories = Array.isArray(raw.categories)
-        ? [...new Set(raw.categories.map((item) => String(item ?? '').trim()).filter(Boolean))]
-        : [];
-    const calendarDays =
-        raw.calendar_days && typeof raw.calendar_days === 'object' && !Array.isArray(raw.calendar_days)
-            ? raw.calendar_days
-            : {};
-    const events = Array.isArray(raw.events) ? raw.events.filter((item) => item && typeof item === 'object') : [];
-    const timelineDays = Array.isArray(raw.timeline_days)
-        ? raw.timeline_days
-              .filter((row) => row && isValidDateInput(row.date))
-              .map((row) => ({
-                  ...row,
-                  date: row.date,
-                  items: Array.isArray(row.items) ? row.items.filter((item) => item && typeof item === 'object') : [],
-              }))
-        : [];
-    return {
-        summary: {
-            event_count: finiteCount(summary.event_count),
-            multi_node_count: finiteCount(summary.multi_node_count),
-            reminder_count: finiteCount(summary.reminder_count),
-        },
-        categories,
-        calendar_days: calendarDays,
-        timeline_days: timelineDays,
-        events,
-    };
 }
 
 function currentRange() {
@@ -225,7 +167,7 @@ function currentRange() {
         return { start: _state.allRangeStart, end: _state.allRangeEnd };
     }
     return derivePresetRange(_state.listRange, {
-        today: todayRangeKey(),
+        today: todayInUserTimeZone(),
         customStart: _state.customStart,
         customEnd: _state.customEnd,
         customFallback: '',
@@ -287,39 +229,9 @@ function renderFilters() {
                 <label for="events-filter-keyword">搜索</label>
                 <input id="events-filter-keyword" type="search" placeholder="标题、地点、备注、节点名称" value="${escapeHtml(filters.keyword)}" aria-label="搜索日程">
             </div>
-            <div class="events-filter-field">
-                <label id="events-filter-category-label">分类</label>
-                ${renderCustomSelect({
-                    id: 'events-filter-category',
-                    options: categoryOptionsList,
-                    selected: filters.category,
-                    className: 'pselect-block pselect-theme-events',
-                    placeholder: '全部分类',
-                    labelledBy: 'events-filter-category-label',
-                })}
-            </div>
-            <div class="events-filter-field">
-                <label id="events-filter-kind-label">事件类型</label>
-                ${renderCustomSelect({
-                    id: 'events-filter-kind',
-                    options: kindOptions,
-                    selected: filters.kind,
-                    className: 'pselect-block pselect-theme-events',
-                    placeholder: '全部事件',
-                    labelledBy: 'events-filter-kind-label',
-                })}
-            </div>
-            <div class="events-filter-field">
-                <label id="events-filter-reminder-label">提醒状态</label>
-                ${renderCustomSelect({
-                    id: 'events-filter-reminder',
-                    options: reminderOptions,
-                    selected: filters.reminder,
-                    className: 'pselect-block pselect-theme-events',
-                    placeholder: '全部提醒',
-                    labelledBy: 'events-filter-reminder-label',
-                })}
-            </div>
+            ${renderFilterSelect({ page: 'events', key: 'category', label: '分类', options: categoryOptionsList, selected: filters.category, placeholder: '全部分类' })}
+            ${renderFilterSelect({ page: 'events', key: 'kind', label: '事件类型', options: kindOptions, selected: filters.kind, placeholder: '全部事件' })}
+            ${renderFilterSelect({ page: 'events', key: 'reminder', label: '提醒状态', options: reminderOptions, selected: filters.reminder, placeholder: '全部提醒' })}
         </section>`;
 }
 
@@ -332,11 +244,7 @@ function renderCalendarCell(day, currentMonth, calendarDay, today) {
     if (selected) classes.push('selected');
     if (today === dayString) classes.push('today');
 
-    const items = Array.isArray(calendarDay?.items)
-        ? calendarDay.items.filter((item) => item && typeof item === 'object')
-        : [];
-    const count          = Math.max(finiteCount(calendarDay?.count), items.length);
-    const visibleItems   = items.slice(0, CALENDAR_VISIBLE_ITEM_LIMIT);
+    const { count = 0, items = [] } = calendarDay ?? {};
     const selectionLabel = `${dayString}，${count} 条日程`;
     return `
         <div class="${classes.join(' ')}">
@@ -344,28 +252,24 @@ function renderCalendarCell(day, currentMonth, calendarDay, today) {
                 <span class="events-calendar-date">${day.getDate()}</span>
             </button>
             <div class="events-calendar-items">
-                ${visibleItems
-                    .map((item) => {
-                        const eventId = String(item.event_id ?? '');
-                        const label   = String(item.label ?? '(无标题)');
-                        return `<button type="button" class="events-calendar-chip ${normalizedKind(item.kind)}" data-event-id="${escapeHtml(eventId)}" title="${escapeHtml(label)}" aria-label="查看日程：${escapeHtml(label)}" ${eventId ? '' : 'disabled'}><span class="events-calendar-chip-text">${escapeHtml(label)}</span></button>`;
-                    })
+                ${items
+                    .map((item) => `<button type="button" class="events-calendar-chip ${item.kind}" data-event-id="${escapeHtml(item.event_id)}" title="${escapeHtml(item.label)}" aria-label="查看日程：${escapeHtml(item.label)}"><span class="events-calendar-chip-text">${escapeHtml(item.label)}</span></button>`)
                     .join('')}
-                ${count > visibleItems.length ? `<div class="events-calendar-overflow">+${count - visibleItems.length}<span class="events-calendar-overflow-suffix"> 更多</span></div>` : ''}
+                ${count > items.length ? `<div class="events-calendar-overflow">+${count - items.length}<span class="events-calendar-overflow-suffix"> 更多</span></div>` : ''}
             </div>
         </div>`;
 }
 
 function renderCalendarPanel() {
     const overview        = _state.overview;
-    const calendarDays    = overview?.calendar_days || {};
+    const calendarDays    = overview.calendar_days;
     const start           = firstDayOfMonth(_state.monthCursor);
     const daysInThisMonth = lastDayOfMonth(_state.monthCursor).getDate();
     const offset          = weekdayIndexMonday(start);
     const totalCells      = Math.ceil((offset + daysInThisMonth) / 7) * 7;
     const cells           = [];
     const currentMonth    = _state.monthCursor.getMonth();
-    const today           = todayRangeKey();
+    const today           = todayInUserTimeZone();
 
     for (let index = 0; index < totalCells; index += 1) {
         const dayNumber = index - offset + 1;
@@ -388,9 +292,9 @@ function renderCalendarPanel() {
             </div>
             <div class="events-panel-body">
                 <div class="events-summary-chips">
-                    <span class="events-summary-chip">${overview?.summary?.event_count || 0} 条日程</span>
-                    <span class="events-summary-chip">${overview?.summary?.multi_node_count || 0} 条多节点</span>
-                    <span class="events-summary-chip">${overview?.summary?.reminder_count || 0} 个提醒</span>
+                    <span class="events-summary-chip">${overview.summary.event_count} 条日程</span>
+                    <span class="events-summary-chip">${overview.summary.multi_node_count} 条多节点</span>
+                    <span class="events-summary-chip">${overview.summary.reminder_count} 个提醒</span>
                 </div>
                 <div class="events-calendar-shell">
                     <div class="events-calendar-weekdays">
@@ -410,54 +314,50 @@ function kindPill(kind) {
 
 function detailActionNoun(event) {
     if (
-        event?.kind === 'multi_node' ||
-        event?.event_role === 'multi_node_child' ||
-        event?.event_collection_kind === 'multi_node'
+        event.kind === 'multi_node' ||
+        event.event_role === 'multi_node_child' ||
+        event.event_collection_kind === 'multi_node'
     ) {
         return '节点';
     }
     if (
-        event?.kind === 'recurring' ||
-        event?.event_role === 'recurring_occurrence' ||
-        event?.event_collection_kind === 'recurring'
+        event.kind === 'recurring' ||
+        event.event_role === 'recurring_occurrence' ||
+        event.event_collection_kind === 'recurring'
     ) {
         return '实例';
     }
     return '事件';
 }
 
-function renderTimelineEntries(items, events = new Map((_state.overview?.events || []).map((event) => [String(event.id ?? ''), event]))) {
-    if (!Array.isArray(items) || !items.length) return '';
-
+function renderTimelineEntries(items, events) {
     return items
-        .filter((item) => item && typeof item === 'object')
         .map((item) => {
-            const eventId = String(item.event_id ?? '');
+            const eventId = item.event_id;
             const event = events.get(eventId);
-            const itemKind = normalizedKind(item.kind);
-            const dotKind = itemKind === 'multi_node' ? 'multi-node' : itemKind === 'recurring' ? 'recurring' : '';
-            const collectionTitle = item.collection?.title || event?.collection?.title || '';
+            const dotKind = item.kind === 'multi_node' ? 'multi-node' : item.kind === 'recurring' ? 'recurring' : '';
+            const collectionTitle = item.collection?.title || event.collection?.title || '';
             // 重复日程的实例与集合同名，只写一次。
-            const nodeTitle = item.title || event?.title || '(无标题)';
+            const nodeTitle = item.title || event.title || '(无标题)';
             const title     = collectionTitle && collectionTitle !== nodeTitle
                 ? `${collectionTitle} · ${nodeTitle}`
                 : nodeTitle;
-            const reminderTotal = finiteCount(item.reminder_total);
+            const reminderTotal = item.reminder_total;
             return `
                 <article class="events-timeline-item">
                     <div class="events-timeline-time">${escapeHtml(item.time_label || '全天')}</div>
                     <div class="events-timeline-track"><span class="events-timeline-dot ${dotKind}"></span></div>
-                    <button type="button" class="events-timeline-card" data-event-id="${escapeHtml(eventId)}" aria-label="查看日程：${escapeHtml(title)}" ${eventId ? '' : 'disabled'}>
+                    <button type="button" class="events-timeline-card" data-event-id="${escapeHtml(eventId)}" aria-label="查看日程：${escapeHtml(title)}">
                         <span class="events-timeline-title">${escapeHtml(title)}</span>
-                        <span class="events-timeline-subtitle">${escapeHtml(item.subtitle || event?.time_summary || '')}</span>
+                        <span class="events-timeline-subtitle">${escapeHtml(item.subtitle)}</span>
                         <span class="events-timeline-meta">
-                            ${kindPill(event?.kind || itemKind)}
-                            ${event?.category ? `<span class="events-pill">${escapeHtml(event.category)}</span>` : ''}
+                            ${kindPill(event.kind)}
+                            ${event.category ? `<span class="events-pill">${escapeHtml(event.category)}</span>` : ''}
                             ${item.location ? `<span class="events-pill"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(item.location)}</span>` : ''}
                             ${reminderTotal ? `<span class="events-pill"><span class="pixel-icon" data-icon="bell" aria-hidden="true"></span>${reminderTotal} 个提醒</span>` : ''}
                         </span>
                     </button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(eventId)}" ${eventId ? '' : 'disabled'}>详情</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(eventId)}">详情</button>
                 </article>`;
         })
         .join('');
@@ -472,12 +372,12 @@ function renderTimelineItems(items) {
             </div>`;
     }
 
-    return `<div class="events-timeline">${renderTimelineEntries(items)}</div>`;
+    return `<div class="events-timeline">${renderTimelineEntries(items, eventsById())}</div>`;
 }
 
 function renderSelectedDayPanel() {
     const selectedDate = _state.selectedDate;
-    const items = (_state.overview?.timeline_days || []).find((row) => row.date === selectedDate)?.items || [];
+    const items = _state.overview.timeline_days.find((row) => row.date === selectedDate)?.items ?? [];
     return `
         <section class="events-day-shell">
             <div class="events-day-head">
@@ -492,13 +392,8 @@ function renderSelectedDayPanel() {
 }
 
 function renderTimelinePage() {
-    const events = new Map(
-        (_state.overview?.events || [])
-            .filter((event) => event && typeof event === 'object')
-            .map((event) => [String(event.id ?? ''), event]),
-    );
-
-    const timelineDays = _state.overview?.timeline_days || [];
+    const events       = eventsById();
+    const timelineDays = _state.overview.timeline_days;
     return `
         <section class="events-panel">
             <div class="events-panel-header">
@@ -587,29 +482,21 @@ function renderPage() {
     attachPageListeners();
 }
 
-async function loadOverview(options = {}) {
-    if (!_container) return;
-    const container = _container;
-    const requestVersion = ++_loadVersion;
-    const preserveScroll = Boolean(options.preserveScroll);
-    const scrollY = preserveScroll && Number.isFinite(window.scrollY) ? window.scrollY : 0;
+async function loadOverview({ preserveScroll = false } = {}) {
+    const isCurrent         = _loadGate.begin();
+    const scrollY           = preserveScroll ? window.scrollY : 0;
     const shouldShowLoading = !_state.overview && !preserveScroll;
 
     _state.loading = shouldShowLoading;
     if (shouldShowLoading) renderPage();
 
     try {
-        if (
-            _state.viewMode !== 'calendar' &&
-            _state.listRange === 'all'
-        ) {
-            const today  = todayRangeKey();
+        if (_state.viewMode !== 'calendar' && _state.listRange === 'all') {
             const bounds = await fetchItemRangeBounds(api, {
                 type: 'event',
                 filters: { category: _state.filters.category, keyword: _state.filters.keyword },
-                fallbackEnd: today,
             });
-            if (_container !== container || requestVersion !== _loadVersion) return;
+            if (!isCurrent()) return;
             _state.allRangeStart = bounds.start;
             _state.allRangeEnd = bounds.end;
         }
@@ -622,20 +509,19 @@ async function loadOverview(options = {}) {
             kind: _state.filters.kind,
             reminder: _state.filters.reminder,
         });
-        if (_container !== container || requestVersion !== _loadVersion) return;
-        _state.overview = normalizeOverview(res?.data);
+        if (!isCurrent()) return;
+        _state.overview = res.data;
 
-        const availableDays = _state.overview.timeline_days.map((row) => row.date);
         if (_state.viewMode === 'calendar') {
-            if (!_state.selectedDate || !_state.overview.calendar_days?.[_state.selectedDate]) {
-                _state.selectedDate = availableDays[0] || range.start;
+            if (!_state.overview.calendar_days[_state.selectedDate]) {
+                _state.selectedDate = _state.overview.timeline_days[0]?.date || range.start;
             }
         } else if (_state.listRange === 'custom' && !_state.customStart && !_state.customEnd) {
             _state.customStart = range.start;
             _state.customEnd = range.end;
         }
     } catch (err) {
-        if (_container !== container || requestVersion !== _loadVersion) return;
+        if (!isCurrent()) return;
         _state.overview = {
             summary: { event_count: 0, multi_node_count: 0, reminder_count: 0 },
             categories: [],
@@ -643,9 +529,9 @@ async function loadOverview(options = {}) {
             timeline_days: [],
             events: [],
         };
-        showToast(`加载日程失败：${err?.message || '未知错误'}`, 'error');
+        showToast(`加载日程失败：${errorMessage(err)}`, 'error');
     } finally {
-        if (_container !== container || requestVersion !== _loadVersion) return;
+        if (!isCurrent()) return;
         _state.loading = false;
         renderPage();
         if (preserveScroll) restoreScrollPosition(scrollY);
@@ -678,9 +564,7 @@ function editorModalHTML(existing = null, prefillDate = '', userTimeZone) {
           ? `${defaultDate}T09:00`
           : '';
     const endValue  = existing?.end_time ? toInputDateTime(existing.end_time, userTimeZone) : '';
-    const reminders = (Array.isArray(existing?.reminders) ? existing.reminders : [])
-        .map((row) => toInputDateTime(row?.time, userTimeZone))
-        .filter(Boolean);
+    const reminders = (existing?.reminders ?? []).map((row) => toInputDateTime(row.time, userTimeZone));
     const initialReminderValues = reminders.length ? reminders : existing ? [] : [startValue];
     const initialNodes          = [
         { time: defaultDate ? `${defaultDate}T09:00:00` : '' },
@@ -692,15 +576,15 @@ function editorModalHTML(existing = null, prefillDate = '', userTimeZone) {
             <div class="events-editor-grid">
                 <div class="events-editor-field full">
                     <label for="events-editor-title">标题</label>
-                    <input id="events-editor-title" name="title" type="text" value="${escapeHtml(existing?.title || '')}" placeholder="比如：产品评审、提审节点、出发前准备">
+                    <input id="events-editor-title" name="title" type="text" value="${escapeHtml(existing?.title)}" placeholder="比如：产品评审、提审节点、出发前准备">
                 </div>
                 <div class="events-editor-field">
                     <label for="events-editor-category">分类</label>
-                    <input id="events-editor-category" name="category" type="text" value="${escapeHtml(existing?.category || '')}" placeholder="会议、项目、个人等">
+                    <input id="events-editor-category" name="category" type="text" value="${escapeHtml(existing?.category)}" placeholder="会议、项目、个人等">
                 </div>
                 <div class="events-editor-field">
                     <label for="events-editor-location">地点</label>
-                    <input id="events-editor-location" name="location" type="text" value="${escapeHtml(existing?.location || '')}" placeholder="可选">
+                    <input id="events-editor-location" name="location" type="text" value="${escapeHtml(existing?.location)}" placeholder="可选">
                 </div>
                 ${
                     existing
@@ -738,14 +622,14 @@ function editorModalHTML(existing = null, prefillDate = '', userTimeZone) {
                     <div class="events-editor-rows" id="events-editor-reminders">
                         ${initialReminderValues
                             .filter(Boolean)
-                            .map((value) => reminderRowHTML(value))
+                            .map(reminderRowHTML)
                             .join('')}
                     </div>
                     <button type="button" class="events-editor-add" id="events-add-reminder">＋ 添加提醒时间</button>
                 </div>
                 <div class="events-editor-field full">
                     <label for="events-editor-notes">备注</label>
-                    <textarea id="events-editor-notes" name="notes" data-text-limit="50000" placeholder="可选，用来记录背景、材料链接或执行说明">${escapeHtml(existing?.notes || '')}</textarea>
+                    <textarea id="events-editor-notes" name="notes" data-text-limit="50000" placeholder="可选，用来记录背景、材料链接或执行说明">${escapeHtml(existing?.notes)}</textarea>
                     <small class="form-text-count" aria-live="polite"></small>
                 </div>
                 ${
@@ -761,9 +645,7 @@ function editorModalHTML(existing = null, prefillDate = '', userTimeZone) {
 }
 
 function setEditorMode(content, mode) {
-    const form = content.querySelector('#events-editor-form');
-    if (!form || !['single', 'multi_node'].includes(mode)) return;
-    form.dataset.mode = mode;
+    content.querySelector('#events-editor-form').dataset.mode = mode;
     content.querySelectorAll('[data-editor-mode]').forEach((button) => {
         const active = button.dataset.editorMode === mode;
         button.classList.toggle('active', active);
@@ -778,13 +660,12 @@ function setEditorMode(content, mode) {
 }
 
 function collectEditorPayload(content, userTimeZone) {
-    const form = content.querySelector('#events-editor-form');
-    if (!form) throw new Error('日程编辑器未正确加载');
-    const mode           = form.dataset.mode === 'multi_node' ? 'multi_node' : 'single';
-    const title          = form.querySelector('[name="title"]')?.value.trim() || '';
-    const category       = form.querySelector('[name="category"]')?.value.trim() || '未分类';
-    const location       = form.querySelector('[name="location"]')?.value.trim() || '';
-    const notes          = form.querySelector('[name="notes"]')?.value.trim() || '';
+    const form           = content.querySelector('#events-editor-form');
+    const mode           = form.dataset.mode;
+    const title          = form.querySelector('[name="title"]').value.trim();
+    const category       = form.querySelector('[name="category"]').value.trim() || '未分类';
+    const location       = form.querySelector('[name="location"]').value.trim();
+    const notes          = form.querySelector('[name="notes"]').value.trim();
     const reminderInputs = [...form.querySelectorAll('.events-editor-reminder-input')]
         .map((input) => input.value.trim())
         .filter(Boolean);
@@ -799,9 +680,9 @@ function collectEditorPayload(content, userTimeZone) {
     if (mode === 'multi_node') {
         const nodes = [];
         for (const row of form.querySelectorAll('[data-node-row]')) {
-            const name      = row.querySelector('.events-editor-node-name')?.value.trim() || '';
-            const rawTime   = row.querySelector('.events-editor-node-time')?.value.trim() || '';
-            const nodeNotes = row.querySelector('.events-editor-node-notes')?.value.trim() || '';
+            const name      = row.querySelector('.events-editor-node-name').value.trim();
+            const rawTime   = row.querySelector('.events-editor-node-time').value.trim();
+            const nodeNotes = row.querySelector('.events-editor-node-notes').value.trim();
             if (!name && !rawTime && !nodeNotes) continue;
             const time = inputToIso(rawTime, userTimeZone);
             if (!name) throw new Error('请填写节点名称');
@@ -822,8 +703,8 @@ function collectEditorPayload(content, userTimeZone) {
             ...(row.notes ? { notes: row.notes } : {}),
         }));
     } else {
-        const startTime = inputToIso(form.querySelector('[name="start_time"]')?.value, userTimeZone);
-        const rawEndTime = form.querySelector('[name="end_time"]')?.value.trim() || '';
+        const startTime = inputToIso(form.querySelector('[name="start_time"]').value, userTimeZone);
+        const rawEndTime = form.querySelector('[name="end_time"]').value.trim();
         const endTime = inputToIso(rawEndTime, userTimeZone);
         if (!startTime) throw new Error('请填写有效的开始时间');
         if (rawEndTime && !endTime) throw new Error('结束时间格式无效');
@@ -845,15 +726,11 @@ async function openEventEditor(existing = null, prefillDate = '') {
     try {
         userTimeZone = await fetchUserTimeZone();
     } catch (error) {
-        showToast(`无法读取用户时区：${error?.message || '未知错误'}`, 'error');
+        showToast(`无法读取用户时区：${errorMessage(error)}`, 'error');
         return;
     }
-    const existingTimes = [
-        existing?.start_time,
-        existing?.end_time,
-        ...(Array.isArray(existing?.reminders) ? existing.reminders.map((row) => row?.time) : []),
-    ].filter(Boolean);
-    if (existingTimes.some((value) => !toInputDateTime(value, userTimeZone))) {
+    const existingTimes = [existing?.start_time, existing?.end_time, ...(existing?.reminders ?? []).map((row) => row.time)];
+    if (existingTimes.filter(Boolean).some((value) => !toInputDateTime(value, userTimeZone))) {
         showToast('日程包含无法解析的时间，已阻止编辑以免覆盖原值', 'error');
         return;
     }
@@ -885,8 +762,7 @@ async function openEventEditor(existing = null, prefillDate = '') {
         }
         const removeButton = event.target.closest('[data-remove-row]');
         if (removeButton) {
-            const row = removeButton.closest('[data-reminder-row], [data-node-row]');
-            if (row) row.remove();
+            removeButton.closest('[data-reminder-row], [data-node-row]').remove();
         }
     });
 
@@ -901,9 +777,7 @@ async function openEventEditor(existing = null, prefillDate = '') {
         try {
             const payload = collectEditorPayload(content, userTimeZone);
             if (existing) {
-                const eventId = String(existing.id ?? '');
-                if (!eventId) throw new Error('无法更新缺少编号的日程');
-                await api.put(`/items/${encodeURIComponent(eventId)}`, { ...payload, version: existing.version });
+                await api.put(`/items/${encodeURIComponent(existing.id)}`, { ...payload, version: existing.version });
                 showToast('日程已更新', 'success');
             } else if (payload.children?.length) {
                 await api.post('/events/collections', payload);
@@ -913,9 +787,9 @@ async function openEventEditor(existing = null, prefillDate = '') {
                 showToast('日程已创建', 'success');
             }
             closeModal(content);
-            window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'event' } }));
+            emitDataChanged('event');
         } catch (err) {
-            showToast(err?.message || '保存失败', 'error');
+            showToast(errorMessage(err, '保存失败'), 'error');
         } finally {
             saving = false;
             saveButton.disabled = false;
@@ -923,67 +797,55 @@ async function openEventEditor(existing = null, prefillDate = '') {
     };
 }
 
-async function deleteEvent(eventId, title = '这条日程') {
-    const normalizedId = String(eventId ?? '');
-    if (!normalizedId) throw new Error('无法删除缺少编号的日程');
-    const confirmed = await showConfirmModal({
-        title: '删除日程',
-        message: `确定要删除“${title}”吗？删除后当前页面和时间线会立即移除它。`,
-        confirmText: '删除',
-        cancelText: '取消',
-        tone: 'danger',
+function deleteEvent(event) {
+    return confirmAndDelete({
+        path: `/items/${encodeURIComponent(event.id)}`,
+        type: 'event',
+        confirm: {
+            title: '删除日程',
+            message: `确定要删除“${event.title || '这条日程'}”吗？删除后当前页面和时间线会立即移除它。`,
+        },
+        doneText: '日程已删除',
     });
-    if (!confirmed) return;
-    await api.delete(`/items/${encodeURIComponent(normalizedId)}`);
-    showToast('日程已删除', 'success');
-    window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'event' } }));
 }
 
-async function deleteCollection(collectionId, title = '这个日程集合') {
-    const normalizedId = String(collectionId ?? '');
-    if (!normalizedId) throw new Error('无法删除缺少编号的日程集合');
-    const confirmed = await showConfirmModal({
-        title: '删除整个多节点日程',
-        message: `确定要删除“${title}”以及它的全部节点吗？`,
-        confirmText: '删除全部',
-        cancelText: '取消',
-        tone: 'danger',
+function deleteCollection(collection) {
+    return confirmAndDelete({
+        path: `/events/collections/${encodeURIComponent(collection.id)}`,
+        type: 'event',
+        confirm: {
+            title: '删除整个多节点日程',
+            message: `确定要删除“${collection.title || '这个日程集合'}”以及它的全部节点吗？`,
+            confirmText: '删除全部',
+        },
+        doneText: '多节点日程已删除',
     });
-    if (!confirmed) return;
-    await api.delete(`/events/collections/${encodeURIComponent(normalizedId)}`);
-    showToast('多节点日程已删除', 'success');
-    window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'event' } }));
 }
 
-function collectionEditorHTML(collection = {}) {
+function collectionEditorHTML(collection) {
     return `
         <form id="events-collection-editor-form" class="events-editor-grid">
             <div class="events-editor-field full">
                 <label for="events-collection-title">集合标题</label>
-                <input id="events-collection-title" name="title" type="text" value="${escapeHtml(collection.title || '')}">
+                <input id="events-collection-title" name="title" type="text" value="${escapeHtml(collection.title)}">
             </div>
             <div class="events-editor-field">
                 <label for="events-collection-category">分类</label>
-                <input id="events-collection-category" name="category" type="text" value="${escapeHtml(collection.category || '')}">
+                <input id="events-collection-category" name="category" type="text" value="${escapeHtml(collection.category)}">
             </div>
             <div class="events-editor-field">
                 <label for="events-collection-location">地点</label>
-                <input id="events-collection-location" name="location" type="text" value="${escapeHtml(collection.location || '')}">
+                <input id="events-collection-location" name="location" type="text" value="${escapeHtml(collection.location)}">
             </div>
             <div class="events-editor-field full">
                 <label for="events-collection-notes">备注</label>
-                <textarea id="events-collection-notes" name="notes" data-text-limit="50000">${escapeHtml(collection.notes || '')}</textarea>
+                <textarea id="events-collection-notes" name="notes" data-text-limit="50000">${escapeHtml(collection.notes)}</textarea>
                 <small class="form-text-count" aria-live="polite"></small>
             </div>
         </form>`;
 }
 
 function openCollectionEditor(collection) {
-    const collectionId = String(collection?.id ?? '');
-    if (!collectionId) {
-        showToast('无法编辑缺少编号的日程集合', 'error');
-        return;
-    }
     const content = showModal('编辑多节点日程', safeHtml(collectionEditorHTML(collection)), {
         footer: safeHtml(`
             <button type="button" class="btn btn-secondary" id="events-collection-editor-cancel">取消</button>
@@ -998,16 +860,12 @@ function openCollectionEditor(collection) {
     let saving = false;
     saveButton.onclick = async () => {
         if (saving) return;
-        if (!editorForm) {
-            showToast('日程集合编辑器未正确加载', 'error');
-            return;
-        }
         const payload = {
-            version: Number(collection.version),
-            title: editorForm.querySelector('[name="title"]')?.value.trim() || '',
-            category: editorForm.querySelector('[name="category"]')?.value.trim() || '未分类',
-            location: editorForm.querySelector('[name="location"]')?.value.trim() || '',
-            notes: editorForm.querySelector('[name="notes"]')?.value.trim() || '',
+            version: collection.version,
+            title: editorForm.querySelector('[name="title"]').value.trim(),
+            category: editorForm.querySelector('[name="category"]').value.trim() || '未分类',
+            location: editorForm.querySelector('[name="location"]').value.trim(),
+            notes: editorForm.querySelector('[name="notes"]').value.trim(),
         };
         if (!payload.title) {
             showToast('请填写集合标题', 'error');
@@ -1016,12 +874,12 @@ function openCollectionEditor(collection) {
         saving = true;
         saveButton.disabled = true;
         try {
-            await api.put(`/events/collections/${encodeURIComponent(collectionId)}`, payload);
+            await api.put(`/events/collections/${encodeURIComponent(collection.id)}`, payload);
             showToast('多节点日程已更新', 'success');
             closeModal(content);
-            window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'event' } }));
+            emitDataChanged('event');
         } catch (err) {
-            showToast(`保存失败：${err?.message || '未知错误'}`, 'error');
+            showToast(`保存失败：${errorMessage(err)}`, 'error');
         } finally {
             saving = false;
             saveButton.disabled = false;
@@ -1029,11 +887,7 @@ function openCollectionEditor(collection) {
     };
 }
 
-function renderCollectionDetailBody(detail) {
-    const collection = detail?.collection && typeof detail.collection === 'object' ? detail.collection : {};
-    const children = Array.isArray(detail?.children)
-        ? detail.children.filter((child) => child && typeof child === 'object')
-        : [];
+function renderCollectionDetailBody({ collection, children }) {
     return `
         <div class="events-detail-shell">
             <section class="events-detail-summary">
@@ -1049,18 +903,15 @@ function renderCollectionDetailBody(detail) {
                 <h4>节点</h4>
                 <div class="events-detail-list">
                     ${children
-                        .map((child) => {
-                            const childId = String(child.id ?? '');
-                            return `
+                        .map((child) => `
                         <div class="events-detail-row">
                             <div>
                                 <div class="events-detail-row-title">${escapeHtml(child.title || '(无标题)')}</div>
-                                <div class="events-detail-row-meta">${escapeHtml(formatEventDateTime(child.start_time))}${childId ? ` · ${escapeHtml(childId)}` : ''}</div>
+                                <div class="events-detail-row-meta">${escapeHtml(formatEventDateTime(child.start_time))} · ${escapeHtml(child.id)}</div>
                             </div>
-                            <button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(childId)}" ${childId ? '' : 'disabled'}>详情</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(child.id)}">详情</button>
                         </div>
-                    `;
-                        })
+                    `)
                         .join('')}
                 </div>
             </section>
@@ -1068,22 +919,15 @@ function renderCollectionDetailBody(detail) {
 }
 
 async function openCollectionDetail(collectionId) {
-    const normalizedId = String(collectionId ?? '');
-    if (!normalizedId) {
-        showToast('无法加载缺少编号的日程集合', 'error');
-        return;
-    }
     try {
-        const res = await api.get(`/events/collections/${encodeURIComponent(normalizedId)}/detail`);
-        const detail = res?.data && typeof res.data === 'object' ? res.data : {};
+        const res = await api.get(`/events/collections/${encodeURIComponent(collectionId)}/detail`);
+        const detail = res.data;
         const collection = detail.collection;
-        if (!collection || typeof collection !== 'object') throw new Error('集合数据不完整');
-        const canMutate = Boolean(String(collection.id ?? ''));
-        const content   = showModal('多节点日程', safeHtml(renderCollectionDetailBody(detail)), {
+        const content = showModal('多节点日程', safeHtml(renderCollectionDetailBody(detail)), {
             footer: safeHtml(`
                 <button type="button" class="btn btn-secondary" id="events-collection-close">关闭</button>
-                <button type="button" class="btn btn-primary" id="events-collection-edit" ${canMutate ? '' : 'disabled'}>编辑整体</button>
-                <button type="button" class="btn btn-danger" id="events-collection-delete" ${canMutate ? '' : 'disabled'}>删除整体</button>
+                <button type="button" class="btn btn-primary" id="events-collection-edit">编辑整体</button>
+                <button type="button" class="btn btn-danger" id="events-collection-delete">删除整体</button>
             `),
         });
         content.querySelector('#events-collection-close').onclick = closeModal;
@@ -1091,13 +935,9 @@ async function openCollectionDetail(collectionId) {
             closeModal(content);
             openCollectionEditor(collection);
         };
-        content.querySelector('#events-collection-delete').onclick = async () => {
+        content.querySelector('#events-collection-delete').onclick = () => {
             closeModal(content);
-            try {
-                await deleteCollection(collection.id, collection.title || '这个日程集合');
-            } catch (err) {
-                showToast(`删除失败：${err?.message || '未知错误'}`, 'error');
-            }
+            return deleteCollection(collection);
         };
         content.addEventListener('click', async (event) => {
             const trigger = event.target.closest('[data-open-detail]');
@@ -1107,20 +947,12 @@ async function openCollectionDetail(collectionId) {
             }
         });
     } catch (err) {
-        showToast(`加载集合失败：${err?.message || '未知错误'}`, 'error');
+        showToast(`加载集合失败：${errorMessage(err)}`, 'error');
     }
 }
 
-function renderDetailBody(detail) {
-    const event = detail?.event && typeof detail.event === 'object' ? detail.event : {};
-    const collection = event.collection && typeof event.collection === 'object' ? event.collection : null;
-    const reminders = Array.isArray(event.reminders)
-        ? event.reminders.filter((row) => row && typeof row === 'object')
-        : [];
-    const relatedInstances = Array.isArray(detail?.related_instances)
-        ? detail.related_instances.filter((item) => item && typeof item === 'object')
-        : [];
-    const collectionId = String(collection?.id ?? '');
+function renderDetailBody({ event, related_instances: relatedInstances }) {
+    const { collection, reminders } = event;
     return `
         <div class="events-detail-shell">
             <section class="events-detail-summary">
@@ -1142,15 +974,12 @@ function renderDetailBody(detail) {
                     <div class="events-detail-list">
                         ${reminders
                             .map((row) => {
-                                const status      = normalizedReminderStatus(row.status);
-                                const repeatCount = finiteCount(row.repeat_count);
-                                const canToggle   = canToggleReminder(row.time);
-                                const isConfirmed = status === 'confirmed';
+                                const isConfirmed = row.status === 'confirmed';
                                 return `
                             <div class="events-detail-row">
                                 <div>
                                     <div class="events-detail-row-title">${escapeHtml(formatEventDateTime(row.time))}</div>
-                                    <div class="events-detail-row-meta" data-reminder-meta>${escapeHtml(reminderMetaLabel(status, repeatCount, Boolean(row.sent_at), row.missed === true))}</div>
+                                    <div class="events-detail-row-meta" data-reminder-meta>${escapeHtml(reminderMetaLabel(row.status, row.repeat_count, Boolean(row.sent_at), row.missed))}</div>
                                 </div>
                                 <div class="events-detail-reminder-actions">
                                     <button
@@ -1159,9 +988,9 @@ function renderDetailBody(detail) {
                                         data-toggle-reminder
                                         data-reminder-time="${escapeHtml(row.time)}"
                                         data-reminder-confirmed="${isConfirmed ? 'true' : 'false'}"
-                                        ${canToggle ? '' : 'disabled'}
+                                        ${canToggleReminder(row.time) ? '' : 'disabled'}
                                     >${isConfirmed ? '重新开启' : '提前确认'}</button>
-                                    <span class="events-status ${status}" data-reminder-status>${reminderStatusLabel(status, row.missed === true)}</span>
+                                    <span class="events-status ${row.status}" data-reminder-status>${reminderStatusLabel(row.status, row.missed)}</span>
                                 </div>
                             </div>
                         `;
@@ -1198,7 +1027,7 @@ function renderDetailBody(detail) {
                     ? `
                 <section class="events-detail-block">
                     <h4>整体</h4>
-                    <button type="button" class="btn btn-secondary btn-sm" data-open-collection="${escapeHtml(collectionId)}" ${collectionId ? '' : 'disabled'}>管理“${escapeHtml(collection.title || '多节点日程')}”</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-open-collection="${escapeHtml(collection.id)}">管理“${escapeHtml(collection.title || '多节点日程')}”</button>
                 </section>`
                     : ''
             }
@@ -1206,26 +1035,19 @@ function renderDetailBody(detail) {
 }
 
 export async function openEventDetail(eventId) {
-    const normalizedId = String(eventId ?? '');
-    if (!normalizedId) {
-        showToast('无法加载缺少编号的日程', 'error');
-        return;
-    }
     try {
-        const res    = await api.get(`/events/${encodeURIComponent(normalizedId)}/detail`);
-        const detail = res?.data && typeof res.data === 'object' ? res.data : {};
+        const res    = await api.get(`/events/${encodeURIComponent(eventId)}/detail`);
+        const detail = res.data;
         const event  = detail.event;
-        if (!event || typeof event !== 'object') throw new Error('日程数据不完整');
+        if (!event) throw new Error('日程数据不完整');
         const actionNoun              = detailActionNoun(event);
-        const canMutate               = Boolean(String(event.id ?? ''));
-        const hasCollection           = Boolean(String(event.collection?.id ?? ''));
         let stopReminderExpiryWatcher = () => {};
         const content                 = showModal('日程详情', safeHtml(renderDetailBody(detail)), {
             footer: safeHtml(`
                 <button type="button" class="btn btn-secondary" id="events-detail-close">关闭</button>
-                ${hasCollection ? '<button type="button" class="btn btn-secondary" id="events-detail-group">管理整体</button>' : ''}
-                <button type="button" class="btn btn-primary" id="events-detail-edit" ${canMutate ? '' : 'disabled'}>编辑${actionNoun}</button>
-                <button type="button" class="btn btn-danger" id="events-detail-delete" ${canMutate ? '' : 'disabled'}>删除${actionNoun}</button>
+                ${event.collection ? '<button type="button" class="btn btn-secondary" id="events-detail-group">管理整体</button>' : ''}
+                <button type="button" class="btn btn-primary" id="events-detail-edit">编辑${actionNoun}</button>
+                <button type="button" class="btn btn-danger" id="events-detail-delete">删除${actionNoun}</button>
             `),
             onClose: () => stopReminderExpiryWatcher(),
         });
@@ -1240,20 +1062,16 @@ export async function openEventDetail(eventId) {
         }
         content.querySelector('#events-detail-edit').onclick = () => {
             closeModal(content);
-            openEventEditor(event, _state.selectedDate);
+            openEventEditor(event);
         };
-        content.querySelector('#events-detail-delete').onclick = async () => {
+        content.querySelector('#events-detail-delete').onclick = () => {
             closeModal(content);
-            try {
-                await deleteEvent(event.id, event.title || '这条日程');
-            } catch (err) {
-                showToast(`删除失败：${err?.message || '未知错误'}`, 'error');
-            }
+            return deleteEvent(event);
         };
         content.addEventListener('click', async (clickEvent) => {
             const reminderButton = clickEvent.target.closest('[data-toggle-reminder]');
             if (reminderButton) {
-                const remindTime = String(reminderButton.dataset.reminderTime ?? '');
+                const remindTime = reminderButton.dataset.reminderTime;
                 if (!canToggleReminder(remindTime)) {
                     reminderButton.disabled = true;
                     showToast('提醒时间已到，不能再修改确认状态', 'error');
@@ -1264,12 +1082,11 @@ export async function openEventDetail(eventId) {
                 reminderButton.disabled = true;
                 try {
                     const response = await api.put(
-                        `/events/${encodeURIComponent(normalizedId)}/reminders/confirmation`,
+                        `/events/${encodeURIComponent(eventId)}/reminders/confirmation`,
                         { remind_time: remindTime, confirmed: shouldConfirm },
                     );
-                    const reminder      = response?.data?.reminder;
-                    const status        = normalizedReminderStatus(reminder?.status);
-                    const repeatCount   = finiteCount(reminder?.repeat_count);
+                    const reminder      = response.data.reminder;
+                    const status        = reminder.status;
                     const row           = reminderButton.closest('.events-detail-row');
                     const statusElement = row?.querySelector('[data-reminder-status]');
                     const metaElement   = row?.querySelector('[data-reminder-meta]');
@@ -1282,18 +1099,14 @@ export async function openEventDetail(eventId) {
                         statusElement.textContent = reminderStatusLabel(status);
                     }
                     if (metaElement) {
-                        metaElement.textContent = reminderMetaLabel(
-                            status,
-                            repeatCount,
-                            Boolean(reminder?.sent_at),
-                        );
+                        metaElement.textContent = reminderMetaLabel(status, reminder.repeat_count, Boolean(reminder.sent_at));
                     }
 
-                    window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'event' } }));
+                    emitDataChanged('event');
                     showToast(shouldConfirm ? '已提前确认，本次提醒不会发送' : '提醒已重新开启', 'success');
                 } catch (err) {
-                    const message = err?.message || '未知错误';
-                    const expired = String(message).includes('提醒时间已到');
+                    const message = errorMessage(err);
+                    const expired = message.includes('提醒时间已到');
                     reminderButton.disabled = expired || !canToggleReminder(remindTime);
                     showToast(`操作失败：${message}`, 'error');
                 }
@@ -1307,26 +1120,24 @@ export async function openEventDetail(eventId) {
             }
         });
     } catch (err) {
-        showToast(`加载详情失败：${err?.message || '未知错误'}`, 'error');
+        showToast(`加载详情失败：${errorMessage(err)}`, 'error');
     }
 }
 
 function attachPageListeners() {
     const root = _container;
-    if (!root) return;
 
     initCustomSelects(root, {
         'events-filter-category': async (value) => {
-            const categories = new Set(_state.overview?.categories || []);
-            _state.filters.category = value === '' || categories.has(value) ? value : '';
+            _state.filters.category = value;
             await loadOverview({ preserveScroll: true });
         },
         'events-filter-kind': async (value) => {
-            _state.filters.kind = EVENT_FILTER_KINDS.has(value) ? value : 'all';
+            _state.filters.kind = value;
             await loadOverview({ preserveScroll: true });
         },
         'events-filter-reminder': async (value) => {
-            _state.filters.reminder = REMINDER_FILTERS.has(value) ? value : 'all';
+            _state.filters.reminder = value;
             await loadOverview({ preserveScroll: true });
         },
     });
@@ -1340,16 +1151,13 @@ function attachPageListeners() {
         };
     });
 
-    const addTop = root.querySelector('#events-add-top');
-    if (addTop) addTop.onclick = () => openEventEditor(null, _state.selectedDate);
+    root.querySelector('#events-add-top').onclick = () => openEventEditor(null, _state.selectedDate);
 
     const keywordInput = root.querySelector('#events-filter-keyword');
-    if (keywordInput) {
-        keywordInput.addEventListener('change', async () => {
-            _state.filters.keyword = keywordInput.value.trim();
-            await loadOverview({ preserveScroll: true });
-        });
-    }
+    keywordInput.onchange = async () => {
+        _state.filters.keyword = keywordInput.value.trim();
+        await loadOverview({ preserveScroll: true });
+    };
 
     const prevMonth = root.querySelector('#events-prev-month');
     if (prevMonth) {
@@ -1405,8 +1213,8 @@ function attachPageListeners() {
     const customEnd        = root.querySelector('#events-custom-end');
     const customApply      = root.querySelector('#events-custom-apply');
     const applyCustomRange = async () => {
-        const nextStart = customStart?.value.trim() || '';
-        const nextEnd   = customEnd?.value.trim() || '';
+        const nextStart = customStart.value.trim();
+        const nextEnd   = customEnd.value.trim();
         if (!isValidDateInput(nextStart) || !isValidDateInput(nextEnd)) {
             showToast('请输入有效日期，格式为 YYYY-MM-DD', 'error');
             return;
@@ -1425,29 +1233,9 @@ function attachPageListeners() {
 }
 
 export function render(container) {
-    _unsubscribeDataChanges?.();
-    _unsubscribeDataChanges = null;
+    destroy();
     _container = container;
-    const todayKey = todayRangeKey();
-    const today    = parseDate(todayKey);
-    _state = {
-        viewMode: 'calendar',
-        monthCursor: firstDayOfMonth(today),
-        selectedDate: todayKey,
-        listRange: 'month',
-        customStart: '',
-        customEnd: '',
-        allRangeStart: '',
-        allRangeEnd: '',
-        overview: null,
-        loading: false,
-        filters: {
-            keyword: '',
-            category: '',
-            kind: 'all',
-            reminder: 'all',
-        },
-    };
+    _state = initialState(todayInUserTimeZone());
     renderPage();
     void loadOverview();
 
@@ -1455,7 +1243,7 @@ export function render(container) {
 }
 
 export function destroy() {
-    _loadVersion += 1;
+    _loadGate.invalidate();
     _unsubscribeDataChanges?.();
     _unsubscribeDataChanges = null;
     _container = null;

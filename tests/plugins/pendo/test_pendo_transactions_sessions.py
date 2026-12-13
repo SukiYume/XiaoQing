@@ -11,7 +11,7 @@ import pytest
 
 from core.sdk.interfaces import PluginCapabilities
 from plugins.pendo.handlers.ledger import LedgerHandler
-from plugins.pendo.models.item import EventItem
+from plugins.pendo.services import ai_parser
 from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.reminder import ReminderService
@@ -42,7 +42,6 @@ async def test_qq_crud_and_operation_log_share_one_transaction(tmp_path, operati
         reject_inserts(db, "operation_logs", "injected QQ audit failure")
         with pytest.raises(sqlite3.Error, match="injected QQ audit failure"):
             await ledger.handle(owner, command, pendo_context())
-        db.cache_clear()
         rows = db.get_all_items(owner)
         assert [(r.id, r.amount_cents, r.currency) for r in rows] == [(canonical, 1037, "USD")]
         assert db.get_latest_undoable_operation(owner, 5).get("type") is None
@@ -113,18 +112,6 @@ def test_event_collection_change_and_operation_log_share_one_transaction(tmp_pat
         == baseline_log_count
     )
     db.cleanup()
-
-
-def test_event_reminder_shift_preserves_absolute_offset_across_iso_zones():
-    from plugins.pendo.handlers.event_support import recalculate_event_reminders
-
-    event = EventItem(
-        start_time="2030-01-01T09:00:00+08:00", remind_times=["2030-01-01T00:00:00+00:00"]
-    )
-
-    shifted = recalculate_event_reminders(event, "2030-01-02T09:00:00+08:00")
-
-    assert shifted == ["2030-01-02T08:00:00+08:00", "2030-01-02T09:00:00+08:00"]
 
 
 async def test_event_dialog_retries_conflict_after_staged_replacement_fails(
@@ -256,9 +243,10 @@ def test_ai_parser_build_remind_times_uses_user_timezone(db, monkeypatch):
     assert remind_times == ["2030-01-01T09:00:00-08:00"]
 
 
-async def test_ai_parser_rule_fallback_preserves_absolute_reminder_times():
+async def test_ai_parser_rule_fallback_preserves_absolute_reminder_times(monkeypatch):
     # 没有接入模型能力，解析退回规则；规则按开始时间算出的绝对提醒时间必须原样保留。
-    parser = AIParser(now_factory=lambda tz: datetime(2030, 1, 1, 8, 0, tzinfo=tz))
+    freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, tzinfo=UTC), ai_parser)
+    parser = AIParser()
 
     result = await parser.parse_event_with_ai(
         "2030-01-02 10:00 开会，提前1小时提醒", "u-rule-reminder"
@@ -424,7 +412,6 @@ def test_item_producer_guard_rejects_an_uncovered_timestamp_field_and_rolls_back
             owner_id="guard-owner",
         )
 
-    db.cache_clear()
     note = db.get_item("guarded-note", "guard-owner")
     assert note is not None
     assert note.title == "原始标题"

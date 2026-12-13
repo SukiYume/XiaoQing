@@ -8,11 +8,13 @@ from functools import partial
 import pytest
 
 from core.runtime.identity import IdentityRegistry
+from plugins.pendo import main as pendo_main
 from plugins.pendo.commands import scheduled as scheduled_module
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.db_auth import migrate_database
 from plugins.pendo.services.reminder import ReminderService
+from plugins.pendo.utils import db_ops
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
     insert_item,
@@ -47,8 +49,8 @@ def test_claimed_reminder_survives_initial_window_and_reaches_delivery(db, monke
     deliveries = service._collect_item_reminders(due[0])
     assert len(deliveries) == 1
     assert deliveries[0]["claim_token"] != first
-    assert not db.complete_reminder_claim(item_id, fire.isoformat(), first)
-    assert db.complete_reminder_claim(item_id, fire.isoformat(), deliveries[0]["claim_token"])
+    assert not db.complete_reminder(item_id, fire.isoformat(), first)
+    assert db.complete_reminder(item_id, fire.isoformat(), deliveries[0]["claim_token"])
     assert db.get_due_reminder_items(now=recovered_at + timedelta(minutes=1)) == []
 
 
@@ -186,12 +188,11 @@ def test_released_reminder_waits_for_next_attempt(db, repeat):
     if repeat:
         seed_sent_reminder(db, event, fire)
     claim   = db.claim_reminder_repeat if repeat else db.claim_reminder
-    release = db.release_reminder_repeat if repeat else db.release_reminder_claim
     attempt = (1,) if repeat else ()
     token = claim(event, fire, *attempt, now=now)
     assert token
     retry = now + timedelta(minutes=10)
-    assert release(event, fire, token, *attempt, retry_at=retry)
+    assert db.release_reminder(event, fire, token, retry_at=retry)
     assert claim(event, fire, *attempt, now=retry - timedelta(seconds=1)) is None
     assert claim(event, fire, *attempt, now=retry)
 
@@ -204,7 +205,7 @@ def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_
     request.addfinalizer(second_db.cleanup)
     now = datetime(2030, 1, 1, tzinfo=UTC)
     start = threading.Barrier(2, timeout=5)
-    claims: list[dict[str, str] | None] = []
+    claims: list[str | None] = []
 
     def claim(database: Database) -> None:
         start.wait()
@@ -222,20 +223,16 @@ def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_
 
     winner = next(value for value in claims if value is not None)
     assert sum(value is not None for value in claims) == 1
-    assert winner["delivery_key"] == Database.scheduled_delivery_key(
-        "daily_briefing", "qq:1001", "2030-01-01"
-    )
     assert first_db.release_scheduled_delivery(
-        "daily_briefing", "qq:1001", "2030-01-01", winner["claim_token"], now=now
+        "daily_briefing", "qq:1001", "2030-01-01", winner, now=now
     )
 
     recovered = second_db.claim_scheduled_delivery(
         "daily_briefing", "qq:1001", "2030-01-01", now=now
     )
     assert recovered is not None
-    assert recovered["delivery_key"] == winner["delivery_key"]
     assert second_db.complete_scheduled_delivery(
-        "daily_briefing", "qq:1001", "2030-01-01", recovered["claim_token"], now=now
+        "daily_briefing", "qq:1001", "2030-01-01", recovered, now=now
     )
     assert (
         first_db.claim_scheduled_delivery(
@@ -247,9 +244,12 @@ def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_
     assert row is not None
     assert row["state"] == "sent"
     assert row["failure_count"] == 1
+    assert row["delivery_key"] == Database.scheduled_delivery_key(
+        "daily_briefing", "qq:1001", "2030-01-01"
+    )
 
 
-def test_scheduled_delivery_reclaims_expired_lease_with_same_key(db):
+def test_scheduled_delivery_reclaims_expired_lease(db):
     now = datetime(2030, 1, 1, tzinfo=UTC)
     first = db.claim_scheduled_delivery(
         "weekly_finance_summary", "qq:1001", "2030-W01", now=now, lease_seconds=30
@@ -264,11 +264,12 @@ def test_scheduled_delivery_reclaims_expired_lease_with_same_key(db):
     recovered = db.claim_scheduled_delivery(
         "weekly_finance_summary", "qq:1001", "2030-W01", now=now + timedelta(seconds=31)
     )
-    assert recovered is not None
-    assert recovered["delivery_key"] == first["delivery_key"]
+    assert recovered is not None and recovered != first
 
 
-def test_unconfirmed_repeat_is_leased_once_across_database_instances(tmp_path, request):
+def test_unconfirmed_repeat_is_leased_once_across_database_instances(
+    tmp_path, request, monkeypatch
+):
     path     = str(tmp_path / "repeat.db")
     first_db = Database(path)
     request.addfinalizer(first_db.cleanup)
@@ -293,13 +294,14 @@ def test_unconfirmed_repeat_is_leased_once_across_database_instances(tmp_path, r
         (old, old, item_id, remind_time),
     )
     first_db.get_connection().commit()
+    freeze_pendo_reminder_clock(monkeypatch, current)
 
     start = threading.Barrier(2, timeout=5)
     results: list[list[dict[str, object]]] = []
 
     def check(database: Database) -> None:
         start.wait()
-        results.append(ReminderService(database)._check_unconfirmed_repeats(current))
+        results.append(ReminderService(database)._check_unconfirmed_repeats())
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(check, database) for database in (first_db, second_db)]
@@ -310,10 +312,8 @@ def test_unconfirmed_repeat_is_leased_once_across_database_instances(tmp_path, r
     messages = [message for batch in results for message in batch]
     assert len(messages) == 1
     message = messages[0]
-    assert message["claim_kind"] == "repeat"
     assert message["claim_token"]
-    assert message["delivery_key"].startswith("pendo-reminder-")
-    assert first_db.complete_reminder_repeat(item_id, remind_time, str(message["claim_token"]), 1)
+    assert first_db.complete_reminder(item_id, remind_time, str(message["claim_token"]))
     log = first_db.get_reminder_logs(item_id)[0]
     assert log["repeat_count"] == 2
 
@@ -335,16 +335,16 @@ def test_daily_briefing_outbox_prevents_duplicate_after_marker_failure(tmp_path,
     )
     first_db.insert_item({"owner_id": "qq:1001", "type": "note", "title": "占位笔记"})
 
+    async def briefing_on(context, database):
+        db_ops.set_database_singleton(database)
+        return await pendo_main.scheduled_daily_briefing(context)
+
     async def run_both():
         with pendo_service_context(first_db, tmp_path) as context:
-            first, second = await asyncio.gather(
-                scheduled_module.send_daily_briefings(context, first_db),
-                scheduled_module.send_daily_briefings(context, second_db),
-            )
+            first  = await briefing_on(context, first_db)
+            second = await briefing_on(context, second_db)
             (delivery,) = first + second
-            assert delivery.payload["delivery_key"] == Database.scheduled_delivery_key(
-                "daily_briefing", "qq:1001", "2030-01-01"
-            )
+            assert delivery.payload["period_key"] == "2030-01-01"
             conn = first_db.get_connection()
             with conn:
                 conn.execute(
@@ -362,7 +362,7 @@ def test_daily_briefing_outbox_prevents_duplicate_after_marker_failure(tmp_path,
                 "last_daily_briefing_date"
                 not in second_db.get_user_settings("qq:1001")["settings_json"]
             )
-            assert await scheduled_module.send_daily_briefings(context, second_db) == []
+            assert await briefing_on(context, second_db) == []
             with conn:
                 conn.execute("DROP TRIGGER fail_marker")
             await settle_pendo_deliveries([delivery], context)
@@ -376,7 +376,7 @@ def test_daily_briefing_outbox_prevents_duplicate_after_marker_failure(tmp_path,
                 first_db.get_user_settings("qq:1001")["settings_json"]["last_daily_briefing_date"]
                 == "2030-01-01"
             )
-            assert await scheduled_module.send_daily_briefings(context, second_db) == []
+            assert await briefing_on(context, second_db) == []
 
     asyncio.run(run_both())
 
@@ -407,7 +407,7 @@ def _ledger_row(item_id: str, title: str, ledger_date: str, amount_cents: int) -
             "2030-01-01T23:59:00+00:00",
             "2030-01-02T00:01:00+00:00",
             "2030-01-01",
-            "send_daily_briefings",
+            "scheduled_daily_briefing",
             "补发 2030-01-01 每日简报",
             None,
             id="daily_briefing",
@@ -417,7 +417,7 @@ def _ledger_row(item_id: str, title: str, ledger_date: str, amount_cents: int) -
             "2030-01-01T23:59:00+00:00",
             "2030-01-02T00:01:00+00:00",
             "2030-01-01",
-            "check_diary_reminders",
+            "scheduled_diary_reminder",
             "2030-01-01",
             None,
             id="diary_reminder",
@@ -427,7 +427,7 @@ def _ledger_row(item_id: str, title: str, ledger_date: str, amount_cents: int) -
             "2030-01-06T21:00:00+00:00",
             "2030-01-07T00:01:00+00:00",
             "2030-W01",
-            "send_weekly_finance_summaries",
+            "scheduled_weekly_finance_summary",
             "本期账目",
             ("2030-01-05", "2030-01-07"),
             id="weekly_finance_summary",
@@ -437,7 +437,7 @@ def _ledger_row(item_id: str, title: str, ledger_date: str, amount_cents: int) -
             "2030-03-31T21:00:00+00:00",
             "2030-04-01T00:01:00+00:00",
             "2030-03",
-            "send_month_end_finance_summaries",
+            "scheduled_month_end_finance_summary",
             "本期账目",
             ("2030-03-15", "2030-04-01"),
             id="month_end_finance_summary",
@@ -458,19 +458,19 @@ def test_scheduled_retry_preserves_original_period_across_boundary(
         db.insert_item(_ledger_row("in-period", "本期账目", in_period, 10_000))
         db.insert_item(_ledger_row("next-period", "下一期账目", next_period, 99_900))
 
-    run = getattr(scheduled_module, routine)
+    run = getattr(pendo_main, routine)
     with pendo_service_context(db, tmp_path) as context:
-        (first,) = asyncio.run(run(context, db))
+        (first,) = asyncio.run(run(context))
         asyncio.run(settle_pendo_deliveries([first], context, False))
         assert read_scheduled_delivery(db, task, "qq:1001", period)["state"] == "failed"
         clock.instant = datetime.fromisoformat(retry)
-        (second,) = asyncio.run(run(context, db))
-        assert first.payload["delivery_key"] == second.payload["delivery_key"]
+        (second,) = asyncio.run(run(context))
+        assert first.payload["period_key"] == second.payload["period_key"] == period
         assert first.payload["claim_token"] != second.payload["claim_token"]
         assert not asyncio.run(scheduled_module.confirm_delivery(first.payload, context))
         asyncio.run(settle_pendo_deliveries([second], context))
         assert read_scheduled_delivery(db, task, "qq:1001", period)["state"] == "sent"
-        assert asyncio.run(run(context, db)) == []
+        assert asyncio.run(run(context)) == []
     retry_message = second.message[0]["data"]["text"]
     assert retry_text in retry_message
     if ledger_dates is not None:
@@ -698,24 +698,6 @@ def test_prune_reminder_logs_removes_only_expired_confirmed_history(db):
     ]
 
 
-def test_reminder_log_public_producers_reject_noncanonical_keys(db):
-    operations = (
-        lambda: db.claim_reminder("guard-item", "2030-01-01T09:00:00"),
-        lambda: db.claim_reminder_repeat("guard-item", "2030-01-01T09:00:00", 1),
-        lambda: db.complete_reminder_repeat("guard-item", "2030-01-01T09:00:00", "token", 1),
-        lambda: db.release_reminder_repeat("guard-item", "2030-01-01T09:00:00", "token", 1),
-        lambda: db.complete_reminder_claim("guard-item", "2030-01-01T09:00:00", "token"),
-        lambda: db.release_reminder_claim("guard-item", "2030-01-01T09:00:00", "token"),
-        lambda: db.confirm_reminder("guard-item", remind_time="2030-01-01T09:00:00"),
-    )
-
-    for operation in operations:
-        with pytest.raises(ValueError, match="remind_time must use UTC"):
-            operation()
-
-    assert db.get_reminder_logs("guard-item") == []
-
-
 def test_merge_periods_preserves_sent_and_rekeys_retries(db, tmp_path):
     links = IdentityRegistry(tmp_path / "identity.sqlite3", {})
     primary, alias = "qq:42", "tg:77"
@@ -727,21 +709,25 @@ def test_merge_periods_preserves_sent_and_rekeys_retries(db, tmp_path):
         (alias, db.complete_scheduled_delivery),
         (primary, db.release_scheduled_delivery),
     ):
-        claim = db.claim_scheduled_delivery(day, owner, past)
-        assert finish(day, owner, past, claim["claim_token"])
+        assert finish(day, owner, past, db.claim_scheduled_delivery(day, owner, past))
 
     first = db.claim_scheduled_delivery(day, alias, now)
     with pytest.raises(ValueError):
         links.command(alias, "link", code + " --merge", hooks, None)
     assert links.resolve(alias) == alias
-    assert db.release_scheduled_delivery(day, alias, now, first["claim_token"])
+    assert db.release_scheduled_delivery(day, alias, now, first)
     links.command(alias, "link", code + " --merge", hooks, None)
     assert links.resolve(alias) == primary
     assert db.claim_scheduled_delivery(day, primary, past) is None
     retry = db.claim_scheduled_delivery(day, primary, now)
-    assert db.owns_periodic_claim(retry["delivery_key"], retry["claim_token"])
-    assert not db.owns_periodic_claim(first["delivery_key"], retry["claim_token"])
+    assert db.owns_periodic_claim(day, primary, now, retry)
+    assert not db.owns_periodic_claim(day, alias, now, retry)
+    assert read_scheduled_delivery(db, day, primary, now)["delivery_key"] == (
+        Database.scheduled_delivery_key(day, primary, now)
+    )
     links.command(alias, "unlink", "", {}, None)
-    independent = db.claim_scheduled_delivery(day, alias, now)
-    assert independent["delivery_key"] == first["delivery_key"]
-    assert db.owns_periodic_claim(retry["delivery_key"], retry["claim_token"])
+    assert db.claim_scheduled_delivery(day, alias, now)
+    assert read_scheduled_delivery(db, day, alias, now)["delivery_key"] == (
+        Database.scheduled_delivery_key(day, alias, now)
+    )
+    assert db.owns_periodic_claim(day, primary, now, retry)

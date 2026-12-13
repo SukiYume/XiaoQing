@@ -3,13 +3,12 @@
 from datetime import timedelta
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from plugins.pendo.utils.time_utils import now_in_timezone
 from plugins.pendo.web.api import search as search_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
 from tests.helpers.pendo_test_support import insert_item
+from tests.helpers.pendo_web_api_test_support import api_client
 
 
 def test_search_presets_apply_dates_and_status_without_keyword_matches(db):
@@ -40,11 +39,7 @@ def test_search_presets_apply_dates_and_status_without_keyword_matches(db):
             }
         )
     insert_item(db, "other", "task", "其他用户", plan_date=yesterday)
-    app = FastAPI()
-    app.include_router(search_api.router)
-    app.dependency_overrides[search_api.get_current_user] = lambda: owner
-    app.dependency_overrides[search_api.get_db]           = lambda: db
-    with TestClient(app) as client:
+    with api_client(db, owner, search_api.router) as client:
         late = client.get("/search", params={"preset": "overdue"}).json()["data"]
         assert [row["id"] for row in late["items"]] == ["late"]
         recent = client.get("/search", params={"preset": "recent_diary"}).json()["data"]
@@ -65,12 +60,7 @@ def test_search_http_endpoint_preserves_type_alias_and_query_bounds(db):
     insert_item(
         db, owner_id, "task", "HTTP 搜索待办", id="search-http-task", plan_date="2030-01-01"
     )
-    app = FastAPI()
-    app.include_router(search_api.router)
-    app.dependency_overrides[search_api.get_current_user] = lambda: owner_id
-    app.dependency_overrides[search_api.get_db]           = lambda: db
-
-    with TestClient(app) as client:
+    with api_client(db, owner_id, search_api.router) as client:
         response = client.get("/search", params={"q": "HTTP 搜索", "type": "task", "page_size": 1})
         invalid_page = client.get("/search", params={"q": "HTTP", "page": 0})
 

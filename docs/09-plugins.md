@@ -1722,7 +1722,7 @@ echo 在清单里设置 `max_args_length: 3000`。Core 在调用插件前检查�
 | `pendo` | `pendo_daily_briefing` | `scheduled_daily_briefing` | 每分钟 | `targeted` | 用户本地时间的每日简报 |
 | `pendo` | `pendo_diary_reminder` | `scheduled_diary_reminder` | 每分钟 | `targeted` | 用户本地时间的日记提醒 |
 | `pendo` | `pendo_migrate_todos` | `scheduled_migrate_todos` | 每小时 05 分 | `targeted` | 用户本地日期跨天后顺延昨日未完成的计划待办（每人每天一次） |
-| `pendo` | `pendo_prune_operation_logs` | `scheduled_prune_operation_logs` | 每天 00:15 | `silent` | 清理过期操作日志与撤销快照 |
+| `pendo` | `pendo_prune_operation_logs` | `scheduled_prune_operation_logs` | 每天 00:15 | `silent` | 清理过期操作日志、撤销快照与已确认的提醒历史 |
 | `pendo` | `pendo_weekly_finance_summary` | `scheduled_weekly_finance_summary` | 每分钟 | `targeted` | 用户本地周日 21:00 财务周报 |
 | `pendo` | `pendo_month_end_finance_summary` | `scheduled_month_end_finance_summary` | 每分钟 | `targeted` | 用户本地月末 21:00 财务月报 |
 | `pendo` | `pendo_cleanup_demo_data` | `scheduled_cleanup_demo_data` | 每 6 小时的 15 分 | `silent` | 清理过期 Web Demo 数据 |

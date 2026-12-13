@@ -37,22 +37,21 @@
 .tasks-filter-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
 .tasks-filter-range span { font-size: 12px; font-weight: 700; color: var(--muted); }
 .tasks-filter-bar .pselect-trigger { height: 40px; padding: 0 14px; background: var(--raise); }
-.tasks-filter-bar .pselect-label { min-width: 0; }
 /* 执行列表。 */
 .tasks-workspace { overflow: hidden; }
 .tasks-workspace-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px; border-bottom: 1px solid var(--line); }
 .tasks-workspace-title { margin: 0; font-size: 18px; font-weight: 760; color: var(--cream); }
 .tasks-workspace-subtitle { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .tasks-content { padding: 8px 20px 18px; }
-.tasks-sections { display: flex; flex-direction: column; gap: 0; }
-.tasks-section { padding: 18px 0 20px; border-top: 1px solid var(--line); background: transparent; }
+.tasks-sections { display: flex; flex-direction: column; }
+.tasks-section { padding: 18px 0 20px; border-top: 1px solid var(--line); }
 .tasks-section:first-child { border-top: none; padding-top: 8px; }
 .tasks-section-head { display: flex; align-items: end; justify-content: space-between; gap: 14px; margin-bottom: 8px; }
 .tasks-section-title { font-size: 16px; font-weight: 760; color: var(--cream); }
 .tasks-section-meta { font-size: 12px; color: var(--muted); }
 .tasks-section-count { font-weight: 760; white-space: nowrap; }
-.tasks-task-list { display: flex; flex-direction: column; gap: 0; }
-.task-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: start; margin: 0 -8px; padding: 14px 8px; border-bottom: 1px solid var(--line); background: transparent; transition: background 0.16s ease; }
+.tasks-task-list { display: flex; flex-direction: column; }
+.task-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: start; margin: 0 -8px; padding: 14px 8px; border-bottom: 1px solid var(--line); transition: background 0.16s ease; }
 .task-row:last-child { border-bottom: none; }
 .task-row:hover { background: var(--mint-soft); }
 .task-row-priority { width: 8px; height: 34px; margin-top: 2px; }
@@ -91,7 +90,7 @@
 /* 模态框里的优先级选择器。 */
 .priority-selector { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .priority-btn { width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--raise); cursor: pointer; opacity: 0.92; transform: scale(1); transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease; }
-.priority-btn:hover { border-color: var(--line); background: var(--sunken); transform: translateY(-1px) scale(1.03); }
+.priority-btn:hover { background: var(--sunken); transform: translateY(-1px) scale(1.03); }
 .priority-btn.active { opacity: 1; transform: scale(1.06); }
 .priority-btn.priority-1.active { border-color: var(--red-line); background: var(--red-soft); box-shadow: inset 0 0 0 1px var(--red-line); }
 .priority-btn.priority-2.active { border-color: var(--amber-line); background: var(--amber-soft); box-shadow: inset 0 0 0 1px var(--amber-line); }
@@ -118,8 +117,8 @@
     .tasks-hero-actions { justify-content: flex-start; }
     .tasks-layout { gap: 14px; }
     .tasks-stat-grid { grid-template-columns: 1fr; }
-    .tasks-filter-bar { grid-template-columns: 1fr; }
-    .tasks-filter-field--range { grid-column: span 1; }
+    .tasks-filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tasks-filter-field:nth-child(-n+2), .tasks-filter-field--range { grid-column: 1 / -1; }
     .tasks-workspace-head { align-items: start; }
     .task-row { grid-template-columns: auto minmax(0, 1fr); }
     .task-row-actions { grid-column: 2; justify-content: flex-start; flex-wrap: wrap; }
@@ -127,9 +126,3 @@
 }
 
 .pendo-analysis .tasks-layout { margin-top: 14px; }
-
-@media (max-width: 720px) {
-    .tasks-hero-actions { flex-wrap: wrap; }
-    .tasks-filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .tasks-filter-field:nth-child(-n+2), .tasks-filter-field--range { grid-column: 1 / -1; }
-}

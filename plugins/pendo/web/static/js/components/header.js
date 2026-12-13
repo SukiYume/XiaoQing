@@ -2,24 +2,9 @@
 
 import { logout } from '../api.js';
 import { navigate, onRouteChange } from '../router.js';
-
-const PAGE_TITLES = Object.freeze({
-    dashboard: '总览',
-    events: '日程',
-    tasks: '待办',
-    ledger: '记账',
-    notes: '笔记',
-    diary: '日记',
-    search: '搜索',
-    stats: '统计',
-    xiaoqing: '小青',
-    settings: '设置',
-    transfer: '数据迁移',
-});
+import { PAGE_TITLES } from './sidebar.js';
 
 export function renderHeader(container) {
-    if (!container?.appendChild) throw new TypeError('顶栏容器无效');
-
     const header = document.createElement('header');
     header.className = 'header';
     header.innerHTML = `

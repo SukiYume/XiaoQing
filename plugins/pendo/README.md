@@ -448,7 +448,7 @@ Pendo 按下表检查提醒、生成简报与财务总结、顺延待办和清�
 | `pendo_daily_briefing` | 每分钟 | `targeted` 私聊 | 检查是否到了每位用户设置的简报时间 |
 | `pendo_diary_reminder` | 每分钟 | `targeted` 私聊 | 检查是否到了每位用户设置的日记提醒时间 |
 | `pendo_migrate_todos` | 每小时的 05 分 | `targeted` 私聊 | 用户所在时区进入新的一天后，顺延前一天状态为 `open` 的计划待办并通知所有者。同一天不会重复顺延 |
-| `pendo_prune_operation_logs` | 每天 00:15 | `silent` | 清理过期的操作日志和撤销记录 |
+| `pendo_prune_operation_logs` | 每天 00:15 | `silent` | 清理过期的操作日志、撤销记录和已确认的提醒历史 |
 | `pendo_weekly_finance_summary` | 每分钟 | `targeted` 私聊 | 在用户所在时区的周日 21:00，发送一周财务总结 |
 | `pendo_month_end_finance_summary` | 每分钟 | `targeted` 私聊 | 在用户所在时区每月最后一天的 21:00，发送当月财务总结 |
 | `pendo_cleanup_demo_data` | 每 6 小时的 15 分 | `silent` | 清理过期的 Demo 数据 |

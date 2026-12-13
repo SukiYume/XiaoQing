@@ -2,7 +2,7 @@
 
 import { initCustomSelects, renderCustomSelect } from './custom_select.js';
 import { moodIcon, pixelIcon } from '../utils/icons.js';
-import { escapeAttr, escapeHtml } from '../utils/ui.js';
+import { escapeHtml } from '../utils/ui.js';
 
 const PRIORITY_OPTIONS = [
     { value: '1', label: '紧急' },
@@ -12,29 +12,19 @@ const PRIORITY_OPTIONS = [
     { value: '5', label: '最低' },
 ];
 
-const DEFAULT_MOOD_OPTIONS = [
-    { value: 'happy', label: '开心' },
-    { value: 'sad', label: '难过' },
-    { value: 'calm', label: '平静' },
-    { value: 'excited', label: '兴奋' },
-    { value: 'angry', label: '生气' },
-];
-
+/** 按字段定义生成表单标记。字段取 name、label、type、value、required、placeholder 和各类型的专用项，select 与 mood 的 options 是 { value, label } 列表。 */
 export function buildFormHTML(fields) {
-    if (!Array.isArray(fields)) throw new TypeError('表单字段必须是数组');
-
     return fields
-        .map((rawField, index) => {
-            const field           = rawField ?? {};
-            const rawName         = String(field.name ?? '');
-            const rawFieldId      = String(field.id ?? `form-field-${rawName || 'field'}-${index}`);
+        .map((field, index) => {
+            const rawName         = field.name;
+            const rawFieldId      = `form-field-${rawName}-${index}`;
             const rawLabelId      = `${rawFieldId}-label`;
-            const name            = escapeAttr(rawName);
-            const fieldId         = escapeAttr(rawFieldId);
-            const labelId         = escapeAttr(rawLabelId);
-            const label           = escapeHtml(field.label ?? '');
-            const placeholderText = String(field.placeholder ?? '');
-            const placeholder     = escapeAttr(placeholderText);
+            const name            = escapeHtml(rawName);
+            const fieldId         = escapeHtml(rawFieldId);
+            const labelId         = escapeHtml(rawLabelId);
+            const label           = escapeHtml(field.label);
+            const placeholderText = field.placeholder ?? '';
+            const placeholder     = escapeHtml(placeholderText);
             const value           = field.value ?? '';
             const required        = field.required ? ' required' : '';
             let labelForId        = rawFieldId;
@@ -46,7 +36,7 @@ export function buildFormHTML(fields) {
                     input = renderCustomSelect({
                         id: rawFieldId,
                         name: rawName,
-                        options: field.options || [],
+                        options: field.options,
                         selected: value,
                         placeholder: placeholderText || '请选择',
                         className: `pselect-form pselect-block ${themeClass}`,
@@ -56,26 +46,26 @@ export function buildFormHTML(fields) {
                     break;
                 }
                 case 'textarea':
-                    input = `<textarea id="${fieldId}" name="${name}" class="form-input" rows="${escapeAttr(field.rows || 4)}" placeholder="${placeholder}" aria-labelledby="${labelId}" data-text-limit="${escapeAttr(field.maxLength || (rawName === 'remark' ? 2000 : 50000))}"${required}>${escapeHtml(value)}</textarea><small class="form-text-count" aria-live="polite"></small>`;
+                    input = `<textarea id="${fieldId}" name="${name}" class="form-input" rows="${escapeHtml(field.rows || 4)}" placeholder="${placeholder}" aria-labelledby="${labelId}" data-text-limit="${rawName === 'remark' ? 2000 : 50000}"${required}>${escapeHtml(value)}</textarea><small class="form-text-count" aria-live="polite"></small>`;
                     break;
                 case 'datetime':
-                    input = `<input id="${fieldId}" type="text" name="${name}" class="form-input" value="${escapeAttr(value)}" inputmode="numeric" placeholder="${escapeAttr(placeholderText || 'YYYY-MM-DD HH:mm')}" aria-labelledby="${labelId}"${required}>`;
+                    input = `<input id="${fieldId}" type="text" name="${name}" class="form-input" value="${escapeHtml(value)}" inputmode="numeric" placeholder="${escapeHtml(placeholderText || 'YYYY-MM-DD HH:mm')}" aria-labelledby="${labelId}"${required}>`;
                     break;
                 case 'date':
-                    input = `<input id="${fieldId}" type="text" name="${name}" class="form-input" value="${escapeAttr(value)}" inputmode="numeric" placeholder="${escapeAttr(placeholderText || 'YYYY-MM-DD')}" aria-labelledby="${labelId}"${required}>`;
+                    input = `<input id="${fieldId}" type="text" name="${name}" class="form-input" value="${escapeHtml(value)}" inputmode="numeric" placeholder="${escapeHtml(placeholderText || 'YYYY-MM-DD')}" aria-labelledby="${labelId}"${required}>`;
                     break;
                 case 'number': {
-                    const min  = field.min == null ? '' : ` min="${escapeAttr(field.min)}"`;
-                    const max  = field.max == null ? '' : ` max="${escapeAttr(field.max)}"`;
-                    const step = escapeAttr(field.step ?? 'any');
-                    input = `<input id="${fieldId}" type="number" name="${name}" class="form-input" value="${escapeAttr(value)}"${min}${max} step="${step}" placeholder="${placeholder}" aria-labelledby="${labelId}"${required}>`;
+                    const min  = field.min == null ? '' : ` min="${escapeHtml(field.min)}"`;
+                    const max  = field.max == null ? '' : ` max="${escapeHtml(field.max)}"`;
+                    const step = escapeHtml(field.step ?? 'any');
+                    input = `<input id="${fieldId}" type="number" name="${name}" class="form-input" value="${escapeHtml(value)}"${min}${max} step="${step}" placeholder="${placeholder}" aria-labelledby="${labelId}"${required}>`;
                     break;
                 }
                 case 'checkbox':
                     input = `<label class="form-checkbox"><input id="${fieldId}" type="checkbox" name="${name}" class="form-input" aria-labelledby="${labelId}"${value ? ' checked' : ''}${required}> <span>${escapeHtml(field.checkboxLabel || '启用')}</span></label>`;
                     break;
                 case 'priority': {
-                    const selectedPriority = String(value ?? '');
+                    const selectedPriority = String(value);
                     input = `<div class="priority-selector" data-name="${name}" role="group" aria-labelledby="${labelId}">
                         ${PRIORITY_OPTIONS.map((option) => {
                             const active = selectedPriority === option.value;
@@ -86,19 +76,11 @@ export function buildFormHTML(fields) {
                     break;
                 }
                 case 'mood': {
-                    const rawMoodOptions =
-                        Array.isArray(field.options) && field.options.length ? field.options : DEFAULT_MOOD_OPTIONS;
-                    const moodOptions = rawMoodOptions.map((option) => ({
-                        value: String(option?.value ?? option?.id ?? option ?? ''),
-                        label: String(option?.label ?? option?.value ?? option ?? ''),
-                    }));
-                    const selectedMood      = String(value ?? '');
-                    const selectedMoodIndex = moodOptions.findIndex((option) => selectedMood === option.value);
                     input = `<div class="mood-selector" data-name="${name}" role="group" aria-labelledby="${labelId}">
-                        ${moodOptions
-                            .map((option, optionIndex) => {
-                                const active = optionIndex === selectedMoodIndex;
-                                return `<button type="button" class="mood-btn${active ? ' active' : ''}" data-value="${escapeAttr(option.value)}" title="${escapeAttr(option.label)}" aria-label="${escapeAttr(option.label)}" aria-pressed="${active ? 'true' : 'false'}">${moodIcon(option.value)}</button>`;
+                        ${field.options
+                            .map((option) => {
+                                const active = option.value === value;
+                                return `<button type="button" class="mood-btn${active ? ' active' : ''}" data-value="${escapeHtml(option.value)}" title="${escapeHtml(option.label)}" aria-label="${escapeHtml(option.label)}" aria-pressed="${active ? 'true' : 'false'}">${moodIcon(option.value)}</button>`;
                             })
                             .join('')}
                     </div>`;
@@ -106,10 +88,10 @@ export function buildFormHTML(fields) {
                     break;
                 }
                 default:
-                    input = `<input id="${fieldId}" type="text" name="${name}" class="form-input" value="${escapeAttr(value)}" placeholder="${placeholder}" aria-labelledby="${labelId}"${required}>`;
+                    input = `<input id="${fieldId}" type="text" name="${name}" class="form-input" value="${escapeHtml(value)}" placeholder="${placeholder}" aria-labelledby="${labelId}"${required}>`;
             }
 
-            const forAttribute = labelForId ? ` for="${escapeAttr(labelForId)}"` : '';
+            const forAttribute = labelForId ? ` for="${escapeHtml(labelForId)}"` : '';
             return `<div class="form-group">
                 <label class="form-label" id="${labelId}"${forAttribute}>${label}${field.required ? ' <span class="text-danger">*</span>' : ''}</label>
                 ${input}
@@ -120,16 +102,15 @@ export function buildFormHTML(fields) {
 
 export function getFormData(container) {
     const data = {};
-    if (!container?.querySelectorAll) return data;
 
     container.querySelectorAll('.form-input').forEach((element) => {
-        const name = String(element.name || '');
+        const name = element.name;
         if (!name) return;
 
         if (element.type === 'checkbox') {
-            data[name] = Boolean(element.checked);
+            data[name] = element.checked;
         } else if (element.type === 'number') {
-            const text   = String(element.value ?? '').trim();
+            const text   = element.value.trim();
             const number = Number(text);
             data[name] = text && Number.isFinite(number) ? number : null;
         } else {
@@ -138,13 +119,10 @@ export function getFormData(container) {
     });
 
     container.querySelectorAll('.priority-selector .active').forEach((element) => {
-        const name  = element.closest('.priority-selector')?.dataset?.name;
-        const value = Number(element.dataset.value);
-        if (name && Number.isInteger(value)) data[name] = value;
+        data[element.closest('.priority-selector').dataset.name] = Number(element.dataset.value);
     });
     container.querySelectorAll('.mood-selector .active').forEach((element) => {
-        const name = element.closest('.mood-selector')?.dataset?.name;
-        if (name) data[name] = element.dataset.value ?? '';
+        data[element.closest('.mood-selector').dataset.name] = element.dataset.value;
     });
     return data;
 }
@@ -155,31 +133,30 @@ export function getFormData(container) {
  */
 export function captureFormDraft(container) {
     const draft = { fields: [], groups: [] };
-    if (!container?.querySelectorAll) return draft;
     container.querySelectorAll('.form-input').forEach((element) => {
         if (!element.name) return;
         draft.fields.push({ name: element.name, value: element.value, checked: element.checked });
     });
     container.querySelectorAll('.priority-selector, .mood-selector').forEach((group) => {
         const active = group.querySelector('.active');
-        draft.groups.push({ name: group.dataset?.name, value: active?.dataset?.value ?? null });
+        draft.groups.push({ name: group.dataset.name, value: active?.dataset.value ?? null });
     });
     return draft;
 }
 
 function restoreFormDraft(container, draft) {
-    if (!container?.querySelectorAll || !draft) return;
+    if (!container) return;
     const pending = new Map();
-    for (const field of draft.fields || []) {
+    for (const field of draft.fields) {
         if (!pending.has(field.name)) pending.set(field.name, []);
         pending.get(field.name).push(field);
     }
     container.querySelectorAll('.form-input').forEach((element) => {
         const field = pending.get(element.name)?.shift();
         if (!field) return;
-        if (element.type === 'checkbox') element.checked = Boolean(field.checked);
+        if (element.type === 'checkbox') element.checked = field.checked;
         else element.value = field.value;
-        const select = element.closest?.('.pselect');
+        const select = element.closest('.pselect');
         if (!select) return;
         // 自定义选择框的可见标签与选中态跟随恢复的值。
         select.dataset.value = field.value;
@@ -189,13 +166,13 @@ function restoreFormDraft(container, draft) {
             option.setAttribute('aria-selected', selected ? 'true' : 'false');
             if (selected) {
                 const label = select.querySelector('.pselect-label');
-                if (label) label.textContent = String(option.textContent ?? '').trim();
+                if (label) label.textContent = option.textContent.trim();
             }
         });
     });
-    for (const group of draft.groups || []) {
+    for (const group of draft.groups) {
         const element = [...container.querySelectorAll('.priority-selector, .mood-selector')]
-            .find((candidate) => candidate.dataset?.name === group.name);
+            .find((candidate) => candidate.dataset.name === group.name);
         element?.querySelectorAll('[data-value]').forEach((button) => {
             const active = group.value !== null && button.dataset.value === group.value;
             button.classList.toggle('active', active);
@@ -207,7 +184,7 @@ function restoreFormDraft(container, draft) {
 /** 重新打开编辑弹窗，并把之前记下的草稿填回去。 */
 export async function reopenWithDraft(open, draft, formSelector) {
     await open();
-    const form = document.getElementById('modal-content')?.querySelector(formSelector);
+    const form = document.getElementById('modal-content').querySelector(formSelector);
     restoreFormDraft(form, draft);
 }
 
@@ -228,8 +205,6 @@ function initExclusiveButtonGroups(container, groupSelector, buttonSelector) {
 }
 
 export function initFormInteractions(container) {
-    if (!container?.querySelectorAll) return;
-
     initCustomSelects(container);
     initExclusiveButtonGroups(container, '.priority-selector', '.priority-btn');
     initExclusiveButtonGroups(container, '.mood-selector', '.mood-btn');
@@ -237,10 +212,10 @@ export function initFormInteractions(container) {
     const updateLimits = () => {
         let valid = true;
         for (const input of limited) {
-            const count   = [...String(input.value ?? '')].length;
+            const count   = [...input.value].length;
             const limit   = Number(input.dataset.textLimit);
             const message = count > limit ? `最多 ${limit} 字，当前 ${count} 字，请缩短内容后保存` : '';
-            input.setCustomValidity?.(message);
+            input.setCustomValidity(message);
             if (input.nextElementSibling?.classList.contains('form-text-count')) {
                 input.nextElementSibling.textContent = `${count} / ${limit} 字${message ? ' · 已超限' : ''}`;
                 input.nextElementSibling.classList.toggle('text-danger', Boolean(message));
@@ -258,6 +233,6 @@ export function initFormInteractions(container) {
         event.stopImmediatePropagation();
         limited.find((input) => !input.checkValidity())?.reportValidity();
     };
-    container.addEventListener?.('submit', guard, true);
-    container.addEventListener?.('click', guard, true);
+    container.addEventListener('submit', guard, true);
+    container.addEventListener('click', guard, true);
 }

@@ -6,6 +6,7 @@ import asyncio
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -17,7 +18,6 @@ from tests.helpers.pendo_test_support import (
     freeze_pendo_clock,
     insert_item,
     log_operation,
-    pendo_context,
 )
 
 
@@ -130,10 +130,11 @@ def test_rrule_generation_stops_iterating_at_the_configured_bound():
     """无界重复规则只返回配置上限内的实例。"""
     from plugins.pendo.config import PendoConfig
 
-    start = datetime(2030, 1, 2, 9, 0)
+    zone = ZoneInfo("Asia/Shanghai")
+    start = datetime(2030, 1, 2, 9, 0, tzinfo=zone)
 
     instances = EventHandler._expand_recurring_instances(
-        "FREQ=DAILY", start, datetime(2030, 1, 1, 9, 0)
+        "FREQ=DAILY", start, datetime(2030, 1, 1, 9, 0, tzinfo=zone)
     )
 
     assert len(instances) == PendoConfig.EVENT_MAX_RRULE_COUNT
@@ -148,7 +149,7 @@ def test_undo_delete_restores_owner_category_batch_and_audit(db, kind, category)
         )
 
     delete = TaskHandler(db).delete_task if kind == "task" else NoteHandler(db).delete_note
-    result = asyncio.run(delete(owner, f"cat:{category}", pendo_context()))
+    result = asyncio.run(delete(owner, f"cat:{category}"))
     assert result["status"] == "success"
     assert all(db.get_item(key, owner) is None for key in ("first", "next"))
     assert db.get_item("unrelated", "other").title == "标题-unrelated"

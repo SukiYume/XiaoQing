@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date, timedelta, tzinfo
+from datetime import date, timedelta
 from typing import Any
 
 from ...models.item import DiaryItem, ItemType
 from ...services.db import Database
-from ...utils.identifiers import public_id
-from ...utils.time_utils import TimezoneHelper, iso_week_key, month_bounds
-from ..utils import bucket_granularity, parse_day_range, resolve_today
+from ...utils.time_utils import month_bounds
+from ..utils import parse_day_range, resolve_today
 
 
 def _resolve_period(
@@ -49,12 +48,6 @@ def _entry_sort_key(item: DiaryItem) -> str:
     return item.entry_time or item.created_at
 
 
-def _entry_label(item: DiaryItem, user_timezone: tzinfo) -> str:
-    """提取列表使用的 HH:MM 标签。"""
-
-    return TimezoneHelper.parse(_entry_sort_key(item), user_timezone).strftime("%H:%M")
-
-
 def _current_streak(days: set[date], today: date) -> int:
     """计算截至今天的连续天数；今天未写时允许从昨天延续。"""
 
@@ -79,64 +72,33 @@ def _longest_streak(days: set[date]) -> int:
     return longest
 
 
-def _build_cadence(
-    start: date,
-    end: date,
-    day_counts: dict[str, int],
-    day_words: dict[str, int],
-    cadence_granularity: str,
-) -> tuple[str, list[dict[str, Any]]]:
-    """按指定粒度补齐范围内的空桶并汇总篇数和字数。"""
+def _build_cadence(start: date, end: date, day_words: dict[str, int]) -> list[dict[str, Any]]:
+    """按天补齐范围内的空位并汇总字数；同一个月内的横轴只写日号。"""
 
-    resolved = (
-        bucket_granularity(start, end) if cadence_granularity == "auto" else cadence_granularity
-    )
-    buckets: dict[str, dict[str, Any]] = {}
-
+    same_month = start.year == end.year and start.month == end.month
+    cadence    = []
     for offset in range((end - start).days + 1):
         current = start + timedelta(days=offset)
         date_key = current.isoformat()
-        if resolved == "year":
-            bucket_key = current.strftime("%Y")
-            label      = bucket_key
-        elif resolved == "month":
-            bucket_key = current.strftime("%Y-%m")
-            label      = bucket_key
-        elif resolved == "week":
-            bucket_key = iso_week_key(current)
-            label      = bucket_key
-        else:
-            bucket_key = date_key
-            label      = (
-                str(current.day)
-                if start.year == end.year and start.month == end.month
-                else f"{current.month}/{current.day}"
-            )
-
-        if bucket_key not in buckets:
-            buckets[bucket_key] = {
-                "bucket": bucket_key,
-                "date"  : date_key,
-                "label" : label,
-                "count" : 0,
-                "words" : 0,
+        cadence.append(
+            {
+                "date" : date_key,
+                "label": str(current.day) if same_month else f"{current.month}/{current.day}",
+                "words": day_words.get(date_key, 0),
             }
-        buckets[bucket_key]["count"] += day_counts.get(date_key, 0)
-        buckets[bucket_key]["words"] += day_words.get(date_key, 0)
-
-    return resolved, list(buckets.values())
+        )
+    return cadence
 
 
 def build_diary_overview(
     db: Database,
     owner_id: str,
-    year: int | None         = None,
-    month: int | None        = None,
-    start_date: str | None   = None,
-    end_date: str | None     = None,
-    today: str | None        = None,
-    cadence_granularity: str = "day",
-    summary_only: bool       = False,
+    year: int | None       = None,
+    month: int | None      = None,
+    start_date: str | None = None,
+    end_date: str | None   = None,
+    today: str | None      = None,
+    summary_only: bool     = False,
 ) -> dict[str, Any]:
     """生成指定自然月或显式日期范围的日记概览。"""
 
@@ -182,15 +144,11 @@ def build_diary_overview(
         busiest_date = max(day_words, key=lambda day: (day_words[day], day_counts.get(day, 0), day))
         busiest_day = {
             "date" : busiest_date,
-            "count": day_counts.get(busiest_date, 0),
             "words": day_words[busiest_date],
         }
 
     summary = {
         "entry_count"          : entry_count,
-        "range_start"          : start.isoformat(),
-        "range_end"            : end.isoformat(),
-        "range_days"           : total_days,
         "active_days"          : active_days,
         "average_length"       : round(total_words / entry_count, 1) if entry_count else 0,
         "fill_rate"            : active_days / total_days,
@@ -203,8 +161,6 @@ def build_diary_overview(
     if summary_only:
         return {"summary": summary}
 
-    user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
-
     mood_counts    : Counter[str] = Counter()
     template_counts: Counter[str] = Counter()
     for item in window_items:
@@ -216,16 +172,8 @@ def build_diary_overview(
         if template_id:
             template_counts[template_id] += 1
 
-    resolved_cadence_granularity, cadence = _build_cadence(
-        start               = start,
-        end                 = end,
-        day_counts          = day_counts,
-        day_words           = day_words,
-        cadence_granularity = cadence_granularity,
-    )
-
     mood_breakdown = [
-        {"mood": mood, "count": count, "share": count / len(window_items) if window_items else 0}
+        {"mood": mood, "count": count, "share": count / len(window_items)}
         for mood, count in sorted(mood_counts.items(), key=lambda item: (-item[1], item[0]))
     ]
     template_usage = [
@@ -237,28 +185,21 @@ def build_diary_overview(
     recent_entries = [
         {
             "id"             : item.id,
-            "display_id"     : public_id(item.id),
             "title"          : item.title,
             "diary_date"     : item.diary_date,
             "entry_time"     : item.entry_time,
             "created_at"     : item.created_at,
             "updated_at"     : item.updated_at,
-            "entry_label"    : _entry_label(item, user_timezone),
             "mood"           : item.mood,
-            "mood_score"     : item.mood_score,
-            "weather"        : item.weather,
-            "is_favorite"    : item.is_favorite,
             "content_preview": item.content.strip()[:80],
-            "word_count"     : len(item.content.strip()),
         }
         for item in window_items[:6]
     ]
 
     return {
-        "summary"            : summary,
-        "cadence_granularity": resolved_cadence_granularity,
-        "mood_breakdown"     : mood_breakdown,
-        "cadence"            : cadence,
-        "template_usage"     : template_usage,
-        "recent_entries"     : recent_entries,
+        "summary"       : summary,
+        "mood_breakdown": mood_breakdown,
+        "cadence"       : _build_cadence(start, end, day_words),
+        "template_usage": template_usage,
+        "recent_entries": recent_entries,
     }

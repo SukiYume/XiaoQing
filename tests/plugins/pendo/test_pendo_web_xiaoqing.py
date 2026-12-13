@@ -68,8 +68,8 @@ async def _web_app(app: XiaoQingApp) -> tuple[Any, Any, Any]:
     package = app.plugin_manager.get("pendo").module.__name__.rpartition(".")[0]
     server  = importlib.import_module(f"{package}.web.server")
     auth    = importlib.import_module(f"{package}.web.auth")
-    runtime = app.plugin_manager.get("pendo").module._runtime_service
-    return runtime.database, server.create_app, auth
+    db_ops  = importlib.import_module(f"{package}.utils.db_ops")
+    return db_ops._db_singleton, server.create_app, auth
 
 
 @pytest.fixture

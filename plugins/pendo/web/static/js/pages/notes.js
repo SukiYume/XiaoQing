@@ -1,27 +1,30 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
-import { showModal, closeModal, showConfirmModal, safeHtml } from '../components/modal.js';
-import { buildFormHTML, getFormData, initFormInteractions } from '../components/form.js';
-import { captureFormDraft, reopenWithDraft } from '../components/form.js';
+import { confirmAndDelete } from '../components/confirm_delete.js';
+import { showModal, closeModal, safeHtml } from '../components/modal.js';
+import {
+    buildFormHTML,
+    captureFormDraft,
+    getFormData,
+    initFormInteractions,
+    reopenWithDraft,
+} from '../components/form.js';
 import { renderPagination } from '../components/pagination.js';
-import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
+import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
 import {
     errorMessage,
     finiteNumber,
-    noteCadenceSubtitle,
-    nonNegativeInteger,
+    isValidDateInput,
     previewText,
     textValue,
 } from '../utils/format.js';
-import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS, todayRangeKey } from '../utils/date_ranges.js';
-import { formatZonedDateTime, formatZonedMonthDay } from '../utils/timezone.js';
-import { escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
+import { formatZonedDateTime, formatZonedMonthDay, todayInUserTimeZone } from '../utils/timezone.js';
+import { bindEnterAction, createLatestGate, emitDataChanged, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
 
-const PAGE_SIZE             = 18;
-const RANGE_KEYS            = new Set(RANGE_PRESET_OPTIONS.map(({ key }) => key));
-const RANGE_LABELS          = new Map(RANGE_PRESET_OPTIONS.map(({ key, label }) => [key, label]));
-const CADENCE_GRANULARITIES = new Set(['day', 'week', 'month', 'year']);
-const DEFAULT_FILTERS       = Object.freeze({
+const PAGE_SIZE       = 18;
+const RANGE_LABELS    = new Map(RANGE_PRESET_OPTIONS.map(({ key, label }) => [key, label]));
+const DEFAULT_FILTERS = Object.freeze({
     range: 'year',
     customStart: '',
     customEnd: '',
@@ -53,21 +56,15 @@ let _total                  = 0;
 let _page                   = 1;
 let _loading                = false;
 let _unsubscribeDataChanges = null;
-let _loadVersion            = 0;
+const _loadGate             = createLatestGate();
 let _filters                = { ...DEFAULT_FILTERS };
 let _activeRange            = { start: '', end: '' };
-const _pendingDeletes       = new Set();
 
 // ---------------------------------------------------------------------------
-// 数据边界：所有接口响应先归一化，再进入模板和交互逻辑
+// 文本与关联条目：接口数据直接渲染，动态文本在写入页面前统一转义
 // ---------------------------------------------------------------------------
 
-function unitInterval(value) {
-    return Math.min(1, Math.max(0, finiteNumber(value)));
-}
-
-function uniqueTextList(value, { caseInsensitive = false } = {}) {
-    const list = Array.isArray(value) ? value : [];
+function uniqueTextList(list, { caseInsensitive = false } = {}) {
     const seen = new Set();
     return list
         .map((item) => textValue(item).trim())
@@ -89,108 +86,18 @@ function tagsFromInput(value) {
 }
 
 function idListFromInput(value) {
-    const seen = new Set();
-    return textValue(value)
-        .split(/[,，\s]+/)
-        .map((item) => item.trim())
-        .filter(Boolean)
-        .filter((item) => {
-            if (seen.has(item)) return false;
-            seen.add(item);
-            return true;
-        });
+    return uniqueTextList(textValue(value).split(/[,，\s]+/));
 }
 
-function normalizeReference(value) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const id = textValue(value.id).trim();
-    if (!id) return null;
-    return {
-        id,
-        display_id: textValue(value.display_id, id).trim() || id,
-        kind: textValue(value.kind, 'item').trim() || 'item',
-        type: textValue(value.type).trim(),
-        title: textValue(value.title).trim(),
-    };
-}
-
-function normalizeReferences(value) {
+// 结构化引用在前，只出现在 related_items 里的编号补成普通条目引用。
+function noteReferences(note) {
     const seen = new Set();
-    return (Array.isArray(value) ? value : []).map(normalizeReference).filter((reference) => {
-        if (!reference || seen.has(reference.id)) return false;
-        seen.add(reference.id);
+    const refs = [...note.references, ...uniqueTextList(note.related_items).map((id) => ({ kind: 'item', id }))];
+    return refs.filter((ref) => {
+        if (seen.has(ref.id)) return false;
+        seen.add(ref.id);
         return true;
     });
-}
-
-function normalizeNote(value) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const id = textValue(value.id).trim();
-    if (!id) return null;
-    return {
-        id,
-        version: value.version,
-        title: textValue(value.title).trim(),
-        category: textValue(value.category).trim(),
-        tags: uniqueTextList(value.tags, { caseInsensitive: true }),
-        content: textValue(value.content),
-        references: normalizeReferences(value.references),
-        related_items: uniqueTextList(value.related_items),
-        created_at: textValue(value.created_at).trim(),
-        updated_at: textValue(value.updated_at).trim(),
-    };
-}
-
-function normalizeOverview(value) {
-    const source     = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-    const rawSummary =         source.summary && typeof source.summary === 'object' && !Array.isArray(source.summary) ? source.summary : {};
-    const categories = (Array.isArray(source.categories) ? source.categories : [])
-        .map((item) => ({
-            category: textValue(item?.category).trim(),
-            count: nonNegativeInteger(item?.count),
-            share: unitInterval(item?.share),
-        }))
-        .filter(({ category }) => category);
-    const hotTags = (Array.isArray(source.hot_tags) ? source.hot_tags : [])
-        .map((item) => ({
-            tag: textValue(item?.tag).trim(),
-            count: nonNegativeInteger(item?.count),
-        }))
-        .filter(({ tag }) => tag);
-    const cadence = (Array.isArray(source.cadence) ? source.cadence : [])
-        .map((item) => ({
-            label: textValue(item?.label || item?.date).trim(),
-            count: nonNegativeInteger(item?.count),
-        }))
-        .filter(({ label }) => label);
-    const granularity = textValue(source.cadence_granularity).trim();
-    return {
-        summary: {
-            total_count: nonNegativeInteger(rawSummary.total_count),
-            week_new_count: nonNegativeInteger(rawSummary.week_new_count),
-            average_length: Math.max(0, finiteNumber(rawSummary.average_length)),
-            tagged_rate: unitInterval(rawSummary.tagged_rate),
-        },
-        categories,
-        hot_tags: hotTags,
-        cadence,
-        cadence_granularity: CADENCE_GRANULARITIES.has(granularity) ? granularity : 'day',
-        all_categories: uniqueTextList(
-            [
-                ...(Array.isArray(source.all_categories) ? source.all_categories : []),
-                ...categories.map(({ category }) => category),
-            ],
-            { caseInsensitive: true },
-        ),
-    };
-}
-
-function refsToString(note) {
-    const values = [
-        ...(Array.isArray(note?.references) ? note.references : []).map((ref) => ref?.id),
-        ...(Array.isArray(note?.related_items) ? note.related_items : []),
-    ];
-    return idListFromInput(values.join(',')).join(', ');
 }
 
 function noteWordCount(note) {
@@ -272,19 +179,6 @@ function renderMarkdown(content) {
     return html.join('');
 }
 
-function noteReferences(note) {
-    const refs     = normalizeReferences(note?.references);
-    const existing = new Set(refs.map((ref) => String(ref?.id || '')).filter(Boolean));
-    uniqueTextList(note?.related_items).forEach((id) => {
-        const refId = textValue(id).trim();
-        if (refId && !existing.has(refId)) {
-            existing.add(refId);
-            refs.push({ kind: 'item', id: refId });
-        }
-    });
-    return refs.filter((ref) => ref?.id);
-}
-
 function renderNoteReferences(note) {
     const refs = noteReferences(note);
     if (!refs.length) return '';
@@ -312,7 +206,7 @@ function categoryOptions() {
 
 function deriveRangeDates() {
     return derivePresetRange(_filters.range, {
-        today: todayRangeKey(),
+        today: todayInUserTimeZone(),
         customStart: _filters.customStart,
         customEnd: _filters.customEnd,
         customFallback: 'month',
@@ -321,6 +215,14 @@ function deriveRangeDates() {
 
 function rangeLabel() {
     return RANGE_LABELS.get(_filters.range) || '当前范围';
+}
+
+function noteCadenceSubtitle(granularity) {
+    const label = rangeLabel();
+    if (granularity === 'year') return `按${label}查看每年新增笔记数量。`;
+    if (granularity === 'month') return `按${label}查看每月新增笔记数量。`;
+    if (granularity === 'week') return `按${label}查看每周新增笔记数量。`;
+    return `按${label}查看每天的笔记输入频率。`;
 }
 
 async function resolveActiveRange() {
@@ -333,20 +235,10 @@ async function resolveActiveRange() {
     });
 }
 
+// 范围包含今天时以今天为参照，否则以范围结束日为参照。
 function overviewReferenceDay(range) {
-    const today = todayRangeKey();
-    if (range?.start && range?.end && range.start <= today && today <= range.end) {
-        return today;
-    }
-    return range?.end || today;
-}
-
-function dateTimeRangeForQuery(range) {
-    if (!range?.start || !range?.end) return { start: '', end: '' };
-    return {
-        start: `${range.start}T00:00:00`,
-        end: `${range.end}T23:59:59`,
-    };
+    const today = todayInUserTimeZone();
+    return range.start <= today && today <= range.end ? today : range.end;
 }
 
 function sharedFilterParams() {
@@ -361,39 +253,36 @@ function visualLevel(value, maximum = 1) {
     return Math.min(10, Math.max(0, Math.round((finiteNumber(value) / maximum) * 10)));
 }
 
-async function fetchOverview(range = _activeRange) {
-    const params = {
+// 空分类的笔记不进入分类分布，分类下拉框按大小写不同的写法合并。
+async function fetchOverview(range) {
+    const { data } = await api.get('/stats/notes/overview', {
         today: overviewReferenceDay(range),
-        start_date: range?.start || '',
-        end_date: range?.end || '',
+        start_date: range.start,
+        end_date: range.end,
         ...sharedFilterParams(),
+    });
+    return {
+        ...data,
+        categories: data.categories.filter(({ category }) => category),
+        all_categories: uniqueTextList(data.all_categories, { caseInsensitive: true }),
     };
-    const res = await api.get('/stats/notes/overview', params);
-    return normalizeOverview(res?.data);
 }
 
-async function fetchNotes(page = 1, range = _activeRange) {
+async function fetchNotes(page, range) {
     const params = {
         type: 'note',
         date_field: 'created_at',
-        page: Math.max(1, nonNegativeInteger(page)),
+        start_date: `${range.start}T00:00:00`,
+        end_date: `${range.end}T23:59:59`,
+        page,
         page_size: PAGE_SIZE,
         sort: 'updated_at',
         order: 'desc',
         ...sharedFilterParams(),
     };
-    const dateRange = dateTimeRangeForQuery(range);
-    if (dateRange.start && dateRange.end) {
-        params.start_date = dateRange.start;
-        params.end_date = dateRange.end;
-    }
     if (_filters.keyword) params.keyword = _filters.keyword;
-    const res = await api.get('/items', params);
-    const items = (Array.isArray(res?.data?.items) ? res.data.items : []).map(normalizeNote).filter(Boolean);
-    return {
-        items,
-        total: Math.max(items.length, nonNegativeInteger(res?.data?.total)),
-    };
+    const { data } = await api.get('/items', params);
+    return data;
 }
 
 // ---------------------------------------------------------------------------
@@ -447,7 +336,7 @@ function renderSummary() {
 
 function renderRangeControls() {
     const showCustom = _filters.range === 'custom';
-    const rangeText  =         _activeRange.start && _activeRange.end ? `${_activeRange.start} → ${_activeRange.end}` : '当前范围';
+    const rangeText  = `${_activeRange.start} → ${_activeRange.end}`;
     return `
         <section class="notes-range-panel">
             <div class="notes-range-row">
@@ -486,7 +375,7 @@ function renderCadencePanel() {
             <div class="notes-panel-head">
                 <div>
                     <h3>书写节奏</h3>
-                    <p>${escapeHtml(noteCadenceSubtitle(granularity, rangeLabel()))}</p>
+                    <p>${escapeHtml(noteCadenceSubtitle(granularity))}</p>
                 </div>
             </div>
             <div class="notes-panel-body">
@@ -612,17 +501,7 @@ function renderFilters() {
                 <label for="notes-filter-tag">标签筛选</label>
                 <input id="notes-filter-tag" type="text" placeholder="输入标签，例如：阅读" value="${escapeHtml(_filters.tag)}">
             </div>
-            <div class="notes-filter-field">
-                <label id="notes-filter-category-label">分类</label>
-                ${renderCustomSelect({
-                    id: 'notes-filter-category',
-                    options: categoryOptions(),
-                    selected: _filters.category,
-                    className: 'pselect-block pselect-theme-notes',
-                    placeholder: '全部分类',
-                    labelledBy: 'notes-filter-category-label',
-                })}
-            </div>
+            ${renderFilterSelect({ page: 'notes', key: 'category', label: '分类', options: categoryOptions(), selected: _filters.category, placeholder: '全部分类' })}
             <div class="notes-filter-actions">
                 <button class="btn btn-secondary" id="notes-filter-reset" type="button">重置筛选</button>
             </div>
@@ -630,8 +509,8 @@ function renderFilters() {
     `;
 }
 
-function renderNoteTags(tags, limit = 4, emptyLabel = '未打标签') {
-    if (!tags.length) return `<span class="note-tag note-tag-muted">${escapeHtml(emptyLabel)}</span>`;
+function renderNoteTags(tags, limit) {
+    if (!tags.length) return '<span class="note-tag note-tag-muted">未打标签</span>';
     return tags
         .slice(0, limit)
         .map((tag) => `<span class="note-tag">#${escapeHtml(tag)}</span>`)
@@ -745,7 +624,7 @@ function renderWorkspace() {
                     <h3 class="notes-workspace-title">最近笔记</h3>
                     <p class="notes-workspace-subtitle">${subtitle}</p>
                 </div>
-                <div class="note-tag">${nonNegativeInteger(_total)} 条匹配</div>
+                <div class="note-tag">${_total} 条匹配</div>
             </div>
             <div class="notes-workspace-body">
                 ${renderWorkspaceCollection()}
@@ -807,27 +686,26 @@ function renderPage() {
 }
 
 async function loadAndRender() {
-    const root = _container;
-    if (!root) return;
-    const version       = ++_loadVersion;
+    if (!_container) return;
+    const isCurrent     = _loadGate.begin();
     const requestedPage = _page;
     _loading = true;
     renderPage();
     try {
         const activeRange = await resolveActiveRange();
-        if (_container !== root || version !== _loadVersion) return;
+        if (!isCurrent()) return;
         const [overview, initialList] = await Promise.all([
             fetchOverview(activeRange),
             fetchNotes(requestedPage, activeRange),
         ]);
-        if (_container !== root || version !== _loadVersion) return;
+        if (!isCurrent()) return;
 
         let list      = initialList;
         const maxPage = Math.max(1, Math.ceil(list.total / PAGE_SIZE));
         if (requestedPage > maxPage) {
             _page = maxPage;
             list = await fetchNotes(maxPage, activeRange);
-            if (_container !== root || version !== _loadVersion) return;
+            if (!isCurrent()) return;
         } else {
             _page = requestedPage;
         }
@@ -836,14 +714,14 @@ async function loadAndRender() {
         _items = list.items;
         _total = list.total;
     } catch (err) {
-        if (_container !== root || version !== _loadVersion) return;
+        if (!isCurrent()) return;
         _activeRange = deriveRangeDates();
         _overview = null;
         _items = [];
         _total = 0;
         showToast(`加载笔记失败：${errorMessage(err)}`, 'error');
     } finally {
-        if (_container === root && version === _loadVersion) {
+        if (isCurrent()) {
             _loading = false;
             renderPage();
         }
@@ -854,52 +732,30 @@ async function loadAndRender() {
 // 详情与编辑：删除逻辑只有一个入口，所有变更只广播一次失效事件
 // ---------------------------------------------------------------------------
 
-function dispatchNoteChange() {
-    window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'note' } }));
-}
-
-async function confirmAndDeleteNote(note, cancelText, reopen) {
-    if (_pendingDeletes.has(note.id)) return false;
-    _pendingDeletes.add(note.id);
-    try {
-        const confirmed = await showConfirmModal({
+function confirmAndDeleteNote(note, cancelText, reopen) {
+    return confirmAndDelete({
+        path: `/items/${encodeURIComponent(note.id)}`,
+        type: 'note',
+        confirm: {
             title: '删除笔记',
             message: `确定要删除“${note.title || '这条笔记'}”吗？删除后内容将无法恢复。`,
-            confirmText: '删除',
             cancelText,
-            tone: 'danger',
-        });
-        if (!confirmed) {
-            reopen?.();
-            return false;
-        }
-        await api.delete(`/items/${encodeURIComponent(note.id)}`);
-        showToast('笔记已删除', 'success');
-        dispatchNoteChange();
-        return true;
-    } catch (error) {
-        showToast(`删除失败：${errorMessage(error)}`, 'error');
-        reopen?.();
-        return false;
-    } finally {
-        _pendingDeletes.delete(note.id);
-    }
+        },
+        doneText: '笔记已删除',
+        onCancel: reopen,
+        onFailure: reopen,
+    });
 }
 
-export function openNoteViewModal(rawNote) {
-    const note = normalizeNote(rawNote);
-    if (!note) {
-        showToast('无法打开无效笔记', 'warning');
-        return null;
-    }
-    const tags     = note.tags;
+export function openNoteViewModal(note) {
+    const tags     = uniqueTextList(note.tags, { caseInsensitive: true });
     const bodyHTML = `
         <div class="note-view-meta">
             <span class="note-card-category">${escapeHtml(note.category || '未分类')}</span>
             ${tags.map((tag) => `<span class="note-tag">#${escapeHtml(tag)}</span>`).join('')}
             <span class="note-view-secondary">更新于 ${escapeHtml(formatZonedDateTime(note.updated_at || note.created_at))}</span>
         </div>
-        <div class="note-view-content">${renderMarkdown(note.content || '')}</div>
+        <div class="note-view-content">${renderMarkdown(note.content)}</div>
         ${renderNoteReferences(note)}
     `;
     const footer = `
@@ -924,21 +780,15 @@ export function openNoteViewModal(rawNote) {
         closeModal(content);
         await confirmAndDeleteNote(note, '返回详情', () => openNoteViewModal(note));
     };
-    return content;
 }
 
-function openNoteFormModal(existing = null) {
-    const note = existing ? normalizeNote(existing) : null;
-    if (existing && !note) {
-        showToast('无法编辑无效笔记', 'warning');
-        return null;
-    }
-    const isEdit = Boolean(note);
+function openNoteFormModal(note = null) {
+    const isEdit = note !== null;
     const fields = NOTE_FIELDS.map((field) => {
         let value = '';
         if (note) {
             if (field.name === 'tags') value = tagsToString(note.tags);
-            else if (field.name === 'related_items') value = refsToString(note);
+            else if (field.name === 'related_items') value = noteReferences(note).map((ref) => ref.id).join(', ');
             else value = note[field.name] ?? '';
         }
         return { ...field, value };
@@ -961,7 +811,7 @@ function openNoteFormModal(existing = null) {
     const saveButton = content.querySelector('#note-modal-save');
     content.querySelector('#note-modal-cancel').onclick = closeModal;
 
-    if (note) {
+    if (isEdit) {
         const deleteButton = content.querySelector('#note-modal-delete');
         deleteButton.onclick = async () => {
             if (deleteButton.disabled) return;
@@ -978,7 +828,7 @@ function openNoteFormModal(existing = null) {
     const saveNote = async (event) => {
         event?.preventDefault?.();
         if (saving) return;
-        const data  = getFormData(form) || {};
+        const data  = getFormData(form);
         const title = textValue(data.title).trim();
         if (!title) {
             showToast('请填写标题', 'warning');
@@ -996,7 +846,7 @@ function openNoteFormModal(existing = null) {
         saving = true;
         saveButton.disabled = true;
         try {
-            if (note) {
+            if (isEdit) {
                 await api.put(`/items/${encodeURIComponent(note.id)}`, { ...payload, version: note.version });
                 showToast('笔记已更新', 'success');
             } else {
@@ -1004,7 +854,7 @@ function openNoteFormModal(existing = null) {
                 showToast('笔记已创建', 'success');
             }
             closeModal(content);
-            dispatchNoteChange();
+            emitDataChanged('note');
         } catch (error) {
             showToast(`保存失败：${errorMessage(error)}`, 'error');
         } finally {
@@ -1014,7 +864,6 @@ function openNoteFormModal(existing = null) {
     };
     form.onsubmit = saveNote;
     saveButton.onclick = saveNote;
-    return content;
 }
 
 function attachListeners() {
@@ -1023,9 +872,8 @@ function attachListeners() {
 
     initCustomSelects(root, {
         'notes-filter-category': async (value) => {
-            const category = textValue(value).trim();
-            if (category === _filters.category) return;
-            _filters.category = category;
+            if (value === _filters.category) return;
+            _filters.category = value;
             _page = 1;
             await loadAndRender();
         },
@@ -1033,12 +881,11 @@ function attachListeners() {
 
     root.querySelectorAll('.notes-range-btn').forEach((button) => {
         button.onclick = async () => {
-            const requestedRange = textValue(button.dataset.range).trim();
-            const nextRange      = RANGE_KEYS.has(requestedRange) ? requestedRange : 'month';
+            const nextRange = button.dataset.range;
             if (nextRange === _filters.range) return;
             _filters.range = nextRange;
             if (nextRange === 'custom' && (!_filters.customStart || !_filters.customEnd)) {
-                const fallback = derivePresetRange('month', { today: todayRangeKey() });
+                const fallback = derivePresetRange('month', { today: todayInUserTimeZone() });
                 _filters.customStart = fallback.start;
                 _filters.customEnd = fallback.end;
             }
@@ -1048,16 +895,9 @@ function attachListeners() {
     });
 
     const applyCustomRange = async () => {
-        if (_container !== root) return;
-        const start     = textValue(root.querySelector('#notes-range-start')?.value).trim();
-        const end       = textValue(root.querySelector('#notes-range-end')?.value).trim();
-        const candidate = derivePresetRange('custom', {
-            today: todayRangeKey(),
-            customStart: start,
-            customEnd: end,
-            customFallback: '',
-        });
-        if (candidate.start !== start || candidate.end !== end) {
+        const start = root.querySelector('#notes-range-start').value.trim();
+        const end   = root.querySelector('#notes-range-end').value.trim();
+        if (!isValidDateInput(start) || !isValidDateInput(end)) {
             showToast('请输入有效日期，格式为 YYYY-MM-DD', 'warning');
             return;
         }
@@ -1073,16 +913,9 @@ function attachListeners() {
     };
 
     const rangeApply = root.querySelector('#notes-range-apply');
-    if (rangeApply) {
-        rangeApply.onclick = applyCustomRange;
-        ['#notes-range-start', '#notes-range-end'].forEach((selector) => {
-            root.querySelector(selector)?.addEventListener('keydown', async (event) => {
-                if (event.key !== 'Enter' || event.isComposing) return;
-                event.preventDefault();
-                await applyCustomRange();
-            });
-        });
-    }
+    if (rangeApply) rangeApply.onclick = applyCustomRange;
+    bindEnterAction(root.querySelector('#notes-range-start'), applyCustomRange);
+    bindEnterAction(root.querySelector('#notes-range-end'), applyCustomRange);
 
     const addTop = root.querySelector('#notes-add-top');
     if (addTop) addTop.onclick = () => openNoteFormModal(null);
@@ -1128,7 +961,7 @@ function attachListeners() {
 
     root.querySelectorAll('.notes-tag-chip').forEach((chip) => {
         chip.onclick = async () => {
-            const tag = textValue(chip.dataset.tag).trim();
+            const tag = chip.dataset.tag;
             if (tag === _filters.tag) return;
             _filters.tag = tag;
             _page = 1;
@@ -1153,7 +986,7 @@ export async function render(container) {
 }
 
 export function destroy() {
-    _loadVersion += 1;
+    _loadGate.invalidate();
     _unsubscribeDataChanges?.();
     _unsubscribeDataChanges = null;
     _container = null;

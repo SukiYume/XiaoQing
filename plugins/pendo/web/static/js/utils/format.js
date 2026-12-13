@@ -6,22 +6,13 @@ export function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function arrayValue(value) {
-    return Array.isArray(value) ? value : [];
-}
-
 export function records(value) {
-    return arrayValue(value).filter(isRecord);
+    return Array.isArray(value) ? value.filter(isRecord) : [];
 }
 
 export function finiteNumber(value, fallback = 0) {
-    try {
-        const number = Number(value);
-        if (!Number.isFinite(number)) return fallback;
-        return Object.is(number, -0) ? 0 : number;
-    } catch {
-        return fallback;
-    }
+    const number = Number(value);
+    return Number.isFinite(number) ? number || 0 : fallback;
 }
 
 export function nonNegativeInteger(value) {
@@ -36,13 +27,8 @@ export function textValue(value, fallback = '') {
 }
 
 /** 表单和标识字段只接受字符串，并在边界处去除首尾空白。 */
-export function trimmedTextValue(value, fallback = '') {
-    return typeof value === 'string' ? value.trim() : fallback;
-}
-
-/** 设置字段不允许空字符串覆盖稳定默认值。 */
-export function nonEmptyTextValue(value, fallback = '') {
-    return trimmedTextValue(value) || fallback;
+export function trimmedTextValue(value) {
+    return typeof value === 'string' ? value.trim() : '';
 }
 
 export function errorMessage(error, fallback = '未知错误') {
@@ -91,17 +77,15 @@ export function previewText(value, maxLength = 100) {
     const text = String(value ?? '').trim();
     if (!text) return '';
 
-    const limit      = Number.isInteger(maxLength) && maxLength >= 0 ? maxLength : 100;
     const characters = Array.from(text);
-    return characters.length <= limit ? text : `${characters.slice(0, limit).join('')}...`;
+    return characters.length <= maxLength ? text : `${characters.slice(0, maxLength).join('')}...`;
 }
 
-export function noteCadenceSubtitle(granularity, rangeLabel) {
-    const label = nonEmptyTextValue(rangeLabel, '当前范围');
-    if (granularity === 'year') return `按${label}查看每年新增笔记数量。`;
-    if (granularity === 'month') return `按${label}查看每月新增笔记数量。`;
-    if (granularity === 'week') return `按${label}查看每周新增笔记数量。`;
-    return `按${label}查看每天的笔记输入频率。`;
+/** 在 length 个点里均匀取至多 maxCount 个下标，首尾必取，用于图表横轴标签。 */
+export function evenIndexes(length, maxCount) {
+    const count = Math.min(length, maxCount);
+    if (count < 2) return count ? [0] : [];
+    return Array.from({ length: count }, (_, index) => Math.round((index * (length - 1)) / (count - 1)));
 }
 
 function currencyPrefix(currency) {

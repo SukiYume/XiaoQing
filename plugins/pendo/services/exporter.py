@@ -111,10 +111,8 @@ class ExporterService:
         deadline = time.time() - 24 * 60 * 60
         for path in (self._export_root / ".uploads").glob("*.md"):
             try:
-                if re.fullmatch(r"[0-9a-f]{32}\.md", path.name) and path.stat().st_mtime < deadline:
+                if path.stat().st_mtime < deadline:
                     path.unlink(missing_ok=True)
-            except FileNotFoundError:
-                continue
             except OSError as exc:
                 log.warning(LogEvent("export.snapshot_cleanup_failed", error=exc))
 
@@ -128,9 +126,10 @@ class ExporterService:
 
     def _export_markdown(self, user_id: str, args: str, upload: bool) -> dict[str, Any]:
         """在调用级时区上下文中收集并渲染档案。"""
-        params = self._parse_export_args(args)
-        if params.get("status") == "error":
-            return params
+        try:
+            params = self._parse_export_args(args)
+        except ValueError as exc:
+            return error_result(str(exc))
 
         items = self._collect_items(
             user_id        = user_id,
@@ -172,17 +171,14 @@ class ExporterService:
         )
 
     def _parse_export_args(self, args: str) -> dict[str, Any]:
-        try:
-            tokens = [
-                token.strip() for token in shell_tokens(args or "", "导出参数") if token.strip()
-            ]
-        except ValueError as exc:
-            return error_result(str(exc))
+        """解析 ``[md] <文件名> [范围] [类型]``；参数不合法时抛出带用户提示的 ``ValueError``。"""
+
+        tokens = [token.strip() for token in shell_tokens(args, "导出参数") if token.strip()]
         if tokens and tokens[0].lower() == "md":
             tokens = tokens[1:]
 
         if not tokens:
-            return error_result(
+            raise ValueError(
                 "请提供导出文件名。\n\n"
                 "示例:\n"
                 "/pendo export 我的档案\n"
@@ -192,89 +188,69 @@ class ExporterService:
 
         filename = _sanitize_export_filename(tokens[0])
         if not filename:
-            return error_result("导出文件名无效，请换一个更简单的名字")
+            raise ValueError("导出文件名无效，请换一个更简单的名字")
 
         rest        = tokens[1:]
-        range_token = None
-        if rest and self._looks_like_range_spec(rest[0]):
-            range_token = rest.pop(0)
+        range_token = rest.pop(0) if rest and self._looks_like_range_spec(rest[0]) else None
+        type_token  = ",".join(rest) if rest else None
 
-        type_token = ",".join(rest) if rest else None
-
-        range_info = self._parse_range_spec(range_token)
-        if range_info.get("status") == "error":
-            return range_info
-
-        type_info = self._parse_type_spec(type_token)
-        if type_info.get("status") == "error":
-            return type_info
-
+        start_date, end_date, range_label = self._parse_range_spec(range_token)
+        types, type_label = self._parse_type_spec(type_token)
         return {
-            "status"     : "success",
             "filename"   : filename,
-            "start_date" : range_info["start_date"],
-            "end_date"   : range_info["end_date"],
-            "range_label": range_info["label"],
-            "types"      : type_info["types"],
-            "type_label" : type_info["label"],
+            "start_date" : start_date,
+            "end_date"   : end_date,
+            "range_label": range_label,
+            "types"      : types,
+            "type_label" : type_label,
         }
 
     def _looks_like_range_spec(self, token: str) -> bool:
-        normalized = (token or "").strip().lower()
-        if not normalized:
-            return False
-        if normalized in self._ALL_WORDS or normalized in CALENDAR_RANGE_KEYWORDS:
-            return True
-        if ".." in normalized:
-            return True
-        return re.fullmatch(r"last\d+d|\d{4}|\d{4}-\d{2}|\d{4}-\d{2}-\d{2}", normalized) is not None
+        normalized = token.lower()
+        return (
+            normalized in self._ALL_WORDS
+            or normalized in CALENDAR_RANGE_KEYWORDS
+            or ".." in normalized
+            or re.fullmatch(r"last\d+d|\d{4}|\d{4}-\d{2}|\d{4}-\d{2}-\d{2}", normalized) is not None
+        )
 
-    def _parse_range_spec(self, token: str | None) -> dict[str, Any]:
-        normalized = (token or "").strip()
-        if not normalized or normalized.lower() in self._ALL_WORDS:
-            return {"status": "success", "start_date": None, "end_date": None, "label": "全部时间"}
+    def _parse_range_spec(self, token: str | None) -> tuple[str | None, str | None, str]:
+        """返回 (起始日期, 结束日期, 展示标签)；没有范围时为全部时间。"""
+
+        if token is None or token.lower() in self._ALL_WORDS:
+            return None, None, "全部时间"
 
         start_date, end_date = parse_search_date_range(
-            normalized, TimezoneHelper.now(_EXPORT_TIMEZONE.get()).replace(tzinfo=None)
+            token, TimezoneHelper.now(_EXPORT_TIMEZONE.get()).replace(tzinfo=None)
         )
         if not start_date or not end_date:
-            return error_result(f"无法解析时间范围: {normalized}")
+            raise ValueError(f"无法解析时间范围: {token}")
+        label = f"{self._format_time_value(start_date)} .. {self._format_time_value(end_date)}"
+        return start_date, end_date, label
 
-        return {
-            "status": "success",
-            "start_date": start_date,
-            "end_date": end_date,
-            "label": f"{self._format_time_value(start_date)} .. {self._format_time_value(end_date)}",
-        }
+    def _parse_type_spec(self, token: str | None) -> tuple[list[str], str]:
+        """返回 (按固定顺序排列的类型, 展示标签)；没有类型时为全部类型。"""
 
-    def _parse_type_spec(self, token: str | None) -> dict[str, Any]:
-        normalized = (token or "").strip()
-        if not normalized:
-            types = list(self._TYPE_ORDER)
-            return {"status": "success", "types": types, "label": "全部类型"}
+        if token is None:
+            return list(self._TYPE_ORDER), "全部类型"
 
-        parts = [part.strip().lower() for part in re.split(r"[,，+/|]", normalized) if part.strip()]
+        parts = [part.strip().lower() for part in re.split(r"[,，+/|]", token) if part.strip()]
         if not parts:
-            return error_result(f"无法解析类型筛选: {token}")
+            raise ValueError(f"无法解析类型筛选: {token}")
 
-        selected: list[str] = []
+        selected: set[str] = set()
         for part in parts:
             mapped = self._EXPORT_TYPE_MAP.get(part)
             if mapped is None:
                 allowed = ", ".join(self._TYPE_EXPORT_NAMES[t] for t in self._TYPE_ORDER)
-                return error_result(f"未知导出类型: {part}\n可选类型: {allowed}")
+                raise ValueError(f"未知导出类型: {part}\n可选类型: {allowed}")
             if mapped == "all":
-                selected = list(self._TYPE_ORDER)
+                selected = set(self._TYPE_ORDER)
                 break
-            if mapped not in selected:
-                selected.append(mapped)
-
-        if not selected:
-            selected = list(self._TYPE_ORDER)
+            selected.add(mapped)
 
         ordered = [item_type for item_type in self._TYPE_ORDER if item_type in selected]
-        label   = "、".join(self._TYPE_LABELS[item_type] for item_type in ordered)
-        return {"status": "success", "types": ordered, "label": label}
+        return ordered, "、".join(self._TYPE_LABELS[item_type] for item_type in ordered)
 
     def _collect_items(
         self, user_id: str, selected_types: list[str], start_date: str | None, end_date: str | None
@@ -283,7 +259,7 @@ class ExporterService:
         start_dt          = self._parse_datetime(start_date)
         end_dt            = self._parse_datetime(end_date)
         for item_type in selected_types:
-            type_items = self.db.get_all_items(user_id, filters={"type": item_type}, page_size=500)
+            type_items = self.db.get_all_items(user_id, filters={"type": item_type})
             for item in type_items:
                 if start_dt is not None and end_dt is not None:
                     item_dt = self._get_sort_datetime(item)
@@ -311,10 +287,7 @@ class ExporterService:
         if not value:
             return None
 
-        text = str(value).strip()
-        if not text:
-            return None
-
+        text = value.strip()
         try:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
                 dt = datetime.strptime(text, "%Y-%m-%d")
@@ -395,13 +368,9 @@ class ExporterService:
         for index, item in enumerate(sorted_items, start=1):
             collection_id = item.event_collection_id if isinstance(item, EventItem) else None
             if collection_id and collection_id not in collections:
-                try:
-                    collections[collection_id] = self.db.get_event_collection(
-                        collection_id, item.owner_id
-                    )
-                except Exception as exc:
-                    log.warning(LogEvent("export.collection_read_failed", error=exc))
-                    collections[collection_id] = None
+                collections[collection_id] = self.db.get_event_collection(
+                    collection_id, item.owner_id
+                )
             blocks.append(
                 self._render_item_block(item, index, collections.get(collection_id or ""))
             )
@@ -542,10 +511,8 @@ class ExporterService:
         notes = item.notes.strip()
         self._append_body_section(sections, "**补充备注**", [notes] if notes else [])
 
-    def _format_time_value(self, value: Any) -> str:
-        if value in (None, ""):
-            return "未设置"
-        text = str(value).strip()
+    def _format_time_value(self, value: str | None) -> str:
+        text = (value or "").strip()
         if not text:
             return "未设置"
 
@@ -561,7 +528,7 @@ class ExporterService:
         return "、".join(self._format_time_value(time) for time in times) or "未设置"
 
     def _value_or_dash(self, value: Any) -> str:
-        text = str(value).strip() if value not in (None, "") else ""
+        text = "" if value is None else str(value).strip()
         return text or "无"
 
     def _escape_table(self, text: str) -> str:

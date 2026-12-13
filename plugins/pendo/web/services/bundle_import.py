@@ -22,13 +22,7 @@ from ...utils.validators import (
     validate_tag,
     validate_title,
 )
-from .transfer_bundle import (
-    EVENT_COLLECTION_FILE_NAME,
-    TYPE_FILE_NAMES,
-    ParsedBundle,
-    dict_copy_or_empty,
-    read_bundle,
-)
+from .transfer_bundle import BUNDLE_PATHS, ParsedBundle, dict_copy_or_empty, read_bundle
 
 _ITEM_DATETIME_FIELDS: Final = (
     "created_at",
@@ -94,14 +88,13 @@ def normalize_import_payload(
     if item_type == "task" and base.get("status") == "cancelled":
         base["cancelled_at"] = base.get("cancelled_at") or default_timestamp
 
-    base["context"] = dict_copy_or_empty(base.get("context"))
     if not isinstance(base["context"].get("import"), dict):
         base["context"].pop("import", None)
     attachments         = base.get("attachments")
     base["attachments"] = list(attachments) if isinstance(attachments, list) else []
     base["ai_meta"]     = dict_copy_or_empty(base.get("ai_meta"))
     base["deleted"]     = normalize_bool_flag(base.get("deleted", False))
-    return cast(dict[str, Any], normalize_item_fields(base, partial=False))
+    return cast(dict[str, Any], normalize_item_fields(base))
 
 
 def normalize_import_event_collection(
@@ -134,9 +127,7 @@ def normalize_import_event_collection(
         dict.fromkeys(validate_tag(str(tag)) for tag in raw_tags if tag not in (None, ""))
     )
 
-    context               = normalized.get("context")
-    normalized["context"] = dict_copy_or_empty(context)
-    visibility            = sanitize_text(str(normalized.get("visibility") or "private"), 30)
+    visibility = sanitize_text(str(normalized.get("visibility") or "private"), 30)
     if visibility not in _COLLECTION_VISIBILITIES:
         raise ValueError("Invalid event collection visibility")
     normalized["visibility"] = visibility
@@ -194,9 +185,9 @@ def inspect_bundle_bytes(
         is_collection = kind == "event_collection"
         target = collections if is_collection else valid
         normalize = normalize_import_event_collection if is_collection else normalize_import_payload
-        path = EVENT_COLLECTION_FILE_NAME if is_collection else TYPE_FILE_NAMES[kind]
-        for index, record in enumerate(records, start=1):
-            line = record.get("_bundle_line", index)
+        path = BUNDLE_PATHS[kind]
+        for record in records:
+            line = record["_bundle_line"]
             if record.get("id") and source_counts[is_collection, str(record["id"])] > 1:
                 errors.append(
                     {

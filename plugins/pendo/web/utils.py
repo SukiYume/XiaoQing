@@ -14,16 +14,35 @@ from ..models.item import Item, ItemType
 from ..utils.identifiers import public_id
 from ..utils.settings_utils import resolve_default_category
 from ..utils.time_utils import now_in_timezone, parse_strict_day
-from ..utils.validators import ledger_amount_filter_to_cents
+from ..utils.validators import LEDGER_TRANSACTION_TYPES, ledger_amount_filter_to_cents
 
 if TYPE_CHECKING:
     from ..services.db import Database
 
-BucketGranularity                 = Literal["day", "week", "month", "year"]
+BucketGranularity = Literal["day", "week", "month", "year"]
+# 条目里只在服务端使用、网页从不读取的字段，不随接口返回。
+_HIDDEN_ITEM_FIELDS: Final = frozenset(
+    {
+        "owner_id",
+        "context",
+        "visibility",
+        "attachments",
+        "ai_meta",
+        "deleted",
+        "deleted_at",
+        "remind_times",
+        "participants",
+        "event_index",
+        "event_node_key",
+        "source_item_id",
+        "repeat_rule",
+        "amount_cents",
+        "last_viewed",
+    }
+)
 _COLLECTION_PAYLOAD_FIELDS: Final = (
     "id",
     "version",
-    "kind",
     "title",
     "category",
     "location",
@@ -117,29 +136,53 @@ def amount_filter_cents(value: float) -> int:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def ledger_filters(
+    transaction_type: str | None,
+    account_name: str | None,
+    counter_account_name: str | None,
+    merchant: str | None,
+    amount_min: float | None,
+    amount_max: float | None,
+) -> dict[str, Any]:
+    """规范账目专属筛选；缺省或空白的条件不进入结果。"""
+
+    transaction_type = normalize_choice_query(
+        transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
+    )
+    minimum_cents = amount_filter_cents(amount_min) if amount_min is not None else None
+    maximum_cents = amount_filter_cents(amount_max) if amount_max is not None else None
+    if minimum_cents is not None and maximum_cents is not None and minimum_cents > maximum_cents:
+        raise HTTPException(status_code=422, detail="amount_min cannot exceed amount_max")
+    filters = {
+        "transaction_type"    : transaction_type,
+        "account_name"        : clean_optional_text(account_name),
+        "counter_account_name": clean_optional_text(counter_account_name),
+        "merchant"            : clean_optional_text(merchant),
+        "amount_min"          : minimum_cents / 100 if minimum_cents is not None else None,
+        "amount_max"          : maximum_cents / 100 if maximum_cents is not None else None,
+    }
+    return {key: value for key, value in filters.items() if value is not None}
+
+
+def category_column(item_type: str | None) -> str:
+    """账目使用专属分类列，其余类型使用通用分类列。"""
+
+    return "ledger_category" if item_type == "ledger" else "category"
+
+
 def collection_payload(collection: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """只保留 API 允许公开的日程集合字段。"""
     if not collection:
         return None
-    payload               = {field: collection.get(field) for field in _COLLECTION_PAYLOAD_FIELDS}
-    payload["display_id"] = public_id(payload.get("id"))
-    return payload
+    return {field: collection.get(field) for field in _COLLECTION_PAYLOAD_FIELDS}
 
 
 def item_to_dict(item: Item) -> dict[str, Any]:
-    """把条目转成 API 返回的字典，并给条目和它引用的条目补上展示 ID。"""
-    result               = item.to_dict()
-    result["display_id"] = public_id(item.id)
-    references           = result.get("references")
-    if isinstance(references, list):
+    """把条目转成 API 返回的字典，去掉网页不读的内部字段，并给引用的条目补上展示 ID。"""
+    result = {key: value for key, value in item.to_dict().items() if key not in _HIDDEN_ITEM_FIELDS}
+    if references := result.get("references"):
         result["references"] = [
-            {
-                **{str(key): value for key, value in reference.items()},
-                "display_id": public_id(reference.get("id")),
-            }
-            if isinstance(reference, Mapping)
-            else reference
-            for reference in references
+            {**reference, "display_id": public_id(reference.get("id"))} for reference in references
         ]
     return result
 

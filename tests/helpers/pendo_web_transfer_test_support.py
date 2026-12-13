@@ -20,10 +20,10 @@ OWNER_ID = "u-transfer"
 
 
 @pytest.fixture()
-def auth_headers(client: Any) -> dict[str, str]:
+def auth_headers(client: Any, db: Database) -> dict[str, str]:
     """换取测试用户的 CSRF 令牌。"""
 
-    code = issue_login_code(OWNER_ID)
+    code = issue_login_code(OWNER_ID, db=db)
     response = client.post("/api/auth/exchange", json={"code": code})
     assert response.status_code == 200
     return {"X-CSRF-Token": response.json()["data"]["csrf_token"]}

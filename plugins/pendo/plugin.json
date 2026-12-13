@@ -744,7 +744,7 @@
                 "hour": 0,
                 "minute": 15
             },
-            "description": "每天 00:15 清理过期日志和已越过撤销窗口的快照"
+            "description": "每天 00:15 清理过期日志、已越过撤销窗口的快照和已确认的提醒历史"
         },
         {
             "id": "pendo_weekly_finance_summary",

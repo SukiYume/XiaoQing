@@ -98,7 +98,7 @@ class DbOpsMixin:
         resolved = await run_sync(self.db.resolve_item_id, owner_id, item_id)
         if resolved is None:
             raise ItemNotFoundException(item_id)
-        return cast(str, resolved)
+        return resolved
 
     async def _db_update_item(
         self,
@@ -138,28 +138,34 @@ class DbOpsMixin:
     def _item_type_label(cls, item_type: str) -> str:
         return cls._ITEM_TYPE_LABELS.get(item_type, "其他条目")
 
-    @staticmethod
-    def _build_view_hint_for_item(item: Item) -> str:
-        if isinstance(item, DiaryItem) and item.diary_date:
-            return f"/pendo diary view {item.display_id} 或 /pendo diary view {item.diary_date}"
-        command = "todo" if item.type is ItemType.TASK else item.type.value
-        return f"/pendo {command} view {item.display_id}"
-
     @classmethod
     def _build_wrong_type_message(
         cls, query_id: str, expected_label: str, item: Item
     ) -> dict[str, Any]:
         type_label = cls._item_type_label(item.type.value)
-        command    = cls._build_view_hint_for_item(item)
+        if isinstance(item, DiaryItem) and item.diary_date:
+            command = f"/pendo diary view {item.display_id} 或 /pendo diary view {item.diary_date}"
+        else:
+            command = f"/pendo {'todo' if item.type is ItemType.TASK else item.type.value} view {item.display_id}"
         return {
             "status" : "success",
             "message": f"💡 {query_id} 不是{expected_label}ID，它属于{type_label}\n\n请使用 {command}",
         }
 
     async def _typed_item(
-        self, item_id: str, owner_id: str, expected: type[TItem]
+        self,
+        item_id: str,
+        owner_id: str,
+        expected: type[TItem],
+        *,
+        one_id_message: str | None = None,
     ) -> TItem | dict[str, Any]:
-        """验证归属、删除状态和条目类型，类型不符时给出实际条目的查看命令。"""
+        """验证归属、删除状态和条目类型，类型不符时给出实际条目的查看命令。
+
+        给出 ``one_id_message`` 时，``item_id`` 里混入多个词就回这条错误。
+        """
+        if one_id_message and (error := self._single_token_error(item_id, one_id_message)):
+            return error
         item = await self._db_get_and_check(item_id, owner_id)
         if not isinstance(item, expected):
             return self._build_wrong_type_message(

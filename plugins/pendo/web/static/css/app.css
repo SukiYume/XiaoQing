@@ -880,8 +880,7 @@ select {
     .ledger-insight-card, .ledger-pulse-metric, .ledger-hotspot-row, .notes-list-shell,
     .notes-spotlight-stat, .diary-recent-item, .diary-stream-item, .search-card,
     .settings-callout-card, .settings-toggle-row, .settings-transfer-card,
-    .transfer-type-card, .transfer-upload, .transfer-list-row,
-    .transfer-result-group, .transfer-example-block, .transfer-status-banner, .transfer-summary-card) {
+    .transfer-type-card, .transfer-list-row, .transfer-summary-card) {
     background: var(--raise);
     border: 1px solid var(--line);
 }
@@ -908,7 +907,7 @@ select {
 :is(.dashboard-hero-tag, .dashboard-meta-pill, .dashboard-summary-pill, .dashboard-task-count,
     .diary-hero-tag, .diary-hero-note, .diary-view-chip, .events-summary-chip, .events-pill,
     .notes-tag-chip, .note-tag, .search-hero-tag, .search-pill, .task-pill,
-    .tasks-section-count, .tasks-board-count, .transfer-chip, .transfer-status-pill) {
+    .tasks-section-count, .tasks-board-count) {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -923,7 +922,7 @@ select {
 :is(.dashboard-hero-tag, .dashboard-meta-pill, .dashboard-summary-pill, .dashboard-task-count,
     .diary-hero-tag, .diary-hero-note, .diary-view-chip, .events-summary-chip, .events-pill,
     .notes-tag-chip, .note-tag, .search-hero-tag, .search-pill, .task-pill,
-    .tasks-section-count, .tasks-board-count, .transfer-chip, .transfer-status-pill) .pixel-icon {
+    .tasks-section-count, .tasks-board-count) .pixel-icon {
     width: 12px;
     height: 12px;
 }
@@ -931,7 +930,6 @@ select {
 /* 分段切换与筛选按钮：金色表示当前选择。 */
 :is(.events-toggle-btn, .events-range-btn, .tasks-toggle-btn, .ledger-sort-btn, .notes-range-btn,
     .search-tab, .search-chip, .stats-range-btn, .transfer-tab, .transfer-pill,
-    .chart-directory button,
     .events-editor-mode button) {
     display: inline-flex;
     align-items: center;
@@ -948,7 +946,6 @@ select {
 
 :is(.events-toggle-btn, .events-range-btn, .tasks-toggle-btn, .ledger-sort-btn, .notes-range-btn,
     .search-tab, .search-chip, .stats-range-btn, .transfer-tab, .transfer-pill,
-    .chart-directory button,
     .events-editor-mode button):hover {
     background: var(--hover);
     color: var(--cream);
@@ -956,7 +953,6 @@ select {
 
 :is(.events-toggle-btn, .events-range-btn, .tasks-toggle-btn, .ledger-sort-btn, .notes-range-btn,
     .search-tab, .search-chip, .stats-range-btn, .transfer-tab, .transfer-pill,
-    .chart-directory button,
     .events-editor-mode button):is(.active, .is-active, [aria-pressed='true'], [aria-selected='true']) {
     background: var(--gold);
     color: var(--ink);

@@ -21,6 +21,18 @@ _OPTIONAL_WEB_IMPORT_ROOTS: Final = frozenset(
     {"anyio", "fastapi", "icalendar", "jwt", "multipart", "pydantic", "starlette", "uvicorn"}
 )
 
+_HELP_MESSAGE: Final = (
+    "🌐 Pendo Web\n"
+    "管理网页入口、登录令牌和服务状态。\n\n"
+    "可用命令:\n"
+    "• /pendo web token  - 生成一次性登录 Code\n"
+    "• /pendo web widget-token - 生成 Scriptable 小组件令牌\n"
+    "• /pendo web widget-revoke - 吊销自己的全部小组件令牌\n"
+    "• /pendo web start  - 启动 Web 服务\n"
+    "• /pendo web stop   - 停止 Web 服务\n"
+    "• /pendo web status - 查看服务状态"
+)
+
 
 def _load_web_components() -> tuple[ModuleType, ModuleType] | None:
     """在 Web 命令首次使用时加载当前代的认证和服务模块。"""
@@ -79,10 +91,9 @@ class WebHandler:
             return await self._stop(server)
         if command == "status":
             return await self._status(server)
-        help_result = self._help()
         return {
             "status" : "error",
-            "message": f"❌ 未知 Web 子命令: {args.strip()}\n\n{help_result['message']}",
+            "message": f"❌ 未知 Web 子命令: {args.strip()}\n\n{_HELP_MESSAGE}",
         }
 
     async def _generate_token(
@@ -238,24 +249,6 @@ class WebHandler:
                 f"🔌 端口: {PendoConfig.runtime().web_port}\n"
                 "🔑 登录 Code: /pendo web token\n"
                 "🧩 Widget Token: /pendo web widget-token"
-            ),
-        }
-
-    @staticmethod
-    def _help() -> CommandMessage:
-        """返回 Web 命令帮助。"""
-        return {
-            "status": "success",
-            "message": (
-                "🌐 Pendo Web\n"
-                "管理网页入口、登录令牌和服务状态。\n\n"
-                "可用命令:\n"
-                "• /pendo web token  - 生成一次性登录 Code\n"
-                "• /pendo web widget-token - 生成 Scriptable 小组件令牌\n"
-                "• /pendo web widget-revoke - 吊销自己的全部小组件令牌\n"
-                "• /pendo web start  - 启动 Web 服务\n"
-                "• /pendo web stop   - 停止 Web 服务\n"
-                "• /pendo web status - 查看服务状态"
             ),
         }
 

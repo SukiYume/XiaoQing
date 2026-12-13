@@ -12,7 +12,6 @@ from ...models.item import EventItem
 from ...services.db import Database
 from ...services.db_reminders import ReminderStatus, reminder_status
 from ...services.event_graph import load_event_family
-from ...utils.identifiers import public_id
 from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import EVENT_COLLECTION_KINDS
 from ..utils import collection_payload, parse_day_range
@@ -129,7 +128,6 @@ def _build_reminder_rows(event: EventItem, reminder_logs: Iterable[JsonObject]) 
                 "time"        : remind_time,
                 "status"      : reminder_status(log.get("sent_at"), log.get("confirmed_at")),
                 "sent_at"     : log.get("sent_at"),
-                "confirmed_at": log.get("confirmed_at"),
                 "repeat_count": int(log.get("repeat_count") or 0),
                 # 从未发出就作废的提醒：状态仍归入 confirmed，页面据此显示“已过期”。
                 "missed": log.get("user_action") == "expired" and not log.get("sent_at"),
@@ -230,46 +228,42 @@ def _build_calendar_views(
 ) -> tuple[dict[str, JsonObject], list[JsonObject]]:
     """一次遍历生成日历格和有内容的时间线日期。"""
 
-    day_keys                             = daterange(range_start_day, range_end_day)
-    calendar_days: dict[str, JsonObject] = {
-        day: {"date": day, "count": 0, "items": [], "has_events": False} for day in day_keys
-    }
-    timeline_days: dict[str, list[JsonObject]] = {}
+    day_keys = daterange(range_start_day, range_end_day)
+    calendar_days: dict[str, JsonObject] = {day: {"count": 0, "items": []} for day in day_keys}
+    timeline_days: dict[str, list[tuple[str, JsonObject]]] = {}
 
     for event in events:
         for day in event.display_days:
             calendar = calendar_days.get(day)
             if calendar is None:
                 continue
-            calendar["count"]      = int(calendar["count"]) + 1
-            calendar["has_events"] = True
-            items                  = cast(list[JsonObject], calendar["items"])
+            calendar["count"] += 1
+            items = cast(list[JsonObject], calendar["items"])
             if len(items) < 3:
                 items.append(
                     {"event_id": event.id, "kind": event.kind, "label": event.title or "无标题"}
                 )
             timeline_days.setdefault(day, []).extend(
-                {
-                    "event_id"        : event.id,
-                    "event_display_id": public_id(event.id),
-                    "collection"      : event.collection,
-                    "kind"            : row["kind"],
-                    "day"             : day,
-                    "time"            : row["time"],
-                    "time_label"      : row["time_label"],
-                    "title"           : row["title"],
-                    "subtitle"        : row["subtitle"],
-                    "location"        : row["location"],
-                    "category"        : row["category"],
-                    "reminder_total"  : event.reminder_summary.total,
-                }
+                (
+                    str(row["time"] or ""),
+                    {
+                        "event_id"      : event.id,
+                        "collection"    : event.collection,
+                        "kind"          : row["kind"],
+                        "time_label"    : row["time_label"],
+                        "title"         : row["title"],
+                        "subtitle"      : row["subtitle"],
+                        "location"      : row["location"],
+                        "reminder_total": event.reminder_summary.total,
+                    },
+                )
                 for row in event.day_entries.get(day, [])
             )
 
-    timeline_list: list[JsonObject] = []
-    for day, items in sorted(timeline_days.items()):
-        items.sort(key=lambda item: str(item.get("time") or ""))
-        timeline_list.append({"date": day, "items": items})
+    timeline_list: list[JsonObject] = [
+        {"date": day, "items": [item for _time, item in sorted(rows, key=lambda row: row[0])]}
+        for day, rows in sorted(timeline_days.items())
+    ]
     return calendar_days, timeline_list
 
 
@@ -319,7 +313,6 @@ def build_events_overview(  # noqa: PLR0913 - 参数对应稳定的 HTTP 查询�
         "events": [
             {
                 "id"        : event.id,
-                "display_id": public_id(event.id),
                 "title"     : event.title,
                 "category"  : event.category,
                 "kind"      : event.kind,
@@ -344,13 +337,7 @@ def build_event_detail(db: Database, owner_id: str, event_id: str) -> JsonObject
     related_instances: list[JsonObject] = []
     if collection is not None:
         related_instances = [
-            {
-                "id"        : child.id,
-                "display_id": child.display_id,
-                "title"     : child.title,
-                "start_time": child.start_time,
-                "end_time"  : child.end_time,
-            }
+            {"title": child.title, "start_time": child.start_time}
             for child in family.children
             if child.id != event.id
         ][:12]
@@ -359,7 +346,6 @@ def build_event_detail(db: Database, owner_id: str, event_id: str) -> JsonObject
         "event": {
             "id"                   : event.id,
             "version"              : event.version,
-            "display_id"           : event.display_id,
             "title"                : event.title or "",
             "category"             : event.category or "",
             "start_time"           : event.start_time,
@@ -383,12 +369,7 @@ def _collection_detail(collection: JsonObject, children: list[EventItem]) -> Jso
     return {
         "collection": collection_payload(collection),
         "children"  : [
-            {
-                "id"        : child.id,
-                "display_id": child.display_id,
-                "title"     : child.title,
-                "start_time": child.start_time,
-            }
+            {"id": child.id, "title": child.title, "start_time": child.start_time}
             for child in children
         ],
     }

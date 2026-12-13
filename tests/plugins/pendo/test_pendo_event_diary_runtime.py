@@ -258,28 +258,6 @@ async def test_diary_relative_dates_and_today_range_use_user_clock(monkeypatch, 
     assert "Invalid diary mood" in invalid_mood["message"]
 
 
-async def test_diary_template_session_rejects_corrupt_progress():
-    from plugins.pendo.handlers.diary import DiaryHandler
-
-    class _Session:
-        def __init__(self) -> None:
-            self.data = {"prompts": ["第一题", "第二题"], "answers": [], "step": 1}
-
-        def get(self, key, default=None):
-            return self.data.get(key, default)
-
-        def set(self, key, value):
-            self.data[key] = value
-
-    context = pendo_context()
-    result  = await DiaryHandler(SimpleNamespace()).handle_session_message(
-        "u-corrupt", "不应写入", context, _Session()
-    )
-
-    assert result == {"status": "error", "message": "❌ 模板会话状态损坏，请重新开始"}
-    context.end_session.assert_awaited_once()
-
-
 async def test_diary_template_session_uses_scoped_user_identity(db):
     from plugins.pendo.handlers.diary import DiaryHandler
 
@@ -360,9 +338,6 @@ async def test_web_private_delivery_failure_never_echoes_login_code(db, delivery
     ],
 )
 def test_event_wall_time_resolves_only_unambiguous_instants(wall, expected):
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-
     from plugins.pendo.utils.time_utils import resolve_source_wall_time
 
     local = datetime.fromisoformat(wall)

@@ -9,8 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 from core.sdk.plugin_base import segments
-from plugins.pendo.utils import db_ops
-from plugins.pendo.web import auth, deps
 from plugins.pendo.web import server as pendo_web_server
 from plugins.pendo.web import server as web_server
 from tests.helpers.app_test_support import app_with_plugin_commands
@@ -59,7 +57,7 @@ async def test_private_code_opens_only_its_owners_browser_session(client, db):
     assert client.post("/api/auth/exchange", json={"code": code}).status_code == 401
 
 
-async def test_widget_command_credential_is_private_read_only_and_revocable(client, db):
+async def test_widget_command_credential_is_private_and_revocable_by_its_owner(client, db):
     from plugins.pendo.handlers.web import WebHandler
 
     sent = []
@@ -76,13 +74,6 @@ async def test_widget_command_credential_is_private_read_only_and_revocable(clie
     assert sent[0].target.user_id == "1001" and token not in result["message"]
     headers = {"Authorization": f"Bearer {token}"}
     assert client.get("/api/widget/summary", headers=headers).status_code == 200
-    assert client.get("/api/items", headers=headers).status_code == 403
-    assert (
-        client.post(
-            "/api/items", headers=headers, json={"type": "note", "title": "修改"}
-        ).status_code
-        == 403
-    )
     await handler.handle("1002", "widget-revoke", context=pendo_context())
     assert client.get("/api/widget/summary", headers=headers).status_code == 200
     await handler.handle("qq:1001", "widget-revoke", context=pendo_context())
@@ -242,10 +233,6 @@ def test_start_timeout_stops_thread_before_clearing_owned_state(monkeypatch, db)
     monkeypatch.setattr(web_server.uvicorn, "Server", make_server)
     for name in ("_server", "_thread", "_last_error"):
         monkeypatch.setattr(web_server, name, None)
-    # create_app 会绑定数据库依赖，结束后把这些模块级引用还原。
-    monkeypatch.setattr(deps, "_db_instance", None)
-    monkeypatch.setattr(db_ops, "_db_singleton", None)
-    monkeypatch.setattr(auth, "_AUTH_DATABASE", None)
 
     assert web_server.start(db) is False
 

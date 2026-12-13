@@ -91,8 +91,8 @@ def test_transfer_export_validates_dates_and_previews_selected_range():
             selection: { types: ['event', 'task', 'ledger', 'note', 'diary'], preset: 'custom',
                 start: '2026-03-02', end: '2026-03-03', timezone: 'Asia/Shanghai' },
         }]]);
-        resolve({data: {selection: {types:['task']}, counts: {task: '3.8'}, total: 999,
-            warnings: ['<warning>']}});
+        resolve({data: {selection: {types: ['task', 'event_collection'], start: null, end: null},
+            counts: {task: 3, event_collection: 1}, total: 4, warnings: ['<warning>']}});
         await flight;
         assert.match(root.innerHTML, /transfer-summary-value">3</);
         assert.match(root.innerHTML, /&lt;warning&gt;/);
@@ -145,14 +145,13 @@ def test_transfer_import_reselection_and_confirmed_write():
         assert.deepEqual(__toastCalls, []);
 
         handlers.upload = () => ({ data: {
-            summary: {types: ['task', 'unknown-type'], files: 1},
-            counts: {valid: 1, errors: 0, total_samples: 1},
+            summary: {types: ['task'], files: 1},
+            counts: {valid: 1, errors: 0, total_samples: 1}, errors: [],
             warnings: ['<warning>'], samples: [{type:'task', id: 'record-id', title: '<sample>'}],
         }});
         await inspect.click();
         assert.match(root.innerHTML, /&lt;warning&gt;/);
         assert.match(root.innerHTML, /&lt;sample&gt;/);
-        assert.doesNotMatch(root.innerHTML, /unknown-type/);
         assert.equal(calls.length, 2);
         assert.deepEqual(calls.at(-1).args, ['/transfer/import/inspect', input.files[0], {
             'Content-Type': 'application/zip', 'X-Transfer-Filename': 'same__file.pendo.zip',
@@ -169,7 +168,8 @@ def test_transfer_import_reselection_and_confirmed_write():
             types: ['task'], invalid_policy: 'abort',
         });
         const rows = Array.from({length: 151}, (_, i) => ({type: 'task', id: '<id>', title: '<title>', reason: '已存在' + i}));
-        resolve({data: {results: {skipped: rows.length}, details: {skipped: rows}}});
+        resolve({data: {results: {inserted: 0, skipped: rows.length, failed: 0},
+            details: {inserted: [], skipped: rows, failed: []}}});
         await write;
         assert.match(root.innerHTML, /导入已完成/);
         assert.match(root.innerHTML, /跳过 151 条/);
@@ -178,8 +178,8 @@ def test_transfer_import_reselection_and_confirmed_write():
         assert.match(root.innerHTML, /&lt;id&gt;.*&lt;title&gt;.*已存在/);
 
         input.onchange();
-        handlers.upload = () => ({data: {summary: {types: ['task']}, counts: {errors: 2},
-            errors: [{code: 'duplicate_source_id', path: 'tasks.ndjson', line: 2, message: '重复 ID'}]}});
+        handlers.upload = () => ({data: {summary: {types: ['task']}, counts: {valid: 0, errors: 2},
+            warnings: [], samples: [], errors: [{code: 'duplicate_source_id', path: 'tasks.ndjson', line: 2, message: '重复 ID'}]}});
         await inspect.click();
         assert.match(root.innerHTML, /id="btn-transfer-execute" disabled/);
         assert.match(root.innerHTML, /请修正备份中重复的来源 ID/);
@@ -251,6 +251,10 @@ NOTES_SETUP : Final = r"""
         },
         ...extra,
     });
+    globalThis.__note = (fields) => ({
+        id: 'note-1', title: '', content: '', category: '', tags: [], references: [], related_items: [],
+        ...fields,
+    });
     globalThis.__makeRoot = ({ nodes = {}, lists = {} } = {}) => ({
         innerHTML: '',
         querySelector(selector) { return nodes[selector] || null; },
@@ -279,12 +283,12 @@ def test_note_view_escapes_content_and_deletes_once_with_encoded_id():
         const deleteCalls = [];
         __api.delete = async (...args) => { deleteCalls.push(args); return { data: {} }; };
 
-        client.openNoteViewModal({
+        client.openNoteViewModal(__note({
             id: 'note/a b?',
             title: '<script>标题</script>',
             content: '<img src=x onerror=alert(1)>',
             references: [{ id: 'task/1', type: 'task', title: '<b>关联</b>' }],
-        });
+        }));
         const [, body, options] = __modalCalls.at(-1);
         assert.ok(body.includes('&lt;img src=x onerror=alert(1)&gt;'));
         assert.ok(body.includes('&lt;b&gt;关联&lt;/b&gt;'));
@@ -300,9 +304,6 @@ def test_note_view_escapes_content_and_deletes_once_with_encoded_id():
         assert.equal(__dispatchedEvents.length, 1);
         assert.equal(__dispatchedEvents[0].detail.type, 'note');
         assert.equal(__closeModalCount, 1);
-
-        client.openNoteViewModal({ title: '缺少 ID' });
-        assert.ok(__toastCalls.at(-1)[0].includes('无效笔记'));
         """
     )
 
@@ -376,7 +377,7 @@ def test_note_form_validates_payload_and_prevents_duplicate_create_or_edit():
         const view = new Map(['#note-close', '#note-edit', '#note-delete'].map(id => [id, __makeControl()]));
         const form = __modalContent;
         __modalContent = { querySelector: selector => view.get(selector) || null };
-        client.openNoteViewModal({ id: 'note/a b?', title: '旧标题', version: 7 });
+        client.openNoteViewModal(__note({ id: 'note/a b?', title: '旧标题', version: 7 }));
         __modalContent = form;
         view.get('#note-edit').onclick();
         await nodes.get('#note-modal-save').onclick();

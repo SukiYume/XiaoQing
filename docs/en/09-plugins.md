@@ -1712,7 +1712,7 @@ Use the task ID from the table below in your configuration. See [Schedule fields
 | `pendo` | `pendo_daily_briefing` | `scheduled_daily_briefing` | Every minute | `targeted` | Send daily briefings at each user's local time |
 | `pendo` | `pendo_diary_reminder` | `scheduled_diary_reminder` | Every minute | `targeted` | Send journal reminders at each user's local time |
 | `pendo` | `pendo_migrate_todos` | `scheduled_migrate_todos` | Minute 05 every hour | `targeted` | After a user's local date changes, move unfinished planned tasks from yesterday forward, once per user each day |
-| `pendo` | `pendo_prune_operation_logs` | `scheduled_prune_operation_logs` | Daily 00:15 | `silent` | Remove expired operation logs and undo snapshots |
+| `pendo` | `pendo_prune_operation_logs` | `scheduled_prune_operation_logs` | Daily 00:15 | `silent` | Remove expired operation logs, undo snapshots and confirmed reminder history |
 | `pendo` | `pendo_weekly_finance_summary` | `scheduled_weekly_finance_summary` | Every minute | `targeted` | Send weekly financial summaries at 21:00 on Sunday, in each user's timezone |
 | `pendo` | `pendo_month_end_finance_summary` | `scheduled_month_end_finance_summary` | Every minute | `targeted` | Send monthly financial summaries at 21:00 on the last day of the month, in each user's timezone |
 | `pendo` | `pendo_cleanup_demo_data` | `scheduled_cleanup_demo_data` | Minute 15 every 6 hours | `silent` | Remove expired data from the web demo |

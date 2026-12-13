@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -10,13 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..models.item import EventItem
 from ..utils.formatters import ItemFormatter
 from ..utils.identifiers import public_id
-from ..utils.time_utils import CN_WEEKDAYS, TimezoneHelper, parse_remind_times
-from ..utils.validators import (
-    build_remind_times_from_rules,
-    derive_reminder_rules,
-    normalize_reminder_rules,
-    with_start_time_reminder_rule,
-)
+from ..utils.time_utils import CN_WEEKDAYS, TimezoneHelper
 
 # 日程与提醒时间在消息里的两种写法：带中文月日的完整写法，和紧凑的列表写法。
 MONTH_DAY_TIME         : Final                 = "%m月%d日 %H:%M"
@@ -135,47 +128,6 @@ def has_time(remind_times: list[str], target: str) -> bool:
     return False
 
 
-def _shift_reminders_for_new_start(
-    old_start: datetime, new_start: datetime, remind_times: list[str]
-) -> list[str]:
-    """保留原提醒与日程的时间差。"""
-    return [
-        (
-            new_start - (old_start - _align_timezone(datetime.fromisoformat(value), old_start))
-        ).isoformat()
-        for value in remind_times
-    ]
-
-
-def ensure_event_reminders(
-    parsed_data: dict[str, Any],
-    *,
-    build_from_offsets: Callable[[str, list[Any]], list[str]] | None = None,
-) -> list[str]:
-    """解析日程提醒，并保证日程开始时刻本身在其中。"""
-    if parsed_data.get("remind_times"):
-        remind_times = parse_remind_times(parsed_data["remind_times"])
-    elif parsed_data.get("remind_offsets") and parsed_data.get("start_time") and build_from_offsets:
-        remind_times = build_from_offsets(parsed_data["start_time"], parsed_data["remind_offsets"])
-    else:
-        remind_times = []
-
-    return ensure_start_time_reminder(remind_times, parsed_data.get("start_time"))
-
-
-def ensure_event_reminder_rules(
-    parsed_data: dict[str, Any], remind_times: list[str]
-) -> list[dict[str, int]]:
-    """从解析后日程中得到语义化提醒规则。"""
-    rules = normalize_reminder_rules(parsed_data.get("reminder_rules"))
-    if rules:
-        return with_start_time_reminder_rule(rules)
-
-    return with_start_time_reminder_rule(
-        derive_reminder_rules(parsed_data["start_time"], remind_times)
-    )
-
-
 def ensure_start_time_reminder(remind_times: list[str], start_time: str | None) -> list[str]:
     """保证当前日程开始时刻在提醒列表中恰好出现一次。"""
     normalized = list(remind_times)
@@ -183,26 +135,6 @@ def ensure_start_time_reminder(remind_times: list[str], start_time: str | None) 
         normalized.append(datetime.fromisoformat(start_time).isoformat())
     normalized.sort()
     return normalized
-
-
-def recalculate_event_reminders(event: EventItem, new_start: str) -> list[str]:
-    """日程开始时间改成 ``new_start`` 时，按原偏移量重算提醒。"""
-    if event.reminder_rules:
-        return build_remind_times_from_rules(new_start, event.reminder_rules)
-    # 空规则和空时间表示用户已明确清空全部提醒。编辑日程时间时必须保留
-    # 这个状态，不能把创建日程时使用的默认提醒重新补回来。
-    if not event.remind_times:
-        return []
-    shifted = (
-        _shift_reminders_for_new_start(
-            datetime.fromisoformat(event.start_time),
-            datetime.fromisoformat(new_start),
-            event.remind_times,
-        )
-        if event.start_time
-        else []
-    )
-    return ensure_start_time_reminder(shifted, new_start)
 
 
 def format_recurring_event_created(

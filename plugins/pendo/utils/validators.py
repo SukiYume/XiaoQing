@@ -12,7 +12,7 @@ import shlex
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Final, TypeAlias
+from typing import Any, Final
 from zoneinfo import ZoneInfo
 
 from ..config import PendoConfig
@@ -194,7 +194,6 @@ def sanitize_text(text: str, max_length: int = 10000) -> str:
     if not text:
         return ""
 
-    # 转换为字符串
     text = str(text)
 
     # 明确拒绝超限输入，保留调用方的完整草稿。
@@ -240,8 +239,6 @@ def validate_title(title: str, max_length: int = MAX_TITLE_CHARS) -> str:
     """校验必填标题并返回清理后的文本。"""
     if not title:
         raise ValueError("标题不能为空")
-
-    # 清洗并限制长度
     return sanitize_text(title, max_length)
 
 
@@ -367,32 +364,18 @@ def _normalize_common_fields(
 
 
 def validate_item_data(data: dict[str, Any]) -> dict[str, Any]:
-    """执行不补业务默认值的存储层校验。
+    """存储层校验：拒绝未知字段，丢掉空值。
 
-    Handler 和 Web API 在构造条目时使用各类型的严格规范化器；数据库入口只负责
-    拒绝未知字段并清洗通用字段，不能再次推导提醒或终态时间，否则会改变已经明确
-    给出的业务语义。账目金额需要生成整数分字段，因此仍在此完成完整规范化。
+    标题、分类、标签等由各入口在构造条目时用严格规范化器处理一次，这里不再重复，也不能
+    再次推导提醒或终态时间，否则会改变已经明确给出的业务语义。账目金额需要生成整数分
+    字段，所以账目仍在此完整规范化。
     """
     item_type = str(data.get("type") or "").strip()
     if item_type in SUPPORTED_ITEM_TYPES:
         _reject_unknown_item_fields(item_type, data)
         if item_type == "ledger":
             return normalize_ledger_fields(dict(data), partial=False)
-
-    validated = {key: value for key, value in data.items() if value is not None}
-    if "title" in data:
-        validated["title"] = validate_title(data["title"])
-    if "content" in data:
-        validated["content"] = sanitize_text(data["content"], MAX_LONG_TEXT_CHARS)
-    if data.get("category"):
-        validated["category"] = validate_category(data["category"])
-    if isinstance(data.get("tags"), list):
-        validated["tags"] = [validate_tag(tag) for tag in data["tags"] if tag]
-    if data.get("priority") is not None:
-        validated["priority"] = validate_priority(data["priority"])
-    if data.get("location"):
-        validated["location"] = validate_location(data["location"])
-    return validated
+    return {key: value for key, value in data.items() if value is not None}
 
 
 def _ledger_decimal_to_cents(amount: Any) -> int:
@@ -428,17 +411,6 @@ def ledger_amount_filter_to_cents(amount: Any) -> int:
     if cents < 0:
         raise ValueError("Ledger amount filter must not be negative")
     return cents
-
-
-def ledger_cents_to_amount(cents: Any) -> float:
-    """Convert integer cents to a two-decimal float for display/API mirrors."""
-    try:
-        value = int(cents)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Ledger amount_cents must be an integer") from exc
-    if value <= 0:
-        raise ValueError("Ledger amount_cents must be greater than 0")
-    return float((Decimal(value) / Decimal("100")).quantize(Decimal("0.01")))
 
 
 def _clean_ledger_text(value: Any, default: str, max_length: int) -> str:
@@ -477,7 +449,7 @@ def _normalize_ledger_amount(normalized: dict[str, Any], *, partial: bool) -> No
     else:
         raise ValueError("Ledger amount must be greater than 0")
     normalized["amount_cents"] = cents
-    normalized["amount"]       = ledger_cents_to_amount(cents)
+    normalized["amount"]       = float((Decimal(cents) / Decimal("100")).quantize(Decimal("0.01")))
 
 
 def _normalize_ledger_kind(normalized: dict[str, Any], *, partial: bool) -> str | None:
@@ -541,21 +513,15 @@ def _normalize_ledger_accounts(
 
     if transaction_type != "transfer":
         return
-    account_name = _clean_ledger_text(
-        normalized.get("account_name"), LEDGER_DEFAULT_ACCOUNT, MAX_LEDGER_ACCOUNT_CHARS
-    )
-    counter_name = _clean_ledger_text(
-        normalized.get("counter_account_name"), "", MAX_LEDGER_ACCOUNT_CHARS
-    )
+    account_name = normalized.get("account_name") or LEDGER_DEFAULT_ACCOUNT
+    counter_name = normalized.get("counter_account_name") or ""
     if not counter_name:
         raise ValueError("Ledger transfer requires counter_account_name")
     if account_name == counter_name:
         raise ValueError("Ledger transfer accounts must be different")
     normalized["account_name"]         = account_name
     normalized["counter_account_name"] = counter_name
-    normalized["ledger_category"]      = _clean_ledger_text(
-        normalized.get("ledger_category"), "转账", MAX_LEDGER_CATEGORY_CHARS
-    )
+    normalized["ledger_category"]      = normalized.get("ledger_category") or "转账"
 
 
 def _normalize_ledger_details(normalized: dict[str, Any], *, partial: bool) -> None:
@@ -750,10 +716,9 @@ def _normalize_iso_date(value: Any, field_name: str) -> str:
         raise ValueError(f"Invalid {field_name}, expected YYYY-MM-DD") from exc
 
 
-def _normalize_optional_iso_date(value: Any, field_name: str) -> str | None:
-    if value in (None, ""):
-        return None
-    return _normalize_iso_date(value, field_name)
+def _optional_iso_datetime(value: Any, field_name: str) -> str | None:
+    """空值得到 ``None``，其余按秒级 ISO datetime 规范化。"""
+    return None if value in (None, "") else _normalize_iso_datetime(value, field_name)
 
 
 def _normalize_location_field(normalized: dict[str, Any], *, partial: bool) -> None:
@@ -822,13 +787,10 @@ def _normalize_event_time_fields(normalized: dict[str, Any]) -> None:
         raise ValueError("Event start_time is required")
     normalized["start_time"] = _normalize_iso_datetime(start_time, "start_time")
 
-    end_time = normalized.get("end_time")
-    if end_time in (None, ""):
-        normalized["end_time"] = None
-    else:
-        normalized["end_time"] = _normalize_iso_datetime(end_time, "end_time")
-        start_dt               = datetime.fromisoformat(normalized["start_time"])
-        end_dt                 = datetime.fromisoformat(normalized["end_time"])
+    normalized["end_time"] = _optional_iso_datetime(normalized.get("end_time"), "end_time")
+    if normalized["end_time"] is not None:
+        start_dt = datetime.fromisoformat(normalized["start_time"])
+        end_dt   = datetime.fromisoformat(normalized["end_time"])
         if (start_dt.tzinfo is None) != (end_dt.tzinfo is None):
             raise ValueError("Event start_time and end_time must use matching timezone forms")
         if end_dt <= start_dt:
@@ -858,14 +820,13 @@ def _normalize_task_schedule_fields(normalized: dict[str, Any], *, partial: bool
     """规范待办计划日期、截止时间和重复规则。"""
     plan_date = normalized.get("plan_date")
     if not partial or "plan_date" in normalized:
-        normalized["plan_date"] = _normalize_optional_iso_date(plan_date, "plan_date")
+        normalized["plan_date"] = (
+            None if plan_date in (None, "") else _normalize_iso_date(plan_date, "plan_date")
+        )
 
-    deadline_at = normalized.get("deadline_at")
     if not partial or "deadline_at" in normalized:
-        normalized["deadline_at"] = (
-            None
-            if deadline_at in (None, "")
-            else _normalize_iso_datetime(deadline_at, "deadline_at")
+        normalized["deadline_at"] = _optional_iso_datetime(
+            normalized.get("deadline_at"), "deadline_at"
         )
 
     repeat_rule = normalized.get("repeat_rule")
@@ -1020,23 +981,9 @@ def normalize_note_fields(data: dict[str, Any], partial: bool = False) -> dict[s
         )
 
     if "last_viewed" in normalized:
-        last_viewed               = normalized.get("last_viewed")
-        normalized["last_viewed"] = (
-            _normalize_iso_datetime(last_viewed, "last_viewed")
-            if last_viewed not in (None, "")
-            else None
-        )
+        normalized["last_viewed"] = _optional_iso_datetime(normalized["last_viewed"], "last_viewed")
 
     return normalized
-
-
-def _normalize_diary_context_fields(normalized: dict[str, Any], *, partial: bool) -> None:
-    """规范日记日期和地点。"""
-    diary_date = normalized.get("diary_date")
-    if not partial or "diary_date" in normalized:
-        normalized["diary_date"] = _normalize_iso_date(diary_date, "diary_date")
-
-    _normalize_location_field(normalized, partial=partial)
 
 
 def _normalize_diary_mood_fields(normalized: dict[str, Any], *, partial: bool) -> None:
@@ -1071,12 +1018,10 @@ def _normalize_diary_template_fields(normalized: dict[str, Any], *, partial: boo
             None if template_id in (None, "") else sanitize_text(str(template_id), 80) or None
         )
 
-    entry_time = normalized.get("entry_time")
     if not partial or "entry_time" in normalized:
-        if entry_time in (None, ""):
-            normalized["entry_time"] = None
-        else:
-            normalized["entry_time"] = _normalize_iso_datetime(entry_time, "entry_time")
+        normalized["entry_time"] = _optional_iso_datetime(
+            normalized.get("entry_time"), "entry_time"
+        )
 
     if not partial or "template_answers" in normalized:
         normalized["template_answers"] = normalize_template_answers(
@@ -1095,14 +1040,15 @@ def normalize_diary_fields(data: dict[str, Any], partial: bool = False) -> dict[
     _normalize_common_fields(
         normalized, partial=partial, title_required=False, content_required=True
     )
-    _normalize_diary_context_fields(normalized, partial=partial)
+    if not partial or "diary_date" in normalized:
+        normalized["diary_date"] = _normalize_iso_date(normalized.get("diary_date"), "diary_date")
+    _normalize_location_field(normalized, partial=partial)
     _normalize_diary_mood_fields(normalized, partial=partial)
     _normalize_diary_template_fields(normalized, partial=partial)
     return normalized
 
 
-ItemNormalizer  : TypeAlias = Callable[[dict[str, Any], bool], dict[str, Any]]
-ITEM_NORMALIZERS: Final[dict[str, ItemNormalizer]] = {
+ITEM_NORMALIZERS: Final[dict[str, Callable[..., dict[str, Any]]]] = {
     "event" : normalize_event_fields,
     "task"  : normalize_task_fields,
     "note"  : normalize_note_fields,
@@ -1118,14 +1064,14 @@ def _reject_unknown_item_fields(item_type: str, data: dict[str, Any]) -> None:
         raise ValueError(f"Unsupported {item_type} field: {', '.join(unknown)}")
 
 
-def normalize_item_fields(data: dict[str, Any], partial: bool = False) -> dict[str, Any]:
-    """Normalize a full item payload and reject fields outside the new schema."""
+def normalize_item_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """完整规范一个条目，并拒绝白名单之外的字段。"""
     item_type  = str(data.get("type") or "").strip()
     normalizer = ITEM_NORMALIZERS.get(item_type)
     if not normalizer:
         raise ValueError(f"Unsupported record type: {item_type}")
     _reject_unknown_item_fields(item_type, data)
-    return normalizer({**data, "type": item_type}, partial)
+    return normalizer({**data, "type": item_type})
 
 
 _WORD_APOSTROPHE_RE      : Final = re.compile(r"(?<=\w)'(?=\w)")

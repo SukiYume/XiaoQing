@@ -7,7 +7,7 @@ import calendar
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, Literal, cast
 
@@ -49,17 +49,6 @@ class _ScheduleRun:
     db         : Database
     current_utc: datetime
     messages   : DeliveryList = field(default_factory=list)
-
-
-@dataclass(frozen=True, slots=True)
-class _PeriodicClaim:
-    """数据库周期投递租约的最小必需字段。"""
-
-    task_name   : str
-    owner_id    : str
-    period_key  : str
-    claim_token : str
-    delivery_key: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,23 +110,16 @@ class _BriefingEvent:
 
 
 # 提醒回执要带回的租约字段。
-_REMINDER_PAYLOAD_FIELDS: Final = (
-    "item_id",
-    "remind_time",
-    "claim_kind",
-    "claim_token",
-    "claim_repeat_count",
-    "delivery_key",
-)
+_REMINDER_PAYLOAD_FIELDS: Final = ("item_id", "remind_time", "claim_token")
 
-_WEEKLY_FINANCE: Final = _FinanceSchedule(
+WEEKLY_FINANCE: Final = _FinanceSchedule(
     "weekly",
     "weekly_finance_summary",
     "last_weekly_finance_summary_date",
     "weekly_finance",
     "📆 本周财务总结",
 )
-_MONTHLY_FINANCE: Final = _FinanceSchedule(
+MONTHLY_FINANCE: Final = _FinanceSchedule(
     "monthly",
     "month_end_finance_summary",
     "last_month_end_finance_summary_date",
@@ -159,34 +141,19 @@ def _next_reminder_retry_at() -> datetime:
     return datetime.now(UTC) + timedelta(seconds=PendoConfig.REMINDER_REPEAT_INTERVAL_SECONDS)
 
 
-def purge_expired_demo_users(db: Database, now: datetime | None = None) -> int:
-    """延迟导入 Web 清理器，普通命令不因此依赖 PyJWT。"""
-    from ..web.services.demo_space import purge_expired_demo_users as _purge_expired_demo_users
-
-    return cast(int, _purge_expired_demo_users(db, now=now))
-
-
 async def _settle_reminder_delivery(
     db: Database, claim: Mapping[str, Any], *, delivered: bool
 ) -> None:
     """按通道确认结果完成或释放提醒租约。"""
 
-    identity: tuple[Any, ...] = (claim["item_id"], claim["remind_time"], claim["claim_token"])
+    identity = (claim["item_id"], claim["remind_time"], claim["claim_token"])
     # 通道暂时离线时不能每分钟重新领取同一批历史提醒，否则每条消息的
     # 网络超时会串成持续刷屏。复用“未确认提醒”的配置间隔，把失败租约延后
     # 到下一次允许尝试的时间；提醒本身仍保持 pending，不会被误记为已送达。
-    if claim["claim_kind"] == "repeat":
-        identity = (*identity, claim["claim_repeat_count"])
-        if delivered:
-            await run_sync(db.complete_reminder_repeat, *identity)
-        else:
-            await run_sync(
-                db.release_reminder_repeat, *identity, retry_at=_next_reminder_retry_at()
-            )
-    elif delivered:
-        await run_sync(db.complete_reminder_claim, *identity)
+    if delivered:
+        await run_sync(db.complete_reminder, *identity)
     else:
-        await run_sync(db.release_reminder_claim, *identity, retry_at=_next_reminder_retry_at())
+        await run_sync(db.release_reminder, *identity, retry_at=_next_reminder_retry_at())
 
 
 async def confirm_delivery(payload: Mapping[str, Any], context: PluginContextProtocol) -> bool:
@@ -194,7 +161,13 @@ async def confirm_delivery(payload: Mapping[str, Any], context: PluginContextPro
     db = get_database(context)
     if "task_name" in payload:
         return bool(
-            await run_sync(db.owns_periodic_claim, payload["delivery_key"], payload["claim_token"])
+            await run_sync(
+                db.owns_periodic_claim,
+                payload["task_name"],
+                payload["owner_id"],
+                payload["period_key"],
+                payload["claim_token"],
+            )
         )
     return bool(
         await run_sync(
@@ -299,7 +272,7 @@ async def _periods_to_deliver(
     return periods
 
 
-async def _send_daily_briefing_for_user(
+async def send_daily_briefing_for_user(
     run: _ScheduleRun, user_id: str, settings: JsonObject
 ) -> None:
     """在单用户边界内领取、投递并标记每日简报。"""
@@ -352,7 +325,7 @@ async def _deliver_daily_briefing(
     """
 
     async def compose() -> str | None:
-        briefing = await _generate_briefing_content(user_id, run.db, period_date=period_key)
+        briefing = await _generate_briefing_content(user_id, run.db, period_key)
         if period_key != user_now.date().isoformat():
             briefing = f"📬 补发 {period_key} 每日简报\n{briefing}"
         minutes = parse_hhmm_to_minutes(report_time)
@@ -367,7 +340,7 @@ async def _deliver_daily_briefing(
     )
 
 
-async def _run_for_active_users(
+async def run_for_active_users(
     context: PluginContextProtocol,
     db: Database,
     component: str,
@@ -375,17 +348,12 @@ async def _run_for_active_users(
 ) -> DeliveryList:
     """对每个活跃用户执行一次定时投递，``deliver`` 按设置判断该用户的本地触发时刻。
 
-    读不到用户或设置时整轮跳过；单个用户出错只记录，不影响其他用户。
+    单个用户出错只记录，不影响其他用户。
     """
 
-    run = _ScheduleRun(context, db, datetime.now(UTC))
-    try:
-        user_ids     = await run_sync(db.get_active_user_ids)
-        settings_map = await run_sync(db.get_user_settings_batch, user_ids)
-    except Exception as exc:
-        log_public_error(context, exc, component=f"pendo.scheduled.{component}")
-        return run.messages
-
+    run          = _ScheduleRun(context, db, datetime.now(UTC))
+    user_ids     = await run_sync(db.get_active_user_ids)
+    settings_map = await run_sync(db.get_user_settings_batch, user_ids)
     try:
         for user_id in user_ids:
             try:
@@ -400,13 +368,7 @@ async def _run_for_active_users(
     return run.messages
 
 
-async def send_daily_briefings(context: PluginContextProtocol, db: Database) -> DeliveryList:
-    """向到达本地配置时刻且尚未发送的用户投递每日简报。"""
-
-    return await _run_for_active_users(context, db, "daily_briefing", _send_daily_briefing_for_user)
-
-
-async def _send_diary_reminder_for_user(
+async def send_diary_reminder_for_user(
     run: _ScheduleRun, user_id: str, settings: JsonObject
 ) -> None:
     """在单用户边界内检查日记并投递当日提醒。"""
@@ -439,14 +401,8 @@ async def _deliver_diary_reminder(
     )
 
 
-async def check_diary_reminders(context: PluginContextProtocol, db: Database) -> DeliveryList:
-    """在每个用户的本地提醒时刻检查当天是否缺少日记。"""
-
-    return await _run_for_active_users(context, db, "diary_reminder", _send_diary_reminder_for_user)
-
-
-async def prune_operation_logs(_context: PluginContextProtocol, db: Database) -> DeliveryList:
-    """执行审计日志保留策略，并记录本轮清理数量。"""
+async def prune_history(db: Database) -> None:
+    """执行审计日志和已确认提醒历史的保留策略，并记录本轮清理数量。"""
 
     result = cast(dict[str, int], await run_sync(db.prune_operation_logs))
     log.info(
@@ -454,30 +410,32 @@ async def prune_operation_logs(_context: PluginContextProtocol, db: Database) ->
             "operation_log.retention_done", deleted=result["deleted"], redacted=result["redacted"]
         )
     )
-    return []
+    cutoff = datetime.now(UTC) - timedelta(days=PendoConfig.REMINDER_LOG_RETENTION_DAYS)
+    await run_sync(db.prune_reminder_logs, before=cutoff)
 
 
-def _finance_period(user_now: datetime, schedule: _FinanceSchedule) -> _FinancePeriod:
-    """按用户本地日期构造本周或本月的闭区间。"""
+def _finance_period(end_date: date, schedule: _FinanceSchedule) -> _FinancePeriod:
+    """按用户本地日期构造截至 ``end_date`` 的本周或本月闭区间。"""
 
-    end_date = user_now.date()
     if schedule.kind == "weekly":
-        start_date = end_date - timedelta(days=user_now.weekday())
-        return _FinancePeriod(
-            iso_week_key(user_now),
-            start_date.isoformat(),
-            end_date.isoformat(),
-            f"{start_date.strftime('%m/%d')} - {end_date.strftime('%m/%d')}",
-            schedule.title,
-        )
-    start_date = end_date.replace(day=1)
-    return _FinancePeriod(
-        f"{user_now.year:04d}-{user_now.month:02d}",
-        start_date.isoformat(),
-        end_date.isoformat(),
-        f"{start_date.strftime('%Y/%m/%d')} - {end_date.strftime('%Y/%m/%d')}",
-        schedule.title,
-    )
+        start_date = end_date - timedelta(days=end_date.weekday())
+        key   = iso_week_key(end_date)
+        label = f"{start_date.strftime('%m/%d')} - {end_date.strftime('%m/%d')}"
+    else:
+        start_date = end_date.replace(day=1)
+        key   = f"{end_date.year:04d}-{end_date.month:02d}"
+        label = f"{start_date.strftime('%Y/%m/%d')} - {end_date.strftime('%Y/%m/%d')}"
+    return _FinancePeriod(key, start_date.isoformat(), end_date.isoformat(), label, schedule.title)
+
+
+def _finance_period_end(period_key: str, schedule: _FinanceSchedule) -> date:
+    """周期键对应的最后一天。"""
+
+    if schedule.kind == "weekly":
+        year_text, week_text = period_key.split("-W")
+        return date.fromisocalendar(int(year_text), int(week_text), 7)
+    year, month = map(int, period_key.split("-"))
+    return date(year, month, calendar.monthrange(year, month)[1])
 
 
 async def _send_finance_summary_for_user(
@@ -486,7 +444,7 @@ async def _send_finance_summary_for_user(
     """领取并投递一个用户的周/月财务总结。"""
 
     user_now      = get_user_now_from_settings(settings, run.current_utc)
-    current_date  = user_now.date().isoformat()
+    current_date  = user_now.date()
     is_period_end = (
         user_now.weekday() == 6
         if schedule.kind == "weekly"
@@ -495,27 +453,17 @@ async def _send_finance_summary_for_user(
     first_due = (
         is_period_end
         and _is_within_schedule_window(user_now, "21:00")
-        and settings["settings_json"].get(schedule.marker_name) != current_date
+        and settings["settings_json"].get(schedule.marker_name) != current_date.isoformat()
     )
     periods = await _periods_to_deliver(
         run,
         schedule.task_name,
         user_id,
-        _finance_period(user_now, schedule).key if first_due else None,
+        _finance_period(current_date, schedule).key if first_due else None,
     )
     for period_key in periods:
-        if schedule.kind == "weekly":
-            year_text, week_text = period_key.split("-W")
-            period_end = date.fromisocalendar(int(year_text), int(week_text), 7)
-        else:
-            year, month = map(int, period_key.split("-"))
-            period_end = date(year, month, calendar.monthrange(year, month)[1])
-        period_time = user_now.replace(
-            year=period_end.year, month=period_end.month, day=period_end.day
-        )
-        await _deliver_finance_summary(
-            run, user_id, schedule, _finance_period(period_time, schedule)
-        )
+        period = _finance_period(_finance_period_end(period_key, schedule), schedule)
+        await _deliver_finance_summary(run, user_id, schedule, period)
 
 
 async def _deliver_finance_summary(
@@ -531,7 +479,7 @@ async def _deliver_finance_summary(
     )
 
 
-async def _send_finance_summaries(
+async def send_finance_summaries(
     context: PluginContextProtocol, db: Database, schedule: _FinanceSchedule
 ) -> DeliveryList:
     """周报和月报共用同一套用户遍历，只有调度常量不同。"""
@@ -539,34 +487,18 @@ async def _send_finance_summaries(
     async def deliver(run: _ScheduleRun, user_id: str, settings: JsonObject) -> None:
         await _send_finance_summary_for_user(run, user_id, settings, schedule)
 
-    return await _run_for_active_users(context, db, schedule.component, deliver)
+    return await run_for_active_users(context, db, schedule.component, deliver)
 
 
-async def send_weekly_finance_summaries(
-    context: PluginContextProtocol, db: Database
-) -> DeliveryList:
-    """发送由周调度器触发的本周财务总结。"""
-
-    return await _send_finance_summaries(context, db, _WEEKLY_FINANCE)
-
-
-async def send_month_end_finance_summaries(
-    context: PluginContextProtocol, db: Database
-) -> DeliveryList:
-    """发送由月末调度器触发的本月财务总结。"""
-
-    return await _send_finance_summaries(context, db, _MONTHLY_FINANCE)
-
-
-async def cleanup_expired_demo_data(context: PluginContextProtocol, db: Database) -> DeliveryList:
+async def cleanup_expired_demo_data(db: Database) -> None:
     """定期清理过期的 Pendo Web demo 数据。"""
-    try:
-        cleaned = await run_sync(purge_expired_demo_users, db)
-        if cleaned:
-            log.info(LogEvent("demo_users.cleaned", count=cleaned))
-    except Exception as exc:
-        log_public_error(context, exc, component="pendo.scheduled.demo_cleanup")
-    return []
+
+    # 延迟导入：普通命令不因此依赖 PyJWT。
+    from ..web.services.demo_space import purge_expired_demo_users
+
+    cleaned = await run_sync(purge_expired_demo_users, db)
+    if cleaned:
+        log.info(LogEvent("demo_users.cleaned", count=cleaned))
 
 
 # ============================================================
@@ -591,22 +523,6 @@ async def _offer(
     )
 
 
-async def _claim_periodic_delivery(
-    db: Database, task_name: str, owner_id: str, period_key: str, current_time: datetime
-) -> _PeriodicClaim | None:
-    """领取周期投递租约；已送达、租约有效或未到重试时间时为 ``None``。"""
-
-    claim = await run_sync(
-        db.claim_scheduled_delivery,
-        task_name,
-        owner_id,
-        period_key,
-        now           = current_time,
-        lease_seconds = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
-    )
-    return _PeriodicClaim(task_name, owner_id, period_key, **claim) if claim else None
-
-
 async def _deliver_periodic(
     run: _ScheduleRun,
     task_name: str,
@@ -616,10 +532,19 @@ async def _deliver_periodic(
     marker_value: str,
     compose: Callable[[], Awaitable[str | None]],
 ) -> None:
-    """领取周期租约。无需发送时立即入账，其余在 Core 回执后结算。"""
-    claim = await _claim_periodic_delivery(run.db, task_name, user_id, period_key, run.current_utc)
-    if claim is None:
+    """领取周期租约。无需发送时立即入账，其余在 Core 回执后结算；已送达、租约有效或未到重试时间时不处理。"""
+
+    claim_token = await run_sync(
+        run.db.claim_scheduled_delivery,
+        task_name,
+        user_id,
+        period_key,
+        now           = run.current_utc,
+        lease_seconds = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
+    )
+    if not claim_token:
         return
+    settled = False
     try:
         message = await compose()
         if message is None:
@@ -628,23 +553,31 @@ async def _deliver_periodic(
                 task_name,
                 user_id,
                 period_key,
-                claim.claim_token,
+                claim_token,
                 marker=(marker_name, marker_value),
             )
+            settled = True
             return
-        payload  = {**asdict(claim), "marker_name": marker_name, "marker_value": marker_value}
-        outgoing = _private_delivery(user_id, message, payload)
-        if outgoing is not None:
+        payload = {
+            "task_name"   : task_name,
+            "owner_id"    : user_id,
+            "period_key"  : period_key,
+            "claim_token" : claim_token,
+            "marker_name" : marker_name,
+            "marker_value": marker_value,
+        }
+        if (outgoing := _private_delivery(user_id, message, payload)) is not None:
             run.messages.append(outgoing)
-            return
-    except BaseException:
-        await run_sync(
-            run.db.release_scheduled_delivery, task_name, user_id, period_key, claim.claim_token
-        )
-        raise
-    await run_sync(
-        run.db.release_scheduled_delivery, task_name, user_id, period_key, claim.claim_token
-    )
+            settled = True
+    finally:
+        if not settled:
+            await run_sync(
+                run.db.release_scheduled_delivery,
+                task_name,
+                user_id,
+                period_key,
+                claim_token,
+            )
 
 
 def _is_within_schedule_window(current_time: datetime, target_time: str) -> bool:
@@ -823,17 +756,13 @@ async def _daily_agenda(
     return event_entries, tasks, overdue_tasks, user_timezone
 
 
-async def _generate_briefing_content(
-    user_id: str, db: Database, *, period_date: str | None = None
-) -> str:
-    """批量读取当天条目，并生成用户本地时区的每日简报。"""
+async def _generate_briefing_content(user_id: str, db: Database, period_date: str) -> str:
+    """批量读取指定日期的条目，并生成用户本地时区的每日简报。"""
 
-    user_now = now_in_timezone(user_id, db)
-    if period_date is not None:
-        target_date = date.fromisoformat(period_date)
-        user_now    = user_now.replace(
-            year=target_date.year, month=target_date.month, day=target_date.day
-        )
+    target_date = date.fromisoformat(period_date)
+    user_now    = now_in_timezone(user_id, db).replace(
+        year=target_date.year, month=target_date.month, day=target_date.day
+    )
     event_entries, tasks, overdue_tasks, user_timezone = await _daily_agenda(user_id, db, user_now)
     briefing = _format_daily_briefing(event_entries, tasks, user_now)
 
@@ -995,4 +924,4 @@ async def migrate_undone_todos(context: PluginContextProtocol, db: Database) -> 
             )
         )
 
-    return await _run_for_active_users(context, db, "todo_migration", migrate)
+    return await run_for_active_users(context, db, "todo_migration", migrate)

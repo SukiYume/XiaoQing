@@ -1,23 +1,25 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { renderPagination } from '../components/pagination.js';
-import {
-    errorMessage,
-    finiteNumber,
-    isRecord,
-    nonNegativeInteger,
-    previewText,
-    textValue,
-} from '../utils/format.js';
+import { errorMessage, previewText } from '../utils/format.js';
 import { formatZonedDateTime } from '../utils/timezone.js';
-import { escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { createLatestGate, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
 import { openEventDetail } from './events.js';
 import { openTaskModal } from './tasks.js';
 import { openDetailModal as openLedgerDetailModal } from './ledger.js';
 import { openNoteViewModal } from './notes.js';
+import { MOOD_LABELS } from '../utils/icons.js';
 import { openDiaryViewModal } from './diary.js';
 
 const PAGE_SIZE = 20;
+
+// 日程由 openEventDetail 按编号打开，其余类型把最新条目交给各自的详情弹窗。
+const DETAIL_OPENERS = Object.freeze({
+    task: openTaskModal,
+    ledger: openLedgerDetailModal,
+    note: openNoteViewModal,
+    diary: openDiaryViewModal,
+});
 
 const TYPE_CONFIG = Object.freeze({
     event: { label: '日程', module: 'events' },
@@ -27,11 +29,8 @@ const TYPE_CONFIG = Object.freeze({
     diary: { label: '日记', module: 'diary' },
 });
 
-const TYPE_ORDER        = Object.freeze(['event', 'task', 'ledger', 'note', 'diary']);
-const ITEM_TYPES        = new Set(TYPE_ORDER);
-const CATEGORY_FIELDS   = new Set(['category', 'ledger_category']);
-const TRANSACTION_TYPES = new Set(['expense', 'income', 'transfer']);
-const FILTER_TABS       = [
+const TYPE_ORDER  = Object.freeze(['event', 'task', 'ledger', 'note', 'diary']);
+const FILTER_TABS = [
     { value: '', label: '全部' },
     ...TYPE_ORDER.map((type) => ({ value: type, label: TYPE_CONFIG[type].label })),
 ];
@@ -42,9 +41,8 @@ const SUGGESTIONS = [
     { label: '找读书笔记', query: '阅读', type: 'note' },
     { label: '最近 7 天日记', query: '', type: 'diary', preset: 'recent_diary' },
 ];
-const PRESET_LABELS = { overdue: '逾期未完成待办', recent_diary: '最近 7 天日记' };
+const PRESET_LABELS      = { overdue: '逾期未完成待办', recent_diary: '最近 7 天日记' };
 const TASK_STATUS_LABELS = { open: '待完成', done: '已完成', cancelled: '已取消' };
-const MOOD_LABELS = { happy: '开心', sad: '难过', calm: '平静', excited: '兴奋', angry: '生气', tired: '疲惫', anxious: '焦虑', grateful: '感恩', neutral: '普通' };
 
 let _container              = null;
 let _query                  = '';
@@ -59,76 +57,8 @@ let _page                   = 1;
 let _loading                = false;
 let _hasSearched            = false;
 let _unsubscribeDataChanges = null;
-let _searchVersion          = 0;
+const _searchGate           = createLatestGate();
 let _lastSearchSignature    = '';
-
-// ---------------------------------------------------------------------------
-// 数据边界：未知类型与缺少 ID 的结果不进入页面，其余字段先收敛再渲染
-// ---------------------------------------------------------------------------
-
-function normalizeCollection(value) {
-    if (!isRecord(value)) return null;
-    return {
-        ...value,
-        title: textValue(value.title).trim(),
-        notes: textValue(value.notes),
-        location: textValue(value.location).trim(),
-        category: textValue(value.category).trim(),
-    };
-}
-
-function normalizeSearchItem(value) {
-    if (!isRecord(value)) return null;
-    const id   = textValue(value.id).trim();
-    const type = textValue(value.type).trim();
-    if (!id || !ITEM_TYPES.has(type)) return null;
-    const rawTransactionType = textValue(value.transaction_type).trim();
-    const rawAmount = value.amount == null || value.amount === '' ? null : finiteNumber(value.amount, null);
-    const rawPriority = value.priority == null || value.priority === '' ? null : finiteNumber(value.priority, null);
-    const rawMoodScore =
-        value.mood_score == null || value.mood_score === '' ? null : finiteNumber(value.mood_score, null);
-    return {
-        ...value,
-        id,
-        type,
-        title: textValue(value.title).trim(),
-        content: textValue(value.content),
-        notes: textValue(value.notes),
-        remark: textValue(value.remark),
-        location: textValue(value.location).trim(),
-        category: textValue(value.category).trim(),
-        status: textValue(value.status).trim(),
-        priority: rawPriority,
-        plan_date: textValue(value.plan_date).trim(),
-        deadline_at: textValue(value.deadline_at).trim(),
-        start_time: textValue(value.start_time).trim(),
-        transaction_type: TRANSACTION_TYPES.has(rawTransactionType) ? rawTransactionType : 'expense',
-        amount: rawAmount,
-        ledger_category: textValue(value.ledger_category).trim(),
-        account_name: textValue(value.account_name).trim(),
-        counter_account_name: textValue(value.counter_account_name).trim(),
-        merchant: textValue(value.merchant).trim(),
-        ledger_date: textValue(value.ledger_date).trim(),
-        diary_date: textValue(value.diary_date).trim(),
-        entry_time: textValue(value.entry_time).trim(),
-        weather: textValue(value.weather).trim(),
-        mood: textValue(value.mood).trim(),
-        mood_score: rawMoodScore,
-        is_favorite: value.is_favorite === true,
-        updated_at: textValue(value.updated_at).trim(),
-        created_at: textValue(value.created_at).trim(),
-        collection: normalizeCollection(value.collection),
-    };
-}
-
-function normalizeSearchResponse(value) {
-    const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-    const items = (Array.isArray(source.items) ? source.items : []).map(normalizeSearchItem).filter(Boolean);
-    return {
-        items,
-        total: Math.max(items.length, nonNegativeInteger(source.total)),
-    };
-}
 
 function itemTitle(item) {
     // 重复日程的实例与集合同名，只写一次。
@@ -146,9 +76,7 @@ function itemPreview(item) {
             item.notes || item.content || item.collection?.notes || item.collection?.location || item.location || '',
         );
     }
-    if (item.type === 'task') return previewText(item.content || '');
     if (item.type === 'ledger') return previewText(item.remark || item.content || '');
-    if (item.type === 'diary') return previewText(item.content || '');
     return previewText(item.content || '');
 }
 
@@ -156,7 +84,7 @@ function itemMeta(item) {
     if (item.type === 'event') {
         return [
             item.start_time ? formatZonedDateTime(item.start_time, '') : '',
-            item.location || item.collection?.location ? item.location || item.collection.location : '',
+            item.location || item.collection?.location || '',
             item.category || item.collection?.category || '',
         ].filter(Boolean);
     }
@@ -201,13 +129,9 @@ function itemMeta(item) {
 function resultCounts() {
     const counts = Object.fromEntries(TYPE_ORDER.map((type) => [type, 0]));
     _results.forEach((item) => {
-        counts[item.type] = (counts[item.type] || 0) + 1;
+        counts[item.type] += 1;
     });
     return counts;
-}
-
-function totalPages() {
-    return Math.max(1, Math.ceil(nonNegativeInteger(_total) / PAGE_SIZE));
 }
 
 function matchingCategories() {
@@ -273,16 +197,15 @@ function renderSummary() {
     const counts       = resultCounts();
     const activeTypes  = TYPE_ORDER.filter((type) => counts[type]);
     const visibleCount = _results.length;
-    const total        = nonNegativeInteger(_total);
-    const summary      =         total > visibleCount ? `当前共命中 ${total} 条，本页展示 ${visibleCount} 条` : `当前共命中 ${total} 条`;
+    const summary      = _total > visibleCount ? `当前共命中 ${_total} 条，本页展示 ${visibleCount} 条` : `当前共命中 ${_total} 条`;
     return `
         <section class="search-summary">
             <div>
                 <h3>检索结果</h3>
-                <p>“${escapeHtml(PRESET_LABELS[_preset] || _query)}”${summary}，本页覆盖 ${activeTypes.length || 0} 个模块。</p>
+                <p>“${escapeHtml(PRESET_LABELS[_preset] || _query)}”${summary}，本页覆盖 ${activeTypes.length} 个模块。</p>
             </div>
             <div class="search-query-meta">
-                ${_total > PAGE_SIZE ? `<span class="search-pill">第 ${_page} / ${totalPages()} 页</span>` : ''}
+                ${_total > PAGE_SIZE ? `<span class="search-pill">第 ${_page} / ${Math.ceil(_total / PAGE_SIZE)} 页</span>` : ''}
                 ${activeTypes.map((type) => `<span class="search-pill"><span class="pixel-icon" data-module="${TYPE_CONFIG[type].module}" aria-hidden="true"></span>${TYPE_CONFIG[type].label} · ${counts[type]}</span>`).join('')}
             </div>
         </section>
@@ -348,7 +271,7 @@ function renderPage() {
                     <div class="search-hero-tags">
                         <span class="search-hero-tag">${_activeType ? TYPE_CONFIG[_activeType].label : '全部类型'}</span>
                         <span class="search-hero-tag">${escapeHtml(_activeCategory || '全部主题')}</span>
-                        <span class="search-hero-tag">${_hasSearched ? `${nonNegativeInteger(_total)} 条命中` : '等待检索'}</span>
+                        <span class="search-hero-tag">${_hasSearched ? `${_total} 条命中` : '等待检索'}</span>
                     </div>
                 </div>
                 <div class="search-query-meta">
@@ -411,38 +334,13 @@ function renderPage() {
 // ---------------------------------------------------------------------------
 
 async function openResultDetail(item) {
-    const normalizedItem = normalizeSearchItem(item);
-    if (!normalizedItem) return;
-    if (normalizedItem.type === 'event') {
-        await openEventDetail(normalizedItem.id);
+    if (item.type === 'event') {
+        await openEventDetail(item.id);
         return;
     }
     try {
-        const res       = await api.get(`/items/${encodeURIComponent(normalizedItem.id)}`);
-        const rawLatest =             res?.data && typeof res.data === 'object' && !Array.isArray(res.data) ? res.data : normalizedItem;
-        const latest =
-            normalizeSearchItem({
-                ...rawLatest,
-                id: normalizedItem.id,
-                type: normalizedItem.type,
-            }) || normalizedItem;
-        if (normalizedItem.type === 'task') {
-            openTaskModal(latest);
-            return;
-        }
-        if (normalizedItem.type === 'ledger') {
-            openLedgerDetailModal(latest);
-            return;
-        }
-        if (normalizedItem.type === 'note') {
-            openNoteViewModal(latest);
-            return;
-        }
-        if (normalizedItem.type === 'diary') {
-            openDiaryViewModal(latest);
-            return;
-        }
-        showToast('暂不支持打开这种搜索结果', 'warning');
+        const { data } = await api.get(`/items/${encodeURIComponent(item.id)}`);
+        DETAIL_OPENERS[item.type](data);
     } catch (error) {
         showToast(`加载详情失败：${errorMessage(error)}`, 'error');
     }
@@ -469,7 +367,7 @@ async function doSearch({ resetPage = false, force = false } = {}) {
     if (resetPage) _page = 1;
     const q = _query.trim();
     if (!q && !_preset) {
-        _searchVersion += 1;
+        _searchGate.invalidate();
         _query = '';
         _results = [];
         _total = 0;
@@ -480,41 +378,39 @@ async function doSearch({ resetPage = false, force = false } = {}) {
         renderPage();
         return;
     }
-    const root = _container;
-    if (!root) return;
-    const requestedPage = Math.max(1, nonNegativeInteger(_page));
+    if (!_container) return;
+    const requestedPage = _page;
     const signature     = searchSignature(q, requestedPage);
     if (!force && signature === _lastSearchSignature && (_loading || _hasSearched)) return;
 
-    const version = ++_searchVersion;
+    const isCurrent = _searchGate.begin();
     _query = q;
-    _page = requestedPage;
     _lastSearchSignature = signature;
     _loading = true;
     renderPage();
     try {
-        let response = normalizeSearchResponse((await api.get('/search', searchParams(q, requestedPage)))?.data);
-        if (_container !== root || version !== _searchVersion) return;
+        let { data } = await api.get('/search', searchParams(q, requestedPage));
+        if (!isCurrent()) return;
 
-        const lastPage = Math.max(1, Math.ceil(response.total / PAGE_SIZE));
+        const lastPage = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
         if (requestedPage > lastPage) {
             _page = lastPage;
-            response = normalizeSearchResponse((await api.get('/search', searchParams(q, lastPage)))?.data);
-            if (_container !== root || version !== _searchVersion) return;
+            ({ data } = await api.get('/search', searchParams(q, lastPage)));
+            if (!isCurrent()) return;
             _lastSearchSignature = searchSignature(q, lastPage);
         }
-        _results = response.items;
-        _total = response.total;
+        _results = data.items;
+        _total = data.total;
         _hasSearched = true;
     } catch (error) {
-        if (_container !== root || version !== _searchVersion) return;
+        if (!isCurrent()) return;
         _results = [];
         _total = 0;
         _hasSearched = true;
         _lastSearchSignature = '';
         showToast(`搜索失败：${errorMessage(error)}`, 'error');
     } finally {
-        if (_container === root && version === _searchVersion) {
+        if (isCurrent()) {
             _loading = false;
             renderPage();
         }
@@ -555,8 +451,7 @@ function attachListeners() {
 
     root.querySelectorAll('.search-tab[data-type]').forEach((button) => {
         button.onclick = async () => {
-            const requestedType = textValue(button.dataset.type).trim();
-            const nextType      = ITEM_TYPES.has(requestedType) ? requestedType : '';
+            const nextType = button.dataset.type;
             if (nextType === _activeType && !_activeCategory) return;
             _activeType = nextType;
             _preset = '';
@@ -570,11 +465,7 @@ function attachListeners() {
 
     root.querySelectorAll('.search-chip[data-category]').forEach((button) => {
         button.onclick = async () => {
-            const category = textValue(button.dataset.category).trim();
-            const requestedField = textValue(button.dataset.categoryField).trim();
-            const field = CATEGORY_FIELDS.has(requestedField) ? requestedField : 'category';
-            const requestedHint = textValue(button.dataset.categoryType).trim();
-            const typeHint = ITEM_TYPES.has(requestedHint) ? requestedHint : '';
+            const { category, categoryField: field, categoryType: typeHint } = button.dataset;
             const isSame = _activeCategory === category && _activeCategoryField === field;
             _activeCategory = isSame ? '' : category;
             _activeCategoryField = isSame ? 'category' : field;
@@ -586,10 +477,9 @@ function attachListeners() {
 
     root.querySelectorAll('.search-suggestion[data-suggest-query]').forEach((button) => {
         button.onclick = async () => {
-            _query = textValue(button.dataset.suggestQuery).trim();
-            _preset = PRESET_LABELS[button.dataset.suggestPreset] ? button.dataset.suggestPreset : '';
-            const requestedType = textValue(button.dataset.suggestType).trim();
-            _activeType = ITEM_TYPES.has(requestedType) ? requestedType : '';
+            _query = button.dataset.suggestQuery;
+            _preset = button.dataset.suggestPreset;
+            _activeType = button.dataset.suggestType;
             _activeCategory = '';
             _activeCategoryField = 'category';
             _activeCategoryTypeHint = '';
@@ -599,8 +489,7 @@ function attachListeners() {
 
     root.querySelectorAll('[data-open-result]').forEach((card) => {
         card.onclick = async () => {
-            const id   = textValue(card.dataset.openResult);
-            const item = _results.find((entry) => entry.id === id);
+            const item = _results.find((entry) => entry.id === card.dataset.openResult);
             if (item) await openResultDetail(item);
         };
     });
@@ -608,7 +497,7 @@ function attachListeners() {
 
 // 放弃在途查询并清掉结果，搜索词保留给下一次渲染。
 function resetResults() {
-    _searchVersion += 1;
+    _searchGate.invalidate();
     _unsubscribeDataChanges?.();
     _unsubscribeDataChanges = null;
     _container = null;
@@ -642,7 +531,6 @@ export function destroy() {
 }
 
 export function onRouteEnter(params) {
-    const q = params && typeof params.get === 'function' ? params.get('q') : '';
-    _query = textValue(q).trim();
+    _query = (params.get('q') ?? '').trim();
     _preset = '';
 }

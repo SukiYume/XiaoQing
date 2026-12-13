@@ -22,13 +22,7 @@ let currentInstance = null;
  * 此函数只建立显式信任边界，不会替调用方清洗任意外部 HTML。
  */
 export function safeHtml(value) {
-    if (typeof value !== 'string') {
-        throw new TypeError('safeHtml requires a string');
-    }
-    return Object.freeze({
-        [SAFE_HTML_VALUE]: true,
-        value,
-    });
+    return Object.freeze({ [SAFE_HTML_VALUE]: true, value });
 }
 
 function appendModalContent(parent, value, label) {
@@ -36,7 +30,7 @@ function appendModalContent(parent, value, label) {
         parent.appendChild(value);
         return;
     }
-    if (!value || value[SAFE_HTML_VALUE] !== true || typeof value.value !== 'string') {
+    if (!value || value[SAFE_HTML_VALUE] !== true) {
         throw new TypeError(`${label} must be a DOM Node or safeHtml(...) value`);
     }
 
@@ -56,7 +50,7 @@ function handleModalKeydown(event) {
     if (event.key !== 'Tab') return;
 
     const content   = document.getElementById('modal-content');
-    const focusable = [...(content?.querySelectorAll(FOCUSABLE_SELECTOR) ?? [])];
+    const focusable = [...content.querySelectorAll(FOCUSABLE_SELECTOR)];
     if (!focusable.length) {
         event.preventDefault();
         return;
@@ -78,26 +72,18 @@ function handleModalKeydown(event) {
 }
 
 export function showModal(title, contentValue, options = {}) {
-    if (options == null) options = {};
-    if (typeof options !== 'object' || Array.isArray(options)) {
-        throw new TypeError('modal options must be an object');
-    }
-    if (options.onClose != null && typeof options.onClose !== 'function') {
-        throw new TypeError('modal onClose must be a function');
-    }
     if (modalOpen) {
         throw new Error('已有模态框打开，请先关闭后再打开新模态框');
     }
 
     const overlay = document.getElementById('modal-overlay');
     const content = document.getElementById('modal-content');
-    if (!overlay || !content) throw new Error('模态框挂载节点缺失');
 
     const header = document.createElement('div');
     header.className = 'modal-header';
     const titleElement = document.createElement('h3');
     titleElement.id = 'modal-title';
-    titleElement.textContent = String(title ?? '');
+    titleElement.textContent = title;
     const closeButton = document.createElement('button');
     closeButton.type = 'button';
     closeButton.className = 'btn btn-icon modal-close';
@@ -175,35 +161,19 @@ export function closeModal(expectedInstance = null) {
     currentInstance = null;
     document.removeEventListener('keydown', handleModalKeydown);
     document.body.classList.remove('modal-open');
-    if (overlay) {
-        overlay.style.display = 'none';
-        overlay.onclick = null;
-        overlay.onpointerdown = null;
-        overlay.onpointerup = null;
-        overlay.onpointercancel = null;
-        overlay.removeAttribute('aria-labelledby');
-    }
-    content?.replaceChildren();
+    overlay.style.display = 'none';
+    overlay.onclick = null;
+    overlay.onpointerdown = null;
+    overlay.onpointerup = null;
+    overlay.onpointercancel = null;
+    overlay.removeAttribute('aria-labelledby');
+    content.replaceChildren();
 
-    if (focusTarget?.isConnected && typeof focusTarget.focus === 'function') {
-        focusTarget.focus();
-    }
-    if (!onClose) return;
-    try {
-        const result = onClose();
-        result?.catch?.((cause) => {
-            console.error('Pendo Web 模态框关闭回调失败:', cause);
-        });
-    } catch (cause) {
-        console.error('Pendo Web 模态框关闭回调失败:', cause);
-    }
+    if (focusTarget?.isConnected) focusTarget.focus();
+    onClose?.();
 }
 
 export function showConfirmModal(options = {}) {
-    if (options == null) options = {};
-    if (typeof options !== 'object' || Array.isArray(options)) {
-        throw new TypeError('confirm modal options must be an object');
-    }
     const {
         title = '确认操作',
         message = '确定要继续吗？',

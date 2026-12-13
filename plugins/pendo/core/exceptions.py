@@ -39,7 +39,6 @@ class AmbiguousIdentifierException(PendoException):
             f"Ambiguous identifier {reference}: {matched_ids}",
             f"⚠️ 短标识 {reference} 匹配到多个条目，请使用完整 ID{suffix}",
         )
-        self.matched_ids = matched_ids
 
 
 class ItemVersionConflictException(PendoException):

@@ -23,16 +23,14 @@ from ..models.item import ItemType, LedgerItem
 from ..utils.currency import currency_code, currency_label, group_by_currency
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import validation_details
-from ..utils.formatters import ItemFormatter, paginate
+from ..utils.formatters import TRANSACTION_TYPE_LABELS, ItemFormatter
 from ..utils.identifiers import public_id
 from ..utils.time_utils import TimezoneHelper, _parse_time_range_core, get_user_local_wall_time
 from ..utils.validators import (
-    LEDGER_TRANSACTION_TYPES,
     MAX_LEDGER_ACCOUNT_CHARS,
     MAX_LEDGER_MERCHANT_CHARS,
     MAX_TITLE_CHARS,
     ledger_amount_to_cents,
-    ledger_cents_to_amount,
     normalize_ledger_fields,
     parse_ledger_transaction_type,
     parse_page,
@@ -93,8 +91,7 @@ _CATEGORY_ICONS: Final = {
     str(category["name"]): str(category["icon"])
     for category in LEDGER_EXPENSE_CATEGORIES + LEDGER_INCOME_CATEGORIES
 }
-_TRANSACTION_TYPE_LABELS: Final = {"income": "收入", "expense": "支出", "transfer": "转账"}
-_TRANSACTION_TYPE_ICONS : Final = {"income": "💰", "expense": "💸", "transfer": "🔁"}
+_TRANSACTION_TYPE_ICONS: Final = {"income": "💰", "expense": "💸", "transfer": "🔁"}
 # 交互记账里表示“用默认值/跳过这一步”的输入。
 _SKIP_WORDS: Final = frozenset({"0", "跳过", "默认"})
 _SKIP_MERCHANT_WORDS: Final = _SKIP_WORDS | {"无", "-"}
@@ -149,17 +146,6 @@ _EDIT_LEDGER_LABELS: Final = {
     "remark"              : "备注",
     "currency"            : "币种",
 }
-_SESSION_REQUIRED_FIELDS: Final = {
-    "amount"          : frozenset(),
-    "description"     : frozenset({"amount"}),
-    "transaction_type": frozenset({"amount", "title"}),
-    "account"         : frozenset({"amount", "title", "transaction_type"}),
-    "counter_account" : frozenset({"amount", "title", "transaction_type", "account_name"}),
-    "category"        : frozenset({"amount", "title", "transaction_type", "account_name"}),
-    "merchant"        : frozenset(
-        {"amount", "title", "transaction_type", "account_name", "ledger_category"}
-    ),
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,7 +181,7 @@ def _get_category_icon(name: str) -> str:
 
 
 def _transaction_type_label(transaction_type: str) -> str:
-    return _TRANSACTION_TYPE_LABELS.get(transaction_type, "支出")
+    return TRANSACTION_TYPE_LABELS.get(transaction_type, "支出")
 
 
 def _transaction_type_icon(transaction_type: str) -> str:
@@ -292,12 +278,6 @@ def _tokenize_outside_quotes(text: str) -> tuple[list[tuple[str, bool]], dict[st
     return [token for token in tokens if token[0]], fields
 
 
-def _parse_positive_amount(value: str) -> tuple[float, int]:
-    """把用户金额一次规范为展示用元值和计算用整数分。"""
-    cents = ledger_amount_to_cents(value)
-    return ledger_cents_to_amount(cents), cents
-
-
 def _format_cents(cents: int) -> str:
     return f"{cents / 100:.2f}"
 
@@ -312,27 +292,6 @@ def _transaction_sign(transaction_type: str) -> str:
     if transaction_type == "transfer":
         return "↔ "
     return "-"
-
-
-def _valid_session_state(step: str, data: dict[str, Any]) -> bool:
-    """验证交互步骤的前置字段，防止损坏会话跳步或触发 KeyError。"""
-    required = _SESSION_REQUIRED_FIELDS.get(step)
-    if required is None or any(key not in data for key in required):
-        return False
-
-    transaction_type = data.get("transaction_type")
-    if (
-        step in {"account", "counter_account", "category", "merchant"}
-        and transaction_type not in LEDGER_TRANSACTION_TYPES
-    ):
-        return False
-    if step == "counter_account" and transaction_type != "transfer":
-        return False
-    if step == "category" and transaction_type == "transfer":
-        return False
-    if step == "merchant" and transaction_type == "transfer":
-        return bool(data.get("counter_account_name"))
-    return True
 
 
 class LedgerHandler(DbOpsMixin):
@@ -474,19 +433,11 @@ class LedgerHandler(DbOpsMixin):
         self, user_id: str, text: str, session: Session, context: PluginContextProtocol
     ) -> CommandMessage:
         """处理记账会话的每一步"""
-        raw_step = session.get("step")
-        raw_data = session.get("data")
-        data     = dict(raw_data) if isinstance(raw_data, dict) else {}
-        if (
-            not isinstance(raw_data, dict)
-            or not isinstance(raw_step, str)
-            or not _valid_session_state(raw_step, data)
-        ):
-            await context.end_session()
-            return {"status": "error", "message": "❌ 记账会话状态损坏，请重新开始"}
-
+        step = session.get("step")
+        # 复制一份：保存失败时会话里的草稿保持原样。
+        data = dict(session.get("data"))
         text = text.strip()
-        if raw_step == "merchant":
+        if step == "merchant":
             return await self._step_merchant(user_id, text, data, context, session.group_id)
         steps = {
             "transaction_type": self._step_transaction_type,
@@ -496,7 +447,7 @@ class LedgerHandler(DbOpsMixin):
             "category"        : self._step_category,
             "description"     : self._step_description,
         }
-        return steps[raw_step](text, data, session)
+        return steps[step](text, data, session)
 
     def _step_transaction_type(
         self, text: str, data: dict[str, Any], session: Session
@@ -560,12 +511,10 @@ class LedgerHandler(DbOpsMixin):
     def _step_amount(self, text: str, data: dict[str, Any], session: Session) -> CommandMessage:
         """步骤1: 输入金额"""
         try:
-            amount, amount_cents = _parse_positive_amount(text)
+            data["amount_cents"] = ledger_amount_to_cents(text)
         except (ArithmeticError, ValueError):
             return {"status": "info", "message": "❌ 请输入大于0的有效金额："}
 
-        data["amount"]       = amount
-        data["amount_cents"] = amount_cents
         session.set("data", data)
         session.set("step", "description")
         return {"status": "success", "message": '📝 请输入描述（简要说明，如"午饭"）：'}
@@ -714,7 +663,6 @@ class LedgerHandler(DbOpsMixin):
             "owner_id"            : user_id,
             "title"               : data.get("title", ""),
             "content"             : data.get("remark", ""),
-            "amount"              : data.get("amount"),
             "amount_cents"        : data.get("amount_cents"),
             "currency"            : data.get("currency"),
             "transaction_type"    : data.get("transaction_type"),
@@ -736,7 +684,6 @@ class LedgerHandler(DbOpsMixin):
         item = LedgerItem(**normalized)
         item_id = await self._db_create_with_log(item, owner_id=user_id, action="create_ledger")
 
-        amount           = normalized["amount"]
         transaction_type = normalized["transaction_type"]
         cat_icon         = _get_category_icon(normalized["ledger_category"])
         account_line     = f"🏦 账户：{normalized['account_name']}"
@@ -746,7 +693,7 @@ class LedgerHandler(DbOpsMixin):
 
         message = (
             f"✅ 记账成功！\n\n"
-            f"{_transaction_type_icon(transaction_type)} {_transaction_type_label(transaction_type)} {currency_label(normalized['currency'])}{amount:.2f}\n"
+            f"{_transaction_type_icon(transaction_type)} {_transaction_type_label(transaction_type)} {currency_label(normalized['currency'])}{normalized['amount']:.2f}\n"
             f"{cat_icon} 分类：{normalized['ledger_category']}\n"
             f"{account_line}\n"
             f"📝 摘要：{normalized.get('title', '')}\n"
@@ -791,7 +738,7 @@ class LedgerHandler(DbOpsMixin):
 
         raw_type         = fields.get("type")
         transaction_type = (
-            parse_ledger_transaction_type(raw_type or "") if raw_type is not None else "expense"
+            parse_ledger_transaction_type(raw_type) if raw_type is not None else "expense"
         )
         if transaction_type is None:
             return {}, f"❌ 无效交易类型: {raw_type or '(空)'}"
@@ -816,7 +763,7 @@ class LedgerHandler(DbOpsMixin):
             return {}, "❌ 请提供金额"
 
         try:
-            amount, amount_cents = _parse_positive_amount(remaining_tokens[0])
+            amount_cents = ledger_amount_to_cents(remaining_tokens[0])
         except (ArithmeticError, ValueError):
             return {}, f"❌ 无法识别金额: {remaining_tokens[0]}"
 
@@ -825,7 +772,6 @@ class LedgerHandler(DbOpsMixin):
             return {}, "❌ 请提供账目描述"
 
         data = {
-            "amount"              : amount,
             "amount_cents"        : amount_cents,
             "transaction_type"    : transaction_type,
             "ledger_category"     : fields.get("cat") or fields.get("category"),
@@ -849,7 +795,7 @@ class LedgerHandler(DbOpsMixin):
             raise ValueError("金额筛选值不能为空")
         if ".." not in value:
             try:
-                return _parse_positive_amount(value)[1], None
+                return ledger_amount_to_cents(value), None
             except (ArithmeticError, ValueError) as exc:
                 raise ValueError(f"无效金额: {value}") from exc
 
@@ -857,8 +803,8 @@ class LedgerHandler(DbOpsMixin):
         if not lower_text or not upper_text:
             raise ValueError(f"无效金额范围: {value}")
         try:
-            lower = _parse_positive_amount(lower_text)[1]
-            upper = _parse_positive_amount(upper_text)[1]
+            lower = ledger_amount_to_cents(lower_text)
+            upper = ledger_amount_to_cents(upper_text)
         except (ArithmeticError, ValueError) as exc:
             raise ValueError(f"无效金额范围: {value}") from exc
         if lower > upper:
@@ -868,7 +814,7 @@ class LedgerHandler(DbOpsMixin):
     @classmethod
     def _parse_list_filters(cls, filter_str: str) -> LedgerListFilters:
         """解析列表参数；字段值支持中英文引号包裹空格。"""
-        residual, fields = _extract_field_args((filter_str or "").strip())
+        residual, fields = _extract_field_args(filter_str.strip())
         unknown_fields = sorted(fields.keys() - _LIST_LEDGER_FIELDS)
         if unknown_fields:
             raise ValueError(f"不支持的筛选字段: {', '.join(unknown_fields)}")
@@ -883,9 +829,7 @@ class LedgerHandler(DbOpsMixin):
         range_text = " ".join(token for token in tokens if token.lower() not in {"all", "ex"})
 
         raw_type         = fields.get("type")
-        transaction_type = (
-            parse_ledger_transaction_type(raw_type or "") if raw_type is not None else None
-        )
+        transaction_type = parse_ledger_transaction_type(raw_type) if raw_type is not None else None
         if raw_type is not None and transaction_type is None:
             raise ValueError(f"无效交易类型: {raw_type}")
 
@@ -966,8 +910,6 @@ class LedgerHandler(DbOpsMixin):
 
     @staticmethod
     def _summarize_items(items: list[LedgerItem]) -> LedgerTotals:
-        if len(group_by_currency(items)) > 1:
-            raise ValueError("账目汇总要求单一币种，请先按币种分组")
         totals = LedgerTotals()
         for item in items:
             category = item.ledger_category or "其他"
@@ -1077,10 +1019,14 @@ class LedgerHandler(DbOpsMixin):
             ),
             reverse=True,
         )
-        display_raw, page_info, has_more = paginate(
-            items, filters.page, PendoConfig.LIST_PAGE_SIZE, filters.show_all
-        )
-        display_items = cast(list[LedgerItem], display_raw)
+        page_size = PendoConfig.LIST_PAGE_SIZE
+        end       = filters.page * page_size
+        if filters.show_all:
+            display_items, page_info, has_more = items, " (全部显示)", False
+        else:
+            display_items = items[end - page_size : end]
+            page_info     = f" (第{filters.page}页)" if filters.page > 1 else ""
+            has_more      = len(items) > end
         if not display_items and filters.page > 1:
             return {"status": "error", "message": f"❌ 第 {filters.page} 页没有账目"}
 
@@ -1138,11 +1084,12 @@ class LedgerHandler(DbOpsMixin):
             raise MissingRequiredFieldException("id")
 
         item_id = item_id.strip()
-        if error := self._single_token_error(
-            item_id, "❌ 账目详情只接受一个ID\n例如: /pendo ledger view abc12345"
-        ):
-            return error
-        item = await self._typed_item(item_id, user_id, LedgerItem)
+        item    = await self._typed_item(
+            item_id,
+            user_id,
+            LedgerItem,
+            one_id_message="❌ 账目详情只接受一个ID\n例如: /pendo ledger view abc12345",
+        )
         if isinstance(item, dict):
             return item
         display_timezone = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
@@ -1309,11 +1256,12 @@ class LedgerHandler(DbOpsMixin):
             raise MissingRequiredFieldException("id")
 
         item_id = item_id.strip()
-        if error := self._single_token_error(
-            item_id, "❌ 删除账目只接受一个ID\n例如: /pendo ledger delete abc12345"
-        ):
-            return error
-        item = await self._typed_item(item_id, user_id, LedgerItem)
+        item    = await self._typed_item(
+            item_id,
+            user_id,
+            LedgerItem,
+            one_id_message="❌ 删除账目只接受一个ID\n例如: /pendo ledger delete abc12345",
+        )
         if isinstance(item, dict):
             return item
 
@@ -1413,7 +1361,7 @@ class LedgerHandler(DbOpsMixin):
 
         委托 _parse_time_range_core 做实际计算，仅负责生成账目列表的人类可读标签。
         """
-        rs = (range_str or "").strip()
+        rs = range_str.strip()
         rl = rs.lower()
 
         # 生成标签

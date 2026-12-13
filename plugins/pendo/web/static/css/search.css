@@ -30,7 +30,7 @@
 .search-group-count { min-width: 28px; height: 28px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--line); color: var(--muted); font-size: 12px; font-weight: 800; }
 .search-card-list { display: flex; flex-direction: column; gap: 12px; }
 .search-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: start; width: 100%; appearance: none; text-align: left; color: inherit; font: inherit; padding: 14px; cursor: pointer; transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease; }
-.search-card:hover { transform: translateY(-1px); border-color: var(--line); }
+.search-card:hover { transform: translateY(-1px); }
 .search-type-event { --search-type-color: var(--color-events); }
 .search-type-task { --search-type-color: var(--color-tasks); }
 .search-type-ledger { --search-type-color: var(--color-ledger); }

@@ -1,6 +1,6 @@
-/** Pendo Web 账目洞察面板的数据规范化和原生 SVG 图表。 */
+/** Pendo Web 账目洞察面板的原生 SVG 图表。 */
 
-import { arrayValue as asArray, formatAmount, formatMoneyCompact } from '../utils/format.js';
+import { evenIndexes, formatAmount, formatMoneyCompact } from '../utils/format.js';
 import { categoryColors } from '../utils/palette.js';
 import { escapeHtml } from '../utils/ui.js';
 
@@ -12,47 +12,13 @@ const FOCUS_COPY = Object.freeze({
 
 const CHART_PALETTE = Object.freeze(categoryColors('red'));
 
-function toFiniteNumber(value, fallback = 0) {
-    if (value == null || value === '') return fallback;
-    try {
-        const number = Number(value);
-        return Number.isFinite(number) ? number : fallback;
-    } catch {
-        return fallback;
-    }
-}
-
-function toNonNegativeNumber(value, fallback = 0) {
-    return Math.max(0, toFiniteNumber(value, fallback));
-}
-
-function toCount(value) {
-    return Math.max(0, Math.trunc(toFiniteNumber(value)));
-}
-
-function formatPercent(value, focusLabel, firstOccurrence = false) {
+function formatPercent(value, focusLabel, firstOccurrence) {
     // 首次发生由后端单独标记；比例 1 就是正常的 +100%。
     if (firstOccurrence) return `首次有${focusLabel}`;
     if (value == null) return '无对比';
-    const number = toFiniteNumber(value, null);
-    if (number == null) return '无对比';
 
-    const percent = Math.abs(number) * 100;
-    if (!Number.isFinite(percent)) return '无对比';
-    return `${number >= 0 ? '+' : '-'}${percent.toFixed(percent >= 10 ? 0 : 1)}%`;
-}
-
-function pickEvenAxisIndexes(length, maxLabels) {
-    const safeLength = Math.max(0, Math.trunc(toFiniteNumber(length)));
-    const labelCount = Math.min(safeLength, Math.max(0, Math.trunc(toFiniteNumber(maxLabels))));
-    if (labelCount === 0) return [];
-    if (labelCount === 1) return [0];
-    if (labelCount === safeLength) {
-        return Array.from({ length: safeLength }, (_, index) => index);
-    }
-
-    // 按整段比例取样，始终保留首尾标签。旧的向上取整步长会漏掉末尾。
-    return Array.from({ length: labelCount }, (_, index) => Math.round((index * (safeLength - 1)) / (labelCount - 1)));
+    const percent = Math.abs(value) * 100;
+    return `${value >= 0 ? '+' : '-'}${percent.toFixed(percent >= 10 ? 0 : 1)}%`;
 }
 
 function formatAxisLabel(key) {
@@ -60,32 +26,6 @@ function formatAxisLabel(key) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
     const [, month, day] = text.split('-');
     return `${Number(month)}/${Number(day)}`;
-}
-
-function normalizeCategories(value) {
-    return asArray(value)
-        .map((item) => ({
-            category: String(item?.category ?? '').trim() || '未分类',
-            total: toNonNegativeNumber(item?.total),
-            count: toCount(item?.count),
-        }))
-        .filter((item) => item.total > 0);
-}
-
-function normalizeCandle(item, index) {
-    const open  = toNonNegativeNumber(item?.open);
-    const close = toNonNegativeNumber(item?.close);
-    const high  = Math.max(toNonNegativeNumber(item?.high, Math.max(open, close)), open, close);
-    const low   = Math.min(toNonNegativeNumber(item?.low, Math.min(open, close)), open, close);
-    const key   = String(item?.key ?? '').trim() || `candle-${index}`;
-    return {
-        key,
-        label: String(item?.label ?? '').trim() || formatAxisLabel(key),
-        open,
-        close,
-        high,
-        low,
-    };
 }
 
 function renderMoneyAxis(ticks, left, currency) {
@@ -147,7 +87,7 @@ function buildTrendSvg(points, currency) {
         )
         .join('');
 
-    const labelIndexes = new Set(pickEvenAxisIndexes(coords.length, 5));
+    const labelIndexes = new Set(evenIndexes(coords.length, 5));
     const labels       = coords
         .map((point, index) => {
             if (!labelIndexes.has(index)) return '';
@@ -224,7 +164,7 @@ function buildRingSvg(categories, total, centerLabel, currency) {
     }
 
     const segmentTotal = segments.reduce((sum, item) => sum + item.total, 0);
-    const displayTotal = Math.max(toNonNegativeNumber(total), segmentTotal);
+    const displayTotal = Math.max(total, segmentTotal);
     let startAngle     = 0;
     const arcs         = segments
         .map((item, index) => {
@@ -269,14 +209,14 @@ function buildRingSvg(categories, total, centerLabel, currency) {
 }
 
 function buildHotspots(categories, total, currency) {
-    const denominator = Math.max(toNonNegativeNumber(total), ...categories.map((item) => item.total));
+    const denominator = Math.max(total, ...categories.map((item) => item.total));
     return `
         <div class="ledger-hotspot-list">
             ${categories
                 .slice(0, 5)
                 .map((item, index) => {
-                    const share = denominator ? Math.min((item.total / denominator) * 100, 100) : 0;
-                    const barWidth = share > 0 ? Math.max(share, 8) : 0;
+                    const share    = Math.min((item.total / denominator) * 100, 100);
+                    const barWidth = Math.max(share, 8);
                     return `
                         <div class="ledger-hotspot-row">
                             <div class="ledger-hotspot-row-head">
@@ -294,7 +234,7 @@ function buildHotspots(categories, total, currency) {
         </div>`;
 }
 
-function buildCandleSvg(candles, rangeKeys, currency) {
+function buildCandleSvg(candles, domainKeys, currency) {
     const width       = 500;
     const height      = 200;
     const pad         = { top: 18, right: 18, bottom: 28, left: 48 };
@@ -304,15 +244,7 @@ function buildCandleSvg(candles, rangeKeys, currency) {
     const minValue    = Math.min(...candles.map((item) => item.low), 0);
     const spread      = Math.max(maxValue - minValue, 1);
 
-    // 时间线包含零支出日期。追加意外缺失的蜡烛键，避免坐标落到视图之外。
-    const domainKeys = [
-        ...new Set([
-            ...asArray(rangeKeys)
-                .map((key) => String(key ?? '').trim())
-                .filter(Boolean),
-            ...candles.map((item) => item.key),
-        ]),
-    ];
+    // 横轴包含零支出的日期，蜡烛按键落在对应位置。
     const domainIndex = new Map(domainKeys.map((key, index) => [key, index]));
     const domainStep = domainKeys.length > 1 ? innerWidth / (domainKeys.length - 1) : innerWidth;
     const xForDomainIndex = (index) =>
@@ -349,7 +281,7 @@ function buildCandleSvg(candles, rangeKeys, currency) {
         })
         .join('');
 
-    const labelIndexes = new Set(pickEvenAxisIndexes(domainKeys.length, 5));
+    const labelIndexes = new Set(evenIndexes(domainKeys.length, 5));
     const labels       = domainKeys
         .map((key, index) => {
             if (!labelIndexes.has(index)) return '';
@@ -368,40 +300,25 @@ function buildCandleSvg(candles, rangeKeys, currency) {
 }
 
 export function renderLedgerInsightsPanel(data) {
-    const payload  = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
-    const currency = payload.currency || 'CNY';
-    const summary  =         payload.summary && typeof payload.summary === 'object' && !Array.isArray(payload.summary)
-            ? payload.summary
-            : {};
-    const focusTransactionType = ['income', 'expense', 'transfer'].includes(summary.focus_transaction_type)
-        ? summary.focus_transaction_type
-        : 'expense';
+    const {
+        currency          = 'CNY',
+        summary           = {},
+        expense_timeline  : timeline = [],
+        expense_categories: allCategories = [],
+        expense_candles   : candles = [],
+    } = data ?? {};
+    const { focus_transaction_type: focusTransactionType = 'expense', first_occurrence: firstOccurrence } = summary;
     const { label: focusLabel, verb: focusVerb } = FOCUS_COPY[focusTransactionType];
     const bucketLabel = summary.bucket_mode === 'month' ? '按月' : '按日';
 
-    // 在单一入口完成类型收敛，后续 SVG 几何只处理可信的有限数值。
-    const timeline = asArray(payload.expense_timeline).map((point, index) => {
-        const key = String(point?.key ?? '').trim() || `point-${index}`;
-        return {
-            key,
-            label: String(point?.label ?? '').trim() || formatAxisLabel(key),
-            total: toNonNegativeNumber(point?.total),
-            count: toCount(point?.count),
-        };
-    });
-    const categories       = normalizeCategories(payload.expense_categories);
-    const explicitHotspots = normalizeCategories(payload.expense_hotspots);
-    const hotspots         = explicitHotspots.length ? explicitHotspots : categories.slice(0, 5);
-    const candles          = asArray(payload.expense_candles).map(normalizeCandle);
-
-    const focusTotal = toNonNegativeNumber(summary.focus_total);
-    const averageFocusAmount = toNonNegativeNumber(summary.average_focus_amount);
-    const peakLabel = String(summary.peak_bucket_label ?? '').trim() || '暂无峰值';
-    const peakTotal = toNonNegativeNumber(summary.peak_bucket_total);
-    const deltaValue = summary.delta_vs_previous == null ? null : toFiniteNumber(summary.delta_vs_previous, null);
-    const firstOccurrence = summary.first_occurrence === true;
-    const deltaText = formatPercent(deltaValue, focusLabel, firstOccurrence);
-    const deltaLabel = String(summary.delta_label ?? '').trim() || '较上一周期';
+    const categories = allCategories
+        .filter((item) => item.total > 0)
+        .map((item) => ({ ...item, category: item.category || '未分类' }));
+    const focusTotal = summary.focus_total ?? 0;
+    const peakLabel  = summary.peak_bucket_label || '暂无峰值';
+    const deltaValue = summary.delta_vs_previous ?? null;
+    const deltaText  = formatPercent(deltaValue, focusLabel, firstOccurrence);
+    const deltaLabel = summary.delta_label || '较上一周期';
     const deltaClass = firstOccurrence ? 'is-up' : deltaValue == null ? '' : deltaValue >= 0 ? 'is-up' : 'is-down';
 
     const trendCard = timeline.some((point) => point.total > 0)
@@ -421,12 +338,12 @@ export function renderLedgerInsightsPanel(data) {
                     </div>
                     <div class="ledger-pulse-metric">
                         <span class="ledger-pulse-label">单笔均值</span>
-                        <strong>${escapeHtml(formatAmount(averageFocusAmount, currency))}</strong>
+                        <strong>${escapeHtml(formatAmount(summary.average_focus_amount ?? 0, currency))}</strong>
                     </div>
                     <div class="ledger-pulse-metric">
                         <span class="ledger-pulse-label">峰值时段</span>
                         <strong>${escapeHtml(peakLabel)}</strong>
-                        <small>${escapeHtml(formatMoneyCompact(peakTotal, currency))}</small>
+                        <small>${escapeHtml(formatMoneyCompact(summary.peak_bucket_total ?? 0, currency))}</small>
                     </div>
                     <div class="ledger-pulse-metric">
                         <span class="ledger-pulse-label">${escapeHtml(deltaLabel)}</span>
@@ -458,7 +375,7 @@ export function renderLedgerInsightsPanel(data) {
               `有${focusLabel}数据后，这里会显示分类占比。`,
           );
 
-    const hotspotCard = hotspots.length
+    const hotspotCard = categories.length
         ? `
             <section class="ledger-insight-card ledger-insight-card-hotspot">
                 <div class="ledger-insight-card-head">
@@ -467,7 +384,7 @@ export function renderLedgerInsightsPanel(data) {
                         <p>本期${focusLabel}最高的类别排行</p>
                     </div>
                 </div>
-                ${buildHotspots(hotspots, focusTotal, currency)}
+                ${buildHotspots(categories, focusTotal, currency)}
             </section>`
         : renderEmptyCard(
               `${focusLabel}热点`,
@@ -484,11 +401,7 @@ export function renderLedgerInsightsPanel(data) {
                         <p>每个时段单笔${focusLabel}的开高低收</p>
                     </div>
                 </div>
-                ${buildCandleSvg(
-                    candles,
-                    timeline.map((item) => item.key),
-                    currency,
-                )}
+                ${buildCandleSvg(candles, timeline.map((item) => item.key), currency)}
             </section>`
         : renderEmptyCard(
               `${focusLabel} K 线`,

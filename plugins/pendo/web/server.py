@@ -6,12 +6,10 @@
 """
 
 import logging
-import math
 import mimetypes
 import threading
 import time
 from pathlib import Path
-from urllib.error import URLError
 from urllib.request import urlopen
 
 import uvicorn
@@ -26,7 +24,6 @@ from ..config import PendoConfig
 from ..core.exceptions import AmbiguousIdentifierException, PendoException
 from ..services.db import Database
 from .api import create_api_router
-from .deps import set_db
 
 log = logging.getLogger(__name__)
 
@@ -66,8 +63,7 @@ def create_app(db: Database) -> FastAPI:
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response
 
-    # 数据库依赖必须在挂载路由前绑定，路由处理期间只读取这一实例。
-    set_db(db)
+    app.state.db = db
 
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request, exc):
@@ -106,9 +102,8 @@ def create_app(db: Database) -> FastAPI:
 
     app.include_router(create_api_router(), prefix="/api")
 
-    # Mount static files (SPA fallback to index.html)
-    if STATIC_DIR.exists():
-        app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    # 单页应用：静态文件挂在根路径，目录请求回落到 index.html。
+    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
 
     return app
 
@@ -118,12 +113,11 @@ def _format_start_error(host: str, port: int, exc: BaseException) -> str:
     target = f"{host}:{port}"
     if isinstance(exc, OSError):
         winerror = getattr(exc, "winerror", None)
-        errno    = getattr(exc, "errno", None)
 
         if winerror == 10048:
             return f"无法绑定到 {target}，端口已被其他进程占用。"
 
-        if winerror == 10013 or errno == 13:
+        if winerror == 10013 or exc.errno == 13:
             return (
                 f"无法绑定到 {target}，系统拒绝了这次套接字绑定（WinError 10013）。"
                 "这通常与 Windows 保留端口、虚拟化网络组件或安全策略有关，"
@@ -152,24 +146,12 @@ def _run_server(server: uvicorn.Server, host: str, port: int) -> None:
         log.error(LogEvent("web.crashed", error=exc))
 
 
-def _validated_timeout(value: float, *, field_name: str) -> float:
-    if isinstance(value, bool):
-        raise TypeError(f"{field_name} must be a positive finite number")
-    try:
-        timeout = float(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise TypeError(f"{field_name} must be a positive finite number") from exc
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError(f"{field_name} must be a positive finite number")
-    return timeout
-
-
 def _request_thread_stop(
     server: uvicorn.Server, thread: threading.Thread, *, timeout: float
 ) -> bool:
     server.should_exit = True
     thread.join(timeout=timeout)
-    if thread.is_alive() and hasattr(server, "force_exit"):
+    if thread.is_alive():
         server.force_exit = True
         thread.join(timeout=min(1.0, timeout))
     return not thread.is_alive()
@@ -219,7 +201,7 @@ def start(db: Database) -> bool:
         # 短暂等待让端口绑定错误直接返回给命令；超时后必须先终止并回收线程，
         # 不能清空全局引用后让它在后台继续完成启动。
         for _ in range(20):
-            if getattr(server, "started", False):
+            if server.started:
                 log.info(LogEvent("web.started", host=host, port=port))
                 return True
             if not thread.is_alive():
@@ -244,16 +226,15 @@ def stop(timeout: float = 5.0) -> bool:
     """在超时内关闭本进程拥有的服务；停止成功时返回真。"""
     global _server, _thread, _last_error
 
-    normalized_timeout = _validated_timeout(timeout, field_name="timeout")
     with _STATE_LOCK:
         if _server is None or _thread is None or not _thread.is_alive():
             return False
 
-        if not _request_thread_stop(_server, _thread, timeout=normalized_timeout):
+        if not _request_thread_stop(_server, _thread, timeout=timeout):
             log.warning(
                 LogEvent(
                     "web.stop_timeout",
-                    timeout_s=round(normalized_timeout + min(1.0, normalized_timeout), 1),
+                    timeout_s=round(timeout + min(1.0, timeout), 1),
                 )
             )
             return False
@@ -275,7 +256,7 @@ def is_reachable() -> bool:
     try:
         with urlopen(get_url(), timeout=0.3) as response:
             return 200 <= int(response.status) < 500
-    except (OSError, URLError, TimeoutError):
+    except OSError:
         return False
 
 

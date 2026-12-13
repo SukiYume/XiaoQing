@@ -156,7 +156,7 @@ def reject_inserts(db: Any, table: str, message: str, *, action: str | None = No
 def seed_sent_reminder(db, item_id: str, remind_time: str) -> None:
     """领用并确认一次提醒，构造已发送的历史记录。"""
     token = db.claim_reminder(item_id, remind_time)
-    assert token and db.complete_reminder_claim(item_id, remind_time, token)
+    assert token and db.complete_reminder(item_id, remind_time, token)
 
 
 async def settle_pendo_deliveries(deliveries, context, delivered=True):

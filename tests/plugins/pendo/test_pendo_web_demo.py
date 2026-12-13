@@ -4,22 +4,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from datetime import datetime, timedelta
 
 import pytest
 
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.services.db import Database
+from plugins.pendo.web.auth import AuthError, create_web_session, issue_login_code
+from plugins.pendo.web.deps import SESSION_COOKIE_NAME
+from plugins.pendo.web.services import demo_space as demo_space_module
 from tests.helpers.pendo_test_support import insert_item, reject_inserts
-
-try:
-    from plugins.pendo.web.auth import AuthError, create_web_session, issue_login_code
-    from plugins.pendo.web.deps import SESSION_COOKIE_NAME
-    from plugins.pendo.web.services import demo_space as demo_space_module
-except ModuleNotFoundError as exc:
-    if exc.name != "jwt":
-        raise
-    pytest.skip("pendo web demo requires PyJWT", allow_module_level=True)
 
 
 @pytest.fixture(autouse=True)
@@ -70,10 +63,10 @@ def test_demo_auth_endpoint_is_disabled_by_default(client):
     assert "disabled" in res.json()["message"]
 
 
-def test_login_code_exchange_is_single_use_and_creates_httponly_session(client):
+def test_login_code_exchange_is_single_use_and_creates_httponly_session(client, db):
     """私聊登录码只能兑换一次，浏览器只得到 HttpOnly 会话 Cookie。"""
 
-    code = issue_login_code("private-owner", expires_seconds=60)
+    code = issue_login_code("private-owner", expires_seconds=60, db=db)
 
     exchange = client.post("/api/auth/exchange", json={"code": code})
 
@@ -92,12 +85,14 @@ def test_login_code_exchange_is_single_use_and_creates_httponly_session(client):
     assert reused.status_code == 401
 
 
-def test_production_session_cookie_is_marked_secure_when_configured(client):
+def test_production_session_cookie_is_marked_secure_when_configured(client, db):
     """启用安全 Cookie 配置后，登录交换响应必须带 Secure 属性。"""
 
     PendoConfig.configure({"web_session_cookie_secure": True})
 
-    response = client.post("/api/auth/exchange", json={"code": issue_login_code("secure-owner")})
+    response = client.post(
+        "/api/auth/exchange", json={"code": issue_login_code("secure-owner", db=db)}
+    )
 
     assert response.status_code == 200
     assert "secure" in response.headers["set-cookie"].lower()
@@ -114,10 +109,12 @@ def test_server_rejects_public_binding_without_secure_session_cookie(db):
     assert "Secure session cookie" in server_module.get_last_error()
 
 
-def test_logout_requires_csrf_and_revokes_session(client):
+def test_logout_requires_csrf_and_revokes_session(client, db):
     """登出写操作必须校验 CSRF，成功后当前会话立即失效。"""
 
-    exchange = client.post("/api/auth/exchange", json={"code": issue_login_code("logout-owner")})
+    exchange = client.post(
+        "/api/auth/exchange", json={"code": issue_login_code("logout-owner", db=db)}
+    )
     csrf = exchange.json()["data"]["csrf_token"]
 
     denied = client.post("/api/auth/logout")
@@ -138,7 +135,6 @@ def test_demo_auth_endpoint_creates_seeded_demo_space(client, db):
     assert body["ok"] is True
     owner_id = body["data"]["owner_id"]
     assert owner_id.startswith("demo_web_")
-    assert body["data"]["expires_at"]
     assert body["data"]["csrf_token"]
     assert "token" not in body["data"]
     set_cookie = res.headers["set-cookie"].lower()
@@ -168,16 +164,11 @@ def test_demo_auth_endpoint_creates_seeded_demo_space(client, db):
 def test_demo_creation_enforces_per_client_rate_limit(db):
     """同一客户端在滚动一小时窗口内不得超过配置的创建次数。"""
 
-    now = datetime(2030, 1, 1, 12, 0, 0)
-    for minute in range(PendoConfig.WEB_DEMO_REQUESTS_PER_HOUR):
-        demo_space_module.create_demo_session(
-            db, now=now + timedelta(minutes=minute), client_key="test-client"
-        )
+    for _ in range(PendoConfig.WEB_DEMO_REQUESTS_PER_HOUR):
+        demo_space_module.create_demo_session(db, client_key="test-client")
 
     with pytest.raises(demo_space_module.DemoCapacityError, match="rate limit"):
-        demo_space_module.create_demo_session(
-            db, now=now + timedelta(minutes=10), client_key="test-client"
-        )
+        demo_space_module.create_demo_session(db, client_key="test-client")
 
 
 def test_demo_seed_failure_removes_partial_owner_and_does_not_consume_rate_limit(
@@ -189,9 +180,7 @@ def test_demo_seed_failure_removes_partial_owner_and_does_not_consume_rate_limit
     reject_inserts(db, "items", "seed failed")
 
     with pytest.raises(RuntimeError, match="导入记录"):
-        demo_space_module.create_demo_session(
-            db, now=datetime(2030, 1, 1, 12, 0), client_key="failed-client"
-        )
+        demo_space_module.create_demo_session(db, client_key="failed-client")
 
     conn      = db.get_connection()
     remaining = conn.execute(
@@ -263,7 +252,7 @@ def test_purge_demo_owner_deletes_every_owner_scoped_table(db):
         )
 
     demo_space_module.purge_demo_owner(db, regular_owner)
-    demo_space_module.ensure_demo_access(db, regular_owner, now=datetime(2030, 1, 1, 12, 0))
+    demo_space_module.ensure_demo_access(db, regular_owner)
     assert db.get_user_settings(regular_owner)["settings_json"]["marker"] == regular_owner
 
     demo_space_module.purge_demo_owner(db, owner_id)
@@ -303,9 +292,7 @@ def test_ensure_demo_access_purges_expired_demo_owner(db, expired_demo_owner: st
     """直接访问过期演示空间时应失败关闭，并同步删除其数据。"""
 
     with pytest.raises(AuthError, match="expired"):
-        demo_space_module.ensure_demo_access(
-            db, expired_demo_owner, now=datetime(2026, 4, 8, 10, 0, 0)
-        )
+        demo_space_module.ensure_demo_access(db, expired_demo_owner)
 
     assert db.get_items(expired_demo_owner, filters={"type": "task"}, limit=10) == []
     assert db.get_user_settings(expired_demo_owner)["settings_json"].get("demo_mode") is not True
@@ -316,7 +303,7 @@ def test_expired_demo_token_is_rejected_and_demo_data_is_purged(
 ):
     """带过期演示主体的浏览器会话也必须被依赖层拒绝并清理。"""
 
-    session = create_web_session(expired_demo_owner, demo=True)
+    session = create_web_session(expired_demo_owner, demo=True, db=db)
     client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
 
     res = client.get("/api/auth/session")

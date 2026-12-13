@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any, Final
-
-from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 
 if TYPE_CHECKING:
     from ..services.db import Database
-
-log = logging.getLogger(__name__)
 
 
 DEFAULT_SETTINGS_JSON: Final[dict[str, bool]] = {
@@ -72,9 +67,6 @@ def normalize_settings_patch(patch: dict[str, Any]) -> dict[str, Any]:
 def parse_toggle_value(value: str) -> tuple[bool, bool | str]:
     """解析中英文开关文本，返回是否有效及对应结果。"""
     normalized = value.strip().lower()
-    if not normalized:
-        return False, "请指定 on 或 off"
-
     if normalized in _TRUTHY:
         return True, True
     if normalized in _FALSY:
@@ -103,12 +95,6 @@ def format_plugin_settings_message(settings: dict[str, Any]) -> str:
 
 
 def resolve_default_category(db: Database, user_id: str) -> str:
-    """优先返回用户设置的默认分类，读取失败时使用插件默认值。"""
-    try:
-        settings = db.get_user_settings(user_id)
-    except Exception as exc:
-        log.warning(LogEvent("settings.default_category_failed", error=exc))
-        return PendoConfig.DEFAULT_CATEGORY
-
-    category = str(settings.get("default_category") or "").strip()
+    """优先返回用户设置的默认分类，没有设置时使用插件默认值。"""
+    category = str(db.get_user_settings(user_id).get("default_category") or "").strip()
     return category or PendoConfig.DEFAULT_CATEGORY

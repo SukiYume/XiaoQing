@@ -39,9 +39,7 @@
 .transfer-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .transfer-btn.primary { background: var(--gold); color: var(--ink); }
 .transfer-btn.secondary { background: var(--raise); color: var(--text); border: 1px solid var(--line); }
-.transfer-btn.sm { height: 34px; padding: 0 14px; font-size: 12px; }
 .transfer-tab:focus-visible, .transfer-type-card:focus-visible, .transfer-pill:focus-visible, .transfer-field input:focus-visible, .transfer-btn:focus-visible { outline: 3px solid var(--gold-line); outline-offset: 2px; }
-.transfer-summary-card, .transfer-list-row { background: var(--raise); border: 1px solid var(--line); }
 .transfer-summary-card { padding: 16px; min-width: 0; }
 .transfer-summary-label { font-size: 12px; font-weight: 760; color: var(--muted); }
 .transfer-summary-value { margin-top: 10px; font-size: clamp(22px, 1.75vw, 28px); line-height: 1.08; overflow-wrap: anywhere; word-break: break-word; }

@@ -1,34 +1,35 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
-import { showModal, closeModal, showConfirmModal, safeHtml } from '../components/modal.js';
-import { buildFormHTML, getFormData, initFormInteractions } from '../components/form.js';
-import { captureFormDraft, reopenWithDraft } from '../components/form.js';
-import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
+import { confirmAndDelete } from '../components/confirm_delete.js';
+import { showModal, closeModal, safeHtml } from '../components/modal.js';
+import {
+    buildFormHTML,
+    captureFormDraft,
+    getFormData,
+    initFormInteractions,
+    reopenWithDraft,
+} from '../components/form.js';
+import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
+import { derivePresetRange } from '../utils/date_ranges.js';
 import {
     errorMessage,
-    isRecord,
-    pad2,
     isoDate,
+    isValidDateInput,
+    pad2,
     parseDate,
     trimmedTextValue as textValue,
 } from '../utils/format.js';
 import {
+    createInstantMemory,
     fetchUserTimeZone,
     todayInUserTimeZone,
     zonedDateKey,
     zonedDateParts,
-    zonedDateTimeToInput,
-    zonedInputToUtcIso,
 } from '../utils/timezone.js';
-import { createInstantMemory } from '../utils/timezone.js';
-import { escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { createLatestGate, emitDataChanged, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
 
-const TODAY              = () => parseDate(todayInUserTimeZone());
-const ISO_DATE_RE        = /^\d{4}-\d{2}-\d{2}$/;
-const TASK_STATUSES      = new Set(['open', 'done', 'cancelled']);
-const VIEW_MODES         = new Set(['list', 'board']);
-const PLAN_FILTER_VALUES = new Set(['', 'today', 'week', 'month', 'future', 'undated', 'custom']);
-const DEFAULT_FILTERS    = Object.freeze({
+const TODAY           = () => parseDate(todayInUserTimeZone());
+const DEFAULT_FILTERS = Object.freeze({
     search: '',
     plan: '',
     category: '',
@@ -42,6 +43,7 @@ const STATUS_META = {
     done: { label: '已完成', tone: 'var(--mint)', bg: 'var(--mint-soft)' },
     cancelled: { label: '已取消', tone: 'var(--faint)', bg: 'var(--sunken)' },
 };
+const STATUS_OPTIONS = Object.entries(STATUS_META).map(([value, { label }]) => ({ value, label }));
 
 const PRIORITY_INFO = {
     1: { label: '紧急', color: 'var(--red)' },
@@ -56,17 +58,7 @@ const priorityFlag = (priority) =>
 const TASK_FIELDS = [
     { name: 'title', label: '标题', type: 'text', required: true },
     { name: 'priority', label: '优先级', type: 'priority', value: 3 },
-    {
-        name: 'status',
-        label: '状态',
-        type: 'select',
-        options: [
-            { value: 'open', label: '未完成' },
-            { value: 'done', label: '已完成' },
-            { value: 'cancelled', label: '已取消' },
-        ],
-        selectThemeClass: 'pselect-theme-tasks',
-    },
+    { name: 'status', label: '状态', type: 'select', options: STATUS_OPTIONS, selectThemeClass: 'pselect-theme-tasks' },
     { name: 'plan_date', label: '计划日期', type: 'date' },
     { name: 'deadline_at', label: '截止时间', type: 'datetime' },
     { name: 'category', label: '分类', type: 'text', placeholder: '例如：工作、学习' },
@@ -81,247 +73,109 @@ const PLAN_FILTER_OPTIONS = [
     { value: 'undated', label: '未安排日期' },
     { value: 'custom', label: '自定义时间段' },
 ];
-const STATUS_FILTER_OPTIONS = [
-    { value: '', label: '全部状态' },
-    { value: 'open', label: '未完成' },
-    { value: 'done', label: '已完成' },
-    { value: 'cancelled', label: '已取消' },
-];
+const STATUS_FILTER_OPTIONS = [{ value: '', label: '全部状态' }, ...STATUS_OPTIONS];
+
+// 列表行上的动作对应的目标状态。
+const TASK_ACTION_STATUS = { done: 'done', resume: 'open', cancel: 'cancelled' };
 
 let _container              = null;
 let _unsubscribeDataChanges = null;
 let _viewMode               = 'list';
 let _loading                = false;
 let _loadError              = '';
-let _overview               = null;
+let _tasks                  = null;
 let _dragTaskId             = null;
 let _filters                = { ...DEFAULT_FILTERS };
-let _loadVersion            = 0;
+const _loadGate             = createLatestGate();
 const _pendingTaskIds       = new Set();
 
-// 数据与错误边界：接口损坏记录不能进入筛选、排序或动作路径。
-function idValue(value) {
-    return value === null || value === undefined ? '' : String(value).trim();
-}
-
-// 所有日期桶都按用户时区自然日计算，纯日期保持原有日期语义。
-function startOfDay(value) {
-    const day = parseDate(value);
-    if (!day) return null;
-    day.setHours(0, 0, 0, 0);
-    return day;
-}
-
-
-function firstDayOfWeek(value = TODAY()) {
-    const day = startOfDay(value) || startOfDay(TODAY());
-    day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
-    return day;
-}
-
-function lastDayOfWeek(value = TODAY()) {
-    const day = firstDayOfWeek(value);
-    day.setDate(day.getDate() + 6);
-    return day;
-}
-
-function firstDayOfMonth(value = TODAY()) {
-    const day = startOfDay(value) || startOfDay(TODAY());
-    return new Date(day.getFullYear(), day.getMonth(), 1);
-}
-
-function lastDayOfMonth(value = TODAY()) {
-    const day = startOfDay(value) || startOfDay(TODAY());
-    return new Date(day.getFullYear(), day.getMonth() + 1, 0);
-}
-
-function parseIsoDate(value) {
-    const text = textValue(value);
-    if (!ISO_DATE_RE.test(text)) return null;
-    const date = parseDate(text);
-    return date && isoDate(date) === text ? date : null;
-}
-
-function isIsoDate(value) {
-    return Boolean(parseIsoDate(value));
-}
+const isClosed = (task) => task.status !== 'open';
 
 function taskTextCategory(task) {
-    const category = String(task?.category || '').trim();
-    return category && category !== '未分类' ? category : '';
+    return task.category === '未分类' ? '' : task.category;
 }
 
+// 计划日期优先，没有时取用户时区的截止日。
 function taskPlanDateKey(task) {
-    const plan = String(task?.plan_date || '').trim();
-    if (isIsoDate(plan)) return plan;
-    return zonedDateKey(task?.deadline_at);
-}
-
-function taskPrimaryStatus(task) {
-    return task.status;
-}
-
-function taskStatusBucket(task) {
-    return ['done', 'cancelled'].includes(taskPrimaryStatus(task)) ? 'closed' : 'open';
+    return task.plan_date || zonedDateKey(task.deadline_at);
 }
 
 function formatPlanDate(value) {
-    const date = parseIsoDate(value);
-    if (!date) return '未安排日期';
-    return `${date.getMonth() + 1}/${date.getDate()}`;
+    const [, month, day] = value.split('-');
+    return `${Number(month)}/${Number(day)}`;
 }
 
-function describePlanDate(value, todayKey = isoDate(TODAY())) {
+function describePlanDate(value, todayKey = todayInUserTimeZone()) {
     if (!value) return '未安排日期';
     if (value === todayKey) return `今天 · ${formatPlanDate(value)}`;
     if (value < todayKey) return `已滞后 · ${formatPlanDate(value)}`;
     return `计划 · ${formatPlanDate(value)}`;
 }
 
-function normalizePlanRange(start, end) {
-    const safeStart = isIsoDate(start) ? start : '';
-    const safeEnd   = isIsoDate(end) ? end : '';
-    if (!safeStart || !safeEnd) return { start: safeStart, end: safeEnd };
-    return safeStart <= safeEnd ? { start: safeStart, end: safeEnd } : { start: safeEnd, end: safeStart };
-}
-
-function defaultCustomPlanRange() {
-    return {
-        start: isoDate(firstDayOfMonth(TODAY())),
-        end: isoDate(lastDayOfMonth(TODAY())),
-    };
-}
-
-function planDateMatches(task, filterValue, todayKey = isoDate(TODAY()), customStart = '', customEnd = '') {
-    if (!filterValue) return true;
-    if (!PLAN_FILTER_VALUES.has(filterValue)) return false;
+function planDateMatches(task, todayKey) {
+    const plan = _filters.plan;
+    if (!plan) return true;
 
     const planKey = taskPlanDateKey(task);
-    if (filterValue === 'undated') return !planKey;
+    if (plan === 'undated') return !planKey;
     if (!planKey) return false;
 
-    const anchor     = parseIsoDate(todayKey) || startOfDay(TODAY());
-    const anchorKey  = isoDate(anchor);
-    const weekStart  = isoDate(firstDayOfWeek(anchor));
-    const weekEnd    = isoDate(lastDayOfWeek(anchor));
-    const monthStart = isoDate(firstDayOfMonth(anchor));
-    const monthEnd   = isoDate(lastDayOfMonth(anchor));
-    if (filterValue === 'today') return planKey === anchorKey;
-    if (filterValue === 'week') return planKey >= weekStart && planKey <= weekEnd;
-    if (filterValue === 'month') return planKey >= monthStart && planKey <= monthEnd;
-    if (filterValue === 'future') return planKey > monthEnd;
-    if (filterValue === 'custom') {
-        const range = normalizePlanRange(customStart, customEnd);
-        if (!range.start || !range.end) return false;
-        return planKey >= range.start && planKey <= range.end;
+    if (plan === 'today') return planKey === todayKey;
+    if (plan === 'future') return planKey > derivePresetRange('month', { today: todayKey }).end;
+    if (plan === 'custom') {
+        const [start, end] = [_filters.customStart, _filters.customEnd].sort();
+        return planKey >= start && planKey <= end;
     }
-    return false;
+    const { start, end } = derivePresetRange(plan, { today: todayKey });
+    return planKey >= start && planKey <= end;
 }
 
 function formatShortDate(value) {
     const parts = zonedDateParts(value);
-    if (!parts) return '未安排日期';
     return `${parts.month}/${parts.day} ${pad2(parts.hour)}:${pad2(parts.minute)}`;
 }
 
-function defaultTaskPlanDateValue(now = new Date()) {
-    const parts  = zonedDateParts(now);
-    const target = parseDate(zonedDateKey(now)) || TODAY();
-    if ((parts?.hour ?? 0) >= 20) {
-        target.setDate(target.getDate() + 1);
-    }
+// 晚上 8 点以后新建的任务默认排到明天。
+function defaultTaskPlanDateValue() {
+    const now    = new Date();
+    const target = parseDate(zonedDateKey(now));
+    if (zonedDateParts(now).hour >= 20) target.setDate(target.getDate() + 1);
     return isoDate(target);
 }
 
-function normalizeTaskPayload(formData, userTimeZone, instants = null) {
-    const source   = isRecord(formData) ? formData : {};
-    const priority = Number(source.priority);
-    const status   = textValue(source.status);
-    const planDate = textValue(source.plan_date);
-    if (planDate && !isIsoDate(planDate)) throw new RangeError('请输入有效的计划日期，格式为 YYYY-MM-DD');
-    const deadline           = textValue(source.deadline_at);
-    const normalizedDeadline = deadline
-        ? (instants ? instants.resolve(deadline, userTimeZone) : zonedInputToUtcIso(deadline, userTimeZone))
-        : '';
-    if (deadline && !normalizedDeadline) throw new RangeError('请输入有效的截止时间');
+function buildTaskPayload(formData, userTimeZone, instants) {
+    const planDate = textValue(formData.plan_date);
+    if (planDate && !isValidDateInput(planDate)) throw new RangeError('请输入有效的计划日期，格式为 YYYY-MM-DD');
+    const deadline   = textValue(formData.deadline_at);
+    const deadlineAt = deadline ? instants.resolve(deadline, userTimeZone) : '';
+    if (deadline && !deadlineAt) throw new RangeError('请输入有效的截止时间');
 
     return {
-        title: textValue(source.title),
-        content: textValue(source.content),
-        category: textValue(source.category) || '未分类',
-        status: TASK_STATUSES.has(status) ? status : 'open',
-        priority: Number.isInteger(priority) && priority >= 1 && priority <= 5 ? priority : 3,
-        plan_date: isIsoDate(planDate) ? planDate : null,
-        deadline_at: normalizedDeadline || null,
+        title: textValue(formData.title),
+        content: textValue(formData.content),
+        category: textValue(formData.category) || '未分类',
+        status: formData.status,
+        priority: formData.priority,
+        plan_date: planDate || null,
+        deadline_at: deadlineAt || null,
     };
-}
-
-// 概览接口只需要 all_tasks。在这里统一字段类型并去重，后续渲染无需反复防御。
-function normalizeTask(value) {
-    if (!isRecord(value)) return null;
-
-    const id = idValue(value.id);
-    if (!id) return null;
-
-    const priority = Number(value.priority);
-    const status   = textValue(value.status);
-    const planDate = textValue(value.plan_date);
-    const deadline = textValue(value.deadline_at);
-    const version  = Number(value.version);
-    return {
-        id,
-        title: textValue(value.title),
-        content: textValue(value.content),
-        category: textValue(value.category) || '未分类',
-        status: TASK_STATUSES.has(status) ? status : 'open',
-        priority: Number.isInteger(priority) && priority >= 1 && priority <= 5 ? priority : 3,
-        plan_date: isIsoDate(planDate) ? planDate : '',
-        deadline_at: deadline && parseDate(deadline) ? deadline : '',
-        completed_at: textValue(value.completed_at),
-        cancelled_at: textValue(value.cancelled_at),
-        created_at: textValue(value.created_at),
-        updated_at: textValue(value.updated_at),
-        version: Number.isInteger(version) && version >= 0 ? version : 0,
-    };
-}
-
-function normalizeOverview(value) {
-    const source  = isRecord(value) && Array.isArray(value.all_tasks) ? value.all_tasks : [];
-    const tasks   = [];
-    const seenIds = new Set();
-    source.forEach((item) => {
-        const task = normalizeTask(item);
-        if (!task || seenIds.has(task.id)) return;
-        seenIds.add(task.id);
-        tasks.push(task);
-    });
-    return { all_tasks: tasks };
 }
 
 function itemPath(taskId) {
-    return `/items/${encodeURIComponent(idValue(taskId))}`;
+    return `/items/${encodeURIComponent(taskId)}`;
 }
 
-function emitTaskChanged() {
-    window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'task' } }));
-}
-
-function isOverdue(task, today = startOfDay(TODAY())) {
-    if (taskStatusBucket(task) !== 'open') return false;
-    const planDate = parseIsoDate(taskPlanDateKey(task));
-    const anchor   = startOfDay(today) || startOfDay(TODAY());
-    return planDate ? startOfDay(planDate) < anchor : false;
-}
-
-function taskSortKey(task) {
-    const plan     = taskPlanDateKey(task) || '9999-12-31';
-    const deadline = textValue(task?.deadline_at) || '9999-12-31T99:99:99';
-    return [task.priority, plan, deadline, task.created_at];
-}
-
+// 按优先级、计划日、截止时间、创建时间排序。
 function sortTasks(tasks) {
-    const source = tasks;
-    const keyed  = source.map((task) => ({ task, key: taskSortKey(task) }));
+    const keyed = tasks.map((task) => ({
+        task,
+        key: [
+            task.priority,
+            taskPlanDateKey(task) || '9999-12-31',
+            task.deadline_at || '9999-12-31T99:99:99',
+            task.created_at,
+        ],
+    }));
     keyed.sort((a, b) => {
         for (let i = 0; i < a.key.length; i += 1) {
             if (a.key[i] < b.key[i]) return -1;
@@ -332,36 +186,27 @@ function sortTasks(tasks) {
     return keyed.map(({ task }) => task);
 }
 
+// 已结束的任务按结束时间从近到远。
 function sortDone(tasks) {
-    const source = tasks;
-    return [...source].sort((a, b) => {
-        const at = textValue(a.completed_at) || textValue(a.cancelled_at) || textValue(a.updated_at);
-        const bt = textValue(b.completed_at) || textValue(b.cancelled_at) || textValue(b.updated_at);
-        return bt.localeCompare(at);
-    });
+    const endedAt = (task) => task.completed_at || task.cancelled_at || task.updated_at;
+    return [...tasks].sort((a, b) => endedAt(b).localeCompare(endedAt(a)));
 }
 
 function filteredTasks() {
-    const tasks         = Array.isArray(_overview?.all_tasks) ? _overview.all_tasks : [];
-    const keyword       = textValue(_filters.search).toLowerCase();
-    const todayKey      = isoDate(TODAY());
-    const usePlanFilter = Boolean(_filters.plan);
-    return tasks.filter((task) => {
-        if (usePlanFilter) {
-            if (!planDateMatches(task, _filters.plan, todayKey, _filters.customStart, _filters.customEnd)) return false;
-        }
-        if (_filters.category && taskTextCategory(task) !== _filters.category) {
-            return false;
-        }
-        if (_filters.status && taskPrimaryStatus(task) !== _filters.status) return false;
+    const keyword  = textValue(_filters.search).toLowerCase();
+    const todayKey = todayInUserTimeZone();
+    return _tasks.filter((task) => {
+        if (!planDateMatches(task, todayKey)) return false;
+        if (_filters.category && taskTextCategory(task) !== _filters.category) return false;
+        if (_filters.status && task.status !== _filters.status) return false;
         if (!keyword) return true;
         const haystack = [
-            task.title || '',
-            task.content || '',
-            task.category || '',
+            task.title,
+            task.content,
+            task.category,
             taskTextCategory(task),
             taskPlanDateKey(task),
-            task.deadline_at || '',
+            task.deadline_at,
         ]
             .join('\n')
             .toLowerCase();
@@ -371,110 +216,74 @@ function filteredTasks() {
 
 // 筛选后在客户端重新分桶，保证列表、看板和概览数字使用同一份任务集合。
 function deriveDisplayModel(tasks) {
-    const source   = tasks;
-    const today    = startOfDay(TODAY());
+    const today    = TODAY();
     const todayKey = isoDate(today);
     const next7End = new Date(today);
     next7End.setDate(next7End.getDate() + 7);
     const next7EndKey  = isoDate(next7End);
-    const active       = source.filter((task) => taskStatusBucket(task) === 'open');
-    const done         = source.filter((task) => taskPrimaryStatus(task) === 'done');
-    const cancelled    = source.filter((task) => taskPrimaryStatus(task) === 'cancelled');
+    const active       = tasks.filter((task) => !isClosed(task));
+    const done         = tasks.filter((task) => task.status === 'done');
+    const cancelled    = tasks.filter((task) => task.status === 'cancelled');
     const closed       = [...done, ...cancelled];
     const overdueTasks = [];
-    const focusTasks   = [];
+    const todayTasks   = [];
     const upNextTasks  = [];
     const laterTasks   = [];
     const backlogTasks = [];
 
     active.forEach((task) => {
         const planKey = taskPlanDateKey(task);
-        if (planKey && planKey < todayKey) {
-            overdueTasks.push(task);
-            focusTasks.push(task);
-        } else if (planKey === todayKey) {
-            focusTasks.push(task);
-        } else if (planKey && planKey <= next7EndKey) {
-            upNextTasks.push(task);
-        } else if (planKey) {
-            laterTasks.push(task);
-        } else {
-            backlogTasks.push(task);
-        }
-    });
-
-    const focusSorted = sortTasks(focusTasks).sort((a, b) => {
-        const aOverdue = isOverdue(a, today) ? 0 : 1;
-        const bOverdue = isOverdue(b, today) ? 0 : 1;
-        if (aOverdue !== bOverdue) return aOverdue - bOverdue;
-        return 0;
+        if (planKey && planKey < todayKey) overdueTasks.push(task);
+        else if (planKey === todayKey) todayTasks.push(task);
+        else if (planKey && planKey <= next7EndKey) upNextTasks.push(task);
+        else if (planKey) laterTasks.push(task);
+        else backlogTasks.push(task);
     });
 
     const completionDays = Array.from({ length: 7 }, (_, index) => {
         const day = new Date(today);
         day.setDate(day.getDate() - (6 - index));
-        const key = isoDate(day);
+        const key   = isoDate(day);
         const count = done.filter((task) => zonedDateKey(task.completed_at || task.updated_at) === key).length;
-        return { date: key, label: `${day.getMonth() + 1}/${day.getDate()}`, count };
+        return { label: `${day.getMonth() + 1}/${day.getDate()}`, count };
     });
 
-    const textCategoryCount = new Set(active.map(taskTextCategory).filter(Boolean)).size;
-
-    const planMap = new Map();
+    const planCounts = new Map();
     active.forEach((task) => {
         const planKey = taskPlanDateKey(task);
-        if (!planKey) return;
-        planMap.set(planKey, (planMap.get(planKey) || 0) + 1);
+        if (planKey) planCounts.set(planKey, (planCounts.get(planKey) || 0) + 1);
     });
-    const planLoad = [...planMap.entries()]
-        .sort((a, b) => {
-            if (a[0] === b[0]) return b[1] - a[1];
-            return a[0].localeCompare(b[0]);
-        })
+    const planLoad = [...planCounts.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
         .slice(0, 6)
-        .map(([plan, count]) => ({
-            plan,
-            label: formatPlanDate(plan),
-            count,
-            share: active.length ? count / active.length : 0,
-            state: plan < todayKey ? 'overdue' : plan === todayKey ? 'today' : 'upcoming',
-        }));
+        .map(([plan, count]) => ({ plan, count, share: count / active.length }));
 
+    const closedTasks = sortDone(closed);
     return {
         summary: {
             active_count: active.length,
-            focus_count: focusSorted.length,
+            focus_count: overdueTasks.length + todayTasks.length,
             overdue_count: overdueTasks.length,
             done_count: done.length,
             cancelled_count: cancelled.length,
             closed_count: closed.length,
             completion_rate: active.length + done.length ? done.length / (active.length + done.length) : 0,
         },
-        focus_tasks: focusSorted,
+        focus_tasks: [...sortTasks(overdueTasks), ...sortTasks(todayTasks)],
         up_next_tasks: sortTasks(upNextTasks),
         later_tasks: sortTasks(laterTasks),
         backlog_tasks: sortTasks(backlogTasks),
-        closed_tasks: sortDone(closed),
+        closed_tasks: closedTasks,
         plan_load: planLoad,
-        text_category_count: textCategoryCount,
+        text_category_count: new Set(active.map(taskTextCategory).filter(Boolean)).size,
         completion_bars: completionDays,
-        match_count: source.length,
-        board_columns: {
-            open: sortTasks(active),
-            closed: sortDone(closed),
-        },
+        match_count: tasks.length,
+        board_columns: { open: sortTasks(active), closed: closedTasks },
     };
 }
 
-async function fetchOverview() {
-    const res = await api.get('/stats/tasks/overview', { today: isoDate(TODAY()) });
-    return normalizeOverview(res?.data);
-}
-
-// 以下模板只接收规范化后的任务。所有用户文本仍在插值点显式转义。
-function renderCategoryOptions(tasks) {
-    const source = Array.isArray(tasks) ? tasks : [];
-    const categories = [...new Set(source.map((task) => taskTextCategory(task)).filter(Boolean))].sort();
+function categoryOptions() {
+    const categories = [...new Set(_tasks.map(taskTextCategory).filter(Boolean))].sort();
     return [{ value: '', label: '全部分类' }, ...categories.map((category) => ({ value: category, label: category }))];
 }
 
@@ -500,7 +309,7 @@ function renderHero(model) {
 function renderInsights(model) {
     const summary    = model.summary;
     const completion = Math.round(summary.completion_rate * 100);
-    const maxBar     = Math.max(1, ...model.completion_bars.map((item) => item.count || 0));
+    const maxBar     = Math.max(1, ...model.completion_bars.map((item) => item.count));
     return `
         <section class="tasks-layout">
             <div class="tasks-panel">
@@ -566,7 +375,7 @@ function renderInsights(model) {
                                 <div class="tasks-category-row">
                                     <div>
                                         <div class="tasks-category-top">
-                                            <span class="tasks-category-name">${item.state === 'today' ? `今天 · ${item.label}` : item.state === 'overdue' ? `已滞后 · ${item.label}` : `计划 · ${item.label}`}</span>
+                                            <span class="tasks-category-name">${describePlanDate(item.plan)}</span>
                                             <span class="tasks-category-count">${item.count} 项</span>
                                         </div>
                                         <div class="tasks-category-track">
@@ -586,7 +395,7 @@ function renderInsights(model) {
         </section>`;
 }
 
-function renderFilters(tasks) {
+function renderFilters() {
     const showCustomRange = _filters.plan === 'custom';
     return `
         <section class="tasks-filter-bar">
@@ -594,39 +403,9 @@ function renderFilters(tasks) {
                 <label for="tasks-filter-search">搜索</label>
                 <input id="tasks-filter-search" type="search" placeholder="标题、备注、分类" value="${escapeHtml(_filters.search)}" aria-label="搜索待办">
             </div>
-            <div class="tasks-filter-field">
-                <label id="tasks-filter-plan-label">计划日期</label>
-                ${renderCustomSelect({
-                    id: 'tasks-filter-plan',
-                    options: PLAN_FILTER_OPTIONS,
-                    selected: _filters.plan,
-                    className: 'pselect-block pselect-theme-tasks',
-                    placeholder: '全部计划日期',
-                    labelledBy: 'tasks-filter-plan-label',
-                })}
-            </div>
-            <div class="tasks-filter-field">
-                <label id="tasks-filter-category-label">分类</label>
-                ${renderCustomSelect({
-                    id: 'tasks-filter-category',
-                    options: renderCategoryOptions(tasks),
-                    selected: _filters.category,
-                    className: 'pselect-block pselect-theme-tasks',
-                    placeholder: '全部分类',
-                    labelledBy: 'tasks-filter-category-label',
-                })}
-            </div>
-            <div class="tasks-filter-field">
-                <label id="tasks-filter-status-label">状态</label>
-                ${renderCustomSelect({
-                    id: 'tasks-filter-status',
-                    options: STATUS_FILTER_OPTIONS,
-                    selected: _filters.status,
-                    className: 'pselect-block pselect-theme-tasks',
-                    placeholder: '全部状态',
-                    labelledBy: 'tasks-filter-status-label',
-                })}
-            </div>
+            ${renderFilterSelect({ page: 'tasks', key: 'plan', label: '计划日期', options: PLAN_FILTER_OPTIONS, selected: _filters.plan, placeholder: '全部计划日期' })}
+            ${renderFilterSelect({ page: 'tasks', key: 'category', label: '分类', options: categoryOptions(), selected: _filters.category, placeholder: '全部分类' })}
+            ${renderFilterSelect({ page: 'tasks', key: 'status', label: '状态', options: STATUS_FILTER_OPTIONS, selected: _filters.status, placeholder: '全部状态' })}
             ${
                 showCustomRange
                     ? `
@@ -644,21 +423,17 @@ function renderFilters(tasks) {
 }
 
 function taskRowHTML(task) {
-    const priority         = PRIORITY_INFO[task.priority] || PRIORITY_INFO[3];
-    const normalizedStatus = taskPrimaryStatus(task);
-    const status           = STATUS_META[normalizedStatus] || STATUS_META.open;
-    const textCategory     = taskTextCategory(task);
-    const planKey          = taskPlanDateKey(task);
-    const scheduleText     = taskStatusBucket(task) === 'closed'
-            ? task.completed_at || task.cancelled_at || task.updated_at
-                ? `${normalizedStatus === 'cancelled' ? '结束于' : '完成于'} · ${formatShortDate(task.completed_at || task.cancelled_at || task.updated_at)}`
-                : normalizedStatus === 'cancelled'
-                  ? '已取消'
-                  : '已完成'
-            : task.deadline_at
-              ? `${isOverdue(task) ? '已滞后' : '截止'} · ${formatShortDate(task.deadline_at)}`
-              : describePlanDate(planKey);
-    const taskId = escapeHtml(task.id || '');
+    const priority     = PRIORITY_INFO[task.priority];
+    const status       = STATUS_META[task.status];
+    const closed       = isClosed(task);
+    const textCategory = taskTextCategory(task);
+    const planKey      = taskPlanDateKey(task);
+    const scheduleText = closed
+        ? `${task.status === 'cancelled' ? '结束于' : '完成于'} · ${formatShortDate(task.completed_at || task.cancelled_at || task.updated_at)}`
+        : task.deadline_at
+          ? `${planKey < todayInUserTimeZone() ? '已滞后' : '截止'} · ${formatShortDate(task.deadline_at)}`
+          : describePlanDate(planKey);
+    const taskId = escapeHtml(task.id);
     const pending = _pendingTaskIds.has(task.id);
     const pendingAttrs = pending ? ' disabled aria-busy="true"' : '';
     const content = task.content ? `<div class="task-row-note">${escapeHtml(task.content)}</div>` : '';
@@ -682,8 +457,8 @@ function taskRowHTML(task) {
                 </div>
             </div>
             <div class="task-row-actions">
-                ${taskStatusBucket(task) !== 'closed' ? `<button type="button" class="task-action-btn primary" data-action="done" data-id="${taskId}"${pendingAttrs}>完成</button>` : `<button type="button" class="task-action-btn" data-action="resume" data-id="${taskId}"${pendingAttrs}>恢复</button>`}
-                ${taskStatusBucket(task) !== 'closed' ? `<button type="button" class="task-action-btn" data-action="cancel" data-id="${taskId}"${pendingAttrs}>取消</button>` : ''}
+                ${closed ? `<button type="button" class="task-action-btn" data-action="resume" data-id="${taskId}"${pendingAttrs}>恢复</button>` : `<button type="button" class="task-action-btn primary" data-action="done" data-id="${taskId}"${pendingAttrs}>完成</button>`}
+                ${closed ? '' : `<button type="button" class="task-action-btn" data-action="cancel" data-id="${taskId}"${pendingAttrs}>取消</button>`}
                 <button type="button" class="task-action-btn" data-action="edit" data-id="${taskId}"${pendingAttrs}>编辑</button>
             </div>
         </article>`;
@@ -720,11 +495,11 @@ function renderListView(model) {
 }
 
 function boardCardHTML(task) {
-    const priority     = PRIORITY_INFO[task.priority] || PRIORITY_INFO[3];
-    const status       = STATUS_META[taskPrimaryStatus(task)] || STATUS_META.open;
+    const priority     = PRIORITY_INFO[task.priority];
+    const status       = STATUS_META[task.status];
     const textCategory = taskTextCategory(task);
     const planKey      = taskPlanDateKey(task);
-    const taskId       = escapeHtml(task.id || '');
+    const taskId       = escapeHtml(task.id);
     const pending      = _pendingTaskIds.has(task.id);
     const pendingAttrs = pending ? ' disabled aria-busy="true"' : '';
     return `
@@ -793,12 +568,12 @@ function renderWorkspace(model) {
 function renderPage() {
     if (!_container) return;
 
-    if (_loading && !_overview) {
+    if (_loading && !_tasks) {
         _container.innerHTML = `<div class="tasks-shell" aria-busy="true"><div class="tasks-empty" role="status" aria-live="polite">正在加载待办...</div></div>`;
         return;
     }
 
-    if (_loadError && !_overview) {
+    if (_loadError && !_tasks) {
         _container.innerHTML = `
             <div class="tasks-shell">
                 <div class="tasks-empty" role="alert">
@@ -806,7 +581,7 @@ function renderPage() {
                     <button type="button" class="btn btn-secondary" id="tasks-retry">重新加载</button>
                 </div>
             </div>`;
-        _container.querySelector('#tasks-retry')?.addEventListener('click', () => void loadAndRender());
+        _container.querySelector('#tasks-retry').onclick = loadAndRender;
         return;
     }
 
@@ -816,7 +591,7 @@ function renderPage() {
     _container.innerHTML = `
         <div class="tasks-shell" aria-busy="${_loading}">
             ${renderHero(model)}
-            ${renderFilters(_overview?.all_tasks || [])}
+            ${renderFilters()}
             ${renderWorkspace(model)}
             <details class="pendo-analysis"><summary>查看待办分析</summary>${renderInsights(model)}</details>
         </div>
@@ -826,30 +601,25 @@ function renderPage() {
 }
 
 async function updateTaskStatus(taskId, status) {
-    const id = idValue(taskId);
-    if (!id || !TASK_STATUSES.has(status) || _pendingTaskIds.has(id)) return false;
+    const task = _tasks.find((item) => item.id === taskId);
+    if (_pendingTaskIds.has(taskId) || !task || task.status === status) return;
 
-    const task = (_overview?.all_tasks || []).find((item) => item.id === id);
-    if (!task || taskPrimaryStatus(task) === status) return false;
-
-    _pendingTaskIds.add(id);
+    _pendingTaskIds.add(taskId);
     renderPage();
     try {
-        await api.put(itemPath(id), { status, version: task.version });
+        await api.put(itemPath(taskId), { status, version: task.version });
         showToast('任务状态已更新', 'success');
-        emitTaskChanged();
-        return true;
+        emitDataChanged('task');
     } catch (error) {
         showToast(`状态更新失败：${errorMessage(error)}`, 'error');
-        return false;
     } finally {
-        _pendingTaskIds.delete(id);
+        _pendingTaskIds.delete(taskId);
         renderPage();
     }
 }
 
 // 新建与编辑共用字段定义，但保存和删除各自锁定，防止双击产生重复写入。
-export async function openTaskModal(existing = null) {
+export async function openTaskModal(task = null) {
     let userTimeZone;
     try {
         userTimeZone = await fetchUserTimeZone();
@@ -857,10 +627,8 @@ export async function openTaskModal(existing = null) {
         showToast(`无法读取用户时区：${errorMessage(error)}`, 'error');
         return;
     }
-    const task          = normalizeTask(existing);
-    const isEdit        = Boolean(task);
     const instants      = createInstantMemory();
-    const deadlineValue = task?.deadline_at ? instants.display(task.deadline_at, userTimeZone) : '';
+    const deadlineValue = task ? instants.display(task.deadline_at, userTimeZone) : '';
     if (task?.deadline_at && !deadlineValue) {
         showToast('截止时间格式无效，已阻止编辑以免覆盖原值', 'error');
         return;
@@ -869,7 +637,6 @@ export async function openTaskModal(existing = null) {
         let value = field.value ?? '';
         if (task) {
             if (field.name === 'deadline_at') value = deadlineValue;
-            else if (field.name === 'status') value = taskPrimaryStatus(task);
             else if (field.name === 'category') value = taskTextCategory(task);
             else value = task[field.name] ?? field.value ?? '';
         } else if (field.name === 'plan_date') {
@@ -879,11 +646,11 @@ export async function openTaskModal(existing = null) {
     });
 
     const content = showModal(
-        isEdit ? '编辑任务' : '新建任务',
+        task ? '编辑任务' : '新建任务',
         safeHtml(`<form id="task-form">${buildFormHTML(fields)}</form>`),
         {
             footer: safeHtml(`
-            ${isEdit ? `<button type="button" class="btn btn-danger btn-sm" id="task-delete" style="margin-right:auto;">删除</button>` : ''}
+            ${task ? `<button type="button" class="btn btn-danger btn-sm" id="task-delete" style="margin-right:auto;">删除</button>` : ''}
             <button type="button" class="btn btn-secondary" id="task-cancel">取消</button>
             <button type="button" class="btn btn-primary" id="task-save">保存</button>
         `),
@@ -891,47 +658,39 @@ export async function openTaskModal(existing = null) {
     );
 
     initFormInteractions(content);
-    content.querySelector('#task-cancel')?.addEventListener('click', closeModal);
+    content.querySelector('#task-cancel').onclick = closeModal;
     let submitting = false;
 
     if (task) {
-        content.querySelector('#task-delete')?.addEventListener('click', async () => {
+        content.querySelector('#task-delete').onclick = async () => {
             if (submitting) return;
             submitting = true;
             const draft  = captureFormDraft(content.querySelector('#task-form'));
             const reopen = () => reopenWithDraft(() => openTaskModal(task), draft, '#task-form');
             closeModal(content);
-            const confirmed = await showConfirmModal({
-                title: '删除任务',
-                message: `确定要删除“${task.title || '这个任务'}”吗？删除后会从执行列表和看板里一起移除。`,
-                confirmText: '删除',
-                cancelText: '返回编辑',
-                tone: 'danger',
+            await confirmAndDelete({
+                path: itemPath(task.id),
+                type: 'task',
+                confirm: {
+                    title: '删除任务',
+                    message: `确定要删除“${task.title || '这个任务'}”吗？删除后会从执行列表和看板里一起移除。`,
+                    cancelText: '返回编辑',
+                },
+                doneText: '任务已删除',
+                onCancel: reopen,
+                onFailure: reopen,
             });
-            if (!confirmed) {
-                await reopen();
-                return;
-            }
-            try {
-                await api.delete(itemPath(task.id));
-                showToast('任务已删除', 'success');
-                emitTaskChanged();
-            } catch (error) {
-                showToast(`删除失败：${errorMessage(error)}`, 'error');
-                await reopen();
-            } finally {
-                submitting = false;
-            }
-        });
+            submitting = false;
+        };
     }
 
     const saveButton = content.querySelector('#task-save');
-    saveButton?.addEventListener('click', async () => {
+    saveButton.onclick = async () => {
         if (submitting) return;
         const form = content.querySelector('#task-form');
         let payload;
         try {
-            payload = normalizeTaskPayload(getFormData(form), userTimeZone, instants);
+            payload = buildTaskPayload(getFormData(form), userTimeZone, instants);
         } catch (error) {
             showToast(errorMessage(error), 'warning');
             return;
@@ -952,7 +711,7 @@ export async function openTaskModal(existing = null) {
                 showToast('任务已创建', 'success');
             }
             closeModal(content);
-            emitTaskChanged();
+            emitDataChanged('task');
         } catch (error) {
             showToast(`保存失败：${errorMessage(error)}`, 'error');
         } finally {
@@ -962,66 +721,57 @@ export async function openTaskModal(existing = null) {
                 saveButton.removeAttribute('aria-busy');
             }
         }
-    });
+    };
 }
 
 function attachListeners() {
     if (!_container) return;
 
-    const handlePlanChange = (value) => {
-        const plan = PLAN_FILTER_VALUES.has(value) ? value : '';
-        _filters.plan = plan;
-        if (!plan) {
-            _filters.customStart = '';
-            _filters.customEnd = '';
-        }
-        if (plan === 'custom' && (!_filters.customStart || !_filters.customEnd)) {
-            const range = defaultCustomPlanRange();
-            _filters.customStart = range.start;
-            _filters.customEnd = range.end;
-        }
-        renderPage();
-    };
-
     initCustomSelects(_container, {
-        'tasks-filter-plan': handlePlanChange,
+        'tasks-filter-plan': (value) => {
+            _filters.plan = value;
+            if (!value) {
+                _filters.customStart = '';
+                _filters.customEnd = '';
+            }
+            if (value === 'custom' && (!_filters.customStart || !_filters.customEnd)) {
+                const range = derivePresetRange('month', { today: todayInUserTimeZone() });
+                _filters.customStart = range.start;
+                _filters.customEnd = range.end;
+            }
+            renderPage();
+        },
         'tasks-filter-category': (value) => {
-            const categories = new Set(renderCategoryOptions(_overview?.all_tasks).map((option) => option.value));
-            const category = categories.has(value) ? value : '';
-            _filters.category = category;
+            _filters.category = value;
             renderPage();
         },
         'tasks-filter-status': (value) => {
-            _filters.status = value === '' || TASK_STATUSES.has(value) ? value : '';
+            _filters.status = value;
             renderPage();
         },
     });
 
     _container.querySelectorAll('[data-view]').forEach((button) => {
         button.onclick = () => {
-            const view = button.dataset.view;
-            if (!VIEW_MODES.has(view) || view === _viewMode) return;
-            _viewMode = view;
+            if (button.dataset.view === _viewMode) return;
+            _viewMode = button.dataset.view;
             renderPage();
         };
     });
 
-    const addTop = _container.querySelector('#tasks-add-top');
-    if (addTop) addTop.onclick = () => openTaskModal(null);
+    _container.querySelector('#tasks-add-top').onclick = () => openTaskModal(null);
     const addBoard = _container.querySelector('#tasks-add-board');
     if (addBoard) addBoard.onclick = () => openTaskModal(null);
 
     const search = _container.querySelector('#tasks-filter-search');
-    if (search) {
-        search.onchange = () => {
-            _filters.search = textValue(search.value);
-            renderPage();
-        };
-    }
+    search.onchange = () => {
+        _filters.search = textValue(search.value);
+        renderPage();
+    };
 
     const updateCustomDate = (key, input) => {
         const value = textValue(input.value);
-        if (!isIsoDate(value)) {
+        if (!isValidDateInput(value)) {
             input.setCustomValidity('请输入有效日期，格式为 YYYY-MM-DD');
             input.reportValidity();
             return;
@@ -1041,31 +791,12 @@ function attachListeners() {
     }
 
     _container.onclick = async (event) => {
-        const actionButton = event.target?.closest?.('[data-action]');
-        if (actionButton) {
-            event.stopPropagation();
-            const taskId = idValue(actionButton.dataset.id);
-            const action = actionButton.dataset.action;
-            const task   = (_overview?.all_tasks || []).find((item) => item.id === taskId);
-            if (!task) return;
-            if (action === 'edit') {
-                openTaskModal(task);
-                return;
-            }
-            if (action === 'done') {
-                await updateTaskStatus(taskId, 'done');
-                return;
-            }
-            if (action === 'resume') {
-                await updateTaskStatus(taskId, 'open');
-                return;
-            }
-            if (action === 'cancel') {
-                await updateTaskStatus(taskId, 'cancelled');
-                return;
-            }
-            return;
-        }
+        const actionButton = event.target.closest('[data-action]');
+        if (!actionButton) return;
+        event.stopPropagation();
+        const { id: taskId, action } = actionButton.dataset;
+        if (action === 'edit') openTaskModal(_tasks.find((item) => item.id === taskId));
+        else await updateTaskStatus(taskId, TASK_ACTION_STATUS[action]);
     };
 
     if (_viewMode === 'board') {
@@ -1077,10 +808,8 @@ function attachListeners() {
                 }
                 _dragTaskId = card.dataset.taskId;
                 card.classList.add('dragging');
-                if (event.dataTransfer) {
-                    event.dataTransfer.effectAllowed = 'move';
-                    event.dataTransfer.setData('text/plain', _dragTaskId || '');
-                }
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('text/plain', _dragTaskId);
             });
             card.addEventListener('dragend', () => {
                 card.classList.remove('dragging');
@@ -1099,12 +828,10 @@ function attachListeners() {
             zone.addEventListener('drop', async (event) => {
                 event.preventDefault();
                 zone.classList.remove('drag-over');
-                const taskId = _dragTaskId || idValue(event.dataTransfer?.getData('text/plain'));
-                const column = zone.dataset.col;
-                const task   = (_overview?.all_tasks || []).find((item) => item.id === taskId);
-                if (!task || !['open', 'closed'].includes(column)) return;
-                const currentStatus = taskPrimaryStatus(task);
-                const nextStatus = column === 'open' ? 'open' : currentStatus === 'open' ? 'done' : currentStatus;
+                const taskId = _dragTaskId || event.dataTransfer.getData('text/plain');
+                const task   = _tasks.find((item) => item.id === taskId);
+                if (!task) return;
+                const nextStatus = zone.dataset.col === 'open' ? 'open' : task.status === 'open' ? 'done' : task.status;
                 await updateTaskStatus(taskId, nextStatus);
             });
         });
@@ -1113,21 +840,21 @@ function attachListeners() {
 
 // 递增版本号实现 latest-wins。路由销毁也会递增版本，使迟到响应自动失效。
 async function loadAndRender() {
-    const loadVersion = ++_loadVersion;
+    const isCurrent = _loadGate.begin();
     _loading = true;
-    if (!_overview) _loadError = '';
+    if (!_tasks) _loadError = '';
     renderPage();
     try {
-        const overview = await fetchOverview();
-        if (!_container || loadVersion !== _loadVersion) return;
-        _overview = overview;
+        const res = await api.get('/stats/tasks/overview');
+        if (!isCurrent()) return;
+        _tasks = res.data.all_tasks;
         _loadError = '';
     } catch (error) {
-        if (!_container || loadVersion !== _loadVersion) return;
+        if (!isCurrent()) return;
         _loadError = errorMessage(error);
         showToast(`加载任务失败：${_loadError}`, 'error');
     } finally {
-        if (_container && loadVersion === _loadVersion) {
+        if (isCurrent()) {
             _loading = false;
             renderPage();
         }
@@ -1145,9 +872,9 @@ export function render(container) {
 export function destroy() {
     _unsubscribeDataChanges?.();
     _unsubscribeDataChanges = null;
-    _loadVersion += 1;
+    _loadGate.invalidate();
     _container = null;
-    _overview = null;
+    _tasks = null;
     _loading = false;
     _loadError = '';
     _dragTaskId = null;

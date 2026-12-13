@@ -80,14 +80,7 @@ def build_event_schedule(
     start_resolved = _resolve_datetime(event.start_time, timezone_info)
     end_resolved = _resolve_datetime(event.end_time, timezone_info, is_end=True)
     if start_resolved is None:
-        return {
-            "kind"          : kind,
-            "display_days"  : [],
-            "day_entries"   : {},
-            "time_summary"  : "未设置时间",
-            "start_epoch_ms": None,
-            "end_epoch_ms"  : None,
-        }
+        return {"kind": kind, "display_days": [], "day_entries": {}}
     start_dt, start_epoch_ms = start_resolved
     end_dt, end_epoch_ms = end_resolved if end_resolved is not None else (None, None)
 
@@ -126,15 +119,7 @@ def build_event_schedule(
                 "start_epoch_ms": start_epoch_ms,
                 "end_epoch_ms"  : end_epoch_ms,
                 "location"      : event.location or "",
-                "category"      : event.category or "",
             }
         ]
 
-    return {
-        "kind"          : kind,
-        "display_days"  : display_days,
-        "day_entries"   : day_entries,
-        "time_summary"  : time_summary,
-        "start_epoch_ms": start_epoch_ms,
-        "end_epoch_ms"  : end_epoch_ms,
-    }
+    return {"kind": kind, "display_days": display_days, "day_entries": day_entries}

@@ -92,29 +92,6 @@ def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:
     return where, params
 
 
-def _query_scalar(conn: sqlite3.Connection, sql: str, params: SqlParams) -> float:
-    """执行只返回一个数值的聚合查询。"""
-
-    row = conn.execute(sql, params).fetchone()
-    return float((row[0] if row else 0) or 0)
-
-
-def _query_bounds(
-    conn: sqlite3.Connection, where: list[str], params: SqlParams
-) -> tuple[str | None, str | None]:
-    """读取筛选结果中有日期账目的首末日期。"""
-
-    row = conn.execute(
-        f"""SELECT MIN(ledger_date), MAX(ledger_date)
-            FROM items
-            WHERE {" AND ".join(where)} AND ledger_date IS NOT NULL""",
-        params,
-    ).fetchone()
-    if not row or not row[0] or not row[1]:
-        return None, None
-    return str(row[0]), str(row[1])
-
-
 def _previous_year_day(current: date) -> date:
     """向前平移一年，闰日落到上一年的 2 月 28 日。"""
 
@@ -153,18 +130,17 @@ def _build_period_delta(
         filters, start_date=previous_start.isoformat(), end_date=previous_end.isoformat()
     )
     previous_where, previous_params = build_ledger_where(previous_filters)
-    previous_total = _query_scalar(
-        conn,
+    previous_total = conn.execute(
         f"SELECT {LEDGER_AMOUNT_TOTAL_EXPR} FROM items WHERE {' AND '.join(previous_where)}",
         previous_params,
-    )
+    ).fetchone()[0]
     if previous_total == 0:
         return None, current_total != 0
     return (current_total - previous_total) / previous_total, False
 
 
 def _build_focus_details(
-    conn: sqlite3.Connection, filters: LedgerFilters, focus_total: float
+    conn: sqlite3.Connection, filters: LedgerFilters
 ) -> tuple[BucketMode, list[JsonObject], list[JsonObject], list[JsonObject]]:
     """生成当前焦点类型的补零趋势、分类占比和 K 线数据。"""
 
@@ -172,16 +148,22 @@ def _build_focus_details(
     focus_start = filters.start_date
     focus_end   = filters.end_date
     if not focus_start or not focus_end:
-        focus_start, focus_end = _query_bounds(conn, where, params)
-    if not focus_start or not focus_end:
-        return "day", [], [], []
+        # 没有指定范围时取筛选结果里有日期账目的首末日期；没有账目时两者都是 NULL。
+        focus_start, focus_end = conn.execute(
+            f"""SELECT MIN(ledger_date), MAX(ledger_date)
+                FROM items
+                WHERE {" AND ".join(where)} AND ledger_date IS NOT NULL""",
+            params,
+        ).fetchone()
+        if not focus_start:
+            return "day", [], [], []
 
     start                   = date.fromisoformat(focus_start)
     end                     = date.fromisoformat(focus_end)
     bucket_mode: BucketMode = "day" if (end - start).days <= 62 else "month"
     bucket_keys             = _iter_bucket_keys(start, end, bucket_mode)
     trend_rows              = conn.execute(
-        f"""SELECT ledger_date, ROUND(amount_cents / 100.0, 2), created_at, id
+        f"""SELECT ledger_date, ROUND(amount_cents / 100.0, 2)
             FROM items
             WHERE {" AND ".join(where)} AND ledger_date IS NOT NULL
             ORDER BY ledger_date, created_at, id""",
@@ -191,7 +173,7 @@ def _build_focus_details(
     bucket_totals: defaultdict[str, float] = defaultdict(float)
     bucket_counts: defaultdict[str, int]   = defaultdict(int)
     candle_map   : dict[str, JsonObject]   = {}
-    for ledger_date, amount, _created_at, _item_id in trend_rows:
+    for ledger_date, amount in trend_rows:
         key            = ledger_date if bucket_mode == "day" else ledger_date[:7]
         numeric_amount = float(amount or 0)
         bucket_totals[key] += numeric_amount
@@ -206,14 +188,10 @@ def _build_focus_details(
                 "close": numeric_amount,
                 "high" : numeric_amount,
                 "low"  : numeric_amount,
-                "total": numeric_amount,
-                "count": 1,
             }
             continue
-        candle["high"] = max(candle["high"], numeric_amount)
-        candle["low"]  = min(candle["low"], numeric_amount)
-        candle["total"] += numeric_amount
-        candle["count"] += 1
+        candle["high"]  = max(candle["high"], numeric_amount)
+        candle["low"]   = min(candle["low"], numeric_amount)
         candle["close"] = numeric_amount
 
     trend: list[JsonObject] = [
@@ -233,8 +211,6 @@ def _build_focus_details(
             "close": round(candle["close"], 2),
             "high" : round(candle["high"], 2),
             "low"  : round(candle["low"], 2),
-            "total": round(candle["total"], 2),
-            "count": candle["count"],
         }
         for key in bucket_keys
         if (candle := candle_map.get(key)) is not None
@@ -257,7 +233,6 @@ def _build_focus_details(
             "category": str(row[0]),
             "total"   : round(float(row[1] or 0), 2),
             "count"   : int(row[2] or 0),
-            "share"   : round(float(row[1] or 0) / focus_total, 4) if focus_total else 0,
         }
         for row in category_rows
     ]
@@ -277,7 +252,7 @@ def build_ledger_insights(
     compare_mode: CompareMode                = "previous_period",
     currency: str                            = "CNY",
 ) -> JsonObject:
-    """生成账本页和 Widget 共用的筛选洞察。"""
+    """生成账本页的筛选洞察。"""
 
     filters = LedgerFilters(
         owner_id         = owner_id,
@@ -291,52 +266,26 @@ def build_ledger_insights(
         amount_max       = amount_max,
     )
     conn = db.get_connection()
-    base_where, base_params = build_ledger_where(filters)
-    totals_rows = conn.execute(
-        f"""SELECT transaction_type, {LEDGER_AMOUNT_TOTAL_EXPR}, COUNT(*)
-            FROM items
-            WHERE {" AND ".join(base_where)}
-            GROUP BY transaction_type""",
-        base_params,
-    ).fetchall()
-    totals_by_type = {str(row[0]): float(row[1] or 0) for row in totals_rows}
-    counts_by_type = {str(row[0]): int(row[2] or 0) for row in totals_rows}
 
     focus_transaction_type: TransactionType = filters.transaction_type or "expense"
-    focus_total = round(totals_by_type.get(focus_transaction_type, 0.0), 2)
-    focus_count = counts_by_type.get(focus_transaction_type, 0)
     focus_filters = replace(filters, transaction_type=focus_transaction_type)
-    bucket_mode, trend, categories, candles = _build_focus_details(conn, focus_filters, focus_total)
+    focus_where, focus_params = build_ledger_where(focus_filters)
+    focus_total, focus_count = conn.execute(
+        f"SELECT {LEDGER_AMOUNT_TOTAL_EXPR}, COUNT(*) FROM items WHERE {' AND '.join(focus_where)}",
+        focus_params,
+    ).fetchone()
+    focus_total = round(focus_total, 2)
+    bucket_mode, trend, categories, candles = _build_focus_details(conn, focus_filters)
     delta, first_occurrence = _build_period_delta(conn, focus_filters, focus_total, compare_mode)
     peak_bucket = max(
         (point for point in trend if point["count"]), key=lambda point: point["total"], default=None
     )
 
-    expense_total   = round(totals_by_type.get("expense", 0.0), 2)
-    income_total    = round(totals_by_type.get("income", 0.0), 2)
-    transfer_total  = round(totals_by_type.get("transfer", 0.0), 2)
-    grouped_filters = {
-        "type"            : "ledger",
-        "date_field"      : "ledger_date",
-        "start_date"      : start_date,
-        "end_date"        : end_date,
-        "transaction_type": transaction_type,
-        "category"        : category,
-        "account_name"    : account_name,
-        "amount_min"      : amount_min,
-        "amount_max"      : amount_max,
-    }
     return {
-        "currency"   : filters.currency,
-        "by_currency": db.aggregate_ledger_by_currency(owner_id, grouped_filters),
-        "summary"    : {
-            "currency"              : filters.currency,
-            "expense_total"         : expense_total,
-            "income_total"          : income_total,
-            "transfer_total"        : transfer_total,
+        "currency": filters.currency,
+        "summary" : {
             "focus_transaction_type": focus_transaction_type,
             "focus_total"           : focus_total,
-            "focus_count"           : focus_count,
             "average_focus_amount"  : round(focus_total / focus_count, 2) if focus_count else 0,
             "bucket_mode"           : bucket_mode,
             "peak_bucket_label"     : peak_bucket["label"] if peak_bucket else "",
@@ -347,6 +296,5 @@ def build_ledger_insights(
         },
         "expense_timeline"  : trend,
         "expense_categories": categories,
-        "expense_hotspots"  : categories[:5],
         "expense_candles"   : candles,
     }

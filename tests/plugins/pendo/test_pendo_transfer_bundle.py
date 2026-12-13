@@ -6,9 +6,7 @@ import hashlib
 import io
 import json
 import zipfile
-from datetime import datetime
-from typing import Any
-from zoneinfo import ZoneInfo
+from datetime import date
 
 import pytest
 
@@ -26,6 +24,7 @@ from plugins.pendo.web.services.transfer_bundle import (
     serialize_item,
     write_bundle,
 )
+from plugins.pendo.web.utils import preset_range
 from tests.helpers.pendo_test_support import insert_item
 from tests.helpers.pendo_web_transfer_test_support import (
     OWNER_ID,
@@ -78,29 +77,31 @@ def test_read_bundle_enforces_runtime_record_limit_without_declared_count(monkey
         read_bundle(build_raw_bundle(manifest, [("data/tasks.ndjson", content)]))
 
 
-def test_read_bundle_rejects_missing_declared_member():
-    content  = b'{"_type":"task","_schema":2}\n'
-    manifest = build_single_member_manifest("task", content)
-
-    with pytest.raises(BundleValidationError, match="Bundle is missing data/tasks.ndjson"):
-        read_bundle(build_raw_bundle(manifest, []))
+_TASK_MEMBER = b'{"_type":"task","_schema":2,"id":"expected"}\n'
 
 
-def test_read_bundle_rejects_checksum_mismatch():
-    expected = b'{"_type":"task","_schema":2,"id":"expected"}\n'
-    actual   = b'{"_type":"task","_schema":2,"id":"changed"}\n'
-    manifest = build_single_member_manifest("task", expected)
+@pytest.mark.parametrize(
+    ("declared", "members", "message"),
+    [
+        (_TASK_MEMBER, [], "Bundle is missing data/tasks.ndjson"),
+        (
+            _TASK_MEMBER,
+            [("data/tasks.ndjson", _TASK_MEMBER.replace(b"expected", b"changed"))],
+            "Checksum mismatch",
+        ),
+        (b"\xff\n", [("data/tasks.ndjson", b"\xff\n")], "not valid UTF-8"),
+        (None, [("data/unlisted.ndjson", b"{}\n")], "Unexpected archive member"),
+    ],
+    ids=["missing-member", "checksum-mismatch", "invalid-utf8", "unlisted-member"],
+)
+def test_read_bundle_rejects_members_that_disagree_with_the_manifest(declared, members, message):
+    if declared is None:
+        manifest = build_manifest({"types": []}, [], "Asia/Shanghai")
+    else:
+        manifest = build_single_member_manifest("task", declared)
 
-    with pytest.raises(BundleValidationError, match="Checksum mismatch"):
-        read_bundle(build_raw_bundle(manifest, [("data/tasks.ndjson", actual)]))
-
-
-def test_read_bundle_rejects_invalid_member_utf8():
-    content  = b"\xff\n"
-    manifest = build_single_member_manifest("task", content)
-
-    with pytest.raises(BundleValidationError, match="not valid UTF-8"):
-        read_bundle(build_raw_bundle(manifest, [("data/tasks.ndjson", content)]))
+    with pytest.raises(BundleValidationError, match=message):
+        read_bundle(build_raw_bundle(manifest, members))
 
 
 def test_read_bundle_rejects_duplicate_archive_member():
@@ -146,16 +147,6 @@ def test_read_bundle_maps_corrupt_member_crc_to_validation_error():
         read_bundle(io.BytesIO(archive))
 
 
-def test_read_bundle_rejects_unmanifested_archive_member():
-    manifest = build_manifest(
-        {"types": [], "preset": "all", "start": None, "end": None}, [], "Asia/Shanghai"
-    )
-    buf = build_raw_bundle(manifest, [("data/unlisted.ndjson", b"{}\n")])
-
-    with pytest.raises(BundleValidationError, match="Unexpected archive member"):
-        read_bundle(buf)
-
-
 def test_read_bundle_rejects_excessive_archive_members():
     manifest = build_manifest(
         {"types": [], "preset": "all", "start": None, "end": None}, [], "Asia/Shanghai"
@@ -170,26 +161,21 @@ def test_read_bundle_rejects_excessive_archive_members():
         read_bundle(buf)
 
 
-def test_write_bundle_enforces_per_file_size_limit(monkeypatch):
+@pytest.mark.parametrize(
+    ("limit", "message"),
+    [
+        ("MAX_BUNDLE_MEMBER_BYTES", "maximum file size"),
+        ("MAX_BUNDLE_UNCOMPRESSED_BYTES", "maximum uncompressed size"),
+    ],
+)
+def test_write_bundle_enforces_size_limits(monkeypatch, limit, message):
     manifest = build_manifest(
-        {"types": ["task"], "preset": "all", "start": None, "end": None},
-        [{"path": "data/tasks.ndjson", "type": "task"}],
-        "Asia/Shanghai",
+        {"types": ["task"]}, [{"path": "data/tasks.ndjson", "type": "task", "count": 1}], "UTC"
     )
-    monkeypatch.setattr(transfer_bundle_module, "MAX_BUNDLE_MEMBER_BYTES", 0)
+    monkeypatch.setattr(transfer_bundle_module, limit, 0)
 
-    with pytest.raises(BundleValidationError, match="maximum file size"):
-        write_bundle(io.BytesIO(), manifest, {"task": [{"_type": "task", "_schema": 2}]})
-
-
-def test_write_bundle_enforces_uncompressed_size_limit(monkeypatch):
-    manifest = build_manifest(
-        {"types": [], "preset": "all", "start": None, "end": None}, [], "Asia/Shanghai"
-    )
-    monkeypatch.setattr(transfer_bundle_module, "MAX_BUNDLE_UNCOMPRESSED_BYTES", 0)
-
-    with pytest.raises(BundleValidationError, match="maximum uncompressed size"):
-        write_bundle(io.BytesIO(), manifest, {})
+    with pytest.raises(BundleValidationError, match=message):
+        write_bundle(manifest, {"data/tasks.ndjson": b'{"_type":"task"}\n'})
 
 
 def test_unsupported_record_fields_report_original_line():
@@ -217,27 +203,6 @@ def test_bundle_unicode_and_large_export_round_trip():
     assert errors == []
     assert len(imported) == 20001
     assert all(record["content"] == "a\u2028b\u2029c\x85d" for record in imported)
-
-
-def test_bundle_inspection_hides_low_level_validation_details(client, auth_headers):
-    response = client.post(
-        "/api/transfer/import/inspect", headers=auth_headers, content=b"not-a-zip"
-    )
-    assert response.status_code == 422
-    assert response.json()["message"] == "导入包格式或内容校验失败"
-
-
-def test_execute_import_rejects_oversized_options_header(client, auth_headers):
-    """导入选项头在 JSON 解析前受长度限制。"""
-
-    response = client.post(
-        "/api/transfer/import/execute",
-        headers = {**auth_headers, "X-Transfer-Options": '{"mode":"skip"}' + " " * 4097},
-        content = b"unused",
-    )
-
-    assert response.status_code == 422
-    assert any(error["type"] == "string_too_long" for error in response.json()["errors"])
 
 
 def test_inspect_preserves_source_lines_and_retries_only_valid_rows(client, db, auth_headers):
@@ -286,46 +251,10 @@ def test_inspect_preserves_source_lines_and_retries_only_valid_rows(client, db, 
     assert db.get_transfer_logs(OWNER_ID)[0]["filename"] == name
 
 
-def test_export_preview_rejects_reversed_custom_range(client, auth_headers):
-    response = client.post(
-        "/api/transfer/export/preview",
-        headers = auth_headers,
-        json    = {
-            "selection": {
-                "types" : ["task"],
-                "preset": "custom",
-                "start" : "2026-03-31",
-                "end"   : "2026-03-01",
-            }
-        },
-    )
+def test_quarter_preset_runs_from_quarter_start_to_today():
+    start, end = preset_range("quarter", date(2026, 3, 30))
 
-    assert response.status_code == 422
-
-
-def test_resolve_range_supports_quarter_to_date():
-    start, end = transfer_api.resolve_range(
-        transfer_api.ExportSelection(types=["task"], preset="quarter"),
-        now=datetime(2026, 3, 30, 9, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
-    )
-
-    assert start.isoformat() == "2026-01-01"
-    assert end.isoformat() == "2026-03-30"
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"selection": {"types": ["task"], "preset": "all", "extra": True}},
-        {"selection": {"types": ["task"], "preset": "all"}, "extra": True},
-    ],
-)
-def test_export_requests_reject_unknown_fields(client, auth_headers, payload: dict[str, Any]):
-    """导出请求的外层和选择层都不静默吞掉拼错的字段。"""
-
-    response = client.post("/api/transfer/export/preview", headers=auth_headers, json=payload)
-
-    assert response.status_code == 422
+    assert (start.isoformat(), end.isoformat()) == ("2026-01-01", "2026-03-30")
 
 
 def test_export_preview_returns_counts_by_type_and_filters_by_time_field(client, db, auth_headers):

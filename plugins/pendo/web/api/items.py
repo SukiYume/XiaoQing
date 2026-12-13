@@ -8,11 +8,11 @@ from typing import Annotated, Any, Final
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictInt
 
+from ...models.item import Item
 from ...services.db import Database
 from ...utils.identifiers import public_id
 from ...utils.time_utils import TimezoneHelper, now_in_timezone
 from ...utils.validators import (
-    LEDGER_TRANSACTION_TYPES,
     TASK_STATUSES,
     derive_reminder_rules,
     normalize_item_fields,
@@ -20,11 +20,12 @@ from ...utils.validators import (
 )
 from ..deps import get_current_user, get_db
 from ..utils import (
-    amount_filter_cents,
+    category_column,
     category_or_default,
     clean_optional_text,
     infer_item_query_type,
     item_to_dict,
+    ledger_filters,
     normalize_choice_query,
     normalize_currency_query,
     normalize_item_type_query,
@@ -54,89 +55,70 @@ DATE_ONLY_FIELDS   : Final = frozenset({"plan_date", "diary_date", "ledger_date"
 ALLOWED_SORT_FIELDS: Final = frozenset(Database._ALLOWED_SORT_FIELDS)
 
 
-def _entry_time_for_diary_date(now_iso: str, diary_date: str | None) -> str:
-    """把用户时区当前时间的时分秒附到用户选择的日记日期。"""
-
-    date_part = str(diary_date or "").strip()
-    if not date_part:
-        return now_iso
-    return f"{date_part}T{now_iso[11:19]}"
-
-
-EVENT_MUTABLE_FIELDS: Final = frozenset(
-    {
-        "title",
-        "category",
-        "start_time",
-        "end_time",
-        "location",
-        "timezone",
-        "remind_times",
-        "reminder_rules",
-        "notes",
-    }
-)
-
-TASK_MUTABLE_FIELDS: Final = frozenset(
-    {
-        "title",
-        "content",
-        "category",
-        "plan_date",
-        "deadline_at",
-        "priority",
-        "status",
-        "remind_times",
-        "reminder_rules",
-        "repeat_rule",
-        "completed_at",
-        "cancelled_at",
-    }
-)
-
-NOTE_MUTABLE_FIELDS: Final = frozenset(
-    {"title", "content", "category", "tags", "references", "related_items", "last_viewed"}
-)
-
-DIARY_MUTABLE_FIELDS: Final = frozenset(
-    {
-        "title",
-        "content",
-        "diary_date",
-        "mood",
-        "mood_score",
-        "weather",
-        "location",
-        "template_id",
-        "entry_time",
-        "template_answers",
-        "is_favorite",
-    }
-)
-
-LEDGER_MUTABLE_FIELDS: Final = frozenset(
-    {
-        "title",
-        "content",
-        "amount",
-        "amount_cents",
-        "currency",
-        "transaction_type",
-        "ledger_category",
-        "ledger_date",
-        "account_name",
-        "counter_account_name",
-        "merchant",
-        "remark",
-    }
-)
-
 MUTABLE_FIELDS_BY_TYPE: Final[dict[str, frozenset[str]]] = {
-    "event" : EVENT_MUTABLE_FIELDS,
-    "task"  : TASK_MUTABLE_FIELDS,
-    "note"  : NOTE_MUTABLE_FIELDS,
-    "diary" : DIARY_MUTABLE_FIELDS,
-    "ledger": LEDGER_MUTABLE_FIELDS,
+    "event": frozenset(
+        {
+            "title",
+            "category",
+            "start_time",
+            "end_time",
+            "location",
+            "timezone",
+            "remind_times",
+            "reminder_rules",
+            "notes",
+        }
+    ),
+    "task": frozenset(
+        {
+            "title",
+            "content",
+            "category",
+            "plan_date",
+            "deadline_at",
+            "priority",
+            "status",
+            "remind_times",
+            "reminder_rules",
+            "repeat_rule",
+            "completed_at",
+            "cancelled_at",
+        }
+    ),
+    "note": frozenset(
+        {"title", "content", "category", "tags", "references", "related_items", "last_viewed"}
+    ),
+    "diary": frozenset(
+        {
+            "title",
+            "content",
+            "diary_date",
+            "mood",
+            "mood_score",
+            "weather",
+            "location",
+            "template_id",
+            "entry_time",
+            "template_answers",
+            "is_favorite",
+        }
+    ),
+    "ledger": frozenset(
+        {
+            "title",
+            "content",
+            "amount",
+            "amount_cents",
+            "currency",
+            "transaction_type",
+            "ledger_category",
+            "ledger_date",
+            "account_name",
+            "counter_account_name",
+            "merchant",
+            "remark",
+        }
+    ),
 }
 
 FieldDependency = tuple[frozenset[str], frozenset[str]]
@@ -279,48 +261,6 @@ def _resolve_note_reference_payload(
     return payload
 
 
-def _resolve_date_field(item_type: str | None, date_field: str | None) -> str:
-    """按条目类型选择并校验可用于 SQL 的日期列。"""
-
-    item_type = normalize_item_type_query(item_type)
-    if not date_field:
-        return DEFAULT_DATE_FIELDS.get(item_type, "created_at")
-
-    allowed_fields = ALLOWED_DATE_FIELDS_BY_TYPE[item_type]
-    if date_field not in allowed_fields:
-        allowed_display = ", ".join(sorted(allowed_fields))
-        type_label      = item_type or "all"
-        raise HTTPException(
-            status_code=422,
-            detail=f"Invalid date_field '{date_field}' for type '{type_label}'. Allowed values: {allowed_display}",
-        )
-    return date_field
-
-
-def _resolve_category_field(item_type: str | None) -> str:
-    """账目使用专属分类列，其余类型使用通用分类列。"""
-
-    return "ledger_category" if item_type == "ledger" else "category"
-
-
-def _normalize_amount_bounds(
-    amount_min: float | None, amount_max: float | None
-) -> tuple[float | None, float | None]:
-    """按账目整数分规则校验金额边界，并拒绝反向区间。"""
-
-    try:
-        minimum_cents = amount_filter_cents(amount_min) if amount_min is not None else None
-        maximum_cents = amount_filter_cents(amount_max) if amount_max is not None else None
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if minimum_cents is not None and maximum_cents is not None and minimum_cents > maximum_cents:
-        raise HTTPException(status_code=422, detail="amount_min cannot exceed amount_max")
-    return (
-        minimum_cents / 100 if minimum_cents is not None else None,
-        maximum_cents / 100 if maximum_cents is not None else None,
-    )
-
-
 def _merge_date_range_inputs(
     start_date: str | None, end_date: str | None, date_range: str | None
 ) -> tuple[str, str]:
@@ -345,20 +285,6 @@ def _merge_date_range_inputs(
     return start_text, end_text
 
 
-def _validate_iso_date_order(start_text: str, end_text: str) -> None:
-    """校验 ISO 日期可解析且起点不晚于终点。"""
-
-    try:
-        parsed_start = datetime.fromisoformat(start_text.replace("Z", "+00:00"))
-        parsed_end   = datetime.fromisoformat(end_text.replace("Z", "+00:00"))
-        if parsed_start > parsed_end:
-            raise HTTPException(status_code=422, detail="start_date cannot exceed end_date")
-    except HTTPException:
-        raise
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="Invalid ISO date range") from exc
-
-
 def _resolve_date_filters(
     item_type: str | None,
     date_field: str | None,
@@ -369,11 +295,23 @@ def _resolve_date_filters(
     """校验直接或 ``start..end`` 日期区间，并生成数据库过滤字段。"""
 
     start_text, end_text = _merge_date_range_inputs(start_date, end_date, date_range)
-    resolved_field = _resolve_date_field(item_type, date_field) if date_field else None
+    if date_field and date_field not in ALLOWED_DATE_FIELDS_BY_TYPE[item_type]:
+        allowed_display = ", ".join(sorted(ALLOWED_DATE_FIELDS_BY_TYPE[item_type]))
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid date_field '{date_field}' for type '{item_type or 'all'}'. Allowed values: {allowed_display}",
+        )
     if not start_text:
         return {}
-    resolved_field = resolved_field or _resolve_date_field(item_type, None)
-    _validate_iso_date_order(start_text, end_text)
+    try:
+        reversed_range = datetime.fromisoformat(start_text.replace("Z", "+00:00")) > (
+            datetime.fromisoformat(end_text.replace("Z", "+00:00"))
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid ISO date range") from exc
+    if reversed_range:
+        raise HTTPException(status_code=422, detail="start_date cannot exceed end_date")
+    resolved_field = date_field or DEFAULT_DATE_FIELDS[item_type]
     if resolved_field not in DATE_ONLY_FIELDS:
         if len(start_text) == 10:
             start_text = f"{start_text}T00:00:00"
@@ -418,16 +356,6 @@ def _prepare_event_update(current: dict[str, Any], updates: dict[str, Any]) -> N
             current["reminder_rules"] = old_rules
 
 
-def _dependent_update_fields(item_type: str, requested_fields: set[str]) -> set[str]:
-    """返回规范化时由请求字段连带生成、也必须落库的字段。"""
-
-    fields: set[str] = set()
-    for triggers, dependents in UPDATE_FIELD_DEPENDENCIES.get(item_type, ()):
-        if triggers & requested_fields:
-            fields.update(dependents)
-    return fields
-
-
 def _resolve_note_reference_update(
     db: Database,
     owner_id: str,
@@ -470,17 +398,24 @@ def _normalize_update_payload(
     merged  = dict(current)
     if item_type == "event":
         _prepare_event_update(merged, updates)
-    if item_type == "ledger" and "amount" in requested_fields:
-        if "amount_cents" not in requested_fields:
-            merged.pop("amount_cents", None)
+    amount_only = "amount" in requested_fields and "amount_cents" not in requested_fields
+    if item_type == "ledger" and amount_only:
+        merged.pop("amount_cents", None)
     # 显式绝对提醒优先于存量相对规则，空列表同时清除旧规则。
     if "remind_times" in requested_fields and "reminder_rules" not in requested_fields:
         merged["reminder_rules"] = []
     merged.update(updates)
-    normalized = normalize_item_fields(merged, partial=False)
+    normalized = normalize_item_fields(merged)
     if item_type == "note":
         _resolve_note_reference_update(db, owner_id, current, updates, requested_fields, normalized)
-    fields_to_apply = requested_fields | _dependent_update_fields(item_type, requested_fields)
+    # 规范化时由请求字段连带生成的字段也要落库。
+    fields_to_apply = requested_fields.union(
+        *(
+            dependents
+            for triggers, dependents in UPDATE_FIELD_DEPENDENCIES.get(item_type, ())
+            if triggers & requested_fields
+        )
+    )
     return {field: normalized[field] for field in fields_to_apply if field in normalized}
 
 
@@ -506,22 +441,11 @@ def aggregate_items(
     item_type = normalize_item_type_query(type or "ledger")
     if item_type != "ledger":
         raise HTTPException(status_code=422, detail="Aggregate endpoint requires type=ledger")
-    transaction_type = normalize_choice_query(
-        transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
-    )
-    amount_min, amount_max = _normalize_amount_bounds(amount_min, amount_max)
     filters: dict[str, Any] = {
-        key: value
-        for key, value in (
-            ("type", item_type),
-            ("transaction_type", transaction_type),
-            ("account_name", clean_optional_text(account_name)),
-            ("counter_account_name", clean_optional_text(counter_account_name)),
-            ("merchant", clean_optional_text(merchant)),
-            ("amount_min", amount_min),
-            ("amount_max", amount_max),
-        )
-        if value is not None
+        "type": item_type,
+        **ledger_filters(
+            transaction_type, account_name, counter_account_name, merchant, amount_min, amount_max
+        ),
     }
     if category := clean_optional_text(category):
         filters["ledger_category"] = category
@@ -547,17 +471,16 @@ def list_categories(
     """返回当前所有者指定类型的非空去重分类。"""
 
     item_type         = normalize_item_type_query(type)
-    conn              = db.get_connection()
-    category_field    = _resolve_category_field(item_type)
+    category_field    = category_column(item_type)
     where             = ["owner_id = ?", "deleted = 0"]
     params: list[Any] = [owner_id]
     if item_type:
         where.append("type = ?")
         params.append(item_type)
-    rows = conn.execute(
+    rows = db.get_connection().execute(
         f"SELECT DISTINCT {category_field} FROM items WHERE {' AND '.join(where)} ORDER BY {category_field}",
         params,
-    ).fetchall()
+    )
     categories = [str(row[0]) for row in rows]
     return {"ok": True, "data": {"categories": categories}, "message": ""}
 
@@ -602,24 +525,12 @@ def item_date_bounds(
     item_type = normalize_item_type_query(type)
     if item_type is None:
         raise HTTPException(status_code=422, detail="type is required")
-    transaction_type = normalize_choice_query(
-        transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
-    )
-    amount_min, amount_max = _normalize_amount_bounds(amount_min, amount_max)
-    filters = {
-        key: value
-        for key, value in (
-            ("tags", clean_optional_text(tags)),
-            ("keyword", clean_optional_text(keyword)),
-            ("account_name", clean_optional_text(account_name)),
-            ("transaction_type", transaction_type),
-            ("amount_min", amount_min),
-            ("amount_max", amount_max),
-        )
-        if value is not None
-    }
+    filters = ledger_filters(transaction_type, account_name, None, None, amount_min, amount_max)
+    for key, value in (("tags", tags), ("keyword", keyword)):
+        if value := clean_optional_text(value):
+            filters[key] = value
     if category := clean_optional_text(category):
-        filters[_resolve_category_field(item_type)] = category
+        filters[category_column(item_type)] = category
     bounds = db.get_item_date_bounds(owner_id, item_type, currency=currency, filters=filters)
     return {"ok": True, "data": bounds, "message": ""}
 
@@ -652,31 +563,18 @@ def list_items(
 ) -> dict[str, object]:
     """按同一过滤契约返回当前页条目和完整匹配总数。"""
 
-    item_type        = normalize_item_type_query(type)
-    currency         = normalize_currency_query(currency)
-    status           = normalize_choice_query(status, TASK_STATUSES, "status")
-    transaction_type = normalize_choice_query(
-        transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
-    )
+    currency = normalize_currency_query(currency)
+    status   = normalize_choice_query(status, TASK_STATUSES, "status")
     if priority is not None and not 1 <= priority <= 5:
         raise HTTPException(status_code=422, detail="priority must be between 1 and 5")
-    item_type = infer_item_query_type(
-        item_type,
-        has_task_filters   = status is not None or priority is not None,
-        has_ledger_filters = any(
-            value is not None
-            for value in (
-                transaction_type,
-                account_name,
-                counter_account_name,
-                merchant,
-                amount_min,
-                amount_max,
-                currency,
-            )
-        ),
+    ledger = ledger_filters(
+        transaction_type, account_name, counter_account_name, merchant, amount_min, amount_max
     )
-    amount_min, amount_max = _normalize_amount_bounds(amount_min, amount_max)
+    item_type = infer_item_query_type(
+        normalize_item_type_query(type),
+        has_task_filters   = status is not None or priority is not None,
+        has_ledger_filters = bool(ledger) or currency is not None,
+    )
     if sort not in ALLOWED_SORT_FIELDS:
         raise HTTPException(status_code=422, detail=f"Invalid sort field: {sort}")
     normalized_order = str(order).strip().upper()
@@ -692,23 +590,18 @@ def list_items(
             ("keyword", clean_optional_text(keyword)),
             ("currency", currency),
             ("priority", priority),
-            ("transaction_type", transaction_type),
-            ("account_name", clean_optional_text(account_name)),
-            ("counter_account_name", clean_optional_text(counter_account_name)),
-            ("merchant", clean_optional_text(merchant)),
-            ("amount_min", amount_min),
-            ("amount_max", amount_max),
         )
         if value is not None
     }
+    filters.update(ledger)
     if category := clean_optional_text(category):
-        filters[_resolve_category_field(item_type)] = category
+        filters[category_column(item_type)] = category
     filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date, date_range))
     filters["sort_field"] = sort
     filters["sort_order"] = normalized_order
 
     offset = (page - 1) * page_size
-    items = db.get_items(owner_id, filters=filters, limit=page_size, offset=offset, use_cache=True)
+    items = db.get_items(owner_id, filters=filters, limit=page_size, offset=offset)
     total = db.count_items(owner_id, filters)
 
     return {
@@ -718,15 +611,22 @@ def list_items(
     }
 
 
+def _owned_item(db: Database, item_id: str, owner_id: str) -> Item:
+    """按所有者和 ID 取一个未删除条目；不存在或不属于该所有者时返回 404。"""
+
+    item = db.get_item(item_id, owner_id=owner_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return item
+
+
 @router.get("/items/{item_id}")
 def get_item(
     item_id: str, owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """按所有者和 ID 返回一个未删除条目。"""
 
-    item = db.get_item(item_id, owner_id=owner_id)
-    if not item:
-        raise HTTPException(status_code=404, detail="Item not found")
+    item = _owned_item(db, item_id, owner_id)
     return {"ok": True, "data": item_to_dict(item), "message": ""}
 
 
@@ -762,14 +662,15 @@ def create_item(
     if item_type == "diary":
         if not item_data.get("entry_time"):
             # 日记发生时间是用户墙钟；数据库入口会按用户时区唯一化并转 UTC。
-            item_data["entry_time"] = _entry_time_for_diary_date(
-                local_now_iso, str(item_data.get("diary_date") or "")
+            diary_date              = str(item_data.get("diary_date") or "").strip()
+            item_data["entry_time"] = (
+                f"{diary_date}T{local_now_iso[11:19]}" if diary_date else local_now_iso
             )
     if item_type == "ledger" and not item_data.get("ledger_date"):
         item_data["ledger_date"] = local_now_iso[:10]
 
     try:
-        item_data = normalize_item_fields(item_data, partial=False)
+        item_data = normalize_item_fields(item_data)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if item_type == "note" and _collect_note_reference_ids(item_data):
@@ -804,10 +705,7 @@ def update_item(
 ) -> dict[str, object]:
     """规范化有效变更，并以乐观版本号原子更新条目和审计。"""
 
-    item = db.get_item(item_id, owner_id=owner_id)
-    if not item:
-        raise HTTPException(status_code=404, detail="Item not found")
-
+    item = _owned_item(db, item_id, owner_id)
     requested_updates = body.model_dump(exclude_unset=True)
     requested_updates.pop("version", None)
     requested_fields = set(requested_updates)
@@ -885,10 +783,7 @@ def delete_item(
 ) -> dict[str, object]:
     """原子软删除条目；日程使用图感知删除，避免遗留空集合头。"""
 
-    item = db.get_item(item_id, owner_id=owner_id)
-    if not item:
-        raise HTTPException(status_code=404, detail="Item not found")
-
+    item      = _owned_item(db, item_id, owner_id)
     item_type = item.type.value
     if item_type == "event":
         success = db.delete_event_instance(item_id, owner_id) is not None

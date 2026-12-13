@@ -35,11 +35,6 @@ class _EventParser:
     async def parse_event_with_ai(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return {}
 
-    def build_remind_times_from_offsets(
-        self, start_time: str, _offsets: list[str], **_kwargs: Any
-    ) -> list[str]:
-        return [start_time]
-
     def build_reminder_rules_from_description(self, description: str) -> list[dict[str, int]]:
         if "2小时" in description:
             return [{"offset_seconds": 7200}, {"offset_seconds": 0}]

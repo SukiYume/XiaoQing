@@ -57,47 +57,16 @@ def currency_db(db):
     return db
 
 
-@functools.lru_cache(maxsize=1)
-def _pendo_web_test_dependencies():
-    """只解析一次 Web 依赖，避免模块隔离测试污染后续 fixture。"""
+@pytest.fixture
+def client(db):
+    """创建并关闭 Pendo FastAPI 测试客户端。"""
 
     from fastapi.testclient import TestClient
 
     from plugins.pendo.web.server import create_app
 
-    return TestClient, create_app
-
-
-@pytest.fixture
-def client(db):
-    """创建并关闭 Pendo FastAPI 测试客户端。"""
-
-    from plugins.pendo.utils import db_ops
-    from plugins.pendo.web import auth, deps
-
-    try:
-        test_client_class, create_app = _pendo_web_test_dependencies()
-    except ModuleNotFoundError as exc:
-        if exc.name not in {"fastapi", "httpx"}:
-            raise
-        pytest.skip(f"{exc.name} is not installed in this environment")
-    except RuntimeError as exc:
-        if "requires the httpx package" not in str(exc):
-            raise
-        pytest.skip("httpx is not installed in this environment")
-
-    previous_singleton = db_ops._db_singleton
-    previous_web_db    = deps._db_instance
-    with auth._AUTH_LOCK:
-        previous_auth_db = auth._AUTH_DATABASE
-    try:
-        with test_client_class(create_app(db)) as test_client:
-            yield test_client
-    finally:
-        db_ops.set_database_singleton(previous_singleton)
-        deps._db_instance = previous_web_db
-        with auth._AUTH_LOCK:
-            auth._AUTH_DATABASE = previous_auth_db
+    with TestClient(create_app(db)) as test_client:
+        yield test_client
 
 
 @pytest.fixture(autouse=True)

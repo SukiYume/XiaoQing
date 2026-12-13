@@ -31,12 +31,7 @@ class LoginExchangeRequest(BaseModel):  # type: ignore[misc]
 def _session_payload(session: WebSession) -> dict[str, object]:
     """序列化会话启动所需的非秘密字段。"""
 
-    return {
-        "owner_id"  : data_owner(session.owner_id),
-        "expires_at": int(session.expires_at),
-        "csrf_token": session.csrf_token,
-        "demo"      : session.demo,
-    }
+    return {"owner_id": data_owner(session.owner_id), "csrf_token": session.csrf_token}
 
 
 def _cookie_attributes() -> dict[str, Any]:
@@ -50,28 +45,18 @@ def _cookie_attributes() -> dict[str, Any]:
     }
 
 
-def _set_session_cookie(response: Response, session: WebSession) -> None:
-    """写入与服务端会话同寿命、仅同站脚本不可读的 Cookie。"""
+def _create_cookie_session(
+    response: Response, db: Database, owner_id: str, *, expires_seconds: int, demo: bool = False
+) -> WebSession:
+    """建立服务端会话，并写入与它同寿命、脚本不可读的 Cookie。"""
 
+    session = create_web_session(owner_id, expires_seconds=expires_seconds, demo=demo, db=db)
     response.set_cookie(
         key     = SESSION_COOKIE_NAME,
         value   = session.session_id,
         max_age = max(1, int(session.expires_at - time.time())),
         **_cookie_attributes(),
     )
-
-
-def _create_cookie_session(
-    response: Response, owner_id: str, *, expires_seconds: int, demo: bool = False
-) -> WebSession:
-    """原子建立服务端会话和 Cookie；Cookie 写入失败时撤销持久会话。"""
-
-    session = create_web_session(owner_id, expires_seconds=expires_seconds, demo=demo)
-    try:
-        _set_session_cookie(response, session)
-    except Exception:
-        revoke_web_session(session.session_id)
-        raise
     return session
 
 
@@ -85,7 +70,7 @@ def exchange_login_code(
         with db.transaction(immediate=True):
             owner_id = consume_login_code(body.code, db=db)
             session = _create_cookie_session(
-                response, owner_id, expires_seconds=PendoConfig.WEB_SESSION_EXPIRE_SECONDS
+                response, db, owner_id, expires_seconds=PendoConfig.WEB_SESSION_EXPIRE_SECONDS
             )
     except AuthError as exc:
         raise HTTPException(status_code=401, detail=exc.message) from exc
@@ -102,14 +87,14 @@ def create_demo_auth(
         raise HTTPException(status_code=404, detail="Demo mode is disabled")
     client = request.client.host if request.client else "unknown"
     try:
-        demo = create_demo_session(db=db, client_key=client)
+        owner_id = create_demo_session(db=db, client_key=client)
     except DemoCapacityError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
-    owner_id = demo["owner_id"]
     try:
         session = _create_cookie_session(
             response,
+            db,
             owner_id,
             expires_seconds=min(
                 PendoConfig.WEB_SESSION_EXPIRE_SECONDS, PendoConfig.WEB_DEMO_EXPIRE_HOURS * 60 * 60
@@ -134,9 +119,10 @@ def logout(
     response: Response,
     session: WebSession = Depends(get_current_session),
     _owner_id: str      = Depends(get_current_user),
+    db: Database        = Depends(get_db),
 ) -> dict[str, object]:
     """撤销当前服务端会话，并使用相同属性删除浏览器 Cookie。"""
 
-    revoke_web_session(session.session_id)
+    revoke_web_session(session.session_id, db=db)
     response.delete_cookie(key=SESSION_COOKIE_NAME, **_cookie_attributes())
     return {"ok": True, "data": {}, "message": ""}

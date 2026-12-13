@@ -1,23 +1,8 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
-import {
-    errorMessage,
-    finiteNumber,
-    formatAmount,
-    formatMoneyCompact,
-    isRecord,
-    nonNegativeInteger,
-    pad2,
-    parseDate,
-    records,
-} from '../utils/format.js';
-import {
-    formatZonedTime,
-    zonedDateKey,
-    zonedDateParts,
-    zonedInstantEpoch,
-} from '../utils/timezone.js';
-import { escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { errorMessage, evenIndexes, formatAmount, formatMoneyCompact, pad2, parseDate } from '../utils/format.js';
+import { formatZonedTime, zonedDateKey, zonedDateParts } from '../utils/timezone.js';
+import { createLatestGate, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
 
 const PRIORITY_LABELS = Object.freeze({
     1: '紧急',
@@ -29,67 +14,15 @@ const PRIORITY_LABELS = Object.freeze({
 
 let _container              = null;
 let _unsubscribeDataChanges = null;
-let _loadVersion            = 0;
-
-// 页面样式集中注入一次，后续数据刷新只替换内容区域。
-
-// ---------- 接口边界与展示格式 ----------
+const _loadGate             = createLatestGate();
 
 function formatTime(value) {
     return formatZonedTime(value, '--:--');
 }
 
-function formatMonthDayParts(value) {
-    const parts = zonedDateParts(value);
-    return parts ? { month: `${parts.month}月`, day: pad2(parts.day) } : { month: '--', day: '--' };
-}
-
 function formatDateOnly(value) {
     return zonedDateKey(value) || '未知日期';
 }
-
-/** 支出坐标只接受有限正数，并始终保留零点和至少一个有效上界。 */
-function buildSpendingAxisTicks(values) {
-    const maxValue = Array.isArray(values)
-        ? values.reduce((maximum, value) => Math.max(maximum, finiteNumber(value), 1), 1)
-        : 1;
-    const ticks = [0, 0.33, 0.66, 1].map((ratio) => Math.round(maxValue * ratio));
-    return Array.from(new Set(ticks)).sort((a, b) => a - b);
-}
-
-/** 在唯一的接口边界收敛损坏或缺失字段，后续渲染只处理稳定结构。 */
-function normalizeDashboardData(payload) {
-    const data         = isRecord(payload) ? payload : {};
-    const summary      = isRecord(data.summary) ? data.summary : {};
-    const taskBuckets  = isRecord(data.tasks) ? data.tasks : {};
-    const monthSummary = isRecord(data.month_summary) ? data.month_summary : {};
-    const eventsMonth  = records(data.events_month);
-
-    return {
-        summary: {
-            events_month: nonNegativeInteger(summary.events_month),
-            tasks_pending: nonNegativeInteger(summary.tasks_pending),
-            tasks_done_recent: nonNegativeInteger(summary.tasks_done_recent),
-            ledger_month_expense: Math.max(0, finiteNumber(summary.ledger_month_expense)),
-            diary_recent: nonNegativeInteger(summary.diary_recent),
-        },
-        eventsAgenda: Array.isArray(data.events_agenda) ? records(data.events_agenda) : eventsMonth,
-        tasks: {
-            active: records(taskBuckets.active),
-            completed: records(taskBuckets.completed),
-        },
-        spendingTrend: records(data.spending_trend),
-        monthSummary: {
-            byCurrency: isRecord(data.ledger_by_currency) ? data.ledger_by_currency : {},
-            income: Math.max(0, finiteNumber(monthSummary.income)),
-            expense: Math.max(0, finiteNumber(monthSummary.expense)),
-            balance: finiteNumber(monthSummary.balance),
-        },
-        recentLedger: records(data.recent_ledger),
-    };
-}
-
-// ---------- 看板各区域的纯 HTML 渲染 ----------
 
 function buildHero(summary, monthSummary) {
     return `
@@ -176,16 +109,14 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
             <div class="dashboard-agenda-list">
                 ${items
                     .map((event) => {
-                        const date = formatMonthDayParts(event.start_time);
-                        const isMultiNode = event.entry_kind === 'multi_node' && event.display_subtitle;
-                        const heading = isMultiNode
-                            ? `${event.display_title || event.title || '(无标题)'} · ${event.display_subtitle}`
-                            : event.display_title || event.title || '(无标题)';
+                        const date        = zonedDateParts(event.start_time);
+                        const title   = event.title || '(无标题)';
+                        const heading = event.entry_kind === 'multi_node' && event.display_subtitle ? `${title} · ${event.display_subtitle}` : title;
                         return `
                         <article class="dashboard-event-card">
                             <div class="dashboard-event-date">
-                                <strong>${escapeHtml(date.day)}</strong>
-                                <span>${escapeHtml(date.month)}</span>
+                                <strong>${pad2(date.day)}</strong>
+                                <span>${date.month}月</span>
                             </div>
                             <div>
                                 <div class="dashboard-event-title">${escapeHtml(heading)}</div>
@@ -204,18 +135,7 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
 function renderMonthlyAgenda(events) {
     const now         = Date.now();
     const timedEvents = events
-        .map((event) => {
-            const start = Number.isFinite(event.start_epoch_ms)
-                ? event.start_epoch_ms
-                : zonedInstantEpoch(event.start_time);
-            const end = Number.isFinite(event.end_epoch_ms)
-                ? event.end_epoch_ms
-                : event.end_time
-                  ? zonedInstantEpoch(event.end_time)
-                  : start;
-            return Number.isFinite(start) && Number.isFinite(end) ? { event, start, end } : null;
-        })
-        .filter((entry) => entry !== null)
+        .map((event) => ({ event, start: event.start_epoch_ms, end: event.end_epoch_ms ?? event.start_epoch_ms }))
         .sort((left, right) => left.start - right.start);
     const upcoming = timedEvents
         .filter(({ end }) => end >= now)
@@ -246,18 +166,16 @@ function renderMonthlyAgenda(events) {
 }
 
 function renderActiveTaskItem(task) {
-    const taskId   = typeof task.id === 'string' ? task.id.trim() : '';
     const schedule = task.deadline_at
         ? `截止 ${formatDateOnly(task.deadline_at)} ${formatTime(task.deadline_at)}`
         : task.plan_date
           ? `计划 ${formatDateOnly(task.plan_date)}`
           : '未安排日期';
     const taskTitle = task.title || '(无标题)';
-    const priority = PRIORITY_LABELS[task.priority] || '未设优先级';
-    const taskIdAttribute = taskId ? `data-task-id="${escapeHtml(taskId)}"` : 'disabled aria-disabled="true"';
+    const priority  = PRIORITY_LABELS[task.priority] || '未设优先级';
     return `
         <label class="dashboard-task-item">
-            <input type="checkbox" ${taskIdAttribute} aria-label="完成待办：${escapeHtml(taskTitle)}">
+            <input type="checkbox" data-task-id="${escapeHtml(task.id)}" aria-label="完成待办：${escapeHtml(taskTitle)}">
             <div>
                 <div class="dashboard-task-title">${escapeHtml(taskTitle)}</div>
                 <div class="dashboard-task-meta">
@@ -320,30 +238,24 @@ function renderTasksPanel({ active, completed }) {
         </section>`;
 }
 
-function renderSpendingChart(spendingTrend) {
-    const trend = records(spendingTrend);
-    if (!trend.length) return '';
-
-    const values    = trend.map((point) => Math.max(0, finiteNumber(point.amount)));
-    const axisTicks = buildSpendingAxisTicks(values);
-    const axisMax   = axisTicks[axisTicks.length - 1] || 1;
+function renderSpendingChart(trend) {
+    const values    = trend.map((point) => point.amount);
+    const maxValue  = Math.max(...values, 1);
+    const axisTicks = [...new Set([0, 0.33, 0.66, 1].map((ratio) => Math.round(maxValue * ratio)))];
+    const axisMax   = axisTicks.at(-1);
     const lastIndex = trend.length - 1;
     const points    = trend.map((point, index) => {
         const x     = lastIndex ? (index / lastIndex) * 100 : 50;
         const value = values[index];
         const y     = 100 - (value / axisMax) * 100;
         const date  = parseDate(point.date);
-        const label = date ? `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())}` : '未知日期';
+        const label = `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())}`;
         return { x, y, value, label };
     });
     const linePoints = points.map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ');
     const areaPoints = `${points[0].x.toFixed(2)},100 ${linePoints} ${points.at(-1).x.toFixed(2)},100`;
-    const labelCount = Math.min(5, points.length);
-    const labelIndexes =
-        labelCount === 1
-            ? [0]
-            : Array.from({ length: labelCount }, (_, index) => Math.round((index * lastIndex) / (labelCount - 1)));
-    const peak = Math.max(...values, 0);
+    const labelIndexes = evenIndexes(points.length, 5);
+    const peak         = Math.max(...values);
 
     return `
         <div class="dashboard-chart-container" role="img" aria-label="${escapeHtml(`本月支出走势，共 ${points.length} 个日期，最高单日 ${formatAmount(peak)}`)}">
@@ -374,11 +286,9 @@ function renderRecentLedger(recentLedger) {
             ${recentLedger
                 .slice(0, 5)
                 .map((item) => {
-                    const transactionType = ['income', 'transfer'].includes(item.transaction_type)
-                        ? item.transaction_type
-                        : 'expense';
+                    const transactionType = item.transaction_type;
                     const prefix = transactionType === 'transfer' ? '' : transactionType === 'income' ? '+' : '-';
-                    const amount = `${prefix}${formatAmount(Math.abs(finiteNumber(item.amount)), item.currency)}`;
+                    const amount = `${prefix}${formatAmount(Math.abs(item.amount), item.currency)}`;
                     return `
                     <article class="dashboard-ledger-item">
                         <div>
@@ -392,8 +302,8 @@ function renderRecentLedger(recentLedger) {
         </div>`;
 }
 
-function renderFinancePanel(spendingTrend, monthSummary, recentLedger) {
-    const balance = finiteNumber(monthSummary.balance);
+function renderFinancePanel({ spending_trend: spendingTrend, month_summary: monthSummary, ledger_by_currency: byCurrency, recent_ledger: recentLedger }) {
+    const { income, expense, balance } = monthSummary;
     return `
         <section class="dashboard-panel">
             <div class="dashboard-panel-header">
@@ -407,18 +317,18 @@ function renderFinancePanel(spendingTrend, monthSummary, recentLedger) {
                 <div class="dashboard-finance-top">
                     <div class="dashboard-finance-metric">
                         <span>本月收入</span>
-                        <strong class="dashboard-finance-value income">${formatAmount(monthSummary.income)}</strong>
+                        <strong class="dashboard-finance-value income">${formatAmount(income)}</strong>
                     </div>
                     <div class="dashboard-finance-metric">
                         <span>本月支出</span>
-                        <strong class="dashboard-finance-value expense">${formatAmount(monthSummary.expense)}</strong>
+                        <strong class="dashboard-finance-value expense">${formatAmount(expense)}</strong>
                     </div>
                     <div class="dashboard-finance-metric">
                         <span>当前结余</span>
                         <strong class="dashboard-finance-value ${balance >= 0 ? 'positive' : 'negative'}">${formatAmount(balance)}</strong>
                     </div>
                 </div>
-                ${Object.entries(monthSummary.byCurrency || {}).filter(([code]) => code !== 'CNY').map(([code, totals]) => `<p>${escapeHtml(code)} · 收入 ${formatAmount(totals.income, code)} · 支出 ${formatAmount(totals.expense, code)} · 结余 ${formatAmount(totals.balance, code)}</p>`).join('')}
+                ${Object.entries(byCurrency).filter(([code]) => code !== 'CNY').map(([code, totals]) => `<p>${escapeHtml(code)} · 收入 ${formatAmount(totals.income, code)} · 支出 ${formatAmount(totals.expense, code)} · 结余 ${formatAmount(totals.balance, code)}</p>`).join('')}
                 <a class="dashboard-chart-card" href="#/stats">
                     <div class="dashboard-chart-head">
                         <strong>支出走势</strong>
@@ -454,8 +364,8 @@ function renderDiaryPanel(summary) {
         </section>`;
 }
 
-function buildDashboardMarkup(payload) {
-    const { summary, eventsAgenda, tasks, spendingTrend, monthSummary, recentLedger } = normalizeDashboardData(payload);
+function buildDashboardMarkup(data) {
+    const { summary, month_summary: monthSummary } = data;
 
     return `
         <div class="dashboard-page">
@@ -463,11 +373,11 @@ function buildDashboardMarkup(payload) {
             ${renderSummaryCards(summary)}
             <div class="dashboard-grid">
                 <div class="dashboard-column">
-                    ${renderMonthlyAgenda(eventsAgenda)}
-                    ${renderTasksPanel(tasks)}
+                    ${renderMonthlyAgenda(data.events_agenda)}
+                    ${renderTasksPanel(data.tasks)}
                 </div>
                 <div class="dashboard-column">
-                    ${renderFinancePanel(spendingTrend, monthSummary, recentLedger)}
+                    ${renderFinancePanel(data)}
                     ${renderDiaryPanel(summary)}
                 </div>
             </div>
@@ -484,14 +394,14 @@ async function loadAndRender() {
     const container = _container;
     if (!container) return;
 
-    const loadVersion = ++_loadVersion;
+    const isCurrent = _loadGate.begin();
     container.innerHTML = `<div class="empty-state"><p>加载中...</p></div>`;
 
     try {
         const response = await api.get('/dashboard');
-        if (_container !== container || loadVersion !== _loadVersion) return;
+        if (!isCurrent()) return;
 
-        container.innerHTML = buildDashboardMarkup(response?.data);
+        container.innerHTML = buildDashboardMarkup(response.data);
         const activeTasksElement = container.querySelector('#dashboard-active-tasks');
         activeTasksElement?.addEventListener('change', async (event) => {
             const checkbox = event.target;
@@ -513,7 +423,7 @@ async function loadAndRender() {
             }
         });
     } catch (error) {
-        if (_container !== container || loadVersion !== _loadVersion) return;
+        if (!isCurrent()) return;
         container.innerHTML = `<div class="empty-state"><p>加载失败：${escapeHtml(errorMessage(error))}</p></div>`;
     }
 }
@@ -528,7 +438,7 @@ export function render(container) {
 }
 
 export function destroy() {
-    _loadVersion += 1;
+    _loadGate.invalidate();
     _unsubscribeDataChanges?.();
     _unsubscribeDataChanges = null;
     _container = null;

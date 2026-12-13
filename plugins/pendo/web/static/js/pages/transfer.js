@@ -1,12 +1,6 @@
 import { api, apiDownload, apiUpload } from '../api.js';
 import { showToast } from '../components/toast.js';
-import {
-    errorMessage,
-    isRecord,
-    isValidDateInput,
-    nonNegativeInteger,
-    trimmedTextValue as textValue,
-} from '../utils/format.js';
+import { errorMessage, isValidDateInput, nonNegativeInteger, trimmedTextValue as textValue } from '../utils/format.js';
 import { formatZonedDateTime, getUserTimeZone } from '../utils/timezone.js';
 import { escapeHtml } from '../utils/ui.js';
 
@@ -26,149 +20,56 @@ const PRESETS = [
     { value: 'custom', label: '自定义' },
     { value: 'all', label: '全部时间' },
 ];
-const TABS                = new Set(['export', 'import', 'history']);
-const TYPE_VALUES         = new Set(TYPE_OPTIONS.map((item) => item.value));
-const DISPLAY_TYPE_VALUES = new Set([...TYPE_VALUES, 'event_collection']);
-const TYPE_LABELS         = new Map(TYPE_OPTIONS.map((item) => [item.value, item.label]));
-const PRESET_VALUES       = new Set(PRESETS.map((item) => item.value));
-const RESULT_KINDS        = ['inserted', 'skipped', 'failed'];
-const MAX_DETAIL_ROWS     = 100;
-
+const TYPE_VALUES     = new Set(TYPE_OPTIONS.map((item) => item.value));
+const TYPE_LABELS     = Object.fromEntries([...TYPE_OPTIONS.map((item) => [item.value, item.label]), ['event_collection', '日程集合']]);
+const RESULT_LABELS   = { inserted: '新增', skipped: '跳过', failed: '失败' };
+const MAX_DETAIL_ROWS = 100;
 
 let _container = null;
 let _state     = null;
 
-// 所有接口响应先收敛到稳定结构，模板和动作层不再反复判断畸形数据。
-function normalizeTypes(value) {
-    if (!Array.isArray(value)) return [];
-    const seen    = new Set();
-    return value.reduce((types, rawType) => {
-        const type = textValue(rawType);
-        if (TYPE_VALUES.has(type) && !seen.has(type)) {
-            seen.add(type);
-            types.push(type);
-        }
-        return types;
-    }, []);
-}
+const typeLabel = (type) => TYPE_LABELS[type];
 
-function normalizeSample(value) {
-    if (!isRecord(value)) return null;
-    const type = textValue(value.type);
-    if (!DISPLAY_TYPE_VALUES.has(type)) return null;
+// 页面只展示五个用户类别；导出预览和操作记录里的日程集合头不单独列出。
+const userTypes = (types) => types.filter((type) => TYPE_VALUES.has(type));
+
+function toExportPreview({ selection, counts: rawCounts, warnings }) {
+    const types  = userTypes(selection.types);
+    const counts = types.map((type) => ({ type, count: rawCounts[type] }));
     return {
-        type,
-        id: textValue(value.id),
-        title: textValue(value.title),
-        reason: textValue(value.reason),
-    };
-}
-
-function normalizeMessages(value) {
-    if (!Array.isArray(value)) return [];
-    return value
-        .map((message) => textValue(message))
-        .filter(Boolean)
-        .slice(0, MAX_DETAIL_ROWS);
-}
-
-function normalizeValidationErrors(value) {
-    if (!Array.isArray(value)) return [];
-    return value
-        .filter(isRecord)
-        .map((error) => ({
-            path: textValue(error.path) || '未知文件',
-            line: nonNegativeInteger(error.line),
-            message: textValue(error.message) || '未知校验错误',
-        }))
-        .slice(0, MAX_DETAIL_ROWS);
-}
-
-function normalizeExportPreview(value) {
-    if (!isRecord(value)) return null;
-    const selection = isRecord(value.selection) ? value.selection : {};
-    const types     = normalizeTypes(selection.types);
-    const rawCounts = isRecord(value.counts) ? value.counts : {};
-    const counts    = types.map((type) => ({
-        type,
-        count: nonNegativeInteger(rawCounts[type]),
-    }));
-    const rawStart = textValue(selection.start);
-    const rawEnd   = textValue(selection.end);
-    const start    = isValidDateInput(rawStart) ? rawStart : '';
-    const end      = isValidDateInput(rawEnd) ? rawEnd : '';
-    const range    = start && end && start <= end ? { start, end } : { start: '', end: '' };
-    return {
-        selection: {
-            types,
-            preset: PRESET_VALUES.has(selection.preset) ? selection.preset : 'all',
-            ...range,
-        },
+        selection: { types, start: selection.start, end: selection.end },
         counts,
         total: counts.reduce((sum, item) => sum + item.count, 0),
-        warnings: normalizeMessages(value.warnings),
+        warnings: warnings.slice(0, MAX_DETAIL_ROWS),
     };
 }
 
-function normalizeInspect(value) {
-    if (!isRecord(value)) return null;
-    const summary = isRecord(value.summary) ? value.summary : {};
-    const counts  = isRecord(value.counts) ? value.counts : {};
-    const samples = Array.isArray(value.samples) ? value.samples.map(normalizeSample).filter(Boolean).slice(0, 5) : [];
+// 明细行数多时只展开前面一部分，剩余条数另行说明。
+function toInspect(data) {
     return {
-        summary: {
-            types: normalizeTypes(summary.types),
-        },
-        counts: {
-            valid: nonNegativeInteger(counts.valid),
-            errors: nonNegativeInteger(counts.errors),
-        },
-        already_imported: value.already_imported === true,
-        duplicateIds: Array.isArray(value.errors) && value.errors.some(error => error?.code === 'duplicate_source_id'),
-        warnings: normalizeMessages(value.warnings),
-        errors: normalizeValidationErrors(value.errors),
-        samples,
+        ...data,
+        already_imported: data.already_imported === true,
+        duplicateIds: data.errors.some((error) => error.code === 'duplicate_source_id'),
+        warnings: data.warnings.slice(0, MAX_DETAIL_ROWS),
+        errors: data.errors.slice(0, MAX_DETAIL_ROWS).map((error) => ({
+            path: error.path || '未知文件',
+            line: nonNegativeInteger(error.line),
+            message: error.message || '未知校验错误',
+        })),
     };
 }
 
-function normalizeImportResult(value) {
-    if (!isRecord(value)) return null;
-    const rawResults = isRecord(value.results) ? value.results : {};
-    const rawDetails = isRecord(value.details) ? value.details : {};
-    const details    = {};
-    RESULT_KINDS.forEach((kind) => {
-        details[kind] = Array.isArray(rawDetails[kind])
-            ? rawDetails[kind].slice(0, MAX_DETAIL_ROWS).map(normalizeSample).filter(Boolean)
-            : [];
-    });
+// 失败明细是校验错误，不带类型，不在这里展开。
+function toImportResult({ results, details }) {
     return {
-        results: Object.fromEntries(RESULT_KINDS.map((kind) => [kind, nonNegativeInteger(rawResults[kind])])),
-        details,
+        results,
+        details: Object.fromEntries(
+            Object.keys(RESULT_LABELS).map((kind) => [
+                kind,
+                details[kind].slice(0, MAX_DETAIL_ROWS).filter((row) => row.type in TYPE_LABELS),
+            ]),
+        ),
     };
-}
-
-function normalizeLogs(value) {
-    if (!Array.isArray(value)) return [];
-    return value.reduce((logs, rawLog) => {
-        if (!isRecord(rawLog)) return logs;
-        const action = textValue(rawLog.action);
-        if (!['import', 'export'].includes(action)) return logs;
-        const summary = isRecord(rawLog.result_summary) ? rawLog.result_summary : {};
-        logs.push({
-            action,
-            filename: textValue(rawLog.filename),
-            types: normalizeTypes(rawLog.types),
-            record_count: nonNegativeInteger(rawLog.record_count),
-            has_result_counts: ['inserted', 'updated', 'skipped'].some((key) => Object.hasOwn(summary, key)),
-            result_summary: {
-                inserted: nonNegativeInteger(summary.inserted),
-                updated: nonNegativeInteger(summary.updated),
-                skipped: nonNegativeInteger(summary.skipped),
-            },
-            created_at: textValue(rawLog.created_at),
-        });
-        return logs;
-    }, []);
 }
 
 function defaultState() {
@@ -207,10 +108,9 @@ function isCurrentState(state) {
 
 function setImportFile(file) {
     if (!_state) return;
-    const nextFile = file && typeof file.name === 'string' ? file : null;
     Object.assign(_state.import, {
         generation: _state.import.generation + 1,
-        file: nextFile,
+        file: file ?? null,
         inspect: null,
         selectedTypes: [],
         invalidPolicy: 'abort',
@@ -221,45 +121,30 @@ function setImportFile(file) {
 }
 
 function transferFilename(file) {
-    return (textValue(file?.name) || 'bundle.pendo.zip').replace(/[\r\n]/g, '_').slice(0, 255);
+    // 文件名按 UTF-8 百分号编码，保证 HTTP 请求头只含 ASCII。
+    return encodeURIComponent(file.name.replace(/[\r\n]/g, '_').slice(0, 255));
 }
 
 function exportSelection() {
-    const state = _state?.export;
-    if (!state) return { error: '导出页面已关闭', payload: null, signature: '' };
-
-    const types       = normalizeTypes(state.selectedTypes);
-    const preset      = PRESET_VALUES.has(state.preset) ? state.preset : 'month';
-    const customStart = textValue(state.start);
-    const customEnd   = textValue(state.end);
-    let start         = null;
-    let end           = null;
-    if (!types.length) return { error: '至少保留一个导出类别', payload: null, signature: '' };
+    const { selectedTypes: types, preset } = _state.export;
+    const fail = (error) => ({ error, payload: null, signature: '' });
+    let start  = null;
+    let end    = null;
+    if (!types.length) return fail('至少保留一个导出类别');
     if (preset === 'custom') {
-        if (!isValidDateInput(customStart) || !isValidDateInput(customEnd)) {
-            return {
-                error: '自定义范围需要填写两个有效日期',
-                payload: null,
-                signature: '',
-            };
-        }
-        if (customStart > customEnd) {
-            return {
-                error: '开始日期不能晚于结束日期',
-                payload: null,
-                signature: '',
-            };
-        }
+        const customStart = textValue(_state.export.start);
+        const customEnd   = textValue(_state.export.end);
+        if (!isValidDateInput(customStart) || !isValidDateInput(customEnd)) return fail('自定义范围需要填写两个有效日期');
+        if (customStart > customEnd) return fail('开始日期不能晚于结束日期');
         start = customStart;
-        end = customEnd;
+        end   = customEnd;
     }
 
-    const timezone = getUserTimeZone();
-    const payload  = { types, preset, start, end, timezone };
+    const payload = { types, preset, start, end, timezone: getUserTimeZone() };
     return { error: '', payload, signature: JSON.stringify(payload) };
 }
 
-// 页面模板只读取规范化后的状态。所有外部文本都在插入 HTML 前转义。
+// 所有外部文本都在插入 HTML 前转义。
 function renderPage() {
     if (!_container || !_state) return;
     const busy =
@@ -365,7 +250,7 @@ function renderExportPreview(preview) {
 function renderImportTab() {
     const {file, inspect, selectedTypes, invalidPolicy, inspecting, executing, result} = _state.import;
     const busy  = inspecting || executing ? 'disabled' : '';
-    const types = inspect?.summary.types || [];
+    const types = inspect?.summary.types ?? [];
     return `<section class="transfer-card">
         <h3>导入备份</h3>
         <label>选择 .pendo.zip 文件 <input id="transfer-file-input" type="file" accept=".zip" ${busy}></label>
@@ -381,7 +266,7 @@ function renderImportTab() {
             <label><input id="skip-invalid" type="checkbox" ${inspect.duplicateIds ? 'disabled' : ''} ${invalidPolicy === 'skip_invalid' ? 'checked' : ''} ${busy}> 跳过校验错误的记录</label>
             <p>${inspect.duplicateIds ? '请修正备份中重复的来源 ID，然后重新预检。' : '提交时跳过已有 ID，并显示各类结果的数量与明细。'}</p>
             <button class="transfer-btn primary" id="btn-transfer-execute" ${busy || inspect.duplicateIds || !selectedTypes.length || (inspect.counts.errors && invalidPolicy === 'abort') ? 'disabled' : ''}>${executing ? '正在导入…' : '确认导入'}</button>` : ''}
-        ${result ? `<h4>导入已完成</h4>${RESULT_KINDS.map((kind, index) => `<details ${kind === 'skipped' ? 'open' : ''}><summary>${['新增','跳过','失败'][index]} ${result.results[kind]} 条</summary>${renderRows(result.details[kind], result.results[kind])}</details>`).join('')}` : ''}
+        ${result ? `<h4>导入已完成</h4>${Object.entries(RESULT_LABELS).map(([kind, label]) => `<details ${kind === 'skipped' ? 'open' : ''}><summary>${label} ${result.results[kind]} 条</summary>${renderRows(result.details[kind], result.results[kind])}</details>`).join('')}` : ''}
     </section>`;
 }
 
@@ -426,23 +311,19 @@ function renderHistoryTab() {
 
 function renderLogRow(log) {
     const isImport  = log.action === 'import';
-    const icon      = isImport ? '↓' : '↑';
-    const iconClass = isImport ? 'import' : 'export';
-    const label     = isImport ? '导入' : '导出';
-    const types     = Array.isArray(log.types) ? log.types : [];
-    const typesText = types.map(typeLabel).join('、') || '未知';
-    const summary   = log.result_summary || {};
+    const typesText = userTypes(log.types ?? []).map(typeLabel).join('、') || '未知';
+    const summary   = log.result_summary ?? {};
     let detail      = `${log.record_count || 0} 条记录`;
-    if (isImport && log.has_result_counts) {
-        detail = `新增 ${summary.inserted}，更新 ${summary.updated || 0}，跳过 ${summary.skipped || 0}`;
+    if (isImport && ['inserted', 'updated', 'skipped'].some((key) => key in summary)) {
+        detail = `新增 ${summary.inserted ?? 0}，更新 ${summary.updated ?? 0}，跳过 ${summary.skipped ?? 0}`;
     }
     const time     = log.created_at ? formatZonedDateTime(log.created_at, '') : '';
     const filename = log.filename ? escapeHtml(log.filename) : '';
     return `
         <div class="transfer-log-row">
-            <div class="transfer-log-icon ${iconClass}">${icon}</div>
+            <div class="transfer-log-icon ${isImport ? 'import' : 'export'}">${isImport ? '↓' : '↑'}</div>
             <div>
-                <div class="transfer-log-title">${label} · ${typesText}</div>
+                <div class="transfer-log-title">${isImport ? '导入' : '导出'} · ${typesText}</div>
                 <div class="transfer-log-meta">${detail}${filename ? ` · ${filename}` : ''}</div>
             </div>
             <div class="transfer-log-time">${time}</div>
@@ -452,11 +333,10 @@ function renderLogRow(log) {
 
 // 页面每次重绘后重新绑定当前节点，避免保留已经脱离 DOM 的监听器引用。
 function attachListeners() {
-    if (!_container || !_state) return;
     _container.querySelectorAll('[data-transfer-tab]').forEach((button) => {
         button.onclick = () => {
             const tab = button.dataset.transferTab;
-            if (!TABS.has(tab) || tab === _state.tab) return;
+            if (tab === _state.tab) return;
             _state.tab = tab;
             if (tab === 'history' && !_state.history.loaded) {
                 if (_state.history.loading) renderPage();
@@ -487,13 +367,7 @@ function attachExportListeners() {
     _container.querySelectorAll('[data-export-preset]').forEach((button) => {
         button.onclick = () => {
             const preset = button.dataset.exportPreset;
-            if (
-                !PRESET_VALUES.has(preset) ||
-                preset === _state.export.preset ||
-                _state.export.loading ||
-                _state.export.downloading
-            )
-                return;
+            if (preset === _state.export.preset || _state.export.loading || _state.export.downloading) return;
             _state.export.preset = preset;
             _state.export.preview = null;
             if (preset !== 'custom') {
@@ -503,26 +377,14 @@ function attachExportListeners() {
             renderPage();
         };
     });
-    const startInput = _container.querySelector('#transfer-export-start');
-    const endInput   = _container.querySelector('#transfer-export-end');
-    if (startInput) {
-        startInput.oninput = () => {
-            if (!_state.export.loading && !_state.export.downloading) {
-                _state.export.start = startInput.value;
-                _state.export.preview = null;
-                const preview = _container.querySelector('#transfer-export-preview');
-                if (preview) preview.innerHTML = renderExportPreview(null);
-            }
-        };
-    }
-    if (endInput) {
-        endInput.oninput = () => {
-            if (!_state.export.loading && !_state.export.downloading) {
-                _state.export.end = endInput.value;
-                _state.export.preview = null;
-                const preview = _container.querySelector('#transfer-export-preview');
-                if (preview) preview.innerHTML = renderExportPreview(null);
-            }
+    for (const [selector, key] of [['#transfer-export-start', 'start'], ['#transfer-export-end', 'end']]) {
+        const input = _container.querySelector(selector);
+        if (!input) continue;
+        input.oninput = () => {
+            if (_state.export.loading || _state.export.downloading) return;
+            _state.export[key] = input.value;
+            _state.export.preview = null;
+            _container.querySelector('#transfer-export-preview').innerHTML = renderExportPreview(null);
         };
     }
     _container.querySelector('#btn-transfer-preview')?.addEventListener('click', previewExport);
@@ -555,13 +417,8 @@ function updateImportType(type, checked) {
     renderPage();
 }
 
-function typeLabel(type) {
-    if (type === 'event_collection') return '日程集合';
-    return TYPE_LABELS.get(type) || '未知类型';
-}
-
 function toggleExportType(type) {
-    if (!TYPE_VALUES.has(type) || _state.export.loading || _state.export.downloading) return;
+    if (_state.export.loading || _state.export.downloading) return;
     const selected = _state.export.selectedTypes;
     if (selected.includes(type)) {
         if (selected.length === 1) return showToast('至少保留一个导出类别', 'warning');
@@ -576,11 +433,11 @@ function toggleExportType(type) {
 // 所有异步动作都捕获本轮状态，并在回写前确认页面、文件和选择条件仍然有效。
 async function previewExport() {
     const state = _state;
-    if (!state || state.export.loading || state.export.downloading) return false;
+    if (state.export.loading || state.export.downloading) return;
     const selection = exportSelection();
     if (selection.error) {
         showToast(selection.error, 'warning');
-        return false;
+        return;
     }
 
     state.export.loading = true;
@@ -589,14 +446,10 @@ async function previewExport() {
         const response = await api.post('/transfer/export/preview', {
             selection: selection.payload,
         });
-        if (!isCurrentState(state) || exportSelection().signature !== selection.signature) return false;
-        const preview = normalizeExportPreview(response?.data);
-        if (!preview) throw new Error('预览响应格式无效');
-        state.export.preview = preview;
-        return true;
+        if (!isCurrentState(state) || exportSelection().signature !== selection.signature) return;
+        state.export.preview = toExportPreview(response.data);
     } catch (error) {
         if (isCurrentState(state)) showToast(`导出预览失败：${errorMessage(error)}`, 'error');
-        return false;
     } finally {
         if (isCurrentState(state)) {
             state.export.loading = false;
@@ -607,11 +460,11 @@ async function previewExport() {
 
 async function downloadExport() {
     const state = _state;
-    if (!state || state.export.loading || state.export.downloading) return false;
+    if (state.export.loading || state.export.downloading) return;
     const selection = exportSelection();
     if (selection.error) {
         showToast(selection.error, 'warning');
-        return false;
+        return;
     }
 
     state.export.downloading = true;
@@ -620,25 +473,22 @@ async function downloadExport() {
         const { blob, filename } = await apiDownload('/transfer/export/download', {
             selection: selection.payload,
         });
-        if (!isCurrentState(state) || exportSelection().signature !== selection.signature) return false;
-        const url  = URL.createObjectURL(blob);
-        let anchor = null;
+        if (!isCurrentState(state) || exportSelection().signature !== selection.signature) return;
+        const url    = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
         try {
-            anchor = document.createElement('a');
-            anchor.href = url;
-            anchor.download = textValue(filename) || 'pendo-export.pendo.zip';
-            document.body.appendChild(anchor);
             anchor.click();
         } finally {
-            anchor?.remove();
+            anchor.remove();
             URL.revokeObjectURL(url);
         }
         state.history.loaded = false;
         showToast('备份已开始下载', 'success');
-        return true;
     } catch (error) {
         if (isCurrentState(state)) showToast(`导出失败：${errorMessage(error)}`, 'error');
-        return false;
     } finally {
         if (isCurrentState(state)) {
             state.export.downloading = false;
@@ -649,11 +499,11 @@ async function downloadExport() {
 
 async function inspectImportFile() {
     const state = _state;
-    if (!state || state.import.inspecting || state.import.executing) return false;
+    if (state.import.inspecting || state.import.executing) return;
     const file = state.import.file;
     if (!file) {
         showToast('请先选择一个 .pendo.zip 文件', 'warning');
-        return false;
+        return;
     }
 
     const generation = state.import.generation;
@@ -667,19 +517,15 @@ async function inspectImportFile() {
             'Content-Type': 'application/zip',
             'X-Transfer-Filename': transferFilename(file),
         });
-        if (!isCurrentState(state) || state.import.file !== file || state.import.generation !== generation)
-            return false;
-        const inspect = normalizeInspect(response?.data);
-        if (!inspect) throw new Error('预检响应格式无效');
+        if (!isCurrentState(state) || state.import.file !== file || state.import.generation !== generation) return;
+        const inspect = toInspect(response.data);
         state.import.inspect = inspect;
         state.import.selectedTypes = [...inspect.summary.types];
         showToast('文件预检完成', 'success');
-        return true;
     } catch (error) {
         if (isCurrentState(state) && state.import.file === file && state.import.generation === generation) {
             showToast(`预检失败：${errorMessage(error)}`, 'error');
         }
-        return false;
     } finally {
         if (isCurrentState(state) && state.import.file === file && state.import.generation === generation) {
             state.import.inspecting = false;
@@ -690,24 +536,22 @@ async function inspectImportFile() {
 
 async function executeImportFile() {
     const state = _state;
-    if (!state || state.import.inspecting || state.import.executing) return false;
+    if (state.import.inspecting || state.import.executing) return;
     const file    = state.import.file;
     const inspect = state.import.inspect;
     if (!file || !inspect) {
         showToast('请先完成文件预检', 'warning');
-        return false;
+        return;
     }
-    const selectedTypes = normalizeTypes(state.import.selectedTypes).filter((type) =>
-        inspect.summary.types.includes(type),
-    );
+    const selectedTypes = state.import.selectedTypes;
     if (!selectedTypes.length) {
         showToast('至少选择一个要导入的类别', 'warning');
-        return false;
+        return;
     }
-    if (inspect.duplicateIds) return false;
+    if (inspect.duplicateIds) return;
     if (inspect.counts.errors && state.import.invalidPolicy === 'abort') {
         showToast('请修复文件或勾选跳过校验错误的记录', 'warning');
-        return false;
+        return;
     }
 
     const generation = state.import.generation;
@@ -729,18 +573,14 @@ async function executeImportFile() {
             state.import.inspect !== inspect ||
             state.import.generation !== generation
         )
-            return false;
-        const result = normalizeImportResult(response?.data);
-        if (!result) throw new Error('导入响应格式无效');
-        state.import.result = result;
+            return;
+        state.import.result = toImportResult(response.data);
         showToast('导入已执行', 'success');
         state.history.loaded = false;
-        return true;
     } catch (error) {
         if (isCurrentState(state) && state.import.file === file && state.import.generation === generation) {
             showToast(`导入失败：${errorMessage(error)}`, 'error');
         }
-        return false;
     } finally {
         if (isCurrentState(state) && state.import.file === file && state.import.generation === generation) {
             state.import.executing = false;
@@ -751,18 +591,16 @@ async function executeImportFile() {
 
 async function loadHistory() {
     const state = _state;
-    if (!state || state.history.loading) return false;
+    if (state.history.loading) return;
     state.history.loading = true;
     renderPage();
     try {
         const response = await api.get('/transfer/logs', { limit: 50 });
-        if (!isCurrentState(state)) return false;
-        state.history.logs = normalizeLogs(response?.data?.logs);
+        if (!isCurrentState(state)) return;
+        state.history.logs = response.data.logs;
         state.history.loaded = true;
-        return true;
     } catch (error) {
         if (isCurrentState(state)) showToast(`加载操作记录失败：${errorMessage(error)}`, 'error');
-        return false;
     } finally {
         if (isCurrentState(state)) {
             state.history.loading = false;

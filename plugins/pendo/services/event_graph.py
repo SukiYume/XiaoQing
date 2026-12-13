@@ -27,7 +27,7 @@ class EventFamily:
 
 def load_event_family(db: Database, owner_id: str, event_or_collection_id: str) -> EventFamily:
     """在所有者的条目与集合中解析 ID，返回完整日程家庭。"""
-    query         = str(event_or_collection_id or "").strip()
+    query         = event_or_collection_id.strip()
     item_id       = db.resolve_item_id(owner_id, query)
     collection_id = db.resolve_event_collection_id(owner_id, query)
     if item_id and collection_id:

@@ -48,9 +48,11 @@ class TimezoneHelper:
     DEFAULT_TZ = ZoneInfo(PendoConfig.DEFAULT_TIMEZONE)
 
     @staticmethod
-    def get_user_timezone(user_id: str, db: UserTimezoneSettingsReader | None = None) -> ZoneInfo:
-        """获取用户时区"""
-        if db:
+    def get_user_timezone(
+        user_id: str | None, db: UserTimezoneSettingsReader | None = None
+    ) -> ZoneInfo:
+        """获取用户时区；没有用户或数据库时用默认时区。"""
+        if user_id and db:
             try:
                 settings = db.get_user_settings(user_id)
                 tz_str   = settings.get("timezone", PendoConfig.DEFAULT_TIMEZONE)
@@ -86,7 +88,7 @@ class TimezoneHelper:
 
     @staticmethod
     def format_for_storage(dt: datetime) -> str:
-        """Format an explicitly timezone-aware datetime as UTC for storage."""
+        """把带时区的时间换成 UTC 用于存储。"""
         if dt.tzinfo is None:
             raise ValueError(
                 "naive datetime is not accepted for storage; supply an explicit timezone"
@@ -140,19 +142,14 @@ def now_in_timezone(
     user_id: str | None = None, db: UserTimezoneSettingsReader | None = None
 ) -> datetime:
     """获取用户时区的当前时间"""
-    if user_id and db:
-        tz = TimezoneHelper.get_user_timezone(user_id, db)
-    else:
-        tz = TimezoneHelper.DEFAULT_TZ
-    return TimezoneHelper.now(tz)
+    return TimezoneHelper.now(TimezoneHelper.get_user_timezone(user_id, db))
 
 
 def resolve_source_wall_time(parsed: datetime, field_name: str, source_zone: ZoneInfo) -> datetime:
-    """Attach a source zone only when a wall time maps to one real instant.
+    """仅当墙钟时间对应唯一的真实时刻时才附上源时区。
 
-    A naive value during a DST gap has no real instant. One during a fold has
-    two.  Silently choosing either case would make an irreversible migration
-    guess, so both are rejected.
+    夏令时缺口里的时间没有对应时刻，回拨重叠里的时间有两个；静默选一个会写入无法回退的
+    错误时刻，所以两种都拒绝。
     """
 
     if parsed.tzinfo is not None:
@@ -174,7 +171,7 @@ def resolve_source_wall_time(parsed: datetime, field_name: str, source_zone: Zon
 
 
 def normalize_datetime_for_storage(value: object, field_name: str, source_zone: ZoneInfo) -> str:
-    """Convert an ISO datetime or explicit wall time to a UTC-aware ISO value."""
+    """把 ISO 时间或明确的墙钟时间换成带 UTC 偏移的 ISO 值。"""
 
     if isinstance(value, datetime):
         parsed = value
@@ -186,24 +183,22 @@ def normalize_datetime_for_storage(value: object, field_name: str, source_zone: 
             parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         except ValueError as exc:
             raise ValueError(f"Invalid {field_name}, expected ISO datetime") from exc
+    if parsed.utcoffset() is None:
+        parsed = resolve_source_wall_time(parsed, field_name, source_zone)
     try:
-        if parsed.utcoffset() is None:
-            parsed = resolve_source_wall_time(parsed, field_name, source_zone)
         return parsed.astimezone(UTC).isoformat(timespec="seconds")
-    except (OverflowError, ValueError) as exc:
-        if str(exc).startswith(("Ambiguous ", "Nonexistent ", "Invalid ")):
-            raise
+    except OverflowError as exc:
         raise ValueError(f"Invalid {field_name}, outside supported datetime range") from exc
 
 
 def utc_now_iso() -> str:
-    """Return one canonical UTC-aware timestamp for persistence."""
+    """返回用于存储的当前 UTC 时间戳。"""
 
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def require_canonical_utc_timestamp(value: object, field_name: str) -> None:
-    """Require the one timestamp shape accepted by Pendo persistence code."""
+    """存储只接受一种时间戳写法：秒精度、偏移为 ``+00:00`` 的 ISO 字符串。"""
 
     if not isinstance(value, str):
         raise ValueError(f"{field_name} must be a canonical UTC ISO string")
@@ -219,7 +214,7 @@ def require_canonical_utc_timestamp(value: object, field_name: str) -> None:
 
 
 def require_canonical_utc_storage(payload: dict[str, Any]) -> None:
-    """Reject any timestamp that reached a SQL producer outside the UTC contract."""
+    """拒绝任何没有按 UTC 约定写法到达 SQL 的时间戳。"""
 
     for field_name in _ALL_STORAGE_DATETIME_FIELDS:
         value = payload.get(field_name)
@@ -238,12 +233,10 @@ def require_canonical_utc_storage(payload: dict[str, Any]) -> None:
 def normalize_item_datetimes_for_storage(
     payload: dict[str, Any], user_timezone: ZoneInfo
 ) -> dict[str, Any]:
-    """Normalize every datetime in one item payload to canonical UTC text.
+    """把条目里的全部时间字段规范成 UTC 文本。
 
-    Naive schedule values are an input contract: they are user wall times (or,
-    for events with an explicit ``timezone``, wall times in that event zone).
-    Aware values retain their instant.  Date-only business fields are not
-    touched.
+    不带时区的时间是用户的墙钟时间（日程有 ``timezone`` 时是该时区的墙钟时间），带时区的
+    保持原时刻；只有日期的业务字段不动。
     """
 
     normalized  = dict(payload)
@@ -283,7 +276,7 @@ def normalize_item_datetimes_for_storage(
 def normalize_event_collection_datetimes_for_storage(
     payload: dict[str, Any], user_timezone: ZoneInfo
 ) -> dict[str, Any]:
-    """Apply the event timestamp contract to a collection header."""
+    """对日程集合头应用同一套时间戳约定。"""
 
     had_type   = "type" in payload
     normalized = normalize_item_datetimes_for_storage({**payload, "type": "event"}, user_timezone)
@@ -300,7 +293,7 @@ async def get_user_local_wall_time(user_id: str, db: UserTimezoneSettingsReader)
 
 
 def get_user_now_from_settings(settings: dict[str, Any], current_utc: datetime) -> datetime:
-    """Resolve a user's local current time from persisted settings."""
+    """按已保存的设置得到用户当地的当前时间。"""
     tz_name = settings.get("timezone", PendoConfig.DEFAULT_TIMEZONE)
     try:
         tz = ZoneInfo(tz_name)
@@ -313,20 +306,16 @@ def parse_and_localize(
     dt_str: str, user_id: str | None = None, db: UserTimezoneSettingsReader | None = None
 ) -> datetime:
     """解析时间字符串并本地化"""
-    if user_id and db:
-        tz = TimezoneHelper.get_user_timezone(user_id, db)
-    else:
-        tz = TimezoneHelper.DEFAULT_TZ
-    return TimezoneHelper.parse(dt_str, tz)
+    return TimezoneHelper.parse(dt_str, TimezoneHelper.get_user_timezone(user_id, db))
 
 
 def parse_date_optional(date_str: str, now: datetime | None = None) -> str | None:
     """解析日期字符串为 YYYY-MM-DD，失败返回 None"""
-    if not date_str or not str(date_str).strip():
+    text = date_str.strip()
+    if not text:
         return None
 
     now     = now or datetime.now()
-    text    = str(date_str).strip()
     lowered = text.lower()
 
     # 相对日期
@@ -352,16 +341,11 @@ def month_bounds(day: date) -> tuple[date, date]:
     return day.replace(day=1), day.replace(day=monthrange(day.year, day.month)[1])
 
 
-def shift_months(first_of_month: date, delta: int) -> date:
-    """在月初日期上前后平移 ``delta`` 个月，返回目标月的第一天。"""
-    year, month_index = divmod(first_of_month.year * 12 + first_of_month.month - 1 + delta, 12)
-    return date(year, month_index + 1, 1)
-
-
 def months_in_range(start: date, end: date) -> Iterator[date]:
     """逐月给出闭区间内的月初，支持截至 9999 年 12 月的区间。"""
-    count = (end.year - start.year) * 12 + end.month - start.month + 1
-    return (shift_months(start, offset) for offset in range(count))
+    for month_number in range(start.year * 12 + start.month - 1, end.year * 12 + end.month):
+        year, month_index = divmod(month_number, 12)
+        yield date(year, month_index + 1, 1)
 
 
 def _parse_ym_range(ym_str: str) -> tuple[datetime, datetime]:
@@ -430,7 +414,7 @@ def _parse_structured_time_range(text: str) -> tuple[datetime, datetime] | None:
                 _parse_range_boundary(start_text, end=False),
                 _parse_range_boundary(end_text, end=True),
             )
-    except (ValueError, AttributeError):
+    except ValueError:
         return None
     return None
 
@@ -477,11 +461,9 @@ def _parse_time_range_core(
     return today
 
 
-def parse_event_time_range(
-    time_range: str, now: datetime | None = None, strict: bool = False
-) -> tuple[str, str]:
-    """解析事件时间范围，返回 ISO start/end"""
-    start, end = _parse_time_range_core(time_range, now, strict=strict)
+def parse_event_time_range(time_range: str, now: datetime | None = None) -> tuple[str, str]:
+    """解析事件时间范围，返回 ISO start/end；无法识别时抛出 ``ValueError``。"""
+    start, end = _parse_time_range_core(time_range, now, strict=True)
     return start.isoformat(), end.isoformat()
 
 
@@ -494,24 +476,15 @@ def parse_search_date_range(
     try:
         start, end = _parse_time_range_core(range_str, now, strict=strict)
         return start.isoformat(), end.isoformat()
-    except (ValueError, AttributeError):
+    except ValueError:
         if strict:
             raise
         return None, None
 
 
-def parse_diary_range(
-    range_str: str, now: datetime | None = None, strict: bool = False
-) -> tuple[str, str]:
-    """解析日记范围，返回 YYYY-MM-DD start/end"""
-    now = now or datetime.now()
-    try:
-        # 日记的空范围仍表示今天；只有非空且无法识别的输入才回退最近 30 天。
-        start, end = _parse_time_range_core(range_str, now, strict=True)
-    except (ValueError, AttributeError):
-        if strict:
-            raise
-        return (now - timedelta(days=30)).strftime("%Y-%m-%d"), now.strftime("%Y-%m-%d")
+def parse_diary_range(range_str: str, now: datetime | None = None) -> tuple[str, str]:
+    """解析日记范围，返回 YYYY-MM-DD start/end；空范围表示今天，无法识别时抛出 ``ValueError``。"""
+    start, end = _parse_time_range_core(range_str, now, strict=True)
     return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
 
 
@@ -542,11 +515,8 @@ _DELAY_RE : Final = re.compile(
 
 def parse_delay_time(delay_str: str, now: datetime | None = None) -> str | None:
     """解析延后时间（相对当前时刻的时长，或当天的 HH:MM），返回 ISO 时间字符串"""
-    if not delay_str:
-        return None
-
     now  = now or TimezoneHelper.now()
-    text = str(delay_str).strip().lower()
+    text = delay_str.strip().lower()
 
     # 相对时间: 1h, 30m, 2d，以及 10min、2小时、3天 这类常见写法
     match = _DELAY_RE.fullmatch(text)
@@ -562,28 +532,22 @@ def parse_delay_time(delay_str: str, now: datetime | None = None) -> str | None:
         try:
             hour, minute = map(int, text.split(":"))
             candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            if candidate < now:
-                candidate += timedelta(days=1)
-            return candidate.isoformat(timespec="seconds")
-        except (ValueError, AttributeError):
-            # 时间格式解析失败
-            pass
+        except ValueError:
+            return None
+        if candidate < now:
+            candidate += timedelta(days=1)
+        return candidate.isoformat(timespec="seconds")
 
     return None
 
 
 def parse_hhmm_to_minutes(time_str: str) -> int | None:
     """解析 HH:MM 到分钟数"""
-    if not time_str:
-        return None
     try:
         hour, minute = map(int, str(time_str).strip().split(":"))
-        if 0 <= hour < 24 and 0 <= minute < 60:
-            return hour * 60 + minute
-    except (ValueError, AttributeError):
-        # 时间格式解析失败
-        pass
-    return None
+    except ValueError:
+        return None
+    return hour * 60 + minute if 0 <= hour < 24 and 0 <= minute < 60 else None
 
 
 def parse_remind_times(raw: Any) -> list[str]:

@@ -7,16 +7,12 @@ import sqlite3
 import uuid
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from ..config import PendoConfig
 from ..models.item import Item
-from ..utils.time_utils import (
-    parse_remind_times,
-    require_canonical_utc_timestamp,
-    utc_now_iso,
-)
-from .db_schema import id_batches
+from ..utils.time_utils import parse_remind_times, require_canonical_utc_timestamp, utc_now_iso
+from .db_schema import id_batches, unique_ids
 
 # 提醒行对应的时刻仍在条目当前的 remind_times 里（查询里条目别名 i、提醒行别名 rl）。
 # 已从条目上移除的提醒会留下历史行，不能再进入投递队列。
@@ -40,6 +36,21 @@ def reminder_status(sent_at: object, confirmed_at: object) -> ReminderStatus:
     return "confirmed" if confirmed_at else "sent" if sent_at else "pending"
 
 
+def _utc_text(moment: datetime) -> str:
+    """UTC 秒级 ISO 文本；库里的提醒和租约时间都是这个格式，可以直接按字典序比较。"""
+    return moment.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def _open_lease(now: datetime | None, lease_seconds: int) -> tuple[str, str, str]:
+    """一次领取用的 token、当前时刻和租约到期时刻（后两者为 UTC 秒级文本）。"""
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    return (
+        uuid.uuid4().hex,
+        _utc_text(current),
+        _utc_text(current + timedelta(seconds=lease_seconds)),
+    )
+
+
 class ReminderRepositoryMixin:
     """集中管理提醒状态机和周期任务投递租约。"""
 
@@ -49,52 +60,16 @@ class ReminderRepositoryMixin:
         def transaction(
             self, *, immediate: bool = False
         ) -> AbstractContextManager[sqlite3.Connection]: ...
-        def cache_invalidate(self, pattern: str | None = None) -> None: ...
         def resolve_item_id(self, owner_id: str, reference: str) -> str | None: ...
-        def _row_to_item(self, row: sqlite3.Row) -> Item | None: ...
+        def _row_to_item(self, row: sqlite3.Row) -> Item: ...
 
     # ==================== 提醒相关 ====================
 
-    @staticmethod
-    def _as_utc(value: datetime, field_name: str) -> datetime:
-        """要求显式时区并转换到 UTC，杜绝本机时区参与租约计算。"""
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError(f"{field_name} must be timezone-aware")
-        return value.astimezone(UTC)
-
-    @staticmethod
-    def _scheduled_identity(task_name: str, owner_id: str, period_key: str) -> tuple[str, str, str]:
-        """规范调度投递的三段身份，确保领取、完成和查询使用同一键。"""
-        identity = tuple(str(value).strip() for value in (task_name, owner_id, period_key))
-        if not all(identity):
-            raise ValueError("scheduled delivery identity fields must be non-empty")
-        return cast(tuple[str, str, str], identity)
-
-    @classmethod
-    def _now_text(cls, now: datetime | None, field_name: str) -> str:
-        """当前时刻（缺省取系统 UTC 时钟）的 UTC 秒级文本。"""
-        return cls._as_utc(now or datetime.now(UTC), field_name).isoformat(timespec="seconds")
-
-    @classmethod
-    def _retry_text(cls, retry_at: datetime | None, field_name: str) -> str | None:
-        """下次允许重试的时刻（UTC 秒级文本）；不指定时为 ``None``，即立即可重试。"""
-        if not retry_at:
-            return None
-        return cls._as_utc(retry_at, field_name).isoformat(timespec="seconds")
-
-    @classmethod
-    def _open_lease(
-        cls, now: datetime | None, lease_seconds: int, subject: str
-    ) -> tuple[str, str, str]:
-        """一次领取用的 token、当前时刻和租约到期时刻（后两者为 UTC 秒级文本）。"""
-        if lease_seconds <= 0:
-            raise ValueError(f"{subject} lease must be positive")
-        current = cls._as_utc(now or datetime.now(UTC), f"{subject} claim time")
-        return (
-            uuid.uuid4().hex,
-            current.isoformat(timespec="seconds"),
-            (current + timedelta(seconds=lease_seconds)).isoformat(timespec="seconds"),
-        )
+    def _update_one(self, sql: str, params: tuple[Any, ...]) -> bool:
+        """执行一条按租约限定的 UPDATE，恰好改到一行时为真。"""
+        conn = self.get_connection()
+        with conn:
+            return conn.execute(sql, params).rowcount == 1
 
     def claim_reminder(
         self,
@@ -105,41 +80,34 @@ class ReminderRepositoryMixin:
         lease_seconds: int   = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
     ) -> str | None:
         """原子领取一个尚未发送的提醒。"""
-        token, now_text, lease_text = self._open_lease(now, lease_seconds, "reminder claim")
-        require_canonical_utc_timestamp(remind_time, "remind_time")
-        conn = self.get_connection()
-        with conn:
-            cursor = conn.execute(
-                """
-                UPDATE reminder_logs
-                SET state = 'claimed', claim_token = ?, claim_expires_at = ?
-                WHERE item_id = ? AND remind_time = ? AND confirmed_at IS NULL
-                  AND sent_at IS NULL
-                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-                  AND (state != 'claimed' OR claim_expires_at IS NULL OR claim_expires_at <= ?)
-                """,
-                (token, lease_text, item_id, remind_time, now_text, now_text),
-            )
-        return token if cursor.rowcount == 1 else None
+        token, now_text, lease_text = _open_lease(now, lease_seconds)
+        claimed = self._update_one(
+            """
+            UPDATE reminder_logs
+            SET state = 'claimed', claim_token = ?, claim_expires_at = ?
+            WHERE item_id = ? AND remind_time = ? AND confirmed_at IS NULL
+              AND sent_at IS NULL
+              AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+              AND (state != 'claimed' OR claim_expires_at IS NULL OR claim_expires_at <= ?)
+            """,
+            (token, lease_text, item_id, remind_time, now_text, now_text),
+        )
+        return token if claimed else None
 
     @staticmethod
     def scheduled_delivery_key(task_name: str, owner_id: str, period_key: str) -> str:
         """为一次逻辑投递生成稳定且不暴露明文身份的幂等键。"""
-        normalized = ReminderRepositoryMixin._scheduled_identity(task_name, owner_id, period_key)
-        identity   = "\0".join(normalized).encode("utf-8")
+        identity = "\0".join((task_name, owner_id, period_key)).encode("utf-8")
         return f"pendo-{hashlib.sha256(identity).hexdigest()}"
 
     def get_due_scheduled_delivery_periods(
         self, task_name: str, owner_id: str, *, now: datetime
     ) -> list[str]:
         """读取恢复窗口（24 小时）内已尝试且可重试的周期。"""
-        current = self._as_utc(now, "scheduled delivery retry time")
-        now_text = current.isoformat(timespec="seconds")
-        stale_text = (current - _SCHEDULED_DELIVERY_RECOVERY_WINDOW).isoformat(timespec="seconds")
-        rows = (
-            self.get_connection()
-            .execute(
-                """
+        now_text   = _utc_text(now)
+        stale_text = _utc_text(now - _SCHEDULED_DELIVERY_RECOVERY_WINDOW)
+        rows       = self.get_connection().execute(
+            """
             SELECT period_key FROM scheduled_delivery_outbox
             WHERE task_name = ? AND owner_id = ? AND created_at >= ?
               AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
@@ -147,9 +115,7 @@ class ReminderRepositoryMixin:
                    OR (state = 'leased' AND (claim_expires_at IS NULL OR claim_expires_at <= ?)))
             ORDER BY created_at, period_key
             """,
-                (task_name, owner_id, stale_text, now_text, now_text),
-            )
-            .fetchall()
+            (task_name, owner_id, stale_text, now_text, now_text),
         )
         return [str(row["period_key"]) for row in rows]
 
@@ -161,11 +127,10 @@ class ReminderRepositoryMixin:
         *,
         now: datetime | None = None,
         lease_seconds: int   = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
-    ) -> dict[str, str] | None:
-        """原子创建或领取一个持久化调度投递记录。"""
-        token, now_text, lease_text = self._open_lease(now, lease_seconds, "scheduled delivery")
-        task, owner, period = self._scheduled_identity(task_name, owner_id, period_key)
-        delivery_key = self.scheduled_delivery_key(task, owner, period)
+    ) -> str | None:
+        """原子创建或领取一个持久化调度投递记录，成功时返回租约 token。"""
+        token, now_text, lease_text = _open_lease(now, lease_seconds)
+        delivery_key = self.scheduled_delivery_key(task_name, owner_id, period_key)
         conn         = self.get_connection()
         with conn:
             conn.execute(
@@ -175,7 +140,7 @@ class ReminderRepositoryMixin:
                 VALUES (?, ?, ?, ?, 'pending', ?, ?)
                 ON CONFLICT(task_name, owner_id, period_key) DO NOTHING
                 """,
-                (task, owner, period, delivery_key, now_text, now_text),
+                (task_name, owner_id, period_key, delivery_key, now_text, now_text),
             )
             cursor = conn.execute(
                 """
@@ -188,35 +153,27 @@ class ReminderRepositoryMixin:
                     OR (state = 'leased' AND (claim_expires_at IS NULL OR claim_expires_at <= ?))
                   )
                 """,
-                (token, lease_text, now_text, task, owner, period, now_text, now_text),
+                (token, lease_text, now_text, task_name, owner_id, period_key, now_text, now_text),
             )
-        if cursor.rowcount != 1:
-            return None
-        return {"claim_token": token, "delivery_key": delivery_key}
+        return token if cursor.rowcount == 1 else None
 
-    def owns_periodic_claim(self, delivery_key: str, token: str) -> bool:
-        row = (
-            self.get_connection()
-            .execute(
-                "SELECT 1 FROM scheduled_delivery_outbox WHERE delivery_key=? AND claim_token=? "
-                "AND state='leased' AND claim_expires_at > ?",
-                (delivery_key, token, utc_now_iso()),
-            )
-            .fetchone()
+    def owns_periodic_claim(
+        self, task_name: str, owner_id: str, period_key: str, token: str
+    ) -> bool:
+        row = self.get_connection().execute(
+            "SELECT 1 FROM scheduled_delivery_outbox WHERE task_name=? AND owner_id=? "
+            "AND period_key=? AND claim_token=? AND state='leased' AND claim_expires_at > ?",
+            (task_name, owner_id, period_key, token, utc_now_iso()),
         )
-        return row is not None
+        return row.fetchone() is not None
 
     def owns_reminder_claim(self, item_id: str, remind_time: str, token: str) -> bool:
-        row = (
-            self.get_connection()
-            .execute(
-                "SELECT 1 FROM reminder_logs WHERE item_id=? AND remind_time=? AND claim_token=? "
-                "AND state='claimed' AND confirmed_at IS NULL AND claim_expires_at > ?",
-                (item_id, remind_time, token, utc_now_iso()),
-            )
-            .fetchone()
+        row = self.get_connection().execute(
+            "SELECT 1 FROM reminder_logs WHERE item_id=? AND remind_time=? AND claim_token=? "
+            "AND state='claimed' AND confirmed_at IS NULL AND claim_expires_at > ?",
+            (item_id, remind_time, token, utc_now_iso()),
         )
-        return row is not None
+        return row.fetchone() is not None
 
     def complete_scheduled_delivery(
         self,
@@ -229,21 +186,22 @@ class ReminderRepositoryMixin:
         marker: tuple[str, str] | None = None,
     ) -> bool:
         """仅在调用方仍持有租约时把调度投递标为已发送。"""
-        task, owner, period = self._scheduled_identity(task_name, owner_id, period_key)
-        current = self._now_text(now, "scheduled delivery completion time")
+        current = _utc_text(now or datetime.now(UTC))
         conn    = self.get_connection()
         with conn:
-            cursor = conn.execute(
-                """
+            completed = (
+                conn.execute(
+                    """
                 UPDATE scheduled_delivery_outbox
                 SET state = 'sent', sent_at = COALESCE(sent_at, ?), updated_at = ?,
                     claim_token = NULL, claim_expires_at = NULL, next_attempt_at = NULL
                 WHERE task_name = ? AND owner_id = ? AND period_key = ?
                   AND state = 'leased' AND claim_token = ?
                 """,
-                (current, current, task, owner, period, claim_token),
+                    (current, current, task_name, owner_id, period_key, claim_token),
+                ).rowcount
+                == 1
             )
-            completed = cursor.rowcount == 1
             if completed and marker is not None:
                 name, value = marker
                 conn.execute(
@@ -254,10 +212,8 @@ class ReminderRepositoryMixin:
                         updated_at = excluded.updated_at, version = user_settings.version + 1
                     WHERE COALESCE(json_extract(user_settings.settings_json, ?), '') < ?
                     """,
-                    (owner, name, value, current, f"$.{name}", value),
+                    (owner_id, name, value, current, f"$.{name}", value),
                 )
-        if completed and marker is not None:
-            self.cache_invalidate(f"settings|{owner}")
         return completed
 
     def release_scheduled_delivery(
@@ -270,21 +226,16 @@ class ReminderRepositoryMixin:
         now: datetime | None = None,
     ) -> bool:
         """释放失败租约，其他 worker 可以立即重试。"""
-        task, owner, period = self._scheduled_identity(task_name, owner_id, period_key)
-        current = self._now_text(now, "scheduled delivery release time")
-        conn    = self.get_connection()
-        with conn:
-            cursor = conn.execute(
-                """
-                UPDATE scheduled_delivery_outbox
-                SET state = 'failed', claim_token = NULL, claim_expires_at = NULL,
-                    next_attempt_at = NULL, failure_count = failure_count + 1, updated_at = ?
-                WHERE task_name = ? AND owner_id = ? AND period_key = ?
-                  AND state = 'leased' AND claim_token = ?
-                """,
-                (current, task, owner, period, claim_token),
-            )
-        return cursor.rowcount == 1
+        return self._update_one(
+            """
+            UPDATE scheduled_delivery_outbox
+            SET state = 'failed', claim_token = NULL, claim_expires_at = NULL,
+                next_attempt_at = NULL, failure_count = failure_count + 1, updated_at = ?
+            WHERE task_name = ? AND owner_id = ? AND period_key = ?
+              AND state = 'leased' AND claim_token = ?
+            """,
+            (_utc_text(now or datetime.now(UTC)), task_name, owner_id, period_key, claim_token),
+        )
 
     def claim_reminder_repeat(
         self,
@@ -296,116 +247,52 @@ class ReminderRepositoryMixin:
         lease_seconds: int   = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
     ) -> str | None:
         """原子领取一个已发送提醒的下一次重复投递。"""
-        if expected_repeat_count < 1:
-            raise ValueError("expected repeat count must be positive")
-        token, now_text, lease_text = self._open_lease(now, lease_seconds, "reminder repeat")
-        require_canonical_utc_timestamp(remind_time, "remind_time")
-        conn = self.get_connection()
-        with conn:
-            cursor = conn.execute(
-                """
-                UPDATE reminder_logs
-                SET state = 'claimed', claim_token = ?, claim_expires_at = ?
-                WHERE item_id = ? AND remind_time = ? AND confirmed_at IS NULL
-                  AND sent_at IS NOT NULL AND repeat_count = ?
-                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-                  AND (
-                    state = 'sent'
-                    OR (state = 'claimed' AND (claim_expires_at IS NULL OR claim_expires_at <= ?))
-                  )
-                """,
-                (
-                    token,
-                    lease_text,
-                    item_id,
-                    remind_time,
-                    expected_repeat_count,
-                    now_text,
-                    now_text,
-                ),
-            )
-        return token if cursor.rowcount == 1 else None
+        token, now_text, lease_text = _open_lease(now, lease_seconds)
+        claimed = self._update_one(
+            """
+            UPDATE reminder_logs
+            SET state = 'claimed', claim_token = ?, claim_expires_at = ?
+            WHERE item_id = ? AND remind_time = ? AND confirmed_at IS NULL
+              AND sent_at IS NOT NULL AND repeat_count = ?
+              AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+              AND (
+                state = 'sent'
+                OR (state = 'claimed' AND (claim_expires_at IS NULL OR claim_expires_at <= ?))
+              )
+            """,
+            (token, lease_text, item_id, remind_time, expected_repeat_count, now_text, now_text),
+        )
+        return token if claimed else None
 
-    def complete_reminder_repeat(
-        self, item_id: str, remind_time: str, claim_token: str, expected_repeat_count: int
-    ) -> bool:
-        require_canonical_utc_timestamp(remind_time, "remind_time")
-        now  = utc_now_iso()
-        conn = self.get_connection()
-        with conn:
-            cursor = conn.execute(
-                """
-                UPDATE reminder_logs
-                SET state = 'sent', repeat_count = repeat_count + 1, last_sent_at = ?,
-                    claim_token = NULL, claim_expires_at = NULL, next_attempt_at = NULL
-                WHERE item_id = ? AND remind_time = ? AND state = 'claimed'
-                  AND claim_token = ? AND repeat_count = ? AND confirmed_at IS NULL
-                """,
-                (now, item_id, remind_time, claim_token, expected_repeat_count),
-            )
-        return cursor.rowcount == 1
+    def complete_reminder(self, item_id: str, remind_time: str, claim_token: str) -> bool:
+        """仅在当前 worker 仍持有租约时持久化一次投递；首次投递同时记下发送时间。"""
+        now = utc_now_iso()
+        return self._update_one(
+            """
+            UPDATE reminder_logs
+            SET state = 'sent', sent_at = COALESCE(sent_at, ?), last_sent_at = ?,
+                repeat_count = CASE WHEN sent_at IS NULL THEN MAX(repeat_count, 1)
+                                    ELSE repeat_count + 1 END,
+                claim_token = NULL, claim_expires_at = NULL, next_attempt_at = NULL
+            WHERE item_id = ? AND remind_time = ? AND state = 'claimed' AND claim_token = ?
+            """,
+            (now, now, item_id, remind_time, claim_token),
+        )
 
-    def release_reminder_repeat(
-        self,
-        item_id: str,
-        remind_time: str,
-        claim_token: str,
-        expected_repeat_count: int,
-        *,
-        retry_at: datetime | None = None,
-    ) -> bool:
-        require_canonical_utc_timestamp(remind_time, "remind_time")
-        retry_text = self._retry_text(retry_at, "reminder retry time")
-        conn       = self.get_connection()
-        with conn:
-            cursor = conn.execute(
-                """
-                UPDATE reminder_logs
-                SET state = 'sent', claim_token = NULL, claim_expires_at = NULL,
-                    next_attempt_at = ?, failure_count = failure_count + 1
-                WHERE item_id = ? AND remind_time = ? AND state = 'claimed'
-                  AND claim_token = ? AND repeat_count = ? AND confirmed_at IS NULL
-                """,
-                (retry_text, item_id, remind_time, claim_token, expected_repeat_count),
-            )
-        return cursor.rowcount == 1
-
-    def complete_reminder_claim(self, item_id: str, remind_time: str, claim_token: str) -> bool:
-        """仅在当前 worker 仍持有租约时持久化首次投递。"""
-        require_canonical_utc_timestamp(remind_time, "remind_time")
-        now  = utc_now_iso()
-        conn = self.get_connection()
-        with conn:
-            cursor = conn.execute(
-                """
-                UPDATE reminder_logs
-                SET state = 'sent', sent_at = COALESCE(sent_at, ?),
-                    last_sent_at = ?, repeat_count = MAX(repeat_count, 1),
-                    claim_token = NULL, claim_expires_at = NULL, next_attempt_at = NULL
-                WHERE item_id = ? AND remind_time = ? AND state = 'claimed' AND claim_token = ?
-                """,
-                (now, now, item_id, remind_time, claim_token),
-            )
-        return cursor.rowcount == 1
-
-    def release_reminder_claim(
+    def release_reminder(
         self, item_id: str, remind_time: str, claim_token: str, *, retry_at: datetime | None = None
     ) -> bool:
-        """在暂时失败或静默延迟后释放首次提醒租约。"""
-        require_canonical_utc_timestamp(remind_time, "remind_time")
-        retry_text = self._retry_text(retry_at, "reminder retry time")
-        conn       = self.get_connection()
-        with conn:
-            cursor = conn.execute(
-                """
-                UPDATE reminder_logs
-                SET state = 'pending', claim_token = NULL, claim_expires_at = NULL,
-                    next_attempt_at = ?, failure_count = failure_count + 1
-                WHERE item_id = ? AND remind_time = ? AND state = 'claimed' AND claim_token = ?
-                """,
-                (retry_text, item_id, remind_time, claim_token),
-            )
-        return cursor.rowcount == 1
+        """在暂时失败或静默延迟后释放租约；首次提醒回到待发送，重复提醒回到已发送。"""
+        return self._update_one(
+            """
+            UPDATE reminder_logs
+            SET state = CASE WHEN sent_at IS NULL THEN 'pending' ELSE 'sent' END,
+                claim_token = NULL, claim_expires_at = NULL,
+                next_attempt_at = ?, failure_count = failure_count + 1
+            WHERE item_id = ? AND remind_time = ? AND state = 'claimed' AND claim_token = ?
+            """,
+            (_utc_text(retry_at) if retry_at else None, item_id, remind_time, claim_token),
+        )
 
     def confirm_reminder(
         self,
@@ -416,8 +303,6 @@ class ReminderRepositoryMixin:
         allow_future: bool      = False,
     ) -> dict[str, Any]:
         """确认指定条目的未确认提醒，并在需要时物化确认记录。"""
-        if remind_time is not None:
-            require_canonical_utc_timestamp(remind_time, "remind_time")
         if owner_id is not None:
             resolved_id = self.resolve_item_id(owner_id, item_id)
             if resolved_id is None:
@@ -507,7 +392,7 @@ class ReminderRepositoryMixin:
             if item_row is None or remind_time not in parse_remind_times(item_row["remind_times"]):
                 return None
 
-            now_text = self._now_text(now, "future reminder confirmation time")
+            now_text = _utc_text(now or datetime.now(UTC))
             if remind_time <= now_text:
                 return {"outcome": "expired", "time": remind_time}
 
@@ -611,9 +496,7 @@ class ReminderRepositoryMixin:
 
     def get_reminder_logs(self, item_id: str) -> list[dict[str, Any]]:
         """获取某个条目的所有提醒日志"""
-        conn   = self.get_connection()
-        cursor = conn.cursor()
-        cursor.execute(
+        rows = self.get_connection().execute(
             """
             SELECT remind_time, sent_at, confirmed_at, user_action, repeat_count, last_sent_at,
                    failure_count, next_attempt_at, state, claim_expires_at
@@ -622,16 +505,16 @@ class ReminderRepositoryMixin:
             """,
             (item_id,),
         )
-        return [dict(row) for row in cursor.fetchall()]
+        return [dict(row) for row in rows]
 
     def get_reminder_logs_by_item_ids(
         self, owner_id: str, item_ids: list[str]
     ) -> dict[str, dict[str, dict[str, Any]]]:
         """按 ``item_id -> remind_time -> log`` 分批读取用户范围的提醒日志。"""
-        unique_ids = list(dict.fromkeys(str(value) for value in item_ids if value))
-        log_maps: dict[str, dict[str, dict[str, Any]]] = {item_id: {} for item_id in unique_ids}
-        conn = self.get_connection()
-        for batch, placeholders in id_batches(unique_ids):
+        requested_ids                                  = unique_ids(item_ids)
+        log_maps: dict[str, dict[str, dict[str, Any]]] = {item_id: {} for item_id in requested_ids}
+        conn                                           = self.get_connection()
+        for batch, placeholders in id_batches(requested_ids):
             rows = conn.execute(
                 f"""
                 SELECT rl.item_id, rl.remind_time, rl.sent_at, rl.confirmed_at,
@@ -654,13 +537,12 @@ class ReminderRepositoryMixin:
     def get_due_reminder_items(self, *, now: datetime | None = None) -> list[Item]:
         """通过物化 UTC 队列读取当前到期且仍可投递的提醒条目。"""
 
-        current = self._as_utc(now or datetime.now(UTC), "reminder queue time")
-        now_text = current.isoformat(timespec="seconds")
+        current  = (now or datetime.now(UTC)).astimezone(UTC)
+        now_text = _utc_text(current)
         window = timedelta(seconds=PendoConfig.REMINDER_CHECK_WINDOW_SECONDS)
-        retry_cutoff = (
-            current - timedelta(seconds=PendoConfig.REMINDER_STALE_AFTER_SECONDS)
-        ).isoformat(timespec="seconds")
-        conn = self.get_connection()
+        stale = timedelta(seconds=PendoConfig.REMINDER_STALE_AFTER_SECONDS)
+        retry_cutoff = _utc_text(current - stale)
+        conn         = self.get_connection()
         with conn:
             # 上次检查之后才到点的提醒是停机或卡顿期间错过的，在补发上限内照常投递；
             # 早于上次检查的未发提醒是创建时就已过期的，继续按检查窗口作废。
@@ -675,7 +557,7 @@ class ReminderRepositoryMixin:
                     current - timedelta(seconds=PendoConfig.REMINDER_CATCH_UP_SECONDS),
                 )
                 initial_start = min(initial_start, catch_up_start)
-            initial_cutoff = initial_start.isoformat(timespec="seconds")
+            initial_cutoff = _utc_text(initial_start)
             conn.execute(
                 """
                 INSERT INTO scheduler_heartbeats (name, checked_at) VALUES ('reminders', ?)
@@ -724,12 +606,12 @@ class ReminderRepositoryMixin:
                 """,
                 (now_text, initial_cutoff, retry_cutoff, now_text, now_text),
             ).fetchall()
-        return [item for row in rows if (item := self._row_to_item(row)) is not None]
+        return [self._row_to_item(row) for row in rows]
 
     def prune_reminder_logs(self, *, before: datetime) -> int:
         """删除保留期之前的已确认提醒历史。"""
 
-        cutoff = self._as_utc(before, "reminder retention cutoff").isoformat()
+        cutoff = before.astimezone(UTC).isoformat()
         conn   = self.get_connection()
         with conn:
             cursor = conn.execute(
@@ -744,9 +626,7 @@ class ReminderRepositoryMixin:
         已从条目当前 remind_times 中移除的 sent history 仍会保留在 reminder_logs，
         但不应继续进入重复发送队列。
         """
-        rows = (
-            self.get_connection()
-            .execute(f"""
+        rows = self.get_connection().execute(f"""
             SELECT rl.id, rl.item_id, rl.remind_time,
                    rl.repeat_count, COALESCE(rl.last_sent_at, rl.sent_at) AS last_sent_at
             FROM reminder_logs rl
@@ -757,8 +637,6 @@ class ReminderRepositoryMixin:
               AND {_REMINDER_STILL_SCHEDULED_SQL}
             ORDER BY rl.sent_at
         """)
-            .fetchall()
-        )
         return [dict(row) for row in rows]
 
     def get_all_events_with_reminders(self, owner_id: str) -> list[Item]:
@@ -775,4 +653,4 @@ class ReminderRepositoryMixin:
             """,
             (owner_id,),
         )
-        return [item for row in rows if (item := self._row_to_item(row)) is not None]
+        return [self._row_to_item(row) for row in rows]

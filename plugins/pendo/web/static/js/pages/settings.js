@@ -1,78 +1,25 @@
 import { api, logout } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { navigate } from '../router.js';
-import { errorMessage, isRecord, nonEmptyTextValue as textValue } from '../utils/format.js';
+import { errorMessage } from '../utils/format.js';
 import { setUserTimeZone } from '../utils/timezone.js';
-import { escapeHtml } from '../utils/ui.js';
+import { createLatestGate, escapeHtml } from '../utils/ui.js';
 
-const DEFAULT_SETTINGS = Object.freeze({
-    timezone: 'Asia/Shanghai',
-    quiet_hours_start: '23:00',
-    quiet_hours_end: '07:00',
-    daily_report_time: '08:00',
-    diary_remind_time: '21:30',
-    default_category: '未分类',
-    settings_json: Object.freeze({
-        reminder_enabled: true,
-        daily_briefing_enabled: true,
-    }),
-});
+const DEFAULT_CATEGORY = '未分类';
 
 let _container          = null;
 let _settings           = null;
 let _saving             = false;
 let _loggingOut         = false;
-let _lifecycleVersion   = 0;
+const _gate             = createLatestGate();
 let _loadError          = '';
-let _subscriptionActive = null;
+let _subscriptionActive = false;
 
-function normalizeToggleSettings(settingsJson) {
-    return { ...DEFAULT_SETTINGS.settings_json, ...(isRecord(settingsJson) ? settingsJson : {}) };
+function subscriptionStatus() {
+    return _subscriptionActive ? '当前已启用订阅链接（链接仅在生成时显示一次）。' : '当前尚未生成订阅链接。';
 }
 
-function normalizeSettings(value) {
-    const raw = isRecord(value) ? value : {};
-    return {
-        ...raw,
-        timezone: textValue(raw.timezone, DEFAULT_SETTINGS.timezone),
-        quiet_hours_start: textValue(raw.quiet_hours_start, DEFAULT_SETTINGS.quiet_hours_start),
-        quiet_hours_end: textValue(raw.quiet_hours_end, DEFAULT_SETTINGS.quiet_hours_end),
-        daily_report_time: textValue(raw.daily_report_time, DEFAULT_SETTINGS.daily_report_time),
-        diary_remind_time: textValue(raw.diary_remind_time, DEFAULT_SETTINGS.diary_remind_time),
-        default_category: textValue(raw.default_category, DEFAULT_SETTINGS.default_category),
-        settings_json: normalizeToggleSettings(raw.settings_json),
-    };
-}
-
-function mergeSavedSettings(responseData, payload) {
-    const current    = normalizeSettings(_settings);
-    const optimistic = normalizeSettings({
-        ...current,
-        ...payload,
-        settings_json: {
-            ...current.settings_json,
-            ...payload.settings_json,
-        },
-    });
-    if (!isRecord(responseData)) return optimistic;
-
-    return normalizeSettings({
-        ...optimistic,
-        ...responseData,
-        settings_json: {
-            ...optimistic.settings_json,
-            ...(isRecord(responseData.settings_json) ? responseData.settings_json : {}),
-        },
-    });
-}
-
-function isCurrentLifecycle(container, version) {
-    return _container === container && _lifecycleVersion === version;
-}
-
-// 页面样式按视觉区域排列，开关保留原生焦点能力。
-
-// 渲染函数只消费已归一化状态，所有插值都经过转义。
+// 所有插值都经过转义。
 function toggleRow(id, title, description, checked) {
     const safeId    = escapeHtml(id);
     const safeTitle = escapeHtml(title);
@@ -105,13 +52,12 @@ function renderPage() {
         if (retry) retry.onclick = () => {
             _loadError = '';
             renderPage();
-            void loadAndRender(_container, _lifecycleVersion);
+            void loadAndRender(_gate.snapshot());
         };
         return;
     }
 
-    const settings = normalizeSettings(_settings);
-    const toggles  = settings.settings_json;
+    const toggles = _settings.settings_json;
     _container.innerHTML = `
         <div class="settings-shell">
             <div class="settings-stack">
@@ -132,27 +78,27 @@ function renderPage() {
                             <div class="settings-form-grid">
                                 <div class="settings-field full">
                                     <label for="setting-timezone">时区</label>
-                                    <input id="setting-timezone" type="text" value="${escapeHtml(settings.timezone)}" placeholder="Asia/Shanghai">
+                                    <input id="setting-timezone" type="text" value="${escapeHtml(_settings.timezone)}" placeholder="Asia/Shanghai">
                                 </div>
                                 <div class="settings-field">
                                     <label for="setting-quiet-start">静默开始</label>
-                                    <input id="setting-quiet-start" type="time" value="${escapeHtml(settings.quiet_hours_start)}">
+                                    <input id="setting-quiet-start" type="time" value="${escapeHtml(_settings.quiet_hours_start)}">
                                 </div>
                                 <div class="settings-field">
                                     <label for="setting-quiet-end">静默结束</label>
-                                    <input id="setting-quiet-end" type="time" value="${escapeHtml(settings.quiet_hours_end)}">
+                                    <input id="setting-quiet-end" type="time" value="${escapeHtml(_settings.quiet_hours_end)}">
                                 </div>
                                 <div class="settings-field">
                                     <label for="setting-daily-report-time">日报时间</label>
-                                    <input id="setting-daily-report-time" type="time" value="${escapeHtml(settings.daily_report_time)}">
+                                    <input id="setting-daily-report-time" type="time" value="${escapeHtml(_settings.daily_report_time)}">
                                 </div>
                                 <div class="settings-field">
                                     <label for="setting-diary-remind-time">日记提醒</label>
-                                    <input id="setting-diary-remind-time" type="time" value="${escapeHtml(settings.diary_remind_time)}">
+                                    <input id="setting-diary-remind-time" type="time" value="${escapeHtml(_settings.diary_remind_time)}">
                                 </div>
                                 <div class="settings-field full">
                                     <label for="setting-default-category">默认分类</label>
-                                    <input id="setting-default-category" type="text" value="${escapeHtml(settings.default_category)}" placeholder="未分类">
+                                    <input id="setting-default-category" type="text" value="${escapeHtml(_settings.default_category)}" placeholder="未分类">
                                 </div>
                             </div>
                         </div>
@@ -160,10 +106,10 @@ function renderPage() {
                         <section class="settings-panel">
                             <h3>私有日历订阅</h3>
                             <p>在系统日历中订阅全部 Pendo 日程。持有链接的人可以读取这些日程。</p>
-                            <div class="settings-calendar-status" id="calendar-status">${_subscriptionActive === true ? '当前已启用订阅链接（链接仅在生成时显示一次）。' : _subscriptionActive === false ? '当前尚未生成订阅链接。' : ''}</div>
+                            <div class="settings-calendar-status" id="calendar-status">${subscriptionStatus()}</div>
                             <div class="settings-calendar-actions">
                                 <button type="button" class="btn btn-secondary" id="calendar-issue">生成或更换订阅链接</button>
-                                <button type="button" class="btn btn-secondary" id="calendar-revoke" ${_subscriptionActive === false ? 'disabled' : ''}>撤销链接</button>
+                                <button type="button" class="btn btn-secondary" id="calendar-revoke" ${_subscriptionActive ? '' : 'disabled'}>撤销链接</button>
                             </div>
                             <div class="settings-field" id="calendar-link-field" hidden>
                                 <label for="calendar-link">复制链接到 iPhone 日历的「添加订阅日历」</label>
@@ -231,49 +177,33 @@ function renderPage() {
     attachListeners();
 }
 
-// 表单读取先于重渲染。缺失控件回退到当前值，避免意外清空设置。
+// 表单读取先于重渲染。空输入沿用当前值。
 // 只提交与页面加载时不同的字段：其他入口在此期间写入的设置（例如撤回 AI 授权）
 // 不会被这份旧快照改回去，界面没有展示的扩展开关也不会被回传。
-function collectFormData(container = _container) {
-    const current = normalizeSettings(_settings);
-    const form    = readFormData(container, current);
-    const patch   = {};
+function collectFormData(container) {
+    const readText = (id, fallback) => container.querySelector(`#${id}`).value.trim() || fallback;
+    const form     = {
+        timezone: readText('setting-timezone', _settings.timezone),
+        quiet_hours_start: readText('setting-quiet-start', _settings.quiet_hours_start),
+        quiet_hours_end: readText('setting-quiet-end', _settings.quiet_hours_end),
+        daily_report_time: readText('setting-daily-report-time', _settings.daily_report_time),
+        diary_remind_time: readText('setting-diary-remind-time', _settings.diary_remind_time),
+        default_category: readText('setting-default-category', DEFAULT_CATEGORY),
+    };
+    const toggles = {
+        reminder_enabled: container.querySelector('#toggle-reminder-enabled').checked,
+        daily_briefing_enabled: container.querySelector('#toggle-daily-report-enabled').checked,
+    };
+
+    const patch = {};
     for (const [key, value] of Object.entries(form)) {
-        if (key !== 'settings_json' && value !== current[key]) patch[key] = value;
+        if (value !== _settings[key]) patch[key] = value;
     }
-    const custom        = normalizeToggleSettings(current.settings_json);
-    const changedCustom = {};
-    for (const [key, value] of Object.entries(form.settings_json)) {
-        if (value !== custom[key]) changedCustom[key] = value;
-    }
-    if (Object.keys(changedCustom).length) patch.settings_json = changedCustom;
+    const changedToggles = Object.fromEntries(
+        Object.entries(toggles).filter(([key, value]) => value !== _settings.settings_json[key]),
+    );
+    if (Object.keys(changedToggles).length) patch.settings_json = changedToggles;
     return patch;
-}
-
-function readFormData(container, current) {
-    if (!container || typeof container.querySelector !== 'function') {
-        throw new TypeError('设置页面尚未挂载');
-    }
-
-    const custom = normalizeToggleSettings(current.settings_json);
-    const readText = (id, fallback) => textValue(container.querySelector(`#${id}`)?.value, fallback);
-    const readChecked = (id, fallback) => {
-        const checked = container.querySelector(`#${id}`)?.checked;
-        return typeof checked === 'boolean' ? checked : fallback;
-    };
-
-    return {
-        timezone: readText('setting-timezone', current.timezone),
-        quiet_hours_start: readText('setting-quiet-start', current.quiet_hours_start),
-        quiet_hours_end: readText('setting-quiet-end', current.quiet_hours_end),
-        daily_report_time: readText('setting-daily-report-time', current.daily_report_time),
-        diary_remind_time: readText('setting-diary-remind-time', current.diary_remind_time),
-        default_category: readText('setting-default-category', DEFAULT_SETTINGS.default_category),
-        settings_json: {
-            reminder_enabled: readChecked('toggle-reminder-enabled', custom.reminder_enabled),
-            daily_briefing_enabled: readChecked('toggle-daily-report-enabled', custom.daily_briefing_enabled),
-        },
-    };
 }
 
 // 用户动作均带重复提交和生命周期保护，迟到响应不能覆盖新页面。
@@ -281,22 +211,22 @@ async function handleSave() {
     if (_saving || !_container || !_settings) return;
 
     const container = _container;
-    const version   = _lifecycleVersion;
+    const isCurrent = _gate.snapshot();
     const payload   = collectFormData(container);
     _saving = true;
     updateActionState(container);
     try {
         const response = await api.put('/settings', payload);
-        if (!isCurrentLifecycle(container, version)) return;
-        _settings = mergeSavedSettings(response?.data, payload);
+        if (!isCurrent()) return;
+        _settings = response.data;
         setUserTimeZone(_settings.timezone);
         showToast('设置已更新', 'success');
     } catch (error) {
-        if (isCurrentLifecycle(container, version)) {
-            showToast(`保存失败：${errorMessage(error, '未知错误')}`, 'error');
+        if (isCurrent()) {
+            showToast(`保存失败：${errorMessage(error)}`, 'error');
         }
     } finally {
-        if (isCurrentLifecycle(container, version)) {
+        if (isCurrent()) {
             _saving = false;
             updateActionState(container);
         }
@@ -307,18 +237,18 @@ async function handleLogout() {
     if (_loggingOut || !_container) return;
 
     const container = _container;
-    const version   = _lifecycleVersion;
+    const isCurrent = _gate.snapshot();
     _loggingOut = true;
     updateActionState(container);
     try {
         await logout();
-        if (isCurrentLifecycle(container, version)) window.location.reload();
+        if (isCurrent()) window.location.reload();
     } catch (error) {
-        if (isCurrentLifecycle(container, version)) {
-            showToast(`退出失败：${errorMessage(error, '未知错误')}`, 'error');
+        if (isCurrent()) {
+            showToast(`退出失败：${errorMessage(error)}`, 'error');
         }
     } finally {
-        if (isCurrentLifecycle(container, version)) {
+        if (isCurrent()) {
             _loggingOut = false;
             updateActionState(container);
         }
@@ -347,28 +277,18 @@ function subscriptionUrl(path, baseURI = document.baseURI) {
 
 function attachListeners() {
     if (!_container) return;
-    const saveButton = _container.querySelector('#btn-save-settings');
-    if (saveButton) saveButton.onclick = handleSave;
-    const logoutButton = _container.querySelector('#btn-logout');
-    if (logoutButton) logoutButton.onclick = handleLogout;
-    const transferButton = _container.querySelector('#btn-open-transfer');
-    if (transferButton) transferButton.onclick = () => navigate('transfer');
-    const issue  = _container.querySelector('#calendar-issue');
-    const revoke = _container.querySelector('#calendar-revoke');
-    const status = _container.querySelector('#calendar-status');
-    const field  = _container.querySelector('#calendar-link-field');
-    const link   = _container.querySelector('#calendar-link');
-    const copy   = _container.querySelector('#calendar-copy');
-    if (!issue || !revoke || !field || !link) return;
+    _container.querySelector('#btn-save-settings').onclick = handleSave;
+    _container.querySelector('#btn-logout').onclick = handleLogout;
+    _container.querySelector('#btn-open-transfer').onclick = () => navigate('transfer');
+    const issue      = _container.querySelector('#calendar-issue');
+    const revoke     = _container.querySelector('#calendar-revoke');
+    const status     = _container.querySelector('#calendar-status');
+    const field      = _container.querySelector('#calendar-link-field');
+    const link       = _container.querySelector('#calendar-link');
+    const copy       = _container.querySelector('#calendar-copy');
     const syncStatus = () => {
-        if (status) {
-            status.textContent = _subscriptionActive === true
-                ? '当前已启用订阅链接（链接仅在生成时显示一次）。'
-                : _subscriptionActive === false
-                    ? '当前尚未生成订阅链接。'
-                    : '';
-        }
-        revoke.disabled = _subscriptionActive === false;
+        status.textContent = subscriptionStatus();
+        revoke.disabled = !_subscriptionActive;
     };
     const manageLink = async (create) => {
         if (issue.disabled || (!create && revoke.disabled)) return;
@@ -401,60 +321,49 @@ function attachListeners() {
     issue.onclick = () => manageLink(true);
     revoke.onclick = () => manageLink(false);
     link.onclick = () => link.select();
-    if (copy) {
-        copy.onclick = async () => {
-            if (!link.value) return;
-            try {
-                if (navigator?.clipboard?.writeText) {
-                    await navigator.clipboard.writeText(link.value);
-                    showToast('已复制订阅链接', 'success');
-                    return;
-                }
-            } catch {
-                // 回退到选中输入框，由用户手动复制。
-            }
+    copy.onclick = async () => {
+        if (!link.value) return;
+        try {
+            await navigator.clipboard.writeText(link.value);
+            showToast('已复制订阅链接', 'success');
+        } catch {
+            // 非安全上下文没有剪贴板接口，回退到选中输入框，由用户手动复制。
             link.select();
             showToast('请手动复制已选中的链接', 'info');
-        };
-    }
+        }
+    };
 }
 
-async function loadAndRender(container, version) {
+async function loadAndRender(isCurrent) {
     try {
         const response = await api.get('/settings');
-        if (!isCurrentLifecycle(container, version)) return;
-        if (!isRecord(response?.data)) throw new TypeError('设置响应格式无效');
-        _settings = normalizeSettings(response?.data);
-        _subscriptionActive = typeof response.data.calendar_subscription_active === 'boolean'
-            ? response.data.calendar_subscription_active
-            : null;
+        if (!isCurrent()) return;
+        _settings = response.data;
+        _subscriptionActive = _settings.calendar_subscription_active;
         _loadError = '';
         setUserTimeZone(_settings.timezone);
     } catch (error) {
-        if (!isCurrentLifecycle(container, version)) return;
+        if (!isCurrent()) return;
         _settings = null;
-        _subscriptionActive = null;
-        _loadError = errorMessage(error, '未知错误');
+        _loadError = errorMessage(error);
         showToast(`加载设置失败：${_loadError}`, 'error');
     }
-    if (isCurrentLifecycle(container, version)) renderPage();
+    if (isCurrent()) renderPage();
 }
 
 // 路由生命周期：render 可等待首屏数据，destroy 使所有在途请求立即失效。
 export async function render(container) {
     destroy();
-    const version = _lifecycleVersion;
     _container = container;
     _loadError = '';
     renderPage();
-    await loadAndRender(container, version);
+    await loadAndRender(_gate.snapshot());
 }
 
 export function destroy() {
-    _lifecycleVersion += 1;
+    _gate.invalidate();
     _container = null;
     _settings = null;
-    _subscriptionActive = null;
     _saving = false;
     _loggingOut = false;
 }

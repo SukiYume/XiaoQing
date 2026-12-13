@@ -117,7 +117,7 @@
     .dashboard-summary { grid-template-columns: 1fr; gap: 10px; }
     .dashboard-summary-card { padding: 14px 14px 12px; }
     .dashboard-summary-top { margin-bottom: 12px; }
-        .dashboard-summary-value { font-size: 24px; }
+    .dashboard-summary-value { font-size: 24px; }
     .dashboard-summary-label { margin-top: 5px; font-size: 12px; }
     .dashboard-summary-meta { margin-top: 4px; font-size: 11px; }
     .dashboard-agenda-grid, .dashboard-task-sections, .dashboard-finance-top { grid-template-columns: 1fr; }

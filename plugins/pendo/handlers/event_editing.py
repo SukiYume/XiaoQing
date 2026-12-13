@@ -202,8 +202,7 @@ class EventEditingMixin:
             match = re.search(pattern, changes, re.IGNORECASE)
             if not match:
                 continue
-            value = (match.group(1) or "").strip(cls._EDIT_VALUE_STOP_CHARS)
-            return value or None
+            return match.group(1).strip(cls._EDIT_VALUE_STOP_CHARS) or None
         return None
 
     @classmethod
@@ -222,10 +221,9 @@ class EventEditingMixin:
         if candidate is None:
             return None
         try:
-            normalized = normalize_event_fields({"start_time": candidate}, partial=True).get(
-                "start_time"
+            return str(
+                normalize_event_fields({"start_time": candidate}, partial=True)["start_time"]
             )
-            return normalized if isinstance(normalized, str) else None
         except ValueError:
             return None
 
@@ -235,22 +233,14 @@ class EventEditingMixin:
         current_dt     = TimezoneHelper.try_parse(current_event.start_time or "", event_timezone)
 
         match = re.fullmatch(
-            r"(\d{4}-\d{2}-\d{2})(?:[T\s]+)(\d{1,2}):(\d{2})(?::(\d{2}))?", candidate
+            r"(?:(\d{4}-\d{2}-\d{2})[T\s]+)?(\d{1,2}):(\d{2})(?::(\d{2}))?", candidate
         )
-        if match:
-            hour      = int(match.group(2))
-            minute    = match.group(3)
-            second    = match.group(4) or "00"
-            wall_time = f"{match.group(1)}T{hour:02d}:{minute}:{second}"
-            return EventEditingMixin._attach_event_timezone(wall_time, event_timezone)
-
-        match = re.fullmatch(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", candidate)
-        if match and current_dt is not None:
-            hour      = int(match.group(1))
-            minute    = match.group(2)
-            second    = match.group(3) or "00"
-            wall_time = f"{current_dt.date().isoformat()}T{hour:02d}:{minute}:{second}"
-            return EventEditingMixin._attach_event_timezone(wall_time, event_timezone)
+        if match and (match.group(1) or current_dt is not None):
+            day = match.group(1) or cast(datetime, current_dt).date().isoformat()
+            hour, minute, second = int(match.group(2)), match.group(3), match.group(4) or "00"
+            return EventEditingMixin._attach_event_timezone(
+                f"{day}T{hour:02d}:{minute}:{second}", event_timezone
+            )
 
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", candidate):
             time_part = "00:00:00"
@@ -266,15 +256,12 @@ class EventEditingMixin:
     def _attach_event_timezone(wall_time: str, event_timezone: ZoneInfo) -> str | None:
         """把日程墙钟时间解析成唯一时刻，并拒绝 DST 缺口和重叠。"""
         try:
-            normalized = str(
-                normalize_event_fields({"start_time": wall_time}, partial=True)["start_time"]
+            normalized = normalize_event_fields({"start_time": wall_time}, partial=True)
+            parsed = datetime.fromisoformat(normalized["start_time"])
+            return resolve_source_wall_time(parsed, "start_time", event_timezone).isoformat(
+                timespec="seconds"
             )
-            parsed   = datetime.fromisoformat(normalized)
-            resolved = cast(
-                datetime, resolve_source_wall_time(parsed, "start_time", event_timezone)
-            )
-            return resolved.isoformat(timespec="seconds")
-        except (KeyError, TypeError, ValueError):
+        except ValueError:
             return None
 
     @classmethod

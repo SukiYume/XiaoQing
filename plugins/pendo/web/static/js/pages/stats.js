@@ -1,7 +1,8 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { errorMessage, finiteNumber, formatAmount, isValidDateInput, nonNegativeInteger, records } from '../utils/format.js';
-import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS, todayRangeKey } from '../utils/date_ranges.js';
+import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
+import { todayInUserTimeZone } from '../utils/timezone.js';
 import { bindEnterAction, escapeHtml } from '../utils/ui.js';
 
 const MODULES = ['ledger', 'note', 'diary', 'task', 'event'];
@@ -90,7 +91,7 @@ async function load(state) {
             if (type === 'ledger') response = await api.get('/stats/ledger', {...span, currency});
             else if (type === 'diary' || type === 'note') {
                 const path = type === 'note' ? '/stats/notes/overview' : '/stats/diary/overview';
-                response = await api.get(path, {...span, summary_only:true, today:type === 'note' && todayRangeKey() < end ? todayRangeKey() : end});
+                response = await api.get(path, {...span, summary_only:true, today:type === 'note' && todayInUserTimeZone() < end ? todayInUserTimeZone() : end});
             } else response = await api.get(`/stats/${type}s`, {range:`${start}..${end}`});
             return response?.data || {};
         }));

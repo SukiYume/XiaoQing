@@ -1,35 +1,48 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
-import { showModal, closeModal, showConfirmModal, safeHtml } from '../components/modal.js';
-import { buildFormHTML, getFormData, initFormInteractions } from '../components/form.js';
-import { captureFormDraft, reopenWithDraft } from '../components/form.js';
+import { confirmAndDelete } from '../components/confirm_delete.js';
+import { showModal, closeModal, safeHtml } from '../components/modal.js';
+import {
+    buildFormHTML,
+    captureFormDraft,
+    getFormData,
+    initFormInteractions,
+    reopenWithDraft,
+} from '../components/form.js';
 import { renderPagination } from '../components/pagination.js';
 import { renderLedgerInsightsPanel } from '../components/ledger_insights.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
 import {
+    errorMessage,
     finiteNumber,
     formatAmount as baseFormatAmount,
     isValidDateInput,
-    nonNegativeInteger,
 } from '../utils/format.js';
-import { derivePresetRange, fetchItemRangeBounds, todayRangeKey } from '../utils/date_ranges.js';
+import { derivePresetRange, fetchItemRangeBounds } from '../utils/date_ranges.js';
+import { todayInUserTimeZone } from '../utils/timezone.js';
 import {
     bindEnterAction,
     bindFormSubmit,
+    createLatestGate,
+    emitDataChanged,
     escapeHtml,
     subscribeDataChanges,
 } from '../utils/ui.js';
 
 // ── 常量与字段配置 ───────────────────────────────────────────────────────────
 
-const PAGE_SIZE                = 50;
-const AMOUNT_PATTERN           = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
-const TRANSACTION_TYPE_OPTIONS = Object.freeze([
-    { value: 'expense', label: '支出' },
-    { value: 'income', label: '收入' },
-    { value: 'transfer', label: '转账' },
-]);
-const TRANSACTION_TYPES   = new Set(TRANSACTION_TYPE_OPTIONS.map(({ value }) => value));
+const PAGE_SIZE      = 50;
+const AMOUNT_PATTERN = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+// 三种收支类型各自的方向图标、金额样式、金额符号和名称。
+const TRANSACTION_STYLES = Object.freeze({
+    expense: { icon: '↓', amountClass: 'ledger-amount-expense', sign: '-', label: '支出' },
+    income: { icon: '↑', amountClass: 'ledger-amount-income', sign: '+', label: '收入' },
+    transfer: { icon: '↔', amountClass: 'ledger-amount-transfer', sign: '↔ ', label: '转账' },
+});
+const TRANSACTION_TYPE_OPTIONS = Object.entries(TRANSACTION_STYLES).map(([value, { label }]) => ({
+    value,
+    label,
+}));
 const DATE_FILTER_OPTIONS = Object.freeze([
     { value: 'today', label: '今天' },
     { value: 'week', label: '本周' },
@@ -43,6 +56,8 @@ const DATE_FILTER_OPTIONS = Object.freeze([
 const DATE_FILTER_LABELS = Object.freeze(
     Object.fromEntries(DATE_FILTER_OPTIONS.map(({ value, label }) => [value, label])),
 );
+
+const EMPTY_SUMMARY = Object.freeze({ income: 0, expense: 0, transfer: 0, balance: 0, count: 0 });
 
 const LEDGER_FIELDS = [
     { name: 'transaction_type', label: '类型', type: 'select', options: TRANSACTION_TYPE_OPTIONS },
@@ -74,7 +89,7 @@ let _amountMax             = '';
 let _sortMode              = 'date';
 let _customDateStart       = '';
 let _customDateEnd         = '';
-let _summaryData           = { income: 0, expense: 0, transfer: 0, balance: 0, count: 0 };
+let _summaryData           = EMPTY_SUMMARY;
 let _insightsData          = null;
 let _allCategories         = [];
 let _allAccounts           = [];
@@ -82,7 +97,7 @@ let _amountDebounceTimer   = null;
 let _quickAddSaving        = false;
 // 快速记账草稿：查询、分页、排序或数据变更会整页重绘，重绘前先记下用户正在填写的内容。
 let _quickAddDraft          = null;
-let _loadVersion            = 0;
+const _loadGate             = createLatestGate();
 let _unsubscribeDataChanges = null;
 
 // ── 数据边界与筛选参数 ───────────────────────────────────────────────────────
@@ -93,7 +108,7 @@ function formatAmount(value, currency = _summaryData.currency || 'CNY') {
 
 function dateRangeForFilter(filter) {
     const range = derivePresetRange(filter, {
-        today: todayRangeKey(),
+        today: todayInUserTimeZone(),
         customStart: _customDateStart,
         customEnd: _customDateEnd,
         customFallback: '',
@@ -117,48 +132,15 @@ function parseAmountInput(value, { allowZero = true } = {}) {
     const text = String(value ?? '').trim();
     if (!AMOUNT_PATTERN.test(text)) return null;
     const amount = Number(text);
-    if (!Number.isFinite(amount) || amount < 0 || (!allowZero && amount === 0)) return null;
-    return amount;
+    return !Number.isFinite(amount) || (!allowZero && amount === 0) ? null : amount;
 }
 
-function normalizedTransactionType(value) {
-    return TRANSACTION_TYPES.has(value) ? value : 'expense';
-}
-
-function normalizeTextList(value, fallback = []) {
-    if (!Array.isArray(value)) return [...fallback];
-    return [...new Set(value.map((item) => String(item ?? '').trim()).filter(Boolean))];
-}
-
-function normalizeLedgerItem(value) {
-    if (!value || typeof value !== 'object') return null;
-    const ledgerDate = String(value.ledger_date ?? '').trim();
-    return {
-        id: String(value.id ?? ''),
-        version: value.version,
-        transaction_type: normalizedTransactionType(value.transaction_type),
-        amount: Math.max(0, finiteNumber(value.amount)),
-        currency: String(value.currency ?? 'CNY'),
-        title: String(value.title ?? ''),
-        ledger_category: String(value.ledger_category ?? ''),
-        ledger_date: isValidDateInput(ledgerDate) ? ledgerDate : '',
-        account_name: String(value.account_name ?? ''),
-        counter_account_name: String(value.counter_account_name ?? ''),
-        merchant: String(value.merchant ?? ''),
-        remark: String(value.remark ?? ''),
-    };
-}
-
-function normalizeSummary(value) {
-    const raw = value && typeof value === 'object' ? value : {};
-    return {
-        currency: String(raw.currency || 'CNY'),
-        income: Math.max(0, finiteNumber(raw.income)),
-        expense: Math.max(0, finiteNumber(raw.expense)),
-        transfer: Math.max(0, finiteNumber(raw.transfer)),
-        balance: finiteNumber(raw.balance),
-        count: nonNegativeInteger(raw.count),
-    };
+// 转账显示为“转出账户 → 转入账户”，其余只显示账户。
+function accountLabel(item) {
+    const account = item.account_name || '现金';
+    return item.transaction_type === 'transfer' && item.counter_account_name
+        ? `${account} → ${item.counter_account_name}`
+        : account;
 }
 
 function currentFilterParams() {
@@ -175,7 +157,7 @@ function currentFilterParams() {
 
 function groupByDate(items) {
     const groups = new Map();
-    for (const item of Array.isArray(items) ? items : []) {
+    for (const item of items) {
         const date = item.ledger_date || '未知日期';
         if (!groups.has(date)) groups.set(date, []);
         groups.get(date).push(item);
@@ -194,27 +176,23 @@ async function fetchItems(page) {
         date_field: 'ledger_date',
         sort: _sortMode === 'amount' ? 'amount' : 'ledger_date',
         order: 'desc',
-        page: Math.max(1, nonNegativeInteger(page)),
+        page,
         page_size: PAGE_SIZE,
     };
-    const res = await api.get('/items', params);
-    const items = (Array.isArray(res?.data?.items) ? res.data.items : []).map(normalizeLedgerItem).filter(Boolean);
-    return {
-        items,
-        total: Math.max(items.length, nonNegativeInteger(res?.data?.total)),
-    };
+    const { data } = await api.get('/items', params);
+    return data;
 }
 
 async function fetchAggregate() {
     const params = { ...currentFilterParams(), type: 'ledger', date_field: 'ledger_date' };
-    const res    = await api.get('/items/aggregate', params);
-    return normalizeSummary(res?.data);
+    const { data } = await api.get('/items/aggregate', params);
+    return data;
 }
 
 async function fetchCategories() {
     try {
-        const res = await api.get('/items/categories', { type: 'ledger' });
-        return normalizeTextList(res?.data?.categories);
+        const { data } = await api.get('/items/categories', { type: 'ledger' });
+        return data.categories.filter(Boolean);
     } catch {
         return [];
     }
@@ -222,8 +200,8 @@ async function fetchCategories() {
 
 async function fetchAccounts() {
     try {
-        const res = await api.get('/items/ledger/accounts');
-        return normalizeTextList(res?.data?.accounts, ['现金']);
+        const { data } = await api.get('/items/ledger/accounts');
+        return data.accounts;
     } catch {
         return ['现金'];
     }
@@ -232,39 +210,32 @@ async function fetchAccounts() {
 async function fetchInsights() {
     const params = currentFilterParams();
     params.compare_mode = compareModeForFilter(_dateFilter);
-    const res = await api.get('/stats/ledger/insights', params);
-    return res?.data && typeof res.data === 'object' ? res.data : null;
+    const { data } = await api.get('/stats/ledger/insights', params);
+    return data;
 }
-
-// ── 页面样式 ─────────────────────────────────────────────────────────────────
 
 // ── render ────────────────────────────────────────────────────────────────────
 
 function renderSummaryCards() {
-    const { income, expense, transfer = 0, balance } = _summaryData;
-    const balanceClass = balance >= 0 ? 'ledger-amount-income' : 'ledger-amount-expense';
+    const { income, expense, transfer, balance } = _summaryData;
+    const cards = [
+        ['income', '收入', income, 'ledger-amount-income'],
+        ['expense', '支出', expense, 'ledger-amount-expense'],
+        ['balance', '结余', balance, balance >= 0 ? 'ledger-amount-income' : 'ledger-amount-expense'],
+        ['transfer', '转账', transfer, 'ledger-amount-transfer'],
+    ];
     return `
         <div class="ledger-summary-cards">
-            <div class="ledger-summary-card income">
-                <span class="ledger-summary-icon" aria-hidden="true"><span class="pixel-icon" data-icon="income"></span></span>
-                <div class="ledger-summary-label">收入</div>
-                <div class="ledger-summary-value ledger-amount-income">${formatAmount(income)}</div>
-            </div>
-            <div class="ledger-summary-card expense">
-                <span class="ledger-summary-icon" aria-hidden="true"><span class="pixel-icon" data-icon="expense"></span></span>
-                <div class="ledger-summary-label">支出</div>
-                <div class="ledger-summary-value ledger-amount-expense">${formatAmount(expense)}</div>
-            </div>
-            <div class="ledger-summary-card balance">
-                <span class="ledger-summary-icon" aria-hidden="true"><span class="pixel-icon" data-icon="balance"></span></span>
-                <div class="ledger-summary-label">结余</div>
-                <div class="ledger-summary-value ${balanceClass}">${formatAmount(balance)}</div>
-            </div>
-            <div class="ledger-summary-card transfer">
-                <span class="ledger-summary-icon" aria-hidden="true"><span class="pixel-icon" data-icon="transfer"></span></span>
-                <div class="ledger-summary-label">转账</div>
-                <div class="ledger-summary-value ledger-amount-transfer">${formatAmount(transfer)}</div>
-            </div>
+            ${cards
+                .map(
+                    ([kind, label, amount, amountClass]) => `
+            <div class="ledger-summary-card ${kind}">
+                <span class="ledger-summary-icon" aria-hidden="true"><span class="pixel-icon" data-icon="${kind}"></span></span>
+                <div class="ledger-summary-label">${label}</div>
+                <div class="ledger-summary-value ${amountClass}">${formatAmount(amount)}</div>
+            </div>`,
+                )
+                .join('')}
         </div>`;
 }
 
@@ -285,14 +256,14 @@ function captureQuickAddDraft() {
 }
 
 function renderQuickAdd() {
-    const today      = todayRangeKey();
+    const today      = todayInUserTimeZone();
     const draft      = _quickAddDraft || {};
     const keep       = (key) => escapeHtml(draft[key] ?? '');
     const typeSelect = renderCustomSelect({
         id: 'qa-transaction-type',
         options: TRANSACTION_TYPE_OPTIONS,
         selected: draft.type || 'expense',
-        className: 'pselect-block pselect-theme-ledger ledger-qa-transaction-type',
+        className: 'pselect-block pselect-theme-ledger',
         labelledBy: 'qa-transaction-type-label',
     });
     return `
@@ -355,10 +326,10 @@ function renderFilterBar() {
                     <button type="button" id="filter-currency-apply" class="btn btn-secondary">切换</button>
                 </div>
             </div>
-            <div class="ledger-filter-item ledger-filter-item--date">
+            <div class="ledger-filter-item">
                 <label id="filter-date-label">时段</label>
                 <div class="ledger-filter-controls">
-                    ${renderCustomSelect({ id: 'filter-date', options: DATE_FILTER_OPTIONS, selected: _dateFilter, className: 'pselect-block pselect-theme-ledger ledger-filter-date', labelledBy: 'filter-date-label' })}
+                    ${renderCustomSelect({ id: 'filter-date', options: DATE_FILTER_OPTIONS, selected: _dateFilter, className: 'pselect-block pselect-theme-ledger', labelledBy: 'filter-date-label' })}
                 </div>
             </div>
             <div class="ledger-filter-range" id="filter-custom-range" ${_dateFilter === 'custom' ? '' : 'hidden'}>
@@ -367,22 +338,22 @@ function renderFilterBar() {
                 <input type="text" class="ledger-custom-date-input" id="filter-date-end" value="${escapeHtml(_customDateEnd)}" inputmode="numeric" placeholder="YYYY-MM-DD" aria-label="筛选结束日期">
                 <button type="button" class="ledger-range-apply" id="filter-date-apply">应用</button>
             </div>
-            <div class="ledger-filter-item ledger-filter-item--transaction-type">
+            <div class="ledger-filter-item">
                 <label id="filter-transaction-type-label">类型</label>
                 <div class="ledger-filter-controls">
-                    ${renderCustomSelect({ id: 'filter-transaction-type', options: typeOptions, selected: _transactionTypeFilter, className: 'pselect-block pselect-theme-ledger ledger-filter-transaction-type', labelledBy: 'filter-transaction-type-label' })}
+                    ${renderCustomSelect({ id: 'filter-transaction-type', options: typeOptions, selected: _transactionTypeFilter, className: 'pselect-block pselect-theme-ledger', labelledBy: 'filter-transaction-type-label' })}
                 </div>
             </div>
-            <div class="ledger-filter-item ledger-filter-item--account">
+            <div class="ledger-filter-item">
                 <label id="filter-account-label">账户</label>
                 <div class="ledger-filter-controls">
-                    ${renderCustomSelect({ id: 'filter-account', options: accountOptions, selected: _accountFilter, className: 'pselect-block pselect-theme-ledger ledger-filter-account', labelledBy: 'filter-account-label' })}
+                    ${renderCustomSelect({ id: 'filter-account', options: accountOptions, selected: _accountFilter, className: 'pselect-block pselect-theme-ledger', labelledBy: 'filter-account-label' })}
                 </div>
             </div>
-            <div class="ledger-filter-item ledger-filter-item--category">
+            <div class="ledger-filter-item">
                 <label id="filter-category-label">分类</label>
                 <div class="ledger-filter-controls">
-                    ${renderCustomSelect({ id: 'filter-category', options: catOptions, selected: _categoryFilter, className: 'pselect-block pselect-theme-ledger ledger-filter-category', labelledBy: 'filter-category-label' })}
+                    ${renderCustomSelect({ id: 'filter-category', options: catOptions, selected: _categoryFilter, className: 'pselect-block pselect-theme-ledger', labelledBy: 'filter-category-label' })}
                 </div>
             </div>
             <div class="ledger-filter-item ledger-filter-item--amount">
@@ -401,43 +372,29 @@ function renderFilterBar() {
 }
 
 function renderItemRow(item) {
-    const txType      = normalizedTransactionType(item.transaction_type);
-    const isIncome    = txType === 'income';
-    const isTransfer  = txType === 'transfer';
-    const dirIcon     = isTransfer ? '↔' : isIncome ? '↑' : '↓';
-    const amountClass = isTransfer
-        ? 'ledger-amount-transfer'
-        : isIncome
-          ? 'ledger-amount-income'
-          : 'ledger-amount-expense';
-    const amountSign = isTransfer ? '↔ ' : isIncome ? '+' : '-';
-    const meta       = _sortMode === 'amount' && item.ledger_date
+    const style = TRANSACTION_STYLES[item.transaction_type];
+    const meta  = _sortMode === 'amount' && item.ledger_date
             ? `<span class="ledger-row-meta">${escapeHtml(item.ledger_date)}</span>`
             : '';
     const catBadge = item.ledger_category
         ? `<span class="badge ledger-category-badge">${escapeHtml(item.ledger_category)}</span>`
         : '';
-    const accountText =
-        isTransfer && item.counter_account_name
-            ? `${item.account_name || '现金'} → ${item.counter_account_name}`
-            : item.account_name || '现金';
-    const accountMeta = `<span class="ledger-row-meta">${escapeHtml(accountText)}${item.merchant ? ' · ' + escapeHtml(item.merchant) : ''}</span>`;
-    const itemId = String(item.id ?? '');
-    const escapedId = escapeHtml(itemId);
+    const accountMeta = `<span class="ledger-row-meta">${escapeHtml(accountLabel(item))}${item.merchant ? ' · ' + escapeHtml(item.merchant) : ''}</span>`;
+    const id    = escapeHtml(item.id);
     const title = item.title || '(无摘要)';
     return `
         <div class="ledger-row">
-            <span class="ledger-dir-icon" aria-hidden="true">${dirIcon}</span>
-            <button type="button" class="ledger-row-main" data-open-ledger="${escapedId}" aria-label="查看账目：${escapeHtml(title)}" ${itemId ? '' : 'disabled'}>
-                <span class="ledger-row-title" title="${escapeHtml(item.title || '')}">${escapeHtml(title)}</span>
+            <span class="ledger-dir-icon" aria-hidden="true">${style.icon}</span>
+            <button type="button" class="ledger-row-main" data-open-ledger="${id}" aria-label="查看账目：${escapeHtml(title)}">
+                <span class="ledger-row-title" title="${escapeHtml(item.title)}">${escapeHtml(title)}</span>
                 ${meta}
                 ${accountMeta}
             </button>
             ${catBadge}
-            <span class="ledger-row-amount ${amountClass}">${amountSign}${formatAmount(item.amount, item.currency)}</span>
+            <span class="ledger-row-amount ${style.amountClass}">${style.sign}${formatAmount(item.amount, item.currency)}</span>
             <div class="ledger-row-actions">
-                <button type="button" class="btn btn-icon btn-sm btn-edit-ledger" data-id="${escapedId}" aria-label="编辑：${escapeHtml(title)}" ${itemId ? '' : 'disabled'}><span class="pixel-icon" data-icon="edit" aria-hidden="true"></span></button>
-                <button type="button" class="btn btn-icon btn-sm btn-delete-ledger" data-id="${escapedId}" aria-label="删除：${escapeHtml(title)}" ${itemId ? '' : 'disabled'}><span class="pixel-icon" data-icon="trash" aria-hidden="true"></span></button>
+                <button type="button" class="btn btn-icon btn-sm btn-edit-ledger" data-id="${id}" aria-label="编辑：${escapeHtml(title)}"><span class="pixel-icon" data-icon="edit" aria-hidden="true"></span></button>
+                <button type="button" class="btn btn-icon btn-sm btn-delete-ledger" data-id="${id}" aria-label="删除：${escapeHtml(title)}"><span class="pixel-icon" data-icon="trash" aria-hidden="true"></span></button>
             </div>
         </div>`;
 }
@@ -458,7 +415,7 @@ function renderListToolbar() {
 }
 
 function renderList(items) {
-    if (!Array.isArray(items) || items.length === 0) return '<div class="ledger-empty">暂无记录</div>';
+    if (items.length === 0) return '<div class="ledger-empty">暂无记录</div>';
     if (_sortMode === 'amount') {
         return `<div class="ledger-flat-list">${items.map(renderItemRow).join('')}</div>`;
     }
@@ -484,7 +441,7 @@ function renderPage() {
                 <div class="ledger-hero-copy">
                     <span class="eyebrow"><i></i>LEDGER</span>
                     <h2>账本</h2>
-                    <p>${DATE_FILTER_LABELS[_dateFilter] || '当前范围'} · ${_total} 条账目 · ${escapeHtml(_currency)}</p>
+                    <p>${DATE_FILTER_LABELS[_dateFilter]} · ${_total} 条账目 · ${escapeHtml(_currency)}</p>
                 </div>
                 <div class="ledger-page-header">
                     <button type="button" class="btn btn-primary" id="ledger-add-top">＋ 记一笔</button>
@@ -571,7 +528,7 @@ function attachListeners() {
 
     initCustomSelects(root, {
         'filter-date': async (value) => {
-            _dateFilter = DATE_FILTER_LABELS[value] ? value : 'month';
+            _dateFilter = value;
             _page = 1;
             if (_dateFilter === 'custom' && (!_customDateStart || !_customDateEnd)) {
                 const range = dateRangeForFilter('month');
@@ -581,7 +538,7 @@ function attachListeners() {
             await loadAndRender();
         },
         'filter-transaction-type': async (value) => {
-            _transactionTypeFilter = TRANSACTION_TYPES.has(value) ? value : '';
+            _transactionTypeFilter = value;
             _page = 1;
             await loadAndRender();
         },
@@ -692,28 +649,15 @@ async function handleQuickAdd() {
     const merchantInput = root.querySelector('#qa-merchant');
     const dateInput     = root.querySelector('#qa-date');
     const submitButton  = root.querySelector('#qa-submit');
-    if (
-        !amountInput ||
-        !titleInput ||
-        !categoryInput ||
-        !accountInput ||
-        !counterInput ||
-        !merchantInput ||
-        !dateInput ||
-        !submitButton
-    ) {
-        showToast('快速记账表单未正确加载', 'error');
-        return;
-    }
 
-    const transactionType = normalizedTransactionType(typeSelect?.dataset.value);
-    const amount = parseAmountInput(amountInput.value, { allowZero: false });
-    const title = titleInput.value.trim();
-    const category = categoryInput.value.trim() || (transactionType === 'transfer' ? '转账' : '其他');
-    const account = accountInput.value.trim() || '现金';
-    const counter = counterInput.value.trim();
-    const merchant = merchantInput.value.trim();
-    const ledgerDate = dateInput.value.trim();
+    const transactionType = typeSelect.dataset.value;
+    const amount          = parseAmountInput(amountInput.value, { allowZero: false });
+    const title           = titleInput.value.trim();
+    const category        = categoryInput.value.trim() || (transactionType === 'transfer' ? '转账' : '其他');
+    const account         = accountInput.value.trim() || '现金';
+    const counter         = counterInput.value.trim();
+    const merchant        = merchantInput.value.trim();
+    const ledgerDate      = dateInput.value.trim();
 
     if (amount === null) {
         showToast('请填写有效金额', 'warning');
@@ -765,9 +709,9 @@ async function handleQuickAdd() {
         }
         captureQuickAddDraft();
         _page = 1;
-        window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'ledger' } }));
+        emitDataChanged('ledger');
     } catch (err) {
-        showToast(`添加失败：${err?.message || '未知错误'}`, 'error');
+        showToast(`添加失败：${errorMessage(err)}`, 'error');
     } finally {
         _quickAddSaving = false;
         submitButton.disabled = false;
@@ -777,32 +721,15 @@ async function handleQuickAdd() {
 // ── 详情弹窗 ─────────────────────────────────────────────────────────────────
 
 export function openDetailModal(item) {
-    const normalizedItem = normalizeLedgerItem(item);
-    if (!normalizedItem) {
-        showToast('无法查看无效的账目记录', 'error');
-        return;
-    }
-    const txType      = normalizedItem.transaction_type;
-    const isIncome    = txType === 'income';
-    const isTransfer  = txType === 'transfer';
-    const amountClass = isTransfer
-        ? 'ledger-amount-transfer'
-        : isIncome
-          ? 'ledger-amount-income'
-          : 'ledger-amount-expense';
-    const amountSign     = isTransfer ? '↔ ' : isIncome ? '+' : '-';
-    const directionLabel = isTransfer ? '转账' : isIncome ? '收入' : '支出';
-    const accountText    = isTransfer && normalizedItem.counter_account_name
-            ? `${normalizedItem.account_name || '现金'} → ${normalizedItem.counter_account_name}`
-            : normalizedItem.account_name || '现金';
-    const rows = [
-        ['摘要', normalizedItem.title],
-        ['分类', normalizedItem.ledger_category],
-        ['日期', normalizedItem.ledger_date],
-        ['账户', accountText],
-        ['商户/对方', normalizedItem.merchant],
-        ['币种', normalizedItem.currency],
-        ['备注', normalizedItem.remark],
+    const style = TRANSACTION_STYLES[item.transaction_type];
+    const rows  = [
+        ['摘要', item.title],
+        ['分类', item.ledger_category],
+        ['日期', item.ledger_date],
+        ['账户', accountLabel(item)],
+        ['商户/对方', item.merchant],
+        ['币种', item.currency],
+        ['备注', item.remark],
     ].filter(([, value]) => value);
 
     const rowsHtml = rows
@@ -818,38 +745,30 @@ export function openDetailModal(item) {
     const body = `
         <div class="ledger-detail-shell">
             <div class="ledger-detail-head">
-                <span class="ledger-detail-amount ${amountClass}">${amountSign}${formatAmount(normalizedItem.amount, normalizedItem.currency)}</span>
-                <span class="ledger-detail-type ${amountClass}">${directionLabel}</span>
+                <span class="ledger-detail-amount ${style.amountClass}">${style.sign}${formatAmount(item.amount, item.currency)}</span>
+                <span class="ledger-detail-type ${style.amountClass}">${style.label}</span>
             </div>
             <div class="ledger-detail-rows">${rowsHtml}</div>
         </div>`;
 
     const footer = `
         <button type="button" class="btn btn-secondary" id="detail-close">关闭</button>
-        <button type="button" class="btn btn-primary" id="detail-edit" ${normalizedItem.id ? '' : 'disabled'}>编辑</button>`;
+        <button type="button" class="btn btn-primary" id="detail-edit">编辑</button>`;
 
-    const content = showModal(normalizedItem.title || '记录详情', safeHtml(body), {
+    const content = showModal(item.title || '记录详情', safeHtml(body), {
         footer: safeHtml(footer),
     });
     content.querySelector('#detail-close').onclick = closeModal;
     content.querySelector('#detail-edit').onclick = () => {
         closeModal(content);
-        openEditModal(normalizedItem);
+        openEditModal(item);
     };
 }
 
 // ── 编辑弹窗 ─────────────────────────────────────────────────────────────────
 
-function openEditModal(existing) {
-    const normalizedItem = normalizeLedgerItem(existing);
-    if (!normalizedItem?.id) {
-        showToast('无法编辑缺少编号的账目记录', 'error');
-        return;
-    }
-    const fields = LEDGER_FIELDS.map((field) => ({
-        ...field,
-        value: normalizedItem[field.name] ?? field.value ?? '',
-    }));
+function openEditModal(item) {
+    const fields = LEDGER_FIELDS.map((field) => ({ ...field, value: item[field.name] ?? '' }));
 
     const bodyHTML = `<form id="ledger-edit-form">${buildFormHTML(fields)}</form>`;
     const footer   = `
@@ -866,17 +785,13 @@ function openEditModal(existing) {
     content.querySelector('#modal-cancel').onclick = closeModal;
     content.querySelector('#modal-delete').onclick = async () => {
         const draft  = captureFormDraft(form);
-        const reopen = () => reopenWithDraft(() => openEditModal(existing), draft, '#ledger-edit-form');
+        const reopen = () => reopenWithDraft(() => openEditModal(item), draft, '#ledger-edit-form');
         closeModal(content);
-        await handleDelete(normalizedItem.id, reopen);
+        await handleDelete(item.id, reopen);
     };
     let saving = false;
     saveButton.onclick = async () => {
         if (saving) return;
-        if (!form) {
-            showToast('账目编辑器未正确加载', 'error');
-            return;
-        }
         const data = getFormData(form);
         if (!data.title) {
             showToast('请填写摘要', 'warning');
@@ -888,7 +803,6 @@ function openEditModal(existing) {
             return;
         }
         data.amount = amount;
-        data.transaction_type = normalizedTransactionType(data.transaction_type);
         if (!isValidDateInput(data.ledger_date)) {
             showToast('请填写有效日期，格式为 YYYY-MM-DD', 'warning');
             return;
@@ -908,13 +822,13 @@ function openEditModal(existing) {
         saving = true;
         saveButton.disabled = true;
         try {
-            await api.put(`/items/${encodeURIComponent(normalizedItem.id)}`, { ...data, version: normalizedItem.version });
+            await api.put(`/items/${encodeURIComponent(item.id)}`, { ...data, version: item.version });
             _currency = data.currency.trim().toUpperCase();
             showToast('记录已更新', 'success');
             closeModal(content);
-            window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'ledger' } }));
+            emitDataChanged('ledger');
         } catch (err) {
-            showToast(`更新失败：${err?.message || '未知错误'}`, 'error');
+            showToast(`更新失败：${errorMessage(err)}`, 'error');
         } finally {
             saving = false;
             saveButton.disabled = false;
@@ -924,48 +838,34 @@ function openEditModal(existing) {
 
 // ── 删除记录 ─────────────────────────────────────────────────────────────────
 
-async function handleDelete(id, reopenEditor = null) {
-    const normalizedId = String(id ?? '');
-    if (!normalizedId) {
-        showToast('无法删除缺少编号的账目记录', 'error');
-        return;
-    }
-    const item      = _items.find((entry) => entry.id === normalizedId);
-    const label     = item?.title?.trim() || '这条记录';
-    const confirmed = await showConfirmModal({
-        title: '删除记录',
-        message: `确定要删除“${label}”吗？删除后这条账目会从当前列表和统计中移除。`,
-        confirmText: '删除',
-        cancelText: reopenEditor ? '返回编辑' : '取消',
-        tone: 'danger',
+function handleDelete(id, reopenEditor) {
+    const label = _items.find((entry) => entry.id === id)?.title?.trim() || '这条记录';
+    return confirmAndDelete({
+        path: `/items/${encodeURIComponent(id)}`,
+        type: 'ledger',
+        confirm: {
+            title: '删除记录',
+            message: `确定要删除“${label}”吗？删除后这条账目会从当前列表和统计中移除。`,
+            cancelText: reopenEditor ? '返回编辑' : '取消',
+        },
+        doneText: '记录已删除',
+        onCancel: reopenEditor,
+        onFailure: reopenEditor,
     });
-    if (!confirmed) {
-        if (reopenEditor) await reopenEditor();
-        return;
-    }
-    try {
-        await api.delete(`/items/${encodeURIComponent(normalizedId)}`);
-        showToast('记录已删除', 'success');
-        window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'ledger' } }));
-    } catch (err) {
-        showToast(`删除失败：${err?.message || '未知错误'}`, 'error');
-        if (reopenEditor) await reopenEditor();
-    }
 }
 
 // ── 数据加载与生命周期 ───────────────────────────────────────────────────────
 
 async function loadAndRender(refreshCategories = false) {
     if (!_container) return;
-    const container      = _container;
-    const requestVersion = ++_loadVersion;
+    const isCurrent = _loadGate.begin();
     try {
         if (_dateFilter === 'all') {
             const filters = currentFilterParams();
             delete filters.start_date;
             delete filters.end_date;
             const bounds = await fetchItemRangeBounds(api, { type: 'ledger', currency: _currency, filters });
-            if (_container !== container || requestVersion !== _loadVersion) return;
+            if (!isCurrent()) return;
             _allRange = bounds;
         }
         const fetches = [fetchItems(_page), fetchAggregate(), fetchInsights().catch(() => null)];
@@ -974,7 +874,7 @@ async function loadAndRender(refreshCategories = false) {
             fetches.push(fetchAccounts());
         }
         const results = await Promise.all(fetches);
-        if (_container !== container || requestVersion !== _loadVersion) return;
+        if (!isCurrent()) return;
         const maxPage = Math.max(1, Math.ceil(results[0].total / PAGE_SIZE));
         if (_page > maxPage) {
             _page = maxPage;
@@ -990,14 +890,14 @@ async function loadAndRender(refreshCategories = false) {
             _allAccounts = results[4];
         }
     } catch (err) {
-        if (_container !== container || requestVersion !== _loadVersion) return;
+        if (!isCurrent()) return;
         _items = [];
         _total = 0;
-        _summaryData = { income: 0, expense: 0, transfer: 0, balance: 0, count: 0 };
+        _summaryData = EMPTY_SUMMARY;
         _insightsData = null;
-        showToast(`加载账本失败：${err?.message || '未知错误'}`, 'error');
+        showToast(`加载账本失败：${errorMessage(err)}`, 'error');
     } finally {
-        if (_container !== container || requestVersion !== _loadVersion) return;
+        if (!isCurrent()) return;
         renderPage();
     }
 }
@@ -1010,7 +910,7 @@ export async function render(container) {
     _page = 1;
     _allRange = null;
     _sortMode = 'date';
-    _summaryData = { income: 0, expense: 0, transfer: 0, balance: 0, count: 0 };
+    _summaryData = EMPTY_SUMMARY;
     _insightsData = null;
     _allCategories = [];
     _allAccounts = ['现金'];
@@ -1022,7 +922,7 @@ export async function render(container) {
 }
 
 export function destroy() {
-    _loadVersion += 1;
+    _loadGate.invalidate();
     clearTimeout(_amountDebounceTimer);
     _amountDebounceTimer = null;
     _unsubscribeDataChanges?.();

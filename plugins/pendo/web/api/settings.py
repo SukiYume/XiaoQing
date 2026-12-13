@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from ...config import DIARY_MOODS, DIARY_TEMPLATES, MOOD_EMOJIS
+from ...config import DIARY_TEMPLATES
 from ...services.db import Database
 from ...utils.settings_utils import normalize_settings_patch
 from ...utils.time_utils import is_valid_timezone
@@ -33,15 +33,6 @@ class SettingsUpdate(BaseModel):  # type: ignore[misc]
     settings_json    : dict[str, Any] | None = None
 
 
-def _normalize_time_text(value: str, field_name: str) -> str:
-    """把用户时间规范为零填充的 24 小时 ``HH:MM``。"""
-
-    try:
-        return datetime.strptime(value.strip(), "%H:%M").strftime("%H:%M")
-    except ValueError as exc:
-        raise ValueError(f"Invalid {field_name}, expected HH:MM") from exc
-
-
 def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
     """规范一个设置补丁，不改动调用方传入的字典。"""
 
@@ -56,7 +47,12 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
 
     for field in ("quiet_hours_start", "quiet_hours_end", "daily_report_time", "diary_remind_time"):
         if normalized.get(field) is not None:
-            normalized[field] = _normalize_time_text(str(normalized[field]), field)
+            # 规范为零填充的 24 小时 HH:MM。
+            try:
+                parsed = datetime.strptime(normalized[field].strip(), "%H:%M")
+            except ValueError as exc:
+                raise ValueError(f"Invalid {field}, expected HH:MM") from exc
+            normalized[field] = parsed.strftime("%H:%M")
 
     if normalized.get("default_category") is not None:
         category                       = str(normalized["default_category"]).strip()
@@ -137,18 +133,3 @@ def get_diary_templates() -> dict[str, object]:
         for template_id, template_data in DIARY_TEMPLATES.items()
     ]
     return {"ok": True, "data": {"templates": templates}, "message": ""}
-
-
-@config_router.get("/config/diary/moods")
-def get_diary_moods() -> dict[str, object]:
-    """返回相互一致且不会反向修改配置的情绪标签、表情和选项。"""
-
-    return {
-        "ok"  : True,
-        "data": {
-            "mood_emojis": dict(MOOD_EMOJIS),
-            "mood_labels": {row["id"]: row["label"] for row in DIARY_MOODS},
-            "moods"      : [dict(mood) for mood in DIARY_MOODS],
-        },
-        "message": "",
-    }

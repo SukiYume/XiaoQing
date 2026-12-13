@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from core.shared.log import LogEvent
@@ -37,8 +36,7 @@ class ReminderService:
     """生成带持久化租约的提醒投递消息。"""
 
     def __init__(self, db: Database) -> None:
-        self.db                                   = db
-        self._last_history_prune_day: date | None = None
+        self.db = db
 
     def check_and_send_reminders(self) -> dict[str, Any]:
         """领取所有到期提醒，并生成首次及未确认重复投递消息。
@@ -46,7 +44,6 @@ class ReminderService:
         这里只领取租约并生成待投递消息，真正发送和回执由调度层完成；``sent`` 是本次生成的
         消息条数，不代表已经送达。
         """
-        self._prune_reminder_history()
         messages = self._collect_initial_reminders()
         messages.extend(self._check_unconfirmed_repeats())
         pending_count = len(messages)
@@ -66,21 +63,6 @@ class ReminderService:
             except Exception as exc:
                 log.warning(LogEvent("reminder.item_failed", error=exc))
         return messages
-
-    def _prune_reminder_history(self) -> None:
-        """每个 UTC 自然日最多清理一次过期的已确认提醒历史。"""
-
-        current = datetime.now(UTC)
-        if self._last_history_prune_day == current.date():
-            return
-        try:
-            self.db.prune_reminder_logs(
-                before=current - timedelta(days=PendoConfig.REMINDER_LOG_RETENTION_DAYS)
-            )
-        except Exception as exc:
-            log.error(LogEvent("reminder.history_prune_failed", error=exc))
-            return
-        self._last_history_prune_day = current.date()
 
     def _collect_item_reminders(self, item: ReminderItem) -> list[dict[str, Any]]:
         """检查所有者的提醒开关，并逐个领取已到期的提醒点。"""
@@ -143,7 +125,7 @@ class ReminderService:
             return None
         try:
             if self._should_suppress(item, current_time, settings):
-                self.db.release_reminder_claim(
+                self.db.release_reminder(
                     item.id,
                     remind_time,
                     claim_token,
@@ -151,14 +133,9 @@ class ReminderService:
                 )
                 return None
             message = self._build_reminder_message(item, remind_time, late_seconds=late_seconds)
-            delivery = self._make_msg(
-                item,
-                message,
-                remind_time,
-                claim_token,
-            )
+            delivery = self._make_msg(item, message, remind_time, claim_token)
         except Exception:
-            self.db.release_reminder_claim(item.id, remind_time, claim_token)
+            self.db.release_reminder(item.id, remind_time, claim_token)
             raise
         # 首次提醒同时把这件事交给小青主动开口；素材组不出来不影响提醒本身
         try:
@@ -167,9 +144,7 @@ class ReminderService:
             log.warning(LogEvent("reminder.material_failed", error=exc))
         return delivery
 
-    def _check_unconfirmed_repeats(
-        self, current_time: datetime | None = None
-    ) -> list[dict[str, Any]]:
+    def _check_unconfirmed_repeats(self) -> list[dict[str, Any]]:
         """检查未确认的提醒，按间隔重复发送
 
         每个 (item_id, remind_time) 在 DB 中只有一行，直接读取 repeat_count 和 last_sent_at。
@@ -183,7 +158,7 @@ class ReminderService:
 
         for reminder_log in logs:
             try:
-                delivery = self._build_repeat_delivery(reminder_log, current_time)
+                delivery = self._build_repeat_delivery(reminder_log)
             except Exception as exc:
                 log.warning(LogEvent("reminder.repeat_failed", error=exc))
                 continue
@@ -191,9 +166,7 @@ class ReminderService:
                 messages.append(delivery)
         return messages
 
-    def _build_repeat_delivery(
-        self, reminder_log: dict[str, Any], current_time: datetime | None
-    ) -> dict[str, Any] | None:
+    def _build_repeat_delivery(self, reminder_log: dict[str, Any]) -> dict[str, Any] | None:
         """检查一个未确认提醒，必要时领取下一次重复投递。"""
         item_id      = reminder_log["item_id"]
         remind_time  = reminder_log["remind_time"]
@@ -206,7 +179,7 @@ class ReminderService:
         settings = self.db.get_user_settings(item.owner_id)
         if not settings["settings_json"]["reminder_enabled"]:
             return None
-        user_now = current_time or now_in_timezone(item.owner_id, self.db)
+        user_now = now_in_timezone(item.owner_id, self.db)
         if not self._repeat_is_due(reminder_log, item, user_now, settings):
             return None
 
@@ -221,16 +194,9 @@ class ReminderService:
             return None
         try:
             message = self._build_reminder_message(item, remind_time, repeat_count=repeat_count)
-            return self._make_msg(
-                item,
-                message,
-                remind_time,
-                claim_token,
-                claim_kind   = "repeat",
-                repeat_count = repeat_count,
-            )
+            return self._make_msg(item, message, remind_time, claim_token)
         except Exception:
-            self.db.release_reminder_repeat(item_id, remind_time, claim_token, repeat_count)
+            self.db.release_reminder(item_id, remind_time, claim_token)
             raise
 
     def _repeat_is_due(
@@ -301,27 +267,15 @@ class ReminderService:
 
     @staticmethod
     def _make_msg(
-        item: ReminderItem,
-        message: str,
-        remind_time_str: str,
-        claim_token: str,
-        *,
-        claim_kind: str   = "initial",
-        repeat_count: int = 0,
+        item: ReminderItem, message: str, remind_time: str, claim_token: str
     ) -> dict[str, Any]:
-        """构建调度器和发送层共享的稳定投递载荷。"""
-        attempt  = repeat_count + 1
-        identity = f"{item.id}\0{remind_time_str}\0{attempt}".encode()
+        """构建调度器和发送层共享的投递载荷。"""
         return {
-            "user_id"           : item.owner_id,
-            "group_id"          : item.context.get("group_id"),
-            "message"           : message,
-            "item_id"           : item.id,
-            "remind_time"       : remind_time_str,
-            "claim_token"       : claim_token,
-            "claim_kind"        : claim_kind,
-            "claim_repeat_count": repeat_count,
-            "delivery_key"      : f"pendo-reminder-{hashlib.sha256(identity).hexdigest()}",
+            "user_id"    : item.owner_id,
+            "message"    : message,
+            "item_id"    : item.id,
+            "remind_time": remind_time,
+            "claim_token": claim_token,
         }
 
     def detect_conflicts(
@@ -413,7 +367,11 @@ class ReminderService:
             lines = ["⏰ 提醒"]
 
         event      = item if isinstance(item, EventItem) else None
-        collection = self._event_collection(event) if event else None
+        collection = (
+            self.db.get_event_collection(event.event_collection_id, event.owner_id)
+            if event and event.event_collection_id
+            else None
+        )
         if collection:
             lines.append(f"🗓️ {collection['title']}")
             # 重复日程的实例与集合同名，不再重复一行。
@@ -449,15 +407,6 @@ class ReminderService:
             lines.append("🔄 重复日程")
         return lines
 
-    def _event_collection(self, event: EventItem) -> dict[str, Any] | None:
-        if not event.event_collection_id:
-            return None
-        try:
-            return self.db.get_event_collection(event.event_collection_id, event.owner_id)
-        except Exception as exc:
-            log.warning(LogEvent("event_collection.read_failed", error=exc))
-            return None
-
     def _format_reminder_slot(
         self, remind_time: str, target_time: str | None, display_timezone: tzinfo
     ) -> str:
@@ -481,7 +430,6 @@ class ReminderService:
     @staticmethod
     def _format_duration(total_seconds: int) -> str:
         """格式化秒数为中文时长。"""
-        total_seconds = max(0, int(total_seconds))
         days, remainder = divmod(total_seconds, 86400)
         hours, remainder = divmod(remainder, 3600)
         minutes, seconds = divmod(remainder, 60)

@@ -9,7 +9,7 @@ import { showConfirmModal } from '../components/modal.js';
 import { showToast } from '../components/toast.js';
 import { errorMessage, isRecord, nonNegativeInteger, previewText, records, textValue } from '../utils/format.js';
 import { formatZonedDateTime } from '../utils/timezone.js';
-import { escapeHtml } from '../utils/ui.js';
+import { createLatestGate, escapeHtml } from '../utils/ui.js';
 
 const STATUS_WORDS = Object.freeze({
     done: '办完了',
@@ -19,15 +19,11 @@ const STATUS_WORDS = Object.freeze({
     interrupted: '被打断了',
 });
 
-let _container        = null;
-let _data             = null;
-let _loadError        = '';
-let _busy             = false;
-let _lifecycleVersion = 0;
-
-function isCurrentLifecycle(container, version) {
-    return _container === container && _lifecycleVersion === version;
-}
+let _container = null;
+let _data      = null;
+let _loadError = '';
+let _busy      = false;
+const _gate    = createLatestGate();
 
 // 服务端的时刻是 Unix 秒，按用户时区显示。
 function when(seconds) {
@@ -156,7 +152,7 @@ function renderPage() {
                 </div>
             </div>`;
         const retry = _container.querySelector('#xiaoqing-retry');
-        if (retry) retry.onclick = () => void reload(_container, _lifecycleVersion);
+        if (retry) retry.onclick = () => void reload(_gate.snapshot());
         return;
     }
     _container.innerHTML = `
@@ -181,19 +177,18 @@ function renderPage() {
 // 写操作：同一时刻只做一件，做完重新取一次；迟到的响应不覆盖新页面。
 async function act(run, done) {
     if (_busy || !_container) return;
-    const container = _container;
-    const version   = _lifecycleVersion;
+    const isCurrent = _gate.snapshot();
     _busy = true;
     renderPage();
     try {
         const response = await run();
-        if (isCurrentLifecycle(container, version)) done(response);
+        if (isCurrent()) done(response);
     } catch (error) {
-        if (isCurrentLifecycle(container, version)) showToast(errorMessage(error, '没有办成'), 'error');
+        if (isCurrent()) showToast(errorMessage(error, '没有办成'), 'error');
     } finally {
-        if (isCurrentLifecycle(container, version)) {
+        if (isCurrent()) {
             _busy = false;
-            await reload(container, version);
+            await reload(isCurrent);
         }
     }
 }
@@ -250,33 +245,32 @@ function attachListeners() {
     if (toggle) toggle.onchange = () => void switchLedger(toggle.checked);
 }
 
-async function reload(container, version) {
+async function reload(isCurrent) {
     try {
         const response = await api.get('/xiaoqing');
-        if (!isCurrentLifecycle(container, version)) return;
+        if (!isCurrent()) return;
         if (!isRecord(response?.data)) throw new TypeError('响应格式无效');
         _data = response.data;
         _loadError = '';
     } catch (error) {
-        if (!isCurrentLifecycle(container, version)) return;
+        if (!isCurrent()) return;
         _data = null;
         _loadError = errorMessage(error, '未知错误');
     }
-    if (isCurrentLifecycle(container, version)) renderPage();
+    if (isCurrent()) renderPage();
 }
 
 // 路由生命周期：render 等首屏数据，destroy 让在途请求的结果作废。
 export async function render(container) {
     destroy();
-    const version = _lifecycleVersion;
     _container = container;
     _loadError = '';
     renderPage();
-    await reload(container, version);
+    await reload(_gate.snapshot());
 }
 
 export function destroy() {
-    _lifecycleVersion += 1;
+    _gate.invalidate();
     _container = null;
     _data = null;
     _busy = false;

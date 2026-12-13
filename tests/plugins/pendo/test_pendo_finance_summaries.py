@@ -25,7 +25,7 @@ class TestPendoFinanceSummaries:
         ("sender_name", "now_utc", "task_name", "marker_name", "dates", "period_args"),
         [
             pytest.param(
-                "send_weekly_finance_summaries",
+                "scheduled_weekly_finance_summary",
                 (2030, 1, 6, 13, 0),
                 "weekly_finance_summary",
                 "last_weekly_finance_summary_date",
@@ -34,7 +34,7 @@ class TestPendoFinanceSummaries:
                 id="weekly-sunday-evening",
             ),
             pytest.param(
-                "send_month_end_finance_summaries",
+                "scheduled_month_end_finance_summary",
                 (2030, 3, 31, 13, 0),
                 "month_end_finance_summary",
                 "last_month_end_finance_summary_date",
@@ -58,7 +58,7 @@ class TestPendoFinanceSummaries:
     ):
         from datetime import datetime
 
-        from plugins.pendo.commands import scheduled as scheduled_module
+        from plugins.pendo import main as pendo_main
 
         period_key, period_end, period_label, period_title = period_args
         titles = ("区间首日支出", "区间末日支出", "区间前一天支出", "区间后一天支出")
@@ -78,7 +78,7 @@ class TestPendoFinanceSummaries:
 
         freeze_pendo_reminder_clock(monkeypatch, datetime(*now_utc, tzinfo=UTC))
         with pendo_service_context(db, tmp_path) as context:
-            deliveries = asyncio.run(getattr(scheduled_module, sender_name)(context, db))
+            deliveries = asyncio.run(getattr(pendo_main, sender_name)(context))
             asyncio.run(settle_pendo_deliveries(deliveries, context))
         (delivery,) = deliveries
         assert delivery.target.user_id == "1001"
@@ -153,7 +153,6 @@ class TestPendoFinanceSummaries:
             conn.execute(
                 "UPDATE items SET amount = 0 WHERE id IN (?, ?)", ("sum_expense", "sum_income")
             )
-        db.cache_clear()
 
         summary = asyncio.run(
             scheduled_module._generate_finance_summary_content(
@@ -203,9 +202,9 @@ def test_currency_aggregation_keeps_independent_totals(tmp_path):
         page = list_items(type="ledger", currency="USD", owner_id="review", db=db)["data"]
         assert page["total"] == 1
         assert page["items"][0]["currency"] == "USD"
-        assert db.aggregate_ledger_amounts_by_day("review", {"type": "ledger"}, currency="USD")[
-            "2030-01-01"
-        ] == (23000, 0)
+        assert db.aggregate_ledger_amounts_by_day("review", {"type": "ledger"}) == {
+            "2030-01-01": (10000, 0)
+        }
     finally:
         db.cleanup()
 

@@ -10,13 +10,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from ...models.item import Item
 from ...services.db import Database
 from ...utils.time_utils import now_in_timezone
-from ...utils.validators import LEDGER_TRANSACTION_TYPES, TASK_STATUSES
+from ...utils.validators import TASK_STATUSES
 from ..deps import get_current_user, get_db
 from ..utils import (
+    category_column,
     clean_optional_text,
     collection_payload,
     infer_item_query_type,
     item_to_dict,
+    ledger_filters,
     normalize_choice_query,
     normalize_item_type_query,
 )
@@ -35,41 +37,26 @@ def _build_search_filters(
 ) -> dict[str, Any]:
     """规范搜索筛选；``category`` 与 ``ledger_category`` 同时给出，或类型专属筛选互相矛盾时返回 422。"""
 
-    item_type        = normalize_item_type_query(item_type)
-    category         = clean_optional_text(category)
-    ledger_category  = clean_optional_text(ledger_category)
-    status           = normalize_choice_query(status, TASK_STATUSES, "status")
-    transaction_type = normalize_choice_query(
-        transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
-    )
-    account_name = clean_optional_text(account_name)
-    merchant     = clean_optional_text(merchant)
+    category        = clean_optional_text(category)
+    ledger_category = clean_optional_text(ledger_category)
+    status          = normalize_choice_query(status, TASK_STATUSES, "status")
+    ledger          = ledger_filters(transaction_type, account_name, None, merchant, None, None)
     if category and ledger_category:
         raise HTTPException(
             status_code=422, detail="category and ledger_category cannot be combined"
         )
 
     item_type = infer_item_query_type(
-        item_type,
+        normalize_item_type_query(item_type),
         has_task_filters   = status is not None,
-        has_ledger_filters = any(
-            value is not None
-            for value in (ledger_category, transaction_type, account_name, merchant)
-        ),
+        has_ledger_filters = bool(ledger) or ledger_category is not None,
     )
     filters: dict[str, Any] = {
-        key: value
-        for key, value in (
-            ("type", item_type),
-            ("status", status),
-            ("transaction_type", transaction_type),
-            ("account_name", account_name),
-            ("merchant", merchant),
-        )
-        if value is not None
+        key: value for key, value in (("type", item_type), ("status", status)) if value is not None
     }
+    filters.update(ledger)
     if category:
-        filters["ledger_category" if item_type == "ledger" else "category"] = category
+        filters[category_column(item_type)] = category
     if ledger_category:
         filters["ledger_category"] = ledger_category
     return filters
@@ -78,17 +65,19 @@ def _build_search_filters(
 def _serialize_results(db: Database, owner_id: str, results: list[Item]) -> list[dict[str, Any]]:
     """序列化结果，并一次批量补齐当前所有者的日程集合摘要。"""
 
-    payloads       = [item_to_dict(item) for item in results]
-    collection_ids = [
-        str(collection_id)
+    payloads      = [item_to_dict(item) for item in results]
+    in_collection = [
+        payload
         for payload in payloads
-        if payload.get("type") == "event" and (collection_id := payload.get("event_collection_id"))
+        if payload.get("type") == "event" and payload.get("event_collection_id")
     ]
-    collections = db.get_event_collections_by_ids(owner_id, collection_ids)
-    for payload in payloads:
-        collection_id = payload.get("event_collection_id")
-        if payload.get("type") == "event" and collection_id:
-            payload["collection"] = collection_payload(collections.get(str(collection_id)))
+    collections = db.get_event_collections_by_ids(
+        owner_id, [str(payload["event_collection_id"]) for payload in in_collection]
+    )
+    for payload in in_collection:
+        payload["collection"] = collection_payload(
+            collections.get(str(payload["event_collection_id"]))
+        )
     return payloads
 
 

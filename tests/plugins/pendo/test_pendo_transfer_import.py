@@ -30,6 +30,9 @@ def _bundle(**groups):
     )
 
 
+_TASK_BUNDLE = _bundle(task=[{"id": "edge-task", "title": "任务"}])
+
+
 def _post(client, headers, bundle, **options):
     return client.post(
         "/api/transfer/import/execute",
@@ -76,7 +79,7 @@ def test_partial_import_restores_same_relationships_as_full_import(client, db, a
         ("full-import", [["task", "note"]]),
     ):
         client.cookies.clear()
-        login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner)})
+        login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=db)})
         assert login.status_code == 200
         headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
         for types in selections:
@@ -143,7 +146,7 @@ def test_anonymous_rows_match_their_own_bundle_and_original_line(
 def test_concurrent_imports_report_committed_skip_list(db):
     from concurrent.futures import ThreadPoolExecutor
 
-    bundle = _task_bundle()
+    bundle = _TASK_BUNDLE
 
     def execute():
         return transfer_api._execute_import_sync(bundle, {}, OWNER_ID, db, None)["data"]
@@ -211,7 +214,7 @@ def test_five_type_zip_round_trip_to_another_owner(client, db, auth_headers):
     bundle = response.content
     owner  = "backup-recipient"
     client.cookies.clear()
-    login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner)})
+    login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=db)})
     assert login.status_code == 200
     headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
     assert _import(client, headers, bundle) == {"inserted": len(source), "skipped": 0, "failed": 0}
@@ -297,45 +300,6 @@ def test_audit_failure_rolls_back_rows_and_bundle_marker(client, db, auth_header
     assert _import(client, auth_headers, bundle)["inserted"] == 2
     (audit,) = db.get_transfer_logs(OWNER_ID)
     assert audit["action"] == "import" and audit["record_count"] == 2 and audit["bundle_id"]
-
-
-def test_import_rejects_unavailable_type(client, auth_headers):
-    response = _post(client, auth_headers, _task_bundle(), types=["event"])
-    assert response.status_code == 422
-    assert "At least one import type" in response.json()["message"]
-
-
-def test_import_rejects_oversized_body(client, auth_headers):
-    """上传超过大小限制的文件应返回 413"""
-    # 通过 Content-Length header 触发
-    response = client.post(
-        "/api/transfer/import/inspect",
-        headers = {**auth_headers, "Content-Length": str(200 * 1024 * 1024)},
-        content = b"x",
-    )
-    assert response.status_code == 413
-
-
-def _task_bundle() -> bytes:
-    return _bundle(task=[{"id": "edge-task", "title": "任务"}])
-
-
-@pytest.mark.parametrize(
-    "filename",
-    ["%ff%fe.zip", "a" * 300, "bad%0Aname.zip"],
-    ids=["invalid-utf8", "too-long", "control-character"],
-)
-def test_import_rejects_malformed_filename_header_before_touching_data(
-    client, db, auth_headers, filename: str
-):
-    response = client.post(
-        "/api/transfer/import/execute",
-        headers = {**auth_headers, "X-Transfer-Filename": filename},
-        content = _task_bundle(),
-    )
-
-    assert response.status_code == 422
-    assert db.count_items(OWNER_ID, {"type": "task"}) == 0
 
 
 def _export_all(client: Any, auth_headers: dict) -> bytes:
@@ -507,9 +471,65 @@ def test_total_record_limit_accepts_exact_boundary_across_files():
     assert sum(summary["count"] for summary in parsed.file_summaries) == 20_000
 
 
-@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1"])
-def test_transfer_logs_http_query_constraints_return_422(client, auth_headers, query: str):
-    """HTTP 层在进入数据库前拒绝越界日志分页。"""
+def _upload(path: str, status: int, text: str = "", **headers: str):
+    return pytest.param("POST", path, {"headers": headers, "content": _TASK_BUNDLE}, status, text)
 
-    response = client.get(f"/api/transfer/logs?{query}", headers=auth_headers)
-    assert response.status_code == 422
+
+def _export(selection: dict[str, Any], **extra: Any):
+    return pytest.param(
+        "POST", "/export/preview", {"json": {"selection": selection, **extra}}, 422, ""
+    )
+
+
+_REVERSED_RANGE = {
+    "types" : ["task"],
+    "preset": "custom",
+    "start" : "2026-03-31",
+    "end"   : "2026-03-01",
+}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "request_args", "status", "expected_text"),
+    [
+        pytest.param(
+            "POST", "/import/inspect", {"content": b"not-a-zip"}, 422, "导入包格式或内容校验失败"
+        ),
+        pytest.param(
+            "POST",
+            "/import/inspect",
+            {"headers": {"Content-Length": str(200 << 20)}, "content": b"x"},
+            413,
+            "",
+        ),
+        _upload("/import/execute", 422, "string_too_long", **{"X-Transfer-Options": " " * 4097}),
+        _upload(
+            "/import/execute",
+            422,
+            "At least one import type",
+            **{"X-Transfer-Options": '{"types":["event"]}'},
+        ),
+        _upload("/import/execute", 422, "", **{"X-Transfer-Filename": "%ff%fe.zip"}),
+        _upload("/import/execute", 422, "", **{"X-Transfer-Filename": "a" * 300}),
+        _upload("/import/execute", 422, "", **{"X-Transfer-Filename": "bad%0Aname.zip"}),
+        _export(_REVERSED_RANGE),
+        _export({"types": ["task"], "extra": 1}),
+        _export({"types": ["task"]}, extra=1),
+        pytest.param("GET", "/logs?limit=0", {}, 422, ""),
+        pytest.param("GET", "/logs?limit=101", {}, 422, ""),
+        pytest.param("GET", "/logs?offset=-1", {}, 422, ""),
+    ],
+)
+def test_transfer_endpoints_reject_bad_requests_without_touching_data(
+    client, db, auth_headers, method, path, request_args, status, expected_text
+):
+    """非法的上传体、选项头、文件名、导出选择和分页参数都在写库之前被拒绝。"""
+
+    headers  = {**auth_headers, **request_args.get("headers", {})}
+    response = client.request(
+        method, f"/api/transfer{path}", **{**request_args, "headers": headers}
+    )
+
+    assert response.status_code == status
+    assert expected_text in response.text
+    assert db.count_items(OWNER_ID) == 0 and db.get_transfer_logs(OWNER_ID) == []

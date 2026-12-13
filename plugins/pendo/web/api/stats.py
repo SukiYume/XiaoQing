@@ -4,33 +4,27 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import date
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...config import PendoConfig
 from ...services.db import Database
 from ...utils.currency import currency_code
-from ...utils.time_utils import TimezoneHelper, month_bounds, now_in_timezone
+from ...utils.time_utils import TimezoneHelper, month_bounds
 from ..analytics.dashboard_overview import build_dashboard_overview
 from ..analytics.diary_overview import build_diary_overview
 from ..analytics.ledger_insights import CompareMode, TransactionType, build_ledger_insights
 from ..analytics.notes_overview import build_notes_overview
 from ..analytics.task_overview import build_task_overview
 from ..deps import get_current_user, get_db
-from ..utils import clean_optional_text, parse_day_range, preset_range
+from ..utils import clean_optional_text, parse_day_range, preset_range, resolve_today
 
 router     = APIRouter()
 JsonObject = dict[str, Any]
 StatsRange = Annotated[str | None, Query(alias="range", max_length=64)]
 DateQuery = Annotated[str | None, Query(max_length=10)]
 TextQuery = Annotated[str | None, Query(max_length=120)]
-
-
-def _today(db: Database, owner_id: str) -> date:
-    """集中提供用户时区下的当前日期，保证同次统计使用一致时钟并便于确定性测试。"""
-
-    return now_in_timezone(owner_id, db).date()
 
 
 def _parse_range(range_str: str | None, *, today: date) -> tuple[str, str]:
@@ -102,7 +96,7 @@ def ledger_stats(
         range_str,
         start_date,
         end_date,
-        today     = _today(db, owner_id),
+        today     = resolve_today(db, owner_id),
         db        = db,
         owner_id  = owner_id,
         item_type = "ledger",
@@ -114,7 +108,7 @@ def ledger_stats(
     )
     return {
         "ok"     : True,
-        "data"   : {"currency": currency_code(currency), "by_currency": by_currency},
+        "data"   : {"by_currency": by_currency},
         "message": "",
     }
 
@@ -171,7 +165,7 @@ def task_stats(
 ) -> JsonObject:
     """分别统计在用户本地日期范围内创建、完成及取消的任务。"""
     start, end = _resolve_stats_range(
-        range_str, today=_today(db, owner_id), db=db, owner_id=owner_id, item_type="task"
+        range_str, today=resolve_today(db, owner_id), db=db, owner_id=owner_id, item_type="task"
     )
     zone = TimezoneHelper.get_user_timezone(owner_id, db).key
     row  = (
@@ -190,17 +184,11 @@ def task_stats(
 
 @router.get("/stats/tasks/overview")
 def task_overview(
-    today: DateQuery = None,
-    owner_id: str    = Depends(get_current_user),
-    db: Database     = Depends(get_db),
+    owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
 ) -> JsonObject:
-    """返回任务页所需的紧凑概览。"""
+    """返回任务页的全部任务。"""
 
-    try:
-        data = build_task_overview(db=db, owner_id=owner_id, today=today)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"ok": True, "data": data, "message": ""}
+    return {"ok": True, "data": build_task_overview(db=db, owner_id=owner_id), "message": ""}
 
 
 @router.get("/stats/notes/overview")
@@ -224,8 +212,8 @@ def notes_overview(
             today        = today,
             start_date   = start_date,
             end_date     = end_date,
-            category     = clean_optional_text(category),
-            tags         = clean_optional_text(tags),
+            category     = category,
+            tags         = tags,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -237,26 +225,24 @@ def diary_overview(
     year: Annotated[int | None, Query(ge=1970, le=9999)] = None,
     month: Annotated[int | None, Query(ge=1, le=12)] = None,
     start_date: DateQuery = None,
-    end_date: DateQuery = None,
-    cadence_granularity: Literal["day", "week", "month", "year", "auto"] = "day",
-    today: DateQuery = None,
-    summary_only: bool = False,
-    owner_id: str = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    end_date: DateQuery   = None,
+    today: DateQuery      = None,
+    summary_only: bool    = False,
+    owner_id: str         = Depends(get_current_user),
+    db: Database          = Depends(get_db),
 ) -> JsonObject:
     """返回日记页和统计范围卡片所需的紧凑概览。"""
 
     try:
         data = build_diary_overview(
-            summary_only        = summary_only,
-            db                  = db,
-            owner_id            = owner_id,
-            year                = year,
-            month               = month,
-            start_date          = start_date,
-            end_date            = end_date,
-            today               = today,
-            cadence_granularity = cadence_granularity,
+            summary_only = summary_only,
+            db           = db,
+            owner_id     = owner_id,
+            year         = year,
+            month        = month,
+            start_date   = start_date,
+            end_date     = end_date,
+            today        = today,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -272,7 +258,7 @@ def event_stats(
     """返回日程的周趋势、时段矩阵和分类分布。"""
 
     start, end = _resolve_stats_range(
-        range_str, today=_today(db, owner_id), db=db, owner_id=owner_id, item_type="event"
+        range_str, today=resolve_today(db, owner_id), db=db, owner_id=owner_id, item_type="event"
     )
     start_day = date.fromisoformat(start)
     end_day = date.fromisoformat(end)

@@ -18,32 +18,21 @@ function formatErrorDetail(detail) {
     return detail == null ? '' : String(detail);
 }
 
-function rememberSession(data, invalidMessage) {
-    const ownerId       = String(data?.owner_id ?? '').trim();
-    const nextCsrfToken = String(data?.csrf_token ?? '').trim();
-    const ok            = Boolean(ownerId && nextCsrfToken);
-    if (!ok) {
-        csrfToken = '';
-        return { ok: false, message: invalidMessage };
-    }
-    csrfToken = nextCsrfToken;
-    sessionOwnerId = ownerId;
-    sessionExpiredNotified = false;
-    return {
-        ok: true,
-        ownerId,
-        expiresAt: data?.expires_at ?? null,
-        message: '',
-    };
+function isRead(options) {
+    return SAFE_METHODS.has(options.method ?? 'GET');
 }
 
-function sessionHeaders(options = {}) {
+// 响应体里的错误说明，取 message，其次 detail。
+function errorText(data, fallback) {
+    return formatErrorDetail(data?.message) || formatErrorDetail(data?.detail) || fallback;
+}
+
+function sessionHeaders(options) {
     const headers = new Headers(options.headers);
-    const method  = String(options.method || 'GET').toUpperCase();
     if (typeof options.body === 'string' && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
     }
-    if (!SAFE_METHODS.has(method) && csrfToken) {
+    if (!isRead(options) && csrfToken) {
         headers.set('X-CSRF-Token', csrfToken);
     }
     return headers;
@@ -53,9 +42,9 @@ const READ_TIMEOUT_MS = 20000;
 
 // 读取期限覆盖响应头和响应体：服务器发完响应头后停住正文，页面也不会一直停在加载中。
 // 写操作不设期限，结果未知时不能自动重试或当作失败。
-async function withReadDeadline(isRead, run) {
+async function withReadDeadline(options, run) {
     const controller = new AbortController();
-    if (!isRead) return run(controller.signal);
+    if (!isRead(options)) return run(controller.signal);
     let timer     = null;
     const expired = new Promise((_, reject) => {
         timer = setTimeout(() => {
@@ -72,8 +61,7 @@ async function withReadDeadline(isRead, run) {
 }
 
 async function fetchApi(path, options = {}, consume = (res) => res) {
-    const isRead = SAFE_METHODS.has(String(options.method || 'GET').toUpperCase());
-    return withReadDeadline(isRead, async (signal) => {
+    return withReadDeadline(options, async (signal) => {
         let res;
         try {
             res = await fetch(`api${path}`, {
@@ -106,8 +94,7 @@ function checkSession(res) {
 
 async function parseErrorResponse(res) {
     try {
-        const data = await res.json();
-        return formatErrorDetail(data?.message) || formatErrorDetail(data?.detail) || 'Request failed';
+        return errorText(await res.json(), 'Request failed');
     } catch {
         return 'Request failed';
     }
@@ -126,7 +113,7 @@ function request(path, options = {}) {
             throw new Error('Request failed');
         }
         if (!data?.ok) {
-            throw new Error(formatErrorDetail(data?.message) || formatErrorDetail(data?.detail) || 'Request failed');
+            throw new Error(errorText(data, 'Request failed'));
         }
         return data;
     });
@@ -159,10 +146,9 @@ function downloadFilename(disposition) {
 }
 
 async function requestSession(path, options, invalidMessage, connectionMessage = invalidMessage) {
-    const isRead = SAFE_METHODS.has(String(options.method || 'GET').toUpperCase());
     try {
         // 会话读取同样有期限：启动时连接挂起会回到可重试的登录界面，而不是一直空白。
-        const [res, data] = await withReadDeadline(isRead, async (signal) => {
+        const [res, data] = await withReadDeadline(options, async (signal) => {
             const response = await fetch(path, {
                 ...options,
                 signal,
@@ -172,14 +158,12 @@ async function requestSession(path, options, invalidMessage, connectionMessage =
         });
         if (!res.ok || !data?.ok) {
             csrfToken = '';
-            return {
-                ok: false,
-                message: formatErrorDetail(data?.message) || formatErrorDetail(data?.detail) || invalidMessage,
-                httpStatus: res.status,
-            };
+            return { ok: false, message: errorText(data, invalidMessage), httpStatus: res.status };
         }
-        const session = rememberSession(data.data, invalidMessage);
-        return session.ok ? session : { ...session, httpStatus: res.status };
+        csrfToken = data.data.csrf_token;
+        sessionOwnerId = data.data.owner_id;
+        sessionExpiredNotified = false;
+        return { ok: true, ownerId: sessionOwnerId };
     } catch {
         csrfToken = '';
         return { ok: false, message: connectionMessage, httpStatus: null };
@@ -202,12 +186,8 @@ export const api = {
     },
 };
 
-export function apiUpload(path, body, headers = {}) {
-    // 文件名经过 UTF-8 百分号编码，保证 HTTP 请求头只含 ASCII。
-    const encodedHeaders = Object.fromEntries(Object.entries(headers).map(([key, value]) => [
-        key, key.toLowerCase() === 'x-transfer-filename' ? encodeURIComponent(String(value)) : value,
-    ]));
-    return request(path, { method: 'POST', body, headers: encodedHeaders });
+export function apiUpload(path, body, headers) {
+    return request(path, { method: 'POST', body, headers });
 }
 
 export async function apiDownload(path, body) {

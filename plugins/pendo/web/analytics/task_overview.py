@@ -2,27 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta, tzinfo
+from datetime import date, timedelta
 from typing import Any, cast
 
-from ...models.item import TaskItem, TaskStatus
+from ...models.item import TaskItem
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper
-from ..utils import resolve_today
 
 JsonObject = dict[str, Any]
 
 # “再往后一周”的天数：计划日在今天之后、不晚于今天加这么多天的任务算“接下来”。
 _UP_NEXT_DAYS = 7
 
-# 下面的 SQL 片段（Widget 的有界聚合）与 ``_plan_key``、``build_task_overview`` 里的 Python 规则
-# （任务页的全量分桶）必须保持一致：计划日优先、没有计划日用本地截止日；今天之前是逾期、
-# 今天起一周内是接下来。
+# 计划日优先、没有计划日用本地截止日；今天之前是逾期、今天起一周内是接下来。任务页的 tasks.js
+# 在浏览器里用同一规则分桶，两处必须保持一致。
 _TASK_PLAN_KEY_SQL = "COALESCE(plan_date, pendo_local_date(deadline_at, :timezone))"
 
 _TASK_PAYLOAD_FIELDS = (
     "id",
-    "display_id",
     "title",
     "content",
     "category",
@@ -38,22 +35,12 @@ _TASK_PAYLOAD_FIELDS = (
 
 
 def _task_payload(task: TaskItem) -> JsonObject:
-    """只公开任务页规范化器消费的字段。"""
+    """只公开任务页读取的字段。"""
 
     return {
         **{field: getattr(task, field) for field in _TASK_PAYLOAD_FIELDS},
         "status": task.status.value,
     }
-
-
-def _plan_key(task: TaskItem, user_timezone: tzinfo) -> str:
-    """任务分桶用的日期：计划日优先，没有时取本地截止日，都没有是空串。"""
-
-    if task.plan_date:
-        return task.plan_date
-    if task.deadline_at:
-        return TimezoneHelper.parse(task.deadline_at, user_timezone).date().isoformat()
-    return ""
 
 
 def build_task_widget_overview(
@@ -72,19 +59,11 @@ def build_task_widget_overview(
           WHERE owner_id = :owner_id AND type = 'task' AND deleted = 0 AND status = 'open'
         )
     """
-    conn        = db.get_connection()
-    summary_row = conn.execute(
-        active_cte
-        + """
-        SELECT COUNT(*) AS active_count,
-               COALESCE(SUM(CASE WHEN plan_key != '' AND plan_key <= :today THEN 1 ELSE 0 END), 0)
-                  AS focus_count,
-               COALESCE(SUM(CASE WHEN plan_key != '' AND plan_key < :today THEN 1 ELSE 0 END), 0)
-                  AS overdue_count
-        FROM active
-        """,
-        {"owner_id": owner_id, "timezone": timezone_name, "today": today_key},
-    ).fetchone()
+    conn         = db.get_connection()
+    active_count = conn.execute(
+        active_cte + "SELECT COUNT(*) FROM active",
+        {"owner_id": owner_id, "timezone": timezone_name},
+    ).fetchone()[0]
     rows = conn.execute(
         active_cte
         + """
@@ -113,62 +92,11 @@ def build_task_widget_overview(
             "limit"    : limit,
         },
     ).fetchall()
-    return {
-        "summary": dict(summary_row),
-        "items"  : [dict(row) for row in rows],
-    }
+    return {"active_count": active_count, "items": [dict(row) for row in rows]}
 
 
-def build_task_overview(db: Database, owner_id: str, today: str | None = None) -> JsonObject:
-    """生成任务页所需的全量任务，以及逾期、聚焦、接下来、更晚和未排期的分组。"""
+def build_task_overview(db: Database, owner_id: str) -> JsonObject:
+    """返回任务页的全部任务；分桶、排序和计数都在页面里按筛选结果重算。"""
 
-    today_day = resolve_today(db, owner_id, today)
-    today_key = today_day.isoformat()
-    next_week_key = (today_day + timedelta(days=_UP_NEXT_DAYS)).isoformat()
-    zone  = TimezoneHelper.get_user_timezone(owner_id, db)
-    tasks = cast(
-        list[TaskItem], db.get_all_items(owner_id, filters={"type": "task"}, page_size=500)
-    )
-    plan_keys = {task.id: _plan_key(task, zone) for task in tasks}
-    # 按优先级、计划日、截止时间和创建时间排序；存储时间是 UTC 文本，可以直接比较。
-    active = sorted(
-        (task for task in tasks if task.status is TaskStatus.OPEN),
-        key=lambda task: (
-            task.priority,
-            plan_keys[task.id] or "9999-12-31",
-            task.deadline_at or "9999",
-            task.created_at,
-        ),
-    )
-
-    overdue_tasks: list[TaskItem] = []
-    today_tasks  : list[TaskItem] = []
-    up_next_tasks: list[TaskItem] = []
-    later_tasks  : list[TaskItem] = []
-    backlog_tasks: list[TaskItem] = []
-    for task in active:
-        plan_key = plan_keys[task.id]
-        if not plan_key:
-            backlog_tasks.append(task)
-        elif plan_key < today_key:
-            overdue_tasks.append(task)
-        elif plan_key == today_key:
-            today_tasks.append(task)
-        elif plan_key <= next_week_key:
-            up_next_tasks.append(task)
-        else:
-            later_tasks.append(task)
-    # 聚焦列表先展示逾期，再展示今天事项。
-    focus_tasks = overdue_tasks + today_tasks
-    return {
-        "summary": {
-            "active_count" : len(active),
-            "focus_count"  : len(focus_tasks),
-            "overdue_count": len(overdue_tasks),
-        },
-        "focus_tasks"  : [_task_payload(task) for task in focus_tasks],
-        "up_next_tasks": [_task_payload(task) for task in up_next_tasks[:8]],
-        "later_tasks"  : [_task_payload(task) for task in later_tasks[:8]],
-        "backlog_tasks": [_task_payload(task) for task in backlog_tasks[:8]],
-        "all_tasks"    : [_task_payload(task) for task in tasks],
-    }
+    tasks = cast(list[TaskItem], db.get_all_items(owner_id, filters={"type": "task"}))
+    return {"all_tasks": [_task_payload(task) for task in tasks]}

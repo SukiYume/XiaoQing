@@ -26,15 +26,17 @@ from core.shared.log import LogEvent
 
 from .commands.operations import handle_confirm, handle_snooze, handle_undo
 from .commands.scheduled import (
-    check_diary_reminders,
+    MONTHLY_FINANCE,
+    WEEKLY_FINANCE,
     check_reminders,
     cleanup_expired_demo_data,
     current_agenda,
     migrate_undone_todos,
-    prune_operation_logs,
-    send_daily_briefings,
-    send_month_end_finance_summaries,
-    send_weekly_finance_summaries,
+    prune_history,
+    run_for_active_users,
+    send_daily_briefing_for_user,
+    send_diary_reminder_for_user,
+    send_finance_summaries,
     summarize_day,
 )
 from .commands.scheduled import confirm_delivery as confirm_delivery
@@ -56,7 +58,7 @@ from .services.ai_parser import AIParser
 from .services.db import Database
 from .services.exporter import ExporterService
 from .services.reminder import ReminderService
-from .services.runtime import PendoRuntimeService, get_cached_services, get_plugin_runtime_state
+from .services.runtime import PendoRuntimeService
 from .utils.db_ops import get_database
 from .utils.error_handlers import error_result, success_result
 from .utils.settings_utils import PLUGIN_SETTINGS_HELP_LINES
@@ -64,19 +66,12 @@ from .web.deps import set_web_person
 
 log                    = logging.getLogger(__name__)
 _runtime_service       = PendoRuntimeService()
+_SERVICES_KEY          = "pendo_services"
 TRIGGER_SUBCOMMAND_MAP = {"日程": "event", "待办": "todo", "日记": "diary"}
 
 # ============================================================
 # 插件初始化
 # ============================================================
-
-
-def _get_runtime_service(context: PluginContextProtocol) -> PendoRuntimeService:
-    runtime_state = get_plugin_runtime_state(context, create=False)
-    service = runtime_state.get("lifecycle_service")
-    if isinstance(service, PendoRuntimeService):
-        return service
-    return _runtime_service
 
 
 async def init(context: PluginContextProtocol) -> None:
@@ -85,12 +80,8 @@ async def init(context: PluginContextProtocol) -> None:
 
 def _open_runtime(context: PluginContextProtocol) -> None:
     PendoConfig.configure(context.get_settings_snapshot().plugin_config("pendo"))
-    runtime_state                      = get_plugin_runtime_state(context)
-    runtime_state["lifecycle_service"] = _runtime_service
-    database_opened                    = False
+    db = _runtime_service.open_database(context, Database)
     try:
-        db              = _runtime_service.open_database(context, Database)
-        database_opened = True
         # “小青”页经 Core 按登录的人的身份取 agent、账本和记忆的数据
         set_web_person(context.capabilities.web_person)
         log.info(LogEvent("plugin.initialized"))
@@ -98,33 +89,25 @@ def _open_runtime(context: PluginContextProtocol) -> None:
         if PendoConfig.runtime().web_enabled:
             _runtime_service.start_web(db)
     except BaseException:
-        if database_opened:
-            for failure in _runtime_service.close_databases():
-                log_public_error(
-                    context, failure.error, component=f"pendo.init.{failure.component}_rollback"
-                )
-        if runtime_state.get("lifecycle_service") is _runtime_service:
-            runtime_state.pop("lifecycle_service", None)
+        _close_database(context, "pendo.init.database_rollback")
         raise
 
 
-async def shutdown(context: PluginContextProtocol) -> None:
-    runtime_service = _get_runtime_service(context)
+def _close_database(context: PluginContextProtocol, component: str) -> None:
+    try:
+        _runtime_service.close_database()
+    except Exception as exc:
+        log_public_error(context, exc, component=component)
 
-    if not await runtime_service.stop_web_async():
+
+async def shutdown(context: PluginContextProtocol) -> None:
+    if not await _runtime_service.stop_web_async():
         log.warning(LogEvent("web.still_active", resources_retained=True))
         return
 
-    for failure in runtime_service.close_databases():
-        log_public_error(context, failure.error, component=f"pendo.cleanup.{failure.component}")
-
-    try:
-        # 服务集合（含提醒服务）随运行态一起丢弃，不保留绑定旧数据库的实例。
-        runtime_state = get_plugin_runtime_state(context, create=False)
-        runtime_state.clear()
-    except Exception as exc:
-        log_public_error(context, exc, component="pendo.cleanup.runtime_state")
-
+    _close_database(context, "pendo.cleanup.database")
+    # 服务集合（含提醒服务）随运行态一起丢弃，不保留绑定旧数据库的实例。
+    context.state.pop(_SERVICES_KEY, None)
     log.info(LogEvent("plugin.cleanup_done"))
 
 
@@ -138,7 +121,9 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return segments("无法确定当前用户。")
     user_id     = context.principal.person_id
     raw_message = request.event.get("raw_message") or f"{request.command} {request.args}".strip()
-    route_args  = _normalize_trigger_args(request.command, request.args)
+    # 快捷命令 /待办 list 等价于 /pendo todo list
+    shortcut   = TRIGGER_SUBCOMMAND_MAP.get(request.command)
+    route_args = f"{shortcut} {request.args.strip()}".strip() if shortcut else request.args
 
     if _is_explicit_pendo_command(raw_message):
         active = await context.session_manager.peek(request.user_id, request.group_id)
@@ -153,26 +138,11 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
 
 def _is_explicit_pendo_command(raw_message: str) -> bool:
-    text = str(raw_message or "").strip().lower()
-    if (
-        text == "/pendo"
-        or text.startswith("/pendo ")
-        or text == "pendo"
-        or text.startswith("pendo ")
-    ):
-        return True
-    stripped = text.lstrip("/")
+    stripped = raw_message.strip().lower().lstrip("/")
     return any(
-        stripped == trigger.lower() or stripped.startswith(f"{trigger.lower()} ")
-        for trigger in TRIGGER_SUBCOMMAND_MAP
+        stripped == trigger or stripped.startswith(f"{trigger} ")
+        for trigger in ("pendo", *TRIGGER_SUBCOMMAND_MAP)
     )
-
-
-def _normalize_trigger_args(command: str, args: str) -> str:
-    subcommand = TRIGGER_SUBCOMMAND_MAP.get(command)
-    if not subcommand:
-        return args
-    return f"{subcommand} {args.strip()}".strip()
 
 
 async def handle_session(request: PluginRequest, context: PluginContextProtocol) -> Segments:
@@ -180,10 +150,12 @@ async def handle_session(request: PluginRequest, context: PluginContextProtocol)
         await context.end_session()
         return segments("✅ 已退出当前会话")
 
-    _get_services(context)
+    services = _get_services(context)
     try:
         owner  = context.principal.person_id
-        result = await handle_session_message(owner, request.text, request.session, context)
+        result = await handle_session_message(
+            owner, request.text, request.session, services, context
+        )
     except MissingRequiredFieldException as exc:
         log.info(LogEvent("session.business_error", error_code=exc.error_code, error=exc))
         return _format_result(error_result(exc.user_message))
@@ -195,17 +167,8 @@ async def handle_session(request: PluginRequest, context: PluginContextProtocol)
 async def _handle_command_routing(
     user_id: str, args: str, context, group_id: int | str | None = None
 ) -> list[dict[str, Any]]:
-    """处理命令路由
+    """按命令目录解析子命令并交给 CommandRouter；没有子命令时返回帮助。"""
 
-    Args:
-        user_id: 用户ID
-        args: 命令参数
-        context: 上下文对象
-        group_id: 群组ID（可选）
-
-    Returns:
-        消息列表
-    """
     router = _build_command_router(context, group_id)
 
     invocation = context.command_invocation
@@ -215,39 +178,26 @@ async def _handle_command_routing(
         subcommand = invocation.chain[1].name
         rest_args  = invocation.remainder_after(1)
     else:
-        subcommand, rest_args = _split_subcommand_preserve_rest(args)
+        # 只拆第一个词，剩余参数保留原始换行。
+        head = args.strip().split(maxsplit=1)
+        subcommand = head[0].lower() if head else ""
+        rest_args  = head[1] if len(head) > 1 else ""
     if not subcommand:
         return segments(router.get_help_message())
-
-    # 使用 CommandRouter 路由子命令
 
     start_time = time.perf_counter()
     is_error   = False
     try:
-        result = await router.route(subcommand, user_id, rest_args, context)
-        if isinstance(result, dict) and result.get("status") == "error":
-            is_error = True
+        result   = await router.route(subcommand, user_id, rest_args, context)
+        is_error = result["status"] == "error"
     except Exception:
         is_error = True
         raise
     finally:
-        cmd_name = f"subcommand.{subcommand}"
-        await _record_metric(context, cmd_name, time.perf_counter() - start_time, is_error=is_error)
+        duration = time.perf_counter() - start_time
+        await _record_metric(context, f"subcommand.{subcommand}", duration, is_error=is_error)
 
     return _format_result(result)
-
-
-def _split_subcommand_preserve_rest(args: str) -> tuple[str, str]:
-    """拆分一级子命令，同时保留剩余参数中的原始换行。"""
-    raw      = args or ""
-    stripped = raw.strip()
-    if not stripped:
-        return "", ""
-
-    parts = stripped.split(maxsplit=1)
-    subcommand = parts[0].lower()
-    rest       = parts[1] if len(parts) > 1 else ""
-    return subcommand, rest
 
 
 async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
@@ -265,7 +215,9 @@ async def scheduled_daily_briefing(context: PluginContextProtocol) -> list[Sched
     db = get_database(context)
 
     return await _run_scheduled_task(
-        context, "daily_briefings", lambda: send_daily_briefings(context, db)
+        context,
+        "daily_briefings",
+        lambda: run_for_active_users(context, db, "daily_briefing", send_daily_briefing_for_user),
     )
 
 
@@ -274,7 +226,9 @@ async def scheduled_diary_reminder(context: PluginContextProtocol) -> list[Sched
     db = get_database(context)
 
     return await _run_scheduled_task(
-        context, "diary_reminders", lambda: check_diary_reminders(context, db)
+        context,
+        "diary_reminders",
+        lambda: run_for_active_users(context, db, "diary_reminder", send_diary_reminder_for_user),
     )
 
 
@@ -288,15 +242,14 @@ async def scheduled_migrate_todos(context: PluginContextProtocol) -> list[Schedu
 
 
 async def scheduled_prune_operation_logs(context: PluginContextProtocol) -> list[ScheduledDelivery]:
-    """每日清理到期的操作日志和无回执导出快照。"""
+    """每日清理到期的操作日志、已确认提醒历史和无回执导出快照。"""
     services = _get_services(context)
 
     async def prune() -> None:
         await run_sync(services["exporter"].prune_uploads)
-        await prune_operation_logs(context, services["db"])
+        await prune_history(services["db"])
 
-    await _run_scheduled_task(context, "prune_operation_logs", prune)
-    return []
+    return await _run_scheduled_task(context, "prune_operation_logs", prune)
 
 
 async def scheduled_weekly_finance_summary(
@@ -306,7 +259,9 @@ async def scheduled_weekly_finance_summary(
     db = get_database(context)
 
     return await _run_scheduled_task(
-        context, "weekly_finance_summary", lambda: send_weekly_finance_summaries(context, db)
+        context,
+        "weekly_finance_summary",
+        lambda: send_finance_summaries(context, db, WEEKLY_FINANCE),
     )
 
 
@@ -317,7 +272,9 @@ async def scheduled_month_end_finance_summary(
     db = get_database(context)
 
     return await _run_scheduled_task(
-        context, "month_end_finance_summary", lambda: send_month_end_finance_summaries(context, db)
+        context,
+        "month_end_finance_summary",
+        lambda: send_finance_summaries(context, db, MONTHLY_FINANCE),
     )
 
 
@@ -325,31 +282,29 @@ async def scheduled_cleanup_demo_data(context: PluginContextProtocol) -> list[Sc
     """Pendo Web demo 数据清理定时任务。"""
     db = get_database(context)
 
-    await _run_scheduled_task(
-        context, "cleanup_demo_data", lambda: cleanup_expired_demo_data(context, db)
+    return await _run_scheduled_task(
+        context, "cleanup_demo_data", lambda: cleanup_expired_demo_data(db)
     )
-    return []
 
 
 async def _run_scheduled_task(
     context, task_name: str, task_func: Callable[[], Any]
 ) -> list[ScheduledDelivery]:
     """记录单项任务耗时、取消与故障。"""
-    start = time.perf_counter()
+    start    = time.perf_counter()
+    is_error = False
     try:
-        result = await task_func()
-        await _record_metric(context, f"scheduled.{task_name}", time.perf_counter() - start)
-        return result if result else []
+        return await task_func() or []
     except asyncio.CancelledError:
-        await _record_metric(context, f"scheduled.{task_name}", time.perf_counter() - start)
         log.info(LogEvent("scheduled_task.cancelled", task=task_name))
         raise
     except Exception as exc:
-        await _record_metric(
-            context, f"scheduled.{task_name}", time.perf_counter() - start, is_error=True
-        )
+        is_error = True
         log_public_error(context, exc, component=f"pendo.scheduled.{task_name}")
         return []
+    finally:
+        duration = time.perf_counter() - start
+        await _record_metric(context, f"scheduled.{task_name}", duration, is_error=is_error)
 
 
 def _format_result(result: dict[str, Any]) -> Segments:
@@ -380,37 +335,24 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
         raise RuntimeError("Pendo 命令目录尚未加载")
     show_help = partial(_show_help, root)
 
-    services       = _get_services(context)
-    db             = services["db"]
-    exporter       = services["exporter"]
-    event_handler  = services["event_handler"]
-    task_handler   = services["task_handler"]
-    note_handler   = services["note_handler"]
-    diary_handler  = services["diary_handler"]
-    search_handler = services["search_handler"]
-    ledger_handler = services["ledger_handler"]
-    web_handler    = services["web_handler"]
+    services = _get_services(context)
+    db       = services["db"]
 
     async def _export_cmd(user_id: str, args: str, ctx: Any) -> dict[str, Any]:
         if not args or not args.strip():
             return success_result(show_help("export"))
 
-        result = cast(
-            dict[str, Any], await run_sync(exporter.export_markdown, user_id, args, upload=True)
-        )
-        if result.get("status") != "success":
-            return result
-
-        file_path = result.get("file_path")
-        file_name = result.get("file_name")
-        if not file_path or not file_name:
+        exporter = services["exporter"]
+        result = await run_sync(exporter.export_markdown, user_id, args, upload=True)
+        # 出错或没有符合条件的数据时没有文件可发。
+        if result["status"] != "success" or "upload_path" not in result:
             return result
 
         upload_path = result.pop("upload_path")
         outcome     = await ctx.send_action(
             build_file_upload(
                 upload_path,
-                file_name,
+                result["file_name"],
                 ctx.current_user_id or parse_owner_id(user_id)[1],
             )
         )
@@ -426,13 +368,13 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
             delivery_message = "已尝试通过私聊发送文件，但未收到最终回执"
         else:
             delivery_message = "私聊文件发送失败；导出文件仍保留在服务器"
-        result["message"] = f"{result.get('message', '导出完成')}\n{delivery_message}"
+        result["message"] = f"{result['message']}\n{delivery_message}"
         return result
 
     async def _search_cmd(user_id: str, args: str, ctx: Any) -> dict[str, Any]:
         if not args or not args.strip():
             return success_result(show_help("search"))
-        return cast(dict[str, Any], await search_handler.search(user_id, args))
+        return await services["search_handler"].search(user_id, args)
 
     async def _import_cmd(user_id: str, args: str, ctx: Any) -> dict[str, Any]:
         requested = args.strip()
@@ -477,19 +419,19 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
         return _wrapper
 
     handlers = {
-        "event"   : _help_or_exec(event_handler.handle, "event"),
-        "todo"    : _help_or_exec(task_handler.handle, "todo"),
-        "note"    : _help_or_exec(note_handler.handle, "note"),
-        "diary"   : _help_or_exec(diary_handler.handle, "diary"),
+        "event"   : _help_or_exec(services["event_handler"].handle, "event"),
+        "todo"    : _help_or_exec(services["task_handler"].handle, "todo"),
+        "note"    : _help_or_exec(services["note_handler"].handle, "note"),
+        "diary"   : _help_or_exec(services["diary_handler"].handle, "diary"),
         "search"  : _search_cmd,
-        "ledger"  : _help_or_exec(ledger_handler.handle, "ledger"),
+        "ledger"  : _help_or_exec(services["ledger_handler"].handle, "ledger"),
         "export"  : _export_cmd,
         "import"  : _import_cmd,
         "settings": _settings_cmd,
         "confirm" : lambda user_id, args, ctx: handle_confirm(user_id, args, db),
         "snooze"  : lambda user_id, args, ctx: handle_snooze(user_id, args, db),
         "undo"    : lambda user_id, args, ctx: handle_undo(user_id, args, db),
-        "web"     : _help_or_exec(web_handler.handle, "web"),
+        "web"     : _help_or_exec(services["web_handler"].handle, "web"),
     }
 
     return CommandRouter(root, handlers, help_provider=show_help)
@@ -511,9 +453,10 @@ _IMPORT_STRATEGY_TEXT = (
 # confirm/snooze 共用“提醒操作”一节，undo 的说明在“其他操作”里；其余命令的帮助节与命令同名。
 _HELP_SECTION_BY_COMMAND = {"confirm": "reminder", "snooze": "reminder", "undo": "common"}
 
+_HELP_HEADER = "🗓️ Pendo · 个人时间与信息管理中枢"
+
 HELP_MAP = {
-    "header": "🗓️ Pendo · 个人时间与信息管理中枢",
-    "quick" : [
+    "quick": [
         "⚡ 快速记录",
         "• /pendo event add <内容> - 添加单次/重复/多节点日程(AI解析)",
         "  - 例: /pendo event add 明天9点组会，提前30分钟提醒",
@@ -738,18 +681,8 @@ HELP_MAP = {
 }
 
 
-def _render_help_section(key: str) -> list[str]:
-    section = HELP_MAP[key]
-    if not isinstance(section, list) or not section:
-        return []
-
-    title = str(section[0]).rstrip(":")
-    body  = [str(line) for line in section[1:]]
-    return [f"━━ {title}", *body]
-
-
 def _show_help_overview(root: CommandCatalogNode) -> str:
-    lines = [str(HELP_MAP["header"]), "", "🧭 可用命令"]
+    lines = [_HELP_HEADER, "", "🧭 可用命令"]
     lines.extend(f"• /pendo {command.name} - {command.help_text}" for command in root.children)
     lines.extend(
         [
@@ -762,12 +695,9 @@ def _show_help_overview(root: CommandCatalogNode) -> str:
 
 
 def _show_help(root: CommandCatalogNode, subcommand: str = "") -> str:
-    """显示帮助信息
+    """显示帮助信息；``subcommand`` 非空时显示对应命令或操作的帮助。"""
 
-    Args:
-        subcommand: 子命令名称，如果提供则显示特定部分的帮助
-    """
-    subcommand = subcommand.lower().strip() if subcommand else ""
+    subcommand = subcommand.lower().strip()
     invocation = resolve_catalog_invocation(root, subcommand)
     if len(invocation.chain) > 2 and not invocation.arguments:
         node = invocation.node
@@ -776,18 +706,20 @@ def _show_help(root: CommandCatalogNode, subcommand: str = "") -> str:
     # 命令别名（calendar、task、记账…）先按命令目录换成规范命令名，再找对应的帮助节。
     is_command = len(invocation.chain) == 2 and not invocation.arguments
     command    = invocation.chain[1].name if is_command else subcommand
-    target_key = _HELP_SECTION_BY_COMMAND.get(command, command)
+    section    = HELP_MAP.get(_HELP_SECTION_BY_COMMAND.get(command, command))
 
-    # 如果请求特定部分的帮助
-    if target_key in HELP_MAP:
-        parts: list[str] = [
-            str(HELP_MAP["header"]),
-            "",
-            "🧭 /pendo 查看总览；/pendo help <模块> 查看模块；/pendo help <模块> <操作> 查看完整参数",
-            "",
-        ]
-        parts.extend(_render_help_section(target_key))
-        return "\n".join(parts)
+    if section is not None:
+        title, *body = section
+        return "\n".join(
+            [
+                _HELP_HEADER,
+                "",
+                "🧭 /pendo 查看总览；/pendo help <模块> 查看模块；/pendo help <模块> <操作> 查看完整参数",
+                "",
+                f"━━ {title.rstrip(':')}",
+                *body,
+            ]
+        )
 
     if subcommand:
         return f"❌ 未知命令: {subcommand}\n\n使用 /pendo help 查看所有命令"
@@ -803,7 +735,7 @@ async def _record_metric(
 
 def _get_services(context: PluginContextProtocol) -> PendoServices:
     """获取共享服务实例（绑定到 PluginContext.state）。"""
-    cached_services = get_cached_services(context)
+    cached_services: PendoServices | None = context.state.get(_SERVICES_KEY)
     if cached_services is not None:
         return cached_services
 
@@ -825,8 +757,7 @@ def _get_services(context: PluginContextProtocol) -> PendoServices:
         "web_handler"     : WebHandler(db),
     }
 
-    get_plugin_runtime_state(context)["services"] = services
-
+    context.state[_SERVICES_KEY] = services
     return services
 
 

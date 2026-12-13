@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
-import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -30,7 +30,9 @@ MAX_BUNDLE_UNCOMPRESSED_BYTES: Final = 100 * 1024 * 1024
 MAX_BUNDLE_RECORDS           : Final = 100_000
 MAX_IMPORT_RECORDS           : Final = MAX_BUNDLE_RECORDS * (len(SUPPORTED_ITEM_TYPES) + 1)
 SUPPORTED_TYPES              : Final[frozenset[str]] = frozenset(SUPPORTED_ITEM_TYPES)
-TYPE_FILE_NAMES              : Final[Mapping[str, str]] = MappingProxyType(
+EVENT_COLLECTION_TYPE        : Final = "event_collection"
+# v2 的数据文件固定：五类条目各一个，外加一个日程集合文件。
+TYPE_FILE_NAMES: Final[Mapping[str, str]] = MappingProxyType(
     {
         "event" : "data/events.ndjson",
         "task"  : "data/tasks.ndjson",
@@ -39,16 +41,14 @@ TYPE_FILE_NAMES              : Final[Mapping[str, str]] = MappingProxyType(
         "diary" : "data/diary.ndjson",
     }
 )
-EVENT_COLLECTION_TYPE     : Final = "event_collection"
-EVENT_COLLECTION_FILE_NAME: Final = "data/event_collections.ndjson"
-# v2 只允许一个清单、五类普通数据文件和一个日程集合文件。
-MAX_ARCHIVE_MEMBERS: Final = len(TYPE_FILE_NAMES) + 2
+BUNDLE_PATHS: Final[Mapping[str, str]] = MappingProxyType(
+    {**TYPE_FILE_NAMES, EVENT_COLLECTION_TYPE: "data/event_collections.ndjson"}
+)
+# 一个清单加全部数据文件。
+MAX_ARCHIVE_MEMBERS: Final = len(BUNDLE_PATHS) + 1
 # 宽松导入允许记录省略 ``_type``，此映射从固定文件名恢复类型。
 FILE_NAME_TO_TYPE: Final[Mapping[str, str]] = MappingProxyType(
-    {
-        **{path: item_type for item_type, path in TYPE_FILE_NAMES.items()},
-        EVENT_COLLECTION_FILE_NAME: EVENT_COLLECTION_TYPE,
-    }
+    {path: item_type for item_type, path in BUNDLE_PATHS.items()}
 )
 # 导出范围按哪个字段取日期；日程按起止区间、待办按计划日（回退截止日、创建日）另行处理，不在此表。
 TIME_FIELD_BY_TYPE: Final[Mapping[str, str]] = MappingProxyType(
@@ -65,7 +65,6 @@ TYPE_FIELDS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
 RESERVED_IMPORT_FIELDS: Final[frozenset[str]] = frozenset(
     {"_type", "_schema", "owner_id", "_bundle_line"}
 )
-_SHA256_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-fA-F]{64}\Z")
 
 
 class BundleValidationError(ValueError):
@@ -103,47 +102,31 @@ def compute_sha256(bytes_: bytes) -> str:
 def build_manifest(
     selection: dict[str, Any], files: list[dict[str, Any]], timezone: str
 ) -> dict[str, Any]:
-    """根据导出选择和文件摘要构建经过校验的 v2 清单。"""
+    """根据导出选择和文件摘要构建 v2 清单。"""
 
-    raw_types = selection.get("types", [])
-    if not isinstance(raw_types, list):
-        raise BundleValidationError("Bundle selection types must be a list")
-
-    normalized_types: list[str] = []
-    for item_type in raw_types:
-        # event_collection 是 event 的伴随元数据，不作为独立用户选择项写入清单。
-        if item_type == EVENT_COLLECTION_TYPE:
-            continue
-        if not isinstance(item_type, str) or item_type not in SUPPORTED_TYPES:
-            raise BundleValidationError(f"Unsupported selection type: {item_type}")
-        if item_type not in normalized_types:
-            normalized_types.append(item_type)
-
-    exported_at = selection.get("exported_at") or datetime.now().astimezone().isoformat(
-        timespec="seconds"
-    )
-    manifest = {
+    return {
         "format"     : TRANSFER_FORMAT,
         "version"    : TRANSFER_VERSION,
-        "bundle_id"  : selection.get("bundle_id") or uuid.uuid4().hex,
-        "exported_at": exported_at,
+        "bundle_id"  : uuid.uuid4().hex,
+        "exported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "source"     : {"app": "pendo-web", "timezone": timezone},
         "selection"  : {
-            "types" : normalized_types,
+            # event_collection 是 event 的伴随元数据，不作为独立用户选择项写入清单。
+            "types" : [t for t in selection["types"] if t != EVENT_COLLECTION_TYPE],
             "preset": selection.get("preset", "all"),
             "start" : selection.get("start"),
             "end"   : selection.get("end"),
         },
-        "files"           : [entry.copy() for entry in files],
-        "attachments_mode": selection.get("attachments_mode", "metadata_only"),
+        "files"           : files,
+        "attachments_mode": "metadata_only",
     }
-    _validate_manifest(manifest)
-    return manifest
 
 
 def _business_fields(
     raw: dict[str, Any], item_type: str, *, importing: bool = False
 ) -> dict[str, Any]:
+    """只保留类型允许的业务字段；导入时遇到未知字段报错，并带上记录所在行。"""
+
     allowed = (
         COLLECTION_FIELDS
         if item_type == EVENT_COLLECTION_TYPE
@@ -168,32 +151,13 @@ def serialize_item(item: Item) -> dict[str, Any]:
 
 
 def serialize_event_collection(collection: dict[str, Any]) -> dict[str, Any]:
+    """导出日程集合头的业务字段。"""
+
     return {
         "_type"  : EVENT_COLLECTION_TYPE,
         "_schema": TRANSFER_VERSION,
         **_business_fields(collection, EVENT_COLLECTION_TYPE),
     }
-
-
-def deserialize_record(record: dict[str, Any]) -> dict[str, Any]:
-    item_type = str(record.get("_type") or "").strip()
-    if item_type not in SUPPORTED_TYPES:
-        raise BundleValidationError(f"Unsupported record type: {item_type}")
-    return {"type": item_type, **_business_fields(record, item_type, importing=True)}
-
-
-def deserialize_event_collection_record(record: dict[str, Any]) -> dict[str, Any]:
-    return _business_fields(record, EVENT_COLLECTION_TYPE, importing=True)
-
-
-def bundle_file_path(item_type: str) -> str:
-    """类型对应的规范成员路径；不认识的类型抛 ``BundleValidationError``。"""
-
-    if item_type == EVENT_COLLECTION_TYPE:
-        return EVENT_COLLECTION_FILE_NAME
-    if item_type in SUPPORTED_TYPES:
-        return TYPE_FILE_NAMES[item_type]
-    raise BundleValidationError(f"Unsupported type for bundle write: {item_type}")
 
 
 def encode_records(records: list[dict[str, Any]]) -> bytes:
@@ -203,47 +167,22 @@ def encode_records(records: list[dict[str, Any]]) -> bytes:
     return ("\n".join(lines) + "\n" if lines else "").encode("utf-8")
 
 
-def write_bundle(
-    fileobj: BinaryIO, manifest: dict[str, Any], typed_records: dict[str, list[dict[str, Any]]]
-) -> None:
-    """在改写输出前核对每个成员的类型、大小、行数与摘要。"""
-    _validate_manifest(manifest)
-    manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
-    if len(manifest_bytes) > MAX_BUNDLE_MANIFEST_BYTES:
-        raise BundleValidationError("Bundle manifest exceeds maximum file size")
-    if len(manifest_bytes) > MAX_BUNDLE_UNCOMPRESSED_BYTES:
-        raise BundleValidationError("Bundle exceeds maximum uncompressed size")
-    entries                            = {entry["path"]: entry for entry in manifest["files"]}
-    prepared_members: dict[str, bytes] = {}
-    size                               = len(manifest_bytes)
-    for item_type, records in typed_records.items():
-        path = bundle_file_path(item_type)
-        if path not in entries:
-            raise BundleValidationError(f"Bundle manifest is missing file entry: {path}")
-        if len(records) > MAX_BUNDLE_RECORDS:
-            raise BundleValidationError(f"{path} has too many records")
-        entry = entries[path]
-        if entry.get("count") is not None and entry["count"] != len(records):
-            raise BundleValidationError(f"Count mismatch for {path}")
-        payload = encode_records(records)
-        if len(payload) > MAX_BUNDLE_MEMBER_BYTES:
-            raise BundleValidationError(f"{path} exceeds maximum file size")
-        size += len(payload)
-        if size > MAX_BUNDLE_UNCOMPRESSED_BYTES:
-            raise BundleValidationError("Bundle exceeds maximum uncompressed size")
-        if entry.get("sha256") and entry["sha256"].lower() != compute_sha256(payload):
-            raise BundleValidationError(f"Checksum mismatch for {path}")
-        prepared_members[path] = payload
-    if missing := entries.keys() - prepared_members.keys():
-        raise BundleValidationError(f"Bundle records are missing {min(missing)}")
+def write_bundle(manifest: dict[str, Any], members: dict[str, bytes]) -> bytes:
+    """把清单和各数据文件（路径到内容）写成 ZIP；总量超过导入上限时拒绝，保证导出可再导入。"""
 
-    # 调用方可能复用缓冲区；先清空，避免旧前缀或尾部数据混入新归档。
-    fileobj.seek(0)
-    fileobj.truncate(0)
-    with ZipFile(fileobj, "w", compression=ZIP_DEFLATED) as zf:
+    manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    if any(entry["count"] > MAX_BUNDLE_RECORDS for entry in manifest["files"]):
+        raise BundleValidationError("Bundle data file has too many records")
+    if any(len(payload) > MAX_BUNDLE_MEMBER_BYTES for payload in members.values()):
+        raise BundleValidationError("Bundle data file exceeds maximum file size")
+    if len(manifest_bytes) + sum(map(len, members.values())) > MAX_BUNDLE_UNCOMPRESSED_BYTES:
+        raise BundleValidationError("Bundle exceeds maximum uncompressed size")
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as zf:
         zf.writestr("manifest.json", manifest_bytes)
-        for path, payload in prepared_members.items():
+        for path, payload in members.items():
             zf.writestr(path, payload)
+    return buffer.getvalue()
 
 
 def read_bundle(fileobj: BinaryIO) -> ParsedBundle:
@@ -259,12 +198,12 @@ def read_bundle(fileobj: BinaryIO) -> ParsedBundle:
         with ZipFile(fileobj, "r") as zf:
             infos    = _index_archive_members(zf)
             manifest = _read_manifest(zf, infos)
-            _validate_archive_layout(infos, manifest)
+            files    = _manifest_files(manifest)
+            _validate_archive_layout(infos, files)
 
             result    = ParsedBundle(manifest)
             remaining = MAX_IMPORT_RECORDS
-            for entry in manifest["files"]:
-                path, item_type = _entry_path_and_type(entry)
+            for path, item_type, entry in files:
                 records, count, errors, warnings = _read_record_member(
                     zf, infos[path], entry, item_type, remaining_records=remaining
                 )
@@ -304,63 +243,30 @@ def _index_archive_members(zf: ZipFile) -> dict[str, ZipInfo]:
     return infos
 
 
-def _read_member_bytes(zf: ZipFile, info: ZipInfo, *, max_bytes: int, label: str) -> bytes:
-    """在读取前后同时执行成员大小边界检查。"""
+def _read_member_bytes(zf: ZipFile, info: ZipInfo, *, max_bytes: int) -> bytes:
+    """读取成员内容；ZIP 头里的声明大小可以造假，所以按实际读到的字节数限界。"""
 
-    if info.file_size > max_bytes:
-        raise BundleValidationError(f"{label} exceeds maximum file size")
     try:
         with zf.open(info) as member:
             payload = member.read(max_bytes + 1)
     except (BadZipFile, EOFError, NotImplementedError, OSError, RuntimeError) as exc:
         raise BundleValidationError(f"Cannot read archive member: {info.filename}") from exc
     if len(payload) > max_bytes:
-        raise BundleValidationError(f"{label} exceeds maximum file size")
+        raise BundleValidationError(f"{info.filename} exceeds maximum file size")
     return payload
 
 
 def _read_manifest(zf: ZipFile, infos: dict[str, ZipInfo]) -> dict[str, Any]:
-    """读取并校验清单根对象。"""
+    """读取清单，并校验导入要用到的根字段：格式版本、包标识、附件模式和来源时区。"""
 
     info = infos.get("manifest.json")
     if info is None:
         raise BundleValidationError("Bundle is missing manifest.json")
-    payload = _read_member_bytes(
-        zf, info, max_bytes=MAX_BUNDLE_MANIFEST_BYTES, label="Bundle manifest"
-    )
+    payload = _read_member_bytes(zf, info, max_bytes=MAX_BUNDLE_MANIFEST_BYTES)
     try:
         manifest: object = json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise BundleValidationError("Bundle manifest is not valid UTF-8 JSON") from exc
-    _validate_manifest(manifest)
-    return cast(dict[str, Any], manifest)
-
-
-def _entry_path_and_type(entry: dict[str, Any]) -> tuple[str, str]:
-    """校验文件条目的规范路径，并恢复可省略的记录类型。"""
-
-    path = entry.get("path")
-    if not isinstance(path, str) or not path:
-        raise BundleValidationError("Bundle manifest file path is required")
-
-    declared_type = entry.get("type")
-    if declared_type is None:
-        item_type = FILE_NAME_TO_TYPE.get(path)
-    elif isinstance(declared_type, str):
-        item_type = declared_type
-    else:
-        item_type = None
-    if item_type not in SUPPORTED_TYPES and item_type != EVENT_COLLECTION_TYPE:
-        raise BundleValidationError(f"Unsupported file type in manifest: {declared_type}")
-
-    if path != bundle_file_path(item_type):
-        raise BundleValidationError(f"Unexpected path for {item_type}: {path}")
-    return path, item_type
-
-
-def _validate_manifest(manifest: object) -> None:
-    """校验清单根结构，并分派各语义区块的精确校验。"""
-
     if not isinstance(manifest, dict):
         raise BundleValidationError("Bundle manifest must be a JSON object")
     if manifest.get("format") != TRANSFER_FORMAT:
@@ -368,66 +274,38 @@ def _validate_manifest(manifest: object) -> None:
     version = manifest.get("version")
     if type(version) is not int or version != TRANSFER_VERSION:
         raise BundleValidationError("Unsupported bundle version")
-    _validate_manifest_metadata(manifest)
-    _validate_manifest_selection(manifest.get("selection"))
-    _validate_manifest_source(manifest.get("source"))
-    _validate_manifest_files(manifest.get("files"))
-
-
-def _validate_manifest_metadata(manifest: dict[Any, Any]) -> None:
-    """校验清单标识、导出时间和附件模式等元数据。"""
-
     bundle_id = manifest.get("bundle_id")
     if bundle_id is not None and (
         not isinstance(bundle_id, str) or not bundle_id.strip() or len(bundle_id) > 256
     ):
         raise BundleValidationError("Bundle id must be a non-empty string")
-    exported_at = manifest.get("exported_at")
-    if exported_at is not None and (
-        not isinstance(exported_at, str) or not exported_at.strip() or len(exported_at) > 128
-    ):
-        raise BundleValidationError("Bundle exported_at must be a non-empty string")
     attachments_mode = manifest.get("attachments_mode", "metadata_only")
     if attachments_mode != "metadata_only":
         raise BundleValidationError(f"Unsupported attachments mode: {attachments_mode}")
+    source        = manifest.get("source")
+    timezone_name = source.get("timezone") if isinstance(source, dict) else None
+    if not isinstance(timezone_name, str) or not is_valid_timezone(timezone_name):
+        raise BundleValidationError("Bundle manifest source timezone is invalid")
+    return cast(dict[str, Any], manifest)
 
 
-def _validate_manifest_selection(selection: object) -> None:
-    """校验导出选择中的类型列表。"""
+def _manifest_files(manifest: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    """校验清单里的文件条目，返回 ``(路径, 类型, 条目)``；类型可省略，按固定文件名恢复。"""
 
-    if not isinstance(selection, dict):
-        raise BundleValidationError("Bundle manifest selection must be an object")
-    selection_types = selection.get("types")
-    if not isinstance(selection_types, list):
-        raise BundleValidationError("Bundle selection types must be a list")
-    for item_type in selection_types:
-        if not isinstance(item_type, str) or item_type not in SUPPORTED_TYPES:
-            raise BundleValidationError(f"Unsupported selection type: {item_type}")
-
-
-def _validate_manifest_source(source: object) -> None:
-    """校验来源对象及其 IANA 时区。"""
-
-    if not isinstance(source, dict):
-        raise BundleValidationError("Bundle manifest source must be an object")
-    timezone_name = source.get("timezone")
-    if not isinstance(timezone_name, str) or not timezone_name.strip():
-        raise BundleValidationError("Bundle manifest source timezone is required")
-    if not is_valid_timezone(timezone_name):
-        raise BundleValidationError(f"Invalid source timezone: {timezone_name}")
-
-
-def _validate_manifest_files(files: object) -> None:
-    """校验文件条目的路径、去重、行数和 SHA-256 摘要。"""
-
+    files = manifest.get("files")
     if not isinstance(files, list):
         raise BundleValidationError("Bundle manifest files must be a list")
-    seen_paths: set[str] = set()
-    for raw_entry in files:
-        if not isinstance(raw_entry, dict):
+    parsed    : list[tuple[str, str, dict[str, Any]]] = []
+    seen_paths: set[str]                              = set()
+    for entry in files:
+        if not isinstance(entry, dict):
             raise BundleValidationError("Bundle manifest files must contain objects")
-        entry = cast(dict[str, Any], raw_entry)
-        path, _ = _entry_path_and_type(entry)
+        path, declared_type = entry.get("path"), entry.get("type") or ""
+        if not isinstance(path, str) or not isinstance(declared_type, str):
+            raise BundleValidationError("Bundle manifest file path and type must be strings")
+        item_type = declared_type or FILE_NAME_TO_TYPE.get(path, "")
+        if BUNDLE_PATHS.get(item_type) != path:
+            raise BundleValidationError(f"Invalid file entry in manifest: {path}")
         if path in seen_paths:
             raise BundleValidationError(f"Duplicate bundle file path: {path}")
         seen_paths.add(path)
@@ -438,50 +316,37 @@ def _validate_manifest_files(files: object) -> None:
                 raise BundleValidationError(f"Invalid count for {path}")
             if expected_count > MAX_BUNDLE_RECORDS:
                 raise BundleValidationError(f"{path} has too many records")
-
-        expected_sha = entry.get("sha256")
-        if expected_sha is not None and (
-            not isinstance(expected_sha, str) or _SHA256_RE.fullmatch(expected_sha) is None
-        ):
+        if not isinstance(entry.get("sha256", ""), str):
             raise BundleValidationError(f"Invalid sha256 for {path}")
+        parsed.append((path, item_type, entry))
+    return parsed
 
 
-def _validate_archive_layout(infos: dict[str, ZipInfo], manifest: dict[str, Any]) -> None:
+def _validate_archive_layout(
+    infos: dict[str, ZipInfo], files: list[tuple[str, str, dict[str, Any]]]
+) -> None:
     """核对清单与 ZIP 成员一一对应，并累计未压缩大小和声明行数。"""
 
-    expected_paths        = {"manifest.json"}
-    total_size            = infos["manifest.json"].file_size
-    declared_record_count = 0
-    entries               = cast(list[dict[str, Any]], manifest["files"])
-    for entry in entries:
-        path, _ = _entry_path_and_type(entry)
-        expected_paths.add(path)
-        info = infos.get(path)
-        if info is None:
-            raise BundleValidationError(f"Bundle is missing {path}")
-        if info.file_size > MAX_BUNDLE_MEMBER_BYTES:
+    declared = {"manifest.json", *(path for path, _, _ in files)}
+    if missing := declared - infos.keys():
+        raise BundleValidationError(f"Bundle is missing {min(missing)}")
+    if unexpected := infos.keys() - declared:
+        raise BundleValidationError(f"Unexpected archive member: {min(unexpected)}")
+    for path, _, _ in files:
+        if infos[path].file_size > MAX_BUNDLE_MEMBER_BYTES:
             raise BundleValidationError(f"{path} exceeds maximum file size")
-        total_size += info.file_size
-        expected_count = entry.get("count")
-        if expected_count is not None:
-            declared_record_count += cast(int, expected_count)
-
-    unexpected_paths = set(infos) - expected_paths
-    if unexpected_paths:
-        raise BundleValidationError(f"Unexpected archive member: {sorted(unexpected_paths)[0]}")
-    if total_size > MAX_BUNDLE_UNCOMPRESSED_BYTES:
+    if sum(infos[path].file_size for path in declared) > MAX_BUNDLE_UNCOMPRESSED_BYTES:
         raise BundleValidationError("Bundle exceeds maximum uncompressed size")
-    if declared_record_count > MAX_IMPORT_RECORDS:
+    if sum(entry.get("count") or 0 for _, _, entry in files) > MAX_IMPORT_RECORDS:
         raise BundleRecordLimitError("Bundle contains too many total records")
 
 
 def _parse_record_line(line: str, *, item_type: str, path: str, line_number: int) -> dict[str, Any]:
     """解析单行 NDJSON，并补齐允许省略的类型与格式版本。"""
 
-    raw_record: object = json.loads(line)
-    if not isinstance(raw_record, dict):
+    record = json.loads(line)
+    if not isinstance(record, dict):
         raise BundleValidationError(f"Record in {path}:{line_number} must be a JSON object")
-    record = cast(dict[str, Any], raw_record)
 
     record_type = record.get("_type")
     if record_type is None:
@@ -496,9 +361,8 @@ def _parse_record_line(line: str, *, item_type: str, path: str, line_number: int
         raise BundleValidationError(f"Unsupported schema in {path}:{line_number}")
 
     record["_bundle_line"] = line_number
-    if item_type == EVENT_COLLECTION_TYPE:
-        return deserialize_event_collection_record(record)
-    return deserialize_record(record)
+    fields = _business_fields(record, item_type, importing=True)
+    return fields if item_type == EVENT_COLLECTION_TYPE else {"type": item_type, **fields}
 
 
 def _read_record_member(
@@ -507,12 +371,12 @@ def _read_record_member(
     """读取一个 NDJSON 成员，保留合法行并收集可定位的逐行错误。"""
 
     path = info.filename
-    file_bytes = _read_member_bytes(zf, info, max_bytes=MAX_BUNDLE_MEMBER_BYTES, label=path)
+    file_bytes = _read_member_bytes(zf, info, max_bytes=MAX_BUNDLE_MEMBER_BYTES)
     warnings: list[str] = []
     expected_sha        = entry.get("sha256")
     if expected_sha is None:
         warnings.append(f"{path}: 缺少 sha256 校验和，跳过完整性检查")
-    elif cast(str, expected_sha).lower() != compute_sha256(file_bytes):
+    elif expected_sha.lower() != compute_sha256(file_bytes):
         raise BundleValidationError(f"Checksum mismatch for {path}")
 
     try:

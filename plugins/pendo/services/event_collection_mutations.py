@@ -13,7 +13,6 @@ from ..utils.time_utils import (
     TimezoneHelper,
     normalize_event_collection_datetimes_for_storage,
     normalize_item_datetimes_for_storage,
-    require_canonical_utc_storage,
     utc_now_iso,
 )
 from ..utils.validators import validate_item_data
@@ -95,7 +94,7 @@ def update_collection(
         children = {str(row["id"]): db._row_to_item(row) for row in child_rows}
         if expected_child_versions is not None:
             if children.keys() != expected_child_versions.keys() or any(
-                child is None or child.version != expected_child_versions[child_id]
+                child.version != expected_child_versions[child_id]
                 for child_id, child in children.items()
             ):
                 raise ItemVersionConflictException(collection_id)
@@ -108,8 +107,6 @@ def update_collection(
         if current["kind"] == "recurring":
             inherited += ("title", "notes")
         for child_id, child in children.items():
-            if child is None:
-                raise ItemNotFoundException(child_id)
             child_changes: dict[str, Any] = {
                 key: clean[key] for key in ("category", "timezone") if key in clean
             }
@@ -131,7 +128,6 @@ def update_collection(
                 {"type": "event", "timezone": normalized["timezone"], **child_changes},
                 user_timezone,
             )
-            require_canonical_utc_storage(normalized_child)
             child_changes              = {key: normalized_child[key] for key in child_changes}
             changed_children[child_id] = {
                 "old_values"    : {key: child_values.get(key) for key in child_changes},
@@ -195,10 +191,6 @@ def update_collection(
         db._log_operation_from_spec(
             cursor, log, default_item_id=collection_id, default_item_type="event"
         )
-    for child_id in changed_children:
-        db.cache_invalidate(child_id)
-    db.cache_invalidate(f"items|{owner_id}")
-    db.cache_invalidate(collection_id)
     return len(pending_children)
 
 
@@ -281,10 +273,6 @@ def restore_collection_edit(
             item_id           = collection_id,
             restored_item_ids = list(snapshots),
         )
-    for child_id in snapshots:
-        db.cache_invalidate(child_id)
-    db.cache_invalidate(collection_id)
-    db.cache_invalidate(f"items|{owner_id}")
     return {
         "status"        : "success",
         "item_id"       : collection_id,

@@ -1,6 +1,6 @@
 /** 列表与统计页面共享的用户时区自然日期范围和数据首尾边界查询。 */
 
-import { isoDate } from './format.js';
+import { isoDate, isValidDateInput, parseDate } from './format.js';
 import { todayInUserTimeZone } from './timezone.js';
 
 export const RANGE_PRESET_OPTIONS = [
@@ -13,41 +13,25 @@ export const RANGE_PRESET_OPTIONS = [
     { key: 'all', label: '全部' },
 ];
 
-/** 保留范围层的语义化名称，但不再增加一次无意义函数调用。 */
-export { todayInUserTimeZone as todayRangeKey };
-
+// 取前 10 位作日期键，不是有效日期时返回空串。
 function normalizeDateKey(value) {
-    if (typeof value !== 'string') return '';
-    const key = value.trim().slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return '';
-
-    const date = new Date(`${key}T00:00:00`);
-    return !Number.isNaN(date.getTime()) && isoDate(date) === key ? key : '';
+    const key = String(value ?? '').trim().slice(0, 10);
+    return isValidDateInput(key) ? key : '';
 }
 
 function resolveToday(today) {
-    const fallback = normalizeDateKey(todayInUserTimeZone());
-    if (!fallback) throw new RangeError('用户时区当天日期无效');
-    const key = normalizeDateKey(today) || fallback;
-    return { date: new Date(`${key}T00:00:00`), key };
+    const key = normalizeDateKey(today) || todayInUserTimeZone();
+    return { date: parseDate(key), key };
 }
 
 export function derivePresetRange(
     preset,
-    {
-        today = todayInUserTimeZone(),
-        customStart = '',
-        customEnd = '',
-        customFallback = 'month',
-        allStart = '',
-        allEnd = '',
-    } = {},
+    { today, customStart = '', customEnd = '', customFallback = 'month', allStart = '', allEnd = '' } = {},
 ) {
     const { date: base, key: todayKey } = resolveToday(today);
-    const normalizedPreset = String(preset || '').trim();
 
     // 自然周期始终覆盖完整区间，不在今天提前截断。
-    switch (normalizedPreset) {
+    switch (preset) {
         case 'week': {
             const monday = new Date(base);
             monday.setDate(base.getDate() - ((base.getDay() + 6) % 7));
@@ -99,25 +83,12 @@ export function derivePresetRange(
     }
 }
 
-/** 服务端按用户时区独立聚合全部记录的首尾日期。 */
-export async function fetchItemRangeBounds(
-    apiClient,
-    {
-        type,
-        currency,
-        filters = {},
-        fallbackEnd = todayInUserTimeZone(),
-        minimumEnd = '',
-    },
-) {
+/** 服务端按用户时区独立聚合全部记录的首尾日期；没有记录时首尾都取 fallbackEnd（默认今天）。 */
+export async function fetchItemRangeBounds(apiClient, { type, currency, filters = {}, fallbackEnd }) {
     const response = await apiClient.get('/items/date-bounds', { ...filters, type, ...(currency ? { currency } : {}) });
-    const fallback     = resolveToday(fallbackEnd).key;
-    const start        = normalizeDateKey(response?.data?.start) || fallback;
-    let end            = normalizeDateKey(response?.data?.end) || fallback;
-
-    // 防止损坏数据、空集合或最小展示日产生反向范围。
-    for (const lowerBound of [normalizeDateKey(minimumEnd), start]) {
-        if (lowerBound > end) end = lowerBound;
-    }
-    return { start, end };
+    const fallback = resolveToday(fallbackEnd).key;
+    return {
+        start: normalizeDateKey(response.data.start) || fallback,
+        end: normalizeDateKey(response.data.end) || fallback,
+    };
 }

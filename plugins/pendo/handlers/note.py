@@ -129,20 +129,18 @@ class NoteHandler(DbOpsMixin):
         parts = args.split(maxsplit=1)
         if not parts or not parts[0]:
             # 无参数查询表示请求概览，不应按语法错误处理。
-            return await self.list_notes(user_id, "", context)
+            return await self.list_notes(user_id, "")
 
         command = parts[0].casefold()
         rest    = parts[1] if len(parts) > 1 else ""
 
         if command == "add":
-            return await self.create_note(user_id, rest, context, group_id)
+            return await self.create_note(user_id, rest, group_id)
 
         if command in {"tag", "untag"}:
             return await self._change_tags(user_id, rest, remove=command == "untag")
 
-        handlers: dict[
-            str, Callable[[str, str, PluginContextProtocol], Awaitable[CommandMessage]]
-        ] = {
+        handlers: dict[str, Callable[[str, str], Awaitable[CommandMessage]]] = {
             "list"  : self.list_notes,
             "view"  : self.view_note,
             "edit"  : self.edit_note,
@@ -151,7 +149,7 @@ class NoteHandler(DbOpsMixin):
             "delete": self.delete_note,
         }
         if handler := handlers.get(command):
-            return await handler(user_id, rest, context)
+            return await handler(user_id, rest)
         return {
             "status": "error",
             "message": (
@@ -174,7 +172,6 @@ class NoteHandler(DbOpsMixin):
         self,
         user_id: str,
         content: str,
-        context: PluginContextProtocol,
         group_id: int | str | None = None,
     ) -> CommandMessage:
         """创建笔记（支持cat:xxx和#tag语法）"""
@@ -189,21 +186,14 @@ class NoteHandler(DbOpsMixin):
             parsed["category"] = await run_sync(resolve_default_category, self.db, user_id)
 
         try:
-            references, related_items = await self._resolve_note_references(
-                user_id, parsed["reference_ids"]
-            )
-        except ValueError as exc:
-            return {"status": "error", "message": f"❌ {exc}"}
-
-        try:
+            references = await self._resolve_note_references(user_id, parsed["reference_ids"])
             normalized = normalize_note_fields(
                 {
-                    "title"        : parsed["title"],
-                    "content"      : parsed["content"],
-                    "category"     : parsed["category"],
-                    "tags"         : parsed["tags"],
-                    "references"   : references,
-                    "related_items": related_items,
+                    "title"     : parsed["title"],
+                    "content"   : parsed["content"],
+                    "category"  : parsed["category"],
+                    "tags"      : parsed["tags"],
+                    "references": references,
                 },
                 partial=False,
             )
@@ -249,8 +239,6 @@ class NoteHandler(DbOpsMixin):
         merged: list[dict[str, Any]] = []
         seen  : set[str]             = set()
         for ref in [*(existing_refs or []), *new_refs]:
-            if not isinstance(ref, dict):
-                continue
             ref_id = str(ref.get("id") or "").strip()
             if not ref_id or ref_id in seen:
                 continue
@@ -258,13 +246,9 @@ class NoteHandler(DbOpsMixin):
             merged.append(ref)
         return merged
 
-    @staticmethod
-    def _related_from_references(refs: list[dict[str, Any]]) -> list[str]:
-        return NoteHandler._dedupe_reference_ids([str(ref.get("id") or "") for ref in refs])
-
     async def _resolve_note_references(
         self, user_id: str, ref_ids: list[str], source_note_id: str | None = None
-    ) -> tuple[list[dict[str, Any]], list[str]]:
+    ) -> list[dict[str, Any]]:
         references: list[dict[str, Any]] = []
         seen      : set[str]             = set()
         for raw_id in ref_ids:
@@ -288,7 +272,7 @@ class NoteHandler(DbOpsMixin):
                     "title": target.title or "无标题",
                 }
             )
-        return references, self._related_from_references(references)
+        return references
 
     def _parse_note_text(self, text: str) -> ParsedNoteText:
         """解析笔记文本（纯规则解析）
@@ -330,7 +314,7 @@ class NoteHandler(DbOpsMixin):
     @staticmethod
     def _derive_title(content_text: str) -> str:
         """由正文得到标题：单行且不超过标题上限时就是正文，多行或超长时取首个非空行的开头。"""
-        text = (content_text or "").strip()
+        text = content_text.strip()
         if len(text) <= _MAX_DERIVED_TITLE_SOURCE and "\n" not in text:
             return text
         first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
@@ -351,7 +335,7 @@ class NoteHandler(DbOpsMixin):
     @classmethod
     def _split_explicit_title(cls, text: str) -> tuple[str | None, str]:
         """拆出 title: 前缀，正文可以接在同一行，也可以另起一行。"""
-        content_text = (text or "").strip()
+        content_text = text.strip()
         if not content_text.casefold().startswith("title:"):
             return None, content_text
 
@@ -402,7 +386,7 @@ class NoteHandler(DbOpsMixin):
     @staticmethod
     def _extract_inline_title_token(text: str) -> tuple[str | None, str]:
         """从文本任意位置提取 title: token（如：xxx title:测试）。"""
-        content_text = (text or "").strip()
+        content_text = text.strip()
         if not content_text:
             return None, content_text
         if _EMPTY_INLINE_TITLE_RE.search(content_text):
@@ -439,7 +423,7 @@ class NoteHandler(DbOpsMixin):
     @classmethod
     def _extract_note_metadata(cls, text: str) -> NoteMetadata:
         """分类和标签仅取自尾部；ref: 可位于正文中，Markdown 标题保持原样。"""
-        lines = (text or "").rstrip().splitlines()
+        lines = text.rstrip().splitlines()
         if not lines:
             return {"text": "", "category": None, "tags": [], "reference_ids": []}
 
@@ -488,7 +472,7 @@ class NoteHandler(DbOpsMixin):
     def _normalize_metadata_token_value(
         raw_value: str, *, quote_error: str = "元数据参数中的引号未闭合"
     ) -> str:
-        value       = (raw_value or "").strip()
+        value       = raw_value.strip()
         quote_pairs = {'"': '"', "'": "'", "“": "”"}
         if value and value[0] in quote_pairs:
             if not value.endswith(quote_pairs[value[0]]):
@@ -501,7 +485,7 @@ class NoteHandler(DbOpsMixin):
         result: list[str] = []
         seen  : set[str]  = set()
         for value in values:
-            ref_id = str(value or "").strip()
+            ref_id = value.strip()
             if ref_id and ref_id not in seen:
                 seen.add(ref_id)
                 result.append(ref_id)
@@ -683,9 +667,7 @@ class NoteHandler(DbOpsMixin):
             lines.append(f"... (使用 'all' 显示全部或 'page:{filters.page + 1}' 查看下一页)")
         return "\n".join(lines).rstrip()
 
-    async def list_notes(
-        self, user_id: str, filter_str: str, context: PluginContextProtocol
-    ) -> CommandMessage:
+    async def list_notes(self, user_id: str, filter_str: str) -> CommandMessage:
         """列出笔记
 
         格式：
@@ -725,25 +707,23 @@ class NoteHandler(DbOpsMixin):
         message += f"{rows}\n\n💡 用 /pendo note view <id> 查看详情"
         return {"status": "success", "message": message}
 
-    async def view_note(
-        self, user_id: str, note_id: str, context: PluginContextProtocol
-    ) -> CommandMessage:
+    async def view_note(self, user_id: str, note_id: str) -> CommandMessage:
         """查看笔记详情"""
         if not note_id:
             return {"status": "error", "message": "❌ 请指定ID"}
 
         note_id = note_id.strip()
-        if error := self._single_token_error(
-            note_id, "❌ 笔记详情只接受一个ID\n例如: /pendo note view abc12345"
-        ):
-            return error
-
-        note = await self._typed_item(note_id, user_id, NoteItem)
+        note    = await self._typed_item(
+            note_id,
+            user_id,
+            NoteItem,
+            one_id_message="❌ 笔记详情只接受一个ID\n例如: /pendo note view abc12345",
+        )
         if isinstance(note, dict):
             return note
 
         current = await get_user_local_wall_time(user_id, self.db)
-        last_viewed = normalize_note_fields({"last_viewed": current.isoformat()}, partial=True)
+        last_viewed = {"last_viewed": current.isoformat(timespec="seconds")}
         # 查看时间只是附带记录：恰好与另一处修改撞上版本时放弃这次记录，照常展示笔记。
         await run_sync(
             self.db.update_item,
@@ -772,8 +752,6 @@ class NoteHandler(DbOpsMixin):
         if note.references:
             message += "\n\n---\n\n🔗 关联条目\n"
             for ref in note.references[:10]:
-                if not isinstance(ref, dict):
-                    continue
                 ref_id    = ref.get("id", "")
                 ref_type  = self._type_label(str(ref.get("type") or ""))
                 ref_title = ref.get("title") or "无标题"
@@ -811,12 +789,10 @@ class NoteHandler(DbOpsMixin):
         if explicit_fields["tags"]:
             updates["tags"] = parsed["tags"]
         if explicit_fields["references"]:
-            new_refs, _ = await self._resolve_note_references(
+            new_refs = await self._resolve_note_references(
                 user_id, parsed["reference_ids"], source_note_id=note_id
             )
-            merged_refs              = self._merge_references(note.references, new_refs)
-            updates["references"]    = merged_refs
-            updates["related_items"] = self._related_from_references(merged_refs)
+            updates["references"] = self._merge_references(note.references, new_refs)
 
         if set(updates) == {"type"}:
             return None
@@ -826,9 +802,7 @@ class NoteHandler(DbOpsMixin):
         )
         return normalized if changed else None
 
-    async def edit_note(
-        self, user_id: str, args: str, context: PluginContextProtocol
-    ) -> CommandMessage:
+    async def edit_note(self, user_id: str, args: str) -> CommandMessage:
         """编辑笔记
 
         格式：/pendo note edit <id> <新内容> [cat:xxx] [#tag]
@@ -869,9 +843,7 @@ class NoteHandler(DbOpsMixin):
             "message": f"✅ 已更新笔记\n\n📝 {display_title}\n\n💡 /pendo note view {note.display_id} 查看详情 | /pendo undo 撤销编辑",
         }
 
-    async def append_note(
-        self, user_id: str, args: str, context: PluginContextProtocol
-    ) -> CommandMessage:
+    async def append_note(self, user_id: str, args: str) -> CommandMessage:
         """追加内容到已有笔记。"""
         parts = args.split(maxsplit=1)
         if len(parts) < 2:
@@ -906,7 +878,7 @@ class NoteHandler(DbOpsMixin):
     def _extract_tag_args(text: str) -> list[str]:
         tags = extract_tags(text)
         if not tags:
-            tags = [part.lstrip("#") for part in (text or "").split() if part.strip()]
+            tags = [part.lstrip("#") for part in text.split() if part.strip()]
         clean: list[str] = []
         seen : set[str]  = set()
         for tag in tags:
@@ -947,24 +919,19 @@ class NoteHandler(DbOpsMixin):
             unchanged = "ℹ️ 这些标签已存在，笔记未改变"
         if next_tags == current:
             return {"status": "info", "message": unchanged}
-        try:
-            updates = normalize_note_fields(
-                {"tags": next_tags, "type": ItemType.NOTE.value}, partial=True
-            )
-        except ValueError as exc:
-            return {"status": "error", "message": f"❌ {exc}"}
-        saved_tags = cast(list[str], updates["tags"])
         await self._db_update_with_log(
-            note_id, updates, user_id, action="edit_note", expected_version=note.version
+            note_id,
+            {"tags": next_tags, "type": ItemType.NOTE.value},
+            user_id,
+            action           = "edit_note",
+            expected_version = note.version,
         )
         return {
             "status" : "success",
-            "message": f"✅ 已更新标签: {ItemFormatter.format_tags(saved_tags) or '无'}",
+            "message": f"✅ 已更新标签: {ItemFormatter.format_tags(next_tags) or '无'}",
         }
 
-    async def link_note(
-        self, user_id: str, args: str, context: PluginContextProtocol
-    ) -> CommandMessage:
+    async def link_note(self, user_id: str, args: str) -> CommandMessage:
         parts = args.split(maxsplit=1)
         if len(parts) < 2:
             return {"status": "error", "message": "❌ 用法: /pendo note link <id> <关联条目ID>"}
@@ -981,23 +948,17 @@ class NoteHandler(DbOpsMixin):
             return note
         try:
             # 身份判断使用取到笔记后的完整 ID：用户可能输入短 ID。
-            new_refs, _ = await self._resolve_note_references(
+            new_refs = await self._resolve_note_references(
                 user_id, [target_id], source_note_id=str(note.id)
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
-        existing_refs = self._merge_references(note.references, [])
-        merged_refs   = self._merge_references(existing_refs, new_refs)
-        if merged_refs == existing_refs:
+        merged_refs = self._merge_references(note.references, new_refs)
+        if merged_refs == note.references:
             return {"status": "info", "message": "ℹ️ 该关联已存在，笔记未改变"}
         try:
             updates = normalize_note_fields(
-                {
-                    "references"   : merged_refs,
-                    "related_items": self._related_from_references(merged_refs),
-                    "type"         : ItemType.NOTE.value,
-                },
-                partial=True,
+                {"references": merged_refs, "type": ItemType.NOTE.value}, partial=True
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
@@ -1013,9 +974,7 @@ class NoteHandler(DbOpsMixin):
             ),
         }
 
-    async def delete_note(
-        self, user_id: str, args: str, context: PluginContextProtocol
-    ) -> CommandMessage:
+    async def delete_note(self, user_id: str, args: str) -> CommandMessage:
         """删除笔记
 
         格式：

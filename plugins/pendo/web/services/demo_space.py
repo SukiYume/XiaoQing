@@ -27,6 +27,7 @@ _DATETIME_FIELDS     : Final = (
     "start_time",
     "end_time",
     "deadline_at",
+    "entry_time",
     "completed_at",
     "cancelled_at",
     "last_viewed",
@@ -49,7 +50,7 @@ def _iso(dt: datetime) -> str:
 def _is_demo_owner(owner_id: str) -> bool:
     """判断所有者是否属于演示空间保留命名域。"""
 
-    return str(owner_id or "").startswith(_DEMO_PREFIX)
+    return owner_id.startswith(_DEMO_PREFIX)
 
 
 def _coerce_expiry(value: object) -> datetime | None:
@@ -87,17 +88,6 @@ def _is_expired(expires_at: datetime | None, now: datetime) -> bool:
     return expires_at is None or _is_not_after(expires_at, now)
 
 
-def _demo_settings(expires_at: datetime) -> dict[str, Any]:
-    """构造最小且关闭主动通知能力的演示用户设置。"""
-
-    return {
-        "reminder_enabled"      : False,
-        "daily_briefing_enabled": False,
-        "demo_mode"             : True,
-        "demo_expires_at"       : _iso(expires_at),
-    }
-
-
 def purge_demo_owner(db: Database, owner_id: str) -> None:
     """只对演示命名域执行硬删除，并清空该所有者的全部持久数据。"""
 
@@ -127,13 +117,12 @@ def purge_demo_owner(db: Database, owner_id: str) -> None:
         cursor.execute("DELETE FROM web_session_registry WHERE owner_id = ?", (owner_id,))
         cursor.execute("DELETE FROM widget_token_registry WHERE owner_id = ?", (owner_id,))
         cursor.execute("DELETE FROM calendar_subscriptions WHERE owner_id = ?", (owner_id,))
-    db.cache_clear()
 
 
-def purge_expired_demo_users(db: Database, now: datetime | None = None) -> int:
+def purge_expired_demo_users(db: Database) -> int:
     """回收过期或设置损坏的演示用户，避免其永久占用容量。"""
 
-    now    = now or datetime.now()
+    now    = datetime.now()
     conn   = db.get_connection()
     cursor = conn.cursor()
     cursor.execute(
@@ -154,13 +143,13 @@ def purge_expired_demo_users(db: Database, now: datetime | None = None) -> int:
     return len(expired_user_ids)
 
 
-def ensure_demo_access(db: Database, owner_id: str, now: datetime | None = None) -> None:
+def ensure_demo_access(db: Database, owner_id: str) -> None:
     """确认演示所有者仍有效；失效会话立即回收其数据并拒绝访问。"""
 
     if not _is_demo_owner(owner_id):
         return
 
-    now    = now or datetime.now()
+    now    = datetime.now()
     custom = db.get_user_settings(owner_id)["settings_json"]
     if custom.get("demo_mode") is not True:
         purge_demo_owner(db, owner_id)
@@ -182,15 +171,6 @@ def _shift_datetime_text(value: str, days: int) -> str:
     """把模板里的 ISO 时间平移到当前演示窗口。"""
 
     return (datetime.fromisoformat(value) + timedelta(days=days)).isoformat()
-
-
-def _load_demo_template_records() -> list[dict[str, Any]]:
-    """读取内置演示包的全部条目。"""
-
-    _parsed, records, errors = inspect_bundle_bytes(_DEMO_TEMPLATE_PATH.read_bytes())
-    if errors:
-        raise RuntimeError(f"Invalid demo template bundle with {len(errors)} errors")
-    return records
 
 
 def _transform_demo_record(
@@ -220,7 +200,9 @@ def _transform_demo_record(
 def _seed_demo_items(db: Database, owner_id: str, now: datetime) -> None:
     """为一个新演示所有者批量写入经平移和隔离后的模板条目。"""
 
-    records    = _load_demo_template_records()
+    _parsed, records, errors = inspect_bundle_bytes(_DEMO_TEMPLATE_PATH.read_bytes())
+    if errors:
+        raise RuntimeError(f"Invalid demo template bundle with {len(errors)} errors")
     delta_days = (now.date() - _DEMO_TEMPLATE_ANCHOR).days
     id_map     = {record["id"]: new_internal_id() for record in records}
     items      = [_transform_demo_record(record, id_map, delta_days) for record in records]
@@ -242,14 +224,12 @@ def _recent_demo_requests(client_key: str, now: datetime) -> tuple[str, deque[da
     return normalized_key, _DEMO_REQUESTS.get(normalized_key, deque())
 
 
-def create_demo_session(
-    db: Database, now: datetime | None = None, *, client_key: str = "unknown"
-) -> dict[str, Any]:
-    """在容量和单客户端速率限制内创建隔离、带样例数据的演示空间。"""
+def create_demo_session(db: Database, *, client_key: str = "unknown") -> str:
+    """在容量和单客户端速率限制内创建隔离、带样例数据的演示空间，返回它的所有者编号。"""
 
-    now = now or datetime.now()
+    now = datetime.now()
     with _DEMO_CREATE_LOCK:
-        purge_expired_demo_users(db, now=now)
+        purge_expired_demo_users(db)
         normalized_client, request_times = _recent_demo_requests(client_key, now)
         if len(request_times) >= PendoConfig.WEB_DEMO_REQUESTS_PER_HOUR:
             raise DemoCapacityError("Demo creation rate limit exceeded; please try again later")
@@ -267,7 +247,12 @@ def create_demo_session(
             {
                 "timezone"        : PendoConfig.DEFAULT_TIMEZONE,
                 "default_category": PendoConfig.DEFAULT_CATEGORY,
-                "settings_json"   : _demo_settings(expires_at),
+                "settings_json"   : {
+                    "reminder_enabled"      : False,
+                    "daily_briefing_enabled": False,
+                    "demo_mode"             : True,
+                    "demo_expires_at"       : _iso(expires_at),
+                },
             },
         )
         try:
@@ -278,4 +263,4 @@ def create_demo_session(
         request_times.append(now)
         _DEMO_REQUESTS[normalized_client] = request_times
 
-    return {"owner_id": owner_id, "expires_at": _iso(expires_at), "demo": True}
+    return owner_id

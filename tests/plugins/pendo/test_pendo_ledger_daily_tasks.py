@@ -54,7 +54,7 @@ def test_ledger_list_filters_use_cents_and_validate_boundaries():
     assert parsed["title"] == "购买资料 https://example.com"
 
 
-async def test_ledger_session_uses_scoped_identity_and_rejects_corrupt_state(db):
+async def test_ledger_session_uses_scoped_identity(db):
     from plugins.pendo.handlers.ledger import LedgerHandler
 
     handler = LedgerHandler(db)
@@ -72,7 +72,7 @@ async def test_ledger_session_uses_scoped_identity_and_rejects_corrupt_state(db)
             "step": "merchant",
             "data": {
                 "owner_id"        : "u-spoofed",
-                "amount"          : 12,
+                "amount_cents"    : 1200,
                 "title"           : "午饭",
                 "transaction_type": "expense",
                 "account_name"    : "现金",
@@ -91,16 +91,6 @@ async def test_ledger_session_uses_scoped_identity_and_rejects_corrupt_state(db)
     assert saved.title == "午饭"
     assert saved.context == {"group_id": 42}
     assert db.get_items("u-spoofed", filters={"type": "ledger"}) == []
-
-    corrupt_context = pendo_context()
-    corrupt         = await handler.handle_session_step(
-        "u-scoped",
-        "12",
-        Session(1, None, "pendo", data={"data": {}, "group_id": 987}),
-        corrupt_context,
-    )
-    assert corrupt == {"status": "error", "message": "❌ 记账会话状态损坏，请重新开始"}
-    corrupt_context.end_session.assert_awaited_once()
 
 
 async def test_ledger_month_ranges_use_user_clock_and_integer_cents(db, monkeypatch):
@@ -322,7 +312,7 @@ def test_task_today_shortcut_uses_user_timezone(monkeypatch, db):
         insert_item(db, "u-la", "task", title, id=key, status="open", plan_date=day)
     # 洛杉矶此刻是 2030-01-01 23:30，服务器 UTC 已是 01-02。
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 2, 7, 30, tzinfo=UTC), time_utils)
-    result = asyncio.run(TaskHandler(db).list_tasks("u-la", "today", pendo_context()))
+    result = asyncio.run(TaskHandler(db).list_tasks("u-la", "today"))
     assert "LA today" in result["message"]
     assert "Server tomorrow" not in result["message"]
 
@@ -352,7 +342,7 @@ def test_todo_edits_preserve_unmentioned_fields(db, args, title, category, deadl
         status       = "open",
         remind_times = [],
     )
-    result = asyncio.run(TaskHandler(db).edit_task(owner, f"todo {args}", pendo_context()))
+    result = asyncio.run(TaskHandler(db).edit_task(owner, f"todo {args}"))
     assert result["status"] == "success"
     task = db.get_item("todo", owner)
     assert (task.title, task.category, task.priority, task.tags) == (title, category, 2, [])

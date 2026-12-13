@@ -63,12 +63,12 @@ flowchart TD
 2. `PendoConfig.configure()` 检查设置，写错时插件加载失败。
 3. `PendoRuntimeService.open_database()` 打开 `context.data_dir/pendo.db`。
 4. `Database` 设置连接，并创建缺少的表、索引和触发器。
-5. `PendoRuntimeService` 登记这个数据库，供当前插件使用。程序中只发布这一个共用的数据库实例（singleton）。
+5. `PendoRuntimeService` 登记这个数据库，供当前插件使用。程序中只发布这一个共用的数据库实例（singleton），已有实例时登记失败。
 6. `web_enabled` 为 `true` 时，启动 Web 线程。
 
 初始化失败时，插件关闭已经打开的数据库。
 
-`context.state["pendo_runtime"]` 保存当前的生命周期服务和业务服务，供命令和回调使用。模块中的 `_runtime_service` 实际管理这些资源。
+模块中的 `_runtime_service` 管理数据库和 Web 服务。`context.state["pendo_services"]` 保存当前插件上下文的业务服务，供命令和回调使用。
 
 ### 配置生效
 
@@ -79,11 +79,10 @@ Pendo 启动时从 Core 的快照读取设置。修改部署配置中的 Web 开
 `main.shutdown()` 按下面的顺序关闭资源：
 
 1. 停止 Web 线程。如果没有停止成功，就保留其余资源，等待下次清理，避免仍在运行的 Web 服务使用已经关闭的数据库。
-2. 取消发布共用的数据库实例。
-3. 关闭这个数据库登记过的所有 SQLite 连接。
-4. 清空当前插件的 Context 状态，释放包括提醒服务在内的业务服务。
+2. 取消发布共用的数据库实例，并关闭这个数据库登记过的所有 SQLite 连接。
+3. 清除当前插件 Context 中的业务服务，释放包括提醒服务在内的实例。
 
-Web 停止后，其余步骤中某一步出错时，会记录错误，再继续清理其他资源。
+Web 停止后，关闭数据库出错时会记录错误，再继续清除业务服务。
 
 
 ## 命令路由
@@ -154,7 +153,7 @@ sequenceDiagram
 
 ## SQLite 存储
 
-`Database` 集中管理业务数据、搜索、缓存和事务。它组合了 `WebAuthRepositoryMixin` 和 `ReminderRepositoryMixin`，前者保存登录信息，后者保存提醒和领取状态。
+`Database` 集中管理业务数据、搜索和事务。它组合了 `WebAuthRepositoryMixin` 和 `ReminderRepositoryMixin`，前者保存登录信息，后者保存提醒和领取状态。
 
 ### 连接与事务
 
@@ -165,10 +164,6 @@ sequenceDiagram
 - `Database` 登记打开过的连接。关闭插件时，`PendoRuntimeService` 会逐个关闭这些连接。
 - 写入使用显式事务和数据库锁，避免只完成一部分修改。
 - 条目和用户设置都有 `version` 字段。保存时检查版本，可以发现其他人已经修改了数据，这称为乐观并发控制。
-
-查询缓存在内存中最多保留 30 秒，最多保存 1024 项，空间不足时先清除最久没有使用的内容（LRU）。相关数据写入后，会清除受影响的缓存。
-
-读取数据库需要时间，数据可能在这期间变化。因此，读取开始时会记录缓存版本号，也就是缓存代数。查询完成后，只有版本没有变化，才把结果放入缓存。这样不会把写入前读到的旧数据重新放回缓存。批量查询集合时直接返回结果，不会再单独填充一次缓存。
 
 ### Schema
 
@@ -299,7 +294,7 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 
 首次提醒通过 Core 的 `targeted` 模式私聊发送给所有者。同一轮领取的 `ReminderService._material` 素材交给该用户的主动素材账本。账本还可以通过只读服务 `pendo.day_summary`，查询当天的日程数、未完成的待办、`busy_now` 和 `next_event_in_minutes`。
 
-`commands/scheduled.py` 也负责顺延待办和清理数据。清理日志与 Demo 数据时使用 `silent`，不发送消息。`pendo_prune_operation_logs` 每天调用 `scheduled_prune_operation_logs`，清理过期的操作日志和撤销记录。
+`commands/scheduled.py` 也负责顺延待办和清理数据。清理日志与 Demo 数据时使用 `silent`，不发送消息。`pendo_prune_operation_logs` 每天调用 `scheduled_prune_operation_logs`，清理过期的操作日志、撤销记录、已确认提醒历史和未收到回执的导出副本。
 
 
 ## Web 服务边界
@@ -407,7 +402,7 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 - Core 根据插件 Manifest 安排 Pendo 命令的执行方式。
 - 同一用户在同一聊天中的会话消息，由 Core Session 按顺序处理。
 - SQLite 写入事务保护不同线程同时修改的数据。
-- 设置、缓存和连接登记分别使用自己的锁。
+- 设置和连接登记分别使用自己的锁。
 - Web 服务使用模块级可重入锁，同一线程可以多次获取，但其他线程必须等待。它保护服务的启动和停止状态。
 - 提醒领取、outbox 和数据库约束一起避免重复处理定时任务。
 - `PendoRuntimeService` 统一管理数据库和 Web 服务，避免重复启动或重复释放。

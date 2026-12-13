@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Callable
 from datetime import datetime, timedelta
 from math import ceil
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
@@ -18,7 +17,7 @@ from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.public_errors import log_public_error
 from core.shared.log import LogEvent
 
-from ..config import MOOD_BASE_SCORES, MOOD_EMOJIS, MOOD_WORDS
+from ..config import MOOD_BASE_SCORES, MOOD_EMOJIS, MOOD_WORDS, PendoConfig
 from ..utils.time_utils import (
     CN_WEEKDAYS,
     TimezoneHelper,
@@ -27,7 +26,7 @@ from ..utils.time_utils import (
     parse_remind_times,
 )
 from ..utils.validators import normalize_reminder_rules
-from .rule_parser import parse_by_rules
+from .rule_parser import NEGATED_REMINDER_RE, parse_by_rules
 
 if TYPE_CHECKING:
     from .db import Database
@@ -105,8 +104,6 @@ class RateLimiter:
             max_calls: 时间窗口内最大调用次数
             time_window: 时间窗口（秒）
         """
-        if max_calls <= 0 or time_window <= 0:
-            raise ValueError("rate limit max_calls and time_window must be positive")
         self.max_calls                            = max_calls
         self.time_window                          = time_window
         self.call_history: dict[str, list[float]] = {}
@@ -223,21 +220,10 @@ class AIParser:
 - 只返回 JSON，不要解释。"""
 
     def __init__(
-        self,
-        context: PluginContextProtocol | None = None,
-        db: Database | None                   = None,
-        *,
-        now_factory: Callable[[Any], datetime] | None = None,
+        self, context: PluginContextProtocol | None = None, db: Database | None = None
     ) -> None:
-        self.context      = context
-        self.db           = db
-        self._now_factory = now_factory
-
-    def _now(self, tz: Any = None) -> datetime:
-        """使用可注入时钟，使日期相关解析可稳定测试。"""
-        if self._now_factory is not None:
-            return self._now_factory(tz)
-        return datetime.now(tz)
+        self.context = context
+        self.db      = db
 
     def has_sensitive_data_consent(self, user_id: str) -> bool:
         """返回用户是否明确允许把日记内容交给外部 AI 分析。"""
@@ -276,7 +262,7 @@ class AIParser:
     ) -> dict[str, Any]:
         """规则解析兜底并统一整理返回结果。"""
         zone   = TimezoneHelper.get_user_timezone(user_id, self.db)
-        parsed = {**parse_by_rules(source_text, self._now(zone)), "parse_source": "rule"}
+        parsed = {**parse_by_rules(source_text, datetime.now(zone)), "parse_source": "rule"}
         return self.build_event_result(parsed, source_text, user_id, partial=partial)
 
     async def parse_event_with_ai(
@@ -317,10 +303,7 @@ class AIParser:
             ]
 
             response = await self._call_llm(messages)
-            if not response:
-                return self._fallback_event_result(source_text, user_id, partial=partial)
-
-            parsed = first_json_object(response)
+            parsed   = first_json_object(response) if response else None
             if parsed is None:
                 return self._fallback_event_result(source_text, user_id, partial=partial)
 
@@ -363,10 +346,7 @@ class AIParser:
                 {"role": "user", "content": prompt},
             ]
             response = await self._call_llm(messages)
-            if not response:
-                return analyze_diary_mood_rule(text)
-
-            parsed = first_json_object(response)
+            parsed   = first_json_object(response) if response else None
             if parsed is None:
                 return analyze_diary_mood_rule(text)
 
@@ -374,18 +354,11 @@ class AIParser:
             if mood not in MOOD_EMOJIS:
                 return analyze_diary_mood_rule(text)
 
-            raw_score = parsed.get("mood_score")
-            if raw_score is None:
+            try:
+                score = min(10, max(1, int(parsed["mood_score"])))
+            except (KeyError, TypeError, ValueError):
                 score = None
-            else:
-                try:
-                    score = int(raw_score)
-                except (TypeError, ValueError):
-                    score = None
-
-            if score is None:
-                return mood, None
-            return mood, min(10, max(1, score))
+            return mood, score
         except Exception as exc:
             log_public_error(self.context, exc, component="pendo.ai_parser.diary_mood")
             return analyze_diary_mood_rule(text)
@@ -418,7 +391,23 @@ class AIParser:
             if milestones and not result.get("start_time"):
                 result["start_time"] = milestones[0]["time"]
             milestones = []
-        self._apply_event_milestones(result, milestones, offsets, user_id)
+        if len(milestones) >= 2:
+            result["milestones"] = milestones
+            result["start_time"] = milestones[0]["time"]
+            result["end_time"]   = milestones[-1]["time"]
+            if offsets:
+                result["remind_times"] = sorted(
+                    {
+                        remind_time
+                        for milestone in milestones
+                        for remind_time in self.build_remind_times_from_offsets(
+                            milestone["time"], offsets, user_id=user_id
+                        )
+                    }
+                )
+        elif len(milestones) == 1 and not result.get("start_time"):
+            # 只给出一个节点时，当作单次日程的开始时间。
+            result["start_time"] = milestones[0]["time"]
         self._apply_event_reminders(result, parsed, offsets, user_id)
         if partial and parsed.get("add_nodes"):
             # 保留整个追加请求，由编辑入口一次校验；无效节点使整次追加失败。
@@ -435,26 +424,21 @@ class AIParser:
             "owner_id"    : user_id,
             "parse_source": parsed.get("parse_source", "ai"),
         }
+        # 没有分类（或只有“未分类”占位）时不填，创建日程时再用用户设置的默认分类。
+        category = str(parsed.get("category") or "").strip()
+        if category and category != PendoConfig.DEFAULT_CATEGORY:
+            result["category"] = category
         if partial:
             title = str(parsed.get("title") or "").strip()
             if title:
                 result["title"] = title
 
-            category = str(parsed.get("category") or "").strip()
-            if category and category != "未分类":
-                result["category"] = category
-
             content = parsed.get("content")
             if content not in (None, "", source_text):
                 result["content"] = str(content)
         else:
-            result.update(
-                {
-                    "title"   : parsed.get("title", source_text[:50]) or source_text[:50],
-                    "content" : source_text,
-                    "category": parsed.get("category") or "未分类",
-                }
-            )
+            result["title"]   = parsed.get("title", source_text[:50]) or source_text[:50]
+            result["content"] = source_text
         return result
 
     @staticmethod
@@ -502,7 +486,7 @@ class AIParser:
         offsets: list[str] = []
         for match in re.finditer(pattern, text):
             prefix = text[max(0, match.start() - 8) : match.start()]
-            if re.search(r"(?:不|别|取消|无需|不用|不要)\s*$", prefix):
+            if NEGATED_REMINDER_RE.search(prefix):
                 continue
             offsets.extend(re.split(r"和|以及|、|，|,", match.group(1)))
         return offsets
@@ -531,25 +515,6 @@ class AIParser:
             milestones.append(milestone)
         return milestones
 
-    def _apply_event_milestones(
-        self,
-        result: dict[str, Any],
-        milestones: list[dict[str, str]],
-        offsets: list[str],
-        user_id: str,
-    ) -> None:
-        """把多节点写入结果；只给出一个节点时当作单次日程的开始时间。"""
-        if len(milestones) >= 2:
-            result["milestones"] = milestones
-            result["start_time"] = milestones[0]["time"]
-            result["end_time"]   = milestones[-1]["time"]
-            if offsets:
-                result["remind_times"] = self.build_remind_times_for_milestones(
-                    milestones, offsets, user_id=user_id
-                )
-        elif len(milestones) == 1 and not result.get("start_time"):
-            result["start_time"] = milestones[0]["time"]
-
     def _apply_event_reminders(
         self, result: dict[str, Any], parsed: dict[str, Any], offsets: list[str], user_id: str
     ) -> None:
@@ -577,8 +542,8 @@ class AIParser:
         if not start_time or not offsets:
             return []
 
-        start_dt = parse_and_localize(start_time, user_id, self.db)
-        now = now_in_timezone(user_id, self.db) if user_id else self._now(start_dt.tzinfo)
+        start_dt               = parse_and_localize(start_time, user_id, self.db)
+        now                    = now_in_timezone(user_id, self.db)
         remind_times: set[str] = set()
 
         for offset in offsets:
@@ -592,9 +557,6 @@ class AIParser:
 
     def build_reminder_rules_from_offsets(self, offsets: list[str]) -> list[dict[str, int]]:
         """把自然语言偏移量转成去重后的语义提醒规则。"""
-        if not offsets:
-            return []
-
         rules: list[dict[str, int]] = []
         for offset in offsets:
             delta = self._parse_offset(offset)
@@ -604,19 +566,6 @@ class AIParser:
             rules.append({"offset_seconds": 0})
         return normalize_reminder_rules(rules)
 
-    def build_remind_times_for_milestones(
-        self, milestones: list[dict[str, Any]], offsets: list[str], user_id: str | None = None
-    ) -> list[str]:
-        """为多个里程碑的每个时间节点应用提醒偏移，返回去重后的平铺列表"""
-        all_times: set[str] = set()
-        for milestone in milestones:
-            t = milestone.get("time")
-            if not t:
-                continue
-            times = self.build_remind_times_from_offsets(str(t), offsets, user_id=user_id)
-            all_times.update(times)
-        return sorted(all_times)
-
     def build_reminder_rules_from_description(self, description: str) -> list[dict[str, int]]:
         """从自然语言提醒描述中提取语义规则。"""
         # 显式分隔符区分多次提醒，连续单位累加为同一次复合时长。
@@ -624,13 +573,13 @@ class AIParser:
         offsets = [part for part in offsets if OFFSET_TOKEN_RE.search(part)]
         if offsets:
             return self.build_reminder_rules_from_offsets(offsets)
-        if any(token in str(description) for token in ("准时", "开始时", "到点")):
+        if any(token in description for token in ("准时", "开始时", "到点")):
             return [{"offset_seconds": 0}]
         return []
 
     def _parse_offset(self, offset: str) -> timedelta | None:
         """解析偏移量字符串"""
-        text = str(offset).strip().lower()
+        text = offset.strip().lower()
         text = re.sub(r"^提前\s*", "", text)
         # “提前半小时提醒我”“提前一天叫我一下”：结尾的提醒说法不是时长。
         text = re.sub(r"\s*(?:提醒|通知|叫)我?(?:一下|下)?$", "", text).strip()

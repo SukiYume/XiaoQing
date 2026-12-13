@@ -2,6 +2,7 @@
 
 import { createDemoSession, exchangeLoginCode, getSession } from './api.js';
 import { init as initRouter, onRouteChange, registerRoute } from './router.js';
+import { bindEnterAction } from './utils/ui.js';
 
 // 页面模块保持按需加载，避免登录页预先下载整套管理台代码。
 registerRoute('dashboard', () => import('./pages/dashboard.js'));
@@ -86,12 +87,7 @@ function showSessionRecovery(event) {
         }
     };
     button.onclick = restore;
-    input.onkeydown = (keyEvent) => {
-        if (keyEvent.key === 'Enter' && !keyEvent.isComposing) {
-            keyEvent.preventDefault();
-            void restore();
-        }
-    };
+    bindEnterAction(input, restore);
     input.focus();
 }
 
@@ -132,13 +128,11 @@ function showLogin(initialError = '') {
     const helper   = document.getElementById('login-helper');
     let pending    = false;
 
-    if (initialError) {
-        error.textContent = initialError;
-        error.style.display = 'block';
-    } else {
-        error.textContent = '';
-        error.style.display = 'none';
-    }
+    const setError = (message) => {
+        error.textContent = message;
+        error.style.display = message ? 'block' : 'none';
+    };
+    setError(initialError);
 
     const setPending = (value) => {
         pending = value;
@@ -152,8 +146,7 @@ function showLogin(initialError = '') {
         if (pending) return;
         const code = extractLoginCode(input.value);
         if (!code) {
-            error.textContent = '请先粘贴一次性登录码';
-            error.style.display = 'block';
+            setError('请先粘贴一次性登录码');
             input.focus();
             return;
         }
@@ -164,7 +157,7 @@ function showLogin(initialError = '') {
 
         setPending(true);
         btn.textContent = '验证中...';
-        error.style.display = 'none';
+        setError('');
         helper.textContent = '正在交换一次性登录码…';
 
         try {
@@ -173,13 +166,11 @@ function showLogin(initialError = '') {
                 await showApp();
                 return;
             }
-            error.textContent = result.message || '登录码无效或已过期';
-            error.style.display = 'block';
+            setError(result.message || '登录码无效或已过期');
             helper.textContent = '请回到聊天中重新生成一次性登录码后再试。';
         } catch (cause) {
             console.error('Pendo Web 登录初始化失败:', cause);
-            error.textContent = '登录时发生错误，请稍后重试';
-            error.style.display = 'block';
+            setError('登录时发生错误，请稍后重试');
             helper.textContent = '页面组件加载失败；你可以刷新页面后重试。';
         } finally {
             setPending(false);
@@ -190,7 +181,7 @@ function showLogin(initialError = '') {
     const enterDemo = async () => {
         if (pending) return;
         setPending(true);
-        error.style.display = 'none';
+        setError('');
         helper.textContent = '正在创建临时演示空间…';
 
         try {
@@ -200,13 +191,11 @@ function showLogin(initialError = '') {
                 return;
             }
 
-            error.textContent = result.httpStatus === 404 ? '本实例已关闭演示空间。' : result.message || '暂时无法进入演示空间';
-            error.style.display = 'block';
+            setError(result.httpStatus === 404 ? '本实例已关闭演示空间。' : result.message || '暂时无法进入演示空间');
             helper.textContent = '你也可以回到聊天里生成自己的一次性登录码。';
         } catch (cause) {
             console.error('Pendo Web 演示空间初始化失败:', cause);
-            error.textContent = '暂时无法进入演示空间';
-            error.style.display = 'block';
+            setError('暂时无法进入演示空间');
             helper.textContent = '页面组件加载失败；你可以刷新页面后重试。';
         } finally {
             setPending(false);
@@ -216,7 +205,7 @@ function showLogin(initialError = '') {
     btn.onclick = submit;
     clearBtn.onclick = () => {
         input.value = '';
-        error.style.display = 'none';
+        setError('');
         helper.textContent = '一次性登录码不会保存在浏览器；会话可在设置页随时退出。';
         input.focus();
     };

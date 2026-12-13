@@ -54,6 +54,9 @@ TYPE_NAMES = {
     "ledger": "💰 记账",
 }
 
+# 账目交易类型名称
+TRANSACTION_TYPE_LABELS = {"income": "收入", "expense": "支出", "transfer": "转账"}
+
 TAG_NAME_PATTERN = r"[\w\u4e00-\u9fa5-]+"
 TAG_TOKEN_RE     = re.compile(rf"(?<!\S)#({TAG_NAME_PATTERN})(?=\s|$)")
 
@@ -140,21 +143,3 @@ class ItemFormatter:
         if len(content) <= max_length:
             return content
         return content[:max_length] + suffix
-
-
-def paginate(
-    items: list[Any], page: int = 1, page_size: int = 10, show_all: bool = False
-) -> tuple[list[Any], str, bool]:
-    """通用分页，返回 (display_items, page_info_str, has_more)。"""
-    total = len(items)
-    if show_all:
-        return items, " (全部显示)", False
-    start   = (page - 1) * page_size
-    end     = start + page_size
-    display = items[start:end]
-    if page > 1:
-        info = f" (第{page}页)"
-    else:
-        info = ""
-    has_more = total > end
-    return display, info, has_more

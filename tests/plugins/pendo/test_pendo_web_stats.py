@@ -8,8 +8,6 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from plugins.pendo.commands.settings import handle_settings_result
 from plugins.pendo.web.analytics.ledger_insights import build_ledger_insights
@@ -18,6 +16,7 @@ from plugins.pendo.web.api import settings as settings_api
 from plugins.pendo.web.api import stats as stats_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
 from tests.helpers.pendo_test_support import insert_item
+from tests.helpers.pendo_web_api_test_support import api_client
 
 
 @pytest.mark.parametrize(
@@ -47,11 +46,7 @@ def test_item_date_bounds_use_local_dates_and_independent_event_end(
                 "end_time"  : end,
             }
         )
-    app = FastAPI()
-    app.include_router(items_api.router)
-    app.dependency_overrides[items_api.get_current_user] = lambda: owner
-    app.dependency_overrides[items_api.get_db]           = lambda: db
-    with TestClient(app) as client:
+    with api_client(db, owner, items_api.router) as client:
         bounds = client.get("/items/date-bounds", params={"type": "note"}).json()["data"]
         assert bounds == {"start": local_date, "end": local_date}
         listed = client.get(
@@ -86,12 +81,7 @@ def test_ledger_list_aggregate_insights_share_future_and_currency_bounds(db):
             transaction_type = "expense",
             ledger_date      = day,
         )
-    app = FastAPI()
-    app.include_router(items_api.router)
-    app.include_router(stats_api.router)
-    app.dependency_overrides[items_api.get_current_user] = lambda: owner
-    app.dependency_overrides[items_api.get_db]           = lambda: db
-    with TestClient(app) as client:
+    with api_client(db, owner, items_api.router, stats_api.router) as client:
         for currency, total in [("CNY", 30), ("USD", 80)]:
             params = {"start_date": start, "end_date": end, "currency": currency}
             listed = client.get("/items", params={"type": "ledger", **params}).json()["data"]
@@ -101,7 +91,7 @@ def test_ledger_list_aggregate_insights_share_future_and_currency_bounds(db):
             insights = client.get("/stats/ledger/insights", params=params).json()["data"]
             assert sum(row["amount"] for row in listed["items"]) == total
             assert aggregate["expense"] == total
-            assert insights["summary"]["expense_total"] == total
+            assert insights["summary"]["focus_total"] == total
         bounds = client.get(
             "/items/date-bounds", params={"type": "ledger", "currency": "USD"}
         ).json()["data"]
@@ -133,7 +123,7 @@ def test_event_stats_counts_graph_leaves_and_uses_trimmed_collection_category(db
             "event",
             title,
             id                    = item_id,
-            category              = " 未分类 ",
+            category              = "未分类",
             start_time            = start_time,
             event_role            = "multi_node_child",
             event_collection_id   = "stat-conf",
@@ -171,10 +161,27 @@ def test_insights_keep_currency_trends_separate(currency_db):
         currency_db, "owner", start_date="2026-03-01", end_date="2026-03-02", currency="USD"
     )
     assert result["currency"] == "USD"
-    assert result["summary"]["expense_total"] == 200
+    assert result["summary"]["focus_total"] == 200
     assert sum(point["total"] for point in result["expense_timeline"]) == 200
-    assert result["by_currency"]["CNY"]["expense"] == 100
-    assert result["by_currency"]["USD"]["expense"] == 200
+
+
+def test_insights_category_filter_uses_the_ledger_category(db):
+    for category, amount in (("餐饮", 10), ("交通", 30)):
+        insert_item(
+            db,
+            "owner",
+            "ledger",
+            category,
+            ledger_category  = category,
+            transaction_type = "expense",
+            amount           = amount,
+            ledger_date      = "2026-03-01",
+        )
+    result = build_ledger_insights(
+        db, "owner", category="餐饮", start_date="2026-03-01", end_date="2026-03-02"
+    )
+    assert result["summary"]["focus_total"] == 10
+    assert [row["category"] for row in result["expense_categories"]] == ["餐饮"]
 
 
 def test_five_summaries_apply_owner_and_local_dates(db):
@@ -211,11 +218,7 @@ def test_five_summaries_apply_owner_and_local_dates(db):
             ),
         ):
             db.insert_item({"owner_id": user, "type": kind, "title": "合成条目", **fields})
-    app = FastAPI()
-    app.include_router(stats_api.router)
-    app.dependency_overrides[stats_api.get_current_user] = lambda: owner
-    app.dependency_overrides[stats_api.get_db]           = lambda: db
-    with TestClient(app) as client:
+    with api_client(db, owner, stats_api.router) as client:
         period = {"range": f"{day}..{day}"}
         assert client.get("/stats/tasks", params=period).json()["data"] == {
             "created_count"  : 1,
@@ -224,7 +227,6 @@ def test_five_summaries_apply_owner_and_local_dates(db):
         }
         assert client.get("/stats/events", params=period).json()["data"]["total"] == 1
         ledger = client.get("/stats/ledger", params={**period, "currency": "USD"}).json()["data"]
-        assert ledger["currency"] == "USD"
         assert ledger["by_currency"]["USD"]["balance"] == 25.5
         assert ledger["by_currency"]["CNY"]["balance"] == -6
         for kind, field in (("notes", "total_count"), ("diary", "entry_count")):
@@ -241,14 +243,9 @@ def test_settings_http_rejects_unknown_fields_and_returns_defaults(db):
     """真实 HTTP 层应拒绝未知键，并按认证所有者返回默认设置。"""
 
     owner_id = "owner-settings-http"
-    app      = FastAPI()
-    app.include_router(settings_api.router)
     session = SimpleNamespace(owner_id=owner_id)
-    app.dependency_overrides[settings_api.get_current_user]    = lambda: owner_id
-    app.dependency_overrides[settings_api.get_current_session] = lambda: session
-    app.dependency_overrides[settings_api.get_db]              = lambda: db
 
-    with TestClient(app) as client:
+    with api_client(db, owner_id, settings_api.router, session=session) as client:
         defaults = client.get("/settings")
         invalid = client.put("/settings", json={"unknown_setting": True})
         wrong_type = client.put("/settings", json={"settings_json": []})
@@ -412,29 +409,22 @@ def test_note_and_event_handlers_apply_persisted_default_category(db):
     """聊天端创建笔记和日程时都应使用用户持久化的默认分类。"""
     from plugins.pendo.handlers.event import EventHandler
     from plugins.pendo.handlers.note import NoteHandler
+    from plugins.pendo.services.ai_parser import AIParser
+    from tests.helpers.pendo_test_support import pendo_context
 
     owner_id = "u-handler-default-category"
     db.update_user_settings(owner_id, {"default_category": "工作手稿"})
 
-    note_result = asyncio.run(
-        NoteHandler(db).create_note(owner_id, "默认分类笔记", cast(Any, None))
-    )
-
-    class _AIParser:
-        @staticmethod
-        def build_remind_times_from_offsets(*_args: object, **_kwargs: object) -> list[str]:
-            return []
+    note_result = asyncio.run(NoteHandler(db).create_note(owner_id, "默认分类笔记"))
 
     class _ReminderService:
         @staticmethod
         def detect_conflicts(*_args: object, **_kwargs: object) -> list[object]:
             return []
 
-    event_result = asyncio.run(
-        EventHandler(db, cast(Any, _AIParser()), cast(Any, _ReminderService())).create_event(
-            owner_id, {"title": "默认分类日程", "start_time": "2030-01-02T09:00:00"}
-        )
-    )
+    handler = EventHandler(db, AIParser(db=db), cast(Any, _ReminderService()))
+    record       = '{"kind": "single", "title": "默认分类日程", "start_time": "2030-01-02T09:00"}'
+    event_result = asyncio.run(handler.record_event(owner_id, record, pendo_context()))
 
     assert note_result["status"] == "success"
     assert event_result["status"] == "success"

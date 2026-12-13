@@ -59,8 +59,7 @@ def _person_id(
     try:
         # 数据归属由 get_current_user 通过 Core 解析。签发能力保留登录来源，以便每次操作复核解绑。
         parse_owner_id(_owner)
-        raw = format_owner_id(*parse_owner_id(session.owner_id))
-        return raw
+        return format_owner_id(*parse_owner_id(session.owner_id))
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="需要已认证的平台账号。") from exc
 

@@ -11,10 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from ...models.item import LedgerItem
 from ...services.db import Database
 from ...utils.currency import currency_label
-from ...utils.identifiers import public_id
 from ...utils.time_utils import CN_WEEKDAYS, TimezoneHelper, now_in_timezone
 from ..analytics.event_schedule import build_event_schedule, event_display_fields
-from ..analytics.ledger_insights import build_ledger_insights
 from ..analytics.notes_overview import build_notes_widget_overview
 from ..analytics.task_overview import build_task_widget_overview
 from ..deps import get_current_user, get_db
@@ -78,12 +76,6 @@ def _title_text(value: str | None, fallback: str = "无标题", limit: int = 22)
     return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
 
-def _preview_text(value: str | None, limit: int = 26) -> str:
-    """折叠正文空白并截成适合小组件的预览。"""
-
-    return _title_text(" ".join(str(value or "").split()), fallback="", limit=limit)
-
-
 def _format_amount(value: float, *, signed: bool = False, currency: str = "CNY") -> str:
     """按小组件的整数元样式格式化金额。"""
 
@@ -116,7 +108,6 @@ def _event_item_payload(entry: JsonObject) -> JsonObject:
 
     return {
         "id"        : entry["id"],
-        "display_id": public_id(entry["id"]),
         "title"     : entry["title"],
         "subtitle"  : entry["subtitle"],
         "meta"      : _format_event_meta(entry),
@@ -124,7 +115,6 @@ def _event_item_payload(entry: JsonObject) -> JsonObject:
         "start_time": entry["start_time"],
         "end_time"  : entry["end_time"],
         "location"  : entry["location"],
-        "path"      : _LINKS["events"],
     }
 
 
@@ -188,11 +178,11 @@ def _build_agenda(db: Database, owner_id: str, now: datetime) -> dict[str, Any]:
     tomorrow_key = (today + timedelta(days=1)).isoformat()
 
     return {
-        "date": {"weekday": CN_WEEKDAYS[now.weekday()], "month": now.month, "day": now.day},
-        "today_count": sum(1 for row in rows if row["day"] == today_key),
+        "date"          : {"weekday": CN_WEEKDAYS[now.weekday()], "day": now.day},
+        "today_count"   : sum(1 for row in rows if row["day"] == today_key),
         "tomorrow_count": sum(1 for row in rows if row["day"] == tomorrow_key),
-        "items": [_event_item_payload(row) for row in list(upcoming.values())[:5]],
-        "empty_text": "最近没有安排",
+        "items"         : [_event_item_payload(row) for row in list(upcoming.values())[:5]],
+        "empty_text"    : "最近没有安排",
     }
 
 
@@ -222,7 +212,6 @@ def build_widget_calendar(
     return {
         "start_date"  : start_day.isoformat(),
         "end_date"    : end_day.isoformat(),
-        "timezone"    : user_timezone.key,
         "window_start": datetime.combine(start_day, time.min, user_timezone).isoformat(),
         "window_end"  : datetime.combine(
             end_day + timedelta(days=1), time.min, user_timezone
@@ -236,20 +225,13 @@ def _build_task_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
 
     today_key = now.date().isoformat()
     overview = build_task_widget_overview(db, owner_id, now.date(), limit=5)
-    summary        = overview["summary"]
-    secondary_bits = [f"{summary['focus_count']} 项今日聚焦"]
-    if summary["overdue_count"]:
-        secondary_bits.append(f"{summary['overdue_count']} 项逾期")
 
     return {
         "section": "tasks",
         "title"  : "待办",
         "path"   : _LINKS["tasks"],
-        "summary": {
-            "primary"  : f"{summary['active_count']} 项待办",
-            "secondary": " · ".join(secondary_bits),
-        },
-        "items": [
+        "summary": {"primary": f"{overview['active_count']} 项待办"},
+        "items"  : [
             {
                 "title": _title_text(task["title"], limit=18),
                 "meta" : _format_task_meta(task, today_key),
@@ -265,8 +247,14 @@ def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObjec
 
     today_key = now.strftime("%Y-%m-%d")
     month_start = now.replace(day=1).strftime("%Y-%m-%d")
-    insights = build_ledger_insights(
-        db=db, owner_id=owner_id, start_date=month_start, end_date=today_key
+    by_currency = db.aggregate_ledger_by_currency(
+        owner_id,
+        {
+            "type"      : "ledger",
+            "date_field": "ledger_date",
+            "start_date": month_start,
+            "end_date"  : today_key,
+        },
     )
     recent_ledger = cast(
         list[LedgerItem],
@@ -280,32 +268,19 @@ def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObjec
                 "sort_field": "ledger_date",
                 "sort_order": "DESC",
             },
-            limit     = 5,
-            use_cache = True,
+            limit=5,
         ),
     )
     # 稳定排序只把支出放在前面；同组日期顺序沿用数据库的 DESC 结果。
     recent_ledger = sorted(recent_ledger, key=lambda item: item.transaction_type != "expense")
-    summary          = insights["summary"]
-    balance          = summary["income_total"] - summary["expense_total"]
-    other_currencies = " · ".join(
-        f"{code} 支出 {totals['expense']:.0f} / 收入 {totals['income']:.0f}"
-        for code, totals in insights["by_currency"].items()
-        if code != "CNY"
-    )
+    expense = by_currency.get("CNY", {}).get("expense", 0)
 
     return {
-        "section"    : "ledger",
-        "title"      : "财务",
-        "currency"   : "CNY",
-        "by_currency": insights["by_currency"],
-        "path"       : _LINKS["ledger"],
-        "summary"    : {
-            "primary": f"支出 {_format_amount(summary['expense_total'])}",
-            "secondary": f"收入 {_format_amount(summary['income_total'])} · 结余 {_format_amount(balance, signed=True)}"
-            + (f" · {other_currencies}" if other_currencies else ""),
-        },
-        "items": [
+        "section": "ledger",
+        "title"  : "财务",
+        "path"   : _LINKS["ledger"],
+        "summary": {"primary": f"支出 {_format_amount(expense)}"},
+        "items"  : [
             {
                 "title"           : _title_text(item.title, fallback="未命名账目", limit=18),
                 "meta"            : f"{item.ledger_category} · {item.ledger_date}",
@@ -321,23 +296,15 @@ def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObjec
 def _build_note_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
     """构建笔记总量、近七天新增量与最近预览。"""
 
-    overview = build_notes_widget_overview(db, owner_id, now.date(), limit=5)
-    summary = overview["summary"]
+    overview = build_notes_widget_overview(db, owner_id, limit=5)
 
     return {
         "section": "notes",
         "title"  : "笔记",
         "path"   : _LINKS["notes"],
-        "summary": {
-            "primary"  : f"{summary['total_count']} 条笔记",
-            "secondary": f"近 7 天新增 {summary['week_new_count']} 条",
-        },
-        "items": [
-            {
-                "title"  : _title_text(note["title"], limit=18),
-                "meta"   : note["category"],
-                "preview": _preview_text(note["content"], limit=22),
-            }
+        "summary": {"primary": f"{overview['total_count']} 条笔记"},
+        "items"  : [
+            {"title": _title_text(note["title"], limit=18), "meta": note["category"]}
             for note in overview["recent_notes"]
         ],
         "empty_text": "最近没有笔记更新",
@@ -357,11 +324,9 @@ def build_widget_summary(
         "notes" : _build_note_panel,
     }
     base: JsonObject = {
-        "generated_at"     : current.isoformat(),
-        "section_requested": str(section or "auto").strip().lower() or "auto",
-        "section"          : resolved_section,
-        "agenda"           : _build_agenda(db=db, owner_id=owner_id, now=current),
-        "links"            : dict(_LINKS),
+        "generated_at": current.isoformat(),
+        "agenda"      : _build_agenda(db=db, owner_id=owner_id, now=current),
+        "links"       : dict(_LINKS),
     }
     if resolved_section == "all":
         base["panels"] = {

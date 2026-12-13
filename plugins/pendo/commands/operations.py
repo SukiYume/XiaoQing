@@ -29,7 +29,7 @@ _EDIT_ACTION_NAMES: Final = {
 }
 
 
-def _confirmed_item_message(item: Item, item_id: str, now: datetime) -> str:
+def _confirmed_item_message(item: Item, now: datetime) -> str:
     """构造确认成功消息，并统计同一条目后续仍有效的提醒。"""
 
     icon          = _CONFIRM_ICONS.get(item.type.value, "📌")
@@ -38,7 +38,7 @@ def _confirmed_item_message(item: Item, item_id: str, now: datetime) -> str:
     reminder_note = f"后续还有 {future_count} 个提醒" if future_count else "没有更多提醒了"
     return (
         f"✅ 已确认{icon} {item.title or '无标题'}\n\n"
-        f"{public_id(item_id)}\n\n💡 此次提醒已确认，{reminder_note}"
+        f"{public_id(item.id)}\n\n💡 此次提醒已确认，{reminder_note}"
     )
 
 
@@ -52,18 +52,12 @@ async def handle_confirm(user_id: str, args: str, db: Database) -> CommandResult
     item    = await run_sync(db.get_item, item_id, user_id)
     if item is None:
         return error_result(f"❌ 未找到条目: {item_id}")
-    resolved_id = str(item.id)
 
-    target_remind_time = await run_sync(db.get_last_unconfirmed_remind_time, resolved_id)
+    target_remind_time = await run_sync(db.get_last_unconfirmed_remind_time, item.id)
     if target_remind_time is None:
         return error_result("未找到待确认的已发送提醒")
-    result = await run_sync(
-        db.confirm_reminder, resolved_id, "confirmed", user_id, target_remind_time
-    )
-    if result.get("status") != "success":
-        return error_result(str(result.get("message") or "确认失败"))
-
-    return success_result(_confirmed_item_message(item, resolved_id, now_in_timezone(user_id, db)))
+    await run_sync(db.confirm_reminder, item.id, "confirmed", user_id, target_remind_time)
+    return success_result(_confirmed_item_message(item, now_in_timezone(user_id, db)))
 
 
 async def _apply_snooze(
@@ -93,11 +87,7 @@ async def _apply_snooze(
 
     # 没有已发送日志时不能传 None，否则数据库会确认该条目的全部未确认提醒。
     if snoozed_remind_time:
-        confirm_result = await run_sync(
-            db.confirm_reminder, item.id, "delayed", user_id, snoozed_remind_time
-        )
-        if confirm_result.get("status") != "success":
-            return error_result("提醒时间已更新，但原提醒状态记录失败")
+        await run_sync(db.confirm_reminder, item.id, "delayed", user_id, snoozed_remind_time)
     shown = ItemFormatter.format_datetime(new_remind_time, "%m月%d日 %H:%M", tz=timezone)
     return success_result(f"已将提醒延后到: {shown}")
 
@@ -132,11 +122,11 @@ async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandResul
     """撤销最近删除，并把恢复条目格式化为用户消息。"""
 
     result = await run_sync(db.undo_delete, user_id, minutes)
-    if result.get("status") != "success":
-        return error_result(str(result.get("message") or "撤销失败"))
-    item = result.get("item")
+    if result["status"] != "success":
+        return error_result(result["message"])
+    item = result["item"]
     if item is None:
-        return success_result(str(result.get("message") or "✅ 已恢复条目"))
+        return success_result(result["message"])
     type_name = DbOpsMixin._item_type_label(item.type.value)
     return success_result(f"✅ 已恢复{type_name}: {item.title or '无标题'} ({item.display_id})")
 
@@ -145,20 +135,15 @@ async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandResult:
     """撤销最近编辑，并报告单条或批量恢复结果。"""
 
     result = await run_sync(db.undo_edit, user_id, minutes)
-    if result.get("status") != "success":
-        return error_result(str(result.get("message") or "撤销编辑失败"))
-    item_id = str(result.get("item_id") or "")
-    if not item_id:
-        return error_result("撤销结果缺少条目ID")
-    item    = await run_sync(db.get_item, item_id, user_id)
+    if result["status"] != "success":
+        return error_result(result["message"])
+    item    = await run_sync(db.get_item, result["item_id"], user_id)
     message = (
-        f"✅ 已撤销{_EDIT_ACTION_NAMES.get(str(result.get('action') or ''), '条目')}编辑: "
+        f"✅ 已撤销{_EDIT_ACTION_NAMES.get(result['action'], '条目')}编辑: "
         f"{item.title if item else '未知'}"
     )
-    instance_count = result.get("instance_count", 1)
-    affected       = result.get("affected", 0)
-    if isinstance(instance_count, int) and instance_count > 1:
-        message += f"\n📊 共恢复 {affected if isinstance(affected, int) else 0} 个实例"
+    if result.get("instance_count", 1) > 1:
+        message += f"\n📊 共恢复 {result['affected']} 个实例"
     return success_result(message)
 
 

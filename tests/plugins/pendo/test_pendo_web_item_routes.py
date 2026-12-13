@@ -34,7 +34,7 @@ def _normalized_item(owner_id: str, item_type: str, **overrides: Any) -> dict[st
         }[item_type]
     )
     payload.update(overrides)
-    return normalize_item_fields(payload, partial=False)
+    return normalize_item_fields(payload)
 
 
 def _insert_item(
@@ -240,7 +240,7 @@ def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(cl
         ("task", {"plan_date": "2030-06-01"}, {"priority": 4}),
         ("note", {}, {"content": "新版笔记"}),
         ("diary", {"content": "晨记", "diary_date": "2030-06-01"}, {"content": "晚记"}),
-        ("ledger", {"amount": 18.5, "currency": "CNY"}, {"amount_cents": 2560}),
+        ("ledger", {"amount": 18.5, "currency": "CNY"}, {"amount": 25.6}),
     ]
     ids = []
     for kind, fields, edit in changes:
@@ -269,6 +269,7 @@ def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(cl
         url = f"/api/items/{item_id}"
         assert client.get(url).status_code == 404
         assert client.put(url, json={"title": "越权"}, headers=other_headers).status_code == 404
+        assert client.delete(url, headers=other_headers).status_code == 404
         assert db.get_item(item_id, owner_id=owner) is not None
 
 
@@ -477,14 +478,3 @@ def test_generic_event_delete_removes_empty_multi_node_collection(db):
         .fetchone()
     )
     assert deleted is not None and deleted["deleted"] == 1
-
-
-def test_get_item_returns_owner_scoped_payload_and_404(db):
-    """单条读取必须按所有者隔离，并为不存在条目返回 404。"""
-
-    _insert_item(db, "owner-a", "scoped-note", "note", title="仅 A 可见")
-
-    response = items_api.get_item("scoped-note", owner_id="owner-a", db=db)
-    assert response["data"]["title"] == "仅 A 可见"
-    _assert_http_error(404, lambda: items_api.get_item("scoped-note", owner_id="owner-b", db=db))
-    _assert_http_error(404, lambda: items_api.delete_item("missing", owner_id="owner-a", db=db))

@@ -623,7 +623,8 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
     token  = telegram_messages[-2]["text"]
     pendo  = app.plugin_manager.get("pendo").module
     server = import_module(pendo.__package__ + ".web.server")
-    with TestClient(server.create_app(pendo._runtime_service.database)) as browser:
+    db_ops = import_module(pendo.__package__ + ".utils.db_ops")
+    with TestClient(server.create_app(db_ops._db_singleton)) as browser:
         exchanged = await asyncio.to_thread(
             browser.post, "/api/auth/exchange", json={"code": token}
         )

@@ -114,7 +114,7 @@ class DiaryHandler(DbOpsMixin):
 
     async def _resolve_diary_id(self, user_id: str, query: str) -> DiaryItem | CommandMessage:
         """按 ID 读取日记；找不到或属于其他类型时返回对应的提示消息。"""
-        query = (query or "").strip()
+        query = query.strip()
         item = await self._db_get_item(query, owner_id=user_id)
         if not item:
             return {"status": "error", "message": f"❌ 找不到日记 {query}"}
@@ -229,7 +229,11 @@ class DiaryHandler(DbOpsMixin):
 
         mood, mood_score = parsed.get("mood"), parsed.get("mood_score")
         if not mood and not mood_score:
-            mood, mood_score = await self._analyze_mood(content, user_id)
+            # 有 AI 解析器时由它判别情绪（失败时它自己降级），没有时用规则分析。
+            if self.ai_parser is not None:
+                mood, mood_score = await self.ai_parser.analyze_diary_mood(content, user_id)
+            else:
+                mood, mood_score = analyze_diary_mood_rule(content)
 
         entry_time = parsed.get("entry_time") or self._entry_time_for_diary_date(
             user_now, diary_date
@@ -281,7 +285,7 @@ class DiaryHandler(DbOpsMixin):
 
     async def view_diary(self, user_id: str, date_str: str) -> CommandMessage:
         """查看日记"""
-        query    = (date_str or "").strip()
+        query    = date_str.strip()
         user_now = await get_user_local_wall_time(user_id, self.db)
         if not query:
             query = user_now.strftime("%Y-%m-%d")
@@ -328,14 +332,10 @@ class DiaryHandler(DbOpsMixin):
         - /pendo diary list mood:happy -> 按情绪筛选
         """
         try:
-            filters = self._parse_list_filters(range_str)
-        except ValueError as exc:
-            return {"status": "error", "message": f"❌ {exc}"}
-
-        user_now   = await get_user_local_wall_time(user_id, self.db)
-        time_range = filters.time_range or user_now.strftime("%Y-%m")
-        try:
-            start_date, end_date = parse_diary_range(time_range, now=user_now, strict=True)
+            filters    = self._parse_list_filters(range_str)
+            user_now   = await get_user_local_wall_time(user_id, self.db)
+            time_range = filters.time_range or user_now.strftime("%Y-%m")
+            start_date, end_date = parse_diary_range(time_range, now=user_now)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
@@ -362,7 +362,7 @@ class DiaryHandler(DbOpsMixin):
     @staticmethod
     def _parse_list_filters(raw_query: str) -> DiaryListFilters:
         """从列表命令提取 mood、category 和单个标签筛选。"""
-        query                    = (raw_query or "").strip()
+        query                    = raw_query.strip()
         metadata: dict[str, str] = {}
         for match in _DIARY_LIST_FILTER_RE.finditer(query):
             value = _metadata_value(match)
@@ -415,7 +415,7 @@ class DiaryHandler(DbOpsMixin):
 
     async def delete_diary(self, user_id: str, date_str: str) -> CommandMessage:
         """按日期或 ID 删除日记"""
-        query = (date_str or "").strip()
+        query = date_str.strip()
         if not query:
             return {"status": "error", "message": "❌ 请指定要删除的日记日期或ID"}
 
@@ -481,41 +481,19 @@ class DiaryHandler(DbOpsMixin):
     async def handle_session_message(
         self, user_id: str, text: str, context: PluginContextProtocol, session: Session
     ) -> CommandMessage:
-        """校验模板会话状态，记录当前答案并推进到下一题。"""
-        raw_prompts = session.get("prompts", [])
-        raw_answers = session.get("answers", [])
-        raw_step    = session.get("step", 0)
-        prompts     = (
-            [prompt for prompt in raw_prompts if isinstance(prompt, str) and prompt.strip()]
-            if isinstance(raw_prompts, list)
-            else []
-        )
-        answers = (
-            [answer for answer in raw_answers if isinstance(answer, str)]
-            if isinstance(raw_answers, list)
-            else []
-        )
-        step = raw_step if isinstance(raw_step, int) and not isinstance(raw_step, bool) else -1
-        if not prompts or not 0 <= step < len(prompts) or len(answers) != step:
-            await context.end_session()
-            return {"status": "error", "message": "❌ 模板会话状态损坏，请重新开始"}
-
-        answers.append(text)
-        step += 1
+        """记录当前答案并推进到下一题。"""
+        prompts = session.get("prompts")
+        answers = [*session.get("answers"), text]
+        step    = session.get("step") + 1
 
         if step == len(prompts):
-            diary_date  = session.get("diary_date")
-            template_id = session.get("template_id")
-            if (
-                not isinstance(diary_date, str)
-                or not isinstance(template_id, str)
-                or template_id not in self.templates
-            ):
-                await context.end_session()
-                return {"status": "error", "message": "❌ 会话数据缺失，无法提交模板日记"}
-
             result = await self._submit_template_result(
-                user_id, diary_date, template_id, prompts, answers, session.group_id
+                user_id,
+                session.get("diary_date"),
+                session.get("template_id"),
+                prompts,
+                answers,
+                session.group_id,
             )
             if result.get("status") == "success":
                 await context.end_session()
@@ -718,9 +696,3 @@ class DiaryHandler(DbOpsMixin):
         result["content"] = re.sub(r"[ \t]{2,}", " ", "".join(content_parts)).strip()
 
         return result
-
-    async def _analyze_mood(self, content: str, user_id: str) -> tuple[str | None, int | None]:
-        """有 AI 解析器时由它判别日记情绪（失败时它自己降级），没有时用规则分析。"""
-        if self.ai_parser is not None:
-            return await self.ai_parser.analyze_diary_mood(content, user_id)
-        return analyze_diary_mood_rule(content)

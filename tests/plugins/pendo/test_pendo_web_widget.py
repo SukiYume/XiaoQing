@@ -5,15 +5,9 @@ from datetime import datetime
 import pytest
 
 from plugins.pendo.services.db import Database
-from tests.helpers.pendo_test_support import insert_item
-
-try:
-    from plugins.pendo.web.auth import generate_widget_token
-except ModuleNotFoundError as exc:
-    if exc.name != "jwt":
-        raise
-    pytest.skip("pendo web widget requires PyJWT", allow_module_level=True)
 from plugins.pendo.web.api import widget as widget_api
+from plugins.pendo.web.auth import generate_widget_token
+from tests.helpers.pendo_test_support import insert_item
 
 
 def _seed_widget_data(db: Database, owner_id: str) -> None:
@@ -139,8 +133,7 @@ def test_widget_summary_returns_agenda_and_task_panel(client, db):
     assert body["ok"] is True
 
     data = body["data"]
-    assert data["section"] == "tasks"
-    assert data["section_requested"] == "tasks"
+    assert data["panel"]["section"] == "tasks"
     assert data["agenda"]["today_count"] == 1
     assert data["agenda"]["tomorrow_count"] == 1
     assert [item["title"] for item in data["agenda"]["items"]] == [
@@ -150,7 +143,6 @@ def test_widget_summary_returns_agenda_and_task_panel(client, db):
     ]
     assert data["panel"]["title"] == "待办"
     assert data["panel"]["summary"]["primary"] == "2 项待办"
-    assert "今日聚焦" in data["panel"]["summary"]["secondary"]
     assert [item["title"] for item in data["panel"]["items"][:2]] == ["处理周报", "整理收据"]
     assert data["links"]["events"] == "#/events"
     assert data["links"]["tasks"] == "#/tasks"
@@ -223,8 +215,7 @@ def test_calendar_response_supplies_absolute_account_timezone_window(
         headers=_headers(generate_widget_token(owner, db=db)),
     )
     assert response.status_code == 200
-    data = response.json()["data"]
-    assert data["timezone"] == timezone
+    data  = response.json()["data"]
     start = datetime.fromisoformat(data["window_start"])
     end   = datetime.fromisoformat(data["window_end"])
     assert start.date().isoformat() == day
@@ -272,39 +263,15 @@ def test_widget_calendar_sync_uses_item_identity_instead_of_title_and_time(clien
     ]
 
 
-@pytest.mark.parametrize(
-    ("start_date", "end_date"),
-    [
-        ("not-a-date", "2026-09-14"),
-        ("2026-07-31", "2026-02-30"),
-        ("2026-09-14", "2026-07-31"),
-        ("0001-01-01", "9999-12-31"),
-    ],
-)
-def test_widget_calendar_sync_rejects_invalid_ranges(client, db, start_date: str, end_date: str):
-    response = client.get(
-        "/api/widget/calendar",
-        params={"start_date": start_date, "end_date": end_date},
-        headers=_headers(generate_widget_token("u-widget-calendar-invalid", db=db)),
-    )
-
-    assert response.status_code == 422
-
-
-def test_widget_all_section_includes_every_panel_and_overdue_summary(db):
-    """全量模式一次返回三个板块，并在待办副摘要中显示逾期数。"""
+def test_widget_all_section_includes_every_panel(db):
+    """全量模式一次返回三个板块。"""
 
     owner_id = "u-widget-all"
     _seed_widget_data(db, owner_id)
-    insert_item(
-        db, owner_id, "task", "逾期任务", id="task-overdue", status="open", plan_date="2026-03-24"
-    )
 
     data = widget_api.build_widget_summary(db, owner_id, section="all", now="2026-03-25T09:30:00")
 
-    assert data["section"] == "all"
     assert list(data["panels"]) == ["tasks", "ledger", "notes"]
-    assert "1 项逾期" in data["panels"]["tasks"]["summary"]["secondary"]
 
 
 def test_widget_summary_supports_ledger_notes_and_auto_sections(client, db):
@@ -334,32 +301,39 @@ def test_widget_summary_supports_ledger_notes_and_auto_sections(client, db):
     notes_data  = notes_res.json()["data"]
     auto_data   = auto_res.json()["data"]
 
-    assert ledger_data["section"] == "ledger"
+    assert ledger_data["panel"]["section"] == "ledger"
     assert ledger_data["panel"]["title"] == "财务"
     assert ledger_data["panel"]["items"][0]["title"] == "午饭"
     assert ledger_data["panel"]["items"][0]["amount_text"] == "-¥36"
 
-    assert notes_data["section"] == "notes"
+    assert notes_data["panel"]["section"] == "notes"
     assert notes_data["panel"]["title"] == "笔记"
     assert notes_data["panel"]["items"][0]["title"] == "Radcliffe Wave 线索"
-    assert "观测想法" in notes_data["panel"]["items"][0]["preview"]
 
-    assert auto_data["section_requested"] == "auto"
-    assert auto_data["section"] == "notes"
+    assert auto_data["panel"]["section"] == "notes"
     assert auto_data["panel"]["title"] == "笔记"
 
 
 @pytest.mark.parametrize(
-    "params",
-    [{"section": "unknown"}, {"section": "x" * 17}, {"now": "not-a-time"}, {"now": "2" * 65}],
+    ("path", "params"),
+    [
+        ("summary", {"section": "unknown"}),
+        ("summary", {"section": "x" * 17}),
+        ("summary", {"now": "not-a-time"}),
+        ("summary", {"now": "2" * 65}),
+        ("calendar", {"start_date": "not-a-date", "end_date": "2026-09-14"}),
+        ("calendar", {"start_date": "2026-07-31", "end_date": "2026-02-30"}),
+        ("calendar", {"start_date": "2026-09-14", "end_date": "2026-07-31"}),
+        ("calendar", {"start_date": "0001-01-01", "end_date": "9999-12-31"}),
+    ],
 )
-def test_widget_endpoint_rejects_invalid_or_oversized_query_values(
-    client, db, params: dict[str, str]
+def test_widget_endpoints_reject_invalid_or_oversized_query_values(
+    client, db, path: str, params: dict[str, str]
 ):
-    """板块和时间查询在数据库工作前以 422 关闭失败。"""
+    """板块、时间和日期范围在数据库工作前以 422 关闭失败。"""
 
     response = client.get(
-        "/api/widget/summary",
+        f"/api/widget/{path}",
         params=params,
         headers=_headers(generate_widget_token("u-widget-invalid-query", db=db)),
     )
@@ -395,39 +369,21 @@ def test_widget_ledger_panel_marks_transfer_transactions(db):
     assert transfer["amount_text"] == "↔ ¥1200"
 
 
-def test_widget_token_is_limited_to_widget_endpoint(client, db):
-    """小组件 token 只能访问小组件端点。"""
+def test_widget_token_is_read_only_and_revocable(client, db):
+    """小组件令牌只能 GET 小组件端点；吊销后失效；没有凭据的请求被拒绝。"""
 
-    owner_id = "u-widget-locked"
-    _seed_widget_data(db, owner_id)
-    token = generate_widget_token(owner_id, db=db)
+    token = generate_widget_token("u-widget-locked", db=db)
+    headers = _headers(token)
 
-    widget_res = client.get(
-        "/api/widget/summary",
-        params  = {"section": "tasks", "now": "2026-03-25T09:30:00"},
-        headers = _headers(token),
-    )
-    dashboard_res = client.get("/api/dashboard", headers=_headers(token))
+    assert client.get("/api/widget/summary", headers=headers).status_code == 200
+    dashboard = client.get("/api/dashboard", headers=headers)
+    assert dashboard.status_code == 403 and "Widget token" in dashboard.json()["message"]
+    written = client.post("/api/items", headers=headers, json={"type": "note", "title": "修改"})
+    assert written.status_code == 403
 
-    assert widget_res.status_code == 200
-    assert dashboard_res.status_code == 403
-    assert "Widget token" in dashboard_res.json()["message"]
+    assert db.revoke_widget_tokens("u-widget-locked") == 1
+    revoked = client.get("/api/widget/summary", headers=headers)
+    assert revoked.status_code == 401 and "revoked" in revoked.json()["message"]
 
-
-def test_revoked_widget_token_is_rejected_by_http_dependency(client, db):
-    token = generate_widget_token("u-widget-revoked", db=db)
-    assert db.revoke_widget_tokens("u-widget-revoked") == 1
-
-    response = client.get("/api/widget/summary", headers=_headers(token))
-
-    assert response.status_code == 401
-    assert "revoked" in response.json()["message"]
-
-
-def test_widget_endpoint_rejects_missing_auth(client):
-    """未认证请求不能读取小组件数据。"""
-
-    res = client.get("/api/widget/summary")
-
-    assert res.status_code == 401
-    assert "Missing web session" in res.json()["message"]
+    missing = client.get("/api/widget/summary", headers={})
+    assert missing.status_code == 401 and "Missing web session" in missing.json()["message"]

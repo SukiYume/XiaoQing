@@ -1,5 +1,6 @@
 /** Pendo Web 的 hash 路由注册、页面生命周期和路由订阅边界。 */
 
+import { errorMessage } from './utils/format.js';
 import { escapeHtml } from './utils/ui.js';
 import { fetchUserTimeZone } from './utils/timezone.js';
 
@@ -8,7 +9,6 @@ const routeChangeCallbacks = new Set();
 
 let contentEl           = null;
 let currentLifecycle    = null;
-let hashListenerBound   = false;
 let requestedNavigation = 0;
 
 export function registerRoute(path, loader) {
@@ -37,12 +37,6 @@ function destroyLifecycle(lifecycle) {
     } catch (cause) {
         console.error('Pendo Web 页面清理失败:', cause);
     }
-}
-
-function destroyCurrentPage() {
-    const lifecycle = currentLifecycle;
-    currentLifecycle = null;
-    destroyLifecycle(lifecycle);
 }
 
 async function loadRoute({ path, params }, navigationId) {
@@ -80,10 +74,9 @@ async function loadRoute({ path, params }, navigationId) {
         }
 
         console.error('Pendo Web 页面加载失败:', cause);
-        const message = cause instanceof Error ? cause.message : String(cause ?? '未知错误');
         if (currentLifecycle === lifecycle) currentLifecycle = null;
         destroyLifecycle(lifecycle);
-        contentEl.innerHTML = `<div class="error-state"><p>加载失败：${escapeHtml(message)}</p><button type="button" class="btn btn-primary" id="route-retry">重新加载</button></div>`;
+        contentEl.innerHTML = `<div class="error-state"><p>加载失败：${escapeHtml(errorMessage(cause))}</p><button type="button" class="btn btn-primary" id="route-retry">重新加载</button></div>`;
         const retry = contentEl.querySelector?.('#route-retry');
         if (retry) retry.onclick = queueCurrentRoute;
     }
@@ -94,48 +87,28 @@ function queueCurrentRoute() {
     const route        = getParams();
 
     // 新导航立即独立加载。旧请求只能写入已移出的页面容器。
-    destroyCurrentPage();
+    const previous   = currentLifecycle;
+    currentLifecycle = null;
+    destroyLifecycle(previous);
     contentEl.innerHTML = '<div class="empty-state"><p>加载中…</p></div>';
 
     return loadRoute(route, navigationId);
 }
 
-function notifyRouteChange() {
+window.addEventListener('hashchange', () => {
     const path = getParams().path;
-    for (const callback of routeChangeCallbacks) {
-        try {
-            callback(path);
-        } catch (cause) {
-            console.error('Pendo Web 路由订阅回调失败:', cause);
-        }
-    }
-}
-
-function handleHashChange() {
-    notifyRouteChange();
+    routeChangeCallbacks.forEach((callback) => callback(path));
     if (contentEl) return queueCurrentRoute();
-    return Promise.resolve();
-}
-
-function ensureHashListener() {
-    if (hashListenerBound) return;
-    window.addEventListener('hashchange', handleHashChange);
-    hashListenerBound = true;
-}
+});
 
 export async function init(container) {
     contentEl = container;
-    ensureHashListener();
     await queueCurrentRoute();
 }
 
+/** 订阅路由变化，订阅时立即以当前路径调用一次。 */
 export function onRouteChange(callback) {
     routeChangeCallbacks.add(callback);
-    ensureHashListener();
-    try {
-        callback(getParams().path);
-    } catch (cause) {
-        console.error('Pendo Web 路由订阅回调失败:', cause);
-    }
+    callback(getParams().path);
     return () => routeChangeCallbacks.delete(callback);
 }

@@ -9,30 +9,47 @@ export function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
-/** 当前属性值统一使用双引号，所需转义规则与文本节点完全相同。 */
-export { escapeHtml as escapeAttr };
+/** 通知其他页面某类数据已变化，订阅了该类型的页面会刷新。 */
+export function emitDataChanged(type) {
+    window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type } }));
+}
 
-/** 订阅跨页面数据失效事件，并返回可重复调用的退订函数。 */
+/** 订阅跨页面数据失效事件，并返回退订函数。 */
 export function subscribeDataChanges(expectedType, refresh) {
-    let active    = true;
     const handler = (event) => {
-        const changedType = event?.detail?.type;
+        const changedType = event.detail?.type;
         // 省略 type 表示全局失效。带 type 时只刷新对应页面。
         if (expectedType && changedType && changedType !== expectedType) return;
         return refresh(event);
     };
     window.addEventListener('pendo-data-changed', handler);
+    return () => window.removeEventListener('pendo-data-changed', handler);
+}
 
-    return () => {
-        if (!active) return;
-        active = false;
-        window.removeEventListener('pendo-data-changed', handler);
+/**
+ * “后发请求胜出”的门禁。begin() 登记一次新请求并返回检查它是否仍是最新的函数，
+ * snapshot() 只取当前状态不登记，invalidate() 让所有在途请求作废（页面销毁时调用）。
+ */
+export function createLatestGate() {
+    let version    = 0;
+    const snapshot = () => {
+        const mine = version;
+        return () => mine === version;
+    };
+    return {
+        snapshot,
+        begin() {
+            version += 1;
+            return snapshot();
+        },
+        invalidate() {
+            version += 1;
+        },
     };
 }
 
 /** 把表单提交统一转交给已承载防重与加载状态的主按钮。 */
 export function bindFormSubmit(form, submitButton) {
-    if (!form || !submitButton) return;
     form.onsubmit = (event) => {
         event.preventDefault();
         submitButton.click();
@@ -41,7 +58,7 @@ export function bindFormSubmit(form, submitButton) {
 
 /** 给日期等单行输入绑定一致的非输入法回车动作。 */
 export function bindEnterAction(element, action) {
-    if (!element || typeof action !== 'function') return;
+    if (!element) return;
     element.onkeydown = async (event) => {
         if (event.key === 'Enter' && !event.isComposing) {
             event.preventDefault();

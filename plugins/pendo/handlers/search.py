@@ -15,6 +15,7 @@ from ..utils.currency import currency_label
 from ..utils.formatters import (
     PRIORITY_ICONS,
     TAG_TOKEN_RE,
+    TRANSACTION_TYPE_LABELS,
     TYPE_NAMES,
     UNSAFE_CONTROL_RE,
     ItemFormatter,
@@ -47,7 +48,6 @@ if TYPE_CHECKING:
 SearchItem    = EventItem | TaskItem | DiaryItem | NoteItem | LedgerItem
 SearchFilters = dict[str, Any]
 
-_ALLOWED_SEARCH_TYPES  : Final = frozenset({"event", "task", "note", "diary", "ledger"})
 _SEARCH_TYPE_ORDER     : Final = ("event", "task", "ledger", "diary", "note")
 _SEARCH_RESULT_LIMIT   : Final = 15
 _SEARCH_INPUT_MAX_CHARS: Final = 2_000
@@ -80,8 +80,7 @@ _TYPE_ACTION_HINTS      : Final[dict[str, str]] = {
     "diary" : "/pendo diary view <日期或ID>",
     "ledger": "/pendo ledger view <id>",
 }
-_TRANSACTION_LABELS: Final = {"income": "收入", "expense": "支出", "transfer": "转账"}
-_TRANSACTION_SIGNS : Final = {"income": "+", "expense": "-", "transfer": "↔"}
+_TRANSACTION_SIGNS: Final = {"income": "+", "expense": "-", "transfer": "↔"}
 
 
 class SearchHandler:
@@ -155,7 +154,7 @@ class SearchHandler:
         item_type = raw_filters.get("type")
         if item_type:
             item_type = item_type.casefold()
-            if item_type not in _ALLOWED_SEARCH_TYPES:
+            if item_type not in _SEARCH_TYPE_ORDER:
                 raise ValueError(f"无效类型: {item_type}")
 
         status = raw_filters.get("status")
@@ -447,7 +446,7 @@ class SearchHandler:
             parts.append(f"标签=#{filters['tags']}")
         if filters.get("transaction_type"):
             transaction_type = filters["transaction_type"]
-            label            = _TRANSACTION_LABELS.get(transaction_type, transaction_type)
+            label            = TRANSACTION_TYPE_LABELS.get(transaction_type, transaction_type)
             parts.append(f"交易={label}")
         if filters.get("account_name"):
             parts.append(f"账户={filters['account_name']}")

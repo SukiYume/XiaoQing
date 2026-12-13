@@ -611,7 +611,7 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, db):
     assert detail.status_code == 200, detail.text
     leaf = detail.json()["data"]
     assert leaf["event"]["series_id"] == series
-    assert [entry["id"] for entry in leaf["related_instances"]] == ["meeting-2"]
+    assert [entry["start_time"][:10] for entry in leaf["related_instances"]] == [weeks[1]]
 
 
 def update_collection(db, owner, collection_id, **fields):

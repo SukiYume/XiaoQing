@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Sequence
-from datetime import datetime
-from typing import Any, TypeVar, cast
+from collections.abc import Iterable, Iterator, Sequence
+from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
 from ..models.item import ItemType
@@ -24,10 +23,9 @@ def id_batches(ids: Sequence[_Id]) -> Iterator[tuple[Sequence[_Id], str]]:
         yield batch, ",".join("?" for _ in batch)
 
 
-def _sqlite_casefold(value: Any) -> str:
-    """为 SQLite 查询提供与 Python 过滤路径一致的 Unicode casefold。"""
-
-    return str(value or "").casefold()
+def unique_ids(values: Iterable[object]) -> list[str]:
+    """去掉空值和重复项，按首次出现的顺序返回字符串 ID。"""
+    return list(dict.fromkeys(str(value) for value in values if value))
 
 
 def _sqlite_local_date(value: Any, timezone_name: Any) -> str:
@@ -38,9 +36,7 @@ def _sqlite_local_date(value: Any, timezone_name: Any) -> str:
     if not text or not zone_name:
         return ""
     try:
-        zone   = ZoneInfo(zone_name)
-        parsed = cast(datetime, TimezoneHelper.parse(text, zone))
-        return parsed.date().isoformat()
+        return TimezoneHelper.parse(text, ZoneInfo(zone_name)).date().isoformat()
     except (TypeError, ValueError):
         return ""
 
@@ -159,13 +155,6 @@ def _create_core_schema(cursor: sqlite3.Cursor) -> None:
     """)
 
 
-def _create_item_indexes(cursor: sqlite3.Cursor) -> None:
-    """创建条目索引。"""
-
-    for statement in _ITEM_INDEXES:
-        cursor.execute(statement)
-
-
 def _create_event_schema(cursor: sqlite3.Cursor) -> None:
     """创建日程集合存储表及查询索引。"""
 
@@ -204,16 +193,6 @@ def _create_event_schema(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_event_collections_time "
         "ON event_collections(owner_id, start_time, end_time) WHERE deleted = 0"
     )
-
-
-def _create_search_schema(cursor: sqlite3.Cursor) -> None:
-    """创建条目全文检索表。"""
-
-    cursor.execute("""
-        CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-            id UNINDEXED, title, content, tags, category
-        )
-    """)
 
 
 def _create_reminder_indexes(cursor: sqlite3.Cursor) -> None:
@@ -390,7 +369,9 @@ def _create_web_auth_schema(cursor: sqlite3.Cursor) -> None:
 def configure_connection(connection: sqlite3.Connection) -> None:
     """为每条线程本地连接注册确定性的查询辅助函数。"""
 
-    connection.create_function("pendo_casefold", 1, _sqlite_casefold, deterministic=True)
+    connection.create_function(
+        "pendo_casefold", 1, lambda value: str(value or "").casefold(), deterministic=True
+    )
     connection.create_function("pendo_local_date", 2, _sqlite_local_date, deterministic=True)
 
 
@@ -450,11 +431,16 @@ def initialize_schema(cursor: sqlite3.Cursor) -> None:
     """在调用方事务内创建表、索引和触发器。"""
 
     _create_core_schema(cursor)
-    _create_item_indexes(cursor)
+    for statement in _ITEM_INDEXES:
+        cursor.execute(statement)
     _create_event_schema(cursor)
     _create_audit_schema(cursor)
     _create_event_projection_triggers(cursor)
-    _create_search_schema(cursor)
+    cursor.execute("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+            id UNINDEXED, title, content, tags, category
+        )
+    """)
     _create_reminder_indexes(cursor)
     _create_scheduled_delivery_schema(cursor)
     _create_web_auth_schema(cursor)

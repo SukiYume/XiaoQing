@@ -10,33 +10,21 @@ from fastapi import Header, HTTPException, Request
 from core.sdk.capabilities import WebPersonService
 
 from ..services.db import Database
-from ..utils.db_ops import set_database_singleton
-from .auth import AuthError, WebSession, configure_auth_database, get_web_session, verify_token
+from .auth import AuthError, WebSession, get_web_session, verify_widget_token
 
 SESSION_COOKIE_NAME   : Final = "pendo_web_session"
 CSRF_HEADER_NAME      : Final = "X-CSRF-Token"
 _SAFE_METHODS         : Final = frozenset({"GET", "HEAD", "OPTIONS"})
 _REQUEST_SESSION_STATE: Final = "_pendo_web_session"
 
-# ``server.create_app`` 在开始接收请求前设置此引用。
-_db_instance: Database | None = None
 # 插件 ``init`` 绑定的 Core 能力：按网页上登录的人此刻在私聊里的身份调用别的插件（“小青”页用）。
 _web_person: WebPersonService | None = None
 
 
-def set_db(db: Database) -> None:
-    """设置 Web 依赖和聊天命令共用的数据库实例。"""
-    global _db_instance
-    _db_instance = db
-    set_database_singleton(db)
-    configure_auth_database(db)
-
-
-def get_db() -> Database:
-    """取得共享数据库；服务尚未初始化时返回 503。"""
-    if _db_instance is None:
-        raise HTTPException(status_code=503, detail="Database not initialized")
-    return _db_instance
+def get_db(request: Request) -> Database:
+    """取得 ``server.create_app`` 给这个应用的数据库。"""
+    db: Database = request.app.state.db
+    return db
 
 
 def set_web_person(person: WebPersonService | None) -> None:
@@ -65,16 +53,13 @@ def get_current_user(
             scheme, _, token = authorization.partition(" ")
             if scheme.casefold() != "bearer" or not token.strip():
                 raise HTTPException(status_code=401, detail="Invalid authorization header")
-            # verify_token 已确认这是登记在册、未吊销的只读 Widget 令牌，且 owner_id 是非空字符串。
-            payload = verify_token(token.strip(), db=get_db())
-            path   = request.url.path
-            method = request.method
-            if method != "GET" or not path.startswith("/api/widget/"):
+            owner_id = verify_widget_token(token.strip(), db=get_db(request))
+            if request.method != "GET" or not request.url.path.startswith("/api/widget/"):
                 raise HTTPException(
                     status_code = 403,
                     detail      = "Widget token is limited to /api/widget/* read-only requests",
                 )
-            return data_owner(str(payload["owner_id"]))
+            return data_owner(owner_id)
 
         session = get_current_session(request)
         if request.method not in _SAFE_METHODS:
@@ -93,11 +78,12 @@ def get_current_session(request: Request) -> WebSession:
     if isinstance(cached, WebSession):
         return cached
     try:
-        session = get_web_session(request.cookies.get(SESSION_COOKIE_NAME))
+        db = get_db(request)
+        session = get_web_session(request.cookies.get(SESSION_COOKIE_NAME), db=db)
         if session.demo:
             from .services.demo_space import ensure_demo_access
 
-            ensure_demo_access(get_db(), session.owner_id)
+            ensure_demo_access(db, session.owner_id)
         setattr(request.state, _REQUEST_SESSION_STATE, session)
         return session
     except AuthError as exc:

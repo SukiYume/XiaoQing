@@ -32,12 +32,8 @@ DEADLINE_HINTS: Final = ("到", "截止", "之前", "前")
 _WEEKDAY_EXPRESSION: Final = (
     r"(下下周|下周|(?:本|这个?)(?:周|星期|礼拜))\s*(?:周|星期|礼拜)?([一二三四五六日天])"
 )
-TIME_EXPRESSION_PATTERNS: Final = (
-    r"\d{1,2}[点:：]",
-    r"今天|明天|后天",
-    r"\d{4}-\d{1,2}-\d{1,2}",
-    r"下周|这周",
-    _WEEKDAY_EXPRESSION,
+TIME_EXPRESSION_RE: Final = re.compile(
+    rf"\d{{1,2}}[点:：]|今天|明天|后天|\d{{4}}-\d{{1,2}}-\d{{1,2}}|下周|这周|{_WEEKDAY_EXPRESSION}"
 )
 LOCATION_PATTERNS: Final = (
     r"在([^，,。.！!？?]+?)(开会|见面|会议)",
@@ -55,8 +51,8 @@ _WEEKDAY_INDEX  : Final = {
     **{name.removeprefix("周"): index for index, name in enumerate(CN_WEEKDAYS)},
     "天": 6,
 }
-_NEGATED_REMINDER: Final = re.compile(r"(?:不|别|取消|无需|不用|不要)\s*$")
-CATEGORY_KEYWORDS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+NEGATED_REMINDER_RE: Final = re.compile(r"(?:不|别|取消|无需|不用|不要)\s*$")
+CATEGORY_KEYWORDS  : Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ("健康", ("体检", "锻炼", "跑步", "健身", "运动", "医院")),
     ("工作", ("工作", "会议", "项目", "报告", "开会", "邮件", "周报")),
     ("学习", ("学习", "课程", "作业", "论文", "考试", "阅读")),
@@ -105,7 +101,7 @@ def _detect_type(text: str) -> ItemType:
         return ItemType.EVENT
     if any(keyword in text_lower for keyword in TASK_KEYWORDS):
         return ItemType.TASK
-    if _has_time_expression(text):
+    if TIME_EXPRESSION_RE.search(text):
         return ItemType.TASK if any(hint in text for hint in DEADLINE_HINTS) else ItemType.EVENT
     return ItemType.NOTE
 
@@ -186,11 +182,6 @@ def _clock_on_date(base: datetime, match: re.Match[str] | None) -> datetime | No
     return base.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
 
-def _has_time_expression(text: str) -> bool:
-    """检查是否包含时间表达"""
-    return any(re.search(pattern, text) for pattern in TIME_EXPRESSION_PATTERNS)
-
-
 def _extract_location(text: str) -> str | None:
     """提取地点"""
     for pattern in LOCATION_PATTERNS:
@@ -205,19 +196,13 @@ def _extract_rrule(text: str) -> str | None:
     for keyword, freq in REPEAT_KEYWORDS:
         if keyword in text:
             rrule_parts = [f"FREQ={freq}"]
-
-            # 提取重复次数
             count_match = re.search(r"重复(\d+)(个月|周|天|次)", text)
             if count_match:
                 rrule_parts.append(f"COUNT={count_match.group(1)}")
-
-            # 提取每月日期
             if freq == "MONTHLY":
                 day_match = re.search(r"(\d{1,2})[号日]", text)
                 if day_match:
                     rrule_parts.append(f"BYMONTHDAY={day_match.group(1)}")
-
-            # 提取星期几
             if freq == "WEEKLY":
                 for cn_day, en_day in WEEKDAY_CODES:
                     if cn_day in text:
@@ -241,7 +226,7 @@ def _extract_reminders(text: str, time_info: dict[str, str], now: datetime) -> l
     for pattern in patterns:
         for match in re.finditer(pattern, text):
             # “不要提前1小时提醒”是否定子句，与 AI 路径的偏移提取保持同一取舍。
-            if _NEGATED_REMINDER.search(text[max(0, match.start() - 8) : match.start()]):
+            if NEGATED_REMINDER_RE.search(text[max(0, match.start() - 8) : match.start()]):
                 continue
             num  = int(match.group(1))
             unit = match.group(2)

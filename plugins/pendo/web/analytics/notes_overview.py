@@ -8,8 +8,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from ...services.db import Database
-from ...utils.identifiers import public_id
-from ...utils.time_utils import TimezoneHelper, iso_week_key, months_in_range
+from ...utils.time_utils import TimezoneHelper, months_in_range
 from ..utils import (
     BucketGranularity,
     bucket_granularity,
@@ -81,43 +80,20 @@ def _cadence_key(day: date, granularity: BucketGranularity) -> str:
 
 def _cadence_slots(
     start_day: date, end_day: date, granularity: BucketGranularity
-) -> list[tuple[str, JsonObject]]:
-    """生成图表轴槽；即使某个周期没有新增也保留零值位置。"""
+) -> list[tuple[str, str]]:
+    """生成图表轴槽（桶键，标签）；即使某个周期没有新增也保留零值位置。"""
 
-    slots: list[tuple[str, JsonObject]] = []
     if granularity == "year":
-        for year in range(start_day.year, end_day.year + 1):
-            key = str(year)
-            slots.append((key, {"date": f"{year}-01-01", "label": key, "year": key}))
-        return slots
-
+        return [(str(year), str(year)) for year in range(start_day.year, end_day.year + 1)]
     if granularity == "month":
-        for cursor in months_in_range(start_day, end_day):
-            key = cursor.strftime("%Y-%m")
-            slots.append((key, {"date": cursor.isoformat(), "label": key, "month": key}))
-        return slots
+        return [(cursor.strftime("%Y-%m"),) * 2 for cursor in months_in_range(start_day, end_day)]
 
-    if granularity == "week":
-        monday = start_day - timedelta(days=start_day.weekday())
-        for offset in range(0, (end_day - monday).days + 1, 7):
-            cursor = monday + timedelta(days=offset)
-            key = cursor.isoformat()
-            slots.append(
-                (
-                    key,
-                    {
-                        "date" : key,
-                        "label": f"{cursor.month}/{cursor.day}",
-                        "week" : iso_week_key(cursor),
-                    },
-                )
-            )
-        return slots
-
-    for offset in range((end_day - start_day).days + 1):
-        current = start_day + timedelta(days=offset)
-        key = current.isoformat()
-        slots.append((key, {"date": key, "label": f"{current.month}/{current.day}"}))
+    first = start_day - timedelta(days=start_day.weekday()) if granularity == "week" else start_day
+    step  = 7 if granularity == "week" else 1
+    slots = []
+    for offset in range(0, (end_day - first).days + 1, step):
+        cursor = first + timedelta(days=offset)
+        slots.append((cursor.isoformat(), f"{cursor.month}/{cursor.day}"))
     return slots
 
 
@@ -127,8 +103,8 @@ def _build_cadence(
     """把数据库返回的创建日计数合并到完整轴槽。"""
 
     return [
-        {**payload, "count": counter.get(key, 0)}
-        for key, payload in _cadence_slots(start_day, end_day, granularity)
+        {"label": label, "count": counter.get(key, 0)}
+        for key, label in _cadence_slots(start_day, end_day, granularity)
     ]
 
 
@@ -202,8 +178,6 @@ def build_notes_overview(
         "week_new_count": summary["week_new_count"],
         "average_length": round(total_length / total_count, 1) if total_count else 0,
         "tagged_rate"   : round(tagged_count / total_count, 4) if total_count else 0,
-        "range_start"   : period.range_start.isoformat() if period.range_start else None,
-        "range_end"     : period.range_end.isoformat() if period.range_end else None,
     }
     if summary_only:
         return {"summary": summary_data}
@@ -267,19 +241,6 @@ def build_notes_overview(
     cadence = _build_cadence(
         cadence_counter, period.cadence_start, period.cadence_end, period.granularity
     )
-    recent_notes = [
-        {**dict(row), "display_id": public_id(row["id"])}
-        for row in conn.execute(
-            f"""
-            SELECT i.id, i.title, i.content, i.category, i.created_at, i.updated_at
-            FROM items AS i
-            WHERE {where}
-            ORDER BY i.updated_at DESC, i.id DESC
-            LIMIT 6
-            """,
-            params,
-        ).fetchall()
-    ]
     all_categories = [
         str(row["category"])
         for row in conn.execute(
@@ -298,44 +259,26 @@ def build_notes_overview(
         "hot_tags"           : hot_tags,
         "cadence"            : cadence,
         "cadence_granularity": period.granularity,
-        "recent_notes"       : recent_notes,
         "all_categories"     : all_categories,
     }
 
 
-def build_notes_widget_overview(
-    db: Database, owner_id: str, today_day: date, *, limit: int
-) -> JsonObject:
+def build_notes_widget_overview(db: Database, owner_id: str, *, limit: int) -> JsonObject:
     """用计数与有界预览生成 Widget 笔记摘要。"""
 
-    week_start = today_day - timedelta(days=_WEEK_NEW_WINDOW_DAYS - 1)
-    timezone_name = TimezoneHelper.get_user_timezone(owner_id, db).key
-    conn          = db.get_connection()
-    summary       = conn.execute(
-        f"""
-        SELECT COUNT(*) AS total_count,
-               {_NOTE_WEEK_NEW_COUNT_SQL}
+    conn        = db.get_connection()
+    total_count = conn.execute(
+        "SELECT COUNT(*) FROM items WHERE owner_id = ? AND type = 'note' AND deleted = 0",
+        (owner_id,),
+    ).fetchone()[0]
+    recent_notes = conn.execute(
+        """
+        SELECT i.title, i.category
         FROM items AS i
-        WHERE i.owner_id = :owner_id AND i.type = 'note' AND i.deleted = 0
+        WHERE i.owner_id = ? AND i.type = 'note' AND i.deleted = 0
+        ORDER BY i.updated_at DESC, i.id DESC
+        LIMIT ?
         """,
-        {
-            "week_start": week_start.isoformat(),
-            "today"     : today_day.isoformat(),
-            "owner_id"  : owner_id,
-            "timezone"  : timezone_name,
-        },
-    ).fetchone()
-    recent_notes = [
-        {**dict(row), "display_id": public_id(row["id"])}
-        for row in conn.execute(
-            """
-            SELECT i.id, i.title, i.content, i.category
-            FROM items AS i
-            WHERE i.owner_id = ? AND i.type = 'note' AND i.deleted = 0
-            ORDER BY i.updated_at DESC, i.id DESC
-            LIMIT ?
-            """,
-            (owner_id, limit),
-        ).fetchall()
-    ]
-    return {"summary": dict(summary), "recent_notes": recent_notes}
+        (owner_id, limit),
+    ).fetchall()
+    return {"total_count": total_count, "recent_notes": [dict(row) for row in recent_notes]}

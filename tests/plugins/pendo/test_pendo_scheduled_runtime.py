@@ -12,7 +12,6 @@ import pytest
 from core.app import XiaoQingApp
 from core.channels.onebot.transport import OneBotActionOutcomeUnknown
 from core.sdk.interfaces import DeliveryTarget, PluginCapabilities
-from plugins.pendo import main as pendo
 from plugins.pendo import main as pendo_main
 from plugins.pendo.commands import scheduled
 from plugins.pendo.config import PendoConfig
@@ -142,25 +141,30 @@ class TestScheduledTasks:
         assert result == []
         _assert_only_active_demo_owner_remains(db)
 
-    def test_reminder_scheduled_handler_uses_the_shared_services(
+    def test_daily_prune_drops_only_confirmed_reminders_older_than_the_retention(
         self, db, service_context, monkeypatch
     ):
-        # 2030-01-01 09:00（上海）到点的提醒。
-        freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 1, 0, tzinfo=UTC))
+        freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 6, 1, tzinfo=UTC))
         insert_item(
             db,
             "qq:1001",
             "event",
-            "到点提醒",
-            start_time   = "2030-01-01T10:00:00",
-            remind_times = ["2030-01-01T09:00:00"],
+            "保留期",
+            id           = "retention-event",
+            remind_times = ["2030-01-01T09:00:00", "2030-05-30T09:00:00", "2030-05-31T09:00:00"],
         )
+        with db.get_connection() as conn:
+            for remind_time in ("2030-01-01T01:00:00+00:00", "2030-05-30T01:00:00+00:00"):
+                conn.execute(
+                    "UPDATE reminder_logs SET confirmed_at = ?, state = 'confirmed' "
+                    "WHERE item_id = 'retention-event' AND remind_time = ?",
+                    (remind_time, remind_time),
+                )
 
-        result = asyncio.run(pendo_main.scheduled(service_context))
+        assert asyncio.run(pendo_main.scheduled_prune_operation_logs(service_context)) == []
 
-        assert len(result) == 1
-        assert result[0].target.user_id == "1001"
-        assert "到点提醒" in result[0].message[0]["data"]["text"]
+        kept = [row["remind_time"] for row in db.get_reminder_logs("retention-event")]
+        assert kept == ["2030-05-30T01:00:00+00:00", "2030-05-31T01:00:00+00:00"]
 
 
 # ──────────────────── 主动素材 ────────────────────
@@ -398,11 +402,11 @@ async def test_core_delivers_owner_reminder_and_settles_lease(
         with pendo_service_context(
             db, tmp_path, event={"message_type": "group", "group_id": 2002}
         ) as context:
-            (delivery,) = await pendo.scheduled(context)
+            (delivery,) = await pendo_main.scheduled(context)
             assert delivery.target == DeliveryTarget("private", 1001)
             assert db.get_reminder_logs(event)[0]["state"] == "claimed"
             await app._deliver_schedule_result([delivery], name, principal, "reminder")
-            assert await pendo.scheduled(context) == []
+            assert await pendo_main.scheduled(context) == []
         (action,) = actions
         assert action["action"] == "send_private_msg"
         assert action["params"]["user_id"] == 1001
@@ -430,7 +434,7 @@ async def test_daily_marker_and_lease_follow_transport_result(
     db.update_user_settings("qq:1001", {"timezone": "UTC", "daily_report_time": "00:00"})
     insert_item(db, "qq:1001", "note", "用户笔记")
     with pendo_service_context(db, tmp_path) as context:
-        (delivery,) = await pendo.scheduled_daily_briefing(context)
+        (delivery,) = await pendo_main.scheduled_daily_briefing(context)
         assert (
             db.get_user_settings("qq:1001")["settings_json"].get("last_daily_briefing_date") is None
         )
@@ -441,7 +445,7 @@ async def test_daily_marker_and_lease_follow_transport_result(
         marker = db.get_user_settings("qq:1001")["settings_json"].get("last_daily_briefing_date")
         assert marker == ("2030-01-01" if outcome is True else None)
         if outcome is not False:
-            assert await pendo.scheduled_daily_briefing(context) == []
+            assert await pendo_main.scheduled_daily_briefing(context) == []
 
 
 async def test_invalid_reminder_owner_releases_claim(db, monkeypatch):
@@ -471,7 +475,7 @@ async def test_restart_after_scheduler_downtime_replays_due_reminders_once(tmp_p
     try:
         db.update_user_settings("qq:1001", {"timezone": "UTC"})
         with pendo_service_context(db, tmp_path) as context:
-            assert await pendo.scheduled(context) == []
+            assert await pendo_main.scheduled(context) == []
         due = (start + timedelta(minutes=10)).isoformat()
         item = insert_item(db, "qq:1001", "event", "午间提醒", start_time=due, remind_times=[due])
     finally:
@@ -480,10 +484,10 @@ async def test_restart_after_scheduler_downtime_replays_due_reminders_once(tmp_p
     try:
         clock.instant = start + timedelta(minutes=30)
         with pendo_service_context(resumed, tmp_path) as context:
-            (delivery,) = await pendo.scheduled(context)
+            (delivery,) = await pendo_main.scheduled(context)
             assert delivery.target == DeliveryTarget("private", 1001)
             await settle_pendo_deliveries([delivery], context, True)
             assert resumed.get_reminder_logs(item)[0]["state"] == "sent"
-            assert await pendo.scheduled(context) == []
+            assert await pendo_main.scheduled(context) == []
     finally:
         resumed.cleanup()

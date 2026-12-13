@@ -1,21 +1,26 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
-import { showModal, closeModal, showConfirmModal, safeHtml } from '../components/modal.js';
-import { buildFormHTML, getFormData, initFormInteractions } from '../components/form.js';
-import { captureFormDraft, reopenWithDraft } from '../components/form.js';
+import { confirmAndDelete } from '../components/confirm_delete.js';
+import { showModal, closeModal, safeHtml } from '../components/modal.js';
+import {
+    buildFormHTML,
+    captureFormDraft,
+    getFormData,
+    initFormInteractions,
+    reopenWithDraft,
+} from '../components/form.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
 import {
     errorMessage,
     finiteNumber,
-    isRecord,
     isoDate,
-    nonNegativeInteger,
+    isValidDateInput,
     pad2,
     parseDate,
     previewText,
-    records,
 } from '../utils/format.js';
 import {
+    createInstantMemory,
     fetchUserTimeZone,
     todayInUserTimeZone,
     zonedDateKey,
@@ -23,10 +28,9 @@ import {
     zonedDateTimeToInput,
     zonedInputToUtcIso,
 } from '../utils/timezone.js';
-import { createInstantMemory } from '../utils/timezone.js';
-import { moodIcon, pixelIcon, weatherIcon } from '../utils/icons.js';
+import { MOOD_LABELS, moodIcon, pixelIcon, weatherIcon } from '../utils/icons.js';
 import { categoryColors } from '../utils/palette.js';
-import { escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { createLatestGate, emitDataChanged, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
 
 const WEATHER_OPTIONS     = Object.freeze(['晴', '多云', '雨', '雪', '雾', '风']);
 const MOOD_SWATCHES       = Object.freeze(categoryColors('pink'));
@@ -43,21 +47,7 @@ const DIARY_NAV_NEXT_ICON = `
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
         <path d="M6.25 3.5 10.5 8l-4.25 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>`;
-const DEFAULT_MOOD_LABELS = {
-    happy: '开心',
-    calm: '平静',
-    excited: '兴奋',
-    sad: '难过',
-    angry: '生气',
-    tired: '疲惫',
-    anxious: '焦虑',
-    grateful: '感恩',
-    neutral: '普通',
-};
-const DEFAULT_MOOD_OPTIONS = Object.keys(DEFAULT_MOOD_LABELS).map((id) => ({
-    value: id,
-    label: DEFAULT_MOOD_LABELS[id],
-}));
+const MOOD_OPTIONS        = Object.entries(MOOD_LABELS).map(([value, label]) => ({ value, label }));
 
 const DIARY_FIELDS = [
     { name: 'diary_date', label: '日期', type: 'date', required: true },
@@ -87,10 +77,7 @@ let _loading                = false;
 let _templates              = [];
 let _templatesLoaded        = false;
 let _unsubscribeDataChanges = null;
-let _moodLabels             = { ...DEFAULT_MOOD_LABELS };
-let _moodOptions            = [...DEFAULT_MOOD_OPTIONS];
-let _loadVersion            = 0;
-let _lifecycleVersion       = 0;
+const _loadGate             = createLatestGate();
 let _formOpening            = false;
 
 // ---------- 接口边界、日期与展示格式 ----------
@@ -112,28 +99,17 @@ function monthLabel(year, month) {
     return `${year}年${month}月`;
 }
 
+// 日历里点到相邻月份的日期时，越过年份范围的目标月直接忽略。
 async function updateMonth(year, month, selectedDate = '') {
-    if (
-        !Number.isInteger(year) ||
-        year < DIARY_YEAR_START ||
-        year > DIARY_YEAR_END ||
-        !Number.isInteger(month) ||
-        month < 1 ||
-        month > 12
-    ) {
-        return false;
-    }
+    if (year < DIARY_YEAR_START || year > DIARY_YEAR_END) return;
 
-    const parsedSelectedDate = parseDate(selectedDate);
-    const selectedDateKey    = parsedSelectedDate ? isoDate(parsedSelectedDate) : '';
-    const targetPrefix       = `${year}-${pad2(month)}`;
-    const nextSelectedDate   = selectedDateKey.startsWith(targetPrefix) ? selectedDateKey : '';
+    const nextSelectedDate = selectedDate.startsWith(monthInputValue(year, month)) ? selectedDate : '';
     if (_year === year && _month === month) {
         if (nextSelectedDate && nextSelectedDate !== _selectedDate) {
             _selectedDate = nextSelectedDate;
             renderPage();
         }
-        return true;
+        return;
     }
 
     _year = year;
@@ -142,7 +118,6 @@ async function updateMonth(year, month, selectedDate = '') {
     _overview = null;
     _selectedDate = nextSelectedDate;
     await loadAndRender();
-    return true;
 }
 
 function parseMonthInput(value) {
@@ -152,7 +127,6 @@ function parseMonthInput(value) {
     if (!matched) return null;
     const year  = Number(matched[1]);
     const month = Number(matched[2]);
-    if (!Number.isInteger(year) || !Number.isInteger(month)) return null;
     if (year < DIARY_YEAR_START || year > DIARY_YEAR_END) return null;
     if (month < 1 || month > 12) return null;
     return { year, month };
@@ -165,7 +139,7 @@ function diaryWordCount(item) {
 function moodLabelText(mood) {
     const normalized = String(mood || '').trim();
     const moodId     = normalized.toLowerCase();
-    return Object.hasOwn(_moodLabels, moodId) ? _moodLabels[moodId] : normalized;
+    return Object.hasOwn(MOOD_LABELS, moodId) ? MOOD_LABELS[moodId] : normalized;
 }
 
 function itemEntryTimestamp(item) {
@@ -203,16 +177,10 @@ function defaultEntryTime(dateStr, userTimeZone) {
     return `${date ? isoDate(date) : todayInUserTimeZone()}T${nowInput.slice(11, 16)}`;
 }
 
-function compactDiaryCellLabel(entry, maxChars = 8) {
-    const text = String(entry?.content || entry?.title || '')
-        .replace(/^[\s\u3000]+/, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (!text) return '';
-    const limit = Number.isInteger(maxChars) && maxChars > 0 ? maxChars : 8;
+function compactDiaryCellLabel(entry) {
+    const text  = String(entry?.content || entry?.title || '').replace(/\s+/g, ' ').trim();
     const chars = Array.from(text);
-    if (chars.length <= limit) return text;
-    return `${chars.slice(0, limit).join('')}…`;
+    return chars.length <= 8 ? text : `${chars.slice(0, 8).join('')}…`;
 }
 
 function formatDateLabel(value) {
@@ -230,100 +198,25 @@ function formatWordMetric(value) {
     return String(Math.round(words));
 }
 
-function sortItems(items) {
-    return records(items).sort((a, b) => {
-        const dateA = `${a.diary_date || ''}|${itemEntryTimestamp(a)}`;
-        const dateB = `${b.diary_date || ''}|${itemEntryTimestamp(b)}`;
-        return dateB.localeCompare(dateA);
-    });
-}
-
 function buildItemsByDate(items) {
     const map = new Map();
-    sortItems(items).forEach((item) => {
-        const key = item.diary_date || '';
-        if (!parseDate(key)) return;
-        if (!map.has(key)) map.set(key, []);
-        map.get(key).push(item);
+    items.forEach((item) => {
+        if (!map.has(item.diary_date)) map.set(item.diary_date, []);
+        map.get(item.diary_date).push(item);
     });
     return map;
 }
 
 function ensureSelectedDate() {
-    const monthPrefix = `${_year}-${pad2(_month)}`;
-    const dates       = new Set(
-        _items
-            .map((item) => item.diary_date)
-            .filter((value) => typeof value === 'string' && value.startsWith(monthPrefix)),
-    );
-    const today          = todayInUserTimeZone();
-    const inCurrentMonth = monthPrefix === today.slice(0, 7);
-    if (_selectedDate && _selectedDate.startsWith(monthPrefix)) return;
-    if (inCurrentMonth) {
+    const monthPrefix = monthInputValue(_year, _month);
+    if (_selectedDate.startsWith(monthPrefix)) return;
+    const today = todayInUserTimeZone();
+    if (today.startsWith(monthPrefix)) {
         _selectedDate = today;
         return;
     }
-    const sortedDates = [...dates].sort((a, b) => b.localeCompare(a));
-    _selectedDate = sortedDates[0] || monthStart(_year, _month);
-}
-
-function normalizeDiaryOverview(payload) {
-    const overview   = isRecord(payload) ? payload : {};
-    const summary    = isRecord(overview.summary) ? overview.summary : {};
-    const busiestDay = isRecord(summary.busiest_day) ? summary.busiest_day : null;
-
-    return {
-        summary: {
-            entry_count: nonNegativeInteger(summary.entry_count),
-            active_days: nonNegativeInteger(summary.active_days),
-            current_streak: nonNegativeInteger(summary.current_streak),
-            longest_streak: nonNegativeInteger(summary.longest_streak),
-            average_length: Math.max(0, finiteNumber(summary.average_length)),
-            total_words: nonNegativeInteger(summary.total_words),
-            fill_rate: Math.min(1, Math.max(0, finiteNumber(summary.fill_rate))),
-            busiest_day: busiestDay
-                ? {
-                      date: typeof busiestDay.date === 'string' ? busiestDay.date : '',
-                      words: nonNegativeInteger(busiestDay.words),
-                  }
-                : null,
-        },
-        mood_breakdown: records(overview.mood_breakdown)
-            .map((item) => ({
-                mood: String(item.mood || '').trim(),
-                count: nonNegativeInteger(item.count),
-                share: Math.min(1, Math.max(0, finiteNumber(item.share))),
-            }))
-            .filter((item) => item.mood && item.count > 0),
-        cadence: records(overview.cadence).map((item) => ({
-            date: typeof item.date === 'string' ? item.date : '',
-            label: typeof item.label === 'string' ? item.label : '',
-            words: nonNegativeInteger(item.words),
-        })),
-        recent_entries: records(overview.recent_entries),
-        template_usage: records(overview.template_usage)
-            .map((item) => ({
-                template_id: String(item.template_id || '').trim(),
-                count: nonNegativeInteger(item.count),
-            }))
-            .filter((item) => item.template_id && item.count > 0),
-    };
-}
-
-function normalizeTemplates(value) {
-    return records(value)
-        .map((template) => {
-            const id      = String(template.id || '').trim();
-            const prompts = Array.isArray(template.prompts)
-                ? [...new Set(template.prompts.map((prompt) => String(prompt || '').trim()).filter(Boolean))]
-                : [];
-            return {
-                id,
-                name: String(template.name || id).trim() || id,
-                prompts,
-            };
-        })
-        .filter((template) => template.id);
+    const dates = _items.map((item) => item.diary_date).filter((date) => date.startsWith(monthPrefix));
+    _selectedDate = dates.sort().at(-1) || monthStart(_year, _month);
 }
 
 async function fetchItems(year, month) {
@@ -331,7 +224,7 @@ async function fetchItems(year, month) {
     let page       = 1;
     const pageSize = 80;
     while (true) {
-        const res = await api.get('/items', {
+        const { data } = await api.get('/items', {
             type: 'diary',
             date_field: 'diary_date',
             start_date: monthStart(year, month),
@@ -341,71 +234,36 @@ async function fetchItems(year, month) {
             sort: 'entry_time',
             order: 'desc',
         });
-        const data  = isRecord(res?.data) ? res.data : {};
-        const batch = records(data.items);
-        const total = nonNegativeInteger(data.total);
-        items.push(...batch);
-        if (items.length >= total || batch.length < pageSize) break;
+        items.push(...data.items);
+        if (items.length >= data.total || data.items.length < pageSize) break;
         page += 1;
     }
-    return sortItems(items);
+    // 同一天内按记录时间从新到旧排列。
+    return items.sort((a, b) => {
+        const keyA = `${a.diary_date}|${itemEntryTimestamp(a)}`;
+        const keyB = `${b.diary_date}|${itemEntryTimestamp(b)}`;
+        return keyB.localeCompare(keyA);
+    });
 }
 
 async function fetchOverview(year, month) {
-    const res = await api.get('/stats/diary/overview', {
+    const { data } = await api.get('/stats/diary/overview', {
         year,
         month,
         today: todayInUserTimeZone(),
     });
-    return normalizeDiaryOverview(res?.data);
+    return data;
 }
 
 async function loadTemplates() {
     if (_templatesLoaded) return;
     try {
-        const res = await api.get('/config/diary/templates');
-        _templates = normalizeTemplates(res?.data?.templates);
+        const { data } = await api.get('/config/diary/templates');
+        _templates = data.templates;
         _templatesLoaded = true;
     } catch {
         _templates = [];
     }
-}
-
-async function loadMoodOptions() {
-    try {
-        const res           = await api.get('/config/diary/moods');
-        const data          = isRecord(res?.data) ? res.data : {};
-        const fetchedLabels = isRecord(data.mood_labels) ? data.mood_labels : {};
-        const fetchedMoods  = records(data.moods);
-        const validMoodId   = (value) => {
-            const id = String(value || '')
-                .trim()
-                .toLowerCase();
-            return /^[a-z0-9_-]+$/.test(id) && !['__proto__', 'constructor', 'prototype'].includes(id) ? id : '';
-        };
-
-        const labels = { ...DEFAULT_MOOD_LABELS };
-        for (const [rawId, label] of Object.entries(fetchedLabels)) {
-            const id = validMoodId(rawId);
-            if (id) labels[id] = String(label || '').trim() || id;
-        }
-
-        const configuredOptions = fetchedMoods
-            .map((item) => {
-                const id = validMoodId(item.id);
-                return id ? { value: id, label: String(item.label || labels[id] || id) } : null;
-            })
-            .filter((item) => item !== null);
-        _moodLabels = labels;
-        _moodOptions = configuredOptions.length
-            ? configuredOptions
-            : Object.keys(labels).map((id) => ({ value: id, label: labels[id] }));
-        return;
-    } catch {
-        // 配置接口临时不可用时继续使用与后端一致的内置选项。
-    }
-    _moodLabels = { ...DEFAULT_MOOD_LABELS };
-    _moodOptions = [...DEFAULT_MOOD_OPTIONS];
 }
 
 function buildCalendarDays(year, month) {
@@ -521,9 +379,7 @@ function renderCalendarPanel(entries) {
                         .map((day) => {
                             const list       = entries.get(day.key) || [];
                             const first      = list[0];
-                            const totalWords = list.length
-                                ? list.reduce((sum, item) => sum + diaryWordCount(item), 0)
-                                : 0;
+                            const totalWords = list.reduce((sum, item) => sum + diaryWordCount(item), 0);
                             const metric = list.length > 1 ? `${list.length} 篇 ${totalWords} 字` : `${totalWords} 字`;
                             const meta = list.length > 1 ? '' : compactDiaryCellLabel(first);
                             const copy = meta ? `${metric} ${meta}` : metric;
@@ -805,11 +661,8 @@ function renderTemplateAnswers(answers) {
 }
 
 function templateAnswerInputRows(template, answers = []) {
-    const prompts = Array.isArray(template?.prompts)
-        ? [...new Set(template.prompts.map((prompt) => String(prompt || '').trim()).filter(Boolean))]
-        : [];
     const remainingAnswers = normalizeTemplateAnswers(answers);
-    const rows             = prompts.map((prompt) => {
+    const rows             = (template?.prompts ?? []).map((prompt) => {
         const answerIndex = remainingAnswers.findIndex((item) => item.prompt === prompt);
         const matched     = answerIndex >= 0 ? remainingAnswers.splice(answerIndex, 1)[0] : null;
         return { prompt, answer: matched?.answer || '' };
@@ -844,12 +697,8 @@ function renderTemplateAnswerInputs(template, answers = []) {
 }
 
 function collectTemplateAnswers(form) {
-    return [...form.querySelectorAll('.diary-template-answer-input')]
-        .map((el) => ({
-            prompt: String(el.dataset.prompt || '').trim(),
-            answer: String(el.value || '').trim(),
-        }))
-        .filter((item) => item.prompt || item.answer);
+    const inputs = [...form.querySelectorAll('.diary-template-answer-input')];
+    return normalizeTemplateAnswers(inputs.map((el) => ({ prompt: el.dataset.prompt, answer: el.value })));
 }
 
 function templateAnswersToContent(answers) {
@@ -859,14 +708,7 @@ function templateAnswersToContent(answers) {
         .join('\n\n');
 }
 
-function dispatchDiaryChange() {
-    window.dispatchEvent(new CustomEvent('pendo-data-changed', { detail: { type: 'diary' } }));
-}
-
 export function openDiaryViewModal(item) {
-    if (!isRecord(item)) {
-        throw new TypeError('查看日记需要有效的条目');
-    }
     const moodScore = finiteNumber(item.mood_score);
     const bodyHTML  = `
         <div class="diary-view-meta">
@@ -906,7 +748,7 @@ async function openDiaryFormModal(existing = null, presetDate = null) {
     _formOpening = true;
     try {
         const userTimeZone = await fetchUserTimeZone();
-        const diary    = isRecord(existing) ? existing : null;
+        const diary    = existing;
         const isEdit   = diary !== null;
         const formDate = diary?.diary_date || presetDate || _selectedDate || todayInUserTimeZone();
         const instants = createInstantMemory();
@@ -921,7 +763,7 @@ async function openDiaryFormModal(existing = null, presetDate = null) {
                 value = inputValue;
             }
             const nextField = { ...field, value };
-            if (field.name === 'mood') nextField.options = _moodOptions;
+            if (field.name === 'mood') nextField.options = MOOD_OPTIONS;
             return nextField;
         });
 
@@ -944,9 +786,8 @@ async function openDiaryFormModal(existing = null, presetDate = null) {
                     <div id="diary-template-hint" class="diary-template-hint" hidden></div>
                 </div>`;
         } else if (isEdit) {
-            const existingAnswers = normalizeTemplateAnswers(diary.template_answers);
-            const template = _templates.find((tpl) => String(tpl.id) === String(diary.template_id));
-            const answerInputs = renderTemplateAnswerInputs(template, existingAnswers);
+            const template     = _templates.find((tpl) => tpl.id === diary.template_id);
+            const answerInputs = renderTemplateAnswerInputs(template, diary.template_answers);
             if (answerInputs) {
                 templateSectionHTML = `
                     <div class="form-group">
@@ -975,7 +816,7 @@ async function openDiaryFormModal(existing = null, presetDate = null) {
             const templateHint = content.querySelector('#diary-template-hint');
             initCustomSelects(content, {
                 'diary-template-sel': (value) => {
-                    const template = _templates.find((tpl) => String(tpl.id) === String(value));
+                    const template = _templates.find((tpl) => tpl.id === value);
                     if (!template || !template.prompts?.length) {
                         templateHint.innerHTML = '';
                         templateHint.hidden = true;
@@ -999,24 +840,21 @@ async function openDiaryFormModal(existing = null, presetDate = null) {
         const saveButton = content.querySelector('#diary-modal-save');
         saveButton.onclick = async () => {
             if (saveButton.disabled) return;
-            const form                 = content.querySelector('#diary-form');
-            const data                 = getFormData(form);
-            const templateAnswerInputs = form.querySelectorAll('.diary-template-answer-input');
-            const templateAnswers      = collectTemplateAnswers(form);
-            if (templateAnswerInputs.length || templateAnswers.length) {
+            const form = content.querySelector('#diary-form');
+            const data = getFormData(form);
+            if (form.querySelector('.diary-template-answer-input')) {
+                const templateAnswers = collectTemplateAnswers(form);
                 data.template_answers = templateAnswers;
                 if (!String(data.content || '').trim()) {
                     data.content = templateAnswersToContent(templateAnswers);
                 }
             }
-            const rawDiaryDate = String(data.diary_date || '').trim();
-            if (!rawDiaryDate) {
+            const diaryDate = String(data.diary_date || '').trim();
+            if (!diaryDate) {
                 showToast('请选择日期', 'warning');
                 return;
             }
-            const parsedDiaryDate = parseDate(rawDiaryDate);
-            const diaryDate       = parsedDiaryDate ? isoDate(parsedDiaryDate) : '';
-            if (diaryDate !== rawDiaryDate) {
+            if (!isValidDateInput(diaryDate)) {
                 showToast('请选择有效日期', 'warning');
                 return;
             }
@@ -1044,9 +882,7 @@ async function openDiaryFormModal(existing = null, presetDate = null) {
             saveButton.disabled = true;
             try {
                 if (isEdit) {
-                    const itemId = typeof diary.id === 'string' ? diary.id.trim() : '';
-                    if (!itemId) throw new Error('日记缺少有效编号');
-                    await api.put(`/items/${encodeURIComponent(itemId)}`, { ...data, version: diary.version });
+                    await api.put(`/items/${encodeURIComponent(diary.id)}`, { ...data, version: diary.version });
                     showToast('日记已更新', 'success');
                 } else {
                     await api.post('/items', { type: 'diary', ...data });
@@ -1054,7 +890,7 @@ async function openDiaryFormModal(existing = null, presetDate = null) {
                 }
                 closeModal(content);
                 _selectedDate = diaryDate;
-                dispatchDiaryChange();
+                emitDataChanged('diary');
             } catch (error) {
                 showToast(`保存失败：${errorMessage(error)}`, 'error');
             } finally {
@@ -1068,33 +904,22 @@ async function openDiaryFormModal(existing = null, presetDate = null) {
     }
 }
 
-async function deleteDiary(item, onCancel = null, onFailure = null) {
-    if (!isRecord(item)) return;
-    const confirmed = await showConfirmModal({
-        title: '删除日记',
-        message: `确定要删除“${item.title || formatDateLabel(item.diary_date)}”吗？删除后内容将无法恢复。`,
-        confirmText: '删除',
-        cancelText: '取消',
-        tone: 'danger',
+function deleteDiary(item, onCancel, onFailure) {
+    return confirmAndDelete({
+        path: `/items/${encodeURIComponent(item.id)}`,
+        type: 'diary',
+        confirm: {
+            title: '删除日记',
+            message: `确定要删除“${item.title || formatDateLabel(item.diary_date)}”吗？删除后内容将无法恢复。`,
+        },
+        doneText: '日记已删除',
+        onCancel,
+        onFailure,
     });
-    if (!confirmed) {
-        if (typeof onCancel === 'function') await onCancel();
-        return;
-    }
-    try {
-        const itemId = typeof item.id === 'string' ? item.id.trim() : '';
-        if (!itemId) throw new Error('日记缺少有效编号');
-        await api.delete(`/items/${encodeURIComponent(itemId)}`);
-        showToast('日记已删除', 'success');
-        dispatchDiaryChange();
-    } catch (error) {
-        showToast(`删除失败：${errorMessage(error)}`, 'error');
-        if (typeof onFailure === 'function') await onFailure();
-    }
 }
 
 function findDiaryItem(itemId) {
-    return _items.find((item) => String(item.id) === String(itemId)) || null;
+    return _items.find((item) => item.id === itemId) || null;
 }
 
 // ---------- 页面交互与异步生命周期 ----------
@@ -1200,19 +1025,11 @@ function attachListeners() {
 }
 
 async function loadAndRender() {
-    const container = _container;
-    if (!container) return;
+    if (!_container) return;
 
-    const lifecycleVersion = _lifecycleVersion;
-    const loadVersion      = ++_loadVersion;
-    const year             = _year;
-    const month            = _month;
-    const isCurrent        = () =>
-        _container === container &&
-        _lifecycleVersion === lifecycleVersion &&
-        _loadVersion === loadVersion &&
-        _year === year &&
-        _month === month;
+    const year      = _year;
+    const month     = _month;
+    const isCurrent = _loadGate.begin();
 
     _loading = true;
     renderPage();
@@ -1235,14 +1052,8 @@ async function loadAndRender() {
 }
 
 export function render(container) {
-    _unsubscribeDataChanges?.();
-    _lifecycleVersion += 1;
-    _loadVersion += 1;
+    destroy();
     _container = container;
-    _items = [];
-    _overview = null;
-    _loading = false;
-    _selectedDate = '';
     const now = parseDate(todayInUserTimeZone());
     _year = now.getFullYear();
     _month = now.getMonth() + 1;
@@ -1251,16 +1062,10 @@ export function render(container) {
         void loadAndRender();
     });
     void loadAndRender();
-
-    const lifecycleVersion = _lifecycleVersion;
-    void loadMoodOptions().then(() => {
-        if (_container === container && _lifecycleVersion === lifecycleVersion) renderPage();
-    });
 }
 
 export function destroy() {
-    _lifecycleVersion += 1;
-    _loadVersion += 1;
+    _loadGate.invalidate();
     _unsubscribeDataChanges?.();
     _unsubscribeDataChanges = null;
     _container = null;

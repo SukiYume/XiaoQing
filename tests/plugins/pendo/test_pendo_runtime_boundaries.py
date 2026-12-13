@@ -59,7 +59,7 @@ class TestPendoRuntimeBoundaries:
 
         await pendo_main.init(context)
         try:
-            database = pendo_main._runtime_service.database
+            database = db_ops.get_database(context)
             assert database is not None
             connection = database.get_connection()
 
@@ -75,7 +75,6 @@ class TestPendoRuntimeBoundaries:
 
             await pendo_main.shutdown(context)
 
-            assert context.state["pendo_runtime"] == {}
             with pytest.raises(sqlite3.ProgrammingError, match="closed"):
                 connection.execute("SELECT 1")
             assert db_ops.detach_database_singleton() is None
@@ -137,32 +136,31 @@ class TestPendoRuntimeBoundaries:
         assert PendoRuntimeService().start_web(object()) is False
         assert calls == ["stop"]
 
-    def test_shutdown_retains_resources_until_web_stops(self, monkeypatch):
+    def test_shutdown_retains_resources_until_web_stops(self, monkeypatch, tmp_path):
         from plugins.pendo import main as pendo_main
-        from plugins.pendo.services.runtime import PendoRuntimeService
         from plugins.pendo.web import server as web_server
 
         cleaned = []
         database = SimpleNamespace(cleanup=lambda: cleaned.append("db"))
-        service = PendoRuntimeService()
-        service.adopt_database(database)
+        service = pendo_main._runtime_service
+        db_ops.set_database_singleton(None)
+        service.open_database(pendo_context(data_dir=tmp_path), lambda _path: database)
         stopped = [False]
 
         # Web 监听是边界：停不掉时 stop() 为假且服务线程仍在运行。
         monkeypatch.setattr(web_server, "stop", lambda *_args, **_kwargs: stopped[0])
         monkeypatch.setattr(web_server, "is_managed_running", lambda: not stopped[0])
-        runtime = {"services": {"ready": True}, "lifecycle_service": service}
-        context = pendo_context(state={"pendo_runtime": runtime})
+        context = pendo_context(state={"pendo_services": {"ready": True}})
 
         asyncio.run(pendo_main.shutdown(context))
         assert cleaned == []
-        assert service.database is database
-        assert runtime["services"] == {"ready": True}
+        assert db_ops.get_database(context) is database
+        assert context.state["pendo_services"] == {"ready": True}
         stopped[0] = True
         asyncio.run(pendo_main.shutdown(context))
         assert cleaned == ["db"]
-        assert service.database is None
-        assert runtime == {}
+        assert db_ops.detach_database_singleton() is None
+        assert context.state == {}
 
     def test_run_scheduled_task_propagates_cancellation(self, caplog):
         from plugins.pendo import main as pendo_main
@@ -204,7 +202,7 @@ class TestPendoRuntimeBoundaries:
                 )
         handler = TaskHandler(db)
 
-        result = asyncio.run(handler.list_tasks("u1", "done page:2", pendo_context()))
+        result = asyncio.run(handler.list_tasks("u1", "done page:2"))
 
         assert result["status"] == "success"
         message = result["message"]
@@ -229,14 +227,12 @@ def test_runtime_owns_database_path_and_closes_shared_object_once(tmp_path):
     context = pendo_context(data_dir=tmp_path / "pendo")
 
     database = service.open_database(context, _DummyDatabase)
-    assert service.database is database
-    assert service.database_path == context.data_dir / "pendo.db"
+    assert Path(database.db_path) == context.data_dir / "pendo.db"
     assert db_ops.get_database(pendo_context()) is database
 
-    assert service.close_databases() == ()
+    service.close_database()
     assert database.cleanup_count == 1
-    assert service.database is None
-    assert service.database_path is None
+    assert db_ops.detach_database_singleton() is None
 
 
 def test_runtime_never_overwrites_another_database_generation(tmp_path):
@@ -254,7 +250,6 @@ def test_runtime_never_overwrites_another_database_generation(tmp_path):
         with pytest.raises(RuntimeError, match="already owned"):
             service.open_database(pendo_context(data_dir=tmp_path), factory)
 
-        assert service.database is None
         assert len(candidates) == 1
         assert candidates[0].cleanup_count == 1
         assert db_ops.get_database(pendo_context()) is existing
@@ -319,7 +314,7 @@ def test_database_rejects_ambiguous_short_id_without_touching_rows(db):
 
     with pytest.raises(AmbiguousIdentifierException) as captured:
         db.resolve_item_id(owner_id, "deadbeef")
-    assert captured.value.matched_ids == [first_id, second_id]
+    assert first_id in captured.value.user_message and second_id in captured.value.user_message
 
     with pytest.raises(AmbiguousIdentifierException):
         db.update_item("deadbeef", {"title": "wrong"}, owner_id=owner_id)
