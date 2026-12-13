@@ -188,7 +188,7 @@ async def _request_reply_candidate(
         **foreground.as_kwargs(),
     )
     # 模型返回之后核对一次：期间会话被重置或要接的那句滚出了记录，这一轮不再继续。
-    if turn.is_stale():
+    if turn.stale_reason():
         log.info(LogEvent("reply.stale.abort", chat_id=hctx.chat_id))
         return None
     raw = _strip_sender_vocative(result.content, event_sender_name(turn.event))

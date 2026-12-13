@@ -27,7 +27,6 @@ from .runtime_state import (
     allocate_local_id,
     bound_state,
     split_history_at,
-    stale_reason,
 )
 from .store_base import get_profile_generation, session_is_current
 from .task_scheduler import schedule_memory_persist, spawn_bg_task
@@ -126,26 +125,18 @@ def spoken_line_receipt(
 
 
 def _drop_stale_generated_turn(turn: SmalltalkTurn, *, phase: str) -> bool:
-    """检查会话重置、目标消息丢失和距离上限。"""
+    """这轮回复已经作废时记下原因并放弃发送。"""
 
-    chat_id = turn.hctx.chat_id
-    split   = split_history_at(chat_id, turn.local_id)
-    if not session_is_current(turn.hctx.data_dir, chat_id, turn.session_generation):
-        reason = "session_reset"
-    elif split is None:
-        reason = "missing"
-    else:
-        reason = stale_reason(split[1])
+    reason = turn.stale_reason()
     if not reason:
         return False
     log.info(
         LogEvent(
             "smalltalk.stale.drop",
-            chat_id        = chat_id,
-            phase          = phase,
-            reason_code    = reason,
-            local_id       = turn.local_id,
-            newer_messages = None if split is None else len(split[1]),
+            chat_id     = turn.hctx.chat_id,
+            phase       = phase,
+            reason_code = reason,
+            local_id    = turn.local_id,
         )
     )
     return True

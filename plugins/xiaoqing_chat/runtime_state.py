@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -269,16 +268,10 @@ def split_history_at(
     return None
 
 
-def stale_reason(after: Sequence[StoredMessage]) -> str:
-    """按保留条数判断回复目标是否仍在当前会话窗口内。"""
-
-    if len(after) >= MAX_REPLY_RECENT_MESSAGES:
-        return "too_far"
-    return ""
-
-
-def reply_is_stale(chat_id: str, local_id: str) -> bool:
-    """要接的那句已经找不到，或之后的消息让这轮回复作废（见 :func:`stale_reason`）。"""
+def reply_stale_reason(chat_id: str, local_id: str) -> str:
+    """不能再接那句话的原因：已经找不到，或之后又来了太多条；还能接时为空。"""
 
     split = split_history_at(chat_id, local_id)
-    return split is None or bool(stale_reason(split[1]))
+    if split is None:
+        return "missing"
+    return "too_far" if len(split[1]) >= MAX_REPLY_RECENT_MESSAGES else ""

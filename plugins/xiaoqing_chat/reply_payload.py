@@ -11,7 +11,7 @@ from core.sdk.plugin_base import emoji, image, segments, sticker
 from .llm.postprocess import LONG_BUBBLE_CHARS, split_chat_reply
 from .media_registry import MEDIA_PLACEHOLDER_RE, rebuild_message_content
 from .message_parts import parts_to_template_and_media, template_with_fallback_placeholders
-from .runtime_state import reply_is_stale
+from .runtime_state import reply_stale_reason
 from .store_base import session_is_current
 
 if TYPE_CHECKING:
@@ -131,10 +131,10 @@ class SmalltalkTurn:
     # 本轮生成、修正与发送前等待的耗时，随 smalltalk.done 记录。
     timings: dict[str, Any] = field(default_factory=dict)
 
-    def is_stale(self) -> bool:
-        """会话已被重置，或要接的那句话已经滚出聊天记录的保留范围。"""
+    def stale_reason(self) -> str:
+        """这轮回复作废的原因：会话已被重置，或那句话已经不能再接；仍然有效时为空。"""
 
         chat_id = self.hctx.chat_id
-        return not session_is_current(self.hctx.data_dir, chat_id, self.session_generation) or (
-            bool(self.local_id) and reply_is_stale(chat_id, self.local_id)
-        )
+        if not session_is_current(self.hctx.data_dir, chat_id, self.session_generation):
+            return "session_reset"
+        return reply_stale_reason(chat_id, self.local_id)

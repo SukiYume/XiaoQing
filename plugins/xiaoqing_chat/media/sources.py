@@ -39,9 +39,7 @@ def figures_inbox_dir(context) -> Path:
     return Path(context.data_dir) / "media" / "inbox"
 
 
-async def _download_url_bytes(
-    url: str, *, max_bytes: int, proxy_hosts: frozenset[str] = frozenset()
-) -> bytes:
+async def _download_url_bytes(url: str, *, max_bytes: int, proxy_hosts: frozenset[str]) -> bytes:
     """通过 SSRF 防护下载公开图片，并限制响应字节数。"""
 
     parsed   = urlparse(url)

@@ -381,7 +381,7 @@ async def prepare_reply_generation(turn: SmalltalkTurn) -> ReplyGenerationPlan |
         if offers_outbound_media(text, history)
         else ""
     )
-    if turn.is_stale():
+    if turn.stale_reason():
         return None
     return ReplyGenerationPlan(
         turn               = turn,

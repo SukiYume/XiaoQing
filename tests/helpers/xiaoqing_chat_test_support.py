@@ -1,6 +1,6 @@
 """xiaoqing_chat 测试共享 fixture、导入和私有 helper。"""
 
-import base64
+import asyncio
 import inspect
 import itertools
 import time
@@ -21,6 +21,7 @@ from core.sdk.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincip
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig, _merge_config_mappings
+from plugins.xiaoqing_chat.generation_limiter import GenerationLimitExceeded
 from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
 from plugins.xiaoqing_chat.media.event_media import render_event_media
 from plugins.xiaoqing_chat.media_registry import current_media_store
@@ -28,10 +29,12 @@ from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.reply_generator import ReplyDraft, generate_reply_draft
 from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state, get_state
+from plugins.xiaoqing_chat.turn_generation import ensure_user_message_recorded
 from tests.helpers import group_scope
 from tests.helpers.app_test_support import schedule_delivery_app
 from tests.helpers.assertions import logged_events
 from tests.helpers.companion_test_support import CompanionHarness
+from tests.helpers.http import PNG_BYTES
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import plugin_test_context, with_settings_reader
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
@@ -235,20 +238,43 @@ def history_message(
     )
 
 
-def user_message(
-    text: str, ts: float, *, user_id: int = 7, name: str = "阿梨", message_id: int | None = None
-) -> StoredMessage:
+def user_message(text: str, ts: float, *, user_id: int = 7, name: str = "阿梨") -> StoredMessage:
     """聊天记录里的一条用户发言。"""
 
-    return StoredMessage(
-        role="user", name=name, ts=ts, user_id=user_id, content=text, message_id=message_id
-    )
+    return StoredMessage(role="user", name=name, ts=ts, user_id=user_id, content=text)
 
 
 def bot_message(text: str, ts: float, *, source: str = "xiaoqing_chat") -> StoredMessage:
     """聊天记录里她自己（由 ``source`` 这个插件）说的一句。"""
 
     return StoredMessage(role="assistant", name="小青", ts=ts, content=text, source_plugin=source)
+
+
+def bot_replies(chat_id: str) -> list[StoredMessage]:
+    """聊天记录里小青说过的话。"""
+
+    return [
+        message for message in get_state().memory_store.get(chat_id) if message.role == "assistant"
+    ]
+
+
+async def chat_slot_is_free(chat_id: str, user_id: int) -> bool:
+    """同会话的生成名额空着、也没有还没结算的回复在占用。"""
+
+    try:
+        async with asyncio.timeout(1):
+            async with get_state().generation_limiter.admit(
+                chat_id                    = chat_id,
+                user_id                    = str(user_id),
+                max_global                 = 4,
+                max_per_chat               = 1,
+                max_per_user               = 4,
+                max_calls_per_user_per_day = 200,
+                chat_wait_seconds          = 0.0,
+            ):
+                return True
+    except GenerationLimitExceeded:
+        return False
 
 
 async def settle_chat_background(context, model: ScriptedChatModel | None = None) -> None:
@@ -269,8 +295,9 @@ async def draft_reply(
 ) -> ReplyDraft | None:
     """用真实的运行时配置和状态直接起草一条回复（模型调用由 ``context`` 里的剧本模型回答）。"""
 
+    hctx = HandlerContext.from_event(event, context)
     turn = SmalltalkTurn(
-        hctx               = HandlerContext.from_event(event, context),
+        hctx               = hctx,
         event              = event,
         text               = text,
         forced             = forced,
@@ -278,6 +305,9 @@ async def draft_reply(
         mood_text          = "",
         started_at         = time.monotonic(),
         session_generation = session_generation,
+        local_id           = await ensure_user_message_recorded(
+            text, event, context, hctx.runtime, state=hctx.state
+        ),
     )
     return await generate_reply_draft(turn)
 
@@ -455,11 +485,6 @@ def serve_media(payload: bytes, content_type: str = "image/png"):
     )
 
 
-PNG_BYTES = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4////fwAJ+wP9KobjigAAAABJRU5ErkJggg=="
-)
-
-
 async def render_event_media_text(event, *, context, runtime) -> str:
     """把生产渲染结果投影成便于断言的标记文本。"""
 
@@ -485,9 +510,9 @@ def animated_gif_bytes() -> bytes:
     return buffer.getvalue()
 
 
-def raw_media_response(content: str, *, finish_reason: str = "stop") -> AICompletionResult:
+def raw_media_response(content: str) -> AICompletionResult:
     return AICompletionResult(
-        {"choices": [{"message": {"content": content}}]}, "vision-test", finish_reason
+        {"choices": [{"message": {"content": content}}]}, "vision-test", "stop"
     )
 
 
