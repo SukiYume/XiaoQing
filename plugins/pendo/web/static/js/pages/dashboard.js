@@ -78,7 +78,7 @@ function renderSummaryCards(summary) {
                     (card) => `
                 <article class="dashboard-summary-card ${card.tone}">
                     <div class="dashboard-summary-top">
-                        <span class="dashboard-summary-icon pixel-icon" data-module="${card.tone}" aria-hidden="true"></span>
+                        <span class="pixel-icon" data-module="${card.tone}" aria-hidden="true"></span>
                         <span class="dashboard-summary-pill">${card.badge}</span>
                     </div>
                     <div class="dashboard-summary-value">${card.value}</div>

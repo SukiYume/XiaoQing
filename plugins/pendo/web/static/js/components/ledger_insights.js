@@ -323,7 +323,7 @@ export function renderLedgerInsightsPanel(data) {
 
     const trendCard = timeline.some((point) => point.total > 0)
         ? `
-            <section class="ledger-insight-card ledger-insight-card-pulse">
+            <section class="ledger-insight-card">
                 <div class="ledger-insight-card-head">
                     <div>
                         <h3>${focusLabel}脉搏</h3>
@@ -360,7 +360,7 @@ export function renderLedgerInsightsPanel(data) {
 
     const ringCard = categories.length
         ? `
-            <section class="ledger-insight-card ledger-insight-card-ring">
+            <section class="ledger-insight-card">
                 <div class="ledger-insight-card-head">
                     <div>
                         <h3>分类构成</h3>
@@ -377,7 +377,7 @@ export function renderLedgerInsightsPanel(data) {
 
     const hotspotCard = categories.length
         ? `
-            <section class="ledger-insight-card ledger-insight-card-hotspot">
+            <section class="ledger-insight-card">
                 <div class="ledger-insight-card-head">
                     <div>
                         <h3>${focusLabel}热点</h3>
@@ -394,7 +394,7 @@ export function renderLedgerInsightsPanel(data) {
 
     const klineCard = candles.length
         ? `
-            <section class="ledger-insight-card ledger-insight-card-kline">
+            <section class="ledger-insight-card">
                 <div class="ledger-insight-card-head">
                     <div>
                         <h3>${focusLabel} K 线</h3>

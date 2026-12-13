@@ -268,37 +268,37 @@ function renderQuickAdd() {
     });
     return `
         <div class="ledger-quick-add" id="ledger-quick-add">
-            <div class="ledger-qa-field ledger-qa-field--type">
+            <div class="ledger-qa-field">
                 <label class="ledger-qa-label" id="qa-transaction-type-label">方向</label>
                 ${typeSelect}
             </div>
-            <div class="ledger-qa-field ledger-qa-field--amount">
+            <div class="ledger-qa-field">
                 <label class="ledger-qa-label" for="qa-amount">金额 · ${escapeHtml(_currency)}</label>
                 <input type="number" class="ledger-qa-amount" id="qa-amount" value="${keep('amount')}" placeholder="0.00" step="0.01" min="0" aria-label="金额">
             </div>
             <div class="ledger-qa-field ledger-qa-field--title">
                 <label class="ledger-qa-label" for="qa-title">摘要</label>
-                <input type="text" class="ledger-qa-title" id="qa-title" value="${keep('title')}" placeholder="餐饮、交通、工资..." aria-label="摘要">
+                <input type="text" id="qa-title" value="${keep('title')}" placeholder="餐饮、交通、工资..." aria-label="摘要">
             </div>
-            <div class="ledger-qa-field ledger-qa-field--category">
+            <div class="ledger-qa-field">
                 <label class="ledger-qa-label" for="qa-category">分类</label>
-                <input type="text" class="ledger-qa-category" id="qa-category" value="${keep('category')}" placeholder="其他" aria-label="分类">
+                <input type="text" id="qa-category" value="${keep('category')}" placeholder="其他" aria-label="分类">
             </div>
-            <div class="ledger-qa-field ledger-qa-field--account">
+            <div class="ledger-qa-field">
                 <label class="ledger-qa-label" for="qa-account">账户</label>
-                <input type="text" class="ledger-qa-account" id="qa-account" value="${keep('account')}" placeholder="现金" aria-label="账户">
+                <input type="text" id="qa-account" value="${keep('account')}" placeholder="现金" aria-label="账户">
             </div>
-            <div class="ledger-qa-field ledger-qa-field--counter">
+            <div class="ledger-qa-field">
                 <label class="ledger-qa-label" for="qa-counter">转入账户</label>
-                <input type="text" class="ledger-qa-counter" id="qa-counter" value="${keep('counter')}" placeholder="仅转账填写" aria-label="转入账户">
+                <input type="text" id="qa-counter" value="${keep('counter')}" placeholder="仅转账填写" aria-label="转入账户">
             </div>
-            <div class="ledger-qa-field ledger-qa-field--merchant">
+            <div class="ledger-qa-field">
                 <label class="ledger-qa-label" for="qa-merchant">商户/对方</label>
-                <input type="text" class="ledger-qa-merchant" id="qa-merchant" value="${keep('merchant')}" placeholder="可选" aria-label="商户或对方">
+                <input type="text" id="qa-merchant" value="${keep('merchant')}" placeholder="可选" aria-label="商户或对方">
             </div>
             <div class="ledger-qa-field ledger-qa-field--date">
                 <label class="ledger-qa-label" for="qa-date">日期</label>
-                <input type="text" class="ledger-qa-date" id="qa-date" value="${escapeHtml(draft.date || today)}" inputmode="numeric" placeholder="YYYY-MM-DD" aria-label="记账日期">
+                <input type="text" id="qa-date" value="${escapeHtml(draft.date || today)}" inputmode="numeric" placeholder="YYYY-MM-DD" aria-label="记账日期">
             </div>
             <div class="ledger-qa-action">
                 <button type="button" class="ledger-qa-submit" id="qa-submit">+ 记录</button>
@@ -417,7 +417,7 @@ function renderListToolbar() {
 function renderList(items) {
     if (items.length === 0) return '<div class="ledger-empty">暂无记录</div>';
     if (_sortMode === 'amount') {
-        return `<div class="ledger-flat-list">${items.map(renderItemRow).join('')}</div>`;
+        return items.map(renderItemRow).join('');
     }
     const groups = groupByDate(items);
     return groups
@@ -438,7 +438,7 @@ function renderPage() {
     _container.innerHTML = `
         <div class="ledger-page">
             <section class="ledger-hero pendo-page-header">
-                <div class="ledger-hero-copy">
+                <div>
                     <span class="eyebrow"><i></i>LEDGER</span>
                     <h2>账本</h2>
                     <p>${DATE_FILTER_LABELS[_dateFilter]} · ${_total} 条账目 · ${escapeHtml(_currency)}</p>

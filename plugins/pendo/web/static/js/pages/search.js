@@ -305,7 +305,7 @@ function renderPage() {
             ${renderCategoryChips()}
             ${renderSummary()}
             <div id="search-results-area">${renderResults()}</div>
-            <div id="search-pagination" class="search-pagination"></div>
+            <div id="search-pagination"></div>
         </div>
     `;
     const paginationEl = _container.querySelector('#search-pagination');
