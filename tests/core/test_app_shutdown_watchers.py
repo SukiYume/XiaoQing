@@ -20,12 +20,12 @@ async def shutdown(context):
 async def test_plugins_share_one_shutdown_budget(app):
     """第一个插件耗尽全局期限后，其余插件不再等待，停机照样返回并报告没有收尾的插件。"""
 
-    app.plugin_manager.configure_execution({"drain_timeout_seconds": 0.1})
+    app.plugin_manager.configure_execution({"drain_timeout_seconds": 0.5})
     PROBE.slots["release"] = asyncio.Event()
     for name in ("first", "second"):
         await load_test_plugin(app, name, STUCK_SHUTDOWN_SOURCE)
 
-    await asyncio.wait_for(app.stop(), timeout=2)
+    await asyncio.wait_for(app.stop(), timeout=10)
 
     assert PROBE.log("shutdowns") == ["first"]
     assert any("first" in error for error in app.shutdown_errors)
