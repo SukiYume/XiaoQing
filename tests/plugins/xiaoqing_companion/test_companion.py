@@ -583,7 +583,8 @@ async def test_forget_deletes_exactly_one_ledger(temp_app_root):
 MEMORY_STUB = """
 async def page(payload, context):
     scope = payload["principal_scope"]
-    return {"scope": scope, "page": {"brief": f"《{scope} 的页》", "sections": []}}
+    sections = [{"title": "近期安排", "items": [{"text": "周一组会"}]}]
+    return {"scope": scope, "page": {"brief": f"《{scope} 的页》", "sections": sections}}
 """
 ARXIV_STUB = """
 from tests.helpers.plugin_manager_test_support import PROBE
@@ -639,7 +640,8 @@ async def test_status_gathers_what_each_plugin_keeps_for_the_callers_own_scope(
     app = await _app_with_sources(temp_app_root)
 
     mine = await _say(app, "/companion status", ME)
-    assert mine.startswith("《u-2-qq-geydambr 的页》"), "记忆页原样放在最前"
+    assert mine.startswith("《u-2-qq-geydambr 的页》"), "记忆页放在最前"
+    assert mine.index("近期安排") < mine.index("周一组会") < mine.index("账本"), "每节带标题"
     for line in (
         "账本 u-2-qq-geydambr：关着（按配置的默认），还没说的素材 0 条",
         "论文反馈：相关 3 篇，不相关 1 篇",

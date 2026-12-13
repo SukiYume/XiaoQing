@@ -364,11 +364,12 @@ async def _status_text(context: PluginContextProtocol, scope: str, own: bool) ->
         lookup("pendo.day_summary", scope=scope) if is_private_scope(scope) else _ask(None),
     )
 
-    # 记忆页原样放在最前，其余各一两行
+    # 记忆页放在最前，其余各一两行
     profile = (page or {}).get("page") or {}
-    blocks  = [profile.get("brief", "")] if profile else []
+    blocks  = [profile["brief"]] if profile.get("brief") else []
     for section in profile.get("sections", []):
-        blocks.extend(item["text"] for item in section["items"])
+        items = "\n".join(f"- {item['text']}" for item in section["items"])
+        blocks.append(f"〔{section['title']}〕\n{items}")
     blocks.append("\n".join(lines))
     if schedule is not None:
         if sched_line := _format_schedule_summary(schedule):
