@@ -478,7 +478,11 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             payload = {"ids": [target]}
         async with store.locks.hold(f"write:{parts[0]}"):
             result = await to_thread_owned(forget_records, store, payload, scope=parts[0])
-        return command_result(f"已处理：{result}")
+        if "removed" not in result:
+            return command_result(f"已清空 {parts[0]} 的全部记忆。")
+        if not result["removed"]:
+            return command_result(f"{parts[0]} 里没有 {target} 的记忆。")
+        return command_result(f"已从 {parts[0]} 删掉 {target} 的 {result['removed']} 条记忆。")
     if action == "consolidate":
         scope = parts[0] if parts else ""
         if scope and not valid_scope(scope):

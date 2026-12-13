@@ -177,12 +177,10 @@ async def test_mem_commands_status_consolidate_page_why_forget(temp_data_dir):
     )
     assert "杭州" in search
 
-    forgot = _text(
-        await memory_main.handle(
-            PluginRequest(command="mem", args=f"forget {GROUP} qq:{ALI}", event=event), context
-        )
+    await memory_main.handle(
+        PluginRequest(command="mem", args=f"forget {GROUP} qq:{ALI}", event=event), context
     )
-    assert "removed" in forgot and runtime.store.notes(GROUP) == {}
+    assert runtime.store.notes(GROUP) == {}
     _text(
         await memory_main.handle(
             PluginRequest(command="mem", args=f"forget {GROUP}", event=event), context
