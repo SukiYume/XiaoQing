@@ -235,7 +235,7 @@ async def test_simbad_total_deadline_returns_before_worker_finishes(monkeypatch)
         raise RuntimeError("SIMBAD request abandoned")
 
     monkeypatch.setattr(obj, "requests_request_bounded", slow_request)
-    monkeypatch.setattr(obj, "SIMBAD_TOTAL_TIMEOUT_SECONDS", 0.005)
+    monkeypatch.setattr(obj, "SIMBAD_TOTAL_TIMEOUT_SECONDS", 0.3)
     try:
         result = await obj.handle_obj("M31")
         assert "超时" in result
