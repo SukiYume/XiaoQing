@@ -22,11 +22,7 @@ from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils.constants import PetStage, PetStatus
-from tests.helpers import app_test_support
 from tests.helpers.assertions import text_segments_text
-
-temp_app_root = app_test_support.temp_app_root
-logged_lines  = app_test_support.logged_lines
 
 
 def test_existing_database_requires_the_current_address_format(tmp_path):
@@ -302,8 +298,13 @@ def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
     ok, _message = handle_treat(user.user_id, user.group_id, "稀有药品", qingpet_db)
     persisted_pet       = qingpet_db.get_pet(user.user_id, user.group_id)
     persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
-    quota_available, quota_remaining = qingpet_db.check_action_quota(
-        user.user_id, user.group_id, "treat", 20
+    quota_used          = (
+        qingpet_db._get_connection()
+        .execute(
+            "SELECT COUNT(*) FROM action_quotas WHERE user_id = ? AND action = 'treat'",
+            (user.user_id,),
+        )
+        .fetchone()[0]
     )
 
     assert ok is True
@@ -311,8 +312,7 @@ def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
     assert persisted_pet.health == 60
     assert persisted_pet.status == PetStatus.NORMAL
     assert persisted_inventory.items == {}
-    assert quota_available is False
-    assert quota_remaining > 0
+    assert quota_used == 1
 
 
 def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
@@ -337,8 +337,13 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
     ok, _message = handle_treat(user.user_id, user.group_id, "稀有药品", qingpet_db)
     persisted_pet       = qingpet_db.get_pet(user.user_id, user.group_id)
     persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
-    quota_available, quota_remaining = qingpet_db.check_action_quota(
-        user.user_id, user.group_id, "treat", 20
+    quota_used          = (
+        qingpet_db._get_connection()
+        .execute(
+            "SELECT COUNT(*) FROM action_quotas WHERE user_id = ? AND action = 'treat'",
+            (user.user_id,),
+        )
+        .fetchone()[0]
     )
 
     assert ok is False
@@ -346,8 +351,7 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
     assert persisted_pet is not None
     assert (persisted_pet.health, persisted_pet.clean, persisted_pet.status) == before[:3]
     assert persisted_inventory.items == {"rare_medicine": 1}
-    assert quota_available is True
-    assert quota_remaining == 0
+    assert quota_used == 0
 
 
 async def test_private_task_claim_takes_the_group_after_the_subcommand(

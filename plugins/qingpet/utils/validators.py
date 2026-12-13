@@ -1,9 +1,7 @@
-"""校验宠物名称、用户文本、道具数量和操作冷却。"""
+"""校验宠物名称、用户文本和道具数量。"""
 
 from collections.abc import Sequence
-from datetime import datetime
 
-from . import utc_now
 from .constants import DEFAULT_SENSITIVE_WORDS
 
 
@@ -45,18 +43,3 @@ def validate_item_amount(amount: int) -> tuple[bool, str]:
         return False, "单次数量不能超过99"
 
     return True, ""
-
-
-def validate_cooling(last_time: datetime | None, cooldown_seconds: int) -> tuple[bool, int]:
-    """校验冷却时间。
-
-    使用 ``total_seconds()`` 正确处理跨天时间差；返回是否结束冷却及剩余秒数。
-    """
-    if last_time is None:
-        return True, 0
-
-    elapsed = (utc_now() - last_time).total_seconds()
-    if elapsed < cooldown_seconds:
-        return False, int(cooldown_seconds - elapsed)
-
-    return True, 0

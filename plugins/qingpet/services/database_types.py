@@ -1,6 +1,6 @@
 """Qingpet 数据库事务的稳定输入与结果值对象。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..models import Pet
@@ -11,12 +11,11 @@ class VisitPetAtomicResult:
     """一次可幂等重放的宠物互访结算结果。"""
 
     success       : bool
-    reason        : str  = ""
-    pet_name      : str  = ""
-    visitor_grant : int  = 0
-    target_grant  : int  = 0
-    intimacy_grant: int  = 0
-    duplicate     : bool = False
+    reason        : str = ""
+    pet_name      : str = ""
+    visitor_grant : int = 0
+    target_grant  : int = 0
+    intimacy_grant: int = 0
 
 
 @dataclass(frozen=True)
@@ -48,14 +47,13 @@ class MinigameAtomicResult:
     """一次已提交且可幂等重放的小游戏结算结果。"""
 
     success          : bool
-    reason           : str                   = ""
-    pet_name         : str                   = ""
-    opponent_pet_name: str                   = ""
-    coin_grant       : int                   = 0
-    experience_grant : int                   = 0
-    energy_cost      : int                   = 0
-    payload          : dict[str, Any] | None = None
-    duplicate        : bool                  = False
+    reason           : str = ""
+    pet_name         : str = ""
+    opponent_pet_name: str = ""
+    coin_grant       : int = 0
+    experience_grant : int = 0
+    energy_cost      : int = 0
+    payload          : dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -122,7 +120,6 @@ class GroupEconomySnapshot:
 class CoinLedgerReconciliation:
     """基于检查点比较权威余额与资产账本增量的结果。"""
 
-    status          : str
-    expected_balance: int
-    difference      : int
-    consistent      : bool
+    status    : str
+    difference: int
+    consistent: bool

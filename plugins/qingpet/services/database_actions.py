@@ -19,6 +19,7 @@ from .database_repository_base import DatabaseRepositorySupport
 from .database_support import (
     _DAILY_COIN_LIMIT,
     _adjust_item_count,
+    _failsafe,
     _log_database_failure,
     _parse_inventory_items,
 )
@@ -38,7 +39,7 @@ _TREAT_RECOVERY_HEALTH = 50
 
 def _coin_grant_within_limit(requested: int, earned_today: int) -> int:
     """今天还能入账多少金币：请求数额和每日剩余额度里较小的一个，不会为负。"""
-    return min(max(0, int(requested)), max(0, int(_DAILY_COIN_LIMIT) - int(earned_today)))
+    return min(max(0, requested), max(0, _DAILY_COIN_LIMIT - earned_today))
 
 
 def _participant(conn: sqlite3.Connection, user_id: str, group_id: int) -> sqlite3.Row | None:
@@ -66,86 +67,36 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         self._save_inventory_items(conn, owner, group_id, items)
         return True
 
+    @_failsafe((False, -1))
     def purchase_item_atomic(
         self, user_id: str, group_id: int, item_id: str, amount: int, total_cost: int
     ) -> tuple[bool, int]:
-        try:
-            with self._transaction() as conn:
-                cursor = conn.execute(
-                    """UPDATE users SET coins = coins - ?, version = version + 1
-                       WHERE user_id = ? AND group_id = ? AND coins >= ?""",
-                    (total_cost, user_id, group_id, total_cost),
-                )
-                if cursor.rowcount != 1:
-                    row = conn.execute(
-                        "SELECT coins FROM users WHERE user_id = ? AND group_id = ?",
-                        (user_id, group_id),
-                    ).fetchone()
-                    return False, int(row["coins"]) if row else -1
-                self._add_inventory_item_in_transaction(conn, user_id, group_id, item_id, amount)
-                self._record_asset_delta(
-                    conn,
-                    user_id    = user_id,
-                    group_id   = group_id,
-                    asset_type = "coins",
-                    delta      = -total_cost,
-                    reason     = "item_purchase",
-                )
-                conn.commit()
-                return True, 0
-        except Exception as exc:
-            _log_database_failure("purchase_item_atomic", exc)
-            return False, -1
-
-    def check_action_quota(
-        self, user_id: str, group_id: int, action: str, daily_limit: int
-    ) -> tuple[bool, int]:
-        """只读检查持久化配额和冷却，不消耗次数。"""
-        try:
-            return self._action_quota_state(
-                self._get_connection(),
-                user_id,
-                group_id,
-                action,
-                daily_limit,
-                pet_time.business_date(pet_time.utc_now()),
-                time.time(),
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                """UPDATE users SET coins = coins - ?, version = version + 1
+                   WHERE user_id = ? AND group_id = ? AND coins >= ?""",
+                (total_cost, user_id, group_id, total_cost),
             )
-        except Exception as exc:
-            _log_database_failure("check_action_quota", exc)
-            return False, -1
+            if cursor.rowcount != 1:
+                row = conn.execute(
+                    "SELECT coins FROM users WHERE user_id = ? AND group_id = ?",
+                    (user_id, group_id),
+                ).fetchone()
+                return False, row["coins"] if row else -1
+            self._add_inventory_item_in_transaction(conn, user_id, group_id, item_id, amount)
+            self._record_asset_delta(
+                conn,
+                user_id    = user_id,
+                group_id   = group_id,
+                asset_type = "coins",
+                delta      = -total_cost,
+                reason     = "item_purchase",
+            )
+            conn.commit()
+            return True, 0
 
     @staticmethod
-    def _action_quota_state(
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        action: str,
-        daily_limit: int | None,
-        today: str,
-        timestamp: float,
-    ) -> tuple[bool, int]:
-        """这个动作现在还能不能做：``(能, 0)``、``(不能, -1)`` 是今天次数用完，``(不能, 秒数)`` 是还在冷却。
-
-        每日次数和冷却都只看 ``action_quotas`` 这一张表；``daily_limit`` 为 ``None`` 时不限次数。
-        """
-
-        row = conn.execute(
-            """SELECT action_count, available_at FROM action_quotas
-               WHERE user_id = ? AND group_id = ? AND action = ? AND period_date = ?""",
-            (user_id, group_id, action, today),
-        ).fetchone()
-        count        = int(row["action_count"] or 0) if row else 0
-        available_at = float(row["available_at"] or 0) if row else 0.0
-        if daily_limit is not None and count >= max(0, int(daily_limit)):
-            return False, -1
-        if available_at > timestamp:
-            return False, max(1, int(available_at - timestamp))
-        return True, 0
-
-    @classmethod
     def _claim_action_quota_in_transaction(
-        cls,
         conn: sqlite3.Connection,
         user_id: str,
         group_id: int,
@@ -155,14 +106,23 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         *,
         now: datetime | None = None,
     ) -> tuple[bool, int]:
-        """在调用方已开启的事务中领取一次持久化配额。"""
+        """在调用方已开启的事务中领取一次持久化配额，每日次数和冷却都记在 ``action_quotas``。
+
+        返回 ``(True, 0)``；今天次数用完时返回 ``(False, -1)``，还在冷却时返回 ``(False, 剩余秒数)``。
+        ``daily_limit`` 为 ``None`` 时不限次数。
+        """
         timestamp = time.time()
         today     = pet_time.business_date(now or pet_time.utc_now())
-        state     = cls._action_quota_state(
-            conn, user_id, group_id, action, daily_limit, today, timestamp
-        )
-        if not state[0]:
-            return state
+        row       = conn.execute(
+            """SELECT action_count, available_at FROM action_quotas
+               WHERE user_id = ? AND group_id = ? AND action = ? AND period_date = ?""",
+            (user_id, group_id, action, today),
+        ).fetchone()
+        if row is not None:
+            if daily_limit is not None and row["action_count"] >= daily_limit:
+                return False, -1
+            if row["available_at"] > timestamp:
+                return False, max(1, int(row["available_at"] - timestamp))
         conn.execute(
             """INSERT INTO action_quotas
                (user_id, group_id, action, period_date, action_count, available_at)
@@ -170,7 +130,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                ON CONFLICT(user_id, group_id, action, period_date)
                DO UPDATE SET action_count = action_count + 1,
                              available_at = excluded.available_at""",
-            (user_id, group_id, action, today, timestamp + max(0, int(cooldown_seconds))),
+            (user_id, group_id, action, today, timestamp + cooldown_seconds),
         )
         return True, 0
 
@@ -193,7 +153,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         ).fetchone()
         if row is None:
             raise LookupError("coin recipient missing during settlement")
-        grant = _coin_grant_within_limit(amount, int(row[0] or 0))
+        grant = _coin_grant_within_limit(amount, row[0])
         if grant:
             updated = conn.execute(
                 """UPDATE users SET coins = coins + ?,
@@ -293,24 +253,14 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     "SELECT * FROM minigame_settlements WHERE reference_id = ?", (reference_id,)
                 ).fetchone()
                 if prior is not None:
-                    same_request = (
-                        str(prior["user_id"]) == user_id
-                        and int(prior["group_id"]) == int(group_id)
-                        and str(prior["game_type"]) == game_type
-                        and str(prior["opponent_user_id"] or "") == normalized_opponent
-                    )
-                    if not same_request:
-                        return MinigameAtomicResult(False, "小游戏请求标识冲突")
-                    payload = json.loads(str(prior["outcome_payload"]))
                     return MinigameAtomicResult(
                         True,
-                        pet_name          = str(prior["pet_name"]),
-                        opponent_pet_name = str(prior["opponent_pet_name"] or ""),
-                        coin_grant        = int(prior["coin_grant"]),
-                        experience_grant  = int(prior["experience_grant"]),
-                        energy_cost       = int(prior["energy_cost"]),
-                        payload           = payload if isinstance(payload, dict) else {},
-                        duplicate         = True,
+                        pet_name          = prior["pet_name"],
+                        opponent_pet_name = prior["opponent_pet_name"],
+                        coin_grant        = prior["coin_grant"],
+                        experience_grant  = prior["experience_grant"],
+                        energy_cost       = prior["energy_cost"],
+                        payload           = json.loads(prior["outcome_payload"]),
                     )
 
                 pet_row = _participant(conn, user_id, group_id)
@@ -333,7 +283,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                         return MinigameAtomicResult(False, "对方的宠物无法参赛")
                     opponent_pet_name = opponent_pet.name
 
-                minimum_energy = max(0, int(minimum_energy))
                 if pet.energy < minimum_energy:
                     return MinigameAtomicResult(False, "你的宠物精力不足")
 
@@ -350,11 +299,9 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 if not claimed:
                     return MinigameAtomicResult(False, f"小游戏冷却中，请等待{remaining}秒")
 
-                outcome          = outcome_factory(pet, opponent_pet)
-                requested_coins  = max(0, int(outcome.requested_coins))
-                experience_grant = max(0, int(outcome.experience))
-                energy_cost      = max(0, int(outcome.energy_cost))
-                if energy_cost > int(pet.energy):
+                outcome     = outcome_factory(pet, opponent_pet)
+                energy_cost = outcome.energy_cost
+                if energy_cost > pet.energy:
                     return MinigameAtomicResult(False, "你的宠物精力不足")
                 payload      = dict(outcome.payload or {})
                 payload_json = json.dumps(
@@ -366,7 +313,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     conn,
                     user_id,
                     group_id,
-                    requested_coins,
+                    outcome.requested_coins,
                     reason       = f"minigame_{game_type}",
                     reference_id = f"{reference_id}:coins",
                     now_iso      = now_iso,
@@ -377,7 +324,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                        SET experience = experience + ?, energy = energy - ?,
                            version = version + 1
                        WHERE id = ? AND energy >= ?""",
-                    (experience_grant, energy_cost, int(pet_row["id"]), energy_cost),
+                    (outcome.experience, energy_cost, pet_row["id"], energy_cost),
                 )
                 if pet_update.rowcount != 1:
                     raise RuntimeError("minigame pet changed during settlement")
@@ -396,7 +343,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                         pet.name,
                         opponent_pet_name,
                         coin_grant,
-                        experience_grant,
+                        outcome.experience,
                         energy_cost,
                         payload_json,
                         now_iso,
@@ -408,7 +355,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     pet_name          = pet.name,
                     opponent_pet_name = opponent_pet_name,
                     coin_grant        = coin_grant,
-                    experience_grant  = experience_grant,
+                    experience_grant  = outcome.experience,
                     energy_cost       = energy_cost,
                     payload           = payload,
                 )
@@ -439,20 +386,12 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     "SELECT * FROM visit_settlements WHERE reference_id = ?", (reference_id,)
                 ).fetchone()
                 if prior is not None:
-                    same_request = (
-                        str(prior["visitor_user_id"]) == visitor_user_id
-                        and str(prior["target_user_id"]) == target_user_id
-                        and int(prior["group_id"]) == int(group_id)
-                    )
-                    if not same_request:
-                        return VisitPetAtomicResult(False, "访问请求标识冲突")
                     return VisitPetAtomicResult(
                         True,
-                        pet_name       = str(prior["pet_name"]),
-                        visitor_grant  = int(prior["visitor_grant"]),
-                        target_grant   = int(prior["target_grant"]),
-                        intimacy_grant = int(prior["intimacy_grant"]),
-                        duplicate      = True,
+                        pet_name       = prior["pet_name"],
+                        visitor_grant  = prior["visitor_grant"],
+                        target_grant   = prior["target_grant"],
+                        intimacy_grant = prior["intimacy_grant"],
                     )
 
                 visitor = conn.execute(
@@ -491,15 +430,15 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 visitor_update = conn.execute(
                     """UPDATE users SET today_visit_count = today_visit_count + 1,
                        total_visit_count = total_visit_count + 1,
-                       last_visit_time = ?, last_active = ?, version = version + 1
+                       last_active = ?, version = version + 1
                        WHERE user_id = ? AND group_id = ?""",
-                    (now_iso, now_iso, visitor_user_id, group_id),
+                    (now_iso, visitor_user_id, group_id),
                 )
                 if visitor_update.rowcount != 1:
                     raise RuntimeError("visitor changed during settlement")
                 pet_update = conn.execute(
                     "UPDATE pets SET intimacy = intimacy + 1, version = version + 1 WHERE id = ?",
-                    (int(pet_row["id"]),),
+                    (pet_row["id"],),
                 )
                 if pet_update.rowcount != 1:
                     raise RuntimeError("target pet changed during settlement")
@@ -526,7 +465,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     now_iso = now_iso,
                     today   = pet_time.business_date(now),
                 )
-                pet_name = str(pet_row["name"])
+                pet_name = pet_row["name"]
                 conn.execute(
                     """INSERT INTO visit_settlements
                        (reference_id, visitor_user_id, target_user_id, group_id, pet_name,
@@ -558,40 +497,38 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             _log_database_failure("visit_pet_atomic", exc)
             return VisitPetAtomicResult(False, "访问失败")
 
+    @_failsafe(None)
     def use_acceleration_card_atomic(
         self, user_id: str, group_id: int, pet_id: int, exp_gain: int
     ) -> Pet | None:
         """在一个事务中扣除一张加速卡并增加宠物经验。"""
-        try:
-            with self._transaction() as conn:
-                pet_row = conn.execute(
-                    """SELECT * FROM pets
-                       WHERE id = ? AND user_id = ? AND group_id = ?""",
-                    (pet_id, user_id, group_id),
-                ).fetchone()
-                if pet_row is None or not self._consume_inventory(
-                    conn, user_id, group_id, "acceleration_card", 1
-                ):
-                    return None
+        with self._transaction() as conn:
+            pet_row = conn.execute(
+                """SELECT * FROM pets
+                   WHERE id = ? AND user_id = ? AND group_id = ?""",
+                (pet_id, user_id, group_id),
+            ).fetchone()
+            if pet_row is None or not self._consume_inventory(
+                conn, user_id, group_id, "acceleration_card", 1
+            ):
+                return None
 
-                updated_at = pet_time.utc_now().isoformat()
-                cursor     = conn.execute(
-                    """UPDATE pets SET
-                           experience = experience + ?,
-                           last_update = ?,
-                           version = version + 1
-                       WHERE id = ? AND user_id = ? AND group_id = ? AND version = ?""",
-                    (exp_gain, updated_at, pet_id, user_id, group_id, int(pet_row["version"])),
-                )
-                if cursor.rowcount != 1:
-                    return None
-                updated_row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet_id,)).fetchone()
-                conn.commit()
-                return self._row_to_pet(updated_row)
-        except Exception as exc:
-            _log_database_failure("use_acceleration_card_atomic", exc)
-            return None
+            updated_at = pet_time.utc_now().isoformat()
+            cursor     = conn.execute(
+                """UPDATE pets SET
+                       experience = experience + ?,
+                       last_update = ?,
+                       version = version + 1
+                   WHERE id = ? AND user_id = ? AND group_id = ? AND version = ?""",
+                (exp_gain, updated_at, pet_id, user_id, group_id, pet_row["version"]),
+            )
+            if cursor.rowcount != 1:
+                return None
+            updated_row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet_id,)).fetchone()
+            conn.commit()
+            return self._row_to_pet(updated_row)
 
+    @_failsafe((False, "送礼失败"))
     def gift_item_atomic(
         self,
         from_user_id: str,
@@ -608,53 +545,49 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         if item_id not in DEFAULT_ITEMS:
             return False, "道具不存在或不可赠送"
 
-        try:
-            with self._transaction() as conn:
-                members = conn.execute(
-                    "SELECT COUNT(*) FROM users WHERE group_id=? AND user_id IN (?,?)",
-                    (group_id, from_user_id, to_user_id),
-                ).fetchone()[0]
-                if members != 2:
-                    return False, "用户不存在"
-                if not self._consume_inventory(conn, from_user_id, group_id, item_id, amount):
-                    return False, "背包中没有足够的道具"
-                claimed, remaining = self._claim_action_quota_in_transaction(
-                    conn, from_user_id, group_id, "gift", daily_limit, cooldown_seconds
+        with self._transaction() as conn:
+            members = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE group_id=? AND user_id IN (?,?)",
+                (group_id, from_user_id, to_user_id),
+            ).fetchone()[0]
+            if members != 2:
+                return False, "用户不存在"
+            if not self._consume_inventory(conn, from_user_id, group_id, item_id, amount):
+                return False, "背包中没有足够的道具"
+            claimed, remaining = self._claim_action_quota_in_transaction(
+                conn, from_user_id, group_id, "gift", daily_limit, cooldown_seconds
+            )
+            if not claimed:
+                if remaining > 0:
+                    return False, f"送礼冷却中，请等待{remaining}秒"
+                return False, "今日送礼次数已达上限"
+            self._add_inventory_item_in_transaction(conn, to_user_id, group_id, item_id, amount)
+            conn.execute(
+                """UPDATE users SET friendship_points = friendship_points + ?,
+                   today_gift_count = today_gift_count + 1,
+                   total_gift_count = total_gift_count + 1,
+                   version = version + 1
+                   WHERE user_id = ? AND group_id = ?""",
+                (friendship_gain, from_user_id, group_id),
+            )
+            conn.execute(
+                """UPDATE users SET friendship_points = friendship_points + ?,
+                   version = version + 1 WHERE user_id = ? AND group_id = ?""",
+                (friendship_gain, to_user_id, group_id),
+            )
+            for user_id in (from_user_id, to_user_id):
+                self._record_asset_delta(
+                    conn,
+                    user_id    = user_id,
+                    group_id   = group_id,
+                    asset_type = "friendship_points",
+                    delta      = friendship_gain,
+                    reason     = "gift",
                 )
-                if not claimed:
-                    if remaining > 0:
-                        return False, f"送礼冷却中，请等待{remaining}秒"
-                    return False, "今日送礼次数已达上限"
-                self._add_inventory_item_in_transaction(conn, to_user_id, group_id, item_id, amount)
-                now = pet_time.utc_now().isoformat()
-                conn.execute(
-                    """UPDATE users SET friendship_points = friendship_points + ?,
-                       today_gift_count = today_gift_count + 1,
-                       total_gift_count = total_gift_count + 1, last_gift_time = ?,
-                       version = version + 1
-                       WHERE user_id = ? AND group_id = ?""",
-                    (friendship_gain, now, from_user_id, group_id),
-                )
-                conn.execute(
-                    """UPDATE users SET friendship_points = friendship_points + ?,
-                       version = version + 1 WHERE user_id = ? AND group_id = ?""",
-                    (friendship_gain, to_user_id, group_id),
-                )
-                for user_id in (from_user_id, to_user_id):
-                    self._record_asset_delta(
-                        conn,
-                        user_id    = user_id,
-                        group_id   = group_id,
-                        asset_type = "friendship_points",
-                        delta      = friendship_gain,
-                        reason     = "gift",
-                    )
-                conn.commit()
-                return True, ""
-        except Exception as exc:
-            _log_database_failure("gift_item_atomic", exc)
-            return False, "送礼失败"
+            conn.commit()
+            return True, ""
 
+    @_failsafe(False)
     def create_trade_listing_atomic(
         self,
         seller_id: str,
@@ -667,38 +600,34 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
     ) -> bool:
         if item_id not in DEFAULT_ITEMS:
             return False
-        try:
-            with self._transaction() as conn:
-                now   = pet_time.utc_now()
-                count = conn.execute(
-                    """SELECT COUNT(*) AS cnt FROM trade_listings WHERE seller_user_id = ?
-                       AND group_id = ? AND is_active = 1 AND expires_at > ?""",
-                    (seller_id, group_id, now.isoformat()),
-                ).fetchone()["cnt"]
+        with self._transaction() as conn:
+            now   = pet_time.utc_now()
+            count = conn.execute(
+                """SELECT COUNT(*) AS cnt FROM trade_listings WHERE seller_user_id = ?
+                   AND group_id = ? AND is_active = 1 AND expires_at > ?""",
+                (seller_id, group_id, now.isoformat()),
+            ).fetchone()["cnt"]
 
-                if int(count) >= max_listings:
-                    return False
-                if not self._consume_inventory(conn, seller_id, group_id, item_id, amount):
-                    return False
-                conn.execute(
-                    """INSERT INTO trade_listings
-                       (seller_user_id, group_id, item_id, amount, price, created_at, expires_at, is_active)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
-                    (
-                        seller_id,
-                        group_id,
-                        item_id,
-                        amount,
-                        price,
-                        now.isoformat(),
-                        (now + timedelta(hours=expire_hours)).isoformat(),
-                    ),
-                )
-                conn.commit()
-                return True
-        except Exception as exc:
-            _log_database_failure("create_trade_listing_atomic", exc)
-            return False
+            if count >= max_listings:
+                return False
+            if not self._consume_inventory(conn, seller_id, group_id, item_id, amount):
+                return False
+            conn.execute(
+                """INSERT INTO trade_listings
+                   (seller_user_id, group_id, item_id, amount, price, created_at, expires_at, is_active)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
+                (
+                    seller_id,
+                    group_id,
+                    item_id,
+                    amount,
+                    price,
+                    now.isoformat(),
+                    (now + timedelta(hours=expire_hours)).isoformat(),
+                ),
+            )
+            conn.commit()
+            return True
 
     def purchase_dress_atomic(
         self, user_id: str, group_id: int, dress_item_id: str, currency: str, price: int
@@ -733,140 +662,132 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             _log_database_failure("purchase_dress_atomic", exc)
             return False, "购买失败"
 
+    @_failsafe(False)
     def vote_pet_show_atomic(
         self, show_id: int, voter_id: str, pet_user_id: str, max_votes: int
     ) -> bool:
-        try:
-            with self._transaction() as conn:
-                now  = pet_time.utc_now().isoformat()
-                vote = conn.execute(
-                    """INSERT INTO pet_show_votes(show_id,voter_user_id,pet_user_id,created_at)
-                       SELECT shows.id, voter.user_id, pets.user_id, ? FROM pet_shows AS shows
-                       JOIN users AS voter ON voter.group_id=shows.group_id AND voter.user_id=?
-                       JOIN pets ON pets.group_id=shows.group_id AND pets.user_id=?
-                       WHERE shows.id=? AND shows.is_active=1 AND shows.start_time<=? AND shows.end_time>?
-                       AND (SELECT count(*) FROM pet_show_votes WHERE show_id=shows.id AND voter_user_id=voter.user_id) < ?""",
-                    (now, voter_id, pet_user_id, show_id, now, now, max_votes),
-                )
-                if vote.rowcount != 1:
-                    return False
-                conn.commit()
-                return True
-        except Exception as exc:
-            _log_database_failure("vote_pet_show_atomic", exc)
-            return False
+        with self._transaction() as conn:
+            now  = pet_time.utc_now().isoformat()
+            vote = conn.execute(
+                """INSERT INTO pet_show_votes(show_id,voter_user_id,pet_user_id,created_at)
+                   SELECT shows.id, voter.user_id, pets.user_id, ? FROM pet_shows AS shows
+                   JOIN users AS voter ON voter.group_id=shows.group_id AND voter.user_id=?
+                   JOIN pets ON pets.group_id=shows.group_id AND pets.user_id=?
+                   WHERE shows.id=? AND shows.is_active=1 AND shows.start_time<=? AND shows.end_time>?
+                   AND (SELECT count(*) FROM pet_show_votes WHERE show_id=shows.id AND voter_user_id=voter.user_id) < ?""",
+                (now, voter_id, pet_user_id, show_id, now, now, max_votes),
+            )
+            if vote.rowcount != 1:
+                return False
+            conn.commit()
+            return True
 
+    @_failsafe(None)
     def settle_pet_show_atomic(
         self, group_id: int, *, force: bool = False
     ) -> PetShowSettlementResult | None:
         """一次性关闭展示会并提交有效票数、奖励和冠军称号。"""
-        try:
-            with self._transaction() as conn:
-                now     = pet_time.utc_now()
-                now_iso = now.isoformat()
-                show    = conn.execute(
-                    """SELECT id,title FROM pet_shows WHERE group_id = ? AND is_active = 1
-                       AND (? OR end_time <= ?) ORDER BY id DESC LIMIT 1""",
-                    (group_id, force, now_iso),
-                ).fetchone()
-                if show is None:
-                    return None
-                closed = conn.execute(
-                    "UPDATE pet_shows SET is_active=0, status='settled', settled_at=? WHERE id=? AND is_active=1",
-                    (now_iso, show["id"]),
-                )
-                if closed.rowcount != 1:
-                    return None
+        with self._transaction() as conn:
+            now     = pet_time.utc_now()
+            now_iso = now.isoformat()
+            show    = conn.execute(
+                """SELECT id,title FROM pet_shows WHERE group_id = ? AND is_active = 1
+                   AND (? OR end_time <= ?) ORDER BY id DESC LIMIT 1""",
+                (group_id, force, now_iso),
+            ).fetchone()
+            if show is None:
+                return None
+            closed = conn.execute(
+                "UPDATE pet_shows SET is_active=0, status='settled', settled_at=? WHERE id=? AND is_active=1",
+                (now_iso, show["id"]),
+            )
+            if closed.rowcount != 1:
+                return None
 
-                vote_rows = conn.execute(
-                    """SELECT votes.pet_user_id, pets.name AS pet_name,
-                              COUNT(*) AS vote_count
-                       FROM pet_show_votes AS votes
-                       JOIN pets ON pets.user_id = votes.pet_user_id
-                                AND pets.group_id = ?
-                       JOIN users ON users.user_id = votes.pet_user_id
-                                 AND users.group_id = ?
-                       WHERE votes.show_id = ?
-                       GROUP BY votes.pet_user_id, pets.name
-                       ORDER BY vote_count DESC, votes.pet_user_id ASC
-                       LIMIT 3""",
-                    (group_id, group_id, show["id"]),
-                ).fetchall()
-                rewards = (
-                    int(PET_SHOW_CONFIG["reward_first"]),
-                    int(PET_SHOW_CONFIG["reward_second"]),
-                    int(PET_SHOW_CONFIG["reward_third"]),
+            vote_rows = conn.execute(
+                """SELECT votes.pet_user_id, pets.name AS pet_name,
+                          COUNT(*) AS vote_count
+                   FROM pet_show_votes AS votes
+                   JOIN pets ON pets.user_id = votes.pet_user_id
+                            AND pets.group_id = ?
+                   JOIN users ON users.user_id = votes.pet_user_id
+                             AND users.group_id = ?
+                   WHERE votes.show_id = ?
+                   GROUP BY votes.pet_user_id, pets.name
+                   ORDER BY vote_count DESC, votes.pet_user_id ASC
+                   LIMIT 3""",
+                (group_id, group_id, show["id"]),
+            ).fetchall()
+            rewards = (
+                PET_SHOW_CONFIG["reward_first"],
+                PET_SHOW_CONFIG["reward_second"],
+                PET_SHOW_CONFIG["reward_third"],
+            )
+            winners: list[PetShowWinner] = []
+            for index, vote_row in enumerate(vote_rows):
+                user_id = vote_row["pet_user_id"]
+                granted = self._credit_coins_in_transaction(
+                    conn,
+                    user_id,
+                    group_id,
+                    rewards[index],
+                    reason       = "pet_show",
+                    reference_id = f"show:{show['id']}:{index}:{user_id}",
+                    now_iso      = now_iso,
                 )
-                winners: list[PetShowWinner] = []
-                for index, vote_row in enumerate(vote_rows):
-                    user_id = str(vote_row["pet_user_id"])
-                    granted = self._credit_coins_in_transaction(
-                        conn,
-                        user_id,
-                        group_id,
-                        rewards[index],
-                        reason       = "pet_show",
-                        reference_id = f"show:{show['id']}:{index}:{user_id}",
-                        now_iso      = now_iso,
-                    )
-                    if index == 0:
-                        self._grant_temporary_title_in_transaction(
-                            conn, user_id, group_id, "展示会冠军", now=now
-                        )
-
-                    winners.append(
-                        PetShowWinner(
-                            user_id       = user_id,
-                            pet_name      = str(vote_row["pet_name"]),
-                            vote_count    = int(vote_row["vote_count"]),
-                            coins_granted = granted,
-                        )
+                if index == 0:
+                    self._grant_temporary_title_in_transaction(
+                        conn, user_id, group_id, "展示会冠军", now=now
                     )
 
-                conn.commit()
-
-                return PetShowSettlementResult(
-                    title   = str(show["title"] or "展示会"),
-                    winners = tuple(winners),
+                winners.append(
+                    PetShowWinner(
+                        user_id       = user_id,
+                        pet_name      = vote_row["pet_name"],
+                        vote_count    = vote_row["vote_count"],
+                        coins_granted = granted,
+                    )
                 )
-        except Exception as exc:
-            _log_database_failure("settle_pet_show_atomic", exc)
-            return None
 
+            conn.commit()
+
+            return PetShowSettlementResult(
+                title   = show["title"],
+                winners = tuple(winners),
+            )
+
+    @_failsafe(False)
     def like_pet_atomic(
         self, user_id: str, target_user_id: str, group_id: int, daily_limit: int
     ) -> bool:
-        try:
-            with self._transaction() as conn:
-                today = pet_time.business_date(pet_time.utc_now())
-                row   = conn.execute(
-                    """SELECT like_count FROM daily_likes WHERE user_id = ?
-                       AND target_user_id = ? AND group_id = ? AND like_date = ?""",
-                    (user_id, target_user_id, group_id, today),
-                ).fetchone()
-                if row and int(row["like_count"]) >= daily_limit:
-                    return False
-                pet_cursor = conn.execute(
-                    """UPDATE pets SET likes = likes + 1, intimacy = intimacy + 1,
-                       version = version + 1
-                       WHERE user_id = ? AND group_id = ?""",
-                    (target_user_id, group_id),
-                )
-                if pet_cursor.rowcount != 1:
-                    return False
-                conn.execute(
-                    """INSERT INTO daily_likes (user_id, target_user_id, group_id, like_date, like_count)
-                       VALUES (?, ?, ?, ?, 1)
-                       ON CONFLICT(user_id, target_user_id, group_id, like_date)
-                       DO UPDATE SET like_count = like_count + 1""",
-                    (user_id, target_user_id, group_id, today),
-                )
-                conn.commit()
-                return True
-        except Exception as exc:
-            _log_database_failure("like_pet_atomic", exc)
-            return False
+        with self._transaction() as conn:
+            today = pet_time.business_date(pet_time.utc_now())
+            row   = conn.execute(
+                """SELECT like_count FROM daily_likes WHERE user_id = ?
+                   AND target_user_id = ? AND group_id = ? AND like_date = ?""",
+                (user_id, target_user_id, group_id, today),
+            ).fetchone()
+            if row and row["like_count"] >= daily_limit:
+                return False
+            pet_cursor = conn.execute(
+                """UPDATE pets SET likes = likes + 1, intimacy = intimacy + 1,
+                   version = version + 1
+                   WHERE user_id = ? AND group_id = ?""",
+                (target_user_id, group_id),
+            )
+            if pet_cursor.rowcount != 1:
+                return False
+            conn.execute(
+                """INSERT INTO daily_likes (user_id, target_user_id, group_id, like_date, like_count)
+                   VALUES (?, ?, ?, ?, 1)
+                   ON CONFLICT(user_id, target_user_id, group_id, like_date)
+                   DO UPDATE SET like_count = like_count + 1""",
+                (user_id, target_user_id, group_id, today),
+            )
+            conn.commit()
+            return True
 
+    @_failsafe(TreatPetAtomicResult(False, "治疗失败"))
     def treat_pet_atomic(
         self,
         user_id: str,
@@ -880,60 +801,51 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         cooldown_seconds: int,
     ) -> TreatPetAtomicResult:
         """在同一事务中领取治疗配额、扣除药品并更新宠物状态。"""
-        try:
-            with self._transaction() as conn:
-                pet_row = conn.execute(
-                    """SELECT * FROM pets
-                       WHERE id = ? AND user_id = ? AND group_id = ?""",
-                    (pet_id, user_id, group_id),
-                ).fetchone()
-                if pet_row is None:
-                    return TreatPetAtomicResult(False, "宠物不存在")
+        with self._transaction() as conn:
+            pet_row = conn.execute(
+                """SELECT * FROM pets
+                   WHERE id = ? AND user_id = ? AND group_id = ?""",
+                (pet_id, user_id, group_id),
+            ).fetchone()
+            if pet_row is None:
+                return TreatPetAtomicResult(False, "宠物不存在")
 
-                if not self._consume_inventory(conn, user_id, group_id, item_id, 1):
-                    return TreatPetAtomicResult(False, "背包中没有该药品")
+            if not self._consume_inventory(conn, user_id, group_id, item_id, 1):
+                return TreatPetAtomicResult(False, "背包中没有该药品")
 
-                claimed, remaining = self._claim_action_quota_in_transaction(
-                    conn, user_id, group_id, "treat", daily_limit, cooldown_seconds
-                )
-                if not claimed:
-                    reason = "治疗冷却中" if remaining > 0 else "今日治疗次数已达上限"
-                    return TreatPetAtomicResult(False, reason, max(0, remaining))
+            claimed, remaining = self._claim_action_quota_in_transaction(
+                conn, user_id, group_id, "treat", daily_limit, cooldown_seconds
+            )
+            if not claimed:
+                reason = "治疗冷却中" if remaining > 0 else "今日治疗次数已达上限"
+                return TreatPetAtomicResult(False, reason, max(0, remaining))
 
-                health             = min(MAX_STAT_VALUE, int(pet_row["health"]) + int(health_gain))
-                clean              = min(MAX_STAT_VALUE, int(pet_row["clean"]) + int(clean_gain))
-                recovered          = health >= _TREAT_RECOVERY_HEALTH
-                status             = PetStatus.NORMAL.value if recovered else str(pet_row["status"])
-                status_expire_time = None if recovered else pet_row["status_expire_time"]
-                updated            = conn.execute(
-                    """UPDATE pets SET health = ?, clean = ?, status = ?,
-                       status_expire_time = ?, last_update = ?, version = version + 1
-                       WHERE id = ? AND version = ?""",
-                    (
-                        health,
-                        clean,
-                        status,
-                        status_expire_time,
-                        pet_time.utc_now().isoformat(),
-                        pet_id,
-                        int(pet_row["version"]),
-                    ),
-                )
-                if updated.rowcount != 1:
-                    raise RuntimeError("pet changed during treatment")
-                updated_row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet_id,)).fetchone()
-                conn.commit()
-                return TreatPetAtomicResult(True, pet=self._row_to_pet(updated_row))
-        except Exception as exc:
-            _log_database_failure("treat_pet_atomic", exc)
-            return TreatPetAtomicResult(False, "治疗失败")
+            health             = min(MAX_STAT_VALUE, pet_row["health"] + health_gain)
+            clean              = min(MAX_STAT_VALUE, pet_row["clean"] + clean_gain)
+            recovered          = health >= _TREAT_RECOVERY_HEALTH
+            status             = PetStatus.NORMAL.value if recovered else pet_row["status"]
+            status_expire_time = None if recovered else pet_row["status_expire_time"]
+            updated            = conn.execute(
+                """UPDATE pets SET health = ?, clean = ?, status = ?,
+                   status_expire_time = ?, last_update = ?, version = version + 1
+                   WHERE id = ? AND version = ?""",
+                (
+                    health,
+                    clean,
+                    status,
+                    status_expire_time,
+                    pet_time.utc_now().isoformat(),
+                    pet_id,
+                    pet_row["version"],
+                ),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("pet changed during treatment")
+            updated_row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet_id,)).fetchone()
+            conn.commit()
+            return TreatPetAtomicResult(True, pet=self._row_to_pet(updated_row))
 
-    def atomic_update_pet_and_user(
-        self, pet: Pet, user: User, *, inventory: Inventory | None = None
-    ) -> bool:
-        """在同一事务中原子更新宠物、用户和背包。"""
-        return bool(self.commit_pet_and_user(pet, user, inventory=inventory).success)
-
+    @_failsafe(PetActionAtomicResult(False, reason="persistence"))
     def commit_pet_and_user(
         self,
         pet: Pet,
@@ -956,140 +868,134 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             inventory is not None and owner != (inventory.user_id, inventory.group_id)
         ):
             return PetActionAtomicResult(False, reason="scope")
-        try:
-            with self._transaction() as conn:
-                pet_row = conn.execute(
-                    "SELECT * FROM pets WHERE id=? AND user_id=? AND group_id=?", (pet.id, *owner)
+        with self._transaction() as conn:
+            pet_row = conn.execute(
+                "SELECT * FROM pets WHERE id=? AND user_id=? AND group_id=?", (pet.id, *owner)
+            ).fetchone()
+            if pet_row is None:
+                return PetActionAtomicResult(False, reason="missing_pet")
+            latest_pet = self._row_to_pet(pet_row)
+            if quota_action is not None and not latest_pet.can_interact():
+                return PetActionAtomicResult(False, reason="state")
+            conflict = pet.conflicts_with(latest_pet)
+            if conflict is not None:
+                # 前置条件按事务内的最新状态复核；拒绝时奖励、库存与计数都保持原样。
+                return PetActionAtomicResult(False, reason=conflict)
+            pet_to_persist = pet.merged_onto(latest_pet)
+
+            user_row = conn.execute(
+                "SELECT * FROM users WHERE user_id = ? AND group_id = ?",
+                (user.user_id, user.group_id),
+            ).fetchone()
+            if user_row is None:
+                return PetActionAtomicResult(False, reason="missing_user")
+            user_to_persist                          = self._row_to_user(user_row)
+            inventory_items  : dict[str, int] | None = None
+            inventory_version: int | None            = None
+            if quota_action is not None:
+                if free_feed_increment and user_to_persist.today_free_feed_count >= free_feed_limit:
+                    return PetActionAtomicResult(False, reason="free_feed_limit")
+                if consume_item_id or inventory_grants:
+                    inventory_items = self._load_inventory_items(conn, *owner)
+                    if consume_item_id:
+                        if inventory_items.get(consume_item_id, 0) <= 0:
+                            return PetActionAtomicResult(False, reason="inventory")
+                        _adjust_item_count(inventory_items, consume_item_id, -1)
+                    for item_id, amount in (inventory_grants or {}).items():
+                        if amount > 0:
+                            _adjust_item_count(inventory_items, item_id, amount)
+                claimed, remaining = self._claim_action_quota_in_transaction(
+                    conn,
+                    user.user_id,
+                    user.group_id,
+                    quota_action,
+                    quota_daily_limit,
+                    quota_cooldown_seconds,
+                )
+                if not claimed:
+                    return PetActionAtomicResult(
+                        False,
+                        reason    = "cooldown" if remaining > 0 else "daily_limit",
+                        remaining = max(0, remaining),
+                    )
+
+                granted_coins = _coin_grant_within_limit(
+                    requested_coins, user_to_persist.today_coins_earned
+                )
+                user_to_persist.coins += granted_coins
+                user_to_persist.today_coins_earned += granted_coins
+                user_to_persist.increment_action(quota_action)
+                if free_feed_increment:
+                    user_to_persist.increment_action("free_feed", free_feed_increment)
+                user_to_persist.last_active = pet_time.utc_now()
+
+            else:
+                user_to_persist = user.merged_onto(user_to_persist)
+
+            if inventory is not None:
+                inventory_row = conn.execute(
+                    "SELECT items, version FROM inventories WHERE user_id = ? AND group_id = ?",
+                    (inventory.user_id, inventory.group_id),
                 ).fetchone()
-                if pet_row is None:
-                    return PetActionAtomicResult(False, reason="missing_pet")
-                latest_pet = self._row_to_pet(pet_row)
-                if quota_action is not None and not latest_pet.can_interact():
-                    return PetActionAtomicResult(False, reason="state")
-                conflict = pet.conflicts_with(latest_pet)
-                if conflict is not None:
-                    # 前置条件按事务内的最新状态复核；拒绝时奖励、库存与计数都保持原样。
-                    return PetActionAtomicResult(False, reason=conflict)
-                pet_to_persist = pet.merged_onto(latest_pet)
+                latest_items = (
+                    _parse_inventory_items(inventory_row["items"]) if inventory_row else {}
+                )
+                inventory_items = inventory.merged_onto(latest_items)
+                if inventory_items is None:
+                    # 并发请求已用掉同一件道具（例如托管券）：库存不足时整次回滚。
+                    return PetActionAtomicResult(False, reason="inventory")
+                inventory_version = inventory_row["version"] + 1 if inventory_row else 0
 
-                user_row = conn.execute(
-                    "SELECT * FROM users WHERE user_id = ? AND group_id = ?",
-                    (user.user_id, user.group_id),
-                ).fetchone()
-                if user_row is None:
-                    return PetActionAtomicResult(False, reason="missing_user")
-                user_to_persist                          = self._row_to_user(user_row)
-                inventory_items  : dict[str, int] | None = None
-                inventory_version: int | None            = None
-                if quota_action is not None:
-                    if free_feed_increment and user_to_persist.today_free_feed_count >= max(
-                        0, int(free_feed_limit)
-                    ):
-                        return PetActionAtomicResult(False, reason="free_feed_limit")
-                    if consume_item_id or inventory_grants:
-                        inventory_items = self._load_inventory_items(conn, *owner)
-                        if consume_item_id:
-                            if inventory_items.get(consume_item_id, 0) <= 0:
-                                return PetActionAtomicResult(False, reason="inventory")
-                            _adjust_item_count(inventory_items, consume_item_id, -1)
-                        for item_id, amount in (inventory_grants or {}).items():
-                            if amount > 0:
-                                _adjust_item_count(inventory_items, item_id, int(amount))
-                    claimed, remaining = self._claim_action_quota_in_transaction(
-                        conn,
-                        user.user_id,
-                        user.group_id,
-                        quota_action,
-                        quota_daily_limit,
-                        quota_cooldown_seconds,
-                    )
-                    if not claimed:
-                        return PetActionAtomicResult(
-                            False,
-                            reason    = "cooldown" if remaining > 0 else "daily_limit",
-                            remaining = max(0, remaining),
-                        )
-
-                    granted_coins = _coin_grant_within_limit(
-                        requested_coins, user_to_persist.today_coins_earned
-                    )
-                    user_to_persist.coins += granted_coins
-                    user_to_persist.today_coins_earned += granted_coins
-                    user_to_persist.increment_action(quota_action)
-                    if free_feed_increment:
-                        user_to_persist.increment_action("free_feed", free_feed_increment)
-                    user_to_persist.last_active = pet_time.utc_now()
-
-                else:
-                    user_to_persist = user.merged_onto(user_to_persist)
-
-                if inventory is not None:
-                    inventory_row = conn.execute(
-                        "SELECT items, version FROM inventories WHERE user_id = ? AND group_id = ?",
-                        (inventory.user_id, inventory.group_id),
-                    ).fetchone()
-                    latest_items = (
-                        _parse_inventory_items(inventory_row["items"]) if inventory_row else {}
-                    )
-                    inventory_items = inventory.merged_onto(latest_items)
-                    if inventory_items is None:
-                        # 并发请求已用掉同一件道具（例如托管券）：库存不足时整次回滚。
-                        return PetActionAtomicResult(False, reason="inventory")
-                    inventory_version = int(inventory_row["version"]) + 1 if inventory_row else 0
-
-                if not self._write_pet_in_transaction(
-                    conn, pet_to_persist
-                ) or not self._write_user_in_transaction(conn, user_to_persist):
-                    return PetActionAtomicResult(False, reason="persistence")
-                for asset_type in ("coins", "friendship_points"):
-                    self._record_asset_delta(
-                        conn,
-                        user_id=user_to_persist.user_id,
-                        group_id=user_to_persist.group_id,
-                        asset_type=asset_type,
-                        delta=getattr(user_to_persist, asset_type) - int(user_row[asset_type]),
-                        reason=f"pet_action_{quota_action}"
-                        if quota_action is not None
-                        else "pet_state_update",
-                    )
-                if inventory_items is not None:
-                    self._save_inventory_items(conn, *owner, inventory_items)
-                now     = pet_time.utc_now()
-                today   = pet_time.business_date(now)
-                now_str = now.isoformat()
-                if task_type:
-                    self._increment_task_in_transaction(
-                        conn, user.user_id, user.group_id, task_type, now_iso=now_str, today=today
-                    )
-                if group_task_type:
-                    self._ensure_group_task_templates(conn, user.group_id, today)
-                    conn.execute(
-                        """UPDATE group_tasks SET
-                               current_value = MIN(current_value + 1, target_value),
-                               is_completed = CASE
-                                   WHEN current_value + 1 >= target_value THEN 1
-                                   ELSE is_completed
-                               END
-                           WHERE group_id = ? AND task_type = ? AND created_date = ?
-                             AND is_completed = 0""",
-                        (user.group_id, group_task_type, today),
-                    )
-                if quota_action is not None:
-                    self._advance_activities_in_transaction(conn, user.group_id, quota_action)
-                conn.commit()
-                pet.__dict__.update(pet_to_persist.__dict__)
-                pet.mark_persisted()
-                user.__dict__.update(user_to_persist.__dict__)
-                user.mark_persisted()
-                if (
-                    inventory is not None
-                    and inventory_items is not None
-                    and inventory_version is not None
-                ):
-                    inventory.items   = inventory_items
-                    inventory.version = inventory_version
-                    inventory.mark_persisted()
-                return PetActionAtomicResult(True)
-        except Exception as exc:
-            _log_database_failure("atomic_update_pet_and_user", exc)
-            return PetActionAtomicResult(False, reason="persistence")
+            if not self._write_pet_in_transaction(
+                conn, pet_to_persist
+            ) or not self._write_user_in_transaction(conn, user_to_persist):
+                return PetActionAtomicResult(False, reason="persistence")
+            for asset_type in ("coins", "friendship_points"):
+                self._record_asset_delta(
+                    conn,
+                    user_id    = user_to_persist.user_id,
+                    group_id   = user_to_persist.group_id,
+                    asset_type = asset_type,
+                    delta      = getattr(user_to_persist, asset_type) - user_row[asset_type],
+                    reason     = f"pet_action_{quota_action}"
+                    if quota_action is not None
+                    else "pet_state_update",
+                )
+            if inventory_items is not None:
+                self._save_inventory_items(conn, *owner, inventory_items)
+            now     = pet_time.utc_now()
+            today   = pet_time.business_date(now)
+            now_str = now.isoformat()
+            if task_type:
+                self._increment_task_in_transaction(
+                    conn, user.user_id, user.group_id, task_type, now_iso=now_str, today=today
+                )
+            if group_task_type:
+                self._ensure_group_task_templates(conn, user.group_id, today)
+                conn.execute(
+                    """UPDATE group_tasks SET
+                           current_value = MIN(current_value + 1, target_value),
+                           is_completed = CASE
+                               WHEN current_value + 1 >= target_value THEN 1
+                               ELSE is_completed
+                           END
+                       WHERE group_id = ? AND task_type = ? AND created_date = ?
+                         AND is_completed = 0""",
+                    (user.group_id, group_task_type, today),
+                )
+            if quota_action is not None:
+                self._advance_activities_in_transaction(conn, user.group_id, quota_action)
+            conn.commit()
+            pet.__dict__.update(pet_to_persist.__dict__)
+            pet.mark_persisted()
+            user.__dict__.update(user_to_persist.__dict__)
+            user.mark_persisted()
+            if (
+                inventory is not None
+                and inventory_items is not None
+                and inventory_version is not None
+            ):
+                inventory.items   = inventory_items
+                inventory.version = inventory_version
+                inventory.mark_persisted()
+            return PetActionAtomicResult(True)

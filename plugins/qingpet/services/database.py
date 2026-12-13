@@ -14,7 +14,6 @@ from .database_community import CommunityRepositoryMixin
 from .database_identity import IdentityRepositoryMixin
 from .database_scheduler import SchedulerRepositoryMixin
 from .database_schema import initialize_schema
-from .database_support import _DAILY_COIN_LIMIT
 
 log = logging.getLogger(__name__)
 
@@ -68,9 +67,10 @@ class Database(
                 "INSERT OR IGNORE INTO channel_groups(id,scope) SELECT MAX(0,COALESCE(MAX(id),0))+1, ? FROM channel_groups",
                 (scope,),
             )
-            return int(
-                conn.execute("SELECT id FROM channel_groups WHERE scope=?", (scope,)).fetchone()[0]
-            )
+            key: int = conn.execute(
+                "SELECT id FROM channel_groups WHERE scope=?", (scope,)
+            ).fetchone()[0]
+            return key
 
     def delivery_group(self, key: int) -> DeliveryTarget:
         row = (
@@ -127,4 +127,4 @@ class Database(
         """创建目录，并让 schema 模块在同一连接和事务中完成初始化。"""
 
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        initialize_schema(self._get_connection(), daily_coin_limit=_DAILY_COIN_LIMIT)
+        initialize_schema(self._get_connection())

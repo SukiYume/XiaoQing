@@ -80,7 +80,6 @@ class ItemType(enum.Enum):
     FOOD         = "食物"
     TOY          = "玩具"
     MEDICINE     = "药品"
-    DECORATION   = "装饰"
     ACCELERATION = "加速卡"
     TRUSTEESHIP  = "托管券"
 
@@ -436,21 +435,18 @@ DEFAULT_ITEMS: dict[str, dict] = {
 GROUP_TASK_TEMPLATES = [
     {
         "type"        : "group_feed",
-        "name"        : "全群累计喂食",
         "target"      : 50,
         "reward_coins": 20,
         "description" : "全群累计喂食50次",
     },
     {
         "type"        : "group_clean",
-        "name"        : "全群累计清洁",
         "target"      : 30,
         "reward_coins": 15,
         "description" : "全群累计清洁30次",
     },
     {
         "type"        : "group_explore",
-        "name"        : "全群累计探索",
         "target"      : 20,
         "reward_coins": 30,
         "description" : "全群累计探索20次",

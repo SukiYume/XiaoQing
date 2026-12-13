@@ -2,6 +2,8 @@
 
 import sqlite3
 
+from .database_support import _DAILY_COIN_LIMIT
+
 CURRENT_SCHEMA_VERSION = 9
 
 
@@ -114,22 +116,22 @@ def _create_interaction_schema(cursor: sqlite3.Cursor) -> None:
     )""")
 
 
-def _sync_daily_coin_cap_trigger(cursor: sqlite3.Cursor, daily_coin_limit: int) -> None:
+def _sync_daily_coin_cap_trigger(cursor: sqlite3.Cursor) -> None:
     """重建每日金币触发器，使部署后的上限配置立即成为数据库约束。"""
 
     cursor.execute("DROP TRIGGER IF EXISTS trg_users_daily_coin_cap")
     cursor.execute(f"""CREATE TRIGGER IF NOT EXISTS trg_users_daily_coin_cap
         AFTER UPDATE OF today_coins_earned ON users
-        WHEN NEW.today_coins_earned > {daily_coin_limit}
+        WHEN NEW.today_coins_earned > {_DAILY_COIN_LIMIT}
         BEGIN
             UPDATE users SET
-                coins = MAX(0, NEW.coins - (NEW.today_coins_earned - {daily_coin_limit})),
-                today_coins_earned = {daily_coin_limit}
+                coins = MAX(0, NEW.coins - (NEW.today_coins_earned - {_DAILY_COIN_LIMIT})),
+                today_coins_earned = {_DAILY_COIN_LIMIT}
             WHERE user_id = NEW.user_id AND group_id = NEW.group_id;
         END""")
 
 
-def _create_settlement_schema(cursor: sqlite3.Cursor, daily_coin_limit: int) -> None:
+def _create_settlement_schema(cursor: sqlite3.Cursor) -> None:
     """创建幂等结算、资产账本、奖励领取及余额约束结构。"""
 
     cursor.execute("""CREATE TABLE IF NOT EXISTS asset_ledger (
@@ -173,7 +175,7 @@ def _create_settlement_schema(cursor: sqlite3.Cursor, daily_coin_limit: int) -> 
         claimed_at TEXT NOT NULL,
         PRIMARY KEY (activity_id, user_id)
     )""")
-    _sync_daily_coin_cap_trigger(cursor, daily_coin_limit)
+    _sync_daily_coin_cap_trigger(cursor)
     cursor.execute("""CREATE TRIGGER IF NOT EXISTS trg_users_nonnegative_insert
         BEFORE INSERT ON users WHEN NEW.coins < 0 OR NEW.friendship_points < 0
         BEGIN SELECT RAISE(ABORT, 'negative asset balance'); END""")
@@ -236,14 +238,14 @@ def _create_indexes(cursor: sqlite3.Cursor) -> None:
         cursor.execute(f"CREATE {statement}")
 
 
-def initialize_schema(conn: sqlite3.Connection, *, daily_coin_limit: int) -> None:
+def initialize_schema(conn: sqlite3.Connection) -> None:
     """创建新库或打开当前格式的数据库。"""
 
     cursor = conn.cursor()
     # sqlite3 模块不会为 DDL 隐式开启事务；显式 BEGIN 后建表和触发器失败时一起回滚。
     cursor.execute("BEGIN IMMEDIATE")
     try:
-        stored_version = int(cursor.execute("PRAGMA user_version").fetchone()[0])
+        stored_version = cursor.execute("PRAGMA user_version").fetchone()[0]
         if stored_version != CURRENT_SCHEMA_VERSION:
             if (
                 stored_version
@@ -256,7 +258,7 @@ def initialize_schema(conn: sqlite3.Connection, *, daily_coin_limit: int) -> Non
                 )
         _create_identity_schema(cursor)
         _create_interaction_schema(cursor)
-        _create_settlement_schema(cursor, daily_coin_limit)
+        _create_settlement_schema(cursor)
         _create_market_schema(cursor)
         _create_auxiliary_schema(cursor)
         _create_indexes(cursor)

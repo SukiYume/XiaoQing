@@ -40,9 +40,9 @@ def log_admin_operation(
     operation_type: str,
     params: str                = "",
     target_user_id: str | None = None,
-) -> bool:
+) -> None:
     """记录一条非事务型管理操作日志。"""
-    return db.log_operation(
+    db.log_operation(
         OperationLog(
             id             = 0,
             group_id       = group_id,

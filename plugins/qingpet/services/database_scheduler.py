@@ -3,14 +3,14 @@
 import json
 import logging
 import sqlite3
-from datetime import date, timedelta
+from datetime import date
 
 from core.shared.log import LogEvent
 
 from .. import utils as pet_time
 from ..utils.constants import WEEKLY_RANKING_REWARDS
 from .database_repository_base import DatabaseRepositorySupport
-from .database_support import _CARE_SCORE_SQL, _log_database_failure
+from .database_support import _CARE_SCORE_SQL, _failsafe, _log_database_failure
 from .database_types import (
     CoinLedgerReconciliation,
     DailyResetResult,
@@ -20,9 +20,6 @@ from .database_types import (
 )
 
 log = logging.getLogger(__name__)
-
-# 定时结算领取后的租约：进程中途退出时，超过这个时长其他进程可以重新领取。
-_SCHEDULER_LEASE_SECONDS = 300
 
 
 class SchedulerRepositoryMixin(DatabaseRepositorySupport):
@@ -63,17 +60,16 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         if claim.rowcount != 1:
             return False
 
-        seller_id = str(row["seller_user_id"])
-        group_id  = int(row["group_id"])
-        item_id   = str(row["item_id"])
-        amount    = int(row["amount"])
-        self._add_inventory_item_in_transaction(conn, seller_id, group_id, item_id, amount)
+        group_id = row["group_id"]
+        self._add_inventory_item_in_transaction(
+            conn, row["seller_user_id"], group_id, row["item_id"], row["amount"]
+        )
         self._record_asset_delta(
             conn,
-            user_id      = seller_id,
+            user_id      = row["seller_user_id"],
             group_id     = group_id,
             asset_type   = "item",
-            delta        = amount,
+            delta        = row["amount"],
             reason       = "trade_expiry_refund",
             reference_id = f"trade-expire:{row['id']}",
             created_at   = now,
@@ -86,39 +82,20 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         rows      = conn.execute(
             f"SELECT group_id FROM group_configs WHERE {condition} ORDER BY group_id"
         ).fetchall()
-        return [int(row["group_id"]) for row in rows]
+        return [row["group_id"] for row in rows]
 
     @staticmethod
     def _claim_scheduler_run_in_transaction(
         conn: sqlite3.Connection, job_name: str, period_key: str
     ) -> bool:
-        now     = pet_time.utc_now()
-        now_iso = now.isoformat()
-        lease_until = (now + timedelta(seconds=_SCHEDULER_LEASE_SECONDS)).isoformat()
-        cursor = conn.execute(
-            """INSERT INTO scheduler_runs(job_name, period_key, claimed_at, status, lease_until, attempt_count)
-               VALUES (?, ?, ?, 'running', ?, 1)
-               ON CONFLICT(job_name, period_key) DO UPDATE SET
-                 claimed_at=excluded.claimed_at, status='running', lease_until=excluded.lease_until,
-                 attempt_count=scheduler_runs.attempt_count+1, completed_at=NULL
-               WHERE status != 'completed' AND (status != 'running' OR lease_until IS NULL OR lease_until <= excluded.claimed_at)""",
-            (job_name, period_key, now_iso, lease_until),
+        """登记本周期已结算；登记和结算在同一个事务里提交，已登记过的周期不再结算。"""
+        now_iso = pet_time.utc_now().isoformat()
+        cursor  = conn.execute(
+            """INSERT OR IGNORE INTO scheduler_runs(job_name, period_key, claimed_at, status, completed_at)
+               VALUES (?, ?, ?, 'completed', ?)""",
+            (job_name, period_key, now_iso, now_iso),
         )
         return cursor.rowcount == 1
-
-    @staticmethod
-    def _complete_scheduler_run_in_transaction(
-        conn: sqlite3.Connection, job_name: str, period_key: str
-    ) -> None:
-        cursor = conn.execute(
-            """UPDATE scheduler_runs SET
-                   status = 'completed', lease_until = NULL, completed_at = ?
-               WHERE job_name = ? AND period_key = ? AND status = 'running'""",
-            (pet_time.utc_now().isoformat(), job_name, period_key),
-        )
-        if cursor.rowcount != 1:
-            raise sqlite3.DatabaseError("scheduler completion claim lost")
-        conn.commit()
 
     def missed_daily_reset_days(self, group_id: int, today: str) -> int | None:
         """距上次完成的每日结算过了几个业务日；从未结算过的群返回 None。
@@ -136,126 +113,113 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
             )
             .fetchone()
         )
-        last_day = row["last_day"] if row is not None else None
-        if not last_day:
+        if not row["last_day"]:
             return None
-        try:
-            return max(0, (date.fromisoformat(today) - date.fromisoformat(last_day)).days)
-        except ValueError:
-            return None
+        return max(0, (date.fromisoformat(today) - date.fromisoformat(row["last_day"])).days)
 
+    @_failsafe(None)
     def run_daily_reset_atomic(
         self, period_key: str, group_id: int, age_days: int = 1
     ) -> DailyResetResult | None:
         """原子领取每日任务、重置计数、按跨越的天数增加宠物年龄并完成调度。"""
         job_name = "qingpet_daily_reset"
-        try:
-            with self._transaction() as conn:
-                if not self._claim_scheduler_run_in_transaction(conn, job_name, period_key):
-                    return None
-                user_cursor = conn.execute(
-                    """UPDATE users SET
-                           today_coins_earned = 0, today_feed_count = 0,
-                           today_clean_count = 0, today_play_count = 0,
-                           today_train_count = 0, today_explore_count = 0,
-                           today_visit_count = 0, today_gift_count = 0,
-                           today_free_feed_count = 0, today_message_count = 0,
-                           version = version + 1
-                       WHERE group_id = ?""",
-                    (group_id,),
-                )
-                pet_cursor = conn.execute(
-                    """UPDATE pets SET age = age + ?, version = version + 1
-                       WHERE group_id = ?""",
-                    (max(1, int(age_days)), group_id),
-                )
-                self._complete_scheduler_run_in_transaction(conn, job_name, period_key)
-                return DailyResetResult(user_cursor.rowcount, pet_cursor.rowcount)
-        except Exception as exc:
-            _log_database_failure("run_daily_reset_atomic", exc)
-            return None
+        with self._transaction() as conn:
+            if not self._claim_scheduler_run_in_transaction(conn, job_name, period_key):
+                return None
+            user_cursor = conn.execute(
+                """UPDATE users SET
+                       today_coins_earned = 0, today_feed_count = 0,
+                       today_clean_count = 0, today_play_count = 0,
+                       today_train_count = 0, today_explore_count = 0,
+                       today_visit_count = 0, today_gift_count = 0,
+                       today_free_feed_count = 0, today_message_count = 0,
+                       version = version + 1
+                   WHERE group_id = ?""",
+                (group_id,),
+            )
+            pet_cursor = conn.execute(
+                """UPDATE pets SET age = age + ?, version = version + 1
+                   WHERE group_id = ?""",
+                (age_days, group_id),
+            )
+            conn.commit()
+            return DailyResetResult(user_cursor.rowcount, pet_cursor.rowcount)
 
+    @_failsafe(None)
     def settle_weekly_activity_atomic(
         self, period_key: str, group_id: int
     ) -> WeeklyActivitySettlementResult | None:
         """仅一次领取并结算周排行奖励、称号、账本和调度完成状态。"""
         job_name = "qingpet_weekly_activity"
-        try:
-            with self._transaction() as conn:
-                if not self._claim_scheduler_run_in_transaction(conn, job_name, period_key):
-                    return None
-                ranking = conn.execute(
-                    f"""SELECT user_id, name AS pet_name, {_CARE_SCORE_SQL} AS score
-                       FROM pets WHERE group_id = ?
-                       ORDER BY score DESC, user_id ASC LIMIT 3""",
-                    (group_id,),
-                ).fetchall()
-                now                                = pet_time.utc_now()
-                winners: list[WeeklyRankingWinner] = []
-                for index, rank_row in enumerate(ranking):
-                    user_id = str(rank_row["user_id"])
-                    grant   = self._credit_coins_in_transaction(
-                        conn,
-                        user_id,
-                        group_id,
-                        WEEKLY_RANKING_REWARDS[index],
-                        reason       = "weekly_ranking",
-                        reference_id = f"weekly:{period_key}:{index}:{user_id}",
-                        now_iso      = now.isoformat(),
+        with self._transaction() as conn:
+            if not self._claim_scheduler_run_in_transaction(conn, job_name, period_key):
+                return None
+            ranking = conn.execute(
+                f"""SELECT user_id, name AS pet_name, {_CARE_SCORE_SQL} AS score
+                   FROM pets WHERE group_id = ?
+                   ORDER BY score DESC, user_id ASC LIMIT 3""",
+                (group_id,),
+            ).fetchall()
+            now                                = pet_time.utc_now()
+            winners: list[WeeklyRankingWinner] = []
+            for index, rank_row in enumerate(ranking):
+                user_id = rank_row["user_id"]
+                grant   = self._credit_coins_in_transaction(
+                    conn,
+                    user_id,
+                    group_id,
+                    WEEKLY_RANKING_REWARDS[index],
+                    reason       = "weekly_ranking",
+                    reference_id = f"weekly:{period_key}:{index}:{user_id}",
+                    now_iso      = now.isoformat(),
+                )
+                title_granted = index == 0 and self._grant_temporary_title_in_transaction(
+                    conn, user_id, group_id, "本周之星", now=now
+                )
+                winners.append(
+                    WeeklyRankingWinner(
+                        user_id       = user_id,
+                        pet_name      = rank_row["pet_name"],
+                        score         = round(rank_row["score"], 1),
+                        coins_granted = grant,
+                        title_granted = title_granted,
                     )
-                    title_granted = index == 0 and self._grant_temporary_title_in_transaction(
-                        conn, user_id, group_id, "本周之星", now=now
-                    )
-                    winners.append(
-                        WeeklyRankingWinner(
-                            user_id       = user_id,
-                            pet_name      = str(rank_row["pet_name"]),
-                            score         = round(float(rank_row["score"]), 1),
-                            coins_granted = grant,
-                            title_granted = title_granted,
-                        )
-                    )
-                self._complete_scheduler_run_in_transaction(conn, job_name, period_key)
-                return WeeklyActivitySettlementResult(tuple(winners))
-        except Exception as exc:
-            _log_database_failure("settle_weekly_activity_atomic", exc)
-            return None
+                )
+            conn.commit()
+            return WeeklyActivitySettlementResult(tuple(winners))
 
     # ─────────────────── 称号过期清理 ─────────────────────────────
 
+    @_failsafe(0)
     def cleanup_expired_titles(self) -> int:
         """在一个事务内移除所有到期称号及其过期记录。"""
-        try:
-            with self._transaction() as conn:
-                now  = pet_time.utc_now().isoformat()
-                rows = conn.execute(
-                    """SELECT e.user_id,e.group_id,u.titles,json_group_array(e.title) AS expired FROM title_expiry e
-                       JOIN users u USING(user_id, group_id)
-                       WHERE e.expires_at<=? AND u.titles IS NOT NULL GROUP BY e.user_id,e.group_id""",
-                    (now,),
-                )
-                count = 0
-                for row in rows.fetchall():
-                    if not row["titles"]:
-                        continue
-                    titles  = json.loads(row["titles"])
-                    removed = 0
-                    for title in json.loads(row["expired"]):
-                        if title in titles:
-                            titles.remove(title)
-                            removed += 1
-                    if removed:
-                        conn.execute(
-                            "UPDATE users SET titles=?,version=version+? WHERE user_id=? AND group_id=?",
-                            (json.dumps(titles), removed, row["user_id"], row["group_id"]),
-                        )
-                        count += removed
-                conn.execute("DELETE FROM title_expiry WHERE expires_at <= ?", (now,))
-                conn.commit()
-                return count
-        except Exception as exc:
-            _log_database_failure("cleanup_expired_titles", exc)
-            return 0
+        with self._transaction() as conn:
+            now  = pet_time.utc_now().isoformat()
+            rows = conn.execute(
+                """SELECT e.user_id,e.group_id,u.titles,json_group_array(e.title) AS expired FROM title_expiry e
+                   JOIN users u USING(user_id, group_id)
+                   WHERE e.expires_at<=? AND u.titles IS NOT NULL GROUP BY e.user_id,e.group_id""",
+                (now,),
+            )
+            count = 0
+            for row in rows.fetchall():
+                if not row["titles"]:
+                    continue
+                titles  = json.loads(row["titles"])
+                removed = 0
+                for title in json.loads(row["expired"]):
+                    if title in titles:
+                        titles.remove(title)
+                        removed += 1
+                if removed:
+                    conn.execute(
+                        "UPDATE users SET titles=?,version=version+? WHERE user_id=? AND group_id=?",
+                        (json.dumps(titles), removed, row["user_id"], row["group_id"]),
+                    )
+                    count += removed
+            conn.execute("DELETE FROM title_expiry WHERE expires_at <= ?", (now,))
+            conn.commit()
+            return count
 
     # ─────────────────── 群经济快照与排行 ────────────────
 
@@ -300,7 +264,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
                 expected = (
                     balance
                     if previous is None
-                    else int(previous["balance"]) + ledger - int(previous["ledger_total"])
+                    else previous["balance"] + ledger - previous["ledger_total"]
                 )
                 difference = balance - expected
                 if difference == 0:
@@ -315,13 +279,11 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
                     if previous is None
                     else ("mismatch" if difference else "consistent")
                 )
-                reconciliation = CoinLedgerReconciliation(
-                    status, expected, difference, difference == 0
-                )
+                reconciliation = CoinLedgerReconciliation(status, difference, difference == 0)
                 conn.commit()
         except Exception as exc:
             _log_database_failure("get_group_economy_snapshot", exc)
-            return GroupEconomySnapshot(), CoinLedgerReconciliation("unavailable", 0, 0, False)
+            return GroupEconomySnapshot(), CoinLedgerReconciliation("unavailable", 0, False)
         if not reconciliation.consistent:
             log.error(LogEvent("ledger.mismatch", difference=reconciliation.difference))
         return snapshot, reconciliation
@@ -365,4 +327,4 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
             )
             .fetchall()
         )
-        return {(str(row["user_id"]), int(row["group_id"])) for row in rows}
+        return {(row["user_id"], row["group_id"]) for row in rows}

@@ -115,17 +115,15 @@ def handle_treat(user_id: str, group_id: int, args: str, db: Database) -> tuple[
         return action_reply(result.pet, True, f"治疗成功！恢复了{item.health_gain}健康值")
     if result.remaining > 0:
         return False, with_pet_name(pet, f"治疗冷却中，请等待{result.remaining}秒")
-    return False, with_pet_name(pet, result.reason or "治疗失败")
+    return False, with_pet_name(pet, result.reason)
 
 
 def handle_recall(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     """召回旅行中的宠物。"""
-    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "召回")
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "召回", takes_args=False)
     if isinstance(selected, str):
         return False, selected
-    pet, resolved_group_id, resolved_args = selected
-    if resolved_args.strip():
-        return False, "召回命令不接受额外参数\n用法: /宠物 召回 [群号]"
+    pet, resolved_group_id, _ = selected
 
     user = UserService(db).get_or_create_user(user_id, resolved_group_id)
     return PetService(db).recall_pet(pet, user)
@@ -265,8 +263,7 @@ def handle_view_pet(user_id: str, group_id: int, args: str, db: Database) -> tup
     if target_user_id is None:
         return False, "格式错误\n用法: /宠物 查看 @用户标识"
 
-    social_service = SocialService(db)
-    return social_service.view_pet_card(target_user_id, group_id)
+    return SocialService(db).view_pet_card(target_user_id, group_id)
 
 
 def handle_like(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
@@ -275,16 +272,13 @@ def handle_like(user_id: str, group_id: int, args: str, db: Database) -> tuple[b
     if target_user_id is None:
         return False, "格式错误\n用法: /宠物 摸摸 @用户标识"
 
-    social_service = SocialService(db)
-    return social_service.like_pet(user_id, target_user_id, group_id)
+    return SocialService(db).like_pet(user_id, target_user_id, group_id)
 
 
 def handle_message(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     """执行宠物留言板的查看与写入操作。"""
     if not args.strip():
-        # 查看自己收到的留言
-        social_service = SocialService(db)
-        return social_service.get_messages(user_id, group_id)
+        return SocialService(db).get_messages(user_id, group_id)
 
     # 完整拆分目标与正文：正文可以换行，不能只取首行就宣称写入成功。
     match = re.fullmatch(r"(\S+)\s+(.+)", args.strip(), re.DOTALL)
@@ -294,10 +288,7 @@ def handle_message(user_id: str, group_id: int, args: str, db: Database) -> tupl
             "格式错误\n用法: /宠物 留言 @用户标识 <内容>\n用法: /宠物 留言 （查看你的留言）",
         )
 
-    message_text = match.group(2)
-
-    social_service = SocialService(db)
-    return social_service.leave_message(user_id, target_user_id, group_id, message_text)
+    return SocialService(db).leave_message(user_id, target_user_id, group_id, match.group(2))
 
 
 def handle_ranking(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
@@ -306,8 +297,7 @@ def handle_ranking(user_id: str, group_id: int, args: str, db: Database) -> tupl
     if ranking_type not in RANKING_TYPES:
         return False, f"无效的排行类型\n可用类型: {', '.join(RANKING_TYPES)}"
 
-    social_service = SocialService(db)
-    ranking        = social_service.get_ranking(group_id, ranking_type, 10)
+    ranking = SocialService(db).get_ranking(group_id, ranking_type, 10)
 
     return True, format_ranking_list(ranking, ranking_type)
 
@@ -336,7 +326,7 @@ def handle_activity(user_id: str, group_id: int, args: str, db: Database) -> tup
         current  = act["current_value"]
         target   = act["target_value"]
         reward   = act["reward_coins"]
-        progress = min(100, int(current / target * 100))
+        progress = int(current / target * 100)
 
         lines.append(f"📌 #{act['id']} {act['title']}")
         lines.extend((f"  进度: {current}/{target} ({progress}%)", f"  奖励: {reward}金币", ""))

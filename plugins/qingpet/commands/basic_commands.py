@@ -9,12 +9,7 @@ from . import split_first_word
 
 
 def with_pet_name(pet: Pet, message: str) -> str:
-    header = f"🐾 {pet.name}"
-    if not message:
-        return header
-    if message.startswith(header):
-        return message
-    return f"{header}\n{message}"
+    return f"🐾 {pet.name}\n{message}"
 
 
 def action_reply(pet: Pet, success: bool, message: str) -> tuple[bool, str]:
@@ -25,11 +20,18 @@ def action_reply(pet: Pet, success: bool, message: str) -> tuple[bool, str]:
 
 
 def resolve_pet_for_self_command(
-    db: Database, user_id: str, group_id: int, args: str, command_name: str
+    db: Database,
+    user_id: str,
+    group_id: int,
+    args: str,
+    command_name: str,
+    *,
+    takes_args: bool = True,
 ) -> tuple[Pet, int, str] | str:
     """选出本次命令作用的宠物，返回 (宠物, 群键, 其余参数)；不能执行时返回提示文本。
 
-    私聊里参数可以先写群号；只在一个群有宠物时不用写。
+    私聊里参数可以先写群号；只在一个群有宠物时不用写。``takes_args`` 为假时，群号之外
+    不能再有参数。
     """
     if group_id != 0:
         pet = db.get_pet(user_id, group_id)
@@ -56,6 +58,8 @@ def resolve_pet_for_self_command(
     user = db.get_user(user_id, pet.group_id)
     if user is not None and user.is_banned_active():
         return "⛔ 你已被封禁，无法使用宠物系统"
+    if not takes_args and args.strip():
+        return f"{command_name}命令不接受额外参数\n用法: /宠物 {command_name} [群号]"
     return pet, pet.group_id, args
 
 
@@ -121,10 +125,10 @@ def handle_feed(
     user_service = UserService(db)
     user         = user_service.get_or_create_user(user_id, resolved_group_id)
 
-    item_id = resolved_args.strip() or "apple"
-
     pet_service = PetService(db)
-    success, message = pet_service.feed_pet(pet, user, item_id, spam_decay_factor=spam_decay_factor)
+    success, message = pet_service.feed_pet(
+        pet, user, resolved_args.strip(), spam_decay_factor=spam_decay_factor
+    )
 
     return action_reply(pet, success, message)
 
@@ -132,12 +136,10 @@ def handle_feed(
 def handle_clean(
     user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
-    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "清洁")
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "清洁", takes_args=False)
     if isinstance(selected, str):
         return False, selected
-    pet, resolved_group_id, resolved_args = selected
-    if resolved_args.strip():
-        return False, "清洁命令不接受额外参数\n用法: /宠物 清洁 [群号]"
+    pet, resolved_group_id, _ = selected
 
     pet_service  = PetService(db)
     user_service = UserService(db)
@@ -151,12 +153,10 @@ def handle_clean(
 def handle_play(
     user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
 ) -> tuple[bool, str]:
-    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "玩耍")
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "玩耍", takes_args=False)
     if isinstance(selected, str):
         return False, selected
-    pet, resolved_group_id, resolved_args = selected
-    if resolved_args.strip():
-        return False, "玩耍命令不接受额外参数\n用法: /宠物 玩耍 [群号]"
+    pet, resolved_group_id, _ = selected
 
     pet_service  = PetService(db)
     user_service = UserService(db)
@@ -168,12 +168,10 @@ def handle_play(
 
 
 def handle_sleep(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "睡觉")
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "睡觉", takes_args=False)
     if isinstance(selected, str):
         return False, selected
-    pet, _, resolved_args = selected
-    if resolved_args.strip():
-        return False, "睡觉命令不接受额外参数\n用法: /宠物 睡觉 [群号]"
+    pet = selected[0]
 
     success, message = PetService(db).sleep_pet(pet)
 
@@ -181,12 +179,10 @@ def handle_sleep(user_id: str, group_id: int, args: str, db: Database) -> tuple[
 
 
 def handle_wake(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "起床")
+    selected = resolve_pet_for_self_command(db, user_id, group_id, args, "起床", takes_args=False)
     if isinstance(selected, str):
         return False, selected
-    pet, _, resolved_args = selected
-    if resolved_args.strip():
-        return False, "起床命令不接受额外参数\n用法: /宠物 起床 [群号]"
+    pet = selected[0]
 
     success, message = PetService(db).wake_pet(pet)
 

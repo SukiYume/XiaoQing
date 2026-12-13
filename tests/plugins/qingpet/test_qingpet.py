@@ -7,9 +7,9 @@ from types import SimpleNamespace
 from core.sdk.interfaces import PluginPrincipal
 from core.sdk.message import PluginRequest
 from plugins.qingpet import main as qingpet_main
+from plugins.qingpet.commands.admin_commands import handle_manage_stats
 from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database_types import MinigameOutcome
-from plugins.qingpet.services.economy_service import format_group_stats
 from plugins.qingpet.services.item_service import buy_item
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
@@ -65,9 +65,9 @@ def test_group_economy_stats_detect_unledgered_balance_drift(qingpet_db):
     assert bought_dress is True
     assert dressed.total_coins == 60 and after_dress_purchase.consistent
     assert drifted.total_coins == 67
-    assert (mismatched.expected_balance, mismatched.difference) == (60, 7)
+    assert mismatched.difference == 7
     assert mismatched.consistent is False
-    assert "+7" in format_group_stats(qingpet_db, 123456)
+    assert "+7" in handle_manage_stats("admin", 123456, "", qingpet_db)[1]
 
 
 def test_pet_feed(qingpet_db):
@@ -112,42 +112,32 @@ def test_social_visit(qingpet_db):
     assert balances() == after
 
 
-def test_admin_reset_clears_pet_cooldowns_and_social_cooldowns(qingpet_db):
+def test_admin_reset_clears_cooldowns_so_the_pet_can_be_fed_again(qingpet_db):
     user_service = UserService(qingpet_db)
+    pet_service  = PetService(qingpet_db)
     user_service.get_or_create_user("test_user", 123456)
-
-    pet_service = PetService(qingpet_db)
     pet_service.adopt_pet("test_user", 123456, "小白")
 
-    pet = qingpet_db.get_pet("test_user", 123456)
-    pet.last_feed = datetime.now() - timedelta(minutes=1)
-    pet.last_clean = datetime.now() - timedelta(minutes=1)
-    pet.last_play = datetime.now() - timedelta(minutes=1)
-    pet.last_train = datetime.now() - timedelta(minutes=1)
-    pet.last_explore = datetime.now() - timedelta(minutes=1)
+    def feed():
+        pet  = qingpet_db.get_pet("test_user", 123456)
+        user = qingpet_db.get_user("test_user", 123456)
+        return pet_service.feed_pet(pet, user, "apple")
+
+    assert feed()[0]
+    ok, message = feed()
+    assert not ok and "冷却" in message
+
+    pet        = qingpet_db.get_pet("test_user", 123456)
     pet.status = PetStatus.SICK
     pet.status_expire_time = datetime.now() + timedelta(hours=1)
-    qingpet_db.update_pet(pet)
-
-    user = qingpet_db.get_user("test_user", 123456)
-    user.last_visit_time = datetime.now() - timedelta(minutes=1)
-    user.last_gift_time = datetime.now() - timedelta(minutes=1)
-    qingpet_db.update_user(user)
+    assert qingpet_db.update_pet(pet)
 
     assert qingpet_db.admin_reset_user_pet_atomic("test_user", 123456, "ADMIN") is True
 
-    reset_pet  = qingpet_db.get_pet("test_user", 123456)
-    reset_user = qingpet_db.get_user("test_user", 123456)
-
+    reset_pet = qingpet_db.get_pet("test_user", 123456)
     assert reset_pet.status == PetStatus.NORMAL
     assert reset_pet.status_expire_time is None
-    assert reset_pet.last_feed is None
-    assert reset_pet.last_clean is None
-    assert reset_pet.last_play is None
-    assert reset_pet.last_train is None
-    assert reset_pet.last_explore is None
-    assert reset_user.last_visit_time is None
-    assert reset_user.last_gift_time is None
+    assert feed()[0]
 
 
 def test_resolve_pet_for_self_command_rejects_disabled_group_in_private(qingpet_db):
@@ -237,7 +227,6 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
 
 
 def test_qingpet_day_boundary_is_shanghai(monkeypatch):
-    from plugins.qingpet import utils as clock
     from plugins.qingpet import utils as pet_time
 
     for value, expected in [
@@ -246,8 +235,7 @@ def test_qingpet_day_boundary_is_shanghai(monkeypatch):
         (datetime(2030, 1, 2), "2030-01-02"),
     ]:
         monkeypatch.setattr(pet_time, "utc_now", lambda value=value: value)
-        monkeypatch.setattr(clock, "utc_now", lambda value=value: value)
-        assert pet_time.business_date() == clock.business_date() == expected
+        assert pet_time.business_date() == expected
 
 
 def test_qingpet_decay_persists_fractional_progress(tmp_path, monkeypatch):

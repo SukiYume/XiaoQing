@@ -15,7 +15,7 @@ from ..utils.constants import (
     PetStatus,
 )
 from .database_repository_base import DatabaseRepositorySupport
-from .database_support import _log_database_failure
+from .database_support import _failsafe
 from .database_types import LeaveMessageAtomicResult
 
 
@@ -25,7 +25,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
     # ──────────────────── 管理操作日志 ────────────────────
 
     @staticmethod
-    def _commit_operation(conn: sqlite3.Connection, entry: OperationLog) -> bool:
+    def _commit_operation(conn: sqlite3.Connection, entry: OperationLog) -> None:
         conn.execute(
             """INSERT INTO operation_logs(group_id,user_id,target_user_id,operation_type,params,result,created_at)
                VALUES (?,?,?,?,?,?,?)""",
@@ -36,19 +36,15 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 entry.operation_type,
                 entry.params,
                 entry.result,
-                (entry.created_at or pet_time.utc_now()).isoformat(),
+                entry.created_at.isoformat(),
             ),
         )
         conn.commit()
-        return True
 
-    def log_operation(self, log: OperationLog) -> bool:
-        try:
-            with self._transaction() as conn:
-                return self._commit_operation(conn, log)
-        except Exception as exc:
-            _log_database_failure("log_operation", exc)
-            return False
+    @_failsafe(None)
+    def log_operation(self, log: OperationLog) -> None:
+        with self._transaction() as conn:
+            self._commit_operation(conn, log)
 
     def get_operation_logs(self, group_id: int, limit: int = 50) -> list[OperationLog]:
         conn   = self._get_connection()
@@ -67,88 +63,77 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             records.append(OperationLog(**values))
         return records
 
+    @_failsafe(False)
     def admin_reset_user_pet_atomic(
         self, user_id: str, group_id: int, operator_user_id: str
     ) -> bool:
-        try:
-            with self._transaction() as conn:
-                pet_cursor = conn.execute(
-                    """UPDATE pets SET
-                           hunger = 100, mood = 100, clean = 100,
-                           energy = 100, health = 100, stage = ?,
-                           experience = 0, intimacy = 0, age = 0,
-                           status = ?, status_expire_time = NULL,
-                           last_update = ?, last_feed = NULL, last_clean = NULL,
-                           last_play = NULL, last_train = NULL, last_explore = NULL,
-                           version = version + 1
-                       WHERE user_id = ? AND group_id = ?""",
-                    (
-                        PetStage.EGG.value,
-                        PetStatus.NORMAL.value,
-                        pet_time.utc_now().isoformat(),
-                        user_id,
-                        group_id,
-                    ),
-                )
-                user_cursor = conn.execute(
-                    """UPDATE users SET
-                           last_visit_time = NULL, last_gift_time = NULL,
-                           version = version + 1
-                       WHERE user_id = ? AND group_id = ?""",
-                    (user_id, group_id),
-                )
-                if pet_cursor.rowcount != 1 or user_cursor.rowcount != 1:
-                    return False
-                entry = OperationLog(
-                    0, group_id, operator_user_id, user_id, "RESET", f"reset user {user_id}"
-                )
-                return self._commit_operation(conn, entry)
-        except Exception as exc:
-            _log_database_failure("admin_reset_user_pet_atomic", exc)
-            return False
+        with self._transaction() as conn:
+            pet_cursor = conn.execute(
+                """UPDATE pets SET
+                       hunger = 100, mood = 100, clean = 100,
+                       energy = 100, health = 100, stage = ?,
+                       experience = 0, intimacy = 0, age = 0,
+                       status = ?, status_expire_time = NULL,
+                       last_update = ?, version = version + 1
+                   WHERE user_id = ? AND group_id = ?""",
+                (
+                    PetStage.EGG.value,
+                    PetStatus.NORMAL.value,
+                    pet_time.utc_now().isoformat(),
+                    user_id,
+                    group_id,
+                ),
+            )
+            if pet_cursor.rowcount != 1:
+                return False
+            # 冷却和每日次数都记在 action_quotas，一并清掉
+            conn.execute(
+                "DELETE FROM action_quotas WHERE user_id = ? AND group_id = ?", (user_id, group_id)
+            )
+            entry = OperationLog(
+                0, group_id, operator_user_id, user_id, "RESET", f"reset user {user_id}"
+            )
+            self._commit_operation(conn, entry)
+            return True
 
+    @_failsafe(False)
     def admin_set_ban_atomic(
         self, user_id: str, group_id: int, operator_user_id: str, *, days: int | None
     ) -> bool:
-        try:
-            with self._transaction() as conn:
-                is_banned = days is not None
-                ban_until = (
-                    (pet_time.utc_now() + timedelta(days=days)).isoformat()
-                    if days is not None
-                    else None
-                )
-                cursor = conn.execute(
-                    """UPDATE users SET
-                           is_banned = ?, ban_until = ?, version = version + 1
-                       WHERE user_id = ? AND group_id = ?""",
-                    (int(is_banned), ban_until, user_id, group_id),
-                )
-                if cursor.rowcount != 1:
-                    return False
-                operation_type = "BAN" if is_banned else "UNBAN"
-                params = f"ban {days} days" if days is not None else "unban"
-                entry = OperationLog(0, group_id, operator_user_id, user_id, operation_type, params)
-                return self._commit_operation(conn, entry)
-        except Exception as exc:
-            _log_database_failure("admin_set_ban_atomic", exc)
-            return False
+        with self._transaction() as conn:
+            is_banned = days is not None
+            ban_until = (
+                (pet_time.utc_now() + timedelta(days=days)).isoformat()
+                if days is not None
+                else None
+            )
+            cursor = conn.execute(
+                """UPDATE users SET
+                       is_banned = ?, ban_until = ?, version = version + 1
+                   WHERE user_id = ? AND group_id = ?""",
+                (int(is_banned), ban_until, user_id, group_id),
+            )
+            if cursor.rowcount != 1:
+                return False
+            operation_type = "BAN" if is_banned else "UNBAN"
+            params = f"ban {days} days" if days is not None else "unban"
+            entry = OperationLog(0, group_id, operator_user_id, user_id, operation_type, params)
+            self._commit_operation(conn, entry)
+            return True
 
+    @_failsafe(False)
     def admin_delete_pet_atomic(self, user_id: str, group_id: int, operator_user_id: str) -> bool:
-        try:
-            with self._transaction() as conn:
-                cursor = conn.execute(
-                    "DELETE FROM pets WHERE user_id = ? AND group_id = ?", (user_id, group_id)
-                )
-                if cursor.rowcount != 1:
-                    return False
-                entry = OperationLog(
-                    0, group_id, operator_user_id, user_id, "DELETE", f"delete pet for {user_id}"
-                )
-                return self._commit_operation(conn, entry)
-        except Exception as exc:
-            _log_database_failure("admin_delete_pet_atomic", exc)
-            return False
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                "DELETE FROM pets WHERE user_id = ? AND group_id = ?", (user_id, group_id)
+            )
+            if cursor.rowcount != 1:
+                return False
+            entry = OperationLog(
+                0, group_id, operator_user_id, user_id, "DELETE", f"delete pet for {user_id}"
+            )
+            self._commit_operation(conn, entry)
+            return True
 
     # ──────────────────── 每日任务（使用日期范围查询）──────────────────
 
@@ -166,23 +151,20 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             ],
         )
 
+    @_failsafe(list)
     def get_or_create_daily_tasks(self, user_id: str, group_id: int) -> list[dict]:
-        try:
-            with self._transaction() as conn:
-                now   = pet_time.utc_now()
-                today = pet_time.business_date(now)
-                self._ensure_daily_task_templates(
-                    conn, user_id, group_id, today=today, now_iso=now.isoformat()
-                )
-                rows = conn.execute(
-                    "SELECT * FROM tasks WHERE user_id = ? AND group_id = ? AND created_date = ?",
-                    (user_id, group_id, today),
-                ).fetchall()
-                conn.commit()
-                return [dict(row) for row in rows]
-        except Exception as exc:
-            _log_database_failure("get_or_create_daily_tasks", exc)
-            return []
+        with self._transaction() as conn:
+            now   = pet_time.utc_now()
+            today = pet_time.business_date(now)
+            self._ensure_daily_task_templates(
+                conn, user_id, group_id, today=today, now_iso=now.isoformat()
+            )
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE user_id = ? AND group_id = ? AND created_date = ?",
+                (user_id, group_id, today),
+            ).fetchall()
+            conn.commit()
+            return [dict(row) for row in rows]
 
     def _commit_reward(
         self,
@@ -198,7 +180,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             conn,
             user_id,
             group_id,
-            int(row["reward_coins"] or 0),
+            row["reward_coins"],
             reason       = reason,
             reference_id = reference,
             now_iso      = now_iso,
@@ -207,39 +189,36 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn.commit()
         return reward
 
+    @_failsafe(None)
     def claim_task_reward(self, user_id: str, group_id: int, task_type: str) -> int | None:
-        try:
-            with self._transaction() as conn:
-                now   = pet_time.utc_now()
-                today = pet_time.business_date(now)
-                row   = conn.execute(
-                    """SELECT reward_coins FROM tasks
-                    WHERE user_id = ? AND group_id = ? AND task_type = ?
-                    AND created_date = ? AND claimed = 0 AND current_value >= target_value""",
-                    (user_id, group_id, task_type, today),
-                ).fetchone()
-                if not row:
-                    return None
-                claim = conn.execute(
-                    """UPDATE tasks SET claimed = 1
-                    WHERE user_id = ? AND group_id = ? AND task_type = ?
-                      AND created_date = ? AND claimed = 0""",
-                    (user_id, group_id, task_type, today),
-                )
-                if claim.rowcount != 1:
-                    return None
-                return self._commit_reward(
-                    conn,
-                    user_id,
-                    group_id,
-                    row,
-                    "daily_task",
-                    f"daily-task:{today}:{group_id}:{task_type}:{user_id}",
-                    now.isoformat(),
-                )
-        except Exception as exc:
-            _log_database_failure("claim_task_reward", exc)
-            return None
+        with self._transaction() as conn:
+            now   = pet_time.utc_now()
+            today = pet_time.business_date(now)
+            row   = conn.execute(
+                """SELECT reward_coins FROM tasks
+                WHERE user_id = ? AND group_id = ? AND task_type = ?
+                AND created_date = ? AND claimed = 0 AND current_value >= target_value""",
+                (user_id, group_id, task_type, today),
+            ).fetchone()
+            if not row:
+                return None
+            claim = conn.execute(
+                """UPDATE tasks SET claimed = 1
+                WHERE user_id = ? AND group_id = ? AND task_type = ?
+                  AND created_date = ? AND claimed = 0""",
+                (user_id, group_id, task_type, today),
+            )
+            if claim.rowcount != 1:
+                return None
+            return self._commit_reward(
+                conn,
+                user_id,
+                group_id,
+                row,
+                "daily_task",
+                f"daily-task:{today}:{group_id}:{task_type}:{user_id}",
+                now.isoformat(),
+            )
 
     # ──────────────────── 群活动 ────────────────────
 
@@ -254,6 +233,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         )
         return [dict(row) for row in cursor.fetchall()]
 
+    @_failsafe(None)
     def create_activity(
         self,
         group_id: int,
@@ -261,34 +241,26 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         title: str,
         target_value: int,
         reward_coins: int,
-        duration_hours: int = 24,
     ) -> int | None:
-        try:
-            with self._transaction() as conn:
-                now    = pet_time.utc_now()
-                cursor = conn.execute(
-                    """INSERT INTO activities
-                       (group_id, activity_type, title, target_value, current_value,
-                        reward_coins, start_time, end_time, is_active)
-                       VALUES (?, ?, ?, ?, 0, ?, ?, ?, 1)""",
-                    (
-                        group_id,
-                        activity_type,
-                        title,
-                        target_value,
-                        reward_coins,
-                        now.isoformat(),
-                        (now + timedelta(hours=duration_hours)).isoformat(),
-                    ),
-                )
-                activity_id = cursor.lastrowid
-                if activity_id is None:
-                    raise RuntimeError("活动写入后未返回主键")
-                conn.commit()
-                return activity_id
-        except Exception as exc:
-            _log_database_failure("create_activity", exc)
-            return None
+        with self._transaction() as conn:
+            now    = pet_time.utc_now()
+            cursor = conn.execute(
+                """INSERT INTO activities
+                   (group_id, activity_type, title, target_value, current_value,
+                    reward_coins, start_time, end_time, is_active)
+                   VALUES (?, ?, ?, ?, 0, ?, ?, ?, 1)""",
+                (
+                    group_id,
+                    activity_type,
+                    title,
+                    target_value,
+                    reward_coins,
+                    now.isoformat(),
+                    (now + timedelta(hours=24)).isoformat(),
+                ),
+            )
+            conn.commit()
+            return cursor.lastrowid
 
     @staticmethod
     def _advance_activities_in_transaction(
@@ -298,7 +270,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         config = conn.execute(
             "SELECT enabled, activity_enabled FROM group_configs WHERE group_id = ?", (group_id,)
         ).fetchone()
-        if not config or not bool(config["enabled"]) or not bool(config["activity_enabled"]):
+        if not config or not config["enabled"] or not config["activity_enabled"]:
             return 0
         cursor = conn.execute(
             """UPDATE activities SET current_value = MIN(current_value + 1, target_value)
@@ -308,77 +280,71 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         )
         return cursor.rowcount
 
+    @_failsafe(None)
     def claim_activity_reward(self, activity_id: int, user_id: str, group_id: int) -> int | None:
-        try:
-            with self._transaction() as conn:
-                now_iso = pet_time.utc_now().isoformat()
-                row     = conn.execute(
-                    """SELECT reward_coins FROM activities WHERE id = ? AND group_id = ?
-                       AND current_value >= target_value""",
-                    (activity_id, group_id),
-                ).fetchone()
-                if row is None:
-                    return None
-                claim = conn.execute(
-                    "INSERT OR IGNORE INTO activity_claims (activity_id, user_id, claimed_at) VALUES (?, ?, ?)",
-                    (activity_id, user_id, now_iso),
-                )
-                if claim.rowcount != 1:
-                    return None
-                return self._commit_reward(
-                    conn,
-                    user_id,
-                    group_id,
-                    row,
-                    "activity",
-                    f"activity:{activity_id}:{user_id}",
-                    now_iso,
-                )
-        except Exception as exc:
-            _log_database_failure("claim_activity_reward", exc)
-            return None
+        with self._transaction() as conn:
+            now_iso = pet_time.utc_now().isoformat()
+            row     = conn.execute(
+                """SELECT reward_coins FROM activities WHERE id = ? AND group_id = ?
+                   AND current_value >= target_value""",
+                (activity_id, group_id),
+            ).fetchone()
+            if row is None:
+                return None
+            claim = conn.execute(
+                "INSERT OR IGNORE INTO activity_claims (activity_id, user_id, claimed_at) VALUES (?, ?, ?)",
+                (activity_id, user_id, now_iso),
+            )
+            if claim.rowcount != 1:
+                return None
+            return self._commit_reward(
+                conn,
+                user_id,
+                group_id,
+                row,
+                "activity",
+                f"activity:{activity_id}:{user_id}",
+                now_iso,
+            )
 
     # ──────────────────── 宠物留言板 ────────────────────
 
+    @_failsafe(LeaveMessageAtomicResult(False, "留言失败"))
     def leave_message_atomic(
         self, from_user_id: str, to_user_id: str, group_id: int, message: str, daily_limit: int
     ) -> LeaveMessageAtomicResult:
         """原子写入留言并消耗发送者的每日留言配额。"""
-        try:
-            with self._transaction() as conn:
-                target = conn.execute(
-                    """SELECT p.name FROM users u LEFT JOIN pets p ON p.user_id=u.user_id AND p.group_id=u.group_id
-                       WHERE u.user_id=? AND u.group_id=?""",
-                    (to_user_id, group_id),
-                ).fetchone()
-                if not target or target["name"] is None:
-                    return LeaveMessageAtomicResult(False, "目标用户或宠物不存在")
+        with self._transaction() as conn:
+            target = conn.execute(
+                """SELECT p.name FROM users u LEFT JOIN pets p ON p.user_id=u.user_id AND p.group_id=u.group_id
+                   WHERE u.user_id=? AND u.group_id=?""",
+                (to_user_id, group_id),
+            ).fetchone()
+            if not target or target["name"] is None:
+                return LeaveMessageAtomicResult(False, "目标用户或宠物不存在")
 
-                now_iso = pet_time.utc_now().isoformat()
-                conn.execute(
-                    """INSERT INTO message_board
-                       (group_id, from_user_id, to_user_id, message, created_at)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    (group_id, from_user_id, to_user_id, message, now_iso),
+            now_iso = pet_time.utc_now().isoformat()
+            conn.execute(
+                """INSERT INTO message_board
+                   (group_id, from_user_id, to_user_id, message, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (group_id, from_user_id, to_user_id, message, now_iso),
+            )
+            updated = conn.execute(
+                """UPDATE users
+                   SET today_message_count = today_message_count + 1,
+                       total_message_count = total_message_count + 1,
+                       last_active = ?, version = version + 1
+                   WHERE user_id = ? AND group_id = ?
+                     AND today_message_count < ?""",
+                (now_iso, from_user_id, group_id, daily_limit),
+            )
+            if updated.rowcount != 1:
+                return LeaveMessageAtomicResult(
+                    False, f"留言用户不存在或今日留言次数已达上限({daily_limit}次)"
                 )
-                updated = conn.execute(
-                    """UPDATE users
-                       SET today_message_count = today_message_count + 1,
-                           total_message_count = total_message_count + 1,
-                           last_active = ?, version = version + 1
-                       WHERE user_id = ? AND group_id = ?
-                         AND today_message_count < ?""",
-                    (now_iso, from_user_id, group_id, daily_limit),
-                )
-                if updated.rowcount != 1:
-                    return LeaveMessageAtomicResult(
-                        False, f"留言用户不存在或今日留言次数已达上限({daily_limit}次)"
-                    )
-                conn.commit()
-                return LeaveMessageAtomicResult(True, pet_name=str(target["name"]))
-        except Exception as exc:
-            _log_database_failure("leave_message_atomic", exc)
-            return LeaveMessageAtomicResult(False, "留言失败")
+            conn.commit()
+            return LeaveMessageAtomicResult(True, pet_name=target["name"])
 
     def get_messages(self, to_user_id: str, group_id: int, limit: int = 10) -> list[dict]:
         conn   = self._get_connection()
@@ -401,7 +367,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             ).fetchone()[0]
             if group_count >= GROUP_RATE_LIMIT["max_responses"]:
                 return None
-            user_count = conn.execute(
+            user_count: int = conn.execute(
                 "SELECT COUNT(*) FROM command_timestamps WHERE user_id = ? AND group_id = ? AND timestamp > ?",
                 (user_id, group_id, now - ANTI_SPAM_CONFIG["window_seconds"]),
             ).fetchone()[0]
@@ -413,12 +379,14 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 (user_id, group_id, now),
             )
             conn.commit()
-            return int(user_count) + 1
+            return user_count + 1
 
-    def cleanup_old_timestamps(self, max_age_seconds: int = 3600) -> None:
+    def cleanup_old_timestamps(self) -> None:
+        """删除一小时前的命令时间戳。"""
         with self._transaction() as conn:
-            threshold = time.time() - max_age_seconds
-            conn.execute("DELETE FROM command_timestamps WHERE timestamp < ?", (threshold,))
+            conn.execute(
+                "DELETE FROM command_timestamps WHERE timestamp < ?", (time.time() - 3600,)
+            )
             conn.commit()
 
     # ──────────────────── 交易市场 ────────────────────
@@ -435,14 +403,14 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         )
         return [dict(row) for row in cursor.fetchall()]
 
-    def get_listing_by_id(self, listing_id: int, group_id: int | None = None) -> dict | None:
+    def get_listing_by_id(self, listing_id: int, group_id: int) -> dict | None:
         self.settle_expired_trade_listings(group_id)
         conn   = self._get_connection()
         now    = pet_time.utc_now().isoformat()
         cursor = conn.execute(
             """SELECT * FROM trade_listings WHERE id=? AND is_active=1 AND expires_at>?
-               AND (? IS NULL OR group_id=?)""",
-            (listing_id, now, group_id, group_id),
+               AND group_id=?""",
+            (listing_id, now, group_id),
         )
         row = cursor.fetchone()
         return dict(row) if row else None
@@ -473,98 +441,89 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         )
         return claim.rowcount == 1
 
+    @_failsafe(False)
     def cancel_trade_listing(self, listing_id: int, seller_id: str, group_id: int) -> bool:
-        try:
-            with self._transaction() as conn:
-                row = self._live_listing(conn, listing_id, group_id, seller=seller_id)
-                if row is None:
-                    return False
-                if not self._close_listing(conn, row, "cancelled"):
-                    return False
-                self._add_inventory_item_in_transaction(
-                    conn, seller_id, group_id, row["item_id"], row["amount"]
-                )
-                conn.commit()
-                return True
-        except Exception as exc:
-            _log_database_failure("cancel_trade_listing", exc)
-            return False
+        with self._transaction() as conn:
+            row = self._live_listing(conn, listing_id, group_id, seller=seller_id)
+            if row is None:
+                return False
+            if not self._close_listing(conn, row, "cancelled"):
+                return False
+            self._add_inventory_item_in_transaction(
+                conn, seller_id, group_id, row["item_id"], row["amount"]
+            )
+            conn.commit()
+            return True
 
+    @_failsafe((False, "购买失败，请稍后重试"))
     def purchase_trade_listing(
         self, listing_id: int, buyer_id: str, group_id: int, tax_rate: float
     ) -> tuple[bool, dict | str]:
-        try:
-            with self._transaction() as conn:
-                row = self._live_listing(conn, listing_id, group_id)
-                if row is None:
-                    return False, "本群订单不存在或已过期"
-                listing = dict(row)
-                if str(listing["seller_user_id"]) == str(buyer_id):
-                    return False, "不能购买自己的挂单"
+        with self._transaction() as conn:
+            row = self._live_listing(conn, listing_id, group_id)
+            if row is None:
+                return False, "本群订单不存在或已过期"
+            listing = dict(row)
+            if listing["seller_user_id"] == buyer_id:
+                return False, "不能购买自己的挂单"
 
-                if not self._close_listing(conn, row, "purchased"):
-                    return False, "订单不存在或已过期"
-                total_cost = int(listing["price"])
-                tax        = int(total_cost * tax_rate)
-                for party, user, delta in (
-                    ("buyer", buyer_id, -total_cost),
-                    ("seller", str(listing["seller_user_id"]), total_cost - tax),
-                ):
-                    updated = conn.execute(
-                        """UPDATE users SET coins=coins+?, version=version+1 WHERE user_id=? AND group_id=?
-                           AND (? != 'buyer' OR coins>=?)""",
-                        (delta, user, group_id, party, total_cost),
-                    )
-                    if updated.rowcount != 1:
-                        if party == "buyer":
-                            return False, f"用户不存在或金币不足，需要{total_cost}金币"
-                        raise RuntimeError("trade seller missing")
-                    self._record_asset_delta(
-                        conn,
-                        user_id      = user,
-                        group_id     = group_id,
-                        asset_type   = "coins",
-                        delta        = delta,
-                        reason       = "trade_purchase",
-                        reference_id = f"trade-purchase:{listing_id}:{party}",
-                    )
-
-                self._add_inventory_item_in_transaction(
-                    conn, buyer_id, group_id, str(listing["item_id"]), int(listing["amount"])
+            if not self._close_listing(conn, row, "purchased"):
+                return False, "订单不存在或已过期"
+            total_cost = listing["price"]
+            tax        = int(total_cost * tax_rate)
+            for party, user, delta in (
+                ("buyer", buyer_id, -total_cost),
+                ("seller", listing["seller_user_id"], total_cost - tax),
+            ):
+                updated = conn.execute(
+                    """UPDATE users SET coins=coins+?, version=version+1 WHERE user_id=? AND group_id=?
+                       AND (? != 'buyer' OR coins>=?)""",
+                    (delta, user, group_id, party, total_cost),
+                )
+                if updated.rowcount != 1:
+                    if party == "buyer":
+                        return False, f"用户不存在或金币不足，需要{total_cost}金币"
+                    raise RuntimeError("trade seller missing")
+                self._record_asset_delta(
+                    conn,
+                    user_id      = user,
+                    group_id     = group_id,
+                    asset_type   = "coins",
+                    delta        = delta,
+                    reason       = "trade_purchase",
+                    reference_id = f"trade-purchase:{listing_id}:{party}",
                 )
 
-                conn.commit()
-                listing["tax"] = tax
-                return True, listing
-        except Exception as exc:
-            _log_database_failure("purchase_trade_listing", exc)
-            return False, "购买失败，请稍后重试"
+            self._add_inventory_item_in_transaction(
+                conn, buyer_id, group_id, listing["item_id"], listing["amount"]
+            )
+
+            conn.commit()
+            listing["tax"] = tax
+            return True, listing
 
     # ──────────────────── 宠物展示会 ────────────────────
 
+    @_failsafe(None)
     def create_pet_show(self, group_id: int, title: str, duration_hours: int) -> int | None:
         # 到期记录必须先完整结算，不能仅为新活动让路而丢失奖励。
         self.settle_pet_show_atomic(group_id, force=False)
-        try:
-            with self._transaction() as conn:
-                now = pet_time.utc_now()
-                end = now + timedelta(hours=duration_hours)
-                existing = conn.execute(
-                    "SELECT 1 FROM pet_shows WHERE group_id = ? AND is_active = 1", (group_id,)
-                ).fetchone()
-                if existing:
-                    return None
-                cursor = conn.execute(
-                    """INSERT INTO pet_shows
-                    (group_id, title, start_time, end_time, is_active, status)
-                    VALUES (?, ?, ?, ?, 1, 'active')""",
-                    (group_id, title, now.isoformat(), end.isoformat()),
-                )
-                conn.commit()
-                return cursor.lastrowid
-        except Exception as exc:
-            _log_database_failure("create_pet_show", exc)
-            return None
+        with self._transaction() as conn:
+            now = pet_time.utc_now()
+            end = now + timedelta(hours=duration_hours)
+            existing = conn.execute(
+                "SELECT 1 FROM pet_shows WHERE group_id = ? AND is_active = 1", (group_id,)
+            ).fetchone()
+            if existing:
+                return None
+            cursor = conn.execute(
+                """INSERT INTO pet_shows
+                (group_id, title, start_time, end_time, is_active, status)
+                VALUES (?, ?, ?, ?, 1, 'active')""",
+                (group_id, title, now.isoformat(), end.isoformat()),
+            )
+            conn.commit()
+            return cursor.lastrowid
 
     def get_active_pet_show(self, group_id: int) -> dict | None:
         conn   = self._get_connection()
@@ -622,53 +581,47 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             ],
         )
 
+    @_failsafe(list)
     def get_or_create_group_tasks(self, group_id: int) -> list[dict]:
-        try:
-            with self._transaction() as conn:
-                today = pet_time.business_date(pet_time.utc_now())
-                self._ensure_group_task_templates(conn, group_id, today)
-                rows = conn.execute(
-                    """SELECT * FROM group_tasks
-                       WHERE group_id = ? AND created_date = ?
-                       ORDER BY task_type""",
-                    (group_id, today),
-                ).fetchall()
-                conn.commit()
-                return [dict(row) for row in rows]
-        except Exception as exc:
-            _log_database_failure("get_or_create_group_tasks", exc)
-            return []
+        with self._transaction() as conn:
+            today = pet_time.business_date(pet_time.utc_now())
+            self._ensure_group_task_templates(conn, group_id, today)
+            rows = conn.execute(
+                """SELECT * FROM group_tasks
+                   WHERE group_id = ? AND created_date = ?
+                   ORDER BY task_type""",
+                (group_id, today),
+            ).fetchall()
+            conn.commit()
+            return [dict(row) for row in rows]
 
+    @_failsafe(None)
     def claim_group_task_reward(self, user_id: str, group_id: int, task_type: str) -> int | None:
-        try:
-            with self._transaction() as conn:
-                now   = pet_time.utc_now()
-                today = pet_time.business_date(now)
-                task  = conn.execute(
-                    """SELECT reward_coins FROM group_tasks
-                       WHERE group_id = ? AND task_type = ? AND created_date = ?
-                       AND (is_completed = 1 OR current_value >= target_value)""",
-                    (group_id, task_type, today),
-                ).fetchone()
-                if task is None:
-                    return None
-                claim = conn.execute(
-                    """INSERT OR IGNORE INTO group_task_claims
-                       (group_id, task_type, created_date, user_id, claimed_at)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    (group_id, task_type, today, user_id, now.isoformat()),
-                )
-                if claim.rowcount != 1:
-                    return None
-                return self._commit_reward(
-                    conn,
-                    user_id,
-                    group_id,
-                    task,
-                    "group_task",
-                    f"group-task:{today}:{group_id}:{task_type}:{user_id}",
-                    now.isoformat(),
-                )
-        except Exception as exc:
-            _log_database_failure("claim_group_task_reward", exc)
-            return None
+        with self._transaction() as conn:
+            now   = pet_time.utc_now()
+            today = pet_time.business_date(now)
+            task  = conn.execute(
+                """SELECT reward_coins FROM group_tasks
+                   WHERE group_id = ? AND task_type = ? AND created_date = ?
+                   AND (is_completed = 1 OR current_value >= target_value)""",
+                (group_id, task_type, today),
+            ).fetchone()
+            if task is None:
+                return None
+            claim = conn.execute(
+                """INSERT OR IGNORE INTO group_task_claims
+                   (group_id, task_type, created_date, user_id, claimed_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (group_id, task_type, today, user_id, now.isoformat()),
+            )
+            if claim.rowcount != 1:
+                return None
+            return self._commit_reward(
+                conn,
+                user_id,
+                group_id,
+                task,
+                "group_task",
+                f"group-task:{today}:{group_id}:{task_type}:{user_id}",
+                now.isoformat(),
+            )

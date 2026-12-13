@@ -32,25 +32,21 @@ class Inventory:
     items   : dict[str, int] = field(default_factory=dict)
 
     # ``version`` 由数据库乐观锁维护；私有快照只参与当前进程内的增量合并。
-    version             : int = 0
-    _persisted_items    : dict[str, int] = field(default_factory=dict, repr=False, compare=False)
-    _has_persisted_state: bool = field(default=False, repr=False, compare=False)
+    version         : int = 0
+    _persisted_items: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
 
     def mark_persisted(self) -> None:
         """把当前背包记为下一次并发合并的持久化基线。"""
-        self._persisted_items     = dict(self.items)
-        self._has_persisted_state = True
+        self._persisted_items = dict(self.items)
 
     def merged_onto(self, latest_items: dict[str, int]) -> dict[str, int] | None:
         """向最新背包合并本地增量。并发扣减超过库存时返回 None。"""
-        if not self._has_persisted_state:
-            return dict(self.items)
         merged = dict(latest_items)
         for item_id in set(self._persisted_items) | set(self.items):
-            delta = int(self.items.get(item_id, 0)) - int(self._persisted_items.get(item_id, 0))
+            delta = self.items.get(item_id, 0) - self._persisted_items.get(item_id, 0)
             if delta == 0:
                 continue
-            updated = int(merged.get(item_id, 0)) + delta
+            updated = merged.get(item_id, 0) + delta
             if updated < 0 and delta < 0:
                 return None
             if updated > 0:

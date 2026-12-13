@@ -77,7 +77,7 @@ def test_two_connections_concurrently_settle_same_reference_once(qingpet_db):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(settle, range(2)))
     assert all(result.success and result.payload == {"roll": 6} for result in results)
-    assert sum(result.duplicate for result in results) == 1 and rolls == [6]
+    assert rolls == [6]
     assert _state(db) == ((120, 20), (8, 100), 1, 1, 1)
 
 

@@ -60,11 +60,6 @@ class Pet:
     last_update: datetime = field(default_factory=utc_now)
     # 每项衰减的小数余量随状态持久化，保证短周期与离线结算一致。
     decay_remainders: dict[str, float] = field(default_factory=dict)
-    last_feed       : datetime | None = None
-    last_clean      : datetime | None = None
-    last_play       : datetime | None = None
-    last_train      : datetime | None = None
-    last_explore    : datetime | None = None
 
     likes: int = 0
 
@@ -92,11 +87,6 @@ class Pet:
         *DRESS_SLOT_FIELDS.values(),
         "last_update",
         "decay_remainders",
-        "last_feed",
-        "last_clean",
-        "last_play",
-        "last_train",
-        "last_explore",
         "likes",
     )
 
@@ -113,28 +103,21 @@ class Pet:
         - 精力是动作成本：旧快照以为够用，但最新精力扣完会变成负数时，整次动作必须拒绝，
           不能被钳制到 0 后照常发放奖励。
         """
-        if not self._persisted_state:
-            return None
-        original_update = self._persisted_state.get("last_update")
+        original_update = self._persisted_state["last_update"]
         if self.last_update != original_update and latest.last_update != original_update:
             # 衰减和睡眠共同消费这段时间，旧快照只能结算一次。
             return "state"
-        original_stage = self._persisted_state.get("stage")
+        original_stage = self._persisted_state["stage"]
         if self.stage != original_stage and latest.stage != original_stage:
             return "stale_stage"
-        original_energy = cast(int, self._persisted_state.get("energy", self.energy))
-        energy_delta    = cast(int, self.energy) - original_energy
-        if energy_delta < 0 and cast(int, latest.energy) + energy_delta < 0:
+        original_energy = cast(int, self._persisted_state["energy"])
+        energy_delta    = self.energy - original_energy
+        if energy_delta < 0 and latest.energy + energy_delta < 0:
             return "energy"
         return None
 
     def merged_onto(self, latest: "Pet") -> "Pet":
         """把本地修改三方合并到数据库中的最新宠物快照。"""
-        if not self._persisted_state:
-            merged = replace(self, version=latest.version)
-            merged._persisted_state = dict(latest._persisted_state)
-            return merged
-
         merged = replace(latest)
         for name in self._MERGE_FIELDS:
             original = self._persisted_state[name]
@@ -142,10 +125,7 @@ class Pet:
             if desired == original:
                 continue
             if name in self._DELTA_FIELDS:
-                latest_value   = cast(int, getattr(latest, name))
-                desired_value  = cast(int, desired)
-                original_value = cast(int, original)
-                value          = latest_value + desired_value - original_value
+                value = getattr(latest, name) + desired - cast(int, original)
                 if name in _STAT_FIELDS:
                     value = min(MAX_STAT_VALUE, max(0, value))
                 setattr(merged, name, value)
@@ -160,14 +140,9 @@ class Pet:
         avg_stats = sum(cast(int, getattr(self, name)) for name in _STAT_FIELDS) / len(_STAT_FIELDS)
         return avg_stats / MAX_STAT_VALUE
 
-    def update_stat(self, stat: str, delta: int) -> int:
-        """把一个合法的宠物属性增减 ``delta``，夹取在 0 到 ``MAX_STAT_VALUE`` 之间。"""
-        if stat not in _STAT_FIELDS:
-            raise ValueError(f"未知宠物属性: {stat}")
-        current   = cast(int, getattr(self, stat))
-        new_value = min(MAX_STAT_VALUE, max(0, current + delta))
-        setattr(self, stat, new_value)
-        return new_value
+    def update_stat(self, stat: str, delta: int) -> None:
+        """把一个宠物属性增减 ``delta``，夹取在 0 到 ``MAX_STAT_VALUE`` 之间。"""
+        setattr(self, stat, min(MAX_STAT_VALUE, max(0, getattr(self, stat) + delta)))
 
     def can_interact(self) -> bool:
         """只有正常状态的宠物允许执行日常互动。"""
@@ -176,7 +151,7 @@ class Pet:
     def get_dress_slots(self) -> dict[str, str | None]:
         """按展示名称返回全部装扮槽位。"""
         return {
-            slot_name: cast(str | None, getattr(self, field_name))
+            slot_name: getattr(self, field_name)
             for slot_name, field_name in DRESS_SLOT_FIELDS.items()
         }
 
@@ -187,5 +162,5 @@ class Pet:
             item_id = getattr(self, field_name)
             item    = DEFAULT_DRESS_ITEMS.get(item_id) if item_id else None
             if item is not None:
-                bonus += int(item.get("mood_bonus", 0))
+                bonus += item["mood_bonus"]
         return bonus

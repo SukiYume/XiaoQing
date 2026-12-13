@@ -66,7 +66,6 @@ def test_daily_reset_failure_rolls_back_users_pets_and_scheduler_then_retries(tm
         assert database.run_daily_reset_atomic(period_key, user.group_id) is None
         scheduler = conn.execute("SELECT * FROM scheduler_runs").fetchone()
         assert scheduler["status"] == "completed"
-        assert scheduler["attempt_count"] == 1
     finally:
         database.cleanup()
 

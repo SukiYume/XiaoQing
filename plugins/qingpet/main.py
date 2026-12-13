@@ -71,7 +71,7 @@ from .commands.basic_commands import (
     handle_wake,
 )
 from .commands.market_commands import handle_dress, handle_trade
-from .models import GroupConfig, GroupConfigReadError
+from .models import GroupConfigReadError
 from .services.database import Database
 from .services.database_identity import transfer_references
 from .services.pet_service import PetService
@@ -85,9 +85,6 @@ log = logging.getLogger(__name__)
 # ──────────────────── 运行期共享实例 ─────────────────────
 
 _db_instance: Database | None = None
-
-_pet_service   : PetService | None    = None
-_social_service: SocialService | None = None
 
 _PRIVATE_SELF_SCOPED_COMMANDS = frozenset(
     {
@@ -228,53 +225,33 @@ async def _open_database_owned(db_path: str) -> Database:
 
 
 async def init(context: PluginContextProtocol) -> None:
-    global _db_instance, _pet_service, _social_service
+    global _db_instance
     if _db_instance is not None:
         await shutdown(context)
     db_path  = context.data_dir / "qingpet" / "qingpet.db"
     database = await _open_database_owned(str(db_path))
     try:
         # 启动时补结算已有周期的群。单次结算失败保留插件服务，下次调度可以重试。
-        try:
-            await to_thread_owned(_settle_daily_reset, database, scheduled=False)
-        except Exception as exc:
-            log_public_error(context, exc, component="qingpet.init.daily_reset")
-        pet_service    = PetService(database)
-        social_service = SocialService(database)
+        await to_thread_owned(_settle_daily_reset, database, scheduled=False)
+    except Exception as exc:
+        log_public_error(context, exc, component="qingpet.init.daily_reset")
     except BaseException:
         await to_thread_owned(database.cleanup)
         raise
-    _db_instance    = database
-    _pet_service    = pet_service
-    _social_service = social_service
+    _db_instance = database
     log.info(LogEvent("plugin.initialized"))
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
-    global _db_instance, _pet_service, _social_service
-    database        = _db_instance
-    _db_instance    = None
-    _pet_service    = None
-    _social_service = None
+    global _db_instance
+    database     = _db_instance
+    _db_instance = None
     if database is not None:
         await to_thread_owned(database.cleanup)
     log.info(LogEvent("plugin.cleaned_up"))
 
 
 # ──────────────────── 反脚本 & 群级限流中间件 ────────────────────
-
-
-def _resolve_private_command_group(db: Database, user_id: str) -> tuple[int | None, str | None]:
-    pets = db.get_pets_by_user(user_id)
-    if not pets:
-        return None, "你还没有宠物，请先在群里领养一只"
-
-    group_ids = sorted({int(pet.group_id) for pet in pets})
-    if len(group_ids) == 1:
-        return group_ids[0], None
-
-    groups = "、".join(db.group_label(group_id) for group_id in group_ids)
-    return None, f"你在多个群拥有宠物，请在对应群内使用该命令（可用群号：{groups}）"
 
 
 # ──────────────────── 命令路由 ────────────────────
@@ -334,8 +311,14 @@ def _resolve_command_group(
     if not is_private:
         return group_id, None
     if canonical_action in _PRIVATE_AUTO_SCOPE_COMMANDS:
-        resolved_group_id, error = _resolve_private_command_group(db, user_id)
-        return resolved_group_id or group_id, error
+        pets = db.get_pets_by_user(user_id)
+        if not pets:
+            return group_id, "你还没有宠物，请先在群里领养一只"
+        group_ids = sorted({pet.group_id for pet in pets})
+        if len(group_ids) == 1:
+            return group_ids[0], None
+        groups = "、".join(db.group_label(pet_group) for pet_group in group_ids)
+        return group_id, f"你在多个群拥有宠物，请在对应群内使用该命令（可用群号：{groups}）"
     if (
         canonical_action not in _PRIVATE_SELF_SCOPED_COMMANDS
         and canonical_action not in _PRIVATE_ALWAYS_ALLOWED_COMMANDS
@@ -367,39 +350,27 @@ def _apply_at_target(canonical_action: str, rest_args: str, event: dict[str, Any
     return rest_args
 
 
-def _read_group_config(db: Database, group_id: int) -> tuple[GroupConfig | None, bool]:
-    """区分未配置与配置不可读；后者必须由调用方安全停用。"""
+def _command_access_error(
+    db: Database, user_id: str, group_id: int, canonical_action: str
+) -> str | None:
+    """集中执行配置开关与用户封禁检查；群配置不可读时安全停用，管理命令仍可进入修复。"""
 
     if group_id == 0:
-        return None, False
+        return None
     try:
-        return db.get_group_config(group_id), False
+        group_config = db.get_group_config(group_id)
     except GroupConfigReadError:
-        return None, True
-
-
-def _command_access_error(
-    db: Database,
-    user_id: str,
-    group_id: int,
-    canonical_action: str,
-    group_config: GroupConfig | None,
-    config_read_failed: bool,
-) -> str | None:
-    """集中执行配置开关与用户封禁检查。"""
-
-    if canonical_action == "admin":
-        if config_read_failed:
+        if canonical_action == "admin":
             return (
                 "⚠️ 本群宠物配置读取失败，系统已安全停用。"
                 "管理员请检查并修复 group_configs 配置行后重试。"
             )
-        return None
-    if config_read_failed:
         return "🚫 宠物系统配置异常，已安全停用，请联系管理员"
-    if group_config is not None and not group_config.enabled:
+    if canonical_action == "admin":
+        return None
+    if not group_config.enabled:
         return "🚫 宠物系统在本群尚未启用\n管理员可使用: /宠物 管理 开启"
-    user = db.get_user(user_id, group_id) if group_id != 0 else None
+    user = db.get_user(user_id, group_id)
     if user is not None and user.is_banned_active():
         return "⛔ 你已被封禁，无法使用宠物系统"
     return None
@@ -435,11 +406,8 @@ def _execute_qingpet_command(
     if not canonical_action:
         action, _ = split_first_word(request.args)
         return command_error(f"未知命令: {action}\n使用 /宠物 帮助 查看所有命令")
-    rest_args = _apply_at_target(canonical_action, invocation.remainder_after(1), request.event)
-    group_config, config_read_failed = _read_group_config(db, effective_group_id)
-    access_error = _command_access_error(
-        db, user_id, effective_group_id, canonical_action, group_config, config_read_failed
-    )
+    rest_args    = _apply_at_target(canonical_action, invocation.remainder_after(1), request.event)
+    access_error = _command_access_error(db, user_id, effective_group_id, canonical_action)
     if access_error:
         return command_error(access_error)
 
@@ -485,7 +453,7 @@ def _handle_admin_command(
     谁能用由 plugin.json 里 admin 的声明决定（当前群的群主、群管理员或 Bot 管理员），
     Core 在调用插件前就检查过了，这里只负责分派。
     """
-    action, rest_args = split_first_word(args)
+    action = split_first_word(args)[0]
 
     if not action:
         return (
@@ -494,13 +462,9 @@ def _handle_admin_command(
             "可用子命令: 开启, 关闭, 配置, 重置, 删除, 封禁, 解封, 日志, 统计, 公告, 活动",
         )
 
-    handler = None
-    if len(command_invocation.chain) > 2 and command_invocation.chain[1].name == "admin":
-        action    = command_invocation.chain[2].name
-        rest_args = command_invocation.remainder_after(2)
-        handler   = _ADMIN_HANDLERS.get(action)
-    if handler is not None:
-        return handler(user_id, group_id, rest_args, db)
+    if len(command_invocation.chain) > 2:
+        handler = _ADMIN_HANDLERS[command_invocation.chain[2].name]
+        return handler(user_id, group_id, command_invocation.remainder_after(2), db)
 
     return (
         False,
@@ -552,10 +516,10 @@ async def scheduled_decay(context: PluginContextProtocol) -> list[ScheduledDeliv
     复用初始化阶段的 PetService，确保定时任务与命令共享同一数据库状态。
     """
 
-    if _db_instance is None or _pet_service is None:
+    if _db_instance is None:
         return []
     db          = _db_instance
-    pet_service = _pet_service
+    pet_service = PetService(db)
 
     def _run_job() -> list[ScheduledDelivery]:
         messages: list[ScheduledDelivery] = []
@@ -601,10 +565,10 @@ async def scheduled_trade_expiry(context: PluginContextProtocol) -> list[Schedul
 
 async def scheduled_pet_show_settlement(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """在展示会截止后结算有效票；事务 claim 保证并发调度只奖励一次。"""
-    if _db_instance is None or _social_service is None:
+    if _db_instance is None:
         return []
     db             = _db_instance
-    social_service = _social_service
+    social_service = SocialService(db)
 
     def _run_job() -> list[ScheduledDelivery]:
         messages: list[ScheduledDelivery] = []

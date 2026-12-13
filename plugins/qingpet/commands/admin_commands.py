@@ -6,7 +6,6 @@ from core.sdk.args import parse_int
 
 from ..services.admin_service import log_admin_operation, set_group_config
 from ..services.database import Database
-from ..services.economy_service import format_group_stats
 from ..services.social_service import SocialService
 from ..utils import local_time_text
 from ..utils.constants import PET_ACTION_LABELS, PET_SHOW_CONFIG
@@ -25,26 +24,29 @@ def _parse_confirmed_target(args: str) -> tuple[str, bool] | None:
     return (target, match.group(2) is not None) if target else None
 
 
+def _set_enabled(
+    user_id: str, group_id: int, args: str, db: Database, enabled: bool
+) -> tuple[bool, str]:
+    command, verb, operation = (
+        ("开启", "启用", "ENABLE") if enabled else ("关闭", "禁用", "DISABLE")
+    )
+    if args.strip():
+        return False, f"用法: /宠物 管理 {command}"
+
+    if db.update_group_config_field(group_id, "enabled", enabled):
+        log_admin_operation(db, group_id, user_id, operation, f"{verb}插件")
+        return True, f"✅ 宠物插件已在群 {db.group_label(group_id)} 中{verb}"
+    return False, f"{verb}失败"
+
+
 def handle_manage_enable(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     """经管理员授权后为当前群开启插件。"""
-    if args.strip():
-        return False, "用法: /宠物 管理 开启"
-
-    if db.update_group_config_field(group_id, "enabled", True):
-        log_admin_operation(db, group_id, user_id, "ENABLE", "启用插件")
-        return True, f"✅ 宠物插件已在群 {db.group_label(group_id)} 中启用"
-    return False, "启用失败"
+    return _set_enabled(user_id, group_id, args, db, True)
 
 
 def handle_manage_disable(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     """经管理员授权后为当前群关闭插件。"""
-    if args.strip():
-        return False, "用法: /宠物 管理 关闭"
-
-    if db.update_group_config_field(group_id, "enabled", False):
-        log_admin_operation(db, group_id, user_id, "DISABLE", "禁用插件")
-        return True, f"✅ 宠物插件已在群 {db.group_label(group_id)} 中禁用"
-    return False, "禁用失败"
+    return _set_enabled(user_id, group_id, args, db, False)
 
 
 def handle_manage_config(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
@@ -165,11 +167,31 @@ def handle_manage_log(user_id: str, group_id: int, args: str, db: Database) -> t
 
 
 def handle_manage_stats(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """查看当前群的聚合宠物统计数据。"""
+    """查看当前群的聚合宠物统计数据，并附上金币账本核对结果。"""
     if args.strip():
         return False, "用法: /宠物 管理 统计"
 
-    return True, format_group_stats(db, group_id)
+    stats, ledger = db.get_group_economy_snapshot(group_id)
+    coins_per_pet = round(stats.total_coins / stats.total_pets, 1) if stats.total_pets else 0.0
+    lines         = [
+        "📊 群宠物统计",
+        "",
+        f"🐾 宠物总数: {stats.total_pets}",
+        f"👥 今日活跃: {stats.active_today}",
+        f"💰 金币总量: {stats.total_coins}",
+        f"💰 人均金币: {coins_per_pet}",
+        f"🎯 经验总量: {stats.total_experience}",
+        f"💕 亲密总量: {stats.total_intimacy}",
+        f"🌟 平均照顾评分: {round(stats.average_care_score, 1)}%",
+    ]
+    if ledger.status == "unavailable":
+        lines.append("⚠️ 金币账本: 查询失败，请稍后重试")
+    elif ledger.consistent:
+        label = "已建立基线" if ledger.status == "baseline_created" else "一致"
+        lines.append(f"📒 金币账本: {label}")
+    else:
+        lines.append(f"⚠️ 金币账本: 余额与账本不一致 (差异 {ledger.difference:+d})")
+    return True, "\n".join(lines) + "\n"
 
 
 def handle_manage_activity(

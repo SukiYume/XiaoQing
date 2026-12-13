@@ -13,7 +13,6 @@ from ..utils.constants import (
     COOLDOWN_TIMES,
     DAILY_LIMITS,
     DECAY_RATES,
-    DEFAULT_ITEMS,
     DISEASE_THRESHOLDS,
     EVOLUTION_CONDITIONS,
     EVOLUTION_EXPERIENCE_THRESHOLDS,
@@ -31,10 +30,10 @@ from ..utils.constants import (
     PetStage,
     PetStatus,
 )
-from ..utils.validators import validate_cooling, validate_pet_name
+from ..utils.validators import validate_pet_name
 from .database import Database
 from .database_types import PetActionAtomicResult
-from .item_service import resolve_item
+from .item_service import ITEMS, resolve_item
 from .user_service import UserService
 
 _PET_PERSONALITIES = tuple(PetPersonality)
@@ -49,12 +48,12 @@ class PetService:
     @staticmethod
     def _daily_limit_message(action: str, limit: int) -> str:
         """生成统一的每日动作上限提示。"""
-        return f"今日{PET_ACTION_LABELS.get(action, action)}次数已达上限({limit}次)"
+        return f"今日{PET_ACTION_LABELS[action]}次数已达上限({limit}次)"
 
     @staticmethod
     def _cooldown_message(action: str, remaining: int) -> str:
         """生成统一的动作冷却提示。"""
-        return f"{PET_ACTION_LABELS.get(action, action)}冷却中，请等待{remaining}秒"
+        return f"{PET_ACTION_LABELS[action]}冷却中，请等待{remaining}秒"
 
     @staticmethod
     def _free_feed_limit_message(limit: int) -> str:
@@ -102,23 +101,8 @@ class PetService:
         evolved, message = self.check_evolution(pet)
         return f"\n\n{message}" if evolved else ""
 
-    def _interaction_blocked(self, pet: Pet, action: str, last: datetime | None) -> str | None:
-        if not pet.can_interact():
-            return self._get_cannot_interact_msg(pet)
-        cooled, remaining = validate_cooling(last, COOLDOWN_TIMES[action])
-        return None if cooled else self._cooldown_message(action, remaining)
-
-    def _quota_blocked(self, user: User, action: str) -> str | None:
-        """今天的次数用完或还在冷却时返回提示。"""
-        limit = DAILY_LIMITS[action]
-        available, remaining = self.db.check_action_quota(
-            user.user_id, user.group_id, action, limit
-        )
-        if available:
-            return None
-        if remaining > 0:
-            return self._cooldown_message(action, remaining)
-        return self._daily_limit_message(action, limit)
+    def _interaction_blocked(self, pet: Pet) -> str | None:
+        return None if pet.can_interact() else self._get_cannot_interact_msg(pet)
 
     def _commit_action(
         self,
@@ -144,6 +128,11 @@ class PetService:
             self._sync_state(target_user, user)
         return result
 
+    def _scaled_coins(self, pet: Pet, base_coins: int, spam_decay_factor: float) -> int:
+        """基础金币乘本群经济倍率和本次请求的反脚本衰减，在提交原子事务前算好。"""
+        multiplier = self.db.get_group_config(pet.group_id).economy_multiplier
+        return int(base_coins * multiplier * spam_decay_factor)
+
     def _commit_failure_message(self, action: str, reason: str, remaining: int) -> str:
         if reason == "cooldown" and remaining > 0:
             return self._cooldown_message(action, remaining)
@@ -153,7 +142,7 @@ class PetService:
             return "背包库存已变化，请重试"
         if reason == "daily_limit":
             return self._daily_limit_message(action, DAILY_LIMITS[action])
-        return f"{PET_ACTION_LABELS.get(action, action)}失败"
+        return f"{PET_ACTION_LABELS[action]}失败"
 
     @staticmethod
     def _get_cannot_interact_msg(pet: Pet) -> str:
@@ -179,8 +168,7 @@ class PetService:
         if existing_pet:
             return False, "你已经有一只宠物了，每个用户只能养一只"
 
-        user_service = UserService(self.db)
-        user_service.get_or_create_user(user_id, group_id)
+        UserService(self.db).get_or_create_user(user_id, group_id)
 
         pet = Pet(
             id          = 0,
@@ -198,13 +186,7 @@ class PetService:
     # ──────────────────── 孵化 ────────────────────
 
     def hatch_egg(self, pet: Pet) -> tuple[bool, str]:
-        if pet.stage != PetStage.EGG:
-            return False, "只有宠物蛋才能孵化"
-
         experience_cost = EVOLUTION_EXPERIENCE_THRESHOLDS[PetStage.EGG]
-        if pet.experience < experience_cost:
-            return False, "宠物蛋还需要更多经验才能孵化，继续互动吧"
-
         candidate       = replace(pet)
         candidate.stage = EVOLUTION_CONDITIONS[(PetStage.EGG, "hatched")][0]
         candidate.experience -= experience_cost
@@ -220,7 +202,7 @@ class PetService:
         self, pet: Pet, user: User, item_id: str | None = None, spam_decay_factor: float = 1.0
     ) -> tuple[bool, str]:
         """喂食宠物，同时执行免费额度、喜好加成和奖励衰减约束。"""
-        if reason := self._interaction_blocked(pet, "feed", pet.last_feed):
+        if reason := self._interaction_blocked(pet):
             return False, reason
 
         identifier    = item_id or "apple"
@@ -231,6 +213,7 @@ class PetService:
         if item.item_type != ItemType.FOOD:
             return False, f"{item.name}不是食物，不能用于喂食"
 
+        free_feed_limit     = DAILY_LIMITS["free_feed"]
         inventory           = self.db.get_or_create_inventory(user.user_id, user.group_id)
         uses_inventory_item = inventory.has_item(actual_item_id)
         uses_free_apple     = not uses_inventory_item
@@ -238,13 +221,8 @@ class PetService:
             # 免费苹果受每日额度约束，背包道具不消耗这项额度。
             if actual_item_id != "apple":
                 return False, f"背包中没有 {item.name}，请先购买"
-            # 检查免费喂食次数是否超限
-            free_feed_limit = DAILY_LIMITS["free_feed"]
-            if not user.can_do_action("free_feed", 1, free_feed_limit):
+            if user.today_free_feed_count >= free_feed_limit:
                 return False, self._free_feed_limit_message(free_feed_limit)
-        if reason := self._quota_blocked(user, "feed"):
-            return False, reason
-
         target_pet, target_user = pet, user
         pet, user = replace(pet), replace(user)
 
@@ -266,27 +244,19 @@ class PetService:
         pet.update_stat("mood", mood_gain)
         pet.experience += exp_gain
         pet.intimacy += intimacy_gain
-        now           = utc_now()
-        pet.last_feed = now
-
-        group_config = self.db.get_group_config(pet.group_id)
-        # 经济奖励在提交原子事务前应用本次请求的反脚本衰减。
-        requested_coins = int(
-            ACTION_BASE_COINS["feed"] * group_config.economy_multiplier * spam_decay_factor
-        )
 
         result = self._commit_action(
             target_pet,
             target_user,
             pet,
             user,
-            action              = "feed",
-            requested_coins     = requested_coins,
-            consume_item_id     = actual_item_id if uses_inventory_item else None,
-            free_feed_increment = 1 if uses_free_apple else 0,
-            free_feed_limit     = DAILY_LIMITS["free_feed"],
-            task_type           = "feed",
-            group_task_type     = "group_feed",
+            action="feed",
+            requested_coins=self._scaled_coins(pet, ACTION_BASE_COINS["feed"], spam_decay_factor),
+            consume_item_id=actual_item_id if uses_inventory_item else None,
+            free_feed_increment=1 if uses_free_apple else 0,
+            free_feed_limit=free_feed_limit,
+            task_type="feed",
+            group_task_type="group_feed",
         )
 
         if result.success:
@@ -298,7 +268,6 @@ class PetService:
             )
             free_apple_hint = ""
             if uses_free_apple:
-                free_feed_limit = DAILY_LIMITS["free_feed"]
                 free_left       = max(0, free_feed_limit - target_user.today_free_feed_count)
                 free_apple_hint = f"\n🍎 今日免费苹果剩余: {free_left}/{free_feed_limit}"
             return (
@@ -310,10 +279,7 @@ class PetService:
     # ──────────────────── 清洁 ────────────────────
 
     def clean_pet(self, pet: Pet, user: User, spam_decay_factor: float = 1.0) -> tuple[bool, str]:
-        if reason := self._interaction_blocked(pet, "clean", pet.last_clean):
-            return False, reason
-
-        if reason := self._quota_blocked(user, "clean"):
+        if reason := self._interaction_blocked(pet):
             return False, reason
 
         target_pet, target_user = pet, user
@@ -324,24 +290,16 @@ class PetService:
 
         pet.update_stat("clean", clean_gain)
         pet.update_stat("health", health_gain)
-        now            = utc_now()
-        pet.last_clean = now
-
-        group_config = self.db.get_group_config(pet.group_id)
-        # 经济奖励在提交原子事务前应用本次请求的反脚本衰减。
-        requested_coins = int(
-            ACTION_BASE_COINS["clean"] * group_config.economy_multiplier * spam_decay_factor
-        )
 
         result = self._commit_action(
             target_pet,
             target_user,
             pet,
             user,
-            action          = "clean",
-            requested_coins = requested_coins,
-            task_type       = "clean",
-            group_task_type = "group_clean",
+            action="clean",
+            requested_coins=self._scaled_coins(pet, ACTION_BASE_COINS["clean"], spam_decay_factor),
+            task_type="clean",
+            group_task_type="group_clean",
         )
 
         if result.success:
@@ -357,10 +315,7 @@ class PetService:
     def play_with_pet(
         self, pet: Pet, user: User, spam_decay_factor: float = 1.0
     ) -> tuple[bool, str]:
-        if reason := self._interaction_blocked(pet, "play", pet.last_play):
-            return False, reason
-
-        if reason := self._quota_blocked(user, "play"):
+        if reason := self._interaction_blocked(pet):
             return False, reason
 
         target_pet, target_user = pet, user
@@ -373,13 +328,6 @@ class PetService:
         pet.update_stat("mood", mood_gain)
         pet.update_stat("energy", -energy_cost)
         pet.intimacy += intimacy_gain
-        now           = utc_now()
-        pet.last_play = now
-
-        group_config    = self.db.get_group_config(pet.group_id)
-        requested_coins = int(
-            ACTION_BASE_COINS["play"] * group_config.economy_multiplier * spam_decay_factor
-        )
 
         result = self._commit_action(
             target_pet,
@@ -387,7 +335,7 @@ class PetService:
             pet,
             user,
             action          = "play",
-            requested_coins = requested_coins,
+            requested_coins = self._scaled_coins(pet, ACTION_BASE_COINS["play"], spam_decay_factor),
             task_type       = "play",
         )
 
@@ -402,21 +350,15 @@ class PetService:
     # ──────────────────── 训练 ────────────────────
 
     def train_pet(
-        self, pet: Pet, user: User, training_type: str = "strength", spam_decay_factor: float = 1.0
+        self, pet: Pet, user: User, training_type: str, spam_decay_factor: float = 1.0
     ) -> tuple[bool, str]:
-        if reason := self._interaction_blocked(pet, "train", pet.last_train):
+        if reason := self._interaction_blocked(pet):
             return False, reason
 
-        # 未识别的训练类型统一回退，后续概率和展示都使用规范键。
-        if training_type not in TRAINING_CONFIG:
-            training_type = "strength"
         config = TRAINING_CONFIG[training_type]
 
         if pet.energy < config["energy_cost"]:
             return False, "宠物精力不足，无法训练"
-
-        if reason := self._quota_blocked(user, "train"):
-            return False, reason
 
         target_pet, target_user = pet, user
         pet, user = replace(pet), replace(user)
@@ -428,8 +370,6 @@ class PetService:
 
         energy_cost = config["energy_cost"]
         pet.update_stat("energy", -energy_cost)
-        now            = utc_now()
-        pet.last_train = now
 
         if random.random() > success_rate:
             result = self._commit_action(
@@ -468,8 +408,7 @@ class PetService:
                 break  # 最多一个
 
         # 敏捷训练：心情加成（LIVELY 性格 ×1.5）
-        extra_effects = config.get("extra_effects", {})
-        for stat, delta in extra_effects.items():
+        for stat, delta in config["extra_effects"].items():
             actual_delta = delta
             if stat == "mood" and pet.personality == PetPersonality.LIVELY:
                 actual_delta = int(delta * 1.5)
@@ -478,18 +417,13 @@ class PetService:
         pet.experience += exp_gain
         pet.intimacy += 1
 
-        group_config    = self.db.get_group_config(pet.group_id)
-        requested_coins = int(
-            ACTION_BASE_COINS["train"] * group_config.economy_multiplier * spam_decay_factor
-        )
-
         result = self._commit_action(
             target_pet,
             target_user,
             pet,
             user,
-            action          = "train",
-            requested_coins = requested_coins,
+            action="train",
+            requested_coins=self._scaled_coins(pet, ACTION_BASE_COINS["train"], spam_decay_factor),
         )
         if result.success:
             extra_msg = self._evolution_suffix(target_pet)
@@ -504,14 +438,11 @@ class PetService:
     # ──────────────────── 探索 ────────────────────
 
     def explore(
-        self, pet: Pet, user: User, location: str = "forest", spam_decay_factor: float = 1.0
+        self, pet: Pet, user: User, location: str, spam_decay_factor: float = 1.0
     ) -> tuple[bool, str]:
-        if reason := self._interaction_blocked(pet, "explore", pet.last_explore):
+        if reason := self._interaction_blocked(pet):
             return False, reason
 
-        # 未识别的地点统一回退，前置条件、事件权重和展示使用同一规范键。
-        if location not in EXPLORE_LOCATIONS:
-            location = "forest"
         loc_config = EXPLORE_LOCATIONS[location]
 
         energy_cost = loc_config["energy_cost"]
@@ -521,9 +452,6 @@ class PetService:
         # 山洞/废墟健康前置检查
         if location in ("cave", "ruins") and pet.health < 40:
             return False, "宠物健康值过低，不建议进入危险地点（需健康≥40）"
-
-        if reason := self._quota_blocked(user, "explore"):
-            return False, reason
 
         target_pet, target_user = pet, user
         pet, user = replace(pet), replace(user)
@@ -550,15 +478,8 @@ class PetService:
 
         chosen = random.choices(events, weights=weights, k=1)[0]
 
-        group_config = self.db.get_group_config(pet.group_id)
-        exp_gain     = int(chosen.get("exp", 0))
-        coins_gain   = int(
-            chosen.get("coins", 0) * group_config.economy_multiplier * spam_decay_factor
-        )
-
+        exp_gain = chosen["exp"]
         pet.experience += exp_gain
-        now              = utc_now()
-        pet.last_explore = now
 
         for stat in ("mood", "clean", "health"):
             if stat in chosen:
@@ -571,9 +492,8 @@ class PetService:
         inventory_grants = None
         if "item" in chosen:
             item_id          = chosen["item"]
-            item_name        = DEFAULT_ITEMS.get(item_id, {}).get("name", item_id)
             inventory_grants = {item_id: 1}
-            item_msg         = f"（获得 {item_name} ×1）"
+            item_msg         = f"（获得 {ITEMS[item_id].name} ×1）"
 
         result = self._commit_action(
             target_pet,
@@ -581,7 +501,7 @@ class PetService:
             pet,
             user,
             action           = "explore",
-            requested_coins  = coins_gain,
+            requested_coins  = self._scaled_coins(pet, chosen["coins"], spam_decay_factor),
             inventory_grants = inventory_grants,
             group_task_type  = "group_explore",
         )
@@ -790,7 +710,7 @@ class PetService:
 
     def use_acceleration_card(self, pet: Pet, user: User) -> tuple[bool, str]:
         """原子扣除一张加速卡并增加宠物经验。"""
-        exp_gain    = int(DEFAULT_ITEMS["acceleration_card"]["exp_gain"])
+        exp_gain    = ITEMS["acceleration_card"].exp_gain
         updated_pet = self.db.use_acceleration_card_atomic(
             user.user_id, user.group_id, pet.id, exp_gain
         )
@@ -811,13 +731,13 @@ class PetService:
         candidate_pet  = replace(pet)
         candidate_user = replace(user)
         candidate_inventory = replace(inventory, items=dict(inventory.items))
-        hours = int(DEFAULT_ITEMS["trusteeship_coupon"]["trustee_hours"])
+        hours = ITEMS["trusteeship_coupon"].trustee_hours
         candidate_user.trustee_until = utc_now() + timedelta(hours=hours)
         candidate_inventory.remove_item("trusteeship_coupon")
 
-        if self.db.atomic_update_pet_and_user(
+        if self.db.commit_pet_and_user(
             candidate_pet, candidate_user, inventory=candidate_inventory
-        ):
+        ).success:
             self._sync_state(pet, candidate_pet)
             self._sync_state(user, candidate_user)
             return (
@@ -844,7 +764,7 @@ class PetService:
 
         self._finish_travel(candidate_pet, utc_now(), TRAVEL_THRESHOLDS["recall_stat_value"])
 
-        if self.db.atomic_update_pet_and_user(candidate_pet, candidate_user):
+        if self.db.commit_pet_and_user(candidate_pet, candidate_user).success:
             self._sync_state(pet, candidate_pet)
             self._sync_state(user, candidate_user)
             return True, f"🎉 {pet.name}被成功召回了！花费{recall_coins}金币"

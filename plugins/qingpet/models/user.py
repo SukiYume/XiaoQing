@@ -57,9 +57,6 @@ class User:
     # 称号列表
     titles: list[str] = field(default_factory=list)
 
-    last_visit_time: datetime | None = None
-    last_gift_time : datetime | None = None
-
     trustee_until: datetime | None = None
 
     is_banned: bool            = False
@@ -88,8 +85,6 @@ class User:
         *_DAILY_COUNTER_FIELDS,
         *_TOTAL_COUNTER_FIELDS,
         "titles",
-        "last_visit_time",
-        "last_gift_time",
         "trustee_until",
         "is_banned",
         "ban_until",
@@ -105,11 +100,6 @@ class User:
 
     def merged_onto(self, latest: "User") -> "User":
         """把本地资产、计数和状态修改三方合并到数据库最新快照。"""
-        if not self._persisted_state:
-            merged = replace(self, version=latest.version)
-            merged._persisted_state = dict(latest._persisted_state)
-            return merged
-
         merged = replace(latest, titles=list(latest.titles))
         for name in self._MERGE_FIELDS:
             original = self._persisted_state[name]
@@ -117,43 +107,22 @@ class User:
             if desired == original:
                 continue
             if name in self._DELTA_FIELDS:
-                latest_value   = cast(int, getattr(latest, name))
-                desired_value  = cast(int, desired)
-                original_value = cast(int, original)
-                setattr(merged, name, latest_value + desired_value - original_value)
+                setattr(merged, name, getattr(latest, name) + desired - cast(int, original))
             elif name == "titles":
                 original_titles = cast(list[str], original)
-                desired_titles = cast(list[str], desired)
-                removed = set(original_titles) - set(desired_titles)
-                additions = [title for title in desired_titles if title not in original_titles]
-                merged.titles = [title for title in latest.titles if title not in removed]
+                removed         = set(original_titles) - set(desired)
+                additions       = [title for title in desired if title not in original_titles]
+                merged.titles   = [title for title in latest.titles if title not in removed]
                 merged.titles.extend(title for title in additions if title not in merged.titles)
             else:
                 setattr(merged, name, desired)
         merged._persisted_state = dict(latest._persisted_state)
         return merged
 
-    def can_do_action(self, action: str, count: int, daily_limit: int) -> bool:
-        """判断已知动作增加指定次数后是否仍在每日上限内。"""
-        if action not in _ACTION_NAMES:
-            raise ValueError(f"未知每日动作: {action}")
-        current_count = cast(int, getattr(self, f"today_{action}_count"))
-        return current_count + count <= daily_limit
-
     def increment_action(self, action: str, count: int = 1) -> None:
-        """同时增加已知动作的每日计数和累计计数。"""
-        if action not in _ACTION_NAMES:
-            raise ValueError(f"未知计数动作: {action}")
-        if count <= 0:
-            raise ValueError("动作增量必须为正数")
-
-        today_attr = f"today_{action}_count"
-        current    = cast(int, getattr(self, today_attr))
-        setattr(self, today_attr, current + count)
-
-        total_attr    = f"total_{action}_count"
-        total_current = cast(int, getattr(self, total_attr))
-        setattr(self, total_attr, total_current + count)
+        """同时增加动作的每日计数和累计计数。"""
+        for attr in (f"today_{action}_count", f"total_{action}_count"):
+            setattr(self, attr, getattr(self, attr) + count)
 
     def is_trustee_active(self) -> bool:
         """判断付费托管是否仍在有效期内。"""
