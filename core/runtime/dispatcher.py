@@ -410,11 +410,20 @@ class Dispatcher:
         request = PluginRequest(
             command=spec.name, args=args, text=ctx.command.clean_text, event=ctx.event
         )
+
+        async def execute() -> Any:
+            # 排队期间可能已经解绑、改绑或撤了管理员，按原来的身份执行就会用到旧权限。
+            current = self._principal_for_event(ctx)
+            if (current.person_id, current.is_bot_admin) != (
+                context.principal.person_id,
+                context.principal.is_bot_admin,
+            ):
+                raise PluginExecutionUnavailable("account or permission changed while queued")
+            return await spec.handler(request, context)
+
         start_time = time.perf_counter()
         try:
-            result = require_plugin_segments(
-                await invoke_loaded_plugin(spec, functools.partial(spec.handler, request, context))
-            )
+            result = require_plugin_segments(await invoke_loaded_plugin(spec, execute))
             failed = False
         except _EXECUTION_REFUSALS as exc:
             logger.warning(LogEvent("command.unavailable", error=exc))

@@ -23,9 +23,11 @@ from plugins.xiaoqing_agent.delivery import deliver_outcome
 from plugins.xiaoqing_agent.tasks import ChatRef, Outcome
 from tests.helpers import private_scope
 from tests.helpers.app_test_support import (
+    command_declaration,
     load_shipped_plugin,
     load_test_plugin,
 )
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.xiaoqing_chat_test_support import QUIET_CHAT_CONFIG, ScriptedChatModel
 
 
@@ -303,6 +305,29 @@ async def test_same_numeric_id_requires_a_link_for_admin_access(linked_app):
     assert not identity.is_admin("123", "tg")
     assert await context.send_action(action)
     assert linked_app.telegram_messages[-1] == {"chat_id": "123", "text": "个人通知"}
+
+
+async def test_command_queued_before_unlink_does_not_run_as_the_primary(linked_app):
+    app = linked_app.app
+    await load_test_plugin(
+        app,
+        "probe",
+        "from core.sdk.plugin_base import segments\nasync def handle(request, context):\n    return segments('ran')\n",
+        commands=[command_declaration("probe", permission="bot_admin")],
+        concurrency="sequential",
+    )
+    await linked_app.say("tg", "/link " + await linked_app.issue_code())
+    assert await linked_app.say("tg", "/probe") == "ran"
+
+    # 另一条命令占着插件的执行位，副账号的命令还在排队时主账号解绑
+    gate, finish = app.plugin_manager.get("probe").execution_gate, asyncio.Event()
+    running = asyncio.create_task(gate.run(finish.wait))
+    queued  = asyncio.create_task(linked_app.say("tg", "/probe"))
+    await wait_until(lambda: gate.admitted_operations == 2)
+    app.identity_service.registry.command("qq:123", "unlink", "tg:456", {}, None)
+    finish.set()
+    assert await queued != "ran"
+    await running
 
 
 async def test_admin_account_keeps_its_rights_by_staying_primary(linked_app):

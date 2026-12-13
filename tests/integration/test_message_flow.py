@@ -69,11 +69,11 @@ class TestMessageFlow:
                     "url"         : "url_parser",
                 }.get,
             ),
-            identity_service = identity,
-            build_context    = lambda *args, **kwargs: MagicMock(),
-            semaphore        = asyncio.Semaphore(10),
-            session_manager  = session_manager,
-            metrics          = MetricsCollector(),
+            identity_service=identity,
+            build_context=lambda *args: MagicMock(principal=args[-1]),
+            semaphore       = asyncio.Semaphore(10),
+            session_manager = session_manager,
+            metrics         = MetricsCollector(),
         )
 
         return dispatcher, session_manager
