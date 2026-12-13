@@ -286,16 +286,17 @@ class TestConfigManagerSecretTransactions:
         assert config_manager.secrets_path.read_bytes() == before_disk
 
     def test_tuple_input_is_canonicalized_and_live_matches_disk(self, config_manager):
-        config_manager.update_secret("admin_user_ids", ("qq:11", "tg:22"))
-        with pytest.raises(ValueError):
-            config_manager.update_secret("admin_user_ids", [11, 22])
+        config_manager.update_secret("admin_user_ids", ("qq:11", "qq:22"))
+        for rejected in ([11, 22], ["qq:11", "telegram:22"]):  # 没写通道，通道没有配置
+            with pytest.raises(ValueError):
+                config_manager.update_secret("admin_user_ids", rejected)
         config_manager.set_plugin_secret(
             "qingssh", "passwords.ordered", ("first", {"nested": [1, 2]})
         )
 
         disk = json.loads(config_manager.secrets_path.read_text(encoding="utf-8"))
         snapshot = config_manager.snapshot()
-        assert snapshot.secrets["admin_user_ids"] == ("qq:11", "tg:22")
+        assert snapshot.secrets["admin_user_ids"] == ("qq:11", "qq:22")
         ordered = snapshot.secrets["plugins"]["qingssh"]["passwords"]["ordered"]
         assert isinstance(ordered, tuple)
         assert ordered[0] == "first"

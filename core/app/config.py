@@ -396,7 +396,13 @@ class ConfigManager:
 
             current[final_key] = copy.deepcopy(value)
             if keys[0] in {"admin_user_ids", "channels"}:
-                admin_accounts(candidate)
+                admins = admin_accounts(candidate)
+                # 通道名写错会让全部管理员立刻失权，也就没人能再用命令改回来。
+                unknown = {parse_owner_id(account)[0] for account in admins} - set(
+                    self.config["channels"]
+                )
+                if unknown:
+                    raise ValueError("administrator account uses an unconfigured channel")
             return True, None
 
         self._commit_secrets_mutation(mutate)
