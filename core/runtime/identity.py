@@ -89,6 +89,9 @@ class IdentityRegistry:
 
     @contextmanager
     def _binding(self) -> Iterator[sqlite3.Connection]:
+        # 绑定关系是上次合并的提交标志，改动它之前先按它结清留下的恢复日志。
+        if self.journal.exists():
+            self._recover()
         try:
             with self.transaction() as conn:
                 yield conn

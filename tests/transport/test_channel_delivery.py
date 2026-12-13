@@ -324,6 +324,38 @@ async def test_cancelled_action_is_settled_as_unknown(app, monkeypatch, transpor
     assert outcomes == [None]
 
 
+async def test_onebot_client_reconnects_after_an_event_it_cannot_handle(monkeypatch):
+    """一条事件处理时出错，只断开这一次；重新连上后的事件照常收到。"""
+
+    monkeypatch.setattr("core.channels.onebot.transport._WS_RECONNECT_INITIAL_SECONDS", 0.01)
+    received = []
+    handled  = asyncio.Event()
+
+    async def onebot(request: web.Request) -> web.WebSocketResponse:
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        await socket.send_json({"connection": len(received) + 1})
+        await socket.receive()
+        return socket
+
+    def on_event(frame: dict[str, Any]) -> None:
+        received.append(frame["connection"])
+        if len(received) == 1:
+            raise RuntimeError("broken event")
+        handled.set()
+
+    server_app = web.Application()
+    server_app.router.add_get("/ws", onebot)
+    async with TestServer(server_app) as server:
+        uri = str(server.make_url("/ws").with_scheme("ws"))
+        client = OneBotWsClient(uri, "", on_event=on_event, on_connect=AsyncMock())
+        running = asyncio.create_task(client.run())
+        await asyncio.wait_for(handled.wait(), 5)
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+    assert received == [1, 2]
+
+
 async def test_sensitive_reply_stays_out_of_the_logs(app, caplog):
     """传输层记了发送成功，只带正文长度；登录 Code 不在任何日志里。"""
 

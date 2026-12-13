@@ -352,6 +352,12 @@ class PendingFanout(BaseModel):
             ]
         return items
 
+    @field_validator("targets")
+    @classmethod
+    def _unique_targets(cls, targets: tuple[DeliveryTarget, ...]) -> tuple[DeliveryTarget, ...]:
+        # 配置里同一个群写了两遍时只发一次；按目标记进度，重复项会让这批通知永远发不完。
+        return tuple(dict.fromkeys(targets))
+
     @field_serializer("targets")
     def _write_targets(self, targets: tuple[DeliveryTarget, ...]) -> list[dict[str, Any]]:
         return [{"kind": t.kind, "id": t.target_id, "channel_id": t.channel_id} for t in targets]

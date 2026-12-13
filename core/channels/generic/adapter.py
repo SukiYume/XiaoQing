@@ -141,7 +141,13 @@ class Adapter:
             retryable = True
         except Exception:
             retryable = False  # 原因已由通道管理器记进日志。
-        logger.warning(LogEvent("bridge.rejected", channel=self.channel_id, retryable=retryable))
+        logger.warning(
+            LogEvent(
+                "bridge.rejected",
+                channel     = self.channel_id,
+                reason_code = "retryable" if retryable else "processing_failed",
+            )
+        )
         try:
             await socket.send_json(
                 {"accepted": False, "message_id": event.message_id, "retryable": retryable}

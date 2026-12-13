@@ -178,7 +178,7 @@ class OneBotWsClient:
             try:
                 async with connect(self.ws_uri, additional_headers=self.headers) as ws:
                     await self._serve(ws)
-            except (OSError, WebSocketException) as exc:
+            except Exception as exc:  # 一条事件处理失败也只断开重连，不能让通道一直离线。
                 logger.warning(LogEvent("ws.reconnect", error=exc))
             if time.monotonic() - started >= _WS_RECONNECT_STABLE_SECONDS:
                 delay = _WS_RECONNECT_INITIAL_SECONDS
