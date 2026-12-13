@@ -16,7 +16,7 @@ from typing import Any
 
 from core.sdk.delivery import DeliveryReceipt, DeliverySegments
 from core.sdk.interfaces import COMMAND_RUNNER_EVENT_KEY
-from core.sdk.message import extract_text, sender_display_name
+from core.sdk.message import extract_text, iter_message_segments, sender_display_name
 from core.shared.log import LogEvent
 
 from .chat_event import event_route, event_sender_name, reply_message_ids
@@ -40,7 +40,7 @@ from .memory import client as memory_client
 from .memory.memory import StoredMessage
 from .message_parts import build_text_message_parts, normalize_message_parts, render_stored_message
 from .post_reply_tasks import spawn_life_extraction
-from .reply_payload import PreparedSmalltalkTurn
+from .reply_payload import SmalltalkTurn
 from .runtime_state import allocate_local_id
 from .store_base import get_profile_generation, session_is_current
 from .task_scheduler import schedule_memory_persist
@@ -61,14 +61,11 @@ _MAX_QUOTED_CHARS             = 2000
 
 
 def _image_urls(message: Any) -> list[str]:
-    if not isinstance(message, list):
-        return []
     urls: list[str] = []
-    for segment in message:
-        if not isinstance(segment, dict) or segment.get("type") != "image":
+    for segment in iter_message_segments(message):
+        if segment.get("type") != "image":
             continue
-        raw  = segment.get("data")
-        data = raw if isinstance(raw, dict) else {}
+        data = segment.get("data") or {}
         url  = str(data.get("url") or data.get("file") or "")
         if url.startswith(("http://", "https://")):
             urls.append(url)
@@ -161,30 +158,14 @@ async def _recent_history(
     ], referenced
 
 
-async def _record_agent_request(
-    text: str, event: dict[str, Any], context: Any, hctx: HandlerContext
-) -> None:
-    """agent 接手的一轮同样写进聊天记录，之后的闲聊能接上这件事。"""
-
-    runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
-    async with chat_lock(chat_id):
-        await ensure_user_message_recorded(
-            text, event, context, runtime, state=state, source_plugin=AGENT_PLUGIN
-        )
-
-
 async def _record_agent_reply(
-    reply_text: str,
-    context: Any,
-    hctx: HandlerContext,
-    message_ids: tuple[Any, ...],
-    generation: str,
+    reply_text: str, hctx: HandlerContext, message_ids: tuple[Any, ...], generation: str
 ) -> None:
     """回复确认发出后才记成小青的发言，连同发出的全部消息 ID 一起写入；
     群友引用其中任何一条接着说时，都能认出是在跟小青说。
     """
 
-    runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
+    context, runtime, state, chat_id = hctx.context, hctx.runtime, hctx.state, hctx.chat_id
     history: list[Any] = []
     async with chat_lock(chat_id):
         if not session_is_current(context.data_dir, chat_id, generation):
@@ -207,7 +188,7 @@ async def _record_agent_reply(
         state.set_last_reply_ts(chat_id, time.time())
     # 办事回复里答应以后再办的事，有排上的定时任务撑着才记成她的承诺（说好的时间照它），
     # 之后聊天和 agent 都知道自己还欠着什么；其余办事进度由工具兑现，不记。
-    backing = await scheduled_lines(context, hctx.chat_id)
+    backing = await scheduled_lines(context, chat_id)
     spawn_life_extraction(
         context,
         runtime,
@@ -233,13 +214,12 @@ async def _report_delivery(context: Any, task_id: str, delivered: bool | None) -
         log.warning(LogEvent("smalltalk.agent.delivery_report_failed", error=exc))
 
 
-def _agent_reply_receipt(
-    reply_text: str, task_id: str, context: Any, hctx: HandlerContext
-) -> DeliveryReceipt:
+def _agent_reply_receipt(reply_text: str, task_id: str, hctx: HandlerContext) -> DeliveryReceipt:
+    context    = hctx.context
     generation = get_profile_generation(context.data_dir, hctx.chat_id)
 
     async def commit() -> None:
-        await _record_agent_reply(reply_text, context, hctx, receipt.message_ids, generation)
+        await _record_agent_reply(reply_text, hctx, receipt.message_ids, generation)
         await _report_delivery(context, task_id, True)
 
     async def rollback() -> None:
@@ -252,30 +232,20 @@ def _agent_reply_receipt(
 
     async def unknown() -> None:
         # 回执丢失时按已发出记进聊天记录：对方可能已经看到了这条回复。
-        await _record_agent_reply(reply_text, context, hctx, receipt.message_ids, generation)
+        await _record_agent_reply(reply_text, hctx, receipt.message_ids, generation)
         await _report_delivery(context, task_id, None)
 
     receipt = DeliveryReceipt(expected_actions=1, commit=commit, rollback=rollback, unknown=unknown)
     return receipt
 
 
-def _agent_may_take_over(
-    prepared: PreparedSmalltalkTurn, event: dict[str, Any], context: Any
-) -> bool:
-    """这一轮能不能交给 agent：装了 agent、话是对她说的（私聊或群里明确跟她说），且不是 agent 自己发起的命令。"""
-
-    agent = optional_service(context, "agent.handle_turn")
-    return agent is not None and prepared.forced and not event.get(COMMAND_RUNNER_EVENT_KEY)
-
-
-async def _shares_video(
-    prepared: PreparedSmalltalkTurn, event: dict[str, Any], hctx: HandlerContext
-) -> bool:
+async def _shares_video(turn: SmalltalkTurn) -> bool:
     """朋友发 B站 视频给她看、她的网上生活开着：她自己会去看，这一轮照常聊天，不当成交给 agent 的任务。"""
 
+    hctx = turn.hctx
     if not hctx.runtime.cfg.life.enable_watch_requests:
         return False
-    if not watch_requests.video_links(prepared.text, event):
+    if not watch_requests.video_links(turn.text, turn.event):
         return False
     return await probe_online_life(hctx.context, hctx.runtime)
 
@@ -284,7 +254,7 @@ async def _shares_video(
 class _AgentPlan:
     """agent 判断要接手的一轮：交给它的材料、它的判断，以及开始判断的时刻。"""
 
-    turn    : dict[str, Any]
+    request : dict[str, Any]
     decision: Any
     started : float
 
@@ -305,18 +275,16 @@ async def _agent_recent_self(hctx: HandlerContext) -> str:
     return block
 
 
-async def _decide(
-    prepared: PreparedSmalltalkTurn, event: dict[str, Any], context: Any, hctx: HandlerContext
-) -> _AgentPlan | None:
-    """只让 agent 判断这一轮要不要接手（通常 1–2 秒）；不接手或出错时返回 ``None``。
+async def _decide(turn: SmalltalkTurn) -> _AgentPlan | None:
+    """只让 agent 判断这一轮要不要接手（通常 1–2 秒）；不接手或出错时返回 ``None``。"""
 
-    调用方先确认过 ``_agent_may_take_over``。
-    """
-
+    hctx    = turn.hctx
+    event   = turn.event
+    context = hctx.context
     agent   = context.capabilities.services["agent.handle_turn"]
     started = time.monotonic()
     try:
-        text = burst_text(event, prepared.text)
+        text = burst_text(event, turn.text)
         # 取引用、读历史和近况互不相干，一起等，判断能早点开始。
         (quoted_text, quoted_images), (history, referenced), recent_self = await asyncio.gather(
             _quoted_message(event, context), _recent_history(hctx, event), _agent_recent_self(hctx)
@@ -333,7 +301,7 @@ async def _decide(
             ]
             image_parts = [*quoted_parts, *image_parts]
             image_files = [*(str(part["file_path"]) for part in quoted_parts), *image_files]
-        turn = {
+        request = {
             # 他一件事分几条说时，前几条和这一条连起来才是完整的请求。
             "text"                       : text,
             "bot_name"                   : hctx.bot_name,
@@ -350,17 +318,17 @@ async def _decide(
             "recent_self": recent_self,
         }
         result = await asyncio.wait_for(
-            agent({**turn, "phase": "decide"}), timeout=_AGENT_DECIDE_TIMEOUT_SECONDS
+            agent({**request, "phase": "decide"}), timeout=_AGENT_DECIDE_TIMEOUT_SECONDS
         )
     except Exception as exc:
         log.warning(LogEvent("smalltalk.agent.fallback_to_chat", error=exc))
         return None
     elapsed_ms = round((time.monotonic() - started) * 1000)
-    if not isinstance(result, dict) or not result.get("handled"):
+    if not result or not result.get("handled"):
         log.info(LogEvent("smalltalk.agent.declined", chat_id=hctx.chat_id, elapsed_ms=elapsed_ms))
         return None
     log.info(LogEvent("smalltalk.agent.decided", chat_id=hctx.chat_id, elapsed_ms=elapsed_ms))
-    return _AgentPlan(turn, result.get("decision"), started)
+    return _AgentPlan(request, result.get("decision"), started)
 
 
 def _tamed_segments(message: list[Any], history: Any) -> list[Any]:
@@ -369,54 +337,49 @@ def _tamed_segments(message: list[Any], history: Any) -> list[Any]:
     agent 这边没有表情素材，句尾当文字打出来的表情名直接去掉。
     """
 
-    recent = [
-        str(item.get("text") or "")
-        for item in history
-        if isinstance(item, dict) and item.get("role") == "assistant"
-    ]
+    recent           = [item["text"] for item in history if item["role"] == "assistant"]
     tamed: list[Any] = []
     for segment in message:
-        data = segment.get("data") if isinstance(segment, dict) else None
-        if isinstance(segment, dict) and segment.get("type") == "text" and isinstance(data, dict):
-            text = tame_decorations(
-                str(data.get("text") or ""), recent, COMMON_BUILTIN_STICKER_LABELS
-            )
+        if segment["type"] == "text":
+            data    = segment["data"]
+            text    = tame_decorations(data["text"], recent, COMMON_BUILTIN_STICKER_LABELS)
             text    = _FACE_MARKER_RE.sub("", text).rstrip()
             segment = {**segment, "data": {**data, "text": text}}
         tamed.append(segment)
     return tamed
 
 
-async def _act(
-    plan: _AgentPlan,
-    prepared: PreparedSmalltalkTurn,
-    event: dict[str, Any],
-    context: Any,
-    hctx: HandlerContext,
-) -> list[dict[str, Any]] | None:
+async def _act(plan: _AgentPlan, turn: SmalltalkTurn) -> list[dict[str, Any]] | None:
     """让 agent 按判断执行并取回本轮回复；失败时返回 ``None`` 回到普通聊天。"""
 
+    hctx    = turn.hctx
+    event   = turn.event
+    context = hctx.context
     try:
         result = await asyncio.wait_for(
             context.capabilities.services["agent.handle_turn"](
-                {**plan.turn, "phase": "act", "decision": plan.decision}
+                {**plan.request, "phase": "act", "decision": plan.decision}
             ),
             timeout=_AGENT_TURN_TIMEOUT_SECONDS,
         )
     except Exception as exc:
         log.warning(LogEvent("smalltalk.agent.fallback_to_chat", error=exc))
         return None
-    message = result.get("segments") if isinstance(result, dict) else None
-    if not isinstance(result, dict) or not result.get("handled") or not isinstance(message, list):
+    if not result or not result.get("handled"):
         return None
-    message    = _tamed_segments(message, plan.turn.get("history") or ())
-    reply_text = "".join(
-        str(segment.get("data", {}).get("text", ""))
-        for segment in message
-        if isinstance(segment, dict) and segment.get("type") == "text"
-    ).strip()
-    task_id = str(result.get("task_id") or "")
-    await _record_agent_request(prepared.text, event, context, hctx)
+    message    = _tamed_segments(result["segments"], plan.request["history"])
+    reply_text = extract_text(message).strip()
+    task_id    = result.get("task_id", "")
+    # agent 接手的一轮同样写进聊天记录，之后的闲聊能接上这件事。
+    async with chat_lock(hctx.chat_id):
+        await ensure_user_message_recorded(
+            turn.text,
+            event,
+            context,
+            hctx.runtime,
+            state         = hctx.state,
+            source_plugin = AGENT_PLUGIN,
+        )
     if result.get("status") == "needs_user" and sender_has_follow_up(event, context):
         # 她要问的话对方已经在下一条里说了（“帮我记一笔”“18 块 麻辣烫”）：这句追问不发，
         # 下一条接在同一个办事会话后面，直接办完。
@@ -439,7 +402,7 @@ async def _act(
         # 任务转到后台：结果以后经 Core 的观察回调到达，那时取不了定时任务，这里先取一次留着。
         await scheduled_lines(context, hctx.chat_id)
         return []
-    return DeliverySegments(message, _agent_reply_receipt(reply_text, task_id, context, hctx))
+    return DeliverySegments(message, _agent_reply_receipt(reply_text, task_id, hctx))
 
 
 async def _discard(task: asyncio.Task[Any]) -> None:
@@ -448,25 +411,25 @@ async def _discard(task: asyncio.Task[Any]) -> None:
 
 
 async def answer_with_agent_or_chat(
-    prepared: PreparedSmalltalkTurn,
-    event: dict[str, Any],
-    context: Any,
-    hctx: HandlerContext,
+    turn: SmalltalkTurn,
     chat: Callable[[asyncio.Task[Any] | None], Coroutine[Any, Any, list[dict[str, Any]]]],
 ) -> list[dict[str, Any]]:
     """agent 的判断和聊天生成同时开始，闲聊不用先等判断。
 
-    只有私聊和群里明确跟她说的话才请 agent 判断（``_agent_may_take_over``）；没人叫她的群消息
+    只有装了 agent、私聊和群里明确跟她说、且不是 agent 自己发起命令的话才请 agent 判断；没人叫她的群消息
     只走聊天的参与判断。判断为闲聊时直接用已经在生成的回复；agent 接手时立刻放弃这次
     生成（让出会话的生成名额），聊天回复不会发出。``chat`` 收到判断任务：生成比判断先完成时，
     要等判断出来再决定发不发。办事时白丢的是一次生成调用，换来每句闲聊少等一次判断。
     """
 
-    if not _agent_may_take_over(prepared, event, context) or await _shares_video(
-        prepared, event, hctx
+    if (
+        optional_service(turn.hctx.context, "agent.handle_turn") is None
+        or not turn.forced
+        or turn.event.get(COMMAND_RUNNER_EVENT_KEY)
+        or await _shares_video(turn)
     ):
         return await chat(None)
-    deciding = asyncio.create_task(_decide(prepared, event, context, hctx))
+    deciding                                     = asyncio.create_task(_decide(turn))
     chatting: asyncio.Task[list[dict[str, Any]]] = asyncio.create_task(chat(deciding))
     try:
         plan = await asyncio.shield(deciding)
@@ -477,7 +440,7 @@ async def answer_with_agent_or_chat(
     if plan is None:
         return await chatting
     await _discard(chatting)
-    reply = await _act(plan, prepared, event, context, hctx)
+    reply = await _act(plan, turn)
     if reply is not None:
         return reply
     # 判断要接手、执行时却出了问题：这一轮照常聊天。

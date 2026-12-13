@@ -226,14 +226,12 @@ async def test_vision_request_preserves_configured_budget_and_controls(monkeypat
         )
     )
     monkeypatch.setattr(analysis, "chat_completions_raw_with_profile", complete)
-    service = SimpleNamespace(list_models=lambda *args, **kwargs: ())
-    result = await analysis._call_media_llm_once(
+    await analysis._call_media_llm(
         runtime    = runtime,
-        secrets    = {"_ai": service, "model": model},
+        secrets    = {"_ai": SimpleNamespace(), "_pinned_model": model},
         messages   = [{"role": "user", "content": "image"}],
         max_tokens = llm.max_tokens,
     )
     kwargs = complete.await_args.kwargs
     assert {key: kwargs[key] for key in llm.as_kwargs()} == llm.as_kwargs()
     assert kwargs["route"] == "vision"
-    assert result.used_secrets["_effective_max_tokens"] == 317

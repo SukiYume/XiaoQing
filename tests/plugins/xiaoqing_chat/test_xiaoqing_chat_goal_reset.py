@@ -23,10 +23,10 @@ from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
 from tests.helpers.xiaoqing_chat_test_support import set_context_principal
 
 
-async def test_group_reset_removes_per_chat_files_and_atomic_backups(
+async def test_group_reset_removes_per_chat_files(
     mock_context, sample_group_event, tmp_path, caplog
 ):
-    """重置后不得从旁路缓存或原子备份恢复旧会话。"""
+    """重置后不得从旁路缓存恢复旧会话。"""
     from core.sdk.plugin_base import write_json
 
     chat_id               = group_scope(67890)
@@ -35,8 +35,6 @@ async def test_group_reset_removes_per_chat_files_and_atomic_backups(
     json_paths = [tmp_path / f"{chat_id}.json"]
     for path in json_paths:
         write_json(path, {"old": "conversation"})
-        write_json(path, {"new": "conversation"})
-        assert path.with_name(f"{path.name}.bak").exists()
 
     caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
     root    = shipped_commands("xiaoqing_chat", xiaoqing_chat.handle)[0].catalog
@@ -46,9 +44,9 @@ async def test_group_reset_removes_per_chat_files_and_atomic_backups(
     set_context_principal(mock_context, sample_group_event, group_role="admin")
     assert command_access(confirm, mock_context.principal) is None
 
-    state                        = bound_state(mock_context)
-    task                         = asyncio.create_task(asyncio.Event().wait())
-    state.persist_tasks[chat_id] = task
+    state                                      = bound_state(mock_context)
+    task                                       = asyncio.create_task(asyncio.Event().wait())
+    state.debounce_tasks[f"persist:{chat_id}"] = task
     try:
         prompt = await handle_reset("", sample_group_event, mock_context)
         assert "/xc 重置 确认" in prompt[0]["data"]["text"]
@@ -56,7 +54,7 @@ async def test_group_reset_removes_per_chat_files_and_atomic_backups(
         assert not logged_events(caplog, "session.reset")
         result = await handle_reset("确认", sample_group_event, mock_context)
         assert result[0]["data"]["text"].startswith("✅")
-        assert task.cancelled() and chat_id not in state.persist_tasks
+        assert task.cancelled() and f"persist:{chat_id}" not in state.debounce_tasks
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -65,21 +63,20 @@ async def test_group_reset_removes_per_chat_files_and_atomic_backups(
     assert audit.fields["operator_user_id"] == "<redacted>"
     for path in json_paths:
         assert not path.exists()
-        assert not path.with_name(f"{path.name}.bak").exists()
 
 
 async def test_a_reset_whose_shared_file_write_fails_reports_it_and_clears_everything_on_retry(
     mock_context, tmp_path, monkeypatch
 ):
     """重置一个群时，几个会话共用的一个文件整份写回、磁盘报错一次：``main.forget`` 抛出（Core 据此记下
-    这个范围没清成、之后重试，重置的人看到的也是没清成）。重试一次就清干净：每个主文件和 ``.bak`` 里都
-    没有这个群的旧原文和条目。"""
+    这个范围没清成、之后重试，重置的人看到的也是没清成）。重试一次就清干净：数据目录里任何文件都搜不到
+    这个群的旧原文和条目。"""
     from plugins.xiaoqing_chat.life.push_log import Push
 
     chat_id               = group_scope(67890)
     mock_context.data_dir = tmp_path
     state                 = bound_state(mock_context)
-    for n in range(2):  # 每份写两次：.bak 里也是旧内容
+    for n in range(2):
         state.proactive_state.record(
             chat_id, ts=time.time() + n, day="d", shared_life_ids=[f"旧原文{n}"]
         )
@@ -89,14 +86,14 @@ async def test_a_reset_whose_shared_file_write_fails_reports_it_and_clears_every
         state.bw_recorder.set_last_time(chat_id, 100.0 + n)
 
     shared_file = "proactive_state.json"
-    failed      = fail_next_write(monkeypatch, shared_file)
+    failed = fail_next_write(monkeypatch, shared_file)
     with pytest.raises(OSError):
         await xiaoqing_chat.forget(chat_id, mock_context)
     assert failed
     await xiaoqing_chat.forget(chat_id, mock_context)
 
-    on_disk = {path: path.read_text("utf-8") for path in tmp_path.rglob("*.json*")}
-    assert any(path.name.startswith(shared_file) for path in on_disk)
+    on_disk = {path: path.read_text("utf-8") for path in tmp_path.rglob("*") if path.is_file()}
+    assert any(path.name == shared_file for path in on_disk)
     assert [path for path, text in on_disk.items() if "旧原文" in text or chat_id in text] == []
 
 
@@ -210,18 +207,17 @@ async def test_outbox_acknowledges_each_batch(mock_context, sample_private_event
     batches = []
 
     async def receive(payload):
-        ids = [op["id"] for op in payload["ops"]]
-        batches.append(len(ids))
+        batches.append(len(payload["ops"]))
         if len(batches) == 2:
-            ids = ids[:5]
-        return {"ids": ids, "seqs": [], "rejected": []}
+            return {"error": "unavailable"}
+        return {"ids": [op["id"] for op in payload["ops"]], "seqs": [], "rejected": []}
 
     from types import SimpleNamespace
 
     mock_context.capabilities = dataclasses.replace(
         mock_context.capabilities, memory=SimpleNamespace(record=receive)
     )
-    assert await push_pending(mock_context, state, scope, bot_name="小青") is None
-    assert box.queued(scope, "") == ops[45:]
-    await push_pending(mock_context, state, scope, bot_name="小青")
-    assert batches == [40, 40, 40] and not box.queued(scope, "")
+    assert await push_pending(mock_context, state, scope, bot_name="小青") == 40
+    assert box.queued(scope, "") == ops[40:]
+    assert await push_pending(mock_context, state, scope, bot_name="小青") == 45
+    assert batches == [40, 40, 40, 5] and not box.queued(scope, "")

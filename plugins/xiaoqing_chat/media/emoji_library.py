@@ -9,10 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-import threading
 import time
-from collections import OrderedDict
-from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -33,9 +30,8 @@ if TYPE_CHECKING:
     from .models import RenderedMedia
 
 _EXTERNAL_SOURCE_PREFIX = "life:"
-_LIBRARY_CACHE_MAX_ENTRIES = 32
-_LIBRARY_CACHE: OrderedDict[str, tuple[tuple[int, int], list[EmojiLibraryEntry]]] = OrderedDict()
-_LIBRARY_CACHE_LOCK = threading.RLock()
+# 表情库目录和索引的修改时间都没变时，沿用上次扫描的结果。
+_LIBRARY_CACHE: dict[str, tuple[tuple[int, int], list[EmojiLibraryEntry]]] = {}
 
 
 @dataclass(frozen=True)
@@ -58,15 +54,6 @@ class _ScannedEmojiFile:
     existing_record: dict[str, Any] | None
     perceptual_hash: str
     file_identity  : tuple[int, int]
-
-
-def _to_data_relative_path(context, path: Path) -> str:
-    root   = Path(context.data_dir).resolve()
-    target = path.resolve()
-    try:
-        return target.relative_to(root).as_posix()
-    except ValueError:
-        return target.as_posix()
 
 
 def resolve_emoji_file_path(context, file_path: str) -> Path:
@@ -109,43 +96,15 @@ def _library_signature(context) -> tuple[int, int] | None:
     return dir_mtime, index_mtime
 
 
-def _get_library_cache(key: str, signature: tuple[int, int]) -> list[EmojiLibraryEntry] | None:
-    with _LIBRARY_CACHE_LOCK:
-        cached = _LIBRARY_CACHE.get(key)
-        if cached is None:
-            return None
-        if cached[0] != signature:
-            _LIBRARY_CACHE.pop(key, None)
-            return None
-        _LIBRARY_CACHE.move_to_end(key)
-        return list(cached[1])
-
-
-def _store_library_cache(
-    key: str, signature: tuple[int, int], entries: list[EmojiLibraryEntry]
-) -> None:
-    with _LIBRARY_CACHE_LOCK:
-        _LIBRARY_CACHE[key] = (signature, list(entries))
-        _LIBRARY_CACHE.move_to_end(key)
-        while len(_LIBRARY_CACHE) > _LIBRARY_CACHE_MAX_ENTRIES:
-            _LIBRARY_CACHE.popitem(last=False)
-
-
 def _load_index(context) -> dict[str, Any]:
-    loaded: object = load_json(_emoji_index_path(context), default={"entries": {}})
-    payload = loaded if isinstance(loaded, dict) else {"entries": {}}
-    entries = payload.get("entries")
-    if not isinstance(entries, dict):
-        payload["entries"] = {}
-    return payload
+    return load_json(_emoji_index_path(context), default={"entries": {}})
 
 
 def _save_index(context, payload: dict[str, Any]) -> None:
     index_path = _emoji_index_path(context)
     index_path.parent.mkdir(parents=True, exist_ok=True)
     write_json(index_path, payload)
-    with _LIBRARY_CACHE_LOCK:
-        _LIBRARY_CACHE.pop(str(index_path.parent), None)
+    _LIBRARY_CACHE.pop(str(index_path.parent), None)
 
 
 def _save_index_if_changed(
@@ -187,31 +146,15 @@ def _hash_file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _record_chat_ids(record: dict[str, Any]) -> list[str]:
-    """索引行里这条表情对哪些会话可见（``source_chat_ids``）。"""
-    return [str(item).strip() for item in record.get("source_chat_ids", []) if str(item).strip()]
-
-
-def _record_tags(record: dict[str, Any]) -> tuple[str, ...]:
-    return tuple(str(item) for item in record.get("emotion_tags", []) if str(item).strip())
-
-
 def _source_from_record(record: dict[str, Any] | None) -> str:
-    source = str((record or {}).get("source", "") or "auto").strip().lower()
-    if source.startswith(_EXTERNAL_SOURCE_PREFIX) and _is_sha256(
-        source[len(_EXTERNAL_SOURCE_PREFIX) :]
-    ):
-        return source
-    return source if source in {"manual", "auto"} else "auto"
+    source = record["source"] if record else "auto"
+    return source if source == "manual" or source.startswith(_EXTERNAL_SOURCE_PREFIX) else "auto"
 
 
 def _average_hash(path: Path) -> str:
     """从已经通过媒体边界的文件中提取感知特征。"""
 
-    try:
-        from PIL import Image, ImageOps
-    except ImportError:
-        return ""
+    from PIL import Image, ImageOps
 
     try:
         with Image.open(path) as image:
@@ -237,30 +180,18 @@ def _file_identity(path: Path) -> tuple[int, int]:
     return file_stat.st_size, file_stat.st_mtime_ns
 
 
-def _is_sha256(value: str) -> bool:
-    return len(value) == 64 and all(char in "0123456789abcdef" for char in value.lower())
-
-
 def _read_library_snapshot(
     context, media: MediaConfig
 ) -> tuple[dict[str, Any], dict[str, Any], list[_ScannedEmojiFile]]:
     """在有界工作线程中读取表情库快照并计算文件指纹。"""
 
-    payload                                                = _load_index(context)
-    original_payload                                       = deepcopy(payload)
-    existing_entries                                       = payload["entries"]
-    records_by_path: dict[str, tuple[str, dict[str, Any]]] = {}
-    for record_key, raw_record in existing_entries.items():
-        if not isinstance(raw_record, dict):
-            continue
-        raw_path = str(raw_record.get("file_path", "") or "").strip()
-        if not raw_path:
-            continue
-        try:
-            resolved = str(resolve_emoji_file_path(context, raw_path).resolve())
-        except OSError:
-            continue
-        records_by_path[resolved] = record_key, raw_record
+    payload          = _load_index(context)
+    original_payload = deepcopy(payload)
+    existing_entries = payload["entries"]
+    records_by_path  = {
+        str(resolve_emoji_file_path(context, record["file_path"]).resolve()): (key, record)
+        for key, record in existing_entries.items()
+    }
 
     scanned: list[_ScannedEmojiFile] = []
     for file_path in _iter_library_files(resolve_emoji_library_dir(context)):
@@ -270,36 +201,29 @@ def _read_library_snapshot(
             continue
         matched_key, matched_record = records_by_path.get(str(file_path.resolve()), ("", {}))
         unchanged = (
-            _is_sha256(matched_key)
-            and matched_record.get("media_hash") == matched_key
-            and (matched_record.get("file_size"), matched_record.get("file_mtime_ns")) == identity
+            matched_record.get("media_hash") == matched_key
+            and (
+                matched_record.get("file_size"),
+                matched_record.get("file_mtime_ns"),
+            )
+            == identity
         )
         # 大小和修改时间都没变的文件上次已经完整校验过：使用计数更新引起的重扫不再逐张解码。
         if not unchanged and not _is_valid_library_image(file_path, media):
             continue
         media_hash      = matched_key if unchanged else _hash_file(file_path)
-        existing        = existing_entries.get(media_hash)
-        existing_record = existing if isinstance(existing, dict) else None
-        perceptual_hash = str((existing_record or {}).get("perceptual_hash", "") or "").strip()
+        existing_record = existing_entries.get(media_hash)
         scanned.append(
             _ScannedEmojiFile(
                 file_path       = file_path,
                 media_hash      = media_hash,
                 existing_record = existing_record,
-                perceptual_hash = perceptual_hash or _average_hash(file_path),
-                file_identity   = identity,
+                perceptual_hash = (existing_record or {}).get("perceptual_hash")
+                or _average_hash(file_path),
+                file_identity=identity,
             )
         )
     return payload, original_payload, scanned
-
-
-def _hamming_distance(left: str, right: str) -> int:
-    if not left or not right:
-        return 65
-    try:
-        return (int(left, 16) ^ int(right, 16)).bit_count()
-    except ValueError:
-        return 65
 
 
 def _library_record(
@@ -317,32 +241,28 @@ def _library_record(
 ) -> dict[str, Any]:
     """整理成一行索引：换上新的描述和文件信息，可见范围、归属、使用和收集历史沿用 ``existing``。"""
 
-    existing   = existing or {}
-    visibility = str(existing.get("visibility", "") or "").strip().lower()
-    if file_identity is None:
-        try:
-            file_identity = _file_identity(file_path)
-        except OSError:
-            file_identity = (-1, -1)
+    existing      = existing or {}
+    file_identity = file_identity or _file_identity(file_path)
+    data_root     = Path(context.data_dir).resolve()
     return {
         "media_hash"        : media_hash,
-        "file_path"         : _to_data_relative_path(context, file_path),
+        "file_path"         : file_path.resolve().relative_to(data_root).as_posix(),
         "description"       : description,
         "emotion_tags"      : list(emotion_tags),
-        "usage_count"       : int(existing.get("usage_count", 0) or 0),
-        "last_used_ts"      : float(existing.get("last_used_ts", 0.0) or 0.0),
+        "usage_count"       : existing.get("usage_count", 0),
+        "last_used_ts"      : existing.get("last_used_ts", 0.0),
         "marker"            : marker,
         "source"            : source,
-        "perceptual_hash"   : perceptual_hash or str(existing.get("perceptual_hash", "") or ""),
+        "perceptual_hash"   : perceptual_hash or existing.get("perceptual_hash", ""),
         "file_size"         : file_identity[0],
         "file_mtime_ns"     : file_identity[1],
-        "first_collected_ts": float(existing.get("first_collected_ts", 0.0) or 0.0) or time.time(),
-        "last_collected_ts" : float(existing.get("last_collected_ts", 0.0) or 0.0),
-        "seen_count"        : int(existing.get("seen_count", 0) or 0),
-        "source_chat_ids"   : _record_chat_ids(existing),
-        "owner_id"          : str(existing.get("owner_id", "") or "").strip(),
-        "visibility"        : visibility if visibility in {"chat", "global"} else "chat",
-        "global_approved"   : existing.get("global_approved") is True,
+        "first_collected_ts": existing.get("first_collected_ts") or time.time(),
+        "last_collected_ts" : existing.get("last_collected_ts", 0.0),
+        "seen_count"        : existing.get("seen_count", 0),
+        "source_chat_ids"   : list(existing.get("source_chat_ids", [])),
+        "owner_id"          : existing.get("owner_id", ""),
+        "visibility"        : existing.get("visibility", "chat"),
+        "global_approved"   : existing.get("global_approved", False),
     }
 
 
@@ -358,18 +278,10 @@ def _entry_from_record(record: dict[str, Any]) -> EmojiLibraryEntry:
     )
 
 
-def _score_record(record: dict[str, Any]) -> tuple[float, float, float]:
-    usage_count       = float(record.get("usage_count", 0) or 0.0)
-    last_used_ts      = float(record.get("last_used_ts", 0.0) or 0.0)
-    last_collected_ts = float(record.get("last_collected_ts", 0.0) or 0.0)
-    seen_count        = float(record.get("seen_count", 0) or 0.0)
-    return (usage_count * 3.0 + seen_count, last_used_ts, last_collected_ts)
-
-
 def _remove_library_file(context, record: dict[str, Any]) -> bool:
     """删除库内文件；返回 False 表示文件仍在（被占用或路径不在库内），调用方应保留索引。"""
 
-    file_path = resolve_emoji_file_path(context, str(record.get("file_path", "") or ""))
+    file_path = resolve_emoji_file_path(context, record["file_path"])
     if not _is_in_library(context, file_path):
         return False
     try:
@@ -385,24 +297,11 @@ def _library_file_for(
 ) -> Path:
     """这条表情在库里的文件：已有条目的索引路径仍在库内时沿用，否则按内容哈希命名。"""
 
-    raw_existing_path = str((existing or {}).get("file_path", "") or "").strip()
-    if raw_existing_path:
-        existing_path = resolve_emoji_file_path(context, raw_existing_path)
+    if existing is not None:
+        existing_path = resolve_emoji_file_path(context, existing["file_path"])
         if _is_in_library(context, existing_path):
             return existing_path
-    suffix = suffix.lower()
-    if suffix not in SUPPORTED_IMAGE_SUFFIXES:
-        suffix = ".png"
     return resolve_emoji_library_dir(context) / f"{record_key}{suffix}"
-
-
-def _copy_into_library(source_path: Path, target_path: Path) -> None:
-    # ``samefile`` 在任一路径刚被删除时可能失败，此时按普通复制路径继续。
-    with suppress(OSError):
-        if target_path.exists() and source_path.samefile(target_path):
-            return
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source_path, target_path)
 
 
 def _find_similar_entry(
@@ -421,27 +320,24 @@ def _find_similar_entry(
     if not perceptual_hash:
         return None
 
-    for media_hash, raw_record in entries.items():
-        if not isinstance(raw_record, dict):
+    for media_hash, record in entries.items():
+        if _source_from_record(record) != "auto":
             continue
-        if _source_from_record(raw_record) != "auto":
+        if source_chat_id and source_chat_id not in record["source_chat_ids"]:
             continue
-        if source_chat_id and source_chat_id not in _record_chat_ids(raw_record):
-            continue
-        candidate_path = resolve_emoji_file_path(
-            context, str(raw_record.get("file_path", "") or "")
-        )
+        candidate_path = resolve_emoji_file_path(context, record["file_path"])
         if not _is_in_library(context, candidate_path):
             continue
         if not _is_valid_library_image(candidate_path, media):
             continue
-        candidate_hash = str(raw_record.get("perceptual_hash", "") or "").strip()
-        if not candidate_hash:
-            candidate_hash                = _average_hash(candidate_path)
-            raw_record["perceptual_hash"] = candidate_hash
-        distance = _hamming_distance(perceptual_hash, candidate_hash)
-        if distance <= media.emoji_auto_collect_similarity_threshold:
-            return media_hash, raw_record
+        candidate_hash            = record["perceptual_hash"] or _average_hash(candidate_path)
+        record["perceptual_hash"] = candidate_hash
+        if (
+            candidate_hash
+            and (int(perceptual_hash, 16) ^ int(candidate_hash, 16)).bit_count()
+            <= media.emoji_auto_collect_similarity_threshold
+        ):
+            return media_hash, record
     return None
 
 
@@ -456,9 +352,19 @@ def _prune_auto_entries(
     auto_entries = [
         (media_hash, record)
         for media_hash, record in entries.items()
-        if isinstance(record, dict) and _source_from_record(record) == "auto"
+        if _source_from_record(record) == "auto"
     ]
-    ranked = sorted(auto_entries, key=lambda item: (_score_record(item[1]), item[0]), reverse=True)
+    # 使用得越多、见得越多的越靠前，同分时按最近使用、最近收集排序。
+    ranked = sorted(
+        auto_entries,
+        key=lambda item: (
+            item[1]["usage_count"] * 3.0 + item[1]["seen_count"],
+            item[1]["last_used_ts"],
+            item[1]["last_collected_ts"],
+            item[0],
+        ),
+        reverse=True,
+    )
     for media_hash, record in ranked[media.emoji_auto_collect_max_entries :]:
         if media_hash != keep_hash and _remove_library_file(context, record):
             entries.pop(media_hash, None)
@@ -506,13 +412,12 @@ def collect_emoji_candidate(
     ):
         return None
     with keyed_path_lock(_emoji_index_path(context)):
-        payload          = _load_index(context)
-        original_payload = deepcopy(payload)
-        entries          = payload["entries"]
-        perceptual_hash  = _average_hash(source_path)
-        record_key       = rendered.media_hash
-        existing         = entries.get(record_key)
-        if not isinstance(existing, dict):
+        payload         = _load_index(context)
+        entries         = payload["entries"]
+        perceptual_hash = _average_hash(source_path)
+        record_key      = rendered.media_hash
+        existing        = entries.get(record_key)
+        if existing is None:
             record_key, existing = _find_similar_entry(
                 context,
                 media,
@@ -524,23 +429,19 @@ def collect_emoji_candidate(
             context, existing=existing, record_key=record_key, suffix=source_path.suffix
         )
         if not target_path.exists():
-            _copy_into_library(source_path, target_path)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source_path, target_path)
 
         if existing is not None:
             # 感知指纹必须与保留的代表图同源：沿用代表图时用它的指纹，否则相似链会逐次漂移。
-            kept_hash       = existing.get("perceptual_hash")
-            perceptual_hash = (
-                kept_hash
-                if isinstance(kept_hash, str) and kept_hash
-                else _average_hash(target_path)
-            )
+            perceptual_hash = existing["perceptual_hash"] or _average_hash(target_path)
             if record_key != rendered.media_hash:
                 # 相似条目沿用代表图的字节，其语义必须同时沿用。
                 rendered = replace(
                     rendered,
-                    description  = str(existing.get("description", "") or ""),
-                    marker       = str(existing.get("marker", "") or ""),
-                    emotion_tags = tuple(existing.get("emotion_tags", [])),
+                    description  = existing["description"],
+                    marker       = existing["marker"],
+                    emotion_tags = tuple(existing["emotion_tags"]),
                 )
 
         record = _library_record(
@@ -561,7 +462,7 @@ def collect_emoji_candidate(
         record["owner_id"]  = record["owner_id"] or source_user_id
         entries[record_key] = record
         _prune_auto_entries(context, media, entries, keep_hash=record_key)
-        _save_index_if_changed(context, original_payload=original_payload, payload=payload)
+        _save_index(context, payload)
         return existing is None
 
 
@@ -583,12 +484,10 @@ def import_external_emoji(
     sha    = hashlib.sha256(image_bytes).hexdigest()
     source = f"{_EXTERNAL_SOURCE_PREFIX}{sha}"
     with keyed_path_lock(_emoji_index_path(context)):
-        payload          = _load_index(context)
-        original_payload = deepcopy(payload)
-        entries          = payload["entries"]
-        existing         = entries.get(sha)
-        existing         = existing if isinstance(existing, dict) else None
-        if existing is not None and _source_from_record(existing) != source:
+        payload  = _load_index(context)
+        entries  = payload["entries"]
+        existing = entries.get(sha)
+        if existing is not None and existing["source"] != source:
             return False
         target = _library_file_for(context, existing=existing, record_key=sha, suffix=suffix)
         if not target.exists():
@@ -596,8 +495,8 @@ def import_external_emoji(
             atomic_write_bytes(target, image_bytes)
         if (
             existing is not None
-            and existing.get("visibility") == "global"
-            and existing.get("global_approved") is True
+            and existing["visibility"] == "global"
+            and existing["global_approved"]
         ):
             return False
         entries[sha] = _library_record(
@@ -611,7 +510,7 @@ def import_external_emoji(
             source          = source,
             perceptual_hash = _average_hash(target),
         ) | {"visibility": "global", "global_approved": True}
-        _save_index_if_changed(context, original_payload=original_payload, payload=payload)
+        _save_index(context, payload)
         return True
 
 
@@ -619,17 +518,14 @@ def remove_external_emoji(context, media_hash: str) -> bool:
     """只删从 xiaoqing_life 导入的条目（文件与索引行）；其它来源一律不动。"""
 
     with keyed_path_lock(_emoji_index_path(context)):
-        payload          = _load_index(context)
-        original_payload = deepcopy(payload)
-        record           = payload["entries"].get(media_hash)
-        if not isinstance(record, dict):
-            return False
-        if not _source_from_record(record).startswith(_EXTERNAL_SOURCE_PREFIX):
+        payload = _load_index(context)
+        record  = payload["entries"].get(media_hash)
+        if record is None or not record["source"].startswith(_EXTERNAL_SOURCE_PREFIX):
             return False
         if not _remove_library_file(context, record):
             raise OSError("无法移除已撤销的表情文件")
-        payload["entries"].pop(media_hash)
-        _save_index_if_changed(context, original_payload=original_payload, payload=payload)
+        del payload["entries"][media_hash]
+        _save_index(context, payload)
         return True
 
 
@@ -644,8 +540,10 @@ async def load_emoji_library(
 
     cache_key = str(resolve_emoji_library_dir(context))
     signature = await run_media_blocking(_library_signature, context)
-    entries   = None if signature is None else _get_library_cache(cache_key, signature)
-    if entries is None:
+    cached    = _LIBRARY_CACHE.get(cache_key)
+    if signature is not None and cached is not None and cached[0] == signature:
+        entries = cached[1]
+    else:
         entries = await _reload_library(context, runtime, cache_key)
     return [entry for entry in entries if entry.visible_to_all or chat_id in entry.source_chat_ids]
 
@@ -659,9 +557,9 @@ async def _reload_library(context, runtime: ChatRuntime, cache_key: str) -> list
     records: dict[str, dict[str, Any]] = {}
     for scanned in scanned_files:
         existing    = scanned.existing_record or {}
-        description = str(existing.get("description", "") or "").strip()
-        marker      = str(existing.get("marker", "") or "").strip()
-        tags        = _record_tags(existing)
+        description = existing.get("description", "")
+        marker      = existing.get("marker", "")
+        tags        = tuple(existing.get("emotion_tags", ()))
         if not _is_usable_library_metadata(description, marker, tags):
             rendered = await render_local_media_file(
                 scanned.file_path, context=context, runtime=runtime, prefer_emoji=True
@@ -689,7 +587,7 @@ async def _reload_library(context, runtime: ChatRuntime, cache_key: str) -> list
     )
     entries = [_entry_from_record(record) for record in records.values()]
     if signature is not None:
-        _store_library_cache(cache_key, signature, entries)
+        _LIBRARY_CACHE[cache_key] = (signature, entries)
     return entries
 
 
@@ -699,8 +597,8 @@ def mark_emoji_used_by_hash(context, media_hash: str) -> None:
     with keyed_path_lock(_emoji_index_path(context)):
         payload = _load_index(context)
         current = payload["entries"].get(media_hash)
-        if not isinstance(current, dict):
+        if current is None:
             return
-        current["usage_count"]  = int(current.get("usage_count", 0) or 0) + 1
+        current["usage_count"] += 1
         current["last_used_ts"] = time.time()
         _save_index(context, payload)

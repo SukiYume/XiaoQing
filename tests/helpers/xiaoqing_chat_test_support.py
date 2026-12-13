@@ -19,13 +19,14 @@ from core.sdk.address import parse_scope
 from core.sdk.ai import AICompletionResult, AIModelInfo
 from core.sdk.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincipal
 from plugins.xiaoqing_chat import main as xiaoqing_chat
-from plugins.xiaoqing_chat.chat_runtime import ai_route_context, load_runtime
+from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig, _merge_config_mappings
 from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig, LLMError
 from plugins.xiaoqing_chat.media.event_media import render_event_media
 from plugins.xiaoqing_chat.media_registry import current_media_store
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.reply_generator import ReplyDraft, generate_reply_draft
+from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state, get_state
 from tests.helpers import group_scope
 from tests.helpers.app_test_support import schedule_delivery_app
@@ -261,22 +262,26 @@ async def settle_chat_background(context, model: ScriptedChatModel | None = None
 
 
 async def draft_reply(
-    context, event: dict, *, text: str, forced: bool = False
+    context,
+    event: dict,
+    *,
+    text: str,
+    forced: bool                   = False,
+    session_generation: str | None = None,
 ) -> ReplyDraft | None:
     """用真实的运行时配置和状态直接起草一条回复（模型调用由 ``context`` 里的剧本模型回答）。"""
 
-    return await generate_reply_draft(
-        text       = text,
-        event      = event,
-        context    = context,
-        runtime    = load_runtime(context),
-        state      = bound_state(context),
-        forced     = forced,
-        bot_name   = "小青",
-        secrets    = ai_route_context(context),
-        state_text = "",
-        timings    = {},
+    turn = SmalltalkTurn(
+        hctx               = HandlerContext.from_event(event, context),
+        event              = event,
+        text               = text,
+        forced             = forced,
+        force_reason       = "",
+        mood_text          = "",
+        started_at         = time.monotonic(),
+        session_generation = session_generation,
     )
+    return await generate_reply_draft(turn)
 
 
 # ── 主动开口：定时检查的现场 ───────────────────────────────────────────────

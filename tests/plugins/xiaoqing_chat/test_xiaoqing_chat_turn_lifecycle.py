@@ -152,21 +152,6 @@ async def test_smalltalk_stale_generation_is_dropped_before_commit(
 # ---------------------------------------------------------------- 晚到的回复：近的直接接，远的引用，太远或换话题才丢
 
 
-def _record_messages(chat_id: str, *entries: tuple[str, str] | tuple[str, str, str]) -> None:
-    from plugins.xiaoqing_chat.message_parts import build_text_message_parts
-    from plugins.xiaoqing_chat.runtime_state import get_state
-
-    for local_id, role, *text in entries:
-        get_state().memory_store.append(
-            chat_id,
-            role     = role,
-            name     = "群友" if role == "user" else "小青",
-            user_id  = 1 if role == "user" else None,
-            local_id = local_id,
-            parts    = build_text_message_parts(text[0] if text else f"{local_id} 的内容"),
-        )
-
-
 async def test_reply_is_dropped_after_session_reset_even_without_new_messages(
     mock_context, sample_group_event, caplog
 ):
@@ -189,34 +174,31 @@ async def test_reply_is_dropped_after_session_reset_even_without_new_messages(
 
 
 @pytest.mark.parametrize(
-    ("later", "event", "quoted"),
+    ("later", "quoted"),
     [
-        (4, {"group_id": 1, "message_id": 555}, False),  # 还在最近 5 条里：直接接
-        (5, {"group_id": 1, "message_id": 555}, True),
-        (10, {"group_id": 1, "message_id": 555}, True),
-        (6, {"group_id": None, "message_id": 555}, False),
-        (6, {"group_id": 1}, False),
+        (4, False),  # 还在最近 5 条里：直接接
+        (5, True),
+        (10, True),
     ],
 )
-def test_reply_quotes_the_target_once_it_is_out_of_the_last_five(later, event, quoted):
-    from plugins.xiaoqing_chat import turn_delivery
+async def test_reply_quotes_the_target_once_it_is_out_of_the_last_five(
+    mock_context, sample_group_event, later, quoted
+):
+    from plugins.xiaoqing_chat.handlers import handle_smalltalk
 
-    _record_messages(
-        group_scope(1), ("m1", "user"), *((f"m{index + 2}", "user") for index in range(later))
+    model = _delivery_model()
+    scripted_chat_context(
+        mock_context, model, GROUP_GATE_OPEN, {"humanize": {"enable_typing_delay": False}}
     )
-    finalization = SimpleNamespace(
-        generated=SimpleNamespace(local_id="m1"),
-        hctx=SimpleNamespace(chat_id=group_scope(1)),
-        event=event,
-    )
-    first   = [{"type": "text", "data": {"text": "对"}}]
-    batches = [first, [{"type": "text", "data": {"text": "就是这样"}}]]
-    turn_delivery._quote_far_target(finalization, batches)
-    if quoted:
-        assert batches[0] == [{"type": "reply", "data": {"message_id": 555}}, *first]
-    else:
-        assert batches[0] == first
-    assert batches[1] == [{"type": "text", "data": {"text": "就是这样"}}]
+    target = await _target_with_later(mock_context, sample_group_event, _later_texts(later))
+
+    result = await handle_smalltalk(PluginRequest(text=_TARGET_TEXT, event=target), mock_context)
+    await ack_reply_delivery(result)
+
+    assert result
+    quote = {"type": "reply", "data": {"message_id": target["message_id"]}}
+    assert (result[0] == quote) is quoted
+    assert result[-1]["type"] == "text"
 
 
 async def test_reply_is_dropped_when_its_target_scrolled_out_during_the_typing_wait(
@@ -456,7 +438,7 @@ async def test_reply_route_gets_current_image_and_retains_the_text_projection(
     ]
     draft = await draft_reply(mock_context, event, text=f"看这张图{summary}")
 
-    assert draft is not None and draft.text == "看到了。"
+    assert draft is not None and draft.text_parts == ("看到了。",)
 
 
 async def test_generate_reply_draft_exposes_canonical_text_parts(mock_context, sample_group_event):
@@ -468,8 +450,7 @@ async def test_generate_reply_draft_exposes_canonical_text_parts(mock_context, s
     )
 
     assert draft is not None
-    # 分段之间以空行分隔，最终发送按空行拆成与分段结果一致的两个气泡。
-    assert draft.text == "第一句。\n\n第二句"
+    # 最终发送按空行拆成与分段结果一致的两个气泡。
     assert draft.text_parts == ("第一句。", "第二句")
     payload = build_reply_payload_from_parts(draft.parts)
     assert len(payload.outbound_batches) == 2
@@ -492,7 +473,7 @@ async def test_unavailable_media_or_unsourced_link_is_repaired_before_delivery(
 
 
 async def test_reset_during_generation_discards_candidate(mock_context, sample_group_event):
-    event = chat_message_event(sample_group_event, "晚上见", _xc_session_generation="")
+    event = chat_message_event(sample_group_event, "晚上见")
 
     def reset_while_writing(call):
         reset_generation(mock_context.data_dir, group_scope(event["group_id"]))
@@ -500,5 +481,8 @@ async def test_reset_during_generation_discards_candidate(mock_context, sample_g
 
     model = ScriptedChatModel(reply=reset_while_writing)
     scripted_chat_context(mock_context, model)
-    assert await draft_reply(mock_context, event, text="晚上见", forced=True) is None
+    draft = await draft_reply(
+        mock_context, event, text="晚上见", forced=True, session_generation=""
+    )
+    assert draft is None
     assert len(model.calls_of("reply")) == 1

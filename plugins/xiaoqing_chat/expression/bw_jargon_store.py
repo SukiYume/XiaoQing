@@ -6,21 +6,11 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..store_base import coerce_finite_float, coerce_int, coerce_json_bool
 from .baseline_store import BaselineMergeStore
-
-
-def _string_list(value: Any) -> list[str]:
-    """只接收真正的 JSON 数组，避免字符串被拆成单字符列表。"""
-
-    if not isinstance(value, list):
-        return []
-    return [text for item in value if isinstance(item, str) and (text := item.strip())]
 
 
 @dataclass
@@ -67,27 +57,22 @@ class JargonStore(BaselineMergeStore[JargonRecord]):
         return JargonStore.key_for(record.content, record.scope_chat_id)
 
     @staticmethod
-    def _parse(item: dict[str, Any]) -> JargonRecord | None:
-        content = str(item.get("content", "") or "").strip()
-        if not content:
-            return None
+    def _parse(item: dict[str, Any]) -> JargonRecord:
         return JargonRecord(
-            content       = content,
-            scope_chat_id = str(item.get("scope_chat_id", "") or "").strip(),
-            meaning       = str(item.get("meaning", "") or "").strip(),
-            usage         = str(item.get("usage", "") or "").strip(),
-            tone          = str(item.get("tone", "") or "").strip(),
-            raw_content   = _string_list(item.get("raw_content")),
-            count=coerce_int(item.get("count"), default=0, minimum=0),
-            confirmed=coerce_json_bool(item.get("confirmed"), default=False),
-            last_inference_count=coerce_int(item.get("last_inference_count"), default=0, minimum=0),
-            updated_at=coerce_finite_float(
-                item.get("updated_at"), default=time.time(), minimum=0.0
-            ),
+            content              = item["content"],
+            scope_chat_id        = item["scope_chat_id"],
+            meaning              = item["meaning"],
+            usage                = item["usage"],
+            tone                 = item["tone"],
+            raw_content          = item["raw_content"],
+            count                = item["count"],
+            confirmed            = item["confirmed"],
+            last_inference_count = item["last_inference_count"],
+            updated_at           = item["updated_at"],
         )
 
-    def load(self) -> dict[str, JargonRecord]:
-        return JargonSnapshot(self._load_records())
+    def load(self) -> JargonSnapshot:
+        return JargonSnapshot(self._read_records())
 
     def clear(self, chat_id: str) -> None:
         """删除一个会话的黑话记录，保留其它会话和没有会话的旧记录。"""
@@ -130,9 +115,7 @@ class JargonStore(BaselineMergeStore[JargonRecord]):
         merged.updated_at           = max(latest.updated_at, desired.updated_at)
         return merged
 
-    def save(self, items: Sequence[JargonRecord] | dict[str, JargonRecord]) -> None:
-        baseline = items.baseline if isinstance(items, JargonSnapshot) else self._baseline.get({})
-        desired_items = items.values() if isinstance(items, dict) else items
-        desired = deepcopy({self._key(record): record for record in desired_items})
-        if self._merge_and_save(desired, baseline) and isinstance(items, JargonSnapshot):
-            items.baseline = desired
+    def save(self, items: JargonSnapshot) -> None:
+        desired = deepcopy({self._key(record): record for record in items.values()})
+        self._merge_and_save(desired, items.baseline)
+        items.baseline = desired

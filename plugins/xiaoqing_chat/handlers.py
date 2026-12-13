@@ -8,6 +8,7 @@ import logging
 import random
 import re
 import time
+from functools import partial
 from typing import Any
 
 from core.sdk.address import channel_name, scoped_owner
@@ -43,7 +44,7 @@ from .chat_runtime import (
     load_runtime,
     recent_scheduled_lines,
 )
-from .constants import DEFAULT_BOT_NAME_ONLY_REPLIES, GENERATION_BUSY_REPLY, STALLED_REPLIES
+from .constants import GENERATION_BUSY_REPLY, STALLED_REPLIES
 from .follow_ups import (
     BURST_TEXTS_KEY,
     carry_attention,
@@ -66,9 +67,8 @@ from .media.event_media import build_effective_user_text
 from .memory.memory import idle_gap_before_turn, is_conversation_reply
 from .message_parts import build_text_message_parts
 from .post_reply_tasks import spawn_life_extraction
-from .reply_payload import PreparedSmalltalkTurn
+from .reply_payload import SmalltalkTurn
 from .runtime_state import (
-    SELF_MOOD_KEY,
     ChatRuntime,
     ChatRuntimeState,
     allocate_local_id,
@@ -110,7 +110,7 @@ def _refresh_mood_state(runtime: ChatRuntime, state: ChatRuntimeState, *, availa
     idle_threshold      = cfg.state_force_refresh_after_idle_seconds
     _last_mood_check_at = now
 
-    current = state.get_mood_state(SELF_MOOD_KEY)
+    current = state.mood[0] if now <= state.mood[1] else ""
     if current and idle_threshold > 0 and last_check and (now - last_check) > idle_threshold:
         # 静默太久，强制让下面的逻辑走"重新决定"
         current = ""
@@ -129,11 +129,11 @@ def _refresh_mood_state(runtime: ChatRuntime, state: ChatRuntimeState, *, availa
         quiet      = [mood for mood in states if _QUIET_MOOD_RE.search(mood)]
         candidates = quiet if availability == "busy" and quiet and random.random() < 0.5 else states
 
-    new_mood = random.choice(candidates)
-    min_d    = max(60.0, cfg.state_min_duration_seconds)
-    max_d    = max(min_d, cfg.state_max_duration_seconds)
-    duration = random.uniform(min_d, max_d)
-    state.set_mood_state(SELF_MOOD_KEY, new_mood, duration_seconds=duration)
+    new_mood   = random.choice(candidates)
+    min_d      = max(60.0, cfg.state_min_duration_seconds)
+    max_d      = max(min_d, cfg.state_max_duration_seconds)
+    duration   = random.uniform(min_d, max_d)
+    state.mood = (new_mood, time.time() + duration)
     return new_mood
 
 
@@ -326,31 +326,21 @@ async def observe_message(request: PluginRequest, context: Any) -> Segments:
     return []
 
 
-def _outgoing_action_chat_event(action: dict[str, Any]) -> dict[str, Any] | None:
-    target = action.get("target")
-    if action.get("kind") != "send_message" or not isinstance(target, dict):
-        return None
-    key = "group_id" if target["kind"] == "group" else "user_id"
-    return {"channel_id": action["channel_id"], key: target["target_id"]}
-
-
 async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
-    """把已投递的插件消息记入对应会话。"""
+    """把已投递的插件消息记入对应会话；Core 只把非敏感的发消息动作交到这里。"""
     action        = payload["action"]
     source_plugin = payload["source_plugin"]
-    if action.get("sensitive"):
-        return
     try:
         runtime = load_runtime(context)
         if not runtime.cfg.enable_smalltalk:
             return
-
-        event = _outgoing_action_chat_event(action)
-        if event is None:
-            return
         if source_plugin == "xiaoqing_chat":
             # 聊天自己的回复在发送回执提交时已经连同消息 ID 记下。
             return
+
+        target = action["target"]
+        key    = "group_id" if target["kind"] == "group" else "user_id"
+        event  = {"channel_id": action["channel_id"], key: target["target_id"]}
 
         text      = extract_text(action["segments"]).strip()
         full_text = text
@@ -476,14 +466,6 @@ async def _resolve_attention(text: str, event: dict[str, Any], hctx: HandlerCont
     return attention, is_private
 
 
-async def _log_reply_gate_skip(hctx: HandlerContext, text: str) -> None:
-    decision = hctx.state.get_reply_gate_decision(hctx.chat_id)
-    fields   = decision.as_log_fields() if decision is not None else {}
-    fields.setdefault("reason_code", "reply_gate")
-    fields["text"] = text
-    log.info(LogEvent("smalltalk.no_reply", chat_id=hctx.chat_id, **fields))
-
-
 async def _private_closing_settled(text: str, event: dict[str, Any], hctx: HandlerContext) -> bool:
     """私聊里对方只回了句收尾，而角色已经收过尾：这一轮不接话，避免互道晚安停不下来。"""
 
@@ -543,9 +525,9 @@ async def _group_audience(
     for msg in reversed(recent):
         if current is not None and msg.role == "user" and msg.message_id == current:
             continue
-        return False, is_conversation_reply(msg) and time.time() - float(
-            msg.ts or 0.0
-        ) <= _FOLLOW_UP_WINDOW_SECONDS
+        return False, is_conversation_reply(
+            msg
+        ) and time.time() - msg.ts <= _FOLLOW_UP_WINDOW_SECONDS
     return False, False
 
 
@@ -569,15 +551,15 @@ def _apply_routine(event: dict[str, Any], hctx: HandlerContext) -> float:
 
 
 async def _prepare_smalltalk_turn(
-    clean_text: str, event: dict[str, Any], context, hctx: HandlerContext
-) -> PreparedSmalltalkTurn | None:
+    clean_text: str, event: dict[str, Any], hctx: HandlerContext, *, started_at: float
+) -> SmalltalkTurn | None:
     """重建有效输入并完成召唤判断与回复门控；本轮不该回复时返回 None。"""
 
     runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
     text = await build_effective_user_text(
         await _chat_text_for_turn(clean_text, event, hctx.bot_name, state, chat_id),
         event,
-        context = context,
+        context = hctx.context,
         runtime = runtime,
     )
     if is_ignored_text(text, runtime):
@@ -593,7 +575,7 @@ async def _prepare_smalltalk_turn(
         log.info(LogEvent("smalltalk.closing_silence", chat_id=chat_id, text=text))
         return None
     routine_factor = _apply_routine(event, hctx)
-    spawn_daily_life(context, runtime, state, hctx.secrets, bot_name=hctx.bot_name)
+    spawn_daily_life(hctx.context, runtime, state, hctx.secrets, bot_name=hctx.bot_name)
     elsewhere, followup = (
         (False, False) if attention.forced else await _group_audience(text, event, hctx)
     )
@@ -607,37 +589,42 @@ async def _prepare_smalltalk_turn(
         addressed_elsewhere = elsewhere,
     )
     if not reply_gate_allowed:
-        await _log_reply_gate_skip(hctx, text)
+        decision = state.get_reply_gate_decision(chat_id)
+        fields   = decision.as_log_fields() if decision is not None else {}
+        fields.setdefault("reason_code", "reply_gate")
+        log.info(LogEvent("smalltalk.no_reply", chat_id=chat_id, **fields, text=text))
         return None
 
-    return PreparedSmalltalkTurn(
+    return SmalltalkTurn(
+        hctx         = hctx,
+        event        = event,
         text         = text,
         forced       = attention.forced,
         force_reason = attention.force_reason,
         mood_text    = _refresh_mood_state(
             runtime, state, availability=event.get("_xc_routine_availability", "free")
         ),
+        started_at=started_at,
     )
 
 
-async def _yields_to_follow_up(
-    prepared: PreparedSmalltalkTurn, event: dict[str, Any], context, hctx: HandlerContext
-) -> bool:
+async def _yields_to_follow_up(turn: SmalltalkTurn) -> bool:
     """对方还在接着发消息：这一条记下不回，等排在后面的那一轮看着完整的几条一起回。"""
 
-    if not yields_to_follow_up(event, context):
+    hctx = turn.hctx
+    if not yields_to_follow_up(turn.event, hctx.context):
         return False
     async with chat_lock(hctx.chat_id):
         await ensure_user_message_recorded(
-            prepared.text, event, context, hctx.runtime, state=hctx.state
+            turn.text, turn.event, hctx.context, hctx.runtime, state=hctx.state
         )
-    carry_turn(event, prepared.text, addressed=prepared.forced)
+    carry_turn(turn.event, turn.text, addressed=turn.forced)
     log.info(
         LogEvent(
             "smalltalk.yield_to_follow_up",
             chat_id = hctx.chat_id,
             phase   = "before_generation",
-            forced  = prepared.forced,
+            forced  = turn.forced,
         )
     )
     return True
@@ -658,36 +645,24 @@ async def _maybe_reply_smalltalk(
     if not runtime.cfg.enable_smalltalk:
         return []
 
-    t0       = time.monotonic()
-    prepared = await _prepare_smalltalk_turn(clean_text, event, context, hctx)
+    turn = await _prepare_smalltalk_turn(clean_text, event, hctx, started_at=time.monotonic())
     # 前几条让出来的话先取走：没准备成（被门控挡下）的轮次也要取，不能留给更后面不相干的消息。
     event[BURST_TEXTS_KEY] = take_carried_texts(event)
-    if prepared is None:
+    if turn is None:
         return []
-    if await _yields_to_follow_up(prepared, event, context, hctx):
+    if await _yields_to_follow_up(turn):
         return []
-
-    async def chat(deciding: asyncio.Task[Any] | None) -> list[dict[str, Any]]:
-        return await _reply_with_chat(
-            prepared, event, context, hctx, started_at=t0, deciding=deciding
-        )
-
-    return await answer_with_agent_or_chat(prepared, event, context, hctx, chat)
+    return await answer_with_agent_or_chat(turn, partial(_reply_with_chat, turn))
 
 
 async def _reply_with_chat(
-    prepared: PreparedSmalltalkTurn,
-    event: dict[str, Any],
-    context,
-    hctx: HandlerContext,
-    *,
-    started_at: float,
-    deciding: asyncio.Task[Any] | None,
+    turn: SmalltalkTurn, deciding: asyncio.Task[Any] | None
 ) -> list[dict[str, Any]]:
     """在生成名额内生成并投递聊天回复；``deciding`` 是同时进行的 agent 判断。"""
 
+    hctx       = turn.hctx
     runtime    = hctx.runtime
-    user_scope = scoped_owner(channel_name(), event["user_id"])
+    user_scope = scoped_owner(channel_name(), turn.event["user_id"])
     try:
         async with hctx.state.generation_limiter.admit(
             chat_id                    = hctx.chat_id,
@@ -698,24 +673,22 @@ async def _reply_with_chat(
             max_calls_per_user_per_day = runtime.cfg.max_generation_calls_per_user_per_day,
             chat_wait_seconds          = _CHAT_GENERATION_QUEUE_SECONDS,
         ):
-            generated = await generate_smalltalk_turn(prepared, event, context, hctx)
+            reply_parts = await generate_smalltalk_turn(turn)
             if deciding is not None and await asyncio.shield(deciding) is not None:
                 # 生成比 agent 的判断先完成，而 agent 要接手：这次的聊天回复不发。
                 return []
-            return await finalize_smalltalk_turn(
-                prepared, generated, event, context, hctx, started_at=started_at
-            )
+            return await finalize_smalltalk_turn(turn, reply_parts)
     except GenerationLimitExceeded as exc:
         log.info(
             LogEvent(
                 "smalltalk.generation_limited",
                 chat_id = hctx.chat_id,
                 limit   = str(exc),
-                forced  = prepared.forced,
+                forced  = turn.forced,
             )
         )
         # 被同会话更新的消息顶替时由新一轮接手，不再发忙碌提示。
-        if not prepared.forced or str(exc) == CHAT_SUPERSEDED:
+        if not turn.forced or str(exc) == CHAT_SUPERSEDED:
             return []
         return segments(GENERATION_BUSY_REPLY)
 
@@ -743,8 +716,7 @@ async def call_bot_name_only(request: PluginRequest, context: Any) -> Segments:
     event = request.event
     try:
         runtime = load_runtime(context)
-        replies = [item.strip() for item in runtime.cfg.bot_name_only_replies if item.strip()]
-        replies = replies or list(DEFAULT_BOT_NAME_ONLY_REPLIES)
+        replies = runtime.cfg.bot_name_only_replies
         chat_id = event_chat_id(request.event)
         carry_attention(event, seconds=NAME_CALL_FOLLOW_SECONDS)
         if sender_has_follow_up(event, context):

@@ -15,7 +15,6 @@ from core.sdk.interfaces import PluginCapabilities
 from plugins.xiaoqing_chat.generation_limiter import GenerationLimiter, GenerationLimitExceeded
 from plugins.xiaoqing_chat.media.emoji_library import collect_emoji_candidate, load_emoji_library
 from plugins.xiaoqing_chat.media.event_media import RenderedMedia, render_event_media
-from plugins.xiaoqing_chat.media.event_media_analysis import _prepare_media_for_llm
 from plugins.xiaoqing_chat.media.sources import _prune_media_inbox
 from tests.helpers import group_scope, private_scope
 from tests.helpers.xiaoqing_chat_test_support import (
@@ -60,10 +59,10 @@ async def test_qq_media_fake_dns_is_scoped_to_https_host(url, enabled):
         "plugins.xiaoqing_chat.media.sources.fetch_public_bytes",
         new=AsyncMock(return_value=response),
     ) as fetch:
-        payload, mime = await _download_url_bytes(
+        payload = await _download_url_bytes(
             url, max_bytes=1024, proxy_hosts=frozenset({"multimedia.nt.qq.com.cn"})
         )
-    assert payload == PNG_BYTES and mime == "image/png"
+    assert payload == PNG_BYTES
     kwargs = fetch.await_args.kwargs
     assert kwargs["allow_transparent_proxy_fake_dns"] is enabled
     assert kwargs["allowed_hosts"] == (frozenset({"multimedia.nt.qq.com.cn"}) if enabled else None)
@@ -209,13 +208,6 @@ async def test_render_event_media_text_transcodes_octet_stream_sticker_for_visio
     assert "同一个动画表情里抽取的" in captured_prompt
     assert "不是多个人物" in captured_prompt
     assert event["_xc_new_emoji_count"] == 1
-
-
-def test_prepare_media_for_llm_never_sends_original_when_decode_fails():
-    resolved = SimpleNamespace(mime_type="image/png", is_animated=False)
-
-    with pytest.raises(ValueError, match="decode"):
-        _prepare_media_for_llm(resolved, b"not an image")
 
 
 async def test_render_event_media_text_fetches_mface_image_via_onebot_apis(media_context):
@@ -390,8 +382,8 @@ async def test_life_export_registers_global_emoji_then_revokes_its_own_image(tmp
         "emotion_tags": ["好奇"],
     }
     pages = [
-        {"memes": [{**meme, "sha256": "错误摘要"}, meme, meme], "next_since": 1},
-        {"revoked": [sha], "next_since": 2},
+        {"memes": [meme, meme], "revoked": [], "next_since": 1, "has_more": False},
+        {"memes": [], "revoked": [sha], "next_since": 2, "has_more": False},
     ]
 
     async def export(payload):

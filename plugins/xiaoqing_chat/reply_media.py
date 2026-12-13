@@ -57,13 +57,7 @@ def sync_message_parts_to_registry(
         list[dict[str, Any]], upsert_registered_media_items(media_items, store=media_store)
     )
     if media_items and media_store.is_dirty():
-        # 刷盘属于旁路维护；调度失败不能让已经生成的回复消失。
-        try:
-            schedule_media_registry_flush(context, runtime)
-        except Exception as exc:
-            log.warning(
-                LogEvent("media.bookkeeping.failed", operation="schedule_registry_flush", error=exc)
-            )
+        schedule_media_registry_flush(context, runtime)
     return cast(
         tuple[dict[str, Any], ...],
         replace_message_media_parts(normalized_parts, synced_media_items, store=media_store),

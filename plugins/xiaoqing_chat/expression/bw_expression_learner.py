@@ -8,8 +8,8 @@
 from __future__ import annotations
 
 import difflib
-import hashlib
 import time
+import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -20,8 +20,7 @@ from ..config.config import PersonalityConfig
 from ..llm.gateway import (
     LLMCallConfig,
     ai_disabled,
-    chat_completions_raw_with_profile,
-    extract_response_content,
+    chat_completions,
     parse_first_json_array,
     parse_first_json_object,
     strict_json_bool,
@@ -91,11 +90,6 @@ class LearnedExpression:
     source_id: str
 
 
-def _mk_id(chat_id: str, situation: str, style: str) -> str:
-    h = hashlib.md5(f"{chat_id}|{situation}|{style}|{time.time()}".encode()).hexdigest()
-    return h[:12]
-
-
 def _build_dialogue(messages: Sequence[StoredMessage]) -> tuple[str, frozenset[str]]:
     lines     : list[str] = []
     source_ids: set[str]  = set()
@@ -126,16 +120,14 @@ async def learn_from_messages(
         return []
 
     prompt = _LEARN_PROMPT.format(dialogue=dialogue)
-    resp, _ = await chat_completions_raw_with_profile(
+    content = await chat_completions(
         route    = "reasoning",
         secrets  = secrets,
         messages = [{"role": "user", "content": prompt}],
         **llm.as_kwargs(),
     )
-    content                      = extract_response_content(resp)
-    arr                          = parse_first_json_array(str(content))
     out: list[LearnedExpression] = []
-    for it in arr:
+    for it in parse_first_json_array(content):
         situation = str(it.get("situation", "") or "").strip()
         style     = str(it.get("style", "") or "").strip()
         source_id = str(it.get("source_id", "") or "").strip()
@@ -167,14 +159,13 @@ async def single_expression_check(
     prompt       = _SINGLE_CHECK_PROMPT.format(
         persona_text=persona_text, situation=situation, style=style
     )
-    resp, _ = await chat_completions_raw_with_profile(
+    content = await chat_completions(
         route    = "reasoning",
         secrets  = secrets,
         messages = [{"role": "user", "content": prompt}],
         **llm.as_kwargs(),
     )
-    content = extract_response_content(resp)
-    obj     = parse_first_json_object(str(content))
+    obj = parse_first_json_object(content)
     if obj is None or not str(obj.get("reason") or "").strip():
         return False, False, "", ""
     checked  = strict_json_bool(obj.get("checked"))
@@ -222,7 +213,7 @@ def _merge_learned(
             continue
         if best is None:
             best = ExpressionRecord(
-                expression_id = _mk_id(chat_id, sit, sty),
+                expression_id = uuid.uuid4().hex[:12],
                 chat_id       = chat_id,
                 situation     = sit,
                 style         = sty,

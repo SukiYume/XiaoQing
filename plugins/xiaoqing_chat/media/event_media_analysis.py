@@ -1,9 +1,8 @@
 """聊天媒体的视觉分析流水线。
 
-媒体字节和服务商输出都视为不可信：解码前限制读取量，凭据绝不进入渲染或缓存记录，
-只有通过语义校验的描述才会提交。主分析逐个视觉模型调用，服务商降级和语义重试均有序
-且有界，避免单条消息无限消耗延迟或 token 预算；表情后台精炼和梗背景这两个辅助调用
-只请求一次视觉 route，传输错误的降级交给 core，没有语义重试。
+媒体字节和服务商输出都视为不可信：解码前限制读取量，只有通过语义校验的描述才会提交。
+主分析逐个视觉模型调用，每个模型最多语义重试一次，仍不合格或传输失败就换下一个模型；
+表情后台精炼和梗背景这两个辅助调用只请求一次视觉 route，传输错误的降级交给 core。
 """
 
 from __future__ import annotations
@@ -14,8 +13,7 @@ import io
 import json
 import logging
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 
 from core.sdk.ai import AIConfigError
@@ -33,7 +31,6 @@ from ..media_registry import quality_score
 from ..message_parts import clip_text
 from ..task_scheduler import spawn_bg_task
 from .loading import (
-    normalize_source_label,
     read_file_bounded,
     render_animation_contact_sheet,
     run_media_blocking,
@@ -46,17 +43,9 @@ from .markers import (
     is_generic_media_label,
     is_low_quality_rendered_media,
     normalize_emotion_tags,
-    same_rendered_media,
     split_visible_text,
 )
-from .models import (
-    MEDIA_ANALYSIS_PROMPT_VERSION,
-    MediaAnalysisDraft,
-    MediaPayloadTooLarge,
-    PreparedMediaForLLM,
-    RenderedMedia,
-    ResolvedMedia,
-)
+from .models import MediaAnalysisDraft, MediaPayloadTooLarge, RenderedMedia, ResolvedMedia
 from .render_cache import write_render_cache_entry
 
 log = logging.getLogger(__name__)
@@ -70,56 +59,14 @@ _VISION_REFUSAL_RE          = re.compile(
     r"(?:看不到|没看到|图片缺失|图像缺失|未提供图片|没有提供图片|图片打不开)"
 )
 
-
-def _media_detail_base_max_tokens_for_reason(reason: str, max_tokens: int) -> int:
-    if reason.endswith("length_truncated"):
-        return max_tokens * 2
-    return max_tokens
-
-
-@dataclass(frozen=True)
-class MediaLLMCallResult:
-    """清洗后的结果，以及审计日志所需的服务商元数据。"""
-
-    text         : str
-    used_secrets : dict[str, Any]
-    used_path    : str
-    finish_reason: str
-    raw_chars    : int
+# 服务商直接支持的静态格式原样发送；其他静态格式转成 PNG 并限制尺寸，发送前核对载荷大小。
+_PASSTHROUGH_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
+_TRANSCODE_MAX_SIDE      = 2048
+_MAX_PREPARED_BYTES      = 8 * 1024 * 1024
 
 
-@dataclass(frozen=True)
-class _PreparedMediaAnalysisRequest:
-    prepared: PreparedMediaForLLM
-    messages: list[dict[str, Any]]
-
-
-@dataclass(frozen=True)
-class _MediaAnalysisAttempt:
-    llm_result           : MediaLLMCallResult
-    detail               : MediaAnalysisDraft
-    rendered             : RenderedMedia
-    used_summary_fallback: bool
-    quality              : str
-
-
-@dataclass(frozen=True)
-class _MediaProviderOutcome:
-    rendered       : RenderedMedia | None = None
-    fallback_reason: str                  = ""
-
-
-def _media_request_failure_reason(exc: Exception) -> str:
-    if isinstance(exc, LLMError):
-        text = str(exc).strip()
-        return text.split(":", 1)[0] if text else "llm_error"
-    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
-        return "timeout"
-    return type(exc).__name__
-
-
-def _vision_candidates(context) -> list[dict[str, Any]]:
-    """按 Core 视觉路由的顺序返回公开模型元数据。"""
+def vision_models(context) -> list[str]:
+    """按 Core 视觉路由的顺序返回能识图的模型名。"""
 
     ai_service = context.capabilities.ai
     if ai_service is None:
@@ -128,155 +75,43 @@ def _vision_candidates(context) -> list[dict[str, Any]]:
         models = ai_service.list_models("vision", required_modalities=("text", "image"))
     except AIConfigError:
         return []
-    return [
-        {
-            "model"            : item.model,
-            "_ai"              : ai_service,
-            "_route"           : "vision",
-            "_pinned_model"    : item.name,
-            "_profile"         : item.name,
-            "_provider_name"   : item.name,
-            "_backend_provider": item.provider,
-            "_provider_scope"  : "vision_route" if index == 0 else "vision_fallback",
-        }
-        for index, item in enumerate(models)
-    ]
+    return [item.name for item in models]
 
 
-def _looks_like_source_placeholder(
-    rendered: RenderedMedia, *, summary_hint: str, resolved: ResolvedMedia
-) -> bool:
-    if rendered.kind != "image":
-        return False
-    full_source_label = normalize_source_label(summary_hint or resolved.source_name)
-    if not full_source_label:
-        return False
-    return bool(
-        rendered.description == full_source_label
-        and rendered.marker
-        == build_marker(rendered.kind, rendered.description, rendered.emotion_tags)
-    )
+def _vision_secrets(context, pinned_model: str | None) -> dict[str, Any]:
+    """网关用的调用上下文；``pinned_model`` 为空时由 core 按 route 顺序降级。"""
+
+    return {"_ai": context.capabilities.ai, "_route": "vision", "_pinned_model": pinned_model}
 
 
-def should_refresh_cached_render(
-    cached_rendered: RenderedMedia,
-    *,
-    cached_source: str,
-    cached_quality: str,
-    cached_prompt_version: int,
-    fallback_rendered: RenderedMedia,
-    summary_hint: str,
-    resolved: ResolvedMedia,
-    context,
-) -> bool:
-    """判断缓存条目是否早于当前提示词或质量约束。"""
+def _prepare_media_for_llm(resolved: ResolvedMedia, *, max_bytes: int) -> tuple[str, int]:
+    """读取缓存文件并规范化成服务商能收的图，返回 data URL 和送去识图的帧数。
 
-    if not _vision_candidates(context):
-        return False
-
-    normalized_source = str(cached_source or "").strip().lower()
-    if normalized_source == "llm":
-        if cached_quality == "generic" or is_low_quality_rendered_media(
-            cached_rendered, summary_hint=summary_hint, resolved=resolved
-        ):
-            return True
-        return cached_prompt_version < MEDIA_ANALYSIS_PROMPT_VERSION
-    if normalized_source == "fallback":
-        return True
-    return same_rendered_media(
-        cached_rendered, fallback_rendered
-    ) or _looks_like_source_placeholder(
-        cached_rendered, summary_hint=summary_hint, resolved=resolved
-    )
-
-
-# 服务商直接支持的静态格式原样发送；其他格式才转码，转码时限制尺寸并校验最终载荷。
-_PASSTHROUGH_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
-_TRANSCODE_MAX_SIDE      = 2048
-_MAX_PREPARED_BYTES      = 8 * 1024 * 1024
-
-
-def _checked_prepared(prepared: PreparedMediaForLLM) -> PreparedMediaForLLM:
-    if len(prepared.payload) > _MAX_PREPARED_BYTES:
-        raise ValueError("prepared media payload exceeds the request budget")
-    return prepared
-
-
-def _prepare_media_for_llm(resolved: ResolvedMedia, payload: bytes) -> PreparedMediaForLLM:
-    """把有界字节规范化为服务商安全的静态图或联系表。
-
-    动画采样在保留时间顺序的同时限制帧数和图像尺寸；原始及转换后的 MIME 元数据
-    仍保留供审计使用。
+    静态 JPEG/PNG/WebP 原样发送（转成 PNG 会把小体积 JPEG 放大十几倍）；动图取首中末三帧
+    拼成联系表；其余静态图转成 PNG。
     """
 
-    source_mime = str(resolved.mime_type).split(";", 1)[0].strip().lower() or "image/png"
-    if not resolved.is_animated and source_mime in _PASSTHROUGH_IMAGE_MIMES:
-        # 静态 JPEG/PNG/WebP 不转码：转成 PNG 会把小体积 JPEG 放大十几倍。
-        # 原样发送前仍用解码器确认结构完整，无法解码的原始字节绝不发出。
-        try:
-            from PIL import Image
+    payload = read_file_bounded(resolved.cached_path, max_bytes=max_bytes)
+    mime_type   = resolved.mime_type
+    frame_count = 1
+    if resolved.is_animated:
+        payload, frame_count = render_animation_contact_sheet(payload)
+        mime_type = "image/png"
+    elif mime_type not in _PASSTHROUGH_IMAGE_MIMES:
+        from PIL import Image
 
-            with Image.open(io.BytesIO(payload)) as image:
-                image.verify()
-        except Exception as exc:
-            raise ValueError("image decode failed") from exc
-        return _checked_prepared(
-            PreparedMediaForLLM(
-                payload          = payload,
-                mime_type        = source_mime,
-                transcoded       = False,
-                source_mime_type = source_mime,
-                is_animated      = False,
-                frame_strategy   = "original",
-                frame_count      = 1,
-            )
-        )
-    if source_mime.startswith("image/") and source_mime not in {"image/svg+xml"}:
-        try:
-            if resolved.is_animated:
-                contact_sheet_payload, frame_count = render_animation_contact_sheet(payload)
-                return _checked_prepared(
-                    PreparedMediaForLLM(
-                        payload          = contact_sheet_payload,
-                        mime_type        = "image/png",
-                        transcoded       = True,
-                        source_mime_type = source_mime,
-                        is_animated      = True,
-                        frame_strategy   = "animation_contact_sheet",
-                        frame_count      = frame_count,
-                    )
-                )
-
-            from PIL import Image
-
-            with Image.open(io.BytesIO(payload)) as image:
-                if getattr(image, "mode", "") not in {"RGB", "RGBA"}:
-                    image = image.convert("RGBA")
-                if max(image.size) > _TRANSCODE_MAX_SIDE:
-                    image.thumbnail((_TRANSCODE_MAX_SIDE, _TRANSCODE_MAX_SIDE))
-                buffer = io.BytesIO()
-                image.save(buffer, format="PNG", optimize=True)
-            prepared = PreparedMediaForLLM(
-                payload          = buffer.getvalue(),
-                mime_type        = "image/png",
-                transcoded       = True,
-                source_mime_type = source_mime,
-                is_animated      = resolved.is_animated,
-                frame_strategy   = "single_frame_png",
-                frame_count      = 1,
-            )
-        except Exception as exc:
-            raise ValueError("image decode or transcode failed") from exc
-        return _checked_prepared(prepared)
-    return PreparedMediaForLLM(
-        payload          = payload,
-        mime_type        = source_mime,
-        transcoded       = False,
-        source_mime_type = source_mime,
-        is_animated      = resolved.is_animated,
-        frame_strategy   = "original",
-        frame_count      = 1,
-    )
+        with Image.open(io.BytesIO(payload)) as image:
+            if image.mode not in {"RGB", "RGBA"}:
+                image = image.convert("RGBA")
+            if max(image.size) > _TRANSCODE_MAX_SIDE:
+                image.thumbnail((_TRANSCODE_MAX_SIDE, _TRANSCODE_MAX_SIDE))
+            buffer = io.BytesIO()
+            image.save(buffer, format="PNG", optimize=True)
+        payload   = buffer.getvalue()
+        mime_type = "image/png"
+    if len(payload) > _MAX_PREPARED_BYTES:
+        raise ValueError("prepared media payload exceeds the request budget")
+    return f"data:{mime_type};base64,{base64.b64encode(payload).decode('ascii')}", frame_count
 
 
 def _extract_first_text_value(data: dict[str, Any], *keys: str) -> str:
@@ -304,57 +139,29 @@ def _merge_visible_text(description: str, visible_text: str) -> str:
 
 
 async def _call_media_llm(
-    *, context, runtime, messages: list[dict[str, Any]], max_tokens: int
-) -> tuple[str, dict[str, Any]]:
-    """调用统一视觉 route；传输错误的有序 fallback 由 core 完成。"""
+    *,
+    runtime,
+    secrets: dict[str, Any],
+    messages: list[dict[str, Any]],
+    max_tokens: int | None = None,
+) -> tuple[str, str, str]:
+    """发起一次视觉请求，返回文本、结束原因和实际命中的模型名。"""
 
-    candidates = _vision_candidates(context)
-    if not candidates:
-        raise LLMError("vision_not_configured")
-    route_context                  = candidates[0]
-    route_context["_pinned_model"] = None
-    result                         = await _call_media_llm_once(
-        runtime=runtime, secrets=route_context, messages=messages, max_tokens=max_tokens
-    )
-    return result.text, result.used_secrets
-
-
-async def _call_media_llm_once(
-    *, runtime, secrets: Mapping[str, Any], messages: list[dict[str, Any]], max_tokens: int
-) -> MediaLLMCallResult:
-    """发起一次有界视觉请求，只保留可安全脱敏的元数据。"""
-
-    llm                                   = runtime.cfg.llm_config("vision")
-    used_secrets                          = dict(secrets)
-    used_secrets["_effective_max_tokens"] = max_tokens
-    response_data, used_profile = await chat_completions_raw_with_profile(
+    llm = runtime.cfg.llm_config("vision")
+    response_data, profile = await chat_completions_raw_with_profile(
         secrets             = secrets,
         route               = "vision",
         required_modalities = ("text", "image"),
         messages            = messages,
-        max_tokens          = max_tokens,
+        max_tokens          = max_tokens or llm.max_tokens,
         temperature         = llm.temperature,
         top_p               = llm.top_p,
         **llm.request_controls(),
     )
-    text = extract_response_content(response_data)
-    models = secrets["_ai"].list_models("vision", required_modalities=("text", "image"))
-    matched = next((item for item in models if item.name == used_profile), None)
-    if matched is not None:
-        used_secrets.update(
-            {
-                "model"            : matched.model,
-                "_profile"         : matched.name,
-                "_provider_name"   : matched.name,
-                "_backend_provider": matched.provider,
-            }
-        )
-    return MediaLLMCallResult(
-        text          = text,
-        used_secrets  = used_secrets,
-        used_path     = str(used_profile or ""),
-        finish_reason = extract_response_finish_reason(response_data),
-        raw_chars     = len(text),
+    return (
+        extract_response_content(response_data),
+        extract_response_finish_reason(response_data),
+        profile,
     )
 
 
@@ -384,7 +191,7 @@ def _parse_detail_analysis_output(
         data, "visible_text", "ocr_text", "text", "caption_text"
     )
     if not description:
-        raw_output = str(output or "").strip().strip("`")
+        raw_output = output.strip().strip("`")
         if can_use_raw_media_description(raw_output):
             description = raw_output
     description  = _merge_visible_text(description, visible_text)
@@ -398,7 +205,7 @@ def _parse_detail_analysis_output(
         description  = description.strip(),
         visible_text = visible_text.strip(),
         emotion_tags = emotion_tags,
-        raw_output   = str(output or "").strip(),
+        raw_output   = output.strip(),
         parsed_json  = parsed_json,
     )
 
@@ -411,15 +218,11 @@ def _finalize_media_analysis(
     kind                  = detail.kind
     used_summary_fallback = False
     if kind == "emoji":
-        if refined and refined.description and not is_generic_media_label(refined.description):
-            description = refined.description
-        elif detail.description and not is_generic_media_label(detail.description):
-            description = detail.description
-        elif refined and refined.description:
-            description = refined.description
-        elif detail.description:
-            description = detail.description
-        else:
+        # 优先取不泛化的描述，精炼结果排在原始描述前；都泛化时仍用有内容的那条。
+        descriptions = [d for d in (refined and refined.description, detail.description) if d]
+        description  = next((d for d in descriptions if not is_generic_media_label(d)), "")
+        description  = description or next(iter(descriptions), "")
+        if not description:
             description           = safe_source_name(resolved.source_name) or "一张表情包"
             used_summary_fallback = True
         emotion_tags = (
@@ -434,13 +237,12 @@ def _finalize_media_analysis(
             used_summary_fallback = True
         emotion_tags = ()
 
-    marker   = build_marker(kind, description, emotion_tags)
     rendered = RenderedMedia(
         media_hash   = resolved.media_hash,
         kind         = kind,
         description  = description,
         emotion_tags = emotion_tags,
-        marker       = marker,
+        marker       = build_marker(kind, description, emotion_tags),
         cached_path  = resolved.cached_path,
     )
     quality = (
@@ -461,16 +263,14 @@ def _semantic_retry_reason(
     resolved: ResolvedMedia,
     finish_reason: str = "",
 ) -> str:
-    """返回稳定的重试代码，优先反映截断和解析完整性问题。"""
+    """返回稳定的重试代码，优先反映截断和解析完整性问题；通过校验时返回空串。"""
 
-    if str(finish_reason or "").strip().lower() == "length":
+    if finish_reason.lower() == "length":
         return "length_truncated"
     if not detail.parsed_json:
         return "invalid_json"
     if used_summary_fallback:
         return "summary_fallback"
-    if not str(rendered.description or "").strip():
-        return "empty_description"
     # 拒答只看模型自己的描述；图上转写的文字本身可能就写着“无法访问”。
     scene, _text = split_visible_text(rendered.description)
     if _VISION_REFUSAL_RE.search(scene):
@@ -486,8 +286,8 @@ def _semantic_retry_reason(
 
 async def _refine_emoji_analysis_with_llm(
     draft: MediaAnalysisDraft, *, resolved: ResolvedMedia, context, runtime
-) -> tuple[MediaAnalysisDraft, dict[str, Any]]:
-    """压缩已验证的表情草稿，同时保留可见文字。"""
+) -> tuple[MediaAnalysisDraft, str]:
+    """压缩已验证的表情草稿，同时保留可见文字；返回新草稿和实际命中的模型名。"""
 
     prompt = (
         "你要把表情包的详细描述压缩成适合聊天使用的短标签 JSON。"
@@ -510,32 +310,24 @@ async def _refine_emoji_analysis_with_llm(
             "content": prompt + "\n输入数据：" + json.dumps(detail_block, ensure_ascii=False),
         },
     ]
-    output, used_secrets = await _call_media_llm(
-        context    = context,
-        runtime    = runtime,
-        messages   = messages,
-        max_tokens = runtime.cfg.llm_config("vision").max_tokens,
+    output, _finish, profile = await _call_media_llm(
+        runtime=runtime, secrets=_vision_secrets(context, None), messages=messages
     )
     data        = parse_first_json_object(output) or {}
     description = _extract_first_text_value(data, "description", "label", "summary")
     if not description:
-        raw_output = str(output or "").strip().strip("`")
+        raw_output = output.strip().strip("`")
         if can_use_raw_media_description(raw_output):
             description = raw_output
-    description  = description.strip()
     emotion_tags = normalize_emotion_tags(data.get("emotion_tags") or data.get("emotions"))
-    if not emotion_tags:
-        emotion_tags = draft.emotion_tags
-    return (
-        MediaAnalysisDraft(
-            kind         = "emoji",
-            description  = description,
-            visible_text = draft.visible_text,
-            emotion_tags = emotion_tags,
-            raw_output   = str(output or "").strip(),
-        ),
-        used_secrets,
+    refined      = MediaAnalysisDraft(
+        kind         = "emoji",
+        description  = description.strip(),
+        visible_text = draft.visible_text,
+        emotion_tags = emotion_tags or draft.emotion_tags,
+        raw_output   = output.strip(),
     )
+    return refined, profile
 
 
 def _rendered_quality(rendered: RenderedMedia) -> float:
@@ -556,33 +348,33 @@ async def _refine_committed_emoji(
     """后台重新分析已提交的表情；只有语义可信且质量明显提升时才覆盖同一哈希的缓存。"""
 
     media_hash = resolved.media_hash[:12]
-
-    def emit(level: int, step: str, **fields: object) -> None:
-        log.log(
-            level,
-            LogEvent(f"media.analyze.refine.background.{step}", media_hash=media_hash, **fields),
-        )
-
-    detail = MediaAnalysisDraft(
+    detail     = MediaAnalysisDraft(
         kind         = "emoji",
         description  = rendered.description,
         visible_text = "",
         emotion_tags = rendered.emotion_tags,
-        raw_output   = "",
         parsed_json  = True,
     )
     try:
-        refined, provider = await asyncio.wait_for(
+        refined, profile = await asyncio.wait_for(
             _refine_emoji_analysis_with_llm(
                 detail, resolved=resolved, context=context, runtime=runtime
             ),
             timeout=timeout,
         )
     except TimeoutError:
-        emit(logging.WARNING, "timeout", timeout_seconds=round(timeout, 3))
+        log.warning(
+            LogEvent(
+                "media.analyze.refine.background.timeout",
+                media_hash      = media_hash,
+                timeout_seconds = round(timeout, 3),
+            )
+        )
         return
     except Exception as exc:
-        emit(logging.WARNING, "fail", error=exc)
+        log.warning(
+            LogEvent("media.analyze.refine.background.fail", media_hash=media_hash, error=exc)
+        )
         return
 
     refined_rendered, used_summary_fallback, quality = _finalize_media_analysis(
@@ -595,15 +387,24 @@ async def _refine_committed_emoji(
         resolved              = resolved,
     )
     if semantic_reason:
-        emit(
-            logging.WARNING,
-            "skip",
-            reason_code = semantic_reason,
-            description = refined_rendered.description,
+        log.warning(
+            LogEvent(
+                "media.analyze.refine.background.skip",
+                media_hash  = media_hash,
+                reason_code = semantic_reason,
+                description = refined_rendered.description,
+            )
         )
         return
     if _rendered_quality(refined_rendered) <= _rendered_quality(rendered) + 0.05:
-        emit(logging.INFO, "skip", reason_code="quality_not_improved", quality=quality)
+        log.info(
+            LogEvent(
+                "media.analyze.refine.background.skip",
+                media_hash  = media_hash,
+                reason_code = "quality_not_improved",
+                quality     = quality,
+            )
+        )
         return
 
     await run_media_blocking(
@@ -614,16 +415,16 @@ async def _refine_committed_emoji(
         source  = "llm",
         quality = quality,
     )
-    emit(
-        logging.INFO,
-        "ok",
-        provider     = provider.get("_provider_name", ""),
-        model        = provider.get("model", ""),
-        max_tokens   = provider.get("_effective_max_tokens", ""),
-        description  = refined_rendered.description,
-        emotion_tags = "，".join(refined_rendered.emotion_tags),
-        marker       = refined_rendered.marker,
-        quality      = quality,
+    log.info(
+        LogEvent(
+            "media.analyze.refine.background.ok",
+            media_hash   = media_hash,
+            provider     = profile,
+            description  = refined_rendered.description,
+            emotion_tags = "，".join(refined_rendered.emotion_tags),
+            marker       = refined_rendered.marker,
+            quality      = quality,
+        )
     )
 
 
@@ -636,20 +437,23 @@ def schedule_background_emoji_refine(
     """
 
     cfg = runtime.cfg.media
-    if rendered.kind != "emoji" or not cfg.enable_emoji_refine_background:
+    if not cfg.enable_emoji_refine_background:
         return
-    timeout = float(cfg.emoji_refine_timeout_seconds)
     log.info(LogEvent("media.analyze.refine.background.spawn", media_hash=resolved.media_hash[:12]))
     spawn_bg_task(
         context,
         _refine_committed_emoji(
-            rendered, resolved, context=context, runtime=runtime, timeout=timeout
+            rendered,
+            resolved,
+            context = context,
+            runtime = runtime,
+            timeout = float(cfg.emoji_refine_timeout_seconds),
         ),
         name=f"media_refine:{resolved.media_hash[:12]}",
     )
 
 
-def _build_media_analysis_prompt(prepared: PreparedMediaForLLM, *, prefer_emoji: bool) -> str:
+def _build_media_analysis_prompt(frame_count: int, *, prefer_emoji: bool) -> str:
     """构造稳定的视觉提示词，并包含来源特定指引。"""
 
     prompt = (
@@ -675,388 +479,211 @@ def _build_media_analysis_prompt(prepared: PreparedMediaForLLM, *, prefer_emoji:
         prompt += (
             " 这张图来自表情包库，请优先按聊天表情包理解，并尽量提炼出适合聊天使用的情绪标签。"
         )
-    if (
-        prepared.is_animated
-        and prepared.frame_strategy == "animation_contact_sheet"
-        and prepared.frame_count > 1
-    ):
+    if frame_count > 1:
         prompt += (
-            f" 这张图是从同一个动画表情里抽取的 {prepared.frame_count} 帧拼图，不是多个人物。"
+            f" 这张图是从同一个动画表情里抽取的 {frame_count} 帧拼图，不是多个人物。"
             " 如果看到相似角色重复出现，要理解成同一角色在不同帧里的动作或表情变化。"
         )
     return prompt
 
 
-async def _prepare_media_analysis_request(
-    resolved: ResolvedMedia, *, cfg, prefer_emoji: bool
-) -> _PreparedMediaAnalysisRequest | None:
-    """在调用服务商前加载、限制、规范化并编码媒体。"""
+async def _build_media_messages(
+    resolved: ResolvedMedia, *, media, prefer_emoji: bool
+) -> list[dict[str, Any]] | None:
+    """在调用服务商前加载、限制、规范化并编码媒体；超过字节上限时返回 None。"""
 
-    prepared, image_b64, payload_size = await run_media_blocking(
-        _load_and_prepare_media_for_llm, resolved, max_bytes=int(cfg.max_analyze_bytes)
-    )
-    if prepared is None:
+    try:
+        data_url, frame_count = await run_media_blocking(
+            _prepare_media_for_llm, resolved, max_bytes=media.max_analyze_bytes
+        )
+    except MediaPayloadTooLarge as exc:
         log.warning(
             LogEvent(
                 "media.analyze.skip",
                 reason_code = "media_too_large",
-                bytes       = payload_size,
-                limit       = int(cfg.max_analyze_bytes),
+                bytes       = exc.size,
+                limit       = exc.limit,
                 media_hash  = resolved.media_hash[:12],
             )
         )
         return None
-
-    prompt = _build_media_analysis_prompt(prepared, prefer_emoji=prefer_emoji)
-    messages: list[dict[str, Any]] = [
+    return [
         {"role": "system", "content": "你是聊天图片解析器，只输出 JSON。"},
         {
             "role"   : "user",
             "content": [
-                {"type": "text", "text": prompt},
                 {
-                    "type"     : "image_url",
-                    "image_url": {"url": f"data:{prepared.mime_type};base64,{image_b64}"},
+                    "type": "text",
+                    "text": _build_media_analysis_prompt(frame_count, prefer_emoji=prefer_emoji),
                 },
+                {"type": "image_url", "image_url": {"url": data_url}},
             ],
         },
     ]
-    return _PreparedMediaAnalysisRequest(prepared=prepared, messages=messages)
-
-
-async def _run_media_analysis_attempt(
-    *,
-    runtime,
-    resolved: ResolvedMedia,
-    request: _PreparedMediaAnalysisRequest,
-    provider_secrets: Mapping[str, Any],
-    prefer_emoji: bool,
-    semantic_attempt: int,
-    attempt_base_max_tokens: int,
-) -> _MediaAnalysisAttempt:
-    """调用一个服务商一次，并规范化其原始响应。"""
-
-    log.info(
-        LogEvent(
-            "media.analyze.start",
-            provider             = provider_secrets.get("_provider_name", ""),
-            provider_scope       = provider_secrets.get("_provider_scope", ""),
-            model                = provider_secrets.get("model", ""),
-            max_tokens           = attempt_base_max_tokens,
-            media_hash           = resolved.media_hash[:12],
-            segment_type         = resolved.segment_type,
-            source_mime          = request.prepared.source_mime_type,
-            llm_mime             = request.prepared.mime_type,
-            transcoded           = request.prepared.transcoded,
-            animated             = request.prepared.is_animated,
-            frame_strategy       = request.prepared.frame_strategy,
-            frame_count          = request.prepared.frame_count,
-            prefer_emoji         = prefer_emoji,
-            semantic_attempt     = semantic_attempt,
-            semantic_retry_limit = _MEDIA_SEMANTIC_RETRY_LIMIT,
-        )
-    )
-    llm_result = await _call_media_llm_once(
-        runtime    = runtime,
-        secrets    = provider_secrets,
-        messages   = request.messages,
-        max_tokens = attempt_base_max_tokens,
-    )
-    detail = _parse_detail_analysis_output(
-        llm_result.text, resolved=resolved, prefer_emoji=prefer_emoji
-    )
-    log.info(
-        LogEvent(
-            "media.analyze.detail.ok",
-            provider           = llm_result.used_secrets.get("_provider_name", ""),
-            model              = llm_result.used_secrets.get("model", ""),
-            max_tokens         = llm_result.used_secrets.get("_effective_max_tokens", ""),
-            used_profile       = llm_result.used_path,
-            finish_reason_code = llm_result.finish_reason,
-            raw_chars          = llm_result.raw_chars,
-            media_hash         = resolved.media_hash[:12],
-            kind               = detail.kind,
-            description        = detail.description,
-            visible_text       = detail.visible_text,
-            emotion_tags       = "，".join(detail.emotion_tags),
-            parsed_json        = detail.parsed_json,
-            raw_output         = detail.raw_output,
-        )
-    )
-    rendered, used_summary_fallback, quality = _finalize_media_analysis(
-        detail=detail, refined=None, resolved=resolved
-    )
-    return _MediaAnalysisAttempt(
-        llm_result            = llm_result,
-        detail                = detail,
-        rendered              = rendered,
-        used_summary_fallback = used_summary_fallback,
-        quality               = quality,
-    )
-
-
-def _log_invalid_media_analysis(
-    attempt: _MediaAnalysisAttempt,
-    *,
-    semantic_reason: str,
-    semantic_attempt: int,
-    will_retry: bool,
-    resolved: ResolvedMedia,
-) -> None:
-    """记录语义拒绝，以及有界重试是否继续。"""
-
-    fields = {
-        "provider"            : attempt.llm_result.used_secrets.get("_provider_name", ""),
-        "model"               : attempt.llm_result.used_secrets.get("model", ""),
-        "media_hash"          : resolved.media_hash[:12],
-        "reason_code"         : semantic_reason,
-        "semantic_attempt"    : semantic_attempt,
-        "semantic_retry_limit": _MEDIA_SEMANTIC_RETRY_LIMIT,
-        "description"         : attempt.rendered.description,
-        "quality"             : attempt.quality,
-    }
-    log.warning(LogEvent("media.analyze.semantic.invalid", **fields))
-    if will_retry:
-        log.warning(
-            LogEvent(
-                "media.analyze.provider_retry",
-                **{
-                    key: value
-                    for key, value in fields.items()
-                    if key not in {"description", "quality"}
-                },
-            )
-        )
-
-
-async def _commit_media_analysis_attempt(
-    attempt: _MediaAnalysisAttempt, *, context, runtime, resolved: ResolvedMedia
-) -> RenderedMedia:
-    """应用可选增强、写入成功审计并返回结果。"""
-
-    rendered      = attempt.rendered
-    cultural_hint = ""
-    if _should_extract_cultural_hint(rendered, attempt.detail, runtime):
-        cultural_hint = await _extract_cultural_hint(
-            rendered = rendered,
-            detail   = attempt.detail,
-            resolved = resolved,
-            context  = context,
-            runtime  = runtime,
-        )
-        if cultural_hint:
-            rendered = replace(rendered, cultural_hint=cultural_hint)
-
-    llm_result = attempt.llm_result
-    log.info(
-        LogEvent(
-            "media.analyze.ok",
-            provider              = llm_result.used_secrets.get("_provider_name", ""),
-            model                 = llm_result.used_secrets.get("model", ""),
-            max_tokens            = llm_result.used_secrets.get("_effective_max_tokens", ""),
-            used_profile          = llm_result.used_path,
-            finish_reason_code    = llm_result.finish_reason,
-            raw_chars             = llm_result.raw_chars,
-            media_hash            = resolved.media_hash[:12],
-            kind                  = rendered.kind,
-            description           = rendered.description,
-            detail_description    = attempt.detail.description,
-            visible_text          = attempt.detail.visible_text,
-            used_summary_fallback = attempt.used_summary_fallback,
-            marker                = rendered.marker,
-            cultural_hint         = cultural_hint,
-            quality               = attempt.quality,
-        )
-    )
-    return rendered
-
-
-async def _analyze_media_with_provider(
-    *,
-    context,
-    runtime,
-    resolved: ResolvedMedia,
-    request: _PreparedMediaAnalysisRequest,
-    provider_secrets: Mapping[str, Any],
-    prefer_emoji: bool,
-    previous_reason: str,
-    has_fallback_provider: bool,
-) -> _MediaProviderOutcome:
-    """对单个服务商执行有界语义重试，并决定是否降级。"""
-
-    last_semantic_reason = ""
-    for semantic_attempt in range(1, _MEDIA_SEMANTIC_RETRY_LIMIT + 2):
-        attempt_base_max_tokens = _media_detail_base_max_tokens_for_reason(
-            last_semantic_reason or previous_reason, runtime.cfg.llm_config("vision").max_tokens
-        )
-        try:
-            attempt = await _run_media_analysis_attempt(
-                runtime                 = runtime,
-                resolved                = resolved,
-                request                 = request,
-                provider_secrets        = provider_secrets,
-                prefer_emoji            = prefer_emoji,
-                semantic_attempt        = semantic_attempt,
-                attempt_base_max_tokens = attempt_base_max_tokens,
-            )
-        except Exception as exc:
-            if has_fallback_provider and isinstance(exc, (LLMError, TimeoutError)):
-                return _MediaProviderOutcome(fallback_reason=_media_request_failure_reason(exc))
-            log.warning(
-                LogEvent(
-                    "media.analyze.fail",
-                    provider   = provider_secrets.get("_provider_name", ""),
-                    model      = provider_secrets.get("model", ""),
-                    media_hash = resolved.media_hash[:12],
-                    error      = exc,
-                )
-            )
-            raise
-
-        semantic_reason = _semantic_retry_reason(
-            detail                = attempt.detail,
-            rendered              = attempt.rendered,
-            used_summary_fallback = attempt.used_summary_fallback,
-            resolved              = resolved,
-            finish_reason         = attempt.llm_result.finish_reason,
-        )
-        if not semantic_reason:
-            rendered = await _commit_media_analysis_attempt(
-                attempt, context=context, runtime=runtime, resolved=resolved
-            )
-            return _MediaProviderOutcome(rendered=rendered)
-
-        last_semantic_reason = semantic_reason
-        will_retry           = semantic_attempt <= _MEDIA_SEMANTIC_RETRY_LIMIT
-        _log_invalid_media_analysis(
-            attempt,
-            semantic_reason  = semantic_reason,
-            semantic_attempt = semantic_attempt,
-            will_retry       = will_retry,
-            resolved         = resolved,
-        )
-        if will_retry:
-            continue
-        if has_fallback_provider:
-            return _MediaProviderOutcome(fallback_reason=f"semantic_{semantic_reason}")
-
-        log.warning(
-            LogEvent(
-                "media.analyze.fail",
-                provider    = attempt.llm_result.used_secrets.get("_provider_name", ""),
-                model       = attempt.llm_result.used_secrets.get("model", ""),
-                media_hash  = resolved.media_hash[:12],
-                error_type  = "semantic_validation_failed",
-                reason_code = semantic_reason,
-            )
-        )
-        return _MediaProviderOutcome()
-
-    return _MediaProviderOutcome()
 
 
 async def analyze_media_with_llm(
     resolved: ResolvedMedia, *, context, runtime, prefer_emoji: bool
 ) -> RenderedMedia | None:
-    """通过有界重试和服务商降级分析一个已准备的媒体项。"""
+    """逐个视觉模型分析一个媒体；最后一个模型的传输错误直接抛出，语义不合格返回 None。"""
 
-    candidates = _vision_candidates(context)
-    if not candidates:
+    models     = vision_models(context)
+    media_hash = resolved.media_hash[:12]
+    if not models:
         log.info(
             LogEvent(
                 "media.analyze.skip",
                 reason_code  = "vision_not_configured",
-                media_hash   = resolved.media_hash[:12],
+                media_hash   = media_hash,
                 segment_type = resolved.segment_type,
             )
         )
         return None
-
-    request = await _prepare_media_analysis_request(
-        resolved, cfg=runtime.cfg.media, prefer_emoji=prefer_emoji
+    messages = await _build_media_messages(
+        resolved, media=runtime.cfg.media, prefer_emoji=prefer_emoji
     )
-    if request is None:
+    if messages is None:
         return None
 
-    previous_provider: dict[str, Any] | None = None
-    previous_reason                          = ""
-    for index, provider_secrets in enumerate(candidates):
-        if previous_provider is not None:
+    base_max_tokens = runtime.cfg.llm_config("vision").max_tokens
+    reason          = ""
+    for index, model in enumerate(models):
+        if index:
             log.warning(
                 LogEvent(
                     "media.analyze.provider_fallback",
-                    from_provider = previous_provider.get("_provider_name", ""),
-                    to_provider   = provider_secrets.get("_provider_name", ""),
-                    to_model      = provider_secrets.get("model", ""),
-                    to_max_tokens = _media_detail_base_max_tokens_for_reason(
-                        previous_reason, runtime.cfg.llm_config("vision").max_tokens
-                    ),
-                    reason_code=previous_reason or "request_failed",
+                    from_provider = models[index - 1],
+                    to_provider   = model,
+                    reason_code   = reason or "request_failed",
                 )
             )
+        has_fallback_provider = index + 1 < len(models)
+        for attempt in range(1, _MEDIA_SEMANTIC_RETRY_LIMIT + 2):
+            # 上一次因输出被截断而失败时，把输出预算翻倍。
+            max_tokens = base_max_tokens
+            if reason.endswith("length_truncated"):
+                max_tokens *= 2
+            log.info(
+                LogEvent(
+                    "media.analyze.start",
+                    provider         = model,
+                    max_tokens       = max_tokens,
+                    media_hash       = media_hash,
+                    segment_type     = resolved.segment_type,
+                    prefer_emoji     = prefer_emoji,
+                    semantic_attempt = attempt,
+                )
+            )
+            try:
+                text, finish_reason, profile = await _call_media_llm(
+                    runtime    = runtime,
+                    secrets    = _vision_secrets(context, model),
+                    messages   = messages,
+                    max_tokens = max_tokens,
+                )
+            except (LLMError, TimeoutError) as exc:
+                if not has_fallback_provider:
+                    raise
+                reason = (
+                    "timeout"
+                    if isinstance(exc, TimeoutError)
+                    else str(exc).split(":", 1)[0].strip() or "llm_error"
+                )
+                break
 
-        outcome = await _analyze_media_with_provider(
-            context               = context,
-            runtime               = runtime,
-            resolved              = resolved,
-            request               = request,
-            provider_secrets      = provider_secrets,
-            prefer_emoji          = prefer_emoji,
-            previous_reason       = previous_reason,
-            has_fallback_provider = index + 1 < len(candidates),
-        )
-        if outcome.rendered is not None:
-            return outcome.rendered
-        if not outcome.fallback_reason:
-            return None
-        previous_provider = provider_secrets
-        previous_reason   = outcome.fallback_reason
+            detail = _parse_detail_analysis_output(
+                text, resolved=resolved, prefer_emoji=prefer_emoji
+            )
+            log.info(
+                LogEvent(
+                    "media.analyze.detail.ok",
+                    provider           = profile,
+                    finish_reason_code = finish_reason,
+                    media_hash         = media_hash,
+                    kind               = detail.kind,
+                    description        = detail.description,
+                    visible_text       = detail.visible_text,
+                    emotion_tags       = "，".join(detail.emotion_tags),
+                    parsed_json        = detail.parsed_json,
+                    raw_output         = detail.raw_output,
+                )
+            )
+            rendered, used_summary_fallback, quality = _finalize_media_analysis(
+                detail=detail, refined=None, resolved=resolved
+            )
+            reason = _semantic_retry_reason(
+                detail                = detail,
+                rendered              = rendered,
+                used_summary_fallback = used_summary_fallback,
+                resolved              = resolved,
+                finish_reason         = finish_reason,
+            )
+            if not reason:
+                cultural_hint = await _extract_cultural_hint(
+                    rendered, detail, resolved=resolved, context=context, runtime=runtime
+                )
+                if cultural_hint:
+                    rendered = replace(rendered, cultural_hint=cultural_hint)
+                log.info(
+                    LogEvent(
+                        "media.analyze.ok",
+                        provider              = profile,
+                        media_hash            = media_hash,
+                        kind                  = rendered.kind,
+                        description           = rendered.description,
+                        used_summary_fallback = used_summary_fallback,
+                        marker                = rendered.marker,
+                        cultural_hint         = cultural_hint,
+                        quality               = quality,
+                    )
+                )
+                return rendered
 
+            will_retry = attempt <= _MEDIA_SEMANTIC_RETRY_LIMIT
+            fields     = {
+                "provider"            : profile,
+                "media_hash"          : media_hash,
+                "reason_code"         : reason,
+                "semantic_attempt"    : attempt,
+                "semantic_retry_limit": _MEDIA_SEMANTIC_RETRY_LIMIT,
+            }
+            log.warning(
+                LogEvent(
+                    "media.analyze.semantic.invalid",
+                    **fields,
+                    description = rendered.description,
+                    quality     = quality,
+                )
+            )
+            if will_retry:
+                log.warning(LogEvent("media.analyze.provider_retry", **fields))
+        else:
+            if not has_fallback_provider:
+                return None
+            reason = f"semantic_{reason}"
     return None
 
 
-def _load_and_prepare_media_for_llm(
-    resolved: ResolvedMedia, *, max_bytes: int
-) -> tuple[PreparedMediaForLLM | None, str, int]:
-    """只读取一次，执行字节上限后再解码、转码和编码。"""
-
-    try:
-        payload = read_file_bounded(resolved.cached_path, max_bytes=max_bytes)
-    except MediaPayloadTooLarge as exc:
-        return None, "", exc.size
-    prepared  = _prepare_media_for_llm(resolved, payload)
-    image_b64 = base64.b64encode(prepared.payload).decode("ascii")
-    return prepared, image_b64, len(payload)
-
-
-def _should_extract_cultural_hint(
-    rendered: RenderedMedia, detail: MediaAnalysisDraft, runtime
-) -> bool:
-    cfg = runtime.cfg.media
-    if not cfg.enable_meme_cultural_hint:
-        return False
-    if rendered.kind != "emoji":
-        return False
-    visible_text = detail.visible_text.strip()
-    description  = str(rendered.description or "").strip()
-    return bool(visible_text) or "“" in description or '"' in description
-
-
 async def _extract_cultural_hint(
-    *,
     rendered: RenderedMedia,
     detail: MediaAnalysisDraft,
+    *,
     resolved: ResolvedMedia,
     context,
     runtime,
 ) -> str:
-    """在独立超时和输出上限内请求可选的简短梗背景。"""
-
-    timeout = max(1.0, runtime.cfg.media.meme_cultural_hint_timeout_seconds)
+    """表情带文字时，在独立超时内请求一句简短的梗背景；没有或不确定时返回空串。"""
 
     visible_text = detail.visible_text.strip()
-    description  = str(rendered.description or "").strip()
+    description  = rendered.description.strip()
+    if not (
+        runtime.cfg.media.enable_meme_cultural_hint
+        and rendered.kind == "emoji"
+        and (visible_text or "“" in description or '"' in description)
+    ):
+        return ""
 
+    timeout = max(1.0, runtime.cfg.media.meme_cultural_hint_timeout_seconds)
     payload = {
         "description" : description,
         "visible_text": visible_text,
@@ -1074,12 +701,9 @@ async def _extract_cultural_hint(
     ]
 
     try:
-        output, used_secrets = await asyncio.wait_for(
+        output, _finish, profile = await asyncio.wait_for(
             _call_media_llm(
-                context    = context,
-                runtime    = runtime,
-                messages   = messages,
-                max_tokens = runtime.cfg.llm_config("vision").max_tokens,
+                runtime=runtime, secrets=_vision_secrets(context, None), messages=messages
             ),
             timeout=timeout,
         )
@@ -1109,8 +733,7 @@ async def _extract_cultural_hint(
     log.info(
         LogEvent(
             "media.cultural_hint.ok",
-            provider   = used_secrets.get("_provider_name", ""),
-            model      = used_secrets.get("model", ""),
+            provider   = profile,
             media_hash = resolved.media_hash[:12],
             hint       = hint,
         )

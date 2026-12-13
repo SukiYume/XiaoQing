@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -10,61 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core.sdk.plugin_base import load_json, write_json
-from core.shared.atomic_store import AtomicJsonStore, atomic_write_text, keyed_path_lock
-
-
-def coerce_int(value: Any, *, default: int, minimum: int | None = None) -> int:
-    """读取 JSON 整数；布尔值和畸形值回退，必要时执行下界约束。"""
-
-    if isinstance(value, bool):
-        return default
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return default
-    return max(minimum, parsed) if minimum is not None else parsed
-
-
-def coerce_finite_float(value: Any, *, default: float, minimum: float | None = None) -> float:
-    """读取有限 JSON 浮点数；拒绝布尔值、非数和无穷值。"""
-
-    if isinstance(value, bool):
-        return default
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return default
-    if not math.isfinite(parsed) or (minimum is not None and parsed < minimum):
-        return default
-    return parsed
-
-
-def coerce_json_bool(value: Any, *, default: bool) -> bool:
-    """只接受真正的 JSON 布尔值，避免字符串 ``"false"`` 被当成真。"""
-
-    return value if isinstance(value, bool) else default
-
-
-def delete_json_artifacts(path: Path) -> None:
-    """删除一个原子 JSON 存储的主文件和备份文件。
-
-    重置会话属于数据清除操作；只删主文件会让旧内容继续留在 ``.bak`` 中，
-    甚至可能在后续恢复流程中重新出现。两个文件都尝试删除后再报告首个错误，避免
-    因主文件删除失败而跳过备份清理。
-    """
-    store                       = AtomicJsonStore(path)
-    first_error: OSError | None = None
-    with keyed_path_lock(path):
-        for candidate in (store.path, store.backup_path):
-            try:
-                candidate.unlink()
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                if first_error is None:
-                    first_error = exc
-    if first_error is not None:
-        raise first_error
+from core.shared.atomic_store import atomic_write_text, keyed_path_lock
 
 
 class StoreBase:
@@ -117,39 +62,24 @@ class StoreBase:
         with keyed_path_lock(profile_generation_path(self._data_dir, chat_id)):
             yield self.generation(chat_id) == expected
 
-    def _load_json_from_path_parts(self, *parts: str, default: Any = None) -> Any:
+    def _load_json_from_path_parts(self, *parts: str, default: Any) -> Any:
         path = self._resolve_path(*parts)
-        if not path:
-            return default
-        return load_json(path, default=default)
+        return load_json(path, default) if path else default
 
-    def _load_shared(self, *parts: str) -> dict[str, Any]:
-        path = self._resolve_path(*parts)
-        return AtomicJsonStore(path).read_shared({}) if path else {}
-
-    def _save_json(self, path: Path, data: Any, *, scrub_backup: bool = False) -> bool:
-        """写入 JSON。重置时同步覆盖备份，并向调用方报告写入失败。"""
+    def _save_json(self, path: Path, data: Any) -> bool:
+        """写入 JSON，成功返回 True；写盘失败返回 False，由调用方决定怎么办。"""
         try:
-            if scrub_backup:
-                AtomicJsonStore(path).write_with_backup(data)
-            else:
-                write_json(path, data)
-            return True
+            write_json(path, data)
         except OSError:
-            if scrub_backup:
-                raise
             return False
+        return True
 
-    def _save_json_to_path_parts(self, *parts: str, data: Any, scrub_backup: bool = False) -> bool:
+    def _write_json_parts(self, *parts: str, data: Any) -> None:
+        """写入数据目录下的 JSON；写盘失败时抛出。没绑定数据目录时什么也不写。"""
+
         path = self._resolve_path(*parts)
-        if not path:
-            return False
-        return self._save_json(path, data, scrub_backup=scrub_backup)
-
-
-def _profile_dir(data_dir: Path, chat_id: str) -> Path:
-    safe_chat_id = (chat_id or "").strip() or "default"
-    return data_dir / "person_profiles" / safe_chat_id
+        if path:
+            write_json(path, data)
 
 
 def _resolved_path(path: Path) -> Path:
@@ -165,8 +95,9 @@ def _resolved_path(path: Path) -> Path:
 
 def profile_generation_path(data_dir: Path, chat_id: str) -> Path:
     """代际标记用于标识当前有效的会话。"""
-    root   = _resolved_path(data_dir / "person_profiles")
-    target = _resolved_path(_profile_dir(data_dir, chat_id) / ".generation")
+    safe_chat_id = (chat_id or "").strip() or "default"
+    root         = _resolved_path(data_dir / "person_profiles")
+    target       = _resolved_path(data_dir / "person_profiles" / safe_chat_id / ".generation")
     if not target.is_relative_to(root):
         raise ValueError("invalid profile chat_id")
     return target

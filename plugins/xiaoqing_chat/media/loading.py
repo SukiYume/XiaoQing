@@ -6,8 +6,6 @@ import asyncio
 import io
 import mimetypes
 import re
-import stat
-import threading
 import weakref
 from collections.abc import Callable
 from pathlib import Path
@@ -23,37 +21,20 @@ if TYPE_CHECKING:
 
 _MEDIA_BLOCKING_MAX_CONCURRENCY = 2
 
-
 _media_blocking_limiters: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, asyncio.Semaphore
 ] = weakref.WeakKeyDictionary()
 
 
-_media_blocking_limiters_lock = threading.Lock()
-
-
-def _media_blocking_limiter(loop: asyncio.AbstractEventLoop) -> asyncio.Semaphore:
-    with _media_blocking_limiters_lock:
-        limiter = _media_blocking_limiters.get(loop)
-        if limiter is None:
-            limiter                        = asyncio.Semaphore(_MEDIA_BLOCKING_MAX_CONCURRENCY)
-            _media_blocking_limiters[loop] = limiter
-        return limiter
-
-
 async def run_media_blocking(callback: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
     """在事件循环外执行媒体磁盘或编解码工作，并施加插件级背压。"""
 
-    loop    = asyncio.get_running_loop()
-    limiter = _media_blocking_limiter(loop)
+    loop = asyncio.get_running_loop()
+    if loop not in _media_blocking_limiters:
+        _media_blocking_limiters[loop] = asyncio.Semaphore(_MEDIA_BLOCKING_MAX_CONCURRENCY)
+    limiter = _media_blocking_limiters[loop]
     await limiter.acquire()
-    worker = asyncio.to_thread(callback, *args, **kwargs)
-    try:
-        task = loop.create_task(worker)
-    except BaseException:
-        worker.close()
-        limiter.release()
-        raise
+    task = loop.create_task(asyncio.to_thread(callback, *args, **kwargs))
 
     # 额度跟随线程的真实生命周期：等待方被取消时线程仍在解码，线程结束后才归还额度。
     def finished(done: asyncio.Task[Any]) -> None:
@@ -66,17 +47,12 @@ async def run_media_blocking(callback: Callable[..., Any], /, *args: Any, **kwar
 
 
 def read_file_bounded(path: Path, *, max_bytes: int) -> bytes:
-    """先读取文件状态，再最多读取到配置上限之外一个字节。"""
+    """最多读到配置上限之外一个字节，超限即拒绝。"""
 
-    file_stat = path.stat()
-    if not stat.S_ISREG(file_stat.st_mode):
-        raise FileNotFoundError(f"media source is not a regular file: {path}")
-    if file_stat.st_size > max_bytes:
-        raise MediaPayloadTooLarge(file_stat.st_size, max_bytes)
     with path.open("rb") as handle:
         payload = handle.read(max_bytes + 1)
     if len(payload) > max_bytes:
-        raise MediaPayloadTooLarge(len(payload), max_bytes)
+        raise MediaPayloadTooLarge(path.stat().st_size, max_bytes)
     return payload
 
 
@@ -168,11 +144,6 @@ def normalize_source_label(value: str) -> str:
     return name
 
 
-def _guess_mime_type(path: Path) -> str:
-    mime_type, _ = mimetypes.guess_type(str(path))
-    return mime_type or "image/png"
-
-
 def image_validation_limits(media: MediaConfig) -> ImageValidationLimits:
     """插件媒体预算对应的图片校验边界。"""
 
@@ -183,68 +154,35 @@ def image_validation_limits(media: MediaConfig) -> ImageValidationLimits:
     )
 
 
-def inspect_image_payload_details(
-    payload: bytes,
-    *,
-    fallback_suffix: str = ".png",
-    max_pixels: int,
-    max_frames: int,
-) -> ImagePayloadInfo:
-    try:
-        validated = validate_image_bytes(
-            payload,
-            limits=ImageValidationLimits(
-                max_bytes=len(payload), max_pixels=max_pixels, max_frames=max_frames
-            ),
-        )
-        suffix = str(validated.extension or fallback_suffix).strip().lower()
-        return ImagePayloadInfo(
-            mime_type   = _guess_mime_type(Path(f"image{suffix}")),
-            suffix      = suffix,
-            width       = validated.width,
-            height      = validated.height,
-            is_animated = validated.frames > 1,
-        )
-    except Exception as exc:
-        raise ValueError("invalid or undecodable image payload") from exc
+def inspect_image_payload_details(payload: bytes, media: MediaConfig) -> ImagePayloadInfo:
+    """完整解码并校验图片字节，返回格式、尺寸和是否动图。"""
 
-
-def _animation_sample_indexes(frame_count: int) -> list[int]:
-    total = max(1, int(frame_count))
-    if total <= 1:
-        return [0]
-    candidates         = [0, total // 2, total - 1]
-    indexes: list[int] = []
-    for idx in candidates:
-        normalized = min(max(0, int(idx)), total - 1)
-        if normalized not in indexes:
-            indexes.append(normalized)
-    return indexes
+    validated = validate_image_bytes(payload, limits=image_validation_limits(media))
+    mime_type = mimetypes.guess_type(f"image{validated.extension}")[0] or "image/png"
+    return ImagePayloadInfo(
+        mime_type   = mime_type,
+        suffix      = validated.extension,
+        width       = validated.width,
+        height      = validated.height,
+        is_animated = validated.frames > 1,
+    )
 
 
 def render_animation_contact_sheet(payload: bytes) -> tuple[bytes, int]:
-    """把已验证的动画字节转换为有界联系表。"""
+    """把已验证的动画字节取首、中、末三帧拼成联系表。"""
 
     from PIL import Image
 
     gap            = 8
     frame_max_side = 320
     with Image.open(io.BytesIO(payload)) as image:
-        frame_total       = int(getattr(image, "n_frames", 1) or 1)
-        indexes           = _animation_sample_indexes(frame_total)
+        total             = int(getattr(image, "n_frames", 1) or 1)
         frames: list[Any] = []
-        for idx in indexes:
+        for idx in sorted({0, total // 2, total - 1}):
             image.seek(idx)
             frame = image.convert("RGBA")
             frame.thumbnail((frame_max_side, frame_max_side))
             frames.append(frame.copy())
-
-    if not frames:
-        raise ValueError("animation has no usable frames")
-    if len(frames) == 1:
-        buffer = io.BytesIO()
-        frames[0].save(buffer, format="PNG")
-        return buffer.getvalue(), 1
 
     total_width  = sum(frame.width for frame in frames) + gap * (len(frames) - 1)
     total_height = max(frame.height for frame in frames)

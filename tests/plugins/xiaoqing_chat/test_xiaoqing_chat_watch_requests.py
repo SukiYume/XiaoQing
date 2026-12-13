@@ -19,10 +19,11 @@ import pytest
 
 from plugins.xiaoqing_chat import agent_bridge
 from plugins.xiaoqing_chat import main as chat_main
+from plugins.xiaoqing_chat.chat_event import event_chat_id
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext, load_runtime
 from plugins.xiaoqing_chat.life import watch_requests
 from plugins.xiaoqing_chat.message_parts import render_stored_message
-from plugins.xiaoqing_chat.reply_payload import PreparedSmalltalkTurn
+from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
 from plugins.xiaoqing_chat.reply_plan import prepare_reply_generation
 from plugins.xiaoqing_chat.runtime_state import bound_state
 from plugins.xiaoqing_chat.store_base import reset_generation
@@ -74,19 +75,29 @@ def _reply_context(tmp_path: Path, life: Life) -> SimpleNamespace:
     )
 
 
+def _turn(context: Any, event: dict, text: str, *, forced: bool) -> SmalltalkTurn:
+    return SmalltalkTurn(
+        hctx=HandlerContext(
+            chat_id  = event_chat_id(event),
+            runtime  = load_runtime(context),
+            state    = bound_state(context),
+            secrets  = {"model": "m"},
+            data_dir = context.data_dir,
+            bot_name = "小青",
+            context  = context,
+        ),
+        event        = event,
+        text         = text,
+        forced       = forced,
+        force_reason = "mentioned" if forced else "",
+        mood_text    = "",
+        started_at   = 0.0,
+    )
+
+
 async def _reply(context: Any, text: str, *, forced: bool, private: bool = False) -> None:
     event = {"user_id": 7, "sender": {"name": "阿梨"}, **({} if private else {"group_id": 1})}
-    await prepare_reply_generation(
-        text       = text,
-        event      = event,
-        context    = context,
-        runtime    = load_runtime(context),
-        state      = bound_state(context),
-        forced     = forced,
-        bot_name   = "小青",
-        secrets    = {"model": "m"},
-        state_text = "",
-    )
+    await prepare_reply_generation(_turn(context, event, text, forced=forced))
 
 
 async def test_links_go_to_life_only_when_said_to_her_and_the_asker_is_remembered(tmp_path):
@@ -231,27 +242,21 @@ async def test_a_shared_video_stays_with_her_own_life_instead_of_the_agent(mock_
         services     = {"agent.handle_turn": agent.handle_turn},
         life_context = probe,
     )
-    event    = {"post_type": "message", "group_id": 67890, "user_id": 1, "message": []}
-    hctx     = HandlerContext.from_event(event, mock_context)
-    prepared = PreparedSmalltalkTurn(
-        text         = ASK,
-        forced       = True,
-        force_reason = "mentioned",
-        mood_text    = "",
-    )
+    event = {"post_type": "message", "group_id": 67890, "user_id": 1, "message": []}
+    turn = _turn(mock_context, event, ASK, forced=True)
     chatted: list[Any] = []
 
     async def chat(deciding):
         chatted.append(deciding)
         return []
 
-    await agent_bridge.answer_with_agent_or_chat(prepared, event, mock_context, hctx, chat)
+    await agent_bridge.answer_with_agent_or_chat(turn, chat)
     assert chatted == [None]
     agent.handle_turn.assert_not_awaited()
     # 网上生活不在（探针失败）时照常交给 agent 判断。
     probe.turn_context = AsyncMock(side_effect=RuntimeError("boom"))
     agent.handle_turn.return_value = None
-    await agent_bridge.answer_with_agent_or_chat(prepared, event, mock_context, hctx, chat)
+    await agent_bridge.answer_with_agent_or_chat(turn, chat)
     agent.handle_turn.assert_awaited()
 
 

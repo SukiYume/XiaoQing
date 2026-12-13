@@ -67,9 +67,8 @@ def explicit_output_allocation(text: str) -> dict[str, str]:
     }
 
 
-def output_allocation_instruction(text: str) -> str:
-    """将已识别量词转成有限词汇的交付约束，原文正文继续作为数据。"""
-    allocation = explicit_output_allocation(text)
+def output_allocation_instruction(allocation: dict[str, str]) -> str:
+    """将 ``explicit_output_allocation`` 识别出的量词转成有限词汇的交付约束，原文正文继续作为数据。"""
     if not allocation:
         return ""
     quantity = allocation["条目数量原文"]

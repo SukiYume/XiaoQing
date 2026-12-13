@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 from dataclasses import replace
-from typing import Any, cast
+from typing import Any
 
 from core.sdk.message import iter_message_segments
 from core.shared.log import LogEvent
@@ -251,14 +251,13 @@ def _compose_effective_user_text(
 ) -> str:
     """文本与渲染标记按原始消息顺序逐行排列。"""
 
-    blocks: list[str] = []
-    for item in _ordered_text_and_media(
+    ordered = _ordered_text_and_media(
         clean_text=clean_text, event=event, rendered_items=rendered_items
-    ):
-        block = item if isinstance(item, str) else build_context_marker(item).strip()
-        if block:
-            blocks.append(block)
-    return "\n".join(blocks).strip() or clean_text.strip()
+    )
+    blocks = [
+        item if isinstance(item, str) else build_context_marker(item).strip() for item in ordered
+    ]
+    return "\n".join(block for block in blocks if block).strip() or clean_text.strip()
 
 
 def rendered_media_to_message_part(rendered: RenderedMedia) -> dict[str, Any]:
@@ -293,8 +292,8 @@ def _compose_effective_user_parts(
         )
     ]
     if ordered_parts:
-        return cast(tuple[dict[str, Any], ...], normalize_message_parts(ordered_parts))
-    return cast(tuple[dict[str, Any], ...], build_text_message_parts(clean_text.strip()))
+        return normalize_message_parts(ordered_parts)
+    return build_text_message_parts(clean_text.strip())
 
 
 def _render_face_with_observation(segment: dict[str, Any], *, context) -> RenderedMedia:
@@ -373,9 +372,9 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
     ``max_media_per_message``。
     """
 
-    cached_items = event.get("_xc_rendered_media_items")
-    if isinstance(cached_items, list):
-        return [item for item in cached_items if isinstance(item, RenderedMedia)]
+    if "_xc_rendered_media_items" in event:
+        cached_items: list[RenderedMedia] = event["_xc_rendered_media_items"]
+        return cached_items
     cfg = runtime.cfg.media
     if not cfg.enable_inbound_media_context:
         return []
@@ -403,16 +402,7 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
             )
             continue
         try:
-            resolved = await resolve_segment_media(
-                segment,
-                context           = context,
-                max_bytes         = cfg.max_analyze_bytes,
-                max_pixels        = cfg.max_image_pixels,
-                max_frames        = cfg.max_animation_frames,
-                disk_quota_bytes  = cfg.inbox_disk_quota_bytes,
-                cache_ttl_seconds = cfg.inbox_ttl_seconds,
-                event             = event,
-            )
+            resolved = await resolve_segment_media(segment, context=context, media=cfg, event=event)
         except Exception as exc:
             rendered_items.append(_render_unresolvable_segment(segment, exc, log_fields))
             continue

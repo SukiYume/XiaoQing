@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from core.sdk.public_errors import log_public_error
@@ -22,114 +22,51 @@ log = logging.getLogger(__name__)
 _SINGLEFLIGHT_BG_TASK_KINDS = frozenset({"daily_life", "expression_learn", "media_refine"})
 
 
-def _singleflight_key(name: str) -> str | None:
-    return name if name.partition(":")[0] in _SINGLEFLIGHT_BG_TASK_KINDS else None
+def spawn_bg_task(context: Any, coro: Any, *, name: str) -> asyncio.Task[Any] | None:
+    """登记并启动一个后台任务；不再接受、满额或同类单飞任务还在跑时丢掉协程，返回 ``None``。"""
 
-
-def _close_awaitable(awaitable: Any) -> None:
-    close = getattr(awaitable, "close", None)
-    if callable(close):
-        close()
-
-
-def create_task_safely(coro: Any) -> asyncio.Task[Any] | None:
-    """创建任务；事件循环已关闭时关闭调用方预先构造的协程。"""
-
-    try:
-        return asyncio.create_task(coro)
-    except RuntimeError:
-        _close_awaitable(coro)
-        return None
-    except BaseException:
-        _close_awaitable(coro)
-        raise
-
-
-def _cancel_pending_task(task: asyncio.Task[Any] | None, *, kind: str) -> None:
-    """尽力取消旧防抖任务；异常只记录类型，不能阻止新任务接管。"""
-
-    if task is None or task.done():
-        return
-    try:
-        task.cancel()
-    except Exception as exc:
-        log.warning(LogEvent("task.cancel_failed", kind=kind, error=exc))
-
-
-def _track_bg_task(
-    context: Any, task: asyncio.Task[None], *, name: str, singleflight_key: str | None = None
-) -> None:
     state = _state()
-    tracked = state.add_bg_task(task, key=singleflight_key)
+    kind  = name.partition(":")[0]
+    key   = name if kind in _SINGLEFLIGHT_BG_TASK_KINDS else None
+    if not state.can_add_bg_task(key=key):
+        coro.close()
+        log.debug(LogEvent("task.dropped", kind=kind))
+        return None
+    task = asyncio.create_task(coro)
+    state.add_bg_task(task, key=key)
 
-    def _done(t: asyncio.Task[None]) -> None:
-        state.remove_bg_task(t)
-        try:
-            t.result()
-        except asyncio.CancelledError:
-            return
-        except Exception as exc:
+    def _done(done: asyncio.Task[Any]) -> None:
+        state.remove_bg_task(done)
+        if not done.cancelled() and (exc := done.exception()) is not None:
             log_public_error(context, exc, component=f"xiaoqing_chat.bg_task.{name}")
 
     task.add_done_callback(_done)
-    if not tracked:
-        task.cancel()
-
-
-def spawn_bg_task(context: Any, coro, *, name: str) -> None:
-    state            = _state()
-    singleflight_key = _singleflight_key(name)
-    if not state.can_add_bg_task(key=singleflight_key):
-        _close_awaitable(coro)
-        log.debug(LogEvent("task.dropped", kind=name.partition(":")[0]))
-        return
-    task = create_task_safely(coro)
-    if task is None:
-        return
-    _track_bg_task(context, task, name=name, singleflight_key=singleflight_key)
-
-
-_media_registry_flush_tasks: dict[str, asyncio.Task[Any]] = {}
-_proactive_flush_tasks     : dict[str, asyncio.Task[Any]] = {}
-# 媒体注册表和节奏记录都不分会话，各自的登记表里只有这一个键。
-_MEDIA_REGISTRY_KEY  = "media_registry"
-_PROACTIVE_STATE_KEY = "proactive_state"
+    return task
 
 
 def _schedule_debounced(
-    context: Any,
-    runtime: ChatRuntime,
-    *,
-    registry: MutableMapping[str, asyncio.Task[Any]],
-    key: str,
-    kind: str,
-    name: str,
-    work: Callable[[], Awaitable[None]],
+    context: Any, runtime: ChatRuntime, *, name: str, work: Callable[[], Awaitable[None]]
 ) -> None:
-    """防抖执行一件落盘的事：同一个 ``key`` 上还没跑完的旧任务先取消，等过防抖时间再执行。
+    """防抖执行一件落盘的事：同名还没跑完的旧任务先取消，等过防抖时间再执行。
 
-    任务登记在 ``registry[key]``，结束后自己摘掉；``kind`` 用在取消旧任务的日志里。
+    任务登记在 ``debounce_tasks[name]``，结束后自己摘掉。
     """
 
-    delay = runtime.cfg.io_persist_debounce_seconds
-    _cancel_pending_task(registry.get(key), kind=kind)
+    delay    = runtime.cfg.io_persist_debounce_seconds
+    registry = _state().debounce_tasks
+    if (previous := registry.get(name)) is not None:
+        previous.cancel()
 
     async def _run() -> None:
         if delay:
             await asyncio.sleep(delay)
         await work()
 
-    task = create_task_safely(_run())
+    task = spawn_bg_task(context, _run(), name=name)
     if task is None:
         return
-    registry[key] = task
-
-    def _cleanup_done(done: asyncio.Task[Any]) -> None:
-        if registry.get(key) is done:
-            registry.pop(key, None)
-
-    task.add_done_callback(_cleanup_done)
-    _track_bg_task(context, task, name=name)
+    registry[name] = task
+    task.add_done_callback(lambda done: registry.pop(name) if registry.get(name) is done else None)
 
 
 def schedule_memory_persist(context: Any, runtime: ChatRuntime, *, chat_id: str) -> None:
@@ -139,26 +76,15 @@ def schedule_memory_persist(context: Any, runtime: ChatRuntime, *, chat_id: str)
         await asyncio.to_thread(_state().memory_store.persist, chat_id)
         await push_pending(context, _state(), chat_id, bot_name=configured_bot_name(context))
 
-    _schedule_debounced(
-        context,
-        runtime,
-        registry = _state().persist_tasks,
-        key      = chat_id,
-        kind     = "memory_persist",
-        name     = f"persist:{chat_id}",
-        work     = work,
-    )
+    _schedule_debounced(context, runtime, name=f"persist:{chat_id}", work=work)
 
 
 def schedule_media_registry_flush(context: Any, runtime: ChatRuntime) -> None:
     _schedule_debounced(
         context,
         runtime,
-        registry = _media_registry_flush_tasks,
-        key      = _MEDIA_REGISTRY_KEY,
-        kind     = "media_registry_flush",
-        name     = "media_registry_flush",
-        work     = lambda: asyncio.to_thread(_state().media_store.flush),
+        name = "media_registry_flush",
+        work = lambda: asyncio.to_thread(_state().media_store.flush),
     )
 
 
@@ -168,9 +94,6 @@ def schedule_proactive_state_flush(context: Any, runtime: ChatRuntime) -> None:
     _schedule_debounced(
         context,
         runtime,
-        registry = _proactive_flush_tasks,
-        key      = _PROACTIVE_STATE_KEY,
-        kind     = "proactive_state_flush",
-        name     = "proactive_state_flush",
-        work     = lambda: asyncio.to_thread(_state().proactive_state.flush),
+        name = "proactive_state_flush",
+        work = lambda: asyncio.to_thread(_state().proactive_state.flush),
     )

@@ -21,10 +21,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from weakref import WeakValueDictionary
 
 from core.sdk.address import is_group_scope, is_private_scope
-from core.shared.atomic_store import AtomicJsonStore
+from core.sdk.plugin_base import load_json, write_json
 from core.shared.log import LogEvent
 
 from ..chat_runtime import optional_capability
@@ -53,78 +52,45 @@ def capability(context: Any) -> Any:
 # ───────────────────────────── 推送队列 ─────────────────────────────
 
 
-def _queued_ops(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """推送队列里一个会话条目下等着推的笔记操作。"""
-
-    ops = entry.get("ops")
-    return [op for op in ops if isinstance(op, dict)] if isinstance(ops, list) else []
-
-
 class Outbox:
-    """每个会话推送过的消息键和等着推的笔记操作（都按重置代际）。
-
-    改动先进内存再整份写回；写不成时记一条警告、留着待落盘，下一次推送（``flush``）再写，等着推的操作
-    这期间照样跟着每次推送走。重置（``forget``）写不成时抛出。
-    """
+    """每个会话推送过的消息键和等着推的笔记操作（都按重置代际）；每次改动整份写回，写不成时抛出。"""
 
     def __init__(self, data_dir: Path) -> None:
         self._root                        = data_dir
-        self._store                       = AtomicJsonStore(data_dir / _OUTBOX_FILE)
+        self._path                        = data_dir / _OUTBOX_FILE
         self._lock                        = threading.Lock()
         self._data: dict[str, Any] | None = None
-        # 内存里有上次没写成的改动
-        self._unsaved = False
 
     def _load(self) -> dict[str, Any]:
         if self._data is None:
-            self._data = self._store.read_shared({"chats": {}})
+            self._data = load_json(self._path, {"chats": {}})
         return self._data
-
-    def _write(self) -> None:
-        """整份写回（持锁调用）；写不成时留着待落盘。"""
-
-        try:
-            self._store.write(self._load())
-        except OSError as exc:
-            log.warning(LogEvent("memory.outbox_write_failed", error=exc))
-            self._unsaved = True
-        else:
-            self._unsaved = False
-
-    def flush(self, *, required: bool = False) -> None:
-        """上次没写成的改动再写一次。"""
-
-        with self._lock:
-            if self._unsaved:
-                self._write()
-                if self._unsaved and required:
-                    raise OSError("pending memory updates are not durable")
 
     def pending_scopes(self) -> set[str]:
         with self._lock:
             return {
                 scope
                 for scope, entry in self._load()["chats"].items()
-                if _queued_ops(entry) or entry.get("events")
+                if entry["ops"] or entry.get("events")
             }
 
     def _entry(self, chat_id: str, generation: str) -> dict[str, Any]:
         """这个会话这一代的条目（持锁调用）；代际不同或没有时是空的新条目。"""
 
-        entry = self._load()["chats"].get(chat_id)
-        if not isinstance(entry, dict) or entry.get("generation") != generation:
+        entry: dict[str, Any] | None = self._load()["chats"].get(chat_id)
+        if entry is None or entry["generation"] != generation:
             return {"generation": generation, "pushed": [], "ops": []}
         return entry
 
     def pushed(self, chat_id: str, generation: str) -> set[str]:
         with self._lock:
-            return {str(key) for key in self._entry(chat_id, generation).get("pushed") or ()}
+            return set(self._entry(chat_id, generation)["pushed"])
 
     def queued(self, chat_id: str, generation: str) -> list[dict[str, Any]]:
         """等着推的笔记操作，按记下的先后。"""
 
         with self._lock:
-            return _queued_ops(self._entry(chat_id, generation))
+            return list(self._entry(chat_id, generation)["ops"])
 
     def overflow(self, chat_id: str, generation: str) -> list[dict[str, Any]]:
         """合并后超出近期窗口、等待写入长期记忆的旧消息。"""
@@ -140,10 +106,10 @@ class Outbox:
             entry = self._entry(chat_id, generation)
             self._load()["chats"][chat_id] = {
                 **entry,
-                "ops": [*_queued_ops(entry), *ops],
+                "ops": [*entry["ops"], *ops],
                 "at" : time.time(),
             }
-            self._write()
+            write_json(self._path, self._load())
 
     def mark(self, chat_id: str, generation: str, keys: Iterable[str], sent_ops: int) -> None:
         """推成了：记下这些消息键，等着推的操作里前 ``sent_ops`` 条（这次一起推出去的）去掉。"""
@@ -151,47 +117,36 @@ class Outbox:
         with self._lock:
             if get_profile_generation(self._root, chat_id) != generation:
                 return
-            entry = self._entry(chat_id, generation)
+            entry     = self._entry(chat_id, generation)
             sent_keys = list(keys)
-            merged = list(dict.fromkeys([*entry.get("pushed", []), *sent_keys]))[-_MAX_PUSHED_KEYS:]
+            merged    = list(dict.fromkeys([*entry["pushed"], *sent_keys]))[-_MAX_PUSHED_KEYS:]
             self._load()["chats"][chat_id] = {
                 "generation": generation,
                 "pushed": merged,
                 "events": [row for row in entry.get("events", []) if row["key"] not in sent_keys],
-                "ops": _queued_ops(entry)[sent_ops:],
+                "ops": entry["ops"][sent_ops:],
                 "at": time.time(),
             }
-            self._write()
+            write_json(self._path, self._load())
 
     def forget(self, chat_id: str) -> None:
-        """清除该会话的推送进度和待写操作，同时更新备份。"""
+        """清除该会话的推送进度和待写操作。"""
 
         with self._lock:
-            data = self._load()
-            data["chats"].pop(chat_id, None)
-            self._store.write_with_backup(data)
+            self._load()["chats"].pop(chat_id, None)
+            write_json(self._path, self._load())
 
 
-_outboxes: dict[str, Outbox]                        = {}
-_outbox_guard                                       = threading.Lock()
-_push_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_outboxes  : dict[str, Outbox]       = {}
+_push_locks: dict[str, asyncio.Lock] = {}
 
 
 def outbox_for(data_dir: Path) -> Outbox:
-    key = str(Path(data_dir).resolve())
-    with _outbox_guard:
-        box = _outboxes.get(key)
-        if box is None:
-            box = _outboxes[key] = Outbox(Path(data_dir))
-        return box
+    return _outboxes.setdefault(str(Path(data_dir).resolve()), Outbox(Path(data_dir)))
 
 
 def _push_lock(chat_id: str) -> asyncio.Lock:
-    lock = _push_locks.get(chat_id)
-    if lock is None:
-        lock                 = asyncio.Lock()
-        _push_locks[chat_id] = lock
-    return lock
+    return _push_locks.setdefault(chat_id, asyncio.Lock())
 
 
 def event_key(message: StoredMessage) -> str:
@@ -250,20 +205,18 @@ async def _call(
 
 async def push_pending(
     context: Any, state: Any, chat_id: str, *, bot_name: str, ops: Sequence[dict[str, Any]] = ()
-) -> dict[str, Any] | None:
+) -> int:
     """把这个会话还没推送的消息、队列里等着推的笔记操作和要一起提交的 ``ops`` 交给记忆插件。
 
     事件在前、操作在后，操作引用的消息一定已经写入。``ops`` 只推这一次，推不成就丢掉；队列里的操作
-    （``push_lasting``）推成才从队列去掉。推送队列上次没写成的
-    改动先再写一次，这次推不成也已经落了盘。
+    （``push_lasting``）推成才从队列去掉。返回这次交出去的事件和操作条数，没有要推的或服务不可用时是 0。
     """
 
     data_dir = Path(context.data_dir)
     box      = outbox_for(data_dir)
     async with _push_lock(chat_id):
-        await asyncio.to_thread(box.flush)
         if capability(context) is None:
-            return None
+            return 0
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
         history    = await state.memory_store.get_async(chat_id)
         pushed     = box.pushed(chat_id, generation)
@@ -277,13 +230,9 @@ async def push_pending(
             if event is not None:
                 keys.append(key)
                 events.append(event)
-        queued = box.queued(chat_id, generation)
-        if not events and not queued and not ops:
-            return None
-        remaining             = [*queued, *ops]
-        saved_ids : list[Any] = []
-        saved_seqs: list[Any] = []
-        rejected  : list[Any] = []
+        queued    = box.queued(chat_id, generation)
+        remaining = [*queued, *ops]
+        handed    = 0
         while remaining or events:
             batch, messages = remaining[:40], events[:400]
             result = await _call(
@@ -293,25 +242,14 @@ async def push_pending(
                 RECORD_TIMEOUT,
             )
             if result is None:
-                return None
-            ids, seqs = result.get("ids", []), result.get("seqs", [])
-            if (
-                not isinstance(ids, list)
-                or not isinstance(seqs, list)
-                or len(ids) > len(batch)
-                or len(seqs) > len(messages)
-            ):
-                return None
-            sent = min(len(queued), len(ids))
-            if sent or seqs:
-                await asyncio.to_thread(box.mark, chat_id, generation, keys[: len(seqs)], sent)
-            saved_ids.extend(ids)
-            saved_seqs.extend(seqs)
-            rejected.extend(result.get("rejected", []))
-            if len(ids) < len(batch) or len(seqs) < len(messages):
-                return None
-            del queued[:sent], remaining[: len(ids)], events[: len(seqs)], keys[: len(seqs)]
-        return {"ids": saved_ids, "seqs": saved_seqs, "rejected": rejected}
+                return handed
+            handed += len(batch) + len(messages)
+            sent = min(len(queued), len(batch))
+            if sent or messages:
+                await asyncio.to_thread(box.mark, chat_id, generation, keys[: len(messages)], sent)
+            del queued[:sent], remaining[: len(batch)]
+            del events[: len(messages)], keys[: len(messages)]
+        return handed
 
 
 async def push_lasting(
@@ -320,34 +258,29 @@ async def push_lasting(
     """要一定落进记忆的笔记操作：先记进推送队列，再推一次；这次没推成的，之后每次推送（聊天记录落盘后、
     定时同步时）都带上，直到推成。只给重复提交也是同一个结果的操作用（比如把到期的事记为已问）。
 
-    队列按重置代际记，会话重置后旧会话的操作不再推。记进队列时写盘没成的留在内存里照样推，之后的推送
-    先把它写下去（``Outbox.flush``）。
+    队列按重置代际记，会话重置后旧会话的操作不再推。
     """
 
     data_dir = Path(context.data_dir)
     async with _push_lock(chat_id):
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
         await asyncio.to_thread(outbox_for(data_dir).queue, chat_id, generation, ops)
-    if await push_pending(context, state, chat_id, bot_name=bot_name) is None:
-        await asyncio.to_thread(outbox_for(data_dir).flush, required=True)
+    await push_pending(context, state, chat_id, bot_name=bot_name)
 
 
 async def sync_all(context: Any, state: Any, *, bot_name: str) -> int:
-    """同步有聊天历史或待办笔记的会话，服务离线时先保存待办。"""
+    """同步有聊天历史或待办笔记的会话，返回推了东西的会话数。"""
 
     data_dir = Path(context.data_dir)
-    box      = outbox_for(data_dir)
-    await asyncio.to_thread(box.flush)
     if capability(context) is None:
         return 0
-    scopes = await asyncio.to_thread(box.pending_scopes)
+    scopes = await asyncio.to_thread(outbox_for(data_dir).pending_scopes)
     scopes.update(path.stem for path in data_dir.glob("[gu]*.json"))
-    scopes.update(path.name.removesuffix(".json.bak") for path in data_dir.glob("[gu]*.json.bak"))
     pushed = 0
     for chat_id in sorted(scopes):
         if not (is_group_scope(chat_id) or is_private_scope(chat_id)):
             continue
-        if await push_pending(context, state, chat_id, bot_name=bot_name) is not None:
+        if await push_pending(context, state, chat_id, bot_name=bot_name):
             pushed += 1
     return pushed
 
@@ -362,48 +295,27 @@ async def forget_pushed(data_dir: Path, chat_id: str) -> None:
 # ───────────────────────────── 取用 ─────────────────────────────
 
 
-def _self_entry(raw: Mapping[str, Any]) -> SelfEntry | None:
-    try:
-        return SelfEntry(
-            entry_id    = str(raw.get("id") or ""),
-            ts          = float(raw.get("ts") or 0.0),
-            chat_id     = str(raw.get("chat_id") or ""),
-            kind        = str(raw.get("kind") or ""),
-            text        = str(raw.get("text") or ""),
-            expires_at  = float(raw.get("expires_at") or 0.0),
-            status      = str(raw.get("status") or "active"),
-            source      = str(raw.get("source") or "chat"),
-            counterpart = str(raw.get("counterpart") or ""),
-            shared      = bool(raw.get("shared")),
-        )
-    except (TypeError, ValueError):
-        return None
-
-
-def _entries(value: Any) -> tuple[SelfEntry, ...]:
-    if not isinstance(value, list):
-        return ()
-    return tuple(
-        entry for item in value if isinstance(item, Mapping) and (entry := _self_entry(item))
+def _self_entry(raw: Mapping[str, Any]) -> SelfEntry:
+    return SelfEntry(
+        entry_id    = raw["id"],
+        ts          = raw["ts"],
+        kind        = raw["kind"],
+        text        = raw["text"],
+        status      = raw["status"],
+        counterpart = raw["counterpart"],
     )
 
 
-def open_loop(raw: Mapping[str, Any]) -> OpenLoop | None:
-    try:
-        return OpenLoop(
-            loop_id    = str(raw.get("id") or ""),
-            user_id    = raw.get("user_id") or 0,
-            user_name  = str(raw.get("user_name") or ""),
-            title      = str(raw.get("title") or ""),
-            due_at     = float(raw.get("due_at") or 0.0),
-            created_at = float(raw.get("created_at") or 0.0),
-            status     = str(raw.get("status") or "open"),
-            asked_at   = float(raw.get("asked_at") or 0.0),
-            surfaced   = int(raw.get("surfaced") or 0),
-            promise    = raw.get("promise") is True,
-        )
-    except (TypeError, ValueError):
-        return None
+def open_loop(raw: Mapping[str, Any]) -> OpenLoop:
+    return OpenLoop(
+        loop_id  = raw["id"],
+        user_id  = raw["user_id"] or 0,
+        title    = raw["title"],
+        due_at   = raw["due_at"],
+        status   = raw["status"],
+        surfaced = raw["surfaced"],
+        promise  = raw["promise"],
+    )
 
 
 @dataclass(frozen=True)
@@ -432,7 +344,7 @@ class Recalled:
     available  : bool                       = False
 
     def block(self, name: str) -> str:
-        return str(self.blocks.get(name) or "").strip()
+        return self.blocks.get(name, "").strip()
 
     def self_page(self, shown: Iterable[str] = ()) -> str:
         """她的自我页；``shown`` 是网上生活这一轮已经交出细节的条目键。
@@ -454,66 +366,29 @@ EMPTY_RECALL = Recalled()
 
 
 def parse_recall(result: Mapping[str, Any] | None) -> Recalled:
-    if not isinstance(result, Mapping):
+    if result is None:
         return EMPTY_RECALL
-    blocks_raw = result.get("blocks")
-    blocks     = (
-        {str(name): str(value or "") for name, value in blocks_raw.items()}
-        if isinstance(blocks_raw, Mapping)
-        else {}
-    )
-    due_raw                          = result.get("due")
-    due: tuple[OpenLoop, str] | None = None
-    if isinstance(due_raw, Mapping) and due_raw.get("mode") in ("ask", "review"):
-        loop = open_loop(due_raw)
-        if loop is not None and loop.loop_id:
-            due = (loop, str(due_raw.get("mode")))
+    due = result.get("due")
     return Recalled(
-        blocks       = blocks,
-        self_entries = _entries(result.get("self_entries")),
-        stories      = _entries(result.get("stories")),
-        self_history = _entries(result.get("self_history")),
-        due          = due,
-        topics       = _topics(result.get("topics")),
-        self_header  = str(result.get("self_header") or ""),
-        self_lines   = _self_lines(result.get("self_lines")),
-        available    = True,
-    )
-
-
-def _self_lines(value: Any) -> tuple[SelfLine, ...]:
-    rows = []
-    for row in value if isinstance(value, list) else ():
-        if not isinstance(row, Mapping) or not isinstance(row.get("text"), str):
-            continue
-        keys = row.get("life_keys")
-        rows.append(
-            SelfLine(
-                text      = row["text"],
-                life_keys = frozenset(str(key) for key in keys if isinstance(key, str))
-                if isinstance(keys, list)
-                else frozenset(),
-                life_only=row.get("life_only") is True,
-            )
-        )
-    return tuple(rows)
-
-
-def _topics(value: Any) -> tuple[dict[str, Any], ...]:
-    rows = []
-    for row in value if isinstance(value, list) else ():
-        if not isinstance(row, Mapping) or not isinstance(row.get("topic"), str):
-            continue
-        words = row.get("keywords")
-        rows.append(
+        blocks       = result["blocks"],
+        self_entries = tuple(map(_self_entry, result.get("self_entries", ()))),
+        stories      = tuple(map(_self_entry, result.get("stories", ()))),
+        self_history = tuple(map(_self_entry, result.get("self_history", ()))),
+        due          = (open_loop(due), due["mode"]) if due else None,
+        topics       = tuple(
             {
                 "topic"   : row["topic"][:12],
-                "keywords": [w[:8] for w in words if isinstance(w, str)][:3]
-                if isinstance(words, list)
-                else [],
+                "keywords": [word[:8] for word in row["keywords"]][:3],
             }
-        )
-    return tuple(rows)
+            for row in result.get("topics", ())
+        ),
+        self_header = result.get("self_header", ""),
+        self_lines  = tuple(
+            SelfLine(row["text"], frozenset(row["life_keys"]), row["life_only"])
+            for row in result.get("self_lines", ())
+        ),
+        available=True,
+    )
 
 
 def _recent_texts(history: Sequence[StoredMessage]) -> tuple[list[str], list[str]]:
@@ -557,8 +432,7 @@ async def recall(
 
 async def search(context: Any, chat_id: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
     result = await _call(context, "search", {**payload, "scope": chat_id}, SEARCH_TIMEOUT)
-    items  = result.get("items") if isinstance(result, dict) else None
-    return [item for item in items or () if isinstance(item, dict)]
+    return result["items"] if result else []
 
 
 async def self_records(context: Any, chat_id: str) -> tuple[list[SelfEntry], list[OpenLoop]]:
@@ -572,10 +446,6 @@ async def self_records(context: Any, chat_id: str) -> tuple[list[SelfEntry], lis
             "limit": 50,
         },
     )
-    entries = [
-        entry
-        for item in items
-        if (entry := _self_entry(item.get("entry") or {})) and entry.entry_id
-    ]
-    loops = [loop for item in items if (loop := open_loop(item.get("loop") or {})) and loop.loop_id]
+    entries = [_self_entry(item["entry"]) for item in items if "entry" in item]
+    loops   = [open_loop(item["loop"]) for item in items if "loop" in item]
     return entries, loops

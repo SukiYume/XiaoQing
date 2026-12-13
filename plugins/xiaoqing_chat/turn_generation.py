@@ -12,7 +12,6 @@ from core.shared.log import LogEvent
 
 from .chat_event import event_chat_id, event_route, event_sender_name
 from .chat_runtime import chat_lock
-from .constants import DEFAULT_FALLBACK_IDLE_REPLIES
 from .life.schedule import local_datetime
 from .message_parts import build_message_parts, build_text_message_parts, normalize_message_parts
 from .reply_generator import generate_reply_draft
@@ -20,59 +19,37 @@ from .reply_media import (
     event_media_items_for_memory,
     sync_message_parts_to_registry,
 )
-from .reply_payload import GeneratedSmalltalkTurn
 from .runtime_state import allocate_local_id
 from .store_base import get_profile_generation
 from .task_scheduler import schedule_memory_persist, schedule_proactive_state_flush
 
 if TYPE_CHECKING:
-    from .chat_runtime import HandlerContext
-    from .reply_payload import PreparedSmalltalkTurn
-    from .runtime_state import ChatRuntime
+    from .reply_payload import SmalltalkTurn
 
 log = logging.getLogger(__name__)
 
 
 def accumulate_timing(timings: dict[str, Any], key: str, seconds: float) -> None:
     """把一段耗时累加到本轮耗时记录。"""
-    timings[key] = round(float(timings.get(key, 0.0)) + seconds, 3)
+    timings[key] = round(timings.get(key, 0.0) + seconds, 3)
 
 
-def _fallback_idle_reply(runtime: ChatRuntime) -> str:
-    candidates = [item.strip() for item in runtime.cfg.fallback_idle_replies if item.strip()]
-    return random.choice(candidates or DEFAULT_FALLBACK_IDLE_REPLIES)
+async def generate_smalltalk_turn(turn: SmalltalkTurn) -> tuple[dict[str, Any], ...]:
+    """参与决定已在入站时完成。锁内登记用户消息，锁外生成这一轮回复；没有可发的回复时返回空。"""
 
-
-async def generate_smalltalk_turn(
-    prepared: PreparedSmalltalkTurn, event: dict[str, Any], context: Any, hctx: HandlerContext
-) -> GeneratedSmalltalkTurn:
-    """参与决定已在入站时完成。锁内登记用户消息，锁外生成这一轮回复。"""
-    runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
-    generated = GeneratedSmalltalkTurn()
-    async with chat_lock(chat_id):
-        generated.session_generation    = get_profile_generation(context.data_dir, chat_id)
-        event["_xc_session_generation"] = generated.session_generation
-        generated.local_id              = await ensure_user_message_recorded(
-            prepared.text, event, context, runtime, state=state
+    hctx = turn.hctx
+    async with chat_lock(hctx.chat_id):
+        turn.session_generation              = get_profile_generation(hctx.data_dir, hctx.chat_id)
+        turn.event["_xc_session_generation"] = turn.session_generation
+        turn.local_id                        = await ensure_user_message_recorded(
+            turn.text, turn.event, hctx.context, hctx.runtime, state=hctx.state
         )
-    draft = await generate_reply_draft(
-        text       = prepared.text,
-        event      = event,
-        context    = context,
-        runtime    = runtime,
-        state      = state,
-        forced     = prepared.forced,
-        bot_name   = hctx.bot_name,
-        secrets    = hctx.secrets,
-        state_text = prepared.mood_text,
-        timings    = generated.timings,
-    )
+    draft = await generate_reply_draft(turn)
     if draft is not None:
-        generated.reply, generated.reply_parts = draft.text, draft.parts
-    elif prepared.forced:
-        generated.reply       = _fallback_idle_reply(runtime)
-        generated.reply_parts = build_text_message_parts(generated.reply)
-    return generated
+        return draft.parts
+    if turn.forced:
+        return build_text_message_parts(random.choice(hctx.runtime.cfg.fallback_idle_replies))
+    return ()
 
 
 def _event_message_timestamp(event: dict[str, Any]) -> float | None:
@@ -93,10 +70,7 @@ def _event_message_timestamp(event: dict[str, Any]) -> float | None:
 async def ensure_user_message_recorded(
     text: str, event: dict[str, Any], context, runtime, *, state, source_plugin: str = ""
 ) -> str:
-    chat_id = event_chat_id(event)
-
-    state.set_last_observe_ts(chat_id, time.time())
-
+    chat_id                = event_chat_id(event)
     route                  = event_route(event)
     msg_id                 = event.get("message_id")
     history                = await state.memory_store.get_async(chat_id)

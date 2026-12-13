@@ -25,8 +25,8 @@ from typing import Any
 
 from core.sdk.delivery import ScheduledDelivery
 from core.sdk.message import sender_display_name
-from core.sdk.plugin_base import segments
-from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.sdk.plugin_base import load_json, segments, write_json
+from core.shared.atomic_store import keyed_path_lock
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
 
@@ -59,7 +59,6 @@ _VIDEO_URL_RE = re.compile(
 _SHORT_URL_RE = re.compile(r"https?://b23\.tv/([0-9A-Za-z]{4,16})")
 _BARE_BV_RE   = re.compile(r"(?<![0-9A-Za-z])(BV[0-9A-Za-z]{10})(?![0-9A-Za-z])")
 _PAGE_RE      = re.compile(r"[?&]p=(\d{1,4})")
-_revision     = 0
 _LOCK         = asyncio.Lock()  # 这份小文件读改写一次一个
 
 _INSTRUCTION = """这不是有人在跟你说话，是你自己回来找{who}。{who}之前发了个视频让你看，你答应了。
@@ -125,31 +124,20 @@ def video_links(text: str, event: dict[str, Any]) -> list[str]:
 # ───────────────────────────── 谁请她看的 ─────────────────────────────
 
 
-def _store(data_dir: Path) -> AtomicJsonStore:
-    return AtomicJsonStore(Path(data_dir) / "life" / _FILE)
+def _path(data_dir: Path) -> Path:
+    return Path(data_dir) / "life" / _FILE
 
 
 def _read(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
     """请求编号 -> 请她看的人（会话、用户标识、群号、称呼、时间）；过了三天的不算。"""
 
-    value: dict[str, Any] = _store(data_dir).read_shared({})
-    cutoff                = time.time() - KEEP_SECONDS
+    table: dict[str, list[dict[str, Any]]] = load_json(_path(data_dir), {})
+    cutoff                                 = time.time() - KEEP_SECONDS
     return {
         request_id: fresh
-        for request_id, people in value.items()
-        if isinstance(people, list)
-        and (
-            fresh := [p for p in people if isinstance(p, dict) and float(p.get("at", 0)) >= cutoff]
-        )
+        for request_id, people in table.items()
+        if (fresh := [p for p in people if p["at"] >= cutoff])
     }
-
-
-def _write(data_dir: Path, table: dict[str, list[dict[str, Any]]]) -> None:
-    global _revision
-    try:
-        _store(data_dir).write_with_backup(table)
-    finally:
-        _revision += 1
 
 
 def _write_for_turn(
@@ -158,7 +146,7 @@ def _write_for_turn(
     # 等待请求表的锁时，会话可能已经重置；同一把代次锁覆盖最后一次核对和写入。
     with keyed_path_lock(profile_generation_path(data_dir, chat_id)):
         if session_is_current(data_dir, chat_id, expected):
-            _write(data_dir, table)
+            write_json(_path(data_dir), table)
 
 
 async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None:
@@ -195,11 +183,7 @@ async def pending_ids(context: Any, chat_id: str) -> list[str]:
 async def waiting_for(context: Any, request_id: str, chat_id: str, recipient: str = "") -> bool:
     """这个会话此刻还在等请求 ``request_id`` 的回话：请过，没被重置删掉，也没当场答过。"""
 
-    while True:
-        revision = _revision
-        table    = await asyncio.to_thread(_read, context.data_dir)
-        if revision == _revision:
-            break
+    table = await asyncio.to_thread(_read, context.data_dir)
     return any(
         p["chat_id"] == chat_id and (not recipient or p["recipient"] == recipient)
         for p in table.get(request_id, [])
@@ -226,7 +210,7 @@ async def forget(
             else:
                 table.pop(request_id, None)
                 done.append(request_id)
-        await to_thread_owned(_write, context.data_dir, table)
+        await to_thread_owned(write_json, _path(context.data_dir), table)
     return done
 
 
@@ -236,11 +220,11 @@ async def forget_chat(data_dir: Path, chat_id: str) -> None:
     async with _LOCK:
         table = await asyncio.to_thread(_read, data_dir)
         kept  = {
-            rid: [p for p in people if p["chat_id"] != chat_id] for rid, people in table.items()
+            rid: people
+            for rid, request_people in table.items()
+            if (people := [p for p in request_people if p["chat_id"] != chat_id])
         }
-        await to_thread_owned(
-            _write, data_dir, {rid: people for rid, people in kept.items() if people}
-        )
+        await to_thread_owned(write_json, _path(data_dir), kept)
 
 
 async def report_watched(

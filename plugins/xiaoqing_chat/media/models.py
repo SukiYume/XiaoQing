@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 class MediaPayloadTooLarge(ValueError):
-    """本地媒体文件在完整分配内存前已超过字节预算。"""
+    """媒体字节超过预算；读取时在完整分配内存前就拒绝。"""
 
     def __init__(self, size: int, limit: int) -> None:
         super().__init__(f"media too large: {size} bytes (limit: {limit})")
@@ -46,17 +46,6 @@ class RenderedMedia:
     # 二次分析得到的梗背景/语境说明；不知道就为空字符串，
     # 与 description 分开存放，便于将来重生成 marker。
     cultural_hint: str = ""
-
-
-@dataclass(frozen=True)
-class PreparedMediaForLLM:
-    payload         : bytes
-    mime_type       : str
-    transcoded      : bool
-    source_mime_type: str
-    is_animated     : bool = False
-    frame_strategy  : str  = "original"
-    frame_count     : int  = 1
 
 
 @dataclass(frozen=True)

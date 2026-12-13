@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import re
 import time
 from dataclasses import replace
@@ -34,39 +33,27 @@ class MessageRecorder(StoreBase):
 
     def __init__(self) -> None:
         super().__init__()
-        self._times: dict[str, Any] | None = None
-        self._active_chats: set[str]       = set()
+        self._times: dict[str, float] | None = None
+        self._active_chats: set[str]         = set()
 
     def _drop_cache(self) -> None:
         self._times = None
 
-    def _last_times(self) -> dict[str, Any]:
+    def _last_times(self) -> dict[str, float]:
         if self._times is None:
-            times = self._load_shared("bw_learner", "message_recorder.json").get(
-                "last_extraction_time"
+            saved = self._load_json_from_path_parts(
+                "bw_learner", "message_recorder.json", default={}
             )
-            self._times = times if isinstance(times, dict) else {}
+            self._times = saved.get("last_extraction_time", {})
         return self._times
 
-    def _save(self, *, scrub_backup: bool = False) -> None:
-        self._save_json_to_path_parts(
-            "bw_learner",
-            "message_recorder.json",
-            data         = {"last_extraction_time": self._last_times()},
-            scrub_backup = scrub_backup,
+    def _save(self) -> None:
+        self._write_json_parts(
+            "bw_learner", "message_recorder.json", data={"last_extraction_time": self._last_times()}
         )
 
     def get_last_time(self, chat_id: str) -> float:
-        try:
-            raw_value = self._last_times().get(chat_id, 0.0)
-        except (OSError, ValueError) as exc:
-            log.warning(LogEvent("learner.watermark_unreadable", error=exc))
-            return 0.0
-        try:
-            value = float(raw_value or 0.0)
-        except (TypeError, ValueError, OverflowError):
-            return 0.0
-        return value if math.isfinite(value) and value >= 0.0 else 0.0
+        return self._last_times().get(chat_id, 0.0)
 
     def set_last_time(self, chat_id: str, ts: float) -> None:
         self._last_times()[chat_id] = ts
@@ -82,11 +69,11 @@ class MessageRecorder(StoreBase):
         self._active_chats.discard(chat_id)
 
     def clear(self, chat_id: str) -> None:
-        """删除一个会话的抽取水位及进程内占用标记；备份写成同一份，旧水位不留在 ``.bak`` 里。"""
+        """删除一个会话的抽取水位及进程内占用标记。"""
 
         self._last_times().pop(chat_id, None)
         self._active_chats.discard(chat_id)
-        self._save(scrub_backup=True)
+        self._save()
 
 
 async def _learning_window(

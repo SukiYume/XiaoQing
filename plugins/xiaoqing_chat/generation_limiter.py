@@ -21,8 +21,7 @@ CHAT_SUPERSEDED = "chat_superseded"
 # 正常情况下回执都在这之内结算。再晚到的回执照常结算，只是后面的一轮已经没有等到它。
 DELIVERY_SETTLE_WAIT_SECONDS = 20.0
 
-# 同时记着日调用次数的用户数上限，和多久清一次过期的记录。
-_MAX_TRACKED_USERS      = 10_000
+# 多久清一次已经没有当天调用记录的用户。
 _SWEEP_INTERVAL_SECONDS = 300.0
 
 
@@ -102,13 +101,6 @@ class GenerationLimiter:
             if self._delivery_holds.get(chat_id) is settled:
                 del self._delivery_holds[chat_id]
 
-    def _sweep_user_calls(self, cutoff: float) -> None:
-        for tracked_user, tracked_calls in tuple(self._user_calls.items()):
-            while tracked_calls and tracked_calls[0] < cutoff:
-                tracked_calls.popleft()
-            if not tracked_calls:
-                self._user_calls.pop(tracked_user, None)
-
     @asynccontextmanager
     async def admit(
         self,
@@ -132,14 +124,13 @@ class GenerationLimiter:
                 # 回执结算后按最新配额准入，日调用次数从实际进入生成时登记。
                 now    = time.time()
                 cutoff = now - 86400.0
-                if (
-                    now - self._last_sweep_at >= _SWEEP_INTERVAL_SECONDS
-                    or len(self._user_calls) >= _MAX_TRACKED_USERS
-                ):
-                    self._sweep_user_calls(cutoff)
+                if now - self._last_sweep_at >= _SWEEP_INTERVAL_SECONDS:
+                    self._user_calls = {
+                        user: calls
+                        for user, calls in self._user_calls.items()
+                        if calls and calls[-1] >= cutoff
+                    }
                     self._last_sweep_at = now
-                if user_id not in self._user_calls and len(self._user_calls) >= _MAX_TRACKED_USERS:
-                    raise GenerationLimitExceeded("daily_user_capacity")
                 calls = self._user_calls.setdefault(user_id, deque())
                 while calls and calls[0] < cutoff:
                     calls.popleft()

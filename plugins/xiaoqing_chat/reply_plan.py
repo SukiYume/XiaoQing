@@ -7,7 +7,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -15,13 +15,14 @@ from core.shared.log import LogEvent
 
 if TYPE_CHECKING:
     from .config.config import KeywordRule, RegexRule
+    from .reply_payload import SmalltalkTurn
     from .runtime_state import ChatRuntime
-from .chat_event import event_chat_id, event_sender_name, is_private_event
+from .chat_event import event_sender_name, is_private_event
 from .chat_runtime import (
     optional_capability,
     scheduled_lines,
 )
-from .context_builder import expression_context, jargon_block, tool_status_context
+from .context_builder import expression_context, jargon_block, recent_bot_text, tool_status_context
 from .life import watch_requests
 from .life.daily_life import day_key, past_block, recent_days, refers_to_past, today_block
 from .life.online import OnlineLife, fetch_online_life
@@ -35,43 +36,31 @@ from .media.marker_resolver import build_media_candidates_block
 from .memory import client as memory_client
 from .memory.memory import StoredMessage, active_conversation_suffix, is_conversation_reply
 from .message_parts import render_stored_message
-from .store_base import session_is_current
 
 log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class ReplyGenerationPlan:
-    text              : str
-    event             : dict[str, Any]
-    context           : Any
-    runtime           : ChatRuntime
-    state             : Any
-    forced            : bool
-    bot_name          : str
-    chat_id           : str
-    is_private        : bool
+    """这一轮回复要用的材料；轮次本身的信息（文字、事件、运行时）都在 ``turn`` 里。"""
+
+    turn              : SmalltalkTurn
     history           : list[StoredMessage]
     earlier_history   : tuple[StoredMessage, ...]
-    secrets           : dict[str, Any]
-    model             : str
     foreground        : LLMCallConfig
-    request_id        : str
-    profile_block     : str
     expression_block  : str
     jargon_explanation: str
     keyword_rules     : tuple[KeywordRule, ...]
     regex_rules       : tuple[RegexRule, ...]
     tool_info_block   : str
-    state_text        : str
-    media_candidates  : str = ""
+    media_candidates  : str
     # 作息底色与“你最近说过的关于自己的事”：属于角色自己的连续性，放进人物事实一节。
-    life_block: str = ""
+    life_block: str
     # 当前说话人可以顺口关心的一件到期的事。
-    open_loop_block: str = ""
-    # 统一记忆里的群页和与这句话相关的旧事；说话人的页面在 ``profile_block``。
-    memory_block: str             = ""
-    watch_told  : tuple[str, ...] = ()
+    open_loop_block: str
+    # 统一记忆里说话人的页面、群页和与这句话相关的旧事，交给生成的低信任参考。
+    memory_block: str
+    watch_told  : tuple[str, ...]
 
 
 def _select_reaction_rules(
@@ -93,13 +82,7 @@ def _select_reaction_rules(
 
 
 def _load_life_blocks(
-    *,
-    runtime: ChatRuntime,
-    state: Any,
-    event: dict[str, Any],
-    text: str,
-    recalled: memory_client.Recalled,
-    online_shown: Sequence[str],
+    turn: SmalltalkTurn, recalled: memory_client.Recalled, online_shown: Sequence[str]
 ) -> tuple[str, str]:
     """作息底色、今天的生活、她自己的页面与近况，以及当前说话人可以顺口接的到期话头。
 
@@ -107,9 +90,10 @@ def _load_life_blocks(
     ``online_shown`` 是网上生活这一轮已经给了细节的条目，自我页里只引用它们的行不再放。
     """
 
+    runtime, state, text = turn.hctx.runtime, turn.hctx.state, turn.text
     life  = runtime.cfg.life
     parts = []
-    if routine := event.get("_xc_routine_text"):
+    if routine := turn.event.get("_xc_routine_text"):
         parts.append("作息底色：" + routine)
     moment = local_datetime()
     if life.enable_schedule_state:
@@ -133,8 +117,8 @@ def _load_life_blocks(
             parts.append(block)
     loop_block = ""
     if life.enable_open_loops and recalled.due is not None:
-        event["_xc_open_loop_surfaced"] = recalled.due
-        loop_block                      = open_loop_block(*recalled.due)
+        turn.open_loop = recalled.due
+        loop_block     = open_loop_block(*recalled.due)
     return "\n".join(parts), loop_block
 
 
@@ -142,27 +126,21 @@ def _load_life_blocks(
 RECALLED_KEY = "_xc_recalled"
 
 
-async def recall_for_reply(
-    context: Any,
-    runtime: ChatRuntime,
-    *,
-    chat_id: str,
-    event: dict[str, Any],
-    text: str,
-    history: Any,
-) -> memory_client.Recalled:
+async def recall_for_reply(turn: SmalltalkTurn, history: Any) -> memory_client.Recalled:
     """这一轮从统一记忆取用的常驻块：纯内存读取，记忆不可用时是空的。
 
     同一轮只取用一次（取用会给用到的笔记记一次“用过”）。
     """
 
-    cached = event.get(RECALLED_KEY)
-    if isinstance(cached, memory_client.Recalled):
+    hctx, event, text = turn.hctx, turn.event, turn.text
+    cached: memory_client.Recalled | None = event.get(RECALLED_KEY)
+    if cached is not None:
         return cached
-    life     = runtime.cfg.life
+    chat_id  = hctx.chat_id
+    life     = hctx.runtime.cfg.life
     started  = time.monotonic()
     recalled = await memory_client.recall(
-        context,
+        hctx.context,
         purpose        = "reply",
         chat_id        = chat_id,
         speaker_id     = event.get("user_id"),
@@ -301,68 +279,46 @@ async def companion_lines(context: Any, chat_id: str) -> list[str]:
 
 
 async def _online_context(
-    context: Any,
-    runtime: ChatRuntime,
-    state: Any,
-    event: dict[str, Any],
-    text: str,
+    turn: SmalltalkTurn,
     history: list[StoredMessage],
-    forced: bool,
     recalled: memory_client.Recalled,
     explained_terms: tuple[str, ...],
-    current: Callable[[], bool],
-) -> tuple[OnlineLife, str, str] | None:
-    chat_id    = event_chat_id(event)
+) -> tuple[OnlineLife, str, str]:
+    hctx, event, text = turn.hctx, turn.event, turn.text
     is_private = is_private_event(event)
     # 朋友发视频给她看：只认私聊和明确对她说的话；这个会话之前请她看的一并带上，问起时她能照实说。
-    watching = runtime.cfg.life.enable_watch_requests
-    links = watch_requests.video_links(text, event) if watching and (is_private or forced) else []
-    asked = await watch_requests.pending_ids(context, chat_id) if watching else []
-    if not current():
-        return None
+    watching = hctx.runtime.cfg.life.enable_watch_requests
+    links    = (
+        watch_requests.video_links(text, event) if watching and (is_private or turn.forced) else []
+    )
+    asked  = await watch_requests.pending_ids(hctx.context, hctx.chat_id) if watching else []
     online = await fetch_online_life(
-        context,
-        runtime,
+        hctx.context,
+        hctx.runtime,
         text            = text,
         history         = history,
         is_private      = is_private,
-        chat_id         = chat_id,
-        state           = state,
+        chat_id         = hctx.chat_id,
+        state           = hctx.state,
         topics          = recalled.topics,
         explained_terms = explained_terms,
         video_links     = links,
         watch_ids       = asked,
     )
-    if not current():
-        return None
     if online.watch_id:
-        await watch_requests.remember(context, online.watch_id, event)
-    if not current():
-        return None
+        await watch_requests.remember(hctx.context, online.watch_id, event)
     life_block, loop_block = await asyncio.to_thread(
-        _load_life_blocks,
-        runtime      = runtime,
-        state        = state,
-        event        = event,
-        text         = text,
-        recalled     = recalled,
-        online_shown = online.shown_keys,
+        _load_life_blocks, turn, recalled, online.shown_keys
     )
-    if not current():
-        return None
-    _log_online_life(chat_id, online)
+    _log_online_life(hctx.chat_id, online)
     return online, life_block, loop_block
 
 
-async def _private_context(
-    context: Any, chat_id: str, life_block: str, current: Callable[[], bool]
-) -> str:
+async def _private_context(context: Any, chat_id: str, life_block: str) -> str:
     if scheduled := await scheduled_lines(context, chat_id):
         block      = "你替对方排好、到时候自己去办的事（定时任务，工具记录）：\n" + "\n".join(scheduled)
         life_block = f"{life_block}\n{block}" if life_block else block
     # 账本给的对方此刻状态（今天的日程与待办负荷）同样并进人物事实一节：她知道对方今天忙不忙。
-    if not current():
-        return life_block
     if status := await companion_lines(context, chat_id):
         block = (
             "你从别的插件知道的对方此刻的情况（工具记录；聊到相关的事时自然带一句，不用念给对方听）：\n"
@@ -372,113 +328,72 @@ async def _private_context(
     return life_block
 
 
-async def _media_for_reply(
-    context: Any, runtime: ChatRuntime, chat_id: str, text: str, history: list[StoredMessage]
-) -> str:
-    if not offers_outbound_media(text, history):
-        return ""
-    return await build_media_candidates_block(context, runtime, chat_id=chat_id)
+async def prepare_reply_generation(turn: SmalltalkTurn) -> ReplyGenerationPlan | None:
+    """收集这一轮回复要用的材料；准备期间会话被重置、要接的那句已经滚出记录时返回 ``None``。"""
 
-
-async def prepare_reply_generation(
-    *,
-    text: str,
-    event: dict[str, Any],
-    context: Any,
-    runtime: ChatRuntime,
-    state: Any,
-    forced: bool,
-    bot_name: str,
-    secrets: dict[str, Any],
-    state_text: str,
-) -> ReplyGenerationPlan | None:
-    chat_id    = event_chat_id(event)
-    is_private = is_private_event(event)
-
-    def current() -> bool:
-        return session_is_current(context.data_dir, chat_id, event.get("_xc_session_generation"))
-
-    if not current():
-        return None
+    hctx, event, text = turn.hctx, turn.event, turn.text
+    runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
     history, earlier_history = await _load_reply_history(runtime, state, chat_id)
-    if not current():
-        return None
     log.info(
         LogEvent(
             "reply.generate.start",
             chat_id       = chat_id,
-            forced        = forced,
+            forced        = turn.forced,
             history_items = len(history),
             text          = text,
         )
     )
 
-    foreground = with_requested_length_room(runtime.cfg.llm_config("chat"), text)
-    recalled   = await recall_for_reply(
-        context, runtime, chat_id=chat_id, event=event, text=text, history=history
-    )
-    if not current():
-        return None
+    foreground    = with_requested_length_room(runtime.cfg.llm_config("chat"), text)
+    recalled      = await recall_for_reply(turn, history)
     profile_block = "\n".join(
         part for part in (recalled.block("speaker"), recalled.block("agenda")) if part
     )
-    memory_block = (
+    retrieved = (
         "\n\n".join(part for part in (recalled.block("group"), recalled.block("hits")) if part)
         if runtime.cfg.memory.enable_memory_retrieval
         else ""
     )
-    expression_block = await asyncio.to_thread(expression_context, runtime, state, chat_id, text)
-    jargon_explanation, explained_terms = await asyncio.to_thread(
-        jargon_block, state, chat_id, text
+    memory_block = "\n\n".join(part for part in (profile_block, retrieved) if part)
+    if memory_block:
+        memory_block += "\n"
+    recent_bot       = recent_bot_text(state, chat_id)
+    expression_block = await asyncio.to_thread(
+        expression_context, runtime, state, chat_id, text, recent_bot
     )
-    if not current():
-        return None
+    jargon_explanation, explained_terms = await asyncio.to_thread(
+        jargon_block, state, chat_id, text, recent_bot
+    )
     if expression_block:
         log.info(LogEvent("reply.expression.pick", chat_id=chat_id, picked=len(expression_block)))
     keyword_rules, regex_rules = _select_reaction_rules(runtime, text)
-    life = await _online_context(
-        context, runtime, state, event, text, history, forced, recalled, explained_terms, current
-    )
-    if life is None or not current():
-        return None
-    online, life_block, loop_block = life
+    online, life_block, loop_block = await _online_context(turn, history, recalled, explained_terms)
     life_block, jargon_explanation, expression_block = _merge_online_life(
         online, life_block, jargon_explanation, expression_block
     )
-    if is_private:
-        life_block = await _private_context(context, chat_id, life_block, current)
-        if not current():
-            return None
+    if is_private_event(event):
+        life_block = await _private_context(hctx.context, chat_id, life_block)
     tool_info_block = tool_status_context(
-        state=state, bot_name=bot_name, chat_id=chat_id, event=event
+        state=state, bot_name=hctx.bot_name, chat_id=chat_id, event=event
     )
-    media_candidates = await _media_for_reply(context, runtime, chat_id, text, history)
-    if not current():
+    media_candidates = (
+        await build_media_candidates_block(hctx.context, runtime, chat_id=chat_id)
+        if offers_outbound_media(text, history)
+        else ""
+    )
+    if turn.is_stale():
         return None
     return ReplyGenerationPlan(
-        text               = text,
-        event              = event,
-        context            = context,
-        runtime            = runtime,
-        state              = state,
-        forced             = forced,
-        bot_name           = bot_name,
-        chat_id            = chat_id,
-        is_private         = is_private,
+        turn               = turn,
         history            = history,
         earlier_history    = earlier_history,
-        secrets            = secrets,
-        model              = secrets.get("model", ""),
         foreground         = foreground,
-        request_id         = context.request_id or "",
-        profile_block      = profile_block,
         watch_told         = tuple(online.watch_told),
         expression_block   = expression_block,
         jargon_explanation = jargon_explanation,
         keyword_rules      = keyword_rules,
         regex_rules        = regex_rules,
         tool_info_block    = tool_info_block,
-        state_text         = state_text,
         media_candidates   = media_candidates,
         life_block         = life_block,
         open_loop_block    = loop_block,

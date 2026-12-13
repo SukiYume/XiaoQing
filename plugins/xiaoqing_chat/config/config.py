@@ -8,7 +8,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from core.sdk.address import parse_owner_id
 from core.sdk.ai import declare_route_defaults, resolve_route_config
@@ -347,6 +355,18 @@ class XiaoQingChatConfig(BaseModel):
     life            : LifeConfig = Field(default_factory=LifeConfig)
     proactive       : ProactiveConfig = Field(default_factory=ProactiveConfig)
 
+    @field_validator("fallback_idle_replies", "bot_name_only_replies")
+    @classmethod
+    def _clean_replies(cls, values: list[str], info: ValidationInfo) -> list[str]:
+        """去掉空白项；一句都不剩时用默认短句。"""
+
+        replies  = [item.strip() for item in values if item.strip()]
+        defaults = {
+            "fallback_idle_replies": DEFAULT_FALLBACK_IDLE_REPLIES,
+            "bot_name_only_replies": DEFAULT_BOT_NAME_ONLY_REPLIES,
+        }
+        return replies or list(defaults[info.field_name])
+
     @field_validator("ban_regex")
     @classmethod
     def _validate_ban_regex(cls, values: list[str]) -> list[str]:
@@ -368,14 +388,6 @@ class XiaoQingChatConfig(BaseModel):
 # ---------------------------------------------------------------------------
 # 行为配置文件加载
 # ---------------------------------------------------------------------------
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        raise ValueError(f"Invalid json root type: {type(data)}")
-    return data
 
 
 def _merge_config_mappings(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
@@ -414,7 +426,7 @@ def load_xiaoqing_chat_config(
     data: dict[str, Any] = {}
     behavior_path        = behavior_config_path(plugin_dir)
     if behavior_path.exists():
-        behavior = _read_json(behavior_path)
+        behavior = json.loads(behavior_path.read_text(encoding="utf-8"))
         if "ai" in behavior:
             raise ValueError("AI routes belong in config.plugins.xiaoqing_chat.ai")
         data = dict(behavior)

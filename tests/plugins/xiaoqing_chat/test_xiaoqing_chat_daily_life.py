@@ -242,7 +242,7 @@ def test_event_detail_is_kept_shown_and_survives_reload(tmp_path):
     ]
     store = DailyLifeStore()
     store.bind(tmp_path)
-    store.save(DayRecord(day="2026-10-28", events=events, generated_at=1.0), now=MOMENT)
+    store.save(DayRecord(day="2026-10-28", events=events), now=MOMENT)
     again = DailyLifeStore()
     again.bind(tmp_path)
     record = again.get("2026-10-28")

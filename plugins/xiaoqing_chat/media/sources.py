@@ -6,16 +6,15 @@ import base64
 import binascii
 import hashlib
 import logging
-import mimetypes
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote_to_bytes, urlparse
 
 from core.sdk.plugin_base import atomic_write_bytes, file_uri_to_path
 from core.shared.atomic_store import keyed_path_lock
-from core.shared.bounded_http import SafeHttpError, fetch_public_bytes
+from core.shared.bounded_http import fetch_public_bytes
 from core.shared.log import LogEvent
 
 from .loading import (
@@ -28,12 +27,10 @@ from .loading import (
     safe_source_name,
 )
 from .markers import segment_prefers_emoji, segment_summary_hint
-from .models import (
-    SUPPORTED_IMAGE_SUFFIXES,
-    SUPPORTED_MEDIA_TYPES,
-    MediaPayloadTooLarge,
-    ResolvedMedia,
-)
+from .models import SUPPORTED_MEDIA_TYPES, MediaPayloadTooLarge, ResolvedMedia
+
+if TYPE_CHECKING:
+    from ..config.config import MediaConfig
 
 log = logging.getLogger(__name__)
 
@@ -44,35 +41,26 @@ def figures_inbox_dir(context) -> Path:
 
 async def _download_url_bytes(
     url: str, *, max_bytes: int, proxy_hosts: frozenset[str] = frozenset()
-) -> tuple[bytes, str]:
+) -> bytes:
     """通过 SSRF 防护下载公开图片，并限制响应字节数。"""
+
     parsed   = urlparse(url)
     fake_dns = (
         parsed.scheme.casefold() == "https"
         and (parsed.hostname or "").rstrip(".").casefold() in proxy_hosts
     )
-    try:
-        response = await fetch_public_bytes(
-            url,
-            timeout_seconds                  = 20.0,
-            max_bytes                        = max_bytes,
-            allowed_content_type_prefixes    = ("image/", "application/octet-stream"),
-            allowed_hosts                    = proxy_hosts if fake_dns else None,
-            allowed_schemes                  = {"https"} if fake_dns else None,
-            allow_transparent_proxy_fake_dns = fake_dns,
-        )
-    except SafeHttpError as exc:
-        raise ValueError(str(exc)) from exc
+    response = await fetch_public_bytes(
+        url,
+        timeout_seconds                  = 20.0,
+        max_bytes                        = max_bytes,
+        allowed_content_type_prefixes    = ("image/", "application/octet-stream"),
+        allowed_hosts                    = proxy_hosts if fake_dns else None,
+        allowed_schemes                  = {"https"} if fake_dns else None,
+        allow_transparent_proxy_fake_dns = fake_dns,
+    )
     if response is None:
         raise FileNotFoundError("media download failed")
-    return response.body, str(response.headers.get("Content-Type", "") or "")
-
-
-def _message_segments_from_data(data: dict[str, Any]) -> list[dict[str, Any]]:
-    message = data.get("message")
-    if isinstance(message, list):
-        return [seg for seg in message if isinstance(seg, dict)]
-    return []
+    return response.body
 
 
 def _segment_identity_key(segment: dict[str, Any]) -> tuple[str, str, str]:
@@ -87,7 +75,6 @@ def _segment_identity_key(segment: dict[str, Any]) -> tuple[str, str, str]:
 def _matching_segments_from_message(
     original_segment: dict[str, Any], message_segments: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    original_key   = _segment_identity_key(original_segment)
     original_data  = original_segment.get("data", {}) or {}
     media_segments = [seg for seg in message_segments if seg.get("type") in SUPPORTED_MEDIA_TYPES]
     direct_matches = [
@@ -103,60 +90,36 @@ def _matching_segments_from_message(
         return direct_matches
     if not segment_prefers_emoji(original_segment):
         return media_segments if len(media_segments) == 1 else []
-    matches  : list[dict[str, Any]] = []
-    fallbacks: list[dict[str, Any]] = []
-
-    for seg in message_segments:
-        seg_type = str(seg.get("type", "") or "")
-        if seg_type not in SUPPORTED_MEDIA_TYPES:
-            continue
-        if _segment_identity_key(seg) == original_key and any(original_key):
-            matches.append(seg)
-            continue
-        if segment_prefers_emoji(seg):
-            fallbacks.append(seg)
-
-    return matches or fallbacks
+    original_key = _segment_identity_key(original_segment)
+    if any(original_key):
+        matches = [seg for seg in media_segments if _segment_identity_key(seg) == original_key]
+        if matches:
+            return matches
+    return [seg for seg in media_segments if segment_prefers_emoji(seg)]
 
 
 def _get_image_request_candidates(
     segment: dict[str, Any], *, allow_inference: bool
 ) -> list[dict[str, str]]:
-    """构造去重后的适配器标识符，不把标识符当作路径。"""
+    """构造去重后的适配器标识符；带路径、地址或换行的值是来源而不是标识符，不收。"""
 
-    data                             = segment.get("data", {}) or {}
-    candidates: list[dict[str, str]] = []
-    seen      : set[tuple[str, str]] = set()
-
-    def _push(key: str, value: Any) -> None:
-        cleaned = str(value or "").strip()
-        if not cleaned:
-            return
-        if (
-            looks_like_url(cleaned)
-            or looks_like_data_url(cleaned)
-            or looks_like_base64_source(cleaned)
-            or any(char in cleaned for char in ("/", "\\", ":", "\n", "\r"))
-        ):
-            return
-        token = (key, cleaned)
-        if token in seen:
-            return
-        seen.add(token)
-        candidates.append({key: cleaned})
-
-    _push("file_id", data.get("file_id"))
-    _push("file", data.get("file"))
+    data  = segment.get("data", {}) or {}
+    pairs = [("file_id", data.get("file_id")), ("file", data.get("file"))]
     if allow_inference:
-        _push("file_id", data.get("emoji_id"))
-        _push("file", data.get("key"))
-
+        pairs += [("file_id", data.get("emoji_id")), ("file", data.get("key"))]
+    candidates: list[dict[str, str]] = []
+    for key, value in pairs:
+        cleaned = str(value or "").strip()
+        if not cleaned or any(char in cleaned for char in ("/", "\\", ":", "\n", "\r")):
+            continue
+        if {key: cleaned} not in candidates:
+            candidates.append({key: cleaned})
     return candidates
 
 
 async def _resolve_channel_image_result(
     data: dict[str, Any], *, summary_hint: str, context, max_bytes: int
-) -> tuple[bytes, str, str] | None:
+) -> tuple[bytes, str] | None:
     """让适配器结果经过常规字节上限和来源策略门控后再解码。"""
 
     synthetic_data: dict[str, Any] = {
@@ -175,10 +138,9 @@ async def _resolve_channel_image_result(
     if not any(key in synthetic_data for key in ("file", "url")):
         return None
 
-    synthetic_segment = {"type": "image", "data": synthetic_data}
     try:
-        return await _resolve_media_bytes(
-            synthetic_segment, context=context, max_bytes=max_bytes, event=None
+        return await _read_segment_bytes(
+            {"type": "image", "data": synthetic_data}, context=context, max_bytes=max_bytes
         )
     except Exception as exc:
         log.debug(LogEvent("media.source.image_failed", error=exc))
@@ -186,15 +148,12 @@ async def _resolve_channel_image_result(
 
 
 async def _recover_media_via_channel(
-    segment: dict[str, Any], *, event: dict[str, Any] | None, context, max_bytes: int
-) -> tuple[bytes, str, str] | None:
-    """通过显式通道媒体能力恢复普通图片和表情的可用来源。
+    segment: dict[str, Any], *, event: dict[str, Any], context, max_bytes: int
+) -> tuple[bytes, str] | None:
+    """通过通道媒体能力恢复普通图片和表情的可用来源。
 
     适配器授权由该能力负责；候选响应仍受 ``max_bytes`` 约束，且绝不视为可信本地路径。
     """
-
-    if event is None:
-        return None
 
     channel_media = context.capabilities.channel_media
     if channel_media is None:
@@ -203,38 +162,32 @@ async def _recover_media_via_channel(
     message_id                               = event.get("message_id")
     summary_hint                             = segment_summary_hint(segment)
     candidate_requests: list[dict[str, str]] = []
-
-    def _extend_requests(items: list[dict[str, str]]) -> None:
-        # 详情消息和原片段给出的候选可能重复，同一个键值只请求一次。
-        for item in items:
-            if item not in candidate_requests:
-                candidate_requests.append(item)
-
     if message_id is not None:
         try:
             detail_data = await channel_media.get_message(message_id)
         except Exception as exc:
             log.debug(LogEvent("media.source.message_failed", error=exc))
             detail_data = {}
-        detail_segments  = _message_segments_from_data(detail_data)
-        matched_segments = _matching_segments_from_message(segment, detail_segments)
+        matched_segments = _matching_segments_from_message(
+            segment, detail_data.get("message") or []
+        )
         for detail_segment in matched_segments:
             try:
-                return await _resolve_media_bytes(
-                    detail_segment, context=context, max_bytes=max_bytes, event=None
+                return await _read_segment_bytes(
+                    detail_segment, context=context, max_bytes=max_bytes
                 )
             except Exception as exc:
                 log.debug(LogEvent("media.source.segment_failed", error=exc))
-                continue
-        _extend_requests(
-            [
-                item
-                for detail_segment in matched_segments
-                for item in _get_image_request_candidates(detail_segment, allow_inference=False)
-            ]
-        )
+        candidate_requests = [
+            item
+            for detail_segment in matched_segments
+            for item in _get_image_request_candidates(detail_segment, allow_inference=False)
+        ]
 
-    _extend_requests(_get_image_request_candidates(segment, allow_inference=True))
+    # 详情消息和原片段给出的候选可能重复，同一个键值只请求一次。
+    for item in _get_image_request_candidates(segment, allow_inference=True):
+        if item not in candidate_requests:
+            candidate_requests.append(item)
 
     for params in candidate_requests:
         try:
@@ -243,8 +196,6 @@ async def _recover_media_via_channel(
             )
         except Exception as exc:
             log.debug(LogEvent("media.source.image_failed", error=exc))
-            continue
-        if not isinstance(image_data, dict):
             continue
         resolved = await _resolve_channel_image_result(
             image_data, summary_hint=summary_hint, context=context, max_bytes=max_bytes
@@ -255,38 +206,24 @@ async def _recover_media_via_channel(
     return None
 
 
-def _is_allowed_local_media_path(path: Path, context: Any) -> bool:
-    """只允许解析到插件自有数据或代码根目录下的本地路径。"""
+def _local_media_path(value: str, *, context: Any) -> Path | None:
+    """只认解析后位于插件自有数据或代码根目录下的已存在本地文件。"""
 
-    allowed_roots: list[Path] = []
-    for attr in ("data_dir", "plugin_dir"):
-        root = getattr(context, attr, None)
-        if not root:
-            continue
-        try:
-            allowed_roots.append(Path(root).resolve())
-        except OSError:
-            continue
-    if not allowed_roots:
-        return False
-    try:
-        resolved = path.resolve()
-    except OSError:
-        return False
-    return any(resolved == root or root in resolved.parents for root in allowed_roots)
-
-
-def _resolve_media_source_path(value: str, *, context: Any) -> Path | None:
     if looks_like_base64_source(value) or looks_like_data_url(value) or looks_like_url(value):
         return None
-    path: Path | None = file_uri_to_path(value) if value.startswith("file://") else Path(value)
+    path = file_uri_to_path(value) if value.startswith("file://") else Path(value)
     if path is None:
         return None
     try:
         resolved = path.resolve(strict=True)
     except OSError:
         return None
-    return resolved if _is_allowed_local_media_path(resolved, context) else None
+    roots = [
+        Path(root).resolve()
+        for root in (getattr(context, attr, None) for attr in ("data_dir", "plugin_dir"))
+        if root
+    ]
+    return resolved if any(resolved.is_relative_to(root) for root in roots) else None
 
 
 def _decode_base64_payload(payload: str, *, max_bytes: int) -> bytes:
@@ -304,116 +241,59 @@ def _decode_base64_payload(payload: str, *, max_bytes: int) -> bytes:
     return decoded
 
 
-def _decode_data_url(value: str, *, max_bytes: int) -> tuple[bytes, str]:
+def _decode_data_url(value: str, *, max_bytes: int) -> bytes:
     """解码 data URL，并在展开前后都执行字节上限。"""
 
     header, sep, payload = value.partition(",")
     if not sep:
         raise ValueError("invalid data url")
-
-    meta      = header[5:]
-    mime_type = "image/png"
-    is_base64 = False
-    for part in meta.split(";"):
-        token = part.strip()
-        if not token:
-            continue
-        if token.lower() == "base64":
-            is_base64 = True
-            continue
-        if "/" in token:
-            mime_type = token
-
-    if is_base64:
-        return _decode_base64_payload(payload, max_bytes=max_bytes), mime_type
+    if any(token.strip().lower() == "base64" for token in header.split(";")):
+        return _decode_base64_payload(payload, max_bytes=max_bytes)
     if len(payload) > max_bytes * 3:
         raise MediaPayloadTooLarge((len(payload) + 2) // 3, max_bytes)
     decoded = unquote_to_bytes(payload)
     if len(decoded) > max_bytes:
         raise MediaPayloadTooLarge(len(decoded), max_bytes)
-    return decoded, mime_type
+    return decoded
 
 
-def _guess_suffix_from_mime(mime_type: str) -> str:
-    normalized = mime_type.split(";", 1)[0].strip().lower()
-    if not normalized:
-        return ".png"
-    suffix = mimetypes.guess_extension(normalized)
-    if suffix == ".jpe":
-        return ".jpg"
-    return suffix or ".png"
+def _media_sources(segment: dict[str, Any], *, context: Any) -> list[tuple[str, Path | None]]:
+    """按信任顺序返回去重来源：授权的本地文件、内嵌数据、网络地址；其余写法不是可读来源。"""
 
-
-def _segment_suffix_hint(segment: dict[str, Any]) -> str:
-    """只推断文件后缀，绝不以该提示授权媒体来源。"""
-
-    data = segment.get("data", {}) or {}
-    for key in ("name", "path", "file", "url"):
-        value = str(data.get(key, "") or "").strip()
-        if not value or looks_like_base64_source(value) or looks_like_data_url(value):
-            continue
-        if value.startswith("file://"):
-            parsed = file_uri_to_path(value)
-            if parsed is not None and parsed.suffix:
-                return parsed.suffix
-            continue
-        suffix = Path(urlparse(value).path or value).suffix
-        if suffix:
-            return suffix
-    return ".png"
-
-
-def _resolve_media_sources(
-    segment: dict[str, Any], *, context: Any
-) -> list[tuple[str, str, Path | None]]:
-    """按信任顺序返回去重来源，并排除越界本地路径。"""
-
-    data                                        = segment.get("data", {}) or {}
-    key_order                                   = {"path": 0, "file": 1, "url": 2}
-    sources: list[tuple[str, str, Path | None]] = []
-    seen   : set[str]                           = set()
-    for key in ("path", "file", "url"):
-        value = str(data.get(key, "") or "").strip()
-        if not value or value in seen:
-            continue
-        seen.add(value)
-        sources.append((key, value, _resolve_media_source_path(value, context=context)))
-
-    def _priority(item: tuple[str, str, Path | None]) -> tuple[int, int]:
-        key, value, source_path = item
-        if source_path is not None:
-            return 0, key_order.get(key, 9)
-        if looks_like_base64_source(value) or looks_like_data_url(value):
-            return 1, key_order.get(key, 9)
-        if looks_like_url(value):
-            return 2, key_order.get(key, 9)
-        return 3, key_order.get(key, 9)
-
-    return sorted(sources, key=_priority)
+    data   = segment.get("data", {}) or {}
+    values = dict.fromkeys(
+        value
+        for value in (str(data.get(key, "") or "").strip() for key in ("path", "file", "url"))
+        if value
+    )
+    local   : list[tuple[str, Path | None]] = []
+    embedded: list[tuple[str, Path | None]] = []
+    remote  : list[tuple[str, Path | None]] = []
+    for value in values:
+        path = _local_media_path(value, context=context)
+        if path is not None:
+            local.append((value, path))
+        elif looks_like_base64_source(value) or looks_like_data_url(value):
+            embedded.append((value, None))
+        elif looks_like_url(value):
+            remote.append((value, None))
+    return local + embedded + remote
 
 
 def hash_media_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _cached_media_path(context, media_hash: str, suffix: str) -> Path:
-    suffix = suffix.lower()
-    if suffix not in SUPPORTED_IMAGE_SUFFIXES:
-        suffix = ".png"
-    return figures_inbox_dir(context) / f"{media_hash}{suffix}"
+async def _read_segment_bytes(
+    segment: dict[str, Any], *, context, max_bytes: int
+) -> tuple[bytes, str]:
+    """依次尝试片段自带的有界来源，全部失败时抛出最后一个错误；返回字节和来源名。"""
 
-
-async def _resolve_media_bytes(
-    segment: dict[str, Any], *, context, max_bytes: int, event: dict[str, Any] | None
-) -> tuple[bytes, str, str]:
-    """依次尝试有界来源，并保留最后一个类型化错误供降级处理。"""
-
-    sources = await run_media_blocking(_resolve_media_sources, segment, context=context)
+    sources = await run_media_blocking(_media_sources, segment, context=context)
     summary_hint          = segment_summary_hint(segment)
-    suffix_hint           = _segment_suffix_hint(segment)
     last_error: Exception = FileNotFoundError("segment has no supported media source")
 
-    for _key, source_value, source_path in sources:
+    for source_value, source_path in sources:
         embedded    = looks_like_base64_source(source_value) or looks_like_data_url(source_value)
         source_name = safe_source_name(summary_hint or ("image" if embedded else source_value))
         try:
@@ -421,84 +301,69 @@ async def _resolve_media_bytes(
                 payload = await run_media_blocking(
                     read_file_bounded, source_path, max_bytes=max_bytes
                 )
-                return payload, source_name or source_path.stem, source_path.suffix or suffix_hint
+                return payload, source_name or source_path.stem
 
             if looks_like_base64_source(source_value):
                 payload = await run_media_blocking(
                     _decode_base64_payload, source_value[len("base64://") :], max_bytes=max_bytes
                 )
-                return payload, source_name or "image", suffix_hint
+                return payload, source_name or "image"
 
             if looks_like_data_url(source_value):
-                payload, mime_type = await run_media_blocking(
+                payload = await run_media_blocking(
                     _decode_data_url, source_value, max_bytes=max_bytes
                 )
-                return payload, source_name or "image", _guess_suffix_from_mime(mime_type)
+                return payload, source_name or "image"
 
-            if looks_like_url(source_value):
-                media = getattr(getattr(context, "capabilities", None), "channel_media", None)
-                hosts: frozenset[str] = getattr(media, "proxy_media_hosts", frozenset())
-                payload, content_type = await _download_url_bytes(
-                    source_value, max_bytes=max_bytes, proxy_hosts=hosts
-                )
-                suffix = Path(urlparse(source_value).path).suffix
-                if not suffix:
-                    suffix = _guess_suffix_from_mime(content_type)
-                return payload, source_name or Path(urlparse(source_value).path).stem, suffix
+            media                 = context.capabilities.channel_media
+            hosts: frozenset[str] = getattr(media, "proxy_media_hosts", frozenset())
+            payload               = await _download_url_bytes(
+                source_value, max_bytes=max_bytes, proxy_hosts=hosts
+            )
+            return payload, source_name or Path(urlparse(source_value).path).stem
 
         except Exception as exc:
             last_error = exc
-
-    recovered = await _recover_media_via_channel(
-        segment, event=event, context=context, max_bytes=max_bytes
-    )
-    if recovered is not None:
-        return recovered
     raise last_error
 
 
+async def _resolve_media_bytes(
+    segment: dict[str, Any], *, context, max_bytes: int, event: dict[str, Any]
+) -> tuple[bytes, str]:
+    """先读片段自带的来源，读不到再向通道补取。"""
+
+    try:
+        return await _read_segment_bytes(segment, context=context, max_bytes=max_bytes)
+    except Exception:
+        recovered = await _recover_media_via_channel(
+            segment, event=event, context=context, max_bytes=max_bytes
+        )
+        if recovered is None:
+            raise
+        return recovered
+
+
 async def resolve_segment_media(
-    segment: dict[str, Any],
-    *,
-    context,
-    max_bytes: int,
-    max_pixels: int,
-    max_frames: int,
-    disk_quota_bytes: int,
-    cache_ttl_seconds: float,
-    event: dict[str, Any],
+    segment: dict[str, Any], *, context, media: MediaConfig, event: dict[str, Any]
 ) -> ResolvedMedia:
     """解析单个片段，仅在全部资源限制通过后才落盘。"""
 
-    payload, source_name, suffix = await _resolve_media_bytes(
-        segment, context=context, max_bytes=max_bytes, event=event
+    payload, source_name = await _resolve_media_bytes(
+        segment, context=context, max_bytes=media.max_analyze_bytes, event=event
     )
     resolved: ResolvedMedia = await run_media_blocking(
         _materialize_resolved_media,
         payload,
-        segment_type      = str(segment.get("type", "") or ""),
-        source_name       = source_name,
-        suffix            = suffix,
-        context           = context,
-        max_pixels        = max_pixels,
-        max_frames        = max_frames,
-        disk_quota_bytes  = disk_quota_bytes,
-        cache_ttl_seconds = cache_ttl_seconds,
+        segment_type = str(segment.get("type", "") or ""),
+        source_name  = source_name,
+        context      = context,
+        media        = media,
     )
     return resolved
 
 
 def _materialize_resolved_media(
-    payload: bytes,
-    *,
-    segment_type: str,
-    source_name: str,
-    suffix: str,
-    context,
-    max_pixels: int,
-    max_frames: int,
-    disk_quota_bytes: int,
-    cache_ttl_seconds: float,
+    payload: bytes, *, segment_type: str, source_name: str, context, media: MediaConfig
 ) -> ResolvedMedia:
     """验证字节并原子写入按内容寻址的媒体收件箱。
 
@@ -506,19 +371,16 @@ def _materialize_resolved_media(
     哈希则直接复用。
     """
 
-    # 当前配置直接交给唯一的解码校验边界：降低预算时在完整解码前拒绝，提高上限后也能处理。
-    info = inspect_image_payload_details(
-        payload, fallback_suffix=suffix, max_pixels=max_pixels, max_frames=max_frames
-    )
+    info        = inspect_image_payload_details(payload, media)
     media_hash  = hash_media_bytes(payload)
-    cached_path = _cached_media_path(context, media_hash, info.suffix)
+    cached_path = figures_inbox_dir(context) / f"{media_hash}{info.suffix}"
     cached_path.parent.mkdir(parents=True, exist_ok=True)
     with keyed_path_lock(cached_path.parent):
         already_cached = cached_path.exists()
         _prune_media_inbox(
             cached_path.parent,
-            quota_bytes    = disk_quota_bytes,
-            ttl_seconds    = cache_ttl_seconds,
+            quota_bytes    = media.inbox_disk_quota_bytes,
+            ttl_seconds    = media.inbox_ttl_seconds,
             incoming_bytes = 0 if already_cached else len(payload),
             protected_path = cached_path if already_cached else None,
         )

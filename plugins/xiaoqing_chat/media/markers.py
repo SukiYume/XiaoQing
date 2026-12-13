@@ -115,22 +115,19 @@ def build_marker(kind: str, description: str, emotion_tags: tuple[str, ...]) -> 
 
 
 def build_context_marker(rendered: RenderedMedia) -> str:
-    marker        = rendered.marker.strip()
-    cultural_hint = rendered.cultural_hint.strip()
-    if rendered.kind != "emoji" or not marker.startswith("[表情包："):
-        return _append_cultural_hint(marker, cultural_hint)
-
+    marker      = rendered.marker.strip()
     description = rendered.description.strip()
-    if not description or is_generic_media_label(description):
-        return _append_cultural_hint(marker, cultural_hint)
-
-    label = "，".join(rendered.emotion_tags[:2]).strip()
-    if not label:
-        return _append_cultural_hint(marker, cultural_hint)
-
-    clean_desc, visible_text = split_visible_text(description)
-    rendered_marker = emoji_summary_marker(label, clean_desc, visible_text)
-    return _append_cultural_hint(rendered_marker or marker, cultural_hint)
+    label       = "，".join(rendered.emotion_tags[:2]).strip()
+    if (
+        rendered.kind == "emoji"
+        and marker.startswith("[表情包：")
+        and description
+        and not is_generic_media_label(description)
+        and label
+    ):
+        clean_desc, visible_text = split_visible_text(description)
+        marker = emoji_summary_marker(label, clean_desc, visible_text) or marker
+    return _append_cultural_hint(marker, rendered.cultural_hint)
 
 
 def emoji_summary_marker(label: str, clean_desc: str, visible_text: str) -> str:
@@ -138,41 +135,34 @@ def emoji_summary_marker(label: str, clean_desc: str, visible_text: str) -> str:
 
     追问动物、颜色、位置要靠画面内容，追问配字要靠文字，任何一项都不能因另一项存在而省略。
     """
-    label   = str(label or "").strip()
-    content = str(clean_desc or "").strip()
-    speech  = str(visible_text or "").strip()
+    content = clean_desc
     if content and (
         is_generic_media_label(content)
         or _normalize_media_label(content) == _normalize_media_label(label)
     ):
         content = ""
-    if not content and not speech:
+    if not content and not visible_text:
         return ""
     pieces = [label or "一张表情包"]
     if content:
         pieces.append(f"内容：{content}")
-    if speech:
-        pieces.append(f"写着“{speech}”")
+    if visible_text:
+        pieces.append(f"写着“{visible_text}”")
     return "[表情包：" + "；".join(pieces) + "]"
 
 
 def _append_cultural_hint(marker: str, cultural_hint: str) -> str:
-    base = str(marker or "").strip()
-    hint = str(cultural_hint or "").strip()
-    if not base or not hint:
-        return base
-    if not (base.startswith("[") and base.endswith("]")):
-        return base
-    inner = base[1:-1].strip()
-    if not inner:
-        return base
-    if "梗背景" in inner:
-        return base
+    hint = cultural_hint.strip()
+    if not hint or not (marker.startswith("[") and marker.endswith("]")):
+        return marker
+    inner = marker[1:-1].strip()
+    if not inner or "梗背景" in inner:
+        return marker
     return f"[{inner}；梗背景：{hint}]"
 
 
 def _normalize_media_label(value: str) -> str:
-    text = str(value or "").strip()
+    text = value.strip()
     if text.startswith("[") and text.endswith("]"):
         text = text[1:-1].strip()
     text = re.sub(r"^(内置表情|表情包|图片)\s*[：:]", "", text)
@@ -194,19 +184,15 @@ def split_visible_text(description: str) -> tuple[str, str]:
 
     不含该后缀时返回原描述和空的可见文字。
     """
-    text = str(description or "").strip()
-    if not text:
-        return "", ""
+    text  = description.strip()
     match = _VISIBLE_TEXT_RE.match(text)
     if not match:
         return text, ""
-    clean_desc   = (match.group(1) or "").strip()
-    visible_text = (match.group(2) or "").strip()
-    return clean_desc, visible_text
+    return (match.group(1) or "").strip(), match.group(2).strip()
 
 
 def looks_like_structured_media_text(value: str) -> bool:
-    text = str(value or "").strip()
+    text = value.strip()
     if not text:
         return False
     lowered = text.lower()
@@ -236,12 +222,8 @@ def looks_like_structured_media_text(value: str) -> bool:
 
 
 def can_use_raw_media_description(value: str) -> bool:
-    text = str(value or "").strip().strip("`")
-    if not text:
-        return False
-    if text.startswith("{"):
-        return False
-    return not looks_like_structured_media_text(text)
+    text = value.strip().strip("`")
+    return bool(text) and not text.startswith("{") and not looks_like_structured_media_text(text)
 
 
 def is_low_quality_rendered_media(
@@ -316,6 +298,6 @@ def same_rendered_media(left: RenderedMedia, right: RenderedMedia) -> bool:
         left.kind == right.kind
         and left.face_id == right.face_id
         and left.description == right.description
-        and tuple(left.emotion_tags) == tuple(right.emotion_tags)
+        and left.emotion_tags == right.emotion_tags
         and left.marker == right.marker
     )

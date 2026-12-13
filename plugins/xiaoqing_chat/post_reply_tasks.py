@@ -22,7 +22,7 @@ from .store_base import session_is_current
 from .task_scheduler import spawn_bg_task
 
 if TYPE_CHECKING:
-    from .chat_runtime import HandlerContext
+    from .reply_payload import SmalltalkTurn
 
 log = logging.getLogger(__name__)
 
@@ -65,15 +65,12 @@ def spawn_life_extraction(
     )
 
 
-async def _settle_surfaced_open_loop(
-    hctx: HandlerContext, history: Sequence[Any], event: dict[str, Any]
-) -> None:
+async def _settle_surfaced_open_loop(turn: SmalltalkTurn, history: Sequence[Any]) -> None:
     """这一轮提示过的未完话头：真的问出口了就记为已问，对方答过的那一轮之后结束。"""
 
-    surfaced = event.get("_xc_open_loop_surfaced")
-    if not isinstance(surfaced, tuple) or len(surfaced) != 2 or not history:
+    if turn.open_loop is None or not history:
         return
-    loop, mode = surfaced
+    loop, mode = turn.open_loop
     if mode == "review":
         op = {"op": "close", "id": loop.loop_id, "status": "done"}
     elif reply_mentions_loop(render_stored_message(history[-1]), loop):
@@ -85,22 +82,22 @@ async def _settle_surfaced_open_loop(
     else:
         # 换了说法问的，由随后的生活记录抽取认出并记为已问。
         op = {"op": "update", "id": loop.loop_id, "data": {"surfaced": loop.surfaced + 1}}
+    hctx = turn.hctx
     await memory_client.push_pending(
         hctx.context, hctx.state, hctx.chat_id, bot_name=hctx.bot_name, ops=[op]
     )
 
 
-async def spawn_post_reply_tasks(
-    hctx: HandlerContext, history_snapshot: list[Any], event: dict[str, Any]
-) -> None:
+async def spawn_post_reply_tasks(turn: SmalltalkTurn, history_snapshot: list[Any]) -> None:
     """回复发送后启动表达学习、话头结算和生活记录抽取。"""
+    hctx     = turn.hctx
     context  = hctx.context
     runtime  = hctx.runtime
     state    = hctx.state
     chat_id  = hctx.chat_id
     bot_name = hctx.bot_name
     secrets  = hctx.secrets
-    if not session_is_current(context.data_dir, chat_id, event.get("_xc_session_generation")):
+    if not session_is_current(context.data_dir, chat_id, turn.session_generation):
         return
 
     # 锁外调度后台任务（不阻塞其他请求）
@@ -125,7 +122,7 @@ async def spawn_post_reply_tasks(
         )
         log.info(LogEvent("smalltalk.expression_learn.spawn", chat_id=chat_id))
 
-    await _settle_surfaced_open_loop(hctx, history_snapshot, event)
+    await _settle_surfaced_open_loop(turn, history_snapshot)
     if history_snapshot and history_snapshot[-1].role == "assistant":
         spawn_life_extraction(
             context,

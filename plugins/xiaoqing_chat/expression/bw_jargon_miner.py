@@ -8,15 +8,14 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
+from core.sdk.ai import AIError
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
 
 from ..llm.gateway import (
     LLMCallConfig,
-    LLMError,
     ai_disabled,
-    chat_completions_raw_with_profile,
-    extract_response_content,
+    chat_completions,
     parse_first_json_array,
     parse_first_json_object,
 )
@@ -88,13 +87,13 @@ async def _extract_candidates(
     t0 = time.monotonic()
     log.info(LogEvent("jargon.extract.start", chat_id=chat_id, model=secrets.get("model", "")))
     try:
-        resp, _ = await chat_completions_raw_with_profile(
+        content = await chat_completions(
             route   = "reasoning",
             secrets = secrets,
             messages=[{"role": "user", "content": _EXTRACT_PROMPT.format(dialogue=dialogue)}],
             **llm.as_kwargs(),
         )
-    except LLMError as exc:
+    except AIError as exc:
         log.warning(
             LogEvent(
                 "jargon.extract.fail",
@@ -104,7 +103,7 @@ async def _extract_candidates(
             )
         )
         return None
-    candidates = parse_first_json_array(extract_response_content(resp))
+    candidates = parse_first_json_array(content)
     log.info(
         LogEvent(
             "jargon.extract.done",
@@ -228,7 +227,7 @@ async def _infer_pending_meanings(
         t0       = time.monotonic()
         numbered = "\n\n".join(f"[{number}]\n{text}" for number, text in enumerate(contexts, 1))
         try:
-            resp, _ = await chat_completions_raw_with_profile(
+            content = await chat_completions(
                 route    = "reasoning",
                 secrets  = secrets,
                 messages = [
@@ -239,7 +238,7 @@ async def _infer_pending_meanings(
                 ],
                 **llm.as_kwargs(),
             )
-        except LLMError as exc:
+        except AIError as exc:
             log.warning(
                 LogEvent(
                     "jargon.infer.fail",
@@ -250,7 +249,7 @@ async def _infer_pending_meanings(
                 )
             )
             continue
-        payload = parse_first_json_object(extract_response_content(resp)) or {}
+        payload = parse_first_json_object(content) or {}
         meaning = str(payload.get("meaning", "") or "").strip()[:200]
         raw_ids = payload.get("support")
         support = {

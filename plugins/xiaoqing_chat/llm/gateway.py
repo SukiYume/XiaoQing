@@ -11,23 +11,15 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
-from typing import Any, TypedDict, cast
+from typing import Any, cast
 
-from core.sdk.ai import AICompletionResult, AIConfigError, AIMessageAdapter
-from core.sdk.ai import AIError as LLMError
+from core.sdk.ai import AICompletionResult, AIConfigError, AIError
 from core.sdk.capabilities import AIService
+
+LLMError = AIError
 
 # 明确要求长文时输出预算的上限（按每字 1.5 个 token 算约五千字）。
 _LONG_OUTPUT_MAX_TOKENS = 8192
-
-
-class LLMRequestControls(TypedDict):
-    """超时与重试关键字参数。"""
-
-    timeout_seconds       : float
-    total_timeout_seconds : float
-    max_retry             : int
-    retry_interval_seconds: float
 
 
 @dataclass(frozen=True)
@@ -42,7 +34,7 @@ class LLMCallConfig:
     top_p                 : float = 1.0
     max_tokens            : int   = 256
 
-    def request_controls(self) -> LLMRequestControls:
+    def request_controls(self) -> dict[str, float | int]:
         """只含超时与重试的关键字参数。"""
         return {
             "timeout_seconds"       : self.timeout_seconds,
@@ -51,7 +43,7 @@ class LLMCallConfig:
             "retry_interval_seconds": self.retry_interval_seconds,
         }
 
-    def as_kwargs(self) -> dict[str, float | int]:
+    def as_kwargs(self) -> dict[str, Any]:
         """调用模型所需的全部采样、预算与重试关键字参数。"""
         return asdict(self)
 
@@ -61,7 +53,7 @@ class LLMCallConfig:
         timeout = min(90.0, 10.0 + chars / 60)
         return replace(
             self,
-            max_tokens            = max(int(self.max_tokens), tokens),
+            max_tokens            = max(self.max_tokens, tokens),
             timeout_seconds       = max(self.timeout_seconds, timeout),
             total_timeout_seconds = max(self.total_timeout_seconds, timeout),
         )
@@ -80,58 +72,24 @@ def ai_disabled(secrets: Mapping[str, Any]) -> bool:
     return "_ai" in secrets and secrets["_ai"] is None
 
 
-def _route(secrets: Mapping[str, Any], default: str) -> str:
-    value = str(secrets.get("_route") or default).strip()
-    if not value:
-        raise AIConfigError("xiaoqing_chat AI route is unavailable")
-    return value
-
-
-def _pinned_model(secrets: Mapping[str, Any]) -> str | None:
-    value = secrets.get("_pinned_model")
-    return str(value).strip() if isinstance(value, str) and value.strip() else None
-
-
 async def complete_raw(
     *,
     secrets: Mapping[str, Any],
     messages: list[dict[str, Any]],
-    route: str | None                       = None,
-    required_modalities: tuple[str, ...]    = ("text",),
-    temperature: float | None               = None,
-    top_p: float | None                     = None,
-    max_tokens: int | None                  = None,
-    timeout_seconds: float | None           = None,
-    total_timeout_seconds: float | None     = None,
-    max_retry: int | None                   = None,
-    retry_interval_seconds: float | None    = None,
-    tools: list[dict[str, Any]] | None      = None,
-    tool_choice: Any                        = None,
-    extra_payload: Mapping[str, Any] | None = None,
-    adapt_messages: AIMessageAdapter | None = None,
+    route: str | None = None,
+    **options: Any,
 ) -> AICompletionResult:
-    """调用一个统一 route，并保留 raw response 供工具调用和复杂解析使用。"""
+    """调用一个统一 route，并保留 raw response 供复杂解析使用。
+
+    ``options`` 是采样、预算、超时和重试等请求选项；固定模型只由 ``secrets`` 给出。
+    """
 
     service        = _service(secrets)
-    context_route  = _route(secrets, "chat")
-    resolved_route = context_route if route is None else route
-    return await service.complete(
-        resolved_route,
-        messages,
-        required_modalities=required_modalities,
-        pinned_model=_pinned_model(secrets) if resolved_route == context_route else None,
-        temperature=temperature,
-        top_p=top_p,
-        max_tokens=max_tokens,
-        timeout_seconds=timeout_seconds,
-        total_timeout_seconds=total_timeout_seconds,
-        max_retry=max_retry,
-        retry_interval_seconds=retry_interval_seconds,
-        tools=tools,
-        tool_choice=tool_choice,
-        extra_payload=extra_payload,
-        adapt_messages=adapt_messages,
-    )
+    context_route  = secrets.get("_route") or "chat"
+    resolved_route = route or context_route
+    if resolved_route == context_route:
+        options["pinned_model"] = secrets.get("_pinned_model")
+    return await service.complete(resolved_route, messages, **options)
 
 
 async def chat_completions(**kwargs: Any) -> str:
@@ -139,13 +97,6 @@ async def chat_completions(**kwargs: Any) -> str:
 
     result: AICompletionResult = await complete_raw(**kwargs)
     return result.content
-
-
-async def chat_completions_with_profile(**kwargs: Any) -> tuple[str, str]:
-    """返回文本与实际命中的模型 profile。"""
-
-    result: AICompletionResult = await complete_raw(**kwargs)
-    return result.content, result.profile
 
 
 async def chat_completions_raw_with_profile(**kwargs: Any) -> tuple[dict[str, Any], str]:
@@ -178,31 +129,15 @@ def extract_response_finish_reason(data: dict[str, Any]) -> str:
     return str(choice.get("finish_reason") or "").strip() if isinstance(choice, dict) else ""
 
 
-__all__ = [
-    "LLMError",
-    "ai_disabled",
-    "chat_completions",
-    "chat_completions_raw_with_profile",
-    "chat_completions_with_profile",
-    "complete_raw",
-    "extract_response_content",
-    "extract_response_finish_reason",
-]
-
-
 _JSON_BLOCK_RE = re.compile(r"^\s*```json[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$", re.IGNORECASE)
 
 
 def normalize_llm_text(text: str) -> str:
     """去除首尾空白；仅在整个响应都是 JSON 围栏时拆除围栏。"""
 
-    if not text:
-        return ""
-    s     = str(text).strip()
-    match = _JSON_BLOCK_RE.fullmatch(s)
-    if match:
-        return match.group(1).strip()
-    return s
+    stripped = text.strip()
+    match    = _JSON_BLOCK_RE.fullmatch(stripped)
+    return match.group(1).strip() if match else stripped
 
 
 # 合法字符串作为整体匹配，防止修复结构时改写用户正文中的逗号或类似键名的文字。

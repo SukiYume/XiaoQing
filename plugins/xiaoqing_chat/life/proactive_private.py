@@ -91,17 +91,16 @@ async def consider_private(
 
     cfg      = runtime.cfg.proactive
     chat_id  = format_scope(channel_name(), "private", user_id)
-    key      = chat_id
-    record   = state.proactive_state.get(key)
+    record   = state.proactive_state.get(chat_id)
     today    = day_key(local_datetime(now))
     interval = cfg.private_min_interval_minutes * 60.0
     if record.count_on(today) >= cfg.private_daily_budget:
-        log_skip(key, "private_daily_cap")
+        log_skip(chat_id, "private_daily_cap")
         return None
     generation = get_profile_generation(context.data_dir, chat_id)
     history = list(await state.memory_store.get_recent_async(chat_id, max_items=40))
     if friend_spoke_recently(history, now=now, quiet_minutes=cfg.private_quiet_minutes):
-        log_skip(key, "private_friend_active")
+        log_skip(chat_id, "private_friend_active")
         return None
 
     # 刚试过、对方此刻忙、间隔没到、上一条还没回：只有到期时间就在间隔之内的素材
@@ -126,7 +125,7 @@ async def consider_private(
     else:
         held = ""
     if held and not urgent:
-        log_skip(key, held, minutes_since=(now - record.last_ts) / 60)
+        log_skip(chat_id, held, minutes_since=(now - record.last_ts) / 60)
         return None
     chosen = (urgent if held else offers)[:MAX_OFFERS_PER_MESSAGE]
 
@@ -156,7 +155,7 @@ async def consider_private(
             loop = recalled.due[0]
         missing = cfg.private_miss_after_days > 0 and quiet_days >= cfg.private_miss_after_days
     if not chosen and not candidates and loop is None and not missing:
-        log_skip(key, "private_no_material")
+        log_skip(chat_id, "private_no_material")
         return None
 
     bot_name = configured_bot_name(context)

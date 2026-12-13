@@ -50,8 +50,8 @@ def image_parts(message: StoredMessage, inbox: Path | None = None) -> list[dict[
 
     found: list[dict[str, Any]] = []
     for part in message.parts:
-        raw = str(part.get("file_path") or "")
-        if part.get("kind") not in _IMAGE_KINDS or not raw:
+        raw = part.get("file_path")
+        if part["kind"] not in _IMAGE_KINDS or not raw:
             continue
         path = Path(raw)
         if inbox is not None and not path.resolve().is_relative_to(inbox):
@@ -64,7 +64,7 @@ def image_parts(message: StoredMessage, inbox: Path | None = None) -> list[dict[
 def _has_image(message: StoredMessage) -> bool:
     """这条消息发过图片（含图片表情），不论原图缓存还在不在：识图描述照样能看。"""
 
-    return any(part.get("kind") in _IMAGE_KINDS for part in message.parts)
+    return any(part["kind"] in _IMAGE_KINDS for part in message.parts)
 
 
 def _fingerprint(message: StoredMessage) -> str:
@@ -166,7 +166,7 @@ def _select(
                 "images": [
                     {
                         "path"       : str(part["file_path"]),
-                        "description": str(part.get("description") or "").strip(),
+                        "description": part.get("description", "").strip(),
                     }
                     for part in image_parts(message, inbox)
                 ],

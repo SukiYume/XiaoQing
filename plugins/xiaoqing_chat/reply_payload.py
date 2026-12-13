@@ -1,16 +1,21 @@
-"""把规范化消息部件编排为展示文本和可投递批次。"""
+"""把规范化消息部件编排为展示文本和可投递批次，并保存一轮回复共用的现场。"""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.sdk.plugin_base import emoji, image, segments, sticker
 
 from .llm.postprocess import LONG_BUBBLE_CHARS, split_chat_reply
 from .media_registry import MEDIA_PLACEHOLDER_RE, rebuild_message_content
 from .message_parts import parts_to_template_and_media, template_with_fallback_placeholders
+from .runtime_state import reply_is_stale
+from .store_base import session_is_current
+
+if TYPE_CHECKING:
+    from .chat_runtime import HandlerContext
 
 # 聊天气泡行尾的单个句号像公文；省略号、连用标点和代码块保持原样。讲解、文稿这类长气泡的标点不动。
 _LONE_FULL_STOP_RE = re.compile(r"(?<![。.…])。$", re.MULTILINE)
@@ -24,22 +29,16 @@ class ReplyPayload:
 
 
 def _media_segment(spec: dict[str, Any]) -> dict[str, Any] | None:
-    kind = str(spec.get("kind", "") or "").strip()
-    if kind == "emoji":
-        file_path = str(spec.get("file_path", "") or "").strip()
-        if file_path:
-            summary = str(spec.get("description", "") or spec.get("marker", "") or "").strip()
-            return emoji(file_path, summary=summary)
-        return None
-    if kind == "image":
-        file_path = str(spec.get("file_path", "") or "").strip()
-        if file_path:
-            return image(file_path)
-        return None
+    kind = spec["kind"]
     if kind == "builtin_sticker":
-        face_id = str(spec.get("face_id", "") or "").strip()
+        face_id = spec.get("face_id")
         return sticker(face_id) if face_id else None
-    return None
+    file_path = spec.get("file_path")
+    if not file_path:
+        return None
+    if kind == "emoji":
+        return emoji(file_path, summary=spec.get("description") or spec.get("marker") or "")
+    return image(file_path)
 
 
 def _build_batch_segments(
@@ -110,19 +109,32 @@ def build_reply_payload_from_parts(reply_parts) -> ReplyPayload:
     )
 
 
-@dataclass(frozen=True)
-class PreparedSmalltalkTurn:
+@dataclass
+class SmalltalkTurn:
+    """一轮闲聊回复从通过门控到投递结算共用的现场：入口给出的几项，加上生成、投递过程中补上的。"""
+
+    hctx        : HandlerContext
+    event       : dict[str, Any]
     text        : str
     forced      : bool
     force_reason: str
     mood_text   : str
-
-
-@dataclass
-class GeneratedSmalltalkTurn:
-    local_id          : str                        = ""
-    session_generation: str | None                 = None
-    reply             : str                        = ""
-    reply_parts       : tuple[dict[str, Any], ...] = ()
+    started_at  : float
+    # 要接的那条用户消息在聊天记录里的本地 ID，生成开始时登记。
+    local_id: str = ""
+    # 生成开始时的会话代际；其间会话被重置就不再发出。
+    session_generation: str | None = None
+    # 回复里告诉了对方、投递成功后要结算的“看视频”请求。
+    watch_told: tuple[str, ...] = ()
+    # 这一轮提示过的未完话头 (话头, 模式)，投递后结算。
+    open_loop: tuple[Any, str] | None = None
     # 本轮生成、修正与发送前等待的耗时，随 smalltalk.done 记录。
     timings: dict[str, Any] = field(default_factory=dict)
+
+    def is_stale(self) -> bool:
+        """会话已被重置，或要接的那句话已经滚出聊天记录的保留范围。"""
+
+        chat_id = self.hctx.chat_id
+        return not session_is_current(self.hctx.data_dir, chat_id, self.session_generation) or (
+            bool(self.local_id) and reply_is_stale(chat_id, self.local_id)
+        )

@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.shared.atomic_store import AtomicJsonStore
+from core.sdk.plugin_base import load_json, write_json
 from core.shared.image_validation import (
     WEB_IMAGE_FORMAT_EXTENSIONS,
     WEB_IMAGE_MIME_FORMATS,
@@ -216,22 +217,29 @@ def confirm_jargon(state: ChatRuntimeState, chat_id: str, rows: Sequence[tuple[s
     return changed
 
 
+async def _turn_context(
+    capability: Any, runtime: ChatRuntime, request: dict[str, Any], error_event: str, **fields: Any
+) -> Any:
+    """向 xiaoqing_life 要一次 ``turn_context``；超时或出错时记一条日志，返回 None。"""
+
+    try:
+        return await asyncio.wait_for(
+            capability.turn_context(request),
+            timeout=float(runtime.cfg.life.online_life_timeout_seconds),
+        )
+    except Exception as exc:
+        log.info(LogEvent(error_event, error=exc, **fields))
+        return None
+
+
 async def probe_online_life(context: Any, runtime: ChatRuntime) -> bool:
     """xiaoqing_life 是否在线且开启（``turn_context(mode="probe")``）；任何失败都是 False。"""
 
-    life_cfg   = runtime.cfg.life
     capability = optional_capability(context, "life_context")
-    if capability is None or not life_cfg.enable_online_life:
+    if capability is None or not runtime.cfg.life.enable_online_life:
         return False
-    try:
-        raw = await asyncio.wait_for(
-            capability.turn_context({"mode": "probe"}),
-            timeout=float(life_cfg.online_life_timeout_seconds),
-        )
-        return isinstance(raw, dict) and raw.get("online_life") is True
-    except Exception as exc:
-        log.info(LogEvent("life.probe_error", error=exc))
-        return False
+    raw = await _turn_context(capability, runtime, {"mode": "probe"}, "life.probe_error")
+    return isinstance(raw, dict) and raw.get("online_life") is True
 
 
 async def fetch_share_candidates(
@@ -247,9 +255,8 @@ async def fetch_share_candidates(
     哪些经历是这个群聊到才去搜的，写进候选的说明里。
     """
 
-    life_cfg   = runtime.cfg.life
     capability = optional_capability(context, "life_context")
-    if capability is None or not life_cfg.enable_life_share:
+    if capability is None or not runtime.cfg.life.enable_life_share:
         return []
     request: dict[str, Any] = {
         "mode"       : "proactive",
@@ -258,14 +265,8 @@ async def fetch_share_candidates(
     if topics:
         request["is_private"] = False
         request["topics"]     = list(topics)[:_MAX_KNOWN_TOPICS]
-    try:
-        raw = await asyncio.wait_for(
-            capability.turn_context(request), timeout=float(life_cfg.online_life_timeout_seconds)
-        )
-    except Exception as exc:
-        log.info(LogEvent("life.share_candidates_error", error=exc))
-        return []
-    rows                        = raw.get("share_candidates") if isinstance(raw, dict) else None
+    raw = await _turn_context(capability, runtime, request, "life.share_candidates_error")
+    rows = raw.get("share_candidates") if isinstance(raw, dict) else None
     found: list[dict[str, Any]] = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict) or not isinstance(row.get("episode_id"), str):
@@ -300,9 +301,8 @@ async def fetch_online_life(
     这一轮原话里本群还没确认意思的说法。``video_links`` / ``watch_ids`` 见 ``build_request``。
     """
 
-    life_cfg   = runtime.cfg.life
     capability = optional_capability(context, "life_context")
-    if capability is None or not life_cfg.enable_online_life:
+    if capability is None or not runtime.cfg.life.enable_online_life:
         return EMPTY_ONLINE_LIFE
     jargon: list[str] = []
     if not is_private:
@@ -320,18 +320,18 @@ async def fetch_online_life(
         video_links     = video_links,
         watch_ids       = watch_ids,
     )
-    try:
-        raw = await asyncio.wait_for(
-            capability.turn_context(request), timeout=float(life_cfg.online_life_timeout_seconds)
-        )
-        online = parse_response(raw)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        log.info(LogEvent("reply.online_life.error", chat_id=chat_id, error=exc))
-        return EMPTY_ONLINE_LIFE
+    raw = await _turn_context(
+        capability, runtime, request, "reply.online_life.error", chat_id=chat_id
+    )
+    online = parse_response(raw)
     if online.verified_terms:
-        await _confirm_verified(state, chat_id, online.verified_terms)
+        # 回写黑话库失败只记日志，不影响这一轮拿到的网上生活。
+        try:
+            changed = await asyncio.to_thread(confirm_jargon, state, chat_id, online.verified_terms)
+        except Exception as exc:
+            log.info(LogEvent("reply.online_life.jargon_confirm_error", chat_id=chat_id, error=exc))
+        else:
+            log.info(LogEvent("reply.online_life.jargon_confirmed", chat_id=chat_id, count=changed))
     return online
 
 
@@ -344,16 +344,9 @@ async def fetch_followups(context: Any, runtime: ChatRuntime) -> list[dict[str, 
     capability = optional_capability(context, "life_context")
     if capability is None or not runtime.cfg.life.enable_watch_requests:
         return []
-    try:
-        raw = await asyncio.wait_for(
-            capability.turn_context({"mode": "followups"}),
-            timeout=float(runtime.cfg.life.online_life_timeout_seconds),
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        log.info(LogEvent("life.watch.followups_error", error=exc))
-        return []
+    raw = await _turn_context(
+        capability, runtime, {"mode": "followups"}, "life.watch.followups_error"
+    )
     rows                        = raw.get("followups") if isinstance(raw, dict) else None
     found: list[dict[str, str]] = []
     for row in rows if isinstance(rows, list) else []:
@@ -371,96 +364,44 @@ async def report_told(context: Any, runtime: ChatRuntime, ids: Sequence[str]) ->
     capability = optional_capability(context, "life_context")
     if capability is None or not ids:
         return
-    try:
-        await asyncio.wait_for(
-            capability.turn_context({"mode": "told", "told_ids": list(ids)}),
-            timeout=float(runtime.cfg.life.online_life_timeout_seconds),
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        log.info(LogEvent("life.watch.told_error", error=exc))
-
-
-async def _confirm_verified(
-    state: ChatRuntimeState, chat_id: str, rows: Sequence[tuple[str, str]]
-) -> None:
-    """回写黑话库失败只记日志，不影响这一轮拿到的网上生活。"""
-
-    try:
-        changed = await asyncio.to_thread(confirm_jargon, state, chat_id, rows)
-    except Exception as exc:
-        log.info(LogEvent("reply.online_life.jargon_confirm_error", chat_id=chat_id, error=exc))
-        return
-    log.info(LogEvent("reply.online_life.jargon_confirmed", chat_id=chat_id, count=changed))
+    request = {"mode": "told", "told_ids": list(ids)}
+    await _turn_context(capability, runtime, request, "life.watch.told_error")
 
 
 # ───────────────────────────── 梗图同步 ─────────────────────────────
 
 _MEME_PAGE_LIMIT = 10
 _MEME_MAX_PAGES  = 10
-_MEME_MAX_B64    = 3 * 1024 * 1024
 _CURSOR_FILE     = "life_memes_cursor.json"
 
 
-def _cursor_store(context: Any) -> Any:
-    return AtomicJsonStore(Path(context.data_dir) / "life" / _CURSOR_FILE)
-
-
-def _read_cursor(context: Any) -> float:
-    value = _cursor_store(context).read({}).get("since", 0.0)
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
-
-
-def _decode_meme(raw: Any, runtime: ChatRuntime) -> tuple[bytes, str, str, tuple[str, ...]] | None:
-    """校验一张导出的梗图；返回 (字节, 后缀, 名字, 标签)，不合格返回 None。"""
-
-    import base64
-    import binascii
-    import hashlib
-
-    if not isinstance(raw, dict):
-        return None
-    sha, label = raw.get("sha256"), raw.get("label")
-    mime     = str(raw.get("mime"))
-    suffix   = WEB_IMAGE_FORMAT_EXTENSIONS.get(WEB_IMAGE_MIME_FORMATS.get(mime, ""))
-    data_b64 = raw.get("data_b64")
-    if not (isinstance(sha, str) and isinstance(label, str) and label.strip() and suffix):
-        return None
-    if not isinstance(data_b64, str) or len(data_b64) > _MEME_MAX_B64:
-        return None
-    try:
-        image = base64.b64decode(data_b64, validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    if hashlib.sha256(image).hexdigest() != sha:
-        return None
-    if not _valid_meme_image(image, runtime, mime):
-        return None
-    tags_raw = raw.get("emotion_tags")
-    tags     = tuple(
-        t.strip()[:6]
-        for t in (tags_raw if isinstance(tags_raw, list) else [])
-        if isinstance(t, str) and t.strip()
-    )[:3]
-    return image, suffix, label.strip()[:8], tags
-
-
-def _valid_meme_image(image: bytes, runtime: ChatRuntime, mime: str) -> bool:
-    """导入前再按表情库自己的图片预算校验一遍（xiaoqing_life 一侧的校验不能替代这一道）。"""
+def _decode_meme(
+    raw: dict[str, Any], runtime: ChatRuntime
+) -> tuple[bytes, str, str, tuple[str, ...]] | None:
+    """解出一张导出的梗图；返回 (字节, 后缀, 名字, 标签)。格式不支持或超出表情库自己的图片预算时返回 None。"""
 
     from ..media.loading import image_validation_limits
 
+    mime   = raw["mime"]
+    suffix = WEB_IMAGE_FORMAT_EXTENSIONS.get(WEB_IMAGE_MIME_FORMATS.get(mime, ""))
+    if suffix is None:
+        return None
+    image = base64.b64decode(raw["data_b64"])
     try:
         validate_image_bytes(
             image,
             limits            = image_validation_limits(runtime.cfg.media),
             format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
-            expected_format   = WEB_IMAGE_MIME_FORMATS.get(mime),
+            expected_format   = WEB_IMAGE_MIME_FORMATS[mime],
         )
     except ImageValidationError:
-        return False
-    return True
+        return None
+    return (
+        image,
+        suffix,
+        raw["label"].strip()[:8],
+        tuple(tag.strip()[:6] for tag in raw["emotion_tags"][:3]),
+    )
 
 
 async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) -> tuple[int, bool]:
@@ -470,7 +411,7 @@ async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) 
 
     changed  = 0
     complete = True
-    for raw in page.get("memes", []) if isinstance(page.get("memes"), list) else []:
+    for raw in page["memes"]:
         decoded = await run_media_blocking(_decode_meme, raw, runtime)
         if decoded is None:
             continue
@@ -490,13 +431,12 @@ async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) 
         except Exception as exc:
             complete = False
             log.info(LogEvent("life.memes.import_error", error=exc))
-    for sha in page.get("revoked", []) if isinstance(page.get("revoked"), list) else []:
-        if isinstance(sha, str):
-            try:
-                changed += bool(await run_media_blocking(remove_external_emoji, context, sha))
-            except Exception as exc:
-                complete = False
-                log.info(LogEvent("life.memes.remove_error", error=exc))
+    for sha in page["revoked"]:
+        try:
+            changed += bool(await run_media_blocking(remove_external_emoji, context, sha))
+        except Exception as exc:
+            complete = False
+            log.info(LogEvent("life.memes.remove_error", error=exc))
     return changed, complete
 
 
@@ -509,25 +449,22 @@ async def sync_life_memes(context: Any, runtime: ChatRuntime) -> int:
     capability = optional_capability(context, "life_context")
     if capability is None or not runtime.cfg.life.enable_life_memes:
         return 0
-    cursor  = _read_cursor(context)
-    changed = 0
+    cursor_path = Path(context.data_dir) / "life" / _CURSOR_FILE
+    cursor      = load_json(cursor_path, {"since": 0.0})["since"]
+    changed     = 0
     try:
         for _ in range(_MEME_MAX_PAGES):
             page = await capability.export_memes({"since": cursor, "limit": _MEME_PAGE_LIMIT})
-            if not isinstance(page, dict):
+            if page is None:
                 break
             applied, complete = await _apply_page(context, runtime, page)
             changed += applied
             if not complete:
                 break
-            next_since = page.get("next_since")
-            if isinstance(next_since, (int, float)) and not isinstance(next_since, bool):
-                cursor = max(cursor, float(next_since))
-                _cursor_store(context).write_with_backup({"since": cursor})
-            if not page.get("has_more"):
+            cursor = max(cursor, page["next_since"])
+            write_json(cursor_path, {"since": cursor})
+            if not page["has_more"]:
                 break
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:
         log.info(LogEvent("life.memes.sync_error", error=exc))
     return changed

@@ -56,7 +56,6 @@ from .life.online import probe_online_life, sync_life_memes
 from .life.proactive_private import consider_private
 from .life.watch_requests import report_watched, run_followups, waiting_for
 from .media.loading import run_media_blocking
-from .memory.client import outbox_for
 from .memory.client import sync_all as sync_memory
 from .runtime_state import bound_state
 from .runtime_state import get_state as _state
@@ -92,8 +91,8 @@ def _help_text(context: Any) -> str:
 
 
 async def init(context: PluginContextProtocol) -> None:
-    state = bound_state(context)
-    state.start_accepting_background_tasks()
+    state                            = bound_state(context)
+    state.accepting_background_tasks = True
     await run_media_blocking(state.media_store.load)
     log.info(LogEvent("plugin.init.done"))
 
@@ -161,7 +160,6 @@ async def _flush_shutdown_state(context: Any, state: Any) -> None:
         ("memory_store", state.memory_store.persist_all),
         ("media_store", state.media_store.flush),
         ("proactive_state", state.proactive_state.flush),
-        ("memory_outbox", outbox_for(context.data_dir).flush),
     )
     for component, flush in flushers:
         try:
@@ -174,8 +172,8 @@ async def shutdown(context: PluginContextProtocol) -> None:
     """停止新后台工作，完整落盘，再取消后台任务并做最终落盘。"""
 
     log.info(LogEvent("plugin.shutdown.start"))
-    state = _state()
-    state.stop_accepting_background_tasks()
+    state                            = _state()
+    state.accepting_background_tasks = False
 
     # Core 的总关闭预算由所有插件共享，防抖和后台学习直接进入取消收尾。
     pending = state.background_tasks()
@@ -199,70 +197,50 @@ async def shutdown(context: PluginContextProtocol) -> None:
 async def scheduled_daily_life(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每天早上安排角色今天的生活小事。"""
 
-    try:
-        runtime = load_runtime(context)
-        if not runtime.cfg.life.enable_daily_life:
-            return []
-        card = runtime.cfg.personality.card
-        await ensure_today(
-            store       = bound_state(context).daily_life,
-            persona     = card.facts(configured_bot_name(context)),
-            routine     = card.routine,
-            secrets     = ai_route_context(context),
-            llm         = runtime.cfg.llm_config("reasoning"),
-            online_life = await probe_online_life(context, runtime),
-        )
-    except Exception as exc:
-        log_public_error(context, exc, component="xiaoqing_chat.daily_life")
+    runtime = load_runtime(context)
+    if not runtime.cfg.life.enable_daily_life:
+        return []
+    card = runtime.cfg.personality.card
+    await ensure_today(
+        store       = bound_state(context).daily_life,
+        persona     = card.facts(configured_bot_name(context)),
+        routine     = card.routine,
+        secrets     = ai_route_context(context),
+        llm         = runtime.cfg.llm_config("reasoning"),
+        online_life = await probe_online_life(context, runtime),
+    )
     return []
 
 
 async def scheduled_life_memes(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """把 xiaoqing_life 收集的梗图同步进表情库；开关关闭或能力缺失时什么也不做。"""
 
-    try:
-        runtime = load_runtime(context)
-        if not runtime.cfg.life.enable_life_memes:
-            return []
+    runtime = load_runtime(context)
+    if runtime.cfg.life.enable_life_memes:
         await sync_life_memes(context, runtime)
-    except Exception as exc:
-        log_public_error(context, exc, component="xiaoqing_chat.life_memes")
     return []
 
 
 async def scheduled_memory_sync(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """把各会话近期历史里还没推给统一记忆的消息推过去（首次启动的种子、推送失败后的补推）。"""
 
-    try:
-        pushed = await sync_memory(
-            context, bound_state(context), bot_name=configured_bot_name(context)
-        )
-        if pushed:
-            log.info(LogEvent("memory.sync.done", chats=pushed))
-    except Exception as exc:
-        log_public_error(context, exc, component="xiaoqing_chat.memory_sync")
+    pushed = await sync_memory(context, bound_state(context), bot_name=configured_bot_name(context))
+    if pushed:
+        log.info(LogEvent("memory.sync.done", chats=pushed))
     return []
 
 
 async def scheduled_proactive(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """定时检查冷群，以群友身份主动开口；``proactive.enabled`` 关闭时什么也不做。"""
 
-    try:
-        return await proactive.run_proactive(context, consider_private)
-    except Exception as exc:
-        log_public_error(context, exc, component="xiaoqing_chat.proactive")
-        return []
+    return await proactive.run_proactive(context, consider_private)
 
 
 async def scheduled_urgent_proactive(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每分钟一次的高优检查：被高优素材唤醒（``urgent_offer``）的会话按定时检查同样的流程马上看一次；没有被
     唤醒的会话时什么也不做。"""
 
-    try:
-        return await proactive.run_woken(context, consider_private)
-    except Exception as exc:
-        log_public_error(context, exc, component="xiaoqing_chat.proactive")
-        return []
+    return await proactive.run_woken(context, consider_private)
 
 
 def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
@@ -279,9 +257,8 @@ async def forget(scope: str, context) -> None:
     之后重试，重置的人看到的也是没清成。
     """
 
-    state   = bound_state(context)
-    pending = state.pop_persist_task(scope)
-    if pending is not None and not pending.done():
+    state = bound_state(context)
+    if (pending := state.debounce_tasks.pop(f"persist:{scope}", None)) is not None:
         pending.cancel()
     async with chat_lock(scope):
         await reset_chat_session(state, scope, Path(context.data_dir))
@@ -324,8 +301,4 @@ async def urgent_offer(payload: dict[str, Any], context) -> None:
 async def scheduled_life_followups(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """朋友请她看的视频看完了：她醒着时回那个会话说一两句；``life.enable_watch_requests`` 关闭时什么也不做。"""
 
-    try:
-        return await run_followups(context)
-    except Exception as exc:
-        log_public_error(context, exc, component="xiaoqing_chat.life_followups")
-        return []
+    return await run_followups(context)

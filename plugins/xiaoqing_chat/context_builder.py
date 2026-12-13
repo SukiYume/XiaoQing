@@ -27,7 +27,7 @@ def _context_overlap(query: str, description: str) -> int:
     return len(tokens(query) & tokens(description))
 
 
-def _recent_bot_text(state: ChatRuntimeState, chat_id: str) -> str:
+def recent_bot_text(state: ChatRuntimeState, chat_id: str) -> str:
     """她在最近几条消息里说过的话，用来避开刚用过的说法和梗。"""
 
     return "\n".join(
@@ -38,13 +38,12 @@ def _recent_bot_text(state: ChatRuntimeState, chat_id: str) -> str:
 
 
 def expression_context(
-    runtime: ChatRuntime, state: ChatRuntimeState, chat_id: str, text: str
+    runtime: ChatRuntime, state: ChatRuntimeState, chat_id: str, text: str, recent_bot: str
 ) -> str:
-    """本群学到的表达里最贴合这句话的一条；没有贴合的时为空。"""
+    """本群学到的表达里最贴合这句话的一条；没有贴合的时为空。``recent_bot`` 见 ``recent_bot_text``。"""
 
     if not runtime.cfg.expression.enable_expression_selector:
         return ""
-    recent_bot = _recent_bot_text(state, chat_id)
     candidates = [
         (relevance, ex)
         for ex in state.bw_expr_store.load()
@@ -61,14 +60,15 @@ def expression_context(
     return f"表达习惯（可参考，别生硬照抄）：\n- {prefix}{ex.situation}：{ex.style}"
 
 
-def jargon_block(state: ChatRuntimeState, chat_id: str, text: str) -> tuple[str, tuple[str, ...]]:
+def jargon_block(
+    state: ChatRuntimeState, chat_id: str, text: str, recent_bot: str
+) -> tuple[str, tuple[str, ...]]:
     """（本群黑话块, 块里按本群已确认的释义解释了的说法）。
 
     优先读取本群释义，并提供少量可迁移的表达候选。解释了的说法交给网上生活，同一个词不再解释
     第二遍；本群只有猜测的不算，网上生活查实的意思照常给。
     """
-    recent_bot = _recent_bot_text(state, chat_id)
-    visible    = [
+    visible = [
         rec
         for rec in state.bw_jargon_store.load().values()
         if rec.meaning and rec.visible_to(chat_id)

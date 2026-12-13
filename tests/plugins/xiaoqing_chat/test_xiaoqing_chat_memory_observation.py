@@ -182,24 +182,13 @@ async def test_observe_outgoing_action_skips_sensitive_external_plugin_output(mo
     from plugins.xiaoqing_chat.handlers import observe_outgoing_action
 
     context, model, state = _chat(mock_context)
-    action = {
-        "action": "send_private_msg",
-        "params": {
-            "user_id": 123456789,
-            "message": [
-                {
-                    "type": "text",
-                    "data": {
-                        "text": (
-                            "🔑 Pendo Web 登录 Token\n"
-                            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
-                            "eyJzdWIiOiIxMjMifQ.signature"
-                        )
-                    },
-                }
-            ],
-        },
-    }
+    action = message_action(
+        (
+            "🔑 Pendo Web 登录 Token\n"
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.signature"
+        ),
+        user_id=123456789,
+    ).model_dump()
 
     await observe_outgoing_action({"action": action, "source_plugin": "pendo"}, context)
     assert state.memory_store.get(private_scope(123456789)) == []

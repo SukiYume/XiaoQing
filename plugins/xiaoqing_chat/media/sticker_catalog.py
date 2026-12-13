@@ -1,16 +1,12 @@
-"""合并通道内置表情名称与运行时观察记录，并维护有界目录缓存。
+"""合并通道内置表情名称与运行时观察记录。
 
 内置 JSON 是只读基线，用户目录只持久化使用次数、时间或新增别名，不能把整份内置
-清单复制到 data 目录。缓存键按数据目录隔离，并同时校验文件纳秒时间与大小；损坏的
-计数、时间或顶层结构按安全默认值修复，不能阻断消息处理。
+清单复制到 data 目录。
 """
 
 from __future__ import annotations
 
-import math
 import time
-from collections import OrderedDict
-from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,11 +17,6 @@ from core.shared.atomic_store import keyed_path_lock
 from core.shared.lifecycle import to_thread_owned
 
 from .stickers import clean_face_text
-
-_CATALOG_CACHE_MAX_ENTRIES                                                             = 32
-_CATALOG_CACHE: OrderedDict[str, tuple[tuple[int, int, int, int], list[BuiltinEntry]]] = (
-    OrderedDict()
-)
 
 
 @dataclass(frozen=True)
@@ -42,97 +33,25 @@ def _catalog_path(context) -> Path:
     return (Path(context.data_dir) / "media" / f"stickers.{channel_name()}.json").resolve()
 
 
-def _bundled_path(context) -> Path | None:
-    media = getattr(context.capabilities, "channel_media", None)
-    return getattr(media, "sticker_catalog", None)
-
-
 def _load_payload(context) -> dict[str, Any]:
-    loaded : Any = load_json(_catalog_path(context), default={"entries": {}})
-    payload: dict[str, Any] = loaded if isinstance(loaded, dict) else {"entries": {}}
-    entries                 = payload.get("entries")
-    if not isinstance(entries, dict):
-        payload["entries"] = {}
-    return payload
+    return load_json(_catalog_path(context), default={"entries": {}})
 
 
 def _save_payload(context, payload: dict[str, Any]) -> None:
     path = _catalog_path(context)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_json(path, payload)
-    _CATALOG_CACHE.pop(str(path), None)
-
-
-def _catalog_signature(context) -> tuple[int, int, int, int] | None:
-    catalog_path = _catalog_path(context)
-    bundled_path = _bundled_path(context)
-    try:
-        catalog_stat = catalog_path.stat() if catalog_path.exists() else None
-        bundled_stat = bundled_path.stat() if bundled_path and bundled_path.exists() else None
-    except OSError:
-        return None
-    return (
-        catalog_stat.st_mtime_ns if catalog_stat is not None else -1,
-        catalog_stat.st_size if catalog_stat is not None else -1,
-        bundled_stat.st_mtime_ns if bundled_stat is not None else -1,
-        bundled_stat.st_size if bundled_stat is not None else -1,
-    )
-
-
-def _store_catalog_cache(
-    key: str, signature: tuple[int, int, int, int], entries: list[BuiltinEntry]
-) -> None:
-    _CATALOG_CACHE.pop(key, None)
-    _CATALOG_CACHE[key] = (signature, list(entries))
-    while len(_CATALOG_CACHE) > _CATALOG_CACHE_MAX_ENTRIES:
-        _CATALOG_CACHE.popitem(last=False)
-
-
-def _save_payload_if_changed(
-    context, *, original_payload: dict[str, Any], payload: dict[str, Any]
-) -> None:
-    if payload == original_payload:
-        return
-    _save_payload(context, payload)
-
-
-def _load_bundled_labels(context) -> dict[str, tuple[str, ...]]:
-    path = _bundled_path(context)
-    if path is None:
-        return {}
-    payload: Any = load_json(path, default={"entries": {}})
-    raw_entries = payload.get("entries") if isinstance(payload, dict) else {}
-    entries: dict[str, tuple[str, ...]] = {}
-    if isinstance(raw_entries, dict):
-        for face_id, raw_labels in raw_entries.items():
-            normalized_id = str(face_id or "").strip()
-            if not normalized_id:
-                continue
-            labels = _normalize_labels(raw_labels, face_id=normalized_id, allow_placeholder=False)
-            if labels:
-                entries[normalized_id] = labels
-
-    return entries
 
 
 def _placeholder_label(face_id: str) -> str:
-    normalized_id = str(face_id or "").strip()
-    if normalized_id:
-        return f"系统表情#{normalized_id}"
-    return "系统表情"
+    return f"系统表情#{face_id}"
 
 
 def _normalize_labels(
-    values: Any, *, face_id: str = "", allow_placeholder: bool = False
+    values: str | list[str], *, face_id: str = "", allow_placeholder: bool = False
 ) -> tuple[str, ...]:
     labels: list[str] = []
-    if isinstance(values, set):
-        items = sorted(values, key=str)
-    elif isinstance(values, (list, tuple)):
-        items = list(values)
-    else:
-        items = [values]
-    for item in items:
+    for item in [values] if isinstance(values, str) else values:
         label = clean_face_text(item)
         if not label:
             continue
@@ -145,72 +64,55 @@ def _normalize_labels(
     return tuple(labels)
 
 
-def _nonnegative_int(value: Any) -> int:
-    try:
-        parsed = int(value or 0)
-    except (TypeError, ValueError, OverflowError):
-        return 0
-    return max(0, parsed)
+def _load_bundled_labels(context) -> dict[str, tuple[str, ...]]:
+    media = context.capabilities.channel_media
+    path  = getattr(media, "sticker_catalog", None)
+    if path is None:
+        return {}
+    raw_entries: dict[str, Any] = load_json(path, default={"entries": {}})["entries"]
+    labels = {face_id: _normalize_labels(raw) for face_id, raw in raw_entries.items()}
+    return {face_id: names for face_id, names in labels.items() if names}
 
 
-def _nonnegative_float(value: Any) -> float:
-    try:
-        parsed = float(value or 0.0)
-    except (TypeError, ValueError, OverflowError):
-        return 0.0
-    return max(0.0, parsed) if math.isfinite(parsed) else 0.0
-
-
-def _entry_from_payload(face_id: str, data: dict[str, Any]) -> BuiltinEntry | None:
-    labels = _normalize_labels(data.get("labels", []), face_id=face_id, allow_placeholder=True)
-    if not labels:
-        if not str(face_id or "").strip():
-            return None
-        labels = (_placeholder_label(face_id),)
-    label = labels[0]
-    return BuiltinEntry(
-        face_id      = face_id,
-        label        = label,
-        aliases      = labels,
-        usage_count  = _nonnegative_int(data.get("usage_count", 0)),
-        last_used_ts = _nonnegative_float(data.get("last_used_ts", 0.0)),
-        marker       = f"[内置表情：{label}]",
-    )
-
-
-def _merge_face_record(
-    entries: dict[str, Any], face_id: str, labels: tuple[str, ...], *, used: bool
-) -> None:
+def _merged_face_record(
+    current: dict[str, Any] | None, labels: tuple[str, ...], *, used: bool
+) -> dict[str, Any]:
     """把名字并进 face_id 的记录；used 为真时使用次数加一、使用时间设为现在。"""
 
-    current = entries.get(face_id)
-    known   = current if isinstance(current, dict) else {}
-    merged  = list(
-        _normalize_labels(known.get("labels", []), face_id=face_id, allow_placeholder=True)
-    )
-    for item in labels:
-        if item not in merged:
-            merged.append(item)
-    usage_count      = _nonnegative_int(known.get("usage_count", 0))
-    last_used_ts     = _nonnegative_float(known.get("last_used_ts", 0.0))
-    entries[face_id] = {
+    current = current or {"labels": [], "usage_count": 0, "last_used_ts": 0.0}
+    merged  = list(current["labels"])
+    merged += [label for label in labels if label not in merged]
+    return {
         "labels"      : merged,
-        "usage_count" : usage_count + 1 if used else usage_count,
-        "last_used_ts": float(time.time()) if used else last_used_ts,
+        "usage_count" : current["usage_count"] + used,
+        "last_used_ts": time.time() if used else current["last_used_ts"],
     }
 
 
-def record_face_observation(context, *, face_id: Any, label: Any) -> None:
+def record_face_observation(context, *, face_id: Any, label: str) -> None:
+    face_id = str(face_id or "").strip()
+    labels = _normalize_labels(label, face_id=face_id, allow_placeholder=True)
+    if not face_id or not labels:
+        return
     with keyed_path_lock(_catalog_path(context)):
-        normalized_id = str(face_id or "").strip()
-        labels = _normalize_labels(label, face_id=normalized_id, allow_placeholder=True)
-        if not normalized_id or not labels:
-            return
+        payload = _load_payload(context)
+        entries = payload["entries"]
+        record = _merged_face_record(entries.get(face_id), labels, used=False)
+        if record != entries.get(face_id):
+            entries[face_id] = record
+            _save_payload(context, payload)
 
-        payload          = _load_payload(context)
-        original_payload = deepcopy(payload)
-        _merge_face_record(payload.setdefault("entries", {}), normalized_id, labels, used=False)
-        _save_payload_if_changed(context, original_payload=original_payload, payload=payload)
+
+def mark_sticker_used_by_id(context, face_id: Any, *, label: str = "") -> None:
+    face_id = str(face_id or "").strip()
+    if not face_id:
+        return
+    labels = _normalize_labels(label, face_id=face_id, allow_placeholder=True)
+    with keyed_path_lock(_catalog_path(context)):
+        payload = _load_payload(context)
+        entries = payload["entries"]
+        entries[face_id] = _merged_face_record(entries.get(face_id), labels, used=True)
+        _save_payload(context, payload)
 
 
 async def load_builtin_catalog(context) -> list[BuiltinEntry]:
@@ -218,88 +120,45 @@ async def load_builtin_catalog(context) -> list[BuiltinEntry]:
 
 
 def _load_builtin_catalog(context) -> list[BuiltinEntry]:
+    """内置名称在前、观察到的别名在后；同时清掉用户目录里和内置基线没有区别的记录。"""
+
     with keyed_path_lock(_catalog_path(context)):
-        cache_key       = str(_catalog_path(context))
-        cache_signature = _catalog_signature(context)
-        if cache_signature is not None:
-            cached = _CATALOG_CACHE.get(cache_key)
-            if cached is not None and cached[0] == cache_signature:
-                _CATALOG_CACHE.move_to_end(cache_key)
-                return list(cached[1])
+        payload  = _load_payload(context)
+        observed = payload["entries"]
+        bundled  = _load_bundled_labels(context)
 
-        payload                = _load_payload(context)
-        original_payload       = deepcopy(payload)
-        observed_entries       = payload.setdefault("entries", {})
-        observed_ids: set[str] = set()
-
-        bundled_catalog                           = _load_bundled_labels(context)
-        merged_entries: dict[str, dict[str, Any]] = {}
-        for face_id, labels in bundled_catalog.items():
-            merged_entries[face_id] = {
-                "labels"      : list(labels),
-                "usage_count" : 0,
-                "last_used_ts": 0.0,
-            }
-
-        for face_id, data in observed_entries.items():
-            normalized_id = str(face_id or "").strip()
-            if not normalized_id or not isinstance(data, dict):
-                continue
-            observed_ids.add(normalized_id)
-            existing = merged_entries.setdefault(
-                normalized_id, {"labels": [], "usage_count": 0, "last_used_ts": 0.0}
+        results  : list[BuiltinEntry]        = []
+        persisted: dict[str, dict[str, Any]] = {}
+        for face_id in dict.fromkeys([*bundled, *observed]):
+            record = observed.get(face_id)
+            labels = list(bundled.get(face_id, ()))
+            if record is not None:
+                names = _normalize_labels(record["labels"], face_id=face_id, allow_placeholder=True)
+                labels += [name for name in names if name not in labels]
+            labels = labels or [_placeholder_label(face_id)]
+            entry  = BuiltinEntry(
+                face_id      = face_id,
+                label        = labels[0],
+                aliases      = tuple(labels),
+                usage_count  = record["usage_count"] if record is not None else 0,
+                last_used_ts = record["last_used_ts"] if record is not None else 0.0,
+                marker       = f"[内置表情：{labels[0]}]",
             )
-            observed_labels = list(
-                _normalize_labels(
-                    data.get("labels", []), face_id=normalized_id, allow_placeholder=True
-                )
-            )
-            for label in observed_labels:
-                if label not in existing["labels"]:
-                    existing["labels"].append(label)
-            existing["usage_count"] = _nonnegative_int(
-                data.get("usage_count", existing.get("usage_count", 0))
-            )
-            existing["last_used_ts"] = _nonnegative_float(
-                data.get("last_used_ts", existing.get("last_used_ts", 0.0))
-            )
-
-        results          : list[BuiltinEntry] = []
-        persisted_entries: dict[str, Any]     = {}
-        for face_id, data in merged_entries.items():
-            entry = _entry_from_payload(face_id, data)
-            if entry is None:
-                continue
             results.append(entry)
-            bundled_labels     = bundled_catalog.get(face_id, ())
-            has_observed_value = (
-                face_id not in bundled_catalog
+            if record is not None and (
+                face_id not in bundled
                 or entry.usage_count > 0
                 or entry.last_used_ts > 0
-                or any(label not in bundled_labels for label in entry.aliases)
-            )
-            if face_id in observed_ids and has_observed_value:
-                persisted_entries[face_id] = {
-                    "labels"      : list(entry.aliases),
+                or any(label not in bundled[face_id] for label in labels)
+            ):
+                persisted[face_id] = {
+                    "labels"      : labels,
                     "usage_count" : entry.usage_count,
                     "last_used_ts": entry.last_used_ts,
                 }
 
-        payload["entries"] = persisted_entries
-        _save_payload_if_changed(context, original_payload=original_payload, payload=payload)
+        if persisted != observed:
+            payload["entries"] = persisted
+            _save_payload(context, payload)
         results.sort(key=lambda item: (item.usage_count, item.last_used_ts, item.face_id))
-        updated_signature = _catalog_signature(context)
-        if updated_signature is not None:
-            _store_catalog_cache(cache_key, updated_signature, results)
         return results
-
-
-def mark_sticker_used_by_id(context, face_id: Any, *, label: Any = "") -> None:
-    with keyed_path_lock(_catalog_path(context)):
-        normalized_id = str(face_id or "").strip()
-        if not normalized_id:
-            return
-        payload = _load_payload(context)
-        labels = _normalize_labels(label, face_id=normalized_id, allow_placeholder=True)
-        _merge_face_record(payload.setdefault("entries", {}), normalized_id, labels, used=True)
-        _save_payload(context, payload)

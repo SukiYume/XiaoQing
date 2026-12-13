@@ -19,17 +19,14 @@ from .schedule import format_local
 
 @dataclass(frozen=True)
 class OpenLoop:
-    loop_id   : str
-    user_id   : int
-    user_name : str
-    title     : str
-    due_at    : float
-    created_at: float
-    status    : str   = "open"
-    asked_at  : float = 0.0
-    surfaced  : int   = 0
+    loop_id : str
+    user_id : int
+    title   : str
+    due_at  : float
+    status  : str
+    surfaced: int
     # 是她答应对方的事（统一记忆里的 self.promise），不是对方提过的事
-    promise: bool = False
+    promise: bool
 
 
 def _bigrams(text: str) -> set[str]:

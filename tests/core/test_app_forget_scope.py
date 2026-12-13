@@ -295,8 +295,7 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
     )
     # 统一记忆接收这个会话的事件，保存自我记录和到期事项。
     client = importlib.import_module(f"{package}.memory.client")
-    pushed = await client.push_pending(context, state, scope, bot_name="小青")
-    assert pushed is not None and pushed["seqs"]
+    assert await client.push_pending(context, state, scope, bot_name="小青")
     memory = app.plugin_manager.get("xiaoqing_memory").module
     store  = memory.get_runtime(_context(app, "xiaoqing_memory", user_id)).store
     note   = importlib.import_module(f"{memory.__package__}.model").Note

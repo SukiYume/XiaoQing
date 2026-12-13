@@ -18,7 +18,6 @@ from core.shared.log import LogEvent
 
 from ..llm.media_evidence import media_summary_label
 from ..media_registry import MediaRegistryStore, resolve_registered_media_items
-from ..message_parts import normalize_message_parts
 from .emoji_library import EmojiLibraryEntry, load_emoji_library, resolve_emoji_file_path
 from .markers import build_marker, split_visible_text
 from .models import SUPPORTED_IMAGE_SUFFIXES
@@ -66,12 +65,17 @@ class ImageLibraryEntry:
 
 @dataclass(frozen=True)
 class ResolvedMarker:
-    kind    : MediaMarkerKind
-    hint    : str
-    raw_span: tuple[int, int]
-    entry   : EmojiLibraryEntry | BuiltinEntry | ImageLibraryEntry
-    marker  : str
-    mode    : str
+    kind  : MediaMarkerKind
+    entry : EmojiLibraryEntry | BuiltinEntry | ImageLibraryEntry
+    marker: str
+    mode  : str
+
+
+_MODE_BY_KIND: dict[MediaMarkerKind, str] = {
+    "emoji"          : "text_with_emoji",
+    "builtin_sticker": "text_with_face",
+    "image"          : "text_with_image",
+}
 
 
 def parse_marker(text: str) -> ParsedMarker | None:
@@ -205,7 +209,7 @@ def _resolve_authorized_image_path(data_root: Path, raw_path: str | Path) -> Pat
 
 
 def _iter_image_library_files(root: Path) -> list[Path]:
-    if not root.exists() or not root.is_dir():
+    if not root.is_dir():
         return []
     files = {
         resolved
@@ -216,31 +220,22 @@ def _iter_image_library_files(root: Path) -> list[Path]:
 
 
 def _entry_from_media_ref(media_ref: Mapping[str, Any], *, file_path: Path) -> ImageLibraryEntry:
-    description = str(media_ref.get("description", "") or "").strip() or file_path.stem.replace(
-        "_", " "
-    )
-    marker = str(media_ref.get("marker", "") or "").strip() or build_marker(
-        "image", description, ()
-    )
+    description = media_ref.get("description") or file_path.stem.replace("_", " ")
     return ImageLibraryEntry(
-        media_key   = str(media_ref.get("media_key", "") or "").strip(),
-        media_hash  = str(media_ref.get("media_hash", "") or "").strip(),
+        media_key   = media_ref.get("media_key", ""),
+        media_hash  = media_ref.get("media_hash", ""),
         file_path   = file_path,
         description = description,
-        marker      = marker,
+        marker      = media_ref.get("marker") or build_marker("image", description, ()),
     )
 
 
 def _collect_library_image_entries(
     context, *, media_store: MediaRegistryStore | None
 ) -> list[ImageLibraryEntry]:
-    library_dir = (Path(context.data_dir) / "media" / "reply_images").resolve()
-    files       = _iter_image_library_files(library_dir)
-    if not files:
-        return []
-
+    library_dir                      = (Path(context.data_dir) / "media" / "reply_images").resolve()
     entries: list[ImageLibraryEntry] = []
-    for file_path in files:
+    for file_path in _iter_image_library_files(library_dir):
         media_ref = {
             "kind"       : "image",
             "file_path"  : str(file_path),
@@ -251,128 +246,78 @@ def _collect_library_image_entries(
     return entries
 
 
-def _image_entry_key(entry: ImageLibraryEntry) -> str:
-    return entry.media_key or entry.media_hash or str(entry.file_path).casefold()
-
-
 def _collect_history_image_entries(
     history: Sequence[Any], *, data_root: Path, media_store: MediaRegistryStore | None
 ) -> list[ImageLibraryEntry]:
-    seen_keys: set[str]                = set()
-    entries  : list[ImageLibraryEntry] = []
+    """最近发过的图，新的在前。"""
+
+    entries: list[ImageLibraryEntry] = []
     for message in reversed(history):
         if message.role != "assistant":
             continue
-        for part in normalize_message_parts(message.parts):
+        for part in message.parts:
             if part["kind"] != "image":
                 continue
             resolved = resolve_registered_media_items([part], store=media_store)[0]
-            file_path = str(resolved.get("file_path", "") or "").strip()
-            if not file_path:
-                continue
-            path = _resolve_authorized_image_path(data_root, file_path)
-            if path is None:
-                continue
-            candidate = _entry_from_media_ref(resolved, file_path=path)
-            dedupe_key = _image_entry_key(candidate)
-            if dedupe_key in seen_keys:
-                continue
-            seen_keys.add(dedupe_key)
-            entries.append(candidate)
+            file_path = resolved.get("file_path")
+            path      = _resolve_authorized_image_path(data_root, file_path) if file_path else None
+            if path is not None:
+                entries.append(_entry_from_media_ref(resolved, file_path=path))
     return entries
 
 
-def _merge_candidate_entries(*entry_groups: Sequence[ImageLibraryEntry]) -> list[ImageLibraryEntry]:
-    seen_keys: set[str]                = set()
-    merged   : list[ImageLibraryEntry] = []
-    for group in entry_groups:
-        for entry in group:
-            dedupe_key = _image_entry_key(entry)
-            if dedupe_key in seen_keys:
-                continue
-            seen_keys.add(dedupe_key)
-            merged.append(entry)
-    return merged
-
-
-async def _resolve_emoji_marker(
-    parsed: ParsedMarker, *, context, runtime, chat_id: str, strict: bool = False
-) -> ResolvedMarker | None:
-    entries = await load_emoji_library(context, runtime, chat_id=chat_id)
-    entry = find_candidate_by_hint(
-        entries,
-        parsed.hint,
-        key_fn=lambda item: (
-            item.marker,
-            item.description,
-            item.media_hash,
-            *tuple(item.emotion_tags),
-        ),
-        strict=strict,
-    )
-    if entry is None:
-        return None
-    return ResolvedMarker(
-        kind     = "emoji",
-        hint     = parsed.hint,
-        raw_span = parsed.raw_span,
-        entry    = entry,
-        marker   = entry.marker,
-        mode     = "text_with_emoji",
-    )
-
-
-async def _resolve_builtin_marker(
-    parsed: ParsedMarker, *, context, strict: bool = False
-) -> ResolvedMarker | None:
-    if not supports_builtin(context):
-        return None
-    entries = await load_builtin_catalog(context)
-    entry   = find_candidate_by_hint(
-        entries,
-        parsed.hint,
-        key_fn = lambda item: (item.marker, item.label, item.face_id, *tuple(item.aliases)),
-        strict = strict,
-    )
-    if entry is None:
-        return None
-    return ResolvedMarker(
-        kind     = "builtin_sticker",
-        hint     = parsed.hint,
-        raw_span = parsed.raw_span,
-        entry    = entry,
-        marker   = entry.marker,
-        mode     = "text_with_face",
-    )
-
-
-async def _resolve_image_marker(
-    parsed: ParsedMarker,
+async def _find_entry(
+    kind: MediaMarkerKind,
+    hint: str,
     *,
+    strict: bool,
     context,
+    runtime,
+    chat_id: str,
     history: Sequence[Any],
     media_store: MediaRegistryStore | None,
-) -> ResolvedMarker | None:
-    entries = _merge_candidate_entries(
-        _collect_library_image_entries(context, media_store=media_store),
-        _collect_history_image_entries(
+) -> EmojiLibraryEntry | BuiltinEntry | ImageLibraryEntry | None:
+    """在指定类别的素材库里按描述找一条素材。"""
+
+    if kind == "emoji":
+        emoji_entries = await load_emoji_library(context, runtime, chat_id=chat_id)
+        return find_candidate_by_hint(
+            emoji_entries,
+            hint,
+            key_fn=lambda item: (
+                item.marker,
+                item.description,
+                item.media_hash,
+                *item.emotion_tags,
+            ),
+            strict=strict,
+        )
+    if kind == "builtin_sticker":
+        if not supports_builtin(context):
+            return None
+        builtin_entries = await load_builtin_catalog(context)
+        return find_candidate_by_hint(
+            builtin_entries,
+            hint,
+            key_fn = lambda item: (item.marker, item.label, item.face_id, *item.aliases),
+            strict = strict,
+        )
+    # 素材库里的图在前，聊天里发过的图在后；同一张图只留先出现的。
+    candidates = [
+        *_collect_library_image_entries(context, media_store=media_store),
+        *_collect_history_image_entries(
             history, data_root=Path(context.data_dir), media_store=media_store
         ),
-    )
-    entry = find_candidate_by_hint(
-        entries,
-        parsed.hint,
+    ]
+    unique: dict[str, ImageLibraryEntry] = {}
+    for entry in candidates:
+        unique.setdefault(
+            entry.media_key or entry.media_hash or str(entry.file_path).casefold(), entry
+        )
+    return find_candidate_by_hint(
+        list(unique.values()),
+        hint,
         key_fn=lambda item: (item.marker, item.description, item.media_key, item.media_hash),
-    )
-    if entry is None:
-        return None
-    return ResolvedMarker(
-        kind     = "image",
-        hint     = parsed.hint,
-        raw_span = parsed.raw_span,
-        entry    = entry,
-        marker   = entry.marker,
-        mode     = "text_with_image",
     )
 
 
@@ -389,18 +334,27 @@ async def resolve_marker(
     # 换另一类素材库再找一次，免得整条回复因为类别写错而落空。跨类只认名字或词块
     # 命中，不用逐字重合，避免“不存在”靠一个“不”字配上“不开心”。
     if parsed.kind == "emoji":
-        return await _resolve_emoji_marker(
-            parsed, context=context, runtime=runtime, chat_id=chat_id
-        ) or await _resolve_builtin_marker(parsed, context=context, strict=True)
-    if parsed.kind == "builtin_sticker":
-        return await _resolve_builtin_marker(parsed, context=context) or (
-            await _resolve_emoji_marker(
-                parsed, context=context, runtime=runtime, chat_id=chat_id, strict=True
-            )
+        attempts: list[tuple[MediaMarkerKind, bool]] = [("emoji", False), ("builtin_sticker", True)]
+    elif parsed.kind == "builtin_sticker":
+        attempts = [("builtin_sticker", False), ("emoji", True)]
+    else:
+        attempts = [("image", False)]
+    for kind, strict in attempts:
+        entry = await _find_entry(
+            kind,
+            parsed.hint,
+            strict      = strict,
+            context     = context,
+            runtime     = runtime,
+            chat_id     = chat_id,
+            history     = history,
+            media_store = media_store,
         )
-    return await _resolve_image_marker(
-        parsed, context=context, history=history, media_store=media_store
-    )
+        if entry is not None:
+            return ResolvedMarker(
+                kind=kind, entry=entry, marker=entry.marker, mode=_MODE_BY_KIND[kind]
+            )
+    return None
 
 
 def marker_media_part(context, resolved: ResolvedMarker) -> dict[str, Any] | None:

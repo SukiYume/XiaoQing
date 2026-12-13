@@ -99,14 +99,10 @@ def test_corrupt_image_payload_is_rejected_before_inbox_write(media_context):
     with pytest.raises(ValueError, match="image"):
         _materialize_resolved_media(
             b"not actually an image",
-            segment_type      = "image",
-            source_name       = "corrupt.png",
-            suffix            = ".png",
-            context           = media_context,
-            max_pixels        = 16_000_000,
-            max_frames        = 120,
-            disk_quota_bytes  = 1024 * 1024,
-            cache_ttl_seconds = 3600.0,
+            segment_type = "image",
+            source_name  = "corrupt.png",
+            context      = media_context,
+            media        = make_media_runtime().cfg.media,
         )
 
     assert list((media_context.data_dir / "media" / "inbox").glob("*")) == []
@@ -123,10 +119,11 @@ def test_image_probe_rejects_decompression_bomb():
     Image.new("1", (10_000, 10_000)).save(buffer, format="PNG")
     assert 10_000 * 10_000 > Image.MAX_IMAGE_PIXELS
 
+    media = make_media_runtime(max_image_pixels=10**9).cfg.media
     with pytest.raises(ValueError, match="image") as raised:
-        inspect_image_payload_details(buffer.getvalue(), max_pixels=10**9, max_frames=120)
+        inspect_image_payload_details(buffer.getvalue(), media)
 
-    assert getattr(raised.value.__cause__, "reason", "") == "decompression_bomb"
+    assert raised.value.reason == "decompression_bomb"
 
 
 def test_concurrent_inbox_writes_cannot_race_past_disk_quota(media_context):
@@ -146,20 +143,17 @@ def test_concurrent_inbox_writes_cannot_race_past_disk_quota(media_context):
 
     payloads = [png_bytes("red"), png_bytes("blue")]
     quota    = max(len(payload) for payload in payloads)
-    start    = threading.Barrier(len(payloads))
+    media = make_media_runtime(inbox_disk_quota_bytes=quota).cfg.media
+    start = threading.Barrier(len(payloads))
 
     def materialize(payload: bytes, index: int):
         start.wait(timeout=2)
         return _materialize_resolved_media(
             payload,
-            segment_type      = "image",
-            source_name       = f"concurrent-{index}.png",
-            suffix            = ".png",
-            context           = media_context,
-            max_pixels        = 16_000_000,
-            max_frames        = 120,
-            disk_quota_bytes  = quota,
-            cache_ttl_seconds = 3600.0,
+            segment_type = "image",
+            source_name  = f"concurrent-{index}.png",
+            context      = media_context,
+            media        = media,
         )
 
     def slow_atomic_write(path: Path, payload: bytes) -> None:

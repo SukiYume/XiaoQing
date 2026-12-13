@@ -11,13 +11,10 @@
 from __future__ import annotations
 
 import time
-import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
-SelfKind                         = Literal["state", "plan", "promise", "story"]
-SELF_KINDS: tuple[SelfKind, ...] = ("state", "plan", "promise", "story")
 # 她讲过的自己以前的事：不是近况，不随几小时过期，单独取用。
 STORY = "story"
 # 每类记录允许的存活小时数（模型给的值会被夹在这个范围内）。
@@ -36,56 +33,53 @@ _MAX_NAME_CHARS  = 20
 class SelfEntry:
     entry_id   : str
     ts         : float
-    chat_id    : str
     kind       : str
     text       : str
-    expires_at : float
-    status     : str = "active"
-    source     : str = "chat"
-    counterpart: str = ""
-    # 能否在别的会话里被记得：答应某人的事和私聊里说的只留在原会话。
-    shared: bool = True
-    # 答应的事说好什么时候办（Unix 秒，只有承诺有）；没说时为 0。
-    due_at: float = 0.0
+    status     : str
+    counterpart: str
 
 
-def new_entry(
+def new_op(
     *,
-    chat_id: str,
-    kind: str,
-    text: str,
+    kind: Any,
+    text: Any,
     hours: Any,
     source: str,
-    counterpart: str  = "",
-    now: float | None = None,
-    shared: bool      = True,
-    due_at: float     = 0.0,
-) -> SelfEntry | None:
-    """校验一条候选记录；类别不对或内容为空时返回 None。``due_at`` 只有承诺留着。"""
+    counterpart: Any,
+    shared: bool,
+    due_at: float,
+) -> dict[str, Any] | None:
+    """把模型给的一条自我记录整理成统一记忆的 ``add`` 操作；类别不对或内容为空时返回 None。
 
-    limit = _MAX_STORY_CHARS if kind == STORY else _MAX_TEXT_CHARS
-    clean = " ".join(str(text or "").split())[:limit]
-    if kind not in KIND_HOURS or not clean or not chat_id:
+    答应的事只留在原会话，``due_at`` 只有承诺留着。
+    """
+
+    if kind not in KIND_HOURS:
+        return None
+    clean = " ".join(str(text or "").split())[
+        : _MAX_STORY_CHARS if kind == STORY else _MAX_TEXT_CHARS
+    ]
+    if not clean:
         return None
     low, high = KIND_HOURS[kind]
     try:
         span = float(hours)
     except (TypeError, ValueError):
         span = low
-    span    = min(high, max(low, span if span == span else low))
-    created = time.time() if now is None else now
-    return SelfEntry(
-        entry_id    = uuid.uuid4().hex[:8],
-        ts          = created,
-        chat_id     = chat_id,
-        kind        = kind,
-        text        = clean,
-        expires_at  = created + span * 3600.0,
-        source      = str(source or "chat")[:16],
-        counterpart = " ".join(str(counterpart or "").split())[:_MAX_NAME_CHARS],
-        shared      = bool(shared) and kind != "promise",
-        due_at      = due_at if kind == "promise" else 0.0,
-    )
+    data: dict[str, Any] = {
+        "counterpart": " ".join(str(counterpart or "").split())[:_MAX_NAME_CHARS],
+        "source"     : source[:16],
+    }
+    if kind == "promise" and due_at:
+        data["due_at"] = due_at
+    return {
+        "op"   : "add",
+        "kind" : f"self.{kind}",
+        "text" : clean,
+        "hours": min(high, max(low, span if span == span else low)),
+        "scope": "global" if shared and kind != "promise" else "",
+        "data" : data,
+    }
 
 
 def _ago(seconds: float) -> str:

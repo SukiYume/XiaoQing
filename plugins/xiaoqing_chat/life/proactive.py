@@ -20,11 +20,11 @@ from core.sdk.address import (
     is_group_scope,
     is_private_scope,
     owner_scope,
-    parse_owner_id,
     parse_scope,
     peer_text,
     scoped_owner,
 )
+from core.sdk.ai import AIError
 from core.sdk.delivery import ScheduledDelivery
 from core.sdk.interfaces import DeliveryTarget
 from core.sdk.persona import SCOPE_CHAT, parse_clock
@@ -40,7 +40,7 @@ from ..chat_runtime import (
     load_runtime,
     optional_capability,
 )
-from ..llm.gateway import LLMError, chat_completions, parse_first_json_object
+from ..llm.gateway import chat_completions, parse_first_json_object
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..media.marker_resolver import (
     OUTBOUND_HINT_MAX_CHARS,
@@ -269,15 +269,14 @@ async def _report_outcome(
 
 
 async def report_reactions(context: Any, state: Any, chat_id: str) -> None:
-    key      = chat_id
-    recent   = state.proactive_state.get(key).recent_offers
+    recent   = state.proactive_state.get(chat_id).recent_offers
     engaged  = [row[0] for row in recent if row[3] == "engaged"]
     declined = [row[0] for row in recent if row[3] == "declined"]
     ids      = [*engaged, *declined]
     if ids and await _report_outcome(
         context, chat_id, spoken=ids, engaged=engaged, declined=declined
     ):
-        await to_thread_owned(state.proactive_state.acknowledge_reactions, key, ids)
+        await to_thread_owned(state.proactive_state.acknowledge_reactions, chat_id, ids)
 
 
 def near_due(offer: dict[str, Any], now: float, within: float) -> bool:
@@ -453,9 +452,8 @@ async def confirm_delivery(
     """向所属账本认领素材，核对当前开关、会话代际、安静窗口和可用配额。"""
     out             = Outgoing(**payload)
     state           = bound_state(context)
-    key             = out.chat_id
     ids             = [offer_id for offer_id, _title in out.offers]
-    switch_revision = state.proactive_state.switch_revision(key)
+    switch_revision = state.proactive_state.switch_revision(out.chat_id)
     group_contact   = is_group_scope(out.chat_id) and not out.watch_request
     if out.quiet or group_contact:
         await state.memory_store.get_async(out.chat_id)  # 读进缓存，核对时不用再等磁盘
@@ -487,9 +485,7 @@ async def confirm_delivery(
         moment.hour * 60 + moment.minute,
     ):
         reason = "outside_active_hours"
-    elif group_contact and format_owner_id(
-        parse_scope(out.chat_id).channel_id, parse_scope(out.chat_id).target_id
-    ) not in _target_groups(context, cfg.proactive.group_ids):
+    elif group_contact and out.chat_id not in _target_groups(context, cfg.proactive.group_ids):
         reason = "group_removed"
     elif not route_is_current(out.chat_id, out.recipient):
         reason = "recipient_unlinked"
@@ -502,7 +498,7 @@ async def confirm_delivery(
         reason = "chat_active"
     elif out.ledger and (
         not (claim and claim.get("enabled"))
-        or switch_revision != state.proactive_state.switch_revision(key)
+        or switch_revision != state.proactive_state.switch_revision(out.chat_id)
     ):
         reason = "ledger_off"
     elif set(ids) - set(claimed):
@@ -510,7 +506,7 @@ async def confirm_delivery(
     elif not waiting:
         reason = "watch_answered"
     elif (out.budget or group_contact) and not state.proactive_state.reserve(
-        key,
+        out.chat_id,
         out.key,
         now   = now,
         day   = day_key(local_datetime(now)),
@@ -522,7 +518,7 @@ async def confirm_delivery(
         reason = "quota"
     else:
         return {"claimed": claimed, "token": token}
-    log_skip(key, reason)
+    log_skip(out.chat_id, reason)
     await _release(context, out.chat_id, claimed, token)
     if reason == "offer_taken":
         await note_attempt(context, state, out.chat_id, out.generation, now=out.drafted_at)
@@ -661,7 +657,7 @@ async def draft_message(
             messages=[{"role": "system", "content": system}, {"role": "user", "content": material}],
             **runtime.cfg.llm_config("chat").as_kwargs(),
         )
-    except LLMError:
+    except AIError:
         log_skip(chat_id, "draft_failed")
         return None
     data = parse_first_json_object(raw) or {}
@@ -701,34 +697,38 @@ async def note_attempt(
 ) -> None:
     """记录本次未发送，重置过的会话忽略旧草稿。"""
 
-    key = chat_id
     async with chat_lock(chat_id):
         if not session_is_current(context.data_dir, chat_id, generation):
-            log_skip(key, "session_reset")
+            log_skip(chat_id, "session_reset")
             return
-        await asyncio.to_thread(state.proactive_state.record_attempt, key, ts=now)
+        await asyncio.to_thread(state.proactive_state.record_attempt, chat_id, ts=now)
 
 
 def _target_groups(context: Any, configured: Sequence[str]) -> list[str]:
-    targets = getattr(getattr(context, "principal", None), "delivery_targets", ())
-    groups  = (
-        [format_owner_id(t.channel_id, t.target_id) for t in targets if t.kind == "group"]
-        if getattr(getattr(context, "principal", None), "kind", None) == "scheduled_system"
-        else [
-            format_owner_id(context.current_channel_id, group) for group in context.default_groups()
+    """这次可以主动开口的群的会话范围：Core 给的目标群，配置里列了群时再按它收窄。"""
+
+    principal = getattr(context, "principal", None)
+    if getattr(principal, "kind", None) == "scheduled_system":
+        found = [
+            (t.channel_id, t.target_id)
+            for t in getattr(principal, "delivery_targets", ())
+            if t.kind == "group"
         ]
-    )
-    if configured:
-        allowed = set(configured)
-        groups  = [group for group in groups if group in allowed]
-    return groups
+    else:
+        found = [(context.current_channel_id, group) for group in context.default_groups()]
+    allowed = set(configured)
+    return [
+        format_scope(channel, "group", target)
+        for channel, target in found
+        if not allowed or format_owner_id(channel, target) in allowed
+    ]
 
 
 async def _consider_group(
     context: Any,
     runtime: Any,
     state: Any,
-    group_id: int | str,
+    chat_id: str,
     *,
     now: float,
     life_text: str,
@@ -736,11 +736,9 @@ async def _consider_group(
 ) -> ScheduledDelivery | None:
     """一个群这一次能不能开口、说什么；``ledger_on`` 是这个群的账本开没开（开着才有递来的素材）。"""
 
-    cfg = runtime.cfg.proactive
-    channel, target = parse_owner_id(group_id)
-    chat_id = format_scope(channel, "group", target)
-    record  = state.proactive_state.get(chat_id)
-    today   = day_key(local_datetime(now))
+    cfg    = runtime.cfg.proactive
+    record = state.proactive_state.get(chat_id)
+    today  = day_key(local_datetime(now))
     if record.count_on(today) >= cfg.max_per_group_per_day:
         log_skip(chat_id, "daily_cap")
         return None
@@ -898,24 +896,23 @@ async def _session(
     deadline: float,
     consider: Callable[[], Awaitable[ScheduledDelivery | None]] | None,
 ) -> ScheduledDelivery | None:
-    key = chat_id
-    if not state.proactive_state.begin_check(key):
-        log_skip(key, "checking_elsewhere")
+    if not state.proactive_state.begin_check(chat_id):
+        log_skip(chat_id, "checking_elsewhere")
         return None
     try:
         async with asyncio.timeout_at(deadline):
             await report_reactions(context, state, chat_id)
-            pending = state.proactive_state.get(key).pending_spoken
+            pending = state.proactive_state.get(chat_id).pending_spoken
             if pending and await _report_outcome(context, chat_id, spoken=pending):
-                await to_thread_owned(state.proactive_state.acknowledge_offers, key, pending)
+                await to_thread_owned(state.proactive_state.acknowledge_offers, chat_id, pending)
             with channel_context(parse_scope(chat_id).channel_id):
                 return None if consider is None else await consider()
     except TimeoutError:
-        log_skip(key, "out_of_time")
+        log_skip(chat_id, "out_of_time")
     except Exception as exc:
-        log_public_error(context, exc, component=f"xiaoqing_chat.proactive.{key}")
+        log_public_error(context, exc, component=f"xiaoqing_chat.proactive.{chat_id}")
     finally:
-        state.proactive_state.end_check(key)
+        state.proactive_state.end_check(chat_id)
     return None
 
 
@@ -969,24 +966,17 @@ async def run_proactive(
     private   = speaking and (urgent_run or slot is None or slot.availability == "free")
     life_text = state_text(slot) if runtime.cfg.life.enable_schedule_state else ""
     if only is not None:
-        groups = [
-            group_id
-            for group_id in groups
-            if (format_scope(parse_owner_id(group_id)[0], "group", parse_owner_id(group_id)[1]))
-            in only
-        ]
+        groups = [chat for chat in groups if chat in only]
         people = [scope for scope in people if scope in only]
 
     jobs = []
-    for group in groups:
-        channel, target = parse_owner_id(group)
-        chat  = format_scope(channel, "group", target)
+    for chat in groups:
         draft = partial(
             _consider_group,
             context,
             runtime,
             state,
-            group,
+            chat,
             now       = now,
             life_text = life_text,
             ledger_on = chat in on,

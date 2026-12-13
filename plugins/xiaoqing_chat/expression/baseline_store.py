@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from contextvars import ContextVar
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
 
-from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.sdk.plugin_base import write_json
+from core.shared.atomic_store import keyed_path_lock
 
 from ..store_base import StoreBase
 
@@ -30,21 +30,13 @@ class BaselineMergeStore(StoreBase, Generic[R], ABC):
     # ``bw_learner/`` 下的文件名。
     _FILE: ClassVar[str]
 
-    def __init__(self) -> None:
-        super().__init__()
-        # 每个异步学习流程拥有独立快照，跨会话等待期间保持基线配对。
-        self._baseline: ContextVar[dict[str, R]] = ContextVar("snapshot_baseline")
-
-    def _drop_cache(self) -> None:
-        self._baseline.set({})
-
     def _path(self) -> Path | None:
         return self._resolve_path("bw_learner", self._FILE)
 
     @staticmethod
     @abstractmethod
-    def _parse(item: dict[str, Any]) -> R | None:
-        """一行 JSON 变成记录；不成样子的行返回 ``None``。"""
+    def _parse(item: dict[str, Any]) -> R:
+        """一行 JSON 变成记录。"""
 
     @staticmethod
     @abstractmethod
@@ -58,32 +50,12 @@ class BaselineMergeStore(StoreBase, Generic[R], ABC):
 
     def _read_records(self) -> dict[str, R]:
         raw = self._load_json_from_path_parts("bw_learner", self._FILE, default=[])
-        if not isinstance(raw, list):
-            return {}
-        records: dict[str, R] = {}
-        for item in raw:
-            record = self._parse(item) if isinstance(item, dict) else None
-            if record is not None:
-                records[self._key(record)] = record
-        return records
-
-    def _load_records(self) -> dict[str, R]:
-        """读出全部记录并记为基线；没绑定数据目录时是空的。"""
-
-        path = self._path()
-        if path is None:
-            return {}
-        # 相同文件路径共享 Core 的锁，避免并发覆盖。
-        with keyed_path_lock(path):
-            records = self._read_records()
-            self._baseline.set(records)
-            return records
+        return {self._key(record): record for record in map(self._parse, raw)}
 
     def _rewrite(self, keep: Callable[[dict[str, R]], dict[str, R]]) -> None:
         """整表改写（清掉一个会话的记录）：``keep`` 从最新版本里挑出要留下的。
 
-        和 ``_merge_and_save`` 不同，写失败时抛出异常，并让备份文件也是清理后的内容：
-        重置会话后旧记录不能再从备份里恢复出来。
+        重置会话要么清干净要么报错。
         """
 
         path = self._path()
@@ -91,15 +63,14 @@ class BaselineMergeStore(StoreBase, Generic[R], ABC):
             return
         with keyed_path_lock(path):
             remaining = keep(self._read_records())
-            AtomicJsonStore(path).write_with_backup([asdict(item) for item in remaining.values()])
-            self._baseline.set(remaining)
+            write_json(path, [asdict(item) for item in remaining.values()])
 
-    def _merge_and_save(self, desired: dict[str, R], baseline: dict[str, R]) -> bool:
-        """把 ``desired`` 相对 ``baseline`` 的改动合到最新版本并落盘；没写成返回 ``False``。"""
+    def _merge_and_save(self, desired: dict[str, R], baseline: dict[str, R]) -> None:
+        """把 ``desired`` 相对 ``baseline`` 的改动合到最新版本并落盘；没绑定数据目录时什么也不做。"""
 
         path = self._path()
         if path is None:
-            return False
+            return
         with keyed_path_lock(path):
             latest = self._read_records()
             merged = dict(latest)
@@ -112,8 +83,4 @@ class BaselineMergeStore(StoreBase, Generic[R], ABC):
             # 别人在这期间新加的排前面，其余按这次给的顺序。
             concurrent = [key for key in latest if key not in baseline and key not in desired]
             ordered    = {key: merged[key] for key in (*concurrent, *desired) if key in merged}
-            payload    = [asdict(item) for item in ordered.values()]
-            if not self._save_json_to_path_parts("bw_learner", self._FILE, data=payload):
-                return False
-            self._baseline.set(ordered)
-            return True
+            write_json(path, [asdict(item) for item in ordered.values()])

@@ -20,7 +20,6 @@ from .media_registry import (
     compact_media_items,
     compact_message_content,
     media_placeholder,
-    rebuild_message_content,
     resolve_message_content,
     resolve_registered_media_items,
 )
@@ -100,12 +99,8 @@ def normalize_message_parts(values: Any) -> tuple[dict[str, Any], ...]:
 
 
 def _normalize_media_items(values: Sequence[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    normalized: list[dict[str, Any]] = []
-    for item in values or ():
-        media_part = _normalize_media_part(item) if isinstance(item, dict) else None
-        if media_part is not None:
-            normalized.append(media_part)
-    return normalized
+    parts = [_normalize_media_part(item) for item in values or ()]
+    return [part for part in parts if part is not None]
 
 
 def _resolve_media_items(
@@ -233,59 +228,42 @@ def template_with_fallback_placeholders(
     return "\n".join([part for part in [normalized, *placeholders] if part]).strip()
 
 
-def build_message_parts_from_template(
-    template: str, media_items: Sequence[dict[str, Any]] | None
+def build_message_parts(
+    content: str, media_items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> tuple[dict[str, Any], ...]:
-    resolved_items      = _resolve_media_items(media_items)
-    normalized_template = template_with_fallback_placeholders(template, resolved_items)
-    if not normalized_template and not resolved_items:
-        return ()
+    """把正文和媒体引用还原成 parts；正文里的媒体标记或占位符按顺序对应媒体引用。"""
+
+    resolved_items = _resolve_media_items(media_items, store=store)
+    if not resolved_items:
+        return build_text_message_parts(content)
+
+    template = content.strip()
+    if not MEDIA_PLACEHOLDER_RE.search(template):
+        template = compact_message_content(content, resolved_items)
 
     parts: list[dict[str, Any]] = []
     cursor                      = 0
     consumed_indexes: set[int]  = set()
-    for match in MEDIA_PLACEHOLDER_RE.finditer(normalized_template):
-        _append_text_part(parts, normalized_template[cursor : match.start()])
+    for match in MEDIA_PLACEHOLDER_RE.finditer(template):
+        _append_text_part(parts, template[cursor : match.start()])
         media_index = int(match.group(1)) - 1
         if media_index < len(resolved_items):
             _append_media_part(parts, resolved_items[media_index])
             consumed_indexes.add(media_index)
         cursor = match.end()
-    _append_text_part(parts, normalized_template[cursor:])
+    _append_text_part(parts, template[cursor:])
 
     trailing_items = [
-        resolved_items[index]
-        for index in range(len(resolved_items))
-        if index not in consumed_indexes
+        item for index, item in enumerate(resolved_items) if index not in consumed_indexes
     ]
-    if trailing_items:
-        if parts and parts[-1]["kind"] != "text":
+    if trailing_items and parts and parts[-1]["kind"] != "text":
+        _append_text_part(parts, "\n")
+    for index, item in enumerate(trailing_items):
+        if index > 0:
             _append_text_part(parts, "\n")
-        for index, item in enumerate(trailing_items):
-            if index > 0:
-                _append_text_part(parts, "\n")
-            _append_media_part(parts, item)
+        _append_media_part(parts, item)
 
     return normalize_message_parts(parts)
-
-
-def build_message_parts(
-    content: str, media_items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
-) -> tuple[dict[str, Any], ...]:
-    resolved_items = _resolve_media_items(media_items, store=store)
-    raw_text = content
-
-    if not resolved_items:
-        return build_text_message_parts(raw_text)
-
-    if MEDIA_PLACEHOLDER_RE.search(raw_text):
-        template = raw_text
-    else:
-        visible_text = rebuild_message_content(
-            raw_text, resolved_items, resolved_items=resolved_items
-        )
-        template = compact_message_content(visible_text, resolved_items)
-    return build_message_parts_from_template(template, resolved_items)
 
 
 def message_parts_to_content(
@@ -340,14 +318,10 @@ def parts_to_template_and_media(
     return content, media_items
 
 
-def render_message_parts(
-    parts: Sequence[dict[str, Any]] | None, *, store: Any | None = None
-) -> str:
+def render_message_parts(parts: Sequence[dict[str, Any]] | None) -> str:
     # 渲染使用完整元数据：注册表缺少描述时，消息自身记录的画面摘要仍然可见。
     content, media_items = parts_to_template_and_media(parts)
-    if not content and not media_items:
-        return ""
-    return cast(str, resolve_message_content(content, media_items, store=store))
+    return resolve_message_content(content, media_items)
 
 
 def render_stored_message(message: Any) -> str:

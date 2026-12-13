@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from core.sdk.interfaces import OwnerMigration
-from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.sdk.plugin_base import load_json
+from core.shared.atomic_store import keyed_path_lock
 
 from ..expression.bw_jargon_store import JargonRecord
 from ..life.proactive_state import MAX_SHARED_LIFE_IDS, ProactiveRecord
@@ -62,7 +63,7 @@ def _history(plan: OwnerMigration, root: Path, state: ChatRuntimeState, ids: Loc
         new = replace(old, local_id=f"m{index}")
         history.append(new)
         ids[scope, old.local_id] = new.local_id
-        if event_key(old) in entries[scope].get("pushed", []):
+        if event_key(old) in entries[scope]["pushed"]:
             pushed.append(event_key(new))
     overflow = [event for entry in entries.values() for event in entry.get("events", [])]
     for message in history[:-MAX_CACHED_MESSAGES_PER_CHAT]:
@@ -74,28 +75,24 @@ def _history(plan: OwnerMigration, root: Path, state: ChatRuntimeState, ids: Loc
         "generation": generation,
         "pushed"    : pushed,
         "events"    : overflow,
-        "ops"       : [op for entry in entries.values() for op in entry.get("ops", [])],
+        "ops"       : [op for entry in entries.values() for op in entry["ops"]],
         "at"        : time.time(),
     }
-    plan.json(box._store.path, data, backup=True)
+    plan.json(box._path, data)
     for scope in scopes:
         plan.stage(profile_generation_path(root, scope), generation.encode())
-    for suffix in (".json", ".json.bak"):
-        plan.stage(root / (source + suffix), None)
+    plan.stage(root / f"{source}.json", None)
     if history:
         plan.json(
             root / (target + ".json"),
             [_serialize_message(m) for m in history[-MAX_CACHED_MESSAGES_PER_CHAT:]],
-            backup=True,
         )
 
     def refresh() -> None:
-        box._data    = data
-        box._unsaved = False
+        box._data = data
         for scope in scopes:
             store._messages.pop(scope, None)
             store._dirty.discard(scope)
-            store._tombstones.discard(scope)
             store._generations[scope] = store._generations.get(scope, 0) + 1
             state.clear_transient_chat_state(scope)
 
@@ -142,7 +139,6 @@ def _life(plan: OwnerMigration, root: Path, state: ChatRuntimeState, ids: LocalI
             plan.json(
                 root / "proactive_state.json",
                 {key: asdict(row) for key, row in records.items()},
-                backup=True,
             )
         plan.after.append(lambda: store._owner_merged_locked(source, target, records))
     log = state.push_log
@@ -159,17 +155,16 @@ def _life(plan: OwnerMigration, root: Path, state: ChatRuntimeState, ids: LocalI
         plan.json(
             root / "push_log.json",
             {key: [asdict(p) for p in pushes] for key, pushes in rows.items()},
-            backup=True,
         )
         plan.after.append(lambda: setattr(log, "_rows", rows))
     path = root / "watch_requests.json"
     plan.locks.enter_context(keyed_path_lock(path))
-    table: dict[str, list[dict[str, Any]]] = AtomicJsonStore(path).read_shared({})
-    requests = [p for people in table.values() for p in people if p.get("chat_id") == source]
+    table: dict[str, list[dict[str, Any]]] = load_json(path, {})
+    requests = [p for people in table.values() for p in people if p["chat_id"] == source]
     if plan.merge and requests:
         for person in requests:
             person["chat_id"] = target
-        plan.json(path, table, backup=True)
+        plan.json(path, table)
     return count + len(requests)
 
 
@@ -177,19 +172,19 @@ def _learner(plan: OwnerMigration, root: Path, state: ChatRuntimeState) -> int:
     source, target = plan.source_scope, plan.target_scope
     path = root / "expressions.json"
     plan.locks.enter_context(keyed_path_lock(path))
-    rows: list[dict[str, Any]] = AtomicJsonStore(path).read_shared([])
-    learned                    = [row for row in rows if row.get("chat_id") == source]
+    rows: list[dict[str, Any]] = load_json(path, [])
+    learned                    = [row for row in rows if row["chat_id"] == source]
     count                      = len(learned)
     if plan.merge and learned:
         for row in learned:
             row["chat_id"] = target
-        plan.json(path, rows, backup=True)
+        plan.json(path, rows)
 
     jargon = state.bw_jargon_store
     path   = root / "jargon.json"
     plan.locks.enter_context(keyed_path_lock(path))
-    rows    = AtomicJsonStore(path).read_shared([])
-    records = [record for row in rows if (record := jargon._parse(row)) is not None]
+    rows    = load_json(path, [])
+    records = [jargon._parse(row) for row in rows]
     moved   = [record for record in records if record.scope_chat_id == source]
     count += len(moved)
     if plan.merge and moved:
@@ -199,7 +194,7 @@ def _learner(plan: OwnerMigration, root: Path, state: ChatRuntimeState) -> int:
         for record in records:
             key         = jargon._key(record)
             merged[key] = jargon._merge_record(merged.get(key), None, record)
-        plan.json(path, [asdict(record) for record in merged.values()], backup=True)
+        plan.json(path, [asdict(record) for record in merged.values()])
 
     path = root / "message_recorder.json"
     plan.locks.enter_context(keyed_path_lock(path))
@@ -208,7 +203,7 @@ def _learner(plan: OwnerMigration, root: Path, state: ChatRuntimeState) -> int:
         count += 1
         if plan.merge:
             times[target] = max(times.get(target, 0), times.pop(source))
-            plan.json(path, {"last_extraction_time": times}, backup=True)
+            plan.json(path, {"last_extraction_time": times})
             plan.after.append(state.bw_recorder._drop_cache)
     return count
 
@@ -217,17 +212,17 @@ def _stickers(plan: OwnerMigration, path: Path) -> int:
     """只在副账号私聊里收来的表情，绑定后归主账号的私聊使用。"""
 
     plan.locks.enter_context(keyed_path_lock(path))
-    index: dict[str, Any] = AtomicJsonStore(path).read_shared({})
+    index: dict[str, Any] = load_json(path, {})
     rows                  = [
         row
         for row in index.get("entries", {}).values()
-        if plan.source_scope in row.get("source_chat_ids", [])
+        if plan.source_scope in row["source_chat_ids"]
     ]
     if plan.merge and rows:
         for row in rows:
             scopes                 = {plan.target_scope, *row["source_chat_ids"]}
             row["source_chat_ids"] = sorted(scopes - {plan.source_scope})
-        plan.json(path, index, backup=True)
+        plan.json(path, index)
     return len(rows)
 
 

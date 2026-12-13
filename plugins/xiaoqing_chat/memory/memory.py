@@ -7,17 +7,14 @@ import re
 import threading
 import time
 import uuid
-import weakref
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from core.sdk.address import format_owner_id, is_group_scope, parse_scope, peer_text, scoped_owner
-from core.sdk.plugin_base import write_json
-from core.shared.atomic_store import AtomicJsonStore
+from core.sdk.plugin_base import load_json, write_json
 
 from ..message_parts import build_message_parts, message_parts_to_content, normalize_message_parts
-from ..store_base import coerce_finite_float, delete_json_artifacts
 
 MAX_CACHED_MESSAGES_PER_CHAT = 200
 
@@ -123,12 +120,6 @@ def _message_ids(values: Any) -> tuple[int | str, ...]:
     return tuple(ids)
 
 
-def _valid_message_ts(value: Any) -> float:
-    """有效的消息时间戳（有限且为正）；其余一律视为未知，返回 0.0。"""
-
-    return coerce_finite_float(value, default=0.0, minimum=0.0)
-
-
 def active_conversation_suffix(
     history: list[StoredMessage] | tuple[StoredMessage, ...], *, idle_gap_seconds: float
 ) -> list[StoredMessage]:
@@ -139,11 +130,10 @@ def active_conversation_suffix(
     """
 
     items = list(history)
-    if len(items) < 2 or idle_gap_seconds <= 0:
+    if idle_gap_seconds <= 0:
         return items
     for index in range(len(items) - 1, 0, -1):
-        current_ts  = _valid_message_ts(items[index].ts)
-        previous_ts = _valid_message_ts(items[index - 1].ts)
+        current_ts, previous_ts = items[index].ts, items[index - 1].ts
         if current_ts and previous_ts and current_ts - previous_ts > idle_gap_seconds:
             return items[index:]
     return items
@@ -154,29 +144,23 @@ def idle_gap_before_turn(
     *,
     current_local_id: str = "",
 ) -> float:
-    """计算本轮消息与上一条消息之间的空档；没有可靠时间时返回零。"""
+    """本轮消息与上一条消息之间的空档（秒）；没有可靠时间时返回零。
+
+    ``history`` 里找不到本轮消息（``current_local_id``）时，本轮按此刻算。
+    """
 
     items = list(history)
-    if not items:
-        return 0.0
-
+    index = len(items)
     if current_local_id:
-        for index in range(len(items) - 1, -1, -1):
-            if items[index].local_id != current_local_id:
-                continue
-            if index == 0:
-                return 0.0
-            current_ts  = _valid_message_ts(items[index].ts)
-            previous_ts = _valid_message_ts(items[index - 1].ts)
-            if not current_ts or not previous_ts:
-                return 0.0
-            return max(0.0, current_ts - previous_ts)
-
-    previous_ts = _valid_message_ts(items[-1].ts)
-    current_ts  = _valid_message_ts(time.time())
-    if not current_ts or not previous_ts:
+        index = next(
+            (i for i in range(len(items) - 1, -1, -1) if items[i].local_id == current_local_id),
+            len(items),
+        )
+    if index == 0:
         return 0.0
-    return max(0.0, current_ts - previous_ts)
+    current_ts  = items[index].ts if index < len(items) else time.time()
+    previous_ts = items[index - 1].ts
+    return max(0.0, current_ts - previous_ts) if current_ts and previous_ts else 0.0
 
 
 def _normalize_media_items(values: Any) -> tuple[dict[str, Any], ...]:
@@ -246,13 +230,10 @@ class MemoryStore:
         self._data_dir                                 = data_dir
         self._messages: dict[str, list[StoredMessage]] = {}
         # 同步快照锁：仅用于极短的字典读写，不做 I/O
-        self._sync_lock                                                  = threading.RLock()
-        self._load_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
-            weakref.WeakValueDictionary()
-        )
+        self._sync_lock                              = threading.RLock()
+        self._load_locks: dict[str, asyncio.Lock]    = {}
         self._write_locks: dict[str, threading.Lock] = {}
         self._generations: dict[str, int]            = {}
-        self._tombstones: set[str]                   = set()
         self._dirty: set[str]                        = set()
 
     def bind_data_dir(self, data_dir: Path) -> None:
@@ -262,31 +243,23 @@ class MemoryStore:
                 self._load_locks.clear()
                 self._write_locks.clear()
                 self._generations.clear()
-                self._tombstones.clear()
                 self._dirty.clear()
             self._data_dir = data_dir
 
-    @staticmethod
-    def _trim_history(history: list[StoredMessage]) -> list[StoredMessage]:
-        if len(history) <= MAX_CACHED_MESSAGES_PER_CHAT:
-            return history
-        return history[-MAX_CACHED_MESSAGES_PER_CHAT:]
-
     def clear(self, chat_id: str) -> None:
+        """先删文件再丢缓存：删文件前读到旧内容的加载，会因代际变了而被丢弃。"""
+
         with self._sync_lock:
             write_lock = self._write_locks.setdefault(chat_id, threading.Lock())
         # 持久化线程会持有同一把锁直至原子提交完成；此处等待可确保删除操作
         # 成为旧数据世代的最后一次 I/O。
         with write_lock:
+            if self._data_dir:
+                (self._data_dir / f"{chat_id}.json").unlink(missing_ok=True)
             with self._sync_lock:
                 self._generations[chat_id] = self._generations.get(chat_id, 0) + 1
-                self._tombstones.add(chat_id)
                 self._messages.pop(chat_id, None)
                 self._dirty.discard(chat_id)
-                data_dir = self._data_dir
-            if data_dir:
-                path = data_dir / f"{chat_id}.json"
-                delete_json_artifacts(path)
 
     @staticmethod
     def _message_identity(message: StoredMessage) -> tuple[Any, ...]:
@@ -318,7 +291,7 @@ class MemoryStore:
         # 通道时间只有秒级精度：同秒消息按编号的数值排序（m8 < m10），
         # 没有编号的旧记录保持原有先后（sort 是稳定的）。
         merged.sort(key=history_order_key)
-        return cls._trim_history(merged)
+        return merged[-MAX_CACHED_MESSAGES_PER_CHAT:]
 
     def append(
         self,
@@ -368,7 +341,6 @@ class MemoryStore:
             delivery_key      = delivery_key,
         )
         with self._sync_lock:
-            self._tombstones.discard(chat_id)
             self._generations[chat_id] = self._generations.get(chat_id, 0) + 1
             history                    = self._messages.setdefault(chat_id, [])
             history.append(msg)
@@ -386,15 +358,11 @@ class MemoryStore:
                     self._generations[chat_id] = self._generations.get(chat_id, 0) + 1
                     break
 
-    def _cache_state(self, chat_id: str) -> tuple[list[StoredMessage] | None, int, bool]:
-        """读取缓存、代际与删除标记，供加载完成后判断结果是否仍然有效。"""
+    def _cache_state(self, chat_id: str) -> tuple[list[StoredMessage] | None, int]:
+        """读取缓存和代际，供加载完成后判断结果是否仍然有效。"""
 
         with self._sync_lock:
-            return (
-                self._messages.get(chat_id),
-                self._generations.get(chat_id, 0),
-                chat_id in self._tombstones,
-            )
+            return self._messages.get(chat_id), self._generations.get(chat_id, 0)
 
     def _merge_loaded(
         self, chat_id: str, generation: int, loaded: list[StoredMessage] | None
@@ -403,31 +371,19 @@ class MemoryStore:
 
         with self._sync_lock:
             current = self._messages.get(chat_id, [])
-            if self._generations.get(chat_id, 0) == generation and chat_id not in self._tombstones:
+            if self._generations.get(chat_id, 0) == generation:
                 self._messages[chat_id] = self._merge_history(loaded or [], current)
             return self._messages.get(chat_id) or []
 
     def get(self, chat_id: str) -> list[StoredMessage]:
-        cached, generation, tombstoned = self._cache_state(chat_id)
-        if tombstoned:
-            return []
+        cached, generation = self._cache_state(chat_id)
         if cached is None:
             cached = self._merge_loaded(chat_id, generation, self._load(chat_id))
         return list(cached)
 
-    def _async_load_lock(self, chat_id: str) -> asyncio.Lock:
-        with self._sync_lock:
-            lock = self._load_locks.get(chat_id)
-            if lock is None:
-                lock                      = asyncio.Lock()
-                self._load_locks[chat_id] = lock
-            return lock
-
     async def get_async(self, chat_id: str) -> list[StoredMessage]:
-        async with self._async_load_lock(chat_id):
-            cached, generation, tombstoned = self._cache_state(chat_id)
-            if tombstoned:
-                return []
+        async with self._load_locks.setdefault(chat_id, asyncio.Lock()):
+            cached, generation = self._cache_state(chat_id)
             if cached is None:
                 cached = self._merge_loaded(
                     chat_id, generation, await asyncio.to_thread(self._load, chat_id)
@@ -449,26 +405,16 @@ class MemoryStore:
                 data_dir   = self._data_dir
                 history    = self._messages.get(chat_id)
                 generation = self._generations.get(chat_id, 0)
-                if not data_dir or history is None or chat_id in self._tombstones:
+                if not data_dir or history is None:
                     return
                 snapshot = list(history[-MAX_CACHED_MESSAGES_PER_CHAT:])
             data_dir.mkdir(parents=True, exist_ok=True)
-            path    = data_dir / f"{chat_id}.json"
-            payload = [_serialize_message(message) for message in snapshot]
+            write_json(
+                data_dir / f"{chat_id}.json", [_serialize_message(message) for message in snapshot]
+            )
+            # 写的过程中又有新消息时留着脏标记，之后的持久化会再写
             with self._sync_lock:
-                if (
-                    self._generations.get(chat_id, 0) != generation
-                    or chat_id in self._tombstones
-                    or self._messages.get(chat_id) is None
-                ):
-                    return
-            write_json(path, payload)
-            with self._sync_lock:
-                if (
-                    self._generations.get(chat_id, 0) == generation
-                    and chat_id not in self._tombstones
-                    and self._messages.get(chat_id) is not None
-                ):
+                if self._generations.get(chat_id, 0) == generation:
                     self._dirty.discard(chat_id)
 
     def persist_all(self) -> None:
@@ -483,35 +429,32 @@ class MemoryStore:
             data_dir = self._data_dir
         if not data_dir:
             return None
-        path           = data_dir / f"{chat_id}.json"
-        raw: list[Any] = AtomicJsonStore(path).read_shared([])
+        path                      = data_dir / f"{chat_id}.json"
+        raw: list[dict[str, Any]] = load_json(path, [])
 
         out: list[StoredMessage] = []
         for item in raw:
-            if not isinstance(item, dict) or not item.get("event_id"):
-                continue
-            role  = str(item.get("role", ""))
-            name  = str(item.get("name", ""))
-            parts = normalize_message_parts(item.get("parts"))
+            role  = item["role"]
+            parts = normalize_message_parts(item["parts"])
             if role == "assistant" and not item.get("source_plugin"):
                 continue
-            if role and parts:
+            if parts:
                 out.append(
                     StoredMessage(
-                        person_id     = str(item.get("person_id") or ""),
-                        channel_id    = str(item.get("channel_id") or ""),
-                        target_id     = str(item.get("target_id") or ""),
-                        event_id      = item["event_id"],
-                        role          = role,
-                        name          = name,
-                        user_id       = _stored_id(item.get("user_id")),
-                        message_id    = _stored_id(item.get("message_id")),
-                        local_id      = str(item.get("local_id", "") or ""),
-                        parts         = parts,
-                        source_plugin = str(item.get("source_plugin", "") or ""),
-                        ts=coerce_finite_float(item.get("ts"), default=time.time(), minimum=0.0),
-                        extra_message_ids = _message_ids(item.get("extra_message_ids")),
-                        delivery_key      = str(item.get("delivery_key") or ""),
+                        person_id         = item.get("person_id", ""),
+                        channel_id        = item.get("channel_id", ""),
+                        target_id         = item.get("target_id", ""),
+                        event_id          = item["event_id"],
+                        role              = role,
+                        name              = item["name"],
+                        user_id           = item.get("user_id"),
+                        message_id        = item.get("message_id"),
+                        local_id          = item.get("local_id", ""),
+                        parts             = parts,
+                        source_plugin     = item.get("source_plugin", ""),
+                        ts                = item["ts"],
+                        extra_message_ids = item.get("extra_message_ids", ()),
+                        delivery_key      = item.get("delivery_key", ""),
                     )
                 )
         return out

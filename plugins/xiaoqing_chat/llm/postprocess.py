@@ -13,7 +13,7 @@ _RE_MULTI_SPACE      = re.compile(r"[ \t]{2,}")
 _SENTENCE_TAIL_CHARS = frozenset("。！？!?～~…")
 # 链接、邮箱、代码和列表这类要原样看清的内容不按分句拆气泡。
 _CLAUSE_SPLIT_BLOCK_RE = re.compile(
-    r"```|https?://|www\.|[\w.+-]+@[\w-]+\.[\w.]+|^\s*(?:[-*•]|\d+[.、)])\s*\S", re.M
+    r"https?://|www\.|[\w.+-]+@[\w-]+\.[\w.]+|^\s*(?:[-*•]|\d+[.、)])\s*\S", re.M
 )
 _QUOTE_PAIRS = {"“": "”", "‘": "’", "「": "」", "『": "』"}
 # 书名号和括号里的感叹号、问号不是句末（《孤独摇滚！》）；只在后文确实有配对时才保护。
@@ -35,15 +35,8 @@ def _pairs_nearby(text: str, index: int, closer: str) -> bool:
 
 
 def split_chat_reply(text: str) -> list[str]:
-    """
-    将聊天回复按连贯文本块拆分成多条消息，同时保护代码块不被拆分
+    """按空行把回复拆成连贯的文本块，代码块整块保留不拆。"""
 
-    Args:
-        text: 完整的聊天回复文本
-
-    Returns:
-        拆分后的消息列表
-    """
     if not text:
         return []
 
@@ -132,8 +125,6 @@ def split_sentences(text: str) -> list[str]:
     s = text.strip()
     if not s:
         return []
-    if "```" in s:
-        return split_chat_reply(s)
 
     quote_stack: list[str] = []
     out        : list[str] = []
@@ -150,11 +141,7 @@ def split_sentences(text: str) -> list[str]:
             quote_stack.pop()
             closed_quote = True
         elif char == '"':
-            if quote_stack and quote_stack[-1] == '"':
-                quote_stack.pop()
-                closed_quote = True
-            else:
-                quote_stack.append('"')
+            quote_stack.append('"')
 
         boundary = char in "。！？!?" and not quote_stack
         if closed_quote and not quote_stack and index > 0 and s[index - 1] in "。！？!?":
@@ -237,16 +224,16 @@ def _split_clauses(sentence: str, max_pieces: int) -> list[str]:
 
 
 def _spread_clauses(
-    sentences: list[str], *, limit: int, min_chars: int, max_chars: int, bubble_chars: int
+    sentences: list[str], *, limit: int, min_chars: int, bubble_chars: int
 ) -> list[str]:
     """气泡数还没用完时，把较长的句子再按分句拆开，模拟逐句发送的节奏。
 
     拆到大约每 ``bubble_chars`` 字一个气泡为止：二十来字的一句话发一两条，不硬拆满。
     """
 
-    total = len("".join(sentences))
-    if total > max_chars or _CLAUSE_SPLIT_BLOCK_RE.search("\n".join(sentences)):
+    if _CLAUSE_SPLIT_BLOCK_RE.search("\n".join(sentences)):
         return sentences
+    total             = len("".join(sentences))
     limit             = min(limit, max(len(sentences), -(-total // bubble_chars)))
     result            = list(sentences)
     settled: set[str] = set()
@@ -318,11 +305,11 @@ def process_llm_response(
     if splitter.enable and enable_splitter:
         limit      = splitter.max_sentence_num
         paragraphs = split_chat_reply(text)
-        if len(paragraphs) > 1:
+        if len(paragraphs) > 1 or "```" in text:
             return _merge_to_limit(paragraphs, limit, joiner="\n")
         sentences = []
         for sentence in split_sentences(text):
-            while "```" not in sentence and len(sentence) > splitter.max_length:
+            while len(sentence) > splitter.max_length:
                 boundary = max(sentence.rfind(mark, 0, splitter.max_length) for mark in "，,；;\n ")
                 if boundary < splitter.max_length // 2:
                     break
@@ -337,7 +324,6 @@ def process_llm_response(
                 sentences,
                 limit        = limit,
                 min_chars    = splitter.clause_split_min_chars,
-                max_chars    = splitter.clause_split_max_chars,
                 bubble_chars = splitter.clause_bubble_chars,
             )
         # 句子比气泡多时，排在后面的几句连着写进最后一条。
@@ -356,7 +342,7 @@ def _without_blank_lines(part: str) -> str:
     for line in part.split("\n"):
         if line.strip().startswith("```"):
             in_code_block = not in_code_block
-        if in_code_block or line.strip() or line.strip().startswith("```"):
+        if in_code_block or line.strip():
             kept.append(line)
     return "\n".join(kept).strip()
 

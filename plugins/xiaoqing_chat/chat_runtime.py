@@ -17,7 +17,7 @@ from .chat_event import event_chat_id
 from .config.config import XiaoQingChatConfig, behavior_config_path, load_xiaoqing_chat_config
 from .life.schedule import configure_wall_clock, format_local
 from .persona import persona_card_path
-from .runtime_state import ChatRuntime, ChatRuntimeState, bound_state
+from .runtime_state import CachedRuntime, ChatRuntime, ChatRuntimeState, bound_state
 from .runtime_state import get_state as _state
 
 log = logging.getLogger(__name__)
@@ -31,9 +31,9 @@ def _persona_mtime(plugin_dir: Path, cfg: XiaoQingChatConfig) -> int:
     return _mtime_ns(persona_card_path(plugin_dir, cfg.personality.persona_file))
 
 
-def chat_lock(chat_id: str):
+def chat_lock(chat_id: str) -> asyncio.Lock:
     """取得指定会话的异步锁。"""
-    return _state().get_lock(chat_id)
+    return _state().chat_locks.setdefault(chat_id, asyncio.Lock())
 
 
 def optional_capability(context: Any, name: str) -> Any:
@@ -99,7 +99,7 @@ def load_runtime(context: Any) -> ChatRuntime:
     config_mtime     = _mtime_ns(behavior_config_path(plugin_dir))
 
     state  = _state()
-    cached = state.get_runtime(config_key)
+    cached = state.runtime_cache.get(config_key)
     # 改配置文件或人设卡都在下一条消息生效。
     if (
         cached is not None
@@ -117,8 +117,8 @@ def load_runtime(context: Any) -> ChatRuntime:
             raise
         log.error(LogEvent("config.reload_retained_previous", error=exc))
         return cached.runtime
-    state.set_runtime(
-        config_key, runtime, (config_mtime, _persona_mtime(plugin_dir, cfg)), settings.revision
+    state.runtime_cache[config_key] = CachedRuntime(
+        runtime, (config_mtime, _persona_mtime(plugin_dir, cfg)), settings.revision
     )
     return runtime
 
@@ -147,7 +147,7 @@ def ai_route_context(context: Any, *, chat_id: str | None = None) -> dict[str, A
     by_profile  = {item.name: item for item in model_infos}
 
     plugin_config  = context.get_settings_snapshot().plugin_config("xiaoqing_chat")
-    ai_config      = plugin_config.get("ai", {}) if isinstance(plugin_config, Mapping) else {}
+    ai_config      = plugin_config.get("ai", {})
     aliases_config = ai_config.get("model_aliases", {}) if isinstance(ai_config, Mapping) else {}
 
     aliases: dict[str, str] = {}

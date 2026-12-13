@@ -6,10 +6,11 @@ import re
 import threading
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import asdict, dataclass, replace
+from typing import Any
 
 from core.sdk.address import is_private_scope
 
-from ..store_base import StoreBase, coerce_finite_float, coerce_int
+from ..store_base import StoreBase
 
 _FILE               = ("life", "proactive_state.json")
 MAX_SHARED_LIFE_IDS = 20
@@ -48,26 +49,21 @@ class ProactiveRecord:
         return self.count if self.day == day else 0
 
 
-def _sending(raw: object) -> tuple[tuple[str, float], ...]:
-    rows: list[tuple[str, float]] = []
-    for item in raw if isinstance(raw, list) else ():
-        if isinstance(item, list) and len(item) == 2 and isinstance(item[0], str):
-            at = coerce_finite_float(item[1], default=0.0, minimum=0.0)
-            if at > 0:
-                rows.append((item[0], at))
-    return tuple(rows)
+def _record(item: dict[str, Any]) -> ProactiveRecord:
+    """读回 ``asdict`` 写出的一条记录；JSON 里的列表还原成元组。``recent_offers`` 较晚才有，旧文件里没有。"""
 
-
-def _rhythm(raw: object) -> tuple[tuple[int, ...], ...]:
-    """读回的节律表；形状不是 7×24 时当作没记过。"""
-
-    if not (
-        isinstance(raw, list)
-        and len(raw) == RHYTHM_DAYS
-        and all(isinstance(row, list) and len(row) == RHYTHM_HOURS for row in raw)
-    ):
-        return ()
-    return tuple(tuple(coerce_int(cell, default=0, minimum=0) for cell in row) for row in raw)
+    return ProactiveRecord(
+        last_ts         = item["last_ts"],
+        day             = item["day"],
+        count           = item["count"],
+        last_attempt_ts = item["last_attempt_ts"],
+        shared_life_ids = tuple(item["shared_life_ids"]),
+        pending_spoken  = tuple(item["pending_spoken"]),
+        recent_offers   = tuple(map(tuple, item.get("recent_offers", ()))),
+        rhythm          = tuple(map(tuple, item["rhythm"])),
+        sending         = tuple(map(tuple, item["sending"])),
+        settled         = tuple(map(tuple, item["settled"])),
+    )
 
 
 def _topic_words(text: str) -> set[str]:
@@ -82,7 +78,7 @@ class ProactiveStateStore(StoreBase):
         super().__init__()
         self._lock                                       = threading.Lock()
         self._records: dict[str, ProactiveRecord] | None = None
-        # 内存里有还没落盘的改动：节律、正要发的消息，或者上次没写成的
+        # 内存里有还没落盘的节律（其余改动都立即写盘）
         self._dirty = False
         # 账本开着、要记节律的会话键
         self._rhythm_keys: frozenset[str] = frozenset()
@@ -98,40 +94,10 @@ class ProactiveStateStore(StoreBase):
 
     def _load_locked(self) -> dict[str, ProactiveRecord]:
         if self._records is None:
-            raw                                 = self._load_shared(*_FILE)
-            records: dict[str, ProactiveRecord] = {}
-            for chat_id, item in (raw if isinstance(raw, dict) else {}).items():
-                if isinstance(item, dict):
-                    records[str(chat_id)] = ProactiveRecord(
-                        last_ts=coerce_finite_float(item.get("last_ts"), default=0.0, minimum=0.0),
-                        day=str(item.get("day") or ""),
-                        count=coerce_int(item.get("count"), default=0, minimum=0),
-                        last_attempt_ts=coerce_finite_float(
-                            item.get("last_attempt_ts"), default=0.0, minimum=0.0
-                        ),
-                        shared_life_ids=tuple(
-                            str(v)
-                            for v in (item.get("shared_life_ids") or [])
-                            if isinstance(v, str)
-                        )[-MAX_SHARED_LIFE_IDS:],
-                        pending_spoken=tuple(
-                            v for v in item.get("pending_spoken", []) if isinstance(v, str)
-                        ),
-                        recent_offers=tuple(
-                            (r[0], r[1], float(r[2]), r[3])
-                            for r in item.get("recent_offers", [])
-                            if isinstance(r, list)
-                            and len(r) == 4
-                            and isinstance(r[0], str)
-                            and isinstance(r[1], str)
-                            and isinstance(r[2], (int, float))
-                            and r[3] in ("", "engaged", "declined")
-                        )[-20:],
-                        rhythm  = _rhythm(item.get("rhythm")),
-                        sending = _sending(item.get("sending")),
-                        settled = _sending(item.get("settled")),
-                    )
-            self._records = records
+            self._records = {
+                chat_id: _record(item)
+                for chat_id, item in self._load_json_from_path_parts(*_FILE, default={}).items()
+            }
         return self._records
 
     def get(self, chat_id: str) -> ProactiveRecord:
@@ -167,8 +133,6 @@ class ProactiveStateStore(StoreBase):
                 return False
             records[chat_id] = replace(current, sending=(*sending, (key, now)))
             self._save_locked()
-            if self._dirty:
-                raise OSError("could not persist the delivery reservation")
             return True
 
     def release(self, chat_id: str, key: str) -> None:
@@ -181,11 +145,7 @@ class ProactiveStateStore(StoreBase):
                 records[chat_id] = replace(
                     current, sending=tuple(row for row in current.sending if row[0] != key)
                 )
-                self._dirty = True
-            if self._dirty:
                 self._save_locked()
-                if self._dirty:
-                    raise OSError("could not persist the released reservation")
 
     def record(
         self,
@@ -204,10 +164,6 @@ class ProactiveStateStore(StoreBase):
             records = self._load_locked()
             current = records.get(chat_id, ProactiveRecord())
             if delivery_key and any(key == delivery_key for key, _ in current.settled):
-                if self._dirty:
-                    self._save_locked()
-                    if self._dirty:
-                        raise OSError("could not persist delivery accounting")
                 return
             settled = tuple(row for row in current.settled if ts - row[1] < 30 * 86400)
             shared  = tuple(dict.fromkeys([*current.shared_life_ids, *shared_life_ids]))[
@@ -242,8 +198,6 @@ class ProactiveStateStore(StoreBase):
                 ),
             )
             self._save_locked()
-            if delivery_key and self._dirty:
-                raise OSError("could not persist delivery accounting")
 
     def observe_response(self, chat_id: str, text: str, ts: float) -> None:
         text = text.strip()
@@ -389,12 +343,12 @@ class ProactiveStateStore(StoreBase):
             self._checking.discard(chat_id)
 
     def forget(self, chat_id: str) -> None:
-        """清空会话，备份同步清除；更早的备份可能仍留有该会话的记录。"""
+        """清空会话。"""
 
         with self._lock:
             self._load_locked().pop(chat_id, None)
             self._rhythm_keys = self._rhythm_keys - {chat_id}
-            self._save_locked(scrub_backup=True)
+            self._save_locked()
 
     def flush(self) -> None:
         """把内存里还没落盘的改动写下去（防抖落盘和关闭时调用）。"""
@@ -403,11 +357,10 @@ class ProactiveStateStore(StoreBase):
             if self._dirty:
                 self._save_locked()
 
-    def _save_locked(self, *, scrub_backup: bool = False) -> None:
-        """整份写回；没写成时记着待落盘。``scrub_backup`` 的写入没成时抛出（见 ``StoreBase._save_json``）。"""
+    def _save_locked(self) -> None:
+        """整份写回，写盘失败时抛出；内存里还没落盘的节律一并写下去。"""
 
-        self._dirty = not self._save_json_to_path_parts(
-            *_FILE,
-            data         = {key: asdict(value) for key, value in (self._records or {}).items()},
-            scrub_backup = scrub_backup,
+        self._write_json_parts(
+            *_FILE, data={key: asdict(value) for key, value in (self._records or {}).items()}
         )
+        self._dirty = False

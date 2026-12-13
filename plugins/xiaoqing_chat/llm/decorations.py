@@ -65,18 +65,6 @@ def has_decoration(text: str) -> bool:
     )
 
 
-def _is_casual(text: str) -> bool:
-    return len(text) <= _MAX_CASUAL_CHARS and "```" not in text and text.count("\n") <= 2
-
-
-def _face_word_re(face_labels: Sequence[str]) -> re.Pattern[str] | None:
-    labels = sorted((label for label in face_labels if len(label) >= 2), key=len, reverse=True)
-    if not labels:
-        return None
-    names = "|".join(re.escape(label) for label in labels)
-    return re.compile(f"{_BEFORE_FACE_WORD}(?P<face>{names}){_TAIL_PUNCT}")
-
-
 def tame_decorations(text: str, recent_replies: Sequence[str], face_labels: Sequence[str]) -> str:
     """按她最近的发言收拾这条候选里的装饰，返回可以继续解析的文本。
 
@@ -85,12 +73,17 @@ def tame_decorations(text: str, recent_replies: Sequence[str], face_labels: Sequ
     - 清单、代码、长文不动；去掉以后什么都不剩（对方就是要一个表情）时保持原样。
     """
 
-    if not text.strip() or not _is_casual(text):
+    if not text.strip() or len(text) > _MAX_CASUAL_CHARS or "```" in text or text.count("\n") > 2:
         return text
     used_recently = any(has_decoration(reply) for reply in recent_replies[-RECENT_WINDOW:])
     result        = text
-    face_word     = _face_word_re(face_labels)
-    match         = face_word.search(result) if face_word is not None else None
+    labels = sorted((label for label in face_labels if len(label) >= 2), key=len, reverse=True)
+    face_names = "|".join(re.escape(label) for label in labels)
+    match      = (
+        re.search(f"{_BEFORE_FACE_WORD}(?P<face>{face_names}){_TAIL_PUNCT}", result)
+        if labels
+        else None
+    )
     if match is not None:
         head = result[: match.start("face")].rstrip()
         if used_recently or _ANY_MARKER_RE.search(result):

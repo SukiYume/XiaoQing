@@ -1,9 +1,15 @@
 """判断消息附件和画面摘要能不能当作回复依据。"""
 
+from __future__ import annotations
+
 import re
-from typing import Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 from ..constants import GENERIC_MEDIA_LABELS, MEDIA_SUMMARY_MAX_CHARS
+
+if TYPE_CHECKING:
+    from ..memory.memory import StoredMessage
 
 # 入站媒体在对话文本里渲染成 ``[图片：摘要]`` 这类标记，第 1 组为媒体类型，第 2 组为摘要。
 # 长度上限比摘要上限多留出表情包梗背景的余量。
@@ -26,21 +32,21 @@ def media_summary_label(summary: str) -> str:
     return re.split(r"[；;]", summary, maxsplit=1)[0].strip()
 
 
-def media_part_is_readable(part: Any) -> bool:
+def media_part_is_readable(part: dict[str, Any]) -> bool:
     """图片或表情的结构化消息段带有读出的画面内容，而不只是通用占位标签。"""
-    if not isinstance(part, dict) or part.get("kind") not in {"image", "emoji"}:
-        return False
-    description = str(part.get("description", "") or "").strip()
-    return bool(description) and media_summary_label(description) not in GENERIC_MEDIA_LABELS
+    description = part.get("description", "")
+    return (
+        part["kind"] in {"image", "emoji"}
+        and bool(description)
+        and media_summary_label(description) not in GENERIC_MEDIA_LABELS
+    )
 
 
 def marker_visible_speech(marker: str) -> str:
     """提取媒体摘要里图上可见的文字（写着/文字是/配文）；没有时返回空串。"""
-    text = str(marker or "").strip()
     for pattern in _VISIBLE_SPEECH_RES:
-        match = pattern.search(text)
-        if match:
-            return str(match.group(1) or "").strip()
+        if match := pattern.search(marker):
+            return match.group(1).strip()
     return ""
 
 
@@ -52,19 +58,13 @@ def event_has_current_image(event: dict[str, Any]) -> bool:
         for part in message
     ):
         return True
-    parts = event.get("_xc_effective_user_parts")
-    return isinstance(parts, (list, tuple)) and any(
-        isinstance(part, dict) and part.get("kind") in {"image", "emoji"} for part in parts
-    )
+    parts = event.get("_xc_effective_user_parts") or ()
+    return any(part["kind"] in {"image", "emoji"} for part in parts)
 
 
-def history_has_image(history: Any) -> bool:
+def history_has_image(history: Sequence[StoredMessage]) -> bool:
     """历史证据来自结构化媒体记录；纯文本图片标签保持为用户文字。"""
-    return any(
-        isinstance(part, dict) and part.get("kind") in {"image", "emoji"}
-        for message in history
-        for part in message.parts
-    )
+    return any(part["kind"] in {"image", "emoji"} for message in history for part in message.parts)
 
 
 def image_evidence_block(attached: bool | None, *, history_available: bool = False) -> str:

@@ -19,10 +19,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from core.sdk.ai import AIError
 from core.shared.constants import WEEKDAY_NAMES
 
-from ..llm.gateway import LLMCallConfig, LLMError, chat_completions, parse_first_json_object
-from ..store_base import StoreBase, coerce_finite_float
+from ..llm.gateway import LLMCallConfig, chat_completions, parse_first_json_object
+from ..store_base import StoreBase
 from .schedule import local_datetime
 from .self_timeline import SelfEntry
 
@@ -70,9 +71,8 @@ class DayEvent:
 
 @dataclass(frozen=True)
 class DayRecord:
-    day         : str
-    events      : tuple[DayEvent, ...]
-    generated_at: float = 0.0
+    day   : str
+    events: tuple[DayEvent, ...]
 
     def happened(self, minute_of_day: int) -> tuple[DayEvent, ...]:
         return tuple(event for event in self.events if event.minute <= minute_of_day)
@@ -115,38 +115,25 @@ class DailyLifeStore(StoreBase):
     def get(self, day: str) -> DayRecord | None:
         with self._lock:
             if day not in self._cache:
-                raw = self._load_json_from_path_parts("life", "days", f"{day}.json", default=None)
-                events           = _parse_events(raw.get("events")) if isinstance(raw, dict) else ()
-                self._cache[day] = (
-                    DayRecord(
-                        day          = day,
-                        events       = events,
-                        generated_at = coerce_finite_float(
-                            raw.get("generated_at"), default=0.0, minimum=0.0
-                        ),
-                    )
-                    # 读不到文件时存储层给空对象；没有小事的记录等于今天还没安排。
-                    if events
-                    else None
-                )
+                raw = self._load_json_from_path_parts("life", "days", f"{day}.json", default={})
+                events = _parse_events(raw["events"]) if raw else ()
+                # 没有文件或没有小事的记录等于今天还没安排。
+                self._cache[day] = DayRecord(day=day, events=events) if events else None
             return self._cache[day]
 
     def save(self, record: DayRecord, *, now: datetime) -> None:
         with self._lock:
-            saved = self._save_json_to_path_parts(
+            self._write_json_parts(
                 "life",
                 "days",
                 f"{record.day}.json",
                 data={
-                    "day"         : record.day,
-                    "generated_at": record.generated_at,
-                    "events"      : [
+                    "day"   : record.day,
+                    "events": [
                         {"at": e.clock, "text": e.text, "detail": e.detail} for e in record.events
                     ],
                 },
             )
-            if not saved:
-                raise OSError("当天的生活记录保存失败")
             self._cache[record.day] = record
             folder                  = self._resolve_path("life", "days")
             cutoff = day_key(now - timedelta(days=_KEEP_DAYS))
@@ -223,14 +210,14 @@ async def ensure_today(
                 ),
                 **llm.as_kwargs(),
             )
-        except LLMError:
+        except AIError:
             _last_failure[day] = moment.timestamp()
             return None
         events = _parse_events((parse_first_json_object(raw) or {}).get("events"))
         if len(events) < _MIN_EVENTS:
             _last_failure[day] = moment.timestamp()
             return None
-        record = DayRecord(day=day, events=events, generated_at=moment.timestamp())
+        record = DayRecord(day=day, events=events)
         await asyncio.to_thread(store.save, record, now=moment)
         return record
 

@@ -21,18 +21,18 @@ import time
 from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
-from weakref import WeakValueDictionary
 
 from core.sdk.address import is_private_scope
+from core.sdk.ai import AIError
 
 from ..constants import ALL_FALLBACK_TEXTS
-from ..llm.gateway import LLMCallConfig, LLMError, chat_completions, parse_first_json_object
+from ..llm.gateway import LLMCallConfig, chat_completions, parse_first_json_object
 from ..memory import client as memory_client
 from ..message_parts import render_stored_message
 from ..store_base import get_profile_generation
 from .open_loops import OpenLoop, same_topic
 from .schedule import describe_now, local_datetime
-from .self_timeline import SELF_KINDS, STORY, SelfEntry, new_entry
+from .self_timeline import STORY, SelfEntry, new_op
 
 if TYPE_CHECKING:
     from ..config.config import LifeConfig
@@ -64,8 +64,8 @@ _STORY_CUE_RE = re.compile(
     r"|(?:有次|有一次|有一回|小时候|大一|高中|初中|去年|刚入学).{0,20}我"
 )
 # 没有第一人称也可能是在交差：“照片整理好了”。
-_DONE_RE = re.compile(r"好了|好啦|弄完|搞定|做完|办完|写完|查到|查完|整理好|发你|发给你|给你了")
-_chat_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_DONE_RE                             = re.compile(r"好了|好啦|弄完|搞定|做完|办完|写完|查到|查完|整理好|发你|发给你|给你了")
+_chat_locks: dict[str, asyncio.Lock] = {}
 # 会话 → 上次因为近况线索而调用抽取的时间。只在进程内限频，重启后从头算。
 _last_state_read: dict[str, float] = {}
 
@@ -219,33 +219,32 @@ def parse_result(
     open_loops: Sequence[OpenLoop],
     speakers: dict[int | str, str],
     now: float,
-) -> tuple[list[SelfEntry], list[tuple[str, str]], list[dict[str, Any]], set[str], set[str]]:
-    """校验模型输出：（新自我记录，结束的自我记录，新话头，结束的话头 ID，问过的话头 ID）。"""
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]], list[dict[str, Any]], set[str], set[str]]:
+    """校验模型输出：（新自我记录的 ``add`` 操作，结束的自我记录，新话头，结束的话头 ID，问过的话头 ID）。"""
 
-    data                   = parse_first_json_object(raw) or {}
-    added: list[SelfEntry] = []
+    data = parse_first_json_object(raw) or {}
     # 群里说的近况、打算和往事各会话共用；私聊里说的只留在这个私聊，那里的话常带着对方的事
-    shared = not is_private_scope(chat_id)
+    shared                      = not is_private_scope(chat_id)
+    added: list[dict[str, Any]] = []
+    known                       = [(f"self.{entry.kind}", entry.text) for entry in open_self]
     for item in _list(data, "self")[:_MAX_NEW_SELF]:
-        if not isinstance(item, dict) or item.get("kind") not in SELF_KINDS:
+        if not isinstance(item, dict):
             continue
-        entry = new_entry(
-            shared      = shared,
-            chat_id     = chat_id,
-            kind        = str(item.get("kind")),
-            text        = str(item.get("text") or ""),
+        op = new_op(
+            kind        = item.get("kind"),
+            text        = item.get("text"),
             hours       = item.get("hours"),
             source      = source,
-            counterpart = str(item.get("counterpart") or ""),
-            now         = now,
+            counterpart = item.get("counterpart"),
+            shared      = shared,
             due_at      = _parse_due(item.get("due"), now) or 0.0,
         )
         # 同类、意思差不多的记录已经有了（“刚摸鱼”和“现在在摸鱼”），不再重复记。
-        if entry is not None and not any(
-            known.kind == entry.kind and same_topic(known.text, entry.text)
-            for known in (*open_self, *added)
+        if op is not None and not any(
+            kind == op["kind"] and same_topic(text, op["text"]) for kind, text in known
         ):
-            added.append(entry)
+            added.append(op)
+            known.append((op["kind"], op["text"]))
 
     # 讲过的往事不会“办完”，不接受结束。
     known_self_ids                       = {e.entry_id for e in open_self if e.kind != STORY}
@@ -278,17 +277,9 @@ def parse_result(
     return added, resolved_self, loops, closed, asked
 
 
-def _chat_lock(chat_id: str) -> asyncio.Lock:
-    lock = _chat_locks.get(chat_id)
-    if lock is None:
-        lock                 = asyncio.Lock()
-        _chat_locks[chat_id] = lock
-    return lock
-
-
 def _ops(
     *,
-    added: Sequence[SelfEntry],
+    added: Sequence[dict[str, Any]],
     resolved: Sequence[tuple[str, str]],
     loops: Sequence[dict[str, Any]],
     closed: set[str],
@@ -298,22 +289,7 @@ def _ops(
 ) -> list[dict[str, Any]]:
     """把校验过的抽取结果写成统一记忆的笔记操作。"""
 
-    ops: list[dict[str, Any]] = []
-    for entry in added:
-        data: dict[str, Any] = {"counterpart": entry.counterpart, "source": entry.source}
-        if entry.due_at:
-            data["due_at"] = entry.due_at
-        ops.append(
-            {
-                "op"     : "add",
-                "kind"   : f"self.{entry.kind}",
-                "text"   : entry.text,
-                "hours"  : max(0.0, entry.expires_at - entry.ts) / 3600.0,
-                "scope"  : "global" if entry.shared else "",
-                "sources": [{"key": source_key}],
-                "data"   : data,
-            }
-        )
+    ops: list[dict[str, Any]] = [{**op, "sources": [{"key": source_key}]} for op in added]
     ops.extend({"op": "close", "id": entry_id, "status": status} for entry_id, status in resolved)
     for loop in loops:
         ops.append(
@@ -366,7 +342,7 @@ async def extract_life_records(
     if not reply or reply in ALL_FALLBACK_TEXTS:
         # 兜底句不是她真想说的话，不能当成近况记下来。
         return False
-    async with _chat_lock(chat_id):
+    async with _chat_locks.setdefault(chat_id, asyncio.Lock()):
         now        = time.time()
         data_dir   = context.data_dir
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
@@ -407,7 +383,7 @@ async def extract_life_records(
                 ),
                 **llm.as_kwargs(),
             )
-        except LLMError:
+        except AIError:
             return True
         added, resolved, loops, closed, asked = parse_result(
             raw,
@@ -421,7 +397,7 @@ async def extract_life_records(
         if not self_enabled:
             added, resolved = [], []
         if not new_self:
-            added = [entry for entry in added if backing and entry.kind == "promise"]
+            added = [op for op in added if backing and op["kind"] == "self.promise"]
         if not loops_enabled:
             loops, closed, asked = [], set(), set()
         # 抽取期间会话被重置时，旧对话里的记录不能写回来。

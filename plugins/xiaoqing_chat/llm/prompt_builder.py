@@ -6,8 +6,7 @@ import json
 import re
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
 from core.sdk.persona import SCOPE_CHAT
 from core.sdk.plugin_base import resolve_bot_name
@@ -17,7 +16,6 @@ from ..config.config import PersonalityConfig
 from ..life.schedule import describe_now, format_local
 from ..memory.memory import StoredMessage, is_conversation_reply
 from ..message_parts import (
-    build_text_message_parts,
     normalize_message_parts,
     render_message_parts,
     render_stored_message,
@@ -38,13 +36,6 @@ from .media_evidence import (
     media_part_is_readable,
     media_summary_label,
 )
-
-
-@dataclass(frozen=True)
-class ChatMessage:
-    role   : str
-    content: str
-
 
 _DEFAULT_REPLYER_SYSTEM = (
     "你正在与人聊天。先确认最新消息的说话人、接收对象和用途，再回应。"
@@ -114,40 +105,26 @@ def _render_message_content_for_prompt(message: StoredMessage) -> str:
     return render_stored_message(message).strip()
 
 
-def _render_current_turn_content(
-    current_text: str, current_parts: Sequence[dict[str, Any]] | None
-) -> str:
-    parts = normalize_message_parts(current_parts) or _current_turn_fallback_parts(current_text)
-    if parts:
-        return render_message_parts(parts).strip()
-    return current_text.strip()
-
-
 def _history_without_current_turn(
-    history: Sequence[StoredMessage],
-    *,
-    current_text: str,
-    current_parts: Sequence[dict[str, Any]] | None,
+    history: Sequence[StoredMessage], current_parts: Sequence[dict[str, Any]]
 ) -> list[StoredMessage]:
-    items = list(history)
-    if not items:
-        return items
+    """最后一条已经是本轮这句话时，对话里不再重复它。"""
 
-    last_message = items[-1]
-    if last_message.role != "user":
-        return items
-
-    current_rendered = _render_current_turn_content(current_text, current_parts)
-    if not current_rendered:
-        return items
-
-    last_rendered = _render_message_content_for_prompt(last_message)
-    if last_rendered and last_rendered == current_rendered:
+    items            = list(history)
+    current_rendered = render_message_parts(current_parts).strip()
+    if (
+        items
+        and items[-1].role == "user"
+        and current_rendered
+        and _render_message_content_for_prompt(items[-1]) == current_rendered
+    ):
         return items[:-1]
     return items
 
 
 def _current_turn_fallback_parts(current_text: str) -> tuple[dict[str, Any], ...]:
+    """入站解析没有给出结构化片段时，从文字里的 ``[图片：…]`` 这类标记切出片段。"""
+
     text = current_text.strip()
     if not text:
         return ()
@@ -171,18 +148,7 @@ def _current_turn_fallback_parts(current_text: str) -> tuple[dict[str, Any], ...
     suffix = text[cursor:].strip()
     if suffix:
         parts.append({"kind": "text", "text": suffix})
-    normalized = normalize_message_parts(parts)
-    if normalized:
-        return cast(tuple[dict[str, Any], ...], normalized)
-    return cast(tuple[dict[str, Any], ...], build_text_message_parts(text))
-
-
-def _media_marker_for_current_turn(part: dict[str, Any]) -> str:
-    if part["kind"] == "emoji":
-        # 表情包短标记只有情绪标签；当前轮需要连同读出的文字和画面一起交给模型。
-        return render_message_parts([part])
-    marker: str = part["marker"]
-    return marker
+    return normalize_message_parts(parts)
 
 
 def _marker_label_for_prompt(marker: str) -> str:
@@ -199,15 +165,12 @@ def _marker_scene(marker: str) -> str:
 
 
 def _media_only_target_block(
-    *, sender: str, media_kinds: Sequence[str], media_markers: Sequence[str]
+    *, sender: str, kind_set: set[str], media_markers: Sequence[str]
 ) -> str:
-    kind_set = set(media_kinds)
+    labels = "、".join(
+        label for label in (_marker_label_for_prompt(marker) for marker in media_markers) if label
+    )
     if kind_set == {"emoji"}:
-        labels = "、".join(
-            label
-            for label in (_marker_label_for_prompt(marker) for marker in media_markers)
-            if label
-        )
         speech = next(
             (
                 speech
@@ -232,14 +195,8 @@ def _media_only_target_block(
             )
         if labels:
             return f"现在{sender}用表情包表达一个反应：{labels}。请结合上下文接住这个反应"
-    if kind_set == {"builtin_sticker"}:
-        labels = "、".join(
-            label
-            for label in (_marker_label_for_prompt(marker) for marker in media_markers)
-            if label
-        )
-        if labels:
-            return f"现在{sender}用内置表情表达一个反应：{labels}。请结合上下文接住这个反应"
+    if kind_set == {"builtin_sticker"} and labels:
+        return f"现在{sender}用内置表情表达一个反应：{labels}。请结合上下文接住这个反应"
     return ""
 
 
@@ -249,19 +206,19 @@ _REPLY_TAIL_DECORATION_RE = re.compile(
 )
 
 
-def _ends_with_question(message: StoredMessage) -> bool:
-    text = _REPLY_TAIL_DECORATION_RE.sub("", render_stored_message(message).strip())
-    return text.endswith(("？", "?"))
+def recent_question_endings_note(history: Sequence[StoredMessage]) -> str:
+    """她最近两条都用问句收尾时提醒一句：老是“你呢？”像在走访谈流程。"""
 
-
-def recent_question_endings_note(history: Sequence[StoredMessage], *, streak: int = 2) -> str:
-    """她最近几条都用问句收尾时提醒一句：老是“你呢？”像在走访谈流程。"""
-
-    replies = [message for message in history if is_conversation_reply(message)][-streak:]
-    if len(replies) < streak or not all(_ends_with_question(message) for message in replies):
+    replies = [message for message in history if is_conversation_reply(message)][-2:]
+    if len(replies) < 2 or not all(
+        _REPLY_TAIL_DECORATION_RE.sub("", _render_message_content_for_prompt(message)).endswith(
+            ("？", "?")
+        )
+        for message in replies
+    ):
         return ""
     return (
-        f"你最近 {streak} 条回复都是用问句收尾的。这条说完自己的话就停，"
+        "你最近 2 条回复都是用问句收尾的。这条说完自己的话就停，"
         "除非确实缺一个答不了的信息，不再反问对方。"
     )
 
@@ -279,10 +236,6 @@ _TRAILING_RUN_RE  = re.compile(r"((?<![a-zA-Z])([a-zA-Z])\2{1,}|([^\W\d_a-zA-Z])
 _REPEAT_CHAR_RE   = re.compile(r"(.)\1{2,}")
 
 
-def _normalize_habit_token(token: str) -> str:
-    return _REPEAT_CHAR_RE.sub(r"\1\1", token.casefold())
-
-
 def _reply_edge_habits(reply: str) -> dict[str, str]:
     """提取一条回复开头和结尾的短词、连字笑声或附着词，按归一化键映射到原文。"""
 
@@ -294,10 +247,14 @@ def _reply_edge_habits(reply: str) -> dict[str, str]:
         for pattern in (_SHORT_OPENING_RE, _LEADING_RUN_RE, _SHORT_ENDING_RE, _TRAILING_RUN_RE)
         if (match := pattern.search(cleaned))
     ]
-    return {norm: token for token in candidates if len(norm := _normalize_habit_token(token)) >= 2}
+    return {
+        norm: token
+        for token in candidates
+        if len(norm := _REPEAT_CHAR_RE.sub(r"\1\1", token.casefold())) >= 2
+    }
 
 
-def recent_style_note(history: Sequence[StoredMessage], *, window: int = 8) -> str:
+def recent_style_note(history: Sequence[StoredMessage]) -> str:
     """结合近期回复的开头、反复出现的口癖和装饰提示表达节奏。
 
     “换着说”只写在人设里约束力不够：把她实际反复用过的起手或口癖摆出来，模型才知道要避开什么。
@@ -306,8 +263,8 @@ def recent_style_note(history: Sequence[StoredMessage], *, window: int = 8) -> s
     replies = [
         text
         for message in history
-        if is_conversation_reply(message) and (text := render_stored_message(message).strip())
-    ][-window:]
+        if is_conversation_reply(message) and (text := _render_message_content_for_prompt(message))
+    ][-8:]
     if len(replies) < 2:
         return ""
     counts: dict[str, int] = {}
@@ -360,13 +317,8 @@ def recent_length_note(history: Sequence[StoredMessage], current_text: str) -> s
 
 
 def _current_turn_target_block(
-    *,
-    sender: str,
-    current_text: str,
-    current_parts: Sequence[dict[str, Any]] | None,
-    bot_name: str,
+    *, sender: str, current_text: str, parts: Sequence[dict[str, Any]], bot_name: str
 ) -> str:
-    parts = normalize_message_parts(current_parts) or _current_turn_fallback_parts(current_text)
     if all(part["kind"] == "text" for part in parts) and is_bare_name_call(current_text, bot_name):
         # 像被人喊了一声那样应一下：结合刚才在聊什么和自己此刻的状态，不必问“有事吗”。
         return f"现在{sender}喊了你一声，没说别的事。引起了你的注意"
@@ -391,7 +343,8 @@ def _current_turn_target_block(
             if text:
                 text_parts.append(text)
             continue
-        media_markers.append(_media_marker_for_current_turn(part))
+        # 表情包短标记只有情绪标签；当前轮需要连同读出的文字和画面一起交给模型。
+        media_markers.append(render_message_parts([part]) if kind == "emoji" else part["marker"])
         media_kinds.append(kind)
 
     text_part  = "\n".join(text_parts).strip()
@@ -415,7 +368,7 @@ def _current_turn_target_block(
 
     if not has_text:
         media_only_block = _media_only_target_block(
-            sender=sender, media_kinds=media_kinds, media_markers=media_markers
+            sender=sender, kind_set=kind_set, media_markers=media_markers
         )
         if media_only_block:
             return media_only_block + "。引起了你的注意"
@@ -455,19 +408,18 @@ def build_dialogue_prompt(
         elif not name:
             name = "用户"
 
-        msg_ts = float(msg.ts or 0.0)
-        if last_ts and msg_ts:
-            gap = msg_ts - last_ts
+        if last_ts and msg.ts:
+            gap = msg.ts - last_ts
             if gap > 8 * 3600:
                 hours = int(gap // 3600)
                 lines.append(f"——距离上一条消息过去了{hours}小时——")
-        if msg_ts:
-            last_ts = msg_ts
+        if msg.ts:
+            last_ts = msg.ts
         id_text = msg.local_id.strip() or (
             f"m{msg.message_id}" if msg.message_id is not None else ""
         )
         prefix = f"[{id_text}]" if id_text else ""
-        t      = _format_message_time(msg_ts) if msg_ts else ""
+        t      = _format_message_time(msg.ts) if msg.ts else ""
         text   = _render_message_content_for_prompt(msg)
         if not text:
             continue
@@ -494,8 +446,12 @@ def build_dialogue_prompt(
     return "\n".join(lines).strip()
 
 
+# 对话窗口之外最多补几条近期图片消息的完整读图内容。
+_RECENT_MEDIA_ITEMS = 3
+
+
 def build_recent_media_block(
-    history: Sequence[StoredMessage], *, bot_name: str, dialogue: str, max_items: int = 3
+    history: Sequence[StoredMessage], *, bot_name: str, dialogue: str
 ) -> str:
     """对话窗口截短或丢掉的近期图片，完整保留读出的画面和文字，供后续追问引用。"""
 
@@ -509,7 +465,7 @@ def build_recent_media_block(
         if not text or text in dialogue:
             continue
         kept.append(message)
-        if len(kept) >= max_items:
+        if len(kept) >= _RECENT_MEDIA_ITEMS:
             break
     if not kept:
         return ""
@@ -529,9 +485,7 @@ def build_earlier_context_block(earlier: Sequence[StoredMessage], *, bot_name: s
     if not items:
         return ""
     lines = build_dialogue_prompt(items, bot_name=bot_name, truncate=True, max_chars=500)
-    if not lines:
-        return ""
-    last_ts = float(items[-1].ts or 0.0)
+    last_ts = items[-1].ts
     elapsed = time.time() - last_ts if last_ts else 0.0
     if elapsed >= 86400:
         ago = f"约{int(elapsed // 86400)}天前"
@@ -548,7 +502,7 @@ def _persona_section(
     facts: str,
     state_text: str,
     personality: PersonalityConfig,
-    life_block: str = "",
+    life_block: str,
 ) -> str:
     """人设块：人设卡里的人物事实，加上可创作日常和必须依证据的现实信息边界。"""
 
@@ -585,7 +539,7 @@ def _system_prompt(
     personality: PersonalityConfig,
     style: str,
     media_candidates: str,
-    current_text: str,
+    allocation: dict[str, str],
     current_image_attached: bool | None,
     history: Sequence[StoredMessage],
     tool_info_block: str,
@@ -602,12 +556,12 @@ def _system_prompt(
     )
     sections = [
         persona,
-        _DEFAULT_REPLYER_SYSTEM.strip(),
-        _UNDERSTANDING_DIRECTIVE.strip(),
-        directive.strip(),
+        _DEFAULT_REPLYER_SYSTEM,
+        _UNDERSTANDING_DIRECTIVE,
+        directive,
         media_candidates.strip(),
         "不辱骂、不人身攻击、不恶意挑衅。" if personality.polite_guardrail else "",
-        output_allocation_instruction(current_text),
+        output_allocation_instruction(allocation),
         image_evidence_block(current_image_attached, history_available=history_has_image(history)),
         style,
         tool_info_block.strip(),
@@ -674,15 +628,17 @@ def build_prompt_messages(
     media_candidates: str                    = "",
     life_block: str                          = "",
     open_loop_block: str                     = "",
-) -> list[ChatMessage]:
+) -> list[dict[str, str]]:
     bot_name = resolve_bot_name(bot_name)
-    sender   = sender_name.strip() if sender_name else "用户"
-    now      = describe_now()
+    sender = sender_name.strip() if sender_name else "用户"
+    now = describe_now()
+    allocation = explicit_output_allocation(current_text)
+    parts = normalize_message_parts(current_parts) or _current_turn_fallback_parts(current_text)
     # 人物事实放在最前，说话方式和示例放在系统提示末尾、离对话最近。
     persona = _persona_section(
         channel     = "私聊" if is_private else "群聊",
         facts       = personality.card.facts(bot_name),
-        state_text  = (state_override or "").strip(),
+        state_text  = state_override.strip(),
         personality = personality,
         life_block  = life_block.strip(),
     )
@@ -691,7 +647,7 @@ def build_prompt_messages(
         personality            = personality,
         style                  = personality.card.scoped(SCOPE_CHAT, bot_name),
         media_candidates       = media_candidates,
-        current_text           = current_text,
+        allocation             = allocation,
         current_image_attached = current_image_attached,
         history                = history,
         tool_info_block        = tool_info_block,
@@ -699,12 +655,9 @@ def build_prompt_messages(
         request_id             = request_id,
     )
 
-    dialogue_history = _history_without_current_turn(
-        history, current_text=current_text, current_parts=current_parts
-    )
+    dialogue_history = _history_without_current_turn(history, parts)
     dialogue = build_dialogue_prompt(dialogue_history, bot_name=bot_name, truncate=True)
     chat_target      = "下面是你们的对话" if is_private else "下面是群里正在聊的内容"
-    allocation       = explicit_output_allocation(current_text)
     has_plugin_notes = any(
         message.source_plugin not in {"", "xiaoqing_chat"} for message in dialogue_history
     )
@@ -737,7 +690,7 @@ def build_prompt_messages(
         if has_plugin_notes
         else "",
         _current_turn_target_block(
-            sender=sender, current_text=current_text, current_parts=current_parts, bot_name=bot_name
+            sender=sender, current_text=current_text, parts=parts, bot_name=bot_name
         ),
         recent_question_endings_note(dialogue_history),
         recent_style_note([*earlier_history, *dialogue_history]),
@@ -752,7 +705,4 @@ def build_prompt_messages(
     ]
     user_prompt = re.sub(r"\n{3,}", "\n\n", "\n\n".join(b for b in user_blocks if b).strip())
 
-    return [
-        ChatMessage(role="system", content=system_prompt),
-        ChatMessage(role="user", content=user_prompt),
-    ]
+    return [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]

@@ -12,14 +12,14 @@ from typing import TYPE_CHECKING, Any
 from core.sdk.ai import ImageEvidence, load_image_evidence
 from core.shared.log import LogEvent
 
-from .chat_event import event_sender_name
+from .chat_event import event_sender_name, is_private_event
 from .constants import MISSING_EVIDENCE_REPLY
 from .llm.communication_constraints import mentions_length, requested_char_count
 from .llm.decorations import strip_junk_tail, tame_decorations
-from .llm.gateway import chat_completions_with_profile
+from .llm.gateway import complete_raw
 from .llm.media_evidence import event_has_current_image, media_part_is_readable
 from .llm.postprocess import check_reply, join_reply, process_llm_response
-from .llm.prompt_builder import ChatMessage, build_earlier_context_block, build_prompt_messages
+from .llm.prompt_builder import build_earlier_context_block, build_prompt_messages
 from .media.marker_resolver import (
     COMMON_BUILTIN_STICKER_LABELS,
     ResolvedMarker,
@@ -38,27 +38,20 @@ from .message_parts import (
     render_stored_message,
 )
 from .reply_plan import ReplyGenerationPlan, prepare_reply_generation, with_requested_length_room
-from .runtime_state import reply_is_stale
-from .store_base import session_is_current
 
 if TYPE_CHECKING:
-    from .runtime_state import ChatRuntime
+    from .reply_payload import SmalltalkTurn
 
 log = logging.getLogger(__name__)
 
+# 数值、单位和科学关系优先交给推理模型，普通闲聊继续使用低延迟 route。
 _REASONING_TURN_RE = re.compile(
     r"(?:\d(?:[\d.,]*\d)?\s*(?:公斤|千克|克|厘米|毫米|米|公里|立方|每立方|%|％|kg|km|cm))"
     r"|(?:密度|半径|直径|重力|加速度|公式|计算|数量级|等于|换算)"
 )
 
 
-# 分段、篇幅与路由判断
-
-
-def append_timing(timings: dict[str, Any], key: str, value: Any) -> None:
-    """逐次记录：按 1、2、3… 编号存进子字典，每一次都能单独看到。"""
-    bucket                       = timings.setdefault(key, {})
-    bucket[str(len(bucket) + 1)] = value
+# 篇幅判断
 
 
 # 对方要的篇幅到这个字数，要的就是一篇成品。
@@ -70,32 +63,6 @@ def _wants_whole_document(text: str) -> bool:
 
     length = requested_char_count(text)
     return length is not None and length.mode != "at_most" and length.count >= _DOCUMENT_CHARS
-
-
-def _split_reply_text(plan: ReplyGenerationPlan, text: str) -> list[str]:
-    """按这一轮对篇幅和分段的要求，把候选文本整理成出站气泡。"""
-
-    return process_llm_response(
-        text,
-        plan.runtime.cfg.postprocess,
-        bot_name        = plan.bot_name,
-        enable_splitter = not _wants_whole_document(plan.text),
-        # 对方提到了几句话或多少字时按原句分段，分句气泡会让句数和篇幅看起来不对。
-        clause_split=not mentions_length(plan.text),
-    )
-
-
-def _needs_reasoning_route(text: str) -> bool:
-    """数值、单位和科学关系优先交给推理模型，普通闲聊继续使用低延迟 route。"""
-
-    return _REASONING_TURN_RE.search(text) is not None
-
-
-def _is_turn_stale(chat_id: str, event: dict[str, Any]) -> bool:
-    """回复目标超出历史保留范围时提前结束生成；消息语义在投递前复核。"""
-
-    local_id: str = event.get("_xc_user_recorded_local_id", "")
-    return bool(local_id) and reply_is_stale(chat_id, local_id)
 
 
 # 上下文准备与单次候选请求
@@ -110,100 +77,98 @@ def _strip_sender_vocative(text: str, sender: str) -> str:
     return stripped if stripped.strip() else text
 
 
-def _recent_reply_texts(plan: ReplyGenerationPlan) -> list[str]:
-    """她在这段对话里已经发出的聊天回复（旧→新），用来看装饰是不是刚用过。"""
-
-    return [
-        render_stored_message(message) for message in plan.history if is_conversation_reply(message)
-    ]
-
-
-def _load_attempt_memory(plan: ReplyGenerationPlan) -> str:
-    """这一轮交给生成的低信任参考：说话人页面、群页和相关旧事。"""
-
-    block = "\n\n".join(part for part in (plan.profile_block, plan.memory_block) if part)
-    return block + "\n" if block else ""
-
-
 def _build_attempt_messages(
-    plan: ReplyGenerationPlan, attempt: ReplyAttemptState, memory_block: str
+    plan: ReplyGenerationPlan,
+    current_parts: tuple[dict[str, Any], ...],
+    has_image: bool,
+    check_hint: str,
 ) -> list[dict[str, str]]:
+    turn     = plan.turn
     messages = build_prompt_messages(
-        is_private=plan.is_private,
-        bot_name=plan.bot_name,
-        sender_name=event_sender_name(plan.event),
-        history=plan.history,
-        current_text=plan.text,
-        personality=plan.runtime.cfg.personality,
-        keyword_rules=plan.keyword_rules,
-        regex_rules=plan.regex_rules,
-        current_parts=normalize_message_parts(plan.event.get("_xc_effective_user_parts")),
-        current_image_attached=event_has_current_image(plan.event),
-        memory_block=memory_block,
-        expression_habits_block=plan.expression_block,
-        jargon_explanation=plan.jargon_explanation,
-        tool_info_block=plan.tool_info_block,
-        state_override=plan.state_text,
-        request_id=plan.request_id,
-        earlier_context=build_earlier_context_block(plan.earlier_history, bot_name=plan.bot_name),
+        is_private              = is_private_event(turn.event),
+        bot_name                = turn.hctx.bot_name,
+        sender_name             = event_sender_name(turn.event),
+        history                 = plan.history,
+        current_text            = turn.text,
+        personality             = turn.hctx.runtime.cfg.personality,
+        keyword_rules           = plan.keyword_rules,
+        regex_rules             = plan.regex_rules,
+        current_parts           = current_parts,
+        current_image_attached  = has_image,
+        memory_block            = plan.memory_block,
+        expression_habits_block = plan.expression_block,
+        jargon_explanation      = plan.jargon_explanation,
+        tool_info_block         = plan.tool_info_block,
+        state_override          = turn.mood_text,
+        request_id              = turn.hctx.context.request_id or "",
+        earlier_context         = build_earlier_context_block(
+            plan.earlier_history, bot_name=turn.hctx.bot_name
+        ),
         earlier_history  = plan.earlier_history,
         media_candidates = plan.media_candidates,
         life_block       = plan.life_block,
         open_loop_block  = plan.open_loop_block,
     )
-    if attempt.extra_check_hint:
-        messages.append(ChatMessage(role="user", content=attempt.extra_check_hint))
+    if check_hint:
+        messages.append({"role": "user", "content": check_hint})
     # 调试级：每条提示词消息只记角色、长度和指纹，不写入提示词正文。
     if log.isEnabledFor(logging.DEBUG):
         for index, message in enumerate(messages):
             log.debug(
                 LogEvent(
-                    "reply.prompt", role=message.role, role_index=index, content=message.content
+                    "reply.prompt",
+                    role       = message["role"],
+                    role_index = index,
+                    content    = message["content"],
                 )
             )
-    return [{"role": message.role, "content": message.content} for message in messages]
+    return messages
 
 
-async def _turn_images(plan: ReplyGenerationPlan) -> ImageEvidence | None:
+async def _turn_images(
+    turn: SmalltalkTurn, current_parts: tuple[dict[str, Any], ...], has_image: bool
+) -> ImageEvidence | None:
     """本轮消息里还在本机的图片；入站识图已经描述了全部图片时，纯文本模型不必再转写。"""
 
-    ai = plan.secrets.get("_ai")
-    if ai is None or not event_has_current_image(plan.event):
+    ai = turn.hctx.secrets.get("_ai")
+    if ai is None or not has_image:
         return None
-    items = plan.event.get("_xc_rendered_media_items") or ()
+    items = turn.event.get("_xc_rendered_media_items") or ()
     paths = [item.cached_path for item in items if item.cached_path is not None]
     if not paths:
         return None
-    parts     = normalize_message_parts(plan.event.get("_xc_effective_user_parts"))
-    available = {part.get("file_path") for part in parts if media_part_is_readable(part)}
+    available = {part.get("file_path") for part in current_parts if media_part_is_readable(part)}
     return await load_image_evidence(
         ai, paths, description_available=all(str(path) in available for path in paths)
     )
 
 
 async def _request_reply_candidate(
-    plan: ReplyGenerationPlan, payload_messages: list[dict[str, str]], attempt: ReplyAttemptState
-) -> str | None:
+    plan: ReplyGenerationPlan, messages: list[dict[str, str]], images: ImageEvidence | None
+) -> tuple[str, str] | None:
+    """请求一次候选并清理模型输出；返回候选文本和模型实际看到图片的方式，请求期间轮次作废时返回 None。"""
+
+    turn            = plan.turn
+    hctx            = turn.hctx
+    secrets         = hctx.secrets
     foreground      = plan.foreground
-    request_secrets = plan.secrets
-    route_name      = str(plan.secrets.get("_route") or "chat")
+    request_secrets = secrets
+    route_name      = str(secrets.get("_route") or "chat")
     if (
-        plan.secrets.get("_ai") is not None
-        and not plan.secrets.get("_pinned_model")
-        and _needs_reasoning_route(plan.text)
+        secrets.get("_ai") is not None
+        and not secrets.get("_pinned_model")
+        and _REASONING_TURN_RE.search(turn.text)
     ):
-        request_secrets = dict(plan.secrets)
-        request_secrets["_route"] = "reasoning"
-        request_secrets["_pinned_model"] = None
+        request_secrets = {**secrets, "_route": "reasoning", "_pinned_model": None}
         route_name = "reasoning"
-        foreground = with_requested_length_room(plan.runtime.cfg.llm_config("reasoning"), plan.text)
+        foreground = with_requested_length_room(hctx.runtime.cfg.llm_config("reasoning"), turn.text)
     log.info(
         LogEvent(
             "reply.llm.start",
-            chat_id    = plan.chat_id,
-            model      = plan.model,
+            chat_id    = hctx.chat_id,
+            model      = secrets.get("model", ""),
             route      = route_name,
-            messages   = len(payload_messages),
+            messages   = len(messages),
             timeout_s  = foreground.timeout_seconds,
             max_retry  = foreground.max_retry,
             max_tokens = foreground.max_tokens,
@@ -212,44 +177,46 @@ async def _request_reply_candidate(
     started_at = time.monotonic()
     # 本轮的话在第一条用户消息里；附图跟着它，按实际命中的模型给原图或视觉转写。
     adapt_messages = (
-        attempt.images.adapter(
-            next(message for message in payload_messages if message["role"] == "user")
-        )
-        if attempt.images is not None
+        images.adapter(next(message for message in messages if message["role"] == "user"))
+        if images is not None
         else None
     )
-    raw, used_profile = await chat_completions_with_profile(
+    result = await complete_raw(
         secrets        = request_secrets,
-        messages       = payload_messages,
+        messages       = messages,
         adapt_messages = adapt_messages,
         **foreground.as_kwargs(),
     )
-    attempt.images_seen = adapt_messages.mode if adapt_messages is not None else ""
-    raw                 = _strip_sender_vocative(raw, event_sender_name(plan.event))
-    raw                 = strip_junk_tail(
-        raw, plan.text + "".join(render_stored_message(message) for message in plan.history)
+    # 模型返回之后核对一次：期间会话被重置或要接的那句滚出了记录，这一轮不再继续。
+    if turn.is_stale():
+        log.info(LogEvent("reply.stale.abort", chat_id=hctx.chat_id))
+        return None
+    raw = _strip_sender_vocative(result.content, event_sender_name(turn.event))
+    raw = strip_junk_tail(
+        raw, turn.text + "".join(render_stored_message(message) for message in plan.history)
     )
     raw = tame_decorations(
         raw,
-        _recent_reply_texts(plan),
-        COMMON_BUILTIN_STICKER_LABELS if supports_builtin(plan.context) else (),
+        [
+            render_stored_message(message)
+            for message in plan.history
+            if is_conversation_reply(message)
+        ],
+        COMMON_BUILTIN_STICKER_LABELS if supports_builtin(hctx.context) else (),
     )
-    if _is_turn_stale(plan.chat_id, plan.event):
-        log.info(LogEvent("reply.stale.abort", chat_id=plan.chat_id))
-        return None
     log.info(
         LogEvent(
             "reply.llm.ok",
-            chat_id      = plan.chat_id,
+            chat_id      = hctx.chat_id,
             elapsed_s    = round(time.monotonic() - started_at, 3),
-            used_profile = used_profile,
+            used_profile = result.profile,
             raw_chars    = len(raw),
         )
     )
-    return raw
+    return raw, adapt_messages.mode if adapt_messages is not None else ""
 
 
-def _link_sources(plan: ReplyGenerationPlan, memory_block: str) -> list[str]:
+def _link_sources(plan: ReplyGenerationPlan) -> list[str]:
     """她能转述的网址和邮箱出自哪里：别人发的消息和插件通知、读图结果、生活记录、工具信息和记忆。
 
     她自己之前的聊天回复不算：上一条凭空带出的链接不能给下一条当依据。
@@ -262,17 +229,19 @@ def _link_sources(plan: ReplyGenerationPlan, memory_block: str) -> list[str]:
     ]
     return [
         *said,
-        plan.text,
+        plan.turn.text,
         plan.life_block,
         plan.tool_info_block,
-        plan.runtime.cfg.personality.card.facts(plan.bot_name),
+        plan.turn.hctx.runtime.cfg.personality.card.facts(plan.turn.hctx.bot_name),
         plan.open_loop_block,
         plan.jargon_explanation,
-        memory_block,
+        plan.memory_block,
     ]
 
 
 async def _resolve_candidate_draft(plan: ReplyGenerationPlan, raw: str) -> ReplyDraft | None:
+    turn                                   = plan.turn
+    hctx                                   = turn.hctx
     parsed                                 = parse_marker(raw)
     resolved_marker: ResolvedMarker | None = None
     marker_text                            = strip_outbound_marker_residue(
@@ -282,107 +251,87 @@ async def _resolve_candidate_draft(plan: ReplyGenerationPlan, raw: str) -> Reply
         try:
             resolved_marker = await resolve_marker(
                 parsed,
-                context     = plan.context,
-                runtime     = plan.runtime,
+                context     = hctx.context,
+                runtime     = hctx.runtime,
                 history     = plan.history,
-                chat_id     = plan.chat_id,
-                media_store = plan.state.media_store,
+                chat_id     = hctx.chat_id,
+                media_store = hctx.state.media_store,
             )
         except Exception as exc:
-            log.warning(LogEvent("reply.marker.miss", chat_id=plan.chat_id, error=exc))
-    draft = build_reply_draft(_split_reply_text(plan, marker_text))
-    return attach_reply_media_marker(draft, context=plan.context, resolved_marker=resolved_marker)
-
-
-async def generate_reply_draft(
-    *,
-    text: str,
-    event: dict[str, Any],
-    context: Any,
-    runtime: ChatRuntime,
-    state: Any,
-    forced: bool,
-    bot_name: str,
-    secrets: dict[str, Any],
-    state_text: str,
-    timings: dict[str, Any],
-) -> ReplyDraft | None:
-    plan = await prepare_reply_generation(
-        text       = text,
-        event      = event,
-        context    = context,
-        runtime    = runtime,
-        state      = state,
-        forced     = forced,
-        bot_name   = bot_name,
-        secrets    = secrets,
-        state_text = state_text,
+            log.warning(LogEvent("reply.marker.miss", chat_id=hctx.chat_id, error=exc))
+    bubbles = process_llm_response(
+        marker_text,
+        hctx.runtime.cfg.postprocess,
+        bot_name        = hctx.bot_name,
+        enable_splitter = not _wants_whole_document(turn.text),
+        # 对方提到了几句话或多少字时按原句分段，分句气泡会让句数和篇幅看起来不对。
+        clause_split=not mentions_length(turn.text),
     )
+    draft      = build_reply_draft(bubbles)
+    media_part = marker_media_part(hctx.context, resolved_marker) if resolved_marker else None
+    if resolved_marker is None or media_part is None:
+        return draft
+    return ReplyDraft(
+        text_parts   = draft.text_parts if draft else (),
+        parts        = merge_reply_media_parts(draft.parts if draft else (), (media_part,)),
+        media_marker = resolved_marker,
+    )
+
+
+async def generate_reply_draft(turn: SmalltalkTurn) -> ReplyDraft | None:
+    """生成这一轮的回复候选；期间轮次作废、或两次都没通过核对时返回 ``None``（被叫到时改回说明）。"""
+
+    plan = await prepare_reply_generation(turn)
     if plan is None:
         return None
 
-    def stale() -> bool:
-        return not session_is_current(
-            context.data_dir, plan.chat_id, event.get("_xc_session_generation")
-        ) or _is_turn_stale(plan.chat_id, event)
-
-    attempt = ReplyAttemptState(timings)
-    if stale():
-        return None
-    attempt.images = await _turn_images(plan)
-    memory = _load_attempt_memory(plan)
-    sources = _link_sources(plan, memory)
-    media = normalize_message_parts(plan.event.get("_xc_effective_user_parts"))
-    readable = [str(part.get("description", "")) for part in media if media_part_is_readable(part)]
+    current_parts = normalize_message_parts(turn.event.get("_xc_effective_user_parts"))
+    has_image     = event_has_current_image(turn.event)
+    images        = await _turn_images(turn, current_parts, has_image)
+    sources       = _link_sources(plan)
+    readable      = [part["description"] for part in current_parts if media_part_is_readable(part)]
     sources.extend(readable)
-    unreadable = event_has_current_image(plan.event) and not readable
+    unreadable = has_image and not readable
 
-    def rejection(draft: ReplyDraft) -> str:
+    def rejection(draft: ReplyDraft, images_seen: str) -> str:
         evidence = list(sources)
-        if attempt.images and attempt.images.transcription:
-            evidence.append(attempt.images.transcription)
+        if images and images.transcription:
+            evidence.append(images.transcription)
         return check_reply(
             reply                    = "\n".join(draft.text_parts),
-            current_text             = plan.text,
+            current_text             = turn.text,
             sources                  = evidence,
             current_media_unreadable = unreadable,
-            images_seen              = bool(attempt.images_seen),
+            images_seen              = bool(images_seen),
             has_outbound_media       = draft.media_marker is not None,
         )
 
+    check_hint = ""
     for generation in range(2):
-        if stale():
-            return None
-        messages = _build_attempt_messages(plan, attempt, memory)
+        messages = _build_attempt_messages(plan, current_parts, has_image, check_hint)
         started  = time.monotonic()
-        raw      = await _request_reply_candidate(plan, messages, attempt)
-        append_timing(attempt.timings, "gen_s", round(time.monotonic() - started, 3))
-        if raw is None or stale():
+        result   = await _request_reply_candidate(plan, messages, images)
+        # 逐次记录：按 1、2、3… 编号存进子字典，每一次都能单独看到。
+        gen_s                      = turn.timings.setdefault("gen_s", {})
+        gen_s[str(len(gen_s) + 1)] = round(time.monotonic() - started, 3)
+        if result is None:
             return None
-        draft = await _resolve_candidate_draft(plan, raw)
-        if stale():
-            return None
+        raw, images_seen = result
+        draft  = await _resolve_candidate_draft(plan, raw)
         reason = "请给出可以直接发送的内容。"
         if draft is not None:
-            reason = rejection(draft)
-            if (
-                reason
-                and attempt.images_seen == "pixels"
-                and attempt.images
-                and attempt.images.transcription is None
-            ):
+            reason = rejection(draft, images_seen)
+            if reason and images_seen == "pixels" and images and images.transcription is None:
                 # 原图中可见的地址与引文也可作为出处，同一轮只转写一次。
-                await attempt.images.text(fresh=True)
-                if stale():
-                    return None
-                reason = rejection(draft)
+                await images.text(fresh=True)
+                reason = rejection(draft, images_seen)
             if not reason:
-                event["_xc_watch_told"] = plan.watch_told
+                turn.watch_told = plan.watch_told
                 return draft
         if generation == 0:
-            attempt.extra_check_hint  = reason
-            attempt.timings["regens"] = int(attempt.timings.get("regens", 0)) + 1
-        elif draft is not None and plan.forced:
+            check_hint             = reason
+            turn.timings["regens"] = turn.timings.get("regens", 0) + 1
+        elif draft is not None and turn.forced:
             return build_reply_draft((MISSING_EVIDENCE_REPLY,))
     return None
 
@@ -391,7 +340,6 @@ async def generate_reply_draft(
 class ReplyDraft:
     """规范化后的文字和实际可发送的媒体。"""
 
-    text        : str
     text_parts  : tuple[str, ...]
     parts       : tuple[dict[str, Any], ...]
     media_marker: ResolvedMarker | None = None
@@ -402,30 +350,4 @@ def build_reply_draft(text_parts: Sequence[str]) -> ReplyDraft | None:
     reply_text = join_reply(normalized)
     if not reply_text:
         return None
-    return ReplyDraft(
-        text=reply_text, text_parts=normalized, parts=build_text_message_parts(reply_text)
-    )
-
-
-def attach_reply_media_marker(
-    draft: ReplyDraft | None, *, context: Any, resolved_marker: ResolvedMarker | None
-) -> ReplyDraft | None:
-    if resolved_marker is None:
-        return draft
-    media_part = marker_media_part(context, resolved_marker)
-    if media_part is None:
-        return draft
-    return ReplyDraft(
-        text         = draft.text if draft else resolved_marker.marker,
-        text_parts   = draft.text_parts if draft else (),
-        parts        = merge_reply_media_parts(draft.parts if draft else (), (media_part,)),
-        media_marker = resolved_marker,
-    )
-
-
-@dataclass
-class ReplyAttemptState:
-    timings         : dict[str, Any]
-    extra_check_hint: str                  = ""
-    images          : ImageEvidence | None = None
-    images_seen     : str                  = ""
+    return ReplyDraft(text_parts=normalized, parts=build_text_message_parts(reply_text))

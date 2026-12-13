@@ -16,14 +16,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from core.sdk.ai import AIError
 from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
     validate_image_bytes,
 )
 
-from ..llm.gateway import LLMError, chat_completions
-from ..store_base import StoreBase, coerce_finite_float
+from ..llm.gateway import chat_completions
+from ..store_base import StoreBase
 
 _FILE          = ("life", "push_log.json")
 MAX_PER_CHAT   = 6
@@ -73,23 +74,16 @@ def image_paths(message: Any) -> tuple[str, ...]:
     return tuple(found[:MAX_IMAGES])
 
 
-def _parse(item: Any) -> Push | None:
-    if not isinstance(item, dict):
-        return None
-    text = str(item.get("text") or "")
-    ts = coerce_finite_float(item.get("ts"), default=0.0, minimum=0.0)
-    if not text or ts <= 0:
-        return None
-    images = item.get("images")
+def _parse(item: dict[str, Any]) -> Push:
+    """读回 ``asdict`` 写出的一条推送。"""
+
     return Push(
-        ts       = ts,
-        source   = str(item.get("source") or ""),
-        local_id = str(item.get("local_id") or ""),
-        text     = text[:MAX_TEXT_CHARS],
-        images   = tuple(str(p) for p in images if isinstance(p, str))[:MAX_IMAGES]
-        if isinstance(images, list)
-        else (),
-        image_note=str(item.get("image_note") or "")[:_NOTE_CHARS],
+        ts         = item["ts"],
+        source     = item["source"],
+        local_id   = item["local_id"],
+        text       = item["text"],
+        images     = tuple(item["images"]),
+        image_note = item["image_note"],
     )
 
 
@@ -105,23 +99,20 @@ class PushLogStore(StoreBase):
 
     def _load_locked(self) -> dict[str, list[Push]]:
         if self._rows is None:
-            raw        = self._load_shared(*_FILE)
             self._rows = {
-                str(chat_id): [push for push in map(_parse, items) if push is not None]
-                for chat_id, items in (raw if isinstance(raw, dict) else {}).items()
-                if isinstance(items, list)
+                chat_id: [_parse(item) for item in items]
+                for chat_id, items in self._load_json_from_path_parts(*_FILE, default={}).items()
             }
         return self._rows
 
-    def _save_locked(self, *, scrub_backup: bool = False) -> None:
-        self._save_json_to_path_parts(
+    def _save_locked(self) -> None:
+        self._write_json_parts(
             *_FILE,
             data={
                 chat_id: [asdict(push) for push in pushes]
                 for chat_id, pushes in (self._rows or {}).items()
                 if pushes
             },
-            scrub_backup=scrub_backup,
         )
 
     def append(self, chat_id: str, push: Push) -> None:
@@ -145,11 +136,11 @@ class PushLogStore(StoreBase):
             self._save_locked()
 
     def forget(self, chat_id: str) -> None:
-        """重置这个会话：它的推送记录删掉，文件整份写回、备份写成同一份。"""
+        """重置这个会话：它的推送记录删掉，文件整份写回。"""
 
         with self._lock:
             self._load_locked().pop(chat_id, None)
-            self._save_locked(scrub_backup=True)
+            self._save_locked()
 
 
 def _image_data_url(path: str) -> str:
@@ -188,6 +179,6 @@ async def look_at_images(push: Push, *, secrets: dict[str, Any], llm: Any) -> st
         note = await chat_completions(
             route="vision", secrets=secrets, messages=[{"role": "user", "content": parts}], **kwargs
         )
-    except LLMError:
+    except AIError:
         return ""
     return " ".join(str(note or "").split())[:_NOTE_CHARS]

@@ -6,32 +6,37 @@ import asyncio
 import logging
 import weakref
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.shared.log import LogEvent
 
 from .event_media_analysis import (
     analyze_media_with_llm,
     schedule_background_emoji_refine,
-    should_refresh_cached_render,
+    vision_models,
 )
 from .loading import (
     inspect_image_payload_details,
+    normalize_source_label,
     read_file_bounded,
     run_media_blocking,
 )
 from .markers import (
     build_fallback_render,
+    build_marker,
     is_low_quality_rendered_media,
+    same_rendered_media,
 )
-from .models import MediaPayloadTooLarge, RenderedMedia, ResolvedMedia
+from .models import MEDIA_ANALYSIS_PROMPT_VERSION, RenderedMedia, ResolvedMedia
 from .render_cache import (
-    load_render_cache,
-    render_cache_lock,
+    read_render_cache_entry,
     rendered_media_from_cache,
     write_render_cache_entry,
 )
 from .sources import hash_media_bytes
+
+if TYPE_CHECKING:
+    from ..config.config import MediaConfig
 
 log = logging.getLogger(__name__)
 
@@ -65,29 +70,45 @@ def _reusable_cached_render(
     prefer_emoji: bool,
     summary_hint: str,
 ) -> RenderedMedia | None:
-    """缓存仍然新鲜且不比本地兜底差时直接复用；需要刷新时返回 None。"""
+    """缓存仍然新鲜且不比本地兜底差时直接复用；早于当前提示词或质量约束时返回 None。"""
+
     cached_rendered = rendered_media_from_cache(cached, resolved=resolved)
-    source         = str(cached.get("analysis_source", "") or "")
-    quality        = str(cached.get("analysis_quality", "") or "")
-    prompt_version = int(cached.get("analysis_prompt_version", 0) or 0)
-    refresh        = should_refresh_cached_render(
-        cached_rendered,
-        cached_source         = source,
-        cached_quality        = quality,
-        cached_prompt_version = prompt_version,
-        fallback_rendered     = build_fallback_render(
-            resolved, summary_hint=summary_hint, prefer_emoji=prefer_emoji
-        ),
-        summary_hint = summary_hint,
-        resolved     = resolved,
-        context      = context,
-    )
+    source         = cached["analysis_source"]
+    quality        = cached["analysis_quality"]
+    prompt_version = cached["analysis_prompt_version"]
+    if not vision_models(context):
+        refresh = False
+    elif source == "llm":
+        refresh = (
+            quality == "generic"
+            or is_low_quality_rendered_media(
+                cached_rendered, summary_hint=summary_hint, resolved=resolved
+            )
+            or prompt_version < MEDIA_ANALYSIS_PROMPT_VERSION
+        )
+    elif source == "fallback":
+        refresh = True
+    else:
+        # 没有来源记录的旧条目：和当前本地兜底结果相同，或只是来源文件名的复述，都要重新分析。
+        placeholder = normalize_source_label(summary_hint or resolved.source_name)
+        refresh     = same_rendered_media(
+            cached_rendered,
+            build_fallback_render(resolved, summary_hint=summary_hint, prefer_emoji=prefer_emoji),
+        ) or (
+            cached_rendered.kind == "image"
+            and bool(placeholder)
+            and cached_rendered.description == placeholder
+            and cached_rendered.marker
+            == build_marker(
+                cached_rendered.kind, cached_rendered.description, cached_rendered.emotion_tags
+            )
+        )
     if not refresh:
         log.info(
             LogEvent(
                 "media.cache.hit",
                 media_hash              = resolved.media_hash[:12],
-                analysis_source         = source or "unknown",
+                analysis_source         = source,
                 analysis_quality        = quality,
                 analysis_prompt_version = prompt_version,
                 marker                  = cached_rendered.marker,
@@ -98,7 +119,7 @@ def _reusable_cached_render(
         LogEvent(
             "media.cache.refresh",
             media_hash            = resolved.media_hash[:12],
-            cached_source         = source or "unknown",
+            cached_source         = source,
             cached_quality        = quality,
             cached_prompt_version = prompt_version,
             cached_marker         = cached_rendered.marker,
@@ -118,9 +139,8 @@ async def _render_resolved_media_locked(
     """
 
     cached = await run_media_blocking(
-        _load_cached_render_entry, context.data_dir, resolved.media_hash
+        read_render_cache_entry, context.data_dir, resolved.media_hash
     )
-
     if cached is not None:
         reusable = _reusable_cached_render(
             cached, resolved, context=context, prefer_emoji=prefer_emoji, summary_hint=summary_hint
@@ -168,28 +188,15 @@ async def _render_resolved_media_locked(
     return rendered
 
 
-def _load_cached_render_entry(data_dir: Path, media_hash: str) -> dict[str, Any] | None:
-    with render_cache_lock(data_dir):
-        cached = load_render_cache(data_dir)["items"].get(media_hash)
-        return dict(cached) if isinstance(cached, dict) else None
-
-
 async def render_local_media_file(
     file_path: Path | str, *, context, runtime, prefer_emoji: bool = False
 ) -> RenderedMedia | None:
     """按相同字节、像素和帧数预算渲染调用方提供的可信文件。"""
 
-    path      = Path(file_path)
-    max_bytes = runtime.cfg.media.max_analyze_bytes
+    path = Path(file_path)
     try:
-        resolved = await run_media_blocking(
-            _resolved_local_media,
-            path,
-            max_bytes  = max_bytes,
-            max_pixels = runtime.cfg.media.max_image_pixels,
-            max_frames = runtime.cfg.media.max_animation_frames,
-        )
-    except (FileNotFoundError, MediaPayloadTooLarge, OSError, ValueError):
+        resolved = await run_media_blocking(_resolved_local_media, path, runtime.cfg.media)
+    except (OSError, ValueError):
         return None
     return await render_resolved_media(
         resolved,
@@ -200,13 +207,9 @@ async def render_local_media_file(
     )
 
 
-def _resolved_local_media(
-    path: Path, *, max_bytes: int, max_pixels: int, max_frames: int
-) -> ResolvedMedia:
-    payload = read_file_bounded(path, max_bytes=max_bytes)
-    info = inspect_image_payload_details(
-        payload, fallback_suffix=path.suffix or ".png", max_pixels=max_pixels, max_frames=max_frames
-    )
+def _resolved_local_media(path: Path, media: MediaConfig) -> ResolvedMedia:
+    payload = read_file_bounded(path, max_bytes=media.max_analyze_bytes)
+    info = inspect_image_payload_details(payload, media)
     return ResolvedMedia(
         media_hash   = hash_media_bytes(payload),
         segment_type = "image",

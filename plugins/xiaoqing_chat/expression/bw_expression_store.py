@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..store_base import coerce_finite_float, coerce_int, coerce_json_bool
 from .baseline_store import BaselineMergeStore
 
 
@@ -41,42 +39,21 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
         return record.expression_id
 
     @staticmethod
-    def _parse(item: dict[str, Any]) -> ExpressionRecord | None:
-        eid       = str(item.get("expression_id", "") or "").strip()
-        chat_id   = str(item.get("chat_id", "") or "").strip()
-        situation = str(item.get("situation", "") or "").strip()
-        style     = str(item.get("style", "") or "").strip()
-        if not eid or not chat_id or not situation or not style:
-            return None
-        content_list = item.get("content_list", [])
-        if not isinstance(content_list, list):
-            content_list = []
+    def _parse(item: dict[str, Any]) -> ExpressionRecord:
         return ExpressionRecord(
-            expression_id = eid,
-            chat_id       = chat_id,
-            situation     = situation,
-            style         = style,
-            content_list  = [
-                str(value).strip()
-                for value in content_list
-                if isinstance(value, str) and value.strip()
-            ],
-            count=coerce_int(item.get("count"), default=1, minimum=0),
-            last_active_time=coerce_finite_float(
-                item.get("last_active_time"), default=0.0, minimum=0.0
-            ),
-            checked=coerce_json_bool(item.get("checked"), default=False),
-            rejected=coerce_json_bool(item.get("rejected"), default=False),
+            expression_id    = item["expression_id"],
+            chat_id          = item["chat_id"],
+            situation        = item["situation"],
+            style            = item["style"],
+            content_list     = item["content_list"],
+            count            = item["count"],
+            last_active_time = item["last_active_time"],
+            checked          = item["checked"],
+            rejected         = item["rejected"],
         )
 
-    def _read_records(self) -> dict[str, ExpressionRecord]:
-        try:
-            return super()._read_records()
-        except OSError:
-            return {}
-
-    def load(self) -> list[ExpressionRecord]:
-        return ExpressionSnapshot(self._load_records())
+    def load(self) -> ExpressionSnapshot:
+        return ExpressionSnapshot(self._read_records())
 
     def clear(self, chat_id: str) -> None:
         """删除一个会话的表达学习记录，并保留其它会话的记录。"""
@@ -118,10 +95,7 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
                 setattr(merged, field_name, desired_value)
         return merged
 
-    def save(self, items: Sequence[ExpressionRecord]) -> None:
-        baseline = (
-            items.baseline if isinstance(items, ExpressionSnapshot) else self._baseline.get({})
-        )
+    def save(self, items: ExpressionSnapshot) -> None:
         desired = deepcopy({record.expression_id: record for record in items})
-        if self._merge_and_save(desired, baseline) and isinstance(items, ExpressionSnapshot):
-            items.baseline = desired
+        self._merge_and_save(desired, items.baseline)
+        items.baseline = desired

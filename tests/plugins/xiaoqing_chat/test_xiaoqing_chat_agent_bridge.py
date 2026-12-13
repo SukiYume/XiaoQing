@@ -23,7 +23,7 @@ from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.generation_limiter import GenerationLimitExceeded
 from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.media.sources import figures_inbox_dir
-from plugins.xiaoqing_chat.reply_payload import PreparedSmalltalkTurn
+from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import get_state
 from plugins.xiaoqing_memory.model import Note
 from tests.helpers import group_scope
@@ -39,12 +39,15 @@ from tests.helpers.xiaoqing_chat_test_support import (
 CHAT_ID = group_scope(67890)
 
 
-def _prepared(*, forced: bool = True, text: str = "小青，帮我画个 sin 图") -> PreparedSmalltalkTurn:
-    return PreparedSmalltalkTurn(
+def _turn(hctx, event: dict, *, forced: bool = True, text: str = "小青，帮我画个 sin 图"):
+    return SmalltalkTurn(
+        hctx         = hctx,
+        event        = event,
         text         = text,
         forced       = forced,
         force_reason = "mentioned" if forced else "",
         mood_text    = "",
+        started_at   = 0.0,
     )
 
 
@@ -64,13 +67,13 @@ def _event() -> dict:
     }
 
 
-async def _delegate(prepared, event, context, hctx):
+async def _delegate(turn):
     """走生产入口：agent 接手时返回本轮回复，否则是聊天那一路的结果（这里不生成，为 None）。"""
 
     async def no_chat(_deciding):
         return None
 
-    return await agent_bridge.answer_with_agent_or_chat(prepared, event, context, hctx, no_chat)
+    return await agent_bridge.answer_with_agent_or_chat(turn, no_chat)
 
 
 def _seed_history(*, earlier: bool = True) -> None:
@@ -185,7 +188,7 @@ async def test_handled_turn_returns_agent_reply_and_records_both_sides(mock_cont
         ],
     )
 
-    result = await _delegate(_prepared(), _event(), mock_context, hctx)
+    result = await _delegate(_turn(hctx, _event()))
 
     assert result == [{"type": "text", "data": {"text": "画好了"}}]
     assert isinstance(result, DeliverySegments)
@@ -223,7 +226,7 @@ async def test_reply_receipt_reports_the_delivery_back_to_the_agent(
         report_delivery=AsyncMock(side_effect=RuntimeError("agent unloaded")),
     )
     hctx   = _hctx(mock_context, agent)
-    result = await _delegate(_prepared(), _event(), mock_context, hctx)
+    result = await _delegate(_turn(hctx, _event()))
 
     # 回报失败（比如 agent 刚被卸载）不影响聊天侧的收尾。
     await result.delivery_receipt.record(delivered)
@@ -261,10 +264,8 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     agent = SimpleNamespace(handle_turn=handle_turn, report_delivery=AsyncMock())
     hctx = _hctx(mock_context, agent)
     chat = AsyncMock(return_value=[{"type": "text", "data": {"text": "普通聊天回复"}}])
-    prepared = _prepared(text="帮我记一下，订阅费98，支付宝")
-    reply = await agent_bridge.answer_with_agent_or_chat(
-        prepared, _event(), mock_context, hctx, chat
-    )
+    turn = _turn(hctx, _event(), text="帮我记一下，订阅费98，支付宝")
+    reply = await agent_bridge.answer_with_agent_or_chat(turn, chat)
     assert reply == [] and sent_texts(agent_context) == []
     assert chat.await_count <= 1
     assert _bot_replies()[-1].content == "早呀"
@@ -283,7 +284,7 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
         ai_response(json.dumps({"action": "task", "goal": "把刚才订阅费的账户改为微信"})),
         ai_response("", [tool_call("final_answer", {"text": "改好了，走的微信"})]),
     ]
-    reply = await _delegate(_prepared(text="刚才那笔改成微信"), _event(), mock_context, hctx)
+    reply = await _delegate(_turn(hctx, _event(), text="刚才那笔改成微信"))
     assert isinstance(reply, DeliverySegments)
     assert reply[0]["data"]["text"] == "改好了，走的微信"
     # 接着说：前一轮的交付（final_answer 的调用）在同一份办事会话里。
@@ -302,11 +303,11 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
 async def test_agent_is_not_consulted_without_capability_or_explicit_address(mock_context):
     agent = SimpleNamespace(handle_turn=AsyncMock())
     hctx = _hctx(mock_context, agent)
-    assert await _delegate(_prepared(forced=False), _event(), mock_context, hctx) is None
+    assert await _delegate(_turn(hctx, _event(), forced=False)) is None
     agent.handle_turn.assert_not_awaited()
 
     hctx = _hctx(mock_context, None, seed=False, model=mock_context.capabilities.ai)
-    assert await _delegate(_prepared(), _event(), mock_context, hctx) is None
+    assert await _delegate(_turn(hctx, _event())) is None
 
 
 async def test_private_followup_handled_by_agent_records_companion_feedback(mock_context, tmp_path):
@@ -327,7 +328,7 @@ async def test_private_followup_handled_by_agent_records_companion_feedback(mock
             chat_id, ts=said_at, day="2026-12-02", offers=[(offer_id, "FRB 论文")]
         )
 
-    reply = await _delegate(_prepared(text="细说一下"), event, mock_context, hctx)
+    reply = await _delegate(_turn(hctx, event, text="细说一下"))
     assert companion.ledger(chat_id)["spoken"][0]["engaged"] is True
     assert [m.source_plugin for m in hctx.state.memory_store.get(chat_id) if m.role == "user"] == [
         "xiaoqing_agent"
@@ -342,7 +343,7 @@ async def test_stuck_agent_is_abandoned_after_the_bridge_timeout(mock_context):
     hctx = _hctx(mock_context, SimpleNamespace(handle_turn=never))
     # 判断阶段和执行阶段各有自己的兜底时限（25 秒 / 50 秒，没有假时钟可推进，所以缩短它们）。
     with patch.object(agent_bridge, "_AGENT_DECIDE_TIMEOUT_SECONDS", 0.05):
-        assert await _delegate(_prepared(), _event(), mock_context, hctx) is None
+        assert await _delegate(_turn(hctx, _event())) is None
 
     calls: list[dict] = []
 
@@ -359,7 +360,7 @@ async def test_stuck_agent_is_abandoned_after_the_bridge_timeout(mock_context):
         model = mock_context.capabilities.ai,
     )
     with patch.object(agent_bridge, "_AGENT_TURN_TIMEOUT_SECONDS", 0.05):
-        assert await _delegate(_prepared(), _event(), mock_context, hctx) is None
+        assert await _delegate(_turn(hctx, _event())) is None
     assert [turn["phase"] for turn in calls] == ["decide", "act"]
     assert calls[1]["decision"] == {"action": "task", "goal": "g"}
 
@@ -468,7 +469,7 @@ async def test_quoted_message_and_downloaded_images_reach_the_agent(mock_context
         RenderedMedia("h2", "image", "图", (), "[图片]", cached_path=tmp_path / "gone.png"),
     ]
 
-    await _delegate(_prepared(), event, mock_context, hctx)
+    await _delegate(_turn(hctx, event))
 
     media.get_message.assert_awaited_once_with("555")
     turn = agent.handle_turn.await_args.args[0]
@@ -483,7 +484,7 @@ async def test_command_runner_events_never_reach_the_agent(mock_context):
     agent = SimpleNamespace(handle_turn=AsyncMock())
     hctx  = _hctx(mock_context, agent)
     event = {**_event(), COMMAND_RUNNER_EVENT_KEY: "xiaoqing_agent"}
-    assert await _delegate(_prepared(), event, mock_context, hctx) is None
+    assert await _delegate(_turn(hctx, event)) is None
     agent.handle_turn.assert_not_awaited()
 
 
@@ -518,7 +519,7 @@ async def test_concurrent_replies_keep_their_own_message_ids(mock_context):
     hctx = _hctx(mock_context, agent, seed=False)
     store = get_state().memory_store
     _seed_history(earlier=False)
-    replies = [await _delegate(_prepared(), _event(), mock_context, hctx) for _ in range(2)]
+    replies = [await _delegate(_turn(hctx, _event())) for _ in range(2)]
 
     first, second = (reply.delivery_receipt for reply in replies)
     first.add_message_id(501)
@@ -547,7 +548,7 @@ async def test_a_finished_result_is_sent_even_when_more_messages_are_waiting(moc
     waiting = ({"message_id": 100, "message": [{"type": "text", "data": {"text": "谢谢"}}]},)
     hctx = _hctx(mock_context, agent, inbound_backlog=lambda: waiting)
 
-    result = await _delegate(_prepared(text="小青，记一笔 25 午饭"), _event(), mock_context, hctx)
+    result = await _delegate(_turn(hctx, _event(), text="小青，记一笔 25 午饭"))
 
     assert isinstance(result, DeliverySegments)
 
@@ -651,7 +652,7 @@ async def test_quotes_reach_the_agent_from_the_whole_archive_with_both_images(mo
             RenderedMedia("h1", "image", "新版公告", (), "[图片：新版公告]", cached_path=new_image)
         ],
     }
-    await _delegate(_prepared(text="小青，对比一下这两张"), event, mock_context, hctx)
+    await _delegate(_turn(hctx, event, text="小青，对比一下这两张"))
 
     turn = agent.handle_turn.await_args.args[0]
     assert turn["image_files"] == [str(old_image), str(new_image)]

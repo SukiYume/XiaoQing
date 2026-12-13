@@ -82,8 +82,7 @@ def carry_text(event: dict[str, Any], text: str) -> None:
     now = time.monotonic()
     for stale in [key for key, (at, _) in _carried_texts.items() if now - at >= CARRY_SECONDS]:
         del _carried_texts[stale]
-    earlier = [item for item in event.get(BURST_TEXTS_KEY) or () if isinstance(item, str)]
-    texts   = [item for item in (*earlier, text.strip()) if item]
+    texts = [item for item in (*(event.get(BURST_TEXTS_KEY) or ()), text.strip()) if item]
     if texts and len(_carried_texts) < _MAX_CARRIED:
         _carried_texts[_key(event)] = (now, texts[-_MAX_CARRIED_TEXTS:])
 
@@ -100,7 +99,7 @@ def take_carried_texts(event: dict[str, Any]) -> list[str]:
 def burst_text(event: dict[str, Any], text: str) -> str:
     """这一轮连同前几条让出来的话，按先后连成一段。"""
 
-    earlier = [item for item in event.get(BURST_TEXTS_KEY) or () if isinstance(item, str)]
+    earlier = event.get(BURST_TEXTS_KEY) or ()
     return "\n".join([*earlier, text]) if earlier else text
 
 
