@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
 from pathlib import Path
@@ -131,16 +129,6 @@ async def test_logs_do_not_include_query_text(context, caplog):
     assert canary not in caplog.text
     (query_log,) = logged_events(caplog, "dict.query")
     assert query_log.fields["query_length"] == len(canary)  # 只记查询的长度
-
-
-def test_packaged_dictionaries_match_their_manifest():
-    assets = PLUGIN_DIR / "assets"
-    manifest = json.loads((assets / "manifest.json").read_text(encoding="utf-8"))
-    for spec in manifest["files"].values():
-        payload = (assets / spec["filename"]).read_bytes()
-        assert len(payload) == spec["bytes"]
-        assert hashlib.sha256(payload).hexdigest() == spec["sha256"]
-        assert len(payload.splitlines()) == spec["entries"]
 
 
 async def test_missing_resource_returns_installation_message(empty_context):

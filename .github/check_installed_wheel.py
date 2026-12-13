@@ -55,7 +55,7 @@ def main() -> None:
         "plugins.xiaoqing_chat.config": ("xiaoqing_config.json",),
         "core.channels.onebot"        : ("stickers.json",),
         "plugins.dict"                : (
-            "assets/manifest.json",
+            "assets/SOURCE.txt",
             "assets/astrodict_ce.txt",
             "assets/astrodict_ec.txt",
         ),

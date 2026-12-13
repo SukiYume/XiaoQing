@@ -211,7 +211,7 @@ packages = [
 "*" = ["plugin.json"]
 "plugins.arxiv_filter" = ["config.json"]
 "plugins.color" = ["color.json", "stellar_colors.txt"]
-"plugins.dict" = ["assets/*.txt", "assets/manifest.json"]
+"plugins.dict" = ["assets/*.txt"]
 "plugins.pendo.web" = [
     "scriptable/*.js",
     "static/*.html",

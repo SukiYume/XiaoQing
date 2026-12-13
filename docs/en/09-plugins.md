@@ -1047,7 +1047,7 @@ If your query contains CJK Unified Ideographs, the plugin searches the Chinese-t
 | `--size`, `-n`, `--num`, `--page-size` | Show 1–100 results per page |
 | `--` | Use everything after it as the query. This is useful when a term starts with `-`. |
 
-The dictionary uses `astrodict_ec.txt`, `astrodict_ce.txt`, and `assets/manifest.json`. The plugin reads them on first use and keeps the result in memory. Restart after replacing a file. See the [Dict README (Chinese)](../../plugins/dict/README.md) for its source and terms of use.
+The dictionary uses `assets/astrodict_ec.txt` and `assets/astrodict_ce.txt`. The plugin reads them on first use and keeps the result in memory. Restart after replacing a file. See the [Dict README (Chinese)](../../plugins/dict/README.md) for its source and terms of use.
 
 ### `chime`: CHIME/FRB repeater catalog
 

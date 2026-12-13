@@ -1,0 +1,8 @@
+来源：英汉天文学名词数据库 r241020
+网址：https://nadc.china-vo.org/astrodict/
+来源包：https://nadc.china-vo.org/astrodict/s/2024/astrodict_241020.zip
+使用约定：https://nadc.china-vo.org/astrodict/article/download
+所有权：中国天文学会
+署名：英汉天文学名词数据库由中国天文学会天文学名词审定委员会提供
+许可：开放自由使用；不得未经授权用于营利性商业产品或活动；不得修改词库内容或与其他词库整合后二次发布
+格式整理：从官方 UTF-8 文件移除 BOM，统一 LF 结尾，并清理 13 条记录的字段首尾空白；词条顺序和文字内容与官方版本一致

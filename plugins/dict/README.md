@@ -89,9 +89,9 @@
 | --- | --- |
 | `plugins/dict/assets/astrodict_ec.txt` | 英译中，30,094 行映射 |
 | `plugins/dict/assets/astrodict_ce.txt` | 中译英，26,770 行映射 |
-| `plugins/dict/assets/manifest.json` | 来源版本、文件名、字节数、行数和 SHA-256 |
+| `plugins/dict/assets/SOURCE.txt` | 来源版本、署名、使用约定和格式整理说明 |
 
-词典文件使用 UTF-8、LF 换行，每行有用 TAB 分隔的两列。项目测试核对文件与清单里的字节数、行数和 SHA-256 一致。
+词典文件使用 UTF-8、LF 换行，每行有用 TAB 分隔的两列。
 
 ---
 

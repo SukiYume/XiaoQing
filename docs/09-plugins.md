@@ -1047,7 +1047,7 @@ JSON 数据在 `data/ads_paper/`，个人 BibTeX 保存为 `references_<owner_sc
 | `--size`、`-n`、`--num`、`--page-size` | 设置每页显示 1～100 条 |
 | `--` | 后面的内容全部当成查询词，适合查询以 `-` 开头的词 |
 
-词典由 `astrodict_ec.txt`、`astrodict_ce.txt` 和 `assets/manifest.json` 三份文件组成。第一次查询时读取并缓存，换了文件后需要重启。数据来源和使用约定见 [Dict README](../plugins/dict/README.md)。
+词典由 `assets/astrodict_ec.txt` 和 `assets/astrodict_ce.txt` 两份文件组成。第一次查询时读取并缓存，换了文件后需要重启。数据来源和使用约定见 [Dict README](../plugins/dict/README.md)。
 
 ### `chime`：CHIME/FRB 重复暴目录
 

@@ -163,7 +163,7 @@ def _query_command(
 
 @lru_cache(maxsize=4)
 def _load_dictionary(path: Path) -> tuple[DictionaryEntry, ...]:
-    """每行是制表符分隔的源词和译词；来源、版本和校验值记在同目录的 ``manifest.json``。"""
+    """每行是制表符分隔的源词和译词；来源和使用约定记在同目录的 ``SOURCE.txt``。"""
 
     pairs = (line.split("\t") for line in path.read_text(encoding="utf-8").splitlines())
     return tuple(
