@@ -96,8 +96,9 @@ class IdentityRegistry:
 
     @contextmanager
     def _binding(self) -> Iterator[sqlite3.Connection]:
+        # 绑定关系是上次合并的提交标志，改动它之前先按它结清留下的恢复日志。
         if self.journal.exists():
-            raise ValueError("上次合并尚待恢复，请先检查身份存储并重启。")
+            self._recover()
         try:
             with self.transaction() as conn:
                 yield conn
@@ -176,7 +177,6 @@ class IdentityRegistry:
             raise ValueError("这个绑定写在配置的 identity_links 里，请修改配置后重启。")
         if alias not in self.linked or raw not in (alias, self.linked[alias]):
             raise ValueError(f"{alias} 没有可由当前账号解除的绑定。")
-        # 绑定关系还要用来判断上次合并有没有提交，恢复日志清掉之前不能删。
         with self._binding() as conn:
             conn.execute("DELETE FROM owner_link_registry WHERE alias_owner_id=?", (alias,))
         del self.linked[alias]

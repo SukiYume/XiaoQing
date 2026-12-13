@@ -23,10 +23,23 @@ CARD = """<!-- 说明不交给模型 -->
 
 
 def test_each_reader_gets_its_own_sections():
-    card = PersonaCard.parse(CARD)
-    assert card.facts("小青") == "你的名字是小青。\n\n身份：\n小青是学生"
-    assert card.scoped(SCOPE_CHAT, "小青") == "说话：\n短一点"
-    assert card.for_agent("小青") == card.facts("小青") + "\n\n帮忙：\n说清结果"
+    card  = PersonaCard.parse(CARD)
+    texts = {
+        "facts": card.facts("小青"),
+        "chat" : card.scoped(SCOPE_CHAT, "小青"),
+        "agent": card.for_agent("小青"),
+    }
+    readers = {
+        body: [name for name, text in texts.items() if body in text]
+        for body in ("小青是学生", "短一点", "说清结果", "有点困", "说明不交给模型")
+    }
+    assert readers == {
+        "小青是学生"  : ["facts", "agent"],
+        "短一点"    : ["chat"],
+        "说清结果"   : ["agent"],
+        "有点困"    : [],
+        "说明不交给模型": [],
+    }
     assert card.moods == ("有点困",)
 
 

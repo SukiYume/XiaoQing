@@ -227,7 +227,7 @@ def test_power_loss_while_merging_is_undone_on_restart(tmp_path, monkeypatch):
 
 
 def test_writes_after_a_merge_survive_unlink_and_restart(tmp_path, monkeypatch):
-    """合并提交后恢复日志被占用删不掉：解绑要等重启清掉日志，期间写入的内容保留。"""
+    """合并提交时恢复日志正被占用、没能删掉：之后写入的内容在解绑和重启后都保留。"""
 
     from core.runtime.identity import IdentityRegistry
 
@@ -250,13 +250,10 @@ def test_writes_after_a_merge_survive_unlink_and_restart(tmp_path, monkeypatch):
         busy.setattr(Path, "unlink", locked)
         registry.command("bridge:Alice Bob", "link", code + " --merge", {"files": merge}, None)
     stored.write_bytes(b"newer")
-    with pytest.raises(ValueError, match="重启"):
-        registry.command("qq:123", "unlink", "bridge:Alice Bob", {}, None)
+    registry.command("qq:123", "unlink", "bridge:Alice Bob", {}, None)
 
     restarted = IdentityRegistry(tmp_path / "accounts.db", {})
-    restarted.command("qq:123", "unlink", "bridge:Alice Bob", {}, None)
     assert restarted.resolve("bridge:Alice Bob") == "bridge:Alice Bob"
-    IdentityRegistry(tmp_path / "accounts.db", {})
     assert stored.read_bytes() == b"newer"
 
 
