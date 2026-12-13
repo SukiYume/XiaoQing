@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import random
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -19,7 +20,7 @@ from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, run_sync, segments
 from core.sdk.public_errors import command_error, log_public_error
-from core.shared.atomic_store import AtomicJsonStore
+from core.shared.atomic_store import atomic_write_text
 from core.shared.lifecycle import await_owned
 from core.shared.log import LogEvent
 
@@ -71,35 +72,23 @@ _HELP_TEXTS   = {
 
 
 class QaStateError(RuntimeError):
-    """问答或操作记录的主文件和备份都读不出。"""
+    """问答或操作记录文件存在但读不出。"""
 
 
 @dataclass
-class _QaSnapshot:
+class _Snapshot:
+    """同一个文件共享的锁和内存数据；``data`` 为 ``None`` 表示还没读过。"""
+
     path: Path
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    data: dict[str, list[str]] | None = None
-
-
-@dataclass
-class _AuditSnapshot:
-    path   : Path
-    lock   : asyncio.Lock = field(default_factory=asyncio.Lock)
-    entries: list[dict[str, Any]] | None = None
+    data: Any = None
 
 
 @lru_cache(maxsize=2_048)
-def _qa_snapshot(path_text: str) -> _QaSnapshot:
-    """按会话文件共享锁与热数据，避免并发命令各自读写同一份旧快照。"""
+def _snapshot(path: Path) -> _Snapshot:
+    """按文件共享锁与热数据，避免并发命令各自读写同一份旧快照。"""
 
-    return _QaSnapshot(Path(path_text))
-
-
-@lru_cache(maxsize=64)
-def _audit_snapshot(path_text: str) -> _AuditSnapshot:
-    """按审计文件共享串行写入状态；小上限覆盖活跃数据目录且约束常驻内存。"""
-
-    return _AuditSnapshot(Path(path_text))
+    return _Snapshot(path)
 
 
 # ──────────────────── 只喊名字的短回复 ────────────────────
@@ -126,11 +115,11 @@ def _clean_strings(value: object, *, max_items: int, max_length: int) -> list[st
 
 
 def _load_responses(context: PluginContextProtocol) -> list[str]:
-    """``小青.json`` 里的短句，主文件缺失或损坏时从备份恢复，没有有效内容时用内置回复。"""
+    """``小青.json`` 里的短句；文件缺失、读不出或没有有效内容时用内置回复。"""
 
     try:
-        payload: object = AtomicJsonStore(context.data_dir / "小青.json").read_shared({})
-    except ValueError:
+        payload: object = json.loads((context.data_dir / "小青.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
         payload = {}
     responses = payload.get("小青") if isinstance(payload, Mapping) else None
     return _clean_strings(
@@ -153,9 +142,8 @@ def _qa_scope(context: PluginContextProtocol) -> str:
     return scope
 
 
-def _qa_file(context: PluginContextProtocol) -> Path:
-    scope = _qa_scope(context)
-    return context.data_dir / f"QA_{scope}.json"
+def _qa_snapshot(context: PluginContextProtocol, scope: str) -> _Snapshot:
+    return _snapshot((context.data_dir / f"QA_{scope}.json").absolute())
 
 
 def _normalize_qa(value: object) -> dict[str, list[str]]:
@@ -189,8 +177,7 @@ def _normalize_qa(value: object) -> dict[str, list[str]]:
 
 def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
     source, target = (
-        _qa_snapshot(str((context.data_dir / f"QA_{scope}.json").absolute()))
-        for scope in (migration.source_scope, migration.target_scope)
+        _qa_snapshot(context, scope) for scope in (migration.source_scope, migration.target_scope)
     )
     migration.hold_async(source.lock)
     migration.hold_async(target.lock)
@@ -201,33 +188,30 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
             merged[question] = list(dict.fromkeys([*merged.get(question, []), *answers]))
         if _normalize_qa(merged) != merged:
             raise ValueError("合并后的问答数量超出上限，请先整理问答。")
-        migration.json(target.path, merged, backup=True)
+        migration.json(target.path, merged)
         migration.stage(source.path, None)
-        migration.stage(AtomicJsonStore(source.path).backup_path, None)
         migration.after.extend(
             (lambda: setattr(source, "data", None), lambda: setattr(target, "data", None))
         )
     return len(old)
 
 
-def _qa_snapshot_for(context: PluginContextProtocol) -> _QaSnapshot:
-    return _qa_snapshot(str(_qa_file(context).absolute()))
-
-
 def _write_json(path: Path, data: Any) -> None:
-    """原子写入状态文件并同步更新同代备份，避免首写缺备份、恢复丢最新改动或复活已删条目。"""
-
-    AtomicJsonStore(path).write_with_backup(data)
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
 
 
 def _read_state(path: Path) -> dict[str, Any]:
-    """读取会改写的状态文件：主文件丢失或不可用时用备份恢复，都读不出时抛出 ``QaStateError``。"""
+    """读取会改写的状态文件：不存在时为空表，读不出时抛出 ``QaStateError``，调用方不得覆盖原文件。"""
 
-    state: dict[str, Any] = {}
     try:
-        return AtomicJsonStore(path).read_shared(state)
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
     except ValueError as exc:
-        raise QaStateError("QA state and its backup are unreadable") from exc
+        raise QaStateError(f"{path.name} is unreadable") from exc
+    if not isinstance(state, dict):
+        raise QaStateError(f"{path.name} is not a JSON object")
+    return state
 
 
 def _read_qa_file(path: Path) -> dict[str, list[str]]:
@@ -241,19 +225,29 @@ def _read_audit_file(path: Path) -> list[dict[str, Any]]:
     return [dict(item) for item in raw_entries if isinstance(item, Mapping)]
 
 
-async def _qa_data_locked(snapshot: _QaSnapshot) -> dict[str, list[str]]:
+async def _qa_data_locked(snapshot: _Snapshot) -> dict[str, list[str]]:
     """在调用方持有 snapshot 锁时惰性加载一次，防止并发首读覆盖新写入。"""
 
     if snapshot.data is None:
         snapshot.data = await asyncio.to_thread(_read_qa_file, snapshot.path)
-    return snapshot.data
+    return cast(dict[str, list[str]], snapshot.data)
+
+
+async def _save(snapshot: _Snapshot, document: Any, data: Any) -> None:
+    """把 ``document`` 写入快照文件，写完再把 ``data`` 发布为内存快照；取消时等写盘结束再传播。"""
+
+    async def commit() -> None:
+        await run_sync(_write_json, snapshot.path, document)
+        snapshot.data = data
+
+    await await_owned(commit())
 
 
 async def _record_qa_audit(context: PluginContextProtocol, operation: str, question: str) -> None:
     """从内存快照追加有界审计，并在线程中持久化；故障不回滚主数据。"""
 
     try:
-        snapshot = _audit_snapshot(str((context.data_dir / "QA_audit.json").absolute()))
+        snapshot = _snapshot((context.data_dir / "QA_audit.json").absolute())
         entry    = {
             "at"       : datetime.now(UTC).isoformat(),
             "operation": operation,
@@ -262,31 +256,18 @@ async def _record_qa_audit(context: PluginContextProtocol, operation: str, quest
             "question" : question,
         }
         async with snapshot.lock:
-            if snapshot.entries is None:
-                snapshot.entries = await asyncio.to_thread(_read_audit_file, snapshot.path)
-            entries = [*snapshot.entries, entry][-MAX_AUDIT_ENTRIES:]
-            await _commit_snapshot(
-                lambda: _write_json(snapshot.path, {"entries": entries}),
-                lambda: setattr(snapshot, "entries", entries),
-            )
+            if snapshot.data is None:
+                snapshot.data = await asyncio.to_thread(_read_audit_file, snapshot.path)
+            entries = [*snapshot.data, entry][-MAX_AUDIT_ENTRIES:]
+            await _save(snapshot, {"entries": entries}, entries)
     except Exception as exc:
         log_public_error(context, exc, component="smalltalk.qa_audit")
-
-
-async def _commit_snapshot(write: Callable[[], None], publish: Callable[[], None]) -> None:
-    """磁盘提交与缓存发布共用锁生命周期，取消等待真实事务完成后传播。"""
-
-    async def commit() -> None:
-        await run_sync(write)
-        publish()
-
-    await await_owned(commit())
 
 
 async def get_qa_answer(context: PluginContextProtocol, question: str) -> str | None:
     """从内存快照精确匹配问题，并随机选择一个非空回答。"""
 
-    snapshot = _qa_snapshot_for(context)
+    snapshot = _qa_snapshot(context, _qa_scope(context))
     async with snapshot.lock:
         answers = (await _qa_data_locked(snapshot)).get(question)
         return random.choice(answers) if answers else None
@@ -327,7 +308,7 @@ async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
     if len(answer) > MAX_ANSWER_LENGTH:
         return command_error(f"回答不能为空且不能超过 {MAX_ANSWER_LENGTH} 个字符。")
 
-    snapshot = _qa_snapshot_for(context)
+    snapshot = _qa_snapshot(context, _qa_scope(context))
     async with snapshot.lock:
         current = await _qa_data_locked(snapshot)
         data    = {item: list(answers) for item, answers in current.items()}
@@ -342,9 +323,7 @@ async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
             if len(data) == MAX_QUESTIONS:
                 return command_error("当前会话的问答库已达上限。")
             data[question] = [answer]
-        await _commit_snapshot(
-            lambda: _write_json(snapshot.path, data), lambda: setattr(snapshot, "data", data)
-        )
+        await _save(snapshot, data, data)
     await _record_qa_audit(context, "add", question)
     return command_result("对话添加成功了！")
 
@@ -352,7 +331,7 @@ async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
 async def _list_qa(context: PluginContextProtocol, args: str) -> Segments:
     """列出当前会话的问题，或精确查询一个问题。"""
 
-    snapshot = _qa_snapshot_for(context)
+    snapshot = _qa_snapshot(context, _qa_scope(context))
     async with snapshot.lock:
         data = await _qa_data_locked(snapshot)
     question = args.strip()
@@ -375,7 +354,7 @@ async def _remove_qa(context: PluginContextProtocol, args: str) -> Segments:
     question = parts[0]
     answer   = parts[1].strip() if len(parts) > 1 else ""
 
-    snapshot = _qa_snapshot_for(context)
+    snapshot = _qa_snapshot(context, _qa_scope(context))
     async with snapshot.lock:
         current = await _qa_data_locked(snapshot)
         data    = {item: list(answers) for item, answers in current.items()}
@@ -394,9 +373,7 @@ async def _remove_qa(context: PluginContextProtocol, args: str) -> Segments:
             removed_count = len(data.pop(question))
             operation     = "remove_question"
             result        = segments(f"对话“{question}”及其 {removed_count} 个回答已删除。")
-        await _commit_snapshot(
-            lambda: _write_json(snapshot.path, data), lambda: setattr(snapshot, "data", data)
-        )
+        await _save(snapshot, data, data)
     await _record_qa_audit(context, operation, question)
     return command_result(result)
 

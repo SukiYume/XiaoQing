@@ -207,10 +207,10 @@ def _assert_transport_guards(call: tuple[str, str, dict]) -> None:
 async def test_yingshi_uses_bounded_json_and_transport_guards():
     session = json_session({"code": 0, "data": {"checkInId": "cid"}})
 
-    ok, checkin_id, _message = await yingshi._get_checkin_id(
+    checkin_id, _message = await yingshi._get_checkin_id(
         session, "app", "kdt", "secret-token", {"Accept-Encoding": "br"}
     )
 
-    assert (ok, checkin_id) == (True, "cid")
+    assert checkin_id == "cid"
     _assert_transport_guards(session.requests[0])
     assert session.requests[0][2]["headers"]["Authorization"] == "Bearer secret-token"

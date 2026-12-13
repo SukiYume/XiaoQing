@@ -99,7 +99,9 @@ async def _request_json(
 
 async def _get_checkin_id(
     session: Any, app_id: str, kdt_id: str, access_token: str, headers: Mapping[str, str]
-) -> tuple[bool, str, str]:
+) -> tuple[str | None, str]:
+    """返回 ``(签到 ID, 失败原因)``，取不到 ID 时前者为 ``None``。"""
+
     payload = await _request_json(
         session,
         "/wscump/checkin/check-in-info.json",
@@ -108,15 +110,11 @@ async def _get_checkin_id(
         headers      = headers,
     )
     if payload.get("code") != 0:
-        return False, "", _safe_text(payload.get("msg"), "获取签到信息失败")
+        return None, _safe_text(payload.get("msg"), "获取签到信息失败")
 
-    data = payload.get("data")
-    if not isinstance(data, Mapping):
-        return False, "", "获取签到信息失败"
-    normalized_id = _credential_text(data.get("checkInId"))
-    if normalized_id is None:
-        return False, "", "获取签到信息失败"
-    return True, normalized_id, "获取签到信息成功"
+    data       = payload.get("data")
+    checkin_id = _credential_text(data.get("checkInId")) if isinstance(data, Mapping) else None
+    return checkin_id, "获取签到信息失败"
 
 
 async def _do_checkin(
@@ -192,8 +190,8 @@ async def yingshi_sign(context: PluginContextProtocol) -> Segments:
         "Referer"   : f"https://servicewechat.com/{app_id}/16/page-frame.html",
         "Extra-Data": json.dumps(_build_extra_data(sid), ensure_ascii=False, separators=(",", ":")),
     }
-    ok, checkin_id, message = await _get_checkin_id(session, app_id, kdt_id, access_token, headers)
-    if not ok:
+    checkin_id, message = await _get_checkin_id(session, app_id, kdt_id, access_token, headers)
+    if checkin_id is None:
         return command_result(f"❌ 影视签到\n{message}", "error")
 
     ok, message = await _do_checkin(session, checkin_id, app_id, kdt_id, access_token, headers)

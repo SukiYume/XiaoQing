@@ -17,8 +17,8 @@ from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol, PluginPri
 from core.sdk.message import PluginRequest
 from core.sdk.router import command_access, resolve_catalog_invocation
 from plugins.minecraft import main as minecraft
-from plugins.minecraft.connection import ConnectionManager, McConnection
 from plugins.minecraft.log_monitor import LogBatch, LogMonitor
+from plugins.minecraft.main import McConnection
 from plugins.minecraft.rcon import RconCommandResult, RconConnectResult, RconErrorKind
 from tests.helpers.app_test_support import run_targeted_schedule
 from tests.helpers.assertions import (
@@ -83,7 +83,7 @@ async def test_log_monitor_respects_the_channel_and_schedule_override(
     context.config["plugins"]["minecraft"]["schedules"] = {"check_log": schedule}
     target                                              = DeliveryTarget("group", 20001, "other")
     await _mc("connect default", target, context)
-    connection = reset_minecraft_runtime.get_connection(target)
+    connection = reset_minecraft_runtime.get(target)
     assert connection is not None and (connection.log_monitor is not None) is expected
 
 
@@ -128,15 +128,19 @@ class _FakeRconClient:
 
 
 @pytest.fixture(autouse=True)
-def reset_minecraft_runtime(monkeypatch: pytest.MonkeyPatch) -> ConnectionManager:
-    manager = ConnectionManager()
-    monkeypatch.setattr(minecraft, "_manager", manager)
+def reset_minecraft_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[DeliveryTarget, McConnection]:
+    """隔离进程内的连接表和限流状态，返回连接表。"""
+
     monkeypatch.setattr(minecraft, "_schedule_lock", asyncio.Lock())
-    minecraft._event_buckets.clear()  # noqa: SLF001 - 隔离进程内限流状态。
+    minecraft._connections.clear()  # noqa: SLF001
+    minecraft._event_buckets.clear()  # noqa: SLF001
     minecraft._delivery_cursor = 0  # noqa: SLF001
     _FakeRconClient.instances.clear()
     _FakeRconClient.next_connect_result = RconConnectResult(success=True)
-    yield manager
+    yield minecraft._connections  # noqa: SLF001
+    minecraft._connections.clear()  # noqa: SLF001
     minecraft._event_buckets.clear()  # noqa: SLF001
 
 
@@ -201,7 +205,7 @@ def test_members_can_chat_and_admins_can_control_the_server(command, args, requi
 
 class TestMinecraftConfiguration:
     async def test_connect_reads_local_profile_without_exposing_password(
-        self, monkeypatch, tmp_path, reset_minecraft_runtime: ConnectionManager
+        self, monkeypatch, tmp_path, reset_minecraft_runtime: dict[DeliveryTarget, McConnection]
     ):
         _write_config(tmp_path, _server_config())
         monkeypatch.setattr(minecraft, "RconClient", _FakeRconClient)
@@ -209,7 +213,7 @@ class TestMinecraftConfiguration:
         result = await _mc("connect default", PRIVATE_TARGET, _context(tmp_path))
 
         text = result[0]["data"]["text"]
-        conn = reset_minecraft_runtime.get_connection(PRIVATE_TARGET)
+        conn = reset_minecraft_runtime.get(PRIVATE_TARGET)
         assert "已连接到 127.0.0.1:25575" in text
         assert "secret-pass" not in text
         assert conn is not None
@@ -266,11 +270,11 @@ class TestMinecraftCommands:
         assert "已断开" in disconnected[0]["data"]["text"]
 
     async def test_chat_goes_in_as_text_and_server_commands_need_the_run_node(
-        self, reset_minecraft_runtime: ConnectionManager, tmp_path
+        self, reset_minecraft_runtime: dict[DeliveryTarget, McConnection], tmp_path
     ):
         client = _FakeRconClient("group", 25575, "p")
         client.command_result = RconCommandResult(True, response="")
-        await reset_minecraft_runtime.replace_connection(_connection(GROUP_TARGET, client=client))
+        reset_minecraft_runtime[GROUP_TARGET] = _connection(GROUP_TARGET, client=client)
         member = _context(tmp_path)
         event  = {"user_id": 30001, "group_id": GROUP_TARGET.target_id, "sender": {"name": "阿青"}}
 
@@ -310,10 +314,10 @@ class TestMinecraftCommands:
         ],
     )
     async def test_admin_subcommands_run_only_on_the_node_core_checked(
-        self, bypass: str, reset_minecraft_runtime: ConnectionManager, tmp_path
+        self, bypass: str, reset_minecraft_runtime: dict[DeliveryTarget, McConnection], tmp_path
     ):
         client = _FakeRconClient("group", 25575, "p")
-        await reset_minecraft_runtime.replace_connection(_connection(GROUP_TARGET, client=client))
+        reset_minecraft_runtime[GROUP_TARGET] = _connection(GROUP_TARGET, client=client)
         member = PluginPrincipal(
             kind="user", user_id=30001, group_id=GROUP_TARGET.target_id, group_role="member"
         )
@@ -326,7 +330,7 @@ class TestMinecraftCommands:
         )
         assert refused[0]["data"]["text"].startswith("❓ 没有这个用法")
         assert client.commands == []
-        assert reset_minecraft_runtime.get_connection(GROUP_TARGET) is not None
+        assert reset_minecraft_runtime.get(GROUP_TARGET) is not None
 
         # 正常写法和别名由 Core 解析到 run：普通成员在 Core 就被拒绝，Bot 管理员照常执行。
         normal = resolve_catalog_invocation(MC_ROOT, "执行 stop").node
@@ -337,7 +341,7 @@ class TestMinecraftCommands:
         assert client.commands == ["stop"]
 
     async def test_group_connection_forwards_logs_only_to_push_target_groups(
-        self, monkeypatch, tmp_path, reset_minecraft_runtime: ConnectionManager
+        self, monkeypatch, tmp_path, reset_minecraft_runtime: dict[DeliveryTarget, McConnection]
     ):
         (tmp_path / "latest.log").write_text("old history\n", encoding="utf-8")
         _write_config(tmp_path, _server_config(log_file="latest.log"))
@@ -346,7 +350,7 @@ class TestMinecraftCommands:
 
         result = await _mc("connect default", other, _context(tmp_path))
 
-        conn = reset_minecraft_runtime.get_connection(other)
+        conn = reset_minecraft_runtime.get(other)
         assert "不在日志转发的目标群" in result[0]["data"]["text"]
         assert conn is not None and conn.log_monitor is None
 
@@ -354,24 +358,20 @@ class TestMinecraftCommands:
         cursors = set()
         for target in (GROUP_TARGET, DeliveryTarget("group", 20001, "other")):
             await _mc("connect default", target, _context(tmp_path))
-            conn = reset_minecraft_runtime.get_connection(target)
+            conn = reset_minecraft_runtime.get(target)
             assert conn is not None and conn.log_monitor is not None
             cursors.add(conn.log_monitor.state_path)
         assert len(cursors) == 2
 
     async def test_command_success_empty_failure_and_target_isolation(
-        self, reset_minecraft_runtime: ConnectionManager
+        self, reset_minecraft_runtime: dict[DeliveryTarget, McConnection]
     ):
         private_client = _FakeRconClient("private", 25575, "p")
         group_client   = _FakeRconClient("group", 25576, "p")
         private_client.command_result = RconCommandResult(True, response="players: 3")
         group_client.command_result = RconCommandResult(True, response="")
-        await reset_minecraft_runtime.replace_connection(
-            _connection(PRIVATE_TARGET, client=private_client)
-        )
-        await reset_minecraft_runtime.replace_connection(
-            _connection(GROUP_TARGET, client=group_client)
-        )
+        reset_minecraft_runtime[PRIVATE_TARGET] = _connection(PRIVATE_TARGET, client=private_client)
+        reset_minecraft_runtime[GROUP_TARGET] = _connection(GROUP_TARGET, client=group_client)
 
         private                       = await _mc("list", PRIVATE_TARGET)
         empty                         = await _mc("run save-all", GROUP_TARGET)
@@ -387,35 +387,32 @@ class TestMinecraftCommands:
         assert group_client.commands == ["save-all"]
 
 
-class TestConnectionManager:
-    async def test_replace_is_atomic_and_closes_old_client(self):
-        manager    = ConnectionManager()
-        old_client = _FakeRconClient("old", 25575, "p")
-        new_client = _FakeRconClient("new", 25575, "p")
-        old = _connection(PRIVATE_TARGET, client=old_client, host="old")
-        new = _connection(PRIVATE_TARGET, client=new_client, host="new")
-        await manager.replace_connection(old)
+class TestConnectionLifecycle:
+    async def test_connecting_again_closes_the_previous_client(
+        self, monkeypatch, tmp_path, reset_minecraft_runtime: dict[DeliveryTarget, McConnection]
+    ):
+        _write_config(tmp_path, _server_config())
+        monkeypatch.setattr(minecraft, "RconClient", _FakeRconClient)
 
-        replaced = await manager.replace_connection(new)
+        await _mc("connect default", PRIVATE_TARGET, _context(tmp_path))
+        await _mc("connect default", PRIVATE_TARGET, _context(tmp_path))
 
-        assert replaced is old
-        assert old_client.disconnected is True
-        assert old.rcon_client is None
-        assert manager.get_connection(PRIVATE_TARGET) is new
+        old, new = _FakeRconClient.instances
+        assert old.disconnected is True and new.disconnected is False
+        assert reset_minecraft_runtime[PRIVATE_TARGET].rcon_client is new
 
     async def test_shutdown_clears_connections_and_rate_state(
-        self, reset_minecraft_runtime: ConnectionManager
+        self, reset_minecraft_runtime: dict[DeliveryTarget, McConnection]
     ):
-        manager = reset_minecraft_runtime
-        client  = _FakeRconClient("host", 25575, "p")
-        await manager.replace_connection(_connection(PRIVATE_TARGET, client=client))
+        client = _FakeRconClient("host", 25575, "p")
+        reset_minecraft_runtime[PRIVATE_TARGET] = _connection(PRIVATE_TARGET, client=client)
         minecraft._event_buckets[("host", 25575, PRIVATE_TARGET)] = minecraft._EventTokenBucket()
         minecraft._delivery_cursor                                = 4
 
         await minecraft.shutdown(None)
 
         assert client.disconnected is True
-        assert manager.all_connections() == []
+        assert reset_minecraft_runtime == {}
 
 
 class TestLogMonitor:
@@ -505,7 +502,7 @@ class TestLogMonitor:
         assert monitor.commit(stale) is False
 
 
-async def test_minecraft_failed_send_replays_same_uncommitted_batch(tmp_path, monkeypatch):
+async def test_minecraft_failed_send_replays_same_uncommitted_batch(tmp_path):
     log_path = tmp_path / "latest.log"
     log_path.touch()
     state_path = tmp_path / "cursor.json"
@@ -516,17 +513,8 @@ async def test_minecraft_failed_send_replays_same_uncommitted_batch(tmp_path, mo
         "".join(f"[12:00:00] [Server thread/INFO]: <Player> {i} {'汉' * 30}\n" for i in range(130)),
         encoding="utf-8",
     )
-    manager = minecraft.ConnectionManager()
-    await manager.replace_connection(
-        minecraft.McConnection(
-            host        = "mc.example",
-            port        = 25575,
-            target      = DeliveryTarget("private", 505, "qq"),
-            log_monitor = monitor,
-        )
-    )
-    monkeypatch.setattr(minecraft, "_manager", manager)
-    minecraft._event_buckets.clear()
+    target = DeliveryTarget("private", 505, "qq")
+    minecraft._connections[target] = _connection(target, monitor=monitor, host="mc.example")
     context = SimpleNamespace(
         data_dir=tmp_path, default_groups=lambda: [], send_action=AsyncMock(return_value=False)
     )
@@ -560,7 +548,7 @@ HOST_CANARY = "private-host.internal"
 PATH_CANARY = "C:/private/PATH_SECRET/latest.log"
 
 
-async def test_minecraft_command_response_and_host_stay_out_of_logs(monkeypatch, caplog):
+async def test_minecraft_command_response_and_host_stay_out_of_logs(caplog):
     class _Rcon:
         def __init__(self) -> None:
             self.commands: list[str] = []
@@ -569,13 +557,9 @@ async def test_minecraft_command_response_and_host_stay_out_of_logs(monkeypatch,
             self.commands.append(command)
             return RconCommandResult(success=True, response=OUTPUT_CANARY)
 
-    rcon    = _Rcon()
-    manager = minecraft.ConnectionManager()
-    target  = DeliveryTarget("private", 7, "qq")
-    await manager.replace_connection(
-        minecraft.McConnection(host=HOST_CANARY, port=25575, target=target, rcon_client=rcon)
-    )
-    monkeypatch.setattr(minecraft, "_manager", manager)
+    rcon   = _Rcon()
+    target = DeliveryTarget("private", 7, "qq")
+    minecraft._connections[target] = _connection(target, client=rcon, host=HOST_CANARY)
 
     with caplog.at_level(logging.INFO):
         response = await _mc(f"run {COMMAND_CANARY}", target)

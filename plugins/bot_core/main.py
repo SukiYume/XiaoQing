@@ -27,7 +27,7 @@ MAX_MUTE_MINUTES          = 1440  # 最长静音时长（分钟，24小时）
 SECRET_MASK_CHAR          = "*"  # 密钥遮罩字符
 METRICS_SEPARATOR         = "─" * 20  # 指标显示分隔线
 MAX_DISPLAYED_SECRET_KEYS = 20
-# JSON 导出沿用原分页大小；面向手机的文本目录单独使用更小页面。
+# JSON 导出每页条数；面向手机的文本目录使用更小的页面。
 HELP_PAGE_SIZE                     = 12
 HELP_TEXT_PAGE_SIZE                = 8
 HELP_PLUGIN_PAGE_SIZE              = 6
@@ -430,9 +430,9 @@ def _select_catalog_nodes(
 
     exact_nodes = _find_exact_catalog_nodes(catalog, query)
     if exact_nodes:
-        return _deduplicate_catalog_nodes(
-            [descendant for node in exact_nodes for descendant in node.walk()]
-        )
+        # 按命令码去重：父子节点同时命中时各子树会重叠。
+        unique = {sub.code: sub for node in exact_nodes for sub in node.walk()}
+        return tuple(unique.values())
 
     matches = []
     for node in nodes:
@@ -450,13 +450,6 @@ def _select_catalog_nodes(
         if normalized in searchable:
             matches.append(node)
     return tuple(matches)
-
-
-def _deduplicate_catalog_nodes(nodes: list[CommandCatalogNode]) -> tuple[CommandCatalogNode, ...]:
-    unique: dict[str, CommandCatalogNode] = {}
-    for node in nodes:
-        unique.setdefault(node.code, node)
-    return tuple(unique.values())
 
 
 def _compact_help_summary(value: str) -> str:
@@ -484,10 +477,6 @@ def _wrap_help_tokens(value: str, *, first_prefix: str = "") -> list[str]:
             current = candidate
     lines.append(current.rstrip())
     return lines
-
-
-def _help_query_for_node(node: CommandCatalogNode) -> str:
-    return " ".join(node.path)
 
 
 def _format_menu_entries(nodes: tuple[CommandCatalogNode, ...]) -> list[str]:
@@ -526,7 +515,7 @@ def _append_menu_footer(
         (node for node in page_nodes if node.children), page_nodes[0] if page_nodes else None
     )
     if example is not None:
-        lines.append(f"继续查看：/help {_help_query_for_node(example)}")
+        lines.append(f"继续查看：/help {' '.join(example.path)}")
     lines.append(back)
 
 
@@ -565,7 +554,7 @@ def _format_plugin_menu(roots: tuple[CommandCatalogNode, ...], *, page: int) -> 
 
 def _format_branch_menu(node: CommandCatalogNode, *, page: int) -> str:
     page_nodes, total_pages = _page_slice(node.children, page, HELP_TEXT_PAGE_SIZE)
-    query = _help_query_for_node(node)
+    query = " ".join(node.path)
     lines = [
         f"📂 /{query}  {page}/{total_pages}",
         f"{len(node.walk())} 个命令 · 本层 {len(node.children)} 个操作",
@@ -627,7 +616,7 @@ def _format_search_results(
     # 搜索翻页保留显式 search：查询词是 list、page、json 这类帮助语法词时也能继续翻页。
     _append_text_page_navigation(lines, query=f"search {query}", page=page, total_pages=total_pages)
     if nodes:
-        lines.append(f"查看详情：/help {_help_query_for_node(nodes[0])}")
+        lines.append(f"查看详情：/help {' '.join(nodes[0].path)}")
     lines.append("返回总览：/help")
     return "\n".join(lines).rstrip()
 
@@ -672,15 +661,9 @@ def _handle_mute(
         return command_result("❌ 私聊不支持此命令", "error")
 
     # 只有空参数使用默认值；畸形、非有限或非正数不能静默变成 10 分钟。
-    duration_text = args.strip()
-    duration: float
-    if not duration_text:
-        duration = DEFAULT_MUTE_MINUTES
-    else:
-        parsed_duration = _parse_duration(duration_text)
-        if parsed_duration is None or parsed_duration <= 0:
-            return command_result("❌ 时长格式错误，请输入有限正数，例如 30m 或 1.5h", "error")
-        duration = parsed_duration
+    duration = _parse_duration(args) if args.strip() else DEFAULT_MUTE_MINUTES
+    if duration is None or duration <= 0:
+        return command_result("❌ 时长格式错误，请输入有限正数，例如 30m 或 1.5h", "error")
 
     # 限制最大时长
     if duration > MAX_MUTE_MINUTES:

@@ -25,7 +25,6 @@ from .jupyter_config import (
     MAX_CODE_BYTES,
     MAX_CODE_CHARS,
     MAX_EXECUTION_TIMEOUT,
-    MAX_REPL_EXECUTIONS,
     MAX_REPL_LINE_CHARS,
     MAX_REPL_LINES,
     MAX_REPL_PREVIEW_CHARS,
@@ -40,7 +39,6 @@ PLUGIN_NAME               = "jupyter"
 MAX_KERNEL_ARGUMENT_CHARS = 64
 _TIMEOUT_PREFIX_ALLOWANCE = 64
 
-MainAction   = Literal["execute", "help", "repl"]
 KernelAction = Literal["status", "start", "restart", "shutdown", "help"]
 ReplAction   = Literal["run", "clear", "show", "help", "append"]
 
@@ -147,15 +145,6 @@ def extract_code_and_timeout(args: str) -> tuple[str, float]:
     else:
         code = whole
     return _validate_code_text(code), timeout
-
-
-def _parse_main_action(args: str) -> MainAction:
-    normalized = args.strip().casefold()
-    if normalized in _MAIN_HELP_ALIASES:
-        return "help"
-    if normalized in _REPL_ALIASES:
-        return "repl"
-    return "execute"
 
 
 def _parse_kernel_action(args: str) -> KernelAction:
@@ -364,17 +353,14 @@ async def _start_repl_session(context: PluginContextProtocol) -> Segments:
 async def _execute_repl_buffer(
     code: str, session: Session, context: PluginContextProtocol
 ) -> Segments:
-    count = session.get("execution_count")
     if not code.strip():
         return segments("⚠️ 缓冲区为空，请先输入代码")
-    if count >= MAX_REPL_EXECUTIONS:
-        return segments("⚠️ REPL 执行计数已达上限，请退出后重新启动")
 
     result = await _audited_execute(context, "repl.execute", code, DEFAULT_TIMEOUT)
     if isinstance(result, str):
         return segments(f"{result}\n缓冲区已保留")
     if result.success:
-        next_count = count + 1
+        next_count = session.get("execution_count") + 1
         session.set("code_buffer", [])
         session.set("execution_count", next_count)
         header = f"✅ 执行完成 (#{next_count})"
@@ -423,12 +409,12 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
     try:
         if request.command == "jupyter":
-            main_action = _parse_main_action(request.args)
-            if main_action == "help":
+            subcommand = request.args.strip().casefold()
+            if subcommand in _MAIN_HELP_ALIASES:
                 return segments(HELP_TEXT)
             if not _dependencies_available():
                 return command_result(DEPENDENCY_TEXT, "error")
-            if main_action == "repl":
+            if subcommand in _REPL_ALIASES:
                 return await _start_repl_session(context)
             return await _handle_execute(request.args, context)
 

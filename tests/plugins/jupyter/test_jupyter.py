@@ -22,7 +22,6 @@ from plugins.jupyter import main as jupyter_main
 from plugins.jupyter.jupyter_config import (
     MAX_CODE_BYTES,
     MAX_CODE_CHARS,
-    MAX_REPL_EXECUTIONS,
     MAX_REPL_LINE_CHARS,
     MAX_REPL_LINES,
 )
@@ -102,6 +101,41 @@ class TestJupyterExecution:
         result = await manager.execute("print(42)", timeout=0.01)
         assert not result.success and "超时" in result.error
         kernel.interrupt_kernel.assert_called_once()
+        await _stop_idle_monitor(manager)
+
+    async def test_cancel_during_timeout_recovery_waits_for_it_without_restarting(self, tmp_path):
+        manager = JupyterKernelManager()
+        kernel = manager._km = Mock()
+        client = manager._kc = Mock()
+        entered, release = threading.Event(), threading.Event()
+        client.execute.return_value = "slow"
+
+        def interrupt():
+            entered.set()
+            assert release.wait(3)
+
+        def read(timeout):
+            if kernel.interrupt_kernel.called:
+                return {
+                    "parent_header": {"msg_id": "slow"},
+                    "msg_type"     : "status",
+                    "content"      : {"execution_state": "idle"},
+                }
+            raise QueueEmpty
+
+        kernel.interrupt_kernel.side_effect = interrupt
+        client.get_iopub_msg.side_effect    = read
+        task = asyncio.create_task(manager.execute("while True: pass", timeout=0.01))
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+
+        kernel.interrupt_kernel.assert_called_once()
+        kernel.shutdown_kernel.assert_not_called()
         await _stop_idle_monitor(manager)
 
     async def test_cancel_during_kernel_start_waits_then_shuts_down(self, tmp_path, kernel_backend):
@@ -353,7 +387,6 @@ async def test_oversized_code_is_rejected_before_starting_kernel(tmp_path, kerne
     ("lines", "count", "action", "reason"),
     [
         ([], 0, "run", "缓冲区为空"),
-        (["print(1)"], MAX_REPL_EXECUTIONS, "run", "计数已达上限"),
         (["x"] * MAX_REPL_LINES, 0, "extra", "行"),
         ([], 0, "x" * (MAX_REPL_LINE_CHARS + 1), "单行不能超过"),
         (["pass"], 0, "x\x00", "控制字符"),
@@ -455,7 +488,7 @@ async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(tmp_pat
     try:
         with pytest.raises(RuntimeError, match="无法确认"):
             await asyncio.to_thread(manager.shutdown_kernel)
-        assert manager.broken and kernel.is_alive()
+        assert kernel.is_alive()
         with pytest.raises(RuntimeError):
             await asyncio.to_thread(manager.start_kernel)
         assert JupyterKernelManager.get_instance("owner") is not manager

@@ -28,7 +28,6 @@ from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
 from core.shared.text import bounded_external_text
 
-from .connection import ConnectionManager, McConnection
 from .log_monitor import PLAYER_NAME_PATTERN, LogBatch, LogMonitor, PlayerEvent, PlayerEventType
 from .rcon import (
     RCON_MAX_OUTBOUND_PAYLOAD_BYTES,
@@ -75,6 +74,17 @@ class _MinecraftConfigError(ValueError):
 
 
 @dataclass(slots=True)
+class McConnection:
+    """一个投递目标当前使用的 Minecraft 连接。"""
+
+    host       : str
+    port       : int
+    target     : DeliveryTarget
+    rcon_client: RconClient
+    log_monitor: LogMonitor | None = None
+
+
+@dataclass(slots=True)
 class _EventTokenBucket:
     tokens    : float = MC_EVENT_BUCKET_CAPACITY
     updated_at: float = 0.0
@@ -84,20 +94,20 @@ class _EventTokenBucket:
         if self.updated_at <= 0:
             self.updated_at = now
         else:
-            elapsed     = max(0.0, now - self.updated_at)
+            elapsed     = now - self.updated_at
             self.tokens = min(
                 MC_EVENT_BUCKET_CAPACITY, self.tokens + elapsed * MC_EVENT_BUCKET_REFILL_PER_SECOND
             )
             self.updated_at = now
-        granted = min(max(0, requested), int(self.tokens))
+        granted = min(requested, int(self.tokens))
         self.tokens -= granted
         return granted
 
     def refund(self, granted: int) -> None:
-        self.tokens = min(MC_EVENT_BUCKET_CAPACITY, self.tokens + max(0, granted))
+        self.tokens = min(MC_EVENT_BUCKET_CAPACITY, self.tokens + granted)
 
 
-_manager                                                                 = ConnectionManager()
+_connections  : dict[DeliveryTarget, McConnection]                       = {}
 _event_buckets: dict[tuple[str, int, DeliveryTarget], _EventTokenBucket] = {}
 _delivery_cursor                                                         = 0
 _schedule_lock                                                           = asyncio.Lock()
@@ -108,7 +118,9 @@ async def shutdown(context: PluginContextProtocol) -> None:
 
     global _delivery_cursor
     async with _schedule_lock:
-        await _manager.cleanup_all()
+        connections = list(_connections.values())
+        _connections.clear()
+        await asyncio.gather(*(conn.rcon_client.disconnect() for conn in connections))
         _event_buckets.clear()
         _delivery_cursor = 0
     log.info(LogEvent("shutdown.done"))
@@ -358,17 +370,12 @@ async def _handle_connect(
         )
         return command_result(f"❌ {connect_result.error_message}", "error")
 
-    forward_blocked = target.kind == "group" and not _group_receives_logs(context, target)
-    monitor         = None if forward_blocked else _create_log_monitor(server, target, context)
-    await _manager.replace_connection(
-        McConnection(
-            host        = server.host,
-            port        = server.port,
-            target      = target,
-            rcon_client = client,
-            log_monitor = monitor,
-        )
-    )
+    forward_blocked      = target.kind == "group" and not _group_receives_logs(context, target)
+    monitor              = None if forward_blocked else _create_log_monitor(server, target, context)
+    previous             = _connections.get(target)
+    _connections[target] = McConnection(server.host, server.port, target, client, monitor)
+    if previous is not None:
+        await previous.rcon_client.disconnect()
     log.info(LogEvent("connect", status="success", payload=target_payload))
 
     if monitor is not None:
@@ -394,18 +401,11 @@ def _group_receives_logs(context: PluginContextProtocol, target: DeliveryTarget)
     return format_owner_id(target.channel_id, target.target_id) in groups
 
 
-def _schedule_reaches(context: PluginContextProtocol, conn: McConnection) -> bool:
-    """连接后目标群配置变了时先不轮询这个群，免得每 5 秒重发一批会被 Core 拒绝的消息。"""
-
-    if conn.target.kind != "group":
-        return True
-    return conn.target in context.principal.delivery_targets
-
-
 async def _handle_disconnect(target: DeliveryTarget) -> Segments:
-    disconnected = await _manager.disconnect_connection(target)
-    if disconnected is None:
+    conn = _connections.pop(target, None)
+    if conn is None:
         return command_result("❌ 当前无连接", "error")
+    await conn.rcon_client.disconnect()
     log.info(LogEvent("disconnect", status="success"))
     return command_result("✅ 已断开连接")
 
@@ -413,18 +413,11 @@ async def _handle_disconnect(target: DeliveryTarget) -> Segments:
 async def _handle_mc_command(
     command: str, target: DeliveryTarget, *, empty_reply: str = "✅ 命令执行成功（空响应）"
 ) -> Segments:
-    conn = _manager.get_connection(target)
+    conn = _connections.get(target)
     if conn is None:
         return command_result("❌ 未连接到服务器，请 Bot 管理员先使用 /mc connect 连接", "error")
-    if conn.rcon_client is None:
-        return command_result("❌ RCON 连接已关闭，请重新连接", "error")
 
-    try:
-        result = await conn.rcon_client.command(command)
-    except Exception as exc:
-        log.error(LogEvent("command", status="failed", payload=command, error=exc))
-        return command_result("❌ RCON 命令执行失败，请重新连接后重试", "unknown")
-
+    result = await conn.rcon_client.command(command)
     if not result.success:
         log.warning(
             LogEvent(
@@ -451,7 +444,7 @@ async def _handle_mc_command(
 
 
 def _handle_status_command(target: DeliveryTarget) -> Segments:
-    conn = _manager.get_connection(target)
+    conn = _connections.get(target)
     if conn is None:
         return segments("❌ 未连接到任何服务器")
     log_status = "✅ 正常" if conn.log_monitor is not None else "未启用"
@@ -461,12 +454,6 @@ def _handle_status_command(target: DeliveryTarget) -> Segments:
 
 def _server_bucket_key(conn: McConnection) -> tuple[str, int, DeliveryTarget]:
     return conn.host.casefold(), conn.port, conn.target
-
-
-def _message_fits_budget(message: str) -> bool:
-    return (
-        len(message) <= MC_MAX_ACTION_CHARS and len(message.encode("utf-8")) <= MC_MAX_ACTION_BYTES
-    )
 
 
 def _format_event_message(event: PlayerEvent) -> str:
@@ -491,7 +478,7 @@ def _batch_message(
     candidate_count = min(len(batch.events), MC_MAX_EVENTS_PER_CONNECTION)
     granted = bucket.take(candidate_count, now=now)
     event_lines = [_format_event_message(event) for event in batch.events[:granted]]
-    dropped     = max(0, batch.dropped_events) + max(0, len(batch.events) - granted)
+    dropped     = batch.dropped_events + len(batch.events) - granted
 
     def render() -> str:
         lines = list(event_lines) or [f"🎮 [MC] {conn.host}:{conn.port} 日志摘要"]
@@ -505,7 +492,9 @@ def _batch_message(
         return "\n".join(lines)
 
     message = render()
-    while event_lines and not _message_fits_budget(message):
+    while event_lines and (
+        len(message) > MC_MAX_ACTION_CHARS or len(message.encode("utf-8")) > MC_MAX_ACTION_BYTES
+    ):
         event_lines.pop()
         dropped += 1
         message = render()
@@ -528,11 +517,7 @@ def _commit_log_batch(conn: McConnection, batch: LogBatch) -> bool:
 async def _poll_connection(conn: McConnection) -> LogBatch | None:
     if conn.log_monitor is None:
         return None
-    try:
-        batch = await run_sync(conn.log_monitor.check_updates)
-    except Exception as exc:
-        log.error(LogEvent("poll.failed", error=exc))
-        return None
+    batch = await run_sync(conn.log_monitor.check_updates)
     if batch.events or batch.dropped_events or batch.skipped_bytes:
         return batch
     # 需要落盘的提交在线程里完成，等待范围覆盖真实写入，事件循环不被原子替换阻塞。
@@ -577,8 +562,11 @@ async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
         log.warning(LogEvent("log_schedule.skipped", reason_code="previous_tick_running"))
         return []
     async with _schedule_lock:
+        # 连接后目标群配置变了时先不轮询这个群，免得每 5 秒重发一批会被 Core 拒绝的消息。
         connections = [
-            conn for conn in _manager.all_connections() if _schedule_reaches(context, conn)
+            conn
+            for conn in _connections.values()
+            if conn.target.kind != "group" or conn.target in context.principal.delivery_targets
         ]
         active_keys = {_server_bucket_key(conn) for conn in connections}
         for key, bucket in tuple(_event_buckets.items()):

@@ -45,6 +45,7 @@ _EXIT_OUTPUT_LIMIT = -2
 _TERMINAL_DIRECT = "direct"
 _TERMINAL_GIT_BASH = "git-bash"
 _TERMINAL_QUERY_TIMEOUT = 10.0
+_OMITTED_MARKER = "\n\n... 已省略中间内容 ...\n\n"
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,20 +119,6 @@ def _normalize_command_name(value: str) -> str:
     return name
 
 
-def _normalize_whitelist_entries(value: object) -> set[str]:
-    """只接受命令名序列，忽略空值和非字符串配置。"""
-
-    if not isinstance(value, (list, tuple, set, frozenset)):
-        return set()
-    entries: set[str] = set()
-    for item in value:
-        if isinstance(item, str):
-            normalized = _normalize_command_name(item)
-            if normalized:
-                entries.add(normalized)
-    return entries
-
-
 def _get_whitelist(context: PluginContextProtocol) -> set[str]:
     """按 replace/extend 模式构造管理员命令启用列表。"""
 
@@ -139,8 +126,13 @@ def _get_whitelist(context: PluginContextProtocol) -> set[str]:
     if "whitelist" not in config:
         return set(DEFAULT_WHITELIST)
 
-    custom_set = _normalize_whitelist_entries(config.get("whitelist"))
-    mode       = config.get("whitelist_mode", "replace")
+    entries    = config.get("whitelist")
+    custom_set = (
+        {_normalize_command_name(item) for item in entries if isinstance(item, str)} - {""}
+        if isinstance(entries, (list, tuple, set, frozenset))
+        else set()
+    )
+    mode = config.get("whitelist_mode", "replace")
     if mode == "extend":
         custom_set.update(DEFAULT_WHITELIST)
     return custom_set - UNSUPPORTED_SHELL_BUILTINS
@@ -330,13 +322,6 @@ async def _execute_command(args: list[str], timeout: float) -> tuple[int, str, s
     return result.exit_code or 0, result.stdout, result.stderr
 
 
-def _truncate(text: str, max_len: int = MAX_OUTPUT_LENGTH) -> str:
-    """按首尾保留策略把文本严格限制在 ``max_len`` 个字符内。"""
-
-    marker = "\n\n... 已省略中间内容 ...\n\n"
-    return head_tail_preview(text, max_len, marker=marker)
-
-
 # ──────────────────── 命令入口与展示 ────────────────────
 
 
@@ -391,7 +376,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     for index, (label, text) in enumerate(populated_streams):
         remaining_streams = len(populated_streams) - index
         budget            = max(0, (MAX_OUTPUT_LENGTH - used_body_chars) // remaining_streams)
-        body              = _truncate(text, budget)
+        body = head_tail_preview(text, budget, marker=_OMITTED_MARKER)
         used_body_chars += len(body)
         output_parts.append(f"{label}:\n{body}")
     if not populated_streams:

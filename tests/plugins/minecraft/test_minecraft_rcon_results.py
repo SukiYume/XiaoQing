@@ -81,7 +81,7 @@ class _EchoWriter(_Writer):
         self.maximum   = 0
 
     def write(self, payload: bytes) -> None:
-        packet, _remaining = RconPacket.decode(payload)
+        packet = RconPacket.decode(payload[4:])
         self.in_flight += 1
         self.maximum = max(self.maximum, self.in_flight)
         asyncio.get_running_loop().call_later(0.01, self._respond, packet)
@@ -104,20 +104,19 @@ def _connected_client(
     return client, actual_writer
 
 
-def _packet(request_id: int, packet_type: int, payload: bytes) -> bytes:
-    body = struct.pack("<ii", request_id, packet_type) + payload + b"\x00\x00"
-    return struct.pack("<i", len(body)) + body
+def _packet_body(request_id: int, packet_type: int, payload: bytes) -> bytes:
+    return struct.pack("<ii", request_id, packet_type) + payload + b"\x00\x00"
 
 
 class TestRconPacket:
     def test_decode_requires_double_nul_valid_utf8_and_no_embedded_nul(self):
         valid = RconPacket(7, PacketType.RESPONSE, "ok").encode()
         with pytest.raises(RconProtocolError, match="double-NUL"):
-            RconPacket.decode(valid[:-1] + b"x")
+            RconPacket.decode(valid[4:-1] + b"x")
         with pytest.raises(RconProtocolError, match="UTF-8"):
-            RconPacket.decode(_packet(7, PacketType.RESPONSE, b"\xff"))
+            RconPacket.decode(_packet_body(7, PacketType.RESPONSE, b"\xff"))
         with pytest.raises(RconProtocolError, match="embedded NUL"):
-            RconPacket.decode(_packet(7, PacketType.RESPONSE, b"a\x00b"))
+            RconPacket.decode(_packet_body(7, PacketType.RESPONSE, b"a\x00b"))
 
     def test_encode_rejects_embedded_nul_and_oversized_payload(self):
         with pytest.raises(RconProtocolError, match="embedded NUL"):
@@ -272,9 +271,7 @@ async def test_real_loopback_tcp_auth_and_split_command_round_trip():
         header = await reader.readexactly(4)
         length = struct.unpack("<i", header)[0]
         body   = await reader.readexactly(length)
-        packet, remaining = RconPacket.decode(header + body)
-        assert remaining == b""
-        return packet
+        return RconPacket.decode(body)
 
     async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:

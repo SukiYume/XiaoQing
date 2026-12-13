@@ -97,19 +97,9 @@ class RconPacket:
         )
 
     @classmethod
-    def decode(cls, data: bytes) -> tuple[RconPacket, bytes]:
-        """从缓冲区解出一个包，并返回尚未消费的后续字节。"""
+    def decode(cls, body: bytes) -> RconPacket:
+        """解出去掉 4 字节长度前缀的包体。"""
 
-        if len(data) < 4:
-            raise RconProtocolError("RCON packet header is incomplete")
-        length = struct.unpack("<i", data[:4])[0]
-        if length < 10 or length > RCON_MAX_PACKET_BODY_BYTES:
-            raise RconProtocolError(f"invalid RCON packet length: {length}")
-        packet_end = 4 + length
-        if len(data) < packet_end:
-            raise RconProtocolError("RCON packet body is incomplete")
-
-        body = data[4:packet_end]
         if body[-2:] != b"\x00\x00":
             raise RconProtocolError("RCON packet is missing the double-NUL terminator")
         payload_bytes = body[8:-2]
@@ -120,7 +110,7 @@ class RconPacket:
             payload = payload_bytes.decode("utf-8", errors="strict")
         except UnicodeDecodeError as exc:
             raise RconProtocolError("RCON packet payload is not valid UTF-8") from exc
-        return cls(request_id, packet_type, payload), data[packet_end:]
+        return cls(request_id, packet_type, payload)
 
 
 def is_valid_rcon_host(host: object) -> bool:
@@ -160,13 +150,6 @@ class RconClient:
     RESPONSE_CHUNK_TIMEOUT = 0.5
 
     def __init__(self, host: str, port: int, password: str, timeout: float = 10.0) -> None:
-        if not is_valid_rcon_host(host):
-            raise ValueError("RCON host is invalid")
-        if not is_valid_rcon_port(port):
-            raise ValueError("RCON port is invalid")
-        if not is_valid_rcon_password(password):
-            raise ValueError("RCON password is invalid")
-
         self.host                                 = host
         self.port                                 = port
         self.password                             = password
@@ -192,7 +175,7 @@ class RconClient:
             return RconErrorKind.TIMEOUT, "RCON 操作超时，未收到完整响应"
         if isinstance(exc, RconProtocolError):
             return RconErrorKind.PROTOCOL, "RCON 协议响应无效，连接已重置"
-        if isinstance(exc, (ConnectionError, OSError)):
+        if isinstance(exc, OSError):
             return RconErrorKind.TRANSPORT, "RCON 连接不可用或已断开"
         return RconErrorKind.INTERNAL, "RCON 内部错误，连接已重置"
 
@@ -313,8 +296,7 @@ class RconClient:
         except TimeoutError as exc:
             # 包头已经消费，正文超时会破坏下次命令的协议边界。
             raise RconProtocolError("RCON packet body timed out") from exc
-        response, _remaining = RconPacket.decode(header + body)
-        return response
+        return RconPacket.decode(body)
 
     @staticmethod
     def _validate_response(

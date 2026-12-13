@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -11,7 +12,7 @@ from enum import Enum
 from pathlib import Path
 from typing import BinaryIO
 
-from core.shared.atomic_store import AtomicJsonStore
+from core.shared.atomic_store import atomic_write_text
 from core.shared.log import LogEvent
 
 log = logging.getLogger(__name__)
@@ -53,16 +54,6 @@ class LogBatch:
     file_identity : str | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class _ReadWindow:
-    content      : bytes
-    cursor_before: int
-    cursor_after : int
-    file_identity: str
-    skipped_bytes: int        = 0
-    skipped_lines: int | None = 0
-
-
 class LogMonitor:
     """跟踪一个日志文件；只有投递确认后才持久化读取位置。"""
 
@@ -99,32 +90,22 @@ class LogMonitor:
 
     @staticmethod
     def _identity(stat: os.stat_result) -> str:
-        return f"{int(stat.st_dev)}:{int(stat.st_ino)}"
+        return f"{stat.st_dev}:{stat.st_ino}"
 
     def _load_saved_position(self, *, file_identity: str, current_size: int) -> int | None:
+        """已持久化的游标；日志换了文件或变短时从头读，没有游标时返回 ``None``。"""
+
         if self.state_path is None or not self.state_path.is_file():
             return None
         try:
-            state: object = AtomicJsonStore(self.state_path).read({}, raise_on_error=True)
-            if not isinstance(state, dict) or state.get("version") != 1:
-                raise ValueError("Minecraft cursor state version is invalid")
-            position = state.get("position")
-            if isinstance(position, bool) or not isinstance(position, int) or position < 0:
-                raise ValueError("Minecraft cursor position is invalid")
-            if state.get("file_identity") != file_identity or position > current_size:
+            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if state["file_identity"] != file_identity or state["position"] > current_size:
                 return 0
-            return position
-        except Exception as exc:
-            # 状态损坏时从当前文件末尾恢复，避免重放整份历史日志造成洪泛。
+            return int(state["position"])
+        except (ValueError, KeyError, TypeError) as exc:
+            # 游标文件读不懂时从当前文件末尾继续，避免重放整份历史日志造成洪泛。
             log.error(LogEvent("log_monitor.cursor_rejected", error=exc))
             return current_size
-
-    def _persist_position(self, position: int, file_identity: str) -> None:
-        if self.state_path is None:
-            return
-        AtomicJsonStore(self.state_path).write(
-            {"version": 1, "position": position, "file_identity": file_identity}
-        )
 
     def initialize(self) -> bool:
         """读取文件身份；无历史游标时从末尾开始，不回放旧日志。"""
@@ -158,14 +139,11 @@ class LogMonitor:
         return False
 
     def _count_skipped_lines(self, file: BinaryIO, start: int, end: int) -> int | None:
-        byte_count = max(0, end - start)
-        if byte_count <= 0:
-            return 0
-        if byte_count > self.MAX_SKIPPED_LINE_SCAN_BYTES:
+        if end - start > self.MAX_SKIPPED_LINE_SCAN_BYTES:
             return None
         count = 0
         file.seek(start)
-        remaining = byte_count
+        remaining = end - start
         while remaining > 0:
             chunk = file.read(min(64 * 1024, remaining))
             if not chunk:
@@ -173,16 +151,6 @@ class LogMonitor:
             count += chunk.count(b"\n")
             remaining -= len(chunk)
         return count
-
-    def _bounded_read_start(
-        self, file: BinaryIO, *, read_position: int, current_size: int
-    ) -> tuple[int, int, int | None]:
-        if current_size - read_position <= self.MAX_READ_BYTES:
-            return read_position, 0, 0
-        read_start    = current_size - self.MAX_READ_BYTES
-        skipped_lines = self._count_skipped_lines(file, read_position, read_start)
-        log.warning(LogEvent("log_monitor.backlog_truncated", max_bytes=self.MAX_READ_BYTES))
-        return read_start, read_start - read_position, skipped_lines
 
     @staticmethod
     def _drop_partial_prefix(
@@ -205,7 +173,9 @@ class LogMonitor:
         cursor_after = content_start + last_newline + 1
         return content[: last_newline + 1], cursor_after
 
-    def _read_window(self) -> _ReadWindow:
+    def _read_window(self) -> tuple[bytes, LogBatch]:
+        """读取一个有界窗口，返回完整行的内容和只带游标、跳过统计的批次。"""
+
         # fstat 与读取使用同一文件句柄，避免日志轮换时把两个不同文件拼在一起。
         with self.log_path.open("rb") as file:
             stat = os.fstat(file.fileno())
@@ -217,11 +187,24 @@ class LogMonitor:
             if rotated:
                 log.info(LogEvent("log_monitor.rotated"))
             if current_size == read_position:
-                return _ReadWindow(b"", cursor_before, current_size, current_identity)
+                batch = LogBatch(
+                    events        = [],
+                    cursor_before = cursor_before,
+                    cursor_after  = current_size,
+                    file_identity = current_identity,
+                )
+                return b"", batch
 
-            read_start, skipped_bytes, skipped_lines = self._bounded_read_start(
-                file, read_position=read_position, current_size=current_size
-            )
+            read_start                = read_position
+            skipped_bytes             = 0
+            skipped_lines: int | None = 0
+            if current_size - read_position > self.MAX_READ_BYTES:
+                read_start    = current_size - self.MAX_READ_BYTES
+                skipped_bytes = read_start - read_position
+                skipped_lines = self._count_skipped_lines(file, read_position, read_start)
+                log.warning(
+                    LogEvent("log_monitor.backlog_truncated", max_bytes=self.MAX_READ_BYTES)
+                )
             file.seek(read_start)
             content = file.read(current_size - read_start)
             content, prefix_bytes = self._drop_partial_prefix(
@@ -233,9 +216,15 @@ class LogMonitor:
                     skipped_lines += 1
             content_start = read_start + prefix_bytes
             content, cursor_after = self._keep_complete_lines(content, content_start=content_start)
-            return _ReadWindow(
-                content, cursor_before, cursor_after, current_identity, skipped_bytes, skipped_lines
+            batch = LogBatch(
+                events        = [],
+                skipped_bytes = skipped_bytes,
+                skipped_lines = skipped_lines,
+                cursor_before = cursor_before,
+                cursor_after  = cursor_after,
+                file_identity = current_identity,
             )
+            return content, batch
 
     def check_updates(self) -> LogBatch:
         """读取一个有界窗口；异常时返回不可提交的空批次。"""
@@ -243,46 +232,33 @@ class LogMonitor:
         if not self._initialized and not self.initialize():
             return LogBatch(events=[])
         try:
-            window = self._read_window()
-            events, matched_total = self._parse_events(window.content)
+            content, batch = self._read_window()
+            batch.events, batch.matched_total = self._parse_events(content)
         except Exception as exc:
             self._initialized = False
             log.error(LogEvent("log_poll", status="failed", payload=str(self.log_path), error=exc))
             return LogBatch(events=[])
-
-        return LogBatch(
-            events         = events,
-            matched_total  = matched_total,
-            dropped_events = max(0, matched_total - len(events)),
-            skipped_bytes  = window.skipped_bytes,
-            skipped_lines  = window.skipped_lines,
-            cursor_before  = window.cursor_before,
-            cursor_after   = window.cursor_after,
-            file_identity  = window.file_identity,
-        )
+        batch.dropped_events = batch.matched_total - len(batch.events)
+        return batch
 
     def commit(self, batch: LogBatch) -> bool:
         """仅提交仍与当前内存游标衔接的批次，拒绝乱序或重复确认。"""
 
+        cursor_after  = batch.cursor_after
+        file_identity = batch.file_identity
         if (
-            batch.cursor_before is None
-            or batch.cursor_after is None
-            or batch.file_identity is None
-            or batch.cursor_before != self._last_position
-            or batch.cursor_after < 0
+            batch.cursor_before != self._last_position
+            or cursor_after is None
+            or file_identity is None
         ):
             return False
-        if (
-            self._initialized
-            and batch.cursor_after == self._last_position
-            and batch.file_identity == self._file_identity
-        ):
-            # 文件身份与位置都没变：静止日志不必每轮原子写盘。
-            return True
-        self._persist_position(batch.cursor_after, batch.file_identity)
-        self._last_position = batch.cursor_after
-        self._file_identity = batch.file_identity
-        self._initialized   = True
+        # 文件身份与位置都没变时静止日志不必每轮原子写盘。
+        if cursor_after != self._last_position or file_identity != self._file_identity:
+            if self.state_path is not None:
+                state = {"version": 1, "position": cursor_after, "file_identity": file_identity}
+                atomic_write_text(self.state_path, json.dumps(state))
+            self._last_position = cursor_after
+            self._file_identity = file_identity
         return True
 
     def _parse_events(self, content: bytes) -> tuple[list[PlayerEvent], int]:

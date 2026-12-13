@@ -136,13 +136,15 @@ class _OutputBudget:
 
 @dataclass(slots=True)
 class _ExecutionState:
-    """记录可能仍在线程中运行的 I/O，保证取消时可以等待其收敛。"""
+    """一次执行的进度；取消时据此判断内核停在哪一步、要不要中断。
+
+    ``msg_id`` 和 ``settled`` 由线程里的提交、读取写入，取消清理在这些线程结束后才读它们。
+    """
 
     kernel_was_running: bool
-    pending_task      : asyncio.Task[Any] | None = None
-    pending_kind      : str | None               = None
-    recovery_task     : asyncio.Task[str] | None = None
-    msg_id            : str | None               = None
+    msg_id            : str | None = None
+    # 已看到本次执行的 idle 消息，或中断恢复已经走完：内核不再被这次执行占用。
+    settled: bool = False
 
 
 def lazy_import_jupyter() -> None:
@@ -203,18 +205,6 @@ class JupyterKernelManager:
             cls._instances.pop(key, None)
 
     @classmethod
-    def _isolate_instance(cls, instance: JupyterKernelManager) -> None:
-        with cls._instances_lock:
-            cls._unregister_locked(instance)
-            cls._quarantined_instances.add(instance)
-
-    @classmethod
-    def _forget_instance(cls, instance: JupyterKernelManager) -> None:
-        with cls._instances_lock:
-            cls._unregister_locked(instance)
-            cls._quarantined_instances.discard(instance)
-
-    @classmethod
     async def shutdown_all_async(cls) -> None:
         with cls._instances_lock:
             instances = list(dict.fromkeys([*cls._instances.values(), *cls._quarantined_instances]))
@@ -242,10 +232,6 @@ class JupyterKernelManager:
         """检查内核是否运行中"""
         with self._lifecycle_lock:
             return not self._broken and self._km is not None and self._alive(self._km) is True
-
-    @property
-    def broken(self) -> bool:
-        return self._broken
 
     @staticmethod
     def _alive(km: Any) -> bool | None:
@@ -296,34 +282,28 @@ class JupyterKernelManager:
         self._broken = True
         self._km     = km
         self._kc     = kc
-        self._isolate_instance(self)
+        with self._instances_lock:
+            self._unregister_locked(self)
+            self._quarantined_instances.add(self)
         log.error(
             LogEvent("kernel.cleanup", status="quarantined", reason_code="cleanup_incomplete")
         )
 
-    async def _shutdown_if_expired(self) -> bool:
-        """在没有执行占用时重新确认空闲状态，并按需关闭内核。"""
-
-        async with self._execute_lock:
-            # is_running 要拿线程锁并探测内核进程；启动、重启持锁期间不能卡住事件循环。
-            if not await asyncio.to_thread(lambda: self.is_running):
-                return True
-            idle_time = time.monotonic() - self._last_activity
-            if idle_time <= AUTO_SHUTDOWN_TIMEOUT:
-                return False
-            log.info(LogEvent("kernel.idle_shutdown", status="started"))
-            await to_thread_owned(self.shutdown_kernel, False)
-            return True
-
     async def _check_idleness_loop(self) -> None:
-        """后台任务：检查空闲时间并自动关闭。"""
+        """后台任务：每隔 ``CHECK_INTERVAL`` 在没有执行占用时检查空闲时间，超时就关闭内核。"""
 
         # 监视器由某个请求首次启动，之后服务这个内核的所有请求，日志不属于任何一个。
         with log_scope(None):
             while await asyncio.to_thread(lambda: self.is_running):
                 await asyncio.sleep(CHECK_INTERVAL)
-                if await self._shutdown_if_expired():
-                    break
+                async with self._execute_lock:
+                    # is_running 要拿线程锁并探测内核进程；启动、重启持锁期间不能卡住事件循环。
+                    if not await asyncio.to_thread(lambda: self.is_running):
+                        break
+                    if time.monotonic() - self._last_activity > AUTO_SHUTDOWN_TIMEOUT:
+                        log.info(LogEvent("kernel.idle_shutdown", status="started"))
+                        await to_thread_owned(self.shutdown_kernel, False)
+                        break
 
     def ensure_idle_monitor(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -437,11 +417,10 @@ except ImportError:
             if left := self._release_kernel(km, kc):
                 self._mark_broken(km, kc)
                 raise RuntimeError(f"无法确认 Jupyter kernel 已退出: {left}")
-            if evict_instance:
-                self._forget_instance(self)
-            else:
-                with self._instances_lock:
-                    self._quarantined_instances.discard(self)
+            with self._instances_lock:
+                if evict_instance:
+                    self._unregister_locked(self)
+                self._quarantined_instances.discard(self)
 
     def restart_kernel(self) -> None:
         """重启内核"""
@@ -470,84 +449,40 @@ except ImportError:
             raise RuntimeError("Jupyter kernel client is unavailable")
         return client
 
-    @staticmethod
-    async def _run_tracked_thread(
-        state: _ExecutionState, kind: str, callback: Any, *args: Any
-    ) -> Any:
-        """在线程调用完成前保留任务引用，供取消清理路径接管。"""
+    def _submit(self, client: Any, code: str, state: _ExecutionState) -> None:
+        state.msg_id = str(client.execute(code))
 
-        task = asyncio.create_task(asyncio.to_thread(callback, *args), name=f"jupyter-io-{kind}")
-        state.pending_task = task
-        state.pending_kind = kind
-        try:
-            value = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            raise
-        except BaseException:
-            state.pending_task = None
-            state.pending_kind = None
-            raise
-        state.pending_task = None
-        state.pending_kind = None
-        return value
+    def _read_iopub(self, client: Any, state: _ExecutionState, timeout: float) -> dict[str, Any]:
+        message: dict[str, Any] = client.get_iopub_msg(timeout)
+        if self._is_matching_idle(message, str(state.msg_id)):
+            state.settled = True
+        return message
 
-    async def _await_cancel_pending(
-        self, task: asyncio.Task[Any] | None, audit_id: str
-    ) -> tuple[Any, bool]:
-        if task is None:
-            return None, False
-        try:
-            return await task, False
-        except Exception as exc:
-            log.error(
-                LogEvent("cancel.pending_operation", status="error", job_id=audit_id, error=exc)
-            )
-            return None, True
+    async def _shutdown_logged(self, operation: str, audit_id: str) -> None:
+        """关闭内核；确认不了退出时实例已被隔离，这里只记日志。"""
 
-    async def _shutdown_new_kernel_after_cancel(
-        self, kernel_was_running: bool, audit_id: str, operation: str
-    ) -> None:
-        if kernel_was_running or not self.is_running:
-            return
         try:
-            await asyncio.to_thread(self.shutdown_kernel)
+            await to_thread_owned(self.shutdown_kernel)
         except Exception as exc:
             log.error(LogEvent(operation, status="quarantined", job_id=audit_id, error=exc))
 
-    async def _cancel_execution_cleanup(self, *, state: _ExecutionState, audit_id: str) -> None:
-        if state.recovery_task is not None:
-            try:
-                await state.recovery_task
-            except Exception as exc:
-                log.error(LogEvent("cancel.recovery", status="error", job_id=audit_id, error=exc))
-            return
-
-        pending_value, pending_failed = await self._await_cancel_pending(
-            state.pending_task, audit_id
-        )
-        if state.pending_kind == "start":
-            await self._shutdown_new_kernel_after_cancel(
-                state.kernel_was_running, audit_id, "cancel.new_kernel_shutdown"
-            )
-            return
-        if state.pending_kind == "submit" and not pending_failed:
-            state.msg_id = pending_value
-        if not state.msg_id:
-            await self._shutdown_new_kernel_after_cancel(
-                state.kernel_was_running, audit_id, "cancel.new_kernel_cleanup"
-            )
-            return
-        if (
-            state.pending_kind == "read"
-            and not pending_failed
-            and self._is_matching_idle(pending_value, state.msg_id)
-        ):
-            return
+    async def _recover(self, state: _ExecutionState, audit_id: str) -> None:
+        """中断本次执行并让内核回到可用状态；调用方被取消时也等恢复走完。"""
 
         try:
-            await self._interrupt_and_recover(state.msg_id, audit_id)
-        except Exception as exc:
-            log.error(LogEvent("cancel.cleanup", status="error", job_id=audit_id, error=exc))
+            await await_owned(self._interrupt_and_recover(str(state.msg_id), audit_id))
+        finally:
+            state.settled = True
+
+    async def _cancel_cleanup(self, state: _ExecutionState, audit_id: str) -> None:
+        """调用方被取消后收尾：还没提交代码时只关掉这次新启动的内核，否则中断恢复。"""
+
+        if state.settled:
+            return
+        if state.msg_id is not None:
+            await self._recover(state, audit_id)
+        elif not state.kernel_was_running and self.is_running:
+            await self._shutdown_logged("cancel.new_kernel_shutdown", audit_id)
 
     def _process_data_message(
         self,
@@ -608,51 +543,16 @@ except ImportError:
             return "idle", total_image_bytes
         return ("limit" if exceeded else "continue"), total_image_bytes
 
-    async def _interrupt_and_recover(self, msg_id: str, audit_id: str) -> str:
-        try:
-            await asyncio.to_thread(self.interrupt_kernel)
-        except Exception as exc:
-            log.error(LogEvent("interrupt", status="error", job_id=audit_id, error=exc))
-        return await self._recover_after_interrupt(msg_id, audit_id)
-
-    async def _run_recovery(self, state: _ExecutionState, audit_id: str) -> None:
-        task = asyncio.create_task(
-            self._interrupt_and_recover(str(state.msg_id), audit_id),
-            name="jupyter-interrupt-recovery",
-        )
-        state.recovery_task = task
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            raise
-        except BaseException:
-            state.recovery_task = None
-            raise
-        state.recovery_task = None
-
-    async def _contain_execution_failure(self, state: _ExecutionState, audit_id: str) -> None:
-        """提交状态不确定时恢复已知执行；没有消息 ID 时直接关闭内核。"""
-
-        try:
-            if state.msg_id is not None:
-                await self._run_recovery(state, audit_id)
-            elif self.is_running:
-                await asyncio.to_thread(self.shutdown_kernel)
-        except Exception as exc:
-            log.error(
-                LogEvent("execute.containment", status="quarantined", job_id=audit_id, error=exc)
-            )
-
     async def _collect_execution_messages(
         self,
         state: _ExecutionState,
         client: Any,
         result: ExecutionResult,
-        budget: _OutputBudget,
         timeout: float,
         started_at: float,
         audit_id: str,
     ) -> None:
+        budget            = _OutputBudget()
         total_image_bytes = 0
         deadline          = started_at + timeout
         while True:
@@ -660,11 +560,11 @@ except ImportError:
             if remaining <= 0:
                 result.error   = f"执行超时 ({timeout}s)"
                 result.success = False
-                await self._run_recovery(state, audit_id)
+                await self._recover(state, audit_id)
                 return
             try:
-                message = await self._run_tracked_thread(
-                    state, "read", client.get_iopub_msg, min(remaining, 0.25)
+                message = await to_thread_owned(
+                    self._read_iopub, client, state, min(remaining, 0.25)
                 )
             except (TimeoutError, QueueEmpty):
                 continue
@@ -680,7 +580,7 @@ except ImportError:
             if action == "continue":
                 continue
             if action == "limit":
-                await self._run_recovery(state, audit_id)
+                await self._recover(state, audit_id)
             return
 
     async def execute(
@@ -692,26 +592,29 @@ except ImportError:
                 kernel_was_running=await asyncio.to_thread(lambda: self.is_running)
             )
             result     = ExecutionResult()
-            budget     = _OutputBudget()
             started_at = time.monotonic()
 
             try:
                 if not state.kernel_was_running:
-                    await self._run_tracked_thread(state, "start", self.start_kernel)
+                    await to_thread_owned(self.start_kernel)
                 self._last_activity = time.monotonic()
                 self.ensure_idle_monitor()
-                started_at   = time.monotonic()
-                client       = self._require_client()
-                state.msg_id = await self._run_tracked_thread(state, "submit", client.execute, code)
+                started_at = time.monotonic()
+                client     = self._require_client()
+                await to_thread_owned(self._submit, client, code, state)
                 await self._collect_execution_messages(
-                    state, client, result, budget, timeout, started_at, audit_id
+                    state, client, result, timeout, started_at, audit_id
                 )
                 self._execution_count += 1
             except asyncio.CancelledError:
-                await await_owned(self._cancel_execution_cleanup(state=state, audit_id=audit_id))
+                await await_owned(self._cancel_cleanup(state, audit_id))
                 raise
             except Exception as exc:
-                await self._contain_execution_failure(state, audit_id)
+                # 提交状态不确定：已知消息 ID 就中断恢复，否则直接关闭内核。
+                if state.msg_id is not None:
+                    await self._recover(state, audit_id)
+                elif await asyncio.to_thread(lambda: self.is_running):
+                    await self._shutdown_logged("execute.containment", audit_id)
                 result.success = False
                 result.failure = exc
 
@@ -719,35 +622,28 @@ except ImportError:
             result.execution_time = time.monotonic() - started_at
             return result
 
-    async def _recover_after_interrupt(self, msg_id: str, audit_id: str) -> str:
+    async def _interrupt_and_recover(self, msg_id: str, audit_id: str) -> None:
+        """中断内核并等本次执行的 idle 消息；等不到就重启，重启失败就关闭内核。"""
+
+        try:
+            await asyncio.to_thread(self.interrupt_kernel)
+        except Exception as exc:
+            log.error(LogEvent("interrupt", status="error", job_id=audit_id, error=exc))
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             try:
-                msg = await asyncio.to_thread(self._require_client().get_iopub_msg, 0.2)
+                message = await asyncio.to_thread(self._require_client().get_iopub_msg, 0.2)
             except (TimeoutError, QueueEmpty):
                 continue
             except Exception:
                 break
-            if self._is_matching_idle(msg, msg_id):
-                return "idle"
+            if self._is_matching_idle(message, msg_id):
+                return
         try:
             await asyncio.to_thread(self.restart_kernel)
-            return "restarted"
         except Exception as exc:
             log.error(LogEvent("interrupt.restart", status="error", job_id=audit_id, error=exc))
-            try:
-                await asyncio.to_thread(self.shutdown_kernel)
-                return "shutdown"
-            except Exception as shutdown_exc:
-                log.error(
-                    LogEvent(
-                        "interrupt.shutdown",
-                        status = "quarantined",
-                        job_id = audit_id,
-                        error  = shutdown_exc,
-                    )
-                )
-                return "quarantined"
+            await self._shutdown_logged("interrupt.shutdown", audit_id)
 
     @staticmethod
     def _decode_image(base64_data: str) -> bytes | None:
