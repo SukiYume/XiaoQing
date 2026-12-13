@@ -11,7 +11,7 @@ import logging
 import math
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -68,11 +68,11 @@ def sign(params: dict[str, str], key: str, wts: int) -> dict[str, str]:
     return values
 
 
-async def wbi_key(fetch: Fetcher, now: Callable[[], float] = time.time) -> str:
+async def wbi_key(fetch: Fetcher) -> str:
     """从 ``nav`` 取 ``wbi_img``；mixin key 在进程内缓存 1 小时。"""
 
     global _wbi_cache
-    if _wbi_cache is not None and _wbi_cache[0] > now():
+    if _wbi_cache is not None and _wbi_cache[0] > time.time():
         return _wbi_cache[1]
     nav = as_dict(
         as_dict(await fetch.get_json(f"{API}/x/web-interface/nav", referer=REFERER)).get("data")
@@ -81,7 +81,7 @@ async def wbi_key(fetch: Fetcher, now: Callable[[], float] = time.time) -> str:
     key = mixin_key(str(img.get("img_url") or ""), str(img.get("sub_url") or ""))
     if not key:
         raise SourceError("bili_wbi", "keys_unavailable")
-    _wbi_cache = (now() + WBI_TTL_SECONDS, key)
+    _wbi_cache = (time.time() + WBI_TTL_SECONDS, key)
     return key
 
 
@@ -134,7 +134,7 @@ def _lines(body: Any, blocked: tuple[str, ...]) -> list[tuple[float, str]]:
 
 
 def _pack(rows: list[tuple[float, str]], start: int) -> tuple[str, float, int]:
-    """从 ``start`` 起把连续行并到 ≤``limit`` 字；返回（文本, 起始秒, 用掉的行数）。"""
+    """从 ``start`` 起把连续行并到 ≤200 字；返回（文本, 起始秒, 用掉的行数）。"""
 
     text = ""
     used = 0
@@ -177,20 +177,14 @@ def split_subtitle(body: Any, blocked: Iterable[str]) -> tuple[list[SourcePassag
     return out, True
 
 
-async def read(
-    fetch: Fetcher, bvid: str, cid: int, blocked: Iterable[str]
-) -> tuple[list[SourcePassage], bool]:
-    """取字幕并切段；没有字幕轨道返回 ``([], False)``，网络 / 结构问题抛 ``SourceError``。"""
+async def read_body(fetch: Fetcher, bvid: str, cid: int) -> list[Any]:
+    """返回有界字幕文档的原始时间行，供全文节选和指定视频区间共同使用。
 
-    return split_subtitle(await read_body(fetch, bvid, cid), blocked)
+    没有字幕轨道时返回空列表，网络或结构问题抛 ``SourceError``。
+    """
 
-
-async def read_body(
-    fetch: Fetcher, bvid: str, cid: int, *, now: Callable[[], float] = time.time
-) -> list[Any]:
-    """返回有界字幕文档的原始时间行，供全文节选和指定视频区间共同使用。"""
-    key    = await wbi_key(fetch, now)
-    params = sign({"bvid": bvid, "cid": str(cid)}, key, int(now()))
+    key    = await wbi_key(fetch)
+    params = sign({"bvid": bvid, "cid": str(cid)}, key, int(time.time()))
     player = require_ok(
         "bili_player",
         await fetch.get_json(f"{API}/x/player/wbi/v2", params=params, referer=REFERER),

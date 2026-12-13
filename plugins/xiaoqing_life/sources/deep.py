@@ -90,14 +90,6 @@ def up_reply_passages(page: dict[str, Any], blocked: Iterable[str]) -> list[Sour
     return found
 
 
-def desc_passages(item: SourceItem, blocked: Iterable[str]) -> list[SourcePassage]:
-    """简介全文（``watch`` 留下的原始 desc）：合计 ≤800 字、≤4 段。"""
-
-    return segment_text(
-        item.desc_raw, "desc", blocked, max_total=MAX_DESC_CHARS, max_segments=MAX_DESC_SEGMENTS
-    )
-
-
 async def deep_read(
     fetch: Fetcher,
     item: SourceItem,
@@ -112,8 +104,11 @@ async def deep_read(
     除字幕（``nav``、``player/wbi/v2`` 与字幕文件）外不发新请求。
     """
 
-    blocked                    = tuple(blocked)
-    found: list[SourcePassage] = desc_passages(item, blocked)
+    blocked = tuple(blocked)
+    # 简介全文是 ``watch`` 留下的原始 desc。
+    found = segment_text(
+        item.desc_raw, "desc", blocked, max_total=MAX_DESC_CHARS, max_segments=MAX_DESC_SEGMENTS
+    )
     if reply_page:
         found += pinned_passages(reply_page, blocked)
         found += up_reply_passages(reply_page, blocked)
@@ -121,7 +116,8 @@ async def deep_read(
     bvid    = bvid_of(item)
     if subtitles and bvid and item.cid:
         try:
-            lines, partial = await subtitle.read(fetch, bvid, item.cid, blocked)
+            body = await subtitle.read_body(fetch, bvid, item.cid)
+            lines, partial = subtitle.split_subtitle(body, blocked)
             found += lines
         except SourceError as exc:
             log.warning(LogEvent("source.failed", source="bili_subtitle", reason_code=exc.reason))

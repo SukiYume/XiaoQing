@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import random
 from pathlib import Path
 from typing import Any
@@ -28,6 +27,7 @@ from tests.helpers.xiaoqing_life_test_support import (
     make_cfg,
     new_store,
     popular_payload,
+    thread_row,
 )
 from tests.helpers.xiaoqing_life_test_support import life_store as life_store
 
@@ -210,21 +210,16 @@ async def test_exhausted_daily_model_budget_makes_no_call(tmp_path):
 def _thread_store(tmp_path: Path, **thread: Any) -> LifeStore:
     store = new_store(tmp_path)
     store.threads.append(
-        {
-            "id"          : "t1",
-            "title"       : "猫为什么爱纸箱",
-            "why"         : "好奇",
-            "next_query"  : "猫 纸箱",
-            "kind"        : "practice",  # 走 B站搜索
-            "status"      : "open",
-            "steps"       : 0,
-            "empty_streak": 0,
-            "notes"       : [],
-            "takeaway"    : "",
-            "created_at"  : NOW - 86400,
-            "updated_at"  : NOW - 86400,
+        thread_row(
+            id         = "t1",
+            title      = "猫为什么爱纸箱",
+            why        = "好奇",
+            next_query = "猫 纸箱",
+            kind       = "practice",  # 走 B站搜索
+            created_at = NOW - 86400,
+            updated_at = NOW - 86400,
             **thread,
-        }
+        )
     )
     return store
 
@@ -372,29 +367,20 @@ DAY        = lc.DAY
 STORE_TIME = 1_800_000_000.0
 
 
-async def test_state_survives_restart_and_writes_a_backup(store, tmp_path):
+async def test_state_survives_restart(store, tmp_path):
     await store.mutate(lambda s: s.episodes.append({"id": "e1", "at": STORE_TIME}))
     await store.mutate(lambda s: s.terms.update({"k": {"term": "k"}}))
     again = new_store(tmp_path)
     assert again.episodes == [{"id": "e1", "at": STORE_TIME}] and "k" in again.terms
-    assert (tmp_path / "life" / "episodes.json.bak").exists()
 
 
-async def test_corrupt_main_file_recovers_from_backup(store, tmp_path):
-    await store.mutate(lambda s: s.episodes.append({"id": "e1", "at": STORE_TIME}))
-    (tmp_path / "life" / "episodes.json").write_text("{not json", encoding="utf-8")
-    assert new_store(tmp_path).episodes == [{"id": "e1", "at": STORE_TIME}]
-
-
-def test_unreadable_files_are_quarantined_and_start_empty(tmp_path):
+@pytest.mark.parametrize("content", ["garbage", '{"wrong": "type"}'])
+def test_unreadable_file_stops_loading(tmp_path, content):
     folder = tmp_path / "life"
     folder.mkdir()
-    (folder / "terms.json").write_text("garbage", encoding="utf-8")
-    (folder / "episodes.json").write_text(json.dumps({"wrong": "type"}), encoding="utf-8")
-    store = new_store(tmp_path)
-    assert store.terms == {} and store.episodes == []
-    assert (folder / "terms.json.corrupt").exists() and (folder / "episodes.json.corrupt").exists()
-    assert store.state["llm_calls_today"] == 0
+    (folder / "episodes.json").write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        new_store(tmp_path)
 
 
 async def test_concurrent_mutations_serialize_and_readers_see_a_consistent_snapshot(

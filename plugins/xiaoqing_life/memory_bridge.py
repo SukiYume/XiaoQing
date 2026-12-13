@@ -39,11 +39,11 @@ def _source_label(source: str) -> str:
 
 
 def episode_op(episode: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | None:
-    title    = str(episode.get("title") or "").strip()
-    reaction = str(episode.get("reaction") or "").strip()
-    if not episode.get("id") or not (title or reaction):
+    title    = episode["title"].strip()
+    reaction = episode["reaction"].strip()
+    if not (title or reaction):
         return None
-    where = _source_label(str(episode.get("source") or ""))
+    where = _source_label(episode["source"])
     video = episode.get("video") or {}
     verb  = "看了"
     if video:
@@ -59,54 +59,47 @@ def episode_op(episode: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | Non
     return {
         "op"         : "add",
         "kind"       : "episode",
-        "key"        : str(episode["id"]),
+        "key"        : episode["id"],
         "text"       : text[:120],
-        "observed_at": float(episode.get("at") or 0.0),
+        "observed_at": episode["at"],
         "keep_days"  : cfg.episode_keep_days,
         "data"       : {
             "title"  : title[:60],
-            "feeling": str(episode.get("feeling") or ""),
-            "topics" : [str(topic)[:16] for topic in episode.get("topics") or ()][:6],
-            "thread" : str(episode.get("thread_id") or ""),
+            "feeling": episode["feeling"],
+            "topics" : [topic[:16] for topic in episode["topics"]][:6],
+            "thread" : episode["thread_id"],
         },
     }
 
 
-def diary_op(entry: dict[str, Any]) -> dict[str, Any] | None:
-    text = str(entry.get("text") or "").strip()
-    day  = str(entry.get("day") or "")
-    if not text or not day:
-        return None
+def diary_op(entry: dict[str, Any]) -> dict[str, Any]:
     return {
         "op"         : "add",
         "kind"       : "self.diary",
         "key"        : diary_key(entry),
-        "text"       : text[:300],
-        "observed_at": float(entry.get("at") or 0.0),
+        "text"       : entry["text"][:300],
+        "observed_at": entry["at"],
         "keep_days"  : _DIARY_KEEP,
         "data"       : {
-            "day"     : day,
-            "episodes": [str(item) for item in entry.get("episode_ids") or ()][:8],
+            "day"     : entry["day"],
+            "episodes": entry["episode_ids"][:8],
         },
     }
 
 
-def learning_op(row: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | None:
-    text = str(row.get("text") or "").strip()
-    if not row.get("id") or not text:
-        return None
-    topic = str(row.get("topic") or "")
+def learning_op(row: dict[str, Any], cfg: LifeConfig) -> dict[str, Any]:
+    text, topic = row["text"], row["topic"]
     return {
         "op"         : "add",
         "kind"       : "world.learning",
-        "key"        : str(row["id"]),
+        "key"        : row["id"],
         "text"       : (f"关于{topic}：{text}" if topic else text)[:160],
-        "observed_at": float(row.get("created_at") or 0),
+        "observed_at": row["created_at"],
         "keep_days"  : cfg.learning_keep_days,
         "data"       : {
             "topic"   : topic,
-            "verified": row.get("confidence") == VERIFIED,
-            "sources" : int(row.get("sources") or 0),
+            "verified": row["confidence"] == VERIFIED,
+            "sources" : row["sources"],
         },
     }
 
@@ -114,23 +107,12 @@ def learning_op(row: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | None:
 def pending_ops(store: LifeStore, cfg: LifeConfig, cursor: float) -> list[dict[str, Any]]:
     """游标之后的新条目。研究时读到的条目不单独发：她在查的事由日记那一句和查明白后的收获代表。"""
 
-    ops: list[dict[str, Any] | None] = []
-    ops += [
-        episode_op(item, cfg)
-        for item in store.episodes
-        if float(item.get("at") or 0) > cursor and is_experience(item)
+    episodes = (episode_op(e, cfg) for e in store.episodes if e["at"] > cursor and is_experience(e))
+    return [
+        *(op for op in episodes if op is not None),
+        *(diary_op(j) for j in store.journal if j["kind"] == "diary" and j["at"] > cursor),
+        *(learning_op(row, cfg) for row in store.learnings if row["created_at"] > cursor),
     ]
-    ops += [
-        diary_op(item)
-        for item in store.journal
-        if item.get("kind") == "diary" and float(item.get("at") or 0) > cursor
-    ]
-    ops += [
-        learning_op(row, cfg)
-        for row in store.learnings
-        if float(row.get("created_at") or 0) > cursor
-    ]
-    return [op for op in ops if op is not None]
 
 
 async def publish(
@@ -151,7 +133,7 @@ async def publish(
     service = context.capabilities.memory
     if service is None:
         return 0
-    cursor = float(store.state.get(CURSOR_KEY) or 0.0)
+    cursor = store.state.get(CURSOR_KEY, 0.0)
     ops    = pending_ops(store, cfg, cursor)
     for start in range(0, len(ops), _CHUNK):
         try:

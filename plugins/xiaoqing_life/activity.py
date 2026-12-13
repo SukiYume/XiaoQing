@@ -5,22 +5,22 @@
 
 from __future__ import annotations
 
+import logging
 import random
-from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from core.shared.log import LogEvent
+
 from . import digest as digest_mod
 from . import dossier, resonance, stats, watch_requests
 from . import threads as thread_ops
 from . import works as works_mod
-from .config import LifeConfig
+from .config import REASONING_ROUTE, LifeConfig
 from .lifecycle import (
     add_interest_evidence,
-    consolidate,
-    is_known,
     merge_topic,
     prune_episodes,
     refresh_expressions,
@@ -36,8 +36,18 @@ from .safety import normalize_for_match
 from .sources import deep
 from .sources.base import Fetcher, SourceItem
 from .stats import DAY
-from .stores import MAX_RECENT, LifeStore, new_id, queue_for_lookup
+from .stores import (
+    MAX_RECENT,
+    OWN_CALLS,
+    LifeStore,
+    call_limit,
+    new_id,
+    queue_for_lookup,
+    reserve_llm_call,
+)
 from .video import VideoReader
+
+log = logging.getLogger(__name__)
 
 ACTIVITY_KEEP_SEC = DAY
 # 经历里留下的简介：够她过后说清这条内容讲了什么。
@@ -63,9 +73,6 @@ class SessionDeps:
     # 梗图用：下载并校验图片、视觉判定；缺省时不收梗图。
     download: Download | None                                         = None
     vision  : Callable[[list[dict[str, Any]]], Awaitable[str]] | None = None
-    # 调试 / 验证脚本的钩子：拿到取材条目、模型原始 JSON。
-    on_items : Callable[[list[SourceItem]], None] | None                 = None
-    on_digest: Callable[[dict[str, Any], list[SourceItem]], None] | None = None
     # 文字深读读字幕前检查 B站 凭证；``video_read`` 是自动上网点开时看一小段，``watch_reader`` 是朋友
     # 请她看时用的阅读器（给睡前整理留的预算更少）。两者自行取字幕、在缺字幕时转写语音。
     subtitles_ok: Callable[[], bool]                                   = lambda: False
@@ -81,8 +88,6 @@ class SessionOutcome:
     episodes: int = 0
     terms   : int = 0
     details : dict[str, float] = field(default_factory=dict)
-    # 这次实际用到的来源（热榜源名），用来更新来源偏好。
-    source: str = ""
 
 
 def searched_topic(decision: Decision, items: Sequence[SourceItem]) -> str:
@@ -90,7 +95,7 @@ def searched_topic(decision: Decision, items: Sequence[SourceItem]) -> str:
 
     if all(item.source in HOT_SOURCE_WEIGHTS for item in items):
         return ""
-    return str(decision.params.get("chat_topic") or "")
+    return decision.params.get("chat_topic") or ""
 
 
 def episode_rows(
@@ -144,11 +149,6 @@ def episode_rows(
                 "depth": deep.depth_of(item),
                 "subtitle_partial": item.subtitle_partial,
                 "video": item.video,
-                "aspects": (
-                    {"like": seen.liked_part, "dislike": seen.disliked_part}
-                    if seen.feeling == "mixed"
-                    else {}
-                ),
                 "auto": seen.ref == "",
             }
         )
@@ -198,21 +198,18 @@ def learn(
             now,
         )
     for row in episodes:
-        if row.get("auto") or row.get("chat_topic"):
+        if row["auto"] or row["chat_topic"]:
             # 只有自主选择的经历可以提供兴趣证据。
             continue
-        delta   = FEELING_DELTA.get(row["feeling"], 0.0)
-        aspects = row.get("aspects") or {}
+        delta = FEELING_DELTA.get(row["feeling"], 0.0)
         for topic in row["topics"]:
             add_interest_evidence(
                 store.interests,
                 topic,
-                episode_id     = row["id"],
-                item_id        = row["item_id"],
-                delta          = delta,
-                now            = now,
-                aspect_like    = str(aspects.get("like", "")),
-                aspect_dislike = str(aspects.get("dislike", "")),
+                episode_id = row["id"],
+                item_id    = row["item_id"],
+                delta      = delta,
+                now        = now,
             )
 
 
@@ -231,19 +228,12 @@ def count_experiences(store: LifeStore, rows: list[dict[str, Any]], day: str) ->
     stats.bump(store.state, day, {"experience": len(rows), "experience.core": core})
 
 
-def feeling_counts(rows: list[dict[str, Any]]) -> tuple[float, int]:
-    """浏览和研究共用的好恶统计；又爱又嫌计半个喜欢。"""
-
-    counts = Counter(row["feeling"] for row in rows)
-    return counts["like"] + 0.5 * counts["mixed"], counts["dislike"]
-
-
 def remember_activity(state: dict[str, Any], decision: Decision, start: float, end: float) -> None:
     """``start``/``end`` 是名义浏览时段；间隔、滚动时长和“正在做什么”都按它算。"""
 
     state["activity_log"].append({"start": start, "end": end})
     state["activity_log"][:] = [
-        s for s in state["activity_log"] if float(s["end"]) >= end - ACTIVITY_KEEP_SEC
+        s for s in state["activity_log"] if s["end"] >= end - ACTIVITY_KEEP_SEC
     ]
     state["recent"].append(
         {
@@ -262,8 +252,6 @@ def housekeeping(store: LifeStore, cfg: LifeConfig, now: float) -> None:
     refresh_expressions(store.expressions, now, cfg)
     refresh_interests(store.interests, now)
     seed_interests(store.interests, cfg.seed_interests, now)
-    consolidate(store.interests, store.snapshots, now)
-    del store.snapshots[:-100]
     dossier.sync(store, cfg, now)  # 先于下面的清理：档案存自己的快照副本
     works_mod.housekeep(store.works, now)
     thread_ops.prune_threads(store.threads, now)
@@ -273,11 +261,31 @@ def housekeeping(store: LifeStore, cfg: LifeConfig, now: float) -> None:
     watch_requests.prune(store.state, now)
 
 
-def known_keys(terms: dict[str, dict[str, Any]]) -> set[str]:
-    return {k for k, e in terms.items() if is_known(e)}
-
-
 Span = tuple[float, float]
+
+
+async def ask_model(
+    store: LifeStore,
+    cfg: LifeConfig,
+    deps: SessionDeps,
+    day: str,
+    messages: list[dict[str, str]],
+    *,
+    counter: str = OWN_CALLS,
+) -> tuple[dict[str, Any] | None, str]:
+    """先占 ``counter`` 这份预算再调用 reasoning；返回 (模型给的 JSON, 失败原因)，失败不退还预算。"""
+
+    if not deps.reasoning_ok:
+        return None, "model_not_configured"
+    if not await reserve_llm_call(store, day, call_limit(cfg, counter), counter):
+        return None, "llm_exhausted"
+    try:
+        text = await deps.complete(REASONING_ROUTE, messages)
+    except Exception as exc:
+        log.warning(LogEvent("session.model_failed", error=exc))
+        return None, "model_failed"
+    raw = digest_mod.extract_json(text or "")
+    return (raw, "") if raw is not None else (None, "digest_unparseable")
 
 
 async def record_failure(
@@ -299,7 +307,7 @@ async def record_failure(
             s.state["last_failure_at"] = end
         s.state["last_session_end"] = end
         s.state["current"]          = {}
-        s.state["last_decision"]    = {**s.state.get("last_decision", {}), "outcome": reason}
+        s.state["last_decision"]    = {**s.state["last_decision"], "outcome": reason}
         remember_activity(s.state, decision, start, end)
 
     await store.mutate(apply)

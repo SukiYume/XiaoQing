@@ -89,7 +89,7 @@ def seen_text(info: dict[str, Any]) -> str:
 
     windows = info["windows"]
     total   = sum(w["end"] - w["start"] for w in windows)
-    whole   = float(info["duration"])
+    whole   = info["duration"]
     if total >= whole - 1:
         span = "从头看到了尾" if info["complete"] else "从头看到了尾，有的地方没看全"
     elif len(windows) == 1 and windows[0]["start"] < 1:
@@ -109,7 +109,7 @@ def merge_spans(rows: list[dict[str, Any]]) -> list[list[float]]:
     """把相邻的（start, end）合并成连续区间。"""
 
     merged: list[list[float]] = []
-    for row in sorted(rows, key=lambda r: float(r["start"])):
+    for row in sorted(rows, key=lambda r: r["start"]):
         if merged and row["start"] <= merged[-1][1] + 0.1:
             merged[-1][1] = max(merged[-1][1], row["end"])
         else:

@@ -20,7 +20,6 @@ from .stores import new_id
 DONE_KEEP_SECONDS = 30 * DAY
 MAX_NOTES         = 16  # 默认一次研究 3 轮、每轮最多 3 条要点；只留最近这些
 MAX_CORRECTIONS   = 4
-MAX_EVENTS        = 10
 MAX_PARKED        = 2
 PARK_LIMIT_DAYS   = 30
 MAX_PARK_COUNT    = 2
@@ -38,33 +37,16 @@ QUESTION_KINDS = ("fact", "practice", "view")
 STALL_WHY      = "连着两次都没查到新东西"
 
 
-def on_thread_event(thread: dict[str, Any], kind: str, *, now: float) -> None:
-    """小课题的重要变化（开 / 搁置 / 放弃 / 更正 / done）都从这一个函数出去：留一份有界的事件记录。
-
-    主题档案不靠它推送，而是由 ``dossier.sync`` 从小课题当前状态幂等地同步。
-    """
-
-    events: list[dict[str, Any]] = thread.setdefault("events", [])
-    events.append({"kind": kind, "at": now})
-    del events[:-MAX_EVENTS]
-
-
 def active_threads(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [t for t in threads if t.get("status") in ACTIVE]
+    return [t for t in threads if t["status"] in ACTIVE]
 
 
 def parked_threads(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [t for t in threads if t.get("status") == "parked"]
+    return [t for t in threads if t["status"] == "parked"]
 
 
 def get_thread(threads: list[dict[str, Any]], thread_id: str) -> dict[str, Any] | None:
-    return next((t for t in threads if t.get("id") == thread_id), None)
-
-
-def find_similar(threads: list[dict[str, Any]], title: str) -> dict[str, Any] | None:
-    return next(
-        (t for t in active_threads(threads) if similar(str(t.get("title", "")), title)), None
-    )
+    return next((t for t in threads if t["id"] == thread_id), None)
 
 
 def pick_topic(interests: dict[str, dict[str, Any]], topic: str, title: str, query: str) -> str:
@@ -98,10 +80,11 @@ def open_thread(
     ``cues`` 是朋友聊到哪些词时她会想起这个问题（已清洗），只用于聊天侧取用时对话题。
     """
 
-    title = title.strip()[:TITLE_CHARS]
-    if not title or len(active_threads(threads)) >= cfg.max_open_threads:
+    title  = title.strip()[:TITLE_CHARS]
+    active = active_threads(threads)
+    if not title or len(active) >= cfg.max_open_threads:
         return None
-    if find_similar(threads, title) is not None:
+    if any(similar(t["title"], title) for t in active):
         return None
     thread = {
         "id"           : new_id("t"),
@@ -121,17 +104,14 @@ def open_thread(
         "created_at"   : now,
         "updated_at"   : now,
         "open_question": "",
-        "next_action"  : {},
         "actions"      : [],
         "corrections"  : [],
         "park_reason"  : "",
-        "resume_hint"  : "",
         "parked_until" : 0.0,
         "park_count"   : 0,
         "drop_reason"  : "",
     }
     threads.append(thread)
-    on_thread_event(thread, "opened", now=now)
     return thread
 
 
@@ -141,7 +121,7 @@ def open_thread(
 def live_notes(thread: dict[str, Any]) -> list[dict[str, Any]]:
     """没被后来的发现取代的笔记。"""
 
-    return [n for n in thread.get("notes", []) if not n.get("superseded_by")]
+    return [n for n in thread["notes"] if not n.get("superseded_by")]
 
 
 def add_finding(
@@ -149,9 +129,9 @@ def add_finding(
 ) -> None:
     """研究要点 → 笔记 ``{id, episode_id, note, quote, at, kind}``；有效 ``revises`` 同时记一条更正。"""
 
-    thread["note_seq"] = int(thread.get("note_seq", 0)) + 1
+    thread["note_seq"] += 1
     note_id = f"n{thread['note_seq']}"
-    old = next((n for n in live_notes(thread) if n.get("id") == revises), None) if revises else None
+    old     = next((n for n in live_notes(thread) if n["id"] == revises), None) if revises else None
     thread["notes"].append(
         {
             "id"        : note_id,
@@ -164,9 +144,7 @@ def add_finding(
     )
     if old is not None:
         old["superseded_by"] = note_id
-        add_correction(
-            thread, before=str(old.get("note", "")), after=text, episode_id=episode_id, now=now
-        )
+        add_correction(thread, before=old["note"], after=text, episode_id=episode_id, now=now)
     del thread["notes"][:-MAX_NOTES]
 
 
@@ -186,7 +164,6 @@ def add_correction(
         }
     )
     del corrections[:-MAX_CORRECTIONS]
-    on_thread_event(thread, "correction", now=now)
 
 
 def record_step(thread: dict[str, Any], cfg: LifeConfig, *, new_content: bool, now: float) -> bool:
@@ -194,10 +171,10 @@ def record_step(thread: dict[str, Any], cfg: LifeConfig, *, new_content: bool, n
 
     thread["updated_at"] = now
     if not new_content:
-        thread["empty_streak"] = int(thread.get("empty_streak", 0)) + 1
+        thread["empty_streak"] += 1
         return bool(thread["empty_streak"] >= 2)
     thread["empty_streak"] = 0
-    thread["steps"]        = int(thread.get("steps", 0)) + 1
+    thread["steps"] += 1
     if thread["steps"] >= cfg.thread_max_steps:
         thread["status"] = "reviewing"
     return False
@@ -211,13 +188,12 @@ def mark_answered(thread: dict[str, Any], now: float) -> None:
 def finish(thread: dict[str, Any], takeaway: str, episode_ids: list[str], now: float) -> bool:
     """收获必须引用至少一个她自己的经历 ID，否则不能 done。"""
 
-    known = {n.get("episode_id") for n in thread.get("notes", [])}
+    known = {n["episode_id"] for n in thread["notes"]}
     if not takeaway.strip() or not any(e in known for e in episode_ids):
         return False
     thread["takeaway"]   = takeaway.strip()[:80]
     thread["status"]     = "done"
     thread["updated_at"] = now
-    on_thread_event(thread, "done", now=now)
     return True
 
 
@@ -225,7 +201,6 @@ def drop(thread: dict[str, Any], now: float, reason: str = "") -> None:
     thread["status"]      = "dropped"
     thread["updated_at"]  = now
     thread["drop_reason"] = reason.strip()[:30]
-    on_thread_event(thread, "dropped", now=now)
 
 
 # ───────────────────────────── 搁置 ─────────────────────────────
@@ -237,52 +212,41 @@ def park(
     cfg: LifeConfig,
     *,
     reason: str,
-    hint: str,
     now: float,
 ) -> None:
     """研究卡住：已搁置过 2 次就放弃（``drop_reason`` = 搁置原因）；否则搁置 ``park_days`` 天。"""
 
     why = reason.strip()[:30] or DEFAULT_PARK_WHY
-    if int(thread.get("park_count", 0)) >= MAX_PARK_COUNT:
+    if thread["park_count"] >= MAX_PARK_COUNT:
         drop(thread, now, why)
         return
     thread["status"]       = "parked"
     thread["empty_streak"] = 0
     thread["park_reason"]  = why
-    thread["resume_hint"]  = hint.strip()[:30]
     thread["parked_until"] = now + cfg.park_days * DAY
     thread["parked_at"]    = now
-    thread["park_count"]   = int(thread.get("park_count", 0)) + 1
-    thread["updated_at"]   = now
-    on_thread_event(thread, "parked", now=now)
-    enforce_parked_cap(threads, now)
+    thread["park_count"] += 1
+    thread["updated_at"] = now
+    # 搁置的最多同时 2 个，多出的最旧的放弃
+    parked = sorted(parked_threads(threads), key=lambda t: t.get("parked_at", 0.0))
+    for old in parked[:-MAX_PARKED]:
+        drop(old, now, "放不下了")
 
 
 def resume(thread: dict[str, Any], now: float) -> None:
     """搁置的小课题被选中续做：回到 open。"""
 
-    if thread.get("status") == "parked":
+    if thread["status"] == "parked":
         thread["status"]       = "open"
         thread["parked_until"] = 0.0
         thread["updated_at"]   = now
-
-
-def enforce_parked_cap(threads: list[dict[str, Any]], now: float) -> None:
-    """搁置的最多同时 2 个，多出的最旧的放弃。"""
-
-    parked = sorted(parked_threads(threads), key=lambda t: float(t.get("parked_at", 0.0)))
-    for thread in parked[: max(0, len(parked) - MAX_PARKED)]:
-        drop(thread, now, "放不下了")
 
 
 def expire_parked(threads: list[dict[str, Any]], now: float) -> None:
     """搁置超过 30 天没再拿起：放弃（“放太久了”）。"""
 
     for thread in parked_threads(threads):
-        if (
-            now - float(thread.get("parked_at", thread.get("updated_at", now)))
-            > PARK_LIMIT_DAYS * DAY
-        ):
+        if now - thread.get("parked_at", thread["updated_at"]) > PARK_LIMIT_DAYS * DAY:
             drop(thread, now, "放太久了")
 
 
@@ -293,8 +257,7 @@ def prune_threads(threads: list[dict[str, Any]], now: float) -> None:
     threads[:] = [
         t
         for t in threads
-        if t.get("status") in (*ACTIVE, "parked")
-        or now - float(t.get("updated_at", 0.0)) <= DONE_KEEP_SECONDS
+        if t["status"] in (*ACTIVE, "parked") or now - t["updated_at"] <= DONE_KEEP_SECONDS
     ]
 
 
@@ -302,9 +265,5 @@ def protected_episode_ids(threads: list[dict[str, Any]]) -> set[str]:
     """进行中和搁置中的小课题引用的经历不过期。"""
 
     return {
-        str(n.get("episode_id"))
-        for t in threads
-        if t.get("status") in (*ACTIVE, "parked")
-        for n in t.get("notes", [])
-        if n.get("episode_id")
+        n["episode_id"] for t in threads if t["status"] in (*ACTIVE, "parked") for n in t["notes"]
     }

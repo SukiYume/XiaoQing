@@ -31,26 +31,21 @@ MIN_OVERLAP             = 2
 ORIGIN_CHARS            = 60
 
 
-def _bare(text: Any) -> str:
+def _bare(text: str) -> str:
     """接进“之前以为……，后来发现……”时去掉句末标点，免得出现“。，”。"""
 
-    return str(text or "").rstrip("。！？!?；;，,、 ")
+    return text.rstrip("。！？!?；;，,、 ")
 
 
 _WORK_STATE = {"drafting": "在整理", "done": "整理完了", "shelved": "先放着了"}
 
 
-def _find_key(dossiers: Mapping[str, dict[str, Any]], topic: str) -> str | None:
-    if topic in dossiers:
-        return topic
-    return next((k for k in dossiers if topics_match(k, topic)), None)
-
-
 def _ensure(
     dossiers: dict[str, dict[str, Any]], topic: str, started: float, origin: str
 ) -> dict[str, Any]:
-    key   = _find_key(dossiers, topic) or topic[:TOPIC_CHARS]
-    entry = dossiers.get(key)
+    similar = next((k for k in dossiers if topics_match(k, topic)), None)
+    key     = topic if topic in dossiers else similar or topic[:TOPIC_CHARS]
+    entry   = dossiers.get(key)
     if entry is None:
         entry = {
             "topic"      : key,
@@ -63,8 +58,8 @@ def _ensure(
             "last_active": started,
         }
         dossiers[key] = entry
-    entry["started_at"] = min(float(entry["started_at"]), started)
-    if not entry.get("origin") and origin:
+    entry["started_at"] = min(entry["started_at"], started)
+    if not entry["origin"] and origin:
         entry["origin"] = origin[:ORIGIN_CHARS]
     return entry
 
@@ -80,58 +75,56 @@ def _replace_or_append(rows: list[dict[str, Any]], id_key: str, row: dict[str, A
 
 
 def _touch(entry: dict[str, Any], at: float) -> None:
-    entry["last_active"] = max(float(entry.get("last_active", 0.0)), at)
+    entry["last_active"] = max(entry["last_active"], at)
 
 
 def _sync_thread(dossiers: dict[str, dict[str, Any]], thread: Mapping[str, Any]) -> None:
-    topic = str(thread.get("topic") or "").strip()
+    topic = thread["topic"]
     if not topic:
         return
-    created = float(thread.get("created_at", 0.0))
-    entry = _ensure(dossiers, topic, created, str(thread.get("why") or thread.get("title", "")))
-    status = str(thread.get("status", "open"))
-    reason = {"parked": thread.get("park_reason"), "dropped": thread.get("drop_reason")}.get(status)
-    row = {
-        "thread_id" : thread.get("id", ""),
-        "title"     : str(thread.get("title", ""))[:20],
+    created = thread["created_at"]
+    entry   = _ensure(dossiers, topic, created, thread["why"] or thread["title"])
+    status  = thread["status"]
+    reason  = {"parked": thread["park_reason"], "dropped": thread["drop_reason"]}.get(status, "")
+    row     = {
+        "thread_id" : thread["id"],
+        "title"     : thread["title"][:20],
         "status"    : status,
-        "takeaway"  : str(thread.get("takeaway") or "")[:80],
-        "confidence": str(thread.get("confidence") or ""),
-        "reason"    : str(reason or "")[:30],
-        "at"        : float(thread.get("updated_at", created)),
+        "takeaway"  : thread["takeaway"][:80],
+        "confidence": thread.get("confidence", ""),
+        "reason"    : reason[:30],
+        "at"        : thread["updated_at"],
     }
     questions: list[dict[str, Any]] = entry["questions"]
     _replace_or_append(questions, "thread_id", row)
-    questions.sort(key=lambda q: float(q.get("at", 0.0)))
+    questions.sort(key=lambda q: q["at"])
     del questions[:-MAX_QUESTIONS]
     corrections: list[dict[str, Any]] = entry["corrections"]
-    for fix in thread.get("corrections", []):
-        pair = (str(fix.get("before", "")), str(fix.get("after", "")))
+    for fix in thread["corrections"]:
+        pair = (fix["before"], fix["after"])
         if not any((c["before"], c["after"]) == pair for c in corrections):
-            corrections.append(
-                {"before": pair[0], "after": pair[1], "at": float(fix.get("at", 0.0))}
-            )
-    corrections.sort(key=lambda c: float(c.get("at", 0.0)))
+            corrections.append({"before": pair[0], "after": pair[1], "at": fix["at"]})
+    corrections.sort(key=lambda c: c["at"])
     del corrections[:-MAX_DOSSIER_CORRECTIONS]
     _touch(entry, row["at"])
 
 
 def _sync_work(dossiers: dict[str, dict[str, Any]], work: Mapping[str, Any]) -> None:
-    topic = str(work.get("topic") or "").strip()
+    topic = work["topic"]
     if not topic:
         return
-    created = float(work.get("created_at", 0.0))
-    entry   = _ensure(dossiers, topic, created, str(work.get("why") or work.get("title", "")))
+    created = work["created_at"]
+    entry   = _ensure(dossiers, topic, created, work["why"] or work["title"])
     row     = {
-        "work_id": work.get("id", ""),
-        "title"  : str(work.get("title", ""))[:20],
-        "form"   : work.get("form", ""),
-        "status" : work.get("status", "drafting"),
+        "work_id": work["id"],
+        "title"  : work["title"][:20],
+        "form"   : work["form"],
+        "status" : work["status"],
     }
     works: list[dict[str, Any]] = entry["works"]
     _replace_or_append(works, "work_id", row)
     del works[:-MAX_WORKS]
-    _touch(entry, float(work.get("updated_at", created)))
+    _touch(entry, work["updated_at"])
 
 
 def _sync_highlights(entry: dict[str, Any], episodes: list[dict[str, Any]]) -> None:
@@ -141,20 +134,20 @@ def _sync_highlights(entry: dict[str, Any], episodes: list[dict[str, Any]]) -> N
     for e in episodes:
         if liked_episode(e) and episode_related(e, entry["topic"]):
             rows.setdefault(
-                str(e["id"]),
+                e["id"],
                 {
-                    "episode_id": str(e["id"]),
-                    "title"     : str(e.get("title", ""))[:40],
-                    "reaction"  : str(e.get("reaction", ""))[:40],
-                    "at"        : float(e.get("at", 0.0)),
+                    "episode_id": e["id"],
+                    "title"     : e["title"][:40],
+                    "reaction"  : e["reaction"][:40],
+                    "at"        : e["at"],
                 },
             )
-    ordered = sorted(rows.values(), key=lambda h: float(h["at"]))
+    ordered = sorted(rows.values(), key=lambda h: h["at"])
     if len(ordered) > MAX_HIGHLIGHTS:
         ordered = [*ordered[:FIRST_KEPT], *ordered[-LAST_KEPT:]]
     entry["highlights"] = ordered
     if ordered:
-        _touch(entry, float(ordered[-1]["at"]))
+        _touch(entry, ordered[-1]["at"])
 
 
 def sync(store: LifeStore, cfg: LifeConfig, now: float) -> None:
@@ -168,13 +161,11 @@ def sync(store: LifeStore, cfg: LifeConfig, now: float) -> None:
     for entry in dossiers.values():
         _sync_highlights(entry, store.episodes)
     for key in [
-        k
-        for k, e in dossiers.items()
-        if now - float(e["last_active"]) > cfg.dossier_keep_days * DAY
+        k for k, e in dossiers.items() if now - e["last_active"] > cfg.dossier_keep_days * DAY
     ]:
         del dossiers[key]
     if len(dossiers) > MAX_DOSSIERS:
-        oldest = sorted(dossiers, key=lambda k: float(dossiers[k]["last_active"]))
+        oldest = sorted(dossiers, key=lambda k: dossiers[k]["last_active"])
         for key in oldest[: len(dossiers) - MAX_DOSSIERS]:
             del dossiers[key]
 
@@ -183,89 +174,72 @@ def sync(store: LifeStore, cfg: LifeConfig, now: float) -> None:
 
 
 def _question_text(q: Mapping[str, Any]) -> str:
-    status = q.get("status")
-    if status == "done" and q.get("confidence") == HYPOTHESIS:
-        return f"查到一个说法：{q.get('takeaway', '')}，{UNVERIFIED_NOTE.strip('（）')}"
-    if status == "done" and q.get("confidence") == VIEWS:
-        return f"看了网上大家怎么说：{q.get('takeaway', '')}，{VIEWS_NOTE.strip('（）')}"
+    status = q["status"]
+    if status == "done" and q["confidence"] == HYPOTHESIS:
+        return f"查到一个说法：{q['takeaway']}，{UNVERIFIED_NOTE.strip('（）')}"
+    if status == "done" and q["confidence"] == VIEWS:
+        return f"看了网上大家怎么说：{q['takeaway']}，{VIEWS_NOTE.strip('（）')}"
     if status == "done":
-        return f"查明白了：{q.get('takeaway', '')}"
+        return f"查明白了：{q['takeaway']}"
     if status == "parked":
-        return f"查到一半{q.get('reason') or '资料不太够'}，先放着了"
+        return f"查到一半{q['reason'] or '资料不太够'}，先放着了"
     if status == "dropped":
-        return f"不查了：{q.get('reason', '')}" if q.get("reason") else "后来不查了"
+        return f"不查了：{q['reason']}" if q["reason"] else "后来不查了"
     if status == "reviewing":
         return "查得差不多了"
     return "还在查"
 
 
-def recall_lines(entry: Mapping[str, Any], moment: datetime, detail_days: int) -> list[str]:
-    """≤5 行：开头 + 查过（≤3，最近的在前）+ 改过想法（≤1）+ 整理的东西（≤1）+ 印象深的（≤1，超过细节期）。"""
+def command_text(entry: Mapping[str, Any], moment: datetime) -> str:
+    """``/life dossier <话题>``，≤5 行：开头 + 查过（≤3，最近的在前）+ 改过想法（≤1）+ 整理的东西（≤1）+
+    印象深的（≤1）。"""
 
-    started   = datetime.fromtimestamp(float(entry["started_at"]), moment.tzinfo)
-    origin    = f"，起因：{entry['origin']}" if entry.get("origin") else ""
-    lines     = [f"关于{entry['topic']}（{started.month}月{started.day}日开始留意的{origin}）："]
-    questions = sorted(
-        entry.get("questions", []), key=lambda q: float(q.get("at", 0.0)), reverse=True
-    )
+    started = datetime.fromtimestamp(entry["started_at"], moment.tzinfo)
+    origin  = f"，起因：{entry['origin']}" if entry["origin"] else ""
+    lines   = [f"关于{entry['topic']}（{started.month}月{started.day}日开始留意的{origin}）："]
+    questions = sorted(entry["questions"], key=lambda q: q["at"], reverse=True)
     for q in questions[:RECALL_QUESTIONS]:
         lines.append(f"- 查过：{q['title']}（{_question_text(q)}）")
-    fixes = sorted(
-        entry.get("corrections", []), key=lambda c: float(c.get("at", 0.0)), reverse=True
-    )
+    fixes = sorted(entry["corrections"], key=lambda c: c["at"], reverse=True)
     if fixes:
         lines.append(
             f"- 后来改过想法：之前以为{_bare(fixes[0]['before'])}，后来发现{_bare(fixes[0]['after'])}"
         )
-    if entry.get("works"):
+    if entry["works"]:
         work = entry["works"][-1]
         lines.append(
-            f"- 整理的东西：《{work['title']}》（{_WORK_STATE.get(work.get('status'), '在整理')}）"
+            f"- 整理的东西：《{work['title']}》（{_WORK_STATE.get(work['status'], '在整理')}）"
         )
-    cutoff = moment.timestamp() - detail_days * DAY
-    old    = [h for h in entry.get("highlights", []) if float(h["at"]) < cutoff]
-    if old:
-        pick = old[-1]
+    if entry["highlights"]:
+        pick = entry["highlights"][-1]
         lines.append(f"- 印象深的：「{pick['title']}」，当时觉得{pick['reaction']}")
-    return lines
+    return "\n".join(lines)
 
 
 def _score(entry: Mapping[str, Any], context: str) -> int:
-    titles = " ".join(str(q.get("title", "")) for q in entry.get("questions", []))
+    titles = " ".join(q["title"] for q in entry["questions"])
     score  = overlap(context, f"{entry['topic']} {titles}")
-    topic  = normalize_for_match(str(entry["topic"]))
+    topic  = normalize_for_match(entry["topic"])
     if len(topic) >= 2 and topic in normalize_for_match(context):
         score += MIN_OVERLAP
     return score
 
 
-def find_recall(
-    dossiers: Mapping[str, dict[str, Any]], context: str, *, fallback: bool
-) -> dict[str, Any] | None:
-    """重合最高的档案；没有重合但明显是在追问时（``fallback``）取最近活跃的。"""
+def find_recall(dossiers: Mapping[str, dict[str, Any]], context: str) -> dict[str, Any] | None:
+    """重合最高的档案。"""
 
     scored = [(_score(e, context), e) for e in dossiers.values()]
     scored = [p for p in scored if p[0] >= MIN_OVERLAP]
-    if scored:
-        return max(scored, key=lambda p: (p[0], float(p[1]["last_active"])))[1]
-    if fallback and dossiers:
-        return max(dossiers.values(), key=lambda e: float(e["last_active"]))
-    return None
-
-
-def command_text(entry: Mapping[str, Any], moment: datetime) -> str:
-    """``/life dossier <话题>``：同样的格式，不受细节期限制。"""
-
-    return "\n".join(recall_lines(entry, moment, 0))
+    return max(scored, key=lambda p: (p[0], p[1]["last_active"]))[1] if scored else None
 
 
 def list_text(dossiers: Mapping[str, dict[str, Any]], moment: datetime) -> str:
     if not dossiers:
         return "还没有主题档案。"
-    rows = sorted(dossiers.values(), key=lambda e: float(e["last_active"]), reverse=True)
+    rows = sorted(dossiers.values(), key=lambda e: e["last_active"], reverse=True)
     now = moment.timestamp()
     return "\n".join(
         f"{e['topic']}：问题 {len(e['questions'])} 个，作品 {len(e['works'])} 个，"
-        f"最近 {int((now - float(e['last_active'])) // DAY)} 天前动过"
+        f"最近 {int((now - e['last_active']) // DAY)} 天前动过"
         for e in rows
     )

@@ -106,14 +106,8 @@ def upcoming_plans(context: Any, moment: datetime) -> list[str]:
 
 
 def availability(context: Any, cfg: LifeConfig, moment: datetime) -> Presence:
-    """此刻是空闲、在忙还是睡着，以及离睡觉还有多久。任何异常都按读不到作息处理。"""
+    """此刻是空闲、在忙还是睡着，以及离睡觉还有多久；读不到作息时只看 ``quiet_hours``。"""
 
-    card = persona_card(context)
-    if card is not None:
-        try:
-            presence = _routine_presence(card, moment)
-            if presence is not None:
-                return presence
-        except Exception as exc:
-            log.debug(LogEvent("routine.unreadable", error=exc))
-    return _quiet_presence(cfg, moment)
+    card     = persona_card(context)
+    presence = _routine_presence(card, moment) if card is not None else None
+    return presence or _quiet_presence(cfg, moment)

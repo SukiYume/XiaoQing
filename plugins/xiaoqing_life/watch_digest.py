@@ -33,8 +33,6 @@ _SYSTEM = """{persona}
   "summary": "按你看到的部分说这个视频讲了什么，没看到的不补，120字内",
   "reaction": "看完的感受，像随手发给朋友的一句话，40字内",
   "feeling": "like|meh|dislike|mixed",
-  "liked_part": "mixed 时喜欢的地方，12字内",
-  "disliked_part": "mixed 时不喜欢的地方，12字内",
   "quote": "以后跟朋友说起这个视频时你会讲的那一句原文，逐字照抄",
   "refs": ["a1.3"],
   "topics": ["最多3个短话题"],

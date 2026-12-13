@@ -18,9 +18,8 @@ from aiohttp import ClientSession
 
 from core.sdk.ai import AIRequestError
 from core.sdk.message import PluginRequest
-from core.shared.atomic_store import AtomicJsonStore
 from core.shared.process_tree import run_process
-from plugins.xiaoqing_life import digest, main, video, video_commands
+from plugins.xiaoqing_life import digest, main, stores, video, video_commands
 from plugins.xiaoqing_life.sources import media_http, subtitle
 from plugins.xiaoqing_life.sources import video as media
 from plugins.xiaoqing_life.sources.base import SourceError
@@ -379,13 +378,10 @@ async def test_all_cancel_and_restart_preserve_checkpoint(tmp_path, monkeypatch,
 
 
 def job_keys(ctx):
-    """``state.json`` 和 ``state.json.bak`` 各自记着的 /life watch 任务键。"""
+    """``state.json`` 里记着的 /life watch 任务键。"""
 
-    files = [ctx.data_dir / "state.json", ctx.data_dir / "state.json.bak"]
-    return [
-        [row["key"] for row in json.loads(path.read_bytes()).get("video_jobs", [])]
-        for path in files
-    ]
+    state = json.loads((ctx.data_dir / "state.json").read_bytes())
+    return [row["key"] for row in state.get("video_jobs", [])]
 
 
 async def save_jobs(ctx, *keys):
@@ -393,28 +389,22 @@ async def save_jobs(ctx, *keys):
     await main.get_runtime(ctx).store.mutate(lambda s: s.state.update(video_jobs=rows))
 
 
-@pytest.mark.parametrize("failing", ["state.json", "state.json.bak"])
 @pytest.mark.parametrize("restart", [False, True])
-async def test_forget_retry_clears_both_copies_after_a_failed_write(
-    tmp_path, monkeypatch, failing, restart
-):
-    """哪一份没写成都抛出；重试（中间重启过也一样）时主备都重写。"""
+async def test_forget_retry_rewrites_state_after_a_failed_write(tmp_path, monkeypatch, restart):
+    """没写成就抛出；重试（中间重启过也一样）时重写。"""
 
     ctx = make_context(tmp_path)
     await save_jobs(
         ctx, f"{private_scope(42)}/{private_scope(42)}", f"{private_scope(43)}/{private_scope(43)}"
     )
-    failed = fail_next_write(monkeypatch, failing)
+    failed = fail_next_write(monkeypatch, "state.json")
     with pytest.raises(OSError):
         await main.forget(private_scope(42), ctx)
-    assert [path.name for path in failed] == [failing]
+    assert [path.name for path in failed] == ["state.json"]
     if restart:
         ctx.state.clear()
     await main.forget(private_scope(42), ctx)
-    assert job_keys(ctx) == [
-        [f"{private_scope(43)}/{private_scope(43)}"],
-        [f"{private_scope(43)}/{private_scope(43)}"],
-    ]
+    assert job_keys(ctx) == [f"{private_scope(43)}/{private_scope(43)}"]
 
 
 @pytest.mark.parametrize("stage", ["read", "send"])
@@ -443,15 +433,12 @@ async def test_forget_stops_the_scopes_running_job_for_good(
     task    = runtime.task
 
     await main.forget(group_scope(42), ctx)
-    assert not task.done() and job_keys(ctx) == [
-        ["u-2-qq-gqza/u-2-qq-gqza"],
-        ["u-2-qq-gqza/u-2-qq-gqza"],
-    ]
+    assert not task.done() and job_keys(ctx) == ["u-2-qq-gqza/u-2-qq-gqza"]
 
     await main.forget(private_scope(42), ctx)
     assert task.cancelled() and not runtime.running
     assert ctx.send_action.await_count == (1 if stage == "send" else 0)
-    assert job_keys(ctx) == [[], []]
+    assert job_keys(ctx) == []
     status = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert "还没有你发起" in status.command_outcome.result_text
 
@@ -462,18 +449,18 @@ async def test_forget_waits_for_a_write_already_in_progress(tmp_path, monkeypatc
     ctx = make_context(tmp_path)
     writing, release = threading.Event(), threading.Event()
     landed = threading.Event()
-    real   = AtomicJsonStore.write_with_backup
+    real   = stores.write_json
 
-    def slow(self, value):
-        first = self.path.name == "state.json" and value.get("video_jobs") and not writing.is_set()
+    def slow(path, value):
+        first = path.name == "state.json" and value.get("video_jobs") and not writing.is_set()
         if not first:
-            return real(self, value)
+            return real(path, value)
         writing.set()
         release.wait(5)
-        real(self, value)
+        real(path, value)
         landed.set()
 
-    monkeypatch.setattr(AtomicJsonStore, "write_with_backup", slow)
+    monkeypatch.setattr(stores, "write_json", slow)
     await main.handle(PluginRequest(command="life", args=f"watch {BV}", event={"user_id": 42}), ctx)
     assert await asyncio.to_thread(writing.wait, 5)
     forgetting = asyncio.create_task(main.forget(private_scope(42), ctx))
@@ -481,7 +468,7 @@ async def test_forget_waits_for_a_write_already_in_progress(tmp_path, monkeypatc
     release.set()
     await forgetting
     assert await asyncio.to_thread(landed.wait, 5)
-    assert job_keys(ctx) == [[], []]
+    assert job_keys(ctx) == []
 
 
 async def test_command_retains_result_when_persistence_fails(tmp_path, monkeypatch, fake_media):

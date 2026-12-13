@@ -18,7 +18,7 @@ from . import digest as digest_mod
 from . import memes as memes_mod
 from . import threads as thread_ops
 from .activity import SessionDeps, SessionOutcome, Span
-from .config import REASONING_ROUTE, LifeConfig
+from .config import LifeConfig
 from .lifecycle import mark_seen, upsert_term
 from .planner import (
     HOT_SCROLL,
@@ -34,7 +34,7 @@ from .safety import normalize_for_match
 from .sources import baike
 from .sources.base import SourceError, SourceItem
 from .stats import day_key
-from .stores import LifeStore, record_lookup_misses, reserve_llm_call, roll_day
+from .stores import LifeStore, record_lookup_misses, roll_day
 from .works import liked_episode
 
 log = logging.getLogger(__name__)
@@ -49,7 +49,7 @@ def _open_thread(
     proposal: digest_mod.DigestThread | None,
     episodes: list[dict[str, Any]],
     now: float,
-    day: str = "",
+    day: str,
 ) -> None:
     """消化提议的小课题过了门槛就开（名额满了、有相近的都不开）。"""
 
@@ -102,13 +102,11 @@ async def _commit(
     deps: SessionDeps,
 ) -> SessionOutcome:
     start, end = span
-    moment                  = deps.now()
-    now                     = moment.timestamp()
-    rows                    = activity.episode_rows(result, items, decision, start, end)
-    stats: dict[str, float] = {}
+    moment = deps.now()
+    now    = moment.timestamp()
+    rows   = activity.episode_rows(result, items, decision, start, end)
 
     def apply(s: LifeStore) -> None:
-        known_before, expr_before = activity.known_keys(s.terms), len(s.expressions)
         s.episodes.extend(rows)
         activity.learn(s, result, rows, now)
         activity.count_experiences(s, rows, day_key(moment))
@@ -119,22 +117,14 @@ async def _commit(
             if row is not None:
                 resonance.add(s.resonances, felt, row, now)
         _open_thread(s, cfg, result.thread, rows, now, day_key(moment))
-        stats["liked"], stats["disliked"] = activity.feeling_counts(rows)
-        stats.update(
-            new_known       = len(activity.known_keys(s.terms) - known_before),
-            new_expressions = max(0, len(s.expressions) - expr_before),
-        )
         mark_seen(s.seen, [item.item_id for item in items], now, cfg.episode_keep_days)
         activity.housekeeping(s, cfg, now)
         activity.remember_activity(s.state, decision, start, end)
 
     await store.mutate(apply)
-    outcome = SessionOutcome(
+    return SessionOutcome(
         "ok", "digested", items=len(items), episodes=len(rows), terms=len(result.terms)
     )
-    outcome.details.update(stats)
-    outcome.source = items[0].source if items else ""
-    return outcome
 
 
 async def _digest(
@@ -145,12 +135,8 @@ async def _digest(
     day: str,
     chat_topic: str = "",
 ) -> tuple[digest_mod.DigestResult | None, str]:
-    """返回 (结果, 失败原因)；模型调用先占预算再发出。"""
+    """返回 (结果, 失败原因)。"""
 
-    if not deps.reasoning_ok:
-        return None, "model_not_configured"
-    if not await reserve_llm_call(store, day, cfg.max_llm_calls_per_day):
-        return None, "llm_exhausted"
     messages = digest_mod.build_messages(
         persona       = deps.persona,
         items         = items,
@@ -160,38 +146,13 @@ async def _digest(
         activity      = deps.activity_text,
         chat_topic    = chat_topic,
     )
-    try:
-        text = await deps.complete(REASONING_ROUTE, messages)
-    except Exception as exc:
-        log.warning(LogEvent("digest.model_failed", error=exc))
-        return None, "model_failed"
-    raw = digest_mod.extract_json(text or "")
+    raw, reason = await activity.ask_model(store, cfg, deps, day, messages)
     if raw is None:
-        return None, "digest_unparseable"
-    if deps.on_digest is not None:
-        deps.on_digest(raw, items)
-    return (
-        digest_mod.validate(
-            raw, items, max_memes=cfg.max_vision_per_session, blocked=cfg.blocked_keywords
-        ),
-        "",
+        return None, reason
+    result = digest_mod.validate(
+        raw, items, max_memes=cfg.max_vision_per_session, blocked=cfg.blocked_keywords
     )
-
-
-def _draw_span(cfg: LifeConfig, deps: SessionDeps, choice: str, start: float) -> Span:
-    low, high = cfg.session_minutes.get(choice, (10, 10))
-    return start, start + deps.rng.randint(low, high) * 60.0
-
-
-def _doing(decision: Decision) -> dict[str, Any]:
-    """“她这会儿在做什么”：不含任何还没刷到的标题。"""
-
-    return {
-        "choice"   : decision.choice,
-        "source"   : decision.params.get("source", ""),
-        "query"    : decision.params.get("query", ""),
-        "thread_id": decision.params.get("thread_id", ""),
-    }
+    return result, ""
 
 
 async def _start(
@@ -199,17 +160,27 @@ async def _start(
 ) -> tuple[Span, str]:
     moment = deps.now()
     day    = day_key(moment)
-    span   = _draw_span(cfg, deps, decision.choice, moment.timestamp())
+    low, high = cfg.session_minutes[decision.choice]
+    start = moment.timestamp()
+    span  = (start, start + deps.rng.randint(low, high) * 60.0)
 
     def apply(s: LifeStore) -> None:
         roll_day(s.state, day)
         if decision.choice != REQUESTED:  # 朋友请她看的视频另有每天开看的上限，不占她自己的上网次数
-            s.state["sessions_today"] = int(s.state.get("sessions_today", 0)) + 1
+            s.state["sessions_today"] += 1
         s.state["last_session_end"] = span[1]
-        s.state["current"]          = {**_doing(decision), "start": span[0], "end": span[1]}
-        s.state["last_decision"]    = {**decision.record(span[0])}
+        # “她这会儿在做什么”：不含任何还没刷到的标题
+        s.state["current"] = {
+            "choice"   : decision.choice,
+            "source"   : decision.params.get("source", ""),
+            "query"    : decision.params.get("query", ""),
+            "thread_id": decision.params.get("thread_id", ""),
+            "start"    : span[0],
+            "end"      : span[1],
+        }
+        s.state["last_decision"] = decision.record(span[0])
         if decision.params.get("chat_topic"):
-            chat_topics_mod.mark_tried(s.state, str(decision.params["chat_topic"]), span[0])
+            chat_topics_mod.mark_tried(s.state, decision.params["chat_topic"], span[0])
 
     await store.mutate(apply)
     return span, day
@@ -226,16 +197,16 @@ async def _browse(
     )
     items, failures = await fetching.gather(cfg, decision, deps.fetch, outcomes, unhealthy)
     await fetching.record_sources(store, outcomes, deps.now().timestamp())
-    if deps.on_items is not None:
-        deps.on_items(items)
     if not items:
         reason = "all_sources_failed" if failures else "nothing_found"
         return await activity.record_failure(store, reason, decision, span, deps)
-    cap   = int(decision.params.get("item_cap") or cfg.max_items_per_session)
+    cap   = decision.params.get("item_cap") or cfg.max_items_per_session
     seen  = store.seen_items()
-    fresh = [i for i in items if i.item_id not in seen][: max(1, cap)]
+    fresh = [i for i in items if i.item_id not in seen][:cap]
     if not fresh:
-        return await _no_news(store, decision, span)
+        # 取到的全是看过的：只记这段时间上过网，不写经历
+        await store.mutate(lambda s: activity.remember_activity(s.state, decision, *span))
+        return SessionOutcome("ok", "all_seen")
     fresh = await fetching.open_items(
         cfg,
         deps.fetch,
@@ -282,16 +253,6 @@ async def _collect_memes(
     )
 
 
-async def _no_news(store: LifeStore, decision: Decision, span: Span) -> SessionOutcome:
-    """取到的全是看过的：只记这段时间上过网，不写经历。"""
-
-    def apply(s: LifeStore) -> None:
-        activity.remember_activity(s.state, decision, span[0], span[1])
-
-    await store.mutate(apply)
-    return SessionOutcome("ok", "all_seen")
-
-
 # ───────────────────────────── 查词与入口 ─────────────────────────────
 
 
@@ -303,7 +264,7 @@ async def _lookup_terms(
     found  : list[baike.BaikeEntry] = []
     settled: list[str]              = []
     errors                          = 0
-    for term in [str(t) for t in decision.params.get("terms", [])][:3]:
+    for term in decision.params["terms"]:
         try:
             entry = await baike.lookup(deps.fetch, term, cfg.blocked_keywords)
         except SourceError as exc:
@@ -352,10 +313,8 @@ async def run_session(
         outcome = await work_on.run(store, cfg, decision, deps, span, day)
     elif decision.choice in (HOT_SCROLL, INTEREST):
         outcome = await _browse(store, cfg, decision, span, day, deps)
-    elif decision.choice == REQUESTED:
+    else:  # REQUESTED
         outcome = await watching.run(store, cfg, decision, deps, span, day)
-    else:
-        outcome = SessionOutcome("skipped", "unsupported_choice")
     await store.mutate(
         lambda s: stats.record_session(
             s.state, day, decision.choice, outcome.status, outcome.reason, outcome

@@ -18,6 +18,7 @@ from plugins.xiaoqing_life.sources import subtitle
 from plugins.xiaoqing_life.sources import video as media
 from plugins.xiaoqing_life.sources.base import SourceError
 from plugins.xiaoqing_life.stores import LifeStore
+from plugins.xiaoqing_life.threads import open_thread
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import FakeAI, plugin_test_context
 
@@ -36,6 +37,46 @@ def new_store(tmp_path: Path) -> LifeStore:
     store = LifeStore(tmp_path / "life")
     store.load()
     return store
+
+
+def episode_row(**fields: Any) -> dict[str, Any]:
+    """一条字段齐全的经历（和生产里每条经历都有的字段一致）；用关键字覆盖。"""
+
+    return {
+        "id"              : "e1",
+        "at"              : 0.0,
+        "activity"        : "hot_scroll",
+        "auto"            : False,
+        "chat_topic"      : "",
+        "dense_moment"    : "",
+        "depth"           : "skim",
+        "duration_s"      : 0,
+        "feeling"         : "meh",
+        "gist"            : "",
+        "item_id"         : "bili:1",
+        "reaction"        : "",
+        "share"           : False,
+        "source"          : "bili_popular",
+        "subtitle_partial": False,
+        "tags"            : [],
+        "term_keys"       : [],
+        "thread_id"       : "",
+        "title"           : "视频",
+        "topics"          : [],
+        "uploader"        : "",
+        "url"             : "",
+        **fields,
+    }
+
+
+def thread_row(**fields: Any) -> dict[str, Any]:
+    """一个字段齐全的小课题（由开题的函数生成）；用关键字覆盖。"""
+
+    thread = open_thread(
+        [], LifeConfig(max_open_threads=1), title="小课题", why="", next_query="", now=0.0
+    )
+    assert thread is not None
+    return {**thread, **fields}
 
 
 class FakeFetcher:

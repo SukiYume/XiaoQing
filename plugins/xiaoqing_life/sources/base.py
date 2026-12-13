@@ -11,6 +11,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Protocol, TypeVar
 from urllib.parse import urlsplit
 
@@ -62,7 +63,7 @@ _SUBTITLE_JSON = JsonLimits(
 )
 _XML_LIMITS = XmlLimits(max_bytes=8 * 1024 * 1024, max_nodes=200_000)
 # 少数站点会把 JSON 标成 text/*；解析本身仍然严格。
-_MIME_POLICY = MimePolicy(
+LOOSE_JSON_MIME = MimePolicy(
     exact               = frozenset({"application/json", "text/json", "text/plain", "text/html"}),
     structured_suffixes = frozenset({"+json"}),
 )
@@ -181,13 +182,6 @@ class BoundedFetcher:
         self._session    = session
         self._credential = credential
 
-    def _cookie_for(self, host: str) -> str:
-        """Cookie 只给 ``api.bilibili.com``；其他主机（图床、字幕 CDN、百科、维基、知乎）永远为空。"""
-
-        if host != BILI_API_HOST or self._credential is None:
-            return ""
-        return self._credential.cookie_header()
-
     async def _get(
         self,
         source: str,
@@ -230,7 +224,7 @@ class BoundedFetcher:
             url,
             headers     = {"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json, */*"},
             limits      = _SUBTITLE_LIMITS,
-            mime_policy = _MIME_POLICY,
+            mime_policy = LOOSE_JSON_MIME,
             params      = None,
             parse=lambda response: parse_bounded_json(response, limits=_SUBTITLE_JSON),
         )
@@ -247,7 +241,10 @@ class BoundedFetcher:
         }
         if referer:
             headers["Referer"] = referer
-        cookie = self._cookie_for(host)
+        # Cookie 只给 ``api.bilibili.com``；其他主机（图床、字幕 CDN、百科、维基、知乎）永远不带。
+        cookie = (
+            self._credential.cookie_header() if host == BILI_API_HOST and self._credential else ""
+        )
         if cookie:
             headers["Cookie"] = cookie
         payload = await self._get(
@@ -255,7 +252,7 @@ class BoundedFetcher:
             url,
             headers     = headers,
             limits      = _BODY_LIMITS,
-            mime_policy = _MIME_POLICY,
+            mime_policy = LOOSE_JSON_MIME,
             params      = params or {},
             parse=lambda response: parse_bounded_json(response, limits=_JSON_LIMITS),
         )
@@ -319,6 +316,12 @@ def require_ok(source: str, payload: Any, *, key: str = "code") -> dict[str, Any
     if key and data.get(key) not in (0, "0", None):
         raise SourceError(source, f"code_{safe_id(data.get(key))}")
     return data
+
+
+def take_items(built: Iterable[SourceItem | None], limit: int) -> list[SourceItem]:
+    """取前 ``limit`` 个构造成功的条目（``None`` 跳过）；到数就不再往下构造。"""
+
+    return list(islice((item for item in built if item is not None), limit))
 
 
 _PIECE_RE = re.compile(r"(?<=[。！？!?\n])")

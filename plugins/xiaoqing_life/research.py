@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import json
-import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from core.shared.log import LogEvent
-
 from . import activity, fetching
 from . import digest as digest_mod
 from . import threads as thread_ops
-from .config import REASONING_ROUTE, LifeConfig
+from .config import LifeConfig
 from .knowledge import is_rumor
 from .lifecycle import STUDY_PREFIX, add_interest_evidence, mark_seen
 from .planner import Decision
@@ -22,9 +19,7 @@ from .safety import clean_text, is_blocked
 from .sources import reference
 from .sources.base import SourceItem
 from .sources.reference import keywords
-from .stores import LifeStore, reserve_llm_call
-
-log = logging.getLogger(__name__)
+from .stores import LifeStore
 
 MAX_FINDINGS     = 3
 MAX_LOOKUP_ITEMS = 3
@@ -74,7 +69,7 @@ def build_messages(
 ) -> list[dict[str, str]]:
     data = {
         "question": {
-            key: clean_text(thread.get(key), limit)
+            key: clean_text(thread[key], limit)
             for key, limit in (
                 ("title", thread_ops.TITLE_CHARS),
                 ("why", thread_ops.WHY_CHARS),
@@ -103,19 +98,15 @@ _GAP_RE = re.compile(
 )
 
 
-def is_gap(text: str) -> bool:
-    return bool(_GAP_RE.search(text))
-
-
 def validate_round(
     raw: dict[str, Any], items: list[SourceItem], thread: dict[str, Any], blocked: tuple[str, ...]
 ) -> RoundResult:
     texts                   = digest_mod.ref_texts(items)
-    live_ids                = {note.get("id") for note in thread_ops.live_notes(thread)}
+    live_ids                = {note["id"] for note in thread_ops.live_notes(thread)}
     findings: list[Finding] = []
     for row in digest_mod.take_rows(raw.get("findings"), MAX_FINDINGS * 2):
         text = clean_text(row.get("text"), 60)
-        if not text or is_gap(text) or is_blocked(text, blocked):
+        if not text or _GAP_RE.search(text) or is_blocked(text, blocked):
             continue
         # 笔记只存一个经历 ID，摘录必须能在该经历自己的材料中逐字找到。
         for ref in digest_mod.valid_refs(row.get("refs"), texts) or ():
@@ -147,10 +138,10 @@ def validate_round(
 def first_action(
     cfg: LifeConfig, state: dict[str, Any], thread: dict[str, Any], now: float
 ) -> tuple[str, str] | None:
-    query   = keywords(thread.get("next_query") or thread.get("title"), 30)
-    concept = keywords(thread.get("next_query") or thread.get("topic") or thread.get("title"), 16)
+    query   = keywords(thread["next_query"] or thread["title"], 30)
+    concept = keywords(thread["next_query"] or thread["topic"] or thread["title"], 16)
     lookup  = fetching.lookup_usable(cfg) and bool(concept)
-    if lookup and thread.get("kind") == "fact":
+    if lookup and thread["kind"] == "fact":
         return "lookup", concept
     if query and fetching.search_usable(cfg, state, now):
         return "search", query
@@ -198,14 +189,7 @@ async def _material(
 
 def _empty_step(store: LifeStore, cfg: LifeConfig, thread: dict[str, Any], now: float) -> None:
     if thread_ops.record_step(thread, cfg, new_content=False, now=now):
-        thread_ops.park(
-            store.threads,
-            thread,
-            cfg,
-            reason = thread_ops.STALL_WHY,
-            hint   = str(thread.get("open_question") or ""),
-            now    = now,
-        )
+        thread_ops.park(store.threads, thread, cfg, reason=thread_ops.STALL_WHY, now=now)
 
 
 async def run(
@@ -216,10 +200,10 @@ async def run(
     span: tuple[float, float],
     day: str,
 ) -> activity.SessionOutcome:
-    thread_id = str(decision.params.get("thread_id") or "")
+    thread_id = decision.params.get("thread_id", "")
     thread    = thread_ops.get_thread(store.threads, thread_id)
     now       = deps.now().timestamp()
-    if thread is None or thread.get("status") not in ("open", "parked"):
+    if thread is None or thread["status"] not in ("open", "parked"):
         return await activity.record_failure(
             store, "thread_missing", decision, span, deps, failed=False
         )
@@ -245,10 +229,6 @@ async def run(
 
         await store.mutate(seen)
         return activity.SessionOutcome("ok", reason)
-    if not deps.reasoning_ok:
-        return await activity.record_failure(store, "model_not_configured", decision, span, deps)
-    if not await reserve_llm_call(store, day, cfg.max_llm_calls_per_day):
-        return await activity.record_failure(store, "llm_exhausted", decision, span, deps)
     messages = build_messages(
         persona  = deps.persona,
         thread   = thread,
@@ -256,16 +236,9 @@ async def run(
         moment   = deps.now(),
         activity = deps.activity_text,
     )
-    try:
-        answer = await deps.complete(REASONING_ROUTE, messages)
-    except Exception as exc:
-        log.warning(LogEvent("research.model_failed", error=exc))
-        return await activity.record_failure(store, "model_failed", decision, span, deps)
-    raw = digest_mod.extract_json(answer or "")
+    raw, reason = await activity.ask_model(store, cfg, deps, day, messages)
     if raw is None:
-        return await activity.record_failure(store, "digest_unparseable", decision, span, deps)
-    if deps.on_digest is not None:
-        deps.on_digest(raw, items)
+        return await activity.record_failure(store, reason, decision, span, deps)
     result = validate_round(raw, items, thread, cfg.blocked_keywords)
     looked = {row.item_id for row in result.digest.looked_at}
     cited  = list(dict.fromkeys(f.item_id for f in result.findings if f.item_id not in looked))
@@ -275,7 +248,7 @@ async def run(
 
     def commit(s: LifeStore) -> bool:
         live = thread_ops.get_thread(s.threads, thread_id)
-        if live is None or live.get("status") != "open":
+        if live is None or live["status"] != "open":
             return False
         s.episodes.extend(rows)
         activity.learn(s, result.digest, [], now)
@@ -293,7 +266,7 @@ async def run(
             thread_ops.record_step(live, cfg, new_content=True, now=now)
             add_interest_evidence(
                 s.interests,
-                str(live.get("topic") or ""),
+                live["topic"],
                 episode_id = episodes[result.findings[0].item_id],
                 item_id    = f"{STUDY_PREFIX}{thread_id}:{day}",
                 delta      = THREAD_INTEREST_DELTA,
@@ -303,9 +276,7 @@ async def run(
             live["open_question"] = ""
             thread_ops.mark_answered(live, now)
         elif result.status == "stuck":
-            thread_ops.park(
-                s.threads, live, cfg, reason=result.stuck_reason, hint=result.open_question, now=now
-            )
+            thread_ops.park(s.threads, live, cfg, reason=result.stuck_reason, now=now)
         elif not result.findings:
             _empty_step(s, cfg, live, now)
         mark_seen(s.seen, [item.item_id for item in items], now, cfg.episode_keep_days)

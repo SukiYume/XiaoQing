@@ -10,7 +10,7 @@ from typing import Any
 from . import chat_topics, stats, watch_requests
 from .config import LifeConfig
 from .persona_bridge import Presence
-from .stats import day_key, episode_day
+from .stats import day_key, today_episodes
 from .stores import OWN_CALLS, WATCH_CALLS, calls_today, done_today
 from .works import WORK_ON, best_candidate
 
@@ -72,8 +72,7 @@ def _window_minutes(state: dict[str, Any], now: float, window_minutes: float) ->
 
     start = now - window_minutes * 60.0
     spans = sorted(
-        (max(float(span.get("start", 0.0)), start), min(float(span.get("end", 0.0)), now))
-        for span in state.get("activity_log", [])
+        (max(span["start"], start), min(span["end"], now)) for span in state["activity_log"]
     )
     total  = 0.0
     cursor = start
@@ -85,11 +84,10 @@ def _window_minutes(state: dict[str, Any], now: float, window_minutes: float) ->
     return total / 60.0
 
 
-def _affinity_hit(cfg: LifeConfig, presence: Presence | None, kind: str) -> bool:
+def _affinity_hit(cfg: LifeConfig, presence: Presence, kind: str) -> bool:
     """作息活动文字是否含该类关键词。"""
 
-    activity = presence.activity if presence is not None else ""
-    return bool(activity) and any(word in activity for word in cfg.activity_affinity.get(kind, ()))
+    return any(word in presence.activity for word in cfg.activity_affinity[kind])
 
 
 def _available(
@@ -114,10 +112,7 @@ def _available(
         return _rest("busy")
     until = presence.minutes_until_sleep
     if until is not None and until <= cfg.wind_down_minutes:
-        today = any(
-            episode_day(e, moment.tzinfo) == day and e["at"] <= moment.timestamp() for e in episodes
-        )
-        if today and not done_today(state, "wind_down", day):
+        if today_episodes(episodes, moment) and not done_today(state, "wind_down", day):
             return Decision(WIND_DOWN, "before_sleep")
         return _rest("winding_down")
     return None
@@ -180,9 +175,7 @@ def gate(
     request = watch_requests.next_pending(state, now)
     if request is not None and not _watch_blocked(cfg, state, presence, day):
         return Decision(REQUESTED, "requested", params={"request_id": request["id"]})
-    if cfg.max_sessions_per_day <= (
-        state.get("sessions_today", 0) if state.get("day") == day else 0
-    ):
+    if cfg.max_sessions_per_day <= state["sessions_today"]:
         return _rest("sessions_exhausted")
     if own_spent:
         return _rest("llm_exhausted")
@@ -192,12 +185,12 @@ def gate(
         return _rest("activity_busy")
     if manual:
         return None
-    ended = float(state.get("last_session_end", 0.0))
+    ended = state["last_session_end"]
     if now < ended:
         return _rest("in_session")
     if now - ended < cfg.min_session_gap_minutes * 60.0:
         return _rest("min_gap")
-    if now - float(state.get("last_failure_at", 0.0)) < cfg.failure_backoff_minutes * 60.0:
+    if now - state["last_failure_at"] < cfg.failure_backoff_minutes * 60.0:
         return _rest("failure_backoff")
     if cfg.source_on("bili_search") and chat_topics.spark(state, now):
         return None  # 刚挑出来想去看看的群聊话题：这次不掷骰子
@@ -216,9 +209,9 @@ def choose(
     interests: dict[str, dict[str, Any]],
     moment: datetime,
     rng: random.Random,
-    presence: Presence | None             = None,
-    works: list[dict[str, Any]] | None    = None,
-    episodes: list[dict[str, Any]] | None = None,
+    presence: Presence,
+    works: list[dict[str, Any]],
+    episodes: list[dict[str, Any]],
 ) -> Decision:
     """候选由实际开启的来源和当前任务决定，同一课题一天最多接续一次。"""
     now         = moment.timestamp()
@@ -232,12 +225,8 @@ def choose(
             t
             for t in threads
             if t.get("last_session_day") != day
-            and int(t.get("steps", 0)) < cfg.thread_max_steps
-            and (
-                t.get("status") == "open"
-                or t.get("status") == "parked"
-                and float(t.get("parked_until", 0)) <= now
-            )
+            and t["steps"] < cfg.thread_max_steps
+            and (t["status"] == "open" or t["status"] == "parked" and t["parked_until"] <= now)
         ),
         None,
     )
@@ -248,10 +237,10 @@ def choose(
         activities.append(HOT_SCROLL)
     if cfg.source_on("bili_search"):
         activities.append(INTEREST)
-    work = best_candidate(cfg, works, state, episodes or [], threads, now) if works else None
+    work = best_candidate(cfg, works, state, episodes, threads, now)
     if work:
         activities.append(WORK_ON)
-    terms = state.get("lookup_queue", [])
+    terms = state["lookup_queue"]
     if terms and cfg.source_on("baike_lookup"):
         activities.append(TERM_LOOKUP)
     if not activities:
@@ -262,10 +251,10 @@ def choose(
     if kind == THREAD and thread:
         params = {
             "thread_id": thread["id"],
-            "query"    : thread.get("next_query") or thread.get("title", ""),
+            "query"    : thread["next_query"] or thread["title"],
         }
     elif kind == WORK_ON and work:
-        params = {"work_id": work[0]["id"], "query": work[0].get("title", "")}
+        params = {"work_id": work[0]["id"], "query": work[0]["title"]}
     elif kind == TERM_LOOKUP:
         params = {"terms": list(terms[:3])}
     elif kind == HOT_SCROLL:
@@ -297,9 +286,9 @@ def decide(
     presence: Presence,
     rng: random.Random,
     *,
-    running: bool                      = False,
-    manual: bool                       = False,
-    works: list[dict[str, Any]] | None = None,
+    running: bool,
+    manual: bool,
+    works: list[dict[str, Any]],
 ) -> Decision:
     blocked = gate(cfg, state, episodes, moment, presence, rng, running=running, manual=manual)
     if blocked is not None:

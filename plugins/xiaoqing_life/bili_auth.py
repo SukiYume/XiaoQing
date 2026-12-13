@@ -5,7 +5,7 @@
 - 凭证值、二维码链接、``qrcode_key`` 不进日志、状态、命令输出、提示词、异常信息；日志只记步骤与错误类型。
 - 二维码只发给发起人的私聊（动作带 ``CanonicalAction.sensitive``）。
 - passport 的生成 / 轮询请求不带 Cookie；Cookie 只会附在发往 ``api.bilibili.com`` 的请求上。
-- 凭证文件在 ``<data_dir>/secrets/bilibili.json``，不是 ``LifeStore`` 的集合，不进备份与损坏恢复。
+- 凭证文件在 ``<data_dir>/secrets/bilibili.json``，不是 ``LifeStore`` 的集合。
 - 不调用任何写接口（包括远端退出登录）：``logout`` 只删本地文件。
 """
 
@@ -29,14 +29,12 @@ import aiohttp
 from core.sdk.address import channel_name, format_owner_id, parse_owner_id
 from core.sdk.delivery import CommandOutcome
 from core.sdk.plugin_base import qr_image, segments, send_sensitive_private
-from core.shared.atomic_store import protect_directory as protect_directory
-from core.shared.atomic_store import write_private_json
+from core.shared.atomic_store import protect_directory, write_private_json
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     BodyLimits,
     BoundedHttpError,
     JsonLimits,
-    MimePolicy,
     aiohttp_request_bounded,
     parse_bounded_json,
 )
@@ -45,6 +43,7 @@ from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
 from .safety import clean_text
+from .sources.base import LOOSE_JSON_MIME
 
 log = logging.getLogger(__name__)
 
@@ -68,10 +67,6 @@ _KEY_RE           = re.compile(r"[A-Za-z0-9_\-]{8,128}")
 _UNSCANNED = frozenset({"timeout", "qr_expired"})
 _LIMITS = BodyLimits(max_wire_bytes=256 * 1024, max_decoded_bytes=256 * 1024)
 _JSON = JsonLimits(max_bytes=256 * 1024, max_depth=16, max_nodes=20_000, max_string_chars=65_536)
-_MIME = MimePolicy(
-    exact               = frozenset({"application/json", "text/json", "text/plain", "text/html"}),
-    structured_suffixes = frozenset({"+json"}),
-)
 
 MSG_NOT_PRIVATE = "请私聊发送 /life login。"
 MSG_BUSY        = "另一位管理员正在登录，请等对方完成，或由对方发 /life login cancel。"
@@ -113,32 +108,18 @@ def build_cookie_header(cookies: Mapping[str, Any]) -> str:
 
 
 class BiliCredential:
-    """懒加载凭证文件，按文件 mtime 失效重读；已标记失效、无文件或读失败时 ``cookie_header()`` 为空。"""
+    """凭证文件的读取；已标记失效、无文件或读失败时 ``cookie_header()`` 为空。"""
 
     def __init__(self, data_dir: Path) -> None:
-        self.path = Path(data_dir) / SECRET_DIR / SECRET_FILE
-        self.invalid = False
+        self.path                                  = Path(data_dir) / SECRET_DIR / SECRET_FILE
+        self.invalid                               = False
         self.on_invalid: Callable[[], None] | None = None
-        self._cache: tuple[tuple[int, int], dict[str, Any]] | None = None
 
     def _document(self) -> dict[str, Any] | None:
         try:
-            info  = self.path.stat()
-            stamp = (info.st_mtime_ns, info.st_size)  # 同一时间刻度内的改写也要认出来
-        except OSError:
-            self._cache = None
-            return None
-        if self._cache is not None and self._cache[0] == stamp:
-            return self._cache[1]
-        try:
-            document = json.loads(self.path.read_text(encoding="utf-8"))
+            document: dict[str, Any] = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            self._cache = None
             return None
-        if not isinstance(document, dict):
-            self._cache = None
-            return None
-        self._cache = (stamp, document)
         return document
 
     def exists(self) -> bool:
@@ -148,8 +129,7 @@ class BiliCredential:
         if self.invalid:
             return ""
         document = self._document()
-        cookies  = document.get("cookies") if document else None
-        return build_cookie_header(cookies) if isinstance(cookies, dict) else ""
+        return build_cookie_header(document["cookies"]) if document else ""
 
     def usable(self) -> bool:
         return bool(self.cookie_header())
@@ -158,12 +138,10 @@ class BiliCredential:
         """账号名、保存时间、发起人 ID；不含任何 Cookie 值。"""
 
         document = self._document() or {}
-        owner    = document.get("owner")
-        saved    = document.get("saved_at")
         return {
-            "uname"   : clean_text(document.get("uname"), UNAME_CHARS),
-            "saved_at": float(saved) if isinstance(saved, (int, float)) else 0.0,
-            "owner"   : owner if isinstance(owner, str) else "",
+            "uname"   : document.get("uname", ""),
+            "saved_at": document.get("saved_at", 0.0),
+            "owner"   : document.get("owner", ""),
         }
 
     def mark_invalid(self) -> None:
@@ -173,20 +151,11 @@ class BiliCredential:
         if self.on_invalid is not None:
             self.on_invalid()
 
-    def mark_valid(self) -> None:
-        self.invalid = False
-        self._cache  = None
-
     def delete(self) -> bool:
-        """删除本地凭证文件（含残留临时文件）；返回原来是否存在。"""
+        """删除本地凭证文件；返回原来是否存在。"""
 
         existed = self.path.exists()
-        for target in (self.path, self.path.with_suffix(".tmp")):
-            try:
-                target.unlink()
-            except FileNotFoundError:
-                continue
-        self._cache  = None
+        self.path.unlink(missing_ok=True)
         self.invalid = False
         return existed
 
@@ -215,7 +184,7 @@ async def _get(
             "GET",
             url,
             limits         = _LIMITS,
-            mime_policy    = _MIME,
+            mime_policy    = LOOSE_JSON_MIME,
             headers        = headers,
             request_kwargs = {
                 "params" : dict(params or {}),
@@ -360,33 +329,20 @@ class BiliLogin:
 
     # —— 状态记录（不含任何凭证值） ——
 
-    async def record(self, valid: bool) -> None:
-        now = self.clock()
-        await self.store.mutate(
-            lambda s: s.state.__setitem__("bili_login", {"valid": valid, "since": now})
-        )
-
-    async def _clear_record(self) -> None:
-        await self.store.mutate(lambda s: s.state.__setitem__("bili_login", {}))
-
     def mark_invalid_record(self) -> None:
         """凭证被 B站 判定失效时记入状态（同步入口，由 ``BiliCredential.on_invalid`` 触发）。"""
 
-        now = self.clock()
-
         def apply(s: Any) -> None:
-            current = s.state.get("bili_login") or {}
-            if current.get("valid") is False:
+            if s.state.get("bili_login", {}).get("valid") is False:
                 return
-            s.state["bili_login"] = {"valid": False, "since": now}
+            s.state["bili_login"] = {"valid": False}
 
         self.spawn(self.store.mutate(apply))
 
     def restore(self) -> None:
         """启动时按状态里的失效标记恢复内存标记。"""
 
-        record = self.store.state.get("bili_login")
-        if isinstance(record, dict) and record.get("valid") is False:
+        if self.store.state.get("bili_login", {}).get("valid") is False:
             self.credential.invalid = True
 
     # —— 命令 ——
@@ -458,7 +414,7 @@ class BiliLogin:
 
     async def logout(self) -> str:
         existed = await to_thread_owned(self.credential.delete)
-        await self._clear_record()
+        await self.store.mutate(lambda s: s.state.__setitem__("bili_login", {}))
         return "已删除本地 B站 登录凭证。" if existed else "本来就没有登录。"
 
     async def status(self, fetcher: Any, tz: Any = None) -> str:
@@ -495,7 +451,7 @@ class BiliLogin:
         """失效后在一次上网结束时给发起人私聊一次；同一次失效只提醒一次，失败不重试。"""
 
         def claim(s: Any) -> bool:
-            record = s.state.get("bili_login") or {}
+            record = s.state.get("bili_login", {})
             if record.get("valid") is not False or record.get("reminded"):
                 return False
             s.state["bili_login"] = {**record, "reminded": True}
@@ -565,21 +521,17 @@ class BiliLogin:
             break
         if account is None:  # 校验失败：旧凭证文件保持不变
             raise LoginError("nav_not_logged_in")
-        token    = data.get("refresh_token")
         uname    = clean_text(account.get("uname"), UNAME_CHARS)
-        mid      = account.get("mid")
         document = {
-            "cookies"      : cookies,
-            "refresh_token": token if valid_value(token) else "",
-            "uid"          : mid if type(mid) is int else cookies["DedeUserID"],
-            "uname"        : uname,
-            "owner"        : format_owner_id(channel_name(), owner),
-            "saved_at"     : self.clock(),
+            "cookies" : cookies,
+            "uname"   : uname,
+            "owner"   : format_owner_id(channel_name(), owner),
+            "saved_at": self.clock(),
         }
         await to_thread_owned(protect_directory, self.credential.path.parent)
         await to_thread_owned(write_private_json, self.credential.path, document)
-        self.credential.mark_valid()
-        await self.record(True)
+        self.credential.invalid = False
+        await self.store.mutate(lambda s: s.state.__setitem__("bili_login", {}))
         log.info(LogEvent("bili_login.saved"))
         await send_sensitive_private(
             context, owner, segments(MSG_DONE.format(uname=uname or "已确认"))

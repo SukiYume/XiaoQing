@@ -176,10 +176,10 @@ class LifeConfig:
         return bool(self.sources.get(name, False))
 
     def quiet_window(self) -> tuple[int, int]:
-        """``quiet_hours`` 的起止分钟数；写错时用默认值。"""
+        """``quiet_hours`` 的起止分钟数。"""
 
-        match = _QUIET_RE.match(self.quiet_hours) or _QUIET_RE.match("00:30-08:00")
-        assert match is not None
+        match = _QUIET_RE.match(self.quiet_hours)
+        assert match is not None  # ``parse_life_config`` 已核对格式
         a, b, c, d = (int(part) for part in match.groups())
         return min(a, 24) * 60 + min(b, 59), min(c, 24) * 60 + min(d, 59)
 
@@ -197,10 +197,6 @@ def _sources(value: Any) -> dict[str, bool]:
         for name in merged:
             merged[name] = config_bool(value.get(name), merged[name])
     return merged
-
-
-def _quiet(value: Any, default: str) -> str:
-    return value.strip() if isinstance(value, str) and _QUIET_RE.match(value) else default
 
 
 def _limits(o: Mapping[str, Any], d: LifeConfig) -> dict[str, Any]:
@@ -281,8 +277,11 @@ def _affinity(value: Any) -> dict[str, tuple[str, ...]]:
 
 
 def parse_life_config(raw: Any) -> LifeConfig:
-    o = raw if isinstance(raw, Mapping) else {}
-    d = LifeConfig()
+    o     = raw if isinstance(raw, Mapping) else {}
+    d     = LifeConfig()
+    quiet = o.get("quiet_hours")
+    if not (isinstance(quiet, str) and _QUIET_RE.match(quiet)):
+        quiet = d.quiet_hours
     return LifeConfig(
         enabled        = config_bool(o.get("enabled"), d.enabled),
         travel_enabled = config_bool(o.get("travel_enabled"), d.travel_enabled),
@@ -291,7 +290,7 @@ def parse_life_config(raw: Any) -> LifeConfig:
         activity_affinity = _affinity(o.get("activity_affinity")),
         session_minutes   = _session_minutes(o.get("session_minutes")),
         browse_when_busy  = config_bool(o.get("browse_when_busy"), d.browse_when_busy),
-        quiet_hours       = _quiet(o.get("quiet_hours"), d.quiet_hours),
+        quiet_hours       = quiet.strip(),
         memes_enabled     = config_bool(o.get("memes_enabled"), d.memes_enabled),
         meme_auto_approve = config_bool(o.get("meme_auto_approve"), d.meme_auto_approve),
         blocked_keywords=_words(o.get("blocked_keywords"), (), limit=200),

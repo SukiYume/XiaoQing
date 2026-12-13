@@ -44,7 +44,7 @@ def record_session(
             if prior.get("session.thread_continue") and f"{choice}.{key}" not in prior:
                 continue
             value = outcome.details.get(key, 0)
-        if isinstance(value, (int, float)):
+        if value is not None:
             counts[f"{choice}.{key}"] = float(value)
     bump(state, day, counts)
 
@@ -88,7 +88,14 @@ def day_key(moment: datetime) -> str:
 def episode_day(episode: dict[str, Any], tz: tzinfo | None) -> str:
     """经历属于她的哪一天：按时间戳现算（经历上不另存日子，免得和时间戳对不上）。"""
 
-    return day_key(datetime.fromtimestamp(float(episode["at"]), tz))
+    return day_key(datetime.fromtimestamp(episode["at"], tz))
+
+
+def today_episodes(episodes: list[dict[str, Any]], moment: datetime) -> list[dict[str, Any]]:
+    """她这一天（起床到现在，凌晨 5 点前算前一天）刷过的经历。"""
+
+    day, now = day_key(moment), moment.timestamp()
+    return [e for e in episodes if episode_day(e, moment.tzinfo) == day and e["at"] <= now]
 
 
 FAIL_THRESHOLD     = 2
@@ -103,15 +110,15 @@ def record_source(state: dict[str, Any], source: str, ok: bool, now: float) -> N
     if ok:
         health["fails"] = 0
         return
-    if health.get("until", 0.0) and now >= float(health["until"]):
+    if health["until"] and now >= health["until"]:
         health["fails"], health["until"] = 0, 0.0  # 上次惩罚已过期，从头数
-    health["fails"] = int(health.get("fails", 0)) + 1
+    health["fails"] += 1
     if health["fails"] >= FAIL_THRESHOLD:
         health["until"] = now + UNRELIABLE_SECONDS
 
 
 def health_factor(state: dict[str, Any], source: str, now: float) -> float:
     health = state.get("source_health", {}).get(source)
-    if health and now < float(health.get("until", 0.0)):
+    if health and now < health["until"]:
         return UNRELIABLE_FACTOR
     return 1.0

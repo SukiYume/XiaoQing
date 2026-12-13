@@ -32,37 +32,17 @@ def _read_entries(directory: Path) -> list[dict]:
         for manifest in folder.glob("????-??-??/entry.json"):
             day = manifest.parent.name
             try:
-                entry  = json.loads(manifest.read_bytes())
-                photos = entry["photos"]
-                if not (
-                    isinstance(photos, list)
-                    and 1 <= len(photos) <= 2
-                    and all(
-                        isinstance(entry[key], str) and entry[key].strip()
-                        for key in ("country", "city")
-                    )
-                ):
-                    raise ValueError("invalid travel entry")
-                for n, photo in enumerate(photos, 1):
-                    if not (
-                        isinstance(photo["caption"], str)
-                        and photo["caption"].strip()
-                        and all(
-                            type(photo[key]) is int and photo[key] > 0
-                            for key in ("width", "height")
-                        )
-                    ):
-                        raise ValueError("invalid travel photo")
+                entry = json.loads(manifest.read_bytes())
+                for n, photo in enumerate(entry["photos"], 1):
                     photo["src"] = f"{prefix}/{day}/{n}.webp"
+                entries[day] = {
+                    "date"   : day,
+                    "country": entry["country"],
+                    "city"   : entry["city"],
+                    "photos" : entry["photos"],
+                }
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 log.warning(LogEvent("travel.entry_unreadable", day=day, error=exc))
-                continue
-            entries[day] = {
-                "date"   : day,
-                "country": entry["country"],
-                "city"   : entry["city"],
-                "photos" : photos,
-            }
     return [entries[day] for day in sorted(entries, reverse=True)]
 
 

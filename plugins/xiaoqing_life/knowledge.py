@@ -38,18 +38,17 @@ def is_rumor(text: str) -> bool:
 def source_key(episode: Mapping[str, Any]) -> str:
     """一条经历算哪个“来源”：百科 / 维基按条目，B站按 UP 主（同一个 UP 主的几个视频算一个来源）。"""
 
-    item   = str(episode.get("item_id") or "")
-    source = str(episode.get("source") or "")
-    if source in REFERENCE_SOURCES:
+    item = episode["item_id"]
+    if episode["source"] in REFERENCE_SOURCES:
         return f"ref:{item}"
-    uploader = str(episode.get("uploader") or "").strip().casefold()
+    uploader = episode["uploader"].strip().casefold()
     return f"up:{uploader}" if uploader else f"item:{item}"
 
 
 def assess(episodes: Iterable[Mapping[str, Any]]) -> tuple[str, int]:
     """（可信度, 独立来源数）。有百科 / 维基，或独立来源 ≥2 才算查实。"""
 
-    keys = {source_key(e) for e in episodes if e.get("item_id")}
+    keys = {source_key(e) for e in episodes}
     if any(k.startswith("ref:") for k in keys) or len(keys) >= 2:
         return VERIFIED, len(keys)
     return HYPOTHESIS, len(keys)
@@ -60,12 +59,8 @@ def note_episodes(
 ) -> list[Mapping[str, Any]]:
     """小课题还有效的笔记（没被取代的）所引的经历。"""
 
-    wanted = {
-        str(n.get("episode_id"))
-        for n in thread.get("notes", [])
-        if n.get("episode_id") and not n.get("superseded_by")
-    }
-    return [e for e in episodes if e.get("id") in wanted]
+    wanted = {n["episode_id"] for n in thread["notes"] if not n.get("superseded_by")}
+    return [e for e in episodes if e["id"] in wanted]
 
 
 def hedge(text: str, confidence: str) -> str:

@@ -102,7 +102,7 @@ class WatchJob:
         def apply(s: LifeStore) -> None:
             if self.forgotten:
                 return
-            jobs = [r for r in s.state.get("video_jobs", []) if r.get("key") != self.record["key"]]
+            jobs = [r for r in s.state.get("video_jobs", []) if r["key"] != self.record["key"]]
             s.state["video_jobs"] = (jobs + [dict(self.record)])[-12:]
             if episode:
                 # 每段更新同一条经历，取消和重启后可保留最近一次已完成的整理。
@@ -208,8 +208,8 @@ class WatchJob:
             self.record["text"] += f"\n她自己的整理没成：{reason}"
             return
         span = (
-            float(self.record["at"]),
-            max(float(self.record["at"]), self.deps.now().timestamp()),
+            self.record["at"],
+            max(self.record["at"], self.deps.now().timestamp()),
         )
         await watching.commit(
             store,
@@ -297,11 +297,11 @@ class WatchJob:
             (
                 e
                 for e in reversed(store.episodes)
-                if e["item_id"] == item.item_id and (e.get("video") or {}).get("full")
+                if e["item_id"] == item.item_id and e.get("video", {}).get("full")
             ),
             None,
         )
-        if latest is None or self.record["at"] - float(latest["at"]) > watching.REUSE_DAYS * DAY:
+        if latest is None or self.record["at"] - latest["at"] > watching.REUSE_DAYS * DAY:
             return None
         return latest if latest["video"]["next"] < item.duration_s - 1 else None
 
@@ -422,7 +422,7 @@ async def command(
                     (
                         r
                         for r in reversed(runtime.store.state.get("video_jobs", []))
-                        if r.get("key") == key
+                        if r["key"] == key
                     ),
                     None,
                 )
@@ -471,7 +471,7 @@ async def command(
 
 
 async def forget(runtime: Any, scope: str) -> None:
-    """忘掉一个范围：停下这个范围发起的视频阅读，不发结果，删掉它的任务记录，主文件和备份都重写。"""
+    """忘掉一个范围：停下这个范围发起的视频阅读，不发结果，删掉它的任务记录。"""
 
     job = runtime.watch_job
     if job is not None and video_job_scopes(job.record["key"])[0] == scope:
@@ -485,4 +485,4 @@ async def forget(runtime: Any, scope: str) -> None:
         jobs                  = s.state.get("video_jobs", [])
         s.state["video_jobs"] = [r for r in jobs if video_job_scopes(r["key"])[0] != scope]
 
-    await runtime.store.mutate(apply, rewrite="state")
+    await runtime.store.mutate(apply)

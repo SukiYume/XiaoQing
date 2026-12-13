@@ -8,6 +8,7 @@ from typing import Any
 from core.sdk.delivery import CommandOutcome
 
 from . import chat_topics, dossier, resonance, stats, watch_requests
+from . import threads as thread_ops
 from .config import LifeConfig
 from .knowledge import HYPOTHESIS
 from .lifecycle import is_experience
@@ -60,13 +61,13 @@ def _age(now: float, at: float) -> str:
 
 
 def status_text(
-    store: LifeStore, cfg: LifeConfig, presence: Presence, moment: datetime, *, bili: str = ""
+    store: LifeStore, cfg: LifeConfig, presence: Presence, moment: datetime, *, bili: str
 ) -> str:
     state    = store.state
-    decision = state.get("last_decision") or {}
+    decision = state["last_decision"]
     now      = moment.timestamp()
     day      = day_key(moment)
-    sessions = state.get("sessions_today", 0) if state.get("day") == day else 0
+    sessions = state["sessions_today"] if state["day"] == day else 0
     calls    = calls_today(state, OWN_CALLS, day)
     watching = calls_today(state, WATCH_CALLS, day)
     lines    = [
@@ -78,19 +79,19 @@ def status_text(
     if decision:
         outcome = f"；结果 {decision['outcome']}" if decision.get("outcome") else ""
         lines.append(
-            f"最近决策（{_age(now, float(decision.get('at', now)))}）："
-            f"{_CHOICES.get(decision.get('choice', ''), decision.get('choice', ''))}，"
-            f"理由 {decision.get('reason', '')}{outcome}"
+            f"最近决策（{_age(now, decision['at'])}）："
+            f"{_CHOICES.get(decision['choice'], decision['choice'])}，"
+            f"理由 {decision['reason']}{outcome}"
         )
     lines += _source_status_lines(store, now)
     if watch := _requests_line(state):
         lines.append(watch)
     if bili:
         lines.append(bili)
-    open_threads = sum(1 for t in store.threads if t.get("status") in ("open", "reviewing"))
+    open_threads = sum(1 for t in store.threads if t["status"] in ("open", "reviewing"))
     lines.append(
         f"经历 {len(store.episodes)} 条，词条 {len(store.terms)} 个，表达 {len(store.expressions)} 条，"
-        f"兴趣 {len(store.interests)} 个，进行中小课题 {open_threads} 个，待查词 {len(state.get('lookup_queue', []))} 个，方法 {len(store.methods)} 条，作品 {len(store.works)} 个，档案 {len(store.dossiers)} 个"
+        f"兴趣 {len(store.interests)} 个，进行中小课题 {open_threads} 个，待查词 {len(state['lookup_queue'])} 个，方法 {len(store.methods)} 条，作品 {len(store.works)} 个，档案 {len(store.dossiers)} 个"
     )
     return "\n".join(lines)
 
@@ -99,15 +100,15 @@ def _source_status_lines(store: LifeStore, now: float) -> list[str]:
     """显示当前来源健康和实际保存的研究记录。"""
     state = store.state
     lines: list[str] = []
-    down = [k for k in state.get("source_health", {}) if stats.health_factor(state, k, now) < 1.0]
+    down = [k for k in state["source_health"] if stats.health_factor(state, k, now) < 1.0]
     if down:
         lines.append(f"近期不稳的来源（权重 ×0.2，6 小时内恢复）：{'、'.join(down)}")
-    unsure = sum(1 for r in store.learnings if r.get("confidence") == HYPOTHESIS)
+    unsure = sum(1 for r in store.learnings if r["confidence"] == HYPOTHESIS)
     lines.append(
         f"自己查明白的事 {len(store.learnings)} 件"
         + (f"（其中 {unsure} 件只有一个来源，还没核实）" if unsure else "")
     )
-    heard = len(state.get("heard_topics", []))
+    heard = len(state["heard_topics"])
     picks = [p["topic"] for p in chat_topics.fresh(state, now)]
     if heard or picks:
         lines.append(
@@ -143,9 +144,9 @@ def resonance_text(store: LifeStore, moment: datetime) -> str:
         if resonance.took_root(g):
             lines.append(f"心得：{g['text']}（来自「{source}」，留下过 {g['times']} 天）")
         else:
-            age = _age(now, float(g["updated_at"]))
+            age = _age(now, g["updated_at"])
             lines.append(f"念头（只留下过一天，还没生效）：{g['text']}（来自「{source}」，{age}）")
-    rows = sorted(store.resonances, key=lambda r: float(r["at"]), reverse=True)[:8]
+    rows = sorted(store.resonances, key=lambda r: r["at"], reverse=True)[:8]
     for r in rows:
         extra = "".join(
             f"；{label}：{r[key]}"
@@ -154,7 +155,7 @@ def resonance_text(store: LifeStore, moment: datetime) -> str:
         )
         share = "，想分享" if r["share"] else ""
         lines.append(
-            f"{_age(now, float(r['at']))}「{r['title']}」让她{r['emotion']}：{r['why']}"
+            f"{_age(now, r['at'])}「{r['title']}」让她{r['emotion']}：{r['why']}"
             f"「{r['quote']}」{extra}{share}"
         )
     return "\n".join(lines) if lines else "还没有什么触动过她。"
@@ -164,10 +165,10 @@ def recent_text(store: LifeStore, moment: datetime) -> str:
     if not store.episodes:
         return "还没有上网经历。"
     now = moment.timestamp()
-    rows = sorted(store.episodes, key=lambda e: float(e.get("at", 0.0)), reverse=True)[:8]
+    rows = sorted(store.episodes, key=lambda e: e["at"], reverse=True)[:8]
     return "\n".join(
-        f"{_age(now, float(e['at']))} [{e.get('source', '')}{'' if is_experience(e) else '·研究'}] "
-        f"「{e.get('title', '')}」：{e.get('reaction', '')}"
+        f"{_age(now, e['at'])} [{e['source']}{'' if is_experience(e) else '·研究'}] "
+        f"「{e['title']}」：{e['reaction']}"
         for e in rows
     )
 
@@ -176,19 +177,11 @@ def slang_text(store: LifeStore, moment: datetime) -> str:
     if not store.terms:
         return "还没有学到词条。"
     now = moment.timestamp()
-    rows = sorted(store.terms.values(), key=lambda t: float(t.get("last_seen", 0.0)), reverse=True)[
-        :15
-    ]
+    rows = sorted(store.terms.values(), key=lambda t: t["last_seen"], reverse=True)[:15]
     return "\n".join(
-        f"「{t['term']}」{t.get('status', '')} 来源{len(t.get('sources', []))} "
-        f"{_age(now, float(t.get('last_seen', now)))}看到"
+        f"「{t['term']}」{t['status']} 来源{len(t['sources'])} {_age(now, t['last_seen'])}看到"
         for t in rows
     )
-
-
-def _latest_finding(thread: dict[str, Any]) -> str:
-    notes = [n for n in thread.get("notes", []) if n.get("note") and not n.get("superseded_by")]
-    return str(notes[-1]["note"]) if notes else ""
 
 
 def threads_text(store: LifeStore) -> str:
@@ -196,16 +189,16 @@ def threads_text(store: LifeStore) -> str:
         return "没有小课题。"
     lines = []
     for t in store.threads:
-        line = f"[{t.get('status', '')}] {t.get('title', '')}（第 {t.get('steps', 0)} 步）"
-        if t.get("takeaway"):
+        line = f"[{t['status']}] {t['title']}（第 {t['steps']} 步）"
+        if t["takeaway"]:
             line += f" 收获：{t['takeaway']}"
-        if t.get("status") == "parked" and t.get("park_reason"):
+        if t["status"] == "parked" and t["park_reason"]:
             line += f" 搁置原因：{t['park_reason']}"
-        if t.get("status") == "dropped" and t.get("drop_reason"):
+        if t["status"] == "dropped" and t["drop_reason"]:
             line += f" 放弃原因：{t['drop_reason']}"
-        if finding := _latest_finding(t):
-            line += f" 最新要点：{finding}"
-        if t.get("corrections"):
+        if findings := [n["note"] for n in thread_ops.live_notes(t) if n["note"]]:
+            line += f" 最新要点：{findings[-1]}"
+        if t["corrections"]:
             line += f" 更正 {len(t['corrections'])} 次"
         lines.append(line)
     return "\n".join(lines)
@@ -215,9 +208,7 @@ def methods_text(store: LifeStore) -> str:
     if not store.methods:
         return "还没有自己摸索出的查法。"
     return "\n".join(
-        f"[{m.get('status', 'active')}] {m.get('text', '')}（适用：{m.get('applies_to', '')}；"
-        f"用过 {m.get('uses', 0)} 次，帮上忙 {m.get('wins', 0)} 次）"
-        for m in store.methods
+        f"[{m['status']}] {m['text']}（适用：{m['applies_to']}）" for m in store.methods
     )
 
 
@@ -242,23 +233,23 @@ def works_text(store: LifeStore) -> str:
         return "还没有作品。"
     lines = []
     for work in store.works:
-        form = FORMS.get(str(work.get("form")), "")
+        form = FORMS.get(work["form"], "")
         lines.append(
-            f"[{work.get('status', '')}] 《{work.get('title', '')}》（{form}，{work.get('topic', '')}，"
-            f"整理 {work.get('revisions', 0)} 次，{len(work.get('entries', []))} 条）"
+            f"[{work['status']}] 《{work['title']}》（{form}，{work['topic']}，"
+            f"整理 {work['revisions']} 次，{len(work['entries'])} 条）"
         )
-        if work.get("intro"):
+        if work["intro"]:
             lines.append(f"  开头：{work['intro']}")
-        for entry in work.get("entries", []):
-            mark = "（待核实）" if entry.get("kind") == "todo" else ""
-            lines.append(f"  - {mark}{entry.get('text', '')}")
+        for entry in work["entries"]:
+            mark = "（待核实）" if entry["kind"] == "todo" else ""
+            lines.append(f"  - {mark}{entry['text']}")
     return "\n".join(lines)
 
 
 def dossier_text(store: LifeStore, topic: str, moment: datetime) -> str:
     if not topic:
         return dossier.list_text(store.dossiers, moment)
-    entry = dossier.find_recall(store.dossiers, topic, fallback=False)
+    entry = dossier.find_recall(store.dossiers, topic)
     if entry is None:
         return "没有这个话题的档案。"
     return dossier.command_text(entry, moment)

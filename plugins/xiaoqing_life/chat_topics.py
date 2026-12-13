@@ -68,12 +68,7 @@ def match(heard: list[dict[str, Any]], topic: str) -> dict[str, Any] | None:
 
     key = normalize_for_match(topic)
     return next(
-        (
-            h
-            for h in heard
-            if normalize_for_match(str(h.get("topic", ""))) == key
-            or similar(str(h["topic"]), topic)
-        ),
+        (h for h in heard if normalize_for_match(h["topic"]) == key or similar(h["topic"], topic)),
         None,
     )
 
@@ -83,18 +78,18 @@ def record_heard(
 ) -> bool:
     """记下这一轮听到的话题词；返回是否改了状态。"""
 
-    heard: list[dict[str, Any]] = state.setdefault("heard_topics", [])
-    changed                     = False
+    heard   = state["heard_topics"]
+    changed = False
     for row in topics:
-        topic = str(row.get("topic") or "")
-        if not topic or is_blocked(" ".join([topic, *row.get("keywords", [])]), blocked):
+        topic = row["topic"]
+        if is_blocked(" ".join([topic, *row["keywords"]]), blocked):
             continue
         entry = match(heard, topic)
         if entry is None:
             heard.append(
                 {
                     "topic"      : topic,
-                    "keywords"   : list(row.get("keywords", [])),
+                    "keywords"   : list(row["keywords"]),
                     "first_at"   : now,
                     "last_at"    : now,
                     "turns"      : 1,
@@ -103,9 +98,9 @@ def record_heard(
                 }
             )
         else:
-            entry["last_at"]  = now
-            entry["turns"]    = int(entry.get("turns", 0)) + 1
-            merged            = [*entry.get("keywords", []), *row.get("keywords", [])]
+            entry["last_at"] = now
+            entry["turns"] += 1
+            merged            = [*entry["keywords"], *row["keywords"]]
             entry["keywords"] = list(dict.fromkeys(merged))[:MAX_KEYWORDS]
         changed = True
     if changed:
@@ -114,17 +109,11 @@ def record_heard(
 
 
 def prune(state: dict[str, Any], now: float) -> None:
-    heard = [
-        h
-        for h in state.get("heard_topics", [])
-        if now - float(h.get("last_at", 0.0)) <= HEARD_KEEP_DAYS * DAY
-    ]
-    heard.sort(key=lambda h: float(h.get("last_at", 0.0)))
+    heard = [h for h in state["heard_topics"] if now - h["last_at"] <= HEARD_KEEP_DAYS * DAY]
+    heard.sort(key=lambda h: h["last_at"])
     state["heard_topics"] = heard[-MAX_HEARD:]
     state["chat_topics"]  = [
-        p
-        for p in state.get("chat_topics", [])
-        if now - float(p.get("picked_at", 0.0)) <= PICK_KEEP_DAYS * DAY
+        p for p in state["chat_topics"] if now - p["picked_at"] <= PICK_KEEP_DAYS * DAY
     ]
 
 
@@ -132,38 +121,22 @@ def for_review(state: dict[str, Any], now: float) -> list[dict[str, Any]]:
     """睡前给她看的：这两三天听到、还没挑过的（挑剩下的过一周又听到才再给）。听到次数多的在前。"""
 
     rows = []
-    for h in state.get("heard_topics", []):
-        if now - float(h.get("last_at", 0.0)) > REVIEW_DAYS * DAY:
+    for h in state["heard_topics"]:
+        if now - h["last_at"] > REVIEW_DAYS * DAY:
             continue
-        status = h.get("status")
+        status = h["status"]
         if status == "picked":
             continue
-        reviewed = float(h.get("reviewed_at", 0.0))
-        if status == "skipped" and (
-            now - reviewed < SKIP_DAYS * DAY or float(h.get("last_at", 0.0)) <= reviewed
-        ):
+        reviewed = h["reviewed_at"]
+        if status == "skipped" and (now - reviewed < SKIP_DAYS * DAY or h["last_at"] <= reviewed):
             continue
         rows.append(h)
-    rows.sort(key=lambda h: (-int(h.get("turns", 0)), -float(h.get("last_at", 0.0))))
+    rows.sort(key=lambda h: (-h["turns"], -h["last_at"]))
     return rows[:MAX_REVIEW]
 
 
 def review_payload(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {
-            "topic"   : h["topic"],
-            "keywords": list(h.get("keywords", [])),
-            "times"   : int(h.get("turns", 0)),
-        }
-        for h in rows
-    ]
-
-
-def public_query(query: str, private: set[str]) -> str:
-    """搜索词里去掉含群里说法的那几个词（``private_words``）；全去掉了返回空串。"""
-
-    kept = [word for word in query.split() if not any(p in word for p in private)]
-    return " ".join(kept)
+    return [{"topic": h["topic"], "keywords": h["keywords"], "times": h["turns"]} for h in rows]
 
 
 def apply_review(
@@ -179,20 +152,21 @@ def apply_review(
     ``private`` 是群里在用、她没在公开材料里见过的说法：搜索词里含它们的词去掉，去光了就不挑。
     """
 
-    picks: list[dict[str, Any]] = state.setdefault("chat_topics", [])
-    by_key                      = {normalize_for_match(str(h["topic"])): h for h in offered}
-    chosen: set[str]            = set()
+    picks            = state["chat_topics"]
+    by_key           = {normalize_for_match(h["topic"]): h for h in offered}
+    chosen: set[str] = set()
     for row in raw if isinstance(raw, list) else []:
         if len(chosen) >= MAX_PICKS or not isinstance(row, dict):
             break
         key   = normalize_for_match(clean_text(row.get("topic"), TOPIC_CHARS))
-        query = public_query(clean_text(row.get("query"), QUERY_CHARS), private)
+        words = clean_text(row.get("query"), QUERY_CHARS).split()
+        query = " ".join(w for w in words if not any(p in w for p in private))
         why   = clean_text(row.get("why"), WHY_CHARS)
         if key not in by_key or key in chosen or not query or is_blocked(f"{query} {why}", blocked):
             continue
         chosen.add(key)
-        topic    = str(by_key[key]["topic"])
-        picks[:] = [p for p in picks if p.get("topic") != topic]
+        topic    = by_key[key]["topic"]
+        picks[:] = [p for p in picks if p["topic"] != topic]
         picks.append(
             {"topic": topic, "query": query, "why": why, "picked_at": now, "tried_at": 0.0}
         )
@@ -206,28 +180,24 @@ def fresh(state: dict[str, Any], now: float) -> list[dict[str, Any]]:
     """挑出来、还没去看过的话题，新挑的在前。离上一次顺着朋友的话题去搜还不到半天时先不给：她会去看看
     朋友们在聊什么，但上网的时间大多还是她自己的（生产里一天三次兴趣上网有两次是群聊话题）。"""
 
-    picks = state.get("chat_topics", [])
-    last = max((float(p.get("tried_at") or 0.0) for p in picks), default=0.0)
+    picks = state["chat_topics"]
+    last = max((p["tried_at"] for p in picks), default=0.0)
     if now - last < TRY_GAP_HOURS * 3600:
         return []
-    rows = [
-        p
-        for p in picks
-        if not p.get("tried_at") and now - float(p.get("picked_at", 0.0)) <= PICK_FRESH_DAYS * DAY
-    ]
-    return sorted(rows, key=lambda p: -float(p.get("picked_at", 0.0)))
+    rows = [p for p in picks if not p["tried_at"] and now - p["picked_at"] <= PICK_FRESH_DAYS * DAY]
+    return sorted(rows, key=lambda p: -p["picked_at"])
 
 
 def spark(state: dict[str, Any], now: float) -> bool:
     """有在上一次上网之后才挑出来、还没看过的话题：这次不用掷骰子。"""
 
-    since = float(state.get("last_session_end", 0.0))
-    return any(float(p.get("picked_at", 0.0)) > since for p in fresh(state, now))
+    since = state["last_session_end"]
+    return any(p["picked_at"] > since for p in fresh(state, now))
 
 
 def mark_tried(state: dict[str, Any], topic: str, now: float) -> None:
-    for pick in state.get("chat_topics", []):
-        if pick.get("topic") == topic:
+    for pick in state["chat_topics"]:
+        if pick["topic"] == topic:
             pick["tried_at"] = now
 
 
@@ -250,8 +220,8 @@ def heard_word(state: dict[str, Any], word: str, day: str, now: float) -> tuple[
     entry["days"] = [*entry["days"], day][-WORD_LOOKUP_DAYS:]
     entry["at"]   = now
     kept          = sorted(
-        ((w, e) for w, e in words.items() if now - float(e["at"]) <= WORD_KEEP_DAYS * DAY),
-        key=lambda pair: float(pair[1]["at"]),
+        ((w, e) for w, e in words.items() if now - e["at"] <= WORD_KEEP_DAYS * DAY),
+        key=lambda pair: pair[1]["at"],
     )
     state["group_words"] = dict(kept[-MAX_WORDS:])
     return len(entry["days"]), True

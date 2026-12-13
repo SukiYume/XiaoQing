@@ -18,15 +18,15 @@ from core.shared.log import LogEvent
 
 from . import activity, fetching, resonance, stats, watch_digest, watch_requests
 from .activity import SessionDeps, SessionOutcome, Span
-from .config import REASONING_ROUTE, LifeConfig
-from .digest import DigestResult, extract_json
+from .config import LifeConfig
+from .digest import DigestResult
 from .lifecycle import mark_seen
 from .planner import REQUESTED, Decision
 from .sources import deep, watch
 from .sources import video as media
 from .sources.base import SourceError, SourceItem
 from .stats import DAY
-from .stores import WATCH_CALLS, LifeStore, call_limit, new_id, reserve_llm_call
+from .stores import WATCH_CALLS, LifeStore, new_id
 from .video import WATCH_FRAMES, comment_times, plan_windows
 
 log = logging.getLogger(__name__)
@@ -59,10 +59,6 @@ async def digest_watch(
     """返回（整理结果, 失败原因）；模型调用先占 ``counter`` 这份预算再发出，和读这个视频用的是同一份。
     ``previous`` 是 /life watch 前面各段的摘要。"""
 
-    if not deps.reasoning_ok:
-        return None, "model_not_configured"
-    if not await reserve_llm_call(store, day, call_limit(cfg, counter), counter):
-        return None, "llm_exhausted"
     messages = watch_digest.build_messages(
         persona     = deps.persona,
         item        = item,
@@ -71,16 +67,9 @@ async def digest_watch(
         known_terms = [t["term"] for t in store.terms.values()],
         previous    = previous,
     )
-    try:
-        text = await deps.complete(REASONING_ROUTE, messages)
-    except Exception as exc:
-        log.warning(LogEvent("watch.digest_failed", error=exc))
-        return None, "model_failed"
-    raw = extract_json(text or "")
+    raw, reason = await activity.ask_model(store, cfg, deps, day, messages, counter=counter)
     if raw is None:
-        return None, "digest_unparseable"
-    if deps.on_digest is not None:
-        deps.on_digest(raw, [item])
+        return None, reason
     result = watch_digest.validate(raw, item, cfg.blocked_keywords)
     return (result, "") if result is not None else (None, "digest_invalid")
 
@@ -147,8 +136,8 @@ def watched_before(store: LifeStore, item: SourceItem, now: float) -> dict[str, 
             e
             for e in reversed(store.episodes)
             if e["item_id"] == item.item_id
-            and e.get("activity") in (REQUESTED, VIDEO_WATCH)
-            and now - float(e["at"]) <= REUSE_DAYS * DAY
+            and e["activity"] in (REQUESTED, VIDEO_WATCH)
+            and now - e["at"] <= REUSE_DAYS * DAY
         ),
         None,
     )
@@ -182,14 +171,14 @@ async def run(
 ) -> SessionOutcome:
     """看朋友请她看的那个视频；请求在开始时标成正在看，结束时标成看完或没看成。"""
 
-    request_id = str(decision.params["request_id"])
+    request_id = decision.params["request_id"]
     request    = watch_requests.get(store.state, request_id)
     if request is None:
         return SessionOutcome("skipped", "request_gone")
     await store.mutate(lambda s: watch_requests.start(s.state, request_id, day))
     # 取材：分 P、弹幕、热评、简介
     try:
-        item = await gather(cfg, deps, str(request["link"]))
+        item = await gather(cfg, deps, request["link"])
     except SourceError as exc:
         log.warning(LogEvent("source.failed", source="bili_video", reason_code=exc.reason))
         return await _fail(store, request_id, exc.reason, decision, span, deps)

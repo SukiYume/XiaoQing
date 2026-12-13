@@ -63,19 +63,17 @@ SHARE_HOURS     = 24
 
 
 def drafting(works: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [w for w in works if w.get("status") == "drafting"]
+    return [w for w in works if w["status"] == "drafting"]
 
 
 def get_work(works: list[dict[str, Any]], work_id: str) -> dict[str, Any] | None:
-    return next((w for w in works if w.get("id") == work_id), None)
+    return next((w for w in works if w["id"] == work_id), None)
 
 
 def topics_match(a: str, b: str) -> bool:
     """两个话题是同一件事：归一化后相等 / 互相包含（≥2 字）/ 相似。"""
 
     na, nb = normalize_for_match(a), normalize_for_match(b)
-    if not na or not nb:
-        return False
     if na == nb or (len(na) >= 2 and len(nb) >= 2 and (na in nb or nb in na)):
         return True
     return similar(a, b)
@@ -84,15 +82,13 @@ def topics_match(a: str, b: str) -> bool:
 def liked_episode(episode: Mapping[str, Any]) -> bool:
     """她这次点开并喜欢（或又爱又嫌）的经历；自动补记的不算。"""
 
-    return episode.get("feeling") in ("like", "mixed") and not episode.get("auto")
+    return episode["feeling"] in ("like", "mixed") and not episode["auto"]
 
 
 def episode_related(episode: Mapping[str, Any], topic: str) -> bool:
-    if any(topics_match(str(t), topic) for t in episode.get("topics", [])):
+    if any(topics_match(t, topic) for t in episode["topics"]):
         return True
-    return bool(topic) and normalize_for_match(topic) in normalize_for_match(
-        str(episode.get("title", ""))
-    )
+    return bool(topic) and normalize_for_match(topic) in normalize_for_match(episode["title"])
 
 
 LOOKBACK_DAYS = 30
@@ -104,16 +100,8 @@ def _since(work: Mapping[str, Any]) -> float:
     从没整理过的作品往前看 30 天：作品是睡前凭已有的经历开的，第一次整理就该能用上它们。
     """
 
-    seen = max(float(work.get("last_op_at") or 0.0), float(work.get("last_review_at") or 0.0))
-    if seen:
-        return seen
-    return float(work.get("created_at") or 0.0) - LOOKBACK_DAYS * DAY
-
-
-def _touched(work: Mapping[str, Any]) -> float:
-    """真正动过（有改动）的时间；自动搁置按它算。"""
-
-    return float(work.get("last_op_at") or work.get("created_at") or 0.0)
+    seen: float = max(work["last_op_at"], work.get("last_review_at", 0.0))
+    return seen or work["created_at"] - LOOKBACK_DAYS * DAY
 
 
 def related_episodes(
@@ -122,16 +110,16 @@ def related_episodes(
     """上次整理以来与话题相关、喜欢或 mixed 的经历（新的在前）。"""
 
     since = _since(work)
-    cited = {str(i) for e in work.get("entries", []) for i in e.get("episode_ids", [])}
+    cited = {i for e in work["entries"] for i in e["episode_ids"]}
     rows  = [
         e
         for e in episodes
         if liked_episode(e)
-        and float(e.get("at", 0.0)) > since
-        and e.get("id") not in cited
-        and episode_related(e, str(work["topic"]))
+        and e["at"] > since
+        and e["id"] not in cited
+        and episode_related(e, work["topic"])
     ]
-    rows.sort(key=lambda e: float(e.get("at", 0.0)), reverse=True)
+    rows.sort(key=lambda e: e["at"], reverse=True)
     return rows[:RECORD_EPISODES]
 
 
@@ -143,26 +131,26 @@ def related_notes(
     rows: list[dict[str, Any]] = []
     since                      = _since(work)
     for thread in threads:
-        if not topics_match(str(thread.get("topic", "")), str(work["topic"])):
+        if not topics_match(thread["topic"], work["topic"]):
             continue
-        if thread.get("takeaway") and float(thread.get("updated_at", 0.0)) > since:
+        if thread["takeaway"] and thread["updated_at"] > since:
             rows.append(
                 {
-                    "thread": thread.get("title", ""),
+                    "thread": thread["title"],
                     "text"  : thread["takeaway"],
                     "kind"  : "takeaway",
-                    "at"    : float(thread.get("updated_at", 0.0)),
+                    "at"    : thread["updated_at"],
                 }
             )
-        for note in thread.get("notes", []):
-            if note.get("kind") == "finding" and float(note.get("at", 0.0)) > since:
+        for note in thread["notes"]:
+            if note["kind"] == "finding" and note["at"] > since:
                 rows.append(
                     {
-                        "thread"    : thread.get("title", ""),
-                        "text"      : note.get("note", ""),
+                        "thread"    : thread["title"],
+                        "text"      : note["note"],
                         "kind"      : "finding",
-                        "at"        : float(note["at"]),
-                        "episode_id": str(note.get("episode_id") or ""),
+                        "at"        : note["at"],
+                        "episode_id": note["episode_id"],
                     }
                 )
     rows.sort(key=lambda r: r["at"], reverse=True)
@@ -176,7 +164,7 @@ def with_note_episodes(
 
     have  = {e["id"] for e in episodes}
     wants = {n["episode_id"] for n in notes if n.get("episode_id") and n["episode_id"] not in have}
-    extra = [e for e in store.episodes if e.get("id") in wants]
+    extra = [e for e in store.episodes if e["id"] in wants]
     return [*episodes, *extra][: RECORD_EPISODES + RECORD_NOTES]
 
 
@@ -192,13 +180,13 @@ def todo_check(work: Mapping[str, Any], now: float = 0.0) -> dict[str, Any] | No
 
     todos = [
         e
-        for e in work.get("entries", [])
-        if e.get("kind") == "todo"
-        and e.get("check")
-        and int(e.get("check_tries", 0)) < MAX_CHECK_TRIES
-        and now - float(e.get("check_tried_at", 0.0)) >= CHECK_RETRY_DAYS * DAY
+        for e in work["entries"]
+        if e["kind"] == "todo"
+        and e["check"]
+        and e.get("check_tries", 0) < MAX_CHECK_TRIES
+        and now - e.get("check_tried_at", 0.0) >= CHECK_RETRY_DAYS * DAY
     ]
-    return min(todos, key=lambda e: float(e.get("added_at", 0.0))) if todos else None
+    return min(todos, key=lambda e: e["added_at"]) if todos else None
 
 
 # ───────────────────────────── 规划器候选 ─────────────────────────────
@@ -220,9 +208,9 @@ def work_on_score(
     todo  = todo_check(work, now) is not None
     if fresh == 0 and not todo:
         return None
-    recent = list(state.get("recent", []))[-3:]
-    streak = sum(1 for r in recent if r.get("choice") == WORK_ON) >= 2
-    cool   = now - float(state.get("last_work_on_at", 0.0)) < COOL_SECONDS
+    recent = state.get("recent", [])[-3:]
+    streak = sum(1 for r in recent if r["choice"] == WORK_ON) >= 2
+    cool   = now - state.get("last_work_on_at", 0.0) < COOL_SECONDS
     return (
         SCORE_BASE
         + SCORE_PER_NEW * min(fresh, 2)
@@ -258,7 +246,8 @@ def can_start(cfg: LifeConfig, store: LifeStore, now: float) -> bool:
 
     if cfg.max_active_works <= 0 or len(drafting(store.works)) >= cfg.max_active_works:
         return False
-    return now - float(store.state.get("last_work_start", 0.0)) >= cfg.work_start_gap_days * DAY
+    last: float = store.state.get("last_work_start", 0.0)
+    return now - last >= cfg.work_start_gap_days * DAY
 
 
 LASTING_SECONDS = 20 * 3600
@@ -271,27 +260,21 @@ def _lasting(times: Iterable[float]) -> bool:
     return len(stamps) >= 2 and max(stamps) - min(stamps) >= LASTING_SECONDS
 
 
-def _formed_interest(entry: Mapping[str, Any], now: float) -> bool:
-    if interest_stage(dict(entry), now) not in ("repeated", "consistent"):
+def _formed_interest(entry: dict[str, Any], now: float) -> bool:
+    if interest_stage(entry, now) not in ("repeated", "consistent"):
         return False
-    return _lasting(
-        float(e.get("at", 0.0)) for e in entry.get("evidence", []) if float(e.get("delta", 0)) > 0
-    )
+    return _lasting(e["at"] for e in entry["evidence"] if e["delta"] > 0)
 
 
 def _grounded_topic(store: LifeStore, topic: str, now: float) -> bool:
     """话题有依据：并入的兴趣是 repeated / consistent 且证据跨开约一天，或和 30 天内 done 的小课题话题相近。"""
 
-    for key, entry in store.interests.items():
-        if topics_match(key, topic) and _formed_interest(entry, now):
-            return True
+    if any(topics_match(k, topic) and _formed_interest(e, now) for k, e in store.interests.items()):
+        return True
     return any(
-        t.get("status") == "done"
-        and now - float(t.get("updated_at", 0.0)) <= DONE_THREAD_DAYS * DAY
-        and (
-            topics_match(str(t.get("topic", "")), topic)
-            or topics_match(str(t.get("title", "")), topic)
-        )
+        t["status"] == "done"
+        and now - t["updated_at"] <= DONE_THREAD_DAYS * DAY
+        and (topics_match(t["topic"], topic) or topics_match(t["title"], topic))
         for t in store.threads
     )
 
@@ -301,22 +284,16 @@ def candidate_topics(store: LifeStore, cfg: LifeConfig, now: float) -> list[str]
 
     if not can_start(cfg, store, now):
         return []
-    pool: list[str] = []
-    for key, entry in store.interests.items():
-        if _formed_interest(entry, now):
-            pool.append(key)
+    pool = [key for key, entry in store.interests.items() if _formed_interest(entry, now)]
     for thread in store.threads:
-        if (
-            thread.get("status") == "done"
-            and now - float(thread.get("updated_at", 0.0)) <= DONE_THREAD_DAYS * DAY
-        ):
-            pool.append(str(thread.get("topic") or thread.get("title", ""))[:TOPIC_CHARS])
+        if thread["status"] == "done" and now - thread["updated_at"] <= DONE_THREAD_DAYS * DAY:
+            pool.append((thread["topic"] or thread["title"])[:TOPIC_CHARS])
     liked = [e for e in store.episodes if liked_episode(e)]
     for episode in liked:
-        for topic in episode.get("topics", []):
-            if _lasting(float(e.get("at", 0.0)) for e in liked if episode_related(e, str(topic))):
-                pool.append(str(topic))
-    mine             = [str(w.get("topic", "")) for w in drafting(store.works)]
+        for topic in episode["topics"]:
+            if _lasting(e["at"] for e in liked if episode_related(e, topic)):
+                pool.append(topic)
+    mine             = [w["topic"] for w in drafting(store.works)]
     found: list[str] = []
     for topic in pool:
         topic = topic.strip()[:TOPIC_CHARS]
@@ -344,12 +321,12 @@ def start_work(store: LifeStore, cfg: LifeConfig, raw: Any, now: float) -> None:
         [
             e
             for e in store.episodes
-            if e.get("id") in ids and liked_episode(e) and episode_related(e, topic)
+            if e["id"] in ids and liked_episode(e) and episode_related(e, topic)
         ]
         if isinstance(ids, list)
         else []
     )
-    if not (_grounded_topic(store, topic, now) or _lasting(float(e.get("at", 0.0)) for e in cited)):
+    if not (_grounded_topic(store, topic, now) or _lasting(e["at"] for e in cited)):
         return
     why = clean_text(raw.get("why"), WHY_CHARS)
     if is_blocked(why, blocked):
@@ -415,25 +392,29 @@ def apply_ops(
         op    = row.get("op")
         ids   = row.get("episode_ids")
         text  = clean_text(row.get("text"), ENTRY_CHARS)
-        entry = next((e for e in entries if e.get("id") == row.get("entry")), None)
-        cited = [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
-        valid = bool(cited) and len(cited) == len(ids or []) and all(i in grounds for i in cited)
-        blobs = " ".join(grounds[i] for i in cited if i in grounds)
+        entry = next((e for e in entries if e["id"] == row.get("entry")), None)
+        # 引用的经历 ID 必须是非空列表且全部在本次给出的范围内，否则当作没有引用。
+        cited = (
+            ids
+            if isinstance(ids, list) and all(isinstance(i, str) and i in grounds for i in ids)
+            else []
+        )
+        blobs = " ".join(grounds[i] for i in cited)
         real  = [reading.get(i) or i for i in cited]
         if op == "add":
             kind  = row.get("kind")
             check = clean_text(row.get("check"), CHECK_CHARS)
             if (
                 kind not in KINDS
-                or not valid
+                or not cited
                 or len(entries) >= MAX_ENTRIES
                 or not text_ok(text, blocked)
                 or (kind == "todo" and not text_ok(check, blocked))
                 or (kind == "item" and not _item_grounded(text, blobs))
             ):
                 continue
-            work["entry_seq"] = int(work.get("entry_seq", 0)) + 1
-            entry             = {
+            work["entry_seq"] += 1
+            entry = {
                 "id"         : f"w{work['entry_seq']}",
                 "kind"       : kind,
                 "text"       : text,
@@ -447,7 +428,7 @@ def apply_ops(
                 work["last_add_at"] = now
             applied.append(("add", entry))
         elif op == "revise" and entry is not None:
-            if not valid or not text_ok(text, blocked):
+            if not cited or not text_ok(text, blocked):
                 continue
             if entry["kind"] == "item" and not _item_grounded(text, blobs):
                 continue
@@ -457,9 +438,9 @@ def apply_ops(
             entries.remove(entry)
             applied.append(("remove", entry))
         elif op == "verify" and entry is not None and entry["kind"] == "todo":
-            if not valid or not all(i in reading for i in cited):
+            if not cited or not all(i in reading for i in cited):
                 continue
-            new_text = text or str(entry["text"])
+            new_text = text or entry["text"]
             if not text_ok(new_text, blocked):
                 continue
             entry.update(kind="point", text=new_text, episode_ids=real, check="", revised_at=now)
@@ -473,18 +454,18 @@ def note_check_try(
 ) -> None:
     """这次查了这个 todo 的词却没核实：记一次（歇 7 天，两次后不再查）。"""
 
-    if any(op == "verify" and e.get("id") == entry_id for op, e in applied):
+    if any(op == "verify" and e["id"] == entry_id for op, e in applied):
         return
-    entry = next((e for e in work["entries"] if e.get("id") == entry_id), None)
-    if entry is not None and entry.get("kind") == "todo":
-        entry["check_tries"]    = int(entry.get("check_tries", 0)) + 1
+    entry = next((e for e in work["entries"] if e["id"] == entry_id), None)
+    if entry is not None and entry["kind"] == "todo":
+        entry["check_tries"]    = entry.get("check_tries", 0) + 1
         entry["check_tried_at"] = now
 
 
 def finish_status(work: dict[str, Any], wanted: Any, now: float) -> None:
     """``done`` 需要 ≥4 条非 todo 条目。"""
 
-    solid = sum(1 for e in work["entries"] if e.get("kind") != "todo")
+    solid = sum(1 for e in work["entries"] if e["kind"] != "todo")
     if wanted == "done" and solid >= MIN_DONE_ENTRIES:
         work["status"]  = "done"
         work["done_at"] = now
@@ -495,28 +476,26 @@ def record_ops(work: dict[str, Any], applied: list[tuple[str, dict[str, Any]]], 
 
     if not applied:
         return
-    work["revisions"]  = int(work.get("revisions", 0)) + 1
+    work["revisions"] += 1
     work["updated_at"] = now
     work["last_op_at"] = now
     texts              = [
-        str(e["text"])
-        for op, e in applied
-        if op in ("add", "revise", "verify") and e.get("kind") != "todo"
+        e["text"] for op, e in applied if op in ("add", "revise", "verify") and e["kind"] != "todo"
     ]
-    work["last_ops"] = [*work.get("last_ops", []), *texts][-MAX_LAST_OPS:]
+    work["last_ops"] = [*work["last_ops"], *texts][-MAX_LAST_OPS:]
 
 
 def housekeep(works: list[dict[str, Any]], now: float) -> None:
     """21 天没动过的 drafting 自动 shelved；done / shelved 保留 180 天。"""
 
     for work in works:
-        if work.get("status") == "drafting" and now - _touched(work) > SHELVE_DAYS * DAY:
+        # 搁置按真正动过（有改动）的时间算，不按看过材料的时间。
+        touched = work["last_op_at"] or work["created_at"]
+        if work["status"] == "drafting" and now - touched > SHELVE_DAYS * DAY:
             work["status"]     = "shelved"
             work["updated_at"] = now
     works[:] = [
-        w
-        for w in works
-        if w.get("status") == "drafting" or now - float(w.get("updated_at", 0.0)) <= KEEP_DAYS * DAY
+        w for w in works if w["status"] == "drafting" or now - w["updated_at"] <= KEEP_DAYS * DAY
     ]
 
 
@@ -524,7 +503,7 @@ def housekeep(works: list[dict[str, Any]], now: float) -> None:
 
 
 def progress_word(work: Mapping[str, Any]) -> str:
-    solid = sum(1 for e in work.get("entries", []) if e.get("kind") != "todo")
+    solid = sum(1 for e in work["entries"] if e["kind"] != "todo")
     if solid < 3:
         return "刚开了个头"
     return "攒了一些" if solid < 7 else "快弄完了"
@@ -536,10 +515,8 @@ def shown_works(works: Iterable[dict[str, Any]], now: float) -> list[dict[str, A
     return [
         w
         for w in works
-        if w.get("status") == "drafting"
-        or (
-            w.get("status") == "done" and now - float(w.get("done_at", 0.0)) <= DONE_SHOW_DAYS * DAY
-        )
+        if w["status"] == "drafting"
+        or (w["status"] == "done" and now - w["done_at"] <= DONE_SHOW_DAYS * DAY)
     ]
 
 
@@ -551,22 +528,22 @@ def pick_work(
     rows   = shown_works(works, now)
     folded = normalize_for_match(context)
     scored = [(overlap(context, f"{w['title']} {w['topic']}"), w) for w in rows]
-    scored = [p for p in scored if p[0] >= 2 or mentions_topic(folded, str(p[1]["topic"]))]
+    scored = [p for p in scored if p[0] >= 2 or mentions_topic(folded, p[1]["topic"])]
     if scored:
         return max(scored, key=lambda p: p[0])[1]
     if any_work and rows:
-        return max(rows, key=lambda w: float(w.get("updated_at", 0.0)))
+        return max(rows, key=lambda w: w["updated_at"])
     return None
 
 
 def work_line(work: Mapping[str, Any]) -> str:
     """一行：在慢慢整理的《…》（形式，进度）；最近加了：……；done 的写“之前整理完的”。不报条数。"""
 
-    form = FORMS.get(str(work.get("form")), "小作品")
-    if work.get("status") == "done":
+    form = FORMS.get(work["form"], "小作品")
+    if work["status"] == "done":
         return f"你之前整理完的：《{work['title']}》（{form}）"
     line = f"你在慢慢整理的：《{work['title']}》（{form}，{progress_word(work)}）"
-    last = work.get("last_ops") or []
+    last = work["last_ops"]
     return f"{line}；最近加了：{last[-1]}" if last else line
 
 
@@ -575,10 +552,10 @@ def excerpt_block(work: Mapping[str, Any]) -> str:
 
     head  = f"你自己整理的《{work['title']}》（你写的东西，可以照着发，也可以挑几条说）："
     lines = [head]
-    if work.get("intro"):
-        lines.append(str(work["intro"]))
-    for entry in work.get("entries", [])[:EXCERPT_ENTRIES]:
-        mark = "（待核实）" if entry.get("kind") == "todo" else ""
+    if work["intro"]:
+        lines.append(work["intro"])
+    for entry in work["entries"][:EXCERPT_ENTRIES]:
+        mark = "（待核实）" if entry["kind"] == "todo" else ""
         lines.append(f"- {mark}{entry['text']}")
     text = "\n".join(lines)
     return text if len(text) <= EXCERPT_CHARS else text[: EXCERPT_CHARS - 1] + "…"
@@ -591,15 +568,15 @@ def share_candidate(works: Iterable[dict[str, Any]], moment: datetime) -> dict[s
     rows = [
         w
         for w in works
-        if w.get("status") in ("drafting", "done")
-        and w.get("last_ops")
-        and 0 < now - float(w.get("last_add_at", 0.0)) <= SHARE_HOURS * 3600
+        if w["status"] in ("drafting", "done")
+        and w["last_ops"]
+        and 0 < now - w["last_add_at"] <= SHARE_HOURS * 3600
     ]
     if not rows:
         return None
-    work = max(rows, key=lambda w: float(w.get("last_add_at", 0.0)))
+    work = max(rows, key=lambda w: w["last_add_at"])
     return {
         "episode_id": f"work:{work['id']}:{day_key(moment)}",
         "line"      : f"你在整理的《{work['title']}》刚更新了：{work['last_ops'][-1]}",
-        "topics"    : [str(work["topic"])],
+        "topics"    : [work["topic"]],
     }

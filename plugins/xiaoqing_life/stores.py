@@ -1,7 +1,7 @@
-"""全部持久化：内存快照 + 原子 JSON 写入（带备份），一把锁串行所有写。
+"""全部持久化：内存快照 + 原子 JSON 写入，一把锁串行所有写。
 
 读取走内存快照（``turn_context`` 不碰磁盘）；修改只能经 ``mutate``：同步函数在锁内改内存，
-随后把有变化的文件原子写盘。主文件损坏时先读备份，都坏时隔离旧文件从空开始。
+随后把有变化的文件原子写盘。读到损坏的文件时直接抛错。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 
 from core.sdk.address import parse_scope
 from core.sdk.interfaces import OwnerMigration
-from core.shared.atomic_store import AtomicJsonStore, quarantine_corrupt_file
+from core.sdk.plugin_base import load_json, write_json
 from core.shared.lifecycle import to_thread_owned
 
 from . import stats
@@ -26,22 +26,12 @@ T = TypeVar("T")
 
 
 def read_collection(path: Path, expected: type):
-    """主文件与同代备份均只读。新装时返回空集合，损坏时让网页显示读取失败。"""
-    broken = False
-    for candidate in (path, path.with_suffix(".json.bak")):
-        try:
-            value = json.loads(candidate.read_bytes())
-        except FileNotFoundError:
-            continue
-        except (UnicodeError, ValueError):
-            broken = True
-            continue
-        if isinstance(value, expected):
-            return value
-        broken = True
-    if broken:
+    """只读。新装时返回空集合，读不懂时抛 ``ValueError``，让网页显示读取失败。"""
+
+    value = load_json(path, expected())
+    if not isinstance(value, expected):
         raise ValueError("invalid life collection")
-    return expected()
+    return value
 
 
 def life_data_directory(root: Path, config: dict | None = None) -> Path:
@@ -51,8 +41,8 @@ def life_data_directory(root: Path, config: dict | None = None) -> Path:
     return Path(root, config.get("data_root", "data"), "xiaoqing_life")
 
 
-# 文件名 -> 工厂（空值）。类型也用来校验读回的内容。
-_COLLECTIONS: dict[str, Callable[[], Any]] = {
+# 文件名 -> 类型（空值就是 ``类型()``），也用来校验读回的内容。
+_COLLECTIONS: dict[str, type] = {
     "episodes"   : list,
     "terms"      : dict,
     "expressions": list,
@@ -60,7 +50,6 @@ _COLLECTIONS: dict[str, Callable[[], Any]] = {
     "threads"    : list,
     "seen"       : dict,
     "state"      : dict,
-    "snapshots"  : list,
     "journal"    : list,
     "memes"      : dict,
     "learnings"  : list,
@@ -116,28 +105,6 @@ def default_state() -> dict[str, Any]:
     }
 
 
-def _quarantine(path: Path) -> None:
-    """读不懂的旧文件改名留底，让插件从空开始，而不是反复覆盖或崩溃。"""
-
-    try:
-        quarantine_corrupt_file(path, suffix=".corrupt")
-    except OSError:
-        return
-
-
-def _load_collection(path: Path, empty: Callable[[], Any]) -> Any:
-    store = AtomicJsonStore(path)
-    value = store.read(None)  # 主文件坏了会尝试用备份恢复
-    if value is None:
-        if path.exists():
-            _quarantine(path)
-        return empty()
-    if not isinstance(value, type(empty())):
-        _quarantine(path)
-        return empty()
-    return value
-
-
 def video_job_scopes(key: str) -> tuple[str, str]:
     scope, _, actor = key.partition("/")
     if parse_scope(actor).kind != "private" or (
@@ -161,7 +128,6 @@ class LifeStore:
         self.threads: list[dict[str, Any]]        = []
         self.seen: dict[str, float]               = {}
         self.state: dict[str, Any]                = default_state()
-        self.snapshots: list[dict[str, Any]]      = []
         self.journal: list[dict[str, Any]]        = []
         self.memes: dict[str, dict[str, Any]]     = {}
         self.learnings: list[dict[str, Any]]      = []
@@ -188,19 +154,19 @@ class LifeStore:
             merged[job["key"]] = job
         if moved and migration.merge:
             state = {**self.state, "video_jobs": list(merged.values())}
-            migration.json(self._path("state"), state, backup=True)
+            migration.json(self._path("state"), state)
             migration.after.append(lambda: self.state.update(video_jobs=state["video_jobs"]))
         return moved
 
     def seen_items(self) -> set[str]:
-        return set(self.seen).union(row["item_id"] for row in self.episodes if row.get("item_id"))
+        return set(self.seen).union(row["item_id"] for row in self.episodes)
 
     def load(self) -> None:
         """同步读取全部文件；插件初始化时调用一次。"""
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        for name, empty in _COLLECTIONS.items():
-            value = _load_collection(self._path(name), empty)
+        for name, kind in _COLLECTIONS.items():
+            value = read_collection(self._path(name), kind)
             if name == "state":
                 value = {**default_state(), **value}
             setattr(self, name, value)
@@ -221,15 +187,11 @@ class LifeStore:
                 pending.append((name, text))
         return pending
 
-    async def mutate(self, fn: Callable[[LifeStore], T], *, rewrite: str = "") -> T:
-        """在锁内同步改内存，再把有变化的文件写盘。``fn`` 内不要 await。
-
-        ``rewrite`` 指定的那份没有变化也重写主文件和备份：上次只写成主文件时，备份里还有删掉的内容。
-        """
+    async def mutate(self, fn: Callable[[LifeStore], T]) -> T:
+        """在锁内同步改内存，再把有变化的文件写盘。``fn`` 内不要 await。"""
 
         async with self._lock:
             result = fn(self)
-            self._written.pop(rewrite, None)
             await self._flush()
             return result
 
@@ -240,8 +202,7 @@ class LifeStore:
     async def _flush(self) -> None:
         # 取消时等写盘线程结束再放锁，旧内容不会盖掉后来的写入
         for name, text in self._pending_writes():
-            store = AtomicJsonStore(self._path(name))
-            await to_thread_owned(store.write_with_backup, json.loads(text))
+            await to_thread_owned(write_json, self._path(name), json.loads(text))
             self._written[name] = text
 
 
@@ -253,15 +214,14 @@ def lookup_missed(state: dict[str, Any], term: str, now: float) -> bool:
     """这个说法 30 天内去百科查过、没查到：先不再排队（聊天侧每次听到没确认的说法都会交过来）。"""
 
     at = state.get("lookup_misses", {}).get(term)
-    return isinstance(at, (int, float)) and now - float(at) < LOOKUP_MISS_DAYS * DAY
+    return at is not None and now - at < LOOKUP_MISS_DAYS * DAY
 
 
 def record_lookup_misses(state: dict[str, Any], terms: list[str], now: float) -> None:
     misses: dict[str, float] = state.setdefault("lookup_misses", {})
-    for term in terms:
-        misses[term] = now
+    misses.update(dict.fromkeys(terms, now))
     fresh = sorted(
-        ((t, float(at)) for t, at in misses.items() if now - float(at) < LOOKUP_MISS_DAYS * DAY),
+        ((t, at) for t, at in misses.items() if now - at < LOOKUP_MISS_DAYS * DAY),
         key=lambda pair: pair[1],
     )
     state["lookup_misses"] = dict(fresh[-MAX_LOOKUP_MISSES:])
@@ -278,11 +238,11 @@ def queue_for_lookup(state: dict[str, Any], term: str, now: float) -> bool:
 
 
 def done_today(state: dict[str, Any], name: str, day: str) -> bool:
-    return bool(state.get("done_on", {}).get(name) == day)
+    return bool(state["done_on"].get(name) == day)
 
 
 def mark_done(state: dict[str, Any], name: str, day: str) -> None:
-    state.setdefault("done_on", {})[name] = day
+    state["done_on"][name] = day
 
 
 def roll_day(state: dict[str, Any], day: str) -> None:
@@ -298,7 +258,7 @@ def roll_day(state: dict[str, Any], day: str) -> None:
 def calls_today(state: dict[str, Any], counter: str, day: str) -> int:
     """``counter`` 这份预算在 ``day`` 用掉的次数；状态还停在前一天时是 0。"""
 
-    return int(state.get(counter, 0)) if state.get("day") == day else 0
+    return state[counter] if state["day"] == day else 0
 
 
 def call_limit(cfg: LifeConfig, counter: str) -> int:
@@ -316,10 +276,9 @@ async def reserve_llm_call(
     def reserve(s: LifeStore) -> bool:
         roll_day(s.state, day)
         if counter != FORCED:
-            used = int(s.state.get(counter, 0))
-            if used >= limit:
+            if s.state[counter] >= limit:
                 return False
-            s.state[counter] = used + 1
+            s.state[counter] += 1
         stats.bump(s.state, day, {CALL_STATS[counter]: 1})
         return True
 

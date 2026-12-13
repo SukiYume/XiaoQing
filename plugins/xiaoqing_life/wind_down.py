@@ -23,7 +23,7 @@ from .config import REASONING_ROUTE, LifeConfig
 from .digest import extract_json
 from .lifecycle import is_experience
 from .safety import clean_text, is_blocked
-from .stats import DAY, day_key, episode_day, life_date
+from .stats import DAY, day_key, life_date, today_episodes
 from .stores import LifeStore, done_today, mark_done, new_id, reserve_llm_call
 
 log = logging.getLogger(__name__)
@@ -56,26 +56,13 @@ class WindDownResult:
     details: dict[str, int] = field(default_factory=dict)
 
 
-def _today_episodes(store: LifeStore, moment: datetime) -> list[dict[str, Any]]:
-    """她这一天（起床到现在，凌晨 5 点前算前一天）刷过的经历。"""
-
-    day, now = day_key(moment), moment.timestamp()
-    return [
-        e for e in store.episodes if episode_day(e, moment.tzinfo) == day and float(e["at"]) <= now
-    ]
-
-
 def _week_key(moment: datetime) -> str:
     iso = life_date(moment).isocalendar()
     return f"{iso.year}-W{iso.week:02d}"
 
 
 def recent_diaries(store: LifeStore, now: float) -> list[dict[str, Any]]:
-    return [
-        j
-        for j in store.journal
-        if j.get("kind") == "diary" and now - float(j.get("at", 0.0)) <= 7 * DAY
-    ]
+    return [j for j in store.journal if j["kind"] == "diary" and now - j["at"] <= 7 * DAY]
 
 
 def weekly_wanted(store: LifeStore, moment: datetime) -> bool:
@@ -83,7 +70,7 @@ def weekly_wanted(store: LifeStore, moment: datetime) -> bool:
 
     if life_date(moment).weekday() != 6:
         return False
-    if any(j.get("kind") == "weekly" and j.get("week") == _week_key(moment) for j in store.journal):
+    if any(j["kind"] == "weekly" and j.get("week") == _week_key(moment) for j in store.journal):
         return False
     return bool(recent_diaries(store, moment.timestamp()))
 
@@ -109,19 +96,18 @@ def build_messages(
     record: dict[str, Any] = {
         "date"    : day_key(moment),
         "episodes": [
-            {key: e.get(key, "") for key in ("id", "title", "reaction", "feeling", "gist")}
+            {key: e[key] for key in ("id", "title", "reaction", "feeling", "gist")}
             for e in episodes
             if is_experience(e)
         ],
         "threads": [
             {
-                "id": t["id"],
-                "title": t["title"],
-                "kind": t.get("kind", ""),
-                "status": t["status"],
-                "notes": [{**n, "today": n.get("episode_id") in today} for n in t.get("notes", [])],
+                "id"     : t["id"],
+                "title"  : t["title"],
+                "kind"   : t["kind"],
+                "status" : t["status"],
+                "notes"  : [{**n, "today": n["episode_id"] in today} for n in t["notes"]],
                 "actions": methods_mod.action_rows(t),
-                **({"claim": t["claim"]} if t.get("claim") else {}),
             }
             for t in (
                 *thread_ops.active_threads(store.threads),
@@ -224,11 +210,10 @@ def apply_threads(
             done += 1
             backing = [e for e in notes if e["id"] in cited]
             conf, count = knowledge.assess(backing)
-            if thread.get("kind") == "view":
+            if thread["kind"] == "view":
                 conf = knowledge.VIEWS
             thread["confidence"] = conf
             store.learnings.append(_learning(thread, takeaway, cited, now, conf, count))
-            methods_mod.on_thread_done(store.methods, thread)
             finished.append(thread)
         elif thread["status"] in ("open", "parked") and action == "drop":
             thread_ops.drop(thread, now, clean_text(row.get("reason"), 30))
@@ -241,18 +226,17 @@ def _learning(
     text: str,
     episode_ids: list[str],
     now: float,
-    confidence: str = "",
-    sources: int    = 0,
+    confidence: str,
+    sources: int,
 ) -> dict[str, Any]:
     return {
         "id"         : new_id("l"),
-        "topic"      : str(thread.get("title", ""))[:20],
+        "topic"      : thread["title"][:20],
         "cues"       : list(thread.get("cues", [])),
         "text"       : text.strip()[:80],
         "thread_id"  : thread["id"],
         "episode_ids": episode_ids,
         "created_at" : now,
-        "last_used"  : 0.0,
         "confidence" : confidence,
         "sources"    : sources,
     }
@@ -262,19 +246,10 @@ def prune_learnings(learnings: list[dict[str, Any]], cfg: LifeConfig, now: float
     """保留 ``learning_keep_days`` 天、至多 100 条（先丢最旧的）。"""
 
     learnings[:] = [
-        row
-        for row in learnings
-        if now - float(row.get("created_at", 0.0)) <= cfg.learning_keep_days * DAY
+        row for row in learnings if now - row["created_at"] <= cfg.learning_keep_days * DAY
     ]
-    learnings.sort(key=lambda row: float(row.get("created_at", 0.0)))
+    learnings.sort(key=lambda row: row["created_at"])
     del learnings[:-MAX_LEARNINGS]
-
-
-def prune_journal(journal: list[dict[str, Any]], now: float) -> None:
-    journal[:] = [j for j in journal if now - float(j.get("at", 0.0)) <= JOURNAL_KEEP_DAYS * DAY]
-
-
-_ACTIVE: set[LifeStore] = set()
 
 
 async def run_wind_down(
@@ -287,96 +262,88 @@ async def run_wind_down(
     moment_line: str,
     reasoning_ok: bool,
 ) -> WindDownResult:
-    """同一个存储同时只整理一次；已完成的生活日从持久记录判断。"""
-    if done_today(store.state, "wind_down", day_key(moment)) or store in _ACTIVE:
+    """睡前整理；已完成的生活日从持久记录判断。"""
+
+    day, now = day_key(moment), moment.timestamp()
+    if done_today(store.state, "wind_down", day):
         return WindDownResult("skipped", "already_started")
-    _ACTIVE.add(store)
+    episodes = today_episodes(store.episodes, moment)
+    if not episodes:
+        return WindDownResult("skipped", "no_episodes")
+    if not reasoning_ok:
+        return WindDownResult("failed", "model_not_configured")
+    if not await reserve_llm_call(store, day, cfg.max_llm_calls_per_day):
+        return WindDownResult("skipped", "llm_exhausted")
+    diaries = recent_diaries(store, now) if weekly_wanted(store, moment) else []
+    # 给她看的群聊话题在调用前就定下来，整理时只认这一份（调用期间新听到的留给明天）。
+    heard    = chat_topics_mod.for_review(store.state, now)
+    reviewed = resonance.for_review(store.resonances, day, moment.tzinfo)
+    messages = build_messages(
+        store,
+        moment,
+        persona,
+        moment_line,
+        episodes,
+        diaries    = diaries,
+        cfg        = cfg,
+        heard      = heard,
+        resonances = reviewed,
+    )
     try:
-        day, now = day_key(moment), moment.timestamp()
-        episodes = _today_episodes(store, moment)
-        if not episodes:
-            return WindDownResult("skipped", "no_episodes")
-        if not reasoning_ok:
-            return WindDownResult("failed", "model_not_configured")
-        if not await reserve_llm_call(store, day, cfg.max_llm_calls_per_day):
-            return WindDownResult("skipped", "llm_exhausted")
-        diaries = recent_diaries(store, now) if weekly_wanted(store, moment) else []
-        # 给她看的群聊话题在调用前就定下来，整理时只认这一份（调用期间新听到的留给明天）。
-        heard    = chat_topics_mod.for_review(store.state, now)
-        reviewed = resonance.for_review(store.resonances, day, moment.tzinfo)
-        messages = build_messages(
-            store,
-            moment,
-            persona,
-            moment_line,
-            episodes,
-            diaries    = diaries,
-            cfg        = cfg,
-            heard      = heard,
-            resonances = reviewed,
+        text = await complete(REASONING_ROUTE, messages)
+    except Exception as exc:
+        log.warning(LogEvent("wind_down.model_failed", error=exc))
+        return WindDownResult("failed", "model_failed")
+    raw = extract_json(text or "")
+    if raw is None:
+        return WindDownResult("failed", "unparseable")
+    blocked = cfg.blocked_keywords
+    diary   = validate_diary(raw.get("diary"), day, {e["id"] for e in episodes}, blocked)
+    if diary is None:
+        return WindDownResult("failed", "diary_invalid")
+    result = WindDownResult(diary=True)
+
+    def apply(s: LifeStore) -> None:
+        s.journal.append({"kind": "diary", "at": now, **diary})
+        s.state["diary"] = diary
+        mark_done(s.state, "wind_down", day)
+        finished: list[dict[str, Any]] = []
+        result.done, result.dropped = apply_threads(s, raw.get("threads"), now, blocked, finished)
+        methods_mod.apply_extracted(
+            s.methods, raw.get("methods"), finished, blocked, day, s.state, now
         )
-        try:
-            text = await complete(REASONING_ROUTE, messages)
-        except Exception as exc:
-            log.warning(LogEvent("wind_down.model_failed", error=exc))
-            return WindDownResult("failed", "model_failed")
-        raw = extract_json(text or "")
-        if raw is None:
-            return WindDownResult("failed", "unparseable")
-        blocked = cfg.blocked_keywords
-        diary   = validate_diary(raw.get("diary"), day, {e["id"] for e in episodes}, blocked)
-        if diary is None:
-            return WindDownResult("failed", "diary_invalid")
-        result = WindDownResult(diary=True)
+        result.details["friends_topics"] = chat_topics_mod.apply_review(
+            s.state,
+            heard,
+            raw.get("friends_topics"),
+            now,
+            blocked,
+            chat_topics_mod.private_words(s.state, s.terms),
+        )
+        result.details["growth"] = int(
+            resonance.reflect(s.growth, reviewed, raw.get("keep"), moment, blocked)
+        )
+        stats.bump(
+            s.state,
+            day,
+            {
+                "wind_down"         : 1,
+                "thread.done"       : result.done,
+                "thread.dropped"    : result.dropped,
+                "chat.topics_picked": result.details["friends_topics"],
+                "growth.kept"       : result.details["growth"],
+            },
+        )
+        works_mod.start_work(s, cfg, raw.get("work"), now)
+        works_mod.housekeep(s.works, now)
+        dossier.sync(s, cfg, now)
+        prune_learnings(s.learnings, cfg, now)
+        if diaries:
+            note = validate_weekly(raw.get("weekly"), diaries, blocked)
+            if note is not None:
+                s.journal.append({"kind": "weekly", "at": now, "week": _week_key(moment), **note})
+                result.weekly = True
+        s.journal[:] = [j for j in s.journal if now - j["at"] <= JOURNAL_KEEP_DAYS * DAY]
 
-        def apply(s: LifeStore) -> None:
-            entry = {"kind": "diary", "at": now, **diary}
-            s.journal.append(entry)
-            s.state["diary"] = diary
-            mark_done(s.state, "wind_down", day)
-            finished: list[dict[str, Any]] = []
-            result.done, result.dropped = apply_threads(
-                s, raw.get("threads"), now, blocked, finished
-            )
-            methods_mod.apply_extracted(
-                s.methods, raw.get("methods"), finished, blocked, day, s.state, now
-            )
-            result.details["friends_topics"] = chat_topics_mod.apply_review(
-                s.state,
-                heard,
-                raw.get("friends_topics"),
-                now,
-                blocked,
-                chat_topics_mod.private_words(s.state, s.terms),
-            )
-            result.details["growth"] = int(
-                resonance.reflect(s.growth, reviewed, raw.get("keep"), moment, blocked)
-            )
-            stats.bump(
-                s.state,
-                day,
-                {
-                    "wind_down"         : 1,
-                    "thread.done"       : result.done,
-                    "thread.dropped"    : result.dropped,
-                    "chat.topics_picked": result.details["friends_topics"],
-                    "growth.kept"       : result.details["growth"],
-                },
-            )
-            works_mod.start_work(s, cfg, raw.get("work"), now)
-            works_mod.housekeep(s.works, now)
-            dossier.sync(s, cfg, now)
-            prune_learnings(s.learnings, cfg, now)
-            if diaries:
-                note = validate_weekly(raw.get("weekly"), diaries, blocked)
-                if note is not None:
-                    s.journal.append(
-                        {"kind": "weekly", "at": now, "week": _week_key(moment), **note}
-                    )
-                    result.weekly = True
-            prune_journal(s.journal, now)
-
-        await store.mutate(apply)
-        return result
-    finally:
-        _ACTIVE.discard(store)
+    await store.mutate(apply)
+    return result

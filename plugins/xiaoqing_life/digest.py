@@ -50,14 +50,14 @@ _SENTENCE_END          = re.compile(r"(?<=[。！？!?…；;])")
 TERM_FIELDS = """  "terms": [{"term": "说法", "meaning": "一句话含义", "usage": "什么场合、表达什么", "tone": "玩笑|夸|损|自嘲|中性", "quote": "原文逐字片段，必须包含该说法", "refs": ["c2.3"]}],
   "expressions": [{"situation": "当……时", "pattern": "抽象句式或接法，用自己的话概括", "kind": "phrase|move", "quote": "最能看出这种说法的那一句网友原话，逐字照抄", "refs": ["c1.2", "c1.2.r1"]}],"""
 LEARN_FIELDS = (
-    """  "looked_at": [{"item": "i2", "reaction": "感想，40字内", "feeling": "like|meh|dislike|mixed", "liked_part": "mixed 时喜欢的地方，12字内", "disliked_part": "mixed 时不喜欢的地方，12字内", "quote": "这条里你会原样讲给朋友听的那一句原文，逐字照抄", "refs": ["c2.1"], "share": false, "topics": ["最多3个短话题"], "cues": ["朋友聊到什么时你会想起这条，最多6个短词"]}],
+    """  "looked_at": [{"item": "i2", "reaction": "感想，40字内", "feeling": "like|meh|dislike|mixed", "quote": "这条里你会原样讲给朋友听的那一句原文，逐字照抄", "refs": ["c2.1"], "share": false, "topics": ["最多3个短话题"], "cues": ["朋友聊到什么时你会想起这条，最多6个短词"]}],
 """
     + TERM_FIELDS
 )
 TOPIC_RULES = """- topics 写这条内容属于哪个领域或对象（短而具体，如“骑行”“独立游戏”“猎户座”），不写情绪词和泛泛的词。
 - cues 写朋友聊到什么时你会想起这条：一聊起来就会连到它的人、作品、概念、场景，和这条内容里的东西平常口头上的叫法，写满五六个。每个都是聊天里会原样说出口的短词，越口语越好。比如一条讲相对论里时间会变慢的视频，cues 可以是“黑洞”“星际穿越”“爱因斯坦”“双生子”“时间膨胀”；一条讲大学舍友的视频，可以是“室友”“寝室”“宿舍”“早八”“闹钟”。
 - feeling 照你真实的感受写：随手点开的东西大多只是还行，写 meh；看得进去、想多看一会儿或想跟人说的才写 like；看不下去写 dislike。
-- 对同一条内容既有喜欢的地方又有看不下去的地方时，feeling 写 mixed，并用 liked_part 和 disliked_part 各写一个短词；只有一面就不要写 mixed。"""
+- 对同一条内容既有喜欢的地方又有看不下去的地方时，feeling 写 mixed；只有一面就不要写 mixed。"""
 QUOTE_RULE = """- looked_at 的 quote 是这条内容里让你有反应的那一句本身：评论区或弹幕里最逗的一句，标题、简介、字幕里最出乎意料的一个事实或数字。以后跟朋友说起这条时，你讲的就是它。这条里没有这样的句子就留空字符串、refs 给空数组。"""
 TERM_RULES = """- 词条只收网络流行语、梗、圈内说法和流行句式，写成大家实际在说的那个短说法（通常不超过 8 个字），而且材料里不止一个人在用；只出现一次的玩笑、整句感想、普通词、做菜或物理之类的专业术语、人名、作品名、品牌名都不算。只收你在这里第一次弄明白的说法，你平时本来就会说的常用说法不用收。含义要写你从原文里读出来的意思。
 - 表达方式写成换个话题也能用的说法，例如“当想吐槽某事离谱时：用‘X基础，Y不基础’的反差句式”；只适用于这一个视频内容的不算。move 指楼中楼里接梗、抬杠、顺着句式换一个词往前推这类对话方式。"""
@@ -122,9 +122,6 @@ class LookedAt:
     # 朋友聊到哪些词时她会想起这条：会连到它的人、作品、概念、场景和平常口头上的叫法。只用于聊天侧
     # 取用时对话题（``turn_context``），不记兴趣、不长好奇边界、不进搜索词。
     cues: tuple[str, ...] = ()
-    # feeling 为 mixed（又爱又嫌）时的两个侧面；缺一个就降为 meh，不会走到这里。
-    liked_part   : str = ""
-    disliked_part: str = ""
     # 这条内容里让她有反应的那句原文（已和材料逐字核对）和它出自哪里：
     # comment / danmaku / passage / item（标题简介）。感想只有她的态度，原文才是能讲给别人听的内容。
     highlight     : str = ""
@@ -215,13 +212,13 @@ def speech_rows(item: SourceItem, index: int) -> list[tuple[str, str, str]]:
 
     rows: list[tuple[str, str, str]] = []
     for chunk in item.video.get("audio", ()):
-        text, span = chunk["text"], float(chunk["end"]) - float(chunk["start"])
+        text, span = chunk["text"], chunk["end"] - chunk["start"]
         pieces = [p.strip() for p in _SENTENCE_END.split(text) if p.strip()]
         offset = 0
         for piece in pieces:
             for begin in range(0, len(piece), MAX_SPEECH_CHARS):
                 part = piece[begin : begin + MAX_SPEECH_CHARS]
-                at   = float(chunk["start"]) + span * (offset + begin) / max(1, len(text))
+                at   = chunk["start"] + span * (offset + begin) / max(1, len(text))
                 rows.append((f"a{index}.{len(rows) + 1}", format_at(at), part))
             offset += len(piece)
     return rows
@@ -391,8 +388,8 @@ def cited_item(ref: str, items: list[SourceItem]) -> SourceItem:
     return items[int(owner_ref(ref)[1:]) - 1]
 
 
-def quote_ok(quote: Any, refs: list[str], texts: Mapping[str, str]) -> str | None:
-    if not isinstance(quote, str):
+def quote_ok(quote: Any, refs: list[str] | None, texts: Mapping[str, str]) -> str | None:
+    if not refs or not isinstance(quote, str):
         return None
     clean  = clean_text(quote, 120)
     source = " ".join(texts[r] for r in refs)
@@ -450,15 +447,6 @@ def validate_looked(
         item   = cited_item(ref, items)
         topics = clean_words(row.get("topics"), MAX_TOPICS, blocked)
         cues   = clean_words(row.get("cues"), MAX_CUES, blocked)
-
-        liked_part = disliked_part = ""
-        if feeling == "mixed":
-            liked_part    = clean_text(row.get("liked_part"), 12)
-            disliked_part = clean_text(row.get("disliked_part"), 12)
-            if not (liked_part and disliked_part) or is_blocked(
-                f"{liked_part} {disliked_part}", blocked
-            ):
-                feeling, liked_part, disliked_part = "meh", "", ""
         highlight, highlight_from = _highlight(row, ref, texts, blocked)
         seen.add(ref)
         result.append(
@@ -466,12 +454,10 @@ def validate_looked(
                 item_id        = item.item_id,
                 ref            = ref,
                 reaction       = reaction,
-                feeling        = str(feeling),
+                feeling        = feeling,
                 share          = row.get("share") is True,
                 topics         = topics,
                 cues           = cues,
-                liked_part     = liked_part,
-                disliked_part  = disliked_part,
                 highlight      = highlight,
                 highlight_from = highlight_from,
             )
@@ -502,7 +488,7 @@ def validate_terms(
             continue
         term    = clean_text(row.get("term"), MAX_TERM_CHARS)
         refs    = valid_refs(row.get("refs"), texts)
-        quote   = quote_ok(row.get("quote"), refs, texts) if refs else None
+        quote   = quote_ok(row.get("quote"), refs, texts)
         meaning = clean_text(row.get("meaning"), 60)
         if not (term and refs and quote and meaning) or not quote_in_source(term, quote):
             continue
@@ -536,7 +522,7 @@ def validate_expressions(
     result: list[DigestExpression] = []
     for row in take_rows(rows, EXPRESSIONS_PER_DIGEST * 2):
         refs      = valid_refs(row.get("refs"), texts)
-        quote     = quote_ok(row.get("quote"), refs, texts) if refs else None
+        quote     = quote_ok(row.get("quote"), refs, texts)
         situation = clean_text(row.get("situation"), 60)
         pattern   = clean_text(row.get("pattern"), 100)
         if not (refs and quote and situation and pattern):
@@ -588,7 +574,7 @@ def _validate_thread(
         item_id    = item_id,
         topic      = clean_text(raw.get("topic"), TOPIC_CHARS),
         done_when  = done_when,
-        kind       = str(raw["kind"]) if raw.get("kind") in QUESTION_KINDS else "",
+        kind       = raw["kind"] if raw.get("kind") in QUESTION_KINDS else "",
         cues       = clean_words(raw.get("cues"), MAX_CUES, blocked),
     )
 
@@ -603,7 +589,7 @@ def validate_resonance(
     refs    = valid_refs(raw.get("refs"), texts)
     emotion = clean_text(raw.get("emotion"), MAX_EMOTION_CHARS)
     why     = clean_text(raw.get("why"), MAX_WHY_CHARS)
-    quote   = quote_ok(raw.get("quote"), refs, texts) if refs else None
+    quote   = quote_ok(raw.get("quote"), refs, texts)
     if not (refs and emotion and why and quote) or len({owner_ref(r) for r in refs}) != 1:
         return None
     trait  = clean_text(raw.get("trait"), MAX_TRAIT_CHARS)

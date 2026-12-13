@@ -43,7 +43,7 @@ from .planner import REST, WIND_DOWN, Decision, decide, watch_readiness
 from .session import SessionDeps, run_session
 from .sources.base import BoundedFetcher
 from .stats import day_key
-from .stores import WATCH_CALLS, LifeStore, roll_day
+from .stores import WATCH_CALLS, LifeStore, roll_day, video_job_scopes
 from .travel import TRAVEL_ZONE, generate_travel_day
 from .video import AUTO_KEEP, VideoReader
 from .website import DEFAULT_WEB_PORT, create_app, web_port
@@ -210,12 +210,8 @@ async def _run_guarded(
             await _remind_login(context, runtime)
     except Exception as exc:
         log.warning(LogEvent("session.crashed", error=exc))
-        try:
-            await runtime.store.mutate(
-                lambda s: s.state.__setitem__("last_failure_at", runtime.clock(context).timestamp())
-            )
-        except Exception as inner:
-            log.warning(LogEvent("failure_record.failed", error=inner))
+        stamp = runtime.clock(context).timestamp()
+        await runtime.store.mutate(lambda s: s.state.__setitem__("last_failure_at", stamp))
 
 
 async def _remind_login(context: Any, runtime: LifeRuntime) -> None:
@@ -231,7 +227,7 @@ def _decide(context: Any, runtime: LifeRuntime, cfg: LifeConfig, *, manual: bool
     moment   = runtime.clock(context)
     store    = runtime.store
     presence = persona_bridge.availability(context, cfg, moment)
-    previous, today = str(store.state.get("day") or ""), day_key(moment)
+    previous, today = store.state["day"], day_key(moment)
     if previous and previous != today:
         log.info(
             LogEvent("daily_summary", day=previous, counts=stats.day_counts(store.state, previous))
@@ -377,7 +373,7 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
     runtime = get_runtime(context)
     job     = runtime.watch_job
     if job:
-        _, actor = video_commands.video_job_scopes(job.record["key"])
+        _, actor = video_job_scopes(job.record["key"])
         if actor in {migration.source_scope, migration.target_scope}:
             if job.task and not job.task.done():
                 raise ValueError("请在视频阅读任务结束后再绑定。")

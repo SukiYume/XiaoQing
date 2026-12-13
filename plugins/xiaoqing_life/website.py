@@ -71,7 +71,7 @@ def live_status(root: Path, moment: datetime | None = None) -> dict:
         if start <= minute < end if start <= end else minute >= start or minute < end:
             scene, activity = "rest", "睡觉"
     state    = read_collection(life_data_directory(root, config) / "state.json", dict)
-    current  = state.get("current") or {}
+    current  = state.get("current", {})
     recorded = cfg.enabled and current.get("start", 0) <= now.timestamp() < current.get("end", 0)
     if recorded and current.get("choice") in ACTIVITIES:
         scene, activity = "desk", ACTIVITIES[current["choice"]]
@@ -96,13 +96,7 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
     def past(collection: str, key: str):
         rows = read_collection(directory / f"{collection}.json", list)
         return sorted(
-            (
-                r
-                for r in rows
-                if isinstance(r, dict)
-                and isinstance(r.get(key), (int, float))
-                and 0 < r[key] <= now.timestamp()
-            ),
+            (r for r in rows if 0 < r[key] <= now.timestamp()),
             key     = lambda r: r[key],
             reverse = True,
         )
@@ -110,65 +104,46 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
     journal = [
         {"date": r.get("day") or r.get("week"), "kind": r["kind"], "text": r["text"]}
         for r in past("journal", "at")
-        if r.get("kind") in ("diary", "weekly")
-        and r.get("text")
-        and (r.get("day") or r.get("week"))
+        if r["kind"] in ("diary", "weekly") and r["text"] and (r.get("day") or r.get("week"))
     ]
     episodes = [
         {
             "at"      : datetime.fromtimestamp(r["at"], zone).isoformat(timespec="minutes"),
             "title"   : r["title"],
-            "reaction": r.get("reaction") or r.get("gist") or "",
+            "reaction": r["reaction"] or r["gist"],
         }
         for r in past("episodes", "at")
-        if r.get("share") and r.get("title") and is_experience(r)
+        if r["share"] and r["title"] and is_experience(r)
     ]
     learnings = [
-        {"topic": r["topic"], "text": r["text"], "verified": r.get("confidence") == "verified"}
+        {"topic": r["topic"], "text": r["text"], "verified": r["confidence"] == "verified"}
         for r in past("learnings", "created_at")
-        if r.get("topic") and r.get("text")
+        if r["topic"] and r["text"]
     ]
     threads = [
         {"title": r["title"], "status": r["status"]}
         for r in past("threads", "updated_at")
-        if r.get("title") and r.get("status")
+        if r["title"] and r["status"]
     ]
-    stats         = read_collection(directory / "state.json", dict).get("stats", {})
-    public_counts = (
-        "episodes",
-        "terms_seen",
-        "thread_continue.rounds",
-        "thread_continue.findings",
-        "term_lookup.hits",
-        "term_lookup.misses",
-        *(f"session.{key}" for key in SESSION_MINUTES),
-    )
-    if not isinstance(stats, dict):
-        raise ValueError("invalid daily counts")
-    week = []
+    stats = read_collection(directory / "state.json", dict).get("stats", {})
+    week  = []
     for days_ago in range(6, -1, -1):
         day = (life_date(now) - timedelta(days=days_ago)).isoformat()
-        row = stats.get(day, {})
-        if not isinstance(row, dict):
-            raise ValueError("invalid daily counts")
-        counts = {key: row.get(key, 0) for key in public_counts}
-        if not all(type(n) in (int, float) and n >= 0 and n % 1 == 0 for n in counts.values()):
-            raise ValueError("invalid daily count")
-        activities = {choice: counts[f"session.{choice}"] for choice in SESSION_MINUTES}
+        row        = stats.get(day, {})
+        activities = {choice: row.get(f"session.{choice}", 0) for choice in SESSION_MINUTES}
+        studied    = activities["thread_continue"]
         week.append(
             {
-                "day": day,
-                "recorded": day in stats,
-                "episodes": counts["episodes"],
-                "sessions": sum(activities.values()),
+                "day"       : day,
+                "recorded"  : day in stats,
+                "episodes"  : row.get("episodes", 0),
+                "sessions"  : sum(activities.values()),
                 "activities": activities,
-                "rounds": row.get("thread_continue.rounds") if activities["thread_continue"] else 0,
-                "findings": row.get("thread_continue.findings")
-                if activities["thread_continue"]
-                else 0,
-                "terms" : counts["terms_seen"],
-                "hits"  : counts["term_lookup.hits"],
-                "misses": counts["term_lookup.misses"],
+                "rounds"    : row.get("thread_continue.rounds") if studied else 0,
+                "findings"  : row.get("thread_continue.findings") if studied else 0,
+                "terms"     : row.get("terms_seen", 0),
+                "hits"      : row.get("term_lookup.hits", 0),
+                "misses"    : row.get("term_lookup.misses", 0),
             }
         )
     return {

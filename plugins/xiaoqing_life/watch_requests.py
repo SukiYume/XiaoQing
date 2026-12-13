@@ -59,7 +59,7 @@ def get(state: dict[str, Any], request_id: str) -> dict[str, Any] | None:
 
 
 def started_today(state: dict[str, Any], day: str) -> int:
-    return sum(1 for r in state.get("watch_requests", []) if r.get("started_on") == day)
+    return sum(1 for r in state.get("watch_requests", []) if r["started_on"] == day)
 
 
 def register(state: dict[str, Any], link: str, now: float) -> tuple[dict[str, Any] | None, bool]:
@@ -99,9 +99,9 @@ def next_pending(state: dict[str, Any], now: float) -> dict[str, Any] | None:
     queued = [
         r
         for r in state.get("watch_requests", [])
-        if r["status"] == QUEUED and now - float(r["at"]) < EXPIRE_SECONDS
+        if r["status"] == QUEUED and now - r["at"] < EXPIRE_SECONDS
     ]
-    return min(queued, key=lambda r: float(r["at"]), default=None)
+    return min(queued, key=lambda r: r["at"], default=None)
 
 
 def start(state: dict[str, Any], request_id: str, day: str) -> None:
@@ -138,7 +138,7 @@ def followups(state: dict[str, Any], now: float) -> list[dict[str, Any]]:
         for r in state.get("watch_requests", [])
         if r["status"] in (DONE, FAILED)
         and r["hands"] < MAX_HANDS
-        and now - float(r["handed_at"]) >= RETRY_SECONDS
+        and now - r["handed_at"] >= RETRY_SECONDS
     ]
 
 
@@ -176,8 +176,8 @@ def prune(state: dict[str, Any], now: float) -> None:
 
     rows = _rows(state)
     for row in rows:
-        if row["status"] == QUEUED and now - float(row["at"]) >= EXPIRE_SECONDS:
+        if row["status"] == QUEUED and now - row["at"] >= EXPIRE_SECONDS:
             row["status"] = EXPIRED
-    kept    = [r for r in rows if not (_settled(r) and now - float(r["at"]) >= KEEP_SECONDS)]
+    kept    = [r for r in rows if not (_settled(r) and now - r["at"] >= KEEP_SECONDS)]
     extra   = {r["id"] for r in [r for r in kept if _settled(r)][: max(0, len(kept) - MAX_KEPT)]}
     rows[:] = [r for r in kept if r["id"] not in extra]

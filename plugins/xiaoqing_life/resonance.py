@@ -59,7 +59,6 @@ def add(
         "topics"   : list(episode["topics"]),
         "cues"     : list(episode["cues"]),
         "reflected": False,
-        "last_used": 0.0,
     }
     resonances[:] = [r for r in resonances if r["item_id"] != resonance.item_id] + [row]
     del resonances[:-MAX_RESONANCES]
@@ -67,7 +66,7 @@ def add(
 
 
 def prune(resonances: list[dict[str, Any]], now: float) -> None:
-    resonances[:] = [r for r in resonances if now - float(r["at"]) <= RESONANCE_KEEP_DAYS * DAY]
+    resonances[:] = [r for r in resonances if now - r["at"] <= RESONANCE_KEEP_DAYS * DAY]
 
 
 def for_review(
@@ -81,7 +80,7 @@ def for_review(
 def took_root(row: dict[str, Any]) -> bool:
     """在不同的两天都留下过：是心得；只留下过一天的还是念头。"""
 
-    return int(row["times"]) >= ROOT_DAYS
+    return bool(row["times"] >= ROOT_DAYS)
 
 
 def kept_growth(growth: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
@@ -89,8 +88,8 @@ def kept_growth(growth: list[dict[str, Any]], now: float) -> list[dict[str, Any]
     两边各算各的上限，念头再多也挤不掉心得。"""
 
     fresh = sorted(
-        (g for g in growth if now - float(g["updated_at"]) <= GROWTH_KEEP_DAYS * DAY),
-        key     = lambda g: float(g["updated_at"]),
+        (g for g in growth if now - g["updated_at"] <= GROWTH_KEEP_DAYS * DAY),
+        key     = lambda g: g["updated_at"],
         reverse = True,
     )
     notes    = [g for g in fresh if took_root(g)][:MAX_GROWTH]
@@ -126,10 +125,10 @@ def reflect(
     titles = list(dict.fromkeys(known[i]["title"] for i in ids))
     same   = next((g for g in kept_growth(growth, now) if similar(g["text"], text)), None)
     if same is not None:
-        last = day_key(datetime.fromtimestamp(float(same["updated_at"]), moment.tzinfo))
+        last = day_key(datetime.fromtimestamp(same["updated_at"], moment.tzinfo))
         same.update(
             updated_at = now,
-            times      = int(same["times"]) + int(last != day_key(moment)),
+            times      = same["times"] + int(last != day_key(moment)),
             sources    = list(dict.fromkeys([*same["sources"], *ids])),
             titles     = list(dict.fromkeys([*same["titles"], *titles]))[-3:],
         )

@@ -132,7 +132,7 @@ export function createStagePlayer(host) {
 function mountStage(host, key, label, backdrop, poses) {
   const scene = scenes[key];
   const field = scene.fieldRow !== undefined;
-  host.innerHTML = `<div class="stage${field ? " field-stage" : ""}${poses ? " layered" : ""}" data-scene="${key}" data-pose="idle" style="--item-tile:${scene.tile};${field ? "--face-y:" + scene.fieldRow / 3 * 100 + "%" : ""}">
+  host.innerHTML = `<div class="stage${field ? " field-stage" : ""}" data-scene="${key}" data-pose="idle" style="--item-tile:${scene.tile};${field ? "--face-y:" + scene.fieldRow / 3 * 100 + "%" : ""}">
     <div class="viewport"><button class="screen" id="poke" type="button" aria-label="轻点小青。${scene.alt}">
       ${backdrop ? "" : '<span class="art-status">场景插画暂时读不到</span>'}
       <span class="actor"><span class="pose"></span></span>

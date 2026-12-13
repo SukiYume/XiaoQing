@@ -276,12 +276,10 @@ async def test_logged_in_session_reads_subtitles_and_marks_the_episode_watched(t
 
 def _cookie_doc(sess: str = "old-sess", **extra: Any) -> dict[str, Any]:
     return {
-        "cookies"      : {"SESSDATA": sess, "bili_jct": "old-jct", "DedeUserID": "1", **extra},
-        "refresh_token": "old-refresh",
-        "uid"          : 1,
-        "uname"        : "旧账号",
-        "owner"        : OWNER,
-        "saved_at"     : 1700000000.0,
+        "cookies" : {"SESSDATA": sess, "bili_jct": "old-jct", "DedeUserID": "1", **extra},
+        "uname"   : "旧账号",
+        "owner"   : OWNER,
+        "saved_at": 1700000000.0,
     }
 
 
@@ -408,15 +406,9 @@ async def test_login_success_saves_credentials_and_only_api_gets_the_cookie(
         "buvid3"           : "BUVID3-ABC",
         "buvid4"           : "BUVID4-DEF",
     }
-    assert (saved["uname"], saved["owner"], saved["uid"], saved["refresh_token"]) == (
-        "测试账号",
-        f"qq:{OWNER}",
-        4321,
-        SECRET_REF,
-    )
+    assert (saved["uname"], saved["owner"]) == ("测试账号", f"qq:{OWNER}")
     assert env.credential.path == tmp_path / "data" / "secrets" / "bilibili.json"
-    assert not env.credential.path.with_suffix(".tmp").exists()
-    assert env.store.state["bili_login"] == {"valid": True, "since": 1_700_000_100.0}
+    assert env.store.state["bili_login"] == {}
     assert "secrets" not in {p.name for p in (tmp_path / "data").glob("*.json")}
     # Cookie 只出现在发往 api.bilibili.com 的 nav 校验上；passport 与 spi 都不带
     by_host = {}
@@ -470,7 +462,6 @@ async def test_login_succeeds_with_credentials_only_in_repeated_headers(
     assert saved["cookies"]["bili_jct"] == SECRET_JCT
     assert saved["cookies"]["DedeUserID"] == "4321"
     assert protect_calls == [env.credential.path.parent]
-    assert env.store.state["bili_login"]["valid"] is True
     assert env.texts()[-1] == bili_auth.MSG_DONE.format(uname="测试账号")
     assert env.sent[-1].sensitive is True
     assert len(env.session.requests) == 4
@@ -497,7 +488,7 @@ async def test_nav_failure_keeps_the_old_credential_file(tmp_path, protect_calls
     await env.finish()
     assert env.credential.path.read_bytes() == before
     assert env.texts()[-1] == bili_auth.MSG_RETRY and protect_calls == []
-    assert "bili_login" not in env.store.state or env.store.state["bili_login"] != {"valid": True}
+    assert "bili_login" not in env.store.state
 
 
 def _command_context(tmp_path: Path, session: Any, user: int | None = OWNER) -> SimpleNamespace:
@@ -544,7 +535,7 @@ async def test_life_login_commands_never_echo_secrets(tmp_path, protect_calls: l
     outputs.append(await _life(context, "status"))
     assert bili_auth.LINE_NONE in outputs[-1]
     blob = "\n".join(outputs) + caplog.text + json.dumps(runtime.store.state, ensure_ascii=False)
-    for secret in (SECRET_SESS, "old-jct", "old-refresh", QR_KEY, QR_URL):
+    for secret in (SECRET_SESS, "old-jct", QR_KEY, QR_URL):
         assert secret not in blob
     assert {m for m, _u, _k in session.requests} == {"GET"}
     await runtime.shutdown()

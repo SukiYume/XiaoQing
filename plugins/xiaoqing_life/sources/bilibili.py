@@ -20,6 +20,7 @@ from .base import (
     as_list,
     build_item,
     require_ok,
+    take_items,
     to_int,
 )
 
@@ -65,18 +66,9 @@ def _video_item(source: str, raw: dict[str, Any], blocked: Iterable[str]) -> Sou
 def _collect(
     source: str, rows: Iterable[Any], blocked: Iterable[str], limit: int
 ) -> list[SourceItem]:
-    items: list[SourceItem] = []
-    if limit <= 0:
-        return items
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        item = _video_item(source, row, blocked)
-        if item is not None:
-            items.append(item)
-        if len(items) >= limit:
-            break
-    return items
+    return take_items(
+        (_video_item(source, row, blocked) for row in rows if isinstance(row, dict)), limit
+    )
 
 
 async def popular(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:

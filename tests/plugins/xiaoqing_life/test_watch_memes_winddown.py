@@ -24,9 +24,11 @@ from tests.helpers.xiaoqing_life_test_support import (
     bili_reply,
     bili_video,
     comments_payload,
+    episode_row,
     make_cfg,
     new_store,
     popular_payload,
+    thread_row,
 )
 from tests.helpers.xiaoqing_life_test_support import life_store as life_store
 
@@ -251,17 +253,17 @@ async def test_download_image_uses_the_safe_downloader_with_a_fixed_host_and_val
 
 
 def _episode(n: int, ago: float = 600.0) -> dict[str, Any]:
-    return {"id": f"e{n}", "at": NOW - ago, "day": "2026-11-05", "title": f"视频{n}"}
+    return episode_row(id=f"e{n}", at=NOW - ago, title=f"视频{n}", item_id=f"bili:{n}")
 
 
 def _thread(tid: str, status: str, notes: list[str]) -> dict[str, Any]:
-    return {
-        "id"        : tid,
-        "title"     : tid,
-        "status"    : status,
-        "updated_at": NOW,
-        "notes"     : [{"episode_id": note, "note": "要点"} for note in notes],
-    }
+    return thread_row(
+        id         = tid,
+        title      = tid,
+        status     = status,
+        updated_at = NOW,
+        notes      = [{"episode_id": note, "note": "要点"} for note in notes],
+    )
 
 
 async def _run(store: LifeStore, ai: FakeAI, moment: datetime = MOMENT, **cfg: Any):

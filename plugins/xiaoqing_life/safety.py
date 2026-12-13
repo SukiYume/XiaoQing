@@ -62,7 +62,7 @@ _BLOCKED_BUILTIN = (
     "导弹",
     "总统",
     "主席团",
-    # 2026-11-05 真实运行时知乎热榜漏过的时政说法
+    # 时政补充
     "反中",
     "乱港",
     "颠覆",
@@ -162,15 +162,10 @@ def clean_text(value: object, limit: int) -> str:
     text = _AT_RE.sub("", text)
     text = _BRACKET_RE.sub("", text)
     text = _REPLY_PREFIX_RE.sub("", text.strip())
-    text = _drop_injection(text)
+    text = "".join(p for p in _SENTENCE_RE.split(text) if not _INJECTION_RE.search(p))
     text = _LONG_RUN_RE.sub(lambda m: m.group(1) * 3, text)
     text = _SPACE_RE.sub(" ", text).strip()
     return text[:limit].strip()
-
-
-def _drop_injection(text: str) -> str:
-    sentences = [part for part in _SENTENCE_RE.split(text) if part]
-    return "".join(part for part in sentences if not _INJECTION_RE.search(part))
 
 
 def is_blocked(text: str, extra: Iterable[str] = ()) -> bool:

@@ -23,24 +23,25 @@ from .safety import is_blocked, is_profane, mentions_topic, normalize_for_match,
 from .stats import DAY, day_key, episode_day, life_date
 from .stores import LifeStore, queue_for_lookup
 
-MAX_TEXT_CHARS      = 500
-MAX_USER_RECENT     = 8
-MAX_BOT_RECENT      = 6
-MAX_UNKNOWN_TERMS   = 3
-MAX_UNKNOWN_CHARS   = 12
-MAX_EXCLUDE_IDS     = 20
-SHARE_WINDOW_HOURS  = 48
-MAX_SHARE           = 6
-SHARE_LEARNING_DAYS = 3
-ASK_EPISODES        = 3
-ASK_DAYS            = 2
-PAST_DAYS           = 7
-TOPIC_DAYS          = 3
-USE_FRESH_DAYS      = 21
-MAX_UNDERSTOOD      = 3
-_MIN_OVERLAP        = 2
-MAX_LINKS           = 1
-MAX_WATCH_IDS       = 3
+MAX_TEXT_CHARS       = 500
+MAX_USER_RECENT      = 8
+MAX_BOT_RECENT       = 6
+MAX_UNKNOWN_TERMS    = 3
+MAX_UNKNOWN_CHARS    = 12
+MAX_EXCLUDE_IDS      = 20
+SHARE_WINDOW_HOURS   = 48
+MAX_SHARE            = 6
+SHARE_LEARNING_DAYS  = 3
+ASK_EPISODES         = 3
+ASK_DAYS             = 2
+PAST_DAYS            = 7
+TOPIC_DAYS           = 3
+USE_FRESH_DAYS       = 21
+MAX_UNDERSTOOD       = 3
+_MIN_OVERLAP         = 2
+MAX_LINKS            = 1
+MAX_WATCH_IDS        = 3
+MAX_VERIFIED_MEANING = 120
 # reply：每轮回复前；proactive：主动开口要可以说的事；probe：在不在；followups：取看完视频的回话；
 # told：回话发出后的回执。
 _MODES = ("proactive", "probe", "followups", "told")
@@ -104,15 +105,18 @@ def clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
         found = [v.strip()[:chars] for v in value if isinstance(v, str) and v.strip()]
         return found[-limit:] if newest else list(dict.fromkeys(found))[:limit]
 
-    text = payload.get("text")
-    mode = payload.get("mode", "reply")
+    text   = payload.get("text")
+    text   = text.strip()[:MAX_TEXT_CHARS] if isinstance(text, str) else ""
+    mode   = payload.get("mode", "reply")
+    recent = texts("recent", MAX_USER_RECENT, 200)
     if mode not in _MODES:
         mode = "reply"
     return {
         "mode"      : mode,
         "exclude"   : texts("exclude_ids", MAX_EXCLUDE_IDS, 40, newest=False),
-        "text"      : text.strip()[:MAX_TEXT_CHARS] if isinstance(text, str) else "",
-        "recent"    : texts("recent", MAX_USER_RECENT, 200),
+        "text"      : text,
+        "recent"    : recent,
+        "context"   : " ".join([text, *recent[-2:]]),  # 挑经历、小课题、作品、词条时拿来对话题
         "bot_recent": texts("bot_recent", MAX_BOT_RECENT, 200),
         "unknown"   : texts("unknown_terms", MAX_UNKNOWN_TERMS, MAX_UNKNOWN_CHARS, newest=False)
         if payload.get("is_private") is False
@@ -138,12 +142,6 @@ def clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
             )
         ),
     }
-
-
-def _context(req: dict[str, Any]) -> str:
-    """这句话和前两句：挑经历、小课题、作品、词条时拿来对话题的文字。"""
-
-    return " ".join([req["text"], *req["recent"][-2:]])
 
 
 def _day_label(at: datetime, moment: datetime) -> str:
@@ -173,16 +171,14 @@ def _relevance(context_text: str, body: str, words: Iterable[str]) -> int:
 def _episode_relevance(episode: dict[str, Any], context_text: str) -> int:
     """经历对话题：标题和话题算字面重合，话题词和 ``cues`` 原样出现就算对上。"""
 
-    topics = episode.get("topics", [])
-    body   = " ".join([episode.get("title", ""), *topics])
+    topics = episode["topics"]
+    body   = " ".join([episode["title"], *topics])
     return _relevance(context_text, body, [*topics, *episode.get("cues", [])])
 
 
 def recent_episodes(store: LifeStore, now: float, age: float) -> list[dict[str, Any]]:
-    rows = (
-        row for row in store.episodes if is_experience(row) and 0 <= now - float(row["at"]) <= age
-    )
-    return sorted(rows, key=lambda row: float(row["at"]), reverse=True)
+    rows = (row for row in store.episodes if is_experience(row) and 0 <= now - row["at"] <= age)
+    return sorted(rows, key=lambda row: row["at"], reverse=True)
 
 
 def select_episodes(
@@ -201,7 +197,7 @@ def select_episodes(
     days    = ASK_DAYS if asking else TOPIC_DAYS
     if linking or _PAST_RE.search(text):
         days = PAST_DAYS
-    context = _context(req)
+    context = req["context"]
     follow  = bool(re.search(r"刚说|那个|那条|那段|你提到", text))
     recent  = recent_episodes(store, now, DAY * days)
     if named:
@@ -220,7 +216,7 @@ def select_episodes(
     return [
         row
         for row in recent
-        if not echoed(str(row.get("title", "")), req["bot_recent"])
+        if not echoed(row["title"], req["bot_recent"])
         and (asking or _episode_relevance(row, context) >= _MIN_OVERLAP)
     ][: ASK_EPISODES if asking else 1]
 
@@ -238,8 +234,8 @@ _FEELING_WORDS = {"like": "你挺喜欢", "meh": "你觉得一般", "dislike": "
 def heard_here(episode: dict[str, Any], req: dict[str, Any]) -> bool:
     """只在原话题与当前会话相符时提起群聊来源。"""
 
-    topic = str(episode.get("chat_topic") or "")
-    return bool(topic) and chat_topics_mod.match(req.get("topics") or [], topic) is not None
+    topic = episode.get("chat_topic") or ""
+    return bool(topic) and chat_topics_mod.match(req["topics"], topic) is not None
 
 
 def episode_line(
@@ -252,10 +248,10 @@ def episode_line(
     retell: bool = False,
 ) -> str:
     """按实际阅读深度和本地时间转述材料，只有询问链接或主动分享时附上来源地址。"""
-    at    = datetime.fromtimestamp(float(episode["at"]), moment.tzinfo)
-    title = str(episode.get("title", ""))
-    who   = f"（UP主 {episode['uploader']}）" if episode.get("uploader") else ""
-    tail  = f"（链接 {episode['url']}）" if link and episode.get("url") else ""
+    at    = datetime.fromtimestamp(episode["at"], moment.tzinfo)
+    title = episode["title"]
+    who   = f"（UP主 {episode['uploader']}）" if episode["uploader"] else ""
+    tail  = f"（链接 {episode['url']}）" if link and episode["url"] else ""
     label = _day_label(at, moment)
     if (moment - at).days >= cfg.episode_detail_days:
         return f"- {label}刷到过「{title}」{who}（细节记不清了）{tail}"
@@ -263,17 +259,17 @@ def episode_line(
     if here:
         parts.append(f"听群里在聊「{episode['chat_topic']}」才去搜的")
     # B站简介经常只有一个“-”，只转述有实际内容的简介。
-    gist = str(episode.get("gist") or "")
+    gist = episode["gist"]
     if len(normalize_for_match(gist)) >= 2:
         parts.append(f"讲的是：{gist[:180]}")
     if episode.get("highlight"):
-        where = _HIGHLIGHT_WHERE.get(str(episode.get("highlight_from")), "里面有一句")
+        where = _HIGHLIGHT_WHERE.get(episode["highlight_from"], "里面有一句")
         parts.append(f"{where}：「{episode['highlight']}」")
     if retell and episode.get("highlight"):
-        feeling = _FEELING_WORDS.get(str(episode.get("feeling")), "")
+        feeling = _FEELING_WORDS.get(episode["feeling"], "")
         if feeling:
             parts.append(feeling)
-    elif episode.get("reaction"):
+    elif episode["reaction"]:
         parts.append(f"你当时觉得：{episode['reaction']}")
     return "，".join(parts) + tail
 
@@ -281,8 +277,8 @@ def episode_line(
 def _opening(episode: dict[str, Any], title: str, who: str) -> str:
     """按读到多少（``depth``）说清动作：看了字幕、认真读了、查百科 / 翻维基读了，否则扫了一眼。"""
 
-    source = str(episode.get("source"))
-    depth  = str(episode.get("depth") or "skim")
+    source = episode["source"]
+    depth  = episode["depth"]
     if source == "baike_read":
         return f"查百科读了「{title}」{who}"
     if source == "wiki_read":
@@ -290,7 +286,7 @@ def _opening(episode: dict[str, Any], title: str, who: str) -> str:
     if source.startswith("bili_") and episode.get("video"):
         return f"点开看了「{title}」{who}，{episode['video']['seen']}"
     if source.startswith("bili_") and depth == "watched":
-        rough = "个大概" if episode.get("subtitle_partial") else ""
+        rough = "个大概" if episode["subtitle_partial"] else ""
         return f"点开看了「{title}」{who}，跟着字幕看了{rough}"
     if source.startswith("bili_") and depth == "read":
         return f"点开了「{title}」{who}，认真读了简介和UP主的说明"
@@ -300,13 +296,13 @@ def _opening(episode: dict[str, Any], title: str, who: str) -> str:
 def current_line(store: LifeStore, now: float) -> str:
     """正在名义浏览时段内：她知道自己在刷什么，但不含任何还没刷到的标题。"""
 
-    current = store.state.get("current") or {}
-    if not current or not float(current.get("start", 0.0)) <= now < float(current.get("end", 0.0)):
+    current = store.state["current"]
+    if not current or not current["start"] <= now < current["end"]:
         return ""
-    choice = current.get("choice")
-    query  = str(current.get("query") or "")
+    choice = current["choice"]
+    query  = current["query"]
     if choice == "hot_scroll":
-        doing = _VERBS.get(str(current.get("source")), "刷热榜").split("，", 1)[0]
+        doing = _VERBS.get(current["source"], "刷热榜").split("，", 1)[0]
     elif choice == "interest_dive":
         doing = f"B站搜〔{query}〕" if query else "B站搜东西"
     elif choice == "thread_continue":
@@ -327,40 +323,37 @@ def wants_plans(text: str) -> bool:
 def diary_key(entry: dict[str, Any]) -> str:
     """一篇日记在统一记忆里的键（``memory_bridge.diary_op`` 用的也是它）。"""
 
-    return f"diary:{entry.get('day') or ''}"
+    return f"diary:{entry['day']}"
 
 
 def _learned(row: dict[str, Any]) -> str:
-    return knowledge.hedge(str(row.get("text", "")), str(row.get("confidence") or ""))
+    return knowledge.hedge(row["text"], row["confidence"])
 
 
 def _recent_learnings(store: LifeStore, now: float) -> list[dict[str, Any]]:
     # 研究结论的引用由收束阶段核对，保留原始来源编号与单来源的不确定性。
-    found = [
-        row
-        for row in store.learnings
-        if row.get("id")
-        and row.get("text")
-        and row.get("episode_ids")
-        and float(row.get("created_at", 0)) <= now
-    ]
-    return sorted(found, key=lambda row: float(row.get("created_at", 0)), reverse=True)
+    found = [row for row in store.learnings if row["created_at"] <= now]
+    return sorted(found, key=lambda row: row["created_at"], reverse=True)
 
 
-def learning_lines(
-    store: LifeStore, req: dict[str, Any], now: float
-) -> tuple[list[str], bool, list[str]]:
-    context = _context(req)
-    for row in _recent_learnings(store, now):
-        if (
-            _LEARN_RE.search(req["text"])
+def matching_learning(store: LifeStore, req: dict[str, Any], now: float) -> dict[str, Any] | None:
+    """被问起学到了什么、或话题对得上的最近一条自己查明白的事。"""
+
+    asked = bool(_LEARN_RE.search(req["text"]))
+    return next(
+        (
+            row
+            for row in _recent_learnings(store, now)
+            if asked
             or _relevance(
-                context, str(row.get("text", "")), [row.get("topic", ""), *row.get("cues", [])]
+                req["context"],
+                row["text"],
+                [row["topic"], *row.get("cues", [])],
             )
             >= _MIN_OVERLAP
-        ):
-            return [f"- {_learned(row)}"], False, [f"learning:{row['id']}"]
-    return [], False, []
+        ),
+        None,
+    )
 
 
 # 她这会儿能不能马上看（``planner.watch_readiness``）的说法；忙的时候另带作息活动。
@@ -400,10 +393,10 @@ def _watched_link(store: LifeStore, key: str, now: float) -> dict[str, Any] | No
         (
             e
             for e in reversed(store.episodes)
-            if e.get("activity") in ("requested_watch", "video_watch")
-            and float(e["at"]) <= now
-            and now - float(e["at"]) <= PAST_DAYS * DAY
-            and watch_requests.video_key(str(e.get("url") or "")) == key
+            if e["activity"] in ("requested_watch", "video_watch")
+            and e["at"] <= now
+            and now - e["at"] <= PAST_DAYS * DAY
+            and watch_requests.video_key(e["url"]) == key
         ),
         None,
     )
@@ -523,12 +516,11 @@ def build_life_lines(
     if wants_plans(req["text"]) and routine_slots:
         rows.append(("接下来的安排：" + "；".join(routine_slots[:3]), [], []))
     show = bool(_SHOW_RE.search(req["text"]))
-    work = works_mod.pick_work(store.works, _context(req), now, any_work=show)
+    work = works_mod.pick_work(store.works, req["context"], now, any_work=show)
     if work:
         rows.append((works_mod.excerpt_block(work) if show else works_mod.work_line(work), [], []))
-    learned, _, keys = learning_lines(store, req, now)
-    if learned:
-        rows.append((learned[0], [], keys))
+    if learning := matching_learning(store, req, now):
+        rows.append((f"- {_learned(learning)}", [], [f"learning:{learning['id']}"]))
     for episode in select_episodes(store, req, moment):
         key = episode["id"]
         if key not in watch.episode_ids:
@@ -540,7 +532,7 @@ def build_life_lines(
                 here = heard_here(episode, req),
             )
             rows.append((line, [key], [key]))
-    diary = store.state.get("diary") or {}
+    diary = store.state["diary"]
     if _ASK_RE.search(req["text"]) and diary.get("day") == day_key(moment) and diary.get("text"):
         rows.append((f"今天的生活记录：{diary['text']}", [], [diary_key(diary)]))
     lines: list[str] = []
@@ -569,11 +561,8 @@ def share_candidates(
         candidates.append({**work, "heard_here": False})
     for row in _recent_learnings(store, now):
         key = f"learning:{row['id']}"
-        if (
-            key not in req["exclude"]
-            and now - float(row["created_at"]) <= SHARE_LEARNING_DAYS * DAY
-        ):
-            topics = [row.get("topic", "")]
+        if key not in req["exclude"] and now - row["created_at"] <= SHARE_LEARNING_DAYS * DAY:
+            topics = [row["topic"]]
             candidates.append(
                 {"episode_id": key, "line": _learned(row), "topics": topics, "heard_here": False}
             )
@@ -581,16 +570,16 @@ def share_candidates(
     for episode in recent_episodes(store, now, SHARE_WINDOW_HOURS * 3600):
         key   = episode["id"]
         here  = heard_here(episode, req)
-        liked = episode.get("feeling") in ("like", "mixed") and episode.get("reaction")
+        liked = episode["feeling"] in ("like", "mixed") and episode["reaction"]
         if key in req["exclude"] or not (
-            here or liked or episode.get("share") or episode.get("highlight")
+            here or liked or episode["share"] or episode.get("highlight")
         ):
             continue
         line = episode_line(episode, moment, cfg, link=True, here=here, retell=True)
         candidates.append(
             {
                 "episode_id": key,
-                "topics"    : episode.get("topics", []),
+                "topics"    : episode["topics"],
                 "heard_here": here,
                 "line"      : line.removeprefix("- "),
             }
@@ -605,22 +594,20 @@ def understood_terms(store: LifeStore, req: dict[str, Any]) -> list[tuple[str, d
     found    = [
         (key, entry)
         for key, entry in store.terms.items()
-        if entry.get("status") in ("candidate", "known", "fading")
-        and len(key) >= 2
-        and key in haystack
+        if entry["status"] in ("candidate", "known", "fading") and len(key) >= 2 and key in haystack
     ]
     found.sort(key=lambda pair: len(pair[0]), reverse=True)
     return found[:MAX_UNDERSTOOD]
 
 
 def _term_line(entry: dict[str, Any]) -> str:
-    usage   = str(entry.get("usage") or "")
-    meaning = f"{entry.get('meaning', '')}，{usage}" if usage else str(entry.get("meaning", ""))
-    return f"「{entry.get('term', '')}」：{meaning}"
+    usage   = entry["usage"]
+    meaning = f"{entry['meaning']}，{usage}" if usage else entry["meaning"]
+    return f"「{entry['term']}」：{meaning}"
 
 
 def _cooled(entry: dict[str, Any], now: float, cfg: LifeConfig) -> bool:
-    return now - float(entry.get("last_suggested", 0)) >= cfg.suggest_cooldown_hours * 3600
+    return bool(now - entry["last_suggested"] >= cfg.suggest_cooldown_hours * 3600)
 
 
 def pick_usable_term(
@@ -630,17 +617,14 @@ def pick_usable_term(
 
     if rng.random() >= cfg.active_use_probability:
         return None
-    context = _context(req)
+    context = req["context"]
     spoken  = normalize_for_match(" ".join(req["bot_recent"]))
     for key, entry in store.terms.items():
-        if (
-            entry.get("status") != "known"
-            or now - float(entry.get("last_seen", 0.0)) > USE_FRESH_DAYS * DAY
-        ):
+        if entry["status"] != "known" or now - entry["last_seen"] > USE_FRESH_DAYS * DAY:
             continue
         if key in spoken or not _cooled(entry, now, cfg):
             continue
-        score = overlap(context, f"{entry.get('meaning', '')} {entry.get('usage', '')}")
+        score = overlap(context, f"{entry['meaning']} {entry['usage']}")
         if score >= _MIN_OVERLAP:
             return key, entry
     return None
@@ -652,7 +636,7 @@ def build_slang_notes(
     heard = understood_terms(store, req)
     for _, entry in heard:
         heard_in_chat(entry, now)
-    explained = {normalize_for_match(word) for word in req.get("explained", [])}
+    explained = {normalize_for_match(word) for word in req["explained"]}
     heard     = [(key, entry) for key, entry in heard if key not in explained]
     lines     = [f"- {_term_line(entry)}" for _, entry in heard]
     keys      = [key for key, _ in heard]
@@ -672,13 +656,13 @@ def build_expression_hint(
 ) -> str:
     if rng.random() < cfg.active_use_probability:
         spoken  = normalize_for_match(" ".join(req["bot_recent"]))
-        context = _context(req)
+        context = req["context"]
         for entry in store.expressions:
             if (
                 expression_status(entry, now, cfg) == "fading"
                 or not _cooled(entry, now, cfg)
-                or normalize_for_match(str(entry.get("pattern", ""))) in spoken
-                or overlap(context, str(entry.get("situation", ""))) < _MIN_OVERLAP
+                or normalize_for_match(entry["pattern"]) in spoken
+                or overlap(context, entry["situation"]) < _MIN_OVERLAP
             ):
                 continue
             entry["last_suggested"] = now
@@ -694,12 +678,9 @@ def verified_unknown(store: LifeStore, words: list[str]) -> list[dict[str, str]]
     rows = []
     for word in words:
         entry = store.terms.get(normalize_for_match(word))
-        if entry is not None and entry.get("verified") and entry.get("meaning"):
-            rows.append({"term": word, "meaning": str(entry["meaning"])[:MAX_VERIFIED_MEANING]})
+        if entry is not None and entry["verified"] and entry["meaning"]:
+            rows.append({"term": word, "meaning": entry["meaning"][:MAX_VERIFIED_MEANING]})
     return rows[:MAX_UNKNOWN_TERMS]
-
-
-MAX_VERIFIED_MEANING = 120
 
 
 def enqueue_unknown(store: LifeStore, words: list[str], cfg: LifeConfig, moment: datetime) -> bool:

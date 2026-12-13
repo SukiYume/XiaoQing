@@ -86,7 +86,7 @@ flowchart TD
 | `knowledge.py` | 判断来源是否可靠。`assess` 把同一 UP 主算成一个来源，百科、维基或两个独立来源算 verified；看法类标为 `views`。`is_rumor` 排除谣言写法，`hedge` 注明没有核实或说法不一 |
 | `chat_topics.py` | 依次处理群聊话题：听到 `heard_topics`，睡前挑选 `chat_topics`，再去看；两次查看至少隔半天。刚选出的话题可以让下一次上网跳过随机选择。也记录没有确认的说法出现在哪些日期（`group_words`），并找出不能放进搜索词的说法 |
 | `wind_down.py` | 睡前写日记，总结课题和来源，整理查法，选择新作品和朋友的话题。周日另写周记 |
-| `lifecycle.py` | 管理词条 candidate → known → fading → 删除、表达、经历保留与 `is_experience`，也管理看过的内容、兴趣证据和变化。`is_experience` 排除带 `thread_id` 的课题资料；`interest_weights` 返回种子兴趣和已稳定的兴趣；快照由纯函数按固定规则生成，见下方[兴趣和快照](#兴趣和快照) |
+| `lifecycle.py` | 管理词条 candidate → known → fading → 删除、表达、经历保留与 `is_experience`，也管理看过的内容、兴趣证据和变化。`is_experience` 排除带 `thread_id` 的课题资料；`interest_weights` 返回种子兴趣和已稳定的兴趣；兴趣阶段的规则见下方[兴趣阶段](#兴趣阶段) |
 | `methods.py` | 睡前总结查法，供相近的小课题使用，记录 `wins`，停用没有帮助的方法 |
 | `works.py` / `work_on.py` | 保存小作品、检查改动、为聊天提供作品；执行整理作品的活动，每次至多修改 3 处 |
 | `dossier.py` | 根据小课题、作品和经历按固定规则更新主题档案，供以后查找和更正 |
@@ -94,7 +94,7 @@ flowchart TD
 | `memory_bridge.py` | 定时检查后，把新经历、日记和查明白的事写进统一记忆，规则见“与 Core 和聊天的桥” |
 | `turn_context.py` | 按问题选择聊天内容，最多使用 780 字，按重要程度选完整的段落，避免重复。两小时内还会看小青是否使用了这些内容，以及有没有人接话。规则见“turn_context 取用规则” |
 | `stats.py` | 按生活日保留 14 天计数。续查轮次和发现数写入 `thread_continue.rounds` 和 `thread_continue.findings`。计算小青从凌晨 5 点开始的一天，包括 `day_key` 和 `life_date`；`episode_day` 根据经历的时间戳计算日期；还提供 `DAY`。记录外部来源成功、失败和恢复时间 |
-| `stores.py` | `LifeStore` 保存内存数据，并用 `write_with_backup` 写 JSON 文件；一把 `asyncio.Lock` 让写入按顺序进行，调用被取消时也会等写盘线程结束再放锁。重置会强制重写 `state.json` 和备份。它管理两份每日次数（`OWN_CALLS` / `WATCH_CALLS`）的 `reserve_llm_call` / `calls_today` / `call_limit`，并用 `done_today` / `mark_done` 记录当天是否已做，也记录查不到的词。`read_collection` / `life_data_directory` 让观测站只读数据，也帮助网站和收录命令找到数据目录 |
+| `stores.py` | `LifeStore` 保存内存数据，并把有变化的集合原子写成 JSON 文件；一把 `asyncio.Lock` 让写入按顺序进行，调用被取消时也会等写盘线程结束再放锁。读不懂的文件直接抛错，插件不会加载。它管理两份每日次数（`OWN_CALLS` / `WATCH_CALLS`）的 `reserve_llm_call` / `calls_today` / `call_limit`，并用 `done_today` / `mark_done` 记录当天是否已做，也记录查不到的词。`read_collection` / `life_data_directory` 让观测站只读数据，也帮助网站和收录命令找到数据目录 |
 | `safety.py` | 清理外部文字，识别模型指令、屏蔽词和脏话；统一原文的写法并检查相似内容 |
 | `bili_auth.py` | B 站扫码登录和只读凭证。Cookie 只发给 `api.bilibili.com`，凭证不写进日志、状态或提示词 |
 | `commands.py` | 生成 `/life` 各子命令的文字 |
@@ -125,11 +125,11 @@ flowchart TD
 
 `planner` 结合当前作息、待处理请求、来源可用性和剩余配额选择活动。朋友请求的视频使用独立预算。日常活动使用自己的每日时长与次数限制。
 
-### 兴趣和快照
+### 兴趣阶段
 
-同时喜欢和讨厌一条内容时，标为 `mixed`，相当于半个喜欢。程序主要以 14 天为一段，比较最近两段来判断越来越喜欢或渐渐没兴趣；判断又喜欢又讨厌时，查看最近 21 天。
+同时喜欢和讨厌一条内容时，标为 `mixed`，相当于半个喜欢。
 
-如果相隔半天以上的两次上网都有喜欢的内容，兴趣成为 repeated；更长时间里持续有兴趣时，成为 consistent。达到这两个阶段后，按固定文字写一份“最近常看……”快照，不调用模型。记录只包含几天时不写“这两周”。如果大多来自查课题，就写“一直在查……”。
+如果相隔半天以上的两次上网都有喜欢的内容，兴趣成为 repeated；更长时间里持续有兴趣时，成为 consistent。抽题时只用种子兴趣和这两个阶段的兴趣。
 
 ## 关键约定
 

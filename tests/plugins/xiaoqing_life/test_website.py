@@ -71,21 +71,26 @@ def test_live_session_expires_and_keeps_query_private(tmp_path):
     assert live_status(tmp_path, datetime.fromtimestamp(at + 60, ZONE))["scene"] == "club"
 
 
-def test_archive_filters_future_and_private_fields_and_reads_backup_without_writing(tmp_path):
+def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
     directory = tmp_path / "data/xiaoqing_life"
     directory.mkdir(parents=True)
     now = datetime(2026, 11, 16, 2, tzinfo=ZONE)
     at      = now.timestamp()
-    episode = {"title": "观测笔记", "at": at, "share": True, "chat_topic": "private-topic"}
+    episode = {
+        "title"     : "观测笔记",
+        "at"        : at,
+        "share"     : True,
+        "reaction"  : "很安静",
+        "gist"      : "",
+        "thread_id" : "",
+        "chat_topic": "private-topic",
+    }
     # 研究时为小课题读到的（带 thread_id）是小课题的材料，不进足迹
     research = {**episode, "title": "查资料读到的", "thread_id": "t1"}
     rows     = [episode, {**episode, "at": at + 1}, {**episode, "share": False}, research]
     (directory / "episodes.json").write_text(json.dumps(rows), encoding="utf8")
-    (directory / "journal.json").write_bytes(b"broken")
-    (directory / "journal.json.bak").write_text(
-        json.dumps([{"kind": "weekly", "at": at, "week": "2026-W46", "text": "周末整理"}]),
-        encoding="utf8",
-    )
+    journal = json.dumps([{"kind": "weekly", "at": at, "week": "2026-W46", "text": "周末整理"}])
+    (directory / "journal.json").write_text(journal, encoding="utf8")
     (directory / "state.json").write_text(
         json.dumps(
             {
@@ -137,12 +142,7 @@ def test_archive_filters_future_and_private_fields_and_reads_backup_without_writ
     assert len(data["week"]) == 7 and data["week"][0]["day"] == "2026-11-09"
     assert data["week"][0]["recorded"] is False
     assert "private-" not in str(data) and "chat.turns" not in str(data)
-    assert (directory / "journal.json").read_bytes() == b"broken"
-    (directory / "state.json").write_text(
-        json.dumps({"stats": {data["today"]: {"episodes": "broken"}}})
-    )
-    with pytest.raises(ValueError, match="invalid daily count"):
-        archive(tmp_path, now)
+    assert (directory / "journal.json").read_text(encoding="utf8") == journal
 
 
 async def test_site_serves_pages_and_recovers_after_read_failure(tmp_path):

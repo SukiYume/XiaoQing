@@ -219,7 +219,7 @@ def meme_path(store: LifeStore, sha: str, ext: str) -> Path:
 
 
 def _active(store: LifeStore) -> list[dict[str, Any]]:
-    return [m for m in store.memes.values() if m.get("status") in ("ready", "pending", "off")]
+    return [m for m in store.memes.values() if m["status"] in ("ready", "pending", "off")]
 
 
 def _changes(store: LifeStore) -> list[tuple[float, dict[str, Any]]]:
@@ -228,7 +228,7 @@ def _changes(store: LifeStore) -> list[tuple[float, dict[str, Any]]]:
     rows = []
     for record in store.memes.values():
         field = "approved_at" if record["status"] == "ready" else "revoked_at"
-        stamp = float(record.get("export_cursor") or record.get(field) or 0)
+        stamp = record.get("export_cursor") or record.get(field) or 0
         if stamp > 0 and record["status"] in ("ready", "off", "evicted"):
             rows.append((stamp, record))
     rows.sort(key=lambda row: (row[0], row[1]["sha256"]))
@@ -247,7 +247,7 @@ def _changes(store: LifeStore) -> list[tuple[float, dict[str, Any]]]:
 def _next_cursor(store: LifeStore, now: float) -> float:
     if "meme_change_cursor" not in store.state:
         _changes(store)
-    previous                          = float(store.state.get("meme_change_cursor", 0))
+    previous                          = store.state.get("meme_change_cursor", 0)
     stamp                             = max(now, math.nextafter(previous, math.inf))
     store.state["meme_change_cursor"] = stamp
     return stamp
@@ -260,7 +260,7 @@ def _evict(store: LifeStore, cfg: LifeConfig, now: float) -> None:
     excess = len(active) - cfg.max_memes
     if excess <= 0:
         return
-    active.sort(key=lambda m: float(m.get("last_exported") or m.get("created_at", 0.0)))
+    active.sort(key=lambda m: m["last_exported"] or m["created_at"])
     for record in active[:excess]:
         was_ready = record["status"] == "ready"
         meme_path(store, record["sha256"], record["ext"]).unlink(missing_ok=True)
@@ -277,8 +277,8 @@ def prune_tombstones(store: LifeStore, now: float) -> None:
     for sha in [
         s
         for s, m in store.memes.items()
-        if m.get("status") in ("evicted", "off")
-        and float(m.get("revoked_at") or now) < cutoff
+        if m["status"] in ("evicted", "off")
+        and (m.get("revoked_at") or now) < cutoff
         and not meme_path(store, s, m["ext"]).exists()
     ]:
         del store.memes[sha]
@@ -339,7 +339,7 @@ async def _collect_one(
         return 0
     payload, ext = got
     sha = hashlib.sha256(payload).hexdigest()
-    if sha in store.memes and store.memes[sha].get("status") != "evicted":
+    if sha in store.memes and store.memes[sha]["status"] != "evicted":
         return 0
     if not await reserve_llm_call(store, day, cfg.max_llm_calls_per_day):
         return 0
@@ -408,7 +408,7 @@ async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> 
     next_since = since
     images = 0
     for stamp, record in changes:
-        if float(record.get("export_cursor") or stamp) != stamp:
+        if (record.get("export_cursor") or stamp) != stamp:
             next_since = stamp
             continue
         if record["status"] != "ready":
@@ -428,7 +428,7 @@ async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> 
             continue
         if (
             record["status"] != "ready"
-            or float(record.get("export_cursor") or record["approved_at"]) != stamp
+            or (record.get("export_cursor") or record["approved_at"]) != stamp
         ):
             continue
         record["last_exported"] = now
@@ -456,7 +456,7 @@ async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> 
 async def set_enabled(store: LifeStore, short: str, on: bool, now: float) -> CommandOutcome:
     def apply(s: LifeStore) -> CommandOutcome:
         record = find_by_short(s, short)
-        if record is None or record.get("status") == "evicted":
+        if record is None or record["status"] == "evicted":
             return CommandOutcome("error", result_text="没有这张梗图。")
         if on:
             record["export_cursor"] = _next_cursor(s, now)
@@ -477,7 +477,7 @@ def list_text(store: LifeStore) -> str:
     rows = _active(store)
     if not rows:
         return "还没有收集到梗图。"
-    rows.sort(key=lambda m: float(m.get("created_at", 0.0)), reverse=True)
+    rows.sort(key=lambda m: m["created_at"], reverse=True)
     return "\n".join(
         f"{m['sha256'][:6]} 「{m['label']}」{m['status']} {m['description']}" for m in rows[:20]
     )

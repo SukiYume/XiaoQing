@@ -6,21 +6,20 @@
 from __future__ import annotations
 
 import json
-import logging
 from datetime import datetime
 from typing import Any
 
-from core.shared.log import LogEvent
-
 from . import activity, fetching
 from . import digest as digest_mod
-from .config import REASONING_ROUTE, LifeConfig
+from .activity import SessionDeps, SessionOutcome, Span
+from .config import LifeConfig
 from .lifecycle import mark_seen
+from .planner import Decision
 from .safety import clean_text
 from .sources import reference
 from .sources.base import SourceItem
 from .stats import episode_day
-from .stores import LifeStore, reserve_llm_call
+from .stores import LifeStore
 from .works import (
     INTRO_CHARS,
     READ_ITEMS,
@@ -36,9 +35,6 @@ from .works import (
     with_note_episodes,
 )
 
-log = logging.getLogger(__name__)
-
-
 _SYSTEM = """{persona}
 
 {moment_line}
@@ -49,7 +45,7 @@ _SYSTEM = """{persona}
   "ops": [{{"op": "add|revise|remove|verify", "entry": "条目id（revise/remove/verify 时）", "kind": "item|point|thought|todo", "text": "条目文字，80字内", "episode_ids": ["引用的经历id，或材料条目编号如 i1"], "check": "todo 时要查的词条名，2到8个字，不要写成问句"}}],
   "intro": "作品开头一句，80字内；不改就给 null",
   "status": "drafting|done",
-  "looked_at": [{{"item": "i1", "reaction": "感想，40字内", "feeling": "like|meh|dislike|mixed", "liked_part": "", "disliked_part": "", "share": false, "topics": ["短话题"]}}]
+  "looked_at": [{{"item": "i1", "reaction": "感想，40字内", "feeling": "like|meh|dislike|mixed", "share": false, "topics": ["短话题"]}}]
 }}
 
 怎么整理：
@@ -75,15 +71,15 @@ def build_messages(
             "title"  : work["title"],
             "form"   : work["form"],
             "topic"  : work["topic"],
-            "intro"  : work.get("intro", ""),
+            "intro"  : work["intro"],
             "status" : work["status"],
             "entries": [
                 {
                     "id"         : e["id"],
                     "kind"       : e["kind"],
                     "text"       : e["text"],
-                    "episode_ids": e.get("episode_ids", []),
-                    "check"      : e.get("check", ""),
+                    "episode_ids": e["episode_ids"],
+                    "check"      : e["check"],
                 }
                 for e in work["entries"]
             ],
@@ -93,11 +89,11 @@ def build_messages(
                 {
                     "id"      : e["id"],
                     "day"     : episode_day(e, tz),
-                    "title"   : e.get("title", ""),
-                    "gist"    : e.get("gist", ""),
-                    "reaction": e.get("reaction", ""),
-                    "tags"    : list(e.get("tags", [])),
-                    "depth"   : e.get("depth", "skim"),
+                    "title"   : e["title"],
+                    "gist"    : e["gist"],
+                    "reaction": e["reaction"],
+                    "tags"    : list(e["tags"]),
+                    "depth"   : e["depth"],
                 }
                 for e in record_episodes
             ],
@@ -122,14 +118,14 @@ def build_messages(
 
 
 async def run(
-    store: LifeStore, cfg: LifeConfig, decision: Any, deps: Any, span: tuple[float, float], day: str
-) -> Any:
+    store: LifeStore, cfg: LifeConfig, decision: Decision, deps: SessionDeps, span: Span, day: str
+) -> SessionOutcome:
     """一次整理：可选的 todo 查证 → 1 次 reasoning → 核对 → 提交。"""
 
     start, end = span
-    work_id = str(decision.params.get("work_id") or "")
+    work_id = decision.params["work_id"]
     work    = get_work(store.works, work_id)
-    if work is None or work.get("status") != "drafting":
+    if work is None or work["status"] != "drafting":
         return await activity.record_failure(
             store, "work_missing", decision, span, deps, failed=False
         )
@@ -140,7 +136,7 @@ async def run(
     if check is not None and fetching.lookup_usable(cfg):
         found = await reference.read(
             deps.fetch,
-            str(check["check"]),
+            check["check"],
             cfg.blocked_keywords,
             baike_on = cfg.source_on("baike_lookup"),
             wiki_on  = cfg.source_on("wiki_read"),
@@ -148,12 +144,6 @@ async def run(
             limit    = READ_ITEMS,
         )
         items = found.items
-    if not deps.reasoning_ok:
-        return await activity.record_failure(store, "model_not_configured", decision, span, deps)
-    if not await reserve_llm_call(store, day, cfg.max_llm_calls_per_day):
-        return await activity.record_failure(
-            store, "llm_exhausted", decision, span, deps, failed=False
-        )
     record_notes = related_notes(work, store.threads)
     record_eps   = with_note_episodes(related_episodes(work, store.episodes), record_notes, store)
     messages     = build_messages(
@@ -165,16 +155,11 @@ async def run(
         moment          = moment,
         activity        = deps.activity_text,
     )
-    try:
-        text = await deps.complete(REASONING_ROUTE, messages)
-    except Exception as exc:
-        log.warning(LogEvent("work_on.model_failed", error=exc))
-        return await activity.record_failure(store, "model_failed", decision, span, deps)
-    raw = digest_mod.extract_json(text or "")
+    raw, reason = await activity.ask_model(store, cfg, deps, day, messages)
     if raw is None:
-        return await activity.record_failure(store, "digest_unparseable", decision, span, deps)
-    if deps.on_digest is not None:
-        deps.on_digest(raw, items)
+        return await activity.record_failure(
+            store, reason, decision, span, deps, failed=reason != "llm_exhausted"
+        )
     blocked = cfg.blocked_keywords
     result  = (
         digest_mod.validate(raw, items, max_memes=0, blocked=blocked)
@@ -184,8 +169,7 @@ async def run(
     rows                    = activity.episode_rows(result, items, decision, start, end)
     by_item                 = {r["item_id"]: r["id"] for r in rows}
     grounds: dict[str, str] = {
-        e["id"]: f"{e.get('title', '')} {e.get('gist', '')} {' '.join(e.get('tags', []))}"
-        for e in record_eps
+        e["id"]: f"{e['title']} {e['gist']} {' '.join(e['tags'])}" for e in record_eps
     }
     reading: dict[str, str] = {}
     for index, item in enumerate(items, start=1):
@@ -207,11 +191,11 @@ async def run(
                 if clean and text_ok(clean, blocked):
                     live["intro"]      = clean
                     live["updated_at"] = now
-                    live["last_op_at"] = max(float(live.get("last_op_at", 0.0)), now)
+                    live["last_op_at"] = max(live["last_op_at"], now)
             record_ops(live, applied, now)
             finish_status(live, raw.get("status"), now)
             if check is not None:
-                note_check_try(live, str(check["id"]), applied, now)
+                note_check_try(live, check["id"], applied, now)
             # 这次给她看过的材料（哪怕一处都没改）不再算“新材料”，免得反复为同样的东西整理。
             live["last_review_at"] = now
         s.state["last_work_on_at"] = now
@@ -219,6 +203,4 @@ async def run(
         activity.remember_activity(s.state, decision, start, end)
 
     await store.mutate(apply)
-    outcome = activity.SessionOutcome("ok", "worked", items=len(items), episodes=len(rows))
-    outcome.details.update(ops=len(applied), dossier=len(store.dossiers))
-    return outcome
+    return SessionOutcome("ok", "worked", items=len(items), episodes=len(rows))

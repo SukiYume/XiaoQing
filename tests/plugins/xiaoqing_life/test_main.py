@@ -27,6 +27,7 @@ from tests.helpers.xiaoqing_life_test_support import (
     bili_reply,
     bili_video,
     comments_payload,
+    episode_row,
     fixed_clock,
     make_context,
     popular_payload,
@@ -123,15 +124,9 @@ async def test_wind_down_window_runs_the_tidy_up_as_a_tracked_task_and_browses_n
     # quiet_hours 从 14:20 开始：离睡觉还有 20 分钟，落在收尾窗口里。
     context, runtime = _context(tmp_path, FakeAI(diary), quiet_hours="14:20-23:00")
     runtime.store.episodes.append(
-        {
-            "id"      : "e1",
-            "day"     : "2026-11-05",
-            "at"      : MOMENT.timestamp() - 600,
-            "title"   : "猫猫的一天",
-            "reaction": "好可爱",
-            "feeling" : "like",
-            "gist"    : "",
-        }
+        episode_row(
+            at=MOMENT.timestamp() - 600, title="猫猫的一天", reaction="好可爱", feeling="like"
+        )
     )
     await life_main.scheduled_tick(context)
     assert runtime.task is not None
@@ -179,16 +174,7 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(tmp_p
 
     context, runtime = _context(tmp_path / "on")
     runtime.store.episodes.append(
-        {
-            "id"      : "e1",
-            "at"      : MOMENT.timestamp() - 3600,
-            "day"     : "2026-11-05",
-            "source"  : "bili_popular",
-            "title"   : "猫猫的一天",
-            "reaction": "好可爱",
-            "topics"  : [],
-            "share"   : False,
-        }
+        episode_row(at=MOMENT.timestamp() - 3600, title="猫猫的一天", reaction="好可爱")
     )
     response = await life_main.turn_context(
         {
@@ -292,17 +278,13 @@ def _store(tmp_path) -> LifeStore:
     store = LifeStore(tmp_path)
     store.load()
     store.episodes.append(
-        {
-            "id"       : "e1",
-            "at"       : 100.0,
-            "day"      : "2026-11-10",
-            "source"   : "bili_popular",
-            "title"    : "猎户座星云怎么拍",
-            "reaction" : "三脚架一定要稳",
-            "feeling"  : "like",
-            "topics"   : ["天文摄影"],
-            "thread_id": "",
-        }
+        episode_row(
+            at       = 100.0,
+            title    = "猎户座星云怎么拍",
+            reaction = "三脚架一定要稳",
+            feeling  = "like",
+            topics   = ["天文摄影"],
+        )
     )
     # 研究时为小课题读到的条目不单独发布：她在查的事由日记和查明白的收获代表
     store.episodes.append({**store.episodes[0], "id": "e2", "at": 150.0, "thread_id": "t1"})

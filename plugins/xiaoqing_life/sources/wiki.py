@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from ..safety import clean_text, is_blocked, normalize_for_match, overlap
-from .base import Fetcher, SourceItem, as_dict, require_ok, segment_text, to_int
+from .base import Fetcher, SourceItem, as_dict, require_ok, segment_text, take_items, to_int
 
 _API           = "https://zh.wikipedia.org/w/api.php"
 MAX_PAGES      = 2
@@ -85,14 +85,7 @@ async def read(fetch: Fetcher, query: str, blocked: Iterable[str]) -> list[Sourc
     rows  = [page for page in map(as_dict, pages.values()) if relevant(page, query)]
     # 标题就是要查的词的排最前，其余按维基自己的搜索排序（多个关键词时它比标题字面重合靠谱）。
     rows.sort(key=lambda p: (not _title_hit(p, query), to_int(p.get("index"))))
-    items: list[SourceItem] = []
-    for page in rows:
-        item = _page_item(page, blocked)
-        if item is not None:
-            items.append(item)
-        if len(items) >= MAX_PAGES:
-            break
-    return items
+    return take_items((_page_item(page, blocked) for page in rows), MAX_PAGES)
 
 
 __all__ = ["read"]

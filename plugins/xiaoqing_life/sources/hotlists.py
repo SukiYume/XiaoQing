@@ -6,11 +6,25 @@ from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote
 
-from .base import Fetcher, SourceItem, as_dict, as_list, build_item, require_ok, to_int
+from .base import Fetcher, SourceItem, as_dict, as_list, build_item, require_ok, take_items, to_int
 
 _WEIBO_AD_LABELS = frozenset({"商", "广告", "推广", "商业"})
 _BAIDU_MAX_DEPTH = 4
 _HOTLIST_LIMIT   = 20
+
+
+def _zhihu_item(row: dict[str, Any], blocked: Iterable[str]) -> SourceItem | None:
+    target = as_dict(row.get("target"))
+    return build_item(
+        source    = "zhihu_hot",
+        native_id = str(target.get("id") or ""),
+        title     = target.get("title"),
+        text      = target.get("excerpt"),
+        url       = f"https://www.zhihu.com/question/{target.get('id')}",
+        heat      = to_int(row.get("detail_text")),
+        tags      = (),
+        blocked   = blocked,
+    )
 
 
 async def zhihu(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
@@ -23,30 +37,27 @@ async def zhihu(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
         ),
         key="",
     )
-    items: list[SourceItem] = []
-    for row in as_list(payload.get("data")):
-        row    = as_dict(row)
-        target = as_dict(row.get("target"))
-        item   = build_item(
-            source    = "zhihu_hot",
-            native_id = str(target.get("id") or ""),
-            title     = target.get("title"),
-            text      = target.get("excerpt"),
-            url       = f"https://www.zhihu.com/question/{target.get('id')}",
-            heat      = to_int(row.get("detail_text")),
-            tags      = (),
-            blocked   = blocked,
-        )
-        if item is not None:
-            items.append(item)
-        if len(items) >= _HOTLIST_LIMIT:
-            break
-    return items
+    return take_items(
+        (_zhihu_item(as_dict(row), blocked) for row in as_list(payload.get("data"))),
+        _HOTLIST_LIMIT,
+    )
 
 
-def _weibo_is_ad(row: dict[str, Any]) -> bool:
+def _weibo_item(row: dict[str, Any], blocked: Iterable[str]) -> SourceItem | None:
     label = str(row.get("label_name") or row.get("icon_desc") or "")
-    return label in _WEIBO_AD_LABELS or bool(row.get("is_ad") or row.get("ad_info"))
+    if label in _WEIBO_AD_LABELS or row.get("is_ad") or row.get("ad_info"):
+        return None
+    word = row.get("word") or row.get("note")
+    return build_item(
+        source    = "weibo_hot",
+        native_id = str(word or ""),
+        title     = word,
+        text      = "",
+        url       = f"https://s.weibo.com/weibo?q={quote(str(word or ''))}",
+        heat      = to_int(row.get("num")),
+        tags      = (row.get("label_name"),),
+        blocked   = blocked,
+    )
 
 
 async def weibo(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
@@ -57,28 +68,22 @@ async def weibo(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
         await fetch.get_json("https://weibo.com/ajax/side/hotSearch", referer="https://weibo.com/"),
         key="",
     )
-    rows                    = as_list(as_dict(payload.get("data")).get("realtime"))
-    items: list[SourceItem] = []
-    for row in rows:
-        row = as_dict(row)
-        if _weibo_is_ad(row):
-            continue
-        word = row.get("word") or row.get("note")
-        item = build_item(
-            source    = "weibo_hot",
-            native_id = str(word or ""),
-            title     = word,
-            text      = "",
-            url       = f"https://s.weibo.com/weibo?q={quote(str(word or ''))}",
-            heat      = to_int(row.get("num")),
-            tags      = (row.get("label_name"),),
-            blocked   = blocked,
-        )
-        if item is not None:
-            items.append(item)
-        if len(items) >= _HOTLIST_LIMIT:
-            break
-    return items
+    rows = as_list(as_dict(payload.get("data")).get("realtime"))
+    return take_items((_weibo_item(as_dict(row), blocked) for row in rows), _HOTLIST_LIMIT)
+
+
+def _baidu_item(row: dict[str, Any], blocked: Iterable[str]) -> SourceItem | None:
+    word = str(row.get("word") or "")
+    return build_item(
+        source    = "baidu_hot",
+        native_id = word,
+        title     = word,
+        text      = row.get("desc"),
+        url       = f"https://www.baidu.com/s?wd={quote(word)}",
+        heat      = to_int(row.get("hotScore")),
+        tags      = (),
+        blocked   = blocked,
+    )
 
 
 def _baidu_rows(node: Any, depth: int = 0) -> Iterable[dict[str, Any]]:
@@ -104,22 +109,5 @@ async def baidu(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
         ),
         key="",
     )
-    cards                   = as_list(as_dict(payload.get("data")).get("cards"))
-    items: list[SourceItem] = []
-    for row in _baidu_rows(cards):
-        word = str(row.get("word") or "")
-        item = build_item(
-            source    = "baidu_hot",
-            native_id = word,
-            title     = word,
-            text      = row.get("desc"),
-            url       = f"https://www.baidu.com/s?wd={quote(word)}",
-            heat      = to_int(row.get("hotScore")),
-            tags      = (),
-            blocked   = blocked,
-        )
-        if item is not None:
-            items.append(item)
-        if len(items) >= _HOTLIST_LIMIT:
-            break
-    return items
+    cards = as_list(as_dict(payload.get("data")).get("cards"))
+    return take_items((_baidu_item(row, blocked) for row in _baidu_rows(cards)), _HOTLIST_LIMIT)

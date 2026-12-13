@@ -91,14 +91,12 @@ async def gather(
         return await hot_items(
             cfg,
             fetch,
-            str(decision.params.get("source") or "bili_popular"),
+            decision.params.get("source") or "bili_popular",
             outcomes,
             unhealthy,
-            zone=str(decision.params.get("zone") or "0"),
+            zone=decision.params.get("zone") or "0",
         )
-    items, failures = await search_items(
-        cfg, fetch, str(decision.params.get("query") or ""), outcomes
-    )
+    items, failures = await search_items(cfg, fetch, decision.params.get("query") or "", outcomes)
     if not items and failures and cfg.source_on("bili_popular"):
         fallback, more = await hot_items(cfg, fetch, "bili_popular", outcomes, unhealthy)
         return fallback, failures + more
@@ -240,9 +238,9 @@ async def record_sources(store: LifeStore, outcomes: dict[str, bool], now: float
 def recent_text(store: LifeStore, now: float) -> str:
     cutoff = now - 3 * DAY
     return " ".join(
-        f"{e.get('title', '')} {' '.join(e.get('topics', []))} {' '.join(e.get('tags', []))}"
+        f"{e['title']} {' '.join(e['topics'])} {' '.join(e['tags'])}"
         for e in store.episodes
-        if float(e.get("at", 0.0)) >= cutoff
+        if e["at"] >= cutoff
     )
 
 
