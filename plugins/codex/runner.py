@@ -552,12 +552,9 @@ class CodexRunner:
                 )
             )
             # 独立的进程组（POSIX）或 Job 对象（Windows）让终止时整棵进程树一起结束
+            group_options: dict[str, Any] = {"start_new_session": True}
             if sys.platform == "win32":
-                group_options: dict[str, Any] = {
-                    "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
-                }
-            else:
-                group_options = {"start_new_session": True}
+                group_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
             try:
                 async with asyncio.timeout(self.config.spawn_timeout_seconds):
                     process = await asyncio.create_subprocess_exec(

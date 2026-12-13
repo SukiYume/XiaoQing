@@ -276,7 +276,7 @@ class ArxivSummaryAddon:
     def _latest_successful_summary(self, label: str, date: str, links: list[str]) -> dict[str, Any]:
         """最近一次写成的同一份摘要；没有时为空字典。"""
 
-        for event in reversed(self._conversation_events(label)):
+        for event in self._conversation_events(label)[::-1]:
             if event.get("role") != "assistant" or not _summary_identity_matches(
                 event.get("metadata") or {}, date=date, links=links
             ):
