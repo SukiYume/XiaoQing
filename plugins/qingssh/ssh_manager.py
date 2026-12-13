@@ -18,16 +18,12 @@ from functools import wraps
 from io import StringIO
 from pathlib import Path
 from typing import Any, ParamSpec, TypedDict, TypeVar, cast
-from weakref import WeakValueDictionary
 
 from core.sdk.address import PeerId, channel_name, format_scope, parse_scope
 from core.sdk.args import parse_int
 from core.sdk.plugin_base import atomic_write_text
 from core.sdk.public_errors import public_error_message
-from core.shared.lifecycle import (
-    await_owned,
-    to_thread_owned,
-)
+from core.shared.lifecycle import AsyncKeyedLockPool, await_owned, to_thread_owned
 from core.shared.log import LogEvent
 
 from .config import (
@@ -369,9 +365,10 @@ class SSHManager:
         self._ssh_config: Any | None                    = None
         self._config_lock                               = asyncio.Lock()
         self._initialize_lock                           = asyncio.Lock()
-        # 持有者与等待者持有强引用，最后一个协程离开后该键自动释放。
-        self._connection_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-        self._pending_connection_keys: set[str]                        = set()
+        self._connection_locks                          = AsyncKeyedLockPool()
+        # 断开连接前要等正在进行的终止做完，否则终止信号发不出去，远端命令会留下。
+        self._terminations                      = AsyncKeyedLockPool()
+        self._pending_connection_keys: set[str] = set()
         # xiaoqing_agent 的一次性连接不属于任何会话，孤儿清理必须跳过它们。
         self.service_connection_keys: set[str]                 = set()
         self._service_tasks: set[asyncio.Task[dict[str, Any]]] = set()
@@ -801,7 +798,7 @@ class SSHManager:
             return False, "❌ 未安装 paramiko 库，请运行: pip install paramiko"
 
         key = self.build_connection_key(user_id, group_id, name)
-        async with self._connection_locks.setdefault(key, asyncio.Lock()):
+        async with self._connection_locks.hold(key):
             self.get_active_connections()
             maximum  = self._configured_max_connections()
             occupied = self.connections.keys() | self._pending_connection_keys
@@ -864,52 +861,55 @@ class SSHManager:
     async def _terminate_command(
         self, key: str, record: _ActiveCommand | None = None
     ) -> CommandTerminationResult:
-        """终止隔离键上登记的命令；先摘掉登记的先到者负责，其余调用得到“没有命令”。
+        """终止隔离键上登记的命令；同时到达的调用排队：先到者终止，后到者等它做完再得到“没有命令”。
 
         ``record`` 不为空时只处理它自己登记的命令，同键的新命令不受影响。
         """
 
-        active = self.active_channels.get(key)
-        if active is None or (record is not None and active is not record):
-            return CommandTerminationResult(found=False, local_cleaned=True, remote_confirmed=False)
-        del self.active_channels[key]
-        channel          = active["channel"]
-        remote_pid       = active["remote_pid"]
-        client           = self.connections.get(key)
-        remote_confirmed = False
+        async with self._terminations.hold(key):
+            active = self.active_channels.get(key)
+            if active is None or (record is not None and active is not record):
+                return CommandTerminationResult(
+                    found=False, local_cleaned=True, remote_confirmed=False
+                )
+            del self.active_channels[key]
+            channel          = active["channel"]
+            remote_pid       = active["remote_pid"]
+            client           = self.connections.get(key)
+            remote_confirmed = False
 
-        async def wait_for_remote_exit() -> bool:
-            for _ in range(20):
-                if channel.exit_status_ready() or not channel.active:
-                    return True
-                await asyncio.sleep(0.1)
-            return False
+            async def wait_for_remote_exit() -> bool:
+                for _ in range(20):
+                    if channel.exit_status_ready() or not channel.active:
+                        return True
+                    await asyncio.sleep(0.1)
+                return False
 
-        try:
-            if remote_pid is not None and client is not None:
-                for signal_name in ("TERM", "KILL"):
-                    command = (
-                        f"kill -{signal_name} -- -{remote_pid} 2>/dev/null"
-                        f" || kill -{signal_name} {remote_pid}"
-                    )
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.to_thread(client.exec_command, command), timeout=5
+            try:
+                if remote_pid is not None and client is not None:
+                    for signal_name in ("TERM", "KILL"):
+                        command = (
+                            f"kill -{signal_name} -- -{remote_pid} 2>/dev/null"
+                            f" || kill -{signal_name} {remote_pid}"
                         )
-                    except Exception as exc:
-                        log.warning(LogEvent("terminate", status="signal_failed", error=exc))
-                        continue
-                    if await wait_for_remote_exit():
-                        remote_confirmed = True
-                        break
-        finally:
-            local_cleaned = _close_resource(channel)
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.to_thread(client.exec_command, command), timeout=5
+                            )
+                        except Exception as exc:
+                            log.warning(LogEvent("terminate", status="signal_failed", error=exc))
+                            continue
+                        if await wait_for_remote_exit():
+                            remote_confirmed = True
+                            break
+            finally:
+                local_cleaned = _close_resource(channel)
 
-        if not remote_confirmed:
-            log.warning(LogEvent("terminate", status="remote_unknown", payload=key))
-        return CommandTerminationResult(
-            found=True, local_cleaned=local_cleaned, remote_confirmed=remote_confirmed
-        )
+            if not remote_confirmed:
+                log.warning(LogEvent("terminate", status="remote_unknown", payload=key))
+            return CommandTerminationResult(
+                found=True, local_cleaned=local_cleaned, remote_confirmed=remote_confirmed
+            )
 
     async def execute_command_stream(
         self,

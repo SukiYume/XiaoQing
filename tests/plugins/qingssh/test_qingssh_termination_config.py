@@ -50,7 +50,9 @@ async def test_remote_stop_without_client_reports_unknown_but_cleans_local_state
     assert key not in manager.active_channels
 
 
-async def test_concurrent_stops_close_the_channel_once(tmp_path):
+async def test_concurrent_stops_wait_for_one_termination(tmp_path):
+    """后到的停止要等先到的做完才返回；调用方随后断开连接，不能抢在终止信号前面。"""
+
     manager                                = ssh_manager_module.SSHManager(tmp_path)
     key                                    = manager.build_connection_key("1", "2", "srv")
     channel                                = Mock()
@@ -68,7 +70,8 @@ async def test_concurrent_stops_close_the_channel_once(tmp_path):
     first                           = asyncio.create_task(manager.stop_command("1", "2", "srv"))
     assert await asyncio.to_thread(started.wait, 10)
     second = asyncio.create_task(manager.stop_command("1", "2", "srv"))
-    await asyncio.sleep(0)
+    await asyncio.wait({second}, timeout=0.05)
+    assert not second.done()
     release.set()
     results = await asyncio.gather(first, second)
     assert [result.found for result in results] == [True, False]

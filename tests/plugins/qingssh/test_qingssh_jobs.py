@@ -16,7 +16,6 @@ from plugins.qingssh import session_handlers as ssh_session_handlers
 from plugins.qingssh import ssh_manager as ssh_manager_module
 from plugins.qingssh.config import SessionKeys
 from tests.helpers.asyncio_tools import wait_until
-from tests.helpers.asyncio_tools import wait_until as wait_for
 from tests.helpers.qingssh_test_support import (
     CommandGateManager,
     command_parent,
@@ -115,7 +114,7 @@ async def test_uncommitted_session_never_starts_ssh(tmp_path, cancel: bool):
         transaction.cancel()
     with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
         await transaction
-    await wait_for(lambda: not ssh_session_handlers._COMMAND_JOBS)
+    await wait_until(lambda: not ssh_session_handlers._COMMAND_JOBS)
     assert not manager.calls and not context.actions
     assert (await context.get_session()).get(SessionKeys.STATE) == "connected"
     assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
@@ -143,7 +142,7 @@ async def test_old_job_cannot_overwrite_new_generation_or_unregister_it(tmp_path
     )
     assert not manager.close_operations
     manager.release.set()
-    await wait_for(lambda: not ssh_session_handlers._COMMAND_JOBS)
+    await wait_until(lambda: not ssh_session_handlers._COMMAND_JOBS)
     assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) == new_job_id
     assert (await context.get_session()).get(SessionKeys.STATE) == "executing"
     assert (await context.get_session()).get(SessionKeys.CWD) == "/new/cwd"
