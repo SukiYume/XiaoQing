@@ -16,8 +16,8 @@ Pendo Widget 令牌，并用 ``/adnmb feed add`` 重新添加 A 岛订阅（匿�
 转换过程：
 
 1. 把 ``config`` 和数据目录复制到 ``<output>/candidate``，原目录全程不打开。
-2. 在副本上转换配置、数据库、JSON 文件和文件名。聊天正文、日志和历史备份保留原文，Pendo 网页演示
-   空间清掉。
+2. 在副本上删掉新版本不再读写的文件和字段，再转换配置、数据库、JSON 文件和文件名。聊天正文、日志和
+   历史备份保留原文，Pendo 网页演示空间清掉。
 3. 用运行时的加载代码校验副本，并按形状扫描旧地址残留，有残留就报出位置。
 4. ``--apply`` 时整目录换位，原目录留在 ``<output>/original``。中途失败会自动换回，换不回去时留下
    ``.address-migration.lock``，应用不会启动，按锁文件里的路径核对后再解除。
@@ -41,6 +41,7 @@ from collections import Counter
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 if __package__ in (None, ""):
@@ -119,7 +120,57 @@ ADDRESS_PLUGINS = {
     "xiaoqing_life",
     "xiaoqing_memory",
 }
-ONEBOT_SETTINGS = (
+# 新版本不再读写的文件和目录（相对数据目录）：状态文件的副本和隔离件，已停用功能留下的聊天内容。
+RETIRED_PATHS = (
+    "**/*.json.bak",
+    "**/*.json.corrupt*",
+    "arxiv_filter/claim-*",
+    "earthquake/earthquake.checkpoint.json",
+    "earthquake/earthquake.json.recovery-required",
+    "xiaoqing_chat/action_history",
+    "xiaoqing_chat/bw_learner/reflect_trackers.json",
+    "xiaoqing_chat/bw_learner/reflector_state.json",
+    "xiaoqing_chat/fact_extraction",
+    "xiaoqing_chat/goal_state",
+    "xiaoqing_chat/heartflow",
+    "xiaoqing_chat/hippo_memorizer",
+    "xiaoqing_chat/life/open_loops",
+    "xiaoqing_chat/life/self_timeline.json",
+    "xiaoqing_chat/pfc_state",
+    "xiaoqing_chat/plan_reply_log",
+    "xiaoqing_chat/review_sessions",
+    "xiaoqing_chat/thinking_back",
+    "xiaoqing_chat/vdb",
+    "xiaoqing_life/frontier.json",
+    "xiaoqing_life/snapshots.json",
+)
+# 生活插件各文件里不再读写的字段。
+RETIRED_LIFE_FIELDS = {
+    "state.json": {
+        "habits",
+        "judged_replies",
+        "last_reward",
+        "last_session_at",
+        "preferences",
+        "repairs",
+        "shown",
+        "topic_penalty",
+    },
+    "threads.json": {
+        "depth",
+        "events",
+        "methods_used",
+        "next_action",
+        "parent_id",
+        "resume_hint",
+    },
+    "episodes.json"  : {"aspects"},
+    "learnings.json" : {"last_used"},
+    "methods.json"   : {"last_used", "uses", "wins"},
+    "resonances.json": {"last_used"},
+}
+RETIRED_EVIDENCE_FIELDS = {"aspect_dislike", "aspect_like", "mixed"}
+ONEBOT_SETTINGS         = (
     "default_group_ids",
     "enable_ws_client",
     "enable_inbound_server",
@@ -196,7 +247,7 @@ def data_files(data: Path):
 
 def json_files(data: Path):
     for path in data_files(data):
-        if path.name.removesuffix(".bak").endswith((".json", ".jsonl")):
+        if path.suffix in {".json", ".jsonl"}:
             yield path
 
 
@@ -470,7 +521,7 @@ class Converter:
     def document(self, path: Path, special) -> None:
         parts  = path.relative_to(self.data).parts
         plugin = parts[0]
-        name   = path.name.removesuffix(".bak")
+        name   = path.name
         if len(parts) > 1 and plugin not in ADDRESS_PLUGINS:
             return
         self.plugin = plugin
@@ -483,6 +534,8 @@ class Converter:
             rows = self.agent_tasks(rows)
         elif plugin == "xiaoqing_chat" and len(parts) == 2 and SCOPE.match(name):
             rows = self.history(name.partition(".")[0], rows)
+        elif plugin == "xiaoqing_life":
+            rows = self.life_fields(name, rows)
         elif plugin == "xiaoqing_memory" and parts[1] == "events":
             rows = [self.memory_event(row) for row in rows]
         elif plugin == "xiaoqing_memory" and parts[1] == "notes":
@@ -556,6 +609,17 @@ class Converter:
             {key: value for key, value in row.items() if key not in {"chat_id_counts", "source"}}
             for row in rows
         ]
+
+    def life_fields(self, name, rows):
+        for row in [rows] if name == "state.json" else rows if isinstance(rows, list) else []:
+            for field in RETIRED_LIFE_FIELDS.get(name, ()):
+                row.pop(field, None)
+        if name == "interests.json":
+            for entry in rows.values():
+                for evidence in entry["evidence"]:
+                    for field in RETIRED_EVIDENCE_FIELDS:
+                        evidence.pop(field, None)
+        return rows
 
     def life_state(self, document):
         for job in document.get("video_jobs", []):
@@ -657,15 +721,22 @@ class Converter:
             note.setdefault("data", {})["person_id"] = match[1]
         return note
 
+    # ── 停用的文件 ──
+
+    def retire(self) -> None:
+        for pattern in RETIRED_PATHS:
+            for path in list(self.data.glob(pattern)):
+                if {"backups", "workspaces"} & set(path.relative_to(self.data).parts):
+                    continue
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+                self.counts["retired"] += 1
+
     # ── 文件名 ──
 
     def names(self) -> None:
-        # 聊天插件不再读取的向量库和表达复盘状态，里面有旧会话内容。
-        chat = self.data / "xiaoqing_chat"
-        shutil.rmtree(chat / "vdb", ignore_errors=True)
-        for pattern in ("reflect_trackers.json*", "reflector_state.json*"):
-            for path in (chat / "bw_learner").glob(pattern):
-                path.unlink()
         for path in sorted(self.data.rglob("*"), key=lambda p: -len(p.parts)):
             parts = path.relative_to(self.data).parts
             if "backups" in parts or "workspaces" in parts[:-2]:
@@ -689,8 +760,8 @@ class Converter:
                 self.counts["paths"] += 1
 
     def name(self, name: str) -> str:
-        if name.removesuffix(".bak") == "qq_face_catalog.json":
-            return name.replace("qq_face_catalog", f"stickers.{self.legacy}")
+        if name == "qq_face_catalog.json":
+            return f"stickers.{self.legacy}.json"
         name = re.sub(
             rf"^(custom_colors|QA)_(private|group)_({NUMBER})",
             lambda m: f"{m[1]}_{self.scope(m[2], m[3])}",
@@ -725,7 +796,7 @@ class Converter:
         """日志游标的文件名是日志路径、会话类型和编号的哈希，按已知编号重算。"""
 
         folder  = self.data / "minecraft" / "log_cursors"
-        cursors = list(folder.glob("*.json*"))
+        cursors = list(folder.glob("*.json"))
         renamed = {}
         for server in cfg.get("plugins", {}).get("minecraft", {}).get("servers", {}).values():
             if not server.get("log_file"):
@@ -921,7 +992,9 @@ def verify(paths: dict[str, Path], peers: set[str] = frozenset()) -> None:
     admin_accounts(loaded.secrets)
     credentials = loaded.secrets.get("channels", {})
     for name, settings in loaded.config["channels"].items():
-        builtin_adapter(settings["type"]).validate_credentials(settings, credentials.get(name, {}))
+        # 适配器在构造时检查自己的凭据，这里不启动它。
+        runtime = SimpleNamespace(credentials_valid=True, http_session=None, receive=None)
+        builtin_adapter(settings["type"])(name, settings, credentials.get(name, {}), runtime)
     if found := sorted(Counter(leftovers(data, peers)).items()):
         raise ValueError(
             "未转换的旧地址：\n" + "\n".join(f"  {n} 处 {where}" for where, n in found)
@@ -1022,7 +1095,8 @@ def convert(paths: dict[str, Path], out: Path, legacy: str) -> tuple[dict[str, P
         name: Path(shutil.copytree(path, out / "candidate" / name)) for name, path in paths.items()
     }
     converter = Converter(legacy, stage["data"])
-    cfg       = converter.config(stage["config"])
+    converter.retire()
+    cfg = converter.config(stage["config"])
     if (stage["data"] / PENDO_DB).exists():
         converter.pendo(stage["data"] / PENDO_DB)
     if (stage["data"] / QINGPET_DB).exists():

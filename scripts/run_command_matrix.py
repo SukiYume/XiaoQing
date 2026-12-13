@@ -105,9 +105,7 @@ async def smoke() -> None:
         await app.start()
         try:
             for message_id, case in enumerate(CASES, start=1):
-                actions = await app.channel_manager.dispatch_admitted(
-                    _event(case, message_id), inline=True
-                )
+                actions = await app.channel_manager.receive(_event(case, message_id), inline=True)
                 _check(case, actions)
                 for action in actions:
                     if receipt := action.receipt:

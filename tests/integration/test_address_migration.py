@@ -36,10 +36,10 @@ def old_instance(tmp_path):
 
     root = tmp_path / "app"
 
-    def put(name, value, *, backup=False):
-        for path in (root / name, root / (name + ".bak")) if backup else (root / name,):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(value), encoding="utf-8")
+    def put(name, value):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
 
     (root / "logs").mkdir(parents=True)
     put(
@@ -64,12 +64,15 @@ def old_instance(tmp_path):
             "withdrawals": {f"u{USER}:deadline:k": USER, "deadline:AAS:2026-01-09": USER},
         },
     )
-    put("data/forget_pending.json", {"version": 1, "pending": {"chat": [f"u{USER}"]}}, backup=True)
+    put("data/forget_pending.json", {"version": 1, "pending": {"chat": [f"u{USER}"]}})
     put(
         "data/xiaoqing_life/state.json",
-        {"video_jobs": [{"key": f"0:{USER}"}, {"key": f"{GROUP}:{USER}"}]},
-        backup=True,
+        {"video_jobs": [{"key": f"0:{USER}"}, {"key": f"{GROUP}:{USER}"}], "habits": {}},
     )
+    # 新版本不再读写的文件
+    put("data/xiaoqing_life/state.json.bak", {"video_jobs": []})
+    put("data/xiaoqing_life/snapshots.json", [])
+    put(f"data/xiaoqing_chat/hippo_memorizer/u{USER}.json", {"text": "旧会话内容"})
     put(
         f"data/xiaoqing_chat/u{USER}.json",
         [
@@ -220,11 +223,16 @@ def test_offline_upgrade_and_rollback(old_instance, tmp_path, monkeypatch):
     for key, owner in storage.withdrawals():
         storage.confirm_withdrawal(key, owner)
     assert storage.withdrawals() == []
-    for suffix in ("", ".bak"):
-        pending = json.loads((data / f"forget_pending.json{suffix}").read_bytes())
-        assert pending["pending"] == {"chat": [PRIVATE]}
-        jobs = json.loads((data / f"xiaoqing_life/state.json{suffix}").read_bytes())["video_jobs"]
-        assert [job["key"] for job in jobs] == [f"{PRIVATE}/{PRIVATE}", f"{GROUP_SCOPE}/{PRIVATE}"]
+    pending = json.loads((data / "forget_pending.json").read_bytes())
+    assert pending["pending"] == {"chat": [PRIVATE]}
+    life = json.loads((data / "xiaoqing_life/state.json").read_bytes())
+    assert [job["key"] for job in life.pop("video_jobs")] == [
+        f"{PRIVATE}/{PRIVATE}",
+        f"{GROUP_SCOPE}/{PRIVATE}",
+    ]
+    assert life == {}
+    assert [path.name for path in (data / "xiaoqing_life").iterdir()] == ["state.json"]
+    assert not (data / "xiaoqing_chat/hippo_memorizer").exists()
     stickers = json.loads((data / "xiaoqing_chat/media/library/index.json").read_bytes())
     assert stickers["entries"]["ab"]["source_chat_ids"] == [GROUP_SCOPE]
     assert (data / "pendo/exports" / PRIVATE / "todo.md").is_file()

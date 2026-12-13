@@ -229,7 +229,9 @@ def main() -> int:
                 display = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
                 print(f"需要格式化：{display}")
             else:
-                path.write_text(formatted, encoding="utf-8", newline="\n")
+                # Windows PowerShell 靠 BOM 认出 UTF-8，缺了会把中文读成乱码
+                encoding = "utf-8-sig" if path.suffix == ".ps1" else "utf-8"
+                path.write_text(formatted, encoding=encoding, newline="\n")
     print(f"检查 {len(paths)} 个代码文件，{'待调整' if args.check else '已调整'} {changed} 个。")
     return int(args.check and changed > 0)
 

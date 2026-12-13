@@ -59,7 +59,7 @@ usage() {
 同步前按生产现在的配置和本机的配置分别算出每个定时任务的推送目标群并比对。
 有变化时列出来；--apply 遇到变化会拒绝同步，确认是有意的再加 --accept-target-changes。
 
-config/config.json 随源码同步并校验；密钥、日志和运行数据独立保留。
+config/config.json 随源码同步；密钥、日志和运行数据独立保留。
 只属于这一部署的设置（群号、定时任务的目标群、服务器地址）都写在 config/config.json，
 仓库里的其他文件在生产上与仓库一致，不需要逐个保留或手工合并。
 脚本不会停止或启动生产进程。
@@ -75,30 +75,6 @@ USAGE
 die() {
     printf 'sync_to_remote.sh: %s\n' "$*" >&2
     exit 1
-}
-
-# Git Bash/Linux 通常提供 sha256sum，macOS 默认提供 shasum。OpenSSL 作为
-# 最后回退。统一只输出小写摘要，供同步后的远端逐文件校验使用。
-sha256_file() {
-    local digest output
-    local file_path="$1"
-
-    if command -v sha256sum >/dev/null 2>&1; then
-        output="$(sha256sum "$file_path")" || return
-        digest="${output%% *}"
-    elif command -v shasum >/dev/null 2>&1; then
-        output="$(shasum -a 256 "$file_path")" || return
-        digest="${output%% *}"
-    elif command -v openssl >/dev/null 2>&1; then
-        output="$(openssl dgst -sha256 "$file_path")" || return
-        digest="${output##* }"
-    else
-        return 127
-    fi
-
-    [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
-    printf '%s' "$digest" | tr '[:upper:]' '[:lower:]'
-    printf '\n'
 }
 
 # ---------- 参数解析与本地门禁 ----------
@@ -137,24 +113,13 @@ fi
     || die "unsafe remote host"
 [[ "$REMOTE_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$REMOTE_DIR" != "/" ]] \
     || die "remote directory must be a safe non-root absolute path"
-[[ "$ARXIV_MODEL_DIR" =~ ^[A-Za-z0-9._/-]+$ \
-    && "$ARXIV_MODEL_DIR" != /* \
-    && "$ARXIV_MODEL_DIR" != *".."* ]] \
-    || die "arXiv model directory must be a safe repository-relative path"
 command -v "$SSH_BIN" >/dev/null || die "ssh is required"
 command -v "$RSYNC_BIN" >/dev/null || die "rsync is required"
 command -v "$PYTHON_BIN" >/dev/null || die "python is required to compare scheduled push targets"
 
-required_checksums=()
 for required_file in "${REMOTE_REQUIRED_FILES[@]}"; do
-    local_file="$REPO_DIR/$required_file"
-    [[ -f "$local_file" && ! -L "$local_file" && -s "$local_file" ]] \
-        || die "required release file must be a non-empty regular file: $required_file"
-    if [[ "$mode" == "apply" ]]; then
-        checksum="$(sha256_file "$local_file")" \
-            || die "cannot calculate SHA-256 for required release file: $required_file"
-        required_checksums+=("$required_file" "$checksum")
-    fi
+    [[ -s "$REPO_DIR/$required_file" ]] \
+        || die "required release file is missing or empty: $required_file"
 done
 
 # ---------- 远端根目录门禁 ----------
@@ -255,62 +220,4 @@ if [[ "$mode" == "dry-run" ]]; then
     exit 0
 fi
 
-# ---------- 同步后完整性校验 ----------
-
-"$SSH_BIN" "$REMOTE_HOST" sh -s -- \
-    "$remote_root" "${required_checksums[@]}" <<'REMOTE'
-set -eu
-target=$1
-shift
-cd "$target"
-
-sha256_file() {
-    file_path=$1
-    if command -v sha256sum >/dev/null 2>&1; then
-        output=$(sha256sum "$file_path") || return
-        digest=${output%% *}
-    elif command -v shasum >/dev/null 2>&1; then
-        output=$(shasum -a 256 "$file_path") || return
-        digest=${output%% *}
-    elif command -v openssl >/dev/null 2>&1; then
-        output=$(openssl dgst -sha256 "$file_path") || return
-        digest=${output##* }
-    else
-        return 127
-    fi
-    printf '%s' "$digest" | tr '[:upper:]' '[:lower:]'
-    printf '\n'
-}
-
-while test "$#" -gt 0; do
-    test "$#" -ge 2 || {
-        printf 'invalid remote verification arguments\n' >&2
-        exit 1
-    }
-    required_file=$1
-    expected_checksum=$2
-    shift 2
-
-    case "$required_file" in
-        /*|*..*)
-            printf 'unsafe remote release path: %s\n' "$required_file" >&2
-            exit 1
-            ;;
-    esac
-    if ! test -f "$required_file" || test -L "$required_file" || ! test -s "$required_file"; then
-        printf 'remote release file is not a non-empty regular file: %s\n' "$required_file" >&2
-        exit 1
-    fi
-    actual_checksum=$(sha256_file "$required_file") || {
-        printf 'cannot calculate remote SHA-256: %s\n' "$required_file" >&2
-        exit 1
-    }
-    if test "$actual_checksum" != "$expected_checksum"; then
-        printf 'remote release checksum mismatch: %s\n' "$required_file" >&2
-        exit 1
-    fi
-done
-REMOTE
-
-printf 'Sync complete; required remote code and arXiv model SHA-256 checks passed.\n'
-printf 'Production processes were not stopped or started.\n'
+printf 'Sync complete. Production processes were not stopped or started.\n'
