@@ -27,6 +27,7 @@ USER, GROUP = 1234567, 7654321
 OWNER       = f"qq:{USER}"
 PRIVATE     = format_scope("qq", "private", USER)
 GROUP_SCOPE = format_scope("qq", "group", GROUP)
+DEMO        = "demo_web_0123456789abcdef0123456789abcdef"
 
 
 @pytest.fixture
@@ -158,6 +159,13 @@ def old_instance(tmp_path):
                 "INSERT INTO user_settings(user_id, settings_json) VALUES (?, ?)",
                 (str(USER), json.dumps({"daily_report_enabled": "off"})),
             )
+            # 有人刚打开过网页演示空间
+            db.execute(
+                "INSERT INTO items(id, type, owner_id, title, created_at, updated_at)"
+                " VALUES ('demo', 'note', ?, '样例', '2026-01-02', '2026-01-02')",
+                (DEMO,),
+            )
+            db.execute("INSERT INTO user_settings(user_id) VALUES (?)", (DEMO,))
             db.execute(
                 "INSERT INTO scheduled_delivery_outbox(task_name, owner_id, period_key, delivery_key, state, created_at, updated_at)"
                 " VALUES ('digest', ?, 'day', 'old-key', 'sent', 'now', 'now')",
@@ -246,6 +254,7 @@ def test_offline_upgrade_and_rollback(old_instance, tmp_path, monkeypatch):
     ledger = Database(shutil.copy2(data / "pendo/pendo.db", tmp_path))
     (row,) = ledger.get_items(OWNER, {"type": "ledger"})
     settings = ledger.get_user_settings(OWNER)
+    assert ledger.get_items(DEMO) == []
     ledger.cleanup()
     assert (row.amount_cents, row.currency, row.account_name) == (1250, "CNY", "现金")
     assert settings["settings_json"]["daily_briefing_enabled"] is False

@@ -89,6 +89,7 @@ FREE_TEXT = {
     "message",
     "segments",
     "request_text",
+    "request_texts",
     "content",
     "text",
     "result",
@@ -328,6 +329,7 @@ class Converter:
             configure_connection(db)
             with db:
                 self.counts.update(upgrade_pendo(db))
+                self.drop_demo_spaces(db)
                 # 地址重写不算用户编辑，日程集合的版本保持不变。
                 db.execute("DROP TRIGGER event_collection_version_update")
                 for task, user, period, old in db.execute(
@@ -361,6 +363,20 @@ class Converter:
                     "UPDATE widget_token_registry SET revoked_at=unixepoch() WHERE revoked_at IS NULL"
                 ).rowcount
                 _create_event_projection_triggers(db.cursor())
+
+    def drop_demo_spaces(self, db: sqlite3.Connection) -> None:
+        """网页演示空间是几小时就过期的样例数据，账号也不属于任何通道，升级时清掉。"""
+
+        demo = "LIKE 'demo_web_%'"
+        for table, key in (("reminder_logs", "item_id"), ("items_fts", "id")):
+            db.execute(
+                f"DELETE FROM {table} WHERE {key} IN (SELECT id FROM items WHERE owner_id {demo})"
+            )
+        for table, columns in table_columns(db).items():
+            for column in filter(is_owner_column, columns):
+                self.counts["demo_rows"] += db.execute(
+                    f'DELETE FROM "{table}" WHERE "{column}" {demo}'
+                ).rowcount
 
     def qingpet(self, path: Path) -> None:
         with closing(sqlite3.connect(path)) as db:
@@ -457,8 +473,7 @@ class Converter:
         if len(parts) > 1 and plugin not in ADDRESS_PLUGINS:
             return
         self.plugin = plugin
-        before      = read_rows(path)
-        rows        = special.get((plugin, name), lambda rows: rows)(before)
+        rows        = special.get((plugin, name), lambda rows: rows)(read_rows(path))
         if plugin == "scheduled_receipts":
             rows = self.receipt(parts[1], rows)
         elif name in {"chime_delivery.json", "earthquake_delivery.json"}:
@@ -472,6 +487,7 @@ class Converter:
         elif plugin == "xiaoqing_memory" and parts[1] == "notes":
             rows = [self.memory_note(row) for row in rows]
         after = self.value(rows)
+        # 上面的转换会改动读进来的对象，和文件里的原文比较才知道有没有变化。
         if after != read_rows(path):
             write_rows(path, after)
             self.counts["documents"] += 1
@@ -961,8 +977,11 @@ def require_stopped(logs: Path) -> None:
             raise ValueError("stop the bot and monitor before migration")
 
 
-def switch(root: Path, out: Path, moves: list[tuple[Path, Path]], state, check) -> None:
-    """依次改名完成整目录换位。任何一步失败都按相反顺序换回；换不回去时留下锁文件，应用不会启动。"""
+def switch(root: Path, out: Path, moves: list[tuple[Path, Path]], finish) -> None:
+    """依次改名完成整目录换位，再用 ``finish`` 校验并记下状态。
+
+    任何一步失败都按相反顺序换回；换不回去时留下锁文件，应用不会启动。
+    """
 
     lock = root / LOCK
     with lock.open("x", encoding="utf-8") as stream:
@@ -972,8 +991,7 @@ def switch(root: Path, out: Path, moves: list[tuple[Path, Path]], state, check) 
         for source, target in moves:
             source.rename(target)
             done.append((source, target))
-        check()
-        write_rows(out / "state.json", state)
+        finish()
     except BaseException:
         for source, target in reversed(done):
             target.rename(source)
@@ -988,11 +1006,13 @@ def rollback(root: Path, paths: dict[str, Path], out: Path) -> None:
         raise ValueError("not a matching active backup")
     if listing(paths) != state["after"]:
         raise ValueError("升级后的目录已有新的写入，请人工核对后再恢复")
-    (out / "replaced").mkdir()
+    (out / "replaced").mkdir(exist_ok=True)  # 上次恢复到一半又换回来时会留下空目录
     moves = []
     for name, path in paths.items():
         moves += [(path, out / "replaced" / name), (out / "original" / name, path)]
-    switch(root, out, moves, {**state, "status": "restored"}, lambda: None)
+    switch(
+        root, out, moves, lambda: write_rows(out / "state.json", {**state, "status": "restored"})
+    )
 
 
 def convert(paths: dict[str, Path], out: Path, legacy: str) -> tuple[dict[str, Path], Converter]:
@@ -1051,7 +1071,6 @@ def main() -> None:
         "status": "active" if args.apply else "staged",
         "roots" : {name: str(path) for name, path in paths.items()},
         "counts": converter.counts,
-        "after" : listing(stage),
     }
     if args.apply:
         if listing(paths) != before:
@@ -1060,9 +1079,13 @@ def main() -> None:
         moves = []
         for name, path in paths.items():
             moves += [(path, out / "original" / name), (stage[name], path)]
-        switch(root, out, moves, state, lambda: verify(paths))
-        # 校验会打开数据库，记录此刻的状态作为回滚依据。
-        write_rows(out / "state.json", {**state, "after": listing(paths)})
+
+        def finish() -> None:
+            # 校验会打开数据库，之后的状态才能作为回滚依据。
+            verify(paths)
+            write_rows(out / "state.json", {**state, "after": listing(paths)})
+
+        switch(root, out, moves, finish)
     else:
         write_rows(out / "state.json", state)
     print(json.dumps({"status": state["status"], "counts": converter.counts}, sort_keys=True))
