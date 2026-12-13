@@ -95,11 +95,10 @@ def candidates(
                 continue
             # 原文须来自本范围；多个依据引用的同一条原话只取一次。
             keys = dict.fromkeys(
-                int(source.get("seq") or 0)
+                source["seq"]
                 for note in cited
                 for source in note.sources
-                if source.get("type") == "event"
-                and (source.get("scope") or page.scope) == page.scope
+                if source["type"] == "event" and source["scope"] == page.scope
             )
             evidence = tuple(
                 event for seq in keys if (event := events.get(page.scope, seq)) is not None
@@ -113,12 +112,11 @@ def candidates(
 
 
 def build_messages(
-    bot_name: str, batch: Sequence[Candidate], zone: ZoneInfo | None = None
+    bot_name: str, batch: Sequence[Candidate], zone: ZoneInfo
 ) -> list[dict[str, str]]:
     def said(event: Event, limit: int) -> str:
-        who  = event.name or ("你" if event.role == "assistant" else "有人")
-        when = f"[{local_time(event.ts, zone)}] " if zone is not None else ""
-        return f"{when}{who}：{clip(event.text, limit)}"
+        who = event.name or ("你" if event.role == "assistant" else "有人")
+        return f"[{local_time(event.ts, zone)}] {who}：{clip(event.text, limit)}"
 
     rows = []
     for number, candidate in enumerate(batch, start=1):
@@ -195,10 +193,3 @@ def apply_verdicts(page: Page, verdicts: Sequence[tuple[Candidate, str, str]]) -
     if page.note_ids() - applied.page.note_ids() - applied.retract:
         applied.page = replace(applied.page, prompt_version=0)
     return applied
-
-
-def verdict_counts(verdicts: Sequence[tuple[Candidate, str, str]]) -> dict[str, int]:
-    counts = {"verify.lines": len(verdicts)}
-    for _, verdict, _ in verdicts:
-        counts[f"verify.{verdict}"] = counts.get(f"verify.{verdict}", 0) + 1
-    return counts

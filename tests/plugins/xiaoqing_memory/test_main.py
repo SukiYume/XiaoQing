@@ -36,6 +36,7 @@ def _context(
         get_command_catalog   = lambda: MEMORY_ROOTS,
         data_dir              = tmp_path / "memory",
         state                 = {},
+        services              = {},
         sent                  = sent,
         send_action           = send_action,
         get_settings_snapshot = lambda: settings_snapshot(

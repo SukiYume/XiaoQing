@@ -336,7 +336,7 @@ async def test_verify_retracts_unsupported_line(store):
         )
     )
     checker = FakeModel({"results": [{"line": "L1", "verdict": "unsupported", "rewrite": ""}]})
-    counters = await verify_lines(store, CFG, deps(checker), calls=1, force=True)
+    counters = await verify_lines(store, CFG, deps(checker), calls=1)
     assert counters["verify.unsupported"] == 1
     assert store.note(GROUP, note.id).status == "retracted"
     assert store.page(GROUP, f"person:qq:{ALI}").sections["stable"] == ()
@@ -387,7 +387,7 @@ async def test_partly_supported_line_corrects_its_single_note_and_sees_context(s
     checker = FakeModel(
         {"results": [{"line": "L1", "verdict": "partly", "rewrite": "有一张健身卡"}]}
     )
-    await verify_lines(store, CFG, deps(checker), calls=1, force=True)
+    await verify_lines(store, CFG, deps(checker), calls=1)
     sent = json.loads(checker.calls[0][1]["content"])
     # 原话带日期和星期，换算出来的具体日期才核对得了。
     assert re.fullmatch(r"\[\d\d-\d\d 周. \d\d:\d\d\] 阿梨：健身卡", sent[0]["original"][0])
@@ -532,7 +532,7 @@ async def test_scope_cleared_while_the_self_page_is_being_written_stays_cleared(
     )
     await model.started.wait()
 
-    await asyncio.to_thread(forget, store, {"all": True}, scope=private_scope(7))
+    await asyncio.to_thread(store.forget_scope, private_scope(7))
     model.release.set()
     await running
 
@@ -562,22 +562,22 @@ _REVISED = "其实养的是两只橘猫"
 
 
 @pytest.mark.parametrize(
-    ("answer", "payload"),
+    ("answer", "target"),
     [
-        ({"same": [{"id": "old", "source": "e1", "quote": _REVISED}]}, {"ids": ["old"]}),
+        ({"same": [{"id": "old", "source": "e1", "quote": _REVISED}]}, "old"),
         (
             {"changed": [{"id": "old", "source": "e1", "quote": _REVISED, "text": _REVISED}]},
-            {"ids": ["old"]},
+            "old",
         ),
         (
             {"changed": [{"id": "old", "source": "e1", "quote": _REVISED, "text": _REVISED}]},
-            {"user_id": ALI},
+            f"qq:{ALI}",
         ),
-        ({"notes": [_extracted(_REVISED)]}, {"user_id": ALI}),
+        ({"notes": [_extracted(_REVISED)]}, f"qq:{ALI}"),
     ],
 )
 async def test_nothing_derived_from_forgotten_input_is_written_after_the_model_returns(
-    store, answer: dict, payload: dict
+    store, answer: dict, target: str
 ):
     _old_fact(store)
     _seed(store, [((ALI, "阿梨"), _REVISED)])
@@ -593,7 +593,7 @@ async def test_nothing_derived_from_forgotten_input_is_written_after_the_model_r
     )
     await model.started.wait()
 
-    await asyncio.to_thread(forget, store, payload, scope=GROUP)
+    await asyncio.to_thread(forget, store, GROUP, target)
     model.release.set()
     await running
 
@@ -606,7 +606,7 @@ async def test_messages_from_before_a_person_was_forgotten_do_not_bring_him_back
 
     _old_fact(store)
     _seed(store, [((ALI, "阿梨"), _REVISED)])
-    forget(store, {"user_id": ALI}, scope=GROUP)
+    forget(store, GROUP, f"qq:{ALI}")
 
     earlier = FakeModel({"notes": [_extracted(_REVISED)]})
     await extract_scope(store, CFG, deps(earlier), GROUP, force=True)
@@ -631,7 +631,7 @@ async def test_linking_accounts_keeps_the_moment_a_person_was_forgotten(store, s
 
     event = user_event(_REVISED, ALI, "阿梨", "before", ts=T0)
     record(store, chat_user(scope), scope, events=[event], now=T0 + 100)
-    forget(store, {"user_id": ALI}, scope=scope)
+    forget(store, scope, f"qq:{ALI}")
     links = IdentityRegistry(store.data_dir.parent / "identity.sqlite3", {})
     hooks = {"memory": store.migrate_owner}
     _, code = links.command("tg:9", "link", "", hooks, None)

@@ -11,7 +11,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import Coroutine, Mapping
+from collections.abc import Coroutine
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -35,7 +35,7 @@ from .consolidate.runner import (
     nightly_pass,
     rewrite_page,
 )
-from .model import GLOBAL, SECTION_TITLES, actor_id
+from .model import GLOBAL, SECTION_TITLES
 from .ops import apply_record
 from .ops import forget as forget_records
 from .recall import live_page, person_pages, visible_notes
@@ -88,11 +88,9 @@ class MemoryRuntime(BackgroundTasks):
 
 
 def get_runtime(context: Any) -> MemoryRuntime:
-    state   = context.state
-    runtime = state.get(_RUNTIME_KEY)
-    if not isinstance(runtime, MemoryRuntime):
-        runtime             = MemoryRuntime(MemoryStore(context.data_dir))
-        state[_RUNTIME_KEY] = runtime
+    runtime: MemoryRuntime | None = context.state.get(_RUNTIME_KEY)
+    if runtime is None:
+        runtime = context.state[_RUNTIME_KEY] = MemoryRuntime(MemoryStore(context.data_dir))
     return runtime
 
 
@@ -102,7 +100,7 @@ async def init(context: PluginContextProtocol) -> None:
 
 async def shutdown(context: PluginContextProtocol) -> None:
     runtime = context.state.get(_RUNTIME_KEY)
-    if isinstance(runtime, MemoryRuntime):
+    if runtime is not None:
         await runtime.shutdown()
 
 
@@ -133,8 +131,6 @@ async def _serve(name: str, payload: Any, context: Any, work: Any) -> dict[str, 
         cfg = load_memory_config(context)
         if not cfg.enabled:
             return None
-        if not isinstance(payload, Mapping):
-            return {"error": "payload"}
         caller = caller_of(payload)
         try:
             scope = request_scope(payload, caller)
@@ -191,7 +187,7 @@ async def record(payload: dict[str, Any], context: PluginContextProtocol) -> dic
 
 
 async def _current_items(context: PluginContextProtocol, scope: str) -> list[dict[str, Any]]:
-    service = getattr(context, "services", {}).get("pendo.current_items")
+    service = context.services.get("pendo.current_items")
     if service is None or not scope_user(scope):
         return []
     try:
@@ -199,12 +195,8 @@ async def _current_items(context: PluginContextProtocol, scope: str) -> list[dic
     except (LookupError, RuntimeError, OSError, TimeoutError) as exc:
         log.warning(LogEvent("agenda.unavailable", error=exc))
         return []
-    rows = (response or {}).get("items", [])
-    return (
-        [row for row in rows if isinstance(row, dict) and isinstance(row.get("text"), str)]
-        if isinstance(rows, list)
-        else []
-    )
+    items: list[dict[str, Any]] = (response or {}).get("items", [])
+    return items
 
 
 async def recall(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any] | None:
@@ -225,7 +217,7 @@ async def recall(payload: dict[str, Any], context: PluginContextProtocol) -> dic
             {
                 "recall.calls": 1,
                 "recall.chars": sum(len(str(value)) for value in blocks.values()),
-                "recall.lines": len(result.get("used") or ()),
+                "recall.lines": len(result.get("used", ())),
                 "recall.due"  : 1 if result.get("due") else 0,
             },
         )
@@ -253,10 +245,11 @@ async def page(payload: dict[str, Any], context: PluginContextProtocol) -> dict[
             raise ScopeError("user_only")
         notes = visible_notes(runtime.store, scope)
         owner = scope_user(scope)
+        now   = time.time()
         if owner:
-            views = person_pages(runtime.store, scope, owner, notes, time.time())
+            views = person_pages(runtime.store, scope, owner, notes, now)
         else:
-            group = live_page(runtime.store.page(scope, group_subject(scope)), notes, scope)
+            group = live_page(runtime.store.page(scope, group_subject(scope)), notes, scope, now)
             views = [group] if group else []
         by_section: dict[str, list[dict[str, Any]]] = {}
         for view in views:
@@ -265,11 +258,9 @@ async def page(payload: dict[str, Any], context: PluginContextProtocol) -> dict[
                     cited             = [notes[note_id] for note_id in line.note_ids]
                     origins: set[str] = set()
                     for note in cited:
-                        if any(s.get("type") == "legacy" for s in note.sources):
+                        if any(s["type"] == "legacy" for s in note.sources):
                             origins.add("import")
-                            origins.update(
-                                str(s["origin"]) for s in note.sources if s.get("origin")
-                            )
+                            origins.update(s["origin"] for s in note.sources if s.get("origin"))
                         else:
                             origins.update(note.source_origins())
                     source = "、".join(
@@ -459,7 +450,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             scope=parts[0],
         )
         rows = [
-            f"{item.get('id')} [{item.get('kind', item.get('type'))}] {item.get('text')}"
+            f"{item['id']} [{item.get('kind', item['type'])}] {item['text']}"
             for item in found["items"]
         ]
         return segments("\n".join(rows) or "没找到。")
@@ -470,19 +461,15 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if action == "forget":
         if not parts or not valid_scope(parts[0]):
             return command_result("用法：/mem forget <范围> [用户标识|笔记ID]", "error")
-        target                  = parts[1] if len(parts) > 1 else ""
-        payload: dict[str, Any] = {"all": True}
-        if person := actor_id(GLOBAL, target):
-            payload = {"person_id": person}
-        elif target:
-            payload = {"ids": [target]}
+        target = parts[1] if len(parts) > 1 else ""
         async with store.locks.hold(f"write:{parts[0]}"):
-            result = await to_thread_owned(forget_records, store, payload, scope=parts[0])
-        if "removed" not in result:
-            return command_result(f"已清空 {parts[0]} 的全部记忆。")
-        if not result["removed"]:
+            if not target:
+                await to_thread_owned(store.forget_scope, parts[0])
+                return command_result(f"已清空 {parts[0]} 的全部记忆。")
+            removed = await to_thread_owned(forget_records, store, parts[0], target)
+        if not removed:
             return command_result(f"{parts[0]} 里没有 {target} 的记忆。")
-        return command_result(f"已从 {parts[0]} 删掉 {target} 的 {result['removed']} 条记忆。")
+        return command_result(f"已从 {parts[0]} 删掉 {target} 的 {removed} 条记忆。")
     if action == "consolidate":
         scope = parts[0] if parts else ""
         if scope and not valid_scope(scope):

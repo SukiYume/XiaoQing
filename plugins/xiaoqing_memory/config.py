@@ -69,7 +69,10 @@ def _minute(value: Any, default: int) -> int:
     return int(match.group(1)) * 60 + int(match.group(2))
 
 
-def parse_memory_config(raw: Mapping[str, Any]) -> MemoryConfig:
+def load_memory_config(context: Any) -> MemoryConfig:
+    """``plugins.xiaoqing_memory`` 的设置。修改 ``config.json`` 后重启生效。"""
+
+    raw  = context.get_settings_snapshot().plugin_config(PLUGIN_NAME)
     base = MemoryConfig()
     return MemoryConfig(
         enabled                = raw.get("enabled", True) is not False,
@@ -98,12 +101,6 @@ def parse_memory_config(raw: Mapping[str, Any]) -> MemoryConfig:
         superseded_keep_days=_int(raw, "superseded_keep_days", base.superseded_keep_days, 1, 3650),
         task_note_days=_int(raw, "task_note_days", base.task_note_days, 1, 3650),
     )
-
-
-def load_memory_config(context: Any) -> MemoryConfig:
-    """``plugins.xiaoqing_memory`` 的设置。修改 ``config.json`` 后重启生效。"""
-
-    return parse_memory_config(context.get_settings_snapshot().plugin_config(PLUGIN_NAME))
 
 
 def route_configured(context: Any) -> bool:

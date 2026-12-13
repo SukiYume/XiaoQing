@@ -38,7 +38,7 @@ def prune_notes(
     cfg: MemoryConfig,
     now: float,
     *,
-    dead_seqs: frozenset[int] | set[int] = frozenset(),
+    dead_seqs: set[int],
 ) -> PruneResult:
     result  = PruneResult()
     current = dict(notes)
@@ -59,11 +59,7 @@ def prune_notes(
         for note_id, note in current.items():
             if note_id in result.removed or note.data.get("evidence_expired"):
                 continue
-            seqs = {
-                int(source.get("seq") or 0)
-                for source in note.sources
-                if source.get("type") == "event"
-            }
+            seqs = {source["seq"] for source in note.sources if source["type"] == "event"}
             if seqs and seqs <= dead_seqs:
                 current[note_id] = result.changed[note_id] = note.with_changes(
                     data={**note.data, "evidence_expired": True}

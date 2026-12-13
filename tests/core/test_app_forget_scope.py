@@ -3,7 +3,7 @@
 
 前几个用例装的是测试插件：一个只有 ``/xc`` 命令、经 ``capabilities.scope_forget`` 触发的聊天替身，和
 Core 不认识的几个存数据的插件。最后一个用例装随仓库发行的八个插件，把同一个人的数据写满，重置一次：
-各处都查不到他的数据，数据根下每个文件（``.bak`` 也算）里也找不到他的 QQ 号，只剩挡住重置前开始的
+各处都查不到他的数据，数据根下每个文件里也找不到他的 QQ 号，只剩挡住重置前开始的
 写入的两份代际记录；另一个人的照旧。
 """
 
@@ -455,12 +455,11 @@ async def test_one_reset_clears_the_person_from_every_shipped_plugin(app):
         assert not any(left.values()), left
         assert all((await _remaining(app, FRIEND)).values()), "别人的数据不动"
         assert _pending(app) == {}
-        # 备份和记账里也没有他：只剩挡住重置前开始的写入的代际记录（聊天的代际标记，记忆里这个
+        # 记账里也没有他：只剩挡住重置前开始的写入的代际记录（聊天的代际标记，记忆里这个
         # 范围的代际），删掉它们，重置前开始的任务就会把旧内容写回来
         assert _mentions(app.plugin_manager.data_root, ME) == {
             f"xiaoqing_chat/person_profiles/{private_scope(ME)}/.generation",
             "xiaoqing_memory/state.json",
-            "xiaoqing_memory/state.json.bak",
         }
     finally:
         for name in list(app.plugin_manager.list_plugins()):

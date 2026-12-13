@@ -85,9 +85,9 @@ def _pages_text(
 
 
 def _reserve(
-    store: MemoryStore, cfg: MemoryConfig, deps: Deps, counters: Counters, *, force: bool
+    store: MemoryStore, cfg: MemoryConfig, deps: Deps, counters: Counters, *, force: bool = False
 ) -> bool:
-    if store.reserve_calls(deps.day(), 1, cfg.max_llm_calls_per_day, force=force):
+    if store.reserve_calls(deps.day(), cfg.max_llm_calls_per_day, force=force):
         counters.add("llm.calls")
         return True
     counters.add("llm.budget_exhausted")
@@ -109,8 +109,7 @@ async def extract_scope(
 
     counters   = Counters()
     generation = store.generation(scope)
-    watermark  = int(store.scope_state(scope).get("watermark") or 0)
-    events     = store.events.after(scope, watermark)
+    events     = store.events.after(scope, store.scope_state(scope)["watermark"])
     for batch in extract.batches(events, cfg.batch_chars):
         if not any(from_people(event) for event in batch):
             # 记忆记的是人：只有她自己的消息和推送的一批写不出笔记，不花调用。
@@ -162,7 +161,9 @@ async def extract_scope(
         if parsed is None:
             # 读不出对象和“这一批没有要记的”（空对象）是两回事：前者这一批不算整理过。
             counters.add("extract.unparsed")
-            tries = _unparsed_tries(store, scope, batch) + 1
+            # 从这条消息起的一批已经连着几次读不出模型的输出
+            record = store.scope_state(scope).get("unparsed") or {}
+            tries  = (record["tries"] if record.get("first_seq") == batch[0].seq else 0) + 1
             log.warning(LogEvent("extract.unparsed", scope=scope, events=len(batch), tries=tries))
             if tries < _UNPARSED_TRIES:
                 store.update_scope(scope, unparsed={"first_seq": batch[0].seq, "tries": tries})
@@ -208,15 +209,6 @@ async def extract_scope(
     return counters
 
 
-def _unparsed_tries(store: MemoryStore, scope: str, batch: list[Event]) -> int:
-    """从这条消息起的一批已经连着几次读不出模型的输出。"""
-
-    record = store.scope_state(scope).get("unparsed")
-    if not isinstance(record, dict) or record.get("first_seq") != batch[0].seq:
-        return 0
-    return int(record.get("tries") or 0)
-
-
 async def rewrite_page(
     store: MemoryStore,
     cfg: MemoryConfig,
@@ -244,9 +236,7 @@ async def rewrite_page(
         return counters
     page: Page | None = None
     if allow_model and _reserve(store, cfg, deps, counters, force=force):
-        names = sorted(
-            {str(note.data.get("name") or "") for note in notes if note.data.get("name")}
-        )
+        names = sorted({note.data["name"] for note in notes if note.data.get("name")})
         try:
             raw = await deps.complete(
                 pages.build_messages(
@@ -357,7 +347,7 @@ async def consolidate_self(
 
 
 async def verify_lines(
-    store: MemoryStore, cfg: MemoryConfig, deps: Deps, *, calls: int, force: bool = False
+    store: MemoryStore, cfg: MemoryConfig, deps: Deps, *, calls: int
 ) -> Counters:
     """第三步：抽几行页面内容对照原文核对。"""
 
@@ -384,7 +374,7 @@ async def verify_lines(
         batch = [item for item in chosen[start : start + verify.LINES_PER_CALL] if current(item)]
         if not batch:
             continue
-        if not _reserve(store, cfg, deps, counters, force=force):
+        if not _reserve(store, cfg, deps, counters):
             break
         try:
             raw = await deps.complete(verify.build_messages(deps.bot_name, batch, deps.zone))
@@ -393,7 +383,9 @@ async def verify_lines(
             log.warning(LogEvent("verify.failed", error=exc))
             break
         verdicts = verify.parse(raw, batch)
-        counters.merge(verify.verdict_counts(verdicts))
+        counters.add("verify.lines", len(verdicts))
+        for _, verdict, _ in verdicts:
+            counters.add(f"verify.{verdict}")
         now                                                                     = deps.clock()
         by_page: dict[tuple[str, str], list[tuple[verify.Candidate, str, str]]] = {}
         for item in verdicts:
@@ -435,7 +427,7 @@ def prune_scope(store: MemoryStore, cfg: MemoryConfig, scope: str, now: float) -
         else set()
     )
     result = prune.prune_notes(store.notes(scope), cfg, now, dead_seqs=dead)
-    store.put_consolidated(scope, result.changed.values())
+    store.put_notes(scope, result.changed.values())
     if result.removed:
         store.remove_notes(scope, result.removed)
     counters.merge(result.counts())
@@ -475,8 +467,7 @@ async def nightly_pass(store: MemoryStore, cfg: MemoryConfig, deps: Deps, moment
     # 群友说的话多的范围先整理：上线当天预算不够时，先轮到人多的群，只有推送的会话排最后。
     pending = []
     for scope in scopes:
-        watermark = int(store.scope_state(scope).get("watermark") or 0)
-        events    = store.events.after(scope, watermark)
+        events = store.events.after(scope, store.scope_state(scope)["watermark"])
         pending.append((sum(from_people(event) for event in events), len(events), scope))
     pending.sort(key=lambda item: item[:2], reverse=True)
     for _people, waiting, scope in pending:

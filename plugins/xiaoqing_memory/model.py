@@ -1,13 +1,11 @@
 """三层记录的数据结构：事件、笔记、页面，以及它们和 JSON 之间的转换。
 
-转换时只收合法字段：类型不对的值换成默认值，缺了关键字段的记录整条丢掉。
+存储里的记录都是本插件写的，读回来直接取字段。
 """
 
 from __future__ import annotations
 
 import hashlib
-import math
-import time
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -15,34 +13,13 @@ from typing import Any
 
 from core.sdk.address import parse_owner_id, parse_scope, peer_text, scoped_owner
 
-from .text import listing, mapping, squash
-
 GLOBAL = "global"
 
-ORIGINS     = frozenset({"user", "self", "web", "tool", "admin", "derived"})
-CONFIDENCES = frozenset({"stated", "reported", "verified", "hypothesis"})
-# 按从松到紧排：话题词合并时取更紧的那个。
-USAGES      = ("normal", "tone", "avoid")
-STATUSES    = frozenset({"active", "superseded", "done", "dropped", "retracted"})
-EVENT_KINDS = frozenset({"message", "task"})
-DAY         = 86400.0
+# 用法，按从松到紧排：话题词合并时取更紧的那个。
+USAGES = ("normal", "tone", "avoid")
+DAY    = 86400.0
 
 SELF_KINDS = ("self.state", "self.plan", "self.promise", "self.story")
-NOTE_KINDS = frozenset(
-    {
-        "person.fact",
-        "person.pref",
-        "person.work",
-        "person.loop",
-        *SELF_KINDS,
-        "group.fact",
-        "group.work",
-        "work.task",
-        "episode",
-        "self.diary",
-        "world.learning",
-    }
-)
 # 每条笔记文字的上限；往事和网上经历可以长一点。
 TEXT_LIMITS        = {"self.story": 60, "episode": 120, "self.diary": 300, "world.learning": 160}
 DEFAULT_TEXT_LIMIT = 80
@@ -69,14 +46,6 @@ SECTION_TITLES  = {
 }
 
 
-def _float(value: Any) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return 0.0
-    return number if math.isfinite(number) else 0.0
-
-
 def actor_id(scope: str, value: Any) -> int | str:
     """按事件所在通道还原参与者，缺失和无效身份使用既有空值 0。"""
     if value is None or value == "" or value == 0:
@@ -92,40 +61,25 @@ def actor_id(scope: str, value: Any) -> int | str:
         return 0
 
 
-def _int(value: Any) -> int:
-    if isinstance(value, bool):
-        return 0
-    try:
-        return int(value)
-    except (TypeError, ValueError, OverflowError):
-        return 0
-
-
-def _choice(value: Any, allowed: Collection[str], default: str) -> str:
-    text = str(value or "")
-    return text if text in allowed else default
-
-
 def supported(
-    note_ids: Sequence[str], notes: Mapping[str, Note], now: float | None = None, section: str = ""
+    note_ids: Sequence[str], notes: Mapping[str, Note], now: float, section: str = ""
 ) -> bool:
     """逐条检查页面引用的依据与当前小节的时效。"""
 
-    moment = time.time() if now is None else now
     for key in note_ids:
         note = notes.get(key)
-        if note is None or not note.is_active(moment):
+        if note is None or not note.is_active(now):
             return False
         if note.kind == "work.task" and (
             note.data.get("status") not in ("unfinished", "blocked", "needs_user")
             or section not in ("", "between_us")
         ):
             return False
-        if 0 < note.ends_at() <= moment:
+        if 0 < note.ends_at() <= now:
             return False
         if section == "avoid" and note.usage != "avoid":
             return False
-        if section == "doing" and moment - (note.observed_at or note.created_at) > 3 * DAY:
+        if section == "doing" and now - (note.observed_at or note.created_at) > 3 * DAY:
             return False
     return bool(note_ids)
 
@@ -135,7 +89,7 @@ def text_limit(kind: str) -> int:
 
 
 def new_note_id(seed: str = "") -> str:
-    """稳定 ID（导入和外部条目按来源键生成，重复导入得到同一个 ID）或随机 ID。"""
+    """稳定 ID（办事记录和外部条目按来源键生成，重复提交得到同一个 ID）或随机 ID。"""
 
     if seed:
         return "n" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:9]
@@ -163,44 +117,20 @@ class Event:
 
     @property
     def user_id(self) -> int | str:
-        person = self.actor.get("person_id")
-        if isinstance(person, (str, int)):
-            return person
-        return actor_id(self.scope, self.actor.get("user_id"))
+        return self.actor.get("person_id") or actor_id(self.scope, self.actor.get("user_id"))
 
     @property
     def role(self) -> str:
-        return str(self.actor.get("role") or "")
+        role: str = self.actor["role"]
+        return role
 
     @property
     def name(self) -> str:
-        return str(self.actor.get("name") or "")
+        name: str = self.actor.get("name", "")
+        return name
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
-
-    @classmethod
-    def from_json(cls, raw: Any) -> Event | None:
-        if not isinstance(raw, dict):
-            return None
-        seq   = _int(raw.get("seq"))
-        text  = str(raw.get("text") or "")
-        scope = str(raw.get("scope") or "")
-        if seq <= 0 or not scope or not text:
-            return None
-        actor = mapping(raw.get("actor"))
-        refs  = mapping(raw.get("refs"))
-        return cls(
-            seq    = seq,
-            ts     = _float(raw.get("ts")),
-            scope  = scope,
-            kind   = _choice(raw.get("kind"), EVENT_KINDS, "message"),
-            actor  = actor,
-            origin = _choice(raw.get("origin"), ORIGINS, "user"),
-            text   = text,
-            refs   = refs,
-            key    = str(raw.get("key") or ""),
-        )
 
 
 # ───────────────────────────── 笔记 ─────────────────────────────
@@ -208,88 +138,71 @@ class Event:
 
 @dataclass(frozen=True, slots=True)
 class Note:
-    id          : str
-    kind        : str
-    scope       : str
-    subject     : str
-    text        : str
-    data        : dict[str, Any] = field(default_factory=dict)
-    origin      : str                        = "user"
-    confidence  : str                        = "stated"
-    usage       : str                        = "normal"
-    sources     : tuple[dict[str, Any], ...] = ()
-    quote       : str                        = ""
-    created_at  : float                      = 0.0
-    observed_at : float                      = 0.0
-    expires_at  : float                      = 0.0
-    status      : str                        = "active"
-    supersedes  : str                        = ""
-    last_used_at: float                      = 0.0
-    use_count   : int                        = 0
-    verified_at : float                      = 0.0
+    id     : str
+    kind   : str
+    scope  : str
+    subject: str
+    text   : str
+    data   : dict[str, Any] = field(default_factory=dict)
+    # user、self、web、tool、admin、derived
+    origin: str = "user"
+    # stated、reported、verified、hypothesis
+    confidence : str                        = "stated"
+    usage      : str                        = "normal"
+    sources    : tuple[dict[str, Any], ...] = ()
+    quote      : str                        = ""
+    created_at : float                      = 0.0
+    observed_at: float                      = 0.0
+    expires_at : float                      = 0.0
+    # active、superseded、done、dropped、retracted
+    status      : str   = "active"
+    supersedes  : str   = ""
+    last_used_at: float = 0.0
+    use_count   : int   = 0
+    verified_at : float = 0.0
 
-    def is_active(self, now: float | None = None) -> bool:
-        moment = time.time() if now is None else now
-        return self.status == "active" and (not self.expires_at or self.expires_at > moment)
+    def is_active(self, now: float) -> bool:
+        return self.status == "active" and (not self.expires_at or self.expires_at > now)
 
     def ends_at(self) -> float:
         """这件事写着的日子结束的时刻（行程、活动、截止日期、约好的时间）；没有时为 0。"""
 
-        try:
-            return max(0.0, float(self.data.get("ends_at") or 0.0))
-        except (TypeError, ValueError):
-            return 0.0
+        ends_at: float = self.data.get("ends_at", 0.0)
+        return ends_at
 
     def source_origins(self) -> set[str]:
         """这条笔记的来源链上出现过的来源种类（含它自己）。"""
 
-        found = {self.origin}
-        for source in self.sources:
-            origin = str(source.get("origin") or "")
-            if origin:
-                found.add(origin)
-        return found
+        return {self.origin, *(source["origin"] for source in self.sources if source.get("origin"))}
 
     def with_changes(self, **changes: Any) -> Note:
         return replace(self, **changes)
 
     def to_json(self) -> dict[str, Any]:
-        payload            = asdict(self)
-        payload["sources"] = [dict(source) for source in self.sources]
-        return payload
+        return asdict(self)
 
     @classmethod
-    def from_json(cls, raw: Any) -> Note | None:
-        if not isinstance(raw, dict):
-            return None
-        note_id = str(raw.get("id") or "")
-        kind    = str(raw.get("kind") or "")
-        scope   = str(raw.get("scope") or "")
-        text    = squash(raw.get("text"))[: text_limit(kind)]
-        if not note_id or kind not in NOTE_KINDS or not scope or not text:
-            return None
-        data    = mapping(raw.get("data"))
-        sources = listing(raw.get("sources"))
+    def from_json(cls, raw: dict[str, Any]) -> Note:
         return cls(
-            id           = note_id[:24],
-            kind         = kind,
-            scope        = scope,
-            subject      = str(raw.get("subject") or ""),
-            text         = text,
-            data         = data,
-            origin       = _choice(raw.get("origin"), ORIGINS, "user"),
-            confidence   = _choice(raw.get("confidence"), CONFIDENCES, "stated"),
-            usage        = _choice(raw.get("usage"), USAGES, "normal"),
-            sources      = tuple(dict(item) for item in sources if isinstance(item, dict)),
-            quote        = squash(raw.get("quote"))[:QUOTE_LIMIT],
-            created_at   = _float(raw.get("created_at")),
-            observed_at  = _float(raw.get("observed_at")),
-            expires_at   = _float(raw.get("expires_at")),
-            status       = _choice(raw.get("status"), STATUSES, "active"),
-            supersedes   = str(raw.get("supersedes") or ""),
-            last_used_at = _float(raw.get("last_used_at")),
-            use_count    = max(0, _int(raw.get("use_count"))),
-            verified_at  = _float(raw.get("verified_at")),
+            id           = raw["id"],
+            kind         = raw["kind"],
+            scope        = raw["scope"],
+            subject      = raw["subject"],
+            text         = raw["text"],
+            data         = raw["data"],
+            origin       = raw["origin"],
+            confidence   = raw["confidence"],
+            usage        = raw["usage"],
+            sources      = tuple(raw["sources"]),
+            quote        = raw["quote"],
+            created_at   = raw["created_at"],
+            observed_at  = raw["observed_at"],
+            expires_at   = raw["expires_at"],
+            status       = raw["status"],
+            supersedes   = raw["supersedes"],
+            last_used_at = raw["last_used_at"],
+            use_count    = raw["use_count"],
+            verified_at  = raw["verified_at"],
         )
 
 
@@ -312,20 +225,8 @@ class PageLine:
         }
 
     @classmethod
-    def from_json(cls, raw: Any) -> PageLine | None:
-        if not isinstance(raw, dict):
-            return None
-        text = squash(raw.get("text"))
-        ids  = listing(raw.get("note_ids"))
-        ids  = [str(item) for item in ids if str(item)]
-        if not text or not ids:
-            return None
-        return cls(
-            text     = text[:160],
-            note_ids = tuple(dict.fromkeys(ids)),
-            since    = _float(raw.get("since")),
-            last     = _float(raw.get("last")),
-        )
+    def from_json(cls, raw: dict[str, Any]) -> PageLine:
+        return cls(raw["text"], tuple(raw["note_ids"]), raw["since"], raw["last"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,31 +294,18 @@ class Page:
         }
 
     @classmethod
-    def from_json(cls, raw: Any) -> Page | None:
-        if not isinstance(raw, dict):
-            return None
-        subject = str(raw.get("subject") or "")
-        scope   = str(raw.get("scope") or "")
-        if not subject or not scope:
-            return None
-        sections_raw                              = raw.get("sections")
-        sections: dict[str, tuple[PageLine, ...]] = {}
-        if isinstance(sections_raw, dict):
-            for name, items in sections_raw.items():
-                if isinstance(items, list):
-                    sections[str(name)] = tuple(
-                        line for item in items if (line := PageLine.from_json(item))
-                    )
-        names     = listing(raw.get("names"))
-        brief_ids = listing(raw.get("brief_note_ids"))
+    def from_json(cls, raw: dict[str, Any]) -> Page:
         return cls(
-            subject        = subject,
-            scope          = scope,
-            names          = tuple(str(name)[:32] for name in names if str(name).strip())[:6],
-            brief          = squash(raw.get("brief"))[:160],
-            brief_note_ids = tuple(str(item) for item in brief_ids if str(item)),
-            sections       = sections,
-            version        = max(0, _int(raw.get("version"))),
-            updated_at     = _float(raw.get("updated_at")),
-            prompt_version = max(0, _int(raw.get("prompt_version"))),
+            subject        = raw["subject"],
+            scope          = raw["scope"],
+            names          = tuple(raw["names"]),
+            brief          = raw["brief"],
+            brief_note_ids = tuple(raw["brief_note_ids"]),
+            sections       = {
+                name: tuple(PageLine.from_json(line) for line in lines)
+                for name, lines in raw["sections"].items()
+            },
+            version        = raw["version"],
+            updated_at     = raw["updated_at"],
+            prompt_version = raw["prompt_version"],
         )

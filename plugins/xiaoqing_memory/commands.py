@@ -36,13 +36,12 @@ def status_text(store: MemoryStore, *, day: str, limit: int, enabled: bool) -> s
         notes  = store.notes(scope)
         active = Counter(note.kind for note in notes.values() if note.is_active(now))
         pages  = store.pages(scope)
-        last   = float(state.get("last_event_at") or 0)
+        last   = state["last_event_at"]
         kinds  = "、".join(f"{kind}×{count}" for kind, count in sorted(active.items())) or "无"
         lines.append(
-            f"[{scope}] 事件 {len(events)}（水位 e{state.get('watermark', 0)}，"
-            f"待整理 {sum(1 for e in events if e.seq > int(state.get('watermark') or 0))}）；"
-            f"笔记 {kinds}；页面 {len(pages)}"
-            + (f"；最近写入 {ago(max(0.0, now - last))}" if last else "")
+            f"[{scope}] 事件 {len(events)}（水位 e{state['watermark']}，"
+            f"待整理 {sum(1 for e in events if e.seq > state['watermark'])}）；"
+            f"笔记 {kinds}；页面 {len(pages)}" + (f"；最近写入 {ago(now - last)}" if last else "")
         )
     return "\n".join(lines)
 
@@ -77,10 +76,11 @@ def page_text(store: MemoryStore, scope: str, who: str) -> str:
     if not valid_scope(scope):
         return "范围写成 global 或完整的会话标识，例如 g-4-demo-gq2tm、u-4-demo-gezdg。"
     notes = visible_notes(store, scope)
+    now   = time.time()
     pages = {
         subject: found
         for subject, stored in store.pages(scope).items()
-        if (found := live_page(stored, notes, scope))
+        if (found := live_page(stored, notes, scope, now))
     }
     if not who:
         if not pages:
@@ -113,11 +113,9 @@ def why_text(store: MemoryStore, note_id: str, zone: ZoneInfo) -> str:
         if source.get("type") != "event":
             rows.append(f"出处：{source.get('type')} {source.get('key', '')}")
             continue
-        event = store.events.get(
-            str(source.get("scope") or note.scope), int(source.get("seq") or 0)
-        )
+        event = store.events.get(source["scope"], source["seq"])
         if event is None:
-            rows.append(f"出处 e{source.get('seq')}：原文已不在保留期内")
+            rows.append(f"出处 e{source['seq']}：原文已不在保留期内")
             continue
         when = datetime.fromtimestamp(event.ts, zone).strftime("%Y-%m-%d %H:%M")
         who  = "她" if event.role == "assistant" else (event.name or "有人")

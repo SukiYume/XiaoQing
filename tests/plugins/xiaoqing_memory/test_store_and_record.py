@@ -14,13 +14,10 @@ from plugins.xiaoqing_memory.scopes import (
     LIFE,
     Caller,
     ScopeError,
-    may_append,
     may_change_note,
-    may_write_note,
     note_scope_for,
     note_visible,
     request_scope,
-    web_free,
 )
 from plugins.xiaoqing_memory.store import MemoryStore
 from tests.helpers import group_scope, private_scope
@@ -401,10 +398,12 @@ def test_forget_scope_bumps_generation_and_drops_shared_self_notes(store):
     assert store.events.events(group_scope(7)) == []
     assert store.note(GLOBAL, out["ids"][0]) is None
     assert store.note(GLOBAL, keep["ids"][0]) is not None
-    # 几个范围共用的文件，备份也是清空后的这一份：删掉的自我记录不留在 .bak 里
-    for name in ("notes/global.json", "pages/global.json", "state.json"):
-        shared = store.data_dir / name
-        assert shared.with_name(f"{shared.name}.bak").read_bytes() == shared.read_bytes()
+    # 数据目录里哪个文件都找不到被忘掉的内容
+    assert all(
+        "在宿舍躺着" not in path.read_text("utf-8")
+        for path in store.data_dir.rglob("*")
+        if path.is_file()
+    )
     # 重置后的新消息继续编号，旧键可以重新写入。
     assert record(store, caller, group_scope(7), events=[bot_event("在宿舍躺着", "b1")])[
         "seqs"
@@ -455,24 +454,8 @@ def test_forget_scope_scrubs_what_the_self_page_wrote_from_its_shared_notes(stor
     assert [line.text for _, _, line in page.lines()] == ["在图书馆"]
 
 
-def _note(
-    scope: str,
-    *,
-    kind: str       = "person.fact",
-    subject: str    = "person:qq:7",
-    origin: str     = "user",
-    confidence: str = "stated",
-    note_id: str    = "n1",
-) -> Note:
-    return Note(
-        id         = note_id,
-        kind       = kind,
-        scope      = scope,
-        subject    = subject,
-        text       = "t",
-        origin     = origin,
-        confidence = confidence,
-    )
+def _note(scope: str, *, kind: str = "person.fact", subject: str = "person:qq:7") -> Note:
+    return Note(id="n1", kind=kind, scope=scope, subject=subject, text="t")
 
 
 @pytest.mark.unit
@@ -516,8 +499,10 @@ def test_request_scope_matrix(caller, kind, principal, requested, expected):
         (LIFE, "task", False),
     ],
 )
-def test_event_writers(caller, event_kind, allowed):
-    assert may_append(Caller(caller, "user", private_scope(1)), event_kind) is allowed
+def test_event_writers(store, caller, event_kind, allowed):
+    event = user_event("x", 7, "七", "k") | {"kind": event_kind, "origin": "tool"}
+    out = record(store, Caller(caller, "user", private_scope(7)), private_scope(7), events=[event])
+    assert all(item["reason"] != "event_kind" for item in out["rejected"]) is allowed
 
 
 @pytest.mark.unit
@@ -536,8 +521,10 @@ def test_event_writers(caller, event_kind, allowed):
         (LIFE, "self.state", False),
     ],
 )
-def test_note_writers(caller, kind, allowed):
-    assert may_write_note(Caller(caller, "system", ""), kind) is allowed
+def test_note_writers(store, caller, kind, allowed):
+    op = {"op": "add", "kind": kind, "text": "x"}
+    out = record(store, Caller(caller, "system", ""), private_scope(7), ops=[op])
+    assert all(item["reason"] != "op_kind" for item in out["rejected"]) is allowed
 
 
 @pytest.mark.unit
@@ -567,20 +554,3 @@ def test_changes_limited_to_writable_kinds_in_scope():
         _note(group_scope(1), kind="person.loop"),
         group_scope(1),
     )
-
-
-@pytest.mark.unit
-def test_web_free_checks_the_whole_source_chain():
-    clean   = _note(group_scope(1))
-    derived = Note(
-        id      = "d",
-        kind    = "self.diary",
-        scope   = "global",
-        subject = "self",
-        text    = "x",
-        origin  = "derived",
-        sources = ({"type": "external", "origin": "web"},),
-    )
-    assert web_free([clean])
-    assert not web_free([clean, derived])
-    assert not web_free([_note("global", origin="web")])

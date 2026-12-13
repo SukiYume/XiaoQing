@@ -269,7 +269,7 @@ def parse_page(
 
 
 def append_fallback(
-    page: Page | None, subject: str, scope: str, fresh: Sequence[Note], now: float | None = None
+    page: Page | None, subject: str, scope: str, fresh: Sequence[Note], now: float
 ) -> Page | None:
     """按小节和剩余字数追加独立笔记，留待下次整理合并。"""
 
@@ -301,7 +301,7 @@ def append_fallback(
     return replace(base, sections=sections, prompt_version=0) if sections != base.sections else page
 
 
-def drop_dead_lines(page: Page, notes: Mapping[str, Note], now: float | None = None) -> Page | None:
+def drop_dead_lines(page: Page, notes: Mapping[str, Note], now: float) -> Page | None:
     """每行的全部依据都要有效。去掉缺少依据的行和简介，整页空了返回 ``None``。"""
 
     sections = {
@@ -334,7 +334,7 @@ def drop_dead_lines(page: Page, notes: Mapping[str, Note], now: float | None = N
 
 
 def pending_subjects(
-    notes: Mapping[str, Note], pages: Mapping[str, Page], scope: str, now: float = 0.0
+    notes: Mapping[str, Note], pages: Mapping[str, Page], scope: str, now: float
 ) -> list[tuple[str, int]]:
     """要重写页面的对象，按待写笔记数从多到少：有新笔记还没写进页面，或者页面上的事写着的日子
     在上次重写之后过去了（要改成过去的事或删掉）。"""

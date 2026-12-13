@@ -44,47 +44,48 @@ def _key(topic: str) -> str:
     return "".join(topic.lower().split())
 
 
-def merge(existing: Any, fresh: Iterable[Mapping[str, Any]], now: float) -> list[dict[str, Any]]:
+def merge(
+    existing: list[dict[str, Any]] | None, fresh: Iterable[Mapping[str, Any]], now: float
+) -> list[dict[str, Any]]:
     """新的话题并进已有的：同一个话题更新时间、合并关键词，用法取更谨慎的；按时间留最近的。"""
 
-    rows = [dict(row) for row in listing(existing)]
+    rows = [dict(row) for row in existing or ()]
     for item in fresh:
         key   = _key(item["topic"])
-        found = next((row for row in rows if _key(row.get("topic", "")) == key), None)
+        found = next((row for row in rows if _key(row["topic"]) == key), None)
         if found is None:
             rows.append(dict(item))
             continue
-        found["at"]       = max(float(found.get("at") or 0.0), float(item["at"]))
-        found["keywords"] = list(dict.fromkeys([*found.get("keywords", []), *item["keywords"]]))[
+        found["at"]       = max(found["at"], item["at"])
+        found["keywords"] = list(dict.fromkeys([*found["keywords"], *item["keywords"]]))[
             :MAX_KEYWORDS
         ]
-        if USAGES.index(item["usage"]) > USAGES.index(str(found.get("usage") or "normal")):
+        if USAGES.index(item["usage"]) > USAGES.index(found["usage"]):
             found["usage"] = item["usage"]
-    rows = [row for row in rows if now - float(row.get("at") or 0.0) <= KEEP_DAYS * DAY]
-    rows.sort(key=lambda row: float(row.get("at") or 0.0))
+    rows = [row for row in rows if now - row["at"] <= KEEP_DAYS * DAY]
+    rows.sort(key=lambda row: row["at"])
     return rows[-MAX_KEPT:]
 
 
-def _given(existing: Any, now: float, days: float, limit: int) -> list[dict[str, Any]]:
+def _given(
+    existing: list[dict[str, Any]] | None, now: float, days: float, limit: int
+) -> list[dict[str, Any]]:
     rows = [
         row
-        for row in listing(existing)
-        if row.get("usage") == "normal" and 0 <= now - float(row.get("at") or 0.0) <= days * DAY
+        for row in existing or ()
+        if row["usage"] == "normal" and 0 <= now - row["at"] <= days * DAY
     ]
-    rows.sort(key=lambda row: float(row.get("at") or 0.0), reverse=True)
-    return [
-        {"topic": str(row["topic"]), "keywords": list(row.get("keywords") or [])}
-        for row in rows[:limit]
-    ]
+    rows.sort(key=lambda row: row["at"], reverse=True)
+    return [{"topic": row["topic"], "keywords": list(row["keywords"])} for row in rows[:limit]]
 
 
-def fresh(existing: Any, now: float) -> list[dict[str, Any]]:
+def fresh(existing: list[dict[str, Any]] | None, now: float) -> list[dict[str, Any]]:
     """这两三天可以自然提起的话题词，新的在前；只有话题和关键词。"""
 
     return _given(existing, now, FRESH_DAYS, MAX_GIVEN)
 
 
-def heard(existing: Any, now: float) -> list[dict[str, Any]]:
+def heard(existing: list[dict[str, Any]] | None, now: float) -> list[dict[str, Any]]:
     """这个群还记着的全部可以自然提起的话题词：她主动开口时，用来认出哪些事是这个群聊到过的。"""
 
     return _given(existing, now, KEEP_DAYS, MAX_KEPT)

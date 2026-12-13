@@ -45,7 +45,7 @@ from .scopes import (
     web_free,
 )
 from .store import MemoryStore
-from .text import clamped, clip, mapping, overlap, squash, tokens
+from .text import clamped, clip, overlap, squash, tokens
 
 REVIEW_WINDOW_SECONDS = 48 * 3600.0
 MAX_SURFACES          = 3
@@ -103,28 +103,21 @@ def life_keys(notes: Iterable[Note]) -> tuple[list[str], bool]:
     return list(dict.fromkeys(keys)), only and bool(keys)
 
 
-def _strings(value: Any, limit: int) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [clip(item, 300) for item in value[-limit:] if isinstance(item, str) and item.strip()]
-
-
 def parse_request(payload: Mapping[str, Any], scope: str) -> _Request:
-    speaker    = mapping(payload.get("speaker"))
-    speaker_id = actor_id(scope, speaker.get("user_id"))
-    purpose    = str(payload.get("purpose") or "reply")
+    speaker = payload.get("speaker") or {}
+    purpose = payload.get("purpose")
     return _Request(
         purpose      = purpose if purpose in ("reply", "task", "proactive", "self") else "reply",
         scope        = scope,
-        speaker_id   = speaker_id,
+        speaker_id   = actor_id(scope, speaker.get("user_id")),
         speaker_name = clip(speaker.get("name"), 32),
         text         = clip(payload.get("text"), 600),
         query        = clip(payload.get("query"), 300),
-        recent       = _strings(payload.get("recent"), _RECENT_WINDOW),
-        bot_recent   = _strings(payload.get("bot_recent"), 8),
-        past_days    = clamped(payload.get("past_days"), 0.0, 0.0, 14.0),
-        followup     = clamped(payload.get("followup_hours"), 36.0, 0.0, 24.0 * 14) * 3600.0,
-        self_limit   = int(clamped(payload.get("self_limit"), 8, 0, _MAX_SELF_ENTRIES)),
+        recent       = [clip(line, 300) for line in payload.get("recent", ())[-_RECENT_WINDOW:]],
+        bot_recent   = [clip(line, 300) for line in payload.get("bot_recent", ())[-8:]],
+        past_days    = clamped(payload.get("past_days", 0.0), 0.0, 14.0),
+        followup     = clamped(payload.get("followup_hours", 36.0), 0.0, 24.0 * 14) * 3600.0,
+        self_limit   = int(clamped(payload.get("self_limit", 8), 0, _MAX_SELF_ENTRIES)),
     )
 
 
@@ -145,9 +138,7 @@ def visible_notes(store: MemoryStore, scope: str) -> dict[str, Note]:
     }
 
 
-def live_page(
-    page: Page | None, notes: Mapping[str, Note], reader: str, now: float | None = None
-) -> Page | None:
+def live_page(page: Page | None, notes: Mapping[str, Note], reader: str, now: float) -> Page | None:
     if page is None:
         return None
     shown = visible_page(page, notes, reader)
@@ -180,7 +171,7 @@ def said_elsewhere(source_scope: str, reader_scope: str) -> str:
 
 
 def said_at(note: Note) -> float:
-    """这件事是什么时候说的（迁移导入和夜间整理写下的笔记，写入时间晚于原话）。"""
+    """这件事是什么时候说的（夜间整理写下的笔记，写入时间晚于原话）。"""
 
     return note.observed_at or note.created_at
 
@@ -258,7 +249,7 @@ def _person_block(
     for note in notes.values():
         if note.subject != subject:
             continue
-        aliases.append(str(note.data.get("name") or ""))
+        aliases.append(note.data.get("name", ""))
         if (
             note.kind in kinds
             and note.id not in cited
@@ -347,10 +338,9 @@ def _hits_block(
     shown: set[str],
 ) -> _Picked:
     """按提及的人名和字面相关性挑选有来源的笔记与未整理事件，只渲染一次。"""
-    picked = _Picked()
-    query  = squash(f"{req.text} {req.query}")
+    query = squash(f"{req.text} {req.query}")
     if not query or cfg.hits_budget <= 0:
-        return picked
+        return _Picked()
     query_tokens = tokens(query)
     subject      = person_subject(req.speaker_id)
     mentioned    = {
@@ -360,7 +350,7 @@ def _hits_block(
         and page.subject.startswith("person:")
         and any(len(name) >= 2 and name in query for name in page.names)
     }
-    rows: list[tuple[float, str, str, Note | None]] = []
+    rows: list[tuple[float, _PageRow]] = []
     for note in notes.values():
         if note.id in shown or note.subject == subject or not note.is_active(now):
             continue
@@ -371,38 +361,29 @@ def _hits_block(
             "world.learning",
         }:
             continue
-        name     = str(note.data.get("name") or "")
-        keywords = " ".join(str(word) for word in note.data.get("keywords") or ())
+        name     = note.data.get("name", "")
+        keywords = " ".join(note.data.get("keywords", ()))
         score    = overlap(query_tokens, f"{name} {note.text} {keywords}")
         if note.subject in mentioned or (len(name) >= 2 and name in query):
             score += 10
         if score >= _MIN_HIT_OVERLAP:
             prefix = f"{name}：" if name and note.kind.startswith("person") else ""
-            rows.append((score, f"- {prefix}{note_line(note, now, cfg.stale_days)}", note.id, note))
-    watermark = int(store.scope_state(req.scope).get("watermark") or 0)
-    for event in store.events.after(req.scope, watermark):
+            line   = f"- {prefix}{note_line(note, now, cfg.stale_days)}"
+            rows.append((score, (line, (note.id,), note.id)))
+    for event in store.events.after(req.scope, store.scope_state(req.scope)["watermark"]):
         if not event_visible(event, req.scope) or now - event.ts > _EVENT_HIT_DAYS * DAY:
             continue
         if any(event.text[:40] in line or line[:40] in event.text for line in req.recent if line):
             continue
         score = overlap(query_tokens, event.text)
         if score >= _MIN_HIT_OVERLAP + 1:
-            line = f"- {ago(max(0.0, now - event.ts))}{speaker(event)}说过：{clip(event.text, 80)}"
-            rows.append((score, line, f"e{event.seq}", None))
+            line = f"- {ago(now - event.ts)}{speaker(event)}说过：{clip(event.text, 80)}"
+            rows.append((score, (line, (), f"e{event.seq}")))
 
-    header    = "可能相关的旧事（只在接得上时用，对不上就当没看到）："
-    remaining = cfg.hits_budget - len(header) - 1
-    for _, line, ref, source in sorted(rows, key=lambda row: -row[0]):
-        if len(line) + 1 > remaining or line in picked.lines or echoed(line, req.bot_recent):
-            continue
-        picked.lines.append(line)
-        picked.refs.append(ref)
-        if source is not None:
-            picked.notes.append(source)
-        remaining -= len(line) + 1
-    if picked.lines:
-        picked.lines.insert(0, header)
-    return picked
+    rows.sort(key=lambda item: -item[0])
+    header = "可能相关的旧事（只在接得上时用，对不上就当没看到）："
+    wanted = (row for _, row in rows if not echoed(row[0], req.bot_recent))
+    return _pick_page_rows(wanted, notes, header, cfg.hits_budget - 1)
 
 
 def _self_page_block(
@@ -447,10 +428,10 @@ def self_entry(note: Note) -> dict[str, Any]:
         "ts"         : said_at(note),
         "expires_at" : note.expires_at,
         "status"     : note.status,
-        "counterpart": str(note.data.get("counterpart") or ""),
-        "chat_id"    : str(note.data.get("origin_scope") or note.scope),
+        "counterpart": note.data.get("counterpart", ""),
+        "chat_id"    : note.data.get("origin_scope", note.scope),
         "shared"     : note.scope == GLOBAL,
-        "source"     : str(note.data.get("source") or "chat"),
+        "source"     : note.data.get("source", "chat"),
     }
 
 
@@ -494,12 +475,12 @@ def loop_entry(note: Note) -> dict[str, Any]:
             if note.data.get("person_id")
             else actor_id(note.scope, note.data.get("user_id"))
         ),
-        "user_name" : str(note.data.get("counterpart" if promise else "user_name") or ""),
-        "due_at"    : float(note.data.get("due_at") or 0.0),
+        "user_name" : note.data.get("counterpart" if promise else "user_name", ""),
+        "due_at"    : note.data.get("due_at", 0.0),
         "created_at": said_at(note),
-        "status"    : "closed" if note.status != "active" else str(note.data.get("loop") or "open"),
-        "asked_at"  : float(note.data.get("asked_at") or 0.0),
-        "surfaced"  : int(note.data.get("surfaced") or 0),
+        "status"    : "closed" if note.status != "active" else note.data.get("loop", "open"),
+        "asked_at"  : note.data.get("asked_at", 0.0),
+        "surfaced"  : note.data.get("surfaced", 0),
         "promise"   : promise,
     }
 
@@ -523,7 +504,7 @@ def due_loop(
         if note.scope != scope or not note.is_active(now) or note.usage == "avoid":
             continue
         if note.kind == "person.loop" and note.subject == person_subject(user_id):
-            asked = float(note.data.get("asked_at") or 0)
+            asked = note.data.get("asked_at", 0)
             if (
                 note.data.get("loop") == "asked"
                 and 0 <= now - asked <= REVIEW_WINDOW_SECONDS
@@ -532,10 +513,10 @@ def due_loop(
                 review, newest_ask = note, asked
         elif note.kind != "self.promise" or scope_user(scope) != user_id:
             continue
-        when = float(note.data.get("due_at") or 0)
+        when = note.data.get("due_at", 0)
         if (
             note.data.get("loop", "open") == "open"
-            and int(note.data.get("surfaced") or 0) < MAX_SURFACES
+            and note.data.get("surfaced", 0) < MAX_SURFACES
             and 0 <= now - when <= followup
             and when > newest_due
         ):
@@ -550,10 +531,8 @@ def _task_promises(notes: Mapping[str, Note], req: _Request, now: float) -> list
     for note in sorted(notes.values(), key=said_at):
         if note.kind != "self.promise" or note.scope != req.scope or not note.is_active(now):
             continue
-        who = str(note.data.get("counterpart") or "")
-        lines.append(
-            f"- {ago(max(0.0, now - said_at(note)))}答应{who or '对方'}：{note.text}（还没办完）"
-        )
+        who = note.data.get("counterpart", "")
+        lines.append(f"- {ago(now - said_at(note))}答应{who or '对方'}：{note.text}（还没办完）")
     return lines[-4:]
 
 
@@ -575,7 +554,7 @@ def recall(
     picked: dict[str, _Picked] = {}
     if task:
         # 任务页面的每行都须由干净笔记支持，混合来源的简介整段省略。
-        notes              = {key: note for key, note in notes.items() if web_free([note])}
+        notes              = {key: note for key, note in notes.items() if web_free(note)}
         blocks["promises"] = "\n".join(_task_promises(notes, req, moment))
     else:
         current, stories = self_entries(notes, moment, req.self_limit)

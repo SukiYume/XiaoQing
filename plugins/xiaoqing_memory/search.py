@@ -1,4 +1,4 @@
-"""``memory.search``：按关键词、对象、类型查笔记、页面和（可选）事件。打分是字面重合加新近度。
+"""``memory.search``：按关键词、类型查笔记、页面和（可选）事件。打分是字面重合加新近度。
 
 不给 ``query`` 时按时间列出符合条件的笔记（聊天侧取她自己的记录和未完话头用这种方式）。
 """
@@ -15,7 +15,7 @@ from .recall import live_page, loop_entry, self_entry, visible_notes
 from .render import ago, speaker
 from .scopes import event_visible
 from .store import MemoryStore
-from .text import clip, listing, overlap, squash, tokens
+from .text import clip, overlap, squash, tokens
 
 _MAX_LIMIT = 50
 
@@ -40,7 +40,7 @@ def _note_item(note: Note, score: float) -> dict[str, Any]:
     elif note.kind == "person.loop":
         item["loop"] = loop_entry(note)
     elif note.data.get("name"):
-        item["name"] = str(note.data.get("name"))
+        item["name"] = note.data["name"]
     return item
 
 
@@ -54,40 +54,29 @@ def _recency(ts: float, now: float) -> float:
 
 
 def search(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dict[str, Any]:
-    moment           = time.time()
-    query            = squash(payload.get("query"))[:300]
-    query_tokens     = tokens(query)
-    kinds            = {str(kind) for kind in listing(payload.get("kinds"))}
-    subject          = str(payload.get("subject") or "")
-    include_inactive = payload.get("include_inactive") is True
-    include_events   = payload.get("include_events") is True
-    include_pages    = payload.get("include_pages", bool(query)) is True
-    try:
-        since = float(payload.get("since") or 0)
-        limit = int(payload.get("limit") or 10)
-    except (TypeError, ValueError, OverflowError):
-        since, limit = 0.0, 10
-    limit                                     = max(1, min(_MAX_LIMIT, limit))
+    moment                                    = time.time()
+    query                                     = squash(payload.get("query"))[:300]
+    query_tokens                              = tokens(query)
+    kinds                                     = set(payload.get("kinds", ()))
+    limit                                     = max(1, min(_MAX_LIMIT, payload.get("limit") or 10))
     notes                                     = visible_notes(store, scope)
     items: list[tuple[float, dict[str, Any]]] = []
     for note in notes.values():
         if kinds and note.kind not in kinds:
             continue
-        if subject and note.subject != subject:
+        if note.status == "retracted":
             continue
-        if note.status == "retracted" or (not include_inactive and not note.is_active(moment)):
-            continue
-        if since and max(note.created_at, note.observed_at) < since:
+        if not payload.get("include_inactive") and not note.is_active(moment):
             continue
         if query:
-            score = float(overlap(query_tokens, note.text + " " + str(note.data.get("name") or "")))
+            score = float(overlap(query_tokens, note.text + " " + note.data.get("name", "")))
             if score < 1:
                 continue
             score += _recency(note.observed_at, moment)
         else:
             score = note.created_at
         items.append((score, _note_item(note, score if query else 0.0)))
-    if include_pages and query:
+    if query:
         for page_scope in dict.fromkeys([scope, GLOBAL]):
             for page in store.pages(page_scope).values():
                 live = live_page(page, notes, scope, moment)
@@ -110,7 +99,7 @@ def search(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dic
                             },
                         )
                     )
-    if include_events and query:
+    if query and payload.get("include_events"):
         for event in store.events.events(scope):
             if not event_visible(event, scope):
                 continue
@@ -126,7 +115,7 @@ def search(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dic
                         "type" : "event",
                         "id"   : f"e{event.seq}",
                         "ts"   : event.ts,
-                        "text" : f"{ago(max(0.0, moment - event.ts))}{who}：{clip(event.text, 160)}",
+                        "text" : f"{ago(moment - event.ts)}{who}：{clip(event.text, 160)}",
                         "score": round(score, 2),
                     },
                 )

@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -105,8 +105,9 @@ def event_visible(event: Event, reader: str) -> bool:
 def line_visible(line: PageLine, notes: Mapping[str, Note], reader: str) -> bool:
     """页面的一行只在它引用的笔记全都可见时可见。"""
 
-    cited = [notes.get(note_id) for note_id in line.note_ids]
-    return bool(cited) and all(note is not None and note_visible(note, reader) for note in cited)
+    return all(
+        note_id in notes and note_visible(notes[note_id], reader) for note_id in line.note_ids
+    )
 
 
 def visible_page(page: Page, notes: Mapping[str, Note], reader: str) -> Page | None:
@@ -123,10 +124,10 @@ def visible_page(page: Page, notes: Mapping[str, Note], reader: str) -> Page | N
     return replace(page, brief="", brief_note_ids=(), sections=sections)
 
 
-def web_free(notes: Iterable[Note]) -> bool:
+def web_free(note: Note) -> bool:
     """来源链里没有网页文字。交给有命令执行能力的 agent 的内容必须满足。"""
 
-    return all("web" not in note.source_origins() for note in notes)
+    return "web" not in note.source_origins()
 
 
 # ───────────────────────────── 调用方 ─────────────────────────────
@@ -148,11 +149,7 @@ class ScopeError(ValueError):
 
 
 def caller_of(payload: Mapping[str, Any]) -> Caller:
-    return Caller(
-        name  = str(payload.get("caller") or ""),
-        kind  = "user" if payload.get("principal_kind") == "user" else "system",
-        scope = str(payload.get("principal_scope") or ""),
-    )
+    return Caller(payload["caller"], payload["principal_kind"], payload["principal_scope"])
 
 
 def request_scope(payload: Mapping[str, Any], caller: Caller) -> str:
@@ -162,7 +159,7 @@ def request_scope(payload: Mapping[str, Any], caller: Caller) -> str:
     调用方声明的范围执行。life 只关于她自己，只能用 ``global``；页面读取方只接受用户主体。
     """
 
-    requested = str(payload.get("scope") or "")
+    requested = payload.get("scope") or ""
     if caller.name == LIFE:
         if requested not in ("", GLOBAL):
             raise ScopeError("life_global_only")
@@ -180,16 +177,8 @@ def request_scope(payload: Mapping[str, Any], caller: Caller) -> str:
     return requested
 
 
-def may_append(caller: Caller, kind: str) -> bool:
-    return kind in EVENT_WRITERS.get(caller.name, frozenset())
-
-
-def may_write_note(caller: Caller, kind: str) -> bool:
-    return kind in NOTE_WRITERS.get(caller.name, frozenset())
-
-
 def note_scope_for(caller: Caller, kind: str, request: str, wanted: Any) -> str | None:
-    """一条新笔记（新增或导入）落在哪个范围；不允许时返回 ``None``。
+    """一条新笔记落在哪个范围；不允许时返回 ``None``。
 
     chat 可以把她在群里说的近况、打算、往事记在 ``global``（各处都记得），其余都留在本范围：私聊里
     她说的话常带着对方的事，经她自己的记录也不能出现在别处。life 的一律在 ``global``。

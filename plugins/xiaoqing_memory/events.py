@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import time
 from collections.abc import Iterable, Mapping
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
@@ -19,8 +18,8 @@ from typing import Any
 from core.sdk.address import is_group_scope
 from core.shared.atomic_store import keyed_path_lock
 
-from .model import DAY, EVENT_KINDS, GLOBAL, ORIGINS, Event, actor_id
-from .text import clip, mapping, plain_fields
+from .model import DAY, GLOBAL, Event, actor_id
+from .text import clip, plain_fields
 
 MAX_EVENT_TEXT = 2000
 MAX_KEY_CHARS  = 160
@@ -30,51 +29,36 @@ def month_of(ts: float) -> str:
     return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m")
 
 
-def _month_end(month: str) -> float:
-    year, number = (int(part) for part in month.split("-"))
-    year, number = (year + 1, 1) if number == 12 else (year, number + 1)
-    return datetime(year, number, 1, tzinfo=UTC).timestamp()
+def clean_event(raw: Mapping[str, Any], scope: str, now: float) -> dict[str, Any] | None:
+    """调用方给的一条事件（类型和来源已由调用方的写入权限查过）：文字为空时返回 ``None``。"""
 
-
-def clean_event(
-    raw: Mapping[str, Any], scope: str, now: float, *, from_chat: bool = False
-) -> dict[str, Any] | None:
-    """调用方给的一条事件：类型、来源、文字、时间各自校验；不合格时返回 ``None``。"""
-
-    kind = str(raw.get("kind") or "")
     text = clip(raw.get("text"), MAX_EVENT_TEXT)
-    if kind not in EVENT_KINDS or not text:
+    if not text:
         return None
-    origin = str(raw.get("origin") or "")
-    if origin not in ORIGINS:
-        return None
-    try:
-        ts = float(raw.get("ts") or now)
-    except (TypeError, ValueError, OverflowError):
+    ts = raw.get("ts") or now
+    if not 0 < ts <= now + 300:
         ts = now
-    if not (0 < ts <= now + 300):
-        ts = now
-    actor_raw             = mapping(raw.get("actor"))
-    actor: dict[str, Any] = {"role": str(actor_raw.get("role") or "")[:16]}
+    actor_raw             = raw.get("actor") or {}
+    actor: dict[str, Any] = {"role": actor_raw.get("role", "")}
     user_id               = actor_id(scope, actor_raw.get("user_id"))
     if user_id:
-        if from_chat and is_group_scope(scope) and origin == "user" and actor_raw.get("person_id"):
+        # 群聊里用户自己的话按全局的人记，同一个人在不同通道说的话合在一起
+        if is_group_scope(scope) and raw["origin"] == "user" and actor_raw.get("person_id"):
             user_id = actor_id(GLOBAL, actor_raw["person_id"]) or user_id
         actor["user_id"]   = actor_raw["user_id"]
         actor["person_id"] = user_id
     name = clip(actor_raw.get("name"), 32)
     if name:
         actor["name"] = name
-    refs = plain_fields(raw.get("refs"))
     return {
         "ts"    : ts,
         "scope" : scope,
-        "kind"  : kind,
+        "kind"  : raw["kind"],
         "actor" : actor,
-        "origin": origin,
+        "origin": raw["origin"],
         "text"  : text,
-        "refs"  : refs,
-        "key"   : str(raw.get("key") or "")[:MAX_KEY_CHARS],
+        "refs"  : plain_fields(raw.get("refs") or {}),
+        "key"   : raw.get("key", "")[:MAX_KEY_CHARS],
     }
 
 
@@ -121,10 +105,10 @@ class EventLog:
             with path.open(encoding="utf-8", errors="replace") as lines:
                 for line in lines:
                     try:
-                        event = Event.from_json(json.loads(line))
+                        event = Event(**json.loads(line))
                     except ValueError:
                         continue
-                    if event is not None and event.scope == scope and event.seq not in log.by_seq:
+                    if event.seq not in log.by_seq:
                         log.add(event)
         log.events.sort(key=lambda event: event.seq)
         self._logs[scope] = log
@@ -184,7 +168,7 @@ class EventLog:
             log      = self._load_locked(scope)
             next_seq = max(start_seq, (log.events[-1].seq + 1) if log.events else 1)
             for item in items:
-                key = str(item.get("key") or "")
+                key = item["key"]
                 if key and (key in log.keys or key in pending_keys):
                     results.append(None)
                     continue
@@ -216,19 +200,17 @@ class EventLog:
                 shutil.rmtree(directory)
             self._logs[scope] = _ScopeLog()
 
-    def prune(self, scope: str, *, keep_days: int, now: float | None = None) -> set[int]:
+    def prune(self, scope: str, *, keep_days: int, now: float) -> set[int]:
         """删掉整月都早于保留期的文件，返回被删事件的编号。"""
 
-        cutoff            = (time.time() if now is None else now) - keep_days * DAY
+        cutoff            = now - keep_days * DAY
         removed: set[int] = set()
         with self._lock(scope):
             for path in self._files(scope):
                 month = path.stem
-                try:
-                    end = _month_end(month)
-                except ValueError:
-                    continue
-                if end > cutoff:
+                year, number = (int(part) for part in month.split("-"))
+                month_end = datetime(year + number // 12, number % 12 + 1, 1, tzinfo=UTC)
+                if month_end.timestamp() > cutoff:
                     continue
                 log  = self._load_locked(scope)
                 gone = {event.seq for event in log.events if month_of(event.ts) == month}

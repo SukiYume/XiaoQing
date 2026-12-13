@@ -23,9 +23,7 @@ def squash(text: object) -> str:
 
 def clip(text: object, limit: int) -> str:
     value = squash(text)
-    if limit <= 0:
-        return ""
-    return value if len(value) <= limit else value[: max(0, limit - 1)] + "…"
+    return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
 def tokens(text: object) -> set[str]:
@@ -53,16 +51,10 @@ def similarity(left: object, right: object) -> float:
     return len(a & b) / min(len(a), len(b))
 
 
-def clamped(value: Any, default: float, low: float, high: float) -> float:
-    """转成数并夹在 [low, high] 里；不是数或是 NaN 时给 ``default``。"""
+def clamped(value: float, low: float, high: float) -> float:
+    """夹在 [low, high] 里。"""
 
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return default
-    if number != number:
-        return default
-    return min(high, max(low, number))
+    return min(high, max(low, value))
 
 
 def mapping(value: Any) -> dict[str, Any]:
@@ -80,7 +72,7 @@ def plain_fields(value: Any) -> dict[str, Any]:
 
     return {
         str(key)[:32]: item
-        for key, item in mapping(value).items()
+        for key, item in value.items()
         if isinstance(item, (str, int, float, bool))
         or (isinstance(item, list) and all(isinstance(entry, (str, int)) for entry in item))
     }

@@ -1,6 +1,6 @@
 """记忆插件的存储：事件日志、按范围的笔记与页面文件、状态文件（编号、代际、水位、预算、统计）。
 
-笔记和页面按范围懒加载进内存，写入用 Core 的原子存储并保留备份。取用时记下的使用次数只改内存，
+笔记和页面按范围懒加载进内存，写入用 Core 的原子写入。取用时记下的使用次数只改内存，
 随定时检查和关闭时一起落盘。所有内存结构由一把可重入锁保护；跨步骤的整理另用按范围的异步锁。
 """
 
@@ -16,13 +16,12 @@ from typing import Any
 
 from core.sdk.address import is_group_scope, parse_owner_id, parse_scope
 from core.sdk.interfaces import OwnerMigration
-from core.shared.atomic_store import AtomicJsonStore
+from core.sdk.plugin_base import load_json, write_json
 from core.shared.lifecycle import AsyncKeyedLockPool
 
 from .events import EventLog, month_of
 from .model import GLOBAL, Note, Page
 from .scopes import valid_scope
-from .text import mapping
 
 STATS_DAYS = 14
 
@@ -56,31 +55,28 @@ class MemoryStore:
 
     # ── 文件 ──
 
-    def _state_store(self) -> AtomicJsonStore:
-        return AtomicJsonStore(self.data_dir / "state.json")
+    def _state_path(self) -> Path:
+        return self.data_dir / "state.json"
 
-    def _notes_store(self, scope: str) -> AtomicJsonStore:
-        return AtomicJsonStore(self.data_dir / "notes" / f"{scope}.json")
+    def _notes_path(self, scope: str) -> Path:
+        return self.data_dir / "notes" / f"{scope}.json"
 
-    def _pages_store(self, scope: str) -> AtomicJsonStore:
-        return AtomicJsonStore(self.data_dir / "pages" / f"{scope}.json")
+    def _pages_path(self, scope: str) -> Path:
+        return self.data_dir / "pages" / f"{scope}.json"
+
+    def _write_state(self) -> None:
+        write_json(self._state_path(), self._state)
 
     def _load_state(self) -> dict[str, Any]:
-        raw: Any = self._state_store().read({}, raise_on_error=False)
-        if not isinstance(raw, dict):
-            raw = {}
-        scopes = mapping(raw.get("scopes"))
-        state  = {
+        raw: dict[str, Any] = load_json(self._state_path(), {})
+        return {
             "scopes": {
-                str(scope): {**_scope_state(), **value}
-                for scope, value in scopes.items()
-                if valid_scope(scope) and isinstance(value, dict)
+                scope: {**_scope_state(), **value} for scope, value in raw.get("scopes", {}).items()
             },
-            "budget": mapping(raw.get("budget")),
-            "stats" : mapping(raw.get("stats")),
-            "verify": mapping(raw.get("verify")),
+            "budget": raw.get("budget", {}),
+            "stats" : raw.get("stats", {}),
+            "verify": raw.get("verify", {}),
         }
-        return state
 
     # ── 状态 ──
 
@@ -92,10 +88,10 @@ class MemoryStore:
         with self._lock:
             current = self._state["scopes"].setdefault(scope, _scope_state())
             current.update(changes)
-            self._state_store().write(self._state)
+            self._write_state()
 
     def generation(self, scope: str) -> int:
-        return int(self.scope_state(scope).get("generation") or 0)
+        return int(self.scope_state(scope)["generation"])
 
     def known_scopes(self) -> list[str]:
         with self._lock:
@@ -107,25 +103,24 @@ class MemoryStore:
                 found.update(path.stem for path in directory.glob("*.json"))
         return sorted(scope for scope in found if valid_scope(scope))
 
-    def reserve_calls(self, day: str, count: int, limit: int, *, force: bool = False) -> bool:
-        """先占预算并落盘再调用模型；失败不退还。``force`` 只记账不拦。"""
+    def reserve_calls(self, day: str, limit: int, *, force: bool = False) -> bool:
+        """先占一次模型调用的预算并落盘再调用；失败不退还。``force`` 只记账不拦。"""
 
         with self._lock:
             budget = self._state["budget"]
             if budget.get("day") != day:
                 budget.clear()
                 budget.update({"day": day, "used": 0})
-            used = int(budget.get("used") or 0)
-            if not force and used + count > limit:
+            if not force and budget["used"] >= limit:
                 return False
-            budget["used"] = used + count
-            self._state_store().write(self._state)
+            budget["used"] += 1
+            self._write_state()
             return True
 
     def calls_used(self, day: str) -> int:
         with self._lock:
             budget = self._state["budget"]
-            return int(budget.get("used") or 0) if budget.get("day") == day else 0
+            return budget["used"] if budget.get("day") == day else 0
 
     def bump(self, day: str, counters: Mapping[str, int | float], *, save: bool = False) -> None:
         with self._lock:
@@ -137,7 +132,7 @@ class MemoryStore:
             for old in sorted(stats)[:-STATS_DAYS]:
                 stats.pop(old, None)
             if save:
-                self._state_store().write(self._state)
+                self._write_state()
 
     def stats(self) -> dict[str, dict[str, Any]]:
         with self._lock:
@@ -145,36 +140,26 @@ class MemoryStore:
 
     def last_verified_day(self) -> str:
         with self._lock:
-            return str(self._state["verify"].get("last_day") or "")
+            last_day: str = self._state["verify"].get("last_day", "")
+            return last_day
 
     def mark_verified(self, day: str) -> None:
         with self._lock:
-            marks = {**self._state["verify"], "last_day": day}
-            self._state_store().write({**self._state, "verify": marks})
-            self._state["verify"] = marks
+            self._state["verify"]["last_day"] = day
+            self._write_state()
 
     # ── 笔记 ──
 
     def _notes_locked(self, scope: str) -> dict[str, Note]:
         notes = self._notes.get(scope)
         if notes is None:
-            raw: Any = self._notes_store(scope).read([], raise_on_error=False)
-            notes = {}
-            for item in raw if isinstance(raw, list) else []:
-                note = Note.from_json(item)
-                if note is not None and note.scope == scope:
-                    notes[note.id] = note
-            self._notes[scope] = notes
+            rows: list[dict[str, Any]] = load_json(self._notes_path(scope), [])
+            notes                      = {row["id"]: Note.from_json(row) for row in rows}
+            self._notes[scope]         = notes
         return notes
 
-    def _save_notes_locked(self, scope: str, *, scrub_backup: bool = False) -> None:
-        """一个范围的笔记落盘；删了笔记时（``scrub_backup``）备份也写成这一份，删掉的不留在 ``.bak`` 里。"""
-
-        payload = [note.to_json() for note in self._notes.get(scope, {}).values()]
-        if scrub_backup:
-            self._notes_store(scope).write_with_backup(payload)
-        else:
-            self._notes_store(scope).write(payload)
+    def _write_notes(self, scope: str, notes: Mapping[str, Note]) -> None:
+        write_json(self._notes_path(scope), [note.to_json() for note in notes.values()])
         self._dirty_notes.discard(scope)
 
     def notes(self, scope: str) -> dict[str, Note]:
@@ -217,17 +202,14 @@ class MemoryStore:
                 current[note.id] = note
                 changed          = True
             if changed:
-                self._notes_store(scope).write([note.to_json() for note in current.values()])
+                self._write_notes(scope, current)
                 self._notes[scope] = current
-                self._dirty_notes.discard(scope)
 
-    def put_consolidated(
-        self, scope: str, notes: Iterable[Note], *, generation: int | None = None
-    ) -> bool:
+    def put_consolidated(self, scope: str, notes: Iterable[Note], *, generation: int) -> bool:
         """整理把笔记写回；范围在这期间被清空（代际变了）时一条都不写，返回 ``False``。"""
 
         with self._lock:
-            if generation is not None and self.generation(scope) != generation:
+            if self.generation(scope) != generation:
                 return False
             self.put_notes(scope, notes)
             return True
@@ -244,11 +226,10 @@ class MemoryStore:
             return True
         if note.supersedes and (scope, note.supersedes) in self._forgotten:
             return True
-        marks  = self._state["scopes"].get(scope, {}).get("forgotten_subjects") or {}
-        cutoff = marks.get(note.subject)
-        if not isinstance(cutoff, (int, float)) or cutoff <= 0:
-            return False
-        return (note.observed_at or note.created_at) <= cutoff
+        cutoff = (
+            self._state["scopes"].get(scope, {}).get("forgotten_subjects", {}).get(note.subject)
+        )
+        return bool(cutoff) and (note.observed_at or note.created_at) <= cutoff
 
     def forget_notes(self, scope: str, ids: Iterable[str]) -> int:
         """忘掉这些笔记：删除，页面上照它们写的行和简介一起去掉；之后也不会被写回。"""
@@ -273,11 +254,9 @@ class MemoryStore:
             ]
             removed = self.forget_notes(scope, ids)
             self.drop_pages(scope, [subject])
-            state                       = self._state["scopes"].setdefault(scope, _scope_state())
-            marks                       = dict(state.get("forgotten_subjects") or {})
-            marks[subject]              = time.time()
-            state["forgotten_subjects"] = marks
-            self._state_store().write_with_backup(self._state)
+            state = self._state["scopes"].setdefault(scope, _scope_state())
+            state.setdefault("forgotten_subjects", {})[subject] = time.time()
+            self._write_state()
             return removed
 
     def _mark_forgotten_locked(self, scope: str, ids: Iterable[str]) -> None:
@@ -288,16 +267,12 @@ class MemoryStore:
         for note_id in ids:
             self._forgotten[(scope, note_id)] = now
 
-    def _forgotten_locked(self, scopes: Iterable[str]) -> set[str]:
-        wanted = set(scopes)
-        return {note_id for (scope, note_id) in self._forgotten if scope in wanted}
-
     def remove_notes(self, scope: str, ids: Iterable[str]) -> int:
         with self._lock:
             current = self._notes_locked(scope)
             removed = [note_id for note_id in ids if current.pop(note_id, None) is not None]
             if removed:
-                self._save_notes_locked(scope, scrub_backup=True)
+                self._write_notes(scope, current)
             return len(removed)
 
     def mark_used(self, notes: Iterable[Note], now: float) -> None:
@@ -316,22 +291,23 @@ class MemoryStore:
     def flush(self) -> None:
         with self._lock:
             for scope in list(self._dirty_notes):
-                self._save_notes_locked(scope)
-            self._state_store().write(self._state)
+                self._write_notes(scope, self._notes[scope])
+            self._write_state()
 
     # ── 页面 ──
 
     def _pages_locked(self, scope: str) -> dict[str, Page]:
         pages = self._pages.get(scope)
         if pages is None:
-            raw: Any = self._pages_store(scope).read({}, raise_on_error=False)
-            pages = {}
-            for item in raw.values() if isinstance(raw, dict) else []:
-                page = Page.from_json(item)
-                if page is not None and page.scope == scope:
-                    pages[page.subject] = page
+            rows: dict[str, dict[str, Any]] = load_json(self._pages_path(scope), {})
+            pages = {subject: Page.from_json(row) for subject, row in rows.items()}
             self._pages[scope] = pages
         return pages
+
+    def _write_pages(self, scope: str, pages: Mapping[str, Page]) -> None:
+        write_json(
+            self._pages_path(scope), {subject: page.to_json() for subject, page in pages.items()}
+        )
 
     def pages(self, scope: str) -> dict[str, Page]:
         with self._lock:
@@ -349,34 +325,29 @@ class MemoryStore:
         """
 
         with self._lock:
-            gone = self._forgotten_locked([page.scope, GLOBAL]) & page.note_ids()
+            forgotten = {
+                note_id for (scope, note_id) in self._forgotten if scope in (page.scope, GLOBAL)
+            }
+            gone = forgotten & page.note_ids()
             kept = page.without_notes(gone) if gone else page
             if kept is None:
                 return None
             pages               = self._pages_locked(kept.scope)
             pages[kept.subject] = kept
-            self._pages_store(kept.scope).write(
-                {subject: item.to_json() for subject, item in pages.items()}
-            )
+            self._write_pages(kept.scope, pages)
             return kept
 
     def drop_pages(self, scope: str, subjects: Iterable[str]) -> None:
-        """删掉这些对象的页面；备份也写成删后的这一份。"""
+        """删掉这些对象的页面。"""
 
         with self._lock:
             pages   = self._pages_locked(scope)
             removed = [subject for subject in subjects if pages.pop(subject, None) is not None]
             if removed:
-                self._pages_store(scope).write_with_backup(
-                    {subject: item.to_json() for subject, item in pages.items()}
-                )
+                self._write_pages(scope, pages)
 
     def scrub_pages(self, scope: str, note_ids: Collection[str]) -> None:
-        """这些笔记删掉了：这个范围的页面上引用它们的行和简介一起去掉，空了的页面删除。
-
-        没有要去掉的也整份写回、备份写成同一份：夜间重写用的是普通写入，上一代的 ``.bak`` 里可能还是
-        照这些笔记写的旧页面。
-        """
+        """这些笔记删掉了：这个范围的页面上引用它们的行和简介一起去掉，空了的页面删除。"""
 
         with self._lock:
             pages = self._pages_locked(scope)
@@ -386,26 +357,23 @@ class MemoryStore:
                     del pages[subject]
                 else:
                     pages[subject] = kept
-            self._pages_store(scope).write_with_backup(
-                {subject: item.to_json() for subject, item in pages.items()}
-            )
+            self._write_pages(scope, pages)
 
     # ── 清空 ──
 
     def forget_scope(self, scope: str) -> int:
-        """清空一个范围：代际加一，删掉事件、笔记和页面（连同 ``.bak``），以及从这里记进 ``global`` 的
-        自我记录；``global`` 的页面上照这些自我记录写的行和简介一起去掉。
+        """清空一个范围：代际加一，删掉事件、笔记和页面，以及从这里记进 ``global`` 的自我记录；
+        ``global`` 的页面上照这些自我记录写的行和简介一起去掉。
 
-        ``global`` 的笔记、页面和状态文件几个范围共用：整份写回，备份写成同一份，这个范围的内容
-        不留在上一代的 ``.bak`` 里。状态里这个范围的一项留着：清空时可能有整理正等着模型返回，它开始时
-        记下了代际、提交前核对；删掉这一项代际会回到 0，第一次清空前开始的整理记下的也是 0，就会照常写回。
+        状态里这个范围的一项留着：清空时可能有整理正等着模型返回，它开始时记下了代际、提交前核对；
+        删掉这一项代际会回到 0，第一次清空前开始的整理记下的也是 0，就会照常写回。
         """
 
         with self._lock:
-            state               = self._state["scopes"].setdefault(scope, _scope_state())
-            state["generation"] = int(state.get("generation") or 0) + 1
-            state["watermark"]  = 0
-            state["unparsed"]   = None
+            state = self._state["scopes"].setdefault(scope, _scope_state())
+            state["generation"] += 1
+            state["watermark"] = 0
+            state["unparsed"]  = None
             # 整个范围清空后，旧消息已经都不在了，不必再记着谁被忘掉过。
             state["forgotten_subjects"] = {}
             state["last_event_at"]      = 0.0
@@ -416,27 +384,25 @@ class MemoryStore:
             # 取用次数还没落盘的也不再写：否则下次落盘会写出一个以这个范围命名的空笔记文件
             self._dirty_notes.discard(scope)
             for folder in ("notes", "pages"):
-                for suffix in ("", ".bak"):
-                    path = self.data_dir / folder / f"{scope}.json{suffix}"
-                    path.unlink(missing_ok=True)
+                (self.data_dir / folder / f"{scope}.json").unlink(missing_ok=True)
             shared = self._notes_locked(GLOBAL)
             gone   = [
                 note_id
                 for note_id, note in shared.items()
-                if str(note.data.get("origin_scope") or "") == scope
+                if note.data.get("origin_scope") == scope
             ]
             for note_id in gone:
-                shared.pop(note_id, None)
-            self._save_notes_locked(GLOBAL, scrub_backup=True)
+                del shared[note_id]
+            self._write_notes(GLOBAL, shared)
             self._mark_forgotten_locked(GLOBAL, gone)
             self.scrub_pages(GLOBAL, gone)
-            self._state_store().write_with_backup(self._state)
+            self._write_state()
             generation = state["generation"]
         self.events.forget(scope)
         return int(generation)
 
     def _merge_pages(
-        self, scope: str, destination: str, subjects: set[str], primary: str
+        self, scope: str, destination: str, alias_subject: str, primary_subject: str
     ) -> tuple[dict[str, dict[str, Any]], int]:
         pages = (
             {subject: page.to_json() for subject, page in self.pages(destination).items()}
@@ -446,8 +412,8 @@ class MemoryStore:
         page_count = 0
         for subject, page in self.pages(scope).items():
             row = page.to_json()
-            if subject in subjects:
-                row["subject"] = "person:" + primary
+            if subject == alias_subject:
+                row["subject"] = primary_subject
             row["scope"] = destination
             other        = pages.get(row["subject"])
             if other:
@@ -459,7 +425,7 @@ class MemoryStore:
                 for section, lines in other["sections"].items():
                     row["sections"][section] = [*lines, *row["sections"].get(section, [])]
             pages[row["subject"]] = row
-            page_count += int(scope != destination or subject in subjects)
+            page_count += int(scope != destination or subject == alias_subject)
         return pages, page_count
 
     def migrate_owner(self, migration: OwnerMigration) -> int:
@@ -471,10 +437,12 @@ class MemoryStore:
             for scope in self.known_scopes()
             if is_group_scope(scope) and parse_scope(scope).channel_id == channel
         ]
+
         count             = 0
         changed: set[str] = set()
         state             = copy.deepcopy(self._state)
-        subjects          = {"person:" + migration.alias}
+        alias_subject     = "person:" + migration.alias
+        primary_subject   = "person:" + migration.primary
         for scope in [source, *groups]:
             private     = scope == source
             destination = target if private else scope
@@ -505,20 +473,18 @@ class MemoryStore:
                         row["key"] = f"{source}:{event.seq}:{row['key']}"
                 event_count += int(private or mine)
                 rows.append(row)
-            group_subjects = {"person:" + migration.alias}
-            notes          = self.notes(destination) if private else {}
-            note_count     = 0
+            notes      = self.notes(destination) if private else {}
+            note_count = 0
             for note in self.notes(scope).values():
                 mine = (
-                    note.subject in (subjects if private else group_subjects)
-                    and str(note.data.get("person_id", migration.alias)) == migration.alias
+                    note.subject == alias_subject
+                    and note.data.get("person_id", migration.alias) == migration.alias
                 )
                 if mine:
-                    group_subjects.add(note.subject)
                     data = {**note.data, "person_id": migration.primary}
                     if "user_id" in data:
                         data["user_id"] = migration.primary
-                    note = note.with_changes(subject="person:" + migration.primary, data=data)
+                    note = note.with_changes(subject=primary_subject, data=data)
                 if private:
                     refs = tuple(
                         {
@@ -536,7 +502,7 @@ class MemoryStore:
                 notes[note.id] = note
                 note_count += int(private or mine)
             pages, page_count = self._merge_pages(
-                scope, destination, subjects if private else group_subjects, migration.primary
+                scope, destination, alias_subject, primary_subject
             )
             count += event_count + note_count + page_count
             if not migration.merge or not (event_count or note_count or page_count):
@@ -554,23 +520,20 @@ class MemoryStore:
                         migration.stage(path, None)
             if note_count:
                 migration.json(
-                    self._notes_store(destination).path,
-                    [note.to_json() for note in notes.values()],
-                    backup=True,
+                    self._notes_path(destination), [note.to_json() for note in notes.values()]
                 )
             if page_count:
-                migration.json(self._pages_store(destination).path, pages, backup=True)
+                migration.json(self._pages_path(destination), pages)
             if private:
-                for store in (self._pages_store(source), self._notes_store(source)):
-                    migration.stage(store.path, None)
-                    migration.stage(store.backup_path, None)
+                for path in (self._pages_path(source), self._notes_path(source)):
+                    migration.stage(path, None)
             # 忘掉一个人的时刻跟着账号走，那之前说的话合并后也不再写入
             moved  = state["scopes"].setdefault(scope, _scope_state()).pop("forgotten_subjects", {})
             record = state["scopes"].setdefault(destination, _scope_state())
             marks  = record.setdefault("forgotten_subjects", {})
             for subject, at in moved.items():
-                if subject == "person:" + migration.alias:
-                    subject = "person:" + migration.primary
+                if subject == alias_subject:
+                    subject = primary_subject
                 marks[subject] = max(at, marks.get(subject, 0))
             for name in {scope, destination}:
                 record = state["scopes"].setdefault(name, _scope_state())
@@ -583,7 +546,7 @@ class MemoryStore:
                 elif private:
                     state["scopes"][name] = {**_scope_state(), "generation": record["generation"]}
         if changed:
-            migration.json(self._state_store().path, state, backup=True)
+            migration.json(self._state_path(), state)
 
             def refresh() -> None:
                 self._state = state

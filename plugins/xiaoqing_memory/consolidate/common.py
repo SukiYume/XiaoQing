@@ -38,7 +38,7 @@ def day_end(day: str, zone: ZoneInfo, *, said_at: float) -> float:
     """``YYYY-MM-DD`` 那天结束的时刻；格式不对，或者早于说这话的前一天、晚于 400 天以后时返回 0。"""
 
     try:
-        parsed = datetime.strptime(str(day or "").strip(), "%Y-%m-%d").date()
+        parsed = datetime.strptime(day.strip(), "%Y-%m-%d").date()
     except ValueError:
         return 0.0
     said = datetime.fromtimestamp(said_at, zone).date()
@@ -47,15 +47,15 @@ def day_end(day: str, zone: ZoneInfo, *, said_at: float) -> float:
     return datetime.combine(parsed + timedelta(days=1), datetime.min.time(), zone).timestamp()
 
 
-def event_line(event: Event, zone: ZoneInfo, bot_name: str, limit: int = 400) -> str:
+def event_line(event: Event, zone: ZoneInfo, bot_name: str) -> str:
     when = local_time(event.ts, zone)
     if event.kind == "task":
         who = f"{event.name or '有人'}<{event.user_id}>" if event.user_id else "有人"
-        return f"e{event.seq} [{when}] （你帮{who}办的一件事）\n{clip(event.text, limit * 2)}"
+        return f"e{event.seq} [{when}] （你帮{who}办的一件事）\n{clip(event.text, 800)}"
     if event.role == "assistant":
-        return f"e{event.seq} [{when}] {bot_name}（你）：{clip(event.text, limit)}"
+        return f"e{event.seq} [{when}] {bot_name}（你）：{clip(event.text, 400)}"
     who = f"{event.name or '有人'}<{event.user_id}>" if event.user_id else (event.name or "有人")
-    return f"e{event.seq} [{when}] {who}：{clip(event.text, limit)}"
+    return f"e{event.seq} [{when}] {who}：{clip(event.text, 400)}"
 
 
 def seq_of(value: Any) -> int:

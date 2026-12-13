@@ -141,20 +141,20 @@ def _source(event: Event) -> dict[str, Any]:
 
 def _resolve_subject(
     item: Mapping[str, Any], kind: str, event: Event, scope: str
-) -> tuple[str, str, str, str] | str:
-    """（类型，对象，可信度，来源），或者拒绝的原因。"""
+) -> tuple[str, str, str] | str:
+    """（对象，可信度，来源），或者拒绝的原因。"""
 
     if kind.startswith("group."):
         if not is_group_scope(scope):
             return "group_note_outside_group"
-        return kind, group_subject(scope), "reported", event.origin
+        return group_subject(scope), "reported", event.origin
     about = item.get("about")
     # 关于某人的事，出处必须是他本人说的话，或者替他办的那件事。
     if not about or about != event.user_id:
         return "not_speaker"
     if event.kind == "message" and event.role != "user":
         return "not_speaker"
-    return kind, person_subject(about), "stated", "user" if event.kind == "message" else "tool"
+    return person_subject(about), "stated", "user" if event.kind == "message" else "tool"
 
 
 def parse(
@@ -208,7 +208,7 @@ def parse(
         if isinstance(resolved, str):
             result.reject(resolved)
             continue
-        kind, subject, confidence, origin = resolved
+        subject, confidence, origin = resolved
         same = similar_active(subject, kind, text)
         if same is not None:
             touch(same, event, quote)

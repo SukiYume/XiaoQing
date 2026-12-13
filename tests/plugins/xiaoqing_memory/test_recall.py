@@ -119,7 +119,7 @@ def test_forgotten_note_takes_its_page_lines_and_brief_with_it(store):
     )
     assert "转专业" in _ask(store, GROUP, ALI, "在吗")["blocks"]["speaker"]
 
-    assert forget(store, {"ids": ["major"]}, scope=GROUP)["removed"] == 1
+    assert forget(store, GROUP, "major") == 1
 
     block = _ask(store, GROUP, ALI, "在吗")["blocks"]["speaker"]
     assert "转专业" not in block
