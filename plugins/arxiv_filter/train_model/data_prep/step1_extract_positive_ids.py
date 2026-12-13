@@ -43,15 +43,6 @@ ARXIV_PATTERN = re.compile(r"arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5})")
 DATE_HEADER_PATTERN = re.compile(r"^## (\d{4}-\d{2}-\d{2})", re.MULTILINE)
 
 
-def resolve_apod_root() -> Path:
-    apod_root = Path(os.environ.get("APOD_ROOT", DEFAULT_APOD_ROOT)).expanduser()
-    if not apod_root.exists():
-        raise SystemExit(f"APOD_ROOT 不存在: {apod_root}")
-    if not apod_root.is_dir():
-        raise SystemExit(f"APOD_ROOT 不是目录: {apod_root}")
-    return apod_root
-
-
 def extract_from_file(filepath: Path, apod_root: Path) -> tuple[list[dict[str, str]], list[str]]:
     """从单个 md 文件中提取 arXiv ID 和日期"""
     ids  : list[dict[str, str]] = []
@@ -81,8 +72,12 @@ def extract_from_file(filepath: Path, apod_root: Path) -> tuple[list[dict[str, s
 
 
 def main() -> None:
-    apod_root = resolve_apod_root()
-    md_files  = sorted(apod_root.rglob("AstroPH-*.md"))
+    apod_root = Path(os.environ.get("APOD_ROOT", DEFAULT_APOD_ROOT)).expanduser()
+    if not apod_root.exists():
+        raise SystemExit(f"APOD_ROOT 不存在: {apod_root}")
+    if not apod_root.is_dir():
+        raise SystemExit(f"APOD_ROOT 不是目录: {apod_root}")
+    md_files = sorted(apod_root.rglob("AstroPH-*.md"))
     print(f"找到 {len(md_files)} 个笔记文件")
 
     all_ids   = []

@@ -252,7 +252,6 @@ python -m plugins.arxiv_filter.inference \
 ```text
 data/arxiv_filter/
 ├── update_status.json       # 调度投递状态：处理完的日期，或列表处理完、还要补递素材的日期
-├── claim-<日期>             # 当天定时推送的占用标记，超过 1 小时视为遗留
 ├── candidates/<日期>.json   # 当天筛出的论文和分数
 └── feedback/<范围>.jsonl    # 一本账（u-2-qq-gezdg / g-2-qq-gq2tm）的论文反馈
 ```

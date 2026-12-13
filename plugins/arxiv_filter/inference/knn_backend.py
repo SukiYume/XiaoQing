@@ -20,14 +20,7 @@ import pandas as pd
 
 from core.shared.log import LogEvent
 
-from .shared import (
-    InferenceParams,
-    encode_normalized,
-    knn_scores,
-    load_sentence_encoder,
-    paper_texts_for_mode,
-    run_cached_embedding_model,
-)
+from .shared import encode_normalized, knn_scores, load_sentence_encoder, paper_texts_for_mode
 
 log = logging.getLogger(__name__)
 
@@ -103,39 +96,19 @@ class KNNInferenceModel:
         return cast(np.ndarray, embeddings.astype(np.float32))
 
     # ------------------------------------------------------------------
-    # 得分计算
+    # 对外接口
     # ------------------------------------------------------------------
 
-    def _score(self, query_emb: np.ndarray) -> np.ndarray:
-        """
-        query_emb: (n, D) normalized → scores: (n,) float32
+    def predict_proba(self, df: pd.DataFrame, input_mode: str = "title_abstract") -> np.ndarray:
+        """返回每篇论文的推荐得分 (1-d float32 array)：
 
         score_i = mean(top_k_pos_sims_i) - neg_weight * mean(top_k_neg_sims_i)
         """
         return knn_scores(
-            query_emb,
+            self.encode(paper_texts_for_mode(df, self.columns, input_mode)),
             self.pos_embeddings,
             self.neg_embeddings,
             k          = self.k,
             neg_k      = self.neg_k,
             neg_weight = self.neg_weight,
         )
-
-    # ------------------------------------------------------------------
-    # 对外接口
-    # ------------------------------------------------------------------
-
-    def predict_proba(self, df: pd.DataFrame, input_mode: str = "title_abstract") -> np.ndarray:
-        """返回每篇论文的推荐得分 (1-d float32 array)。"""
-        return self._score(self.encode(paper_texts_for_mode(df, self.columns, input_mode)))
-
-
-# =============================================================================
-# 统一入口（被 runner.py 调用）
-# =============================================================================
-
-
-def run_knn_inference(params: InferenceParams, data: pd.DataFrame) -> tuple[list[float], list[int]]:
-    """被 runner.py 调用，返回 (probs, preds)。"""
-
-    return run_cached_embedding_model(params, data, KNNInferenceModel)

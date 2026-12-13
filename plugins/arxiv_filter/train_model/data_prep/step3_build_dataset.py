@@ -25,7 +25,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, cast
 
@@ -95,16 +95,8 @@ def load_abstract_cache() -> dict[str, dict[str, str]]:
     if not ABSTRACT_CACHE_FILE.exists():
         return {}
     with ABSTRACT_CACHE_FILE.open(encoding="utf-8") as stream:
-        payload = json.load(stream)
-    if not isinstance(payload, dict) or any(
-        not isinstance(arxiv_id, str)
-        or not isinstance(record, Mapping)
-        or not isinstance(record.get("title"), str)
-        or not isinstance(record.get("abstract"), str)
-        for arxiv_id, record in payload.items()
-    ):
-        raise ValueError("abstract_cache.json has an invalid schema")
-    return {arxiv_id: dict(record) for arxiv_id, record in payload.items()}
+        cache: dict[str, dict[str, str]] = json.load(stream)
+    return cache
 
 
 def save_abstract_cache(cache: dict[str, dict[str, str]]) -> None:
@@ -112,47 +104,20 @@ def save_abstract_cache(cache: dict[str, dict[str, str]]) -> None:
     atomic_write_text(ABSTRACT_CACHE_FILE, json.dumps(cache, ensure_ascii=False))
 
 
-def compute_positive_coverage(df_output: pd.DataFrame, positive_ids: set[str]) -> dict[str, int]:
-    dataset_ids          = set(df_output["arXiv ID"].astype(str).apply(clean_arxiv_id))
-    covered_positive_ids = len(dataset_ids & positive_ids)
-    missing_positive_ids = len(positive_ids - dataset_ids)
+def ensure_positive_coverage(df_output: pd.DataFrame, positive_ids: set[str]) -> dict[str, int]:
+    """所有正样本都在数据集里才继续，返回覆盖统计。"""
+
+    dataset_ids = set(df_output["arXiv ID"].astype(str).apply(clean_arxiv_id))
+    missing     = len(positive_ids - dataset_ids)
+    if missing > 0:
+        raise RuntimeError(
+            f"Final dataset is missing positive IDs: {missing} missing positive samples"
+        )
     return {
-        "covered_positive_ids" : covered_positive_ids,
-        "missing_positive_ids" : missing_positive_ids,
+        "covered_positive_ids" : len(dataset_ids & positive_ids),
         "dataset_positive_rows": int((df_output["label"] == 1).sum()),
         "expected_positive_ids": len(positive_ids),
     }
-
-
-def ensure_positive_coverage(df_output: pd.DataFrame, positive_ids: set[str]) -> dict[str, int]:
-    coverage = compute_positive_coverage(df_output, positive_ids)
-    if coverage["missing_positive_ids"] > 0:
-        raise RuntimeError(
-            f"Final dataset is missing positive IDs: {coverage['missing_positive_ids']} missing positive samples"
-        )
-    return coverage
-
-
-def _write_final_dataset(df_output: pd.DataFrame, output_path: Path) -> int:
-    """校验最终数据集后再发布，避免失败任务覆盖已有训练数据。"""
-
-    total = len(df_output)
-    if total == 0:
-        raise RuntimeError("过滤后训练数据集为空，拒绝写出无效文件")
-    required_columns = {"arXiv ID", "Title", "Abstract", "label"}
-    missing_columns  = required_columns - set(df_output.columns)
-    if missing_columns:
-        missing = ", ".join(sorted(missing_columns))
-        raise ValueError(f"最终训练数据集缺少列: {missing}")
-
-    # 同目录临时文件写完再原子替换：写盘失败或进程中断都不会截断已有训练数据。
-    temporary = output_path.with_name(f".{output_path.name}.{os.getpid()}.tmp")
-    try:
-        df_output.to_csv(temporary, index=False)
-        os.replace(temporary, output_path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return total
 
 
 # ============================================================
@@ -223,18 +188,12 @@ def _fetch_one_by_one(arxiv_ids: list[str]) -> dict[str, dict[str, str]]:
     results: dict[str, dict[str, str]] = {}
     for aid in arxiv_ids:
         try:
-            batch = fetch_abstracts_batch_single(aid)
-            results.update(batch)
+            feed = _request_feed({"id_list": aid, "max_results": 1})
+            results.update(_parse_feed_entries(feed.entries))
         except Exception:
             print(f"    [跳过无效 ID] {aid}")
         time.sleep(1)
     return results
-
-
-def fetch_abstracts_batch_single(arxiv_id: str) -> dict[str, dict[str, str]]:
-    """获取单篇论文"""
-    feed = _request_feed({"id_list": arxiv_id, "max_results": 1})
-    return _parse_feed_entries(feed.entries)
 
 
 # ============================================================
@@ -389,8 +348,14 @@ def main() -> None:
         )
     )
 
-    # 所有数据质量检查通过后才覆盖最终 CSV。
-    total = _write_final_dataset(df_output, OUTPUT_CSV)
+    # 同目录临时文件写完再原子替换：写盘失败或进程中断都不会截断已有训练数据。
+    total     = len(df_output)
+    temporary = OUTPUT_CSV.with_name(f".{OUTPUT_CSV.name}.{os.getpid()}.tmp")
+    try:
+        df_output.to_csv(temporary, index=False)
+        os.replace(temporary, OUTPUT_CSV)
+    finally:
+        temporary.unlink(missing_ok=True)
     n_pos = (df_output["label"] == 1).sum()
     n_neg = (df_output["label"] == 0).sum()
 

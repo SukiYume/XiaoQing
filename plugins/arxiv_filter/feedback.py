@@ -64,10 +64,7 @@ def find_candidate(data_dir: Path, reference: str) -> dict[str, Any] | None:
     for path in paths:
         papers: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))
         if numbered:
-            try:
-                index = int(reference) - 1
-            except ValueError:
-                return None
+            index = int(reference) - 1
             return papers[index] if 0 <= index < len(papers) else None
         for paper in papers:
             if paper_id is not None and paper["arxiv_id"] == paper_id.group():

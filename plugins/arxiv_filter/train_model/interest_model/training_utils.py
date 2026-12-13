@@ -151,18 +151,10 @@ def report_interest_metrics(
 def precision_at_k(y_true: np.ndarray, y_score: np.ndarray, k: int) -> float:
     """Return precision among the highest-scoring ``k`` rows."""
 
-    if type(k) is not int:
-        raise ValueError("k must be an integer")
-    labels = np.asarray(y_true)
-    scores = np.asarray(y_score)
-    if labels.ndim != 1 or scores.ndim != 1 or len(labels) != len(scores):
-        raise ValueError("y_true and y_score must be one-dimensional arrays of equal length")
-    if not np.isfinite(labels).all() or not np.isfinite(scores).all():
-        raise ValueError("y_true and y_score must contain only finite values")
-    bounded_k = min(k, len(labels))
+    bounded_k = min(k, len(y_true))
     if bounded_k <= 0:
         return 0.0
-    return float(np.mean(labels[np.argsort(-scores)[:bounded_k]]))
+    return float(np.mean(y_true[np.argsort(-y_score)[:bounded_k]]))
 
 
 def split_dataframe(
@@ -176,15 +168,6 @@ def split_dataframe(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """按日期或固定随机种子切分兴趣模型的训练集和验证集。"""
 
-    if (
-        isinstance(val_size, bool)
-        or not isinstance(val_size, (int, float))
-        or not math.isfinite(float(val_size))
-        or not 0 < float(val_size) < 1
-    ):
-        raise ValueError("val_size must be a finite number between 0 and 1")
-    if len(frame) < 2:
-        raise ValueError("at least two rows are required to split a dataset")
     if split_mode not in {"time", "random"}:
         raise ValueError(f"unknown split_mode: {split_mode}")
     working = frame.copy()

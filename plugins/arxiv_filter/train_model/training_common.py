@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import random
 from collections.abc import Iterable
 from datetime import datetime
@@ -23,8 +22,6 @@ def timestamp_log(message: str = "") -> None:
 def seed_python_numpy(seed: int) -> None:
     """统一设置 Python 与 NumPy 随机种子。"""
 
-    if type(seed) is not int or not 0 <= seed < 2**32:
-        raise ValueError("seed must be an integer in [0, 2**32)")
     random.seed(seed)
     np.random.seed(seed)
 
@@ -58,33 +55,14 @@ def best_fbeta_threshold(
 ) -> tuple[float, float]:
     """返回精确率召回率曲线上 F-beta 最大点的阈值和分数。"""
 
-    if (
-        isinstance(beta, bool)
-        or not isinstance(beta, (int, float))
-        or not math.isfinite(beta)
-        or beta <= 0
-    ):
-        raise ValueError("beta must be a finite positive number")
-    labels       = np.asarray(y_true)
-    scores_input = np.asarray(y_score)
-    if labels.ndim != 1 or scores_input.ndim != 1 or len(labels) != len(scores_input):
-        raise ValueError("y_true and y_score must be one-dimensional arrays of equal length")
-    if not np.isfinite(labels).all() or not np.isfinite(scores_input).all():
-        raise ValueError("y_true and y_score must contain only finite values")
-    if not np.isin(labels, (0, 1)).all():
-        raise ValueError("y_true must contain only 0 and 1")
-    if len(np.unique(labels)) < 2:
+    if len(np.unique(y_true)) < 2:
         return 0.5, 0.0
-    precision, recall, thresholds = precision_recall_curve(labels, scores_input)
-    if len(thresholds) == 0:
-        return 0.5, 0.0
+    precision, recall, thresholds = precision_recall_curve(y_true, y_score)
     beta_squared = beta * beta
     scores       = ((1 + beta_squared) * precision[:-1] * recall[:-1]) / np.clip(
         (beta_squared * precision[:-1]) + recall[:-1], 1e-12, None
     )
-    if np.all(np.isnan(scores)):
-        return 0.5, 0.0
-    best_index = int(np.nanargmax(scores))
+    best_index = int(np.argmax(scores))
     return float(thresholds[best_index]), float(scores[best_index])
 
 

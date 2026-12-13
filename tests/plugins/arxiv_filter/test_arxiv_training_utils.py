@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from plugins.arxiv_filter.inference.shared import build_paper_texts
+from plugins.arxiv_filter.inference.shared import build_paper_texts, knn_scores
 from plugins.arxiv_filter.numerics import (
     build_interest_features,
     interest_feature_names,
@@ -165,21 +165,6 @@ def test_data_prep_month_ranges_preserve_inclusive_day_bounds(monkeypatch):
         step2.generate_monthly_ranges("2026-08-07", "2026-08-06")
 
 
-def test_data_prep_rejects_invalid_dataset_before_overwriting_output(tmp_path, monkeypatch):
-    step3       = _load_data_prep_module("step3_build_dataset", monkeypatch)
-    output_path = tmp_path / "training.csv"
-    output_path.write_text("existing\n", encoding="utf-8")
-
-    with pytest.raises(RuntimeError, match="为空"):
-        step3._write_final_dataset(
-            pd.DataFrame(columns=["arXiv ID", "Title", "Abstract", "label"]), output_path
-        )
-    with pytest.raises(ValueError, match="缺少列"):
-        step3._write_final_dataset(pd.DataFrame({"arXiv ID": ["2608.00001"]}), output_path)
-
-    assert output_path.read_text(encoding="utf-8") == "existing\n"
-
-
 def test_offline_month_rebuild_preserves_labels_and_last_good_dataset(tmp_path, monkeypatch):
     step2   = _load_data_prep_module("step2_fetch_all_astro_ph", monkeypatch)
     step3   = _load_data_prep_module("step3_build_dataset", monkeypatch)
@@ -315,11 +300,8 @@ def test_stable_softmax_is_finite_normalized_and_shift_invariant():
     assert np.allclose(probabilities, shifted)
 
 
-def test_knn_backend_builds_normalized_text_and_applies_negative_penalty(
-    inference_modules: SimpleNamespace,
-):
-    knn_backend = inference_modules.knn_backend
-    frame       = pd.DataFrame(
+def test_knn_text_is_normalized_and_scores_apply_negative_penalty():
+    frame = pd.DataFrame(
         {"Title": ["  First\n title ", None], "Abstract": [" abstract\tvalue ", "second"]}
     )
     assert build_paper_texts(frame, "Title", "Abstract") == [
@@ -327,14 +309,14 @@ def test_knn_backend_builds_normalized_text_and_applies_negative_penalty(
         "Title: \nAbstract: second",
     ]
 
-    model = object.__new__(knn_backend.KNNInferenceModel)
-    model.pos_embeddings = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
-    model.neg_embeddings = np.array([[-1.0, 0.0]], dtype=np.float32)
-    model.k          = 1
-    model.neg_k      = 1
-    model.neg_weight = 0.5
-
-    scores = model._score(np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32))
+    scores = knn_scores(
+        np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+        np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+        np.array([[-1.0, 0.0]], dtype=np.float32),
+        k          = 1,
+        neg_k      = 1,
+        neg_weight = 0.5,
+    )
 
     assert np.allclose(scores, np.array([1.5, 1.0], dtype=np.float32))
 

@@ -59,32 +59,6 @@ _PLUGIN_DIR = _TRAIN_DIR.parent  # …/arxiv_filter/
 # =============================================================================
 
 
-def _validate_hyperparameters(
-    *,
-    encoder_name: object,
-    k: object,
-    neg_k: object,
-    neg_weight: object,
-    neg_sample_size: object,
-    batch_size: object,
-    max_len: object,
-    beta: object,
-) -> None:
-    """配置对象和模型构造函数共用的超参数校验，在耗时编码开始前就拒绝非法值。"""
-
-    _training.require_encoder_name(encoder_name)
-    for name, value, minimum in (
-        ("k", k, 1),
-        ("neg_k", neg_k, 0),
-        ("neg_sample_size", neg_sample_size, 1),
-        ("batch_size", batch_size, 1),
-        ("max_len", max_len, 1),
-    ):
-        _training.require_int(name, value, minimum)
-    _training.require_finite("neg_weight", neg_weight)
-    _training.require_finite("beta", beta, positive=True)
-
-
 @dataclass(frozen=True, slots=True)
 class KNNConfig:
     input_path: Path = _TRAIN_DIR / "arxiv_papers_with_abstract.csv"
@@ -126,16 +100,17 @@ class KNNConfig:
     def __post_init__(self) -> None:
         """在耗时编码开始前校验全部训练超参数。"""
 
-        _validate_hyperparameters(
-            encoder_name    = self.encoder_name,
-            k               = self.k,
-            neg_k           = self.neg_k,
-            neg_weight      = self.neg_weight,
-            neg_sample_size = self.neg_sample_size,
-            batch_size      = self.batch_size,
-            max_len         = self.max_len,
-            beta            = self.beta,
-        )
+        _training.require_encoder_name(self.encoder_name)
+        for name, value, minimum in (
+            ("k", self.k, 1),
+            ("neg_k", self.neg_k, 0),
+            ("neg_sample_size", self.neg_sample_size, 1),
+            ("batch_size", self.batch_size, 1),
+            ("max_len", self.max_len, 1),
+        ):
+            _training.require_int(name, value, minimum)
+        _training.require_finite("neg_weight", self.neg_weight)
+        _training.require_finite("beta", self.beta, positive=True)
         if not 0 < self.val_size < 1:
             raise ValueError("val_size must be between 0 and 1")
         _training.require_finite("min_threshold", self.min_threshold)
@@ -327,8 +302,7 @@ def evaluate_per_topic(
     threshold: float,
     title_col: str,
     label_col: str,
-    topic_keywords: dict[str, list[str]] = TOPIC_KEYWORDS,
-    name: str                            = "Validation",
+    name: str = "Validation",
 ) -> dict[str, dict[str, float]]:
     """
     对验证集的正样本按话题关键词分组，报告每个话题的通过率和均分。
@@ -348,7 +322,7 @@ def evaluate_per_topic(
     lines.append(header)
 
     covered_mask: np.ndarray = np.zeros(len(df), dtype=bool)
-    for topic, kw_list in topic_keywords.items():
+    for topic, kw_list in TOPIC_KEYWORDS.items():
         pattern = "|".join(kw_list)
         topic_mask = titles.str.contains(pattern, case=False, regex=True, na=False).to_numpy()
         covered_mask |= topic_mask
@@ -448,16 +422,6 @@ class KNNInterestModel:
         max_len: int              = 512,
         embedding_dim: int | None = None,
     ):
-        _validate_hyperparameters(
-            encoder_name    = encoder_name,
-            k               = k,
-            neg_k           = neg_k,
-            neg_weight      = neg_weight,
-            neg_sample_size = neg_sample_size,
-            batch_size      = batch_size,
-            max_len         = max_len,
-            beta            = threshold_beta,
-        )
         self.encoder_name    = encoder_name
         self.k               = k
         self.neg_k           = neg_k
@@ -468,8 +432,6 @@ class KNNInterestModel:
         self.random_state    = random_state
         self.max_len         = max_len
 
-        if embedding_dim is not None and (type(embedding_dim) is not int or embedding_dim <= 0):
-            raise ValueError("embedding_dim must be a positive integer or None")
         self.encoder: Any | None = None
         self.embed_dim           = embedding_dim
 
@@ -495,8 +457,6 @@ class KNNInterestModel:
         _log(f"Loading encoder: {self.encoder_name}")
         encoder    = _training.load_sentence_encoder(self.encoder_name, self.max_len)
         actual_dim = int(encoder.get_sentence_embedding_dimension())
-        if actual_dim <= 0:
-            raise ValueError("encoder returned an invalid embedding dimension")
         if self.embed_dim is not None and self.embed_dim != actual_dim:
             raise ValueError(
                 f"encoder dimension changed: expected {self.embed_dim}, received {actual_dim}"

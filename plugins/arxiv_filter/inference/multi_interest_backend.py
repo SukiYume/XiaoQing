@@ -16,13 +16,7 @@ import pandas as pd
 from sklearn.linear_model import LogisticRegression
 
 from ..numerics import build_interest_features, interest_feature_names
-from .shared import (
-    InferenceParams,
-    encode_normalized,
-    load_sentence_encoder,
-    paper_texts_for_mode,
-    run_cached_embedding_model,
-)
+from .shared import encode_normalized, load_sentence_encoder, paper_texts_for_mode
 
 # =============================================================================
 # Artifacts
@@ -80,16 +74,3 @@ class MultiInterestInferenceModel:
         )
         # sklearn 的运行时返回是 ndarray，但其泛型在当前 stubs 中退化为 Any。
         return cast(np.ndarray, artifacts.classifier.predict_proba(features)[:, 1])
-
-
-# =============================================================================
-# 统一入口
-# =============================================================================
-
-
-def run_multi_interest_inference(
-    params: InferenceParams, data: pd.DataFrame
-) -> tuple[list[float], list[int]]:
-    """被 runner.py 调用，返回 (probs, preds)。"""
-
-    return run_cached_embedding_model(params, data, MultiInterestInferenceModel)

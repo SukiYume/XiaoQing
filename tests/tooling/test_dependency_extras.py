@@ -122,7 +122,6 @@ def test_optional_plugins_return_actionable_install_hints(monkeypatch):
     monkeypatch.setattr(jupyter_manager, "KernelManager", None)
     monkeypatch.setattr(jupyter, "_DEPENDENCY_PROBED", False)
     monkeypatch.setitem(sys.modules, "plugins.arxiv_filter.inference.runner", None)
-    monkeypatch.setattr(arxiv, "_inference_func", None)
 
     jupyter_result = asyncio.run(
         jupyter.handle(PluginRequest(command="jupyter", args="print(1)"), SimpleNamespace())

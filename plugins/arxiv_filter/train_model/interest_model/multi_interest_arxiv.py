@@ -48,17 +48,6 @@ _PLUGIN_DIR = _TRAIN_DIR.parent
 # =============================================================================
 
 
-def _validate_hyperparameters(
-    *, encoder_name: object, n_interests: object, batch_size: object, beta: object
-) -> None:
-    """配置对象和模型构造函数共用的超参数校验。"""
-
-    _training.require_encoder_name(encoder_name)
-    _training.require_int("n_interests", n_interests)
-    _training.require_int("batch_size", batch_size)
-    _training.require_finite("beta", beta, positive=True)
-
-
 @dataclass(frozen=True, slots=True)
 class TrainingConfig:
     input_path: Path = _TRAIN_DIR / "arxiv_papers_with_abstract.csv"
@@ -86,12 +75,10 @@ class TrainingConfig:
     max_len      : int   = 512
 
     def __post_init__(self) -> None:
-        _validate_hyperparameters(
-            encoder_name = self.encoder_name,
-            n_interests  = self.n_interests,
-            batch_size   = self.batch_size,
-            beta         = self.beta,
-        )
+        _training.require_encoder_name(self.encoder_name)
+        _training.require_int("n_interests", self.n_interests)
+        _training.require_int("batch_size", self.batch_size)
+        _training.require_finite("beta", self.beta, positive=True)
         _training.require_int("max_len", self.max_len)
         if not 0 < self.val_size < 1:
             raise ValueError("val_size must be between 0 and 1")
@@ -135,7 +122,7 @@ def resolve_columns(df: pd.DataFrame) -> dict[str, str | None]:
 # =============================================================================
 
 
-def top_keywords_for_texts(texts: list[str], topn: int = 6) -> str:
+def top_keywords_for_texts(texts: list[str]) -> str:
     texts = [t for t in texts if str(t).strip()]
     if not texts:
         return "misc"
@@ -149,16 +136,11 @@ def top_keywords_for_texts(texts: list[str], topn: int = 6) -> str:
         X = vec.fit_transform(texts)
         scores = np.asarray(X.mean(axis=0)).ravel()
         feats    = np.asarray(vec.get_feature_names_out())
-        best     = np.argsort(scores)[::-1][:topn]
+        best     = np.argsort(scores)[::-1][:6]
         keywords = [feats[index] for index in best if scores[index] > 0]
         return ", ".join(keywords) if keywords else "misc"
     except ValueError:
         return "misc"
-
-
-# =============================================================================
-# 数据切分
-# =============================================================================
 
 
 # =============================================================================
@@ -176,12 +158,6 @@ class MultiInterestArxivModel:
         random_state: int     = 42,
         max_len: int | None   = None,
     ):
-        _validate_hyperparameters(
-            encoder_name = encoder_name,
-            n_interests  = n_interests,
-            batch_size   = batch_size,
-            beta         = threshold_beta,
-        )
         self.encoder_name   = encoder_name
         self.n_interests    = n_interests
         self.batch_size     = batch_size
@@ -189,10 +165,8 @@ class MultiInterestArxivModel:
         self.random_state   = random_state
 
         _log(f"Loading encoder: {encoder_name}")
-        self.encoder       = _training.load_sentence_encoder(encoder_name, max_len)
+        self.encoder = _training.load_sentence_encoder(encoder_name, max_len)
         self.embedding_dim = int(self.encoder.get_sentence_embedding_dimension())
-        if self.embedding_dim <= 0:
-            raise ValueError("encoder returned an invalid embedding dimension")
         self.artifacts: ModelArtifacts | None = None
         if torch.cuda.is_available():
             _log("Enabled fp16 encoding (CUDA detected)")

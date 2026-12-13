@@ -13,6 +13,7 @@ import aiohttp
 
 from core.shared.atomic_store import protect_directory
 
+from .auth import SERVICES
 from .client import (
     BridgeError,
     directive_spec,
@@ -41,7 +42,7 @@ async def setup(directory: Path, region: str, audible: bool) -> None:
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
         account = MiAccount(session, username, password, token_store=None, otp_callback=otp)
-        for sid in ("xiaomiio", "micoapi"):
+        for sid in SERVICES:
             if not await account.login(sid):
                 raise BridgeError("小米登录失败，请核对账号、密码及验证码后重试。")
         io, mina = services(session, account.token, region)
@@ -61,7 +62,7 @@ async def setup(directory: Path, region: str, audible: bool) -> None:
         profile   = speaker_profile(speaker, device, directive, region, not audible)
         protect_directory(directory)
         # 全部检查通过后写入一个账号的令牌和绑定，密码仅存在本进程内存。
-        account.token["_refreshed_at"] = {sid: time.time() for sid in ("xiaomiio", "micoapi")}
+        account.token["_refreshed_at"] = {sid: time.time() for sid in SERVICES}
         save_binding(directory, account.token, profile)
         print(f"已绑定 {device['name']}；执行动作 {directive['siid']}-{directive['aiid']}。")
         print(f"配置目录：{directory}")

@@ -16,7 +16,7 @@ from core.shared.lifecycle import BackgroundTasks
 from core.shared.log import LogEvent
 from core.shared.text import bounded_external_text
 
-from .auth import QRFlow, TokenManager
+from .auth import SERVICES, QRFlow, TokenManager
 from .client import (
     BridgeError,
     account_key,
@@ -253,7 +253,7 @@ async def command(context: Any, text: str) -> CommandOutcome | None:
         return CommandOutcome(
             "completed", result_text="当前扫码登录流程已取消，已保存的音箱绑定继续保留。"
         )
-    for sid in ("xiaomiio", "micoapi"):
+    for sid in SERVICES:
         await instance.manager.refresh(sid, instance.manager.load())
     return CommandOutcome("completed", result_text="米家与小爱服务令牌续期完成。")
 

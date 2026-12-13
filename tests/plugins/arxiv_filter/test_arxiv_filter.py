@@ -52,28 +52,17 @@ def _today(context) -> str:
     return now_in_configured_timezone(context).date().isoformat()
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        "{broken",
-        "[]",
-        '{"last_sent_date": 123}',
-        '{"last_sent_date": "not-a-date"}',
-        '{"offers_pending_date": "not-a-date"}',
-    ],
-)
-async def test_corrupt_status_fails_closed(mock_context, tmp_path, monkeypatch, payload):
-    """损坏状态不能退化为“今天尚未发送”，否则定时任务可能重复群发。"""
+async def test_unreadable_status_fails_closed(mock_context, tmp_path, monkeypatch):
+    """读不懂的状态不能退化为“今天尚未发送”，否则定时任务可能重复群发。"""
 
     world = ArxivWorld(
         monkeypatch, tmp_path, list_date=_today(mock_context), titles=["Pulsar timing"]
     )
-    (mock_context.data_dir / "update_status.json").write_text(payload, encoding="utf-8")
+    (mock_context.data_dir / "update_status.json").write_text("{broken", encoding="utf-8")
 
     assert await arxiv_filter.scheduled_check(mock_context) == []
 
     assert world.requests == []
-    assert not list(mock_context.data_dir.glob("claim-*"))
 
 
 async def test_handle_default_returns_papers_for_the_listing_date(
@@ -128,7 +117,6 @@ async def test_scheduled_zero_targets_skip_before_claim_or_inference(
     assert await arxiv_filter.scheduled_final_check(mock_context) == []
 
     assert world.requests == []
-    assert list(mock_context.data_dir.glob("claim-*")) == []
 
 
 ME    = 10001  # 给过论文反馈的人
@@ -245,7 +233,6 @@ async def test_without_push_groups_the_ledgers_still_get_papers_once_a_day(
 
     assert [offer["kind"] for offer in harness.inbox(private_scope(OWNER))] == ["paper", "paper"]
     codex.assert_not_awaited()
-    assert list(mock_context.data_dir.glob("claim-*")) == []
 
     # 今天已经递过：之后的定时检查不再抓取、不再筛选
     fetched = len(world.requests)

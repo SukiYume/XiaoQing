@@ -92,16 +92,7 @@ def load_date_range(path: Path | None = None) -> tuple[str, str]:
     """加载日期范围"""
     with open(path or DATE_RANGE_FILE, encoding="utf-8") as f:
         payload = json.load(f)
-    if not isinstance(payload, dict):
-        raise ValueError("date_range.json must contain a JSON object")
-    start, end = payload.get("start"), payload.get("end")
-    if not isinstance(start, str) or not isinstance(end, str):
-        raise ValueError("date_range.json must contain string start/end fields")
-    start_date = datetime.strptime(start, "%Y-%m-%d")
-    end_date   = datetime.strptime(end, "%Y-%m-%d")
-    if start_date > end_date:
-        raise ValueError("date range start must not be after end")
-    return start, end
+    return payload["start"], payload["end"]
 
 
 def generate_monthly_ranges(start_str: str, end_str: str) -> list[tuple[str, str, int]]:
@@ -173,16 +164,6 @@ class FetchResult:
     total_results: int | None
 
 
-def _is_valid_records(records: object) -> bool:
-    """论文记录列表：每条都是含 arxiv_id / title / abstract 字符串的对象。"""
-
-    return isinstance(records, list) and all(
-        isinstance(record, dict)
-        and all(isinstance(record.get(field), str) for field in ("arxiv_id", "title", "abstract"))
-        for record in records
-    )
-
-
 def load_cached_month(path: Path, api_start: str, api_end: str) -> list[dict[str, str]] | None:
     """读取与日期范围匹配的完整月度缓存。"""
 
@@ -194,10 +175,7 @@ def load_cached_month(path: Path, api_start: str, api_end: str) -> list[dict[str
         return None
     if payload.get("query_range") != [api_start, api_end]:
         return None
-    papers = payload.get("papers")
-    if not _is_valid_records(papers):
-        raise ValueError(f"invalid monthly cache: {path}")
-    return cast(list[dict[str, str]], papers)
+    return cast(list[dict[str, str]] | None, payload.get("papers"))
 
 
 def save_cache(
@@ -223,23 +201,14 @@ def load_checkpoint(yymm: int, *, api_start: str = "", api_end: str = "") -> Fet
     if not path.exists():
         return FetchResult([], False, 0, None)
     payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"invalid checkpoint: {path}")
-    if payload.get("query_range", ["", ""]) != [api_start, api_end]:
+    if payload.get("query_range") != [api_start, api_end]:
         return FetchResult([], False, 0, None)
-    papers        = payload.get("papers")
-    completed     = payload.get("completed")
-    next_offset   = payload.get("next_offset")
-    total_results = payload.get("total_results")
-    if (
-        not _is_valid_records(papers)
-        or type(completed) is not bool
-        or type(next_offset) is not int
-        or next_offset < 0
-        or (total_results is not None and (type(total_results) is not int or total_results < 0))
-    ):
-        raise ValueError(f"invalid checkpoint: {path}")
-    return FetchResult(cast(list[dict[str, str]], papers), completed, next_offset, total_results)
+    return FetchResult(
+        payload["papers"],
+        payload["completed"],
+        payload["next_offset"],
+        payload.get("total_results"),
+    )
 
 
 def save_checkpoint(
@@ -273,12 +242,6 @@ def fetch_month(
     获取指定月份的所有 astrophysics 论文（标题 + 摘要）。
     自动分页，处理重试和速率限制。
     """
-    if type(start_offset) is not int or start_offset < 0:
-        raise ValueError("start_offset must be a non-negative integer")
-    if initial_total_results is not None and (
-        type(initial_total_results) is not int or initial_total_results < 0
-    ):
-        raise ValueError("initial_total_results must be a non-negative integer or None")
     papers        = list(initial_papers or [])
     offset        = start_offset
     total_results = initial_total_results

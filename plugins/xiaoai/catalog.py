@@ -109,12 +109,8 @@ async def discover(
     devices = await io.device_list("full")
     if not isinstance(devices, list) or len(devices) > 500:
         raise BridgeError("设备列表异常或超过 500 台，请检查账号。")
-    specs = (
-        cache.get("specs", {})
-        if not refresh and time.time() - cache.get("updated_at", 0) < 86400
-        else {}
-    )
-    specs   = dict(specs) if isinstance(specs, dict) else {}
+    fresh   = not refresh and time.time() - cache.get("updated_at", 0) < 86400
+    specs   = dict(cache.get("specs", {})) if fresh else {}
     models  = {str(d["model"]) for d in devices if isinstance(d, dict) and d.get("model")}
     missing = models - specs.keys()
     if missing:
@@ -166,8 +162,6 @@ async def discover(
 def _read_cache(path: Any, account_id: str, region: str) -> dict[str, Any]:
     with keyed_path_lock(path):
         try:
-            if path.stat().st_size > MAX_CACHE_BYTES:
-                return {}
             value = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             return {}

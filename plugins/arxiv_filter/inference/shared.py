@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 _PLUGIN_DIR  = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _INPUT_MODES = frozenset({"title_only", "title_abstract"})
 _MODEL_TYPES = frozenset({"transformers", "multi_interest", "knn"})
+_CHUNK_ROWS  = 1024
 
 
 # =============================================================================
@@ -135,21 +136,19 @@ def resolve_dataframe_column(
     return next((column for column in fallbacks if column in dataframe.columns), None)
 
 
-def topk_mean_similarity(
-    query: np.ndarray, references: np.ndarray, k: int, *, chunk_rows: int = 1024
-) -> np.ndarray:
+def topk_mean_similarity(query: np.ndarray, references: np.ndarray, k: int) -> np.ndarray:
     """每个查询与参考集最相似 k 项的平均相似度。
 
-    按查询分块计算，单块矩阵为 chunk_rows×S；用 ``np.partition`` 取 top-k，不对整行排序。
+    按查询每 ``_CHUNK_ROWS`` 行分块计算；用 ``np.partition`` 取 top-k，不对整行排序。
     结果与整矩阵 ``np.sort(...)[:, -k:].mean(axis=1)`` 一致。
     """
 
     k = min(k, references.shape[0])
     output: np.ndarray = np.empty(len(query), dtype=np.float64)
-    for start in range(0, len(query), chunk_rows):
-        sims = query[start : start + chunk_rows] @ references.T
+    for start in range(0, len(query), _CHUNK_ROWS):
+        sims = query[start : start + _CHUNK_ROWS] @ references.T
         top = np.partition(sims, sims.shape[1] - k, axis=1)[:, -k:]
-        output[start : start + chunk_rows] = top.mean(axis=1)
+        output[start : start + _CHUNK_ROWS] = top.mean(axis=1)
     return output
 
 

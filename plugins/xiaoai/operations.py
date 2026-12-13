@@ -256,7 +256,7 @@ async def _submit(io: Any, item: dict[str, Any], profile: dict[str, Any] | None)
     if op["op"] == "set":
         codes = await io.miot_set_props(device["did"], [(cap["siid"], cap["iid"], op["value"])])
         if isinstance(codes, list) and len(codes) == 1 and type(codes[0]) is int:
-            return int(codes[0])
+            return codes[0]
         return None
     if cap.get("transport") == "speaker_silent":
         assert profile is not None

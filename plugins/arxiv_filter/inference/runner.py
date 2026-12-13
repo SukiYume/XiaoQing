@@ -15,7 +15,7 @@ import pandas as pd
 from core.shared.log import LogEvent
 
 from ..arxiv_today import get_today_arxiv
-from .shared import InferenceParams, resolve_params
+from .shared import InferenceParams, resolve_params, run_cached_embedding_model
 
 log = logging.getLogger(__name__)
 
@@ -40,13 +40,13 @@ def _dispatch_inference(
     )
 
     if params.model_type == "knn":
-        from .knn_backend import run_knn_inference
+        from .knn_backend import KNNInferenceModel
 
-        return run_knn_inference(params, data)
+        return run_cached_embedding_model(params, data, KNNInferenceModel)
     if params.model_type == "multi_interest":
-        from .multi_interest_backend import run_multi_interest_inference
+        from .multi_interest_backend import MultiInterestInferenceModel
 
-        return run_multi_interest_inference(params, data)
+        return run_cached_embedding_model(params, data, MultiInterestInferenceModel)
 
     import torch
 

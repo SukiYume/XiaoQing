@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import SplitResult, urlsplit
 
 import aiohttp
@@ -266,39 +266,30 @@ class TokenAccount:
                     "米家云端暂时限流，请稍后再试；持续失败时请查看诊断日志。"
                 ) from None
             raise
-        if isinstance(result, dict):
-            message = str(result.get("message", "")).lower()
-            if (
-                result.get("code") in {401, -3, 2, 3}
-                or "auth err" in message
-                or message in {"invalid signature", "servicetoken_expired", "未登录"}
-            ):
-                log.warning(
-                    LogEvent(
-                        "cloud.request.rejected",
-                        service_name  = sid,
-                        http_status   = 200,
-                        upstream_code = result.get("code")
-                        if type(result.get("code")) is int
-                        else None,
-                        reason_code="auth_required",
-                    )
-                )
-                raise AuthRequired()
-        if not isinstance(result, dict) or result.get("code") != 0:
-            log.warning(
-                LogEvent(
-                    "cloud.request.rejected",
-                    service_name  = sid,
-                    http_status   = 200,
-                    upstream_code = result.get("code")
-                    if isinstance(result, dict) and type(result.get("code")) is int
-                    else None,
-                    reason_code="api_error",
-                )
+        code    = result.get("code") if isinstance(result, dict) else None
+        message = str(result.get("message", "")).lower() if isinstance(result, dict) else ""
+        if (
+            code in {401, -3, 2, 3}
+            or "auth err" in message
+            or message in {"invalid signature", "servicetoken_expired", "未登录"}
+        ):
+            reason = "auth_required"
+        elif code != 0:
+            reason = "api_error"
+        else:
+            return cast(dict[str, Any], result)
+        log.warning(
+            LogEvent(
+                "cloud.request.rejected",
+                service_name  = sid,
+                http_status   = 200,
+                upstream_code = code if type(code) is int else None,
+                reason_code   = reason,
             )
-            raise BridgeError("小米云请求失败，请稍后运行 /小爱 检查；可通过 /小爱 登录 重新授权。")
-        return result
+        )
+        if reason == "auth_required":
+            raise AuthRequired()
+        raise BridgeError("小米云请求失败，请稍后运行 /小爱 检查；可通过 /小爱 登录 重新授权。")
 
 
 def services(

@@ -32,7 +32,6 @@ from .client import (
 )
 
 ACCOUNT     = "https://account.xiaomi.com"
-USER_AGENT  = MIHOME_USER_AGENT
 SERVICES    = ("xiaomiio", "micoapi")
 RENEW_AFTER = 6 * 60 * 60
 
@@ -77,7 +76,7 @@ async def auth_request(
         url,
         params  = params,
         cookies = cookies or {},
-        headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+        headers = {"User-Agent": MIHOME_USER_AGENT, "Accept-Encoding": "identity"},
         timeout=aiohttp.ClientTimeout(total=timeout),
         allow_redirects = False,
         auto_decompress = False,
@@ -254,15 +253,19 @@ class TokenManager:
         path = self.directory / "auth-state.json"
         return read_json(path) if path.exists() else {}
 
+    def login_required(self, token: dict[str, Any]) -> bool:
+        """小米已明确要求这份令牌重新登录。"""
+
+        status = self.status()
+        return bool(status.get("needs_login")) and status.get("identity") == token_identity(token)
+
     def mark_required(self, token: dict[str, Any]) -> None:
-        current  = self.status()
-        identity = token_identity(token)
-        if current.get("identity") == identity and current.get("needs_login"):
+        if self.login_required(token):
             return
         write_json(
             self.directory / "auth-state.json",
             {
-                "identity"   : identity,
+                "identity"   : token_identity(token),
                 "event_id"   : secrets.token_hex(16),
                 "needs_login": True,
                 "notified_at": 0,
@@ -277,8 +280,7 @@ class TokenManager:
             # 其他请求已完成该服务的续期时直接复用，避免并发覆盖旋转凭据。
             if current.get(sid) != observed.get(sid):
                 return current
-            status = self.status()
-            if status.get("identity") == token_identity(current) and status.get("needs_login"):
+            if self.login_required(current):
                 raise AuthRequired()
             try:
                 async with session_factory() as session, asyncio.timeout(40):
@@ -290,9 +292,8 @@ class TokenManager:
             return renewed
 
     async def ensure_fresh(self) -> dict[str, Any]:
-        token  = self.load()
-        status = self.status()
-        if status.get("identity") == token_identity(token) and status.get("needs_login"):
+        token = self.load()
+        if self.login_required(token):
             raise AuthRequired()
         for sid in SERVICES:
             if time.time() - token.get("_refreshed_at", {}).get(sid, 0) >= RENEW_AFTER:

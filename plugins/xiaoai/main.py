@@ -227,10 +227,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if ready:
             manager = login.runtime(context).manager
             try:
-                status = manager.status()
-                if status.get("identity") == token_identity(manager.load()) and status.get(
-                    "needs_login"
-                ):
+                if manager.login_required(manager.load()):
                     return segments(str(AuthRequired()))
             except Exception as exc:
                 log.warning(LogEvent("local.status.failed", error=exc))

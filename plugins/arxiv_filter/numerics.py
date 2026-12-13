@@ -48,21 +48,7 @@ def build_interest_features(
     ``interest_feature_names``。
     """
 
-    centers = np.asarray(interest_centers)
-    if centers.ndim != 2 or centers.shape[0] == 0 or centers.shape[1] == 0:
-        raise ValueError("interest_centers must be a non-empty two-dimensional matrix")
-    dimension = centers.shape[1]
-    matrix    = np.asarray(embeddings)
-    if matrix.ndim != 2 or matrix.shape[1] != dimension:
-        raise ValueError(f"embeddings must have shape (n, {dimension})")
-    if not np.issubdtype(matrix.dtype, np.number) or not np.isfinite(matrix).all():
-        raise ValueError("embeddings must contain only finite numeric values")
-    if np.asarray(pos_centroid).shape != (dimension,):
-        raise ValueError("pos_centroid dimension does not match embeddings")
-    if neg_centroid is not None and np.asarray(neg_centroid).shape != (dimension,):
-        raise ValueError("neg_centroid dimension does not match embeddings")
-
-    sims = matrix @ centers.T
+    sims = embeddings @ interest_centers.T
     max_sim = sims.max(axis=1)
     best_interest = sims.argmax(axis=1)
 
@@ -72,11 +58,11 @@ def build_interest_features(
     probs = stable_softmax(sims, axis=1)
     entropy = -np.sum(probs * np.log(probs + 1e-12), axis=1)
 
-    sim_pos = (matrix @ pos_centroid.reshape(-1, 1)).ravel()
+    sim_pos = (embeddings @ pos_centroid.reshape(-1, 1)).ravel()
     sim_neg = (
-        (matrix @ neg_centroid.reshape(-1, 1)).ravel()
+        (embeddings @ neg_centroid.reshape(-1, 1)).ravel()
         if neg_centroid is not None
-        else np.zeros(len(matrix), dtype=np.float32)
+        else np.zeros(len(embeddings), dtype=np.float32)
     )
 
     features = np.column_stack(

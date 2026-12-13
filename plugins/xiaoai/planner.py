@@ -75,7 +75,6 @@ async def _json(
 async def plan(
     context: Any, text: str, catalog: dict[str, Any], preferences: dict[str, Any]
 ) -> dict[str, Any]:
-    catalog = catalog | {"feeding_grams": preferences.get("feeding_grams", {})}
     devices = {
         k: {field: d[field] for field in ("name", "model", "room", "online")}
         for k, d in catalog["devices"].items()
