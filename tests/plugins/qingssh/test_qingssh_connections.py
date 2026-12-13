@@ -62,6 +62,24 @@ async def test_failed_jump_dial_releases_all_acquired_resources(monkeypatch, tmp
     assert not manager.connections
 
 
+async def test_host_missing_from_known_hosts_is_named_in_the_reply(monkeypatch, tmp_path):
+    client = Mock(spec=ssh_manager_module.paramiko.SSHClient)
+
+    def dial(**_kwargs):
+        (policy,) = client.set_missing_host_key_policy.call_args.args
+        policy.missing_host_key(client, "[srv.internal]:2222", Mock())
+
+    client.connect.side_effect = dial
+    monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", Mock(return_value=client))
+    manager = SSHManager(tmp_path, context=MagicMock(secrets={}))
+    manager.servers["srv"] = {"host": "srv.internal", "port": 2222, "username": "root"}
+
+    ok, message = await manager.connect(private_scope(1), None, "srv")
+
+    assert not ok and not manager.connections
+    assert "[srv.internal]:2222" in message and "known_hosts" in message
+
+
 async def test_manager_request_context_is_task_local(tmp_path):
     state = {}
     first = SimpleNamespace(state=state, data_dir=tmp_path, plugin_dir=tmp_path)
@@ -142,10 +160,6 @@ async def test_connect_trusts_the_local_known_hosts_and_survives_an_unreadable_f
     # 本机 known_hosts 交给第三方库校验主机指纹；读不了只记警告，连接照常建立，日志里没有路径。
     assert result[0] is True
     client.load_host_keys.assert_called_once_with(str(known_hosts))
-    assert isinstance(
-        client.set_missing_host_key_policy.call_args.args[0],
-        ssh_manager_module.paramiko.RejectPolicy,
-    )
     assert bool(logged_events(caplog, "known_hosts.load_failed")) is unreadable
     assert canary not in caplog.text and str(known_hosts) not in caplog.text
     manager.close_all()

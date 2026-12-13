@@ -115,6 +115,17 @@ class SSHConfigurationError(ValueError):
     """服务器配置里的凭据不可用。"""
 
 
+class UnknownHostKeyError(Exception):
+    """主机指纹不在本机 known_hosts 里，参数是主机名。"""
+
+
+class _KnownHostsOnly:
+    """只连接 known_hosts 里核对过的主机。"""
+
+    def missing_host_key(self, client: Any, hostname: str, key: Any) -> None:
+        raise UnknownHostKeyError(hostname)
+
+
 class _ActiveCommand(TypedDict):
     """活跃命令通道及其远端进程组首进程。"""
 
@@ -734,7 +745,7 @@ class SSHManager:
 
         client = paramiko.SSHClient()
         cleanup.callback(_close_resource, client)
-        client.set_missing_host_key_policy(paramiko.RejectPolicy())
+        client.set_missing_host_key_policy(_KnownHostsOnly())
         try:
             client.load_system_host_keys()
         except Exception as exc:
@@ -784,6 +795,13 @@ class SSHManager:
         except paramiko.AuthenticationException as exc:
             log.warning(LogEvent("connect", status="failed", payload=audit_value, error=exc))
             return False, self._authentication_failure_message(server)
+        except UnknownHostKeyError as exc:
+            log.warning(LogEvent("connect", status="failed", payload=audit_value, error=exc))
+            return (
+                False,
+                f"❌ {exc} 的主机指纹不在本机 known_hosts 里\n\n"
+                "请从可信渠道核对指纹，写入 Bot 账户的 ~/.ssh/known_hosts 后再连接",
+            )
         except paramiko.BadHostKeyException as exc:
             log.warning(LogEvent("connect", status="failed", payload=audit_value, error=exc))
             return (
