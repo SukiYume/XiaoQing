@@ -641,8 +641,6 @@ Before drafting a private message or replying privately, chat also checks the pe
 
 Items due within two hours come first. The ledger ranks other items by importance and any responses already recorded for their type and tags in the past 30 days. Chat reports confirmed delivery for new proactive messages.
 
-If a ledger's main file is missing or damaged, the plugin restores everything else from the backup but turns the ledger off. Send `/companion on` again if you want to use it.
-
 **Commands**
 
 ```text
@@ -1299,7 +1297,7 @@ See the latest earthquake report from the China Earthquake Networks Center on We
 
 Every 5 minutes, the plugin resumes the pending batch or, if there is none, fetches new Weibo cards. Core sends to the target groups. The plugin retries groups with a definite failure on a later run and marks confirmed or unknown deliveries complete. A group with an unknown outcome may miss the alert.
 
-`data/earthquake/` stores the last Weibo position it read, a checkpoint for recovery, unsent reports, and cached images. If a state file has an invalid structure, the plugin renames it to `*.corrupt-*` and keeps it, then recovers from a valid checkpoint.
+`data/earthquake/` stores the last Weibo position it read, unsent reports, and cached images. If a state file cannot be read, that check fails and the file stays in place for an administrator to inspect.
 
 Images come only from Sina's HTTPS image domains. There are size limits for Weibo responses, text, and images.
 
@@ -1445,7 +1443,7 @@ If an RGB, HEX, or CMYK color isn't listed, the plugin converts it to D65 CIE L\
 - The catalog and name or pinyin searches show 20 colors per page. The list of star types shows 30. Replies include commands you can copy to change pages.
 - The subcommands also have these short options: `-n/-r/-x/-c/-a/-s/-t/-w/-d`.
 - You can look up colors in groups or private chats. Only Bot administrators can add or delete custom colors.
-- Color names can contain spaces. Groups store colors by group ID, while private chats store them by user. Each group or user can have up to 200 custom colors or 256 KiB.
+- Color names can contain spaces. Groups store colors by group ID, while private chats store them by user. Each group or user can have up to 200 custom colors.
 
 Traditional colors are in `color.json`, and star colors are in `stellar_colors.txt`. Color cards are cached in `data/color/images/`, with up to 256 entries or 32 MiB kept for 30 days. See the [Color README (Chinese)](../../plugins/color/README.md) for color conversion and data sources.
 
@@ -1750,7 +1748,7 @@ Back up each kind of data as follows:
 | Type | Examples | What to back up |
 |---|---|---|
 | SQLite | Pendo, QingPet | Identity merges use `DELETE` rollback journal mode. Use the SQLite backup API and verify integrity. |
-| Atomic JSON, written in full before it replaces the old file | Chat, Smalltalk, CHIME, Earthquake | Keep the main files, backups, and quarantined copies. Ordinary JSON files often have `.bak` copies, while Earthquake uses a checkpoint. Damaged files might have `*.corrupt-*` in their name. |
+| Atomic JSON, written in full before it replaces the old file | Chat, Smalltalk, CHIME, Earthquake | Each kind of data has a single file. Back it up directly. |
 | Media cache | APOD, Twitter, URL Parser, Color, Voice | Use the size limit and lifetime (TTL) to decide whether you need a backup. After restoring it, make sure each file still matches its content. Missing files must also be available to download or create again. |
 | Sessions and artifacts | Codex, QingSSH | Back up indexes, conversations, archives, and task output together |
 | Model assets | arXiv Filter | Back up the configuration, weights, tokenizer, and SHA-256 values |

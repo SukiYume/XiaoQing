@@ -15,10 +15,9 @@
 
 | 位置 | 私有 API | 用途 | 不能使用或出错时怎么处理 |
 |---|---|---|---|
-| `plugins/jupyter/jupyter_manager.py` | Jupyter 的 `_kill_kernel`，以及不同版本可能不同的清理方法 | 在不同 Jupyter 版本中终止内核 | `_invoke_cleanup` 读取方法签名，只传它接受的命名参数。一种方法失败后继续尝试下一种，并把结果写进清理报告 |
-| `plugins/codex/runner.py` | `process._transport.get_pipe_transport` | 终止子进程后没能读完输出时，关闭剩余管道 | 先检查接口能否调用。关闭一条管道出错时，继续关闭其他管道。进程树由单独的步骤终止并等待结束 |
+| `core/shared/bounded_http.py` | urllib3 响应底层的套接字（`_fp.fp.raw._sock`） | 用 `requests` 流式读取时，按总时限剩下的时间收紧每次读取的超时 | 取不到套接字时，只按配置的读取超时等待，总时限仍在每块数据之间检查 |
 
-升级相关依赖后，运行 Jupyter 内核关闭和 Codex 进程树清理的专项测试。
+升级 `requests` 或 `urllib3` 后，运行 `tests/transport/test_bounded_http.py`。
 
 ---
 
@@ -455,10 +454,9 @@ python -m mypy plugins/<plugin>
 
 ```bash
 python scripts/run_command_matrix.py
-python scripts/run_core_pressure.py
 ```
 
-第一条在临时目录中检查三个只读命令的回复内容和目标。第二条检查固定的本地过载场景，以及压力消退后能否再次处理消息。
+它在临时目录中检查三个只读命令的回复内容和目标。
 
 ## 生产运行
 

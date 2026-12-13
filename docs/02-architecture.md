@@ -46,8 +46,8 @@ flowchart TD
 `XiaoQingApp` 向 `ChannelManager` 注入事件处理、动作发送、队列和停机参数。适配器只拿到 `ChannelRuntime`，身份规则由 `core/runtime/identity.py` 管理。宿主和适配器在同一进程内运行。
 
 1. 内置协议放在 `core/channels/<type>/`。每个目录的 `adapter.py` 导出 `Adapter`，声明 `platform`、`config_model` 和 `capabilities`。可以参考 `generic/adapter.py`。
-2. 按 `base.py` 中的 `ChannelAdapter` 实现接口。构造参数统一为 `(channel_id, config, secrets, runtime)`。`ChannelRuntime` 提供共享 HTTP 会话与回调。校验后的事件交给 `runtime.receive`。自带入站队列的适配器复用同一套准入配额，每个已接纳事件只分发一次。
-3. 在 `core/channels/__init__.py` 的 `BUILTINS` 登记类型，在 `pyproject.toml` 登记包名。`ChannelManager` 按配置顺序启动各实例。关闭时先排空已接纳事件，再逆序关闭实例，启动中途失败时执行同一套回收流程。
+2. 按 `base.py` 中的 `ChannelAdapter` 实现接口。构造参数统一为 `(channel_id, config, secrets, runtime)`。`ChannelRuntime` 提供共享 HTTP 会话与回调。校验后的事件交给 `runtime.receive`，由它排队、去重和记录处理失败，并返回可以等待的任务。`inline=True` 把回复动作交还适配器执行，`require_ack=True` 要求每条回复都确认送达，`waiting_limit` 限制这个会话排队的条数。
+3. 在 `core/channels/__init__.py` 的 `BUILTINS` 登记类型，在 `pyproject.toml` 登记包名。`ChannelManager` 按配置顺序启动各实例。关闭时先排空已接纳事件，再逆序关闭实例。
 4. 外部集成可从 `core.channels.registry` 导入 `ChannelRegistration`，通过 `XiaoQingApp(root, channel_types={"custom": ChannelRegistration(ConfigModel, Adapter)})` 注册。工厂采用相同的构造参数。扩展类型名须与内置类型区分。
 
 处理消息时会用到两个概念。
@@ -69,7 +69,7 @@ Core 在一个进程里用异步方式处理所有工作，插件也在这个进
 | 模块 | 职责 |
 |---|---|
 | `app/config.py` | `ConfigManager` 读取配置和凭据，按通道注册的模型校验并发布快照，持久化插件密钥更新 |
-| `app/lifecycle.py` | 按配置版本发布凭据和运行参数，依次启动组件，在失败和关闭时按依赖顺序回收资源 |
+| `app/lifecycle.py` | 按配置版本发布凭据和运行参数，依次启动组件；停机时先停入口，再停调度、插件和 HTTP 会话，某一步失败时记录下来并继续收尾其余部分 |
 | `app/plugin_context.py` | 签发插件上下文和受限的服务能力，协调个人或群范围的数据清除与重试 |
 | `app/delivery.py` | 按通道分发标准动作，汇总分片回执并通知观察者 |
 | `runtime/identity.py` | `IdentityRegistry` 保存认领关系。`AppIdentityService` 签发主体，按主身份核对管理员权限。 |
@@ -459,7 +459,7 @@ flowchart LR
 Core 会同时调用已加载插件声明的 `forget`，每个调用最多等 10 秒。
 
 > [!WARNING]
-> 重置会删除当前范围的记忆和相关数据，也会清理备份。私聊中，每个人只能重置自己的数据。群里需要群主、群管理员或 Bot 管理员发送 `/xc 重置 确认`。权限与执行 `/xc 重置` 时相同。
+> 重置会删除当前范围的记忆和相关数据。私聊中，每个人只能重置自己的数据。群里需要群主、群管理员或 Bot 管理员发送 `/xc 重置 确认`。权限与执行 `/xc 重置` 时相同。
 
 范围写法与记忆、账本一致：私聊是 `u-2-qq-gezdg`，群是 `g-2-qq-gq2tm`。
 
@@ -467,11 +467,11 @@ Core 会同时调用已加载插件声明的 `forget`，每个调用最多等 10
 
 | 插件 | 会清理什么 |
 |---|---|
-| `xiaoqing_chat` | 会话状态和节律，以及停用功能的旧文件中属于这个会话的内容 |
+| `xiaoqing_chat` | 会话状态和节律 |
 | `xiaoqing_memory` | 这个范围的记忆 |
 | `xiaoqing_companion` | 这本账 |
 | `arxiv_filter` | 论文反馈 |
-| `chime`、`earthquake` | 待发公告中属于本会话的目标、投递占用和完成记录，同时清理备份 |
+| `chime`、`earthquake` | 待发公告中属于本会话的目标、投递占用和完成记录 |
 | `ads_paper` | 作者身份和研究兴趣 |
 | `xiaoqing_agent` | 这个会话的任务记录、执行记录、办事会话和工作目录；私聊还包括这个人的待批准项和免问清单 |
 | `codex` | agent 在这个会话用的 Codex 会话 |

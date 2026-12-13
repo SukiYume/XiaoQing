@@ -46,7 +46,7 @@ At this point, Core has not yet switched to the log outputs you configured. The 
 | Event | Meaning |
 |---|---|
 | `config.source.missing source=config` | The file does not exist |
-| `config.source.invalid source=config status=… error=…` | When `status` is `invalid`, the content is invalid: it is not valid JSON, is larger than 8 MiB, or fails validation. When `status` is `unavailable`, the file cannot be read or keeps changing while it is being read. A JSON syntax error includes its line, `error.lineno`, and column, `error.colno`. A validation failure includes the number of invalid fields, `field_errors` |
+| `config.source.invalid source=config status=… error=…` | When `status` is `invalid`, the content is invalid: it is not valid JSON or fails validation. When `status` is `unavailable`, the file cannot be read. A JSON syntax error includes its line, `error.lineno`, and column, `error.colno`. A validation failure includes the number of invalid fields, `field_errors` |
 | `config.field.invalid source=config field=<field path> error_type=<error type>` | One line for each field that fails validation, up to 20. `error_type` is the error type from pydantic, the validation library, such as `string_type` or `greater_than_equal` |
 | `process.failed error=… error.at=…` | The last event logged by the process entry point, at CRITICAL, with a traceback that shows the calls that led to the error |
 
@@ -123,7 +123,7 @@ Use these rules to set up authentication and replies:
 All inbound channels share `inbound_workers` and `inbound_queue_size`. OneBot also applies the following limits.
 
 - **Inbound** accepts at most `inbound_workers + inbound_queue_size` events, including events being processed and those waiting. That is 208 with the example values. Events from the same private user run one by one in the order they were accepted. So do events from the same user in the same group. Other sessions share workers and run in parallel. Once Inbound is full, it does not process new events. HTTP returns 503, and WebSocket sends a message. Both contain `{"error": "Inbound event queue overloaded"}`.
-- **Active WebSocket** limits waiting events per channel, group and sender within the shared capacity. At `ws_queue_size` it drops the oldest waiting event for that conversation and logs `ws.queue.full`. Running work continues. `inbound_ws_max_workers` controls concurrent broadcasts to inbound sockets.
+- **Active WebSocket** limits waiting events per channel, group and sender within the shared capacity. At `ws_queue_size` it drops the oldest waiting event for that conversation and logs `inbound.queue.full`. Running work continues. `inbound_ws_max_workers` controls concurrent broadcasts to inbound sockets.
 
 ### Inbound network boundary
 

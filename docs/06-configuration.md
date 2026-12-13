@@ -48,7 +48,7 @@ Core 启动时读取两份配置和插件清单。手工修改文件后重启进
 | 事件 | 含义 |
 |---|---|
 | `config.source.missing source=config` | 文件不存在 |
-| `config.source.invalid source=config status=… error=…` | `status` 为 `invalid` 时，内容无效：不是合法 JSON、超过 8 MiB 或校验失败。`status` 为 `unavailable` 时，文件读不了，或者读取期间一直在变。JSON 语法错误带出错的行号 `error.lineno` 和列号 `error.colno`，校验失败带出错字段数 `field_errors` |
+| `config.source.invalid source=config status=… error=…` | `status` 为 `invalid` 时，内容无效：不是合法 JSON，或者校验失败。`status` 为 `unavailable` 时，文件读不了。JSON 语法错误带出错的行号 `error.lineno` 和列号 `error.colno`，校验失败带出错字段数 `field_errors` |
 | `config.field.invalid source=config field=<字段路径> error_type=<错误类型>` | 校验失败时，每个出错字段一条，最多 20 条。`error_type` 是 pydantic（校验库）的错误类型，例如 `string_type`、`greater_than_equal` |
 | `process.failed error=… error.at=…` | 进程入口记的最后一条，CRITICAL 级，附回溯（出错时的调用位置） |
 
@@ -127,7 +127,7 @@ Core 启动时读取两份配置和插件清单。手工修改文件后重启进
 所有入站通道共用 `inbound_workers` 和 `inbound_queue_size`。OneBot 的两种连接方式在此基础上处理过载。
 
 - **Inbound** 最多接纳 `inbound_workers + inbound_queue_size` 个事件，包括正在处理的和排队的。使用示例值时一共是 208 个。同一私聊用户的事件按接纳顺序逐个处理，同一群里同一用户的事件也一样，其他会话共用 worker 并行处理。满了以后，新事件不会处理。HTTP 返回 503，WebSocket 发回一条消息，内容都是 `{"error": "Inbound event queue overloaded"}`。
-- **主动 WebSocket** 在共享上限内按通道、群和用户限制等待数。达到 `ws_queue_size` 时，移除该会话最早的等待事件，记录 `ws.queue.full`。已开始执行的事件继续运行。`inbound_ws_max_workers` 控制反向连接的并行广播写入数。
+- **主动 WebSocket** 在共享上限内按通道、群和用户限制等待数。达到 `ws_queue_size` 时，移除该会话最早的等待事件，记录 `inbound.queue.full`。已开始执行的事件继续运行。`inbound_ws_max_workers` 控制反向连接的并行广播写入数。
 
 ### Inbound 网络边界
 

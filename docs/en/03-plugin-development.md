@@ -872,11 +872,10 @@ Your plugin can also stop the bot from joining casual conversation in a group fo
 ```python
 context.mute_group(group_id, duration_minutes=30)
 context.unmute_group(group_id)
-context.is_group_muted(group_id)
 context.get_mute_remaining(group_id)
 ```
 
-These four calls mute a group, unmute it, check whether it is muted, and get the remaining time. `get_mute_remaining()` returns the remaining minutes. See [Entry selection order](#entry-selection-order) for what still works in a muted group.
+These three calls mute a group, unmute it, and get the remaining time. `get_mute_remaining()` returns the remaining minutes, or 0 if the group is not muted. See [Entry selection order](#entry-selection-order) for what still works in a muted group.
 
 ### Application services and caller identity
 
@@ -967,14 +966,11 @@ async def update(working):
 await context.update_session(update)
 ```
 
-End a session, or just check whether one exists, like this:
+End a session like this:
 
 ```python
 await context.end_session()
-active = await context.has_session()
 ```
-
-`has_session()` does not reset the idle timer.
 
 Keep these rules in mind:
 
@@ -1030,7 +1026,6 @@ def unknown() -> None:
 
 
 receipt = DeliveryReceipt(
-    expected_actions = 1,
     commit           = commit,
     rollback         = release_reservation,
     unknown          = unknown,
@@ -1046,7 +1041,7 @@ Core calls one of these functions based on the result. It makes at most one call
 | At least one message definitely fails. Earlier messages may already have been delivered | `rollback` |
 | Core cannot tell whether the message was sent | `unknown` |
 
-Set `expected_actions` to the number of messages your plugin gives Core. If Core splits a long message, it adds the extra messages to this number automatically.
+One receipt covers one message. If Core splits a long message, it succeeds only when every part is sent.
 
 If you cannot tell whether a message was sent, choose what to do based on what your plugin needs. For something like an announcement, you can consider it finished and send it at most once (at-most-once) to avoid duplicates. If the message must arrive, keep an "unknown" status that people can check. Explain your choice in both the help and the README.
 
@@ -1563,7 +1558,7 @@ Write `work` as `async def work(capabilities) -> ...`. Each time you call `run()
 2. Uses that principal to find what Pendo can access, including `capabilities.services`, `capabilities.companion`, and `capabilities.memory`. Pendo's `uses_services` controls which ones are available.
 3. Passes those capabilities to `work` and returns its result.
 
-Use the channel and user ID from the authenticated session. For a persisted account key, use `run(owner_id=owner, work=work)`. Supply exactly one identity. The web server calls `run` from its own loop and Core executes `work` on the bot loop.
+Use the channel and user ID from the authenticated session. Pass a persisted account key, such as `qq:10001`, as the first argument directly. The web server calls `run` from its own loop and Core executes `work` on the bot loop.
 
 > [!WARNING]
 > Get `user_id` only from a browser session that Pendo has verified, never from request parameters. To verify it, Pendo sends a one-time login code to the person's private chat. Only `pendo` can use this capability.

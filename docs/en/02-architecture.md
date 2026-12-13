@@ -44,8 +44,8 @@ The backend reads `segments`. When an event supplies only `raw_text`, Core creat
 `XiaoQingApp` supplies event handling, action delivery, queue limits and shutdown settings to `ChannelManager`. Adapters receive `ChannelRuntime`. Account policy lives in `core/runtime/identity.py`. The host and adapters run in one process.
 
 1. Put a built-in protocol under `core/channels/<type>/`. Its `adapter.py` exports `Adapter` and sets `platform`, `config_model` and `capabilities`. Use `generic/adapter.py` as a small example.
-2. Implement the `ChannelAdapter` interface from `base.py`. The constructor receives `(channel_id, config, secrets, runtime)`. `ChannelRuntime` supplies the shared HTTP client and callbacks. Submit validated events through `runtime.receive`. An adapter with its own input queue must share admission and dispatch each accepted event once.
-3. Add the type to `BUILTINS` in `core/channels/__init__.py` and the package to `pyproject.toml`. `ChannelManager` starts instances in configuration order. Shutdown drains admitted events and stops instances in reverse order, including partial startup failures.
+2. Implement the `ChannelAdapter` interface from `base.py`. The constructor receives `(channel_id, config, secrets, runtime)`. `ChannelRuntime` supplies the shared HTTP client and callbacks. Submit validated events through `runtime.receive`. It queues and deduplicates them, logs processing failures, and returns a task the adapter can await. `inline=True` hands the reply actions back to the adapter, `require_ack=True` requires a confirmed delivery for every reply, and `waiting_limit` bounds how many events of that conversation may wait.
+3. Add the type to `BUILTINS` in `core/channels/__init__.py` and the package to `pyproject.toml`. `ChannelManager` starts instances in configuration order. Shutdown drains admitted events and stops instances in reverse order.
 4. External integrations can register `XiaoQingApp(root, channel_types={"custom": ChannelRegistration(ConfigModel, Adapter)})`. Import `ChannelRegistration` from `core.channels.registry`. The factory uses the same signature. Custom types must have distinct names.
 
 Two concepts govern plugin execution.
@@ -65,7 +65,7 @@ Core runs asynchronously in one process. Plugins run in that same process.
 | Module | What it does |
 |---|---|
 | `app/config.py` | `ConfigManager` reads settings and credentials, validates registered channel schemas, publishes snapshots and persists plugin secret updates |
-| `app/lifecycle.py` | Applies credentials and settings by configuration revision, starts components in order, and releases resources in dependency order on failure or shutdown |
+| `app/lifecycle.py` | Applies credentials and settings by configuration revision, and starts components in order. Shutdown stops ingress first, then the scheduler, plugins and the HTTP session. If one step fails, it records the failure and finishes the rest |
 | `app/plugin_context.py` | Builds plugin contexts, grants scoped capabilities, and coordinates cleanup and retries for a person or group |
 | `app/delivery.py` | Routes canonical actions by channel, aggregates part receipts and notifies observers |
 | `runtime/identity.py` | `IdentityRegistry` stores links. `AppIdentityService` issues principals and checks administrator access against the linked owner. |
@@ -430,7 +430,7 @@ flowchart LR
 Core calls the declared `forget` function in all loaded plugins at the same time. Each call can take up to 10 seconds.
 
 > [!WARNING]
-> A reset deletes the current scope's memories and related data, including its backups. In a private chat, each person can reset only their own data. In a group, the owner, a group administrator, or a Bot administrator must send `/xc reset confirm`. Permissions are the same as for `/xc reset`.
+> A reset deletes the current scope's memories and related data. In a private chat, each person can reset only their own data. In a group, the owner, a group administrator, or a Bot administrator must send `/xc reset confirm`. Permissions are the same as for `/xc reset`.
 
 Scopes use the same format as memory and ledgers: `u-2-qq-gezdg` for a private chat and `g-2-qq-gq2tm` for a group.
 
@@ -438,11 +438,11 @@ These plugins declare `forget`, and a reset removes the following data:
 
 | Plugin | What it removes |
 |---|---|
-| `xiaoqing_chat` | Conversation state and rhythm, plus this chat's data in old files from retired features |
+| `xiaoqing_chat` | Conversation state and rhythm |
 | `xiaoqing_memory` | Memories for that scope |
 | `xiaoqing_companion` | That ledger |
 | `arxiv_filter` | Feedback about papers |
-| `chime`, `earthquake` | This chat’s target, active delivery claim, and completion record in pending notifications and their backups |
+| `chime`, `earthquake` | This chat’s target, active delivery claim, and completion record in pending notifications |
 | `ads_paper` | Author identities and research interests |
 | `xiaoqing_agent` | Task and run records, task sessions, and working directories for that chat. In private chats, it also removes the person's pending approvals and approval exemptions |
 | `codex` | The Codex session used by the agent in that chat |

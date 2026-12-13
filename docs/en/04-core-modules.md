@@ -11,14 +11,13 @@ Paths are relative to `core/`. For a Python import, replace slashes with dots an
 | `app/plugin_context.py` | Issues capabilities for the manifest and current principal and coordinates scoped erasure and retries |
 | `app/delivery.py` | Routes actions by channel, deduplicates events and settles part receipts |
 | `app/scheduling.py` | Registers startup schedules, issues principals, delivers results and retries pending settlements |
-| `channels/registry.py` | Starts and drains adapters and dispatches canonical events |
+| `channels/registry.py` | Starts and stops adapters and accepts canonical events: bounds total capacity, keeps conversation order, deduplicates, and replies through the originating channel |
 | `runtime/identity.py` | Links accounts, migrates owner data and checks principals with `IdentityRegistry` and `AppIdentityService` |
 | `channels/__init__.py`, `channels/base.py` | Load registered adapter types on demand and define `ChannelAdapter`, `ChannelRuntime` and capabilities |
-| `channels/admission.py` | Bound the shared queue and preserve conversation order |
 | `channels/onebot/adapter.py`, `channels/onebot/codec.py` | Map between OneBot v11 and the common event and action types |
 | `channels/telegram/adapter.py` | Handle polling, webhooks, media and Bot API delivery |
 | `channels/generic/adapter.py` | Handle authenticated JSON events and correlate HTTP/WS receipts |
-| `channels/onebot/server.py` | Serves HTTP and WebSocket ingress, authenticates peers, orders events and reports overload and health |
+| `channels/onebot/server.py` | Serves HTTP and WebSocket ingress, authenticates peers, reports overload and health, and broadcasts actions |
 | `channels/onebot/transport.py` | Implements OneBot HTTP actions, the outbound WebSocket connection and response matching |
 | `runtime/context.py` | Builds PluginContext, scopes settings and credentials, and binds caller identity to services |
 | `runtime/plugin_manager.py` | Checks paths, dependencies and import origins, loads plugins, registers commands and services, and shuts them down |
@@ -45,8 +44,8 @@ Paths are relative to `core/`. For a Python import, replace slashes with dots an
 | `shared/config.py` | Validates listener URLs and bearer credentials, reads snapshots and splits secret paths |
 | `shared/bounded_http.py` | Bounds response and decompression sizes and validates public targets, DNS results and redirects |
 | `shared/image_validation.py` | Checks image format, pixel count and animation frame count |
-| `shared/atomic_store.py` | Provides atomic updates, backups and locks for persisted files |
-| `shared/lifecycle.py` | Provides asynchronous resource initialization and cleanup utilities |
+| `shared/atomic_store.py` | Writes files atomically, locks by path, reads and writes JSON, and keeps bounded file caches |
+| `shared/lifecycle.py` | Cleanup that must finish even when cancelled, background task tracking and keyed locks |
 | `shared/log.py` | Configures structured logs, request correlation and runtime metrics |
 | `shared/constants.py` | Defines runtime defaults, limits and time-zone helpers |
 | `shared/exceptions.py` | Defines Core exceptions |

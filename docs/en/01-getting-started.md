@@ -286,7 +286,7 @@ By default, logs go to the console and to `logs/xiaoqing.log`. With passive inbo
 2026-11-30 09:00:00 [INFO] [-] core.shared.log: 日志系统初始化完成 level=INFO dir=<runtime directory>/logs keep_days=5
 2026-11-30 09:00:03 [INFO] [-] core.runtime.plugin_manager: plugin.loaded plugin=echo version=0.2.0
 2026-11-30 09:00:07 [INFO] [-] plugins.pendo.web.server: web.started host="<9ch #919e9389>" port=12001
-2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000 http=true ws=true
+2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000
 ```
 
 Check the logs in this order:
@@ -393,13 +393,12 @@ python -m pytest -n 2
 python .githooks/check_private.py --all
 ```
 
-### Command and ingress smoke checks
+### Command smoke check
 
-The command matrix starts the app with temporary settings and checks actual replies to private and group commands. The ingress probe uses local HTTP to verify a full queue returns 503 and admission resumes after capacity is released.
+Start the app with temporary settings and check actual replies to private and group commands.
 
 ```bash
 python scripts/run_command_matrix.py
-python scripts/run_core_pressure.py
 ```
 
 ## Troubleshooting

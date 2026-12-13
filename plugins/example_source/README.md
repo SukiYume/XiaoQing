@@ -36,7 +36,7 @@ data/example_source/
 └── notes/<私聊范围>.json   # 带给这个人的话：编号、谁托的、内容、时刻
 ```
 
-有人在自己的私聊中使用 `/xc 重置` 时，Core 会调用 `plugin.json` 声明的 `forget(scope, context)`，删除别人带给他的话，以及对应的备份文件。
+有人在自己的私聊中使用 `/xc 重置` 时，Core 会调用 `plugin.json` 声明的 `forget(scope, context)`，删除别人带给他的话。
 
 ---
 

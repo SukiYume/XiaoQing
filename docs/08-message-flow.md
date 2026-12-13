@@ -78,7 +78,7 @@ WebSocket 握手时校验 token，随后逐条解析事件。无效事件和满�
 
 ## 2. 事件标准化
 
-不同 OneBot 实现提供的消息格式可能不完全一样。`OneBotEvent` 检查常用字段，并把它们整理成同一种格式。下面是群里收到 `/help` 时的事件：
+不同 OneBot 实现提供的消息格式可能不完全一样。OneBot 适配器检查常用字段，并把它们整理成同一种格式。下面是群里收到 `/help` 时的事件：
 
 ```json
 {
@@ -424,7 +424,7 @@ HTTP 与 WebSocket 入口使用同一个调度器：
 
 ### 重复消息
 
-Core 按通道、机器人、会话类型、群、发送者和消息 ID 去重。数字与对应的字符串 ID 共用同一个键。完成后的记录最多保存 5 分钟，共 10000 条，满时淘汰最早记录。处理中的重复请求触发暂时拒绝。要求发送确认的入口只重试明确拒收、无敏感内容且无回执副作用的剩余普通消息。业务异常和投递结果未知时，缓存期内的重试仍返回失败，避免重复执行。
+Core 按通道、机器人、会话类型、群、发送者和消息 ID 去重。数字与对应的字符串 ID 共用同一个键。完成后的记录最多保存 5 分钟，共 10000 条，满时淘汰最早记录。处理中的重复请求排在后面，前一次完成后直接忽略。要求发送确认的入口只重试明确拒收、无敏感内容且无回执副作用的剩余普通消息。业务异常和投递结果未知时，缓存期内的重试仍返回失败，避免重复执行。
 
 ### Dispatcher
 
@@ -459,20 +459,20 @@ request ID 从哪里来，取决于消息入口：
 - **主动 WebSocket**：客户端收到事件时创建。
 - **HTTP Inbound**：每个 `POST /event` 请求创建一个。
 - **WebSocket Inbound**：每个收到的事件帧创建一个。
+- **Telegram 与 Generic**：事件被接纳时创建。
 
 排查时，要注意几种特殊情况：
 
-- `ws.handler.failed` / `ws.handler.fatal` 表示主动 WebSocket 事件处理失败。`ws.queue.full` 使用被丢弃的最旧事件的 ID，不使用后来放进队列的新事件的 ID。
+- `inbound.handler.failed` 表示一条已接纳的事件处理失败，所有通道共用这个名称。`inbound.queue.full` 表示同一会话排队太多，最早的一条被移除。
 - 入站事件可能在取消后才返回、被丢弃或遇上停机，结果因此没能发出。这时，回执的回滚记在原事件的 ID 下。
-- 主动 WebSocket 的 drainer 会依次处理某个发送者的多个事件，入站 worker 也会处理不同事件。它们自己没有固定 ID，每个事件仍使用自己的 ID。
 - 代为执行的命令在发起那一轮的 ID 后加 `.command.<操作 ID>`。每次定时任务运行另有一个 ID，不属于任何请求的行是 `-`。
 
 两个入口会分别记录收到的事件或请求：
 
-- 主动 WebSocket 收到的每个事件记一条 DEBUG 级的 `ws.event.received`（`core.channels.onebot.transport`），Action 的响应帧不记。
+- 主动 WebSocket 收到的每个事件记一条 DEBUG 级的 `ws.event.received`（`core.channels.onebot.adapter`），Action 的响应帧不记。
 - 入站 HTTP 监听器每个请求记一条 `inbound.http.access`（`core.channels.onebot.server`）。它包含 `method`（标准方法，其他写 `OTHER`）、`status`、`route`（命中的路由模板，没有命中时省略）和 `elapsed_s`。状态码小于 400 记为 DEBUG，400 及以上记为 WARNING。`POST /event` 使用当前事件的 request ID，其他路由使用 `-`。请求路径、查询串、请求头、User-Agent 和对端地址不记录，aiohttp 自带的访问日志也不写。
 
-需要查看 DEBUG 级接收日志时，在 `logging.levels` 中加入 `{"core.channels.onebot.transport": "DEBUG", "core.channels.onebot.server": "DEBUG"}`，再重启进程。然后按以下顺序检查：
+需要查看 DEBUG 级接收日志时，在 `logging.levels` 中加入 `{"core.channels.onebot.adapter": "DEBUG", "core.channels.onebot.server": "DEBUG"}`，再重启进程。然后按以下顺序检查：
 
 1. Inbound 或主动 WebSocket 是否收到消息
 2. token 与事件模型是否通过检查

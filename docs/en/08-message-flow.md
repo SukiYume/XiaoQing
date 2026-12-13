@@ -72,7 +72,7 @@ The WebSocket handshake checks the token. Subsequent frames are parsed as events
 
 ## 2. Event normalization
 
-Different OneBot implementations can use slightly different message formats. `OneBotEvent` checks common fields and turns events into one consistent format. This is an event for `/help` sent in a group:
+Different OneBot implementations can use slightly different message formats. The OneBot adapter checks common fields and turns events into one consistent format. This is an event for `/help` sent in a group:
 
 ```json
 {
@@ -400,7 +400,7 @@ Active WebSocket uses shared admission and limits waiting events to `ws_queue_si
 
 ### Duplicate messages
 
-Core deduplicates by channel, bot, chat type, group, sender and message ID. Numeric IDs and their string representations match. The cache retains up to 10000 results for five minutes, evicting the oldest first. Concurrent duplicates receive a temporary rejection. For acknowledged delivery, a retry can resend explicitly rejected ordinary messages that carry no sensitive data or receipt callbacks. Processing exceptions and uncertain delivery remain failures during the cache window to avoid repeating side effects.
+Core deduplicates by channel, bot, chat type, group, sender and message ID. Numeric IDs and their string representations match. The cache retains up to 10000 results for five minutes, evicting the oldest first. A duplicate that arrives during processing waits its turn and is ignored once the first one completes. For acknowledged delivery, a retry can resend explicitly rejected ordinary messages that carry no sensitive data or receipt callbacks. Processing exceptions and uncertain delivery remain failures during the cache window to avoid repeating side effects.
 
 ### Dispatcher
 
@@ -431,20 +431,20 @@ Where the request ID is created depends on how the message arrived:
 - **Active WebSocket:** when the client receives an event.
 - **HTTP inbound:** for each `POST /event` request.
 - **WebSocket inbound:** for each event frame.
+- **Telegram and Generic:** when the event is accepted.
 
 Keep these special cases in mind:
 
-- `ws.handler.failed` / `ws.handler.fatal` mean an active WebSocket event couldn't be handled. `ws.queue.full` uses the request ID of the oldest event that was removed, not the event that was just added.
+- `inbound.handler.failed` means an accepted event couldn't be processed. Every channel uses this name. `inbound.queue.full` means too many events were waiting in one conversation, so the oldest was removed.
 - An inbound result might return after its event was cancelled, be discarded, or be interrupted by shutdown. If it couldn't be sent, its receipt rollback is logged under the original event's ID.
-- An active WebSocket drainer handles several events from the same sender, and an inbound worker can handle different events. Neither has its own fixed ID. Each event still keeps its own ID.
 - When a command runs on someone's behalf, `.command.<operation-id>` is added to the request ID from the turn that started it. Each scheduled task run gets a new ID. Log lines that don't belong to a request show `-`.
 
 The two entry points write different logs when something arrives:
 
-- Active WebSocket writes a DEBUG `ws.event.received` (`core.channels.onebot.transport`) entry for every event. Responses to actions aren't included.
+- Active WebSocket writes a DEBUG `ws.event.received` (`core.channels.onebot.adapter`) entry for every event. Responses to actions aren't included.
 - HTTP inbound writes an `inbound.http.access` (`core.channels.onebot.server`) entry for every request. It shows the `method` (a standard method, or `OTHER`), `status`, `route` (the matching route template, omitted if none matched), and `elapsed_s`. It uses DEBUG for status codes below 400 and WARNING for 400 and above. `POST /event` includes the event's request ID, while other routes show `-`. It doesn't log the request path, query string, headers, User-Agent, or peer address, and it doesn't use aiohttp's own access log.
 
-To see the DEBUG entries, add `{"core.channels.onebot.transport": "DEBUG", "core.channels.onebot.server": "DEBUG"}` to `logging.levels`, then restart the process. Check these steps in order:
+To see the DEBUG entries, add `{"core.channels.onebot.adapter": "DEBUG", "core.channels.onebot.server": "DEBUG"}` to `logging.levels`, then restart the process. Check these steps in order:
 
 1. Did the message arrive through inbound or the active WebSocket?
 2. Did it pass the token and event-model checks?

@@ -117,7 +117,7 @@ python main.py
 python -m pytest -q tests/integration/test_message_flow.py
 ```
 
-部署前运行 `python scripts/run_command_matrix.py`，验证私聊和群聊命令。运行 `python scripts/run_core_pressure.py` 可检查本机入站服务在过载后的恢复。
+部署前运行 `python scripts/run_command_matrix.py`，验证私聊和群聊命令。
 
 ## 许可证
 

@@ -11,14 +11,13 @@
 | `app/plugin_context.py` | 按清单和当前主体签发能力，协调范围遗忘与失败重试 |
 | `app/delivery.py` | 按通道路由动作、去重并结算分片回执 |
 | `app/scheduling.py` | 启动时登记任务，签发执行主体，投递并重试待结算结果 |
-| `channels/registry.py` | 启动、排空适配器，并将标准事件交给分发器 |
+| `channels/registry.py` | 启动和停止适配器，接纳标准事件：限制总容量，保持同一会话的顺序，去重，按来源通道回发 |
 | `runtime/identity.py` | 通过 `IdentityRegistry` 和 `AppIdentityService` 处理身份认领、资料迁移和主体校验 |
 | `channels/__init__.py`、`channels/base.py` | 按需加载已登记的通道，定义 `ChannelAdapter`、`ChannelRuntime` 和能力 |
-| `channels/admission.py` | 限制入站队列容量，保持同一会话的顺序 |
 | `channels/onebot/adapter.py`、`channels/onebot/codec.py` | 在 OneBot v11 报文与标准事件、动作之间转换 |
 | `channels/telegram/adapter.py` | 处理轮询、Webhook、媒体和 Bot API 投递 |
 | `channels/generic/adapter.py` | 接收经过鉴权的 JSON 事件，关联 HTTP/WS 投递回执 |
-| `channels/onebot/server.py` | 提供 HTTP 与 WebSocket 入口、鉴权、入站排序、过载响应及健康检查 |
+| `channels/onebot/server.py` | 提供 HTTP 与 WebSocket 入口、鉴权、过载响应、广播及健康检查 |
 | `channels/onebot/transport.py` | 实现 OneBot HTTP 动作、主动 WebSocket 连接和动作响应匹配 |
 | `runtime/context.py` | 构造 PluginContext，隔离配置与密钥，为服务请求绑定调用方身份 |
 | `runtime/plugin_manager.py` | 核验目录、依赖和导入来源，加载插件、登记命令和服务并关闭插件 |
@@ -45,8 +44,8 @@
 | `shared/config.py` | 校验监听地址与 Bearer 凭据，读取配置快照，解析密钥路径 |
 | `shared/bounded_http.py` | 限制响应和解压大小，验证公开地址、DNS 解析和重定向 |
 | `shared/image_validation.py` | 检查图像格式、像素数与动画帧数 |
-| `shared/atomic_store.py` | 提供原子文件更新、备份及路径锁 |
-| `shared/lifecycle.py` | 提供异步资源初始化与收尾工具 |
+| `shared/atomic_store.py` | 原子写文件、按路径加锁、读写 JSON 和有界文件缓存 |
+| `shared/lifecycle.py` | 取消时仍要做完的收尾工作、后台任务登记和按键互斥锁 |
 | `shared/log.py` | 配置结构化日志、请求关联与运行指标 |
 | `shared/constants.py` | 集中定义运行默认值、限制和时区辅助函数 |
 | `shared/exceptions.py` | 定义 Core 的异常类型 |

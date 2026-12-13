@@ -15,6 +15,14 @@
 - **插件目录名以 `_deprecated` 结尾时不再自动跳过**，停用插件请在 `plugin.json` 写 `"enabled": false`。
 - **自己写的插件要改导入路径**：插件接口在 `core.sdk`，通用工具在 `core.shared`，运行时和通道实现分别在 `core.runtime` 和 `core.channels`。账号参数是带通道名的字符串。`context.platform`、事件里的 `platform_extra` 和 `metrics.get_summary()` 已移除，指标改用 `context.metrics.summary_snapshot()`。
 - **自定义 Bridge 上报事件时只接受文档列出的字段**，多余字段返回 HTTP 400 或关闭 WebSocket。
+- **状态文件不再另存 `.bak` 副本，也不再从副本恢复。** 写入仍是一次完整替换。文件读不懂时报错并保留原文件，不会从空数据开始。升级脚本会删掉旧副本，以及已停用功能留下的聊天资料、检查点和隔离文件。
+- **自己写的插件还要改这些接口**：
+  - `load_json(path, default)` 必须给默认值，内容损坏时抛 `ValueError`。`AtomicJsonStore` 和 `quarantine_corrupt_file()` 已移除，统一用 `load_json()`、`write_json()`。
+  - `DeliveryReceipt` 去掉 `expected_actions`、`committed`、`outcome` 和 `callback_error`，只看 `resolved` 和三个回调。
+  - `AICompletionResult` 只有 `response`、`profile`、`finish_reason` 和 `content`。`transcribe()` 只收 MP3，去掉 `audio_format`。
+  - `context.has_session()`、`context.is_group_muted()` 和 `core.sdk.plugin_base.Event` 已移除。
+- **`websockets` 要 14.0 或更新的版本。**
+- **监控脚本 `run-bot-monitor.ps1` 只剩 `-NapCatPath`、`-DisableNapCat` 和 `-Stop` 三个参数**，日志大小、份数和检查间隔使用固定值。
 
 ### 通道与账号
 
@@ -34,17 +42,25 @@
 - OneBot 消息按 `message_type` 区分私聊和群聊。私聊报文附带群号时，回复发给本人。
 - 推送目标写了没有配置的通道时，日志记 `send.channel_missing`。
 - Pendo 和 QingPet 的数据库改用磁盘回滚日志，绑定账号时可以和身份库一起提交。
-- Pendo 移除没有页面使用的网页接口：`/auth/sessions`、`/config/categories` 和 `/events/categories`。
+- Pendo 移除没有页面使用的网页接口：`/auth/sessions`、`/config/categories`、`/config/diary/moods` 和 `/events/categories`。其余接口不再返回网页和小组件都不读的字段。
+- Pendo 每次都直接读数据库，不再有最长 30 秒的旧数据。已确认的提醒历史改在每天 00:15 清理。
+- `/pendo event add` 和 `/pendo record` 没写分类、也识别不出分类时，使用网页设置里的默认分类。
 - `/companion status` 不再显示页面编号和笔记编号。
-- Codex 的会话索引和备份都损坏时插件报错并保留原文件，不再从空列表开始。
+- Codex 的会话索引损坏时插件报错并保留原文件，不再从空列表开始。
 - Codex 会话的工作目录不在 `allowed_cwd_roots` 时，会话保留，执行任务时才拒绝。
 - ADS Paper 的数据文件损坏时保留原文件并停止读写，等待人工修复。
 - 天文词典在首次查询时读取一次，换文件后需要重启。
 - Pendo 笔记页的趋势图在 7 天以内按日、62 天以内按周、更长按月分段。概览页的日期参数只接受 `YYYY-MM-DD`。日程节点与所属集合同名时，小组件和日历订阅只显示一次标题。
 - QingPet 移除从未触发过的“已死亡”状态。
+- QingPet 管理员重置宠物时，冷却和当天次数一起清掉。
 - QingPet 的留言、操作日志和展示会截止时间显示上海时间。
 - `/set_secret` 拒绝写在未配置通道上的管理员账号，避免写错通道名后管理员全部失权。
 - QingSSH 连接没有登记过指纹的主机时，说明是 `known_hosts` 里没有记录。
+- `/life methods` 不再显示使用次数，`/life` 不再生成“最近常看……”快照。
+- 自定义颜色只按条数限制，每个群或用户 200 条。
+- OneBot 消息里的 `message` 要是数组或 CQ 文本，写成 JSON 字符串的数组按普通文本处理。`onebot_token` 不是字符串时启动失败并说明原因。
+- 入站队列满和处理失败的日志改名为 `inbound.queue.full` 和 `inbound.handler.failed`。
+- 移除压力测试脚本 `scripts/run_core_pressure.py`。
 
 ## 6.0.0 — 2026-12-05
 

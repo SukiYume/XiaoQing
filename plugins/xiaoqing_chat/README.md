@@ -760,8 +760,6 @@ data/xiaoqing_chat/
 
 保存失败会直接报错，不在内存里留着重试。只有节律计数例外：它先放在内存，间隔后保存，插件关闭前也保存。
 
-数据目录里可能有停用功能留下的旧文件，例如 `vdb/`、`bw_learner/reflect_trackers.json`、`hippo_memorizer/`、`thinking_back/`、`plan_reply_log/`、`fact_extraction/`、`life/open_loops/`、`life/self_timeline.json`，以及 `person_profiles/<会话>/` 里 `.generation` 以外的文件。插件不读取它们，重置会话时也不清理。里面可能有旧的聊天内容：停止 Bot 并备份需要保留的资料后，手动删除。
-
 > [!NOTE]
 > 远程模型会收到当前消息，以及这一轮需要的历史、记忆或图片。部署者要按 provider 的条款管理数据用途、保存和删除。运行日志的规则见[插件开发指南的日志与指标](../../docs/03-plugin-development.md#日志与指标)：用户标识、群号、`chat_id`、profile 和原因码会直接显示；消息正文、回复、提示词和 URL 只记录长度和指纹，错误只记录异常类型等安全信息。
 

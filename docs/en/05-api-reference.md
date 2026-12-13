@@ -15,11 +15,10 @@ The `core` package exports `VERSION` and `get_runtime_version`. Import from the 
 
 ## Basic types
 
-Messages in XiaoQing are made of segments. A piece of text is one segment, and an image is another. `Segments` is a list of message segments, and `Event` is the plugin view of a canonical event. You can import both from `core.sdk.plugin_base`:
+Messages in XiaoQing are made of segments. A piece of text is one segment, and an image is another. `Segments` is a list of message segments. You can import it from `core.sdk.plugin_base`:
 
 ```python
 Segments = list[dict[str, Any]]
-Event = dict[str, Any]
 ```
 
 Each segment gives its type in `type` and its content in `data`. Here is a text segment:
@@ -119,18 +118,16 @@ bounded_external_text(
     max_bytes: int | None = None,
     default: str = "",
     suffix: str = "…",
-    strip_ansi: bool = True,
     strip: bool = True,
     truncate: bool = True,
 ) -> str
 ```
 
 - It accepts strings and finite numbers. Booleans, containers, NaN, infinity, and other types become `default`. Text that is empty after cleaning also becomes `default`.
-- By default, it removes ANSI terminal sequences. Other control characters become spaces, while tabs and line feeds stay.
+- It removes ANSI terminal sequences. Other control characters become spaces, while tabs and line feeds stay.
 - If the text exceeds either limit, it is cut and `suffix` is added. The suffix counts toward both limits.
 - Without `max_bytes`, the byte limit is `max_chars * 4`, which is enough for that many UTF-8 characters. Pass it only when you need a smaller byte limit.
 - With `truncate=False`, text that is too long becomes `default`. If `default` is also too long, it is still cut.
-- A limit that is not a positive integer raises `ValueError`. A `default` or `suffix` that is not a string raises `TypeError`.
 
 ```python
 from core.shared.text import bounded_external_text
@@ -457,7 +454,7 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 | `plugin_config(plugin_name)` | `Mapping[str, Any]` | Public settings for the given plugin |
 | `plugin_secrets(plugin_name)` | `Mapping[str, Any]` | Secrets for the given plugin |
 
-Each status is `valid`, `missing`, `invalid`, `unavailable`, or `inconsistent`. A snapshot from your context contains only shared public fields and the current plugin's settings. Both methods return an empty mapping for another plugin.
+Each status is `valid`, `missing`, `invalid`, or `unavailable`. A snapshot from your context contains only shared public fields and the current plugin's settings. Both methods return an empty mapping for another plugin.
 
 ### `PluginPrincipal`
 
@@ -490,11 +487,10 @@ Use these methods to pause ordinary smalltalk and automatic URL previews in a gr
 ```text
 context.mute_group(group_id: PeerId, duration_minutes: float) -> None
 context.unmute_group(group_id: PeerId) -> bool
-context.is_group_muted(group_id: PeerId) -> bool
 context.get_mute_remaining(group_id: PeerId) -> float
 ```
 
-Group mutes apply to the current channel. `mute_group()` validates the peer ID and requires a positive finite duration in minutes. `unmute_group()` returns whether it removed a mute. `is_group_muted()` reports the current state. `get_mute_remaining()` returns the remaining minutes or zero.
+Group mutes apply to the current channel. `mute_group()` validates the peer ID and requires a positive finite duration in minutes. `unmute_group()` returns whether it removed a mute. `get_mute_remaining()` returns the remaining minutes or zero.
 
 ### Application operations
 
@@ -597,7 +593,7 @@ It uses the permission of `/xc reset`, or `/xc reset confirm` in a group. Core c
 
 #### `web_person`
 
-Use `await run((channel_id, user_id), work)` for a verified channel account or `await run(owner_id=owner, work=work)` for a stored account key. Pendo derives this identity from the authenticated session. Core issues a private principal and executes `work(capabilities)` on the bot loop. Pass exactly one identity and a callback.
+Use `await run((channel_id, user_id), work)` for a verified channel account or `await run(owner, work)` for a stored account key such as `qq:10001`. Pendo derives this identity from the authenticated session. Core issues a private principal and executes `work(capabilities)` on the bot loop. Pass exactly one identity and a callback.
 
 ### Capabilities provided by other plugins
 
@@ -784,12 +780,10 @@ It skips providers without keys. It raises `AIConfigError` if the route is inval
 await context.capabilities.ai.transcribe(
     route: str,
     audio: bytes,
-    *,
-    audio_format: str = "mp3",
 ) -> str
 ```
 
-Audio must not be empty and can have up to 25,000,000 bytes. The supported formats are `flac`, `mp3`, `mp4`, `mpeg`, `mpga`, `m4a`, `ogg`, `wav`, and `webm`. Silent audio may return an empty string. A bad size, format, or route configuration raises `AIConfigError`. A failed request raises `AIRequestError`.
+The audio is MP3. It must not be empty and can have up to 25,000,000 bytes. Silent audio may return an empty string. A bad size or route configuration raises `AIConfigError`. A failed request raises `AIRequestError`.
 
 ### `AIModelInfo`
 
@@ -810,10 +804,7 @@ When `complete()` succeeds, it returns these values:
 |---|---|---|
 | `response` | `dict[str, Any]` | JSON object returned by the provider |
 | `profile` | `str` | Name of the model profile that succeeded |
-| `provider` | `str` | Provider that succeeded |
-| `model` | `str` | Model name returned by the provider, or the configured name if none was returned |
 | `finish_reason` | `str` | Why the model stopped |
-| `attempts` | `int` | Number of requests across the whole model chain, including retries |
 | `content` | `str` | Text from a common Chat Completions response |
 
 Use `content` if you only need text. Read `response` for tool calls and other structures.
@@ -943,11 +934,10 @@ Suppose your plugin needs to mark a reminder as sent. If it changes the state fi
 
 | Interface | Description |
 |---|---|
-| `DeliveryReceipt(*, expected_actions, commit, rollback, unknown)` | Receipt for one logical reply. Pass all four arguments by keyword. It calls `commit` after every physical message is confirmed, `rollback` after a definite failure, or `unknown` when the result is unknown. It settles at most once. Set `expected_actions` to 1 for one logical reply. Core increases it when a message is split |
-| `await receipt.record(delivered)` | Records a transport result: `True`, `False`, or `None` for unknown. Any other value raises `TypeError` |
+| `DeliveryReceipt(*, commit, rollback, unknown)` | Receipt for one logical reply. Pass all three arguments by keyword. It calls `commit` after every physical message is confirmed, `rollback` after a definite failure, or `unknown` when the result is unknown. It settles at most once. When Core splits a long message, every part must be sent for it to succeed |
+| `await receipt.record(delivered)` | Records a transport result: `True`, `False`, or `None` for unknown |
 | `receipt.message_ids` | IDs of the physical messages confirmed as sent, in sending order. It includes every part of a long reply and can be read in the commit callback. When the result is unknown, it may be empty or incomplete |
-| `receipt.resolved` / `committed` / `outcome` | Whether the receipt is settled, whether its commit callback succeeded, and its final result. Check `resolved` before reading `outcome` |
-| `receipt.callback_error` | Exception raised by a settlement callback, or `None` if there was none. It does not change the recorded transport result |
+| `receipt.resolved` | Whether the receipt is settled |
 | `DeliverySegments(values, receipt=None, *, outcome=None)` | Message segments with a receipt. When a plugin entry returns them, Core settles the receipt based on the actual result. The receipt and command outcome are in `delivery_receipt` and `command_outcome` |
 | `CommandOutcome(state, next_command="", result_text="", has_more=None, page=None, confirmation_command="", record_id="")` | Command status and results that code can read. It is sent through the `outcome` of `DeliverySegments`. The next table explains its fields |
 | `merge_delivery_outcomes(outcomes)` | Combines delivery results from several parts. It is `False` if any part definitely failed, `True` if every part was definitely delivered, and otherwise `None` |
@@ -961,7 +951,6 @@ from core.sdk.plugin_base import build_action, segments
 
 # Commit, roll back, or mark unknown based on real delivery acknowledgement
 receipt = DeliveryReceipt(
-    expected_actions = 1,
     commit           = mark_sent,
     rollback         = restore_pending,
     unknown          = mark_unknown,
@@ -1083,7 +1072,7 @@ await context.create_session(
 
 `timeout` is how many idle seconds pass before the session ends. If you don't set it, Core uses the global `session_timeout`, which defaults to 300 seconds. After it expires, you can call `create_session()` again.
 
-`initial_data` can contain dictionaries, lists, tuples, strings, bytes, integers, floats, booleans, and `None`. Dictionary keys must be strings. The data can have up to 64 levels and 100000 nodes, but no reference cycles. An invalid type, size, or timeout raises `TypeError` or `ValueError`. If there is no current user or session service, the call raises `RuntimeError`.
+`initial_data` can contain dictionaries, lists, tuples, strings, bytes, integers, floats, booleans, and `None`. Dictionary keys must be strings. If there is no current user or session service, the call raises `RuntimeError`.
 
 > [!WARNING]
 > A user has one private session. In groups, the same user has one session per group. All plugins share these sessions, and starting a new one replaces any existing one in the same place. Check that `session.plugin_name` is your plugin before you read or change it.
@@ -1094,7 +1083,6 @@ Use these methods to read, change, end, or check the current session:
 await context.get_session() -> Session | None
 await context.update_session(callback: Callable[[Session], Any]) -> Any
 await context.end_session() -> bool
-await context.has_session() -> bool
 ```
 
 | Method | What it does |
@@ -1102,7 +1090,6 @@ await context.has_session() -> bool
 | `get_session()` | Returns a separate copy of the current session and restarts its idle timeout. It returns `None` if there is no session. Changes to the copy are not saved |
 | `update_session()` | Gives your callback a working copy. The callback can be synchronous or asynchronous. If it returns successfully, Core saves all its changes together and returns its result. If it fails or is canceled, its changes are not saved. The method returns `None` if there is no session |
 | `end_session()` | Ends the session. It returns `True` on success, or `False` if there is no session |
-| `has_session()` | Checks whether there is an active session without resetting its idle timeout |
 
 Use `update_session()` to change a session from a command entry or background task:
 
@@ -1118,7 +1105,7 @@ def confirm(session):
 saved = await context.update_session(confirm)
 ```
 
-Inside the callback, you cannot call `update_session()` again or access another session. Doing so raises `RuntimeError`. If the callback returns a Task or Future that is already scheduled, Core cancels it and raises `TypeError`. If you need to coordinate several sessions, do it outside the callback.
+Inside the callback, you cannot call `update_session()` again or access another session. Doing so raises `RuntimeError`. If you need to coordinate several sessions, do it outside the callback.
 
 > [!WARNING]
 > In `handle_session()`, change `request.session` directly. Core has already prepared a copy to save for this call and saves your changes when the function returns normally. Calling `context.update_session()` directly here raises `RuntimeError`. If the entry raises an exception, Core discards its changes and ends the session.
@@ -1249,7 +1236,7 @@ tokenize(text: str, *, strict: bool = False) -> list[str]
 quote_token(value: str) -> str
 ```
 
-Nonempty text without whitespace, quotes, or backslashes is returned unchanged. Other text is quoted. An argument that is not a `str` raises `TypeError`. For example, `tokenize(quote_token("上海 天气"))` returns `["上海 天气"]`.
+Nonempty text without whitespace, quotes, or backslashes is returned unchanged. Other text is quoted. For example, `tokenize(quote_token("上海 天气"))` returns `["上海 天气"]`.
 
 ## Plugin entry signatures
 
@@ -1401,7 +1388,7 @@ A OneBot implementation uses this endpoint to send events to XiaoQing:
 
 This connection can receive OneBot v11 event JSON and send OneBot action JSON. It uses the same token rules as HTTP inbound. `/ws` is the default path, which you can change in `inbound_ws_uri`.
 
-A failed authentication during the handshake returns `401`. If the server has stopped accepting events, it returns `503`. Core skips frames that are not valid JSON. If JSON is not an object or an event is invalid, it sends JSON with an `error`. If the queue is full, it sends `{"error": "Inbound event queue overloaded"}`.
+A failed authentication during the handshake returns `401`. The connection closes when the server stops. Core skips frames that are not valid JSON. If JSON is not an object or an event is invalid, it sends JSON with an `error`. If the queue is full, it sends `{"error": "Inbound event queue overloaded"}`.
 
 ### `GET /health`
 
@@ -1415,8 +1402,6 @@ Use this endpoint to check plugin execution statistics. Core records every comma
 - `global`: Recorded call count, total time, average time, shortest and longest times, slow calls, errors, cancellations, and success rate.
 - `plugins_count`, `commands_count`: Number of plugins and commands with recorded data.
 - `top_slow_plugins`: The 5 plugins with the longest average times.
-
-It returns `501` if no metrics source is set, or `500` if the metrics cannot be read.
 
 `/health`, `/metrics`, and `POST /event` work only when HTTP inbound is enabled. They use the same Bearer token as WebSocket handshakes. `inbound_token` cannot be empty when an HTTP or WebSocket listener is enabled.
 

@@ -13,10 +13,9 @@ Third-party libraries promise stability only for their public APIs. An upgrade m
 
 | Location | Private API | Purpose | If it is unavailable or fails |
 |---|---|---|---|
-| `plugins/jupyter/jupyter_manager.py` | Jupyter's `_kill_kernel` and cleanup methods that may differ between versions | Stop a kernel across different Jupyter versions | `_invoke_cleanup` reads each method's signature and passes only the keyword arguments it accepts. If one method fails, try the next and record the result in the cleanup report |
-| `plugins/codex/runner.py` | `process._transport.get_pipe_transport` | Close remaining pipes if output could not be fully read after stopping a child process | Check that the method is callable. If one pipe fails to close, still close the others. Stopping the process tree and waiting for it is a separate step |
+| `core/shared/bounded_http.py` | The socket under a urllib3 response (`_fp.fp.raw._sock`) | When streaming with `requests`, shorten each read timeout to the time left in the total limit | If the socket cannot be reached, only the configured read timeout applies. The total limit is still checked between chunks |
 
-After upgrading these dependencies, run the Jupyter shutdown and Codex process-tree tests.
+After upgrading `requests` or `urllib3`, run `tests/transport/test_bounded_http.py`.
 
 ## Permission model
 
@@ -429,10 +428,10 @@ Replace `<plugin>` with the plugin name. This check passes only if all three com
 
 ```bash
 python scripts/run_command_matrix.py
-python scripts/run_core_pressure.py
 ```
 
-The first checks the replies and destinations of three read-only commands in a temporary runtime. The second exercises a bounded local overload scenario and verifies that message handling recovers.
+It checks the replies and destinations of three read-only commands in a temporary runtime.
+
 ## Production operation
 
 Administrators can update an existing credential with `/set_secret` in a private chat. For changes to files, transport tokens or plugin code, stop the service, save the complete files, restart and verify the connection. [Activation matrix](06-configuration.md#activation-matrix)

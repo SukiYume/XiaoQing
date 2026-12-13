@@ -17,11 +17,10 @@
 
 ## 基础类型
 
-小青收发的消息由消息段组成。一段文字是一个消息段，一张图片也是一个消息段。`Segments` 是消息段列表，`Event` 是标准事件的插件字典视图，两者都能从 `core.sdk.plugin_base` 导入：
+小青收发的消息由消息段组成。一段文字是一个消息段，一张图片也是一个消息段。`Segments` 是消息段列表，可以从 `core.sdk.plugin_base` 导入：
 
 ```python
 Segments = list[dict[str, Any]]
-Event = dict[str, Any]
 ```
 
 每个消息段都用 `type` 说明类型，用 `data` 存放内容。一段文字写成这样：
@@ -123,18 +122,16 @@ bounded_external_text(
     max_bytes: int | None = None,
     default: str = "",
     suffix: str = "…",
-    strip_ansi: bool = True,
     strip: bool = True,
     truncate: bool = True,
 ) -> str
 ```
 
 - 函数接受字符串和有限数字。布尔值、容器、NaN、无穷和其他类型会换成 `default`。整理后为空的文字也会换成 `default`。
-- 默认删除 ANSI 终端控制序列。其他控制字符换成空格，制表符和换行保留。
+- 删除 ANSI 终端控制序列。其他控制字符换成空格，制表符和换行保留。
 - 文字超过任一上限时，函数会截断并加上 `suffix`。后缀也算在上限内。
 - 不传 `max_bytes` 时，字节上限是 `max_chars * 4`，足够放下这些字符的 UTF-8 编码。只有需要更小的字节上限时才传它。
 - `truncate=False` 时，过长的值会换成 `default`。`default` 自己也超限时，函数仍会截断它。
-- 上限不是正整数时抛出 `ValueError`。`default` 或 `suffix` 不是字符串时抛出 `TypeError`。
 
 ```python
 from core.shared.text import bounded_external_text
@@ -461,7 +458,7 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 | `plugin_config(plugin_name)` | `Mapping[str, Any]` | 指定插件的公开配置 |
 | `plugin_secrets(plugin_name)` | `Mapping[str, Any]` | 指定插件的敏感配置 |
 
-两个状态字段的值是 `valid`、`missing`、`invalid`、`unavailable` 或 `inconsistent`。Context 给你的快照只有公开的共用字段和当前插件的配置。查询其他插件时，两个方法都返回空映射。
+两个状态字段的值是 `valid`、`missing`、`invalid` 或 `unavailable`。Context 给你的快照只有公开的共用字段和当前插件的配置。查询其他插件时，两个方法都返回空映射。
 
 ### `PluginPrincipal`
 
@@ -494,11 +491,10 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 ```text
 context.mute_group(group_id: PeerId, duration_minutes: float) -> None
 context.unmute_group(group_id: PeerId) -> bool
-context.is_group_muted(group_id: PeerId) -> bool
 context.get_mute_remaining(group_id: PeerId) -> float
 ```
 
-群静音按通道隔离。`mute_group()` 校验群标识，时长须为有限正数，单位为分钟。`unmute_group()` 返回本次是否解除了静音，`is_group_muted()` 查询当前状态，`get_mute_remaining()` 返回剩余分钟数，未静音时返回零。
+群静音按通道隔离。`mute_group()` 校验群标识，时长须为有限正数，单位为分钟。`unmute_group()` 返回本次是否解除了静音，`get_mute_remaining()` 返回剩余分钟数，未静音时返回零。
 
 ### 应用操作
 
@@ -603,7 +599,7 @@ await context.capabilities.command_runner(
 
 #### `web_person`
 
-Pendo 从已验证的登录会话取得身份。原始账号使用 `await run((channel_id, user_id), work)`，持久化账号键使用 `await run(owner_id=owner, work=work)`。每次提供一种身份和一个回调。Core 按当前私聊身份签发能力，在 Bot 事件循环执行 `work(capabilities)`。
+Pendo 从已验证的登录会话取得身份。原始账号使用 `await run((channel_id, user_id), work)`，持久化账号键（如 `qq:10001`）使用 `await run(owner, work)`和一个回调。Core 按当前私聊身份签发能力，在 Bot 事件循环执行 `work(capabilities)`。
 
 ### 其他插件提供的能力
 
@@ -790,12 +786,10 @@ context.capabilities.ai.list_models(
 await context.capabilities.ai.transcribe(
     route: str,
     audio: bytes,
-    *,
-    audio_format: str = "mp3",
 ) -> str
 ```
 
-音频最多有 25,000,000 字节，不能为空。支持 `flac`、`mp3`、`mp4`、`mpeg`、`mpga`、`m4a`、`ogg`、`wav` 和 `webm`。静音音频可能得到空字符串。大小、格式或 route 配置不对时，抛出 `AIConfigError`。请求失败时，抛出 `AIRequestError`。
+音频是 MP3，最多 25,000,000 字节，不能为空。静音音频可能得到空字符串。大小或 route 配置不对时，抛出 `AIConfigError`。请求失败时，抛出 `AIRequestError`。
 
 ### `AIModelInfo`
 
@@ -816,10 +810,7 @@ await context.capabilities.ai.transcribe(
 |---|---|---|
 | `response` | `dict[str, Any]` | Provider 返回的 JSON 对象 |
 | `profile` | `str` | 最终成功的模型配置名 |
-| `provider` | `str` | 最终成功的 Provider |
-| `model` | `str` | Provider 返回的模型名。没有返回时使用配置里的模型名 |
 | `finish_reason` | `str` | 模型结束回答的原因 |
-| `attempts` | `int` | 整条模型链的请求次数，包括重试 |
 | `content` | `str` | 常见 Chat Completions 响应里的文字 |
 
 只需要文字时使用 `content`。需要工具调用或其他结构时，读取 `response`。
@@ -953,11 +944,10 @@ available = [
 
 | 接口 | 说明 |
 |---|---|
-| `DeliveryReceipt(*, expected_actions, commit, rollback, unknown)` | 一条逻辑回复的回执，四个参数都按关键字传入。全部物理消息确认后调用 `commit`，明确失败时调用 `rollback`，结果未知时调用 `unknown`。最多结算一次。一条逻辑回复的 `expected_actions` 写 1，Core 拆分消息时会自动增加数量 |
-| `await receipt.record(delivered)` | 记录一次传输结果，可以传 `True`、`False` 或 `None`（未知）。其他值抛出 `TypeError` |
+| `DeliveryReceipt(*, commit, rollback, unknown)` | 一条逻辑回复的回执，三个参数都按关键字传入。全部物理消息确认后调用 `commit`，明确失败时调用 `rollback`，结果未知时调用 `unknown`。最多结算一次。Core 把长消息拆开时，全部发出才算成功 |
+| `await receipt.record(delivered)` | 记录一次传输结果：`True`、`False` 或 `None`（未知） |
 | `receipt.message_ids` | 已确认发出的各条物理消息的 ID，按发送顺序排列。长回复拆成几条时每条都有，可以在提交回调里读取。结果未知时可能为空，或只有其中几条 |
-| `receipt.resolved` / `committed` / `outcome` | 是否已结算、提交回调是否成功、最终结果。先检查 `resolved`，再读取 `outcome` |
-| `receipt.callback_error` | 结算回调抛出的异常，没有异常时为 `None`。它不会改变已记录的传输结果 |
+| `receipt.resolved` | 是否已结算 |
 | `DeliverySegments(values, receipt=None, *, outcome=None)` | 带回执的消息段。插件入口返回它后，Core 按实际发送结果结算。回执和命令结果分别在 `delivery_receipt`、`command_outcome` 属性上 |
 | `CommandOutcome(state, next_command="", result_text="", has_more=None, page=None, confirmation_command="", record_id="")` | 命令的执行状态与程序可读取的结果，通过 `DeliverySegments` 的 `outcome` 传出，字段见下表 |
 | `merge_delivery_outcomes(outcomes)` | 合并几部分的发送结果。任一部分明确失败时为 `False`，全部明确送达时为 `True`，其余情况为 `None` |
@@ -971,7 +961,6 @@ from core.sdk.plugin_base import build_action, segments
 
 # 按真实投递结果分别提交、回滚或标记未知，避免未送达就改业务状态
 receipt = DeliveryReceipt(
-    expected_actions = 1,
     commit           = mark_sent,
     rollback         = restore_pending,
     unknown          = mark_unknown,
@@ -1099,7 +1088,7 @@ await context.create_session(
 
 `timeout` 是空闲多少秒后结束会话。不传时使用全局 `session_timeout`，默认是 300 秒。到期后，你可以再次调用 `create_session()`。
 
-`initial_data` 里可以有字典、列表、元组、字符串、字节、整数、小数、布尔值和 `None`，字典的键必须是字符串。数据最多嵌套 64 层、包含 100000 个节点，不能循环引用。类型、大小或超时设置不合规时，抛出 `TypeError` 或 `ValueError`。没有当前用户或会话服务时，抛出 `RuntimeError`。
+`initial_data` 里可以有字典、列表、元组、字符串、字节、整数、小数、布尔值和 `None`，字典的键必须是字符串。没有当前用户或会话服务时，抛出 `RuntimeError`。
 
 > [!WARNING]
 > 私聊中每个用户只有一个会话，群聊中同一用户在每个群只有一个会话。插件之间共用这个位置，创建新会话会替换当前位置的旧会话。读写前，请检查 `session.plugin_name` 是不是你的插件。
@@ -1110,7 +1099,6 @@ await context.create_session(
 await context.get_session() -> Session | None
 await context.update_session(callback: Callable[[Session], Any]) -> Any
 await context.end_session() -> bool
-await context.has_session() -> bool
 ```
 
 | 方法 | 作用 |
@@ -1118,7 +1106,6 @@ await context.has_session() -> bool
 | `get_session()` | 返回当前会话的独立副本，并重新计算空闲超时。没有会话时返回 `None`。修改副本不会保存 |
 | `update_session()` | 把会话的工作副本交给回调。回调可以是同步或异步函数。它成功返回后，Core 一次保存全部修改，并返回它的结果。回调失败或被取消时，修改不会保存。没有会话时返回 `None` |
 | `end_session()` | 结束会话。成功时返回 `True`，没有会话时返回 `False` |
-| `has_session()` | 检查当前有没有会话，不会刷新空闲超时 |
 
 在命令入口或后台任务里修改会话时，使用 `update_session()`：
 
@@ -1134,7 +1121,7 @@ def confirm(session):
 saved = await context.update_session(confirm)
 ```
 
-回调里不能再调用 `update_session()`，也不能访问其他会话，否则抛出 `RuntimeError`。回调返回已经启动的 Task 或 Future 时，Core 会取消它，并抛出 `TypeError`。需要协调多个会话时，把协调代码放在回调外面。
+回调里不能再调用 `update_session()`，也不能访问其他会话，否则抛出 `RuntimeError`。需要协调多个会话时，把协调代码放在回调外面。
 
 > [!WARNING]
 > 在 `handle_session()` 里，直接修改 `request.session`。Core 已经为这次调用准备了要保存的副本，正常返回后就会保存修改。在这里直接调用 `context.update_session()` 会抛出 `RuntimeError`。入口抛出异常时，Core 丢弃这次修改，并结束会话。
@@ -1265,7 +1252,7 @@ tokenize(text: str, *, strict: bool = False) -> list[str]
 quote_token(value: str) -> str
 ```
 
-不含空白、引号和反斜杠的非空串会原样返回，其他文字会加引号。参数不是 `str` 时抛出 `TypeError`。例如，`tokenize(quote_token("上海 天气"))` 返回 `["上海 天气"]`。
+不含空白、引号和反斜杠的非空串会原样返回，其他文字会加引号。例如，`tokenize(quote_token("上海 天气"))` 返回 `["上海 天气"]`。
 
 ---
 
@@ -1423,7 +1410,7 @@ OneBot 实现通过这个接口把事件发给小青：
 
 这个连接可以接收 OneBot v11 事件 JSON，也可以返回 OneBot Action JSON。它与 HTTP Inbound 使用同一套 token 规则。`/ws` 是默认路径，你可以在 `inbound_ws_uri` 中修改。
 
-握手时验证失败会返回 `401`，服务停止接收事件时返回 `503`。收到不合法的 JSON 帧时，Core 会跳过它。JSON 不是对象或事件结构不对时，返回带 `error` 的 JSON。队列已满时，返回 `{"error": "Inbound event queue overloaded"}`。
+握手时验证失败会返回 `401`，服务停止时连接会关闭。收到不合法的 JSON 帧时，Core 会跳过它。JSON 不是对象或事件结构不对时，返回带 `error` 的 JSON。队列已满时，返回 `{"error": "Inbound event queue overloaded"}`。
 
 ### `GET /health`
 
@@ -1437,8 +1424,6 @@ OneBot 实现通过这个接口把事件发给小青：
 - `global`：已记录的调用次数、总耗时、平均耗时、最短和最长耗时、慢调用、错误、取消次数和成功率。
 - `plugins_count`、`commands_count`：有统计数据的插件数和命令数。
 - `top_slow_plugins`：平均耗时最长的 5 个插件。
-
-没有设置指标来源时返回 `501`，读取指标失败时返回 `500`。
 
 开启 HTTP Inbound 后，`/health`、`/metrics` 和 `POST /event` 才能使用。它们与 WebSocket 握手使用同一个 Bearer token。开启 HTTP 或 WebSocket Listener 时，`inbound_token` 不能为空。
 

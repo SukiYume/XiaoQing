@@ -296,7 +296,7 @@ python main.py
 2026-11-30 09:00:00 [INFO] [-] core.shared.log: 日志系统初始化完成 level=INFO dir=<运行目录>/logs keep_days=5
 2026-11-30 09:00:03 [INFO] [-] core.runtime.plugin_manager: plugin.loaded plugin=echo version=0.2.0
 2026-11-30 09:00:07 [INFO] [-] plugins.pendo.web.server: web.started host="<9ch #919e9389>" port=12001
-2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000 http=true ws=true
+2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000
 ```
 
 按这个顺序核对：
@@ -407,13 +407,12 @@ python -m pytest -n 2
 python .githooks/check_private.py --all
 ```
 
-### 命令与入站冒烟
+### 命令冒烟
 
-第一条命令使用临时配置启动应用，检查私聊和群聊的命令结果。第二条通过本机 HTTP 验证满队列返回 503、释放后恢复接收。
+用临时配置启动应用，检查私聊和群聊的命令结果。
 
 ```bash
 python scripts/run_command_matrix.py
-python scripts/run_core_pressure.py
 ```
 
 ## 常见问题

@@ -117,7 +117,7 @@ After changing message-processing code, run this test from the repository root:
 python -m pytest -q tests/integration/test_message_flow.py
 ```
 
-Before deployment, run `python scripts/run_command_matrix.py` to exercise private and group commands. Run `python scripts/run_core_pressure.py` to verify that the local listener recovers from overload.
+Before deployment, run `python scripts/run_command_matrix.py` to exercise private and group commands.
 
 ## License
 

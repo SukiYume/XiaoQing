@@ -882,11 +882,10 @@ async def init(context):
 ```python
 context.mute_group(group_id, duration_minutes=30)
 context.unmute_group(group_id)
-context.is_group_muted(group_id)
 context.get_mute_remaining(group_id)
 ```
 
-四行依次设置静音、取消静音、查看是否静音和查看剩余时间。`get_mute_remaining()` 返回剩余的分钟数。静音时哪些入口照常，见 [入口选择顺序](#入口选择顺序)。
+三行依次设置静音、取消静音和查看剩余时间。`get_mute_remaining()` 返回剩余的分钟数，没有静音时是 0。静音时哪些入口照常，见 [入口选择顺序](#入口选择顺序)。
 
 ### 应用服务与调用身份
 
@@ -979,14 +978,11 @@ async def update(working):
 await context.update_session(update)
 ```
 
-结束会话，或只检查还有没有会话时，用：
+结束会话时，用：
 
 ```python
 await context.end_session()
-active = await context.has_session()
 ```
-
-`has_session()` 不会重新计算空闲时间。
 
 使用会话时，还要知道这些规则：
 
@@ -1043,7 +1039,6 @@ def unknown() -> None:
 
 
 receipt = DeliveryReceipt(
-    expected_actions = 1,
     commit           = commit,
     rollback         = release_reservation,
     unknown          = unknown,
@@ -1059,7 +1054,7 @@ Core 按发送结果调用其中一个函数，最多调用一次：
 | 有一条明确发送失败（前面几条可能已经送达） | `rollback` |
 | 不知道有没有发出去 | `unknown` |
 
-`expected_actions` 写插件交给 Core 的消息条数。长消息由 Core 拆开时，会自动加上多出来的条数。
+一张回执对应一条消息。长消息由 Core 拆开时，全部发出才算成功。
 
 不知道有没有发出去时，要按业务决定怎么做。公告之类的消息可以看作已经发完，最多只发一次（at-most-once），免得重复。必须保证收到的消息，则留下可以查询的“未知”状态。选哪种做法，都要在帮助和 README 里写明。
 
@@ -1582,7 +1577,7 @@ result = await context.capabilities.web_person.run((channel_id, user_id), work)
 2. 用这个主体算出 Pendo 现在能用的功能，例如 `capabilities.services`、`capabilities.companion` 和 `capabilities.memory`。具体有哪些，由 Pendo 的 `uses_services` 决定。
 3. 把这些功能交给 `work`，再返回它的结果。
 
-从已验证的登录会话取得通道和用户标识。持久化账号键使用 `run(owner_id=owner, work=work)`，每次提供一种身份。Web 服务在自己的事件循环调用 `run`，Core 在 Bot 的事件循环执行 `work`。
+从已验证的登录会话取得通道和用户标识。持久化账号键（如 `qq:10001`）直接作为第一个参数传入。Web 服务在自己的事件循环调用 `run`，Core 在 Bot 的事件循环执行 `work`。
 
 > [!WARNING]
 > `user_id` 只能来自 Pendo 自己验证过的浏览器会话，不能来自请求参数。验证时，一次性登录码会发到本人的私聊。这项 capability 只能由 `pendo` 使用。
