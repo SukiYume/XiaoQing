@@ -56,11 +56,13 @@ def create_app(db: Database) -> FastAPI:
     app = FastAPI(title="Pendo Web UI", docs_url=None, redoc_url=None)
 
     @app.middleware("http")
-    async def add_security_headers(request, call_next):
+    async def add_response_headers(request, call_next):
         response = await call_next(request)
         response.headers.setdefault("Content-Security-Policy", _CSP)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        # 浏览器每次先核对再用缓存，更新后不会把新旧脚本混在一起。
+        response.headers.setdefault("Cache-Control", "no-cache")
         return response
 
     app.state.db = db

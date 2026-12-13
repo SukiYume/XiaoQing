@@ -268,6 +268,16 @@ def test_static_images_and_fonts_carry_their_media_types(client):
     assert client.get("/assets/fusion-pixel.woff2").headers["content-type"] == "font/woff2"
 
 
+def test_browsers_recheck_scripts_before_reusing_them(client):
+    """脚本更新后，浏览器不能继续用缓存里的旧文件；没变的文件只回 304。"""
+
+    script = client.get("/js/router.js")
+
+    assert script.headers["cache-control"] == "no-cache"
+    again = client.get("/js/router.js", headers={"If-None-Match": script.headers["etag"]})
+    assert again.status_code == 304
+
+
 CANARY = "SECRET_CANARY"
 
 

@@ -155,6 +155,8 @@ async def test_site_serves_pages_and_recovers_after_read_failure(tmp_path):
         assert landing.status == 200 and landing.content_type == "text/html"
         assert (await client.get("/live")).status == 200
         assert (await client.get("/assets/club.webp")).content_type == "image/webp"
+        script = await client.get("/assets/station.js")
+        assert script.headers["Cache-Control"] == "no-cache"
         assert (await client.get("/data/xiaoqing_life/state.json")).status == 404
         assert (await client.post("/api/archive")).status == 405
         assert (await client.get("/api/archive")).status == 503

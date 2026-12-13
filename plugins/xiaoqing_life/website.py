@@ -158,12 +158,13 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
 
 
 @web.middleware
-async def _asset_content_type(request: web.Request, handler: Any) -> web.StreamResponse:
-    """图片和字体按扩展名带上类型；文件响应已有类型时 aiohttp 不再自己猜。"""
+async def _asset_headers(request: web.Request, handler: Any) -> web.StreamResponse:
+    """图片和字体按扩展名带上类型；浏览器每次先核对再用缓存，更新后不会混用新旧脚本。"""
     response: web.StreamResponse = await handler(request)
     content_type                 = ASSET_TYPES.get(Path(request.path).suffix)
     if content_type and isinstance(response, web.FileResponse):
         response.content_type = content_type
+    response.headers.setdefault("Cache-Control", "no-cache")
     return response
 
 
@@ -176,7 +177,7 @@ def _widget_url(root: Path, override: str | None) -> str:
 
 
 def create_app(root: Path, *, widget_url: str | None = None) -> web.Application:
-    app = web.Application(middlewares=[_asset_content_type])
+    app = web.Application(middlewares=[_asset_headers])
 
     async def page(request: web.Request) -> web.StreamResponse:
         url = _widget_url(root, widget_url)
