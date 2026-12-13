@@ -35,9 +35,6 @@ class _EventParser:
     async def parse_event_with_ai(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return {}
 
-    def parse_natural_language(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        return {}
-
     def build_remind_times_from_offsets(
         self, start_time: str, _offsets: list[str], **_kwargs: Any
     ) -> list[str]:

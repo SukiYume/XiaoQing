@@ -305,6 +305,22 @@ def test_local_meme_definition_and_transfer_candidates_are_scoped(state):
     assert jargon_block(state, group_scope(1), "今天又开会")[0] == ""
 
 
+async def _mine(state, text: str, items: list[dict]) -> None:
+    response = {"choices": [{"message": {"content": json.dumps(items, ensure_ascii=False)}}]}
+    with patch(
+        "plugins.xiaoqing_chat.expression.bw_jargon_miner.chat_completions_raw_with_profile",
+        new=AsyncMock(return_value=(response, "test")),
+    ):
+        await mine_jargon(
+            store               = state.bw_jargon_store,
+            chat_id             = group_scope(1),
+            bot_name            = "小青",
+            expected_generation = "",
+            messages=[StoredMessage(role="user", name="用户", content=text, ts=time.time())],
+            **MODEL,
+        )
+
+
 async def test_meme_extraction_accepts_supported_correction(state):
     text = "纠正一下，本群的空转指忙半天没有进展，适合轻松自嘲。"
     state.bw_jargon_store.save(
@@ -322,41 +338,13 @@ async def test_meme_extraction_accepts_supported_correction(state):
         },
         {"term": "凭空新词", "is_jargon": True, "meaning": "无来源"},
     ]
-    response = {"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]}
-    with patch(
-        "plugins.xiaoqing_chat.expression.bw_jargon_miner.chat_completions_raw_with_profile",
-        new=AsyncMock(return_value=(response, "test")),
-    ):
-        await mine_jargon(
-            store               = state.bw_jargon_store,
-            chat_id             = group_scope(1),
-            bot_name            = "小青",
-            expected_generation = "",
-            messages=[StoredMessage(role="user", name="用户", content=text, ts=time.time())],
-            **MODEL,
-        )
+    await _mine(state, text, payload)
     records = state.bw_jargon_store.load()
     record  = records[state.bw_jargon_store.key_for("空转", group_scope(1))]
     assert record.meaning == "忙碌却没有进展"
     assert record.usage == "无效忙碌" and record.tone == "轻松自嘲"
     assert record.confirmed is True
     assert len(records) == 1
-
-
-async def _mine(state, text: str, items: list[dict]) -> None:
-    response = {"choices": [{"message": {"content": json.dumps(items, ensure_ascii=False)}}]}
-    with patch(
-        "plugins.xiaoqing_chat.expression.bw_jargon_miner.chat_completions_raw_with_profile",
-        new=AsyncMock(return_value=(response, "test")),
-    ):
-        await mine_jargon(
-            store               = state.bw_jargon_store,
-            chat_id             = group_scope(1),
-            bot_name            = "小青",
-            expected_generation = "",
-            messages=[StoredMessage(role="user", name="用户", content=text, ts=time.time())],
-            **MODEL,
-        )
 
 
 def _gateway_response(payload) -> dict:

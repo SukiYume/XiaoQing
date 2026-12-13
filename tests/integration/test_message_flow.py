@@ -23,6 +23,12 @@ from tests.helpers.assertions import message_action, message_event
 from tests.helpers.server_test_support import StandaloneInboundServer
 
 
+def group_message(text):
+    """群 50001 里的 12345 说的一句话。"""
+
+    return message_event({"user_id": 12345, "group_id": 50001, "message": text})
+
+
 class TestMessageFlow:
     """Test complete message processing flow"""
 
@@ -189,29 +195,14 @@ class TestMessageFlow:
         handler = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "session acknowledged"}}]
         )
-        dispatcher.plugin_registry.get.side_effect = lambda name: (
-            SimpleNamespace(module=SimpleNamespace(handle_session=handler))
-            if name == "test"
-            else None
-        )
+        loaded = SimpleNamespace(module=SimpleNamespace(handle_session=handler))
+        dispatcher.plugin_registry.get.side_effect = {"test": loaded}.get
         # 活动会话交给其所属插件。
-        event = {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 50001,
-            "message"     : [{"type": "text", "data": {"text": "continue"}}],
-            "raw_message" : "continue",
-            "self_id"     : 11111,
-        }
-
-        responses = await dispatcher.handle_event(message_event(event))
+        responses = await dispatcher.handle_event(group_message("continue"))
         assert responses and "session acknowledged" in str(responses)
         handler.assert_awaited_once()
 
-        event["message"]     = [{"type": "text", "data": {"text": exit_word}}]
-        event["raw_message"] = exit_word
-        await dispatcher.handle_event(message_event(event))
+        await dispatcher.handle_event(group_message(exit_word))
         assert not await session_manager.exists(12345, 50001)
         handler.assert_awaited_once()
 
@@ -231,22 +222,10 @@ class TestMessageFlow:
             return []
 
         loaded = SimpleNamespace(module=SimpleNamespace(handle_session=handle_session))
-        dispatcher.plugin_registry.get.side_effect = lambda name: (
-            loaded if name == "stateful" else None
-        )
-        event = {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 50001,
-            "message"     : [{"type": "text", "data": {"text": "continue"}}],
-            "raw_message" : "continue",
-            "self_id"     : 11111,
-        }
-
+        dispatcher.plugin_registry.get.side_effect = {"stateful": loaded}.get
         await asyncio.gather(
-            dispatcher.handle_event(message_event(event)),
-            dispatcher.handle_event(message_event(event)),
+            dispatcher.handle_event(group_message("continue")),
+            dispatcher.handle_event(group_message("continue")),
         )
 
         session = await session_manager.peek(12345, 50001)
@@ -282,20 +261,8 @@ class TestMessageFlow:
             module=SimpleNamespace(handle_session=handle_session, close_session=close_session),
             execution_gate=None,
         )
-        dispatcher.plugin_registry.get.side_effect = lambda name: (
-            loaded if name == "stateful" else None
-        )
-        event = {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 50001,
-            "message"     : [{"type": "text", "data": {"text": "continue"}}],
-            "raw_message" : "continue",
-            "self_id"     : 11111,
-        }
-
-        response = await dispatcher.handle_event(message_event(event))
+        dispatcher.plugin_registry.get.side_effect = {"stateful": loaded}.get
+        response = await dispatcher.handle_event(group_message("continue"))
 
         assert response
         assert close_snapshots == [{"step": "ready", "items": ["kept"]}]
@@ -335,18 +302,8 @@ class TestMessageFlow:
             module=SimpleNamespace(handle_session=handle_session, close_session=close_session),
             execution_gate=None,
         )
-        dispatcher.plugin_registry.get.side_effect = lambda name: (
-            loaded if name == "stateful" else None
-        )
-        event = {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 50001,
-            "message"     : "continue",
-        }
-
-        dispatch_task = asyncio.create_task(dispatcher.handle_event(message_event(event)))
+        dispatcher.plugin_registry.get.side_effect = {"stateful": loaded}.get
+        dispatch_task = asyncio.create_task(dispatcher.handle_event(group_message("continue")))
         await cleanup_waiting.wait()
         replacement = await session_manager.create(
             12345, 50001, "stateful", {"step": "replacement"}
@@ -370,11 +327,9 @@ class TestMessageFlow:
         loaded = SimpleNamespace(
             module=SimpleNamespace(handle_session=MagicMock()), execution_gate=gate
         )
-        dispatcher.plugin_registry.get.side_effect = lambda name: (
-            loaded if name == "stateful" else None
-        )
-        command_holds_gate   = asyncio.Event()
-        allow_command_delete = asyncio.Event()
+        dispatcher.plugin_registry.get.side_effect = {"stateful": loaded}.get
+        command_holds_gate                         = asyncio.Event()
+        allow_command_delete                       = asyncio.Event()
 
         async def command_operation() -> bool:
             command_holds_gate.set()
@@ -383,14 +338,7 @@ class TestMessageFlow:
 
         command_task = asyncio.create_task(gate.run(command_operation))
         await command_holds_gate.wait()
-        event = {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 50001,
-            "message"     : "continue",
-        }
-        session_task = asyncio.create_task(dispatcher.handle_event(message_event(event)))
+        session_task = asyncio.create_task(dispatcher.handle_event(group_message("continue")))
         await asyncio.sleep(0)
 
         allow_command_delete.set()
