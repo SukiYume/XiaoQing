@@ -5,6 +5,7 @@ import random
 import secrets
 
 from ..models import Pet
+from ..utils import local_time_text
 from ..utils.constants import (
     COOLDOWN_TIMES,
     DAILY_LIMITS,
@@ -186,7 +187,7 @@ class SocialService:
 
         lines = ["📝 留言板", ""]
         for msg in messages:
-            created = msg["created_at"][:16]
+            created = local_time_text(msg["created_at"])
             lines.append(f"• [{created}] 来自 {msg['from_user_id']}: {msg['message']}")
         return True, "\n".join(lines)
 

@@ -22,6 +22,12 @@ def business_date(value: datetime | None = None) -> str:
     return _business_time(value).date().isoformat()
 
 
+def local_time_text(value: datetime | str) -> str:
+    """把数据库里的 UTC 时间写成上海时间，给群友看。"""
+    moment = datetime.fromisoformat(value) if isinstance(value, str) else value
+    return _business_time(moment).strftime("%Y-%m-%d %H:%M")
+
+
 def business_week() -> str:
     """返回定时任务使用的 ISO 周键。"""
     return _business_time().strftime("%G-W%V")

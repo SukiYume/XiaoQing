@@ -8,6 +8,7 @@ from ..services.admin_service import log_admin_operation, set_group_config
 from ..services.database import Database
 from ..services.economy_service import format_group_stats
 from ..services.social_service import SocialService
+from ..utils import local_time_text
 from ..utils.constants import PET_ACTION_LABELS, PET_SHOW_CONFIG
 from . import parse_target_user, split_first_word
 
@@ -151,7 +152,7 @@ def handle_manage_log(user_id: str, group_id: int, args: str, db: Database) -> t
 
     lines = [f"📋 操作日志 (最近{len(logs)}条)", ""]
     for log in logs:
-        lines.append(f"• {log.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
+        lines.append(f"• {local_time_text(log.created_at)}")
         lines.append(f"  操作者: {log.user_id}")
         if log.target_user_id:
             lines.append(f"  目标: {log.target_user_id}")

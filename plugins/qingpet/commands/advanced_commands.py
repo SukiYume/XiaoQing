@@ -10,6 +10,7 @@ from ..services.item_service import ITEMS, buy_item, resolve_item
 from ..services.pet_service import PetService
 from ..services.social_service import SocialService
 from ..services.user_service import UserService
+from ..utils import local_time_text
 from ..utils.constants import COOLDOWN_TIMES, DAILY_LIMITS, PET_SHOW_CONFIG, ItemType
 from ..utils.formatters import RANKING_TYPES, format_ranking_list, rank_label
 from ..utils.validators import validate_item_amount
@@ -527,7 +528,7 @@ def _show_info(group_id: int, db: Database) -> tuple[bool, str]:
         )
 
     votes = db.get_pet_show_votes(show["id"])
-    lines = [f"🏆 {show['title']}", "", f"截止时间: {show['end_time']}", ""]
+    lines = [f"🏆 {show['title']}", "", f"截止时间: {local_time_text(show['end_time'])}", ""]
 
     if votes:
         lines.append("当前排名:")

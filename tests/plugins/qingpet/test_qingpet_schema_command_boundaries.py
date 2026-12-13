@@ -13,7 +13,7 @@ from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.router import resolve_catalog_invocation
 from plugins.qingpet import main as qingpet_main
-from plugins.qingpet.commands.advanced_commands import handle_treat
+from plugins.qingpet.commands.advanced_commands import handle_show, handle_treat
 from plugins.qingpet.commands.basic_commands import handle_feed
 from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database import Database
@@ -243,6 +243,14 @@ def test_minigame_respects_configured_cooldown(qingpet_db):
     assert ok1 is True
     assert ok2 is False
     assert "冷却" in msg2
+
+
+def test_pet_show_deadline_is_shown_in_shanghai_time(qingpet_db):
+    show_id = qingpet_db.create_pet_show(70016, "春季展示会", 24)
+    with qingpet_db._get_connection() as conn:
+        conn.execute("UPDATE pet_shows SET end_time='2099-12-15T18:00:30.5' WHERE id=?", (show_id,))
+    _ok, text = handle_show("viewer", 70016, "", qingpet_db)
+    assert "2099-12-16 02:00" in text
 
 
 def test_pet_show_settlement_grants_temporary_champion_title(qingpet_db):
