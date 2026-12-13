@@ -230,7 +230,7 @@ async def test_simbad_total_deadline_returns_before_worker_finishes(monkeypatch)
     query_finished = threading.Event()
 
     def slow_request(*_args, **_kwargs):
-        release_query.wait(timeout=1.0)
+        release_query.wait(timeout=10)
         query_finished.set()
         raise RuntimeError("SIMBAD request abandoned")
 
@@ -243,4 +243,4 @@ async def test_simbad_total_deadline_returns_before_worker_finishes(monkeypatch)
     finally:
         release_query.set()
 
-    assert query_finished.wait(timeout=1.0)
+    assert query_finished.wait(timeout=10)

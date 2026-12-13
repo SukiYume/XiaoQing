@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import sys
 import textwrap
@@ -120,6 +121,8 @@ def write_plugin(
     (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
     (plugin_dir / "main.py").write_text(textwrap.dedent(source).strip() + "\n", encoding="utf-8")
     write_runtime_manifest(plugin_dir, name, **manifest)
+    # 导入系统按目录修改时间缓存文件列表，同一时刻连续写两个插件时会漏掉后一个。
+    importlib.invalidate_caches()
     return plugin_dir
 
 
