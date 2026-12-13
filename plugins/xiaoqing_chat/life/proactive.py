@@ -27,6 +27,7 @@ from core.sdk.address import (
 )
 from core.sdk.delivery import ScheduledDelivery
 from core.sdk.interfaces import DeliveryTarget
+from core.sdk.persona import SCOPE_CHAT, parse_clock
 from core.sdk.plugin_base import image, segments
 from core.sdk.public_errors import log_public_error
 from core.shared.lifecycle import to_thread_owned
@@ -49,7 +50,6 @@ from ..media.marker_resolver import (
 )
 from ..memory import client as memory_client
 from ..message_parts import build_text_message_parts, render_stored_message
-from ..persona import SCOPE_CHAT
 from ..post_reply_tasks import spawn_life_extraction
 from ..runtime_state import allocate_local_id, bound_state
 from ..store_base import get_profile_generation, session_is_current
@@ -57,7 +57,7 @@ from .daily_life import day_key, today_block
 from .online import fetch_share_candidates
 from .proactive_state import RHYTHM_DAYS, RHYTHM_HOURS, ProactiveRecord
 from .push_log import look_at_images
-from .schedule import describe_now, local_datetime, parse_clock, routine_slot_now, state_text
+from .schedule import describe_now, local_datetime, state_text
 from .self_timeline import self_timeline_block
 
 log = logging.getLogger(__name__)
@@ -954,7 +954,7 @@ async def run_proactive(
     # 群聊遵守安静时段；私聊普通检查另看作息，高优唤醒可在忙时发。
     urgent_run = only is not None
     moment     = local_datetime(now)
-    slot       = routine_slot_now(runtime.cfg.personality.card, moment)
+    slot       = runtime.cfg.personality.card.slot_at(moment)
     speaking   = False
     if not within_active_hours(
         cfg.active_hours_start, cfg.active_hours_end, moment.hour * 60 + moment.minute

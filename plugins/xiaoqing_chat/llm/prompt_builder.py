@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
+from core.sdk.persona import SCOPE_CHAT
 from core.sdk.plugin_base import resolve_bot_name
 
 from ..chat_event import is_bare_name_call
@@ -21,7 +22,6 @@ from ..message_parts import (
     render_message_parts,
     render_stored_message,
 )
-from ..persona import SCOPE_CHAT
 from .communication_constraints import (
     explicit_output_allocation,
     extract_local_term_definitions,

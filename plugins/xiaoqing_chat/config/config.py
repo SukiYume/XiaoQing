@@ -12,10 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator,
 
 from core.sdk.address import parse_owner_id
 from core.sdk.ai import declare_route_defaults, resolve_route_config
+from core.sdk.persona import PersonaCard
 
 from ..constants import DEFAULT_BOT_NAME_ONLY_REPLIES, DEFAULT_FALLBACK_IDLE_REPLIES
 from ..llm.gateway import LLMCallConfig
-from ..persona import PersonaCard, bundled_persona_card, load_persona_card, persona_card_path
+from ..persona import bundled_persona_card, persona_card_path
 
 # 三条 route 各自的调用参数；主配置里只需要给每条 route 指定模型，要改时才在那边写同名字段。
 declare_route_defaults(
@@ -422,7 +423,7 @@ def load_xiaoqing_chat_config(
     personality = dict(data.get("personality") or {})
     persona_file = str(personality.get("persona_file") or context_config.get("persona_file") or "")
     personality["persona_file"] = persona_file
-    personality["card"] = load_persona_card(persona_card_path(plugin_dir, persona_file))
+    personality["card"] = PersonaCard.load(persona_card_path(plugin_dir, persona_file))
     data["personality"] = personality
     cfg: XiaoQingChatConfig = XiaoQingChatConfig.model_validate(data)
     # 模型路由从部署配置读取，防止插件行为文件覆盖已选的提供方。

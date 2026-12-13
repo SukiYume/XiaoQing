@@ -3,22 +3,18 @@
 from __future__ import annotations
 
 import logging
-import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
+from core.sdk.persona import Availability, PersonaCard
 from core.sdk.plugin_base import resolve_bot_name
-from core.shared.constants import BUNDLED_PERSONA_FILE
 from core.shared.log import LogEvent
 
 from .config import LifeConfig
 
 log = logging.getLogger(__name__)
-
-Availability = Literal["free", "busy", "asleep"]
 
 _LOOKAHEAD_MIN   = 24 * 60
 _SCAN_STEP_MIN   = 5
@@ -33,109 +29,18 @@ class Presence:
     minutes_until_sleep: int | None
 
 
-@dataclass(frozen=True, slots=True)
-class RoutineSlot:
-    days        : frozenset[int]
-    start       : int
-    end         : int
-    activity    : str
-    availability: Availability
-
-
-@dataclass(frozen=True, slots=True)
-class LifePersona:
-    facts  : str
-    routine: tuple[str, ...]
-    slots  : tuple[RoutineSlot, ...]
-
-    def current_slot(self, moment: datetime) -> RoutineSlot | None:
-        minute = moment.hour * 60 + moment.minute
-        today  = moment.weekday()
-        for slot in self.slots:
-            if slot.end > slot.start:
-                if today in slot.days and slot.start <= minute < slot.end:
-                    return slot
-            elif (today in slot.days and minute >= slot.start) or (
-                (today - 1) % 7 in slot.days and minute < slot.end
-            ):
-                return slot
-        return None
-
-
-_WEEKDAYS      = {day: i for i, day in enumerate("一二三四五六日")}
-_WEEKDAYS["天"] = 6
-_DAY_GROUPS    = {"每天": range(7), "天天": range(7), "工作日": range(5), "周末": range(5, 7)}
-_CLOCK_RANGE   = re.compile(
-    r"(\S+)\s+(\d{1,2}):(\d{2})\s*[-~～–—至到]\s*(\d{1,2}):(\d{2})\s+(.+?)(?:\s*[（(]([忙睡闲])[)）])?$"
-)
-
-
-def _slot(line: str) -> RoutineSlot:
-    matched = _CLOCK_RANGE.fullmatch(line.strip())
-    if matched is None:
-        raise ValueError(f"作息条目格式错误：{line}")
-    days, h1, m1, h2, m2, text, tag = matched.groups()
-    start, end = int(h1) * 60 + int(m1), int(h2) * 60 + int(m2)
-    if max(start, end) > 1440 or max(int(m1), int(m2)) > 59 or start == end:
-        raise ValueError(f"作息条目时间错误：{line}")
-    if days in _DAY_GROUPS:
-        active = frozenset(_DAY_GROUPS[days])
-    elif bounds := re.fullmatch(
-        r"(?:周|星期)?([一二三四五六日天])(?:至|到|-|~|～)(?:周|星期)?([一二三四五六日天])", days
-    ):
-        a, b = (_WEEKDAYS[d] for d in bounds.groups())
-        active = frozenset((a + i) % 7 for i in range((b - a) % 7 + 1))
-    elif re.fullmatch(
-        r"(?:周|星期)?[一二三四五六日天](?:[、,，/](?:周|星期)?[一二三四五六日天])*", days
-    ):
-        active = frozenset(_WEEKDAYS[d] for d in days if d in _WEEKDAYS)
-    else:
-        raise ValueError(f"作息条目的日期格式错误：{days}")
-    availability: Availability = "busy" if tag == "忙" else "asleep" if tag == "睡" else "free"
-    return RoutineSlot(active, start, end % 1440, text.strip(), availability)
-
-
-def read_persona(config: Mapping[str, Any]) -> LifePersona:
-    path = Path(str(config.get("persona_file") or "").strip() or BUNDLED_PERSONA_FILE)
-    document = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
-    parts = re.split(r"^##[ \t]+([^\n]+?)[ \t]*$", document, flags=re.MULTILINE)
-    name               = resolve_bot_name(config.get("bot_name"))
-    facts              = [f"你的名字是{name}。"]
-    routine: list[str] = []
-    if not any(part.strip() for part in parts[::2]):
-        raise ValueError("人设卡是空的")
-    for title, body in zip(["", *parts[1::2]], parts[::2], strict=True):
-        tags = {tag.strip() for tag in re.findall(r"〔([^〕]*)〕", title)}
-        if tags - {"聊天", "办事", "心境", "作息"}:
-            raise ValueError(f"人设卡「{title}」含未知标记")
-        title = re.sub(r"〔[^〕]*〕", "", title).strip()
-        body  = body.strip()
-        if not body:
-            continue
-        label   = title if ":" in title or "：" in title else f"{title}："
-        section = f"{label}\n{body}" if title else body
-        if not tags:
-            facts.append(section)
-        if "作息" in tags:
-            routine.extend(re.findall(r"^[ \t]*[-*][ \t]+(.+?)[ \t]*$", body, re.MULTILINE))
-    return LifePersona(
-        "\n\n".join(facts).replace("{{name}}", name), tuple(routine), tuple(map(_slot, routine))
-    )
-
-
-def persona_card(context: Any) -> LifePersona | None:
+def persona_card(context: Any) -> PersonaCard | None:
     try:
-        return read_persona(context.get_settings_snapshot().config)
+        return PersonaCard.configured(context.get_settings_snapshot().config)
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         log.debug(LogEvent("persona.unavailable", error=exc))
         return None
 
 
 def persona_facts(context: Any) -> str:
-    card = persona_card(context)
-    if card is not None:
-        return card.facts
-    return f"你是{resolve_bot_name(context.get_settings_snapshot().config.get('bot_name'))}。"
+    card     = persona_card(context)
+    bot_name = context.get_settings_snapshot().config.get("bot_name")
+    return f"你是{resolve_bot_name(bot_name)}。" if card is None else card.facts(bot_name)
 
 
 def _quiet_presence(cfg: LifeConfig, moment: datetime) -> Presence:
@@ -163,15 +68,15 @@ def _until_sleep(asleep_at: Callable[[datetime], bool], moment: datetime) -> int
     return None
 
 
-def _routine_presence(card: LifePersona, moment: datetime) -> Presence | None:
+def _routine_presence(card: PersonaCard, moment: datetime) -> Presence | None:
     if not card.slots:
         return None
-    slot = card.current_slot(moment)
+    slot = card.slot_at(moment)
     if slot is not None and slot.availability == "asleep":
         return Presence("asleep", slot.activity, 0)
 
     def asleep_at(point: datetime) -> bool:
-        found = card.current_slot(point)
+        found = card.slot_at(point)
         return found is not None and found.availability == "asleep"
 
     until = _until_sleep(asleep_at, moment)

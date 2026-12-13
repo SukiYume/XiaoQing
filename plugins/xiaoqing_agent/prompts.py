@@ -14,9 +14,10 @@ from zoneinfo import ZoneInfo
 
 from core import VERSION
 from core.sdk.interfaces import PluginContextProtocol, PluginPrincipal
+from core.sdk.persona import PersonaCard
 from core.sdk.plugin_base import resolve_bot_name
 from core.sdk.router import CommandCatalogNode, command_access
-from core.shared.constants import BUNDLED_PERSONA_FILE, now_in_configured_timezone
+from core.shared.constants import now_in_configured_timezone
 
 from .tasks import AgentTask, Unattended, describe_record, record_initiator
 
@@ -79,29 +80,7 @@ def self_description(context: PluginContextProtocol) -> str:
 
 def configured_persona(context: PluginContextProtocol) -> str:
     config = context.get_settings_snapshot().config
-    path   = Path(config.get("persona_file") or BUNDLED_PERSONA_FILE)
-    document = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
-    parts = re.split(r"^##[ \t]+([^\n]+?)[ \t]*$", document, flags=re.MULTILINE)
-    if not any(part.strip() for part in parts[::2]):
-        raise ValueError("人设卡是空的")
-    name             = resolve_bot_name(config.get("bot_name"))
-    facts            = [f"你的名字是{name}。"]
-    style: list[str] = []
-    for title, body in zip(["", *parts[1::2]], parts[::2], strict=True):
-        tags = {tag.strip() for tag in re.findall(r"〔([^〕]*)〕", title)}
-        if tags - {"聊天", "办事", "心境", "作息"}:
-            raise ValueError(f"人设卡「{title}」含未知标记")
-        title = re.sub(r"〔[^〕]*〕", "", title).strip()
-        body  = body.strip()
-        if not body:
-            continue
-        label   = title if ":" in title or "：" in title else f"{title}："
-        section = f"{label}\n{body}" if title else body
-        if not tags:
-            facts.append(section)
-        elif "办事" in tags and not tags.intersection({"心境", "作息"}):
-            style.append(section)
-    return "\n\n".join(facts + style).replace("{{name}}", name)
+    return PersonaCard.configured(config).for_agent(config.get("bot_name"))
 
 
 def configured_bot_name(context: Any) -> str:

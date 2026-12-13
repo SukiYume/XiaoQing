@@ -45,7 +45,7 @@ from .proactive import (
     outgoing_delivery,
     route_is_current,
 )
-from .schedule import describe_now, local_datetime, routine_slot_now
+from .schedule import describe_now, local_datetime
 
 log = logging.getLogger(__name__)
 
@@ -323,7 +323,7 @@ async def run_followups(context: Any) -> list[ScheduledDelivery]:
     if not (runtime.cfg.enable_smalltalk and runtime.cfg.life.enable_watch_requests):
         return []
     now  = time.time()
-    slot = routine_slot_now(runtime.cfg.personality.card, local_datetime(now))
+    slot = runtime.cfg.personality.card.slot_at(local_datetime(now))
     if slot is not None and slot.availability == "asleep":
         return []  # 睡着时不取：取走的请求会记一次交付，醒了再说
     rows = await fetch_followups(context, runtime)

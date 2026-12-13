@@ -82,7 +82,7 @@ flowchart TD
 | `follow_ups.py` | 用 `inbound_backlog` 检查同一个人后面有没有聊天消息。命令、单独的链接、`@` 别人和空消息不算。`yields_to_follow_up` 决定这一轮让不让，`carry_turn` 把没回答的话和“仍在跟她说”的状态交给下一条，45 秒内有效；生成前和投递前都用它们 |
 | `frequency_control.py` | 检查间隔、冷却和参与概率，记录当前会话的参与决定。找出只有内置表情、没有内容的图片和标点的群消息，按低信息群消息处理 |
 | `generation_limiter.py` | 限制所有聊天、单个会话和单个用户同时生成多少回复，以及每个用户每天最多生成多少次。同一会话的下一轮会先等上一条回复保存结果 |
-| `persona.py` | 读取名字和 `core/persona.md`，按标记取出人物事实、聊天方式、示例、办事规则、心情和作息 |
+| `persona.py` | 找到这个插件用的人设卡文件。卡片由 `core.sdk.persona` 解析，按标记取出人物事实、聊天方式、示例、办事规则、心情和作息 |
 | `turn_generation.py` | 在会话锁内写入用户消息，取得本轮参与决定；获准后准备回复所需材料 |
 | `reply_plan.py` | 汇集当轮资料、人设、统一记忆与近期对话 |
 | `reply_generator.py` | 请求生成并解析草稿、核对依据，必要时携带具体原因修正一次。保存草稿和每次尝试的结果，整理分段，并把图片接到回复里 |
@@ -127,7 +127,7 @@ flowchart TD
 | 模块 | 负责什么 |
 |---|---|
 | `daily_life.py` | 生成每天的小事，避免和前四天重复。每件事都有细节，还会在失败后等一会儿再试；只给当天已经到时间的内容，被问到以前时才取前几天的 |
-| `schedule.py` | 按 Core 时区显示时间。读取人设卡〔作息〕，给出当前状态和今天的安排（`day_plan_text`），计算插话和打字的系数（`routine_factor`） |
+| `schedule.py` | 按 Core 时区显示时间。读取人设卡〔作息〕，给出当前状态和今天的安排（`routine_day_plan`），计算插话和打字的系数（`routine_factor`） |
 | `closing_guard.py` | 私聊双方都已经道别时，决定是否不再回复 |
 | `self_timeline.py` | 检查她说过的近况、打算、承诺和往事，决定保存多久、谁能看到。群里的近况、打算和往事可以共用；承诺和私聊内容只留在原来的会话。实际记录存在统一记忆，往事 `story` 保留 90 天到一年，单独读取 |
 | `open_loops.py` | 定义群友未完话头和私聊里已经到时间的承诺（`OpenLoop.promise`），检查回复有没有问到，再生成提示。实际记录存在统一记忆，按说话人取出“顺便问”或“对方正在回答”；承诺只用“顺便问” |
@@ -309,7 +309,7 @@ flowchart TD
 
 人设卡保存在 `PersonalityConfig.card`。没有标记的事实会给聊天和表达学习使用。写回复时，人物事实放在系统提示词开头，标记为〔聊天〕的内容放在末尾，靠近最近的对话。agent 使用人物事实和〔办事〕内容。
 
-人设卡使用 `{{name}}` 表示名字，`persona.py` 会换成当前的 `bot_name`，因此不用写死。历史里的她保存成 `assistant`，显示时使用现在的名字。
+人设卡使用 `{{name}}` 表示名字，取文字时换成当前的 `bot_name`，因此不用写死。历史里的她保存成 `assistant`，显示时使用现在的名字。
 
 ---
 
@@ -349,7 +349,7 @@ flowchart TD
 | 连续消息怎样等完再答 | `follow_ups.py` |
 | 回复频率和插话概率 | `frequency_control.py` |
 | 写回复时使用什么内容 | `context_builder.py`、`reply_plan.py`、`llm/prompt_builder.py` |
-| 她的性格和说话方式 | `core/persona.md`（默认人设卡）、`persona.py`、`config/config.py` 的 `PersonalityConfig` |
+| 她的性格和说话方式 | `core/persona.md`（默认人设卡）、`core/sdk/persona.py`、`config/config.py` 的 `PersonalityConfig` |
 | 草稿与依据检查 | `reply_generator.py`、`llm/postprocess.py` |
 | 收到图片后怎样处理 | `media/event_media.py`、`media/sources.py`、`media/event_media_analysis.py` |
 | 怎样选择并发送图片 | `media/marker_resolver.py`、`reply_payload.py` |

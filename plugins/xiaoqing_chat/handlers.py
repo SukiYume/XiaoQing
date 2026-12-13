@@ -60,7 +60,7 @@ from .life.closing_guard import should_stay_silent
 from .life.daily_life import day_key, ensure_today
 from .life.online import probe_online_life
 from .life.push_log import Push, image_paths
-from .life.schedule import local_datetime, routine_factor, routine_slot_now
+from .life.schedule import local_datetime, routine_factor
 from .life.schedule import state_text as routine_state_text
 from .media.event_media import build_effective_user_text
 from .memory.memory import idle_gap_before_turn, is_conversation_reply
@@ -555,8 +555,8 @@ def _apply_routine(event: dict[str, Any], hctx: HandlerContext) -> float:
     life = hctx.runtime.cfg.life
     if not life.enable_schedule_state:
         return 1.0
-    slot = routine_slot_now(hctx.runtime.cfg.personality.card, local_datetime())
-    event["_xc_routine_text"] = routine_state_text(slot)
+    slot                              = hctx.runtime.cfg.personality.card.slot_at(local_datetime())
+    event["_xc_routine_text"]         = routine_state_text(slot)
     event["_xc_routine_availability"] = slot.availability if slot is not None else "free"
     if not life.schedule_affects_pacing:
         return 1.0

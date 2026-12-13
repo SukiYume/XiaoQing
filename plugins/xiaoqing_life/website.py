@@ -13,11 +13,11 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
+from core.sdk.persona import PersonaCard
 from core.shared.constants import DEFAULT_CONFIG_TIMEZONE
 
 from .config import SESSION_MINUTES, parse_life_config
 from .lifecycle import is_experience
-from .persona_bridge import read_persona
 from .stats import day_key, life_date
 from .stores import life_data_directory, read_collection
 from .travel import travel_entries
@@ -43,8 +43,8 @@ def live_status(root: Path, moment: datetime | None = None) -> dict:
     cfg    = parse_life_config(config.get("plugins", {}).get("xiaoqing_life", {}))
     if persona_file := (config.get("persona_file") or "").strip():
         config["persona_file"] = str(root / "config" / persona_file)
-    card     = read_persona(config)
-    slot     = card.current_slot(now)
+    card     = PersonaCard.configured(config)
+    slot     = card.slot_at(now)
     activity = slot.activity if slot else "自由时间"
     scene    = "desk"
     if slot and slot.availability == "asleep":

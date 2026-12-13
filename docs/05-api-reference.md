@@ -1229,6 +1229,25 @@ session.is_expired() -> bool
 
 ---
 
+## 人设卡（`core.sdk.persona`）
+
+聊天、办事和生活插件用同一个解析器读取人设卡。标题末尾的〔聊天〕〔办事〕〔心境〕〔作息〕决定一节交给谁，不带标记的是人物事实：
+
+```python
+from core.sdk.persona import PersonaCard
+
+config = context.get_settings_snapshot().config
+card   = PersonaCard.configured(config)
+
+card.facts(config.get("bot_name"))      # 人物事实
+card.for_agent(config.get("bot_name"))  # 人物事实和〔办事〕各节
+card.slot_at(context.now())             # 此刻的作息时段，自由时间为 None
+```
+
+卡片是空的、标记不认识或作息条目写错时抛出 `ValueError`。
+
+---
+
 ## 参数解析
 
 命令需要带引号的文字、选项或整数范围时，使用这组函数：

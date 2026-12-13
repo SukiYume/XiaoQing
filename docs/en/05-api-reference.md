@@ -1211,6 +1211,25 @@ session.is_expired() -> bool
 
 Changes to the `session` passed to `handle_session()` or to the copy in an `update_session()` callback are saved when the function returns normally. Changes to the copy from `get_session()` are not saved.
 
+<a id="persona-card"></a>
+
+## Persona card (`core.sdk.persona`)
+
+The Chat, Agent and Life plugins read the persona card with the same parser. A tag at the end of a heading, 〔聊天〕 (chat), 〔办事〕 (tasks), 〔心境〕 (moods) or 〔作息〕 (routine), decides who receives the section. Sections without a tag are facts about the character:
+
+```python
+from core.sdk.persona import PersonaCard
+
+config = context.get_settings_snapshot().config
+card   = PersonaCard.configured(config)
+
+card.facts(config.get("bot_name"))      # facts about the character
+card.for_agent(config.get("bot_name"))  # facts plus the 〔办事〕 sections
+card.slot_at(context.now())             # the current routine slot, None in free time
+```
+
+An empty card, an unknown tag or a malformed routine entry raises `ValueError`.
+
 <a id="argument-parsing"></a>
 
 ## Argument parsing
