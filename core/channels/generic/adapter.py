@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from aiohttp import ClientConnectorError, ClientError, WSMsgType, web
+from aiohttp import ClientConnectorError, ClientError, ClientTimeout, WSMsgType, web
 from pydantic import Field, ValidationInfo, field_validator
 
 from core.channels.admission import InboundEventUnavailable
@@ -203,8 +203,9 @@ class Adapter:
         return split_text_action(action, self.capabilities.max_text_length)
 
     async def send_action(self, action: CanonicalAction) -> bool | None:
-        socket = self.socket
-        echo   = uuid.uuid4().hex
+        socket  = self.socket
+        timeout = float(self.config.get("ack_timeout_seconds", 10))
+        echo    = uuid.uuid4().hex
         payload = {**action.model_dump(mode="json"), "echo": echo}
         if socket is None or socket.closed:
             if not self.action_url:
@@ -214,9 +215,9 @@ class Adapter:
                     self.session,
                     "POST",
                     self.action_url,
-                    limits         = BodyLimits(),
-                    headers        = {"Authorization": f"Bearer {self.outbound_token}"},
-                    request_kwargs = {"json": payload},
+                    limits  = BodyLimits(),
+                    headers = {"Authorization": f"Bearer {self.outbound_token}"},
+                    request_kwargs={"json": payload, "timeout": ClientTimeout(total=timeout)},
                 )
                 ack = parse_bounded_json(response)
                 if (
@@ -237,7 +238,7 @@ class Adapter:
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self.pending[echo]                     = future
         try:
-            async with asyncio.timeout(float(self.config.get("ack_timeout_seconds", 10))):
+            async with asyncio.timeout(timeout):
                 await socket.send_json(payload)
                 result = await future
             if result.get("delivered") is True:

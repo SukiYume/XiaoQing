@@ -241,14 +241,15 @@ class Adapter:
         chat, user = msg["chat"], msg["from"]
         if user.get("is_bot") or chat["type"] not in {"group", "supergroup", "private"}:
             return None
-        private = chat["type"] == "private"
-        text    = msg.get("text", msg.get("caption", ""))
-        parts   = text_entities(
-            text or "",
-            msg.get("entities") or msg.get("caption_entities") or [],
-            self.username,
-            self.self_id,
-        )
+        private  = chat["type"] == "private"
+        text     = msg.get("text", msg.get("caption", ""))
+        entities = msg.get("entities") or msg.get("caption_entities") or []
+        parts    = text_entities(text or "", entities, self.username, self.self_id)
+        # 开头的命令还带着 @用户名，说明是发给群里另一个机器人的。
+        if any(e["type"] == "bot_command" and e["offset"] == 0 for e in entities) and (
+            "@" in parts[0].data["text"]
+        ):
+            return None
         if "reply_to_message" in msg:
             parts.insert(
                 0,

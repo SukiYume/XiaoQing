@@ -226,7 +226,9 @@ def decode_event(event: dict[str, Any], channel_id: str) -> CanonicalEvent | Non
     event = OneBotEvent.model_validate(event).model_dump()
     if event.get("post_type") != "message" or event.get("user_id") is None:
         return None
-    group   = event.get("group_id")
+    # 私聊还是群聊以 message_type 为准。私聊报文附带的群号只说明来源，不能当成回复地址。
+    kind    = event.get("message_type")
+    group   = event.get("group_id") if kind == "group" else None
     message = event.get("message") or event.get("raw_message") or []
     if isinstance(message, str):
         message = [{"type": "text", "data": {"text": message}}]
@@ -236,7 +238,7 @@ def decode_event(event: dict[str, Any], channel_id: str) -> CanonicalEvent | Non
         channel_id = channel_id,
         platform   = "onebot",
         event_type = "message",
-        chat_type  = "private" if group is None else "group",
+        chat_type  = kind,
         user_id    = event["user_id"],
         group_id   = group,
         self_id    = event.get("self_id"),

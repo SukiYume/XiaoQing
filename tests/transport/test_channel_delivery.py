@@ -15,7 +15,9 @@ from aiohttp.test_utils import TestServer
 
 from core.app import XiaoQingApp
 from core.app.delivery import AppDeliveryMixin
+from core.channels.generic.adapter import Adapter as BridgeAdapter
 from core.channels.onebot.adapter import Adapter
+from core.channels.onebot.codec import decode_event
 from core.channels.onebot.transport import OneBotActionOutcomeUnknown, OneBotHttpSender
 from core.sdk.delivery import (
     ActionCollector,
@@ -107,7 +109,16 @@ async def test_inbound_event_uses_same_long_message_splitter_as_active_delivery(
 
 
 @pytest.mark.unit
-async def test_app_handle_upstream_event(app):
+@pytest.mark.parametrize(
+    ("kind", "sent", "recipient"),
+    [
+        ("group", "send_group_msg", {"group_id": 67890}),
+        ("private", "send_private_msg", {"user_id": 12345}),
+    ],
+)
+async def test_app_handle_upstream_event(app, kind, sent, recipient):
+    """回复去向按 message_type 定，私聊报文里附带的群号不影响。"""
+
     adapter = attach_test_channel(app)
 
     # Mock ws_client
@@ -118,16 +129,17 @@ async def test_app_handle_upstream_event(app):
 
     event = {
         "post_type"   : "message",
-        "message_type": "group",
+        "message_type": kind,
         "user_id"     : 12345,
         "group_id"    : 67890,
         "message"     : "/echo",
     }
 
-    await app.channel_manager.dispatch_admitted(message_event(event))
+    await app.channel_manager.dispatch_admitted(decode_event(event, "qq"))
     adapter.ws_client.send_action.assert_awaited_once()
     action = adapter.ws_client.send_action.await_args.args[0]
-    assert action["action"] == "send_group_msg" and action["params"]["group_id"] == 67890
+    assert action["action"] == sent
+    assert {k: v for k, v in action["params"].items() if k != "message"} == recipient
 
 
 @pytest.mark.parametrize("first", [True, False, None])
@@ -585,3 +597,24 @@ async def test_inbound_broadcast_receives_the_action_without_the_marker():
 
     assert await send_sensitive_private(adapter, 123, _message()) is True
     assert broadcast and "_sensitive_action" not in broadcast[0]
+
+
+async def test_bridge_http_receipt_is_unknown_after_the_configured_wait():
+    release = asyncio.Event()
+
+    async def silent(_request):
+        await release.wait()
+        return web.json_response({})
+
+    bridge = web.Application()
+    bridge.router.add_post("/action", silent)
+    async with TestServer(bridge) as remote, ClientSession() as session:
+        adapter = BridgeAdapter(
+            "bridge",
+            {"action_url": str(remote.make_url("/action")), "ack_timeout_seconds": 0.05},
+            {"inbound_token": "in", "outbound_token": "out"},
+            Mock(http_session=session),
+        )
+        action = message_action("hi", user_id="abc", channel_id="bridge")
+        assert await asyncio.wait_for(adapter.send_action(action), 5) is None
+        release.set()

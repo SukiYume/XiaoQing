@@ -81,7 +81,9 @@ class AppDeliveryMixin:
                 await asyncio.shield(receipt.record(False))
             raise
         adapter = self.channel_manager.adapters.get(action.channel_id)
-        last    = len(actions) - 1
+        if adapter is None:
+            logger.warning(LogEvent("send.channel_missing", channel=action.channel_id))
+        last = len(actions) - 1
         # 第一条就被明确拒绝时整条消息没有发出，可以重来；之后某条失败或结果不明时照样发完其余几条，
         # 整条记为未知。
         outcome: bool | None = True

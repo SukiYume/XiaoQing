@@ -267,6 +267,26 @@ async def test_media_input_classification(telegram, field, meta, kind):
     assert event.segments[0].type == kind and event.segments[0].data["file_id"] == "abc"
 
 
+@pytest.mark.parametrize(
+    ("command", "received"),
+    [("/help", "/help 天气"), ("/help@Test_Bot", "/help 天气"), ("/help@other_bot", None)],
+)
+async def test_group_command_for_another_bot_is_left_alone(telegram, command, received):
+    event = telegram[0].event(
+        {
+            "message": {
+                "chat"      : {"type": "group", "id": -1},
+                "from"      : {"id": 42},
+                "message_id": 92,
+                "text"      : command + " 天气",
+                "entities"  : [{"type": "bot_command", "offset": 0, "length": len(command)}],
+            }
+        }
+    )
+    text = event and "".join(segment.data["text"] for segment in event.segments)
+    assert text == received
+
+
 async def test_unreachable_server_is_retried_and_rejected_token_stops_startup(unused_tcp_port):
     """启动时连不上就在后台重试，恢复后照常收消息。令牌被拒才中止启动。"""
 
