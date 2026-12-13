@@ -47,43 +47,29 @@ function convertWebp(src, dst, maxSize, quality) {
   if (res.status !== 0) throw new Error(`WebP 转换失败 (${src}): ${res.stderr || res.error?.message}`);
 }
 
-function copyRequired(src, dst) {
-  if (!fs.existsSync(src)) throw new Error(`缺少模型资源: ${src}`);
+function copyFile(src, dst) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   fs.copyFileSync(src, dst);
 }
 
 function buildWebModel(edition, outRoot) {
-  const srcDir   = path.join(MODELS_DIR, edition);
-  const modelSrc = path.join(srcDir, 'xiaoqing.model3.json');
-  if (!fs.existsSync(modelSrc)) throw new Error(`缺少版本模型配置 (${edition}): ${modelSrc}`);
-
+  const srcDir = path.join(MODELS_DIR, edition);
   const dstDir = path.join(outRoot, 'models', edition);
-  fs.mkdirSync(dstDir, { recursive: true });
+  const setting = JSON.parse(fs.readFileSync(path.join(srcDir, 'xiaoqing.model3.json'), 'utf8'));
+  const refs    = setting.FileReferences;
 
-  const setting = JSON.parse(fs.readFileSync(modelSrc, 'utf8'));
-  const refs    = setting.FileReferences ?? {};
-  if (!refs.Moc) throw new Error(`模型配置缺少 Moc 引用 (${edition}): ${modelSrc}`);
-
-  for (const name of [refs.Moc, refs.Physics, refs.DisplayInfo, refs.Pose, 'viewer.json']) {
-    if (name) copyRequired(path.join(srcDir, name), path.join(dstDir, name));
-  }
-  for (const list of Object.values(refs.Motions ?? {})) {
-    for (const entry of list) copyRequired(path.join(srcDir, entry.File), path.join(dstDir, entry.File));
-  }
-  for (const entry of refs.Expressions ?? []) {
-    copyRequired(path.join(srcDir, entry.File), path.join(dstDir, entry.File));
-  }
-
-  const textures = refs.Textures ?? [];
-  if (!textures.length) throw new Error(`模型配置缺少贴图引用 (${edition}): ${modelSrc}`);
+  const files = [
+    refs.Moc, refs.Physics, refs.DisplayInfo, 'viewer.json',
+    ...Object.values(refs.Motions).flat().map((entry) => entry.File),
+    ...refs.Expressions.map((entry) => entry.File),
+  ];
+  for (const name of files) copyFile(path.join(srcDir, name), path.join(dstDir, name));
 
   let rawTexBytes  = 0;
   let webpTexBytes = 0;
   const webTextures = [];
-  for (const texRel of textures) {
+  for (const texRel of refs.Textures) {
     const texSrc = path.join(srcDir, texRel);
-    if (!fs.existsSync(texSrc)) throw new Error(`缺少模型贴图 (${edition}): ${texSrc}`);
     const outRel = `xiaoqing.${TEXTURE_SIZE}/${path.basename(texRel, path.extname(texRel))}.webp`;
     const texDst = path.join(dstDir, outRel);
     convertWebp(texSrc, texDst, TEXTURE_SIZE, 92);
@@ -94,9 +80,7 @@ function buildWebModel(edition, outRoot) {
   refs.Textures = webTextures;
   fs.writeFileSync(path.join(dstDir, 'xiaoqing.model3.json'), JSON.stringify(setting));
 
-  const iconSrc = path.join(srcDir, 'icon.png');
-  if (!fs.existsSync(iconSrc)) throw new Error(`缺少版本图标 (${edition}): ${iconSrc}`);
-  convertWebp(iconSrc, path.join(dstDir, 'icon.webp'), 128, 90);
+  convertWebp(path.join(srcDir, 'icon.png'), path.join(dstDir, 'icon.webp'), 128, 90);
 
   return { edition, rawTexBytes, webpTexBytes, totalBytes: dirSize(dstDir) };
 }
@@ -121,7 +105,7 @@ try {
   fs.mkdirSync(STAGE_DIR, { recursive: true });
   fs.copyFileSync(path.join(VENDOR_DIR, 'core/live2dcubismcore.min.js'), path.join(STAGE_DIR, 'live2dcubismcore.min.js'));
   fs.cpSync(path.join(FRAMEWORK, 'Shaders/WebGL'), path.join(STAGE_DIR, 'shaders'), { recursive: true });
-  copyRequired(path.join(HERE, 'codex-preview/fusion-pixel.woff2'), path.join(STAGE_DIR, 'fusion-pixel.woff2'));
+  copyFile(path.join(HERE, 'codex-preview/fusion-pixel.woff2'), path.join(STAGE_DIR, 'fusion-pixel.woff2'));
   fs.copyFileSync(path.join(HERE, 'src/widget.html'), path.join(STAGE_DIR, 'index.html'));
 
   // 2. 分别打包轻量化入口（零 Cubism 顶层依赖）与按需载入的 Live2D 运行时

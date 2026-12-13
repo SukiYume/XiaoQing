@@ -337,10 +337,6 @@ export class ViewerModel extends CubismUserModel {
     }
   }
 
-  motionCount(group: string): number {
-    return this.setting.getMotionCount(group);
-  }
-
   /**
    * Starts a motion cross-fading over the playing one, if the priority lets it.  A cross-fade would
    * turn the one-frame swap of a drawn set into a ramp (the set half shown, the arms of both sets
@@ -379,7 +375,7 @@ export class ViewerModel extends CubismUserModel {
   }
 
   startRandomMotion(group: string, priority = PRIORITY_NORMAL): boolean {
-    const count = this.motionCount(group);
+    const count = this.setting.getMotionCount(group);
     if (count === 0) return false;
     return this.startMotion(group, Math.floor(Math.random() * count), priority);
   }
@@ -481,9 +477,13 @@ export class ViewerModel extends CubismUserModel {
     }
   }
 
-  draw(gl: WebGLRenderingContext, mvp: CubismMatrix44, viewport: number[]): void {
+  /** Clears the canvas to transparent and draws the model into the width × height viewport. */
+  draw(gl: WebGLRenderingContext, mvp: CubismMatrix44, width: number, height: number): void {
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     this.getRenderer().setMvpMatrix(mvp);
-    this.getRenderer().setRenderState(gl.getParameter(gl.FRAMEBUFFER_BINDING), viewport);
+    this.getRenderer().setRenderState(gl.getParameter(gl.FRAMEBUFFER_BINDING), [0, 0, width, height]);
     this.getRenderer().drawModel();
   }
 
@@ -497,10 +497,6 @@ export class ViewerModel extends CubismUserModel {
       originY: info.CanvasOriginY,
       ppu: info.PixelsPerUnit,
     };
-  }
-
-  parameterIds(): string[] {
-    return Array.from(this._model.getModel().parameters.ids);
   }
 
   parameterValue(name: string): number {

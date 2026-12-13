@@ -23,7 +23,7 @@
 import { CubismFramework, LogLevel, Option } from '@framework/live2dcubismframework';
 import { CubismMatrix44 } from '@framework/math/cubismmatrix44';
 import { AutoFlags, mvpMatrix, PRIORITY_FORCE, ViewerModel } from './model';
-import { MenuItem, PetBrain } from './pet';
+import { MenuItem, PET_FPS, PetBrain, SLEEP_FPS } from './pet';
 
 const params = new URLSearchParams(location.search);
 const modelUrl = params.get('model');
@@ -31,7 +31,7 @@ const mode = params.get('mode') ?? 'live';
 const background = params.get('bg') ?? 'transparent';
 const margin = Number(params.get('margin') ?? '0.04');
 const useMic = params.get('mic') === '1';
-let frame = params.get('frame') ?? 'full';
+const frame = params.get('frame') ?? 'full';
 
 document.body.style.background = background;
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
@@ -139,9 +139,6 @@ interface PetShell {
 const WHEEL_PER_ZOOM_STEP = 100;
 /** How often the pixel under a still cursor is read back to decide click-through (ms). */
 const THROUGH_EVERY = 80;
-/** Frame rate cap in pet mode (awake / asleep) so high-refresh monitors do not spin the GPU idle. */
-const PET_FPS = 60;
-const SLEEP_FPS = 30;
 
 /** Whether the rendered model covers the window pixel (CSS coordinates).  WebGL counts rows from
  * the bottom: the pixel at row y from the top is height - 1 - y. */
@@ -156,10 +153,7 @@ function isOpaque(clientX: number, clientY: number): boolean {
 
 function render(): void {
   if (status !== 'ready' || gl.isContextLost()) return;
-  gl.viewport(0, 0, canvas.width, canvas.height);
-  gl.clearColor(0, 0, 0, 0);
-  gl.clear(gl.COLOR_BUFFER_BIT);
-  model.draw(gl, mvp(), [0, 0, canvas.width, canvas.height]);
+  model.draw(gl, mvp(), canvas.width, canvas.height);
 }
 
 /** Builds the renderer on the current context and draws; once after loading, again after each restore. */
@@ -205,9 +199,6 @@ const viewer = {
   setAuto(flags: Partial<AutoFlags>): void {
     Object.assign(model.auto, flags);
   },
-  setFrame(value: string): void {
-    frame = value;
-  },
   startMotion(group: string, index: number): boolean {
     return model.startMotion(group, index, PRIORITY_FORCE);
   },
@@ -223,23 +214,11 @@ const viewer = {
   resetPhysics(): void {
     model.resetPhysics();
   },
-  lookAt(x: number, y: number): void {
-    model.lookAt(x, y);
-  },
   /** Advances the simulation by seconds in fixed steps, then draws once. */
   step(seconds: number, fps = 60): void {
     const frames = Math.max(1, Math.round(seconds * fps));
     for (let i = 0; i < frames; i++) model.update(1 / fps);
     render();
-  },
-  render,
-  info() {
-    return {
-      canvas: model.canvas(),
-      parameters: model.parameterIds(),
-      motions: Array.from(model.motions.keys()),
-      expressions: Array.from(model.expressions.keys()),
-    };
   },
   value(name: string): number {
     return model.parameterValue(name);
@@ -247,7 +226,6 @@ const viewer = {
   drawableBox(id: string): number[] | null {
     return model.drawableBox(id);
   },
-  windowToCanvas,
   canvasToWindow,
 };
 (window as unknown as { viewer: typeof viewer }).viewer = viewer;

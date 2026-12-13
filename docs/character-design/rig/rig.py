@@ -808,7 +808,7 @@ class Rig:
         await self.icon(call)
         variants = await self.vts_variants(call)
         write_json(self.staging / 'viewer.json', shell.viewer(self.frames, self.anchors['head']['center'], self.show, setting, self.hit_areas()))
-        write_json(self.staging / 'xiaoqing.vtube.json', shell.vtube(self.data['name'], self.edition, setting, set(self.params), self.show, variants, self.data.get('vtube')))
+        write_json(self.staging / 'xiaoqing.vtube.json', shell.vtube(self.data['name'], self.edition, setting, set(self.params), self.show, variants, self.data['vtube']))
         print(f'package {self.staging}:', ', '.join(sorted(p.relative_to(self.staging).as_posix() for p in self.staging.rglob('*') if p.is_file())))
 
     # 换上交付件：工程先复制到交付位置旁的临时名再改名盖上旧的；运行包目录先把旧的挪进 work，再把新的挪过去（挪不过去时

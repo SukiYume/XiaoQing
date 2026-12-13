@@ -3,12 +3,10 @@
 
 import { CubismFramework, LogLevel, Option } from '@framework/live2dcubismframework';
 import { mvpMatrix, PRIORITY_FORCE, ViewerModel } from './model';
-import { MenuItem, PetBrain } from './pet';
+import { MenuItem, PET_FPS, PetBrain, SLEEP_FPS } from './pet';
 
 const MARGIN    = 0.03;
 const MASK_SIZE = 1024;
-const PET_FPS   = 60;
-const SLEEP_FPS = 30;
 
 export interface PetRuntime {
   frameAspect(): number;
@@ -110,10 +108,7 @@ async function create(
       lastTime = now;
       brain.update(dt);
       model.update(dt);
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      model.draw(gl, mvp(), [0, 0, canvas.width, canvas.height]);
+      model.draw(gl, mvp(), canvas.width, canvas.height);
     };
     rafId = requestAnimationFrame(tick);
   };

@@ -3,7 +3,7 @@
 // when the process exits for a page left open.
 //
 //   const page = await openViewer({ model, mode, size, frame, margin, bg });
-//   await page.evaluate('window.viewer.info()');
+//   await page.evaluate('window.viewer.value("ParamAngleX")');
 //   await page.screenshot(file);
 //   page.close();
 import fs from 'node:fs';

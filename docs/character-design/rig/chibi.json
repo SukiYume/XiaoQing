@@ -3,9 +3,8 @@
  "psd":  "art/chibi/xiaoqing.psd",
  "dist": "dist/models/chibi",
  "vtube": {
-  "play_idle": false,
   "position_amount": [4, 6, 8],
-  "saved_position": {"position": [0.0, 0.0, 0.0], "scale": 0.82},
+  "scale": 0.82,
   "smoothing": {"FaceAngleX": 25, "FaceAngleY": 25, "EyeRightX": 30, "EyeRightY": 30, "BrowLeftY": 20, "BrowRightY": 20, "VoiceVolumePlusMouthOpen": 2, "VoiceFrequencyPlusMouthSmile": 3, "MouthX": 6}
  },
 

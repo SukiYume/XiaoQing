@@ -19,6 +19,9 @@ import { PRIORITY_FORCE, PRIORITY_NORMAL, ViewerModel } from './model';
 
 type Point = number[];
 
+/** Frame rate caps awake and asleep, so high-refresh monitors do not spin the GPU idle. */
+export const PET_FPS = 60;
+export const SLEEP_FPS = 30;
 const SLEEP_AFTER_SECONDS = 150;
 const ACTION_EVERY_SECONDS = [25, 55];
 /** Cursor movement this close to her (CSS pixels) postpones sleep. */

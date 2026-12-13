@@ -59,7 +59,7 @@ flowchart LR
 | `dist/viewer/` | 独立 OBS 透明浏览器源部署包（含 `index.html`、`viewer.js`、`live2dcubismcore.min.js`、`shaders/`、`serve.cjs`），由 `node pet/build.mjs` 构建，不随仓库分发 |
 | `dist/desktop-pet/` | 完全自包含的 Windows 桌面宠物单目录分发包（含 `start-pet.cmd`、`electron/`、`main.js`、`preload.js`、`menu.html`、`fusion-pixel.woff2`、`serve.cjs`、`package.json`、`viewer/` 与 `models/`），由 `node pet/build.mjs --desktop` 构建，不随仓库分发 |
 | `dist/web-pet/` | 通用网页 Live2D 挂件静态部署包（含 `xiaoqing-pet.js`、`xiaoqing-pet-runtime.js`、`live2dcubismcore.min.js`、`shaders/`、`index.html` 与 `models/`），由 `node pet/build-widget.mjs` 构建，不随仓库分发 |
-| `dist/codex-pet/` | Codex 桌宠精灵包（`spritesheet.webp`、`pet.json`、`fusion-pixel.woff2` 与交互预览页 `index.html`） |
+| `dist/codex-pet/` | Codex 桌宠精灵包（`spritesheet.webp`、`pet.json`）；交互预览页 `index.html` 与 `fusion-pixel.woff2` 由 `rig/build_codex_pet.py` 从 `pet/codex-preview/` 复制进来，不随仓库分发 |
 | `vendor/` | 本地构建依赖，不随公开仓库分发（`cubism/` 存放闭源 Cubism SDK for Web，`cubism53-native-mcp/` 存放 Cubism 5.3 原生 MCP 桥接工具） |
 
 ## 快速开始
@@ -117,7 +117,7 @@ node pet/build-widget.mjs
 
 ### Codex 桌宠
 
-`dist/codex-pet/` 包含 `spritesheet.webp`（`1536 × 1872` 透明 8×9 无损图集，单格 `192 × 208`，正面 6 行由 `dist/models/chibi` 4× Live2D 渲染，左右侧跑与跳跃由 `art/codex-pet/` 无损透明 PNG 提取，共 57 帧）、`pet.json` 与独立交互预览页 `index.html`（源码位于 `pet/codex-preview/`）。直接用浏览器打开 `dist/codex-pet/index.html`（或通过 `node pet/serve.cjs` / `node dist/viewer/serve.cjs` 访问）即可体验悬停跳跃、左右拖拽奔跑、四档背景切换与逐帧检视；部署到 Codex 时将 `spritesheet.webp` 与 `pet.json` 复制到 `~/.codex/pets/<pet-id>/` 即可启用。
+`dist/codex-pet/` 包含 `spritesheet.webp`（`1536 × 1872` 透明 8×9 无损图集，单格 `192 × 208`，正面 6 行由 `dist/models/chibi` 4× Live2D 渲染，左右侧跑与跳跃由 `art/codex-pet/` 无损透明 PNG 提取，共 57 帧）与 `pet.json`；运行 `rig/build_codex_pet.py` 后，目录里还有独立交互预览页 `index.html`（源码位于 `pet/codex-preview/`）。直接用浏览器打开 `dist/codex-pet/index.html`（或通过 `node pet/serve.cjs` / `node dist/viewer/serve.cjs` 访问）即可体验悬停跳跃、左右拖拽奔跑、四档背景切换与逐帧检视；部署到 Codex 时将 `spritesheet.webp` 与 `pet.json` 复制到 `~/.codex/pets/<pet-id>/` 即可启用。
 
 ### OBS 浏览器源
 

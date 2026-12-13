@@ -3,9 +3,8 @@
  "psd":  "art/standard/xiaoqing.psd",
  "dist": "dist/models/standard",
  "vtube": {
-  "play_idle": false,
   "position_amount": [0, 0, 0],
-  "saved_position": {"position": [0.0, 0.0, 0.0], "scale": 0.86},
+  "scale": 0.86,
   "smoothing": {"FaceAngleX": 25, "FaceAngleY": 25, "EyeRightX": 30, "EyeRightY": 30, "BrowLeftY": 20, "BrowRightY": 20, "VoiceVolumePlusMouthOpen": 2, "VoiceFrequencyPlusMouthSmile": 3, "MouthX": 6}
  },
 

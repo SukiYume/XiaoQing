@@ -124,19 +124,14 @@ def hotkey(edition, name, action, file, key, button):
 #   name, edition : 在 VTube Studio 里显示的模型名、版本名（模型 ID 由它派生，重建不变）
 #   model3        : 导出的 model3；params : 模型里有的参数 ID
 #   variants      : {登记的动作/表情文件名: 运行包里给 VTube Studio 的变体文件名}，有变体的快捷键指向变体
-#   options       : 该版直播用的待机、整体位移和输入平滑设置
-def vtube(name, edition, model3, params, show, variants, options=None):
+#   options       : 该版直播用的整体位移幅度、全身缩放和输入平滑设置
+def vtube(name, edition, model3, params, show, variants, options):
 
-    options  = options or {}
-    groups   = model3['FileReferences']['Motions']
-    all_idle = [Path(e['File']).name for e in groups.get(show['behaviour']['idle'], [])]
-    idle     = all_idle if options.get('play_idle', True) else []
-    x, y, z    = options.get('position_amount', [6, 8, 11])
-    smooth = options.get('smoothing', {})
-    saved  = options.get('saved_position', {})
-    px, py, pz = [float(v) for v in saved.get('position', [0.0, 0.0, 0.0])]
-    scale      = saved.get('scale', 1.0)
-    sx, sy, sz = [float(v) for v in (scale if isinstance(scale, list) else [scale, scale, scale])]
+    groups = model3['FileReferences']['Motions']
+    idle   = [Path(e['File']).name for e in groups.get(show['behaviour']['idle'], [])]
+    x, y, z = options['position_amount']
+    scale  = options['scale']
+    smooth = options['smoothing']
 
     # 动作快捷键按 performance.json 的顺序（待机组除外）依次取 MOTION_KEYS，表情依次取 EXPRESSION_KEYS；
     # 什么都不改的表情（每行都是加 0 或乘 1）是“取消全部表情”的键
@@ -167,13 +162,12 @@ def vtube(name, edition, model3, params, show, variants, options=None):
 
     return {
         "Version": 1, "Name": name, "ModelID": uuid.uuid5(uuid.NAMESPACE_URL, f"xiaoqing/{edition}").hex,
-        "FileReferences": {"Icon": "icon.png", "Model": "xiaoqing.model3.json",
-                           "IdleAnimation": idle[0] if idle else "",
-                           "IdleAnimationWhenTrackingLost": idle[1] if len(idle) > 1 else (all_idle[0] if all_idle else "")},
+        "FileReferences": {"Icon": "icon.png", "Model": "xiaoqing.model3.json", "IdleAnimation": "",
+                           "IdleAnimationWhenTrackingLost": idle[0] if idle else ""},
         "ModelSaveMetadata": {"LastSavedVTubeStudioVersion": "1.35.10", "LastSavedPlatform": "Steam", "LastSavedDateUTC": "",
                               "LastSavedDateLocalTime": "", "LastSavedDateUnixMillisecondTimestamp": "0", "TotalSaveCount": 0},
-        "SavedModelPosition": {"Position": {"x": px, "y": py, "z": pz}, "Rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
-                               "Scale": {"x": sx, "y": sy, "z": sz}},
+        "SavedModelPosition": {"Position": {"x": 0.0, "y": 0.0, "z": 0.0}, "Rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
+                               "Scale": {"x": scale, "y": scale, "z": scale}},
         "ModelPositionMovement": {"Use": any((x, y, z)), "X": x, "Y": y, "Z": z, "SmoothingX": 10, "SmoothingY": 10, "SmoothingZ": 10},
         "ItemSettings": {"OnlyMoveWhenPinned": False, "AllowNormalHotkeyTriggers": True, "Multiplier_HeadAngleX": 1.0,
                          "Multiplier_HeadAngleY": 1.0, "Multiplier_HeadAngleZ": 1.0, "Shift_HeadAngleX": 0.0, "Shift_HeadAngleY": 0.0,
