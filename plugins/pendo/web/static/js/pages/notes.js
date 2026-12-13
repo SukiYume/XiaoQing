@@ -797,9 +797,7 @@ function renderPage() {
             pageSize: PAGE_SIZE,
             total: _total,
             onChange: async (page) => {
-                const nextPage = Math.max(1, nonNegativeInteger(page));
-                if (nextPage === _page) return;
-                _page = nextPage;
+                _page = page;
                 await loadAndRender();
             },
         });

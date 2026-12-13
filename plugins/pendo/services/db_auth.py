@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from .db import Database
 
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
-# 用户标识、设备标识、CSRF 令牌和 Widget JTI 共用的长度上限。
+# 设备标识、CSRF 令牌和 Widget JTI 共用的长度上限。
 _MAX_AUTH_FIELD_CHARS: Final = 256
 
 
@@ -148,11 +148,6 @@ class WebAuthRepositoryMixin:
         return digest
 
     @staticmethod
-    def _validate_auth_owner(owner_id: str) -> str:
-        _bounded_text(owner_id, "web auth owner_id is invalid")
-        return owner_id if ":" in owner_id else owner_id.strip()
-
-    @staticmethod
     def _validate_auth_times(created_at: int, expires_at: int) -> tuple[int, int]:
         if type(created_at) is not int or type(expires_at) is not int:
             raise TypeError("web auth timestamps must be integers")
@@ -166,7 +161,6 @@ class WebAuthRepositoryMixin:
         """持久化仅可使用一次的浏览器登录码摘要。"""
 
         digest = self._validate_auth_digest(code_digest, "login code digest")
-        owner  = self._validate_auth_owner(owner_id)
         issued, expires = self._validate_auth_times(issued_at, expires_at)
         with self.transaction(immediate=True) as conn:
             conn.execute("DELETE FROM login_code_registry WHERE expires_at <= ?", (issued,))
@@ -176,7 +170,7 @@ class WebAuthRepositoryMixin:
                     (code_digest, owner_id, issued_at, expires_at)
                 VALUES (?, ?, ?, ?)
                 """,
-                (digest, owner, issued, expires),
+                (digest, owner_id, issued, expires),
             )
 
     def consume_login_code(self, code_digest: str, *, now: int) -> str | None:
@@ -213,7 +207,6 @@ class WebAuthRepositoryMixin:
         """在返回 Cookie 前持久化浏览器会话摘要。"""
 
         digest = self._validate_auth_digest(session_digest, "web session digest")
-        owner  = self._validate_auth_owner(owner_id)
         created, expires = self._validate_auth_times(created_at, expires_at)
         device = _bounded_text(device_id, "web session device_id is invalid")
         csrf   = _bounded_text(csrf_token, "web session CSRF token is invalid")
@@ -228,7 +221,7 @@ class WebAuthRepositoryMixin:
                      created_at, expires_at, demo)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (digest, device, owner, csrf, created, expires, int(demo)),
+                (digest, device, owner_id, csrf, created, expires, int(demo)),
             )
 
     def get_web_session_record(self, session_digest: str, *, now: int) -> dict[str, object] | None:
@@ -260,40 +253,34 @@ class WebAuthRepositoryMixin:
     # ==================== Web Widget 令牌认证 ====================
 
     @staticmethod
-    def _validate_widget_token_record(
-        jti: str, owner_id: str, issued_at: int, expires_at: int
-    ) -> tuple[str, str, int, int]:
+    def _validate_widget_token_record(jti: str, issued_at: int, expires_at: int) -> str:
         token_id = _bounded_text(jti, "widget token jti is invalid")
-        owner    = _bounded_text(owner_id, "widget token owner_id is invalid")
         if type(issued_at) is not int or type(expires_at) is not int:
             raise TypeError("widget token timestamps must be integers")
         if expires_at <= issued_at:
             raise ValueError("widget token expiry must follow issuance")
-        return token_id, owner, issued_at, expires_at
+        return token_id
 
     def register_widget_token(
         self, jti: str, owner_id: str, *, issued_at: int, expires_at: int
     ) -> None:
         """在令牌交付前持久化新签发的 JTI。"""
 
-        token_id, owner, issued, expires = self._validate_widget_token_record(
-            jti, owner_id, issued_at, expires_at
-        )
+        token_id = self._validate_widget_token_record(jti, issued_at, expires_at)
         with self.transaction(immediate=True) as conn:
-            conn.execute("DELETE FROM widget_token_registry WHERE expires_at <= ?", (issued,))
+            conn.execute("DELETE FROM widget_token_registry WHERE expires_at <= ?", (issued_at,))
             conn.execute(
                 """
                 INSERT INTO widget_token_registry
                     (jti, owner_id, issued_at, expires_at, revoked_at)
                 VALUES (?, ?, ?, ?, NULL)
                 """,
-                (token_id, owner, issued, expires),
+                (token_id, owner_id, issued_at, expires_at),
             )
 
     def revoke_widget_tokens(self, owner_id: str) -> int:
         """撤销指定用户全部未过期的 Widget 凭据。"""
 
-        owner     = _bounded_text(owner_id, "widget token owner_id is invalid")
         timestamp = int(time.time())
         with self.transaction(immediate=True) as conn:
             cursor = conn.execute(
@@ -302,7 +289,7 @@ class WebAuthRepositoryMixin:
                 SET revoked_at = ?
                 WHERE owner_id = ? AND revoked_at IS NULL AND expires_at > ?
                 """,
-                (timestamp, owner, timestamp),
+                (timestamp, owner_id, timestamp),
             )
             return max(0, cursor.rowcount)
 
@@ -310,8 +297,7 @@ class WebAuthRepositoryMixin:
         """仅当 JTI 已登记、未过期且未撤销时返回真。"""
 
         token_id = str(jti or "").strip()
-        owner    = str(owner_id or "")
-        if not token_id or not owner:
+        if not token_id:
             return False
         timestamp = _require_unix_time(
             int(time.time()) if now is None else now, "widget token verification time is invalid"
@@ -324,7 +310,7 @@ class WebAuthRepositoryMixin:
             FROM widget_token_registry
             WHERE jti = ? AND owner_id = ? AND revoked_at IS NULL AND expires_at > ?
             """,
-                (token_id, owner, timestamp),
+                (token_id, owner_id, timestamp),
             )
             .fetchone()
         )

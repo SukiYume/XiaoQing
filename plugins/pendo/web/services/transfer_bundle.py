@@ -15,7 +15,12 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 from ...models.item import Item
 from ...utils.time_utils import is_valid_timezone
-from ...utils.validators import COMMON_ITEM_FIELDS, SUPPORTED_ITEM_TYPES, TYPE_SPECIFIC_ITEM_FIELDS
+from ...utils.validators import (
+    COMMON_ITEM_FIELDS,
+    EVENT_COLLECTION_FIELDS,
+    SUPPORTED_ITEM_TYPES,
+    TYPE_SPECIFIC_ITEM_FIELDS,
+)
 
 TRANSFER_FORMAT              : Final = "pendo-bundle"
 TRANSFER_VERSION             : Final = 2
@@ -49,33 +54,13 @@ FILE_NAME_TO_TYPE: Final[Mapping[str, str]] = MappingProxyType(
 TIME_FIELD_BY_TYPE: Final[Mapping[str, str]] = MappingProxyType(
     {"ledger": "ledger_date", "note": "created_at", "diary": "diary_date"}
 )
-COMMON_FIELDS: Final[frozenset[str]] = frozenset(COMMON_ITEM_FIELDS) - {"type", "owner_id"}
-TYPE_FIELDS  : Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+COMMON_FIELDS    : Final[frozenset[str]] = frozenset(COMMON_ITEM_FIELDS) - {"type", "owner_id"}
+COLLECTION_FIELDS: Final[frozenset[str]] = frozenset(EVENT_COLLECTION_FIELDS) - {
+    "owner_id",
+    "version",
+}
+TYPE_FIELDS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {item_type: frozenset(fields) for item_type, fields in TYPE_SPECIFIC_ITEM_FIELDS.items()}
-)
-EVENT_COLLECTION_FIELDS: Final[frozenset[str]] = frozenset(
-    {
-        "id",
-        "kind",
-        "title",
-        "content",
-        "category",
-        "location",
-        "tags",
-        "notes",
-        "context",
-        "visibility",
-        "timezone",
-        "rrule",
-        "reminder_rules",
-        "start_time",
-        "end_time",
-        "source_item_id",
-        "created_at",
-        "updated_at",
-        "deleted",
-        "deleted_at",
-    }
 )
 RESERVED_IMPORT_FIELDS: Final[frozenset[str]] = frozenset(
     {"_type", "_schema", "owner_id", "_bundle_line"}
@@ -160,7 +145,7 @@ def _business_fields(
     raw: dict[str, Any], item_type: str, *, importing: bool = False
 ) -> dict[str, Any]:
     allowed = (
-        EVENT_COLLECTION_FIELDS
+        COLLECTION_FIELDS
         if item_type == EVENT_COLLECTION_TYPE
         else COMMON_FIELDS | TYPE_FIELDS[item_type]
     )

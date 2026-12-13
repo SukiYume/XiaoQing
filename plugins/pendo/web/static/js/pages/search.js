@@ -392,9 +392,7 @@ function renderPage() {
             pageSize: PAGE_SIZE,
             total: _total,
             onChange: async (page) => {
-                const nextPage = Math.max(1, nonNegativeInteger(page));
-                if (nextPage === _page) return;
-                _page = nextPage;
+                _page = page;
                 await doSearch();
             },
         });
@@ -608,11 +606,12 @@ function attachListeners() {
     });
 }
 
-export async function render(container) {
+// 放弃在途查询并清掉结果，搜索词保留给下一次渲染。
+function resetResults() {
     _searchVersion += 1;
     _unsubscribeDataChanges?.();
     _unsubscribeDataChanges = null;
-    _container = container;
+    _container = null;
     _results = [];
     _total = 0;
     _page = 1;
@@ -623,6 +622,11 @@ export async function render(container) {
     _loading = false;
     _hasSearched = false;
     _lastSearchSignature = '';
+}
+
+export async function render(container) {
+    resetResults();
+    _container = container;
     _unsubscribeDataChanges = subscribeDataChanges(null, async () => {
         if ((!_query.trim() && !_preset) || !_hasSearched) return;
         await doSearch({ force: true });
@@ -632,22 +636,9 @@ export async function render(container) {
 }
 
 export function destroy() {
-    _searchVersion += 1;
-    _unsubscribeDataChanges?.();
-    _unsubscribeDataChanges = null;
-    _container = null;
-    _results = [];
-    _total = 0;
-    _page = 1;
+    resetResults();
     _query = '';
     _preset = '';
-    _activeType = '';
-    _activeCategory = '';
-    _activeCategoryField = 'category';
-    _activeCategoryTypeHint = '';
-    _loading = false;
-    _hasSearched = false;
-    _lastSearchSignature = '';
 }
 
 export function onRouteEnter(params) {

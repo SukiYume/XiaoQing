@@ -35,6 +35,7 @@ from ..utils.time_utils import (
     utc_now_iso,
 )
 from ..utils.validators import (
+    EVENT_COLLECTION_FIELDS,
     ledger_amount_filter_to_cents,
     sanitize_search_keyword,
     validate_category,
@@ -118,35 +119,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         for item_class in ITEM_TYPE_CLASS_MAP.values()
         for field_name in item_class.__dataclass_fields__
     )
-    _IMMUTABLE_UPDATE_FIELDS      = frozenset({"id", "owner_id", "type", "created_at", "version"})
-    _EVENT_COLLECTION_JSON_FIELDS = frozenset({"tags", "context", "reminder_rules"})
-    _EVENT_COLLECTION_FIELDS      = frozenset(
-        {
-            "id",
-            "owner_id",
-            "kind",
-            "title",
-            "content",
-            "category",
-            "location",
-            "tags",
-            "notes",
-            "context",
-            "visibility",
-            "timezone",
-            "rrule",
-            "reminder_rules",
-            "start_time",
-            "end_time",
-            "source_item_id",
-            "created_at",
-            "updated_at",
-            "deleted",
-            "deleted_at",
-            "version",
-        }
-    )
-    _EVENT_COLLECTION_UPDATE_FIELDS = _EVENT_COLLECTION_FIELDS - {
+    _IMMUTABLE_UPDATE_FIELDS        = frozenset({"id", "owner_id", "type", "created_at", "version"})
+    _EVENT_COLLECTION_JSON_FIELDS   = frozenset({"tags", "context", "reminder_rules"})
+    _EVENT_COLLECTION_UPDATE_FIELDS = EVENT_COLLECTION_FIELDS - {
         "id",
         "owner_id",
         "kind",
@@ -571,37 +546,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 self._sync_reminder_logs(cursor, data["id"], data["remind_times"])
             self._refresh_fts(data["id"], conn)
 
-    def _log_transfer_with_cursor(
-        self,
-        cursor: sqlite3.Cursor,
-        *,
-        owner_id: str,
-        action: str,
-        bundle_id: str | None                 = None,
-        filename: str | None                  = None,
-        types: list[str] | None               = None,
-        record_count: int                     = 0,
-        result_summary: dict[str, Any] | None = None,
-    ) -> int:
-        cursor.execute(
-            """INSERT INTO transfer_logs
-               (owner_id, action, bundle_id, filename, types, record_count, result_summary, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                owner_id,
-                action,
-                bundle_id,
-                filename,
-                json.dumps(types or [], ensure_ascii=False),
-                record_count,
-                json.dumps(result_summary or {}, ensure_ascii=False),
-                utc_now_iso(),
-            ),
-        )
-        if cursor.lastrowid is None:
-            raise RuntimeError("迁移日志写入后未返回主键")
-        return cursor.lastrowid
-
     def batch_insert_items(self, items: list[dict[str, Any]], owner_id: str) -> None:
         """在单事务中插入条目、提醒和全文索引。"""
         if items:
@@ -768,10 +712,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                     (owner_id, bundle_id, utc_now_iso()),
                 )
             counts = {key: len(rows) for key, rows in details.items()}
-            self._log_transfer_with_cursor(
-                cursor,
-                owner_id       = owner_id,
-                action         = "import",
+            self.log_transfer(
+                owner_id,
+                "import",
                 bundle_id      = bundle_id,
                 filename       = filename,
                 types          = types,
@@ -2896,19 +2839,24 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         result_summary: dict[str, Any] | None = None,
     ) -> int:
         """记录数据迁移操作日志，返回日志 ID"""
-        conn   = self.get_connection()
-        cursor = conn.cursor()
-        with conn:
-            return self._log_transfer_with_cursor(
-                cursor,
-                owner_id       = owner_id,
-                action         = action,
-                bundle_id      = bundle_id,
-                filename       = filename,
-                types          = types,
-                record_count   = record_count,
-                result_summary = result_summary,
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """INSERT INTO transfer_logs
+                   (owner_id, action, bundle_id, filename, types, record_count, result_summary, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    owner_id,
+                    action,
+                    bundle_id,
+                    filename,
+                    json.dumps(types or [], ensure_ascii=False),
+                    record_count,
+                    json.dumps(result_summary or {}, ensure_ascii=False),
+                    utc_now_iso(),
+                ),
             )
+        assert cursor.lastrowid is not None
+        return cursor.lastrowid
 
     def get_transfer_logs(
         self, owner_id: str, limit: int = 50, offset: int = 0
@@ -3006,7 +2954,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         return f"%{escaped}%"
 
     def _prepare_data(self, data: dict[str, Any], *, collection: bool = False) -> dict[str, Any]:
-        allowed     = self._EVENT_COLLECTION_FIELDS if collection else self._ITEM_FIELDS
+        allowed     = EVENT_COLLECTION_FIELDS if collection else self._ITEM_FIELDS
         json_fields = self._EVENT_COLLECTION_JSON_FIELDS if collection else self._JSON_FIELDS
         unknown     = data.keys() - allowed
         if unknown:

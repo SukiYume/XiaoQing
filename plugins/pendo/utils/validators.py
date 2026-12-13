@@ -71,6 +71,31 @@ COMMON_ITEM_FIELDS = {
     "version",
 }
 
+EVENT_COLLECTION_FIELDS = {
+    "id",
+    "owner_id",
+    "kind",
+    "title",
+    "content",
+    "category",
+    "location",
+    "tags",
+    "notes",
+    "context",
+    "visibility",
+    "timezone",
+    "rrule",
+    "reminder_rules",
+    "start_time",
+    "end_time",
+    "source_item_id",
+    "created_at",
+    "updated_at",
+    "deleted",
+    "deleted_at",
+    "version",
+}
+
 TYPE_SPECIFIC_ITEM_FIELDS = {
     "event": {
         "start_time",
