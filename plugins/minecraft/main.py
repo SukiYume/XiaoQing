@@ -544,9 +544,7 @@ def _log_delivery(
             bucket.pending = False
 
     # 结果未知时消息可能已经送达。推进该日志游标，下一轮从后面的事件开始。
-    receipt = DeliveryReceipt(
-        expected_actions=1, commit=commit_cursor, rollback=rollback, unknown=commit_cursor
-    )
+    receipt = DeliveryReceipt(commit=commit_cursor, rollback=rollback, unknown=commit_cursor)
     delivery = ScheduledDelivery(
         conn.target, tuple(segments(message)), receipt, timeout_seconds=MC_SEND_TIMEOUT_SECONDS
     )

@@ -333,9 +333,7 @@ async def scheduled_auth(context: PluginContextProtocol) -> list[ScheduledDelive
                     latest["notified_at"] = time.time()
                     write_json(context.data_dir / "auth-state.json", latest)
 
-            receipt = DeliveryReceipt(
-                expected_actions=1, commit=commit, rollback=lambda: None, unknown=lambda: None
-            )
+            receipt = DeliveryReceipt(commit=commit, rollback=lambda: None, unknown=lambda: None)
             return [
                 ScheduledDelivery.private(
                     user,

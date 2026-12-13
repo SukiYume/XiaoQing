@@ -53,8 +53,8 @@ from core.sdk.interfaces import (
 )
 from core.sdk.router import command_access
 from core.sdk.types import CanonicalAction
-from core.shared.atomic_store import AtomicJsonStore
-from core.shared.lifecycle import LazyAsyncLock, to_thread_owned
+from core.shared.atomic_store import load_json, write_json
+from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent, log_scope, new_request_id
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ def _scheduled_action_allowed(principal: PluginPrincipal, action: CanonicalActio
     return action.target in principal.delivery_targets
 
 
-# 未加载且存有数据、超时或失败的清理任务记入磁盘。插件重新加载或定时重试时恢复。
+# 未加载且存有数据、超时或失败的清理任务记入磁盘。启动时和定时重试时恢复。
 FORGET_PENDING_FILE = "forget_pending.json"
 
 
@@ -91,7 +91,7 @@ class PluginContextFactory:
     def __init__(self, app: XiaoQingApp) -> None:
         self.app                                          = app
         self._settings: dict[str, PluginSettingsSnapshot] = {}
-        self._ownership                                   = LazyAsyncLock()
+        self._ownership                                   = asyncio.Lock()
 
     def build(
         self,
@@ -117,12 +117,7 @@ class PluginContextFactory:
         elif not self.app.identity_service.owns(principal):
             raise PermissionError("plugin context principal was not issued by this application")
         if principal.kind == "user":
-            try:
-                identifiers = tuple(
-                    None if value is None else peer_text(value) for value in (user_id, group_id)
-                )
-            except (TypeError, ValueError) as exc:
-                raise PermissionError("invalid user principal identifiers") from exc
+            identifiers = tuple(None if v is None else peer_text(v) for v in (user_id, group_id))
             if identifiers != (principal.user_id, principal.group_id):
                 raise PermissionError("plugin context identifiers do not match its principal")
 
@@ -397,7 +392,7 @@ class PluginContextFactory:
 
         registry = self.app.identity_service.registry
         if registry.static:
-            async with self._ownership.get():
+            async with self._ownership:
                 hooks, missing = self._owner_hooks()
                 if missing:
                     logger.warning(LogEvent("identity.static_unchecked", plugins=",".join(missing)))
@@ -406,7 +401,7 @@ class PluginContextFactory:
     async def _link_account(
         self, principal: PluginPrincipal, command: str, args: str
     ) -> tuple[str, str]:
-        async with self._ownership.get():
+        async with self._ownership:
             require_permission(lambda: self.app.identity_service.owns(principal))
             assert principal.user_id is not None
             raw     = format_owner_id(principal.channel_id, principal.user_id)
@@ -430,7 +425,7 @@ class PluginContextFactory:
 
         def checked(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
             async def call(*args: Any) -> Any:
-                async with self._ownership.get():
+                async with self._ownership:
                     require_permission(lambda: self.app.identity_service.owns(principal))
                     return await method(owner, *args)
 
@@ -475,8 +470,6 @@ class PluginContextFactory:
         declared_capabilities: frozenset[str] = frozenset(),
         uses_services: frozenset[str]         = frozenset(),
     ) -> PluginCapabilities:
-        if not self.app.identity_service.owns(principal):
-            raise PermissionError("plugin context principal was not issued by this application")
         user                    = principal.kind == "user"
         granted: dict[str, Any] = {
             "is_bot_admin": user
@@ -541,7 +534,7 @@ class PluginContextFactory:
             if "forget_scope" in declared_capabilities and resetting():
 
                 async def forget() -> ForgetOutcome:
-                    async with self._ownership.get():
+                    async with self._ownership:
                         require_permission(resetting)
                         return await self._forget_scope(principal.scope)
 
@@ -557,8 +550,14 @@ class PluginContextFactory:
         calls    : dict[str, Callable[..., Awaitable[Any]]] = {}
         summaries: dict[str, Callable[..., Awaitable[Any]]] = {}
         groups   : dict[str, dict[str, Callable[..., Any]]] = {}
-        user = principal.kind == "user"
-        check_caller = self.app.plugin_manager.service_caller_guard(plugin)
+        user                                                = principal.kind == "user"
+        caller                                              = self.app.plugin_manager.get(plugin)
+
+        def check_caller() -> None:
+            """调用方的执行门关闭后，它此前取得的服务入口不能再用。"""
+
+            if caller is not None and caller.execution_gate.closed:
+                raise PermissionError("service caller was unloaded")
 
         def allowed(rule: ServiceRule) -> bool:
             subject = rule.subject
@@ -699,20 +698,12 @@ class PluginContextFactory:
     def _forget_pending(self) -> dict[str, list[str]]:
         """还欠着没清的范围：``{插件名: [范围, ...]}``。"""
 
-        path = self.app.plugin_manager.data_root / FORGET_PENDING_FILE
-        data = AtomicJsonStore(path).read({"version": 1, "pending": {}}, raise_on_error=True)
-        pending = data.get("pending") if isinstance(data, dict) else None
-        if not isinstance(pending, dict) or data.get("version") != 1:
-            raise ValueError("待遗忘记录格式错误")
-        for scopes in pending.values():
-            if not isinstance(scopes, list):
-                raise ValueError("待遗忘范围格式错误")
-            for scope in scopes:
-                parse_scope(scope)
-        return pending
+        path                 = self.app.plugin_manager.data_root / FORGET_PENDING_FILE
+        data: dict[str, Any] = load_json(path, {"version": 1, "pending": {}})
+        return cast(dict[str, list[str]], data["pending"])
 
     async def forget_scope(self, scope: str) -> ForgetOutcome:
-        async with self._ownership.get():
+        async with self._ownership:
             return await self._forget_scope(scope)
 
     async def _forget_scope(self, scope: str) -> ForgetOutcome:
@@ -726,7 +717,7 @@ class PluginContextFactory:
         plugins = self.app.plugin_manager
         ready, missing = await asyncio.to_thread(plugins.storage_plugins, "forget")
         names    = [*ready, *missing]
-        unloaded = tuple(sorted(name for name in names if plugins.get(name) is None))
+        unloaded = tuple(missing)
         missed   = await self._run_forgets([(name, scope) for name in sorted(names)])
         failed   = tuple(name for name, _scope in missed if name not in unloaded)
         logger.info(
@@ -766,13 +757,13 @@ class PluginContextFactory:
         没清成的里有加载着的插件时，排好 ``FORGET_RETRY_SECONDS`` 秒后的重试。
         """
 
-        store   = AtomicJsonStore(self.app.plugin_manager.data_root / FORGET_PENDING_FILE)
+        path    = self.app.plugin_manager.data_root / FORGET_PENDING_FILE
         pending = self._forget_pending()
         for name, scope in targets:
             if scope not in pending.setdefault(name, []):
                 pending[name].append(scope)
         # 先记下清理责任。取消或进程中断后按原范围继续。
-        await to_thread_owned(store.write_with_backup, {"version": 1, "pending": pending})
+        await to_thread_owned(write_json, path, {"version": 1, "pending": pending})
         cleared = await asyncio.gather(*(self._forget_one(name, scope) for name, scope in targets))
         failed  = []
         for (name, scope), ok in zip(targets, cleared, strict=True):
@@ -783,7 +774,7 @@ class PluginContextFactory:
             else:
                 failed.append((name, scope))
         if any(cleared):
-            await to_thread_owned(store.write_with_backup, {"version": 1, "pending": pending})
+            await to_thread_owned(write_json, path, {"version": 1, "pending": pending})
         if any(self.app.plugin_manager.get(name) is not None for name, _scope in failed):
             self.app.scheduler.add_date_job(
                 FORGET_RETRY_JOB, self.retry_forgets, time.time() + FORGET_RETRY_SECONDS
@@ -793,20 +784,17 @@ class PluginContextFactory:
     async def retry_forgets(self) -> None:
         """待清表里加载着的插件各项再试一次；没加载的留在表里，等它加载时再试。"""
 
-        async with self._ownership.get():
+        async with self._ownership:
             with log_scope(new_request_id()):
-                await self._retry_pending()
-
-    async def _retry_pending(self) -> None:
-        targets = [
-            (name, scope)
-            for name, scopes in self._forget_pending().items()
-            if self.app.plugin_manager.get(name) is not None
-            for scope in scopes
-        ]
-        if targets:
-            failed = await self._run_forgets(targets)
-            logger.info(LogEvent("forget.retried", count=len(targets), failed=len(failed)))
+                targets = [
+                    (name, scope)
+                    for name, scopes in self._forget_pending().items()
+                    if self.app.plugin_manager.get(name) is not None
+                    for scope in scopes
+                ]
+                if targets:
+                    failed = await self._run_forgets(targets)
+                    logger.info(LogEvent("forget.retried", count=len(targets), failed=len(failed)))
 
     def queue_forget_retry(self) -> None:
         if any(self.app.plugin_manager.get(name) is not None for name in self._forget_pending()):

@@ -41,7 +41,7 @@ def test_durable_address(channel: str, target: str):
     destination = DeliveryTarget("group", target, channel)
     pending = PendingFanout(event_id="one", payload=[text("Hi")], targets=(destination,), commit={})
     restored = PendingFanout.model_validate_json(pending.model_dump_json())
-    assert restored.claimed_target(scope + "." + "f" * 32) == restored.target_key(destination)
+    assert restored.claimed_target(scope + "." + "f" * 32) == destination.scope
 
 
 def test_addresses_require_an_origin_and_keep_native_text():
@@ -346,10 +346,9 @@ async def test_invalid_adapter_parts_roll_back_before_send(temp_app_root, parts)
     action         = build_action([text("private")], "owner", None, "origin")
     outcomes       = []
     action.receipt = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = lambda: outcomes.append(True),
-        rollback         = lambda: outcomes.append(False),
-        unknown          = lambda: outcomes.append(None),
+        commit   = lambda: outcomes.append(True),
+        rollback = lambda: outcomes.append(False),
+        unknown  = lambda: outcomes.append(None),
     )
     redirected = build_action([text("private")], "other", None, "origin")
     adapter    = Mock(
@@ -401,35 +400,11 @@ async def test_inline_reply_excludes_sensitive_private_action(temp_app_root, mon
         return build_action([text("check private chat")], event.user_id, event.group_id)
 
     monkeypatch.setattr(app.channel_manager, "process", process)
-    [public] = await app.channel_manager.dispatch_admitted(event, inline=True)
+    app.channel_manager.accepting = True
+    [public] = await app.channel_manager.receive(event, inline=True)
     assert public.target == DeliveryTarget("group", "group", "source")
     assert [s.data for s in public.segments] == [{"text": "check private chat"}]
     sender.assert_awaited_once()
     [private] = sender.await_args.args
     assert private.sensitive and private.target == DeliveryTarget("private", "requester", "source")
     assert [s.data for s in private.segments] == [{"text": "private credential"}]
-
-
-async def test_cancel_after_ack_of_first_part_settles_logical_reply(temp_app_root):
-    from unittest.mock import AsyncMock, Mock
-
-    from core.sdk.delivery import ActionCancelledAfterCommit, DeliveryReceipt
-
-    app            = XiaoQingApp(temp_app_root)
-    action         = build_action([text("long")], "person", None, "origin")
-    outcomes       = []
-    action.receipt = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = lambda: outcomes.append(True),
-        rollback         = lambda: outcomes.append(False),
-        unknown          = lambda: outcomes.append(None),
-    )
-    send = AsyncMock(side_effect=ActionCancelledAfterCommit(delivered=True))
-    app.channel_manager.adapters["origin"] = Mock(
-        prepare_actions=lambda original: [original, original], send_action=send
-    )
-    with pytest.raises(ActionCancelledAfterCommit) as cancelled:
-        await app._send_action(action)
-    assert cancelled.value.delivered is None
-    assert action.receipt.resolved and outcomes == [None]
-    send.assert_awaited_once()

@@ -1,7 +1,6 @@
 """用户自己的定时任务：持久化的日程表、下次运行时刻、上限检查和停机错过后的补跑。
 
-日程表是 ``<data_root>/user_schedules.json``（``AtomicJsonStore``：原子写入，主文件损坏时用备份；
-忘掉一个人时备份和主文件写成同一份）。
+日程表是 ``<data_root>/user_schedules.json``。
 每一项属于一个人（``owner``，规范身份），到点时在他的私聊里替他办事：
 
 - ``trigger`` 是 ``{"at": Unix 秒}``（跑一次，跑过就删）或 ``{"cron": {...}}``（APScheduler 的
@@ -31,9 +30,8 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
 
-from core.sdk.address import parse_owner_id
 from core.sdk.interfaces import OwnerMigration
-from core.shared.atomic_store import AtomicJsonStore
+from core.shared.atomic_store import load_json, write_json
 from core.shared.log import LogEvent
 
 logger = logging.getLogger(__name__)
@@ -64,7 +62,7 @@ class UserScheduleLimits:
     def from_config(cls, raw: Any) -> UserScheduleLimits:
         """配置的 ``user_schedules`` 段（类型和范围已由配置校验检查过）。"""
 
-        values = raw if isinstance(raw, Mapping) else {}
+        values = raw or {}
         return cls(**{item.name: values[item.name] for item in fields(cls) if item.name in values})
 
 
@@ -132,31 +130,14 @@ class UserScheduleBook:
     """日程表的读改写：同一进程里的读改写由锁串行，每次都整份读、整份写回。"""
 
     def __init__(self, path: Path) -> None:
-        self._store = AtomicJsonStore(path)
-        self._lock  = threading.Lock()
+        self._path = path
+        self._lock = threading.Lock()
 
     def _load(self) -> dict[str, Any]:
-        data: Any = self._store.read({})
-        schedules = data.get("schedules") if isinstance(data, dict) else None
-        runs      = data.get("runs") if isinstance(data, dict) else None
-        entries   = []
-        for item in schedules or ():
-            if isinstance(item, dict) and item.get("next_run_at") is not None:
-                parse_owner_id(item["owner"])
-                entries.append(item)
-        return {
-            "schedules": entries,
-            "runs"     : runs if isinstance(runs, dict) else {"day": "", "count": 0},
-        }
-
-    def _save(self, book: dict[str, Any], *, scrub_backup: bool = False) -> None:
-        """整份写回；``scrub_backup`` 时备份也写成这一份，删掉的条目不留在上一代的 ``.bak`` 里。"""
-
-        payload = dict(book)
-        if scrub_backup:
-            self._store.write_with_backup(payload)
-        else:
-            self._store.write(payload)
+        book: dict[str, Any] = load_json(self._path, {})
+        book.setdefault("schedules", [])
+        book.setdefault("runs", {"day": "", "count": 0})
+        return book
 
     def create(
         self,
@@ -171,7 +152,6 @@ class UserScheduleBook:
     ) -> dict[str, Any]:
         """给 ``owner`` 新排一条，返回这一条；不合规定时抛出 ``ValueError``。"""
 
-        parse_owner_id(owner)
         checked, first = _checked_trigger(trigger, now=now, limits=limits, timezone=timezone)
         if not isinstance(task, str) or not task.strip() or len(task) > MAX_TASK_CHARS:
             raise ValueError(f"要做的事写一句话，至多 {MAX_TASK_CHARS} 字")
@@ -188,12 +168,8 @@ class UserScheduleBook:
             mine = [item for item in book["schedules"] if item["owner"] == owner]
             if len(mine) >= limits.max_per_user:
                 raise ValueError(f"每人至多排 {limits.max_per_user} 条，先取消不要的再排")
-            taken       = {item["id"] for item in book["schedules"]}
-            schedule_id = secrets.token_hex(4)
-            while schedule_id in taken:
-                schedule_id = secrets.token_hex(4)
             entry = {
-                "id"         : schedule_id,
+                "id"         : secrets.token_hex(4),
                 "owner"      : owner,
                 "trigger"    : checked,
                 "task"       : task.strip(),
@@ -203,7 +179,7 @@ class UserScheduleBook:
                 "next_run_at": first,
             }
             book["schedules"].append(entry)
-            self._save(book)
+            write_json(self._path, book)
         return dict(entry)
 
     def migrate_owner(self, migration: OwnerMigration) -> int:
@@ -213,7 +189,7 @@ class UserScheduleBook:
         if mine and migration.merge:
             for item in mine:
                 item["owner"] = migration.primary
-            migration.json(self._store.path, dict(book), backup=True)
+            migration.json(self._path, book)
         return len(mine)
 
     def entries(self, owner: str) -> list[dict[str, Any]]:
@@ -237,21 +213,17 @@ class UserScheduleBook:
             if len(kept) == len(book["schedules"]):
                 return False
             book["schedules"] = kept
-            self._save(book)
+            write_json(self._path, book)
         return True
 
     def remove_owner(self, owner: str) -> list[str]:
-        """删掉 ``owner`` 的全部定时任务（忘掉这个人时），返回删掉的编号。
-
-        他这时没有定时任务也整份写回、备份写成同一份：他取消了或跑完删掉的那条可能还在上一代的
-        ``.bak`` 里。
-        """
+        """删掉 ``owner`` 的全部定时任务（忘掉这个人时），返回删掉的编号。"""
 
         with self._lock:
             book              = self._load()
             removed           = [item["id"] for item in book["schedules"] if item["owner"] == owner]
             book["schedules"] = [item for item in book["schedules"] if item["owner"] != owner]
-            self._save(book, scrub_backup=True)
+            write_json(self._path, book)
         return removed
 
     def begin_run(
@@ -283,7 +255,7 @@ class UserScheduleBook:
             if entry["next_run_at"] is None:
                 book["schedules"].remove(entry)
             book["runs"] = runs
-            self._save(book)
+            write_json(self._path, book)
         if not ran:
             logger.warning(LogEvent("user_schedule.skipped.daily_limit", schedule=schedule_id))
         return {**entry, "scheduled_at": scheduled_at, "ran": ran}
@@ -319,5 +291,5 @@ class UserScheduleBook:
                 kept.append(entry)
             if missed:
                 book["schedules"] = kept
-                self._save(book)
+                write_json(self._path, book)
         return planned

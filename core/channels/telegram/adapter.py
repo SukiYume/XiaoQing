@@ -20,12 +20,13 @@ import aiohttp
 from aiohttp import web
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 
-from core.channels.admission import InboundEventUnavailable
 from core.channels.base import (
     ChannelCapabilities,
     ChannelConfig,
     ChannelRuntime,
+    InboundEventUnavailable,
     plain_command,
+    required_secret,
     start_listener,
 )
 from core.sdk.delivery import ActionCancelledAfterCommit
@@ -137,15 +138,6 @@ class Adapter:
     platform         = "telegram"
     capabilities = ChannelCapabilities(4096, supports_media_fetch=True)
 
-    @staticmethod
-    def validate_credentials(config: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
-        token = secrets.get("bot_token")
-        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_:-]+", token):
-            raise ValueError("Telegram bot_token is required")
-        secret = secrets.get("webhook_secret_token")
-        if config.get("mode") == "webhook" and (not isinstance(secret, str) or not secret.strip()):
-            raise ValueError("Telegram webhook_secret_token is required")
-
     def __init__(
         self,
         channel_id: str,
@@ -157,10 +149,13 @@ class Adapter:
         self.config     = config
         self.session    = runtime.http_session
         self.receive    = runtime.receive
-        self.token      = secrets.get("bot_token", "")
-        self.validate_credentials(config, secrets)
-        self.secret = secrets.get("webhook_secret_token", "")
-        self.base   = config.get("api_base", "https://api.telegram.org").rstrip("/")
+        self.token      = required_secret(secrets, "bot_token")
+        # 令牌要拼进请求地址。
+        if not re.fullmatch(r"[A-Za-z0-9_:-]+", self.token):
+            raise ValueError("Telegram bot_token contains invalid characters")
+        self.webhook = config.get("mode") == "webhook"
+        self.secret  = required_secret(secrets, "webhook_secret_token") if self.webhook else ""
+        self.base    = config.get("api_base", "https://api.telegram.org").rstrip("/")
         self.roles: OrderedDict[
             tuple[str, str], tuple[float, Literal["member", "owner", "admin"]]
         ] = OrderedDict()
@@ -226,13 +221,7 @@ class Adapter:
                                 self.roles.popitem(last=False)
                 except _API_ERRORS:
                     log.warning("Telegram 群成员身份查询失败 channel=%s", self.channel_id)
-        self.receive(event).add_done_callback(self._finished)
-
-    def _finished(self, task: asyncio.Task[None]) -> None:
-        if not task.cancelled() and (error := task.exception()):
-            log.warning(
-                "Telegram 入站处理失败 channel=%s error=%s", self.channel_id, type(error).__name__
-            )
+        self.receive(event)
 
     def event(self, update: dict[str, Any]) -> CanonicalEvent | None:
         msg = update.get("message")
@@ -323,11 +312,11 @@ class Adapter:
                 await self._identify()
         except _API_ERRORS:
             log.warning("Telegram 暂时连不上，后台继续重试 channel=%s", self.channel_id)
-        if self.config.get("mode") == "webhook":
+        if self.webhook:
             app = web.Application(client_max_size=1 << 20)
             app.router.add_post("/event", self._webhook)
             self.runner = web.AppRunner(app, access_log=None)
-            await start_listener(self.runner, self.config["webhook_listen"], self.config)
+            await start_listener(self.runner, self.config["webhook_listen"])
         self.worker = asyncio.create_task(self._run())
 
     async def _run(self) -> None:
@@ -340,7 +329,7 @@ class Adapter:
             except TelegramTokenRejected:
                 log.error("Telegram 拒绝了 bot_token，通道停用 channel=%s", self.channel_id)
                 return
-        if self.config.get("mode") != "webhook":
+        if not self.webhook:
             await self._poll()
 
     async def _poll(self) -> None:
@@ -407,10 +396,8 @@ class Adapter:
         if self.worker:
             self.worker.cancel()
             await asyncio.gather(self.worker, return_exceptions=True)
-            self.worker = None
         if self.runner:
             await self.runner.cleanup()
-            self.runner = None
 
     def prepare_actions(self, action: CanonicalAction) -> list[CanonicalAction]:
         if action.kind != "send_message":
@@ -533,7 +520,7 @@ class Adapter:
             try:
                 result = await self._api(method, payload)
             except asyncio.CancelledError as exc:
-                raise ActionCancelledAfterCommit(delivered=None) from exc
+                raise ActionCancelledAfterCommit from exc
             except (OSError, aiohttp.ClientError, BoundedHttpError, ValueError):
                 return None
             if result["ok"] and isinstance(result.get("result"), dict):

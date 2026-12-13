@@ -16,17 +16,11 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from core.sdk.ai import AIConfigError
+from core.sdk.ai import AICompletionResult, AIConfigError, AIError
 from core.shared.log import LogEvent
 
 from ..constants import MEDIA_SUMMARY_MAX_CHARS
-from ..llm.gateway import (
-    LLMError,
-    chat_completions_raw_with_profile,
-    extract_response_content,
-    extract_response_finish_reason,
-    parse_first_json_object,
-)
+from ..llm.gateway import complete_raw, parse_first_json_object
 from ..media_registry import quality_score
 from ..message_parts import clip_text
 from ..task_scheduler import spawn_bg_task
@@ -144,24 +138,18 @@ async def _call_media_llm(
     secrets: dict[str, Any],
     messages: list[dict[str, Any]],
     max_tokens: int | None = None,
-) -> tuple[str, str, str]:
-    """发起一次视觉请求，返回文本、结束原因和实际命中的模型名。"""
+) -> AICompletionResult:
+    """发起一次视觉请求。"""
 
-    llm = runtime.cfg.llm_config("vision")
-    response_data, profile = await chat_completions_raw_with_profile(
+    options = runtime.cfg.llm_config("vision").as_kwargs()
+    if max_tokens is not None:
+        options["max_tokens"] = max_tokens
+    return await complete_raw(
         secrets             = secrets,
         route               = "vision",
         required_modalities = ("text", "image"),
         messages            = messages,
-        max_tokens          = max_tokens or llm.max_tokens,
-        temperature         = llm.temperature,
-        top_p               = llm.top_p,
-        **llm.request_controls(),
-    )
-    return (
-        extract_response_content(response_data),
-        extract_response_finish_reason(response_data),
-        profile,
+        **options,
     )
 
 
@@ -310,9 +298,10 @@ async def _refine_emoji_analysis_with_llm(
             "content": prompt + "\n输入数据：" + json.dumps(detail_block, ensure_ascii=False),
         },
     ]
-    output, _finish, profile = await _call_media_llm(
+    result = await _call_media_llm(
         runtime=runtime, secrets=_vision_secrets(context, None), messages=messages
     )
+    output      = result.content
     data        = parse_first_json_object(output) or {}
     description = _extract_first_text_value(data, "description", "label", "summary")
     if not description:
@@ -327,7 +316,7 @@ async def _refine_emoji_analysis_with_llm(
         emotion_tags = emotion_tags or draft.emotion_tags,
         raw_output   = output.strip(),
     )
-    return refined, profile
+    return refined, result.profile
 
 
 def _rendered_quality(rendered: RenderedMedia) -> float:
@@ -575,13 +564,13 @@ async def analyze_media_with_llm(
                 )
             )
             try:
-                text, finish_reason, profile = await _call_media_llm(
+                result = await _call_media_llm(
                     runtime    = runtime,
                     secrets    = _vision_secrets(context, model),
                     messages   = messages,
                     max_tokens = max_tokens,
                 )
-            except (LLMError, TimeoutError) as exc:
+            except (AIError, TimeoutError) as exc:
                 if not has_fallback_provider:
                     raise
                 reason = (
@@ -592,13 +581,13 @@ async def analyze_media_with_llm(
                 break
 
             detail = _parse_detail_analysis_output(
-                text, resolved=resolved, prefer_emoji=prefer_emoji
+                result.content, resolved=resolved, prefer_emoji=prefer_emoji
             )
             log.info(
                 LogEvent(
                     "media.analyze.detail.ok",
-                    provider           = profile,
-                    finish_reason_code = finish_reason,
+                    provider           = result.profile,
+                    finish_reason_code = result.finish_reason,
                     media_hash         = media_hash,
                     kind               = detail.kind,
                     description        = detail.description,
@@ -616,7 +605,7 @@ async def analyze_media_with_llm(
                 rendered              = rendered,
                 used_summary_fallback = used_summary_fallback,
                 resolved              = resolved,
-                finish_reason         = finish_reason,
+                finish_reason         = result.finish_reason,
             )
             if not reason:
                 cultural_hint = await _extract_cultural_hint(
@@ -627,7 +616,7 @@ async def analyze_media_with_llm(
                 log.info(
                     LogEvent(
                         "media.analyze.ok",
-                        provider              = profile,
+                        provider              = result.profile,
                         media_hash            = media_hash,
                         kind                  = rendered.kind,
                         description           = rendered.description,
@@ -641,7 +630,7 @@ async def analyze_media_with_llm(
 
             will_retry = attempt <= _MEDIA_SEMANTIC_RETRY_LIMIT
             fields     = {
-                "provider"            : profile,
+                "provider"            : result.profile,
                 "media_hash"          : media_hash,
                 "reason_code"         : reason,
                 "semantic_attempt"    : attempt,
@@ -701,7 +690,7 @@ async def _extract_cultural_hint(
     ]
 
     try:
-        output, _finish, profile = await asyncio.wait_for(
+        result = await asyncio.wait_for(
             _call_media_llm(
                 runtime=runtime, secrets=_vision_secrets(context, None), messages=messages
             ),
@@ -722,7 +711,7 @@ async def _extract_cultural_hint(
         )
         return ""
 
-    data = parse_first_json_object(output) or {}
+    data = parse_first_json_object(result.content) or {}
     hint = str(data.get("hint", "") or "").strip()
     if not hint:
         return ""
@@ -733,7 +722,7 @@ async def _extract_cultural_hint(
     log.info(
         LogEvent(
             "media.cultural_hint.ok",
-            provider   = profile,
+            provider   = result.profile,
             media_hash = resolved.media_hash[:12],
             hint       = hint,
         )

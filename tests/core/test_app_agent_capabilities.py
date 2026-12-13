@@ -561,7 +561,7 @@ async def test_command_runner_keeps_the_receipt_and_separates_each_call(temp_app
     app      = XiaoQingApp(temp_app_root)
     requests = PROBE.log("request_id")
     receipt = PROBE.slots["receipt"] = DeliveryReceipt(
-        expected_actions=1, commit=lambda: None, rollback=lambda: None, unknown=lambda: None
+        commit=lambda: None, rollback=lambda: None, unknown=lambda: None
     )
     await load_test_plugin(app, "twitter", RECEIPT_SOURCE, commands=[command_declaration("twimg")])
     runner = _runner(app)

@@ -55,35 +55,32 @@ async def test_audio_route_retries_with_the_same_complete_multipart(ai_settings,
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
         config["ai"]["providers"]["primary"].update(api_base=str(server.make_url("/v1")), proxy="")
         result = await transcribe_configured_route(
-            session      = session,
-            config       = config,
-            secrets      = secrets,
-            plugin_name  = "demo",
-            route_name   = "chat",
-            audio        = b"audio bytes",
-            audio_format = "mp3",
+            session     = session,
+            config      = config,
+            secrets     = secrets,
+            plugin_name = "demo",
+            route_name  = "chat",
+            audio       = b"audio bytes",
         )
     assert result == transcript
     assert forms == [("primary-model", b"audio bytes")] * 2
 
 
-async def test_audio_route_validates_format_modalities_and_json_contract(ai_settings):
+async def test_audio_route_validates_size_modalities_and_json_contract(ai_settings):
     config, secrets = ai_settings
 
-    async def call(audio=b"audio", audio_format="mp3", session=None):
+    async def call(audio=b"audio", session=None):
         return await transcribe_configured_route(
-            session      = session,
-            config       = config,
-            secrets      = secrets,
-            plugin_name  = "demo",
-            route_name   = "chat",
-            audio        = audio,
-            audio_format = audio_format,
+            session     = session,
+            config      = config,
+            secrets     = secrets,
+            plugin_name = "demo",
+            route_name  = "chat",
+            audio       = audio,
         )
 
-    for audio, audio_format in [(b"", "mp3"), (b"audio", "../../x"), ("audio", "mp3")]:
-        with pytest.raises(AIConfigError):
-            await call(audio, audio_format)
+    with pytest.raises(AIConfigError):
+        await call(b"")
     with pytest.raises(AIConfigError):
         await call()
     config["ai"]["models"]["primary-text"]["modalities"] = ["audio"]
@@ -317,8 +314,6 @@ async def test_ai_route_uses_first_model_and_merges_explicit_request_layers(ai_s
 
     assert result.content == "ok"
     assert result.profile == "primary-text"
-    assert result.provider == "primary"
-    assert result.attempts == 1
     method, url, kwargs = session.requests[0]
     assert (method, url) == ("POST", "https://primary.example/v1/chat/completions")
     assert kwargs["allow_redirects"] is False
@@ -347,11 +342,7 @@ async def test_ai_exhausts_retry_budget_before_fallback(ai_settings, status, ret
         aiohttp_json_response(_completion("backup", model="backup-model")),
     )
     result = await _chat(session, config, secrets)
-    assert (result.content, result.profile, result.attempts) == (
-        "backup",
-        "backup-text",
-        retries + 2,
-    )
+    assert (result.content, result.profile) == ("backup", "backup-text")
     assert [call[1] for call in session.requests] == [
         *(["https://primary.example/v1/chat/completions"] * (retries + 1)),
         "https://backup.example/api/chat/completions",
@@ -508,8 +499,7 @@ async def test_ai_skips_missing_credentials_before_requests(
     )
     assert [model.provider for model in models] == [expected]
     session = json_session(_completion())
-    result = await _chat(session, config, secrets, content="hi")
-    assert result.provider == expected
+    await _chat(session, config, secrets, content="hi")
     assert len(session.requests) == 1
     assert f"{expected}.example" in session.requests[0][1]
 
@@ -539,13 +529,12 @@ async def test_ai_route_settings_reach_payload_and_log_without_credentials(ai_se
     )
     session = json_session(_completion())
     with caplog.at_level("DEBUG", logger="core.sdk.ai"):
-        result = await _chat(session, config, secrets, content="private message")
+        await _chat(session, config, secrets, content="private message")
     request = session.requests[0][2]
     assert request["json"]["temperature"] == 0.23
     assert request["json"]["top_p"] == 0.67
     assert request["json"]["max_tokens"] == 1456
     assert request["timeout"].total == 9
-    assert result.attempts == 1
     assert "<PRIMARY_API_KEY>" not in caplog.text
     assert "private message" not in caplog.text
 

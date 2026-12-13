@@ -97,8 +97,7 @@ async def scheduler_app(temp_app_root: Path):
 
 
 def _scheduled_job_ids(app: XiaoQingApp) -> list[str]:
-    assert app.scheduler.scheduler is not None
-    return sorted(job.id for job in app.scheduler.scheduler.get_jobs())
+    return sorted(job.id for job in app.scheduler.ensure_started().get_jobs())
 
 
 async def _scheduled_job(
@@ -456,9 +455,7 @@ async def test_app_scheduled_delivery_receipt_rolls_back_on_partial_group_failur
     app         = scheduler_app
     committed   = Mock()
     rolled_back = Mock()
-    receipt     = DeliveryReceipt(
-        expected_actions=1, commit=committed, rollback=rolled_back, unknown=rolled_back
-    )
+    receipt = DeliveryReceipt(commit=committed, rollback=rolled_back, unknown=rolled_back)
     PROBE.script(
         "scheduled",
         DeliverySegments([{"type": "text", "data": {"text": "scheduled result"}}], receipt),
@@ -576,11 +573,12 @@ async def test_app_reschedule_rejects_missing_handler_before_replacement(
 
 @pytest.mark.parametrize("outer_sink", [False, True])
 async def test_inbound_event_returns_reply_and_restores_outer_sender(app, outer_sink: bool):
+    app.channel_manager.accepting = True
     await load_text_command_plugin(app)
     sink  = ActionCollector("other") if outer_sink else None
     token = current_action_sink.set(sink)
     try:
-        actions = await app.channel_manager.dispatch_admitted(
+        actions = await app.channel_manager.receive(
             message_event({"user_id": 12345, "message": "/echo"}), inline=True
         )
         assert current_action_sink.get() is sink
@@ -758,7 +756,7 @@ async def test_isolated_runs_keep_user_schedules_out_of_the_scheduler(scheduler_
 
 
 async def test_a_due_run_is_caught_up_on_schedule_startup(scheduler_app):
-    """到点时 agent 不在：这一条原样留着；跑定时任务的插件重新加载时日程表重排，按补跑规则补上。"""
+    """到点时 agent 不在：这一条原样留着；下次启动重排日程表时按补跑规则补上。"""
 
     app = scheduler_app
     await _schedule_agent(app)

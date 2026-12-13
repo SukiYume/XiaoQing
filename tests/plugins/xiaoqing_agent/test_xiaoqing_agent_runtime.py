@@ -345,10 +345,9 @@ class _ReceiptLog:
     def make(self, name: str) -> DeliveryReceipt:
         log = self.outcomes.setdefault(name, [])
         return DeliveryReceipt(
-            expected_actions = 1,
-            commit           = lambda: log.append(True),
-            rollback         = lambda: log.append(False),
-            unknown          = lambda: log.append(None),
+            commit   = lambda: log.append(True),
+            rollback = lambda: log.append(False),
+            unknown  = lambda: log.append(None),
         )
 
 
@@ -654,7 +653,7 @@ class _Receipt:
         self.rollback = AsyncMock()
         self.unknown  = AsyncMock()
         self.receipt  = DeliveryReceipt(
-            expected_actions=1, commit=self.commit, rollback=self.rollback, unknown=self.unknown
+            commit=self.commit, rollback=self.rollback, unknown=self.unknown
         )
 
     @property

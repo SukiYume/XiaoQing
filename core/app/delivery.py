@@ -11,7 +11,12 @@ from core.runtime.identity import AppIdentityService
 from core.runtime.plugin_execution import invoke_loaded_plugin
 from core.runtime.plugin_manager import PluginManager
 from core.sdk.address import channel_context
-from core.sdk.delivery import ActionCancelledAfterCommit, DeliveryReceipt, current_action_sink
+from core.sdk.delivery import (
+    ActionCancelledAfterCommit,
+    DeliveryReceipt,
+    current_action_sink,
+    settle_receipts,
+)
 from core.sdk.execution import (
     PluginExecutionClosed,
     PluginExecutionTimeout,
@@ -62,9 +67,8 @@ class AppDeliveryMixin:
         return actions
 
     async def _send_action(self, action: CanonicalAction) -> bool | None:
-        receipt = action.receipt
-        if receipt:
-            receipt.defer_to_transport()
+        if action.receipt:
+            action.receipt.defer_to_transport()
         sink = current_action_sink.get()
         if (
             sink
@@ -76,51 +80,40 @@ class AppDeliveryMixin:
             return True
         try:
             actions = self._prepare_action_delivery(action)
-        except BaseException:
-            if receipt:
-                await asyncio.shield(receipt.record(False))
+        except Exception:
+            await settle_receipts([action], False)
             raise
         adapter = self.channel_manager.adapters.get(action.channel_id)
         if adapter is None:
             logger.warning(LogEvent("send.channel_missing", channel=action.channel_id))
-        last = len(actions) - 1
+            await settle_receipts([action], False)
+            return False
+        logger.info(LogEvent("send.start", action=action.kind, channel=action.channel_id))
         # 第一条就被明确拒绝时整条消息没有发出，可以重来；之后某条失败或结果不明时照样发完其余几条，
         # 整条记为未知。
         outcome: bool | None = True
-        logger.info(LogEvent("send.start", action=action.kind, channel=action.channel_id))
-        for index, part in enumerate(actions):
-            try:
+        exposed              = False  # 对方可能已经收到其中一部分
+        try:
+            for index, part in enumerate(actions):
                 if index:
                     await asyncio.sleep(MESSAGE_SPLIT_DELAY)
                 with channel_context(action.channel_id):
-                    sent = await adapter.send_action(part) if adapter else False
-            except BaseException as exc:
-                known = exc.delivered if isinstance(exc, ActionCancelledAfterCommit) else False
-                # 一条都没发出、或每一条都已发出时才有确定结果。
-                certain = index == 0 if known is False else index == last and outcome is True
-                settled = known if certain else None
-                if receipt:
-                    await asyncio.shield(receipt.record(settled))
-                if isinstance(exc, ActionCancelledAfterCommit) and settled is not known:
-                    raise ActionCancelledAfterCommit(*exc.args, delivered=settled) from exc
-                raise
-            if sent is False and index == 0:
-                if receipt:
-                    await asyncio.shield(receipt.record(False))
-                return False
-            if sent is not True:
-                outcome = None
-                continue
-            try:
-                if receipt:
-                    await asyncio.shield(receipt.record(True))
-                await self._notify_outgoing_action_observers(part)
-            except BaseException:
-                if receipt:
-                    await asyncio.shield(receipt.record(None))
-                raise
-        if outcome is None and receipt:
-            await asyncio.shield(receipt.record(None))
+                    sent = await adapter.send_action(part)
+                if sent is False and not exposed:
+                    await settle_receipts([action], False)
+                    return False
+                exposed = True
+                if sent is True:
+                    await settle_receipts([action], True)
+                    await self._notify_outgoing_action_observers(part)
+                else:
+                    outcome = None
+        except BaseException as exc:
+            unknown = exposed or isinstance(exc, ActionCancelledAfterCommit)
+            await settle_receipts([action], None if unknown else False)
+            raise
+        if outcome is None:
+            await settle_receipts([action], None)
         return outcome
 
     async def _notify_outgoing_action_observers(self, action: CanonicalAction) -> None:

@@ -13,7 +13,7 @@ import aiohttp
 
 from core.app.config import ConfigManager
 from core.app.delivery import AppDeliveryMixin
-from core.app.lifecycle import AppLifecycleMixin, AppLifecycleState
+from core.app.lifecycle import AppLifecycleMixin
 from core.app.plugin_context import PluginContextFactory
 from core.app.scheduling import AppSchedulingMixin, ScheduledSettlements
 from core.channels.base import ChannelRuntime
@@ -34,12 +34,12 @@ from core.shared.constants import (
     DEFAULT_SESSION_TIMEOUT_SEC,
 )
 from core.shared.exceptions import ConfigLoadError
-from core.shared.lifecycle import ApplicationLifecycleFatalError, LazyAsyncLock
 from core.shared.log import LogEvent, LoggingSettings, MetricsCollector, setup_logging
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["ApplicationLifecycleFatalError", "XiaoQingApp"]
+# 停机时等待已接纳事件、处理器和连接各自收尾的期限。
+_CHANNEL_STOP_TIMEOUT_SECONDS = 5.0
 
 
 class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
@@ -151,12 +151,8 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         self.identity_service.load_admins(initial_snapshot.secrets)
 
         self._session_cleanup_task: asyncio.Task[None] | None = None
-        self._shutdown_task: asyncio.Task[None] | None        = None
-        self._lifecycle_lock                                  = LazyAsyncLock()
-        self._lifecycle_state                                 = AppLifecycleState.NEW
         self._stopping                                        = False
-        self._background_task_stop_timeout_seconds            = 5.0
-        self._last_shutdown_errors: tuple[str, ...]           = ()
+        self.shutdown_errors: list[str]                       = []
 
         # 注册回调
         self.scheduled_settlements        = ScheduledSettlements(self.plugin_manager.data_root)
@@ -166,9 +162,8 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
             queued           = config.get("inbound_queue_size", 200),
             process          = self._process_event,
             send             = self._send_action,
-            arrived          = self.inbound_backlog.arrived,
-            started          = self.inbound_backlog.started,
-            shutdown_timeout = self._background_task_stop_timeout_seconds,
+            backlog          = self.inbound_backlog,
+            shutdown_timeout = _CHANNEL_STOP_TIMEOUT_SECONDS,
             extensions       = channel_types,
         )
         self.config_manager.on_secrets_committed = self.identity_service.load_admins
@@ -183,23 +178,21 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
             receive           = self.channel_manager.receive,
             send              = self._send_action,
             prepare           = self._prepare_action_delivery,
-            admission         = self.channel_manager.admission,
-            queued            = lambda event: self.inbound_backlog.arrived(event.plugin_event()),
-            discarded         = lambda event: self.inbound_backlog.started(event.plugin_event()),
-            dispatch_admitted = self.channel_manager.dispatch_admitted,
-            status            = {
-                "plugins_count" : lambda: len(self.plugin_manager.list_plugins()),
-                "sessions_count": lambda: self.session_manager.active_count,
-                "pending_jobs"  : lambda: (
-                    len(self.scheduler.scheduler.get_jobs()) if self.scheduler.scheduler else 0
-                ),
-                "metrics": self.metrics.summary_snapshot,
-            },
+            status            = self._status,
+            metrics           = self.metrics.summary_snapshot,
             bot_name          = resolve_bot_name(self.config.get("bot_name")),
             credentials_valid = self.config_manager.snapshot().secrets_status
             is ConfigSourceStatus.VALID,
-            shutdown_timeout=self._background_task_stop_timeout_seconds,
+            shutdown_timeout=_CHANNEL_STOP_TIMEOUT_SECONDS,
         )
+
+    def _status(self) -> dict[str, Any]:
+        scheduler = self.scheduler.scheduler
+        return {
+            "plugins_loaded" : len(self.plugin_manager.list_plugins()),
+            "active_sessions": self.session_manager.active_count,
+            "pending_jobs"   : len(scheduler.get_jobs()) if scheduler else 0,
+        }
 
     @property
     def config(self) -> Mapping[str, Any]:

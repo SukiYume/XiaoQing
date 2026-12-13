@@ -88,9 +88,7 @@ def load_settlement(path: Path) -> tuple[dict[str, Any], tuple[DeliveryTarget, .
 
 class ScheduledSettlements:
     def __init__(self, data_root: Path) -> None:
-        self.root                                = data_root / "scheduled_receipts"
-        self.owned: set[Path]                    = set()
-        self.unsaved: dict[Path, dict[str, Any]] = {}
+        self.root = data_root / "scheduled_receipts"
 
     def begin(
         self,
@@ -118,7 +116,6 @@ class ScheduledSettlements:
             "ids"      : [],
         }
         self.save(path, row)
-        self.owned.add(path)
 
         def confirm(ticket: Mapping[str, Any]) -> bool:
             if not path.exists():
@@ -128,30 +125,20 @@ class ScheduledSettlements:
             return True
 
         async def settle(outcome: bool | None) -> None:
-            try:
-                if path.exists():
-                    row.update(delivered=outcome, ids=receipt.message_ids)
-                    self.save(path, row)
-                    await self.complete(path, row, call)
-            finally:
-                self.owned.discard(path)
+            if path.exists():
+                row.update(delivered=outcome, ids=receipt.message_ids)
+                self.save(path, row)
+                await self.complete(path, row, call)
 
         receipt = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = functools.partial(settle, True),
-            rollback         = functools.partial(settle, False),
-            unknown          = functools.partial(settle, None),
+            commit   = functools.partial(settle, True),
+            rollback = functools.partial(settle, False),
+            unknown  = functools.partial(settle, None),
         )
         return receipt, confirm
 
     def save(self, path: Path, row: Mapping[str, Any]) -> None:
-        try:
-            atomic_write_text(path, json.dumps(row, ensure_ascii=False, allow_nan=False))
-        except OSError:
-            if path in self.owned:
-                self.unsaved[path] = dict(row)
-            raise
-        self.unsaved.pop(path, None)
+        atomic_write_text(path, json.dumps(row, ensure_ascii=False, allow_nan=False))
 
     def pending(self, scope: str) -> bool:
         parse_scope(scope)
@@ -161,18 +148,12 @@ class ScheduledSettlements:
         parse_scope(scope)
         for path in self.root.glob(f"*/{scope}.*.json"):
             path.unlink(missing_ok=True)
-            self.unsaved.pop(path, None)
 
     async def replay(
         self, plugin: str, identity: AppIdentityService, call: Callable[..., Awaitable[Any]]
     ) -> None:
         for path in sorted((self.root / plugin).glob("*.json")):
-            if path in self.owned:
-                continue
-            self.owned.add(path)
             try:
-                if path in self.unsaved:
-                    self.save(path, self.unsaved[path])
                 row, targets = load_settlement(path)
                 principal = identity.issue(
                     kind="scheduled_system", schedule_delivery=row["mode"], delivery_targets=targets
@@ -185,8 +166,6 @@ class ScheduledSettlements:
                 return
             except Exception as exc:
                 logger.warning(LogEvent("schedule.settlement_retry", plugin=plugin, error=exc))
-            finally:
-                self.owned.discard(path)
 
     async def complete(
         self, path: Path, row: Mapping[str, Any], call: Callable[..., Awaitable[Any]]
@@ -195,7 +174,7 @@ class ScheduledSettlements:
         path.unlink(missing_ok=True)
 
 
-# 用户定时任务到点时交给的服务：导出它的插件（重新）加载时日程表重排。
+# 用户定时任务到点时交给的服务。
 RUN_SCHEDULE_SERVICE = "agent.run_schedule"
 
 if TYPE_CHECKING:
@@ -228,9 +207,8 @@ class AppSchedulingMixin:
         plugin_context: PluginContextFactory
 
     def _reschedule(self) -> None:
-        if self._stopping:
-            logger.debug(LogEvent("schedule.update.skip.stopping"))
-            return
+        """插件加载完后登记清单里的定时任务和用户的定时任务。"""
+
         jobs: list[ScheduledJobSpec] = []
         if self._user_schedules_enabled():
             for loaded in self.plugin_manager.schedule_definitions():
@@ -260,7 +238,7 @@ class AppSchedulingMixin:
         request_id = new_request_id()
         with log_scope(request_id):
             logger.debug(
-                LogEvent("schedule.run.start", plugin=plugin_name, schedule_id=schedule_id or None)
+                LogEvent("schedule.run.start", plugin=plugin_name, schedule_id=schedule_id)
             )
             parsed_target_groups: tuple[str, ...] = ()
             if delivery in GROUP_TARGET_MODES:
@@ -323,7 +301,6 @@ class AppSchedulingMixin:
         return await invoke_loaded_plugin(loaded, functools.partial(callback, *args, context))
 
     async def _restore_settlements(self, plugin: str) -> None:
-        self.plugin_context.queue_forget_retry()
         await self.scheduled_settlements.replay(
             plugin, self.identity_service, self._call_scheduled_hook
         )

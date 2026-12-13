@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from PIL import Image, ImageSequence
+
 DEFAULT_IMAGE_FORMAT_EXTENSIONS: Final[Mapping[str, str]] = {
     "BMP" : ".bmp",
     "GIF" : ".gif",
@@ -49,14 +51,6 @@ class ImageValidationLimits:
     max_frames       : int        = 120
     max_dimension    : int | None = None
     max_decoded_bytes: int | None = None
-
-    def __post_init__(self) -> None:
-        for name in ("max_bytes", "max_pixels", "max_frames", "max_dimension", "max_decoded_bytes"):
-            value = getattr(self, name)
-            if value is None and name in {"max_dimension", "max_decoded_bytes"}:
-                continue
-            if type(value) is not int or value <= 0:
-                raise ValueError(f"{name} must be a positive integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +123,7 @@ def _check_frame(
 
 
 def validate_image_bytes(
-    payload: object,
+    payload: bytes,
     *,
     limits: ImageValidationLimits,
     format_extensions: Mapping[str, str]                = DEFAULT_IMAGE_FORMAT_EXTENSIONS,
@@ -139,30 +133,22 @@ def validate_image_bytes(
 ) -> ValidatedImage:
     """在资源预算内完整解码每一帧并核验容器结束位置，防止附加其他格式的内容。"""
 
-    if type(payload) is not bytes:
-        raise ImageValidationError("invalid_type", "image payload must be bytes")
     if not payload:
         raise ImageValidationError("empty_image", "image payload is empty")
     if len(payload) > limits.max_bytes:
         raise ImageValidationError("bytes_limit", "image byte limit exceeded")
 
     try:
-        from PIL import Image, ImageSequence, UnidentifiedImageError
-    except ImportError as exc:
-        raise ImageValidationError("decoder_unavailable", "image decoder is unavailable") from exc
-
-    normalized_expected = str(expected_format or "").upper() or None
-    try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(payload)) as candidate:
-                image_format = str(candidate.format or "").upper()
+                image_format = candidate.format or ""
                 extension    = format_extensions.get(image_format)
                 if extension is None:
                     raise ImageValidationError(
                         "unsupported_format", "image format is not supported"
                     )
-                if normalized_expected is not None and image_format != normalized_expected:
+                if expected_format is not None and image_format != expected_format:
                     raise ImageValidationError(
                         "format_mismatch", "declared image type does not match its content"
                     )
@@ -197,7 +183,7 @@ def validate_image_bytes(
             "decompression_bomb", "image decompression-bomb limit exceeded"
         ) from exc
     # 损坏的 PNG 缺少 tile 时，Pillow 的 verify 可能引发 IndexError。
-    except (UnidentifiedImageError, OSError, SyntaxError, ValueError, IndexError) as exc:
+    except (OSError, SyntaxError, ValueError, IndexError) as exc:
         raise ImageValidationError("invalid_image", "image is invalid or undecodable") from exc
 
     return ValidatedImage(image_format, extension, width, height, frames, mode)
@@ -233,10 +219,8 @@ def validate_image_fd(
         raise ImageValidationError("source_read_error", "image file could not be read") from exc
 
     validated = validate_image_bytes(payload, limits=limits, format_extensions=format_extensions)
-    suffix = str(expected_suffix or "").casefold()
-    if suffix and suffix not in {
-        item.casefold() for item in DEFAULT_IMAGE_FORMAT_SUFFIXES.get(validated.format, ())
-    }:
+    suffix = (expected_suffix or "").casefold()
+    if suffix and suffix not in DEFAULT_IMAGE_FORMAT_SUFFIXES.get(validated.format, ()):
         raise ImageValidationError("format_mismatch", "image extension does not match its content")
     return validated
 
@@ -253,9 +237,8 @@ def validate_image_path(
 ) -> ValidatedImage:
     """打开文件后核验其实际身份再解码，避免路径检查与读取之间的替换。"""
 
-    source = Path(path)
     try:
-        before = os.lstat(source)
+        before = os.lstat(path)
     except OSError as exc:
         raise ImageValidationError("source_unavailable", "image file is unavailable") from exc
     if stat.S_ISLNK(before.st_mode):
@@ -270,14 +253,14 @@ def validate_image_path(
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(source, flags)
+        fd = os.open(path, flags)
     except OSError as exc:
         raise ImageValidationError("source_open_error", "image file could not be opened") from exc
     try:
         expected_identity = stat_identity(before)
 
         def check_identity() -> None:
-            for current in (os.fstat(fd), os.lstat(source)):
+            for current in (os.fstat(fd), os.lstat(path)):
                 if current.st_nlink != 1 or stat_identity(current) != expected_identity:
                     raise ImageValidationError(
                         "source_changed", "image source changed during validation"
@@ -287,7 +270,7 @@ def validate_image_path(
         validated = validate_image_fd(
             fd,
             limits            = limits,
-            expected_suffix   = source.suffix,
+            expected_suffix   = path.suffix,
             format_extensions = format_extensions,
         )
         check_identity()

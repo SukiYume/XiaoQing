@@ -777,10 +777,9 @@ async def _get_random_image(context: PluginContextProtocol) -> DeliverySegments 
                 _RESERVED_IMAGES.discard(name)
 
     receipt = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = lambda: settle(True),
-        rollback         = lambda: settle(False),
-        unknown          = lambda: settle(True),
+        commit   = lambda: settle(True),
+        rollback = lambda: settle(False),
+        unknown  = lambda: settle(True),
     )
     return DeliverySegments([image(str(path))], receipt)
 

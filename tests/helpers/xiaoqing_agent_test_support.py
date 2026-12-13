@@ -65,7 +65,7 @@ class FakeAI:
             item = item(route, messages, kwargs)
             if asyncio.iscoroutine(item):
                 item = await item
-        return AICompletionResult(item, "fake", "fake", "fake-model", "stop", 1)
+        return AICompletionResult(item, "fake", "stop")
 
     def list_models(self, route: str, **_kwargs: Any) -> tuple[Any, ...]:
         return ()

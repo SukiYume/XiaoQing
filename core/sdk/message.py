@@ -19,8 +19,6 @@ if TYPE_CHECKING:
     from core.sdk.session import Session
 
 _MEDIA_SEGMENT_TYPES = frozenset({"image", "sticker", "audio", "file", "emoji"})
-# 图片有独立内容；提及旁的内置表情仍可视为简单招呼。
-_PICTURE_SEGMENT_TYPES = frozenset({"image"})
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -125,7 +123,7 @@ def scan_message(message: Any, *, self_id: str = "") -> MessageScan:
             has_media   = True
             has_picture = (
                 has_picture
-                or segment_type in _PICTURE_SEGMENT_TYPES
+                or segment_type == "image"
                 or (segment_type == "sticker" and data.get("format") == "animated")
             )
             continue
@@ -151,17 +149,8 @@ def sender_display_name(sender: Any) -> str:
     return name.strip() if isinstance(name, str) else ""
 
 
-def contains_bot_name(text: str, bot_name: str) -> bool:
-    if not text or not bot_name:
-        return False
-    return bot_name.lower() in text.lower()
-
-
 def has_at_mention(event_or_message: Any, *, self_id: str = "") -> bool:
-    message = (
-        event_or_message.get("message") if isinstance(event_or_message, dict) else event_or_message
-    )
-    return scan_message(message, self_id=self_id).is_at_me
+    return scan_message(event_or_message, self_id=self_id).is_at_me
 
 
 def configured_command_prefixes(config: Mapping[str, Any]) -> tuple[str, ...]:
@@ -197,13 +186,7 @@ def strip_message_prefix(
     return stripped.strip()
 
 
-_URL_ONLY_PATTERN = re.compile(r"^https?://\S+$")
-
-
-def is_clean_text_url_only(clean_text: str) -> bool:
-    if not clean_text:
-        return False
-    return _URL_ONLY_PATTERN.fullmatch(clean_text.strip()) is not None
+_URL_ONLY_PATTERN = re.compile(r"https?://\S+")
 
 
 @dataclass(frozen=True)
@@ -233,12 +216,14 @@ def parse_text_command_context(
         text, bot_name=bot_name, prefixes=prefixes, bot_name_pattern=bot_name_pattern
     )
     has_command_prefix = any(text.startswith(p) for p in prefixes)
-    has_prefix         = has_command_prefix or contains_bot_name(text, bot_name) or is_at_me
+    has_prefix         = (
+        has_command_prefix or (bool(bot_name) and bot_name.lower() in text.lower()) or is_at_me
+    )
     # "@bot" or the bare name alone is a call; with a picture attached it is a message about the picture.
     is_only_bot_name = not message_scan.has_picture and (
         (text.strip() == bot_name) or (is_at_me and not clean_text)
     )
-    is_url_only = is_clean_text_url_only(clean_text)
+    is_url_only = _URL_ONLY_PATTERN.fullmatch(clean_text.strip()) is not None
     return TextCommandContext(
         clean_text         = clean_text,
         is_at_me           = is_at_me,
@@ -260,14 +245,12 @@ _Sender = tuple[str, str, str]
 
 
 def _sender_of(event: dict[str, Any]) -> tuple[_Sender, str] | None:
-    """消息事件的（会话, 发送者）和消息 ID；其他事件不登记。"""
+    """消息事件的（会话, 发送者）和消息 ID；其他事件和没有 ID 的消息不登记。"""
 
-    if event.get("post_type") != "message":
+    if event["post_type"] != "message" or event["message_id"] is None:
         return None
-    user_id, message_id = event.get("user_id"), event.get("message_id")
-    if user_id is None or message_id is None or isinstance(message_id, bool):
-        return None
-    return (channel_name(), str(event.get("group_id") or ""), str(user_id)), str(message_id)
+    sender = event["channel_id"], event["group_id"] or "", event["user_id"]
+    return sender, str(event["message_id"])
 
 
 @dataclass
@@ -339,21 +322,3 @@ class InboundBacklog:
                 del waiting[message_id]
             if not waiting:
                 del self._waiting[sender]
-
-
-__all__ = [
-    "MessageScan",
-    "PluginRequest",
-    "TextCommandContext",
-    "contains_bot_name",
-    "extract_text",
-    "has_at_mention",
-    "iter_message_segments",
-    "is_clean_text_url_only",
-    "compile_bot_name_pattern",
-    "scan_message",
-    "sender_display_name",
-    "strip_message_prefix",
-    "parse_text_command_context",
-    "validate_message_segments",
-]

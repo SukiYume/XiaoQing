@@ -128,11 +128,11 @@ def pendo_context(**attributes: Any) -> SimpleNamespace:
 def pendo_service_context(db: Any, data_dir: Path, **attributes: Any) -> Iterator[SimpleNamespace]:
     """真实服务集合的运行上下文：把 ``db`` 装成 Pendo 数据库单例，退出时清掉。"""
 
-    db_ops.set_database_singleton(db)
+    db_ops.claim_database_singleton(db)
     try:
         yield pendo_context(data_dir=data_dir, **attributes)
     finally:
-        db_ops.set_database_singleton(None)
+        db_ops.detach_database_singleton()
 
 
 def reject_inserts(db: Any, table: str, message: str, *, action: str | None = None) -> str:

@@ -336,7 +336,8 @@ def test_daily_briefing_outbox_prevents_duplicate_after_marker_failure(tmp_path,
     first_db.insert_item({"owner_id": "qq:1001", "type": "note", "title": "占位笔记"})
 
     async def briefing_on(context, database):
-        db_ops.set_database_singleton(database)
+        db_ops.detach_database_singleton()
+        db_ops.claim_database_singleton(database)
         return await pendo_main.scheduled_daily_briefing(context)
 
     async def run_both():

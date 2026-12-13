@@ -96,20 +96,15 @@ async def test_command_and_live_session_recheck_access(dispatcher, policy):
         handler.assert_awaited_once()
 
 
-@pytest.mark.parametrize("replacement_loaded", [False, True])
-async def test_resolved_command_keeps_its_original_gate(dispatcher, replacement_loaded):
+async def test_command_of_a_closed_gate_is_refused_with_the_request_id(dispatcher):
     gate = PluginExecutionGate("parallel", plugin_name="demo")
-    replacement = PluginExecutionGate("parallel", plugin_name="demo")
     handler = AsyncMock()
     _command(dispatcher, handler, gate=gate)
     await gate.close()
-    if replacement_loaded:
-        dispatcher.plugin_registry.get.return_value = SimpleNamespace(execution_gate=replacement)
     result = await _dispatch(dispatcher)
     assert result.command_outcome == CommandOutcome("error")
     assert "group-request" in result[0]["data"]["text"]
     handler.assert_not_awaited()
-    assert replacement.drained
 
 
 @pytest.mark.parametrize("session", [False, True], ids=["command", "session"])

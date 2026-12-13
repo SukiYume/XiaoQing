@@ -1,7 +1,4 @@
-import keyword
-import unicodedata
 from dataclasses import dataclass
-from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
@@ -10,76 +7,27 @@ from core.runtime.plugin_execution import PluginConcurrency
 from core.sdk.address import parse_owner_id
 from core.sdk.interfaces import GROUP_TARGET_MODES, ScheduleDeliveryMode
 
-_WINDOWS_RESERVED_NAMES = frozenset(
-    {
-        "CON",
-        "PRN",
-        "AUX",
-        "NUL",
-        *(f"COM{index}" for index in range(1, 10)),
-        *(f"LPT{index}" for index in range(1, 10)),
-    }
-)
 
+def canonical_plugin_name(raw: str) -> str:
+    """插件名：小写 ASCII 的 Python 标识符，和目录名、模块名、数据目录名一致。"""
 
-def canonical_relative_path(raw: str, *, description: str = "path") -> str:
-    """校验清单中可跨平台使用的相对路径。"""
-
-    if type(raw) is not str or not raw or "\x00" in raw or "\\" in raw:
-        raise ValueError(f"{description} must be a non-empty POSIX relative path")
-    path         = PurePosixPath(raw)
-    windows_path = PureWindowsPath(raw)
-    if path.is_absolute() or windows_path.is_absolute() or windows_path.drive:
-        raise ValueError(f"{description} must be relative")
-    if path.as_posix() != raw or any(part in {"", ".", ".."} for part in path.parts):
-        raise ValueError(f"{description} must use one canonical POSIX spelling")
-    if any(
-        ":" in part
-        or part.endswith((" ", "."))
-        or any(ord(character) < 32 or character in '<>"|?*' for character in part)
-        or part.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES
-        for part in path.parts
-    ):
-        raise ValueError(f"{description} contains an invalid path component")
+    if not (raw.isascii() and raw.isidentifier() and raw == raw.lower()):
+        raise ValueError("plugin name must be one lowercase ASCII Python identifier")
     return raw
 
 
-def canonical_python_module_part(part: str) -> bool:
-    return (
-        type(part) is str
-        and part.isidentifier()
-        and not keyword.iskeyword(part)
-        and unicodedata.normalize("NFKC", part) == part
-    )
-
-
-def canonical_plugin_name(raw: str) -> str:
-    name = canonical_relative_path(raw, description="plugin name")
-    if (
-        "/" in name
-        or not name.isascii()
-        or name.casefold() != name
-        or not canonical_python_module_part(name)
-    ):
-        raise ValueError("plugin name must be one lowercase ASCII Python identifier")
-    return name
-
-
 def canonical_python_entry(raw: str) -> str:
-    entry = canonical_relative_path(raw, description="plugin entry")
-    path = PurePosixPath(entry)
-    if path.suffix != ".py":
-        raise ValueError("plugin entry must name a lowercase .py source file")
-    parents      = tuple(part.casefold() for part in path.parts[:-1])
-    module_parts = (*path.parts[:-1], path.stem)
+    """插件入口：``.py`` 源文件的 POSIX 相对路径，每一层都是 ASCII 标识符，对应一个模块名。"""
+
+    parts = raw.removesuffix(".py").split("/")
     if (
-        (parents and parents[0] == "data")
-        or "__pycache__" in parents
-        or path.stem.casefold() == "__init__"
-        or any(not canonical_python_module_part(part) for part in module_parts)
+        not raw.endswith(".py")
+        or not all(part.isascii() and part.isidentifier() for part in parts)
+        or (len(parts) > 1 and parts[0].lower() == "data")
+        or parts[-1] == "__init__"
     ):
         raise ValueError("plugin entry must map to one canonical Python module name")
-    return entry
+    return raw
 
 
 CommandContext    = Literal["private", "group"]
@@ -93,23 +41,11 @@ CommandPermission = Literal["public", "bot_admin", "group_admin"]
 CommandEffect = Literal["read", "write", "send", "delete", "execute"]
 
 
-_MAX_COMMAND_TOKEN_CHARS   = 64
-_MAX_COMMAND_TEXT_CHARS    = 2_000
-_MAX_COMMAND_EXAMPLE_CHARS = 5_000
-
-
 def _validate_command_token(value: str, *, description: str) -> str:
     """校验用户可见的命令词；允许中文和连字符，但禁止层级分隔符与空白。"""
 
-    if (
-        not value
-        or len(value) > _MAX_COMMAND_TOKEN_CHARS
-        or "." in value
-        or any(character.isspace() or ord(character) < 32 for character in value)
-    ):
-        raise ValueError(
-            f"{description} must be a non-empty token without dots, whitespace, or controls"
-        )
+    if not value or "." in value or any(character.isspace() for character in value):
+        raise ValueError(f"{description} must be a non-empty token without dots or whitespace")
     return value
 
 
@@ -136,14 +72,14 @@ class _CommandManifest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str
-    help: str
-    usage: str | None                     = None
-    contexts: list[CommandContext] | None = None
-    examples: list[str] = Field(default_factory=list, max_length=16)
+    name            : str
+    help            : str
+    usage           : str | None                  = None
+    contexts        : list[CommandContext] | None = None
+    examples        : list[str] = Field(default_factory=list, max_length=16)
     invalid_examples: list[str] = Field(default_factory=list, max_length=16)
-    effect: CommandEffect | None = None
-    subcommands: list["PluginCommandNodeManifest"] = Field(default_factory=list, max_length=128)
+    effect          : CommandEffect | None              = None
+    subcommands     : list["PluginCommandNodeManifest"] = []
 
     @field_validator("name")
     @classmethod
@@ -155,24 +91,22 @@ class _CommandManifest(BaseModel):
     def _validate_text(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if not value.strip() or len(value) > _MAX_COMMAND_TEXT_CHARS:
-            raise ValueError("command help and usage must be non-empty bounded strings")
+        if not value.strip():
+            raise ValueError("command help and usage must not be empty")
         return value.strip()
 
     @field_validator("contexts")
     @classmethod
     def _validate_contexts(cls, values: list[CommandContext] | None) -> list[CommandContext] | None:
-        if values is not None and (not values or len(values) != len(set(values))):
-            raise ValueError("command contexts must be non-empty and unique")
+        if values is not None and not values:
+            raise ValueError("command contexts must not be empty")
         return values
 
     @field_validator("examples", "invalid_examples")
     @classmethod
     def _validate_examples(cls, values: list[str]) -> list[str]:
-        if any(not value.strip() or len(value) > _MAX_COMMAND_EXAMPLE_CHARS for value in values):
-            raise ValueError("command examples must be non-empty bounded strings")
-        if len(values) != len(set(values)):
-            raise ValueError("command examples must not contain duplicates")
+        if any(not value.strip() for value in values):
+            raise ValueError("command examples must not be empty")
         return values
 
     _validate_subcommands = field_validator("subcommands")(_validate_command_children)
@@ -181,7 +115,7 @@ class _CommandManifest(BaseModel):
 class PluginCommandNodeManifest(_CommandManifest):
     """一个可递归查询的用户命令节点，不包含处理器实现。"""
 
-    aliases: list[str] = Field(default_factory=list, max_length=32)
+    aliases: list[str] = []
     usage  : str
     match  : Literal["prefix", "exact"] = "prefix"
     # 省略时继承父命令；Core 发布目录时会展开为最终有效值。
@@ -285,8 +219,6 @@ class PluginServiceManifest(BaseModel):
             raise ValueError("service callers must not be empty")
         if any(not item.isidentifier() or item.startswith("_") for item in value):
             raise ValueError("service callers must be public plugin identifiers")
-        if len(value) != len(set(value)):
-            raise ValueError("service callers must not contain duplicates")
         return value
 
 
@@ -442,7 +374,7 @@ class PluginManifest(BaseModel):
     description   : str | None = None
     author        : str | None = None
     entry         : str        = "main.py"
-    commands      : list[PluginCommandManifest] = Field(default_factory=list, max_length=128)
+    commands      : list[PluginCommandManifest] = Field(default_factory=list)
     schedule      : list[PluginScheduleManifest] = Field(default_factory=list)
     dependencies  : list[PluginDependencyManifest] = Field(default_factory=list)
     services      : list[PluginServiceManifest] = Field(default_factory=list)
@@ -476,14 +408,14 @@ class PluginManifest(BaseModel):
         if len(command_names) != len(set(command_names)):
             raise ValueError("plugin commands must not contain duplicate stable names")
 
-        command_count                                                              = 0
+        nodes                                                                      = 0
         stack: list[tuple[PluginCommandManifest | PluginCommandNodeManifest, int]] = [
             (command, 1) for command in self.commands
         ]
         while stack:
             command, depth = stack.pop()
-            command_count += 1
-            if command_count > 512:
+            nodes += 1
+            if nodes > 512:
                 raise ValueError("plugin command catalog must not exceed 512 nodes")
             if depth > 8:
                 raise ValueError("plugin command catalog must not exceed 8 levels")
@@ -498,14 +430,10 @@ class PluginManifest(BaseModel):
                 raise ValueError(f"service {service.name} may only be exported by {rule.owner}")
             if service.name in _SERVICE_RULES and service.callers is not None:
                 raise ValueError(f"service {service.name} has a fixed access policy")
-        if len(self.uses_services) != len(set(self.uses_services)):
-            raise ValueError("plugin uses_services must not contain duplicates")
         for service_name in self.uses_services:
             callers = service_rule(service_name).callers
             if callers is not None and self.name not in callers:
                 raise ValueError(f"plugin {self.name} may not consume service {service_name}")
-        if len(self.capabilities) != len(set(self.capabilities)):
-            raise ValueError("plugin capabilities must not contain duplicates")
         for capability in self.capabilities:
             allowed_plugins = _CAPABILITY_CONTRACTS.get(capability, ())
             if self.name not in allowed_plugins:

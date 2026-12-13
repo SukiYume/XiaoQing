@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from core.shared.lifecycle import await_owned
+
 MAX_CAPTURE_BYTES     = 2 * 1024 * 1024
 _PROCESS_STOP_TIMEOUT = 5.0
 _EXIT_POLL_SECONDS    = 0.05
@@ -55,53 +57,30 @@ def smart_decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _subprocess_group_kwargs() -> dict[str, Any]:
-    if sys.platform == "win32":
-        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        return {"creationflags": creationflags} if creationflags else {}
-    return {"start_new_session": True}
-
-
 async def _wait_for_exit(proc: asyncio.subprocess.Process, timeout: float) -> bool:
     try:
         await asyncio.wait_for(proc.wait(), timeout=timeout)
-    except (TimeoutError, OSError):
+    except TimeoutError:
         return False
     return True
 
 
 async def _kill_directly(proc: asyncio.subprocess.Process) -> None:
     if proc.returncode is None:
-        with contextlib.suppress(OSError, AttributeError):
+        with contextlib.suppress(OSError):
             proc.kill()
     await _wait_for_exit(proc, _PROCESS_STOP_TIMEOUT)
 
 
-async def _terminate_posix_tree(proc: asyncio.subprocess.Process) -> None:
-    if sys.platform == "win32":
-        await _kill_directly(proc)
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except OSError:
-        await _kill_directly(proc)
-        return
-    if not await _wait_for_exit(proc, _PROCESS_STOP_TIMEOUT):
-        await _kill_directly(proc)
+def _kill_posix_group(pid: int) -> None:
+    """杀掉命令的整个进程组；Windows 由 Job 对象负责。
 
-
-def _sweep_posix_group(pid: int) -> None:
-    """命令退出后清掉它留在同一进程组里的后台子进程；Windows 由 Job 对象负责。
-
-    后台子进程可能早已关闭或重定向了输出管道，管道收尾看不出它还在运行。
+    命令退出后也要调用：后台子进程可能早已关闭或重定向了输出管道，管道收尾看不出它还在运行。
     """
 
-    if sys.platform == "win32":
-        return
-    with contextlib.suppress(OSError):
-        os.killpg(pid, signal.SIGKILL)
+    if sys.platform != "win32":
+        with contextlib.suppress(OSError):
+            os.killpg(pid, signal.SIGKILL)
 
 
 async def _spawn(
@@ -109,10 +88,12 @@ async def _spawn(
 ) -> tuple[asyncio.subprocess.Process, Any]:
     """启动命令；Windows 先把启动门控进程放进 Job，再放行真正的命令树。"""
 
-    windows_job = None
-    launch      = list(argv)
+    windows_job           = None
+    launch                = list(argv)
+    group: dict[str, Any] = {"start_new_session": True}
     if sys.platform == "win32":
         launch = [sys.executable, str(_WINDOWS_JOB_SCRIPT), *argv]
+        group  = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     proc = await asyncio.create_subprocess_exec(
         *launch,
         cwd    = str(cwd) if cwd is not None else None,
@@ -120,7 +101,7 @@ async def _spawn(
         stdin  = asyncio.subprocess.PIPE if sys.platform == "win32" else asyncio.subprocess.DEVNULL,
         stdout = asyncio.subprocess.PIPE,
         stderr = asyncio.subprocess.PIPE,
-        **_subprocess_group_kwargs(),
+        **group,
     )
     if sys.platform == "win32":
         from core.shared.windows_job import WindowsJob
@@ -168,10 +149,10 @@ async def run_process(
     async def terminate() -> None:
         if windows_job is not None:
             windows_job.close()
-            if not await _wait_for_exit(proc, _PROCESS_STOP_TIMEOUT):
-                await _kill_directly(proc)
         else:
-            await _terminate_posix_tree(proc)
+            _kill_posix_group(proc.pid)
+        if not await _wait_for_exit(proc, _PROCESS_STOP_TIMEOUT):
+            await _kill_directly(proc)
 
     async def read_limited(stream: asyncio.StreamReader | None, name: str) -> None:
         # 超出预算后继续读到 EOF 并丢弃：停止读取会让管道传输暂停，进程树被杀后也无法关闭。
@@ -229,19 +210,14 @@ async def run_process(
             output_limited = limited,
         )
     except asyncio.CancelledError:
-        cleanup = asyncio.create_task(terminate())
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                continue
+        await await_owned(terminate())
         raise
     finally:
         if windows_job is not None:
             windows_job.close()
         if proc.returncode is None:
             await terminate()
-        _sweep_posix_group(proc.pid)
+        _kill_posix_group(proc.pid)
         # 进程树已经结束，读取方很快会读到 EOF；让它们读完，管道传输才能正常关闭。
         await asyncio.wait({stdout_task, stderr_task}, timeout=_PROCESS_STOP_TIMEOUT)
         for task in (stdout_task, stderr_task, wait_task, overflow_task):

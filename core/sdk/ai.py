@@ -15,10 +15,10 @@ import logging
 import math
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, Any
+from urllib.parse import SplitResult, urlsplit
 
 import aiohttp
 
@@ -39,7 +39,6 @@ if TYPE_CHECKING:
     from core.sdk.capabilities import AIService
 
 logger           = logging.getLogger(__name__)
-T                = TypeVar("T")
 AIMessageAdapter = Callable[
     [list[dict[str, Any]], tuple[str, ...]], Awaitable[list[dict[str, Any]]]
 ]
@@ -78,6 +77,26 @@ _DEFAULT_FALLBACK_ON  = frozenset(
 )
 _SUPPORTED_FALLBACK_ON = _DEFAULT_FALLBACK_ON | frozenset({"request_timeout", "conflict"})
 _RETRYABLE_ERRORS      = _SUPPORTED_FALLBACK_ON - {"model_unavailable"}
+# 路由和单次请求共用的数值参数：(类型, 下限, 上限)。
+_NUMBER_LIMITS = {
+    "temperature"           : (float, 0.0, 2.0),
+    "top_p"                 : (float, 0.0, 1.0),
+    "max_tokens"            : (int, 1, 1_000_000),
+    "timeout_seconds"       : (float, 0.1, 600.0),
+    "total_timeout_seconds" : (float, 0.1, 1800.0),
+    "max_retry"             : (int, 0, 10),
+    "retry_interval_seconds": (float, 0.0, 60.0),
+}
+_STATUS_CATEGORIES = {
+    401: "authentication",
+    403: "authentication",
+    404: "model_unavailable",
+    408: "request_timeout",
+    409: "conflict",
+    413: "request_too_large",
+    425: "rate_limit",
+    429: "rate_limit",
+}
 _AI_BODY_LIMITS = BodyLimits(max_wire_bytes=2 * 1024 * 1024, max_decoded_bytes=4 * 1024 * 1024)
 _AI_JSON_LIMITS = JsonLimits(max_bytes=_AI_BODY_LIMITS.max_decoded_bytes)
 _AI_JSON_MIME = MimePolicy(
@@ -107,8 +126,8 @@ class AIRequestError(AIError):
     """远程模型请求失败；异常文本不包含 URL、密钥或响应正文。"""
 
     def __init__(self, category: str, *, status: int | None = None) -> None:
-        self.category = str(category)
-        self.status   = int(status) if status is not None else None
+        self.category = category
+        self.status   = status
         super().__init__(f"ai_{self.category}")
 
 
@@ -128,16 +147,13 @@ class AICompletionResult:
 
     response     : dict[str, Any]
     profile      : str
-    provider     : str
-    model        : str
     finish_reason: str
-    attempts     : int
 
     @property
     def content(self) -> str:
         """返回常见 Chat Completions 文本内容；复杂内容仍可读取 response。"""
 
-        return _message_text(_response_message(self.response))
+        return _message_text(_first_choice(self.response).get("message"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,15 +184,15 @@ class AIRouteConfig:
     plugin                : str
     name                  : str
     model_names           : tuple[str, ...]
-    temperature           : float | None
-    top_p                 : float | None
-    max_tokens            : int | None
-    timeout_seconds       : float
-    total_timeout_seconds : float
-    max_retry             : int
-    retry_interval_seconds: float
     fallback_on           : frozenset[str]
     request_defaults      : dict[str, Any]
+    temperature           : float | None = None
+    top_p                 : float | None = None
+    max_tokens            : int | None   = None
+    timeout_seconds       : float        = 30.0
+    total_timeout_seconds : float        = 60.0
+    max_retry             : int          = 1
+    retry_interval_seconds: float        = 0.5
 
 
 def _mapping(value: Any, label: str) -> Mapping[str, Any]:
@@ -207,36 +223,23 @@ def _optional_string(mapping: Mapping[str, Any], key: str, *, default: str = "",
     return value.strip()
 
 
-def _bounded_float(
-    value: Any, *, label: str, default: float | None, minimum: float, maximum: float
-) -> float | None:
-    if value is None:
-        return default
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise AIConfigError(f"{label} must be a number")
-    normalized = float(value)
-    if not math.isfinite(normalized) or not minimum <= normalized <= maximum:
-        raise AIConfigError(f"{label} is outside the supported range")
-    return normalized
+def _numbers(source: Mapping[str, Any], label: str) -> dict[str, Any]:
+    """取出 ``source`` 里写明的数值参数，逐项检查类型和范围。"""
 
-
-def _bounded_int(
-    value: Any, *, label: str, default: int | None, minimum: int, maximum: int
-) -> int | None:
-    if value is None:
-        return default
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise AIConfigError(f"{label} must be an integer")
-    if not minimum <= value <= maximum:
-        raise AIConfigError(f"{label} is outside the supported range")
-    return value
-
-
-def _required(value: T | None) -> T:
-    """路由默认值保证有值；这里只为类型收窄。"""
-
-    assert value is not None
-    return value
+    numbers: dict[str, Any] = {}
+    for key, (kind, minimum, maximum) in _NUMBER_LIMITS.items():
+        value = source.get(key)
+        if value is None:
+            continue
+        accepted = (int, float) if kind is float else (int,)
+        if isinstance(value, bool) or not isinstance(value, accepted):
+            raise AIConfigError(
+                f"{label}.{key} must be a {'number' if kind is float else 'integer'}"
+            )
+        if not math.isfinite(value) or not minimum <= value <= maximum:
+            raise AIConfigError(f"{label}.{key} is outside the supported range")
+        numbers[key] = kind(value)
+    return numbers
 
 
 def _payload_mapping(value: Any, label: str) -> dict[str, Any]:
@@ -252,15 +255,13 @@ def _payload_mapping(value: Any, label: str) -> dict[str, Any]:
 
 
 def _modalities(value: Any, label: str) -> tuple[str, ...]:
-    if not isinstance(value, (list, tuple)) or not value:
-        raise AIConfigError(f"{label} must be a non-empty list")
-    normalized: list[str] = []
-    for item in value:
-        if not isinstance(item, str) or item not in _SUPPORTED_MODALITIES:
-            raise AIConfigError(f"{label} contains an unsupported modality")
-        if item not in normalized:
-            normalized.append(item)
-    return tuple(normalized)
+    if (
+        not isinstance(value, (list, tuple))
+        or not value
+        or any(not isinstance(item, str) or item not in _SUPPORTED_MODALITIES for item in value)
+    ):
+        raise AIConfigError(f"{label} must be a non-empty list of supported modalities")
+    return tuple(dict.fromkeys(value))
 
 
 def _model_names(config: Mapping[str, Any], value: Any, label: str) -> tuple[str, ...]:
@@ -299,22 +300,11 @@ def _fallback_categories(value: Any, label: str) -> frozenset[str]:
     return normalized
 
 
-def _absolute_http_base(value: str, label: str) -> str:
+def _http_url(value: str, label: str) -> SplitResult:
     parts = urlsplit(value)
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise AIConfigError(f"{label} must be an absolute HTTP(S) URL")
-    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
-        raise AIConfigError(f"{label} must not contain credentials, query, or fragment")
-    return value.rstrip("/")
-
-
-def _proxy_url(value: str, label: str) -> str:
-    if not value:
-        return ""
-    parts = urlsplit(value)
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
-        raise AIConfigError(f"{label} must be an absolute HTTP(S) proxy URL")
-    return value
+    return parts
 
 
 def declare_route_defaults(plugin_name: str, routes: Mapping[str, Mapping[str, Any]]) -> None:
@@ -325,8 +315,6 @@ def declare_route_defaults(plugin_name: str, routes: Mapping[str, Mapping[str, A
     同一个插件再次声明时整份覆盖。
     """
 
-    if not isinstance(plugin_name, str) or _NAME_RE.fullmatch(plugin_name) is None:
-        raise AIConfigError("route defaults need a valid plugin name")
     declared: dict[str, dict[str, Any]] = {}
     for route_name, options in _named_mapping(routes, f"{plugin_name} route defaults").items():
         label   = f"{plugin_name} route defaults.{route_name}"
@@ -354,65 +342,34 @@ def resolve_route_config(
     raw      = routes[route_name]
     settings = {"models": raw} if isinstance(raw, (str, list, tuple)) else _mapping(raw, label)
     route    = {**_declared_route_defaults.get(plugin_name, {}).get(route_name, {}), **settings}
-    timeout  = _required(
-        _bounded_float(
-            route.get("timeout_seconds"),
-            label   = f"{label}.timeout_seconds",
-            default = 30.0,
-            minimum = 0.1,
-            maximum = 600.0,
-        )
-    )
+    numbers  = _numbers(route, label)
+    # 总时限没写时取 60 秒和单次超时中较大的一个。
+    numbers.setdefault("total_timeout_seconds", max(numbers.get("timeout_seconds", 0.0), 60.0))
     return AIRouteConfig(
-        plugin      = plugin_name,
-        name        = route_name,
-        model_names = _model_names(config, route.get("models"), f"{label}.models"),
-        temperature = _bounded_float(
-            route.get("temperature"),
-            label   = f"{label}.temperature",
-            default = None,
-            minimum = 0.0,
-            maximum = 2.0,
-        ),
-        top_p=_bounded_float(
-            route.get("top_p"), label=f"{label}.top_p", default=None, minimum=0.0, maximum=1.0
-        ),
-        max_tokens=_bounded_int(
-            route.get("max_tokens"),
-            label   = f"{label}.max_tokens",
-            default = None,
-            minimum = 1,
-            maximum = 1_000_000,
-        ),
-        timeout_seconds       = timeout,
-        total_timeout_seconds = _required(
-            _bounded_float(
-                route.get("total_timeout_seconds"),
-                label   = f"{label}.total_timeout_seconds",
-                default = max(timeout, 60.0),
-                minimum = 0.1,
-                maximum = 1800.0,
-            )
-        ),
-        max_retry=_required(
-            _bounded_int(
-                route.get("max_retry"), label=f"{label}.max_retry", default=1, minimum=0, maximum=10
-            )
-        ),
-        retry_interval_seconds=_required(
-            _bounded_float(
-                route.get("retry_interval_seconds"),
-                label   = f"{label}.retry_interval_seconds",
-                default = 0.5,
-                minimum = 0.0,
-                maximum = 60.0,
-            )
-        ),
+        plugin           = plugin_name,
+        name             = route_name,
+        model_names      = _model_names(config, route.get("models"), f"{label}.models"),
         fallback_on      = _fallback_categories(route.get("fallback_on"), f"{label}.fallback_on"),
         request_defaults = _payload_mapping(
             route.get("request_defaults"), f"{label}.request_defaults"
         ),
+        **numbers,
     )
+
+
+def _api_base(provider_config: Mapping[str, Any], label: str) -> str:
+    base  = _required_string(provider_config, "api_base", label)
+    parts = _http_url(base, f"{label}.api_base")
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise AIConfigError(f"{label}.api_base must not contain credentials, query, or fragment")
+    return base.rstrip("/")
+
+
+def _proxy(provider_config: Mapping[str, Any], label: str) -> str:
+    proxy = _optional_string(provider_config, "proxy", label=label)
+    if proxy:
+        _http_url(proxy, f"{label}.proxy")
+    return proxy
 
 
 def _model_targets(
@@ -431,13 +388,11 @@ def _model_targets(
 
     names = route.model_names
     if pinned_model is not None:
-        if not isinstance(pinned_model, str) or pinned_model not in names:
+        if pinned_model not in names:
             raise AIConfigError("pinned model is not allowed by this route")
         names = (pinned_model,)
 
     required = set(required_modalities)
-    if not required or not required <= _SUPPORTED_MODALITIES:
-        raise AIConfigError("required_modalities contains an unsupported value")
 
     targets: list[_AIModelTarget] = []
     for profile_name in names:
@@ -477,18 +432,12 @@ def _model_targets(
             name     = profile_name,
             provider = provider_name,
             model=_required_string(model_config, "model", label, default=profile_name),
-            api_base=_absolute_http_base(
-                _required_string(provider_config, "api_base", provider_label),
-                f"{provider_label}.api_base",
-            ),
-            api_key=_optional_string(
+            api_base = _api_base(provider_config, provider_label),
+            api_key  = _optional_string(
                 provider_secret, "api_key", label=f"secrets.ai.providers.{provider_name}"
             ),
-            endpoint_path = endpoint_path,
-            proxy         = _proxy_url(
-                _optional_string(provider_config, "proxy", label=provider_label),
-                f"{provider_label}.proxy",
-            ),
+            endpoint_path    = endpoint_path,
+            proxy            = _proxy(provider_config, provider_label),
             modalities       = model_modalities,
             request_defaults = _payload_mapping(
                 model_config.get("request_defaults"), f"{label}.request_defaults"
@@ -578,16 +527,13 @@ def _first_choice(data: Mapping[str, Any]) -> Mapping[str, Any]:
     return choices[0]
 
 
-def _response_message(data: Mapping[str, Any]) -> Mapping[str, Any]:
-    message = _first_choice(data).get("message")
-    return message if isinstance(message, Mapping) else {}
-
-
-def _message_text(message: Mapping[str, Any]) -> str:
+def _message_text(message: Any) -> str:
+    if not isinstance(message, Mapping):
+        return ""
     content = message.get("content")
     if isinstance(content, str):
         return content.strip()
-    if isinstance(content, Sequence) and not isinstance(content, (str, bytes, bytearray)):
+    if isinstance(content, list):
         parts = [
             text
             for item in content
@@ -599,8 +545,8 @@ def _message_text(message: Mapping[str, Any]) -> str:
     return ""
 
 
-def _has_tool_call(message: Mapping[str, Any]) -> bool:
-    tool_calls = message.get("tool_calls")
+def _has_tool_call(message: Any) -> bool:
+    tool_calls = message.get("tool_calls") if isinstance(message, Mapping) else None
     if not isinstance(tool_calls, list):
         return False
     for call in tool_calls:
@@ -616,44 +562,14 @@ def _has_tool_call(message: Mapping[str, Any]) -> bool:
     return False
 
 
-def _has_completion(data: Mapping[str, Any]) -> bool:
-    message = _response_message(data)
-    return bool(_message_text(message)) or _has_tool_call(message)
-
-
-def _status_error(status: int) -> AIRequestError:
-    if status == 404:
-        return AIRequestError("model_unavailable", status=status)
-    if status == 408:
-        return AIRequestError("request_timeout", status=status)
-    if status == 409:
-        return AIRequestError("conflict", status=status)
-    if status in {425, 429}:
-        return AIRequestError("rate_limit", status=status)
-    if 500 <= status <= 599:
-        return AIRequestError("server_error", status=status)
-    if status in {401, 403}:
-        return AIRequestError("authentication", status=status)
-    if status == 413:
-        return AIRequestError("request_too_large", status=status)
-    return AIRequestError("invalid_request", status=status)
-
-
-### 一次路由调用的请求参数；已按插件配置和边界校验过
+### 一次路由调用里各个模型共用的请求内容；转写只有 audio
 @dataclass(frozen=True, slots=True)
 class _RequestOptions:
-    messages              : list[dict[str, Any]]
-    temperature           : float | None
-    top_p                 : float | None
-    max_tokens            : int | None
-    tools                 : list[dict[str, Any]] | None
-    tool_choice           : Any
-    extra_payload         : Mapping[str, Any] | None
-    timeout_seconds       : float
-    max_retry             : int
-    retry_interval_seconds: float
-    audio                 : bytes | None = None
-    audio_format          : str          = "mp3"
+    messages     : list[dict[str, Any]] = field(default_factory=list)
+    tools        : list[dict[str, Any]] | None = None
+    tool_choice  : Any                         = None
+    extra_payload: dict[str, Any] = field(default_factory=dict)
+    audio        : bytes | None = None
 
 
 ### 组装请求体：模型默认值 < 路由默认值 < 调用参数，再按模型特性调整字段
@@ -668,19 +584,17 @@ def _request_payload(
     }
     payload.update(target.request_defaults)
     payload.update(route.request_defaults)
-    for key, value in (
-        ("temperature", route.temperature if options.temperature is None else options.temperature),
-        ("top_p", route.top_p if options.top_p is None else options.top_p),
-        ("max_tokens", route.max_tokens if options.max_tokens is None else options.max_tokens),
-    ):
-        if value is not None:
-            payload[key] = value
+    sampling = {
+        "temperature": route.temperature,
+        "top_p"      : route.top_p,
+        "max_tokens" : route.max_tokens,
+    }
+    payload.update({key: value for key, value in sampling.items() if value is not None})
     if options.tools:
         payload["tools"] = materialize_snapshot_value(options.tools)
     if options.tool_choice is not None:
         payload["tool_choice"] = materialize_snapshot_value(options.tool_choice)
-    if options.extra_payload is not None:
-        payload.update(_payload_mapping(options.extra_payload, "AI request extra_payload"))
+    payload.update(options.extra_payload)
     if target.max_tokens_field != "max_tokens" and "max_tokens" in payload:
         payload[target.max_tokens_field] = payload.pop("max_tokens")
     if target.fixed_sampling:
@@ -695,11 +609,15 @@ async def _request_target(
     target: _AIModelTarget,
     route: AIRouteConfig,
     options: _RequestOptions,
-    attempt_counter: list[int],
 ) -> dict[str, Any]:
 
-    headers = {"Authorization": f"Bearer {target.api_key}", "Content-Type": "application/json"}
-    payload = _request_payload(target, route, options) if options.audio is None else {}
+    headers = {"Authorization": f"Bearer {target.api_key}"}
+    payload = {} if options.audio is not None else _request_payload(target, route, options)
+    url     = target.url
+    if options.audio is None:
+        headers["Content-Type"] = "application/json"
+    else:
+        url = f"{target.api_base.rstrip('/')}/audio/transcriptions"
     logger.debug(
         LogEvent(
             "ai.request.settings",
@@ -709,34 +627,25 @@ async def _request_target(
             temperature=payload.get("temperature"),
             top_p=payload.get("top_p"),
             max_tokens=payload.get("max_completion_tokens", payload.get("max_tokens")),
-            timeout_seconds=options.timeout_seconds,
-            max_retry=options.max_retry,
-            retry_interval_seconds=options.retry_interval_seconds,
+            timeout_seconds=route.timeout_seconds,
+            max_retry=route.max_retry,
+            retry_interval_seconds=route.retry_interval_seconds,
         )
     )
-    request_kwargs: dict[str, Any] = {
-        "json"   : payload,
-        "timeout": aiohttp.ClientTimeout(total=options.timeout_seconds),
-    }
+    request_kwargs: dict[str, Any] = {"timeout": aiohttp.ClientTimeout(total=route.timeout_seconds)}
     if target.proxy:
         request_kwargs["proxy"] = target.proxy
-    for retry_index in range(options.max_retry + 1):
-        attempt_counter[0] += 1
-        url = target.url
-        if options.audio is not None:
-            # 每次重试重新创建 multipart；凭据仍由统一 AI 层持有。
+    for retry_index in range(route.max_retry + 1):
+        if options.audio is None:
+            request_kwargs["json"] = payload
+        else:
+            # multipart 只能发送一次，每次重试重新创建。
             form = aiohttp.FormData()
             form.add_field("model", target.model)
             form.add_field(
-                "file",
-                options.audio,
-                filename     = f"audio.{options.audio_format}",
-                content_type = "application/octet-stream",
+                "file", options.audio, filename="audio.mp3", content_type="application/octet-stream"
             )
-            request_kwargs.pop("json", None)
             request_kwargs["data"] = form
-            headers.pop("Content-Type", None)
-            url = f"{target.api_base.rstrip('/')}/audio/transcriptions"
         try:
             response = await aiohttp_request_bounded(
                 session,
@@ -757,11 +666,15 @@ async def _request_target(
                 return {
                     "choices": [{"message": {"content": data["text"]}, "finish_reason": "stop"}]
                 }
-            if not _has_completion(data):
+            message = _first_choice(data).get("message")
+            if not _message_text(message) and not _has_tool_call(message):
                 raise AIRequestError("empty_response")
             return data
         except HttpStatusError as exc:
-            error = _status_error(exc.status)
+            category = _STATUS_CATEGORIES.get(exc.status)
+            if category is None:
+                category = "server_error" if 500 <= exc.status <= 599 else "invalid_request"
+            error = AIRequestError(category, status=exc.status)
         except AIRequestError as exc:
             error = exc
         except TimeoutError:
@@ -771,55 +684,58 @@ async def _request_target(
         except BoundedHttpError:
             error = AIRequestError("invalid_response")
 
-        if retry_index >= options.max_retry or error.category not in _RETRYABLE_ERRORS:
+        if retry_index >= route.max_retry or error.category not in _RETRYABLE_ERRORS:
             raise error
-        delay = max(0.0, options.retry_interval_seconds) * 2.0**retry_index
+        delay = route.retry_interval_seconds * 2.0**retry_index
         if delay:
             await asyncio.sleep(delay)
     raise AssertionError("unreachable AI retry loop")
 
 
-### 按路由顺序尝试各模型，错误类别在 fallback_on 中时降级到下一个
+### 按路由顺序尝试各模型，错误类别在 fallback_on 中时降级到下一个；整条路由受总时限约束
 async def _complete_route(
     session: aiohttp.ClientSession,
     route: AIRouteConfig,
     targets: tuple[_AIModelTarget, ...],
     options: _RequestOptions,
-    adapt_messages: AIMessageAdapter | None,
+    adapt_messages: AIMessageAdapter | None = None,
 ) -> AICompletionResult:
 
-    attempt_counter = [0]
-    for index, target in enumerate(targets):
-        try:
-            target_options = options
-            if adapt_messages is not None:
-                messages = await adapt_messages(options.messages, target.modalities)
-                target_options = replace(options, messages=messages)
-            response = await _request_target(
-                session, target, route, target_options, attempt_counter
-            )
-            return AICompletionResult(
-                response      = response,
-                profile       = target.name,
-                provider      = target.provider,
-                model         = str(response.get("model") or target.model),
-                finish_reason = str(_first_choice(response).get("finish_reason") or "").strip(),
-                attempts      = attempt_counter[0],
-            )
-        except AIRequestError as exc:
-            has_fallback = index + 1 < len(targets)
-            if not has_fallback or exc.category not in route.fallback_on:
-                raise
-            logger.warning(
-                LogEvent(
-                    "ai.route.fallback",
-                    plugin       = route.plugin,
-                    route        = route.name,
-                    from_profile = target.name,
-                    to_profile   = targets[index + 1].name,
-                    reason_code  = exc.category,
-                )
-            )
+    logger.debug(
+        LogEvent(
+            "ai.route.budget",
+            plugin                = route.plugin,
+            route                 = route.name,
+            total_timeout_seconds = route.total_timeout_seconds,
+        )
+    )
+    try:
+        async with asyncio.timeout(route.total_timeout_seconds):
+            for index, target in enumerate(targets):
+                try:
+                    target_options = options
+                    if adapt_messages is not None:
+                        messages = await adapt_messages(options.messages, target.modalities)
+                        target_options = replace(options, messages=messages)
+                    response = await _request_target(session, target, route, target_options)
+                    finish   = _first_choice(response).get("finish_reason")
+                    return AICompletionResult(response, target.name, str(finish or "").strip())
+                except AIRequestError as exc:
+                    has_fallback = index + 1 < len(targets)
+                    if not has_fallback or exc.category not in route.fallback_on:
+                        raise
+                    logger.warning(
+                        LogEvent(
+                            "ai.route.fallback",
+                            plugin       = route.plugin,
+                            route        = route.name,
+                            from_profile = target.name,
+                            to_profile   = targets[index + 1].name,
+                            reason_code  = exc.category,
+                        )
+                    )
+    except TimeoutError as exc:
+        raise AIRequestError("route_timeout") from exc
     raise AIRequestError("route_failed")
 
 
@@ -833,93 +749,29 @@ async def complete_configured_route(
     messages: list[dict[str, Any]],
     required_modalities: tuple[str, ...]    = ("text",),
     pinned_model: str | None                = None,
-    temperature: float | None               = None,
-    top_p: float | None                     = None,
-    max_tokens: int | None                  = None,
-    timeout_seconds: float | None           = None,
-    total_timeout_seconds: float | None     = None,
-    max_retry: int | None                   = None,
-    retry_interval_seconds: float | None    = None,
     tools: list[dict[str, Any]] | None      = None,
     tool_choice: Any                        = None,
     extra_payload: Mapping[str, Any] | None = None,
     adapt_messages: AIMessageAdapter | None = None,
+    **overrides: float | None,
 ) -> AICompletionResult:
-    """按插件 route 完成一次有界调用，并在允许的错误上按序降级。"""
+    """按插件 route 完成一次有界调用，并在允许的错误上按序降级。
 
-    if not isinstance(messages, list) or not messages:
-        raise AIConfigError("messages must be a non-empty list")
-    if any(not isinstance(message, dict) for message in messages):
-        raise AIConfigError("each message must be an object")
+    ``overrides`` 是本次调用覆盖路由的数值参数（``_NUMBER_LIMITS`` 里的名字）。
+    """
+
     route   = resolve_route_config(config, plugin_name, route_name)
     targets = _model_targets(
         config, secrets, route, pinned_model=pinned_model, required_modalities=required_modalities
     )
-    effective_total_timeout = _bounded_float(
-        total_timeout_seconds,
-        label   = "AI request total_timeout_seconds",
-        default = route.total_timeout_seconds,
-        minimum = 0.1,
-        maximum = 1800.0,
-    )
-    assert effective_total_timeout is not None
     options = _RequestOptions(
-        messages    = messages,
-        temperature = _bounded_float(
-            temperature, label="AI request temperature", default=None, minimum=0.0, maximum=2.0
-        ),
-        top_p=_bounded_float(
-            top_p, label="AI request top_p", default=None, minimum=0.0, maximum=1.0
-        ),
-        max_tokens=_bounded_int(
-            max_tokens, label="AI request max_tokens", default=None, minimum=1, maximum=1_000_000
-        ),
-        tools           = tools,
-        tool_choice     = tool_choice,
-        extra_payload   = extra_payload,
-        timeout_seconds = _required(
-            _bounded_float(
-                timeout_seconds,
-                label   = "AI request timeout_seconds",
-                default = route.timeout_seconds,
-                minimum = 0.1,
-                maximum = 600.0,
-            )
-        ),
-        max_retry=_required(
-            _bounded_int(
-                max_retry,
-                label   = "AI request max_retry",
-                default = route.max_retry,
-                minimum = 0,
-                maximum = 10,
-            )
-        ),
-        retry_interval_seconds=_required(
-            _bounded_float(
-                retry_interval_seconds,
-                label   = "AI request retry_interval_seconds",
-                default = route.retry_interval_seconds,
-                minimum = 0.0,
-                maximum = 60.0,
-            )
-        ),
+        messages      = messages,
+        tools         = tools,
+        tool_choice   = tool_choice,
+        extra_payload = _payload_mapping(extra_payload, "AI request extra_payload"),
     )
-    logger.debug(
-        LogEvent(
-            "ai.route.budget",
-            plugin                = route.plugin,
-            route                 = route.name,
-            total_timeout_seconds = effective_total_timeout,
-        )
-    )
-    try:
-        return await asyncio.wait_for(
-            _complete_route(session, route, targets, options, adapt_messages),
-            timeout=effective_total_timeout,
-        )
-    except TimeoutError as exc:
-        raise AIRequestError("route_timeout") from exc
+    route = replace(route, **_numbers(overrides, "AI request"))
+    return await _complete_route(session, route, targets, options, adapt_messages)
 
 
 async def transcribe_configured_route(
@@ -930,38 +782,16 @@ async def transcribe_configured_route(
     plugin_name: str,
     route_name: str,
     audio: bytes,
-    audio_format: str = "mp3",
 ) -> str:
     """通过插件音频 route 调用 OpenAI 兼容的文件转写接口，复用超时、重试和降级。"""
 
-    if not isinstance(audio, bytes) or not 0 < len(audio) <= 25_000_000:
+    if not 0 < len(audio) <= 25_000_000:
         raise AIConfigError("audio must contain 1 to 25000000 bytes")
-    if audio_format not in {"flac", "mp3", "mp4", "mpeg", "mpga", "m4a", "ogg", "wav", "webm"}:
-        raise AIConfigError("unsupported audio format")
     route   = resolve_route_config(config, plugin_name, route_name)
     targets = _model_targets(
         config, secrets, route, required_modalities=("audio",), pinned_model=None
     )
-    options = _RequestOptions(
-        messages               = [],
-        temperature            = None,
-        top_p                  = None,
-        max_tokens             = None,
-        tools                  = None,
-        tool_choice            = None,
-        extra_payload          = None,
-        timeout_seconds        = route.timeout_seconds,
-        max_retry              = route.max_retry,
-        retry_interval_seconds = route.retry_interval_seconds,
-        audio                  = audio,
-        audio_format           = audio_format,
-    )
-    try:
-        result = await asyncio.wait_for(
-            _complete_route(session, route, targets, options, None), route.total_timeout_seconds
-        )
-    except TimeoutError as exc:
-        raise AIRequestError("route_timeout") from exc
+    result = await _complete_route(session, route, targets, _RequestOptions(audio=audio))
     return result.content
 
 
@@ -1000,8 +830,7 @@ def image_data_url(path: Path) -> str:
         payload = stream.read(_IMAGE_LIMITS.max_bytes + 1)
     info = validate_image_bytes(payload, limits=_IMAGE_LIMITS, allow_animation=False)
     payload, format_name = _scaled(payload, info.format)
-    mime = "image/jpeg" if format_name == "JPEG" else f"image/{format_name.lower()}"
-    return f"data:{mime};base64,{base64.b64encode(payload).decode('ascii')}"
+    return f"data:image/{format_name.lower()};base64,{base64.b64encode(payload).decode('ascii')}"
 
 
 def _load_images(paths: Sequence[Path]) -> tuple[str, ...]:
@@ -1123,18 +952,3 @@ async def image_message_adapter(
 ) -> ImageAdapter | None:
     evidence = await load_image_evidence(ai, paths, description_available=description_available)
     return None if evidence is None else evidence.adapter(anchor)
-
-
-__all__ = [
-    "transcribe_configured_route",
-    "AICompletionResult",
-    "AIConfigError",
-    "AIError",
-    "AIMessageAdapter",
-    "AIModelInfo",
-    "AIRequestError",
-    "complete_configured_route",
-    "declare_route_defaults",
-    "first_json_object",
-    "list_configured_models",
-]

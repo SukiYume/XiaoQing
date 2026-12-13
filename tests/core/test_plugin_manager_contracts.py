@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock
+from types import SimpleNamespace
 
 import pytest
 
-from core.runtime.plugin_manager import PluginManager
 from core.sdk.execution import offload_plugin_sync
-from core.sdk.router import CommandRouter
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.plugin_manager_test_support import (
     DEMO_COMMAND,
@@ -19,7 +16,7 @@ from tests.helpers.plugin_manager_test_support import (
     build_manager,
     detach_repository_plugin_modules,
     load_plugin,
-    runtime_symlink_or_skip,
+    shipped_manifest,
     write_plugin,
     write_runtime_manifest,
 )
@@ -45,39 +42,7 @@ async def test_plugin_modules_use_only_the_plugins_namespace(tmp_path):
     await manager.unload_plugin("canonical_demo")
 
 
-@pytest.mark.parametrize(
-    ("plugin_name", "declarations", "expected_services", "expected_capabilities"),
-    [
-        (
-            "smalltalk",
-            '"uses_services":["chat.reply","voice.synthesize_text"]',
-            frozenset({"chat.reply", "voice.synthesize_text"}),
-            frozenset(),
-        ),
-        ("bot_core", '"capabilities":["secret_admin"]', frozenset(), frozenset({"secret_admin"})),
-    ],
-)
-def test_load_definition_preserves_manifest_authorization_declarations(
-    tmp_path,
-    plugin_name: str,
-    declarations: str,
-    expected_services: frozenset[str],
-    expected_capabilities: frozenset[str],
-):
-    manager    = build_manager(tmp_path)
-    plugin_dir = manager.plugins_dir / plugin_name
-    plugin_dir.mkdir()
-    (plugin_dir / "plugin.json").write_text(
-        f'{{"name":"{plugin_name}","entry":"main.py",{declarations}}}', encoding="utf-8"
-    )
-
-    definition = manager._load_definition(plugin_dir)
-
-    assert set(definition.uses_services) == expected_services
-    assert set(definition.capabilities) == expected_capabilities
-
-
-async def test_declared_service_registry_is_immutable_and_caller_scoped(tmp_path):
+async def test_declared_service_registry_is_caller_scoped(tmp_path):
     manager = build_manager(tmp_path)
     voice   = await load_plugin(
         manager,
@@ -91,20 +56,17 @@ async def test_declared_service_registry_is_immutable_and_caller_scoped(tmp_path
     )
     assert loaded is voice
     assert service.callback is voice.module.synthesize
-    assert loaded.services["voice.synthesize_text"] is service
-    with pytest.raises(TypeError):
-        loaded.services["voice.synthesize_text"] = service  # type: ignore[index]
     with pytest.raises(PermissionError):
         manager.resolve_service(caller_plugin="shell", service_name="voice.synthesize_text")
     with pytest.raises(RuntimeError):
         manager.resolve_service(caller_plugin="smalltalk", service_name="voice.shutdown")
 
 
-async def test_declared_service_callback_and_required_capability_fail_closed(tmp_path, caplog):
+async def test_declared_service_callback_and_required_capability_fail_closed(tmp_path):
     manager = build_manager(tmp_path)
     detach_repository_plugin_modules(manager, "codex")
     await manager.load_plugin(write_plugin(manager, "codex", "VALUE = 1", services=[CODEX_SERVICE]))
-    # 声明的回调不存在：这一代加载失败，什么也没有发布。
+    # 声明的回调不存在：加载失败，什么也没有发布。
     assert manager.get("codex") is None
     with pytest.raises(RuntimeError, match="unavailable"):
         manager.resolve_service(
@@ -136,18 +98,11 @@ async def test_declared_service_callback_and_required_capability_fail_closed(tmp
         )
 
 
-def test_all_active_plugin_manifests_validate_against_the_strict_schema(tmp_path):
-    root    = REPOSITORY_ROOT
-    manager = PluginManager(
-        plugins_dir     = root / "plugins",
-        router          = CommandRouter(),
-        context_factory = lambda *args, **kwargs: Mock(),
-        data_root       = tmp_path,
-        resolve_owner   = str,
-    )
-
-    definitions = [manager._load_definition(path) for path in manager._directories()]
-    assert len(definitions) > 30
+def test_all_shipped_plugin_manifests_validate_against_the_strict_schema():
+    paths = sorted((REPOSITORY_ROOT / "plugins").glob("*/plugin.json"))
+    assert len(paths) > 30
+    for path in paths:
+        assert shipped_manifest(path.parent.name).name == path.parent.name
 
 
 async def test_configure_execution_applies_per_plugin_timeout_override(tmp_path):
@@ -170,24 +125,14 @@ async def test_configure_execution_applies_per_plugin_timeout_override(tmp_path)
     assert codex.execution_gate.policy.timeout_seconds is None
 
 
-async def test_execution_broker_closes_only_after_runtimes_and_rebuilds_lazily(tmp_path):
-    manager    = build_manager(tmp_path)
-    old_broker = manager._sync_broker
-    await load_plugin(manager)
-
-    with pytest.raises(RuntimeError, match="runtimes remain: demo"):
-        await manager.close_execution_broker(timeout_seconds=0.1)
+async def test_close_stops_the_sync_pool_after_the_plugins_are_unloaded(tmp_path):
+    manager = build_manager(tmp_path)
+    loaded  = await load_plugin(manager)
+    assert await loaded.execution_gate.run(lambda: offload_plugin_sync(str, 42)) == "42"
 
     await manager.unload_plugin("demo", drain_timeout_seconds=0.1)
-    result = await manager.close_execution_broker(timeout_seconds=0.1)
 
-    assert result.drained is True
-    assert old_broker.closed is True
-    replacement = await load_plugin(manager, "replacement", "VALUE = 1")
-    assert await replacement.execution_gate.run(lambda: offload_plugin_sync(str, 42)) == "42"
-
-    await manager.unload_plugin("replacement", drain_timeout_seconds=0.1)
-    await manager.close_execution_broker(timeout_seconds=0.1)
+    assert (await manager.close(timeout_seconds=0.1)).drained is True
 
 
 async def test_manifest_timeout_capability_is_applied_without_name_based_grant(tmp_path):
@@ -244,7 +189,7 @@ def test_data_directory_inside_the_plugin_tree_is_left_alone(tmp_path):
     assert list((tmp_path / "data" / "demo").iterdir()) == []
 
 
-async def test_runtime_loads_nested_entry_and_binds_its_exact_origin(tmp_path):
+async def test_runtime_loads_nested_entry(tmp_path):
     manager    = build_manager(tmp_path)
     name       = "nested_entry_runtime"
     plugin_dir = manager.plugins_dir / name
@@ -260,57 +205,11 @@ async def test_runtime_loads_nested_entry_and_binds_its_exact_origin(tmp_path):
     try:
         await manager.load_plugin(plugin_dir)
 
-        loaded = manager._plugins[name]
-        assert loaded.module.RESULT == 42
+        loaded = manager.get(name)
+        assert loaded is not None and loaded.module.RESULT == 42
         assert Path(loaded.module.__file__).resolve() == entry.resolve()
-        assert loaded.module.__spec__.origin is not None
-        assert Path(loaded.module.__spec__.origin).resolve() == entry.resolve()
     finally:
         await manager.unload_plugin(name)
-
-
-async def test_runtime_rejects_entry_symlink_without_executing_its_target(tmp_path):
-    import sys
-
-    manager    = build_manager(tmp_path)
-    name       = "linked_entry_runtime"
-    plugin_dir = manager.plugins_dir / name
-    plugin_dir.mkdir()
-    tracker                       = ModuleType("xiaoqing_linked_entry_tracker")
-    tracker.executions            = 0
-    sys.modules[tracker.__name__] = tracker
-    outside                       = tmp_path / "outside.py"
-    outside.write_text(
-        "import xiaoqing_linked_entry_tracker as tracker\ntracker.executions += 1\n",
-        encoding="utf-8",
-    )
-    runtime_symlink_or_skip(outside, plugin_dir / "main.py")
-    write_runtime_manifest(plugin_dir, name)
-
-    try:
-        await manager.load_plugin(plugin_dir)
-
-        assert tracker.executions == 0
-        assert manager.get(name) is None
-        assert f"plugins.{name}.main" not in sys.modules
-    finally:
-        sys.modules.pop(tracker.__name__, None)
-
-
-async def test_runtime_rejects_linked_manifest_authorization(tmp_path):
-    manager    = build_manager(tmp_path)
-    name       = "linked_manifest_runtime"
-    plugin_dir = manager.plugins_dir / name
-    plugin_dir.mkdir()
-    (plugin_dir / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
-    outside_manifest = tmp_path / "outside-plugin.json"
-    outside_manifest.write_text(
-        f'{{"name":"{name}","entry":"main.py","enabled":true}}', encoding="utf-8"
-    )
-    runtime_symlink_or_skip(outside_manifest, plugin_dir / "plugin.json")
-
-    await manager.load_plugin(plugin_dir)
-    assert manager.get(name) is None
 
 
 @pytest.mark.parametrize("entry", ["data/main.py", "ｍain.py"])

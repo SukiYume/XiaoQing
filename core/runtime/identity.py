@@ -11,7 +11,7 @@ import secrets
 import sqlite3
 import time
 import weakref
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any
@@ -79,30 +79,20 @@ class IdentityRegistry:
                 (record["alias"], record["primary"]),
             ).fetchone()
             if not committed:
-                root = self.path.parent.resolve()
                 for key, old in reversed(record["files"].items()):
-                    path = (root / key).resolve()
-                    if (
-                        not path.is_relative_to(root)
-                        or path == self.path.resolve()
-                        or path == self.journal.resolve()
-                    ):
-                        raise ValueError("invalid identity recovery path")
+                    path = self.path.parent / key
                     if old is None:
                         path.unlink(missing_ok=True)
                     else:
-                        atomic_write_bytes(path, base64.b64decode(old, validate=True))
+                        atomic_write_bytes(path, base64.b64decode(old))
         self.journal.unlink()
 
     @contextmanager
     def _binding(self) -> Iterator[sqlite3.Connection]:
-        # 绑定关系是上次合并的提交标志，改动它之前先按它结清留下的恢复日志。
-        if self.journal.exists():
-            self._recover()
         try:
             with self.transaction() as conn:
                 yield conn
-        except BaseException:
+        except Exception:
             if self.journal.exists():
                 self._recover()
             raise
@@ -238,21 +228,17 @@ class IdentityRegistry:
                 )
                 self._publish(migration)
             self.linked[raw] = primary
-            refreshed        = [self._refresh(step) for step in migration.after]
-        notice = "" if all(refreshed) else "部分缓存刷新失败，重启后重新加载。"
-        return f"已绑定主账号 {primary}。" + notice
-
-    @staticmethod
-    def _refresh(step: Callable[[], None]) -> bool:
-        """提交后刷新一项插件缓存，失败重试一次。"""
-
-        for attempt in (1, 2):
-            try:
-                step()
-                return True
-            except Exception:
-                logger.exception(LogEvent("identity.refresh_failed", attempts=attempt))
-        return False
+            # 提交后刷新各插件的缓存；某一项失败时重启后重新加载。
+            failed = False
+            for step in migration.after:
+                try:
+                    step()
+                except Exception:
+                    logger.exception(LogEvent("identity.refresh_failed"))
+                    failed = True
+        return f"已绑定主账号 {primary}。" + (
+            "部分缓存刷新失败，重启后重新加载。" if failed else ""
+        )
 
 
 def _code_digest(code: str) -> str:
@@ -281,8 +267,8 @@ class AppIdentityService:
     def __init__(self, registry: IdentityRegistry) -> None:
         self.registry            = registry
         self.admin_ids: set[str] = set()
-        # 按对象身份和类型登记本应用签发的主体。
-        self._issued: weakref.WeakKeyDictionary[PluginPrincipal, str] = weakref.WeakKeyDictionary()
+        # 按对象身份登记本应用签发的主体。
+        self._issued: weakref.WeakSet[PluginPrincipal] = weakref.WeakSet()
 
     def load_admins(self, secrets: Mapping[str, Any]) -> None:
         """输入有效时整体替换管理员集合，校验失败时撤销现有授权。"""
@@ -388,11 +374,11 @@ class AppIdentityService:
                     else DeliveryTarget("group", group, channel),
                 )
         principal = PluginPrincipal(kind=kind, delivery_targets=delivery_targets or (), **fields)  # type: ignore[arg-type]
-        self._issued[principal] = kind
+        self._issued.add(principal)
         return principal
 
     def owns(self, principal: PluginPrincipal) -> bool:
-        return self._issued.get(principal) == principal.kind and (
+        return principal in self._issued and (
             principal.user_id is None
             or self.resolve_owner(principal.channel_id, principal.user_id) == principal.person_id
         )

@@ -121,7 +121,7 @@ def spoken_line_receipt(
     async def rollback() -> None:
         return None
 
-    receipt = DeliveryReceipt(expected_actions=1, commit=commit, rollback=rollback, unknown=commit)
+    receipt = DeliveryReceipt(commit=commit, rollback=rollback, unknown=commit)
     return receipt
 
 
@@ -235,9 +235,7 @@ class _ReplyBubbles:
 
             return callback
 
-        receipt = DeliveryReceipt(
-            expected_actions=1, commit=settle(True), rollback=settle(False), unknown=settle(None)
-        )
+        receipt = DeliveryReceipt(commit=settle(True), rollback=settle(False), unknown=settle(None))
         return receipt
 
     async def close(self) -> None:

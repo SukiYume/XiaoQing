@@ -9,18 +9,16 @@ import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 
-from core.app import XiaoQingApp
 from core.channels.onebot.codec import decode_event
-from core.channels.onebot.transport import OneBotHttpSender
 from core.runtime.dispatcher import Dispatcher
 from core.runtime.plugin_execution import PluginExecutionGate
 from core.sdk.delivery import DeliveryReceipt
 from core.sdk.router import CommandRouter
 from core.sdk.session import SessionManager
 from core.shared.log import MetricsCollector
-from tests.helpers.app_test_support import attach_test_channel, identity_service
+from tests.helpers.app_test_support import identity_service
 from tests.helpers.assertions import message_action, message_event
-from tests.helpers.server_test_support import StandaloneInboundServer
+from tests.helpers.server_test_support import onebot_app, onebot_message_payload
 
 
 def group_message(text):
@@ -361,7 +359,7 @@ async def test_standard_http_event_reaches_real_action_api(
 
     async def action_api(request):
         received.append(await request.json())
-        assert request.headers["Authorization"] == "Bearer outgoing"
+        assert request.headers["Authorization"] == "Bearer test_token"
         return web.json_response(
             {
                 "status" : "ok" if retcode == 0 else "failed",
@@ -373,39 +371,25 @@ async def test_standard_http_event_reaches_real_action_api(
     api_app = web.Application()
     api_app.router.add_post("/send_private_msg", action_api)
     async with TestServer(api_app) as upstream, ClientSession() as session:
-        app                 = XiaoQingApp(temp_app_root)
-        adapter             = attach_test_channel(app)
-        adapter.http_sender = OneBotHttpSender(str(upstream.make_url("")), "outgoing", session)
-        receipt             = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = lambda: callbacks.append("commit"),
-            rollback         = lambda: callbacks.append("rollback"),
-            unknown          = lambda: callbacks.append("unknown"),
+        receipt = DeliveryReceipt(
+            commit   = lambda: callbacks.append("commit"),
+            rollback = lambda: callbacks.append("rollback"),
+            unknown  = lambda: callbacks.append("unknown"),
         )
-        app.channel_manager.process = AsyncMock(
-            return_value=message_action("review", user_id=123, receipt=receipt)
-        )
-        inbound = StandaloneInboundServer(
-            "127.0.0.1", unused_tcp_port, "incoming", adapter._handle_inbound_event
-        )
-        await inbound.start()
-        try:
-            async with session.post(
+        process = AsyncMock(return_value=message_action("review", user_id=123, receipt=receipt))
+        channel = {
+            "inbound_http_base": f"http://127.0.0.1:{unused_tcp_port}",
+            "onebot_http_base" : str(upstream.make_url("")),
+        }
+        async with onebot_app(temp_app_root, process, channel):
+            response = await session.post(
                 f"http://127.0.0.1:{unused_tcp_port}/event",
-                headers = {"Authorization": "Bearer incoming"},
-                json    = {
-                    "post_type"   : "message",
-                    "message_type": "private",
-                    "user_id"     : 123,
-                    "message"     : "/echo review",
-                    "message_id"  : 1,
-                },
-            ) as response:
-                assert response.status == expected_status
-                if retcode == 0:
-                    assert await response.json() == {}
-        finally:
-            await inbound.stop()
+                headers={"Authorization": "Bearer test_token"},
+                json=onebot_message_payload("/echo review", user_id=123, message_id=1),
+            )
+            assert response.status == expected_status
+            if retcode == 0:
+                assert await response.json() == {}
     assert len(received) == 1
     assert received[0]["message"][0]["data"]["text"] == "review"
     assert callbacks == ["commit" if retcode == 0 else "rollback"]

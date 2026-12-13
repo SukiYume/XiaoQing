@@ -273,8 +273,6 @@ class PluginContextProtocol(Protocol):
     async def update_session(self, callback: Callable[[Session], Any]) -> Any: ...
     async def end_session(self) -> bool: ...
 
-    async def has_session(self) -> bool: ...
-
     plugin_name       : str
     plugin_dir        : Path
     data_dir          : Path
@@ -305,8 +303,6 @@ class PluginContextProtocol(Protocol):
     def mute_group(self, group_id: int | str, duration_minutes: float) -> None: ...
 
     def unmute_group(self, group_id: int | str) -> bool: ...
-
-    def is_group_muted(self, group_id: int | str) -> bool: ...
 
     def get_mute_remaining(self, group_id: int | str) -> float: ...
 
@@ -368,11 +364,8 @@ class OwnerMigration:
         self.locks.enter_context(keyed_path_lock(path))
         self.files[path] = data
 
-    def json(self, path: Path, value: Any, *, backup: bool = False) -> None:
-        data = json.dumps(value, ensure_ascii=False, indent=2).encode()
-        self.stage(path, data)
-        if backup:
-            self.stage(path.with_suffix(path.suffix + ".bak"), data)
+    def json(self, path: Path, value: Any) -> None:
+        self.stage(path, json.dumps(value, ensure_ascii=False, indent=2).encode())
 
 
 OwnerHook = Callable[[OwnerMigration], int]

@@ -238,7 +238,7 @@ def _copy_validated_image(
         except ImageValidationError as exc:
             reason = (
                 "invalid_image"
-                if exc.reason in {"empty_image", "invalid_container", "invalid_type"}
+                if exc.reason in {"empty_image", "invalid_container"}
                 else exc.reason
             )
             raise _ArtifactRejected(reason) from exc

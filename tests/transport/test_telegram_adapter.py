@@ -7,7 +7,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from core.channels.admission import InboundEventUnavailable
+from core.channels.base import InboundEventUnavailable
 from core.sdk.delivery import DeliveryReceipt
 from core.sdk.interfaces import DeliveryTarget
 from core.sdk.plugin_base import text
@@ -205,9 +205,7 @@ async def test_send_distinguishes_rejection_partial_and_unknown(telegram, action
 
 async def test_reply_caption_and_all_media_share_one_receipt(telegram, action):
     adapter, *_, delivered = telegram
-    receipt = DeliveryReceipt(
-        expected_actions=1, commit=lambda: None, rollback=lambda: None, unknown=lambda: None
-    )
+    receipt = DeliveryReceipt(commit=lambda: None, rollback=lambda: None, unknown=lambda: None)
     mixed = CanonicalAction(
         channel_id = "tg",
         kind       = "send_message",

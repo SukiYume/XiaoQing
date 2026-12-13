@@ -306,7 +306,7 @@ async def _online_context(
         watch_ids       = asked,
     )
     if online.watch_id:
-        await watch_requests.remember(hctx.context, online.watch_id, event)
+        await watch_requests.remember(hctx.context, online.watch_id, event, turn.session_generation)
     life_block, loop_block = await asyncio.to_thread(
         _load_life_blocks, turn, recalled, online.shown_keys
     )

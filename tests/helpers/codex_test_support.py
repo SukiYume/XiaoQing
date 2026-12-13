@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from core.runtime.context import PluginContext
-from core.shared.lifecycle import LazyAsyncLock
 from plugins.codex import arxiv_summary as codex_arxiv_summary
 from plugins.codex import manager as codex_manager_module
 from plugins.codex.config import load_plugin_config
@@ -122,7 +121,7 @@ def _reset_manager_state() -> None:
     """隔离测试之间的模块级单例和事件循环锁。"""
 
     codex_manager_module._MANAGER      = None
-    codex_manager_module._MANAGER_LOCK = LazyAsyncLock()
+    codex_manager_module._MANAGER_LOCK = asyncio.Lock()
 
 
 def install_fake_manager(

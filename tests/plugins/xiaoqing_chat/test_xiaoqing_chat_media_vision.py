@@ -219,13 +219,8 @@ async def test_vision_request_preserves_configured_budget_and_controls(monkeypat
         retry_interval_seconds = 0.3,
     )
     runtime.cfg._llm_configs["vision"] = llm
-    complete                           = AsyncMock(
-        return_value=(
-            {"choices": [{"message": {"content": "description"}, "finish_reason": "stop"}]},
-            "vision-test",
-        )
-    )
-    monkeypatch.setattr(analysis, "chat_completions_raw_with_profile", complete)
+    complete = AsyncMock(return_value=raw_media_response("description"))
+    monkeypatch.setattr(analysis, "complete_raw", complete)
     await analysis._call_media_llm(
         runtime    = runtime,
         secrets    = {"_ai": SimpleNamespace(), "_pinned_model": model},

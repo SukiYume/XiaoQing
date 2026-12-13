@@ -14,7 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from core.channels.onebot.codec import ACTION_RESULT_MESSAGE_ID_KEY, resolve_action_handoff
+from core.channels.onebot.codec import encode_action
+from core.sdk.delivery import settle_receipts
+from core.sdk.types import CanonicalAction
 from plugins.xiaoqing_chat import turn_delivery
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.life import watch_requests
@@ -50,15 +52,16 @@ class _OneBotWs:
     def connected(self) -> bool:
         return True
 
-    async def send_action(self, action: dict) -> bool:
+    async def send_action(self, action: CanonicalAction) -> bool:
         outcome = self._outcomes.pop(0)
-        message = action["params"]["message"]
+        name, params = encode_action(action)
+        message = params["message"]
         self.messages.append(message)
         self.texts.append("".join(seg["data"]["text"] for seg in message if seg["type"] == "text"))
         if outcome is None:
-            raise OneBotActionOutcomeUnknown(action["action"])
+            raise OneBotActionOutcomeUnknown(name)
         if outcome:
-            action[ACTION_RESULT_MESSAGE_ID_KEY] = 100 + len(self.texts)
+            action.record_message_id(100 + len(self.texts))
         return outcome
 
 
@@ -74,9 +77,9 @@ def _app_with_turn(root: Path, context, ws: _OneBotWs | None, *, parts=None, wat
     app     = XiaoQingApp(root)
     adapter = attach_test_channel(app)
     context.capabilities = replace(context.capabilities, channel_media=adapter.capabilities)
-    adapter.ws_client       = ws
-    adapter.http_sender     = None
-    adapter.inbound_manager = None
+    adapter.ws_client   = ws
+    adapter.http_sender = None
+    adapter.inbound     = None
 
     reply_parts = parts if parts is not None else build_text_message_parts(REPLY)
     bound_state(context).memory_store.append(
@@ -177,9 +180,9 @@ async def test_reply_records_only_bubbles_that_went_out(
 ):
     ws = _OneBotWs(outcomes)
     app = _app_with_turn(temp_app_root, mock_context, ws, watch_told=("w1",))
-    await watch_requests.remember(mock_context, "w1", _event())
+    await watch_requests.remember(mock_context, "w1", _event(), None)
 
-    await app.channel_manager.dispatch_admitted(message_event({**_event(), "direct_replies": True}))
+    await app.channel_manager.receive(message_event({**_event(), "direct_replies": True}))
     await _finish(mock_context, turn_model)
 
     assert await watch_requests.waiting_for(mock_context, "w1", CHAT_ID) == (recorded_text != REPLY)
@@ -196,7 +199,7 @@ async def test_reply_whose_first_bubble_fails_is_rolled_back(
     ws  = _OneBotWs([False])
     app = _app_with_turn(temp_app_root, mock_context, ws)
 
-    await app.channel_manager.dispatch_admitted(message_event({**_event(), "direct_replies": True}))
+    await app.channel_manager.receive(message_event({**_event(), "direct_replies": True}))
     await _finish(mock_context, turn_model)
 
     assert ws.texts == ["在呢"]
@@ -211,13 +214,13 @@ async def test_collected_bubbles_settle_when_the_server_actually_sends_them(
 
     app = _app_with_turn(temp_app_root, mock_context, None)
 
-    actions = await app.channel_manager.adapters["qq"]._handle_inbound_event(_event())
+    actions = await app.channel_manager.receive(message_event(_event()), inline=True)
     assert len(actions) == 3
     assert _bot_replies() == []
 
     # 与服务端逐条写出的顺序一致：第二条写出失败，剩下的不再写，按失败结算。
     for action, delivered in zip(actions, (True, False, False), strict=True):
-        await resolve_action_handoff(action, delivered=delivered)
+        await settle_receipts([action], delivered)
     await _finish(mock_context, turn_model)
 
     (reply,) = _bot_replies()
@@ -277,7 +280,7 @@ async def test_media_delivery_scope(
         encoding="utf-8",
     )
 
-    await app.channel_manager.dispatch_admitted(message_event({**_event(), "direct_replies": True}))
+    await app.channel_manager.receive(message_event({**_event(), "direct_replies": True}))
     await _finish(mock_context, turn_model)
 
     assert len(ws.messages) == len(outcomes)
@@ -322,16 +325,16 @@ async def test_collected_media_receipts_settle_once(
         },
     )
     app = _app_with_turn(temp_app_root, mock_context, None, parts=parts)
-    actions = await app.channel_manager.adapters["qq"]._handle_inbound_event(_event())
+    actions = await app.channel_manager.receive(message_event(_event()), inline=True)
     assert len(actions) == 3
     assert _bot_replies() == []
     # 乱序回执仍按发送顺序合并，并等待全部在途批次结算。
     for index in (2, 0):
-        await resolve_action_handoff(actions[index], delivered=outcomes[index])
+        await settle_receipts([actions[index]], outcomes[index])
         assert _bot_replies() == []
-    await resolve_action_handoff(actions[1], delivered=outcomes[1])
+    await settle_receipts([actions[1]], outcomes[1])
     for action in actions:
-        await resolve_action_handoff(action, delivered=True)
+        await settle_receipts([action], True)
     await _finish(mock_context, turn_model)
 
     await _assert_delivery_settled()
@@ -352,7 +355,7 @@ async def test_full_delivery_excludes_media_without_a_sendable_segment(
         {"kind": "emoji", "media_hash": "missing-file", "marker": "[表情包:缺失]"},
     )
     app = _app_with_turn(temp_app_root, mock_context, ws, parts=parts)
-    await app.channel_manager.dispatch_admitted(message_event({**_event(), "direct_replies": True}))
+    await app.channel_manager.receive(message_event({**_event(), "direct_replies": True}))
     await _finish(mock_context, turn_model)
 
     (reply,) = _bot_replies()

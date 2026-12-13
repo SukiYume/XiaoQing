@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import copy
-import hashlib
 import json
 import logging
 import os
@@ -31,21 +29,11 @@ from pydantic import (
 )
 
 from core.channels import BUILTINS, builtin_adapter
-from core.runtime.config import (
-    ConfigSnapshot,
-    PluginExecutionSettings,
-    checked_config_value,
-    freeze_config_mapping,
-)
+from core.runtime.config import ConfigSnapshot, PluginExecutionSettings, freeze_config_mapping
 from core.runtime.identity import admin_accounts
 from core.sdk.address import channel_name, format_owner_id, parse_owner_id
 from core.sdk.interfaces import plugin_namespace
-from core.shared.atomic_store import (
-    MISSING_ETAG,
-    atomic_write_bytes,
-    keyed_path_lock,
-    protect_directory,
-)
+from core.shared.atomic_store import atomic_write_bytes, keyed_path_lock, protect_directory
 from core.shared.config import (
     ConfigSourceStatus,
     lookup_dotted,
@@ -57,7 +45,6 @@ from core.shared.log import LogEvent, LoggingSettings, exception_chain
 
 T = TypeVar("T")
 
-_MAX_CONFIG_SOURCE_BYTES = 8 * 1024 * 1024
 _MAX_LOGGED_FIELD_ERRORS = 20
 
 logger = logging.getLogger(__name__)
@@ -219,40 +206,19 @@ def _field_errors(error: BaseException | None) -> list[tuple[str, str]]:
 
 
 def _check_secrets_file_permissions(path: Path) -> None:
-    """Unix 上密钥文件对组或其他用户可读时记一条警告；Windows 使用 ACL，只记一条 INFO。"""
+    """Unix 上密钥文件对组或其他用户可读时记一条警告；Windows 用 ACL 保护，不检查。"""
 
-    if not path.exists():
-        return
-
-    if platform.system() == "Windows":
-        logger.info(LogEvent("config.secrets_permissions.skipped", platform="windows"))
-        return
-
-    try:
-        st   = os.stat(path)
-        mode = st.st_mode
-
-        group_readable  = bool(mode & stat.S_IRGRP)
-        others_readable = bool(mode & stat.S_IROTH)
-
-        if group_readable or others_readable:
+    if platform.system() != "Windows" and path.exists():
+        if path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH):
             logger.warning(LogEvent("config.secrets_permissions.too_open"))
-        else:
-            logger.debug(LogEvent("config.secrets_permissions.ok"))
-    except OSError as exc:
-        logger.warning(LogEvent("config.secrets_permissions.check_failed", error=exc))
 
 
 @dataclass(frozen=True, slots=True)
 class _SourceRead:
     status: ConfigSourceStatus
-    etag  : str
+    raw   : bytes | None           = None
     value : dict[str, Any] | None  = None
     error : ConfigLoadError | None = None
-
-
-def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"non-finite JSON number is not permitted: {value}")
 
 
 def _encode_secrets(candidate: Mapping[str, Any]) -> bytes:
@@ -275,12 +241,8 @@ def _encode_secrets(candidate: Mapping[str, Any]) -> bytes:
     return (render(candidate, 0) + "\n").encode("utf-8")
 
 
-def _payload_etag(payload: bytes) -> str:
-    return hashlib.sha256(payload).hexdigest()
-
-
 class ConfigManager:
-    """配置管理器"""
+    """启动时读一次配置和密钥，发布只读快照；管理命令和插件通过它改写密钥文件。"""
 
     def __init__(
         self,
@@ -297,14 +259,8 @@ class ConfigManager:
 
         # 密钥写盘并发布后调用，参数是新一代只读密钥。
         self.on_secrets_committed: Callable[[Mapping[str, Any]], None] | None = None
-        with keyed_path_lock(self.secrets_path):
-            self._config_source  = self._read_source_unlocked(self.config_path)
-            self._secrets_source = self._read_source_unlocked(self.secrets_path)
-        if (
-            self._config_source.status is not ConfigSourceStatus.VALID
-            and self._secrets_source.status is ConfigSourceStatus.VALID
-        ):
-            self._secrets_source = _SourceRead(ConfigSourceStatus.INCONSISTENT, MISSING_ETAG)
+        self._config_source = self._read_source(self.config_path)
+        self._secrets_source = self._read_source(self.secrets_path)
         self._replace_snapshot(self._config_source.value or {}, self._secrets_source.value or {})
         self._log_source_problem("config", self._config_source)
         self._log_source_problem("secrets", self._secrets_source)
@@ -328,57 +284,59 @@ class ConfigManager:
 
     @property
     def config(self) -> Mapping[str, Any]:
-        with self._lock:
-            return self._config
+        return self._config
 
     @property
     def secrets(self) -> Mapping[str, Any]:
-        with self._lock:
-            return self._secrets
+        return self._secrets
 
     def _replace_snapshot(self, config: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
-        """两棵树都通过检查并冻结后才一起发布。"""
-
         self._config, self._secrets = freeze_config_mapping(config), freeze_config_mapping(secrets)
 
-    def _commit_secrets_mutation(self, mutate: Callable[[dict[str, Any]], tuple[bool, T]]) -> T:
-        """按路径串行提交；外部编辑须重启加载，失败时保留上次成功的内容。"""
+    def snapshot(self) -> ConfigSnapshot:
+        with self._lock:
+            return ConfigSnapshot(
+                self._config,
+                self._secrets,
+                self._revision,
+                self._config_source.status,
+                self._secrets_source.status,
+            )
 
-        with self._lock, keyed_path_lock(self.secrets_path):
-            current = self._read_source_unlocked(self.secrets_path)
+    def _commit_secrets_mutation(self, mutate: Callable[[dict[str, Any]], tuple[bool, T]]) -> T:
+        """读出磁盘上的密钥，交给 ``mutate`` 修改，原子写回后发布新一代快照。
+
+        磁盘内容和启动时读到的不同（被外部编辑过）时拒绝写入，须重启加载；写盘失败时
+        内存和磁盘都保持上一次成功的内容。
+        """
+
+        with keyed_path_lock(self.secrets_path):
+            current = self._read_source(self.secrets_path)
             if current.status is not ConfigSourceStatus.VALID or current.value is None:
-                raise self._secret_source_error(current)
+                raise current.error or ConfigLoadError(
+                    f"Refusing to mutate secrets while primary source is {current.status.value}"
+                )
             if (
                 self._config_source.status is not ConfigSourceStatus.VALID
-                or current.etag != self._secrets_source.etag
+                or current.raw != self._secrets_source.raw
             ):
                 raise ConfigLoadError("secrets changed on disk; restart before editing")
-            candidate = current.value
-            changed, result = mutate(candidate)
+            changed, result = mutate(current.value)
             if changed:
-                view                 = freeze_config_mapping(candidate)
-                self._secrets_source = self._write_secrets_unlocked(
-                    candidate, expected_etag=current.etag
-                )
-                self._secrets = view
-                self._revision += 1
+                payload = _encode_secrets(current.value)
+                self._write_secrets(payload)
+                with self._lock:
+                    self._secrets_source = _SourceRead(ConfigSourceStatus.VALID, raw=payload)
+                    self._secrets = freeze_config_mapping(json.loads(payload))
+                    self._revision += 1
                 if self.on_secrets_committed is not None:
-                    self.on_secrets_committed(view)
+                    self.on_secrets_committed(self._secrets)
                 logger.info(LogEvent("config.secrets.committed", revision=self._revision))
             return result
 
     def update_secret(self, path: str, value: Any) -> None:
-        """
-        更新 secrets 中的某个值（仅更新已存在的键）
+        """更新 secrets 里已存在的键；``path`` 是点分隔路径，路径不存在抛 ``KeyError``。"""
 
-        Args:
-            path: 点分隔的路径，如 "plugins.signin.yingshijufeng.sid"
-            value: 新值
-
-        Raises:
-            KeyError: 如果路径不存在
-            ValueError: 如果路径中的某个键不是字典类型
-        """
         keys = secret_path_parts(path)
 
         def mutate(candidate: dict[str, Any]) -> tuple[bool, None]:
@@ -394,7 +352,7 @@ class ConfigManager:
             if final_key not in current:
                 raise KeyError(f"键不存在: {path}")
 
-            current[final_key] = copy.deepcopy(value)
+            current[final_key] = value
             if keys[0] in {"admin_user_ids", "channels"}:
                 admins = admin_accounts(candidate)
                 # 通道名写错会让全部管理员立刻失权，也就没人能再用命令改回来。
@@ -429,7 +387,7 @@ class ConfigManager:
                     child         = {}
                     current[part] = child
                 current = child
-            current[parts[-1]] = copy.deepcopy(value)
+            current[parts[-1]] = value
             return True, None
 
         self._commit_secrets_mutation(mutate)
@@ -454,53 +412,15 @@ class ConfigManager:
 
         return self._commit_secrets_mutation(mutate)
 
-    def snapshot(self) -> ConfigSnapshot:
-        with self._lock:
-            return ConfigSnapshot(
-                self._config,
-                self._secrets,
-                self._revision,
-                self._config_source.status,
-                self._secrets_source.status,
-            )
-
-    def _read_source_unlocked(self, path: Path) -> _SourceRead:
+    def _read_source(self, path: Path) -> _SourceRead:
         try:
-            with path.open("rb") as handle:
-                initial_stat  = os.fstat(handle.fileno())
-                observed_size = initial_stat.st_size
-                raw           = handle.read(_MAX_CONFIG_SOURCE_BYTES + 1)
-                final_stat    = os.fstat(handle.fileno())
-                path_stat     = path.stat()
+            raw = path.read_bytes()
         except FileNotFoundError:
-            return _SourceRead(ConfigSourceStatus.MISSING, MISSING_ETAG)
+            return _SourceRead(ConfigSourceStatus.MISSING)
         except OSError as exc:
-            error = ConfigLoadError(path, exc)
-            token = f"unavailable:{type(exc).__name__}:{getattr(exc, 'errno', None)}"
-            return _SourceRead(ConfigSourceStatus.UNAVAILABLE, token, error=error)
-
-        changed_during_read = (
-            not os.path.samestat(final_stat, path_stat)
-            or initial_stat.st_size != final_stat.st_size
-            or initial_stat.st_mtime_ns != final_stat.st_mtime_ns
-            or (final_stat.st_size <= _MAX_CONFIG_SOURCE_BYTES and len(raw) != final_stat.st_size)
-        )
-        if changed_during_read:
-            token = f"volatile:{final_stat.st_size}:{final_stat.st_mtime_ns}:{_payload_etag(raw)}"
-            error = ConfigLoadError(f"Configuration at {path} changed while it was being read")
-            return _SourceRead(ConfigSourceStatus.UNAVAILABLE, token, error=error)
-
-        if len(raw) > _MAX_CONFIG_SOURCE_BYTES:
-            token = f"oversize:{observed_size}:{_payload_etag(raw)}"
-            error = ConfigLoadError(
-                f"Configuration at {path} exceeds {_MAX_CONFIG_SOURCE_BYTES} bytes"
-            )
-            return _SourceRead(ConfigSourceStatus.INVALID, token, error=error)
-
-        etag = _payload_etag(raw)
+            return _SourceRead(ConfigSourceStatus.UNAVAILABLE, error=ConfigLoadError(path, exc))
         try:
-            decoded = raw.decode("utf-8")
-            value = json.loads(decoded, parse_constant=_reject_json_constant)
+            value = json.loads(raw.decode("utf-8"))
             if not isinstance(value, dict):
                 raise ValueError("top-level JSON value must be an object")
             if path == self.config_path:
@@ -509,29 +429,12 @@ class ConfigManager:
                     value["persona_file"] = str(self.config_path.resolve().parent / persona_file)
                 elif "persona_file" in value:
                     value["persona_file"] = ""
-            # JSON 指数溢出会得到无穷大。对解析器交出的独占数据树检查一次。
-            checked_config_value(value)
-        except (
-            UnicodeDecodeError,
-            json.JSONDecodeError,
-            ValueError,
-            TypeError,
-            RecursionError,
-            ConfigLoadError,
-        ) as exc:
+        except (UnicodeDecodeError, ValueError, TypeError, RecursionError, ConfigLoadError) as exc:
             error = exc if isinstance(exc, ConfigLoadError) else ConfigLoadError(path, exc)
-            return _SourceRead(ConfigSourceStatus.INVALID, etag, error=error)
-        return _SourceRead(ConfigSourceStatus.VALID, etag, value=value)
+            return _SourceRead(ConfigSourceStatus.INVALID, raw=raw, error=error)
+        return _SourceRead(ConfigSourceStatus.VALID, raw=raw, value=value)
 
-    def _write_secrets_unlocked(
-        self, candidate: Mapping[str, Any], *, expected_etag: str
-    ) -> _SourceRead:
-        # 管理器持有密钥路径锁，核对当前磁盘版本后原子发布。
-        payload = _encode_secrets(candidate)
-        if len(payload) > _MAX_CONFIG_SOURCE_BYTES:
-            raise ValueError(f"secrets exceed {_MAX_CONFIG_SOURCE_BYTES} bytes")
-        if self._read_source_unlocked(self.secrets_path).etag != expected_etag:
-            raise ConfigLoadError("secrets changed on disk before commit")
+    def _write_secrets(self, payload: bytes) -> None:
         if os.name == "nt":
             # Windows 临时文件继承目录 ACL。写入前先将暂存目录限制为当前用户。
             with tempfile.TemporaryDirectory(dir=self.secrets_path.parent) as directory:
@@ -542,15 +445,6 @@ class ConfigManager:
                 os.replace(replacement, self.secrets_path)
         else:
             atomic_write_bytes(self.secrets_path, payload)
-        return _SourceRead(ConfigSourceStatus.VALID, _payload_etag(payload))
-
-    @staticmethod
-    def _secret_source_error(source: _SourceRead) -> ConfigLoadError:
-        if source.error is not None:
-            return source.error
-        return ConfigLoadError(
-            f"Refusing to mutate secrets while primary source is {source.status.value}"
-        )
 
     @staticmethod
     def _log_source_problem(name: str, source: _SourceRead) -> None:

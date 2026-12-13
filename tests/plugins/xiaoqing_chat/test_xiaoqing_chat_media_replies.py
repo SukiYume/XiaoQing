@@ -340,14 +340,7 @@ def test_local_meme_definition_and_transfer_candidates_are_scoped(state):
 
 def _ai_result(payload) -> AICompletionResult:
     content = json.dumps(payload, ensure_ascii=False)
-    return AICompletionResult(
-        response      = {"choices": [{"message": {"content": content}}]},
-        profile       = "test",
-        provider      = "test",
-        model         = "test",
-        finish_reason = "stop",
-        attempts      = 1,
-    )
+    return AICompletionResult({"choices": [{"message": {"content": content}}]}, "test", "stop")
 
 
 def _ai_service(complete) -> SimpleNamespace:

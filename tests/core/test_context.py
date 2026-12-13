@@ -141,19 +141,12 @@ class TestPluginContextMethods:
         assert sample_context.get_mute_remaining(67890) == 12.5
         mute_control.get_mute_remaining.assert_called_once_with(67890)
 
-    async def test_session_helpers_use_snapshots_and_non_touching_exists(
-        self, sample_context: PluginContext
-    ):
+    async def test_session_helpers_use_isolated_snapshots(self, sample_context: PluginContext):
         manager = SessionManager()
         sample_context.session_manager = manager
         created = await sample_context.create_session({"nested": {"value": 1}})
         before = await manager.peek(12345, 67890)
         assert before is not None
-
-        assert await sample_context.has_session() is True
-        after_exists = await manager.peek(12345, 67890)
-        assert after_exists is not None
-        assert after_exists.updated_at == before.updated_at
 
         created.data["nested"]["value"] = 2
         read                            = await sample_context.get_session()
@@ -176,7 +169,6 @@ class TestPluginContextMethods:
         stored.updated_at -= 31
 
         assert await sample_context.get_session() is None
-        assert await sample_context.has_session() is False
         assert await manager.peek(12345, 67890) is None
 
         recreated = await sample_context.create_session({"step": 2})

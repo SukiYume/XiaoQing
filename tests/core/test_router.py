@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from core.runtime.models import PluginManifest
+from core.sdk.interfaces import PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.router import (
     CommandCatalogNode,
@@ -440,7 +441,8 @@ def test_agent_exact_help_preserves_every_published_parameter_and_example():
     from plugins.xiaoqing_agent.tools import catalog_lines
 
     fixture = load_production_catalog()
-    context = SimpleNamespace(get_command_catalog=lambda: fixture.roots, principal=None)
+    admin = PluginPrincipal(kind="user", user_id=1, is_private=True, is_bot_admin=True)
+    context = SimpleNamespace(get_command_catalog=lambda: fixture.roots, principal=admin)
     for root in fixture.roots:
         if root.plugin in {"xiaoqing_agent", "xiaoqing_chat"}:
             continue

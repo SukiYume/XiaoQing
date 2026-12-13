@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import urlsplit
 
 
 def default_root() -> Path:
@@ -17,11 +17,10 @@ def default_root() -> Path:
 
 
 class ConfigSourceStatus(str, Enum):
-    VALID        = "valid"
-    MISSING      = "missing"
-    INVALID      = "invalid"
-    UNAVAILABLE  = "unavailable"
-    INCONSISTENT = "inconsistent"
+    VALID       = "valid"
+    MISSING     = "missing"
+    INVALID     = "invalid"
+    UNAVAILABLE = "unavailable"
 
 
 InboundTransport = Literal["http", "ws"]
@@ -43,12 +42,13 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
-def parse_inbound_listener(value: object, transport: InboundTransport) -> SplitResult | None:
-    raw = str(value or "").strip()
-    if not raw:
-        return None
+def check_inbound_listener(
+    value: str, transport: InboundTransport, *, trusted_tls_proxy: bool
+) -> None:
+    """检查监听地址；绑定非环回接口前须显式确认前置代理提供 TLS。"""
+
     try:
-        parts = urlsplit(raw)
+        parts = urlsplit(value)
         port  = parts.port
     except ValueError as exc:
         raise ValueError(f"invalid inbound {transport.upper()} listener URL") from exc
@@ -70,25 +70,12 @@ def parse_inbound_listener(value: object, transport: InboundTransport) -> SplitR
         raise ValueError("inbound listener URLs must not contain a query or fragment")
     if transport == "http" and parts.path not in {"", "/"}:
         raise ValueError("inbound HTTP listener must not contain a path")
-    return parts
-
-
-def validate_inbound_listener(
-    value: object, transport: InboundTransport, *, trusted_tls_proxy: bool
-) -> SplitResult | None:
-    """绑定非环回接口前须显式确认前置代理提供 TLS。"""
-
-    parts = parse_inbound_listener(value, transport)
-    if parts is None:
-        return None
-    host = parts.hostname or ""
-    if not is_loopback_host(host) and trusted_tls_proxy is not True:
+    if not is_loopback_host(parts.hostname) and not trusted_tls_proxy:
         raise ValueError(
-            f"non-loopback inbound {transport.upper()} listener {host!r} is plaintext; "
+            f"non-loopback inbound {transport.upper()} listener {parts.hostname!r} is plaintext; "
             "bind to loopback or set the channel TLS proxy option only when a "
             "trusted TLS proxy protects the listener"
         )
-    return parts
 
 
 def materialize_snapshot_value(value: Any) -> Any:

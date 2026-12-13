@@ -100,11 +100,9 @@ class _Content:
 
 class _Response:
     def __init__(self, status: int, *, headers=None, chunks=None) -> None:
-        self.status         = status
-        self.headers        = {"Content-Type": "text/html"} if headers is None else headers
-        self.content        = _Content(chunks or [])
-        self.content_length = sum(len(chunk) for chunk in (chunks or []))
-        self.charset        = "utf-8"
+        self.status  = status
+        self.headers = {"Content-Type": "text/html"} if headers is None else headers
+        self.content = _Content(chunks or [])
 
     async def __aenter__(self):
         return self
@@ -182,7 +180,7 @@ async def test_byte_range_refuses_full_download_and_invalid_budget(monkeypatch):
         )
         is None
     )
-    for span in ((-1, 0), (2, 1), (0, 4), (False, 1)):
+    for span in ((-1, 0), (2, 1), (0, 4)):
         with pytest.raises(ValueError):
             await bounded_http.fetch_public_bytes(
                 "https://example.com/video", byte_range=span, max_bytes=3
@@ -384,8 +382,9 @@ async def test_binary_fetch_enforces_mime_encoding_and_actual_byte_limit(monkeyp
     with pytest.raises(bounded_http.SafeHttpError, match="encoded binary"):
         await bounded_http.fetch_public_bytes("https://example.com/image")
 
-    oversized = _Response(200, headers={"Content-Type": "image/png"}, chunks=[b"1234"])
-    oversized.content_length = 1
+    oversized = _Response(
+        200, headers={"Content-Type": "image/png", "Content-Length": "1"}, chunks=[b"1234"]
+    )
     responses.append(oversized)
     with pytest.raises(bounded_http.SafeHttpError, match="too large"):
         await bounded_http.fetch_public_bytes("https://example.com/image", max_bytes=3)

@@ -2,7 +2,7 @@
 
 插件内部可以针对主回复、记忆和视觉任务设置不同的温度与 token 预算，
 但 provider 凭据、模型链和跨模型 fallback 全部由 core route 统一处理。本模块同时
-提供 OpenAI 兼容响应的文本与结束原因提取。
+解析模型输出里的 JSON。
 """
 
 from __future__ import annotations
@@ -13,10 +13,8 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from typing import Any, cast
 
-from core.sdk.ai import AICompletionResult, AIConfigError, AIError
+from core.sdk.ai import AICompletionResult, AIConfigError
 from core.sdk.capabilities import AIService
-
-LLMError = AIError
 
 # 明确要求长文时输出预算的上限（按每字 1.5 个 token 算约五千字）。
 _LONG_OUTPUT_MAX_TOKENS = 8192
@@ -33,15 +31,6 @@ class LLMCallConfig:
     temperature           : float = 0.7
     top_p                 : float = 1.0
     max_tokens            : int   = 256
-
-    def request_controls(self) -> dict[str, float | int]:
-        """只含超时与重试的关键字参数。"""
-        return {
-            "timeout_seconds"       : self.timeout_seconds,
-            "total_timeout_seconds" : self.total_timeout_seconds,
-            "max_retry"             : self.max_retry,
-            "retry_interval_seconds": self.retry_interval_seconds,
-        }
 
     def as_kwargs(self) -> dict[str, Any]:
         """调用模型所需的全部采样、预算与重试关键字参数。"""
@@ -79,7 +68,7 @@ async def complete_raw(
     route: str | None = None,
     **options: Any,
 ) -> AICompletionResult:
-    """调用一个统一 route，并保留 raw response 供复杂解析使用。
+    """调用一个统一 route，返回文本、命中的模型名和结束原因。
 
     ``options`` 是采样、预算、超时和重试等请求选项；固定模型只由 ``secrets`` 给出。
     """
@@ -97,36 +86,6 @@ async def chat_completions(**kwargs: Any) -> str:
 
     result: AICompletionResult = await complete_raw(**kwargs)
     return result.content
-
-
-async def chat_completions_raw_with_profile(**kwargs: Any) -> tuple[dict[str, Any], str]:
-    """返回原始响应及实际命中的模型 profile。"""
-
-    result = await complete_raw(**kwargs)
-    return result.response, result.profile
-
-
-def extract_response_content(data: dict[str, Any]) -> str:
-    """从常见 Chat Completions 响应中提取第一段文本。"""
-
-    choices = data.get("choices") or []
-    if not isinstance(choices, list) or not choices:
-        return ""
-    choice0 = choices[0] if isinstance(choices[0], dict) else {}
-    msg     = choice0.get("message")
-    if not isinstance(msg, dict):
-        delta = choice0.get("delta")
-        msg   = delta if isinstance(delta, dict) else {}
-    content = msg.get("content")
-    return normalize_llm_text(content) if isinstance(content, str) else ""
-
-
-def extract_response_finish_reason(data: dict[str, Any]) -> str:
-    """提取第一项 choice 的结束原因，畸形响应或缺失时返回空串。"""
-
-    choices = data.get("choices") or []
-    choice  = choices[0] if isinstance(choices, list) and choices else None
-    return str(choice.get("finish_reason") or "").strip() if isinstance(choice, dict) else ""
 
 
 _JSON_BLOCK_RE = re.compile(r"^\s*```json[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$", re.IGNORECASE)

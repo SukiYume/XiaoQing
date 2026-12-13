@@ -114,14 +114,6 @@ def _classify(exc: BaseException) -> tuple[str, BaseException]:
     return fallback
 
 
-def _http_status_reason(status: object) -> str:
-    if not isinstance(status, int):
-        return "上游服务返回错误状态"
-    if status in _RETRYABLE_HTTP_STATUS or status >= 500:
-        return f"上游服务返回 HTTP {status}，请稍后重试"
-    return f"上游服务返回 HTTP {status}，重试无效"
-
-
 def _model_reason(link: BaseException) -> tuple[str, str | None]:
     if any(
         cls.__module__ == "core.sdk.ai" and cls.__name__ == "AIConfigError"
@@ -144,7 +136,11 @@ def _reason(category: str, link: BaseException) -> tuple[str, str | None]:
         if type(status) is not int:
             response = _attribute(link, "response")
             status   = _attribute(response, "status_code") or _attribute(response, "status")
-        return _http_status_reason(status if type(status) is int else None), None
+        if type(status) is not int:
+            return "上游服务返回错误状态", None
+        if status in _RETRYABLE_HTTP_STATUS or status >= 500:
+            return f"上游服务返回 HTTP {status}，请稍后重试", None
+        return f"上游服务返回 HTTP {status}，重试无效", None
     if category == "dependency":
         module = _attribute(link, "name")
         if type(module) is str and _SAFE_PLUGIN_NAME.fullmatch(module):
@@ -180,18 +176,14 @@ def public_error_message(context: object, exc: BaseException, *, component: str)
     location = exception_location(link) or exception_location(exc)
     where    = type(link).__name__ + (f" @ {location}" if location else "")
     reason, reason_code = _reason(category, link)
-    try:
-        event = LogEvent(
-            "public_error",
-            error       = exc,
-            component   = component,
-            category    = category,
-            reason_code = reason_code,
-        )
-        _logger(context).error(event, extra={"request_id": request_id})
-    except Exception:
-        # 日志出口故障时，用户仍可取得请求编号。
-        pass
+    event = LogEvent(
+        "public_error",
+        error       = exc,
+        component   = component,
+        category    = category,
+        reason_code = reason_code,
+    )
+    _logger(context).error(event, extra={"request_id": request_id})
     return f"{PUBLIC_ERROR_PREFIX}{reason}（{where}；request_id：{request_id}）"
 
 
@@ -213,12 +205,3 @@ def log_public_error(context: object, exc: BaseException, *, component: str) -> 
     """只记 ``public_error`` 日志、不回复：失败不该打扰用户的地方（后台任务、静默降级）用它。"""
 
     public_error_message(context, exc, component=component)
-
-
-__all__ = [
-    "PUBLIC_ERROR_PREFIX",
-    "command_error",
-    "log_public_error",
-    "public_error_message",
-    "public_error_response",
-]

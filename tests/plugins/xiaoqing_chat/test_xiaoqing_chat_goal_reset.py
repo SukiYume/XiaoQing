@@ -86,7 +86,7 @@ async def test_a_reset_whose_shared_file_write_fails_reports_it_and_clears_every
         state.bw_recorder.set_last_time(chat_id, 100.0 + n)
 
     shared_file = "proactive_state.json"
-    failed = fail_next_write(monkeypatch, shared_file)
+    failed      = fail_next_write(monkeypatch, shared_file)
     with pytest.raises(OSError):
         await xiaoqing_chat.forget(chat_id, mock_context)
     assert failed

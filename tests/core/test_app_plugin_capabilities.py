@@ -509,20 +509,9 @@ def test_inbound_backlog_capability_is_scoped_to_the_current_sender(temp_app_roo
 
     app = XiaoQingApp(temp_app_root)
 
-    def message(message_id: int, user_id: int, group_id: int | None) -> dict[str, Any]:
-        event: dict[str, Any] = {
-            "post_type" : "message",
-            "user_id"   : user_id,
-            "message_id": message_id,
-            "message"   : [{"type": "text", "data": {"text": f"消息{message_id}"}}],
-        }
-        if group_id is not None:
-            event["group_id"] = group_id
-        return event
-
-    app.inbound_backlog.arrived(message(1, 12345, 777))
-    app.inbound_backlog.arrived(message(2, 99999, 777))
-    app.inbound_backlog.arrived(message(3, 12345, None))
+    for message_id, user_id, group_id in ((1, 12345, 777), (2, 99999, 777), (3, 12345, None)):
+        event = message_event({"user_id": user_id, "group_id": group_id, "message_id": message_id})
+        app.inbound_backlog.arrived(event.plugin_event())
 
     context = plugin_context_for(
         app,
@@ -593,7 +582,7 @@ async def test_name_only_event_uses_installed_smalltalk_response(app, sample_pri
         )
     finally:
         await app.plugin_manager.unload_plugin("smalltalk")
-        await app.plugin_manager.close()
+        await app.plugin_manager.close(timeout_seconds=1)
 
 
 async def test_chat_can_use_only_the_declared_life_export(app):

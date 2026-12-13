@@ -1,121 +1,29 @@
-"""核心生命周期任务的取消与致命异常处理。
-
-应用、入站服务器和部分插件都需要在调用方被取消后继续完成自己拥有的回滚任务。本模块提供
-这组语义的共用部件。
-"""
+"""取消时仍要做完的收尾工作、后台任务登记和按键互斥锁。"""
 
 from __future__ import annotations
 
 import asyncio
-import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, TypeVar, cast
+from typing import Any, TypeVar
 
 T = TypeVar("T")
 
 
-class LazyAsyncLock:
-    """在首次异步操作时创建锁，供可在同步阶段构造的长期对象使用。"""
+async def await_owned(awaitable: Awaitable[T]) -> T:
+    """等收尾工作做完，再传播期间收到的取消；反复取消也等到它结束。"""
 
-    __slots__ = ("_lock",)
-
-    def __init__(self) -> None:
-        self._lock: asyncio.Lock | None = None
-
-    def get(self) -> asyncio.Lock:
-        if self._lock is None:
-            self._lock = asyncio.Lock()
-        return self._lock
-
-
-class ApplicationLifecycleFatalError(RuntimeError):
-    """子任务中的致命异常由普通异常承载，便于等待资源收敛再传播。"""
-
-    def __init__(self, original: BaseException) -> None:
-        super().__init__(f"application lifecycle failed: {type(original).__name__}: {original}")
-        self.original = original
-
-
-async def run_background_operation(operation_factory: Callable[[], Awaitable[Any]]) -> Any:
-    try:
-        return await operation_factory()
-    except (asyncio.CancelledError, Exception):
-        # 普通异常和取消保持原样，只包装 KeyboardInterrupt 这类致命异常。
-        raise
-    except BaseException as exc:
-        raise ApplicationLifecycleFatalError(exc) from None
-
-
-class FatalErrorCarrier(Exception):
-    """用普通 ``Exception`` 安全承载子任务抛出的任意 ``BaseException``。"""
-
-    def __init__(self, original: BaseException) -> None:
-        super().__init__(f"{type(original).__name__}: {original}")
-        self.original = original
-
-
-class OwnedTaskFatalError(FatalErrorCarrier):
-    """把子任务中的 ``BaseException`` 安全带回拥有者任务。
-
-    ``asyncio`` 会把未包装的致命异常视为任务级失败；先放进普通 ``Exception``，可让拥有者
-    完成资源收敛后再按原类型处理。
-    """
-
-
-class DeferredCancellation:
-    """记录调用方取消请求，等托管任务收敛后再重新抛出。"""
-
-    def __init__(self) -> None:
-        self.error: asyncio.CancelledError | None = None
-
-    def capture(self, error: asyncio.CancelledError) -> None:
-        if self.error is None:
-            self.error = error
-
-    def raise_if_requested(self, *, cause: BaseException | None = None) -> None:
-        if self.error is not None:
-            raise self.error from cause
-
-
-async def run_owned_operation(operation_factory: Callable[[], Awaitable[Any]]) -> Any:
-    """运行拥有者负责收尾的操作，并安全承载非普通异常。"""
-
-    try:
-        return await operation_factory()
-    except Exception:
-        # 普通异常保持原类型；后一个分支只负责 CancelledError 等 BaseException。
-        raise
-    except BaseException as exc:
-        raise OwnedTaskFatalError(exc) from None
-
-
-async def await_owned_task(task: asyncio.Future[Any], cancellation: DeferredCancellation) -> Any:
-    """即使调用方反复取消，也等待其拥有的收尾任务完成。"""
-
+    task                                     = asyncio.ensure_future(awaitable)
+    cancelled: asyncio.CancelledError | None = None
     while not task.done():
         try:
-            await asyncio.shield(task)
+            await asyncio.wait({task})
         except asyncio.CancelledError as exc:
-            cancellation.capture(exc)
-            if task.done():
-                break
-            continue
+            cancelled = cancelled or exc
+    if cancelled is not None:
+        raise cancelled from (None if task.cancelled() else task.exception())
     return task.result()
-
-
-async def await_owned(awaitable: Awaitable[T]) -> T:
-    """等收尾工作做完，再传播期间收到的取消。"""
-
-    cancellation = DeferredCancellation()
-    try:
-        result = await await_owned_task(asyncio.ensure_future(awaitable), cancellation)
-    except BaseException as exc:
-        cancellation.raise_if_requested(cause=exc)
-        raise
-    cancellation.raise_if_requested()
-    return cast(T, result)
 
 
 async def to_thread_owned(function: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
@@ -154,70 +62,29 @@ class BackgroundTasks:
         await asyncio.gather(*pending, return_exceptions=True)
 
 
-# 按键互斥池：引用计数覆盖等待者和持有者，空闲锁按容量回收。
+# 按键互斥池：同一个键同时只有一个任务持有，等待者和持有者都算使用者，用完的键立即回收。
 
 
 @dataclass
 class _Entry:
     lock : asyncio.Lock
-    users: int                      = 0
-    owner: asyncio.Task[Any] | None = None
-    depth: int                      = 0
+    users: int = 0
 
 
 class AsyncKeyedLockPool:
-    def __init__(self, *, max_keys: int = 4096, max_key_length: int = 256) -> None:
-        if max_keys <= 0 or max_key_length <= 0:
-            raise ValueError("keyed lock limits must be positive")
-        self.max_keys                         = max_keys
-        self.max_key_length                   = max_key_length
-        self._guard                           = threading.RLock()
+    def __init__(self) -> None:
         self._entries: dict[Hashable, _Entry] = {}
-
-    @property
-    def active_key_count(self) -> int:
-        with self._guard:
-            return len(self._entries)
 
     @asynccontextmanager
     async def hold(self, key: Hashable) -> AsyncIterator[None]:
-        task = asyncio.current_task()
-        if task is None:
-            raise RuntimeError("keyed locks require an asyncio task")
-        normalized = str(key)
-        if not normalized or len(normalized) > self.max_key_length:
-            raise ValueError("invalid keyed lock key length")
+        entry = self._entries.get(key)
+        if entry is None:
+            entry = self._entries[key] = _Entry(asyncio.Lock())
+        entry.users += 1
         try:
-            hash(key)
-        except TypeError as exc:
-            raise ValueError("keyed lock keys must be hashable") from exc
-        with self._guard:
-            entry = self._entries.get(key)
-            if entry is None:
-                if len(self._entries) >= self.max_keys:
-                    raise RuntimeError("keyed lock pool capacity exceeded")
-                entry              = _Entry(asyncio.Lock())
-                self._entries[key] = entry
-            entry.users += 1
-            reentrant = entry.owner is task
-            if reentrant:
-                entry.depth += 1
-        acquired = reentrant
-        try:
-            if not reentrant:
-                await entry.lock.acquire()
-                with self._guard:
-                    entry.owner = task
-                    entry.depth = 1
-                acquired = True
-            yield
+            async with entry.lock:
+                yield
         finally:
-            with self._guard:
-                if acquired:
-                    entry.depth -= 1
-                    if entry.depth == 0:
-                        entry.owner = None
-                        entry.lock.release()
-                entry.users -= 1
-                if entry.users == 0:
-                    del self._entries[key]
+            entry.users -= 1
+            if entry.users == 0:
+                del self._entries[key]

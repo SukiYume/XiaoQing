@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import textwrap
 from collections import defaultdict
@@ -124,18 +123,10 @@ def write_plugin(
     return plugin_dir
 
 
-def runtime_symlink_or_skip(target: Path, link: Path, *, directory: bool = False) -> None:
-    try:
-        os.symlink(target, link, target_is_directory=directory)
-    except (NotImplementedError, OSError) as exc:
-        pytest.skip(f"symbolic links are unavailable: {exc}")
-
-
 def detach_repository_plugin_modules(manager: PluginManager, name: str) -> None:
     """摘下同一进程里别的用例留下的同名插件模块（仓库里的真实插件，或别的临时目录里的插件）。
 
-    Core 拒绝加载规范模块名（``plugins.<name>``）在导入前就已存在于 ``sys.modules`` 的插件。
-    只在加载辅助里调用：测试要验证“外来缓存模块被拒绝”时直接用 ``manager.load_plugin``，不经这里。
+    按 ``plugins.<name>`` 导入时会直接复用 ``sys.modules`` 里已有的同名模块，所以装入临时插件前要先摘掉。
     用例结束时由 ``_isolate_process_global_plugin_import_state`` 放回。
     """
 

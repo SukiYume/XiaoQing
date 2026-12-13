@@ -22,6 +22,7 @@ from plugins.xiaoqing_agent.config import AgentConfig
 from plugins.xiaoqing_agent.sessions import Session, SessionStore, settle_turn
 from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef
 from tests.helpers import private_scope
+from tests.helpers.assertions import text_segments_text
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
@@ -103,7 +104,9 @@ async def test_one_flow_for_reads_and_writes_with_a_persona_reply(tmp_path, writ
         _turn("保存甲" if write else "查看库存", phase="act", decision=decision["decision"]),
         context,
     )
-    assert reply["reply_text"] == ("甲记上了，1 个。" if write else "库存里就一样：甲，1 个。")
+    assert text_segments_text(reply["segments"]) == (
+        "甲记上了，1 个。" if write else "库存里就一样：甲，1 个。"
+    )
     assert len(context.ai.calls) == 3 and runner.run.await_count == 1
     assert not context.ai.script
     await agent_main.shutdown(context)
@@ -154,7 +157,7 @@ async def test_plugin_confirmation_is_a_normal_follow_up_in_the_same_session(tmp
     ]
     first = await agent_main.handle_turn(_turn("预约甲"), context)
     # 待确认回报里的交互提示不直接发给发起人，由执行阶段问清楚。
-    assert first["reply_text"] == "预约甲要 10 元，确认预约吗？"
+    assert text_segments_text(first["segments"]) == "预约甲要 10 元，确认预约吗？"
     # 当轮结果带着结局：聊天侧据此知道这是一句在等发起人回答的话。
     assert first["status"] == "needs_user"
     before = len(context.ai.calls)
@@ -167,7 +170,7 @@ async def test_plugin_confirmation_is_a_normal_follow_up_in_the_same_session(tmp
 
     context.ai.script = [_triage("task"), run_confirmed, ai_response("约好了，预约甲成功。")]
     confirmed         = await agent_main.handle_turn(_turn("同意这个预约"), context)
-    assert confirmed["reply_text"] == "约好了，预约甲成功。"
+    assert text_segments_text(confirmed["segments"]) == "约好了，预约甲成功。"
     assert len(context.ai.calls) - before == 3
     assert runner.run.await_count == 2 and runner.run.call_args.args == (command,)
 
@@ -179,7 +182,8 @@ async def test_plugin_confirmation_is_a_normal_follow_up_in_the_same_session(tmp
     context.ai.script = [_triage("task"), already_done]
     repeated          = await agent_main.handle_turn(_turn("再次确认"), context)
     assert (
-        repeated["reply_text"] == "预约甲已经成功了，不用再确认。" and runner.run.await_count == 2
+        text_segments_text(repeated["segments"]) == "预约甲已经成功了，不用再确认。"
+        and runner.run.await_count == 2
     )
     await agent_main.shutdown(context)
 
@@ -240,9 +244,9 @@ async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path):
     # 即使输入携带任务发起人的 ID，成员仍只拥有 Core 签发的身份。
     said    = {"user_id": ADMIN_ID, "sender_name": "路人"}
     stopped = await agent_main.handle_turn(_turn("别跑了", **said), member)
-    assert "不是你发起的" in stopped["reply_text"]
+    assert "不是你发起的" in text_segments_text(stopped["segments"])
     steered = await agent_main.handle_turn(_turn("顺便把服务器关了", **said), member)
-    assert "不是你发起的" in steered["reply_text"]
+    assert "不是你发起的" in text_segments_text(steered["segments"])
     command = await agent_main.handle(
         PluginRequest(
             command="agent", args="stop", event={"user_id": MEMBER_ID, "group_id": GROUP_ID}
@@ -288,7 +292,11 @@ async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
     result = await agent_main.handle_turn(_turn("帮我跑个长任务"), context)
     assert result is not None and result["segments"] == []
     # 转入后台的任务当轮还没有结局。
-    assert result["reply_text"] == "" and result["status"] == "" and context.actions == []
+    assert (
+        text_segments_text(result["segments"]) == ""
+        and result["status"] == ""
+        and context.actions == []
+    )
 
     release.set()
     await wait_until(lambda: sent_texts(context) == ["跑完了"])
@@ -348,7 +356,7 @@ async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
             ai_response("", [tool_call("final_answer", {"text": "记好了", "state": "done"})]),
         ]
         first = await agent_main.handle_turn(_turn("帮我记账：" + add_args), context)
-        assert first["reply_text"] == "记好了"
+        assert text_segments_text(first["segments"]) == "记好了"
         items = database.get_all_items(str(ADMIN_ID), {"type": "ledger"})
         assert len(items) == 1
         item_id = items[0].id
@@ -369,11 +377,11 @@ async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
             ai_response("", [tool_call("final_answer", {"text": "改好了", "state": "done"})]),
         ]
         second = await agent_main.handle_turn(_turn("刚才那笔改一下：" + edit_args), context)
-        assert second["reply_text"] == "改好了"
+        assert text_segments_text(second["segments"]) == "改好了"
         prompt = str(context.ai.calls[-3][1])
         # 前一轮的记账回报在同一会话里，模型直接用里面的 ID。
         assert item_id[:8] in prompt
-        assert item_id[:8] not in first["reply_text"]
+        assert item_id[:8] not in text_segments_text(first["segments"])
         items = database.get_all_items(str(ADMIN_ID), {"type": "ledger"})
         assert len(items) == 1 and items[0].id == item_id
         assert items[0].amount_cents == expected_cents
@@ -431,7 +439,7 @@ async def test_quoted_message_and_images_reach_triage_and_the_task(context, tmp_
         image_files = [str(picture)],
     )
     result = await agent_main.handle_turn(turn, context)
-    assert result is not None and result["reply_text"] == "转好了"
+    assert result is not None and text_segments_text(result["segments"]) == "转好了"
 
     triage_prompt = context.ai.calls[0][1][1]["content"]
     assert "说话人引用了这条消息：甲: 看这张图" in triage_prompt
@@ -445,7 +453,7 @@ async def test_quoted_message_and_images_reach_triage_and_the_task(context, tmp_
 async def test_undelivered_inline_reply_is_reported_into_history(context):
     context.ai.script = [_triage("task"), _final("好了")]
     result            = await agent_main.handle_turn(_turn("算一下"), context)
-    assert result is not None and result["reply_text"] == "好了"
+    assert result is not None and text_segments_text(result["segments"]) == "好了"
 
     with pytest.raises(TypeError):
         await agent_main.report_delivery({"task_id": result["task_id"], "delivered": "no"}, context)

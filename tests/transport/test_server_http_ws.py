@@ -1,299 +1,197 @@
-"""入站服务器鉴权、HTTP 和 WebSocket。"""
+"""OneBot 反向连接：鉴权、HTTP 上报、WebSocket、广播和停机。"""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock
 
 import pytest
-from aiohttp import (
-    ClientConnectionError,
-    ClientError,
-    ClientSession,
-    WSMsgType,
-    WSServerHandshakeError,
-    web,
-)
+from aiohttp import ClientError, ClientSession, WSMsgType, WSServerHandshakeError, web
 from aiohttp.test_utils import TestServer
 
-from core.app import XiaoQingApp
-from core.channels.admission import InboundAdmission
-from core.channels.onebot.server import InboundManager
-from core.channels.onebot.transport import OneBotWsClient
-from core.sdk.delivery import ActionCancelledAfterCommit, DeliveryReceipt, DeliverySegments
+from core.channels.onebot.adapter import Adapter
+from core.sdk.delivery import ActionCancelledAfterCommit
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 from core.shared.log import LogEvent, current_request_id
-from tests.helpers.app_test_support import (
-    LoggedLines,
-    app_with_plugin_commands,
-    attach_test_channel,
-)
-from tests.helpers.asyncio_tools import cancellation_resistant_callback, wait_until
+from tests.helpers.app_test_support import LoggedLines
+from tests.helpers.assertions import message_action
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.server_test_support import (
-    StandaloneInboundServer,
     auth_headers,
+    echo,
     http_request,
-    make_server,
+    ignore,
+    inbound_session,
+    onebot_app,
     onebot_message_payload,
     post_event,
-    serving,
+    recorded_receipt,
 )
 
-probe_log = logging.getLogger("plugins.probe")
+pytestmark = pytest.mark.integration
+probe_log  = logging.getLogger("plugins.probe")
 
 
-@pytest.mark.integration
+async def _assert_port_free(port: int) -> None:
+    server = await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", port)
+    server.close()
+    await server.wait_closed()
+
+
+@pytest.mark.parametrize("token", [None, "wrong_token"])
+async def test_every_endpoint_requires_the_bearer_token(temp_app_root, unused_tcp_port, token):
+    async with inbound_session(temp_app_root, unused_tcp_port, ignore) as session:
+        for method, path in (("GET", "/health"), ("GET", "/metrics"), ("POST", "/event")):
+            assert (await http_request(session, method, path, token=token)).status == 401
+            accepted = await http_request(session, method, path, json=onebot_message_payload())
+            assert accepted.status == 200
+        with pytest.raises(WSServerHandshakeError) as refused:
+            await session.ws_connect("/ws", headers=auth_headers(token))
+        assert refused.value.status == 401
+
+
 @pytest.mark.parametrize(
-    ("token", "expected_status"),
+    ("body", "status"),
     [
-        pytest.param("test_token", 200, id="valid-token"),
-        pytest.param("wrong_token", 401, id="wrong-token"),
+        pytest.param({"data": "{bad json"}, 400, id="malformed-json"),
+        pytest.param({"json": []}, 400, id="not-an-object"),
+        pytest.param({"json": {"user_id": 1}}, 400, id="no-post-type"),
+        pytest.param({"json": onebot_message_payload(user_id=None)}, 400, id="no-sender"),
+        pytest.param(
+            {"json": onebot_message_payload(message_type="group")}, 400, id="group-without-id"
+        ),
+        pytest.param(
+            {"json": onebot_message_payload(message=None, raw_message="")}, 400, id="no-content"
+        ),
+        pytest.param(
+            {"json": onebot_message_payload(message=[{"type": "text", "data": "x"}])},
+            400,
+            id="malformed-segment",
+        ),
+        pytest.param({"data": "{}", "type": "text/plain"}, 415, id="not-json"),
+        pytest.param({"data": "{}", "type": ""}, 415, id="no-media-type"),
+        pytest.param({"json": {"post_type": "meta_event"}}, 200, id="heartbeat"),
     ],
 )
-async def test_server_http_checks_bearer_token(sample_server, token, expected_status):
-    async with serving(sample_server) as session:
-        response = await http_request(session, "GET", "/health", token=token)
-
-    assert response.status == expected_status
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize(
-    ("method", "path"),
-    [
-        pytest.param("GET", "/health", id="health"),
-        pytest.param("GET", "/metrics", id="metrics"),
-        pytest.param("POST", "/event", id="event"),
-    ],
-)
-async def test_server_http_endpoints_return_401_without_auth(sample_server, method, path):
-    async with serving(sample_server) as session:
-        response = await http_request(session, method, path, token=None)
-
-    assert response.status == 401
+async def test_post_event_checks_the_body_before_processing(
+    temp_app_root, unused_tcp_port, body, status
+):
+    body    = dict(body)
+    headers = {"Content-Type": body.pop("type", "application/json")}
+    process = AsyncMock(return_value=None)
+    async with inbound_session(temp_app_root, unused_tcp_port, process) as session:
+        response = await http_request(session, "POST", "/event", headers=headers, **body)
+        assert response.status == status
+    process.assert_not_awaited()
 
 
-@pytest.mark.integration
-async def test_server_post_event_invalid_json(sample_server):
-    async with serving(sample_server) as session:
-        response = await http_request(
-            session,
-            "POST",
-            "/event",
-            headers = {"Content-Type": "application/json"},
-            data    = "{bad json",
-        )
+async def test_actions_mode_returns_the_split_reply_and_keeps_other_segments(
+    temp_app_root, unused_tcp_port
+):
+    text  = "A" * (MAX_MESSAGE_TEXT_LENGTH + 17)
+    image = {"type": "image", "data": {"file": "test.png"}}
 
-    assert response.status == 400
+    async def process(event):
+        return message_action([{"type": "text", "data": {"text": text}}, image], user_id=10001)
 
-
-@pytest.mark.integration
-@pytest.mark.parametrize("content_type", ["text/plain", "", "multipart/form-data"])
-async def test_server_post_event_rejects_non_json_content_type(unused_tcp_port, content_type):
-    handler = AsyncMock(return_value=[])
-    server = make_server(handler, unused_tcp_port)
-    async with serving(server) as session:
-        response = await http_request(
-            session,
-            "POST",
-            "/event",
-            headers = {"Content-Type": content_type},
-            data    = json.dumps(onebot_message_payload()),
-        )
-
-    assert response.status == 415
-    handler.assert_not_awaited()
-
-
-@pytest.mark.integration
-async def test_server_post_event_success(sample_server):
-    async with serving(sample_server) as session:
+    async with inbound_session(temp_app_root, unused_tcp_port, process) as session:
         response = await post_event(session, onebot_message_payload())
+        actions  = (await response.json())["actions"]
+    assert [action["action"] for action in actions] == ["send_private_msg"] * 2
+    assert all(action["params"]["user_id"] == 10001 for action in actions)
+    segments = [segment for action in actions for segment in action["params"]["message"]]
+    assert segments.pop() == image
+    assert [len(s["data"]["text"]) for s in segments] == [MAX_MESSAGE_TEXT_LENGTH, 17]
 
-    assert response.status == 200
-    assert await response.json() == {"actions": [{"action": "test", "params": {}}]}
 
+@pytest.mark.parametrize(
+    ("broken", "outcome"), [(None, True), ("prepare", False), ("write_eof", None)]
+)
+async def test_actions_mode_settles_the_receipt_by_how_far_the_response_got(
+    temp_app_root, unused_tcp_port, monkeypatch, logged_lines: LoggedLines, broken, outcome
+):
+    """响应写完才算送达；开始写之前失败算没送到，写到一半断开时结果未知。"""
 
-def _receipt_action_handler(events: list[str]):
-    """返回一个动作带投递回执的处理器；回执的三个回调把各自的名字记进 ``events``。
+    outcomes: list[bool | None] = []
+    receipt                     = recorded_receipt(outcomes)
+    original                    = web.Response.write_eof
 
-    处理器记一行 ``probe.handled``，回执结算时记一行 ``probe.settled``。
-    """
-
-    def settle(outcome: str):
-        def record() -> None:
-            events.append(outcome)
-            probe_log.info(LogEvent("probe.settled", outcome=outcome))
-
-        return record
-
-    receipt = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = settle("commit"),
-        rollback         = settle("rollback"),
-        unknown          = settle("unknown"),
-    )
-
-    async def handler(_event: dict[str, Any]) -> list[dict[str, Any]]:
+    async def process(event):
         probe_log.info(LogEvent("probe.handled"))
-        return [
-            {
-                **{"action": "send_private_msg", "params": {"user_id": 1, "message": []}},
-                "_delivery_receipt": receipt,
-            }
-        ]
+        return message_action("reply", user_id=event.user_id, receipt=receipt)
 
-    return handler, receipt
+    async def write_eof(self, *args, **kwargs):
+        assert outcomes == []
+        await original(self, *args, **kwargs)
 
-
-@pytest.mark.integration
-async def test_http_action_receipt_commits_only_after_response_write_eof(
-    unused_tcp_port, monkeypatch, logged_lines: LoggedLines
-):
-    events: list[str] = []
-    handler, _ = _receipt_action_handler(events)
-    real_write_eof = web.Response.write_eof
-
-    # aiohttp 的写边界：只记录 write_eof 发生的时刻，然后照常写完。
-    async def recording_write_eof(self, *args, **kwargs):
-        events.append("write_eof")
-        return await real_write_eof(self, *args, **kwargs)
-
-    monkeypatch.setattr(web.Response, "write_eof", recording_write_eof)
-    async with serving(make_server(handler, unused_tcp_port)) as session:
-        response = await post_event(session, onebot_message_payload())
-
-    assert response.status == 200
-    assert await response.json() == {
-        "actions": [{"action": "send_private_msg", "params": {"user_id": 1, "message": []}}]
-    }
-    # aiohttp 在处理器返回后会再调一次 write_eof（已写完，不做事），所以只看前两项的先后。
-    assert events[:2] == ["write_eof", "commit"]
-    assert "rollback" not in events
-
-    handled_id = logged_lines.request_id_of("probe.handled")
-    assert logged_lines.request_id_of("probe.settled") == handled_id != "-"
-
-
-@pytest.mark.parametrize(("stage", "expected"), [("prepare", "failed"), ("write_eof", "unknown")])
-async def test_cancel_inbound_http_reply_at_body_handoff(monkeypatch, stage, expected):
-    from core.channels.onebot.server import _finalize_http_action_response
-
-    started = asyncio.Event()
-    results = []
-
-    async def pause(*args):
-        started.set()
-        await asyncio.Event().wait()
-
-    response = AsyncMock()
-    getattr(response, stage).side_effect = pause
-    monkeypatch.setattr(web, "json_response", lambda *args, **kwargs: response)
-    receipt = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = lambda: results.append("confirmed"),
-        rollback         = lambda: results.append("failed"),
-        unknown          = lambda: results.append("unknown"),
-    )
-    task = asyncio.create_task(
-        _finalize_http_action_response(Mock(), [{**{}, "_delivery_receipt": receipt}])
-    )
-    await asyncio.wait_for(started.wait(), 2)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert results == [expected]
-
-
-@pytest.mark.integration
-async def test_http_action_receipt_rolls_back_when_response_write_fails(
-    unused_tcp_port, monkeypatch, logged_lines: LoggedLines
-):
-    events: list[str] = []
-    handler, receipt = _receipt_action_handler(events)
-
-    # 客户端在响应写完前断开：aiohttp 的 write_eof 抛出连接重置。
-    async def broken_write_eof(self, *args, **kwargs):
-        events.append("write_eof")
+    async def disconnect(self, *args, **kwargs):
         raise ConnectionResetError("client disconnected")
 
-    monkeypatch.setattr(web.Response, "write_eof", broken_write_eof)
-    async with serving(make_server(handler, unused_tcp_port)) as session:
-        with pytest.raises(ClientError):
-            await post_event(session, onebot_message_payload())
+    monkeypatch.setattr(web.Response, broken or "write_eof", disconnect if broken else write_eof)
+    async with inbound_session(temp_app_root, unused_tcp_port, process) as session:
+        try:
+            response = await post_event(session, onebot_message_payload())
+            assert broken is None and response.status == 200
+        except ClientError:
+            assert broken
         await wait_until(lambda: receipt.resolved)
-
-    # aiohttp 处理写失败时还会再写一次错误响应（同样失败），所以只看前两项的先后。
-    assert events[:2] == ["write_eof", "rollback"]
-    assert "commit" not in events
-
-    handled_id = logged_lines.request_id_of("probe.handled")
-    assert logged_lines.request_id_of("probe.settled") == handled_id != "-"
+        monkeypatch.undo()
+    assert outcomes == [outcome]
 
 
-@pytest.mark.integration
-async def test_server_post_event_normalizes_raw_message_only_payload(unused_tcp_port):
-    """HTTP raw_message-only events reach handlers as text segments."""
-    received: list[dict[str, Any]] = []
-
-    async def handler(payload: dict[str, Any]) -> list[dict[str, Any]]:
-        received.append(payload)
-        return []
-
-    payload = onebot_message_payload("/help")
-    payload.pop("message")
-    async with serving(make_server(handler, unused_tcp_port)) as session:
-        response = await post_event(session, payload)
-
-    assert response.status == 200
-    assert received[0]["message"] == [{"type": "text", "data": {"text": "/help"}}]
-
-
-@pytest.mark.integration
 @pytest.mark.parametrize(
-    "message", [[{"type": "text", "data": "truthy"}], '[{"type":"text","data":"truthy"}]']
+    ("results", "status", "sent", "outcomes"),
+    [([True, True], 200, 2, [True]), ([False], 500, 1, [False]), ([True, None], 500, 2, [None])],
 )
-async def test_server_post_event_rejects_malformed_message_segments_before_dispatch(
-    unused_tcp_port, message
+async def test_standard_report_is_answered_after_the_reply_is_delivered(
+    temp_app_root, unused_tcp_port, monkeypatch, results, status, sent, outcomes
 ):
-    handler = AsyncMock(return_value=[])
-    payload            = onebot_message_payload()
-    payload["message"] = message
-    async with serving(make_server(handler, unused_tcp_port)) as session:
-        response = await post_event(session, payload)
+    settled: list[bool | None] = []
+    send = AsyncMock(side_effect=results)
+    monkeypatch.setattr(Adapter, "send_action", send)
 
-    assert response.status == 400
-    assert "Invalid message payload" in await response.text()
-    handler.assert_not_awaited()
+    async def process(event):
+        text = "A" * (MAX_MESSAGE_TEXT_LENGTH + 17)
+        return message_action(text, user_id=event.user_id, receipt=recorded_receipt(settled))
 
-
-@pytest.mark.integration
-async def test_server_ws_handler_unauthorized(sample_server):
-    async with serving(sample_server) as session:
-        with pytest.raises(WSServerHandshakeError) as exc_info:
-            await session.ws_connect("/ws")
-
-    assert exc_info.value.status == 401
+    async with inbound_session(temp_app_root, unused_tcp_port, process) as session:
+        response = await post_event(session, onebot_message_payload(), mode="onebot")
+        assert response.status == status
+        if status == 200:
+            assert await response.json() == {}
+    assert send.await_count == sent
+    assert settled == outcomes
 
 
-@pytest.mark.integration
-async def test_server_ws_handler_counts_invalid_json_frame(sample_server):
-    async with serving(sample_server) as session:
-        ws = await session.ws_connect("/ws", headers=auth_headers())
-        await wait_until(lambda: sample_server.active_ws_connections() == 1)
-        await ws.send_str("{bad json")
-        await ws.close()
-        # 服务器按顺序处理完这个连接上的帧，连接计数回到 0 时坏帧一定已经处理过。
-        await wait_until(lambda: sample_server.active_ws_connections() == 0)
-        response = await http_request(session, "GET", "/health")
-        health   = await response.json()
-    assert health["ws_connections"] == 0
-    assert health["request_count"] == 1
+async def test_websocket_skips_broken_frames_and_answers_on_the_same_socket(
+    temp_app_root, unused_tcp_port, logged_lines: LoggedLines
+):
+    settled: list[bool | None] = []
+
+    async def process(event):
+        probe_log.info(LogEvent("probe.handled"))
+        receipt = recorded_receipt(settled)
+        return message_action(event.raw_text, user_id=event.user_id, receipt=receipt)
+
+    async with inbound_session(temp_app_root, unused_tcp_port, process) as session:
+        async with (
+            session.ws_connect("/ws", headers=auth_headers()) as asking,
+            session.ws_connect("/ws", headers=auth_headers()) as other,
+            asyncio.timeout(5),
+        ):
+            await asking.send_str("{bad json")
+            await asking.send_json({"post_type": "message"})
+            assert "error" in await asking.receive_json()
+            await asking.send_json(onebot_message_payload("pong"))
+            reply = await asking.receive_json()
+            assert reply["params"]["message"][0]["data"]["text"] == "pong"
+            await wait_until(lambda: settled == [True])
+            health = await (await http_request(session, "GET", "/health")).json()
+            assert (health["request_count"], health["ws_connections"]) == (3, 2)
+            with pytest.raises(TimeoutError):
+                await other.receive(timeout=0.05)
 
 
 _QUERY_CANARY   = "QUERY-CANARY-3f9a"
@@ -346,7 +244,6 @@ async def _send_canary_request(session: ClientSession, port: int, kind: str) -> 
     return response.status
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize(
     ("kind", "expected_status", "method", "route", "same_request_event"),
     [
@@ -358,7 +255,7 @@ async def _send_canary_request(session: ClientSession, port: int, kind: str) -> 
             400,
             "POST",
             "/event",
-            "inbound.http.invalid_json",
+            "inbound.http.invalid_event",
             id="malformed-body",
         ),
         pytest.param("websocket", 101, "GET", "/ws", None, id="websocket-handshake"),
@@ -368,6 +265,7 @@ async def _send_canary_request(session: ClientSession, port: int, kind: str) -> 
     ],
 )
 async def test_access_log_records_only_method_status_route_and_time(
+    temp_app_root,
     unused_tcp_port: int,
     logged_lines: LoggedLines,
     kind: str,
@@ -379,11 +277,10 @@ async def test_access_log_records_only_method_status_route_and_time(
     # 成功请求的访问记录在 DEBUG：只把 core.channels.onebot.server 放到 DEBUG，其余仍是默认的 INFO。
     logging.getLogger("core.channels.onebot.server").setLevel(logging.DEBUG)
 
-    async def handler(_event: dict[str, Any]) -> list[dict[str, Any]]:
+    async def process(_event) -> None:
         probe_log.info(LogEvent("probe.handled"))
-        return []
 
-    async with serving(make_server(handler, unused_tcp_port)) as session:
+    async with inbound_session(temp_app_root, unused_tcp_port, process) as session:
         status = await _send_canary_request(session, unused_tcp_port, kind)
 
     if expected_status is None:
@@ -407,233 +304,68 @@ async def test_access_log_records_only_method_status_route_and_time(
         assert access.group("request_id") != "-"
 
 
-def _http_reply_app(temp_app_root: Path, reply, sent: bool) -> tuple[XiaoQingApp, SimpleNamespace]:
-    """真实的应用：命令 `/echo` 回 `reply`；OneBot HTTP 发送器（边界）对每个动作返回 `sent`。"""
-
-    async def echo(request, context):
-        return reply
-
-    app = app_with_plugin_commands(temp_app_root, "echo", echo)
-    sender = SimpleNamespace(send_action=AsyncMock(return_value=sent))
-    adapter             = attach_test_channel(app)
-    adapter.http_sender = sender
-    return adapter, sender
-
-
-def _standard_http_echo_event() -> dict[str, Any]:
-    return {
-        "post_type"            : "message",
-        "message_type"         : "private",
-        "user_id"              : 12345,
-        "message"              : "/echo",
-        "_http_action_delivery": True,
-    }
-
-
-async def test_http_standard_mode_executes_actions_before_returning(temp_app_root):
-    image = {"type": "image", "data": {"file": "review.png"}}
-    reply = [{"type": "text", "data": {"text": "A" * (MAX_MESSAGE_TEXT_LENGTH + 17)}}, image]
-    app, sender = _http_reply_app(temp_app_root, reply, sent=True)
-
-    result = await app._handle_inbound_event(_standard_http_echo_event())
-
-    assert result == []
-    assert sender.send_action.await_count == 2
-    posted = [call.args[0]["params"]["message"] for call in sender.send_action.await_args_list]
-    assert posted[-1][-1] == image
-
-
-async def test_http_failure_rolls_back_unattempted_reply_receipts(temp_app_root):
-    """前一段回复投递失败后，后面还没发的片段不再发送，这条回复的业务预留回滚。"""
-    callbacks = []
-    receipt   = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = lambda: callbacks.append("commit"),
-        rollback         = lambda: callbacks.append("rollback"),
-        unknown          = lambda: callbacks.append("unknown"),
-    )
-    reply = DeliverySegments(
-        [{"type": "text", "data": {"text": "A" * (MAX_MESSAGE_TEXT_LENGTH + 17)}}], receipt
-    )
-    app, sender = _http_reply_app(temp_app_root, reply, sent=False)
-
-    with pytest.raises(RuntimeError, match="not acknowledged"):
-        await app._handle_inbound_event(_standard_http_echo_event())
-
-    assert sender.send_action.await_count == 1
-    assert callbacks == ["rollback"]
-    assert receipt.resolved is True
-
-
-async def test_live_broadcast_cancellation_after_handoff_can_be_retried(sample_server, monkeypatch):
-    async with serving(sample_server) as session, asyncio.timeout(5):
-        async with session.ws_connect("/ws", headers=auth_headers()) as receiver:
-            await wait_until(lambda: sample_server.active_ws_connections() == 1)
+async def test_broadcast_reaches_every_socket_and_survives_a_cancelled_one(
+    temp_app_root, unused_tcp_port, monkeypatch
+):
+    listen = {"inbound_ws_uri": f"ws://127.0.0.1:{unused_tcp_port}/ws"}
+    async with (
+        onebot_app(temp_app_root, ignore, listen) as app,
+        ClientSession(base_url=f"http://127.0.0.1:{unused_tcp_port}") as session,
+        asyncio.timeout(5),
+    ):
+        inbound = app.channel_manager.adapters["qq"].inbound
+        assert await inbound.broadcast(message_action("nobody", user_id=1)) is False
+        async with (
+            session.ws_connect("/ws", headers=auth_headers()) as first,
+            session.ws_connect("/ws", headers=auth_headers()) as second,
+        ):
+            await wait_until(lambda: len(inbound.sockets) == 2)
             entered  = asyncio.Event()
             original = web.WebSocketResponse.send_str
 
-            async def block_first(socket, data, *args, **kwargs):
-                if not entered.is_set():
-                    entered.set()
-                    await asyncio.Future()
-                await original(socket, data, *args, **kwargs)
+            async def block(socket, data, *args, **kwargs):
+                entered.set()
+                await asyncio.Event().wait()
 
-            monkeypatch.setattr(web.WebSocketResponse, "send_str", block_first)
-            interrupted = asyncio.create_task(sample_server.broadcast({"action": "first"}))
+            monkeypatch.setattr(web.WebSocketResponse, "send_str", block)
+            interrupted = asyncio.create_task(inbound.broadcast(message_action("first", user_id=1)))
             await entered.wait()
             interrupted.cancel()
-            with pytest.raises(ActionCancelledAfterCommit) as error:
+            with pytest.raises(ActionCancelledAfterCommit):
                 await interrupted
-            assert error.value.delivered is None
-            retried = await sample_server.broadcast({"action": "retry"})
-            assert retried is True and (await receiver.receive_json())["action"] == "retry"
+            monkeypatch.setattr(web.WebSocketResponse, "send_str", original)
+            assert await inbound.broadcast(message_action("retry", user_id=1)) is True
+            for socket in (first, second):
+                frame = await socket.receive_json()
+                assert frame["params"]["message"][0]["data"]["text"] == "retry"
 
 
-async def _occupy(port: int) -> asyncio.Server:
-    """在 127.0.0.1 上占住一个端口（操作系统边界），用来制造真实的绑定失败。"""
-
-    return await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", port)
-
-
-async def _release(listener: asyncio.Server) -> None:
-    listener.close()
-    await listener.wait_closed()
-
-
-async def _assert_port_free(port: int) -> None:
-    await _release(await _occupy(port))
-
-
-@pytest.mark.integration
-async def test_concurrent_starts_share_a_single_live_listener(mock_handler, unused_tcp_port):
-    server = StandaloneInboundServer("127.0.0.1", unused_tcp_port, "test_token", mock_handler)
-    try:
-        await asyncio.gather(server.start(), server.start())
-        async with (
-            ClientSession() as session,
-            session.get(
-                f"http://127.0.0.1:{unused_tcp_port}/health",
-                headers={"Authorization": "Bearer test_token"},
-            ) as response,
-        ):
-            assert response.status == 200
-    finally:
-        await server.stop()
-    await _assert_port_free(unused_tcp_port)
-
-
-@pytest.mark.unit
-async def test_inbound_manager_stop_waits_for_concurrent_start(unused_tcp_port):
-    manager = InboundManager(
-        inbound_http_base = f"http://127.0.0.1:{unused_tcp_port}",
-        inbound_ws_uri    = "",
-        token             = "test_token",
-        handler=AsyncMock(return_value=[]),
-        admission=InboundAdmission(8, 200),
-    )
-    entered = asyncio.Event()
-    release = asyncio.Event()
-
-    class BlockedRunner(web.AppRunner):
-        """aiohttp 的 AppRunner：`setup` 在这里等放行，制造“启动进行中”的时刻。"""
-
-        async def setup(self) -> None:
-            entered.set()
-            await release.wait()
-            await super().setup()
-
-    with patch("core.channels.onebot.server.web.AppRunner", BlockedRunner):
-        start_task = asyncio.create_task(manager.start())
-        await entered.wait()
-        stop_task = asyncio.create_task(manager.stop())
-        await asyncio.sleep(0)
-        assert not stop_task.done()
-        release.set()
-        await asyncio.gather(start_task, stop_task)
-
-    assert manager.http_server is None
-    assert manager.ws_server is None
-    # 启动完成后才执行停止：监听器已经关掉，端口空出来了。
-    await _assert_port_free(unused_tcp_port)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("task_kind", ["close", "worker"])
-async def test_inbound_server_stop_bounds_cancellation_resistant_tasks(
-    mock_handler, task_kind: str
-):
-    server = StandaloneInboundServer(
-        host="127.0.0.1", port=8765, token="test_token", handler=mock_handler
-    )
-    server._handler_drain_timeout_seconds = 0.01
-    entered                               = asyncio.Event()
-    cancelled                             = asyncio.Event()
-    release                               = asyncio.Event()
-
-    resist_cancellation = cancellation_resistant_callback(entered, cancelled, release)
-
-    task = asyncio.create_task(resist_cancellation())
-    if task_kind == "close":
-        server._ws_close_tasks.add(task)
-    else:
-        server._ws_replies = {task}
-
-    await entered.wait()
-    try:
-        with pytest.raises(RuntimeError, match="cleanup failed"):
-            await asyncio.wait_for(server.stop(), timeout=0.5)
-        assert cancelled.is_set()
-        assert not task.done()
-        with pytest.raises(RuntimeError, match="incomplete previous start"):
-            await server.start()
-    finally:
-        release.set()
-        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=1)
-        await server.stop()
-
-
-@pytest.mark.unit
-async def test_inbound_manager_second_listener_failure_stops_first(unused_tcp_port_factory):
-    http_port = unused_tcp_port_factory()
-    ws_port   = unused_tcp_port_factory()
-    manager   = InboundManager(
-        inbound_http_base = f"http://127.0.0.1:{http_port}",
-        inbound_ws_uri    = f"ws://127.0.0.1:{ws_port}/ws",
-        token             = "test_token",
-        handler=AsyncMock(return_value=[]),
-        admission=InboundAdmission(8, 200),
-    )
-    occupier = await _occupy(ws_port)
+async def test_second_listener_failure_releases_the_first(temp_app_root, unused_tcp_port_factory):
+    http_port, ws_port = unused_tcp_port_factory(), unused_tcp_port_factory()
+    occupier = await asyncio.start_server(lambda *_: None, "127.0.0.1", ws_port)
+    listen   = {
+        "inbound_http_base": f"http://127.0.0.1:{http_port}",
+        "inbound_ws_uri"   : f"ws://127.0.0.1:{ws_port}/ws",
+    }
     try:
         with pytest.raises(OSError):
-            await manager.start()
-
-        assert manager.http_server is None
-        assert manager.ws_server is None
-        # 第一个监听器已经被收回：它的端口空出来了。
+            async with onebot_app(temp_app_root, ignore, listen):
+                pass
         await _assert_port_free(http_port)
     finally:
-        await _release(occupier)
-
-    # 回滚没有留下半成品：端口空出来之后同一个管理器可以正常启动。
-    await manager.start()
-    await manager.stop()
+        occupier.close()
+        await occupier.wait_closed()
 
 
-@pytest.mark.parametrize("separate_ports", [False, True])
-async def test_http_and_websocket_share_capacity_and_recover_after_overload(
-    unused_tcp_port_factory, separate_ports
+async def test_all_entrances_share_capacity_and_recover_after_overload(
+    temp_app_root, unused_tcp_port_factory
 ):
-    http_port = unused_tcp_port_factory()
-    ws_port   = unused_tcp_port_factory() if separate_ports else http_port
-    upstream_started, queued, parallel, release = (asyncio.Event() for _ in range(4))
-    order = []
+    http_port, ws_port = unused_tcp_port_factory(), unused_tcp_port_factory()
+    upstream_started, parallel, release = (asyncio.Event() for _ in range(3))
+    order: list[str] = []
 
-    def payload(label, user=1):
-        return {**onebot_message_payload(), "user_id": user, "label": label}
-
-    async def handle(event):
-        label = event["label"]
+    async def process(event):
+        label = event.raw_text
         order.append(label)
         if label == "upstream":
             upstream_started.set()
@@ -642,120 +374,98 @@ async def test_http_and_websocket_share_capacity_and_recover_after_overload(
             parallel.set()
             await release.wait()
         elif label == "failure":
-            raise SystemExit("合成处理器退出")
-        return [{"label": label}]
+            raise ValueError("合成处理器出错")
+        return await echo(event)
 
     async def peer(request):
         socket = web.WebSocketResponse()
         await socket.prepare(request)
-        await socket.send_json(payload("upstream"))
-        async for _frame in socket:
-            pass
+        await socket.send_json(onebot_message_payload("upstream", user_id=1))
+        async for frame in socket:
+            await socket.send_json({"echo": frame.json()["echo"], "status": "ok", "retcode": 0})
         return socket
 
     wire = web.Application()
     wire.router.add_get("/", peer)
-    admission = InboundAdmission(2, 1)
-    manager   = InboundManager(
-        inbound_http_base = f"http://127.0.0.1:{http_port}",
-        inbound_ws_uri    = f"ws://127.0.0.1:{ws_port}/ws",
-        handler           = handle,
-        token             = "test_token",
-        admission         = admission,
-        on_event_admitted = lambda event: queued.set() if event["label"] == "queued" else None,
-    )
-    async with (
-        TestServer(wire) as remote,
-        ClientSession(base_url=f"http://127.0.0.1:{http_port}") as session,
-    ):
-        client = OneBotWsClient(
-            str(remote.make_url("/").with_scheme("ws")), "", queue_size=10, admission=admission
-        )
-        await manager.start()
-        listening = asyncio.create_task(client.connect_and_listen(handle))
-        try:
-            async with (
-                asyncio.timeout(5),
-                session.ws_connect(f"ws://127.0.0.1:{ws_port}/ws", headers=auth_headers()) as ws,
-            ):
+    async with TestServer(wire) as remote, asyncio.timeout(10):
+        channel = {
+            "inbound_http_base": f"http://127.0.0.1:{http_port}",
+            "inbound_ws_uri"   : f"ws://127.0.0.1:{ws_port}/ws",
+            "onebot_ws_uri"    : str(remote.make_url("/").with_scheme("ws")),
+        }
+        async with (
+            onebot_app(
+                temp_app_root, process, channel, inbound_workers=2, inbound_queue_size=1
+            ) as app,
+            ClientSession(base_url=f"http://127.0.0.1:{http_port}") as session,
+        ):
+            ws = await session.ws_connect(f"ws://127.0.0.1:{ws_port}/ws", headers=auth_headers())
+            try:
                 await upstream_started.wait()
-                await ws.send_json(payload("queued"))
-                await queued.wait()
-                running = asyncio.create_task(post_event(session, payload("parallel", 2)))
+                await ws.send_json(onebot_message_payload("queued", user_id=1))
+                await wait_until(lambda: len(app.channel_manager.waiting) == 1)
+                running = asyncio.create_task(
+                    post_event(session, onebot_message_payload("parallel", user_id=2))
+                )
                 await parallel.wait()
-                refused = await post_event(session, payload("excess", 3))
+                refused = await post_event(session, onebot_message_payload("excess", user_id=3))
                 assert refused.status == 503 and order == ["upstream", "parallel"]
+                await ws.send_json(onebot_message_payload("excess", user_id=3))
+                assert "error" in await ws.receive_json()
                 release.set()
                 assert (await running).status == 200
-                assert await ws.receive_json() == {"label": "queued"}
+                assert (await ws.receive_json())["params"]["user_id"] == 1
                 assert order == ["upstream", "parallel", "queued"]
-                assert (await post_event(session, payload("failure"))).status == 500
-                recovered = await post_event(session, payload("recovered"))
-                assert await recovered.json() == {"actions": [{"label": "recovered"}]}
-                await manager.stop()
-                assert (await ws.receive()).type == WSMsgType.CLOSE
-        finally:
-            release.set()
-            await client.stop(5)
-            await asyncio.gather(listening, return_exceptions=True)
-            await manager.stop()
-    for port in {http_port, ws_port}:
+                failed = await post_event(session, onebot_message_payload("failure"))
+                assert failed.status == 500
+                recovered = await post_event(session, onebot_message_payload("recovered"))
+                assert len((await recovered.json())["actions"]) == 1
+            finally:
+                release.set()
+            stopping = asyncio.create_task(app.channel_manager.stop())
+            assert (await ws.receive()).type is WSMsgType.CLOSE
+            await ws.close()
+            await stopping
+    for port in (http_port, ws_port):
         await _assert_port_free(port)
 
 
-async def test_stopping_listener_settles_only_accepted_work(unused_tcp_port):
-    entered, interrupted, release = (asyncio.Event() for _ in range(3))
-    received, settlements = [], []
+async def test_stopping_cancels_stuck_work_and_refuses_new_events(
+    temp_app_root, unused_tcp_port, monkeypatch
+):
+    monkeypatch.setattr("core.app._CHANNEL_STOP_TIMEOUT_SECONDS", 0.05)
+    entered, interrupted = asyncio.Event(), asyncio.Event()
+    request_ids: list[str] = []
+    listen                 = {"inbound_http_base": f"http://127.0.0.1:{unused_tcp_port}"}
 
-    async def handle(event):
-        received.append((event["user_id"], current_request_id()))
+    async def process(event):
+        request_ids.append(current_request_id())
         entered.set()
         try:
             await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            interrupted.set()
-        await release.wait()
-        receipt = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = lambda: settlements.append(("sent", current_request_id())),
-            rollback         = lambda: settlements.append(("failed", current_request_id())),
-            unknown          = lambda: settlements.append(("unknown", current_request_id())),
-        )
-        return [{**{"action": "send_private_msg", "params": {}}, "_delivery_receipt": receipt}]
-
-    server = StandaloneInboundServer("127.0.0.1", unused_tcp_port, "test_token", handle)
-    server._handler_drain_timeout_seconds = 0.05
-    await server.start()
-    async with ClientSession(base_url=f"http://127.0.0.1:{unused_tcp_port}") as session:
-        pending = asyncio.create_task(post_event(session, onebot_message_payload()))
-        try:
-            async with asyncio.timeout(5):
-                await entered.wait()
-                stopping = asyncio.create_task(server.stop())
-                await interrupted.wait()
-                try:
-                    refused = await post_event(session, {**onebot_message_payload(), "user_id": 2})
-                    assert refused.status == 503
-                except ClientConnectionError:
-                    pass
-                finally:
-                    release.set()
-                await stopping
         finally:
-            release.set()
-            await asyncio.gather(pending, return_exceptions=True)
-            await server.stop()
-    assert len(received) == 1 and received[0][1]
-    assert settlements == [("failed", received[0][1])]
+            interrupted.set()
+
+    async with (
+        onebot_app(temp_app_root, process, listen) as app,
+        ClientSession(base_url=f"http://127.0.0.1:{unused_tcp_port}") as session,
+        asyncio.timeout(5),
+    ):
+        pending = asyncio.create_task(post_event(session, onebot_message_payload()))
+        await entered.wait()
+        stopping = asyncio.create_task(app.channel_manager.stop())
+        await asyncio.sleep(0)
+        refused = await post_event(session, onebot_message_payload(user_id=2))
+        assert refused.status == 503
+        await interrupted.wait()
+        await stopping
+        await asyncio.gather(pending, return_exceptions=True)
+    assert len(request_ids) == 1 and request_ids[0]
 
 
-@pytest.mark.parametrize(("token", "trusted"), [("local-token", False), ("", True)])
-def test_public_listener_requires_both_proxy_acknowledgment_and_authentication(token, trusted):
-    with pytest.raises(ValueError):
-        InboundManager.from_config(
-            config={"inbound_http_base": "http://0.0.0.0:18000", "trusted_tls_proxy": trusted},
-            token=token,
-            handler=AsyncMock(),
-            on_event_admitted=Mock(),
-            admission=InboundAdmission(1, 1),
-        )
+@pytest.mark.parametrize("token", [None, "  ", 7])
+def test_listener_requires_an_inbound_token(token):
+    runtime = SimpleNamespace(credentials_valid=True, http_session=None)
+    config = {"inbound_http_base": "http://127.0.0.1:18000"}
+    with pytest.raises(ValueError, match="inbound_token"):
+        Adapter("qq", config, {"inbound_token": token}, runtime)

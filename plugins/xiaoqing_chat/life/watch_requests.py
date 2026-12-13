@@ -149,8 +149,10 @@ def _write_for_turn(
             write_json(_path(data_dir), table)
 
 
-async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None:
-    """记下这个请求是谁在哪个会话请她看的（同一个人、同一个会话只记一次）。"""
+async def remember(
+    context: Any, request_id: str, event: dict[str, Any], generation: str | None
+) -> None:
+    """记下这个请求是谁在哪个会话请她看的（同一个人、同一个会话只记一次）；会话已不是 ``generation`` 那一代时不记。"""
 
     person = {
         "chat_id"  : event_chat_id(event),
@@ -168,7 +170,7 @@ async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None
             _write_for_turn,
             context.data_dir,
             str(person["chat_id"]),
-            event.get("_xc_session_generation"),
+            generation,
             table,
         )
 

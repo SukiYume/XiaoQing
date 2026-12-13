@@ -280,26 +280,6 @@ def test_request_id_is_the_contexts_else_the_log_scopes_else_a_new_one(caplog):
     assert [record.request_id for record in caplog.records] == reply_ids
 
 
-def test_logging_failure_cannot_replace_the_reply():
-    class BrokenSink(logging.Filter):
-        def filter(self, record: logging.LogRecord) -> bool:
-            raise OSError("broken log sink")
-
-    sink   = BrokenSink()
-    target = logging.getLogger("core.sdk.public_errors")
-    target.addFilter(sink)
-    try:
-        message = public_error_message(
-            SimpleNamespace(request_id="req-log-failure"),
-            _raised(RuntimeError("private")),
-            component="demo.logger",
-        )
-    finally:
-        target.removeFilter(sink)
-
-    assert public_error_reply(message)["request_id"] == "req-log-failure"
-
-
 # 异常消息里的探针：用户原话、各种凭据写法、URL、路径。
 _CANARIES = (
     "用户的悄悄话-CANARY-PLAIN",

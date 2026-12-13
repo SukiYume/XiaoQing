@@ -39,9 +39,8 @@ async def generate_smalltalk_turn(turn: SmalltalkTurn) -> tuple[dict[str, Any], 
 
     hctx = turn.hctx
     async with chat_lock(hctx.chat_id):
-        turn.session_generation              = get_profile_generation(hctx.data_dir, hctx.chat_id)
-        turn.event["_xc_session_generation"] = turn.session_generation
-        turn.local_id                        = await ensure_user_message_recorded(
+        turn.session_generation = get_profile_generation(hctx.data_dir, hctx.chat_id)
+        turn.local_id           = await ensure_user_message_recorded(
             turn.text, turn.event, hctx.context, hctx.runtime, state=hctx.state
         )
     draft = await generate_reply_draft(turn)

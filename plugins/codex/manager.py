@@ -34,7 +34,7 @@ from core.sdk.plugin_base import (
 )
 from core.sdk.public_errors import public_error_message
 from core.shared.constants import now_in_configured_timezone
-from core.shared.lifecycle import LazyAsyncLock, to_thread_owned
+from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent, log_scope
 
 from .artifacts import ArtifactLimits, CodexImageArtifact, collect_image_artifacts
@@ -1222,12 +1222,12 @@ class CodexQueueManager:
 
 
 _MANAGER: CodexQueueManager | None = None
-_MANAGER_LOCK                      = LazyAsyncLock()
+_MANAGER_LOCK                      = asyncio.Lock()
 
 
 async def get_manager(context: PluginContextProtocol) -> CodexQueueManager:
     global _MANAGER
-    async with _MANAGER_LOCK.get():
+    async with _MANAGER_LOCK:
         if _MANAGER is not None:
             if _MANAGER.shutting_down:
                 raise RuntimeError("Codex manager is shutting down")
@@ -1251,7 +1251,7 @@ async def get_manager(context: PluginContextProtocol) -> CodexQueueManager:
 async def shutdown_existing_manager() -> None:
     """仅关闭已经存在的单例，不为 shutdown 额外构造 manager。"""
     global _MANAGER
-    async with _MANAGER_LOCK.get():
+    async with _MANAGER_LOCK:
         if _MANAGER is not None:
             await _MANAGER.shutdown()
             _MANAGER = None

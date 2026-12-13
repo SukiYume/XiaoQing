@@ -235,7 +235,7 @@ def _agent_reply_receipt(reply_text: str, task_id: str, hctx: HandlerContext) ->
         await _record_agent_reply(reply_text, hctx, receipt.message_ids, generation)
         await _report_delivery(context, task_id, None)
 
-    receipt = DeliveryReceipt(expected_actions=1, commit=commit, rollback=rollback, unknown=unknown)
+    receipt = DeliveryReceipt(commit=commit, rollback=rollback, unknown=unknown)
     return receipt
 
 

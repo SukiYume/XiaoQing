@@ -81,8 +81,6 @@ def tokenize(text: str, *, strict: bool = False) -> list[str]:
 def quote_token(value: str) -> str:
     """把一个值编码为可由 :func:`tokenize` 无损还原的单个可读 token。"""
 
-    if not isinstance(value, str):
-        raise TypeError("token value must be a string")
     if value and not any(character.isspace() or character in "'\"\\" for character in value):
         return value
     return shlex.quote(value)
@@ -186,14 +184,3 @@ def parse(raw: str, *, strict: bool = False) -> ParsedArgs:
         idx += 1
 
     return ParsedArgs(raw=raw, tokens=args, options=options)
-
-
-__all__ = [
-    "FLAG_VALUE",
-    "ParsedArgs",
-    "chinese_number",
-    "parse",
-    "parse_int",
-    "quote_token",
-    "tokenize",
-]

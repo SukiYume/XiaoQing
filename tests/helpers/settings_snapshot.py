@@ -73,8 +73,8 @@ def plugin_test_context(
         "secret_deleter"     : Mock(),
     }
     return PluginContext(
-        config       = config,
-        secrets      = secrets,
+        config=plugin_view(name, config),
+        secrets=plugin_view(name, secrets, secrets=True),
         plugin_name  = name,
         data_dir     = data_dir or root / "data" / name,
         runtime_root = root,

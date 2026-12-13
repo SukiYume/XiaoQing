@@ -1,9 +1,8 @@
-"""定时任务执行、替换和关闭重试。"""
+"""定时任务登记、执行和关闭。"""
 
 from datetime import datetime, timedelta
 
 import pytest
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from core.runtime.scheduler import ScheduledJobSpec, SchedulerManager
 from tests.helpers.asyncio_tools import wait_until
@@ -29,8 +28,8 @@ def _fire_now(manager: SchedulerManager, job_id: str) -> None:
     scheduler.wakeup()
 
 
-class TestSchedulerManagerInit:
-    """SchedulerManager 初始化测试"""
+class TestSchedulerManagerLifecycle:
+    """SchedulerManager 启停测试"""
 
     @pytest.mark.parametrize(
         ("kwargs", "expected"),
@@ -39,104 +38,18 @@ class TestSchedulerManagerInit:
             pytest.param({"timezone": "UTC"}, "UTC", id="custom"),
         ],
     )
-    async def test_initialization_timezone(self, kwargs, expected):
-        """默认时区为 Asia/Shanghai，也可以自定义"""
-        manager = SchedulerManager(**kwargs)
-        assert manager.scheduler.running
-        assert str(manager.scheduler.timezone) == expected
-        await manager.shutdown_async()
-
-    async def test_ensure_started_is_idempotent(self, monkeypatch):
-        """重复 ensure_started 只启动一个调度器"""
-        starts         = []
-        original_start = AsyncIOScheduler.start
-
-        def counting_start(scheduler, *args, **kwargs):
-            starts.append(scheduler)
-            return original_start(scheduler, *args, **kwargs)
-
-        manager = SchedulerManager()
-        manager.shutdown()
-        monkeypatch.setattr(AsyncIOScheduler, "start", counting_start)
-
-        for _ in range(10):
-            manager.ensure_started()
-
-        assert starts == [manager.scheduler]
-        assert manager.scheduler.running is True
-        manager.shutdown()
-
-    async def test_shutdown_resets_scheduler_and_allows_lazy_restart(self):
-        manager = SchedulerManager()
-        first   = manager.scheduler
-
-        manager.shutdown()
-
-        assert manager.scheduler is None
-
-        manager.ensure_started()
-        assert manager.scheduler is not None
-        assert manager.scheduler is not first
-        assert manager.scheduler.running is True
-        manager.shutdown()
-
-    async def test_shutdown_failure_retains_scheduler_for_retry(self, monkeypatch):
-        manager   = SchedulerManager()
-        scheduler = manager.scheduler
-        assert scheduler is not None
-        # 私有排空不可用时走 APScheduler 公开 shutdown。
-        original_shutdown = AsyncIOScheduler.shutdown
-        calls             = 0
-
-        def fail_once(instance, *args, **kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                raise RuntimeError("stop failed")
-            return original_shutdown(instance, *args, **kwargs)
-
-        monkeypatch.setattr(AsyncIOScheduler, "shutdown", fail_once)
-
-        with pytest.raises(RuntimeError, match="stop failed"):
-            manager.shutdown()
-
-        assert manager.scheduler is scheduler
-        assert scheduler.running is True
+    async def test_timezone_and_shutdown(self, kwargs, expected):
+        """默认时区为 Asia/Shanghai，也可以自定义；重复 ensure_started 返回同一个调度器"""
+        manager   = SchedulerManager(**kwargs)
+        scheduler = manager.ensure_started()
+        assert manager.ensure_started() is scheduler
+        assert scheduler.running
+        assert str(scheduler.timezone) == expected
 
         await manager.shutdown_async()
+
         assert manager.scheduler is None
-        assert scheduler.running is False
-        assert calls == 2
-
-    async def test_constructor_does_not_swallow_scheduler_start_failure(self, monkeypatch):
-        def failing_start(instance, *args, **kwargs):
-            raise RuntimeError("executor start failed")
-
-        monkeypatch.setattr(AsyncIOScheduler, "start", failing_start)
-
-        with pytest.raises(RuntimeError, match="executor start failed"):
-            SchedulerManager()
-
-    async def test_partially_started_scheduler_is_retained_for_cleanup(self, monkeypatch):
-        manager = SchedulerManager()
-        manager.shutdown()
-        original_start = AsyncIOScheduler.start
-
-        def fail_after_start(instance, *args, **kwargs):
-            original_start(instance, *args, **kwargs)
-            raise RuntimeError("partial start")
-
-        monkeypatch.setattr(AsyncIOScheduler, "start", fail_after_start)
-
-        with pytest.raises(RuntimeError, match="partial start"):
-            manager.ensure_started()
-
-        candidate = manager.scheduler
-        assert candidate is not None
-        assert candidate.running is True
-        await manager.shutdown_async()
-        assert candidate.running is False
-        assert manager.scheduler is None
+        assert not scheduler.running
 
 
 class TestRemoveJob:
@@ -144,7 +57,7 @@ class TestRemoveJob:
 
     async def test_remove_existing_job(self, scheduler: SchedulerManager):
 
-        def dummy():
+        async def dummy():
             pass
 
         scheduler.register_jobs([ScheduledJobSpec("to_remove", dummy, {"second": "*/1"})])
@@ -161,10 +74,10 @@ class TestJobExecution:
     async def test_multiple_jobs_execute(self, scheduler: SchedulerManager):
         results = {"a": 0, "b": 0}
 
-        def job_a():
+        async def job_a():
             results["a"] += 1
 
-        def job_b():
+        async def job_b():
             results["b"] += 1
 
         scheduler.register_jobs([ScheduledJobSpec("job_a", job_a, {"second": "*/1"})])

@@ -31,7 +31,6 @@ from core.shared.log import LogEvent
 
 # 类型别名
 Segments = list[dict[str, Any]]
-Event    = dict[str, Any]
 T        = TypeVar("T")
 
 logger = logging.getLogger(__name__)
@@ -196,7 +195,7 @@ async def gather_bounded(awaitables: Iterable[Awaitable[T]], *, limit: int) -> l
     这个 helper 只收敛插件反复实现的信号量包装，不负责吞掉或重排业务错误。
     """
 
-    if type(limit) is not int or limit < 1:
+    if limit < 1:
         raise ValueError("limit must be a positive integer")
 
     pending               = list(awaitables)
@@ -337,7 +336,7 @@ def split_message_segments(
     文本块中。所有文本拼回后与输入严格一致，包括边界处的换行符。
 
     """
-    if type(max_length) is not int or max_length <= 0:
+    if max_length <= 0:
         raise ValueError("max_length must be a positive integer")
     if not segs:
         return [segs]
@@ -410,6 +409,5 @@ __all__ = [
     "write_json",
     # 类型
     "Segments",
-    "Event",
     "PluginContextProtocol",
 ]

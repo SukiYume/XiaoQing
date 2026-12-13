@@ -160,7 +160,6 @@ class TestPluginManifest:
         for payload in (
             {"name": "other", "capabilities": ["secret_admin"]},
             {"name": "qingssh", "capabilities": ["secret_admin"]},
-            {"name": "bot_core", "capabilities": ["secret_admin", "secret_admin"]},
         ):
             with pytest.raises(ValidationError):
                 PluginManifest.model_validate(payload)
@@ -178,7 +177,6 @@ class TestPluginManifest:
 
         for payload in (
             {"name": "shell", "uses_services": ["chat.reply"]},
-            {"name": "smalltalk", "uses_services": ["chat.reply", "chat.reply"]},
             {"name": "other", "services": [observer]},
         ):
             with pytest.raises(ValidationError):

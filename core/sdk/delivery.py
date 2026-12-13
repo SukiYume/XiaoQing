@@ -4,9 +4,6 @@ import asyncio
 import inspect
 import json
 import logging
-import math
-import re
-import threading
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
@@ -15,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field, StrictStr, field_serializer, field_validator, model_validator
+from pydantic import BaseModel, Field, field_serializer, field_validator
 
 from core.sdk.address import (
     PeerId,
@@ -25,7 +22,7 @@ from core.sdk.address import (
 )
 from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol
 from core.sdk.message import validate_message_segments
-from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.shared.atomic_store import keyed_path_lock, write_json
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
 
@@ -51,11 +48,7 @@ DeliveryCallback = Callable[[], Awaitable[None] | None]
 
 
 class ActionCancelledAfterCommit(asyncio.CancelledError):
-    """传输接手动作后发生取消，携带当时已知的投递结果。"""
-
-    def __init__(self, *args: object, delivered: bool | None = None) -> None:
-        super().__init__(*args)
-        self.delivered = delivered
+    """取消时动作已经交给传输，对方收没收到不得而知。"""
 
 
 def resolve_schedule_targets(
@@ -85,12 +78,7 @@ def resolve_schedule_targets(
         ]
     if not isinstance(raw_groups, (list, tuple)):
         raise TypeError(f"{field_name} must be a list")
-    groups: list[str] = []
-    for value in raw_groups:
-        channel, group = parse_owner_id(value)
-        address = format_owner_id(channel, group)
-        groups.append(address)
-    return tuple(groups), field_name
+    return tuple(format_owner_id(*parse_owner_id(value)) for value in raw_groups), field_name
 
 
 def message_length(message: Any) -> int:
@@ -112,86 +100,71 @@ def message_length(message: Any) -> int:
 
 
 class DeliveryReceipt:
-    """所有物理动作均已结算后才确认这条逻辑回复。"""
+    """所有物理动作均已结算后才确认这条逻辑回复。回执只在事件循环线程里读写。"""
 
     def __init__(
         self,
         *,
-        expected_actions: int,
         commit: DeliveryCallback,
         rollback: DeliveryCallback,
         unknown: DeliveryCallback,
     ) -> None:
-        self._remaining                            = max(1, int(expected_actions))
-        self._callbacks                            = {True: commit, False: rollback, None: unknown}
-        self._lock                                 = threading.Lock()
-        self._callback_error: BaseException | None = None
-        self._handoff_pending                      = False
-        self._message_ids: list[Any]               = []
+        # 还没有结果的物理动作数；Core 把一条消息拆开时再往上加。
+        self._remaining              = 1
+        self._callbacks              = {True: commit, False: rollback, None: unknown}
+        self._handoff_pending        = False
+        self._message_ids: list[Any] = []
 
     def defer_to_transport(self) -> None:
         """将收据结算交给 Core 或暂存队列拥有的实际传输边界。"""
-        with self._lock:
-            self._handoff_pending = True
+        self._handoff_pending = True
 
     @property
     def resolved(self) -> bool:
         """是否已由未知、明确失败或全部成功物理 action 终结。"""
 
-        with self._lock:
-            return self._remaining == 0
-
-    @property
-    def callback_error(self) -> BaseException | None:
-        """返回任一结算回调异常；投递结果本身不会因此被改写。"""
-
-        with self._lock:
-            return self._callback_error
+        return self._remaining == 0
 
     @property
     def message_ids(self) -> tuple[Any, ...]:
         """已确认发出的各条物理消息的 ID，按发送顺序；提交回调里读取。"""
 
-        with self._lock:
-            return tuple(self._message_ids)
+        return tuple(self._message_ids)
 
     def add_message_id(self, message_id: Any) -> None:
         """按发送顺序保留成功的物理消息 ID。"""
-        if message_id in (None, ""):
-            return
-        with self._lock:
-            if self._remaining:
-                self._message_ids.append(message_id)
+        if self._remaining:
+            self._message_ids.append(message_id)
 
     def add_expected_actions(self, count: int) -> None:
         """在开始投递前登记拆分产生的额外 action，避免过早提交状态。"""
 
-        with self._lock:
-            if self._remaining == 0:
-                return
-            self._remaining += max(0, int(count))
+        if self._remaining:
+            self._remaining += count
 
     async def record(self, delivered: bool | None, *, fallback: bool = False) -> None:
-        """首次失败或未知即结算，成功需等齐全部物理动作；回调始终在锁外执行。"""
-        with self._lock:
-            if self._remaining == 0 or (fallback and self._handoff_pending):
+        """首次失败或未知即结算，成功需等齐全部物理动作。"""
+        if self._remaining == 0 or (fallback and self._handoff_pending):
+            return
+        if delivered is True:
+            self._remaining -= 1
+            if self._remaining:
                 return
-            if delivered is not None and type(delivered) is not bool:
-                raise TypeError("delivery outcome must be True, False, or None")
-            if delivered is True:
-                self._remaining -= 1
-                if self._remaining:
-                    return
-            self._remaining = 0
-            callback        = self._callbacks[delivered]
+        self._remaining = 0
         try:
-            result = callback()
+            result = self._callbacks[delivered]()
             if inspect.isawaitable(result):
                 await result
-        except BaseException as exc:
-            with self._lock:
-                self._callback_error = exc
+        except Exception:
             logger.exception(LogEvent("delivery.receipt_callback.failed"))
+
+
+async def settle_receipts(actions: Iterable[CanonicalAction], delivered: bool | None) -> None:
+    """把这些动作的回执记成同一个结果；调用方此时被取消，正在进行的结算仍会做完。"""
+
+    for action in actions:
+        if action.receipt:
+            await asyncio.shield(action.receipt.record(delivered))
 
 
 def merge_delivery_outcomes(outcomes: Iterable[bool | None]) -> bool | None:
@@ -267,16 +240,10 @@ class ScheduledDelivery:
     reply_owner    : str          = ""
 
     def __post_init__(self) -> None:
-        if not isinstance(self.target, DeliveryTarget):
-            raise TypeError("scheduled delivery target must be a DeliveryTarget")
         if self.reply_owner:
             if self.target.kind != "private":
                 raise ValueError("only private replies can specify a request owner")
             parse_owner_id(self.reply_owner)
-        if self.timeout_seconds is not None and (
-            not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0
-        ):
-            raise ValueError("scheduled delivery timeout must be positive and finite")
         normalized = validate_message_segments(list(self.message))
         if not normalized:
             raise ValueError("scheduled delivery message must not be empty")
@@ -354,14 +321,7 @@ async def send_with_receipt(
     return outcome
 
 
-_SCHEMA_VERSION     = 1
-_MAX_TARGETS        = 1000
-_MAX_SEGMENTS       = 1000
-_MAX_EVENT_ID_CHARS = 256
-
-
-class DurableFanoutStateError(ValueError):
-    pass
+_SCHEMA_VERSION = 1
 
 
 def default_group_targets(context: PluginContextProtocol) -> tuple[DeliveryTarget, ...]:
@@ -375,19 +335,17 @@ def default_group_targets(context: PluginContextProtocol) -> tuple[DeliveryTarge
 
 
 class PendingFanout(BaseModel):
-    event_id : StrictStr = Field(min_length=1, max_length=_MAX_EVENT_ID_CHARS)
-    payload  : list[dict[str, Any]] = Field(max_length=_MAX_SEGMENTS)
-    targets  : tuple[DeliveryTarget, ...] = Field(max_length=_MAX_TARGETS)
+    event_id : str
+    payload  : list[dict[str, Any]]
+    targets  : tuple[DeliveryTarget, ...]
     commit   : dict[str, Any]
-    delivered: set[StrictStr] = Field(default_factory=set)
-    claim    : StrictStr = ""
+    delivered: set[str] = Field(default_factory=set)
+    claim    : str = ""
 
     @field_validator("targets", mode="before")
     @classmethod
     def _read_targets(cls, items: Any) -> Any:
         if isinstance(items, list):
-            if len(items) > _MAX_TARGETS or any(not isinstance(t, dict) for t in items):
-                raise DurableFanoutStateError("fanout targets are invalid")
             return [
                 DeliveryTarget(t.get("kind"), t.get("id"), channel_name(t.get("channel_id") or ""))
                 for t in items
@@ -398,33 +356,18 @@ class PendingFanout(BaseModel):
     def _write_targets(self, targets: tuple[DeliveryTarget, ...]) -> list[dict[str, Any]]:
         return [{"kind": t.kind, "id": t.target_id, "channel_id": t.channel_id} for t in targets]
 
-    @model_validator(mode="after")
-    def _check_progress(self) -> PendingFanout:
-        keys = {self.target_key(t) for t in self.targets}
-        if len(keys) != len(self.targets) or not self.delivered <= keys:
-            raise DurableFanoutStateError("invalid fanout targets or progress")
-        if self.claim and self.claimed_target(self.claim) is None:
-            raise DurableFanoutStateError("invalid fanout claim")
-        return self
+    def claimed_target(self, claim: str) -> str | None:
+        """占用票据 ``<目标范围>.<随机串>`` 所属的目标；目标已被遗忘时为 ``None``。"""
 
-    def claimed_target(self, claim: object) -> str | None:
-        if isinstance(claim, str) and re.fullmatch(r"[gu][A-Za-z0-9_-]+\.[0-9a-f]{32}", claim):
-            return next(
-                (self.target_key(t) for t in self.targets if t.scope == claim.partition(".")[0]),
-                None,
-            )
-        return None
-
-    @staticmethod
-    def target_key(target: DeliveryTarget) -> str:
-        return target.scope
+        scope = claim.partition(".")[0]
+        return next((t.scope for t in self.targets if t.scope == scope), None)
 
     @property
     def complete(self) -> bool:
         return len(self.delivered) == len(self.targets)
 
     def pending_targets(self) -> tuple[DeliveryTarget, ...]:
-        return tuple(t for t in self.targets if self.target_key(t) not in self.delivered)
+        return tuple(t for t in self.targets if t.scope not in self.delivered)
 
     def deliveries(self) -> list[ScheduledDelivery]:
         if self.claim:
@@ -437,24 +380,22 @@ class PendingFanout(BaseModel):
                 settle  = "settle_delivery",
                 payload = {
                     "event" : self.event_id,
-                    "target": self.target_key(t),
+                    "target": t.scope,
                     "claim" : f"{t.scope}.{uuid.uuid4().hex}",
                 },
             )
             for t in self.pending_targets()
         ]
 
-    def save(self, path: Path, *, backup: bool = False) -> None:
-        store     = AtomicJsonStore(path)
-        write_row = store.write_with_backup if backup else store.write
+    def save(self, path: Path) -> None:
         record = self.model_dump(exclude={"delivered"})
         record["delivered"] = sorted(self.delivered)
-        write_row({"version": _SCHEMA_VERSION, "pending": record})
+        write_json(path, {"version": _SCHEMA_VERSION, "pending": record})
 
     def finish(self, path: Path, commit: Callable[[dict[str, Any]], None]) -> None:
         if self.complete:
             commit(self.commit)
-            AtomicJsonStore(path).write_with_backup({"version": _SCHEMA_VERSION, "pending": None})
+            write_json(path, {"version": _SCHEMA_VERSION, "pending": None})
 
 
 def load_pending(path: Path) -> PendingFanout | None:
@@ -464,7 +405,7 @@ def load_pending(path: Path) -> PendingFanout | None:
         return None
     root = json.loads(payload.decode("utf-8"))
     if not isinstance(root, dict) or root.get("version") != _SCHEMA_VERSION:
-        raise DurableFanoutStateError("fanout root schema is invalid")
+        raise ValueError("fanout root schema is invalid")
     pending = root.get("pending")
     return None if pending is None else PendingFanout.model_validate(pending)
 
@@ -532,20 +473,16 @@ def settle_pending(
 
 
 def forget_target(path: Path, scope: str, commit: Callable[[dict[str, Any]], None]) -> None:
-    """Core 删除此会话的回执后，同步清除公告主备文件里的目标及其发送占用。"""
+    """Core 删除此会话的回执后，同步清除公告文件里的目标及其发送占用。"""
     with keyed_path_lock(path):
-        store = AtomicJsonStore(path)
-        if not path.exists() and not store.backup_path.exists():
-            return
         pending = load_pending(path)
         if pending is None:
-            store.write_with_backup({"version": _SCHEMA_VERSION, "pending": None})
             return
         pending.targets = tuple(t for t in pending.targets if t.scope != scope)
-        pending.delivered.intersection_update(pending.target_key(t) for t in pending.targets)
+        pending.delivered.intersection_update(t.scope for t in pending.targets)
         if pending.claim.partition(".")[0] == scope:
             pending.claim = ""
-        pending.save(path, backup=True)
+        pending.save(path)
         pending.finish(path, commit)
 
 

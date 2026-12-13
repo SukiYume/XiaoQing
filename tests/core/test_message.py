@@ -8,7 +8,6 @@ from core.sdk.message import (
     configured_command_prefixes,
     extract_text,
     has_at_mention,
-    is_clean_text_url_only,
     iter_message_segments,
     parse_text_command_context,
     scan_message,
@@ -74,6 +73,15 @@ class TestParseTextCommandContext:
             ("小青 https://example.com", "https://example.com", True, False, False, True),
             ("https://example.com", "https://example.com", False, False, False, True),
             ("看看 https://example.com", "看看 https://example.com", False, False, False, False),
+            (
+                "https://a.com https://b.com",
+                "https://a.com https://b.com",
+                False,
+                False,
+                False,
+                False,
+            ),
+            ("ftp://example.com", "ftp://example.com", False, False, False, False),
         ],
     )
     def test_text_routing_signals(self, text, clean, named, command, name_only, url_only):
@@ -109,21 +117,3 @@ class TestParseTextCommandContext:
 def test_configured_command_prefixes_default_to_slash():
     assert configured_command_prefixes({}) == ("/",)
     assert configured_command_prefixes({"command_prefixes": ("#", "!")}) == ("#", "!")
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        pytest.param("https://example.com", True, id="bare_https_url"),
-        pytest.param("http://example.com/path?q=1", True, id="http_url_with_query"),
-        pytest.param("  https://example.com  ", True, id="surrounding_whitespace"),
-        pytest.param("看看 https://example.com", False, id="text_before_url"),
-        pytest.param("https://example.com 看看", False, id="text_after_url"),
-        pytest.param("https://a.com https://b.com", False, id="multiple_urls"),
-        pytest.param("", False, id="empty"),
-        pytest.param("ftp://example.com", False, id="non_http_scheme"),
-        pytest.param("你好", False, id="plain_text"),
-    ],
-)
-def test_is_clean_text_url_only(text: str, expected: bool):
-    assert is_clean_text_url_only(text) is expected

@@ -151,7 +151,7 @@ async def _followups(
     harness = MemoryHarness(tmp_path / f"memory{next(SCENE_IDS)}")
     state = scene(context, tmp_path, model, life=life, memory=harness.service(""))
     for person in people:
-        await watch_requests.remember(context, "w1", person)
+        await watch_requests.remember(context, "w1", person, None)
     deliveries = await chat_main.scheduled_life_followups(context)
     return Run(deliveries, model, state, life, context)
 
@@ -261,9 +261,8 @@ async def test_a_shared_video_stays_with_her_own_life_instead_of_the_agent(mock_
 
 
 async def test_queued_watch_registration_cannot_repopulate_a_reset_chat(mock_context):
-    event = {**GROUP_ASKER, "_xc_session_generation": ""}
     async with watch_requests._LOCK:
-        pending = asyncio.create_task(watch_requests.remember(mock_context, "old", event))
+        pending = asyncio.create_task(watch_requests.remember(mock_context, "old", GROUP_ASKER, ""))
         await asyncio.sleep(0)
         reset_generation(mock_context.data_dir, group_scope(42))
     await pending
@@ -291,7 +290,9 @@ async def test_watch_replies_require_the_original_requester(mock_context, tmp_pa
     identity.registry.command("tg:42", "link", code, {}, None)
     detach = partial(identity.registry.command, "tg:42", "unlink", "", {}, None)
     with owner_context(identity.resolve):
-        await watch_requests.remember(mock_context, "w1", {"channel_id": "tg", "user_id": "42"})
+        await watch_requests.remember(
+            mock_context, "w1", {"channel_id": "tg", "user_id": "42"}, None
+        )
         if unlink == "before_draft":
             detach()
         items = await chat_main.scheduled_life_followups(mock_context)

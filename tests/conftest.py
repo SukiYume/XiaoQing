@@ -37,8 +37,6 @@ from tests.helpers.plugin_manager_test_support import (
     _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
 
-pytest_plugins = ("tests.helpers.server_test_support",)
-
 # 子进程和当前测试使用同一项目根路径。
 ROOT = REPOSITORY_ROOT
 sys.path.insert(0, str(ROOT))

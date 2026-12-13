@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 T                            = TypeVar("T")
-MISSING_ETAG                 = "missing"
 _ATOMIC_REPLACE_RETRY_DELAYS = (0.01, 0.02, 0.04, 0.08)
 
 
@@ -114,129 +113,6 @@ def write_json(path: Path, value: Any) -> None:
         atomic_write_text(path, payload)
 
 
-def quarantine_corrupt_file(path: Path, *, suffix: str | None = None) -> Path | None:
-    """把读不懂的文件改名留底，返回留底后的路径；文件此时已不存在则返回 ``None``。
-
-    留底名是原文件名加 ``suffix``，默认 ``.corrupt-<纳秒时间戳>``，每次都不重名；传入固定后缀时
-    同名的旧留底文件会被覆盖。改名本身失败（权限等）的错误原样抛出，由调用方决定怎么处理。
-    """
-
-    target = path.with_name(
-        path.name + (f".corrupt-{time.time_ns()}" if suffix is None else suffix)
-    )
-    try:
-        os.replace(path, target)
-    except FileNotFoundError:
-        return None
-    return target
-
-
-class AtomicJsonStore:
-    """带有效备份恢复的原子 JSON 读写器。
-
-    备份文件 ``<name>.bak`` 的含义取决于写入方用哪个方法：``write`` 留下的是上一代内容，
-    ``write_with_backup`` 留下的是和主文件同一代的内容。主文件损坏时 ``read`` 一律退回备份，
-    退回到哪一代由写入方选的方法决定。
-    """
-
-    def __init__(self, path: Path) -> None:
-        self.path        = Path(path)
-        self.backup_path = self.path.with_name(f"{self.path.name}.bak")
-
-    @staticmethod
-    def _decode(payload: bytes) -> Any:
-        return json.loads(payload.decode("utf-8"))
-
-    @staticmethod
-    def _encode(value: Any) -> bytes:
-        return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
-
-    def _read_payload_unlocked(self) -> bytes | None:
-        try:
-            return self.path.read_bytes()
-        except FileNotFoundError:
-            return None
-
-    def read(self, default: T, *, raise_on_error: bool = False) -> T | Any:
-        """读取 JSON；主文件损坏时用备份恢复（备份是哪一代见类说明），严格模式下直接抛错。"""
-
-        with keyed_path_lock(self.path):
-            payload = self._read_payload_unlocked()
-            if payload is None:
-                return default
-            try:
-                return self._decode(payload)
-            except (UnicodeDecodeError, json.JSONDecodeError) as primary_error:
-                if raise_on_error:
-                    # Security-sensitive callers use strict reads so a stale backup
-                    # cannot silently roll back a newer authorization decision.
-                    raise primary_error from None
-                try:
-                    backup_payload = self.backup_path.read_bytes()
-                    recovered      = self._decode(backup_payload)
-                except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
-                    return default
-                atomic_write_bytes(self.path, backup_payload)
-                return recovered
-
-    def read_shared(self, default: T) -> T:
-        """写回共享集合前先读取主文件或其备份，保留其他所有者的数据。"""
-
-        with keyed_path_lock(self.path):
-            failure: ValueError | None = None
-            for path in (self.path, self.backup_path):
-                try:
-                    payload = path.read_bytes()
-                    value   = self._decode(payload)
-                    if not isinstance(value, type(default)):
-                        raise ValueError(f"invalid collection in {path.name}")
-                except FileNotFoundError:
-                    continue
-                except ValueError as exc:
-                    failure = exc
-                    continue
-                if path == self.backup_path:
-                    atomic_write_bytes(self.path, payload)
-                return value
-            if failure is not None:
-                raise failure
-            return default
-
-    def write(self, value: Any) -> None:
-        """写入新值前，把仍可解析的旧内容保存为备份，备份因此是上一代。"""
-
-        payload = self._encode(value)
-        with keyed_path_lock(self.path):
-            current = self._read_payload_unlocked()
-            if current is not None:
-                try:
-                    self._decode(current)
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    pass
-                else:
-                    atomic_write_bytes(self.backup_path, current)
-            atomic_write_bytes(self.path, payload)
-
-    def write_with_backup(self, value: Any) -> None:
-        """原子写入新值，并让备份成为它的同代副本；备份写入失败时回滚主文件。"""
-
-        payload = self._encode(value)
-        with keyed_path_lock(self.path):
-            previous_primary = self._read_payload_unlocked()
-            atomic_write_bytes(self.path, payload)
-            try:
-                atomic_write_bytes(self.backup_path, payload)
-            except BaseException:
-                try:
-                    if previous_primary is None:
-                        self.path.unlink(missing_ok=True)
-                    else:
-                        atomic_write_bytes(self.path, previous_primary)
-                except OSError:
-                    pass
-                raise
-
-
 def protect_directory(directory: Path) -> None:
     """收紧目录权限：POSIX 0700；Windows 去掉继承、只给当前用户完全控制。"""
 
@@ -276,10 +152,6 @@ class FileCacheLimits:
     max_bytes  : int
     ttl_seconds: float
 
-    def __post_init__(self) -> None:
-        if self.max_entries <= 0 or self.max_bytes <= 0 or self.ttl_seconds <= 0:
-            raise ValueError("file cache limits must be positive")
-
 
 class BoundedFileCache:
     """每次操作持有进程内路径锁并扫描专属目录，确保跨实例的 TTL、LRU 和字节预算以磁盘为准。条目很多时可主动调用 prune。"""
@@ -291,7 +163,7 @@ class BoundedFileCache:
 
     @staticmethod
     def _validate_name(name: str) -> str:
-        if not isinstance(name, str) or _SAFE_NAME.fullmatch(name) is None:
+        if _SAFE_NAME.fullmatch(name) is None:
             raise ValueError("unsafe cache filename")
         return name
 
@@ -357,13 +229,13 @@ class BoundedFileCache:
         self.directory.mkdir(parents=True, exist_ok=True)
         return self.directory / validated
 
-    def _store_unlocked(self, path: Path, payload: bytes, now: float) -> Path | None:
-        """写入并刷新访问时间，随后按容量淘汰；被淘汰时返回 None。"""
+    def _store_unlocked(self, path: Path, payload: bytes, now: float) -> Path:
+        """写入并刷新访问时间，随后按容量淘汰其他条目。"""
 
         atomic_write_bytes(path, payload)
         os.utime(path, (now, now))
         self._prune_unlocked(now=now, protect=path)
-        return path if path.is_file() else None
+        return path
 
     def put(self, name: str, payload: bytes) -> Path | None:
         path = self._prepare(name, payload)
@@ -385,8 +257,7 @@ class BoundedFileCache:
                 os.utime(path, (now, now))
                 self._prune_unlocked(now=now, protect=path)
                 return path, False
-            stored = self._store_unlocked(path, payload, now)
-        return stored, stored is not None
+            return self._store_unlocked(path, payload, now), True
 
     def prune(self) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)

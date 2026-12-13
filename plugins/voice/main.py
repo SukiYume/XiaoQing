@@ -51,8 +51,8 @@ _VOICE_OPTION_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 _HELP_ALIASES         = frozenset({"help", "帮助"})
 _HELP_TEXT            = "🔊 文字转语音\n用法：/语音 <文本>\n别名：/念、/tts\n示例：/语音 你好，我是小青"
 
-_VOICE_SEMAPHORE = asyncio.Semaphore(2)
-_TTS_LOCKS = AsyncKeyedLockPool(max_keys=4_096)
+_VOICE_SEMAPHORE  = asyncio.Semaphore(2)
+_TTS_LOCKS        = AsyncKeyedLockPool()
 _TTS_CACHE_LIMITS = FileCacheLimits(
     max_entries=2_048, max_bytes=MAX_CACHE_BYTES, ttl_seconds=7 * 24 * 60 * 60
 )

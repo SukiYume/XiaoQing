@@ -408,9 +408,8 @@ async def test_core_delivers_owner_reminder_and_settles_lease(
             await app._deliver_schedule_result([delivery], name, principal, "reminder")
             assert await pendo_main.scheduled(context) == []
         (action,) = actions
-        assert action["action"] == "send_private_msg"
-        assert action["params"]["user_id"] == 1001
-        assert "owner reminder" in action["params"]["message"][0]["data"]["text"]
+        assert action.target == DeliveryTarget("private", 1001)
+        assert "owner reminder" in action.segments[0].data["text"]
         (row,) = db.get_reminder_logs(event)
         assert row["state"] == state
         assert bool(row["sent_at"]) is (outcome is True)

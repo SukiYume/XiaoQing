@@ -16,12 +16,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from core.sdk.address import parse_scope
-from core.sdk.ai import AICompletionResult, AIModelInfo
+from core.sdk.ai import AICompletionResult, AIError, AIModelInfo
 from core.sdk.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincipal
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig, _merge_config_mappings
-from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig, LLMError
+from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
 from plugins.xiaoqing_chat.media.event_media import render_event_media
 from plugins.xiaoqing_chat.media_registry import current_media_store
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
@@ -168,9 +168,7 @@ class ScriptedChatModel:
         self.calls.append(call)
         text     = await self._answer(call)
         response = {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
-        return AICompletionResult(
-            response, "scripted-chat", "scripted", "scripted-model", "stop", 1
-        )
+        return AICompletionResult(response, "scripted-chat", "stop")
 
     async def _answer(self, call: ModelCall) -> str:
         script = self._script.get(call.kind)
@@ -443,9 +441,7 @@ async def commit(run: Run) -> None:
 
 
 # 视觉模型调用的边界：识图请求都经这个网关函数发出，测试在这里替换它。
-VISION_GATEWAY = (
-    "plugins.xiaoqing_chat.media.event_media_analysis.chat_completions_raw_with_profile"
-)
+VISION_GATEWAY = "plugins.xiaoqing_chat.media.event_media_analysis.complete_raw"
 
 
 def serve_media(payload: bytes, content_type: str = "image/png"):
@@ -489,11 +485,10 @@ def animated_gif_bytes() -> bytes:
     return buffer.getvalue()
 
 
-def raw_media_response(
-    content: str, *, used_path: str = "/chat/completions", finish_reason: str = "stop"
-) -> tuple[dict[str, object], str]:
-    choice = {"message": {"content": content}, "finish_reason": finish_reason}
-    return {"choices": [choice]}, used_path
+def raw_media_response(content: str, *, finish_reason: str = "stop") -> AICompletionResult:
+    return AICompletionResult(
+        {"choices": [{"message": {"content": content}}]}, "vision-test", finish_reason
+    )
 
 
 def make_media_runtime(**media_overrides):
@@ -521,7 +516,7 @@ def _vision_ai_service() -> SimpleNamespace:
     models = tuple(AIModelInfo(name, "zhipu", name, ("text", "image")) for name in names)
     return SimpleNamespace(
         list_models=lambda route, **kwargs: models,
-        complete=AsyncMock(side_effect=LLMError("test route call not stubbed")),
+        complete=AsyncMock(side_effect=AIError("test route call not stubbed")),
     )
 
 

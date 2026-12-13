@@ -152,14 +152,9 @@ async def _start_and_wait(
 
 
 def _handled(message: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
-    """交回聊天侧的接手结果：回复段，以及其中的纯文字（聊天侧记进历史）。"""
+    """交回聊天侧的接手结果。"""
 
-    reply_text = "".join(
-        str(segment.get("data", {}).get("text", ""))
-        for segment in message
-        if isinstance(segment, dict) and segment.get("type") == "text"
-    ).strip()
-    return {"handled": True, "segments": message, "reply_text": reply_text, **extra}
+    return {"handled": True, "segments": message, **extra}
 
 
 # ──────────────────── xiaoqing_chat 服务入口 ────────────────────

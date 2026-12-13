@@ -27,7 +27,7 @@ def fail_replace_onto(monkeypatch: pytest.MonkeyPatch, filename: str, message: s
 
 
 def fail_next_write(monkeypatch, name: str, *, containing: str = "") -> list[Path]:
-    """磁盘短暂出错：下一次往文件名以 ``name`` 开头的文件（主文件或 ``.bak``）写、写的内容里有
+    """磁盘短暂出错：下一次往文件名以 ``name`` 开头的文件写、写的内容里有
     ``containing`` 时报 ``OSError``，之后恢复正常。返回报过错的路径（还没碰上时为空）。"""
 
     real               = atomic_store.atomic_write_bytes

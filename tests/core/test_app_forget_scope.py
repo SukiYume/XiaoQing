@@ -182,11 +182,9 @@ async def test_a_loaded_plugin_that_failed_is_retried_on_the_timer(app):
             time.time() + FORGET_RETRY_SECONDS, abs=5
         )
 
-        # 到点的重试：这一次清掉了，待清表空了，备份里也不再记着
+        # 到点的重试：这一次清掉了，待清表空了
         await job.func()
         assert _pending(app) == {}
-        backup = app.plugin_manager.data_root / f"{FORGET_PENDING_FILE}.bak"
-        assert private_scope(ME) not in backup.read_text(encoding="utf-8")
         assert PROBE.log("flaky") == [private_scope(ME), private_scope(ME)]
         assert PROBE.log("steady") == [(private_scope(ME), "lifecycle")], "清成了的不再重复"
     finally:
@@ -217,15 +215,15 @@ async def test_an_unloaded_plugin_that_stored_data_owes_the_scope_until_it_loads
         assert _pending(app) == {"sleeping_demo": [private_scope(ME)]}
 
         # 只欠着没加载的插件时不排定时重试；到点的重试也只试加载着的
-        assert app.scheduler.scheduler is not None
-        assert app.scheduler.scheduler.get_job(FORGET_RETRY_JOB) is None
+        assert app.scheduler.ensure_started().get_job(FORGET_RETRY_JOB) is None
         await app.plugin_context.retry_forgets()
         assert _pending(app) == {"sleeping_demo": [private_scope(ME)]}
 
-        # 打开它：加载时马上重试，欠着的清掉
+        # 打开它重启：插件加载完后启动流程排的重试把欠着的清掉
         await manager.load_plugin(
             write_plugin(manager, "sleeping_demo", SLEEPING_SOURCE, forget="forget")
         )
+        app.plugin_context.queue_forget_retry()
         await wait_until(lambda: not _pending(app))
         assert PROBE.log("sleeping") == [private_scope(ME)]
         assert PROBE.log("steady") == [(private_scope(ME), "lifecycle")]
@@ -291,7 +289,7 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
         scope, push(ts=time.time(), source="arxiv_filter", local_id="m0", text="推荐")
     )
     await importlib.import_module(f"{package}.life.watch_requests").remember(
-        context, "w1", {"user_id": user_id, "sender": {"nickname": "阿梨"}}
+        context, "w1", {"user_id": user_id, "sender": {"nickname": "阿梨"}}, None
     )
     # 统一记忆接收这个会话的事件，保存自我记录和到期事项。
     client = importlib.import_module(f"{package}.memory.client")

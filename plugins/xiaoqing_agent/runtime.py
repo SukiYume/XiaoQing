@@ -89,10 +89,9 @@ _MAX_OFFER_CHARS     = 2000
 
 def _receipt(report: Callable[[bool | None], Awaitable[None]]) -> DeliveryReceipt:
     return DeliveryReceipt(
-        expected_actions = 1,
-        commit           = partial(report, True),
-        rollback         = partial(report, False),
-        unknown          = partial(report, None),
+        commit   = partial(report, True),
+        rollback = partial(report, False),
+        unknown  = partial(report, None),
     )
 
 

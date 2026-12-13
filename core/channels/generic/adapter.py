@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import uuid
 from collections.abc import Mapping
@@ -12,12 +11,13 @@ from typing import Any, Literal
 from aiohttp import ClientConnectorError, ClientError, ClientTimeout, WSMsgType, web
 from pydantic import Field, ValidationInfo, field_validator
 
-from core.channels.admission import InboundEventUnavailable
 from core.channels.base import (
     ChannelCapabilities,
     ChannelConfig,
     ChannelRuntime,
+    InboundEventUnavailable,
     plain_command,
+    required_secret,
     split_text_action,
     start_listener,
 )
@@ -58,19 +58,6 @@ class Adapter:
     platform         = "generic"
     capabilities     = ChannelCapabilities(4096)
 
-    @staticmethod
-    def validate_credentials(config: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
-        if (
-            not isinstance(secrets.get("inbound_token"), str)
-            or not secrets["inbound_token"].strip()
-        ):
-            raise ValueError("Generic channel requires inbound_token")
-        if config.get("action_url") and (
-            not isinstance(secrets.get("outbound_token"), str)
-            or not secrets["outbound_token"].strip()
-        ):
-            raise ValueError("generic action_url requires outbound_token")
-
     def __init__(
         self,
         channel_id: str,
@@ -79,23 +66,19 @@ class Adapter:
         runtime: ChannelRuntime,
     ) -> None:
         self.channel_id = channel_id
-        self.config     = config
-        self.token      = secrets.get("inbound_token", "")
-        self.validate_credentials(config, secrets)
-        self.session                                            = runtime.http_session
-        self.outbound_token                                     = secrets.get("outbound_token", "")
-        self.action_url                                         = config.get("action_url", "")
-        self.receive                                            = runtime.receive
-        self.capacity                                           = runtime.admission.capacity
-        self.runner: web.AppRunner | None                       = None
-        self.socket: web.WebSocketResponse | None               = None
+        self.config = config
+        self.session = runtime.http_session
+        self.receive = runtime.receive
+        self.token = required_secret(secrets, "inbound_token")
+        self.action_url = config.get("action_url", "")
+        self.outbound_token = required_secret(secrets, "outbound_token") if self.action_url else ""
+        self.ack_timeout = float(config.get("ack_timeout_seconds", 10))
+        self.runner: web.AppRunner | None = None
+        self.socket: web.WebSocketResponse | None = None
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
-        self.tasks: set[asyncio.Task[None]]                     = set()
-        self.stopping                                           = False
+        self.tasks: set[asyncio.Task[None]] = set()
 
-    def _authorized(self, request: web.Request) -> None:
-        if self.stopping:
-            raise web.HTTPServiceUnavailable()
+    def _authorize(self, request: web.Request) -> None:
         if not verify_bearer_token(request.headers.get("Authorization", ""), self.token):
             raise web.HTTPUnauthorized()
 
@@ -106,7 +89,7 @@ class Adapter:
         return event
 
     async def _http(self, request: web.Request) -> web.Response:
-        self._authorized(request)
+        self._authorize(request)
         try:
             event = self._event(parse_bounded_json(await request.read()))
         except (ValueError, BoundedHttpError):
@@ -118,11 +101,10 @@ class Adapter:
         return web.json_response({"accepted": True})
 
     async def _ws(self, request: web.Request) -> web.WebSocketResponse:
-        self._authorized(request)
+        self._authorize(request)
         if self.socket is not None:
             raise web.HTTPConflict()
-        socket = web.WebSocketResponse(max_msg_size=1 << 20)
-        self.socket = socket
+        self.socket = socket = web.WebSocketResponse(max_msg_size=1 << 20)
         try:
             await socket.prepare(request)
             async for msg in socket:
@@ -131,20 +113,17 @@ class Adapter:
                 try:
                     payload = parse_bounded_json(msg.data.encode())
                     if isinstance(payload, dict) and "echo" in payload:
-                        future = self.pending.get(payload["echo"])
+                        future = self.pending.get(str(payload["echo"]))
                         if future and not future.done() and type(payload.get("delivered")) is bool:
                             future.set_result(payload)
-                    else:
-                        event = self._event(payload)
-                        if len(self.tasks) >= self.capacity:
-                            await self._reject(socket, event, retryable=True)
-                            continue
-                        task = asyncio.create_task(self._receive_ws(socket, event))
-                        self.tasks.add(task)
-                        task.add_done_callback(self.tasks.discard)
-                except (TypeError, ValueError, BoundedHttpError):
+                        continue
+                    event = self._event(payload)
+                except (ValueError, BoundedHttpError):
                     await socket.close(code=1008)
                     break
+                task = asyncio.create_task(self._receive_ws(socket, event))
+                self.tasks.add(task)
+                task.add_done_callback(self.tasks.discard)
         finally:
             self.socket = None
             for future in self.pending.values():
@@ -153,28 +132,16 @@ class Adapter:
         return socket
 
     async def _receive_ws(self, socket: web.WebSocketResponse, event: CanonicalEvent) -> None:
+        """处理一条事件；没能处理时告诉对端能不能重发。"""
+
         try:
             await asyncio.shield(self.receive(event))
+            return
         except InboundEventUnavailable:
-            await self._reject(socket, event, retryable=True)
+            retryable = True
         except Exception:
-            logger.exception(LogEvent("bridge.processing_failed", route=self.channel_id))
-            await self._reject(socket, event, retryable=False)
-
-    async def _reject(
-        self, socket: web.WebSocketResponse, event: CanonicalEvent, *, retryable: bool
-    ) -> None:
-        event_code = hashlib.sha256(f"{self.channel_id}/{event.message_id}".encode()).hexdigest()[
-            :16
-        ]
-        logger.warning(
-            LogEvent(
-                "bridge.rejected",
-                route       = self.channel_id,
-                code        = event_code,
-                reason_code = "retryable" if retryable else "processing_failed",
-            )
-        )
+            retryable = False  # 原因已由通道管理器记进日志。
+        logger.warning(LogEvent("bridge.rejected", channel=self.channel_id, retryable=retryable))
         try:
             await socket.send_json(
                 {"accepted": False, "message_id": event.message_id, "retryable": retryable}
@@ -183,73 +150,73 @@ class Adapter:
             await socket.close()
 
     async def start(self) -> None:
-        self.stopping = False
         app = web.Application(client_max_size=1 << 20)
         app.add_routes([web.post("/event", self._http), web.get("/ws", self._ws)])
         self.runner = web.AppRunner(app, access_log=None)
-        await start_listener(self.runner, self.config["listen"], self.config)
+        await start_listener(self.runner, self.config["listen"])
 
     async def stop(self) -> None:
-        self.stopping = True
         if self.socket:
             await self.socket.close()
         if self.runner:
             await self.runner.cleanup()
-            self.runner = None
-        if self.tasks:
-            await asyncio.gather(*self.tasks, return_exceptions=True)
+        await asyncio.gather(*self.tasks, return_exceptions=True)
 
     def prepare_actions(self, action: CanonicalAction) -> list[CanonicalAction]:
         return split_text_action(action, self.capabilities.max_text_length)
 
     async def send_action(self, action: CanonicalAction) -> bool | None:
-        socket  = self.socket
-        timeout = float(self.config.get("ack_timeout_seconds", 10))
-        echo    = uuid.uuid4().hex
+        echo = uuid.uuid4().hex
         payload = {**action.model_dump(mode="json"), "echo": echo}
-        if socket is None or socket.closed:
-            if not self.action_url:
-                return False
-            try:
-                response = await aiohttp_request_bounded(
-                    self.session,
-                    "POST",
-                    self.action_url,
-                    limits  = BodyLimits(),
-                    headers = {"Authorization": f"Bearer {self.outbound_token}"},
-                    request_kwargs={"json": payload, "timeout": ClientTimeout(total=timeout)},
-                )
-                ack = parse_bounded_json(response)
-                if (
-                    not isinstance(ack, dict)
-                    or ack.get("echo") != echo
-                    or type(ack.get("delivered")) is not bool
-                ):
-                    return None
-                if ack["delivered"]:
-                    action.record_message_id(ack.get("message_id"))
-                return bool(ack["delivered"])
-            except ClientConnectorError:
-                return False
-            except (BoundedHttpError, ClientError, TimeoutError):
-                return None
-            except asyncio.CancelledError as exc:
-                raise ActionCancelledAfterCommit(delivered=None) from exc
-        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-        self.pending[echo]                     = future
         try:
-            async with asyncio.timeout(timeout):
-                await socket.send_json(payload)
-                result = await future
-            if result.get("delivered") is True:
-                action.record_message_id(result.get("message_id"))
-            return result.get("delivered")
-        except (TimeoutError, OSError):
+            if self.socket and not self.socket.closed:
+                ack = await self._send_ws(self.socket, echo, payload)
+            elif self.action_url:
+                ack = await self._send_http(payload)
+            else:
+                return False
+        except ClientConnectorError:
+            return False
+        except (BoundedHttpError, ClientError, OSError):
             return None
         except asyncio.CancelledError as exc:
-            raise ActionCancelledAfterCommit(delivered=None) from exc
+            raise ActionCancelledAfterCommit from exc
+        if (
+            not isinstance(ack, dict)
+            or ack.get("echo") != echo
+            or type(ack.get("delivered")) is not bool
+        ):
+            return None
+        if ack["delivered"]:
+            action.record_message_id(ack.get("message_id"))
+        return bool(ack["delivered"])
+
+    async def _send_http(self, payload: dict[str, Any]) -> Any:
+        response = await aiohttp_request_bounded(
+            self.session,
+            "POST",
+            self.action_url,
+            limits         = BodyLimits(),
+            headers        = {"Authorization": f"Bearer {self.outbound_token}"},
+            request_kwargs = {
+                "json"   : payload,
+                "timeout": ClientTimeout(total=self.ack_timeout),
+            },
+        )
+        return parse_bounded_json(response)
+
+    async def _send_ws(
+        self, socket: web.WebSocketResponse, echo: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """等到同一个 echo 的回执；连接断开时得到空回执。"""
+
+        self.pending[echo] = future = asyncio.get_running_loop().create_future()
+        try:
+            async with asyncio.timeout(self.ack_timeout):
+                await socket.send_json(payload)
+                return dict(await future)
         finally:
-            self.pending.pop(echo, None)
+            del self.pending[echo]
 
     async def request_admin(self, name: str, params: dict[str, Any]) -> dict[str, Any] | None:
         return None

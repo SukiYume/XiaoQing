@@ -198,16 +198,12 @@ class Dispatcher:
         if event.event_type != "message":
             return []
         with channel_context(event.channel_id):
-            return await self._dispatch(event.plugin_event())
-
-    async def _dispatch(self, event: dict[str, Any]) -> list[dict[str, Any]]:
-        self._prune_expired_mutes()
-        async with self.semaphore:
-            ctx = self._parse(event)
-            if ctx is None:
-                return []
-            with log_scope(ctx.request_id):
-                return await self._route_message(ctx)
+            async with self.semaphore:
+                ctx = self._parse(event.plugin_event())
+                if ctx is None:
+                    return []
+                with log_scope(ctx.request_id):
+                    return await self._route_message(ctx)
 
     def _parse(self, event: dict[str, Any]) -> MessageContext | None:
         """解析消息事件；Bot 自己发出的消息返回 ``None``，防止循环触发。"""
@@ -239,57 +235,35 @@ class Dispatcher:
         )
 
     def mute_group(self, group_id: PeerId, duration_minutes: float) -> None:
-        if (
-            isinstance(duration_minutes, bool)
-            or not isinstance(duration_minutes, (int, float))
-            or not math.isfinite(float(duration_minutes))
-            or duration_minutes <= 0
-        ):
+        if not 0 < duration_minutes < math.inf:
             raise ValueError("duration_minutes must be a positive finite number")
-        duration = float(duration_minutes)
-        now      = time.time()
-        self._prune_expired_mutes(now)
-        unmute_time = now + duration * constants.SECONDS_PER_MINUTE
-        self._muted_groups[format_scope(channel_name(), "group", group_id)] = unmute_time
+        self._muted_groups[format_scope(channel_name(), "group", group_id)] = (
+            time.time() + duration_minutes * constants.SECONDS_PER_MINUTE
+        )
         logger.info(
             LogEvent(
                 "group.muted",
                 channel_id = channel_name(),
                 group_id   = group_id,
-                minutes    = round(duration, 1),
+                minutes    = round(duration_minutes, 1),
             )
         )
 
     def unmute_group(self, group_id: PeerId) -> bool:
-        """解除群静音"""
-        return (
-            self._muted_groups.pop(format_scope(channel_name(), "group", group_id), None)
-            is not None
-        )
+        """解除群静音；返回这个群原来是否在静音中。"""
+        until = self._muted_groups.pop(format_scope(channel_name(), "group", group_id), 0)
+        return until > time.time()
 
     def is_muted(self, group_id: PeerId | None) -> bool:
-        """检查群是否在静音中"""
+        """检查群是否在静音中；私聊不受静音影响。"""
         if group_id is None:
-            return False  # 私聊不受静音影响
-        self._prune_expired_mutes()
-        return format_scope(channel_name(), "group", group_id) in self._muted_groups
+            return False
+        return self.get_mute_remaining(group_id) > 0
 
     def get_mute_remaining(self, group_id: PeerId) -> float:
         """获取剩余静音时间（分钟）"""
-        return (
-            max(
-                0,
-                self._muted_groups.get(format_scope(channel_name(), "group", group_id), 0)
-                - time.time(),
-            )
-            / constants.SECONDS_PER_MINUTE
-        )
-
-    def _prune_expired_mutes(self, now: float | None = None) -> None:
-        current = time.time() if now is None else now
-        for group_id, expires in tuple(self._muted_groups.items()):
-            if expires <= current:
-                del self._muted_groups[group_id]
+        until = self._muted_groups.get(format_scope(channel_name(), "group", group_id), 0)
+        return max(0, until - time.time()) / constants.SECONDS_PER_MINUTE
 
     async def _route_message(self, ctx: MessageContext) -> list[dict[str, Any]]:
         command = ctx.command
@@ -308,14 +282,13 @@ class Dispatcher:
             ctx.cached_session = await self.session_manager.peek(ctx.user_id, ctx.group_id)
         if ctx.is_empty and ctx.cached_session is None:
             return []
-        config    = self.config_provider.config
         addressed = (
             ctx.is_private
             or command.has_prefix
-            or not config.get("require_bot_name_in_group", True)
+            or ctx.cached_session is not None
+            or not self.config_provider.config.get("require_bot_name_in_group", True)
         )
-        addressed = addressed or ctx.cached_session is not None
-        resolved  = (
+        resolved = (
             self.router.resolve(command.clean_text)
             if addressed and not (command.is_url_only or command.is_only_bot_name)
             else None

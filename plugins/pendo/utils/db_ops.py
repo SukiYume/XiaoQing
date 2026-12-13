@@ -29,12 +29,6 @@ log = logging.getLogger(__name__)
 _db_singleton: Database | None = None
 
 
-def set_database_singleton(db: Database | None) -> None:
-    """设置全局共享数据库实例。"""
-    global _db_singleton
-    _db_singleton = db
-
-
 def claim_database_singleton(db: Database) -> None:
     """登记当前运行实例的数据库，保留活跃实例的所有权。"""
 

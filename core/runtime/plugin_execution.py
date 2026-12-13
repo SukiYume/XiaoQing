@@ -48,7 +48,7 @@ class PluginExecutionPolicy:
 
 
 class PluginExecutionGate:
-    """同一任务覆盖排队和执行。限时返回后仍持有未退出任务及线程的记录。"""
+    """同一任务覆盖排队和执行。限时返回后仍记着未退出的同步线程，占着插件的名额。"""
 
     def __init__(
         self,
@@ -59,9 +59,6 @@ class PluginExecutionGate:
         sync_broker: PluginSyncBroker | None = None,
         resolve_owner: Callable[[str], str]  = str,
     ) -> None:
-        if mode not in {"parallel", "sequential"}:
-            raise ValueError(f"unsupported plugin concurrency mode: {mode}")
-        self.mode = mode
         self.plugin_name = plugin_name
         self.resolve_owner = resolve_owner
         self.policy = policy or PluginExecutionPolicy()
@@ -71,7 +68,6 @@ class PluginExecutionGate:
         self._limit = capacity + self.policy.admission_queue_limit
         self.closed = False
         self._tasks: dict[asyncio.Task[Any], asyncio.Task[Any]] = {}
-        self._detached: set[asyncio.Task[Any]] = set()
         self._capacity = capacity
         self._held: dict[ExecutionScope, tuple[ConcurrentFuture[Any], ...]] = {}
 
@@ -87,10 +83,6 @@ class PluginExecutionGate:
     def admitted_operations(self) -> int:
         return len(self._tasks)
 
-    @property
-    def drained(self) -> bool:
-        return not self._tasks and not self.pending_sync_callbacks
-
     def close_admission(self) -> None:
         with self.sync_broker._lock:
             self.closed = True
@@ -101,9 +93,8 @@ class PluginExecutionGate:
             return
         if self.closed:
             raise PluginExecutionClosed("plugin is unloading")
-        detached = sum(not task.done() for task in self._detached)
-        held     = sum(any(not future.done() for future in jobs) for jobs in self._held.values())
-        if detached + held >= self._capacity:
+        held = sum(any(not future.done() for future in jobs) for jobs in self._held.values())
+        if held >= self._capacity:
             raise PluginExecutionUnavailable("previous plugin callback is still running")
 
     def _release_slot(self, scope: ExecutionScope, _done: asyncio.Future[Any]) -> None:
@@ -112,7 +103,6 @@ class PluginExecutionGate:
 
     def _finished(self, task: asyncio.Task[Any]) -> None:
         self._tasks.pop(task, None)
-        self._detached.discard(task)
         if not task.cancelled():
             task.exception()
 
@@ -162,7 +152,6 @@ class PluginExecutionGate:
         except (TimeoutError, asyncio.CancelledError) as exc:
             if not task.done():
                 self.sync_broker.end_scope(scope)
-                self._detached.add(task)
                 task.cancel()
                 await asyncio.sleep(0)
             if isinstance(exc, asyncio.CancelledError):

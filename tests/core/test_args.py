@@ -48,10 +48,6 @@ class TestTokenize:
     def test_quote_token_round_trips_one_value(self, value):
         assert tokenize(quote_token(value), strict=True) == [value]
 
-    def test_quote_token_rejects_non_string_values(self):
-        with pytest.raises(TypeError, match="must be a string"):
-            quote_token(1)
-
 
 @pytest.mark.parametrize(
     ("raw", "tokens", "options"),

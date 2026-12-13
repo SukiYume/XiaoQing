@@ -78,13 +78,6 @@ class PluginSyncBroker:
         global_queue_limit: int = DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT,
         thread_name_prefix: str = "xiaoqing-plugin",
     ):
-        if (
-            type(max_workers) is not int
-            or max_workers < 1
-            or type(global_queue_limit) is not int
-            or global_queue_limit < 1
-        ):
-            raise ValueError("worker and queue limits must be positive integers")
         self._workers  = max_workers
         self._limit    = global_queue_limit
         self._executor = ThreadPoolExecutor(

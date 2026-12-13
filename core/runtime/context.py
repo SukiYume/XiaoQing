@@ -4,11 +4,10 @@
 避免插件直接接触应用内部对象或其他插件的配置与密钥。
 """
 
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
@@ -37,12 +36,8 @@ _PLUGIN_PUBLIC_CONFIG_KEYS = (
 def bind_scoped_service(
     invoke: Callable[[object], Awaitable[Any]], identity: Mapping[str, str]
 ) -> Callable[[Mapping[str, Any]], Awaitable[dict[str, Any] | None]]:
-    stamp = MappingProxyType(dict(identity))
-
     async def call(payload: Mapping[str, Any], /) -> dict[str, Any] | None:
-        if not isinstance(payload, Mapping):
-            raise TypeError("service payload must be a mapping")
-        result = await invoke({**payload, **stamp})
+        result = await invoke({**payload, **identity})
         if result is not None and not isinstance(result, dict):
             raise TypeError("service must return a mapping")
         return result
@@ -50,41 +45,16 @@ def bind_scoped_service(
     return call
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class _ScopedPluginView(Mapping[str, Any]):
-    """不可变视图携带产生它的插件作用域。"""
-
-    value      : Mapping[str, Any]
-    plugin_name: str
-    kind       : Literal["config", "secrets"]
-
-    def __getitem__(self, key: str) -> Any:
-        return self.value[key]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self.value)
-
-    def __len__(self) -> int:
-        return len(self.value)
-
-    def __repr__(self) -> str:
-        return repr(self.value)
-
-
 def plugin_view(
     plugin: str, source: Mapping[str, Any], *, secrets: bool = False
 ) -> Mapping[str, Any]:
-    kind: Literal["config", "secrets"] = "secrets" if secrets else "config"
-    if isinstance(source, _ScopedPluginView) and (source.plugin_name, source.kind) == (
-        plugin,
-        kind,
-    ):
-        return source
+    """只含这个插件的配置或密钥（配置另带几项公开的全局项）的只读视图。"""
+
     view = (
         {} if secrets else {key: source[key] for key in _PLUGIN_PUBLIC_CONFIG_KEYS if key in source}
     )
     view["plugins"] = {plugin: plugin_namespace(source, plugin)}
-    return _ScopedPluginView(freeze_config_mapping(view), plugin, kind)
+    return freeze_config_mapping(view)
 
 
 if TYPE_CHECKING:
@@ -139,11 +109,6 @@ class PluginContext:
     ) -> Mapping[str, Callable[..., Awaitable[Any]]]:
         return self.capabilities.services
 
-    def __post_init__(self) -> None:
-        # 各构造入口统一隔离插件配置与密钥。
-        self.config = plugin_view(self.plugin_name, self.config)
-        self.secrets = plugin_view(self.plugin_name, self.secrets, secrets=True)
-
     def default_groups(self) -> list[PeerId]:
         """普通调用使用当前通道默认群。定时调用使用 Core 解析的清单目标，保留显式空列表。"""
         if self.principal.kind == "scheduled_system":
@@ -187,9 +152,6 @@ class PluginContext:
 
     def unmute_group(self, group_id: int | str) -> bool:
         return self.mute_control.unmute_group(group_id)
-
-    def is_group_muted(self, group_id: int | str) -> bool:
-        return self.mute_control.is_muted(group_id)
 
     def get_mute_remaining(self, group_id: int | str) -> float:
         return self.mute_control.get_mute_remaining(group_id)
@@ -235,13 +197,5 @@ class PluginContext:
             return False
 
         return await self.session_manager.delete(
-            self.current_user_id, self.current_group_id, channel_id=self.channel_id
-        )
-
-    async def has_session(self) -> bool:
-        """检查当前用户是否有活跃会话，不刷新空闲超时。"""
-        if self.current_user_id is None:
-            return False
-        return await self.session_manager.exists(
             self.current_user_id, self.current_group_id, channel_id=self.channel_id
         )

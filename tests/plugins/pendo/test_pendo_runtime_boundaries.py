@@ -55,7 +55,7 @@ class TestPendoRuntimeBoundaries:
         monkeypatch.setattr(web_server, "is_running", lambda: False)
         monkeypatch.setattr(web_server, "start", fake_start)
         reset_pendo_runtime_config()
-        db_ops.set_database_singleton(None)
+        db_ops.detach_database_singleton()
 
         await pendo_main.init(context)
         try:
@@ -143,7 +143,7 @@ class TestPendoRuntimeBoundaries:
         cleaned = []
         database = SimpleNamespace(cleanup=lambda: cleaned.append("db"))
         service = pendo_main._runtime_service
-        db_ops.set_database_singleton(None)
+        db_ops.detach_database_singleton()
         service.open_database(pendo_context(data_dir=tmp_path), lambda _path: database)
         stopped = [False]
 
@@ -222,7 +222,7 @@ class _DummyDatabase:
 
 
 def test_runtime_owns_database_path_and_closes_shared_object_once(tmp_path):
-    db_ops.set_database_singleton(None)
+    db_ops.detach_database_singleton()
     service = PendoRuntimeService()
     context = pendo_context(data_dir=tmp_path / "pendo")
 
@@ -238,7 +238,7 @@ def test_runtime_owns_database_path_and_closes_shared_object_once(tmp_path):
 def test_runtime_never_overwrites_another_database_generation(tmp_path):
     existing                         = _DummyDatabase("existing")
     candidates: list[_DummyDatabase] = []
-    db_ops.set_database_singleton(existing)
+    db_ops.claim_database_singleton(existing)
     service = PendoRuntimeService()
 
     def factory(path: str) -> _DummyDatabase:
@@ -254,7 +254,7 @@ def test_runtime_never_overwrites_another_database_generation(tmp_path):
         assert candidates[0].cleanup_count == 1
         assert db_ops.get_database(pendo_context()) is existing
     finally:
-        db_ops.set_database_singleton(None)
+        db_ops.detach_database_singleton()
 
 
 def test_every_new_item_type_uses_full_uuid_and_eight_character_display_id():

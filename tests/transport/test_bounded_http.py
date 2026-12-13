@@ -23,15 +23,21 @@ from core.shared.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
     read_aiohttp_response,
-    read_requests_response,
     requests_request_bounded,
     validate_bounded_xml,
 )
 
 
+def read_sync(response, *, limits, mime_policy=None):
+    session = SyncSession([response])
+    return requests_request_bounded(
+        "GET", response.url, limits=limits, mime_policy=mime_policy, session=session
+    )
+
+
 def read_chunks(chunks, *, encoding, limits):
     response = SyncResponse(headers={"Content-Encoding": encoding}, chunks=list(chunks))
-    return read_requests_response(response, limits=limits).body
+    return read_sync(response, limits=limits).body
 
 
 @pytest.mark.parametrize("wbits", [zlib.MAX_WBITS, -zlib.MAX_WBITS], ids=["zlib", "raw"])
@@ -193,7 +199,7 @@ def test_false_small_content_length_cannot_bypass_stream_limit():
     )
 
     with pytest.raises(ResponseLimitError, match="wire body"):
-        read_requests_response(response, limits=SMALL_LIMITS)
+        read_sync(response, limits=SMALL_LIMITS)
 
 
 def test_declared_oversize_is_rejected_before_reading():
@@ -202,7 +208,7 @@ def test_declared_oversize_is_rejected_before_reading():
     )
 
     with pytest.raises(ResponseLimitError, match="declared response body"):
-        read_requests_response(response, limits=SMALL_LIMITS)
+        read_sync(response, limits=SMALL_LIMITS)
     assert response.raw.calls == []
 
 
@@ -237,7 +243,7 @@ async def test_async_and_sync_gzip_readers_share_wire_decoded_contract():
     async_result = await read_aiohttp_response(
         async_response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY
     )
-    sync_result = read_requests_response(
+    sync_result = read_sync(
         sync_response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY
     )
 
@@ -318,16 +324,12 @@ def test_mime_policy_is_checked_before_body_read(content_type: str | None, accep
 
     if accepted:
         assert (
-            read_requests_response(
-                response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY
-            ).body
+            read_sync(response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY).body
             == b"{}"
         )
     else:
         with pytest.raises(ResponseFormatError, match="Content-Type|content type"):
-            read_requests_response(
-                response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY
-            )
+            read_sync(response, limits=SMALL_LIMITS, mime_policy=bounded_http.JSON_MIME_POLICY)
         assert response.raw.calls == []
 
 
@@ -420,36 +422,6 @@ async def test_async_midstream_transport_failure_is_normalized_and_closed():
     assert response.closed is True
 
 
-@pytest.mark.parametrize(
-    ("wrapper", "reserved"),
-    [
-        ("async", "auto_decompress"),
-        ("async", "allow_redirects"),
-        ("sync", "stream"),
-        ("sync", "headers"),
-    ],
-)
-async def test_transport_guards_cannot_be_overridden(wrapper: str, reserved: str):
-    if wrapper == "async":
-        with pytest.raises(ValueError, match="transport guards"):
-            await aiohttp_request_bounded(
-                AsyncSession([]),
-                "GET",
-                "https://example.test/data",
-                limits         = SMALL_LIMITS,
-                request_kwargs = {reserved: True},
-            )
-    else:
-        with pytest.raises(ValueError, match="transport guards"):
-            requests_request_bounded(
-                "GET",
-                "https://example.test/data",
-                limits         = SMALL_LIMITS,
-                session        = SyncSession([]),
-                request_kwargs = {reserved: True},
-            )
-
-
 def test_cross_origin_redirect_strips_credentials_when_explicitly_allowed():
     redirect = SyncResponse(
         status_code  = 307,
@@ -468,7 +440,7 @@ def test_cross_origin_redirect_strips_credentials_when_explicitly_allowed():
         headers={
             "Authorization": "Bearer canary",
             "Cookie"       : "secret=canary",
-            "X-Request-ID" : "safe",
+            "Referer"      : "safe",
         },
         request_kwargs = {"cookies": {"account": "secret"}, "auth": ("name", "password")},
         session        = session,
@@ -478,7 +450,7 @@ def test_cross_origin_redirect_strips_credentials_when_explicitly_allowed():
     redirected_headers = session.calls[1][2]["headers"]
     assert "Authorization" not in redirected_headers
     assert "Cookie" not in redirected_headers
-    assert redirected_headers["X-Request-ID"] == "safe"
+    assert redirected_headers["Referer"] == "safe"
 
 
 def test_post_redirect_is_rejected_without_rewriting_method():

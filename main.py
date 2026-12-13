@@ -66,7 +66,6 @@ async def main(root: Path | None = None) -> None:
     _prepare_runtime()
     from core.app import XiaoQingApp
     from core.shared.config import default_root
-    from core.shared.lifecycle import DeferredCancellation, await_owned_task
 
     app = XiaoQingApp((root or default_root()).resolve(), plugins_dir=_plugins_dir())
     stop_event = asyncio.Event()
@@ -83,14 +82,10 @@ async def main(root: Path | None = None) -> None:
     try:
         await app.start()
         await stop_event.wait()
-    except KeyboardInterrupt:
-        pass
     finally:
-        cancellation = DeferredCancellation()
-        await await_owned_task(asyncio.create_task(app.stop()), cancellation)
+        await app.stop()
         if app.shutdown_errors:
             raise RuntimeError("XiaoQing shutdown incomplete; see runtime log")
-        cancellation.raise_if_requested()
 
 
 def cli(argv: Sequence[str] | None = None) -> None:

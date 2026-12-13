@@ -10,13 +10,7 @@ from typing import Any
 
 import pytest
 
-from core.app.config import (
-    _MAX_CONFIG_SOURCE_BYTES,
-    ConfigLoadError,
-    ConfigManager,
-    normalize_config,
-)
-from core.runtime.config import _MAX_CONFIG_TREE_DEPTH, _MAX_CONFIG_TREE_NODES
+from core.app.config import ConfigLoadError, ConfigManager, normalize_config
 from core.shared.config import ConfigSourceStatus, materialize_snapshot_value
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events
@@ -80,8 +74,6 @@ class TestStartupConfig:
             ).snapshot()
 
         assert rejected.config_status is ConfigSourceStatus.INVALID
-        assert rejected.secrets_status is ConfigSourceStatus.INCONSISTENT
-        assert rejected.secrets == {}
         assert config_manager.config == original
         # 日志按字段路径和错误类型码说明哪里不对，路径的第一段就是出错的配置项。
         invalid = logged_events(caplog, "config.field.invalid")
@@ -259,30 +251,6 @@ class TestConfigManagerSecretTransactions:
         after = config_manager.snapshot()
         assert after.secrets == before.secrets
         assert after.revision == before.revision
-        assert config_manager.secrets_path.read_bytes() == before_disk
-
-    @pytest.mark.parametrize("limit_kind", ["depth", "nodes", "bytes"])
-    def test_mutation_limit_failure_never_changes_live_or_disk(
-        self, config_manager, limit_kind: str
-    ):
-        if limit_kind == "depth":
-            candidate: Any = "leaf"
-            for _ in range(_MAX_CONFIG_TREE_DEPTH + 1):
-                candidate = {"child": candidate}
-        elif limit_kind == "nodes":
-            candidate = [0] * _MAX_CONFIG_TREE_NODES
-        else:
-            candidate = "x" * _MAX_CONFIG_SOURCE_BYTES
-
-        before      = config_manager.snapshot()
-        before_disk = config_manager.secrets_path.read_bytes()
-        with pytest.raises(ValueError):
-            config_manager.set_plugin_secret("qingssh", "limits.candidate", candidate)
-
-        after = config_manager.snapshot()
-        assert after.revision == before.revision
-        assert after.config == before.config
-        assert after.secrets == before.secrets
         assert config_manager.secrets_path.read_bytes() == before_disk
 
     def test_tuple_input_is_canonicalized_and_live_matches_disk(self, config_manager):

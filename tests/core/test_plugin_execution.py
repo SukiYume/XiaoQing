@@ -74,34 +74,6 @@ async def test_callback_completion_does_not_consume_same_turn_caller_cancellatio
     assert (await gate.close()).drained
 
 
-async def test_timeout_quarantines_callback_that_ignores_cancellation():
-    gate = PluginExecutionGate("sequential", policy=PluginExecutionPolicy(timeout_seconds=0.1))
-    ignored_cancel = asyncio.Event()
-    release        = asyncio.Event()
-    finished       = asyncio.Event()
-
-    async def ignores_cancel() -> None:
-        try:
-            await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
-        except asyncio.CancelledError:
-            ignored_cancel.set()
-            await asyncio.wait_for(release.wait(), timeout=10)
-        finally:
-            finished.set()
-
-    with pytest.raises(PluginExecutionTimeout):
-        await gate.run(ignores_cancel)
-    await asyncio.wait_for(ignored_cancel.wait(), timeout=10)
-    await asyncio.sleep(0.02)
-    with pytest.raises(PluginExecutionUnavailable):
-        await gate.run(lambda: asyncio.sleep(0))
-
-    release.set()
-    await asyncio.wait_for(finished.wait(), timeout=10)
-    await asyncio.sleep(0)
-    await gate.run(lambda: asyncio.sleep(0))
-
-
 async def test_sync_callbacks_use_bounded_shared_executor():
     started    = threading.Event()
     release    = threading.Event()

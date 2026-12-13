@@ -141,13 +141,10 @@ def exception_chain(exc: BaseException) -> list[BaseException]:
 
     chain: list[BaseException] = [exc]
     while len(chain) < _MAX_EXCEPTION_CHAIN:
-        current   = chain[-1]
-        following = _attribute(current, "__cause__")
-        if not isinstance(following, BaseException):
-            if _attribute(current, "__suppress_context__"):
-                break
-            following = _attribute(current, "__context__")
-        if not isinstance(following, BaseException) or any(following is seen for seen in chain):
+        following = chain[-1].__cause__
+        if following is None and not chain[-1].__suppress_context__:
+            following = chain[-1].__context__
+        if following is None or any(following is seen for seen in chain):
             break
         chain.append(following)
     return chain
@@ -238,10 +235,7 @@ class _LogFormatter(logging.Formatter):
         return super().format(safe_record)
 
     def formatException(self, ei: Any) -> str:  # noqa: N802 - logging.Formatter 的接口名
-        exc = ei[1]
-        if isinstance(exc, BaseException):
-            return type(exc).__name__
-        return getattr(ei[0], "__name__", "Exception")
+        return type(ei[1]).__name__
 
 
 _configured_loggers: set[str] = set()
@@ -358,6 +352,9 @@ def asyncio_exception_handler(loop: asyncio.AbstractEventLoop, context: dict[str
 logger = logging.getLogger(__name__)
 
 
+_SLOW_CALL_SECONDS = 5.0
+
+
 ### 一组调用的累计统计
 @dataclass
 class ExecutionStats:
@@ -367,20 +364,15 @@ class ExecutionStats:
     total_time : float = 0.0
     min_time   : float = float("inf")
     max_time   : float = 0.0
-    slow_calls : int   = 0  # 超过阈值的调用次数
+    slow_calls : int   = 0  # 超过 _SLOW_CALL_SECONDS 的调用次数
     errors     : int   = 0
 
-    def record(
-        self,
-        duration: float,
-        slow_threshold: float = 5.0,
-        is_error: bool        = False,
-    ) -> None:
+    def record(self, duration: float, is_error: bool = False) -> None:
         self.total_calls += 1
         self.total_time += duration
         self.min_time = min(self.min_time, duration)
         self.max_time = max(self.max_time, duration)
-        if duration > slow_threshold:
+        if duration > _SLOW_CALL_SECONDS:
             self.slow_calls += 1
         if is_error:
             self.errors += 1
@@ -410,23 +402,13 @@ class ExecutionStats:
 
 ### 性能指标收集器
 class MetricsCollector:
-    """
-    公开方法保留 async 签名，因为 ``PluginContext.metrics`` 是插件接口，调用方都会 await。
-    统计只做短小的内存操作，用线程锁保护，健康检查也能同步读取快照；持锁期间不得 await 或做 I/O。
-    """
+    """``record_plugin_execution`` 保留 async 签名，因为 ``PluginContext.metrics`` 是插件接口。"""
 
-    def __init__(self, slow_threshold: float = 5.0):
-
-        self._slow_threshold                          = slow_threshold  # 慢调用阈值（秒）
+    def __init__(self) -> None:
         self._plugin_stats: dict[str, ExecutionStats] = defaultdict(ExecutionStats)
         self._commands: set[tuple[str, str]]          = set()
         self._global_stats                            = ExecutionStats()
         self._start_time                              = time.time()
-        self._lock                                    = threading.Lock()
-
-    @property
-    def uptime(self) -> float:
-        return time.time() - self._start_time
 
     async def record_plugin_execution(
         self,
@@ -437,11 +419,10 @@ class MetricsCollector:
     ) -> None:
         """按插件和全局统计执行情况，记录出现过的命令。"""
 
-        with self._lock:
-            self._commands.add((plugin_name, command_name))
-            for stats in (self._plugin_stats[plugin_name], self._global_stats):
-                stats.record(duration, self._slow_threshold, is_error)
-        if duration > self._slow_threshold:
+        self._commands.add((plugin_name, command_name))
+        for stats in (self._plugin_stats[plugin_name], self._global_stats):
+            stats.record(duration, is_error)
+        if duration > _SLOW_CALL_SECONDS:
             logger.warning(
                 LogEvent(
                     "plugin.slow",
@@ -454,21 +435,20 @@ class MetricsCollector:
     def summary_snapshot(self) -> dict[str, Any]:
         """同步获取汇总快照，附带平均耗时最长的 5 个插件。"""
 
-        with self._lock:
-            slowest = sorted(
-                self._plugin_stats.items(), key=lambda item: item[1].avg_time, reverse=True
-            )[:5]
-            return {
-                "uptime_seconds"  : round(self.uptime, 1),
-                "global"          : self._global_stats.to_dict(),
-                "plugins_count"   : len(self._plugin_stats),
-                "commands_count"  : len(self._commands),
-                "top_slow_plugins": [
-                    {"plugin": name, "avg_time": round(stats.avg_time, 3)}
-                    for name, stats in slowest
-                    if stats.total_calls > 0
-                ],
-            }
+        slowest = sorted(
+            self._plugin_stats.items(), key=lambda item: item[1].avg_time, reverse=True
+        )
+        return {
+            "uptime_seconds"  : round(time.time() - self._start_time, 1),
+            "global"          : self._global_stats.to_dict(),
+            "plugins_count"   : len(self._plugin_stats),
+            "commands_count"  : len(self._commands),
+            "top_slow_plugins": [
+                {"plugin": name, "avg_time": round(stats.avg_time, 3)}
+                for name, stats in slowest[:5]
+                if stats.total_calls > 0
+            ],
+        }
 
 
 __all__ = [

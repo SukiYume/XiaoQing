@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -11,9 +10,6 @@ from typing import Any, cast
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from core.shared.config import ConfigSourceStatus
-
-_MAX_CONFIG_TREE_DEPTH = 64
-_MAX_CONFIG_TREE_NODES = 100_000
 
 
 class PluginExecutionSettings(BaseModel):
@@ -43,45 +39,19 @@ class PluginExecutionSettings(BaseModel):
         return self
 
 
-def checked_config_value(value: Any, *, freeze: bool = False) -> Any:
-    """在一次有界遍历内检查配置；发布快照时同时复制为只读容器。"""
-    nodes = 0
-
-    def visit(current: Any, depth: int) -> Any:
-        nonlocal nodes
-        nodes += 1
-        if nodes > _MAX_CONFIG_TREE_NODES:
-            raise ValueError(f"Config snapshot exceeds {_MAX_CONFIG_TREE_NODES} values")
-        if depth > _MAX_CONFIG_TREE_DEPTH:
-            raise ValueError(f"Config snapshot exceeds maximum depth {_MAX_CONFIG_TREE_DEPTH}")
-        if isinstance(current, Mapping):
-            copied: dict[str, Any] | None = {} if freeze else None
-            for key, child in current.items():
-                if not isinstance(key, str):
-                    raise TypeError("Config snapshot mapping keys must be strings")
-                checked = visit(child, depth + 1)
-                if copied is not None:
-                    copied[key] = checked
-            return MappingProxyType(copied) if copied is not None else None
-        if isinstance(current, (list, tuple)):
-            if freeze:
-                return tuple(visit(child, depth + 1) for child in current)
-            for child in current:
-                visit(child, depth + 1)
-            return None
-        if current is None or isinstance(current, (str, bool, int)):
-            return current
-        if isinstance(current, float):
-            if not math.isfinite(current):
-                raise ValueError("Config snapshot numbers must be finite")
-            return current
-        raise TypeError(f"Unsupported mutable config snapshot value: {type(current).__name__}")
-
-    return visit(value, 0)
-
-
 def freeze_config_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
-    return cast(Mapping[str, Any], checked_config_value(value, freeze=True))
+    """映射换成只读映射、列表换成元组；已经冻结的子树原样引用。"""
+
+    def freeze(item: Any) -> Any:
+        if isinstance(item, MappingProxyType):
+            return item
+        if isinstance(item, Mapping):
+            return MappingProxyType({key: freeze(child) for key, child in item.items()})
+        if isinstance(item, (list, tuple)):
+            return tuple(freeze(child) for child in item)
+        return item
+
+    return cast(Mapping[str, Any], freeze(value))
 
 
 @dataclass(frozen=True, slots=True)

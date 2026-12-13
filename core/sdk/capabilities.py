@@ -56,18 +56,13 @@ async def call_channel_action(
     params: Mapping[str, Any] | None = None,
 ) -> Any:
     require_permission(check)
-    if not isinstance(action, str) or _CHANNEL_ACTION_NAME.fullmatch(action) is None:
+    if _CHANNEL_ACTION_NAME.fullmatch(action) is None:
         raise ValueError("invalid channel action name")
-    if params is not None and not isinstance(params, Mapping):
-        raise TypeError("channel action params must be a mapping")
     return await request(action, dict(params or {}))
 
 
 def service_text(fields: Mapping[str, Any], name: str) -> str:
-    return _required_text(fields.get(name), name)
-
-
-def _required_text(value: Any, name: str) -> str:
+    value = fields.get(name)
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} is required")
     return value.strip()
@@ -115,12 +110,6 @@ def require_permission(authorized: Callable[[], bool]) -> None:
         raise PermissionError("capability is no longer authorized for this user")
 
 
-def _mapping_or_none(result: Any, label: str) -> dict[str, Any] | None:
-    if result is None or isinstance(result, dict):
-        return result
-    raise TypeError(f"{label} result must be a mapping or None")
-
-
 async def read_person_summary(
     invoke: Callable[[PeerId], Awaitable[Any]], scope: str
 ) -> dict[str, Any] | None:
@@ -130,7 +119,9 @@ async def read_person_summary(
         raise ValueError("person summary scope must be private")
     owner  = format_owner_id(person.channel_id, person.target_id)
     result = await invoke(owner)
-    return _mapping_or_none(result, "person summary")
+    if result is not None and not isinstance(result, dict):
+        raise TypeError("person summary result must be a mapping or None")
+    return result
 
 
 @dataclass(frozen=True)
@@ -146,22 +137,9 @@ class WebPersonService:
     resolve: Callable[[str], str]
 
     async def run(
-        self,
-        user_id: PeerId | tuple[str, PeerId] | None  = None,
-        work: Callable[[Any], Awaitable[Any]] | None = None,
-        *,
-        owner_id: str | None = None,
+        self, user_id: PeerId | tuple[str, PeerId], work: Callable[[Any], Awaitable[Any]]
     ) -> Any:
-        if work is None or (user_id is None) == (owner_id is None):
-            raise ValueError("web person requires one identity and a callback")
-        if owner_id is not None:
-            owner: PeerId = owner_id
-        elif isinstance(user_id, tuple):
-            owner = format_owner_id(*user_id)
-        elif isinstance(user_id, str) and ":" in user_id:
-            owner = user_id
-        else:
-            raise ValueError("use owner_id for a persisted owner")
+        owner = format_owner_id(*user_id) if isinstance(user_id, tuple) else user_id
         parse_owner_id(owner)
         future: concurrent.futures.Future[Any] = asyncio.run_coroutine_threadsafe(
             self._run(owner, work), self._loop
@@ -193,22 +171,16 @@ class AIService:
     _list_models: Callable[..., tuple[AIModelInfo, ...]]
     _transcribe : Callable[..., Awaitable[str]]
 
-    async def transcribe(self, route: str, audio: bytes, *, audio_format: str = "mp3") -> str:
-        """使用本插件的音频 route 转写有界音频文件。"""
-        return await self._transcribe(
-            route_name=_required_text(route, "AI route"), audio=audio, audio_format=audio_format
-        )
+    async def transcribe(self, route: str, audio: bytes) -> str:
+        """使用本插件的音频 route 转写有界的 mp3 音频。"""
+        return await self._transcribe(route_name=route, audio=audio)
 
     async def complete(
         self, route: str, messages: list[dict[str, Any]], **options: Unpack[CompletionOptions]
     ) -> AICompletionResult:
-        return await self._complete(
-            route_name=_required_text(route, "AI route"), messages=messages, **options
-        )
+        return await self._complete(route_name=route, messages=messages, **options)
 
     def list_models(
         self, route: str, *, required_modalities: tuple[str, ...] = ("text",)
     ) -> tuple[AIModelInfo, ...]:
-        return self._list_models(
-            route_name=_required_text(route, "AI route"), required_modalities=required_modalities
-        )
+        return self._list_models(route_name=route, required_modalities=required_modalities)

@@ -77,7 +77,7 @@ class Channels:
         async with self.client.post(url + "/event", headers=headers, json=payload) as response:
             assert response.status == 200
         # Telegram 收下更新就应答，回复随后才发出
-        while self.app.channel_manager.admission.pending:
+        while self.app.channel_manager.tasks:
             await asyncio.sleep(0.01)
         assert len(received) > before
         if channel == "qq":
@@ -187,7 +187,7 @@ async def channels(temp_app_root: Path, unused_tcp_port_factory, monkeypatch):
                 )
         finally:
             await app.stop()
-        assert app.shutdown_errors == ()
+        assert not app.shutdown_errors
 
 
 async def test_app_channels_round_trip(channels):
@@ -253,10 +253,9 @@ async def test_scheduled_recipient_and_split_receipt(with_timer):
     assert telegram_messages[-1] == {"chat_id": "123", "text": "timer"}
     outcomes = []
     receipt  = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = lambda: outcomes.append(True),
-        rollback         = lambda: outcomes.append(False),
-        unknown          = lambda: outcomes.append(None),
+        commit   = lambda: outcomes.append(True),
+        rollback = lambda: outcomes.append(False),
+        unknown  = lambda: outcomes.append(None),
     )
     action = build_action([text("a" * 4097)], 123, None, "tg")
     assert action
@@ -756,9 +755,10 @@ async def test_second_adapter_failure_releases_first_listener(temp_app_root, unu
     app = XiaoQingApp(temp_app_root)
     with pytest.raises(ValueError, match="bot_token"):
         await app.start()
-    assert not app.channel_manager.adapters and app.http_session is None
+    await app.stop()
+    assert not app.shutdown_errors
     async with await asyncio.start_server(lambda _r, _w: None, "127.0.0.1", unused_tcp_port):
-        assert app.shutdown_errors == ()
+        pass
 
 
 @pytest.mark.parametrize("kind", ["telegram", "generic"])

@@ -54,36 +54,25 @@ def bounded_external_text(
 ) -> str:
     """删除 ANSI 与控制字符后按字符和 UTF-8 字节双重限长。默认字节预算为字符数的四倍；禁止截断的协议字段超限时返回默认值。"""
 
-    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 0:
-        raise ValueError("max_chars must be a positive integer")
-    if max_bytes is None:
-        max_bytes = max_chars * 4
-    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
-        raise ValueError("max_bytes must be a positive integer")
-    if not isinstance(default, str) or not isinstance(suffix, str):
-        raise TypeError("default and suffix must be strings")
+    byte_limit = max_chars * 4 if max_bytes is None else max_bytes
 
-    fallback = _normalize_external_text(default, strip=strip)
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        candidate = fallback
-    elif isinstance(value, float) and not math.isfinite(value):
-        candidate = fallback
-    else:
+    def fits(text: str) -> bool:
+        return len(text) <= max_chars and len(text.encode("utf-8")) <= byte_limit
+
+    usable    = isinstance(value, (str, int, float)) and not isinstance(value, bool)
+    candidate = ""
+    if usable and not (isinstance(value, float) and not math.isfinite(value)):
         candidate = _normalize_external_text(str(value), strip=strip)
-        if not candidate:
-            candidate = fallback
-
-    if len(candidate) <= max_chars and len(candidate.encode("utf-8")) <= max_bytes:
-        return candidate
-    if not truncate:
+    fallback = _normalize_external_text(default, strip=strip)
+    if not candidate or not truncate and not fits(candidate):
         candidate = fallback
-        if len(candidate) <= max_chars and len(candidate.encode("utf-8")) <= max_bytes:
-            return candidate
+    if fits(candidate):
+        return candidate
 
     bounded_suffix = _normalize_external_text(suffix, strip=False)
-    bounded_suffix = _utf8_prefix(bounded_suffix[:max_chars], max_bytes)
-    char_budget    = max(0, max_chars - len(bounded_suffix))
-    byte_budget    = max(0, max_bytes - len(bounded_suffix.encode("utf-8")))
+    bounded_suffix = _utf8_prefix(bounded_suffix[:max_chars], byte_limit)
+    char_budget    = max_chars - len(bounded_suffix)
+    byte_budget    = byte_limit - len(bounded_suffix.encode("utf-8"))
     prefix         = _utf8_prefix(candidate[:char_budget], byte_budget)
     return prefix + bounded_suffix
 

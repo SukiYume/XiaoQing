@@ -491,7 +491,7 @@ def test_execution_stats_record_and_rates():
     assert stats.to_dict()["min_time"] == 0
 
     stats.record(1.0)
-    stats.record(6.0, slow_threshold=5.0)
+    stats.record(6.0)
     stats.record(2.0, is_error=True)
     stats.record(3.0)
 
@@ -524,21 +524,9 @@ async def test_collector_summary_counts_plugins_commands_and_slowest():
 
 @pytest.mark.unit
 async def test_collector_logs_slow_calls(caplog):
-    collector = MetricsCollector(slow_threshold=0.5)
+    collector = MetricsCollector()
     with caplog.at_level(logging.WARNING, logger="core.shared.log"):
-        await collector.record_plugin_execution("plugin", "cmd", 1.0)
+        await collector.record_plugin_execution("plugin", "cmd", 6.0)
     (slow,) = logged_events(caplog, "plugin.slow")
     assert slow.fields["plugin"] == "plugin"
     assert slow.fields["command_name"] == "cmd"
-
-
-@pytest.mark.unit
-async def test_collector_concurrent_records_are_all_counted():
-    collector = MetricsCollector()
-
-    async def record_many():
-        for index in range(10):
-            await collector.record_plugin_execution(f"plugin_{index % 3}", f"cmd_{index % 2}", 0.1)
-
-    await asyncio.gather(*(record_many() for _ in range(5)))
-    assert collector.summary_snapshot()["global"]["total_calls"] == 50

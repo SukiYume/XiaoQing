@@ -370,7 +370,7 @@ def _track_delivery(
     def rollback() -> None:
         claimed_days.pop(business_date, None)
 
-    receipt = DeliveryReceipt(expected_actions=1, commit=commit, unknown=commit, rollback=rollback)
+    receipt = DeliveryReceipt(commit=commit, unknown=commit, rollback=rollback)
     return DeliverySegments(message, receipt)
 
 

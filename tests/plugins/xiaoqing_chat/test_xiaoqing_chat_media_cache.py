@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from plugins.xiaoqing_chat.llm.gateway import LLMError
+from core.sdk.ai import AIRequestError
 from plugins.xiaoqing_chat.media.marker_resolver import parse_marker, resolve_marker
 from plugins.xiaoqing_chat.media.rendering import render_local_media_file
 from tests.helpers import group_scope
@@ -227,7 +227,7 @@ async def test_render_local_media_file_retries_failed_analysis_on_next_send(medi
 
     def answer():
         if not service_up:
-            return LLMError("retryable_http_429:busy")
+            return AIRequestError("rate_limited")
         return _vision_json("一只猫皱着脸，配字是苦鲁西", kind="emoji", tags=("委屈", "难受"))
 
     vision = _scripted_vision(answer)

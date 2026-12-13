@@ -87,7 +87,7 @@ KernelManager: Any | None = None
 _IMPORT_LOCK              = threading.Lock()
 
 
-def validate_png_bytes(image_data: object) -> bool:
+def validate_png_bytes(image_data: bytes) -> bool:
     """通过共享图片边界完整解码一张有界、非动画 PNG。"""
 
     try:
