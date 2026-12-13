@@ -4,30 +4,22 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import Literal
 
 from .data_manager import ColorRecord
 
 
-def find_by_name(colors: Sequence[ColorRecord], name: str) -> ColorRecord | None:
-    return next((color for color in colors if color["name"] == name), None)
+def find_exact(
+    colors: Sequence[ColorRecord], field: Literal["name", "RGB", "hex", "CMYK"], value: object
+) -> ColorRecord | None:
+    """按名称、RGB、HEX 或 CMYK 取第一条完全相同的颜色。"""
+
+    return next((color for color in colors if color[field] == value), None)
 
 
 def find_by_pinyin(colors: Sequence[ColorRecord], pinyin: str) -> list[ColorRecord]:
     normalized = pinyin.casefold()
-    return [color for color in colors if color.get("pinyin", "").casefold() == normalized]
-
-
-def find_by_rgb(colors: Sequence[ColorRecord], rgb: list[int]) -> ColorRecord | None:
-    return next((color for color in colors if color["RGB"] == rgb), None)
-
-
-def find_by_hex(colors: Sequence[ColorRecord], hex_value: str) -> ColorRecord | None:
-    normalized = hex_value.casefold()
-    return next((color for color in colors if color["hex"].casefold() == normalized), None)
-
-
-def find_by_cmyk(colors: Sequence[ColorRecord], cmyk: list[int]) -> ColorRecord | None:
-    return next((color for color in colors if color["CMYK"] == cmyk), None)
+    return [color for color in colors if color["pinyin"].casefold() == normalized]
 
 
 def find_by_keyword(colors: Sequence[ColorRecord], keyword: str) -> list[ColorRecord]:
@@ -38,7 +30,7 @@ def find_by_keyword(colors: Sequence[ColorRecord], keyword: str) -> list[ColorRe
     for color in colors:
         name          = color["name"]
         folded_name   = name.casefold()
-        folded_pinyin = color.get("pinyin", "").casefold()
+        folded_pinyin = color["pinyin"].casefold()
         if folded_name == normalized:
             rank = 0
         elif folded_pinyin == normalized:
@@ -85,17 +77,9 @@ def _rgb_to_lab(rgb: Sequence[int]) -> tuple[float, float, float]:
 
 def find_nearest_by_rgb(
     colors: Sequence[ColorRecord], rgb: Sequence[int]
-) -> tuple[ColorRecord, float] | None:
+) -> tuple[ColorRecord, float]:
     """返回 CIE76 距离最小的颜色；同距时保持词库顺序。"""
 
-    if not colors:
-        return None
-    target_lab    = _rgb_to_lab(rgb)
-    best_color    = colors[0]
-    best_distance = math.dist(target_lab, _rgb_to_lab(best_color["RGB"]))
-    for color in colors[1:]:
-        distance = math.dist(target_lab, _rgb_to_lab(color["RGB"]))
-        if distance < best_distance:
-            best_color    = color
-            best_distance = distance
-    return best_color, best_distance
+    target_lab = _rgb_to_lab(rgb)
+    nearest = min(colors, key=lambda color: math.dist(target_lab, _rgb_to_lab(color["RGB"])))
+    return nearest, math.dist(target_lab, _rgb_to_lab(nearest["RGB"]))

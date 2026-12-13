@@ -95,20 +95,6 @@ async def test_tts_cache_reuses_valid_audio_and_separates_voice_settings(monkeyp
     assert len(calls) == 2
 
 
-async def test_tts_replaces_corrupt_cached_audio(monkeypatch, tmp_path):
-    context = _context(tmp_path)
-    calls   = _install_response(monkeypatch, _response(b"ID3fresh", "audio/mpeg"))
-
-    first = await voice.text_to_speech("修复缓存", context)
-    assert first is not None
-    Path(first).write_bytes(b"<html>")
-    second = await voice.text_to_speech("修复缓存", context)
-
-    assert second == first
-    assert Path(second).read_bytes() == b"ID3fresh"
-    assert len(calls) == 2
-
-
 @pytest.mark.parametrize(
     "text",
     ["", "   ", "x" * (voice.MAX_TTS_TEXT_LENGTH + 1)],

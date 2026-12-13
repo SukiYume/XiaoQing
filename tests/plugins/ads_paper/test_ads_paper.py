@@ -268,7 +268,7 @@ async def test_free_text_commands_preserve_quotes_backslashes_and_spacing(tmp_pa
     note_text = (await _paper(context, f"note 2401.12345 {content}"))[0]
 
     assert "已添加笔记" in note_text
-    notes = context.state["paper_storage"].get_paper_notes("2401.12345", "qq:10001")
+    notes = PaperStorage(tmp_path).get_paper_notes("2401.12345", "qq:10001")
     assert notes[0]["content"] == content
 
 
@@ -1118,25 +1118,6 @@ async def test_daily_offers_without_a_ledger_or_token_change_nothing(tmp_path, s
     else:
         assert not harness.context.data_dir.exists(), "关着的账本不收也不建文件"
     assert "ApJ 修改稿" in (await _paper(context, "deadline"))[0], "原有命令照旧"
-
-
-async def test_scix_search_streams_bounded_json_and_preserves_timeout():
-    response = AiohttpResponse(
-        b'{"response":{"numFound":1,"docs":[{"bibcode":"2026Test"}]}}',
-        media_type="application/json",
-    )
-    session = QueuedAiohttpSession(response)
-
-    result = await SciXClient("token", session).search("frb", rows=5, sort="score desc")
-
-    assert result.docs == [{"bibcode": "2026Test"}]
-    method, url, kwargs = session.requests[0]
-    assert method == "GET"
-    assert urlsplit(url).netloc == "api.scixplorer.org"
-    assert urlsplit(url).path == "/v1/search/query"
-    assert kwargs["allow_redirects"] is False
-    assert kwargs["auto_decompress"] is False
-    assert kwargs["timeout"].total == 30
 
 
 async def test_scix_export_accepts_only_its_bounded_legacy_text_json():

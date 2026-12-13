@@ -99,9 +99,7 @@ def _get_appid(context: PluginContextProtocol) -> str:
     """从唯一支持的 secret 层级读取并收窄 App ID。"""
 
     value = context.get_settings_snapshot().plugin_secrets("wolframalpha").get("appid")
-    if type(value) is not str or has_control_characters(value):
-        return ""
-    appid = value.strip()
+    appid = value.strip() if isinstance(value, str) else ""
     return appid if _APPID_PATTERN.fullmatch(appid) is not None else ""
 
 

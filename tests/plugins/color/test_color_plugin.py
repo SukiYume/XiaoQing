@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,15 +102,6 @@ class TestColorDataManager:
             )
         for index, context in enumerate(scopes):
             assert color_data.load_custom_colors(context) == [_custom(str(index))]
-
-    def test_mutation_rejects_invalid_record_without_overwriting_file(self, tmp_path):
-        context = _color_context(tmp_path)
-        color_data.mutate_custom_colors(context, lambda colors: colors.append(_custom("合法色")))
-        with pytest.raises(ValueError):
-            color_data.mutate_custom_colors(
-                context, lambda colors: colors.append({**_custom("坏色"), "hex": "#ffffff"})
-            )
-        assert color_data.load_custom_colors(context) == [_custom("合法色")]
 
 
 class TestColorHandle:
@@ -304,7 +296,7 @@ class TestStellarColorData:
         assert len({row.spectral_type for row in rows}) == 74
         assert rows[0].spectral_type == "M9.5V"
         assert rows[-1].spectral_type == "O1V"
-        assert all(color_convert.STORED_HEX_PATTERN.fullmatch(row.hex_value) for row in rows)
+        assert all(re.fullmatch(r"#[0-9a-f]{6}", row.hex_value) for row in rows)
 
 
 class TestColorImageGeneration:
@@ -368,14 +360,3 @@ def test_color_write_aliases_require_administrator_access():
         action = resolve_catalog_invocation(COLOR_ROOT, alias).node
         assert command_access(action, member) == "bot_admin", alias
         assert command_access(action, member, is_bot_admin=True) is None
-
-
-def test_color_custom_store_rejects_oversized_manual_scope_file(tmp_path):
-    context = _color_context(tmp_path)
-    color_data.mutate_custom_colors(context, lambda colors: colors.append(_custom("已有色")))
-    (custom_file,) = context.data_dir.glob("*.json")
-    original = [{"name": str(index)} for index in range(201)]
-    custom_file.write_text(json.dumps(original), encoding="utf-8")
-    with pytest.raises(ValueError, match="count exceeds"):
-        color_data.mutate_custom_colors(context, lambda colors: colors.clear())
-    assert json.loads(custom_file.read_text(encoding="utf-8")) == original

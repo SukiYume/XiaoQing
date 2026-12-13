@@ -44,8 +44,7 @@ class PaperStorage:
             return value
 
     def _save_json(self, path: Path, data: dict[str, Any]) -> None:
-        with keyed_path_lock(self.data_dir):
-            atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+        atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
     def _add_text_record(self, path: Path, key: str, content: str, user_id: int | str) -> None:
         """在同一锁内追加带作者和时间的文本记录。"""

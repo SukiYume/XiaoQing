@@ -12,7 +12,6 @@ from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.astro_tools import const as astro_const
 from plugins.astro_tools import convert as astro_convert
 from plugins.astro_tools import coord as astro_coord
-from plugins.astro_tools import formula, redshift
 from plugins.astro_tools import formula as astro_formula
 from plugins.astro_tools import main as astro_tools
 from plugins.astro_tools import obj as astro_obj
@@ -339,13 +338,13 @@ def test_luminosity_uses_complete_empirical_coefficients():
 @pytest.mark.parametrize("value", ["0", "nan"])
 @pytest.mark.parametrize("calculation", ["schwarzschild", "luminosity", "lifetime"])
 def test_mass_calculations_reject_non_positive_or_non_finite_values(calculation: str, value: str):
-    result = formula.handle_formula(f"calc {calculation} {value}")
+    result = astro_formula.handle_formula(f"calc {calculation} {value}")
 
     assert result == "质量必须是有限的正数"
 
 
 @pytest.mark.parametrize("value", ["nan", "inf"])
 def test_redshift_rejects_every_non_finite_value(value: str):
-    result = redshift.handle_redshift(value)
+    result = astro_redshift.handle_redshift(value)
 
     assert result == "红移值必须是有限数字"

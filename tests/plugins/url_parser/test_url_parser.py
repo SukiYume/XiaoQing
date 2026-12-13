@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -36,23 +35,6 @@ def _image_response(payload: bytes, *, content_type: str = "image/png") -> Bound
         charset = None,
         headers = {"Content-Type": content_type},
     )
-
-
-def _png_larger_than(limit: int) -> bytes:
-    """一个能正常解码、字节数超过 ``limit`` 的 PNG（靠多个文本块撑大）。"""
-
-    from PIL import Image, PngImagePlugin
-
-    info  = PngImagePlugin.PngInfo()
-    total = 0
-    index = 0
-    while total <= limit:
-        info.add_text(f"padding{index}", "a" * 900_000)
-        total += 900_000
-        index += 1
-    output = io.BytesIO()
-    Image.new("RGB", (2, 2), (1, 2, 3)).save(output, format="PNG", pnginfo=info)
-    return output.getvalue()
 
 
 @pytest.fixture
@@ -111,10 +93,7 @@ async def test_preview_title_uses_declared_charset_or_utf8(context, network, enc
     assert "中文" in result[0]["data"]["text"]
 
 
-@pytest.mark.parametrize(
-    "stale", [b"invalid", _image_bytes("PNG"), None], ids=["corrupt", "mismatched", "oversized"]
-)
-async def test_relative_preview_image_is_validated_cached_and_reused(context, stale, network):
+async def test_relative_preview_image_is_cached_and_reused(context, network):
     page_url                  = "https://example.com/posts/1"
     image_url                 = "https://example.com/assets/cover.jpg"
     network.page.return_value = _html_response(
@@ -123,13 +102,7 @@ async def test_relative_preview_image_is_validated_cached_and_reused(context, st
     )
     payload = _image_bytes("PNG")
     network.image.return_value = _image_response(payload, content_type="image/jpeg")
-    digest    = hashlib.sha256(image_url.encode()).hexdigest()
-    cache_dir = context.data_dir / "url_previews"
-    cache_dir.mkdir()
-    stale_path = cache_dir / f"{digest}.jpg"
-    stale_path.write_bytes(
-        stale if stale is not None else _png_larger_than(url_parser.MAX_IMAGE_BYTES)
-    )
+    digest = hashlib.sha256(image_url.encode()).hexdigest()
 
     first = await url_parser.handle(PluginRequest(text="https://example.com/input"), context)
     second = await url_parser.handle(PluginRequest(text="https://example.com/input"), context)
@@ -137,7 +110,6 @@ async def test_relative_preview_image_is_validated_cached_and_reused(context, st
     expected_name = f"{digest}.png"
     expected_path = context.data_dir / "url_previews" / expected_name
     assert expected_path.read_bytes() == payload
-    assert not stale_path.exists()
     assert first[1]["type"] == "image"
     assert first[1]["data"]["file"].startswith("file:")
     assert second[1] == first[1]

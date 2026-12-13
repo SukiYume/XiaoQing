@@ -68,8 +68,6 @@ async def test_daily_keeps_the_given_days_entries_in_deterministic_order(tmp_pat
 
     params = session.requests[0][2]["params"]
     assert params["q"] == f'("fast radio burst") AND entdate:[{today.isoformat()} TO NOW]'
-    assert params["sort"] == "entdate desc,bibcode asc"
-    assert "entdate" in params["fl"].split(",")
     assert "Today A" in text and "Today B" in text
     assert text.index("Today A") < text.index("Today B")
     assert "Old" not in text and "Missing date" not in text

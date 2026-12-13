@@ -82,21 +82,20 @@ def _citation_key(entry_text: str, opening_index: int, entry_type: str) -> str:
 def parse_bibtex_entries(text: str) -> list[BibTeXEntry]:
     """读取完整条目，保留字段里的 @ 符号。"""
 
-    document                   = str(text or "")
     entries: list[BibTeXEntry] = []
     position                   = 0
     while True:
-        marker = document.find("@", position)
+        marker = text.find("@", position)
         if marker < 0:
             break
-        header = _ENTRY_HEADER.match(document, marker)
+        header = _ENTRY_HEADER.match(text, marker)
         if header is None:
             position = marker + 1
             continue
         entry_type    = header.group(1).lower()
         opening_index = header.end() - 1
-        end           = _find_entry_end(document, opening_index)
-        entry_text    = document[marker:end]
+        end           = _find_entry_end(text, opening_index)
+        entry_text    = text[marker:end]
         local_opening = opening_index - marker
         entries.append(
             BibTeXEntry(
@@ -106,7 +105,7 @@ def parse_bibtex_entries(text: str) -> list[BibTeXEntry]:
             )
         )
         position = end
-    if document.strip() and not entries:
+    if text.strip() and not entries:
         raise BibTeXParseError("document contains no valid BibTeX entries")
     return entries
 

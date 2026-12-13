@@ -339,7 +339,7 @@ def _parse_channels(value: str, *, label: str, count: int, maximum: int) -> list
 
 
 def _color_row(color: ColorRecord, index: int) -> str:
-    pinyin = f"（{color['pinyin']}）" if color.get("pinyin") else ""
+    pinyin = f"（{color['pinyin']}）" if color["pinyin"] else ""
     return f"{index}. {color['name']}{pinyin} · {color['hex']}"
 
 
@@ -378,13 +378,6 @@ def _format_color_page(
     )
 
 
-def _handle_catalog(request: ColorRequest, colors: Sequence[ColorRecord]) -> Segments:
-    log.info(LogEvent("catalog.browse", page=request.page, count=len(colors)))
-    return _format_color_page(
-        colors, title="颜色目录", page=request.page, page_command=lambda page: f"/color list {page}"
-    )
-
-
 def _handle_keyword(request: ColorRequest, colors: Sequence[ColorRecord]) -> Segments:
     matches = query.find_by_keyword(colors, request.value)
     log.info(
@@ -403,7 +396,7 @@ def _handle_keyword(request: ColorRequest, colors: Sequence[ColorRecord]) -> Seg
 async def _handle_name(
     request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
-    color = query.find_by_name(colors, request.value)
+    color = query.find_exact(colors, "name", request.value)
     log.info(LogEvent("name.query", found=color is not None))
     if color is None:
         matches = query.find_by_keyword(colors, request.value)
@@ -420,29 +413,50 @@ async def _handle_name(
     return await _found_color_response(color, picture=request.picture, context=context)
 
 
-async def _nearest_color_response(
-    colors: Sequence[ColorRecord],
-    *,
-    input_label: str,
-    input_rgb: list[int],
-    picture: bool,
-    context: PluginContextProtocol,
+async def _handle_color_value(
+    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
-    nearest = query.find_nearest_by_rgb(colors, input_rgb)
-    if nearest is None:
-        raise RuntimeError("color palette is empty")
-    color, distance = nearest
+    """按 RGB、HEX 或 CMYK 查询：有完全相同的收录色就给它，否则给最接近的一种。"""
+
+    field: Literal["RGB", "hex", "CMYK"]
+    key  : list[int] | str
+    if request.action == "rgb":
+        rgb = _parse_channels(request.value, label="RGB", count=3, maximum=convert.RGB_MAX)
+        field = "RGB"
+        key   = rgb
+        label = f"RGB {', '.join(str(channel) for channel in rgb)}"
+    elif request.action == "hex":
+        try:
+            rgb = convert.hex_to_rgb(request.value)
+        except ValueError as exc:
+            raise ColorInputError(str(exc)) from exc
+        field = "hex"
+        key   = convert.rgb_to_hex(rgb)
+        label = f"HEX {key}"
+    else:
+        cmyk = _parse_channels(request.value, label="CMYK", count=4, maximum=convert.CMYK_MAX)
+        rgb   = convert.cmyk_to_rgb(cmyk)
+        field = "CMYK"
+        key   = cmyk
+        label = f"CMYK {', '.join(str(channel) for channel in cmyk)}"
+
+    exact = query.find_exact(colors, field, key)
+    log.info(LogEvent(f"{request.action}.query", exact=exact is not None))
+    if exact is not None:
+        return await _found_color_response(exact, picture=request.picture, context=context)
+
+    color, distance = query.find_nearest_by_rgb(colors, rgb)
     result = [
         text(
             "🎯 最接近的收录色（近似匹配）\n"
-            f"输入：{input_label}\n"
+            f"输入：{label}\n"
             f"CIE76 色差：{distance:.2f}\n\n"
             f"{data_manager.format_color_info(color)}"
         )
     ]
-    if picture:
+    if request.picture:
         image_path = await image_gen.generate_color_image(
-            "输入颜色", input_rgb, context.data_dir / "images", context
+            "输入颜色", rgb, context.data_dir / "images", context
         )
         if image_path:
             result.append(text("色卡显示输入颜色："))
@@ -450,68 +464,12 @@ async def _nearest_color_response(
     return result
 
 
-async def _handle_rgb(
-    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
-) -> Segments:
-    rgb = _parse_channels(request.value, label="RGB", count=3, maximum=convert.RGB_MAX)
-    exact = query.find_by_rgb(colors, rgb)
-    log.info(LogEvent("rgb.query", exact=exact is not None))
-    if exact is not None:
-        return await _found_color_response(exact, picture=request.picture, context=context)
-    return await _nearest_color_response(
-        colors,
-        input_label = f"RGB {', '.join(str(channel) for channel in rgb)}",
-        input_rgb   = rgb,
-        picture     = request.picture,
-        context     = context,
-    )
-
-
-async def _handle_hex(
-    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
-) -> Segments:
-    try:
-        rgb = convert.hex_to_rgb(request.value)
-    except ValueError as exc:
-        raise ColorInputError(str(exc)) from exc
-    normalized = convert.rgb_to_hex(rgb)
-    color      = query.find_by_hex(colors, normalized)
-    log.info(LogEvent("hex.query", exact=color is not None))
-    if color is not None:
-        return await _found_color_response(color, picture=request.picture, context=context)
-    return await _nearest_color_response(
-        colors,
-        input_label = f"HEX {normalized}",
-        input_rgb   = rgb,
-        picture     = request.picture,
-        context     = context,
-    )
-
-
-async def _handle_cmyk(
-    request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
-) -> Segments:
-    cmyk = _parse_channels(request.value, label="CMYK", count=4, maximum=convert.CMYK_MAX)
-    exact = query.find_by_cmyk(colors, cmyk)
-    log.info(LogEvent("cmyk.query", exact=exact is not None))
-    if exact is not None:
-        return await _found_color_response(exact, picture=request.picture, context=context)
-    rgb = convert.cmyk_to_rgb(cmyk)
-    return await _nearest_color_response(
-        colors,
-        input_label = f"CMYK {', '.join(str(channel) for channel in cmyk)}",
-        input_rgb   = rgb,
-        picture     = request.picture,
-        context     = context,
-    )
-
-
 async def _handle_auto(
     request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
     value = request.value
     if convert.HEX_INPUT_PATTERN.fullmatch(value) is not None:
-        return await _handle_hex(
+        return await _handle_color_value(
             ColorRequest("hex", value=value, picture=request.picture), colors, context
         )
 
@@ -520,12 +478,11 @@ async def _handle_auto(
         _ASCII_INTEGER.fullmatch(part) is not None for part in channel_parts
     ):
         action: ColorAction = "rgb" if len(channel_parts) == 3 else "cmyk"
-        handler             = _handle_rgb if action == "rgb" else _handle_cmyk
-        return await handler(
+        return await _handle_color_value(
             ColorRequest(action, value=value, picture=request.picture), colors, context
         )
 
-    exact_name = query.find_by_name(colors, value)
+    exact_name = query.find_exact(colors, "name", value)
     if exact_name is not None:
         if request.page > 1:
             return segments("❌ 精确名称只有 1 页")
@@ -597,7 +554,7 @@ async def _add_custom_color(
 ) -> Segments:
     new_color = _parse_custom_color(definition)
     name      = new_color["name"]
-    if query.find_by_name(colors, name) is not None:
+    if query.find_exact(colors, "name", name) is not None:
         return command_error(f"❌ 「{name}」已经定义过了哦")
 
     def add(current: list[ColorRecord]) -> Literal["added", "duplicate", "full"]:
@@ -640,7 +597,13 @@ async def _handle_palette_request(
     request: ColorRequest, colors: Sequence[ColorRecord], context: PluginContextProtocol
 ) -> Segments:
     if request.action == "catalog":
-        return _handle_catalog(request, colors)
+        log.info(LogEvent("catalog.browse", page=request.page, count=len(colors)))
+        return _format_color_page(
+            colors,
+            title        = "颜色目录",
+            page         = request.page,
+            page_command = lambda page: f"/color list {page}",
+        )
     if request.action == "auto":
         return await _handle_auto(request, colors, context)
     if request.action == "random":
@@ -649,12 +612,8 @@ async def _handle_palette_request(
         return await _found_color_response(selected, picture=request.picture, context=context)
     if request.action == "name":
         return await _handle_name(request, colors, context)
-    if request.action == "rgb":
-        return await _handle_rgb(request, colors, context)
-    if request.action == "hex":
-        return await _handle_hex(request, colors, context)
-    if request.action == "cmyk":
-        return await _handle_cmyk(request, colors, context)
+    if request.action in {"rgb", "hex", "cmyk"}:
+        return await _handle_color_value(request, colors, context)
     if request.action == "keyword":
         return _handle_keyword(request, colors)
     if request.action == "write":

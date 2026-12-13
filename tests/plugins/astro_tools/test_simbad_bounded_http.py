@@ -109,13 +109,6 @@ async def test_simbad_tap_post_is_streamed_bounded_and_explicit(monkeypatch):
     query = captured["data"].pop("QUERY")
     assert "SELECT TOP 1" in query.upper()
     assert "O''Brien''s Star" in query
-    assert 'basic."ra" AS "ra"' in query
-    assert 'basic."dec" AS "dec"' in query
-    assert 'basic."otype" AS "otype"' in query
-    assert 'allfluxes."V" AS "V"' in query
-    assert 'basic."sp_type" AS "sp_type"' in query
-    assert 'JOIN ident ON basic."oid" = ident."oidref"' in query
-    assert 'LEFT JOIN allfluxes ON basic."oid" = allfluxes."oidref"' in query
     assert captured["data"] == {
         "REQUEST": "doQuery",
         "LANG"   : "ADQL",

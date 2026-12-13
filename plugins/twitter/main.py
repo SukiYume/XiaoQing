@@ -15,7 +15,6 @@ import logging
 import random
 import re
 from collections.abc import Mapping
-from itertools import islice
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -130,7 +129,6 @@ _IMAGE_LIMITS                  = ImageValidationLimits(
     max_bytes=MAX_IMAGE_BYTES, max_pixels=MAX_IMAGE_PIXELS, max_frames=MAX_IMAGE_FRAMES
 )
 MAX_IMAGE_CACHE_BYTES    = 2 * 1024 * 1024 * 1024
-MAX_POSTED_STATE_BYTES   = 1024 * 1024
 MAX_MEDIA_URL_CHARS      = 4096
 MAX_USER_ID_CHARS        = 128
 MAX_CURSOR_CHARS         = 4096
@@ -234,7 +232,7 @@ _POSTED_LOCK = asyncio.Lock()
 _FETCH_TASK        : asyncio.Task[str] | None                                              = None
 _MANUAL_SUBSCRIBERS: dict[tuple[PeerId | None, PeerId | None, str], PluginContextProtocol] = {}
 _CLOSING                                                                                   = False
-_POSTED_RESERVATIONS: dict[str, set[str]]                                                  = {}
+_RESERVED_IMAGES: set[str]                                                                 = set()
 
 
 # ──────────────────── 生命周期与配置 ────────────────────
@@ -250,7 +248,7 @@ async def shutdown(context: PluginContextProtocol) -> None:
             _FETCH_TASK.cancel()
             await asyncio.gather(_FETCH_TASK, return_exceptions=True)
         async with _POSTED_LOCK:
-            _POSTED_RESERVATIONS.clear()
+            _RESERVED_IMAGES.clear()
     finally:
         _MANUAL_SUBSCRIBERS.clear()
         _FETCH_TASK = None
@@ -258,11 +256,9 @@ async def shutdown(context: PluginContextProtocol) -> None:
 
 
 def _image_dir(context: PluginContextProtocol) -> Path:
-    """图片缓存目录；返回前确保它存在。"""
+    """图片缓存目录；``BoundedFileCache`` 修剪时会建出它。"""
 
-    save_dir = context.data_dir / "images"
-    save_dir.mkdir(parents=True, exist_ok=True)
-    return save_dir
+    return context.data_dir / "images"
 
 
 def _get_config(context: PluginContextProtocol) -> Mapping[str, object]:
@@ -271,27 +267,27 @@ def _get_config(context: PluginContextProtocol) -> Mapping[str, object]:
     return context.get_settings_snapshot().plugin_secrets("twitter")
 
 
-def _config_strings(
-    context: PluginContextProtocol, key: str, count: int, name_limit: int, value_limit: int
-) -> dict[str, str]:
-    configured             = _get_config(context).get(key)
-    result: dict[str, str] = {}
-    if isinstance(configured, Mapping):
-        for name, value in islice(configured.items(), count):
-            if not isinstance(name, str) or not isinstance(value, str):
-                continue
-            if _has_control_chars(name) or _has_control_chars(value):
-                continue
-            name, value = name.strip(), value.strip()
-            if 0 < len(name) <= name_limit and 0 < len(value) <= value_limit:
-                result[name] = value
-    return result
+def _config_strings(context: PluginContextProtocol, key: str) -> dict[str, str]:
+    """读取非空、不含控制字符的字符串键值配置。"""
+
+    configured = _get_config(context).get(key)
+    if not isinstance(configured, Mapping):
+        return {}
+    pairs = (
+        (name.strip(), value.strip())
+        for name, value in configured.items()
+        if isinstance(name, str)
+        and isinstance(value, str)
+        and not _has_control_chars(name)
+        and not _has_control_chars(value)
+    )
+    return {name: value for name, value in pairs if name and value}
 
 
 def _get_headers(context: PluginContextProtocol) -> dict[str, str]:
     """API 凭据仅用于固定的时间线地址。"""
     headers = {"accept": "application/json", "user-agent": BROWSER_USER_AGENT}
-    for name, value in _config_strings(context, "headers", 64, 128, 8192).items():
+    for name, value in _config_strings(context, "headers").items():
         folded = name.casefold()
         if _HEADER_NAME_PATTERN.fullmatch(name) and folded not in _TRANSPORT_MANAGED_HEADERS:
             headers[folded] = value
@@ -413,7 +409,7 @@ async def _fetch_timeline(
             headers        = _get_headers(context),
             request_kwargs = {
                 "params" : params,
-                "cookies": _config_strings(context, "cookies", 100, 256, 4096),
+                "cookies": _config_strings(context, "cookies"),
                 "proxy"  : _get_proxy(context),
                 "timeout": REQUEST_TIMEOUT_SECONDS,
             },
@@ -480,10 +476,8 @@ def _extract_image_urls(tweet: Mapping[str, Any]) -> list[str]:
 
 
 async def _fetch_media_bytes(url: str, context: PluginContextProtocol) -> bytes | None:
-    """获取受信媒体字节；显式代理与时间线请求使用同一配置。"""
+    """获取已通过地址检查的媒体字节；显式代理与时间线请求使用同一配置。"""
 
-    if not _is_allowed_media_url(url):
-        return None
     # 公共媒体请求只携带以下固定头部，代理和直接连接均不带 API 凭据。
     headers = {"Accept": "image/*", "Accept-Encoding": "identity", "User-Agent": BROWSER_USER_AGENT}
     proxy   = _get_proxy(context)
@@ -707,35 +701,22 @@ def _list_cached_image_names(save_dir: Path) -> list[str]:
     """修剪缓存后列出可发送的普通图片文件，忽略符号链接和内部锁文件。"""
 
     BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS).prune()
-    names: list[str] = []
-    for path in list(save_dir.iterdir()):
-        try:
-            if (
-                _CACHE_FILENAME_PATTERN.fullmatch(path.name) is not None
-                and path.suffix.casefold() in _ALLOWED_LOCAL_IMAGE_SUFFIXES
-                and not path.is_symlink()
-                and path.is_file()
-            ):
-                names.append(path.name)
-        except OSError:
-            continue
-    return sorted(names)
+    return sorted(
+        path.name
+        for path in save_dir.iterdir()
+        if _CACHE_FILENAME_PATTERN.fullmatch(path.name) is not None
+        and path.suffix.casefold() in _ALLOWED_LOCAL_IMAGE_SUFFIXES
+        and path.is_file()
+        and not path.is_symlink()
+    )
 
 
 def _read_posted_names(posted_file: Path, local_names: set[str]) -> set[str]:
-    """有限读取发送状态，只保留仍存在于缓存中的安全文件名。"""
+    """读出已发送且仍在缓存中的图片文件名。"""
 
-    try:
-        if posted_file.is_symlink() or not posted_file.is_file():
-            return set()
-        with posted_file.open("rb") as stream:
-            payload = stream.read(MAX_POSTED_STATE_BYTES + 1)
-        if len(payload) > MAX_POSTED_STATE_BYTES:
-            return set()
-        lines = payload.decode("utf-8").splitlines()
-    except (OSError, UnicodeError):
+    if not posted_file.exists():
         return set()
-    return {line.strip() for line in lines if line.strip() in local_names}
+    return set(posted_file.read_text("utf-8").split()) & local_names
 
 
 async def _get_random_image(context: PluginContextProtocol) -> DeliverySegments | None:
@@ -743,17 +724,15 @@ async def _get_random_image(context: PluginContextProtocol) -> DeliverySegments 
 
     save_dir    = _image_dir(context)
     posted_file = context.data_dir / "posted.txt"
-    key = str(posted_file.resolve(strict=False))
-    cache = BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS)
+    cache       = BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS)
     async with _POSTED_LOCK:
         names = set(await asyncio.to_thread(_list_cached_image_names, save_dir))
         if not names:
             return None
-        posted   = await asyncio.to_thread(_read_posted_names, posted_file, names)
-        reserved = _POSTED_RESERVATIONS.setdefault(key, set())
-        reserved.intersection_update(names)
-        reset_round = posted == names and not reserved
-        available   = sorted(names if reset_round else names - posted - reserved)
+        posted = await asyncio.to_thread(_read_posted_names, posted_file, names)
+        _RESERVED_IMAGES.intersection_update(names)
+        reset_round = posted == names and not _RESERVED_IMAGES
+        available   = sorted(names if reset_round else names - posted - _RESERVED_IMAGES)
         random.shuffle(available)
         for name in available:
             path = await asyncio.to_thread(cache.get_any, (name,))
@@ -772,11 +751,9 @@ async def _get_random_image(context: PluginContextProtocol) -> DeliverySegments 
                 except OSError as exc:
                     log.error(LogEvent("cache.corrupt_unlink_failed", error=exc))
                 continue
-            reserved.add(name)
+            _RESERVED_IMAGES.add(name)
             break
         else:
-            if not reserved:
-                _POSTED_RESERVATIONS.pop(key, None)
             return None
 
     async def settle(delivered: bool) -> None:
@@ -797,9 +774,7 @@ async def _get_random_image(context: PluginContextProtocol) -> DeliverySegments 
                             "".join(f"{item}\n" for item in sorted(sent)),
                         )
             finally:
-                reserved.discard(name)
-                if not reserved and _POSTED_RESERVATIONS.get(key) is reserved:
-                    _POSTED_RESERVATIONS.pop(key, None)
+                _RESERVED_IMAGES.discard(name)
 
     receipt = DeliveryReceipt(
         expected_actions = 1,

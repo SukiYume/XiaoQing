@@ -90,7 +90,7 @@ python -m pip install -e ".[plugins]"
 data/url_parser/url_previews/
 ```
 
-插件用图片 URL 的 SHA-256 加上检查后的扩展名给文件命名。缓存最多 128 项、128 MiB，保留 7 天。再次使用前，插件会检查当前 URL 和 DNS 是否仍然安全，再检查本地图片是否符合格式和大小限制。
+插件用图片 URL 的 SHA-256 加上检查后的扩展名给文件命名。缓存最多 128 项、128 MiB，保留 7 天。再次使用前，插件会检查当前 URL 和 DNS 是否仍然安全。
 
 ---
 

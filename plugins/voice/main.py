@@ -44,6 +44,7 @@ MAX_AUDIO_BYTES     = 10 * 1024 * 1024
 MAX_CACHE_BYTES     = 256 * 1024 * 1024
 
 _AZURE_API_TIMEOUT = aiohttp.ClientTimeout(total=60, connect=10, sock_read=45)
+_KEY_PATTERN          = re.compile(r"[^\x00-\x1f\x7f]{1,512}")
 _REGION_PATTERN       = re.compile(r"[a-z0-9-]{1,32}\Z")
 _VOICE_NAME_PATTERN   = re.compile(r"[A-Za-z0-9-]{1,128}\Z")
 _VOICE_OPTION_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
@@ -78,21 +79,11 @@ class _VoiceSettings:
 # ---------------------------------------------------------------------------
 
 
-def _clean_config_text(
-    value: object, *, default: str, max_chars: int, pattern: re.Pattern[str] | None = None
-) -> str:
-    """收窄短字符串配置；非法显式值回退到安全默认值。"""
+def _config_text(value: object, pattern: re.Pattern[str], default: str) -> str:
+    """收窄短字符串配置；不符合 ``pattern`` 的值回退到默认值。"""
 
-    if not isinstance(value, str) or has_control_characters(value):
-        return default
-    text = value.strip()
-    if (
-        not text
-        or len(text) > max_chars
-        or (pattern is not None and pattern.fullmatch(text) is None)
-    ):
-        return default
-    return text
+    text = value.strip() if isinstance(value, str) else ""
+    return text if pattern.fullmatch(text) else default
 
 
 def _get_proxy(config: Mapping[str, object]) -> str | None:
@@ -110,27 +101,16 @@ def _get_proxy(config: Mapping[str, object]) -> str | None:
 def _get_settings(context: PluginContextProtocol) -> _VoiceSettings | None:
     """构造 TTS 配置；缺少订阅密钥时明确返回 ``None``。"""
 
-    config = context.get_settings_snapshot().plugin_secrets("voice")
-    subscription_key = _clean_config_text(config.get("subscription_key"), default="", max_chars=512)
+    config           = context.get_settings_snapshot().plugin_secrets("voice")
+    subscription_key = _config_text(config.get("subscription_key"), _KEY_PATTERN, "")
     if not subscription_key:
         return None
     return _VoiceSettings(
-        subscription_key = subscription_key,
-        region           = _clean_config_text(
-            config.get("region"), default=DEFAULT_REGION, max_chars=32, pattern=_REGION_PATTERN
-        ),
-        voice_name=_clean_config_text(
-            config.get("voice_name"),
-            default   = DEFAULT_VOICE_NAME,
-            max_chars = 128,
-            pattern   = _VOICE_NAME_PATTERN,
-        ),
-        style=_clean_config_text(
-            config.get("style"), default=DEFAULT_STYLE, max_chars=64, pattern=_VOICE_OPTION_PATTERN
-        ),
-        role=_clean_config_text(
-            config.get("role"), default=DEFAULT_ROLE, max_chars=64, pattern=_VOICE_OPTION_PATTERN
-        ),
+        subscription_key=subscription_key,
+        region=_config_text(config.get("region"), _REGION_PATTERN, DEFAULT_REGION),
+        voice_name=_config_text(config.get("voice_name"), _VOICE_NAME_PATTERN, DEFAULT_VOICE_NAME),
+        style=_config_text(config.get("style"), _VOICE_OPTION_PATTERN, DEFAULT_STYLE),
+        role=_config_text(config.get("role"), _VOICE_OPTION_PATTERN, DEFAULT_ROLE),
         proxy=_get_proxy(config),
     )
 
@@ -148,36 +128,6 @@ def _looks_like_mp3(payload: bytes) -> bool:
     )
 
 
-def _get_cached_audio(cache: BoundedFileCache, filename: str) -> Path | None:
-    """读取并校验缓存头；损坏的旧缓存会被移除，随后允许重新生成。"""
-
-    path = cache.get_any((filename,))
-    if path is None:
-        return None
-    try:
-        size = path.stat().st_size
-        with path.open("rb") as stream:
-            header = stream.read(3)
-    except OSError:
-        return None
-    if 3 <= size <= MAX_AUDIO_BYTES and _looks_like_mp3(header):
-        return path
-    try:
-        path.unlink(missing_ok=True)
-    except OSError as exc:
-        log.error(LogEvent("cache.corrupt_unlink_failed", error=exc))
-    return None
-
-
-def _tts_cache_key(text: str, settings: _VoiceSettings) -> str:
-    """把正文与全部音色设置纳入内容寻址键，防止配置切换后误命中。"""
-
-    material = "\0".join(
-        (text, settings.region, settings.voice_name, settings.style, settings.role)
-    )
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
-
-
 async def text_to_speech(text: str, context: PluginContextProtocol) -> str | None:
     """把有限文本转换为本地 MP3；失败时返回 ``None``。"""
 
@@ -192,10 +142,14 @@ async def text_to_speech(text: str, context: PluginContextProtocol) -> str | Non
         return None
 
     try:
-        cache_key   = _tts_cache_key(normalized_text, settings)
+        # 正文与全部音色设置都进缓存键，配置切换后不会误命中。
+        material = "\0".join(
+            (normalized_text, settings.region, settings.voice_name, settings.style, settings.role)
+        )
+        cache_key   = hashlib.sha256(material.encode("utf-8")).hexdigest()
         filename    = f"tts_{cache_key}.mp3"
         cache       = BoundedFileCache(Path(context.data_dir) / "audio", _TTS_CACHE_LIMITS)
-        output_file = await asyncio.to_thread(_get_cached_audio, cache, filename)
+        output_file = await asyncio.to_thread(cache.get_any, (filename,))
         if output_file is not None:
             return str(output_file.resolve())
 
@@ -219,7 +173,7 @@ async def text_to_speech(text: str, context: PluginContextProtocol) -> str | Non
 
         async with _TTS_LOCKS.hold(cache_key):
             # 等待同键请求期间，先发请求的协程可能已经填好缓存。
-            output_file = await asyncio.to_thread(_get_cached_audio, cache, filename)
+            output_file = await asyncio.to_thread(cache.get_any, (filename,))
             if output_file is not None:
                 return str(output_file.resolve())
 

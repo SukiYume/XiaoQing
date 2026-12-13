@@ -48,15 +48,6 @@ def _get_scix_token(context: PluginContextProtocol) -> str:
     return ""
 
 
-def _get_storage(context: PluginContextProtocol) -> PaperStorage:
-    """在当前插件实例中复用存储实例及其目录级锁。"""
-
-    storage: PaperStorage = context.state.setdefault(
-        "paper_storage", PaperStorage(context.data_dir)
-    )
-    return storage
-
-
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理 ``/paper`` 命令；本地功能不依赖 SciX Token。"""
     try:
@@ -70,7 +61,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if subcommand == "help":
             return segments("❌ 用法: /paper help" if subcommand_args.strip() else _HELP_TEXT)
 
-        storage = _get_storage(context)
+        storage = PaperStorage(context.data_dir)
         user_id = request.user_id
         if user_id is None:
             raise ValueError("ADS Paper requires a user_id")
@@ -146,7 +137,7 @@ async def forget(scope: str, context: PluginContextProtocol) -> None:
 
     if not is_private_scope(scope):
         return
-    storage = _get_storage(context)
+    storage = PaperStorage(context.data_dir)
     address = parse_scope(scope)
     user_id = scoped_owner(address.channel_id, address.target_id)
     await asyncio.to_thread(storage.clear_identity, user_id)
@@ -162,7 +153,7 @@ async def scheduled_offers(context: PluginContextProtocol) -> list[ScheduledDeli
     SciX 查询失败只少那一种论文；一个人的论文整份没取成时记日志，接着查下一个人。
     """
 
-    storage   = _get_storage(context)
+    storage   = PaperStorage(context.data_dir)
     token     = _get_scix_token(context)
     local_now = now_in_configured_timezone(context)
     owners    = await asyncio.to_thread(storage.profile_owners)

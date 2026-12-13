@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
@@ -24,12 +23,7 @@ from core.shared.bounded_http import (
     fetch_public_html,
     validate_public_fetch_target,
 )
-from core.shared.image_validation import (
-    ImageValidationError,
-    ImageValidationLimits,
-    validate_image_bytes,
-    validate_image_path,
-)
+from core.shared.image_validation import ImageValidationLimits, validate_image_bytes
 from core.shared.log import LogEvent
 
 log = logging.getLogger(__name__)
@@ -100,8 +94,6 @@ def _parse_preview_html(html: str) -> tuple[str, str, str]:
     image_reference = _meta_content(
         soup, (("property", "og:image"), ("name", "twitter:image"))
     ).strip()
-    if len(image_reference) > MAX_IMAGE_URL_LENGTH:
-        image_reference = ""
     return title, description, image_reference
 
 
@@ -117,33 +109,13 @@ def _decode_html(body: bytes, charset: str | None) -> str:
 # ──────────────────── 预览图校验与缓存 ────────────────────
 
 
-def _validated_cached_preview(cache: BoundedFileCache, names: tuple[str, ...]) -> Path | None:
-    """只返回内容与扩展名均有效的旧缓存，并清除历史损坏项。"""
-
-    for name in names:
-        path = cache.get_any((name,))
-        if path is None:
-            continue
-        try:
-            validate_image_path(
-                path, limits=_IMAGE_LIMITS, format_extensions=_IMAGE_FORMAT_EXTENSIONS
-            )
-            return path
-        except (ImageValidationError, OSError):
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as exc:
-                log.error(LogEvent("cache.corrupt_unlink_failed", error=exc))
-    return None
-
-
 async def _cache_preview_image(
     page_url: str, image_reference: str, context: PluginContextProtocol
 ) -> str | None:
     """验证、下载并缓存可选预览图；失败时保留文字预览。"""
 
     image_url = urljoin(page_url, image_reference)
-    if not image_url or len(image_url) > MAX_IMAGE_URL_LENGTH:
+    if len(image_url) > MAX_IMAGE_URL_LENGTH:
         return None
 
     try:
@@ -152,8 +124,7 @@ async def _cache_preview_image(
         cache  = BoundedFileCache(context.data_dir / "url_previews", PREVIEW_CACHE_LIMITS)
         digest = hashlib.sha256(image_url.encode("utf-8")).hexdigest()
         cached = await run_sync(
-            _validated_cached_preview,
-            cache,
+            cache.get_any,
             tuple(f"{digest}{extension}" for extension in _IMAGE_FORMAT_EXTENSIONS.values()),
         )
         if cached is not None:

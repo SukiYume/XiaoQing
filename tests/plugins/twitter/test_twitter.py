@@ -409,24 +409,17 @@ async def test_pending_random_image_deliveries_reserve_distinct_files(context, m
     await retry.delivery_receipt.record(False)
 
 
-@pytest.mark.parametrize("state", ["oversized", "invalid", "stale"])
-async def test_random_image_repairs_oversized_and_stale_posted_state(context, state, monkeypatch):
+async def test_random_image_ignores_stale_posted_names(context, monkeypatch):
     image_dir = context.data_dir / "images"
     image_dir.mkdir()
     (image_dir / "current.jpg").write_bytes(_image_bytes("JPEG"))
     posted_file = context.data_dir / "posted.txt"
-    previous    = (
-        b"x" * (twitter.MAX_POSTED_STATE_BYTES + 1)
-        if state == "oversized"
-        else (b"\xff" if state == "invalid" else b"current.jpg\nstale.png\n")
-    )
-    posted_file.write_bytes(previous)
+    posted_file.write_text("current.jpg\nstale.png\n", encoding="utf-8")
     monkeypatch.setattr(twitter.random, "shuffle", lambda values: None)
 
     selected = await twitter.handle(PluginRequest(command="twimg"), context)
 
     assert Path(selected[0]["data"]["file"]).name == "current.jpg"
-    assert posted_file.read_bytes() == previous
     await selected.delivery_receipt.record(True)
     assert posted_file.read_text(encoding="utf-8") == "current.jpg\n"
 
