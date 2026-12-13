@@ -20,6 +20,7 @@ from core.sdk.delivery import PendingFanout
 from core.sdk.interfaces import DeliveryTarget
 from core.sdk.plugin_base import build_action, text
 from core.sdk.types import CanonicalAction, CanonicalEvent
+from tests.helpers.filesystem_faults import fail_replace_onto
 
 
 @pytest.mark.parametrize(
@@ -166,11 +167,11 @@ def test_invalid_channel_snapshot(temp_app_root, settings, field):
     assert manager.snapshot().config_status is ConfigSourceStatus.INVALID
 
 
-def test_merge_file_failure_restores_all_stores_and_code(tmp_path):
+def test_merge_file_failure_restores_all_stores_and_code(tmp_path, monkeypatch):
     from core.runtime import identity
 
     registry = identity.IdentityRegistry(tmp_path / "accounts.db", {})
-    first    = tmp_path / "first.json"
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
     first.write_bytes(b"original")
     _, code = registry.command("qq:123", "link", "", {}, None)
 
@@ -179,12 +180,11 @@ def test_merge_file_failure_restores_all_stores_and_code(tmp_path):
         migration.stage(second, b"second")
         return 2
 
-    # 第二个文件的父路径被普通文件占用，第一笔写入和绑定必须一起回滚。
-    second = first / "second.json"
-    with pytest.raises(OSError):
+    # 写第二个文件时磁盘写满，第一笔写入和绑定必须一起回滚。
+    with monkeypatch.context() as disk, pytest.raises(OSError, match="disk full"):
+        fail_replace_onto(disk, "second.json", "disk full")
         registry.command("tg:456", "link", code + " --merge", {"files": prepare}, None)
-    assert first.read_bytes() == b"original"
-    second = tmp_path / "second.json"
+    assert first.read_bytes() == b"original" and not second.exists()
     assert registry.resolve("tg:456") == "tg:456"
     registry.command("tg:456", "link", code + " --merge", {"files": prepare}, None)
     assert first.read_bytes() == b"merged" and second.read_bytes() == b"second"
