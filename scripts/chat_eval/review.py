@@ -40,20 +40,10 @@ def read_turns(path: Path) -> list[dict]:
         row = json.loads(line)
         if not isinstance(row, dict) or not isinstance(row.get("text"), str):
             raise ValueError(f"第 {number} 行缺少聊天文本")
-        if row.get("error") or row.get("errors"):
+        if row.get("error"):
             raise ValueError(f"第 {number} 行记录了采样错误")
         replies = row.get("replies")
-        if replies is None and "reply_segments" in row:
-            # 历史评测用 emissions 保存气泡。段内换行和分条发送要在评阅中分开显示。
-            emissions = row.get("emissions", [])
-            if not isinstance(emissions, list) or not all(
-                isinstance(item, dict) and "segments" in item for item in emissions
-            ):
-                raise ValueError(f"第 {number} 行的气泡记录无效")
-            replies = [render_message(item["segments"]) for item in emissions]
-            if not replies:
-                replies = [render_message(row["reply_segments"])]
-        expect = row.get("expect")
+        expect  = row.get("expect")
         if not isinstance(replies, list) or not all(isinstance(item, str) for item in replies):
             raise ValueError(f"第 {number} 行缺少回复列表")
         if expect not in ("reply", "silence", "observe", "either"):
