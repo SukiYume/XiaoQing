@@ -164,10 +164,10 @@ RETIRED_LIFE_FIELDS = {
         "parent_id",
         "resume_hint",
     },
-    "episodes.json"  : {"aspects"},
+    "episodes.json"  : {"aspects", "dense_moment", "duration_s"},
     "learnings.json" : {"last_used"},
-    "methods.json"   : {"last_used", "uses", "wins"},
-    "resonances.json": {"last_used"},
+    "methods.json"   : {"from_thread", "last_used", "uses", "wins"},
+    "resonances.json": {"last_used", "moment", "quote_from"},
 }
 RETIRED_EVIDENCE_FIELDS = {"aspect_dislike", "aspect_like", "mixed"}
 ONEBOT_SETTINGS         = (

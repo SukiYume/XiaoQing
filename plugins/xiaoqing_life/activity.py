@@ -130,8 +130,6 @@ def episode_rows(
                 "tags": list(item.tags),
                 "uploader": item.uploader,
                 "url": item.url,
-                "duration_s": item.duration_s,
-                "dense_moment": item.dense_moment,
                 "activity": decision.choice,
                 "source": item.source,
                 "item_id": item.item_id,

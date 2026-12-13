@@ -331,15 +331,13 @@ async def test_what_stirred_her_reaches_replies_bedtime_and_sharing(tmp_path):
     now     = at(14).timestamp()
     episode = _episode(store, now - 3600)
     felt    = Resonance(
-        item_id    = "bili:17:101",
-        emotion    = "心疼",
-        why        = "明明舍不得还是让对方走",
-        quote      = LINE,
-        quote_from = "transcript",
-        at         = "50:12",
-        trait      = "坦白不舍",
-        carry      = "舍不得朋友时好好说出来",
-        share      = True,
+        item_id = "bili:17:101",
+        emotion = "心疼",
+        why     = "明明舍不得还是让对方走",
+        quote   = LINE,
+        trait   = "坦白不舍",
+        carry   = "舍不得朋友时好好说出来",
+        share   = True,
     )
     add_resonance(store.resonances, felt, episode, now - 3600)
     runtime.clock = fixed_clock(at(14))

@@ -166,18 +166,15 @@ class DigestThread:
 
 @dataclass(frozen=True, slots=True)
 class Resonance:
-    """触动她的一刻。``emotion`` 是她自己说的感觉；``quote`` 已和材料逐字核对，``quote_from`` 是出处
-    （transcript / passage / comment / danmaku / item），``at`` 是台词在视频里的时间（字幕、转写才有）。"""
+    """触动她的一刻。``emotion`` 是她自己说的感觉；``quote`` 已和材料逐字核对。"""
 
-    item_id   : str
-    emotion   : str
-    why       : str
-    quote     : str
-    quote_from: str
-    at        : str  = ""
-    trait     : str  = ""
-    carry     : str  = ""
-    share     : bool = False
+    item_id: str
+    emotion: str
+    why    : str
+    quote  : str
+    trait  : str  = ""
+    carry  : str  = ""
+    share  : bool = False
 
 
 @dataclass(slots=True)
@@ -305,16 +302,6 @@ def exact_texts(texts: Mapping[str, str]) -> dict[str, str]:
     """去掉语音转写的编号：词条和表达只认能逐字对上的原文。"""
 
     return {ref: text for ref, text in texts.items() if not ref.startswith("a")}
-
-
-def ref_times(items: list[SourceItem]) -> dict[str, str]:
-    """字幕段和语音转写小段的编号 -> 在视频里的时间（“3:20”）。"""
-
-    times: dict[str, str] = {}
-    for index, item in enumerate(items, start=1):
-        times.update({p.ref: p.at for p in item.passages if p.at})
-        times.update({ref: at for ref, at, _ in speech_rows(item, index)})
-    return times
 
 
 def build_messages(
@@ -598,15 +585,13 @@ def validate_resonance(
     if is_blocked(spoken, blocked) or is_profane(spoken):
         return None
     return Resonance(
-        item_id    = cited_item(refs[0], items).item_id,
-        emotion    = emotion,
-        why        = why,
-        quote      = quote,
-        quote_from = HIGHLIGHT_FROM[refs[0][:1]],
-        at         = ref_times(items).get(refs[0], ""),
-        trait      = trait,
-        carry      = carry,
-        share      = raw.get("share") is True,
+        item_id = cited_item(refs[0], items).item_id,
+        emotion = emotion,
+        why     = why,
+        quote   = quote,
+        trait   = trait,
+        carry   = carry,
+        share   = raw.get("share") is True,
     )
 
 

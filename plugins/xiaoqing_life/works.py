@@ -421,7 +421,6 @@ def apply_ops(
                 "episode_ids": real,
                 "check"      : check if kind == "todo" else "",
                 "added_at"   : now,
-                "revised_at" : now,
             }
             entries.append(entry)
             if kind != "todo":  # 待核实的不算“刚更新了”，不拿去分享
@@ -432,7 +431,7 @@ def apply_ops(
                 continue
             if entry["kind"] == "item" and not _item_grounded(text, blobs):
                 continue
-            entry.update(text=text, episode_ids=real, revised_at=now)
+            entry.update(text=text, episode_ids=real)
             applied.append(("revise", entry))
         elif op == "remove" and entry is not None:
             entries.remove(entry)
@@ -443,7 +442,7 @@ def apply_ops(
             new_text = text or entry["text"]
             if not text_ok(new_text, blocked):
                 continue
-            entry.update(kind="point", text=new_text, episode_ids=real, check="", revised_at=now)
+            entry.update(kind="point", text=new_text, episode_ids=real, check="")
             work["last_add_at"] = now
             applied.append(("verify", entry))
     return applied

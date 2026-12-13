@@ -72,12 +72,11 @@ def apply_extracted(
             return
         methods.append(
             {
-                "id"         : new_id("m"),
-                "text"       : text,
-                "applies_to" : applies or thread["topic"][:APPLIES_CHARS],
-                "from_thread": thread["id"],
-                "created_at" : now,
-                "status"     : "active",
+                "id"        : new_id("m"),
+                "text"      : text,
+                "applies_to": applies or thread["topic"][:APPLIES_CHARS],
+                "created_at": now,
+                "status"    : "active",
             }
         )
         _trim(methods)

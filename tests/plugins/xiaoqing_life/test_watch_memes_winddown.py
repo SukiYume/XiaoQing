@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import random
 from datetime import datetime
@@ -17,6 +16,7 @@ from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.session import run_session
 from plugins.xiaoqing_life.sources.base import SourceComment, SourceItem
 from plugins.xiaoqing_life.stores import LifeStore
+from tests.helpers.http import image_bytes
 from tests.helpers.settings_snapshot import FakeAI
 from tests.helpers.xiaoqing_life_test_support import (
     FakeFetcher,
@@ -54,7 +54,7 @@ def _watch_routes(cid: int = 99) -> dict[str, Any]:
     }
 
 
-async def test_session_watches_clicked_videos_and_stores_dense_moment(store):
+async def test_session_watches_clicked_videos_and_tells_her_the_dense_moment(store):
     routes = {
         "/popular"   : popular_payload(bili_video(1, "视频一"), bili_video(2, "视频二")),
         "/reply/main": comments_payload(bili_reply("好看")),
@@ -70,17 +70,13 @@ async def test_session_watches_clicked_videos_and_stores_dense_moment(store):
         store, make_cfg(), planner.Decision("hot_scroll", "s", {"source": "bili_popular"}), deps
     )
     episode = store.episodes[0]
-    assert episode["uploader"] == "UP主甲" and episode["duration_s"] == 345
-    assert episode["dense_moment"] == "1:00 前后弹幕最密"
+    assert episode["uploader"] == "UP主甲"
+    assert "1:00 前后弹幕最密" in str(ai.calls)
     assert sum("web-interface/view" in c[0] for c in fetch.calls) == 2  # 最多看两个
 
 
 def _png(color: int = 0) -> bytes:
-    from PIL import Image
-
-    buffer = io.BytesIO()
-    Image.new("RGB", (8, 8), (color, 10, 20)).save(buffer, format="PNG")
-    return buffer.getvalue()
+    return image_bytes("PNG", (color, 10, 20), size=(8, 8))
 
 
 def _meme_items(*pictures: str) -> list[SourceItem]:

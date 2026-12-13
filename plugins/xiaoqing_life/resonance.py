@@ -38,12 +38,11 @@ def add(
     """
 
     episode["resonance"] = {
-        "emotion"   : resonance.emotion,
-        "why"       : resonance.why,
-        "quote"     : resonance.quote,
-        "quote_from": resonance.quote_from,
-        "trait"     : resonance.trait,
-        "carry"     : resonance.carry,
+        "emotion": resonance.emotion,
+        "why"    : resonance.why,
+        "quote"  : resonance.quote,
+        "trait"  : resonance.trait,
+        "carry"  : resonance.carry,
     }
     row = {
         "id"        : new_id("r"),
@@ -54,7 +53,6 @@ def add(
         "uploader"  : episode["uploader"],
         "url"       : episode["url"],
         **episode["resonance"],
-        "moment"   : resonance.at,
         "share"    : resonance.share,
         "topics"   : list(episode["topics"]),
         "cues"     : list(episode["cues"]),

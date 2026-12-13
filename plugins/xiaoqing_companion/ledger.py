@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import secrets
@@ -11,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from core.sdk.interfaces import OwnerMigration
-from core.shared.atomic_store import atomic_write_text, keyed_path_lock
+from core.shared.atomic_store import keyed_path_lock, load_json, write_json
 from core.shared.log import LogEvent
 
 from .config import CompanionConfig, valid_scope
@@ -64,11 +63,7 @@ def _path(directory: Path, scope: str) -> Path:
 def _load(directory: Path, scope: str) -> dict[str, Any]:
     """一本账文件里存的内容；文件不存在是一本新账（开关按配置的默认），内容读不懂时抛出。"""
 
-    try:
-        ledger: dict[str, Any] = json.loads(_path(directory, scope).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    return ledger
+    return load_json(_path(directory, scope), {})
 
 
 def _expired(offer: Mapping[str, Any], now: float) -> bool:
@@ -126,7 +121,7 @@ def _save(path: Path, ledger: Mapping[str, Any]) -> None:
     }
     if "enabled" in ledger:
         persisted["enabled"] = ledger["enabled"]
-    atomic_write_text(path, json.dumps(persisted, ensure_ascii=False, indent=2))
+    write_json(path, persisted)
 
 
 def is_on(ledger: Mapping[str, Any], scope: str, cfg: CompanionConfig) -> bool:
