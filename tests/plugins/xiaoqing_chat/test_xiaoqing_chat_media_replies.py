@@ -1,4 +1,4 @@
-"""带媒体回复和持久化。"""
+"""带媒体的回复和持久化，表达与黑话的选取、抽取、推断和会话重置。"""
 
 from __future__ import annotations
 
@@ -349,17 +349,20 @@ def _ai_service(complete) -> SimpleNamespace:
     return SimpleNamespace(complete=complete)
 
 
-async def _mine(state, text: str, items: list[dict]) -> None:
-    service = _ai_service(AsyncMock(return_value=_ai_result(items)))
+async def _mine(state, text: str, items: list[dict], *verdicts: dict) -> AsyncMock:
+    """对一段发言做一次黑话挖掘：模型先回抽取的 ``items``，库里有够用法的未确认词条时再依次回 ``verdicts``。"""
+
+    call = AsyncMock(side_effect=[_ai_result(items), *map(_ai_result, verdicts)])
     await mine_jargon(
         store               = state.bw_jargon_store,
         chat_id             = group_scope(1),
         bot_name            = "小青",
         expected_generation = "",
         messages=[StoredMessage(role="user", name="用户", content=text, ts=time.time())],
-        secrets = {"_ai": service},
+        secrets = {"_ai": _ai_service(call)},
         llm     = LLM,
     )
+    return call
 
 
 async def test_meme_extraction_accepts_supported_correction(state):
@@ -413,28 +416,28 @@ async def test_candidate_never_overwrites_a_confirmed_meaning(state):
 _TWO_USES = ["对方(甲)：来杯快乐水", "对方(乙)：今天又喝了两瓶快乐水"]
 
 
-async def _infer(db: dict, verdict: dict) -> tuple[int, AsyncMock]:
-    from plugins.xiaoqing_chat.expression.bw_jargon_miner import _infer_pending_meanings
-
-    call = AsyncMock(return_value=_ai_result(verdict))
-    secrets = {"_ai": _ai_service(call)}
-    changed = await _infer_pending_meanings(secrets, db, LLM, chat_id=group_scope(1))
-    return changed, call
+def _pending_word(**fields) -> JargonRecord:
+    return JargonRecord(
+        "快乐水", scope_chat_id=group_scope(1), count=3, raw_content=list(_TWO_USES), **fields
+    )
 
 
 async def test_inference_confirms_only_with_stated_and_cited_evidence(state):
-    db = {
-        "a": JargonRecord(
-            "快乐水", scope_chat_id=group_scope(1), count=3, raw_content=list(_TWO_USES)
-        ),
-        "b": JargonRecord(
-            "乙", scope_chat_id=group_scope(1), meaning="定论", count=3, confirmed=True
-        ),
-    }
-    changed, call = await _infer(db, {"meaning": "碳酸饮料", "sufficient": True, "support": [1, 2]})
-    assert changed == 1 and call.await_count == 1
-    assert (db["a"].meaning, db["a"].confirmed) == ("碳酸饮料", True)
-    assert db["b"].meaning == "定论"
+    _seed_jargon(
+        state,
+        [
+            _pending_word(),
+            JargonRecord(
+                "乙", scope_chat_id=group_scope(1), meaning="定论", count=3, confirmed=True
+            ),
+        ],
+    )
+    verdict = {"meaning": "碳酸饮料", "sufficient": True, "support": [1, 2]}
+    call    = await _mine(state, "今天天气不错", [], verdict)
+    assert call.await_count == 2
+    record = _record(state, "快乐水")
+    assert (record.meaning, record.confirmed) == ("碳酸饮料", True)
+    assert _record(state, "乙").meaning == "定论"
     prompt = call.await_args.args[1][0]["content"]
     assert "[1]\n对方(甲)：来杯快乐水" in prompt and "[2]\n对方(乙)" in prompt
 
@@ -452,16 +455,12 @@ async def test_inference_confirms_only_with_stated_and_cited_evidence(state):
     ],
 )
 async def test_unsupported_or_hedged_inference_stays_a_candidate(state, verdict):
-    db = {
-        "a": JargonRecord(
-            "快乐水", scope_chat_id=group_scope(1), count=3, raw_content=list(_TWO_USES)
-        )
-    }
-    changed, call = await _infer(db, verdict)
-    assert changed == 1 and call.await_count == 1
-    assert db["a"].confirmed is False and db["a"].meaning == verdict["meaning"]
-    assert db["a"].last_inference_count == 3  # 等出现更多用法再推断
-    assert (await _infer(db, verdict))[1].await_count == 0
+    _seed_jargon(state, [_pending_word()])
+    assert (await _mine(state, "今天天气不错", [], verdict)).await_count == 2
+    record = _record(state, "快乐水")
+    assert record.confirmed is False and record.meaning == verdict["meaning"]
+    assert record.last_inference_count == 3  # 等出现更多用法再推断
+    assert (await _mine(state, "今天天气不错", [])).await_count == 1
 
 
 def test_unconfirmed_meaning_is_a_marked_guess_and_never_a_transfer_candidate(state):

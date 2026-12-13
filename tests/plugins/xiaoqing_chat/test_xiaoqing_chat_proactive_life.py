@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import itertools
 import time
 from collections.abc import Sequence
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 import pytest
@@ -19,7 +19,6 @@ from plugins.xiaoqing_chat.life.schedule import local_datetime
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state
-from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_companion import main as companion_main
 from plugins.xiaoqing_memory.model import Note
 from plugins.xiaoqing_memory.scopes import group_subject
@@ -38,11 +37,10 @@ from tests.helpers.xiaoqing_chat_test_support import (
     proactive_run,
     scene,
     settle_chat_background,
+    user_message,
 )
 
 pytestmark = pytest.mark.usefixtures("clock", "no_swallowed_errors")
-
-# 用例加载发行插件，结束时恢复进程原有的插件模块
 
 UID   = 77
 SHARE = {
@@ -59,8 +57,7 @@ SEND_DRAFT = '{"decision":"send","text":"刷到个猫视频，想到你了","lif
 SKIP       = '{"decision":"skip"}'
 
 
-def _user(text: str, ts: float, uid: int = UID) -> StoredMessage:
-    return StoredMessage(role="user", name="阿梨", ts=ts, user_id=uid, content=text)
+_user = partial(user_message, user_id=UID)
 
 
 class FakeLife:
@@ -101,6 +98,27 @@ def _remember(harness: MemoryHarness, user: int, facts: str) -> None:
                 )
             ],
         )
+
+
+def _due_exam(harness: MemoryHarness) -> None:
+    """这位朋友提过的、时间已经过了一小时的“数电期末考试”（统一记忆里的未完话头 ``nloop``）。"""
+
+    harness.store.put_notes(
+        private_scope(UID),
+        [
+            Note(
+                id="nloop",
+                kind="person.loop",
+                scope=private_scope(UID),
+                subject=f"person:qq:{UID}",
+                text="数电期末考试",
+                created_at=NOW - 86400,
+                observed_at=NOW - 86400,
+                expires_at=NOW + 7 * 86400,
+                data={"user_id": UID, "user_name": "阿梨", "due_at": NOW - HOUR, "loop": "open"},
+            )
+        ],
+    )
 
 
 @pytest.mark.parametrize(
@@ -257,23 +275,7 @@ async def test_private_due_open_loop_is_marked_asked_only_when_the_draft_says_it
     """到期的事是由头之一；草稿用 due_ref 说说到了它，送达后才记为已问，只说别的事时它还开着。"""
 
     harness = MemoryHarness(tmp_path / "memory")
-    now     = time.time()
-    harness.store.put_notes(
-        private_scope(UID),
-        [
-            Note(
-                id="nloop",
-                kind="person.loop",
-                scope=private_scope(UID),
-                subject=f"person:qq:{UID}",
-                text="数电期末考试",
-                created_at=now - 86400,
-                observed_at=now - 86400,
-                expires_at=now + 7 * 86400,
-                data={"user_id": UID, "user_name": "阿梨", "due_at": now - 3600, "loop": "open"},
-            )
-        ],
-    )
+    _due_exam(harness)
     run = await private_run(
         mock_context,
         tmp_path,
@@ -291,27 +293,6 @@ async def test_private_due_open_loop_is_marked_asked_only_when_the_draft_says_it
 
 
 # ---- 私聊：账本递来的素材 ----------------------------------------------------------------------
-
-
-def _due_exam(harness: MemoryHarness) -> None:
-    """这位朋友提过的、时间已经过了一小时的“数电期末考试”（统一记忆里的未完话头 ``nloop``）。"""
-
-    harness.store.put_notes(
-        private_scope(UID),
-        [
-            Note(
-                id="nloop",
-                kind="person.loop",
-                scope=private_scope(UID),
-                subject=f"person:qq:{UID}",
-                text="数电期末考试",
-                created_at=NOW - 86400,
-                observed_at=NOW - 86400,
-                expires_at=NOW + 7 * 86400,
-                data={"user_id": UID, "user_name": "阿梨", "due_at": NOW - HOUR, "loop": "open"},
-            )
-        ],
-    )
 
 
 async def _brief_and_exam(
@@ -399,9 +380,6 @@ async def test_a_draft_whose_offer_is_taken_elsewhere_is_not_sent_and_the_rest_i
     await settle_chat_background(mock_context, run.model)
 
 
-_REVISIONS = itertools.count(1)
-
-
 async def test_offers_never_leave_their_own_ledger(mock_context, tmp_path):
     companion = CompanionHarness(
         tmp_path / "companion", private_scope(UID), private_scope(88), group_scope(42)
@@ -423,7 +401,7 @@ async def test_offers_never_leave_their_own_ledger(mock_context, tmp_path):
     private = await private_run(
         mock_context,
         tmp_path,
-        [_user("我是八十八号", NOW - 50 * HOUR, uid=88)],
+        [_user("我是八十八号", NOW - 50 * HOUR, user_id=88)],
         reply     = SKIP,
         life      = _NoLife(),
         facts     = "",
@@ -468,7 +446,9 @@ def _friends_scene(
         companion = companion,
     )
     for user in users:
-        put_history(state, private_scope(user), [_user(f"我是{user}号", NOW - 50 * HOUR, uid=user)])
+        put_history(
+            state, private_scope(user), [_user(f"我是{user}号", NOW - 50 * HOUR, user_id=user)]
+        )
     return state
 
 
@@ -477,15 +457,15 @@ async def _change(change: str, context, companion: CompanionHarness, user: int) 
     发来一句话。"""
 
     if change == "ledger_off":
-        companion_ledger.switch(
-            companion.context.data_dir / "ledgers", private_scope(user), False, time.time()
-        )
+        companion.switch(private_scope(user), False)
         await chat_main.ledger_switched({"scope": private_scope(user), "on": False}, context)
     elif change == "reset":
         await chat_main.forget(private_scope(user), context)
     else:
         put_history(
-            bound_state(context), private_scope(user), [_user("刚看到", time.time() + 1, uid=user)]
+            bound_state(context),
+            private_scope(user),
+            [_user("刚看到", time.time() + 1, user_id=user)],
         )
 
 
@@ -613,23 +593,6 @@ async def test_urgent_wakeup_runs_private_contact_during_busy_slot_and_records_i
     )
 
 
-def _sender(text: str, ts: float, name: str = "阿梨") -> StoredMessage:
-    return StoredMessage(role="user", name=name, ts=ts, user_id=77, content=text)
-
-
-# ---- 候选 -------------------------------------------------------------------------------------
-
-
-class _Life:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows                           = rows
-        self.requests: list[dict[str, Any]] = []
-
-    async def turn_context(self, payload: dict[str, Any]) -> Any:
-        self.requests.append(payload)
-        return {"share_candidates": self.rows}
-
-
 # ---- 起草时她看到的全部材料 -------------------------------------------------------------------
 
 
@@ -637,9 +600,9 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
     mock_context, tmp_path
 ):
     history = [
-        *[_sender(f"第{n}句群聊", NOW - 30 * HOUR + n) for n in range(30)],
+        *[_user(f"第{n}句群聊", NOW - 30 * HOUR + n) for n in range(30)],
         bot_message("昨天分享的歌单", NOW - 26 * HOUR),
-        _sender("NapCat 删库了", NOW - 5 * HOUR, "鱼丸"),
+        _user("NapCat 删库了", NOW - 5 * HOUR, name="鱼丸"),
         bot_message("APOD 开头…（内容较长，只记下开头）", NOW - 2 * HOUR, source="apod"),
     ]
     moment  = local_datetime(NOW)
@@ -680,15 +643,13 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
             Push(ts=NOW - 2 * HOUR, source="apod", local_id="m9", text="APOD 全文" + "x" * 500),
         )
 
-    life = _Life(
-        [
-            {
-                "episode_id": "e7",
-                "line"      : "今天 07:44 在B站搜东西，点开了「后路」（听群里在聊「NapCat 删库」才去搜的），评论区有一句：「给AI配刹车」",
-                "topics"    : ["QQ机器人"],
-                "heard_here": True,
-            }
-        ]
+    life = FakeLife(
+        {
+            "episode_id": "e7",
+            "line"      : "今天 07:44 在B站搜东西，点开了「后路」（听群里在聊「NapCat 删库」才去搜的），评论区有一句：「给AI配刹车」",
+            "topics"    : ["QQ机器人"],
+            "heard_here": True,
+        }
     )
     draft = "鱼丸 上次说的 NapCat，我搜到个留后路的 https://b23.tv/x"
     run   = await proactive_run(
@@ -733,14 +694,12 @@ async def test_a_group_draft_made_with_ledger_material_is_dropped_when_the_ledge
     run = await proactive_run(
         mock_context,
         tmp_path,
-        [_sender("晚上吃啥", NOW - 3 * HOUR)],
+        [_user("晚上吃啥", NOW - 3 * HOUR)],
         reply     = '{"decision":"send","text":"组会改到周四了","offer_refs":[1]}',
         companion = companion,
     )
     assert run.delivery is not None and ("组会改到周四" in run.draft_material()) is offered
-    companion_ledger.switch(
-        companion.context.data_dir / "ledgers", group_scope(42), False, time.time()
-    )
+    companion.switch(group_scope(42), False)
     assert bool(await deliver(mock_context, run.delivery)) is not offered
     record = run.state.proactive_state.get(group_scope(42))
     assert record.last_attempt_ts == 0 and record.count == int(not offered)
@@ -768,7 +727,7 @@ async def test_a_spoken_report_that_failed_is_retried_and_the_offer_is_not_draft
     run       = await proactive_run(
         mock_context,
         tmp_path,
-        [_sender("晚上吃啥", NOW - 3 * HOUR)],
+        [_user("晚上吃啥", NOW - 3 * HOUR)],
         reply     = '{"decision":"send","text":"组会改到周四了","offer_refs":[1]}',
         companion = companion,
     )
@@ -783,7 +742,7 @@ async def test_a_spoken_report_that_failed_is_retried_and_the_offer_is_not_draft
 
     # 下一次检查补报说过，之后再报也只算一次；窗口还开着，有人说了话也不问、结局还等着
     mock_context.capabilities = replace(mock_context.capabilities, companion=working)
-    put_history(run.state, group_scope(42), [_sender("收到", clock.now + 60)])
+    put_history(run.state, group_scope(42), [_user("收到", clock.now + 60)])
     for _ in range(2):
         clock.advance(20 * 60)
         await chat_main.scheduled_proactive(mock_context)

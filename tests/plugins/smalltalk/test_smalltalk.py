@@ -16,7 +16,7 @@ from core.sdk.message import PluginRequest
 from plugins.smalltalk import main as smalltalk
 from tests.helpers import group_scope
 from tests.helpers.assertions import text_segments_text
-from tests.helpers.settings_snapshot import settings_snapshot
+from tests.helpers.settings_snapshot import with_settings_reader
 
 
 class _Context:
@@ -40,10 +40,7 @@ class _Context:
             return_value=[{"type": "record", "data": {"file": "voice.wav"}}]
         )
         self.capabilities = SimpleNamespace(services={"chat.reply": self.chat_reply})
-
-    def get_settings_snapshot(self):
-        config = self.config if isinstance(self.config, dict) else {}
-        return settings_snapshot(config=config)
+        with_settings_reader(self)
 
 
 @pytest.fixture

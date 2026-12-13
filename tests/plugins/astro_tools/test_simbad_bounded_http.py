@@ -18,15 +18,11 @@ from core.shared.bounded_http import (
     ResponseTransportError,
 )
 from plugins.astro_tools import main, obj
-from tests.helpers import app_test_support
 from tests.helpers.app_test_support import app_with_plugin_commands
 from tests.helpers.assertions import logged_events, public_error_reply, text_segments_text
 
 _COLUMN_NAMES = ("ra", "dec", "otype", "V", "sp_type")
 _VALID_ROW    = (10.6847083, 41.26875, "Galaxy", 3.44, "SA(s)b")
-
-
-temp_app_root = app_test_support.temp_app_root
 
 
 class _RawBody:

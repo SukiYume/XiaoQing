@@ -20,7 +20,7 @@ from core.runtime.user_schedules import UserScheduleLimits
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_memory.model import Note, Page, PageLine
 from tests.helpers import private_scope
-from tests.helpers.app_test_support import XiaoQingApp, load_shipped_plugin, set_app_config
+from tests.helpers.app_test_support import XiaoQingApp, load_shipped_plugin, say, set_app_config
 from tests.helpers.xiaoqing_agent_test_support import run_unattended_schedule
 
 ME, FRIEND = 10001, 10002
@@ -53,13 +53,6 @@ def _schedule(app: XiaoQingApp, owner: int) -> str:
         timezone = "Asia/Shanghai",
     )
     return str(entry["id"])
-
-
-async def _say(app: XiaoQingApp, text: str, user_id: int) -> str:
-    reply = await app.dispatcher.run_command_text(
-        text, user_id=user_id, group_id=None, request_id=None
-    )
-    return "".join(str(segment["data"].get("text", "")) for segment in reply)
 
 
 async def _web_app(app: XiaoQingApp) -> tuple[Any, Any, Any]:
@@ -96,7 +89,7 @@ async def dashboard(temp_app_root, monkeypatch):
             await load_shipped_plugin(app, name)
 
         # 两个人各有一条无人值守运行记下的待批准项（关掉自己的账本），他还有一条定时任务和一页记忆
-        assert "打开了" in await _say(app, "/companion on", ME)
+        assert "打开了" in await say(app, "/companion on", ME)
         (mine,) = await run_unattended_schedule(app, monkeypatch, ME, ["/companion off"])
         (theirs,) = await run_unattended_schedule(app, monkeypatch, FRIEND, ["/companion off"])
         my_schedule, their_schedule = _schedule(app, ME), _schedule(app, FRIEND)
@@ -287,4 +280,4 @@ async def test_dashboard_changes_only_own_schedules_and_ledger(dashboard):
     ).status_code == 403
     switched = await browser.call("PUT", "/xiaoqing/ledger", json={"enabled": True})
     assert switched.status_code == 200 and switched.json()["data"]["enabled"] is True
-    assert "账本 u-2-qq-geydambs：关着" in await _say(app, "/companion", FRIEND)
+    assert "账本 u-2-qq-geydambs：关着" in await say(app, "/companion", FRIEND)

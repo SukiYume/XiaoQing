@@ -93,9 +93,9 @@ def test_failed_game_settlement_restores_assets_and_quota(qingpet_db):
 
 @pytest.mark.parametrize(("earned", "actual"), [(500, 0), (497, 3)])
 def test_minigame_clips_reward_to_latest_daily_capacity_and_reports_actual(
-    tmp_path, monkeypatch, earned, actual
+    qingpet_db, monkeypatch, earned, actual
 ):
-    db = Database(str(tmp_path / f"cap-{earned}.db"))
+    db = qingpet_db
     _seed(db)
     conn = db._get_connection()
     conn.execute(
@@ -117,7 +117,6 @@ def test_minigame_clips_reward_to_latest_daily_capacity_and_reports_actual(
     ).fetchone()
     assert ledger["delta"] == actual
     assert db.get_pet("qq:player", GROUP).experience == 5
-    db.cleanup()
 
 
 async def test_main_forwards_message_id_for_idempotent_minigame_replay(

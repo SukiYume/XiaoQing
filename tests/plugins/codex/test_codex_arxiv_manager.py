@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-import tests.helpers.codex_test_support as _fixture_support
 from core.sdk.interfaces import (
     DeliveryTarget,
     PluginCapabilities,
@@ -21,10 +20,7 @@ from tests.helpers.codex_test_support import (
     valid_arxiv_summary,
     wait_manager_idle,
 )
-from tests.helpers.codex_test_support import fake_codex_context as fake_codex_context
 from tests.helpers.companion_test_support import CompanionHarness
-
-reset_codex_manager = _fixture_support.reset_codex_manager
 
 
 async def test_system_arxiv_summary_fans_out_once_and_never_uses_old_session_owner(tmp_path):

@@ -19,6 +19,20 @@ _PUBLIC_ERROR_REPLY = re.compile(
 )
 
 
+# 泄漏检查喂进去的标记串：它们出现在回复或日志里就是漏了。
+CANARY          = "SECRET_CANARY"
+SENSITIVE_ERROR = (
+    f"用户原话 {CANARY} "
+    f"Authorization: Bearer {CANARY} token={CANARY} Cookie: session={CANARY} "
+    f'{{"api_key": "{CANARY}"}} '
+    f"https://user:password@example.test/api?token={CANARY} "
+    rf"C:\Users\user\{CANARY}.txt /home/user/{CANARY}"
+)
+COMMAND_CANARY = "printf COMMAND_SECRET && token=TOKEN_SECRET"
+OUTPUT_CANARY  = "REMOTE_RESPONSE_SECRET"
+HOST_CANARY    = "private-host.internal"
+
+
 def text_segments_text(segments: list[dict], *, separator: str = "") -> str:
     """按顺序拼接 OneBot 文本消息段，并允许调用方保留段间分隔。"""
     return separator.join(

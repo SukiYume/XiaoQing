@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import tests.helpers.codex_test_support as _fixture_support
 from core.sdk.interfaces import PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.router import command_access
@@ -25,11 +24,8 @@ from tests.helpers.codex_test_support import (
     install_fake_manager,
     wait_manager_idle,
 )
-from tests.helpers.codex_test_support import fake_codex_context as fake_codex_context
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import plugin_test_context
-
-reset_codex_manager = _fixture_support.reset_codex_manager
 
 
 def test_codex_manifest_restricts_every_command_to_admins():

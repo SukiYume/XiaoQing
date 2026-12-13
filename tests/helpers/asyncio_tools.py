@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import sys
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 
@@ -25,27 +24,6 @@ async def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> Non
         if loop.time() >= deadline:
             raise AssertionError("condition was not reached in time")
         await asyncio.sleep(0.005)
-
-
-async def resist_cancellation_until_released(
-    entered: asyncio.Event, cancellation_seen: asyncio.Event, release: asyncio.Event
-) -> None:
-    """记录每次取消并继续等待，直到测试显式释放。"""
-    entered.set()
-    while not release.is_set():
-        try:
-            await release.wait()
-        except asyncio.CancelledError:
-            cancellation_seen.set()
-
-
-def cancellation_resistant_callback(
-    entered: asyncio.Event, cancellation_seen: asyncio.Event, release: asyncio.Event
-) -> Callable[[], Awaitable[None]]:
-    """构造无参数的取消抵抗协程回调。"""
-    return functools.partial(
-        resist_cancellation_until_released, entered, cancellation_seen, release
-    )
 
 
 class BlockingConcurrencyProbe:

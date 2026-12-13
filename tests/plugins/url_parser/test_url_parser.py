@@ -15,6 +15,7 @@ from core.sdk.message import PluginRequest
 from core.shared.bounded_http import BoundedHttpResponse, SafeHttpError, UnsafeUrlError
 from plugins.url_parser import main as url_parser
 from tests.helpers.app_test_support import LoggedLines
+from tests.helpers.assertions import CANARY, SENSITIVE_ERROR
 from tests.helpers.http import image_bytes as _image_bytes
 
 
@@ -191,18 +192,6 @@ async def test_preview_concurrency_is_bounded(context, network, monkeypatch):
     )
     assert all(result and result[0]["type"] == "text" for result in results)
     assert peak == 2
-
-
-CANARY = "SECRET_CANARY"
-
-
-SENSITIVE_ERROR = (
-    f"用户原话 {CANARY} "
-    f"Authorization: Bearer {CANARY} token={CANARY} Cookie: session={CANARY} "
-    f'{{"api_key": "{CANARY}"}} '
-    f"https://user:password@example.test/api?token={CANARY} "
-    rf"C:\Users\user\{CANARY}.txt /home/user/{CANARY}"
-)
 
 
 _FORBIDDEN = (CANARY, "Authorization", "Cookie", "user:password", "C:\\Users\\user", "/home/user")

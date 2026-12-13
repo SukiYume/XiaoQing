@@ -20,14 +20,11 @@ from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from core.shared.bounded_http import BoundedHttpResponse
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 from plugins.github import main as github
-from tests.helpers import app_test_support, private_scope
+from tests.helpers import private_scope
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.settings_snapshot import settings_context
-
-temp_app_root = app_test_support.temp_app_root
-
 
 SAMPLE_TRENDING_HTML = """
 <!doctype html>

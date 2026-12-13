@@ -16,13 +16,10 @@ from core.sdk.delivery import load_pending
 from core.sdk.message import PluginRequest
 from core.shared.bounded_http import BoundedHttpResponse, ResponseLimitError
 from plugins.earthquake import main as earthquake
-from tests.helpers import app_test_support, group_scope
+from tests.helpers import group_scope
 from tests.helpers.app_test_support import app_with_plugin_commands, run_targeted_schedule
 from tests.helpers.assertions import logged_events, public_error_reply, text_segments_text
 from tests.helpers.http import bounded_json_response, image_bytes, mocked_aiohttp
-
-temp_app_root = app_test_support.temp_app_root
-
 
 EARTHQUAKE_TEXT = (
     '#地震快讯#<a href="/123">中国地震台网正式测定</a>'

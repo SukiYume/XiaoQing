@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,11 +15,8 @@ from plugins.codex import manager as codex_manager_module
 from plugins.codex.config import load_plugin_config
 from plugins.codex.manager import CodexQueueManager
 from plugins.codex.runner import CodexRunner, CodexRunResult
+from tests.helpers.http import PNG_BYTES
 from tests.helpers.settings_snapshot import plugin_test_context
-
-PNG_BYTES = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
-)
 
 
 def valid_arxiv_summary(date: str, link: str, text: str = "summary") -> str:
@@ -117,13 +113,6 @@ async def wait_manager_idle(manager: CodexQueueManager) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _reset_manager_state() -> None:
-    """隔离测试之间的模块级单例和事件循环锁。"""
-
-    codex_manager_module._MANAGER      = None
-    codex_manager_module._MANAGER_LOCK = asyncio.Lock()
-
-
 def install_fake_manager(
     context: PluginContext, runner: FakeRunner | None = None
 ) -> CodexQueueManager:
@@ -139,15 +128,3 @@ def install_fake_manager(
 
 def arxiv_addon(manager: CodexQueueManager) -> codex_arxiv_summary.ArxivSummaryAddon:
     return codex_arxiv_summary.ArxivSummaryAddon(manager)
-
-
-@pytest.fixture(autouse=True)
-def reset_codex_manager():
-    _reset_manager_state()
-    yield
-    _reset_manager_state()
-
-
-@pytest.fixture(name="context")
-def fake_codex_context(tmp_path):
-    return codex_context(tmp_path)

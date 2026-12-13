@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from core.channels.onebot.codec import encode_action
+from core.channels.onebot.transport import OneBotActionOutcomeUnknown
 from core.sdk.delivery import settle_receipts
 from core.sdk.types import CanonicalAction
 from plugins.xiaoqing_chat import turn_delivery
@@ -25,14 +26,12 @@ from plugins.xiaoqing_chat.message_parts import build_text_message_parts
 from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
 from tests.helpers import private_scope
-from tests.helpers.app_test_support import (
-    OneBotActionOutcomeUnknown,
-    XiaoQingApp,
-    attach_test_channel,
-)
+from tests.helpers.app_test_support import XiaoQingApp, attach_test_channel
 from tests.helpers.assertions import message_event
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
+    bot_replies,
+    chat_slot_is_free,
     scripted_chat_context,
     settle_chat_background,
 )
@@ -137,30 +136,6 @@ async def _finish(context, model: ScriptedChatModel) -> None:
     await settle_chat_background(context, model)
 
 
-def _bot_replies() -> list:
-    """聊天记录里小青说过的话。"""
-
-    return [
-        message for message in get_state().memory_store.get(CHAT_ID) if message.role == "assistant"
-    ]
-
-
-async def _assert_delivery_settled() -> None:
-    """这一轮的回复已经结算：同会话的下一轮不用再等它。"""
-
-    async with asyncio.timeout(1):
-        async with get_state().generation_limiter.admit(
-            chat_id                    = CHAT_ID,
-            user_id                    = "7",
-            max_global                 = 4,
-            max_per_chat               = 1,
-            max_per_user               = 4,
-            max_calls_per_user_per_day = 200,
-            chat_wait_seconds          = 0.0,
-        ):
-            pass
-
-
 @pytest.mark.parametrize(
     "outcomes,sent_texts,recorded_text,message_ids",
     [
@@ -187,10 +162,10 @@ async def test_reply_records_only_bubbles_that_went_out(
 
     assert await watch_requests.waiting_for(mock_context, "w1", CHAT_ID) == (recorded_text != REPLY)
     assert ws.texts == sent_texts
-    (reply,) = _bot_replies()
+    (reply,) = bot_replies(CHAT_ID)
     assert reply.parts == build_text_message_parts(recorded_text)
     assert reply.remote_ids() == message_ids
-    await _assert_delivery_settled()
+    assert await chat_slot_is_free(CHAT_ID, 7)
 
 
 async def test_reply_whose_first_bubble_fails_is_rolled_back(
@@ -203,8 +178,8 @@ async def test_reply_whose_first_bubble_fails_is_rolled_back(
     await _finish(mock_context, turn_model)
 
     assert ws.texts == ["在呢"]
-    assert _bot_replies() == []
-    await _assert_delivery_settled()
+    assert bot_replies(CHAT_ID) == []
+    assert await chat_slot_is_free(CHAT_ID, 7)
 
 
 async def test_collected_bubbles_settle_when_the_server_actually_sends_them(
@@ -216,17 +191,17 @@ async def test_collected_bubbles_settle_when_the_server_actually_sends_them(
 
     actions = await app.channel_manager.receive(message_event(_event()), inline=True)
     assert len(actions) == 3
-    assert _bot_replies() == []
+    assert bot_replies(CHAT_ID) == []
 
     # 与服务端逐条写出的顺序一致：第二条写出失败，剩下的不再写，按失败结算。
     for action, delivered in zip(actions, (True, False, False), strict=True):
         await settle_receipts([action], delivered)
     await _finish(mock_context, turn_model)
 
-    (reply,) = _bot_replies()
+    (reply,) = bot_replies(CHAT_ID)
     assert reply.parts == build_text_message_parts("在呢")
     assert reply.remote_ids() == ()
-    await _assert_delivery_settled()
+    assert await chat_slot_is_free(CHAT_ID, 7)
 
 
 def _emoji_usage(context) -> int:
@@ -288,11 +263,11 @@ async def test_media_delivery_scope(
     assert _emoji_usage(mock_context) == int(expected_media and kind == "emoji")
     if kind in ("builtin_sticker", "unicode_face"):
         assert await _face_usage(mock_context, media["face_id"]) == int(expected_media)
-    await _assert_delivery_settled()
+    assert await chat_slot_is_free(CHAT_ID, 7)
     if not seen:
-        assert _bot_replies() == []
+        assert bot_replies(CHAT_ID) == []
         return
-    (reply,) = _bot_replies()
+    (reply,) = bot_replies(CHAT_ID)
     assert reply.remote_ids() == tuple(
         101 + i for i, outcome in enumerate(outcomes) if outcome is True
     )
@@ -327,23 +302,23 @@ async def test_collected_media_receipts_settle_once(
     app = _app_with_turn(temp_app_root, mock_context, None, parts=parts)
     actions = await app.channel_manager.receive(message_event(_event()), inline=True)
     assert len(actions) == 3
-    assert _bot_replies() == []
+    assert bot_replies(CHAT_ID) == []
     # 乱序回执仍按发送顺序合并，并等待全部在途批次结算。
     for index in (2, 0):
         await settle_receipts([actions[index]], outcomes[index])
-        assert _bot_replies() == []
+        assert bot_replies(CHAT_ID) == []
     await settle_receipts([actions[1]], outcomes[1])
     for action in actions:
         await settle_receipts([action], True)
     await _finish(mock_context, turn_model)
 
-    await _assert_delivery_settled()
+    assert await chat_slot_is_free(CHAT_ID, 7)
     if expected:
-        (reply,) = _bot_replies()
+        (reply,) = bot_replies(CHAT_ID)
         assert [p["media_key"] for p in reply.parts if p["kind"] != "text"] == expected
         assert reply.remote_ids() == ()
     else:
-        assert _bot_replies() == []
+        assert bot_replies(CHAT_ID) == []
 
 
 async def test_full_delivery_excludes_media_without_a_sendable_segment(
@@ -358,6 +333,6 @@ async def test_full_delivery_excludes_media_without_a_sendable_segment(
     await app.channel_manager.receive(message_event({**_event(), "direct_replies": True}))
     await _finish(mock_context, turn_model)
 
-    (reply,) = _bot_replies()
+    (reply,) = bot_replies(CHAT_ID)
     assert reply.parts == build_text_message_parts("文字")
     assert reply.remote_ids() == (101,)

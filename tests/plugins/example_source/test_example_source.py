@@ -19,6 +19,7 @@ from tests.helpers.app_test_support import (
     XiaoQingApp,
     detach_repository_plugin_modules,
     load_shipped_plugin,
+    say,
     set_app_config,
 )
 from tests.helpers.xiaoqing_agent_test_support import run_unattended_schedule
@@ -59,13 +60,6 @@ async def _app(temp_app_root: Path) -> XiaoQingApp:
     return app
 
 
-async def _say(app: XiaoQingApp, text: str, user_id: int) -> str:
-    reply = await app.dispatcher.run_command_text(
-        text, user_id=user_id, group_id=None, request_id=None
-    )
-    return "".join(str(segment["data"].get("text", "")) for segment in reply)
-
-
 def _inbox(app: XiaoQingApp, scope: str) -> list[dict]:
     directory = app.plugin_manager.build_context("xiaoqing_companion").data_dir / "ledgers"
     return list(ledger.read(directory, scope, time.time())["inbox"])
@@ -76,22 +70,22 @@ async def test_a_relayed_note_reaches_the_ledger_and_is_forgotten_with_the_perso
 ):
     app = await _app(temp_app_root)
     try:
-        assert "她会找机会跟他说" in await _say(app, f"/relay send {FRIEND} 明天组会改到十点", ME)
+        assert "她会找机会跟他说" in await say(app, f"/relay send {FRIEND} 明天组会改到十点", ME)
         (offer,) = _inbox(app, private_scope(FRIEND))
         assert (offer["source"], offer["kind"], offer["detail"]) == (
             "example_source",
             "relay.note",
             "明天组会改到十点",
         )
-        assert "明天组会改到十点" in await _say(app, "/relay list", FRIEND)
-        assert "账本没开" in await _say(app, f"/relay send {ME} 收到", FRIEND)
-        assert "用法" in await _say(app, "/relay send 0123 你好", ME)
+        assert "明天组会改到十点" in await say(app, "/relay list", FRIEND)
+        assert "账本没开" in await say(app, f"/relay send {ME} 收到", FRIEND)
+        assert "用法" in await say(app, "/relay send 0123 你好", ME)
 
         # Core 忘掉这个人时（/xc 重置 走的就是这里），示例插件和账本里他的都清掉
         assert await app.plugin_context.forget_scope(private_scope(FRIEND)) == ForgetOutcome()
-        assert "还没有人托她带话" in await _say(app, "/relay list", FRIEND)
+        assert "还没有人托她带话" in await say(app, "/relay list", FRIEND)
         assert _inbox(app, private_scope(FRIEND)) == []
-        assert "收到" in await _say(app, "/relay list", ME), "别人的不动"
+        assert "收到" in await say(app, "/relay list", ME), "别人的不动"
     finally:
         await app.scheduler.shutdown_async()
 

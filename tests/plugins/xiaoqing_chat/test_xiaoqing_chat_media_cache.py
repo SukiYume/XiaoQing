@@ -3,23 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import inspect
 import json
-import threading
+import time
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from PIL import Image
 
 from core.sdk.ai import AIRequestError
+from core.shared.atomic_store import atomic_write_bytes as real_atomic_write_bytes
+from plugins.xiaoqing_chat.media.loading import inspect_image_payload_details
 from plugins.xiaoqing_chat.media.marker_resolver import parse_marker, resolve_marker
 from plugins.xiaoqing_chat.media.rendering import render_local_media_file
+from plugins.xiaoqing_chat.media.sources import resolve_segment_media
 from tests.helpers import group_scope
+from tests.helpers.http import PNG_BYTES
 from tests.helpers.xiaoqing_chat_test_support import (
-    PNG_BYTES,
     VISION_GATEWAY,
     make_media_runtime,
     raw_media_response,
@@ -93,26 +98,21 @@ async def test_identical_media_analysis_is_single_flight(media_context):
     vision.assert_awaited_once()
 
 
-def test_corrupt_image_payload_is_rejected_before_inbox_write(media_context):
-    from plugins.xiaoqing_chat.media.sources import _materialize_resolved_media
+async def test_corrupt_image_payload_is_rejected_before_inbox_write(media_context):
+    segment = {
+        "type": "image",
+        "data": {"file": "base64://" + base64.b64encode(b"not an image").decode()},
+    }
 
     with pytest.raises(ValueError, match="image"):
-        _materialize_resolved_media(
-            b"not actually an image",
-            segment_type = "image",
-            source_name  = "corrupt.png",
-            context      = media_context,
-            media        = make_media_runtime().cfg.media,
+        await resolve_segment_media(
+            segment, context=media_context, media=make_media_runtime().cfg.media, event={}
         )
 
     assert list((media_context.data_dir / "media" / "inbox").glob("*")) == []
 
 
 def test_image_probe_rejects_decompression_bomb():
-    from PIL import Image
-
-    from plugins.xiaoqing_chat.media.loading import inspect_image_payload_details
-
     # 一千万像素宽高的全白位图：压缩后只有十几 KB，但像素数超过 Pillow 的炸弹阈值。
     # 像素预算放得很宽，拒绝只能来自炸弹防护。
     buffer = BytesIO()
@@ -126,59 +126,44 @@ def test_image_probe_rejects_decompression_bomb():
     assert raised.value.reason == "decompression_bomb"
 
 
-def test_concurrent_inbox_writes_cannot_race_past_disk_quota(media_context):
-    import time
-    from concurrent.futures import ThreadPoolExecutor
-    from io import BytesIO
-
-    from PIL import Image
-
-    from core.shared.atomic_store import atomic_write_bytes as real_atomic_write_bytes
-    from plugins.xiaoqing_chat.media.sources import _materialize_resolved_media
-
+async def test_concurrent_inbox_writes_cannot_race_past_disk_quota(media_context):
     def png_bytes(color: str) -> bytes:
         buffer = BytesIO()
         Image.new("RGB", (2, 2), color).save(buffer, format="PNG")
         return buffer.getvalue()
 
-    payloads = [png_bytes("red"), png_bytes("blue")]
-    quota    = max(len(payload) for payload in payloads)
+    segments = [
+        {
+            "type": "image",
+            "data": {"file": "base64://" + base64.b64encode(png_bytes(color)).decode()},
+        }
+        for color in ("red", "blue")
+    ]
+    quota = max(
+        len(base64.b64decode(segment["data"]["file"][len("base64://") :])) for segment in segments
+    )
     media = make_media_runtime(inbox_disk_quota_bytes=quota).cfg.media
-    start = threading.Barrier(len(payloads))
-
-    def materialize(payload: bytes, index: int):
-        start.wait(timeout=2)
-        return _materialize_resolved_media(
-            payload,
-            segment_type = "image",
-            source_name  = f"concurrent-{index}.png",
-            context      = media_context,
-            media        = media,
-        )
 
     def slow_atomic_write(path: Path, payload: bytes) -> None:
         time.sleep(0.05)
         real_atomic_write_bytes(path, payload)
 
-    with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources.atomic_write_bytes", side_effect=slow_atomic_write
-        ),
-        ThreadPoolExecutor(max_workers=2) as executor,
+    with patch(
+        "plugins.xiaoqing_chat.media.sources.atomic_write_bytes", side_effect=slow_atomic_write
     ):
-        futures = [
-            executor.submit(materialize, payload, index) for index, payload in enumerate(payloads)
-        ]
-        for future in futures:
-            future.result(timeout=3)
+        await asyncio.gather(
+            *(
+                resolve_segment_media(segment, context=media_context, media=media, event={})
+                for segment in segments
+            ),
+            return_exceptions=True,
+        )
 
     inbox_files = list((media_context.data_dir / "media" / "inbox").glob("*"))
     assert sum(path.stat().st_size for path in inbox_files) <= quota
 
 
 async def test_local_media_applies_pixel_budget_before_analysis(media_context):
-    from PIL import Image
-
     image_path = media_context.data_dir / "too_many_pixels.png"
     Image.new("RGB", (2, 2), "white").save(image_path)
     runtime = make_media_runtime(max_image_pixels=1)

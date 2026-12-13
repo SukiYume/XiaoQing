@@ -29,9 +29,9 @@ class MemoryHarness:
     def store(self) -> MemoryStore:
         return memory_main.get_runtime(self.context).store
 
-    def service(self, scope: str, caller: str = "xiaoqing_chat") -> SimpleNamespace:
+    def service(self, scope: str) -> SimpleNamespace:
         identity = {
-            "caller"         : caller,
+            "caller"         : "xiaoqing_chat",
             "principal_kind" : "user" if scope else "system",
             "principal_scope": scope,
         }

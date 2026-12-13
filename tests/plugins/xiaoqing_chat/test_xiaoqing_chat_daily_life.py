@@ -12,13 +12,25 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from core.sdk.message import PluginRequest
+from core.sdk.plugin_base import write_json
 from plugins.xiaoqing_chat import handlers
 from plugins.xiaoqing_chat.config.config import ResponsePostProcessConfig, XiaoQingChatConfig
 from plugins.xiaoqing_chat.life import daily_life
 from plugins.xiaoqing_chat.life import extract as life_extract
-from plugins.xiaoqing_chat.life.daily_life import DailyLifeStore, DayEvent, DayRecord, today_block
+from plugins.xiaoqing_chat.life.daily_life import (
+    DailyLifeStore,
+    DayEvent,
+    DayRecord,
+    day_key,
+    today_block,
+)
+from plugins.xiaoqing_chat.life.schedule import local_datetime
 from plugins.xiaoqing_chat.llm.postprocess import process_llm_response
-from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state
+from plugins.xiaoqing_chat.runtime_state import (
+    MAX_REPLY_RECENT_MESSAGES,
+    ChatRuntimeState,
+    bound_state,
+)
 from tests.helpers import group_scope, private_scope
 from tests.helpers.assertions import message_parts
 from tests.helpers.xiaoqing_chat_memory_test_support import (
@@ -79,18 +91,16 @@ def test_today_block_only_reveals_what_already_happened():
 async def test_a_chat_turn_arranges_today_once_when_nothing_is_planned_yet(
     mock_context, sample_private_event
 ):
-    from plugins.xiaoqing_chat.handlers import handle_smalltalk
-    from plugins.xiaoqing_chat.life.daily_life import day_key
-    from plugins.xiaoqing_chat.life.schedule import local_datetime
-
     events = [{"at": "00:00", "text": "熬夜看完一集番"}, {"at": "00:01", "text": "泡了碗面"}]
     day = json.dumps({"events": events}, ensure_ascii=False)
     model = ScriptedChatModel(reply="在呢", reasoning=day)
     scripted_chat_context(mock_context, model, {"life": {"enable_daily_life": True}})
 
     for text in ("你好", "在干嘛"):
-        event = chat_message_event(sample_private_event, text)
-        result = await handle_smalltalk(PluginRequest(text=text, event=event), mock_context)
+        event  = chat_message_event(sample_private_event, text)
+        result = await handlers.handle_smalltalk(
+            PluginRequest(text=text, event=event), mock_context
+        )
         await ack_reply_delivery(result)
         await settle_chat_background(mock_context, model)
 
@@ -191,9 +201,6 @@ def _bubble_turn_context(mock_context, reply: str, sent: list, on_send=None):
 async def test_turn_going_stale_after_a_sent_bubble_records_only_what_went_out(
     mock_context, sample_private_event
 ):
-    from plugins.xiaoqing_chat.handlers import handle_smalltalk
-    from plugins.xiaoqing_chat.runtime_state import MAX_REPLY_RECENT_MESSAGES
-
     sent: list = []
 
     def friend_floods_chat(sent_count: int) -> None:
@@ -211,7 +218,9 @@ async def test_turn_going_stale_after_a_sent_bubble_records_only_what_went_out(
     _bubble_turn_context(mock_context, "一\n\n二\n\n三\n\n四", sent, friend_floods_chat)
     event = chat_message_event(sample_private_event, "你好", direct_replies=True)
     with patch.object(asyncio, "sleep", AsyncMock()):
-        result = await handle_smalltalk(PluginRequest(text="你好", event=event), mock_context)
+        result = await handlers.handle_smalltalk(
+            PluginRequest(text="你好", event=event), mock_context
+        )
 
     assert result == []
     assert len(sent) == 2
@@ -224,25 +233,25 @@ async def test_turn_going_stale_after_a_sent_bubble_records_only_what_went_out(
 
 
 def test_event_detail_is_kept_shown_and_survives_reload(tmp_path):
-    events = daily_life._parse_events(
-        [
-            {
-                "at"    : "12:10",
-                "text"  : "午饭打了糖醋里脊",
-                "detail": "排到我正好是最后一份  阿姨多给了半勺汁",
-            },
-            {"at": "20:00", "text": "天文社看了土星", "detail": "环看得很清楚"},
-            {"at": "08:05", "text": "早八踩点进教室"},
-        ]
-    )
+    raw = [
+        {
+            "at"    : "12:10",
+            "text"  : "午饭打了糖醋里脊",
+            "detail": "排到我正好是最后一份  阿姨多给了半勺汁",
+        },
+        {"at": "20:00", "text": "天文社看了土星", "detail": "环看得很清楚"},
+        {"at": "08:05", "text": "早八踩点进教室"},
+    ]
+    write_json(tmp_path / "life" / "days" / "2026-10-28.json", {"events": raw})
+    first = DailyLifeStore()
+    first.bind(tmp_path)
+    events = first.get("2026-10-28").events
     assert [e.detail for e in events] == [
         "",
         "排到我正好是最后一份 阿姨多给了半勺汁",
         "环看得很清楚",
     ]
-    store = DailyLifeStore()
-    store.bind(tmp_path)
-    store.save(DayRecord(day="2026-10-28", events=events), now=MOMENT)
+    first.save(DayRecord(day="2026-10-28", events=events), now=MOMENT)
     again = DailyLifeStore()
     again.bind(tmp_path)
     record = again.get("2026-10-28")

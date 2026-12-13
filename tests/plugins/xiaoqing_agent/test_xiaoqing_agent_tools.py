@@ -29,6 +29,7 @@ from plugins.xiaoqing_agent.tools import (
     settled_status,
 )
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
+from tests.helpers.http import PNG_BYTES
 from tests.helpers.plugin_manager_test_support import load_production_catalog
 from tests.helpers.xiaoqing_agent_test_support import ADMIN_ID, agent_context
 
@@ -134,11 +135,6 @@ async def test_corrected_write_settles_its_own_error(tmp_path):
         {"commands": ["/demo add 20 乙方"], "retry_of": "/demo add 20 乙"},
     )
     assert settled_status(env, "done") == "done"
-
-
-PNG_BYTES = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
-)
 
 
 @pytest.mark.parametrize("failure", ["error", "cycle", "budget", "update"])

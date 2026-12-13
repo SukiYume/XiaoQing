@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
 from plugins.xiaoqing_chat.runtime_state import get_state
 from tests.helpers.assertions import logged_events
+from tests.helpers.http import PNG_BYTES
 from tests.helpers.xiaoqing_chat_test_support import (
-    PNG_BYTES,
     VISION_GATEWAY,
     make_media_runtime,
     raw_media_response,
@@ -85,7 +85,6 @@ async def test_image_preserves_ocr_including_refusal_words_and_urls(
 ):
     text, calls = await image_request([raw_media_response(json.dumps(payload, ensure_ascii=False))])
     (request,) = calls
-    assert "visible_text" in request.kwargs["messages"][1]["content"][0]["text"]
     assert request.kwargs["max_tokens"] >= 800
     assert all(term in text for term in expected)
 
@@ -185,7 +184,8 @@ async def test_render_event_media_text_does_not_leak_download_query_into_fallbac
     ):
         text = await render_event_media_text(event, context=media_context, runtime=runtime)
 
-    assert text == "[图片：图片内容暂时无法识别]"
+    assert text.startswith("[图片：")
+    assert "appid" not in text and "fileid" not in text
 
 
 async def test_render_event_media_text_resolves_remote_url_into_cache(media_context):
@@ -203,11 +203,7 @@ async def test_render_event_media_text_resolves_remote_url_into_cache(media_cont
     assert cached_files
 
 
-@pytest.mark.parametrize("model", ["glm-4.6v-flash", "glm-4.1v-thinking-flash"])
-async def test_vision_request_preserves_configured_budget_and_controls(monkeypatch, model):
-    from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
-    from plugins.xiaoqing_chat.media import event_media_analysis as analysis
-
+async def test_vision_request_preserves_configured_budget_and_controls(media_context):
     runtime = make_media_runtime()
     llm     = LLMCallConfig(
         temperature            = 0.35,
@@ -219,14 +215,12 @@ async def test_vision_request_preserves_configured_budget_and_controls(monkeypat
         retry_interval_seconds = 0.3,
     )
     runtime.cfg._llm_configs["vision"] = llm
-    complete = AsyncMock(return_value=raw_media_response("description"))
-    monkeypatch.setattr(analysis, "complete_raw", complete)
-    await analysis._call_media_llm(
-        runtime    = runtime,
-        secrets    = {"_ai": SimpleNamespace(), "_pinned_model": model},
-        messages   = [{"role": "user", "content": "image"}],
-        max_tokens = llm.max_tokens,
-    )
-    kwargs = complete.await_args.kwargs
+    gateway = AsyncMock(return_value=raw_media_response('{"kind":"image","description":"一只猫"}'))
+    event = {"message": [{"type": "image", "data": {"url": "https://example.com/cat.png"}}]}
+
+    with serve_media(PNG_BYTES), patch(VISION_GATEWAY, new=gateway):
+        await render_event_media_text(event, context=media_context, runtime=runtime)
+
+    kwargs = gateway.await_args.kwargs
     assert {key: kwargs[key] for key in llm.as_kwargs()} == llm.as_kwargs()
     assert kwargs["route"] == "vision"

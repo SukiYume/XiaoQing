@@ -282,11 +282,11 @@ def test_pet_show_settlement_grants_temporary_champion_title(qingpet_db):
     assert winner.today_coins_earned == 200 and winner.titles.count("展示会冠军") == 1
 
 
-def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-    user         = user_service.get_or_create_user("atomic-treatment", 70022)
-    pet_service.adopt_pet(user.user_id, user.group_id, "药药")
+def _sick_pet_with_medicine(qingpet_db, name: str, group_id: int, pet_name: str):
+    """一只生病的幼年宠物，背包里有一瓶稀有药品。"""
+
+    user = UserService(qingpet_db).get_or_create_user(name, group_id)
+    PetService(qingpet_db).adopt_pet(user.user_id, user.group_id, pet_name)
     pet = qingpet_db.get_pet(user.user_id, user.group_id)
     assert pet is not None
     pet.stage  = PetStage.YOUNG
@@ -294,39 +294,36 @@ def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
     pet.health = 10
     assert qingpet_db.update_pet(pet)
     assert qingpet_db.purchase_item_atomic(user.user_id, user.group_id, "rare_medicine", 1, 0)[0]
+    return user, pet
+
+
+def _treat_quota_used(qingpet_db, user_id: str) -> int:
+    return (
+        qingpet_db._get_connection()
+        .execute(
+            "SELECT COUNT(*) FROM action_quotas WHERE user_id = ? AND action = 'treat'", (user_id,)
+        )
+        .fetchone()[0]
+    )
+
+
+def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
+    user, _pet = _sick_pet_with_medicine(qingpet_db, "atomic-treatment", 70022, "药药")
 
     ok, _message = handle_treat(user.user_id, user.group_id, "稀有药品", qingpet_db)
     persisted_pet       = qingpet_db.get_pet(user.user_id, user.group_id)
     persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
-    quota_used          = (
-        qingpet_db._get_connection()
-        .execute(
-            "SELECT COUNT(*) FROM action_quotas WHERE user_id = ? AND action = 'treat'",
-            (user.user_id,),
-        )
-        .fetchone()[0]
-    )
 
     assert ok is True
     assert persisted_pet is not None
     assert persisted_pet.health == 60
     assert persisted_pet.status == PetStatus.NORMAL
     assert persisted_inventory.items == {}
-    assert quota_used == 1
+    assert _treat_quota_used(qingpet_db, user.user_id) == 1
 
 
 def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-    user         = user_service.get_or_create_user("failed-treatment", 70023)
-    pet_service.adopt_pet(user.user_id, user.group_id, "安安")
-    pet = qingpet_db.get_pet(user.user_id, user.group_id)
-    assert pet is not None
-    pet.stage  = PetStage.YOUNG
-    pet.status = PetStatus.SICK
-    pet.health = 10
-    assert qingpet_db.update_pet(pet)
-    assert qingpet_db.purchase_item_atomic(user.user_id, user.group_id, "rare_medicine", 1, 0)[0]
+    user, pet = _sick_pet_with_medicine(qingpet_db, "failed-treatment", 70023, "安安")
     before = (pet.health, pet.clean, pet.status, pet.version)
 
     connection = qingpet_db._get_connection()
@@ -337,21 +334,13 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
     ok, _message = handle_treat(user.user_id, user.group_id, "稀有药品", qingpet_db)
     persisted_pet       = qingpet_db.get_pet(user.user_id, user.group_id)
     persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
-    quota_used          = (
-        qingpet_db._get_connection()
-        .execute(
-            "SELECT COUNT(*) FROM action_quotas WHERE user_id = ? AND action = 'treat'",
-            (user.user_id,),
-        )
-        .fetchone()[0]
-    )
 
     assert ok is False
     assert (pet.health, pet.clean, pet.status, pet.version) == before
     assert persisted_pet is not None
     assert (persisted_pet.health, persisted_pet.clean, persisted_pet.status) == before[:3]
     assert persisted_inventory.items == {"rare_medicine": 1}
-    assert quota_used == 0
+    assert _treat_quota_used(qingpet_db, user.user_id) == 0
 
 
 async def test_private_task_claim_takes_the_group_after_the_subcommand(

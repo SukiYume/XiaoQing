@@ -2,7 +2,6 @@
 
 import asyncio
 import fnmatch
-import json
 import logging
 import os
 import sys
@@ -17,13 +16,11 @@ try:
 except ImportError:
     pass
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.app.config import ConfigManager
 from core.runtime.dispatcher import Dispatcher
 from core.sdk.address import channel_context
 from core.sdk.router import CommandRouter
@@ -50,33 +47,6 @@ def message_channel():
     """模拟一次从测试通道进入的调用。"""
     with channel_context("qq"):
         yield
-
-
-@pytest.fixture
-def config_manager(tmp_path: Path) -> ConfigManager:
-    """从独立目录加载真实配置，并允许用例通过管理器的路径修改原文件。"""
-    config  = tmp_path / "config.json"
-    secrets = tmp_path / "secrets.json"
-    config.write_text(
-        json.dumps(
-            {
-                "channels": {"qq": {"type": "onebot"}},
-                "bot_name": "测试机器人",
-                "plugins" : {"echo": {"enabled": True}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    secrets.write_text(
-        json.dumps(
-            {
-                "admin_user_ids": ["qq:12345", "qq:67890"],
-                "plugins"       : {"echo": {"api_key": "test_key"}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    return ConfigManager(config, secrets)
 
 
 @pytest.fixture(autouse=True)
@@ -145,23 +115,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     for violation in violations:
         reporter.write_line(violation, red=True)
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
-
-
-@pytest.fixture(autouse=True)
-def reset_xiaoqing_chat_runtime_state(request):
-    """在聊天测试前后清理进程内共享状态。"""
-    nodeid = str(getattr(request.node, "nodeid", ""))
-    if "xiaoqing_chat" not in nodeid:
-        yield
-        return
-
-    from tests.helpers.xiaoqing_chat_test_support import reset_chat_state
-
-    reset_chat_state()
-    try:
-        yield
-    finally:
-        reset_chat_state()
 
 
 @pytest.fixture

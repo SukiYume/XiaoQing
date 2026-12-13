@@ -25,7 +25,7 @@ from core.runtime.user_schedules import UserScheduleLimits
 from plugins.ads_paper.storage import PaperStorage
 from plugins.xiaoqing_agent.approvals import Approval
 from tests.helpers import group_scope, private_scope
-from tests.helpers.app_test_support import load_shipped_plugin, load_test_plugin
+from tests.helpers.app_test_support import load_shipped_plugin, load_test_plugin, say
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import PROBE, write_plugin
 
@@ -113,15 +113,6 @@ def _isolated_with_chat_route(app: XiaoQingApp) -> None:
     app.config_manager._replace_snapshot(config, secrets)
 
 
-async def _say(
-    app: XiaoQingApp, text: str, user_id: int, group_id: int | None = None, role: str = "member"
-) -> str:
-    reply = await app.dispatcher.run_command_text(
-        text, user_id=user_id, group_id=group_id, request_id=None, group_role=role
-    )
-    return "".join(str(segment["data"].get("text", "")) for segment in reply)
-
-
 def _pending(app: XiaoQingApp) -> dict[str, list[str]]:
     path = app.plugin_manager.data_root / FORGET_PENDING_FILE
     return json.loads(path.read_text(encoding="utf-8"))["pending"] if path.exists() else {}
@@ -152,15 +143,15 @@ async def test_reset_reaches_every_declared_plugin_with_the_permission_of_reset(
             )
 
         # 私聊里谁都能重置自己的；范围是 Core 按主体定的，Core 自己删掉他的定时任务
-        assert await _say(app, "/xc reset", ME) == "failed:flaky_demo unloaded:"
+        assert await say(app, "/xc reset", ME) == "failed:flaky_demo unloaded:"
         assert PROBE.log("steady") == [(private_scope(ME), "lifecycle")]
         assert app.user_schedules.entries(f"qq:{ME}") == []
         assert len(app.user_schedules.entries(f"qq:{FRIEND}")) == 1
 
         # 群里要群主、群管理员或 Bot 管理员确认；普通成员连处理器都到不了
-        assert "需要当前群管理员或群主权限" in await _say(app, "/xc reset confirm", MEMBER, GROUP)
+        assert "需要当前群管理员或群主权限" in await say(app, "/xc reset confirm", MEMBER, GROUP)
         assert [scope for scope, _kind in PROBE.log("steady")] == [private_scope(ME)]
-        assert await _say(app, "/xc reset confirm", MEMBER, GROUP, "admin") == "failed: unloaded:"
+        assert await say(app, "/xc reset confirm", MEMBER, GROUP, "admin") == "failed: unloaded:"
         assert [scope for scope, _kind in PROBE.log("steady")] == [
             private_scope(ME),
             group_scope(GROUP),
@@ -174,7 +165,7 @@ async def test_reset_reaches_every_declared_plugin_with_the_permission_of_reset(
 async def test_a_loaded_plugin_that_failed_is_retried_on_the_timer(app):
     try:
         await _install(app)
-        assert await _say(app, "/xc reset", ME) == "failed:flaky_demo unloaded:"
+        assert await say(app, "/xc reset", ME) == "failed:flaky_demo unloaded:"
         assert _pending(app) == {"flaky_demo": [private_scope(ME)]}
         assert app.scheduler.scheduler is not None
         job = app.scheduler.scheduler.get_job(FORGET_RETRY_JOB)
@@ -211,7 +202,7 @@ async def test_an_unloaded_plugin_that_stored_data_owes_the_scope_until_it_loads
             assert manager.get(name) is None
 
         # 关着、存过数据的不调用，直接记下；没存过数据的没有东西可忘，不记也不算
-        assert await _say(app, "/xc reset", ME) == "failed: unloaded:sleeping_demo"
+        assert await say(app, "/xc reset", ME) == "failed: unloaded:sleeping_demo"
         assert _pending(app) == {"sleeping_demo": [private_scope(ME)]}
 
         # 只欠着没加载的插件时不排定时重试；到点的重试也只试加载着的
@@ -318,15 +309,15 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
     )
 
     # 账本、论文反馈、作者身份和研究兴趣：都走命令
-    assert "打开了" in await _say(app, "/companion on", user_id)
+    assert "打开了" in await say(app, "/companion on", user_id)
     arxiv = app.plugin_manager.get("arxiv_filter").module
     arxiv.feedback.record_feedback(
         _context(app, "arxiv_filter", user_id).data_dir,
         scope,
         {"arxiv_id": "2511.00001", "title": "T", "verdict": "relevant", "at": 1.0, "words": "好"},
     )
-    await _say(app, "/paper me 0000-0002-1825-0097", user_id)
-    await _say(app, "/paper topics add fast radio burst", user_id)
+    await say(app, "/paper me 0000-0002-1825-0097", user_id)
+    await say(app, "/paper topics add fast radio burst", user_id)
 
     # agent：一条待批准项和这一串的免问清单；Core：他的定时任务
     approvals = (
@@ -445,7 +436,7 @@ async def test_one_reset_clears_the_person_from_every_shipped_plugin(app):
         before = await _remaining(app, ME)
         assert all(before.values()), before
 
-        reply = await _say(app, "/xc 重置", ME)
+        reply = await say(app, "/xc 重置", ME)
 
         assert reply.startswith("✅"), reply
         left = await _remaining(app, ME)

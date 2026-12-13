@@ -6,6 +6,7 @@ import json
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -14,6 +15,33 @@ from core.app.config import ConfigLoadError, ConfigManager, normalize_config
 from core.shared.config import ConfigSourceStatus, materialize_snapshot_value
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events
+
+
+@pytest.fixture
+def config_manager(tmp_path: Path) -> ConfigManager:
+    """从独立目录加载真实配置，并允许用例通过管理器的路径修改原文件。"""
+    config  = tmp_path / "config.json"
+    secrets = tmp_path / "secrets.json"
+    config.write_text(
+        json.dumps(
+            {
+                "channels": {"qq": {"type": "onebot"}},
+                "bot_name": "测试机器人",
+                "plugins" : {"echo": {"enabled": True}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    secrets.write_text(
+        json.dumps(
+            {
+                "admin_user_ids": ["qq:12345", "qq:67890"],
+                "plugins"       : {"echo": {"api_key": "test_key"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return ConfigManager(config, secrets)
 
 
 class TestConfigManagerInit:

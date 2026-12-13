@@ -16,7 +16,6 @@ from core.runtime.context import PluginContext
 from core.sdk.ai import AICompletionResult
 from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
 from tests.helpers.assertions import message_parts, text_segments_text
-from tests.helpers.asyncio_tools import wait_until as wait_until
 from tests.helpers.settings_snapshot import plugin_test_context
 
 ADMIN_ID  = 10001
@@ -24,10 +23,10 @@ GROUP_ID  = 20002
 MEMBER_ID = 30003
 
 
-def tool_call(name: str, arguments: dict[str, Any] | str, call_id: str = "") -> dict[str, Any]:
+def tool_call(name: str, arguments: dict[str, Any] | str) -> dict[str, Any]:
     args = arguments if isinstance(arguments, str) else json.dumps(arguments)
     return {
-        "id"      : call_id or f"call-{name}",
+        "id"      : f"call-{name}",
         "type"    : "function",
         "function": {"name": name, "arguments": args},
     }
@@ -79,7 +78,6 @@ def agent_context(
     user_id      = ADMIN_ID,
     group_id     = None,
     is_admin     = True,
-    group_role   = "member",
     plugins      = ("xiaoqing_agent", "xiaoqing_chat"),
     catalog      = (),
     unattended   = False,
@@ -100,7 +98,7 @@ def agent_context(
         group_id     = group_id,
         is_bot_admin = is_admin,
         is_private   = group_id is None,
-        group_role   = group_role if group_id is not None else "unknown",
+        group_role   = "member" if group_id is not None else "unknown",
         unattended   = unattended,
     )
     context = plugin_test_context(

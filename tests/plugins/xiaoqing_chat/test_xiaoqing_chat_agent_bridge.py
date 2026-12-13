@@ -20,7 +20,6 @@ from core.sdk.message import PluginRequest
 from plugins.xiaoqing_chat import agent_bridge, handlers
 from plugins.xiaoqing_chat.chat_event import event_chat_id
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext
-from plugins.xiaoqing_chat.generation_limiter import GenerationLimitExceeded
 from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.media.sources import figures_inbox_dir
 from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
@@ -32,7 +31,9 @@ from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     ack_reply_delivery,
+    bot_replies,
     chat_message_event,
+    chat_slot_is_free,
     scripted_chat_context,
 )
 
@@ -135,31 +136,6 @@ def _handled(text: str, task_id: str = "a1b2c3", **extra):
     }
 
 
-def _bot_replies() -> list:
-    """聊天记录里小青说过的话。"""
-
-    return [m for m in get_state().memory_store.get(CHAT_ID) if m.role == "assistant"]
-
-
-async def _chat_slot_is_free(chat_id: str = CHAT_ID, user_id: object = 12345) -> bool:
-    """同会话的生成名额空着、也没有还没结算的回复在占用。"""
-
-    try:
-        async with asyncio.timeout(1):
-            async with get_state().generation_limiter.admit(
-                chat_id                    = chat_id,
-                user_id                    = str(user_id),
-                max_global                 = 4,
-                max_per_chat               = 1,
-                max_per_user               = 4,
-                max_calls_per_user_per_day = 200,
-                chat_wait_seconds          = 0.0,
-            ):
-                return True
-    except GenerationLimitExceeded:
-        return False
-
-
 async def test_handled_turn_returns_agent_reply_and_records_both_sides(mock_context, tmp_path):
     agent = SimpleNamespace(handle_turn=AsyncMock(return_value=_handled("画好了")))
     # 近况来自统一记忆里的自我记录；回复送达后的生活记录抽取要调模型，剧本里答空。
@@ -211,9 +187,9 @@ async def test_handled_turn_returns_agent_reply_and_records_both_sides(mock_cont
     # 这句请求记进聊天记录（已有的那条，不重复）、行动历史记下 agent 接手；
     # 回复确认发出后才记成小青的发言。
     assert [m.content for m in get_state().memory_store.get(CHAT_ID)].count("当前") == 1
-    assert _bot_replies()[-1].content == "早呀"
+    assert bot_replies(CHAT_ID)[-1].content == "早呀"
     await result.delivery_receipt.record(True)
-    reply = _bot_replies()[-1]
+    reply = bot_replies(CHAT_ID)[-1]
     assert (reply.source_plugin, reply.content) == ("xiaoqing_agent", "画好了")
 
 
@@ -231,7 +207,7 @@ async def test_reply_receipt_reports_the_delivery_back_to_the_agent(
     # 回报失败（比如 agent 刚被卸载）不影响聊天侧的收尾。
     await result.delivery_receipt.record(delivered)
     agent.report_delivery.assert_awaited_once_with({"task_id": "a1b2c3", "delivered": delivered})
-    assert any(m.source_plugin == "xiaoqing_agent" for m in _bot_replies()) is recorded
+    assert any(m.source_plugin == "xiaoqing_agent" for m in bot_replies(CHAT_ID)) is recorded
 
 
 async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
@@ -268,7 +244,7 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     reply = await agent_bridge.answer_with_agent_or_chat(turn, chat)
     assert reply == [] and sent_texts(agent_context) == []
     assert chat.await_count <= 1
-    assert _bot_replies()[-1].content == "早呀"
+    assert bot_replies(CHAT_ID)[-1].content == "早呀"
 
     runtime = agent_main.get_runtime(agent_context)
     task    = next(iter(runtime.running.values()))
@@ -295,8 +271,8 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     ]
     assert "记好了，98，走的支付宝" in delivered
     await reply.delivery_receipt.record(True)
-    assert [m.content for m in _bot_replies()][-1] == "改好了，走的微信"
-    assert sum(m.source_plugin == "xiaoqing_agent" for m in _bot_replies()) == 1
+    assert [m.content for m in bot_replies(CHAT_ID)][-1] == "改好了，走的微信"
+    assert sum(m.source_plugin == "xiaoqing_agent" for m in bot_replies(CHAT_ID)) == 1
     await agent_main.shutdown(agent_context)
 
 
@@ -392,7 +368,7 @@ async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock
         if turn["phase"] == "decide":
             # 生成和判断同时开始：判断出来时聊天回复正在生成，占着会话的生成名额。
             await started.wait()
-            busy.append(not await _chat_slot_is_free(chat_id))
+            busy.append(not await chat_slot_is_free(chat_id, 12345))
             return {"handled": True, "decision": {"action": "task"}}
         decisions.append(turn["decision"])
         return _handled("交给 agent 了", "t1")
@@ -410,11 +386,9 @@ async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock
     # 接手后生成被取消、名额立即让出，聊天回复没有发出。
     assert busy == [True] and cancelled == [True] and phases == ["decide", "act"]
     assert decisions == [{"action": "task"}]
-    assert await _chat_slot_is_free(chat_id)
+    assert await chat_slot_is_free(chat_id, 12345)
     await ack_reply_delivery(result)
-    assert [
-        m.source_plugin for m in get_state().memory_store.get(chat_id) if m.role == "assistant"
-    ] == ["xiaoqing_agent"]
+    assert [m.source_plugin for m in bot_replies(chat_id)] == ["xiaoqing_agent"]
 
 
 async def test_failed_agent_handoff_generates_one_chat_reply(mock_context):
@@ -440,10 +414,8 @@ async def test_failed_agent_handoff_generates_one_chat_reply(mock_context):
     assert phases == ["decide", "act"]
     assert [seg["data"]["text"] for seg in result] == ["聊天回复"]
     await ack_reply_delivery(result)
-    assert [m.content for m in get_state().memory_store.get(chat_id) if m.role == "assistant"] == [
-        "聊天回复"
-    ]
-    assert await _chat_slot_is_free(chat_id)
+    assert [m.content for m in bot_replies(chat_id)] == ["聊天回复"]
+    assert await chat_slot_is_free(chat_id, 12345)
 
 
 async def test_quoted_message_and_downloaded_images_reach_the_agent(mock_context, tmp_path):

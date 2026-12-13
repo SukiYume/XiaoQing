@@ -22,6 +22,7 @@ from tests.helpers.app_test_support import (
     XiaoQingApp,
     load_shipped_plugin,
     load_test_plugin,
+    say,
     set_app_config,
     user_principal,
 )
@@ -78,17 +79,6 @@ def _companion(app: XiaoQingApp, plugin: str) -> Any:
     return app.plugin_manager.build_context(plugin, principal=system).capabilities.companion
 
 
-async def _say(
-    app: XiaoQingApp, text: str, user_id: int, group_id: int | None = None, role: str = "member"
-) -> str:
-    """以 ``user_id`` 的身份发一条命令（群里带上群内身份），返回回复的文字。"""
-
-    reply = await app.dispatcher.run_command_text(
-        text, user_id=user_id, group_id=group_id, request_id=None, group_role=role
-    )
-    return "".join(str(segment["data"].get("text", "")) for segment in reply)
-
-
 def _offer(scope: str, key: str) -> dict[str, Any]:
     """一条只带必填字段的素材；用例按需要用 ``{**_offer(...), 字段: 值}`` 补上别的字段。"""
 
@@ -138,9 +128,9 @@ async def test_ledgers_start_off_and_drop_what_is_offered(temp_app_root):
 
     assert await mail.offer(_offer(private_scope(ME), "m1")) == {"accepted": False, "reason": "off"}
     assert await chat.material({"scope": private_scope(ME)}) == {"enabled": False, "offers": []}
-    assert "账本 u-2-qq-geydambr：关着（按配置的默认）" in await _say(app, "/companion", ME)
+    assert "账本 u-2-qq-geydambr：关着（按配置的默认）" in await say(app, "/companion", ME)
 
-    await _say(app, "/companion on", ME)
+    await say(app, "/companion on", ME)
     after = await chat.material({"scope": private_scope(ME)})
     assert after == {"enabled": True, "offers": []}, "关着时递来的不会留下"
 
@@ -155,11 +145,11 @@ async def test_default_on_comes_from_config_and_an_own_switch_wins(temp_app_root
     (warning,) = logged_events(caplog, "config.default_on_invalid")[-1:]
     assert warning.fields["invalid_count"] == 1, "写错的范围对不上任何账本，要让部署者看到"
 
-    assert "关上了" in await _say(app, "/companion off", ME)
+    assert "关上了" in await say(app, "/companion off", ME)
     assert (await chat.material({"scope": private_scope(ME)}))["enabled"] is False
-    status = await _say(app, "/companion status", ME)
+    status = await say(app, "/companion status", ME)
     assert "账本 u-2-qq-geydambr：关着" in status and "按配置的默认" not in status
-    await _say(app, "/主动 开", ME)
+    await say(app, "/主动 开", ME)
     assert (await chat.material({"scope": private_scope(ME)}))["enabled"] is True
 
 
@@ -171,31 +161,31 @@ async def test_who_may_view_and_switch_which_ledger(temp_app_root):
         return bool((await chat.material({"scope": scope}))["enabled"])
 
     # 私聊里每个人开关自己的，不能动别人的
-    assert "打开了" in await _say(app, "/companion on", ME)
-    assert "只有 Bot 管理员" in await _say(app, f"/companion off {private_scope(ME)}", FRIEND)
-    assert "只有 Bot 管理员" in await _say(app, f"/companion status {private_scope(ME)}", FRIEND)
+    assert "打开了" in await say(app, "/companion on", ME)
+    assert "只有 Bot 管理员" in await say(app, f"/companion off {private_scope(ME)}", FRIEND)
+    assert "只有 Bot 管理员" in await say(app, f"/companion status {private_scope(ME)}", FRIEND)
     assert await enabled(private_scope(ME)) and not await enabled(private_scope(FRIEND))
 
     # 群里成员能看本群的，开关要群主、群管理员或 Bot 管理员
-    assert "账本 g-2-qq-giydambr：关着" in await _say(app, "/companion", MEMBER, GROUP)
-    assert "群主、群管理员或 Bot 管理员" in await _say(app, "/companion on", MEMBER, GROUP)
+    assert "账本 g-2-qq-giydambr：关着" in await say(app, "/companion", MEMBER, GROUP)
+    assert "群主、群管理员或 Bot 管理员" in await say(app, "/companion on", MEMBER, GROUP)
     assert not await enabled(group_scope(GROUP))
-    assert "打开了" in await _say(app, "/companion on", MEMBER, GROUP, "admin")
-    assert "关上了" in await _say(app, "/companion off", MEMBER, GROUP, "owner")
-    assert "打开了" in await _say(app, "/companion on", ADMIN, GROUP)
+    assert "打开了" in await say(app, "/companion on", MEMBER, GROUP, "admin")
+    assert "关上了" in await say(app, "/companion off", MEMBER, GROUP, "owner")
+    assert "打开了" in await say(app, "/companion on", ADMIN, GROUP)
     assert await enabled(group_scope(GROUP))
 
     # Bot 管理员在私聊里可以写范围管任何一本，在群里不能把别的账本带进来
-    assert "账本 u-2-qq-geydambr：开着" in await _say(
+    assert "账本 u-2-qq-geydambr：开着" in await say(
         app, f"/companion status {private_scope(ME)}", ADMIN
     )
-    assert "关上了" in await _say(app, f"/companion off {group_scope(GROUP)}", ADMIN)
+    assert "关上了" in await say(app, f"/companion off {group_scope(GROUP)}", ADMIN)
     assert not await enabled(group_scope(GROUP))
-    assert "只有 Bot 管理员" in await _say(
+    assert "只有 Bot 管理员" in await say(
         app, f"/companion status {private_scope(ME)}", ADMIN, GROUP
     )
-    assert "范围写成" in await _say(app, "/companion status global", ADMIN)
-    assert "/companion on" in await _say(app, "/companion maybe", ME)
+    assert "范围写成" in await say(app, "/companion status global", ADMIN)
+    assert "/companion on" in await say(app, "/companion maybe", ME)
 
 
 # 聊天替身：记下账本经 chat.ledger_switched 告诉它的开关。
@@ -216,8 +206,8 @@ async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_roo
     await load_test_plugin(app, "pendo", UNUSED_COMMAND_SOURCE, uses_services=["companion.switch"])
 
     # 命令（自己的、Bot 管理员写了范围的）和 Pendo Web 的开关都告诉聊天：哪本账、开关后的状态
-    await _say(app, "/companion on", ME)
-    await _say(app, f"/companion off {group_scope(GROUP)}", ADMIN)
+    await say(app, "/companion on", ME)
+    await say(app, f"/companion off {group_scope(GROUP)}", ADMIN)
     web = app.plugin_manager.build_context("pendo", ME, None, None, user_principal(app, ME))
     assert (await web.capabilities.companion.switch({"on": False}))["enabled"] is False
     assert PROBE.log("switched") == [
@@ -228,8 +218,8 @@ async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_roo
 
     # 聊天不在时开关照样生效
     await app.plugin_manager.unload_plugin("xiaoqing_chat")
-    assert "打开了" in await _say(app, "/companion on", ME)
-    assert "账本 u-2-qq-geydambr：开着" in await _say(app, "/companion", ME)
+    assert "打开了" in await say(app, "/companion on", ME)
+    assert "账本 u-2-qq-geydambr：开着" in await say(app, "/companion", ME)
     assert len(PROBE.log("switched")) == 3
 
 
@@ -502,15 +492,15 @@ async def test_outcomes_count_spoken_engaged_and_declined_per_source_and_kind(
     wrong = await chat.report_outcome({"scope": scope, "declined": first})
     assert set(wrong) == {"error"}
 
-    status = await _say(app, "/companion status", MEMBER, GROUP)
+    status = await say(app, "/companion status", MEMBER, GROUP)
     assert "mail_demo · reply_needed：说了 3 次，有人接 1 次，推开 1 次" in status
     assert "还没说的素材 1 条" in status
 
     # 关着时照样记：话已经说出去了。再打开时说过的不再给出，来源再递来回 duplicate
-    await _say(app, "/companion off", ADMIN, GROUP)
+    await say(app, "/companion off", ADMIN, GROUP)
     muted = await chat.report_outcome({"scope": scope, "spoken": [other], "engaged": [third]})
     assert muted == {**none, "enabled": False, "spoken": 1, "engaged": 1}
-    await _say(app, "/companion on", ADMIN, GROUP)
+    await say(app, "/companion on", ADMIN, GROUP)
     assert await _ids(chat, scope) == []
     again_offered = await mail.offer({**_offer(scope, "m4"), "kind": "digest"})
     assert again_offered["reason"] == "duplicate"
@@ -538,14 +528,14 @@ async def test_forget_deletes_exactly_one_ledger(temp_app_root):
     context = app.plugin_manager.build_context("xiaoqing_companion")
     mail    = _companion(app, "mail_demo")
     chat    = _companion(app, "xiaoqing_chat")
-    await _say(app, "/companion on", ME)
-    await _say(app, "/companion on", ADMIN, GROUP)
+    await say(app, "/companion on", ME)
+    await say(app, "/companion on", ADMIN, GROUP)
     await mail.offer(_offer(private_scope(ME), "m1"))
     kept = (await mail.offer(_offer(group_scope(GROUP), "m1")))["id"]
 
     await module.forget(private_scope(ME), context)
     assert await chat.material({"scope": private_scope(ME)}) == {"enabled": False, "offers": []}
-    assert "关着（按配置的默认）" in await _say(app, "/companion", ME)
+    assert "关着（按配置的默认）" in await say(app, "/companion", ME)
     assert await _ids(chat, group_scope(GROUP)) == [kept]
     for scope in ("global", "../g-2-qq-giydambr", "u0"):
         with pytest.raises(ValueError):
@@ -612,7 +602,7 @@ async def test_status_gathers_what_each_plugin_keeps_for_the_callers_own_scope(
 ):
     app = await _app_with_sources(temp_app_root)
 
-    mine = await _say(app, "/companion status", ME)
+    mine = await say(app, "/companion status", ME)
     assert mine.startswith("《u-2-qq-geydambr 的页》"), "记忆页放在最前"
     assert mine.index("近期安排") < mine.index("周一组会") < mine.index("账本"), "每节带标题"
     for line in (
@@ -625,14 +615,14 @@ async def test_status_gathers_what_each_plugin_keeps_for_the_callers_own_scope(
         assert line in mine, line
 
     # 群里看的是本群的；agent 的那份只在私聊里给。取不到的来源（这里论文反馈出错）这一段不显示
-    group = await _say(app, "/companion status", MEMBER, GROUP)
+    group = await say(app, "/companion status", MEMBER, GROUP)
     assert group.startswith("《g-2-qq-giydambr 的页》") and "节律" in group
     assert "论文反馈" not in group and "定时任务" not in group
-    assert "论文反馈" not in await _say(app, "/companion status", FRIEND)
+    assert "论文反馈" not in await say(app, "/companion status", FRIEND)
     assert PROBE.log("agent") == [private_scope(ME), private_scope(FRIEND)]
 
     # Bot 管理员看别人的账本时只有账本：别的插件只给发命令的人自己的那份
-    other = await _say(app, f"/companion status {private_scope(ME)}", ADMIN)
+    other = await say(app, f"/companion status {private_scope(ME)}", ADMIN)
     assert other == "账本 u-2-qq-geydambr：关着（按配置的默认），还没说的素材 0 条"
 
 
@@ -789,7 +779,7 @@ async def test_context_snapshot_gathers_each_source_and_skips_the_ones_that_fail
     assert (group["schedule"], group["paper_feedback"], group["agent"]) == (None, None, None)
 
     # 关账后是一份空快照
-    await _say(app, "/companion off", ME)
+    await say(app, "/companion off", ME)
     assert await chat.context({"scope": scope}) == {
         "enabled"       : False,
         "busy_now"      : False,

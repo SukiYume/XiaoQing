@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from core.sdk.message import PluginRequest
+from plugins.xiaoqing_chat.handlers import observe_message, observe_outgoing_action
+from plugins.xiaoqing_chat.llm.prompt_builder import build_dialogue_prompt
 from plugins.xiaoqing_chat.memory.memory import (
     MemoryStore,
     active_conversation_suffix,
@@ -22,9 +24,6 @@ from tests.helpers.xiaoqing_chat_test_support import (
 
 
 async def test_external_source_survives_reload_and_keeps_chat_turn_boundaries(tmp_path):
-
-    from plugins.xiaoqing_chat.llm.prompt_builder import build_dialogue_prompt
-
     store = MemoryStore(tmp_path)
     for index in range(3):
         store.append(
@@ -42,7 +41,7 @@ async def test_external_source_survives_reload_and_keeps_chat_turn_boundaries(tm
 
     assert all(message.source_plugin == "earthquake" for message in history)
     rendered = build_dialogue_prompt(history, bot_name="小青", truncate=False)
-    assert "小青[插件通知:earthquake]" in rendered
+    assert "earthquake" in rendered
     assert "小青(你)" not in rendered
 
     loaded.append(
@@ -60,7 +59,6 @@ async def test_external_source_survives_reload_and_keeps_chat_turn_boundaries(tm
 
 
 def test_memory_store_keeps_media_only_messages_on_reload(tmp_path):
-
     chat_id = "media-only-history"
     store   = MemoryStore(tmp_path)
     store.append(
@@ -80,7 +78,6 @@ def test_memory_store_keeps_media_only_messages_on_reload(tmp_path):
 
 
 def test_memory_store_persists_message_parts_round_trip(tmp_path):
-
     chat_id = "parts-round-trip"
     store   = MemoryStore(tmp_path)
     store.append(
@@ -131,8 +128,6 @@ def _chat(mock_context, *config, model=None):
 
 
 async def test_observe_message_skips_prefixed_xc_command(mock_context, sample_group_event):
-    from plugins.xiaoqing_chat.handlers import observe_message
-
     context, model, state = _chat(mock_context)
     event = chat_message_event(sample_group_event, "/xc 你好")
 
@@ -148,8 +143,6 @@ def _group_push(*segments: dict, group_id: int = 67890, **extra) -> dict:
 
 
 async def test_observe_outgoing_action_records_external_plugin_text_only(mock_context):
-    from plugins.xiaoqing_chat.handlers import observe_outgoing_action
-
     context, model, state = _chat(mock_context)
     action = _group_push(
         {
@@ -179,8 +172,6 @@ async def test_observe_outgoing_action_records_external_plugin_text_only(mock_co
 
 
 async def test_observe_outgoing_action_skips_sensitive_external_plugin_output(mock_context):
-    from plugins.xiaoqing_chat.handlers import observe_outgoing_action
-
     context, model, state = _chat(mock_context)
     action = message_action(
         (

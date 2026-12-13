@@ -23,6 +23,9 @@ from plugins.qingssh.output_relay import SSHOutputPolicy
 from plugins.qingssh.ssh_manager import SSHManager
 from tests.helpers import group_scope, private_scope
 from tests.helpers.assertions import (
+    COMMAND_CANARY,
+    HOST_CANARY,
+    OUTPUT_CANARY,
     logged_events,
     message_parts,
     redacted_field,
@@ -377,21 +380,6 @@ async def test_unsupported_jump_is_rejected_before_dial(monkeypatch, tmp_path, p
     ok, _ = await manager.connect(private_scope(1), group_scope(1), "srv")
     assert not ok and not manager.connections
     client.connect.assert_not_called()
-
-
-COMMAND_CANARY = "printf COMMAND_SECRET && token=TOKEN_SECRET"
-
-
-OUTPUT_CANARY = "REMOTE_RESPONSE_SECRET"
-
-
-HOST_CANARY = "private-host.internal"
-
-
-PATH_CANARY = "C:/private/PATH_SECRET/latest.log"
-
-
-ERROR_CANARY = "EXCEPTION_SECRET"
 
 
 class _Session:

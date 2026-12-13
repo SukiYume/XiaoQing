@@ -29,6 +29,7 @@ from plugins.xiaoqing_agent.tasks import (
     Unattended,
 )
 from tests.helpers import private_scope
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
     GROUP_ID,
@@ -38,7 +39,6 @@ from tests.helpers.xiaoqing_agent_test_support import (
     ai_response,
     sent_texts,
     tool_call,
-    wait_until,
 )
 
 CONFIG = AgentConfig(enabled=True)

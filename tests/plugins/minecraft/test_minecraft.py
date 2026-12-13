@@ -22,13 +22,16 @@ from plugins.minecraft.main import McConnection
 from plugins.minecraft.rcon import RconCommandResult, RconConnectResult, RconErrorKind
 from tests.helpers.app_test_support import run_targeted_schedule
 from tests.helpers.assertions import (
+    COMMAND_CANARY,
+    HOST_CANARY,
+    OUTPUT_CANARY,
     logged_events,
     message_parts,
     redacted_field,
     text_segments_text,
 )
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_snapshot
+from tests.helpers.settings_snapshot import with_settings_reader
 
 PRIVATE_TARGET = DeliveryTarget("private", 10001, "qq")
 GROUP_TARGET   = DeliveryTarget("group", 20001, "qq")
@@ -53,12 +56,10 @@ class _Context:
             self.config["plugins"] = {
                 "minecraft": {"servers": json.loads(servers.read_text(encoding="utf-8"))}
             }
+        with_settings_reader(self)
 
     def default_groups(self):
         return [GROUP_TARGET.target_id]
-
-    def get_settings_snapshot(self):
-        return settings_snapshot(config=self.config, secrets=self.secrets)
 
     def get_command_catalog(self):
         return (MC_ROOT,)
@@ -534,15 +535,6 @@ async def test_minecraft_failed_send_replays_same_uncommitted_batch(tmp_path):
     resumed = LogMonitor(str(log_path), state_path=state_path)
     assert resumed.initialize()
     assert resumed.check_updates().events == []
-
-
-COMMAND_CANARY = "printf COMMAND_SECRET && token=TOKEN_SECRET"
-
-
-OUTPUT_CANARY = "REMOTE_RESPONSE_SECRET"
-
-
-HOST_CANARY = "private-host.internal"
 
 
 PATH_CANARY = "C:/private/PATH_SECRET/latest.log"

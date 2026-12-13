@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from core.sdk.address import owner_context
 from plugins.xiaoqing_chat import agent_bridge
 from plugins.xiaoqing_chat import main as chat_main
 from plugins.xiaoqing_chat.chat_event import event_chat_id
@@ -28,6 +29,7 @@ from plugins.xiaoqing_chat.reply_plan import prepare_reply_generation
 from plugins.xiaoqing_chat.runtime_state import bound_state
 from plugins.xiaoqing_chat.store_base import reset_generation
 from tests.helpers import group_scope, private_scope
+from tests.helpers.app_test_support import identity_service, schedule_delivery_app
 from tests.helpers.settings_snapshot import settings_snapshot
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
 from tests.helpers.xiaoqing_chat_test_support import (
@@ -271,9 +273,6 @@ async def test_queued_watch_registration_cannot_repopulate_a_reset_chat(mock_con
 
 @pytest.mark.parametrize("unlink", ["before_draft", "after_draft", "confirm", None])
 async def test_watch_replies_require_the_original_requester(mock_context, tmp_path, unlink):
-    from core.sdk.address import owner_context
-    from tests.helpers.app_test_support import identity_service, schedule_delivery_app
-
     model = ScriptedChatModel(reply=DRAFT)
     life = FollowupLife({"id": "w1", "line": LINE})
     scene(

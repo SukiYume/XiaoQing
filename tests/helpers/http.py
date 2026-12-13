@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 from collections.abc import AsyncIterator, Mapping
@@ -13,6 +14,10 @@ from aioresponses import CallbackResult, aioresponses
 from yarl import URL
 
 from core.shared.bounded_http import BoundedHttpResponse
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+)
 
 
 def bounded_json_response(payload: object, *, url: str) -> BoundedHttpResponse:

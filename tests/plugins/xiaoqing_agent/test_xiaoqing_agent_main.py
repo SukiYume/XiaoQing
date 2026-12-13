@@ -23,6 +23,7 @@ from plugins.xiaoqing_agent.sessions import Session, SessionStore, settle_turn
 from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef
 from tests.helpers import private_scope
 from tests.helpers.assertions import text_segments_text
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
@@ -33,7 +34,6 @@ from tests.helpers.xiaoqing_agent_test_support import (
     ai_response,
     sent_texts,
     tool_call,
-    wait_until,
 )
 
 

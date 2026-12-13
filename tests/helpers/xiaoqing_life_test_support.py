@@ -111,12 +111,12 @@ class FakeFetcher:
         return value if isinstance(value, bytes) else str(value).encode("utf-8")
 
 
-def bili_video(aid: int, title: str, desc: str = "简介", **extra: Any) -> dict[str, Any]:
+def bili_video(aid: int, title: str, **extra: Any) -> dict[str, Any]:
     return {
         "aid"  : aid,
         "bvid" : f"BV{aid}",
         "title": title,
-        "desc" : desc,
+        "desc" : "简介",
         "owner": {"name": "up"},
         "tname": "科技",
         "stat" : {"view": 1000 + aid, "like": 10},
@@ -132,11 +132,9 @@ def comments_payload(*replies: dict[str, Any]) -> dict[str, Any]:
     return {"code": 0, "data": {"replies": list(replies)}}
 
 
-def bili_reply(
-    text: str, like: int = 5, pictures: tuple[str, ...] = (), sub: tuple[str, ...] = ()
-) -> dict[str, Any]:
+def bili_reply(text: str, like: int = 5, sub: tuple[str, ...] = ()) -> dict[str, Any]:
     return {
-        "content": {"message": text, "pictures": [{"img_src": url} for url in pictures]},
+        "content": {"message": text, "pictures": []},
         "like"   : like,
         "replies": [{"content": {"message": s}} for s in sub],
     }

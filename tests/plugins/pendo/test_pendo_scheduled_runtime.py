@@ -360,9 +360,6 @@ class TestCompanionMaterial:
         assert not harness.context.data_dir.exists()
 
 
-temp_app_root = app_test_support.temp_app_root
-
-
 @pytest.mark.parametrize(
     ("outcome", "state"), [(True, "sent"), (False, "pending"), (None, "claimed")]
 )

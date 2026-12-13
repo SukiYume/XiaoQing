@@ -127,11 +127,18 @@ def _group_chat_context(mock_context, model, *config: dict) -> object:
 # 生成配额：同会话排队，最新的一轮接手
 
 
-def _admit(limiter: GenerationLimiter, chat_id: str, user_id: str, *, wait: float = 5.0):
+def _admit(
+    limiter: GenerationLimiter,
+    chat_id: str,
+    user_id: str,
+    *,
+    wait: float     = 5.0,
+    max_global: int = 4,
+):
     return limiter.admit(
         chat_id                    = chat_id,
         user_id                    = user_id,
-        max_global                 = 4,
+        max_global                 = max_global,
         max_per_chat               = 1,
         max_per_user               = 1,
         max_calls_per_user_per_day = 100,
@@ -139,8 +146,14 @@ def _admit(limiter: GenerationLimiter, chat_id: str, user_id: str, *, wait: floa
     )
 
 
-async def _hold_slot(limiter: GenerationLimiter, entered: asyncio.Event, release: asyncio.Event):
-    async with _admit(limiter, group_scope(1), private_scope(1)):
+async def _hold_slot(
+    limiter: GenerationLimiter,
+    entered: asyncio.Event,
+    release: asyncio.Event,
+    *,
+    max_global: int = 4,
+):
+    async with _admit(limiter, group_scope(1), private_scope(1), max_global=max_global):
         entered.set()
         await asyncio.wait_for(release.wait(), timeout=10)
 
@@ -201,6 +214,20 @@ async def test_chat_slot_wait_is_bounded_and_other_chats_are_unaffected():
         for task in owned:
             task.cancel()
         await asyncio.gather(*owned, return_exceptions=True)
+
+
+async def test_global_generation_limit_applies_across_chats():
+    limiter = GenerationLimiter()
+    entered, release = asyncio.Event(), asyncio.Event()
+    holder = asyncio.create_task(_hold_slot(limiter, entered, release, max_global=1))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        with pytest.raises(GenerationLimitExceeded, match="global_inflight"):
+            async with _admit(limiter, group_scope(2), private_scope(2), wait=0, max_global=1):
+                pass
+    finally:
+        release.set()
+        await asyncio.gather(holder, return_exceptions=True)
 
 
 # 群聊点名

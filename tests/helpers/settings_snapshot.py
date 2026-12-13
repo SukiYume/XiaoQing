@@ -30,16 +30,15 @@ def settings_snapshot(
     )
 
 
-def with_settings_reader(context: T, *, revision: int = 0) -> T:
+def with_settings_reader(context: T) -> T:
     """读取夹具当前的配置与密钥。"""
 
     def read_settings() -> PluginSettingsSnapshot:
         config  = getattr(context, "config", {})
         secrets = getattr(context, "secrets", {})
         return settings_snapshot(
-            config   = config if isinstance(config, Mapping) else {},
-            secrets  = secrets if isinstance(secrets, Mapping) else {},
-            revision = revision,
+            config  = config if isinstance(config, Mapping) else {},
+            secrets = secrets if isinstance(secrets, Mapping) else {},
         )
 
     context.get_settings_snapshot = read_settings

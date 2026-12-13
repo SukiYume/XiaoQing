@@ -15,7 +15,6 @@ import pytest
 
 from core.app import XiaoQingApp
 from core.app.scheduling import AppSchedulingMixin, ScheduledSettlements
-from core.channels.onebot.transport import OneBotActionOutcomeUnknown as OneBotActionOutcomeUnknown
 from core.runtime.identity import AppIdentityService, IdentityRegistry
 from core.runtime.plugin_manager import LoadedPlugin
 from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
@@ -179,6 +178,17 @@ def logged_lines(restore_logging: None, tmp_path: Path) -> LoggedLines:
     return LoggedLines(log_dir)
 
 
+async def say(
+    app: XiaoQingApp, text: str, user_id: int, group_id: int | None = None, role: str = "member"
+) -> str:
+    """以 ``user_id`` 的身份发一条命令（群里带上群内身份），返回回复的文字。"""
+
+    reply = await app.dispatcher.run_command_text(
+        text, user_id=user_id, group_id=group_id, request_id=None, group_role=role
+    )
+    return "".join(str(segment["data"].get("text", "")) for segment in reply)
+
+
 def update_settings_file(path: Path, updates: Mapping[str, Any]) -> None:
     settings = json.loads(path.read_text(encoding="utf-8"))
     settings.update(updates)
@@ -296,12 +306,10 @@ async def load_text_command_plugin(app: XiaoQingApp) -> list[dict[str, Any]]:
     return PROBE.log("echo")
 
 
-def identity_service(
-    *admins: str, links: dict[str, str] | None = None, path: Path = Path("absent.sqlite3")
-) -> AppIdentityService:
-    """真实身份服务。默认没有自助绑定，``links`` 是静态映射，``path`` 给出时可以执行 /link。"""
+def identity_service(*admins: str, path: Path = Path("absent.sqlite3")) -> AppIdentityService:
+    """真实身份服务。默认没有自助绑定，``path`` 给出时可以执行 /link。"""
 
-    service = AppIdentityService(IdentityRegistry(path, links or {}))
+    service = AppIdentityService(IdentityRegistry(path, {}))
     service.load_admins({"admin_user_ids": admins})
     return service
 

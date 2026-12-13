@@ -64,7 +64,7 @@ def install_fake_encoder(monkeypatch, vectors=None):
 
 
 def write_knn_model(
-    model_dir: Path, *, threshold: float = 0.5, version: int = 1, input_mode: str = "title_abstract"
+    model_dir: Path, *, threshold: float = 0.5, input_mode: str = "title_abstract"
 ) -> None:
     """写出一个能被真实 k-NN 后端加载的最小模型：兴趣库只有 [1, 0] 一条。"""
 
@@ -82,7 +82,7 @@ def write_knn_model(
                 "neg_k"       : 0,
                 "neg_weight"  : 0.5,
                 "columns"     : {},
-                "version"     : version,
+                "version"     : 1,
             }
         ),
         encoding="utf-8",

@@ -1,7 +1,6 @@
 """Signin 的路由、配置、传输和第三方响应契约测试。"""
 
 import json
-from collections.abc import Mapping
 
 import pytest
 
@@ -11,7 +10,7 @@ from plugins.signin import main as signin
 from plugins.signin import yingshi
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response, json_session
-from tests.helpers.settings_snapshot import settings_snapshot
+from tests.helpers.settings_snapshot import with_settings_reader
 
 
 class _Context:
@@ -35,13 +34,10 @@ class _Context:
             else {}
         )
         self.secrets = {"plugins": {"signin": {"yingshijufeng": platform_config}}}
+        with_settings_reader(self)
 
     def queue(self, *payloads: object) -> None:
         self.raw_session.queue(*(aiohttp_json_response(payload) for payload in payloads))
-
-    def get_settings_snapshot(self):
-        secrets = self.secrets if isinstance(self.secrets, Mapping) else {}
-        return settings_snapshot(secrets=secrets)
 
 
 @pytest.fixture

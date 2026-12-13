@@ -25,7 +25,7 @@ from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.models.item import TaskStatus
 from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.utils.identifiers import is_canonical_internal_id
-from tests.helpers.assertions import logged_events
+from tests.helpers.assertions import CANARY, SENSITIVE_ERROR, logged_events
 from tests.helpers.pendo_test_support import pendo_context
 
 
@@ -650,18 +650,6 @@ async def _edit_leaf(db, handler, owner, child):
         "2035-08-02T06:30:00+00:00",
         "2035-08-02T07:00:00+00:00",
     ]
-
-
-CANARY = "SECRET_CANARY"
-
-
-SENSITIVE_ERROR = (
-    f"用户原话 {CANARY} "
-    f"Authorization: Bearer {CANARY} token={CANARY} Cookie: session={CANARY} "
-    f'{{"api_key": "{CANARY}"}} '
-    f"https://user:password@example.test/api?token={CANARY} "
-    rf"C:\Users\user\{CANARY}.txt /home/user/{CANARY}"
-)
 
 
 async def test_pendo_ai_and_llm_degradation_never_logs_raw_exception(caplog):

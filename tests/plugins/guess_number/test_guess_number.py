@@ -106,18 +106,19 @@ async def test_help_and_invalid_command_do_not_create_session(context, event: di
 
 
 @pytest.mark.parametrize("args", ["", "restart", "status"])
-async def test_foreign_session_is_never_deleted_or_replaced(event: dict[str, Any], args: str):
-    session = _session({"token": "keep"}, plugin_name="other_plugin")
-    context = MockContext(session)
+async def test_foreign_session_is_never_deleted_or_replaced(tmp_path, args):
+    manager = SessionManager()
+    context = _real_context(tmp_path, manager)
+    other   = await manager.create(123, 456, "other_plugin", {"keep": True})
 
-    response = await guess_number.handle(
-        PluginRequest(command="猜数字", args=args, event=event), context
-    )
+    response = await guess_number.handle(PluginRequest(command="猜数字", args=args), context)
 
     assert "其他插件会话" in _text(response)
-    assert await context.get_session() is session
-    assert context.created == []
-    assert context.end_calls == 0
+    current = await manager.peek(123, 456)
+    assert current is not None
+    assert current.plugin_name == "other_plugin"
+    assert current.session_id == other.session_id
+    assert current.get("keep") is True
 
 
 async def test_restart_replaces_only_own_game(event: dict[str, Any], monkeypatch):
@@ -261,18 +262,3 @@ async def test_real_session_transaction_persists_range_and_reentrant_win(tmp_pat
     result = await manager.update(123, 456, guess_correct)
     assert result is not None and "猜对" in _text(result)
     assert await manager.peek(123, 456) is None
-
-
-async def test_real_foreign_session_survives_restart_command(tmp_path):
-    manager = SessionManager()
-    context = _real_context(tmp_path, manager)
-    other   = await manager.create(123, 456, "other_plugin", {"keep": True})
-
-    response = await guess_number.handle(PluginRequest(command="猜数字", args="restart"), context)
-
-    assert "其他插件会话" in _text(response)
-    current = await manager.peek(123, 456)
-    assert current is not None
-    assert current.plugin_name == "other_plugin"
-    assert current.session_id == other.session_id
-    assert current.get("keep") is True

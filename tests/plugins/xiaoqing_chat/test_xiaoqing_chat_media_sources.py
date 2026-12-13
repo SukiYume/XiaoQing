@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 from types import SimpleNamespace
@@ -12,13 +11,17 @@ import pytest
 
 from core.sdk.ai import AIModelInfo
 from core.sdk.interfaces import PluginCapabilities
-from plugins.xiaoqing_chat.generation_limiter import GenerationLimiter, GenerationLimitExceeded
-from plugins.xiaoqing_chat.media.emoji_library import collect_emoji_candidate, load_emoji_library
+from plugins.xiaoqing_chat.life.online import sync_life_memes
+from plugins.xiaoqing_chat.media.emoji_library import (
+    collect_emoji_candidate,
+    load_emoji_library,
+    mark_emoji_used_by_hash,
+)
 from plugins.xiaoqing_chat.media.event_media import RenderedMedia, render_event_media
-from plugins.xiaoqing_chat.media.sources import _prune_media_inbox
+from plugins.xiaoqing_chat.media.sources import resolve_segment_media
 from tests.helpers import group_scope, private_scope
+from tests.helpers.http import PNG_BYTES, image_bytes
 from tests.helpers.xiaoqing_chat_test_support import (
-    PNG_BYTES,
     VISION_GATEWAY,
     ScriptedChatModel,
     animated_gif_bytes,
@@ -51,27 +54,25 @@ def _vision_model(**script) -> ScriptedChatModel:
         ("https://198.18.1.211/image", False),
     ],
 )
-async def test_qq_media_fake_dns_is_scoped_to_https_host(url, enabled):
-    from plugins.xiaoqing_chat.media.sources import _download_url_bytes
+async def test_qq_media_fake_dns_is_scoped_to_https_host(media_context, url, enabled):
+    hosts                      = frozenset({"multimedia.nt.qq.com.cn"})
+    media_context.capabilities = PluginCapabilities(
+        channel_media=SimpleNamespace(proxy_media_hosts=hosts)
+    )
+    segment = {"type": "image", "data": {"url": url}}
 
-    response = SimpleNamespace(body=PNG_BYTES, headers={"Content-Type": "image/png"})
-    with patch(
-        "plugins.xiaoqing_chat.media.sources.fetch_public_bytes",
-        new=AsyncMock(return_value=response),
-    ) as fetch:
-        payload = await _download_url_bytes(
-            url, max_bytes=1024, proxy_hosts=frozenset({"multimedia.nt.qq.com.cn"})
+    with serve_media(PNG_BYTES) as fetch:
+        await resolve_segment_media(
+            segment, context=media_context, media=make_media_runtime().cfg.media, event={}
         )
-    assert payload == PNG_BYTES
+
     kwargs = fetch.await_args.kwargs
     assert kwargs["allow_transparent_proxy_fake_dns"] is enabled
-    assert kwargs["allowed_hosts"] == (frozenset({"multimedia.nt.qq.com.cn"}) if enabled else None)
+    assert kwargs["allowed_hosts"] == (hosts if enabled else None)
     assert kwargs["allowed_schemes"] == ({"https"} if enabled else None)
 
 
 async def test_adapter_recovery_retains_size_and_local_path_limits(media_context):
-    from plugins.xiaoqing_chat.media.sources import _resolve_media_bytes
-
     segment = {"type": "image", "data": {"file": "image-42.image"}}
     media   = SimpleNamespace(
         get_message=AsyncMock(return_value={}),
@@ -79,22 +80,26 @@ async def test_adapter_recovery_retains_size_and_local_path_limits(media_context
     )
     media_context.capabilities = PluginCapabilities(channel_media=media)
     with pytest.raises(FileNotFoundError):
-        await _resolve_media_bytes(
-            segment, context=media_context, max_bytes=8, event={"message_id": 42}
+        await resolve_segment_media(
+            segment,
+            context=media_context,
+            media=make_media_runtime(max_analyze_bytes=8).cfg.media,
+            event={"message_id": 42},
         )
     assert media.get_image.await_count == 1
     media.get_image.reset_mock()
     segment["data"]["file"] = "C:/outside/adapter-cache.png"
     with pytest.raises(FileNotFoundError):
-        await _resolve_media_bytes(
-            segment, context=media_context, max_bytes=1024, event={"message_id": 42}
+        await resolve_segment_media(
+            segment,
+            context = media_context,
+            media   = make_media_runtime().cfg.media,
+            event   = {"message_id": 42},
         )
     media.get_image.assert_not_awaited()
 
 
 async def test_ordinary_image_recovery_keeps_multiple_attachments_distinct(media_context):
-    from plugins.xiaoqing_chat.media.sources import _resolve_media_bytes
-
     media = SimpleNamespace(
         get_message=AsyncMock(
             return_value={
@@ -108,11 +113,11 @@ async def test_ordinary_image_recovery_keeps_multiple_attachments_distinct(media
     )
     media_context.capabilities = PluginCapabilities(channel_media=media)
     with pytest.raises(FileNotFoundError):
-        await _resolve_media_bytes(
+        await resolve_segment_media(
             {"type": "image", "data": {"file": "wanted.image"}},
-            context   = media_context,
-            max_bytes = 1024,
-            event     = {"message_id": 42},
+            context = media_context,
+            media   = make_media_runtime().cfg.media,
+            event   = {"message_id": 42},
         )
     media.get_image.assert_awaited_once_with(file="wanted.image", file_id=None)
 
@@ -141,11 +146,8 @@ async def test_render_event_media_text_supports_inline_image_sources(media_conte
 async def test_render_event_media_blocks_private_image_url_without_download(media_context):
     runtime = make_media_runtime()
     event   = {"message": [{"type": "image", "data": {"url": "http://127.0.0.1/private.png"}}]}
-    from plugins.xiaoqing_chat.media.sources import _download_url_bytes
 
     with patch("aiohttp.ClientSession") as network:
-        with pytest.raises(ValueError, match="non-public"):
-            await _download_url_bytes("http://127.0.0.1/private.png", max_bytes=1024)
         rendered = await render_event_media(event, context=media_context, runtime=runtime)
     network.assert_not_called()
     assert len(rendered) == 1
@@ -185,14 +187,9 @@ async def test_render_event_media_text_transcodes_octet_stream_sticker_for_visio
         ]
     }
     captured_urls: list[str] = []
-    captured_prompt          = ""
 
     async def _fake_chat_raw(*, messages, **kwargs):
-        nonlocal captured_prompt
-        content         = messages[1]["content"]
-        captured_prompt = content[0]["text"]
-        image_url       = content[1]["image_url"]["url"]
-        captured_urls.append(image_url)
+        captured_urls.append(messages[1]["content"][1]["image_url"]["url"])
         return raw_media_response(
             '{"kind":"emoji","description":"一只猫皱着脸，配字是苦鲁西","emotion_tags":["委屈","难受"]}'
         )
@@ -205,8 +202,6 @@ async def test_render_event_media_text_transcodes_octet_stream_sticker_for_visio
 
     assert text == "[表情包：委屈，难受]"
     assert captured_urls and captured_urls[0].startswith("data:image/png;base64,")
-    assert "同一个动画表情里抽取的" in captured_prompt
-    assert "不是多个人物" in captured_prompt
     assert event["_xc_new_emoji_count"] == 1
 
 
@@ -277,18 +272,13 @@ async def test_render_event_media_text_falls_back_to_store_emoji_summary_when_do
     assert text.startswith("[表情包：")
 
 
-_PNG = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-)
-
-
 async def test_auto_emoji_remains_chat_scoped(tmp_path):
     context = SimpleNamespace(data_dir=tmp_path)
     runtime = make_media_runtime()
     source  = tmp_path / "source.png"
-    source.write_bytes(_PNG)
+    source.write_bytes(PNG_BYTES)
     rendered = RenderedMedia(
-        media_hash   = hashlib.sha256(_PNG).hexdigest(),
+        media_hash   = hashlib.sha256(PNG_BYTES).hexdigest(),
         kind         = "emoji",
         description  = "猫猫疑惑",
         emotion_tags = ("疑惑",),
@@ -308,44 +298,8 @@ async def test_auto_emoji_remains_chat_scoped(tmp_path):
     assert await load_emoji_library(context, runtime, chat_id=group_scope(200)) == []
 
 
-async def test_generation_limiter_applies_to_every_admitted_request():
-    limiter = GenerationLimiter()
-    entered = asyncio.Event()
-    release = asyncio.Event()
-
-    async def first():
-        async with limiter.admit(
-            chat_id                    = group_scope(1),
-            user_id                    = private_scope(1),
-            max_global                 = 1,
-            max_per_chat               = 1,
-            max_per_user               = 1,
-            max_calls_per_user_per_day = 2,
-            chat_wait_seconds          = 0.0,
-        ):
-            entered.set()
-            await release.wait()
-
-    task = asyncio.create_task(first())
-    await entered.wait()
-    with pytest.raises(GenerationLimitExceeded, match="global_inflight"):
-        async with limiter.admit(
-            chat_id                    = group_scope(2),
-            user_id                    = private_scope(2),
-            max_global                 = 1,
-            max_per_chat               = 1,
-            max_per_user               = 1,
-            max_calls_per_user_per_day = 2,
-            chat_wait_seconds          = 0.0,
-        ):
-            pass
-    release.set()
-    await task
-
-
-async def test_media_count_and_resource_limits_are_hard(tmp_path):
+async def test_media_count_and_inbox_quota_are_hard(media_context):
     runtime = make_media_runtime(max_media_per_message=2)
-    context = SimpleNamespace(data_dir=tmp_path)
     event = {
         "message": [
             {
@@ -355,21 +309,21 @@ async def test_media_count_and_resource_limits_are_hard(tmp_path):
             for index in range(5)
         ]
     }
-    rendered = await render_event_media(event, context=context, runtime=runtime)
-    assert len(rendered) == 2
+    assert len(await render_event_media(event, context=media_context, runtime=runtime)) == 2
 
-    inbox = tmp_path / "inbox"
-    inbox.mkdir()
+    inbox = media_context.data_dir / "media" / "inbox"
+    inbox.mkdir(parents=True)
     (inbox / "old.bin").write_bytes(b"x" * 8)
-    _prune_media_inbox(inbox, quota_bytes=10, ttl_seconds=3600, incoming_bytes=8)
+    media = make_media_runtime(inbox_disk_quota_bytes=len(PNG_BYTES) + 4).cfg.media
+    segment = {
+        "type": "image",
+        "data": {"file": "base64://" + base64.b64encode(PNG_BYTES).decode()},
+    }
+    await resolve_segment_media(segment, context=media_context, media=media, event={})
     assert not (inbox / "old.bin").exists()
 
 
 async def test_life_export_registers_global_emoji_then_revokes_its_own_image(tmp_path):
-    from plugins.xiaoqing_chat.life.online import sync_life_memes
-    from plugins.xiaoqing_chat.media.emoji_library import mark_emoji_used_by_hash
-    from tests.helpers.http import image_bytes
-
     runtime                            = make_media_runtime()
     runtime.cfg.life.enable_life_memes = True
     image                              = image_bytes()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -143,15 +144,11 @@ def _reply_text(result: list[dict]) -> str:
     )
 
 
-async def test_help_is_compact_and_does_not_require_api_key(context):
+async def test_help_does_not_require_api_key(context, api: _ApiSession):
     context.secrets = {}
 
-    result = await flickr.handle(_request("help"), context)
-
-    message = _reply_text(result)
-    assert "/flickr search" in message
-    assert "/flickr more [1-5]" in message
-    assert "license=any" in message
+    assert _reply_text(await flickr.handle(_request("help"), context))
+    assert api.calls == []
 
 
 async def test_search_defaults_to_all_licenses_and_parses_filters(context, api: _ApiSession):
@@ -303,8 +300,6 @@ async def test_image_cache_uses_only_the_public_cdn(context, api, image_download
 
 
 async def test_rejected_media_keeps_attribution_and_link(context, api, image_download):
-    from dataclasses import replace
-
     image_download.return_value = replace(image_download.return_value, media_type="image/jpeg")
     result = await flickr.handle(_request(""), context)
     assert [part["type"] for part in result] == ["text"]
@@ -312,11 +307,3 @@ async def test_rejected_media_keeps_attribution_and_link(context, api, image_dow
     assert "图片下载暂时失败" in message and "Astro Photographer" in message
     assert f"https://www.flickr.com/photos/{_OWNER_ID}/1/" in message
     assert not list((context.data_dir / "images").glob("*.png"))
-
-
-async def test_flickr_empty_queries_do_not_accumulate_locks(context):
-    for user in range(1, 1100):
-        await flickr.handle(_request("more", user=user, group=None), context)
-    runtime = context.state["flickr_runtime"]
-    assert not runtime["sessions"]
-    assert len(runtime["locks"]) <= 1

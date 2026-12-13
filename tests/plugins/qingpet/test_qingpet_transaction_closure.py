@@ -12,11 +12,6 @@ from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils.constants import PetStage
 
 
-def _setup(path: str, *, group_id: int = 73001):
-    database = Database(path)
-    return database, _seed_keeper(database, group_id=group_id)
-
-
 def _seed_keeper(database: Database, *, group_id: int):
     """建一个带幼年宠物的用户。"""
 
@@ -37,37 +32,35 @@ def _drop_trigger(database: Database, name: str) -> None:
     database._get_connection().commit()
 
 
-def test_daily_reset_failure_rolls_back_users_pets_and_scheduler_then_retries(tmp_path):
-    database, user = _setup(str(tmp_path / "daily-reset.db"), group_id=73002)
-    try:
-        persisted_user = database.get_user(user.user_id, user.group_id)
-        assert persisted_user is not None
-        persisted_user.today_feed_count = 4
-        assert database.update_user(persisted_user)
-        conn = database._get_connection()
-        conn.execute(
-            """CREATE TRIGGER fail_daily_pet_age BEFORE UPDATE ON pets
-               BEGIN SELECT RAISE(ABORT, 'injected daily age failure'); END"""
-        )
-        conn.commit()
-        period_key = "2026-07-13:73002"
+def test_daily_reset_failure_rolls_back_users_pets_and_scheduler_then_retries(qingpet_db):
+    database = qingpet_db
+    user = _seed_keeper(database, group_id=73002)
+    persisted = database.get_user(user.user_id, user.group_id)
+    assert persisted is not None
+    persisted.today_feed_count = 4
+    assert database.update_user(persisted)
+    conn = database._get_connection()
+    conn.execute(
+        """CREATE TRIGGER fail_daily_pet_age BEFORE UPDATE ON pets
+           BEGIN SELECT RAISE(ABORT, 'injected daily age failure'); END"""
+    )
+    conn.commit()
+    period_key = "2026-07-13:73002"
 
-        assert database.run_daily_reset_atomic(period_key, user.group_id) is None
-        assert database.get_user(user.user_id, user.group_id).today_feed_count == 4
-        assert database.get_pet(user.user_id, user.group_id).age == 3
-        assert conn.execute("SELECT COUNT(*) FROM scheduler_runs").fetchone()[0] == 0
+    assert database.run_daily_reset_atomic(period_key, user.group_id) is None
+    assert database.get_user(user.user_id, user.group_id).today_feed_count == 4
+    assert database.get_pet(user.user_id, user.group_id).age == 3
+    assert conn.execute("SELECT COUNT(*) FROM scheduler_runs").fetchone()[0] == 0
 
-        _drop_trigger(database, "fail_daily_pet_age")
-        result = database.run_daily_reset_atomic(period_key, user.group_id)
-        assert result is not None
-        assert (result.users_reset, result.pets_aged) == (1, 1)
-        assert database.get_user(user.user_id, user.group_id).today_feed_count == 0
-        assert database.get_pet(user.user_id, user.group_id).age == 4
-        assert database.run_daily_reset_atomic(period_key, user.group_id) is None
-        scheduler = conn.execute("SELECT * FROM scheduler_runs").fetchone()
-        assert scheduler["status"] == "completed"
-    finally:
-        database.cleanup()
+    _drop_trigger(database, "fail_daily_pet_age")
+    result = database.run_daily_reset_atomic(period_key, user.group_id)
+    assert result is not None
+    assert (result.users_reset, result.pets_aged) == (1, 1)
+    assert database.get_user(user.user_id, user.group_id).today_feed_count == 0
+    assert database.get_pet(user.user_id, user.group_id).age == 4
+    assert database.run_daily_reset_atomic(period_key, user.group_id) is None
+    scheduler = conn.execute("SELECT * FROM scheduler_runs").fetchone()
+    assert scheduler["status"] == "completed"
 
 
 async def test_weekly_failure_is_retryable_and_announcement_uses_actual_ledger_grant(
@@ -134,40 +127,36 @@ def test_admin_delete_and_audit_log_share_one_transaction(qingpet_db):
     assert tuple(log) == ("DELETE", user.user_id)
 
 
-def test_daily_task_claim_and_ledger_share_one_transaction(tmp_path):
-    database, user = _setup(str(tmp_path / "task-reward.db"), group_id=73006)
-    try:
-        database.get_or_create_daily_tasks(user.user_id, user.group_id)
-        conn = database._get_connection()
-        conn.execute(
-            """UPDATE tasks SET current_value = target_value
-               WHERE user_id = ? AND group_id = ? AND task_type = 'feed'""",
-            (user.user_id, user.group_id),
-        )
-        conn.commit()
-        before = database.get_user(user.user_id, user.group_id)
-        assert before is not None
-        conn.execute(
-            """CREATE TRIGGER fail_task_ledger BEFORE INSERT ON asset_ledger
-               BEGIN SELECT RAISE(ABORT, 'injected task ledger failure'); END"""
-        )
-        conn.commit()
+def test_daily_task_claim_and_ledger_share_one_transaction(qingpet_db):
+    database = qingpet_db
+    user = _seed_keeper(database, group_id=73006)
+    database.get_or_create_daily_tasks(user.user_id, user.group_id)
+    conn = database._get_connection()
+    conn.execute(
+        """UPDATE tasks SET current_value = target_value
+           WHERE user_id = ? AND group_id = ? AND task_type = 'feed'""",
+        (user.user_id, user.group_id),
+    )
+    conn.commit()
+    before = database.get_user(user.user_id, user.group_id)
+    assert before is not None
+    conn.execute(
+        """CREATE TRIGGER fail_task_ledger BEFORE INSERT ON asset_ledger
+           BEGIN SELECT RAISE(ABORT, 'injected task ledger failure'); END"""
+    )
+    conn.commit()
 
-        assert database.claim_task_reward(user.user_id, user.group_id, "feed") is None
-        task = conn.execute(
-            "SELECT claimed FROM tasks WHERE user_id = ? AND group_id = ? AND task_type = 'feed'",
-            (user.user_id, user.group_id),
-        ).fetchone()
-        assert task["claimed"] == 0
-        assert database.get_user(user.user_id, user.group_id).coins == before.coins
+    assert database.claim_task_reward(user.user_id, user.group_id, "feed") is None
+    task = conn.execute(
+        "SELECT claimed FROM tasks WHERE user_id = ? AND group_id = ? AND task_type = 'feed'",
+        (user.user_id, user.group_id),
+    ).fetchone()
+    assert task["claimed"] == 0
+    assert database.get_user(user.user_id, user.group_id).coins == before.coins
 
-        _drop_trigger(database, "fail_task_ledger")
-        granted = database.claim_task_reward(user.user_id, user.group_id, "feed")
-        ledger  = conn.execute(
-            "SELECT delta FROM asset_ledger WHERE reason = 'daily_task'"
-        ).fetchone()
-        assert granted == 30
-        assert ledger is not None and ledger["delta"] == granted
-        assert database.get_user(user.user_id, user.group_id).coins == before.coins + granted
-    finally:
-        database.cleanup()
+    _drop_trigger(database, "fail_task_ledger")
+    granted = database.claim_task_reward(user.user_id, user.group_id, "feed")
+    ledger  = conn.execute("SELECT delta FROM asset_ledger WHERE reason = 'daily_task'").fetchone()
+    assert granted == 30
+    assert ledger is not None and ledger["delta"] == granted
+    assert database.get_user(user.user_id, user.group_id).coins == before.coins + granted

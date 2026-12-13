@@ -1,7 +1,6 @@
 """通过命令和定时任务验证 APOD 页面、媒体下载与缓存。"""
 
 import asyncio
-import io
 import json
 import os
 import socket
@@ -12,7 +11,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from PIL import Image
 from yarl import URL
 
 from core.runtime.scheduler import ScheduledJobSpec, SchedulerManager
@@ -21,7 +19,7 @@ from core.sdk.message import PluginRequest
 from plugins.apod import main as apod
 from tests.helpers import private_scope
 from tests.helpers.companion_test_support import CompanionHarness
-from tests.helpers.http import mocked_aiohttp
+from tests.helpers.http import image_bytes, mocked_aiohttp
 from tests.helpers.settings_snapshot import settings_context
 
 # NASA Science 主体结构取自 2026-10-02 首页及其 image-article 页面。
@@ -64,12 +62,8 @@ OLD_PAGE = """<center><b>The Galaxy Center</b></center><p><b>Explanation:</b> Ga
 OLD_IMAGE   = "https://science.nasa.gov/apod/image/apod260201.jpg"
 SCIENCE_URL = "https://assets.science.nasa.gov/large.png?w=1593&h=2000"
 OWNER       = 10001
-
-
-def png():
-    buffer = io.BytesIO()
-    Image.new("RGB", (2, 2), "white").save(buffer, "PNG")
-    return buffer.getvalue()
+# 2x2 的 PNG：像素上限的用例把上限设成 3。
+PNG = image_bytes()
 
 
 @pytest.fixture
@@ -108,7 +102,7 @@ async def query(context, args=""):
 )
 async def test_science_image_and_metadata(context, network, heading, credit):
     page(network, science_html(heading=heading, credit_label=credit))
-    network.get(SCIENCE_URL, body=png(), content_type="image/png")
+    network.get(SCIENCE_URL, body=PNG, content_type="image/png")
     result = await query(context)
     assert [segment["type"] for segment in result] == ["image", "text"]
     message = result[1]["data"]["text"]
@@ -121,13 +115,13 @@ async def test_science_image_and_metadata(context, network, heading, credit):
 
 async def test_legacy_image_cache_reuse(context, network):
     page(network, OLD_PAGE, repeat=True)
-    network.get(OLD_IMAGE, body=png(), content_type="image/png", repeat=True)
+    network.get(OLD_IMAGE, body=PNG, content_type="image/png", repeat=True)
     first = await query(context)
     assert first[0]["type"] == "image" and first[0]["data"]["file"].startswith("file:")
     assert "The Galaxy Center" in str(first) and "Galaxy stars" in str(first)
     assert "Something else" not in str(first)
     (cached,) = (context.data_dir / "images").glob("*.png")
-    assert cached.read_bytes() == png()
+    assert cached.read_bytes() == PNG
     assert await query(context) == first
     requests = network.requests[("GET", URL(OLD_IMAGE))]
     assert len(requests) == 1
@@ -190,7 +184,7 @@ async def test_failed_image_returns_page_text_without_caching(
     network.get(
         OLD_IMAGE,
         content_type = media_type,
-        body         = b"truncated" if reason == "corrupt" else png(),
+        body         = b"truncated" if reason == "corrupt" else PNG,
         status       = 503 if reason == "unavailable" else 200,
     )
     result = await query(context)
@@ -232,7 +226,7 @@ async def test_scheduled_picture_offer_reuses_cached_image_once(context, network
     context.config["plugins"]["apod"]["offer_scopes"] = [private_scope(OWNER)]
     context.capabilities = PluginCapabilities(is_system=True, companion=harness.service("apod"))
     page(network, science_html(), repeat=True)
-    network.get(SCIENCE_URL, body=png(), content_type="image/png")
+    network.get(SCIENCE_URL, body=PNG, content_type="image/png")
     manual = await query(context)
     assert harness.inbox(private_scope(OWNER)) == []
     for _ in range(2):
@@ -248,7 +242,7 @@ async def test_scheduled_picture_offer_reuses_cached_image_once(context, network
     assert offer["title"] == "NASA 每日天文图：The Complete Sharpless Catalog"
     assert offer["media"]["caption"] == "The Complete Sharpless Catalog"
     cached = Path(offer["media"]["path"])
-    assert cached.parent == context.data_dir / "images" and cached.read_bytes() == png()
+    assert cached.parent == context.data_dir / "images" and cached.read_bytes() == PNG
 
 
 @pytest.mark.parametrize("reason", ["video", "ledger-down"])
@@ -261,7 +255,7 @@ async def test_scheduled_broadcast_continues_without_an_offer(context, network, 
         page(network, science_html(media='<video src="https://example.com/apod.mp4"></video>'))
     else:
         page(network, science_html())
-        network.get(SCIENCE_URL, body=png(), content_type="image/png")
+        network.get(SCIENCE_URL, body=PNG, content_type="image/png")
     (delivery,) = await apod.scheduled(context)
     assert delivery.target == DeliveryTarget("group", 101)
     assert delivery.message[0]["type"] == ("image" if reason == "ledger-down" else "text")
@@ -291,14 +285,14 @@ async def test_cache_evicts_oldest_image(context, network, monkeypatch):
     directory = context.data_dir / "images"
     for day in ("260201", "260202"):
         page(network, OLD_PAGE.replace("260201", day))
-        network.get(OLD_IMAGE.replace("260201", day), body=png(), content_type="image/png")
+        network.get(OLD_IMAGE.replace("260201", day), body=PNG, content_type="image/png")
         assert (await query(context))[0]["type"] == "image"
         (cached,) = directory.glob("*.png")
         if day == "260201":
             first = cached
             old   = time.time() - 60
             os.utime(first, (old, old))
-    assert not first.exists() and cached.read_bytes() == png()
+    assert not first.exists() and cached.read_bytes() == PNG
 
 
 async def test_daily_schedule_uses_deployment_timezone(context):
