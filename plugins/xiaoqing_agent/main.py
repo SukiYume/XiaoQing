@@ -21,7 +21,7 @@ from core.sdk.plugin_base import Segments, segments
 from core.sdk.router import resolve_context_command_invocation
 from core.shared.log import LogEvent
 
-from .config import AgentConfig, load_agent_config
+from .config import load_agent_config
 from .delivery import deliver_outcome
 from .prompts import configured_bot_name, configured_persona
 from .runtime import AgentRuntime
@@ -118,45 +118,30 @@ def _stopped_text(stopped: list[AgentTask] | str, *, empty: str) -> str:
 def _actor(context: Any, chat: ChatRef) -> Actor:
     """这一轮说话的人；Bot 管理员身份由 Core 按当前配置签发。"""
 
-    return Actor(chat.owner, admin=bool(getattr(context.capabilities, "is_bot_admin", False)))
+    return Actor(chat.owner, admin=context.capabilities.is_bot_admin)
 
 
 async def _start_and_wait(
     context: Any,
-    config: AgentConfig,
-    runtime: AgentRuntime,
     chat: ChatRef,
     *,
-    request_text: str,
-    source: str,
-    sender: str                          = "",
-    plugins: tuple[str, ...]             = (),
-    history: list[dict[str, Any]] | None = None,
-    images: list[str] | None             = None,
-    image_files: list[str] | None        = None,
-    image_description_available: bool    = False,
-    quoted_text: str                     = "",
-    persona: str                         = "",
-    recent_self: str                     = "",
+    persona: str = "",
+    **request: Any,
 ) -> tuple[list[dict[str, Any]], AgentTask | None]:
-    """启动并等待当轮结果；后台任务由执行阶段发送实际进度和最终结果。"""
+    """启动并等待当轮结果；``request`` 是 ``AgentRuntime.start`` 的请求字段。
 
+    后台任务由执行阶段发送实际进度和最终结果。
+    """
+
+    config  = load_agent_config(context)
+    runtime = get_runtime(context)
     started = runtime.start(
         context,
         config,
         chat,
-        request_text                = request_text,
-        source                      = source,
-        sender                      = sender,
-        admin                       = _actor(context, chat).admin,
-        plugins                     = plugins,
-        history                     = history or [],
-        images                      = images or [],
-        image_files                 = image_files or [],
-        image_description_available = image_description_available,
-        quoted_text                 = quoted_text,
-        persona                     = persona or configured_persona(context),
-        recent_self                 = recent_self,
+        admin   = _actor(context, chat).admin,
+        persona = persona or configured_persona(context),
+        **request,
     )
     if isinstance(started, str):
         return segments(started), None
@@ -216,22 +201,18 @@ async def handle_turn(
         runtime = get_runtime(context)
         if not runtime.accepting:
             return None
-        persona  = _bounded_text(turn.get("persona"))
-        recent   = _bounded_text(turn.get("recent_self"))
         phase    = str(turn.get("phase") or "")
         history  = _history(turn.get("history"))
         decision = _decision_from(turn.get("decision")) if phase == "act" else None
         if decision is None:
             if phase == "act":
                 return None
-            decision = await _triage(context, config, runtime, chat, turn, text, history)
+            decision = await _triage(context, chat, turn, text, history)
             if decision.action == "conversation":
                 return None
             if phase == "decide":
                 return {"handled": True, "decision": asdict(decision)}
-        return await _act(
-            context, config, runtime, chat, turn, text, history, decision, persona, recent
-        )
+        return await _act(context, chat, turn, text, history, decision)
     except Exception as exc:
         log.warning(LogEvent("turn.fallback", error=exc))
         return None
@@ -239,13 +220,13 @@ async def handle_turn(
 
 async def _triage(
     context: Any,
-    config: AgentConfig,
-    runtime: AgentRuntime,
     chat: ChatRef,
     turn: dict[str, Any],
     text: str,
     history: list[dict[str, Any]],
 ) -> TriageDecision:
+    config  = load_agent_config(context)
+    runtime = get_runtime(context)
     running = runtime.running_in(chat)
     started = time.perf_counter()
     session = await runtime.sessions.load(chat, idle_seconds=config.session_idle_minutes * 60)
@@ -278,18 +259,15 @@ async def _triage(
 
 async def _act(
     context: Any,
-    config: AgentConfig,
-    runtime: AgentRuntime,
     chat: ChatRef,
     turn: dict[str, Any],
     text: str,
     history: list[dict[str, Any]],
     decision: TriageDecision,
-    persona: str,
-    recent_self: str,
 ) -> dict[str, Any]:
-    actor  = _actor(context, chat)
-    sender = str(turn.get("sender_name") or "")
+    runtime = get_runtime(context)
+    actor   = _actor(context, chat)
+    sender  = str(turn.get("sender_name") or "")
     if decision.action == "status":
         return _handled(segments(runtime.status_text(chat, decision.task_id, actor)))
     if decision.action == "cancel":
@@ -314,8 +292,6 @@ async def _act(
 
     message, task = await _start_and_wait(
         context,
-        config,
-        runtime,
         chat,
         request_text                = text,
         source                      = "chat",
@@ -326,8 +302,8 @@ async def _act(
         image_files                 = _string_list(turn.get("image_files"), _MAX_IMAGES),
         image_description_available = turn.get("image_description_available") is True,
         quoted_text                 = str(turn.get("quoted_text") or ""),
-        persona                     = persona,
-        recent_self                 = recent_self,
+        persona                     = _bounded_text(turn.get("persona")),
+        recent_self                 = _bounded_text(turn.get("recent_self")),
     )
     return _handled(
         message,
@@ -357,7 +333,7 @@ async def schedules(
     群里和 agent 关着时为空：这些任务到点不会去办，不能拿来撑她答应的事。
     """
 
-    service = getattr(context.capabilities, "user_schedules", None)
+    service = context.capabilities.user_schedules
     if service is None or not load_agent_config(context).enabled:
         return []
     zone = configured_zone(context)
@@ -448,7 +424,7 @@ async def overview(
     assert context.principal.user_id is not None
     chat      = ChatRef(context.principal.user_id, None)
     zone      = configured_zone(context)
-    service   = getattr(context.capabilities, "user_schedules", None)
+    service   = context.capabilities.user_schedules
     schedules = await service.entries() if service is not None else []
     approvals = await runtime.approvals.pending(owner, time.time())
     return {
@@ -504,7 +480,7 @@ async def summary(payload: dict[str, Any], context: PluginContextProtocol) -> di
         raise PermissionError("agent summary needs the person's private principal")
     if not load_agent_config(context).enabled:
         return None
-    service   = getattr(context.capabilities, "user_schedules", None)
+    service   = context.capabilities.user_schedules
     schedules = await service.entries() if service is not None else []
     approvals = await get_runtime(context).approvals.pending(
         principal.person_id,
@@ -552,7 +528,7 @@ async def cancel_schedule(
     """``agent.cancel_schedule``：他在 Pendo Web 上删掉自己的一条定时任务，返回 ``{"cancelled": 删没删}``。"""
 
     owner   = _owner(context)
-    service = getattr(context.capabilities, "user_schedules", None)
+    service = context.capabilities.user_schedules
     if service is None:
         return {"cancelled": False}
     approvals = get_runtime(context).approvals
@@ -592,7 +568,7 @@ async def _schedule_command(
 ) -> CommandOutcome:
     """``/agent schedule``：列出本人的定时任务和等他点头的事；``cancel <编号>`` 取消一条。"""
 
-    service = getattr(context.capabilities, "user_schedules", None)
+    service = context.capabilities.user_schedules
     if service is None or not chat.is_private:
         return CommandOutcome("error", result_text="定时任务只在私聊里看和取消。")
     action, target = _route(args, context, depth=2)
@@ -700,8 +676,6 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             return command_result(_DISABLED_TIP, "error")
         message, task = await _start_and_wait(
             context,
-            config,
-            runtime,
             chat,
             request_text = rest,
             source       = "command",

@@ -14,12 +14,7 @@ import pytest
 from PIL import Image
 
 from core.runtime.context import PluginContext
-from core.sdk.delivery import (
-    ActionCancelledAfterCommit,
-    CommandOutcome,
-    DeliveryReceipt,
-    DeliverySegments,
-)
+from core.sdk.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
 from core.sdk.router import build_command_catalog_node
 from plugins.xiaoqing_agent import receipts
 from plugins.xiaoqing_agent.approvals import Approval
@@ -160,12 +155,7 @@ def _records(data_dir: Path, chat: ChatRef = CHAT) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["tasks"]
 
 
-async def test_budget_stop_delivers_partial_result_and_preserves_unreadable_history(
-    runtime, tmp_path
-):
-    history = tmp_path / "tasks" / f"{CHAT.key}.json"
-    history.parent.mkdir()
-    history.write_text("{broken", encoding="utf-8")
+async def test_budget_stop_delivers_partial_result(runtime, tmp_path):
     step = tool_call("update_plan", {"steps": [{"step": "查两页", "status": "in_progress"}]})
     ai   = FakeAI([ai_response("", [step]), ai_response("查完了第一页，第二页还没查。")])
     context = agent_context(tmp_path, ai=ai)
@@ -183,10 +173,6 @@ async def test_budget_stop_delivers_partial_result_and_preserves_unreadable_hist
     assert ai.calls[-1][2]["tools"] is None
     assert any("第二页还没查" in text for text in sent_texts(context))
     assert _record(tmp_path, task.task_id)["status"] == "failed"
-    assert [
-        path.read_text(encoding="utf-8")
-        for path in history.parent.glob(f"{history.name}.corrupt-*")
-    ] == ["{broken"]
 
 
 async def test_stop_cancels_without_delivering_and_records_it(runtime, tmp_path):
@@ -734,10 +720,7 @@ async def test_background_result_with_unknown_send_is_recorded_as_unknown(runtim
     assert "是否送达未确认" in await runtime.history_text(CHAT)
 
 
-@pytest.mark.parametrize("confirmed", [None, False, True])
-async def test_cancelling_a_background_send_settles_every_held_receipt(
-    runtime, tmp_path, confirmed
-):
+async def test_cancelling_a_background_send_settles_every_held_receipt(runtime, tmp_path):
     image, table = _files(tmp_path, "a.png", "b.csv")
     context = agent_context(tmp_path)
     task    = _task()
@@ -749,12 +732,7 @@ async def test_cancelling_a_background_send_settles_every_held_receipt(
 
     async def blocking_send(action):
         entered.set()
-        try:
-            await never.wait()
-        except asyncio.CancelledError:
-            if confirmed is not None:
-                raise ActionCancelledAfterCommit(delivered=confirmed) from None
-            raise
+        await never.wait()
 
     context.send_action = blocking_send  # type: ignore[method-assign]
     sending             = asyncio.create_task(
@@ -766,8 +744,8 @@ async def test_cancelling_a_background_send_settles_every_held_receipt(
         await sending
 
     assert task.held_receipts == []
-    # 已有响应的图片保留确认状态，尚未发送的文件回滚。
-    assert image_log.calls == (confirmed is True, confirmed is False, confirmed is None)
+    # 发送中被取消的图片结果未知，尚未发送的文件回滚。
+    assert image_log.calls == (0, 0, 1)
     assert table_log.calls == (0, 1, 0)
 
 

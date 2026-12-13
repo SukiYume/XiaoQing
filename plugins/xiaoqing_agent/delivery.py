@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from core.sdk.delivery import ActionCancelledAfterCommit, merge_delivery_outcomes
+from core.sdk.delivery import merge_delivery_outcomes
 from core.sdk.plugin_base import audio, build_action, build_file_upload, image, text
 from core.sdk.types import CanonicalAction
 from core.shared.lifecycle import await_owned
@@ -29,10 +29,9 @@ async def _sent_part(
 
     try:
         sent = await sending
-    except asyncio.CancelledError as exc:
+    except asyncio.CancelledError:
         if report is not None:
-            sent = exc.delivered if isinstance(exc, ActionCancelledAfterCommit) else None
-            await await_owned(report(paths, sent))
+            await await_owned(report(paths, None))
         raise
     if report is not None:
         await await_owned(report(paths, sent))

@@ -123,7 +123,7 @@ async def triage_turn(
         quoted       = quoted,
         images       = images,
         capabilities = capability_summary(
-            context.get_command_catalog(), getattr(context, "principal", None), for_triage=True
+            context.get_command_catalog(), context.principal, for_triage=True
         ),
         initiator = initiator,
         now       = "（".join(current_time(context)) + "）",

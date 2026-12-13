@@ -123,20 +123,15 @@ def _message_size(message: dict[str, Any]) -> int:
     """发给模型的字符数：正文、推理内容和工具调用参数都算。"""
 
     size = len(str(message.get("content") or "")) + len(str(message.get("reasoning_content") or ""))
-    calls = message.get("tool_calls")
-    for call in calls if isinstance(calls, list) else ():
-        function = call.get("function") if isinstance(call, dict) else None
-        if isinstance(function, dict):
-            size += len(str(function.get("arguments") or ""))
+    for call in message.get("tool_calls") or ():
+        size += len(call["function"]["arguments"])
     return size
 
 
-def _compact_call(call: Any) -> Any:
-    function = call.get("function") if isinstance(call, dict) else None
-    if not isinstance(function, dict) or function.get("name") == "final_answer":
-        return call
-    arguments = str(function.get("arguments") or "")
-    if len(arguments) <= _COMPACTED_PREVIEW_CHARS:
+def _compact_call(call: dict[str, Any]) -> dict[str, Any]:
+    function  = call["function"]
+    arguments = function["arguments"]
+    if function["name"] == "final_answer" or len(arguments) <= _COMPACTED_PREVIEW_CHARS:
         return call
     # 参数仍要是合法 JSON，有的接口会解析历史里的调用参数。
     summary = json.dumps(
@@ -183,24 +178,16 @@ def compact_messages(messages: list[dict[str, Any]]) -> None:
             updated["reasoning_content"] = (
                 reasoning[:_COMPACTED_PREVIEW_CHARS] + "…（较早的推理已省略）"
             )
-        calls = item.get("tool_calls")
-        if isinstance(calls, list):
-            updated["tool_calls"] = [_compact_call(call) for call in calls]
+        if "tool_calls" in item:
+            updated["tool_calls"] = [_compact_call(call) for call in item["tool_calls"]]
         messages[index] = updated
 
 
 def _append(
-    messages: list[dict[str, Any]], transcript: list[dict[str, Any]] | None, message: dict[str, Any]
+    messages: list[dict[str, Any]], transcript: list[dict[str, Any]], message: dict[str, Any]
 ) -> None:
     messages.append(message)
-    if transcript is not None:
-        transcript.append(message)
-
-
-def _take_notes(task: Any) -> str:
-    notes = list(task.notes)
-    task.notes.clear()
-    return _NOTES_PREFIX + "\n".join(notes) if notes else ""
+    transcript.append(message)
 
 
 async def complete(
@@ -229,8 +216,7 @@ async def complete(
         elapsed = time.perf_counter() - started
         env.model_calls += 1
         env.model_seconds += elapsed
-    usage = result.response.get("usage") if isinstance(result.response, dict) else None
-    usage = usage if isinstance(usage, dict) else {}
+    usage = result.response.get("usage") or {}
     # 每次调用一行：分得清慢在模型本身（输出长、没命中缓存）还是调用次数多。
     log.info(
         LogEvent(
@@ -250,7 +236,7 @@ async def complete(
 async def _wrap_up(
     env: ToolEnv,
     messages: list[dict[str, Any]],
-    transcript: list[dict[str, Any]] | None,
+    transcript: list[dict[str, Any]],
     reason: str,
 ) -> Outcome:
     env.task.note_blocker = lambda: reason
@@ -270,7 +256,7 @@ async def run_agent_loop(
     tools: dict[str, Tool],
     messages: list[dict[str, Any]],
     *,
-    transcript: list[dict[str, Any]] | None = None,
+    transcript: list[dict[str, Any]],
 ) -> Outcome:
     """推进任务直到模型直接回复（或用 final_answer 带附件交付）、出错或预算耗尽。
 
@@ -283,7 +269,8 @@ async def run_agent_loop(
     while True:
         if reason := env.next_step_blocker():
             return await _wrap_up(env, messages, transcript, reason)
-        notes = _take_notes(task)
+        notes = _NOTES_PREFIX + "\n".join(task.notes) if task.notes else ""
+        task.notes.clear()
         for file in task.note_images:
             env.image_ref(Path(file))
         task.note_images.clear()

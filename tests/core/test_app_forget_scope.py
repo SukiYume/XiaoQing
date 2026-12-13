@@ -22,6 +22,7 @@ from core.app import XiaoQingApp
 from core.app.plugin_context import FORGET_PENDING_FILE, FORGET_RETRY_JOB, FORGET_RETRY_SECONDS
 from core.runtime.models import PluginManifest
 from core.runtime.user_schedules import UserScheduleLimits
+from plugins.ads_paper.storage import PaperStorage
 from plugins.xiaoqing_agent.approvals import Approval
 from tests.helpers import group_scope, private_scope
 from tests.helpers.app_test_support import load_shipped_plugin, load_test_plugin
@@ -397,7 +398,7 @@ async def _remaining(app: XiaoQingApp, user_id: int) -> dict[str, Any]:
     agent = plugins.get("xiaoqing_agent").module.get_runtime(
         _context(app, "xiaoqing_agent", user_id)
     )
-    paper = plugins.get("ads_paper").module._get_storage(_context(app, "ads_paper", user_id))
+    paper = PaperStorage(_context(app, "ads_paper", user_id).data_dir)
     arxiv = plugins.get("arxiv_filter").module
     life  = plugins.get("xiaoqing_life").module.get_runtime(_context(app, "xiaoqing_life", user_id))
     return {

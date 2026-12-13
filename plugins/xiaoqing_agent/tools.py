@@ -106,6 +106,7 @@ class ToolEnv:
     shell          : ShellSpec
     deadline       : float
     send_progress  : Callable[[str, list[str]], Awaitable[bool | None]]
+    approvals      : ApprovalStore
     adapt_messages : AIMessageAdapter | None = None
     script_counter : int                     = 0
     media_counter  : int                     = 0
@@ -131,11 +132,9 @@ class ToolEnv:
     tool_seconds : float = 0.0
     # 本任务里可以用 read_image 查看的图片（编号 → 本机文件）：本轮附图和 chat_history 翻到的。
     images: dict[str, Path] = field(default_factory=dict)
-    # 待批准项与免问清单（见 approvals.py）；无人值守的这次运行里新记下的待批准项；
-    # 当面的私聊里发起人还没决定的待批准项（交给执行模型看，它决定不了）。
-    approvals: ApprovalStore | None = None
-    held     : list[Approval] = field(default_factory=list)
-    pending  : list[Approval] = field(default_factory=list)
+    # 无人值守的这次运行里新记下的待批准项；当面的私聊里发起人还没决定的待批准项（交给执行模型看，它决定不了）。
+    held   : list[Approval] = field(default_factory=list)
+    pending: list[Approval] = field(default_factory=list)
     # 这一轮他回答了已经过期或决定过的待批准项时，那几条存下来的调用（``call_key`` → 告诉他的那句）：
     # 这一轮里一模一样的调用不执行，免得照聊天里的原文把它重做一遍。只管这一轮。
     fenced: dict[str, str] = field(default_factory=dict)
@@ -173,6 +172,12 @@ def image_ref(path: Path) -> str:
 
 class ToolError(Exception):
     """可直接反馈给模型的工具错误。"""
+
+
+def _halted(content: str) -> ToolResult:
+    """没有执行、后面排着的调用也不再执行的回报。"""
+
+    return ToolResult(content, state="blocked", halts_batch=True)
 
 
 def object_schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -225,7 +230,7 @@ def resolve_path(env: ToolEnv, raw: str) -> Path:
 def _ensure_local(env: ToolEnv) -> None:
     """本机工具每次调用前都向 Core 复核，发起人失去 ``/shell`` 的权限后同一任务里也立即失效。"""
 
-    service = getattr(env.context.capabilities, "local_tools", None)
+    service = env.context.capabilities.local_tools
     if service is None:
         raise ToolError("没有执行代码、读写本机文件的权限。")
     try:
@@ -310,22 +315,16 @@ def _format_process(result: ProcessResult, limit: int, changed: list[str]) -> st
     return "\n".join(parts)
 
 
-def _process_env() -> dict[str, str]:
-    env = dict(os.environ)
-    env.update(
-        {
-            "PYTHONIOENCODING": "utf-8",
-            "PYTHONUTF8"      : "1",
-            "PYTHONUNBUFFERED": "1",
-            "MPLBACKEND"      : "Agg",
-        }
-    )
-    return env
-
-
 async def _run_in_workspace(env: ToolEnv, argv: list[str], timeout: float) -> ToolResult:
+    process_env = {
+        **os.environ,
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8"      : "1",
+        "PYTHONUNBUFFERED": "1",
+        "MPLBACKEND"      : "Agg",
+    }
     before = await asyncio.to_thread(_snapshot, env.workspace)
-    result = await run_process(argv, cwd=env.workspace, timeout=timeout, env=_process_env())
+    result = await run_process(argv, cwd=env.workspace, timeout=timeout, env=process_env)
     after  = await asyncio.to_thread(_snapshot, env.workspace)
     failed = result.timed_out or result.output_limited or result.exit_code != 0
     return ToolResult(
@@ -634,7 +633,7 @@ def _names(node: CommandCatalogNode) -> set[str]:
 
 def catalog_lines(context: Any, query: str, *, include_unavailable: bool = False) -> list[str]:
     roots           = tuple(root for root in context.get_command_catalog() if root.list_in_agent)
-    principal       = getattr(context, "principal", None)
+    principal       = context.principal
     needle          = " ".join(query.strip().lstrip("/").casefold().split())
     terms           = needle.split()
     exact: set[str] = set()
@@ -788,11 +787,8 @@ async def _segments_to_text(
     texts: list[str]            = []
     media: dict[str, list[str]] = {}
     for segment in segments:
-        if not isinstance(segment, dict):
-            continue
         kind = str(segment.get("type") or "")
-        raw  = segment.get("data")
-        data = raw if isinstance(raw, dict) else {}
+        data = segment.get("data") or {}
         if kind == "text":
             texts.append(str(data.get("text", "")))
             continue
@@ -878,17 +874,12 @@ async def hold_for_approval(
 ) -> ToolResult:
     """没有人在场时不执行这次调用，原样记成待批准项，随这次的结果发给发起人。"""
 
-    unattended, store = env.task.unattended, env.approvals
-    if unattended is None or store is None:
-        raise RuntimeError("only unattended runs hold calls for approval")
+    unattended = env.task.unattended
+    assert unattended is not None
     env.unresolved_commands[json.dumps([name, args], sort_keys=True)] = "incomplete"
     known = next((item for item in env.held if (item.name, item.args) == (name, args)), None)
     if known is not None:
-        return ToolResult(
-            f"没有执行：这一步已经记成待批准项 [{known.approval_id}]。",
-            state       = "blocked",
-            halts_batch = True,
-        )
+        return _halted(f"没有执行：这一步已经记成待批准项 [{known.approval_id}]。")
     now      = time.time()
     approval = Approval(
         approval_id   = new_approval_id(),
@@ -903,24 +894,18 @@ async def hold_for_approval(
         keep_seconds  = env.config.approval_hours * 3600,
     )
     if not fits_one_message(approval, env.config.approval_hours):
-        return ToolResult(
+        return _halted(
             f"没有执行：这一步太长（{len(approval.what)} 字），没法原样交给发起人确认。"
-            "把要做的事和方案告诉他，等他当面交代。",
-            state       = "blocked",
-            halts_batch = True,
+            "把要做的事和方案告诉他，等他当面交代。"
         )
-    if not await store.add(approval, now):
-        return ToolResult(
-            "没有执行：发起人等着点头的事已经太多，这一件没有记下。交代结果时如实告诉他。",
-            state       = "blocked",
-            halts_batch = True,
+    if not await env.approvals.add(approval, now):
+        return _halted(
+            "没有执行：发起人等着点头的事已经太多，这一件没有记下。交代结果时如实告诉他。"
         )
     env.held.append(approval)
-    return ToolResult(
+    return _halted(
         f"没有执行：现在没有人在场，这一步要发起人点头。已经记成待批准项 [{approval.approval_id}]，"
-        "在这次的回复之后发给他。接着做不依赖它的事，交代时说这件在等他点头。",
-        state       = "blocked",
-        halts_batch = True,
+        "在这次的回复之后发给他。接着做不依赖它的事，交代时说这件在等他点头。"
     )
 
 
@@ -930,11 +915,7 @@ def fenced_call(env: ToolEnv, name: str, args: dict[str, Any]) -> ToolResult | N
     note = env.fenced.get(call_key(name, args))
     if note is None:
         return None
-    return ToolResult(
-        f"没有执行：这和他刚回答的那条待批准项存下来的调用一模一样。{note}",
-        state       = "blocked",
-        halts_batch = True,
-    )
+    return _halted(f"没有执行：这和他刚回答的那条待批准项存下来的调用一模一样。{note}")
 
 
 async def _run_one_command(
@@ -1088,11 +1069,7 @@ async def _run_xiaoqing_command(
     unattended = env.task.unattended
     if resolved is None and unattended is not None:
         env.unresolved_commands[command_key] = "blocked"
-        return ToolResult(
-            "没有执行：认不出这条命令，现在没有人在场，认不出的命令不执行。",
-            state       = "blocked",
-            halts_batch = True,
-        )
+        return _halted("没有执行：认不出这条命令，现在没有人在场，认不出的命令不执行。")
     if resolved is not None:
         root, invocation = resolved
         scope       = root.plugin
@@ -1131,7 +1108,7 @@ async def _run_xiaoqing_command(
             "没有再执行。",
             state="blocked",
         )
-    runner = getattr(env.context.capabilities, "command_runner", None)
+    runner = env.context.capabilities.command_runner
     if runner is None:
         raise ToolError("命令能力不可用")
     env.task.activity = f"执行 {command.split()[0][:30]}"
@@ -1297,7 +1274,7 @@ async def decide_approval(
     不免问。没有这一条或已经过期时抛出 ``ToolError``。
     """
 
-    if env.task.unattended is not None or not env.task.chat.is_private or env.approvals is None:
+    if env.task.unattended is not None or not env.task.chat.is_private:
         raise ToolError("待批准项只能由发起人在私聊里当面决定。")
     owner    = env.task.chat.owner
     approval = await env.approvals.take(
@@ -1498,7 +1475,7 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
 
     tools: dict[str, Tool] = {}
     capabilities           = env.context.capabilities
-    local                  = getattr(capabilities, "local_tools", None) is not None
+    local                  = capabilities.local_tools is not None
 
     def add(
         name: str,
@@ -1530,7 +1507,7 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
             images_only = "boolean",
             before      = "string",
         )
-    if getattr(capabilities, "ai", None) is not None:
+    if capabilities.ai is not None:
         add(
             "read_image",
             _read_image,
@@ -1552,7 +1529,7 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
             "seconds",
             seconds="number",
         )
-    if getattr(capabilities, "command_runner", None) is not None:
+    if capabilities.command_runner is not None:
         _command_tools(add)
     _service_tools(env, add)
     return tools

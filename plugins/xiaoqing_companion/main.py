@@ -168,9 +168,7 @@ def _format_engagement_summary(outcomes: dict[str, dict[str, dict[str, int]]]) -
     notes: list[str] = []
     for source, kinds in outcomes.items():
         for kind, counts in kinds.items():
-            spoken   = int(counts.get("spoken", 0))
-            engaged  = int(counts.get("engaged", 0))
-            declined = int(counts.get("declined", 0))
+            spoken, engaged, declined = counts["spoken"], counts["engaged"], counts["declined"]
             if not spoken or (not engaged and not declined):
                 continue
             detail = []

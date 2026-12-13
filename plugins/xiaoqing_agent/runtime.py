@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import errno
+import contextlib
 import json
 import logging
 import shutil
@@ -21,7 +21,6 @@ from core.sdk.delivery import (
     CommandOutcome,
     DeliveryReceipt,
     DeliverySegments,
-    merge_delivery_outcomes,
 )
 from core.sdk.interfaces import OwnerMigration
 from core.sdk.plugin_base import offer_material
@@ -53,6 +52,7 @@ from .tasks import (
     AgentTask,
     ChatRef,
     Outcome,
+    PartResults,
     TaskStore,
     Unattended,
     describe_record,
@@ -77,10 +77,10 @@ log = logging.getLogger(__name__)
 _HARD_TIMEOUT_GRACE         = 120.0
 _STOP_WAIT_SECONDS          = 10.0
 _UPLOAD_AFTER_REPLY_SECONDS = 1.5
+_DELIVERY_STATES            = {True: "sent", False: "failed", None: "unknown"}
 _PLAN_MARKS                 = {"done": "✓", "in_progress": "▶", "pending": "·"}
 _MAX_NOTE_CHARS             = 1000
 _MAX_PENDING_NOTES          = 10
-_MAX_AWAITING_REPORTS       = 200
 # 定时任务的结果递进账本时：素材的种类、多久后不再说；正文超过账本上限、带文件的直接发。
 _RESULT_KIND         = "schedule_result"
 _RESULT_EXPIRY_HOURS = 48
@@ -129,7 +129,7 @@ class AgentRuntime:
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir                      = data_dir
-        self.store                         = TaskStore(data_dir, lambda: set(self.running))
+        self.store                         = TaskStore(data_dir)
         self.sessions                      = SessionStore(data_dir)
         self.approvals                     = ApprovalStore(data_dir)
         self.running: dict[str, AgentTask] = {}
@@ -202,10 +202,11 @@ class AgentRuntime:
                     move_record(record["task"])
                     migration.json(path, record)
 
-        sessions = {source}
-        for session_path in self.sessions.root.glob(f"*/{source}.json"):
-            sessions.add(session_path.parent.name)
-        for chat_key in sessions:
+        chat_keys = {
+            source,
+            *(path.parent.name for path in self.sessions.root.glob(f"*/{source}.json")),
+        }
+        for chat_key in chat_keys:
             session = self.sessions.owner_path(chat_key, source)
             if not session.is_file():
                 continue
@@ -224,22 +225,15 @@ class AgentRuntime:
                         old           = main
                 migration.json(destination, old)
                 migration.stage(session, None)
-        if any(root.resolve() != root.absolute() for root in (source_root, target_root)):
-            raise ValueError("Agent 工作区路径含链接，绑定已暂停。")
-        for path in source_root.rglob("*"):
-            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
-                raise ValueError("工作区含外部链接，请先移出链接再绑定。")
-            if path.is_file():
-                count += 1
-                if migration.merge:
-                    other = target_root / path.relative_to(source_root)
-                    if other.resolve() != other.absolute():
-                        raise ValueError("Agent 目标文件路径含链接，绑定已暂停。")
-                    content = path.read_bytes()
-                    if other.exists() and other.read_bytes() != content:
-                        raise ValueError(f"Agent 工作区文件重名，请先调整文件名 {path.name}")
-                    migration.stage(other, content)
-                    migration.stage(path, None)
+        for path in filter(Path.is_file, source_root.rglob("*")):
+            count += 1
+            if migration.merge:
+                other   = target_root / path.relative_to(source_root)
+                content = path.read_bytes()
+                if other.exists() and other.read_bytes() != content:
+                    raise ValueError(f"Agent 工作区文件重名，请先调整文件名 {path.name}")
+                migration.stage(other, content)
+                migration.stage(path, None)
         return count
 
     def workspace(self, chat: ChatRef) -> Path:
@@ -365,11 +359,8 @@ class AgentRuntime:
         )
 
     def _remove_empty_output(self, task: AgentTask) -> None:
-        try:
+        with contextlib.suppress(OSError):
             (self.workspace(task.chat) / "out" / task.task_id).rmdir()
-        except OSError as exc:
-            if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
-                log.warning(LogEvent("task.output.cleanup_failed", error=exc))
 
     async def decide_in_person(
         self,
@@ -441,11 +432,9 @@ class AgentRuntime:
             shell        = env.shell.label,
             workspace    = str(env.workspace),
             tool_names   = tuple(tools),
-            capabilities = capability_summary(
-                context.get_command_catalog(), getattr(context, "principal", None)
-            ),
-            memory    = memory,
-            self_text = self_description(context) if task.admin else "",
+            capabilities = capability_summary(context.get_command_catalog(), context.principal),
+            memory       = memory,
+            self_text    = self_description(context) if task.admin else "",
         )
         if session is None:
             session = await self.sessions.new_session(task.chat, system, memory=memory)
@@ -544,7 +533,7 @@ class AgentRuntime:
     ) -> Unattended:
         """无人值守的运行开始前：去掉已经没有任务的那几串的免问清单，取这一串的免问项。"""
 
-        service = getattr(context.capabilities, "user_schedules", None)
+        service = context.capabilities.user_schedules
         if service is not None:
             chains = live_chains(await service.entries()) | {unattended.chain}
             await self.approvals.keep_chains(owner, chains)
@@ -710,7 +699,7 @@ class AgentRuntime:
         finally:
             # 发送中途取消或出错时，没轮到的附件不会再发，它们的回执在这里收尾。
             await receipts.release(task.held_receipts)
-        task.delivery = {True: "sent", False: "failed", None: "unknown"}[result]
+        task.delivery = _DELIVERY_STATES[result]
         if result is False:
             log.warning(LogEvent("result.delivery.failed", task=task.task_id))
         await self._persist(task, [])
@@ -765,7 +754,7 @@ class AgentRuntime:
 
     async def _finish_inline(self, context: Any, task: AgentTask, uploads: list[Path]) -> None:
         async def settled(paths: list[Path], sent: bool | None) -> None:
-            task.inline_parts.update((f"file:{path}", sent) for path in paths)
+            task.parts.results.update((f"file:{path}", sent) for path in paths)
             await receipts.settle(task.held_receipts, paths, sent)
 
         try:
@@ -778,7 +767,7 @@ class AgentRuntime:
     def _apply_inline_delivery(task: AgentTask) -> None:
         """正文与附件的结果谁先到都一样：到齐或出现失败时才改写交付状态。"""
 
-        combined = task.inline_delivery()
+        combined = task.parts.state()
         if combined is not None and task.delivery in {"inline", "sent", "unknown"}:
             task.delivery = combined
 
@@ -807,16 +796,13 @@ class AgentRuntime:
         """当轮回复：文字和图片作为返回段，其他文件随后另外上传。"""
 
         message, images, uploads = outcome_message(outcome)
-        task.delivery        = "inline"
-        task.inline_files    = [str(path) for path in images]
-        task.inline_parts    = {}
-        task.inline_expected = 1 + len(uploads)
+        task.delivery     = "inline"
+        task.inline_files = [str(path) for path in images]
+        task.parts        = PartResults(1 + len(uploads))
         # 不随这次回复发出的命令附件不会再发了，它们的回执现在就释放。
         await receipts.release(task.held_receipts, keep=[*images, *uploads])
         # 当轮回复由聊天侧发出，发没发出去要等它回报（report_delivery）。
         self._awaiting_report[task.task_id] = task
-        while len(self._awaiting_report) > _MAX_AWAITING_REPORTS:
-            await self.report_delivery(next(iter(self._awaiting_report)), None)
         self._track(self._finish_inline(context, task, uploads))
         return message
 
@@ -847,7 +833,7 @@ class AgentRuntime:
         await receipts.settle(task.held_receipts, task.inline_files, delivered)
         if delivered is False:
             log.warning(LogEvent("inline_reply.not_delivered", task=task_id))
-        task.inline_parts["message"] = delivered
+        task.parts.results["message"] = delivered
         self._apply_inline_delivery(task)
         await self._persist(task, [])
 
@@ -1025,28 +1011,21 @@ class AgentRuntime:
             detail = f"：{error}" if error else ""
             return f"任务 {task_id} 没有结果（{record.get('status')}{detail}）。"
         message, _, uploads = outcome_message(Outcome(text, record.get("files") or []))
-        parts: list[bool | None] = []
-        completed                = False
+        parts = PartResults(1 + len(uploads))
 
-        async def record_part(sent: bool | None) -> None:
-            nonlocal completed
-            if completed:
-                return
-            parts.append(sent)
-            merged = merge_delivery_outcomes(parts)
-            if merged is not False and len(parts) <= len(uploads):
-                return
-            completed = True
-            state     = {True: "sent", False: "failed", None: "unknown"}[merged]
-            await self.store.update_delivery(chat.key, task_id, state)
+        async def record_part(key: str, sent: bool | None) -> None:
+            parts.results[key] = sent
+            state              = parts.state()
+            if state is not None:
+                await self.store.update_delivery(chat.key, task_id, state)
 
         async def uploaded(paths: list[Path], sent: bool | None) -> None:
-            for _ in paths:
-                await record_part(sent)
+            for path in paths:
+                await record_part(f"file:{path}", sent)
 
         if uploads:
             self._track(_upload_after_reply(context, chat, uploads, uploaded))
-        return DeliverySegments(message, _receipt(record_part))
+        return DeliverySegments(message, _receipt(partial(record_part, "message")))
 
     # ──────────────────── 生命周期 ────────────────────
 
@@ -1075,13 +1054,10 @@ class AgentRuntime:
     async def _abandon_reports(self) -> None:
         """关闭后聊天侧不会再回报：已交出去的当轮回复结果未知，其余附件确定不会再发。"""
 
-        while self._awaiting_report:
-            _, task = self._awaiting_report.popitem()
-            await asyncio.shield(receipts.settle(task.held_receipts, task.inline_files, None))
+        for task_id, task in list(self._awaiting_report.items()):
+            await asyncio.shield(self.report_delivery(task_id, None))
             await receipts.release(task.held_receipts)
-            task.inline_parts.setdefault("message", None)
-            self._apply_inline_delivery(task)
             if task.delivery == "inline":
                 # 附件上传还没回报就关闭：已交出去的部分结果未知。
                 task.delivery = "unknown"
-            await self._persist(task, [])
+                await self._persist(task, [])

@@ -1,4 +1,4 @@
-"""按会话保管待讲素材、在途认领和已送达记录。写入与恢复使用同一把路径锁。"""
+"""按会话保管待讲素材、在途认领和已送达记录。读改写使用同一把路径锁。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from core.sdk.interfaces import OwnerMigration
-from core.shared.atomic_store import AtomicJsonStore, keyed_path_lock
+from core.shared.atomic_store import atomic_write_text, keyed_path_lock
 from core.shared.log import LogEvent
 
 from .config import CompanionConfig, valid_scope
@@ -42,8 +42,6 @@ SPOKEN_KEEP_SECONDS = 30 * 24 * 3600
 # 接话比例的中性先验：一组还没说过时按 1/2 算，说得越多越接近实际的比例。
 PRIOR_ENGAGED = 1
 PRIOR_SPOKEN  = 2
-# 读不懂的账本文件（写坏、截断）解码时抛出的错误。
-_UNREADABLE = (UnicodeDecodeError, json.JSONDecodeError)
 
 
 class PayloadError(ValueError):
@@ -59,40 +57,18 @@ def ledger_scope(payload: Mapping[str, Any]) -> str:
     return str(scope)
 
 
-def _store(directory: Path, scope: str) -> AtomicJsonStore:
-    return AtomicJsonStore(directory / f"{scope}.json")
-
-
-def _read_object(store: AtomicJsonStore) -> dict[str, Any] | None:
-    """``store`` 这个文件里存的对象；文件不存在、读不懂（写坏、截断）或者根不是对象（如 ``[]``）时为 None。"""
-
-    try:
-        stored = store.read(None, raise_on_error=True)
-    except _UNREADABLE:
-        return None
-    return stored if isinstance(stored, dict) else None
+def _path(directory: Path, scope: str) -> Path:
+    return directory / f"{scope}.json"
 
 
 def _load(directory: Path, scope: str) -> dict[str, Any]:
-    """一本账文件里存的内容。主文件读得出就是它；主文件和备份都不存在时是一本新账（开关按配置的默认）。
+    """一本账文件里存的内容；文件不存在是一本新账（开关按配置的默认），内容读不懂时抛出。"""
 
-    主文件缺失、读不懂或者根不是对象时，内容按备份恢复（备份也读不出时是空的），开关显式写成关，落盘
-    并记一条警告：偏向退出，不让旧备份或配置的默认把本人关上的账本重新打开。坏的只是这一本，别的账本
-    照常读。读和恢复都在路径锁里，``forget`` 删两个文件的中间不会恢复出一本。
-    """
-
-    store = _store(directory, scope)
-    with keyed_path_lock(store.path):
-        stored = _read_object(store)
-        if stored is not None:
-            return stored
-        if not store.path.exists() and not store.backup_path.exists():
-            return {}
-        recovered            = _read_object(AtomicJsonStore(store.backup_path)) or {}
-        recovered["enabled"] = False
-        store.write_with_backup(recovered)
-    log.warning(LogEvent("ledger_recovered_off", scope=scope))
-    return recovered
+    try:
+        ledger: dict[str, Any] = json.loads(_path(directory, scope).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    return ledger
 
 
 def _expired(offer: Mapping[str, Any], now: float) -> bool:
@@ -109,25 +85,6 @@ def _tally(groups: dict[str, dict[str, int]], key: str, item: Mapping[str, Any])
             group[verdict] += 1
 
 
-def summarize_outcomes(spoken: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, int]]]:
-    """按 ``(来源插件, 种类)`` 从近 30 天说过的素材聚合结局统计，随时间窗口自然衰减。"""
-
-    outcomes: dict[str, dict[str, dict[str, int]]] = {}
-    for item in spoken:
-        _tally(outcomes.setdefault(str(item["source"]), {}), str(item["kind"]), item)
-    return outcomes
-
-
-def summarize_tag_outcomes(spoken: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
-    """按标签从近 30 天说过的素材聚合结局统计：一条带几个标签就计进几组，没有标签的不计。"""
-
-    tag_outcomes: dict[str, dict[str, int]] = {}
-    for item in spoken:
-        for tag in item.get("tags") or ():
-            _tally(tag_outcomes, str(tag), item)
-    return tag_outcomes
-
-
 def read(directory: Path, scope: str, now: float) -> dict[str, Any]:
     """读一本账：``claims`` 里只有租约还没到的，收件箱里是没过期的和在途的素材，超过保留期的说过的记录
     已经去掉，``outcomes`` 和 ``tag_outcomes`` 由保留期内的 ``spoken`` 实时聚合；没有这本账时是一本空账。"""
@@ -136,7 +93,7 @@ def read(directory: Path, scope: str, now: float) -> dict[str, Any]:
     claims = {
         offer_id: claim
         for offer_id, claim in ledger.get("claims", {}).items()
-        if isinstance(claim, Mapping) and claim.get("until") is not None and claim["until"] > now
+        if claim["until"] > now
     }
     ledger["claims"] = claims
     ledger["inbox"]  = [
@@ -147,12 +104,19 @@ def read(directory: Path, scope: str, now: float) -> dict[str, Any]:
     ledger["spoken"] = [
         said for said in ledger.get("spoken", []) if said["spoken_at"] > now - SPOKEN_KEEP_SECONDS
     ]
-    ledger["outcomes"]     = summarize_outcomes(ledger["spoken"])
-    ledger["tag_outcomes"] = summarize_tag_outcomes(ledger["spoken"])
+    # 结局统计按（来源插件, 种类）和标签聚合近 30 天说过的素材；一条带几个标签就计进几组
+    outcomes    : dict[str, dict[str, dict[str, int]]] = {}
+    tag_outcomes: dict[str, dict[str, int]]            = {}
+    for item in ledger["spoken"]:
+        _tally(outcomes.setdefault(item["source"], {}), item["kind"], item)
+        for tag in item.get("tags") or ():
+            _tally(tag_outcomes, tag, item)
+    ledger["outcomes"]     = outcomes
+    ledger["tag_outcomes"] = tag_outcomes
     return ledger
 
 
-def _save(store: AtomicJsonStore, ledger: Mapping[str, Any]) -> None:
+def _save(path: Path, ledger: Mapping[str, Any]) -> None:
     """只落盘持久化字段（不把派生统计 ``outcomes`` 和 ``tag_outcomes`` 写回磁盘）。"""
 
     persisted: dict[str, Any] = {
@@ -162,7 +126,7 @@ def _save(store: AtomicJsonStore, ledger: Mapping[str, Any]) -> None:
     }
     if "enabled" in ledger:
         persisted["enabled"] = ledger["enabled"]
-    store.write_with_backup(persisted)
+    atomic_write_text(path, json.dumps(persisted, ensure_ascii=False, indent=2))
 
 
 def is_on(ledger: Mapping[str, Any], scope: str, cfg: CompanionConfig) -> bool:
@@ -301,8 +265,8 @@ def offer(
 
     scope  = ledger_scope(payload)
     record = _offer_record(payload, now)
-    store  = _store(directory, scope)
-    with keyed_path_lock(store.path):
+    path   = _path(directory, scope)
+    with keyed_path_lock(path):
         ledger = read(directory, scope, now)
         on     = is_on(ledger, scope, cfg)
         unsaid = [item for item in ledger["inbox"] if on or item["id"] in ledger["claims"]]
@@ -343,7 +307,7 @@ def offer(
             return {"accepted": False, "reason": "inbox_full"}
 
         ledger["inbox"] = [item for item in inbox if item["id"] not in leaving]
-        _save(store, ledger)
+        _save(path, ledger)
     return {"accepted": True, "id": record["id"]}
 
 
@@ -357,9 +321,9 @@ def retract(
     key   = payload.get("dedupe_key")
     if not isinstance(key, str) or not key.strip():
         raise PayloadError("companion retract dedupe_key is required")
-    mine  = (str(payload["caller"]), key.strip())
-    store = _store(directory, scope)
-    with keyed_path_lock(store.path):
+    mine = (str(payload["caller"]), key.strip())
+    path = _path(directory, scope)
+    with keyed_path_lock(path):
         ledger    = read(directory, scope, now)
         kept      = []
         retracted = 0
@@ -370,7 +334,7 @@ def retract(
                 kept.append(item)
         if retracted:
             ledger["inbox"] = kept
-            _save(store, ledger)
+            _save(path, ledger)
     return {"retracted": retracted}
 
 
@@ -399,8 +363,8 @@ def claim(
 
     scope = ledger_scope(payload)
     ids   = _offer_ids(payload, "ids")
-    store = _store(directory, scope)
-    with keyed_path_lock(store.path):
+    path  = _path(directory, scope)
+    with keyed_path_lock(path):
         ledger = read(directory, scope, now)
         if not is_on(ledger, scope, cfg):
             return {"enabled": False, "claimed": [], "token": ""}
@@ -420,7 +384,7 @@ def claim(
             until = now + CLAIM_LEASE_SECONDS
             for offer_id in claimed:
                 ledger["claims"][offer_id] = {"token": token, "until": until}
-            _save(store, ledger)
+            _save(path, ledger)
     return {"enabled": True, "claimed": claimed, "token": token}
 
 
@@ -477,8 +441,8 @@ def report_outcome(
     token    = payload.get("token")
     if token is not None and not isinstance(token, str):
         raise PayloadError("companion token must be text")
-    store = _store(directory, scope)
-    with keyed_path_lock(store.path):
+    path = _path(directory, scope)
+    with keyed_path_lock(path):
         ledger = read(directory, scope, now)
 
         # 说了的：离开收件箱和认领，记进说过的素材
@@ -520,7 +484,7 @@ def report_outcome(
             del ledger["claims"][offer_id]
 
         if said or freed or any(counted.values()):
-            _save(store, ledger)
+            _save(path, ledger)
     return {
         "enabled" : is_on(ledger, scope, cfg),
         "spoken"  : len(said),
@@ -534,7 +498,7 @@ def enabled_scopes(
 ) -> dict[str, Any]:
     """开着的账本：``{"scopes": [范围, ...]}``，按范围排序。
 
-    自己设开的，加上配置里默认开、自己没设关的；主文件缺失或损坏的按 ``_load`` 恢复为关。
+    自己设开的，加上配置里默认开、自己没设关的；读不出来的那一本记一条警告并跳过，别的照常列出。
     """
 
     del payload, now
@@ -552,28 +516,27 @@ def enabled_scopes(
 def switch(directory: Path, scope: str, on: bool, now: float) -> None:
     """自己设开关：之后这本账按它，不再看配置的默认。"""
 
-    store = _store(directory, scope)
-    with keyed_path_lock(store.path):
+    path = _path(directory, scope)
+    with keyed_path_lock(path):
         ledger            = read(directory, scope, now)
         ledger["enabled"] = on
-        _save(store, ledger)
+        _save(path, ledger)
 
 
 def forget(directory: Path, scope: str) -> None:
-    """删掉一本账（主文件和备份）；范围不是 ``私聊范围`` 或 ``群聊范围`` 时抛出 ``PayloadError``。"""
+    """删掉一本账；范围不是 ``私聊范围`` 或 ``群聊范围`` 时抛出 ``PayloadError``。"""
 
-    store = _store(directory, ledger_scope({"scope": scope}))
-    with keyed_path_lock(store.path):
-        store.path.unlink(missing_ok=True)
-        store.backup_path.unlink(missing_ok=True)
+    path = _path(directory, ledger_scope({"scope": scope}))
+    with keyed_path_lock(path):
+        path.unlink(missing_ok=True)
 
 
 def migrate_owner(directory: Path, migration: OwnerMigration) -> int:
-    source = _store(directory, migration.source_scope)
-    target = _store(directory, migration.target_scope)
-    for store in (source, target):
-        migration.locks.enter_context(keyed_path_lock(store.path))
-    if not source.path.exists() and not source.backup_path.exists():
+    source = _path(directory, migration.source_scope)
+    target = _path(directory, migration.target_scope)
+    for path in (source, target):
+        migration.locks.enter_context(keyed_path_lock(path))
+    if not source.exists():
         return 0
     old   = _load(directory, migration.source_scope)
     count = len(old.get("inbox", [])) + len(old.get("spoken", [])) + int("enabled" in old)
@@ -586,7 +549,6 @@ def migrate_owner(directory: Path, migration: OwnerMigration) -> int:
         main["claims"] = {**old.get("claims", {}), **main.get("claims", {})}
         if "enabled" in old:
             main.setdefault("enabled", old["enabled"])
-        migration.json(target.path, main, backup=True)
-        migration.stage(source.path, None)
-        migration.stage(source.backup_path, None)
+        migration.json(target, main)
+        migration.stage(source, None)
     return count

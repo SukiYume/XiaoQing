@@ -41,8 +41,7 @@ _STATUS_WORDS     = {
 
 
 def _service(context: Any) -> Any:
-    capabilities = getattr(context, "capabilities", None)
-    return getattr(capabilities, "memory", None) if capabilities is not None else None
+    return context.capabilities.memory
 
 
 async def recall_for_session(context: Any, task: AgentTask) -> str:
@@ -91,14 +90,12 @@ def _calls(messages: Sequence[dict[str, Any]]) -> list[str]:
         if message.get("role") != "assistant":
             continue
         for call in message.get("tool_calls") or ():
-            function = call.get("function") if isinstance(call, dict) else None
-            if not isinstance(function, dict):
-                continue
-            name = str(function.get("name") or "")
+            function = call["function"]
+            name     = function["name"]
             if name == "final_answer":
                 continue
             try:
-                arguments = json.loads(function.get("arguments") or "{}")
+                arguments = json.loads(function["arguments"] or "{}")
             except ValueError:
                 arguments = {}
             commands = arguments.get("commands") if isinstance(arguments, dict) else None

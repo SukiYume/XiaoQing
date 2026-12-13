@@ -224,26 +224,7 @@ class ApprovalStore:
         self._lock  = asyncio.Lock()
 
     def _read(self) -> dict[str, Any]:
-        data: Any = self._store.read({})
-        pending   = data.get("pending") if isinstance(data, dict) else None
-        ended     = data.get("ended") if isinstance(data, dict) else None
-        exempt    = data.get("exempt") if isinstance(data, dict) else None
-        # 旧终态嵌有完整调用，读取时收为防重记录；下次原子写同时更新主文件与备份。
-        for item in pending or ():
-            if isinstance(item, dict):
-                item.pop("task_id", None)
-        compact = []
-        for item in ended or ():
-            if not isinstance(item, dict):
-                continue
-            if "approval" in item:
-                item = _terminal(item["approval"], item["state"], item["until"])
-            compact.append(item)
-        return {
-            "pending": [item for item in pending or () if isinstance(item, dict)],
-            "ended"  : compact,
-            "exempt" : exempt if isinstance(exempt, dict) else {},
-        }
+        return {"pending": [], "ended": [], "exempt": {}, **self._store.read({})}
 
     async def _update(self, work: Any) -> Any:
         """在锁里读出整份、交给 ``work`` 改，再整份写回；返回 ``work`` 的返回值。

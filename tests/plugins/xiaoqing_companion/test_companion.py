@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 from core.sdk.plugin_base import retract_material
-from core.shared.atomic_store import AtomicJsonStore
 from plugins.xiaoqing_companion import ledger
 from plugins.xiaoqing_companion.config import CompanionConfig, parse_companion_config
 from tests.helpers import group_scope, private_scope
@@ -234,44 +233,18 @@ async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_roo
     assert len(PROBE.log("switched")) == 3
 
 
-@pytest.mark.parametrize(
-    "damage",
-    ["primary_missing", "primary_corrupt", "both_corrupt", "primary_not_object", "both_not_object"],
-)
-@pytest.mark.parametrize("writer", ["previous_version", "this_version"])
-def test_a_ledger_whose_file_is_lost_or_damaged_comes_back_off(
-    tmp_path, caplog, writer: str, damage: str
-):
+def test_a_damaged_ledger_is_not_read_and_the_others_still_are(tmp_path, caplog):
     caplog.set_level(logging.WARNING)
-    cfg   = parse_companion_config({"default_on": [private_scope(ME)]})
-    store = AtomicJsonStore(tmp_path / f"{private_scope(ME)}.json")
-    kept  = _put(tmp_path, cfg, "m1")["id"]
+    cfg  = parse_companion_config({"default_on": [private_scope(ME)]})
+    path = tmp_path / f"{private_scope(ME)}.json"
     ledger.switch(tmp_path, private_scope(FRIEND), True, NOW)
+    ledger.switch(tmp_path, private_scope(ME), False, NOW)
+    path.write_text("{", encoding="utf-8")
 
-    # 配置默认开、本人明确关上的存档：上一版的备份是上一代（主文件关、备份开），这一版的与主文件同一代
-    if writer == "previous_version":
-        store.write({**store.read({}), "enabled": True})
-        store.write({**store.read({}), "enabled": False})
-    else:
-        ledger.switch(tmp_path, private_scope(ME), False, NOW)
-
-    # 写坏成截断的 JSON，或者语法合法、根不是对象的 []；both 连备份一起
-    broken = "[]" if damage.endswith("not_object") else "{"
-    if damage == "primary_missing":
-        store.path.unlink()
-    else:
-        store.path.write_text(broken, encoding="utf-8")
-    if damage.startswith("both"):
-        store.backup_path.write_text(broken, encoding="utf-8")
-
-    # 全新的一次枚举：明确关上的账本不在开着的名单里，另一本照常在；恢复出的“关”落了盘、记了警告
+    with pytest.raises(ValueError):
+        ledger.read(tmp_path, private_scope(ME), NOW)
     assert ledger.enabled_scopes(tmp_path, cfg, {}, NOW) == {"scopes": [private_scope(FRIEND)]}
-    assert json.loads(store.path.read_text(encoding="utf-8"))["enabled"] is False
-    assert logged_events(caplog, "ledger_recovered_off")
-
-    # 其余内容照备份恢复：再打开时，关上之前收下的素材还在（两份都坏了时没有可恢复的）
-    ledger.switch(tmp_path, private_scope(ME), True, NOW)
-    assert _waiting(tmp_path, cfg) == ([] if damage.startswith("both") else [kept])
+    assert logged_events(caplog, "ledger.scope_unavailable")
 
 
 async def test_offer_contract_dedupes_per_source_and_answers_malformed_fields(

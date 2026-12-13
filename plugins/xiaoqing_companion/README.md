@@ -227,7 +227,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
 
 **读取账本**
 
-- `enabled_scopes({})` 返回 `{"scopes": [范围, ...]}`，按范围排序。它包含用户自己打开的账本，以及在 `default_on` 里、用户没有手动关闭的账本。主文件缺失但备份还在，或主文件损坏时，这本账按关闭处理（见[数据](#数据)），别的账本照常列出。聊天据此决定私聊主动联系谁、哪些群有素材，以及为哪些会话记录节律。
+- `enabled_scopes({})` 返回 `{"scopes": [范围, ...]}`，按范围排序。它包含用户自己打开的账本，以及在 `default_on` 里、用户没有手动关闭的账本。某一本账的文件读不出来时，这一本被跳过并记一条警告，别的账本照常列出。聊天据此决定私聊主动联系谁、哪些群有素材，以及为哪些会话记录节律。
 - `material({"scope": ...})` 返回 `{"enabled": 开没开, "offers": [按排序的素材]}`。每条素材包含收下时的全部字段和 `id`。账本关着时，`offers` 为空。正在发送的素材不在其中。
 - `context({"scope": ...})` 返回这个范围此刻的状态：`{"enabled", "busy_now", "summary", "schedule", "paper_feedback", "agent", "engagement"}`。`xiaoqing_chat` 主动开口和回复私聊时，只读取这些信息，不另存副本：
 
@@ -302,23 +302,9 @@ data/xiaoqing_companion/
 └── ledgers/<范围>.json   # 一本账：开关（设过才有）、收件箱、在途的认领、说过的素材；统计读时现算，不存
 ```
 
-每次保存都使用 Core 的原子存储，`.bak` 与主文件是同一代。关着的账本不收素材，也不会因为有素材交来就创建文件。
+每次保存都使用 Core 的原子存储，不留备份。关着的账本不收素材，也不会因为有素材交来就创建文件。文件不存在时当成新账本，开关按 `default_on`；文件读不懂时读取抛出错误，这本账既不收素材也不给素材，别的账本照常读写。
 
-读取文件时按下面的情况处理：
-
-| 情况 | 账本怎么处理 |
-|---|---|
-| 主文件正常 | 使用主文件 |
-| 主文件和备份都不存在 | 当成新账本，开关按 `default_on` |
-| 主文件缺失但备份还在，或主文件损坏 | 用备份恢复其余内容（没有备份时从空账本开始），然后把 `"enabled": false` 存进文件，并记一条警告 `ledger_recovered_off` |
-| 主文件缺失或损坏，现有备份也读不出来 | 恢复成空账本，同样保持关闭，不使用 `default_on` |
-
-损坏包括读不懂文件，也包括 JSON 语法正确、但最外层不是对象，例如 `[]`。只影响出错的这一本账，其他账本照常读写。
-
-> [!WARNING]
-> 从备份恢复后，账本一定是关闭的，因为上一版写入的备份可能比主文件旧一代，这时无法确定最后一次设置的开关。这样，用户关掉的账本就不会被旧备份或 `default_on` 重新打开。确认后可以用 `/companion on` 再次打开。
-
-有人使用 `/xc 重置` 时，Core 会调用 `plugin.json` 声明的 `forget(scope, context)`，删除这本账的主文件和备份。范围写错时抛出 `ValueError`。
+有人使用 `/xc 重置` 时，Core 会调用 `plugin.json` 声明的 `forget(scope, context)`，删除这本账的文件。范围写错时抛出 `ValueError`。
 
 ---
 
@@ -328,4 +314,4 @@ data/xiaoqing_companion/
 python -m pytest tests/plugins/xiaoqing_companion tests/core/test_app_plugin_capabilities.py -q
 ```
 
-这些用例检查私聊和群的隔离、开关权限、去重和来源数量限制，也检查认领、发送结果、认领到期、存储恢复，以及依赖不可用时的返回值。Pendo Web 的账本读写和每日简报怎样投递，分别由 [Web 用例](../../tests/plugins/pendo/test_pendo_web_xiaoqing.py)和[调度用例](../../tests/plugins/pendo/test_pendo_scheduled_runtime.py)检查。
+这些用例检查私聊和群的隔离、开关权限、去重和来源数量限制，也检查认领、发送结果、认领到期，以及依赖不可用时的返回值。Pendo Web 的账本读写和每日简报怎样投递，分别由 [Web 用例](../../tests/plugins/pendo/test_pendo_web_xiaoqing.py)和[调度用例](../../tests/plugins/pendo/test_pendo_scheduled_runtime.py)检查。

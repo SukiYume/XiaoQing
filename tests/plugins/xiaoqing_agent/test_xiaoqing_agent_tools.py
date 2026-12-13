@@ -309,6 +309,7 @@ def _env(
         shell         = resolve_shell(""),
         deadline      = time.monotonic() + remaining,
         send_progress = send_progress,
+        approvals     = ApprovalStore(tmp_path / "approvals"),
     )
 
 

@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 from core.sdk.address import channel_name, format_scope, owner_scope, parse_scope, scoped_owner
 from core.sdk.delivery import merge_delivery_outcomes
 from core.sdk.plugin_base import atomic_write_text
-from core.shared.atomic_store import keyed_path_lock, quarantine_corrupt_file
+from core.shared.atomic_store import keyed_path_lock
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
 
@@ -108,6 +108,24 @@ class Outcome:
     status: str = "done"
 
 
+@dataclass(slots=True)
+class PartResults:
+    """一次交付各部分的发送结果：``message`` 是回复正文，``file:<路径>`` 是随后上传的附件。"""
+
+    expected: int
+    results : dict[str, bool | None] = field(default_factory=dict)
+
+    def state(self) -> str | None:
+        """任一部分失败为 failed；全部确认为 sent；其余全部到齐时为 unknown；还没到齐为 None。"""
+
+        merged = merge_delivery_outcomes(self.results.values())
+        if merged is False:
+            return "failed"
+        if len(self.results) < self.expected:
+            return None
+        return "sent" if merged else "unknown"
+
+
 @dataclass(eq=False)
 class AgentTask:
     task_id         : str
@@ -157,22 +175,10 @@ class AgentTask:
     held_receipts: list[HeldReceipt] = field(default_factory=list, repr=False)
     # 当轮回复里内嵌的图片，等聊天侧回报发没发出去时一起结算。
     inline_files: list[str] = field(default_factory=list, repr=False)
-    # 当轮交付各部分的发送结果（"message" 为回复正文，"file:<路径>" 为随后上传的附件）；
-    # 正文回报与附件上传先后不定，全部到齐后才汇总成 sent / failed / unknown。
-    inline_parts   : dict[str, bool | None] = field(default_factory=dict, repr=False)
-    inline_expected: int = 0
+    # 当轮回复各部分的发送结果；正文回报与附件上传先后不定，全部到齐后才汇总成交付状态。
+    parts: PartResults = field(default_factory=lambda: PartResults(0), repr=False)
     # 这个会话被忘掉了（Core 的忘掉一个范围）：任务停下以后不再写任务记录、执行记录、办事会话和记忆。
     forgotten: bool = False
-
-    def inline_delivery(self) -> str | None:
-        """汇总当轮交付：任一部分失败为 failed；全部确认为 sent；其余全部到齐时为 unknown。"""
-
-        merged = merge_delivery_outcomes(self.inline_parts.values())
-        if merged is False:
-            return "failed"
-        if len(self.inline_parts) < self.inline_expected:
-            return None
-        return "sent" if merged else "unknown"
 
     @property
     def elapsed(self) -> float:
@@ -261,8 +267,7 @@ async def run_locked(lock: asyncio.Lock, path: Path, work: Callable[[], _T]) -> 
 class TaskStore:
     """按会话保存任务记录；执行记录单独成文件，便于排查一次任务的全过程。"""
 
-    def __init__(self, data_dir: Path, active_ids: Callable[[], set[str]] = set) -> None:
-        self.active_ids      = active_ids
+    def __init__(self, data_dir: Path) -> None:
         self.root            = data_dir / "tasks"
         self.transcript_root = data_dir / "transcripts"
         self._lock           = asyncio.Lock()
@@ -273,32 +278,13 @@ class TaskStore:
 
     @staticmethod
     def _read(path: Path) -> list[dict[str, Any]]:
-        """读取一份任务记录；文件缺失算新会话，读盘失败原样抛出。
-
-        内容损坏时先把原文件改名保留，再按空记录继续，避免后续保存直接覆盖仅存的历史。
-        """
+        """读取一份任务记录；文件缺失算新会话。"""
 
         try:
-            payload = path.read_text(encoding="utf-8")
+            records: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))["tasks"]
         except FileNotFoundError:
             return []
-        try:
-            data = json.loads(payload)
-        except ValueError as exc:
-            TaskStore._quarantine(path, exc)
-            return []
-        records = data.get("tasks") if isinstance(data, dict) else None
-        if not isinstance(records, list):
-            TaskStore._quarantine(path, ValueError("tasks is not a list"))
-            return []
-        return [item for item in records if isinstance(item, dict)]
-
-    @staticmethod
-    def _quarantine(path: Path, error: BaseException) -> None:
-        target = quarantine_corrupt_file(path)
-        if target is None:
-            return
-        log.error(LogEvent("task_store.quarantined", file=target.name, error=error))
+        return records
 
     @staticmethod
     def _write(path: Path, records: list[dict[str, Any]]) -> None:
@@ -309,7 +295,7 @@ class TaskStore:
     def _stale_transcripts(self) -> list[Path]:
         """任务记录和办事会话都不再提到的执行记录。"""
 
-        kept = self.active_ids()
+        kept: set[str] = set()
         for path in (*self.root.glob("*.json"), *(self.root.parent / "sessions").rglob("*.json")):
             data = json.loads(path.read_bytes())
             kept.update(str(row["task_id"]) for row in data.get("tasks", data.get("turns", [])))
@@ -378,13 +364,12 @@ class TaskStore:
             return await to_thread_owned(sweep)
 
     async def forget(self, chat_key: str) -> None:
-        """删掉一个会话的任务记录（连同读坏时留底的副本）和这个会话里每个任务的执行记录。"""
+        """删掉一个会话的任务记录和这个会话里每个任务的执行记录。"""
 
         path = self._path(chat_key)
 
         def wipe() -> None:
-            for kept in self.root.glob(f"{path.name}*"):
-                kept.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
             for transcript in self.transcript_root.glob("*.json"):
                 try:
                     chat = json.loads(transcript.read_text(encoding="utf-8"))["task"]["chat"]
@@ -399,8 +384,5 @@ class TaskStore:
     async def save_transcript(self, task: AgentTask, messages: list[dict[str, Any]]) -> None:
         payload = {"task": task.record(), "messages": messages}
         path    = self.transcript_root / f"{task.task_id}.json"
-
-        def write() -> None:
-            atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
-
-        await asyncio.to_thread(write)
+        text = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
+        await asyncio.to_thread(atomic_write_text, path, text)

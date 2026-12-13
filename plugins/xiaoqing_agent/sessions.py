@@ -67,11 +67,7 @@ def settle_turn(messages: list[dict[str, Any]], reply: str) -> list[dict[str, An
             settled.extend(_stopped_results(pending))
             pending = []
         if message.get("role") == "assistant":
-            pending = [
-                str(call.get("id"))
-                for call in message.get("tool_calls") or ()
-                if isinstance(call, dict)
-            ]
+            pending = [call["id"] for call in message.get("tool_calls") or ()]
         elif message.get("role") == "tool":
             pending = [call_id for call_id in pending if call_id != message.get("tool_call_id")]
         settled.append(message)
@@ -94,9 +90,7 @@ def _ended_with_final_answer(messages: list[dict[str, Any]]) -> bool:
     for message in reversed(messages):
         if message.get("role") == "assistant":
             return any(
-                isinstance(call, dict)
-                and isinstance(call.get("function"), dict)
-                and call["function"].get("name") == "final_answer"
+                call["function"]["name"] == "final_answer"
                 for call in message.get("tool_calls") or ()
             )
     return False

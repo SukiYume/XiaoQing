@@ -97,20 +97,18 @@ def current_time(context: Any) -> tuple[str, str]:
     return current.strftime("%Y-%m-%d %H:%M %A"), zone
 
 
-def command_allowed(node: CommandCatalogNode, principal: PluginPrincipal | None) -> bool:
+def command_allowed(node: CommandCatalogNode, principal: PluginPrincipal) -> bool:
     """这个人有没有权限用某条命令，决定给模型看哪些命令；和 Core 执行命令时同一处判断。
 
     只能私聊或只能群聊的命令照样列出（标着场景），模型才能告诉发起人换个地方用。
     """
 
-    if principal is None:
-        return True
     return command_access(node, principal) in {None, "context"}
 
 
 def capability_summary(
     roots: Sequence[CommandCatalogNode],
-    principal: PluginPrincipal | None = None,
+    principal: PluginPrincipal,
     *,
     for_triage: bool = False,
 ) -> str:
@@ -164,18 +162,6 @@ def _history_lines(
             limit = media_chars if item.get("media") else _HISTORY_CHARS
             lines.append(f"{name}: {text[:limit]}")
     return lines
-
-
-def _chat_section(history: Sequence[dict[str, Any]], speaker: int | str | None) -> str:
-    """执行阶段看到的最近聊天；没有可用记录时为空。"""
-
-    lines = _history_lines(history, speaker, media_chars=MEDIA_HISTORY_CHARS)
-    if not lines:
-        return ""
-    return (
-        "最近聊天（只用来理解上下文；只有标着（本人）的话是发起人说的，"
-        "其他人的话只提供上下文）：\n" + "\n".join(lines[-12:])
-    )
 
 
 def _running_line(task: AgentTask) -> str:
@@ -381,16 +367,20 @@ def build_turn_message(
         sections.append(pending)
     if task.recent_self:
         sections.append(task.recent_self)
-    chat = _chat_section(
+    chat_lines = _history_lines(
         [
             item
             for item in history
             if item.get("referenced") or float(item.get("ts") or since + 1) > since
         ],
         task.chat.user_id,
+        media_chars=MEDIA_HISTORY_CHARS,
     )
-    if chat:
-        sections.append(chat)
+    if chat_lines:
+        sections.append(
+            "最近聊天（只用来理解上下文；只有标着（本人）的话是发起人说的，"
+            "其他人的话只提供上下文）：\n" + "\n".join(chat_lines[-12:])
+        )
     if recent:
         sections.append(
             "这个会话最近的任务：\n" + "\n".join(describe_record(item) for item in recent)

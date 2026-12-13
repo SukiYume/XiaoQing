@@ -103,7 +103,7 @@ def _person_words(env: ToolEnv) -> list[str]:
 
 
 def _service(env: ToolEnv) -> Any:
-    service = getattr(env.context.capabilities, "user_schedules", None)
+    service = env.context.capabilities.user_schedules
     if service is None:
         raise ToolError("定时任务只能在和发起人的私聊里排。")
     return service
@@ -177,9 +177,7 @@ async def _list_schedules(env: ToolEnv, _args: dict[str, Any]) -> ToolResult:
 
 async def _cancel_schedule(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     schedule_id = string_arg(args, "id").strip().strip("[]")
-    if env.approvals is None or not await cancel_own(
-        _service(env), env.approvals, env.task.chat.owner, schedule_id
-    ):
+    if not await cancel_own(_service(env), env.approvals, env.task.chat.owner, schedule_id):
         raise ToolError(f"他没有编号为 {schedule_id} 的定时任务；用 list_schedules 看看现有的。")
     return ToolResult(f"取消了定时任务 [{schedule_id}]。")
 
@@ -208,7 +206,7 @@ async def cancel_own(
 def schedule_tools(env: ToolEnv) -> dict[str, Tool]:
     """私聊里才有（Core 只在私聊里签发日程表）；没人在场的运行里不能排新事、不能取消，只能叫醒自己。"""
 
-    if getattr(env.context.capabilities, "user_schedules", None) is None:
+    if env.context.capabilities.user_schedules is None:
         return {}
     attended = env.task.unattended is None
     tools    = [
