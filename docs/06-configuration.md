@@ -941,13 +941,13 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 }
 ```
 
-通过 BotFather 创建机器人并取得令牌。启动后私聊机器人发送 `/help`。启动时连不上 Telegram 不影响其他通道，后台会继续重试。令牌被拒时应用停止启动。群内可使用 `/help@机器人用户名`。轮询使用出站 HTTPS；切换回轮询前先调用 Telegram 的 `deleteWebhook`。Webhook 模式下设置 `mode: "webhook"`、`webhook_listen: "http://127.0.0.1:12004"`，在通道密钥中设置 `webhook_secret_token`。用 HTTPS 反向代理暴露 `/event`，通过 Telegram 的 `setWebhook` 注册该地址和相同的 `secret_token`。可选 `api_base` 及 `proxy` 分别指定 Bot API 服务和代理。私聊过机器人的用户可接收私信。详见 [Telegram Bot API](https://core.telegram.org/bots/api)。
+通过 BotFather 创建机器人并取得令牌。启动后私聊机器人发送 `/help`。启动时连不上 Telegram 不影响其他通道，后台会继续重试。令牌被拒时应用停止启动。群内可使用 `/help@机器人用户名`，写着其他机器人用户名的命令不处理。轮询使用出站 HTTPS；切换回轮询前先调用 Telegram 的 `deleteWebhook`。Webhook 模式下设置 `mode: "webhook"`、`webhook_listen: "http://127.0.0.1:12004"`，在通道密钥中设置 `webhook_secret_token`。用 HTTPS 反向代理暴露 `/event`，通过 Telegram 的 `setWebhook` 注册该地址和相同的 `secret_token`。可选 `api_base` 及 `proxy` 分别指定 Bot API 服务和代理。私聊过机器人的用户可接收私信。详见 [Telegram Bot API](https://core.telegram.org/bots/api)。
 
 通道内的 `default_group_ids` 使用平台原始群号。任务的 `group_ids` 可以混用 `qq:123456789` 和 `telegram:-1001234567890`。顶层 `admin_user_ids` 用相同的格式填写用户标识。通道密钥中的 `admin_user_ids` 使用该通道的原始用户标识。
 
 ### Generic HTTP 与 WebSocket
 
-在两份文件中把 `_example_channels.bridge` 复制到 `channels.bridge`，替换 `inbound_token`。示例的 `listen` 是 `http://127.0.0.1:12003`。WebSocket 客户端连接 `/ws`，用 `echo` 确认出站动作。HTTP 客户端通过 `POST /event` 上报事件。仅用 HTTP 收发时，配置 `action_url` 和独立的 `outbound_token`。默认回执超时为 10 秒。详见[事件与回执示例](02-architecture.md)。
+在两份文件中把 `_example_channels.bridge` 复制到 `channels.bridge`，替换 `inbound_token`。示例的 `listen` 是 `http://127.0.0.1:12003`。WebSocket 客户端连接 `/ws`，用 `echo` 确认出站动作。HTTP 客户端通过 `POST /event` 上报事件。仅用 HTTP 收发时，配置 `action_url` 和独立的 `outbound_token`。两种方式都最多等 `ack_timeout_seconds` 秒回执，默认 10 秒，超时按结果未知处理。详见[事件与回执示例](02-architecture.md)。
 
 队列满或入口停收时，HTTP 返回 503。WebSocket 返回 `{"accepted":false,"message_id":"m1","retryable":true}`，其中 `message_id` 沿用入站编号。客户端可以稍后用原编号重试。`retryable:false` 表示处理结果需要核对。连接仍可接收出站动作的 `echo` 回执。
 

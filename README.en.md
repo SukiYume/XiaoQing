@@ -109,7 +109,7 @@ Restart XiaoQing after editing configuration or credentials on disk. The [config
 | Write a plugin | Build your first command with the [plugin development guide](docs/en/03-plugin-development.md), then use the [API reference](docs/en/05-api-reference.md) |
 | Learn how XiaoQing works | [Architecture](docs/en/02-architecture.md) · [Message flow](docs/en/08-message-flow.md) |
 | Find another topic | [Documentation index](docs/en/README.md) |
-| Upgrade to a new version | [Upgrade notes and data checks](CHANGELOG.md#升级须知与数据检查) and [plugin contract changes](CHANGELOG.md#插件契约与结构变更) (Chinese) |
+| Upgrade to a new version | Upgrade notes of the target version in the [changelog](CHANGELOG.md) (Chinese) |
 
 After changing message-processing code, run this test from the repository root:
 

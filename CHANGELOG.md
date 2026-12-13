@@ -4,7 +4,7 @@
 
 ### 升级须知
 
-- **已有实例要先离线升级。** 账号统一写成 `channel_id:peer_id`，会话范围使用可逆的新格式，平台连接设置移到 `channels.<channel_id>`。先把整个旧部署目录另外复制一份，停机后运行 `scripts/migrate_addresses.py`，先演练再切换，步骤写在脚本开头。没有升级标记的数据目录会让应用拒绝启动。脚本同时把 6.0.0 的 Pendo、QingPet、ADS、QingSSH 和小爱数据改成现在的写法，各插件运行时只认新写法。升级后重新签发 Pendo Widget 令牌，并用 `/adnmb feed add` 重新添加 A 岛订阅。
+- **已有实例要先离线升级。** 账号统一写成 `channel_id:peer_id`，会话范围使用可逆的新格式，平台连接设置移到 `channels.<channel_id>`。先把整个旧部署目录另外复制一份，停机后运行 `scripts/migrate_addresses.py`，先演练再切换，步骤写在脚本开头。没有升级标记的数据目录会让应用拒绝启动。脚本同时把 6.0.0 的 Pendo、QingPet、ADS、QingSSH 和小爱数据改成现在的写法，各插件运行时只认新写法。Pendo 网页演示空间不保留。升级后重新签发 Pendo Widget 令牌，并用 `/adnmb feed add` 重新添加 A 岛订阅。
 - **投递上限的配置项改名**：`plugins.qingssh` 的 `qq_max_actions`、`qq_max_text_chars`、`qq_max_message_chars`、`qq_head_chars`、`qq_tail_chars`、`qq_send_interval_seconds`、`qq_send_timeout_seconds` 改用 `delivery_` 前缀；`plugins.codex` 的 `max_qq_text_chars`、`max_qq_images` 改为 `max_delivery_text_chars`、`max_delivery_images`。升级脚本会改好 `config.json`。
 - **Chat 移除三项默认关闭的功能**：本地知识库、表达复盘和私聊深度对话，连同 `/xc brain` 命令。配置里的 `knowledge`、`reflection`、`brain_chat`、`memory.min_score`、`active_topic_reply_probability` 和 `media.emoji_auto_collect_requires_approval` 不再读取，可以删掉。自定义人设卡里有〔深度对话〕标记的小节要先删掉或换成〔聊天〕，否则人设卡加载失败。表情库里 `pending`、`rejected` 子目录的图片也会被使用，不想用的先删掉。
 - **`/qq` 改名为 `/channel`，会话范围改用完整范围键。** `/channel`、`/companion` 和 `/mem` 不再接受 `u<QQ号>`、`g<群号>`。群的范围键用 `/channel groups` 查，私聊的范围键按[地址格式](docs/06-configuration.md#地址格式)生成。
@@ -31,6 +31,8 @@
 - 所有通道共用一个入站队列，容量由顶层的 `inbound_workers` 和 `inbound_queue_size` 决定，默认仍是 8 和 200。
 - 小青代办时，写入类命令没有返回执行状态就先核对结果，不再往下执行。执行记录随任务记录和办事会话保留，不再固定留 200 份。
 - 长消息拆成几条发送时，第一条就被拒绝则不再发后面几条。
+- OneBot 消息按 `message_type` 区分私聊和群聊。私聊报文附带群号时，回复发给本人。
+- 推送目标写了没有配置的通道时，日志记 `send.channel_missing`。
 - Pendo 和 QingPet 的数据库改用磁盘回滚日志，绑定账号时可以和身份库一起提交。
 - Pendo 移除没有页面使用的网页接口：`/auth/sessions`、`/config/categories` 和 `/events/categories`。
 - `/companion status` 不再显示页面编号和笔记编号。
