@@ -310,7 +310,9 @@ def _chime_context(tmp_path: Path, groups: list[int]) -> SimpleNamespace:
 
 
 async def test_chime_partial_fanout_retries_only_unacknowledged_group(tmp_path):
-    context = _chime_context(tmp_path, [101, 202])
+    """群号写重的也只发一次，全部送达后这批通知就结束。"""
+
+    context = _chime_context(tmp_path, [101, 202, 101])
     context.send_action = AsyncMock(side_effect=[True, False])
 
     await run_targeted_schedule(chime, chime.scheduled_check, context)
