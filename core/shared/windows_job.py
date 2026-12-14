@@ -123,4 +123,5 @@ if __name__ == "__main__":
         code = subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         code = COMMAND_NOT_FOUND
-    raise SystemExit(code)
+    # Python 3.13 以前的 SystemExit 只能原样传出有符号 32 位的退出码。
+    raise SystemExit(ctypes.c_int(code).value)
