@@ -32,7 +32,11 @@
 | `u-2-qq-gezdg` | 这个人的，只用于和他的私聊 |
 | `g-2-qq-gq2tm` | 这个群的，只用于这个群 |
 
-范围写法和 `xiaoqing_memory` 相同，但账本没有 `global`。人和群的账本结构一样，使用同一段代码。一本账保存四类内容：
+范围写法和 `xiaoqing_memory` 相同，但账本没有 `global`。人和群的账本结构一样，使用同一段代码。
+
+你用 `/link` 绑定了副账号时，账本归主账号：在副账号的私聊里发 `/companion` 看到和开关的，都是主账号那一本，网页上也一样。账本按人保存，副账号的范围会换成主账号的范围。
+
+一本账保存四类内容：
 
 | 内容 | 说明 |
 |---|---|
@@ -41,7 +45,7 @@
 | 在途 | 聊天已经认领、正在等待发送结果的素材。每次认领有效两分钟，到期仍没有结果就自动回到收件箱 |
 | 说过的素材 | 每条记编号、来源插件、种类、标签、`dedupe_key`、递来时刻、说出时刻和说出后的结局（有人接、被推开，或者还没有），保留 30 天。附带的图片不记 |
 
-去重、记录结局，以及按（来源插件，种类）或标签计算近 30 天的统计，都直接使用“说过的素材”，不再单独保存一份统计。
+去重、记录结局，以及按（来源插件，种类）或标签计算近 30 天的统计，都直接使用“说过的素材”。统计在读取时现算，不单独存盘。
 
 主动说话的时间、次数和活跃时段由 `xiaoqing_chat` 保存，关于人和群的事实由 `xiaoqing_memory` 保存。账本不另存这些内容。
 
@@ -68,7 +72,7 @@
 
 **标签因子** 只看素材的标签里近 30 天说过的那些。每个标签都按上面的公式算接话比例，取平均值后乘以 2，数值大于 0 且小于 2。没有标签，或者这些标签近 30 天都没说过时，因子为 1。
 
-这样，即使两条素材的来源和种类相同，常被接话的标签（例如 `llm`）也会排得更靠前，常被推开的标签（例如 `crypto`）会往后排。种类和标签由提交素材的插件命名，账本只用它们分组，不理解具体含义。
+这样，即使两条素材的来源和种类相同，常被接话的标签（例如 `llm`）也会排得更靠前，常被推开的标签（例如 `meme`）会往后排。种类和标签由提交素材的插件命名，账本只用它们分组，不理解具体含义。
 
 ### 两种上限
 
@@ -87,10 +91,10 @@
 |---|---|---|
 | `/companion status [范围]` | `状态` | 她对你（群里是本群）的了解，见下文 |
 | `/companion on [范围]` | `开`、`开启` | 打开这本账，开始收递来的素材 |
-| `/companion off [范围]` | `关`、`关闭` | 关上这本账，递来的素材不再收 |
+| `/companion off [范围]` | `关`、`关闭` | 关上这本账，递来的素材不收 |
 | `/companion web` | `网页` | 私聊发给你一次性登录码和[“小青”页](#小青页)的地址 |
 
-顶层命令也可以写成 `/主动`。不带子命令等同 `status`，子命令写错时显示用法。
+顶层命令也可以写成 `/主动`，所有人可用，私聊和群聊都行。不带子命令等同 `status`，子命令写错时显示用法。`[范围]` 写私聊或群聊的完整范围，例如 `u-2-qq-gezdg`，只有私聊里的 Bot 管理员能用，写错时会提示正确的写法。
 
 | 谁、在哪 | 能看 | 能开关 |
 |---|---|---|
@@ -105,7 +109,7 @@
 
 | 段 | 来自 | 内容 |
 |---|---|---|
-| 记忆页 | `xiaoqing_memory`（`memory.page`） | 显示画像简介和各小节内容，私聊含当前的 Pendo 安排。 |
+| 记忆页 | `xiaoqing_memory`（`memory.page`） | 显示画像简介和各小节内容，私聊含当前的 Pendo 安排 |
 | 账本 | 本插件 | 开关（没自己设过时标出“按配置的默认”）、还没说的素材条数，按（来源插件, 种类）说过几次、有人接了几次、被推开几次 |
 | 今日日程 | `pendo`（`pendo.day_summary`），只在私聊里 | 今天几项日程、接下来的几场，未完成和逾期的待办条数 |
 | 论文反馈 | `arxiv_filter`（`arxiv.feedback`） | 这本账标了几篇相关、几篇不相关 |
@@ -118,9 +122,11 @@
 
 ## “小青”页
 
-私聊发送 `/companion web`，会收到一条一次性登录码和网页地址。登录码 7 天内可以用一次，登录保持 7 天。同一次登录也能打开 Pendo 的网页。
+这一页由 Core 统一提供，插件在 `plugin.json` 的 `web` 里声明了页面路径，所以它在需要登录的站点（端口是 `web.port`，默认 `12001`）的 `xiaoqing/` 下，端口和 `web.enabled` 见[网页服务](../../docs/06-configuration.md#网页服务)。`web.enabled` 关闭时 `/companion web` 回复“网页服务没有开启”。
 
-这一页显示你自己的内容，写操作按你此刻在私聊里的权限执行：
+私聊发送 `/companion web`，会收到一条一次性登录码和网页地址，登录码只发到私聊里；私聊发不出去时命令会提示你先允许小青给你发私聊。登录码 7 天内可以用一次，登录保持 7 天。同一次登录也能打开 Pendo 的网页，页面顶部的导航会列出能去的站点。
+
+这一页只显示你自己的内容。每次请求，Core 都按登录的人此刻在私聊里的身份取数据和执行写操作，请求参数里的编号不能换成别人的数据。副账号登录时看到的是主账号的内容。
 
 | 内容 | 来自 | 能做什么 |
 |---|---|---|
@@ -133,34 +139,38 @@
 某个插件没有安装、没有开启或出错时，只少它对应的一块。没有安装 Pendo 也能使用。
 
 > [!WARNING]
-> 同意前先看清要执行的内容。已经处理、过期或不是你的待批准项都返回 HTTP 404。
+> 同意前先看清要执行的内容。已经处理、过期或不是你的待批准项都返回 HTTP 404。网页上的同意不带“以后不用问”。
 
-页面的接口都在 `/xiaoqing/api/` 下，登录和写请求的规则见[插件网页](../../docs/07-advanced.md#插件网页)：
+页面的接口都在 `/xiaoqing/api/` 下，没登录返回 401，写请求要带 `X-CSRF-Token`，登录和写请求的规则见[插件网页](../../docs/07-advanced.md#插件网页)。成功的响应都包在 `{"data": ...}` 里：
 
 | 路由 | 方法 | 作用 |
 |---|---|---|
-| `overview` | GET | 返回 `{"agent", "ledger", "memory", "timezone"}`，取不到的那一项是 `null` |
-| `approvals/{编号}` | POST | 请求体 `{"approve": true\|false}`，返回 `{"state", "text"}` |
-| `schedules/{编号}` | DELETE | 删除自己的一条定时任务 |
+| `overview` | GET | 返回 `{"agent", "ledger", "memory", "timezone"}`。`agent` 和 `memory` 对应的插件取不到时是 `null`，`ledger` 是本插件的账本，总有值 |
+| `approvals/{编号}` | POST | 请求体 `{"approve": true\|false}`，不允许别的字段；返回 `{"state", "text"}`。没有这一条待批准项、已经过期或 agent 没有开启时返回 404，agent 没有安装时返回 503 |
+| `schedules/{编号}` | DELETE | 删除自己的一条定时任务，没有这一条时返回 404，agent 没有安装时返回 503 |
 | `ledger` | PUT | 请求体 `{"enabled": true\|false}`，返回开关后的账本 |
+
+`{编号}` 是 1 到 32 位十六进制字符。`ledger` 返回的账本包括 `scope`、`enabled`、`default`（没自己设过开关、按 `default_on` 时为真）、排好序的收件箱 `offers`，以及近 30 天的结局统计 `outcomes` 和 `tag_outcomes`。
 
 ---
 
 ## 递素材：`companion.offer`
 
-新插件发现一件值得说的事时，可以通过 `companion.offer` 放进账本，不需要改 Core 或本插件。目前有下面这些来源。它们各自提交什么、放进哪本账，见相应插件的 README：
+新插件发现一件值得说的事时，可以通过 `companion.offer` 放进账本，不需要改 Core 或本插件。目前有下面这些来源，各自提交什么、放进哪本账的细节见相应插件的 README。表里的 `plugins.<插件>.offer_scopes` 写会话范围（`u-2-qq-gezdg` 或 `g-2-qq-gq2tm`），只写在本机配置里，默认 `[]` 不递：
 
-| 来源插件 | 递什么 | `kind` | `tags` |
-|---|---|---|---|
-| `arxiv_filter` | 每天筛出的论文 | `paper` | 领域 `astro-ph`，加上标题里出现的关键词 |
-| `ads_paper` | 新引用、研究兴趣方向的新论文、快到的截稿日期 | `citation`、`topic_paper`、`deadline` | 种类本身；研究兴趣方向的新论文再加上研究兴趣关键词 |
-| `codex` | arXiv 每日摘要 | `arxiv_daily_summary` | `arxiv`、`astro-ph` |
-| `pendo` | 到点的日程和待办、每日简报 | 日程和待办是条目类型（`event`、`task`），简报是 `briefing` | 日程和待办是 `schedule`，简报是 `briefing` |
-| `xiaoqing_agent` | 定时任务中适合稍后再说的结果 | `schedule_result` | 无 |
-| `github` | 每日 Trending 上命中关键词的至多两个热门项目 | `trending` | `github`，加上命中的关键词 |
-| `apod` | 每天定时抓到的天文图，带本地缓存图（`media`） | `apod` | `astronomy`、`apod` |
-| `twitter` | 一轮抓取里最新的一张新图，带本地缓存图（`media`），重要度 0.4，每本账每天至多一张 | `meme_pic` | `meme`、`fun` |
-| `example_source` | 私聊中托小青带给收件人的话，需启用示例插件 | `relay.note` | 无 |
+| 来源插件 | 递什么 | `kind` | `tags` | 递进哪本账 |
+|---|---|---|---|---|
+| `arxiv_filter` | 每天筛出的论文，按这本账自己的论文反馈重排后递排在最前的两篇 | `paper` | 领域 `astro-ph`，加上标题里出现的关键词 | 推送的目标群、给过论文反馈的人或群，以及 `plugins.arxiv_filter.offer_scopes` |
+| `ads_paper` | 每天 09:00：新引用、研究兴趣方向的新论文、快到的截稿日期 | `citation`、`topic_paper`、`deadline` | 种类本身；研究兴趣方向的新论文再加上研究兴趣关键词 | 本人的私聊账本 |
+| `codex` | arXiv 每日摘要写完后的正文 | `arxiv_daily_summary` | `arxiv`、`astro-ph` | 收到摘要的群或私聊 |
+| `pendo` | 第一次到点的日程和待办；每日简报 | 日程和待办是条目类型（`event`、`task`），简报是 `briefing` | 日程和待办是 `schedule`，简报是 `briefing` | 条目所有者的私聊账本，从不进群 |
+| `xiaoqing_agent` | 定时任务中适合稍后再说的结果 | `schedule_result` | 无 | 发起人的私聊账本 |
+| `github` | 每天 09:30：每日 Trending 上命中关键词的至多两个热门项目 | `trending` | `github`，加上命中的关键词 | `plugins.github.offer_scopes` |
+| `apod` | 每天 13:30 定时抓到的天文图，带本地缓存图（`media`） | `apod` | `astronomy`、`apod` | `plugins.apod.offer_scopes` |
+| `twitter` | 一轮抓取里最新的一张新图，带本地缓存图（`media`），重要度 0.4，每本账每天至多一张 | `meme_pic` | `meme`、`fun` | `plugins.twitter.offer_scopes` |
+| `example_source` | 私聊中托小青带给收件人的话，需启用示例插件 | `relay.note` | 无 | 收件人的私聊账本 |
+
+每日简报收下后，聊天可以在设定时刻后的两小时内选用它。账本关着或没装本插件时，各来源插件自己的推送和命令照常工作。
 
 你的插件只需要做两件事。先在 `plugin.json` 里声明：
 
@@ -199,7 +209,7 @@ result = await offer_material(
 | `source_ref` | 否 | 指回来源的标识，例如链接或编号，至多 500 字 |
 | `importance` | 否 | 0 到 1 的数，默认 0.5 |
 | `due_at` | 否 | 事情发生或截止的时刻，Unix 秒 |
-| `expires_at` | 否 | 过了就不再说的时刻，Unix 秒；到了就从收件箱里去掉 |
+| `expires_at` | 否 | 过了就不说的时刻，Unix 秒；到了就从收件箱里去掉 |
 | `tags` | 否 | 主题标签的列表，如 `["ai", "agent"]`、`["meme"]`：至多 5 个，每个不能为空、至多 24 字。收下时去掉首尾空白、转成小写、去重，排序见[上文](#排序) |
 | `media` | 否 | 附带的本地图片 `{"path": 路径, "caption": 说明}`：`path` 不能为空、至多 500 字，`caption` 可以省略、至多 200 字；也可以写 `null`。聊天说这件事时可以把图一起发出 |
 
@@ -239,7 +249,7 @@ Core 会把调用方的插件名写进 `caller`，账本据此记录素材来源
 
 ### 撤回：`companion.retract`
 
-如果一篇论文不再需要提起，来源插件可以通过 `companion.retract` 撤回自己提交过的 `dedupe_key`。它只能撤回还没有被聊天认领的素材，并返回实际撤回的条数。已经交给传输、正在发送的素材不能撤回，最后按真实的发送结果处理。
+如果一篇论文不用再提起了，来源插件可以撤回自己提交过的素材。先在 `uses_services` 里声明 `companion.retract`，再用 `core.sdk.plugin_base.retract_material` 提交 `{"scope": 范围, "dedupe_key": 去重键}`。它只能撤回调用方自己提交、还没有被聊天认领的素材，返回 `{"retracted": 实际撤回的条数}`，`dedupe_key` 为空时返回 `error`。已经交给传输、正在发送的素材不能撤回，最后按真实的发送结果处理。出错时的处理和 `offer_material` 一样。
 
 ### 和聊天之间的七项
 
@@ -285,6 +295,39 @@ Core 会把调用方的插件名写进 `caller`，账本据此记录素材来源
 
 ---
 
+## 服务和调用方
+
+`plugin.json` 声明的服务，以及本插件调用的别家服务。`/companion status`、聊天的状态快照和“小青”页读取别家服务时，每一项最多等 5 秒（状态快照是 2 秒），某个插件没有安装、关着、超时或出错时只少对应的一段。
+
+**本插件提供的服务**
+
+| 服务 | 调用方 | 作用 |
+|---|---|---|
+| `companion.offer` | 任何声明了它的插件 | 递一条素材，见[递素材](#递素材companionoffer) |
+| `companion.retract` | 任何声明了它的插件 | 撤回自己递过、还没被认领的素材，见[撤回](#撤回companionretract) |
+| `companion.material` | `xiaoqing_chat` | 读一本账排好序的素材 |
+| `companion.context` | `xiaoqing_chat` | 读一个范围此刻的状态快照 |
+| `companion.claim` | `xiaoqing_chat` | 发送前认领素材 |
+| `companion.report_outcome` | `xiaoqing_chat` | 报告说出的素材和结局，或放开认领 |
+| `companion.enabled_scopes` | `xiaoqing_chat` | 列出开着的账本 |
+
+**本插件调用的服务**
+
+| 服务 | 提供方 | 用在哪里 |
+|---|---|---|
+| `memory.page` | `xiaoqing_memory` | `/companion status` 和“小青”页的记忆页 |
+| `arxiv.feedback` | `arxiv_filter` | `/companion status` 和状态快照里的论文反馈 |
+| `pendo.day_summary` | `pendo` | `/companion status` 和状态快照里今天的日程 |
+| `chat.rhythm` | `xiaoqing_chat` | `/companion status` 里的节律 |
+| `chat.ledger_switched`、`chat.urgent_offer` | `xiaoqing_chat` | 开关账本和收下急件后通知聊天 |
+| `agent.overview` | `xiaoqing_agent` | `/companion status` 和“小青”页里的任务、待批准项和定时任务 |
+| `agent.summary` | `xiaoqing_agent` | 状态快照里定时任务和待批准项的条数 |
+| `agent.decide_approval`、`agent.cancel_schedule` | `xiaoqing_agent` | “小青”页上的同意、不要和删除 |
+
+“小青”页还依赖 `fastapi` 和 `pydantic`。
+
+---
+
 ## 配置
 
 在 `config/config.json` 里写 `plugins.xiaoqing_companion`：
@@ -305,7 +348,7 @@ Core 会把调用方的插件名写进 `caller`，账本据此记录素材来源
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `default_on` | `[]` | 默认开着的账本（`u-2-qq-gezdg` / `g-2-qq-gq2tm`）。不在这里的默认关，自己设过开关的账本按自己设的。写错的范围会记一条 `config.default_on_invalid` 警告 |
+| `default_on` | `[]` | 默认开着的账本（`u-2-qq-gezdg` / `g-2-qq-gq2tm`）。不在这里的默认关，自己设过开关的账本按自己设的。写的是副账号的私聊范围时，按它当前的主账号算，每次读取配置都重新换算。写错的范围会记一条 `config.default_on_invalid` 警告 |
 | `max_inbox_offers` | `30` | 一本账还没说的素材最多几条（1–200），超出后怎么取舍见[两种上限](#两种上限) |
 | `max_offers_per_source_per_day` | `10` | 同一来源最近 24 小时向一本账递交的素材上限，计入待说和已说条目（1–100） |
 
@@ -322,9 +365,15 @@ data/xiaoqing_companion/
 └── ledgers/<范围>.json   # 一本账：开关（设过才有）、收件箱、在途的认领、说过的素材；统计读时现算，不存
 ```
 
-每次保存都使用 Core 的原子存储，不留备份。关着的账本不收素材，也不会因为有素材交来就创建文件。文件不存在时当成新账本，开关按 `default_on`；文件读不懂时读取抛出错误，这本账既不收素材也不给素材，别的账本照常读写。
+每次保存都使用 Core 的原子存储，先写临时文件再整份替换。关着的账本不收素材，也不会因为有素材交来就创建文件。文件不存在时当成新账本，开关按 `default_on`；文件读不懂时读取抛出错误，这本账既不收素材也不给素材，别的账本照常读写。
 
-有人使用 `/xc 重置` 时，Core 会调用 `plugin.json` 声明的 `forget(scope, context)`，删除这本账的文件。范围写错时抛出 `ValueError`。
+有人使用 `/xc reset` 时，Core 会调用 `plugin.json` 声明的 `forget(scope, context)`，删除这本账的文件。范围写错时抛出 `ValueError`。
+
+你用 `/link` 绑定副账号，或者更换主账号时，Core 会调用 `owner_data` 声明的 `migrate_owner`，把原账号的账本并入主账号的账本，做法见[绑定同一人的账号](../../docs/06-configuration.md#绑定同一人的账号)：
+
+- 收件箱和说过的素材按素材编号合并，在途的认领一起并入。
+- 主账号自己设过开关的，以主账号的为准；主账号没设过、原账号设过的，沿用原账号的设置。
+- 合并后删除原账号的账本文件。预检时只数条数（收件箱、说过的素材和开关设置）。
 
 ---
 

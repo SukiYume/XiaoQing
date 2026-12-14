@@ -1,12 +1,69 @@
 # Pendo 架构
 
-你可以在聊天窗口中创建一条日程，再到网页上修改，最后由定时任务发出提醒。这三个入口使用相同的业务服务，也读写同一个 SQLite 数据库。
+Pendo 是一个内置插件，位于 `plugins/pendo/`，由 Core 按 `plugin.json` 加载。这份文档面向要修改它的人，说明目录、命令和网页怎样共用同一套业务代码，以及数据库、提醒投递、账号绑定迁移和 Web 接口的实现。命令、设置和数据上限见[用户操作](README.md)，这里不重复。
 
-这份文档沿着一条请求的处理过程，说明各部分怎样协作、怎样避免重复写入，以及怎样确认消息已经发送。日常使用方法见[用户操作](README.md)。
+你可以在聊天窗口中创建一条日程，再到网页上修改，最后由定时任务发出提醒。这三个入口使用相同的业务服务，也读写同一个 SQLite 数据库。下面沿着一条请求的处理过程，说明各部分怎样协作、怎样避免重复写入，以及怎样确认消息已经发送。
 
 > [!TIP]
-> 第一次修改 Pendo 时，先看“运行时分层”和“命令路由”。然后根据要修改的内容，查看数据库、提醒、Web 或导入导出章节。
+> 第一次修改 Pendo 时，先看“目录结构”“运行时分层”和“命令路由”。然后根据要修改的内容，查看数据库、提醒、Web 或导入导出章节。
 
+## 目录结构
+
+```text
+plugins/pendo/
+├── plugin.json              插件清单：命令、定时任务、网页入口、服务和依赖
+├── main.py                  生命周期、命令入口、帮助文本、定时任务入口、对外服务和账号迁移入口
+├── config.py                静态默认值、日记模板、心情词典、记账分类
+├── commands/
+│   ├── operations.py        /pendo confirm、snooze、undo
+│   ├── scheduled.py         提醒投递、简报、日记提醒、财务总结、待办顺延、数据清理
+│   ├── session.py           多轮会话的分发
+│   └── settings.py          /pendo settings
+├── core/
+│   ├── router.py            把子命令路由到处理函数，校验与命令目录一致
+│   ├── types.py             CommandMessage 和 PendoServices
+│   └── exceptions.py        业务异常
+├── handlers/
+│   ├── event.py             日程命令
+│   ├── event_editing.py     日程编辑指令的解析
+│   ├── event_views.py       日程和集合的详情文本
+│   ├── event_support.py     提醒状态和消息的格式化
+│   ├── task.py              待办命令
+│   ├── note.py              笔记命令
+│   ├── diary.py             日记命令和模板会话
+│   ├── ledger.py            账本命令
+│   ├── search.py            搜索命令
+│   └── web.py               /pendo web
+├── models/
+│   ├── item.py              五类条目的数据类
+│   └── event_record.py      event record 的 JSON 输入模型
+├── services/
+│   ├── item_operations.py   条目和日程集合的新建、修改、删除
+│   ├── db.py                Database：连接、事务、查询、全文索引、撤销
+│   ├── db_schema.py         建表、索引、触发器
+│   ├── db_reminders.py      提醒队列、租约、周期投递 outbox
+│   ├── db_auth.py           账号绑定迁移和 Widget Token 登记
+│   ├── event_graph.py       读取日程及其集合
+│   ├── event_collection_mutations.py  集合编辑和撤销的事务
+│   ├── reminder.py          领取提醒、静默时段、冲突检测
+│   ├── ai_parser.py         模型解析日程和日记情绪
+│   ├── rule_parser.py       本地规则解析
+│   └── exporter.py          Markdown 导出
+├── utils/                   currency、db_ops、error_handlers、formatters、identifiers、settings_utils、time_utils、validators
+├── scripts/
+│   └── build_pixel_icons.py 生成 Web 图标样式表
+└── web/
+    ├── server.py            create_app：FastAPI 应用
+    ├── deps.py              数据库和当前用户
+    ├── auth.py              Widget JWT 的签发和核对
+    ├── utils.py             接口共用的查询校验和日期换算
+    ├── api/                 HTTP 路由
+    ├── analytics/           各页面的统计和概览
+    ├── services/            Bundle 读写、导入规范化、演示空间
+    ├── scriptable/
+    │   └── pendo_widget.js  iPhone 的 Scriptable 脚本
+    └── static/              单页应用的页面、样式和脚本
+```
 
 ## 设计目标
 
@@ -20,15 +77,14 @@
 - 定时消息先保存到持久化的 outbox，再根据发送回执更新状态。outbox 是数据库中的待发送记录，重启后仍然存在。
 - Widget Token 只登记编号、有效期和撤销状态，不保存完整 Token。
 
-
 ## 运行时分层
 
 一条聊天命令先由 Core 找到 Pendo，再由 `main.py` 交给对应的处理器。处理器读取参数后，通过业务服务读写数据库。Web 和定时任务最终也使用同一个数据库：
 
 ```mermaid
 flowchart TD
-    A["Core: Manifest / Context / Scheduler"] --> B["main.py: lifecycle and entrypoints"]
-    B --> C["core/sdk/router.py: catalog-backed routing"]
+    A["Core: plugin.json / Context / Scheduler"] --> B["main.py: lifecycle and entrypoints"]
+    B --> C["CommandRouter: catalog-backed routing"]
     C --> D["handlers: event / task / note / diary / ledger / search / web"]
     D --> E["services: database / reminder / exporter / AI / event graph"]
     E --> F["SQLite: data/pendo/pendo.db"]
@@ -43,28 +99,26 @@ flowchart TD
 
 | 层 | 负责什么 |
 | --- | --- |
-| `main.py` | 插件的启动和关闭、Core 入口、启动配置，以及命令和定时任务的连接 |
+| `main.py` | 插件的启动和关闭、Core 入口、帮助文本，以及命令和定时任务的连接 |
 | `core/` | Pendo 的数据类型、异常和命令路由 |
 | `commands/` | 提醒确认、延后和撤销，个人设置，多轮会话，以及定时任务的处理顺序 |
 | `handlers/` | 解析各模块的命令，调用业务功能，组织回复 |
-| `models/` | 条目的数据类、可选值，以及保存和读取数据的模型 |
+| `models/` | 条目的数据类和可选值，以及结构化日程的输入模型 |
 | `services/` | 条目的新建、修改和删除，以及数据库、提醒、日程关系、导出、AI 解析 |
 | `utils/` | 输入检查、格式化、时区、设置和数据库辅助函数 |
-| `web/` | FastAPI 路由、Widget 令牌、统计、Bundle 导入导出、Demo 服务和静态 SPA |
-
+| `web/` | FastAPI 路由、Widget 令牌、统计、Bundle 导入导出、演示空间和静态单页应用 |
 
 ## 生命周期所有权
 
-`main.init()` 打开 `context.data_dir/pendo.db`。`Database` 设置连接，并创建缺少的表、索引和触发器。程序中只发布这一个共用的数据库实例，已有实例时加载失败，并关闭刚打开的数据库。
+`main.init()` 打开 `context.data_dir/pendo.db`，数据目录是 Core 分配的 `data/pendo/`。`Database` 设置连接，并创建缺少的表、索引和触发器。程序中只发布这一个共用的数据库实例，已有实例时加载失败，并关闭刚打开的数据库。
 
-`context.state["pendo_services"]` 保存当前插件上下文的业务服务，供命令和回调使用。
+业务服务在第一次使用时创建，保存在 `context.state["pendo_services"]` 中，供命令和回调使用。`PendoServices` 列出这些服务：数据库、AI 解析器、提醒服务、导出服务和各个处理器。
 
 关闭小青时，Core 先停网页服务，再调用 `main.shutdown()`。它取消发布共用的数据库实例，关闭这个数据库登记过的所有 SQLite 连接，再清除 Context 中的业务服务。
 
-
 ## 命令路由
 
-例如，你发送 `/pendo todo add 写周报`，Core 先根据 `plugin.json` 找到 Pendo 的 `handle()`。Pendo 再使用 Core 提供的 `CommandCatalogNode` 找到 `todo`，把剩余内容交给 `TaskHandler`。因此，帮助、别名、用法和命令路由都来自同一份 Manifest。
+例如，你发送 `/pendo todo add 写周报`，Core 先根据 `plugin.json` 找到 Pendo 的 `handle()`。Pendo 再使用 Core 提供的 `CommandCatalogNode` 找到 `todo`，把剩余内容交给 `TaskHandler`。因此，帮助、别名、用法和命令路由都来自同一份 `plugin.json`。
 
 下面展示一条待办命令从发送到返回结果的过程：
 
@@ -83,51 +137,55 @@ sequenceDiagram
     H->>D: transaction / query
     D-->>H: model or result
     H-->>M: CommandMessage
-    M-->>C: OneBot segments
+    M-->>C: message segments
     C-->>U: private reply
 ```
 
+`main._build_command_router()` 为每次请求建立 `CommandRouter`，处理函数表里的顶层命令必须与命令目录的子命令一一对应，不一致时 `CommandRouter` 在构造时抛出错误。Core 按命令目录解析别名，处理器收到的是命令词之后的原文，所以更深一层的别名要在 `plugin.json` 和处理器里同时处理。
+
 处理器返回 `CommandMessage`。`main.handle(request, context)` 把业务结果转成带 `CommandOutcome` 的消息段。成功创建记录时，`record_id` 取自处理器返回的 `item_id`。Pendo 提供业务错误的公开说明，Core 为意外错误记录诊断和请求号。
 
-快捷命令 `/日程`、`/待办` 和 `/日记` 使用 `TRIGGER_SUBCOMMAND_MAP` 找到对应模块。例如，`/待办 list` 会转换为 `todo list`。
+快捷命令 `/日程`、`/待办` 和 `/日记` 使用 `TRIGGER_SUBCOMMAND_MAP` 找到对应模块。例如，`/待办 list` 会转换为 `todo list`。用户再次发送明确的 `/pendo` 或快捷命令时，`handle()` 会先结束正在进行的 Pendo 会话。
 
+帮助文本集中在 `main.HELP_MAP`，`confirm` 和 `snooze` 共用 `reminder` 一节，`undo` 在 `common` 一节。`/pendo help <模块> <操作>` 直接读取命令目录里该节点的用法和示例。
 
 ## Session 流程
 
-如果你只发送 `/pendo todo add`，Pendo 会依次询问内容和计划日期。待办、账本和日记等多步操作都使用 Core Session（多轮会话）：
+如果你只发送 `/pendo todo add`，Pendo 会依次询问内容和计划日期。待办、账本、日记模板和日程补充信息等多步操作都使用 Core Session（多轮会话）：
 
-1. 处理器创建 Session，并设置 `plugin_name=pendo`。
-2. Session 保存正在进行的操作、当前步骤和已经填写的内容。
+1. 处理器创建 Session，并设置 `plugin_name=pendo`，超时是 `SESSION_TIMEOUT_SECONDS`（300 秒）。
+2. Session 保存正在进行的操作、当前步骤和已经填写的内容。会话类型有 `diary_template`、`event_conflict`、`event_info`、`task_add` 和 `ledger_add`。
 3. 同一用户在同一聊天中的后续消息，由 Core 按顺序处理。
-4. `main.handle_session()` 把消息交给 `commands/session.py`。
+4. `main.handle_session()` 先处理退出词（`SESSION_EXIT_COMMANDS`），再把消息交给 `commands/session.py`。
 5. 对应模块检查这一步的输入，并更新会话。
 6. 操作完成、用户退出、会话超时或状态无法使用时，结束 Session。
 
 一行命令、多步会话和网页最终使用相同的数据检查和写入代码。
 
-
 ## 条目的写入
 
-`services/item_operations.py` 是条目和日程集合唯一的写入入口，聊天命令和网页接口都调用它：
+`services/item_operations.py` 统一处理条目和日程集合的新建、修改和删除，聊天命令和网页接口都调用它：
 
 | 函数 | 负责什么 |
 | --- | --- |
 | `create_item`、`create_collection` | 补全没写的字段，校验后写入 |
 | `update_item`、`update_collection` | 合并修改，带上受影响的字段，检查版本并记录撤销内容 |
-| `delete_item` | 软删除并记录撤销内容 |
+| `delete_item` | 软删除并记录撤销内容。删除多节点日程的最后一个节点时，集合一起删除 |
 | `new_item_defaults` | 给网页的新建表单提供默认的计划日期和分类 |
+| `resolve_references`、`derive_title` | 解析笔记的关联条目，从正文得到笔记标题 |
 
 处理器只解析文字和组织回复，网页接口只核对请求字段和返回 JSON。新的默认值或联动规则加在这个文件里，两边会一起生效。
+
+有几处直接调用 `Database`：删除整个集合、提醒的确认和延后、按选择删除提醒、`/pendo undo` 恢复快照、笔记的查看时间、Bundle 导入和待办顺延。它们各自在数据库事务里完成，需要撤销的操作自己写操作日志。
 
 默认值和联动规则如下：
 
 - 日程和笔记没写分类时，使用设置里的默认分类。笔记没写标题时，从正文取标题。
 - 待办没写计划日期时默认当天，用户时区 20:00 起默认第二天。明确写成空值表示还没安排。
-- 日记没写心情时按本地规则判断。聊天里用户允许把日记交给 AI 时，由模型判断。
-- 只改日程的开始时间时，保持原来的时长和提前提醒。
+- 日记没写心情时按本地规则判断。聊天里用户允许把日记交给 AI 时，`DiaryHandler` 先请模型判断，失败时退到本地规则。
+- 只改日程的开始时间时，保持时长和提前提醒。
 - 账目在转账和收支之间切换时，换掉不再适用的分类和转入账户。
-- 修改笔记的关联时，只核对新加的条目，已经删除的旧关联会保留。
-
+- 修改笔记的关联时，只核对新加的条目。引用过已删除条目的笔记仍能编辑。
 
 ## 业务处理器
 
@@ -141,7 +199,9 @@ sequenceDiagram
 | `DiaryHandler` | 日记、模板回答、心情、评分和收藏 |
 | `LedgerHandler` | 收入、支出、转账、账户、以分保存的金额和统计 |
 | `SearchHandler` | 全文搜索，以及按类型等条件筛选 |
-| `WebHandler` | 启动和停止 Web、登录 Code，以及 Widget Token |
+| `WebHandler` | 签发一次性登录 Code 和 Widget Token，撤销 Widget Token，显示网页地址和状态 |
+
+日程用模型解析，日记情绪在用户授权后请模型判断，待办、笔记、账本和搜索用固定规则解析命令。处理器共用 `utils/db_ops.py` 的 `DbOpsMixin`，它读取条目、核对类型和所有者，并转交 `item_operations` 写入。
 
 日程功能较多，分成四个文件：
 
@@ -150,10 +210,9 @@ sequenceDiagram
 - `event_views.py`：查询和显示日程详情。
 - `event_support.py`：其他日程模块共用的解析和格式化。
 
-
 ## SQLite 存储
 
-`Database` 集中管理业务数据、搜索和事务。它组合了 `WebAuthRepositoryMixin` 和 `ReminderRepositoryMixin`，前者保存登录信息，后者保存提醒和领取状态。
+`Database` 集中管理业务数据、搜索和事务。它组合了 `WebAuthRepositoryMixin` 和 `ReminderRepositoryMixin`，前者登记和核对 Widget Token，后者保存提醒和周期投递的领取状态。
 
 ### 连接与事务
 
@@ -162,8 +221,8 @@ sequenceDiagram
 - 每个工作线程使用自己的 SQLite 连接，不与其他线程共用。
 - 所有连接使用磁盘回滚日志（`journal_mode=DELETE`）和外键检查。合并账号时，身份库和 Pendo 库要在同一个事务里提交，SQLite 需要两边都用这种日志。读取和写入会互相等待，使用 Python `sqlite3` 默认的 5 秒 busy timeout（等待锁的时间）。
 - `Database` 登记打开过的连接。关闭插件时逐个关闭这些连接。
-- 写入使用显式事务和数据库锁，避免只完成一部分修改。
-- 条目和用户设置都有 `version` 字段。保存时检查版本，可以发现其他人已经修改了数据，这称为乐观并发控制。
+- 写入使用显式事务和数据库锁，避免只完成一部分修改。嵌套事务用 SAVEPOINT。
+- 条目、日程集合和用户设置都有 `version` 字段。保存时检查版本，可以发现其他人已经修改了数据，这称为乐观并发控制。
 
 ### Schema
 
@@ -172,17 +231,20 @@ Schema 是数据库的表结构。主要表如下：
 | 表 | 保存什么 |
 | --- | --- |
 | `items` | 日程 leaf、待办、笔记、日记和账本的主要记录。leaf 指一次日程或一个节点 |
+| `items_fts` | `items` 的全文索引（FTS5），索引标题、正文、标签和分类 |
 | `event_collections` | 重复日程和多节点日程的集合，一个集合包含多个日程 leaf |
-| `reminder_logs` | 待发送的提醒、领取和重试信息，以及发送与确认记录 |
+| `reminder_logs` | 每个提醒点一行：待发送、领取、重试、发送和确认记录 |
 | `scheduled_delivery_outbox` | 简报、日记提醒和财务总结的待发送记录，以及每位用户的发送结果 |
 | `scheduler_heartbeats` | 上次检查提醒的时间 |
 | `operation_logs` | 编辑和删除操作的审计记录，以及撤销需要的旧数据 |
-| `user_settings` | 每位用户的时区、静默时间、简报、日记提醒和 AI 授权等设置，以及版本号 |
+| `user_settings` | 每位用户的时区、静默时间、简报、日记提醒和默认分类，`settings_json` 保存开关和 AI 授权，另有版本号 |
 | `transfer_logs`、`imported_bundles` | Bundle 导入导出记录，以及已经导入的 Bundle |
 | `calendar_subscriptions` | 每个账户的私有日历订阅密钥摘要 |
 | `widget_token_registry` | Widget Token 的 ID、有效期和撤销状态 |
 
-`services/db_schema.py` 定义完整的表结构。启动时在一个事务中创建缺少的表、索引和触发器，失败时一起撤销。运行时只读写当前结构。
+`services/db_schema.py` 定义完整的表结构。启动时在一个事务中创建缺少的表、索引和触发器，失败时一起撤销。初始化只创建缺少的对象，不会给已有的表补列。运行时只读写当前结构。
+
+四个触发器保持集合头与节点一致：节点插入、删除或移动时，重新计算集合的 `start_time` 和 `end_time`；节点的其他字段变化时，集合的版本加一，让旧的编辑窗口收到冲突。
 
 ### 时间与金额
 
@@ -194,7 +256,7 @@ Markdown 导出使用当前用户的时区。筛选日期和显示内容时使�
 
 账本用整数字段 `amount_cents` 保存以分为单位的金额，统计时也使用它。`amount` 只用来显示。导入数据时，会统一这两个字段。
 
-`utils/currency.py` 负责统一货币代码、名称和分组。聊天统计、定时总结和 Web 都先按货币分组，再分别计算收支和分类，不会直接把人民币和美元相加。如果以后增加汇率换算，要另外确定汇率来源和换算规则。
+`utils/currency.py` 负责统一货币代码、名称和分组。聊天统计、定时总结和 Web 都先按货币分组，再分别计算收支和分类，不会直接把人民币和美元相加。如果要增加汇率换算，需要另外确定汇率来源和换算规则。
 
 ### 更新与恢复契约
 
@@ -204,14 +266,13 @@ Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据
 
 `remind_times` 是指定了具体时间的提醒：
 
-- 请求中明确提交 `remind_times` 时，先清除以前的规则，再检查并统一时间。
+- 请求中明确提交 `remind_times` 时，先清除已有的提前规则，再检查并统一时间。
 - 同时提交提醒规则时，使用新的规则计算时间。
 - 修改截止时间时，按当前规则重新计算并更新提醒队列。
 
 软删除会保留记录并标记为已删除，再清除待发送的提醒。已经发送和确认的提醒记录会保留。撤销删除时，在同一事务中恢复条目、全文搜索索引和提醒队列。已经完成的提醒有唯一标识，不会因为恢复条目而再次进行第一次发送。
 
-重复日程始终根据最初的 `DTSTART`（开始时间）和 `COUNT`（重复次数）计算。过去的日程会从展开结果中去掉。
-
+重复日程始终根据最初的 `DTSTART`（开始时间）和 `COUNT`（重复次数）计算。过去的日程会从展开结果中去掉，一次最多展开 `EVENT_MAX_RRULE_COUNT` 个。
 
 ## 日程图
 
@@ -236,53 +297,58 @@ Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据
 | 重复日程的标题和备注 | 只更新仍与集合旧值相同的每次日程 |
 | 多节点日程的标题和备注 | 只更新集合，每个节点的名称和备注保持独立 |
 
+追加节点只用于多节点集合。新节点的序号接在已有序号之后，包括已删除的节点，集合的起止时间按节点重新计算。撤销时，新增的节点被软删除，其余节点恢复旧值。恢复前核对集合和每个受影响节点的版本，有后续修改就拒绝。
+
 ### 确认时间冲突
 
-`event add` 发现冲突后，会使用刚刚解析并显示的结果，生成 `/pendo event record <JSON>`，其中带有 `force`。这条命令通过 Core 的通用命令结果交给调用方。用户确认后，按照这份结果创建日程，不再请模型解析。
+`event add` 发现冲突后，总是打开一个 `event_conflict` 会话，用户回复 `yes` 或 `no` 决定。如果解析结果来自模型，`EventRecord.from_parsed()` 还会把这次已解析、已展示的结果还原成结构化记录，生成带有 `force` 的 `/pendo event record <JSON>`，通过 `CommandOutcome.confirmation_command` 交给调用方。执行它会按这份结果创建日程，不再请模型解析。
 
-模型不可用时，本地规则负责解析。此时由多轮会话完成冲突确认。
+规则解析的结果带有程序补上的偏移或绝对提醒，无法无损还原，`from_parsed()` 返回 `None`，只剩会话这一条确认路径。
 
 `event record` 只按已经确定的结构化字段写入。没有 `force` 且发现冲突时，也会返回带有 `force` 的确认命令。只有用户明确同意安排重叠后，才能执行。
 
-
 ## 提醒与定时投递
 
-提醒不能只靠内存保存。例如，Bot 刚领取提醒就重启了，原来的进程无法继续发送。因此，Pendo 在数据库中记录谁领取了提醒，以及什么时候可以重新领取。Core 调用清单对应插件的命名回执，Pendo 用数据库租约令牌核对每一笔结果。
+提醒不能只靠内存保存。例如，Bot 刚领取提醒就重启了，重启前的进程无法继续发送。因此，Pendo 在数据库中记录谁领取了提醒，以及什么时候可以重新领取。Core 调用清单对应插件的命名回执，Pendo 用数据库租约令牌核对每一笔结果。
 
 一条提醒按下面四步处理：
 
 1. 查找到时间的提醒。每分钟运行的 `scheduled` 和聊天命令使用 Context 中的同一个提醒服务。
-2. 在 `reminder_logs` 中领取提醒（claim）。claim 有时间限制，防止其他任务同时领取。过期后，其他任务可以再次处理。
-3. 返回以条目所有者用户标识为目标的 `ScheduledDelivery`。Core 在发送前通过已加载的插件复核租约。
-4. 根据 OneBot 回执处理领取状态。发送成功就完成这次领取，明确失败就释放它，按时间安排重试。结果未知时，保留到领取时间结束，避免立即重复发送。
+2. 在 `reminder_logs` 中领取提醒（claim）。claim 有 120 秒的租约，防止其他任务同时领取。过期后，其他任务可以再次处理。
+3. 返回以条目所有者用户标识为目标的 `ScheduledDelivery`，载荷里带有提醒点和租约令牌。Core 在发送前调用 `confirm_delivery`，用当前数据库复核租约。
+4. 发送后 Core 调用 `settle_delivery`，带上通道回执。发送成功就完成这次领取，明确失败就释放它，5 分钟后再试。结果未知时，保留到租约结束，避免立即重复发送。
 
 ### 判断哪些提醒可以补发
 
 `scheduler_heartbeats` 保存上次检查提醒的时间。例如，上次在 09:00 检查，Bot 停机后在 11:00 恢复，10:00 的提醒就是停机时错过的：
 
-- **上次检查后到时间**：恢复后，在 `REMINDER_CATCH_UP_SECONDS`（6 小时）内仍可以发送。消息会说明晚了多久。
+- **上次检查后到时间**：恢复后，在 `REMINDER_CATCH_UP_SECONDS`（6 小时）内可以发送。消息会说明晚了多久。
 - **上次检查前到时间，但没有发送**：说明创建时已经过期。超过 `REMINDER_CHECK_WINDOW_SECONDS`（2 分钟）后，标记为 `expired`。
 
-聊天中把 `expired` 显示为“已过期（未发送）”。Web 使用 `missed` 字段，显示为“已过期”。
+聊天中把 `expired` 显示为“已过期（未发送）”。Web 的提醒行有 `missed` 字段，显示为“已过期”。
 
-每次领取都会保存随机 token、到期时间、下次可尝试时间和失败次数。保存条目时，`_sync_reminder_logs` 会同步 `items.remind_times` 与 `reminder_logs`，并把触发时间写成标准格式的 `fire_at_utc`。数据库结构初始化只创建表、列和索引。查找到期提醒时，始终使用精确到秒的 UTC 时间。
+每次领取都会保存随机 token、到期时间、下次可尝试时间和失败次数。保存条目时，`_sync_reminder_logs` 会同步 `items.remind_times` 与 `reminder_logs`，并把触发时间写成标准格式的 `fire_at_utc`。查找到期提醒时，始终使用精确到秒的 UTC 时间。投递失败或已领取的提醒，最多在 `REMINDER_STALE_AFTER_SECONDS`（24 小时）内重试。
 
 因此，即使每分钟的任务重叠运行，或 Bot 中途重启，也可以继续处理。
+
+未确认的提醒由 `ReminderService` 重复发送：间隔 `REMINDER_REPEAT_INTERVAL_SECONDS`（5 分钟），最多 `REMINDER_MAX_REPEATS`（3）次。发满之后 `REMINDER_AUTO_CONFIRM_AFTER_FINAL_SEND_SECONDS`（10 分钟）自动确认。静默时段由 `_should_suppress` 判断：条目是优先级 1 或 2 的待办、带有重要标签或标题含重要关键词时不抑制，日程本身开始在静默时段内时也不抑制。抑制时释放租约，重试时间设为静默时段结束。
 
 ### 提前确认或重新开启
 
 Web 日程详情可以提前确认某个提醒，也可以重新开启它，但只能在提醒到时间前操作。`ReminderRepositoryMixin` 在即时事务中同时检查所有者、条目类型、提醒是否属于该日程，以及是否到时间。即时事务会在开始时取得写锁，避免检查后被其他写入修改。
 
 - **提前确认**：把 `state` 设为 `confirmed`，并把 `user_action` 记录为 `preconfirmed`。清除已有领取信息，不再发送这个提醒。
-- **重新开启**：把同一条记录的 `state` 恢复为 `pending`，并清除以前的确认、发送、重复次数和领取信息，让它按原时间发送。
+- **重新开启**：把同一条记录的 `state` 恢复为 `pending`，并清除确认、发送、重复次数和领取信息，让它按原时间发送。
 
 是否到时间始终由服务端的 UTC 时间决定。提醒到时间后，网页按钮也会停用。
 
 ### 简报、日记提醒和财务总结
 
-这些消息的日期或周期，以及发送结果保存在 `scheduled_delivery_outbox` 中。用户的本地设置时间到达后，只能在 120 分钟内第一次加入队列，并且不能超过当天结束。
+这些消息的日期或周期，以及发送结果保存在 `scheduled_delivery_outbox` 中。用户的本地设置时间到达后，只能在 `SCHEDULED_DELIVERY_GRACE_MINUTES`（120 分钟）内第一次加入队列，并且不能超过当天结束。
 
-加入队列后，租约会保存到数据库。租约与提醒的 claim 一样，是有时间限制的领取记录。进程中断或发送失败后，下次任务会在 24 小时内继续处理同一个日期或周期。日记提醒发送前，还会再次检查当天是否已经写了日记。
+加入队列后，租约会保存到数据库。租约与提醒的 claim 一样，是有时间限制的领取记录。进程中断或发送失败后，下次任务会在 24 小时内继续处理同一个日期或周期。日记提醒发送前，还会再次检查当天是否已经写了日记。周期内没有内容可发时，直接把这一期标记为完成。
+
+`scheduled_delivery_key(task, owner, period)` 为每次逻辑投递生成唯一键，`task_name`、`owner_id` 和 `period_key` 是主键。
 
 每日简报先交给 `companion.offer`：
 
@@ -290,117 +356,165 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 - 账本返回其他结果时，直接发送简报，再根据发送回执更新状态。
 - 放入账本的简报在设置时间两小时后过期。
 
-首次提醒通过 Core 的 `targeted` 模式私聊发送给所有者。同一轮领取的 `ReminderService._material` 素材交给该用户的主动素材账本。账本还可以通过只读服务 `pendo.day_summary`，查询当天的日程数、未完成的待办、`busy_now` 和 `next_event_in_minutes`。
+首次提醒通过 Core 的 `targeted` 模式私聊发送给所有者。同一轮领取的 `ReminderService._material` 素材交给该用户的主动素材账本。
 
 `commands/scheduled.py` 也负责顺延待办和清理数据。清理日志与 Demo 数据时使用 `silent`，不发送消息。`pendo_prune_operation_logs` 每天调用 `scheduled_prune_operation_logs`，清理过期的操作日志、撤销记录、已确认提醒历史和未收到回执的导出副本。
 
+## 对其他插件的服务
+
+`plugin.json` 的 `services` 声明了两个只读服务，`uses_services` 声明了 `companion.offer`：
+
+| 服务 | 调用方 | 返回 |
+| --- | --- | --- |
+| `pendo.current_items` | `xiaoqing_memory`，要求发起人在私聊范围 | 未来两周的日程（最多 16 条）和当前的待办，由 `commands/scheduled.current_agenda` 读取。不在私聊范围时返回 `private_scope_required` |
+| `pendo.day_summary` | `xiaoqing_companion` | 指定私聊范围今天的日程总数、还没有开始的日程、未完成和逾期的待办，以及 `busy_now` 和 `next_event_in_minutes`。由 `summarize_day` 计算，与每日简报共用读取规则 |
+| `companion.offer`（调用别人） | 提醒和简报调用 | 把到点的日程、待办和每日简报交给所有者私聊的主动素材账本 |
+
+## 账号绑定迁移
+
+`plugin.json` 的 `owner_data` 指向 `main.migrate_owner`，它转交 `services/db_auth.migrate_database`。用 `/link` 绑定账号、解绑后换主账号时，Core 调用它，把副账号（`alias`）的数据交给主账号（`primary`）：
+
+1. 用 `migration.attach` 把 Pendo 的库接入 Core 的身份库连接。两边都使用磁盘回滚日志，才能在同一个事务里提交。
+2. 统计 `alias` 在 `items`、`event_collections`、`user_settings`、`operation_logs`、`transfer_logs`、`imported_bundles`、`scheduled_delivery_outbox`、`widget_token_registry` 和 `calendar_subscriptions` 里的行数。预检（`migration.merge` 为假）只返回行数，不修改数据。
+3. 合并前先调用 `_merge_periods`。`alias` 有未过期的提醒租约，或两边同一周期的投递记录有未过期的租约时，抛出 `ValueError`，绑定失败，等发送结束后重试。同一个 `(task_name, period_key)` 两边都有记录时，保留已经送达的那条，其余沿用主账号的重试进度。没有冲突的周期记录转给主账号，并按主账号重新计算 `delivery_key`。
+4. `items`、`event_collections`、`transfer_logs` 和 `operation_logs` 的所有者改成 `primary`，`reminder_logs` 按 `item_id` 跟着条目走。
+5. `user_settings` 和 `imported_bundles` 用 `UPDATE OR IGNORE`，主账号已有的行保留，`alias` 剩下的行删除。
+6. `widget_token_registry` 和 `calendar_subscriptions` 里 `alias` 的行删除，因为绑定前签发的凭据不能读到主账号的数据。换主账号（`migration.switching` 为真）时两个账号属于同一个人，凭据保留，读取时由 `resolve_owner` 换算到新的主账号。
+
+解绑不移动数据。已经并入主账号的日程留在主账号，后续提醒也发到主账号。Pendo 没有声明 `forget`，会话重置不清除它的数据。
 
 ## Web 服务边界
 
-`plugin.json` 的 `web` 声明了 `main.create_web()`。Core 把它返回的 FastAPI 应用挂到登录站点的根路径，端口、登录、CSRF 检查和安全响应头都由 Core 负责，规则见[插件网页](../../docs/07-advanced.md#插件网页)。
+`plugin.json` 的 `web` 声明了 `main.create_web()`。Core 把它返回的 FastAPI 应用挂到登录站点的根路径，端口、登录、CSRF 检查和安全响应头都由 Core 负责，规则见[插件网页](../../docs/07-advanced.md#插件网页)。`create_web` 读取 `plugins.pendo.web_demo_enabled`，把数据库、`WebAccess` 和演示开关交给 `web/server.py` 的 `create_app`。`create_app` 挂载 `/api` 下的路由，再把 `web/static/` 挂在根路径，目录请求回落到 `index.html`。
 
 FastAPI 后端和网页文件按下面的目录分工：
 
 | 目录 | 负责什么 |
 | --- | --- |
 | `web/api/` | 检查请求内容和登录状态，并提供 HTTP 路由 |
-| `web/analytics/` | 为 Dashboard 和其他页面查询统计数据 |
-| `web/services/` | 导入导出 Bundle，并管理 Demo 空间 |
+| `web/analytics/` | 为总览和其他页面查询统计数据 |
+| `web/services/` | 导入导出 Bundle，并管理演示空间 |
 | `web/static/` | 使用原生 JavaScript 的单页应用（SPA） |
 | `web/deps.py` | 提供数据库，并从登录会话、演示空间或 Widget 令牌判断当前用户 |
 | `web/auth.py` | 签发和核对 Widget JWT |
+| `web/utils.py` | 日期范围和查询参数的校验、换算 |
 
-API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `error_code`。文件下载和日历订阅返回对应的文件内容。安全响应头由 Core 统一加上。
+API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `data`，出错时还会返回 `error_code`。业务异常返回 400，短标识匹配到多个条目返回 409，请求字段校验失败返回 422 和 `validation_error`。文件下载和日历订阅返回对应的文件内容。安全响应头由 Core 统一加上。
 
+### 接口
+
+除另有说明外，都需要登录会话：
+
+| 路径 | 方法 | 文件 | 作用 |
+| --- | --- | --- | --- |
+| `/api/items`、`/api/items/{id}` | GET、POST、PUT、DELETE | `items.py` | 五类条目的查询、新建、修改和删除 |
+| `/api/items/aggregate`、`/api/items/defaults`、`/api/items/categories`、`/api/items/ledger/accounts`、`/api/items/date-bounds` | GET | `items.py` | 账目按币种汇总、新建表单默认值、分类、账户和日期边界 |
+| `/api/events/overview` | GET | `events.py` | 日程页概览 |
+| `/api/events/collections`、`/api/events/collections/{id}` | POST、PUT、DELETE | `events.py` | 新建多节点日程，修改和删除集合 |
+| `/api/events/collections/{id}/detail`、`/api/events/{id}/detail` | GET | `events.py` | 集合和单条日程的详情 |
+| `/api/events/{id}/reminders/confirmation` | PUT | `events.py` | 提前确认或重新开启一个提醒 |
+| `/api/dashboard` | GET | `stats.py` | 总览页数据 |
+| `/api/stats/ledger`、`/api/stats/ledger/insights`、`/api/stats/tasks`、`/api/stats/tasks/overview`、`/api/stats/notes/overview`、`/api/stats/diary/overview`、`/api/stats/events` | GET | `stats.py` | 各页面的统计 |
+| `/api/search` | GET | `search.py` | 跨类型全文搜索 |
+| `/api/settings` | GET、PUT | `settings.py` | 读取和修改个人设置 |
+| `/api/config/diary/templates` | GET | `settings.py` | 日记模板 |
+| `/api/settings/calendar-subscription` | POST、DELETE | `calendar.py` | 生成或更换、撤销日历订阅链接 |
+| `/api/calendar/pendo.ics` | GET | `calendar.py` | 用链接里的 `key` 认证，返回 iCalendar |
+| `/api/transfer/export/preview`、`/api/transfer/export/download` | POST | `transfer.py` | 预览和下载 Bundle |
+| `/api/transfer/import/inspect`、`/api/transfer/import/execute` | POST | `transfer.py` | 预检和执行导入 |
+| `/api/transfer/logs` | GET | `transfer.py` | 导入导出记录，每次最多 100 条 |
+| `/api/widget/summary`、`/api/widget/calendar` | GET | `widget.py` | Scriptable 的摘要和日历范围，接受 Widget Token |
+| `/api/demo` | GET、POST、DELETE | `demo.py` | 演示空间的会话，不需要登录 |
 
 ## Web 认证流
 
-一个请求可能来自三种凭据，`deps.get_current_user()` 依次判断。它们的用途和权限不同，不能互相代替：
+登录走 Core 的 `session`：`GET session` 返回当前登录的账号和 CSRF Token，`POST session` 用登录码换会话，`DELETE session` 退出，页面请求用 `X-CSRF-Token` 带上令牌。网页的 `api.js` 先请求 `session`，没有登录时再请求 `api/demo` 进入演示空间。
+
+一个接口请求可能来自三种凭据，`deps.get_current_user()` 依次判断。它们的用途和权限不同，不能互相代替：
 
 | 凭据 | 谁在用 | 数据归谁 |
 | --- | --- | --- |
 | `Authorization` 里的 Widget Token | Scriptable | 令牌登记的账号现在绑定到的主账号 |
 | Core 的登录会话 | 登录的浏览器 | 登录账号现在绑定到的主账号 |
-| `pendo_demo` Cookie | 进入 Demo 的浏览器 | Cookie 里随机编号的演示空间，几小时后过期 |
+| `pendo_demo` Cookie | 进入 Demo 的浏览器 | Cookie 里随机编号的演示空间，6 小时后过期 |
 
-三种都没有时返回 401。日历订阅按登录账号签发，Demo 空间不能使用。
+三种都没有时返回 401。日历订阅按登录账号签发，用 `get_account()` 取得账号，Demo 空间不能使用。Core 的会话在写请求到达插件前核对 CSRF，演示空间的 CSRF 由 `deps.py` 自己核对。
 
 ### Widget Token
 
-1. 用户在私聊中获取有效期为 365 天的 JWT。
-2. JWT 包含用户、token ID、签发时间、到期时间和 widget scope。scope 把它限制为只能读取小组件数据。
-3. `widget_token_registry` 保存 token ID、用户、有效期和撤销状态。
-4. `/api/widget/*` 检查 JWT 签名、scope、有效期和数据库中的状态。
-5. 撤销时，更新当前用户所有仍有效的记录。
+1. 用户在私聊中获取有效期为 365 天的 JWT，由发命令的账号签发。
+2. JWT 包含 `owner_id`、`sub`、`jti`、签发时间 `iat`、到期时间 `exp`、`iss`，以及 `kind=widget` 和 `scope=widget:read`。算法是 HS256，密钥见 `web/auth.py` 的 `_signing_secret`。
+3. `widget_token_registry` 保存 `jti`、`owner_id`、签发和到期时间、撤销时间，签发前先登记。
+4. `verify_widget_token` 核对签名、签发者、必需的声明、有效期和数据库中的状态。令牌只能读取小组件数据，这个限制由 `deps._widget_owner` 执行：请求方法必须是 GET，路径必须以 `/api/widget/` 开头，否则返回 403。
+5. 撤销时，更新这个账号所有仍有效的记录。其他账号签发的 Token 不受影响。
 
+## Scriptable 与日历订阅
 
-## Scriptable 日历同步
-
-Scriptable 默认只显示小组件，不会修改 iPhone 日历。想查看所有日程时，推荐使用日历订阅。旧版日历同步可以直接更新手机日历，默认关闭。
+Scriptable 脚本 `web/scriptable/pendo_widget.js` 默认只读取摘要，不会修改 iPhone 日历。想查看所有日程时，推荐使用日历订阅。脚本的“写入日历”方式可以直接更新手机日历，默认关闭。脚本顶部的常量、接口参数和 iPhone 上的步骤见 [Scriptable 小组件指南](../../docs/pendo-scriptable-widget.md)。
 
 ### 私有日历订阅
 
-用户可以在 Web 设置中创建新链接或撤销链接。请求必须有浏览器登录会话和 CSRF Token，用来防止其他网站冒用用户的登录发送请求。创建新链接后，旧链接会立即失效。
+用户可以在 Web 设置中创建新链接或撤销链接。请求必须有浏览器登录会话和 CSRF Token，用来防止其他网站冒用用户的登录发送请求。创建新链接后，已有链接会立即失效。
 
-`calendar_subscriptions` 为每个账户只保存一个密钥摘要。`/api/calendar/pendo.ics` 使用链接中的密钥确认身份，返回所有有有效开始时间、没有删除的日程。每条日程使用条目 ID 生成稳定的 UID，方便日历识别以后更新的是同一条日程。
+`calendar_subscriptions` 为每个账户只保存一个密钥摘要。`/api/calendar/pendo.ics` 使用链接中的密钥确认身份，读取时用 `resolve_owner` 换算成主账号，返回所有有开始时间、没有删除的日程。每条日程使用条目 ID 生成稳定的 UID，方便日历识别以后更新的是同一条日程。
 
 > [!WARNING]
 > 拿到私有日历链接的人可以查看你的所有日程。不要公开链接。泄露后，在 Web 设置中撤销链接或创建新链接。
 
-### 小组件和日历同步
+### 小组件接口
 
-`/api/widget/summary` 返回最多 5 条日程和主屏幕显示的内容。`/api/widget/calendar` 返回指定日期内的完整日程，开始和结束日期都包含在内，最长 3660 天。
+`/api/widget/summary` 返回最多 5 条日程和主屏幕显示的内容。`/api/widget/calendar` 返回指定日期内的完整日程，开始和结束日期都包含在内，最长 3660 天。同一条跨天日程在日历接口里只返回一次，按条目 ID 去重。
 
-Scriptable 从脚本顶部读取 Web 地址与 Widget Token。Keychain（iPhone 的钥匙串）只保存日历同步日期，不保存 Token。
-
-启用 `SYNC_CALENDAR_ENABLED` 后，手动运行脚本或使用专用同步 URL 都会更新 iPhone 日历：
-
-1. Keychain 保存上次成功运行的日期。
-2. 每次至少检查过去 30 天，以及未来 30 天。
-3. 如果上次成功的日期更早，就从那一天开始，补上中间遗漏的内容，也会重新检查最近的修改和删除。
-4. 脚本使用 Pendo 条目 ID 添加或更新日程，并清理检查范围内带有同步标记、由脚本管理的旧日程。
-5. 全部检查成功后，才更新上次成功的日期。失败时，下次仍从原来的位置继续。
-
+写入日历时，脚本用 Keychain（iPhone 的钥匙串）保存上次成功运行的日期，每次至少检查过去 30 天和未来 30 天，游标更早时从游标开始，补上遗漏的内容。脚本用 Pendo 条目 ID 添加或更新日程，清理检查范围内带有同步标记的日程，全部成功后才更新游标。Token 保存在脚本顶部，不进入 Keychain。
 
 ## Bundle 导入与导出
 
 Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁移数据。每类数据使用 NDJSON 保存，也就是每行一条 JSON，以 LF 换行。JSON 字符串中的 U+2028、U+2029 等 Unicode 字符会保持不变。
 
-每个数据文件和全部六类数据的上限见 [README.md](README.md) 的“数据一致性与恢复”，导入和导出使用相同的上限。上传文件时，文件名先经过 UTF-8 百分号编码，再通过 `X-Transfer-Filename` 请求头发送。服务端解码后，把原文件名写入操作记录。
+每个数据文件和全部六类数据的上限见 [README.md](README.md) 的“上限”，导入和导出使用相同的上限。上传文件时，文件名先经过 UTF-8 百分号编码，再通过 `X-Transfer-Filename` 请求头发送，导入选项（`types` 和 `invalid_policy`）放在 `X-Transfer-Options` 请求头里。服务端解码后，把原文件名写入操作记录。
 
 导入导出由三个模块处理：
 
 - `web/services/transfer_bundle.py` 创建和读取带版本的 `.pendo.zip`。
 - `web/services/bundle_import.py` 检查内容，并提供样例预览。
-- `web/api/transfer.py` 使用事务执行导入。
+- `web/api/transfer.py` 解析请求，调用 `Database.execute_import_bundle` 在一个事务中导入。
 
 导入 Bundle 时，依次完成：
 
-1. 检查 ZIP 里只有 `manifest.json` 和 `data/` 下名字固定的数据文件，没有重复或加密的文件，大小不超过上限。`manifest.json` 记录格式版本、包的编号 `bundle_id`、来源时区和导出范围。
-2. 逐行检查 JSON 结构、条数上限和业务字段，出错的行带上文件名和行号。
+1. 检查 ZIP 里只有 `manifest.json` 和 `data/` 下名字固定的数据文件，没有重复或加密的文件，大小不超过上限。`manifest.json` 必须有格式名 `pendo-bundle`、格式版本 2、非空的包编号 `bundle_id`、有效的来源时区。附件模式写了就只能是 `metadata_only`。缺少 `bundle_id` 的包被拒绝。Bundle 里没有校验和。
+2. 逐行检查 JSON 结构、条数上限和业务字段，出错的行带上文件名和行号。条数超限返回 413，格式错误返回 422。
 3. 把所有数据的所有者换成当前登录用户，不信任文件中的用户身份。
-4. 处理条目之间的引用，以及需要更换的 ID。
-5. 按当前所有者和类型匹配既有 ID 或历史导入来源，返回跳过清单；给新记录分配内部 ID，并映射其引用。
-6. 在同一事务中写入集合、条目、索引、提醒、Bundle 导入标记与迁移日志。事务失败时回滚本次导入。
+4. 处理条目之间的引用，以及需要更换的 ID。包内来源 ID 重复时，预检标出冲突，不能导入。
+5. 按当前所有者和类型匹配既有 ID 或历史导入来源（`context.import.source_id`，没有 ID 的记录按包编号加行号），返回跳过清单；给新记录分配内部 ID，并映射其引用。引用了没有勾选、当前账户也没有的记录时，抛出 `ImportDependencyError`。
+6. 在同一事务中写入集合、条目、索引、提醒、Bundle 导入标记（`imported_bundles`）与迁移日志。事务失败时回滚本次导入。
 
-在聊天中导出时，`ExporterService` 创建 Markdown 文件，再通过 Core 的文件发送功能交给用户。Markdown 用来阅读，不能作为 Bundle 导入。
+在聊天中导出时，`ExporterService` 创建 Markdown 文件，再通过 Core 的文件发送功能交给用户。上传用的副本放在 `exports/.uploads/`，收到回执后删除，没有回执的副本由每日清理作业回收。Markdown 用来阅读，不能作为 Bundle 导入。
 
+## 前端
+
+`web/static/` 是不需要构建的单页应用，`index.html` 加载全部样式，页面脚本按路由用动态 `import` 加载：
+
+- `js/app.js` 负责登录引导和路由注册，`js/router.js` 是 hash 路由，`js/api.js` 封装同源请求、会话和下载。
+- `js/pages/` 每个页面一个模块：`dashboard`、`events`、`tasks`、`ledger`、`notes`、`diary`、`search`、`stats`、`settings` 和 `transfer`。
+- `js/components/` 放侧栏、顶栏、弹窗、表单、分页、提示和确认删除等共用部件，`js/utils/` 放日期范围、格式化、图标、图表配色、时区和界面辅助函数。
+- 颜色、字体、基础元素和按钮来自 Core 提供的 `shared/theme.css`，各插件的网页共用。`css/app.css` 保存管理台的页面框架和组件，每个页面的布局写在单独的 `css/<页面>.css` 中。
+- 图表从 `js/utils/palette.js` 获取颜色，与页面使用同一组色相。
+- 界面图标都是 12×12 像素图案。修改 `plugins/pendo/scripts/build_pixel_icons.py` 里的位图后，运行它，重写 `css/icons.css`。
 
 ## 并发边界
 
 两个请求可能同时修改数据，定时任务也可能在上一次尚未结束时再次启动。下面的机制分别防止这些情况造成数据错误：
 
-- Core 根据插件 Manifest 安排 Pendo 命令的执行方式。
+- Core 根据插件 `plugin.json` 安排 Pendo 命令的执行方式。
 - 同一用户在同一聊天中的会话消息，由 Core Session 按顺序处理。
 - SQLite 写入事务保护不同线程同时修改的数据。
 - 设置和连接登记分别使用自己的锁。
 - 提醒领取、outbox 和数据库约束一起避免重复处理定时任务。
 
-
 ## 扩展与验证
 
-增加聊天命令时，在 `plugin.json` 声明路径、别名、用法和示例，在对应处理器解析参数和组织回复，写入放在 `services/item_operations.py`。新增顶层模块还需登记到 `main.py` 的处理器映射。
+增加聊天命令时，在 `plugin.json` 声明路径、别名、用法和示例，在对应处理器解析参数和组织回复，写入放在 `services/item_operations.py`，并在 `main.HELP_MAP` 补充帮助。新增顶层命令还需登记到 `main._build_command_router` 的处理函数表。
 
-增加持久字段时，同步修改 `models/item.py`、`services/db_schema.py` 的表结构、读写映射、搜索和 Bundle，并给已有数据库补列。验证写后读取、并发更新及导入导出。
+增加持久字段时，同步修改 `models/item.py`、`services/db_schema.py` 的表结构、读写映射、搜索和 Bundle。初始化不会给已有的表补列，已经存在的数据库需要另外迁移。验证写后读取、并发更新及导入导出。
 
-Web 路由从 `web/deps.py` 读取登录身份和数据库。页面模块位于 `web/static/js/pages/`，样式在 `web/static/css/`，由 `index.html` 加载。页面验证覆盖授权、跨用户隔离和浏览器实际操作。[开发验证](README.md#开发验证)
+Web 路由从 `web/deps.py` 读取登录身份和数据库。页面模块位于 `web/static/js/pages/`，样式在 `web/static/css/`，由 `index.html` 加载。页面验证覆盖授权、跨用户隔离和浏览器实际操作。验证命令见[开发验证](README.md#开发验证)。

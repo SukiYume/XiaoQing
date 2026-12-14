@@ -25,7 +25,7 @@
 
 每天 00:30 会自动签到一次，时间按 `config.timezone`（默认 `Asia/Shanghai`）计。成功或失败的结果都会以 Core `broadcast` 模式发到所有目标群。
 
-目标群由 `config/config.json` 的 `plugins.signin.schedules.yingshi.group_ids` 指定，没写时使用当前通道的 `default_group_ids`。
+目标群由 `config/config.json` 的 `plugins.signin.schedules.yingshi.group_ids` 指定，没写时使用各通道的 `default_group_ids`。
 
 插件的并发模式是 `sequential`，所以手动和自动签到会按调用顺序一个接一个完成，不会同时使用同一组凭据。
 

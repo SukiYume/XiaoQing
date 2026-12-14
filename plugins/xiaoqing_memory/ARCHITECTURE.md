@@ -1,10 +1,6 @@
 # XiaoQing Memory 架构
 
-## 跨通道归属
-
-用户私聊按主身份范围读写。群聊按群范围存储。每位说话人的原始标识和主身份分别保存在 `actor.user_id` 与 `actor.person_id` 中。即时调用和系统补推都能按通道解析每位参与者。聊天插件会为已绑定成员保留收件时的主身份，延迟补写可沿用这一归属。私聊检索按说话人的主身份核对群内事件与个人笔记。
-
-原始记录按会话和月份保存。夜间整理从可核对的原话生成笔记，再将笔记归入人物页、群页和自我页。每次聊天按身份和范围取用页面。配置与管理员命令见[使用说明](README.md)。
+`xiaoqing_memory` 是小青的长期记忆，由 Core 加载。聊天、办事和网上生活通过 Core 的 `memory.*` 服务把记录交给它，它把原始记录整理成笔记和页面，每轮回复前再按字数预算取出几行。本文面向维护者，说明数据流、模块、笔记类型和关键约定；配置、命令和范围规则见[使用说明](README.md)。
 
 > [!TIP]
 > 想先知道什么内容能在哪个会话使用，请看 README 的[范围和来源](README.md#范围和来源)。
@@ -55,16 +51,26 @@ flowchart TD
   - chat 把任务交给 agent 时，使用 `self` 取得小青自己的近况。
   - agent 开新办事会话时使用 `task`，把结果存进会话，会话期间不变。
 
+## 跨通道归属
+
+一个人可以有多个账号，用 `/link` 绑定后共用一个主账号地址（`person_id`）。记忆按下面几处保证同一个人的记录落在一起：
+
+- **主体的范围**：Core 签发的 `PluginPrincipal` 同时带 `scope` 和 `conversation_scope`。私聊时，`scope` 是主账号的私聊范围，`conversation_scope` 是这条消息实际所在的会话；群聊时两者都是群范围。插件只读 `context.principal.scope`，所以副账号的私聊和主账号的私聊使用同一个范围。
+- **事件里的说话人**：`events.clean_event` 把 `actor.user_id`（来源通道里的原始标识）和 `actor.person_id`（主账号地址）一起保存。群聊里用户自己的消息按 `person_id` 记，同一个人在不同通道说的话归在一起。聊天插件为已绑定成员保留收件时的主账号地址，延迟补写时沿用它。
+- **私聊读取群里的事**：`scopes.note_visible` 按笔记的 `data.person_id` 判断一条群笔记是不是关于这位读者本人，所以他在任一通道的群里亲口说的事都能带进他的私聊。
+- **绑定时搬家**：`plugin.json` 的 `owner_data` 指向 `main.migrate_owner`，由 `MemoryStore.migrate_owner` 执行。副账号私聊范围的事件（重新编号）、笔记和页面并入主账号的私聊范围；各群里属于副账号的说话人、笔记对象和页面对象改成主账号。涉及的范围代际加一，进行中的整理不会写回。两边出现编号相同但内容不同的笔记时，这次合并整体失败，双方记录都保留。
+- **清空**：`/xc reset` 时 Core 调用 `forget`，见[服务与调用方](#服务与调用方)。
+
 ## 模块
 
 | 模块 | 职责 |
 |---|---|
-| `main.py` | 插件入口：`init` / `shutdown`、四个服务回调（`record`、`recall`、`search`、`page`）、忘掉一个范围 `forget`、定时检查 `scheduled_tick` 和 `/mem` 命令；`MemoryRuntime` 保存存储和唯一的后台整理任务 |
+| `main.py` | 插件入口：`init` / `shutdown`、四个服务回调（`record`、`recall`、`search`、`page`）、忘掉一个范围 `forget`、绑定账号时的 `migrate_owner`、定时检查 `scheduled_tick` 和 `/mem` 命令；`MemoryRuntime` 保存存储和唯一的后台整理任务 |
 | `config.py` | 读取 `config.plugins.xiaoqing_memory`，超出范围的数字取边界；定义 `reasoning` 路由的参数（`declare_route_defaults`） |
 | `model.py` | 事件、笔记、页面的数据结构与 JSON 转换；类型、来源、可信度、用法、状态的可选值；页面小节和字数上限 |
 | `scopes.py` | 检查范围是否合法，以及谁能看见什么（`note_visible`、`event_visible`、页面行 `line_visible`，整个插件只在这里判断）；检查每个调用方能写什么、处理哪个范围（`request_scope`），以及来源里有没有网页文字（`web_free`） |
 | `events.py` | 按范围和月份保存 JSONL 事件：追加、用幂等键去重、编号、读取时跳过坏行、按月删除 |
-| `store.py` | 状态文件、按范围需要时读取的笔记和页面、每日预算和统计；清空范围，防止已忘掉的内容被写回 |
+| `store.py` | 状态文件、按范围需要时读取的笔记和页面、每日预算和统计；清空范围，防止已忘掉的内容被写回；绑定账号时搬家 |
 | `ops.py` | `memory.record`：追加事件，逐条检查笔记的新增、更新和结束。`/mem forget`：删一个人、删指定笔记 |
 | `recall.py` | `memory.recall`：选择各段常驻内容，排好顺序并控制字数；选择到期的事（话头和私聊里说好时间的承诺，由 `due_loop` 处理）以及小青自己的记录；按行返回自我页（`self_lines`，见“关键约定”），群聊还返回话题词 |
 | `search.py` | `memory.search`：按关键词和类型查找笔记、页面和事件 |
@@ -77,7 +83,7 @@ flowchart TD
 | `consolidate/pages.py` | 第二步：生成页面提示词并检查结果；没有通过时按固定规则追加；去掉失去依据的行 |
 | `consolidate/verify.py` | 第三步：抽取页面行、生成核对提示词，并更新页面和笔记 |
 | `consolidate/prune.py` | 第四步：结束到期笔记，删除过期内容，控制每个对象的笔记数量，清理旧事件 |
-| `consolidate/common.py` | 提示词版本、事件行、时间和来源编号 |
+| `consolidate/common.py` | 提示词版本 `PROMPT_VERSION`、事件行、时间和来源编号 |
 
 ## 笔记类型
 
@@ -88,24 +94,31 @@ flowchart TD
 | `person.fact` | 某个人 | 说的地方 | 整理 | 摘录来自他本人的消息，或替他办的那件事 | 不过期。有日期的事过了那天会标出，再留 30 天后结束。长期没提起时标为“很久以前”，数量受每个对象的上限限制 |
 | `person.work` | 某个人在做的事：研究方向、项目和进度、服务器和工具、合作者、要投的期刊和会议 | 说的地方 | 整理 | 同 `person.fact` | 同 `person.fact`。有截止的项目过了那天会标出，再留 30 天后结束 |
 | `person.pref` | 某个人 | 整理的在办事或说话的地方，反馈得来的在私聊 | 整理；私聊反馈 | 整理的笔记引用替他办的事或他本人的话，并检查逐字摘录。反馈得来的笔记只检查人和内容，引用这个人最近一条消息（如果有），不检查逐字摘录 | 新说法会替换旧说法，数量受每个对象的上限限制 |
-| `person.loop` | 某个人 | 说的地方 | 回复后整理 | 这个人最近在这里说过话，时间合理 | 约定时间过后 7 天结束，有结果时提前结束。结束后按 `superseded_keep_days` 保留 |
-| `self.state` / `self.plan` / `self.story` | 小青自己 | 群里说的可以存 `global`，私聊里说的留在原范围 | 回复后整理 | 依据是小青已经发出的话 | 近况最多 12 小时，打算最多 48 小时；近况和打算结束后再留 7 天。往事保留 90–365 天，结束后按 `superseded_keep_days` 保留 |
+| `person.loop` | 某个人 | 说的地方 | 回复后整理 | 这个人最近在这里说过话，约定时间在两天前到 60 天后之间 | 约定时间过后 7 天结束，有结果时提前结束。结束后按 `superseded_keep_days` 保留 |
+| `self.state` / `self.plan` / `self.story` | 小青自己 | 群里说的可以存 `global`，私聊里说的留在原范围 | 回复后整理 | 依据是小青已经发出的话 | 近况最多 12 小时，打算最多 48 小时；近况和打算结束后再留 7 天。往事保留 90–365 天，结束后按 `superseded_keep_days` 保留，最多 30 条 |
 | `self.promise` | 小青自己 | 原范围 | 回复后整理 | 同上。说好的时间必须在未来 7 天以内 | 最多 7 天。如果说好了时间，至少保留到那之后一天。结束后再留 7 天 |
 | `group.fact` | 某个群 | 该群 | 整理 | 摘录来自这个群的消息，记录说话人，可信度是 `reported` | 有日期的事过了那天会标出，再留 30 天后结束。数量受每个对象的上限限制 |
 | `group.work` | 这个群一起在做的事 | 该群 | 整理 | 同 `group.fact` | 同 `group.fact` |
 | `work.task` | 发起人 | 办事的地方 | 保存或重试任务事件时补齐 | 供历史检索，保留结构化结局 | 默认 90 天，由 `task_note_days` 设置 |
-| `episode` / `world.learning` | 小青自己 | `global` | life | 使用 life 的检查结果 | 使用 life 提供的保留时间 |
-| `self.diary` | 小青自己 | `global` | life 睡前整理 | 引用经历 | 使用 life 提供的天数（目前是 56 天） |
+| `episode` / `world.learning` | 小青自己 | `global` | life | 使用 life 的检查结果 | 保留天数由 life 的 `episode_keep_days` / `learning_keep_days` 给出（夹在 1–365 天内），同时分别最多 300 条和 200 条 |
+| `self.diary` | 小青自己 | `global` | life 睡前整理 | 引用经历 | 56 天，最多 60 条 |
 
 模型写笔记时还会标出 `usage`：`normal` 可以自然提起；`tone` 只影响小青的说话方式；`avoid` 表示对方没提时不要主动说。`observed_at` 是最近一次有依据的时间。再次印证同一件事时，更新这个时间，不新增一条笔记。
 
-检索先按会话和对象选页，再用中英文词与相邻汉字的重合度、记录时间为相关旧事排序。在线召回在本地执行。模型在整理时获得页面用途与逐字出处，程序核对说话人、摘录和笔记类型。Agent 在新办事会话首次取用长期记忆，整个会话复用该快照。
+## 取用与检索
+
+文字相关度只用本地计算：英文和数字取整词，汉字取相邻两字（去掉“自己”“这个”等太常见的两字），再数查询和文字的重合个数。所有取用都先过 `scopes` 的可见性，再排序。
+
+- **`memory.recall`**：`reply` 给四块（自我页、说话人、群、相关旧事），另外附上 Pendo 的当前安排；`task` 给说话人、群、答应过的事和当前安排；`proactive` 和 `self` 的内容见 README 的[取用](README.md#取用)。每块按字数预算整行取舍，排序看与这句话的重合、最近印证时间和取用次数。
+- **相关旧事**：笔记至少重合 2 个才入选，名字出现在话里的人加 10 分；还没整理的原始记录要重合 3 个以上，只看 30 天内、当前会话可见的，并跳过已经出现在最近聊天里的。
+- **`memory.search`**：重合不到 1 个的笔记不返回，近 3 天的加 1 分，30 天内的加 0.5 分；页面行重合至少 2 个才返回；`include_events` 为真时再查事件，重合至少 2 个。不给 `query` 时按创建时间列出符合 `kinds` 的笔记，聊天用这种方式取小青自己的记录和未完话头。一次最多返回 50 条，默认 10 条。
+- **新办事会话**：agent 在新会话开始时取一次，结果存进 `Session.memory`，整个会话复用，系统提示保持不变。
 
 ## 关键约定
 
 ### 整理与重建
 
-- **重建页面。** `/mem rebuild` 从笔记重新写页面。页面记录写它时的 `prompt_version`，当前版本是 2。修改提示词后，可以只处理旧版本。夜间检查会在 `max_page_rewrites` 限制内，逐份重写版本较旧的页面。
+- **页面的提示词版本。** 只有页面带 `prompt_version`，笔记不带。模型写成的页面记下 `consolidate/common.py` 的 `PROMPT_VERSION`（当前是 2）；确定性追加、去掉失效行或核对改写过的页面记为 0。`pages.pending_subjects` 和 `self_pending` 把版本号低于当前值的页面当成待重写，夜间检查在 `max_page_rewrites` 限制内逐份重写它们。改了提示词后，把 `PROMPT_VERSION` 加一，各页面会按这个顺序逐步换成新提示词写的版本；`/mem rebuild` 则一次重写整个范围，不受每日预算限制。
 - **无法读懂模型返回时重试。** 第一步由 `runner.extract_scope` 处理。如果模型输出里没有 JSON 对象，就不前移水位，也就是这一批仍未整理。程序把 `unparsed` 存进范围状态，其中 `first_seq` 是这一批第一条事件的编号，`tries` 是连续失败次数。这个范围先停在这一批，下次再试。只有再次遇到相同的 `first_seq` 才增加次数。
   - 连续第 3 次（`_UNPARSED_TRIES`）仍读不出时，跳过这一批：水位移到它末尾，清掉 `unparsed`，继续后面的内容。统计里另记一次 `extract.abandoned`。
   - 每次读不出都记一次 `extract.unparsed`。只要能读出对象，就正常前移并清掉 `unparsed`。空对象表示没有需要记住的事，也属于正常情况。
@@ -156,16 +169,18 @@ flowchart TD
 | `memory.record` | `xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` |
 | `memory.recall` | `xiaoqing_chat`、`xiaoqing_agent` |
 | `memory.search` | `xiaoqing_chat` |
-| `memory.page` | `xiaoqing_companion`、`pendo`（只接受用户主体） |
+| `memory.page` | `xiaoqing_companion`（只接受用户主体） |
 
-清空范围不使用这四项服务。`plugin.json` 声明了入口 `main.forget(scope, context)`。有人 `/xc 重置` 时，Core 会和其他插件一起调用它（`core/app/plugin_context.py`）。没有清除时，由 Core 记录并重试。
+本插件自己通过 `uses_services` 调用 Pendo 的 `pendo.current_items`，取私聊发起人两周内的日程和当前待办。
+
+清空范围不使用这四项服务。`plugin.json` 声明了入口 `main.forget(scope, context)`。有人 `/xc reset` 时，Core 会和其他插件一起调用它（`core/app/plugin_context.py`）。没有清除时，由 Core 记录并重试。
 
 插件从 `context.caller` 取得调用方名字，从 `context.principal` 取得主体和它所在的范围，不看载荷里填写的身份。这里的**主体**就是代表谁在调用的身份凭据：
 
 | 调用方 | 主体的范围 | 可以处理哪个范围 |
 |---|---|---|
 | 群聊里的用户 | `g-2-qq-gq2tm` | 只能是这个范围，也可以不填 |
-| 私聊里的用户 | `u-2-qq-gezdg` | 只能是这个范围，也可以不填 |
+| 私聊里的用户 | `u-2-qq-gezdg`（绑定账号时是主账号的私聊范围） | 只能是这个范围，也可以不填 |
 | 系统主体，例如聊天的定时任务 | 空 | 必须填写一个群或私聊范围，不能使用 `global` |
 | life | 不用于判断 | 只能使用 `global`，也可以不填 |
 

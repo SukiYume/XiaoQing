@@ -37,7 +37,7 @@
 
 ## 抓取与输出
 
-小青最多显示 10 个项目，并保证每个项目的信息完整。如果下一个项目会让消息超过 3000 个字符，就不再继续添加。有近期新增星数时显示近期数据，没有时显示总星数。
+小青最多显示 10 个项目，并保证每个项目的信息完整。如果下一个项目会让消息超过 3000 个字符，就停止添加。有近期新增星数时显示近期数据，没有时显示总星数。
 
 插件读取 GitHub 官方网页，并有以下限制：
 
@@ -61,7 +61,7 @@
 
 每天 08:30（按 `config.timezone` 计，默认 `Asia/Shanghai`），Manifest（插件清单 `plugin.json`）会运行 `scheduled`，任务 ID 是 `daily`。任务使用 Core `broadcast` 模式，把同一份每日榜单发给所有目标群。
 
-目标群优先使用部署配置 `config.plugins.github.schedules.daily.group_ids`，没写时使用 `default_group_ids`。请至少配置一个目标群，否则推送没有地方可发。
+目标群优先使用 `config/config.json` 里的 `plugins.github.schedules.daily.group_ids`，没写时使用各通道的 `default_group_ids`。请至少配置一个目标群，否则推送没有地方可发。
 
 这个推送任务和手动命令每次取得榜单后，会先保存下面两个文件，再返回结果。`<range>` 为 `daily`、`weekly` 或 `monthly`：
 
@@ -90,7 +90,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
   "plugins": {
     "github": {
       "offer_scopes": [
-        "u-2-qq-gezdgnbvgy3tqoi"
+        "u-2-qq-gezdg"
       ],
       "offer_keywords": [
         "ai",
@@ -103,7 +103,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 }
 ```
 
-在 `offer_scopes` 中，`u-2-qq-gezdg` 表示一个人，`g-2-qq-gq2tm` 表示一个群。
+`offer_scopes` 里写会话范围键：`u-2-qq-gezdg` 这样的是私聊，`g-2-qq-gq2tm` 这样的是群。
 
 `offer_keywords` 省略时，默认查找 `ai`、`llm`、`agent`、`python`。填写这项配置后，就只使用你写的关键词。匹配规则如下：
 
@@ -117,7 +117,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 |---|---|
 | `kind` | `trending` |
 | `title` | `GitHub 热门项目 <owner>/<repo>` |
-| `dedupe_key` | `trending:<owner>/<repo>`：连着几天上榜也只递一次，30 天内说过的不再说 |
+| `dedupe_key` | `trending:<owner>/<repo>`：连着几天上榜也只递一次，30 天内说过的不重复说 |
 | `detail` | 日期、仓库名、语言、描述、今日新增星数（页面没有时是总星数）和链接 |
 | `source_ref` | 仓库链接 |
 | `tags` | `github` 加上命中的关键词，至多 5 个 |

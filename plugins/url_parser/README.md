@@ -29,13 +29,13 @@ python -m pip install -e ".[plugins]"
 
 ## 触发条件
 
-消息只能包含一个完整的 `http://` 或 `https://` URL。下面几种情况不生成预览，而是按普通消息或命令处理：
+消息只能包含一个完整的 `http://` 或 `https://` URL。下面几种情况不生成预览，消息按普通消息或命令处理：
 
 - 链接前后还有其他文字。
 - 一条消息里有多个链接。
 - 消息是命令。
 
-群里默认需要先叫小青的名字或 @ 她，因为 `require_bot_name_in_group` 默认为 `true`。去掉名字或 @ 后，剩下的内容仍要只有一个链接：
+群里默认需要先叫小青的名字或 @ 她，因为 `config/config.json` 里的 `require_bot_name_in_group` 默认为 `true`。去掉名字或 @ 后，剩下的内容仍要只有一个链接：
 
 ```text
 小青 https://example.com/article

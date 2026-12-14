@@ -27,11 +27,7 @@ NASA 每天发布一张天文图片或一段视频，并附上天文学家写的
 | `/apod` | 获取当前 APOD |
 | `/apod help` | 插件帮助 |
 
-`/apod` 后面不带日期或关键词，默认读取 NASA 当前 APOD 页面 `https://science.nasa.gov/apod/`。
-
-| 功能 | 推荐入口 | Manifest 等价别名 |
-|---|---|---|
-| 获取当前 APOD | `/apod` | `/每日一天文图` |
+`/每日一天文图` 等同于 `/apod`，`/apod 帮助` 等同于 `/apod help`。`/apod` 后面不带日期或关键词，其他参数会得到“未知命令”的提示。默认读取的页面是 NASA 当前的 APOD 页面 `https://science.nasa.gov/apod/`。
 
 完整参数与错误样例可通过 `/help apod` 查看。
 
@@ -59,13 +55,25 @@ NASA 每天发布一张天文图片或一段视频，并附上天文学家写的
 | `allowed_hosts` | 除内置主机外，还允许访问的可信主机 |
 | `offer_scopes` | 收每日天文图的主动素材账本，默认 `[]`，不递 |
 
-插件默认只访问三个内置主机：页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`。如果 `url` 写成 `https://apod.nasa.gov/apod/astropix.html`，插件会自动改用 NASA Science 的 APOD 首页。管理员指定的其他页面，包括历史 `image-article` 页面，都按配置地址读取。
+插件默认只访问三个内置主机：页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`。如果 `url` 写成 `https://apod.nasa.gov/apod/astropix.html`，插件会自动改用 NASA Science 的 APOD 首页。管理员指定的其他页面都按配置地址读取。
 
 ### 推送到群
 
 每日 13:30（按 `config.timezone` 计，默认 `Asia/Shanghai`），定时任务 `apod_daily` 会抓取当天内容。它使用 Core `broadcast` 模式，把同一份结果发到所有目标群。
 
-目标群优先使用部署配置 `config.plugins.apod.schedules.apod_daily.group_ids`，没写时使用 `default_group_ids`。请至少配置一个目标群，否则推送没有地方可发。
+目标群优先使用部署配置 `config.plugins.apod.schedules.apod_daily.group_ids`，没写时使用通道的 `default_group_ids`。请至少配置一个目标群，否则推送没有地方可发。
+
+```json
+{
+  "plugins": {
+    "apod": {
+      "schedules": {
+        "apod_daily": {"group_ids": ["qq:987654321"]}
+      }
+    }
+  }
+}
+```
 
 ### 递给主动素材账本
 
@@ -103,7 +111,7 @@ NASA 每天发布一张天文图片或一段视频，并附上天文学家写的
 
 网页常为同一张图片准备多种尺寸，并写在 `srcset` 里。插件先选宽度不超过 1600 像素的最大一张，选不到时依次尝试 `src` 和 `data-src`。
 
-旧页面继续支持 `center` 标题和 Explanation 段落。
+页面是 `center` 布局时，标题取其中的粗体，说明取以 Explanation 开头的段落。
 
 ---
 

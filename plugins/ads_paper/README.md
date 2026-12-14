@@ -4,13 +4,13 @@
 
 在私聊里，你还可以保存笔记、写作灵感、研究主题、截稿日期、SciX 作者身份和个人文献库，并查看每日推荐。这些资料按用户分开保存，不会在群里显示。每天的定时任务还会把临近的截稿日期、新引用和相关论文放进你的主动素材账本，小青可以在私聊中提起。
 
-插件名、数据目录和凭据键仍使用 `ads_paper` 与 `ads_token`。
+插件名和数据目录是 `ads_paper`，凭据键是 `ads_token`。
 
 ---
 
 ## 使用条件
 
-- 检索、统计、查期刊和导出引用都需要 SciX API Token。你可以在 [SciX 账户设置](https://scixplorer.org/user/settings/token) 生成，原 NASA ADS Token 也能继续使用。笔记、写作灵感等本地功能不需要 Token。
+- `search`、`author`、`abstract`、`stats`、`journal`、`cite`、`cite-network`、`related`、`summarize`、`daily` 和 `ref_add` 都需要 SciX API Token。你可以在 [SciX 账户设置](https://scixplorer.org/user/settings/token) 生成，原 NASA ADS Token 也可以使用。`note`、`writing`、`topics`、`deadline`、`me`、`refs` 只读写本地资料，不需要 Token。
 - `aiohttp` 用来发送 HTTP 请求，随基础安装一起安装。缺少它时插件不会加载，日志会写明缺少哪个模块。
 - 想看中文摘要，要配置统一 AI 的 `summary` route。route 决定一项 AI 任务使用哪些模型。没有配置时，`/paper summarize` 会显示摘要原文。
 - 找不到 SciX 摘要时，插件会查询 arXiv 和 Europe PMC 的公开接口，它们不需要凭据。
@@ -40,17 +40,24 @@
 | `/paper cite-network <ID>` | 群聊、私聊 | 查看引用这篇论文的文献和它的参考文献 |
 | `/paper related <ID>` | 群聊、私聊 | 查找内容相近的论文 |
 | `/paper summarize <ID>` | 群聊、私聊 | 查看中文摘要或摘要原文 |
-| `/paper note ...` | 私聊 | 添加、查看或删除论文笔记 |
-| `/paper writing ...` | 私聊 | 添加、查看或删除写作灵感 |
-| `/paper topics ...` | 私聊 | 管理每日推荐使用的研究主题 |
-| `/paper deadline ...` | 私聊 | 管理截稿日期 |
+| `/paper note <ID> [内容]` | 私聊 | 只给 ID 时查看笔记，带内容时新增一条 |
+| `/paper note del <ID> <序号>` | 私聊 | 删除一条笔记，序号取自查看结果，从 1 开始 |
+| `/paper writing [章节 [想法]]` | 私聊 | 不带参数列出章节，只给章节时查看，再带想法时新增一条。章节是一个不含空格的词 |
+| `/paper writing del <章节> <序号>` | 私聊 | 删除章节里的一条写作灵感 |
+| `/paper topics` | 私聊 | 查看每日推荐使用的研究主题 |
+| `/paper topics add <关键词>` | 私聊 | 添加研究主题。关键词可以含空格，按小写保存，重复添加会提示已存在 |
+| `/paper topics remove <关键词>` | 私聊 | 删除一个研究主题 |
+| `/paper topics clear` | 私聊 | 清空全部研究主题 |
+| `/paper deadline` | 私聊 | 查看截稿日期，按日期从早到晚排列 |
+| `/paper deadline add <名称> <YYYY-MM-DD>` | 私聊 | 添加截稿日期，名称可以含空格 |
+| `/paper deadline del <序号>` | 私聊 | 按查看结果的序号删除截稿日期，并撤回账本里还没说出的提醒 |
 | `/paper daily` | 私聊 | 按研究主题推荐当天的新论文，日期使用 Bot 配置的时区 |
 | `/paper me [ORCID\|"姓, 名"\|clear]` | 私聊 | 查看、保存或清除你在 SciX 上的作者身份 |
-| `/paper ref_add <ID>` | 私聊 | 把一篇论文的 BibTeX 加入个人文献库 |
-| `/paper refs` | 私聊 | 查看个人文献库 |
+| `/paper ref_add <ID>` | 私聊 | 把一篇论文的 BibTeX 加入个人文献库，已有同一引用键时不重复添加 |
+| `/paper refs` | 私聊 | 查看个人文献库，每条显示标题（最多 60 字），没有标题时显示条目类型和引用键 |
 | `/paper help` | 群聊、私聊 | 查看插件帮助 |
 
-完整子命令和错误示例可以用 `/help ads_paper` 查看。`/paper abs` 是 `/paper abstract` 的别名。
+完整子命令和错误示例可以用 `/help ads_paper` 查看。`/paper abs` 是 `/paper abstract` 的别名，`/paper 帮助` 等同于 `/paper help`。`note del`、`writing del` 和 `deadline del` 里的 `del` 也可以写 `delete` 或 `删除`。`add` 可以写 `添加`，`topics remove` 可以写 `rm` 或 `删除`，`topics clear` 可以写 `清空`，`/paper me clear` 可以写 `清除`。
 
 笔记按照你输入的论文 ID 保存。以后查看或删除时，要使用同样的写法，不会在 Bibcode、arXiv 编号和 DOI 之间自动转换。
 
@@ -68,7 +75,7 @@
 | DOI | `10.1038/s41550-017-0377-9`、`doi:10.1038/…` |
 | 链接 | `arxiv.org` 的 abs/pdf/html、`doi.org`、SciX 与 ADS 的摘要页 |
 
-插件会通过 SciX 的 `identifier` 字段一次查找所有编号。预印本编号和以前的 bibcode 也会找到正式发表的记录。无法识别的写法不会发送给 SciX，回复会逐个说明“无法识别”或“SciX 未收录”。
+插件会通过 SciX 的 `identifier` 字段一次查找所有编号。预印本编号和曾用的 bibcode 也会找到正式发表的记录。无法识别的写法不会发送给 SciX，回复会逐个说明“无法识别”或“SciX 未收录”。
 
 ### 检索式
 
@@ -137,11 +144,13 @@ SciX 接口不会返回部分出版商的摘要，例如 Springer Nature 各刊�
 
 `/paper cite-network` 显示引用这篇论文的文献总数、参考文献总数，以及两边各自被引次数最多的 5 篇。想看完整列表，请使用 `citations(…)` 或 `references(…)` 检索。
 
-`/paper related` 用 `similar(…)` 比较摘要文字，最多显示 8 篇相近论文。SciX 需要十几秒计算结果。
+`/paper related` 用 `similar(…)` 比较摘要文字，最多显示 8 篇相近论文。SciX 需要十几秒计算结果，这条命令的请求最多等 45 秒，其他请求最多等 30 秒。
 
-使用 `/paper daily` 前，先用 `/paper topics add <关键词>` 添加研究主题。它按 SciX 的 `entdate`（论文进入 SciX 的日期）选出当天的新记录，日期使用 Bot 配置的时区，最多显示 10 篇。结果按 `entdate` 降序、bibcode 升序排列。
+`/paper journal` 最多列出 15 种匹配的期刊，每行是 bibstem 和刊名。
 
-`/paper me` 保存你在 SciX 上的作者身份，用来查找谁引用了你的论文。可以发送 ORCID、`orcid.org` 链接，或作者名。输入里有 ORCID 时优先使用它。作者名写成“姓, 名”通常更准确。重新设置会替换原来的身份，`/paper me clear` 可以清除身份。
+使用 `/paper daily` 前，先用 `/paper topics add <关键词>` 添加研究主题。它按 SciX 的 `entdate`（论文进入 SciX 的日期）选出当天的新记录，日期使用 Bot 配置的时区，最多显示 10 篇，按 bibcode 升序排列。
+
+`/paper me` 保存你在 SciX 上的作者身份，用来查找谁引用了你的论文。可以发送 ORCID、`orcid.org` 链接，或作者名。输入里有 ORCID 时优先使用它。作者名写成“姓, 名”通常更准确。重新设置会覆盖已保存的身份，`/paper me clear` 可以清除身份。
 
 保存后，回复会给出检索式，例如 `orcid:"0000-0002-1825-0097"`。请把它放进 `/paper search`，检查结果是不是你的论文。
 
@@ -155,7 +164,7 @@ SciX 接口不会返回部分出版商的摘要，例如 Springer Nature 各刊�
 
 设置作者身份、研究主题或截稿日期后，小青可以在私聊中提醒你临近的截稿日期，也可以聊起新引用和相关论文。定时任务 `ads_paper_offers` 每天 09:00 执行，时间使用 Bot 配置的时区。它使用 `silent` 模式，只把素材放进账本，不会直接发消息。
 
-素材只会放进你的私聊账本 `u-2-qq-gezdg`，不会放进群账本：
+素材只会放进你私聊范围（形如 `u-2-qq-gezdg`）的账本，不会放进群账本：
 
 | 种类 `kind` | 查找内容 | `dedupe_key` | 重要度 `importance` | 主题标签 `tags` | 时间 |
 |---|---|---|---|---|---|
@@ -168,7 +177,7 @@ SciX 接口不会返回部分出版商的摘要，例如 Springer Nature 各刊�
 1. 先把所有人的截稿日期交给账本。这一步只读取本地资料。
 2. 再逐个查询每个人的论文，查完一个人就把他的论文交给账本。
 
-Core 默认最多等待这次任务 60 秒。超时后，还没查完的论文会留到下次任务，但截稿日期已经先交给账本。
+Core 默认最多等待这次任务 60 秒（`plugin_execution.timeout_seconds`）。超时后，还没查完的论文会留到下次任务，但截稿日期已经先交给账本。
 
 账本限制每个来源在 24 小时内收到的素材数量，设置项是 `max_offers_per_source_per_day`，默认 10 条。截稿日期比论文更重要。即使前一天的论文占满了名额，截稿日期也会替换这个来源中排在最后的论文。
 
@@ -214,7 +223,7 @@ Core 默认最多等待这次任务 60 秒。超时后，还没查完的论文�
 }
 ```
 
-模型服务（Provider）的地址写在项目级 `config.ai.providers`，模型名称和设置（profile）写在 `config.ai.models`，API Key 写在 `secrets.ai.providers`。SciX Token 只用来查论文，`summary` route 只用来生成中文摘要，两者要分别配置。
+`summary` route 的默认参数由插件声明：`temperature` 0.7、最多输出 1200 token、单次请求最长 60 秒、整条模型链最长 90 秒、不重试。需要覆盖时，把 route 写成带 `models` 的对象，字段见[配置文档](../../docs/06-configuration.md#插件-route)。模型服务（Provider）的地址写在项目级 `config.ai.providers`，模型名称和设置（profile）写在 `config.ai.models`，API Key 写在 `secrets.ai.providers`。SciX Token 只用来查论文，`summary` route 只用来生成中文摘要，两者要分别配置。
 
 ---
 
@@ -232,7 +241,9 @@ Core 默认最多等待这次任务 60 秒。超时后，还没查完的论文�
 | `references_<owner_scope>.bib` | 个人 BibTeX 文献库 |
 
 > [!WARNING]
-> 在私聊中使用 `/xc 重置` 时，Core 会通过 `plugin.json` 中的 `forget` 删除你的作者身份和研究主题。笔记、写作灵感、截稿日期和文献库会保留。重置后要继续接收新引用和相关论文，需要重新设置作者身份和研究主题。
+> 在私聊中使用 `/xc reset` 时，Core 会通过 `plugin.json` 中的 `forget` 删除你的作者身份和研究主题。笔记、写作灵感、截稿日期和文献库会保留。重置后要继续接收新引用和相关论文，需要重新设置作者身份和研究主题。
+
+用 `/link` 把副账号绑定到主账号时，副账号已有的资料算作已有数据，用 `--merge` 确认后，Core 通过 `owner_data` 声明的 `migrate_owner` 搬迁：笔记、写作灵感、研究主题和截稿日期改归主账号，作者身份也移到主账号，两边都有时保留主账号的。文献库合并成主账号的那一份，引用键相同的条目只留一份。
 
 JSON 文件使用原子写入：先完整写好临时文件，再一次替换原文件，避免留下只写了一半的内容。
 
