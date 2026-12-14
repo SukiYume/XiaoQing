@@ -131,7 +131,7 @@ def _normalize_selection(selection: ExportSelection) -> list[str]:
 
 
 def _export_record_warning(record: JsonObject) -> str | None:
-    """提示导入时会被拒绝的记录，例如聊天里把结束时间改到开始之前；导出仍保留原内容。"""
+    """提示导入时会被拒绝的记录，例如结束早于开始的日程；导出仍保留原内容。"""
 
     item_type = record["_type"]
     try:

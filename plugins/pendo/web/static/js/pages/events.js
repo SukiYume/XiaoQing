@@ -663,7 +663,7 @@ function collectEditorPayload(content, userTimeZone) {
     const form           = content.querySelector('#events-editor-form');
     const mode           = form.dataset.mode;
     const title          = form.querySelector('[name="title"]').value.trim();
-    const category       = form.querySelector('[name="category"]').value.trim() || '未分类';
+    const category       = form.querySelector('[name="category"]').value.trim();
     const location       = form.querySelector('[name="location"]').value.trim();
     const notes          = form.querySelector('[name="notes"]').value.trim();
     const reminderInputs = [...form.querySelectorAll('.events-editor-reminder-input')]
@@ -863,7 +863,7 @@ function openCollectionEditor(collection) {
         const payload = {
             version: collection.version,
             title: editorForm.querySelector('[name="title"]').value.trim(),
-            category: editorForm.querySelector('[name="category"]').value.trim() || '未分类',
+            category: editorForm.querySelector('[name="category"]').value.trim(),
             location: editorForm.querySelector('[name="location"]').value.trim(),
             notes: editorForm.querySelector('[name="notes"]').value.trim(),
         };

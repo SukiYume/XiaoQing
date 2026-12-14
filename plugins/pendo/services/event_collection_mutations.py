@@ -55,16 +55,15 @@ def update_collection(
     child_updates: dict[str, tuple[list[str], list[dict[str, int]]]] | None = None,
     expected_version: int | None                                            = None,
     expected_child_versions: dict[str, int] | None                          = None,
-    operation_log: dict[str, Any] | None                                    = None,
     new_nodes: Sequence[EventItem]                                          = (),
-) -> int:
+) -> None:
     """在持有写锁时校验整个集合，并原子提交元信息和叶子更新。"""
     clean = {
         key: value for key, value in updates.items() if key in db._EVENT_COLLECTION_UPDATE_FIELDS
     }
     pending_children = child_updates or {}
     if not clean and not pending_children and not new_nodes:
-        return 0
+        return
     changed_children: dict[str, dict[str, Any]] = {}
     user_timezone                               = TimezoneHelper.get_user_timezone(owner_id, db)
     now                                         = utc_now_iso()
@@ -178,20 +177,21 @@ def update_collection(
         data = db._prepare_event_collection_data({**clean, "updated_at": now})
         _update_row_bumping_version(db, cursor, "event_collections", data, collection_id, owner_id)
         after_version = _collection_version(cursor, collection_id)
-        log = dict(operation_log or {"user_id": owner_id, "action": "edit_event_collection"})
-        log["details"] = {
-            **(log.get("details") or {}),
-            "target_kind"   : "event_collection",
-            "updates"       : clean,
-            "old_values"    : {key: current.get(key) for key in clean},
-            "before_version": before_version,
-            "after_version" : after_version,
-            "children"      : changed_children,
-        }
-        db._log_operation_from_spec(
-            cursor, log, default_item_id=collection_id, default_item_type="event"
+        db._log_operation_with_cursor(
+            cursor,
+            user_id   = owner_id,
+            action    = "edit_event_collection",
+            item_type = "event",
+            item_id   = collection_id,
+            details   = {
+                "target_kind"   : "event_collection",
+                "updates"       : clean,
+                "old_values"    : {key: current.get(key) for key in clean},
+                "before_version": before_version,
+                "after_version" : after_version,
+                "children"      : changed_children,
+            },
         )
-    return len(pending_children)
 
 
 def restore_collection_edit(
@@ -248,8 +248,7 @@ def restore_collection_edit(
         # 连续撤销沿已验证的前驱版本衔接；独立写入形成版本断点。
         previous = cursor.execute(
             "SELECT id, details FROM operation_logs WHERE user_id = ? AND item_id = ? "
-            "AND id < ? AND undone_at IS NULL AND (action LIKE 'edit_%' OR action = 'update_event_collection') "
-            "ORDER BY id DESC LIMIT 1",
+            "AND id < ? AND undone_at IS NULL AND action LIKE 'edit_%' ORDER BY id DESC LIMIT 1",
             (owner_id, collection_id, log_id),
         ).fetchone()
         if previous:

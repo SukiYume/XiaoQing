@@ -10,9 +10,6 @@ from datetime import date
 
 import pytest
 
-from plugins.pendo.handlers.event import EventHandler
-from plugins.pendo.services.ai_parser import AIParser
-from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.web.api import transfer as transfer_api
 from plugins.pendo.web.api.transfer import ExportSelection, _build_bundle_bytes
 from plugins.pendo.web.services import transfer_bundle as transfer_bundle_module
@@ -365,20 +362,17 @@ def test_export_download_includes_event_collections_for_event_graph(client, db, 
     assert collection["_type"] == "event_collection" and collection["title"] == "FRB2026会议"
 
 
-async def test_record_that_cannot_be_imported_is_exported_with_a_warning(client, db, auth_headers):
-    """聊天里可以把开始时间改到结束时间之后；这条日程照样导出，预览提前给出提示。"""
+def test_record_that_cannot_be_imported_is_exported_with_a_warning(client, db, auth_headers):
+    """库里结束早于开始的日程照样导出，预览提前给出提示。"""
 
-    event_id = insert_item(
+    insert_item(
         db,
         OWNER_ID,
         "event",
         "改期的会",
-        start_time = "2030-01-01T10:00:00",
+        start_time = "2030-01-01T15:00:00",
         end_time   = "2030-01-01T11:00:00",
     )
-    handler = EventHandler(db, AIParser(db=db), ReminderService(db))
-    edited = await handler.edit_event(OWNER_ID, f"{event_id} 时间改到 2030-01-01 15:00")
-    assert edited["status"] == "success"
     request = {"selection": {"types": ["event"], "preset": "all"}}
     preview = client.post("/api/transfer/export/preview", json=request, headers=auth_headers)
     assert preview.json()["data"]["counts"]["event"] == 1

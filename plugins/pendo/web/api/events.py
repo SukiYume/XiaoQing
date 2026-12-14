@@ -1,32 +1,24 @@
 """提供日程概览、集合图增删改查和单个日程详情端点。"""
 
-from typing import Any, cast
-from zoneinfo import ZoneInfo
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ...core.exceptions import ItemNotFoundException, ItemVersionConflictException
+from ...services import item_operations
 from ...services.db import Database
-from ...utils.identifiers import new_internal_id, public_id
-from ...utils.time_utils import TimezoneHelper, now_in_timezone
-from ...utils.validators import (
-    MAX_LONG_TEXT_CHARS,
-    build_remind_times_from_rules,
-    normalize_event_fields,
-    normalize_reminder_rules,
-    sanitize_text,
-    validate_title,
-)
+from ...utils.identifiers import public_id
 from ..analytics.events_overview import (
     build_event_collection_detail,
     build_event_detail,
     build_events_overview,
 )
 from ..deps import get_current_user, get_db
-from ..utils import category_or_default, timezone_name_of
 
 router = APIRouter()
+
+_COLLECTION_CHANGED = "日程集合已有更新，请保留草稿并重新加载"
 
 
 # 当前 Pydantic 运行依赖没有向 Mypy 暴露基类类型，请求字段仍由 FastAPI 校验。
@@ -104,40 +96,13 @@ def get_events_overview(
     return {"ok": True, "data": overview, "message": ""}
 
 
-def _normalize_collection_updates(
-    body: EventCollectionUpdate,
-    db: Database,
-    owner_id: str,
-    *,
-    anchor_start_time: object,
-    default_timezone: str,
-) -> dict[str, Any]:
-    """复用日程规范化器清洗集合字段，不重复维护另一套校验规则。"""
-
-    updates = cast(dict[str, Any], body.model_dump(exclude_unset=True))
-    updates.pop("version", None)
-    if not updates:
-        raise ValueError("No collection fields to update")
-
-    if "category" in updates:
-        updates["category"] = category_or_default(db, owner_id, updates["category"])
-    if "timezone" in updates and not str(updates["timezone"] or "").strip():
-        updates["timezone"] = default_timezone
-
-    # 集合更新不修改起始时间，但共享规范化器需要时间锚点来校验提醒规则。
-    normalized = normalize_event_fields(
-        {"start_time": str(anchor_start_time or "2000-01-01T00:00:00"), **updates}, partial=True
-    )
-    return {field: normalized[field] for field in updates}
-
-
 @router.post("/events/collections", status_code=201)
 def create_event_collection(
     body: EventCollectionCreate,
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),
 ) -> dict[str, object]:
-    """校验并原子创建集合头、全部叶子日程和创建审计记录。"""
+    """新建多节点日程。"""
 
     if body.kind != "multi_node":
         raise HTTPException(
@@ -147,83 +112,15 @@ def create_event_collection(
         raise HTTPException(
             status_code=422, detail="Multi-node collections require at least 2 children"
         )
-
-    category = category_or_default(db, owner_id, body.category)
+    fields = body.model_dump(exclude={"kind", "children"}, exclude_none=True)
+    nodes = [
+        {**child.model_dump(), "notes": child.notes or "", "event_node_key": f"m{index:02d}"}
+        for index, child in enumerate(body.children, 1)
+    ]
     try:
-        rules = normalize_reminder_rules(
-            body.reminder_rules if body.reminder_rules is not None else [{"offset_seconds": 0}]
+        collection_id, children = item_operations.create_collection(
+            db, owner_id, body.kind, fields, nodes
         )
-        collection_id    = new_internal_id()
-        local_now        = now_in_timezone(owner_id, db)
-        default_timezone = timezone_name_of(local_now)
-        timezone_name    = str(body.timezone or "").strip() or default_timezone
-        now = local_now.replace(tzinfo=None).isoformat()
-        collection_title = validate_title(body.title)
-        collection_notes = sanitize_text(str(body.notes or ""), MAX_LONG_TEXT_CHARS)
-
-        child_rows: list[tuple[str, dict[str, Any]]] = []
-        for index, child in enumerate(body.children, 1):
-            node_key   = f"m{index:02d}"
-            normalized = normalize_event_fields(
-                {
-                    "owner_id"             : owner_id,
-                    "type"                 : "event",
-                    "title"                : child.title,
-                    "content"              : body.content or "",
-                    "category"             : category,
-                    "start_time"           : child.start_time,
-                    "end_time"             : child.end_time,
-                    "location"             : body.location or "",
-                    "tags"                 : body.tags,
-                    "notes"                : child.notes or "",
-                    "timezone"             : timezone_name,
-                    "reminder_rules"       : rules,
-                    "event_role"           : "multi_node_child",
-                    "event_collection_id"  : collection_id,
-                    "event_collection_kind": "multi_node",
-                    "event_index"          : index,
-                    "event_node_key"       : node_key,
-                    "created_at"           : now,
-                    "updated_at"           : now,
-                },
-                partial=False,
-            )
-            child_rows.append((new_internal_id(), normalized))
-
-        # 有偏移和无偏移时间统一映射到集合时区后比较，避免 ISO 字符串字典序误判。
-        shared_fields  = child_rows[0][1]
-        event_timezone = ZoneInfo(str(shared_fields["timezone"]))
-        start_time     = min(
-            (str(row["start_time"]) for _, row in child_rows),
-            key=lambda value: TimezoneHelper.parse(value, event_timezone),
-        )
-        end_time = max(
-            (str(row.get("end_time") or row["start_time"]) for _, row in child_rows),
-            key=lambda value: TimezoneHelper.parse(value, event_timezone),
-        )
-
-        db.create_event_collection(
-            {
-                "id"            : collection_id,
-                "owner_id"      : owner_id,
-                "kind"          : "multi_node",
-                "title"         : collection_title,
-                "content"       : shared_fields["content"],
-                "category"      : shared_fields["category"],
-                "location"      : shared_fields["location"],
-                "tags"          : list(shared_fields["tags"]),
-                "notes"         : collection_notes,
-                "timezone"      : shared_fields["timezone"],
-                "reminder_rules": list(shared_fields["reminder_rules"]),
-                "start_time"    : start_time,
-                "end_time"      : end_time,
-                "created_at"    : now,
-                "updated_at"    : now,
-            },
-            child_rows,
-            operation_action="create_event_collection",
-        )
-        child_ids = [node_id for node_id, _ in child_rows]
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -232,8 +129,8 @@ def create_event_collection(
         "data": {
             "id"               : collection_id,
             "display_id"       : public_id(collection_id),
-            "child_ids"        : child_ids,
-            "child_display_ids": [public_id(child_id) for child_id in child_ids],
+            "child_ids"        : [child.id for child in children],
+            "child_display_ids": [child.display_id for child in children],
         },
         "message": "创建成功",
     }
@@ -258,74 +155,25 @@ def update_collection(
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),
 ) -> dict[str, object]:
-    """原子更新集合字段、全部叶子提醒和对应审计记录。"""
+    """修改集合共用的字段；改了提醒规则时全部节点重新排提醒。"""
 
     collection = db.get_event_collection(collection_id, owner_id)
     if collection is None:
         raise HTTPException(status_code=404, detail="Event collection not found")
-
-    current_version = int(collection["version"])
-    if body.version is not None and body.version != current_version:
-        raise HTTPException(status_code=409, detail="日程集合已有更新，请保留草稿并重新加载")
-    requested_fields = set(body.model_dump(exclude_unset=True)) - {"version"}
-    if len(requested_fields) >= 3 and body.version is None:
+    changes = body.model_dump(exclude_unset=True)
+    changes.pop("version", None)
+    if not changes:
+        raise HTTPException(status_code=422, detail="No collection fields to update")
+    if len(changes) >= 3 and body.version is None:
         raise HTTPException(status_code=422, detail="完整集合编辑需要版本号")
-    local_now        = now_in_timezone(owner_id, db)
-    default_timezone = timezone_name_of(local_now)
+    if body.version not in (None, collection["version"]):
+        raise HTTPException(status_code=409, detail=_COLLECTION_CHANGED)
     try:
-        updates = _normalize_collection_updates(
-            body,
-            db,
-            owner_id,
-            anchor_start_time = collection.get("start_time"),
-            default_timezone  = default_timezone,
-        )
-        audit_updates = dict(updates)
-        operation_log = {
-            "user_id"  : owner_id,
-            "action"   : "update_event_collection",
-            "item_type": "event",
-            "item_id"  : str(collection["id"]),
-            "details"  : {"updates": audit_updates},
-        }
-
-        if "reminder_rules" in updates:
-            rules         = cast(list[dict[str, int]], updates.pop("reminder_rules"))
-            child_updates = {
-                child.id: (build_remind_times_from_rules(child.start_time, rules), rules)
-                for child in db.get_collection_events(collection_id, owner_id)
-            }
-            db.update_event_collection_reminders(
-                collection_id,
-                owner_id,
-                child_updates,
-                rules,
-                collection_updates = updates,
-                expected_version   = current_version,
-                operation_log      = operation_log,
-            )
-        elif not db.update_event_collection(
-            collection_id,
-            updates,
-            owner_id,
-            expected_version = current_version,
-            operation_log    = operation_log,
-        ):
-            raise HTTPException(status_code=404, detail="Event collection not found")
-    except ItemVersionConflictException as exc:
-        raise HTTPException(
-            status_code=409, detail="日程集合已有更新，请保留草稿并重新加载"
-        ) from exc
+        item_operations.update_collection(db, collection, changes)
+    except (ItemVersionConflictException, ItemNotFoundException) as exc:
+        raise HTTPException(status_code=409, detail=_COLLECTION_CHANGED) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except ItemNotFoundException as exc:
-        status_code = 404 if exc.item_id == collection_id else 409
-        detail      = (
-            "Event collection not found"
-            if status_code == 404
-            else "Event collection changed; reload and retry"
-        )
-        raise HTTPException(status_code=status_code, detail=detail) from exc
     return {
         "ok"  : True,
         "data": {

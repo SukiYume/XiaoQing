@@ -151,8 +151,12 @@ def test_bulk_reminder_edit_checks_the_complete_child_snapshot(db, change):
             event_collection_kind = "multi_node",
         )
     with pytest.raises(ItemVersionConflictException):
-        db.update_event_collection_reminders(
-            collection_id, owner, {children[0]: ([], [])}, [], expected_child_versions=versions
+        db.update_event_collection(
+            collection_id,
+            {"reminder_rules": []},
+            owner,
+            child_updates           = {children[0]: ([], [])},
+            expected_child_versions = versions,
         )
     assert db.get_item(children[0], owner).remind_times == before
 
@@ -320,7 +324,7 @@ def test_create_collection_normalizes_shared_fields_and_orders_offset_times(db):
         body=events_api.EventCollectionCreate(
             title    = "\x00  跨区发布  ",
             content  = "\x01  正文  ",
-            category = "未分类",
+            category = "",
             location = " 线上 ",
             tags     = ["Alpha", "alpha", "二期"],
             notes    = "\x02  集合备注  ",
@@ -370,7 +374,7 @@ def test_update_collection_normalizes_metadata_and_all_child_reminders(db):
         body=events_api.EventCollectionUpdate(
             title          = "\x00  发布项目 v2  ",
             version        = db.get_event_collection(collection_id, owner_id)["version"],
-            category       = "未分类",
+            category       = "",
             location       = None,
             tags           = ["Release", "release", "二期"],
             notes          = "\x01  新备注  ",
@@ -409,7 +413,7 @@ def test_update_collection_normalizes_metadata_and_all_child_reminders(db):
         assert child.reminder_rules == collection["reminder_rules"]
         assert child.remind_times == expected_times
 
-    update_rows = _operation_rows(db, owner_id, "update_event_collection")
+    update_rows = _operation_rows(db, owner_id, "edit_event_collection")
     assert len(update_rows) == 1
     assert update_rows[0]["item_id"] == collection_id
     logged_updates = json.loads(str(update_rows[0]["details"]))["updates"]
@@ -447,7 +451,7 @@ def test_mixed_update_rolls_back_metadata_and_reminders_when_audit_fails(db):
 
     owner_id = "owner-update-rollback"
     collection_id, child_ids = _create_collection(db, owner_id, title="旧标题")
-    reject_inserts(db, "operation_logs", "注入更新审计失败", action="update_event_collection")
+    reject_inserts(db, "operation_logs", "注入更新审计失败", action="edit_event_collection")
 
     with pytest.raises(sqlite3.IntegrityError, match="注入更新审计失败"):
         events_api.update_collection(
@@ -479,7 +483,7 @@ def test_mixed_update_rolls_back_metadata_and_reminders_when_audit_fails(db):
         assert child_row is not None
         assert json.loads(child_row["reminder_rules"]) == [{"offset_seconds": 0}]
         assert len(json.loads(child_row["remind_times"])) == 1
-    assert _operation_rows(db, owner_id, "update_event_collection") == []
+    assert _operation_rows(db, owner_id, "edit_event_collection") == []
 
 
 def test_delete_collection_writes_one_atomic_audit_with_child_ids(db):
@@ -527,52 +531,24 @@ def test_delete_collection_rolls_back_data_when_audit_fails(db):
     assert _operation_rows(db, owner_id, "delete_event_collection") == []
 
 
-def test_update_collection_translates_repository_races(monkeypatch, db):
-    """并发删除集合或叶子时应分别返回 404 与可重试的 409。"""
+def test_update_collection_reports_a_concurrent_deletion(monkeypatch, db):
+    """读到集合之后它或某个节点被删掉时，网页提示重新加载。"""
 
     owner_id = "owner-update-races"
     collection_id, _child_ids = _create_collection(db, owner_id)
-    monkeypatch.setattr(db, "update_event_collection", lambda *_args, **_kwargs: False)
 
-    with pytest.raises(HTTPException) as lost_header:
-        events_api.update_collection(
-            collection_id,
-            body=events_api.EventCollectionUpdate(category="项目"),
-            owner_id = owner_id,
-            db       = db,
-        )
-    assert lost_header.value.status_code == 404
-
-    def lose_collection(*_args: object, **_kwargs: object) -> int:
-        """模拟读取后集合被另一请求删除。"""
-
-        raise ItemNotFoundException(collection_id)
-
-    monkeypatch.setattr(db, "update_event_collection_reminders", lose_collection)
-    with pytest.raises(HTTPException) as missing_collection:
-        events_api.update_collection(
-            collection_id,
-            body=events_api.EventCollectionUpdate(reminder_rules=[]),
-            owner_id = owner_id,
-            db       = db,
-        )
-    assert missing_collection.value.status_code == 404
-
-    def lose_child(*_args: object, **_kwargs: object) -> int:
-        """模拟集合图读取后其中一个叶子被并发删除。"""
-
+    def lose(*_args: object, **_kwargs: object) -> None:
         raise ItemNotFoundException("missing-child")
 
-    monkeypatch.setattr(db, "update_event_collection_reminders", lose_child)
-    with pytest.raises(HTTPException) as changed_collection:
+    monkeypatch.setattr(db, "update_event_collection", lose)
+    with pytest.raises(HTTPException) as changed:
         events_api.update_collection(
             collection_id,
             body=events_api.EventCollectionUpdate(reminder_rules=[]),
             owner_id = owner_id,
             db       = db,
         )
-    assert changed_collection.value.status_code == 409
-    assert changed_collection.value.detail == "Event collection changed; reload and retry"
+    assert changed.value.status_code == 409
 
 
 def test_browser_follows_a_calendar_occurrence_to_its_series(client, db):

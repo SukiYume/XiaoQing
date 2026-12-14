@@ -135,14 +135,6 @@ function formatShortDate(value) {
     return `${parts.month}/${parts.day} ${pad2(parts.hour)}:${pad2(parts.minute)}`;
 }
 
-// 晚上 8 点以后新建的任务默认排到明天。
-function defaultTaskPlanDateValue() {
-    const now    = new Date();
-    const target = parseDate(zonedDateKey(now));
-    if (zonedDateParts(now).hour >= 20) target.setDate(target.getDate() + 1);
-    return isoDate(target);
-}
-
 function buildTaskPayload(formData, userTimeZone, instants) {
     const planDate = textValue(formData.plan_date);
     if (planDate && !isValidDateInput(planDate)) throw new RangeError('请输入有效的计划日期，格式为 YYYY-MM-DD');
@@ -153,7 +145,7 @@ function buildTaskPayload(formData, userTimeZone, instants) {
     return {
         title: textValue(formData.title),
         content: textValue(formData.content),
-        category: textValue(formData.category) || '未分类',
+        category: textValue(formData.category),
         status: formData.status,
         priority: formData.priority,
         plan_date: planDate || null,
@@ -621,10 +613,12 @@ async function updateTaskStatus(taskId, status) {
 // 新建与编辑共用字段定义，但保存和删除各自锁定，防止双击产生重复写入。
 export async function openTaskModal(task = null) {
     let userTimeZone;
+    let defaults = {};
     try {
         userTimeZone = await fetchUserTimeZone();
+        if (!task) defaults = (await api.get('/items/defaults')).data;
     } catch (error) {
-        showToast(`无法读取用户时区：${errorMessage(error)}`, 'error');
+        showToast(`无法读取用户设置：${errorMessage(error)}`, 'error');
         return;
     }
     const instants      = createInstantMemory();
@@ -640,7 +634,7 @@ export async function openTaskModal(task = null) {
             else if (field.name === 'category') value = taskTextCategory(task);
             else value = task[field.name] ?? field.value ?? '';
         } else if (field.name === 'plan_date') {
-            value = defaultTaskPlanDateValue();
+            value = defaults.plan_date;
         }
         return { ...field, value };
     });

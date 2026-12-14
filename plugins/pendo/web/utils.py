@@ -9,10 +9,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from fastapi import HTTPException
 
-from ..config import PendoConfig
 from ..models.item import Item, ItemType
 from ..utils.identifiers import public_id
-from ..utils.settings_utils import resolve_default_category
 from ..utils.time_utils import now_in_timezone, parse_strict_day
 from ..utils.validators import LEDGER_TRANSACTION_TYPES, ledger_amount_filter_to_cents
 
@@ -65,21 +63,6 @@ def normalize_currency_query(value: str | None) -> str | None:
     if len(code) != 3 or not code.isascii() or not code.isalpha():
         raise HTTPException(status_code=422, detail="currency 必须为三个字母的币种代码")
     return code
-
-
-def category_or_default(db: Database, owner_id: str, value: object) -> str:
-    """空白或占位的“未分类”换成用户设置的默认分类；其他值只去首尾空白。"""
-
-    category = str(value or "").strip()
-    if not category or category == PendoConfig.DEFAULT_CATEGORY:
-        return resolve_default_category(db, owner_id)
-    return category
-
-
-def timezone_name_of(local_now: datetime) -> str:
-    """用户本地时间所在的 IANA 时区名；时间不带命名时区时用 Pendo 默认时区。"""
-
-    return str(getattr(local_now.tzinfo, "key", None) or PendoConfig.DEFAULT_TIMEZONE)
 
 
 def normalize_item_type_query(value: str | None) -> str | None:

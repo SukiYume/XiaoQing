@@ -12,17 +12,16 @@ from core.sdk.session import Session
 from ..config import DIARY_TEMPLATES, MOOD_EMOJIS, PendoConfig
 from ..core.types import CommandMessage
 from ..models.item import DiaryItem, ItemType
-from ..services.ai_parser import AIParser, analyze_diary_mood_rule
+from ..services.ai_parser import AIParser
 from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import TAG_TOKEN_RE, ItemFormatter
-from ..utils.identifiers import public_id
 from ..utils.time_utils import (
     TimezoneHelper,
     get_user_local_wall_time,
     parse_date_optional,
     parse_diary_range,
 )
-from ..utils.validators import normalize_diary_fields, normalize_diary_mood
+from ..utils.validators import normalize_diary_mood
 
 if TYPE_CHECKING:
     from ..services.db import Database
@@ -107,10 +106,6 @@ class DiaryHandler(DbOpsMixin):
             ),
             reverse=True,
         )
-
-    @staticmethod
-    def _entry_time_for_diary_date(user_now: datetime, diary_date: str) -> str:
-        return f"{diary_date}T{user_now.strftime('%H:%M:%S')}"
 
     async def _resolve_diary_id(self, user_id: str, query: str) -> DiaryItem | CommandMessage:
         """按 ID 读取日记；找不到或属于其他类型时返回对应的提示消息。"""
@@ -212,7 +207,6 @@ class DiaryHandler(DbOpsMixin):
         if not parsed["content"]:
             return {"status": "error", "message": _DIARY_USAGE_MESSAGE}
 
-        parsed["entry_time"] = self._entry_time_for_diary_date(user_now, diary_date)
         return await self.create_diary(user_id, diary_date, parsed, group_id=group_id)
 
     async def create_diary(
@@ -224,51 +218,29 @@ class DiaryHandler(DbOpsMixin):
         group_id: int | str | None = None,
     ) -> CommandMessage:
         """创建日记"""
-        user_now = await get_user_local_wall_time(user_id, self.db)
-        content  = parsed["content"]
-
         mood, mood_score = parsed.get("mood"), parsed.get("mood_score")
-        if not mood and not mood_score:
-            # 有 AI 解析器时由它判别情绪（失败时它自己降级），没有时用规则分析。
-            if self.ai_parser is not None:
-                mood, mood_score = await self.ai_parser.analyze_diary_mood(content, user_id)
-            else:
-                mood, mood_score = analyze_diary_mood_rule(content)
-
-        entry_time = parsed.get("entry_time") or self._entry_time_for_diary_date(
-            user_now, diary_date
-        )
-        item_data = {
-            "owner_id"        : user_id,
-            "content"         : content,
-            "diary_date"      : diary_date,
-            "entry_time"      : entry_time,
-            "mood"            : mood,
-            "mood_score"      : mood_score,
-            "weather"         : parsed.get("weather") or "",
-            "location"        : parsed.get("location") or "",
-            "template_id"     : template_id,
-            "template_answers": parsed.get("template_answers") or [],
-            "is_favorite"     : parsed.get("is_favorite", False),
-            "tags"            : parsed.get("tags") or [],
-            "category"        : "日记",
-            "context"         : {"group_id": group_id} if group_id else {},
-            "created_at"      : user_now.isoformat(timespec="seconds"),
-            "updated_at"      : user_now.isoformat(timespec="seconds"),
-        }
+        if not mood and not mood_score and self.ai_parser is not None:
+            # 用户允许时由模型判断情绪，否则和网页一样按规则判断
+            mood, mood_score = await self.ai_parser.analyze_diary_mood(parsed["content"], user_id)
         try:
-            item_data = normalize_diary_fields(item_data, partial=False)
+            diary_item = cast(
+                DiaryItem,
+                await self._create_item(
+                    user_id,
+                    ItemType.DIARY,
+                    {
+                        **parsed,
+                        "diary_date" : diary_date,
+                        "mood"       : mood,
+                        "mood_score" : mood_score,
+                        "template_id": template_id,
+                    },
+                    group_id,
+                ),
+            )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
-
-        entry_label        = datetime.fromisoformat(item_data["entry_time"]).strftime("%H:%M")
-        item_data["title"] = f"{diary_date} {entry_label} 日记"
-        diary_item         = DiaryItem(**item_data)
-
-        # 保存到数据库
-        item_id = await self._db_create_with_log(
-            diary_item, owner_id=user_id, action="create_diary"
-        )
+        entry_label = datetime.fromisoformat(diary_item.entry_time or "").strftime("%H:%M")
 
         # 格式化返回消息
         message = f"✅ 已记录 {diary_date} {entry_label} 的日记\n\n"
@@ -278,10 +250,10 @@ class DiaryHandler(DbOpsMixin):
             message += f"🌤️ 天气: {diary_item.weather}\n"
         if diary_item.location:
             message += f"📍 地点: {diary_item.location}\n"
-        message += f"{public_id(item_id)}\n\n"
+        message += f"{diary_item.display_id}\n\n"
         message += f"💡 用 /pendo diary view {diary_date} 查看当天所有记录"
 
-        return {"status": "success", "message": message, "item_id": item_id}
+        return {"status": "success", "message": message, "item_id": diary_item.id}
 
     async def view_diary(self, user_id: str, date_str: str) -> CommandMessage:
         """查看日记"""
@@ -444,7 +416,7 @@ class DiaryHandler(DbOpsMixin):
             diary = resolved
 
         # 软删除
-        await self._db_soft_delete_with_log(diary.id, user_id, item_type=ItemType.DIARY.value)
+        await self._delete_item(diary)
 
         diary_date = diary.diary_date or query
         return {

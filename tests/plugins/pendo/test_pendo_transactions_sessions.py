@@ -65,13 +65,7 @@ async def test_chat_update_rejects_a_stale_item_version(tmp_path):
     )
 
     with pytest.raises(ItemVersionConflictException):
-        await ops._db_update_with_log(
-            item_id,
-            {"title": "stale", "type": "note"},
-            owner_id,
-            action           = "edit_note",
-            expected_version = stale.version,
-        )
+        await ops._update_item(stale, {"title": "stale"})
 
     current = db.get_item(item_id, owner_id)
     assert current is not None
@@ -96,12 +90,9 @@ def test_event_collection_change_and_operation_log_share_one_transaction(tmp_pat
     )
 
     reject_inserts(db, "operation_logs", "注入集合审计失败")
-    operation_log = {"user_id": owner_id, "action": f"{operation}_event_collection"}
     with pytest.raises(sqlite3.Error, match="注入集合审计失败"):
         if operation == "update":
-            db.update_event_collection(
-                collection_id, {"title": "修改后"}, owner_id, operation_log=operation_log
-            )
+            db.update_event_collection(collection_id, {"title": "修改后"}, owner_id)
         else:
             db.delete_event_collection(collection_id, owner_id)
 

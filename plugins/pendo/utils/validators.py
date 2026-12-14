@@ -16,7 +16,7 @@ from typing import Any, Final
 from zoneinfo import ZoneInfo
 
 from ..config import PendoConfig
-from .time_utils import is_valid_timezone
+from .time_utils import is_valid_timezone, next_day_midnight
 
 DEFAULT_EVENT_REMINDER_RULES: Final[tuple[dict[str, int], ...]] = ({"offset_seconds": 0},)
 DEFAULT_EVENT_TIMEZONE: Final = ZoneInfo(PendoConfig.DEFAULT_TIMEZONE)
@@ -550,27 +550,13 @@ def normalize_ledger_fields(data: dict[str, Any], partial: bool = False) -> dict
     return normalized
 
 
-def _coerce_24_hour_iso_datetime(text: str) -> str:
-    match = re.fullmatch(
-        r"(\d{4}-\d{2}-\d{2})([T\s])24:00(?::00(?:\.0{1,6})?)?(Z|[+-]\d{2}:\d{2})?", text
-    )
-    if not match:
-        return text
-    day = datetime.strptime(match.group(1), "%Y-%m-%d") + timedelta(days=1)
-    tz_suffix = match.group(3) or ""
-    if tz_suffix == "Z":
-        tz_suffix = "+00:00"
-    return f"{day.strftime('%Y-%m-%d')}T00:00:00{tz_suffix}"
-
-
 def _normalize_iso_datetime(value: Any, field_name: str) -> str:
     """将输入规范化为秒级 ISO datetime。"""
     text = sanitize_text(str(value), 40)
     if not text:
         raise ValueError(f"{field_name} is required")
-    text = _coerce_24_hour_iso_datetime(text)
     try:
-        parsed = datetime.fromisoformat(text)
+        parsed = datetime.fromisoformat(next_day_midnight(text))
     except ValueError as exc:
         raise ValueError(f"Invalid {field_name}, expected ISO datetime") from exc
     return parsed.isoformat(timespec="seconds")
@@ -794,7 +780,7 @@ def _normalize_event_time_fields(normalized: dict[str, Any]) -> None:
         if (start_dt.tzinfo is None) != (end_dt.tzinfo is None):
             raise ValueError("Event start_time and end_time must use matching timezone forms")
         if end_dt <= start_dt:
-            raise ValueError("Event end_time must be after start_time")
+            raise ValueError("结束时间要晚于开始时间")
 
 
 def normalize_event_fields(data: dict[str, Any], partial: bool = False) -> dict[str, Any]:

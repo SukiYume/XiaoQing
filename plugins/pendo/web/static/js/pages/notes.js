@@ -42,8 +42,8 @@ const REFERENCE_LABELS = Object.freeze({
 });
 
 const NOTE_FIELDS = [
-    { name: 'title', label: '标题', type: 'text', required: true },
-    { name: 'category', label: '分类', type: 'text', placeholder: '未分类' },
+    { name: 'title', label: '标题', type: 'text', placeholder: '留空时取正文开头' },
+    { name: 'category', label: '分类', type: 'text', placeholder: '留空时用默认分类' },
     { name: 'tags', label: '标签', type: 'text', placeholder: '逗号分隔，如：工作,阅读' },
     { name: 'related_items', label: '关联条目 ID', type: 'text', placeholder: '逗号分隔，可填日程/待办/笔记 ID' },
     { name: 'content', label: '内容', type: 'textarea', rows: 10 },
@@ -830,8 +830,8 @@ function openNoteFormModal(note = null) {
         if (saving) return;
         const data  = getFormData(form);
         const title = textValue(data.title).trim();
-        if (!title) {
-            showToast('请填写标题', 'warning');
+        if (!title && !textValue(data.content).trim()) {
+            showToast('请填写标题或内容', 'warning');
             return;
         }
         const relatedItems = idListFromInput(data.related_items);

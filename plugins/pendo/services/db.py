@@ -714,8 +714,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self,
         payload: dict[str, Any],
         children: Sequence[tuple[str, dict[str, Any] | EventItem]] = (),
-        *,
-        operation_action: str = "create_event_collection",
     ) -> str:
         """原子创建集合、可选的全部 leaf 条目及对应审计记录。"""
         now                = utc_now_iso()
@@ -756,7 +754,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             self._log_operation_with_cursor(
                 cursor,
                 user_id    = str(collection["owner_id"]),
-                action     = operation_action,
+                action     = "create_event_collection",
                 item_type  = ItemType.EVENT.value,
                 item_id    = str(collection["id"]),
                 details    = {"child_ids": child_ids},
@@ -803,54 +801,24 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         updates: dict[str, Any],
         owner_id: str,
         *,
-        expected_version: int | None         = None,
-        operation_log: dict[str, Any] | None = None,
-        new_nodes: Sequence[EventItem]       = (),
-    ) -> bool:
-        resolved_id = self.resolve_event_collection_id(owner_id, collection_id)
-        if resolved_id is None:
-            return False
-        if not self._EVENT_COLLECTION_UPDATE_FIELDS.intersection(updates) and not new_nodes:
-            return False
-        update_collection(
-            self,
-            resolved_id,
-            owner_id,
-            updates,
-            expected_version = expected_version,
-            operation_log    = operation_log,
-            new_nodes        = new_nodes,
-        )
-        return True
-
-    def update_event_collection_reminders(
-        self,
-        collection_id: str,
-        owner_id: str,
-        child_updates: dict[str, tuple[list[str], list[dict[str, int]]]],
-        collection_rules: list[dict[str, int]] | None,
-        *,
-        collection_updates: dict[str, Any] | None      = None,
-        expected_version: int | None                   = None,
-        expected_child_versions: dict[str, int] | None = None,
-        operation_log: dict[str, Any] | None           = None,
-    ) -> int:
-        """按集合版本原子更新共享字段及指定叶子的提醒。"""
+        child_updates: dict[str, tuple[list[str], list[dict[str, int]]]] | None = None,
+        expected_version: int | None                                            = None,
+        expected_child_versions: dict[str, int] | None                          = None,
+        new_nodes: Sequence[EventItem]                                          = (),
+    ) -> None:
+        """在一个事务里更新集合的共用字段、指定节点的提醒并追加节点，记一条可撤销的日志。"""
         resolved_id = self.resolve_event_collection_id(owner_id, collection_id)
         if resolved_id is None:
             raise ItemNotFoundException(collection_id)
-        updates = dict(collection_updates or {})
-        if collection_rules is not None:
-            updates["reminder_rules"] = collection_rules
-        return update_collection(
+        update_collection(
             self,
             resolved_id,
             owner_id,
             updates,
             child_updates           = child_updates,
             expected_version        = expected_version,
-            operation_log           = operation_log,
             expected_child_versions = expected_child_versions,
+            new_nodes               = new_nodes,
         )
 
     def get_collection_events(self, collection_id: str, owner_id: str) -> list[EventItem]:
@@ -2001,7 +1969,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             """
             SELECT id, item_id, action, item_type, details, created_at
             FROM operation_logs
-            WHERE user_id = ? AND (action LIKE 'edit_%' OR action = 'update_event_collection')
+            WHERE user_id = ? AND action LIKE 'edit_%'
                 AND undone_at IS NULL AND created_at >= ?
             ORDER BY created_at DESC, id DESC LIMIT 1
         """,

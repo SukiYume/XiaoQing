@@ -48,7 +48,7 @@ def _format_event_edit_value(value: Any, *, tags: bool = False) -> str:
     return ItemFormatter.truncate_content(compact, 60)
 
 
-def format_event_updated(before: EventItem, after: EventItem, changed_fields: set[str]) -> str:
+def format_event_updated(before: EventItem, after: EventItem) -> str:
     """展示数据库最终状态中的日程编辑差异。"""
     display_timezone = event_display_timezone(after)
     lines            = [f"✅ 已更新日程: {_format_event_edit_value(after.title)}", ""]
@@ -66,7 +66,7 @@ def format_event_updated(before: EventItem, after: EventItem, changed_fields: se
     time_changed = False
     for name, label in fields:
         old_value, new_value = getattr(before, name), getattr(after, name)
-        if name not in changed_fields or old_value == new_value:
+        if old_value == new_value:
             continue
         if name in ("start_time", "end_time"):
             time_changed = True
@@ -84,15 +84,14 @@ def format_event_updated(before: EventItem, after: EventItem, changed_fields: se
         else:
             lines.append(f"🌐 时区: {before_timezone} → {after_timezone}")
 
-    if "remind_times" in changed_fields:
-        old_reminders, new_reminders = before.remind_times, after.remind_times
-        if old_reminders != new_reminders:
-            if not new_reminders:
-                lines.append("🔔 提醒: 已清空")
-            elif len(old_reminders) == len(new_reminders):
-                lines.append(f"🔔 提醒: 已同步调整 {len(new_reminders)} 个")
-            else:
-                lines.append(f"🔔 提醒: {len(old_reminders)} 个 → {len(new_reminders)} 个")
+    old_count, new_count = len(before.remind_times), len(after.remind_times)
+    if before.remind_times != after.remind_times:
+        if not new_count:
+            lines.append("🔔 提醒: 已清空")
+        elif old_count == new_count:
+            lines.append(f"🔔 提醒: 已同步调整 {new_count} 个")
+        else:
+            lines.append(f"🔔 提醒: {old_count} 个 → {new_count} 个")
 
     lines.extend(
         ["", f"💡 /pendo event reminders {after.display_id} 查看提醒 | /pendo undo 撤销编辑"]
@@ -126,15 +125,6 @@ def has_time(remind_times: list[str], target: str) -> bool:
         except (ValueError, TypeError):
             continue
     return False
-
-
-def ensure_start_time_reminder(remind_times: list[str], start_time: str | None) -> list[str]:
-    """保证当前日程开始时刻在提醒列表中恰好出现一次。"""
-    normalized = list(remind_times)
-    if start_time and not has_time(normalized, start_time):
-        normalized.append(datetime.fromisoformat(start_time).isoformat())
-    normalized.sort()
-    return normalized
 
 
 def format_recurring_event_created(

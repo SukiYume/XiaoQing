@@ -6,7 +6,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
-from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
@@ -24,7 +24,6 @@ from ..utils.time_utils import (
     TimezoneHelper,
     _parse_time_range_core,
     get_user_local_wall_time,
-    now_in_timezone,
     parse_date_optional,
 )
 from ..utils.validators import (
@@ -32,7 +31,6 @@ from ..utils.validators import (
     MAX_TAG_CHARS,
     MAX_TITLE_CHARS,
     default_task_plan_date,
-    normalize_task_fields,
     parse_page,
     shell_tokens,
     split_named_tokens,
@@ -43,30 +41,6 @@ from ..utils.validators import (
 
 if TYPE_CHECKING:
     from ..services.db import Database
-
-
-class _ExplicitTaskFields(TypedDict):
-    """记录命令中实际出现的字段，避免编辑时覆盖未提及内容。"""
-
-    plan_date   : bool
-    deadline_at : bool
-    remind_times: bool
-    category    : bool
-    priority    : bool
-    tags        : bool
-
-
-class _ParsedTask(TypedDict):
-    """规则解析后的待办字段。"""
-
-    title           : str
-    category        : str
-    plan_date       : str | None
-    deadline_at     : str | None
-    priority        : int
-    tags            : list[str]
-    remind_times    : list[str]
-    _explicit_fields: _ExplicitTaskFields
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,38 +318,25 @@ class TaskHandler(DbOpsMixin):
 
         try:
             local_now = await get_user_local_wall_time(user_id, self.db)
-            parsed = self._parse_task_text(text, default_now=local_now)
-            return await self._create_task_from_parsed(user_id, parsed, group_id, local_now)
+            return await self._create_task(
+                user_id, self._parse_task_text(text), group_id, local_now
+            )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-    async def _create_task_from_parsed(
-        self, user_id: str, parsed: _ParsedTask, group_id: int | str | None, local_now: datetime
+    async def _create_task(
+        self,
+        user_id: str,
+        fields: dict[str, Any],
+        group_id: int | str | None,
+        local_now: datetime,
     ) -> CommandMessage:
-        """规范化并持久化待办，再生成与实际存储值一致的回执。"""
-        task_payload = normalize_task_fields(
-            {
-                "owner_id"    : user_id,
-                "title"       : parsed["title"],
-                "content"     : "",
-                "category"    : parsed["category"],
-                "plan_date"   : parsed["plan_date"],
-                "deadline_at" : parsed["deadline_at"],
-                "priority"    : parsed["priority"],
-                "status"      : TaskStatus.OPEN.value,
-                "tags"        : parsed["tags"],
-                "remind_times": parsed["remind_times"],
-                "context"     : {"group_id": group_id} if group_id else {},
-                "created_at"  : local_now.isoformat(),
-                "updated_at"  : local_now.isoformat(),
-            }
+        """写入待办，再生成与实际存储值一致的回执。"""
+        task_item = cast(
+            TaskItem, await self._create_item(user_id, ItemType.TASK, fields, group_id)
         )
-        task_item = TaskItem(**task_payload)
 
-        item_id = await self._db_create_with_log(task_item, owner_id=user_id, action="create_task")
-
-        explicit_fields = parsed["_explicit_fields"]
-        plan_label      = task_item.plan_date or "未安排"
+        plan_label = task_item.plan_date or "未安排"
         # 晚间默认计划顺延到明天（default_task_plan_date）；计划日恰为明天时提示一下。
         tomorrow = (local_now + timedelta(days=1)).strftime("%Y-%m-%d")
         if task_item.plan_date == tomorrow and default_task_plan_date(local_now) == tomorrow:
@@ -394,15 +355,15 @@ class TaskHandler(DbOpsMixin):
             )
         if task_item.remind_times:
             lines.append(f"🔔 提醒: {len(task_item.remind_times)} 个")
-        if task_item.category != "未分类" or explicit_fields["category"]:
+        if task_item.category != "未分类" or "category" in fields:
             lines.append(f"📂 分类: {single_line_text(task_item.category)}")
-        if task_item.priority != 3 or explicit_fields["priority"]:
+        if task_item.priority != 3 or "priority" in fields:
             lines.append(f"⚡ 优先级: {ItemFormatter.format_priority(task_item.priority)}")
         if task_item.tags:
             lines.append(f"🏷️ 标签: {ItemFormatter.format_tags(task_item.tags)}")
-        display_id = public_id(item_id)
+        display_id = task_item.display_id
         lines.extend((f"{display_id}", "", f"💡 用 /pendo todo done {display_id} 完成"))
-        return {"status": "success", "message": "\n".join(lines), "item_id": item_id}
+        return {"status": "success", "message": "\n".join(lines), "item_id": task_item.id}
 
     async def _step_task_title(
         self, user_id: str, text: str, data: dict[str, Any], session: Session
@@ -450,25 +411,9 @@ class TaskHandler(DbOpsMixin):
                     "message": "❌ 无法解析计划日期，请输入 today / 明天 / 2026-05-01，或输入 0 使用默认值：",
                 }
 
-        parsed: _ParsedTask = {
-            "title"           : data["title"],
-            "category"        : "未分类",
-            "plan_date"       : plan_date,
-            "deadline_at"     : None,
-            "priority"        : 3,
-            "tags"            : [],
-            "remind_times"    : [],
-            "_explicit_fields": {
-                "plan_date"   : True,
-                "deadline_at" : False,
-                "remind_times": False,
-                "category"    : False,
-                "priority"    : False,
-                "tags"        : False,
-            },
-        }
         try:
-            result = await self._create_task_from_parsed(user_id, parsed, group_id, local_now)
+            fields = {"title": data["title"], "plan_date": plan_date}
+            result = await self._create_task(user_id, fields, group_id, local_now)
         except ValueError as exc:
             return {
                 "status" : "info",
@@ -513,39 +458,9 @@ class TaskHandler(DbOpsMixin):
                 title_tokens.append(word)
         return title_tokens, raw_fields, list(tags.values())
 
-    @staticmethod
-    def _parse_task_schedule_fields(
-        raw_fields: dict[str, str],
-        default_now: datetime | None,
-    ) -> tuple[str | None, str | None, list[str]]:
-        """解析计划、截止和提醒字段，并支持显式清空；``default_now`` 为空时不补默认计划日期。"""
-        plan_raw = raw_fields.get("plan_date")
-        if plan_raw is None:
-            plan_date = default_task_plan_date(default_now) if default_now else None
-        else:
-            plan_date = None if plan_raw.casefold() in _INLINE_NONE_INPUTS else plan_raw
-
-        deadline_raw = raw_fields.get("deadline_at")
-        deadline_at  = (
-            None
-            if deadline_raw is None or deadline_raw.casefold() in _INLINE_NONE_INPUTS
-            else deadline_raw
-        )
-
-        remind_raw = raw_fields.get("remind_times")
-        if remind_raw is None or remind_raw.casefold() in _INLINE_NONE_INPUTS:
-            remind_times: list[str] = []
-        else:
-            remind_times = [
-                value.strip() for value in re.split(r"[,，;；]", remind_raw) if value.strip()
-            ]
-            if not remind_times:
-                raise ValueError("remind: 后面需要至少一个提醒时间")
-        return plan_date, deadline_at, remind_times
-
     @classmethod
-    def _parse_task_text(cls, text: str, default_now: datetime | None = None) -> _ParsedTask:
-        """一次分词解析标题和内联字段，不依赖 AI；``default_now`` 为空时不补默认计划日期。
+    def _parse_task_text(cls, text: str) -> dict[str, Any]:
+        """按规则解析标题和内联字段，不依赖 AI。只返回写明的字段，写成“无”的日期是 ``None``。
 
         支持格式：
         - 事件内容 plan:2026-05-01 deadline:2026-05-01T18:00 cat:工作 p:1
@@ -554,37 +469,25 @@ class TaskHandler(DbOpsMixin):
         title_tokens, raw_fields, tags = cls._collect_inline_task_tokens(
             cls._tokenize_task_text(text)
         )
-        title_text = " ".join(title_tokens).strip()
-        title      = _validate_task_title(title_text) if title_text else ""
-        category   = (
-            _validate_task_category(raw_fields["category"])
-            if "category" in raw_fields
-            else "未分类"
-        )
-
-        priority_raw = raw_fields.get("priority")
-        priority     = _parse_task_priority(priority_raw) if priority_raw is not None else 3
-        plan_date, deadline_at, remind_times = cls._parse_task_schedule_fields(
-            raw_fields, default_now
-        )
-
-        return {
-            "title"           : title,
-            "category"        : category,
-            "plan_date"       : plan_date,
-            "deadline_at"     : deadline_at,
-            "priority"        : priority,
-            "tags"            : tags,
-            "remind_times"    : remind_times,
-            "_explicit_fields": {
-                "plan_date"   : "plan_date" in raw_fields,
-                "deadline_at" : "deadline_at" in raw_fields,
-                "remind_times": "remind_times" in raw_fields,
-                "category"    : "category" in raw_fields,
-                "priority"    : "priority" in raw_fields,
-                "tags"        : bool(tags),
-            },
-        }
+        fields: dict[str, Any] = {}
+        if title := " ".join(title_tokens).strip():
+            fields["title"] = _validate_task_title(title)
+        if "category" in raw_fields:
+            fields["category"] = _validate_task_category(raw_fields["category"])
+        if "priority" in raw_fields:
+            fields["priority"] = _parse_task_priority(raw_fields["priority"])
+        for name in ("plan_date", "deadline_at"):
+            if name in raw_fields:
+                cleared      = raw_fields[name].casefold() in _INLINE_NONE_INPUTS
+                fields[name] = None if cleared else raw_fields[name]
+        if (remind_raw := raw_fields.get("remind_times")) is not None:
+            times = [value.strip() for value in re.split(r"[,，;；]", remind_raw) if value.strip()]
+            if not times:
+                raise ValueError("remind: 后面需要至少一个提醒时间")
+            fields["remind_times"] = [] if remind_raw.casefold() in _INLINE_NONE_INPUTS else times
+        if tags:
+            fields["tags"] = tags
+        return fields
 
     @classmethod
     def _extract_title_edit_directive(cls, text: str) -> tuple[str | None, str]:
@@ -892,7 +795,7 @@ class TaskHandler(DbOpsMixin):
         return {"status": "success", "message": self._format_task_detail(task, display_timezone)}
 
     async def _transition_task_status(
-        self, user_id: str, task_id: str, target_status: str, action: str, success_template: str
+        self, user_id: str, task_id: str, target_status: str, success_template: str
     ) -> CommandMessage:
         """统一校验 ID、条目类型和状态幂等性，再执行一次状态写入。
 
@@ -915,23 +818,7 @@ class TaskHandler(DbOpsMixin):
             status_text = self._status_text(target_status).removeprefix("已")
             return {"status": "success", "message": f"ℹ️ 待办已是{status_text}状态: {title}"}
 
-        updates: dict[str, Any] = {
-            "status"      : target_status,
-            "completed_at": None,
-            "cancelled_at": None,
-            "type"        : ItemType.TASK.value,
-        }
-        if target_status in {TaskStatus.DONE.value, TaskStatus.CANCELLED.value}:
-            timestamp = TimezoneHelper.format_for_storage(
-                await run_sync(now_in_timezone, user_id, self.db)
-            )
-            timestamp_field = (
-                "completed_at" if target_status == TaskStatus.DONE.value else "cancelled_at"
-            )
-            updates[timestamp_field] = timestamp
-        await self._db_update_with_log(
-            task_id, updates, user_id, action=action, expected_version=task.version
-        )
+        await self._update_item(task, {"status": target_status})
         return {
             "status" : "success",
             "message": success_template.format(title=title, id=public_id(task.id)),
@@ -943,7 +830,6 @@ class TaskHandler(DbOpsMixin):
             user_id,
             task_id,
             TaskStatus.DONE.value,
-            "complete_task",
             "✅ 已完成: {title}\n\n🎉 干得好！\n💡 用 /pendo todo list 查看待办",
         )
 
@@ -953,7 +839,6 @@ class TaskHandler(DbOpsMixin):
             user_id,
             task_id,
             TaskStatus.CANCELLED.value,
-            "cancel_task",
             "🚫 已取消: {title}\n\n💡 用 /pendo todo undone {id} 可重新打开",
         )
 
@@ -963,7 +848,6 @@ class TaskHandler(DbOpsMixin):
             user_id,
             task_id,
             TaskStatus.OPEN.value,
-            "reopen_task",
             "↩️ 已重新打开: {title}\n\n💡 用 /pendo todo done {id} 完成 | /pendo todo cancel {id} 取消",
         )
 
@@ -994,7 +878,7 @@ class TaskHandler(DbOpsMixin):
         if isinstance(task, dict):
             return task
 
-        await self._db_soft_delete_with_log(task_id, user_id, item_type=ItemType.TASK.value)
+        await self._delete_item(task)
 
         return {
             "status": "success",
@@ -1002,23 +886,6 @@ class TaskHandler(DbOpsMixin):
                 f"🗑️ 已删除: {single_line_text(task.title) or '无标题'}\n\n{PendoConfig.UNDO_HINT}"
             ),
         }
-
-    @staticmethod
-    def _build_task_edit_updates(
-        parsed: _ParsedTask, title_directive: str | None
-    ) -> dict[str, Any]:
-        """只收集命令中明确提及的字段。"""
-        updates: dict[str, Any] = {}
-        if title_directive is not None:
-            updates["title"] = _validate_task_title(title_directive)
-        elif parsed["title"]:
-            updates["title"] = parsed["title"]
-
-        explicit = parsed["_explicit_fields"]
-        for field in ("category", "plan_date", "deadline_at", "remind_times", "priority", "tags"):
-            if explicit[field]:
-                updates[field] = parsed[field]
-        return updates
 
     async def edit_task(self, user_id: str, args: str) -> CommandMessage:
         """仅更新明确给出的标题、计划、截止、提醒、分类、优先级或标签。"""
@@ -1035,32 +902,18 @@ class TaskHandler(DbOpsMixin):
 
         try:
             title_directive, parse_content = self._extract_title_edit_directive(new_content)
-            parsed  = self._parse_task_text(parse_content)
-            updates = self._build_task_edit_updates(parsed, title_directive)
-            # 字段归一化会校验日期等显式参数，也属于用户输入错误边界。
-            # 留在这里可避免 ValueError 被外层兜底当成插件内部错误回复。
-            fields = set(updates)
-            merged = {**task.to_dict(), **updates}
-            if "remind_times" in fields and "reminder_rules" not in fields:
-                merged["reminder_rules"] = []
-            normalized = normalize_task_fields(merged, partial=False)
-            if fields & {"deadline_at", "remind_times", "reminder_rules"}:
-                fields.update({"remind_times", "reminder_rules"})
-            updates = {field: normalized[field] for field in fields if field in normalized}
+            updates = self._parse_task_text(parse_content)
+            if title_directive is not None:
+                updates["title"] = _validate_task_title(title_directive)
+            if not updates:
+                return {"status": "warning", "message": "⚠️ 未识别到有效的待办修改内容"}
+            updated = await self._update_item(task, updates)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ 参数无效: {exc}"}
-
-        if not updates:
-            return {"status": "warning", "message": "⚠️ 未识别到有效的待办修改内容"}
-
-        if not any(getattr(task, field) != value for field, value in updates.items()):
+        if updated is None:
             return {"status": "warning", "message": "⚠️ 待办内容没有变化"}
-        updates["type"] = ItemType.TASK.value
-        await self._db_update_with_log(
-            task_id, updates, user_id, action="edit_task", expected_version=task.version
-        )
 
-        display_title = single_line_text(updates.get("title") or task.title) or "无标题待办"
+        display_title = single_line_text(updated.title) or "无标题待办"
         return {
             "status": "success",
             "message": (

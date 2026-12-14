@@ -1,4 +1,4 @@
-"""供 Pendo 各 Handler 复用的异步数据库操作与审计日志组合。"""
+"""供 Pendo 各 Handler 复用的条目读取、类型核对和写入。"""
 
 from __future__ import annotations
 
@@ -11,12 +11,9 @@ from core.sdk.plugin_base import run_sync
 from core.shared.log import LogEvent
 
 from ..config import PendoConfig
-from ..core.exceptions import (
-    ItemAlreadyDeletedException,
-    ItemNotFoundException,
-    ItemVersionConflictException,
-)
+from ..core.exceptions import ItemAlreadyDeletedException, ItemNotFoundException
 from ..models.item import DiaryItem, Item, ItemType
+from ..services import item_operations
 
 if TYPE_CHECKING:
     from ..services.db import Database
@@ -64,7 +61,7 @@ def get_database(context: PluginContextProtocol) -> Database:
 
 
 class DbOpsMixin:
-    """依赖 ``self.db``，统一桥接同步数据库调用、异常和审计日志。"""
+    """依赖 ``self.db``，在工作线程里读写条目。"""
 
     db               : Database
     _ITEM_TYPE_LABELS: ClassVar[dict[str, str]] = {
@@ -85,36 +82,6 @@ class DbOpsMixin:
     async def _db_get_item(self, item_id: str, owner_id: str | None = None) -> Item | None:
         """获取单个条目"""
         return await run_sync(self.db.get_item, item_id, owner_id)
-
-    async def _db_resolve_item_id(self, item_id: str, owner_id: str) -> str:
-        """把命令短标识规范为完整主键；不存在时沿用统一业务异常。"""
-
-        resolved = await run_sync(self.db.resolve_item_id, owner_id, item_id)
-        if resolved is None:
-            raise ItemNotFoundException(item_id)
-        return resolved
-
-    async def _db_update_item(
-        self,
-        item_id: str,
-        updates: dict[str, Any],
-        owner_id: str,
-        *,
-        expected_version: int,
-        operation_log: dict[str, Any] | None = None,
-    ) -> None:
-        """把短标识解析成完整主键后更新条目；版本对不上时抛出冲突。"""
-        item_id = await self._db_resolve_item_id(item_id, owner_id)
-        updated = await run_sync(
-            self.db.update_item,
-            item_id,
-            updates,
-            owner_id,
-            expected_version = expected_version,
-            operation_log    = operation_log,
-        )
-        if not updated:
-            raise ItemVersionConflictException(item_id)
 
     async def _db_get_and_check(self, item_id: str, owner_id: str) -> Item:
         """校验所有者并区分条目缺失与软删除。"""
@@ -167,50 +134,40 @@ class DbOpsMixin:
             )
         return item
 
-    async def _db_update_with_log(
-        self,
-        item_id: str,
-        updates: dict[str, Any],
-        owner_id: str,
-        action: str,
-        expected_version: int,
-    ) -> None:
-        """在同一事务写入版本化变更和可撤销的编辑快照。"""
-        # 旧值和版本由 Database.update_item 在实际写事务中从同一行读取。
-        await self._db_update_item(
-            item_id,
-            updates,
-            owner_id,
-            expected_version = expected_version,
-            operation_log    = {
-                "user_id"  : owner_id,
-                "action"   : action,
-                "item_type": updates.get("type", "unknown"),
-                "details"  : {"updates": updates},
-            },
+    async def _create_item(
+        self, user_id: str, item_type: ItemType, fields: dict[str, Any], group_id: int | str | None
+    ) -> Item:
+        item = await run_sync(
+            item_operations.create_item, self.db, user_id, item_type, fields, group_id=group_id
         )
-        log.info(LogEvent("item.updated", user_id=owner_id, item_id=item_id, action=action))
-
-    async def _db_soft_delete_with_log(
-        self, item_id: str, owner_id: str, item_type: str = "unknown"
-    ) -> None:
-        """软删除归属于该用户的条目并记录操作。"""
-        item_id = await self._db_resolve_item_id(item_id, owner_id)
-        await run_sync(
-            self.db.delete_item,
-            item_id,
-            owner_id      = owner_id,
-            operation_log = {
-                "user_id"  : owner_id,
-                "action"   : "delete",
-                "item_type": item_type,
-                "item_id"  : item_id,
-                "details"  : {"soft_delete": True},
-            },
-        )
-
         log.info(
-            LogEvent("item.soft_deleted", user_id=owner_id, item_id=item_id, item_type=item_type)
+            LogEvent("item.created", user_id=user_id, item_id=item.id, item_type=item_type.value)
+        )
+        return cast(Item, item)
+
+    async def _update_item(self, item: TItem, changes: dict[str, Any]) -> TItem | None:
+        """写入修改并返回新内容，没有变化时返回 ``None``。"""
+        updated = await run_sync(item_operations.update_item, self.db, item, changes)
+        if updated is not None:
+            log.info(
+                LogEvent(
+                    "item.updated",
+                    user_id   = item.owner_id,
+                    item_id   = item.id,
+                    item_type = item.type.value,
+                )
+            )
+        return cast(TItem | None, updated)
+
+    async def _delete_item(self, item: Item) -> None:
+        await run_sync(item_operations.delete_item, self.db, item)
+        log.info(
+            LogEvent(
+                "item.soft_deleted",
+                user_id   = item.owner_id,
+                item_id   = item.id,
+                item_type = item.type.value,
+            )
         )
 
     async def _delete_category(
@@ -233,24 +190,3 @@ class DbOpsMixin:
             "status" : "success",
             "message": f"🗑️ 已删除分类 {category} 下的 {count} 个{label}\n\n{PendoConfig.UNDO_HINT}",
         }
-
-    async def _db_create_with_log(self, item: Item, owner_id: str, action: str = "create") -> str:
-        """在同一事务创建条目并审计其初始字段。"""
-        item_type = item.type.value
-        item_id   = cast(
-            str,
-            await run_sync(
-                self.db.insert_item,
-                item,
-                operation_log={
-                    "user_id"  : owner_id,
-                    "action"   : action,
-                    "item_type": item_type,
-                    "details"  : {"item_data": item.to_dict()},
-                },
-            ),
-        )
-
-        log.info(LogEvent("item.created", user_id=owner_id, item_id=item_id, item_type=item_type))
-
-        return item_id

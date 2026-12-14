@@ -14,10 +14,10 @@ from core.sdk.plugin_base import run_sync
 from ..config import PendoConfig
 from ..core.types import CommandMessage
 from ..models.item import ItemType, NoteItem
+from ..services.item_operations import derive_title
 from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import TAG_TOKEN_RE, ItemFormatter, extract_tags
 from ..utils.identifiers import public_id
-from ..utils.settings_utils import resolve_default_category
 from ..utils.time_utils import TimezoneHelper, _parse_time_range_core, get_user_local_wall_time
 from ..utils.validators import normalize_note_fields, parse_page, shell_tokens, split_named_tokens
 
@@ -42,9 +42,6 @@ _NOTE_TIME_RANGE_RE: Final = re.compile(
 )
 _CONTENT_MARKER_RE: Final = re.compile(r"content(?:(?::\s*|\s+)(.*))?", re.IGNORECASE | re.DOTALL)
 _EMPTY_INLINE_TITLE_RE: Final = re.compile(r"(^|\s)title:(?=\s|$)", re.IGNORECASE)
-# 没写 title: 时标题就是正文；正文超过标题上限（200 字）时改取首行开头作标题。
-_MAX_DERIVED_TITLE_SOURCE    : Final = 200
-_DERIVED_TITLE_CHARS         : Final = 40
 _MALFORMED_METADATA_SUFFIX_RE: Final = re.compile(
     r"""(?:^|\s)(cat|ref):(?:["'“].*)?\s*$""", re.IGNORECASE
 )
@@ -182,97 +179,33 @@ class NoteHandler(DbOpsMixin):
             parsed = self._parse_note_text(content)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
-        if not parsed["category"]:
-            parsed["category"] = await run_sync(resolve_default_category, self.db, user_id)
-
         try:
-            references = await self._resolve_note_references(user_id, parsed["reference_ids"])
-            normalized = normalize_note_fields(
+            note = await self._create_item(
+                user_id,
+                ItemType.NOTE,
                 {
-                    "title"     : parsed["title"],
-                    "content"   : parsed["content"],
-                    "category"  : parsed["category"],
-                    "tags"      : parsed["tags"],
-                    "references": references,
+                    **{name: parsed[name] for name in ("title", "content", "category", "tags")},
+                    "related_items": parsed["reference_ids"],
                 },
-                partial=False,
+                group_id,
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-        current   = await get_user_local_wall_time(user_id, self.db)
-        note_item = NoteItem(
-            owner_id      = user_id,
-            title         = normalized["title"],
-            content       = normalized["content"],
-            tags          = normalized["tags"],
-            category      = normalized["category"],
-            references    = normalized["references"],
-            related_items = normalized["related_items"],
-            context       = {"group_id": group_id} if group_id is not None else {},
-            created_at    = current.isoformat(),
-            updated_at    = current.isoformat(),
-        )
-
-        item_id = await self._db_create_with_log(note_item, owner_id=user_id, action="create_note")
-
-        tags_str = ItemFormatter.format_tags(normalized["tags"])
+        tags_str = ItemFormatter.format_tags(note.tags)
         message  = "✅ 已记录笔记\n\n"
-        message += f"📝 {normalized['title']}\n"
-        message += f"📂 分类: {normalized['category']}\n"
+        message += f"📝 {note.title}\n"
+        message += f"📂 分类: {note.category}\n"
         if tags_str:
             message += f"🏷️ 标签: {tags_str}\n"
-        display_id = public_id(item_id)
-        message += f"{display_id}\n\n"
-        message += f"💡 用 /pendo note view {display_id} 查看详情"
+        message += f"{note.display_id}\n\n"
+        message += f"💡 用 /pendo note view {note.display_id} 查看详情"
 
-        return {"status": "success", "message": message, "item_id": item_id}
+        return {"status": "success", "message": message, "item_id": note.id}
 
     @classmethod
     def _type_label(cls, item_type: str) -> str:
         return cls._ITEM_TYPE_LABELS.get(item_type, "条目")
-
-    @staticmethod
-    def _merge_references(
-        existing_refs: list[dict[str, Any]] | None, new_refs: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        merged: list[dict[str, Any]] = []
-        seen  : set[str]             = set()
-        for ref in [*(existing_refs or []), *new_refs]:
-            ref_id = str(ref.get("id") or "").strip()
-            if not ref_id or ref_id in seen:
-                continue
-            seen.add(ref_id)
-            merged.append(ref)
-        return merged
-
-    async def _resolve_note_references(
-        self, user_id: str, ref_ids: list[str], source_note_id: str | None = None
-    ) -> list[dict[str, Any]]:
-        references: list[dict[str, Any]] = []
-        seen      : set[str]             = set()
-        for raw_id in ref_ids:
-            ref_id = str(raw_id or "").strip()
-            if not ref_id:
-                continue
-            target = await self._db_get_item(ref_id, user_id)
-            if target is None:
-                raise ValueError(f"关联条目不存在: {ref_id}")
-            resolved_ref_id = str(target.id)
-            if source_note_id and resolved_ref_id == source_note_id:
-                raise ValueError("笔记不能关联自身")
-            if resolved_ref_id in seen:
-                continue
-            seen.add(resolved_ref_id)
-            references.append(
-                {
-                    "kind" : "item",
-                    "id"   : resolved_ref_id,
-                    "type" : target.type.value,
-                    "title": target.title or "无标题",
-                }
-            )
-        return references
 
     def _parse_note_text(self, text: str) -> ParsedNoteText:
         """解析笔记文本（纯规则解析）
@@ -294,7 +227,7 @@ class NoteHandler(DbOpsMixin):
         # 没有显式的 title 时标题由正文得到，正文完整保留（长提示词、长摘录也能一次存下）。
         content_provided = bool(content_text.strip())
         if not title:
-            title = self._derive_title(content_text)
+            title = derive_title(content_text)
 
         return {
             "title"            : title,
@@ -310,17 +243,6 @@ class NoteHandler(DbOpsMixin):
                 "references": bool(meta["reference_ids"]),
             },
         }
-
-    @staticmethod
-    def _derive_title(content_text: str) -> str:
-        """由正文得到标题：单行且不超过标题上限时就是正文，多行或超长时取首个非空行的开头。"""
-        text = content_text.strip()
-        if len(text) <= _MAX_DERIVED_TITLE_SOURCE and "\n" not in text:
-            return text
-        first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
-        return first_line[:_DERIVED_TITLE_CHARS] + (
-            "…" if len(first_line) > _DERIVED_TITLE_CHARS else ""
-        )
 
     @staticmethod
     def _normalize_title_token(raw_value: str) -> str | None:
@@ -766,18 +688,17 @@ class NoteHandler(DbOpsMixin):
 
         return {"status": "success", "message": message}
 
-    async def _build_edit_updates(
-        self, user_id: str, note_id: str, note: NoteItem, parsed: ParsedNoteText
-    ) -> dict[str, Any] | None:
-        """仅组装用户明确提供的字段；返回 ``None`` 表示没有有效修改。"""
-        updates: dict[str, Any] = {"type": ItemType.NOTE.value}
+    @staticmethod
+    def _build_edit_updates(note: NoteItem, parsed: ParsedNoteText) -> dict[str, Any]:
+        """只组装用户明确提供的字段。"""
+        updates: dict[str, Any] = {}
         explicit_fields         = parsed["_explicit_fields"]
 
         current_content = note.content or ""
         if parsed["_title_explicit"]:
             updates["title"] = parsed["title"]
         elif parsed["_content_provided"] and (note.title or "") in {
-            self._derive_title(current_content),
+            derive_title(current_content),
             current_content,
         }:
             # 标题本来就是由正文得到的，跟着新正文走；单独起过标题的笔记只换正文。
@@ -789,18 +710,8 @@ class NoteHandler(DbOpsMixin):
         if explicit_fields["tags"]:
             updates["tags"] = parsed["tags"]
         if explicit_fields["references"]:
-            new_refs = await self._resolve_note_references(
-                user_id, parsed["reference_ids"], source_note_id=note_id
-            )
-            updates["references"] = self._merge_references(note.references, new_refs)
-
-        if set(updates) == {"type"}:
-            return None
-        normalized = normalize_note_fields(updates, partial=True)
-        changed = any(
-            key != "type" and getattr(note, key) != value for key, value in normalized.items()
-        )
-        return normalized if changed else None
+            updates["related_items"] = [*note.related_items, *parsed["reference_ids"]]
+        return updates
 
     async def edit_note(self, user_id: str, args: str) -> CommandMessage:
         """编辑笔记
@@ -826,18 +737,14 @@ class NoteHandler(DbOpsMixin):
             return note
 
         try:
-            parsed             = self._parse_note_text(new_content)
-            normalized_updates = await self._build_edit_updates(user_id, str(note.id), note, parsed)
+            parsed  = self._parse_note_text(new_content)
+            updated = await self._update_item(note, self._build_edit_updates(note, parsed))
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
-        if normalized_updates is None:
+        if updated is None:
             return {"status": "warning", "message": "⚠️ 未识别到有效修改，或笔记内容没有变化"}
 
-        await self._db_update_with_log(
-            note_id, normalized_updates, user_id, action="edit_note", expected_version=note.version
-        )
-
-        display_title = str(normalized_updates.get("title") or note.title or "无标题笔记")
+        display_title = updated.title or "无标题笔记"
         return {
             "status": "success",
             "message": f"✅ 已更新笔记\n\n📝 {display_title}\n\n💡 /pendo note view {note.display_id} 查看详情 | /pendo undo 撤销编辑",
@@ -859,16 +766,11 @@ class NoteHandler(DbOpsMixin):
         content      = (note.content or "").rstrip()
         next_content = f"{content}\n\n{addition}" if content else addition
         try:
-            updates = normalize_note_fields(
-                {"content": next_content, "type": ItemType.NOTE.value}, partial=True
-            )
+            updated = await self._update_item(note, {"content": next_content})
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
-        if updates["content"] == (note.content or ""):
+        if updated is None:
             return {"status": "warning", "message": "⚠️ 追加内容清洗后没有产生变化"}
-        await self._db_update_with_log(
-            note_id, updates, user_id, action="edit_note", expected_version=note.version
-        )
         return {
             "status": "success",
             "message": f"✅ 已追加到笔记\n\n📝 {note.title or '无标题'}\n\n💡 /pendo note view {note.display_id} 查看详情 | /pendo undo 撤销",
@@ -919,13 +821,7 @@ class NoteHandler(DbOpsMixin):
             unchanged = "ℹ️ 这些标签已存在，笔记未改变"
         if next_tags == current:
             return {"status": "info", "message": unchanged}
-        await self._db_update_with_log(
-            note_id,
-            {"tags": next_tags, "type": ItemType.NOTE.value},
-            user_id,
-            action           = "edit_note",
-            expected_version = note.version,
-        )
+        await self._update_item(note, {"tags": next_tags})
         return {
             "status" : "success",
             "message": f"✅ 已更新标签: {ItemFormatter.format_tags(next_tags) or '无'}",
@@ -947,30 +843,18 @@ class NoteHandler(DbOpsMixin):
         if isinstance(note, dict):
             return note
         try:
-            # 身份判断使用取到笔记后的完整 ID：用户可能输入短 ID。
-            new_refs = await self._resolve_note_references(
-                user_id, [target_id], source_note_id=str(note.id)
+            updated = await self._update_item(
+                note, {"related_items": [*note.related_items, target_id]}
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
-        merged_refs = self._merge_references(note.references, new_refs)
-        if merged_refs == note.references:
+        if updated is None:
             return {"status": "info", "message": "ℹ️ 该关联已存在，笔记未改变"}
-        try:
-            updates = normalize_note_fields(
-                {"references": merged_refs, "type": ItemType.NOTE.value}, partial=True
-            )
-        except ValueError as exc:
-            return {"status": "error", "message": f"❌ {exc}"}
-        await self._db_update_with_log(
-            note_id, updates, user_id, action="edit_note", expected_version=note.version
-        )
-        ref = new_refs[0]
+        ref = updated.references[-1]
         return {
             "status": "success",
             "message": (
-                f"✅ 已关联 {self._type_label(str(ref.get('type') or ''))}: "
-                f"{ref.get('title') or '无标题'} {public_id(ref.get('id'))}"
+                f"✅ 已关联 {self._type_label(ref['type'])}: {ref['title']} {public_id(ref['id'])}"
             ),
         }
 
@@ -1010,7 +894,7 @@ class NoteHandler(DbOpsMixin):
         if isinstance(note, dict):
             return note
 
-        await self._db_soft_delete_with_log(note_id, user_id, item_type=ItemType.NOTE.value)
+        await self._delete_item(note)
 
         return {
             "status" : "success",

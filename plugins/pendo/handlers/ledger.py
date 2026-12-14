@@ -24,14 +24,12 @@ from ..utils.currency import currency_code, currency_label, group_by_currency
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import validation_details
 from ..utils.formatters import TRANSACTION_TYPE_LABELS, ItemFormatter
-from ..utils.identifiers import public_id
 from ..utils.time_utils import TimezoneHelper, _parse_time_range_core, get_user_local_wall_time
 from ..utils.validators import (
     MAX_LEDGER_ACCOUNT_CHARS,
     MAX_LEDGER_MERCHANT_CHARS,
     MAX_TITLE_CHARS,
     ledger_amount_to_cents,
-    normalize_ledger_fields,
     parse_ledger_transaction_type,
     parse_page,
 )
@@ -658,51 +656,29 @@ class LedgerHandler(DbOpsMixin):
         self, user_id: str, data: dict[str, Any], group_id: int | str | None = None
     ) -> CommandMessage:
         """保存记账条目"""
-        now       = await get_user_local_wall_time(user_id, self.db)
-        item_data = {
-            "owner_id"            : user_id,
-            "title"               : data.get("title", ""),
-            "content"             : data.get("remark", ""),
-            "amount_cents"        : data.get("amount_cents"),
-            "currency"            : data.get("currency"),
-            "transaction_type"    : data.get("transaction_type"),
-            "ledger_category"     : data.get("ledger_category"),
-            "ledger_date"         : data.get("ledger_date") or now.strftime("%Y-%m-%d"),
-            "account_name"        : data.get("account_name"),
-            "counter_account_name": data.get("counter_account_name"),
-            "merchant"            : data.get("merchant"),
-            "remark"              : data.get("remark", ""),
-            "context"             : {"group_id": group_id} if group_id is not None else {},
-            "created_at"          : now.isoformat(),
-            "updated_at"          : now.isoformat(),
-        }
         try:
-            normalized = normalize_ledger_fields(item_data, partial=False)
+            item = cast(
+                LedgerItem, await self._create_item(user_id, ItemType.LEDGER, data, group_id)
+            )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-        item = LedgerItem(**normalized)
-        item_id = await self._db_create_with_log(item, owner_id=user_id, action="create_ledger")
-
-        transaction_type = normalized["transaction_type"]
-        cat_icon         = _get_category_icon(normalized["ledger_category"])
-        account_line     = f"🏦 账户：{normalized['account_name']}"
-        if transaction_type == "transfer":
-            account_line += f" → {normalized.get('counter_account_name', '')}"
-        merchant = normalized.get("merchant", "")
-
-        message = (
+        account_line = f"🏦 账户：{item.account_name}"
+        if item.transaction_type == "transfer":
+            account_line += f" → {item.counter_account_name}"
+        merchant_line = f"🏷️ 商户：{item.merchant}\n" if item.merchant else ""
+        message       = (
             f"✅ 记账成功！\n\n"
-            f"{_transaction_type_icon(transaction_type)} {_transaction_type_label(transaction_type)} {currency_label(normalized['currency'])}{normalized['amount']:.2f}\n"
-            f"{cat_icon} 分类：{normalized['ledger_category']}\n"
+            f"{_transaction_type_icon(item.transaction_type)} {_transaction_type_label(item.transaction_type)} {currency_label(item.currency)}{item.amount:.2f}\n"
+            f"{_get_category_icon(item.ledger_category)} 分类：{item.ledger_category}\n"
             f"{account_line}\n"
-            f"📝 摘要：{normalized.get('title', '')}\n"
-            f"{'🏷️ 商户：' + merchant + chr(10) if merchant else ''}"
-            f"📅 日期：{normalized['ledger_date']}\n"
-            f"🔖 ID：{public_id(item_id)}"
+            f"📝 摘要：{item.title}\n"
+            f"{merchant_line}"
+            f"📅 日期：{item.ledger_date}\n"
+            f"🔖 ID：{item.display_id}"
         )
 
-        return {"status": "success", "message": message, "item_id": item_id}
+        return {"status": "success", "message": message, "item_id": item.id}
 
     # 快速记账
 
@@ -1154,45 +1130,15 @@ class LedgerHandler(DbOpsMixin):
         return updates
 
     @staticmethod
-    def _normalize_edit_updates(
-        item: LedgerItem, requested_updates: dict[str, Any]
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """合并并校验编辑，同时清理交易类型切换后失效的字段。"""
-        updates    = dict(requested_updates)
-        final_type = str(updates.get("transaction_type") or item.transaction_type or "expense")
-        counter    = str(updates.get("counter_account_name") or "").strip()
-        if final_type != "transfer" and counter:
-            raise ValueError("只有转账账目可以设置转入账户")
-        if final_type != "transfer" and item.counter_account_name:
-            updates["counter_account_name"] = ""
-        if item.transaction_type == "transfer" and final_type != "transfer":
-            updates.setdefault("ledger_category", "其他")
-        if item.transaction_type != "transfer" and final_type == "transfer":
-            updates.setdefault("ledger_category", "转账")
-
-        merged = item.to_dict()
-        if "amount" in updates:
-            merged.pop("amount_cents", None)
-        merged.update(updates)
-        normalized = normalize_ledger_fields(merged, partial=False)
-        apply_updates = {key: normalized[key] for key in updates if key in normalized}
-        if "amount" in updates:
-            apply_updates["amount"]       = normalized["amount"]
-            apply_updates["amount_cents"] = normalized["amount_cents"]
-        return apply_updates, normalized
-
-    @staticmethod
-    def _format_edit_labels(updates: dict[str, Any], normalized: dict[str, Any]) -> list[str]:
+    def _format_edit_labels(before: LedgerItem, after: LedgerItem) -> list[str]:
         labels: list[str] = []
-        if "transaction_type" in updates:
-            labels.append(f"类型 → {_transaction_type_label(normalized['transaction_type'])}")
-        if "amount" in updates:
-            labels.append(
-                f"金额 → {currency_label(normalized.get('currency'))}{normalized['amount']:.2f}"
-            )
-        for key, label in _EDIT_LEDGER_LABELS.items():
-            if key in updates:
-                labels.append(f"{label} → {normalized.get(key, '')}")
+        if after.transaction_type != before.transaction_type:
+            labels.append(f"类型 → {_transaction_type_label(after.transaction_type)}")
+        if after.amount_cents != before.amount_cents:
+            labels.append(f"金额 → {currency_label(after.currency)}{after.amount:.2f}")
+        for name, label in _EDIT_LEDGER_LABELS.items():
+            if getattr(after, name) != getattr(before, name):
+                labels.append(f"{label} → {getattr(after, name)}")
         return labels
 
     # 编辑
@@ -1230,17 +1176,13 @@ class LedgerHandler(DbOpsMixin):
             return item
 
         try:
-            requested_updates = self._parse_edit_updates(edit_str)
-            apply_updates, normalized = self._normalize_edit_updates(item, requested_updates)
+            updated = await self._update_item(item, self._parse_edit_updates(edit_str))
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
+        if updated is None:
+            return {"status": "warning", "message": "⚠️ 账目内容没有变化"}
 
-        await self._db_update_with_log(
-            item_id, apply_updates, user_id, action="edit_ledger", expected_version=item.version
-        )
-
-        field_labels = self._format_edit_labels(apply_updates, normalized)
-        changes      = "\n".join(f"  • {label}" for label in field_labels)
+        changes = "\n".join(f"  • {label}" for label in self._format_edit_labels(item, updated))
         return {
             "status": "success",
             "message": (
@@ -1265,7 +1207,7 @@ class LedgerHandler(DbOpsMixin):
         if isinstance(item, dict):
             return item
 
-        await self._db_soft_delete_with_log(item_id, user_id, item_type=ItemType.LEDGER.value)
+        await self._delete_item(item)
 
         return {
             "status": "success",

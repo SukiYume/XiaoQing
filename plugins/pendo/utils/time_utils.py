@@ -170,6 +170,18 @@ def resolve_source_wall_time(parsed: datetime, field_name: str, source_zone: Zon
     return next(iter(candidates.values()))
 
 
+def next_day_midnight(text: str) -> str:
+    """把 ``24:00`` 写成次日零点，其他写法原样返回。"""
+
+    match = re.fullmatch(
+        r"(\d{4}-\d{2}-\d{2})[T\s]24:00(?::00(?:\.0{1,6})?)?(Z|[+-]\d{2}:\d{2})?", text
+    )
+    if not match:
+        return text
+    day = datetime.strptime(match[1], "%Y-%m-%d") + timedelta(days=1)
+    return f"{day:%Y-%m-%d}T00:00:00{(match[2] or '').replace('Z', '+00:00')}"
+
+
 def normalize_datetime_for_storage(value: object, field_name: str, source_zone: ZoneInfo) -> str:
     """把 ISO 时间或明确的墙钟时间换成带 UTC 偏移的 ISO 值。"""
 
@@ -180,7 +192,7 @@ def normalize_datetime_for_storage(value: object, field_name: str, source_zone: 
         if not text:
             raise ValueError(f"{field_name} is required")
         try:
-            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(next_day_midnight(text).replace("Z", "+00:00"))
         except ValueError as exc:
             raise ValueError(f"Invalid {field_name}, expected ISO datetime") from exc
     if parsed.utcoffset() is None:

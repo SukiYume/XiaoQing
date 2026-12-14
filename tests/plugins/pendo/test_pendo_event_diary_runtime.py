@@ -117,7 +117,9 @@ def test_event_collection_reminder_update_rolls_back_every_child(monkeypatch, db
         for index, child_id in enumerate(child_ids, 1)
     }
     with pytest.raises(RuntimeError, match="注入系列提醒失败"):
-        db.update_event_collection_reminders(collection_id, owner_id, updates, new_rules)
+        db.update_event_collection(
+            collection_id, {"reminder_rules": new_rules}, owner_id, child_updates=updates
+        )
 
     for index, child_id in enumerate(child_ids, 1):
         child = db.get_item(child_id, owner_id)
