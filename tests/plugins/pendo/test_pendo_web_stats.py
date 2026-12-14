@@ -13,10 +13,9 @@ from plugins.pendo.web.analytics.ledger_insights import build_ledger_insights
 from plugins.pendo.web.api import items as items_api
 from plugins.pendo.web.api import settings as settings_api
 from plugins.pendo.web.api import stats as stats_api
+from tests.helpers.app_test_support import log_in
 from tests.helpers.assertions import assert_http_error as _assert_http_error
-from tests.helpers.pendo_test_support import insert_item
-from tests.helpers.pendo_web_api_test_support import api_client
-from tests.helpers.web_test_support import log_in
+from tests.helpers.pendo_test_support import api_client, insert_item, pendo_context
 
 
 @pytest.mark.parametrize(
@@ -408,7 +407,6 @@ def test_note_and_event_handlers_apply_persisted_default_category(db):
     from plugins.pendo.handlers.event import EventHandler
     from plugins.pendo.handlers.note import NoteHandler
     from plugins.pendo.services.ai_parser import AIParser
-    from tests.helpers.pendo_test_support import pendo_context
 
     owner_id = "u-handler-default-category"
     db.update_user_settings(owner_id, {"default_category": "工作手稿"})

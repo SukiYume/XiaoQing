@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 
 from icalendar import Calendar
 
+from tests.helpers.app_test_support import log_in
 from tests.helpers.pendo_test_support import insert_item
-from tests.helpers.web_test_support import log_in
 
 
 def test_subscription_preserves_elapsed_time_across_dst(client, web, db):

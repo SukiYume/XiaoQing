@@ -16,12 +16,12 @@ from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.utils import db_ops
 from plugins.pendo.utils.identifiers import is_canonical_internal_id, public_id, public_id_matches
 from tests.helpers import private_scope
+from tests.helpers.app_test_support import log_in
 from tests.helpers.assertions import logged_events
 from tests.helpers.pendo_test_support import (
     insert_item,
     pendo_context,
 )
-from tests.helpers.web_test_support import log_in
 
 
 class TestPendoRuntimeBoundaries:

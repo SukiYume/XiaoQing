@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
@@ -33,18 +34,15 @@ from plugins.xiaoqing_chat.runtime_state import (
 )
 from tests.helpers import group_scope, private_scope
 from tests.helpers.assertions import message_parts
-from tests.helpers.xiaoqing_chat_memory_test_support import (
-    MemoryHarness,
-    chat_context,
-    put_history,
-    self_texts,
-)
 from tests.helpers.xiaoqing_chat_test_support import (
+    MemoryHarness,
     ScriptedChatModel,
     ack_reply_delivery,
     bot_message,
     chat_message_event,
+    put_history,
     scripted_chat_context,
+    self_texts,
     settle_chat_background,
     user_message,
 )
@@ -140,8 +138,9 @@ async def _extract(setup, chat_id: str, reply: str, model) -> bool:
     history = put_history(
         state, chat_id, [user_message("在干嘛", now - 5), bot_message(reply, now)]
     )
+    services = SimpleNamespace(memory=memory.service(chat_id))
     return await life_extract.extract_life_records(
-        context  = chat_context(memory, data_dir, chat_id),
+        context=SimpleNamespace(data_dir=data_dir, capabilities=services),
         state    = state,
         life_cfg = XiaoQingChatConfig().life,
         secrets  = {"_ai": model},

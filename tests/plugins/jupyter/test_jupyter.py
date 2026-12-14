@@ -6,9 +6,12 @@ import json
 import logging
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from queue import Empty as QueueEmpty
+from queue import Queue
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -28,7 +31,61 @@ from plugins.jupyter.jupyter_config import (
 from plugins.jupyter.jupyter_manager import JupyterKernelManager
 from tests.helpers.assertions import logged_events, redacted_field, text_segments_text
 from tests.helpers.http import image_bytes
-from tests.helpers.jupyter_test_support import KernelBackend, install_kernel_backend
+
+
+class KernelBackend:
+    """替换第三方 ``KernelManager`` 类的工厂：每次启动内核产出一个替身，并记下来供测试查看。
+
+    responder 和 block_start 在测试里改写，之后产出的内核按它们行事。
+    """
+
+    def __init__(self) -> None:
+        self.kernels: list[Mock]                                         = []
+        self.responder: Callable[[str], list[dict[str, Any]]] | None     = None
+        self.block_start: tuple[threading.Event, threading.Event] | None = None
+
+    def __call__(self, **_kwargs):
+        kernel = Mock(alive=False, shutdown_calls=0, shutdown_fails=None, kernel_name="python3")
+        client          = kernel.client.return_value
+        client.executed = []
+        messages        = Queue()
+
+        def execute(code):
+            client.executed.append(code)
+            msg_id = str(len(client.executed))
+            if len(client.executed) > 1 and self.responder:
+                for message in self.responder(code):
+                    messages.put({**message, "parent_header": {"msg_id": msg_id}})
+            messages.put(
+                {
+                    "msg_type"     : "status",
+                    "content"      : {"execution_state": "idle"},
+                    "parent_header": {"msg_id": msg_id},
+                }
+            )
+            return msg_id
+
+        def start():
+            kernel.alive = True
+            if self.block_start:
+                entered, release = self.block_start
+                entered.set()
+                assert release.wait(2)
+
+        def shutdown(now):
+            assert now is True
+            kernel.shutdown_calls += 1
+            if kernel.shutdown_fails:
+                raise RuntimeError(kernel.shutdown_fails)
+            kernel.alive = False
+
+        client.execute.side_effect = execute
+        client.get_iopub_msg.side_effect = lambda timeout: messages.get(timeout=timeout)
+        kernel.is_alive.side_effect        = lambda: kernel.alive
+        kernel.start_kernel.side_effect    = start
+        kernel.shutdown_kernel.side_effect = shutdown
+        self.kernels.append(kernel)
+        return kernel
 
 
 @pytest.fixture
@@ -39,7 +96,10 @@ async def kernel_backend(monkeypatch: pytest.MonkeyPatch):
 
     manager_class = jupyter_manager.JupyterKernelManager
     backend       = KernelBackend()
-    install_kernel_backend(monkeypatch, backend)
+    monkeypatch.setattr(jupyter_manager, "JUPYTER_AVAILABLE", True)
+    monkeypatch.setattr(jupyter_manager, "IMPORT_ERROR", None)
+    monkeypatch.setattr(jupyter_manager, "KernelManager", backend)
+    monkeypatch.setattr(jupyter_main, "_DEPENDENCY_PROBED", False)
     with manager_class._instances_lock:  # noqa: SLF001 - 隔离其他用例留下的全局注册表。
         manager_class._instances.clear()  # noqa: SLF001
         manager_class._quarantined_instances.clear()  # noqa: SLF001

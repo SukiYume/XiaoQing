@@ -29,7 +29,8 @@ from tests.helpers.app_test_support import (
 )
 from tests.helpers.assertions import logged_events
 from tests.helpers.asyncio_tools import wait_until
-from tests.helpers.plugin_manager_test_support import shipped_service
+from tests.helpers.companion_test_support import CompanionHarness
+from tests.helpers.plugin_manager_test_support import shipped_commands, shipped_service
 
 ME     = 10001  # 私聊里的普通用户
 FRIEND = 10002  # 另一个普通用户
@@ -851,8 +852,6 @@ async def test_shutdown_preserves_urgent_offer_for_a_private_status_followup(tmp
     from core.sdk.interfaces import PluginPrincipal
     from core.sdk.message import PluginRequest
     from plugins.xiaoqing_companion import main
-    from tests.helpers.companion_test_support import CompanionHarness
-    from tests.helpers.plugin_manager_test_support import shipped_commands
 
     scope         = private_scope(ME)
     harness       = CompanionHarness(tmp_path)

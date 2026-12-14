@@ -12,9 +12,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from starlette.testclient import TestClient
 
 from core.app import XiaoQingApp
 from core.app.scheduling import AppSchedulingMixin, ScheduledSettlements
+from core.app.web import WebHost
 from core.runtime.identity import AppIdentityService, IdentityRegistry
 from core.runtime.plugin_manager import LoadedPlugin
 from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
@@ -313,6 +315,22 @@ def identity_service(*admins: str, path: Path = Path("absent.sqlite3")) -> AppId
     service = AppIdentityService(IdentityRegistry(path, {}))
     service.load_admins({"admin_user_ids": admins})
     return service
+
+
+def web_host(root: Path, **settings: Any) -> WebHost:
+    """网页服务：不启动机器人，也不占端口。登录会话和账号绑定存在 ``root``。"""
+
+    defaults = {"enabled": True, "host": "127.0.0.1", "port": 12001, "secure_cookie": False}
+    identity = identity_service(path=root / "identity.sqlite3")
+    return WebHost(SimpleNamespace(identity_service=identity, config={"web": defaults | settings}))
+
+
+def log_in(client: TestClient, host: WebHost, account: str) -> dict[str, str]:
+    """让这个浏览器换成 ``account`` 登录，返回写请求要带的请求头。"""
+
+    response = client.post("/session", json={"code": host.logins.issue_code(account)})
+    assert response.status_code == 200, response.text
+    return {"X-CSRF-Token": response.json()["data"]["csrf_token"]}
 
 
 def user_principal(app: XiaoQingApp, user_id: int, group_id: int | None = None, role: str = ""):

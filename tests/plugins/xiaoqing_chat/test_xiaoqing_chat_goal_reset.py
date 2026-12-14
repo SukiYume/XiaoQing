@@ -19,8 +19,11 @@ from tests.helpers import group_scope
 from tests.helpers.assertions import logged_events
 from tests.helpers.filesystem_faults import fail_next_write
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
-from tests.helpers.xiaoqing_chat_test_support import set_context_principal
+from tests.helpers.xiaoqing_chat_test_support import (
+    MemoryHarness,
+    set_context_principal,
+    settle_chat_background,
+)
 
 
 async def test_group_reset_removes_per_chat_files(
@@ -174,7 +177,6 @@ async def test_name_call_history_follows_delivery(
 ):
     from core.sdk.message import PluginRequest
     from plugins.xiaoqing_chat.handlers import call_bot_name_only
-    from tests.helpers.xiaoqing_chat_test_support import settle_chat_background
 
     set_context_principal(mock_context, sample_private_event)
     scope                     = mock_context.principal.scope

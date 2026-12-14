@@ -28,8 +28,8 @@ from plugins.xiaoqing_memory.model import Note
 from tests.helpers import group_scope
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.settings_snapshot import principal_in
-from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
 from tests.helpers.xiaoqing_chat_test_support import (
+    MemoryHarness,
     ScriptedChatModel,
     ack_reply_delivery,
     bot_replies,

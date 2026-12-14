@@ -1,5 +1,8 @@
-"""Pendo 测试共用的数据库、时钟、命令目录与投递回执。"""
+"""Pendo 测试共用的数据库、时钟、命令目录、投递回执、网页客户端和导入导出样本。"""
 
+import io
+import json
+import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -9,18 +12,27 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
 
 from core.sdk.interfaces import PluginCapabilities
 from core.shared.log import MetricsCollector
+from plugins.pendo.services.db import Database
 from plugins.pendo.utils import db_ops
+from plugins.pendo.web.deps import get_current_user, get_db
+from plugins.pendo.web.services.transfer_bundle import (
+    BUNDLE_PATHS,
+    build_manifest,
+    encode_records,
+    write_bundle,
+)
+from tests.helpers.app_test_support import log_in
 from tests.helpers.plugin_manager_test_support import shipped_commands
 
 
 @contextmanager
 def managed_pendo_database(tmp_path: Path):
     """创建独立 Pendo 数据库，并确保连接在测试结束时关闭。"""
-
-    from plugins.pendo.services.db import Database
 
     database = Database(str(tmp_path / "pendo.db"))
     try:
@@ -183,3 +195,102 @@ def assert_cny_aggregate(actual: Any, expected: dict[str, int | float]) -> None:
 # 保留真实数据库的默认值、校验、事务和返回 ID。
 def insert_item(db, owner_id, kind, title, **fields):
     return db.insert_item({"owner_id": owner_id, "type": kind, "title": title, **fields})
+
+
+@contextmanager
+def api_client(db: Database, owner_id: str, *routers: APIRouter) -> Iterator[TestClient]:
+    """跳过登录，让请求以 ``owner_id`` 的身份访问 ``routers``。"""
+
+    app = FastAPI()
+    for router in routers:
+        app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: owner_id
+    app.dependency_overrides[get_db]           = lambda: db
+    with TestClient(app) as client:
+        yield client
+
+
+OWNER_ID = "u-transfer"
+
+
+@pytest.fixture()
+def auth_headers(client: Any, web: Any) -> dict[str, str]:
+    """测试用户登录后写请求要带的请求头。"""
+
+    return log_in(client, web, OWNER_ID)
+
+
+def seed_items(db: Database) -> None:
+    """写入覆盖五类条目和范围内外日期的导出样本。"""
+
+    for month in ("02", "03"):
+        day      = f"2026-{month}-09"
+        stamp    = f"{day}T10:00:00+08:00"
+        label    = "in" if month == "03" else "out"
+        task_id  = f"task_due_{label}"
+        event_id = f"event_{label}"
+        common   = {"owner_id": OWNER_ID, "created_at": stamp, "updated_at": stamp}
+        rows     = {
+            event_id: {
+                "type"        : "event",
+                "start_time"  : stamp,
+                "end_time"    : f"{day}T11:00:00+08:00",
+                "participants": ["A", "B"],
+                "timezone"    : "Asia/Shanghai",
+            },
+            task_id: {
+                "type"        : "task",
+                "plan_date"   : day,
+                "deadline_at" : stamp,
+                "status"      : "open",
+                "remind_times": [stamp],
+            },
+            f"ledger_{label}": {
+                "type"            : "ledger",
+                "ledger_date"     : day,
+                "transaction_type": "expense",
+                "amount"          : 23.5,
+            },
+            f"note_{label}": {
+                "type"         : "note",
+                "content"      : "关联记录",
+                "references"   : [{"kind": "item", "id": task_id}],
+                "related_items": [event_id],
+            },
+            f"diary_{label}": {
+                "type"       : "diary",
+                "diary_date" : day,
+                "content"    : "日记正文",
+                "mood"       : "happy",
+                "mood_score" : 8,
+                "weather"    : "sunny",
+                "template_id": "tpl-1",
+            },
+        }
+        if month == "03":
+            rows["task_fallback_created"] = {"type": "task", "status": "open"}
+        for item_id, fields in rows.items():
+            db.insert_item(dict(common, id=item_id, title=item_id, **fields))
+
+
+def build_sample_bundle_bytes(
+    records_by_type: dict[str, list[dict[str, Any]]], *, timezone_name: str = "Asia/Shanghai"
+) -> bytes:
+    """和导出接口一样打包。"""
+
+    return write_bundle(
+        build_manifest({"types": list(records_by_type)}, timezone_name),
+        {BUNDLE_PATHS[kind]: encode_records(rows) for kind, rows in records_by_type.items()},
+    )
+
+
+def build_raw_bundle(*members: tuple[str, bytes], **manifest: Any) -> bytes:
+    """原样写入给出的成员，内容可以故意写错；``manifest`` 覆盖清单里的同名字段。"""
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        content = {**build_manifest({"types": []}, "Asia/Shanghai"), **manifest}
+        archive.writestr("manifest.json", json.dumps(content))
+        for path, payload in members:
+            archive.writestr(path, payload)
+    return buffer.getvalue()

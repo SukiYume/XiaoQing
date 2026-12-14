@@ -18,6 +18,7 @@ from core.sdk.message import PluginRequest
 from plugins.xiaoai import auth, catalog, client, home, login, main, operations, planner, weather
 from tests.helpers.assertions import logged_events, message_parts
 from tests.helpers.http import callback_result, mocked_aiohttp
+from tests.helpers.plugin_manager_test_support import shipped_commands
 
 LAMP    = catalog.device_key("123")
 FEEDER  = "xiaomi.feeder.pi2001"
@@ -764,7 +765,6 @@ async def test_message_login_selects_speaker_and_commits_only_after_owner_select
     # 入口先按随插件发布的命令声明核对群聊和管理员身份。
     from core.sdk.interfaces import PluginPrincipal
     from core.sdk.router import command_access
-    from tests.helpers.plugin_manager_test_support import shipped_commands
 
     for declaration in shipped_commands("xiaoai", main.handle):
         private = PluginPrincipal(kind="user", user_id=100, is_private=True)

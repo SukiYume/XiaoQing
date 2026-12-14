@@ -31,7 +31,7 @@ from plugins.xiaoqing_agent.tools import (
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
 from tests.helpers.http import PNG_BYTES
 from tests.helpers.plugin_manager_test_support import load_production_catalog
-from tests.helpers.xiaoqing_agent_test_support import ADMIN_ID, agent_context
+from tests.helpers.xiaoqing_agent_test_support import ADMIN_ID, FakeAI, agent_context
 
 
 @pytest.mark.parametrize("stop", ["none", "error", "incomplete", "duplicate", "update"])
@@ -221,8 +221,6 @@ async def test_denied_catalog_and_command_report_blocked_without_running(tmp_pat
 
 async def test_read_image_uses_vision_and_rejects_invalid_input(tmp_path):
     from PIL import Image
-
-    from tests.helpers.xiaoqing_agent_test_support import FakeAI
 
     ai = FakeAI([{"choices": [{"message": {"content": "截止日期：11月13日"}}]}])
     env = _env(tmp_path, agent_context(tmp_path / "data", ai=ai))

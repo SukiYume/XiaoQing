@@ -9,12 +9,14 @@ from typing import Any
 import pytest
 
 from plugins.pendo.web.services.transfer_bundle import read_bundle
-from tests.helpers.pendo_test_support import insert_item, reject_inserts
-from tests.helpers.pendo_web_transfer_test_support import (
+from tests.helpers.app_test_support import log_in
+from tests.helpers.pendo_test_support import (
     OWNER_ID,
     build_sample_bundle_bytes,
+    insert_item,
+    reject_inserts,
+    seed_items,
 )
-from tests.helpers.web_test_support import log_in
 
 
 def _bundle(**groups):
@@ -165,7 +167,6 @@ def test_unavailable_id_is_remapped_without_touching_its_owner(
 
 
 def test_five_type_zip_round_trip_to_another_owner(client, db, auth_headers, web):
-    from tests.helpers.pendo_web_transfer_test_support import seed_items
 
     seed_items(db)
     insert_item(

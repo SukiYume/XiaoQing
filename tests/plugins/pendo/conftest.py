@@ -11,12 +11,14 @@ from fastapi.testclient import TestClient
 
 from core.sdk.interfaces import PluginPrincipal
 from plugins.pendo.web.server import create_app
+from tests.helpers.app_test_support import web_host
+from tests.helpers.assertions import text_segments_text
+from tests.helpers.pendo_test_support import auth_headers as auth_headers
 from tests.helpers.pendo_test_support import (
     insert_item,
     managed_pendo_database,
+    pendo_service_context,
 )
-from tests.helpers.pendo_web_transfer_test_support import auth_headers as auth_headers
-from tests.helpers.web_test_support import web_host
 
 
 @pytest.fixture(name="db")
@@ -110,8 +112,6 @@ def pendo_chat(db, tmp_path):
     from core.sdk.message import PluginRequest
     from core.sdk.session import SessionManager
     from plugins.pendo import main as pendo
-    from tests.helpers.assertions import text_segments_text
-    from tests.helpers.pendo_test_support import pendo_service_context
 
     sessions = SessionManager()
     with pendo_service_context(db, tmp_path, session_manager=sessions) as context:

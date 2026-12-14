@@ -16,7 +16,7 @@ from core.sdk.router import command_access
 from plugins.codex import main as codex_main
 from plugins.codex.config import load_plugin_config
 from tests.helpers import private_scope
-from tests.helpers.assertions import message_parts
+from tests.helpers.assertions import message_parts, text_segments_text
 from tests.helpers.asyncio_tools import run_with_subprocess_loop, wait_until
 from tests.helpers.codex_test_support import (
     FakeRunner,
@@ -315,7 +315,6 @@ async def test_agent_interruption_releases_the_session(context, stop):
 
 
 async def test_queue_controls_and_restart_recover_sessions(tmp_path):
-    from tests.helpers.assertions import text_segments_text
 
     context = codex_context(tmp_path)
     runner  = FakeRunner()

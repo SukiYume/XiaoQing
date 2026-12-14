@@ -12,8 +12,8 @@ from fastapi import HTTPException
 from plugins.pendo.core.exceptions import ItemNotFoundException, ItemVersionConflictException
 from plugins.pendo.services.db import Database
 from plugins.pendo.web.api import events as events_api
+from tests.helpers.app_test_support import log_in
 from tests.helpers.pendo_test_support import insert_item, reject_inserts
-from tests.helpers.web_test_support import log_in
 
 
 def _create_collection(

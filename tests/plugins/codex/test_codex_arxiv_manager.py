@@ -21,6 +21,7 @@ from tests.helpers.codex_test_support import (
     wait_manager_idle,
 )
 from tests.helpers.companion_test_support import CompanionHarness
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 async def test_system_arxiv_summary_fans_out_once_and_never_uses_old_session_owner(tmp_path):
@@ -130,7 +131,6 @@ async def test_same_date_replays_only_when_canonical_link_set_matches(context):
 
 async def test_arxiv_summary_public_entrypoint_rejects_wrong_context(tmp_path):
     # 谁能触发由 Core 按 /codex 的声明在发出能力时决定；这里只检查调用落在 Codex 自己的上下文里。
-    from tests.helpers.settings_snapshot import plugin_test_context
 
     context = plugin_test_context(
         tmp_path,

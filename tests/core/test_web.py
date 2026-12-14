@@ -19,8 +19,7 @@ from core.runtime.models import PluginManifest
 from core.sdk.interfaces import PluginPrincipal
 from core.sdk.web import web_visitor
 from core.shared.exceptions import ConfigLoadError
-from tests.helpers.app_test_support import load_test_plugin, set_app_config
-from tests.helpers.web_test_support import log_in, web_host
+from tests.helpers.app_test_support import load_test_plugin, log_in, set_app_config, web_host
 
 SITE = """
 from starlette.applications import Starlette

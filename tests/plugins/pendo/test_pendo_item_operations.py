@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from tests.helpers.app_test_support import log_in
 from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
-from tests.helpers.web_test_support import log_in
 
 OWNER = "qq:1001"
 MOMENT = datetime(2031, 6, 20, 21, 30, tzinfo=ZoneInfo("Asia/Shanghai"))

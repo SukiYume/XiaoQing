@@ -24,17 +24,18 @@ from plugins.xiaoqing_memory.model import Note
 from plugins.xiaoqing_memory.scopes import group_subject
 from tests.helpers import group_scope, private_scope
 from tests.helpers.companion_test_support import CompanionHarness
-from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
 from tests.helpers.xiaoqing_chat_test_support import (
     HOUR,
     NOW,
     SCENE_IDS,
+    MemoryHarness,
     Run,
     ScriptedChatModel,
     bot_message,
     commit,
     deliver,
     proactive_run,
+    put_history,
     scene,
     settle_chat_background,
     user_message,

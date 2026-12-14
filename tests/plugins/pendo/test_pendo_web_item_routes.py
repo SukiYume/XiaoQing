@@ -10,9 +10,9 @@ import pytest
 from plugins.pendo.services.db import Database
 from plugins.pendo.utils.validators import normalize_item_fields
 from plugins.pendo.web.api import items as items_api
+from tests.helpers.app_test_support import log_in
 from tests.helpers.assertions import assert_http_error as _assert_http_error
 from tests.helpers.pendo_test_support import assert_cny_aggregate
-from tests.helpers.web_test_support import log_in
 
 
 def _normalized_item(owner_id: str, item_type: str, **overrides: Any) -> dict[str, Any]:

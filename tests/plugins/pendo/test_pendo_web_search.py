@@ -7,8 +7,7 @@ import pytest
 from plugins.pendo.utils.time_utils import now_in_timezone
 from plugins.pendo.web.api import search as search_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
-from tests.helpers.pendo_test_support import insert_item
-from tests.helpers.pendo_web_api_test_support import api_client
+from tests.helpers.pendo_test_support import api_client, insert_item
 
 
 def test_search_presets_apply_dates_and_status_without_keyword_matches(db):

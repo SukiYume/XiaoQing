@@ -6,7 +6,7 @@ import itertools
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
-from functools import reduce
+from functools import partial, reduce
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,14 +30,62 @@ from plugins.xiaoqing_chat.reply_generator import ReplyDraft, generate_reply_dra
 from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state, get_state
 from plugins.xiaoqing_chat.turn_generation import ensure_user_message_recorded
+from plugins.xiaoqing_memory import main as memory_main
+from plugins.xiaoqing_memory.store import MemoryStore
 from tests.helpers import group_scope
 from tests.helpers.app_test_support import schedule_delivery_app
 from tests.helpers.assertions import logged_events
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import PNG_BYTES
-from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import plugin_test_context, with_settings_reader
-from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
+from tests.helpers.plugin_manager_test_support import shipped_commands, shipped_manifest
+from tests.helpers.settings_snapshot import plugin_test_context, principal_in, with_settings_reader
+
+MEMORY_METHODS = tuple(item.callback for item in shipped_manifest("xiaoqing_memory").services)
+
+
+class MemoryHarness:
+    """真的统一记忆：临时目录里的 xiaoqing_memory，和 Core 一样写入调用方与范围。"""
+
+    def __init__(self, root: Path) -> None:
+        self.context = plugin_test_context(
+            root,
+            "xiaoqing_memory",
+            data_dir = root / "xiaoqing_memory",
+            config   = {"bot_name": "小青", "plugins": {"xiaoqing_memory": {"enabled": True}}},
+        )
+
+    @property
+    def store(self) -> MemoryStore:
+        return memory_main.get_runtime(self.context).store
+
+    def service(self, scope: str) -> SimpleNamespace:
+        context = replace(self.context, caller="xiaoqing_chat", principal=principal_in(scope))
+        calls = {
+            name: partial(getattr(memory_main, name), context=context) for name in MEMORY_METHODS
+        }
+        return SimpleNamespace(**calls)
+
+
+def put_history(state: Any, chat_id: str, messages: list[Any]) -> list[Any]:
+    """把消息放进聊天的近期历史（推送给统一记忆的就是这份），返回刚放进去的那几条。"""
+
+    for message in messages:
+        state.memory_store.append(
+            chat_id,
+            role          = message.role,
+            name          = message.name,
+            user_id       = message.user_id,
+            content       = message.content,
+            ts            = message.ts,
+            source_plugin = message.source_plugin,
+        )
+    return state.memory_store.get(chat_id)[-len(messages) :] if messages else []
+
+
+async def self_texts(harness: MemoryHarness, scope: str) -> list[str]:
+    """从统一记忆签发给当前会话的服务读取自述。"""
+    result = await harness.service(scope).recall({"purpose": "self", "self_limit": 12})
+    return [entry["text"] for entry in (*result["self_entries"], *result["stories"])]
 
 
 def reset_chat_state() -> None:

@@ -31,9 +31,9 @@ from plugins.xiaoqing_chat.store_base import reset_generation
 from tests.helpers import group_scope, private_scope
 from tests.helpers.app_test_support import identity_service, schedule_delivery_app
 from tests.helpers.settings_snapshot import settings_snapshot
-from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
 from tests.helpers.xiaoqing_chat_test_support import (
     SCENE_IDS,
+    MemoryHarness,
     Run,
     ScriptedChatModel,
     commit,

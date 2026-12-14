@@ -20,11 +20,11 @@ from plugins.pendo.web.services.transfer_bundle import (
     write_bundle,
 )
 from plugins.pendo.web.utils import preset_range
-from tests.helpers.pendo_test_support import insert_item
-from tests.helpers.pendo_web_transfer_test_support import (
+from tests.helpers.pendo_test_support import (
     OWNER_ID,
     build_raw_bundle,
     build_sample_bundle_bytes,
+    insert_item,
     seed_items,
 )
 
