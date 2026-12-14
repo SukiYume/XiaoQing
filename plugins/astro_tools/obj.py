@@ -11,6 +11,8 @@ from core.sdk.plugin_base import run_sync
 from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
+    BoundedHttpResponse,
+    HttpStatusError,
     JsonLimits,
     ResponseFormatError,
     parse_bounded_json,
@@ -21,6 +23,7 @@ from core.shared.text import has_control_characters
 from .coord import icrs_strings
 
 SIMBAD_TAP_SYNC_URL                    = "https://simbad.cds.unistra.fr/simbad/sim-tap/sync"
+SIMBAD_MIRROR_TAP_SYNC_URL             = "https://simbad.cfa.harvard.edu/simbad/sim-tap/sync"
 SIMBAD_CONNECT_TIMEOUT_SECONDS         = 3
 SIMBAD_REQUEST_TIMEOUT_SECONDS         = 12
 SIMBAD_TRANSPORT_TOTAL_TIMEOUT_SECONDS = 14
@@ -129,13 +132,12 @@ def _validate_simbad_payload(payload: object) -> SimbadRow | None:
     )
 
 
-def _query_simbad_object(name: str) -> SimbadRow | None:
-    """通过受限同步 HTTP 请求查询单个 SIMBAD 对象。"""
+def _post_simbad(url: str, query: str) -> BoundedHttpResponse:
+    """向一个 SIMBAD TAP 地址发受限的同步请求。"""
 
-    query    = _build_simbad_query(name)
-    response = requests_request_bounded(
+    return requests_request_bounded(
         "POST",
-        SIMBAD_TAP_SYNC_URL,
+        url,
         limits         = _SIMBAD_BODY_LIMITS,
         mime_policy    = JSON_MIME_POLICY,
         headers        = {"Accept": "application/json"},
@@ -151,6 +153,16 @@ def _query_simbad_object(name: str) -> SimbadRow | None:
         },
         total_timeout_seconds=SIMBAD_TRANSPORT_TOTAL_TIMEOUT_SECONDS,
     )
+
+
+def _query_simbad_object(name: str) -> SimbadRow | None:
+    """查询单个 SIMBAD 对象；CDS 主站不可用时改查官方镜像。"""
+
+    query = _build_simbad_query(name)
+    try:
+        response = _post_simbad(SIMBAD_TAP_SYNC_URL, query)
+    except (HttpStatusError, OSError):
+        response = _post_simbad(SIMBAD_MIRROR_TAP_SYNC_URL, query)
     return _validate_simbad_payload(parse_bounded_json(response, limits=_SIMBAD_JSON_LIMITS))
 
 

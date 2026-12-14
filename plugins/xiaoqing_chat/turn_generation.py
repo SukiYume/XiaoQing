@@ -130,7 +130,7 @@ async def ensure_user_message_recorded(
             said_at or time.time(),
         )
         await report_reactions(context, state, chat_id)
-    # 节律：这条消息落在星期几的几点（只记账本开着的会话），主动开口据此等到通常有人在的时候
+    # 节律：这条消息落在星期几的几点（只记账本开着的会话），供 /companion status 显示
     moment = local_datetime(said_at)
     if state.proactive_state.note_message(
         chat_id,

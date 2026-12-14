@@ -101,10 +101,9 @@ SESSION_MINUTES: dict[str, tuple[int, int]] = {
     "requested_watch": (10, 25),
 }
 
-# 作息活动文字里的关键词表（``Presence.activity``）：anime 偏向动画话题，meal 偏向随手刷热榜且条目减半，
-# no_browse 即使标为空闲也不上网。
+# 作息活动文字里的关键词表（``Presence.activity``）：meal 让刷热榜的条目减半，no_browse 即使标为空闲
+# 也不上网。
 ACTIVITY_AFFINITY: dict[str, tuple[str, ...]] = {
-    "anime"    : ("刷番", "番"),
     "meal"     : ("吃饭", "午饭", "晚饭", "早饭"),
     "no_browse": ("社", "活动", "课", "实验", "考试"),
 }

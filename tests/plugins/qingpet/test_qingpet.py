@@ -8,6 +8,7 @@ from core.sdk.interfaces import PluginPrincipal
 from core.sdk.message import PluginRequest
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.commands.admin_commands import handle_manage_stats
+from plugins.qingpet.commands.advanced_commands import handle_use
 from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database_types import MinigameOutcome
 from plugins.qingpet.services.item_service import buy_item
@@ -68,6 +69,19 @@ def test_bought_items_arrive_in_the_backpack(qingpet_db):
     assert buy_item(qingpet_db, "test_user", 123456, "apple", 5)[0]
 
     assert qingpet_db.get_or_create_inventory("test_user", 123456).items == {"apple": 5}
+
+
+def test_a_toy_cheers_the_pet_up_and_is_used_up(qingpet_db):
+    UserService(qingpet_db).get_or_create_user("test_user", 123456)
+    PetService(qingpet_db).adopt_pet("test_user", 123456, "小白")
+    pet      = qingpet_db.get_pet("test_user", 123456)
+    pet.mood = 50
+    assert qingpet_db.update_pet(pet)
+    assert buy_item(qingpet_db, "test_user", 123456, "ball", 1)[0]
+
+    assert handle_use("test_user", 123456, "小球", qingpet_db)[0]
+    assert qingpet_db.get_pet("test_user", 123456).mood == 60
+    assert not handle_use("test_user", 123456, "小球", qingpet_db)[0]
 
 
 def test_social_visit(qingpet_db):

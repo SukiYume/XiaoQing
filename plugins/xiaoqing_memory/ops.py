@@ -38,7 +38,7 @@ SELF_HOURS: dict[str, tuple[float, float]] = {
 }
 LOOP_KEEP_SECONDS = 7 * DAY
 _EVENT_ORIGINS    = {CHAT: frozenset({"user", "self", "tool"}), AGENT: frozenset({"tool"})}
-_LIFE_KEEP_DAYS   = (1, 365)
+_LIFE_KEEP_DAYS   = (1, 730)
 _MAX_EVENTS       = 400
 _MAX_OPS          = 40
 _RECENT_SPEAKERS  = 80

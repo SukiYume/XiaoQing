@@ -92,7 +92,7 @@ python -m pip install -e ".[astro]"
 | `/astro obj mercury`、`venus`、`mars`、`jupiter`、`saturn`、`uranus`、`neptune` | 八大行星的内置资料 |
 | `/astro obj <其他名称>` | 到 SIMBAD 查询坐标、类型、V 星等和光谱型 |
 
-内置资料不依赖 Astropy 和网络。这些名称后面不能再跟参数，也不会转成 SIMBAD 查询。SIMBAD 查询把名称与 SIMBAD 的标识符精确比较，查不到时回复“未找到天体”。
+内置资料不依赖 Astropy 和网络。这些名称后面不能再跟参数，也不会转成 SIMBAD 查询。SIMBAD 会统一目录名的写法，`M31`、`M 31` 和 `NGC224` 都能查到，查不到时回复“未找到天体”。
 
 ### 常数
 
@@ -124,6 +124,8 @@ python -m pip install -e ".[astro]"
 插件无需配置，也不在项目里保存数据文件，每次都按输入即时计算。当前时间由 Astropy 给出，SIMBAD 查询经 Core 的 HTTP 请求发出。
 
 ### SIMBAD 查询
+
+插件先查 CDS 主站，主站返回错误状态或连不上时，改查 CDS 列出的哈佛镜像。
 
 天体名称最多 256 个字符。连接最多等 3 秒，每次等待响应数据最多 12 秒，整个 HTTP 请求最多 14 秒，连同结果处理总共最多等 15 秒。达到 15 秒的总时限时，小青回复 `SIMBAD 查询超时，请稍后再试。` 如果 HTTP 请求先出错或超时，则回复 `操作失败：…`。
 

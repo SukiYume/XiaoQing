@@ -99,7 +99,7 @@ Core 按顺序尝试有密钥的模型，遇到允许切换的错误时使用下
 |---|---|---|
 | `aiohttp` | 必需 | 媒体下载与 HTTP 客户端 |
 | `pydantic` | 必需 | 行为配置校验 |
-| `PIL`（Pillow） | 可选 | 图片与动图分析。没装时，纯文本聊天照常运行 |
+| `PIL`（Pillow） | 必需 | 图片与动图分析 |
 
 插件还向 Core 申请了四项 capability（能力，即经 Core 授权才能用的接口）：
 
@@ -643,9 +643,9 @@ Core 拿到发送结果后，通过 `ScheduledDelivery.settle` 交给插件当�
   - 较短的回复如果还没到条数上限，可以再按逗号、省略号或波浪号拆分较长的句子（`clause_split`）。大约每 `clause_bubble_chars` 字一条，二三十字通常拆成两条，四十五字以上才会拆成三条。气泡末尾的逗号会去掉，省略号和波浪号会保留。括号和引号在附近成对出现时才保护其中的内容；“:(”不算括号，数字中间的逗号不拆。有链接、邮箱、代码或列表时，不按逗号拆。
   - 对方要求几句话或多少字时，只按整句分段。要求一百字以上的成品（“写个 800 字的检讨”）时，整篇作为一条，保留段落和标点。
   - 句子比气泡多时，多出的句子连在最后一条，正文不删。80 字以内的气泡会去掉行尾单个句号；更长的讲解和文稿保持原标点。
-- **清理句尾和表情**（`plugins/xiaoqing_chat/llm/decorations.py`）：先删除词表里的站名等句尾垃圾词；如果聊天本来就在说这个词，就保留。再查看最近 6 条已发出的聊天回复，刚用过 emoji、句尾波浪号、括号动作（“（笑）”）、内置表情或表情包，这次的这些装饰就去掉。句尾直接写出的表情名（“吃保底了捂脸”）换成真正的内置表情；近期已有装饰时就删掉。列表、代码和超过 80 字的内容保持不变；如果删完什么都不剩，也保留原内容。agent 当轮回复也按这套规则处理装饰，但不清理句尾垃圾词；因为没有表情素材，表情名会直接去掉。单条回复开头误带的“你：”会清掉，多人对话保留各自的标签。
+- **清理句尾和表情**（`plugins/xiaoqing_chat/llm/decorations.py`）：先删除词表里的站名等句尾垃圾词；如果聊天本来就在说这个词，就保留。再查看最近 6 条已发出的聊天回复，刚用过 emoji、句尾波浪号、括号动作（“（笑）”）、内置表情或表情包，这次就去掉 emoji、波浪号、括号动作和内置表情，表情包照发。句尾直接写出的表情名（“吃保底了捂脸”）换成真正的内置表情；近期已有装饰时就删掉。列表、代码和超过 80 字的内容保持不变；如果删完什么都不剩，也保留原内容。agent 当轮回复也按这套规则处理装饰，但不清理句尾垃圾词；因为没有表情素材，表情名会直接去掉。单条回复开头误带的“你：”会清掉，多人对话保留各自的标签。
 - **像真人一样慢慢打字**（`humanize`）：从收到消息开始，按读消息和打字的速度计算预计时间，随机变化后，正常状态下最多 `max_total_delay_seconds`。忙或睡时，这个上限也会按作息系数放宽。已经花在生成上的时间都算进去，只等剩下的时间；超过了就立即发。
-  - 两个气泡之间会等 `interbubble_min_seconds`～`interbubble_max_seconds`，再加上一部分打字时间（最多 1.2 秒）。
+  - 两个气泡之间会等 `interbubble_min_seconds`～`interbubble_max_seconds`，再加上一部分打字时间（最多 1.2 秒）。`humanize.enable_typing_delay` 关闭时不等。
   - 直接回复默认不等第一条（`apply_to_forced: false`），但气泡之间仍会停顿（`interbubble_applies_to_forced: true`）。如果作息让她慢下来，第一条也可能等待；`/xc` 命令例外。
   - 使用正向 WS 时，Core 通常会在消息处理完后一起发送。为了让停顿真的看得见，中间的气泡会绕过这一步直接发出，最后一条再随回复返回。
 - **太晚或后面还有话就不发**：要接的话在最近 5 条里，就直接发。群里更早的消息，会在第一条引用原话。目标消息后面已有至少 15 条、找不到那条消息或会话已重置，就丢弃。生成前、发送前、气泡之间和最后一条前，如果同一个人后面还有排着的聊天消息，这一轮不再发，话留给后面那一轮一起回（日志 `reason_code=sender_continued`）；已经发出的气泡照常记录。
@@ -770,7 +770,7 @@ Core 拿到发送结果后，通过 `ScheduledDelivery.settle` 交给插件当�
 | `life.self_state_extract_interval_seconds` | `600` | 0–31536000 | 只发现近况时，同一会话至少隔多久再读一次 |
 | `life.enable_daily_life` | `true` | — | 每天安排几件生活小事 |
 | `life.enable_open_loops` | `true` | — | 记录群友要发生的事，并提醒到时间的私聊承诺 |
-| `life.open_loop_followup_hours` | `36` | 大于 0，最多 720 | 时间过去后，多久内还会问起或主动说进展 |
+| `life.open_loop_followup_hours` | `36` | 大于 0，最多 168 | 时间过去后，多久内还会问起或主动说进展 |
 | `life.enable_online_life` | `true` | — | 每轮是否向 `xiaoqing_life` 取网上经历、用语和表达；插件不在或关闭时没有影响 |
 | `life.online_life_timeout_seconds` | `0.8` | 大于 0，最多 5 | 每次取网上内容最多等多久（秒），超时就当没有内容 |
 | `life.enable_life_memes` | `true` | — | 是否定时从 `xiaoqing_life` 导入梗图；插件不在或关闭时不处理 |
@@ -870,7 +870,7 @@ python -m pytest tests/plugins/xiaoqing_chat -q
 
 ### 看不懂图
 
-1. 确认打开了 `media.enable_inbound_media_context`，并装好了 Pillow。
+1. 确认打开了 `media.enable_inbound_media_context`。
 2. 检查消息里有没有 `image`、`emoji` 或 `sticker`（`format=animated`），图片链接能不能打开。链接失效时，需要 `channel_media` capability 找回。
 3. 检查 `vision` 使用的 model profile（模型配置）有没有声明支持 `image`，API Key 能不能用。
 4. 检查图片大小、像素、动图帧数和临时下载目录的空间。

@@ -440,7 +440,7 @@ async def _handle_connected_session(
     """处理会话内帮助、状态、历史、图片和远端命令。"""
 
     if _SHUTTING_DOWN:
-        return segments("⚠️ QingSSH 正在重载，请稍后重试")
+        return segments("⚠️ QingSSH 正在关闭，请稍后重试")
 
     server_name   = session.get(SessionKeys.SERVER_NAME)
     command_count = session.get(SessionKeys.COMMAND_COUNT, 0)

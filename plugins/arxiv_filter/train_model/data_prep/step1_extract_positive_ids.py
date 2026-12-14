@@ -11,7 +11,7 @@ Step 1: 从 apod 笔记中提取正样本 arXiv ID 和日期范围
 
 更新方式: 直接重新运行即可，会自动扫描所有笔记文件。
 
-默认读取本机 APOD 笔记目录，也可以通过 APOD_ROOT 环境变量覆盖。
+运行前用 APOD_ROOT 环境变量指定 APOD 笔记目录。
 """
 
 import csv
@@ -31,7 +31,6 @@ from core.shared.atomic_store import atomic_write_text
 # ============================================================
 # 配置
 # ============================================================
-DEFAULT_APOD_ROOT = Path(r"data/apod")
 DATA_PREP_DIR     = Path(__file__).resolve().parent
 CACHE_DIR         = DATA_PREP_DIR / "cache"
 OUTPUT_IDS_CSV    = CACHE_DIR / "positive_ids.csv"
@@ -72,9 +71,9 @@ def extract_from_file(filepath: Path, apod_root: Path) -> tuple[list[dict[str, s
 
 
 def main() -> None:
-    apod_root = Path(os.environ.get("APOD_ROOT", DEFAULT_APOD_ROOT)).expanduser()
-    if not apod_root.exists():
-        raise SystemExit(f"APOD_ROOT 不存在: {apod_root}")
+    if "APOD_ROOT" not in os.environ:
+        raise SystemExit("请用 APOD_ROOT 环境变量指定 APOD 笔记目录")
+    apod_root = Path(os.environ["APOD_ROOT"]).expanduser()
     if not apod_root.is_dir():
         raise SystemExit(f"APOD_ROOT 不是目录: {apod_root}")
     md_files = sorted(apod_root.rglob("AstroPH-*.md"))

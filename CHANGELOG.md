@@ -27,6 +27,7 @@
 - **`/pendo web start` 和 `/pendo web stop` 移除**，网页随小青启动和停止。不想开网页时把 `web.enabled` 设为 `false`。
 - **升级后第一次打开 Pendo 网页要强制刷新一次（Ctrl+F5）**，否则浏览器可能混用旧脚本，页面显示“加载失败”。以后更新不再需要，Pendo 网页和观测站的文件每次都先核对再用缓存。
 - **`websockets` 要 14.0 或更新的版本。**
+- **聊天的 `life.open_loop_followup_hours` 最大是 168 小时**，写得更大时聊天配置加载失败。统一记忆里的话头在约定时间后 7 天就结束，更大的值没有作用。
 - **监控脚本 `run-bot-monitor.ps1` 只剩 `-NapCatPath`、`-DisableNapCat` 和 `-Stop` 三个参数**，日志大小、份数和检查间隔使用固定值。
 
 ### 通道与账号
@@ -78,6 +79,17 @@
 - `config.json` 不是合法 JSON 时，日志给出出错的行号和列号。
 - 入站队列满和处理失败的日志改名为 `inbound.queue.full` 和 `inbound.handler.failed`。
 - 移除压力测试脚本 `scripts/run_core_pressure.py`。
+- Pillow 归入基础依赖。只装基础依赖时，小青也能启动。
+- 日志显示布尔值、返回码、概率、各类计数、原因统计、各步用时和中文命令名，账号、正文和密钥仍写成 `<redacted>`。
+- `config.json` 没有 `plugins` 段时，公开网页使用清单里的端口。`session_timeout` 小于 0.001 时，配置校验直接报错并指出字段。
+- Windows 上找不到外部命令时，`/shell` 提示“找不到可执行命令”，和 Linux 一致。
+- CDS 主站不可用时，`/astro obj` 改查 SIMBAD 的哈佛镜像。
+- `/pendo event reminder` 和 `reminders` 作用相同。`/pendo import` 的说明按实际的导入规则改写。
+- QingPet 的小球可以用 `/宠物 使用 小球` 给宠物加心情。移除从未生效的喜好食物加成。
+- `/life methods` 会继续积累：每次研究记下查法和有没有查到，睡前整理据此提炼。`activity_affinity` 不再读取 `anime`。
+- 查明白的事最多可以在统一记忆里保留 730 天，和 `learning_keep_days` 的范围一致。
+- 聊天关闭 `humanize.enable_typing_delay` 后，气泡之间不再停顿。
+- 准备 arXiv 训练数据前必须设置 `APOD_ROOT`。
 
 ## 6.0.0 — 2026-12-05
 

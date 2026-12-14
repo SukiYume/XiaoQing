@@ -411,7 +411,7 @@ class SSHManager:
 
         if self._servers_load_failed:
             raise RuntimeError(
-                "SSH 服务器配置加载失败，已阻止写入以免覆盖原文件；修复 servers.json 后重新加载插件"
+                "SSH 服务器配置加载失败，已阻止写入以免覆盖原文件；修复 servers.json 后重启小青"
             )
         payload = json.dumps(servers, ensure_ascii=False, indent=4)
         await asyncio.to_thread(atomic_write_text, self.servers_file, payload)

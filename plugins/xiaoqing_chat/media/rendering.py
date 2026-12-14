@@ -17,15 +17,12 @@ from .event_media_analysis import (
 )
 from .loading import (
     inspect_image_payload_details,
-    normalize_source_label,
     read_file_bounded,
     run_media_blocking,
 )
 from .markers import (
     build_fallback_render,
-    build_marker,
     is_low_quality_rendered_media,
-    same_rendered_media,
 )
 from .models import MEDIA_ANALYSIS_PROMPT_VERSION, RenderedMedia, ResolvedMedia
 from .render_cache import (
@@ -86,23 +83,8 @@ def _reusable_cached_render(
             )
             or prompt_version < MEDIA_ANALYSIS_PROMPT_VERSION
         )
-    elif source == "fallback":
-        refresh = True
     else:
-        # 没有来源记录的旧条目：和当前本地兜底结果相同，或只是来源文件名的复述，都要重新分析。
-        placeholder = normalize_source_label(summary_hint or resolved.source_name)
-        refresh     = same_rendered_media(
-            cached_rendered,
-            build_fallback_render(resolved, summary_hint=summary_hint, prefer_emoji=prefer_emoji),
-        ) or (
-            cached_rendered.kind == "image"
-            and bool(placeholder)
-            and cached_rendered.description == placeholder
-            and cached_rendered.marker
-            == build_marker(
-                cached_rendered.kind, cached_rendered.description, cached_rendered.emotion_tags
-            )
-        )
+        refresh = True
     if not refresh:
         log.info(
             LogEvent(

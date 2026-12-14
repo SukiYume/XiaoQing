@@ -198,7 +198,7 @@ def handle_buy(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
 
 
 def handle_use(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """使用道具（加速卡、托管券等）"""
+    """使用加速卡、托管券或玩具。"""
     selected = resolve_pet_for_self_command(db, user_id, group_id, args, "使用")
     if isinstance(selected, str):
         return False, selected
@@ -214,7 +214,7 @@ def handle_use(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
     resolved_item = resolve_item(item_id)
     if resolved_item is None:
         return False, "道具不存在"
-    item_id, _item = resolved_item
+    item_id, item = resolved_item
 
     pet_service = PetService(db)
 
@@ -223,6 +223,9 @@ def handle_use(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
         return success, with_pet_name(pet, message)
     if item_id == "trusteeship_coupon":
         success, message = pet_service.use_trusteeship_coupon(pet, user)
+        return success, with_pet_name(pet, message)
+    if item.item_type == ItemType.TOY:
+        success, message = pet_service.use_toy(pet, user, item_id)
         return success, with_pet_name(pet, message)
     return False, "该道具暂不支持手动使用"
 

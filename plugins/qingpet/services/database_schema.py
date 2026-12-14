@@ -44,7 +44,7 @@ def _create_identity_schema(cursor: sqlite3.Cursor) -> None:
             clean INTEGER DEFAULT 100, energy INTEGER DEFAULT 100,
             health INTEGER DEFAULT 100, age INTEGER DEFAULT 0,
             experience INTEGER DEFAULT 0, intimacy INTEGER DEFAULT 0,
-            personality TEXT DEFAULT '活泼', favorite_food TEXT,
+            personality TEXT DEFAULT '活泼',
             status TEXT DEFAULT '正常', status_expire_time TEXT,
             dress_hat TEXT, dress_clothes TEXT, dress_accessory TEXT,
             dress_background TEXT,

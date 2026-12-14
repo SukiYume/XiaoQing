@@ -194,12 +194,8 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             return await self.delete_event(user_id, rest)
         if command == "list":
             return await self.list_events(user_id, rest or "today")
-        if command == "reminders":
+        if command in ("reminders", "reminder"):
             return await self.handle_reminders(user_id, rest)
-
-        # 常见拼写错误
-        if command == "reminder":
-            return error_result("❌ 没有这个命令\n\n正确用法是: /pendo event reminders <id>")
 
         # 顶层命令误放到 event 下（如 /pendo event confirm xxx）
         if command in TOP_LEVEL_REDIRECTS:

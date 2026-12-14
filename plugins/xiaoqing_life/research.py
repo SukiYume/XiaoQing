@@ -224,6 +224,7 @@ async def run(
 
         def seen(s: LifeStore) -> None:
             if live := thread_ops.get_thread(s.threads, thread_id):
+                thread_ops.record_action(live, *action, useful=False)
                 _empty_step(s, cfg, live, now)
             activity.remember_activity(s.state, decision, *span)
 
@@ -261,6 +262,7 @@ async def run(
                 revises    = finding.revises,
                 now        = now,
             )
+        thread_ops.record_action(live, *action, useful=bool(result.findings))
         live["open_question"] = result.open_question
         if result.findings:
             thread_ops.record_step(live, cfg, new_content=True, now=now)

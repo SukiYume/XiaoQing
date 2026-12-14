@@ -469,6 +469,11 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
         "2035-05-02T01:00:00+00:00",
         "2035-05-02T03:00:00+00:00",
     ]
+    listed = [
+        await handler.handle(owner, f"{word} {event_id}", None)
+        for word in ("reminders", "reminder")
+    ]
+    assert listed[0]["status"] == "success" and listed[0] == listed[1]
     viewed = await handler.view_event(owner, event_id)
     assert viewed["status"] == "success"
     for expected in (

@@ -252,7 +252,7 @@ class LifeConfig(BaseModel):
     enable_daily_life: bool = True
     # 记下群友提到的、有时间点的事（考试、面试），时间过了以后合适时顺口关心一句。
     enable_open_loops       : bool = True
-    open_loop_followup_hours: float = Field(default=36.0, gt=0.0, le=720.0, allow_inf_nan=False)
+    open_loop_followup_hours: float = Field(default=36.0, gt=0.0, le=168.0, allow_inf_nan=False)
     # 小青的网上生活（xiaoqing_life 插件）：每轮取相关的经历、用语和表达；插件不在或关闭时行为不变。
     enable_online_life         : bool = True
     online_life_timeout_seconds: float = Field(default=0.8, gt=0.0, le=5.0, allow_inf_nan=False)

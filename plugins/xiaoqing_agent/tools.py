@@ -1268,7 +1268,7 @@ async def decide_approval(
     """发起人当面回答了一条待批准项：同意就执行存下来的那一次调用本身，权限按他此刻的身份。
 
     取走即作数（至多执行一次），过期的取不到；无人值守的运行和群里都不能决定。私聊里按他的原话读出的
-    决定（``runtime.AgentRuntime._answer_pending``）、``/agent approve|reject`` 和 Pendo Web 上的同意、
+    决定（``runtime.AgentRuntime._answer_pending``）、``/agent approve|reject`` 和“小青”页上的同意、
     拒绝都走这里。``always`` 把这一条的 ``exempt_key`` 记进这一串定时任务的免问清单：写入命令免掉这个
     命令码，``execute`` 命令和本机、服务器工具免掉完全相同的这次调用；删除、对外发送和没声明的命令
     不免问。没有这一条或已经过期时抛出 ``ToolError``。

@@ -272,6 +272,14 @@ async def test_research_reading_becomes_a_cited_finding_in_the_evening_dossier(t
                     "episode_ids": [episode_id],
                 }
             ],
+            "methods": [
+                {
+                    "thread_id" : "t1",
+                    "text"      : "先搜视频再看热评",
+                    "applies_to": "养猫",
+                    "actions"   : [0],
+                }
+            ],
         }
     )
     night = await wind_down.run_wind_down(
@@ -285,6 +293,7 @@ async def test_research_reading_becomes_a_cited_finding_in_the_evening_dossier(t
     )
     assert night.done == 1
     reopened = new_store(tmp_path)
+    assert [method["text"] for method in reopened.methods] == ["先搜视频再看热评"]
     assert reopened.learnings[0]["episode_ids"] == [episode_id]
     assert reopened.dossiers["猫咪"]["questions"][0]["takeaway"] == "纸箱让猫有安全感"
 

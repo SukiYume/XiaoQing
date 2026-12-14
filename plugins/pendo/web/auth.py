@@ -20,9 +20,6 @@ if TYPE_CHECKING:
 
 _ALGORITHM       : Final = "HS256"
 _TOKEN_ISSUER    : Final = "pendo-web"
-_TOKEN_TYPE      : Final = "pendo-web"
-_WIDGET_KIND     : Final = "widget"
-_WIDGET_SCOPE    : Final = "widget:read"
 _MIN_SECRET_BYTES: Final = 32
 _SECRET_LOCK             = threading.Lock()
 
@@ -69,13 +66,9 @@ def generate_widget_token(
     token_id = secrets.token_urlsafe(24)
     payload  = {
         "owner_id": owner_id,
-        "sub"     : owner_id,
-        "typ"     : _TOKEN_TYPE,
         "iss"     : _TOKEN_ISSUER,
         "exp"     : now + expires_seconds,
         "iat"     : now,
-        "kind"    : _WIDGET_KIND,
-        "scope"   : _WIDGET_SCOPE,
         "jti"     : token_id,
     }
     token: str = jwt.encode(payload, _signing_secret(db), algorithm=_ALGORITHM)

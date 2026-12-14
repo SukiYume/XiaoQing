@@ -277,7 +277,7 @@ data/arxiv_filter/
 
 | 步骤 | 做什么 | 输出 |
 |---|---|---|
-| `step1_extract_positive_ids.py` | 扫描 `APOD_ROOT` 环境变量指向的笔记目录（运行前先设置它；没设置时按相对路径 `data/apod` 查找，而 `run_all.py` 在 `data_prep/` 目录下运行各步）里所有 `AstroPH-*.md` 笔记，把 `arxiv.org/abs` 或 `arxiv.org/pdf` 链接里的 arXiv 编号当作正样本，把 `## YYYY-MM-DD` 标题的最早和最晚日期当作日期范围。任何一份笔记读不出来都会停止，不发布缩减后的正样本 | `positive_ids.csv`、`date_range.json` |
+| `step1_extract_positive_ids.py` | 扫描 `APOD_ROOT` 环境变量指向的笔记目录（运行前先设置它）里所有 `AstroPH-*.md` 笔记，把 `arxiv.org/abs` 或 `arxiv.org/pdf` 链接里的 arXiv 编号当作正样本，把 `## YYYY-MM-DD` 标题的最早和最晚日期当作日期范围。任何一份笔记读不出来都会停止，不发布缩减后的正样本 | `positive_ids.csv`、`date_range.json` |
 | `step2_fetch_all_astro_ph.py` | 通过 arXiv API 按月抓取日期范围内的 astro-ph 论文，每次请求间隔 3 秒，单次最多重试 5 次 | `monthly/<YYMM>.json`，抓取中断时有 `monthly/<YYMM>.partial.json` 断点 |
 | `step3_build_dataset.py` | 合并月度缓存，把正样本编号对应的论文标为 `label=1`，其余为 `0`。不在月度缓存里的正样本用 arXiv API 补取，摘要缓存在 `abstract_cache.json`。摘要不超过 10 个字符的记录会被丢掉，任何一个正样本缺失都会停止 | `arxiv_papers_with_abstract.csv`，列为 `arXiv ID`、`Title`、`Abstract`、`label` |
 

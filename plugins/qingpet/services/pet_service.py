@@ -17,7 +17,6 @@ from ..utils.constants import (
     EVOLUTION_CONDITIONS,
     EVOLUTION_EXPERIENCE_THRESHOLDS,
     EXPLORE_LOCATIONS,
-    FAVORITE_FOOD_BONUS,
     PET_ACTION_LABELS,
     SLEEP_DURATION_SECONDS,
     SLEEP_ENERGY_PER_MINUTE,
@@ -231,12 +230,6 @@ class PetService:
         exp_gain      = item.exp_gain
         intimacy_gain = item.intimacy_gain
 
-        # 喜好加成只由实际食物 ID 触发，不能由展示名称或默认值触发。
-        if pet.favorite_food and actual_item_id == pet.favorite_food:
-            hunger_gain = int(hunger_gain * FAVORITE_FOOD_BONUS["hunger_multiplier"])
-            mood_gain   = int(mood_gain * FAVORITE_FOOD_BONUS["mood_multiplier"])
-            exp_gain    = int(exp_gain * FAVORITE_FOOD_BONUS["exp_multiplier"])
-
         # 装扮心情加成
         mood_gain += pet.get_dress_mood_bonus()
 
@@ -260,19 +253,14 @@ class PetService:
         )
 
         if result.success:
-            extra_msg = self._evolution_suffix(target_pet)
-            fav_msg   = (
-                " 💖喂了喜欢的食物！"
-                if target_pet.favorite_food and actual_item_id == target_pet.favorite_food
-                else ""
-            )
+            extra_msg       = self._evolution_suffix(target_pet)
             free_apple_hint = ""
             if uses_free_apple:
                 free_left       = max(0, free_feed_limit - target_user.today_free_feed_count)
                 free_apple_hint = f"\n🍎 今日免费苹果剩余: {free_left}/{free_feed_limit}"
             return (
                 True,
-                f"喂食成功！{target_pet.name}很开心，获得{exp_gain}经验{fav_msg}{free_apple_hint}{extra_msg}",
+                f"喂食成功！{target_pet.name}很开心，获得{exp_gain}经验{free_apple_hint}{extra_msg}",
             )
         return False, self._commit_failure_message("feed", result.reason, result.remaining)
 
@@ -720,31 +708,41 @@ class PetService:
             return True, f"使用加速卡成功！{pet.name}获得了{exp_gain}经验{extra_msg}"
         return False, "背包中没有加速卡或使用失败"
 
-    # ──────────────────── 使用托管券 ────────────────────
+    # ──────────────────── 使用托管券和玩具 ────────────────────
+
+    def _use_item(
+        self, pet: Pet, user: User, item_id: str, used_pet: Pet, used_user: User
+    ) -> str | None:
+        """扣除一件道具并提交用完后的宠物和用户，成功后同步回调用方的对象；失败时返回原因。"""
+        inventory = self.db.get_or_create_inventory(user.user_id, user.group_id)
+        if not inventory.has_item(item_id):
+            return f"背包中没有{ITEMS[item_id].name}"
+        remaining = replace(inventory, items=dict(inventory.items))
+        remaining.remove_item(item_id)
+        if not self.db.commit_pet_and_user(used_pet, used_user, inventory=remaining).success:
+            return "使用失败"
+        self._sync_state(pet, used_pet)
+        self._sync_state(user, used_user)
+        return None
 
     def use_trusteeship_coupon(self, pet: Pet, user: User) -> tuple[bool, str]:
-        """原子扣除托管券，并在指定时间内将衰减速度减半。"""
-        inventory = self.db.get_or_create_inventory(user.user_id, user.group_id)
-        if not inventory.has_item("trusteeship_coupon"):
-            return False, "背包中没有托管券"
-
-        candidate_pet  = replace(pet)
-        candidate_user = replace(user)
-        candidate_inventory = replace(inventory, items=dict(inventory.items))
+        """扣除托管券，并在指定时间内将衰减速度减半。"""
         hours = ITEMS["trusteeship_coupon"].trustee_hours
-        candidate_user.trustee_until = utc_now() + timedelta(hours=hours)
-        candidate_inventory.remove_item("trusteeship_coupon")
+        used_user = replace(user, trustee_until=utc_now() + timedelta(hours=hours))
+        if reason := self._use_item(pet, user, "trusteeship_coupon", replace(pet), used_user):
+            return False, reason
+        return True, f"托管券使用成功！{pet.name}将在{hours}小时内由系统代为照顾（衰减速度减半）"
 
-        if self.db.commit_pet_and_user(
-            candidate_pet, candidate_user, inventory=candidate_inventory
-        ).success:
-            self._sync_state(pet, candidate_pet)
-            self._sync_state(user, candidate_user)
-            return (
-                True,
-                f"托管券使用成功！{pet.name}将在{hours}小时内由系统代为照顾（衰减速度减半）",
-            )
-        return False, "使用失败"
+    def use_toy(self, pet: Pet, user: User, item_id: str) -> tuple[bool, str]:
+        """扣除一件玩具，按道具效果增加宠物心情。"""
+        if reason := self._interaction_blocked(pet):
+            return False, reason
+        toy      = ITEMS[item_id]
+        used_pet = replace(pet)
+        used_pet.update_stat("mood", toy.mood_gain)
+        if reason := self._use_item(pet, user, item_id, used_pet, replace(user)):
+            return False, reason
+        return True, f"{pet.name}玩{toy.name}玩得很开心，心情+{toy.mood_gain}"
 
     # ──────────────────── 召回旅行中的宠物 ────────────────────
 

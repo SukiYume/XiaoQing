@@ -370,17 +370,15 @@ async def _apply_smalltalk_presend_delay(turn: SmalltalkTurn, display_text: str)
 
 
 def _interbubble_delay(runtime: ChatRuntime, batch: list[dict[str, Any]]) -> float:
-    """这个气泡发出之后到下一个气泡之前的停顿：固定间隔加上按文字长度算的一段。"""
+    """这个气泡发出之后到下一个气泡之前的停顿：固定间隔加上按文字长度算的一段；关掉打字延迟时不停。"""
 
-    cfg         = runtime.cfg.humanize
+    cfg = runtime.cfg.humanize
+    if not cfg.enable_typing_delay:
+        return 0.0
     batch_chars = sum(
         len(segment["data"]["text"]) for segment in batch if segment["type"] == "text"
     )
-    gap = (
-        random.uniform(cfg.interbubble_min_seconds, cfg.interbubble_max_seconds)
-        if cfg.enable_typing_delay
-        else 0.0
-    )
+    gap = random.uniform(cfg.interbubble_min_seconds, cfg.interbubble_max_seconds)
     return gap + min(1.2, cfg.type_per_char_seconds * batch_chars * 0.6)
 
 

@@ -452,8 +452,8 @@ _IMPORT_TYPES_TEXT   = (
     "支持类型: event、task/todo、note、diary、ledger，以及多节点/重复日程的 event_collection"
 )
 _IMPORT_STRATEGY_TEXT = (
-    "冲突策略: 隔离导入（默认）、跳过已有（同 ID 或此前同来源导入的记录，原记录不动）、"
-    "覆盖此前同来源导入的记录、生成副本；重复 bundle 默认阻止二次导入，可在 Web 勾选强制重新导入"
+    "已有同 ID 或同来源的记录会跳过，原记录不动，重复导入同一个文件也不会多出记录；"
+    "预检发现无效记录时，可以选择中止或跳过这些记录"
 )
 # confirm/snooze 共用“提醒操作”一节，undo 的说明在“其他操作”里；其余命令的帮助节与命令同名。
 _HELP_SECTION_BY_COMMAND = {"confirm": "reminder", "snooze": "reminder", "undo": "common"}

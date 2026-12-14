@@ -100,7 +100,7 @@ flowchart TD
 | `group.fact` | 某个群 | 该群 | 整理 | 摘录来自这个群的消息，记录说话人，可信度是 `reported` | 有日期的事过了那天会标出，再留 30 天后结束。数量受每个对象的上限限制 |
 | `group.work` | 这个群一起在做的事 | 该群 | 整理 | 同 `group.fact` | 同 `group.fact` |
 | `work.task` | 发起人 | 办事的地方 | 保存或重试任务事件时补齐 | 供历史检索，保留结构化结局 | 默认 90 天，由 `task_note_days` 设置 |
-| `episode` / `world.learning` | 小青自己 | `global` | life | 使用 life 的检查结果 | 保留天数由 life 的 `episode_keep_days` / `learning_keep_days` 给出（夹在 1–365 天内），同时分别最多 300 条和 200 条 |
+| `episode` / `world.learning` | 小青自己 | `global` | life | 使用 life 的检查结果 | 保留天数由 life 的 `episode_keep_days` / `learning_keep_days` 给出（夹在 1–730 天内），同时分别最多 300 条和 200 条 |
 | `self.diary` | 小青自己 | `global` | life 睡前整理 | 引用经历 | 56 天，最多 60 条 |
 
 模型写笔记时还会标出 `usage`：`normal` 可以自然提起；`tone` 只影响小青的说话方式；`avoid` 表示对方没提时不要主动说。`observed_at` 是最近一次有依据的时间。再次印证同一件事时，更新这个时间，不新增一条笔记。

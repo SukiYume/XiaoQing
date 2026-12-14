@@ -203,7 +203,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
                 "INSERT INTO pets",
                 pet,
                 "user_id group_id name stage form hunger mood clean energy health age experience intimacy "
-                "personality favorite_food status status_expire_time dress_hat dress_clothes "
+                "personality status status_expire_time dress_hat dress_clothes "
                 "dress_accessory dress_background last_update likes created_at decay_remainders",
             )
             pet_id = cursor.lastrowid

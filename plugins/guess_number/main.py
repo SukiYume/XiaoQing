@@ -135,25 +135,13 @@ def _format_status(session: Session) -> str:
     )
 
 
-async def _start_game(
-    difficulty: Difficulty, context: PluginContextProtocol, *, restart: bool = False
-) -> Segments:
-    """检测到现有会话时只替换本插件游戏，并创建最小规范状态。"""
+async def _start_game(difficulty: Difficulty, context: PluginContextProtocol) -> Segments:
+    """开一局新游戏。本插件的旧游戏直接换掉，别的插件的会话不动。"""
 
     existing = await context.get_session()
     if existing is not None:
         if existing.plugin_name != PLUGIN_NAME:
             return command_result(OTHER_SESSION_TEXT, "error")
-        if not restart:
-            return command_result(
-                "🎮 你已经有一个进行中的游戏！\n"
-                f"当前范围: {existing['min']}-{existing['max']}\n"
-                f"剩余次数: {existing['max_attempts'] - existing['attempts']}\n\n"
-                "直接发送数字继续猜测\n"
-                "发送「退出」/「取消」放弃游戏\n"
-                "发送 /猜数字 restart 重新开始",
-                "error",
-            )
         await context.end_session()
 
     target = secrets.randbelow(difficulty.maximum - difficulty.minimum + 1) + difficulty.minimum
@@ -204,7 +192,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             if session.plugin_name != PLUGIN_NAME:
                 return segments(OTHER_SESSION_TEXT)
             return segments(_format_status(session))
-        return await _start_game(query.difficulty, context, restart=query.action == "restart")
+        return await _start_game(query.difficulty, context)
     except GuessNumberCommandError as exc:
         return command_result(str(exc), "error")
 
@@ -242,7 +230,7 @@ async def handle_session(request: PluginRequest, context: PluginContextProtocol)
     if parsed == "status":
         return segments(_format_status(session))
     if parsed == "restart":
-        return await _start_game(NORMAL, context, restart=True)
+        return await _start_game(NORMAL, context)
     if parsed == "help":
         return segments(HELP_TEXT)
     minimum, maximum, target = session["min"], session["max"], session["target"]

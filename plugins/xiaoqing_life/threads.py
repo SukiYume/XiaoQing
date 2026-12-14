@@ -20,6 +20,7 @@ from .stores import new_id
 DONE_KEEP_SECONDS = 30 * DAY
 MAX_NOTES         = 16  # 默认一次研究 3 轮、每轮最多 3 条要点；只留最近这些
 MAX_CORRECTIONS   = 4
+MAX_ACTIONS       = 12
 MAX_PARKED        = 2
 PARK_LIMIT_DAYS   = 30
 MAX_PARK_COUNT    = 2
@@ -178,6 +179,13 @@ def record_step(thread: dict[str, Any], cfg: LifeConfig, *, new_content: bool, n
     if thread["steps"] >= cfg.thread_max_steps:
         thread["status"] = "reviewing"
     return False
+
+
+def record_action(thread: dict[str, Any], mode: str, query: str, *, useful: bool) -> None:
+    """记下这次研究查了什么、有没有查到要点，睡前整理据此提炼查法；只留最近 ``MAX_ACTIONS`` 次。"""
+
+    thread["actions"].append({"action": mode, "arg": query, "useful": useful})
+    del thread["actions"][:-MAX_ACTIONS]
 
 
 def mark_answered(thread: dict[str, Any], now: float) -> None:

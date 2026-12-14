@@ -291,13 +291,3 @@ def build_fallback_render(
         marker       = marker,
         cached_path  = resolved.cached_path,
     )
-
-
-def same_rendered_media(left: RenderedMedia, right: RenderedMedia) -> bool:
-    return (
-        left.kind == right.kind
-        and left.face_id == right.face_id
-        and left.description == right.description
-        and left.emotion_tags == right.emotion_tags
-        and left.marker == right.marker
-    )

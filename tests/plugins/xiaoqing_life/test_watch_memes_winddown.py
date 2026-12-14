@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from core.shared.bounded_http import UnsafeUrlError
 from plugins.xiaoqing_life import memes, planner, wind_down
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.session import run_session
@@ -230,9 +231,7 @@ async def test_download_image_uses_the_safe_downloader_with_a_fixed_host_and_val
         calls.update(url=url, **kw)
         return SimpleNamespace(body=calls["body"])
 
-    from core.shared import bounded_http
-
-    monkeypatch.setattr(bounded_http, "fetch_public_bytes", fake_fetch)
+    monkeypatch.setattr(memes, "fetch_public_bytes", fake_fetch)
     calls["body"] = _png(7)
     got           = await memes.download_image("http://i0.hdslb.com/a.png", 1_000_000)
     assert got == (calls["body"], ".png")
@@ -242,9 +241,9 @@ async def test_download_image_uses_the_safe_downloader_with_a_fixed_host_and_val
     assert await memes.download_image("https://i0.hdslb.com/a.png", 1_000_000) is None
 
     async def refuse(url: str, **kw: Any):
-        raise bounded_http.UnsafeUrlError("blocked")
+        raise UnsafeUrlError("blocked")
 
-    monkeypatch.setattr(bounded_http, "fetch_public_bytes", refuse)
+    monkeypatch.setattr(memes, "fetch_public_bytes", refuse)
     assert await memes.download_image("https://evil.example.com/a.png", 1_000_000) is None
 
 

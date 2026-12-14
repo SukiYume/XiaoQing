@@ -45,8 +45,7 @@ class Pet:
     experience: int = 0
     intimacy  : int = 0
 
-    personality  : PetPersonality = PetPersonality.LIVELY
-    favorite_food: str | None     = None
+    personality: PetPersonality = PetPersonality.LIVELY
 
     status            : PetStatus       = PetStatus.NORMAL
     status_expire_time: datetime | None = None
@@ -81,7 +80,6 @@ class Pet:
         "experience",
         "intimacy",
         "personality",
-        "favorite_food",
         "status",
         "status_expire_time",
         *DRESS_SLOT_FIELDS.values(),

@@ -2,7 +2,7 @@
 
 图片地址来自外部内容，只能经 ``core.shared.bounded_http.fetch_public_bytes`` 下载并经 ``core.shared.image_validation``
 校验。判定走一次 vision 调用（调用前先占预算）；只有 ``is_reaction_meme`` 与 ``safe_for_group``
-都严格为 true 才收下。PIL 缺失时整条链路安静地不工作。
+都严格为 true 才收下。
 """
 
 from __future__ import annotations
@@ -22,6 +22,13 @@ from typing import Any
 
 from core.sdk.delivery import CommandOutcome
 from core.shared.atomic_store import atomic_write_bytes
+from core.shared.bounded_http import SafeHttpError, fetch_public_bytes
+from core.shared.image_validation import (
+    WEB_IMAGE_FORMAT_EXTENSIONS,
+    ImageValidationError,
+    ImageValidationLimits,
+    validate_image_bytes,
+)
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
 
@@ -123,18 +130,8 @@ IMAGE_HOSTS = frozenset({"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com", "i3.hds
 
 
 async def download_image(url: str, max_bytes: int) -> tuple[bytes, str] | None:
-    """下载并校验评论图片：固定图床域名、DNS 固定、大小与像素有上限；PIL 缺失时不收。"""
+    """下载并校验评论图片：固定图床域名、DNS 固定、大小与像素有上限。"""
 
-    try:
-        from core.shared.bounded_http import SafeHttpError, fetch_public_bytes
-        from core.shared.image_validation import (
-            WEB_IMAGE_FORMAT_EXTENSIONS,
-            ImageValidationError,
-            ImageValidationLimits,
-            validate_image_bytes,
-        )
-    except ImportError:
-        return None
     if url.startswith("http://"):
         url = "https://" + url[len("http://") :]  # 评论图地址常写成 http，图床支持 https
     try:

@@ -117,6 +117,21 @@ async def test_simbad_tap_post_is_streamed_bounded_and_explicit(monkeypatch):
     assert response.closed is True
 
 
+async def test_simbad_uses_the_mirror_while_the_main_site_is_down(monkeypatch):
+    urls: list[str] = []
+
+    def request(_method: str, url: str, **_kwargs: Any) -> _Response:
+        urls.append(url)
+        response = _Response(_encoded_payload())
+        if len(urls) == 1:
+            response.status_code = 404
+        return response
+
+    monkeypatch.setattr(requests, "request", request)
+    assert "10.684708" in await obj.handle_obj("M31")
+    assert urls == [obj.SIMBAD_TAP_SYNC_URL, obj.SIMBAD_MIRROR_TAP_SYNC_URL]
+
+
 async def test_simbad_slow_drip_hits_transport_total_deadline(monkeypatch):
     clock        = [0.0]
     response     = _Response(b"")

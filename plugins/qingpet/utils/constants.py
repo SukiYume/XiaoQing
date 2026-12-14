@@ -258,13 +258,6 @@ TITLES: dict[str, _TitleConfig] = {
     "本周之星" : {"description": "本周活动第一名", "duration_days": 7},
 }
 
-# 只有实际喂入宠物喜好食物时才应用以下加成。
-FAVORITE_FOOD_BONUS = {
-    "hunger_multiplier": 1.5,  # 喂食喜好食物时，饥饿恢复×1.5
-    "mood_multiplier"  : 2.0,  # 心情×2.0
-    "exp_multiplier"   : 1.5,  # 经验×1.5
-}
-
 # 默认敏感词列表；部署方可在此基础上叠加自定义规则。
 DEFAULT_SENSITIVE_WORDS = ["傻逼", "sb", "操你", "fuck", "shit", "死全家", "去死"]
 

@@ -119,11 +119,7 @@ def turn_model(mock_context):
     """投递这一段不该请求模型，所以不写任何剧本；打字延迟关掉，气泡之间不等。"""
 
     model = ScriptedChatModel()
-    scripted_chat_context(
-        mock_context,
-        model,
-        {"humanize": {"enable_typing_delay": False, "type_per_char_seconds": 0.0}},
-    )
+    scripted_chat_context(mock_context, model, {"humanize": {"enable_typing_delay": False}})
     return model
 
 

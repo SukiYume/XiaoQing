@@ -194,7 +194,7 @@ async def cancel_own(
     """删掉 ``owner`` 自己的一条定时任务，再去掉已经没有任务的那几串的免问清单；没有这一条时返回假。
 
     ``service`` 是 Core 为他签发的定时任务能力，``cancel_schedule`` 工具、``/agent schedule cancel``
-    和 Pendo Web 上的删除都走这里。
+    和“小青”页上的删除都走这里。
     """
 
     if not await service.cancel(schedule_id):

@@ -388,7 +388,7 @@ async def run_schedule(
     return {"task_id": started.task_id}
 
 
-# ──────────────────── 他本人的：/companion status 与 Pendo Web ────────────────────
+# ──────────────────── 他本人的：/companion status 与“小青”页 ────────────────────
 
 
 def _owner(context: PluginContextProtocol) -> str:
@@ -487,7 +487,7 @@ async def summary(payload: dict[str, Any], context: PluginContextProtocol) -> di
 async def decide_approval(
     payload: dict[str, Any], context: PluginContextProtocol
 ) -> dict[str, Any]:
-    """``agent.decide_approval``：他在 Pendo Web 上同意（``approve`` 为真）或不要一条待批准项。
+    """``agent.decide_approval``：他在“小青”页上同意（``approve`` 为真）或不要一条待批准项。
 
     和他在私聊里当面回答一样：同一次取走（执行至多一次、过期作废），同意的照存下来的原样执行，权限按
     Core 此刻为他签发的当面主体；网页上不提供“以后不用问”。返回 ``{"state", "text"}``；没有这一条、
@@ -509,7 +509,7 @@ async def decide_approval(
             approval_id,
             approve,
             source       = "web",
-            request_text = f"在 Pendo Web 上{'同意' if approve else '不要'}待批准项 [{approval_id}]",
+            request_text = f"在“小青”页上{'同意' if approve else '不要'}待批准项 [{approval_id}]",
         )
     except ToolError as exc:
         return {"error": str(exc)}
@@ -520,7 +520,7 @@ async def decide_approval(
 async def cancel_schedule(
     payload: dict[str, Any], context: PluginContextProtocol
 ) -> dict[str, Any]:
-    """``agent.cancel_schedule``：他在 Pendo Web 上删掉自己的一条定时任务，返回 ``{"cancelled": 删没删}``。"""
+    """``agent.cancel_schedule``：他在“小青”页上删掉自己的一条定时任务，返回 ``{"cancelled": 删没删}``。"""
 
     owner   = _owner(context)
     service = context.capabilities.user_schedules
@@ -593,7 +593,7 @@ async def _answer_command(
 ) -> CommandOutcome:
     """``/agent approve|reject <编号>``：他本人在私聊里明确同意或不要一条待批准项，不经过模型。
 
-    和 Pendo Web 上的按钮走同一处（``decide_in_person``）：只取他自己的、还有效的，至多执行一次。
+    和“小青”页上的按钮走同一处（``decide_in_person``）：只取他自己的、还有效的，至多执行一次。
     """
 
     verb = "approve" if approve else "reject"

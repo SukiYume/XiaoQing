@@ -443,7 +443,7 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `d
 ### Widget Token
 
 1. 用户在私聊中获取有效期为 365 天的 JWT，由发命令的账号签发。
-2. JWT 包含 `owner_id`、`sub`、`jti`、签发时间 `iat`、到期时间 `exp`、`iss`，以及 `kind=widget` 和 `scope=widget:read`。算法是 HS256，密钥见 `web/auth.py` 的 `_signing_secret`。
+2. JWT 包含 `owner_id`、`jti`、签发时间 `iat`、到期时间 `exp` 和 `iss`。算法是 HS256，密钥见 `web/auth.py` 的 `_signing_secret`。
 3. `widget_token_registry` 保存 `jti`、`owner_id`、签发和到期时间、撤销时间，签发前先登记。
 4. `verify_widget_token` 核对签名、签发者、必需的声明、有效期和数据库中的状态。令牌只能读取小组件数据，这个限制由 `deps._widget_owner` 执行：请求方法必须是 GET，路径必须以 `/api/widget/` 开头，否则返回 403。
 5. 撤销时，更新这个账号所有仍有效的记录。其他账号签发的 Token 不受影响。

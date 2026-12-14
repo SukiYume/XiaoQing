@@ -25,8 +25,8 @@ from .model import GLOBAL, SELF_KINDS, Event, Note, Page, PageLine
 CHAT  = "xiaoqing_chat"
 AGENT = "xiaoqing_agent"
 LIFE  = "xiaoqing_life"
-# 只看页面的调用方（/companion status 和 Pendo Web）：只能以用户主体看他自己所在范围的页面。
-PAGE_READERS = frozenset({"xiaoqing_companion", "pendo"})
+# 只看页面（/companion status 和“小青”页）：只能以用户主体看他自己所在范围的页面。
+COMPANION = "xiaoqing_companion"
 
 
 # 各调用方能追加的事件类型、能新增或修改的笔记类型。
@@ -160,7 +160,7 @@ def request_scope(payload: Mapping[str, Any], caller: Caller) -> str:
         if requested not in ("", GLOBAL):
             raise ScopeError("life_global_only")
         return GLOBAL
-    if caller.name not in (CHAT, AGENT) and not (caller.name in PAGE_READERS and caller.is_user):
+    if caller.name not in (CHAT, AGENT) and not (caller.name == COMPANION and caller.is_user):
         raise ScopeError("unknown_caller")
     if caller.is_user:
         if not valid_scope(caller.scope) or caller.scope == GLOBAL:
