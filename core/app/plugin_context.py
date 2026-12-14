@@ -371,7 +371,7 @@ class PluginContextFactory:
             async with self._ownership:
                 hooks, missing = self._owner_hooks()
                 if missing:
-                    logger.warning(LogEvent("identity.static_unchecked", plugins=",".join(missing)))
+                    logger.warning(LogEvent("identity.static_unchecked", plugins="+".join(missing)))
                 await to_thread_owned(registry.check_static, hooks, asyncio.get_running_loop())
 
     async def _link_account(

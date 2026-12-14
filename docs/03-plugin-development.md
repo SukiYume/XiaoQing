@@ -782,10 +782,12 @@ Core 按下表处理字段的值，从上往下，遇到第一条符合的就停
 
 | 值 | 输出 |
 |---|---|
-| `None` | 省略该字段 |
+| `None` 和空文字 | 省略该字段 |
 | 异常实例 | 展开成类型和位置两项，见下文 |
-| 计数和用时：字段名以 `_count`、`_chars`、`_length`、`_ms`、`_seconds`、`_bytes`、`_s`、`_tokens` 结尾，或是 `core/shared/log.py` 的 `_NUMBER_FIELDS` 里的名字 | 整数、浮点数和布尔值显示原值 |
-| 标签：`_LABEL_FIELDS` 里的名字，例如 `status`、`reason_code`、`kind`、`action`、`plugin`、`source` | 整串符合 `[a-zA-Z0-9_.:/@+-]{1,128}` 时显示原值 |
+| 次数字典：`_COUNTS_FIELDS` 里的名字，例如 `counts`、`timings` | 每一项展开成 `字段.名称`，只留数字 |
+| 布尔值 | 显示原值 |
+| 计数和用时：字段名以 `_count`、`_chars`、`_length`、`_ms`、`_seconds`、`_bytes`、`_s`、`_tokens` 结尾，或是 `core/shared/log.py` 的 `_NUMBER_FIELDS` 里的名字 | 整数和浮点数显示原值 |
+| 标签：`_LABEL_FIELDS` 里的名字，例如 `status`、`reason_code`、`kind`、`action`、`plugin`、`source` | 整串符合 `[a-zA-Z0-9_.:/@+-]{1,128}` 时显示原值。`command_name` 和 `node` 来自清单，中文也显示 |
 | 范围和路由：`scope` 的值是 `group`、`private`、`global`、`user`、`system` 之一，或 `route` 的值是 `/event`、`/ws`、`/health`、`/metrics` 或最长 64 个字符的普通名字 | 显示原值 |
 | 其他 | `<redacted>` |
 

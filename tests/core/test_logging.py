@@ -320,6 +320,22 @@ def test_event_keeps_plugin_and_error_type_and_masks_private_values():
     assert "12345678" not in str(event)
 
 
+def test_event_shows_flags_counts_and_command_names():
+    event = LogEvent(
+        "probe",
+        command_name   = "闭嘴",
+        command_prefix = True,
+        return_code    = 2,
+        counts         = {"sessions": 3, "用户 甲": 1, "note": "secret-canary"},
+        timings        = {"regens": 1, "gen_s": {"1": 0.8}},
+        hint           = "",
+    )
+    assert str(event) == (
+        "probe command_name=闭嘴 command_prefix=True return_code=2 counts.sessions=3"
+        " timings.regens=1 timings.gen_s.1=0.8"
+    )
+
+
 class TestLoggingSettings:
     @pytest.mark.parametrize(
         "raw",

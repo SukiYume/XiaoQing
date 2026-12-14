@@ -39,7 +39,7 @@ class PaperStorage:
             except FileNotFoundError:
                 return {}
             except ValueError as exc:
-                log.error(LogEvent("storage.corrupt", file=path.name, error=exc))
+                log.error(LogEvent("storage.corrupt", source=path.name, error=exc))
                 raise
             return value
 

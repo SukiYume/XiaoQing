@@ -43,10 +43,14 @@ _PLAIN_NAME_RE      = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
 _CONTROL_RE         = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 # 文本字段仅记录程序生成的操作标识，模型正文、凭据和其他自由文本统一屏蔽。
 _LABEL_FIELDS = frozenset(
-    "channel channel_id method message_kind post_type message_type plugin component category stage kind status transport source field error_type platform command_name command_kind action reason_code code role task sandbox handler mode operation result to_provider from_provider finish_reason_code config_status secrets_status model choice subject via state phase source_plugin".split()
+    "channel channel_id method plugin component category stage kind status transport source field error_type command_name action reason_code code role task sandbox mode operation to_provider from_provider finish_reason_code config_status secrets_status model choice subject via state phase source_plugin segment_type quality day date provider profile from_profile to_profile input_kind difficulty item_type caller plugins target_kind target_type fallback error_kind error_code step result_type node dependency model_type verdict packages from_date to_date mime_type force_reason_code cached_source cached_quality analysis_source analysis_quality setting config_name service_name schedule_id used_profile task_id schedule".split()
 )
 _NUMBER_FIELDS = frozenset(
-    "temperature top_p max_tokens max_retry message_len count total failures attempts options distinct code status new episodes received pending bytes size elapsed timeout revision added available batches candidates chats completion_tokens confirmed continued done dropped due enabled events forced history_items items limit lines llm_calls messages model_calls newer_messages offers photos picked queued running sent steps superseded term_hits terms touched tries unfinished cached_tokens prompt_tokens used_profile used_summary_fallback semantic_attempt semantic_retry_limit animated approve counting direct_mentioned generation is_private mentioned n parsed_json prefer_emoji role_index self support transcoded unloaded weekly diary port http ws line column errno field_errors".split()
+    "temperature top_p max_tokens max_retry count total failures attempts options distinct code status new episodes bytes revision added available batches candidates chats completion_tokens confirmed done dropped due events history_items items limit lines messages model_calls offers photos picked queued running sent steps superseded term_hits terms touched tries unfinished cached_tokens prompt_tokens semantic_attempt semantic_retry_limit generation n role_index self support unloaded port line column errno field_errors page operation_index failed minutes chars links rows dim exit_code return_code matches magnitude pets new_images http_status errors retcode threshold batch_size with_abstract targets remaining_minutes max_minutes keys new_repeaters new_pulses queue_ahead prompt_lines page_size minimum maximum max_attempts position deleted redacted length users groups attempted pages attempt contexts width height upstream_code cached_prompt_version analysis_prompt_version plugins rejected probability roll replies_last_minute max_replies_per_minute seconds_since_last_reply minutes_since".split()
+)
+# 值是“名称 → 次数或秒数”的字段，每项展开成 ``字段.名称``。
+_COUNTS_FIELDS = frozenset(
+    {"chars", "counters", "counts", "reasons", "rejected", "timings", "verdicts"}
 )
 _NUMBER_SUFFIXES = ("_count", "_chars", "_length", "_ms", "_seconds", "_bytes", "_s", "_tokens")
 
@@ -150,14 +154,10 @@ def exception_chain(exc: BaseException) -> list[BaseException]:
     return chain
 
 
-def _safe_value(value: object, key: str | None = None) -> object:
-    if value is None:
-        return None
-    if (
-        key is not None
-        and (key in _NUMBER_FIELDS or key.endswith(_NUMBER_SUFFIXES))
-        and type(value) in (int, float, bool)
-    ):
+def _safe_value(value: object, key: str) -> object:
+    if type(value) is bool:
+        return value
+    if type(value) in (int, float) and (key in _NUMBER_FIELDS or key.endswith(_NUMBER_SUFFIXES)):
         return value
     if (
         key == "scope"
@@ -173,7 +173,22 @@ def _safe_value(value: object, key: str | None = None) -> object:
         return value
     if key in _LABEL_FIELDS and type(value) is str and _TOKEN_RE.fullmatch(value):
         return value
+    # 命令名来自 plugin.json，可以是中文。
+    if key in ("command_name", "node") and type(value) is str:
+        return value
     return "<redacted>"
+
+
+def _count_fields(key: str, counts: Mapping[Any, object]) -> Iterator[tuple[str, object]]:
+    """把次数字典展开成 ``字段.名称``，内层字典接着展开。"""
+
+    for name, count in counts.items():
+        if not _PLAIN_NAME_RE.fullmatch(str(name)):
+            continue
+        if isinstance(count, Mapping):
+            yield from _count_fields(f"{key}.{name}", count)
+        elif type(count) in (int, float):
+            yield f"{key}.{name}", count
 
 
 class LogEvent:
@@ -184,12 +199,14 @@ class LogEvent:
     def __init__(self, name: str, /, **fields: object) -> None:
         safe: dict[str, object] = {}
         for key, value in fields.items():
-            if value is None or not _PLAIN_NAME_RE.fullmatch(key):
+            if value is None or value == "" or not _PLAIN_NAME_RE.fullmatch(key):
                 continue
             if isinstance(value, BaseException):
                 safe[key] = type(value).__name__
                 if location := exception_location(value):
                     safe[f"{key}.at"] = location
+            elif key in _COUNTS_FIELDS and isinstance(value, Mapping):
+                safe.update(_count_fields(key, value))
             else:
                 safe[key] = _safe_value(value, key)
         self.name = name

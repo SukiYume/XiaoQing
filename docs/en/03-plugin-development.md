@@ -782,10 +782,12 @@ Core uses the first row below that matches a field's value:
 
 | Value | Output |
 |---|---|
-| `None` | Omits the field |
+| `None` and empty text | Omits the field |
 | Exception instance | Expands into the type and location. See below |
-| Counts and durations: names that end in `_count`, `_chars`, `_length`, `_ms`, `_seconds`, `_bytes`, `_s`, or `_tokens`, or that are listed in `_NUMBER_FIELDS` in `core/shared/log.py` | Integers, floats and booleans keep their values |
-| Labels: names listed in `_LABEL_FIELDS`, such as `status`, `reason_code`, `kind`, `action`, `plugin`, and `source` | Text that fully matches `[a-zA-Z0-9_.:/@+-]{1,128}` keeps its value |
+| Count mappings: names listed in `_COUNTS_FIELDS`, such as `counts` and `timings` | Expands every numeric entry into `field.name` |
+| Booleans | Keep their values |
+| Counts and durations: names that end in `_count`, `_chars`, `_length`, `_ms`, `_seconds`, `_bytes`, `_s`, or `_tokens`, or that are listed in `_NUMBER_FIELDS` in `core/shared/log.py` | Integers and floats keep their values |
+| Labels: names listed in `_LABEL_FIELDS`, such as `status`, `reason_code`, `kind`, `action`, `plugin`, and `source` | Text that fully matches `[a-zA-Z0-9_.:/@+-]{1,128}` keeps its value. `command_name` and `node` come from manifests, so Chinese names are shown too |
 | `scope` whose value is one of `group`, `private`, `global`, `user` or `system`, or `route` whose value is `/event`, `/ws`, `/health`, `/metrics` or an ordinary name of up to 64 characters | Keeps its value |
 | Anything else | `<redacted>` |
 
