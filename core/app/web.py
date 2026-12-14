@@ -20,6 +20,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from core.runtime.plugin_execution import invoke_loaded_plugin
 from core.runtime.web_login import LOGIN_SECONDS, WebLogins
 from core.sdk.address import channel_context, format_owner_id, parse_owner_id, peer_text
 from core.sdk.capabilities import require_permission
@@ -251,7 +252,10 @@ class WebHost:
             context = self.app.plugin_manager.build_context(
                 plugin, principal.user_id, None, request_id, principal
             )
-            return await asyncio.shield(cast(Awaitable[Any], work(context)))
+            loaded = self.app.plugin_manager.get(plugin)
+            return await asyncio.shield(
+                invoke_loaded_plugin(loaded, functools.partial(work, context))
+            )
 
 
 def _refuse(status: int, message: str) -> Response:

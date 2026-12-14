@@ -251,10 +251,10 @@ JSON 文件使用原子写入：先完整写好临时文件，再一次替换原
 3. 发送 `/paper abstract 2018NatAs...2..206B`。查看摘要标明的来源，确认 SciX 没有摘要时，补充来源是否可用。
 4. 发送 `/paper summarize 2401.12345`。能显示中文摘要，说明 `summary` route 可用。只有原文时，按回复中的提示检查 AI 配置。
 5. 仍有问题时，查看下面的日志。同一条命令的日志使用相同的 request ID：
-   - SciX 返回 400、401 或 429 时，`scix.request_rejected` 会记录状态码。其他 HTTP 状态码在 `public_error` 的 `error.status` 中。
+   - SciX 返回 400、401 或 429 时，`scix.request_rejected` 会记录状态码。其他 HTTP 状态码写在回复的“操作失败”里，用 request ID 可以找到对应的 `public_error`。
    - 补充摘要失败时，`abstract.source_failed` 会记录来源名称。
    - 使用的 route 和 profile 记录在 Core 的 `ai.request.settings`（DEBUG 级）和 `ai.route.fallback` 中。
-   - 数据文件损坏时，`storage.corrupt` 会记录文件名。
+   - 数据文件损坏时，日志会出现 `storage.corrupt`，原文件保持不变。
 
 ---
 

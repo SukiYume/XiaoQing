@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -12,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from core.sdk.address import format_scope
 from core.sdk.plugin_base import retract_material
 from plugins.xiaoqing_companion import ledger
 from plugins.xiaoqing_companion.config import CompanionConfig, parse_companion_config
@@ -144,6 +146,15 @@ async def test_default_on_comes_from_config_and_an_own_switch_wins(temp_app_root
     assert (await chat.material({"scope": private_scope(FRIEND)}))["enabled"] is False
     (warning,) = logged_events(caplog, "config.default_on_invalid")[-1:]
     assert warning.fields["invalid_count"] == 1, "写错的范围对不上任何账本，要让部署者看到"
+
+    # 配置里写的是人，不是某一端：绑定后换了主账号，默认打开的是他现在那一本
+    link = functools.partial(app.identity_service.registry.command, hooks={}, loop=None)
+    _, code = link(f"qq:{ME}", "link", "")
+    link("tg:9", "link", code)
+    link("tg:9", "link", "primary")
+    moved = format_scope("tg", "private", "9")
+    assert (await chat.enabled_scopes({})) == {"scopes": [moved]}
+    link(f"qq:{ME}", "link", "primary")
 
     assert "关上了" in await say(app, "/companion off", ME)
     assert (await chat.material({"scope": private_scope(ME)}))["enabled"] is False

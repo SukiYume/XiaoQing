@@ -317,9 +317,9 @@ flowchart TD
 
 聊天途中没有处理的错误，包括整条模型链都失败，都交给 `handlers._reply_after_failure`。它用 `log_public_error` 记录 `public_error`，不会把“操作失败：…”发进聊天。没人叫她时不说话；私聊或明确叫她时，会说一句“卡了”之类的话，同一会话 10 分钟内只说一次。
 
-每个模块用 `logging.getLogger(__name__)` 取得 logger，再用 `LogEvent(<步骤名>, chat_id=…, …)` 记 INFO。没有单独的开关。读图失败、换到其他模型服务、agent 出错后继续聊天等情况记 WARNING。Core 会保留用户标识、群号、`chat_id`、profile 和原因码，只记录消息正文、回复、提示词和 URL 的长度与指纹。异常记录类型、位置和状态码等安全信息，不记录异常原文。
+每个模块用 `logging.getLogger(__name__)` 取得 logger，再用 `LogEvent(<步骤名>, chat_id=…, …)` 记 INFO。没有单独的开关。读图失败、换到其他模型服务、agent 出错后继续聊天等情况记 WARNING。日志显示步骤名、原因码和用时，账号、群号、`chat_id`、消息正文、回复、提示词和 URL 都写成 `<redacted>`。异常记录类型和位置，不记录异常原文。
 
-需要查看发给模型的提示词时，打开 DEBUG 级的 `reply.prompt`，里面仍只有角色、顺序、正文长度和指纹。各步骤用时在生成和投递阶段记录，并在 `smalltalk.done` 里写成 `timings.<阶段>`；整轮用时是 `elapsed_s`。
+需要查看发给模型的提示词时，打开 DEBUG 级的 `reply.prompt`，里面只有角色和顺序。各步骤用时在生成和投递阶段记录，并在 `smalltalk.done` 里写成 `timings.<阶段>`；整轮用时是 `elapsed_s`。
 
 常用步骤：
 

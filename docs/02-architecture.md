@@ -1,6 +1,6 @@
 # 02 - 系统架构
 
-`core.shared` 提供配置校验、快照读取和存储工具。`core.sdk` 使用这些工具，定义消息、地址和插件接口。`core.channels` 按接口实现协议收发、入站准入和账号认领。`core.runtime` 读取通道配置模型，在分发时使用身份服务。`core.app` 装配这些组件并管理启停。插件只依赖 `core.sdk` 和 `core.shared`。
+`core.shared` 提供配置校验、快照读取和存储工具。`core.sdk` 使用这些工具，定义消息、地址和插件接口。`core.channels` 按接口适配各平台协议，管理入站准入和排队。`core.runtime` 分发消息、执行插件，账号认领和主体签发在 `core.runtime.identity`。`core.app` 装配这些组件并管理启停，通道配置由 `core.app.config` 读取和校验。插件只依赖 `core.sdk` 和 `core.shared`。
 
 协议转换和认证由通道适配器负责。插件按 `context.principal.scope` 读写私聊资料与群聊历史，按 `context.principal.conversation_scope` 确定实际会话。回复要同时保存 `channel_id`、目标标识和消息 ID。范围由 `core.sdk.address` 的 `format_scope` 和 `parse_scope` 编解码，所有通道使用同一套编码。账号写作 `channel_id:peer_id`。要查询其他参与者当前的主身份，用 `core.sdk.address.scoped_owner(channel_id, user_id)`，它在命令、定时任务、服务和清除回调里都可用。
 

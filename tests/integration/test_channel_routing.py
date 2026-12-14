@@ -15,6 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from core.app import XiaoQingApp
+from core.runtime.identity import IdentityRegistry
 from core.sdk.address import channel_context, format_scope, owner_context
 from core.sdk.delivery import DeliveryReceipt
 from core.sdk.plugin_base import build_action, text
@@ -331,16 +332,38 @@ async def test_command_queued_before_unlink_does_not_run_as_the_primary(linked_a
 
 
 async def test_admin_account_keeps_its_rights_by_staying_primary(linked_app):
-    """只有副账号是管理员时拒绝绑定，双方都是管理员时可以绑定。"""
+    """管理员不能绑到别人的普通账号；绑定后各端都有管理权限，解绑后只留配置里写了的那一端。"""
 
     identity = linked_app.app.identity_service
     identity.load_admins({"admin_user_ids": ["tg:456"]})
     code = await linked_app.issue_code()
-    assert "会失去管理权限" in await linked_app.say("tg", "/link " + code)
+    assert "admin_user_ids" in await linked_app.say("tg", "/link " + code)
     assert identity.resolve("tg:456") == "tg:456"
     identity.load_admins({"admin_user_ids": ["tg:456", "qq:123"]})
     assert "已绑定" in await linked_app.say("tg", "/link " + code)
-    assert identity.is_admin("456", "tg")
+    identity.load_admins({"admin_user_ids": ["tg:456"]})
+    assert identity.is_admin("123", "qq") and identity.is_admin("456", "tg")
+    assert "已解除" in await linked_app.say("tg", "/unlink")
+    assert not identity.is_admin("123", "qq") and identity.is_admin("456", "tg")
+
+
+async def test_only_a_linked_account_can_become_the_primary(linked_app):
+    app, say = linked_app.app, linked_app.say
+    registry = app.identity_service.registry
+    assert "没有绑定其他账号" in await say("tg", "/link primary")
+    await say("tg", "/link " + await linked_app.issue_code())
+    _, code = registry.command("qq:123", "link", "", {}, None)
+    registry.command("bridge:Alice Bob", "link", code, {}, None)
+    assert "已经是主账号" in await say("qq", "/link primary")
+    assert "没有绑定到" in await say("qq", "/link primary tg:789")
+    assert "写法不对" in await say("qq", "/link primary 456")
+    assert "上切换" in await say("tg", "/link primary bridge:Alice Bob")
+    assert app.identity_service.resolve("tg:456") == "qq:123"
+
+    static = IdentityRegistry(app.root / "static.sqlite3", {"tg:1": "qq:1"})
+    for account, target in (("tg:1", ""), ("qq:1", " tg:1")):
+        with pytest.raises(ValueError, match="identity_links"):
+            static.command(account, "link", "primary" + target, {}, None)
 
 
 @pytest.fixture
@@ -613,7 +636,8 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
     state, memory = profiles.state, profiles.memory
     noon = datetime(2031, 6, 20, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
     freeze_pendo_reminder_clock(monkeypatch, noon)
-    await check_reminder_delivery(app, say, qq_messages, noon + timedelta(minutes=29))
+    await check_reminder_delivery(app, say, noon + timedelta(minutes=29))
+    assert qq_messages[-1]["user_id"] == 123 and "跨端观测" in str(qq_messages[-1])
     await say("tg", "/pendo web token")
     pendo_code = telegram_messages[-2]["text"]
     await say("tg", "/companion web")
@@ -641,9 +665,8 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
             state.memory_store.append(
                 group_scope, role="user", name="甲", user_id="456", local_id="m4", content="解绑前"
             )
-        await check_reminder_delivery(
-            app, say, qq_messages, noon + timedelta(minutes=30), unlink=True
-        )
+        await check_reminder_delivery(app, say, noon + timedelta(minutes=30), unlink=True)
+        assert qq_messages[-1]["user_id"] == 123 and "跨端观测" in str(qq_messages[-1])
         assert not profiles.proactive.route_is_current(target, source)
         state.memory_store.append(
             group_scope, role="user", name="甲", user_id="456", local_id="m5", content="解绑后"
@@ -659,6 +682,96 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
             for row in section["items"]
         )
         assert independent["ledger"]["scope"] == source and not independent["ledger"]["enabled"]
+
+
+async def test_switching_the_primary_moves_deliveries_and_keeps_everyone_signed_in(
+    linked_app, profiles, monkeypatch
+):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    import httpx
+
+    from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
+
+    app, say = linked_app.app, linked_app.say
+    identity, memory = app.identity_service, profiles.memory
+    new, old = profiles.source, profiles.target
+
+    # QQ 是主账号，Telegram 和自定义通道是副账号
+    assert "打开了" in await say("qq", "/companion on")
+    await say("tg", "/link " + await linked_app.issue_code())
+    _, code = identity.registry.command("qq:123", "link", "", {}, None)
+    identity.registry.command("bridge:abc", "link", code, {}, None)
+    _, unused = identity.registry.command("qq:123", "link", "", {}, None)
+    assert "已添加" in await say("qq", "/paper note paper 主账号笔记")
+    group = format_scope("tg", "group", "-77")
+    notes = {
+        scope: await profiles.remember("tg", scope, "喜欢拍月亮", peer)
+        for scope, peer in ((new, None), (group, "-77"))
+    }
+    task = await app._create_user_schedule("qq:123", {"at": time.time() + 4000}, "到点", {})
+    noon = datetime(2031, 6, 20, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
+    freeze_pendo_reminder_clock(monkeypatch, noon)
+
+    codes = []
+    for channel, received in (("qq", linked_app.qq_messages), ("tg", linked_app.telegram_messages)):
+        await say(channel, "/pendo web token")
+        codes.append(
+            received[-2]["message"][0]["data"]["text"] if channel == "qq" else received[-2]["text"]
+        )
+    await say("qq", "/pendo web widget-token")
+    widget         = linked_app.qq_messages[-2]["message"][0]["data"]["text"].splitlines()[1]
+    widget_headers = {"Authorization": f"Bearer {widget}"}
+    async with (
+        httpx.AsyncClient(base_url=app.web.url, trust_env=False) as qq_browser,
+        httpx.AsyncClient(base_url=app.web.url, trust_env=False) as tg_browser,
+    ):
+        browsers = (qq_browser, tg_browser)
+        for browser, login in zip(browsers, codes, strict=True):
+            session = (await browser.post("/session", json={"code": login})).json()["data"]
+            assert session["owner_id"] == "qq:123"
+
+        assert "主账号已换成 tg:456" in await say("tg", "/link primary")
+
+        assert identity.registry.aliases("tg:456") == ["bridge:abc", "qq:123"]
+        for browser in browsers:
+            assert (await browser.get("/session")).json()["data"]["owner_id"] == "tg:456"
+        view = (await qq_browser.get("/xiaoqing/api/overview")).json()["data"]
+        assert view["ledger"]["scope"] == view["memory"]["scope"] == new
+        assert view["ledger"]["enabled"]
+        summary = await qq_browser.get("/api/widget/summary", headers=widget_headers)
+        assert summary.status_code == 200, "以前发出去的小组件令牌照常可用"
+
+    # 数据归新主账号，Telegram 群里以前记的也一样；作废的认领码不能再用
+    ads = app.plugin_manager.get("ads_paper").module.PaperStorage(
+        app.plugin_manager.build_context("ads_paper").data_dir
+    )
+    assert ads.get_paper_notes("paper", "tg:456")[0]["content"] == "主账号笔记"
+    assert memory.events.events(old) == []
+    for scope, note in notes.items():
+        assert memory.note(scope, note).subject == "person:tg:456"
+        assert {event.user_id for event in memory.events.events(scope)} == {"tg:456"}
+    with pytest.raises(ValueError, match="认领码"):
+        identity.registry.command("bridge:other", "link", unused, {}, None)
+
+    # 定时任务和提醒发到 Telegram，命令仍在哪端发就回哪端
+    await app._run_user_schedule(task["id"])
+    assert linked_app.telegram_messages[-1] == {"chat_id": "456", "text": "到点"}
+    await check_reminder_delivery(app, say, noon + timedelta(minutes=29), channel="tg")
+    reminder = linked_app.telegram_messages[-1]
+    assert reminder["chat_id"] == "456" and "跨端观测" in reminder["text"]
+    assert f"账本 {new}：开着" in await say("qq", "/companion")
+    assert f"账本 {new}：开着" in await say("tg", "/companion")
+
+    # 主账号写明账号换回去，再解绑：只有配置里写了的 QQ 还是管理员
+    assert identity.is_admin("123", "qq") and identity.is_admin("456", "tg")
+    assert "主账号已换成 qq:123" in await say("tg", "/link primary qq:123")
+    assert app.user_schedules.entries("tg:456") == []
+    assert "主账号已换成 tg:456" in await say("qq", "/link primary tg:456")
+    assert "已解除" in await say("tg", "/unlink qq:123")
+    assert identity.is_admin("123", "qq") and not identity.is_admin("456", "tg")
+    assert not identity.is_admin("abc", "bridge")
 
 
 async def check_group_sync(app, chat, chat_context, state, sync, memory, scope):
@@ -715,7 +828,7 @@ async def check_group_sync(app, chat, chat_context, state, sync, memory, scope):
     assert memory.events.events(scope)[-1].user_id == "tg:789"
 
 
-async def check_reminder_delivery(app, say, messages, start, *, unlink=False):
+async def check_reminder_delivery(app, say, start, *, channel="qq", unlink=False):
     event = {
         "kind"          : "single",
         "title"         : "跨端观测",
@@ -731,10 +844,8 @@ async def check_reminder_delivery(app, say, messages, start, *, unlink=False):
     principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="targeted")
     ctx = app.plugin_manager.build_context("pendo", principal=principal)
     deliveries = await pendo.scheduled(ctx)
-    assert deliveries and deliveries[0].target.channel_id == "qq", reply
+    assert deliveries and deliveries[0].target.channel_id == channel, reply
     await app._deliver_schedule_result(deliveries, "pendo", principal, "test-reminder")
-    assert messages[-1]["user_id"] == 123
-    assert "跨端观测" in messages[-1]["message"][0]["data"]["text"]
 
 
 async def test_second_adapter_failure_releases_first_listener(temp_app_root, unused_tcp_port):

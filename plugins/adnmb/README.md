@@ -85,10 +85,10 @@
 
 1. 发送 `/adnmb -f`。能看到板块列表，说明可以连上 A 岛 API。
 2. 发送 `/adnmb -t`。能看到帖子，说明时间线可以正常解析。
-3. 收到 `操作失败：…` 时，用回复里的 request ID 查日志中的 `public_error`。它带失败类别 `category`、异常类型和出错位置，HTTP 错误另有状态码 `error.status`，不带异常消息。
+3. 收到 `操作失败：…` 时，用回复里的 request ID 查日志中的 `public_error`。它带失败类别 `category`、异常类型和出错位置，不带异常消息。HTTP 错误的状态码写在回复里。
 4. 只有文字、缺少图片时，查日志中的 `image.download_rejected` 和 `image.download_failed`：
    - 图片下载或校验出错时，日志带异常类型和位置。
-   - 图片源没有返回成功响应时，日志只带图片地址的指纹。
+   - 图片源没有返回成功响应时，日志不带原因，也不记图片地址。
 5. 检查 `data/adnmb/images/` 的写入权限。
 
 ---

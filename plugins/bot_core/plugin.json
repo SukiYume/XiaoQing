@@ -7,9 +7,9 @@
   "commands": [
     {
       "name": "link", "triggers": ["link"], "contexts": ["private"], "effect": "write",
-      "help": "绑定同一人的平台账号，绑定后共享主账号的全部权限。认领码 10 分钟内有效。",
-      "usage": "/link [code|status|<认领码> [--merge]]",
-      "examples": ["/link", "/link status"], "invalid_examples": ["/link code extra"]
+      "help": "绑定同一人的平台账号，绑定后共享主账号的全部权限。认领码 10 分钟内有效。primary 把已绑定的账号换成主账号，定时任务、提醒和主动消息以后发给它。",
+      "usage": "/link [code|status|primary [账号]|<认领码> [--merge]]",
+      "examples": ["/link", "/link status", "/link primary"], "invalid_examples": ["/link code extra"]
     },
     {
       "name": "unlink", "triggers": ["unlink"], "contexts": ["private"], "effect": "delete",

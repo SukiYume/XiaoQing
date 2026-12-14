@@ -1,4 +1,4 @@
-"""Core 账号认领。绑定、认领码消费与插件的数据迁移使用同一 SQLite 事务。"""
+"""Core 账号认领。绑定关系、认领码和插件的数据迁移在同一 SQLite 事务里提交。"""
 
 from __future__ import annotations
 
@@ -160,6 +160,9 @@ class IdentityRegistry:
                 primary = self.resolve(raw)
                 aliases = "、".join(self.aliases(primary)) or "无"
                 return f"当前账号 {raw}\n主账号 {primary}\n已绑定账号 {aliases}", ""
+            if words[:1] == ["primary"]:
+                account = args.strip().removeprefix("primary").strip()
+                return self._switch_primary(raw, account, hooks, loop), ""
             if self.resolve(raw) != raw:
                 raise ValueError("请在主账号签发认领码，或先 /unlink。")
             if not words or words == ["code"]:
@@ -171,7 +174,7 @@ class IdentityRegistry:
     def _unlink(self, raw: str, account: str) -> str:
         """副账号解除自己的绑定。主账号写明账号时解除那个副账号。"""
 
-        alias = format_owner_id(*parse_owner_id(account)) if account else raw
+        alias = _account(account) if account else raw
         if alias in self.static and raw in (alias, self.static[alias]):
             raise ValueError("这个绑定写在配置的 identity_links 里，请修改配置后重启。")
         if alias not in self.linked or raw not in (alias, self.linked[alias]):
@@ -237,17 +240,74 @@ class IdentityRegistry:
                 )
                 self._publish(migration)
             self.linked[raw] = primary
-            # 提交后刷新各插件的缓存；某一项失败时重启后重新加载。
-            failed = False
-            for step in migration.after:
-                try:
-                    step()
-                except Exception:
-                    logger.exception(LogEvent("identity.refresh_failed"))
-                    failed = True
-        return f"已绑定主账号 {primary}。" + (
-            "部分缓存刷新失败，重启后重新加载。" if failed else ""
-        )
+            problem          = _refresh(migration)
+        return f"已绑定主账号 {primary}。{problem}"
+
+    def _switch_primary(
+        self,
+        raw: str,
+        account: str,
+        hooks: Mapping[str, OwnerHook],
+        loop: asyncio.AbstractEventLoop,
+    ) -> str:
+        """同一个人换一个已绑定的账号当主账号。数据搬到新主账号名下，其余副账号改指它。"""
+
+        chosen  = _account(account) if account else raw
+        primary = self.resolve(raw)
+        if chosen == primary:
+            if not self.aliases(primary):
+                raise ValueError("当前账号没有绑定其他账号，请先用 /link 绑定。")
+            raise ValueError(f"{primary} 已经是主账号，换成别的账号请发送 /link primary <账号>。")
+        if self.resolve(chosen) != primary:
+            raise ValueError(f"{chosen} 没有绑定到主账号 {primary}。")
+        if raw not in (chosen, primary):
+            raise ValueError(f"请在主账号 {primary} 或 {chosen} 上切换。")
+        if primary in self.static.values():
+            raise ValueError("这组绑定写在配置的 identity_links 里，请修改配置后重启。")
+
+        with ExitStack() as locks:
+            with self._binding() as conn:
+                migration = OwnerMigration(conn, primary, chosen, True, locks, loop, switching=True)
+                for hook in hooks.values():
+                    hook(migration)
+                conn.execute("DELETE FROM owner_link_registry WHERE alias_owner_id=?", (chosen,))
+                conn.execute(
+                    "UPDATE owner_link_registry SET primary_owner_id=? WHERE primary_owner_id=?",
+                    (chosen, primary),
+                )
+                conn.execute(
+                    "INSERT INTO owner_link_registry VALUES (?,?,?)",
+                    (primary, chosen, int(time.time())),
+                )
+                conn.execute("DELETE FROM link_code_registry WHERE primary_owner_id=?", (primary,))
+                self._publish(migration)
+            self.linked = {
+                alias: chosen if owner == primary else owner
+                for alias, owner in self.linked.items()
+                if alias != chosen
+            } | {primary: chosen}
+            problem = _refresh(migration)
+        return f"主账号已换成 {chosen}，定时任务、提醒和主动消息以后发给它。{problem}"
+
+
+def _account(text: str) -> str:
+    try:
+        return format_owner_id(*parse_owner_id(text))
+    except ValueError:
+        raise ValueError(f"账号 {text} 写法不对，要带上通道名，例如 telegram:987654321。") from None
+
+
+def _refresh(migration: OwnerMigration) -> str:
+    """提交后刷新各插件的缓存；某一项失败时重启后重新加载，返回要告诉用户的话。"""
+
+    failed = False
+    for step in migration.after:
+        try:
+            step()
+        except Exception:
+            logger.exception(LogEvent("identity.refresh_failed"))
+            failed = True
+    return "部分缓存刷新失败，重启后重新加载。" if failed else ""
 
 
 def _code_digest(code: str) -> str:
@@ -302,19 +362,24 @@ class AppIdentityService:
         return owner, DeliveryTarget("private", peer, channel)
 
     def check_admin_link(self, migration: OwnerMigration) -> int:
-        """管理权限按主账号核对。管理员绑到普通主账号会失去权限，绑定前就拦下。"""
+        """绑定后各端权限相同。管理员误绑到别人的普通账号会把管理权限交出去，绑定前就拦下。"""
 
-        if migration.alias in self.admin_ids and migration.primary not in self.admin_ids:
+        if migration.alias in self.admin_ids and not self._has_admin(migration.primary):
             raise ValueError(
-                "当前账号是 Bot 管理员，主账号不是，绑定后会失去管理权限。"
+                "当前账号是 Bot 管理员，主账号不是，绑定后主账号也会得到管理权限。"
                 "请先把主账号加入 admin_user_ids，或改由管理员账号签发认领码。"
             )
         return 0
 
+    def _has_admin(self, owner: str) -> bool:
+        """一个人绑定的账号里有任意一个是 Bot 管理员，他在各端就都是。"""
+
+        return not self.admin_ids.isdisjoint((owner, *self.registry.aliases(owner)))
+
     def is_admin(self, user_id: PeerId | None, channel_id: str | None = None) -> bool:
         if type(user_id) not in (str, int) or user_id is None:
             return False
-        return self.resolve_owner(channel_name(channel_id), user_id) in self.admin_ids
+        return self._has_admin(self.resolve_owner(channel_name(channel_id), user_id))
 
     def issue_user_principal(
         self,

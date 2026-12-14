@@ -48,17 +48,17 @@ Core 启动时读取两份配置和插件清单。手工修改文件后重启进
 | 事件 | 含义 |
 |---|---|
 | `config.source.missing source=config` | 文件不存在 |
-| `config.source.invalid source=config status=… error=…` | `status` 为 `invalid` 时，内容无效：不是合法 JSON，或者校验失败。`status` 为 `unavailable` 时，文件读不了。JSON 语法错误带出错的行号 `error.lineno` 和列号 `error.colno`，校验失败带出错字段数 `field_errors` |
+| `config.source.invalid source=config status=… error=…` | `status` 为 `invalid` 时，内容无效：不是合法 JSON，或者校验失败。`status` 为 `unavailable` 时，文件读不了。JSON 语法错误带出错的行号 `line` 和列号 `column`，文件读不了时带 `errno`，校验失败带出错字段数 `field_errors` |
 | `config.field.invalid source=config field=<字段路径> error_type=<错误类型>` | 校验失败时，每个出错字段一条，最多 20 条。`error_type` 是 pydantic（校验库）的错误类型，例如 `string_type`、`greater_than_equal` |
-| `process.failed error=… error.at=…` | 进程入口记的最后一条，CRITICAL 级，附回溯（出错时的调用位置） |
+| `process.failed error=… error.at=…` | 进程入口记的最后一条，CRITICAL 级，带异常类型和出错位置 |
 
 例如把 `bot_name` 写成数字、把 `ws_queue_size` 写成 `0`，会看到下面这些行（节选）：
 
 ```text
-2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/runtime/config.py:244 error.cause=ValidationError field_errors=2
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/app/config.py:209 field_errors=2
 2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=bot_name error_type=string_type
 2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=channels.qq.ws_queue_size error_type=greater_than_equal
-2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:102
+2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:77
 ```
 
 日志不会打印配置里的值、地址和异常消息。
@@ -266,51 +266,24 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 
 控制台里的行不带 `(文件名:行号)`。第二个方括号里是 request ID，用来把同一次请求的日志串起来。每条消息、每条代为执行的命令和每次定时任务运行各有一个，不属于任何请求的行显示 `-`。
 
-后面的消息由事件名和字段组成，字段按[插件开发指南的日志与指标](03-plugin-development.md#日志与指标)处理：标识和标签直接显示，正文只记长度和指纹，凭据会脱敏。异常只记类型、位置和状态码一类的属性，不记异常消息。消息里的换行和控制字符写成 `\n`、`\r`、`\xNN`。消息超过 4000 个字符时会截断，并注明多出多少个字符。
+后面的消息由事件名和字段组成，哪些字段显示原值见[插件开发指南的日志与指标](03-plugin-development.md#日志与指标)。消息正文、账号、路径和凭据都写成 `<redacted>`。异常只记类型和位置，不记异常消息和回溯。消息里的换行和控制字符写成 `\n`、`\r`、`\xNN`。消息超过 4000 个字符时会截断，并注明多出多少个字符。
 
-第三方库的日志不使用 `LogEvent`。Core 保留库代码写的消息模板，再按同一套字段规则处理要填进模板的参数：
+第三方库的日志不使用 `LogEvent`。库代码给消息模板传了参数时，整条消息写成 `<redacted>`，没有传参数时原样写出。
 
-| 参数 | 写进日志的内容 |
-|---|---|
-| 数字和日期 | 原样写出 |
-| 异常 | 类型名 |
-| 列表、字典等容器 | `[N items]` |
-| 文本和其他对象 | 长度和指纹 |
+### 未捕获的异常
 
-按位置传入的参数没有键名，即使文本看起来像标识，也只记长度和指纹。`%(name)s` 这种带键名的参数，按键名规则处理。例如，APScheduler 跳过一次执行时会写：
-
-```text
-2026-11-17 09:30:12 [WARNING] [-] apscheduler.scheduler: Execution of job "<45ch #25c1a32c>" skipped: maximum number of running instances reached (1)
-```
-
-处理后的参数可能填不进原模板，例如 `%d` 要数字，参数却换成了带指纹的文本。这时日志写原模板，并在后面加上 ` <arguments do not match the format>`。库代码没有传参数时，消息原样写出。
-
-记录带异常时，后面会附上回溯，也就是出错时的调用位置。异常链上的每个异常各占一段，每段最多保留最里面的 48 个调用位置，写成 `文件:行 in 函数`。外层位置有省略时，先写 `…(+N earlier frames)`。每段最后写异常类型和状态码一类的属性，例如 `core.sdk.ai.AIRequestError (status=504)`。
-
-文件位置使用项目内、第三方包内或标准库内的相对路径，不会露出本机目录。异常消息可能包含正文或凭据，所以不会写进日志。每次最多保留 8000 个字符的回溯，超出时截断并注明多出多少个字符。
-
-### 未捕获的异常与出口故障
-
-没有代码处理的异常，也会写成普通日志事件。有异常时，事件带 `error=…` 字段和上面的回溯：
+没有代码处理的异常，也会写成普通日志事件，带 `error=…` 和 `error.at=…`：
 
 | 事件 | logger 与级别 | 什么时候出现 |
 |---|---|---|
 | `process.uncaught` | `core.shared.log`，CRITICAL | 主线程里有异常没有处理 |
-| `thread.uncaught thread=<线程名>` | `core.shared.log`，ERROR | 其他线程里有异常没有处理 |
+| `thread.uncaught` | `core.shared.log`，ERROR | 其他线程里有异常没有处理 |
 | `process.unraisable` | `core.shared.log`，ERROR | 析构函数、垃圾回收等位置的异常无法继续向外抛出 |
-| `asyncio.unhandled kind=<种类> task=<任务名>` | `asyncio`，ERROR | 事件循环里有异常没人处理。`kind` 是 `task_exception`、`future_exception`、`callback_exception`、`pending_task_destroyed`、`unclosed_resource` 或 `other`。没有异常时不带 `error` |
+| `asyncio.unhandled` | `asyncio`，ERROR | 事件循环里有异常没人处理，或有任务、连接没有正常关闭。没有异常时不带 `error` |
 
-线程名或任务名不是简单标识时，不写进日志。启动或运行因异常结束时，进程入口会记一条 CRITICAL 级的 `process.failed`，然后以退出码 1 结束。
+启动或运行因异常结束时，进程入口会记一条 CRITICAL 级的 `process.failed`，然后以退出码 1 结束。
 
-磁盘已满，或日志文件被别的进程占用时，日志可能写不出去。这时 Core 在标准错误中写一行诊断，不会附上原来的日志内容。例如，Windows 上午夜轮转被挡住时会看到：
-
-```text
-2026-11-17 00:00:03 [ERROR] [-] core.shared.log: log.output_failed handler=file stage=rollover error=PermissionError error.at=core/shared/log.py:700 error.errno=13 error.winerror=32
-```
-
-`handler` 是 `console` 或 `file`，`stage` 是 `write` 或 `rollover`（轮转）。同一个输出位置在同一阶段第一次失败时，马上写诊断。之后每分钟最多一行，用 `suppressed` 给出这期间省掉了几次。
-
-轮转失败时，Core 会继续尝试把这条日志写进当前文件，下一条日志再尝试轮转。Windows 生产启动链把标准错误另存为 `logs/bot-monitor-error.log`，可以在那里查看诊断。
+磁盘已满，或日志文件被别的进程占用时，写不出去的日志会丢弃，不影响小青运行。
 
 ---
 
@@ -739,7 +712,7 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
 | `plugins.apod.offer_scopes` | `[]` | 每天 13:30 的定时任务抓到图片后，把图和本地缓存放进哪些账本。手动使用 `/apod` 时不放 |
 | `plugins.twitter.offer_scopes` | `[]` | 每轮抓到新图后，把最新一张图和本地缓存放进哪些账本。每本账每天最多放一张 |
 
-账本范围使用私聊或群聊范围，例如 `u-2-qq-gezdg` / `g-2-qq-gq2tm`，只写在本机配置里。范围写错时，账本不收素材，并记一条 `companion.offer_rejected` 警告。
+账本范围使用私聊或群聊范围，例如 `u-2-qq-gezdg` / `g-2-qq-gq2tm`，只写在本机配置里。范围写错时，账本不收素材，并记一条警告。
 
 ### QingSSH
 
@@ -971,12 +944,13 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 1. 在主账号私聊中发送 `/link`，取得 10 分钟有效的一次性认领码。签发认领码的一方是主账号。
 2. 在副账号私聊中发送 `/link <code>`。副账号已有数据时，Core 列出每个插件的条数，核对后用 `/link <code> --merge` 确认合并。
 3. `/link status` 显示当前账号、主账号和已绑定账号。
-4. 副账号发送 `/unlink` 恢复独立身份。主账号发送 `/unlink <账号>` 解除指定的副账号，例如 `/unlink telegram:987654321`。已合并的数据和任务留在主账号。
+4. 想让定时任务、提醒和主动消息发到另一端时，在那个副账号的私聊里发送 `/link primary`，它就成为主账号。也可以在主账号上指定，例如 `/link primary telegram:987654321`。
+5. 副账号发送 `/unlink` 恢复独立身份。主账号发送 `/unlink <账号>` 解除指定的副账号，例如 `/unlink telegram:987654321`。已合并的数据和任务留在主账号。
 
 > [!WARNING]
 > 绑定立即共享主账号的全部权限，包括管理员命令、SSH、Shell 和 Agent 审批。副账号丢失或不再可信时，立即在主账号执行 `/unlink <账号>`。
 
-管理权限按主账号核对。当前账号是 Bot 管理员而主账号不是时，绑定会被拒绝。先把主账号加入 `admin_user_ids`，或改由管理员账号签发认领码。
+绑定的账号里有任意一个写在 `admin_user_ids` 里，各端就都有管理权限，和谁是主账号无关。解绑后，只有写在 `admin_user_ids` 里的那一端保留权限。管理员账号去认领普通账号签发的认领码时，绑定会被拒绝，避免把权限交给别人。先把对方加入 `admin_user_ids`，或改由管理员账号签发认领码。
 
 **合并规则**
 
@@ -985,15 +959,21 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 - 同群两端各有宠物、个人色库同名异色、Agent 工作区文件重名时，整次绑定回滚，双方数据和认领码都保留。
 - 有待重试的清除、未结算的投递、正在运行的 Agent、Codex 或视频任务，或者某个插件的数据归属无法核对时，先处理完再用同一认领码绑定。
 
+**换主账号**
+
+- 原主账号的全部数据和定时任务搬到新主账号名下，其余副账号跟着绑定到它。搬移和合并用同一套规则，失败时整次撤回。
+- 各端登录过的网页、Pendo 小组件令牌和日历订阅照常可用，看到的仍是同一份数据。原主账号还没用掉的认领码作废。
+- 有投递、Agent、Codex 或视频任务正在进行时，等它们结束后再换。
+
 **绑定之后**
 
 - 两端共享私聊记忆、活跃节律、账本、Agent 和 Pendo。任一端私聊执行 `/xc reset` 都会清理共同的私聊范围。
 - 即时回复和用户请求的视频回话发回请求端。视频回话在起草前后和最终确认时核对绑定，绑定已解除就不再发送。
-- 个人定时推送全部发往主账号，包括 Agent 任务结果、Pendo 提醒、周期简报和主动私聊。例如在 QQ 签发认领码，从 Telegram 创建的日程也提醒到 QQ。主通道离线时，各任务按自己的投递失败规则处理。
+- 个人定时推送全部发往主账号，包括 Agent 任务结果、Pendo 提醒、周期简报和主动私聊。例如主账号是 QQ 时，从 Telegram 创建的日程也提醒到 QQ。主通道离线时，各任务按自己的投递失败规则处理。
 - 群任务按指定通道和群地址发送。
 - 在任一端执行 `/pendo web token`，登录码发回该私聊。
 
-部署者也可以在顶层设置 `"identity_links": {"telegram:987654321": "qq:123456"}`，键是副账号，值是主账号。这种绑定只能改配置后重启来解除。副账号已有个人数据或定时任务时，静态映射会阻止启动，请先移除映射，再用认领码合并。留有数据但没有加载的插件无法核对，启动时只记一条警告。
+部署者也可以在顶层设置 `"identity_links": {"telegram:987654321": "qq:123456"}`，键是副账号，值是主账号。这种绑定只能改配置后重启来解除或换主账号。副账号已有个人数据或定时任务时，静态映射会阻止启动，请先移除映射，再用认领码合并。留有数据但没有加载的插件无法核对，启动时只记一条警告。
 
 绑定通过 SQLite 回滚日志协调身份库、Pendo 和 QingPet。进程中断后，启动时按 `data/identity.recovery` 恢复文件或保留已提交的变更。请限制数据目录的访问权限。
 

@@ -284,7 +284,7 @@ By default, logs go to the console and to `logs/xiaoqing.log`. With passive inbo
 ```text
 2026-11-30 09:00:00 [INFO] [-] core.app.config: config.loaded config_status=valid secrets_status=valid
 2026-11-30 09:00:00 [INFO] [-] core.shared.log: 日志系统初始化完成 level=INFO dir=<runtime directory>/logs keep_days=5
-2026-11-30 09:00:03 [INFO] [-] core.runtime.plugin_manager: plugin.loaded plugin=echo version=0.2.0
+2026-11-30 09:00:03 [INFO] [-] plugins.pendo.main: plugin.initialized
 2026-11-30 09:00:07 [INFO] [-] core.app.web: web.started component=login port=12001
 2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000
 ```
@@ -295,9 +295,8 @@ Check the logs in this order:
 |---|---|
 | `config.loaded` | Both files have been read. `config_status` and `secrets_status` should both be `valid`. This line appears only in the console because the log file doesn't exist yet |
 | `日志系统初始化完成` | Logs are now going to the file. The line shows the current level, directory, and number of log files kept |
-| `plugin.loaded` | One plugin loaded successfully. Together, these lines form the list of loaded plugins. A plugin that fails during loading is logged as `plugin.load.failed` |
+| `plugin.initialized` | This plugin is ready. Plugins without setup work do not log it, and a plugin that fails to load is logged as `plugin.load.failed`. Use `/plugins` for the full list |
 | `web.started` | Web pages are ready. `component=login` is the pages that need a login, and `component=xiaoqing_life` is the observatory |
-| `scheduler.jobs.replaced` | The scheduler has registered the plugin tasks. `count` is the number of tasks |
 | `inbound.listening` or `ws.connected` | Passive inbound is listening, or the active WebSocket has connected to OneBot |
 
 With passive inbound, you can check XiaoQing before testing from QQ. Open another terminal, replace the token with your `inbound_token`, and run:
@@ -333,7 +332,6 @@ The monitor runs in the background and restarts the Bot if it exits. It finds Py
 The Bot's standard output goes to `logs/bot-monitor.log`, and its standard error goes to `logs/bot-monitor-error.log`. In production, set `"console": false` under `logging`. Once XiaoQing has read the configuration, she writes logs only to `logs/xiaoqing.log`. The other two files still contain:
 
 - Messages written to the console before the configuration is read. Look in `bot-monitor.log` if `config.json` is invalid or XiaoQing can't create the log directory.
-- `log.output_failed`, if XiaoQing can't write to a log output. This appears in `bot-monitor-error.log`.
 - Anything printed directly to standard output or standard error.
 
 For details on the sync script, startup options, and deployment directories, read the comments and help text in `scripts/`.
@@ -407,7 +405,7 @@ python scripts/run_command_matrix.py
 
 1. Read the console output. With the Windows production launcher, open `logs/bot-monitor.log` instead. Before XiaoQing reads the configuration, logs go only to the console, so you won't find these lines in `logs/xiaoqing.log`.
 2. `config.source.missing source=config` means there is no `config/config.json` in the runtime directory. Copy it from `.example` as described above.
-3. `config.source.invalid source=config` means the configuration isn't valid. If the line includes `error.lineno` and `error.colno`, fix the JSON at that line and column. If it includes `field_errors`, check each `config.field.invalid` line that follows. `field` gives the path to the problem, and `error_type` tells you what kind of error it is.
+3. `config.source.invalid source=config` means the configuration isn't valid. If the line includes `line` and `column`, fix the JSON at that line and column. If it includes `field_errors`, check each `config.field.invalid` line that follows. `field` gives the path to the problem, and `error_type` tells you what kind of error it is.
 4. With inbound turned on, check for an empty `inbound_token`, a missing or invalid `secrets.json`, or an inbound port that's already in use. Any one of these prevents XiaoQing from starting.
 5. The last line, `process.failed`, shows why the process exited. If `error.at` points to `core/shared/log.py`, check that XiaoQing can create and write to `logs/` in the runtime directory.
 6. The Windows monitor keeps restarting the Bot, waiting longer each time. After fixing the configuration, wait for the next attempt or restart manually using the steps above.

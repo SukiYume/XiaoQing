@@ -191,8 +191,9 @@ def test_merge_file_failure_restores_all_stores_and_code(tmp_path, monkeypatch):
     assert registry.resolve("tg:456") == "qq:123"
 
 
-def test_power_loss_while_merging_is_undone_on_restart(tmp_path, monkeypatch):
-    """第一个文件写完后断电：重启时恢复原内容，账号保持未绑定，可以重新绑定。"""
+@pytest.mark.parametrize("switching", [False, True])
+def test_power_loss_while_merging_is_undone_on_restart(tmp_path, monkeypatch, switching):
+    """合并或换主账号时，第一个文件写完后断电：重启时恢复原内容和原来的绑定，可以重新执行。"""
 
     from core.runtime import identity
 
@@ -201,7 +202,12 @@ def test_power_loss_while_merging_is_undone_on_restart(tmp_path, monkeypatch):
     (store / "first.json").write_bytes(b"original")
     registry = identity.IdentityRegistry(store / "accounts.db", {})
     _, code = registry.command("qq:123", "link", "", {}, None)
-    write = identity.atomic_write_bytes
+    command = code + " --merge"
+    if switching:
+        registry.command("tg:456", "link", code, {}, None)
+        command = "primary"
+    before = registry.resolve("tg:456"), registry.resolve("qq:123")
+    write  = identity.atomic_write_bytes
 
     def write_then_snapshot(path, data):
         write(path, data)
@@ -216,18 +222,20 @@ def test_power_loss_while_merging_is_undone_on_restart(tmp_path, monkeypatch):
 
         return {"files": stage}
 
-    registry.command("tg:456", "link", code + " --merge", hook(store), None)
+    registry.command("tg:456", "link", command, hook(store), None)
     monkeypatch.undo()
     assert (crashed / "first.json").read_bytes() == b"merged"
     restarted = identity.IdentityRegistry(crashed / "accounts.db", {})
     assert (crashed / "first.json").read_bytes() == b"original"
-    assert restarted.resolve("tg:456") == "tg:456"
-    restarted.command("tg:456", "link", code + " --merge", hook(crashed), None)
+    assert (restarted.resolve("tg:456"), restarted.resolve("qq:123")) == before
+    restarted.command("tg:456", "link", command, hook(crashed), None)
     assert (crashed / "first.json").read_bytes() == b"merged"
+    assert restarted.linked == ({"qq:123": "tg:456"} if switching else {"tg:456": "qq:123"})
 
 
-def test_writes_after_a_merge_survive_unlink_and_restart(tmp_path, monkeypatch):
-    """合并提交时恢复日志正被占用、没能删掉：占用期间不能解绑，之后写入的内容在解绑和重启后都保留。"""
+@pytest.mark.parametrize("switching", [False, True])
+def test_writes_after_a_merge_survive_unlink_and_restart(tmp_path, monkeypatch, switching):
+    """提交时恢复日志正被占用、没能删掉：占用期间不能解绑，之后写入的内容在解绑和重启后都保留。"""
 
     from core.runtime.identity import IdentityRegistry
 
@@ -235,6 +243,10 @@ def test_writes_after_a_merge_survive_unlink_and_restart(tmp_path, monkeypatch):
     stored   = tmp_path / "first.json"
     stored.write_bytes(b"original")
     _, code = registry.command("qq:123", "link", "", {}, None)
+    command, primary, alias = code + " --merge", "qq:123", "bridge:Alice Bob"
+    if switching:
+        registry.command("bridge:Alice Bob", "link", code, {}, None)
+        command, primary, alias = "primary", alias, primary
     unlink = Path.unlink
 
     def locked(path, missing_ok=False):
@@ -248,15 +260,15 @@ def test_writes_after_a_merge_survive_unlink_and_restart(tmp_path, monkeypatch):
 
     with monkeypatch.context() as busy:
         busy.setattr(Path, "unlink", locked)
-        registry.command("bridge:Alice Bob", "link", code + " --merge", {"files": merge}, None)
+        registry.command("bridge:Alice Bob", "link", command, {"files": merge}, None)
         stored.write_bytes(b"newer")
         with pytest.raises(PermissionError):
-            registry.command("qq:123", "unlink", "bridge:Alice Bob", {}, None)
-    assert registry.resolve("bridge:Alice Bob") == "qq:123"
-    registry.command("qq:123", "unlink", "bridge:Alice Bob", {}, None)
+            registry.command(primary, "unlink", alias, {}, None)
+    assert registry.resolve(alias) == primary
+    registry.command(primary, "unlink", alias, {}, None)
 
     restarted = IdentityRegistry(tmp_path / "accounts.db", {})
-    assert restarted.resolve("bridge:Alice Bob") == "bridge:Alice Bob"
+    assert restarted.resolve(alias) == alias
     assert stored.read_bytes() == b"newer"
 
 

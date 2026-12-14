@@ -1172,7 +1172,7 @@ class CodexQueueManager:
         if not count or not migration.merge:
             return count
         if self.queues.get(source) or source in self.running:
-            raise ValueError("请等 Codex 任务结束后再绑定。")
+            raise ValueError("请等 Codex 任务结束后再试。")
         sessions = self.sessions.copy()
         moved    = sessions.pop(source, None)
         if moved and target not in sessions:

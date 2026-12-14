@@ -125,6 +125,15 @@ def scoped_owner(channel: str, person: PeerId) -> str:
     return owner
 
 
+def current_scope(scope: str) -> str:
+    """私聊范围换成这个人现在的主账号的范围，群聊范围不变。"""
+
+    address = parse_scope(scope)
+    if address.kind == "group":
+        return scope
+    return owner_scope(scoped_owner(address.channel_id, address.target_id))
+
+
 def parse_owner_id(owner: PeerId) -> tuple[str, str]:
     if not isinstance(owner, str):
         raise ValueError("account must include a channel")

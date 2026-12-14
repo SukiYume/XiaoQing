@@ -112,6 +112,7 @@ Everyone can view the command catalog and loaded plugins. Bot administrators can
 | `/help json [query] [page N]` | Public | Return a structured catalog. |
 | `/plugins` | Public | Show loaded plugins. |
 | `/link`, `/link status`, `/link <code> [--merge]` | Public, private chat | Issue a 10-minute code, check linked accounts, or link to the primary account. Linking shares all its permissions. [Link accounts](06-configuration.md#link-accounts) |
+| `/link primary [account]` | Public, private chat | Sent from a secondary account, it makes that account primary. Sent from the primary account, it names the secondary account to switch to. Personal scheduled tasks, reminders and proactive messages then go to the new primary account. |
 | `/unlink [account]` | Public, private chat | Remove the current account’s self-service link. The primary account names a secondary account to detach it. Merged data stays with the primary account. |
 | `/reload` | Bot administrator | Display the restart instructions for file changes |
 | `/闭嘴 [duration]` | Bot administrator, group | Pause ordinary replies in this group. |

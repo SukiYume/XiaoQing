@@ -294,7 +294,7 @@ python main.py
 ```text
 2026-11-30 09:00:00 [INFO] [-] core.app.config: config.loaded config_status=valid secrets_status=valid
 2026-11-30 09:00:00 [INFO] [-] core.shared.log: 日志系统初始化完成 level=INFO dir=<运行目录>/logs keep_days=5
-2026-11-30 09:00:03 [INFO] [-] core.runtime.plugin_manager: plugin.loaded plugin=echo version=0.2.0
+2026-11-30 09:00:03 [INFO] [-] plugins.pendo.main: plugin.initialized
 2026-11-30 09:00:07 [INFO] [-] core.app.web: web.started component=login port=12001
 2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000
 ```
@@ -305,9 +305,8 @@ python main.py
 |---|---|
 | `config.loaded` | 两个配置都已读取，`config_status` 和 `secrets_status` 都应是 `valid`。这一行早于日志文件创建，只出现在控制台 |
 | `日志系统初始化完成` | 日志开始写入文件，这一行带生效的级别、日志目录和保留份数 |
-| `plugin.loaded` | 每个加载成功的插件一行，合起来就是插件加载列表。加载出错的插件记为 `plugin.load.failed` |
+| `plugin.initialized` | 这个插件已经准备好。没有初始化工作的插件不记这一行，加载出错的插件记为 `plugin.load.failed`。完整列表用 `/plugins` 查看 |
 | `web.started` | 网页已经可以打开，`component=login` 是需要登录的页面，`component=xiaoqing_life` 是观测站 |
-| `scheduler.jobs.replaced` | 调度器已登记插件定时任务，`count` 是任务数量 |
 | `inbound.listening` 或 `ws.connected` | 前者表示被动 Inbound 已开始监听，后者表示主动 WebSocket 已连上 OneBot |
 
 使用被动 Inbound 时，可以先确认 XiaoQing 这一侧正常，再去 QQ 里测试。另开一个终端，把 token 换成你的 `inbound_token`：
@@ -343,7 +342,6 @@ flowchart LR
 Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-monitor-error.log`。生产配置在 `logging` 中设 `"console": false`，这样读到配置之后，日志只写进 `logs/xiaoqing.log`。上面两个文件里留下的是：
 
 - 读到配置之前写到控制台的日志。`config.json` 无效、日志目录建不了时的诊断都在 `bot-monitor.log` 里。
-- 日志写不出去时的 `log.output_failed`，在 `bot-monitor-error.log` 里。
 - 直接打印到标准输出、标准错误的内容。
 
 同步脚本、启动参数和部署目录的说明，见 `scripts/` 中对应文件的注释与帮助输出。
@@ -421,7 +419,7 @@ python scripts/run_command_matrix.py
 
 1. 先看控制台输出，Windows 生产启动链下看 `logs/bot-monitor.log`。读到配置之前日志只写控制台，`logs/xiaoqing.log` 里没有这几行。
 2. 看到 `config.source.missing source=config`，说明运行目录下没有 `config/config.json`，按上文从 `.example` 复制一份。
-3. 看到 `config.source.invalid source=config`，说明配置无效。带 `error.lineno`、`error.colno` 时是 JSON 语法错误，按行列号修改；带 `field_errors` 时，后面每条 `config.field.invalid` 给出出错的字段路径 `field` 和错误类型 `error_type`。
+3. 看到 `config.source.invalid source=config`，说明配置无效。带 `line`、`column` 时是 JSON 语法错误，按行列号修改；带 `field_errors` 时，后面每条 `config.field.invalid` 给出出错的字段路径 `field` 和错误类型 `error_type`。
 4. 启用了 Inbound 时，检查 `inbound_token` 是否为空、`secrets.json` 是否缺失或无效，以及 Inbound 端口是否已被占用。任何一种情况都会让启动失败。
 5. 最后一行 `process.failed` 是退出的原因。它的 `error.at` 指向 `core/shared/log.py` 时，检查运行目录下的 `logs/` 能否创建和写入。
 6. Windows 生产启动链的监控器会按逐渐变长的间隔反复重启 Bot。改好配置后，可以等下一次重启，也可以按上文的重启流程手动重启。

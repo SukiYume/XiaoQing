@@ -381,7 +381,7 @@ python -m scripts.chat_eval judge <本次结果目录>
 - 私聊、群管理员、群主和 Bot 管理员只能使用各自允许的命令。
 - 一个群看不到另一个群的记忆、表达、黑话和图片。
 - 插件只能使用声明过的 AI route，不能自己读取模型密钥。
-- 日志里的 token、API Key、URL、用户消息、回复和提示词，只能留下长度和指纹。QQ 号、群号、chat_id 等编号按设计直接显示，导出日志时要自行保护。
+- 日志里的 token、API Key、URL、用户消息、回复、提示词、QQ 号、群号和 chat_id 都写成 `<redacted>`。
 
 权限不对时，先查 Manifest 和 Core 的命令检查。看到其他会话内容时，比较传入的会话、事件和 `context.principal`，再检查保存时使用的会话 ID。
 

@@ -46,17 +46,17 @@ At this point, Core has not yet switched to the log outputs you configured. The 
 | Event | Meaning |
 |---|---|
 | `config.source.missing source=config` | The file does not exist |
-| `config.source.invalid source=config status=… error=…` | When `status` is `invalid`, the content is invalid: it is not valid JSON or fails validation. When `status` is `unavailable`, the file cannot be read. A JSON syntax error includes its line, `error.lineno`, and column, `error.colno`. A validation failure includes the number of invalid fields, `field_errors` |
+| `config.source.invalid source=config status=… error=…` | When `status` is `invalid`, the content is invalid: it is not valid JSON or fails validation. When `status` is `unavailable`, the file cannot be read. A JSON syntax error includes its `line` and `column`, an unreadable file includes `errno`, and a validation failure includes the number of invalid fields in `field_errors` |
 | `config.field.invalid source=config field=<field path> error_type=<error type>` | One line for each field that fails validation, up to 20. `error_type` is the error type from pydantic, the validation library, such as `string_type` or `greater_than_equal` |
-| `process.failed error=… error.at=…` | The last event logged by the process entry point, at CRITICAL, with a traceback that shows the calls that led to the error |
+| `process.failed error=… error.at=…` | The last line, logged by the process entry at CRITICAL with the exception type and location |
 
 For example, if you set `bot_name` to a number and `ws_queue_size` to `0`, you see these lines (excerpt):
 
 ```text
-2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/runtime/config.py:244 error.cause=ValidationError field_errors=2
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/app/config.py:209 field_errors=2
 2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=bot_name error_type=string_type
 2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=channels.qq.ws_queue_size error_type=greater_than_equal
-2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:102
+2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:77
 ```
 
 The logs never show configuration values, addresses, or exception messages.
@@ -258,51 +258,24 @@ A log line in the file looks like this:
 
 Console lines do not include `(file:line)`. The second set of square brackets contains the request ID, which connects all the logs for one request. Every message, command run for someone else, and scheduled task run has its own ID. Lines that do not belong to a request show `-`.
 
-The rest of the line is an event name followed by fields. They follow the rules in [logs and metrics in the plugin guide](03-plugin-development.md#logs-and-metrics). Identifiers and labels appear as they are, body text shows only its length and a fingerprint, and credentials are hidden. For exceptions, the log shows the type, location, and attributes such as status codes, but not the message. Newlines and control characters in messages appear as `\n`, `\r`, and `\xNN`. Messages longer than 4000 characters are cut off, with a note that says how many more characters there were.
+The rest of the line is an event name followed by fields. [Logs and metrics in the plugin guide](03-plugin-development.md#logs-and-metrics) lists which fields show their original values. Message text, accounts, paths and credentials appear as `<redacted>`. For exceptions, the log shows only the type and location, without the message or a traceback. Newlines and control characters appear as `\n`, `\r`, and `\xNN`. Messages longer than 4000 characters are cut off, with a note that says how many more characters there were.
 
-Logs from third-party libraries do not use `LogEvent`. Core keeps the message template written by the library, then applies the same field rules to the arguments that fill it:
+Logs from third-party libraries do not use `LogEvent`. If the library passes arguments to its message template, the whole message appears as `<redacted>`. Without arguments, it appears as written.
 
-| Argument | What the log shows |
-|---|---|
-| Numbers and dates | The original value |
-| Exceptions | The type name |
-| Lists, dictionaries, and other containers | `[N items]` |
-| Text and other objects | Its length and a fingerprint |
+### Uncaught exceptions
 
-Arguments passed by position have no key. Even if the text looks like an identifier, the log shows only its length and a fingerprint. Arguments with a key, such as `%(name)s`, follow the rules for that key. For example, when APScheduler skips a run, it writes:
-
-```text
-2026-11-17 09:30:12 [WARNING] [-] apscheduler.scheduler: Execution of job "<45ch #25c1a32c>" skipped: maximum number of running instances reached (1)
-```
-
-The processed arguments may no longer fit the template. For example, `%d` expects a number but may receive text with a fingerprint. The log then shows the original template followed by ` <arguments do not match the format>`. If the library did not pass any arguments, the message appears as it was written.
-
-If a log includes an exception, a traceback follows. This shows the calls that led to the error. Each exception in the chain has its own block, with up to 48 of the innermost calls shown as `file:line in function`. If outer calls are left out, a line with `…(+N earlier frames)` appears first. Each block ends with the exception type and attributes such as its status code, for example `core.sdk.ai.AIRequestError (status=504)`.
-
-File locations use relative paths within the project, third-party package, or standard library, so they do not show directories on your machine. Exception messages may contain message text or credentials, so they are never logged. Each traceback keeps up to 8000 characters. If it is longer, it is cut off with a note that says how many more characters there were.
-
-### Uncaught exceptions and output failures
-
-If no code handles an exception, Core also records it as a normal log event. When there is an exception, the event includes `error=…` fields and the traceback described above:
+If no code handles an exception, Core also records it as a normal log event with `error=…` and `error.at=…`:
 
 | Event | Logger and level | When it appears |
 |---|---|---|
 | `process.uncaught` | `core.shared.log`, CRITICAL | An exception in the main thread was not handled |
-| `thread.uncaught thread=<thread name>` | `core.shared.log`, ERROR | An exception in another thread was not handled |
+| `thread.uncaught` | `core.shared.log`, ERROR | An exception in another thread was not handled |
 | `process.unraisable` | `core.shared.log`, ERROR | An exception, such as one in a destructor or during garbage collection, could not be passed to the caller |
-| `asyncio.unhandled kind=<kind> task=<task name>` | `asyncio`, ERROR | No code handled an exception in the event loop. `kind` is `task_exception`, `future_exception`, `callback_exception`, `pending_task_destroyed`, `unclosed_resource`, or `other`. If there is no exception, `error` is left out |
+| `asyncio.unhandled` | `asyncio`, ERROR | No code handled an exception in the event loop, or a task or connection was not closed properly. If there is no exception, `error` is left out |
 
-Thread and task names appear only if they are simple identifiers. If startup or the running process ends with an exception, the process entry logs one CRITICAL `process.failed` event and exits with code 1.
+If startup or the running process ends with an exception, the process entry logs one CRITICAL `process.failed` event and exits with code 1.
 
-If the disk is full or another process is using the log file, Core may not be able to write logs. In this case, it writes one line of diagnostics to standard error, without the contents of the original log. For example, if log rotation is blocked at midnight on Windows, you see:
-
-```text
-2026-11-17 00:00:03 [ERROR] [-] core.shared.log: log.output_failed handler=file stage=rollover error=PermissionError error.at=core/shared/log.py:700 error.errno=13 error.winerror=32
-```
-
-`handler` is `console` or `file`. `stage` is `write` or `rollover` (log rotation). The first failure for each output and stage appears immediately. After that, there is at most one line per minute. `suppressed` shows how many failures were left out in between.
-
-If rotation fails, Core still tries to write the log to the current file. It tries rotation again with the next log. The Windows production startup chain also saves standard error to `logs/bot-monitor-error.log`, where you can check these diagnostics.
+If the disk is full or another process is using the log file, lines that cannot be written are dropped. XiaoQing keeps running.
 
 ## AI/VLM registry
 
@@ -727,7 +700,7 @@ These plugins only add items to ledgers. If a ledger is off or `xiaoqing_compani
 | `plugins.apod.offer_scopes` | `[]` | Which ledgers get the picture and its local cached copy when the daily 13:30 schedule gets an image. Using `/apod` yourself does not add an item |
 | `plugins.twitter.offer_scopes` | `[]` | After each check for new images, which ledgers get the latest one and its local cached copy. Each ledger gets at most one a day |
 
-Use private or group ledger scopes such as `u-2-qq-gezdg` and `g-2-qq-gq2tm`, and put them only in your local configuration. If a scope is invalid, the ledger does not accept the item and a `companion.offer_rejected` warning is logged.
+Use private or group ledger scopes such as `u-2-qq-gezdg` and `g-2-qq-gq2tm`, and put them only in your local configuration. If a scope is invalid, the ledger does not accept the item and a warning is logged.
 
 ### QingSSH
 
@@ -953,12 +926,13 @@ When the queue fills or admission stops, HTTP returns 503. WebSocket sends `{"ac
 1. Send `/link` privately from the primary account. The account that issues the code is the primary account. The code works once within ten minutes.
 2. Send `/link <code>` privately from the secondary account. If it already has data, Core lists the number of records per plugin. Review them, then confirm with `/link <code> --merge`.
 3. `/link status` shows the current, primary and linked accounts.
-4. `/unlink` on the secondary account restores its own identity. The primary account detaches one secondary account with `/unlink <account>`, for example `/unlink telegram:987654321`. Merged data and schedules stay with the primary account.
+4. To send scheduled tasks, reminders and proactive messages to another account, send `/link primary` privately from that secondary account. It becomes the primary account. You can also name it from the primary account, for example `/link primary telegram:987654321`.
+5. `/unlink` on the secondary account restores its own identity. The primary account detaches one secondary account with `/unlink <account>`, for example `/unlink telegram:987654321`. Merged data and schedules stay with the primary account.
 
 > [!WARNING]
 > Linking shares **all primary privileges** at once, including administrator commands, SSH, Shell and Agent approvals. If a secondary account is lost or no longer trusted, run `/unlink <account>` on the primary account right away.
 
-Administrator rights follow the primary account. Linking is refused when the current account is a bot administrator and the primary account is not. Add the primary account to `admin_user_ids` first, or issue the code from the administrator account.
+If any linked account is listed in `admin_user_ids`, every linked account has administrator rights, whichever one is primary. After unlinking, only the listed account keeps them. Linking is refused when an administrator redeems a code issued by an ordinary account, so that the rights are not handed to someone else. Add that account to `admin_user_ids` first, or issue the code from the administrator account.
 
 **Merge rules**
 
@@ -966,6 +940,12 @@ Administrator rights follow the primary account. Linking is refused when the cur
 - The Codex session used by the Agent moves to the primary account. If the primary account already has one, the secondary history goes into the primary account's archive.
 - Two pets in the same group, a color name with two different values, or Agent workspace files with the same name roll back the whole link. Both sides keep their data and the code stays valid.
 - Pending erasure, unsettled deliveries, running Agent, Codex or video work, or a plugin whose data cannot be checked block linking. Resolve them, then use the same code.
+
+**Switching the primary account**
+
+- All data and scheduled tasks of the old primary account move to the new one, and the other secondary accounts are linked to it. The move follows the merge rules and is rolled back as a whole if it fails.
+- Existing web logins, Pendo widget tokens and calendar subscriptions keep working and show the same data. Unused link codes from the old primary account are revoked.
+- Wait until running deliveries and Agent, Codex or video tasks finish before you switch.
 
 **After linking**
 
@@ -975,7 +955,7 @@ Administrator rights follow the primary account. Linking is refused when the cur
 - Group jobs keep their configured channel and group.
 - `/pendo web token` sends the login code to the requesting private chat.
 
-Deployers can also set `"identity_links": {"telegram:987654321": "qq:123456"}` at the top level, where the key is the secondary account and the value is the primary one. Such a link can only be removed by editing the configuration and restarting. A static link blocks startup when the secondary account already has personal data or schedules. Remove the mapping and merge with a link code instead. A plugin that has stored data but is not loaded cannot be checked, so startup only logs a warning for it.
+Deployers can also set `"identity_links": {"telegram:987654321": "qq:123456"}` at the top level, where the key is the secondary account and the value is the primary one. Such a link can only be removed, or its primary account changed, by editing the configuration and restarting. A static link blocks startup when the secondary account already has personal data or schedules. Remove the mapping and merge with a link code instead. A plugin that has stored data but is not loaded cannot be checked, so startup only logs a warning for it.
 
 Linking coordinates the identity, Pendo and QingPet databases through SQLite rollback journals. After an interruption, startup uses `data/identity.recovery` to restore the files or keep the committed change. Restrict access to the data directory.
 

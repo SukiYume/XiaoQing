@@ -1005,21 +1005,12 @@ See [logs and metrics in the plugin guide](03-plugin-development.md#logs-and-met
 |---|---|
 | `LogEvent(name, /, **fields)` | Creates a redacted log event, for example `log.info(LogEvent("reply.done", chat_id=1))` |
 | `event.name` | Event name |
-| `event.fields` | `Mapping[str, object]` with redacted, flattened fields for tests to read |
+| `event.fields` | `Mapping[str, object]` with redacted fields for tests to read |
 | `str(event)` / `repr(event)` | Log text in the form `name k1=v1 k2=v2`, without original values |
 | `log_scope(request_id)` | Context manager that adds `request_id` to logs inside the block. `None` clears it. Leaving the block restores the previous value. Plugins only use it in long-running loops |
 | `current_request_id()` | Request ID for the current scope, or `None` outside any scope |
 | `new_request_id()` | Creates an 8-character hexadecimal request ID. Core creates one for every inbound message, including its replies, and every scheduled run. Plugins do not call this function |
-| `summarize_exception(exc)` | Returns an `ExceptionSummary` with only the parts of an exception that are safe to log. It does not include the exception message |
-| `ExceptionSummary(type_name, location, cause, details)` | Exception summary, explained in the next table. As a `LogEvent` field, it produces the same log fields as the original exception |
 | `exception_chain(exc)` | Returns `exc` and its `__cause__` / unsuppressed `__context__`, from outermost to innermost, with at most 8 exceptions |
-
-| `ExceptionSummary` field | Meaning |
-|---|---|
-| `type_name` | Exception type name |
-| `location` | Error location in the form `file:line`, selected like `error.at`. It is `None` without a traceback |
-| `cause` | Name of the innermost type in the exception chain, or `None` if there is no chain |
-| `details` | Status codes and similar details. It may include `status`, `errno`, `winerror`, `returncode`, `lineno`, `colno`, `sqlite`, and `module` |
 
 The process startup code uses `LoggingSettings`, `setup_logging()`, `bootstrap_logging()`, and `asyncio_exception_handler()`. Plugins do not call them:
 

@@ -15,14 +15,13 @@ from typing import Any
 
 from core.sdk.address import (
     channel_context,
+    current_scope,
     format_owner_id,
     format_scope,
     is_group_scope,
     is_private_scope,
-    owner_scope,
     parse_scope,
     peer_text,
-    scoped_owner,
 )
 from core.sdk.ai import AIError
 from core.sdk.delivery import ScheduledDelivery
@@ -414,11 +413,7 @@ class Outgoing:
 def route_is_current(chat_id: str, route: str) -> bool:
     if not route or route == chat_id:
         return True
-    address = parse_scope(route)
-    return (
-        address.kind == "private"
-        and owner_scope(scoped_owner(address.channel_id, address.target_id)) == chat_id
-    )
+    return parse_scope(route).kind == "private" and current_scope(route) == chat_id
 
 
 def outgoing_delivery(out: Outgoing, message: Sequence[dict[str, Any]]) -> ScheduledDelivery:

@@ -40,7 +40,7 @@ python main.py --root C:/xiaoqing-test
 
 检查下面两项：
 
-- 启动日志中有 QingPet 的 `plugin.initialized` 和 Core 的 `plugin.loaded`。
+- 启动日志中有 `plugins.qingpet.main` 的 `plugin.initialized`。
 - 测试数据目录中出现 `C:/xiaoqing-test/data/qingpet/qingpet/qingpet.db`。如果它没有出现在你设置的目录中，立即停止 Bot，不要发送任何宠物命令，先检查 `data_root`。
 
 备份方法见[数据与备份](README.md#数据与备份)。

@@ -328,23 +328,30 @@ class PluginContextFactory:
 
     def _check_pending(self, migration: OwnerMigration) -> int:
         if self.app.scheduled_settlements.pending(migration.source_scope):
-            raise ValueError("副账号还有投递待结算，请稍后再绑定。")
+            raise ValueError("还有投递待结算，请稍后再试。")
         scopes = {migration.source_scope, migration.target_scope}
         for name, pending in self._forget_pending().items():
             if scopes.intersection(pending):
-                raise ValueError(f"{name} 还有待遗忘的数据，请清理完成后再绑定。")
+                raise ValueError(f"{name} 还有待遗忘的数据，请清理完成后再试。")
         return 0
 
-    def _owner_hooks(self) -> tuple[dict[str, OwnerHook], list[str]]:
-        """核对和搬移账号数据的回调，以及留有数据但没有加载的插件。"""
+    def _owner_hooks(self, *, switching: bool = False) -> tuple[dict[str, OwnerHook], list[str]]:
+        """核对和搬移账号数据的回调，以及留有数据但没有加载的插件。
+
+        ``switching`` 是同一个人换主账号，不再核对管理员，也不作废网页登录。
+        """
 
         manager                     = self.app.plugin_manager
         hooks: dict[str, OwnerHook] = {
-            "admin"         : self.app.identity_service.check_admin_link,
             "forget_pending": self._check_pending,
-            "web_login"     : self.app.web.logins.drop_alias,
             "user_schedules": self.app.user_schedules.migrate_owner,
         }
+        if not switching:
+            hooks = {
+                "admin"    : self.app.identity_service.check_admin_link,
+                "web_login": self.app.web.logins.drop_alias,
+                **hooks,
+            }
         ready, missing = manager.storage_plugins("owner_data")
         for name in ready:
             loaded = manager.get(name)
@@ -373,12 +380,13 @@ class PluginContextFactory:
         async with self._ownership:
             require_permission(lambda: self.app.identity_service.owns(principal))
             assert principal.user_id is not None
-            raw     = format_owner_id(principal.channel_id, principal.user_id)
-            binding = command == "link" and args.strip() not in {"", "status", "code"}
-            hooks, missing = self._owner_hooks() if binding else ({}, [])
+            raw       = format_owner_id(principal.channel_id, principal.user_id)
+            migrating = command == "link" and args.strip() not in {"", "status", "code"}
+            switching = args.split()[:1] == ["primary"]
+            hooks, missing = self._owner_hooks(switching=switching) if migrating else ({}, [])
             if missing:
                 raise ValueError(
-                    f"{'、'.join(missing)} 留有数据但没有加载，无法核对归属。请先恢复这些插件再绑定。"
+                    f"{'、'.join(missing)} 留有数据但没有加载，无法核对归属。请先恢复这些插件再试。"
                 )
             return await to_thread_owned(
                 self.app.identity_service.registry.command,

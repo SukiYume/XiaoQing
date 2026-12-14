@@ -164,7 +164,7 @@ class AgentRuntime:
             str(task.chat.owner) in {migration.alias, migration.primary}
             for task in [*self.running.values(), *self._awaiting_report.values()]
         ):
-            raise ValueError("请等正在运行的 Agent 任务完成后使用同一认领码。")
+            raise ValueError("请等正在运行的 Agent 任务完成后再试。")
         count = self._migrate_approvals(migration)
 
         source_root = self.data_dir / "workspaces" / source

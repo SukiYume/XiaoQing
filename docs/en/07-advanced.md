@@ -421,7 +421,7 @@ To check one module, plugin, or third-party library, leave `level` unchanged. Ad
 }
 ```
 
-Third-party logs keep the message template from the library and process its arguments using the field rules. Arguments may become numbers, dates, exception type names, `[N items]`, or a length and fingerprint.
+If a third-party library passes arguments to its message template, the whole line appears as `<redacted>`.
 
 > [!WARNING]
 > If a library puts values into its message instead of passing them separately, Core writes the whole message as is. Before turning on a third-party library's DEBUG logs, think about what sensitive information they may include.

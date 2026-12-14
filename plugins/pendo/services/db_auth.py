@@ -24,7 +24,7 @@ def _merge_periods(conn: sqlite3.Connection, db: Database, alias: str, primary: 
            WHERE i.owner_id=? AND r.claim_token IS NOT NULL AND r.claim_expires_at > ? LIMIT 1""",
         (alias, now),
     ).fetchone():
-        raise ValueError("Pendo 正在发送提醒，请稍后重新绑定。")
+        raise ValueError("Pendo 正在发送提醒，请稍后再试。")
     rows = conn.execute(
         """SELECT a.task_name, a.period_key, a.state, b.state,
                   a.claim_expires_at, b.claim_expires_at
@@ -38,7 +38,7 @@ def _merge_periods(conn: sqlite3.Connection, db: Database, alias: str, primary: 
         if (state == "leased" and lease and lease > now) or (
             current == "leased" and other_lease and other_lease > now
         ):
-            raise ValueError("Pendo 正在发送周期任务，请稍后重新绑定。")
+            raise ValueError("Pendo 正在发送周期任务，请稍后再试。")
         # 任一端已送达就保留送达记录。其他冲突沿用主账号的重试进度。
         if current:
             keep_alias = state == "sent" and current != "sent"
@@ -99,8 +99,10 @@ def migrate_database(migration: OwnerMigration, db: Database) -> int:
                 f"UPDATE OR IGNORE pendo.{table} SET {column}=? WHERE {column}=?", (primary, alias)
             )
             conn.execute(f"DELETE FROM pendo.{table} WHERE {column}=?", (alias,))
-    for table in credentials:
-        conn.execute(f"DELETE FROM pendo.{table} WHERE owner_id=?", (alias,))
+    # 副账号绑定前发出去的凭据不能读到主账号的数据；换主账号时还是同一个人的凭据，照常可用
+    if not migration.switching:
+        for table in credentials:
+            conn.execute(f"DELETE FROM pendo.{table} WHERE owner_id=?", (alias,))
 
     return count
 

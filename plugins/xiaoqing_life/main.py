@@ -358,7 +358,7 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
         _, actor = video_job_scopes(job.record["key"])
         if actor in {migration.source_scope, migration.target_scope}:
             if job.task and not job.task.done():
-                raise ValueError("请在视频阅读任务结束后再绑定。")
+                raise ValueError("请等视频阅读任务结束后再试。")
 
             def clear_completed_job() -> None:
                 # status 优先查内存。合并后以按发起人去重的持久化记录为准。

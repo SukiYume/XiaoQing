@@ -1017,21 +1017,12 @@ log.info(LogEvent("reply.done", chat_id=1))
 |---|---|
 | `LogEvent(name, /, **fields)` | 生成一条已脱敏的日志，例如 `log.info(LogEvent("reply.done", chat_id=1))` |
 | `event.name` | 事件名 |
-| `event.fields` | `Mapping[str, object]`，保存脱敏并展开后的字段，供测试读取 |
+| `event.fields` | `Mapping[str, object]`，保存处理后的字段，供测试读取 |
 | `str(event)` / `repr(event)` | 日志文字，格式是 `name k1=v1 k2=v2`，不含原始值 |
 | `log_scope(request_id)` | 上下文管理器。块内的日志带上 `request_id`，传 `None` 表示清空，退出时恢复原来的值。插件只在常驻循环里使用 |
 | `current_request_id()` | 当前作用域的 request ID，不在作用域内时返回 `None` |
 | `new_request_id()` | 生成新的 8 位十六进制 request ID。Core 为每条入站消息（连同回复）和每次定时任务运行各生成一个，插件不需要调用 |
-| `summarize_exception(exc)` | 返回 `ExceptionSummary`，只保留异常里可以安全记录的部分，不含异常消息 |
-| `ExceptionSummary(type_name, location, cause, details)` | 异常摘要，字段见下表。作为 `LogEvent` 的字段时，它与原异常生成相同的日志字段 |
 | `exception_chain(exc)` | 按从外到里的顺序，返回 `exc` 和它的 `__cause__` / 未抑制的 `__context__`，最多 8 个 |
-
-| `ExceptionSummary` 字段 | 含义 |
-|---|---|
-| `type_name` | 异常类型名 |
-| `location` | 出错位置，格式是 `文件:行`，选择规则与 `error.at` 相同。没有回溯时为 `None` |
-| `cause` | 异常链最里层的类型名，没有异常链时为 `None` |
-| `details` | 状态码等信息，可能有 `status`、`errno`、`winerror`、`returncode`、`lineno`、`colno`、`sqlite`、`module` |
 
 `LoggingSettings`、`setup_logging()`、`bootstrap_logging()` 和 `asyncio_exception_handler()` 由进程启动流程使用，插件不调用它们：
 

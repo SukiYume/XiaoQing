@@ -761,7 +761,7 @@ data/xiaoqing_chat/
 保存失败会直接报错，不在内存里留着重试。只有节律计数例外：它先放在内存，间隔后保存，插件关闭前也保存。
 
 > [!NOTE]
-> 远程模型会收到当前消息，以及这一轮需要的历史、记忆或图片。部署者要按 provider 的条款管理数据用途、保存和删除。运行日志的规则见[插件开发指南的日志与指标](../../docs/03-plugin-development.md#日志与指标)：用户标识、群号、`chat_id`、profile 和原因码会直接显示；消息正文、回复、提示词和 URL 只记录长度和指纹，错误只记录异常类型等安全信息。
+> 远程模型会收到当前消息，以及这一轮需要的历史、记忆或图片。部署者要按 provider 的条款管理数据用途、保存和删除。运行日志的规则见[插件开发指南的日志与指标](../../docs/03-plugin-development.md#日志与指标)：步骤名、原因码和用时会直接显示；账号、群号、`chat_id`、消息正文、回复、提示词和 URL 都写成 `<redacted>`。
 
 ---
 
@@ -783,9 +783,9 @@ python -m scripts.chat_eval run --endpoint http://127.0.0.1:19080/event --out-di
 
 ## 排障
 
-日志会把每一步记成一行 INFO。开头是模块名 `plugins.xiaoqing_chat.<模块>`，后面是步骤名和 `k=v`，比如 `smalltalk.no_reply chat_id=g-2-qq-gezdgnbvgy reason_code=probability …`。先搜步骤名，再看 `reason_code`。
+日志会把每一步记成一行 INFO。开头是模块名 `plugins.xiaoqing_chat.<模块>`，后面是步骤名和 `k=v`，比如 `smalltalk.no_reply chat_id=<redacted> reason_code=probability …`。先搜步骤名，再看 `reason_code`。
 
-想查看提示词的长度，在 `logging.levels` 里把 `plugins.xiaoqing_chat.reply_generator` 设为 `DEBUG`。每条提示词会记一次 `reply.prompt`，只有角色、顺序、正文长度和指纹，不会记录原文。
+想查看一次请求有几条提示词、各是什么角色，在 `logging.levels` 里把 `plugins.xiaoqing_chat.reply_generator` 设为 `DEBUG`。每条提示词会记一次 `reply.prompt`，只有角色和顺序，不会记录原文。
 
 ### 群里很少说话 / 说太多
 

@@ -322,7 +322,10 @@ class ContextFactory(Protocol):
 
 
 class OwnerMigration:
-    """插件在持有存储锁期间准备迁移。所有存储检查完成后统一发布文件和 SQLite 修改。"""
+    """插件在持有存储锁期间准备迁移。所有存储检查完成后统一发布文件和 SQLite 修改。
+
+    把 ``alias`` 的数据交给 ``primary``。``switching`` 为真时两个账号本来就属于同一个人，``alias`` 是原来的主账号。
+    """
 
     def __init__(
         self,
@@ -332,6 +335,8 @@ class OwnerMigration:
         merge: bool,
         locks: ExitStack,
         loop: asyncio.AbstractEventLoop,
+        *,
+        switching: bool = False,
     ) -> None:
         self.conn                            = conn
         self.alias                           = alias
@@ -341,6 +346,7 @@ class OwnerMigration:
         self.merge                           = merge
         self.locks                           = locks
         self.loop                            = loop
+        self.switching                       = switching
         self.files: dict[Path, bytes | None] = {}
         self.after: list[Callable[[], None]] = []
 
@@ -348,7 +354,7 @@ class OwnerMigration:
     def hold_async(self, lock: asyncio.Lock) -> None:
         async def acquire() -> None:
             if lock.locked():
-                raise ValueError("插件正在处理数据，请稍后重新绑定。")
+                raise ValueError("插件正在处理数据，请稍后再试。")
             await lock.acquire()
 
         asyncio.run_coroutine_threadsafe(acquire(), self.loop).result()

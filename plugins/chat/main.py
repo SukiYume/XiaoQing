@@ -86,7 +86,7 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
     path = _quota_path(context)
     migration.hold_async(_QUOTA_LOCK)
     if _ACTIVE[path, migration.alias]:
-        raise ValueError("对话额度正在结算，请稍后再绑定。")
+        raise ValueError("对话额度正在结算，请稍后再试。")
     migration.locks.enter_context(keyed_path_lock(path))
     usage      = _read_usage(path, _business_date(context))
     users      = usage["users"]

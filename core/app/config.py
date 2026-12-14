@@ -483,6 +483,9 @@ class ConfigManager:
                 source       = name,
                 status       = source.status.value,
                 error        = reported,
+                line         = getattr(reported, "lineno", None),
+                column       = getattr(reported, "colno", None),
+                errno        = getattr(reported, "errno", None),
                 field_errors = len(field_errors) or None,
             )
         )

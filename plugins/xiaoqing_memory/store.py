@@ -14,7 +14,7 @@ from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from core.sdk.address import is_group_scope, parse_owner_id, parse_scope
+from core.sdk.address import is_group_scope
 from core.sdk.interfaces import OwnerMigration
 from core.sdk.plugin_base import load_json, write_json
 from core.shared.lifecycle import AsyncKeyedLockPool
@@ -431,12 +431,7 @@ class MemoryStore:
     def migrate_owner(self, migration: OwnerMigration) -> int:
         migration.locks.enter_context(self._lock)
         source, target = migration.source_scope, migration.target_scope
-        channel, _ = parse_owner_id(migration.alias)
-        groups = [
-            scope
-            for scope in self.known_scopes()
-            if is_group_scope(scope) and parse_scope(scope).channel_id == channel
-        ]
+        groups = [scope for scope in self.known_scopes() if is_group_scope(scope)]
 
         count             = 0
         changed: set[str] = set()

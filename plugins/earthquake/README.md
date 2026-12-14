@@ -120,7 +120,7 @@ Manifest（插件清单 `plugin.json`）每 5 分钟运行一次 `scheduled`，�
 | 现象 | 检查项 |
 | --- | --- |
 | 手动查询回复 `操作失败：…` | 检查微博访客接口、网络连接，用 request ID 查日志 |
-| 日志出现 `weibo.bootstrap.failing` | 微博访客会话已连续至少 3 次建立失败，检查接口是否变化 |
+| 日志反复出现 `upstream.failed component=earthquake.bootstrap` | 微博访客会话建立失败，检查接口是否变化 |
 | 自动消息持续待办 | 检查目标群配置（`schedules.poll.group_ids` 或 `default_group_ids`）、Bot 发送权限与待办文件 |
 | 日志里出现游标文件无效的错误 | 检查 `earthquake.json` 的内容和数据目录写权限；删除该文件会按首次检查重建游标 |
 | 只有文字，没有图片 | 先确认快讯有图片，再检查新浪图片域名、图片大小和格式限制，以及 Pillow 解码日志 |

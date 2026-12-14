@@ -306,7 +306,7 @@ plugins/arxiv_filter/
 2. 用推理 CLI 的 `--test-positive` 检查模型能否加载。
 3. 如果模型不能运行，核对模型路径、`training_config.json`、权重和 tokenizer。
 4. 有论文列表但没有摘要时，Bot 管理员可以用 `/codex status astro-ph` 查看任务。
-5. 需要进一步排查时，查看日志。`update_date.found` 和 `update_check.*` 显示源列表日期，`inference.params` 显示使用的模型类型，Codex 插件的 `summary.queued` 显示摘要任务编号。
+5. 需要进一步排查时，查看日志。`update_date.found` 显示已经取到源列表日期，`inference.params` 显示使用的模型类型，Codex 插件的 `summary.queued` 显示摘要任务编号。
 
 ---
 

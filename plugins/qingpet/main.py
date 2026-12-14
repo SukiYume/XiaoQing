@@ -686,6 +686,6 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
                     )
                 except sqlite3.IntegrityError as exc:
                     raise ValueError(
-                        "QingPet 同群资产记录冲突，绑定已撤回，两端记录均已保留。"
+                        "QingPet 同群资产记录冲突，没有合并，两端记录均已保留。"
                     ) from exc
     return count

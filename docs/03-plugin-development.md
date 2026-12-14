@@ -726,7 +726,7 @@ from core.shared.log import LogEvent
 
 log = logging.getLogger(__name__)
 
-# 使用 LogEvent 记录结构化字段：正文自动转成长度与指纹，异常只记类型与位置
+# 使用 LogEvent 记录结构化字段：正文和标识自动屏蔽，异常只记类型与位置
 log.info(LogEvent("reply.done", chat_id=chat_id, elapsed_s=1.23, reply=text))
 log.warning(LogEvent("fetch.failed", source="baike", error=exc))
 log.info(LogEvent("cache.cleared"))
@@ -737,10 +737,10 @@ logger 的名字就是模块名，形如 `plugins.<插件名>.<模块>`。想让
 第一条日志的消息部分会像这样：
 
 ```text
-reply.done chat_id=123 elapsed_s=1.23 reply="<17ch #5948c5c6>"
+reply.done chat_id=<redacted> elapsed_s=1.23 reply=<redacted>
 ```
 
-`LogEvent(name, **fields)` 创建时就会隐藏敏感内容，再生成日志文字。字段按传入的顺序显示；没有字段时只显示事件名。值里有空格、引号或 `=` 时，日志会给它加上 JSON 引号。对象里只保留处理后的结果，所以 `str()`、`repr()` 和格式化失败时的备用输出都看不到原始值。
+`LogEvent(name, **fields)` 创建时就会隐藏敏感内容，再生成日志文字。字段按传入的顺序显示；没有字段时只显示事件名。对象里只保留处理后的结果，`str()` 和 `repr()` 都看不到原始值。
 
 事件名用小写 ASCII，按 `<领域>.<动作>[.<结果>]` 写，例如 `reply.done`、`fetch.failed` 或 `proactive.skip`。日志已经显示 logger 名，所以事件名里不用加插件名。
 
@@ -749,54 +749,27 @@ Core 按下表处理字段的值，从上往下，遇到第一条符合的就停
 | 值 | 输出 |
 |---|---|
 | `None` | 省略该字段 |
-| 布尔 | `true` / `false` |
-| 数字：整数、浮点数和其他数值类型（`IntEnum`、`Decimal`、`Fraction`、numpy 标量） | 普通数字，例如 `count=3`、`ratio=0.25` |
-| `date`、`datetime`、`time` | ISO 文本，例如 `day=2026-11-17` |
-| 异常实例或 `core.shared.log.ExceptionSummary` | 展开成类型、位置和状态码等几个字段，见下文 |
-| `dict` | 逐项展开，键写成 `parent.child` |
-| 列表、元组、集合 | `[N items]` |
-| 字节 | 长度和指纹 |
-| 凭据键或正文键下的字符串 | 长度和指纹 |
-| 其他键下整串符合 `[A-Za-z0-9_.:/@+-]{1,128}` 的字符串 | 原样 |
-| 其他字符串（含空格、中文、控制字符或超过 128 个字符）和其他对象（`Path`、自定义对象等） | 长度和指纹；`Path` 的指纹和 `str(path)` 的相同 |
+| 异常实例 | 展开成类型和位置两项，见下文 |
+| 计数和用时：字段名以 `_count`、`_chars`、`_length`、`_ms`、`_seconds`、`_bytes`、`_s`、`_tokens` 结尾，或是 `core/shared/log.py` 的 `_NUMBER_FIELDS` 里的名字 | 整数、浮点数和布尔值显示原值 |
+| 标签：`_LABEL_FIELDS` 里的名字，例如 `status`、`reason_code`、`kind`、`action`、`plugin`、`source` | 整串符合 `[a-zA-Z0-9_.:/@+-]{1,128}` 时显示原值 |
+| 其他 | `<redacted>` |
 
-判断凭据键和正文键时，Core 会看整个键名。如果字典展开成多个字段，就看展开后的整个键名。
+这是一份允许名单。新字段默认屏蔽，要在日志里看到原值，就选用上面的名字，或者把确定不含隐私的名字加进名单。账号、群号、`chat_id`、正文、路径和网址都不在名单里。
 
-- **凭据键**：把键名按 `_` 和 `.` 拆开，只要有一部分是 `token`、`secret`、`password`、`passwd`、`cookie`、`auth`、`authorization`、`credential`、`apikey` 或 `key` 就算。
-- **正文键**：先把键名按 `.` 拆成几段。只要有一段是正文段，整个键就是正文键，下面展开的每一项都会脱敏。例如 `payload.file_name` 跟着 `payload` 脱敏。
-
-符合下面任一条件的段就是正文段：
-
-1. 整段是 `name`、`nickname`、`sender_name`、`user_name`、`display_name` 或 `card`。
-2. 没有以 `_id`、`_code`、`_count`、`_kind`、`_type`、`_status` 或 `_name` 结尾，而且按 `_` 拆开后，有一部分是 `text`、`content`、`message`、`msg`、`history`、`dialogue`、`reply`、`prompt`、`response`、`raw`、`output`、`input`、`thinking`、`reason`、`goal`、`hint`、`description`、`marker`、`term`、`emotion`、`summary`、`evidence`、`path`、`url`、`uri`、`host`、`payload`、`command`、`cmd`、`query`、`title`、`preview`、`body` 或 `detail`。
-
-所以 `reason_code`、`command_name` 和 `message_type` 按普通键处理。
-
-脱敏后的文字会写成 `<17ch #5948c5c6>`，表示原文有 17 个字符；字节会写成 `<10B #5948c5c6>`，表示有 10 字节。这些值和 `[N items]` 都带空格，所以写进日志时会加 JSON 引号，在 `fields` 里则没有。`#` 后面是指纹，用进程随机密钥对原值做 HMAC，再取前 8 位十六进制。同一进程里，相同的值有相同的指纹，可以对照两条日志；重启后密钥会换，不能和之前的日志对照。
-
-记录异常时，字段会分成下面几项。以 `error=exc` 为例：
-
-- `error`：类型名。
-- `error.at`：出错位置，写成 `文件:行`。先找回溯里最深的一帧插件代码（`plugins/`）。没有时，再找项目内其他代码里最深的一帧（`core/`、`scripts/`、`main.py`）。还没有时，取最深的一帧真实文件。异常没有回溯时，不写这一项。
-- `error.cause`：顺着 `__cause__` 或 `__context__` 找到最里层的异常，写它的类型名。没有异常链，或用 `raise … from None` 隐藏了它时，不写这一项。
-- 状态属性：异常里带着才写，包括 `error.status`（HTTP 状态码，也从 `response.status_code` 或 `response.status` 读）、`error.errno`、`error.winerror`、`error.returncode`、`error.lineno`、`error.colno`、`error.sqlite`（SQLite 错误名）和 `error.module`（导入失败的模块名）。
-
-日志不会写异常消息。例如：
+记录异常时，以 `error=exc` 为例，`error` 是类型名，`error.at` 是抛出位置，写成 `文件:行`。项目内的文件用相对路径，其他文件只写文件名。异常没有回溯时，不写位置。日志不会写异常消息。例如：
 
 ```text
-fetch.failed source=baike error=AIRequestError error.at=greet_demo/main.py:31 error.cause=ConnectionResetError error.status=504
+fetch.failed source=baike error=AIRequestError error.at=plugins/greet_demo/main.py:31
 ```
-
-`core.shared.log.summarize_exception(exc)` 返回相同内容的 `ExceptionSummary`。把它当作字段值时，写出来也是这几项。
 
 选择字段时，按下面的规则写：
 
-- **标识**：用户标识、群号、`chat_id`、`message_id` 和 `job_id` 等直接传入，日志里能看到原值。
-- **标签**：例如 `status=ok`、`route=chat`、`plugin=pendo`，用不含空格的 ASCII 文字，日志里能看到原值。
-- **自由文字**：消息正文、回复、提示词、命令、路径、URL、主机名和昵称等都放在正文键下，日志里只留长度和指纹。
-- **程序生成的原因**：写成 `reason_code=`。`reason` 是正文键，写它会让原因也脱敏。
-- **异常**：写成 `error=exc`，留下类型、位置、最里层异常的类型和状态属性，不写异常消息。
-- **凭据**：不把 token、Cookie 或授权头写进日志。确实需要对照时，就放在凭据键下。
+- **标识**：用户标识、群号、`chat_id`、`message_id` 和 `job_id` 等可以直接传入，日志里写成 `<redacted>`。对照同一次请求用 request ID。
+- **标签**：例如 `status=ok`、`reason_code=timeout`、`plugin=pendo`，用不含空格的 ASCII 文字，日志里能看到原值。
+- **自由文字**：消息正文、回复、提示词、命令、路径、URL、主机名和昵称都会屏蔽。需要长度时另传一个以 `_length` 结尾的字段。
+- **程序生成的原因**：写成 `reason_code=`，`reason` 会被屏蔽。
+- **异常**：写成 `error=exc`，留下类型和位置，不写异常消息。
+- **凭据**：不把 token、Cookie 或授权头写进日志。
 
 request ID 由 Core 管理，插件不要把它写进日志消息或字段。收到消息、插件处理、发送回复和处理失败的日志，在 request ID 列里都会显示同一个 ID：
 
@@ -1267,7 +1240,7 @@ Core 还提供原子存储、有大小限制的文件缓存和路径工具，按
 
 ## 个人数据归属
 
-保存按人共享的数据时，在清单中声明 `"owner_data": "migrate_owner"`。入口 `def migrate_owner(migration, *, context) -> int` 在工作线程运行。返回副账号记录数。预检时只读取。`migration.merge` 为真时，使用 `alias`、`primary` 及 `source_scope`、`target_scope` 计算新内容。通过 `migration.json` 或 `stage` 暂存文件，用 `attach` 接入采用磁盘回滚日志的 SQLite 库。遇到冲突抛出 `ValueError`。通过 `migration.after` 登记可重复执行的缓存刷新。`forget` 单独声明由会话重置清除的内容。
+保存按人共享的数据时，在清单中声明 `"owner_data": "migrate_owner"`。入口 `def migrate_owner(migration, *, context) -> int` 在工作线程运行。返回副账号记录数。预检时只读取。`migration.merge` 为真时，使用 `alias`、`primary` 及 `source_scope`、`target_scope` 计算新内容。用户换主账号时走同一个入口，`alias` 是原来的主账号，`migration.switching` 为真；副账号以前签发的凭据在绑定时作废，换主账号时保留。通过 `migration.json` 或 `stage` 暂存文件，用 `attach` 接入采用磁盘回滚日志的 SQLite 库。遇到冲突抛出 `ValueError`。通过 `migration.after` 登记可重复执行的缓存刷新。`forget` 单独声明由会话重置清除的内容。
 
 ## 声明式服务与 capability
 
@@ -1634,7 +1607,7 @@ Shell、Jupyter、Codex 和远端管理等操作可能带有敏感内容。记�
 log.info(LogEvent("execute", status="started", payload=command))
 ```
 
-命令正文、代码和路径也都放进 `payload`，日志只留下长度和指纹。`status`、`job_id` 和返回码仍可直接查看。异常写成 `error=exc`，保留类型、位置和状态码等属性，使用 ERROR 级别。
+命令正文、代码和路径也都放进 `payload`，日志里写成 `<redacted>`，`status` 仍可直接查看。要对照长度时另传 `payload_length=len(command)`。异常写成 `error=exc`，保留类型和位置，使用 ERROR 级别。
 
 ---
 

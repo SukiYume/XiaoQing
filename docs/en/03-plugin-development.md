@@ -716,7 +716,7 @@ from core.shared.log import LogEvent
 
 log = logging.getLogger(__name__)
 
-# Emit structured events: body text is redacted to length + fingerprint, exceptions keep type and location
+# Emit structured events: text and identifiers are redacted, exceptions keep type and location
 log.info(LogEvent("reply.done", chat_id=chat_id, elapsed_s=1.23, reply=text))
 log.warning(LogEvent("fetch.failed", source="baike", error=exc))
 log.info(LogEvent("cache.cleared"))
@@ -727,10 +727,10 @@ The logger's name is the module name, such as `plugins.<plugin>.<module>`. To sh
 The message part of the first log line looks like this:
 
 ```text
-reply.done chat_id=123 elapsed_s=1.23 reply="<17ch #5948c5c6>"
+reply.done chat_id=<redacted> elapsed_s=1.23 reply=<redacted>
 ```
 
-`LogEvent(name, **fields)` hides sensitive content as soon as you create it, then builds the log text. Fields appear in the order you pass them. If there are none, only the event name appears. Values that contain a space, a quote, or `=` are JSON-quoted in the log. The object keeps only the redacted result, so `str()`, `repr()`, and the fallback output after a formatting error never see the original values.
+`LogEvent(name, **fields)` hides sensitive content as soon as you create it, then builds the log text. Fields appear in the order you pass them. If there are none, only the event name appears. The object keeps only the redacted result, so `str()` and `repr()` never see the original values.
 
 Use lowercase ASCII for event names, in the form `<area>.<action>[.<result>]`. For example, use `reply.done`, `fetch.failed`, or `proactive.skip`. The logger name is already on the log line, so do not add the plugin name.
 
@@ -739,54 +739,27 @@ Core uses the first row below that matches a field's value:
 | Value | Output |
 |---|---|
 | `None` | Omits the field |
-| Bool | `true` / `false` |
-| Number: int, float, and other numeric types (`IntEnum`, `Decimal`, `Fraction`, numpy scalars) | A plain number, such as `count=3` or `ratio=0.25` |
-| `date`, `datetime`, `time` | ISO text, such as `day=2026-11-17` |
-| Exception instance or `core.shared.log.ExceptionSummary` | Expands into fields such as type, location, and status. See below |
-| `dict` | Expands each item and writes the keys as `parent.child` |
-| List, tuple, set | `[N items]` |
-| Bytes | Length and fingerprint |
-| A string under a credential key or a body key | Length and fingerprint |
-| A string under any other key that fully matches `[A-Za-z0-9_.:/@+-]{1,128}` | The original value |
-| Any other string (with spaces, Chinese, control characters, or more than 128 characters), or another object (such as `Path` or a custom object) | Length and fingerprint. A `Path` has the same fingerprint as `str(path)` |
+| Exception instance | Expands into the type and location. See below |
+| Counts and durations: names that end in `_count`, `_chars`, `_length`, `_ms`, `_seconds`, `_bytes`, `_s`, or `_tokens`, or that are listed in `_NUMBER_FIELDS` in `core/shared/log.py` | Integers, floats and booleans keep their values |
+| Labels: names listed in `_LABEL_FIELDS`, such as `status`, `reason_code`, `kind`, `action`, `plugin`, and `source` | Text that fully matches `[a-zA-Z0-9_.:/@+-]{1,128}` keeps its value |
+| Anything else | `<redacted>` |
 
-Core checks the full key name to decide whether it is a credential or body key. For a dictionary, it checks the full name after expanding the keys.
+This is an allowlist. A new field is redacted by default. To see its value in the log, use one of the names above or add a name that never holds private data. Accounts, group IDs, `chat_id`, text, paths and URLs are not on the list.
 
-- **Credential keys**: Core splits the key at each `_` and `.`. It is a credential key if any part is `token`, `secret`, `password`, `passwd`, `cookie`, `auth`, `authorization`, `credential`, `apikey`, or `key`.
-- **Body keys**: Core first splits the key into segments at each `.`. If any segment is a body segment, the whole key is a body key, and every value under it is redacted. For example, `payload.file_name` is redacted because of `payload`.
-
-A segment is a body segment if either of these is true:
-
-1. The whole segment is `name`, `nickname`, `sender_name`, `user_name`, `display_name`, or `card`.
-2. It does not end in `_id`, `_code`, `_count`, `_kind`, `_type`, `_status`, or `_name`. After it is split at each `_`, any part is `text`, `content`, `message`, `msg`, `history`, `dialogue`, `reply`, `prompt`, `response`, `raw`, `output`, `input`, `thinking`, `reason`, `goal`, `hint`, `description`, `marker`, `term`, `emotion`, `summary`, `evidence`, `path`, `url`, `uri`, `host`, `payload`, `command`, `cmd`, `query`, `title`, `preview`, `body`, or `detail`.
-
-This makes `reason_code`, `command_name`, and `message_type` ordinary keys.
-
-Redacted text looks like `<17ch #5948c5c6>`, which means the original had 17 characters. Redacted bytes look like `<10B #5948c5c6>`, which means there were 10 bytes. These values and `[N items]` contain spaces, so the log adds JSON quotes around them. The values in `fields` do not have quotes. The part after `#` is a fingerprint: the first 8 hexadecimal digits of an HMAC made with a random key for this process. Within one process, the same value always has the same fingerprint, so you can match log lines. The key changes after a restart, so you cannot match fingerprints from before and after it.
-
-An exception expands into these fields. This example uses `error=exc`:
-
-- `error`: The exception type.
-- `error.at`: Where the error happened, as `file:line`. Core first looks for the deepest plugin frame (`plugins/`) in the traceback. If there is none, it uses the deepest frame from the project's other code (`core/`, `scripts/`, or `main.py`). Otherwise, it uses the deepest real file. This field is omitted if there is no traceback.
-- `error.cause`: The type of the innermost exception in the `__cause__` or `__context__` chain. It is omitted if there is no chain, or if `raise … from None` hides it.
-- Status-like attributes appear only if the exception has them: `error.status` (the HTTP status, also read from `response.status_code` or `response.status`), `error.errno`, `error.winerror`, `error.returncode`, `error.lineno`, `error.colno`, `error.sqlite` (the SQLite error name), and `error.module` (the module that failed to import).
-
-The log never includes the exception message. For example:
+For an exception logged as `error=exc`, `error` is the type and `error.at` is where it was raised, as `file:line`. Project files use a relative path, and other files show only the file name. The location is omitted if there is no traceback. The log never includes the exception message. For example:
 
 ```text
-fetch.failed source=baike error=AIRequestError error.at=greet_demo/main.py:31 error.cause=ConnectionResetError error.status=504
+fetch.failed source=baike error=AIRequestError error.at=plugins/greet_demo/main.py:31
 ```
-
-`core.shared.log.summarize_exception(exc)` returns the same information as an `ExceptionSummary`. If you use it as a field value, the log shows the same fields.
 
 Follow these rules when choosing fields:
 
-- **Identifiers**: Pass user IDs, group IDs, `chat_id`, `message_id`, `job_id`, and similar values directly. They stay readable in the log.
-- **Labels**: For labels such as `status=ok`, `route=chat`, or `plugin=pendo`, use ASCII text without spaces. They stay readable in the log.
-- **Free text**: Put messages, replies, prompts, commands, paths, URLs, host names, nicknames, and other free text under body keys. The log keeps only their lengths and fingerprints.
-- **Reasons from code**: Use `reason_code=`. `reason` is a body key, so anything under it is redacted.
-- **Exceptions**: Use `error=exc`. This keeps the type, location, innermost exception type, and status-like attributes, but leaves out the message.
-- **Credentials**: Do not log tokens, cookies, or authorization headers. If you must compare them, put them under a credential key.
+- **Identifiers**: You can pass user IDs, group IDs, `chat_id`, `message_id`, `job_id`, and similar values directly. They appear as `<redacted>`. Use the request ID to match lines from one request.
+- **Labels**: For labels such as `status=ok`, `reason_code=timeout`, or `plugin=pendo`, use ASCII text without spaces. They stay readable in the log.
+- **Free text**: Messages, replies, prompts, commands, paths, URLs, host names and nicknames are redacted. If you need the length, pass another field that ends in `_length`.
+- **Reasons from code**: Use `reason_code=`. `reason` is redacted.
+- **Exceptions**: Use `error=exc`. It keeps the type and location, not the message.
+- **Credentials**: Never log tokens, cookies, or authorization headers.
 
 Core manages request IDs, so do not put one in a log message or field. The logs for receiving a message, running a plugin, sending a reply, and handling an error all use the same ID in the request-ID column:
 
@@ -1248,7 +1221,7 @@ Core also provides atomic storage, size-limited file caches, and path helpers, s
 
 ## Personal data ownership
 
-For personal data shared across channels, declare `"owner_data": "migrate_owner"`. Core calls `def migrate_owner(migration, *, context) -> int` in a worker thread. Return the count of secondary records. Keep preflight read-only. When `migration.merge` is true, use `alias`, `primary`, `source_scope` and `target_scope` to compute updates. Stage files with `migration.json` or `stage`. Use `attach` for SQLite databases using disk rollback journals. Raise `ValueError` on conflict. Register idempotent cache refreshes in `migration.after`. Declare `forget` separately for data subject to chat reset.
+For personal data shared across channels, declare `"owner_data": "migrate_owner"`. Core calls `def migrate_owner(migration, *, context) -> int` in a worker thread. Return the count of secondary records. Keep preflight read-only. When `migration.merge` is true, use `alias`, `primary`, `source_scope` and `target_scope` to compute updates. Stage files with `migration.json` or `stage`. Use `attach` for SQLite databases using disk rollback journals. Raise `ValueError` on conflict. Register idempotent cache refreshes in `migration.after`. Core uses the same entry when a person switches the primary account: `alias` is then the old primary account and `migration.switching` is true. Credentials that the secondary account issued earlier are revoked when linking and kept when switching. Declare `forget` separately for data subject to chat reset.
 
 ## Declared services and capabilities
 
@@ -1613,7 +1586,7 @@ Shell, Jupyter, Codex, remote management, and similar operations may contain sen
 log.info(LogEvent("execute", status="started", payload=command))
 ```
 
-Put command text, code, and paths in `payload`. The log keeps only their lengths and fingerprints. You can still read `status`, `job_id`, and return codes. Log exceptions as `error=exc` at the ERROR level to keep their type, location, and status-like attributes.
+Put command text, code, and paths in `payload`. They appear as `<redacted>`, and you can still read `status`. If you need the length, also pass `payload_length=len(command)`. Log exceptions as `error=exc` at the ERROR level. They keep the type and location.
 
 ## Documentation and test contracts
 
