@@ -192,11 +192,7 @@ def _external_headline(text: str) -> str:
 async def _maybe_reset_idle_conversation(
     event: dict[str, Any], runtime, state, *, chat_id: str
 ) -> None:
-    """本轮之前空了很久时清掉旧话题的临时状态，聊天历史和心境照留；每个事件至多清一次。"""
-
-    if event.get("_xc_idle_context_checked"):
-        return
-    event["_xc_idle_context_checked"] = True
+    """本轮之前空了很久时清掉旧话题的临时状态，聊天历史和心境照留。"""
 
     threshold = runtime.cfg.memory.conversation_idle_gap_seconds
     if threshold <= 0:

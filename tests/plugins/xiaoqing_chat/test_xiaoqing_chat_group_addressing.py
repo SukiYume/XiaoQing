@@ -446,6 +446,23 @@ def test_config_file_loader_surfaces_validation_error(tmp_path):
         load_xiaoqing_chat_config(context_config={}, plugin_dir=tmp_path)
 
 
+def test_deployment_settings_override_the_behavior_file_field_by_field(tmp_path):
+    import json
+
+    from plugins.xiaoqing_chat.config.config import load_xiaoqing_chat_config
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "xiaoqing_config.json").write_text(
+        json.dumps({"life": {"busy_delay_factor": 7.0, "asleep_delay_factor": 8.0}}),
+        encoding="utf-8",
+    )
+    deployment = {"plugins": {"xiaoqing_chat": {"life": {"asleep_delay_factor": 9.0}}}}
+
+    life = load_xiaoqing_chat_config(context_config=deployment, plugin_dir=tmp_path).life
+
+    assert (life.busy_delay_factor, life.asleep_delay_factor) == (7.0, 9.0)
+
+
 def test_behavior_file_rejects_a_second_ai_registry(tmp_path):
     from plugins.xiaoqing_chat.config.config import load_xiaoqing_chat_config
 

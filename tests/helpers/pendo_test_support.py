@@ -20,6 +20,7 @@ from core.sdk.interfaces import PluginCapabilities
 from core.shared.log import MetricsCollector
 from plugins.pendo.services.db import Database
 from plugins.pendo.utils import db_ops
+from plugins.pendo.utils.time_utils import utc_now_iso
 from plugins.pendo.web.deps import get_current_user, get_db
 from plugins.pendo.web.services.transfer_bundle import (
     BUNDLE_PATHS,
@@ -43,21 +44,14 @@ def managed_pendo_database(tmp_path: Path):
 
 
 def log_operation(db, user_id, action, item_type=None, item_id=None, details=None) -> None:
-    """经 ``insert_item`` 的操作日志参数写入一条操作日志，供撤销和清理用例准备数据。
+    """直接往日志表写一行，供撤销和清理用例准备数据。"""
 
-    日志的条目类型、条目 ID 和详情取给定值；写入时附带一条属于 ``user_id`` 的备忘。
-    """
-
-    operation_log = {
-        "user_id"  : user_id,
-        "action"   : action,
-        "item_type": item_type,
-        "item_id"  : item_id,
-        "details"  : details,
-    }
-    db.insert_item(
-        {"owner_id": user_id, "type": "note", "title": "操作日志载体"}, operation_log=operation_log
-    )
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO operation_logs (user_id, action, item_type, item_id, details, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, action, item_type, item_id, json.dumps(details or {}), utc_now_iso()),
+        )
 
 
 class _ClockType(type):
