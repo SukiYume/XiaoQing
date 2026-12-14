@@ -382,7 +382,6 @@ Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-
 /xc 你好
 /pendo
 /pendo todo list
-/arxiv
 ```
 
 `/xc` 需要先按上文“AI 插件配置”配好模型和密钥，否则无法生成回复。

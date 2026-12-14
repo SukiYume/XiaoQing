@@ -382,7 +382,6 @@ Then try the main plugins:
 /xc 你好
 /pendo
 /pendo todo list
-/arxiv
 ```
 
 Before using `/xc`, set up a model and API key as described in "AI plugin configuration" above. Otherwise, it can't generate replies.
