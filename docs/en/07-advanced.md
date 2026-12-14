@@ -212,7 +212,7 @@ Declare the pages in `plugin.json`:
 | `path` and `title` | Pages that need a login. `path` is `/` or one lowercase segment, and no two plugins can use the same one. Other pages show `title` in their navigation |
 | `port` | Public pages with their own port and no login. `plugins.<plugin>.web_port` overrides it |
 
-Use either `path` or `port`. Public pages have their own port so that external scripts they load cannot reach data behind the login.
+Use either `path` or `port`. Public pages have their own port, so they can be deployed on a different domain from the login pages. See [Web service](06-configuration.md#web-service) for the reason.
 
 Core calls `create_web` once, after all plugins have loaded. When XiaoQing stops, the pages stop before the plugins. If the function raises an exception, Core logs it and only this page is unavailable. Pages run on the bot's event loop. Write slow synchronous work as a plain function endpoint, which the framework runs in a thread, or use `run_sync`.
 

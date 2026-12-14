@@ -592,6 +592,8 @@ Restart XiaoQing to apply changes. If a port is in use, only the pages on it are
 > [!WARNING]
 > If `web.host` is not a loopback address, `web.secure_cookie` must be `true`. Otherwise the configuration is rejected and XiaoQing does not start. For access over a local network or the public internet, use a TLS reverse proxy. `secure_cookie` does not encrypt the connection.
 
+A reverse proxy can serve the sites under subpaths, such as `/pendo/` for `12001` and `/life/` for `12002`. Remove the prefix and forward everything under it. Browsers treat all pages on one domain as the same site, so a script loaded by the observatory can also read data from a logged-in Pendo. Set `plugins.xiaoqing_life.live2d_widget_url` only to a script you trust. To separate them completely, give the observatory its own subdomain.
+
 A login code is valid for 7 days and can be used only once. The browser session also lasts 7 days and works on every page. Only digests of codes and sessions are stored, in `data/identity.sqlite3`.
 
 ### ADS Paper and XiaoQing Chat AI

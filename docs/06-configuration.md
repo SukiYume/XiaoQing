@@ -604,6 +604,8 @@ Pendo、“小青”页和小青观测站的网页都由 Core 提供。需要登
 > [!WARNING]
 > `web.host` 不是本机地址时，必须把 `web.secure_cookie` 设为 `true`，否则配置检查不通过，小青不会启动。局域网或公网访问要使用 TLS 反向代理，`secure_cookie` 本身不会为连接加密。
 
+反向代理可以把各个站点放在子路径下，例如 `/pendo/` 转到 `12001`、`/life/` 转到 `12002`，去掉前缀后整段转发即可。同一个域名下的页面在浏览器看来是同一个网站，观测站加载的脚本也能读到已登录的 Pendo 数据，所以 `plugins.xiaoqing_life.live2d_widget_url` 只填自己信任的脚本。要完全隔开，就给观测站单独用一个子域名。
+
 登录码有效期为 7 天，只能兑换一次。登录后的浏览器会话也有效 7 天，各页面通用。登录码和会话只保存摘要，放在 `data/identity.sqlite3`。
 
 ### ADS Paper 与 XiaoQing Chat AI
