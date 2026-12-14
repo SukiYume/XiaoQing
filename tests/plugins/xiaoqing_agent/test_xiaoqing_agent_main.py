@@ -16,6 +16,7 @@ from core.sdk.ai import AIRequestError
 from core.sdk.delivery import CommandOutcome, DeliverySegments
 from core.sdk.message import PluginRequest
 from core.sdk.router import build_command_catalog_node
+from plugins.pendo.handlers.ledger import LedgerHandler
 from plugins.xiaoqing_agent import main as agent_main
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_agent.config import AgentConfig
@@ -24,6 +25,7 @@ from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef
 from tests.helpers import private_scope
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.pendo_test_support import managed_pendo_database, pendo_catalog
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
@@ -322,9 +324,6 @@ async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
 async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
     tmp_path, add_args, edit_args, expected_cents, expected_account
 ):
-    from plugins.pendo.handlers.ledger import LedgerHandler
-    from tests.helpers.pendo_test_support import managed_pendo_database, pendo_catalog
-
     with managed_pendo_database(tmp_path) as database:
         ledger = LedgerHandler(database)
 

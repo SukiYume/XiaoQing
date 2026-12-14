@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 
@@ -151,11 +150,12 @@ def test_search_supports_tag_filter_and_ledger_category_filter(db):
         "x" * 2_001,
     ],
 )
-def test_search_parser_rejects_ambiguous_or_unsafe_input(args: str):
+async def test_search_rejects_ambiguous_or_unsafe_input(db, args: str):
     from plugins.pendo.handlers.search import SearchHandler
 
-    with pytest.raises(ValueError):
-        SearchHandler._parse_search_query(args, datetime(2032, 1, 15, 12, 0, 0))
+    result = await SearchHandler(db).search("search-rejects", args)
+
+    assert result["status"] == "error"
 
 
 def test_search_handler_reports_exact_total_and_limits_display(db):
@@ -182,17 +182,16 @@ def test_search_handler_reports_exact_total_and_limits_display(db):
     assert "...还有 5 条结果" in result["message"]
 
 
-def test_search_ledger_display_uses_integer_cents_and_remark_preview():
-    from zoneinfo import ZoneInfo
-
+async def test_search_ledger_display_uses_integer_cents_and_remark_preview(db):
     from plugins.pendo.handlers.search import SearchHandler
-    from plugins.pendo.models.item import LedgerItem
 
-    item = LedgerItem(
+    owner_id = "search-owner"
+    insert_item(
+        db,
+        owner_id,
+        "ledger",
+        "超市\n采购",
         id              = "search-ledger",
-        owner_id        = "search-owner",
-        title           = "超市\n采购",
-        content         = "",
         amount          = 999.99,
         amount_cents    = 1234,
         ledger_date     = "2032-01-15",
@@ -201,13 +200,13 @@ def test_search_ledger_display_uses_integer_cents_and_remark_preview():
         merchant        = "商店",
         remark          = "needle\nremark",
     )
-    line = SearchHandler(SimpleNamespace())._format_item_line(
-        item, "needle", display_timezone=ZoneInfo("Asia/Shanghai")
-    )
 
-    assert "超市 采购" in line
-    assert "-¥12.34" in line
-    assert "needle remark" in line
+    result = await SearchHandler(db).search(owner_id, "needle type=ledger")
+
+    assert result["status"] == "success"
+    assert "超市 采购" in result["message"]
+    assert "-¥12.34" in result["message"]
+    assert "needle remark" in result["message"]
 
 
 def _record_search_event(db, fields: dict) -> str:

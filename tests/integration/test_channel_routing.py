@@ -31,6 +31,7 @@ from tests.helpers.app_test_support import (
     run_user_schedule,
 )
 from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
 from tests.helpers.plugin_manager_test_support import shipped_service
 from tests.helpers.xiaoqing_chat_test_support import QUIET_CHAT_CONFIG, ScriptedChatModel
 
@@ -624,8 +625,6 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
 
     import httpx
 
-    from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
-
     await _seed_history(linked_app, profiles)
     await _merge_after_conflict(linked_app, profiles)
     await _check_shared_chat(linked_app, profiles)
@@ -692,8 +691,6 @@ async def test_switching_the_primary_moves_deliveries_and_keeps_everyone_signed_
     from zoneinfo import ZoneInfo
 
     import httpx
-
-    from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
 
     app, say = linked_app.app, linked_app.say
     identity, memory = app.identity_service, profiles.memory

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -11,7 +12,7 @@ import pytest
 
 from core.sdk.session import Session
 from plugins.pendo.handlers.event import EventHandler
-from tests.helpers.pendo_test_support import insert_item, pendo_context
+from tests.helpers.pendo_test_support import insert_item, pendo_context, reject_inserts
 
 
 @pytest.mark.parametrize("kind", ["single", "recurring", "multi_node"])
@@ -42,14 +43,32 @@ def test_chat_creation_uses_default_or_user_selected_timezone(db, kind, timezone
     assert starts[0].isoformat() == f"2030-01-02T09:00:00{'-08:00' if timezone_name else '+08:00'}"
 
 
-@pytest.mark.parametrize("rule", ["FREQ=DAILY;COUNT=3", "FREQ=DAILY;UNTIL=20300311T160000Z"])
-def test_recurrence_keeps_local_hour_across_dst_and_accepts_utc_until(rule):
-    zone      = ZoneInfo("America/Los_Angeles")
-    start     = EventHandler._recurrence_local_time("2030-03-09T09:00:00-08:00", zone)
-    instances = EventHandler._expand_recurring_instances(
-        rule, start, datetime(2030, 3, 8, tzinfo=zone)
+async def _create_los_angeles_recurrence(db, owner_id: str, start: str, rule: str):
+    handler = EventHandler(db, SimpleNamespace(), SimpleNamespace())
+    return await handler.create_event(
+        owner_id,
+        {
+            "title"     : "夏令时重复",
+            "start_time": start,
+            "rrule"     : rule,
+            "timezone"  : "America/Los_Angeles",
+        },
+        allow_conflict=True,
     )
-    assert [item.isoformat() for item in instances] == [
+
+
+@pytest.mark.parametrize("rule", ["FREQ=DAILY;COUNT=3", "FREQ=DAILY;UNTIL=20300311T160000Z"])
+async def test_recurrence_keeps_local_hour_across_dst_and_accepts_utc_until(db, rule):
+    owner_id = "u-recurrence-dst"
+    zone     = ZoneInfo("America/Los_Angeles")
+
+    result = await _create_los_angeles_recurrence(db, owner_id, "2030-03-09T09:00:00-08:00", rule)
+
+    assert result["status"] == "success"
+    events = db.get_all_items(owner_id, {"type": "event"})
+    assert sorted(
+        datetime.fromisoformat(event.start_time).astimezone(zone).isoformat() for event in events
+    ) == [
         "2030-03-09T09:00:00-08:00",
         "2030-03-10T09:00:00-07:00",
         "2030-03-11T09:00:00-07:00",
@@ -57,17 +76,17 @@ def test_recurrence_keeps_local_hour_across_dst_and_accepts_utc_until(rule):
 
 
 @pytest.mark.parametrize("start", ["2030-03-09T02:30:00", "2030-11-02T01:30:00"])
-def test_recurrence_reports_dst_gap_and_fold(start):
-    zone = ZoneInfo("America/Los_Angeles")
-    with pytest.raises(ValueError, match="夏令时"):
-        EventHandler._expand_recurring_instances(
-            "FREQ=DAILY;COUNT=3",
-            datetime.fromisoformat(start).replace(tzinfo=zone),
-            datetime(2030, 1, 1, tzinfo=zone),
-        )
+async def test_recurrence_reports_dst_gap_and_fold(db, start):
+    owner_id = "u-recurrence-dst-error"
+
+    result = await _create_los_angeles_recurrence(db, owner_id, start, "FREQ=DAILY;COUNT=3")
+
+    assert result["status"] == "error"
+    assert "夏令时" in result["message"]
+    assert db.get_all_items(owner_id, {"type": "event"}) == []
 
 
-def test_event_collection_reminder_update_rolls_back_every_child(monkeypatch, db):
+def test_event_collection_reminder_update_rolls_back_every_child(db):
     """系列提醒任一节点失败时，节点和集合头都不得部分提交。"""
     owner_id      = "u-reminder-atomic"
     collection_id = "reminder-atomic"
@@ -99,22 +118,12 @@ def test_event_collection_reminder_update_rolls_back_every_child(monkeypatch, db
             event_collection_kind = "multi_node",
         )
 
-    original_sync = db._sync_reminder_logs
-    sync_calls    = 0
-
-    def fail_second_sync(cursor, item_id, remind_times):
-        nonlocal sync_calls
-        sync_calls += 1
-        if sync_calls == 2:
-            raise RuntimeError("注入系列提醒失败")
-        original_sync(cursor, item_id, remind_times)
-
-    monkeypatch.setattr(db, "_sync_reminder_logs", fail_second_sync)
+    reject_inserts(db, "reminder_logs", "注入系列提醒失败", item_id=child_ids[1])
     updates = {
         child_id: ([f"2030-01-0{index}T09:00:00"], new_rules)
         for index, child_id in enumerate(child_ids, 1)
     }
-    with pytest.raises(RuntimeError, match="注入系列提醒失败"):
+    with pytest.raises(sqlite3.IntegrityError, match="注入系列提醒失败"):
         db.update_event_collection(
             collection_id, {"reminder_rules": new_rules}, owner_id, child_updates=updates
         )

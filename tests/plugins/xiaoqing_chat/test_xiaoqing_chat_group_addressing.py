@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -12,13 +11,17 @@ from pydantic import ValidationError
 from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.router import command_access
+from plugins.xiaoqing_chat import handlers
+from plugins.xiaoqing_chat.chat_event import event_chat_id
 from plugins.xiaoqing_chat.generation_limiter import (
     CHAT_SUPERSEDED,
     GenerationLimiter,
     GenerationLimitExceeded,
 )
+from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
-from plugins.xiaoqing_chat.runtime_state import get_state
+from plugins.xiaoqing_chat.message_parts import render_stored_message
+from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
 from tests.helpers import group_scope, private_scope
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
@@ -28,6 +31,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     ack_reply_delivery,
     chat_message_event,
     provider_test_ai,
+    put_history,
     scripted_chat_context,
     set_context_principal,
     settle_chat_background,
@@ -59,60 +63,50 @@ def _text(text: str) -> dict:
     return {"type": "text", "data": {"text": text}}
 
 
-def _state_with_history(*messages: StoredMessage):
-    state = MagicMock()
-    state.memory_store.get_recent_async = AsyncMock(return_value=list(messages))
-    return state
+async def _recorded(mock_context, event: dict, text: str, *history: StoredMessage) -> StoredMessage:
+    """群消息经观察入口记入聊天记录，返回记下的那一条。"""
 
-
-async def _chat_text(event: dict, clean_text: str, state=None) -> str:
-    from plugins.xiaoqing_chat.handlers import _chat_text_for_turn
-
-    return await _chat_text_for_turn(
-        clean_text, event, "小青", state or _state_with_history(), group_scope(123456789)
-    )
+    scripted_chat_context(mock_context, ScriptedChatModel())
+    state   = bound_state(mock_context)
+    chat_id = event_chat_id(event)
+    put_history(state, chat_id, list(history))
+    await handlers.observe_message(PluginRequest(text=text, event=event), mock_context)
+    return state.memory_store.get(chat_id)[-1]
 
 
 # @ 对象保留在本轮文本里
 
 
-async def test_mention_of_another_member_is_kept_with_recent_speaker_name():
-    state = _state_with_history(
-        StoredMessage(role="user", name="小橘", ts=1.0, user_id=int(OTHER_ID), content="在。")
-    )
+async def test_mention_of_another_member_is_kept_with_recent_speaker_name(mock_context):
+    event = _group_event(_at(OTHER_ID), _text(" 看这个"))
+    known = StoredMessage(role="user", name="小橘", ts=1.0, user_id=int(OTHER_ID), content="在。")
 
-    event = _group_event(
-        _at(OTHER_ID), _text(" 看这个"), {"type": "image", "data": {"file": "x.png"}}
-    )
-    text = await _chat_text(event, "看这个", state)
-    assert text == "@小橘 看这个"
+    recorded = await _recorded(mock_context, event, "看这个", known)
+
+    assert recorded.content == "@小橘 看这个"
 
 
-async def test_bot_mention_keeps_vocative_alongside_other_mention():
+async def test_bot_mention_keeps_vocative_alongside_other_mention(mock_context):
     event = _group_event(_at(BOT_ID), _text(" "), _at("222", "Momo"), _text(" 你俩比一下"))
 
-    assert await _chat_text(event, "你俩比一下") == "小青，@Momo 你俩比一下"
+    recorded = await _recorded(mock_context, event, "你俩比一下")
+
+    assert recorded.content == "小青，@Momo 你俩比一下"
 
 
-def test_effective_text_and_parts_interleave_media_in_message_order():
-    from plugins.xiaoqing_chat.media.event_media import (
-        _compose_effective_user_parts,
-        _compose_effective_user_text,
-    )
-    from plugins.xiaoqing_chat.media.models import RenderedMedia
-
+async def test_recorded_message_interleaves_media_in_message_order(mock_context):
     event = _group_event(
         _text("先看这个"), {"type": "image", "data": {"file": "x.png"}}, _text("好笑吧")
     )
-    rendered = [RenderedMedia("h1", "image", "一只猫在打哈欠", (), "[图片：一只猫在打哈欠]")]
-    kwargs   = {"clean_text": "先看这个好笑吧", "event": event, "rendered_items": rendered}
+    event["_xc_rendered_media_items"] = [
+        RenderedMedia("h1", "image", "一只猫在打哈欠", (), "[图片：一只猫在打哈欠]")
+    ]
 
-    text  = _compose_effective_user_text(**kwargs)
-    parts = _compose_effective_user_parts(**kwargs)
+    recorded = await _recorded(mock_context, event, "先看这个好笑吧")
 
-    assert text == "先看这个\n[图片：一只猫在打哈欠]\n好笑吧"
-    assert [part["kind"] for part in parts] == ["text", "image", "text"]
-    assert parts[1]["marker"] == "[图片：一只猫在打哈欠]"
+    assert render_stored_message(recorded) == "先看这个[图片：一只猫在打哈欠]好笑吧"
+    assert [part["kind"] for part in recorded.parts] == ["text", "image", "text"]
+    assert recorded.parts[1]["marker"] == "[图片：一只猫在打哈欠]"
 
 
 # 点名他人不抢答
@@ -172,9 +166,6 @@ async def test_queued_turn_is_superseded_by_a_newer_one():
 
         older = asyncio.create_task(queued(private_scope(2)))
         owned.append(older)
-        async with asyncio.timeout(5):
-            while group_scope(1) not in limiter._chat_waiters:
-                await asyncio.sleep(0)
         newer = asyncio.create_task(queued(private_scope(3)))
         owned.append(newer)
 

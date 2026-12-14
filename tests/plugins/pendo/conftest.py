@@ -89,6 +89,7 @@ def pendo_database_leak_guard(monkeypatch):
     problems = []
     for database, path in records:
         try:
+            # 泄漏门禁：读取连接登记表要用数据库自己的锁，公开接口不暴露未关闭连接的线程
             with database._lock:
                 threads = sorted(
                     thread_id for thread_id, _connection in database._all_connections.values()

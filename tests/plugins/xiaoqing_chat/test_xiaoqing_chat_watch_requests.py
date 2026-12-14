@@ -29,7 +29,7 @@ from plugins.xiaoqing_chat.reply_plan import prepare_reply_generation
 from plugins.xiaoqing_chat.runtime_state import bound_state
 from plugins.xiaoqing_chat.store_base import reset_generation
 from tests.helpers import group_scope, private_scope
-from tests.helpers.app_test_support import identity_service, schedule_delivery_app
+from tests.helpers.app_test_support import deliver_schedule, identity_service, schedule_delivery_app
 from tests.helpers.settings_snapshot import settings_snapshot
 from tests.helpers.xiaoqing_chat_test_support import (
     SCENE_IDS,
@@ -263,6 +263,7 @@ async def test_a_shared_video_stays_with_her_own_life_instead_of_the_agent(mock_
 
 
 async def test_queued_watch_registration_cannot_repopulate_a_reset_chat(mock_context):
+    # 登记排在进程级的锁后面：持锁时重置会话，才能确定重置发生在登记之前。
     async with watch_requests._LOCK:
         pending = asyncio.create_task(watch_requests.remember(mock_context, "old", GROUP_ASKER, ""))
         await asyncio.sleep(0)
@@ -272,7 +273,9 @@ async def test_queued_watch_registration_cannot_repopulate_a_reset_chat(mock_con
 
 
 @pytest.mark.parametrize("unlink", ["before_draft", "after_draft", "confirm", None])
-async def test_watch_replies_require_the_original_requester(mock_context, tmp_path, unlink):
+async def test_watch_replies_require_the_original_requester(
+    mock_context, tmp_path, monkeypatch, unlink
+):
     model = ScriptedChatModel(reply=DRAFT)
     life = FollowupLife({"id": "w1", "line": LINE})
     scene(
@@ -299,19 +302,20 @@ async def test_watch_replies_require_the_original_requester(mock_context, tmp_pa
         if unlink == "after_draft":
             detach()
         if unlink == "confirm":
-            confirm = app._call_scheduled_hook
+            confirm = chat_main.confirm_delivery
 
             async def revoke(*args, **kwargs):
                 result = await confirm(*args, **kwargs)
                 detach()
                 return result
 
-            app._call_scheduled_hook = revoke
-        await app._deliver_schedule_result(
-            items,
+            # 解绑发生在聊天插件确认之后、Core 发送之前。
+            monkeypatch.setattr(chat_main, "confirm_delivery", revoke)
+        await deliver_schedule(
+            app,
             "xiaoqing_chat",
+            items,
             identity.issue(kind="scheduled_system", schedule_delivery="reply"),
-            "watch",
         )
     if unlink is None:
         (action,) = send.await_args.args

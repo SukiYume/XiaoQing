@@ -11,11 +11,10 @@ import pytest
 
 from core.sdk.interfaces import PluginCapabilities
 from plugins.pendo.handlers.ledger import LedgerHandler
-from plugins.pendo.services import ai_parser
+from plugins.pendo.services import ai_parser, item_operations
 from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.reminder import ReminderService
-from plugins.pendo.utils.db_ops import DbOpsMixin
 from tests.helpers.pendo_test_support import (
     freeze_pendo_clock,
     insert_item,
@@ -49,12 +48,10 @@ async def test_qq_crud_and_operation_log_share_one_transaction(tmp_path, operati
         db.cleanup()
 
 
-async def test_chat_update_rejects_a_stale_item_version(tmp_path):
+def test_item_update_rejects_a_stale_item_version(tmp_path):
     from plugins.pendo.core.exceptions import ItemVersionConflictException
 
     db       = Database(str(tmp_path / "pendo-chat-cas.db"))
-    ops      = DbOpsMixin()
-    ops.db   = db
     owner_id = "chat-cas-user"
     item_id  = "chat-cas-note"
     insert_item(db, owner_id, "note", "original", id=item_id, content="original")
@@ -65,7 +62,7 @@ async def test_chat_update_rejects_a_stale_item_version(tmp_path):
     )
 
     with pytest.raises(ItemVersionConflictException):
-        await ops._update_item(stale, {"title": "stale"})
+        item_operations.update_item(db, stale, {"title": "stale"})
 
     current = db.get_item(item_id, owner_id)
     assert current is not None

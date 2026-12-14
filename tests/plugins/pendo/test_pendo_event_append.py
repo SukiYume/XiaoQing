@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -16,7 +17,7 @@ from plugins.pendo.models.item import EventItem
 from plugins.pendo.services.ai_parser import AIParser, RateLimiter
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.reminder import ReminderService
-from tests.helpers.pendo_test_support import pendo_context
+from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock, pendo_context
 
 
 class _ScriptedAi:
@@ -35,6 +36,7 @@ def _handler(db) -> tuple[EventHandler, _ScriptedAi]:
     ai = _ScriptedAi()
     context = pendo_context(capabilities=PluginCapabilities(ai=ai))
     parser = AIParser(context=context, db=db)
+    # 速率限制器是整个进程共用的类属性，这里换成不限速的实例，让各用例互不影响
     parser._rate_limiter = RateLimiter(max_calls=1000)
     return EventHandler(db, parser, ReminderService(db)), ai
 
@@ -323,7 +325,7 @@ def test_edit_applies_real_note_directive(events, changes, expected):
     assert db.get_item(item_id, USER).notes == expected
 
 
-def test_recurring_collection_edit_reaches_occurrences_and_undo_restores_them(events):
+def test_recurring_collection_edit_reaches_occurrences_and_undo_restores_them(events, monkeypatch):
     db, handler, reminder, say = events
     payload = {
         "kind"      : "recurring",
@@ -350,7 +352,9 @@ def test_recurring_collection_edit_reaches_occurrences_and_undo_restores_them(ev
         ("例会", "B202"),
         ("例会", "线上"),
     ]
-    message = reminder._build_reminder_message(children[0], children[0].remind_times[0])
+    freeze_pendo_reminder_clock(monkeypatch, datetime.fromisoformat(children[0].remind_times[0]))
+    [claim] = reminder.check_and_send_reminders()["messages"]
+    message = claim["message"]
     assert "📍 B202" in message
     assert "A101" not in message and "周会" not in message
     listing = asyncio.run(handler.list_events(USER, "2031-05"))["message"]
@@ -508,9 +512,7 @@ async def test_conflict_confirmation_creates_only_the_requested_occurrence(event
     context.create_session.assert_awaited_once()
     assert len(db.get_all_items(USER, {"type": "event"})) == 1
 
-    from plugins.pendo.main import _format_result
-
-    outcome = _format_result(pending).command_outcome
+    outcome = pending["outcome"]
     assert outcome.state == "incomplete"
     prefix = "/pendo event "
     assert outcome.confirmation_command.startswith(prefix)

@@ -113,6 +113,13 @@ async def wait_manager_idle(manager: CodexQueueManager) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def set_manager_singleton(manager: CodexQueueManager | None) -> None:
+    """换掉 manager 的进程级单例并重建事件循环锁；公开入口只会创建带真实 runner 的 manager。"""
+
+    codex_manager_module._MANAGER      = manager
+    codex_manager_module._MANAGER_LOCK = asyncio.Lock()
+
+
 def install_fake_manager(
     context: PluginContext, runner: FakeRunner | None = None
 ) -> CodexQueueManager:
@@ -122,7 +129,7 @@ def install_fake_manager(
         config = config,
         runner = runner or CodexRunner(config, context.data_dir / "outputs"),
     )
-    codex_manager_module._MANAGER = manager
+    set_manager_singleton(manager)
     return manager
 
 

@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
 from plugins.xiaoqing_chat.runtime_state import get_state
 from tests.helpers.assertions import logged_events
 from tests.helpers.http import PNG_BYTES
@@ -204,17 +203,16 @@ async def test_render_event_media_text_resolves_remote_url_into_cache(media_cont
 
 
 async def test_vision_request_preserves_configured_budget_and_controls(media_context):
-    runtime = make_media_runtime()
-    llm     = LLMCallConfig(
-        temperature            = 0.35,
-        top_p                  = 0.75,
-        max_tokens             = 317,
-        timeout_seconds        = 4,
-        total_timeout_seconds  = 11,
-        max_retry              = 2,
-        retry_interval_seconds = 0.3,
-    )
-    runtime.cfg._llm_configs["vision"] = llm
+    route = {
+        "temperature"           : 0.35,
+        "top_p"                 : 0.75,
+        "max_tokens"            : 317,
+        "timeout_seconds"       : 4,
+        "total_timeout_seconds" : 11,
+        "max_retry"             : 2,
+        "retry_interval_seconds": 0.3,
+    }
+    runtime = make_media_runtime(vision_route=route)
     gateway = AsyncMock(return_value=raw_media_response('{"kind":"image","description":"一只猫"}'))
     event = {"message": [{"type": "image", "data": {"url": "https://example.com/cat.png"}}]}
 
@@ -222,5 +220,5 @@ async def test_vision_request_preserves_configured_budget_and_controls(media_con
         await render_event_media_text(event, context=media_context, runtime=runtime)
 
     kwargs = gateway.await_args.kwargs
-    assert {key: kwargs[key] for key in llm.as_kwargs()} == llm.as_kwargs()
+    assert {key: kwargs[key] for key in route} == route
     assert kwargs["route"] == "vision"

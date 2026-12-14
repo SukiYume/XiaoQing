@@ -76,11 +76,19 @@ async def test_selected_services_still_use_current_permission_and_catalog(runtim
         {"name": "stock", "triggers": ["stock"], "help": "库存", "permission": "bot_admin"},
         root=True,
     )
-    context = agent_context(tmp_path, catalog=(root,), is_admin=False)
-    task = AgentTask("selected", CHAT, "查询库存", "chat", plugins=("inventory", "unknown"))
-    env, _tools, messages, _session = await runtime._prepare(context, CONFIG, task, [], [])
-    assert env.selected_plugins == set()
-    assert "本轮所用服务" not in messages[1]["content"]
+    context = agent_context(
+        tmp_path, catalog=(root,), is_admin=False, ai=FakeAI([_final("没有可用的服务。")])
+    )
+    task = runtime.start(
+        context,
+        CONFIG,
+        CHAT,
+        request_text = "查询库存",
+        source       = "chat",
+        plugins      = ("inventory", "unknown"),
+    )
+    await task.runner
+    assert "本轮所用服务" not in context.ai.calls[0][1][1]["content"]
 
 
 def _reservation_root():
@@ -707,11 +715,10 @@ async def test_release_records_unsent_parts_of_a_kept_receipt(tmp_path):
 
 
 async def test_background_result_with_unknown_send_is_recorded_as_unknown(runtime, tmp_path):
-    context              = agent_context(tmp_path)
+    context = agent_context(tmp_path, ai=FakeAI([_final("结果")]))
     context.send_results = [None]
-    task                 = _task()
-
-    await runtime._deliver(context, task, Outcome("结果"))
+    task = runtime.start(context, CONFIG, CHAT, request_text="g", source="chat", admin=True)
+    await task.runner
 
     assert task.delivery == "unknown"
     records = await runtime.store.recent(CHAT.key, 5)
@@ -721,11 +728,28 @@ async def test_background_result_with_unknown_send_is_recorded_as_unknown(runtim
 
 async def test_cancelling_a_background_send_settles_every_held_receipt(runtime, tmp_path):
     image, table = _files(tmp_path, "a.png", "b.csv")
-    context = agent_context(tmp_path)
-    task    = _task()
     image_log, table_log = _Receipt(), _Receipt()
-    await receipts.hold(task.held_receipts, image_log.receipt, [image])
-    await receipts.hold(task.held_receipts, table_log.receipt, [table])
+    replies = {
+        "/page a": DeliverySegments(
+            [{"type": "image", "data": {"file": str(image)}}],
+            image_log.receipt,
+            outcome=CommandOutcome("completed"),
+        ),
+        "/page b": DeliverySegments(
+            [{"type": "file", "data": {"file": str(table)}}],
+            table_log.receipt,
+            outcome=CommandOutcome("completed"),
+        ),
+    }
+    runner = AsyncMock(side_effect=lambda command, **_kwargs: replies[command])
+    context = agent_context(
+        tmp_path,
+        catalog        = (_page_root(),),
+        command_runner = runner,
+        ai             = FakeAI(
+            [_command("/page a"), _command("/page b"), _final("结果", [str(image), str(table)])]
+        ),
+    )
     entered = asyncio.Event()
     never   = asyncio.Event()
 
@@ -734,13 +758,13 @@ async def test_cancelling_a_background_send_settles_every_held_receipt(runtime, 
         await never.wait()
 
     context.send_action = blocking_send  # type: ignore[method-assign]
-    sending             = asyncio.create_task(
-        runtime._deliver(context, task, Outcome("结果", [str(image), str(table)]))
+    task                = runtime.start(
+        context, CONFIG, CHAT, request_text="发图和表", source="chat", admin=True, plugins=("web",)
     )
     await asyncio.wait_for(entered.wait(), 5)
-    sending.cancel()
+    task.runner.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await sending
+        await task.runner
 
     assert task.held_receipts == []
     # 发送中被取消的图片结果未知，尚未发送的文件回滚。
@@ -750,7 +774,7 @@ async def test_cancelling_a_background_send_settles_every_held_receipt(runtime, 
 
 @pytest.mark.parametrize("has_remaining_upload", [False, True])
 async def test_cancelled_inline_upload_persists_delivery_status(
-    runtime, tmp_path, monkeypatch, has_remaining_upload: bool
+    runtime, tmp_path, monkeypatch, quick_timers, has_remaining_upload: bool
 ):
     paths   = _files(tmp_path, "first.csv", "second.csv")
     uploads = paths if has_remaining_upload else paths[:1]
@@ -766,14 +790,11 @@ async def test_cancelled_inline_upload_persists_delivery_status(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(context, "send_action", blocking_send)
-    monkeypatch.setattr("plugins.xiaoqing_agent.runtime._UPLOAD_AFTER_REPLY_SECONDS", 0)
     await runtime.inline_reply(context, task, Outcome("结果", [str(path) for path in uploads]))
-    sending = next(iter(runtime._active))
     await runtime.report_delivery(task.task_id, True)
     await asyncio.wait_for(entered.wait(), 5)
-    sending.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(sending, 5)
+    # 关闭时仍卡在上传的发送会被取消，由它自己的收尾结算回执和交付状态。
+    await runtime.shutdown()
 
     expected = "failed" if has_remaining_upload else "unknown"
     assert task.delivery == expected
@@ -807,6 +828,14 @@ async def test_shutdown_settles_inline_replies_still_waiting_for_a_report(runtim
 @pytest.fixture
 def runtime(tmp_path):
     return AgentRuntime(tmp_path)
+
+
+@pytest.fixture
+def quick_timers(monkeypatch):
+    """缩短回复后的上传等待和关闭时的收尾等待，都是时序控制。"""
+
+    monkeypatch.setattr("plugins.xiaoqing_agent.runtime._UPLOAD_AFTER_REPLY_SECONDS", 0)
+    monkeypatch.setattr("plugins.xiaoqing_agent.runtime._STOP_WAIT_SECONDS", 0.05)
 
 
 async def test_old_task_records_leave_their_output_files_in_place(runtime, tmp_path):

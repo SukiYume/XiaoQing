@@ -7,7 +7,7 @@ import logging
 from copy import deepcopy
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
@@ -30,10 +30,16 @@ from tests.helpers.pendo_test_support import pendo_context
 
 
 class _EventParser:
-    """为命令生命周期提供确定性的日程编辑与提醒规则。"""
+    """为命令生命周期提供确定性的日程编辑与提醒规则。
+
+    ``edit_updates`` 是 AI 对编辑指令返回的字段，默认没有字段。
+    """
+
+    def __init__(self) -> None:
+        self.edit_updates: dict[str, Any] = {}
 
     async def parse_event_with_ai(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        return {}
+        return deepcopy(self.edit_updates)
 
     def build_reminder_rules_from_description(self, description: str) -> list[dict[str, int]]:
         if "2小时" in description:
@@ -383,11 +389,12 @@ def _event_handler(db) -> EventHandler:
     return EventHandler(db, _EventParser(), _NoEventConflict())
 
 
-async def _set_event_updates(handler: EventHandler, updates: dict[str, Any]) -> None:
-    async def parse_updates(_changes: str, _current: Any) -> dict[str, Any]:
-        return deepcopy(updates)
+# 编辑指令里的这些词让标题、分类、内容和地点的 AI 候选值通过字段级语义门禁
+_AI_EDIT_REQUEST = "标题 分类 内容 地点 一并修改"
 
-    handler._parse_updates = parse_updates  # type: ignore[method-assign]
+
+def _set_event_updates(handler: EventHandler, updates: dict[str, Any]) -> None:
+    cast(_EventParser, handler.ai_parser).edit_updates = deepcopy(updates)
 
 
 async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_delete(db):
@@ -430,7 +437,7 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
     assert invalid["status"] == "error"
     assert _snapshot(db.get_item(event_id, owner)) == before_invalid
 
-    await _set_event_updates(
+    _set_event_updates(
         handler,
         {
             "title"     : "单次会议已改",
@@ -443,7 +450,7 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
             "notes"     : "线上同步",
         },
     )
-    edited = await handler.edit_event(owner, f"{event_id} 修改全部字段")
+    edited = await handler.edit_event(owner, f"{event_id} {_AI_EDIT_REQUEST}")
     assert edited["status"] == "success"
     event = db.get_item(event_id, owner)
     assert event.title == "单次会议已改"
@@ -614,8 +621,8 @@ async def _edit_collection(db, handler, owner, collection):
         "tags"    : ["集合标签"],
         "notes"   : "集合备注已改",
     }
-    await _set_event_updates(handler, {**changes, "start_time": "2035-12-31T23:59:00"})
-    collection_edit = await handler.edit_event(owner, f"{collection_id} 修改集合")
+    _set_event_updates(handler, {**changes, "start_time": "2035-12-31T23:59:00"})
+    collection_edit = await handler.edit_event(owner, f"{collection_id} {_AI_EDIT_REQUEST}")
     assert collection_edit["status"] == "success"
     collection = db.get_event_collection(collection_id, owner)
     assert {key: collection[key] for key in changes} == changes
@@ -633,10 +640,10 @@ async def _edit_leaf(db, handler, owner, child):
         "tags"    : ["节点标签"],
         "notes"   : "节点备注",
     }
-    await _set_event_updates(
+    _set_event_updates(
         handler, {**changes, "start_time": "2035-08-02T15:00:00", "end_time": "2035-08-02T16:00:00"}
     )
-    leaf_edit = await handler.edit_event(owner, f"{child} 修改节点")
+    leaf_edit = await handler.edit_event(owner, f"{child} {_AI_EDIT_REQUEST}")
     assert leaf_edit["status"] == "success"
     leaf = db.get_item(child, owner)
     assert leaf.id == child

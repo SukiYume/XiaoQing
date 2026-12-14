@@ -18,6 +18,7 @@ from aiohttp import ClientSession
 
 from core.sdk.ai import AIRequestError
 from core.sdk.message import PluginRequest
+from core.shared import atomic_store
 from core.shared.process_tree import run_process
 from plugins.xiaoqing_life import digest, main, stores, video, video_commands
 from plugins.xiaoqing_life.sources import media_http, subtitle
@@ -477,14 +478,15 @@ async def test_command_retains_result_when_persistence_fails(tmp_path, monkeypat
     ctx = make_context(tmp_path, ai=ai)
     ctx.send_action = AsyncMock(return_value=True)
     runtime = main.get_runtime(ctx)
-    flush   = runtime.store._flush
+    write   = atomic_store.atomic_write_bytes
 
-    async def fail_final_save():
-        if runtime.watch_job.record["status"] != "running":
+    def fail_final_save(path, payload):
+        # 读视频期间的存档（任务在“running”）写得进去，结束后的存档写盘失败。
+        if path.name == "state.json" and b'"running"' not in payload:
             raise OSError("disk unavailable")
-        await flush()
+        write(path, payload)
 
-    monkeypatch.setattr(runtime.store, "_flush", fail_final_save)
+    monkeypatch.setattr(atomic_store, "atomic_write_bytes", fail_final_save)
     monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
     event = {"user_id": 42}
     await main.handle(PluginRequest(command="life", args=f"watch {BV} 0 20", event=event), ctx)

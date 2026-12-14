@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -12,46 +13,76 @@ import pytest
 from core.sdk.session import Session
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.services.db import Database
-from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item, pendo_context
+from tests.helpers.pendo_test_support import (
+    freeze_pendo_clock,
+    insert_item,
+    pendo_context,
+    reject_inserts,
+)
 
 
 @pytest.mark.parametrize("raw_amount", ["NaN", "Infinity", "-Infinity"])
-def test_ledger_rejects_non_finite_amounts(raw_amount: str):
+async def test_ledger_rejects_non_finite_amounts(db, raw_amount: str):
     from plugins.pendo.handlers.ledger import LedgerHandler
     from plugins.pendo.utils.validators import normalize_ledger_fields
 
-    parsed, error = LedgerHandler._parse_quick_ledger_data(f"{raw_amount} 异常金额")
+    owner_id = "u-ledger-non-finite"
 
-    assert parsed == {}
-    assert error and "无法识别金额" in error
+    result = await LedgerHandler(db).quick_add(owner_id, f"{raw_amount} 异常金额")
+
+    assert result["status"] == "error"
+    assert "无法识别金额" in result["message"]
+    assert db.get_all_items(owner_id, {"type": "ledger"}) == []
     with pytest.raises(ValueError, match="finite"):
         normalize_ledger_fields({"amount": raw_amount}, partial=False)
 
 
-def test_ledger_list_filters_use_cents_and_validate_boundaries():
+async def test_ledger_list_filters_use_cents_and_validate_boundaries(db, monkeypatch):
     from plugins.pendo.handlers.ledger import LedgerHandler
+    from plugins.pendo.utils import time_utils
 
-    filters = LedgerHandler._parse_list_filters(
-        'month TYPE:income account:"招商 银行" amount:10.01..20.02 PAGE:2 ex'
+    owner_id = "u-ledger-filters"
+    freeze_pendo_clock(monkeypatch, datetime(2030, 1, 15, 4, tzinfo=UTC), time_utils)
+    for title, transaction_type, account, cents in (
+        ("低于下限", "income", "招商 银行", 1000),
+        ("等于下限", "income", "招商 银行", 1001),
+        ("等于上限", "income", "招商 银行", 2002),
+        ("高于上限", "income", "招商 银行", 2003),
+        ("类型不符", "expense", "招商 银行", 1500),
+        ("账户不符", "income", "现金", 1500),
+    ):
+        insert_item(
+            db,
+            owner_id,
+            "ledger",
+            title,
+            amount_cents     = cents,
+            transaction_type = transaction_type,
+            ledger_category  = "其他",
+            ledger_date      = "2030-01-10",
+            account_name     = account,
+        )
+    handler = LedgerHandler(db)
+
+    listing = await handler.list_ledger(
+        owner_id, 'month TYPE:income account:"招商 银行" amount:10.01..20.02 PAGE:1 ex'
     )
 
-    assert filters.range_text == "month"
-    assert filters.transaction_type == "income"
-    assert filters.account == "招商 银行"
-    assert filters.amount_min_cents == 1001
-    assert filters.amount_max_cents == 2002
-    assert filters.page == 2
-    assert filters.show_extra is True
+    assert listing["status"] == "success"
+    message = listing["message"]
+    assert "共 2 笔" in message
+    assert "等于下限" in message and "等于上限" in message
+    for excluded in ("低于下限", "高于上限", "类型不符", "账户不符"):
+        assert excluded not in message
+    assert "各分类最大单笔" in message
+    assert (await handler.list_ledger(owner_id, "month type:income page:2"))["status"] == "error"
 
     for invalid in ("amount:20..10", "amount:NaN", "page:0", "type:unknown", "cat:餐饮 cat:交通"):
-        with pytest.raises(ValueError):
-            LedgerHandler._parse_list_filters(invalid)
+        assert (await handler.list_ledger(owner_id, invalid))["status"] == "error"
 
-    parsed, error = LedgerHandler._parse_quick_ledger_data(
-        "12 购买资料 https://example.com type:expense"
-    )
-    assert error is None
-    assert parsed["title"] == "购买资料 https://example.com"
+    quick = await handler.quick_add(owner_id, "12 购买资料 https://example.com type:expense")
+    assert quick["status"] == "success"
+    assert db.get_item(quick["item_id"], owner_id).title == "购买资料 https://example.com"
 
 
 async def test_ledger_session_uses_scoped_identity(db):
@@ -218,9 +249,7 @@ def test_daily_briefing_resolves_mixed_iso_values_in_user_timezone(db):
     assert overdue == []
 
 
-def test_daily_migration_rechecks_business_state_and_rolls_back_marker_with_audit_failure(
-    db, monkeypatch
-):
+def test_daily_migration_rechecks_business_state_and_rolls_back_marker_with_audit_failure(db):
     owner_id = "u-task-migration-atomic"
     for item_id, status, plan_date, deleted in (
         ("move", "open", "2026-05-01", False),
@@ -241,11 +270,8 @@ def test_daily_migration_rechecks_business_state_and_rolls_back_marker_with_audi
             updated_at = "2026-05-01T00:00:00",
         )
 
-    def fail_log(*_args, **_kwargs):
-        raise RuntimeError("injected migration audit failure")
-
-    monkeypatch.setattr(db, "_log_operation_with_cursor", fail_log)
-    with pytest.raises(RuntimeError, match="injected migration audit failure"):
+    reject_inserts(db, "operation_logs", "injected migration audit failure")
+    with pytest.raises(sqlite3.IntegrityError, match="injected migration audit failure"):
         db.migrate_undone_tasks_to_date(owner_id, "2026-05-01", "2026-05-02")
 
     rows = {

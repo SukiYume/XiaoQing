@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Sequence
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from PIL import Image
@@ -26,7 +26,6 @@ from tests.helpers.xiaoqing_chat_test_support import (
     ack_reply_delivery,
     chat_message_event,
     draft_reply,
-    history_message,
     scripted_chat_context,
     settle_chat_background,
 )
@@ -310,38 +309,42 @@ async def test_a_turn_logs_its_steps_and_prompt_roles_but_no_conversation_text(
     assert REPLY_CANARY not in logged
 
 
-async def test_idle_boundary_clears_transient_state_once_without_clearing_memory():
-    from plugins.xiaoqing_chat.handlers import _maybe_reset_idle_conversation
+@pytest.mark.parametrize(("gap_seconds", "forgotten"), [(3 * 86400, True), (60, False)])
+async def test_idle_boundary_clears_transient_state_without_clearing_memory(
+    mock_context, sample_private_event, gap_seconds, forgotten
+):
+    from plugins.xiaoqing_chat.chat_event import event_chat_id
+    from plugins.xiaoqing_chat.handlers import handle_smalltalk
 
-    old_ts       = 1_700_000_000.0
-    current_ts   = old_ts + 3 * 86400
-    memory_store = SimpleNamespace(
-        get_recent_async=AsyncMock(
-            return_value=[
-                history_message("旧话题", ts=old_ts, local_id="old"),
-                history_message("新话题", ts=current_ts, local_id="current"),
-            ]
-        ),
-        clear=MagicMock(),
+    model = ScriptedChatModel(reply="在呢")
+    scripted_chat_context(mock_context, model)
+    state   = bound_state(mock_context)
+    event   = chat_message_event(sample_private_event, "你好")
+    chat_id = event_chat_id(event)
+    state.memory_store.append(
+        chat_id,
+        role     = "user",
+        name     = "u",
+        content  = "旧话题",
+        ts       = time.time() - gap_seconds,
+        local_id = "old",
     )
-    state = SimpleNamespace(memory_store=memory_store, clear_transient_chat_state=MagicMock())
-    runtime = SimpleNamespace(
-        cfg=SimpleNamespace(memory=SimpleNamespace(conversation_idle_gap_seconds=1800))
-    )
-    event = {"_xc_user_recorded_local_id": "current"}
+    state.set_scheduled_lines(chat_id, ["旧话题里排着的定时任务"])
 
-    for _ in range(2):
-        await _maybe_reset_idle_conversation(event, runtime, state, chat_id=group_scope(1))
+    result = await handle_smalltalk(PluginRequest(text="你好", event=event), mock_context)
+    await ack_reply_delivery(result)
+    await settle_chat_background(mock_context, model)
 
-    state.clear_transient_chat_state.assert_called_once_with(group_scope(1))
-    memory_store.clear.assert_not_called()
-    memory_store.get_recent_async.assert_awaited_once_with(group_scope(1), max_items=2)
+    assert (state.get_scheduled_lines(chat_id) == []) is forgotten
+    assert [message.local_id for message in state.memory_store.get(chat_id)][0] == "old"
+    assert len(state.memory_store.get(chat_id)) == 3
 
 
 @pytest.fixture
 def fresh_stalled_notice(monkeypatch):
     from plugins.xiaoqing_chat import handlers
 
+    # “卡了”的提示按会话限频，记在进程级的字典里：每个测试换一份空的。
     monkeypatch.setattr(handlers, "_last_stalled_notice", {})
 
 

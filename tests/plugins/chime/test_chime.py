@@ -152,6 +152,7 @@ async def test_catalog_cache_coalesces_concurrent_cold_requests(
     monkeypatch, chime_context: SimpleNamespace
 ):
     chime_context.state = {}
+    # 模块级锁在争用时绑定当前事件循环，每个测试换一把新的，避免跨循环复用。
     monkeypatch.setattr(chime, "_CATALOG_FETCH_LOCK", asyncio.Lock())
     entered = asyncio.Event()
     release = asyncio.Event()

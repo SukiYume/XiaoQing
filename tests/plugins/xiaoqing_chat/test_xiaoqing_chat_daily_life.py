@@ -54,6 +54,7 @@ MOMENT = datetime(2026, 10, 28, 15, 0, tzinfo=ZONE)
 
 @pytest.fixture(autouse=True)
 def _fresh_module_state():
+    # 限频记录放在进程级的字典和全局量里，换一个测试就要清空。
     life_extract._last_state_read.clear()
     daily_life._last_failure.clear()
     handlers._last_mood_check_at = 0.0

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -248,21 +248,21 @@ async def test_save_history_writes_latest_snapshot_and_prunes_per_range(context)
     assert unrelated.read_text(encoding="utf-8") == "keep"
 
 
-def test_github_history_remains_valid_under_concurrent_writers(tmp_path):
-    context = SimpleNamespace(data_dir=tmp_path)
-
-    def save(index: int) -> None:
-        github._save_history(
-            [{"full_name": f"owner/repo-{index}", "url": "https://github.com/o/r"}],
-            "daily",
-            context,
-            datetime(2026, 7, 14, tzinfo=UTC),
+async def test_github_history_remains_valid_under_concurrent_writers(context):
+    pages = [
+        _safe_html(
+            f'<article class="Box-row"><h2><a href="/owner/repo-{index}">o</a></h2></article>'
         )
+        for index in range(24)
+    ]
+    request = PluginRequest(command="github", args="daily")
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(save, range(24)))
+    with patch.object(github, "fetch_public_html", side_effect=pages):
+        await asyncio.gather(*(github.handle(request, context) for _ in pages))
 
-    latest = json.loads((tmp_path / "trending_daily_latest.json").read_text(encoding="utf-8"))
+    latest = json.loads(
+        (context.data_dir / "trending_daily_latest.json").read_text(encoding="utf-8")
+    )
     assert latest["count"] == 1
     assert latest["repositories"][0]["full_name"].startswith("owner/repo-")
 

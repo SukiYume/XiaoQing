@@ -20,9 +20,11 @@ from tests.helpers.qingssh_test_support import (
     CommandGateManager,
     command_parent,
     connected_context,
-    connected_session,
     remote_channel,
+    session_reply,
     ssh_session,
+    wait_for_idle,
+    wait_for_job_release,
 )
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
 from tests.helpers.settings_snapshot import settings_context, with_settings_reader
@@ -37,41 +39,25 @@ from tests.helpers.settings_snapshot import settings_context, with_settings_read
     ],
 )
 async def test_sensitive_commands_are_not_retained_in_session_history(command: str, tmp_path):
-    await ssh_session_handlers.shutdown_tasks()
-    manager                  = CommandGateManager(tmp_path)
-    context                  = with_settings_reader(Mock())
-    context.current_user_id  = 10001
-    context.current_group_id = 50001
-    context.send_action      = AsyncMock()
-    context.end_session      = AsyncMock()
-    context.config           = {}
-    context.request_id       = "sensitive-history-test"
-    session                  = connected_session()
-
-    async def update_session(callback):
-        return callback(session)
-
-    context.update_session = update_session
+    manager = CommandGateManager(tmp_path)
+    context = await connected_context(manager)
     try:
-        await ssh_session_handlers._handle_connected_session(
-            command, context, session, cast(Any, manager)
-        )
+        await context.run_parent(command_parent(command, context))
 
-        assert session.get(SessionKeys.HISTORY) == []
+        assert (await context.get_session()).get(SessionKeys.HISTORY) == []
     finally:
         manager.release.set()
         await ssh_session_handlers.shutdown_tasks()
 
 
 async def test_background_waits_for_parent_commit_before_opening_ssh(tmp_path):
-    context = await connected_context()
-    output  = "BEGIN" + "测" * 12000 + "END"
+    output = "BEGIN" + "测" * 12000 + "END"
     manager = CommandGateManager(tmp_path, output=output)
+    context = await connected_context(manager)
+    submit  = command_parent("hostname", context)
 
     async def parent(working: Session) -> None:
-        await ssh_session_handlers._handle_connected_session(
-            "hostname", context, working, cast(Any, manager)
-        )
+        await submit(working)
         await asyncio.sleep(0)
         assert manager.calls == []
 
@@ -79,10 +65,8 @@ async def test_background_waits_for_parent_commit_before_opening_ssh(tmp_path):
         await context.run_parent(parent)
         await asyncio.wait_for(manager.started.wait(), timeout=1)
         assert len(manager.calls) == 1
-        (job,) = ssh_session_handlers._COMMAND_JOBS.values()
         manager.release.set()
-        await asyncio.wait_for(job.task, timeout=10)
-        assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
+        await wait_for_idle(context)
         # 一个已提交作业的长输出在聊天中有界，合成原文保存在隔离的临时目录。
         archives = list(tmp_path.rglob("ssh-output-*.txt"))
         assert len(archives) == 1
@@ -97,12 +81,12 @@ async def test_background_waits_for_parent_commit_before_opening_ssh(tmp_path):
 
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_uncommitted_session_never_starts_ssh(tmp_path, cancel: bool):
-    context = await connected_context()
     manager = CommandGateManager(tmp_path)
+    context = await connected_context(manager)
     entered = asyncio.Event()
 
     async def parent(working: Session) -> None:
-        await command_parent("hostname", context, manager)(working)
+        await command_parent("hostname", context)(working)
         entered.set()
         if cancel:
             await asyncio.Event().wait()
@@ -114,17 +98,28 @@ async def test_uncommitted_session_never_starts_ssh(tmp_path, cancel: bool):
         transaction.cancel()
     with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
         await transaction
-    await wait_until(lambda: not ssh_session_handlers._COMMAND_JOBS)
+    await wait_for_job_release(context)
     assert not manager.calls and not context.actions
     assert (await context.get_session()).get(SessionKeys.STATE) == "connected"
     assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
 
 
 async def test_old_job_cannot_overwrite_new_generation_or_unregister_it(tmp_path):
-    context = await connected_context()
     manager = CommandGateManager(tmp_path, output="__XQ_CWD__/old/cwd\n")
+    context = await connected_context(manager)
+    commits = []
+    update  = context.update_session
 
-    await context.run_parent(command_parent("cd /old/cwd", context, manager))
+    async def tracked_update(callback: Any) -> Any:
+        try:
+            return await update(callback)
+        finally:
+            if manager.release.is_set():
+                commits.append(callback)
+
+    context.update_session = tracked_update
+
+    await context.run_parent(command_parent("cd /old/cwd", context))
     await asyncio.wait_for(manager.started.wait(), timeout=1)
     old_job_id = (await context.get_session()).get(SessionKeys.CURRENT_TASK)
     assert isinstance(old_job_id, str)
@@ -142,7 +137,8 @@ async def test_old_job_cannot_overwrite_new_generation_or_unregister_it(tmp_path
     )
     assert not manager.close_operations
     manager.release.set()
-    await wait_until(lambda: not ssh_session_handlers._COMMAND_JOBS)
+    # 旧作业收尾时核验代次失败，不改动新代次的会话。
+    await wait_until(lambda: commits)
     assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) == new_job_id
     assert (await context.get_session()).get(SessionKeys.STATE) == "executing"
     assert (await context.get_session()).get(SessionKeys.CWD) == "/new/cwd"
@@ -154,10 +150,10 @@ async def test_old_job_cannot_overwrite_new_generation_or_unregister_it(tmp_path
 
 
 async def test_shutdown_cancels_all_jobs_and_restores_owned_session(tmp_path):
-    context = await connected_context()
     manager = CommandGateManager(tmp_path)
+    context = await connected_context(manager)
 
-    await context.run_parent(command_parent("sleep 60", context, manager))
+    await context.run_parent(command_parent("sleep 60", context))
     await asyncio.wait_for(manager.started.wait(), timeout=1)
     await ssh_session_handlers.shutdown_tasks()
 
@@ -166,8 +162,8 @@ async def test_shutdown_cancels_all_jobs_and_restores_owned_session(tmp_path):
 
 
 async def test_repeated_worker_cancellation_cannot_interrupt_final_session_cas(tmp_path):
-    context         = await connected_context()
     manager         = CommandGateManager(tmp_path)
+    context         = await connected_context(manager)
     real_update     = context.update_session
     cleanup_entered = asyncio.Event()
     allow_cleanup   = asyncio.Event()
@@ -183,27 +179,26 @@ async def test_repeated_worker_cancellation_cannot_interrupt_final_session_cas(t
 
     context.update_session = gated_update
 
-    await context.run_parent(command_parent("sleep 60", context, manager))
+    await context.run_parent(command_parent("sleep 60", context))
     await asyncio.wait_for(manager.started.wait(), timeout=1)
-    key = ssh_session_handlers._session_job_key(context)
-    job = ssh_session_handlers._COMMAND_JOBS[key]
+    # 每次关闭都会取消作业，第二次取消落在作业的收尾事务里。
+    shutdowns = [asyncio.create_task(ssh_session_handlers.shutdown_tasks())]
 
     try:
-        job.task.cancel()
         await asyncio.wait_for(cleanup_entered.wait(), timeout=1)
-        job.task.cancel()
+        shutdowns.append(asyncio.create_task(ssh_session_handlers.shutdown_tasks()))
         await asyncio.sleep(0)
-        assert not job.task.done()
+        assert not any(shutdown.done() for shutdown in shutdowns)
 
         allow_cleanup.set()
-        with pytest.raises(asyncio.CancelledError):
-            await job.task
+        await asyncio.wait_for(asyncio.gather(*shutdowns), timeout=1)
 
         assert (await context.get_session()).get(SessionKeys.STATE) == "connected"
         assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
     finally:
         allow_cleanup.set()
         manager.release.set()
+        await asyncio.gather(*shutdowns)
         await ssh_session_handlers.shutdown_tasks()
 
 
@@ -211,7 +206,6 @@ async def test_repeated_worker_cancellation_cannot_interrupt_final_session_cas(t
 async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session(
     tmp_path, termination: str
 ):
-    context = await connected_context()
     events = []
     channel = remote_channel(b"__XQ_PID__4242\n")
     client = Mock()
@@ -232,10 +226,9 @@ async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session
     client.close.side_effect = disconnect
     manager = ssh_manager_module.SSHManager(tmp_path)
     manager.connections[manager.build_connection_key("10001", "50001", "srv1")] = client
-    context.state = {"ssh_manager": manager}
-    context.data_dir = tmp_path
+    context = await connected_context(manager)
 
-    await context.run_parent(command_parent("sleep 60", context, manager))
+    await context.run_parent(command_parent("sleep 60", context))
     for _ in range(500):
         if any(
             isinstance(active, dict) and active["remote_pid"]
@@ -246,7 +239,6 @@ async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session
     else:
         raise AssertionError("remote command did not start")
     close_returned = asyncio.Event()
-    job = ssh_session_handlers._COMMAND_JOBS[ssh_session_handlers._session_job_key(context)]
 
     async def close_then_fail(working: Session) -> None:
         await qingssh_main.close_session(PluginRequest(active_session=working), context)
@@ -266,9 +258,8 @@ async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session
             with pytest.raises(RuntimeError, match="rollback close"):
                 await transaction
 
-        await asyncio.wait_for(asyncio.gather(job.task, return_exceptions=True), timeout=1)
-        assert (await context.get_session()).get(SessionKeys.STATE) == "connected"
-        assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
+        await wait_for_idle(context)
+        await ssh_session_handlers.shutdown_tasks()
         # 先终止远端命令并关掉通道，再断开这个会话的连接。
         assert manager.connections == {}
         assert events[0] == "kill"
@@ -281,36 +272,21 @@ async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session
         await ssh_session_handlers.shutdown_tasks()
 
 
-async def test_stop_reply_does_not_claim_remote_exit_when_only_local_cleanup_succeeded():
-    class UnknownStopManager:
-        def is_connected(self, *_args):
-            return True
+async def test_stop_reply_does_not_claim_remote_exit_when_only_local_cleanup_succeeded(tmp_path):
+    manager = CommandGateManager(tmp_path, remote_confirmed=False)
+    context = await connected_context(manager)
+    await context.run_parent(command_parent("sleep 60", context))
+    await asyncio.wait_for(manager.started.wait(), timeout=1)
+    job_id = (await context.get_session()).get(SessionKeys.CURRENT_TASK)
 
-        async def stop_command(self, *_args):
-            return ssh_manager_module.CommandTerminationResult(
-                found=True, local_cleaned=True, remote_confirmed=False
-            )
-
-    context = with_settings_reader(Mock(current_user_id=10001, current_group_id=50001))
-    context.end_session = AsyncMock()
-    session = ssh_session({SessionKeys.STATE: "executing", SessionKeys.SERVER_NAME: "srv1"})
-
-    job = ssh_session_handlers._CommandJob(
-        ssh_session_handlers._session_job_key(context),
-        "srv1",
-        "job",
-        asyncio.create_task(asyncio.Event().wait()),
-    )
-    ssh_session_handlers._register_job(job)
     try:
-        refused = await ssh_session_handlers._handle_connected_session(
-            "停止", context, session, cast(Any, UnknownStopManager())
-        )
+        # 会话记录的作业不属于当前登记的作业时，停止被拒绝。
+        await context.update_session(lambda current: current.set(SessionKeys.CURRENT_TASK, "other"))
+        refused = await session_reply(context, "停止")
         assert "当前会话" in refused[0]["data"]["text"]
-        session.set(SessionKeys.CURRENT_TASK, job.job_id)
-        result = await ssh_session_handlers._handle_connected_session(
-            "停止", context, session, cast(Any, UnknownStopManager())
-        )
+
+        await context.update_session(lambda current: current.set(SessionKeys.CURRENT_TASK, job_id))
+        result = await session_reply(context, "停止")
     finally:
         await ssh_session_handlers.shutdown_tasks()
 

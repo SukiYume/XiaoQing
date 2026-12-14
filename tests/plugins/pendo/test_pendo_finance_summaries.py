@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -56,8 +56,6 @@ class TestPendoFinanceSummaries:
         dates,
         period_args,
     ):
-        from datetime import datetime
-
         from plugins.pendo import main as pendo_main
 
         period_key, period_end, period_label, period_title = period_args
@@ -93,11 +91,12 @@ class TestPendoFinanceSummaries:
         assert outbox is not None
         assert outbox["state"] == "sent"
 
-    def test_finance_summary_uses_amount_cents_and_ledger_date_range(self, db):
+    def test_finance_summary_uses_amount_cents_and_ledger_date_range(
+        self, db, tmp_path, monkeypatch
+    ):
+        from plugins.pendo import main as pendo_main
 
-        from plugins.pendo.commands import scheduled as scheduled_module
-
-        owner_id = "u-finance-summary"
+        owner_id = "qq:1002"
 
         insert_item(
             db,
@@ -154,15 +153,11 @@ class TestPendoFinanceSummaries:
                 "UPDATE items SET amount = 0 WHERE id IN (?, ?)", ("sum_expense", "sum_income")
             )
 
-        summary = asyncio.run(
-            scheduled_module._generate_finance_summary_content(
-                db,
-                owner_id,
-                scheduled_module._FinancePeriod(
-                    "2026-05", "2026-05-01", "2026-05-31", "2026/05/01 - 2026/05/31", "测试财务总结"
-                ),
-            )
-        )
+        db.update_user_settings(owner_id, {"timezone": "Asia/Shanghai"})
+        freeze_pendo_reminder_clock(monkeypatch, datetime(2026, 5, 31, 13, 0, tzinfo=UTC))
+        with pendo_service_context(db, tmp_path) as context:
+            (delivery,) = asyncio.run(pendo_main.scheduled_month_end_finance_summary(context))
+        summary = delivery.message[0]["data"]["text"]
 
         assert "🧾 共 3 笔流水" in summary
         assert "💰 收入: ¥5000.00" in summary
@@ -209,12 +204,8 @@ def test_currency_aggregation_keeps_independent_totals(tmp_path):
         db.cleanup()
 
 
-async def test_currency_statistics_keep_independent_amounts(db, tmp_path):
-    from plugins.pendo.commands.scheduled import (
-        _FinancePeriod,
-        _format_finance_summary,
-        _summarize_finance_items,
-    )
+async def test_currency_statistics_keep_independent_amounts(db, tmp_path, monkeypatch):
+    from plugins.pendo import main as pendo_main
     from plugins.pendo.handlers.ledger import LedgerHandler
 
     for code in ["CNY", "USD"]:
@@ -229,15 +220,11 @@ async def test_currency_statistics_keep_independent_amounts(db, tmp_path):
             ledger_date      = "2030-01-01",
             ledger_category  = "餐饮",
         )
-    items   = db.get_items("http:u")
-    metrics = _summarize_finance_items(items)
-    assert metrics.total_expense == 0
-    assert {code: value.total_expense for code, value in metrics.by_currency.items()} == {
-        "CNY": 100,
-        "USD": 100,
-    }
-    period = _FinancePeriod("2030-01", "2030-01-01", "2030-01-31", "January", "Report")
-    report = _format_finance_summary(metrics, period)
+    db.update_user_settings("http:u", {"timezone": "Asia/Shanghai"})
+    freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 31, 13, 0, tzinfo=UTC))
+    with pendo_service_context(db, tmp_path) as context:
+        (delivery,) = await pendo_main.scheduled_month_end_finance_summary(context)
+    report = delivery.message[0]["data"]["text"]
     assert "¥100.00" in report and "USD 100.00" in report and ("200.00" not in report)
     handler = LedgerHandler(db)
     for result in [

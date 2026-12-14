@@ -11,10 +11,11 @@ from unittest.mock import Mock
 import paramiko
 import pytest
 
+from core.sdk.message import PluginRequest
 from core.sdk.session import Session, SessionManager
-from plugins.qingssh import session_handlers as ssh_session_handlers
 from plugins.qingssh import ssh_manager as ssh_manager_module
 from plugins.qingssh.config import SessionKeys
+from plugins.qingssh.session_handlers import handle_session
 from tests.helpers.settings_snapshot import settings_context
 
 
@@ -27,19 +28,24 @@ def isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("USERPROFILE", str(directory))
 
 
-def command_parent(command: str, context: Any, manager: Any):
+async def session_reply(context: Any, text: str, session: Session | None = None):
+    """经插件的会话入口发送一条输入；不给会话时取共享会话的当前内容。"""
+    if session is None:
+        session = await context.get_session()
+    return await handle_session(PluginRequest(text=text, active_session=session), context)
+
+
+def command_parent(command: str, context: Any):
     """构造只负责提交一条后台命令的父事务回调。"""
 
-    return lambda working: ssh_session_handlers._handle_connected_session(
-        command, context, working, manager
-    )
+    return lambda working: session_reply(context, command, working)
 
 
 def ssh_session(data):
     return Session(user_id=10001, group_id=50001, plugin_name="qingssh", data=data)
 
 
-async def connected_context():
+async def connected_context(manager: Any):
     """用 Core 的真实会话事务驱动 SSH 命令以及后台作业的提交与回滚。"""
     sessions = SessionManager()
     seed     = connected_session()
@@ -68,17 +74,44 @@ async def connected_context():
         update_session = update,
         run_parent     = update,
         get_session    = partial(sessions.peek, *key),
+        state          = {"ssh_manager": manager},
     )
 
 
+async def wait_for_idle(context: Any) -> None:
+    """等到共享会话回到没有后台作业的已连接状态。"""
+    async with asyncio.timeout(5):
+        while True:
+            session = await context.get_session()
+            if session.get(SessionKeys.STATE) == "connected" and not session.get(
+                SessionKeys.CURRENT_TASK
+            ):
+                return
+            await asyncio.sleep(0.005)
+
+
+async def wait_for_job_release(context: Any) -> None:
+    """已连接会话在作业收尾时对任何输入都回复提示；等到帮助能正常返回。"""
+    async with asyncio.timeout(5):
+        while True:
+            reply = await session_reply(context, "help")
+            if "SSH 会话帮助" in reply[0]["data"]["text"]:
+                return
+            await asyncio.sleep(0.005)
+
+
 class CommandGateManager:
-    def __init__(self, data_dir: Path, *, output: str = "") -> None:
+    def __init__(self, data_dir: Path, *, output: str = "", remote_confirmed: bool = True) -> None:
         self.data_dir                    = data_dir
         self.output                      = output
+        self.remote_confirmed            = remote_confirmed
         self.calls: list[str]            = []
         self.close_operations: list[str] = []
         self.started                     = asyncio.Event()
         self.release                     = asyncio.Event()
+
+    async def initialize(self) -> None:
+        return None
 
     def is_connected(self, *_args: Any) -> bool:
         return True
@@ -90,7 +123,7 @@ class CommandGateManager:
     async def stop_command(self, _user_id: str, _group_id: str, _server_name: str):
         self.close_operations.append("stop")
         return ssh_manager_module.CommandTerminationResult(
-            found=True, local_cleaned=True, remote_confirmed=True
+            found=True, local_cleaned=True, remote_confirmed=self.remote_confirmed
         )
 
     async def execute_command_stream(self, user, group, server, command, callback, *, timeout):

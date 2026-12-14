@@ -19,11 +19,13 @@ from core.sdk.delivery import DeliverySegments
 from core.sdk.message import PluginRequest
 from plugins.xiaoqing_chat import agent_bridge, handlers
 from plugins.xiaoqing_chat.chat_event import event_chat_id
+from plugins.xiaoqing_chat.chat_history import read_history
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.media.sources import figures_inbox_dir
+from plugins.xiaoqing_chat.memory.memory import MAX_CACHED_MESSAGES_PER_CHAT
 from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
-from plugins.xiaoqing_chat.runtime_state import get_state
+from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
 from plugins.xiaoqing_memory.model import Note
 from tests.helpers import group_scope
 from tests.helpers.companion_test_support import CompanionHarness
@@ -529,9 +531,6 @@ async def test_a_finished_result_is_sent_even_when_more_messages_are_waiting(moc
 async def test_chat_history_service_filters_the_scoped_chat(mock_context):
     """chat.history 只读发起人所在的会话；关键词、发言人、只看带图和 before 都在那个会话里筛。"""
 
-    from plugins.xiaoqing_chat.chat_history import read_history
-    from plugins.xiaoqing_chat.runtime_state import bound_state
-
     mock_context.principal = principal_in(CHAT_ID)
 
     store = bound_state(mock_context).memory_store
@@ -630,30 +629,35 @@ async def test_quotes_reach_the_agent_from_the_whole_archive_with_both_images(mo
     assert any(item.get("referenced") for item in turn["history"])
 
 
-def test_history_paging_visits_every_record_once_while_the_archive_rolls(tmp_path):
+async def test_history_paging_visits_every_record_once_while_the_archive_rolls(mock_context):
     """边翻页边有新消息、存档前端被裁剪、几条同一秒：每条记录恰好出现一次。"""
 
-    from plugins.xiaoqing_chat.chat_history import _select
-    from plugins.xiaoqing_chat.memory.memory import StoredMessage
+    mock_context.principal = principal_in(CHAT_ID)
+    store                  = bound_state(mock_context).memory_store
 
-    def record(index: int) -> StoredMessage:
+    def record(index: int) -> None:
         # 每三条同一秒，没有 QQ 消息 ID。
-        return StoredMessage(role="user", name="乙", ts=float(index // 3), content=f"第 {index} 条")
+        store.append(
+            CHAT_ID, role="user", name="乙", ts=float(index // 3), content=f"第 {index} 条"
+        )
 
-    history         = [record(index) for index in range(30)]
-    wanted          = {f"第 {index} 条" for index in range(4, 30)}
+    for index in range(MAX_CACHED_MESSAGES_PER_CHAT):
+        record(index)
     seen: list[str] = []
     before          = ""
-    newest          = 30
-    for _ in range(20):
-        page = _select(history, {"count": 4, "before": before}, tmp_path)
+    newest          = MAX_CACHED_MESSAGES_PER_CHAT
+    for _ in range(10):
+        page = await read_history({"count": 50, "before": before}, mock_context)
         assert "error" not in page
         seen.extend(item["text"] for item in page["messages"])
         before = page["before"]
-        # 翻页期间又来了两条新消息，存档前端滚掉两条（第 0–3 条在第一页之后被裁掉）。
-        history = [*history[2:], record(newest), record(newest + 1)] if len(seen) <= 8 else history
-        newest += 2
         if not before:
             break
+        # 翻页期间又来了两条新消息，存档前端滚掉最早的两条。
+        record(newest)
+        record(newest + 1)
+        newest += 2
+    # 每页 50 条，最后一页之前翻了三页，最早的 6 条在翻到之前就被裁掉了。
+    wanted = {f"第 {index} 条" for index in range(6, MAX_CACHED_MESSAGES_PER_CHAT)}
     assert len(seen) == len(set(seen))
     assert wanted <= set(seen)

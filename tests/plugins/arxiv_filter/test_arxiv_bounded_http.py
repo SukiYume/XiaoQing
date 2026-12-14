@@ -83,7 +83,7 @@ def test_runtime_html_uses_streamed_wrapper_and_rejects_wire_overflow(
 ):
     module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
     monkeypatch.delenv("ARXIV_PROXY", raising=False)
-    body = b"x" * (module._HTML_BODY_LIMITS.max_wire_bytes + 1)
+    body = b"x" * (4 * 1024 * 1024 + 1)
     response = html_response(body=body, content_type="text/html; charset=UTF-8")
     request_options: dict[str, Any] = {}
 

@@ -54,8 +54,6 @@ async def scheduled(context):
     return []
 """
 
-# 计划任务到期时记下 Core 交给插件的上下文里的投递目标。
-
 # 对外发出的消息交给它观察：记下动作、上下文和来源插件。
 OBSERVER_SOURCE = """
 from tests.helpers.plugin_manager_test_support import PROBE

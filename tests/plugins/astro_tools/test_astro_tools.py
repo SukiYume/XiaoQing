@@ -20,6 +20,25 @@ from plugins.astro_tools import time as astro_time
 from tests.helpers.http import bounded_json_response
 
 
+def simbad_table(*rows):
+    """SIMBAD TAP 返回的 JSON 表，列为 ra、dec、otype、V、sp_type。"""
+
+    return {
+        "metadata": [{"name": name} for name in ("ra", "dec", "otype", "V", "sp_type")],
+        "data"    : list(rows),
+    }
+
+
+def serve_simbad_row(monkeypatch, row):
+    """让 SIMBAD 的同步 HTTP 出口返回只含这一行的表。"""
+
+    monkeypatch.setattr(
+        astro_obj,
+        "requests_request_bounded",
+        lambda _method, url, **_kwargs: bounded_json_response(simbad_table(row), url=url),
+    )
+
+
 @pytest.fixture
 def simbad_requests(monkeypatch):
     """替换 SIMBAD 的同步 HTTP 出口：记录请求并返回“无匹配天体”的空表，同时记录发起线程。"""
@@ -28,13 +47,7 @@ def simbad_requests(monkeypatch):
 
     def fake_request(method, url, **kwargs):
         requests.append({"method": method, "url": url, "thread": threading.get_ident(), **kwargs})
-        return bounded_json_response(
-            {
-                "metadata": [{"name": name} for name in ("ra", "dec", "otype", "V", "sp_type")],
-                "data"    : [],
-            },
-            url=url,
-        )
+        return bounded_json_response(simbad_table(), url=url)
 
     monkeypatch.setattr(astro_obj, "requests_request_bounded", fake_request)
     return requests
@@ -277,40 +290,23 @@ class TestAstroToolsErrorHandling:
         assert f"/astro obj {name}" in result
         assert simbad_requests == []
 
-    def test_simbad_text_fields_are_whitespace_normalized(self):
-        payload = {
-            "metadata": [
-                {"name": "ra"},
-                {"name": "dec"},
-                {"name": "otype"},
-                {"name": "V"},
-                {"name": "sp_type"},
-            ],
-            "data": [[10.0, 20.0, "  Galaxy\n type ", 1.0, "  G2V\t"]],
-        }
+    async def test_simbad_text_fields_are_whitespace_normalized(self, monkeypatch):
+        row = [10.0, 20.0, "  Galaxy\n type ", 1.0, "  G2V\t"]
+        serve_simbad_row(monkeypatch, row)
 
-        row = astro_obj._validate_simbad_payload(payload)
+        result = await astro_obj.handle_obj("Test Galaxy")
 
-        assert row is not None
-        assert row.otype == "Galaxy type"
-        assert row.sp_type == "G2V"
+        assert "类型: Galaxy type" in result
+        assert "光谱型: G2V" in result
 
-    def test_simbad_v_magnitude_is_optional(self):
-        payload = {
-            "metadata": [
-                {"name": "ra"},
-                {"name": "dec"},
-                {"name": "otype"},
-                {"name": "V"},
-                {"name": "sp_type"},
-            ],
-            "data": [[10.0, 20.0, "Galaxy", None, None]],
-        }
+    async def test_simbad_v_magnitude_is_optional(self, monkeypatch):
+        row = [10.0, 20.0, "Galaxy", None, None]
+        serve_simbad_row(monkeypatch, row)
 
-        row = astro_obj._validate_simbad_payload(payload)
+        result = await astro_obj.handle_obj("Test Galaxy")
 
-        assert row is not None
-        assert row.v_magnitude is None
+        assert "类型: Galaxy" in result
+        assert "V星等" not in result
 
 
 @pytest.mark.parametrize(

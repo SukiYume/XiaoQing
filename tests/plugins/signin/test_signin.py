@@ -9,7 +9,7 @@ from core.sdk.message import PluginRequest
 from plugins.signin import main as signin
 from plugins.signin import yingshi
 from tests.helpers.assertions import text_segments_text
-from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response, json_session
+from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
 from tests.helpers.settings_snapshot import with_settings_reader
 
 
@@ -152,11 +152,12 @@ async def test_provider_fields_and_rewards_are_bounded(context):
             for index in range(30)
         ],
     ]
-    context.queue({"code": 0, "data": {"desc": long_text, "times": 30, "list": rewards}})
+    _queue_success(context, description=long_text, times=30, rewards=rewards)
 
-    ok, message = await yingshi._do_checkin(context.http_session, "cid", "app", "kdt", "token", {})
+    result  = await yingshi.yingshi_sign(context)
+    message = text_segments_text(result)
 
-    assert ok is True
+    assert "✅ 影视签到" in message
     assert message.count("🎁") == 20
     assert "…" in message
     assert len(message) < 12_000
@@ -200,13 +201,11 @@ def _assert_transport_guards(call: tuple[str, str, dict]) -> None:
     assert kwargs["headers"]["Accept-Encoding"] == "gzip, deflate"
 
 
-async def test_yingshi_uses_bounded_json_and_transport_guards():
-    session = json_session({"code": 0, "data": {"checkInId": "cid"}})
+async def test_yingshi_requests_use_transport_guards(context):
+    _queue_success(context)
 
-    checkin_id, _message = await yingshi._get_checkin_id(
-        session, "app", "kdt", "secret-token", {"Accept-Encoding": "br"}
-    )
+    await yingshi.yingshi_sign(context)
 
-    assert checkin_id == "cid"
-    _assert_transport_guards(session.requests[0])
-    assert session.requests[0][2]["headers"]["Authorization"] == "Bearer secret-token"
+    assert len(context.raw_session.requests) == 2
+    for call in context.raw_session.requests:
+        _assert_transport_guards(call)

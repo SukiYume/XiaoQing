@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import asyncio
 import json
 import sys
 import tomllib
@@ -110,27 +109,25 @@ def test_every_plugin_manifest_declares_well_formed_dependencies():
             seen.add(name)
 
 
-def test_optional_plugins_return_actionable_install_hints(monkeypatch):
+async def test_optional_plugins_return_actionable_install_hints(monkeypatch):
     from plugins.arxiv_filter import main as arxiv
     from plugins.jupyter import jupyter_manager
     from plugins.jupyter import main as jupyter
 
-    # 可选依赖真的导入失败：jupyter_client 与推理模块（torch 等）都不可用。
+    # 可选依赖真的导入失败：jupyter_client、列表抓取模块（pandas 等）和推理模块（torch 等）都不可用。
     monkeypatch.setitem(sys.modules, "jupyter_client", None)
     monkeypatch.setattr(jupyter_manager, "JUPYTER_AVAILABLE", False)
     monkeypatch.setattr(jupyter_manager, "IMPORT_ERROR", None)
     monkeypatch.setattr(jupyter_manager, "KernelManager", None)
-    monkeypatch.setattr(jupyter, "_DEPENDENCY_PROBED", False)
     monkeypatch.setitem(sys.modules, "plugins.arxiv_filter.inference.runner", None)
+    monkeypatch.setitem(sys.modules, "plugins.arxiv_filter.arxiv_today", None)
 
-    jupyter_result = asyncio.run(
-        jupyter.handle(PluginRequest(command="jupyter", args="print(1)"), SimpleNamespace())
+    await jupyter.init(SimpleNamespace())
+    jupyter_result = await jupyter.handle(
+        PluginRequest(command="jupyter", args="print(1)"), SimpleNamespace()
     )
-    monkeypatch.setattr(arxiv, "_check_arxiv_update_date", lambda: "2026-08-06")
-    arxiv_result = asyncio.run(
-        arxiv.handle(
-            PluginRequest(command="arxiv"), SimpleNamespace(capabilities=PluginCapabilities())
-        )
+    arxiv_result = await arxiv.handle(
+        PluginRequest(command="arxiv"), SimpleNamespace(capabilities=PluginCapabilities())
     )
 
     assert 'pip install "xiaoqing[jupyter]"' in text_segments_text(jupyter_result)

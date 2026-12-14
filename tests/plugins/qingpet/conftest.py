@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,6 +25,20 @@ def qingpet_db(tmp_path: Path):
         yield database
     finally:
         database.cleanup()
+
+
+@pytest.fixture
+def qingpet_sql() -> Callable[..., list[sqlite3.Row]]:
+    """返回在数据库文件上执行一条语句的函数：另开连接，提交后关闭，返回全部结果行。"""
+
+    def run(database, statement: str, params: tuple = ()) -> list[sqlite3.Row]:
+        with closing(sqlite3.connect(database.db_path)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows                   = connection.execute(statement, params).fetchall()
+            connection.commit()
+            return rows
+
+    return run
 
 
 @pytest.fixture

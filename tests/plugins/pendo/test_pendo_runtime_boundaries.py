@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import re
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from core.sdk.interfaces import PluginCapabilities
 from plugins.pendo.core.exceptions import AmbiguousIdentifierException
 from plugins.pendo.models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
 from plugins.pendo.services.event_graph import load_event_family
@@ -19,8 +22,10 @@ from tests.helpers import private_scope
 from tests.helpers.app_test_support import log_in
 from tests.helpers.assertions import logged_events
 from tests.helpers.pendo_test_support import (
+    freeze_pendo_reminder_clock,
     insert_item,
     pendo_context,
+    pendo_service_context,
 )
 
 
@@ -75,7 +80,7 @@ class TestPendoRuntimeBoundaries:
         assert content == archive.read_text(encoding="utf-8") and "导出的待办" in content
         assert not Path(action.file_path).exists()
 
-    def test_run_scheduled_task_propagates_cancellation(self, caplog):
+    async def test_scheduled_task_propagates_cancellation(self, db, tmp_path, monkeypatch, caplog):
         from plugins.pendo import main as pendo_main
 
         metrics: list[tuple[str, float, bool]] = []
@@ -85,18 +90,38 @@ class TestPendoRuntimeBoundaries:
                 assert plugin == "pendo"
                 metrics.append((name, duration, is_error))
 
-        context = pendo_context(metrics=_Metrics())
-
-        async def cancelled_task():
+        async def cancelled_offer(_material):
             raise asyncio.CancelledError()
 
-        with caplog.at_level("INFO"), pytest.raises(asyncio.CancelledError):
-            asyncio.run(pendo_main._run_scheduled_task(context, "daily_briefings", cancelled_task))
-        assert metrics and metrics[0][0] == "scheduled.daily_briefings"
+        fire = datetime(2030, 1, 1, 9, tzinfo=UTC)
+        insert_item(
+            db,
+            "qq:1001",
+            "event",
+            "取消中的提醒",
+            start_time   = fire.isoformat(),
+            remind_times = [fire.isoformat()],
+        )
+        freeze_pendo_reminder_clock(monkeypatch, fire)
+        companion = SimpleNamespace(offer=cancelled_offer)
+
+        with (
+            caplog.at_level("INFO"),
+            pendo_service_context(
+                db,
+                tmp_path,
+                metrics=_Metrics(),
+                capabilities=PluginCapabilities(companion=companion),
+            ) as context,
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await pendo_main.scheduled(context)
+
+        assert metrics and metrics[0][0] == "scheduled.reminders"
         assert metrics[0][2] is False
         assert [
             event.fields["task"] for event in logged_events(caplog, "scheduled_task.cancelled")
-        ] == ["daily_briefings"]
+        ] == ["reminders"]
 
     def test_task_status_pagination_page_two_spans_categories(self, db):
         from plugins.pendo.handlers.task import TaskHandler
@@ -203,7 +228,7 @@ def test_event_graph_rejects_short_id_shared_by_leaf_and_collection(db):
         load_event_family(db, owner_id, "badc0ffe")
 
 
-def test_reminder_commands_show_short_id_and_confirmation_resolves_it(db):
+def test_reminder_commands_show_short_id_and_confirmation_resolves_it(db, monkeypatch):
     owner_id    = "uuid-reminder-owner"
     item_id     = "facefeed" + "2" * 24
     remind_time = "2035-08-25T18:00:00+00:00"
@@ -216,7 +241,9 @@ def test_reminder_commands_show_short_id_and_confirmation_resolves_it(db):
     )
     db.insert_item(event)
 
-    message = ReminderService(db)._build_reminder_message(event, remind_time)
+    freeze_pendo_reminder_clock(monkeypatch, datetime.fromisoformat(remind_time))
+    [claim] = ReminderService(db).check_and_send_reminders()["messages"]
+    message = claim["message"]
     assert f"/pendo confirm {event.display_id}" in message
     assert f"/pendo snooze {event.display_id} 10m" in message
     assert item_id not in message

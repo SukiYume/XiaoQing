@@ -6,7 +6,7 @@ import itertools
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
-from functools import partial, reduce
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,9 +20,8 @@ from core.sdk.ai import AICompletionResult, AIError, AIModelInfo
 from core.sdk.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincipal
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext
-from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig, _merge_config_mappings
+from plugins.xiaoqing_chat.config.config import load_xiaoqing_chat_config
 from plugins.xiaoqing_chat.generation_limiter import GenerationLimitExceeded
-from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
 from plugins.xiaoqing_chat.media.event_media import render_event_media
 from plugins.xiaoqing_chat.media_registry import current_media_store
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
@@ -255,9 +254,12 @@ GROUP_GATE_CLOSED: dict[str, Any] = {"reply_probability_base": 0.0}
 
 
 def scripted_chat_context(context, model: ScriptedChatModel, *config: dict[str, Any]):
-    """给当前插件上下文配置剧本模型和本次聊天设置。"""
+    """给当前插件上下文配置剧本模型和本次聊天设置；``config`` 逐个叠在安静设置上，按小节合并。"""
     context.capabilities = PluginCapabilities(ai=model)
-    merged         = reduce(_merge_config_mappings, config, QUIET_CHAT_CONFIG)
+    merged: dict[str, Any] = {}
+    for layer in (QUIET_CHAT_CONFIG, *config):
+        for key, value in layer.items():
+            merged[key] = {**merged.get(key, {}), **value} if isinstance(value, dict) else value
     context.config = {**dict(context.config), "plugins": {"xiaoqing_chat": merged}}
     return context
 
@@ -564,8 +566,26 @@ def raw_media_response(content: str) -> AICompletionResult:
     )
 
 
-def make_media_runtime(**media_overrides):
-    cfg                                      = XiaoQingChatConfig()
+# 识图路由的调用参数：快速超时、不重试，调用方用 ``vision_route`` 逐项覆盖。
+VISION_ROUTE: dict[str, Any] = {
+    "models"                : ["vision-test"],
+    "timeout_seconds"       : 5,
+    "max_retry"             : 0,
+    "retry_interval_seconds": 0.1,
+    "temperature"           : 0.2,
+    "top_p"                 : 0.9,
+    "max_tokens"            : 800,
+}
+
+
+def make_media_runtime(vision_route: dict[str, Any] | None = None, **media_overrides):
+    """经配置加载入口造出识图路由和媒体设置：``vision_route`` 覆盖识图调用参数，其余关键字覆盖媒体设置。"""
+
+    route = {**VISION_ROUTE, **(vision_route or {})}
+    cfg   = load_xiaoqing_chat_config(
+        context_config = {"plugins": {"xiaoqing_chat": {"ai": {"routes": {"vision": route}}}}},
+        plugin_dir     = Path("absent"),
+    )
     media_cfg                                = cfg.media
     media_cfg.max_media_per_message          = 3
     media_cfg.max_analyze_bytes              = 1024 * 1024
@@ -573,14 +593,6 @@ def make_media_runtime(**media_overrides):
     media_cfg.enable_meme_cultural_hint      = False
     for key, value in media_overrides.items():
         setattr(media_cfg, key, value)
-    cfg._llm_configs["vision"] = LLMCallConfig(
-        timeout_seconds        = 5,
-        max_retry              = 0,
-        retry_interval_seconds = 0.1,
-        temperature            = 0.2,
-        top_p                  = 0.9,
-        max_tokens             = 800,
-    )
     return SimpleNamespace(cfg=cfg)
 
 

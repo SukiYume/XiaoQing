@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import struct
-from types import SimpleNamespace
-from typing import Any, cast
-from unittest.mock import AsyncMock
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import pytest
 
-from plugins.minecraft import rcon as rcon_module
 from plugins.minecraft.rcon import (
     RCON_MAX_PACKET_BODY_BYTES,
     PacketType,
@@ -21,87 +18,143 @@ from plugins.minecraft.rcon import (
     RconProtocolError,
 )
 
+CHUNK = "a" * 4096
 
-class _Reader:
-    def __init__(self, payload: bytes) -> None:
-        self.payload = payload
-
-    async def readexactly(self, size: int) -> bytes:
-        if size > len(self.payload):
-            partial, self.payload = self.payload, b""
-            raise asyncio.IncompleteReadError(partial=partial, expected=size)
-        result, self.payload = self.payload[:size], self.payload[size:]
-        return result
+OnCommand = Callable[[RconPacket, asyncio.StreamWriter], Awaitable[None]]
 
 
-class _TimeoutReader:
-    async def readexactly(self, _size: int) -> bytes:
-        await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
-        raise AssertionError("unreachable")
+async def _read_packet(reader: asyncio.StreamReader) -> RconPacket:
+    length = struct.unpack("<i", await reader.readexactly(4))[0]
+    return RconPacket.decode(await reader.readexactly(length))
 
 
-class _PayloadThenTimeoutReader(_Reader):
-    async def readexactly(self, size: int) -> bytes:
-        if self.payload:
-            return await super().readexactly(size)
-        await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
-        raise AssertionError("unreachable")
+class FakeRconServer:
+    """本机 TCP 上的假 RCON 服务端：按 Source RCON 协议认证，命令交给 ``on_command`` 回应。
+
+    每条命令在自己的任务里回应，所以客户端在上一条命令没回应时又发下一条，``max_in_flight``
+    会超过 1。
+    """
+
+    def __init__(self, on_command: OnCommand, *, password: str = "secret") -> None:
+        self.on_command                       = on_command
+        self.password                         = password
+        self.port                             = 0
+        self.connections                      = 0
+        self.logins: list[str]                = []
+        self.commands: list[str]              = []
+        self.max_in_flight                    = 0
+        self.command_received                 = asyncio.Event()
+        self.peer_closed                      = asyncio.Event()
+        self.server: asyncio.Server | None    = None
+        self.answers: set[asyncio.Task[None]] = set()
+
+    async def start(self) -> None:
+        self.server = await asyncio.start_server(self.serve, "127.0.0.1", 0)
+        self.port   = int(self.server.sockets[0].getsockname()[1])
+
+    async def stop(self) -> None:
+        for answer in list(self.answers):
+            answer.cancel()
+        await asyncio.gather(*self.answers, return_exceptions=True)
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
+
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.connections += 1
+        try:
+            login = await _read_packet(reader)
+            self.logins.append(login.payload)
+            accepted = login.payload == self.password
+            reply_id = login.request_id if accepted else -1
+            writer.write(RconPacket(reply_id, PacketType.COMMAND, "").encode())
+            await writer.drain()
+            if not accepted:
+                await reader.read()
+                return
+            while True:
+                command = await _read_packet(reader)
+                self.commands.append(command.payload)
+                self.command_received.set()
+                answer = asyncio.create_task(self.on_command(command, writer))
+                self.answers.add(answer)
+                answer.add_done_callback(self.answers.discard)
+                self.max_in_flight = max(self.max_in_flight, len(self.answers))
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            self.peer_closed.set()
+            writer.close()
 
 
-class _Writer:
-    def __init__(self) -> None:
-        self.payload     = b""
-        self.closed      = False
-        self.close_calls = 0
+def _replying(*payloads: str) -> OnCommand:
+    """把每段 payload 作为同一条命令的响应包，一次写回。"""
 
-    def write(self, payload: bytes) -> None:
-        self.payload += payload
-
-    async def drain(self) -> None:
-        return None
-
-    def close(self) -> None:
-        self.closed = True
-        self.close_calls += 1
-
-    async def wait_closed(self) -> None:
-        return None
-
-    def is_closing(self) -> bool:
-        return self.closed
-
-
-class _EchoWriter(_Writer):
-    """收到命令包后稍后才把同 ID 的响应送进 reader，并记录同时在途的命令数。"""
-
-    def __init__(self, reader: asyncio.StreamReader) -> None:
-        super().__init__()
-        self.reader    = reader
-        self.in_flight = 0
-        self.maximum   = 0
-
-    def write(self, payload: bytes) -> None:
-        packet = RconPacket.decode(payload[4:])
-        self.in_flight += 1
-        self.maximum = max(self.maximum, self.in_flight)
-        asyncio.get_running_loop().call_later(0.01, self._respond, packet)
-
-    def _respond(self, packet: RconPacket) -> None:
-        self.in_flight -= 1
-        self.reader.feed_data(
-            RconPacket(packet.request_id, PacketType.RESPONSE, packet.payload).encode()
+    async def on_command(command: RconPacket, writer: asyncio.StreamWriter) -> None:
+        writer.write(
+            b"".join(
+                RconPacket(command.request_id, PacketType.RESPONSE, payload).encode()
+                for payload in payloads
+            )
         )
+        await writer.drain()
+
+    return on_command
 
 
-def _connected_client(
-    payload: bytes, *, timeout: float = 0.1, reader: Any = None, writer: _Writer | None = None
-) -> tuple[RconClient, _Writer]:
-    client = RconClient("127.0.0.1", 25575, "secret", timeout=timeout)
-    actual_writer     = writer or _Writer()
-    client._reader    = cast(asyncio.StreamReader, reader or _Reader(payload))  # noqa: SLF001
-    client._writer    = cast(asyncio.StreamWriter, actual_writer)  # noqa: SLF001
-    client._connected = True  # noqa: SLF001
-    return client, actual_writer
+def _sending_then_closing(raw: bytes) -> OnCommand:
+    """回应一段原始字节后关掉连接。"""
+
+    async def on_command(command: RconPacket, writer: asyncio.StreamWriter) -> None:
+        writer.write(raw)
+        await writer.drain()
+        writer.close()
+
+    return on_command
+
+
+async def _never_answer(command: RconPacket, writer: asyncio.StreamWriter) -> None:
+    await asyncio.Event().wait()
+
+
+async def _echo_after_delay(command: RconPacket, writer: asyncio.StreamWriter) -> None:
+    await asyncio.sleep(0.01)
+    await _replying(command.payload)(command, writer)
+
+
+async def _drip_full_chunks(command: RconPacket, writer: asyncio.StreamWriter) -> None:
+    """每 0.06 秒送一个整块响应，永远不发终止包。"""
+
+    while True:
+        await _replying(CHUNK)(command, writer)
+        await asyncio.sleep(0.06)
+
+
+@pytest.fixture
+async def start_rcon() -> AsyncIterator[
+    Callable[..., Awaitable[tuple[FakeRconServer, RconClient]]]
+]:
+    """启动假 RCON 服务端并返回连着它的真客户端；用例结束时关掉客户端和服务端。"""
+
+    started: list[tuple[FakeRconServer, RconClient]] = []
+
+    async def start(
+        on_command: OnCommand,
+        *,
+        password: str        = "secret",
+        client_password: str = "secret",
+        timeout: float       = 1.0,
+    ) -> tuple[FakeRconServer, RconClient]:
+        server = FakeRconServer(on_command, password=password)
+        await server.start()
+        client = RconClient("127.0.0.1", server.port, client_password, timeout=timeout)
+        started.append((server, client))
+        return server, client
+
+    yield start
+    for server, client in started:
+        await client.disconnect()
+        await server.stop()
 
 
 def _packet_body(request_id: int, packet_type: int, payload: bytes) -> bytes:
@@ -126,206 +179,157 @@ class TestRconPacket:
 
 
 class TestRconConnection:
-    async def test_concurrent_connect_opens_and_authenticates_once(self, monkeypatch):
-        calls  = 0
-        reader = _Reader(RconPacket(1, PacketType.COMMAND, "").encode())
-        writer = _Writer()
-
-        async def open_connection(_host: str, _port: int) -> tuple[Any, Any]:
-            nonlocal calls
-            calls += 1
-            await asyncio.sleep(0)
-            return reader, writer
-
-        monkeypatch.setattr(rcon_module.asyncio, "open_connection", open_connection)
-        client = RconClient("127.0.0.1", 25575, "secret")
+    async def test_concurrent_connect_opens_and_authenticates_once(self, start_rcon):
+        server, client = await start_rcon(_replying("ok"))
 
         first, second = await asyncio.gather(client.connect(), client.connect())
 
         assert first.success and second.success
-        assert calls == 1
+        assert server.connections == 1
+        assert server.logins == ["secret"]
 
-    async def test_auth_rejection_is_typed_and_closes_writer(self, monkeypatch):
-        reader = _Reader(RconPacket(-1, PacketType.COMMAND, "").encode())
-        writer = _Writer()
-
-        async def open_connection(_host: str, _port: int) -> tuple[Any, Any]:
-            return reader, writer
-
-        monkeypatch.setattr(rcon_module.asyncio, "open_connection", open_connection)
-        client = RconClient("127.0.0.1", 25575, "wrong")
+    async def test_auth_rejection_is_typed_and_closes_the_connection(self, start_rcon):
+        server, client = await start_rcon(_replying("ok"), client_password="wrong")
 
         result = await client.connect()
 
         assert result.error_kind is RconErrorKind.AUTH
         assert "认证失败" in result.error_message
-        assert writer.closed is True
+        await asyncio.wait_for(server.peer_closed.wait(), 1.0)
         assert client.connected is False
 
 
 class TestRconCommand:
-    async def test_command_timeout_is_typed_and_disconnects(self):
-        client, writer = _connected_client(b"", timeout=0.01, reader=_TimeoutReader())
+    async def test_round_trip_joins_split_response_chunks(self, start_rcon):
+        server, client = await start_rcon(_replying(CHUNK, "tail"))
+
+        connected = await client.connect()
+        result    = await client.command("list")
+
+        assert connected.success is True
+        assert result == RconCommandResult(True, response=CHUNK + "tail")
+        assert (server.logins, server.commands) == (["secret"], ["list"])
+
+    async def test_command_timeout_is_typed_and_disconnects(self, start_rcon):
+        server, client = await start_rcon(_never_answer, timeout=0.05)
+
         result = await client.command("list")
+
         assert result.error_kind is RconErrorKind.TIMEOUT
-        assert writer.closed is True
+        await asyncio.wait_for(server.peer_closed.wait(), 1.0)
         assert client.connected is False
 
-    async def test_cancellation_disconnects_and_propagates(self):
-        client, writer = _connected_client(b"", reader=_TimeoutReader())
+    async def test_cancellation_disconnects_and_propagates(self, start_rcon):
+        server, client = await start_rcon(_never_answer)
+
         task = asyncio.create_task(client.command("list"))
-        await asyncio.sleep(0)
+        await asyncio.wait_for(server.command_received.wait(), 1.0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert writer.closed is True
+
+        await asyncio.wait_for(server.peer_closed.wait(), 1.0)
         assert client.connected is False
 
-    async def test_protocol_mismatch_discards_partial_response_and_disconnects(self):
-        payload = (
-            RconPacket(1, PacketType.RESPONSE, "a" * 4096).encode()
-            + RconPacket(99, PacketType.RESPONSE, "partial-tail").encode()
-        )
-        client, writer = _connected_client(payload)
+    async def test_protocol_mismatch_discards_partial_response_and_disconnects(self, start_rcon):
+        async def mismatched_id(command: RconPacket, writer: asyncio.StreamWriter) -> None:
+            writer.write(
+                RconPacket(command.request_id, PacketType.RESPONSE, CHUNK).encode()
+                + RconPacket(command.request_id + 1, PacketType.RESPONSE, "partial-tail").encode()
+            )
+            await writer.drain()
+
+        server, client = await start_rcon(mismatched_id)
+
         result = await client.command("list")
+
         assert result.response == ""
         assert result.error_kind is RconErrorKind.PROTOCOL
-        assert writer.closed is True
+        await asyncio.wait_for(server.peer_closed.wait(), 1.0)
 
-    async def test_cumulative_response_limit_is_typed_and_disconnects(self):
-        chunk  = RconPacket(1, PacketType.RESPONSE, "a" * 4096).encode()
-        chunks = RconClient.MAX_RESPONSE_BYTES // 4096 + 1
-        client, writer = _connected_client(chunk * chunks)
+    async def test_cumulative_response_limit_is_typed_and_disconnects(self, start_rcon):
+        chunks = RconClient.MAX_RESPONSE_BYTES // len(CHUNK) + 1
+        server, client = await start_rcon(_replying(*[CHUNK] * chunks))
+
         result = await client.command("list")
-        assert result.error_kind is RconErrorKind.RESPONSE_LIMIT
-        assert writer.closed is True
 
-    async def test_commands_are_serialized_on_one_connection(self):
-        reader = asyncio.StreamReader()
-        writer = _EchoWriter(reader)
-        client, _writer = _connected_client(b"", timeout=1.0, reader=reader, writer=writer)
+        assert result.error_kind is RconErrorKind.RESPONSE_LIMIT
+        await asyncio.wait_for(server.peer_closed.wait(), 1.0)
+
+    async def test_commands_are_serialized_on_one_connection(self, start_rcon):
+        server, client = await start_rcon(_echo_after_delay)
 
         first, second = await asyncio.gather(client.command("one"), client.command("two"))
 
         assert {first.response, second.response} == {"one", "two"}
-        assert writer.maximum == 1
+        assert server.max_in_flight == 1
 
 
 class TestRconResponseFraming:
-    async def test_exact_full_chunk_without_terminator_ends_after_short_timeout(self):
-        first   = "a" * 4096
-        encoded = RconPacket(1, PacketType.RESPONSE, first).encode()
-        reader  = _PayloadThenTimeoutReader(encoded)
-        client, _writer = _connected_client(b"", timeout=1.0, reader=reader)
+    async def test_exact_full_chunk_without_terminator_ends_after_short_timeout(self, start_rcon):
+        server, client = await start_rcon(_replying(CHUNK))
         client.RESPONSE_CHUNK_TIMEOUT = 0.01
-        response                      = await client._send_command("list")  # noqa: SLF001
-        assert response.payload == first
-        assert response.truncated is True
 
-    async def test_cumulative_deadline_expires_before_next_chunk(self, monkeypatch):
-        first = "a" * 4096
-        client, _writer = _connected_client(
-            RconPacket(1, PacketType.RESPONSE, first).encode(), timeout=1.0
-        )
+        result = await client.command("list")
 
-        class Clock:
-            values = iter((10.0, 12.0))
+        assert result == RconCommandResult(True, response=CHUNK, truncated=True)
+        await asyncio.wait_for(server.peer_closed.wait(), 1.0)
 
-            def time(self) -> float:
-                return next(self.values)
+    async def test_endless_chunks_end_at_the_response_deadline(self, start_rcon):
+        _server, client = await start_rcon(_drip_full_chunks, timeout=0.15)
 
-        clock = Clock()
-        monkeypatch.setattr(rcon_module.asyncio, "get_running_loop", lambda: clock)
-        with pytest.raises(TimeoutError, match="cumulative"):
-            await client._send_command("list")  # noqa: SLF001
+        result = await client.command("list")
 
-    async def test_oversized_packet_is_rejected_before_body_read(self):
-        encoded_length = (RCON_MAX_PACKET_BODY_BYTES + 1).to_bytes(4, "little", signed=True)
-        client         = RconClient("127.0.0.1", 25575, "secret")
-        client._reader = cast(asyncio.StreamReader, _Reader(encoded_length))  # noqa: SLF001
-        with pytest.raises(RconProtocolError, match="packet length"):
-            await client._read_packet(1.0)  # noqa: SLF001
+        assert result.success and result.truncated
+        assert len(result.response) >= 2 * len(CHUNK)
 
-    async def test_truncated_header_body_and_peer_close_are_distinct(self):
-        client         = RconClient("127.0.0.1", 25575, "secret")
-        client._reader = cast(asyncio.StreamReader, _Reader(b"\x01"))  # noqa: SLF001
-        with pytest.raises(RconProtocolError, match="header was truncated"):
-            await client._read_packet(1.0)  # noqa: SLF001
-
-        client._reader = cast(  # noqa: SLF001
-            asyncio.StreamReader, _Reader(struct.pack("<i", 10) + b"x" * 5)
-        )
-        with pytest.raises(RconProtocolError, match="body was truncated"):
-            await client._read_packet(1.0)  # noqa: SLF001
-
-        client._reader = cast(asyncio.StreamReader, _Reader(b""))  # noqa: SLF001
-        with pytest.raises(ConnectionError, match="closed"):
-            await client._read_packet(1.0)  # noqa: SLF001
-
-
-async def test_real_loopback_tcp_auth_and_split_command_round_trip():
-    requests: list[RconPacket] = []
-    handler_done               = asyncio.Event()
-
-    async def read_packet(reader: asyncio.StreamReader) -> RconPacket:
-        header = await reader.readexactly(4)
-        length = struct.unpack("<i", header)[0]
-        body   = await reader.readexactly(length)
-        return RconPacket.decode(body)
-
-    async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        try:
-            auth = await read_packet(reader)
-            requests.append(auth)
-            writer.write(RconPacket(auth.request_id, PacketType.COMMAND, "").encode())
-            await writer.drain()
-
-            command = await read_packet(reader)
-            requests.append(command)
-            writer.write(RconPacket(command.request_id, PacketType.RESPONSE, "a" * 4096).encode())
-            writer.write(RconPacket(command.request_id, PacketType.RESPONSE, "tail").encode())
-            await writer.drain()
-            await reader.read()
-        finally:
-            writer.close()
-            await writer.wait_closed()
-            handler_done.set()
-
-    server = await asyncio.start_server(handle_client, "127.0.0.1", 0)
-    socket = server.sockets[0]
-    port   = int(socket.getsockname()[1])
-    client = RconClient("127.0.0.1", port, "loopback-secret", timeout=1.0)
-    try:
-        connected = await client.connect()
-        result    = await client.command("list")
-        assert connected.success is True
-        assert result == RconCommandResult(True, response="a" * 4096 + "tail")
-        assert [(packet.packet_type, packet.payload) for packet in requests] == [
-            (PacketType.LOGIN, "loopback-secret"),
-            (PacketType.COMMAND, "list"),
-        ]
-    finally:
-        await client.disconnect()
-        server.close()
-        await server.wait_closed()
-        await asyncio.wait_for(handler_done.wait(), timeout=1.0)
-
-
-async def test_rcon_partial_continuation_discards_connection():
-    from plugins.minecraft.rcon import PacketType, RconClient, RconPacket
-
-    reader = asyncio.StreamReader()
-    writer = SimpleNamespace(
-        is_closing  = lambda: False,
-        write       = lambda data: None,
-        drain       = AsyncMock(),
-        close       = lambda: None,
-        wait_closed = AsyncMock(),
+    @pytest.mark.parametrize(
+        "raw, kind",
+        [
+            pytest.param(b"\x01", RconErrorKind.PROTOCOL, id="header-cut-short"),
+            pytest.param(
+                struct.pack("<i", 10) + b"x" * 5, RconErrorKind.PROTOCOL, id="body-cut-short"
+            ),
+            pytest.param(
+                struct.pack("<i", RCON_MAX_PACKET_BODY_BYTES + 1),
+                RconErrorKind.PROTOCOL,
+                id="oversized-length",
+            ),
+            pytest.param(b"", RconErrorKind.TRANSPORT, id="peer-closes"),
+        ],
     )
-    client = RconClient("localhost", 25575, "fake", timeout=0.1)
-    client.RESPONSE_CHUNK_TIMEOUT = 0.01
-    client._reader, client._writer, client._connected = (reader, writer, True)
-    reader.feed_data(RconPacket(1, PacketType.RESPONSE, "a" * 4096).encode())
-    reader.feed_data(RconPacket(1, PacketType.RESPONSE, "tail").encode()[:8])
-    result = await client.command("list")
-    assert not result.success and (not client.connected)
+    async def test_broken_reply_is_typed_and_the_next_command_reconnects(
+        self, start_rcon, raw, kind
+    ):
+        server, client = await start_rcon(_sending_then_closing(raw))
+
+        failed = await client.command("list")
+
+        assert failed.error_kind is kind
+        assert client.connected is False
+
+        server.on_command = _replying("ok")
+        recovered         = await client.command("list")
+
+        assert recovered == RconCommandResult(True, response="ok")
+        assert server.connections == 2
+
+    async def test_partial_continuation_discards_connection(self, start_rcon):
+        async def full_chunk_then_half_a_packet(
+            command: RconPacket, writer: asyncio.StreamWriter
+        ) -> None:
+            writer.write(
+                RconPacket(command.request_id, PacketType.RESPONSE, CHUNK).encode()
+                + RconPacket(command.request_id, PacketType.RESPONSE, "tail").encode()[:8]
+            )
+            await writer.drain()
+            await asyncio.Event().wait()
+
+        server, client = await start_rcon(full_chunk_then_half_a_packet)
+        client.RESPONSE_CHUNK_TIMEOUT = 0.01
+
+        result = await client.command("list")
+
+        assert not result.success and result.error_kind is RconErrorKind.PROTOCOL
+        await asyncio.wait_for(server.peer_closed.wait(), 1.0)
+        assert client.connected is False

@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -42,17 +43,21 @@ def managed_pendo_database(tmp_path: Path):
 
 
 def log_operation(db, user_id, action, item_type=None, item_id=None, details=None) -> None:
-    """直接写入一条操作日志，供撤销和清理用例准备数据。"""
+    """经 ``insert_item`` 的操作日志参数写入一条操作日志，供撤销和清理用例准备数据。
 
-    with db.transaction() as conn:
-        db._log_operation_with_cursor(
-            conn.cursor(),
-            user_id   = user_id,
-            action    = action,
-            item_type = item_type,
-            item_id   = item_id,
-            details   = details,
-        )
+    日志的条目类型、条目 ID 和详情取给定值；写入时附带一条属于 ``user_id`` 的备忘。
+    """
+
+    operation_log = {
+        "user_id"  : user_id,
+        "action"   : action,
+        "item_type": item_type,
+        "item_id"  : item_id,
+        "details"  : details,
+    }
+    db.insert_item(
+        {"owner_id": user_id, "type": "note", "title": "操作日志载体"}, operation_log=operation_log
+    )
 
 
 class _ClockType(type):
@@ -140,15 +145,22 @@ def pendo_service_context(db: Any, data_dir: Path, **attributes: Any) -> Iterato
         db_ops.detach_database_singleton()
 
 
-def reject_inserts(db: Any, table: str, message: str, *, action: str | None = None) -> str:
+def reject_inserts(
+    db: Any, table: str, message: str, *, action: str | None = None, item_id: str | None = None
+) -> str:
     """让存储层拒绝向 ``table`` 插入行并以 ``message`` 中止，模拟写入在前序改动之后失败。
 
-    给出 ``action`` 时只拒绝 ``action`` 列等于它的行（用于操作日志）。返回触发器名，
+    给出 ``action`` 或 ``item_id`` 时，只拒绝对应列等于它的行。返回触发器名，
     测试要“恢复存储”时用 ``DROP TRIGGER`` 删掉它。
     """
 
-    name       = f"reject_{table}_{action or 'insert'}"
-    guard      = f"WHEN NEW.action = '{action}' " if action is not None else ""
+    conditions = [
+        f"NEW.{column} = '{value}'"
+        for column, value in (("action", action), ("item_id", item_id))
+        if value is not None
+    ]
+    name       = re.sub(r"\W", "_", f"reject_{table}_{action or item_id or 'insert'}")
+    guard      = f"WHEN {' AND '.join(conditions)} " if conditions else ""
     connection = db.get_connection()
     with connection:
         connection.execute(

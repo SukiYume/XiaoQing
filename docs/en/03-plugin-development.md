@@ -1592,6 +1592,8 @@ Put command text, code, and paths in `payload`. They appear as `<redacted>`, and
 
 Document commands, settings, owned data and permissions in the plugin README. Test the real entry points and recovery paths. Run `python scripts/run_command_matrix.py` for the built-in command smoke cases.
 
+Enter tests through commands, services, scheduled tasks and HTTP, and check the replies, the messages sent and the data on disk. `tests/helpers/app_test_support.py` has the building blocks: `configured_app` creates an app from the settings you pass, `load_shipped_plugin` loads a plugin from the repository, `say` sends a command as a given user, and `run_schedule` runs a scheduled task at once.
+
 ## Next steps
 
 - Look up public functions and types in the [API reference](05-api-reference.md).

@@ -55,6 +55,7 @@ OWNER       = 4242
 
 @pytest.fixture(autouse=True)
 def _fresh_wbi_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 签名密钥缓存在进程级的模块变量里：每个测试从没有缓存开始。
     monkeypatch.setattr(subtitle, "_wbi_cache", None)
 
 

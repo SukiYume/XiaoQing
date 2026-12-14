@@ -46,7 +46,7 @@ def test_claimed_reminder_survives_initial_window_and_reaches_delivery(db, monke
     assert [item.id for item in due] == [item_id]
     service = ReminderService(db)
     freeze_pendo_reminder_clock(monkeypatch, recovered_at)
-    deliveries = service._collect_item_reminders(due[0])
+    deliveries = service.check_and_send_reminders()["messages"]
     assert len(deliveries) == 1
     assert deliveries[0]["claim_token"] != first
     assert not db.complete_reminder(item_id, fire.isoformat(), first)
@@ -301,7 +301,7 @@ def test_unconfirmed_repeat_is_leased_once_across_database_instances(
 
     def check(database: Database) -> None:
         start.wait()
-        results.append(ReminderService(database)._check_unconfirmed_repeats())
+        results.append(ReminderService(database).check_and_send_reminders()["messages"])
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(check, database) for database in (first_db, second_db)]

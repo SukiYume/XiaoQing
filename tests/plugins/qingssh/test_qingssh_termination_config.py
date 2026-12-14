@@ -14,9 +14,11 @@ import pytest
 
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.qingssh import ssh_manager as ssh_manager_module
+from tests.helpers import group_scope, private_scope
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
 from tests.helpers.qingssh_test_support import remote_channel
+from tests.helpers.settings_snapshot import with_settings_reader
 
 
 async def test_remote_stop_uses_control_channel_and_process_group(tmp_path):
@@ -102,22 +104,28 @@ async def test_cancelled_command_closes_its_channel(tmp_path):
     assert key not in manager.active_channels
 
 
-async def test_remove_server_disconnects_every_actor_and_deletes_secret(tmp_path):
-    deleted               = []
-    context               = Mock()
+async def test_remove_server_disconnects_every_actor_and_deletes_secret(monkeypatch, tmp_path):
+    deleted = []
+    context = with_settings_reader(Mock(config={}))
     context.delete_secret = lambda ref: deleted.append(ref) or True
     manager = ssh_manager_module.SSHManager(tmp_path, context=context)
-    manager.servers["srv"] = {"password_ref": "passwords.ref"}
-    first = Mock()
-    second = Mock()
-    manager.connections[manager.build_connection_key("1", "10", "srv")] = first
-    manager.connections[manager.build_connection_key("2", "20", "srv")] = second
+    manager.servers["srv"] = {
+        "host"        : "srv.internal",
+        "port"        : 22,
+        "username"    : "root",
+        "proxyjump"   : "jump-host",
+        "password_ref": "passwords.ref",
+    }
+    clients = [Mock(spec=ssh_manager_module.paramiko.SSHClient) for _ in range(4)]
+    monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", Mock(side_effect=clients))
+    for actor in ("1", "2"):
+        ok, _ = await manager.connect(private_scope(actor), group_scope(actor), "srv")
+        assert ok
 
     assert await manager.remove_server("srv") is True
 
-    for client in (first, second):
+    for client in clients:
         client.close.assert_called_once()
-        client._jump_client.close.assert_called_once()
     assert deleted == ["passwords.ref"]
     assert manager.connections == {}
 

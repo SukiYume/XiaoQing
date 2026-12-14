@@ -8,7 +8,6 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from queue import Empty as QueueEmpty
 from queue import Queue
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +20,6 @@ from core.sdk.message import PluginRequest
 from core.sdk.session import Session
 from plugins.jupyter import jupyter_manager as manager_module
 from plugins.jupyter import main as jupyter
-from plugins.jupyter import main as jupyter_main
 from plugins.jupyter.jupyter_config import (
     MAX_CODE_BYTES,
     MAX_CODE_CHARS,
@@ -36,41 +34,80 @@ from tests.helpers.http import image_bytes
 class KernelBackend:
     """替换第三方 ``KernelManager`` 类的工厂：每次启动内核产出一个替身，并记下来供测试查看。
 
-    responder 和 block_start 在测试里改写，之后产出的内核按它们行事。
+    responder、hang 和 blocks 在测试里改写，之后产出的内核按它们行事。内核启动时的第一次
+    执行是 matplotlib 初始化，这三项只作用于之后的用户代码。
     """
 
     def __init__(self) -> None:
-        self.kernels: list[Mock]                                         = []
-        self.responder: Callable[[str], list[dict[str, Any]]] | None     = None
-        self.block_start: tuple[threading.Event, threading.Event] | None = None
+        self.kernels: list[Mock]                                        = []
+        self.responder: Callable[[str], list[dict[str, Any]]] | None    = None
+        self.hang                                                       = False
+        self.blocks: dict[str, tuple[threading.Event, threading.Event]] = {}
+
+    def pause(self, phase: str) -> None:
+        """登记过屏障的阶段：通知测试已经进来，等测试放行。"""
+
+        if phase in self.blocks:
+            entered, release = self.blocks[phase]
+            entered.set()
+            assert release.wait(3)
 
     def __call__(self, **_kwargs):
-        kernel = Mock(alive=False, shutdown_calls=0, shutdown_fails=None, kernel_name="python3")
+        kernel = Mock(
+            alive          = False,
+            shutdown_calls = 0,
+            shutdown_fails = None,
+            read_overlaps  = 0,
+            kernel_name    = "python3",
+        )
         client          = kernel.client.return_value
         client.executed = []
         messages        = Queue()
+        hung            = []  # hang 住、等内核被中断才结束的执行
+        reading         = threading.Lock()  # 同一时刻只该有一个线程在读 iopub
+
+        def idle(msg_id):
+            return {
+                "msg_type"     : "status",
+                "content"      : {"execution_state": "idle"},
+                "parent_header": {"msg_id": msg_id},
+            }
 
         def execute(code):
             client.executed.append(code)
-            msg_id = str(len(client.executed))
-            if len(client.executed) > 1 and self.responder:
+            msg_id    = str(len(client.executed))
+            user_code = len(client.executed) > 1
+            if user_code:
+                self.pause("submit")
+            if user_code and self.responder:
                 for message in self.responder(code):
-                    messages.put({**message, "parent_header": {"msg_id": msg_id}})
-            messages.put(
-                {
-                    "msg_type"     : "status",
-                    "content"      : {"execution_state": "idle"},
-                    "parent_header": {"msg_id": msg_id},
-                }
-            )
+                    messages.put({"parent_header": {"msg_id": msg_id}, **message})
+            if user_code and self.hang:
+                hung.append(msg_id)
+            else:
+                messages.put(idle(msg_id))
             return msg_id
+
+        def read(timeout):
+            if not reading.acquire(blocking=False):
+                kernel.read_overlaps += 1
+                return messages.get(timeout=timeout)
+            try:
+                if len(client.executed) > 1:
+                    self.pause("read")
+                return messages.get(timeout=timeout)
+            finally:
+                reading.release()
 
         def start():
             kernel.alive = True
-            if self.block_start:
-                entered, release = self.block_start
-                entered.set()
-                assert release.wait(2)
+            self.pause("start")
+
+        def interrupt():
+            self.pause("interrupt")
+            for msg_id in hung:
+                messages.put(idle(msg_id))
+            hung.clear()
 
         def shutdown(now):
             assert now is True
@@ -79,11 +116,12 @@ class KernelBackend:
                 raise RuntimeError(kernel.shutdown_fails)
             kernel.alive = False
 
-        client.execute.side_effect = execute
-        client.get_iopub_msg.side_effect = lambda timeout: messages.get(timeout=timeout)
-        kernel.is_alive.side_effect        = lambda: kernel.alive
-        kernel.start_kernel.side_effect    = start
-        kernel.shutdown_kernel.side_effect = shutdown
+        client.execute.side_effect          = execute
+        client.get_iopub_msg.side_effect    = read
+        kernel.is_alive.side_effect         = lambda: kernel.alive
+        kernel.start_kernel.side_effect     = start
+        kernel.interrupt_kernel.side_effect = interrupt
+        kernel.shutdown_kernel.side_effect  = shutdown
         self.kernels.append(kernel)
         return kernel
 
@@ -92,30 +130,15 @@ class KernelBackend:
 async def kernel_backend(monkeypatch: pytest.MonkeyPatch):
     """依赖可用，内核由替身承担；用例结束时关掉全部内核并清空实例注册表。"""
 
-    from plugins.jupyter import jupyter_manager
-
-    manager_class = jupyter_manager.JupyterKernelManager
-    backend       = KernelBackend()
-    monkeypatch.setattr(jupyter_manager, "JUPYTER_AVAILABLE", True)
-    monkeypatch.setattr(jupyter_manager, "IMPORT_ERROR", None)
-    monkeypatch.setattr(jupyter_manager, "KernelManager", backend)
-    monkeypatch.setattr(jupyter_main, "_DEPENDENCY_PROBED", False)
-    with manager_class._instances_lock:  # noqa: SLF001 - 隔离其他用例留下的全局注册表。
-        manager_class._instances.clear()  # noqa: SLF001
-        manager_class._quarantined_instances.clear()  # noqa: SLF001
+    backend = KernelBackend()
+    monkeypatch.setattr(manager_module, "JUPYTER_AVAILABLE", True)
+    monkeypatch.setattr(manager_module, "IMPORT_ERROR", None)
+    monkeypatch.setattr(manager_module, "KernelManager", backend)
+    await JupyterKernelManager.shutdown_all_async()
     yield backend
     for kernel in backend.kernels:
         kernel.shutdown_fails = None
-    await manager_class.shutdown_all_async()
-
-
-async def _stop_idle_monitor(manager: object) -> None:
-    """取消执行时登记的空闲监视器，避免它在用例结束后继续挂着。"""
-
-    task = getattr(manager, "_shutdown_task", None)
-    if task is not None:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    await JupyterKernelManager.shutdown_all_async()
 
 
 class TestJupyterExecution:
@@ -131,7 +154,6 @@ class TestJupyterExecution:
 
     async def test_kernel_manager_instances_are_user_isolated(self, tmp_path):
         """同一用户复用实例，不同用户实例隔离"""
-        from plugins.jupyter.jupyter_manager import JupyterKernelManager
 
         await JupyterKernelManager.shutdown_all_async()
         manager_a1 = JupyterKernelManager.get_instance("user-1")
@@ -142,70 +164,43 @@ class TestJupyterExecution:
         assert manager_a1 is not manager_b
         await JupyterKernelManager.shutdown_all_async()
 
-    async def test_execute_timeout_interrupts_running_kernel(self, tmp_path):
-        manager = JupyterKernelManager()
-        kernel = manager._km = Mock()
-        client = manager._kc = Mock()
-        client.execute.return_value = "timeout"
+    async def test_execute_timeout_interrupts_running_kernel(self, kernel_backend):
+        kernel_backend.hang = True
+        manager             = JupyterKernelManager.get_instance("test")
 
-        def read(timeout):
-            if kernel.interrupt_kernel.called:
-                return {
-                    "parent_header": {"msg_id": "timeout"},
-                    "msg_type"     : "status",
-                    "content"      : {"execution_state": "idle"},
-                }
-            raise QueueEmpty
-
-        client.get_iopub_msg.side_effect = read
         result = await manager.execute("print(42)", timeout=0.01)
+
         assert not result.success and "超时" in result.error
+        (kernel,) = kernel_backend.kernels
         kernel.interrupt_kernel.assert_called_once()
-        await _stop_idle_monitor(manager)
 
-    async def test_cancel_during_timeout_recovery_waits_for_it_without_restarting(self, tmp_path):
-        manager = JupyterKernelManager()
-        kernel = manager._km = Mock()
-        client = manager._kc = Mock()
-        entered, release = threading.Event(), threading.Event()
-        client.execute.return_value = "slow"
+    async def test_cancel_during_timeout_recovery_waits_for_it_without_restarting(
+        self, kernel_backend
+    ):
+        interrupt_entered, release_interrupt = threading.Event(), threading.Event()
+        kernel_backend.hang                = True
+        kernel_backend.blocks["interrupt"] = (interrupt_entered, release_interrupt)
+        manager                            = JupyterKernelManager.get_instance("test")
 
-        def interrupt():
-            entered.set()
-            assert release.wait(3)
-
-        def read(timeout):
-            if kernel.interrupt_kernel.called:
-                return {
-                    "parent_header": {"msg_id": "slow"},
-                    "msg_type"     : "status",
-                    "content"      : {"execution_state": "idle"},
-                }
-            raise QueueEmpty
-
-        kernel.interrupt_kernel.side_effect = interrupt
-        client.get_iopub_msg.side_effect    = read
         task = asyncio.create_task(manager.execute("while True: pass", timeout=0.01))
-        assert await asyncio.to_thread(entered.wait, 2)
+        assert await asyncio.to_thread(interrupt_entered.wait, 2)
         task.cancel()
         await asyncio.sleep(0)
         assert not task.done()
-        release.set()
+        release_interrupt.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=2)
 
+        (kernel,) = kernel_backend.kernels
         kernel.interrupt_kernel.assert_called_once()
         kernel.shutdown_kernel.assert_not_called()
-        await _stop_idle_monitor(manager)
 
-    async def test_cancel_during_kernel_start_waits_then_shuts_down(self, tmp_path, kernel_backend):
-        from plugins.jupyter.jupyter_manager import JupyterKernelManager
-
+    async def test_cancel_during_kernel_start_waits_then_shuts_down(self, kernel_backend):
         manager       = JupyterKernelManager()
         start_entered = threading.Event()
         release_start = threading.Event()
         # 屏障放在第三方内核的启动调用里：内核已经起来，启动线程还没返回。
-        kernel_backend.block_start = (start_entered, release_start)
+        kernel_backend.blocks["start"] = (start_entered, release_start)
 
         execution = asyncio.create_task(manager.execute("1 + 1"))
         assert await asyncio.to_thread(start_entered.wait, 1)
@@ -228,40 +223,16 @@ class TestJupyterExecution:
 
     @pytest.mark.parametrize("blocked", ["submit", "read"])
     async def test_cancel_waits_for_active_io_before_interrupt_and_recovery(
-        self, tmp_path, blocked
+        self, kernel_backend, blocked
     ):
-        manager     = JupyterKernelManager()
-        manager._km = Mock()
-        client = manager._kc = Mock()
         entered, release = threading.Event(), threading.Event()
-        read_lock = threading.Lock()
-        idle      = {"msg_type": "status", "content": {"execution_state": "idle"}}
-        partial   = {"msg_type": "stream", "content": {"name": "stdout", "text": "partial"}}
-        messages  = iter([partial, idle] if blocked == "read" else [idle])
+        kernel_backend.blocks[blocked] = (entered, release)
+        kernel_backend.responder       = lambda _: [
+            {"msg_type": "stream", "content": {"name": "stdout", "text": "partial"}}
+        ]
+        manager = JupyterKernelManager.get_instance("test")
 
-        def pause():
-            entered.set()
-            assert release.wait(3)
-
-        def submit(_code):
-            if blocked == "submit":
-                pause()
-            return "owned"
-
-        def read(timeout):
-            # 恢复读取必须等上一次读取线程完全退出；互斥失败说明两者发生重叠。
-            assert read_lock.acquire(blocking=False)
-            try:
-                message = next(messages)
-                if message is partial:
-                    pause()
-                return {**message, "parent_header": {"msg_id": "owned"}}
-            finally:
-                read_lock.release()
-
-        client.execute.side_effect       = submit
-        client.get_iopub_msg.side_effect = read
-        task                             = asyncio.create_task(manager.execute("print(42)"))
+        task = asyncio.create_task(manager.execute("print(42)"))
         assert await asyncio.to_thread(entered.wait, 2)
         task.cancel()
         await asyncio.sleep(0)
@@ -271,30 +242,30 @@ class TestJupyterExecution:
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=2)
-        manager._km.interrupt_kernel.assert_called_once()
-        assert client.get_iopub_msg.call_count == (2 if blocked == "read" else 1)
+
+        # 恢复读取必须等上一次读取线程完全退出，而且这次执行不重启内核。
+        (kernel,) = kernel_backend.kernels
+        kernel.interrupt_kernel.assert_called_once()
+        assert kernel.read_overlaps == 0
+        assert kernel.shutdown_calls == 0
         assert not any(
             t.get_name().startswith("jupyter-") for t in asyncio.all_tasks() if not t.done()
         )
-        await _stop_idle_monitor(manager)
 
-    async def test_execute_filters_iopub_messages_by_parent_msg_id(self, tmp_path):
-        manager     = JupyterKernelManager()
-        manager._km = Mock()
-        client = manager._kc = Mock()
-        client.execute.return_value = "owned"
-        messages                    = [
-            ("other", "stream", {"name": "stdout", "text": "ignored"}),
-            ("owned", "stream", {"name": "stdout", "text": "kept"}),
-            ("owned", "status", {"execution_state": "idle"}),
+    async def test_execute_filters_iopub_messages_by_parent_msg_id(self, kernel_backend):
+        kernel_backend.responder = lambda _: [
+            {
+                "msg_type"     : "stream",
+                "content"      : {"name": "stdout", "text": "ignored"},
+                "parent_header": {"msg_id": "other"},
+            },
+            {"msg_type": "stream", "content": {"name": "stdout", "text": "kept"}},
         ]
-        client.get_iopub_msg.side_effect = [
-            {"msg_type": kind, "content": body, "parent_header": {"msg_id": parent}}
-            for parent, kind, body in messages
-        ]
+        manager = JupyterKernelManager.get_instance("test")
+
         result = await manager.execute("print('hello')", timeout=1)
+
         assert result.success and result.stdout == "kept" and result.images == []
-        await _stop_idle_monitor(manager)
 
     @pytest.mark.parametrize("overflow", ["stderr", "traceback"])
     async def test_text_streams_share_utf8_budget(
@@ -350,8 +321,6 @@ class TestJupyterExecution:
     async def test_execute_handler_returns_validated_png_as_inline_segment(
         self, tmp_path, kernel_backend
     ):
-        from plugins.jupyter import main as jupyter_main
-
         png = image_bytes(size=(1, 1))
         kernel_backend.responder = lambda _code: [
             {
@@ -365,7 +334,7 @@ class TestJupyterExecution:
             request_id="request-1",
         )
 
-        response = await jupyter_main.handle(
+        response = await jupyter.handle(
             PluginRequest(command="jupyter", args="print('image')"), context
         )
 
@@ -375,8 +344,6 @@ class TestJupyterExecution:
         ]
 
     async def test_repl_preserves_indentation_and_multiline_input(self, tmp_path):
-        from plugins.jupyter import main as jupyter_main
-
         session = Session(
             user_id     = 1,
             group_id    = 2,
@@ -385,15 +352,15 @@ class TestJupyterExecution:
         )
         context = SimpleNamespace(end_session=lambda: asyncio.sleep(0), data_dir=tmp_path)
 
-        await jupyter_main.handle_session(
+        await jupyter.handle_session(
             PluginRequest(text="for i in range(2):\n    print(i)", active_session=session), context
         )
 
         assert session.get("code_buffer") == ["for i in range(2):", "    print(i)"]
 
-    async def test_repl_rejects_foreign_session_before_reading_its_state(self, tmp_path):
-        from plugins.jupyter import main as jupyter_main
-
+    async def test_repl_rejects_foreign_session_before_reading_its_state(
+        self, tmp_path, kernel_backend
+    ):
         class ForeignSession:
             plugin_name = "another_plugin"
 
@@ -404,7 +371,8 @@ class TestJupyterExecution:
             get_session=lambda: asyncio.sleep(0, result=ForeignSession()), data_dir=tmp_path
         )
 
-        response = await jupyter_main._start_repl_session(context)
+        response = await jupyter.handle(PluginRequest(command="jupyter", args="repl"), context)
+
         assert "其他插件" in text_segments_text(response)
 
 
@@ -488,7 +456,7 @@ async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(
     )
 
     with caplog.at_level(logging.INFO):
-        response = await jupyter_main._handle_execute(code, context)
+        response = await jupyter.handle(PluginRequest(command="jupyter", args=code), context)
 
     logged = caplog.text
     events = logged_events(caplog, "execute")
@@ -559,8 +527,6 @@ async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(tmp_pat
 
 
 async def test_repl_keeps_buffer_on_failure_and_executes_after_correction(tmp_path, kernel_backend):
-    from plugins.jupyter import main as jupyter
-
     context                  = ReplContext(tmp_path)
     kernel_backend.responder = lambda code: (
         [

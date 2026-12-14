@@ -6,7 +6,6 @@ import asyncio
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -126,18 +125,21 @@ def test_latest_undoable_operation_uses_log_id_for_same_second(db, monkeypatch):
     assert db.get_latest_undoable_operation("delete-last")["type"] == "delete"
 
 
-def test_rrule_generation_stops_iterating_at_the_configured_bound():
-    """无界重复规则只返回配置上限内的实例。"""
+async def test_rrule_generation_stops_iterating_at_the_configured_bound(db):
+    """无界重复规则只生成配置上限内的实例。"""
     from plugins.pendo.config import PendoConfig
 
-    zone = ZoneInfo("Asia/Shanghai")
-    start = datetime(2030, 1, 2, 9, 0, tzinfo=zone)
+    owner_id = "u-rrule-bound"
+    handler  = EventHandler(db, SimpleNamespace(), SimpleNamespace())
 
-    instances = EventHandler._expand_recurring_instances(
-        "FREQ=DAILY", start, datetime(2030, 1, 1, 9, 0, tzinfo=zone)
+    result = await handler.create_event(
+        owner_id,
+        {"title": "无界重复", "start_time": "2030-01-02T09:00:00", "rrule": "FREQ=DAILY"},
+        allow_conflict=True,
     )
 
-    assert len(instances) == PendoConfig.EVENT_MAX_RRULE_COUNT
+    assert result["status"] == "success"
+    assert len(db.get_all_items(owner_id, {"type": "event"})) == PendoConfig.EVENT_MAX_RRULE_COUNT
 
 
 @pytest.mark.parametrize(("kind", "category"), [("task", "工作"), ("note", "知识")])

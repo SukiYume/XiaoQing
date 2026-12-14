@@ -24,33 +24,23 @@ def _seed(db: Database, group: int = GROUP, *, energy: int = 100) -> None:
     users.get_or_create_user("opponent", group)
     assert PetService(db).adopt_pet("qq:player", group, "原子玩家")[0]
     assert PetService(db).adopt_pet("opponent", group, "原子对手")[0]
-    conn = db._get_connection()
-    conn.execute(
-        "UPDATE pets SET energy = ? WHERE user_id = 'qq:player' AND group_id = ?", (energy, group)
-    )
-    conn.commit()
+    pet        = db.get_pet("qq:player", group)
+    pet.energy = energy
+    assert db.update_pet(pet)
 
 
-def _state(db: Database, group: int = GROUP) -> tuple:
-    conn = db._get_connection()
-    user = conn.execute(
-        "SELECT coins, today_coins_earned FROM users WHERE user_id = 'qq:player' AND group_id = ?",
-        (group,),
-    ).fetchone()
-    pet = conn.execute(
-        "SELECT experience, energy FROM pets WHERE user_id = 'qq:player' AND group_id = ?", (group,)
-    ).fetchone()
+def _state(db: Database, sql, group: int = GROUP) -> tuple:
+    user = db.get_user("qq:player", group)
+    pet  = db.get_pet("qq:player", group)
     return (
-        tuple(user),
-        tuple(pet),
-        conn.execute(
-            "SELECT COUNT(*) FROM action_quotas WHERE action LIKE 'minigame:%'"
-        ).fetchone()[0],
-        conn.execute("SELECT COUNT(*) FROM minigame_settlements").fetchone()[0],
+        (user.coins, user.today_coins_earned),
+        (pet.experience, pet.energy),
+        sql(db, "SELECT COUNT(*) FROM action_quotas WHERE action LIKE 'minigame:%'")[0][0],
+        sql(db, "SELECT COUNT(*) FROM minigame_settlements")[0][0],
     )
 
 
-def test_two_connections_concurrently_settle_same_reference_once(qingpet_db):
+def test_two_connections_concurrently_settle_same_reference_once(qingpet_db, qingpet_sql):
     db = qingpet_db
     _seed(db)
     barrier = threading.Barrier(2)
@@ -75,17 +65,20 @@ def test_two_connections_concurrently_settle_same_reference_once(qingpet_db):
         results = list(pool.map(settle, range(2)))
     assert all(result.success and result.payload == {"roll": 6} for result in results)
     assert rolls == [6]
-    assert _state(db) == ((120, 20), (8, 100), 1, 1)
+    assert _state(db, qingpet_sql) == ((120, 20), (8, 100), 1, 1)
 
 
-def test_failed_game_settlement_restores_assets_and_quota(qingpet_db):
+def test_failed_game_settlement_restores_assets_and_quota(qingpet_db, qingpet_sql):
     db = qingpet_db
     _seed(db)
-    before = _state(db)
-    db._get_connection().execute("""CREATE TRIGGER fail_game BEFORE INSERT ON minigame_settlements
-                                    BEGIN SELECT RAISE(ABORT, 'injected settlement failure'); END""")
+    before = _state(db, qingpet_sql)
+    qingpet_sql(
+        db,
+        """CREATE TRIGGER fail_game BEFORE INSERT ON minigame_settlements
+                       BEGIN SELECT RAISE(ABORT, 'injected settlement failure'); END""",
+    )
     assert not SocialService(db).play_dice("qq:player", GROUP, message_id="retryable")[0]
-    assert _state(db) == before
+    assert _state(db, qingpet_sql) == before
 
 
 @pytest.mark.parametrize(("earned", "actual"), [(500, 0), (497, 3)])
@@ -94,12 +87,9 @@ def test_minigame_clips_reward_to_latest_daily_capacity_and_reports_actual(
 ):
     db = qingpet_db
     _seed(db)
-    conn = db._get_connection()
-    conn.execute(
-        "UPDATE users SET today_coins_earned = ? WHERE user_id = 'qq:player' AND group_id = ?",
-        (earned, GROUP),
-    )
-    conn.commit()
+    user                    = db.get_user("qq:player", GROUP)
+    user.today_coins_earned = earned
+    assert db.update_user(user)
     monkeypatch.setattr(social_module.random, "choice", lambda _choices: "scissors")
 
     ok, message = SocialService(db).play_rock_paper_scissors(
@@ -113,7 +103,7 @@ def test_minigame_clips_reward_to_latest_daily_capacity_and_reports_actual(
 
 
 async def test_main_forwards_message_id_for_idempotent_minigame_replay(
-    qingpet_runtime, monkeypatch
+    qingpet_runtime, qingpet_sql, monkeypatch
 ):
     context, db = qingpet_runtime
     group             = db.group_key("qq", 76543)
@@ -133,4 +123,4 @@ async def test_main_forwards_message_id_for_idempotent_minigame_replay(
     )
 
     assert first == second
-    assert _state(db, group) == ((120, 20), (8, 100), 1, 1)
+    assert _state(db, qingpet_sql, group) == ((120, 20), (8, 100), 1, 1)

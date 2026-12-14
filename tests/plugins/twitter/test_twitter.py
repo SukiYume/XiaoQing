@@ -33,9 +33,11 @@ from tests.helpers.http import (
 from tests.helpers.http import image_bytes as _image_bytes
 from tests.helpers.settings_snapshot import settings_context
 
+TIMELINE_URL = "https://x.com/i/api/graphql/query-id/UserTweets"
+
 
 def _json_response(payload: object, *, status: int = 200) -> AiohttpResponse:
-    return aiohttp_json_response(payload, status=status, url=twitter._TIMELINE_URL)
+    return aiohttp_json_response(payload, status=status, url=TIMELINE_URL)
 
 
 class _TwitterSession:
@@ -61,7 +63,7 @@ class _TwitterSession:
     @asynccontextmanager
     async def request(self, method: str, url: str, **kwargs: object):
         assert method == "GET"
-        if url == twitter._TIMELINE_URL:
+        if url.startswith("https://x.com/") and url.endswith("/UserTweets"):
             self.timeline_requests.append(kwargs)
             if self.gate:
                 await self.gate()
@@ -574,9 +576,7 @@ async def test_twitter_downloads_are_globally_bounded_and_cache_commit_is_atomic
     monkeypatch.setattr(
         twitter,
         "aiohttp_request_bounded",
-        AsyncMock(
-            return_value=bounded_json_response(_timeline_payload(tweets), url=twitter._TIMELINE_URL)
-        ),
+        AsyncMock(return_value=bounded_json_response(_timeline_payload(tweets), url=TIMELINE_URL)),
     )
     monkeypatch.setattr(
         twitter,

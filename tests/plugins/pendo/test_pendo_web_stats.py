@@ -140,19 +140,11 @@ def test_event_stats_counts_graph_leaves_and_uses_trimmed_collection_category(db
 def test_stats_range_requires_paired_explicit_bounds(db):
     """显式开始和结束日期不能只给一端。"""
 
-    error = _assert_http_error(
-        422,
-        lambda: stats_api._resolve_stats_range(
-            "all",
-            "2026-01-01",
-            None,
-            today     = date(2026, 5, 20),
-            db        = db,
-            owner_id  = "u",
-            item_type = "ledger",
-        ),
-    )
-    assert "同时提供" in error.detail
+    with api_client(db, "u", stats_api.router) as client:
+        response = client.get("/stats/ledger", params={"range": "all", "start_date": "2026-01-01"})
+
+    assert response.status_code == 422
+    assert "同时提供" in response.text
 
 
 def test_insights_keep_currency_trends_separate(currency_db):

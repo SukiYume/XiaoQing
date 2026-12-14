@@ -35,14 +35,12 @@ def test_existing_database_requires_the_current_address_format(tmp_path):
         assert connection.execute("PRAGMA user_version").fetchone() == (7,)
 
 
-async def test_database_failure_stops_the_command(qingpet_runtime):
+async def test_database_failure_stops_the_command(qingpet_runtime, qingpet_sql):
     """读用户失败时命令直接中止，不按“没有宠物”之类的正常结果回复。"""
 
     context, database = qingpet_runtime
     context.principal = PluginPrincipal(kind="user", user_id=10013, group_id=70099)
-    connection = database._get_connection()
-    connection.execute("ALTER TABLE users RENAME TO users_lost")
-    connection.commit()
+    qingpet_sql(database, "ALTER TABLE users RENAME TO users_lost")
     event = {"user_id": 10013, "group_id": 70099, "message_type": "group"}
     with pytest.raises(sqlite3.OperationalError):
         await qingpet_main.handle(PluginRequest(command="pet", args="状态", event=event), context)
@@ -99,7 +97,9 @@ async def test_admin_command_uses_core_principal_for_current_group(
     assert "已在群 qq:10001 中启用" in text_segments_text(reply)
 
 
-async def test_private_backpack_uses_real_group_scope_and_private_rate_bucket(qingpet_runtime):
+async def test_private_backpack_uses_real_group_scope_and_private_rate_bucket(
+    qingpet_runtime, qingpet_sql
+):
     context, qingpet_db = qingpet_runtime
     user_service = UserService(qingpet_db)
     pet_service  = PetService(qingpet_db)
@@ -120,18 +120,19 @@ async def test_private_backpack_uses_real_group_scope_and_private_rate_bucket(qi
     msg = text_segments_text(
         await qingpet_main.handle(PluginRequest(command="pet", args="背包", event=event), context)
     )
-    conn             = qingpet_db._get_connection()
-    group_zero_count = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM command_timestamps WHERE group_id = 0"
-    ).fetchone()["cnt"]
-    real_group_count = conn.execute(
+    group_zero_count = qingpet_sql(
+        qingpet_db, "SELECT COUNT(*) AS cnt FROM command_timestamps WHERE group_id = 0"
+    )[0]["cnt"]
+    real_group_count = qingpet_sql(
+        qingpet_db,
         "SELECT COUNT(*) AS cnt FROM command_timestamps WHERE user_id = ? AND group_id = ?",
         ("qq:private_owner", 81001),
-    ).fetchone()["cnt"]
-    negative_bucket_count = conn.execute(
+    )[0]["cnt"]
+    negative_bucket_count = qingpet_sql(
+        qingpet_db,
         "SELECT COUNT(*) AS cnt FROM command_timestamps WHERE user_id = ? AND group_id < 0",
         ("qq:private_owner",),
-    ).fetchone()["cnt"]
+    )[0]["cnt"]
 
     assert "苹果" in msg
     assert group_zero_count == 0
@@ -241,10 +242,11 @@ def test_minigame_respects_configured_cooldown(qingpet_db):
     assert "冷却" in msg2
 
 
-def test_pet_show_deadline_is_shown_in_shanghai_time(qingpet_db):
+def test_pet_show_deadline_is_shown_in_shanghai_time(qingpet_db, qingpet_sql):
     show_id = qingpet_db.create_pet_show(70016, "春季展示会", 24)
-    with qingpet_db._get_connection() as conn:
-        conn.execute("UPDATE pet_shows SET end_time='2099-12-15T18:00:30.5' WHERE id=?", (show_id,))
+    qingpet_sql(
+        qingpet_db, "UPDATE pet_shows SET end_time='2099-12-15T18:00:30.5' WHERE id=?", (show_id,)
+    )
     _ok, text = handle_show("viewer", 70016, "", qingpet_db)
     assert "2099-12-16 02:00" in text
 
@@ -297,17 +299,15 @@ def _sick_pet_with_medicine(qingpet_db, name: str, group_id: int, pet_name: str)
     return user, pet
 
 
-def _treat_quota_used(qingpet_db, user_id: str) -> int:
-    return (
-        qingpet_db._get_connection()
-        .execute(
-            "SELECT COUNT(*) FROM action_quotas WHERE user_id = ? AND action = 'treat'", (user_id,)
-        )
-        .fetchone()[0]
-    )
+def _treat_quota_used(qingpet_db, qingpet_sql, user_id: str) -> int:
+    return qingpet_sql(
+        qingpet_db,
+        "SELECT COUNT(*) FROM action_quotas WHERE user_id = ? AND action = 'treat'",
+        (user_id,),
+    )[0][0]
 
 
-def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
+def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db, qingpet_sql):
     user, _pet = _sick_pet_with_medicine(qingpet_db, "atomic-treatment", 70022, "药药")
 
     ok, _message = handle_treat(user.user_id, user.group_id, "稀有药品", qingpet_db)
@@ -319,18 +319,17 @@ def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
     assert persisted_pet.health == 60
     assert persisted_pet.status == PetStatus.NORMAL
     assert persisted_inventory.items == {}
-    assert _treat_quota_used(qingpet_db, user.user_id) == 1
+    assert _treat_quota_used(qingpet_db, qingpet_sql, user.user_id) == 1
 
 
-def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
+def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db, qingpet_sql):
     user, pet = _sick_pet_with_medicine(qingpet_db, "failed-treatment", 70023, "安安")
     before = (pet.health, pet.clean, pet.status, pet.version)
 
-    connection = qingpet_db._get_connection()
-    connection.execute(
-        "CREATE TRIGGER reject_inventory BEFORE UPDATE ON inventories BEGIN SELECT RAISE(ABORT,'injected inventories write failure'); END"
+    qingpet_sql(
+        qingpet_db,
+        "CREATE TRIGGER reject_inventory BEFORE UPDATE ON inventories BEGIN SELECT RAISE(ABORT,'injected inventories write failure'); END",
     )
-    connection.commit()
     ok, _message = handle_treat(user.user_id, user.group_id, "稀有药品", qingpet_db)
     persisted_pet       = qingpet_db.get_pet(user.user_id, user.group_id)
     persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
@@ -340,11 +339,11 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
     assert persisted_pet is not None
     assert (persisted_pet.health, persisted_pet.clean, persisted_pet.status) == before[:3]
     assert persisted_inventory.items == {"rare_medicine": 1}
-    assert _treat_quota_used(qingpet_db, user.user_id) == 0
+    assert _treat_quota_used(qingpet_db, qingpet_sql, user.user_id) == 0
 
 
 async def test_private_task_claim_takes_the_group_after_the_subcommand(
-    monkeypatch, qingpet_runtime
+    monkeypatch, qingpet_runtime, qingpet_sql
 ):
     """私聊的群号写在“领取”之后，Core 才解析到会写入的 task claim；其他写法都停在只读的节点上。"""
 
@@ -354,12 +353,11 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
     PetService(qingpet_db).adopt_pet(user_id, group_id, "任务宝")
     PetService(qingpet_db).adopt_pet(user_id, qingpet_db.group_key("qq", 70030), "另一只")
     tasks = qingpet_db.get_or_create_daily_tasks(user_id, group_id)
-    conn  = qingpet_db._get_connection()
-    conn.execute(
+    qingpet_sql(
+        qingpet_db,
         "UPDATE tasks SET current_value = target_value WHERE user_id = ? AND group_id = ?",
         (user_id, group_id),
     )
-    conn.commit()
     coins_before = qingpet_db.get_user(user_id, group_id).coins
     root         = context.get_command_catalog()[0]
     context.principal = PluginPrincipal(kind="user", user_id="10026", is_private=True)
@@ -374,10 +372,9 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
         )
 
     def claimed() -> int:
-        return conn.execute(
-            "SELECT COUNT(*) FROM tasks WHERE user_id = ? AND group_id = ? AND claimed = 1",
-            (user_id, group_id),
-        ).fetchone()[0]
+        return sum(
+            task["claimed"] for task in qingpet_db.get_or_create_daily_tasks(user_id, group_id)
+        )
 
     # 旧写法（群号在“领取”前面）和引号、-- 包着的“领取”：Core 停在只读节点上，什么都不领。
     old_form = "任务 70026 领取"
@@ -396,14 +393,14 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
     assert qingpet_db.get_user(user_id, group_id).coins > coins_before
 
 
-def test_expired_activity_is_hidden(qingpet_db):
+def test_expired_activity_is_hidden(qingpet_db, qingpet_sql):
     activity_id = qingpet_db.create_activity(70029, "feed", "限时活动", 10, 20)
     assert activity_id is not None
-    qingpet_db._get_connection().execute(
+    qingpet_sql(
+        qingpet_db,
         "UPDATE activities SET end_time = ? WHERE id = ?",
         (datetime(2000, 1, 1).isoformat(), activity_id),
     )
-    qingpet_db._get_connection().commit()
     activities = qingpet_db.get_active_activities(70029)
 
     assert activities == []

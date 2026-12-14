@@ -6,20 +6,16 @@ import asyncio
 import json
 import logging
 import threading
-import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
-from plugins.qingssh import session_handlers as qingssh_session_handlers
-from plugins.qingssh import session_handlers as ssh_session_handlers
 from plugins.qingssh import ssh_manager as ssh_manager_module
 from plugins.qingssh.config import SessionKeys
-from plugins.qingssh.output_relay import SSHOutputPolicy
+from plugins.qingssh.path_resolver import build_command
 from plugins.qingssh.ssh_manager import SSHManager
 from tests.helpers import group_scope, private_scope
 from tests.helpers.assertions import (
@@ -31,8 +27,15 @@ from tests.helpers.assertions import (
     redacted_field,
     text_segments_text,
 )
+from tests.helpers.qingssh_test_support import (
+    CommandGateManager,
+    command_parent,
+    connected_context,
+    session_reply,
+    ssh_session,
+    wait_for_idle,
+)
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
-from tests.helpers.qingssh_test_support import ssh_session
 from tests.helpers.settings_snapshot import with_settings_reader
 
 
@@ -201,6 +204,7 @@ async def test_password_setup_is_rejected_in_group_chat():
     context.end_session = AsyncMock()
     session             = ssh_session(
         {
+            SessionKeys.STATE        : "adding",
             SessionKeys.STEP         : "auth_type",
             SessionKeys.SERVER_CONFIG: {
                 "name"    : "srv",
@@ -211,22 +215,24 @@ async def test_password_setup_is_rejected_in_group_chat():
         }
     )
 
-    result = await ssh_session_handlers._handle_adding_session(
-        "password", context, session, MagicMock()
-    )
+    context.state = {"ssh_manager": MagicMock(initialize=AsyncMock())}
+
+    result = await session_reply(context, "password", session)
 
     assert "私聊" in result[0]["data"]["text"]
     assert session.get(SessionKeys.STEP) == "auth_type"
     context.end_session.assert_not_awaited()
 
 
-async def test_private_password_setup_keeps_plaintext_out_of_session_state():
+async def test_private_password_setup_keeps_plaintext_out_of_session_state(tmp_path):
+    stored = {}
     context = Mock(current_user_id=10001, current_group_id=None)
     context.end_session = AsyncMock()
-    manager             = MagicMock()
-    manager.add_server = AsyncMock(return_value=True)
+    context.set_secret  = lambda key, value: stored.__setitem__(key, value)
+    context.state = {"ssh_manager": ssh_manager_module.SSHManager(tmp_path, context=context)}
     session = ssh_session(
         {
+            SessionKeys.STATE        : "adding",
             SessionKeys.STEP         : "password",
             SessionKeys.SERVER_CONFIG: {
                 "name"    : "srv",
@@ -237,10 +243,9 @@ async def test_private_password_setup_keeps_plaintext_out_of_session_state():
         }
     )
 
-    await ssh_session_handlers._handle_adding_session(" top-secret ", context, session, manager)
+    await session_reply(context, " top-secret ", session)
 
-    kwargs = manager.add_server.await_args.kwargs
-    assert kwargs["password"] == " top-secret "
+    assert list(stored.values()) == [" top-secret "]
     assert "password" not in session.get(SessionKeys.SERVER_CONFIG)
     context.end_session.assert_awaited_once()
 
@@ -249,11 +254,12 @@ async def test_showimg_path_wildcard_sends_requested_page_with_global_positions(
     context = Mock(current_user_id=10001, current_group_id=20001)
     context.end_session = AsyncMock()
     context.send_action = AsyncMock()
-    session = ssh_session({SessionKeys.SERVER_NAME: "srv", SessionKeys.CWD: "/remote"})
-    manager = MagicMock()
-    manager.data_dir = tmp_path / "data"
+    session             = ssh_session({SessionKeys.SERVER_NAME: "srv", SessionKeys.CWD: "/remote"})
+    manager = MagicMock(initialize=AsyncMock())
+    manager.data_dir                  = tmp_path / "data"
     manager.is_connected.return_value = True
-    manager.list_files = AsyncMock(
+    context.state                     = {"ssh_manager": manager}
+    manager.list_files                = AsyncMock(
         return_value=["notes.txt", *[f"plot-{index:02}.png" for index in range(1, 13)]]
     )
 
@@ -266,9 +272,7 @@ async def test_showimg_path_wildcard_sends_requested_page_with_global_positions(
 
     manager.download_file = AsyncMock(side_effect=download)
 
-    result = await ssh_session_handlers._handle_showimg_command(
-        "showimg ./plots/plot-* --page 2", context, session, manager, "srv"
-    )
+    result = await session_reply(context, "showimg ./plots/plot-* --page 2", session)
 
     expected_filenames = ["plot-06.png", "plot-07.png", "plot-08.png", "plot-09.png", "plot-10.png"]
     manager.list_files.assert_awaited_once_with(10001, 20001, "srv", "/remote/plots", "plot-*")
@@ -295,9 +299,10 @@ async def test_showimg_send_failure_still_removes_downloaded_temp_file(tmp_path)
     context.end_session = AsyncMock()
     context.send_action = AsyncMock(side_effect=RuntimeError("send failed"))
     session = ssh_session({SessionKeys.SERVER_NAME: "srv", SessionKeys.CWD: "/remote"})
-    manager = MagicMock()
-    manager.data_dir = tmp_path / "data"
+    manager = MagicMock(initialize=AsyncMock())
+    manager.data_dir                  = tmp_path / "data"
     manager.is_connected.return_value = True
+    context.state                     = {"ssh_manager": manager}
     manager.list_files = AsyncMock(return_value=["plot.png"])
 
     async def download(_user, _group, _server, _remote, local, **_kwargs):
@@ -307,9 +312,7 @@ async def test_showimg_send_failure_still_removes_downloaded_temp_file(tmp_path)
     manager.download_file = AsyncMock(side_effect=download)
 
     with pytest.raises(RuntimeError, match="send failed"):
-        await ssh_session_handlers._handle_showimg_command(
-            "showimg plot.png", context, session, manager, "srv"
-        )
+        await session_reply(context, "showimg plot.png", session)
 
     assert list((tmp_path / "data" / "images").iterdir()) == []
 
@@ -382,83 +385,22 @@ async def test_unsupported_jump_is_rejected_before_dial(monkeypatch, tmp_path, p
     client.connect.assert_not_called()
 
 
-class _Session:
-    def __init__(self) -> None:
-        self.values      = {SessionKeys.STATE: "executing"}
-        self.plugin_name = "qingssh"
-
-    def get(self, key: str, default: Any = None) -> Any:
-        return self.values.get(key, default)
-
-    def set(self, key: str, value: Any) -> None:
-        self.values[key] = value
-
-
 async def test_qingssh_command_and_response_stay_admin_visible_but_not_in_logs(tmp_path, caplog):
-    actions     : list[dict[str, Any]] = []
-    command_seen: list[str]            = []
-
-    class _Manager:
-        data_dir = tmp_path
-
-        async def execute_command_stream(
-            self,
-            _user_id: str,
-            _group_id: str,
-            _server: str,
-            command: str,
-            callback: Any,
-            *,
-            timeout: float,
-        ) -> int:
-            command_seen.append(command)
-            assert timeout == 0
-            await callback(OUTPUT_CANARY)
-            return 0
-
-    async def _send_action(action: dict[str, Any]) -> bool:
-        actions.append(action)
-        return True
-
-    policy = SSHOutputPolicy(
-        command_timeout_seconds=0, delivery_send_interval_seconds=0, delivery_send_timeout_seconds=1
-    )
-    session = _Session()
-    job_key = (1, None)
-    job_id  = uuid.uuid4().hex
-    session.set(SessionKeys.SERVER_NAME, HOST_CANARY)
-    session.set(SessionKeys.CURRENT_TASK, job_id)
-
-    async def update_session(callback: Any) -> Any:
-        return callback(session)
+    manager = CommandGateManager(tmp_path, output=OUTPUT_CANARY)
+    context = await connected_context(manager)
+    await context.update_session(lambda current: current.set(SessionKeys.SERVER_NAME, HOST_CANARY))
+    manager.release.set()
 
     with caplog.at_level(logging.INFO):
-        task = asyncio.create_task(
-            qingssh_session_handlers._run_background_command(
-                update_session,
-                _send_action,
-                _Manager(),
-                HOST_CANARY,
-                COMMAND_CANARY,
-                1,
-                None,
-                policy,
-                job_id = job_id,
-                is_cd  = False,
-            )
-        )
-        qingssh_session_handlers._register_job(
-            qingssh_session_handlers._CommandJob(
-                key=job_key, server_name=HOST_CANARY, job_id=job_id, task=task
-            )
-        )
-        await task
+        await context.run_parent(command_parent(COMMAND_CANARY, context))
+        await wait_for_idle(context)
 
-    assert command_seen == [COMMAND_CANARY]
-    assert OUTPUT_CANARY in "".join(text_segments_text(message_parts(action)) for action in actions)
+    assert manager.calls == [build_command(COMMAND_CANARY, "/initial")]
+    assert OUTPUT_CANARY in "".join(
+        text_segments_text(message_parts(action)) for action in context.actions
+    )
     for secret in (COMMAND_CANARY, OUTPUT_CANARY, HOST_CANARY):
         assert secret not in caplog.text
-    [completed] = logged_events(caplog, "command")
-    assert completed.fields["status"] == "completed"
-    assert completed.fields["payload"] == redacted_field(COMMAND_CANARY)
+    [completed] = [e for e in logged_events(caplog, "command") if e.fields["status"] == "completed"]
+    assert completed.fields["payload"] == redacted_field(manager.calls[0])
     assert all(record.exc_info is None for record in caplog.records)

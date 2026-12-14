@@ -63,7 +63,7 @@ def network(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return SimpleNamespace(page=page, image=image, validator=validator)
 
 
-def test_html_parser_uses_metadata_priority_and_real_text_bounds():
+async def test_html_parser_uses_metadata_priority_and_real_text_bounds(context, network):
     html = f"""
     <html><head>
       <title>  Nested page title  </title>
@@ -74,13 +74,16 @@ def test_html_parser_uses_metadata_priority_and_real_text_bounds():
       <meta name="twitter:image" content="/fallback.png">
     </head></html>
     """
+    network.page.return_value  = _html_response(html)
+    network.image.return_value = _image_response(_image_bytes("PNG"))
 
-    title, description, image_reference = url_parser._parse_preview_html(html)
+    result = await url_parser.handle(PluginRequest(text="https://example.com/input"), context)
 
-    assert title == "Nested page title"
+    title_line, description, *_ = result[0]["data"]["text"].splitlines()
+    assert title_line == "🔗 Nested page title"
     assert len(description) == url_parser.MAX_DESC_LENGTH
-    assert description.endswith("...")
-    assert image_reference == "/assets/cover.png"
+    assert description.startswith("d") and description.endswith("...")
+    assert network.validator.await_args.args[0] == "https://example.com/assets/cover.png"
 
 
 @pytest.mark.parametrize(
@@ -183,6 +186,7 @@ async def test_preview_concurrency_is_bounded(context, network, monkeypatch):
         return _html_response(f"<title>{url}</title>", url=url)
 
     network.page.side_effect = slow_page
+    # 模块级信号量在争用时绑定当前事件循环，换一个新的以便测试可以重复运行。
     monkeypatch.setattr(url_parser, "_PREVIEW_SEMAPHORE", asyncio.Semaphore(2))
     results = await asyncio.gather(
         *(

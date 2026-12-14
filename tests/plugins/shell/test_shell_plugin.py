@@ -2,6 +2,7 @@
 
 import logging
 import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -228,12 +229,16 @@ class TestShellExecution:
     """进程树归属、输出预算和超时回收在 ``core.shared.process_tree``（见 tests/core/test_process_tree.py）；
     这里只验证 /shell 怎样把执行结局写成返回码和提示。"""
 
-    def test_a_real_command_runs_end_to_end(self):
+    def test_a_real_command_runs_end_to_end(self, mock_context, mock_event):
+        mock_context.secrets["plugins"]["shell"]["disable_whitelist"] = True
+        python = Path(sys.executable).as_posix()
+        request = PluginRequest(
+            command="shell", args=f'"{python}" -c "print(40 + 2)"', event=mock_event
+        )
+
         async def exercise():
-            code, stdout, stderr = await shell_main._execute_command(
-                [sys.executable, "-c", "print('ok')"], 30
-            )
-            assert (code, stdout.strip(), stderr) == (0, "ok", "")
+            text = text_segments_text(await shell_main.handle(request, mock_context))
+            assert "返回码: 0" in text and "42" in text
 
         run_with_subprocess_loop(exercise)
 

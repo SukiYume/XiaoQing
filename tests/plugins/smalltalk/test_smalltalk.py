@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -250,19 +251,24 @@ async def test_voice_provider_exception_keeps_text(context):
 
 
 async def test_smalltalk_cancel_preserves_committed_snapshot(tmp_path, monkeypatch):
-    from plugins.smalltalk import main
-
     context = _Context(tmp_path, user_id=1)
+    qa_file = f"QA_{context.principal.scope}.json"
     started, release = (threading.Event(), threading.Event())
-    original = main._write_json
+    real_replace = os.replace
 
-    def delayed(path, data):
-        started.set()
-        assert release.wait(3)
-        original(path, data)
+    def delayed_replace(source, destination):
+        # 第一次落盘停在磁盘边界，让取消落在写盘线程运行期间。
+        if Path(str(destination)).name == qa_file and not started.is_set():
+            started.set()
+            assert release.wait(3)
+        real_replace(source, destination)
 
-    monkeypatch.setattr(main, "_write_json", delayed)
-    task = asyncio.create_task(main._add_qa(context, "first answer"))
+    monkeypatch.setattr(os, "replace", delayed_replace)
+
+    def add(args: str):
+        return smalltalk.handle(PluginRequest(command="qa", args=args), context)
+
+    task = asyncio.create_task(add("first answer"))
     try:
         assert await asyncio.to_thread(started.wait, 3)
         task.cancel()
@@ -272,13 +278,11 @@ async def test_smalltalk_cancel_preserves_committed_snapshot(tmp_path, monkeypat
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        monkeypatch.setattr(main, "_write_json", original)
-        await main._add_qa(context, "second answer")
-        assert json.loads((tmp_path / f"QA_{context.principal.scope}.json").read_text("utf-8")) == {
+        await add("second answer")
+        assert json.loads((tmp_path / qa_file).read_text("utf-8")) == {
             "first" : ["answer"],
             "second": ["answer"],
         }
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
-        main._snapshot.cache_clear()

@@ -1615,6 +1615,8 @@ log.info(LogEvent("execute", status="started", payload=command))
 
 在插件 README 说明命令、配置、数据与权限。为真实入口及其失败恢复路径编写测试；运行 `python scripts/run_command_matrix.py` 检查内置命令冒烟样例。
 
+测试从命令、服务、定时任务和 HTTP 这些入口进入，核对回复、发出的消息和落盘的数据。`tests/helpers/app_test_support.py` 提供现成的做法：`configured_app` 按给出的配置建应用，`load_shipped_plugin` 装入仓库里的插件，`say` 以某个人的身份发命令，`run_schedule` 让一条定时任务立刻到点。
+
 ---
 
 ## 下一步
