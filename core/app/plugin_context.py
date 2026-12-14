@@ -151,7 +151,7 @@ class PluginContextFactory:
             ):
                 _, recipient = self.app.identity_service.private_recipient(action.target)
                 updates.update(target=recipient, channel_id=recipient.channel_id)
-            return await self.app._send_action(action.model_copy(update=updates))
+            return await self.app.send_action(action.model_copy(update=updates))
 
         plugin_settings = self.settings(plugin_name)
         capabilities    = self._build_plugin_capabilities(
@@ -409,9 +409,9 @@ class PluginContextFactory:
             return call
 
         return SimpleNamespace(
-            create  = checked(self.app._create_user_schedule),
-            entries = checked(self.app._list_user_schedules),
-            cancel  = checked(self.app._cancel_user_schedule),
+            create  = checked(self.app.create_user_schedule),
+            entries = checked(self.app.list_user_schedules),
+            cancel  = checked(self.app.cancel_user_schedule),
         )
 
     def _channel_capabilities(

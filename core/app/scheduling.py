@@ -188,7 +188,7 @@ class AppSchedulingMixin:
     # 由组合类实际提供的成员；这里只为类型检查声明契约，运行时不存在。
     if TYPE_CHECKING:
 
-        async def _send_action(self, action: CanonicalAction) -> bool | None: ...
+        async def send_action(self, action: CanonicalAction) -> bool | None: ...
 
         _stopping: bool
 
@@ -384,7 +384,7 @@ class AppSchedulingMixin:
                 stage                = "transport"
                 outcome              = None
                 async with asyncio.timeout(delivery.timeout_seconds):
-                    outcome = await self._send_action(action)
+                    outcome = await self.send_action(action)
             except TimeoutError:
                 logger.warning(
                     LogEvent("schedule.targeted.send_timeout", plugin=plugin_name, stage=stage)
@@ -442,7 +442,7 @@ class AppSchedulingMixin:
             "limits"  : UserScheduleLimits.from_config(self.config.get("user_schedules")),
         }
 
-    async def _create_user_schedule(
+    async def create_user_schedule(
         self,
         owner: str,
         trigger: Mapping[str, Any],
@@ -462,10 +462,10 @@ class AppSchedulingMixin:
         logger.info(LogEvent("user_schedule.created", schedule=entry["id"], owner=owner))
         return entry
 
-    async def _list_user_schedules(self, owner: str) -> list[dict[str, Any]]:
+    async def list_user_schedules(self, owner: str) -> list[dict[str, Any]]:
         return await asyncio.to_thread(self.user_schedules.entries, owner)
 
-    async def _cancel_user_schedule(self, owner: str, schedule_id: str) -> bool:
+    async def cancel_user_schedule(self, owner: str, schedule_id: str) -> bool:
         removed = await asyncio.to_thread(self.user_schedules.cancel, owner, schedule_id)
         if removed:
             self.scheduler.remove_job(f"{JOB_PREFIX}{schedule_id}")

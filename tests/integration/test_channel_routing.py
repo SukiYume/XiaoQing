@@ -27,6 +27,8 @@ from tests.helpers.app_test_support import (
     command_declaration,
     load_shipped_plugin,
     load_test_plugin,
+    run_schedule,
+    run_user_schedule,
 )
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import shipped_service
@@ -250,8 +252,8 @@ async def with_timer(channels):
 
 async def test_scheduled_recipient_and_split_receipt(with_timer):
     app, telegram_messages = with_timer.app, with_timer.telegram_messages
-    entry = await app._create_user_schedule("tg:123", {"at": time.time() + 3600}, "timer", {})
-    await app._run_user_schedule(entry["id"])
+    entry = await app.create_user_schedule("tg:123", {"at": time.time() + 3600}, "timer", {})
+    await run_user_schedule(app, entry["id"])
     assert telegram_messages[-1] == {"chat_id": "123", "text": "timer"}
     outcomes = []
     receipt  = DeliveryReceipt(
@@ -297,8 +299,7 @@ async def test_same_numeric_id_requires_a_link_for_admin_access(linked_app):
         "from core.sdk.address import scoped_owner\nasync def tick(context):\n    context.state['owner'] = scoped_owner('tg', '123')\n    return []\n",
         schedule=[{"id": "t", "handler": "tick", "delivery": "silent", "cron": {"hour": "3"}}],
     )
-    probe = app.plugin_manager.get("probe")
-    await app._run_job(probe, probe.definition.schedule[0])
+    await run_schedule(app, "probe", "t")
     assert app.plugin_manager.build_context("probe").state["owner"] == "qq:123"
 
     assert "没有可由" in await linked_app.say("qq", "/unlink tg:456")
@@ -484,7 +485,7 @@ async def _merge_after_conflict(channels, p):
     alias, source = p.alias, p.source
     memory   = p.memory
     before   = len(memory.events.events(source))
-    schedule = await app._create_user_schedule(alias, {"at": time.time() + 4000}, "主账号投递", {})
+    schedule = await app.create_user_schedule(alias, {"at": time.time() + 4000}, "主账号投递", {})
     assert "已添加" in await say("tg", "/paper note paper 副账号笔记")
     ads = app.plugin_manager.get("ads_paper").module.PaperStorage(
         app.plugin_manager.build_context("ads_paper").data_dir
@@ -524,7 +525,7 @@ async def _merge_after_conflict(channels, p):
     assert app.user_schedules.entries("qq:123")[0]["owner"] == "qq:123"
     with closing(sqlite3.connect(pet_db)) as conn, conn:
         assert conn.execute("SELECT count(*) FROM pets WHERE user_id='qq:123'").fetchone()[0] == 2
-    await app._run_user_schedule(schedule["id"])
+    await run_user_schedule(app, schedule["id"])
     assert channels.qq_messages[-1]["user_id"] == 123 and "主账号" in str(
         channels.qq_messages[-1]["message"]
     )
@@ -710,7 +711,7 @@ async def test_switching_the_primary_moves_deliveries_and_keeps_everyone_signed_
         scope: await profiles.remember("tg", scope, "喜欢拍月亮", peer)
         for scope, peer in ((new, None), (group, "-77"))
     }
-    task = await app._create_user_schedule("qq:123", {"at": time.time() + 4000}, "到点", {})
+    task = await app.create_user_schedule("qq:123", {"at": time.time() + 4000}, "到点", {})
     noon = datetime(2031, 6, 20, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
     freeze_pendo_reminder_clock(monkeypatch, noon)
 
@@ -756,7 +757,7 @@ async def test_switching_the_primary_moves_deliveries_and_keeps_everyone_signed_
         identity.registry.command("bridge:other", "link", unused, {}, None)
 
     # 定时任务和提醒发到 Telegram，命令仍在哪端发就回哪端
-    await app._run_user_schedule(task["id"])
+    await run_user_schedule(app, task["id"])
     assert linked_app.telegram_messages[-1] == {"chat_id": "456", "text": "到点"}
     await check_reminder_delivery(app, say, noon + timedelta(minutes=29), channel="tg")
     reminder = linked_app.telegram_messages[-1]
@@ -840,12 +841,7 @@ async def check_reminder_delivery(app, say, start, *, channel="qq", unlink=False
         assert "冲突" in reply
         reply = await say("tg", "是")
         assert "解除" in await say("tg", "/unlink")
-    pendo = app.plugin_manager.get("pendo").module
-    principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="targeted")
-    ctx = app.plugin_manager.build_context("pendo", principal=principal)
-    deliveries = await pendo.scheduled(ctx)
-    assert deliveries and deliveries[0].target.channel_id == channel, reply
-    await app._deliver_schedule_result(deliveries, "pendo", principal, "test-reminder")
+    await run_schedule(app, "pendo", "pendo_reminders")
 
 
 async def test_second_adapter_failure_releases_first_listener(temp_app_root, unused_tcp_port):

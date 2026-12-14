@@ -25,7 +25,12 @@ from core.runtime.user_schedules import UserScheduleLimits
 from plugins.ads_paper.storage import PaperStorage
 from plugins.xiaoqing_agent.approvals import Approval
 from tests.helpers import group_scope, private_scope
-from tests.helpers.app_test_support import load_shipped_plugin, load_test_plugin, say
+from tests.helpers.app_test_support import (
+    configured_app,
+    load_shipped_plugin,
+    load_test_plugin,
+    say,
+)
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import PROBE, write_plugin
 
@@ -90,23 +95,20 @@ async def forget(scope, context):
 """
 
 
-def _isolated_with_chat_route(app: XiaoQingApp) -> None:
+def _isolated_with_chat_route(root: Path) -> XiaoQingApp:
     """不跑插件的定时任务；聊天的 /xc 处理器要能解析出 chat 路由（不会真的调用模型）。"""
 
-    config = {
-        **app.config_manager.config,
-        "enable_plugin_schedules": False,
-        "ai"                     : {
+    fake = {"provider": "fake", "model": "fake", "modalities": ["text"]}
+    return configured_app(
+        root,
+        secrets                 = {"ai": {"providers": {"fake": {"api_key": "<FAKE_API_KEY>"}}}},
+        enable_plugin_schedules = False,
+        ai                      = {
             "providers": {"fake": {"api_base": "http://127.0.0.1:9", "endpoint_path": "/chat"}},
-            "models": {"fake-text": {"provider": "fake", "model": "fake", "modalities": ["text"]}},
+            "models"   : {"fake-text": fake},
         },
-        "plugins": {"xiaoqing_chat": {"ai": {"routes": {"chat": {"models": ["fake-text"]}}}}},
-    }
-    secrets = {
-        **app.config_manager.secrets,
-        "ai": {"providers": {"fake": {"api_key": "<FAKE_API_KEY>"}}},
-    }
-    app.config_manager._replace_snapshot(config, secrets)
+        plugins={"xiaoqing_chat": {"ai": {"routes": {"chat": {"models": ["fake-text"]}}}}},
+    )
 
 
 def _pending(app: XiaoQingApp) -> dict[str, list[str]]:
@@ -422,8 +424,8 @@ def _mentions(root: Path, user_id: int) -> set[str]:
 
 
 @pytest.mark.integration
-async def test_one_reset_clears_the_person_from_every_shipped_plugin(app):
-    _isolated_with_chat_route(app)
+async def test_one_reset_clears_the_person_from_every_shipped_plugin(temp_app_root):
+    app = _isolated_with_chat_route(temp_app_root)
     try:
         for name in SHIPPED:
             await load_shipped_plugin(app, name)

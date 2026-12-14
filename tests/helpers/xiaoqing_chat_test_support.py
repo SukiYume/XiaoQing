@@ -33,7 +33,7 @@ from plugins.xiaoqing_chat.turn_generation import ensure_user_message_recorded
 from plugins.xiaoqing_memory import main as memory_main
 from plugins.xiaoqing_memory.store import MemoryStore
 from tests.helpers import group_scope
-from tests.helpers.app_test_support import schedule_delivery_app
+from tests.helpers.app_test_support import deliver_schedule, schedule_delivery_app
 from tests.helpers.assertions import logged_events
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import PNG_BYTES
@@ -507,7 +507,7 @@ async def deliver(context, *deliveries, outcome=True, on_send=None):
         schedule_delivery = mode,
         delivery_targets  = tuple(d.target for d in deliveries if d.target.kind == "group"),
     )
-    await app._deliver_schedule_result(list(deliveries), "xiaoqing_chat", principal, "test-request")
+    await deliver_schedule(app, "xiaoqing_chat", list(deliveries), principal)
     return sent
 
 

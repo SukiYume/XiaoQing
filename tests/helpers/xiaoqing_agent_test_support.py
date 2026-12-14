@@ -15,6 +15,7 @@ from unittest.mock import Mock
 from core.runtime.context import PluginContext
 from core.sdk.ai import AICompletionResult
 from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
+from tests.helpers.app_test_support import run_user_schedule
 from tests.helpers.assertions import message_parts, text_segments_text
 from tests.helpers.settings_snapshot import plugin_test_context
 
@@ -159,13 +160,13 @@ async def run_unattended_schedule(
     monkeypatch.setattr("core.app.plugin_context.complete_configured_route", scripted)
     monkeypatch.setattr(app, "http_session", SimpleNamespace(closed=False))
     task  = "每周一帮我处理一下"
-    entry = await app._create_user_schedule(
+    entry = await app.create_user_schedule(
         f"qq:{owner}",
         {"at": time.time() + 3600},
         task,
         {"kind": "task", "request_texts": [task], "on_time": True},
     )
-    await app._run_user_schedule(entry["id"])
+    await run_user_schedule(app, entry["id"])
     context = app.plugin_manager.build_context("xiaoqing_agent")
     runtime = app.plugin_manager.get("xiaoqing_agent").module.get_runtime(context)
     await asyncio.gather(*(task.runner for task in list(runtime.running.values())))

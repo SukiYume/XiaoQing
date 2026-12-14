@@ -34,6 +34,7 @@ from tests.helpers.app_test_support import (
     console_lines,
     event_fields,
     load_test_plugin,
+    run_schedule,
     update_settings_file,
 )
 from tests.helpers.assertions import logged_events
@@ -413,21 +414,11 @@ async def shutdown(context):
 async def test_a_scheduled_run_gets_its_own_id_shared_by_the_context_and_the_log(
     app, logged_lines: LoggedLines
 ):
-    try:
-        await load_test_plugin(
-            app,
-            "probe",
-            _SCHEDULED_SOURCE,
-            schedule=[{"id": "poll", "handler": "scheduled", "cron": {"minute": "*"}}],
-        )
-        app._reschedule()
-        assert app.scheduler.scheduler is not None
-        (job,) = app.scheduler.scheduler.get_jobs()
+    schedule = [{"id": "poll", "handler": "scheduled", "cron": {"minute": "*"}}]
+    await load_test_plugin(app, "probe", _SCHEDULED_SOURCE, schedule=schedule)
 
-        await job.func()
-        await job.func()
-    finally:
-        app.scheduler.shutdown()
+    await run_schedule(app, "probe", "poll")
+    await run_schedule(app, "probe", "poll")
 
     first, second = PROBE.log("request_ids")
     assert first != second

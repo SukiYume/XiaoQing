@@ -17,7 +17,13 @@ from core.runtime.user_schedules import UserScheduleLimits
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_memory.model import Note, Page, PageLine
 from tests.helpers import private_scope
-from tests.helpers.app_test_support import XiaoQingApp, load_shipped_plugin, say, set_app_config
+from tests.helpers.app_test_support import (
+    XiaoQingApp,
+    configured_app,
+    load_shipped_plugin,
+    plugin_context_for,
+    say,
+)
 from tests.helpers.xiaoqing_agent_test_support import run_unattended_schedule
 
 ME, FRIEND = 10001, 10002
@@ -59,11 +65,8 @@ def _schedule(app: XiaoQingApp, owner: int) -> str:
 
 @pytest.fixture
 async def dashboard(temp_app_root, monkeypatch):
-    app = XiaoQingApp(temp_app_root)
-    set_app_config(
-        app,
-        enable_plugin_schedules = False,
-        plugins                 = {"xiaoqing_agent": {"enabled": True, "use_memory": False}},
+    app = configured_app(
+        temp_app_root, plugins={"xiaoqing_agent": {"enabled": True, "use_memory": False}}
     )
     try:
         for name in ("xiaoqing_memory", "xiaoqing_companion", "xiaoqing_chat", "xiaoqing_agent"):
@@ -157,10 +160,20 @@ async def test_session_and_linked_alias_see_the_same_private_dashboard(dashboard
     source_file = runtime.data_dir / "workspaces" / owner_scope(alias) / "result.txt"
     source_file.parent.mkdir(parents=True)
     source_file.write_text("共享结果", encoding="utf-8")
-    _, code = await app.plugin_context._link_account(qq, "link", "")
+
+    async def link(principal, command, args):
+        context = plugin_context_for(
+            app,
+            "bot_core",
+            principal             = principal,
+            manifest_capabilities = frozenset({"identity_link"}),
+        )
+        return await context.capabilities.identity_link(command, args)
+
+    _, code = await link(qq, "link", "")
     with pytest.raises(ValueError, match="xiaoqing_agent"):
-        await app.plugin_context._link_account(tg, "link", code)
-    await app.plugin_context._link_account(tg, "link", code + " --merge")
+        await link(tg, "link", code)
+    await link(tg, "link", code + " --merge")
     assert not source_file.exists()
     assert (runtime.data_dir / "workspaces" / private_scope(ME) / "result.txt").read_text(
         "utf-8"

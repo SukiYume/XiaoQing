@@ -25,7 +25,6 @@ from tests.helpers.app_test_support import (
     plugin_context_for,
 )
 from tests.helpers.assertions import message_action, message_event, text_segments_text
-from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import PROBE, CatalogFixture, load_production_catalog
 from tests.helpers.server_test_support import (
     auth_headers,
@@ -142,8 +141,8 @@ async def test_an_inbound_message_logs_with_one_id_in_the_dispatcher_and_the_plu
         app, "probe", source, commands=[command_declaration("probe")], concurrency=concurrency
     )
 
-    adapter._ws_event(onebot_message_payload("/probe", user_id=12345))
-    await wait_until(lambda: send_action.await_count == 1)
+    app.channel_manager.accepting = True
+    await app.channel_manager.receive(message_event({"user_id": 12345, "message": "/probe"}))
 
     (context_request_id,) = PROBE.log("request_ids")
     assert logged_lines.request_id_of("message.received") == context_request_id

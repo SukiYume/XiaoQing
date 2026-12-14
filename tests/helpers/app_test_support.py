@@ -6,7 +6,7 @@ import re
 import shutil
 import sys
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +19,7 @@ from core.app.scheduling import AppSchedulingMixin, ScheduledSettlements
 from core.app.web import WebHost
 from core.runtime.identity import AppIdentityService, IdentityRegistry
 from core.runtime.plugin_manager import LoadedPlugin
+from core.sdk.delivery import ScheduledDelivery
 from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
 from core.shared.log import LoggingSettings, setup_logging
 from tests.helpers import REPOSITORY_ROOT, declared_files
@@ -198,18 +199,21 @@ def update_settings_file(path: Path, updates: Mapping[str, Any]) -> None:
     path.write_text(json.dumps(settings, ensure_ascii=False), encoding="utf-8")
 
 
-def set_app_config(app: XiaoQingApp, **updates: Any) -> None:
-    config = dict(app.config_manager.config)
-    if "default_group_ids" in updates:
-        config["channels"] = {
-            **config["channels"],
-            "qq": {
-                **config["channels"]["qq"],
-                "default_group_ids": updates.pop("default_group_ids"),
-            },
-        }
-    config.update(updates)
-    app.config_manager._replace_snapshot(config, app.config_manager._secrets)
+def configured_app(
+    root: Path,
+    *,
+    default_group_ids: Sequence[object] = (),
+    secrets: Mapping[str, Any] | None   = None,
+    **config: Any,
+) -> XiaoQingApp:
+    """把给出的设置写进 ``root`` 的配置和密钥文件，再用它们建应用。"""
+
+    path = root / "config/config.json"
+    channels = json.loads(path.read_text(encoding="utf-8"))["channels"]
+    channels["qq"]["default_group_ids"] = list(default_group_ids)
+    update_settings_file(path, {"channels": channels, **config})
+    update_settings_file(root / "config/secrets.json", secrets or {})
+    return XiaoQingApp(root)
 
 
 def plugin_context_for(
@@ -342,6 +346,21 @@ def user_principal(app: XiaoQingApp, user_id: int, group_id: int | None = None, 
     )
 
 
+async def run_schedule(app: XiaoQingApp, plugin: str, schedule_id: str) -> None:
+    """让 ``plugin`` 的这条定时任务现在到点。应用启动后才装的插件没有排进调度器，所以直接执行。"""
+
+    loaded = app.plugin_manager.get(plugin)
+    assert loaded is not None
+    (entry,) = [item for item in loaded.definition.schedule if item.id == schedule_id]
+    await app._run_job(loaded, entry)
+
+
+async def run_user_schedule(app: XiaoQingApp, schedule_id: str) -> None:
+    """让用户自己的这条定时任务现在到点。"""
+
+    await app.scheduler.ensure_started().get_job(f"user.{schedule_id}").func()
+
+
 def schedule_delivery_app(module: Any, context: Any, send: Any) -> AppSchedulingMixin:
     """真实调度结算绑定本次插件上下文，传输由调用方提供。"""
     app                       = AppSchedulingMixin()
@@ -350,8 +369,19 @@ def schedule_delivery_app(module: Any, context: Any, send: Any) -> AppScheduling
     app.plugin_manager        = SimpleNamespace(
         get=lambda _: SimpleNamespace(module=module), build_context=lambda *args, **kwargs: context
     )
-    app._send_action = send
+    app.send_action = send
     return app
+
+
+async def deliver_schedule(
+    app: AppSchedulingMixin,
+    plugin: str,
+    deliveries: list[ScheduledDelivery],
+    principal: PluginPrincipal,
+) -> None:
+    """把 ``plugin`` 的定时任务交回的消息交给 Core 确认、发送和结算。"""
+
+    await app._deliver_schedule_result(deliveries, plugin, principal, "scheduled-test")
 
 
 async def run_targeted_schedule(module: Any, handler: Any, context: Any) -> None:
@@ -361,8 +391,7 @@ async def run_targeted_schedule(module: Any, handler: Any, context: Any) -> None
     principal = PluginPrincipal(
         kind="scheduled_system", delivery_targets=targets, schedule_delivery="targeted"
     )
-    name = module.__name__.split(".")[-2]
-    await app._deliver_schedule_result(await handler(context), name, principal, "scheduled-test")
+    await deliver_schedule(app, module.__name__.split(".")[-2], await handler(context), principal)
 
 
 def attach_test_channel(app):

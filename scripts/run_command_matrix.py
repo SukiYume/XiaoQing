@@ -77,7 +77,9 @@ def _event(case: Case, message_id: int):
     )
 
 
-def _check(case: Case, actions) -> None:
+def check_reply(case: Case, actions) -> None:
+    """答复要恰好一条，发给原会话，正文和预期一致。"""
+
     from core.sdk.interfaces import DeliveryTarget
 
     expected = (
@@ -106,7 +108,7 @@ async def smoke() -> None:
         try:
             for message_id, case in enumerate(CASES, start=1):
                 actions = await app.channel_manager.receive(_event(case, message_id), inline=True)
-                _check(case, actions)
+                check_reply(case, actions)
                 for action in actions:
                     if receipt := action.receipt:
                         await receipt.record(True)

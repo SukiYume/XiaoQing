@@ -90,7 +90,7 @@ def _app_with_turn(root: Path, context, ws: _OneBotWs | None, *, parts=None, wat
         content  = "在吗",
         ts       = time.time(),
     )
-    context.send_action = app._send_action
+    context.send_action = app.send_action
 
     async def finalize(event):
         turn = SmalltalkTurn(

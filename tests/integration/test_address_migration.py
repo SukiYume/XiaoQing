@@ -261,8 +261,9 @@ def test_offline_upgrade_and_rollback(old_instance, tmp_path, monkeypatch):
     pets  = PetDatabase(shutil.copy2(data / "qingpet/qingpet/qingpet.db", tmp_path))
     group = pets.find_group(f"qq:{GROUP}")
     pet   = pets.get_pet(OWNER, group)
-    assert "asset_ledger" not in migration.table_columns(pets._get_connection())
     pets.cleanup()
+    with closing(sqlite3.connect(tmp_path / "qingpet.db")) as conn:
+        assert "asset_ledger" not in migration.table_columns(conn)
     assert (pet.status, pet.personality) == (PetStatus.NORMAL, PetPersonality.SHY)
 
     ledger = Database(shutil.copy2(data / "pendo/pendo.db", tmp_path))

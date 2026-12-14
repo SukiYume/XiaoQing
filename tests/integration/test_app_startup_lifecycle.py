@@ -13,7 +13,11 @@ from aiohttp import ClientConnectorError, ClientSession, web
 from aiohttp.test_utils import TestServer
 
 from core.app import XiaoQingApp
-from tests.helpers.app_test_support import load_test_plugin, update_settings_file
+from tests.helpers.app_test_support import (
+    load_test_plugin,
+    plugin_context_for,
+    update_settings_file,
+)
 from tests.helpers.assertions import message_action
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import PROBE, write_plugin
@@ -226,13 +230,16 @@ async def test_static_link_refuses_owned_data_but_not_a_missing_plugin(
     await app.start()
     try:
         assert app.identity_service.resolve("tg:456") == "qq:123"
+        other = app.identity_service.issue_user_principal(
+            {}, user_id="789", group_id=None, is_private=True, channel_id="tg"
+        )
+        link = plugin_context_for(
+            app,
+            "bot_core",
+            principal             = other,
+            manifest_capabilities = frozenset({"identity_link"}),
+        ).capabilities.identity_link
         with pytest.raises(ValueError, match="notes"):
-            await app.plugin_context._link_account(
-                app.identity_service.issue_user_principal(
-                    {}, user_id="789", group_id=None, is_private=True, channel_id="tg"
-                ),
-                "link",
-                "x" * 43,
-            )
+            await link("link", "x" * 43)
     finally:
         await app.stop()

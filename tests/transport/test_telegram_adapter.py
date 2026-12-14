@@ -87,6 +87,8 @@ async def telegram():
         ):
             if data.get("text") == "unavailable":
                 return web.json_response({"ok": False, "error_code": 502}, status=502)
+            if data.get("text") == "dropped":
+                request.transport.close()
             delivered.append((method, data))
             result = {"message_id": len(delivered)}
         elif method == "getFile":
@@ -172,7 +174,7 @@ def action():
     )
 
 
-async def test_send_distinguishes_rejection_partial_and_unknown(telegram, action, monkeypatch):
+async def test_send_distinguishes_rejection_partial_and_unknown(telegram, action):
     adapter, *_, delivered = telegram
     assert await adapter.send_action(action) is False
     partial = action.model_copy(
@@ -189,18 +191,11 @@ async def test_send_distinguishes_rejection_partial_and_unknown(telegram, action
     ]
 
     delivered.clear()
-    failure = action.model_copy(
-        update={
-            "segments": [action.segments[0].model_copy(update={"data": {"text": "unavailable"}})]
-        }
-    )
-    assert await adapter.send_action(failure) is None
-
-    async def timeout(*args):
-        raise TimeoutError
-
-    monkeypatch.setattr(adapter, "_api", timeout)
-    assert await adapter.send_action(action) is None
+    for failure in ("unavailable", "dropped"):
+        unknown = action.model_copy(
+            update={"segments": [CanonicalSegment(type="text", data={"text": failure})]}
+        )
+        assert await adapter.send_action(unknown) is None
 
 
 async def test_reply_caption_and_all_media_share_one_receipt(telegram, action):

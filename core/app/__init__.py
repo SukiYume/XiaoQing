@@ -164,7 +164,7 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
             workers          = config.get("inbound_workers", 8),
             queued           = config.get("inbound_queue_size", 200),
             process          = self._process_event,
-            send             = self._send_action,
+            send             = self.send_action,
             backlog          = self.inbound_backlog,
             shutdown_timeout = _CHANNEL_STOP_TIMEOUT_SECONDS,
             extensions       = channel_types,
@@ -179,7 +179,7 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         return ChannelRuntime(
             http_session      = session,
             receive           = self.channel_manager.receive,
-            send              = self._send_action,
+            send              = self.send_action,
             prepare           = self._prepare_action_delivery,
             status            = self._status,
             metrics           = self.metrics.summary_snapshot,

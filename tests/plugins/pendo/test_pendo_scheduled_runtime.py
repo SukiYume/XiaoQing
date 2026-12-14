@@ -17,8 +17,8 @@ from plugins.pendo.commands import scheduled
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.reminder import ReminderService
-from tests.helpers import app_test_support, private_scope
-from tests.helpers.app_test_support import attach_test_channel
+from tests.helpers import private_scope
+from tests.helpers.app_test_support import attach_test_channel, deliver_schedule, load_test_plugin
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
@@ -389,7 +389,7 @@ async def test_core_delivers_owner_reminder_and_settles_lease(
     adapter = attach_test_channel(app)
     name    = "reminder_receipts"
     try:
-        await app_test_support.load_test_plugin(
+        await load_test_plugin(
             app, name, "from plugins.pendo.main import confirm_delivery, settle_delivery"
         )
         adapter.ws_client = SimpleNamespace(connected=lambda: True, send_action=transport)
@@ -402,7 +402,7 @@ async def test_core_delivers_owner_reminder_and_settles_lease(
             (delivery,) = await pendo_main.scheduled(context)
             assert delivery.target == DeliveryTarget("private", 1001)
             assert db.get_reminder_logs(event)[0]["state"] == "claimed"
-            await app._deliver_schedule_result([delivery], name, principal, "reminder")
+            await deliver_schedule(app, name, [delivery], principal)
             assert await pendo_main.scheduled(context) == []
         (action,) = actions
         assert action.target == DeliveryTarget("private", 1001)

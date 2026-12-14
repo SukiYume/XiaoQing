@@ -18,17 +18,17 @@ from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import segments
 from core.sdk.router import command_access
-from core.shared.config import materialize_snapshot_value
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, get_state
 from tests.helpers import group_scope, private_scope
 from tests.helpers.app_test_support import (
     UNUSED_COMMAND_SOURCE,
     attach_test_channel,
     command_declaration,
+    configured_app,
     load_shipped_plugin,
     load_test_plugin,
     plugin_context_for,
-    set_app_config,
+    run_schedule,
     user_principal,
 )
 from tests.helpers.assertions import message_event
@@ -244,24 +244,22 @@ async def test_bot_core_secret_admin_works_with_production_context(temp_app_root
     assert "after" not in repr(context.secrets)
 
 
-async def test_declared_voice_service_preserves_signed_principal_and_target_scope(app):
-    secrets = {
-        "admin_user_ids": ["qq:12345"],
-        "channels"      : {"qq": {"onebot_token": "", "inbound_token": ""}},
-        "plugins"       : {
-            "smalltalk": {"source_key": "s"},
-            "voice"    : {"target_key": "t"},
-            "chat"     : {"chat_key": "c"},
+async def test_declared_voice_service_preserves_signed_principal_and_target_scope(temp_app_root):
+    app = configured_app(
+        temp_app_root,
+        secrets={
+            "plugins": {
+                "smalltalk": {"source_key": "s"},
+                "voice"    : {"target_key": "t"},
+                "chat"     : {"chat_key": "c"},
+            }
         },
-    }
-    config            = materialize_snapshot_value(app.config_manager.config)
-    config["plugins"] = {
-        "smalltalk": {"source_option": 1},
-        "voice"    : {"target_option": 2},
-        "chat"     : {"chat_option": 3},
-    }
-    app.config_manager._replace_snapshot(config, secrets)
-    app.identity_service.load_admins(secrets)
+        plugins={
+            "smalltalk": {"source_option": 1},
+            "voice"    : {"target_option": 2},
+            "chat"     : {"chat_option": 3},
+        },
+    )
     principal     = user_principal(app, 12345)
     seen_contexts = PROBE.log("synthesize")
     await load_test_plugin(
@@ -371,20 +369,16 @@ def _schedule_entry(schedule_id: str, **fields: Any) -> dict[str, Any]:
     return {"id": schedule_id, "handler": "scheduled", "cron": {"minute": "*"}, **fields}
 
 
-async def test_run_job_builds_real_system_capability_context(temp_app_root):
+async def test_run_job_builds_real_system_capability_context(app):
     PROBE.script("scheduled", [])
-    app = XiaoQingApp(temp_app_root)
     await load_test_plugin(
         app,
         "scheduled_test",
         SCHEDULED_CONTEXT_SOURCE,
         schedule=[_schedule_entry("poll", group_ids=["qq:123", "qq:456"])],
     )
-    app._reschedule()
-    assert app.scheduler.scheduler is not None
-    (job,) = app.scheduler.scheduler.get_jobs()
 
-    await job.func()
+    await run_schedule(app, "scheduled_test", "poll")
 
     (context,) = PROBE.log("contexts")
     assert context.principal.kind == "scheduled_system"
@@ -398,9 +392,9 @@ async def test_run_job_builds_real_system_capability_context(temp_app_root):
     assert context.capabilities.is_bot_admin is False
 
 
-async def test_scheduled_job_freezes_default_explicit_and_empty_delivery_targets(app):
+async def test_scheduled_job_freezes_default_explicit_and_empty_delivery_targets(temp_app_root):
+    app = configured_app(temp_app_root, default_group_ids=[9])
     adapter = attach_test_channel(app)
-    set_app_config(app, default_group_ids=[9])
     PROBE.script("scheduled", *(segments("scheduled result") for _ in range(3)))
     adapter.send_action = AsyncMock(return_value=True)
     await load_test_plugin(
@@ -413,13 +407,9 @@ async def test_scheduled_job_freezes_default_explicit_and_empty_delivery_targets
             _schedule_entry("explicit", group_ids=["qq:11", "qq:22"]),
         ],
     )
-    app._reschedule()
-    assert app.scheduler.scheduler is not None
-    app.scheduler.scheduler.pause()
-    jobs = {job.id: job for job in app.scheduler.scheduler.get_jobs()}
 
     for schedule_id in ("default", "empty", "explicit"):
-        await jobs[f"plugin.scheduled_test.{schedule_id}"].func()
+        await run_schedule(app, "scheduled_test", schedule_id)
 
     assert PROBE.log("targets") == [
         (DeliveryTarget("group", 9),),
@@ -436,9 +426,7 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
     from plugins.xiaoqing_chat.chat_runtime import ai_route_context
     from plugins.xiaoqing_chat.commands import handle_provider
 
-    app          = XiaoQingApp(temp_app_root)
-    config       = materialize_snapshot_value(app.config_manager.config)
-    config["ai"] = {
+    ai = {
         "providers": {
             "deepseek": {"api_base": "https://a.example", "endpoint_path": "/chat/completions"},
             "zhipu"   : {"api_base": "https://b.example", "endpoint_path": "/chat/completions"},
@@ -452,7 +440,7 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
             "glm-5.2": {"provider": "zhipu", "model": "glm-5.2", "modalities": ["text"]},
         },
     }
-    config["plugins"] = {
+    plugins = {
         "xiaoqing_chat": {
             "ai": {
                 "model_aliases": {"deepseek": "deepseek-flash", "glm": "glm-5.2"},
@@ -460,15 +448,11 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
             }
         }
     }
-    secrets       = materialize_snapshot_value(app.config_manager.secrets)
-    secrets["ai"] = {
-        "providers": {
-            "deepseek": {"api_key": "<DEEPSEEK_API_KEY>"},
-            "zhipu"   : {"api_key": "<ZHIPU_API_KEY>"},
-        }
+    keys = {
+        "deepseek": {"api_key": "<DEEPSEEK_API_KEY>"},
+        "zhipu"   : {"api_key": "<ZHIPU_API_KEY>"},
     }
-    app.config_manager._replace_snapshot(config, secrets)
-    app.identity_service.load_admins(secrets)
+    app = configured_app(temp_app_root, secrets={"ai": {"providers": keys}}, ai=ai, plugins=plugins)
     group_admin_event = {
         "user_id" : 777,
         "group_id": 100,

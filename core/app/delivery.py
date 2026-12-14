@@ -66,7 +66,9 @@ class AppDeliveryMixin:
             action.receipt.add_expected_actions(len(actions) - 1)
         return actions
 
-    async def _send_action(self, action: CanonicalAction) -> bool | None:
+    async def send_action(self, action: CanonicalAction) -> bool | None:
+        """经动作自己的通道发出，返回送达、明确失败或不明（``None``），并据此结算回执。"""
+
         if action.receipt:
             action.receipt.defer_to_transport()
         sink = current_action_sink.get()

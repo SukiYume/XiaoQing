@@ -6,7 +6,7 @@ import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp import ClientSession, web
@@ -181,7 +181,7 @@ async def test_captured_receipt_waits_for_transport_failure():
     token = current_action_sink.set(sink)
     try:
         await send_with_receipt(
-            AppDeliveryMixin()._send_action, message_action("review", user_id=1), receipt
+            AppDeliveryMixin().send_action, message_action("review", user_id=1), receipt
         )
     finally:
         current_action_sink.reset(token)
@@ -201,9 +201,9 @@ async def test_receipt_helper_does_not_count_core_partial_success_twice(temp_app
     )
     receipt.add_expected_actions(1)
     action = message_action("review", user_id=1)
-    await send_with_receipt(app._send_action, action, receipt)
+    await send_with_receipt(app.send_action, action, receipt)
     assert callbacks == []
-    await send_with_receipt(app._send_action, action, receipt)
+    await send_with_receipt(app.send_action, action, receipt)
     assert callbacks == ["commit"]
 
 
@@ -261,7 +261,7 @@ async def test_split_reply_keeps_going_unless_its_first_chunk_is_rejected(
         unknown  = lambda: settled.append(None),
     )
 
-    assert await app._send_action(action) is outcome
+    assert await app.send_action(action) is outcome
     assert deliver.await_count == sent
     assert settled == [outcome]
 
@@ -287,7 +287,7 @@ async def test_cancel_after_a_delivered_chunk_settles_the_split_reply_as_unknown
     monkeypatch.setattr("core.app.delivery.MESSAGE_SPLIT_DELAY", 30.0)
     action = message_action([{"type": "text", "data": {"text": "x" * 10000}}], group_id=1)
     action.receipt = receipt
-    sending        = asyncio.create_task(app._send_action(action))
+    sending        = asyncio.create_task(app.send_action(action))
     await asyncio.wait_for(first_sent.wait(), 5)
     await asyncio.sleep(0)
     sending.cancel()
@@ -298,29 +298,48 @@ async def test_cancel_after_a_delivered_chunk_settles_the_split_reply_as_unknown
 
 
 @pytest.mark.parametrize("transport", ["http", "ws"])
-async def test_cancelled_action_is_settled_as_unknown(app, monkeypatch, transport):
-    """取消时动作已经交给传输，对方可能已经收到。"""
+async def test_cancelled_action_is_settled_as_unknown(app, transport):
+    """取消时对方已经收到动作，只是还没应答。"""
 
-    started  = asyncio.Event()
-    outcomes = []
+    received  = asyncio.Event()
+    connected = asyncio.Event()
+    outcomes  = []
 
-    async def blocked(*args, **kwargs):
-        started.set()
+    async def action_api(_request: web.Request) -> web.Response:
+        received.set()
         await asyncio.Event().wait()
 
+    async def socket(request: web.Request) -> web.WebSocketResponse:
+        peer = web.WebSocketResponse()
+        await peer.prepare(request)
+        async for _message in peer:
+            received.set()
+        return peer
+
+    async def on_connect() -> None:
+        connected.set()
+
+    peer_app = web.Application()
+    peer_app.add_routes([web.post("/send_private_msg", action_api), web.get("/ws", socket)])
     adapter = attach_test_channel(app)
-    if transport == "http":
-        monkeypatch.setattr("core.channels.onebot.transport.aiohttp_request_bounded", blocked)
-        adapter.http_sender = OneBotHttpSender("http://example.invalid", "", MagicMock())
-    else:
-        adapter.ws_client = OneBotWsClient("ws://peer", "", on_event=Mock(), on_connect=AsyncMock())
-        adapter.ws_client._ws = SimpleNamespace(send=blocked)
-    action = message_action("sample", user_id=5, receipt=recorded_receipt(outcomes))
-    task = asyncio.create_task(app._send_action(action))
-    await asyncio.wait_for(started.wait(), 2)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    async with TestServer(peer_app) as peer, ClientSession() as session:
+        running = None
+        if transport == "http":
+            adapter.http_sender = OneBotHttpSender(str(peer.make_url("")), "", session)
+        else:
+            uri = str(peer.make_url("/ws").with_scheme("ws"))
+            adapter.ws_client = OneBotWsClient(uri, "", on_event=Mock(), on_connect=on_connect)
+            running = asyncio.create_task(adapter.ws_client.run())
+            await asyncio.wait_for(connected.wait(), 5)
+        action = message_action("sample", user_id=5, receipt=recorded_receipt(outcomes))
+        sending = asyncio.create_task(app.send_action(action))
+        await asyncio.wait_for(received.wait(), 5)
+        sending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sending
+        if running:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
     assert outcomes == [None]
 
 
@@ -372,7 +391,7 @@ async def test_sensitive_reply_stays_out_of_the_logs(app, caplog):
     adapter = attach_test_channel(app)
     async with TestServer(api_app) as upstream, ClientSession() as session:
         adapter.http_sender = OneBotHttpSender(str(upstream.make_url("")), "", session)
-        context = SimpleNamespace(current_channel_id="qq", send_action=app._send_action)
+        context = SimpleNamespace(current_channel_id="qq", send_action=app.send_action)
         with caplog.at_level(logging.DEBUG):
             assert await send_sensitive_private(context, 123, message) is True
     assert received[0]["message"][0]["data"]["text"].endswith(code)

@@ -22,10 +22,10 @@ from tests.helpers.app_test_support import (
     PROBE,
     UNUSED_COMMAND_SOURCE,
     XiaoQingApp,
+    configured_app,
     load_shipped_plugin,
     load_test_plugin,
     say,
-    set_app_config,
 )
 from tests.helpers.assertions import logged_events
 from tests.helpers.asyncio_tools import wait_until
@@ -50,8 +50,7 @@ async def _app(
 ) -> XiaoQingApp:
     """装好账本、两个来源插件和聊天替身；``options`` 是 ``plugins.xiaoqing_companion`` 的配置。"""
 
-    app = XiaoQingApp(temp_app_root)
-    set_app_config(app, plugins={"xiaoqing_companion": options or {}})
+    app = configured_app(temp_app_root, plugins={"xiaoqing_companion": options or {}})
     await load_shipped_plugin(app, "xiaoqing_companion")
     for source in ("mail_demo", "calendar_demo"):
         await load_test_plugin(
@@ -734,8 +733,10 @@ async def test_context_snapshot_gathers_each_source_and_skips_the_ones_that_fail
     temp_app_root,
 ):
     scope = private_scope(ME)
-    app   = XiaoQingApp(temp_app_root)
-    set_app_config(app, plugins={"xiaoqing_companion": {"default_on": [scope, group_scope(GROUP)]}})
+    app   = configured_app(
+        temp_app_root,
+        plugins={"xiaoqing_companion": {"default_on": [scope, group_scope(GROUP)]}},
+    )
     await load_shipped_plugin(app, "xiaoqing_companion")
     await load_test_plugin(
         app, "mail_demo", UNUSED_COMMAND_SOURCE, uses_services=["companion.offer"]

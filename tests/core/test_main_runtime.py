@@ -30,13 +30,19 @@ def restore_signal_handlers():
         signal.signal(sig, handler)
 
 
-@pytest.mark.parametrize("errors", [(), ("pending plugin cleanup",)])
-async def test_main_reports_incomplete_shutdown(monkeypatch, capsys, errors):
+_CONTROL_STOP = signal.SIGBREAK if sys.platform == "win32" else signal.SIGTERM
+
+
+@pytest.mark.parametrize(
+    ("stop_signal", "errors"),
+    [(signal.SIGINT, ()), (_CONTROL_STOP, ()), (signal.SIGINT, ("pending plugin cleanup",))],
+)
+async def test_main_reports_incomplete_shutdown(monkeypatch, capsys, stop_signal, errors):
     """收到停止信号后同一退出路径区分完整回收与残留错误，避免服务进程误报成功。"""
     from core import app as app_module
 
     async def start_then_interrupt() -> None:
-        signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(stop_signal)
 
     app = SimpleNamespace(start=start_then_interrupt, stop=AsyncMock(), shutdown_errors=errors)
     monkeypatch.setattr(app_module, "XiaoQingApp", lambda *_args, **_kwargs: app)
@@ -184,26 +190,3 @@ def test_a_failed_start_exits_non_zero_with_a_diagnostic_and_no_raw_values(
         ), (name, events)
     for leaked in (_VALUE_CANARY, "private.internal", _ROOT_CANARY):
         assert leaked not in output.out + output.err
-
-
-def test_windows_runtime_handles_ctrl_break_for_graceful_shutdown(monkeypatch):
-    installed: dict[object, object] = {}
-    scheduled: list[object]         = []
-    marker                          = object()
-
-    class Loop:
-        def call_soon_threadsafe(self, callback) -> None:
-            scheduled.append(callback())
-
-    monkeypatch.setattr(entrypoint.sys, "platform", "win32")
-    monkeypatch.setattr(entrypoint.signal, "SIGBREAK", marker, raising=False)
-    monkeypatch.setattr(
-        entrypoint.signal, "signal", lambda sig, handler: installed.__setitem__(sig, handler)
-    )
-
-    entrypoint._install_stop_signal_handlers(Loop(), lambda: "stopped")  # type: ignore[arg-type]
-
-    assert signal.SIGINT in installed
-    assert marker in installed
-    installed[marker](marker, None)  # type: ignore[operator]
-    assert scheduled == ["stopped"]

@@ -19,7 +19,7 @@ from core.runtime.models import PluginManifest
 from core.sdk.interfaces import PluginPrincipal
 from core.sdk.web import web_visitor
 from core.shared.exceptions import ConfigLoadError
-from tests.helpers.app_test_support import load_test_plugin, log_in, set_app_config, web_host
+from tests.helpers.app_test_support import configured_app, load_test_plugin, log_in, web_host
 
 SITE = """
 from starlette.applications import Starlette
@@ -137,11 +137,11 @@ async def test_login_codes_go_only_to_people_core_has_identified(tmp_path):
 
 
 async def test_sites_listen_while_the_bot_runs_and_a_busy_port_stops_nothing_else(
-    app, unused_tcp_port_factory
+    temp_app_root, unused_tcp_port_factory
 ):
     login, public = unused_tcp_port_factory(), unused_tcp_port_factory()
-    set_app_config(
-        app,
+    app = configured_app(
+        temp_app_root,
         web     = {"enabled": True, "host": "127.0.0.1", "port": login, "secure_cookie": False},
         plugins = {"station": {"web_port": public}},
     )

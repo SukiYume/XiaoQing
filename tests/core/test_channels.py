@@ -104,7 +104,7 @@ async def test_settlement_replay_and_forget_across_channels(temp_app_root):
     await restored.replay("probe", app.identity_service, settle)
     assert replayed == [("probe", targets, "request")]
     for owner in ("tg:42", "qq:42"):
-        await app._create_user_schedule(owner, {"at": time.time() + 3600}, "run", {})
+        await app.create_user_schedule(owner, {"at": time.time() + 3600}, "run", {})
     try:
         await app.plugin_context.forget_scope(format_scope("tg", "private", 42))
         assert (
@@ -372,7 +372,7 @@ async def test_invalid_adapter_parts_roll_back_before_send(temp_app_root, parts)
     )
     app.channel_manager.adapters["origin"] = adapter
     with pytest.raises(ValueError, match="original target"):
-        await app._send_action(action)
+        await app.send_action(action)
     assert outcomes == [False]
     adapter.send_action.assert_not_awaited()
 
@@ -408,7 +408,7 @@ async def test_inline_reply_excludes_sensitive_private_action(temp_app_root, mon
         user_id    = "requester",
         group_id   = "group",
     )
-    context = SimpleNamespace(current_channel_id="source", send_action=app._send_action)
+    context = SimpleNamespace(current_channel_id="source", send_action=app.send_action)
 
     async def process(event):
         assert await send_sensitive_private(context, event.user_id, [text("private credential")])

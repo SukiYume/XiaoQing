@@ -17,10 +17,10 @@ from plugins.xiaoqing_companion import ledger
 from tests.helpers import REPOSITORY_ROOT, private_scope
 from tests.helpers.app_test_support import (
     XiaoQingApp,
+    configured_app,
     detach_repository_plugin_modules,
     load_shipped_plugin,
     say,
-    set_app_config,
 )
 from tests.helpers.xiaoqing_agent_test_support import run_unattended_schedule
 
@@ -31,11 +31,9 @@ async def _app(temp_app_root: Path) -> XiaoQingApp:
     """账本、agent（它的人设卡读聊天的配置，聊天也装上）和打开了的示例插件；对方的账本默认开着，
     agent 开着、不读记忆。"""
 
-    app = XiaoQingApp(temp_app_root)
-    set_app_config(
-        app,
-        enable_plugin_schedules = False,
-        plugins                 = {
+    app = configured_app(
+        temp_app_root,
+        plugins={
             "xiaoqing_companion": {"default_on": [private_scope(FRIEND)]},
             "xiaoqing_agent"    : {"enabled": True, "use_memory": False},
         },

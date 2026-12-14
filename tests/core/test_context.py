@@ -2,6 +2,7 @@
 PluginContext 单元测试
 """
 
+import asyncio
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -164,9 +165,8 @@ class TestPluginContextMethods:
     ):
         manager                        = SessionManager()
         sample_context.session_manager = manager
-        await sample_context.create_session({"step": 1}, timeout=30)
-        stored = manager._sessions[("qq", "12345", "67890")]
-        stored.updated_at -= 31
+        await sample_context.create_session({"step": 1}, timeout=0.02)
+        await asyncio.sleep(0.05)
 
         assert await sample_context.get_session() is None
         assert await manager.peek(12345, 67890) is None

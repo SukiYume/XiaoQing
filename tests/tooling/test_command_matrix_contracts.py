@@ -49,7 +49,7 @@ def test_unsuccessful_replies_exit_nonzero(monkeypatch, capsys, failure):
         action.segments[0].data["text"] = "命令执行失败"
 
     async def smoke():
-        matrix._check(case, actions)
+        matrix.check_reply(case, actions)
 
     monkeypatch.setattr(matrix, "smoke", smoke)
     assert matrix.main([]) == 1
