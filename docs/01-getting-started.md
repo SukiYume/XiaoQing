@@ -7,7 +7,7 @@
 本章的例子用 ID 为 `qq` 的 OneBot 通道。只用 Telegram 或自己写的客户端也可以，把第 3 步换成[通道配置](06-configuration.md#qqtelegram-与自定义通道)里对应的小节，其余步骤相同。
 
 > [!TIP]
-> 想先了解整体架构和术语，可以先浏览 [项目概览](00-overview.md)。如果你已经跑通小青、只需要调整参数或查看插件命令，可以直接跳到 [配置详解](06-configuration.md) 或 [插件使用手册](09-plugins.md)。
+> 想先了解整体架构和术语，可以先浏览[项目概览](00-overview.md)。如果你已经跑通小青、只需要调整参数或查看插件命令，可以直接跳到[配置详解](06-configuration.md)或[插件使用手册](09-plugins.md)。
 
 整个过程有两个程序在配合：OneBot（例如 NapCatQQ）登录 QQ、收发消息，XiaoQing 处理消息。它们之间有两条路，都通了才能收到回复：
 
@@ -192,7 +192,7 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 }
 ```
 
-完整字段、一个模型失败时换下一个的规则（fallback）、插件配置和安全边界，见 [配置详解](06-configuration.md)。
+完整字段、一个模型失败时换下一个的规则（fallback）、插件配置和安全边界，见[配置详解](06-configuration.md)。
 
 ---
 
@@ -361,7 +361,7 @@ Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-
 
 ## 5. 首次验证
 
-先在私聊里给小青发送 `/echo 你好`。收到 `你好`，说明上报和回复两条路都通了，这一步无需模型密钥。没有收到时，按下面的 [服务消息响应排查](#服务消息响应排查) 逐项检查。
+先在私聊里给小青发送 `/echo 你好`。收到 `你好`，说明上报和回复两条路都通了，这一步无需模型密钥。没有收到时，按下面的[服务消息响应排查](#服务消息响应排查)逐项检查。
 
 接着用 `admin_user_ids` 里的账号私聊小青，依次发送：
 
@@ -426,7 +426,7 @@ python scripts/run_command_matrix.py
 5. 最后一行 `process.failed` 是退出的原因。它的 `error.at` 指向 `core/shared/log.py` 时，检查运行目录下的 `logs/` 能否创建和写入。
 6. Windows 生产启动链的监控器会按逐渐变长的间隔反复重启 Bot。改好配置后，可以等下一次重启，也可以按上文的重启流程手动重启。
 
-事件含义见 [配置详解的启动时读不到有效配置](06-configuration.md#启动时读不到有效配置)。
+事件含义见[配置详解的启动时读不到有效配置](06-configuration.md#启动时读不到有效配置)。
 
 ### 服务消息响应排查
 

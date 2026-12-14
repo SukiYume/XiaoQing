@@ -98,7 +98,7 @@ These examples check the home temperature and humidity, turn off a bulb and turn
 
 The plugin finds the properties, actions, and events each device exposes through MIoT, Xiaomi's device specification. Structured calls give you exact control. The XiaoQing agent also uses these commands to check and control devices for you.
 
-**What it can and can't control**
+**Supported devices and limits**
 
 - Temperature and humidity come directly from your sensors. Weather comes from Open-Meteo.
 - You can only turn infrared bulbs on or off. Infrared air conditioners also support mode, temperature, fan, and swing. Selected controls, including exact fan levels and swing, are sent silently through your XiaoAi speaker. The reply marks them as unconfirmed. Infrared devices don't report their status, so check the device itself.
@@ -276,7 +276,7 @@ When this plugin is on, XiaoQing follows her interests online when her routine g
 
 The `reasoning` route is required. Without it she doesn't browse and only records that the model isn't configured. The `vision` and `transcription` routes and `ffmpeg` and `ffprobe` on PATH are optional. Without them she doesn't collect memes, she uses only subtitles and text when watching videos, and sections without subtitles have no speech transcript. The chat plugin has another switch, `life.enable_online_life`, which defaults to `true`. If either switch is off, chat works as if this plugin weren't installed.
 
-**What she does**
+**Her activities**
 
 - **Browse**: She looks at popular videos, search results, top comments, and danmaku (time-synced comments) on Bilibili. She also uses Zhihu and Weibo trending lists, Baidu Baike, and Chinese Wikipedia. She follows the `〔作息〕` (routine) section of her persona card. She doesn't browse while asleep. By default, she also doesn't browse during busy times such as class, so she may browse only when she's free.
 - **Remember and learn**: She records when she found something, what it was about, and what she thought of it. She also learns slang, expressions, and memes. Terms and expressions need an exact quote from the source, checked on this computer.
@@ -349,11 +349,11 @@ This plugin doesn't talk to people directly and is on by default. If it's off or
 
 Without `reasoning`, the plugin can still save and find memories, but it can't organize them. Nightly organizing calls the model, up to 16 times a day by default.
 
-**What it stores**
+**Stored content**
 
 Memory has four layers. Events are original records that are added but never edited, including every chat message and what happened in each task. Notes are separate memories with a scope, source, and exact quote. Pages are organized information about a person, a group, or XiaoQing herself. Each line cites notes, and the page has a total character limit. The resident block is a short section added to the prompt for each turn, selected by the program without a model call. Chat and the agent write events. Notes come from nightly organization, from chat after it sends a reply, and from online life after a scheduled check. Nightly organization writes the pages.
 
-**How it is used**
+**When memory is used**
 
 - **In chat**: Before every reply, XiaoQing looks up memories once. This happens in memory without a model call. She uses the speaker's page, the group page, relevant past events, and her own recent activities. In private chat, she also gets the current Pendo agenda. The agent uses the requester's page when it starts a new task session.
 - **When organizing**: The plugin checks every 30 minutes. During its default 02:00–05:00 nighttime window, or when 150 new events have built up, it runs in the background. It writes notes, combines pages, checks them against the original text, and cleans up.
@@ -419,7 +419,7 @@ If a person or group sets their own switch, it overrides `default_on`.
 > [!NOTE]
 > Turning on your own ledger also lets the chat plugin contact you first in private chat. `xiaoqing_chat` decides whether and when to say anything.
 
-**How XiaoQing uses a ledger**
+**Using a ledger**
 
 1. Each scheduled check first finds the ledgers that are on. She privately contacts only people whose ledger is on, and for groups, sorted material can also be used in conversations she starts there.
 2. Items due within two hours come first. The rest are ranked by importance and by how people responded to similar items over the last 30 days. She chooses a suitable item from the top of the list when drafting a message, and chat decides whether and how to mention it.
@@ -441,7 +441,7 @@ If a person or group sets their own switch, it overrides `default_on`.
 
 Send `/companion web` in private chat to get a one-time login code and the page's address. The code works once within 7 days, and the login lasts 7 days. After you log in, you can see your own agent tasks, approve or reject actions waiting for you, delete scheduled tasks, switch your ledger, and read the page of memories XiaoQing keeps about you. The page shows only your own information, and Pendo's navigation also links to it. A section is marked unavailable if `xiaoqing_agent` or `xiaoqing_memory` isn't installed or turned on.
 
-**Who offers material, and the limits**
+**Sources and limits**
 
 - These plugins offer material: `arxiv_filter` (the day's filtered papers), `ads_paper` (new citations, new papers, deadlines), `codex` (the daily arXiv summary), `pendo` (events and tasks when they become due, the daily briefing), `xiaoqing_agent` (results of scheduled tasks), `github`, `apod`, `twitter`, and `example_source`. `github`, `apod`, and `twitter` offer material only to the ledgers listed in their own `offer_scopes`.
 - By default, a ledger keeps at most 30 items that haven't been mentioned, one source can offer at most 10 items in 24 hours, and the same item isn't accepted again within 30 days of being mentioned.
@@ -485,11 +485,11 @@ This plugin is off by default. Models in the `agent` route must support tool cal
 
 The first three are messages to XiaoQing: add a task to submit a weekly report at 3:00 tomorrow afternoon, draw a sine and cosine chart (Bot administrators only), and check for new articles tomorrow morning (private chat). Anyone can use `/agent`. `status` shows running tasks, `stop` stops them, `result` sends a result again, `schedule` lists and cancels your scheduled tasks, and `approve` allows an action that is waiting for you. `schedule`, `approve`, and `reject` work only in private chat.
 
-**What she can do for each person**
+**Permissions**
 
 The agent uses the requester's current permissions and checks them, along with where each command can be used, every time. Existing XiaoQing commands work as if you had sent them yourself. Python, Shell, and file access follow `/shell`, SSH follows `/ssh`, and Codex follows `/codex`. The `plugin.json` files for those three commands limit them to Bot administrators. In private chat, Bot administrators can also ask her to work in other chats, such as reading a group's recent messages, saying something there as herself, or withdrawing a message. All of this goes through `/channel`.
 
-**How a task runs**
+**Running a task**
 
 - When you clearly talk to XiaoQing, the `triage` route first decides whether you're chatting, starting a task, checking its progress, stopping it, or adding something to a running task.
 - The task runs in the background. If it finishes within `inline_wait_seconds` (12 by default), the result becomes the reply to that message. Otherwise, the turn ends quietly, and when the task is done she sends the result to the original chat, mentioning the requester first in a group. If the result can't be delivered, use `/agent result` to send it again.

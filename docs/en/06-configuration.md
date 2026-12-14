@@ -71,7 +71,7 @@ ConfigLoadError
 
 The logs never show configuration values, addresses, or exception messages.
 
-Problems with `secrets.json` use the same events, with `source=secrets`. Core does not use credentials from an invalid file. See [what happens when a read fails](#what-happens-when-a-read-fails). Whether the process can start depends on Inbound:
+Problems with `secrets.json` use the same events, with `source=secrets`. Core does not use credentials from an invalid file. See [what happens when a read fails](#read-failures). Whether the process can start depends on Inbound:
 
 - If Inbound is enabled with at least one listener address, as in the example configuration, but the secrets file is missing or invalid, or has no nonempty `inbound_token`, the listener cannot start. The process logs `process.failed` and exits with code 1.
 - If there is no Inbound listener to start, the process can start, but it has no administrators and no usable credentials.
@@ -843,7 +843,7 @@ You can use `/set_secret` only for a path that already exists. If it does not ex
 | Updating an existing plugin credential, AI key or administrator list with private `/set_secret` | Subsequent reads use the snapshot published after the write succeeds |
 | OneBot or Inbound token, connection address or port | Stop the service, update XiaoQing and OneBot, then start the service |
 
-### What happens when a read fails
+### Read failures
 
 Core validates both files at startup. Invalid public settings prevent startup. Missing or invalid secrets leave administrator access and credentials unavailable. An enabled Inbound listener requires a valid nonempty token. Correct the files and restart.
 
@@ -872,5 +872,5 @@ Before you go live, check that:
 ## Next steps
 
 - First deployment: [getting started](01-getting-started.md)
-- Plugin settings: [plugin manual](09-plugins.md)
+- What each plugin does, with links to its README: [plugin manual](09-plugins.md)
 - How messages move through the network: [message flow](08-message-flow.md)

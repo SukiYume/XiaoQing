@@ -10,7 +10,7 @@
 
 ## 使用条件
 
-- `search`、`author`、`abstract`、`stats`、`journal`、`cite`、`cite-network`、`related`、`summarize`、`daily` 和 `ref_add` 都需要 SciX API Token。你可以在 [SciX 账户设置](https://scixplorer.org/user/settings/token) 生成，原 NASA ADS Token 也可以使用。`note`、`writing`、`topics`、`deadline`、`me`、`refs` 只读写本地资料，不需要 Token。
+- `search`、`author`、`abstract`、`stats`、`journal`、`cite`、`cite-network`、`related`、`summarize`、`daily` 和 `ref_add` 都需要 SciX API Token。你可以在 [SciX 账户设置](https://scixplorer.org/user/settings/token)生成，原 NASA ADS Token 也可以使用。`note`、`writing`、`topics`、`deadline`、`me`、`refs` 只读写本地资料，不需要 Token。
 - `aiohttp` 用来发送 HTTP 请求，随基础安装一起安装。缺少它时插件不会加载，日志会写明缺少哪个模块。
 - 想看中文摘要，要配置统一 AI 的 `summary` route。route 决定一项 AI 任务使用哪些模型。没有配置时，`/paper summarize` 会显示摘要原文。
 - 找不到 SciX 摘要时，插件会查询 arXiv 和 Europe PMC 的公开接口，它们不需要凭据。

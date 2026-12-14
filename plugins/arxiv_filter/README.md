@@ -60,7 +60,7 @@ python -m pip install ".[arxiv-ml]"
 
 每条反馈会记录 arXiv 编号、标题、判断、时间和原话。你直接发送命令时，原话是命令参数。agent 替你操作时，原话来自 Core 交给插件的、你这次说过的话。同一篇标记多次时，以最后一次为准。
 
-### 哪些账本会收到论文
+### 接收论文的账本
 
 主动素材账本保存小青以后可以主动聊起的内容。定时检查成功筛出论文后，会把论文交给下面这些账本，关闭的账本不会保存：
 
@@ -68,7 +68,7 @@ python -m pip install ".[arxiv-ml]"
 - 给过论文反馈的人或群。
 - 部署配置 `plugins.arxiv_filter.offer_scopes` 中的人或群，分别写成 `u-2-qq-gezdg` 或 `g-2-qq-gq2tm`。例如，某人不在推送群里，但模型根据他的笔记训练，就可以把他的范围写在这里。
 
-### 怎样选出两篇
+### 两篇论文的选法
 
 没有反馈时，按模型分数从高到低排序。有反馈时，插件会比较论文标题的含义，按下面两步调整分数：
 
@@ -294,7 +294,7 @@ data/arxiv_filter/
 | `interest_model/knn_arxiv.py` | k-NN 兴趣模型，用 `sentence-transformers/all-mpnet-base-v2` 编码，把正样本和部分负样本的 embedding 存成兴趣库。首次编码后把 embedding 缓存在输出目录的 `emb_cache/` | `best_model_knn/` |
 | `interest_model/multi_interest_arxiv.py` | 多兴趣模型，用 KMeans 聚出兴趣中心，再用逻辑回归打分 | `best_model_interest/` |
 
-训练新模型后，要让插件使用它，把 `config.json` 里的 `model.path` 改成对应目录名（`knn_arxiv.py` 训练结束时会打印这行配置）。`model.knn_path` 指向 k-NN 模型，用来按反馈重排论文，见“怎样选出两篇”。
+训练新模型后，要让插件使用它，把 `config.json` 里的 `model.path` 改成对应目录名（`knn_arxiv.py` 训练结束时会打印这行配置）。`model.knn_path` 指向 k-NN 模型，用来按反馈重排论文，见“两篇论文的选法”。
 
 ---
 

@@ -5,7 +5,7 @@
 本章跟着一条消息走一遍 Core：你在私聊里发送 `/echo 你好`，小青回复 `你好`。这条消息会经过网络接收、事件标准化、命令匹配、插件执行和发送回复。本章按这个顺序讲，也会说明群聊、多轮会话和普通闲聊有什么不同。账号、范围和回复目标的约定见[系统架构](02-architecture.md#账号范围与回复目标)。
 
 > [!TIP]
-> 阅读本章前，可以先浏览 [项目概览](00-overview.md) 了解 OneBot、Core 与插件的基本分工；读完想定位具体源码文件，再看 [Core 模块](04-core-modules.md)。
+> 阅读本章前，可以先浏览[项目概览](00-overview.md)了解 OneBot、Core 与插件的基本分工；读完想定位具体源码文件，再看 [Core 模块](04-core-modules.md)。
 
 每条消息都有自己的 request ID。出现漏回或重复回复时，可以用它在日志里找到每一步，再看处理停在哪里。下面是标准 HTTP 上报的 `/echo 你好` 在 INFO 级别留下的主要日志，省略了时间、级别和部分字段：
 
@@ -167,7 +167,7 @@ Step A 决定消息能不能进入后面的处理流程。只要满足以下任�
 
 ### A. 处理门控
 
-这里创建消息上下文，并决定要不要继续处理。具体条件和聊天插件什么时候观察消息，见 [处理门控](#4-处理门控)。Bot 自己发出的消息在这里直接丢弃，避免循环触发。
+这里创建消息上下文，并决定要不要继续处理。具体条件和聊天插件什么时候观察消息，见[处理门控](#4-处理门控)。Bot 自己发出的消息在这里直接丢弃，避免循环触发。
 
 ### B. URL 解析
 
@@ -192,7 +192,7 @@ await plugin.handle_session(request, context)
 > [!WARNING]
 > 不要在 `handle_session()` 里调用 `context.update_session()`。Core 已经开始修改这个会话，再次更新会抛出 `RuntimeError`。
 
-调用前，Dispatcher 会按 [权限模型](07-advanced.md#权限模型) 重新检查。对于提供命令的插件，这个人此刻还必须能使用会话所属插件的至少一条顶层命令。权限被撤销或当前场景不再允许时，会话关闭，用户会收到“你在这里已经不能再用这个功能，会话已关闭”。
+调用前，Dispatcher 会按[权限模型](07-advanced.md#权限模型)重新检查。对于提供命令的插件，这个人此刻还必须能使用会话所属插件的至少一条顶层命令。权限被撤销或当前场景不再允许时，会话关闭，用户会收到“你在这里已经不能再用这个功能，会话已关闭”。
 
 用户发送 `退出`、`取消`、`exit`、`quit` 或 `q` 时，Core 先调用插件的 [`close_session()`](03-plugin-development.md#close_session) 清理资源，再结束会话，回复“已退出当前对话”。这条消息不会到达 `handle_session()`。
 
@@ -301,7 +301,7 @@ flowchart TD
 
 无论修改发生在 `handle_session()` 还是 `update_session(callback)` 中，正常结束后都会一次保存；中途出错或取消时，不保存改到一半的内容。会话处理函数抛出普通异常时，Core 向用户返回错误信息，并尝试关闭这个会话。
 
-每个键下只有一个 Session，再次 `create_session()` 会替换它。Session 只属于创建它的插件：Dispatcher 根据插件名选择 `handle_session()`，再用通道、用户和群把不同用户的数据分开。空闲超过 `session_timeout` 的会话会过期，默认值见 [运行时与数据](06-configuration.md#运行时与数据)。
+每个键下只有一个 Session，再次 `create_session()` 会替换它。Session 只属于创建它的插件：Dispatcher 根据插件名选择 `handle_session()`，再用通道、用户和群把不同用户的数据分开。空闲超过 `session_timeout` 的会话会过期，默认值见[运行时与数据](06-configuration.md#运行时与数据)。
 
 ---
 
@@ -318,7 +318,7 @@ flowchart TD
     T -.-> C
 ```
 
-gate 的并发、排队和关停规则见[系统架构的插件运行时](02-architecture.md#插件运行时)，字段和默认值见 [执行治理](06-configuration.md#插件执行配置)。
+gate 的并发、排队和关停规则见[系统架构的插件运行时](02-architecture.md#插件运行时)，字段和默认值见[执行治理](06-configuration.md#插件执行配置)。
 
 插件无法处理命令时，Core 会在回复里说明原因，并附上这一轮的 request ID：
 
@@ -432,7 +432,7 @@ Core 按通道、机器人账号、群、发送者和消息 ID 去重，没有�
 
 ### 插件
 
-`plugin_execution` 还会分别限制每个插件的入口队列、同时运行数、总时间、及同步任务预算。完整说明见 [执行治理](06-configuration.md#插件执行配置)。
+`plugin_execution` 还会分别限制每个插件的入口队列、同时运行数、总时间、及同步任务预算。完整说明见[执行治理](06-configuration.md#插件执行配置)。
 
 ### 配置切换
 

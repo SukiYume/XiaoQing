@@ -5,7 +5,7 @@
 这篇文档讲怎么写插件，也是 `plugin.json` 全部字段的唯一参考。跟着教程，你会先写出一个适用于各个通道的问候命令 `greet_demo`，再给同一个插件加上会话、定时任务和持久数据，最后学会调用别的插件。只想查函数签名时，直接看 [API 签名速查](05-api-reference.md)，账号、范围和回复目标的约定见[系统架构](02-architecture.md#账号范围与回复目标)。
 
 > [!TIP]
-> 开始前先按 [快速开始](01-getting-started.md) 把 Bot 跑起来。只写一个简单命令时，读完 [创建命令插件](#创建命令插件) 就够了，后面的章节用到时再看。
+> 开始前先按[快速开始](01-getting-started.md)把 Bot 跑起来。只写一个简单命令时，读完[创建命令插件](#创建命令插件)就够了，后面的章节用到时再看。
 
 每个插件独立管理代码、配置和数据目录，能够在其他插件缺席时单独加载。跨插件协作通过 Core 签发的能力完成。提供方在清单的 `services` 中声明接口，调用方用 `uses_services` 申请，并处理服务缺席、超时和执行失败。插件从 `core.sdk` 导入接口，从 `core.shared` 导入通用工具，从 `core.sdk.address` 和 `core.sdk.types` 读取地址与标准消息。应用装配、内部调度和协议实现分别由 `core.app`、`core.runtime` 和各通道子包负责。
 
@@ -288,7 +288,7 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 }
 ```
 
-时间按 Bot 配置的时区算，`cron` 里写 `timezone` 可以单独指定。到点后，Core 调用 `main.py` 里的 `scheduled_daily()`，写法见 [调度函数](#调度函数)。`qq:123456789` 是占位群地址：`plugin.json` 随仓库发布，不要写真实群号。真实群号要写进部署配置，后面会讲。
+时间按 Bot 配置的时区算，`cron` 里写 `timezone` 可以单独指定。到点后，Core 调用 `main.py` 里的 `scheduled_daily()`，写法见[调度函数](#调度函数)。`qq:123456789` 是占位群地址：`plugin.json` 随仓库发布，不要写真实群号。真实群号要写进部署配置，后面会讲。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
@@ -414,7 +414,7 @@ words   = tokenize(request.args, strict=True)  # 引号未闭合时抛出 ValueE
 
 ### `handle_session()`
 
-有些命令要问完一句再等用户回答。`handle()` 里可以开一个 Session（会话）。之后，同一个人在同一处发的消息，Core 会先交给这个入口。只有 URL 或只叫 Bot 名字的消息除外，它们走自己的入口，见 [入口选择顺序](#入口选择顺序)：
+有些命令要问完一句再等用户回答。`handle()` 里可以开一个 Session（会话）。之后，同一个人在同一处发的消息，Core 会先交给这个入口。只有 URL 或只叫 Bot 名字的消息除外，它们走自己的入口，见[入口选择顺序](#入口选择顺序)：
 
 ```python
 async def handle_session(request, context): ...
@@ -423,7 +423,7 @@ async def handle_session(request, context): ...
 `request.text` 是用户这次发的话（已去掉前缀），`request.session` 是可以改的工作副本，用 `session.get()` 读，用 `session.set()` 改。函数正常返回后，Core 一次保存全部修改。如果抛出异常，这次修改不保存，Core 回复一条公开错误提示，调用 [`close_session()`](#close_session)，再结束会话。
 
 > [!WARNING]
-> 在 `handle_session()` 里不要再调用 `context.update_session()`。Core 已经为它开了会话事务，再开一层会抛出 `RuntimeError`，会话也会因此结束。`context.update_session()` 用在 `handle()` 和后台任务里，例子见 [会话](#会话)。
+> 在 `handle_session()` 里不要再调用 `context.update_session()`。Core 已经为它开了会话事务，再开一层会抛出 `RuntimeError`，会话也会因此结束。`context.update_session()` 用在 `handle()` 和后台任务里，例子见[会话](#会话)。
 
 返回值也会影响 Core 怎么处理后面的步骤：
 
@@ -508,7 +508,7 @@ Dispatcher 先清洗消息，再判断这条消息该不该处理。私聊、带
 
 群静音时，跳过 `url` 角色的 `handle()` 和 `handle_smalltalk()`，其他入口照常。
 
-如果消息以命令前缀开头，后面第一个字符是字母，却没有匹配的命令，Core 会统一回复 `❓ 未知命令: /…`，并提示用户查看 `/help`。
+如果消息以命令前缀开头，后面第一个字符是字母或汉字，却没有匹配的命令，Core 会统一回复 `❓ 未知命令: /…`，并提示用户查看 `/help`。
 
 ### 生命周期
 
@@ -615,7 +615,7 @@ Core 按名字在当前加载的模块中查找钩子，以调度身份调用。
 - 忘掉这个范围：Core 删掉还没结算的记录，不再调用 `settle`。这时正在确认的消息也不再发送。
 - 首次写入回执失败时，Core 跳过发送，按未送达直接调用结算钩子，继续处理其他项。钩子按业务标识实现幂等，进程恢复只重放结算。
 
-`settle` 不能和 `receipt` 一起用。`receipt` 是写成闭包的发送回执，用法见 [消息返回](#消息返回)。
+`settle` 不能和 `receipt` 一起用。`receipt` 是写成闭包的发送回执，用法见[消息返回](#消息返回)。
 
 #### 只做维护
 
@@ -766,7 +766,7 @@ log.warning(LogEvent("fetch.failed", source="baike", error=exc))
 log.info(LogEvent("cache.cleared"))
 ```
 
-logger 的名字就是模块名，形如 `plugins.<插件名>.<模块>`。想让 `greet_demo` 的所有模块只显示警告和错误，就在 [日志配置](06-configuration.md#日志配置) 的 `levels` 里设置 `plugins.greet_demo`。也可以写完整的模块名，只改这个模块。
+logger 的名字就是模块名，形如 `plugins.<插件名>.<模块>`。想让 `greet_demo` 的所有模块只显示警告和错误，就在[日志配置](06-configuration.md#日志配置)的 `levels` 里设置 `plugins.greet_demo`。也可以写完整的模块名，只改这个模块。
 
 第一条日志的消息部分会像这样：
 
@@ -885,7 +885,7 @@ async def init(context):
 
 谁能在哪里使用命令，由 `plugin.json` 的 `permission` 和 `contexts` 决定。Core 会先用 `core.sdk.router.command_access` 检查，再调用插件，所以插件不要自己判断管理员身份。
 
-如果有的操作只给管理员，例如写入数据，就把它写成单独的子命令。处理时再确认，这次确实是从这个子命令进来的。完整的检查方式和例子见 [权限模型](07-advanced.md#权限模型)。
+如果有的操作只给管理员，例如写入数据，就把它写成单独的子命令。处理时再确认，这次确实是从这个子命令进来的。完整的检查方式和例子见[权限模型](07-advanced.md#权限模型)。
 
 插件还能让 Bot 在某个群里暂时不闲聊：
 
@@ -895,7 +895,7 @@ context.unmute_group(group_id)
 context.get_mute_remaining(group_id)
 ```
 
-三行依次设置静音、取消静音和查看剩余时间。`duration_minutes` 必须是有限的正数，否则抛出 `ValueError`。`unmute_group()` 返回这个群在取消静音前是否处于静音，`get_mute_remaining()` 返回剩余的分钟数，没有静音时是 0。静音记在内存里，重启后失效。静音时哪些入口照常，见 [入口选择顺序](#入口选择顺序)。
+三行依次设置静音、取消静音和查看剩余时间。`duration_minutes` 必须是有限的正数，否则抛出 `ValueError`。`unmute_group()` 返回这个群在取消静音前是否处于静音，`get_mute_remaining()` 返回剩余的分钟数，没有静音时是 0。静音记在内存里，重启后失效。静音时哪些入口照常，见[入口选择顺序](#入口选择顺序)。
 
 ### 应用服务与调用身份
 
@@ -911,7 +911,7 @@ is_scheduled = context.capabilities.is_system
 - `context.principal` 里有用户、群、会话类型和可以发往哪里。
 - `context.capabilities` 是 Core 按插件声明和当前身份签发的功能。用不了的服务通常是 `None`；`is_bot_admin` 和 `is_system` 始终是布尔值。
 
-`is_bot_admin` 只用来检查具体对象，例如“只有发起人或 Bot 管理员能停掉这个任务”。能不能使用一条命令，仍由 Manifest 声明、Core 判断，见 [权限模型](07-advanced.md#权限模型)。
+`is_bot_admin` 只用来检查具体对象，例如“只有发起人或 Bot 管理员能停掉这个任务”。能不能使用一条命令，仍由 Manifest 声明、Core 判断，见[权限模型](07-advanced.md#权限模型)。
 
 插件要主动发送标准动作时，用 `send_action()`：
 
@@ -1001,7 +1001,7 @@ await context.end_session()
 - **归谁**：交互会话按通道、群和用户标识区分。同一个会话的操作一个接一个处理。一个人在同一处只能有一个会话。创建新会话会直接替换旧会话，即使旧会话属于别的插件，也不调用旧会话的 `close_session()`。
 - **超时**：在设定的空闲时间里没有继续，会话就会结束，Core 每分钟清理一次过期的会话，不调用 `close_session()`。之后需要时，再调用 `create_session()` 开始新的流程。
 - **退出**：用户只发送 `退出`、`取消`、`exit`、`quit` 或 `q` 时，Core 调用 `close_session()` 并结束会话，然后回复 `已退出当前对话`。前后的空格和英文字母大小写不影响判断，这条消息不会交给 `handle_session()`。
-- **权限**：每次继续会话前，Core 都按 [权限模型](07-advanced.md#权限模型) 重新检查。这个人还能使用插件的至少一条顶层命令才会继续。权限被收回，或当前场景不再允许时，Core 会关闭会话。
+- **权限**：每次继续会话前，Core 都按[权限模型](07-advanced.md#权限模型)重新检查。这个人还能使用插件的至少一条顶层命令才会继续。权限被收回，或当前场景不再允许时，Core 会关闭会话。
 - **数据**：会话只存在内存里，重启后全部丢失。Core 创建和读取会话时都会 `deepcopy` 一份数据，所以只放能被复制的普通数据，例如 dict、list、str、数字和布尔值。连接、文件、锁这类对象放进 `context.state`，会话里只存它们的键。
 
 ---
@@ -1083,7 +1083,7 @@ await send_with_receipt(context.send_action, action, receipt)
 文字超过 3000 个字符时，Core 会按消息段的先后顺序自动拆分，优先在换行后断开。想自己拆分时，用 `split_message_segments()`。
 
 > [!WARNING]
-> Core 发送时只处理消息段，不检查里面的图片、语音和文件。返回本地文件或外部图片前，插件要自己限制类型、大小、路径和网络请求，可以用 [HTTP](#http) 和 [外部文本与图片](#外部文本与图片) 里的工具。
+> Core 发送时只处理消息段，不检查里面的图片、语音和文件。返回本地文件或外部图片前，插件要自己限制类型、大小、路径和网络请求，可以用 [HTTP](#http) 和[外部文本与图片](#外部文本与图片)里的工具。
 
 ---
 
@@ -1382,7 +1382,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 | `agent.handle_turn` | `xiaoqing_agent` | `xiaoqing_chat` | 把用户的一轮对话交给 agent |
 | `agent.report_delivery` | `xiaoqing_agent` | `xiaoqing_chat` | 告诉 agent 当轮回复有没有发出 |
 | `agent.schedules` | `xiaoqing_agent` | `xiaoqing_chat` | 列出私聊对象自己排着的定时任务，群里返回空。聊天用它判断小青答应以后再办的事有没有排上 |
-| `agent.run_schedule` | `xiaoqing_agent` | Core | 用户的定时任务到点时，按这个人此刻的身份，在私聊里开始一次没人在场的任务，见 [用户的定时任务](#用户的定时任务) |
+| `agent.run_schedule` | `xiaoqing_agent` | Core | 用户的定时任务到点时，按这个人此刻的身份，在私聊里开始一次没人在场的任务，见[用户的定时任务](#用户的定时任务) |
 | `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion` | 查看这个人私聊里正在运行的和最近的任务、等他点头的事，以及排着的定时任务 |
 | `agent.summary` | `xiaoqing_agent` | `xiaoqing_companion` | 查看这个人有几条定时任务和待批准项 |
 | `agent.decide_approval`、`agent.cancel_schedule` | `xiaoqing_agent` | `xiaoqing_companion` | 在“小青”页上批准或拒绝待批准项，或删除定时任务 |
@@ -1415,7 +1415,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 
 #### 小青的主动素材账本
 
-这些服务都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，具体写法见 [递素材给主动开口](#递素材给主动开口)：
+这些服务都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，具体写法见[递素材给主动开口](#递素材给主动开口)：
 
 | 服务 | 谁能调用 | 用来做什么 |
 |---|---|---|
@@ -1451,7 +1451,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 
 后两项只接受私聊范围（例如 `u-2-qq-gezdg`）。Core 会签发这个人此刻在私聊里的无人值守主体，再用它调用提供服务的插件。服务仍只返回他自己的内容。每项服务返回什么，见 [API 参考的 Capability](05-api-reference.md#capability)。
 
-#### 调用时怎么检查
+#### 每次调用的检查
 
 Core 签发服务入口时固定调用方和主体。每次调用时重新检查提供方、调用方的声明和实时命令权限，插件停止后，它拿到的服务入口随之失效。
 
@@ -1465,7 +1465,7 @@ Core 签发服务入口时固定调用方和主体。每次调用时重新检查
 | `local_tools` | 按 `/shell` 的声明签发，每次调用都会再检查 |
 | `channel_actions` | 按 `/channel` 的声明签发给 `xiaoqing_chat`，每次调用都会再检查。通道要支持管理请求，目前只有 OneBot 通道支持。它通过会返回响应的请求通道工作，不经过发出消息后的观察和回执。发消息仍用 `context.send_action` |
 
-密钥管理、通道操作、arXiv 的 Codex 摘要、agent 的本机工具、SSH 和 Codex，以及会话继续时的检查，都用同一套命令权限，也都由 `core.sdk.router.command_access` 判断。详细规则见 [权限模型](07-advanced.md#权限模型)。
+密钥管理、通道操作、arXiv 的 Codex 摘要、agent 的本机工具、SSH 和 Codex，以及会话继续时的检查，都用同一套命令权限，也都由 `core.sdk.router.command_access` 判断。详细规则见[权限模型](07-advanced.md#权限模型)。
 
 #### 耗时的服务
 
@@ -1503,7 +1503,7 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 | `identity_link` | 在私聊里绑定和解除账号绑定，也能换主账号（`/link`、`/unlink`）。只签发给本人亲自在私聊里发起的调用，定时任务代办时不签发 | `bot_core` |
 | `user_schedules` | 在私聊里创建、查看和删除这个人自己的定时任务。到点后，Core 把任务交给 `agent.run_schedule` | `xiaoqing_agent` |
 
-新服务只要在提供方和调用方的 `plugin.json` 里声明，新 capability 还要先加进 Core 的固定列表。需要一起修改哪些地方，见 [声明式服务](07-advanced.md#声明式服务)。
+新服务只要在提供方和调用方的 `plugin.json` 里声明，新 capability 还要先加进 Core 的固定列表。需要一起修改哪些地方，见[声明式服务](07-advanced.md#声明式服务)。
 
 ### 接入一个新来源
 
@@ -1511,8 +1511,8 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 
 | 想让她…… | 新插件要做的 | 接到哪 |
 |---|---|---|
-| 主动说起这个来源里的事 | 发现值得说的事时调用 `offer_material`，自己给这类事起一个 `kind`（见 [递素材给主动开口](#递素材给主动开口)） | 这个人或群的账本；排序、什么时候说、开关和后续结果的统计都会自动生效 |
-| 替人操作这个来源 | 把操作写成普通的 XiaoQing 命令，在 `plugin.json` 里声明权限和 `effect`（`read` / `write` / `send` / `delete` / `execute`） | agent 的通用命令工具；没人在场的定时任务要写入、删除、运行代码或对外发送时，会按 [命令性质](#命令性质) 先等主人点头 |
+| 主动说起这个来源里的事 | 发现值得说的事时调用 `offer_material`，自己给这类事起一个 `kind`（见[递素材给主动开口](#递素材给主动开口)） | 这个人或群的账本；排序、什么时候说、开关和后续结果的统计都会自动生效 |
+| 替人操作这个来源 | 把操作写成普通的 XiaoQing 命令，在 `plugin.json` 里声明权限和 `effect`（`read` / `write` / `send` / `delete` / `execute`） | agent 的通用命令工具；没人在场的定时任务要写入、删除、运行代码或对外发送时，会按[命令性质](#命令性质)先等主人点头 |
 | 忘掉一个人或群时一起清掉 | 在 `plugin.json` 里声明 `forget`，并在入口模块里写 `async def forget(scope, context)`（见 [`forget(scope, context)`](#forget)） | 用户发送 `/xc reset` 时，Core 会和其他插件一起调用它，没清掉就重试 |
 
 > [!WARNING]
@@ -1674,7 +1674,7 @@ Core 统一记录命令入口抛出的意外异常，用户提示和日志带同
 
 插件入口把意外异常交给 Core。Core 生成公开回复，并按这张表的类别记一条 ERROR 级的 `public_error` 日志，带上请求 ID 和异常的类型与位置。模型错误的 `reason_code` 取自 `AIRequestError.category`。
 
-日志和回复里的 request ID 一样。不过，日志中的 `error` 是传给函数的异常，按 [日志与指标](#日志与指标) 的规则展开；回复里的类型和位置来自决定原因的那个异常，两者可能不同。回复和日志都不会写出异常消息。
+日志和回复里的 request ID 一样。不过，日志中的 `error` 是传给函数的异常，按[日志与指标](#日志与指标)的规则展开；回复里的类型和位置来自决定原因的那个异常，两者可能不同。回复和日志都不会写出异常消息。
 
 后台任务失败或静默改用备用方案时，如果不该打扰用户，就用 `log_public_error()`。它只记同样的日志，不回复。
 

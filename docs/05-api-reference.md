@@ -7,7 +7,7 @@
 写插件时，你可以在这里查一个接口能做什么、要传什么、返回什么，以及失败时会怎样。`text` 代码块是签名，`python` 代码块是用法示例。没有写函数定义的示例要放进插件的异步函数里，其中的 `context` 由 Core 传入。
 
 > [!TIP]
-> 第一次写插件时，先照 [插件开发指南](03-plugin-development.md) 的示例跑通一条命令，再回来查接口。
+> 第一次写插件时，先照[插件开发指南](03-plugin-development.md)的示例跑通一条命令，再回来查接口。
 
 `core` 导出 `VERSION` 和 `get_runtime_version()`，后者在源码目录读取 `pyproject.toml` 的版本，在安装环境读取发行元数据。插件从具体子模块导入接口，例如 `from core.sdk.args import parse`、`from core.sdk.plugin_base import text`。
 
@@ -280,7 +280,7 @@ limit = config_int(context.get_config("limit"), 10, minimum=1, maximum=50)
 await run_sync(func, *args, **kwargs)
 ```
 
-它返回同步函数的结果，也会原样抛出同步函数的异常。每个插件能占用的线程和排队位置都有限，见 [插件执行配置](06-configuration.md#插件执行配置)。队列已满时抛出 `PluginExecutionOverloaded`，插件正在关闭或这次调用已经返回时抛出 `PluginExecutionClosed`，两者都定义在 `core.sdk.execution`。
+它返回同步函数的结果，也会原样抛出同步函数的异常。每个插件能占用的线程和排队位置都有限，见[插件执行配置](06-configuration.md#插件执行配置)。队列已满时抛出 `PluginExecutionOverloaded`，插件正在关闭或这次调用已经返回时抛出 `PluginExecutionClosed`，两者都定义在 `core.sdk.execution`。
 
 ```python
 from core.sdk.plugin_base import run_sync
@@ -298,7 +298,7 @@ report = await run_sync((context.data_dir / "report.txt").read_text, encoding="u
 await gather_bounded(awaitables, *, limit: int)
 ```
 
-结果按输入顺序返回，与谁先完成无关。`limit` 小于 1 时抛出 `ValueError`。任一任务失败或调用方被取消时，函数会取消并等待同批已经开始的任务，关闭还没开始的协程，再抛出那个异常。使用示例见 [并发与背压](07-advanced.md#并发与背压)。
+结果按输入顺序返回，与谁先完成无关。`limit` 小于 1 时抛出 `ValueError`。任一任务失败或调用方被取消时，函数会取消并等待同批已经开始的任务，关闭还没开始的协程，再抛出那个异常。使用示例见[并发与背压](07-advanced.md#并发与背压)。
 
 `offer_material()` 把小青可以主动提起的一件事交给 `xiaoqing_companion`，记进对应的素材账本：
 
@@ -313,7 +313,7 @@ await offer_material(context, payload: dict[str, Any]) -> dict[str, Any] | None
 - 载荷写错时，账本返回 `{"error": 说明}`，函数记一条警告。
 - 没有声明服务、账本插件不在、超时（5 秒）或调用出错时，函数返回 `None`。你的插件可以照常继续。
 
-载荷与完整示例见 [递素材给主动开口](03-plugin-development.md#递素材给主动开口)。
+载荷与完整示例见[递素材给主动开口](03-plugin-development.md#递素材给主动开口)。
 
 `retract_material()` 撤回你的插件交给账本、还没被聊天认领的一条素材：
 
@@ -432,7 +432,7 @@ await context.send_action(action: CanonicalAction) -> bool | None
 > [!WARNING]
 > 返回 `None` 时不要自动重发，否则对方可能收到重复消息。把业务状态标成待确认。
 
-Core 处理一条消息期间，会先收集插件发出的 Action。这时 `True` 只表示 Core 已经收下 Action，还没有确认送达。要等消息真正发出后再更新业务数据，请使用下面的 [发送回执](#发送回执coresdkdelivery)。
+Core 处理一条消息期间，会先收集插件发出的 Action。这时 `True` 只表示 Core 已经收下 Action，还没有确认送达。要等消息真正发出后再更新业务数据，请使用下面的[发送回执](#发送回执coresdkdelivery)。
 
 定时任务主动发送时，Core 还会检查任务的投递模式。`broadcast` 和 `targeted` 可以向任务的目标群发消息，`targeted` 还可以向用户发私聊，私聊收件人按执行时的主账号确定。`reply` 和 `silent` 都不能主动发送。目标不符合规则，或 Action 不是发送群聊、私聊消息时，返回 `False`，并记下 `schedule.action_rejected`。
 
@@ -562,7 +562,7 @@ context.get_mute_remaining(group_id: PeerId) -> float
 
 插件通过 `context.get_command_catalog()` 取得命令目录，通过 `context.list_plugins()` 取得已加载插件的名称。Bot Core 插件提供 `/help`、`/plugins`、`/reload`、`/metrics`、静音命令、`/set_secret`、`/get_secret`、`/link` 和 `/unlink`，权限和场景见 [Bot Core 的 README](../plugins/bot_core/README.md)。`/reload` 只提示重启进程。
 
-完整列表见 [插件使用手册的命令入口速查](09-plugins.md#命令入口速查)。
+完整列表见[插件使用手册的命令入口速查](09-plugins.md#命令入口速查)。
 
 ---
 
@@ -593,7 +593,7 @@ audio = await voice({"text": "早上好"})
 
 ### Core 提供的能力
 
-先在 Manifest 的 `capabilities` 中声明能力。属性名通常就是声明的名称，只有 `scope_forget` 对应 `forget_scope`。每项能力还限定了可以申请它的插件，见 [声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。
+先在 Manifest 的 `capabilities` 中声明能力。属性名通常就是声明的名称，只有 `scope_forget` 对应 `forget_scope`。每项能力还限定了可以申请它的插件，见[声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。
 
 表中的“跟随某条命令”表示：当前用户能在当前场景使用那条命令时，Core 才提供这项能力。每次调用前，Core 还会按最新配置复核。权限被收回后，调用会抛出 `PermissionError`。
 
@@ -644,7 +644,7 @@ await context.capabilities.command_runner(
 | `await entries()` | 列出当前用户自己的任务，按下次运行的先后排列 |
 | `await cancel(id)` | 删除自己的任务。没有这一条或不是他的时返回 `False` |
 
-Core 根据当前用户的主账号确定任务属于谁，插件不能改成别人。时间格式、上限和到点后的处理见 [用户的定时任务](03-plugin-development.md#用户的定时任务)。
+Core 根据当前用户的主账号确定任务属于谁，插件不能改成别人。时间格式、上限和到点后的处理见[用户的定时任务](03-plugin-development.md#用户的定时任务)。
 
 #### `scope_forget`
 
@@ -810,7 +810,7 @@ await context.capabilities.ai.complete(
 ) -> AICompletionResult
 ```
 
-多数调用只需传 `route` 和 `messages`。固定的采样和超时设置放在 route 中，只有这次任务确实需要不同设置时才传参数。取值顺序是调用参数、主配置里这条 route 写明的值、插件用 `declare_route_defaults()` 声明的默认值、Core 的默认值。可用范围和默认值见 [插件 route](06-configuration.md#插件-route)。下面的 `chat` 要换成插件已经配置的 route 名：
+多数调用只需传 `route` 和 `messages`。固定的采样和超时设置放在 route 中，只有这次任务确实需要不同设置时才传参数。取值顺序是调用参数、主配置里这条 route 写明的值、插件用 `declare_route_defaults()` 声明的默认值、Core 的默认值。可用范围和默认值见[插件 route](06-configuration.md#插件-route)。下面的 `chat` 要换成插件已经配置的 route 名：
 
 ```python
 from core.sdk.ai import AIConfigError, AIRequestError
@@ -1123,7 +1123,7 @@ if action is not None:
 ```
 
 > [!WARNING]
-> `unknown` 表示消息可能已经发出。不要在这个回调里恢复成可自动重发的状态。完整示例和取舍见 [消息返回](03-plugin-development.md#消息返回)。
+> `unknown` 表示消息可能已经发出。不要在这个回调里恢复成可自动重发的状态。完整示例和取舍见[消息返回](03-plugin-development.md#消息返回)。
 
 `CommandOutcome` 的字段如下：
 
@@ -1155,7 +1155,7 @@ log = logging.getLogger(__name__)
 log.info(LogEvent("reply.done", chat_id=1))
 ```
 
-哪些字段会显示原值、哪些会写成 `<redacted>`，以及 request ID 和级别约定，见 [插件开发指南的日志与指标](03-plugin-development.md#日志与指标)。
+哪些字段会显示原值、哪些会写成 `<redacted>`，以及 request ID 和级别约定，见[插件开发指南的日志与指标](03-plugin-development.md#日志与指标)。
 
 | 接口 | 说明 |
 |---|---|
@@ -1175,7 +1175,7 @@ log.info(LogEvent("reply.done", chat_id=1))
 2. `XiaoQingApp` 读完配置后，调用 `setup_logging(settings, log_dir)` 切换到配置的日志输出。
 3. `app.start()` 把 `asyncio_exception_handler` 装到事件循环上。没人处理的异常会记成 `asyncio.unhandled`。
 
-配置字段见 [配置详解的日志配置](06-configuration.md#日志配置)。
+配置字段见[配置详解的日志配置](06-configuration.md#日志配置)。
 
 ---
 
@@ -1209,7 +1209,7 @@ except Exception as exc:
     return public_error_response(context, exc, component="hello.handle")
 ```
 
-函数按异常链判断原因。错误类别、说明和日志字段见 [插件开发指南的错误处理](03-plugin-development.md#错误处理)。异常消息既不会写进回复，也不会写进日志。
+函数按异常链判断原因。错误类别、说明和日志字段见[插件开发指南的错误处理](03-plugin-development.md#错误处理)。异常消息既不会写进回复，也不会写进日志。
 
 `component` 是写进日志的固定组件名，例如 `hello.handle`。日志使用 `plugins.<插件名>` logger。`context` 没有合法插件名时，使用 `core.sdk.public_errors`。
 

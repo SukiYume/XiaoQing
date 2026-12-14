@@ -473,14 +473,14 @@ A source plugin can add material or withdraw it if the original item changes. Ch
 
 Scheduled contact respects quiet hours, the recent conversation, and the daily quota for that chat. Group messages also observe the group cooldown. Chat drafts at most once per check. Before sending, it checks the target and available quota again. A reset or a new user message can invalidate the draft.
 
-**What happens after something is said**
+**After something is said**
 
 - Chat records which material it used and reports it after delivery is confirmed.
 - If the ledger is temporarily unavailable after confirmed delivery, chat keeps the item IDs and retries the report on the next check of that conversation.
 - After chat claims an item, the item is **in flight**. Chat won't receive it again, and limits won't remove it. After delivery is confirmed, chat reports that it was said. If sending is refused or the result is unknown, chat puts it back. If no result ever comes back, the ledger puts it back in the inbox after two minutes.
 - A source plugin can offer an item again after it expires. The response says whether XiaoQing has already said it, it's still being handled, or it has expired. The plugin can use this to tell whether she mentioned it.
 
-**How chat decides whether now is a good time**
+**Choosing a good time**
 
 `companion.context` gives a snapshot of the current conversation. In a private chat, it checks these three sources at the same time. Each one can take up to 2 seconds, and anything unavailable is left empty:
 
@@ -492,11 +492,11 @@ The snapshot also shows how the person tended to respond over the last 30 days. 
 
 If the person is busy, XiaoQing starts a private message only for material due within the interval set by `private_min_interval_minutes`. In a private-chat reply, chat adds the first 3 lines of the snapshot summary to what it knows about the person.
 
-**How urgent items are handled sooner**
+**Handling urgent items sooner**
 
 When the ledger receives an item with an importance of at least 0.9, or one due within 30 minutes, it calls `chat.urgent_offer` to wake the related chat. Chat keeps the notice in memory and adds at most one every 5 minutes for the same chat. `xiaoqing_chat.urgent_proactive` runs every minute and checks only chats with notices, using the same process as the regular check. If a notice is missed, the check every 20 minutes still handles the item.
 
-**Which plugins can call these services**
+**Callers of these services**
 
 | Service | Who can call it |
 |---|---|

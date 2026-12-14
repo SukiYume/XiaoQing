@@ -5,7 +5,7 @@
 本篇讲插件在单条命令之外用到的机制，以及运行小青的做法：权限、多轮会话、后台任务、定时任务、服务、网页、并发背压、缓存、错误边界、调试和部署。这些机制由 Core 的运行层提供，插件通过 Manifest 声明和 `context` 使用它们。
 
 > [!TIP]
-> 先用 [插件开发指南](03-plugin-development.md) 写好一个基础插件，再按需要阅读本篇。完整签名见 [API 参考](05-api-reference.md)。
+> 先用[插件开发指南](03-plugin-development.md)写好一个基础插件，再按需要阅读本篇。完整签名见 [API 参考](05-api-reference.md)。
 
 ---
 
@@ -122,7 +122,7 @@ flowchart LR
 
 你可以参考 Codex 插件和 XiaoQing Agent 的完整实现。
 
-agent 还处理了一种特殊情况：命令先预留一张图片并返回发送回执，但 agent 要等稍后才真正发出附件。agent 会保存这份回执，等附件发出后再更新业务状态。附件没发出或任务结束时，释放预留。回执用法见 [发送回执](05-api-reference.md#发送回执coresdkdelivery)。
+agent 还处理了一种特殊情况：命令先预留一张图片并返回发送回执，但 agent 要等稍后才真正发出附件。agent 会保存这份回执，等附件发出后再更新业务状态。附件没发出或任务结束时，释放预留。回执用法见[发送回执](05-api-reference.md#发送回执coresdkdelivery)。
 
 ---
 
@@ -130,7 +130,7 @@ agent 还处理了一种特殊情况：命令先预留一张图片并返回发�
 
 你想每天早上 8 点发送天气，不能让一条命令一直等到明天。在 Manifest 的 `schedule` 中填写时间和处理函数，Core 就会按时调用它。
 
-完整的字段、投递模式和目标群规则见 [调度字段](03-plugin-development.md#调度字段)，函数写法见 [调度函数](03-plugin-development.md#调度函数)。下面是常用的 CronTrigger 写法，时间使用配置中的时区：
+完整的字段、投递模式和目标群规则见[调度字段](03-plugin-development.md#调度字段)，函数写法见[调度函数](03-plugin-development.md#调度函数)。下面是常用的 CronTrigger 写法，时间使用配置中的时区：
 
 | 场景 | `cron` |
 |---|---|
@@ -155,7 +155,7 @@ CHIME 和地震快讯各自创建 `Fanout(filename, commit)`，每个实例拥�
 
 例如，`smalltalk` 想把回复变成语音时，调用 `voice` 插件提供的 `voice.synthesize_text` 服务。Core 按加载状态和双方声明验证请求。
 
-提供服务的插件在 `services` 中导出函数，并写明谁能调用，字段见 [声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。使用服务的插件写上 `uses_services`：
+提供服务的插件在 `services` 中导出函数，并写明谁能调用，字段见[声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。使用服务的插件写上 `uses_services`：
 
 ```json
 {
@@ -317,7 +317,7 @@ path = cache.put("preview.png", payload)
 
 在插件日志里记录业务标识、当前步骤和上游返回的状态。Core 会给每次请求的日志加上 request ID，方便你从用户看到的错误找到对应日志。
 
-没有预料到的异常要交给公开错误接口。它会用一句话告诉用户原因、重试有没有用、异常类型、出错位置和 request ID，不会显示异常消息。完整规则见 [插件开发指南的错误处理](03-plugin-development.md#错误处理)。
+没有预料到的异常要交给公开错误接口。它会用一句话告诉用户原因、重试有没有用、异常类型、出错位置和 request ID，不会显示异常消息。完整规则见[插件开发指南的错误处理](03-plugin-development.md#错误处理)。
 
 ---
 
@@ -335,7 +335,7 @@ path = cache.put("preview.png", payload)
 }
 ```
 
-第三方库的日志只有在传了格式化参数时才会写成 `<redacted>`，库代码已经把参数拼进消息时，Core 会原样写出整条消息。打开第三方库的 DEBUG 日志前，先考虑消息里可能包含哪些敏感信息。日志级别、行格式和第三方库的规则见 [配置详解的日志配置](06-configuration.md#日志配置)。
+第三方库的日志只有在传了格式化参数时才会写成 `<redacted>`，库代码已经把参数拼进消息时，Core 会原样写出整条消息。打开第三方库的 DEBUG 日志前，先考虑消息里可能包含哪些敏感信息。日志级别、行格式和第三方库的规则见[配置详解的日志配置](06-configuration.md#日志配置)。
 
 ### 定点测试
 

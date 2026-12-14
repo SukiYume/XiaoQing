@@ -508,7 +508,7 @@ Dispatcher cleans up the message, then decides whether to process it. It process
 
 When a group is muted, Core skips the `url` provider’s `handle()` and `handle_smalltalk()`. Everything else works as usual.
 
-If a message starts with a command prefix followed by a letter but no command matches, Core replies with `❓ 未知命令: /…` and points the user to `/help`.
+If a message starts with a command prefix followed by a letter or a Chinese character but no command matches, Core replies with `❓ 未知命令: /…` and points the user to `/help`.
 
 ### Lifecycle
 
@@ -1452,7 +1452,7 @@ The state snapshot from `companion.context` includes three more summaries about 
 
 The last two accept only private scopes such as `u-2-qq-gezdg`. Core creates an unattended principal for that person's current private-chat identity and uses it to call the plugin that provides the summary. The service still returns only that person's own data. For the fields returned by each service, see [Capability in the API reference](05-api-reference.md#capability).
 
-#### How calls are checked
+#### Checks on each call
 
 Core binds each service to the caller and principal. Every call checks the current provider, consumer declaration and command permissions. Once a plugin stops, the service handles it holds stop working.
 
