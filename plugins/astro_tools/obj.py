@@ -4,6 +4,7 @@
 
 import asyncio
 import math
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -132,7 +133,7 @@ def _validate_simbad_payload(payload: object) -> SimbadRow | None:
     )
 
 
-def _post_simbad(url: str, query: str) -> BoundedHttpResponse:
+def _post_simbad(url: str, query: str, total_seconds: float) -> BoundedHttpResponse:
     """向一个 SIMBAD TAP 地址发受限的同步请求。"""
 
     return requests_request_bounded(
@@ -151,18 +152,21 @@ def _post_simbad(url: str, query: str) -> BoundedHttpResponse:
             },
             "timeout": (SIMBAD_CONNECT_TIMEOUT_SECONDS, SIMBAD_REQUEST_TIMEOUT_SECONDS),
         },
-        total_timeout_seconds=SIMBAD_TRANSPORT_TOTAL_TIMEOUT_SECONDS,
+        total_timeout_seconds=total_seconds,
     )
 
 
 def _query_simbad_object(name: str) -> SimbadRow | None:
-    """查询单个 SIMBAD 对象；CDS 主站不可用时改查官方镜像。"""
+    """查询单个 SIMBAD 对象；CDS 主站连不上或返回错误状态时，用剩下的时间改查官方镜像。"""
 
-    query = _build_simbad_query(name)
+    import requests
+
+    query    = _build_simbad_query(name)
+    deadline = time.monotonic() + SIMBAD_TRANSPORT_TOTAL_TIMEOUT_SECONDS
     try:
-        response = _post_simbad(SIMBAD_TAP_SYNC_URL, query)
-    except (HttpStatusError, OSError):
-        response = _post_simbad(SIMBAD_MIRROR_TAP_SYNC_URL, query)
+        response = _post_simbad(SIMBAD_TAP_SYNC_URL, query, SIMBAD_TRANSPORT_TOTAL_TIMEOUT_SECONDS)
+    except (HttpStatusError, requests.ConnectionError):
+        response = _post_simbad(SIMBAD_MIRROR_TAP_SYNC_URL, query, deadline - time.monotonic())
     return _validate_simbad_payload(parse_bounded_json(response, limits=_SIMBAD_JSON_LIMITS))
 
 

@@ -149,6 +149,7 @@ def old_instance(tmp_path):
         )
         db.execute("CREATE TABLE asset_ledger(user_id TEXT, reference_id TEXT)")
         db.execute("CREATE TABLE asset_reconciliation_checkpoints(group_id INTEGER)")
+        db.execute("ALTER TABLE pets ADD COLUMN favorite_food TEXT")
         db.execute("PRAGMA user_version=8")
     with closing(sqlite3.connect(root / "running.db")) as db:
         db.execute("PRAGMA journal_mode=WAL")
@@ -263,7 +264,8 @@ def test_offline_upgrade_and_rollback(old_instance, tmp_path, monkeypatch):
     pet   = pets.get_pet(OWNER, group)
     pets.cleanup()
     with closing(sqlite3.connect(tmp_path / "qingpet.db")) as conn:
-        assert "asset_ledger" not in migration.table_columns(conn)
+        tables = migration.table_columns(conn)
+    assert "asset_ledger" not in tables and "favorite_food" not in tables["pets"]
     assert (pet.status, pet.personality) == (PetStatus.NORMAL, PetPersonality.SHY)
 
     ledger = Database(shutil.copy2(data / "pendo/pendo.db", tmp_path))

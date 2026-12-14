@@ -45,7 +45,7 @@ declare_route_defaults(
 class AgentConfig:
     # 总开关；关闭时 xiaoqing_chat 完全保持原有聊天行为。
     enabled: bool = False
-    # 单个任务最多调用模型的轮数（含用完预算后交代结果的那一次）。
+    # 单个任务执行阶段最多调用模型的轮数；用完后另有一次不带工具的收尾调用，用来交代结果。
     max_steps: int = 40
     # 单个任务从开始到交付的总时长上限。
     task_timeout_seconds: float = 1800.0

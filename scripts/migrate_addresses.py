@@ -448,6 +448,8 @@ class Converter:
                 # 新版本不再使用资产账本和核对它的检查点。
                 db.execute("DROP TABLE asset_ledger")
                 db.execute("DROP TABLE asset_reconciliation_checkpoints")
+                # 喜好食物从未写入过值。
+                db.execute("ALTER TABLE pets DROP COLUMN favorite_food")
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS channel_groups(id INTEGER PRIMARY KEY, scope TEXT NOT NULL UNIQUE)"
                 )

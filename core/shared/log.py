@@ -199,7 +199,9 @@ class LogEvent:
     def __init__(self, name: str, /, **fields: object) -> None:
         safe: dict[str, object] = {}
         for key, value in fields.items():
-            if value is None or value == "" or not _PLAIN_NAME_RE.fullmatch(key):
+            if value is None or (isinstance(value, str) and not value):
+                continue
+            if not _PLAIN_NAME_RE.fullmatch(key):
                 continue
             if isinstance(value, BaseException):
                 safe[key] = type(value).__name__

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -27,7 +28,7 @@ from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
 from tests.helpers import private_scope
 from tests.helpers.app_test_support import XiaoQingApp, attach_test_channel
-from tests.helpers.assertions import message_event
+from tests.helpers.assertions import logged_events, message_event
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     bot_replies,
@@ -147,8 +148,16 @@ async def _finish(context, model: ScriptedChatModel) -> None:
     ],
 )
 async def test_reply_records_only_bubbles_that_went_out(
-    temp_app_root, mock_context, turn_model, outcomes, sent_texts, recorded_text, message_ids
+    temp_app_root,
+    mock_context,
+    turn_model,
+    outcomes,
+    sent_texts,
+    recorded_text,
+    message_ids,
+    caplog,
 ):
+    caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
     ws = _OneBotWs(outcomes)
     app = _app_with_turn(temp_app_root, mock_context, ws, watch_told=("w1",))
     await watch_requests.remember(mock_context, "w1", _event(), None)
@@ -158,6 +167,8 @@ async def test_reply_records_only_bubbles_that_went_out(
 
     assert await watch_requests.waiting_for(mock_context, "w1", CHAT_ID) == (recorded_text != REPLY)
     assert ws.texts == sent_texts
+    for done in logged_events(caplog, "smalltalk.done"):
+        assert "timings.send_wait_s" not in done.fields, "关掉打字延迟时，气泡之间不停"
     (reply,) = bot_replies(CHAT_ID)
     assert reply.parts == build_text_message_parts(recorded_text)
     assert reply.remote_ids() == message_ids
