@@ -29,7 +29,7 @@
         {"name":"backpack","aliases":["背包","bag","inventory"],"help":"查看自己的道具背包","usage":"/宠物 backpack","examples":["/宠物 backpack"],"invalid_examples":["/宠物 backpack extra"]},
         {"name":"shop","aliases":["商店","store"],"help":"查看普通道具商店","usage":"/宠物 shop","examples":["/宠物 shop"],"invalid_examples":["/宠物 shop extra"]},
         {"name":"buy","aliases":["购买"],"help":"按shop返回的道具名或ID购买，数量为1–99整数，默认1；消耗当前群金币并加入背包。","usage":"/宠物 buy <道具> [数量]","effect":"write","examples":["/宠物 buy apple 2"],"invalid_examples":["/宠物 buy"]},
-        {"name":"use","aliases":["使用"],"help":"使用背包中的加速卡或托管券","usage":"/宠物 use [群号] <道具>","effect":"write","examples":["/宠物 use acceleration_card"],"invalid_examples":["/宠物 use"]},
+        {"name":"use","aliases":["使用"],"help":"使用背包中的加速卡、托管券或玩具（小球）","usage":"/宠物 use [群号] <道具>","effect":"write","examples":["/宠物 use acceleration_card"],"invalid_examples":["/宠物 use"]},
         {"name":"gift","aliases":["送礼"],"help":"向群友赠送道具","usage":"/宠物 gift <@用户标识> <道具> [数量]","effect":"write","examples":["/宠物 gift @10001 apple 1"],"invalid_examples":["/宠物 gift @10001"]},
         {
           "name":"dress","aliases":["装扮","outfit"],"help":"查看、购买、穿戴或卸下宠物装扮","usage":"/宠物 dress <view|shop|buy|equip|unequip> [参数]","effect":"read","examples":["/宠物 dress view"],"invalid_examples":["/宠物 dress unknown"],

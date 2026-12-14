@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import json
 import socket
 
 import pytest
@@ -171,6 +172,24 @@ async def test_sites_listen_while_the_bot_runs_and_a_busy_port_stops_nothing_els
         for port in (login, public):
             with pytest.raises(ClientConnectorError):
                 await client.get(f"http://127.0.0.1:{port}/name")
+
+
+async def test_a_public_site_uses_the_manifest_port_without_any_plugin_settings(
+    temp_app_root, unused_tcp_port
+):
+    path   = temp_app_root / "config/config.json"
+    config = json.loads(path.read_text("utf-8"))
+    config.pop("plugins", None)
+    path.write_text(json.dumps({**config, "web": {"enabled": True}}), "utf-8")
+    app = XiaoQingApp(temp_app_root)
+    await load_test_plugin(app, "station", SITE, web={"app": "create", "port": unused_tcp_port})
+    await app.web.start()
+    async with (
+        ClientSession() as client,
+        client.get(f"http://127.0.0.1:{unused_tcp_port}/name") as response,
+    ):
+        assert await response.json() == "station"
+    await app.web.stop()
 
 
 def test_exposed_login_needs_a_secure_cookie():

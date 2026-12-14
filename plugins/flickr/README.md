@@ -33,17 +33,9 @@
 
 ## 使用条件
 
-1. 安装常用插件依赖：
+1. 在 [Flickr App Garden](https://www.flickr.com/services/apps/create/apply/) 创建非商业 API Key。申请页会根据账号方案告诉你是否符合条件。
 
-   ```bash
-   python -m pip install -e ".[plugins]"
-   ```
-
-   其中 Pillow 是必需依赖。缺少时插件不会加载，日志记录缺失的模块名。
-
-2. 在 [Flickr App Garden](https://www.flickr.com/services/apps/create/apply/) 创建非商业 API Key。申请页会根据账号方案告诉你是否符合条件。
-
-3. 启动小青前，将 Key 写入 `config/secrets.json`：
+2. 启动小青前，将 Key 写入 `config/secrets.json`：
 
    ```json
    {

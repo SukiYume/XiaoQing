@@ -95,8 +95,7 @@
     "dependencies": [
         {
             "name": "PIL",
-            "required": false,
-            "description": "可选 Codex 图片 artifact 校验；缺失时文本任务仍可运行"
+            "description": "用于校验 Codex 生成的图片"
         }
     ]
 }

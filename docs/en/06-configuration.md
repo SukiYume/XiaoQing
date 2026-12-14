@@ -319,7 +319,7 @@ Linking coordinates the identity, Pendo and QingPet databases through SQLite rol
 | `max_concurrency` | integer | `5`, `1..1024` | The most messages Dispatcher can process at once across XiaoQing |
 | `data_root` | path string | `"data"` | The root directory for plugin runtime data. An empty string or one containing a NUL character fails validation |
 | `enable_plugin_schedules` | boolean | `true` | Enable scheduled jobs declared by plugins |
-| `session_timeout` | number | `300`, `0.001..604800` | How many idle seconds before a session, a conversation that spans several messages, times out by default. A positive value below `0.001` passes validation, but startup then logs `process.failed` and exits. `0` and negative values are rejected by validation |
+| `session_timeout` | number | `300`, `0.001..604800` | How many idle seconds before a session, a conversation that spans several messages, times out by default. |
 
 `data_root` can be relative or absolute. A relative path starts from the runtime directory, which you can set with `--root`. Otherwise, it is the source directory when you run from source, or the current directory with a wheel. If you leave this field out, data goes in `data/` under the runtime directory. Keep the data directory outside the `plugins/` source directory, or startup fails. Each plugin uses `data_root/<plugin_name>/`.
 

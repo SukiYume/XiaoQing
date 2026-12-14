@@ -18,7 +18,7 @@
 ## 使用条件
 
 - 命令支持群聊与私聊。
-- 必需依赖为 `requests`、`beautifulsoup4`（模块名 `bs4`）和 `Pillow`，随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，日志记录缺失的模块名。
+- 必需依赖为 `requests` 和 `beautifulsoup4`（模块名 `bs4`），随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，日志记录缺失的模块名。
 - 运行小青的机器需要能访问微博，下载图片时还要能访问新浪图片域名。
 - 自动通知至少需要一个目标群，配置方式见“定时投递”。
 - 无需配置密钥。

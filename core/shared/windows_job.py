@@ -11,6 +11,9 @@ import subprocess
 import sys
 from ctypes import wintypes
 
+# 门控脚本找不到要启动的命令时的退出码（STATUS_OBJECT_NAME_NOT_FOUND），正常程序不会用它。
+COMMAND_NOT_FOUND = 0xC0000034
+
 
 class _BasicLimits(ctypes.Structure):
     _fields_ = [
@@ -116,4 +119,8 @@ if __name__ == "__main__":
     # 管理者完成 Job 归属后才放行，消除启动与登记之间的子进程逃逸窗口。
     if sys.stdin.buffer.read(1) != b"1":
         raise SystemExit(1)
-    raise SystemExit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL))
+    try:
+        code = subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        code = COMMAND_NOT_FOUND
+    raise SystemExit(code)

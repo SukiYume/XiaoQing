@@ -104,7 +104,7 @@
           "aliases": [
             "方法"
           ],
-          "help": "她自己摸索出的查法（状态、用过几次、帮上几次）",
+          "help": "她自己摸索出的查法",
           "usage": "/life methods",
           "effect": "read",
           "examples": [
@@ -379,7 +379,6 @@
     },
     {
       "name": "PIL",
-      "required": false,
       "description": "梗图的格式与像素校验，以及旅行插画的 WebP 编码"
     }
   ]

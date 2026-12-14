@@ -272,8 +272,7 @@
     },
     {
       "name": "PIL",
-      "required": false,
-      "description": "可选图片和动图分析；缺失时纯文本聊天仍可运行"
+      "description": "用于图片和动图分析"
     }
   ]
 }

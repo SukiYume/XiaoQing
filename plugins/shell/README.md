@@ -182,7 +182,7 @@
 | --- | --- |
 | 提示“Shell 终端配置不可用” | 核对 `backend` 和 Git Bash 的 `executable` |
 | 提示“未在管理员命令启用列表中” | 核对 `whitelist` 与 `whitelist_mode`，再用 `/shell list` 确认 |
-| 提示“找不到可执行命令”，或在 Windows 上返回码为 1 且 stderr 出现 `FileNotFoundError` | 检查所选终端能否从 PATH 找到它，或写明确的程序路径 |
+| 提示“找不到可执行命令” | 检查所选终端能否从 PATH 找到它，或写明确的程序路径 |
 | 提示“无法解析命令参数” | 检查引号是否成对 |
 | `list` 提示“Shell 终端可用性查询失败” | 核对 `executable` 能否正常启动 Git Bash，查询最多等 10 秒 |
 | 提示“依赖 shell 内建语义” | 写明对应的解释器，例如 `/shell cmd /c dir` |

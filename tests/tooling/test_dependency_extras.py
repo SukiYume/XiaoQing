@@ -29,10 +29,10 @@ def _names(requirements: list[str]) -> set[str]:
     }
 
 
-def test_default_on_pendo_web_dependencies_are_in_base_install():
+def test_core_and_pendo_web_dependencies_are_in_base_install():
     base = _names(_project()["dependencies"])
 
-    assert {"fastapi", "starlette", "uvicorn", "pyjwt", "python-dateutil"} <= base
+    assert {"fastapi", "starlette", "uvicorn", "pyjwt", "python-dateutil", "pillow"} <= base
 
 
 def test_feature_extras_cover_their_runtime_imports():

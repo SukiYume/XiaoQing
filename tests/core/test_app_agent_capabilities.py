@@ -623,7 +623,7 @@ async def test_chat_history_is_scoped_to_the_requesters_own_chat(app):
     assert agent(777, frozenset()).services.get("chat.history") is None
 
 
-# ──────────────────── 他本人的 agent 状态与 Pendo Web 上登录的人 ────────────────────
+# ──────────────────── 他本人的 agent 状态与“小青”页 上登录的人 ────────────────────
 
 OWNER_AGENT_SOURCE = """
 from tests.helpers.plugin_manager_test_support import PROBE

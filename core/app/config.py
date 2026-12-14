@@ -119,7 +119,7 @@ class _RuntimeConfigSchema(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     max_concurrency        : int | None = Field(default=None, ge=1, le=1024)
-    session_timeout        : float | None = Field(default=None, gt=0, le=604800)
+    session_timeout        : float | None = Field(default=None, ge=0.001, le=604800)
     data_root              : StrictStr | None = None
     bot_name               : StrictStr | None = None
     persona_file           : StrictStr | None = None

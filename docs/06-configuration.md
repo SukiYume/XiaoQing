@@ -319,7 +319,7 @@ python -c "from core.sdk.address import format_scope; print(format_scope('qq', '
 | `max_concurrency` | integer | `5`，`1..1024` | Dispatcher（消息分发器）全局最多同时处理多少条消息 |
 | `data_root` | path string | `"data"` | 插件运行数据的根目录。空字符串或含 NUL 字符时，配置校验不通过 |
 | `enable_plugin_schedules` | boolean | `true` | 启用插件清单中的定时任务 |
-| `session_timeout` | number | `300`，`0.001..604800` | Session（多轮会话）默认空闲多少秒后超时。小于 `0.001` 的正数能通过配置校验，但启动时记 `process.failed` 并退出，`0` 和负数在配置校验时就被拒绝 |
+| `session_timeout` | number | `300`，`0.001..604800` | Session（多轮会话）默认空闲多少秒后超时 |
 
 `data_root` 可以写相对路径或绝对路径。相对路径从运行目录算起。运行目录由 `--root` 指定，没有指定时，从源码运行就是源码目录，安装 wheel 后就是当前目录。不写这个字段时，数据放在运行目录下的 `data/`。数据目录必须放在 `plugins/` 源码目录之外，否则启动失败。每个插件使用 `data_root/<plugin_name>/`。
 

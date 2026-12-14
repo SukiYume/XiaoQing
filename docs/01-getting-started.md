@@ -43,7 +43,7 @@ python -m pip install -r requirements.txt
 
 | 扩展名 | 用途 |
 |---|---|
-| `plugins` | 插件常用依赖（`requests`、`beautifulsoup4`、`pillow`、`numpy`、`matplotlib`） |
+| `plugins` | 插件常用依赖（`requests`、`beautifulsoup4`、`numpy`、`matplotlib`） |
 | `web` | 不额外安装东西，网页依赖已包含在核心依赖里 |
 | `jupyter` | Jupyter 执行内核（`jupyter-client`、`ipykernel`） |
 | `astro` | 天文工具插件（`astropy`、`scipy`） |

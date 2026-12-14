@@ -36,6 +36,7 @@ dependencies = [
     # 3.x 私有 drain 能力经 core/runtime/scheduler.py 中的行为探测隔离。不满足时使用公开关闭路径。
     "apscheduler>=3.11,<4",
     "pydantic>=2.5.0",
+    "pillow>=9.1.0",
     # Pendo Web is enabled by default. Its server dependencies are core dependencies.
     "fastapi>=0.110.0",
     "icalendar>=6.3,<8",
@@ -52,7 +53,6 @@ xiaoai = ["miservice==3.0.1", "qrcode[pil]>=8.0,<9"]
 plugins = [
     "requests>=2.28.0",
     "beautifulsoup4>=4.11.0",
-    "pillow>=9.1.0",
     "numpy>=1.24.0",
     "matplotlib>=3.7.0",
 ]

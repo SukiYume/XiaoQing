@@ -15,7 +15,7 @@ NASA 每天发布一张天文图片或一段视频，并附上天文学家写的
 ## 使用条件
 
 - 命令支持群聊与私聊。
-- 必需依赖为 Beautiful Soup（`bs4`）与 Pillow，随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，日志记录缺失的模块名。
+- 必需依赖为 Beautiful Soup（`bs4`），随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，日志记录缺失的模块名。
 - 运行小青的机器需要能访问 NASA 的 APOD 页面和图片主机，主机清单见“配置与调度”。
 
 ---

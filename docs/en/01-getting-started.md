@@ -43,7 +43,7 @@ The installation worked if the last command finishes without an error. Run the r
 
 | Extra | Purpose |
 |---|---|
-| `plugins` | Common plugin dependencies (`requests`, `beautifulsoup4`, `pillow`, `numpy`, `matplotlib`) |
+| `plugins` | Common plugin dependencies (`requests`, `beautifulsoup4`, `numpy`, `matplotlib`) |
 | `web` | Installs nothing extra. The web dependencies are part of the core dependencies |
 | `jupyter` | Jupyter execution kernel (`jupyter-client`, `ipykernel`) |
 | `astro` | Astronomy tool plugins (`astropy`, `scipy`) |

@@ -122,8 +122,6 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
 
         # 会话管理器（用于多轮对话）
         session_timeout = float(config.get("session_timeout", DEFAULT_SESSION_TIMEOUT_SEC))
-        if session_timeout < 0.001:
-            raise ValueError("session_timeout must be at least 0.001")
         self.session_manager: SessionManager = SessionManager(default_timeout=session_timeout)
 
         # 消息分发器

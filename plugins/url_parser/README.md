@@ -17,13 +17,13 @@ https://example.com/article
 
 有预览图时，图片附在文字之后。插件没有命令，发送链接就会触发。群聊还要按下面的规则点名小青，并确认群没有静音。
 
-需要 `beautifulsoup4` 和 Pillow，它们包含在项目的 `plugins` 可选依赖中：
+需要 `beautifulsoup4`，它包含在项目的 `plugins` 可选依赖中：
 
 ```bash
 python -m pip install -e ".[plugins]"
 ```
 
-缺少任意一项时，插件不会加载。安装后重启小青以加载插件。
+缺少时，插件不会加载。安装后重启小青以加载插件。
 
 ---
 

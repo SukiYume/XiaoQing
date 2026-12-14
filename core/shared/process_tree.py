@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from core.shared.lifecycle import await_owned
+from core.shared.windows_job import COMMAND_NOT_FOUND, WindowsJob
 
 MAX_CAPTURE_BYTES     = 2 * 1024 * 1024
 _PROCESS_STOP_TIMEOUT = 5.0
@@ -104,8 +105,6 @@ async def _spawn(
         **group,
     )
     if sys.platform == "win32":
-        from core.shared.windows_job import WindowsJob
-
         try:
             windows_job = WindowsJob(proc.pid)
             assert proc.stdin is not None
@@ -132,7 +131,7 @@ async def run_process(
 
     stdout 与 stderr 共用 ``max_capture_bytes`` 的预算。命令自己退出后，留下的后台子进程
     若还占着输出管道，最多再等到截止时间（且不超过 5 秒）就整树回收，不会因此额外得到
-    执行时间。
+    执行时间。找不到命令时抛 ``FileNotFoundError``。
     """
 
     if not argv:
@@ -202,6 +201,8 @@ async def run_process(
             timed_out = timed_out or loop.time() >= deadline
             await terminate()
         limited = overflow.is_set()
+        if sys.platform == "win32" and proc.returncode == COMMAND_NOT_FOUND:
+            raise FileNotFoundError(argv[0])
         return ProcessResult(
             exit_code      = None if timed_out or limited else proc.returncode,
             stdout         = smart_decode(b"".join(buffers["stdout"])),

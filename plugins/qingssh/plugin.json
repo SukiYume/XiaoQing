@@ -95,7 +95,7 @@
         {
             "name": "ssh断开",
             "triggers": ["ssh断开", "sshdisconnect", "ssh退出"],
-            "help": "旧版兼容入口；等价于 /ssh disconnect",
+            "help": "等同于 /ssh disconnect",
             "permission": "bot_admin",
             "priority": 1,
             "usage": "/ssh断开 [服务器名]",
@@ -106,7 +106,7 @@
         {
             "name": "ssh列表",
             "triggers": ["ssh列表", "sshlist", "ssh服务器"],
-            "help": "旧版兼容入口；等价于 /ssh list",
+            "help": "等同于 /ssh list",
             "permission": "bot_admin",
             "priority": 1,
             "usage": "/ssh列表",
@@ -117,7 +117,7 @@
         {
             "name": "ssh添加",
             "triggers": ["ssh添加", "sshadd"],
-            "help": "旧版兼容入口；等价于 /ssh add",
+            "help": "等同于 /ssh add",
             "permission": "bot_admin",
             "priority": 1,
             "usage": "/ssh添加 [名称 主机 [端口] [用户名]]",
@@ -128,7 +128,7 @@
         {
             "name": "ssh删除",
             "triggers": ["ssh删除", "sshremove", "sshdel"],
-            "help": "旧版兼容入口；等价于 /ssh remove",
+            "help": "等同于 /ssh remove",
             "permission": "bot_admin",
             "priority": 1,
             "usage": "/ssh删除 <服务器名>",
@@ -139,7 +139,7 @@
         {
             "name": "ssh导入",
             "triggers": ["ssh导入", "sshimport"],
-            "help": "旧版兼容入口；等价于 /ssh import",
+            "help": "等同于 /ssh import",
             "permission": "bot_admin",
             "priority": 1,
             "usage": "/ssh导入 [Host名|all|全部]",
@@ -150,7 +150,7 @@
         {
             "name": "sshconfig",
             "triggers": ["sshconfig", "ssh配置"],
-            "help": "旧版兼容入口；等价于 /ssh config",
+            "help": "等同于 /ssh config",
             "permission": "bot_admin",
             "priority": 1,
             "usage": "/sshconfig",
@@ -161,7 +161,7 @@
         {
             "name": "ssh状态",
             "triggers": ["ssh状态", "sshstatus", "ssh连接数", "sshactive"],
-            "help": "旧版兼容入口；等价于 /ssh status",
+            "help": "等同于 /ssh status",
             "permission": "bot_admin",
             "priority": 1,
             "usage": "/ssh状态",

@@ -67,6 +67,7 @@ class TestStartupConfig:
         ("field", "value"),
         [
             ("max_concurrency", 0),
+            ("session_timeout", 0.0005),
             ("data_root", "bad\x00path"),
             ("bot_name", ["名字"]),
             ("command_prefixes", ["/", " "]),

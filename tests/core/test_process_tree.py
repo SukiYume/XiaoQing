@@ -45,6 +45,14 @@ def test_run_process_captures_stdout_stderr_and_exit_code(tmp_path):
     run_with_subprocess_loop(scenario)
 
 
+def test_run_process_reports_a_missing_command():
+    async def scenario() -> None:
+        with pytest.raises(FileNotFoundError):
+            await run_process(["xiaoqing-no-such-command"], timeout=30)
+
+    run_with_subprocess_loop(scenario)
+
+
 def test_run_process_uses_the_requested_working_directory(tmp_path):
     async def scenario() -> None:
         result = await run_process(

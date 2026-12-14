@@ -137,7 +137,7 @@ def _execution_refusal_reply(
     if isinstance(exc, PluginExecutionTimeout):
         state = "执行超时"
     elif isinstance(exc, PluginExecutionClosed):
-        state = "正在重载或已卸载"
+        state = "正在关闭"
     elif isinstance(exc, PluginExecutionOverloaded):
         state = "繁忙"
     else:

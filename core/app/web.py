@@ -24,7 +24,7 @@ from core.runtime.plugin_execution import invoke_loaded_plugin
 from core.runtime.web_login import LOGIN_SECONDS, WebLogins
 from core.sdk.address import channel_context, format_owner_id, parse_owner_id, peer_text
 from core.sdk.capabilities import require_permission
-from core.sdk.interfaces import PluginPrincipal
+from core.sdk.interfaces import PluginPrincipal, plugin_namespace
 from core.sdk.web import (
     SHARED_ASSETS,
     SITE_HEADERS,
@@ -123,7 +123,7 @@ class WebHost:
             if web.path is not None:
                 self.mount(web.path, name, web.title, site)
             else:
-                settings = self.app.config["plugins"].get(name, {})
+                settings = plugin_namespace(self.app.config, name)
                 self._listen(name, public_site(site), settings.get("web_port", web.port))
         if self._login_sites:
             self._listen(_LOGIN_SITES, self.login_app(), self.settings["port"])

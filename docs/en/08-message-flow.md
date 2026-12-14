@@ -326,7 +326,7 @@ When a plugin can't handle a command, Core explains why and includes the request
 |---|---|
 | The queue is full | `⚠️ 插件繁忙，请稍后重试（request_id：…）` |
 | Waiting and running took longer than the total time limit | `⚠️ 插件执行超时，请稍后重试（request_id：…）` |
-| The plugin execution gate is closed | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
+| The plugin execution gate is closed | `⚠️ 插件正在关闭，请稍后重试（request_id：…）` |
 | The previous call's synchronous thread hasn't exited and every slot is held, or the account link or permissions changed while the call was queued | `⚠️ 插件当前不可用，请稍后重试（request_id：…）` |
 
 Active sessions use the label `会话插件`. URL parsing logs the reason. Ordinary chat follows G. Both URL handling and ordinary chat omit these execution status messages.

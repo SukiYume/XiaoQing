@@ -9,7 +9,6 @@ Bot 管理员可以在私聊或群聊里，把编程任务交给 Bot 主机上�
 ## 使用条件
 
 - 在 Bot 主机上安装 Codex CLI 并登录。运行 Bot 的账户必须能直接运行它。可执行文件默认为 `codex`，在其他位置时，用 `codex_bin` 指定路径。
-- 安装 Pillow。它用来检查图片，随 `python -m pip install -e ".[plugins]"` 安装。缺少 Pillow 时插件无法加载，纯文字任务也不能用。
 
 ---
 
@@ -297,7 +296,6 @@ Codex CLI 自己在 Bot 主机上保存的会话记录不在插件数据目录�
 | 提示已经达到队列上限 | 等待任务完成，用 `/codex clear <name>` 清空排队任务，或提高上限 |
 | 提示达到磁盘上限 | 清理用不上的制品，或提高 `emergency_disk_bytes` |
 | 任务超时或输出超限 | 查看任务状态和运行日志，再核对“资源预算”中的对应设置 |
-| 插件无法加载，日志提示缺少 `PIL` | 运行 `python -m pip install -e ".[plugins]"`，再重启 Bot |
 | 有图片路径但没有发出图片 | 核对图片是否在工作目录或制品目录内，再检查格式、大小和 `max_delivery_images` |
 | arXiv 方法文件读取失败 | 核对 `arxiv_summary.cwd` 与 `methodology`，并确认工作目录中有这个文件 |
 
