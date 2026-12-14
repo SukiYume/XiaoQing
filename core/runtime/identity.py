@@ -127,6 +127,12 @@ class IdentityRegistry:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS link_code_registry(code_digest TEXT PRIMARY KEY, primary_owner_id TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)"
             )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS web_login_codes(code_digest TEXT PRIMARY KEY, account TEXT NOT NULL, expires_at INTEGER NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS web_sessions(session_digest TEXT PRIMARY KEY, account TEXT NOT NULL, expires_at INTEGER NOT NULL)"
+            )
             yield conn
 
     def resolve(self, raw: str) -> str:

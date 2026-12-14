@@ -49,6 +49,7 @@ def old_instance(tmp_path):
             "default_group_ids"    : [GROUP],
             "plugins"              : {
                 "codex"             : {"max_qq_text_chars": 5000},
+                "pendo"             : {"web_port": 12345, "web_demo_enabled": True},
                 "xiaoqing_companion": {"default_on": [f"u{USER}"]},
                 "earthquake"        : {"schedules": {"poll": {"group_ids": [GROUP]}}},
             },
@@ -210,6 +211,8 @@ def test_offline_upgrade_and_rollback(old_instance, tmp_path, monkeypatch):
     assert loaded.config["channels"]["qq"]["default_group_ids"] == (str(GROUP),)
     plugins = loaded.config["plugins"]
     assert plugins["codex"] == {"max_delivery_text_chars": 5000}
+    assert plugins["pendo"] == {"web_demo_enabled": True}
+    assert loaded.config["web"]["port"] == 12345
     assert plugins["xiaoqing_companion"]["default_on"] == (PRIVATE,)
     assert plugins["earthquake"]["schedules"]["poll"]["group_ids"] == (f"qq:{GROUP}",)
 

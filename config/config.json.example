@@ -27,6 +27,7 @@
   "command_prefixes": ["/"],
   "require_bot_name_in_group": true,
   "mkl_threading_layer": "",
+  "web": {"enabled": true, "host": "127.0.0.1", "port": 12001, "secure_cookie": false},
   "inbound_workers": 8,
   "inbound_queue_size": 200,
   "max_concurrency": 5,
@@ -67,10 +68,6 @@
     "xiaoai": {"ai": {"routes": {"plan": "deepseek-flash"}}},
     "chat": {"daily_user_limit": 20, "daily_global_limit": 100},
     "pendo": {
-      "web_enabled": true,
-      "web_host": "127.0.0.1",
-      "web_port": 12001,
-      "web_session_cookie_secure": false,
       "web_demo_enabled": false,
       "ai": {"routes": {"parse": ["deepseek-flash", "glm-5.2"]}}
     },

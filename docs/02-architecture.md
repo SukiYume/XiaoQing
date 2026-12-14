@@ -74,6 +74,7 @@ Core 在一个进程里用异步方式处理所有工作，插件也在这个进
 | `app/delivery.py` | 按通道分发标准动作，汇总分片回执并通知观察者 |
 | `runtime/identity.py` | `IdentityRegistry` 保存认领关系。`AppIdentityService` 签发主体，按主身份核对管理员权限。 |
 | `app/scheduling.py` | 登记和撤下插件定时任务 |
+| `app/web.py` | 提供网页端口和登录，各插件只交出自己的页面，见[插件网页](07-advanced.md#插件网页) |
 
 插件之间的服务由提供方在自己的 `plugin.json` 里声明，包括哪些插件能调用、要以什么身份调用，Core 在每次调用前核对。任何一个插件都可以单独停用，对应的服务随之不可用。另一个插件声明同名服务就能接替它，两个插件同时声明时后一个加载失败。Core 自己的特权能力另在 `core/runtime/models.py` 中写明发给哪些插件。
 
@@ -258,7 +259,7 @@ CHIME 和地震快讯使用 `sdk/delivery.py` 保存各个群的通知进度。�
 | `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule`；给本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`；给账本状态快照的 `agent.summary` | 聊天保持原有行为，不办事；排着的定时任务到点不跑 |
 | `xiaoqing_life` | 经历、词条、表达、小课题、作品、档案和梗图 | `life.turn_context`、`life.export_memes` | 聊天的提示词与没装时一致 |
 | `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.page` | 三个插件照常工作，只是没有长期记忆 |
-| `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、在途的认领、说过的素材和结局统计 | `companion.offer`、`companion.retract`（开放）、`companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome`、`companion.enabled_scopes`、`companion.ledger`、`companion.switch` | 私聊主动联系没有人，群聊主动开口照常、只是没有递来的素材 |
+| `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、在途的认领、说过的素材和结局统计 | `companion.offer`、`companion.retract`（开放）、`companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome`、`companion.enabled_scopes` | 私聊主动联系没有人，群聊主动开口照常、只是没有递来的素材 |
 
 ### 聊天与 agent
 
@@ -317,7 +318,7 @@ flowchart LR
 批准时有两条规则：
 
 - 用私聊回复时，会有一次独立判断，只看他这句原话和待批准项。判断摘出的话必须与原话中的文字完全一致，执行任务的模型不能替他做决定。
-- `/agent approve`、`/agent reject` 和 Pendo Web 上的按钮都不经过模型。
+- `/agent approve`、`/agent reject` 和“小青”页上的按钮都不经过模型。
 
 没人在场的任务不能批准自己记下的操作。他同意执行，并说以后不用再问时，免问范围如下：
 
@@ -440,7 +441,6 @@ flowchart LR
 |---|---|
 | `companion.offer`、`companion.retract` | 声明了 `uses_services` 的插件。Core 把调用插件的名字写进请求 |
 | `companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome`、`companion.enabled_scopes` | `xiaoqing_chat` |
-| `companion.ledger`、`companion.switch` | `pendo` |
 | `chat.ledger_switched`、`chat.urgent_offer`、`agent.summary` | `xiaoqing_companion` |
 
 ### 忘掉一个范围
@@ -486,7 +486,7 @@ Core 核对插件目录、已加载清单和已有数据目录。在调用 `forg
 - **插件已加载，但清理失败**：出错、超时或正在关闭都算失败。Core 会记下来，每 5 分钟重试一次，直到成功。Bot 启动或时区改变时，也会马上重试。
 - **已移除插件**　Core 保留待清项，待插件恢复并加载后再处理。
 
-### 看她记着的：/companion status 与 Pendo Web
+### 看她记着的：/companion status 与“小青”页
 
 一个人或一个群可以查看小青记着的相关内容。每次查看时，系统直接向保存数据的插件查询，不另存副本：
 
@@ -497,24 +497,24 @@ flowchart LR
     ST --> RH["chat.rhythm"]
     ST -->|"私聊另查"| AO1["agent.overview"]
     ST -->|"私聊另查"| PD["pendo.day_summary"]
-    BR["浏览器"] --> PW["Pendo Web\n(pendo)"]
-    PW -->|"web_person.run"| WP["个人面板操作"]
-    WP --> AO2["agent.overview\ndecide_approval\ncancel_schedule"]
-    WP --> CL["companion.ledger\ncompanion.switch"]
-    WP --> M2["memory.page"]
+    BR["浏览器"] --> HOST["Core 网页服务\n登录与 CSRF"]
+    HOST --> PG["小青页\n(xiaoqing_companion)"]
+    PG -->|"visitor.run"| AO2["agent.overview\ndecide_approval\ncancel_schedule"]
+    PG -->|"visitor.run"| CL["自己的主动素材账本"]
+    PG -->|"visitor.run"| M2["memory.page"]
 ```
 
 - 保存数据的插件根据 Core 创建的主体判断查询范围，调用方不能要求查看其他范围。私聊只看本人的内容，群聊只看这个群的内容。
-- Pendo Web 上的登录用户只从 Pendo 浏览器会话确定。一次性登录码会私聊发给他，所有修改请求还要检查 CSRF 令牌，防止其他网站冒用他的登录状态提交修改。
+- 网页上是谁，只从 Core 的登录会话确定。一次性登录码会私聊发给他，所有修改请求还要检查 CSRF 令牌，防止其他网站冒用他的登录状态提交修改。
 - 每次网页请求，Core 都会创建他在私聊中的当面主体。权限与他此刻亲自私聊小青时相同，所以他在网页上能做的事，就是他能在私聊里做的事。网页可以同意或拒绝待批准项；同意后，按保存的内容原样执行一次，但不能设置以后免问。
 
 ---
 
 ## 启动与关闭顺序
 
-应用创建共享 HTTP 会话、加载已启用的插件、启动调度器并登记任务，然后启动会话清理和已配置通道。启动失败时，Core 收回已创建的资源。
+应用创建共享 HTTP 会话、加载已启用的插件、打开网页端口、启动调度器并登记任务，然后启动会话清理和已配置通道。启动失败时，Core 收回已创建的资源。
 
-关闭时，Core 停止会话维护，排空入站和主动 WebSocket，停止调度，关闭插件与同步工作线程，最后关闭共享 HTTP 会话。入口尚在使用下游资源时，收尾会保留这些资源供随后重试。
+关闭时，Core 停止会话维护和网页，排空入站和主动 WebSocket，停止调度，关闭插件与同步工作线程，最后关闭共享 HTTP 会话。入口尚在使用下游资源时，收尾会保留这些资源供随后重试。
 
 ## 数据所有权
 
@@ -526,6 +526,7 @@ flowchart LR
 | 敏感配置 | ConfigManager | `config/secrets.json` |
 | 插件源码 | PluginManager | `plugins/<name>/` |
 | 插件运行数据 | 对应插件 | `data/<name>/` |
+| 账号绑定、网页登录码和会话（只存摘要） | IdentityRegistry | `data/identity.sqlite3` |
 | 多轮会话 | SessionManager | 进程内状态 |
 | 运行日志 | 日志系统 | `logs/` |
 | UAT 报告 | UAT Runner | `test_reports/` |

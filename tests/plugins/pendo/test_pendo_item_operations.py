@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from plugins.pendo.web.auth import issue_login_code
 from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
+from tests.helpers.web_test_support import log_in
 
 OWNER = "qq:1001"
 MOMENT = datetime(2031, 6, 20, 21, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
@@ -22,17 +22,15 @@ EVENT = {
 
 
 @pytest.fixture
-def entries(db, client, pendo_chat, monkeypatch):
+def entries(db, client, web, pendo_chat, monkeypatch):
     """同一个人从聊天和从网页操作；``rows`` 是他的全部条目，按写入先后。"""
 
     freeze_pendo_reminder_clock(monkeypatch, MOMENT)
     db.update_user_settings(OWNER, {"default_category": "工作"})
-    code = issue_login_code(OWNER, db=db)
-    session = client.post("/api/auth/exchange", json={"code": code}).json()["data"]
-    headers = {"X-CSRF-Token": session["csrf_token"]}
+    headers = log_in(client, web, OWNER)
     send, _ = pendo_chat
 
-    def web(method, path, body=None):
+    def page(method, path, body=None):
         response = client.request(method, f"/api{path}", json=body, headers=headers)
         assert response.is_success, response.text
         return response.json()["data"]
@@ -44,7 +42,7 @@ def entries(db, client, pendo_chat, monkeypatch):
             for row in found
         ]
 
-    return send, web, rows
+    return send, page, rows
 
 
 @pytest.mark.parametrize(

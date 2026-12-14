@@ -5,23 +5,27 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from fastapi import FastAPI
 
 from core.sdk.address import is_private_scope
 from core.sdk.delivery import CommandOutcome, DeliverySegments
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
-from core.sdk.plugin_base import Segments, run_sync, segments
+from core.sdk.plugin_base import Segments, run_sync, segments, send_sensitive_private
 from core.sdk.public_errors import command_error
 from core.sdk.router import resolve_context_command_invocation
 from core.shared.constants import now_in_configured_timezone
 from core.shared.log import LogEvent
 
 from . import ledger
+from .actions import ask, ledgers, switch
 from .config import CompanionConfig, load_companion_config, valid_scope
+from .website import create_app
 
 log = logging.getLogger(__name__)
 
@@ -30,10 +34,9 @@ HELP_TEXT  = """/companion 小青的主动素材账本（私聊管自己的，�
 /companion status — 她对你（群里是本群）的了解：记忆页、账本、论文反馈、节律，私聊里还有定时任务和等你点头的事
 /companion on — 打开：开始收各插件递来的素材（群里要群主、群管理员或 Bot 管理员）
 /companion off — 关上：递来的素材不再收（同上）
+/companion web — 私聊发给你网页登录码，在“小青”页上看和管自己的这些事
 Bot 管理员在私聊里可以在后面写会话范围（如 u-4-demo-gezdg、g-4-demo-gq2tm）查看或开关任何一本的账本。"""
-# 向别的插件取一段摘要、或告诉它一件事最多等几秒：取不到时这一段不显示，告诉不到时只记日志。
 # 状态快照每段只等两秒：聊天起草和回复时等着它。
-_ASK_TIMEOUT_SECONDS     = 5.0
 _CONTEXT_TIMEOUT_SECONDS = 2.0
 # 收下的素材够急就马上告诉聊天：重要度不低于这个数，或到期时间在此刻起这么久之内（含已经过了、还没过期的）。
 _URGENT_IMPORTANCE  = 0.9
@@ -50,38 +53,6 @@ async def shutdown(context: PluginContextProtocol) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _ledgers(context: Any) -> Path:
-    return Path(context.data_dir) / "ledgers"
-
-
-async def _ask(
-    call: Callable[[], Awaitable[dict[str, Any] | None]] | None,
-    timeout: float = _ASK_TIMEOUT_SECONDS,
-) -> dict[str, Any] | None:
-    """向别的插件取一段或告诉它一件事，至多等 ``timeout`` 秒；没签发这项能力、插件不在、关着、超时或出错
-    时为 ``None``（后四种记一条 INFO）。"""
-
-    if call is None:
-        return None
-    try:
-        result = await asyncio.wait_for(call(), timeout)
-    except Exception as exc:
-        log.info(LogEvent("peer_unavailable", error=exc))
-        return None
-    return result if isinstance(result, dict) and "error" not in result else None
-
-
-async def _switch(context: PluginContextProtocol, scope: str, on: bool) -> None:
-    """设 ``scope`` 这本账的开关，再告诉聊天：它马上开始或停止为这个会话记节律，告诉不到时开关照样生效。"""
-
-    await run_sync(ledger.switch, _ledgers(context), scope, on, time.time())
-    log.info(
-        LogEvent("switch", scope=scope, enabled=on, operator_user_id=context.principal.user_id)
-    )
-    notify = context.capabilities.services.get("chat.ledger_switched")
-    await _ask(None if notify is None else lambda: notify({"scope": scope, "on": on}))
-
-
 # ───────────────────────────── 服务回调 ─────────────────────────────
 
 
@@ -94,7 +65,7 @@ async def _serve(
 
     cfg = load_companion_config(context)
     try:
-        return await run_sync(work, _ledgers(context), cfg, payload, time.time())
+        return await run_sync(work, ledgers(context), cfg, payload, time.time())
     except ledger.PayloadError as exc:
         return {"error": str(exc)}
 
@@ -118,7 +89,7 @@ async def offer(payload: dict[str, Any], context: PluginContextProtocol) -> dict
     )
     if urgent:
         scope, offer_id = str(payload["scope"]), str(answer["id"])
-        task    = asyncio.create_task(_ask(lambda: notify({"scope": scope, "offer_id": offer_id})))
+        task    = asyncio.create_task(ask(lambda: notify({"scope": scope, "offer_id": offer_id})))
         pending = context.state.setdefault(_URGENT_TASKS_KEY, set())
         pending.add(task)
         task.add_done_callback(pending.discard)
@@ -204,7 +175,7 @@ async def context_snapshot(
     except ledger.PayloadError as exc:
         return {"error": str(exc)}
     cfg  = load_companion_config(context)
-    book = await run_sync(ledger.read, _ledgers(context), scope, time.time())
+    book = await run_sync(ledger.read, ledgers(context), scope, time.time())
     if not ledger.is_on(book, scope, cfg):
         return {
             "enabled"       : False,
@@ -228,9 +199,9 @@ async def context_snapshot(
         else (None, None, None)
     )
     schedule, feedback, tasks = await asyncio.gather(
-        _ask(None if pendo is None else lambda: pendo({"scope": scope}), _CONTEXT_TIMEOUT_SECONDS),
-        _ask(None if papers is None else lambda: papers(scope), _CONTEXT_TIMEOUT_SECONDS),
-        _ask(None if agent is None else lambda: agent(scope), _CONTEXT_TIMEOUT_SECONDS),
+        ask(None if pendo is None else lambda: pendo({"scope": scope}), _CONTEXT_TIMEOUT_SECONDS),
+        ask(None if papers is None else lambda: papers(scope), _CONTEXT_TIMEOUT_SECONDS),
+        ask(None if agent is None else lambda: agent(scope), _CONTEXT_TIMEOUT_SECONDS),
     )
 
     # 摘要：今日日程和忙不忙一行，agent 的条数、论文反馈、近 30 天的互动倾向各一行；没有内容的不写
@@ -279,30 +250,10 @@ async def enabled_scopes(payload: dict[str, Any], context: PluginContextProtocol
     return await _serve(ledger.enabled_scopes, payload, context)
 
 
-async def ledger_view(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
-    """``companion.ledger``：pendo 看用户主体自己所在范围的那本（Pendo Web 上就是登录的人自己的）。"""
-
-    scope = context.principal.scope
-    return await _serve(ledger.view, {**payload, "scope": scope}, context)
-
-
-async def switch(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
-    """``companion.switch``：pendo 开关用户主体自己的那本，``{"on": 真或假}``；返回开关后的样子。"""
-
-    on = payload.get("on")
-    if type(on) is not bool:
-        return {"error": "companion switch on must be true or false"}
-    scope = context.principal.scope
-    if not valid_scope(scope):
-        return {"error": "companion scope must be private or group"}
-    await _switch(context, scope, on)
-    return await ledger_view({}, context)
-
-
 async def forget(scope: str, context: PluginContextProtocol) -> None:
     """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：删掉这本账；范围写错时抛出 ``PayloadError``。"""
 
-    await run_sync(ledger.forget, _ledgers(context), scope)
+    await run_sync(ledger.forget, ledgers(context), scope)
     log.info(LogEvent("forget", scope=scope))
 
 
@@ -342,7 +293,7 @@ async def _status_text(context: PluginContextProtocol, scope: str, own: bool) ->
 
     cfg   = load_companion_config(context)
     now   = time.time()
-    book  = await run_sync(ledger.read, _ledgers(context), scope, now)
+    book  = await run_sync(ledger.read, ledgers(context), scope, now)
     lines = _ledger_lines(book, cfg, scope)
     if not own:
         return "\n".join(lines)
@@ -352,14 +303,14 @@ async def _status_text(context: PluginContextProtocol, scope: str, own: bool) ->
 
     async def lookup(name: str, **payload: str) -> dict[str, Any] | None:
         call = capabilities.services.get(name)
-        return await _ask(None if call is None else lambda: call(payload))
+        return await ask(None if call is None else lambda: call(payload))
 
     page, feedback, rhythm, overview, schedule = await asyncio.gather(
         lookup("memory.page"),
         lookup("arxiv.feedback"),
         lookup("chat.rhythm"),
         lookup("agent.overview"),
-        lookup("pendo.day_summary", scope=scope) if is_private_scope(scope) else _ask(None),
+        lookup("pendo.day_summary", scope=scope) if is_private_scope(scope) else ask(None),
     )
 
     # 记忆页放在最前，其余各一两行
@@ -411,6 +362,9 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     else:
         action, named = "status", ""
 
+    if action == "web":
+        return await _send_login_code(context)
+
     # 哪本账：默认是发命令的人所在的那本；写了范围的只给私聊里的 Bot 管理员
     principal = context.principal
     is_admin  = context.capabilities.is_bot_admin
@@ -431,10 +385,26 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     ):
         return command_error("群里的账本由群主、群管理员或 Bot 管理员开关。")
     on = action == "on"
-    await _switch(context, scope, on)
+    await switch(context, scope, on)
     status = "打开了：各插件递来的素材会收进来。" if on else "关上了：递来的素材不再收。"
     return DeliverySegments(segments(f"账本 {scope} {status}"), outcome=CommandOutcome("completed"))
 
 
+async def _send_login_code(context: PluginContextProtocol) -> Segments:
+    access, user_id = context.capabilities.web, context.principal.user_id
+    if access is None or user_id is None:
+        return command_error("网页服务没有开启。")
+    code = await access.issue_login_code()
+    if await send_sensitive_private(context, user_id, segments(code)) is False:
+        return command_error("登录码没能私聊发给你，请先允许我给你发私聊。")
+    return segments(f"登录码已经单独私聊发给你，7 天内可以用一次。\n网页地址：{access.url}/")
+
+
+def create_web(_context: PluginContextProtocol) -> FastAPI:
+    """``plugin.json`` 的 ``web``：Core 把它挂到登录站点的 ``/xiaoqing``。"""
+
+    return create_app()
+
+
 def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
-    return ledger.migrate_owner(_ledgers(context), migration)
+    return ledger.migrate_owner(ledgers(context), migration)

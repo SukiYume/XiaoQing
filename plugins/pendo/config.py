@@ -1,21 +1,6 @@
-"""Pendo 的静态默认值与少量运行期覆盖项。"""
+"""Pendo 的静态默认值。"""
 
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any, ClassVar
-
-from core.shared.text import has_control_characters
-
-
-@dataclass(frozen=True, slots=True)
-class PendoRuntimeSettings:
-    """插件加载期间按版本整体发布的 Web 设置。"""
-
-    web_enabled              : bool = True
-    web_host                 : str  = "127.0.0.1"
-    web_port                 : int  = 12001
-    web_session_cookie_secure: bool = False
-    web_demo_enabled         : bool = False
+from typing import ClassVar
 
 
 class PendoConfig:
@@ -81,64 +66,10 @@ class PendoConfig:
     SESSION_TYPE_LEDGER_ADD     = "ledger_add"
 
     # Web UI
-    # 登录 Code、浏览器会话和 Widget Bearer Token 的期限统一使用秒：登录 Code 与
-    # 浏览器会话均为 7 天，Widget Bearer Token 为 365 天。Demo 空间的有效期以小时计。
-    WEB_LOGIN_CODE_EXPIRE_SECONDS                     = 7 * 24 * 60 * 60
-    WEB_SESSION_EXPIRE_SECONDS                        = WEB_LOGIN_CODE_EXPIRE_SECONDS
-    WEB_WIDGET_TOKEN_EXPIRE_SECONDS                   = 365 * 24 * 60 * 60
-    WEB_DEMO_EXPIRE_HOURS                             = 6
-    WEB_DEMO_MAX_ACTIVE_SESSIONS                      = 20
-    WEB_DEMO_REQUESTS_PER_HOUR                        = 3
-    _RUNTIME_DEFAULTS: ClassVar[PendoRuntimeSettings] = PendoRuntimeSettings()
-    _runtime_settings: ClassVar[PendoRuntimeSettings] = _RUNTIME_DEFAULTS
-
-    @classmethod
-    def runtime(cls) -> PendoRuntimeSettings:
-        """当前的 Web 设置。"""
-
-        return cls._runtime_settings
-
-    @staticmethod
-    def _boolean(config: Mapping[str, Any], key: str, default: bool) -> bool:
-        value = config.get(key, default)
-        if type(value) is not bool:
-            raise TypeError(f"plugins.pendo.{key} must be a boolean")
-        return value
-
-    @classmethod
-    def _host(cls, config: Mapping[str, Any]) -> str:
-        value = config.get("web_host", cls._RUNTIME_DEFAULTS.web_host)
-        if (
-            type(value) is not str
-            or not value
-            or value != value.strip()
-            or len(value) > 255
-            or has_control_characters(value)
-        ):
-            raise ValueError("plugins.pendo.web_host must be a non-empty host string")
-        return value
-
-    @classmethod
-    def _port(cls, config: Mapping[str, Any]) -> int:
-        value = config.get("web_port", cls._RUNTIME_DEFAULTS.web_port)
-        if type(value) is not int or not 1 <= value <= 65_535:
-            raise ValueError("plugins.pendo.web_port must be an integer from 1 to 65535")
-        return value
-
-    @classmethod
-    def configure(cls, config: Mapping[str, Any]) -> None:
-        """校验并采用部署配置里的 Web 设置。"""
-
-        defaults              = cls._RUNTIME_DEFAULTS
-        cls._runtime_settings = PendoRuntimeSettings(
-            web_enabled               = cls._boolean(config, "web_enabled", defaults.web_enabled),
-            web_host                  = cls._host(config),
-            web_port                  = cls._port(config),
-            web_session_cookie_secure = cls._boolean(
-                config, "web_session_cookie_secure", defaults.web_session_cookie_secure
-            ),
-            web_demo_enabled=cls._boolean(config, "web_demo_enabled", defaults.web_demo_enabled),
-        )
+    WEB_WIDGET_TOKEN_EXPIRE_SECONDS = 365 * 24 * 60 * 60
+    WEB_DEMO_EXPIRE_HOURS           = 6
+    WEB_DEMO_MAX_ACTIVE_SESSIONS    = 20
+    WEB_DEMO_REQUESTS_PER_HOUR      = 3
 
 
 # 日记模板配置

@@ -1,3 +1,4 @@
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
@@ -239,6 +240,42 @@ class PluginServiceManifest(BaseModel):
         return value
 
 
+class PluginWebManifest(BaseModel):
+    """插件的网页。写 ``path`` 和 ``title`` 的挂在登录站点里，写 ``port`` 的用自己的端口公开。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    app  : str  # 入口模块里的函数：``create(context)`` 返回 ASGI 应用
+    path : str | None = None  # 登录站点里的位置，例如 ``/`` 或 ``/xiaoqing``
+    port : int | None = Field(default=None, ge=1, le=65535)  # 可用 plugins.<插件>.web_port 覆盖
+    title: str = ""  # 其他登录站点的导航里显示的名字
+
+    @field_validator("app")
+    @classmethod
+    def _validate_app(cls, value: str) -> str:
+        if not value.isidentifier() or value.startswith("_"):
+            raise ValueError("web app must be a public Python identifier")
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str | None) -> str | None:
+        if value is not None and (
+            not re.fullmatch(r"/|/[a-z][a-z0-9-]*", value) or value in _RESERVED_WEB_PATHS
+        ):
+            raise ValueError("web path must be / or one free lowercase segment")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_kind(self) -> "PluginWebManifest":
+        if (self.path is None) == (self.port is None) or bool(self.path) != bool(self.title):
+            raise ValueError("web needs either a path with a title or a port")
+        return self
+
+
+# 登录站点里由 Core 自己使用的位置。
+_RESERVED_WEB_PATHS = frozenset({"/session", "/shared"})
+
 # Core 自己的特权能力只发给这里写明的插件。
 _CAPABILITY_CONTRACTS = {
     "command_runner"          : ("xiaoqing_agent",),
@@ -251,7 +288,6 @@ _CAPABILITY_CONTRACTS = {
     "identity_link"           : ("bot_core",),
     "secret_admin"            : ("bot_core",),
     "user_schedules"          : ("xiaoqing_agent",),
-    "web_person"              : ("pendo",),
 }
 
 CAPABILITY_COMMANDS = {
@@ -282,10 +318,11 @@ class PluginManifest(BaseModel):
     services      : list[PluginServiceManifest] = Field(default_factory=list)
     uses_services : list[str] = Field(default_factory=list)
     capabilities  : list[str] = Field(default_factory=list)
-    owner_data    : str | None        = None
-    forget        : str | None        = None
-    concurrency   : PluginConcurrency = "parallel"
-    enabled       : bool              = True
+    web           : PluginWebManifest | None = None
+    owner_data    : str | None               = None
+    forget        : str | None               = None
+    concurrency   : PluginConcurrency        = "parallel"
+    enabled       : bool                     = True
 
     @field_validator("name")
     @classmethod

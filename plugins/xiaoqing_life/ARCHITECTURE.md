@@ -98,7 +98,7 @@ flowchart TD
 | `safety.py` | 清理外部文字，识别模型指令、屏蔽词和脏话；统一原文的写法并检查相似内容 |
 | `bili_auth.py` | B 站扫码登录和只读凭证。Cookie 只发给 `api.bilibili.com`，凭证不写进日志、状态或提示词 |
 | `commands.py` | 生成 `/life` 各子命令的文字 |
-| `website.py` | 观测站的页面、三个只读 JSON 接口（现在的状态、历史内容和旅行）和静态资源。`live_status` 根据人设作息和当前活动选择场景；也支持用 `python -m plugins.xiaoqing_life.website` 单独预览 |
+| `website.py` | 观测站的页面、三个只读 JSON 接口（现在的状态、历史内容和旅行）和静态资源。`live_status` 根据人设作息和当前活动选择场景；端口由 Core 监听，也支持用 `python -m plugins.xiaoqing_life.website` 单独预览 |
 | `travel.py` | 旅行明信片的提示词和参考图。通过 `codex.travel_postcards` 生成图片，再按天保存为 WebP 和 `entry.json`；也支持用 `python -m plugins.xiaoqing_life.travel` 手工添加 |
 | `site/` | 观测站前端：`index.html`、`assets/station.js`（页面和路由）、`stage.js`（直播间）、`stats-view.js`（统计），以及页面文字、样式、场景、角色、字体和随插件附带的明信片 |
 | `sources/` | 读取各种来源：`base`（限制 HTTP 内容和内容格式）、`bilibili`、`hotlists`、`watch`（弹幕和最密集的时刻）、`deep`（完整简介、置顶，以及全部字幕或均匀取出的 6 段）、`subtitle`（WBI）、`video`（链接、分 P、指定时间的字幕、媒体地址、ffmpeg 截图和切音频）、`media_http`（为 ffmpeg 提供本机 Range 入口）、`baike`、`wiki`，以及研究和作品共同使用的 `reference` |

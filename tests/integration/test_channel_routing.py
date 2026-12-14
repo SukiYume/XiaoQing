@@ -135,10 +135,10 @@ async def channels(temp_app_root: Path, unused_tcp_port_factory, monkeypatch):
             "models"   : {"test": {"provider": "test"}},
         }
         config["plugins"] = {
-            "pendo"             : {"web_enabled": False},
             "smalltalk_provider": "xiaoqing_chat",
             "xiaoqing_chat"     : {**QUIET_CHAT_CONFIG, "ai": {"routes": {"chat": "test"}}},
         }
+        config["web"]      = {"port": unused_tcp_port_factory()}
         config["channels"] = {
             "qq": {
                 "type"                 : "onebot",
@@ -359,6 +359,7 @@ async def profiles(linked_app):
         "arxiv_filter",
     ):
         await load_shipped_plugin(app, name)
+    await app.web.start()
     alias  = "tg:456"
     source = format_scope("tg", "private", 456)
     target = private_scope(123)
@@ -545,9 +546,10 @@ async def _check_shared_chat(channels, p):
     assert sum(map(sum, active.rhythm)) >= 1
     with owner_context(app.identity_service.resolve):
         assert p.proactive.route_is_current(target, source)
-    view = await companion.ledger_view({"scope": target}, book)
-    assert view["outcomes"]["arxiv_filter"]["paper"]["engaged"] == 1
-    assert "账本 u-2-qq-gezdg" in await say("tg", "/companion")
+    status = await say("tg", "/companion")
+    assert (
+        "账本 u-2-qq-gezdg" in status and "arxiv_filter · paper：说了 1 次，有人接 1 次" in status
+    )
     assert "账本 u-2-qq-gezdg" in await say("qq", "/companion")
 
 
@@ -594,10 +596,9 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
     linked_app, profiles, monkeypatch
 ):
     from datetime import datetime, timedelta
-    from importlib import import_module
     from zoneinfo import ZoneInfo
 
-    from fastapi.testclient import TestClient
+    import httpx
 
     from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
 
@@ -614,16 +615,16 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
     freeze_pendo_reminder_clock(monkeypatch, noon)
     await check_reminder_delivery(app, say, qq_messages, noon + timedelta(minutes=29))
     await say("tg", "/pendo web token")
-    token  = telegram_messages[-2]["text"]
-    pendo  = app.plugin_manager.get("pendo").module
-    server = import_module(pendo.__package__ + ".web.server")
-    db_ops = import_module(pendo.__package__ + ".utils.db_ops")
-    with TestClient(server.create_app(db_ops._db_singleton)) as browser:
-        exchanged = await asyncio.to_thread(
-            browser.post, "/api/auth/exchange", json={"code": token}
-        )
-        assert exchanged.status_code == 200, exchanged.text
-        view = (await asyncio.to_thread(browser.get, "/api/xiaoqing")).json()["data"]
+    pendo_code = telegram_messages[-2]["text"]
+    await say("tg", "/companion web")
+    assert f"{app.web.url}/xiaoqing/" in telegram_messages[-1]["text"]
+    async with httpx.AsyncClient(base_url=app.web.url, trust_env=False) as browser:
+        for code in (telegram_messages[-2]["text"], pendo_code):
+            login = await browser.post("/session", json={"code": code})
+            assert login.json()["data"]["owner_id"] == "qq:123", login.text
+        for page in ("/", "/xiaoqing/"):
+            assert (await browser.get(page)).status_code == 200
+        view = (await browser.get("/xiaoqing/api/overview")).json()["data"]
         assert view["ledger"]["scope"] == target and view["ledger"]["enabled"]
         assert view["memory"]["scope"] == target
         assert any(
@@ -651,7 +652,7 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
             profiles.context("tg", "-77"), state, group_scope, bot_name="小青"
         )
         assert [e.user_id for e in memory.events.events(group_scope)[-2:]] == ["qq:123", "tg:456"]
-        independent = (await asyncio.to_thread(browser.get, "/api/xiaoqing")).json()["data"]
+        independent = (await browser.get("/xiaoqing/api/overview")).json()["data"]
         assert independent["memory"]["scope"] == source and all(
             row["text"] != "喜欢拍月亮"
             for section in independent["memory"]["page"]["sections"]

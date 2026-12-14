@@ -11,8 +11,10 @@
 | `app/plugin_context.py` | 按清单和当前主体签发能力，协调范围遗忘与失败重试 |
 | `app/delivery.py` | 按通道路由动作、去重并结算分片回执 |
 | `app/scheduling.py` | 启动时登记任务，签发执行主体，投递并重试待结算结果 |
+| `app/web.py` | 监听网页端口，挂上各插件的站点，处理登录会话、CSRF 和安全响应头 |
 | `channels/registry.py` | 启动和停止适配器，接纳标准事件：限制总容量，保持同一会话的顺序，去重，按来源通道回发 |
 | `runtime/identity.py` | 通过 `IdentityRegistry` 和 `AppIdentityService` 处理身份认领、资料迁移和主体校验 |
+| `runtime/web_login.py` | 签发和兑换一次性登录码，保存、核对和撤销浏览器会话 |
 | `channels/__init__.py`、`channels/base.py` | 按需加载已登记的通道，定义 `ChannelAdapter`、`ChannelRuntime` 和能力 |
 | `channels/onebot/adapter.py`、`channels/onebot/codec.py` | 在 OneBot v11 报文与标准事件、动作之间转换 |
 | `channels/telegram/adapter.py` | 处理轮询、Webhook、媒体和 Bot API 投递 |
@@ -40,6 +42,7 @@
 | `sdk/session.py` | 管理用户会话的所属插件、串行调用、取消和超时 |
 | `sdk/delivery.py` | 解析定时目标，处理交付结果与回执，持久化多目标投递进度 |
 | `sdk/ai.py` | 选择模型路由、适配输入并执行有界模型请求 |
+| `sdk/web.py` | 给插件网页取得登录的人，提供共用字体和样式 |
 | `sdk/public_errors.py` | 将内部异常转换为可公开的错误，并记录脱敏诊断信息 |
 | `shared/config.py` | 校验监听地址与 Bearer 凭据，读取配置快照，解析密钥路径 |
 | `shared/bounded_http.py` | 限制响应和解压大小，验证公开地址、DNS 解析和重定向 |

@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "小青自己的网上生活：按作息和兴趣上网，学流行语、表达方式和梗图，供聊天取用",
   "author": "XiaoQing",
+  "web": {"app": "create_web", "port": 12002},
   "forget": "forget",
   "uses_services": [
     "memory.record",
@@ -367,6 +368,14 @@
     {
       "name": "aiohttp",
       "description": "取材 HTTP 在入口导入链中直接使用 aiohttp"
+    },
+    {
+      "name": "starlette",
+      "description": "观测站的页面和只读接口"
+    },
+    {
+      "name": "uvicorn",
+      "description": "单独预览观测站"
     },
     {
       "name": "PIL",

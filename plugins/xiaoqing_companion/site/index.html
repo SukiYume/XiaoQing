@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <title>小青</title>
+        <meta name="description" content="她替你办的事、等你点头的事、主动素材账本和她记着的关于你的事。" />
+        <meta name="theme-color" content="#171a30" />
+        <link rel="icon" href="icon.svg" type="image/svg+xml" />
+        <link rel="stylesheet" href="../shared/theme.css" />
+        <link rel="stylesheet" href="style.css" />
+    </head>
+    <body>
+        <header class="topbar">
+            <img src="icon.svg" alt="" width="30" height="30" />
+            <strong>小青</strong>
+            <nav id="sites" aria-label="其他页面"></nav>
+            <button id="logout" class="btn btn-secondary btn-sm" type="button" hidden>退出登录</button>
+        </header>
+        <main id="page" aria-live="polite"></main>
+
+        <dialog id="confirm" aria-labelledby="confirm-title">
+            <form method="dialog">
+                <h3 id="confirm-title"></h3>
+                <p id="confirm-text" class="multiline"></p>
+                <div class="actions">
+                    <button class="btn btn-secondary" value="cancel">取消</button>
+                    <button id="confirm-ok" class="btn btn-primary" value="ok"></button>
+                </div>
+            </form>
+        </dialog>
+        <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+
+        <script type="module" src="app.js"></script>
+    </body>
+</html>

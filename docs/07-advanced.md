@@ -210,49 +210,69 @@ CHIME 和地震快讯各自创建 `core.sdk.delivery.Fanout(filename, commit)`�
 
 ---
 
-## 内嵌 Web 服务
+## 插件网页
 
-有些插件除了聊天命令，还需要网页界面。例如，Pendo 让你在浏览器中管理日程。插件可以在 `init(context)` 中启动 FastAPI 或其他异步服务，在 `shutdown(context)` 中关闭它：
+有些插件除了聊天命令，还需要网页界面。例如，Pendo 让你在浏览器中管理日程。插件只写页面和接口，监听端口、登录、CSRF 检查和安全响应头由 Core 负责。
+
+先在 `plugin.json` 里声明：
+
+```json
+{"web": {"app": "create_web", "path": "/notes", "title": "便签"}}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `app` | 入口模块里的函数 `create_web(context)`，返回 Starlette、FastAPI 等 ASGI 应用 |
+| `path` 和 `title` | 需要登录的页面。`path` 是 `/` 或一段小写路径，不能和其他插件重复；`title` 是其他页面的导航里显示的名字 |
+| `port` | 公开的页面，单独监听这个端口，不用登录。部署者可以用 `plugins.<插件>.web_port` 覆盖 |
+
+`path` 和 `port` 只能写一种。公开页面使用自己的端口，它加载的外部脚本就碰不到登录后的数据。
+
+`create_web` 在所有插件加载完以后调用一次，关闭小青时网页先停、插件后停。它抛出异常时记录日志，只有这个页面打不开。页面和机器人在同一个事件循环里运行，耗时的同步工作写成普通函数的接口（框架会放进线程），或者用 `run_sync`。
+
+### 登录的人
 
 ```python
-# example_web/main.py (位于 plugins/ 下)
-async def init(context):
-    # 把内嵌服务挂在当前代的 context.state，停机时由 shutdown 释放
-    server = await start_web_server(context)
-    context.state["web_server"] = server
+from core.sdk.web import web_visitor
 
 
-async def shutdown(context):
-    server = context.state.get("web_server")
-    if server is not None:
-        await server.stop()
+async def my_notes(request):
+    visitor = web_visitor(request)
+    if visitor is None:
+        return JSONResponse({"message": "请先登录"}, 401)
+
+    async def work(context):
+        return await load_notes(context, context.principal.person_id)
+
+    return JSONResponse({"data": await visitor.run(work)})
 ```
 
-这里的 `start_web_server()` 由你的插件提供。启动失败时，它要先清理已经占用的端口、连接和后台任务，再抛出错误。这样，才能在下次启动时重新绑定端口。
+`web_visitor()` 没有人登录时返回 `None`。哪些接口要登录由插件决定，静态文件通常不用。登录的人有这些属性：
 
-Web 代码较多时，可以这样划分文件：
+| 属性 | 说明 |
+|---|---|
+| `owner` | 数据归属的主账号，每次请求按当时的绑定换算 |
+| `account` | 登录时用的账号。签发要长期使用的凭据时记它，解绑后凭据就读不到主账号的数据 |
+| `run(work)` | 执行 `work(context)`。`context` 和他此刻亲自私聊这个插件时拿到的一样，包括是不是 Bot 管理员和能用哪些服务 |
 
-```text
-plugin/
-├── main.py  Core 生命周期适配
-├── config.py  插件配置解析
-├── services/  业务服务
-├── web/
-│   ├── server.py  Web 生命周期
-│   ├── api/  路由
-│   ├── auth.py  认证与会话
-│   └── static/  前端资源
-└── data access  数据库与仓储
-```
+> [!WARNING]
+> 是谁只能从 `web_visitor()` 取得，不要相信请求参数里的用户编号。
 
-每一部分只负责自己的数据和资源：
+### 登录和写请求
 
-- 插件在自己的生命周期里启动和关闭 Web Server。
-- 数据库代码开始、提交或回滚事务。
-- 认证代码管理凭据和登录会话。
-- 路由检查请求参数，并整理响应。
+登录站点的根地址下有 `session`，所有登录页面共用：
 
-完整实现见 [Pendo 架构说明](../plugins/pendo/ARCHITECTURE.md)。
+| 请求 | 作用 |
+|---|---|
+| `GET session` | 返回 `{"owner_id", "csrf_token", "sites"}`。没登录时是 401。`sites` 是能去的页面，`path` 相对登录站点的根地址 |
+| `POST session`，`{"code": 登录码}` | 登录，返回内容同上 |
+| `DELETE session` | 退出 |
+
+登录后的写请求要在 `X-CSRF-Token` 头里带上 `csrf_token`，Core 在请求到达插件之前检查，不对就返回 403。登录码由插件的命令私聊发给用户，见 [`capabilities.web`](05-api-reference.md#web)。
+
+页面地址都写成相对地址，例如 `api/notes`、`../session`，放在反向代理的子路径下也能用。每个站点的 `shared/` 下有共用的像素字体和 `theme.css`（颜色、基础元素和按钮）。
+
+完整例子见 `plugins/xiaoqing_companion/website.py` 和 [Pendo 架构说明](../plugins/pendo/ARCHITECTURE.md)。
 
 ---
 

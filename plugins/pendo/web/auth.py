@@ -1,15 +1,13 @@
-"""Pendo Web 一次性登录、浏览器会话与 JWT 签名验证。"""
+"""Widget 只读令牌的签发与核对。"""
 
 from __future__ import annotations
 
-import hashlib
 import os
 import secrets
 import threading
 import time
-from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final
 
 import jwt
 
@@ -20,15 +18,13 @@ from ..config import PendoConfig
 if TYPE_CHECKING:
     from ..services.db import Database
 
-_ALGORITHM                : Final = "HS256"
-_TOKEN_ISSUER             : Final = "pendo-web"
-_TOKEN_TYPE               : Final = "pendo-web"
-_WIDGET_KIND              : Final = "widget"
-_WIDGET_SCOPE             : Final = "widget:read"
-_MIN_SECRET_BYTES         : Final = 32
-_LOGIN_CODE_DIGEST_DOMAIN : Final = b"pendo-login-code\0"
-_WEB_SESSION_DIGEST_DOMAIN: Final = b"pendo-web-session\0"
-_SECRET_LOCK                      = threading.Lock()
+_ALGORITHM       : Final = "HS256"
+_TOKEN_ISSUER    : Final = "pendo-web"
+_TOKEN_TYPE      : Final = "pendo-web"
+_WIDGET_KIND     : Final = "widget"
+_WIDGET_SCOPE    : Final = "widget:read"
+_MIN_SECRET_BYTES: Final = 32
+_SECRET_LOCK             = threading.Lock()
 
 
 class AuthError(Exception):
@@ -38,25 +34,6 @@ class AuthError(Exception):
         """保存可展示消息，同时初始化标准异常文本。"""
         self.message = message
         super().__init__(message)
-
-
-@dataclass(frozen=True)
-class WebSession:
-    """由服务端持久化、可撤销的浏览器会话。"""
-
-    session_id: str
-    device_id : str
-    owner_id  : str
-    csrf_token: str
-    created_at: int
-    expires_at: int
-    demo      : bool = False
-
-
-def _credential_digest(domain: bytes, credential: str) -> str:
-    """持久化高熵凭据前按用途分域计算摘要，不保存原始值。"""
-
-    return hashlib.sha256(domain + credential.encode("utf-8")).hexdigest()
 
 
 def _signing_secret(db: Database) -> str:
@@ -78,95 +55,6 @@ def _signing_secret(db: Database) -> str:
         secret = secrets.token_hex(32)
         atomic_write_text(secret_file, secret)
         return secret
-
-
-def issue_login_code(
-    owner_id: str,
-    expires_seconds: int = PendoConfig.WEB_LOGIN_CODE_EXPIRE_SECONDS,
-    *,
-    db: Database,
-) -> str:
-    """签发可跨进程重启、绑定用户且只能消费一次的登录交换码。"""
-
-    now  = int(time.time())
-    code = secrets.token_urlsafe(32)
-    db.register_login_code(
-        _credential_digest(_LOGIN_CODE_DIGEST_DOMAIN, code),
-        owner_id,
-        issued_at  = now,
-        expires_at = now + expires_seconds,
-    )
-    return code
-
-
-def consume_login_code(code: str, *, db: Database) -> str:
-    """原子消费登录码并返回其绑定用户。"""
-
-    if not code.strip():
-        raise AuthError("Missing login code")
-    code_digest = _credential_digest(_LOGIN_CODE_DIGEST_DOMAIN, code.strip())
-    owner_id = db.consume_login_code(code_digest, now=int(time.time()))
-    if owner_id is None:
-        raise AuthError("Login code is invalid, expired, or already used")
-    return str(owner_id)
-
-
-def create_web_session(
-    owner_id: str,
-    *,
-    expires_seconds: int = PendoConfig.WEB_SESSION_EXPIRE_SECONDS,
-    demo: bool           = False,
-    db: Database,
-) -> WebSession:
-    """创建含 CSRF 令牌、可跨重启并可撤销的浏览器会话。"""
-
-    now     = int(time.time())
-    session = WebSession(
-        session_id = secrets.token_urlsafe(32),
-        device_id  = secrets.token_urlsafe(12),
-        owner_id   = owner_id,
-        csrf_token = secrets.token_urlsafe(32),
-        created_at = now,
-        expires_at = now + expires_seconds,
-        demo       = demo,
-    )
-    db.register_web_session(
-        _credential_digest(_WEB_SESSION_DIGEST_DOMAIN, session.session_id),
-        session.device_id,
-        session.owner_id,
-        session.csrf_token,
-        created_at = session.created_at,
-        expires_at = session.expires_at,
-        demo       = session.demo,
-    )
-    return session
-
-
-def get_web_session(session_id: str | None, *, db: Database) -> WebSession:
-    """读取未过期会话；缺失、撤销或过期均按认证失败处理。"""
-
-    if not session_id:
-        raise AuthError("Missing web session")
-    session_digest = _credential_digest(_WEB_SESSION_DIGEST_DOMAIN, session_id)
-    row = db.get_web_session_record(session_digest, now=int(time.time()))
-    if row is None:
-        raise AuthError("Web session is invalid or expired")
-    return WebSession(
-        session_id = session_id,
-        device_id  = str(row["device_id"]),
-        owner_id   = str(row["owner_id"]),
-        csrf_token = str(row["csrf_token"]),
-        created_at = cast(int, row["created_at"]),
-        expires_at = cast(int, row["expires_at"]),
-        demo       = bool(row["demo"]),
-    )
-
-
-def revoke_web_session(session_id: str, *, db: Database) -> None:
-    """幂等撤销指定浏览器会话。"""
-
-    session_digest = _credential_digest(_WEB_SESSION_DIGEST_DOMAIN, session_id)
-    db.revoke_web_session(session_digest)
 
 
 def generate_widget_token(

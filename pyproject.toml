@@ -218,17 +218,17 @@ packages = [
     "static/*.svg",
     "static/css/*.css",
     "static/assets/*.webp",
-    "static/assets/*.woff2",
-    "static/assets/FONT-LICENSE.txt",
     "static/js/*.js",
     "static/js/*/*.js",
 ]
 "plugins.pendo.web.services" = ["assets/*.zip"]
 "core" = ["persona.md"]
+"core.sdk" = ["web_assets/*"]
 "plugins.xiaoqing_agent" = ["agent.md"]
+"plugins.xiaoqing_companion" = ["site/*"]
 "plugins.xiaoqing_chat.config" = ["xiaoqing_config.json"]
 "core.channels.onebot" = ["stickers.json"]
-"plugins.xiaoqing_life" = ["site/index.html", "site/assets/*.js", "site/assets/*.webp", "site/assets/live/*.webp", "site/assets/travel/*/*.webp", "site/assets/travel/*/entry.json", "site/assets/*.woff2", "site/assets/FONT-LICENSE.txt"]
+"plugins.xiaoqing_life" = ["site/index.html", "site/assets/*.js", "site/assets/*.webp", "site/assets/live/*.webp", "site/assets/travel/*/*.webp", "site/assets/travel/*/entry.json"]
 
 # ============================================================
 # 工具配置

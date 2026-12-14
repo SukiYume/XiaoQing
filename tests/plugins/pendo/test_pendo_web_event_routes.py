@@ -13,6 +13,7 @@ from plugins.pendo.core.exceptions import ItemNotFoundException, ItemVersionConf
 from plugins.pendo.services.db import Database
 from plugins.pendo.web.api import events as events_api
 from tests.helpers.pendo_test_support import insert_item, reject_inserts
+from tests.helpers.web_test_support import log_in
 
 
 def _create_collection(
@@ -551,9 +552,7 @@ def test_update_collection_reports_a_concurrent_deletion(monkeypatch, db):
     assert changed.value.status_code == 409
 
 
-def test_browser_follows_a_calendar_occurrence_to_its_series(client, db):
-    from plugins.pendo.web.auth import issue_login_code
-
+def test_browser_follows_a_calendar_occurrence_to_its_series(client, web, db):
     owner    = "calendar-owner"
     weeks    = ("2030-06-03", "2030-06-10")
     children = [
@@ -573,10 +572,7 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, db):
         },
         children,
     )
-    assert (
-        client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=db)}).status_code
-        == 200
-    )
+    log_in(client, web, owner)
     overview = client.get(
         "/api/events/overview",
         params={"start_date": weeks[0], "end_date": weeks[0], "kind": "recurring"},

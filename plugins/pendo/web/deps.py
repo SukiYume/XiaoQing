@@ -1,90 +1,79 @@
-"""Pendo Web 的数据库、浏览器会话、CSRF、Widget 权限和登录的人在 Core 里的身份依赖。"""
+"""网页接口的数据库和用户依赖。是谁只看 Core 的登录会话、演示空间的 Cookie 或 Widget 令牌，不看请求参数。"""
 
 from __future__ import annotations
 
-import secrets
 from typing import Annotated, Final
 
 from fastapi import Header, HTTPException, Request
 
-from core.sdk.capabilities import WebPersonService
+from core.sdk.web import WebAccess, csrf_accepted, csrf_token, web_visitor
 
 from ..services.db import Database
-from .auth import AuthError, WebSession, get_web_session, verify_widget_token
+from .auth import AuthError, verify_widget_token
+from .services.demo_space import demo_available
 
-SESSION_COOKIE_NAME   : Final = "pendo_web_session"
-CSRF_HEADER_NAME      : Final = "X-CSRF-Token"
-_SAFE_METHODS         : Final = frozenset({"GET", "HEAD", "OPTIONS"})
-_REQUEST_SESSION_STATE: Final = "_pendo_web_session"
-
-# 插件 ``init`` 绑定的 Core 能力：按网页上登录的人此刻在私聊里的身份调用别的插件（“小青”页用）。
-_web_person: WebPersonService | None = None
+DEMO_COOKIE: Final = "pendo_demo"
 
 
 def get_db(request: Request) -> Database:
     """取得 ``server.create_app`` 给这个应用的数据库。"""
+
     db: Database = request.app.state.db
     return db
 
 
-def set_web_person(person: WebPersonService | None) -> None:
-    """绑定这一代插件拿到的 ``capabilities.web_person``。"""
-    global _web_person
-    _web_person = person
-
-
-def get_web_person() -> WebPersonService:
-    """取得 Core 的 ``web_person`` 能力；插件还没绑定时返回 503。"""
-    if _web_person is None:
-        raise HTTPException(status_code=503, detail="XiaoQing services are not available")
-    return _web_person
-
-
-def data_owner(raw: str) -> str:
-    return get_web_person().resolve(raw) if _web_person is not None else raw
+def get_access(request: Request) -> WebAccess:
+    access: WebAccess = request.app.state.access
+    return access
 
 
 def get_current_user(
     request: Request, authorization: Annotated[str | None, Header()] = None
 ) -> str:
-    """认证 Widget Bearer 或浏览器 Cookie，并对写请求执行 CSRF 校验。"""
-    try:
-        if authorization:
-            scheme, _, token = authorization.partition(" ")
-            if scheme.casefold() != "bearer" or not token.strip():
-                raise HTTPException(status_code=401, detail="Invalid authorization header")
-            owner_id = verify_widget_token(token.strip(), db=get_db(request))
-            if request.method != "GET" or not request.url.path.startswith("/api/widget/"):
-                raise HTTPException(
-                    status_code = 403,
-                    detail      = "Widget token is limited to /api/widget/* read-only requests",
-                )
-            return data_owner(owner_id)
+    """数据归谁：Widget 令牌的主人、登录的人，或者演示空间。登录的人的写请求由 Core 核对过。"""
 
-        session = get_current_session(request)
-        if request.method not in _SAFE_METHODS:
-            csrf = request.headers.get(CSRF_HEADER_NAME, "")
-            if not csrf or not secrets.compare_digest(csrf, session.csrf_token):
-                raise HTTPException(status_code=403, detail="Missing or invalid CSRF token")
-        return session.owner_id if session.demo else data_owner(session.owner_id)
+    if authorization:
+        return _widget_owner(request, authorization)
+    visitor = web_visitor(request)
+    if visitor is not None:
+        return visitor.owner
+    owner = get_demo_owner(request)
+    if not csrf_accepted(request, csrf_token(owner)):
+        raise HTTPException(status_code=403, detail="请求缺少有效的 CSRF 令牌，请刷新页面")
+    return owner
+
+
+def get_demo_owner(request: Request) -> str:
+    """Cookie 里的演示空间编号是随机的，拿得出来的就是进去的那个浏览器。"""
+
+    owner: str = request.cookies.get(DEMO_COOKIE, "")
+    if not demo_available(get_db(request), owner):
+        raise HTTPException(status_code=401, detail="请先登录")
+    return owner
+
+
+def get_account(request: Request) -> str:
+    """登录时用的账号。日历订阅记在它名下，解绑后就读不到主账号的日程。"""
+
+    get_current_user(request)
+    visitor = web_visitor(request)
+    if visitor is None:
+        raise HTTPException(status_code=403, detail="演示空间没有这项功能")
+    return visitor.account
+
+
+def _widget_owner(request: Request, authorization: str) -> str:
+    scheme, _, token = authorization.partition(" ")
+    if scheme.casefold() != "bearer" or not token.strip():
+        raise HTTPException(status_code=401, detail="Invalid authorization header")
+    try:
+        owner = verify_widget_token(token.strip(), db=get_db(request))
     except AuthError as exc:
         raise HTTPException(status_code=401, detail=exc.message) from exc
-
-
-def get_current_session(request: Request) -> WebSession:
-    """只从 Cookie 读取浏览器会话，并确认 demo 工作区仍可访问。"""
-
-    cached = getattr(request.state, _REQUEST_SESSION_STATE, None)
-    if isinstance(cached, WebSession):
-        return cached
-    try:
-        db = get_db(request)
-        session = get_web_session(request.cookies.get(SESSION_COOKIE_NAME), db=db)
-        if session.demo:
-            from .services.demo_space import ensure_demo_access
-
-            ensure_demo_access(db, session.owner_id)
-        setattr(request.state, _REQUEST_SESSION_STATE, session)
-        return session
-    except AuthError as exc:
-        raise HTTPException(status_code=401, detail=exc.message) from exc
+    if request.method != "GET" or not request.url.path.startswith("/api/widget/"):
+        raise HTTPException(
+            status_code = 403,
+            detail      = "Widget token is limited to /api/widget/* read-only requests",
+        )
+    resolved: str = get_access(request).resolve_owner(owner)
+    return resolved

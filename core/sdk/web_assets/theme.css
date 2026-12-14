@@ -1,0 +1,196 @@
+/* 各网页共用的字体、颜色、基础元素和按钮。页面自己的样式表只写布局。 */
+
+@font-face {
+    font-family: 'Fusion Pixel';
+    src: url('fusion-pixel.woff2') format('woff2');
+    font-weight: 400;
+    font-display: swap;
+}
+
+:root {
+    color-scheme: dark;
+
+    /* 夜色底、窗口面板与分隔线 */
+    --night: #131628;
+    --chrome: #171a30;
+    --panel: #1c2036;
+    --raise: #262a42;
+    --sunken: #141729;
+    --line: #43455e;
+    --field-edge: #5d5f7c;
+    --frame: #85819b;
+    --shadow: #090b18;
+
+    /* 文字 */
+    --cream: #fff3d7;
+    --text: #ece5dc;
+    --muted: #beb8ce;
+    --faint: #948fa8;
+
+    --hover: #32354b;
+
+    /* 金色表示当前选择和主操作 */
+    --gold: #ffda88;
+    --gold-deep: #c79b5d;
+    --ink: #262238;
+
+    /* 色相：实色用于文字与图形，soft 用于底色，line 用于描边 */
+    --red: #f29c8f;
+    --mint: #99dec4;
+    --amber: #f0a35e;
+    --blue: #9cc4ec;
+    --violet: #b9a8e6;
+    --pink: #eaa6c6;
+    --gold-soft: color-mix(in srgb, var(--gold) 14%, transparent);
+    --red-soft: color-mix(in srgb, var(--red) 14%, transparent);
+    --mint-soft: color-mix(in srgb, var(--mint) 14%, transparent);
+    --amber-soft: color-mix(in srgb, var(--amber) 14%, transparent);
+    --blue-soft: color-mix(in srgb, var(--blue) 14%, transparent);
+    --violet-soft: color-mix(in srgb, var(--violet) 14%, transparent);
+    --pink-soft: color-mix(in srgb, var(--pink) 14%, transparent);
+    --gold-line: color-mix(in srgb, var(--gold) 46%, transparent);
+    --red-line: color-mix(in srgb, var(--red) 46%, transparent);
+    --mint-line: color-mix(in srgb, var(--mint) 46%, transparent);
+    --amber-line: color-mix(in srgb, var(--amber) 46%, transparent);
+    --blue-line: color-mix(in srgb, var(--blue) 46%, transparent);
+    --violet-line: color-mix(in srgb, var(--violet) 46%, transparent);
+    --pink-line: color-mix(in srgb, var(--pink) 46%, transparent);
+
+    --pixel: 'Fusion Pixel', 'Microsoft YaHei', sans-serif;
+    --body: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+    --shadow-hard: 4px 4px 0 var(--shadow);
+    --shadow-hard-sm: 2px 2px 0 var(--shadow);
+    --transition: 0.15s ease;
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+html {
+    font-size: 16px;
+    -webkit-text-size-adjust: 100%;
+    scrollbar-color: var(--line) transparent;
+}
+
+body {
+    font: 14px/1.6 var(--body);
+    font-variant-numeric: tabular-nums;
+    /* 像素字只有常规字重，不让浏览器合成粗体。 */
+    font-synthesis-weight: none;
+    color: var(--text);
+    background: var(--night);
+    min-height: 100vh;
+    overflow-x: hidden;
+}
+
+a { color: inherit; text-decoration: none; }
+ul, ol { list-style: none; }
+img, svg { display: block; max-width: 100%; }
+button { cursor: pointer; font: inherit; color: inherit; border: none; background: none; }
+input, select, textarea { font-family: inherit; font-size: inherit; }
+code { font-family: Consolas, 'Cascadia Mono', monospace; color: var(--gold); }
+::selection { background: var(--gold); color: var(--ink); }
+
+:focus-visible {
+    outline: 2px solid #fff4ad;
+    outline-offset: 2px;
+}
+
+h1, h2, h3 {
+    font-family: var(--pixel);
+    font-weight: 400;
+    line-height: 1.3;
+    color: var(--cream);
+}
+
+h1 { font-size: 28px; }
+h2 { font-size: 22px; }
+h3 { font-size: 18px; }
+h4 { font-size: 14px; font-weight: 700; line-height: 1.4; color: var(--cream); }
+p { line-height: 1.6; }
+.eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font: 15px/1.4 var(--pixel);
+    letter-spacing: 2px;
+    color: var(--module, var(--gold));
+}
+
+.eyebrow > i {
+    width: 18px;
+    height: 3px;
+    background: currentColor;
+    box-shadow: 5px -5px currentColor;
+}
+
+.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 14px;
+    font: 16px/1.2 var(--pixel);
+    color: var(--cream);
+    border: 2px solid #141522;
+    white-space: nowrap;
+    user-select: none;
+    text-decoration: none;
+    transition: transform var(--transition), background-color var(--transition), color var(--transition);
+}
+
+.btn:hover { transform: translateY(-1px); }
+.btn:active { transform: translateY(1px); }
+
+.btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+.btn-primary {
+    background: var(--gold);
+    color: var(--ink);
+    box-shadow: inset 0 -3px var(--gold-deep), var(--shadow-hard-sm);
+}
+
+.btn-primary:hover { background: #ffe5a8; }
+
+.btn-secondary {
+    background: var(--raise);
+    border-color: var(--frame);
+    box-shadow: inset 0 -3px #36394c, var(--shadow-hard-sm);
+}
+
+.btn-secondary:hover { background: var(--hover); }
+
+.btn-ghost {
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+}
+
+.btn-ghost:hover {
+    background: var(--hover);
+    color: var(--cream);
+}
+
+.btn-danger {
+    background: var(--red);
+    color: var(--ink);
+    box-shadow: inset 0 -3px #b9665c, var(--shadow-hard-sm);
+}
+
+.btn-danger:hover { background: #f7b0a5; }
+
+.btn-sm {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 14px;
+}

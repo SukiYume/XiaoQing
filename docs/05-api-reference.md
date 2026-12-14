@@ -552,7 +552,7 @@ audio = await voice({"text": "早上好"})
 | `local_tools` | XiaoQing Agent | 在本机执行代码或读写文件前，用 `local_tools()` 确认授权 | 跟随 `/shell` |
 | `user_schedules` | XiaoQing Agent | 管理私聊对象自己的定时任务，见下文 | 私聊里的用户主体，包括无人值守主体 |
 | `scope_forget` | XiaoQing Chat 的 `/xc 重置` | 忘掉当前会话范围的数据，见下文 | 私聊跟随 `/xc 重置`，群聊跟随 `/xc 重置 确认` |
-| `web_person` | Pendo | 以 Web 登录者的身份使用 Pendo 的能力，见下文 | 声明后提供 |
+| `web` | Pendo、XiaoQing Companion | 签发登录码、取得网页地址，见下文 | 清单的 `web` 写了 `path`，且网页服务开着 |
 
 #### `inbound_backlog`
 
@@ -597,9 +597,17 @@ await context.capabilities.command_runner(
 
 权限与 `/xc 重置` 相同，群里使用 `/xc 重置 确认` 的权限。Core 在提供能力时和每次调用前都会检查。清理规则见 [`forget()`](03-plugin-development.md#forget)。
 
-#### `web_person`
+#### `web`
 
-Pendo 从已验证的登录会话取得身份。原始账号使用 `await run((channel_id, user_id), work)`，持久化账号键（如 `qq:10001`）使用 `await run(owner, work)`和一个回调。Core 按当前私聊身份签发能力，在 Bot 事件循环执行 `work(capabilities)`。
+| 成员 | 说明 |
+|---|---|
+| `url` | 这个插件的网页地址，以 `/` 或插件的位置结尾 |
+| `running` | 登录站点有没有成功监听 |
+| `await issue_login_code()` | 给当前用户签发一次性登录码。只能私聊发给本人 |
+| `resolve_owner(account)` | 账号现在绑定到的主账号 |
+| `cookie` | 站点自己写 Cookie 时用的属性 |
+
+网页代码怎样取得登录的人，见[插件网页](07-advanced.md#插件网页)。
 
 ### 其他插件提供的能力
 
@@ -615,14 +623,14 @@ Pendo 从已验证的登录会话取得身份。原始账号使用 `await run((c
 | `codex.travel_postcards` | Life | `prompt` 和 `references`，返回旅行图和文字 | 系统主体 |
 | `qingssh.agent_command` | Agent | `{"op": "list"}` 或 `op="run"` 加 `server`、`command` 和 `timeout_seconds`，时限为 (0, 86400] 秒 | `/ssh` 权限 |
 | `chat.history` | XiaoQing Agent 使用 XiaoQing Chat | 读取当前会话的聊天记录，见下文 | 用户主体 |
-| `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule` | Companion 读取概览，Pendo 可使用三项 | 个人任务、审批与取消 | 本人当面的私聊 |
+| `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule` | Companion | 个人任务、审批与取消 | 本人当面的私聊 |
 | `arxiv.feedback`、`chat.rhythm` | XiaoQing Companion 使用 arXiv Filter 与 XiaoQing Chat | 给 `/companion status` 取两段当前范围的摘要，见下文 | 用户主体 |
 | `person_services` | Companion | 私聊范围内的 `arxiv.feedback` 和 `agent.summary` | 私聊范围 |
 | `pendo.day_summary` | XiaoQing Companion 使用 Pendo | 查询私聊对象今天的安排，见下文 | 声明后提供，包括系统主体 |
 | `chat.ledger_switched` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天账本已开启或关闭，见下文 | 声明后提供，包括系统主体 |
 | `chat.urgent_offer` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天有一条急事，见下文 | 声明后提供，包括系统主体 |
 | `life_context` | XiaoQing Chat 使用 XiaoQing Life | 读取小青自己的网上生活，见下文 | 声明后提供，包括系统主体，不按用户身份限制 |
-| `memory` | XiaoQing Chat、Agent、Life、Companion 和 Pendo 使用 XiaoQing Memory | 读写或查看统一记忆，见下文 | 声明后提供，包括系统主体 |
+| `memory` | XiaoQing Chat、Agent、Life 和 Companion 使用 XiaoQing Memory | 读写或查看统一记忆，见下文 | 声明后提供，包括系统主体 |
 | `companion` | 使用 XiaoQing Companion | 读写小青的主动素材账本，见下文 | 声明后提供，包括系统主体 |
 
 #### `agent.handle_turn`

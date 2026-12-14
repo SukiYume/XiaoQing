@@ -273,14 +273,12 @@ Pendo 会保留删除和编辑的撤销记录 5 分钟，但每次编辑能否�
 
 ## Web 控制台
 
-Web 控制台适合查看统计、批量编辑和导入导出数据。机器人管理员启动服务后，普通用户可以用自己的登录码登录。
+Web 控制台适合查看统计、批量编辑和导入导出数据。网页服务随小青启动，每个人用自己的登录码登录，只能看到自己的数据。
 
 ### 启动与状态
 
 ```text
-/pendo web start
 /pendo web status
-/pendo web stop
 /pendo web token
 /pendo web widget-token
 /pendo web widget-revoke
@@ -288,42 +286,25 @@ Web 控制台适合查看统计、批量编辑和导入导出数据。机器人�
 
 `web` 也可以写成 `webui` 或 `网页`。`widget-token` 和 `widget-revoke` 分别可以写成 `widget_token` 和 `widget_revoke`。
 
-`start` 和 `stop` 控制所有人共用的 Web 服务，只有机器人管理员能使用。其他命令普通用户也能使用，只会生成或撤销自己的登录码和 Widget Token。Token 用来让小组件读取你的数据。
+这些命令只会生成或撤销自己的登录码和 Widget Token。Token 用来让小组件读取你的数据。`status` 显示网页地址和服务有没有启动。
 
 第一次使用时：
 
-1. 由机器人管理员发送 `/pendo web start`。看到“服务已启动”或“服务已在运行”后继续。
+1. 发送 `/pendo web status`，记下网页地址。
 2. 发送 `/pendo web token`，从私聊中复制一次性登录码。
-3. 打开回复中的网址，粘贴登录码。看到 Dashboard 就表示登录成功。
+3. 打开网页地址，粘贴登录码。看到 Dashboard 就表示登录成功。
 
-Web 设置位于 `config/config.json`：
+监听地址、端口和 HTTPS Cookie 在[网页服务](../../docs/06-configuration.md#网页服务)中设置，默认网址是 `http://127.0.0.1:12001`，只能在运行 Bot 的设备上打开。
 
-```json
-{
-  "plugins": {
-    "pendo": {
-      "web_enabled": true,
-      "web_host": "127.0.0.1",
-      "web_port": 12001,
-      "web_session_cookie_secure": false,
-      "web_demo_enabled": false
-    }
-  }
-}
-```
-
-默认网址是 `http://127.0.0.1:12001`，只能在运行 Bot 的设备上打开。`web_enabled` 为 `true` 时，插件加载后会自动启动 Web。Demo 模式用来在本机演示，默认关闭，不要在公开环境中使用。
-
-> [!WARNING]
-> 需要从局域网或公网访问时，必须使用提供 TLS 加密的反向代理，再把 `web_session_cookie_secure` 设为 `true`。只开启这个选项不会自动提供 HTTPS。没有开启时，插件会拒绝在非本机地址启动 Web。
+`plugins.pendo.web_demo_enabled` 设为 `true` 后，登录页的 Demo 按钮会创建一份几小时后清除的样例数据，不用登录就能试用。默认关闭。
 
 ### 登录 Code 与浏览器会话
 
 `/pendo web token` 会把一次性登录码（Code）私聊发送给你。Code 在 7 天内有效，只能使用一次。登录后，会创建有效期为 7 天的浏览器会话。会话使用 HttpOnly Cookie，网页脚本不能直接读取它。
 
-不要把 Code 交给别人，拿到它的人可以用你的身份登录。Code 和浏览器会话都只把摘要保存在 `pendo.db`，Bot 或 Web 服务重启后，仍在有效期内的记录可以继续使用。
+不要把 Code 交给别人，拿到它的人可以用你的身份登录。Code 和浏览器会话由 Core 只保存摘要，重启后仍在有效期内的可以继续使用。同一次登录也能打开[“小青”页](../xiaoqing_companion/README.md#小青页)，侧栏的“其他页面”里有入口。
 
-在网页中退出登录会撤销当前浏览器的会话，其他浏览器不受影响。服务端会保存会话摘要、所有者、设备标识、创建时间和到期时间。
+在网页中退出登录会撤销当前浏览器的会话，其他浏览器不受影响。
 
 ### Widget Token
 
@@ -362,25 +343,8 @@ Scriptable 默认只显示小组件摘要。想在 iPhone 日历中查看所有�
 | Stats | 按日期范围查看日程、待办、账本、笔记和日记的汇总，账本可切换币种 |
 | Settings | 修改个人设置，管理日历订阅，退出登录 |
 | Transfer | 导入和导出 Bundle，预览内容，查看跳过的记录和操作结果 |
-| 小青 | 查看自己的 Agent 任务、等待批准的操作和定时任务，也可以批准或拒绝操作、删除定时任务。还能查看和开关主动素材账本，查看其中的内容和处理结果，以及小青记得的关于你的信息 |
 
-“小青”页使用 Core 的 `web_person` 能力，根据登录账号当前绑定的身份，查询你的 Agent、主动素材账本和记忆。网页操作使用你在私聊中的权限。
-
-> [!WARNING]
-> 批准操作后，Agent 会立即按照当前权限，执行之前保存的内容。批准前，请检查操作及其影响。重复批准或批准已经过期的操作时，会返回 HTTP 404。
-
-某项服务暂时无法使用时，只会影响页面中对应的部分。这个页面需要用户的 Cookie 会话，Demo 空间和 Widget Token 使用其他权限，不能访问它。
-
-“小青”页面使用下面的接口：
-
-| 路由 | 方法 | 做什么 |
-| --- | --- | --- |
-| `/api/xiaoqing` | GET | 返回 `{"agent", "ledger", "memory"}`。某个插件没有启用或服务已关闭时，对应内容是 `null` |
-| `/api/xiaoqing/approvals/{编号}` | POST | 请求体为 `{"approve": true\|false}`，返回 `{"state", "text"}`。操作不属于你、已经处理或过期时，返回 404 |
-| `/api/xiaoqing/schedules/{编号}` | DELETE | 删除你的一个定时任务。任务不属于你时，返回 404 |
-| `/api/xiaoqing/ledger` | PUT | 请求体为 `{"enabled": true\|false}`，返回更新后的账本 |
-
-所有会修改数据的 Web 请求都需要 Cookie 会话和 `X-CSRF-Token`。CSRF Token 用来防止其他网站冒用你的登录发送请求。插件只从登录会话读取你的身份，请求中不能指定用户。
+所有会修改数据的 Web 请求都需要 Cookie 会话和 `X-CSRF-Token`。CSRF Token 用来防止其他网站冒用你的登录发送请求。你的身份只从登录会话读取，请求中不能指定用户。
 
 在手机上，页面使用单列布局。Events 和 Diary 的月历用紧凑的七列显示，Ledger 的明细保持横向排列，分类标签和账户信息对齐。详情窗口的操作按钮每行显示两个，并避开手机底部的安全区。
 
@@ -391,7 +355,7 @@ Web 后端使用 FastAPI 与 uvicorn，所有 API 地址以 `/api` 开头。静�
 管理台与 [小青观测站](../xiaoqing_life/README.md#小青观测站) 使用同一种视觉风格：夜色背景、Fusion Pixel 像素标题、直角边框和硬投影。金色表示当前选择和主要操作。
 
 - 管理台用带边框的面板显示内容，用数字卡片显示摘要。日程使用紫色，待办使用青色，账本使用红色，笔记使用蓝色，日记使用粉色。日记正文和置顶笔记显示在米色纸张上。
-- `css/app.css` 保存共用的颜色、外观设置、页面框架和组件。每个页面的布局写在单独的 `css/<页面>.css` 中。
+- 颜色、字体、基础元素和按钮来自 Core 提供的 `shared/theme.css`，各插件的网页共用。`css/app.css` 保存管理台的页面框架和组件。每个页面的布局写在单独的 `css/<页面>.css` 中。
 - 图表从 `js/utils/palette.js` 获取颜色，与页面使用同一组颜色设置。
 - 模块、时间和地点、编辑和删除、优先级、心情、天气等界面图标都使用 12×12 像素图案。修改 `plugins/pendo/scripts/build_pixel_icons.py` 后，运行它生成 `css/icons.css`。
 

@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import logging
 import re
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypedDict, Unpack
 
-from core.sdk.address import PeerId, format_owner_id, parse_owner_id, parse_scope
+from core.sdk.address import PeerId, format_owner_id, parse_scope
 from core.shared.config import materialize_snapshot_value, secret_path_parts
 
 if TYPE_CHECKING:
@@ -122,29 +121,6 @@ async def read_person_summary(
     if result is not None and not isinstance(result, dict):
         raise TypeError("person summary result must be a mapping or None")
     return result
-
-
-@dataclass(frozen=True)
-class WebPersonService:
-    """pendo → Core：Pendo Web 登录的人，按他此刻在私聊里的当面身份签发 Pendo 的能力。
-
-    ``_loop`` 是 Bot 的事件循环：Web 服务跑在自己的线程和事件循环里，调用转到这里执行。
-    """
-
-    _loop: asyncio.AbstractEventLoop
-    _run : Callable[[PeerId, Callable[[Any], Awaitable[Any]]], Coroutine[Any, Any, Any]]
-
-    resolve: Callable[[str], str]
-
-    async def run(
-        self, user_id: PeerId | tuple[str, PeerId], work: Callable[[Any], Awaitable[Any]]
-    ) -> Any:
-        owner = format_owner_id(*user_id) if isinstance(user_id, tuple) else user_id
-        parse_owner_id(owner)
-        future: concurrent.futures.Future[Any] = asyncio.run_coroutine_threadsafe(
-            self._run(owner, work), self._loop
-        )
-        return await asyncio.wrap_future(future)
 
 
 class CompletionOptions(TypedDict, total=False):

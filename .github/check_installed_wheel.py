@@ -51,7 +51,9 @@ def main() -> None:
     assets = {
         "plugins.xiaoqing_chat"       : ("plugin.json",),
         "core"                        : ("persona.md",),
+        "core.sdk"                    : ("web_assets/theme.css", "web_assets/fusion-pixel.woff2"),
         "plugins.xiaoqing_agent"      : ("agent.md",),
+        "plugins.xiaoqing_companion"  : ("site/index.html", "site/app.js", "site/style.css"),
         "plugins.xiaoqing_chat.config": ("xiaoqing_config.json",),
         "core.channels.onebot"        : ("stickers.json",),
         "plugins.dict"                : (
@@ -64,7 +66,6 @@ def main() -> None:
             "static/favicon.svg",
             "static/css/app.css",
             "static/css/icons.css",
-            "static/assets/fusion-pixel.woff2",
         ),
         "plugins.pendo.web.services": ("assets/demo_bundle.pendo.zip",),
         "plugins.xiaoqing_life"     : (

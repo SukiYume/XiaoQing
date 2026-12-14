@@ -49,6 +49,7 @@ def temp_app_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "session_timeout" : 300,
         "timezone"        : "Asia/Shanghai",
         "admin_user_ids"  : [],
+        "web"             : {"enabled": False},
         "plugins"         : {},
     }
     secrets = {

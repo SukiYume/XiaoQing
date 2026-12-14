@@ -4,20 +4,12 @@
     "version": "1.0.0",
     "description": "个人时间与信息管理中枢：统一管理日程、待办、笔记、日记、账本、搜索与提醒",
     "author": "XiaoQing",
-    "capabilities": ["web_person"],
+    "web": {"app": "create_web", "path": "/", "title": "Pendo"},
     "services": [
         {"name": "pendo.current_items", "callback": "current_items", "callers": ["xiaoqing_memory"], "subject": "private"},
         {"name": "pendo.day_summary", "callback": "day_summary", "callers": ["xiaoqing_companion"]}
     ],
-    "uses_services": [
-        "companion.offer",
-        "companion.ledger",
-        "companion.switch",
-        "agent.overview",
-        "agent.decide_approval",
-        "agent.cancel_schedule",
-        "memory.page"
-    ],
+    "uses_services": ["companion.offer"],
     "commands": [
         {
             "name": "pendo",
@@ -576,8 +568,8 @@
                 {
                     "name": "web",
                     "aliases": ["webui", "网页"],
-                    "help": "管理 Pendo Web UI 并生成登录码",
-                    "usage": "/pendo web <token|widget-token|widget-revoke|start|stop|status>",
+                    "help": "Pendo Web UI 的登录码、组件令牌和地址",
+                    "usage": "/pendo web <token|widget-token|widget-revoke|status>",
                     "effect": "write",
                     "examples": ["/pendo web"],
                     "invalid_examples": ["/pendo web unknown-command"],
@@ -609,26 +601,8 @@
                             "invalid_examples": ["/pendo web widget-revoke extra"]
                         },
                         {
-                            "name": "start",
-                            "help": "启动 Web UI 服务",
-                            "usage": "/pendo web start",
-                            "effect": "write",
-                            "permission": "bot_admin",
-                            "examples": ["/pendo web start"],
-                            "invalid_examples": ["/pendo web start extra"]
-                        },
-                        {
-                            "name": "stop",
-                            "help": "停止 Web UI 服务",
-                            "usage": "/pendo web stop",
-                            "effect": "write",
-                            "permission": "bot_admin",
-                            "examples": ["/pendo web stop"],
-                            "invalid_examples": ["/pendo web stop extra"]
-                        },
-                        {
                             "name": "status",
-                            "help": "查看 Web UI 服务状态",
+                            "help": "查看 Web UI 的地址和状态",
                             "usage": "/pendo web status",
                             "effect": "read",
                             "examples": ["/pendo web status"],
@@ -683,20 +657,12 @@
             "description": "Pendo 私有日历订阅的 iCalendar 编码"
         },
         {
-            "name": "uvicorn",
-            "description": "默认启用的 Pendo Web 服务运行时"
-        },
-        {
             "name": "jwt",
             "description": "Pendo Web 登录令牌签发与校验"
         },
         {
             "name": "pydantic",
             "description": "Pendo Web API 请求模型和严格校验"
-        },
-        {
-            "name": "starlette",
-            "description": "Pendo Web 响应、中间件与静态文件运行时"
         }
     ],
     "schedule": [

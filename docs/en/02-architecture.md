@@ -70,6 +70,7 @@ Core runs asynchronously in one process. Plugins run in that same process.
 | `app/delivery.py` | Routes canonical actions by channel, aggregates part receipts and notifies observers |
 | `runtime/identity.py` | `IdentityRegistry` stores links. `AppIdentityService` issues principals and checks administrator access against the linked owner. |
 | `app/scheduling.py` | Adds and removes scheduled plugin tasks |
+| `app/web.py` | Provides the web listener and login. Plugins supply only their pages. See [Plugin web pages](07-advanced.md#plugin-web-pages) |
 
 The plugin that provides a service declares it in its own `plugin.json`, including which plugins can call it and under what identity. Core checks this before every call. You can disable any plugin on its own, and its services become unavailable. Another plugin can take over by declaring a service with the same name. If two plugins declare it, the second one fails to load. Core's own privileged capabilities go only to the plugins named in `core/runtime/models.py`.
 
@@ -229,7 +230,7 @@ This section covers their roles, where they keep data, and the services they pro
 | `xiaoqing_agent` | Tasks, working directories, task records, pending approvals, and the list of approval exemptions | `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`; `agent.run_schedule` for Core; `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` for the person themselves; `agent.summary` for the ledger's current-state snapshot | Chat works as usual but can't do tasks. Scheduled tasks don't run when due |
 | `xiaoqing_life` | Experiences, vocabulary, expressions, small research projects, creative works, records, and memes | `life.turn_context`, `life.export_memes` | Chat uses the same prompt as it would without this plugin |
 | `xiaoqing_memory` | Original records, notes, and pages | `memory.record`, `memory.recall`, `memory.search`, `memory.page` | The other three plugins keep working, but without long-term memory |
-| `xiaoqing_companion` | One ledger for each person and group, with its on/off setting, unsaid items, items being sent, items already said, and outcome statistics | `companion.offer`, `companion.retract` (open), `companion.material`, `companion.context`, `companion.claim`, `companion.report_outcome`, `companion.enabled_scopes`, `companion.ledger`, `companion.switch` | Nobody receives private messages that XiaoQing starts herself. She can still start group messages, but without material from a ledger |
+| `xiaoqing_companion` | One ledger for each person and group, with its on/off setting, unsaid items, items being sent, items already said, and outcome statistics | `companion.offer`, `companion.retract` (open), `companion.material`, `companion.context`, `companion.claim`, `companion.report_outcome`, `companion.enabled_scopes` | Nobody receives private messages that XiaoQing starts herself. She can still start group messages, but without material from a ledger |
 
 ### Chat and the agent
 
@@ -288,7 +289,7 @@ For these actions, the agent saves the complete call exactly as it is and adds i
 Approvals follow two rules:
 
 - For a private-chat reply, a separate check reads only the person's own words and the pending approvals. The words it selects must appear exactly in their message. The model running the task can't decide for them.
-- `/agent approve`, `/agent reject`, and the Pendo Web buttons never use a model.
+- `/agent approve`, `/agent reject`, and the buttons on the XiaoQing page never use a model.
 
 A task running without someone present can't approve its own saved actions. If the person approves an action and asks XiaoQing not to ask next time, these rules apply:
 
@@ -411,7 +412,6 @@ When the ledger receives an item with an importance of at least 0.9, or one due 
 |---|---|
 | `companion.offer`, `companion.retract` | Plugins that declare the service in `uses_services`. Core adds the calling plugin's name to each request |
 | `companion.material`, `companion.context`, `companion.claim`, `companion.report_outcome`, `companion.enabled_scopes` | `xiaoqing_chat` |
-| `companion.ledger`, `companion.switch` | `pendo` |
 | `chat.ledger_switched`, `chat.urgent_offer`, `agent.summary` | `xiaoqing_companion` |
 
 ### Forgetting a scope
@@ -457,7 +457,7 @@ Core checks plugin directories, loaded manifests and existing data directories. 
 - **The plugin is loaded but cleanup fails:** Errors, timeouts, and shutdowns all count as failures. Core records the unfinished cleanup and retries every 5 minutes until it succeeds. It also retries immediately when the Bot starts or the timezone changes.
 - **Removed plugin** entries remain pending until the plugin is restored and loaded.
 
-### Seeing what she keeps: /companion status and Pendo Web
+### Seeing what she keeps: /companion status and the XiaoQing page
 
 A person or group can see what XiaoQing has saved about them. Each time, the information comes directly from the plugin that stores it. It isn't copied:
 
@@ -468,22 +468,22 @@ flowchart LR
     ST --> RH["chat.rhythm"]
     ST -->|"private chat"| AO1["agent.overview"]
     ST -->|"private chat"| PD["pendo.day_summary"]
-    BR["Browser"] --> PW["Pendo Web\n(pendo)"]
-    PW -->|"web_person.run"| WP["Personal page\nactions"]
-    WP --> AO2["agent.overview\ndecide_approval\ncancel_schedule"]
-    WP --> CL["companion.ledger\ncompanion.switch"]
-    WP --> M2["memory.page"]
+    BR["Browser"] --> HOST["Core web service\nlogin and CSRF"]
+    HOST --> PG["XiaoQing page\n(xiaoqing_companion)"]
+    PG -->|"visitor.run"| AO2["agent.overview\ndecide_approval\ncancel_schedule"]
+    PG -->|"visitor.run"| CL["Own proactive\nmaterial ledger"]
+    PG -->|"visitor.run"| M2["memory.page"]
 ```
 
 - The plugin that stores the data checks Core's principal to decide what the caller can see. They can't ask for another scope. A person sees their own information in a private chat, and a group sees only its own information.
-- Pendo Web gets the signed-in user only from Pendo's browser session. A one-time login code is sent to them in private chat. Every request that changes data also needs a CSRF token, which prevents another website from using their signed-in session to make changes.
+- Web pages get the signed-in user only from Core's login session. A one-time login code is sent to them in private chat. Every request that changes data also needs a CSRF token, which prevents another website from using their signed-in session to make changes.
 - For every web request, Core creates the person's private-chat principal as if they were present. They have exactly the same permissions as if they messaged XiaoQing privately right now, so the website lets them do only what they can do in that chat. They can approve or reject pending actions there. Approving one runs the saved call exactly once, but they can't choose to skip approval next time.
 
 ## Startup and shutdown order
 
-The app creates its shared HTTP session, loads enabled plugins, starts the scheduler and registers jobs, then starts session maintenance and the configured channel adapters. Startup failures trigger cleanup of acquired resources.
+The app creates its shared HTTP session, loads enabled plugins, opens the web ports, starts the scheduler and registers jobs, then starts session maintenance and the configured channel adapters. Startup failures trigger cleanup of acquired resources.
 
-Shutdown stops session maintenance, drains inbound and active WebSocket transports, stops schedules, closes plugins and synchronous workers, and closes the shared HTTP session. Cleanup retains dependencies while upstream work still owns them so shutdown can be retried.
+Shutdown stops session maintenance and the web pages, drains inbound and active WebSocket transports, stops schedules, closes plugins and synchronous workers, and closes the shared HTTP session. Cleanup retains dependencies while upstream work still owns them so shutdown can be retried.
 
 ## Data ownership
 
@@ -495,6 +495,7 @@ Before backing up, syncing, or restoring files, use this table to check which pa
 | Secret configuration | ConfigManager | `config/secrets.json` |
 | Plugin source | PluginManager | `plugins/<name>/` |
 | Plugin runtime data | The plugin itself | `data/<name>/` |
+| Account links, web login codes and sessions (digests only) | IdentityRegistry | `data/identity.sqlite3` |
 | Multi-step conversations | SessionManager | Process memory |
 | Runtime logs | Logging system | `logs/` |
 | UAT reports | UAT Runner | `test_reports/` |

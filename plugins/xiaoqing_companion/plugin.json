@@ -11,9 +11,7 @@
     {"name": "companion.context", "callback": "context_snapshot", "callers": ["xiaoqing_chat"]},
     {"name": "companion.claim", "callback": "claim", "callers": ["xiaoqing_chat"]},
     {"name": "companion.report_outcome", "callback": "report_outcome", "callers": ["xiaoqing_chat"]},
-    {"name": "companion.enabled_scopes", "callback": "enabled_scopes", "callers": ["xiaoqing_chat"]},
-    {"name": "companion.ledger", "callback": "ledger_view", "callers": ["pendo"]},
-    {"name": "companion.switch", "callback": "switch", "callers": ["pendo"]}
+    {"name": "companion.enabled_scopes", "callback": "enabled_scopes", "callers": ["xiaoqing_chat"]}
   ],
   "uses_services": [
     "memory.page",
@@ -23,9 +21,16 @@
     "chat.urgent_offer",
     "agent.overview",
     "agent.summary",
+    "agent.decide_approval",
+    "agent.cancel_schedule",
     "pendo.day_summary"
   ],
+  "web": {"app": "create_web", "path": "/xiaoqing", "title": "小青"},
   "forget": "forget",
+  "dependencies": [
+    {"name": "fastapi", "description": "“小青”页的接口"},
+    {"name": "pydantic", "description": "“小青”页的请求校验"}
+  ],
   "commands": [
     {
       "name": "companion",
@@ -34,7 +39,7 @@
         "主动"
       ],
       "help": "小青的主动素材账本：私聊里看和开关自己的，群里看本群的、由群管理员开关；status 一起列出她对你（或本群）的了解。Bot 管理员在私聊里可以写范围管任何一本。",
-      "usage": "/companion [status|on|off] [范围]",
+      "usage": "/companion [status|on|off] [范围] | /companion web",
       "effect": "read",
       "examples": [
         "/companion",
@@ -92,6 +97,21 @@
           ],
           "invalid_examples": [
             "/companion off global"
+          ]
+        },
+        {
+          "name": "web",
+          "aliases": [
+            "网页"
+          ],
+          "help": "私聊发一个网页登录码。登录后在“小青”页看她替自己办的事、处理待批准项和定时任务、开关账本",
+          "usage": "/companion web",
+          "effect": "write",
+          "examples": [
+            "/companion web"
+          ],
+          "invalid_examples": [
+            "/companion web extra"
           ]
         }
       ]

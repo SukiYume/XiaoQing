@@ -9,6 +9,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+from fastapi import FastAPI
+
 from core.sdk.address import (
     format_owner_id,
     is_private_scope,
@@ -53,19 +55,22 @@ from .handlers.ledger import LedgerHandler
 from .handlers.note import NoteHandler
 from .handlers.search import SearchHandler
 from .handlers.task import TaskHandler
-from .handlers.web import WebHandler
+from .handlers.web import WEB_DISABLED, WebHandler
 from .services.ai_parser import AIParser
 from .services.db import Database
 from .services.exporter import ExporterService
 from .services.reminder import ReminderService
-from .services.runtime import PendoRuntimeService
-from .utils.db_ops import get_database
+from .utils.db_ops import (
+    claim_database_singleton,
+    detach_database_singleton,
+    get_database,
+    resolve_database_path,
+)
 from .utils.error_handlers import error_result, success_result
 from .utils.settings_utils import PLUGIN_SETTINGS_HELP_LINES
-from .web.deps import set_web_person
+from .web.server import create_app
 
 log                    = logging.getLogger(__name__)
-_runtime_service       = PendoRuntimeService()
 _SERVICES_KEY          = "pendo_services"
 TRIGGER_SUBCOMMAND_MAP = {"日程": "event", "待办": "todo", "日记": "diary"}
 
@@ -75,40 +80,39 @@ TRIGGER_SUBCOMMAND_MAP = {"日程": "event", "待办": "todo", "日记": "diary"
 
 
 async def init(context: PluginContextProtocol) -> None:
-    await to_thread_owned(_open_runtime, context)
+    await to_thread_owned(_open_database, context)
 
 
-def _open_runtime(context: PluginContextProtocol) -> None:
-    PendoConfig.configure(context.get_settings_snapshot().plugin_config("pendo"))
-    db = _runtime_service.open_database(context, Database)
+def _open_database(context: PluginContextProtocol) -> None:
+    database = Database(str(resolve_database_path(context)))
     try:
-        # “小青”页经 Core 按登录的人的身份取 agent、账本和记忆的数据
-        set_web_person(context.capabilities.web_person)
-        log.info(LogEvent("plugin.initialized"))
-
-        if PendoConfig.runtime().web_enabled:
-            _runtime_service.start_web(db)
+        claim_database_singleton(database)
     except BaseException:
-        _close_database(context, "pendo.init.database_rollback")
+        database.cleanup()
         raise
-
-
-def _close_database(context: PluginContextProtocol, component: str) -> None:
-    try:
-        _runtime_service.close_database()
-    except Exception as exc:
-        log_public_error(context, exc, component=component)
+    log.info(LogEvent("plugin.initialized"))
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
-    if not await _runtime_service.stop_web_async():
-        log.warning(LogEvent("web.still_active", resources_retained=True))
-        return
-
-    _close_database(context, "pendo.cleanup.database")
+    database = detach_database_singleton()
+    if database is not None:
+        database.cleanup()
     # 服务集合（含提醒服务）随运行态一起丢弃，不保留绑定旧数据库的实例。
     context.state.pop(_SERVICES_KEY, None)
     log.info(LogEvent("plugin.cleanup_done"))
+
+
+def create_web(context: PluginContextProtocol) -> FastAPI:
+    """``plugin.json`` 的 ``web``：Core 把它挂到登录站点的根路径。"""
+
+    settings = context.get_settings_snapshot().plugin_config("pendo")
+    access   = context.capabilities.web
+    assert access is not None, "Core 只在网页服务开着时建站点"
+    return create_app(
+        get_database(context),
+        access,
+        demo_enabled=settings.get("web_demo_enabled") is True,
+    )
 
 
 # ============================================================
@@ -385,7 +389,8 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
                 "status" : "error",
                 "message": "❌ /pendo import 不接收文件路径或其他参数\n用法: /pendo import",
             }
-        runtime = PendoConfig.runtime()
+        if ctx.capabilities.web is None:
+            return cast(dict[str, Any], error_result(WEB_DISABLED))
         return success_result(
             "\n".join(
                 [
@@ -394,7 +399,7 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
                     "命令聊天入口不能安全上传 .pendo.zip 文件；请使用 Web 数据迁移页完成预检和导入。",
                     "",
                     "1. 发送 /pendo web token 获取一次性登录 Code",
-                    f"2. 打开 Web UI: http://{runtime.web_host}:{runtime.web_port}/#/transfer",
+                    f"2. 打开 Web UI: {ctx.capabilities.web.url}#/transfer",
                     "3. 在“导入”页上传 .pendo.zip，先预检，再执行导入",
                     "",
                     f"{_IMPORT_NO_PATH_TEXT}。",
@@ -663,13 +668,11 @@ HELP_MAP = {
     ],
     "settings": ["⚙️ 设置 (Settings)", *PLUGIN_SETTINGS_HELP_LINES],
     "web"     : [
-        "🌐 Web UI 管理 (Web)",
+        "🌐 网页 (Web)",
         "• /pendo web token  - 生成一次性登录 Code（Code 单独发送）",
         "• /pendo web widget-token - 生成 Scriptable 小组件令牌",
         "• /pendo web widget-revoke - 吊销自己的全部小组件令牌",
-        "• /pendo web start  - 启动 Web 服务",
-        "• /pendo web stop   - 停止 Web 服务",
-        "• /pendo web status - 查看服务状态",
+        "• /pendo web status - 查看网页地址和状态",
         "  - 例: /pendo web status",
     ],
     "common": [
@@ -761,22 +764,20 @@ def _get_services(context: PluginContextProtocol) -> PendoServices:
     return services
 
 
-def _scope_owner(scope: str, context: PluginContextProtocol) -> str | None:
+def _scope_owner(scope: str) -> str | None:
     """私聊范围对应的数据归属人；不是私聊范围时为 ``None``。"""
 
     if not is_private_scope(scope):
         return None
-    person  = parse_scope(scope)
-    owner   = format_owner_id(person.channel_id, person.target_id)
-    service = context.capabilities.web_person
-    return service.resolve(owner) if service else owner
+    person = parse_scope(scope)
+    return format_owner_id(person.channel_id, person.target_id)
 
 
 async def current_items(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
     """``pendo.current_items``：返回发起人自己近期的日程和待办，只给 xiaoqing_memory。"""
 
     del payload
-    owner = _scope_owner(context.principal.scope, context)
+    owner = _scope_owner(context.principal.scope)
     if owner is None:
         return {"error": "private_scope_required"}
     try:
@@ -790,7 +791,7 @@ async def current_items(payload: dict[str, Any], context: PluginContextProtocol)
 async def day_summary(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
     """``pendo.day_summary``：返回指定私聊范围今天的日程与待办负荷摘要，只给 xiaoqing_companion。"""
 
-    owner = _scope_owner(payload["scope"], context)
+    owner = _scope_owner(payload["scope"])
     if owner is None:
         return {"error": "pendo day_summary scope must be private"}
     return await summarize_day(owner, get_database(context))

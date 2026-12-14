@@ -299,6 +299,10 @@ class PluginManager:
                     definition.name,
                     f"Declared {hook_kind} callback is unavailable: {callback_name}",
                 )
+        if definition.web is not None and not callable(getattr(module, definition.web.app, None)):
+            raise PluginLoadError(
+                definition.name, f"Declared web app is unavailable: {definition.web.app}"
+            )
         bindings: dict[str, LoadedPluginService] = {}
         for service in definition.services:
             callback = getattr(module, service.callback, None)
@@ -367,5 +371,5 @@ class PluginManager:
             ),
         )
 
-    def schedule_definitions(self) -> list[LoadedPlugin]:
+    def loaded_plugins(self) -> list[LoadedPlugin]:
         return list(self._plugins.values())

@@ -98,7 +98,8 @@ def upgrade_pendo(db: sqlite3.Connection) -> Counter:
             WHERE bounds.id = event_collections.id AND deleted = 0
               AND (start_time, end_time) IS NOT (bounds.first, bounds.last)"""
     ).rowcount
-    db.execute("DROP TABLE IF EXISTS schema_migrations")
+    for table in ("schema_migrations", "login_code_registry", "web_session_registry"):
+        db.execute(f"DROP TABLE IF EXISTS {table}")
     return +counts
 
 

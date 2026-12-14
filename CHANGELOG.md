@@ -20,8 +20,11 @@
   - `load_json(path, default)` 必须给默认值，内容损坏时抛 `ValueError`。`AtomicJsonStore` 和 `quarantine_corrupt_file()` 已移除，统一用 `load_json()`、`write_json()`。
   - `DeliveryReceipt` 去掉 `expected_actions`、`committed`、`outcome` 和 `callback_error`，只看 `resolved` 和三个回调。
   - `AICompletionResult` 只有 `response`、`profile`、`finish_reason` 和 `content`。`transcribe()` 只收 MP3，去掉 `audio_format`。
+  - 插件的网页改在 `plugin.json` 的 `web` 里声明，由 Core 监听端口和处理登录。`web_person` 能力已移除，改用 `core.sdk.web.web_visitor()`。
   - `context.has_session()`、`context.is_group_muted()` 和 `core.sdk.plugin_base.Event` 已移除。
   - 服务的载荷一律是字典，`voice.synthesize_text` 和 `chat.reply` 改收 `{"text": 文字}`。调用方和发起人改从 `context.caller`、`context.principal` 读取，载荷里不再有 `caller`、`principal_kind`、`principal_scope` 和 `chat`。
+- **网页由 Core 统一提供，监听设置移到顶层 `web`**：`plugins.pendo` 的 `web_enabled`、`web_host`、`web_port`、`web_session_cookie_secure` 改为 `web.enabled`、`web.host`、`web.port`、`web.secure_cookie`，升级脚本会改好。`web.enabled` 和 `web.host` 同时管小青观测站，观测站的端口仍是 `plugins.xiaoqing_life.web_port`。`web.host` 不是本机地址又没开 `secure_cookie` 时，小青不会启动。升级后网页要重新登录一次，网址不变。
+- **`/pendo web start` 和 `/pendo web stop` 移除**，网页随小青启动和停止。不想开网页时把 `web.enabled` 设为 `false`。
 - **升级后第一次打开 Pendo 网页要强制刷新一次（Ctrl+F5）**，否则浏览器可能混用旧脚本，页面显示“加载失败”。以后更新不再需要，Pendo 网页和观测站的文件每次都先核对再用缓存。
 - **`websockets` 要 14.0 或更新的版本。**
 - **监控脚本 `run-bot-monitor.ps1` 只剩 `-NapCatPath`、`-DisableNapCat` 和 `-Stop` 三个参数**，日志大小、份数和检查间隔使用固定值。
@@ -45,13 +48,14 @@
 - OneBot 消息按 `message_type` 区分私聊和群聊。私聊报文附带群号时，回复发给本人。
 - 推送目标写了没有配置的通道时，日志记 `send.channel_missing`。
 - Pendo 和 QingPet 的数据库改用磁盘回滚日志，绑定账号时可以和身份库一起提交。
-- Pendo 移除没有页面使用的网页接口：`/auth/sessions`、`/config/categories`、`/config/diary/moods` 和 `/events/categories`。其余接口不再返回网页和小组件都不读的字段。
+- Pendo 移除没有页面使用的网页接口：`/config/categories`、`/config/diary/moods` 和 `/events/categories`。登录和退出改用 Core 的 `/session`，演示空间改用 `/api/demo`，原来的 `/api/auth/` 不再提供。其余接口不再返回网页和小组件都不读的字段。
 - Pendo 每次都直接读数据库，不再有最长 30 秒的旧数据。已确认的提醒历史改在每天 00:15 清理。
 - Pendo 的聊天命令和网页用同一套规则新建、修改和删除条目：
   - 聊天里改日程的开始时间，结束时间跟着移动，不再留在原处。
   - 完成、取消、重新打开待办，以及修改或删除提醒，都可以用 `/pendo undo` 撤销。
   - 网页写日记没选心情时，按正文判断心情和分数。分类统一记为“日记”。
   - 网页写笔记可以不填标题，从正文取标题。日程和笔记没写分类时，都用设置里的默认分类。
+- “小青”页从 Pendo 网页搬到 `/xiaoqing/`，归 `xiaoqing_companion`，没装 Pendo 也能用。新增 `/companion web` 私聊领取登录码，同一次登录两边通用，Pendo 的侧栏有入口。页面上的时间按小青所在的时区显示。
 - `/companion status` 不再显示页面编号和笔记编号。
 - Codex 的会话索引损坏时插件报错并保留原文件，不再从空列表开始。
 - Codex 会话的工作目录不在 `allowed_cwd_roots` 时，会话保留，执行任务时才拒绝。

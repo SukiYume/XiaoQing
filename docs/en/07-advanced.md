@@ -196,49 +196,69 @@ A service without `callers` is open. `companion.offer` and `companion.retract` w
 
 Calls between plugins only need changes in the two manifests. Core's own privileged capabilities, such as managing secrets or running local commands, go only to the plugins named in `_CAPABILITY_CONTRACTS` in `core/runtime/models.py`. When you add one, update how it is issued and its tests as well.
 
-## Embedded Web services
+## Plugin web pages
 
-Some plugins need a web page as well as QQ commands. Pendo, for example, lets you manage your schedule in a browser. A plugin can start FastAPI or another async service in `init(context)` and stop it in `shutdown(context)`:
+Some plugins need a web page as well as chat commands. Pendo, for example, lets you manage your schedule in a browser. The plugin writes only the pages and their API. Core handles the listener, login, CSRF checks, and security headers.
+
+Declare the pages in `plugin.json`:
+
+```json
+{"web": {"app": "create_web", "path": "/notes", "title": "便签"}}
+```
+
+| Field | Description |
+|---|---|
+| `app` | The function `create_web(context)` in the entry module. It returns an ASGI app, such as Starlette or FastAPI |
+| `path` and `title` | Pages that need a login. `path` is `/` or one lowercase segment, and no two plugins can use the same one. Other pages show `title` in their navigation |
+| `port` | Public pages with their own port and no login. `plugins.<plugin>.web_port` overrides it |
+
+Use either `path` or `port`. Public pages have their own port so that external scripts they load cannot reach data behind the login.
+
+Core calls `create_web` once, after all plugins have loaded. When XiaoQing stops, the pages stop before the plugins. If the function raises an exception, Core logs it and only this page is unavailable. Pages run on the bot's event loop. Write slow synchronous work as a plain function endpoint, which the framework runs in a thread, or use `run_sync`.
+
+### The logged-in person
 
 ```python
-# example_web/main.py (under plugins/)
-async def init(context):
-    # Attach the embedded server to generation-local state so shutdown() stops it at shutdown
-    server = await start_web_server(context)
-    context.state["web_server"] = server
+from core.sdk.web import web_visitor
 
 
-async def shutdown(context):
-    server = context.state.get("web_server")
-    if server is not None:
-        await server.stop()
+async def my_notes(request):
+    visitor = web_visitor(request)
+    if visitor is None:
+        return JSONResponse({"message": "请先登录"}, 401)
+
+    async def work(context):
+        return await load_notes(context, context.principal.person_id)
+
+    return JSONResponse({"data": await visitor.run(work)})
 ```
 
-Your plugin supplies `start_web_server()`. If it cannot start, it should release any port, connection, or background task it already started, then raise an error. This lets the plugin start again after a restart.
+`web_visitor()` returns `None` if nobody is logged in. Your plugin decides which endpoints need a login. Static files usually don't. A visitor has these attributes:
 
-If there is a lot of Web code, you can divide it like this:
+| Attribute | Description |
+|---|---|
+| `owner` | The primary account that owns the data. Core resolves it from the current links on every request |
+| `account` | The account used to log in. Store it when you issue a long-lived credential, so that the credential loses access to the primary account's data after unlinking |
+| `run(work)` | Runs `work(context)`. The `context` is the same as when this person messages the plugin privately right now, including administrator status and available services |
 
-```text
-plugin/
-├── main.py  Core lifecycle
-├── config.py  Config parsing
-├── services/  Business services
-├── web/
-│   ├── server.py  Web lifecycle
-│   ├── api/  Routes
-│   ├── auth.py  Auth and sessions
-│   └── static/  Frontend resources
-└── data access  DB and repositories
-```
+> [!WARNING]
+> Get the user only from `web_visitor()`. Do not trust a user ID in request parameters.
 
-Each part manages its own data and resources:
+### Login and write requests
 
-- The plugin starts and stops the Web server as part of its lifecycle.
-- Database code starts, commits, and rolls back transactions.
-- Authentication code manages credentials and login sessions.
-- Routes check request values and format responses.
+`session` at the root of the login site is shared by every page that needs a login:
 
-See the [Pendo architecture (Chinese)](../../plugins/pendo/ARCHITECTURE.md) for a complete example.
+| Request | What it does |
+|---|---|
+| `GET session` | Returns `{"owner_id", "csrf_token", "sites"}`, or 401 without a login. `sites` lists the available pages, with `path` relative to the root of the login site |
+| `POST session` with `{"code": login code}` | Logs in and returns the same data |
+| `DELETE session` | Logs out |
+
+Write requests from a logged-in browser must send `csrf_token` in the `X-CSRF-Token` header. Core checks it before the request reaches the plugin and returns 403 if it is wrong. A plugin command sends the login code privately. See [`capabilities.web`](05-api-reference.md#web).
+
+Use relative addresses in pages, such as `api/notes` and `../session`, so they also work under a reverse proxy's subpath. Every site has a shared pixel font and `theme.css` under `shared/`, with colors, base elements, and buttons.
+
+For complete examples, see `plugins/xiaoqing_companion/website.py` and the [Pendo architecture (Chinese)](../../plugins/pendo/ARCHITECTURE.md).
 
 ## URL processing extensions
 

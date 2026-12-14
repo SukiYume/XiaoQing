@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -289,46 +287,6 @@ async def test_diary_template_session_uses_scoped_user_identity(db):
     assert saved[0].diary_date == "2030-01-01"
     assert "完成代码整理" in saved[0].content
     assert db.get_items("u-spoofed", filters={"type": "diary"}) == []
-
-
-async def test_web_handler_fails_closed_when_runtime_is_incomplete(monkeypatch):
-    """任一可选组件缺失时均不得进入半可用状态。"""
-    from plugins.pendo.handlers import web as web_module
-
-    monkeypatch.setattr(web_module, "_load_web_components", lambda: None)
-    result = await web_module.WebHandler(db=None).handle(
-        "qq:1001", "token", context=pendo_context()
-    )
-
-    assert result["status"] == "error"
-    assert "无法使用 Web UI" in result["message"]
-
-
-@pytest.mark.parametrize("delivery_mode", ["rejected", "exception"])
-async def test_web_private_delivery_failure_never_echoes_login_code(db, delivery_mode: str):
-    """私聊 API 拒收或抛错时，公开回复均不得包含一次性登录码。"""
-    from plugins.pendo.handlers import web as web_module
-
-    private_messages: list[str] = []
-
-    async def fail_send(action: dict[str, Any]) -> bool:
-        private_messages.append(json.dumps(action.model_dump(), ensure_ascii=False))
-        if delivery_mode == "exception":
-            raise RuntimeError("私聊发送失败")
-        return False
-
-    result = await web_module.WebHandler(db).handle(
-        "qq:1001", "token", context=pendo_context(send_action=fail_send)
-    )
-
-    assert result["status"] == "error"
-    assert "无法通过私聊安全发送凭据" in result["message"]
-    assert len(private_messages) == 1
-    issued = db.get_connection().execute("SELECT COUNT(*) FROM login_code_registry")
-    assert issued.fetchone()[0] == 1
-    login_code = json.loads(private_messages[0])["segments"][0]["data"]["text"]
-    assert login_code
-    assert login_code not in result["message"]
 
 
 @pytest.mark.parametrize(

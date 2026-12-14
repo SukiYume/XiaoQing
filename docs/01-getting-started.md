@@ -295,7 +295,7 @@ python main.py
 2026-11-30 09:00:00 [INFO] [-] core.app.config: config.loaded config_status=valid secrets_status=valid
 2026-11-30 09:00:00 [INFO] [-] core.shared.log: 日志系统初始化完成 level=INFO dir=<运行目录>/logs keep_days=5
 2026-11-30 09:00:03 [INFO] [-] core.runtime.plugin_manager: plugin.loaded plugin=echo version=0.2.0
-2026-11-30 09:00:07 [INFO] [-] plugins.pendo.web.server: web.started host="<9ch #919e9389>" port=12001
+2026-11-30 09:00:07 [INFO] [-] core.app.web: web.started component=login port=12001
 2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000
 ```
 
@@ -306,7 +306,7 @@ python main.py
 | `config.loaded` | 两个配置都已读取，`config_status` 和 `secrets_status` 都应是 `valid`。这一行早于日志文件创建，只出现在控制台 |
 | `日志系统初始化完成` | 日志开始写入文件，这一行带生效的级别、日志目录和保留份数 |
 | `plugin.loaded` | 每个加载成功的插件一行，合起来就是插件加载列表。加载出错的插件记为 `plugin.load.failed` |
-| `web.started` | Pendo Web 等插件自带的网页服务已经启动 |
+| `web.started` | 网页已经可以打开，`component=login` 是需要登录的页面，`component=xiaoqing_life` 是观测站 |
 | `scheduler.jobs.replaced` | 调度器已登记插件定时任务，`count` 是任务数量 |
 | `inbound.listening` 或 `ws.connected` | 前者表示被动 Inbound 已开始监听，后者表示主动 WebSocket 已连上 OneBot |
 
@@ -454,7 +454,7 @@ python scripts/run_command_matrix.py
 
 ### 端口绑定异常
 
-1. 核对 `onebot_http_base`、`onebot_ws_uri`、`inbound_http_base` 和 Pendo Web 端口。
+1. 核对 `onebot_http_base`、`onebot_ws_uri`、`inbound_http_base` 和 `web.port`。
 2. 确认每个监听地址只由一个服务占用。
 3. 调整配置后重新启动服务。
 
@@ -463,7 +463,7 @@ python scripts/run_command_matrix.py
 1. 执行 `/pendo web status`。
 2. 执行 `/pendo web token` 获取登录码，兑换期是 7 天。
 3. 在登录页兑换登录码，并允许浏览器保存 Cookie。
-4. 查看 Pendo Web 日志中的 session 校验结果。
+4. 用 HTTP 访问时，确认 `web.secure_cookie` 是 `false`，否则浏览器不会保存登录 Cookie。
 
 ### AI 插件调用异常
 

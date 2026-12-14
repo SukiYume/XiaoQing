@@ -12,6 +12,7 @@ from plugins.pendo.utils.validators import normalize_item_fields
 from plugins.pendo.web.api import items as items_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
 from tests.helpers.pendo_test_support import assert_cny_aggregate
+from tests.helpers.web_test_support import log_in
 
 
 def _normalized_item(owner_id: str, item_type: str, **overrides: Any) -> dict[str, Any]:
@@ -229,12 +230,9 @@ def test_create_rejects_cross_type_fields_without_writing(db, payload: dict[str,
     assert db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0] == 0
 
 
-def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(client, db):
-    from plugins.pendo.web.auth import issue_login_code
-
-    owner = "browser-editor"
-    login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=db)})
-    headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
+def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(client, web, db):
+    owner   = "browser-editor"
+    headers = log_in(client, web, owner)
     changes = [
         ("event", {"start_time": "2030-06-01T09:00:00"}, {"title": "会议改期"}),
         ("task", {"plan_date": "2030-06-01"}, {"priority": 4}),
@@ -261,10 +259,7 @@ def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(cl
         assert all(saved[key] == value for key, value in edit.items())
         assert client.put(url, json=body, headers=headers).status_code == 409
 
-    login = client.post(
-        "/api/auth/exchange", json={"code": issue_login_code("other-editor", db=db)}
-    )
-    other_headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
+    other_headers = log_in(client, web, "other-editor")
     for item_id in ids:
         url = f"/api/items/{item_id}"
         assert client.get(url).status_code == 404

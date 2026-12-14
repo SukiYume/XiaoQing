@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 
 from plugins.pendo.web.api import transfer as transfer_api
-from plugins.pendo.web.auth import issue_login_code
 from plugins.pendo.web.services.transfer_bundle import read_bundle
 from tests.helpers.pendo_test_support import insert_item, reject_inserts
 from tests.helpers.pendo_web_transfer_test_support import (
@@ -18,6 +17,7 @@ from tests.helpers.pendo_web_transfer_test_support import (
     build_sample_bundle_bytes,
     build_single_member_manifest,
 )
+from tests.helpers.web_test_support import log_in
 
 
 def _bundle(**groups):
@@ -56,7 +56,7 @@ def test_import_preserves_existing_ids_and_excludes_unselected_types(client, db,
     assert db.count_items(OWNER_ID) == 1
 
 
-def test_partial_import_restores_same_relationships_as_full_import(client, db, auth_headers):
+def test_partial_import_restores_same_relationships_as_full_import(client, db, auth_headers, web):
     bundle = _bundle(
         task = [{"id": "source-task", "title": "任务"}],
         note = [
@@ -79,9 +79,7 @@ def test_partial_import_restores_same_relationships_as_full_import(client, db, a
         ("full-import", [["task", "note"]]),
     ):
         client.cookies.clear()
-        login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=db)})
-        assert login.status_code == 200
-        headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
+        headers = log_in(client, web, owner)
         for types in selections:
             result = _post(client, headers, bundle, types=types)
             assert result.status_code == 200
@@ -178,7 +176,7 @@ def test_unavailable_id_is_remapped_without_touching_its_owner(
         assert db.get_item("external", owner_id=owner).title == "旧记录"
 
 
-def test_five_type_zip_round_trip_to_another_owner(client, db, auth_headers):
+def test_five_type_zip_round_trip_to_another_owner(client, db, auth_headers, web):
     from tests.helpers.pendo_web_transfer_test_support import seed_items
 
     seed_items(db)
@@ -214,9 +212,7 @@ def test_five_type_zip_round_trip_to_another_owner(client, db, auth_headers):
     bundle = response.content
     owner  = "backup-recipient"
     client.cookies.clear()
-    login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=db)})
-    assert login.status_code == 200
-    headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
+    headers = log_in(client, web, owner)
     assert _import(client, headers, bundle) == {"inserted": len(source), "skipped": 0, "failed": 0}
     copied = db.get_items(owner)
     assert {item.type.value for item in copied} == set(types)

@@ -102,7 +102,7 @@ Follow these steps to set up the script and add it to your home screen:
 8. For a medium widget, set its parameter to `tasks`, `ledger`, `notes`, or `auto`. Other sizes do not need a parameter.
 9. Return to the home screen and make sure the widget shows your content.
 
-If you change `config.plugins.pendo.web_port` on the server, update the forwarding port in your reverse proxy too. Update `BASE_URL` in the script only if the address your phone uses changes.
+If you change `web.port` on the server, update the forwarding port in your reverse proxy too. Update `BASE_URL` in the script only if the address your phone uses changes.
 
 ## Subscribe to Pendo Calendar
 

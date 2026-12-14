@@ -6,7 +6,6 @@ import asyncio
 import re
 import sqlite3
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -14,7 +13,6 @@ from plugins.pendo.core.exceptions import AmbiguousIdentifierException
 from plugins.pendo.models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
 from plugins.pendo.services.event_graph import load_event_family
 from plugins.pendo.services.reminder import ReminderService
-from plugins.pendo.services.runtime import PendoRuntimeService
 from plugins.pendo.utils import db_ops
 from plugins.pendo.utils.identifiers import is_canonical_internal_id, public_id, public_id_matches
 from tests.helpers import private_scope
@@ -22,64 +20,28 @@ from tests.helpers.assertions import logged_events
 from tests.helpers.pendo_test_support import (
     insert_item,
     pendo_context,
-    reset_pendo_runtime_config,
 )
+from tests.helpers.web_test_support import log_in
 
 
 class TestPendoRuntimeBoundaries:
-    async def test_init_reads_demo_switch_from_global_config(self, monkeypatch, tmp_path):
+    async def test_database_lives_from_init_to_shutdown_and_is_never_replaced(self, tmp_path):
         from plugins.pendo import main as pendo_main
-        from plugins.pendo.config import PendoConfig
-        from plugins.pendo.web import server as web_server
-        from tests.helpers.settings_snapshot import settings_snapshot
 
-        web_starts = []
-
-        initial_snapshot = settings_snapshot(
-            config   = {"plugins": {"pendo": {"web_enabled": False, "web_demo_enabled": True}}},
-            revision = 1,
-        )
-        context = pendo_context(
-            config                = initial_snapshot.config,
-            config_manager        = None,
-            data_dir              = tmp_path / "plugin-data" / "pendo",
-            get_settings_snapshot = lambda: initial_snapshot,
-        )
-
-        # Web 监听是边界：不真的启动 uvicorn，只记录启动时已发布的端点。
-        def fake_start(db):
-            runtime = PendoConfig.runtime()
-            web_starts.append((db, runtime.web_host, runtime.web_port))
-            return True
-
-        monkeypatch.setattr(web_server, "is_running", lambda: False)
-        monkeypatch.setattr(web_server, "start", fake_start)
-        reset_pendo_runtime_config()
-        db_ops.detach_database_singleton()
-
+        context = pendo_context(data_dir=tmp_path / "pendo")
         await pendo_main.init(context)
         try:
-            database = db_ops.get_database(context)
-            assert database is not None
+            database   = db_ops.get_database(context)
             connection = database.get_connection()
-
-            assert PendoConfig.runtime().web_demo_enabled is True
-            assert Path(database.db_path) == context.data_dir / PendoConfig.DB_FILENAME
-            before = PendoConfig.runtime()
-            assert (before.web_enabled, before.web_host, before.web_port) == (
-                False,
-                "127.0.0.1",
-                12001,
-            )
-            assert web_starts == []
-
-            await pendo_main.shutdown(context)
-
-            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-                connection.execute("SELECT 1")
-            assert db_ops.detach_database_singleton() is None
+            assert Path(database.db_path) == context.data_dir / "pendo.db"
+            with pytest.raises(RuntimeError, match="already owned"):
+                await pendo_main.init(pendo_context(data_dir=tmp_path / "other"))
+            assert db_ops.get_database(context) is database
         finally:
             await pendo_main.shutdown(context)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+        assert db_ops.detach_database_singleton() is None
 
     async def test_multiline_note_is_preserved_by_command(self, pendo_chat, db):
         send, _ = pendo_chat
@@ -112,55 +74,6 @@ class TestPendoRuntimeBoundaries:
         archive = context.data_dir / "exports" / private_scope(1001) / "工作档案.md"
         assert content == archive.read_text(encoding="utf-8") and "导出的待办" in content
         assert not Path(action.file_path).exists()
-
-    def test_start_web_server_does_not_start_when_old_server_cannot_stop(self, monkeypatch):
-        from plugins.pendo.services.runtime import PendoRuntimeService
-        from plugins.pendo.web import server as web_server
-
-        calls = []
-        state = {"running": True}
-
-        monkeypatch.setattr(web_server, "is_running", lambda: state["running"])
-
-        def fake_stop():
-            calls.append("stop")
-            return False
-
-        def fake_start(_db):
-            calls.append("start")
-            return True
-
-        monkeypatch.setattr(web_server, "stop", fake_stop)
-        monkeypatch.setattr(web_server, "start", fake_start)
-
-        assert PendoRuntimeService().start_web(object()) is False
-        assert calls == ["stop"]
-
-    def test_shutdown_retains_resources_until_web_stops(self, monkeypatch, tmp_path):
-        from plugins.pendo import main as pendo_main
-        from plugins.pendo.web import server as web_server
-
-        cleaned = []
-        database = SimpleNamespace(cleanup=lambda: cleaned.append("db"))
-        service = pendo_main._runtime_service
-        db_ops.detach_database_singleton()
-        service.open_database(pendo_context(data_dir=tmp_path), lambda _path: database)
-        stopped = [False]
-
-        # Web 监听是边界：停不掉时 stop() 为假且服务线程仍在运行。
-        monkeypatch.setattr(web_server, "stop", lambda *_args, **_kwargs: stopped[0])
-        monkeypatch.setattr(web_server, "is_managed_running", lambda: not stopped[0])
-        context = pendo_context(state={"pendo_services": {"ready": True}})
-
-        asyncio.run(pendo_main.shutdown(context))
-        assert cleaned == []
-        assert db_ops.get_database(context) is database
-        assert context.state["pendo_services"] == {"ready": True}
-        stopped[0] = True
-        asyncio.run(pendo_main.shutdown(context))
-        assert cleaned == ["db"]
-        assert db_ops.detach_database_singleton() is None
-        assert context.state == {}
 
     def test_run_scheduled_task_propagates_cancellation(self, caplog):
         from plugins.pendo import main as pendo_main
@@ -210,51 +123,6 @@ class TestPendoRuntimeBoundaries:
         assert "w3" in message
         assert "w7" in message
         assert "w1" not in message
-
-
-class _DummyDatabase:
-    def __init__(self, path: str = ":memory:") -> None:
-        self.db_path       = path
-        self.cleanup_count = 0
-
-    def cleanup(self) -> None:
-        self.cleanup_count += 1
-
-
-def test_runtime_owns_database_path_and_closes_shared_object_once(tmp_path):
-    db_ops.detach_database_singleton()
-    service = PendoRuntimeService()
-    context = pendo_context(data_dir=tmp_path / "pendo")
-
-    database = service.open_database(context, _DummyDatabase)
-    assert Path(database.db_path) == context.data_dir / "pendo.db"
-    assert db_ops.get_database(pendo_context()) is database
-
-    service.close_database()
-    assert database.cleanup_count == 1
-    assert db_ops.detach_database_singleton() is None
-
-
-def test_runtime_never_overwrites_another_database_generation(tmp_path):
-    existing                         = _DummyDatabase("existing")
-    candidates: list[_DummyDatabase] = []
-    db_ops.claim_database_singleton(existing)
-    service = PendoRuntimeService()
-
-    def factory(path: str) -> _DummyDatabase:
-        candidate = _DummyDatabase(path)
-        candidates.append(candidate)
-        return candidate
-
-    try:
-        with pytest.raises(RuntimeError, match="already owned"):
-            service.open_database(pendo_context(data_dir=tmp_path), factory)
-
-        assert len(candidates) == 1
-        assert candidates[0].cleanup_count == 1
-        assert db_ops.get_database(pendo_context()) is existing
-    finally:
-        db_ops.detach_database_singleton()
 
 
 def test_every_new_item_type_uses_full_uuid_and_eight_character_display_id():
@@ -361,19 +229,14 @@ def test_reminder_commands_show_short_id_and_confirmation_resolves_it(db):
     assert logs[0]["confirmed_at"] is not None
 
 
-def test_web_returns_conflict_for_ambiguous_short_id(client, db):
-    from plugins.pendo.web.deps import get_current_user
-
+def test_web_returns_conflict_for_ambiguous_short_id(client, web, db):
     owner_id  = "uuid-web-ambiguous-owner"
     first_id  = "decafbad" + "0" * 24
     second_id = "decafbad" + "1" * 24
     db.insert_item(NoteItem(id=first_id, owner_id=owner_id, title="first"))
     db.insert_item(NoteItem(id=second_id, owner_id=owner_id, title="second"))
-    client.app.dependency_overrides[get_current_user] = lambda: owner_id
-    try:
-        response = client.get("/api/items/decafbad")
-    finally:
-        client.app.dependency_overrides.pop(get_current_user, None)
+    log_in(client, web, owner_id)
+    response = client.get("/api/items/decafbad")
 
     assert response.status_code == 409
     payload = response.json()

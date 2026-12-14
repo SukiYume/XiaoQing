@@ -174,8 +174,7 @@ flowchart TD
 | 插件 | 位置 |
 |---|---|
 | `xiaoqing_chat` | `plugins/xiaoqing_chat/memory/client.py`（推送、取用、检索）、`task_scheduler.schedule_memory_persist`、`reply_plan.recall_for_reply`、`plugins/xiaoqing_chat/life/extract.py`、`post_reply_tasks._settle_surfaced_open_loop`、`plugins/xiaoqing_chat/life/proactive.py`、`plugins/xiaoqing_chat/life/proactive_private.py`、`agent_bridge._agent_recent_self`、`commands.handle_memory` |
-| `xiaoqing_companion` | `main._status_text`（`/companion status` 的记忆页） |
-| `pendo` | `plugins/pendo/web/api/xiaoqing.py`（“小青”页的记忆页） |
+| `xiaoqing_companion` | `main._status_text`（`/companion status` 的记忆页）、`website.read_overview`（“小青”页的记忆页） |
 | `xiaoqing_agent` | `plugins/xiaoqing_agent/memory.py`；`runtime._prepare` 开新会话时取一次，存进 `Session.memory`；`runtime._run` 收尾时写 `task` 事件 |
 | `xiaoqing_life` | `plugins/xiaoqing_life/memory_bridge.py`；`main.scheduled_tick` 每次检查后发布 |
 

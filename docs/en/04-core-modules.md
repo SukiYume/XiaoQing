@@ -11,8 +11,10 @@ Paths are relative to `core/`. For a Python import, replace slashes with dots an
 | `app/plugin_context.py` | Issues capabilities for the manifest and current principal and coordinates scoped erasure and retries |
 | `app/delivery.py` | Routes actions by channel, deduplicates events and settles part receipts |
 | `app/scheduling.py` | Registers startup schedules, issues principals, delivers results and retries pending settlements |
+| `app/web.py` | Listens for web requests, mounts plugin sites, and handles login sessions, CSRF and security headers |
 | `channels/registry.py` | Starts and stops adapters and accepts canonical events: bounds total capacity, keeps conversation order, deduplicates, and replies through the originating channel |
 | `runtime/identity.py` | Links accounts, migrates owner data and checks principals with `IdentityRegistry` and `AppIdentityService` |
+| `runtime/web_login.py` | Issues and redeems one-time login codes; stores, checks and revokes browser sessions |
 | `channels/__init__.py`, `channels/base.py` | Load registered adapter types on demand and define `ChannelAdapter`, `ChannelRuntime` and capabilities |
 | `channels/onebot/adapter.py`, `channels/onebot/codec.py` | Map between OneBot v11 and the common event and action types |
 | `channels/telegram/adapter.py` | Handle polling, webhooks, media and Bot API delivery |
@@ -40,6 +42,7 @@ Paths are relative to `core/`. For a Python import, replace slashes with dots an
 | `sdk/session.py` | Owns per-user sessions, serialized calls, cancellation and expiry |
 | `sdk/delivery.py` | Resolves schedule targets, records receipts and persists per-target delivery progress |
 | `sdk/ai.py` | Routes and bounds model calls and adapts their input |
+| `sdk/web.py` | Gives plugin pages the logged-in person and serves the shared font and styles |
 | `sdk/public_errors.py` | Translates internal exceptions into public errors and records sanitized diagnostics |
 | `shared/config.py` | Validates listener URLs and bearer credentials, reads snapshots and splits secret paths |
 | `shared/bounded_http.py` | Bounds response and decompression sizes and validates public targets, DNS results and redirects |

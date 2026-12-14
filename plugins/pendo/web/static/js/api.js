@@ -6,6 +6,8 @@ const DEFAULT_DOWNLOAD_FILENAME = 'download.bin';
 // CSRF 令牌只保存在当前页面内存中，任何会话失效都会立即清空。
 let csrfToken              = '';
 let sessionOwnerId         = '';
+let sessionSites           = [];
+let sessionPath            = '';
 let sessionExpiredNotified = false;
 
 function formatErrorDetail(detail) {
@@ -145,6 +147,7 @@ function downloadFilename(disposition) {
     return filename && filename !== '.' && filename !== '..' ? filename : DEFAULT_DOWNLOAD_FILENAME;
 }
 
+// 自己的账号登录走 Core 的 session，演示空间走 api/demo，两者回答的形式相同。
 async function requestSession(path, options, invalidMessage, connectionMessage = invalidMessage) {
     try {
         // 会话读取同样有期限：启动时连接挂起会回到可重试的登录界面，而不是一直空白。
@@ -162,6 +165,8 @@ async function requestSession(path, options, invalidMessage, connectionMessage =
         }
         csrfToken = data.data.csrf_token;
         sessionOwnerId = data.data.owner_id;
+        sessionSites = data.data.sites ?? [];
+        sessionPath = path;
         sessionExpiredNotified = false;
         return { ok: true, ownerId: sessionOwnerId };
     } catch {
@@ -202,13 +207,19 @@ export async function apiDownload(path, body) {
     return { blob, filename: downloadFilename(disposition) };
 }
 
-export function getSession() {
-    return requestSession('api/auth/session', {}, '登录已失效', '无法连接到 Web 服务');
+export async function getSession() {
+    const session = await requestSession('session', {}, '登录已失效', '无法连接到 Web 服务');
+    return session.httpStatus === 401 ? requestSession('api/demo', {}, '登录已失效', '无法连接到 Web 服务') : session;
+}
+
+/** 同一个登录能去的其他页面，``path`` 是相对 Pendo 的地址。 */
+export function otherSites() {
+    return sessionSites.filter(({ path }) => path);
 }
 
 export function exchangeLoginCode(code) {
     return requestSession(
-        'api/auth/exchange',
+        'session',
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -221,7 +232,7 @@ export function exchangeLoginCode(code) {
 
 export function createDemoSession() {
     return requestSession(
-        'api/auth/demo',
+        'api/demo',
         {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -232,11 +243,8 @@ export function createDemoSession() {
 
 export async function logout() {
     // 网络失败保留令牌，用户可以恢复连接后直接重试。
-    try {
-        await request('/auth/logout', { method: 'POST' });
-    } catch (error) {
-        if (error.status !== 401) throw error;
-    }
+    const response = await fetch(sessionPath, { method: 'DELETE', headers: { 'X-CSRF-Token': csrfToken } });
+    if (!response.ok && response.status !== 401) throw new Error(await parseErrorResponse(response));
     csrfToken = '';
     sessionOwnerId = '';
 }

@@ -109,6 +109,7 @@ plugins/example/
 | `message_roles` | array | `[]` | 可选角色 `default_chat`、`ambient_chat` 和 `url` |
 | `owner_data` | string / `null` | `null` | 个人数据预检与合并回调名 |
 | `services` | array | `[]` | 提供给别人调用的服务 |
+| `web` | object / `null` | `null` | 插件的网页，见[插件网页](07-advanced.md#插件网页) |
 | `uses_services` | array | `[]` | 要调用的服务 |
 | `capabilities` | array | `[]` | 向 Core 申请的 capability |
 | `forget` | string / `null` | `null` | 忘掉一个范围时 Core 调用的入口函数名，见 [`forget(scope, context)`](#forget) |
@@ -494,7 +495,7 @@ Dispatcher 先清洗消息，再判断这条群消息该不该处理，然后从
 
 ### 生命周期
 
-生命周期钩子统一用 `async def` 声明。Core 等待插件完成数据库、后台任务和 Web 服务的启动与关闭。
+生命周期钩子统一用 `async def` 声明。Core 等待插件完成数据库和后台任务的启动与关闭。
 
 ```python
 async def init(context): ...
@@ -1329,14 +1330,14 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 | `agent.report_delivery` | `xiaoqing_agent` | `xiaoqing_chat` | 告诉 agent 当轮回复有没有发出 |
 | `agent.schedules` | `xiaoqing_agent` | `xiaoqing_chat` | 列出私聊对象自己排着的定时任务，群里返回空。聊天用它判断小青答应以后再办的事有没有排上 |
 | `agent.run_schedule` | `xiaoqing_agent` | Core | 用户的定时任务到点时，按这个人此刻的身份，在私聊里开始一次没人在场的任务，见 [用户的定时任务](#用户的定时任务) |
-| `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion`、`pendo` | 查看这个人私聊里正在运行的和最近的任务、等他点头的事，以及排着的定时任务 |
+| `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion` | 查看这个人私聊里正在运行的和最近的任务、等他点头的事，以及排着的定时任务 |
 | `agent.summary` | `xiaoqing_agent` | `xiaoqing_companion` | 查看这个人有几条定时任务和待批准项 |
-| `agent.decide_approval`、`agent.cancel_schedule` | `xiaoqing_agent` | `pendo` | 在 Pendo Web 上批准或拒绝待批准项，或删除定时任务 |
+| `agent.decide_approval`、`agent.cancel_schedule` | `xiaoqing_agent` | `xiaoqing_companion` | 在“小青”页上批准或拒绝待批准项，或删除定时任务 |
 | `chat.history` | `xiaoqing_chat` | `xiaoqing_agent` | 查看发起人所在会话的聊天记录。会话取自 `context.principal`，agent 改不了 |
 | `codex.agent_task` | `codex` | `xiaoqing_agent` | 请 Codex 执行任务 |
 | `qingssh.agent_command` | `qingssh` | `xiaoqing_agent` | 列出服务器或执行远程命令 |
 
-`agent.overview`、`agent.decide_approval` 和 `agent.cancel_schedule` 经 `capabilities.services` 使用。只有本人在私聊里当面操作时，Core 才签发这项 capability，详见 [登录的人：Pendo Web](#登录的人pendo-web)。
+`agent.overview`、`agent.decide_approval` 和 `agent.cancel_schedule` 经 `capabilities.services` 使用。只有本人在私聊里当面操作时，Core 才签发这项 capability，网页上登录的人怎样当面操作，见[登录的人](07-advanced.md#登录的人)。
 
 #### 小青网上生活
 
@@ -1354,7 +1355,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 | `memory.record` | `xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` | 写入记忆 |
 | `memory.recall` | `xiaoqing_chat`、`xiaoqing_agent` | 取回相关记忆 |
 | `memory.search` | `xiaoqing_chat` | 搜索记忆 |
-| `memory.page` | `xiaoqing_companion`、`pendo` | 用户主体读取本范围的结构化页面、来源和时间 |
+| `memory.page` | `xiaoqing_companion` | 用户主体读取本范围的结构化页面、来源和时间 |
 | `pendo.current_items` | `xiaoqing_memory` | 绑定本人私聊，返回当前待办和两周内的日程 |
 
 记忆插件按 `context.caller` 和 `context.principal` 判断谁在调用、在哪个会话。系统主体也能调用这些服务，但 `memory.page` 除外。
@@ -1367,9 +1368,8 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 |---|---|---|
 | `companion.offer`、`companion.retract` | 任何在自己的 `uses_services` 里写了它们的插件 | 递素材，或撤回自己递的素材。这是开放服务，所以提供者不写 `callers` |
 | `companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome`、`companion.enabled_scopes` | `xiaoqing_chat` | 取素材和状态快照、发送前认领、回报结果、查看哪些账本开着 |
-| `companion.ledger`、`companion.switch` | `pendo` | 查看或打开、关闭用户主体自己范围内的账本 |
 
-素材的来源取自 `context.caller`。系统主体也能拿到这些服务，但 `companion.ledger` 和 `companion.switch` 只看用户主体所在的范围，系统主体没有这个范围。
+素材的来源取自 `context.caller`。系统主体也能拿到这些服务。
 
 账本和其他插件之间还有这些服务：
 
@@ -1448,7 +1448,6 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 | `channel_media` | 查看当前通道授权的消息和媒体 | `xiaoqing_chat` |
 | `secret_admin` | 让管理员通过命令管理 secret | `bot_core` |
 | `user_schedules` | 在私聊里创建、查看和删除这个人自己的定时任务。到点后，Core 把任务交给 `agent.run_schedule` | `xiaoqing_agent` |
-| `web_person` | 为 Pendo Web 上登录的人，按他此刻在私聊里的当面身份签发 Pendo 自己的能力 | `pendo` |
 
 新服务和新 capability 都要先加进 Core 的固定列表。需要一起修改哪些地方，见 [声明式服务](07-advanced.md#声明式服务)。
 
@@ -1568,25 +1567,6 @@ agent 暂时不可用时，日程仍保存在 Core 的用户日程表中。重�
 
 `enable_plugin_schedules` 为 `false` 的隔离运行里，也不会安排用户的定时任务。
 
-### 登录的人：Pendo Web
-
-Pendo Web 的“小青”页要显示登录的人自己的 agent、账本和记忆。Pendo 申请 `web_person` capability，再在 `init` 里取得 `context.capabilities.web_person`：
-
-```python
-result = await context.capabilities.web_person.run((channel_id, user_id), work)
-```
-
-`work` 写成 `async def work(capabilities) -> ...`。每次调用时，Core 这样处理：
-
-1. 按 `user_id` 此刻的私聊身份签发当面主体。它和这个人亲自在私聊里发消息时一样，是不是 Bot 管理员也按当前配置判断。
-2. 用这个主体算出 Pendo 现在能用的功能，例如 `capabilities.services`、`capabilities.companion` 和 `capabilities.memory`。具体有哪些，由 Pendo 的 `uses_services` 决定。
-3. 把这些功能交给 `work`，再返回它的结果。
-
-从已验证的登录会话取得通道和用户标识。持久化账号键（如 `qq:10001`）直接作为第一个参数传入。Web 服务在自己的事件循环调用 `run`，Core 在 Bot 的事件循环执行 `work`。
-
-> [!WARNING]
-> `user_id` 只能来自 Pendo 自己验证过的浏览器会话，不能来自请求参数。验证时，一次性登录码会发到本人的私聊。这项 capability 只能由 `pendo` 使用。
-
 ---
 
 ## 错误处理
@@ -1667,5 +1647,5 @@ log.info(LogEvent("execute", status="started", payload=command))
 ## 下一步
 
 - 查公开函数和类型：[API 参考](05-api-reference.md)
-- 学习后台任务、内嵌 Web 服务等用法：[高级主题](07-advanced.md)
+- 学习后台任务、插件网页等用法：[高级主题](07-advanced.md)
 - 查找所有插件：[插件使用手册](09-plugins.md)

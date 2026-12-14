@@ -385,5 +385,4 @@ def test_widget_token_is_read_only_and_revocable(client, db):
     revoked = client.get("/api/widget/summary", headers=headers)
     assert revoked.status_code == 401 and "revoked" in revoked.json()["message"]
 
-    missing = client.get("/api/widget/summary", headers={})
-    assert missing.status_code == 401 and "Missing web session" in missing.json()["message"]
+    assert client.get("/api/widget/summary").status_code == 401

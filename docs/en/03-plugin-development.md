@@ -103,6 +103,7 @@ You can start with the `plugin.json` for `greet_demo` and add features as you go
 | `message_roles` | array | `[]` | Optional `default_chat`, `ambient_chat` and `url` roles |
 | `owner_data` | string / `null` | `null` | Callback name for inspecting and merging personal data |
 | `services` | array | `[]` | Services other callers can use |
+| `web` | object / `null` | `null` | The plugin's web pages. See [Plugin web pages](07-advanced.md#plugin-web-pages) |
 | `uses_services` | array | `[]` | Services this plugin calls |
 | `capabilities` | array | `[]` | Capabilities to request from Core |
 | `forget` | string / `null` | `null` | The entry-point function Core calls when a scope is forgotten. See [`forget(scope, context)`](#forget) |
@@ -1310,14 +1311,14 @@ XiaoQing's own plugins also use the services below.
 | `agent.report_delivery` | `xiaoqing_agent` | `xiaoqing_chat` | Tells the agent whether the reply for this turn was sent |
 | `agent.schedules` | `xiaoqing_agent` | `xiaoqing_chat` | Lists a private-chat user's scheduled tasks, or returns an empty list in a group. Chat uses it to check whether something XiaoQing promised to do later has actually been scheduled |
 | `agent.run_schedule` | `xiaoqing_agent` | Core | When a user's scheduled task is due, starts an unattended task in their private chat with their current identity. See [User scheduled tasks](#user-scheduled-tasks) |
-| `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion`, `pendo` | Shows a person's running and recent private-chat tasks, approvals waiting for them, and scheduled tasks |
+| `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion` | Shows a person's running and recent private-chat tasks, approvals waiting for them, and scheduled tasks |
 | `agent.summary` | `xiaoqing_agent` | `xiaoqing_companion` | Counts a person's scheduled tasks and pending approvals |
-| `agent.decide_approval`, `agent.cancel_schedule` | `xiaoqing_agent` | `pendo` | Approves or rejects a pending request, or deletes a scheduled task, on Pendo Web |
+| `agent.decide_approval`, `agent.cancel_schedule` | `xiaoqing_agent` | `xiaoqing_companion` | Approves or rejects a pending request, or deletes a scheduled task, on the XiaoQing page |
 | `chat.history` | `xiaoqing_chat` | `xiaoqing_agent` | Reads the chat history for the requester's chat. Core chooses the chat from the user's principal, so the agent cannot change it |
 | `codex.agent_task` | `codex` | `xiaoqing_agent` | Asks Codex to carry out a task |
 | `qingssh.agent_command` | `qingssh` | `xiaoqing_agent` | Lists servers or runs a remote command |
 
-Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` through `capabilities.services`. Core grants this capability only when the person is acting directly in their own private chat. See [The logged-in person: Pendo Web](#the-logged-in-person-pendo-web).
+Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` through `capabilities.services`. Core grants this capability only when the person is acting directly in their own private chat. To see how someone logged in to a web page acts in person, read [The logged-in person](07-advanced.md#the-logged-in-person).
 
 #### XiaoQing Life
 
@@ -1335,7 +1336,7 @@ Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` throu
 | `memory.record` | `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life` | Saves a memory |
 | `memory.recall` | `xiaoqing_chat`, `xiaoqing_agent` | Finds related memories |
 | `memory.search` | `xiaoqing_chat` | Searches memories |
-| `memory.page` | `xiaoqing_companion`, `pendo` | Reads sections, sources and timestamps for the user principal’s scope |
+| `memory.page` | `xiaoqing_companion` | Reads sections, sources and timestamps for the user principal’s scope |
 | `pendo.current_items` | `xiaoqing_memory` | Reads open tasks and two weeks of events for the bound private user |
 
 The memory plugin uses `context.caller` and `context.principal` to see who is calling and from which chat. System principals can use these services too, except for `memory.page`.
@@ -1348,9 +1349,8 @@ The memory plugin uses `context.caller` and `context.principal` to see who is ca
 |---|---|---|
 | `companion.offer`, `companion.retract` | Any plugin that lists them in its own `uses_services` | Offers material or takes back material from the same plugin. These are open services, so their provider leaves out `callers` |
 | `companion.material`, `companion.context`, `companion.claim`, `companion.report_outcome`, `companion.enabled_scopes` | `xiaoqing_chat` | Gets material and state snapshots, claims material before sending it, reports what happened, and lists enabled ledgers |
-| `companion.ledger`, `companion.switch` | `pendo` | Shows the ledger for the user principal's own scope, or turns it on or off |
 
-The source of each item comes from `context.caller`. System principals can receive these services too. However, `companion.ledger` and `companion.switch` work only with a user principal's scope, which a system principal does not have.
+The source of each item comes from `context.caller`. System principals can receive these services too.
 
 The ledger and other plugins also use these services:
 
@@ -1429,7 +1429,6 @@ Some features need an entry under `capabilities` in `plugin.json`. Core checks t
 | `channel_media` | Looks up authorized messages and media from the current channel | `xiaoqing_chat` |
 | `secret_admin` | Lets an administrator manage secrets through commands | `bot_core` |
 | `user_schedules` | Creates, lists, and deletes a person's own scheduled tasks in private chat. When one is due, Core passes it to `agent.run_schedule` | `xiaoqing_agent` |
-| `web_person` | Gives Pendo its own capabilities for the person logged in to Pendo Web, based on their current direct private-chat identity | `pendo` |
 
 Before you use a new service or capability, add it to Core's fixed lists. To see everything else you need to update, read [declared services](07-advanced.md#declared-services).
 
@@ -1549,25 +1548,6 @@ The [`user_schedules`](06-configuration.md#user-scheduled-tasks) settings contro
 
 When `enable_plugin_schedules` is `false` in an isolated run, Core does not schedule users' tasks either.
 
-### The logged-in person: Pendo Web
-
-The "XiaoQing" page in Pendo Web shows each person their own agent, ledger, and memory. Pendo requests the `web_person` capability and gets `context.capabilities.web_person` in `init`:
-
-```python
-result = await context.capabilities.web_person.run((channel_id, user_id), work)
-```
-
-Write `work` as `async def work(capabilities) -> ...`. Each time you call `run()`, Core:
-
-1. Creates a direct-interaction principal from `user_id`'s current private-chat identity. It is the same as when the person sends a private message themselves. Core uses the current settings to check whether they are a bot administrator.
-2. Uses that principal to find what Pendo can access, including `capabilities.services`, `capabilities.companion`, and `capabilities.memory`. Pendo's `uses_services` controls which ones are available.
-3. Passes those capabilities to `work` and returns its result.
-
-Use the channel and user ID from the authenticated session. Pass a persisted account key, such as `qq:10001`, as the first argument directly. The web server calls `run` from its own loop and Core executes `work` on the bot loop.
-
-> [!WARNING]
-> Get `user_id` only from a browser session that Pendo has verified, never from request parameters. To verify it, Pendo sends a one-time login code to the person's private chat. Only `pendo` can use this capability.
-
 ## Error handling
 
 When something goes wrong, first decide whether to tell the user, use a fallback, or let Core handle the exception:
@@ -1642,5 +1622,5 @@ Document commands, settings, owned data and permissions in the plugin README. Te
 ## Next steps
 
 - Look up public functions and types in the [API reference](05-api-reference.md).
-- Learn about background tasks, built-in web services, and more in [Advanced topics](07-advanced.md).
+- Learn about background tasks, plugin web pages, and more in [Advanced topics](07-advanced.md).
 - Find every plugin in the [plugin manual](09-plugins.md).

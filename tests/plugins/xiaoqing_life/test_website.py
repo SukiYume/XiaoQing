@@ -1,57 +1,19 @@
 """观测站用的作息、日期和只读数据边界。"""
 
 import json
-import socket
 from datetime import date, datetime
 from io import BytesIO
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from aiohttp import ClientConnectorError, ClientSession
-from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
+from starlette.testclient import TestClient
 
+from core.sdk.web import public_site
 from plugins.xiaoqing_life.travel import publish
 from plugins.xiaoqing_life.website import archive, create_app, live_status
-from tests.helpers.settings_snapshot import settings_snapshot
 
 ZONE = ZoneInfo("Asia/Shanghai")
-
-
-async def test_plugin_owns_web_listener_and_recovers_after_port_conflict(tmp_path):
-    from plugins.xiaoqing_life import main as life
-
-    with socket.socket() as occupied:
-        occupied.bind(("127.0.0.1", 0))
-        occupied.listen()
-        port   = occupied.getsockname()[1]
-        config = {"timezone": "UTC", "plugins": {"xiaoqing_life": {"web_port": port}}}
-        (tmp_path / "config").mkdir()
-        (tmp_path / "config/config.json").write_text(json.dumps(config))
-        ctx = SimpleNamespace(
-            runtime_root = tmp_path,
-            data_dir     = tmp_path / "data/xiaoqing_life",
-            state        = {},
-            get_settings_snapshot=lambda: settings_snapshot(config=config),
-        )
-        await life.init(ctx)
-        assert life.get_runtime(ctx).web_runner is None
-
-    url = f"http://127.0.0.1:{port}/api/live"
-    async with ClientSession() as client:
-        for _ in range(2):
-            try:
-                await life.init(ctx)
-                await life.init(ctx)
-                async with client.get(url) as response:
-                    assert response.status == 200 and (await response.json())["zone"] == "UTC"
-                async with client.get(f"http://127.0.0.1:{port}/api/archive") as response:
-                    assert response.status == 200
-            finally:
-                await life.shutdown(ctx)
-            with pytest.raises(ClientConnectorError):
-                await client.get(url)
 
 
 def test_live_session_expires_and_keeps_query_private(tmp_path):
@@ -145,50 +107,52 @@ def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
     assert (directory / "journal.json").read_text(encoding="utf8") == journal
 
 
-async def test_site_serves_pages_and_recovers_after_read_failure(tmp_path):
+def test_site_serves_pages_and_recovers_after_read_failure(tmp_path):
     directory = tmp_path / "data/xiaoqing_life"
     directory.mkdir(parents=True)
     path = directory / "journal.json"
     path.write_text("broken", encoding="utf8")
-    async with TestClient(TestServer(create_app(tmp_path))) as client:
-        landing = await client.get("/")
-        assert landing.status == 200 and landing.content_type == "text/html"
-        assert (await client.get("/live")).status == 200
-        assert (await client.get("/assets/club.webp")).content_type == "image/webp"
-        script = await client.get("/assets/station.js")
+    with TestClient(public_site(create_app(tmp_path))) as client:
+        landing = client.get("/")
+        assert landing.status_code == 200 and landing.headers["content-type"].startswith(
+            "text/html"
+        )
+        assert client.get("/live").status_code == 200
+        assert client.get("/assets/club.webp").headers["content-type"] == "image/webp"
+        script = client.get("/assets/station.js")
         assert script.headers["Cache-Control"] == "no-cache"
-        assert (await client.get("/data/xiaoqing_life/state.json")).status == 404
-        assert (await client.post("/api/archive")).status == 405
-        assert (await client.get("/api/archive")).status == 503
+        assert client.get("/data/xiaoqing_life/state.json").status_code == 404
+        assert client.post("/api/archive").status_code == 405
+        assert client.get("/api/archive").status_code == 503
         path.write_text("[]", encoding="utf8")
-        response = await client.get("/api/archive")
-        assert response.status == 200 and (await response.json())["journal"] == []
+        response = client.get("/api/archive")
+        assert response.status_code == 200 and response.json()["journal"] == []
 
 
-async def test_travel_publishes_whole_days_and_serves_new_photos_without_restart(tmp_path):
+def test_travel_publishes_whole_days_and_serves_new_photos_without_restart(tmp_path):
     source = tmp_path / "image.png"
     Image.new("RGB", (64, 36), "green").save(source)
     folder = tmp_path / "data/xiaoqing_life/travel"
     day    = date(2026, 11, 18)
     photos = [(source, "午后"), (source, "入夜")]
-    async with TestClient(TestServer(create_app(tmp_path))) as client:
-        assert (await client.get("/travel")).status == 200
-        seed = (await (await client.get("/api/travel")).json())[0]
+    with TestClient(public_site(create_app(tmp_path))) as client:
+        assert client.get("/travel").status_code == 200
+        seed = (client.get("/api/travel").json())[0]
         assert seed["city"] == "里斯本"
-        assert (await client.get(seed["photos"][0]["src"])).content_type == "image/webp"
+        assert client.get(seed["photos"][0]["src"]).headers["content-type"] == "image/webp"
         assert not publish(folder, date.fromisoformat(seed["date"]), "地区", "重复首站", photos)
         with pytest.raises(FileNotFoundError):
             publish(folder, day, "地区", "城市", [photos[0], (tmp_path / "missing", "第二幅")])
         assert list(folder.iterdir()) == []
-        assert await (await client.get("/api/travel")).json() == [seed]
+        assert client.get("/api/travel").json() == [seed]
         assert publish(folder, day, "地区", "城市", photos)
         assert not publish(folder, day, "其他地区", "重复当天", photos[:1])
-        first, second = await (await client.get("/api/travel")).json()
+        first, second = client.get("/api/travel").json()
         assert (first["date"], first["city"], second) == (day.isoformat(), "城市", seed)
         assert [p["caption"] for p in first["photos"]] == ["午后", "入夜"]
         for photo in first["photos"]:
-            response = await client.get(photo["src"])
-            assert response.content_type == "image/webp"
-            with Image.open(BytesIO(await response.read())) as decoded:
+            response = client.get(photo["src"])
+            assert response.headers["content-type"] == "image/webp"
+            with Image.open(BytesIO(response.content)) as decoded:
                 assert decoded.size == (photo["width"], photo["height"]) == (64, 36)
-        assert (await client.get(f"/travel-media/{day}/entry.json")).status == 404
+        assert client.get(f"/travel-media/{day}/entry.json").status_code == 404

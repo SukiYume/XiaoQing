@@ -14,7 +14,7 @@ from contextlib import AsyncExitStack
 from datetime import datetime
 from typing import Any
 
-from aiohttp import web
+from starlette.applications import Starlette
 
 from core.sdk.delivery import CommandOutcome, ScheduledDelivery, command_result
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
@@ -46,7 +46,7 @@ from .stats import day_key
 from .stores import WATCH_CALLS, LifeStore, roll_day, video_job_scopes
 from .travel import TRAVEL_ZONE, generate_travel_day
 from .video import AUTO_KEEP, VideoReader
-from .website import DEFAULT_WEB_PORT, create_app, web_port
+from .website import create_app
 from .wind_down import run_wind_down
 
 log = logging.getLogger(__name__)
@@ -66,7 +66,6 @@ class LifeRuntime(BackgroundTasks):
         self.task: asyncio.Task[None] | None           = None
         self.watch_job: video_commands.WatchJob | None = None
         self.travel_task: asyncio.Task[None] | None    = None
-        self.web_runner: web.AppRunner | None          = None
         # 一律配置时区；宿主机时区与用户不同。测试里可换成固定时钟。
         self.clock: Callable[[Any], datetime] = now_in_configured_timezone
         self.login = bili_auth.BiliLogin(self.credential, store, self.spawn)
@@ -83,9 +82,6 @@ class LifeRuntime(BackgroundTasks):
             cleanup.push_async_callback(self.store.flush)
             cleanup.push_async_callback(self.close)
             cleanup.push_async_callback(self.login.close)
-            if self.web_runner is not None:
-                await self.web_runner.cleanup()
-                self.web_runner = None
 
 
 def get_runtime(context: Any) -> LifeRuntime:
@@ -102,27 +98,13 @@ def get_runtime(context: Any) -> LifeRuntime:
 
 
 async def init(context: PluginContextProtocol) -> None:
-    previous = context.state.get(_RUNTIME_KEY)
-    if isinstance(previous, LifeRuntime) and previous.closing:
-        await previous.shutdown()
-        del context.state[_RUNTIME_KEY]
-    runtime = get_runtime(context)
-    if runtime.web_runner is not None:
-        return
-    options = context.get_settings_snapshot().plugin_config("xiaoqing_life")
-    port    = options.get("web_port", DEFAULT_WEB_PORT)
-    runner = web.AppRunner(create_app(context.runtime_root), shutdown_timeout=5)
-    try:
-        port = web_port(port)
-        await runner.setup()
-        await web.TCPSite(runner, "127.0.0.1", port).start()
-        runtime.web_runner = runner
-        log.info(LogEvent("web.started", host="127.0.0.1", port=port))
-    except (OSError, ValueError) as exc:
-        log.error(LogEvent("web.start_failed", port=port, error=exc))
-    finally:
-        if runtime.web_runner is None:
-            await runner.cleanup()
+    get_runtime(context)
+
+
+def create_web(context: PluginContextProtocol) -> Starlette:
+    """``plugin.json`` 的 ``web``：公开的观测站。"""
+
+    return create_app(context.runtime_root)
 
 
 async def shutdown(context: PluginContextProtocol) -> None:

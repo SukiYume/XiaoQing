@@ -16,6 +16,7 @@ from core.app.delivery import AppDeliveryMixin
 from core.app.lifecycle import AppLifecycleMixin
 from core.app.plugin_context import PluginContextFactory
 from core.app.scheduling import AppSchedulingMixin, ScheduledSettlements
+from core.app.web import WebHost
 from core.channels.base import ChannelRuntime
 from core.channels.registry import ChannelManager, ChannelRegistration
 from core.runtime.dispatcher import Dispatcher
@@ -153,6 +154,8 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         self._session_cleanup_task: asyncio.Task[None] | None = None
         self._stopping                                        = False
         self.shutdown_errors: list[str]                       = []
+
+        self.web = WebHost(self)
 
         # 注册回调
         self.scheduled_settlements        = ScheduledSettlements(self.plugin_manager.data_root)

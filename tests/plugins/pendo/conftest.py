@@ -7,25 +7,16 @@ import threading
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from core.sdk.interfaces import PluginPrincipal
+from plugins.pendo.web.server import create_app
 from tests.helpers.pendo_test_support import (
     insert_item,
     managed_pendo_database,
-    reset_pendo_runtime_config,
 )
 from tests.helpers.pendo_web_transfer_test_support import auth_headers as auth_headers
-
-
-@pytest.fixture(autouse=True)
-def isolate_pendo_runtime_settings():
-    """每个用例使用独立配置代际，关闭时复位 Cookie 与 Web 设置。"""
-
-    reset_pendo_runtime_config()
-    try:
-        yield
-    finally:
-        reset_pendo_runtime_config()
+from tests.helpers.web_test_support import web_host
 
 
 @pytest.fixture(name="db")
@@ -58,15 +49,17 @@ def currency_db(db):
 
 
 @pytest.fixture
-def client(db):
-    """创建并关闭 Pendo FastAPI 测试客户端。"""
+def web(tmp_path):
+    return web_host(tmp_path / "core")
 
-    from fastapi.testclient import TestClient
 
-    from plugins.pendo.web.server import create_app
+@pytest.fixture
+def client(db, web):
+    """打开 Pendo 网页的浏览器，用 ``log_in`` 登录。"""
 
-    with TestClient(create_app(db)) as test_client:
-        yield test_client
+    web.mount("/", "pendo", "Pendo", create_app(db, web.access("/", PluginPrincipal("lifecycle"))))
+    with TestClient(web.login_app()) as browser:
+        yield browser
 
 
 @pytest.fixture(autouse=True)

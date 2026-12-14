@@ -573,25 +573,38 @@ python .githooks/check_private.py --all
 
 ### Chat 与 Pendo
 
-Chat 的额度用来限制用户每天成功调用多少次。Pendo 的设置用来启动 Web 控制台、更换监听地址，或者选择解析自然语言的模型。
+Chat 的额度用来限制用户每天成功调用多少次。Pendo 的设置用来开放 Web Demo 空间，或者选择解析自然语言的模型。
 
 | 路径 | 示例值 | 说明 |
 |---|---|---|
 | `plugins.chat.daily_user_limit` | `20` | 每个用户每天最多成功调用几次，范围 `1..1000000` |
 | `plugins.chat.daily_global_limit` | `100` | 所有用户每天合计最多成功调用几次，范围 `1..1000000` |
-| `plugins.pendo.web_enabled` | `true` | 是否随 Pendo 一起启动 Web 服务 |
-| `plugins.pendo.web_host` | `"127.0.0.1"` | Web 监听主机 |
-| `plugins.pendo.web_port` | `12001` | Web 监听端口，范围 `1..65535` |
-| `plugins.pendo.web_session_cookie_secure` | `false` | 是否给浏览器会话 Cookie 加上 Secure（浏览器只在安全连接中发送）。用 HTTPS 部署时设为 `true` |
 | `plugins.pendo.web_demo_enabled` | `false` | 是否启用 Web Demo 空间 |
 | `plugins.pendo.ai.routes.parse` | 模型名、链名或列表 | 把自然语言解析成日程、待办等结构化内容时使用的模型 |
 
-Pendo 把五个 Web 字段作为一组检查，通过后用新 revision 一次换上，不会混用新旧值。`web_host` 或 `web_port` 变化时，会停止插件自己启动的 Web Server，再用新地址启动。
+### 网页服务
+
+Pendo、“小青”页和小青观测站的网页都由 Core 提供。需要登录的页面共用一个端口和一套登录，公开的观测站单独用一个端口：
+
+```json
+{
+  "web": {"enabled": true, "host": "127.0.0.1", "port": 12001, "secure_cookie": false}
+}
+```
+
+| 路径 | 默认值 | 说明 |
+|---|---|---|
+| `web.enabled` | `true` | 是否提供网页，包括观测站 |
+| `web.host` | `"127.0.0.1"` | 所有网页的监听主机 |
+| `web.port` | `12001` | 需要登录的页面用的端口，范围 `1..65535`。Pendo 在 `/`，“小青”页在 `/xiaoqing/` |
+| `web.secure_cookie` | `false` | 是否给登录 Cookie 加上 Secure（浏览器只在安全连接中发送）。用 HTTPS 部署时设为 `true` |
+
+修改后重启小青生效。端口被占用时只有对应的网页打不开，聊天照常工作，原因写在日志的 `web.start_failed` 里。观测站的端口见 `plugins.xiaoqing_life.web_port`。
 
 > [!WARNING]
-> `web_host` 不是 loopback 地址，且 `web_session_cookie_secure` 为 `false` 时，Pendo Web 会拒绝启动。局域网或公网访问要使用 TLS 反向代理，并把 `web_session_cookie_secure` 设为 `true`。这个字段本身不会为连接加密。
+> `web.host` 不是本机地址时，必须把 `web.secure_cookie` 设为 `true`，否则配置检查不通过，小青不会启动。局域网或公网访问要使用 TLS 反向代理，`secure_cookie` 本身不会为连接加密。
 
-登录 Code 有效期为 7 天，只能兑换一次。登录后的浏览器会话也有效 7 天，Widget Token 有效期为 365 天。认证、Demo 和数据目录的说明见 [Pendo 配置与 Web](../plugins/pendo/README.md#web-控制台)。
+登录码有效期为 7 天，只能兑换一次。登录后的浏览器会话也有效 7 天，各页面通用。登录码和会话只保存摘要，放在 `data/identity.sqlite3`。
 
 ### ADS Paper 与 XiaoQing Chat AI
 
@@ -652,7 +665,7 @@ Agent 使用任务发起人的命令权限，每条命令还会单独检查权�
 | `plugins.xiaoqing_life.max_llm_calls_per_day` | `60` | 她自己的活动每天最多调用几次模型，包括上网、睡前整理和 `/life watch` 按秒数指定的片段。在调用前计数，失败也不退还。朋友请她看的视频另算，管理员的 `/life watch <链接> all` 不计入任何一份。按默认值，两份合计一天最多 125 次 |
 | `plugins.xiaoqing_life.browse_when_busy` | `false` | 作息显示她在忙时，是否允许她偷偷刷一下 |
 | `plugins.xiaoqing_life.blocked_keywords` | `[]` | 除了内置屏蔽词，还要丢弃包含哪些词的内容 |
-| `plugins.xiaoqing_life.web_port` | `12002` | 观测站的监听端口，范围 `1..65535`，只绑定 `127.0.0.1`。下次启动时生效 |
+| `plugins.xiaoqing_life.web_port` | `12002` | 观测站的监听端口，范围 `1..65535`，监听主机和[网页服务](#网页服务)相同。下次启动时生效 |
 | `plugins.xiaoqing_life.travel_enabled` | `true` | 是否每天请 Codex 画旅行明信片。`enabled` 关闭时不画 |
 
 想控制聊天能不能使用这些经历，就改 `xiaoqing_chat` 行为配置里的 `life.enable_online_life`、`life.online_life_timeout_seconds`、`life.enable_life_memes`、`life.enable_life_share` 和 `life.enable_watch_requests`。全部字段、命令和数据目录见 [XiaoQing Life](../plugins/xiaoqing_life/README.md#开启)，网站页面和旅行明信片见[小青观测站](../plugins/xiaoqing_life/README.md#小青观测站)。

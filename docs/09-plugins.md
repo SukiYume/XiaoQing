@@ -256,7 +256,7 @@ Web 控制台支持预览导出包，再用一笔事务导入所选类型的数�
 **Web 与数据**
 
 ```text
-/pendo web start|status|stop
+/pendo web status
 /pendo web token
 /pendo web widget-token
 /pendo web widget-revoke
@@ -264,29 +264,19 @@ Web 控制台支持预览导出包，再用一笔事务导入所选类型的数�
 /pendo import
 ```
 
-`web start` 和 `web stop` 会启动或停止大家共用的 Web 服务，只给 Bot 管理员。其他命令所有人都能用，领到和吊销的都是自己的凭据：
+这些命令所有人都能用，领到和吊销的都是自己的凭据。网页服务随小青启动，地址和端口见[网页服务](06-configuration.md#网页服务)：
 
 | 凭据 | 怎么得到 | 有效期与范围 |
 |---|---|---|
-| 一次性登录码 | `/pendo web token` | 7 天内可以兑换一次 |
+| 一次性登录码 | `/pendo web token` 或 `/companion web` | 7 天内可以兑换一次，Pendo 和“小青”页通用 |
 | 浏览器会话 | 用登录码登录 | 从登录起 7 天，保存在 HttpOnly Cookie 里 |
 | Widget Bearer Token | `/pendo web widget-token` | 365 天，只能访问 `/api/widget/*`。用 `/pendo web widget-revoke` 吊销 |
 
 在 Web 的日程详情里，你可以逐条提前确认还没到期的提醒，也可以在原位置重新开启。提醒到期后，按钮会自动禁用。每次切换只影响当前用户、当前日程和你选的提醒点。
 
-用 QQ 登录后，还可以在“小青”页看到自己的这些内容：
-
-- 私聊里正在运行和最近的 Agent 任务。
-- 等你点头的待批准项。同意后，按保存的原样执行一次，也可以选择不要。
-- 排着的定时任务，可以删除。
-- 主动素材账本的开关、收件箱和各类素材的结局。
-- 小青记着的关于你的那一页记忆。
-
-这些内容不存在 Pendo 里。每次请求时，Core 都以你此刻在私聊里的身份向 `xiaoqing_agent`、`xiaoqing_companion` 和 `xiaoqing_memory` 取。某个插件不在时，对应的那一块显示不可用。演示空间没有这一页。
-
 Scriptable 主屏小组件最多显示 5 条日程，Web 地址和 Widget Token 写在脚本顶部。脚本默认只显示小组件。想在日历 App 里看所有年份的日程，可以使用 Web 设置里的私有 .ics 订阅链接。你也可以开启脚本写日历，每次同步至少从 30 天前覆盖到 30 天后。补齐漏掉的日期、更新和清理事件的规则见 [Scriptable 指南](pendo-scriptable-widget.md)。
 
-提醒、每日简报、日记提示、待办顺延和财务摘要以 Core 的 `targeted` 方式私聊所属用户。清理操作日志和演示数据的任务用 `silent` 方式运行，不发消息。登录凭据的摘要、浏览器会话、Widget 登记和全部业务数据都在 `data/pendo/pendo.db`。完整的时间规则和字段见 [Pendo README](../plugins/pendo/README.md)，表结构、投递确认和重试见 [Pendo 架构](../plugins/pendo/ARCHITECTURE.md)。
+提醒、每日简报、日记提示、待办顺延和财务摘要以 Core 的 `targeted` 方式私聊所属用户。清理操作日志和演示数据的任务用 `silent` 方式运行，不发消息。Widget 登记、日历订阅和全部业务数据都在 `data/pendo/pendo.db`，登录码和浏览器会话由 Core 保存。完整的时间规则和字段见 [Pendo README](../plugins/pendo/README.md)，表结构、投递确认和重试见 [Pendo 架构](../plugins/pendo/ARCHITECTURE.md)。
 
 ---
 
@@ -460,7 +450,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 
 **观测站**
 
-插件加载后，你可以在运行小青的机器上打开 `http://127.0.0.1:12002`，进入只读的“小青观测站”。网站只在 `127.0.0.1` 上提供服务，端口由 `web_port` 设置，默认 `12002`。
+插件加载后，你可以在运行小青的机器上打开 `http://127.0.0.1:12002`，进入只读的“小青观测站”。网站公开、不用登录，端口由 `web_port` 设置，默认 `12002`。
 
 观测站用像素游戏的形式展示她的生活。直播间会根据作息和上网活动切换十个场景，其他页面有日记、足迹、旅行明信片、研究手帐、图鉴、近七日统计和指南。这里只展示保存下来的记录。关掉 `enabled` 后，已有内容仍然能看。
 
@@ -649,6 +639,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 /companion [status] [范围]
 /companion on [范围]
 /companion off [范围]
+/companion web
 ```
 
 发 `/companion` 或 `/companion status`，可以集中看到小青对你的了解。在群里看到的是本群的内容：
@@ -659,6 +650,18 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 4. 私聊里还有今天的日程和待办负荷、定时任务和等你点头的事。
 
 除账本外，这些内容都在查看时向对应插件取。某个插件不在时，只缺它提供的部分。所有人都能看自己的私聊或自己所在的群。Bot 管理员可以在私聊里写上范围，查看或开关任何一本账。如果写的是别的范围，只显示账本那一段。
+
+**“小青”页**
+
+私聊发 `/companion web` 会收到一次性登录码和网页地址。登录后可以看到自己的这些内容，从 Pendo 网页的侧栏也能过来：
+
+- 私聊里正在运行和最近的 Agent 任务。
+- 等你点头的待批准项。同意后，按保存的原样执行一次，也可以选择不要。
+- 排着的定时任务，可以删除。
+- 主动素材账本的开关、收件箱和各类素材的结局。
+- 小青记着的关于你的那一页记忆。
+
+每次请求时，Core 都以你此刻在私聊里的身份向 `xiaoqing_agent` 和 `xiaoqing_memory` 取数据。某个插件不在时，对应的那一块显示不可用。没有安装 Pendo 时，这一页照常使用。
 
 运行数据在 `data/xiaoqing_companion/ledgers/<范围>.json`，包含每本账的开关、收件箱、在途的认领和说过的素材。结局统计在查看时计算，不另外保存。
 

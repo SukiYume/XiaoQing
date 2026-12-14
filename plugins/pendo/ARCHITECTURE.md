@@ -15,10 +15,10 @@
 - 聊天、Web 和定时任务使用相同的数据模型与数据库，不能各自保存一份。
 - 每条业务数据都按 `owner_id` 区分用户，用户只能访问自己的数据。
 - 时间戳按 UTC 保存，显示时使用用户的 IANA 时区，例如 `Asia/Shanghai`。
-- 数据库和 Web 服务由同一个生命周期服务获取和释放。生命周期是指从插件加载到关闭的整个过程。
+- 数据库在插件加载时打开，在关闭时释放。网页的监听端口和登录由 Core 负责。
 - 外部输入在路由、数据模型和写入数据库时检查。
 - 定时消息先保存到持久化的 outbox，再根据发送回执更新状态。outbox 是数据库中的待发送记录，重启后仍然存在。
-- Web 登录 Code 和浏览器会话只保存摘要，不把原文写入业务数据库。Widget Token 只登记编号、有效期和撤销状态，不保存完整 Token。
+- Widget Token 只登记编号、有效期和撤销状态，不保存完整 Token。
 
 
 ## 运行时分层
@@ -34,7 +34,7 @@ flowchart TD
     E --> F["SQLite: data/pendo/pendo.db"]
     B --> G["commands/scheduled.py"]
     G --> E
-    B --> H["web/server.py: FastAPI + uvicorn thread"]
+    A --> H["web/server.py: FastAPI app on the Core web service"]
     H --> I["web/api and web/services"]
     I --> E
 ```
@@ -48,41 +48,18 @@ flowchart TD
 | `commands/` | 提醒确认、延后和撤销，个人设置，多轮会话，以及定时任务的处理顺序 |
 | `handlers/` | 解析各模块的命令，调用业务功能，组织回复 |
 | `models/` | 条目的数据类、可选值，以及保存和读取数据的模型 |
-| `services/` | 条目的新建、修改和删除，以及数据库、提醒、日程关系、导出、AI 解析和生命周期资源。`services/runtime.py` 提供 `PendoRuntimeService` |
+| `services/` | 条目的新建、修改和删除，以及数据库、提醒、日程关系、导出、AI 解析 |
 | `utils/` | 输入检查、格式化、时区、设置和数据库辅助函数 |
-| `web/` | FastAPI 路由、登录、统计、Bundle 导入导出、Demo 服务和静态 SPA |
+| `web/` | FastAPI 路由、Widget 令牌、统计、Bundle 导入导出、Demo 服务和静态 SPA |
 
 
 ## 生命周期所有权
 
-插件加载后，`PendoRuntimeService` 负责打开数据库，并按配置启动 Web 服务。关闭时由同一服务释放资源。
+`main.init()` 打开 `context.data_dir/pendo.db`。`Database` 设置连接，并创建缺少的表、索引和触发器。程序中只发布这一个共用的数据库实例，已有实例时加载失败，并关闭刚打开的数据库。
 
-### 初始化
+`context.state["pendo_services"]` 保存当前插件上下文的业务服务，供命令和回调使用。
 
-1. `main.init()` 从 Core 读取 `plugins.pendo` 的设置。
-2. `PendoConfig.configure()` 检查设置，写错时插件加载失败。
-3. `PendoRuntimeService.open_database()` 打开 `context.data_dir/pendo.db`。
-4. `Database` 设置连接，并创建缺少的表、索引和触发器。
-5. `PendoRuntimeService` 登记这个数据库，供当前插件使用。程序中只发布这一个共用的数据库实例（singleton），已有实例时登记失败。
-6. `web_enabled` 为 `true` 时，启动 Web 线程。
-
-初始化失败时，插件关闭已经打开的数据库。
-
-模块中的 `_runtime_service` 管理数据库和 Web 服务。`context.state["pendo_services"]` 保存当前插件上下文的业务服务，供命令和回调使用。
-
-### 配置生效
-
-Pendo 启动时从 Core 的快照读取设置。修改部署配置中的 Web 开关、监听地址或端口后，重启小青，Web 服务使用新的设置。
-
-### 关闭
-
-`main.shutdown()` 按下面的顺序关闭资源：
-
-1. 停止 Web 线程。如果没有停止成功，就保留其余资源，等待下次清理，避免仍在运行的 Web 服务使用已经关闭的数据库。
-2. 取消发布共用的数据库实例，并关闭这个数据库登记过的所有 SQLite 连接。
-3. 清除当前插件 Context 中的业务服务，释放包括提醒服务在内的实例。
-
-Web 停止后，关闭数据库出错时会记录错误，再继续清除业务服务。
+关闭小青时，Core 先停网页服务，再调用 `main.shutdown()`。它取消发布共用的数据库实例，关闭这个数据库登记过的所有 SQLite 连接，再清除 Context 中的业务服务。
 
 
 ## 命令路由
@@ -184,7 +161,7 @@ sequenceDiagram
 
 - 每个工作线程使用自己的 SQLite 连接，不与其他线程共用。
 - 所有连接使用磁盘回滚日志（`journal_mode=DELETE`）和外键检查。合并账号时，身份库和 Pendo 库要在同一个事务里提交，SQLite 需要两边都用这种日志。读取和写入会互相等待，使用 Python `sqlite3` 默认的 5 秒 busy timeout（等待锁的时间）。
-- `Database` 登记打开过的连接。关闭插件时，`PendoRuntimeService` 会逐个关闭这些连接。
+- `Database` 登记打开过的连接。关闭插件时逐个关闭这些连接。
 - 写入使用显式事务和数据库锁，避免只完成一部分修改。
 - 条目和用户设置都有 `version` 字段。保存时检查版本，可以发现其他人已经修改了数据，这称为乐观并发控制。
 
@@ -202,8 +179,6 @@ Schema 是数据库的表结构。主要表如下：
 | `operation_logs` | 编辑和删除操作的审计记录，以及撤销需要的旧数据 |
 | `user_settings` | 每位用户的时区、静默时间、简报、日记提醒和 AI 授权等设置，以及版本号 |
 | `transfer_logs`、`imported_bundles` | Bundle 导入导出记录，以及已经导入的 Bundle |
-| `login_code_registry` | 一次性 Code 的摘要和有效期 |
-| `web_session_registry` | 浏览器会话的摘要、设备信息和有效期 |
 | `calendar_subscriptions` | 每个账户的私有日历订阅密钥摘要 |
 | `widget_token_registry` | Widget Token 的 ID、有效期和撤销状态 |
 
@@ -322,38 +297,33 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 
 ## Web 服务边界
 
-Pendo Web 与 Bot 在同一个进程中运行，由 `web/server.py` 启动一个后台 uvicorn 线程。模块中的状态锁防止当前进程同时启动两个服务线程，`PendoRuntimeService` 负责启动和停止。重启 Bot 时，Pendo Web 随进程重新启动。
+`plugin.json` 的 `web` 声明了 `main.create_web()`。Core 把它返回的 FastAPI 应用挂到登录站点的根路径，端口、登录、CSRF 检查和安全响应头都由 Core 负责，规则见[插件网页](../../docs/07-advanced.md#插件网页)。
 
 FastAPI 后端和网页文件按下面的目录分工：
 
 | 目录 | 负责什么 |
 | --- | --- |
-| `web/api/` | 检查请求内容和登录状态，并提供 HTTP 路由。`xiaoqing.py` 负责“小青”页面。它使用 `deps.get_web_person()`，从登录会话读取用户标识，再调用 Agent、账本和记忆的服务。这个函数返回 `init` 时绑定的 Core `web_person` 能力 |
+| `web/api/` | 检查请求内容和登录状态，并提供 HTTP 路由 |
 | `web/analytics/` | 为 Dashboard 和其他页面查询统计数据 |
 | `web/services/` | 导入导出 Bundle，并管理 Demo 空间 |
 | `web/static/` | 使用原生 JavaScript 的单页应用（SPA） |
-| `web/deps.py` | 提供数据库、登录状态和权限检查 |
-| `web/auth.py` | 处理登录 Code、浏览器 Cookie 会话和 Widget JWT |
+| `web/deps.py` | 提供数据库，并从登录会话、演示空间或 Widget 令牌判断当前用户 |
+| `web/auth.py` | 签发和核对 Widget JWT |
 
-API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `error_code`。文件下载和日历订阅返回对应的文件内容。安全响应头包括 CSP、`X-Content-Type-Options` 和 `Referrer-Policy`。CSP 用来限制网页可以加载的脚本和其他资源。
-
-> [!WARNING]
-> 从局域网或公网访问时，必须通过提供 TLS 加密的反向代理，并启用 Secure Cookie。只设置 `web_session_cookie_secure=true` 不会自动提供 HTTPS。没有启用 Secure Cookie 时，Pendo 会拒绝监听非本机地址。
+API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `error_code`。文件下载和日历订阅返回对应的文件内容。安全响应头由 Core 统一加上。
 
 
 ## Web 认证流
 
-浏览器使用登录 Code 换取 Cookie 会话，Scriptable 使用单独的 Widget Token。两者的用途和权限不同，不能互相代替。
+一个请求可能来自三种凭据，`deps.get_current_user()` 依次判断。它们的用途和权限不同，不能互相代替：
 
-### 浏览器会话
+| 凭据 | 谁在用 | 数据归谁 |
+| --- | --- | --- |
+| `Authorization` 里的 Widget Token | Scriptable | 令牌登记的账号现在绑定到的主账号 |
+| Core 的登录会话 | 登录的浏览器 | 登录账号现在绑定到的主账号 |
+| `pendo_demo` Cookie | 进入 Demo 的浏览器 | Cookie 里随机编号的演示空间，几小时后过期 |
 
-1. 用户在私聊中获取随机登录 Code。
-2. 服务端把 Code 的摘要保存在 `login_code_registry`，有效期为 7 天。
-3. 用户在浏览器中提交 Code。
-4. 服务端先在事务中使用 Code，再创建有效期为 7 天的随机 Session。每个 Code 只能使用一次。
-5. 浏览器收到 HttpOnly Cookie，网页脚本不能直接读取它。
-6. 后续请求根据 Session 的摘要查询 `web_session_registry`，确认是否仍然有效。
-7. 退出登录时，删除对应的登录记录。
+三种都没有时返回 401。日历订阅按登录账号签发，Demo 空间不能使用。
 
 ### Widget Token
 
@@ -362,8 +332,6 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `e
 3. `widget_token_registry` 保存 token ID、用户、有效期和撤销状态。
 4. `/api/widget/*` 检查 JWT 签名、scope、有效期和数据库中的状态。
 5. 撤销时，更新当前用户所有仍有效的记录。
-
-两种凭据都按秒计算有效期，但使用不同的登录检查和权限。
 
 
 ## Scriptable 日历同步
@@ -426,9 +394,7 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 - 同一用户在同一聊天中的会话消息，由 Core Session 按顺序处理。
 - SQLite 写入事务保护不同线程同时修改的数据。
 - 设置和连接登记分别使用自己的锁。
-- Web 服务使用模块级可重入锁，同一线程可以多次获取，但其他线程必须等待。它保护服务的启动和停止状态。
 - 提醒领取、outbox 和数据库约束一起避免重复处理定时任务。
-- `PendoRuntimeService` 统一管理数据库和 Web 服务，避免重复启动或重复释放。
 
 
 ## 扩展与验证

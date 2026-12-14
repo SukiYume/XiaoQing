@@ -35,7 +35,6 @@ from core.sdk.ai import (
 from core.sdk.capabilities import (
     AIService,
     SecretAdminService,
-    WebPersonService,
     call_channel_action,
     invoke_settled,
     read_person_summary,
@@ -327,35 +326,6 @@ class PluginContextFactory:
             payload    = {},
         )
 
-    async def _run_as_web_person(
-        self,
-        plugin_name: str,
-        declared_capabilities: frozenset[str],
-        uses_services: frozenset[str],
-        user_id: PeerId,
-        work: Callable[[PluginCapabilities], Awaitable[Any]],
-    ) -> Any:
-        """Pendo Web 登录的 ``user_id``：签发他此刻在私聊里的当面主体，按它算出插件的能力交给 ``work``。
-
-        主体和他此刻亲自私聊她时签发的一样（Bot 管理员身份按当前配置），能力也就和他私聊里发一条命令时
-        这个插件拿到的相同。网页那边断开时 ``work`` 照样做完：写入做到一半不能停。
-        """
-
-        request_id = new_request_id()
-        channel, person = parse_owner_id(user_id)
-        with channel_context(channel), log_scope(request_id):
-            principal = self.app.identity_service.issue_user_principal(
-                {}, user_id=peer_text(person), group_id=None, is_private=True
-            )
-            capabilities = self._build_plugin_capabilities(
-                plugin_name,
-                principal,
-                request_id,
-                declared_capabilities = declared_capabilities,
-                uses_services         = uses_services,
-            )
-            return await asyncio.shield(work(capabilities))
-
     def _check_pending(self, migration: OwnerMigration) -> int:
         if self.app.scheduled_settlements.pending(migration.source_scope):
             raise ValueError("副账号还有投递待结算，请稍后再绑定。")
@@ -372,6 +342,7 @@ class PluginContextFactory:
         hooks: dict[str, OwnerHook] = {
             "admin"         : self.app.identity_service.check_admin_link,
             "forget_pending": self._check_pending,
+            "web_login"     : self.app.web.logins.drop_alias,
             "user_schedules": self.app.user_schedules.migrate_owner,
         }
         ready, missing = manager.storage_plugins("owner_data")
@@ -501,16 +472,10 @@ class PluginContextFactory:
             and "identity_link" in declared_capabilities
         ):
             granted["identity_link"] = functools.partial(self._link_account, principal)
-        if "web_person" in declared_capabilities:
-            run = functools.partial(
-                self._run_as_web_person,
-                plugin_name,
-                declared_capabilities - {"web_person"},
-                uses_services,
-            )
-            granted["web_person"] = WebPersonService(
-                asyncio.get_running_loop(), run, self.app.identity_service.resolve
-            )
+        loaded = self.app.plugin_manager.get(plugin_name)
+        web    = loaded.definition.web if loaded else None
+        if web is not None and web.path is not None and self.app.web.settings["enabled"]:
+            granted["web"] = self.app.web.access(web.path, principal)
 
         if uses_services:
             granted.update(

@@ -1,4 +1,4 @@
-"""Pendo Web 登录码、浏览器会话和 Widget Token 的 SQLite 仓储。"""
+"""Pendo 数据在账号绑定时的归并，以及 Widget Token 的 SQLite 仓储。"""
 
 from __future__ import annotations
 
@@ -59,8 +59,6 @@ def migrate_database(migration: OwnerMigration, db: Database) -> int:
     conn, alias, primary = migration.conn, migration.alias, migration.primary
     migration.attach("pendo", Path(db.db_path))
     credentials = (
-        "login_code_registry",
-        "web_session_registry",
         "widget_token_registry",
         "calendar_subscriptions",
     )
@@ -108,7 +106,7 @@ def migrate_database(migration: OwnerMigration, db: Database) -> int:
 
 
 class WebAuthRepositoryMixin:
-    """把 Web 认证持久化职责从主数据库外观中分离出来。"""
+    """Widget Token 的登记、核对和吊销。"""
 
     if TYPE_CHECKING:
         # 由最终的 Database 提供。
@@ -116,102 +114,6 @@ class WebAuthRepositoryMixin:
         def transaction(
             self, *, immediate: bool = False
         ) -> AbstractContextManager[sqlite3.Connection]: ...
-
-    # ==================== Web 登录认证 ====================
-
-    def register_login_code(
-        self, code_digest: str, owner_id: str, *, issued_at: int, expires_at: int
-    ) -> None:
-        """持久化仅可使用一次的浏览器登录码摘要。"""
-
-        with self.transaction(immediate=True) as conn:
-            conn.execute("DELETE FROM login_code_registry WHERE expires_at <= ?", (issued_at,))
-            conn.execute(
-                """
-                INSERT INTO login_code_registry
-                    (code_digest, owner_id, issued_at, expires_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (code_digest, owner_id, issued_at, expires_at),
-            )
-
-    def consume_login_code(self, code_digest: str, *, now: int) -> str | None:
-        """原子消费一枚未过期登录码并返回所属用户。"""
-
-        with self.transaction(immediate=True) as conn:
-            conn.execute("DELETE FROM login_code_registry WHERE expires_at <= ?", (now,))
-            row = conn.execute(
-                """
-                SELECT owner_id
-                FROM login_code_registry
-                WHERE code_digest = ? AND expires_at > ?
-                """,
-                (code_digest, now),
-            ).fetchone()
-            if row is None:
-                return None
-            conn.execute("DELETE FROM login_code_registry WHERE code_digest = ?", (code_digest,))
-            return str(row["owner_id"])
-
-    def register_web_session(
-        self,
-        session_digest: str,
-        device_id: str,
-        owner_id: str,
-        csrf_token: str,
-        *,
-        created_at: int,
-        expires_at: int,
-        demo: bool,
-    ) -> None:
-        """在返回 Cookie 前持久化浏览器会话摘要。"""
-
-        with self.transaction(immediate=True) as conn:
-            conn.execute("DELETE FROM web_session_registry WHERE expires_at <= ?", (created_at,))
-            conn.execute(
-                """
-                INSERT INTO web_session_registry
-                    (session_digest, device_id, owner_id, csrf_token,
-                     created_at, expires_at, demo)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_digest,
-                    device_id,
-                    owner_id,
-                    csrf_token,
-                    created_at,
-                    expires_at,
-                    int(demo),
-                ),
-            )
-
-    def get_web_session_record(self, session_digest: str, *, now: int) -> dict[str, object] | None:
-        """返回一条未过期且不含 Bearer 原文的浏览器会话记录。"""
-
-        row = (
-            self.get_connection()
-            .execute(
-                """
-            SELECT device_id, owner_id, csrf_token, created_at, expires_at, demo
-            FROM web_session_registry
-            WHERE session_digest = ? AND expires_at > ?
-            """,
-                (session_digest, now),
-            )
-            .fetchone()
-        )
-        return dict(row) if row is not None else None
-
-    def revoke_web_session(self, session_digest: str) -> None:
-        """按持久化摘要幂等撤销一个浏览器会话。"""
-
-        with self.transaction(immediate=True) as conn:
-            conn.execute(
-                "DELETE FROM web_session_registry WHERE session_digest = ?", (session_digest,)
-            )
-
-    # ==================== Web Widget 令牌认证 ====================
 
     def register_widget_token(
         self, jti: str, owner_id: str, *, issued_at: int, expires_at: int

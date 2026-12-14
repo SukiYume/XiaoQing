@@ -15,7 +15,6 @@ const NAV_SECTIONS = [
             { path: 'diary', label: '日记', hint: '月度书写' },
             { path: 'search', label: '搜索', hint: '跨模块检索' },
             { path: 'stats', label: '统计', hint: '整体分析' },
-            { path: 'xiaoqing', label: '小青', hint: '她替你办的事' },
         ],
     },
     { label: '偏好', items: [{ path: 'settings', label: '设置', hint: '偏好与安全' }] },
@@ -29,10 +28,10 @@ export const PAGE_TITLES = Object.freeze({
 
 function createNavItem(item) {
     const link = document.createElement('a');
-    link.href = `#/${item.path}`;
+    link.href = item.href || `#/${item.path}`;
     link.className = 'nav-item';
     link.dataset.path = item.path;
-    link.dataset.module = item.path;
+    link.dataset.module = item.module || item.path;
 
     const iconShell = document.createElement('span');
     iconShell.className = 'nav-icon-shell';
@@ -54,7 +53,15 @@ function createNavItem(item) {
     return link;
 }
 
-export function renderSidebar(container) {
+/** ``sites`` 是同一个登录能去的其他页面，单独成一组。 */
+export function renderSidebar(container, sites) {
+    const sections = [...NAV_SECTIONS];
+    if (sites.length) {
+        sections.push({
+            label: '其他页面',
+            items: sites.map(({ path, title }) => ({ path, href: path, module: 'site', label: title, hint: '另一个页面' })),
+        });
+    }
     const backdrop = document.createElement('button');
     backdrop.type = 'button';
     backdrop.className = 'sidebar-backdrop';
@@ -78,7 +85,7 @@ export function renderSidebar(container) {
     const navigation = document.createElement('nav');
     navigation.className = 'sidebar-nav';
     navigation.setAttribute('aria-label', '功能导航');
-    NAV_SECTIONS.forEach((section, sectionIndex) => {
+    sections.forEach((section, sectionIndex) => {
         if (sectionIndex > 0) {
             const separator = document.createElement('div');
             separator.className = 'sidebar-separator';

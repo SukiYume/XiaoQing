@@ -19,6 +19,7 @@ from core.shared.log import LogEvent, asyncio_exception_handler
 
 if TYPE_CHECKING:
     from core.app.plugin_context import PluginContextFactory
+    from core.app.web import WebHost
     from core.channels.base import ChannelRuntime
     from core.channels.registry import ChannelManager
     from core.runtime.plugin_manager import PluginManager
@@ -40,6 +41,7 @@ class AppLifecycleMixin:
     plugin_manager       : PluginManager
     scheduler            : SchedulerManager
     session_manager      : SessionManager
+    web                  : WebHost
     http_session         : aiohttp.ClientSession | None
     shutdown_errors      : list[str]  # 停止时没有收尾的步骤，供进程入口决定退出码
     _session_cleanup_task: asyncio.Task[None] | None
@@ -59,6 +61,7 @@ class AppLifecycleMixin:
         )
         await self.plugin_manager.load_all()
         await self.plugin_context.check_static_links()
+        await self.web.start()
         self.scheduler.ensure_started()
         self._reschedule()
         self._session_cleanup_task = asyncio.create_task(self._cleanup_sessions_loop())
@@ -75,6 +78,7 @@ class AppLifecycleMixin:
         logger.info(LogEvent("shutdown.start"))
         for name, step in (
             ("sessions", self._stop_session_cleanup),
+            ("web", self.web.stop),
             ("channels", self.channel_manager.stop),
             ("scheduler", self.scheduler.shutdown_async),
             ("plugins", self._stop_plugins),

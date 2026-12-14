@@ -561,25 +561,38 @@ Change this setting to use a different smalltalk plugin:
 
 ### Chat and Pendo
 
-Use Chat's limits to control how many successful calls users can make each day. Change Pendo's settings to start its Web console, use a different listener address, or choose the models that understand natural language.
+Use Chat's limits to control how many successful calls users can make each day. Change Pendo's settings to open the Web demo space or choose the models that understand natural language.
 
 | Path | Example | Description |
 |---|---|---|
 | `plugins.chat.daily_user_limit` | `20` | The most successful calls each user can make per day, `1..1000000` |
 | `plugins.chat.daily_global_limit` | `100` | The most successful calls all users can make per day in total, `1..1000000` |
-| `plugins.pendo.web_enabled` | `true` | Whether the Web service starts with Pendo |
-| `plugins.pendo.web_host` | `"127.0.0.1"` | Web listener host |
-| `plugins.pendo.web_port` | `12001` | Web listener port, `1..65535` |
-| `plugins.pendo.web_session_cookie_secure` | `false` | Whether to add Secure to browser session cookies. This tells browsers to send the cookie only over a secure connection. Set it to `true` when you deploy with HTTPS |
 | `plugins.pendo.web_demo_enabled` | `false` | Whether to turn on the Web demo space |
 | `plugins.pendo.ai.routes.parse` | profile, chain or list | The models used to turn natural language into structured content, such as events and to-dos |
 
-Pendo checks its five Web settings together. Once they pass, it applies them in a new revision so that old and new values never mix. If `web_host` or `web_port` changes, Pendo stops the Web server it started, then starts it at the new address.
+### Web service
+
+Core serves the web pages of Pendo, the "小青" (XiaoQing) page, and the XiaoQing observatory. Pages that need a login share one port and one login. The public observatory has its own port:
+
+```json
+{
+  "web": {"enabled": true, "host": "127.0.0.1", "port": 12001, "secure_cookie": false}
+}
+```
+
+| Path | Default | Description |
+|---|---|---|
+| `web.enabled` | `true` | Whether to serve web pages, including the observatory |
+| `web.host` | `"127.0.0.1"` | Listener host for every page |
+| `web.port` | `12001` | Port for pages that need a login, `1..65535`. Pendo is at `/` and the XiaoQing page is at `/xiaoqing/` |
+| `web.secure_cookie` | `false` | Whether to add Secure to the login cookie. This tells browsers to send it only over a secure connection. Set it to `true` when you deploy with HTTPS |
+
+Restart XiaoQing to apply changes. If a port is in use, only the pages on it are unavailable and chat keeps working. The reason is logged as `web.start_failed`. For the observatory's port, see `plugins.xiaoqing_life.web_port`.
 
 > [!WARNING]
-> Pendo Web refuses to start if `web_host` is not a loopback address and `web_session_cookie_secure` is `false`. For access over a local network or the public internet, use a TLS reverse proxy and set `web_session_cookie_secure` to `true`. This setting does not encrypt the connection.
+> If `web.host` is not a loopback address, `web.secure_cookie` must be `true`. Otherwise the configuration is rejected and XiaoQing does not start. For access over a local network or the public internet, use a TLS reverse proxy. `secure_cookie` does not encrypt the connection.
 
-A login code is valid for 7 days and can be used only once. The browser session also lasts 7 days after login. A Widget token is valid for 365 days. For authentication, demo mode, and data directories, see [Pendo Web (Chinese)](../../plugins/pendo/README.md#web-控制台).
+A login code is valid for 7 days and can be used only once. The browser session also lasts 7 days and works on every page. Only digests of codes and sessions are stored, in `data/identity.sqlite3`.
 
 ### ADS Paper and XiaoQing Chat AI
 
@@ -640,7 +653,7 @@ This plugin gives XiaoQing her own online life. To let her browse, watch videos,
 | `plugins.xiaoqing_life.max_llm_calls_per_day` | `60` | The daily limit on model calls for her own activities, including browsing, winding down before bed, and segments selected in seconds with `/life watch`. Each call is counted before it starts and still counts if it fails. Videos requested by friends have a separate limit. An administrator's `/life watch <link> all` does not count toward either limit. With the defaults, the two limits add up to at most 125 calls a day |
 | `plugins.xiaoqing_life.browse_when_busy` | `false` | Whether she can take a quick look online when her routine says she is busy |
 | `plugins.xiaoqing_life.blocked_keywords` | `[]` | Extra words that cause content to be discarded, in addition to the built-in list |
-| `plugins.xiaoqing_life.web_port` | `12002` | The observatory's listener port, `1..65535`. It listens only on `127.0.0.1`. A change takes effect at the next process start |
+| `plugins.xiaoqing_life.web_port` | `12002` | The observatory's listener port, `1..65535`. It uses the same host as the [web service](#web-service). A change takes effect at the next process start |
 | `plugins.xiaoqing_life.travel_enabled` | `true` | Whether to ask Codex to draw a travel postcard each day. Nothing is drawn if `enabled` is off |
 
 To choose how chat uses these experiences, change `life.enable_online_life`, `life.online_life_timeout_seconds`, `life.enable_life_memes`, `life.enable_life_share`, and `life.enable_watch_requests` in the `xiaoqing_chat` behavior settings. For every setting, command, and data directory, see [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md#开启). For the website's pages and travel postcards, see [XiaoQing's observatory (Chinese)](../../plugins/xiaoqing_life/README.md#小青观测站).

@@ -12,7 +12,6 @@ import pytest
 
 from core.sdk.interfaces import PluginCapabilities
 from core.shared.log import MetricsCollector
-from plugins.pendo.config import PendoConfig
 from plugins.pendo.utils import db_ops
 from tests.helpers.plugin_manager_test_support import shipped_commands
 
@@ -28,12 +27,6 @@ def managed_pendo_database(tmp_path: Path):
         yield database
     finally:
         database.cleanup()
-
-
-def reset_pendo_runtime_config() -> None:
-    """复位测试修改的进程内配置，不给生产配置类增加测试入口。"""
-
-    PendoConfig._runtime_settings = PendoConfig._RUNTIME_DEFAULTS
 
 
 def log_operation(db, user_id, action, item_type=None, item_id=None, details=None) -> None:

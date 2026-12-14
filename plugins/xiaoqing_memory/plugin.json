@@ -9,7 +9,7 @@
     {"name": "memory.record", "callback": "record", "callers": ["xiaoqing_agent", "xiaoqing_chat", "xiaoqing_life"]},
     {"name": "memory.recall", "callback": "recall", "callers": ["xiaoqing_agent", "xiaoqing_chat"]},
     {"name": "memory.search", "callback": "search", "callers": ["xiaoqing_chat"]},
-    {"name": "memory.page", "callback": "page", "callers": ["pendo", "xiaoqing_companion"]}
+    {"name": "memory.page", "callback": "page", "callers": ["xiaoqing_companion"]}
   ],
   "forget": "forget",
   "commands": [

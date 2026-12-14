@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
 
 import pytest
+from fastapi.testclient import TestClient
 
+from core.sdk.interfaces import PluginPrincipal
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.services.db import Database
-from plugins.pendo.web.auth import AuthError, create_web_session, issue_login_code
-from plugins.pendo.web.deps import SESSION_COOKIE_NAME
+from plugins.pendo.web.server import create_app
 from plugins.pendo.web.services import demo_space as demo_space_module
 from tests.helpers.pendo_test_support import insert_item, reject_inserts
 
@@ -57,78 +57,19 @@ def expired_demo_owner(db: Database) -> str:
 def test_demo_auth_endpoint_is_disabled_by_default(client):
     """未显式启用演示模式时，公开创建入口应保持不可发现。"""
 
-    res = client.post("/api/auth/demo")
+    res = client.post("/api/demo")
 
     assert res.status_code == 404
     assert "disabled" in res.json()["message"]
 
 
-def test_login_code_exchange_is_single_use_and_creates_httponly_session(client, db):
-    """私聊登录码只能兑换一次，浏览器只得到 HttpOnly 会话 Cookie。"""
-
-    code = issue_login_code("private-owner", expires_seconds=60, db=db)
-
-    exchange = client.post("/api/auth/exchange", json={"code": code})
-
-    assert exchange.status_code == 200
-    assert "token" not in exchange.json()["data"]
-    assert exchange.json()["data"]["csrf_token"]
-    cookie = exchange.headers["set-cookie"].lower()
-    assert "httponly" in cookie
-    assert "samesite=strict" in cookie
-    max_age = re.search(r"(?:^|;)\s*max-age=(\d+)", cookie)
-    assert max_age is not None
-    assert 7 * 24 * 60 * 60 - 2 <= int(max_age.group(1)) <= 7 * 24 * 60 * 60
-    assert client.get("/api/auth/session").json()["data"]["owner_id"] == "private-owner"
-
-    reused = client.post("/api/auth/exchange", json={"code": code})
-    assert reused.status_code == 401
-
-
-def test_production_session_cookie_is_marked_secure_when_configured(client, db):
-    """启用安全 Cookie 配置后，登录交换响应必须带 Secure 属性。"""
-
-    PendoConfig.configure({"web_session_cookie_secure": True})
-
-    response = client.post(
-        "/api/auth/exchange", json={"code": issue_login_code("secure-owner", db=db)}
-    )
-
-    assert response.status_code == 200
-    assert "secure" in response.headers["set-cookie"].lower()
-
-
-def test_server_rejects_public_binding_without_secure_session_cookie(db):
-    """公网监听不得与非安全会话 Cookie 组合启动。"""
-
-    from plugins.pendo.web import server as server_module
-
-    PendoConfig.configure({"web_host": "0.0.0.0", "web_session_cookie_secure": False})
-
-    assert server_module.start(db) is False
-    assert "Secure session cookie" in server_module.get_last_error()
-
-
-def test_logout_requires_csrf_and_revokes_session(client, db):
-    """登出写操作必须校验 CSRF，成功后当前会话立即失效。"""
-
-    exchange = client.post(
-        "/api/auth/exchange", json={"code": issue_login_code("logout-owner", db=db)}
-    )
-    csrf = exchange.json()["data"]["csrf_token"]
-
-    denied = client.post("/api/auth/logout")
-    assert denied.status_code == 403
-    logged_out = client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf})
-    assert logged_out.status_code == 200
-    assert client.get("/api/auth/session").status_code == 401
-
-
-def test_demo_auth_endpoint_creates_seeded_demo_space(client, db):
+def test_demo_auth_endpoint_creates_seeded_demo_space(web, db):
     """演示入口应建立隔离会话、写入各类样例并关闭主动提醒。"""
 
-    PendoConfig.configure({"web_demo_enabled": True})
-    res = client.post("/api/auth/demo")
+    access = web.access("/", PluginPrincipal("lifecycle"))
+    web.mount("/", "pendo", "Pendo", create_app(db, access, demo_enabled=True))
+    client = TestClient(web.login_app())
+    res    = client.post("/api/demo")
 
     assert res.status_code == 200
     body = res.json()
@@ -140,9 +81,14 @@ def test_demo_auth_endpoint_creates_seeded_demo_space(client, db):
     set_cookie = res.headers["set-cookie"].lower()
     assert "httponly" in set_cookie
     assert "samesite=strict" in set_cookie
-    session = client.get("/api/auth/session")
-    assert session.status_code == 200
-    assert session.json()["data"]["owner_id"] == owner_id
+    assert client.get("/api/demo").json() == body
+    assert client.get("/session").status_code == 401, "演示空间不是登录"
+    headers = {"X-CSRF-Token": body["data"]["csrf_token"]}
+    note    = {"type": "note", "content": "试写一条"}
+    assert client.post("/api/items", json=note).status_code == 403
+    assert client.post("/api/items", json=note, headers=headers).status_code == 201
+    calendar = client.post("/api/settings/calendar-subscription", headers=headers)
+    assert calendar.status_code == 403
 
     tasks = db.get_items(owner_id, filters={"type": "task"}, limit=20)
     notes = db.get_items(owner_id, filters={"type": "note"}, limit=20)
@@ -210,10 +156,6 @@ def test_purge_demo_owner_deletes_every_owner_scoped_table(db):
             updated_at = "2030-01-01T12:00:00",
         )
 
-    db.register_login_code("a" * 64, owner_id, issued_at=1, expires_at=2)
-    db.register_web_session(
-        "b" * 64, "demo-device", owner_id, "demo-csrf", created_at=1, expires_at=2, demo=True
-    )
     db.register_widget_token("demo-widget", owner_id, issued_at=1, expires_at=2)
 
     conn = db.get_connection()
@@ -252,7 +194,6 @@ def test_purge_demo_owner_deletes_every_owner_scoped_table(db):
         )
 
     demo_space_module.purge_demo_owner(db, regular_owner)
-    demo_space_module.ensure_demo_access(db, regular_owner)
     assert db.get_user_settings(regular_owner)["settings_json"]["marker"] == regular_owner
 
     demo_space_module.purge_demo_owner(db, owner_id)
@@ -265,8 +206,6 @@ def test_purge_demo_owner_deletes_every_owner_scoped_table(db):
         ("operation_logs", "user_id"),
         ("transfer_logs", "owner_id"),
         ("imported_bundles", "owner_id"),
-        ("login_code_registry", "owner_id"),
-        ("web_session_registry", "owner_id"),
         ("widget_token_registry", "owner_id"),
     )
     for table, column in owner_queries:
@@ -288,27 +227,11 @@ def test_purge_demo_owner_deletes_every_owner_scoped_table(db):
     )
 
 
-def test_ensure_demo_access_purges_expired_demo_owner(db, expired_demo_owner: str):
-    """直接访问过期演示空间时应失败关闭，并同步删除其数据。"""
+def test_demo_cookie_opens_only_an_unexpired_demo_space(client, db, expired_demo_owner: str):
+    """Cookie 由浏览器保管，写成过期的演示空间或别人的账号都进不去。"""
 
-    with pytest.raises(AuthError, match="expired"):
-        demo_space_module.ensure_demo_access(db, expired_demo_owner)
-
-    assert db.get_items(expired_demo_owner, filters={"type": "task"}, limit=10) == []
-    assert db.get_user_settings(expired_demo_owner)["settings_json"].get("demo_mode") is not True
-
-
-def test_expired_demo_token_is_rejected_and_demo_data_is_purged(
-    client, db, expired_demo_owner: str
-):
-    """带过期演示主体的浏览器会话也必须被依赖层拒绝并清理。"""
-
-    session = create_web_session(expired_demo_owner, demo=True, db=db)
-    client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
-
-    res = client.get("/api/auth/session")
-
-    assert res.status_code == 401
-    assert "expired" in res.json()["message"]
-    assert db.get_items(expired_demo_owner, filters={"type": "task"}, limit=10) == []
-    assert db.get_user_settings(expired_demo_owner)["settings_json"].get("demo_mode") is not True
+    insert_item(db, "qq:1001", "note", "真实数据", id="real-note")
+    for owner in (expired_demo_owner, "demo_web_unknown", "qq:1001", ""):
+        client.cookies.set("pendo_demo", owner)
+        assert client.get("/api/demo").status_code == 401
+        assert client.get("/api/items?type=note").status_code == 401

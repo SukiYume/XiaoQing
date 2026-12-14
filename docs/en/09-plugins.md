@@ -254,7 +254,7 @@ Event and task times use your timezone. A time with an offset keeps that exact m
 **Web and data**
 
 ```text
-/pendo web start|status|stop
+/pendo web status
 /pendo web token
 /pendo web widget-token
 /pendo web widget-revoke
@@ -262,29 +262,19 @@ Event and task times use your timezone. A time with an offset keeps that exact m
 /pendo import
 ```
 
-`web start` and `web stop` start and stop the shared web service. Only Bot administrators can use them. Everyone can use the other commands, and they create or revoke only that user's credentials:
+Everyone can use these commands, and they create or revoke only that user's credentials. The web service starts with XiaoQing. For its address and port, see [Web service](06-configuration.md#web-service):
 
 | Credential | How to get it | Lifetime and access |
 |---|---|---|
-| One-time login code | `/pendo web token` | Can be used once within 7 days |
+| One-time login code | `/pendo web token` or `/companion web` | Can be used once within 7 days, for both Pendo and the XiaoQing page |
 | Browser session | Log in with the code | Lasts 7 days from login and is stored in an HttpOnly cookie |
 | Widget Bearer token | `/pendo web widget-token` | Lasts 365 days and can access only `/api/widget/*`. Revoke it with `/pendo web widget-revoke`. |
 
 In the web console's event details, you can confirm individual reminders before they're due and turn them back on in the same place. Buttons are disabled after a reminder is due. Each change affects only the current user, the selected event, and the reminder you choose.
 
-After you log in with QQ, the "小青" (XiaoQing) page also shows your own:
-
-- Running and recent agent tasks from private chat.
-- Actions waiting for approval. Approving one runs the saved action once, exactly as stored. You can also reject it.
-- Scheduled tasks, which you can delete.
-- The switch, inbox, and outcomes by kind for your proactive material ledger.
-- The page of memories XiaoQing keeps about you.
-
-Pendo doesn't store this information. Each time, Core uses the permissions you currently have in private chat to fetch it from `xiaoqing_agent`, `xiaoqing_companion`, and `xiaoqing_memory`. A section is marked unavailable if its plugin isn't present. Demo spaces don't include this page.
-
 The Scriptable home-screen widget shows at most 5 events. Set the Pendo web address and widget token at the top of the script. By default, the script only shows the widget. To see events from all years in your calendar app, use the private .ics subscription link in web settings. You can also let the script write events to your calendar. Each sync covers at least the past 30 days and the next 30 days. The [Scriptable guide](pendo-scriptable-widget.md) explains how the script fills gaps and updates or cleans up events.
 
-Core sends reminders, daily briefings, journal prompts, task rollovers, and financial summaries privately to their owners in `targeted` mode. Tasks that clean up operation logs and demo data run in `silent` mode and send no messages. Login credential digests, browser sessions, widget registrations, and all user data are stored in `data/pendo/pendo.db`. See the [Pendo README (Chinese)](../../plugins/pendo/README.md) for time rules and all fields. The [architecture guide (Chinese)](../../plugins/pendo/ARCHITECTURE.md) covers database tables, delivery confirmations, and retries.
+Core sends reminders, daily briefings, journal prompts, task rollovers, and financial summaries privately to their owners in `targeted` mode. Tasks that clean up operation logs and demo data run in `silent` mode and send no messages. Widget registrations, calendar subscriptions, and all user data are stored in `data/pendo/pendo.db`. Core stores login codes and browser sessions. See the [Pendo README (Chinese)](../../plugins/pendo/README.md) for time rules and all fields. The [architecture guide (Chinese)](../../plugins/pendo/ARCHITECTURE.md) covers database tables, delivery confirmations, and retries.
 
 ## Intelligent chat and voice
 
@@ -458,7 +448,7 @@ The chat plugin has another switch, `life.enable_online_life`, which defaults to
 
 **Observatory**
 
-Once the plugin is loaded, open `http://127.0.0.1:12002` on the computer running XiaoQing to visit the read-only "小青观测站" (XiaoQing Observatory). It listens only on `127.0.0.1`. Set its port with `web_port`, which defaults to `12002`.
+Once the plugin is loaded, open `http://127.0.0.1:12002` on the computer running XiaoQing to visit the read-only "小青观测站" (XiaoQing Observatory). It is public and needs no login. Set its port with `web_port`, which defaults to `12002`.
 
 The observatory shows her life in the style of a pixel game. Its live room switches between ten scenes based on her routine and online activity. Other pages show her journal, the experiences she's shared, travel postcards, research notes, a scene gallery, statistics for the past seven days, and a guide. It shows only saved records, so you can still see them when `enabled` is off.
 
@@ -647,6 +637,7 @@ Items due within two hours come first. The ledger ranks other items by importanc
 /companion [status] [范围]
 /companion on [范围]
 /companion off [范围]
+/companion web
 ```
 
 Send `/companion` or `/companion status` to see what XiaoQing knows about you. In a group, it shows information about that group instead:
@@ -657,6 +648,18 @@ Send `/companion` or `/companion status` to see what XiaoQing knows about you. I
 4. Private chat also shows today's events and to-do load, scheduled tasks, and actions waiting for your approval.
 
 Only the ledger part comes from this plugin. Everything else comes from the relevant plugins when you check. If a plugin isn't available, only its part is missing. Everyone can view their own private chat or current group. In private chat, a Bot administrator can name any scope to view or switch its ledger. If it isn't their own private scope, they see only the ledger section.
+
+**The "小青" (XiaoQing) page**
+
+Send `/companion web` in a private chat to get a one-time login code and the page's address. After you log in, you can see your own information here. Pendo's sidebar also links to it:
+
+- Running and recent agent tasks from private chat.
+- Actions waiting for approval. Approving one runs the saved action once, exactly as stored. You can also reject it.
+- Scheduled tasks, which you can delete.
+- The switch, inbox, and outcomes by kind for your proactive material ledger.
+- The page of memories XiaoQing keeps about you.
+
+For every request, Core uses the permissions you currently have in private chat to fetch the data from `xiaoqing_agent` and `xiaoqing_memory`. A section is marked unavailable if its plugin isn't present. The page also works without Pendo.
 
 Runtime data is stored in `data/xiaoqing_companion/ledgers/<scope>.json`. Each file contains the switch, inbox, claimed items, and items already mentioned. Outcome counts are calculated when you view them and aren't stored separately.
 

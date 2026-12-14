@@ -100,11 +100,7 @@ def _isolated_with_chat_route(app: XiaoQingApp) -> None:
             "providers": {"fake": {"api_base": "http://127.0.0.1:9", "endpoint_path": "/chat"}},
             "models": {"fake-text": {"provider": "fake", "model": "fake", "modalities": ["text"]}},
         },
-        "plugins": {
-            "xiaoqing_chat": {"ai": {"routes": {"chat": {"models": ["fake-text"]}}}},
-            # 端口不合法时不开网页，测试不占本机端口
-            "xiaoqing_life": {"web_port": 0},
-        },
+        "plugins": {"xiaoqing_chat": {"ai": {"routes": {"chat": {"models": ["fake-text"]}}}}},
     }
     secrets = {
         **app.config_manager.secrets,

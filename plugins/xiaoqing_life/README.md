@@ -195,7 +195,7 @@
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `false` | 总开关。关闭时，定时任务不做事，`turn_context` 返回 `None` |
-| `web_port` | `12002` | [观测站](#小青观测站)的端口，只在 `127.0.0.1` 使用。必须是 `1`–`65535` 的整数；填错时观测站不启动，并记一条错误日志 |
+| `web_port` | `12002` | [观测站](#小青观测站)的端口，必须是 `1`–`65535` 的整数；填错或被占用时观测站不启动，并记一条错误日志 |
 | `travel_enabled` | `true` | 是否制作每天的旅行明信片。`enabled` 也要打开才会画 |
 | `sources` | 除 `baidu_hot` 外全开 | 各内容来源的开关：`bili_popular`、`bili_ranking`、`bili_search`、`bili_comments`、`zhihu_hot`、`weibo_hot`、`baike_lookup`、`wiki_read`（读取维基）、`bili_subtitles`（尝试读取字幕，没有时转写语音）、`baidu_hot` |
 | `seed_interests` | 21 个初始兴趣 | 核心兴趣。按兴趣上网时，一半按它们搜索。每个兴趣一开始都是 1 分，不算已有记录。部署时按共享人设卡的“喜好与口味”设置初始兴趣 |
@@ -387,9 +387,9 @@ ffmpeg 不直接连接 B 站，而是通过只有本机能访问的一次性 Ran
 
 ## 小青观测站
 
-主程序加载本插件时，会启动一个网站。你可以打开默认的[本机观测站](http://127.0.0.1:12002/)，也可以直接进入有角色互动的[生活直播间](http://127.0.0.1:12002/live)。关闭或卸载插件后，端口会释放。
+主程序加载本插件后，Core 会提供一个公开的网站。你可以打开默认的[本机观测站](http://127.0.0.1:12002/)，也可以直接进入有角色互动的[生活直播间](http://127.0.0.1:12002/live)。
 
-网站只展示已经保存的内容，没有登录页面。主程序启动的网站只允许本机访问，端口由运行目录中 `config/config.json` 的 `plugins.xiaoqing_life.web_port` 设置，默认 `12002`。修改后，重启主程序以使用新端口。即使 `enabled` 已关闭，你仍可以看旧内容；这个开关控制的是新内容是否产生。
+网站只展示已经保存的内容，没有登录页面。端口由 `config/config.json` 的 `plugins.xiaoqing_life.web_port` 设置，默认 `12002`；能从哪里访问由[网页服务](../../docs/06-configuration.md#网页服务)的 `web.host` 决定，默认只允许本机。修改后重启主程序生效。即使 `enabled` 已关闭，你仍可以看旧内容；这个开关控制的是新内容是否产生。
 
 如果只想预览观测站，可以换一个端口单独启动：
 
@@ -397,7 +397,7 @@ ffmpeg 不直接连接 B 站，而是通过只有本机能访问的一次性 Ran
 python -m plugins.xiaoqing_life.website --port 13002
 ```
 
-`--root` 用来指定运行目录，`--port` 临时使用另一个端口，`--host` 指定从哪里可以访问。
+`--root` 用来指定运行目录，`--port` 指定端口，`--host` 指定从哪里可以访问。
 
 > [!WARNING]
 > 观测站没有登录保护。预览时默认只允许本机访问。把 `--host` 改成局域网或公网地址，会让能连接这个端口的人看到页面和相关生活记录。
@@ -421,7 +421,7 @@ python -m plugins.xiaoqing_life.website --port 13002
   新图默认保存在运行目录的 `data/xiaoqing_life/travel/YYYY-MM-DD/`。设置了 `data_root` 时，定时任务、手工命令和网站都使用它下面的 `xiaoqing_life/travel/`。添加完成后，刷新旅行页面就能看到。如果同一天已经有明信片，再次执行不会覆盖。手工命令和网站都能使用 `--root`。
 - **图鉴**可以切换十个场景，包括早八路上的岔路、奶茶窗口、雨天掌机局和图书馆旧地图。**统计**从凌晨 5 点开始计算一天，可以看近七天的合计或每天的明细，包括六类上网活动、研究和查词次数，也能进入已有馆藏。**指南**用六个兴趣和习惯条目介绍小青，并把人设卡的作息按开始时间排列。
 
-场景和对话头像由 GPT Image 参考项目里的立绘制作。网站自带简体中文版 Fusion Pixel 字体和授权文本。[小青形象设定](../../docs/assets/xiaoqing-character.md) · [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)
+场景和对话头像由 GPT Image 参考项目里的立绘制作。像素字体是简体中文版 Fusion Pixel，字体和授权文本在 `core/sdk/web_assets/`。[小青形象设定](../../docs/assets/xiaoqing-character.md) · [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)
 
 ## 测试
 

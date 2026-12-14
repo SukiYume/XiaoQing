@@ -546,7 +546,7 @@ In the table, “follows a command” means that Core provides the capability on
 | `local_tools` | XiaoQing Agent | Checks access with `local_tools()` before running local code or reading and writing files | Follows `/shell` |
 | `user_schedules` | XiaoQing Agent | Manages the private-chat person's scheduled tasks, as described below | User principals in private chats, including unattended principals |
 | `scope_forget` | XiaoQing Chat's `/xc reset` | Forgets data for the current chat scope, as described below | Follows `/xc reset` in private chats and `/xc reset confirm` in groups |
-| `web_person` | Pendo | Uses Pendo's capabilities as the person logged in on the Web, as described below | When declared |
+| `web` | Pendo, XiaoQing Companion | Issues login codes and gives the page address, as described below | When the manifest's `web` has a `path` and the web service is on |
 
 #### `inbound_backlog`
 
@@ -591,9 +591,17 @@ Await all three methods. Core uses the current user to set the task owner. Your 
 
 It uses the permission of `/xc reset`, or `/xc reset confirm` in a group. Core checks it when providing the capability and before every call. See [`forget()`](03-plugin-development.md#forget) for the cleanup rules.
 
-#### `web_person`
+#### `web`
 
-Use `await run((channel_id, user_id), work)` for a verified channel account or `await run(owner, work)` for a stored account key such as `qq:10001`. Pendo derives this identity from the authenticated session. Core issues a private principal and executes `work(capabilities)` on the bot loop. Pass exactly one identity and a callback.
+| Member | Description |
+|---|---|
+| `url` | The address of this plugin's pages, ending in `/` or the plugin's path |
+| `running` | Whether the login site is listening |
+| `await issue_login_code()` | Issues a one-time login code for the current user. Send it only to that person in private chat |
+| `resolve_owner(account)` | The primary account that an account is linked to now |
+| `cookie` | Attributes to use when a site writes its own cookies |
+
+To see how page code gets the logged-in person, read [Plugin web pages](07-advanced.md#plugin-web-pages).
 
 ### Capabilities provided by other plugins
 
@@ -609,14 +617,14 @@ Declare dependencies in `uses_services`. The table lists the keys and inputs for
 | `codex.travel_postcards` | Life | `prompt` and `references` return travel images and text | System |
 | `qingssh.agent_command` | Agent | `{"op": "list"}` or `op="run"` with `server`, `command` and `timeout_seconds` in (0, 86400] | `/ssh` access |
 | `chat.history` | XiaoQing Agent uses XiaoQing Chat | Reads the current chat's history, as described below | User principals |
-| `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` | Companion reads the overview, Pendo uses all three | Owner tasks and approvals | Attended private chat |
+| `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` | Companion | Owner tasks and approvals | Attended private chat |
 | `arxiv.feedback`, `chat.rhythm` | XiaoQing Companion uses arXiv Filter and XiaoQing Chat | Gets two summaries of the current scope for `/companion status`, as described below | User principals |
 | `person_services` | Companion | `arxiv.feedback` and `agent.summary` for one person | Private scope |
 | `pendo.day_summary` | XiaoQing Companion uses Pendo | Checks a private-chat person's plans for today, as described below | When declared, including system principals |
 | `chat.ledger_switched` | XiaoQing Companion uses XiaoQing Chat | Tells chat that a ledger was switched on or off, as described below | When declared, including system principals |
 | `chat.urgent_offer` | XiaoQing Companion uses XiaoQing Chat | Tells chat about an urgent item, as described below | When declared, including system principals |
 | `life_context` | XiaoQing Chat uses XiaoQing Life | Reads XiaoQing's own online life, as described below | When declared, including system principals. User identity does not affect access |
-| `memory` | XiaoQing Chat, Agent, Life, Companion, and Pendo use XiaoQing Memory | Reads, writes, or views the unified memory, as described below | When declared, including system principals |
+| `memory` | XiaoQing Chat, Agent, Life, and Companion use XiaoQing Memory | Reads, writes, or views the unified memory, as described below | When declared, including system principals |
 | `companion` | Uses XiaoQing Companion | Reads and writes XiaoQing's proactive material ledger, as described below | When declared, including system principals |
 
 #### `agent.handle_turn`

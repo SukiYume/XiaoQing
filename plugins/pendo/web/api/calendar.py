@@ -7,40 +7,36 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Response
 from icalendar import Alarm, Calendar, Event
+
+from core.sdk.web import WebAccess
 
 from ...models.item import EventItem
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper
 from ..analytics.event_schedule import event_display_fields
-from ..auth import WebSession
-from ..deps import data_owner, get_current_session, get_current_user, get_db
+from ..deps import get_access, get_account, get_db
 
 router = APIRouter()
 
 
 @router.post("/settings/calendar-subscription")
 def issue_subscription(
-    response: Response,
-    _user: str          = Depends(get_current_user),
-    session: WebSession = Depends(get_current_session),
-    db: Database        = Depends(get_db),
+    response: Response, account: str = Depends(get_account), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """轮换只读订阅密钥，原文仅在签发响应中返回一次。
 
     记下登录的账号，读取时再换算成主账号，解绑后旧地址就读不到主账号的日程。
     """
 
-    if session.demo:
-        raise HTTPException(403, "演示账户仅在临时会话中使用")
     key    = secrets.token_urlsafe(32)
     digest = hashlib.sha256(key.encode()).hexdigest()
     with db.transaction(immediate=True) as conn:
         conn.execute(
             """INSERT INTO calendar_subscriptions (owner_id, token_digest) VALUES (?, ?)
                ON CONFLICT(owner_id) DO UPDATE SET token_digest = excluded.token_digest""",
-            (session.owner_id, digest),
+            (account, digest),
         )
     response.headers["Cache-Control"] = "private, no-store"
     return {"ok": True, "data": {"path": f"api/calendar/pendo.ics?key={key}"}, "message": ""}
@@ -48,16 +44,12 @@ def issue_subscription(
 
 @router.delete("/settings/calendar-subscription")
 def revoke_subscription(
-    _user: str          = Depends(get_current_user),
-    session: WebSession = Depends(get_current_session),
-    db: Database        = Depends(get_db),
+    account: str = Depends(get_account), db: Database = Depends(get_db)
 ) -> dict[str, object]:
     """撤销当前账户的订阅地址。"""
 
-    if session.demo:
-        raise HTTPException(403, "演示账户仅在临时会话中使用")
     with db.transaction(immediate=True) as conn:
-        conn.execute("DELETE FROM calendar_subscriptions WHERE owner_id = ?", (session.owner_id,))
+        conn.execute("DELETE FROM calendar_subscriptions WHERE owner_id = ?", (account,))
     return {"ok": True, "message": ""}
 
 
@@ -100,7 +92,9 @@ def _calendar_event(item: EventItem, collection: dict[str, Any] | None) -> Event
 
 
 @router.get("/calendar/pendo.ics")
-def download_calendar(key: str = "", db: Database = Depends(get_db)) -> Response:
+def download_calendar(
+    key: str = "", db: Database = Depends(get_db), access: WebAccess = Depends(get_access)
+) -> Response:
     """按订阅凭据独立认证，返回所有年份中有效、未删除的日程。"""
 
     headers = {"Cache-Control": "private, no-store"}
@@ -113,7 +107,7 @@ def download_calendar(key: str = "", db: Database = Depends(get_db)) -> Response
     ).fetchone()
     if owner is None:
         return Response(status_code=404, headers=headers)
-    owner_id = data_owner(owner[0])
+    owner_id = access.resolve_owner(owner[0])
     calendar = Calendar()
     calendar.add("prodid", "-//Pendo//Private Calendar//ZH")
     calendar.add("version", "2.0")

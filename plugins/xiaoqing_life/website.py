@@ -1,19 +1,26 @@
-"""小青观测站。主程序和独立预览入口共用这套路由。"""
+"""小青观测站，公开、不用登录。主程序由 Core 监听端口，单独预览时用 ``python -m`` 运行这个文件。"""
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import html
+import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from aiohttp import web
+import uvicorn
+from starlette.applications import Starlette
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
 from core.sdk.persona import PersonaCard
+from core.sdk.web import public_site
 from core.shared.constants import DEFAULT_CONFIG_TIMEZONE
 
 from .config import SESSION_MINUTES, parse_life_config
@@ -22,11 +29,10 @@ from .stats import day_key, life_date
 from .stores import life_data_directory, read_collection
 from .travel import travel_entries
 
-SITE = Path(__file__).with_name("site")
-# Python 3.13 之前的标准库类型表不认识 WebP 和 WOFF2，查不到时 aiohttp 按 application/octet-stream 送出。
-ASSET_TYPES = {".webp": "image/webp", ".woff2": "font/woff2"}
-DEFAULT_WEB_PORT = 12002
-PAGES = ("", "live", "diary", "timeline", "travel", "research", "gallery", "stats", "guide")
+SITE       = Path(__file__).with_name("site")
+DAY        = re.compile(r"\d{4}-\d{2}-\d{2}")
+DIARY_DATE = re.compile(r"\d{4}-(?:\d{2}-\d{2}|W\d{2})")
+PAGES      = ("", "live", "diary", "timeline", "travel", "research", "gallery", "stats", "guide")
 ACTIVITIES = {
     "hot_scroll"     : "翻翻热榜",
     "interest_dive"  : "找感兴趣的视频",
@@ -157,17 +163,6 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
     }
 
 
-@web.middleware
-async def _asset_headers(request: web.Request, handler: Any) -> web.StreamResponse:
-    """图片和字体按扩展名带上类型；浏览器每次先核对再用缓存，更新后不会混用新旧脚本。"""
-    response: web.StreamResponse = await handler(request)
-    content_type                 = ASSET_TYPES.get(Path(request.path).suffix)
-    if content_type and isinstance(response, web.FileResponse):
-        response.content_type = content_type
-    response.headers.setdefault("Cache-Control", "no-cache")
-    return response
-
-
 def _widget_url(root: Path, override: str | None) -> str:
     if override is not None:
         return override.strip()
@@ -176,55 +171,46 @@ def _widget_url(root: Path, override: str | None) -> str:
     return raw.strip() if isinstance(raw, str) else ""
 
 
-def create_app(root: Path, *, widget_url: str | None = None) -> web.Application:
-    app = web.Application(middlewares=[_asset_headers])
+def create_app(root: Path, *, widget_url: str | None = None) -> Starlette:
+    def page(_request: Request) -> Response:
+        document = (SITE / "index.html").read_text(encoding="utf-8")
+        if url := _widget_url(root, widget_url):
+            tag = f'<script src="{html.escape(url, quote=True)}" data-edition="chibi" data-theme="dark" defer></script>'
+            document = document.replace("</body>", f"  {tag}\n</body>", 1)
+        return HTMLResponse(document)
 
-    async def page(request: web.Request) -> web.StreamResponse:
-        url = _widget_url(root, widget_url)
-        if not url:
-            return web.FileResponse(SITE / "index.html")
-        tag = f'<script src="{html.escape(url, quote=True)}" data-edition="chibi" data-theme="dark" defer></script>'
-        body = (
-            (SITE / "index.html")
-            .read_text(encoding="utf-8")
-            .replace("</body>", f"  {tag}\n</body>", 1)
-        )
-        return web.Response(text=body, content_type="text/html", charset="utf-8")
+    def api(read: Callable[[Path], Any]) -> Callable[[Request], Response]:
+        def endpoint(_request: Request) -> Response:
+            try:
+                return JSONResponse(read(root), headers={"Cache-Control": "no-store"})
+            except (ImportError, OSError, ValueError, KeyError, TypeError):
+                return JSONResponse({"error": "生活记录暂时读不到。"}, 503)
 
-    readers: dict[str, Callable[[Path], Any]] = {
-        "/api/live"   : live_status,
-        "/api/archive": archive,
-        "/api/travel" : travel_entries,
-    }
+        return endpoint
 
-    async def api(request: web.Request) -> web.Response:
-        try:
-            data = await asyncio.to_thread(readers[request.path], root)
-        except (ImportError, OSError, ValueError, KeyError, TypeError):
-            return web.json_response({"error": "生活记录暂时读不到。"}, status=503)
-        return web.json_response(data, headers={"Cache-Control": "no-store"})
+    def travel_photo(request: Request) -> Response:
+        day, number = request.path_params["day"], request.path_params["number"]
+        path = life_data_directory(root) / "travel" / day / f"{number}.webp"
+        if not (DAY.fullmatch(day) and number in {"1", "2"} and path.is_file()):
+            raise HTTPException(404)
+        return FileResponse(path)
 
-    async def travel_photo(request: web.Request) -> web.FileResponse:
-        directory = life_data_directory(root) / "travel" / request.match_info["date"]
-        path      = directory / (request.match_info["number"] + ".webp")
-        if not path.is_file():
-            raise web.HTTPNotFound()
-        return web.FileResponse(path)
+    def diary(request: Request) -> Response:
+        if not DIARY_DATE.fullmatch(request.path_params["date"]):
+            raise HTTPException(404)
+        return page(request)
 
-    for name in PAGES:
-        app.router.add_get(f"/{name}", page)
-    app.router.add_get(r"/diary/{date:\d{4}-(?:\d{2}-\d{2}|W\d{2})}", page)
-    for path in readers:
-        app.router.add_get(path, api)
-    app.router.add_get(r"/travel-media/{date:\d{4}-\d{2}-\d{2}}/{number:[12]}.webp", travel_photo)
-    app.router.add_static("/assets/", SITE / "assets")
-    return app
-
-
-def web_port(value: object) -> int:
-    if type(value) is not int or not 1 <= value <= 65535:
-        raise ValueError("plugins.xiaoqing_life.web_port 需要填写 1 到 65535 之间的整数")
-    return value
+    return Starlette(
+        routes=[
+            *(Route(f"/{name}", page) for name in PAGES),
+            Route("/diary/{date}", diary),
+            Route("/api/live", api(live_status)),
+            Route("/api/archive", api(archive)),
+            Route("/api/travel", api(travel_entries)),
+            Route("/travel-media/{day}/{number}.webp", travel_photo),
+            Mount("/assets", StaticFiles(directory=SITE / "assets")),
+        ]
+    )
 
 
 def main() -> None:
@@ -233,26 +219,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="小青观测站")
     parser.add_argument("--root", type=Path, default=default_root(), help="小青的运行目录")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument(
-        "--port", type=int, help=f"覆盖 plugins.xiaoqing_life.web_port（默认 {DEFAULT_WEB_PORT}）"
-    )
+    parser.add_argument("--port", type=int, default=12002)
     parser.add_argument(
         "--widget-url",
         default = None,
         help    = "覆盖 plugins.xiaoqing_life.live2d_widget_url，按需注入通用 Live2D 挂件脚本",
     )
     args = parser.parse_args()
-    root = args.root.resolve()
-    port = args.port
-    if port is None:
-        config  = read_collection(root / "config/config.json", dict)
-        options = config.get("plugins", {}).get("xiaoqing_life", {})
-        port    = options.get("web_port", DEFAULT_WEB_PORT)
-    try:
-        port = web_port(port)
-    except ValueError as exc:
-        parser.error(str(exc))
-    web.run_app(create_app(root, widget_url=args.widget_url), host=args.host, port=port)
+    site = create_app(args.root.resolve(), widget_url=args.widget_url)
+    uvicorn.run(public_site(site), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

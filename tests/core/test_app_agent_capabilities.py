@@ -7,7 +7,6 @@ import asyncio
 import pytest
 
 from core.app import XiaoQingApp
-from core.runtime.models import PluginManifest
 from core.sdk.session import Session
 from tests.helpers import group_scope, private_scope
 from tests.helpers.app_test_support import (
@@ -645,7 +644,7 @@ OWNER_SERVICES = [
     shipped_service("agent.decide_approval", "decide_approval"),
     shipped_service("agent.cancel_schedule", "cancel_schedule"),
 ]
-PENDO_USES = frozenset({"agent.overview", "agent.decide_approval", "agent.cancel_schedule"})
+PAGE_USES = frozenset({"agent.overview", "agent.decide_approval", "agent.cancel_schedule"})
 
 
 async def test_owner_services_are_issued_only_to_the_person_in_private_and_in_person(app):
@@ -653,7 +652,7 @@ async def test_owner_services_are_issued_only_to_the_person_in_private_and_in_pe
 
     def owner_services(principal):
         return plugin_context_for(
-            app, "pendo", principal=principal, uses_services=PENDO_USES
+            app, "xiaoqing_companion", principal=principal, uses_services=PAGE_USES
         ).services.get("agent.decide_approval")
 
     private = owner_services(user_principal(app, OTHER))
@@ -663,28 +662,3 @@ async def test_owner_services_are_issued_only_to_the_person_in_private_and_in_pe
     assert owner_services(app.identity_service.issue_unattended_principal(OTHER, "qq")) is None, (
         "无人值守的主体批不了自己记下的事"
     )
-
-
-async def test_web_person_runs_as_the_person_in_private_with_rights_judged_at_call_time(
-    app,
-):
-    await load_test_plugin(app, "xiaoqing_agent", OWNER_AGENT_SOURCE, services=OWNER_SERVICES)
-    person = plugin_context_for(
-        app, "pendo", manifest_capabilities=frozenset({"web_person"}), uses_services=PENDO_USES
-    ).capabilities.web_person
-    assert person is not None
-    PluginManifest(name="pendo", capabilities=["web_person"])
-    with pytest.raises(ValueError):
-        PluginManifest(name="xiaoqing_agent", capabilities=["web_person"])
-
-    async def look(capabilities):
-        return capabilities.is_bot_admin, await capabilities.services["agent.overview"]({})
-
-    assert (await person.run(("qq", ADMIN), look))[0] is True
-    app.identity_service.load_admins({"admin_user_ids": []})
-    admin, _overview = await person.run(("qq", ADMIN), look)
-    assert admin is False, "Bot 管理员身份按调用这一刻的配置算"
-    assert PROBE.log("overview") == [(str(ADMIN), True, False), (str(ADMIN), True, False)]
-    for invalid in (0, -1, True, "12345"):
-        with pytest.raises(ValueError):
-            await person.run(invalid, look)  # type: ignore[arg-type]

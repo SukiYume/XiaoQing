@@ -1,24 +1,18 @@
 """验证私有订阅的签发、跨年日程内容、更新和撤销。"""
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 from icalendar import Calendar
 
-from plugins.pendo.web import deps
-from plugins.pendo.web.auth import create_web_session
-from plugins.pendo.web.deps import SESSION_COOKIE_NAME
 from tests.helpers.pendo_test_support import insert_item
+from tests.helpers.web_test_support import log_in
 
 
-def test_subscription_preserves_elapsed_time_across_dst(client, db):
+def test_subscription_preserves_elapsed_time_across_dst(client, web, db):
     """回拨时的两个同名时刻各自按实际时长导出，显式的结束时刻优先。"""
     db.update_user_settings("owner", {"timezone": "America/New_York"})
-    session = create_web_session("owner", db=db)
-    client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
-    issued = client.post(
-        "/api/settings/calendar-subscription", headers={"X-CSRF-Token": session.csrf_token}
-    )
+    headers = log_in(client, web, "owner")
+    issued = client.post("/api/settings/calendar-subscription", headers=headers)
     path = "/" + issued.json()["data"]["path"]
     for key, start, end in [
         ("fall-first", "2026-11-01T01:30:00-04:00", None),
@@ -43,19 +37,14 @@ def test_subscription_preserves_elapsed_time_across_dst(client, db):
     }
 
 
-def test_subscription_stops_showing_the_primary_account_after_unlink(client, db, monkeypatch):
-    links = {"tg:2": "qq:1"}
-    monkeypatch.setattr(
-        deps, "_web_person", SimpleNamespace(resolve=lambda raw: links.get(raw, raw))
-    )
+def test_subscription_stops_showing_the_primary_account_after_unlink(client, web, db):
+    links         = web.app.identity_service.registry.linked
+    links["tg:2"] = "qq:1"
     insert_item(
         db, "qq:1", "event", "private", id="private", start_time="2026-11-01T01:30:00+00:00"
     )
-    session = create_web_session("tg:2", db=db)
-    client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
-    issued = client.post(
-        "/api/settings/calendar-subscription", headers={"X-CSRF-Token": session.csrf_token}
-    )
+    headers = log_in(client, web, "tg:2")
+    issued = client.post("/api/settings/calendar-subscription", headers=headers)
     path = "/" + issued.json()["data"]["path"]
     assert len(Calendar.from_ical(client.get(path).content).walk("VEVENT")) == 1
     assert client.get("/api/settings").json()["data"]["calendar_subscription_active"] is True
@@ -63,12 +52,10 @@ def test_subscription_stops_showing_the_primary_account_after_unlink(client, db,
     assert Calendar.from_ical(client.get(path).content).walk("VEVENT") == []
 
 
-def test_private_calendar_subscription_lifecycle(client, db):
+def test_private_calendar_subscription_lifecycle(client, web, db):
     manage = "/api/settings/calendar-subscription"
     assert client.post(manage).status_code == 401
-    session = create_web_session("owner", db=db)
-    client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
-    headers = {"X-CSRF-Token": session.csrf_token}
+    headers = log_in(client, web, "owner")
     assert client.post(manage).status_code == 403
     assert client.get("/api/settings").json()["data"]["calendar_subscription_active"] is False
     issued = client.post(manage, headers=headers)
@@ -160,7 +147,7 @@ def test_private_calendar_subscription_lifecycle(client, db):
     assert node.decoded("DTEND") == datetime(2026, 5, 3, 12, tzinfo=UTC)
     assert str(calendar["recurring_occurrence@pendo"]["SUMMARY"]) == "开幕"
 
-    client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
+    headers = log_in(client, web, "owner")
     new_path = "/" + client.post(manage, headers=headers).json()["data"]["path"]
     assert client.get(path).status_code == 404
     assert client.get(new_path).status_code == 200

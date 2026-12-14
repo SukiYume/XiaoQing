@@ -1,6 +1,6 @@
 /** Pendo Web 的登录引导、页面路由和全局交互入口。 */
 
-import { createDemoSession, exchangeLoginCode, getSession } from './api.js';
+import { createDemoSession, exchangeLoginCode, getSession, otherSites } from './api.js';
 import { init as initRouter, onRouteChange, registerRoute } from './router.js';
 import { bindEnterAction } from './utils/ui.js';
 
@@ -15,7 +15,6 @@ registerRoute('search', () => import('./pages/search.js'));
 registerRoute('stats', () => import('./pages/stats.js'));
 registerRoute('settings', () => import('./pages/settings.js'));
 registerRoute('transfer', () => import('./pages/transfer.js'));
-registerRoute('xiaoqing', () => import('./pages/xiaoqing.js'));
 
 const BACK_TO_TOP_THEME = {
     dashboard: 'var(--color-dashboard)',
@@ -28,7 +27,6 @@ const BACK_TO_TOP_THEME = {
     stats: 'var(--color-stats)',
     settings: 'var(--muted)',
     transfer: 'var(--color-dashboard)',
-    xiaoqing: 'var(--color-tasks)',
 };
 
 function extractLoginCode(rawValue) {
@@ -258,7 +256,7 @@ async function showApp() {
         import('./components/header.js'),
     ]);
 
-    renderSidebar(document.getElementById('sidebar-container'));
+    renderSidebar(document.getElementById('sidebar-container'), otherSites());
     renderHeader(document.getElementById('header-container'));
 
     document.getElementById('login-screen').style.display = 'none';

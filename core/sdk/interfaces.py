@@ -25,10 +25,11 @@ from core.sdk.address import (
 from core.shared.atomic_store import keyed_path_lock
 
 if TYPE_CHECKING:
-    from core.sdk.capabilities import AIService, SecretAdminService, WebPersonService
+    from core.sdk.capabilities import AIService, SecretAdminService
     from core.sdk.router import CommandCatalogNode, CommandInvocation
     from core.sdk.session import Session
     from core.sdk.types import CanonicalAction
+    from core.sdk.web import WebAccess
 
 
 class ChannelMedia(Protocol):
@@ -245,7 +246,7 @@ class PluginCapabilities:
     local_tools    : Callable[[], None] | None                               = None
     user_schedules : SimpleNamespace | None                                  = None
     scope_forget   : Callable[[], Awaitable[ForgetOutcome]] | None           = None
-    web_person     : WebPersonService | None                                 = None
+    web            : WebAccess | None                                        = None
     ai             : AIService | None                                        = None
 
 

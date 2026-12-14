@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, Self, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -26,6 +26,7 @@ from pydantic import (
     ValidationError,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 from core.channels import BUILTINS, builtin_adapter
@@ -36,6 +37,7 @@ from core.sdk.interfaces import plugin_namespace
 from core.shared.atomic_store import atomic_write_bytes, keyed_path_lock, protect_directory
 from core.shared.config import (
     ConfigSourceStatus,
+    is_loopback_host,
     lookup_dotted,
     secret_path_parts,
 )
@@ -96,6 +98,23 @@ def _channel_settings(value: dict[str, Any], info: ValidationInfo) -> dict[str, 
 _ChannelSettings = Annotated[dict[str, Any], AfterValidator(_channel_settings)]
 
 
+class _WebSchema(BaseModel):
+    """网页服务。``host`` 同时用于登录站点和公开站点，``port`` 是登录站点的端口。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    enabled      : bool = True
+    host         : str = Field(default="127.0.0.1", min_length=1)
+    port         : int = Field(default=12001, ge=1, le=65535)
+    secure_cookie: bool = False
+
+    @model_validator(mode="after")
+    def check_exposure(self) -> Self:
+        if not is_loopback_host(self.host) and not self.secure_cookie:
+            raise ValueError("a non-loopback host needs a TLS proxy and secure_cookie=true")
+        return self
+
+
 class _RuntimeConfigSchema(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -112,6 +131,7 @@ class _RuntimeConfigSchema(BaseModel):
     command_prefixes       : list[StrictStr] | None              = None
     logging                : LoggingSettings | None              = None
     user_schedules         : _UserSchedulesSchema | None         = None
+    web                    : _WebSchema = Field(default_factory=_WebSchema)
 
     channels      : dict[str, _ChannelSettings] | None = Field(default=None, min_length=1)
     identity_links: dict[StrictStr, StrictStr] | None = None

@@ -313,7 +313,7 @@ Bot 管理员写明任务 ID 时，可以用 `status` 和 `stop` 操作其他会
 |---|---|
 | 在私聊里回答，例如“好”“这个不用了” | 能，免掉什么见上表 |
 | 在私聊里发 `/agent approve <编号>` 或 `/agent reject <编号>`，不经过模型 | 不能 |
-| 在 Pendo Web 的“小青”页点按钮 | 不能 |
+| 在[“小青”页](../xiaoqing_companion/README.md#小青页)点按钮 | 不能 |
 
 没人在场的运行不能批准自己记下的事，群里也不能决定。
 
@@ -358,13 +358,13 @@ Bot 管理员写明任务 ID 时，可以用 `status` 和 `stop` 操作其他会
 
 **网页和账本能看到什么**
 
-在 Pendo Web 的“小青”页，你可以查看自己的任务、待批准项和定时任务，同意或拒绝待批准项，也能删除定时任务。这些操作使用下面的服务：
+在[“小青”页](../xiaoqing_companion/README.md#小青页)，你可以查看自己的任务、待批准项和定时任务，同意或拒绝待批准项，也能删除定时任务。这些操作使用下面的服务：
 
 | 服务 | 可以调用的插件 | 能看到或做什么 |
 |---|---|---|
-| `agent.overview` | `pendo`、`xiaoqing_companion`（用于 `/companion status`） | 查看本人的任务、待批准项和定时任务 |
-| `agent.decide_approval` | `pendo` | 同意或拒绝本人的待批准项 |
-| `agent.cancel_schedule` | `pendo` | 删除本人的定时任务 |
+| `agent.overview` | `xiaoqing_companion`（用于“小青”页和 `/companion status`） | 查看本人的任务、待批准项和定时任务 |
+| `agent.decide_approval` | `xiaoqing_companion` | 同意或拒绝本人的待批准项 |
+| `agent.cancel_schedule` | `xiaoqing_companion` | 删除本人的定时任务 |
 | `agent.summary` | `xiaoqing_companion`（用于聊天的状态快照） | 查看定时任务和待批准项各有几条，不返回内容；agent 关闭时返回空 |
 
 前三项只给 Core 此刻签发的、你本人当面的私聊主体（代表这次调用者的身份凭据）。没有人在场时使用的主体看不到这些内容，也不能批准。网页上的同意和私聊里的回答都走 `tools.decide_approval`，取走方式、过期规则和权限检查都相同。

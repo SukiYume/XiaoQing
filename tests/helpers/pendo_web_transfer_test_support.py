@@ -12,21 +12,18 @@ import pytest
 
 from plugins.pendo.services.db import Database
 from plugins.pendo.web.api.transfer import ExportSelection, _build_bundle_bytes
-from plugins.pendo.web.auth import issue_login_code
 from plugins.pendo.web.services import transfer_bundle as transfer_bundle_module
 from plugins.pendo.web.services.transfer_bundle import build_manifest
+from tests.helpers.web_test_support import log_in
 
 OWNER_ID = "u-transfer"
 
 
 @pytest.fixture()
-def auth_headers(client: Any, db: Database) -> dict[str, str]:
-    """换取测试用户的 CSRF 令牌。"""
+def auth_headers(client: Any, web: Any) -> dict[str, str]:
+    """测试用户登录后写请求要带的请求头。"""
 
-    code = issue_login_code(OWNER_ID, db=db)
-    response = client.post("/api/auth/exchange", json={"code": code})
-    assert response.status_code == 200
-    return {"X-CSRF-Token": response.json()["data"]["csrf_token"]}
+    return log_in(client, web, OWNER_ID)
 
 
 def seed_items(db: Database) -> None:

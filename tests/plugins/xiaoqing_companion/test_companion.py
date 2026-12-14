@@ -24,7 +24,6 @@ from tests.helpers.app_test_support import (
     load_test_plugin,
     say,
     set_app_config,
-    user_principal,
 )
 from tests.helpers.assertions import logged_events
 from tests.helpers.asyncio_tools import wait_until
@@ -204,24 +203,20 @@ async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_roo
         chat_source = SWITCH_STUB,
         services    = (shipped_service("chat.ledger_switched", "ledger_switched"),),
     )
-    await load_test_plugin(app, "pendo", UNUSED_COMMAND_SOURCE, uses_services=["companion.switch"])
 
-    # 命令（自己的、Bot 管理员写了范围的）和 Pendo Web 的开关都告诉聊天：哪本账、开关后的状态
+    # 自己的和 Bot 管理员写了范围的开关都告诉聊天：哪本账、开关后的状态
     await say(app, "/companion on", ME)
     await say(app, f"/companion off {group_scope(GROUP)}", ADMIN)
-    web = app.plugin_manager.build_context("pendo", ME, None, None, user_principal(app, ME))
-    assert (await web.capabilities.companion.switch({"on": False}))["enabled"] is False
     assert PROBE.log("switched") == [
         (private_scope(ME), True),
         (group_scope(GROUP), False),
-        (private_scope(ME), False),
     ]
 
     # 聊天不在时开关照样生效
     await app.plugin_manager.unload_plugin("xiaoqing_chat")
     assert "打开了" in await say(app, "/companion on", ME)
     assert "账本 u-2-qq-geydambr：开着" in await say(app, "/companion", ME)
-    assert len(PROBE.log("switched")) == 3
+    assert len(PROBE.log("switched")) == 2
 
 
 def test_a_damaged_ledger_is_not_read_and_the_others_still_are(tmp_path, caplog):

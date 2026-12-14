@@ -308,41 +308,7 @@ def _create_audit_schema(cursor: sqlite3.Cursor) -> None:
 
 
 def _create_web_auth_schema(cursor: sqlite3.Cursor) -> None:
-    """创建持久化登录码、浏览器会话和 Widget Token 注册表。"""
-
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS login_code_registry (
-            code_digest TEXT PRIMARY KEY,
-            owner_id TEXT NOT NULL,
-            issued_at INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL,
-            CHECK (expires_at > issued_at)
-        )
-    """)
-    cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_login_code_expiry
-        ON login_code_registry(expires_at)
-    """)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS web_session_registry (
-            session_digest TEXT PRIMARY KEY,
-            device_id TEXT NOT NULL UNIQUE,
-            owner_id TEXT NOT NULL,
-            csrf_token TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL,
-            demo INTEGER NOT NULL DEFAULT 0 CHECK (demo IN (0, 1)),
-            CHECK (expires_at > created_at)
-        )
-    """)
-    cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_web_session_owner_expiry
-        ON web_session_registry(owner_id, expires_at, created_at DESC)
-    """)
-    cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_web_session_expiry
-        ON web_session_registry(expires_at)
-    """)
+    """创建日历订阅和 Widget Token 的表。"""
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS calendar_subscriptions (

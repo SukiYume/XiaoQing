@@ -88,6 +88,7 @@
 | `/companion status [范围]` | `状态` | 她对你（群里是本群）的了解，见下文 |
 | `/companion on [范围]` | `开`、`开启` | 打开这本账，开始收递来的素材 |
 | `/companion off [范围]` | `关`、`关闭` | 关上这本账，递来的素材不再收 |
+| `/companion web` | `网页` | 私聊发给你一次性登录码和[“小青”页](#小青页)的地址 |
 
 顶层命令也可以写成 `/主动`。不带子命令等同 `status`，子命令写错时显示用法。
 
@@ -112,6 +113,36 @@
 | 定时任务和待批准项 | `xiaoqing_agent`（`agent.overview`），只在私聊里 | 排着几条、最近一条什么时候，等他点头的有几件 |
 
 各插件只按 Core 签发的主体（代表谁在调用、所在会话的身份凭据），返回发命令的人当前范围内的内容。所以 Bot 管理员查看其他范围时，只能看到账本那一段。
+
+---
+
+## “小青”页
+
+私聊发送 `/companion web`，会收到一条一次性登录码和网页地址。登录码 7 天内可以用一次，登录保持 7 天。同一次登录也能打开 Pendo 的网页。
+
+这一页显示你自己的内容，写操作按你此刻在私聊里的权限执行：
+
+| 内容 | 来自 | 能做什么 |
+|---|---|---|
+| 等你点头的事 | `xiaoqing_agent` | 同意后马上照存下来的原样执行一次，或者选择不要 |
+| 在跑的任务、最近的任务 | `xiaoqing_agent` | 查看 |
+| 定时任务 | `xiaoqing_agent` | 删除 |
+| 主动素材账本 | 本插件 | 开关，查看还没说的素材和近 30 天的结局 |
+| 她眼里的你 | `xiaoqing_memory` | 查看记忆页和每条的来源 |
+
+某个插件没有安装、没有开启或出错时，只少它对应的一块。没有安装 Pendo 也能使用。
+
+> [!WARNING]
+> 同意前先看清要执行的内容。已经处理、过期或不是你的待批准项都返回 HTTP 404。
+
+页面的接口都在 `/xiaoqing/api/` 下，登录和写请求的规则见[插件网页](../../docs/07-advanced.md#插件网页)：
+
+| 路由 | 方法 | 作用 |
+|---|---|---|
+| `overview` | GET | 返回 `{"agent", "ledger", "memory", "timezone"}`，取不到的那一项是 `null` |
+| `approvals/{编号}` | POST | 请求体 `{"approve": true\|false}`，返回 `{"state", "text"}` |
+| `schedules/{编号}` | DELETE | 删除自己的一条定时任务 |
+| `ledger` | PUT | 请求体 `{"enabled": true\|false}`，返回开关后的账本 |
 
 ---
 
@@ -210,17 +241,6 @@ Core 会把调用方的插件名写进 `caller`，账本据此记录素材来源
 
 如果一篇论文不再需要提起，来源插件可以通过 `companion.retract` 撤回自己提交过的 `dedupe_key`。它只能撤回还没有被聊天认领的素材，并返回实际撤回的条数。已经交给传输、正在发送的素材不能撤回，最后按真实的发送结果处理。
 
-### 给 Pendo Web 的两项
-
-Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。这两项只给 `pendo` 使用。范围取自 Core 签发的主体，在网页上就是登录者自己的 `u-2-qq-gezdg`，请求里填写的范围不算。
-
-- `ledger({})` 返回 `{"scope", "enabled", "default", "offers", "outcomes", "tag_outcomes"}`：
-  - `default` 为真，表示没有自己设过开关，正在使用配置的默认值。
-  - `offers` 是排好序的收件箱。账本关着时，之前收下的素材也会列出；正在发送的素材也在其中。
-  - `outcomes` 是近 30 天按 `{来源插件: {种类: {"spoken", "engaged", "declined"}}}` 统计的结局。
-  - `tag_outcomes` 是近 30 天按 `{标签: {"spoken", "engaged", "declined"}}` 统计的结局。一条素材有几个标签，就计进几个组。
-- `switch({"on": 真或假})` 设置开关，返回设置后的 `ledger`。`on` 不是布尔值时，返回 `{"error": 说明}`。
-
 ### 和聊天之间的七项
 
 `companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome` 和 `companion.enabled_scopes` 只给 `xiaoqing_chat` 使用。反过来，`chat.ledger_switched` 和 `chat.urgent_offer` 由 `xiaoqing_chat` 提供，只给本插件使用。双方的 `plugin.json` 写明了这些调用关系。
@@ -237,7 +257,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
   | `paper_feedback` | `arxiv_filter`（`arxiv.feedback`），只在私聊里 | `{"relevant", "irrelevant"}`：这个人标了几篇相关、几篇不相关 |
   | `agent` | `xiaoqing_agent`（`agent.summary`），只在私聊里 | `{"schedules", "approvals"}`：他排着几条定时任务、几件等他点头的事，只有条数 |
   | `busy_now` | `schedule` 里 Pendo 的判断 | 此刻有日程在进行，或下一场 30 分钟之内开始；没有 `schedule` 时为假 |
-  | `engagement` | 本插件 | 近 30 天按（来源插件, 种类）的结局统计，和 `ledger` 的 `outcomes` 相同 |
+  | `engagement` | 本插件 | 近 30 天按（来源插件, 种类）的结局统计，和“小青”页上的统计相同 |
   | `summary` | 以上各段 | 几行字：今日日程和忙不忙一行，定时任务和待批准项、论文反馈、近期互动倾向各一行，没有内容的不写 |
 
   前三项外部信息同时读取，每项最多等 2 秒。某个插件没安装、关闭、超时或出错时，对应字段为 `null`，其他字段照常返回。没有签发读取能力时不记日志；调用过程中出错或超时时，记一条 INFO `peer_unavailable`。
@@ -260,7 +280,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
 
 **通知聊天**
 
-- `chat.ledger_switched({"scope": ..., "on": 真或假})`：每次通过 `/companion on|off`（包括 Bot 管理员写了范围）或 `companion.switch` 设置开关后，本插件都会通知聊天。聊天马上开始或停止为这个会话记录节律，已经记下的内容不删除。聊天没安装、关闭、调用超时（5 秒）或出错，都不影响开关；调用过程中的错误记一条 INFO（`peer_unavailable`）。修改部署配置里的 `default_on` 后重启小青。聊天在定时检查时通过 `enabled_scopes` 读取生效的默认值。
+- `chat.ledger_switched({"scope": ..., "on": 真或假})`：每次通过 `/companion on|off`（包括 Bot 管理员写了范围）或在“小青”页上开关后，本插件都会通知聊天。聊天马上开始或停止为这个会话记录节律，已经记下的内容不删除。聊天没安装、关闭、调用超时（5 秒）或出错，都不影响开关；调用过程中的错误记一条 INFO（`peer_unavailable`）。修改部署配置里的 `default_on` 后重启小青。聊天在定时检查时通过 `enabled_scopes` 读取生效的默认值。
 - `chat.urgent_offer({"scope": ..., "offer_id": 编号})`：`companion.offer` 收下一条 `importance` 至少 0.9，或 `due_at` 在 30 分钟以内的素材后，另起一个任务通知聊天。已经过了 `due_at`、但还没过期的也算。聊天尽快检查这个会话，最终开不开口仍按它自己的规则。`offer` 不等通知完成，也不重试。聊天没安装、关闭、调用超时（5 秒）或出错时，素材仍会留在账本里，等聊天下一次定时检查；调用过程中的错误记一条 INFO（`peer_unavailable`）。
 
 ---
@@ -314,4 +334,4 @@ data/xiaoqing_companion/
 python -m pytest tests/plugins/xiaoqing_companion tests/core/test_app_plugin_capabilities.py -q
 ```
 
-这些用例检查私聊和群的隔离、开关权限、去重和来源数量限制，也检查认领、发送结果、认领到期，以及依赖不可用时的返回值。Pendo Web 的账本读写和每日简报怎样投递，分别由 [Web 用例](../../tests/plugins/pendo/test_pendo_web_xiaoqing.py)和[调度用例](../../tests/plugins/pendo/test_pendo_scheduled_runtime.py)检查。
+这些用例检查私聊和群的隔离、开关权限、去重和来源数量限制，也检查认领、发送结果、认领到期，以及依赖不可用时的返回值。“小青”页和 Pendo 每日简报的投递，分别由[网页用例](../../tests/plugins/xiaoqing_companion/test_companion_web.py)和[调度用例](../../tests/plugins/pendo/test_pendo_scheduled_runtime.py)检查。

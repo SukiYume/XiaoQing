@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, timedelta
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -17,6 +16,7 @@ from plugins.pendo.web.api import stats as stats_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
 from tests.helpers.pendo_test_support import insert_item
 from tests.helpers.pendo_web_api_test_support import api_client
+from tests.helpers.web_test_support import log_in
 
 
 @pytest.mark.parametrize(
@@ -239,16 +239,14 @@ def test_five_summaries_apply_owner_and_local_dates(db):
         assert client.get("/stats/events", params={"range": "invalid"}).status_code == 422
 
 
-def test_settings_http_rejects_unknown_fields_and_returns_defaults(db):
+def test_settings_http_rejects_unknown_fields_and_returns_defaults(client, web):
     """真实 HTTP 层应拒绝未知键，并按认证所有者返回默认设置。"""
 
-    owner_id = "owner-settings-http"
-    session = SimpleNamespace(owner_id=owner_id)
-
-    with api_client(db, owner_id, settings_api.router, session=session) as client:
-        defaults = client.get("/settings")
-        invalid = client.put("/settings", json={"unknown_setting": True})
-        wrong_type = client.put("/settings", json={"settings_json": []})
+    owner_id = "qq:1001"
+    headers  = log_in(client, web, owner_id)
+    defaults = client.get("/api/settings")
+    invalid = client.put("/api/settings", json={"unknown_setting": True}, headers=headers)
+    wrong_type = client.put("/api/settings", json={"settings_json": []}, headers=headers)
 
     assert defaults.status_code == 200
     assert defaults.json()["data"]["user_id"] == owner_id

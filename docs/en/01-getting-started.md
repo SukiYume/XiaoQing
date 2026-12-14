@@ -285,7 +285,7 @@ By default, logs go to the console and to `logs/xiaoqing.log`. With passive inbo
 2026-11-30 09:00:00 [INFO] [-] core.app.config: config.loaded config_status=valid secrets_status=valid
 2026-11-30 09:00:00 [INFO] [-] core.shared.log: 日志系统初始化完成 level=INFO dir=<runtime directory>/logs keep_days=5
 2026-11-30 09:00:03 [INFO] [-] core.runtime.plugin_manager: plugin.loaded plugin=echo version=0.2.0
-2026-11-30 09:00:07 [INFO] [-] plugins.pendo.web.server: web.started host="<9ch #919e9389>" port=12001
+2026-11-30 09:00:07 [INFO] [-] core.app.web: web.started component=login port=12001
 2026-11-30 09:00:17 [INFO] [-] core.channels.onebot.server: inbound.listening port=12000
 ```
 
@@ -296,7 +296,7 @@ Check the logs in this order:
 | `config.loaded` | Both files have been read. `config_status` and `secrets_status` should both be `valid`. This line appears only in the console because the log file doesn't exist yet |
 | `日志系统初始化完成` | Logs are now going to the file. The line shows the current level, directory, and number of log files kept |
 | `plugin.loaded` | One plugin loaded successfully. Together, these lines form the list of loaded plugins. A plugin that fails during loading is logged as `plugin.load.failed` |
-| `web.started` | Pendo Web or another plugin's website has started |
+| `web.started` | Web pages are ready. `component=login` is the pages that need a login, and `component=xiaoqing_life` is the observatory |
 | `scheduler.jobs.replaced` | The scheduler has registered the plugin tasks. `count` is the number of tasks |
 | `inbound.listening` or `ws.connected` | Passive inbound is listening, or the active WebSocket has connected to OneBot |
 
@@ -440,7 +440,7 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 
 ### Port binding errors
 
-1. Check `onebot_http_base`, `onebot_ws_uri`, `inbound_http_base`, and the Pendo Web port.
+1. Check `onebot_http_base`, `onebot_ws_uri`, `inbound_http_base`, and `web.port`.
 2. Make sure only one service uses each listening address.
 3. Change the configuration as needed, then restart XiaoQing.
 
@@ -449,7 +449,7 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 1. Run `/pendo web status`.
 2. Run `/pendo web token` to get a login code. You have 7 days to redeem it.
 3. Redeem the code on the login page and allow the browser to save cookies.
-4. Check the Pendo Web logs to see whether the session is valid.
+4. If you use plain HTTP, make sure `web.secure_cookie` is `false`. Otherwise the browser does not save the login cookie.
 
 ### AI plugin calls fail
 

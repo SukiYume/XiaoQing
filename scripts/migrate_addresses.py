@@ -11,7 +11,7 @@
     python scripts/migrate_addresses.py --root . --verify
 
 ``--output`` 是同一磁盘上尚未创建的目录，里面有密钥和私有数据，确认升级无误后删除。启动后重新签发
-Pendo Widget 令牌，并用 ``/adnmb feed add`` 重新添加 A 岛订阅（匿名标识由账号算出，账号写法变了）。
+Pendo Widget 令牌、重新登录网页，并用 ``/adnmb feed add`` 重新添加 A 岛订阅（匿名标识由账号算出，账号写法变了）。
 
 转换过程：
 
@@ -185,7 +185,13 @@ ONEBOT_SETTINGS         = (
     "connect_notification",
     "connect_notification_min_interval_seconds",
 )
-ONEBOT_SECRETS  = ("inbound_token", "onebot_token")
+ONEBOT_SECRETS = ("inbound_token", "onebot_token")
+PENDO_WEB      = {
+    "web_enabled"              : "enabled",
+    "web_host"                 : "host",
+    "web_port"                 : "port",
+    "web_session_cookie_secure": "secure_cookie",
+}
 RENAMED_OPTIONS = {
     "qingssh": {
         f"qq_{name}": f"delivery_{name}"
@@ -358,6 +364,10 @@ class Converter:
             for key in ("default_on", "offer_scopes"):
                 if key in section:
                     plugins[name][key] = [self.text(scope) for scope in section[key]]
+        # 网页服务由 Core 提供，监听地址和 Cookie 设置不再属于 Pendo。
+        pendo = plugins.get("pendo", {})
+        if web := {new: pendo.pop(old) for old, new in PENDO_WEB.items() if old in pendo}:
+            cfg["web"] = {**cfg.get("web", {}), **web}
         if "admin_user_ids" in secret:
             secret["admin_user_ids"] = [
                 self.owner(user) if DIGITS.fullmatch(str(user)) else user

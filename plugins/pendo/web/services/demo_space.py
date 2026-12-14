@@ -13,7 +13,6 @@ from typing import Any, Final
 from ...config import PendoConfig
 from ...services.db import Database
 from ...utils.identifiers import new_internal_id
-from ..auth import AuthError
 from .bundle_import import inspect_bundle_bytes
 
 _DEMO_PREFIX         : Final = "demo_web_"
@@ -113,8 +112,6 @@ def purge_demo_owner(db: Database, owner_id: str) -> None:
         cursor.execute("DELETE FROM operation_logs WHERE user_id = ?", (owner_id,))
         cursor.execute("DELETE FROM transfer_logs WHERE owner_id = ?", (owner_id,))
         cursor.execute("DELETE FROM imported_bundles WHERE owner_id = ?", (owner_id,))
-        cursor.execute("DELETE FROM login_code_registry WHERE owner_id = ?", (owner_id,))
-        cursor.execute("DELETE FROM web_session_registry WHERE owner_id = ?", (owner_id,))
         cursor.execute("DELETE FROM widget_token_registry WHERE owner_id = ?", (owner_id,))
         cursor.execute("DELETE FROM calendar_subscriptions WHERE owner_id = ?", (owner_id,))
 
@@ -143,22 +140,15 @@ def purge_expired_demo_users(db: Database) -> int:
     return len(expired_user_ids)
 
 
-def ensure_demo_access(db: Database, owner_id: str) -> None:
-    """确认演示所有者仍有效；失效会话立即回收其数据并拒绝访问。"""
+def demo_available(db: Database, owner_id: str) -> bool:
+    """``owner_id`` 是还没过期的演示空间；过期的由定时清理回收。"""
 
     if not _is_demo_owner(owner_id):
-        return
-
-    now    = datetime.now()
-    custom = db.get_user_settings(owner_id)["settings_json"]
-    if custom.get("demo_mode") is not True:
-        purge_demo_owner(db, owner_id)
-        raise AuthError("Demo session is unavailable")
-
-    expires_at = _coerce_expiry(custom.get("demo_expires_at"))
-    if _is_expired(expires_at, now):
-        purge_demo_owner(db, owner_id)
-        raise AuthError("Demo session has expired")
+        return False
+    settings = db.get_user_settings(owner_id)["settings_json"]
+    return settings.get("demo_mode") is True and not _is_expired(
+        _coerce_expiry(settings.get("demo_expires_at")), datetime.now()
+    )
 
 
 def _shift_date_text(value: str, days: int) -> str:

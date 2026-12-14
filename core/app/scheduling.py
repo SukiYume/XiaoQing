@@ -211,7 +211,7 @@ class AppSchedulingMixin:
 
         jobs: list[ScheduledJobSpec] = []
         if self._user_schedules_enabled():
-            for loaded in self.plugin_manager.schedule_definitions():
+            for loaded in self.plugin_manager.loaded_plugins():
                 name = loaded.definition.name
                 for entry in loaded.definition.schedule:
                     if not entry.enabled:
