@@ -1,10 +1,28 @@
 # 小青生成提示词
 
-两部分：设定图册各页交给 GPT Image 的提示词，以及小青观测站网页里的场景图、头像和互动四格图的提示词（后者的重绘以本目录的非 Q 版主立绘和头部设定为准）。
+这里收录小青各类图片交给 GPT Image 的提示词：项目首页立绘、设定图册各页，以及小青观测站网页里的场景图、头像和互动四格图。形象设定见[角色设定集](README.md)。
+
+## 项目首页立绘
+
+[小青全身立绘](../../assets/xiaoqing-full-body.png)用于项目首页，竖版、透明背景。图像输入是小青的头像《小青.png》，也就是提示词里的 `Input image 1`。
+
+```text
+Use case: stylized-concept.
+Asset type: a polished full-body character illustration for the GitHub README of XiaoQingBot.
+Input image 1 is the identity and visual-style reference for XiaoQing. Preserve her recognizable facial design, muted gray-lavender short bob with small low side ponytail, wispy asymmetrical bangs, one curved ahoge, clear blue eyes, gold dangling five-point star earring, cream-white collared blouse, cocoa-brown ribbon bow, and muted navy-blue cardigan.
+Subject: XiaoQing, a 20-year-old female university sophomore studying astronomy. She is lively, clever, warm, a little cheeky, and approachable. Draw her with attractive natural young-adult anime proportions, approximately 6.5 heads tall, a bright open smile and direct friendly eye contact.
+Clothing: the same relaxed blue knitted cardigan and white collared blouse from the reference, a neat brown ribbon bow, a charcoal-blue knee-length pleated skirt, short ivory socks and simple brown flat loafers. Tasteful everyday university campus clothing with softly rendered fabric folds.
+Pose and props: one single full-body standing character, gently turned three-quarter toward the viewer, relaxed weight on one leg, one hand lifted in a small friendly open-palm greeting, five naturally articulated fingers; the other arm comfortably holds a slim dark-blue astronomy observation notebook against her waist, its cover bearing one small gold ringed-planet emblem.
+Style: charming polished Japanese anime character key visual, clean fine warm-dark linework, soft cel shading, restrained gentle gradients, subtle matte texture, expressive eyes, clear readable silhouette. Preserve the supplied portrait's soft friendly drawing language.
+Palette: desaturated navy, gray-lavender, ivory, cocoa brown, small warm gold accents.
+Composition: vertical portrait canvas, centered character, complete head-to-toe view including both shoes and the entire ahoge, generous clear margin above the hair and below the soles, all limbs comfortably inside the frame. Face and star earring remain readable when displayed at 320 pixels wide.
+Background: genuine transparent alpha around the character. The artwork consists of the single character and her notebook. The canvas is clean and text-free.
+Deliver a finished, high-quality original character illustration suitable for both light and dark GitHub README backgrounds.
+```
 
 ## 设定图册
 
-图页使用内置 GPT Image 生成，保留原生尺寸并以高质量 WebP 收录。两版主立绘同时参考原版全身图和《小青.png》，其余图页以对应新版主立绘和《小青.png》为图像输入。
+图页保留生成时的原尺寸，存为高质量 WebP。两版主立绘参考首页立绘和《小青.png》，其余图页参考对应版本的主立绘和《小青.png》。
 
 ### 共用人物规格
 
@@ -80,11 +98,11 @@ A landscape three-column outfit variant lineup of the exact same XiaoQing in sam
 Full-body front-facing orthographic standing illustration of the exact same XiaoQing in neutral relaxed A-pose (arms gently angled outward, open hands, calm warm closed smile) on a clean pure white background, preserving her exact face, eyes, hair, right low side tuft, curved ahoge, and gold star earring. Outfit: warm cream short-puff-sleeve cotton tea dress with vertical pintuck bodice, tiny wooden front placket buttons, neat misty-blue ribbon belt tied in a small bow at the waist, and a full three-tier flared midi A-line skirt with a misty-blue horizontal piping band between the lower tiers, delicate alternating misty-blue and antique-gold stars, tiny dots, and minimal constellation line embroidery along the bottom tier, a thin misty-blue border stripe, and a scalloped eyelet lace hem. A soft pale misty-blue knit cardigan sweater is draped casually over both shoulders and tied in a cozy knot at the center chest, with its two ribbed-cuff sleeves hanging neatly over the waist tie and the back body of the sweater peeking softly out behind both sides of the waist. Bare forearms, bare calves/ankles (no socks), and warm cocoa-brown flat ankle-strap Mary Jane shoes. Match the exact quiet warm anime cel-shaded linework and muted midtones of the reference.
 ```
 
-### 定稿修正
+### 局部修正
 
 #### 非 Q 版 02 三视图
 
-输入为三视图初稿。定稿校正正面扣位和背面呆毛方向。
+图像输入为这一页的初稿，校正正面扣位和背面呆毛方向。
 
 ```text
 Use case: precise-object-edit. Asset type: technical art sheet. Reproduce the reference technical sheet very faithfully and make two small corrections only. In first figure labelled FRONT, there are five brown cardigan buttons. Remove the topmost brown button that is up beside her shirt and bow (roughly x=315, y=339); paint that small patch with matching slate-blue ribbing from the placket. Keep the remaining four lower brown buttons and their exact locations. Next, in the BACK third view only, reverse the direction of the slender ahoge strand above the skull so it bends toward viewer right; keep the little tied tuft on viewer right exactly as shown. Preserve four drawings, guide lines, labels in their exact spelling and locations, outfit, style, expression, composition and color. Render in same 3:2 landscape aspect with all surrounding margins retained.
@@ -92,7 +110,7 @@ Use case: precise-object-edit. Asset type: technical art sheet. Reproduce the re
 
 #### 非 Q 版 07 服装变体
 
-输入按顺序为非 Q 版服装变体初稿和 Q 版服装变体。定稿统一两版夜观服的细米白帽绳和口袋扣件。
+图像输入依次为这一页的初稿和 Q 版服装变体，统一两版夜观服的细米白帽绳和口袋扣件。
 
 ```text
 Use case: precise-object-edit. Asset type: original-proportion three-column outfit lineup. First attachment is the target image. Preserve the entire sheet and its three named panels. Apply one local wardrobe correction to the third panel (OBSERVING) only: align the functional jacket details with the same character's chibi garment reference in the second attachment, whose third panel is the hardware reference. Keep the first attachment's non-chibi face, head and body proportions, stance and exact existing hood silhouette. Replace the two thick blue dangling straps and their tab hardware on the third figure's jacket with two fine cream hood cords, tiny muted brass tips or toggles at upper chest height, and clean slate-indigo facing. Retain the same two flap pockets with round muted brass snaps, neckline opening that shows the cocoa bow and cream shirt, modest front zipper, and upper-thigh hem. Keep hands, trousers, lace-up boots, Saturn notebook, hair, panels BASE and SUMMER, all three headings and background unchanged. Match the original linework, paper grain and muted colors. Full 3:2 sheet with no crop.
@@ -100,9 +118,9 @@ Use case: precise-object-edit. Asset type: original-proportion three-column outf
 
 ## 观测站网页场景图
 
-原文来自 Codex 对话《复刻live网站风格到小青》实际提交给 GPT Image 的调用。以下英文提示词按场景展开。首批调用和早期追加图的角色参考为 `docs/assets/xiaoqing-full-body.png`。互动图的早期调用使用相应网页场景或桌面动作图作为参考。[来源对话](codex://threads/01a1ebf0-521e-7a42-b641-e78d9f6ab23b)
+观测站的图片都用 PC-98 像素风。每张图的提示词由三段拼成：先写[人设约束](#人设约束)，再写[这类图片的要求](#各类图片的要求)，最后写下面对应场景的提示词。场景提示词决定地点、光线、服装、手持道具和动作。图像输入依次为[非 Q 版主立绘](standard/01-key-visual.webp)、[头部设定](standard/04-head-details.webp)和这张图的构图底图。
 
-### 开头一批场景图
+### 场景插画
 
 #### club
 
@@ -134,7 +152,7 @@ Use case: identity-preserve. Reimagine the supplied official XiaoQing illustrati
 Use case: identity-preserve. Reimagine the supplied official XiaoQing illustration as an original widescreen 16:9 in-game environmental scene, polished 1990s Japanese PC-98 pixel art adventure game background, visible purposeful square pixels at native 480x270, hand-dithered light, clean confident outlines and art-directed clusters, painterly pixel scenery. Young adult Chinese astronomy student XiaoQing: grey-lavender bob with little side ponytail, curved ahoge, blue eyes, gold dangling star earring, ivory blouse, cocoa ribbon bow and navy cardigan; natural young adult proportions in medium wide shot, occupies the right-hand portion of the image. A lively Chinese university dining hall on an ordinary school day. Sunlight and simple rows of worn canteen tables in background, tantalising tray of sweet-and-sour pork, rice and vegetables in foreground. XiaoQing on right with chopsticks smiling above her lunch. Warm amber and cool jade shadows. Edge-to-edge single finished composition. No text, borders, UI, signatures, watermarks, or logos.
 ```
 
-### 同一阶段追加的头像与追番图
+### 头像与追番图
 
 #### portraits
 
@@ -148,7 +166,7 @@ Identity-preserve. A single horizontal 3-column by 1-row game dialogue portrait 
 Identity-preserve. Original widescreen 16:9 polished PC-98 pixel-art adventure game illustration. Night after lights out in a four-person Chinese university dorm. Young adult astronomy sophomore XiaoQing from the supplied reference has a recognisable gray-lavender short bob, side ponytail and ahoge, blue eyes and gold star earring. She is awake on the right, comfortably propped on a pillow in her upper bunk and smiling at an anime on her phone in landscape orientation, wearing a cream pajama shirt and wearing earbuds. The soft glowing phone screen faces HER, light on her happy face. Folded navy quilt, dim blue slats, glimpse of the curtained other bunks and a small star map to the left. Intimate lowered voices, silver moonlight, peach screen glow on cheek, restrained indigo, lavender and cream palette. Hand-placed pixel clusters, strong clean silhouettes and purposeful dithering, visual novel game art, same campus as the official XiaoQing. Use whole width for a single immersive scene, head fully in frame, no text, panel, UI or signature.
 ```
 
-### 互动角色四格原始提示词
+### 互动四格
 
 格子顺序为左上待机、右上惊讶、左下分享、右下抗议。四格的动作分别对应网页中的互动文案。
 
@@ -212,27 +230,30 @@ Reference 1 supplies the EXACT girl XiaoQing, face, blue eyes, purple bob and sm
 Reference 1 supplies the EXACT girl XiaoQing, face, blue eyes, purple bob and small tied side tuft, antenna curl, gold star earring, pixel ink style, framing, and example 2x2 grid. Generate ONE square transparent visual novel actor sheet, four different waist-up poses in a perfect equal 2x2 arrangement, one person per cell, even gutters, head centered and almost same height/position across all four, flat cutoff at waist, bottom margin 4%. No cut hairs at cell borders. Different hand movements and expressions. She wears a warm ivory cable-knit cardigan, navy collar, star earrings. IDLE reading a green-cloth history volume with one finger marking a page, STARTLED peers over the book rim, SHARING holds it open and points at a folded antique city plan inside, PROTEST mock-stern expression gently shushing with one finger and book held close. Clear 1990s Japanese PC98 pixel clusters, expressive lineart, very close to reference. Real zero-alpha background. No outlines around silhouette except normal drawn dark contours, no labels, letters, floating marks, grids or scenery.
 ```
 
-### 里斯本明信片原始提示词
+### 里斯本明信片
 
 ```text
 Create a new wide landscape travel illustration (16:9 if possible), no lettering, no frame, no interface. The person in the reference is XiaoQing, a 20-year-old astronomy student. Match her exact purple bob with long side bangs, tiny ahoge, gathered low wavy side bun, blue eyes, single little dangling yellow star earring, adult anime proportions. Match the reference's fine, hand-pixelled anime adventure game art, clear silhouettes, warm shadows, controlled dither and charming face. FIRST TRAVEL POSTCARD: Miradouro de Santa Luzia in Lisbon, Portugal, in softly sunlit late afternoon in November. Clear blue Tagus in the middle distance beyond the rich terracotta roofs of Alfama; the balcony's blue-and-white azulejo panels and a little pergola in the foreground. A candid, 3/4 view of XiaoQing, medium-small on the left side of the composition, leaning her notebook on the railing, pencil in hand tracing the shapes of the roofs and glancing up toward the river. Cream cable-knit cardigan, navy collar and satchel. Fill the picture with a specific believable sense of place, the river and roofs also strong subjects. Room for her body and face, clean natural hands, no text or numbers in the image, no watermark.
 ```
 
-### 本次重绘的参考与导出
+### 共用约束与规格
 
-人物以[非 Q 版主立绘](standard/01-key-visual.webp)和[头部设定](standard/04-head-details.webp)为准。原提示词继续提供地点、光线、服装变体、手持道具、动作和 PC-98 像素画法。原网页成图提供机位与构图，原四格图提供角色居中与栅格位置。
+各类图片的规格：
 
-首页和相册沿用 16:9 场景构图。实时互动按现有 2×2 透明四格加载，头像按现有 4×6、4×4 和 3×1 栅格加载。后一批校园、奶茶、掌机、图书馆的静态图沿用原来的做法，用空景和待机角色合成。旅行角色参考沿用 2:3 透明全身规格，里斯本明信片保留原日志的照片尺寸。
+- 场景插画、首页和相册使用 16:9 构图。校园、奶茶、掌机、图书馆的静态图由空景和待机角色合成。
+- 互动四格是 2×2 的透明图。
+- 头像是 4×6、4×4 或 3×1 的栅格图。
+- 旅行用的角色参考图是 2:3 的透明全身图。
 
-#### 实际追加的人设约束
+#### 人设约束
 
-场景图、互动四格和头像将这段加在对应历史提示词前。图像输入为新版主立绘、新版头部设定、对应的旧网页图。
+场景插画、互动四格和头像都把这段放在最前面。
 
 ```text
 New identity lock, applied before the historical scene brief. Reference 1 (new main illustration) and reference 2 (new head sheet) define XiaoQing, a 20-year-old university astronomy student in original anime proportions. Match their rounded cheek volume, SHORT rounded chin, small dot nose, dark strongly arched upper eyelashes, wide oval slate-blue and pale-blue eyes, short airy SMOKY GRAY-LAVENDER hair (#898193 neutral; light accents warm gray, never bright violet), parted uneven curved fringe with a triangular forehead gap, delicate SINGLE low curved ahoge, longer curved right cheek lock reaching collar, small low outward side-tied tuft directly behind HER RIGHT ear (viewer left in front or when her nose points toward image right); no second tuft. Warm peach skin with restrained cheek hatching. Small antique gold five-point drop with round stud at visible ear. In campus outfit use ivory pointed-collar cotton shirt, broad muted cocoa bow with two tails, loose matte SLATE BLUE (#52627C) knit cardigan with ribbing and low pockets, smoky blue-gray pleats and A5 dark navy hardbound BOOK with centered simple gilt Saturn, narrow gilt line and cloth tab. No spiral bindings. Keep particular outfits stipulated for dorm, gaming, library and travel. Expressiveness comes from eyebrows, eyelids, cheeks, and hands. Preserve the original face at game scale: soft not pointed, no glam lash flare, no carmine skin, no high antenna or candy-purple highlights. Pixel clusters and restrained dithering, not painted smooth shading, but do not deform the new facial identity.
 ```
 
-#### 各类资产的追加指令
+#### 各类图片的要求
 
 场景插画
 
@@ -266,7 +287,7 @@ Reference 3 is the Lisbon postcard to redraw. Keep the faithful physical site, l
 
 #### 夜间场景的局部修正
 
-睡眠四格先调整四个头部的左右关系，再修正呆毛。追番四格单独调整头部朝向及侧扎发。两张夜间场景插画各参考修正后的待机动作。
+下面五段依次用于：睡眠四格的头部朝向、睡眠四格的呆毛、追番四格的头部朝向和侧扎发、睡眠场景插画、追番场景插画。两张场景插画都以对应四格图左上角的待机动作为参考。
 
 ```text
 Use case: identity-preserve local character correction. Reference 1 is a production four-cell transparent pixel-art sprite sheet to edit. Reference 2 is the exact XiaoQing face and hair topology. Keep the RGB pixel-art outlines, blue quilts, white pillows, sleep and sit poses, four square quadrants, sizes and wholly transparent backgrounds. Edit only the orientation and construction of XiaoQing's heads. The person has just one low tied tuft: it must be on HER RIGHT, physically behind her right ear, so from near front it appears on the LEFT side of the image in each of the four cells. The released atlas accidentally shows the tuft on screen-right. Draw all four heads from three-quarter angle facing slightly towards image RIGHT (not left), with her visible right ear and matching tiny gold pendant and side tie on screen LEFT of her face. Preserve the right cheek lock down to the collar, crown gap with a delicate low curved ahoge, smooth rounded cheeks, small short chin, big dark-to-slate-blue eyes, muted gray lavender hair. The eye closures are distinct: upper left sleeping both eyes closed, upper right half hid under covers peeking with one eye, lower left relaxed and sleepy smiling, lower right upright yawning with open eyes. Preserve pillow on viewer left behind her head, shoulders and blue quilt. Give all four subjects genuinely transparent alpha with clean edges, keep each silhouette strictly in its square. No new background, no labels, no other elements.

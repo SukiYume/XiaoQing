@@ -26,9 +26,9 @@
 
 You can chat with XiaoQing on QQ, Telegram or a custom HTTP/WebSocket client. She understands images, remembers past conversations, and can help you find papers, track tasks, and manage your calendar. Plugins provide all of these features. The repository includes 36 plugins, one of which, `example_source`, is a developer example that is not loaded by default.
 
-Each channel can run independently. Use `/link` to share private memory and permissions. Direct replies return to the originating account. Personal schedules send to the primary account that issued the link code. If the secondary account already has personal data, review the counts and confirm with `/link <code> --merge`. See [Channel configuration and linking](docs/en/06-configuration.md).
+Each channel can run on its own. With `/link`, you can join your accounts on several platforms into one person, so they share private memory, calendar, and permissions. She answers wherever you ask, and scheduled reminders go to your primary account. See [Link accounts](docs/en/06-configuration.md#link-accounts) for linking, merging data, and changing the primary account.
 
-Define each model in `ai.models` and reusable fallback lists in `ai.chains`. Each plugin selects one by name. See [AI configuration](docs/en/06-configuration.md#aivlm-registry) and [channel development](docs/en/02-architecture.md#adding-a-channel).
+Chat and the other AI features use your own model provider. Define each model once in `ai.models`, put fallback orders in `ai.chains`, and let each plugin pick one by name. See [AI configuration](docs/en/06-configuration.md#aivlm-registry). To support another platform, see [Adding a channel](docs/en/02-architecture.md#adding-a-channel).
 
 ```mermaid
 flowchart LR
@@ -51,9 +51,9 @@ flowchart LR
 
 ## Getting started
 
-Start by getting XiaoQing to reply on your own machine. You don't need an AI key for this step, so if something goes wrong, you can focus on the OneBot connection.
+This walkthrough uses QQ and gets XiaoQing to send her first reply from your own machine. You don't need an AI key for it, so if something goes wrong, you can focus on the connection.
 
-For this QQ example, use Python 3.11 or later and a OneBot v11 implementation, such as [NapCatQQ](https://github.com/NapNeko/NapCatQQ). These steps assume that OneBot and XiaoQing run on the same machine.
+You need Python 3.11 or later and a OneBot v11 implementation, such as [NapCatQQ](https://github.com/NapNeko/NapCatQQ). The steps assume that OneBot and XiaoQing run on the same machine. For Telegram or a custom client, follow [Channel configuration](docs/en/06-configuration.md#qq-telegram-and-custom-channels) instead.
 
 ### 1. Install XiaoQing and create the configuration
 
@@ -70,7 +70,7 @@ cp config/secrets.json.example config/secrets.json
 ### 2. Edit the configuration
 
 1. In `config/config.json`, set `channels.qq.default_group_ids` to `[]`. Scheduled tasks without their own target groups send messages to the groups listed here. You can add your group IDs after the test succeeds.
-2. In `config/secrets.json`, set `channels.qq.inbound_token` to a random string and add your QQ ID to `admin_user_ids`.
+2. In `config/secrets.json`, set `channels.qq.inbound_token` to a random string and add your account to `admin_user_ids`, with the channel name in front, such as `qq:123456789`.
 
 ### 3. Connect OneBot
 
@@ -95,12 +95,10 @@ Next, send `/plugins` to list the loaded plugins, or `/help pendo` to see how to
 | --- | --- |
 | `config/config.json` | Connection addresses, command prefixes, default groups, logging, model routes, and plugin settings |
 | `config/secrets.json` | Tokens for receiving and sending messages, administrator accounts across channels, and service keys |
-| `data/<plugin_name>/` | The default location for plugin data. Check the plugin's guide before you move or back it up |
+| `data/` | Linked accounts, users' scheduled tasks, and the data of every plugin. See [Plugin data and backups](docs/en/09-plugins.md#plugin-data-and-backups) |
 | `logs/xiaoqing.log` | The default runtime log. If an error reply includes a request ID, use it to find the matching entry |
 
-When you start XiaoQing from source, she reads the configuration from the repository root by default. With a wheel installation, `xiaoqing` uses the current directory, and `xiaoqing --root <directory>` uses the one you choose.
-
-Restart XiaoQing after editing configuration or credentials on disk. The [configuration guide](docs/en/06-configuration.md) covers validation and running on Windows.
+When you start XiaoQing from source, she reads the configuration from the repository root. With a wheel installation, `xiaoqing` uses the current directory, and `xiaoqing --root <directory>` uses the one you choose. Restart her after editing settings or secrets. The [configuration guide](docs/en/06-configuration.md) explains every field and how to keep her running on Windows.
 
 ## Development and documentation
 
@@ -111,13 +109,15 @@ Restart XiaoQing after editing configuration or credentials on disk. The [config
 | Find another topic | [Documentation index](docs/en/README.md) |
 | Upgrade to a new version | Upgrade notes of the target version in the [changelog](CHANGELOG.md) (Chinese) |
 
-After changing message-processing code, run this test from the repository root:
+After changing the code, run the format check, static checks, tests, and command smoke check from the repository root:
 
 ```bash
-python -m pytest -q tests/integration/test_message_flow.py
+python scripts/format_code.py --check
+python -m ruff check .
+python -m mypy core plugins
+python -m pytest -q -n auto
+python scripts/run_command_matrix.py
 ```
-
-Before deployment, run `python scripts/run_command_matrix.py` to exercise private and group commands.
 
 ## License
 
@@ -125,4 +125,4 @@ XiaoQingBot is available under the [MIT License](LICENSE).
 
 ---
 
-<p align="center"><sub>XiaoQingBot · Chat, keep track of life, and look up at the stars together on QQ</sub></p>
+<p align="center"><sub>XiaoQingBot · Chat, keep track of life, and look up at the stars together</sub></p>

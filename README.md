@@ -26,9 +26,9 @@
 
 小青可以通过 QQ、Telegram 或自定义 HTTP / WebSocket 客户端和你聊天。她看得懂图片，也会记住聊过的事，还能帮你查论文、记待办和管理日程。这些功能都由插件提供，仓库里有 36 个插件，其中 `example_source` 是给开发者参考的示例，默认不加载。
 
-每个通道都可以单独运行。用 `/link` 认领账号后，各端共享私聊记忆和主账号权限。即时回复回到发起端，个人定时推送发往签发认领码的主账号。副账号已有个人数据时，先核对清单，再使用 `/link <code> --merge` 确认合并。详见[多通道配置与认领](docs/06-configuration.md)。
+每个通道都可以单独运行。你可以用 `/link` 把自己在几个平台上的账号绑成一个人，各端共用私聊记忆、日程和权限。你在哪端提问，她就在哪端回答，定时提醒发到主账号。绑定、合并数据和更换主账号的做法见[绑定同一人的账号](docs/06-configuration.md#绑定同一人的账号)。
 
-在 `ai.models` 统一定义模型，在 `ai.chains` 复用主备顺序，各插件按名称选择。详见 [AI 配置](docs/06-configuration.md#aivlm-注册表)和[通道开发](docs/02-architecture.md#开发新通道)。
+聊天和其他 AI 功能使用你自己的模型服务。模型在 `ai.models` 里定义一次，主备顺序写在 `ai.chains` 里，各插件按名字选用，见 [AI 配置](docs/06-configuration.md#aivlm-注册表)。要接入新平台，见[开发新通道](docs/02-architecture.md#开发新通道)。
 
 ```mermaid
 flowchart LR
@@ -51,9 +51,9 @@ flowchart LR
 
 ## 快速开始
 
-下面先让小青在本机回复第一条消息。这一步不需要 AI 密钥，所以出问题时，你可以专心检查 OneBot 的连接。
+下面以 QQ 为例，先让小青在本机回复第一条消息。这一步不需要 AI 密钥，出问题时可以专心检查连接。
 
-以下步骤以 QQ 为例。请准备好 Python 3.11 或更高版本，以及一个 OneBot v11 实现，例如 [NapCatQQ](https://github.com/NapNeko/NapCatQQ)。以下步骤假设它和小青在同一台机器上。
+请准备好 Python 3.11 或更高版本，以及一个 OneBot v11 实现，例如 [NapCatQQ](https://github.com/NapNeko/NapCatQQ)。这里假设它和小青在同一台机器上。用 Telegram 或自定义客户端时，改看[通道配置](docs/06-configuration.md#qqtelegram-与自定义通道)。
 
 ### 1. 安装并创建配置
 
@@ -70,7 +70,7 @@ cp config/secrets.json.example config/secrets.json
 ### 2. 填写配置
 
 1. 打开 `config/config.json`，把 `channels.qq.default_group_ids` 改成 `[]`。定时任务没有单独指定群时，会发到这里列出的群。测试通过后，你可以再填入自己的群号。
-2. 打开 `config/secrets.json`，把 `channels.qq.inbound_token` 改成一段随机字符串，再将完整账号（如 `qq:123456789`）填进 `admin_user_ids`。
+2. 打开 `config/secrets.json`，把 `channels.qq.inbound_token` 改成一段随机字符串，再把你的账号填进 `admin_user_ids`，写成 `qq:123456789` 这样带通道名的形式。
 
 ### 3. 连接 OneBot
 
@@ -95,12 +95,10 @@ python main.py
 | --- | --- |
 | `config/config.json` | 连接地址、命令前缀、默认群、日志、模型路由和插件设置 |
 | `config/secrets.json` | 收发消息用的 token、跨通道管理员账号和各项服务的密钥 |
-| `data/<插件名>/` | 插件默认在这里保存数据。迁移或备份前，请先看对应插件的说明 |
+| `data/` | 账号绑定、用户的定时任务和各插件的数据。备份方法见[插件数据与备份](docs/09-plugins.md#插件数据与备份) |
 | `logs/xiaoqing.log` | 默认的运行日志。报错回复里有请求 ID 时，可以用它找到对应记录 |
 
-从源码启动时，小青默认从仓库根目录读取配置。安装 wheel 后，运行 `xiaoqing` 会使用当前目录，`xiaoqing --root <目录>` 则使用你指定的目录。
-
-手动编辑配置或密钥后，重启 XiaoQing 以加载新值。Windows 运行方式和配置校验见[配置详解](docs/06-configuration.md)。
+从源码启动时，小青从仓库根目录读取配置。安装 wheel 后，运行 `xiaoqing` 使用当前目录，`xiaoqing --root <目录>` 使用你指定的目录。改完配置或密钥后要重启小青。各字段的含义和 Windows 上的长期运行方式见[配置详解](docs/06-configuration.md)。
 
 ## 开发与文档
 
@@ -111,13 +109,15 @@ python main.py
 | 查找其他主题 | [文档目录](docs/README.md) |
 | 升级到新版本 | [版本记录](CHANGELOG.md)里目标版本的升级须知 |
 
-修改消息处理代码后，从仓库根目录运行下面的测试：
+改完代码，在仓库根目录运行格式检查、静态检查、测试和命令冒烟：
 
 ```bash
-python -m pytest -q tests/integration/test_message_flow.py
+python scripts/format_code.py --check
+python -m ruff check .
+python -m mypy core plugins
+python -m pytest -q -n auto
+python scripts/run_command_matrix.py
 ```
-
-部署前运行 `python scripts/run_command_matrix.py`，验证私聊和群聊命令。
 
 ## 许可证
 
@@ -125,4 +125,4 @@ XiaoQingBot 使用 [MIT 许可证](LICENSE)。
 
 ---
 
-<p align="center"><sub>XiaoQingBot · 在 QQ 里聊天、记事，也一起看看星空</sub></p>
+<p align="center"><sub>XiaoQingBot · 陪你聊天、记事，也一起看看星空</sub></p>

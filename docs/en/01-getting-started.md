@@ -1,10 +1,10 @@
 # 01 - Getting started
 
-This walkthrough uses the OneBot adapter with channel ID `qq`. You can also run Telegram or a Generic HTTP/WS bridge on its own. Configure matching entries under `channels` in both files. See [Channel configuration](06-configuration.md).
-
 [中文](../01-getting-started.md) | English
 
 By the end of this chapter, XiaoQing will answer you on QQ: you send `/echo hello` in a private chat, and she replies `hello`. You don't need a model API key for this. Get it working first, then set up the plugins that need models or external accounts. The shell commands below run in Git Bash, macOS, and Linux.
+
+The examples use a OneBot channel with the ID `qq`. You can also run XiaoQing with only Telegram or your own client. In that case, replace step 3 with the matching part of [Channel configuration](06-configuration.md#qq-telegram-and-custom-channels) and follow the other steps as written.
 
 > [!TIP]
 > If you want the big picture and terminology first, read [Project overview](00-overview.md). If XiaoQing is already running and you only need to adjust settings or look up commands, jump to [Configuration](06-configuration.md) or the [Plugin manual](09-plugins.md).
@@ -13,6 +13,8 @@ Two programs work together. OneBot (NapCatQQ, for example) signs in to QQ and se
 
 1. **Reporting**: OneBot passes incoming QQ messages to XiaoQing.
 2. **Replying**: XiaoQing asks OneBot to send its replies to QQ.
+
+---
 
 ## Prepare the environment
 
@@ -24,6 +26,8 @@ Two programs work together. OneBot (NapCatQQ, for example) signs in to QQ and se
 | Network | Access to QQ and third-party services used by enabled plugins |
 
 Run `python --version` and check that it shows `3.11` or later. Use the same Python environment to install the dependencies and start XiaoQing, or she won't be able to find the packages you just installed.
+
+---
 
 ## 1. Get the source and install dependencies
 
@@ -39,8 +43,8 @@ The installation worked if the last command finishes without an error. Run the r
 
 | Extra | Purpose |
 |---|---|
-| `plugins` | Common plugin dependencies (`requests`, `beautifulsoup4`, `pillow`, `numpy`, `matplotlib`, `python-dateutil`) |
-| `web` | Pendo Web dependencies (included in core dependencies by default; kept as a stable extra) |
+| `plugins` | Common plugin dependencies (`requests`, `beautifulsoup4`, `pillow`, `numpy`, `matplotlib`) |
+| `web` | Installs nothing extra. The web dependencies are part of the core dependencies |
 | `jupyter` | Jupyter execution kernel (`jupyter-client`, `ipykernel`) |
 | `astro` | Astronomy tool plugins (`astropy`, `scipy`) |
 | `ssh` | SSH remote control plugin (`paramiko`) |
@@ -54,9 +58,11 @@ These features need a little more setup, so skip them if you don't need them yet
 - Local arXiv filtering reads model files from `plugins/arxiv_filter/best_model/`. Run `python -m pip install ".[arxiv-ml]"` to install its dependencies.
 - Flickr, Wolfram|Alpha, voice, and other plugins that use external APIs need credentials for those services.
 
+---
+
 ## 2. Create configuration files
 
-XiaoQing uses two configuration files. `config.json` holds settings that aren't secret, and `secrets.json` holds tokens, API keys, and administrator IDs. Copy the examples first:
+XiaoQing uses two configuration files. `config.json` holds settings that aren't secret, and `secrets.json` holds tokens, API keys, and administrator accounts. Copy the examples first:
 
 ```bash
 cp config/config.json.example config/config.json
@@ -120,7 +126,7 @@ The example also has two settings that affect the messages XiaoQing sends on her
 - `plugins.xiaoqing_companion.default_on` lists people and groups whose ledgers are on by default. XiaoQing can start private chats with people whose ledgers are on.
 - `plugins.arxiv_filter.offer_scopes` lists extra ledgers that receive each day's filtered papers.
 
-Use `format_scope` for every channel. Users can also enable their own ledger with `/companion on` in private chat.
+Both lists take scope keys. See [Address format](06-configuration.md#address-format) to generate one. You can also leave them empty for good and let each person turn on their own ledger by sending `/companion on` in a private chat.
 
 ### Secret configuration
 
@@ -140,7 +146,7 @@ In `config/secrets.json`, change at least these two values and keep the other fi
 ```
 
 - `inbound_token` is the token OneBot presents when it reports a message. Replace it with a long random value. You'll use the same value in OneBot in the next section.
-- `admin_user_ids` lists the user IDs of Bot administrators. Replace the placeholder with your channel-qualified account so you can use commands such as `/reload`.
+- `admin_user_ids` lists the accounts of Bot administrators. Keep the channel prefix and replace the number with your own. Administrators can use commands such as `/metrics` and `/set_secret`.
 
 > [!WARNING]
 > Keep `config/secrets.json` on the host where XiaoQing runs, and set its read permissions for the account that runs the Bot. The project's Git ignore rules cover this file. Don't bypass them and commit it.
@@ -153,11 +159,11 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 No output means the JSON is valid. If you see `JSONDecodeError`, go to the line and column it reports. A missing comma or quotation mark is a common cause.
 
-Save both files before the first start. Restart after editing deployment settings or credentials. [Applying configuration changes](06-configuration.md#applying-configuration-changes)
+Whenever you edit these two files later, restart XiaoQing to apply the changes. See [Applying configuration changes](06-configuration.md#applying-configuration-changes).
 
 ### AI plugin configuration
 
-The `/echo` command works without AI credentials. Define the provider in `ai.providers` and the model in `ai.models` once. Each plugin selects a model or an ordered fallback chain from `ai.chains` through its own `ai.routes`. The following `config/config.json` excerpt shares a text model between chat and Pendo. When the profile name matches the upstream model name, `provider` is enough.
+`/echo` works without AI credentials, but chatting needs a model. Put the service address in `ai.providers` and the model in `ai.models`, then name that model in each plugin's `ai.routes`. Several plugins can share one fallback order from `ai.chains`. In this `config/config.json` excerpt, chat and Pendo use the same text model. If the name you give a model is also its upstream name, `provider` is the only field you need:
 
 ```json
 {
@@ -187,6 +193,8 @@ Put the API key in `config/secrets.json`, using the same provider name:
 ```
 
 See [configuration](06-configuration.md) for every field, how XiaoQing switches models after a failure, plugin settings, and security limits.
+
+---
 
 ## 3. Configure OneBot
 
@@ -244,7 +252,7 @@ When a standard event report succeeds, XiaoQing responds with `{}`. She sends th
 
 OneBot can also connect to XiaoQing's WebSocket at `/ws`. HTTP `/event` and WebSocket `/ws` share one `inbound_token` and one queue with a limited number of places. Messages in the same conversation are handled in order. New events are refused when the queue is full. If you turn on either entry point, `inbound_token` can't be empty, or XiaoQing won't start.
 
-During development tests, a client can send `X-XiaoQing-Response-Mode: actions`. XiaoQing returns `{"actions": [...]}` and leaves the client to carry out those actions. The local command matrix uses this mode, but you don't need it for a normal OneBot setup.
+During development tests, a client can send `X-XiaoQing-Response-Mode: actions`. XiaoQing returns `{"actions": [...]}` and leaves the client to carry out those actions. The chat evaluation tool, `scripts/chat_eval`, uses this mode, but you don't need it for a normal OneBot setup.
 
 ### Active WebSocket
 
@@ -270,6 +278,8 @@ By default, inbound listens only on the local loopback address (`127.0.0.1`), so
 
 > [!WARNING]
 > XiaoQing doesn't provide HTTPS/WSS. For public deployment, use Nginx or Caddy to handle HTTPS/WSS, then forward traffic to the loopback address. Only on a controlled network between containers should you set `inbound_trusted_tls_proxy: true` to listen elsewhere. Use firewall rules to restrict who can connect.
+
+---
 
 ## 4. Start the service
 
@@ -343,15 +353,17 @@ To restart a Windows production installation:
 3. Double-click `scripts/run-bot.vbs` to start them again.
 4. Find the new `日志系统初始化完成` line in `logs/xiaoqing.log`. It confirms that the new process has started.
 
-The stop script affects only this installation. It uses this repository's own mutex and the absolute paths on process command lines to identify what to stop: the PowerShell monitor, the Python process that writes logs, `main.py`, and the selected NapCat process tree. Running the script more than once gives the same completion result.
+The stop script affects only this installation. It finds processes by the absolute paths on their command lines and stops this repository's PowerShell monitor, the Python process that writes logs, `main.py`, and the selected NapCat process tree. Running it again gives the same completion message.
 
-The stop script may be unable to identify a monitor that was started from an elevated SSH session, scheduled task, or administrator terminal. If it repeatedly can't read the monitor's identity, it shows one UAC prompt. The elevated process checks every identity again before stopping the process tree.
+If the monitor was started from an elevated SSH session, scheduled task, or administrator terminal, a normal process can't read its command line. The stop script then shows one UAC prompt, looks for the processes again with administrator rights, and stops them.
+
+---
 
 ## 5. Initial checks
 
 Send `/echo hello` to XiaoQing in a private QQ chat. If she replies with `hello`, reporting and replying both work. You don't need a model API key for this check. If there's no reply, follow [Service message response](#service-message-response) below.
 
-Next, use a QQ account listed in `admin_user_ids` to send these commands to XiaoQing in a private chat:
+Next, use an account listed in `admin_user_ids` to send these commands to XiaoQing in a private chat:
 
 ```text
 /help
@@ -374,6 +386,8 @@ Then try the main plugins:
 ```
 
 Before using `/xc`, set up a model and API key as described in "AI plugin configuration" above. Otherwise, it can't generate replies.
+
+---
 
 ## Checks before deployment
 
@@ -399,6 +413,8 @@ Start the app with temporary settings and check actual replies to private and gr
 python scripts/run_command_matrix.py
 ```
 
+---
+
 ## Troubleshooting
 
 ### Process exits right after start
@@ -421,13 +437,13 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 3. Make sure the event report's Authorization Bearer header matches `inbound_token`. Then check `onebot_token` for the reply channel.
 4. In `logs/xiaoqing.log`, look for the connection status and the request ID, the value in the second set of brackets. If there's no `message.received`, check reporting first. If there's `send.start` but no `send.done`, check the reply channel first.
 5. If the reply starts with `操作失败：…`, use its request ID to find the matching `public_error` line and the other logs for that message.
-6. After changing settings or credentials, save the complete files, restart and recheck OneBot authentication.
+6. If you changed settings or credentials, make sure you saved the files and restarted XiaoQing, then check the OneBot tokens again.
 
 ### Group command response
 
 1. Make sure the message starts with a command prefix or includes the Bot's name.
 2. Check that the command can be used in group chats.
-3. Check that your QQ account has any administrator permission the command needs.
+3. Check that your account has the permission the command needs.
 4. Use `/help <command>` to see where the command can be used and who can use it.
 
 ### Few ordinary chat replies
@@ -455,6 +471,8 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 2. Check `secrets.ai.providers.<provider>.api_key`.
 3. Check your proxy, network, quota, and model provider's status.
 4. In the plugin logs, find the route, profile, and `reason_code` in `public_error`. The `reason_code` tells you what kind of model-service error occurred, so you can find the request that failed.
+
+---
 
 ## Next steps
 

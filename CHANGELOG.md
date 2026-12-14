@@ -38,7 +38,7 @@
 - 绑定的账号里有任意一个是 Bot 管理员，各端就都有管理权限，和谁是主账号无关。解绑后只有写在 `admin_user_ids` 里的那一端保留。
 - `plugins.xiaoqing_companion.default_on` 里写副账号的私聊范围时，算主账号那一本账。
 - 绑定时，副账号的 Codex 会话交给主账号继续使用。主账号已有同名会话时，副账号的会话归档到主账号名下。Chat 收藏的表情按来源会话合并。
-- 管理员私聊用 `/channel` 管理当前通道，`groups`、`members`、`look`、`say`、`recall` 和 `call` 的参数见[插件指南](docs/09-plugins.md)。
+- 管理员私聊用 `/channel` 管理当前通道，`groups`、`members`、`look`、`say`、`recall` 和 `call` 的参数见 [XiaoQing Chat README](plugins/xiaoqing_chat/README.md#channel查看和操作当前通道)。
 - 插件在 `uses_services` 里申请其他插件的服务，用 `CommandOutcome` 返回写入状态和记录编号。
 - 一项服务能给谁用、要以什么身份用，写在提供方自己的 `plugin.json` 里。新增服务或换一个插件提供同名服务，不用再改 Core。
 

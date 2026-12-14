@@ -1,17 +1,15 @@
 # 03 - 插件开发指南
 
-账号、范围和回复目标的约定见[系统架构](02-architecture.md)。
-
 中文 | [English](en/03-plugin-development.md)
 
-跟着这篇教程，你会先写出一个适用于各个通道的问候命令 `greet_demo`，再给同一个插件加上会话、定时任务和持久数据，最后学会调用别的插件。只想查函数签名时，直接看 [API 签名速查](05-api-reference.md)。
+这篇文档讲怎么写插件，也是 `plugin.json` 全部字段的唯一参考。跟着教程，你会先写出一个适用于各个通道的问候命令 `greet_demo`，再给同一个插件加上会话、定时任务和持久数据，最后学会调用别的插件。只想查函数签名时，直接看 [API 签名速查](05-api-reference.md)，账号、范围和回复目标的约定见[系统架构](02-architecture.md#账号范围与回复目标)。
 
 > [!TIP]
 > 开始前先按 [快速开始](01-getting-started.md) 把 Bot 跑起来。只写一个简单命令时，读完 [创建命令插件](#创建命令插件) 就够了，后面的章节用到时再看。
 
----
-
 每个插件独立管理代码、配置和数据目录，能够在其他插件缺席时单独加载。跨插件协作通过 Core 签发的能力完成。提供方在清单的 `services` 中声明接口，调用方用 `uses_services` 申请，并处理服务缺席、超时和执行失败。插件从 `core.sdk` 导入接口，从 `core.shared` 导入通用工具，从 `core.sdk.address` 和 `core.sdk.types` 读取地址与标准消息。应用装配、内部调度和协议实现分别由 `core.app`、`core.runtime` 和各通道子包负责。
+
+---
 
 ## 插件信任模型
 
@@ -22,13 +20,13 @@ Core 给每个插件准备自己的配置、secret 和数据目录，按声明�
 > [!WARNING]
 > 这些机制用来管理正常的插件，挡不住恶意代码。部署时只装可信插件，给 Bot 最小的系统权限，网络服务只监听回环地址，需要对外访问时走受控的反向代理。
 
-Core 为每个插件限制同时运行和等待的调用数。排队和执行共用一次调用的截止时刻。队列满时，命令返回繁忙提示；超时返回超时提示，关闭中的插件拒绝新调用。同步函数在线程退出后释放名额。
+Core 为每个插件限制同时运行和等待的调用数。排队和执行共用一次调用的截止时刻，默认限时 60 秒。队列满时，命令返回繁忙提示；超时返回超时提示，关闭中的插件拒绝新调用。同步函数在线程退出后释放名额。限额和时限见[插件执行配置](06-configuration.md#插件执行配置)。
 
 ---
 
 ## 创建命令插件
 
-在 `plugins/greet_demo/` 放入空的 `__init__.py`，在 `plugin.json` 声明命令。
+在 `plugins/` 目录下新建 `greet_demo` 目录，放入空的 `__init__.py`，在 `plugin.json` 声明命令。
 
 ```json
 {
@@ -58,18 +56,24 @@ async def handle(request: PluginRequest, context) -> Segments:
     return segments("用法：/greet_demo <名字>")
 ```
 
-启动或重启小青后发送 `/示例问候 小青`。路由将别名解析为清单的命令名。
+启动或重启小青后发送 `/示例问候 小青`，会收到“你好，小青！”。`triggers` 里的每个词都能触发这条命令，路由把它解析为清单里的命令名 `greet_demo`。触发词后面要跟空白或消息结尾，`/示例问候小青` 匹配不到命令。
+
+命令、会话、闲聊、定时任务、生命周期、服务和 `forget` 的入口函数都写成 `async def`。`owner_data` 回调和网页的 `app` 函数是普通函数。
+
+---
 
 ## 代码与验证约定
 
 业务实现放在本插件包内，包内使用相对导入。可选服务通过 `context.capabilities` 访问。测试核对入口返回值和 Bot 对外行为。仓库使用 `python scripts/format_code.py --check`、`python -m ruff check .`、`python -m mypy core plugins` 和现有 pytest 套件验收。
 
+---
+
 ## 插件目录与发行资源
 
-`greet_demo` 有三个文件就够了。命令多了，或者要带上模板时，常见的目录是这样：
+`greet_demo` 有三个文件就够了。命令多了，或者要带上模板时，常见的目录是这样（`example` 目录位于 `plugins/` 下）：
 
 ```text
-plugins/example/
+example/
 ├── __init__.py
 ├── plugin.json
 ├── main.py
@@ -83,36 +87,38 @@ plugins/example/
 
 把模板和静态文件放入插件的发行包，在 `pyproject.toml` 的 setuptools package data 中声明相应路径。运行数据写入 `context.data_dir`。部署代码、清单及资源后重启进程。
 
-`entry` 写成从插件目录开始、用 `/` 分隔的规范 `.py` 路径，比如 `main.py` 或 `handlers/main.py`。不能用绝对路径、反斜杠、`.` 或 `..`，也不能用 `__init__.py`，或放在插件的 `data/`、任何 `__pycache__/` 目录下。源码和资源必须真的在插件目录里，不能用链接指到外面。
+`entry` 写成从插件目录开始、用 `/` 分隔的 `.py` 文件路径，比如 `main.py` 或 `handlers/main.py`。路径里的每一段都是 ASCII 标识符（字母、数字和下划线，不以数字开头），Core 把它们当模块名导入，所以不能写绝对路径、反斜杠、`.` 或 `..`。入口不能是 `__init__.py`，多层路径的第一层也不能叫 `data`。写错时清单校验失败，插件不加载。
 
 ---
 
 ## Manifest 参考
 
-你可以在 `greet_demo` 的 `plugin.json` 上慢慢加功能，用到哪个字段再查哪个。Core 不接受下面没列出的字段，字段名拼错时插件不会加载。
+你可以在 `greet_demo` 的 `plugin.json` 上慢慢加功能，用到哪个字段再查哪个。Core 不接受下面没列出的字段。清单有任何不合规的地方，整个插件都不加载，其余插件照常加载，启动日志里会有一条 ERROR 级的 `plugin.load.failed`。常见的原因有：字段名拼错或类型不对、`name` 和目录名不一致、命令触发词冲突、必需的依赖缺失、声明的回调函数在入口模块里找不到、`init` 不是 `async def`。
 
 ### 顶层字段
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `schema_version` | `1` | `1` | Manifest 格式的版本，目前只能是 `1` |
-| `name` | string | 必填 | 插件名，和目录名一致 |
+| `name` | string | 必填 | 插件名，和目录名一致，也是数据目录名。只能是小写 ASCII 的 Python 标识符 |
 | `version` | string | `0.0.0` | 插件版本 |
-| `description` | string | 空 | 给用户看的功能摘要 |
-| `author` | string | 空 | 作者信息 |
-| `entry` | string | `main.py` | Python 入口，从插件目录写起的路径 |
+| `description` | string / `null` | `null` | 给用户看的功能摘要 |
+| `author` | string / `null` | `null` | 作者信息 |
+| `entry` | string | `main.py` | Python 入口，从插件目录写起的路径，规则见上文 |
 | `enabled` | boolean | `true` | 要不要加载这个插件 |
-| `concurrency` | `parallel` / `sequential` | `parallel` | `parallel` 允许几个入口同时运行，`sequential` 一次只运行一个 |
+| `concurrency` | `parallel` / `sequential` | `parallel` | `parallel` 允许同一插件的几次调用同时运行，`sequential` 一次只运行一个 |
 | `commands` | array | `[]` | 命令，可以一层层带子命令 |
 | `schedule` | array | `[]` | 按 cron 运行的定时任务 |
 | `dependencies` | array | `[]` | 插件要导入的 Python 模块 |
-| `message_roles` | array | `[]` | 可选角色 `default_chat`、`ambient_chat` 和 `url` |
-| `owner_data` | string / `null` | `null` | 个人数据预检与合并回调名 |
-| `services` | array | `[]` | 提供给别人调用的服务 |
-| `web` | object / `null` | `null` | 插件的网页，见[插件网页](07-advanced.md#插件网页) |
-| `uses_services` | array | `[]` | 要调用的服务 |
-| `capabilities` | array | `[]` | 向 Core 申请的 capability |
+| `message_roles` | array | `[]` | 声明插件担任的路由角色，可选 `default_chat`、`ambient_chat` 和 `url` |
+| `owner_data` | string / `null` | `null` | 个人数据预检与合并回调的函数名，见[个人数据归属](#个人数据归属) |
+| `services` | array | `[]` | 提供给别人调用的服务，字段见[声明式服务与 capability](#声明式服务与-capability) |
+| `web` | object / `null` | `null` | 插件的网页，字段见[网页字段](#网页字段) |
+| `uses_services` | string[] | `[]` | 要调用的服务名 |
+| `capabilities` | string[] | `[]` | 向 Core 申请的 capability，可申请的名字见 [Manifest capability 集合](#manifest-capability-集合) |
 | `forget` | string / `null` | `null` | 忘掉一个范围时 Core 调用的入口函数名，见 [`forget(scope, context)`](#forget) |
+
+`owner_data` 和 `forget` 的值是入口模块里的函数名，不能以下划线开头。函数不存在时，插件加载失败。
 
 插件要用第三方库时，把导入用的模块名写进 `dependencies`。比如处理图片的库，安装时叫 `Pillow`，导入时叫 `PIL`，所以写：
 
@@ -128,13 +134,13 @@ plugins/example/
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `name` | string | 必填 | Python 模块名，Core 要能不导入它就找到它，不能以 `plugins` 开头 |
-| `required` | boolean | `true` | 缺了它还加载不加载插件：`true` 不加载；`false` 照常加载，适合缺了也能显示帮助、或者只少一部分功能的模块 |
+| `name` | string | 必填 | Python 模块名，Core 用 `importlib.util.find_spec` 查找它 |
+| `required` | boolean | `true` | 缺了它还加载不加载插件：`true` 不加载；`false` 照常加载并记一条 INFO 日志，适合缺了也能显示帮助、或者只少一部分功能的模块 |
 | `description` | string / `null` | `null` | 这个依赖用来做什么 |
 
 Core 会在导入插件前检查这些模块在不在，但不负责安装。依赖要通过 `requirements.txt`、项目 extra 或部署环境自己的包管理来装。
 
-`dependencies` 只管 Python 模块。要用其他插件的功能，就写 `services` 和 `uses_services`。加载时，Core 核对服务的调用方和回调函数；服务此刻能不能用，到调用时再查。
+`dependencies` 只管 Python 模块。要用其他插件的功能，就写 `services` 和 `uses_services`。加载时，Core 核对服务的调用方和回调函数：`uses_services` 里的服务如果写了 `callers` 又没有列上你，你的插件加载失败。提供方的回调函数不存在，或同名服务已经由别的插件提供，提供方的插件加载失败。服务此刻能不能用，到调用时再查。
 
 ### 命令字段
 
@@ -142,17 +148,17 @@ Core 会在导入插件前检查这些模块在不在，但不负责安装。依
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `name` | string | 必填 | 固定的命令名，也是命令 code 的一部分 |
-| `triggers` | string[] | 必填 | 顶层触发词，至少一个，不能重复，区分大小写 |
-| `list_in_agent` | boolean | `true` | Agent 是否把此顶层命令及其子命令列入工具目录。命令权限由 `permission` 决定。 |
-| `help` | string | 必填 | 功能摘要 |
-| `usage` | string | `/<首个 trigger>` | 完整用法 |
+| `name` | string | 必填 | 固定的命令名，也是命令 code 的一部分。同一个插件里不能重复（不分大小写），不含点和空白 |
+| `triggers` | string[] | 必填 | 顶层触发词，至少一个，不能重复，区分大小写，每个都不含点和空白 |
+| `list_in_agent` | boolean | `true` | Agent 是否把此顶层命令及其子命令列入工具目录。命令权限由 `permission` 决定。必须写 `true` 或 `false` |
+| `help` | string | 必填 | 功能摘要，不能是空白 |
+| `usage` | string | `/<首个 trigger>` | 完整用法，写了就不能是空白 |
 | `permission` | `public` / `bot_admin` / `group_admin` | `public` | 谁能用 |
-| `contexts` | `private` / `group` 数组 | 两者 | 能在哪里用 |
+| `contexts` | `private` / `group` 数组 | 两者 | 能在哪里用，写了就至少要有一项 |
 | `priority` | integer | `0` | 顶层命令的匹配优先级，数值大的先匹配 |
-| `max_args_length` | 正整数 | 省略时不限 | 顶层命令参数的字符数上限 |
-| `examples` | string[] | `[]` | 正确样例，最多 16 条 |
-| `invalid_examples` | string[] | `[]` | 参数、场景或权限不对的样例，最多 16 条 |
+| `max_args_length` | 正整数 | 省略时不限 | 顶层命令参数的字符数上限，超出时 Core 回复“命令参数不能超过 N 个字符” |
+| `examples` | string[] | `[]` | 正确样例，最多 16 条，每条不能是空白 |
+| `invalid_examples` | string[] | `[]` | 参数、场景或权限不对的样例，最多 16 条，每条不能是空白 |
 | `effect` | `read` / `write` / `send` / `delete` / `execute` | 不声明 | 命令做的是什么：只查询、改动数据、以小青的身份往外发、删掉找不回来的数据，还是运行参数里的代码，见下文 |
 | `subcommands` | array | `[]` | 子命令 |
 
@@ -160,15 +166,15 @@ Core 会在导入插件前检查这些模块在不在，但不负责安装。依
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `name` | string | 必填 | 规范名，同一级里不能重复，匹配时不分大小写 |
-| `aliases` | string[] | `[]` | 别名，同一级里不能重复，匹配时不分大小写 |
-| `help` | string | 必填 | 功能摘要 |
-| `usage` | string | 必填 | 完整用法 |
+| `name` | string | 必填 | 规范名，同一级里不能重复，匹配时不分大小写，不含点和空白 |
+| `aliases` | string[] | `[]` | 别名，同一级里不能重复，也不能和规范名相同，匹配时不分大小写，每个都不含点和空白 |
+| `help` | string | 必填 | 功能摘要，不能是空白 |
+| `usage` | string | 必填 | 完整用法，不能是空白 |
 | `match` | `prefix` / `exact` | `prefix` | `prefix` 后面可以跟业务参数。`exact` 后面不能再有别的文字，有的话就停在父命令 |
-| `permission` | 权限枚举 | 继承父节点 | 可以比父命令更严 |
-| `contexts` | 场景数组 | 继承父节点 | 可以比父命令更少 |
-| `examples` | string[] | `[]` | 正确样例，最多 16 条 |
-| `invalid_examples` | string[] | `[]` | 错误样例，最多 16 条 |
+| `permission` | 权限枚举 | 继承父节点 | 可以比父命令更严；写得比父命令宽松时，仍按父命令的权限 |
+| `contexts` | 场景数组 | 继承父节点 | 可以比父命令更少，写了就至少要有一项 |
+| `examples` | string[] | `[]` | 正确样例，最多 16 条，每条不能是空白 |
+| `invalid_examples` | string[] | `[]` | 错误样例，最多 16 条，每条不能是空白 |
 | `effect` | `read` / `write` / `send` / `delete` / `execute` | 叶子继承父节点；带子命令的节点不继承 | 见下文 |
 | `subcommands` | array | `[]` | 下一层子命令 |
 
@@ -214,10 +220,7 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 - 父子命令的权限不一样时，按更严的算。`group_admin` 允许当前群的群主、群管理员和 Bot 管理员使用，`bot_admin` 只允许 Bot 管理员使用。
 - 子命令能用的场景，要父子两边都允许。没有一个共同场景时，插件不会加载。
 
-几条命令都能匹配时，Router 先比 `priority`，再比触发词长度。两个插件的触发词和 `priority` 都一样时，Core 报 `CommandConflictError`，后来的插件加载失败，已经占用这个触发词的插件照常工作。
-
-> [!WARNING]
-> Core 在登记时检查命令触发词冲突。启动日志会列出加载失败的插件。
+几条命令都能匹配时，Router 先比 `priority`，再比触发词长度。两个插件的触发词和 `priority` 都一样时，Core 在登记命令时报 `CommandConflictError`，后来的插件加载失败，已经占用这个触发词的插件照常工作。
 
 #### 命令性质
 
@@ -285,31 +288,32 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 }
 ```
 
-时间按 Bot 配置的时区算。到点后，Core 调用 `main.py` 里的 `scheduled_daily()`，写法见 [调度函数](#调度函数)。`qq:123456789` 是占位群地址：`plugin.json` 随仓库发布，不要写真实群号。真实群号要写进部署配置，后面会讲。
+时间按 Bot 配置的时区算，`cron` 里写 `timezone` 可以单独指定。到点后，Core 调用 `main.py` 里的 `scheduled_daily()`，写法见 [调度函数](#调度函数)。`qq:123456789` 是占位群地址：`plugin.json` 随仓库发布，不要写真实群号。真实群号要写进部署配置，后面会讲。
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `handler` | string | 必填 | 入口模块里的公开异步函数名 |
+| `handler` | string | 必填 | 入口模块里的异步函数名，只接收 `context` |
 | `cron` | object | 必填 | APScheduler `CronTrigger` 的参数 |
 | `id` | string / `null` | `null` | 任务 ID，插件内不能重复。没写时用 `handler` |
 | `delivery` | `broadcast` / `targeted` / `reply` / `silent` | `broadcast` | Core 怎么发送结果 |
-| `group_ids` | `list[PeerId]` / `null` | `null` | 发到哪些群，不能重复。没写时用 `default_group_ids` |
+| `group_ids` | string[] / `null` | `null` | 发到哪些群，每项写成 `通道名:群号`，不能重复。没写时用 `default_group_ids`。只有 `broadcast` 和 `targeted` 可以写 |
 | `description` | string / `null` | `null` | 任务说明 |
 | `enabled` | boolean | `true` | 启用还是停用这个任务 |
 
-加载插件时，Core 会检查投递模式和 `group_ids`，Scheduler 再检查处理函数、cron 和任务 ID。
+加载清单时，Core 检查 `delivery` 和 `group_ids`：`group_ids` 的写法不对、有重复，或者 `silent` 和 `reply` 任务写了它，插件都加载失败。所有插件加载完、登记任务时，Core 再检查处理函数、cron 和任务 ID。这一步发现处理函数不存在、cron 写错或任务 ID 重复，应用启动失败，日志里有原因。部署配置里 `enable_plugin_schedules` 为 `false` 时，Core 不登记任何插件定时任务，见[运行时与数据](06-configuration.md#运行时与数据)。
 
-> [!WARNING]
-> 启动时登记调度。处理函数、任务标识或 cron 有误时，请核对清单和启动日志，修正后重新启动。
+同一个任务一次只运行一个实例，上一次没跑完时，到点的这一次被跳过。调度晚了 60 秒以内的，仍会执行。
 
-所有定时处理函数都返回 `list[ScheduledDelivery]`。本次没有消息时返回 `[]`。投递模式决定可用的目标。
+所有定时处理函数都返回 `list[ScheduledDelivery]`。本次没有消息时返回 `[]`；返回其他类型时，Core 记一条错误日志，什么也不发。投递模式决定可用的目标。
 
 | 模式 | 适合什么 | Core 怎么做 |
 |---|---|---|
-| `broadcast` | 每个群都发同样的内容 | 用 `await scheduled_broadcast(context, segments(...))` 为每个配置的目标群生成一条投递 |
-| `targeted` | 每个群内容不同，或者要私聊发给某个人 | 接收处理函数返回的 `list[ScheduledDelivery]`。群目标必须在这个任务的目标群里；也可以发私聊，目标用通道和用户标识 |
-| `reply` | 有人请求，过一阵才有结果 | 接收处理函数返回的 `list[ScheduledDelivery]`，发回插件记下的请求所在会话，群目标不受群列表限制。这个 Context 不能主动发送 |
-| `silent` | 只做维护 | 处理完成后返回 `[]`。这类任务没有投递目标 |
+| `broadcast` | 每个群都发同样的内容 | 用 `await scheduled_broadcast(context, segments(...))` 为每个配置的目标群生成一条投递。发往目标群以外的投递和私聊投递都会被拒绝 |
+| `targeted` | 每个群内容不同，或者要私聊发给某个人 | 接收处理函数返回的 `list[ScheduledDelivery]`。群目标必须在这个任务的目标群里；也可以发私聊，目标用通道和用户标识，消息发到这个人的主账号 |
+| `reply` | 有人请求，过一阵才有结果 | 接收处理函数返回的 `list[ScheduledDelivery]`，发回插件记下的请求所在会话，群目标不受群列表限制，私聊目标要带 `reply_owner` |
+| `silent` | 只做维护 | 处理完成后返回 `[]`。这类任务没有投递目标，返回的投递都不会发送 |
+
+任务运行时，`context.send_action` 只能发往本次任务的目标：`broadcast` 能发目标群，`targeted` 能发目标群和私聊，`reply` 和 `silent` 不能主动发送。
 
 `broadcast` 和 `targeted` 按这个顺序找目标群，哪一处先写了就用哪一处：
 
@@ -335,6 +339,19 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 
 `silent` 和 `reply` 的清单项省略 `group_ids`。
 
+### 网页字段
+
+插件要提供网页界面时，在 `web` 里声明。监听端口、登录、CSRF 检查和安全响应头由 Core 负责，页面怎么写、登录的人怎么识别见[插件网页](07-advanced.md#插件网页)。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `app` | string | 必填 | 入口模块里的函数名，不能以下划线开头。所有插件加载完后，Core 调用一次 `app(context)`，它是普通函数，返回 ASGI 应用 |
+| `path` | string / `null` | `null` | 需要登录的页面在登录站点里的位置，`/` 或 `/` 加一段小写路径，比如 `/demo`。这一段以小写字母开头，只含小写字母、数字和连字符，不能是 `session` 或 `shared`，也不能和别的插件重复 |
+| `title` | string | 空 | 其他登录页面的导航里显示的名字。写了 `path` 就必须非空，用 `port` 时必须留空 |
+| `port` | integer / `null` | `null` | 公开页面单独监听的端口，`1..65535`，不用登录。部署者可以用 `plugins.<插件名>.web_port` 覆盖 |
+
+`path` 和 `port` 必须写且只写一个。`app` 指向的函数不存在时，插件加载失败。`app` 抛出异常、位置已被别的插件占用或端口被占用时，只有这个页面起不来，插件和 Bot 照常运行，日志里有原因。`web.enabled` 为 `false` 时，所有插件网页都不启动，见[网页服务](06-configuration.md#网页服务)。
+
 ---
 
 ## 运行入口
@@ -343,7 +360,7 @@ Core 在清单的 `entry` 模块中按名称查找入口。声明命令的插件
 
 ### `handle()`
 
-所有消息钩子接收相同的两个参数。`request.command` 是清单中的命令名，`request.args` 是命令参数，`request.text` 是去前缀的消息文本。`request.user_id`、`request.group_id` 和 `request.message_id` 由通道提供，类型为整数或字符串。`request.event` 保留已规范化的消息段和扩展字段。`context` 提供本插件的配置、服务和会话。Core 在调用命令前检查权限、控制字符和清单声明的 `max_args_length`。子命令从 `context.command_invocation` 读取。
+所有消息钩子接收相同的两个参数。`request.command` 是清单中的命令名，`request.args` 是命令参数，`request.text` 是去掉命令前缀和 Bot 名字之后的消息文本。`request.user_id`、`request.group_id` 和 `request.message_id` 由通道提供，有值时是整数或字符串。`request.event` 保留已规范化的消息段和扩展字段。`context` 提供本插件的配置、服务和会话。Core 在调用命令前检查权限、控制字符和清单声明的 `max_args_length`，没通过时直接回复原因，不调用你的函数。子命令从 `context.command_invocation` 读取。
 
 ```python
 # 从 context 取出 Core 已校验权限的命令节点与剩余参数
@@ -352,7 +369,7 @@ node_name  = invocation.node.name
 arguments  = invocation.arguments
 ```
 
-以前面的待办命令为例，用户发送 `/todo add 写周报` 时，`node_name` 是 `add`，`arguments` 是 `写周报`。
+拿前面的待办命令来说，用户发送 `/todo add 写周报` 时，`node_name` 是 `add`，`arguments` 是 `写周报`。
 
 只按第一级子命令分发时，用这个函数更省事：
 
@@ -389,7 +406,7 @@ words   = tokenize(request.args, strict=True)  # 引号未闭合时抛出 ValueE
 
 用户输入 `"小 青" --limit 5 -v` 时，`target` 是 `小 青`，`limit` 是 `5`，`verbose` 是 `True`。
 
-- `parse()` 支持单字母短选项、ASCII 长选项和 `--key=value`。`--` 后面的内容都当作位置参数。
+- `parse()` 支持单字母短选项、ASCII 长选项和 `--key=value`。`--` 后面的内容都当作位置参数。选项后面紧跟的非选项词会成为它的值，所以 `-v 小青` 里的 `小青` 是 `-v` 的值，不是位置参数；只想要开关时，把开关放在最后，或者用 `--` 隔开。
 - `tokenize()` 把文字切成一个个词。引号没有闭合时，默认按空白切分。命令要求引号必须闭合时，传 `strict=True`，这时没闭合会抛出 `ValueError`。
 - `parse_int()` 只认 ASCII 十进制整数，并检查范围。写错或超出范围时返回 `None`，否则返回 `int`。
 
@@ -403,7 +420,7 @@ words   = tokenize(request.args, strict=True)  # 引号未闭合时抛出 ValueE
 async def handle_session(request, context): ...
 ```
 
-`request.text` 是用户这次发的话，`request.session` 是可以改的工作副本，用 `session.get()` 读，用 `session.set()` 改。函数正常返回后，Core 一次保存全部修改。如果抛出异常，这次修改不保存，Core 会调用 [`close_session()`](#close_session)，再结束会话。
+`request.text` 是用户这次发的话（已去掉前缀），`request.session` 是可以改的工作副本，用 `session.get()` 读，用 `session.set()` 改。函数正常返回后，Core 一次保存全部修改。如果抛出异常，这次修改不保存，Core 回复一条公开错误提示，调用 [`close_session()`](#close_session)，再结束会话。
 
 > [!WARNING]
 > 在 `handle_session()` 里不要再调用 `context.update_session()`。Core 已经为它开了会话事务，再开一层会抛出 `RuntimeError`，会话也会因此结束。`context.update_session()` 用在 `handle()` 和后台任务里，例子见 [会话](#会话)。
@@ -436,13 +453,13 @@ Core 只在这些情况下调用它：
 > [!NOTE]
 > 会话超时或插件调用 `end_session()` 时，资源也需要收尾。请为资源本身安排释放路径。
 >
-> `handle_session()` 超时，或者被 gate 拦下时，也不调用它：这次的修改不保存，会话还在。
+> `handle_session()` 超时，或者插件正在关闭、调用队列已满时，也不调用它：这次的修改不保存，会话还在。
 
 ### `handle_smalltalk()`
 
-插件在 `plugin.json` 的 `message_roles` 数组中声明路由角色。`default_chat` 是配置省略时的闲聊入口，`ambient_chat` 允许当前闲聊插件自行判断是否参与群聊，`url` 处理单链接。每个角色同时只由一个已加载的插件提供。卸载会释放角色。明确指定的插件不可用时，普通消息保持静默。
+插件在 `plugin.json` 的 `message_roles` 数组中声明路由角色。`default_chat` 是配置省略时的闲聊入口，`ambient_chat` 允许当前闲聊插件自行判断是否参与群聊，`url` 处理单链接。每个角色同时只由一个已加载的插件提供，第二个声明同一角色的插件加载失败。明确指定的插件不可用时，普通消息保持静默。
 
-插件被配成 `smalltalk_provider`（处理闲聊的插件）时，Core 把普通聊天交给它：
+插件被配成闲聊提供者（`plugins.smalltalk_provider`，见 [Core 插件选择](06-configuration.md#core-插件选择)）时，Core 把普通聊天交给它：
 
 ```python
 async def handle_smalltalk(request, context): ...
@@ -450,13 +467,13 @@ async def handle_smalltalk(request, context): ...
 
 ### `observe_message()`
 
-`smalltalk_provider` 想了解聊天的上下文时，可以加上这个入口：
+闲聊提供者想了解聊天的上下文时，可以加上这个入口：
 
 ```python
 async def observe_message(request, context): ...
 ```
 
-Core 判断完这条消息要不要处理后，会先调用它，再处理 URL。所以群里没叫 Bot 的普通消息，它也能看到。Core 忽略它的返回值。
+Core 匹配完命令之后、判断这条消息要不要处理之前就调用它，所以群里没叫 Bot 的普通消息，它也能看到。Core 忽略它的返回值，它抛出的异常只记日志。
 
 URL、命令、带命令前缀的文本和活动会话里的输入都不会交给它。
 
@@ -466,28 +483,28 @@ URL、命令、带命令前缀的文本和活动会话里的输入都不会交�
 
 ### `call_bot_name_only()`
 
-当前的 `smalltalk_provider` 可以单独处理只叫名字的消息：
+闲聊提供者可以单独处理只叫名字的消息：
 
 ```python
-# greet_demo/main.py (位于 plugins/ 下)
+# 闲聊提供者的 main.py
 async def call_bot_name_only(request, context):
     # 用户仅呼喊 Bot 名字时返回一句简短应答
     return segments("我在")
 ```
 
-正文只有 Bot 名字，或者只 `@` 了机器人、没带图，都算只叫名字。对方多半只是想知道机器人在不在，所以要快点回答：Core 直接调用这个入口，不走 `handle_smalltalk()`。
+正文只有 Bot 名字，或者只 `@` 了机器人、没带图，都算只叫名字。对方多半只是想知道机器人在不在，所以要快点回答：Core 直接调用这个入口，不走 `handle_smalltalk()`。没有闲聊提供者、提供者没写这个函数，或者它抛出异常时，Core 从“叫我干嘛”“嗯？”“在的~”“有事吗？”里随机回一句。
 
-`xiaoqing_chat` 从 `bot_name_only_replies` 里随机挑一句，发出后记进聊天记录。这个人接下来一分钟内的那句话，会算作在跟她说。如果对方后面的消息已经在排队，她就不回答这一声，直接处理后面的内容。
+`xiaoqing_chat` 的做法见它的 [README](../plugins/xiaoqing_chat/README.md)。
 
 ### 入口选择顺序
 
-Dispatcher 先清洗消息，再判断这条群消息该不该处理，然后从上往下找入口：
+Dispatcher 先清洗消息，再判断这条消息该不该处理。私聊、带命令前缀、文字里含 Bot 名字、@ 了 Bot 和有活动会话的消息都处理。其他群消息只在两种情况下继续：配置里的 `require_bot_name_in_group` 为 `false`，或者当前闲聊提供者担任 `ambient_chat` 角色，这时它们只交给 `handle_smalltalk()`。然后从上往下找入口：
 
 1. 内容只有 URL 时，调用 `url` 角色的 `handle()`。
 2. 只叫了 Bot 的名字时，调用 `call_bot_name_only()`。
 3. 有活动会话时，调用所属插件的 `handle_session()`。返回 `None` 时，继续匹配命令。
 4. 匹配到命令时，调用 `handle()`。
-5. 剩下的普通文字交给当前 `smalltalk_provider` 的 `handle_smalltalk()`。
+5. 剩下的普通文字交给当前闲聊提供者的 `handle_smalltalk()`。
 
 群静音时，跳过 `url` 角色的 `handle()` 和 `handle_smalltalk()`，其他入口照常。
 
@@ -495,7 +512,7 @@ Dispatcher 先清洗消息，再判断这条群消息该不该处理，然后从
 
 ### 生命周期
 
-生命周期钩子统一用 `async def` 声明。Core 等待插件完成数据库和后台任务的启动与关闭。
+生命周期钩子统一用 `async def` 声明，两个都可以省略。`init` 不是 `async def` 时，插件加载失败。Core 等待插件完成数据库和后台任务的启动与关闭。
 
 ```python
 async def init(context): ...
@@ -504,7 +521,9 @@ async def init(context): ...
 async def shutdown(context): ...
 ```
 
-Core 检查入口后调用异步 `init(context)`，初始化成功才发布命令和服务。初始化失败也可能触发清理。`shutdown(context)` 应能处理已创建的部分资源，取消后台任务并等待它们退出。新代码随下一次进程启动加载。
+Core 导入入口模块、核对清单里声明的回调后，调用 `init(context)`，限时 30 秒，成功了才发布命令和服务。`init` 抛出异常或超时时，Core 先调用 `shutdown(context)` 清理，插件加载失败。所以 `shutdown(context)` 要能处理只创建了一部分的资源，取消后台任务并等待它们退出。
+
+停止 Bot 时，Core 先收回命令和服务，取消进行中的调用并等它们退出，再调用 `shutdown(context)`。所有插件共用一个排空期限（默认 5 秒，见[插件执行配置](06-configuration.md#插件执行配置)），`shutdown` 要尽快做完。新代码随下一次进程启动加载。
 
 ### 调度函数
 
@@ -522,7 +541,7 @@ async def scheduled_daily(context) -> list[ScheduledDelivery]:
 
 Core 以系统身份执行任务，并提供本次配置的群目标。广播函数为所有目标群共用一份消息回执，全部送达后才确认成功。定时任务的意外错误默认写入日志。需要向群提示某项操作失败时，广播处理函数在该操作的异常分支使用 `raise ScheduledBroadcastError from exc`，由 Core 将原异常转为脱敏提示。该类型由 `core.sdk.delivery` 提供。
 
-每个群要发不同的内容时，把 `delivery` 改成 `targeted`，为每个群返回一条 `ScheduledDelivery`：
+每个群要发不同的内容时，再加一项 `schedule`，`handler` 写 `scheduled_group_status`，`delivery` 写 `targeted`，`group_ids` 列出这些群。处理函数为每个群返回一条 `ScheduledDelivery`：
 
 ```python
 # greet_demo/main.py (位于 plugins/ 下)
@@ -539,19 +558,19 @@ async def scheduled_group_status(context):
     ]
 ```
 
-`targeted` 的个人通知在执行时解析主账号，包括通过 `context.send_action` 发送的私聊。私聊 `reply` 必须将原请求端写入 `target`，将请求时的 `principal.person_id` 写入 `reply_owner`。缺少归属时按未送达结算。Core 以归属范围索引回执，在确认后、交付前复核绑定。解绑后终止旧回话。遗忘该范围会撤销仍在确认的投递并移除回执。群回复保留原通道和群号。
+`targeted` 的私聊通知在执行时换成收件人的主账号：目标写副账号，消息也发到它绑定的主账号，通过 `context.send_action` 发送的私聊同样如此。
 
-处理私聊请求时保存 `channel_id`、`user_id` 和 `reply_owner = context.principal.person_id`。任务使用已保存的值构造回话。插件负责确认原请求仍有效。
+`reply` 的私聊回复要回到发起请求的那个人。处理请求时保存 `channel_id`、`user_id` 和 `reply_owner = context.principal.person_id`，到点后用保存的值构造回复：`target` 是原请求所在的通道和账号，`reply_owner` 是请求时的主账号。缺少 `reply_owner` 时，这条按未送达结算。发送前，Core 核对这个账号现在的主账号仍是 `reply_owner`，用户中途解绑或换了主账号就不再发送。使用 `settle` 时，结算记录按 `reply_owner` 的私聊范围保存，所以遗忘这个范围时，仍在确认的投递会被撤销，记录一并删除。群回复保留原通道和群号。插件自己负责确认原请求仍然有效。
 
 ```python
 return [ScheduledDelivery.private(user_id, message, channel_id=channel_id, reply_owner=reply_owner)]
 ```
 
-个人主动通知省略 `reply_owner`。本轮没有消息时返回 `[]`。
+个人主动通知（`targeted`）省略 `reply_owner`。本轮没有消息时返回 `[]`。
 
 #### 发送前确认，发送后结算
 
-默认按返回列表的顺序处理投递。有独立 `timeout_seconds` 的目标可并发处理。发送前可用命名的 `confirm` 核对状态，发送后用 `settle` 记录结果。持久结算的 `payload` 必须可序列化为 JSON。
+默认按返回列表的顺序处理投递，前一条处理完才轮到下一条。给 `ScheduledDelivery` 设 `timeout_seconds`（有限正数，单位秒）后，这一条的传输限时发送，可以和其他条并发处理；到期仍不知道结果时，按“结果未知”结算。发送前可用命名的 `confirm` 核对状态，发送后用 `settle` 记录结果。只写 `confirm` 不写 `settle` 也可以：确认通过就直接发送，不保存结算记录。持久结算的 `payload` 必须可序列化为 JSON。
 
 ```python
 from core.sdk.delivery import ScheduledDelivery
@@ -593,7 +612,7 @@ Core 按名字在当前加载的模块中查找钩子，以调度身份调用。
 - 结算时插件未加载，已保存的结果会留待恢复。
 - `settle` 抛出异常时，结算记录保留。插件加载时，Core 根据记录里的票据和交付结果重放钩子。
 - 进程中途停止：消息已经交给传输层、还没收到最终回执的，恢复后按“不知道结果”结算；还没交给传输层的，按没送达结算。
-- 忘掉这个会话：Core 删掉还没结算的记录，不再调用 `settle`。这时正在确认的消息也不再发送。
+- 忘掉这个范围：Core 删掉还没结算的记录，不再调用 `settle`。这时正在确认的消息也不再发送。
 - 首次写入回执失败时，Core 跳过发送，按未送达直接调用结算钩子，继续处理其他项。钩子按业务标识实现幂等，进程恢复只重放结算。
 
 `settle` 不能和 `receipt` 一起用。`receipt` 是写成闭包的发送回执，用法见 [消息返回](#消息返回)。
@@ -613,11 +632,16 @@ async def forget(scope: str, context) -> None:
     ...  # 删掉这个范围的数据；清不掉时抛出异常
 ```
 
-例如，`greet_demo` 想记住每个人上次用的名字，可以给每个范围存一个文件。下面的 `forget(scope, context)` 会把它删掉：
+例如，`greet_demo` 想记住每个人上次用的名字，可以给每个范围存一个文件，文件名用 `context.principal.scope`：私聊是这个人主账号的私聊范围，群聊是这个群的范围。`forget(scope, context)` 收到的 `scope` 写法相同，删掉对应的文件就行：
 
 ```python
 # greet_demo/main.py (位于 plugins/ 下)
-from core.sdk.plugin_base import run_sync
+from core.sdk.plugin_base import run_sync, write_json
+
+
+async def remember_name(context, name: str) -> None:
+    path = context.data_dir / "names" / f"{context.principal.scope}.json"
+    await run_sync(write_json, path, {"name": name})
 
 
 async def forget(scope: str, context) -> None:
@@ -625,7 +649,7 @@ async def forget(scope: str, context) -> None:
     await run_sync(path.unlink, missing_ok=True)
 ```
 
-Core 在有人发送 `/xc 重置` 时调用它。`scope` 取决于发送命令的会话：私聊是这个人自己的 `u-2-qq-gezdg`，群聊是这个群的 `g-2-qq-gq2tm`。
+Core 在有人发送 `/xc reset` 时调用它。`scope` 取决于发送命令的会话：私聊是这个人主账号的私聊范围，例如 `u-2-qq-gezdg`，群聊是这个群的范围，例如 `g-2-qq-gq2tm`。
 
 Core 会找出插件目录里每个在 `plugin.json` 声明了 `forget` 的插件，再按它们的状态处理：
 
@@ -633,10 +657,10 @@ Core 会找出插件目录里每个在 `plugin.json` 声明了 `forget` 的插�
 |---|---|
 | 已加载 | 同时调用这些插件，Context 的身份是生命周期主体，每个插件限时 10 秒 |
 | 已加载，但抛出异常、超时或正在关闭 | 把插件和范围记进 `<data_root>/forget_pending.json`，5 分钟后重试，直到清掉为止 |
-| 没加载，而且数据目录里有东西 | 不调用，直接记进同一张表；插件加载或重新加载后马上重试 |
+| 没加载，而且数据目录里有东西 | 不调用，直接记进同一张表；下次启动、插件加载完后马上重试 |
 | 没加载，而且数据目录不存在或是空的 | 没有存过数据，所以略过，不记录，也不在回复里计算 |
 
-插件可能被停用、缺少依赖或加载失败。Core 按其声明的遗忘入口处理插件数据目录。
+“没加载”包括插件被停用、缺少依赖和加载失败。Core 仍会读它的 `plugin.json`，看有没有声明 `forget`。清单读不出来、数据目录里又有东西的插件，也按“没加载”记录。
 
 **只删当前范围的数据：**
 
@@ -669,7 +693,17 @@ context.principal
 context.request_id
 ```
 
-`plugin_name`、`plugin_dir` 和 `data_dir` 分别是插件名、插件源码目录和可写的数据目录。后面几项告诉你这次是谁在哪里发起的：`current_user_id` 是用户标识，`current_group_id` 是群号，私聊时为 `None`。生命周期和定时任务没有当前用户和群，两者都是 `None`。`principal` 是 Core 签发的身份，`request_id` 用来在日志里查这次请求。`init(context)`、`shutdown(context)` 和 `forget(scope, context)` 不属于任何请求，所以它是 `None`。
+`plugin_name`、`plugin_dir` 和 `data_dir` 分别是插件名、插件源码目录和可写的数据目录，数据目录是 `<data_root>/<插件名>/`，Core 已经建好。后面几项告诉你这次是谁在哪里发起的：`current_user_id` 是用户标识，`current_group_id` 是群号，私聊时为 `None`。生命周期和定时任务没有当前用户和群，两者都是 `None`。`request_id` 用来在日志里查这次请求。`init(context)`、`shutdown(context)` 和 `forget(scope, context)` 不属于任何请求，所以它们的 `request_id` 是 `None`。
+
+`principal` 是 Core 签发的身份，常用的是三个属性：
+
+| 属性 | 含义 |
+|---|---|
+| `person_id` | 这个人的主账号地址，格式是 `通道名:用户标识`，例如 `qq:123456789`。副账号绑定过主账号时，它是主账号 |
+| `scope` | 按人保存数据时用的范围。私聊是主账号的私聊范围，群聊是这个群的范围 |
+| `conversation_scope` | 这条消息实际所在的会话范围：私聊用发消息的账号自己的私聊范围，群聊用群的范围 |
+
+定时任务和生命周期调用的身份不是用户，`scope` 和 `conversation_scope` 是空串。完整字段见 [`PluginPrincipal`](05-api-reference.md#pluginprincipal)。
 
 ### 配置与 secret
 
@@ -681,7 +715,7 @@ model   = context.get_config("ai.default_model")
 api_key = context.get_secret("provider.api_key")
 ```
 
-路径从插件自己的命名空间开始。`greet_demo` 读取 `ai.default_model` 时，实际读的是 `config.plugins.greet_demo.ai.default_model`。
+路径从插件自己的命名空间开始。`greet_demo` 读取 `ai.default_model` 时，实际读的是 `config.json` 里的 `plugins.greet_demo.ai.default_model`，读取 `provider.api_key` 时，读的是 `secrets.json` 里的 `plugins.greet_demo.provider.api_key`。路径不存在时返回 `None`。密钥路径的每一段只能用字母、数字、下划线和连字符，否则抛出 `ValueError`。
 
 一次操作需要多项配置或密钥时，先取一个快照。该操作读取的值共享同一版本。
 
@@ -693,7 +727,7 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 revision = settings.revision
 ```
 
-- `settings.config` 只有可以共享的字段（`bot_name`、`command_prefixes`、`default_group_ids`、`timezone`、`require_bot_name_in_group`）和当前插件的公开命名空间。
+- `settings.config` 只有可以共享的字段（`bot_name`、`persona_file`、`command_prefixes`、`timezone`、`require_bot_name_in_group`）和当前插件的公开命名空间。
 - `settings.secrets` 只有当前插件命名空间里的敏感业务配置。
 - `plugin_config()` 和 `plugin_secrets()` 直接返回这个插件的业务配置，分别来自上面两个视图。
 
@@ -740,7 +774,7 @@ logger 的名字就是模块名，形如 `plugins.<插件名>.<模块>`。想让
 reply.done chat_id=<redacted> elapsed_s=1.23 reply=<redacted>
 ```
 
-`LogEvent(name, **fields)` 创建时就会隐藏敏感内容，再生成日志文字。字段按传入的顺序显示；没有字段时只显示事件名。对象里只保留处理后的结果，`str()` 和 `repr()` 都看不到原始值。
+`LogEvent(name, **fields)` 创建时就会隐藏敏感内容，再生成日志文字。字段按传入的顺序显示；没有字段时只显示事件名。字段名只能由字母、数字、下划线、点和连字符组成，最长 64 个字符，其他名字的字段会被丢掉。对象里只保留处理后的结果，`str()` 和 `repr()` 都看不到原始值。
 
 事件名用小写 ASCII，按 `<领域>.<动作>[.<结果>]` 写，例如 `reply.done`、`fetch.failed` 或 `proactive.skip`。日志已经显示 logger 名，所以事件名里不用加插件名。
 
@@ -752,14 +786,15 @@ Core 按下表处理字段的值，从上往下，遇到第一条符合的就停
 | 异常实例 | 展开成类型和位置两项，见下文 |
 | 计数和用时：字段名以 `_count`、`_chars`、`_length`、`_ms`、`_seconds`、`_bytes`、`_s`、`_tokens` 结尾，或是 `core/shared/log.py` 的 `_NUMBER_FIELDS` 里的名字 | 整数、浮点数和布尔值显示原值 |
 | 标签：`_LABEL_FIELDS` 里的名字，例如 `status`、`reason_code`、`kind`、`action`、`plugin`、`source` | 整串符合 `[a-zA-Z0-9_.:/@+-]{1,128}` 时显示原值 |
+| 范围和路由：`scope` 的值是 `group`、`private`、`global`、`user`、`system` 之一，或 `route` 的值是 `/event`、`/ws`、`/health`、`/metrics` 或最长 64 个字符的普通名字 | 显示原值 |
 | 其他 | `<redacted>` |
 
 这是一份允许名单。新字段默认屏蔽，要在日志里看到原值，就选用上面的名字，或者把确定不含隐私的名字加进名单。账号、群号、`chat_id`、正文、路径和网址都不在名单里。
 
-记录异常时，以 `error=exc` 为例，`error` 是类型名，`error.at` 是抛出位置，写成 `文件:行`。项目内的文件用相对路径，其他文件只写文件名。异常没有回溯时，不写位置。日志不会写异常消息。例如：
+记录异常时，以 `error=exc` 为例，`error` 是类型名，`error.at` 是抛出位置，写成 `文件:行`。项目内的文件用相对项目根目录的路径，插件自己的文件以 `plugins/<插件名>/` 开头，其他文件只写文件名。异常没有回溯时，不写位置。日志不会写异常消息。例如，模型配置缺失时抛出的异常来自 Core 的代码：
 
 ```text
-fetch.failed source=baike error=AIRequestError error.at=plugins/greet_demo/main.py:31
+fetch.failed source=baike error=AIConfigError error.at=core/sdk/ai.py:340
 ```
 
 选择字段时，按下面的规则写：
@@ -779,7 +814,8 @@ request ID 由 Core 管理，插件不要把它写进日志消息或字段。收
 | 入站 HTTP | 每个请求一个 |
 | 入站 WebSocket | 每帧一个 |
 | `command_runner` 代为执行命令 | 每条命令一个 |
-| 定时任务 | 每次运行一个 |
+| 插件的定时任务和用户的定时任务 | 每次运行一个 |
+| 网页登录的人通过 `visitor.run()` 执行 | 每次一个 |
 
 `asyncio.create_task`、`asyncio.to_thread` 和 `run_sync()` 都会复制当前上下文，所以后台任务会沿用发起请求的 ID。插件的 `init` 和 `shutdown` 没有 request ID。
 
@@ -830,11 +866,11 @@ async def test_timeout_is_logged(caplog):
     assert failed.fields["error"] == "TimeoutError"
 ```
 
-Core 也会自动统计每条命令的调用次数、耗时和错误。只有进入 `handle()` 且正常返回或抛出异常的调用才计入统计；没能完成的调用，例如被取消、执行超时或被 gate 拒绝，不计入。会话、定时任务和其他入口也不自动统计。
+Core 也会自动统计每条命令的调用次数、耗时和错误。只有进入 `handle()` 且正常返回或抛出异常的调用才计入统计；没能完成的调用，例如被取消、执行超时，或因插件正在关闭、队列已满而被拒绝，不计入。会话、定时任务和其他入口也不自动统计。
 
 ### 插件运行状态
 
-`context.state` 是一份内存字典。同一个加载代的所有入口共用它，适合保存缓存和正在运行的任务：
+`context.state` 是一份内存字典。这个插件的所有入口共用它，适合保存缓存和正在运行的任务：
 
 ```python
 # greet_demo/main.py (位于 plugins/ 下)
@@ -859,7 +895,7 @@ context.unmute_group(group_id)
 context.get_mute_remaining(group_id)
 ```
 
-三行依次设置静音、取消静音和查看剩余时间。`get_mute_remaining()` 返回剩余的分钟数，没有静音时是 0。静音时哪些入口照常，见 [入口选择顺序](#入口选择顺序)。
+三行依次设置静音、取消静音和查看剩余时间。`duration_minutes` 必须是有限的正数，否则抛出 `ValueError`。`unmute_group()` 返回这个群在取消静音前是否处于静音，`get_mute_remaining()` 返回剩余的分钟数，没有静音时是 0。静音记在内存里，重启后失效。静音时哪些入口照常，见 [入口选择顺序](#入口选择顺序)。
 
 ### 应用服务与调用身份
 
@@ -877,18 +913,20 @@ is_scheduled = context.capabilities.is_system
 
 `is_bot_admin` 只用来检查具体对象，例如“只有发起人或 Bot 管理员能停掉这个任务”。能不能使用一条命令，仍由 Manifest 声明、Core 判断，见 [权限模型](07-advanced.md#权限模型)。
 
-插件要主动发送标准动作 时，用 `send_action()`：
+插件要主动发送标准动作时，用 `send_action()`：
 
 ```python
 from core.sdk.plugin_base import build_action, segments
 
-# 主动发往指定群：user_id 传 None，目标无效时 build_action 返回 None
+# 主动发往指定群：user_id 传 None；没有消息段或没有目标时 build_action 返回 None
 action = build_action(segments("早上好"), user_id=None, group_id=group_id)
 if action is not None:
     await context.send_action(action)
 ```
 
-管理插件通过 `get_command_catalog()` 和 `list_plugins()` 查询已登记的命令和插件。管理员执行 `/reload` 会收到重启提示。
+`send_action()` 返回 `True`（已送达）、`False`（没发出去）或 `None`（结果未知）。用户发起的调用只能发往当前通道；定时任务里的发送范围见[调度字段](#调度字段)。
+
+管理插件通过 `get_command_catalog()` 和 `list_plugins()` 查询已登记的命令和插件。管理员发送 `/reload` 会收到重启小青的提示。
 
 ---
 
@@ -961,10 +999,10 @@ await context.end_session()
 使用会话时，还要知道这些规则：
 
 - **归谁**：交互会话按通道、群和用户标识区分。同一个会话的操作一个接一个处理。一个人在同一处只能有一个会话。创建新会话会直接替换旧会话，即使旧会话属于别的插件，也不调用旧会话的 `close_session()`。
-- **超时**：在设定的空闲时间里没有继续，会话就会结束。之后需要时，再调用 `create_session()` 开始新的流程。
+- **超时**：在设定的空闲时间里没有继续，会话就会结束，Core 每分钟清理一次过期的会话，不调用 `close_session()`。之后需要时，再调用 `create_session()` 开始新的流程。
 - **退出**：用户只发送 `退出`、`取消`、`exit`、`quit` 或 `q` 时，Core 调用 `close_session()` 并结束会话，然后回复 `已退出当前对话`。前后的空格和英文字母大小写不影响判断，这条消息不会交给 `handle_session()`。
 - **权限**：每次继续会话前，Core 都按 [权限模型](07-advanced.md#权限模型) 重新检查。这个人还能使用插件的至少一条顶层命令才会继续。权限被收回，或当前场景不再允许时，Core 会关闭会话。
-- **数据**：只放内置的 dict、list、tuple、str、bytes、int、float、bool 和 `None`，字典的键必须是字符串。不要放连接、文件等自定义对象，也不能让数据循环引用自己。最多嵌套 64 层、100000 个节点。
+- **数据**：会话只存在内存里，重启后全部丢失。Core 创建和读取会话时都会 `deepcopy` 一份数据，所以只放能被复制的普通数据，例如 dict、list、str、数字和布尔值。连接、文件、锁这类对象放进 `context.state`，会话里只存它们的键。
 
 ---
 
@@ -983,18 +1021,18 @@ reply = [
     image_url("https://example.com/result.png"),
 ]
 
-# 本地媒体传绝对路径，Core 会转为 file:// URI
+# 本地媒体传绝对路径，image() 和 audio() 会把它转成 file:// URI
 local_image = image(str(Path("result.png").resolve()))
 voice       = audio(str(Path("voice.mp3").resolve()))
 plain       = segments("完成")
 ```
 
-`image()` 和 `audio()` 用本地文件，`image_url()` 用网络图片。一个消息段只是回复的一部分；要同时发文字和图片，就像上面的 `reply` 一样，把它们放进列表。
+`image()` 和 `audio()` 用本地文件，相对路径按进程的当前目录解析，所以传绝对路径；`image_url()` 用网络图片。一个消息段只是回复的一部分；要同时发文字和图片，就像上面的 `reply` 一样，把它们放进列表。
 
 > [!NOTE]
 > QQ 会按原样显示 Markdown。`**加粗**`、反引号、代码块和 `#` 标题都会变成普通文字，所以回复里不要用它们。要突出重点，用 emoji 或单独写一行。导出的 `.md` 文件和给模型的提示词可以使用 Markdown。
 
-命令、URL、闲聊和名称回应入口返回 标准消息段列表。文字回复写成 `segments("文字")`，已处理且无回复时返回 `[]`，需要回执时返回 `DeliverySegments`。会话入口还可返回 `None`，让当前消息继续匹配命令。观察和会话清理钩子可返回 `None`。Core 校验每个消息段并生成出站 Action。主动发送时使用 `await context.send_action(action)`。定时任务统一返回 `list[ScheduledDelivery]`。Core 按[任务的投递方式](#调度函数)校验目标。
+命令、URL、闲聊和名称回应入口返回标准消息段列表。文字回复写成 `segments("文字")`，已处理且无回复时返回 `[]`，需要回执时返回 `DeliverySegments`。会话入口还可返回 `None`，让当前消息继续匹配命令。观察和会话清理钩子可返回 `None`。Core 校验每个消息段并生成出站 Action，返回的不是消息段列表时，用户收到公开错误提示。主动发送时使用 `await context.send_action(action)`。定时任务统一返回 `list[ScheduledDelivery]`，Core 按[调度字段](#调度字段)里的投递模式校验目标。命令想让程序读到“完成”“失败”这样的状态时，用 `command_result()` 和 `command_error()` 返回，见 [API 参考的发送回执](05-api-reference.md#发送回执coresdkdelivery)。
 
 例如，`greet_demo` 要在问候送达后才记为“已问候”。如果先记下来，发送却失败了，用户就收不到问候。这时返回 `DeliverySegments`，并附上发送回执 `DeliveryReceipt`。下面示例里的 `mark_sent`、`mark_delivery_unknown` 和 `release_reservation` 是插件自己的函数：
 
@@ -1025,8 +1063,8 @@ Core 按发送结果调用其中一个函数，最多调用一次：
 | 结果 | 调用 |
 |---|---|
 | 每条实际发出的消息都确认送达 | `commit` |
-| 有一条明确发送失败（前面几条可能已经送达） | `rollback` |
-| 不知道有没有发出去 | `unknown` |
+| 明确没有发出去：单条消息被拒绝，或拆分后的第一条就被拒绝 | `rollback` |
+| 不知道有没有发出去，或拆分后第一条之后有失败或结果不明 | `unknown` |
 
 一张回执对应一条消息。长消息由 Core 拆开时，全部发出才算成功。
 
@@ -1092,6 +1130,8 @@ payload = parse_bounded_json(response, limits=JsonLimits(max_bytes=1_000_000))
 - `ResponseLimitError`：内容太大、解压倍数太高，或 JSON 结构太大。
 - `ResponseFormatError`：响应类型或 JSON 内容不对。
 - `HttpStatusError`：HTTP 状态码不在允许范围内。
+- `RedirectPolicyError`：重定向不符合允许的规则。
+- `ResponseTransportError`：读取响应时连接出错。
 
 共享 Session 由应用创建和关闭，插件不要关它。插件要给每个请求设置超时、重定向、响应大小、内容类型和解析结构的限制。
 
@@ -1109,7 +1149,7 @@ if response is None:
     return segments("这个链接没有返回可以读取的网页")
 ```
 
-每次连接前，它会检查网址的 scheme，解析 DNS，并确认目标地址都在公网，再用检查过的地址连接。跟随重定向时，每一跳都重新检查，最多跳 3 次。目标不安全时抛出 `UnsafeUrlError`。`timeout_seconds` 包括查 DNS、重定向和读取正文的全部时间，超时时抛出 `TimeoutError`。
+每次连接前，它会检查网址：只接受 `http` 和 `https`，不带用户名和密码，只用默认端口，也不是 `localhost`。然后解析 DNS，确认目标地址都在公网，再用检查过的地址连接。跟随重定向时，每一跳都重新检查，最多跳 3 次。目标不安全时抛出 `UnsafeUrlError`。`timeout_seconds` 包括查 DNS、重定向和读取正文的全部时间，超时时抛出 `TimeoutError`。
 
 网页不是 HTML，或状态码不是 200 时，`fetch_public_html()` 返回 `None`。它读取的正文，下载的数据和解压后的内容各不能超过 2 MiB，解压倍数也有上限；超出时抛出 `SafeHttpError`。`fetch_public_bytes()` 默认只收图片，用 `max_bytes` 限制大小，类型不对或太大也抛出 `SafeHttpError`。
 
@@ -1171,11 +1211,13 @@ result = await ai.complete(
 reply = result.content
 ```
 
-在 `config.plugins.greet_demo.ai.routes.chat` 选择模型名或 `ai.chains` 中的链名。Core 为当前插件解析共享模型和凭据。每个插件独立声明任务默认参数。详见 [AI/VLM 注册表](06-configuration.md#aivlm-注册表)。
+`config.json` 里 `plugins.greet_demo.ai.routes.chat` 的值可以是模型名、模型名列表或 `ai.chains` 中的链名。Core 为当前插件解析共享模型和凭据。每个插件独立声明任务默认参数。详见 [AI/VLM 注册表](06-configuration.md#aivlm-注册表)。
 
 - 管理员排查问题时，用 `pinned_model` 指定 route 里的一个模型。
-- `list_models()` 返回符合输入类型要求、可以使用的 profile（配置里的模型名）。
-- 结果里还有使用的 profile、尝试次数和模型信息。
+- `list_models()` 返回符合输入类型要求、可以使用的 profile（配置里的模型名），每项有 `name`、`provider`、`model` 和 `modalities`。
+- 结果里有 `content`（回复文字）、`profile`（实际用到的模型名）、`finish_reason` 和完整的 `response`。
+
+完整的参数和返回值见 [API 参考的 AI Capability](05-api-reference.md#ai-capability)。
 
 ### 同步库
 
@@ -1201,9 +1243,8 @@ result = await run_sync(blocking_function, argument)
 如果 `greet_demo` 重启后还要记得一共问候了几次，就把次数存成一个小 JSON 文件。先确定文件放在哪里：
 
 ```python
-# context.data_dir 已经是 pathlib.Path，无需手动拼路径字符串
+# context.data_dir 是 pathlib.Path，目录已经存在
 data_file = context.data_dir / "state.json"
-data_file.parent.mkdir(parents=True, exist_ok=True)
 ```
 
 简单的 JSON 数据可以直接用 Core 的工具。下面读出次数、加一，再安全地替换整个文件：
@@ -1217,10 +1258,10 @@ state["count"] = int(state.get("count", 0)) + 1
 write_json(data_file, state)
 ```
 
-文件不存在时，这里的 `load_json()` 返回 `{}`。`write_json()` 先写临时文件，再替换原文件，所以写到一半失败也不会弄坏旧文件。读写文件会占住当前线程，文件较大或读写频繁时，把函数交给 [`run_sync()`](#同步库)。
+文件不存在时，这里的 `load_json()` 返回 `{}`。`write_json()` 先写临时文件，再替换原文件，所以写到一半失败也不会弄坏旧文件，它也会按需创建父目录。读写文件会占住当前线程，文件较大或读写频繁时，把函数交给 [`run_sync()`](#同步库)。
 
 > [!WARNING]
-> 文件内容不是合法 JSON 时，`load_json()` 抛出 `ValueError`。不要把它当成空数据继续保存，那样会覆盖原来的文件。
+> 文件内容不是合法 JSON 时，`load_json()` 抛出 `ValueError`。不要把它当成空数据继续保存，那样会覆盖磁盘上的文件。
 
 > [!NOTE]
 > 这两个函数只保证单次读取或写入的安全。如果几次调用会同时读、改、写同一个文件，就把这三步放进同一把锁里，不然会丢掉其中一些修改。
@@ -1240,7 +1281,44 @@ Core 还提供原子存储、有大小限制的文件缓存和路径工具，按
 
 ## 个人数据归属
 
-保存按人共享的数据时，在清单中声明 `"owner_data": "migrate_owner"`。入口 `def migrate_owner(migration, *, context) -> int` 在工作线程运行。返回副账号记录数。预检时只读取。`migration.merge` 为真时，使用 `alias`、`primary` 及 `source_scope`、`target_scope` 计算新内容。用户换主账号时走同一个入口，`alias` 是原来的主账号，`migration.switching` 为真；副账号以前签发的凭据在绑定时作废，换主账号时保留。通过 `migration.json` 或 `stage` 暂存文件，用 `attach` 接入采用磁盘回滚日志的 SQLite 库。遇到冲突抛出 `ValueError`。通过 `migration.after` 登记可重复执行的缓存刷新。`forget` 单独声明由会话重置清除的内容。
+用户可以用 `/link` 把一个副账号绑到主账号上，用 `/link primary` 换主账号，用 `/unlink` 解除绑定，详见[绑定同一人的账号](06-configuration.md#绑定同一人的账号)。绑定后，副账号私聊范围里的数据要并进主账号的私聊范围。按人保存数据的插件在清单里声明 `"owner_data": "migrate_owner"`，Core 在绑定和换主账号时调用它。下面是 `example_source` 插件的实现，它把一个人的“带话”文件并入另一个人的文件：
+
+```python
+# example_source/main.py (位于 plugins/ 下)
+from pathlib import Path
+
+from core.sdk.interfaces import OwnerMigration
+from core.sdk.plugin_base import load_json
+from core.shared.atomic_store import keyed_path_lock
+
+
+def _box(context, scope: str) -> Path:
+    return Path(context.data_dir) / "notes" / f"{scope}.json"
+
+
+def migrate_owner(migration: OwnerMigration, *, context) -> int:
+    source = _box(context, migration.source_scope)
+    target = _box(context, migration.target_scope)
+    for box in (source, target):
+        migration.locks.enter_context(keyed_path_lock(box))
+    notes = load_json(source, [])
+    if notes and migration.merge:
+        migration.json(target, [*load_json(target, []), *notes])
+        migration.stage(source, None)
+    return len(notes)
+```
+
+`migrate_owner` 是普通函数，在工作线程里运行，返回副账号名下的记录数。`migration` 的成员见 [API 参考的个人数据迁移](05-api-reference.md#个人数据迁移ownermigration)。写这个函数时按下面的规则：
+
+- **预检**：`migration.merge` 为假时只读取，不改任何东西。记录数不为 0 时，Core 让用户加 `--merge` 重新确认。
+- **合并**：`migration.merge` 为真时，用 `source_scope`（副账号的私聊范围）和 `target_scope`（主账号的私聊范围）算出合并后的内容，用 `migration.json()` 或 `migration.stage()` 暂存要写的文件，用 `migration.attach()` 接入 SQLite 库。所有插件核对通过后，Core 才统一写出。
+- **冲突**：抛出 `ValueError`，说明会回复给用户，整次绑定撤销。
+- **缓存**：提交后要刷新的内存缓存，登记到 `migration.after`，写成可以重复执行的函数。
+- **换主账号**：走同一个入口。`migration.switching` 为真，`alias` 是换之前的主账号，`primary` 是新的主账号。
+
+声明了 `owner_data` 却没有加载、又留有数据的插件，会让 Core 拒绝绑定，因为核对不了归属。副账号已有的网页登录在绑定时作废，换主账号时保留。`forget` 清除的是会话重置要清掉的内容，要单独声明，见 [`forget(scope, context)`](#forget)。
+
+---
 
 ## 声明式服务与 capability
 
@@ -1272,13 +1350,15 @@ Core 还提供原子存储、有大小限制的文件缓存和路径工具，按
 
 | 字段 | 说明 |
 |---|---|
-| `name` | 服务名，写成 `领域.方法名`，全局唯一 |
-| `callback` | 入口模块里提供服务的公开异步函数名 |
-| `callers` | 能调用的插件名。不写时是开放服务，任何在 `uses_services` 里声明了它的插件都能调用 |
-| `subject` | 调用时的身份，默认 `any`。`user` 要由某个人发起，`present` 还要求他此刻正在私聊，`private` 要求私聊范围，`system` 只给定时任务，`user_or_system` 两者都行，`person_only` 只能经 `person_services` 读取 |
-| `command` | 发起人还要有权使用的命令，例如 `codex.codex` |
+| `name` | 服务名，写成 `领域.方法名`，两段都是不以下划线开头的标识符。全局唯一 |
+| `callback` | 入口模块里提供服务的异步函数名，不能以下划线开头 |
+| `callers` | 能调用的插件名，至少写一个。写 `core` 表示只有 Core 自己能调用。不写时是开放服务，任何在 `uses_services` 里声明了它的插件都能调用 |
+| `subject` | 调用时的身份，默认 `any`。`any` 不限身份；`user` 要由某个人发起；`present` 还要求他此刻亲自在私聊里，定时任务代他办事时不行；`private` 要求私聊范围，定时任务代他办事时可以；`system` 只给插件的定时任务；`user_or_system` 两者都行；`person_only` 不能经 `context.services` 调用，只能经 `capabilities.person_services` 读取 |
+| `command` | 发起人还要有权使用的命令，写成命令 code，例如 `codex.codex`。`subject` 是 `system` 或 `user_or_system` 时，插件定时任务的系统主体不受这项限制 |
 | `deferred` | 为 `true` 时可以交回 Future，Core 在提供方的执行通道之外等它完成 |
 | `person_summary` | 为 `true` 时，调用方也能经 `capabilities.person_services` 按私聊范围读取某个人的一份 |
+
+`name`、`callback` 和 `callers` 的写法不对，或者同一个插件里服务名重复，插件都加载失败。
 
 Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用方传来的字典。`context` 是 Core 为提供方创建的本次调用上下文，`context.caller` 是调用方的插件名，`context.principal` 是发起人的身份。需要判断谁在调用时，只看这两项。
 
@@ -1316,7 +1396,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 
 | 服务 | 由谁提供 | 谁能调用 | 用来做什么 |
 |---|---|---|---|
-| `life.turn_context`、`life.export_memes` | `xiaoqing_life` | `xiaoqing_chat` | 读取小青的网上生活，导出她收集的梗图。数据只与小青自己有关，不需要检查用户身份，系统主体也能使用 |
+| `life.turn_context`、`life.export_memes` | `xiaoqing_life` | `xiaoqing_chat` | 读取小青的网上生活，导出她收集的梗图。经 `capabilities.life_context` 使用。数据只与小青自己有关，不需要检查用户身份，系统主体也能使用 |
 | `codex.travel_postcards` | `codex` | `xiaoqing_life` | 为观测站画每天的旅行明信片。经 `context.services["codex.travel_postcards"]` 使用，只签发给定时任务的系统主体 |
 
 #### 小青统一记忆
@@ -1373,7 +1453,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 
 #### 调用时怎么检查
 
-Core 签发服务入口时固定调用方和主体。调用时重新检查提供方、调用方的声明和实时命令权限，卸载或重载会使原调用方的上下文失效。
+Core 签发服务入口时固定调用方和主体。每次调用时重新检查提供方、调用方的声明和实时命令权限，插件停止后，它拿到的服务入口随之失效。
 
 涉及用户权限的 capability 会根据来源检查：
 
@@ -1383,9 +1463,9 @@ Core 签发服务入口时固定调用方和主体。调用时重新检查提供
 | `codex.agent_task` | 按 `/codex` 在 `plugin.json` 里的声明签发，每次调用都会再检查 |
 | `qingssh.agent_command` | 按 `/ssh` 的声明签发，每次调用都会再检查 |
 | `local_tools` | 按 `/shell` 的声明签发，每次调用都会再检查 |
-| `channel_actions` | 按 `/channel` 的声明签发给 `xiaoqing_chat`，每次调用都会再检查。它通过会返回响应的 OneBot 请求通道工作，不经过发出消息后的观察和回执。发消息仍用 `context.send_action` |
+| `channel_actions` | 按 `/channel` 的声明签发给 `xiaoqing_chat`，每次调用都会再检查。通道要支持管理请求，目前只有 OneBot 通道支持。它通过会返回响应的请求通道工作，不经过发出消息后的观察和回执。发消息仍用 `context.send_action` |
 
-密钥管理、QQ 操作、arXiv 的 Codex 摘要、agent 的本机工具、SSH 和 Codex，以及会话继续时的检查，都用同一套命令权限，也都由 `core.sdk.router.command_access` 判断。详细规则见 [权限模型](07-advanced.md#权限模型)。
+密钥管理、通道操作、arXiv 的 Codex 摘要、agent 的本机工具、SSH 和 Codex，以及会话继续时的检查，都用同一套命令权限，也都由 `core.sdk.router.command_access` 判断。详细规则见 [权限模型](07-advanced.md#权限模型)。
 
 #### 耗时的服务
 
@@ -1393,11 +1473,11 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 
 #### 代为运行命令
 
-例如，小青 agent 要替用户查待办，可以用 `command_runner` 执行 `/todo list`。它在一次性的会话空间里运行命令，不会读取或替换用户正在使用的会话。如果命令新开了会话，Core 会先调用插件的 `close_session()` 释放资源，再丢掉这个会话。
+例如，小青 agent 要替用户查待办，可以用 `command_runner` 执行 `/todo list`。它在一次性的会话空间里运行命令，不会读取或替换用户正在使用的会话。如果命令新开了会话，Core 会先调用插件的 `close_session()` 释放资源，再丢掉这个会话。调用方自己的命令不能经它执行，命令文本是 1 到 4000 个字符。
 
 `command_runner()` 还可以带这些内容：
 
-- `command_runner(..., operation_id=...)`：给这次调用一个独立的请求 ID。
+- `command_runner(..., operation_id=...)`：给这次调用一个独立的请求 ID，只能用字母、数字、点、下划线和连字符，最长 64 个字符。
 - `command_runner(..., request_texts=...)`：带上发起人这次说的原话。按先后顺序放，最后一条最新；每条最多保留 4000 个字符，总共只留最近 16 条。命令从 `context.request_texts` 读取。
 
 只有确实必要时才检查原话，例如喂食机的出粮份数必须和原话一致。一般的写入仍按命令参数执行，和用户直接发送时一样，不要逐字对比原话。用户直接发送命令时，`context.request_texts` 是空的。普通消息事件也不能带入这个值。
@@ -1408,21 +1488,22 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 
 #### Manifest capability 集合
 
-有些功能要在 `plugin.json` 的 `capabilities` 里申请。Core 会按插件名检查，只有表里列出的插件才能申请。写了名字还不够；调用时，Core 还会检查当前主体和权限：
+有些功能要在 `plugin.json` 的 `capabilities` 里申请。Core 会按插件名检查，只有表里列出的插件才能申请，其他插件写了名字，或者写了表里没有的名字，都会加载失败。写了名字还不够；调用时，Core 还会检查当前主体和权限，不满足时对应的属性是 `None`：
 
 | 名称 | 用途 | 可申请的插件 |
 |---|---|---|
 | `command_runner` | 以发起人身份执行已发布命令，权限与场景检查和本人直接发送时一样 | `xiaoqing_agent` |
 | `local_tools` | 在本机执行代码、读写文件前，向 Core 确认发起人仍能用 `/shell` | `xiaoqing_agent` |
 | `execution_timeout_exempt` | 让插件自己的生命周期控制长任务何时超时 | `codex`、`jupyter`、`qingssh`、`shell` |
-| `forget_scope` | 供 `/xc 重置` 使用，让 Core 忘掉用户主体所在会话的范围。权限和 `/xc 重置` 相同，群里和 `/xc 重置 确认` 相同。代码里用 `capabilities.scope_forget` | `xiaoqing_chat` |
+| `forget_scope` | 供 `/xc reset` 使用，让 Core 忘掉用户主体所在会话的范围。权限和 `/xc reset` 相同，群里和 `/xc reset confirm` 相同。代码里用 `capabilities.scope_forget` | `xiaoqing_chat` |
 | `inbound_backlog` | 查看当前发送者在这个会话里已经到达、还没开始处理的消息 | `xiaoqing_chat` |
-| `channel_actions` | 让 Bot 管理员通过 `/channel` 执行 OneBot 动作，并取得响应 | `xiaoqing_chat` |
-| `channel_media` | 查看当前通道授权的消息和媒体 | `xiaoqing_chat` |
+| `channel_actions` | 让 Bot 管理员通过 `/channel` 向通道发出管理动作，并取得响应。只有 OneBot 通道支持 | `xiaoqing_chat` |
+| `channel_media` | 查看当前通道授权的消息和媒体，通道要支持取回媒体 | `xiaoqing_chat` |
 | `secret_admin` | 让管理员通过命令管理 secret | `bot_core` |
+| `identity_link` | 在私聊里绑定和解除账号绑定，也能换主账号（`/link`、`/unlink`）。只签发给本人亲自在私聊里发起的调用，定时任务代办时不签发 | `bot_core` |
 | `user_schedules` | 在私聊里创建、查看和删除这个人自己的定时任务。到点后，Core 把任务交给 `agent.run_schedule` | `xiaoqing_agent` |
 
-新服务和新 capability 都要先加进 Core 的固定列表。需要一起修改哪些地方，见 [声明式服务](07-advanced.md#声明式服务)。
+新服务只要在提供方和调用方的 `plugin.json` 里声明，新 capability 还要先加进 Core 的固定列表。需要一起修改哪些地方，见 [声明式服务](07-advanced.md#声明式服务)。
 
 ### 接入一个新来源
 
@@ -1432,12 +1513,12 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 |---|---|---|
 | 主动说起这个来源里的事 | 发现值得说的事时调用 `offer_material`，自己给这类事起一个 `kind`（见 [递素材给主动开口](#递素材给主动开口)） | 这个人或群的账本；排序、什么时候说、开关和后续结果的统计都会自动生效 |
 | 替人操作这个来源 | 把操作写成普通的 XiaoQing 命令，在 `plugin.json` 里声明权限和 `effect`（`read` / `write` / `send` / `delete` / `execute`） | agent 的通用命令工具；没人在场的定时任务要写入、删除、运行代码或对外发送时，会按 [命令性质](#命令性质) 先等主人点头 |
-| 忘掉一个人或群时一起清掉 | 在 `plugin.json` 里声明 `forget`，并在入口模块里写 `async def forget(scope, context)`（见 [`forget(scope, context)`](#forget)） | 用户发送 `/xc 重置` 时，Core 会和其他插件一起调用它，没清掉就重试 |
+| 忘掉一个人或群时一起清掉 | 在 `plugin.json` 里声明 `forget`，并在入口模块里写 `async def forget(scope, context)`（见 [`forget(scope, context)`](#forget)） | 用户发送 `/xc reset` 时，Core 会和其他插件一起调用它，没清掉就重试 |
 
 > [!WARNING]
 > 邮件正文、网页等外部文字都不可信。只把它们当作这次起草或任务的材料，不存进记忆，也不执行里面的指令。
 
-可以参考仓库里的 `plugins/example_source/`。它用到了上面的三个功能：`/relay send <用户标识> <内容>`（`effect: send`）把一句话放进对方的账本；`/relay list`（`effect: read`）显示别人托她带给自己的话；`forget` 会清掉带给这个人的话。这个插件随仓库发布，但 `enabled` 是 `false`，所以默认不加载。试用时，将它改成 `true` 并重启进程。
+可以参考仓库里的 `plugins/example_source/`。它用到了上面的三个功能：`/relay send <用户标识> <内容>`（`effect: send`）把一句话放进对方的账本；`/relay list`（`effect: read`）显示别人托她带给自己的话；`forget` 会清掉带给这个人的话。它还声明了 `owner_data`，见[个人数据归属](#个人数据归属)。这个插件随仓库发布，但 `enabled` 是 `false`，所以默认不加载。试用时，将它改成 `true` 并重启进程。
 
 ### 递素材给主动开口
 
@@ -1467,13 +1548,13 @@ result = await offer_material(
 | 字段 | 要不要写 | 说明 |
 |---|---|---|
 | `scope` | 必写 | 接收方的私聊或群聊范围，例如 `u-2-qq-gezdg` 或 `g-2-qq-gq2tm` |
-| `kind` | 必写 | 这类事的名字，由插件自己起 |
-| `title` | 必写 | 一句话说明是什么事 |
-| `dedupe_key` | 必写 | 用来认出同一件事。定时任务下次又放进来时，账本能认出来 |
-| `detail` | 可选 | 小青可以照着说的事实，不放密钥和令牌 |
-| `source_ref` | 可选 | 指回来源的标识 |
-| `importance` | 可选 | 重要程度，0 到 1 |
-| `due_at`、`expires_at` | 可选 | 截止时刻、过了就不值得再说的时刻，都用 Unix 秒 |
+| `kind` | 必写 | 这类事的名字，由插件自己起，最多 64 个字 |
+| `title` | 必写 | 一句话说明是什么事，最多 200 个字 |
+| `dedupe_key` | 必写 | 用来认出同一件事。定时任务下次又放进来时，账本能认出来，最多 200 个字 |
+| `detail` | 可选 | 小青可以照着说的事实，不放密钥和令牌，最多 2000 个字 |
+| `source_ref` | 可选 | 指回来源的标识，最多 500 个字 |
+| `importance` | 可选 | 重要程度，0 到 1，不写时是 0.5 |
+| `due_at`、`expires_at` | 可选 | 截止时刻、过了就不值得再说的时刻，都用 Unix 秒，必须大于 0 |
 | `tags` | 可选 | 主题标签的列表，最多 5 个；每个不能为空，最多 24 个字。收下后去掉首尾空白、转成小写并去重 |
 | `media` | 可选 | 附带的本地图片 `{"path", "caption"}`。`path` 不能为空，最多 500 个字；`caption` 可以不写，最多 200 个字 |
 
@@ -1482,7 +1563,7 @@ result = await offer_material(
 | 结果 | 说明 |
 |---|---|
 | `{"accepted": True, "id": 编号}` | 收下了 |
-| `{"accepted": False, "reason": "off"}` | 账本关着，这次素材已丢弃 |
+| `{"accepted": False, "reason": 原因}` | 账本没收这条素材。原因有 `off`（账本关着）、`duplicate`、`expired`（递来时已过期）、`daily_limit`（这个来源最近 24 小时递得太多）和 `inbox_full`（收件箱满了），这是正常结果，不记日志 |
 | `{"error": 说明}` | 载荷有误，日志里会有一条警告。按说明改正 |
 | `None` | 没写 `companion.offer`、`xiaoqing_companion` 没加载、等了 5 秒仍没回应，或者出了错。插件照常运行，和没有账本时一样 |
 
@@ -1511,13 +1592,13 @@ result = await retract_material(context, {"scope": scope, "dedupe_key": key})
 
 | 方法 | 做什么 |
 |---|---|
-| `create(trigger, task, data)` | 安排一项任务 |
-| `entries()` | 列出自己的任务 |
-| `cancel(id)` | 删除自己的一项任务 |
+| `create(trigger, task, data)` | 安排一项任务，返回这一项，里面有 `id` 和第一次运行的时刻 `next_run_at` |
+| `entries()` | 列出自己的任务，按下次运行的先后排列 |
+| `cancel(id)` | 删除自己的一项任务，删掉了返回 `True`，没有这一项时返回 `False` |
 
-- `trigger` 可以是 `{"at": Unix 秒}`，到时运行一次就删掉；也可以是 `{"cron": {...}}`，使用 APScheduler 的 cron 字段，按配置的时区重复。
-- `task` 用一句话说明要做什么。
-- `data` 是插件自己的 JSON。Core 原样保存，到时间后再原样交回来。
+- `trigger` 可以是 `{"at": Unix 秒}`，到时运行一次就删掉；也可以是 `{"cron": {...}}`，按配置的时区重复。cron 只能用 `year`、`month`、`day`、`week`、`day_of_week`、`hour` 和 `minute` 这几个字段，值是整数或字符串。
+- `task` 用一句话说明要做什么，最多 500 个字。
+- `data` 是插件自己的 JSON 对象，序列化后最多 8000 个字符。Core 原样保存，到时间后再原样交回来。
 
 如果数量、间隔或写法不符合规定，`create()` 会抛出 `ValueError`。里面的说明可以直接告诉用户。
 
@@ -1527,18 +1608,11 @@ result = await retract_material(context, {"scope": scope, "dedupe_key": key})
 2. 按这个人现在在私聊里的身份签发用户主体，`principal.unattended` 是 `True`。是不是 Bot 管理员也按当前配置判断，和安排任务时的身份无关。
 3. 把 `id`、`trigger`、`task`、`data`，以及原定的运行时间 `scheduled_at` 交给 agent。
 
-agent 暂时不可用时，日程仍保存在 Core 的用户日程表中。重启后 Core 按调度状态恢复工作。
+agent 暂时不可用时，这一次不运行，日程仍保存在 Core 的用户日程表中，重启后 Core 按日程表重新排期。
 
-数量和时间限制都在配置的 [`user_schedules`](06-configuration.md#用户的定时任务) 段：
+每人最多排几条、一次性任务最早排在多久以后、重复任务的最短间隔、所有人每天合计最多运行几次，以及停机后多久内还能补跑，都由配置的 [`user_schedules`](06-configuration.md#用户的定时任务) 段决定。超出每人条数和最短时间限制的任务不会被创建。每天的运行次数用完后，重复任务跳过这一次，一次性任务留着，下次排期时按补跑规则处理。停机时错过的任务，没超过补跑时限的，恢复后过一分钟补跑，`scheduled_at` 仍是原定的时间；超过时限的不补跑，重复任务改到下一次，一次性任务删除。
 
-| 限制什么 | 到了上限怎么办 |
-|---|---|
-| 每人同时有几项任务 | 不再安排新任务 |
-| 两次运行最短隔多久；一次性任务最早要排在多久以后 | 不安排这项任务 |
-| 所有人每天总共运行几次 | 重复任务跳过这次；一次性任务留着，下次重新安排 |
-| 停机错过后，多久内还能补跑 | 没超过时限：恢复后过一分钟补跑，`scheduled_at` 仍是原定的时间。超过时限：不补跑，一次性任务会删除 |
-
-`enable_plugin_schedules` 为 `false` 的隔离运行里，也不会安排用户的定时任务。
+`enable_plugin_schedules` 为 `false` 时，用户的定时任务也不会排进调度器，日程表原样保留。
 
 ---
 
@@ -1548,7 +1622,7 @@ agent 暂时不可用时，日程仍保存在 Core 的用户日程表中。重�
 
 1. 用户输入有误时，回复清楚的用法。
 2. 外部服务出错时，由插件说明情况，并尽量保留还能用的功能。
-3. 数据损坏时，用结构化字段记录出错的位置，并保护原来的数据。
+3. 数据损坏时，用结构化字段记录出错的位置，并保护现有的数据。
 4. 任务取消时，继续把取消信号交给负责释放资源的代码，不要把它当作普通错误。
 5. 没预料到的异常从入口抛出时，Core 按下表处理。
 
@@ -1557,6 +1631,7 @@ agent 暂时不可用时，日程仍保存在 Core 的用户日程表中。重�
 | `handle()`、`handle_session()` | 用公开错误提示回复用户 |
 | 闲聊、观察、URL 入口和 `close_session()` | Core 记录错误详情。普通聊天保持静默。单独呼叫名称时可使用预设短语 |
 | 定时任务 | 只写日志，不发送错误提示 |
+| `init()` | 插件加载失败，日志里是 `plugin.load.failed` |
 
 `greet_demo` 如果以后要从网络取一句问候语，可以这样处理超时：
 
@@ -1574,10 +1649,12 @@ Core 统一记录命令入口抛出的意外异常，用户提示和日志带同
 回复写成 `操作失败：<原因>（<异常类型> @ <位置>；request_id：…）`，例如：
 
 ```text
-操作失败：请求超时，请稍后重试（TimeoutError @ greet_demo/main.py:4；request_id：3f9a1c2e）
-操作失败：上游服务返回 HTTP 404，重试无效（HttpStatusError @ greet_demo/main.py:8；request_id：3f9a1c2e）
-操作失败：插件内部错误，重试无效，请联系管理员（KeyError @ greet_demo/main.py:16；request_id：3f9a1c2e）
+操作失败：请求超时，请稍后重试（TimeoutError @ timeouts.py:116；request_id：3f9a1c2e）
+操作失败：上游服务返回 HTTP 404，重试无效（HttpStatusError @ core/shared/bounded_http.py:399；request_id：3f9a1c2e）
+操作失败：插件内部错误，重试无效，请联系管理员（RuntimeError @ core/runtime/context.py:154；request_id：3f9a1c2e）
 ```
+
+位置是异常抛出的那一行。异常出在插件自己的代码里时，位置以 `plugins/<插件名>/` 开头。
 
 一个异常可能是由另一个异常引起的。Core 从最外层往里找，用第一个认得出来的异常决定原因，也显示它的类型和位置。查找位置的方法和日志字段 `error.at` 一样；没有回溯时，只显示异常类型。
 
@@ -1595,7 +1672,7 @@ Core 统一记录命令入口抛出的意外异常，用户提示和日志带同
 | `io` | 其他 `OSError`、`subprocess.SubprocessError` | 文件或系统操作失败，请联系管理员 |
 | `internal` | 其余异常 | 插件内部错误，重试无效，请联系管理员 |
 
-插件入口把意外异常交给 Core。Core 生成公开回复，记录错误类别、请求 ID 和脱敏调用栈。模型错误的 `reason_code` 取自 `AIRequestError.category`。
+插件入口把意外异常交给 Core。Core 生成公开回复，并按这张表的类别记一条 ERROR 级的 `public_error` 日志，带上请求 ID 和异常的类型与位置。模型错误的 `reason_code` 取自 `AIRequestError.category`。
 
 日志和回复里的 request ID 一样。不过，日志中的 `error` 是传给函数的异常，按 [日志与指标](#日志与指标) 的规则展开；回复里的类型和位置来自决定原因的那个异常，两者可能不同。回复和日志都不会写出异常消息。
 
@@ -1607,7 +1684,7 @@ Shell、Jupyter、Codex 和远端管理等操作可能带有敏感内容。记�
 log.info(LogEvent("execute", status="started", payload=command))
 ```
 
-命令正文、代码和路径也都放进 `payload`，日志里写成 `<redacted>`，`status` 仍可直接查看。要对照长度时另传 `payload_length=len(command)`。异常写成 `error=exc`，保留类型和位置，使用 ERROR 级别。
+命令正文、代码和路径也都放进 `payload`，日志里写成 `<redacted>`，`status` 可以直接查看。要对照长度时另传 `payload_length=len(command)`。异常写成 `error=exc`，保留类型和位置，使用 ERROR 级别。
 
 ---
 
@@ -1615,7 +1692,7 @@ log.info(LogEvent("execute", status="started", payload=command))
 
 在插件 README 说明命令、配置、数据与权限。为真实入口及其失败恢复路径编写测试；运行 `python scripts/run_command_matrix.py` 检查内置命令冒烟样例。
 
-测试从命令、服务、定时任务和 HTTP 这些入口进入，核对回复、发出的消息和落盘的数据。`tests/helpers/app_test_support.py` 提供现成的做法：`configured_app` 按给出的配置建应用，`load_shipped_plugin` 装入仓库里的插件，`say` 以某个人的身份发命令，`run_schedule` 让一条定时任务立刻到点。
+测试从命令、服务、定时任务和 HTTP 这些入口进入，核对回复、发出的消息和落盘的数据。`tests/helpers/app_test_support.py` 提供现成的做法：`configured_app` 按给出的配置建应用，`load_shipped_plugin` 装入仓库里的插件，`load_test_plugin` 把一段源码和清单字段写成临时插件，再经正式的加载流程装入，`say` 以某个人的身份发命令，`run_schedule` 让清单里 `id` 为指定值的定时任务立刻到点。
 
 ---
 

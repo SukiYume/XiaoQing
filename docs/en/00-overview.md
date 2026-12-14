@@ -7,6 +7,8 @@ This page shows you the parts of XiaoQing, what she can do, and the main concept
 > [!TIP]
 > Want to get XiaoQing running first? Go straight to [Getting started](01-getting-started.md), and come back here when you need to look up a concept.
 
+---
+
 ## Project purpose
 
 XiaoQingBot is a Python assistant for QQ, Telegram and custom clients. It sends and receives messages through channel adapters, gets its features from plugins, and uses Python's `asyncio` for asynchronous work. The project has two parts:
@@ -14,7 +16,7 @@ XiaoQingBot is a Python assistant for QQ, Telegram and custom clients. It sends 
 - `core/` is the framework, called Core in this manual. It manages the configured adapters, sends each message to the right plugin, and manages plugin loading, sessions, scheduled tasks, configuration, execution limits, and runtime metrics.
 - `plugins/` contains the features: chat, personal management, research tools, remote operations, link parsing, external services, and entertainment.
 
-The adapter converts each message to a standard event. Core passes it to a plugin and routes the reply to the originating channel.
+The adapter converts each message to a standard event. Core passes the event to a plugin and sends the reply back through the same channel.
 
 ```mermaid
 flowchart LR
@@ -25,11 +27,13 @@ flowchart LR
 
 You can run XiaoQing on your own computer, a home server, a NAS, a trusted private network, or a private server protected by a reverse proxy. You need Python 3.11 or later. If you plan to change the code, read the [code and verification conventions](03-plugin-development.md#code-and-verification-conventions) for the formatting and testing rules.
 
+---
+
 ## Capabilities
 
 | Area | Plugins | Capabilities |
 |---|---|---|
-| Core management | `bot_core` | Hierarchical help, installed plugins, restart guidance, group muting, secrets and metrics |
+| Core management | `bot_core` | Hierarchical help, installed plugins, linking accounts across platforms, group muting, secrets and metrics |
 | Intelligent chat | `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, `xiaoqing_memory`, `xiaoqing_companion`, `smalltalk`, `chat`, `voice` | Multimodal chat, group participation, task agent, the persona's own online life, long-term memory shared by chat and tasks, proactive material ledger, basic answers, TTS |
 | Personal management | `pendo` | Events, tasks, notes, journals, accounts, reminders, Web, widgets |
 | Astronomy research | `apod`, `arxiv_filter`, `ads_paper`, `astro_tools`, `dict`, `chime` | Astronomy images, paper selection, literature search, calculations, dictionary, FRB data |
@@ -41,7 +45,15 @@ You can run XiaoQing on your own computer, a home server, a NAS, a trusted priva
 
 The table covers all 36 plugins. See the [plugin manual](09-plugins.md) to learn how to use and configure each one and where it stores data. The manual also has indexes of commands and scheduled tasks.
 
+---
+
 ## Core concepts
+
+### Channels and accounts
+
+A **channel** is XiaoQing's connection to one platform, such as `qq` or `tg`. You can set up one or more under `channels`, each with its own credentials and default groups. Accounts are written as `channel_id:peer_id`, for example `qq:123456789`, so people who happen to have the same ID on two platforms are never mixed up.
+
+One person can use `/link` to join accounts from several platforms, with one of them as the primary account. Memory, calendar, and permissions follow the primary account. See [Link accounts](06-configuration.md#link-accounts).
 
 ### OneBot
 
@@ -52,7 +64,7 @@ XiaoQing can receive messages in two ways:
 - **Passive inbound:** OneBot sends events to XiaoQing's HTTP `/event` or WebSocket `/ws` endpoint.
 - **Active WebSocket:** XiaoQing connects to the OneBot WebSocket server.
 
-XiaoQing sends replies through HTTP actions or WebSocket actions.
+XiaoQing sends replies through HTTP actions or WebSocket actions. The Telegram channel uses Bot API polling or webhooks, and custom clients use the HTTP or WebSocket interface of the Generic channel. See [Channel configuration](06-configuration.md#qq-telegram-and-custom-channels).
 
 ### Core
 
@@ -87,7 +99,7 @@ You define a plugin's commands once, in its manifest. Core uses that definition 
 
 The manifest also says who can use each command and whether it works in private chats or groups. Core checks these rules in one place, `command_access`. See [message dispatch in the architecture chapter](02-architecture.md#message-dispatch) for details.
 
-In QQ, you can browse commands one level at a time. The last command below shows how to add a task:
+In a chat, you can browse commands one level at a time. The last command below shows how to add a task:
 
 ```text
 /help
@@ -109,11 +121,13 @@ Use a plugin's background queue for work that takes longer, such as Codex and Xi
 ### Configuration and data
 
 - `config/config.json` stores general settings.
-- `config/secrets.json` stores administrator IDs, tokens, and keys for third-party services.
-- `data/<plugin_name>/` stores plugin data.
+- `config/secrets.json` stores administrator accounts, tokens, and keys for third-party services.
+- `data/<plugin_name>/` stores plugin data. Core keeps its own data in `data/` too, such as linked accounts and the tasks users have scheduled.
 - `logs/` stores runtime logs.
 
 Configuration, code, and data are kept separate, so you can handle each one on its own when you deploy, back up, or restore XiaoQing.
+
+---
 
 ## Runtime path
 
@@ -121,8 +135,8 @@ A message passes through these main components:
 
 ```mermaid
 flowchart TD
-    E["OneBot event"] --> I["Inbound Server\nor active WS client"]
-    I --> A["XiaoQingApp"]
+    E["Platform message"] --> I["Channel adapter"]
+    I --> A["ChannelManager\ndeduplicates and queues"]
     A --> D["Dispatcher"]
     D --> R["Router"]
     D --> S["Session"]
@@ -130,11 +144,13 @@ flowchart TD
     R --> P["Plugin entry point"]
     S --> P
     ST --> P
-    P --> M["OneBot segments"]
-    M --> O["HTTP or WS Action"]
+    P --> M["Standard segments"]
+    M --> O["Sent by the same channel's adapter"]
 ```
 
 See [message flow](08-message-flow.md) to find out where processing can stop. See [architecture](02-architecture.md) to learn what each component does.
+
+---
 
 ## Project directories
 
@@ -145,31 +161,32 @@ XiaoQing/
 ├── requirements.txt  Dependencies
 ├── config/  Examples and local config
 ├── core/  Core runtime
-│   ├── shared/  Utilities and validation
+│   ├── shared/  Storage, networking, logging and other utilities
 │   ├── sdk/  Message types, addresses and plugin interfaces
-│   ├── channels/  Listeners, adapters and account linking
-│   ├── runtime/  Configuration, dispatch and scheduling
-│   └── app/  Application setup and lifecycle
+│   ├── channels/  Platform adapters and inbound queueing
+│   ├── runtime/  Plugin loading, dispatch, account linking and scheduling
+│   └── app/  Application setup, configuration and lifecycle
 ├── plugins/  Plugin source
 ├── data/  Plugin data
 ├── logs/  Runtime logs
 ├── docs/  Manual
-├── scripts/  Start, sync, UAT, upkeep
-├── tests/  Tests
-└── test_reports/  Local UAT reports
+├── scripts/  Start, sync, acceptance and upkeep
+└── tests/  Tests
 ```
 
 Core uses five packages.
 
 | Package | Responsibilities |
 |---|---|
-| `app/` | Builds XiaoQingApp, manages startup and shutdown, and connects plugins, deliveries and schedules |
-| `channels/` | Defines events, actions, identity and admission. Each protocol has its own `<type>/adapter.py` |
-| `runtime/` | Loads settings and plugins, dispatches messages, runs jobs and limits concurrency |
-| `sdk/` | Provides plugins with commands, messages, sessions, model calls and delivery interfaces |
-| `shared/` | Provides reusable utilities for storage, networking, logging, text, images and processes |
+| `app/` | Builds `XiaoQingApp`, reads and validates the configuration, and handles startup, shutdown, plugin contexts, deliveries, scheduled tasks and web pages |
+| `channels/` | Starts each channel, then deduplicates and queues incoming events. Each protocol has its own `<type>/adapter.py` |
+| `runtime/` | Loads and runs plugins, dispatches messages, and manages account linking, web logins, the scheduler and concurrency limits |
+| `sdk/` | Defines standard events, actions and account addresses, and provides plugins with commands, sessions, model calls and delivery interfaces |
+| `shared/` | Provides utilities for storage, networking, logging, text, images and processes |
 
 See [Core modules](04-core-modules.md) to find out what each module does.
+
+---
 
 ## Design boundaries
 
@@ -179,7 +196,7 @@ Plugins share the XiaoQing process and its operating-system permissions. Core sc
 
 ### Bounded resources
 
-HTTP ingress returns 503 when its queue is full. Plugin admission and execution are bounded. Synchronous work holds its slot until the underlying thread exits.
+The HTTP entry point returns 503 when the inbound queue is full. Plugin calls have limits on concurrency, queueing and run time. Synchronous work holds its slot until the underlying thread exits.
 
 On exit, Core cleans up resources according to their dependencies. A resource still in use isn't closed until the components that depend on it have stopped.
 
@@ -196,6 +213,8 @@ When you change or check something, use these as the source of truth:
 ### Platform-independent startup
 
 Start XiaoQing with `python main.py` on any operating system. Set up Python and install the dependencies first. Project scripts use the tools they find on your `PATH`.
+
+---
 
 ## Next step
 

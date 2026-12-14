@@ -2,62 +2,72 @@
 
 [中文](../04-core-modules.md) | English
 
-Paths are relative to `core/`. For a Python import, replace slashes with dots and drop `.py`. For example, a plugin can use `from core.sdk.plugin_base import segments`.
+This chapter lists what every source file under `core/` does, so you can go from a symptom to the right file. To see how the parts work together, read [Architecture](02-architecture.md). To follow one message from start to finish, read [Message flow](08-message-flow.md).
+
+Paths are relative to `core/`. To get the import path under `core`, replace slashes with dots and drop `.py`. For example, a plugin can use `from core.sdk.plugin_base import segments`. Apart from the files listed in the table, each package's `__init__.py` is only a package marker.
 
 | Module | Responsibility |
 |---|---|
-| `app/__init__.py` | Wires configuration, routing and plugin services |
-| `app/lifecycle.py` | Starts listeners and schedules, then drains ingress before releasing plugins, workers and HTTP sessions |
-| `app/plugin_context.py` | Issues capabilities for the manifest and current principal and coordinates scoped erasure and retries |
-| `app/delivery.py` | Routes actions by channel, deduplicates events and settles part receipts |
-| `app/scheduling.py` | Registers startup schedules, issues principals, delivers results and retries pending settlements |
-| `app/web.py` | Listens for web requests, mounts plugin sites, and handles login sessions, CSRF and security headers |
-| `channels/registry.py` | Starts and stops adapters and accepts canonical events: bounds total capacity, keeps conversation order, deduplicates, and replies through the originating channel |
-| `runtime/identity.py` | Links accounts, migrates owner data and checks principals with `IdentityRegistry` and `AppIdentityService` |
+| `__init__.py` | Provides `VERSION`: read from `pyproject.toml` in a source checkout, or from the distribution metadata once installed |
+| `persona.md` | The persona card that ships with the package |
+| `app/__init__.py` | `XiaoQingApp`: creates configuration, identity, plugin management, scheduling, sessions, the dispatcher, the channel manager and the web host, and connects them |
+| `app/config.py` | `ConfigManager` reads and validates `config.json` and `secrets.json` (each channel is validated against its own registered model), publishes read-only snapshots and persists plugin secret updates |
+| `app/lifecycle.py` | Starts the shared HTTP session, plugins, web host, scheduler and channels in order. Shutdown stops session cleanup and the web host first, then channels, the scheduler, plugins and the HTTP session. If a step fails, it records the failure and continues with the rest |
+| `app/plugin_context.py` | Builds the plugin context for every callback, issues capabilities and service entries for the manifest and current principal, handles account linking and user schedules, and coordinates scope erasure and its retries |
+| `app/delivery.py` | Turns dispatch results into canonical actions, sends them by channel, settles receipts part by part after splitting and notifies outgoing observers after a successful send |
+| `app/scheduling.py` | Registers plugin and user schedules, issues the principal when a job is due, sends results by delivery mode, and persists and replays pending receipt settlements |
+| `app/web.py` | Listens on the web ports, mounts each plugin's site and handles login sessions, CSRF and security headers |
+| `channels/__init__.py`, `channels/base.py` | Load the built-in channel types (`onebot`, `telegram`, `generic`) by name and define `ChannelAdapter`, `ChannelRuntime`, `ChannelConfig`, `ChannelCapabilities` and the admission errors |
+| `channels/registry.py` | `ChannelManager` starts adapters in configuration order and stops them in reverse, and accepts canonical events: it bounds total capacity, keeps one person's messages in each conversation in order, deduplicates, and replies through the originating channel |
+| `channels/onebot/adapter.py` | One OneBot channel: assembles the inbound server, the active WebSocket and the HTTP sender, and sends through the active connection, then inbound connections, then HTTP |
+| `channels/onebot/codec.py` | Maps between OneBot v11 payloads and canonical events and actions |
+| `channels/onebot/server.py` | HTTP and WebSocket inbound endpoints: authentication, overload responses, broadcasting actions to connected clients, `/health` and `/metrics` |
+| `channels/onebot/transport.py` | OneBot's HTTP sender and active WebSocket client: reconnects after a drop and matches action receipts by `echo` |
+| `channels/onebot/stickers.json` | Name table for OneBot's built-in stickers |
+| `channels/telegram/adapter.py` | Polling, webhook, message conversion, media and Bot API delivery |
+| `channels/generic/adapter.py` | For external bridges: accepts authenticated JSON events, sends actions over WebSocket or `action_url` and correlates receipts by `echo` |
+| `runtime/config.py` | `ConfigSnapshot`, `freeze_config_mapping` for frozen configuration, and the settings model for `plugin_execution` |
+| `runtime/context.py` | `PluginContext`: a view with only this plugin's configuration and secrets, plus session, mute and secret read/write interfaces |
+| `runtime/dispatcher.py` | `Dispatcher` routes events through admission, URLs, bot-name calls, active sessions, commands, the unknown-command hint and smalltalk, manages group mutes and provides `run_command_text` |
+| `runtime/identity.py` | `IdentityRegistry` stores account links and migrates data in one transaction; `AppIdentityService` resolves primary accounts, holds the administrator list, and issues and checks principals |
+| `runtime/models.py` | Validates `plugin.json`: command, schedule, service, web and capability declarations |
+| `runtime/plugin_execution.py` | `PluginExecutionGate` bounds each plugin's concurrency, queue and total time limit, and handles shutdown |
+| `runtime/plugin_manager.py` | `PluginManager` reads manifests, checks dependencies, imports entry modules and publishes commands and services; on shutdown it unloads plugins and closes the synchronous worker pool |
+| `runtime/scheduler.py` | `SchedulerManager` registers cron and one-time jobs and waits for running jobs to finish at shutdown |
+| `runtime/user_schedules.py` | The user schedule book: storage, limit checks, next run times, and catch-up runs for runs missed while stopped |
 | `runtime/web_login.py` | Issues and redeems one-time login codes; stores, checks and revokes browser sessions |
-| `channels/__init__.py`, `channels/base.py` | Load registered adapter types on demand and define `ChannelAdapter`, `ChannelRuntime` and capabilities |
-| `channels/onebot/adapter.py`, `channels/onebot/codec.py` | Map between OneBot v11 and the common event and action types |
-| `channels/telegram/adapter.py` | Handle polling, webhooks, media and Bot API delivery |
-| `channels/generic/adapter.py` | Handle authenticated JSON events and correlate HTTP/WS receipts |
-| `channels/onebot/server.py` | Serves HTTP and WebSocket ingress, authenticates peers, reports overload and health, and broadcasts actions |
-| `channels/onebot/transport.py` | Implements OneBot HTTP actions, the outbound WebSocket connection and response matching |
-| `runtime/context.py` | Builds PluginContext, scopes settings and credentials, and binds caller identity to services |
-| `runtime/plugin_manager.py` | Checks paths, dependencies and import origins, loads plugins, registers commands and services, and shuts them down |
-| `runtime/plugin_execution.py` | Applies plugin concurrency, queue, deadline and shutdown policies |
-| `runtime/models.py` | Defines typed manifests, commands, capabilities and schedule declarations |
-| `runtime/dispatcher.py` | Routes events through admission, links, bot-name calls, sessions, commands and smalltalk |
-| `runtime/scheduler.py` | Registers, runs and stops APScheduler jobs |
-| `runtime/user_schedules.py` | Persists, lists and cancels schedules by owner |
-| `app/config.py` | `ConfigManager` reads settings and credentials, validates registered channel schemas, publishes snapshots and persists plugin secret updates |
-| `runtime/config.py` | Immutable snapshots, configuration tree validation and plugin execution policy |
-| `sdk/address.py` | Encodes and decodes channel, account and conversation identifiers |
-| `sdk/types.py` | Defines `CanonicalEvent`, `CanonicalAction`, `Sender` and `CanonicalSegment` |
-| `sdk/execution.py` | Owns the worker pool, execution scopes and `offload_plugin_sync` |
-| `sdk/capabilities.py` | Provides authorized service calls, channel actions, AI requests and secret management |
-| `sdk/interfaces.py` | Defines principals, delivery targets and capability interfaces |
-| `sdk/plugin_base.py` | Provides plugin helpers for message segments, actions, files, synchronous work and delivery |
-| `sdk/message.py` | Parses segments, senders and text and constructs PluginRequest |
-| `sdk/router.py` | Builds command catalogs, resolves aliases and subcommands and checks scope and permissions |
-| `sdk/args.py` | Parses command arguments and options |
-| `sdk/session.py` | Owns per-user sessions, serialized calls, cancellation and expiry |
-| `sdk/delivery.py` | Resolves schedule targets, records receipts and persists per-target delivery progress |
-| `sdk/ai.py` | Routes and bounds model calls and adapts their input |
-| `sdk/web.py` | Gives plugin pages the logged-in person and serves the shared font and styles |
-| `sdk/public_errors.py` | Translates internal exceptions into public errors and records sanitized diagnostics |
+| `sdk/address.py` | Encodes and decodes channel names, `channel_id:peer_id` accounts, primary-account resolution and conversation scopes |
+| `sdk/ai.py` | Resolves model route configuration, runs bounded completion and audio transcription requests and reads image evidence |
+| `sdk/args.py` | Tokenizes command arguments and parses options and integers |
+| `sdk/capabilities.py` | Capability objects and their permission checks: secret management (`SecretAdminService`), raw channel actions, service-call settlement, per-person summaries and `AIService` |
+| `sdk/delivery.py` | `DeliveryReceipt`, `DeliverySegments` and `ScheduledDelivery`; schedule target resolution; persistence of per-target delivery progress |
+| `sdk/execution.py` | The shared synchronous worker pool, callback scopes, execution exceptions and `offload_plugin_sync` |
+| `sdk/interfaces.py` | `PluginPrincipal`, `DeliveryTarget`, `PluginCapabilities`, `PluginContextProtocol` and the account migration hook `OwnerMigration` |
+| `sdk/message.py` | `PluginRequest`, message segment scanning, command prefix and bot-name parsing, and the queued-message record `InboundBacklog` |
+| `sdk/persona.py` | Reads the persona card and extracts persona text and routine time slots by the sections tagged `〔聊天〕` (chat), `〔办事〕` (tasks), `〔心境〕` (moods) and `〔作息〕` (routine) |
+| `sdk/plugin_base.py` | Helpers shared by plugins: building message segments and actions, `run_sync`, bounded concurrency, offering proactive material, reading config values, atomic file I/O and splitting long messages |
+| `sdk/public_errors.py` | Translates internal exceptions into public error replies and records sanitized diagnostics |
+| `sdk/router.py` | `CommandRouter` matches triggers; builds the read-only command catalog, resolves aliases and subcommands; `command_access` checks scope and permission |
+| `sdk/session.py` | `SessionManager` stores sessions by channel, user and group, runs transactions on copies, serializes calls and handles cancellation and expiry |
+| `sdk/types.py` | `CanonicalEvent`, `CanonicalAction`, `Sender` and `CanonicalSegment` |
+| `sdk/web.py` | What plugin pages use: the logged-in person (`WebVisitor`), the CSRF check and shared response headers |
+| `sdk/web_assets/` | The font `fusion-pixel.woff2`, the stylesheet `theme.css` and the font license shared by all web pages |
+| `shared/atomic_store.py` | Atomic file writes, per-path locks, JSON reads and writes, and bounded file caches |
+| `shared/bounded_http.py` | Bounds response and decompression sizes and validates public addresses, DNS results and redirects |
 | `shared/config.py` | Validates listener URLs and bearer credentials, reads snapshots and splits secret paths |
-| `shared/bounded_http.py` | Bounds response and decompression sizes and validates public targets, DNS results and redirects |
+| `shared/constants.py` | Runtime defaults, limits and time-zone helpers |
+| `shared/exceptions.py` | `PluginLoadError` and `ConfigLoadError` |
 | `shared/image_validation.py` | Checks image format, pixel count and animation frame count |
-| `shared/atomic_store.py` | Writes files atomically, locks by path, reads and writes JSON, and keeps bounded file caches |
 | `shared/lifecycle.py` | Cleanup that must finish even when cancelled, background task tracking and keyed locks |
-| `shared/log.py` | Configures structured logs, request correlation and runtime metrics |
-| `shared/constants.py` | Defines runtime defaults, limits and time-zone helpers |
-| `shared/exceptions.py` | Defines Core exceptions |
-| `shared/process_tree.py` | Manages subprocess trees |
-| `shared/windows_job.py` | Uses Windows Job Objects to contain and terminate process trees |
+| `shared/log.py` | Structured logs, request ID correlation, redaction and runtime metrics |
+| `shared/process_tree.py` | Runs external commands, bounds their output and reclaims the whole process tree on timeout or cancellation |
 | `shared/text.py` | Checks control characters, bounds external text and verifies quoted passages |
+| `shared/windows_job.py` | Uses Windows Job Objects to contain and terminate process trees |
+
+---
 
 ## Troubleshooting
 
-For a rejected command, trace `runtime/dispatcher.py` → `sdk/router.py` → `app/plugin_context.py`. For a scheduled message with a missing acknowledgment, trace the target and receipt through `app/scheduling.py`, `app/delivery.py` and `sdk/delivery.py`. An HTTP 503 from event admission is recorded in `channels/onebot/server.py`.
+For a rejected command, trace `runtime/dispatcher.py`, `sdk/router.py` and `app/plugin_context.py` to check routing and principal permissions. For a scheduled message with a missing acknowledgment, trace the target and receipt through `app/scheduling.py`, `app/delivery.py` and `sdk/delivery.py`. Inbound overload returns HTTP 503. For OneBot that happens in `channels/onebot/server.py`. Generic and the Telegram webhook do it in their own `adapter.py`.
 
 [Architecture](02-architecture.md) · [Plugin development](03-plugin-development.md) · [API reference](05-api-reference.md)

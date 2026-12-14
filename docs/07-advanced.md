@@ -2,10 +2,10 @@
 
 中文 | [English](en/07-advanced.md)
 
-有些功能不能在一次命令里完成。例如，小青可能要等用户回答下一步，在后台运行几分钟，或在指定时间发消息。本章会带你处理这些情况，再说明并发、数据保存、错误处理、验证和部署。
+本篇讲插件在单条命令之外用到的机制，以及运行小青的做法：权限、多轮会话、后台任务、定时任务、服务、网页、并发背压、缓存、错误边界、调试和部署。这些机制由 Core 的运行层提供，插件通过 Manifest 声明和 `context` 使用它们。
 
 > [!TIP]
-> 先用 [插件开发指南](03-plugin-development.md) 写好一个基础插件，再按需要阅读本章。完整签名见 [API 参考](05-api-reference.md)。
+> 先用 [插件开发指南](03-plugin-development.md) 写好一个基础插件，再按需要阅读本篇。完整签名见 [API 参考](05-api-reference.md)。
 
 ---
 
@@ -32,11 +32,11 @@
 | `permission` | `public` 给所有人使用，`group_admin` 给当前群群主、群管理员和 Bot 管理员使用，`bot_admin` 只给 Bot 管理员使用。子节点只能收紧权限 |
 | `contexts` | 可以在 `private`、`group` 中的哪些地方使用。子节点只能使用父子都允许的场景 |
 
-以下情况都使用同一项检查：
+绑定组里任意一个账号写在 `admin_user_ids` 里，整组都是 Bot 管理员。以下情况都使用同一项检查：
 
 - 执行命令：用户直接发送和 agent 通过 `command_runner` 代为执行时，规则相同。
 - 继续会话：每次收到后续消息前，Core 会检查这个人能不能使用会话所属插件的至少一条顶层命令。都不能用时，关闭会话。没有顶层命令的插件不受这项检查影响。
-- 提供其他能力：密钥管理跟随 `/set_secret`，QQ 操作（`channel_actions`）跟随 `/channel`，用户触发的 arXiv 摘要跟随 `/codex`。agent 的本机工具、SSH 和 Codex 分别跟随 `/shell`、`/ssh`、`/codex`。忘掉一个范围（`scope_forget`）在私聊中跟随 `/xc reset`，在群里跟随 `/xc reset confirm`。每次使用前，Core 都会按当前配置复核。插件自己的 arXiv 定时任务由系统执行，可以直接使用摘要能力。
+- 提供其他能力：密钥管理跟随 `/set_secret`，通道原始操作（`channel_actions`）跟随 `/channel`，用户触发的 arXiv 摘要跟随 `/codex`。agent 的本机工具、SSH 和 Codex 分别跟随 `/shell`、`/ssh`、`/codex`。忘掉一个范围（`scope_forget`）在私聊中跟随 `/xc reset`，在群里跟随 `/xc reset confirm`。每次使用前，Core 都会按当前配置复核。插件自己的 arXiv 定时任务由系统执行，可以直接使用摘要能力。
 - 给模型看命令：agent 的命令清单只显示发起人当前能用的命令。
 
 如果一条命令里的操作需要不同权限，把它们拆成子命令。例如，Minecraft 的 `/mc` 对所有人开放，但把 `/mc run` 限定给 Bot 管理员：
@@ -61,12 +61,12 @@
 from core.sdk.router import resolve_context_subcommand
 
 # 按 Core 已校验权限的子命令分发，避免自行分词绕过权限声明
-subcommand, arguments = resolve_context_subcommand(context, "minecraft.mc", args)
+subcommand, rest = resolve_context_subcommand(context, "minecraft.mc", request.args)
 if subcommand == "run":
-    return await run_server_command(arguments)
+    return await _handle_mc_command(rest, target)
 ```
 
-这里的 `run_server_command()` 是插件自己的处理函数。写数据的操作也要确认调用从哪个子命令进入，例如 color 只接受 `add`、`delete` 节点。
+这里的 `_handle_mc_command()` 是 Minecraft 插件自己的处理函数。写数据的操作也要确认调用从哪个子命令进入，例如 color 只接受 `add`、`delete` 节点。
 
 > [!WARNING]
 > 不要用 `is_bot_admin` 替代命令声明，也不要自己分词来选择受限的操作。`context.capabilities.is_bot_admin` 只用于检查具体对象的权限，例如只有任务的发起人或 Bot 管理员能停止某个 agent 任务。
@@ -75,7 +75,7 @@ if subcommand == "run":
 
 ## 多轮会话模式
 
-玩猜数字时，插件要记住答案和已猜次数，再等用户发来下一个数字。会话会把后续消息交给同一个插件，并保存每一步的数据：
+玩猜数字时，插件要记住答案和已猜次数，再等用户发来下一个数字。会话把后续消息交给同一个插件的 `handle_session()`，并保存每一步的数据：
 
 ```mermaid
 flowchart TD
@@ -86,55 +86,18 @@ flowchart TD
     E --> F["end_session()"]
 ```
 
-下面的例子会让用户猜 1 到 100 之间的数字，猜对后结束会话：
+创建、读取、更新和结束会话的写法见[插件开发指南的会话](03-plugin-development.md#会话)，`handle_session()` 的返回值和异常处理见 [`handle_session()`](03-plugin-development.md#handle_session)，退出词和 `close_session()` 见 [`close_session()`](03-plugin-development.md#close_session)，接口见 [Session API](05-api-reference.md#session-api)。完整的猜数字例子见 `plugins/guess_number/`。下面是这套机制的几个边界：
 
-```python
-# plugins/guess_number/main.py
-import random
-
-from core.sdk.args import parse_int
-from core.sdk.plugin_base import segments
-
-
-async def handle(request, context):
-    # 启动 5 分钟会话并写入初始谜底与计数
-    await context.create_session(
-        {"answer": random.randint(1, 100), "attempts": 0},
-        timeout=300.0,
-    )
-    return segments("请输入 1 到 100 的整数")
-
-
-async def handle_session(request, context):
-    text, session = request.text, request.session
-    # 直接在工作副本 session 上修改，函数正常返回后由 Core 一次提交
-    value = parse_int(text, minimum=1, maximum=100)
-    if value is None:
-        return segments("请输入 1 到 100 的整数")
-
-    attempts = session.get("attempts", 0) + 1
-    session.set("attempts", attempts)
-    answer = session.get("answer")
-    if value == answer:
-        await context.end_session()
-        return segments(f"猜对了，一共猜了 {attempts} 次")
-    return segments("大了" if value > answer else "小了")
-```
-
-调用 `handle_session()` 时，Core 会锁住这份会话，并把工作副本传给插件。你直接修改 `session`，函数正常返回后，修改才会保存。如果函数抛出异常，Core 会丢弃修改、调用插件的 `close_session()`，然后结束会话。函数返回 `None` 时，修改仍会保存，但消息还会继续匹配命令。
-
-> [!WARNING]
-> 不要在 `handle_session()` 里调用 `context.update_session()`。它会尝试再次修改已经锁住的会话，并抛出 `RuntimeError`。在命令入口或单独的后台任务里修改会话时，才使用 `update_session()`。它会等正在处理的消息结束。
-
-一次修改只能访问一个会话，不能在回调里再读写其他会话。需要协调多个用户或群时，把协调代码放在回调外面，用业务数据库或专用锁保存结果。
-
-Core 每次继续会话前，都会按上面的规则检查权限。用户失去权限，或当前场景不再允许使用时，Core 会调用插件的 `close_session()`、结束会话，并回复 `你在这里已经不能再用这个功能，会话已关闭`。退出词、失败后的清理等规则见 [`close_session()`](03-plugin-development.md#close_session)，完整会话接口见 [Session API](05-api-reference.md#session-api)。
+- Core 调用 `handle_session()` 时，会锁住这份会话，并把工作副本交给插件。你直接修改 `request.session`，函数正常返回后，修改才会保存。函数抛出异常时，Core 丢弃修改、调用 `close_session()` 并结束会话。
+- 在 `handle_session()` 里调用 `context.update_session()` 会尝试再次修改已经锁住的会话，抛出 `RuntimeError`。在命令入口或单独的后台任务里调用它，会等正在处理的消息结束。
+- 一次修改只能访问一个会话，不能在回调里再读写其他会话。需要协调多个用户或群时，把协调代码放在回调外面，用业务数据库或专用锁保存结果。
+- Core 每次继续会话前，都会按上面的权限规则检查。用户失去权限，或当前场景不再允许使用时，Core 会调用插件的 `close_session()`、结束会话，并回复 `你在这里已经不能再用这个功能，会话已关闭`。
 
 ---
 
 ## 后台任务模式
 
-一次分析可能要运行 10 分钟，但插件入口的时限默认是 60 秒。你可以让命令先保存任务、立即回复任务编号，再由插件自己的后台程序继续：
+一次分析可能要运行 10 分钟，但插件入口有执行时限，见[插件执行配置](06-configuration.md#插件执行配置)。你可以让命令先保存任务、立即回复任务编号，再由插件自己的后台程序继续：
 
 ```mermaid
 flowchart LR
@@ -151,7 +114,7 @@ flowchart LR
 
 - **能排多少**：限制每个用户、每个标签和整个插件的排队数量。达到上限时，直接告诉用户队列已满。
 - **能同时运行几个**：限制并行任务数。
-- **怎么取消**：区分排队中和正在运行的任务，并停掉它启动的整棵进程树。
+- **怎么取消**：区分排队中和正在运行的任务，并停掉它启动的整棵进程树，外部命令用 [`run_process()`](05-api-reference.md#外部命令)。
 - **重启后怎么办**：决定哪些任务继续、哪些标为中断。用幂等键识别同一个任务，避免重复执行。
 - **最多产生多少内容**：限制输出字节数、文件和消息数量。
 - **停机清理**由插件的 `shutdown(context)` 完成。保存仍需恢复的作业，等待持有的资源释放。
@@ -176,21 +139,21 @@ agent 还处理了一种特殊情况：命令先预留一张图片并返回发�
 | 工作日 09:00 | `{"day_of_week": "mon-fri", "hour": 9}` |
 | 每月 1 日 | `{"day": 1, "hour": 0}` |
 
-同一个插件任务还没结束时，Core 不会再启动一份。错过的多次执行会合并为一次，错过超过 60 秒就不再补跑。
+同一个插件任务还没结束时，Core 不会再启动一份。错过的多次执行会合并为一次，错过超过 60 秒的就放弃这次执行。
 
 Core 启动时根据已加载的插件清单登记定时任务，停机时停止调度并等待在途任务结束。
 
-一条通知要发到多个群时，用 `core.sdk.delivery` 把通知和各群的进度保存在磁盘。定时入口恢复待办，为尚待处理的群返回 `list[ScheduledDelivery]`。没有投递时返回 `[]`。Core 检查每个目标并发送，把实际结果交给每条消息指定的 `settle` 函数。
+一条通知要发到多个群时，用 `core.sdk.delivery.Fanout` 把通知和各群的进度保存在磁盘。定时入口恢复待办，为尚待处理的群返回 `list[ScheduledDelivery]`，没有投递时返回 `[]`。Core 检查每个目标并发送，把实际结果交给每条消息指定的 `settle` 函数。接口见 [API 参考的调度](05-api-reference.md#调度)。
 
 CHIME 和地震快讯会在明确送达或结果未知时将该群记为完成，明确失败时留下待办供下次重试。结果未知的群可能漏收一则通知。全部群处理完毕后，插件更新通知基线或读取位置，再清除待办。参见 [CHIME 定时通知](../plugins/chime/README.md#定时通知)和[地震快讯定时投递](../plugins/earthquake/README.md#定时投递)。
 
-CHIME 和地震快讯各自创建 `core.sdk.delivery.Fanout(filename, commit)`，每个实例拥有独立的锁、进度文件和提交回调。持锁调用 `await fanout.prepare(context)` 时，只要结果有值就直接返回，空列表也要返回。仅当结果为 `None` 时才创建新通知。插件入口导出实例的 `confirm_delivery`、`settle_delivery` 和 `forget` 方法。每个文件保存一条通知，最多 1,000 个互不重复的目标和 1,000 个消息段，`event_id` 最多 256 个字符。
+CHIME 和地震快讯各自创建 `Fanout(filename, commit)`，每个实例拥有独立的锁（`fanout.lock`）、进度文件和提交回调。持锁调用 `await fanout.prepare(context)` 时，只要结果不是 `None` 就直接返回，空列表也要返回。只有结果为 `None` 时才用 `create_pending()` 创建新通知。插件入口导出实例的 `confirm_delivery`、`settle_delivery` 和 `forget` 方法。每个文件保存一条通知，通知里相同的目标只留一个。
 
 ---
 
 ## 声明式服务
 
-例如，`smalltalk` 想把回复变成语音时，调用 Core 暴露的 `voice` 服务。Core 按加载状态和双方声明验证请求。
+例如，`smalltalk` 想把回复变成语音时，调用 `voice` 插件提供的 `voice.synthesize_text` 服务。Core 按加载状态和双方声明验证请求。
 
 提供服务的插件在 `services` 中导出函数，并写明谁能调用，字段见 [声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。使用服务的插件写上 `uses_services`：
 
@@ -204,9 +167,9 @@ CHIME 和地震快讯各自创建 `core.sdk.delivery.Fanout(filename, commit)`�
 
 每次调用时，Core 按提供方的声明核对调用方、发起人的身份和命令权限。服务调用使用提供方的排队、并发与超时策略。
 
-不写 `callers` 的是开放服务，例如 `companion.offer` 和 `companion.retract`，任何声明了 `uses_services` 的插件都能调用。开放服务可能收到任何插件写错的数据。提供方要返回错误说明，不要抛出异常。连续的异常会让 Core 暂停整个提供方插件，其他插件也无法继续使用它。
+不写 `callers` 的是开放服务，例如 `companion.offer` 和 `companion.retract`，任何声明了 `uses_services` 的插件都能调用。开放服务可能收到任何插件写错的数据，提供方要返回 `{"error": 说明}` 这样的错误说明，调用方才能处理。抛出的异常会原样交给调用方。
 
-调用其他插件只需要改双方的清单。Core 自己的特权能力（例如管理密钥、执行本机命令）由 `core/runtime/models.py` 的 `_CAPABILITY_CONTRACTS` 写明发给哪些插件，新增时同时更新签发逻辑和测试。
+调用其他插件只需要改双方的清单。Core 自己的特权能力（例如管理密钥、执行本机命令）由 `core/runtime/models.py` 的 `_CAPABILITY_CONTRACTS` 写明发给哪些插件，对应的命令权限写在 `CAPABILITY_COMMANDS` 里，新增时同时更新签发逻辑和测试。
 
 ---
 
@@ -214,21 +177,15 @@ CHIME 和地震快讯各自创建 `core.sdk.delivery.Fanout(filename, commit)`�
 
 有些插件除了聊天命令，还需要网页界面。例如，Pendo 让你在浏览器中管理日程。插件只写页面和接口，监听端口、登录、CSRF 检查和安全响应头由 Core 负责。
 
-先在 `plugin.json` 里声明：
+先在 `plugin.json` 里声明，字段见[网页字段](03-plugin-development.md#网页字段)：
 
 ```json
 {"web": {"app": "create_web", "path": "/notes", "title": "便签"}}
 ```
 
-| 字段 | 说明 |
-|---|---|
-| `app` | 入口模块里的函数 `create_web(context)`，返回 Starlette、FastAPI 等 ASGI 应用 |
-| `path` 和 `title` | 需要登录的页面。`path` 是 `/` 或一段小写路径，不能和其他插件重复；`title` 是其他页面的导航里显示的名字 |
-| `port` | 公开的页面，单独监听这个端口，不用登录。部署者可以用 `plugins.<插件>.web_port` 覆盖 |
+写 `path` 和 `title` 的页面挂在登录站点里，写 `port` 的公开页面单独监听一个端口，不用登录。公开页面使用自己的端口，部署时可以和登录页面放在不同的域名下，原因见[网页服务](06-configuration.md#网页服务)。
 
-`path` 和 `port` 只能写一种。公开页面使用自己的端口，部署时可以和登录页面放在不同的域名下，原因见[网页服务](06-configuration.md#网页服务)。
-
-`create_web` 在所有插件加载完以后调用一次，关闭小青时网页先停、插件后停。它抛出异常时记录日志，只有这个页面打不开。页面和机器人在同一个事件循环里运行，耗时的同步工作写成普通函数的接口（框架会放进线程），或者用 `run_sync`。
+`app` 指向的函数（这里是 `create_web(context)`）在所有插件加载完以后调用一次，返回 Starlette、FastAPI 等 ASGI 应用。关闭小青时网页先停、插件后停。它抛出异常时记录日志，只有这个页面打不开。页面和机器人在同一个事件循环里运行，耗时的同步工作写成普通函数的接口（框架会放进线程），或者用 `run_sync`。
 
 ### 登录的人
 
@@ -239,98 +196,36 @@ from core.sdk.web import web_visitor
 async def my_notes(request):
     visitor = web_visitor(request)
     if visitor is None:
-        return JSONResponse({"message": "请先登录"}, 401)
+        return JSONResponse({"ok": False, "message": "请先登录"}, 401)
 
     async def work(context):
         return await load_notes(context, context.principal.person_id)
 
-    return JSONResponse({"data": await visitor.run(work)})
+    return JSONResponse({"ok": True, "data": await visitor.run(work)})
 ```
 
-`web_visitor()` 没有人登录时返回 `None`。哪些接口要登录由插件决定，静态文件通常不用。登录的人有这些属性：
+`web_visitor()` 没有人登录时返回 `None`。哪些接口要登录由插件决定，静态文件通常不用。登录的人（`WebVisitor`）有 `owner`、`account`、`csrf_token` 和 `run(work)`，完整说明见 [API 参考的网页接口](05-api-reference.md#网页接口coresdkweb)。
 
-| 属性 | 说明 |
-|---|---|
-| `owner` | 数据归属的主账号，每次请求按当时的绑定换算 |
-| `account` | 登录时用的账号。签发要长期使用的凭据时记它，解绑后凭据就读不到主账号的数据 |
-| `run(work)` | 执行 `work(context)`。`context` 和他此刻亲自私聊这个插件时拿到的一样，包括是不是 Bot 管理员和能用哪些服务 |
+写网页代码时要记住两点：`account` 是登录时用的账号，签发要长期使用的凭据时记它，解绑后凭据就读不到主账号的数据；`run(work)` 里的 `context` 和他此刻亲自私聊这个插件时拿到的一样，包括是不是 Bot 管理员和能用哪些服务。
 
 > [!WARNING]
 > 是谁只能从 `web_visitor()` 取得，不要相信请求参数里的用户编号。
 
 ### 登录和写请求
 
-登录站点的根地址下有 `session`，所有登录页面共用：
+登录站点的根地址下有 `session`，所有登录页面共用。它的响应都是 `{"ok": true, "data": ...}` 或 `{"ok": false, "message": ...}`：
 
 | 请求 | 作用 |
 |---|---|
-| `GET session` | 返回 `{"owner_id", "csrf_token", "sites"}`。没登录时是 401。`sites` 是能去的页面，`path` 相对登录站点的根地址 |
-| `POST session`，`{"code": 登录码}` | 登录，返回内容同上 |
+| `GET session` | `data` 是 `{"owner_id", "csrf_token", "sites"}`。没登录时是 401。`sites` 是能去的页面，每项有 `path` 和 `title`，`path` 相对登录站点的根地址 |
+| `POST session`，`{"code": 登录码}` | 登录，成功时返回内容同上并设置会话 Cookie。请求的 `Content-Type` 不是 `application/json` 时返回 415，登录码无效或已过期时返回 401 |
 | `DELETE session` | 退出 |
 
-登录后的写请求要在 `X-CSRF-Token` 头里带上 `csrf_token`，Core 在请求到达插件之前检查，不对就返回 403。登录码由插件的命令私聊发给用户，见 [`capabilities.web`](05-api-reference.md#web)。
+登录的人发来的写请求要在 `X-CSRF-Token` 头里带上 `csrf_token`，Core 在请求到达插件之前检查，不对就返回 403。登录码由插件的命令私聊发给用户，见 [`capabilities.web`](05-api-reference.md#web)。
 
-页面地址都写成相对地址，例如 `api/notes`、`../session`，放在反向代理的子路径下也能用。每个站点的 `shared/` 下有共用的像素字体和 `theme.css`（颜色、基础元素和按钮）。
+页面地址都写成相对地址，例如 `api/notes`、`../session`，放在反向代理的子路径下也能用。每个站点的 `shared/` 下有共用的像素字体和 `theme.css`（颜色、基础元素和按钮）。`core.sdk.web` 的完整接口见 [API 参考](05-api-reference.md#网页接口coresdkweb)。
 
 完整例子见 `plugins/xiaoqing_companion/website.py` 和 [Pendo 架构说明](../plugins/pendo/ARCHITECTURE.md)。
-
----
-
-## URL 处理扩展
-
-群友可能发来一个普通网页，也可能发来指向内网设备的地址。如果插件直接访问它，就可能把内网内容带到群里，或被很大的页面占住。单 URL 消息会先在 Dispatcher 的 URL 阶段检查，再由 URL Parser 处理：
-
-1. 规范化 URL。
-2. 检查 scheme、DNS、目标网段和每次重定向。
-3. 限制连接时间、总时长和响应大小。
-4. 检查内容类型。
-5. 提取长度受限的标题和摘要，以及受支持的媒体。
-6. 生成 OneBot 消息段。
-
-在你的插件里抓取公开网页时，使用同一个安全客户端：
-
-```python
-from core.shared.bounded_http import fetch_public_html
-
-# 不可信网页链接先经 fetch_public_html 校验公网地址与重定向，再解析预览
-response = await fetch_public_html(url, timeout_seconds=10)
-if response is None:
-    return segments("这个网页没有可用的预览")
-```
-
-HTTP 状态不成功，或返回的不是 HTML 时，函数返回 `None`。目标地址不安全或重定向过多时，抛出 `UnsafeUrlError`。响应过大或格式不对时，抛出 `SafeHttpError`。超时和其他网络错误也会抛出异常，插件要自己处理。
-
-`core.shared.bounded_http` 会检查目标地址和重定向，并限制下载大小。固定地址的 API 可以使用 `core.shared.bounded_http` 限制响应，但地址由用户或外部内容决定时，要使用 `core.shared.bounded_http`。业务代码只处理已经通过这些检查的内容。
-
-> [!WARNING]
-> 不要用 `context.http_session.get()` 直接访问用户发来的地址。它不会自动检查内网地址、DNS 和重定向。完整示例见 [HTTP](03-plugin-development.md#http)。
-
----
-
-## Smalltalk Provider
-
-插件在 `plugin.json` 的 `message_roles` 数组中声明路由角色。`default_chat` 是配置省略时的闲聊入口，`ambient_chat` 允许当前闲聊插件自行判断是否参与群聊，`url` 处理单链接。每个角色同时只由一个已加载的插件提供。卸载会释放角色。明确指定的插件不可用时，普通消息保持静默。
-
-`plugins.smalltalk_provider` 选择提供 `handle_smalltalk()` 的插件。
-
-```python
-async def handle_smalltalk(request, context): ...
-```
-
-闲聊插件可以按需加入这些步骤：
-
-- 判断要不要回应
-- 控制每个用户、群和会话的回复频率
-- 整理上下文和图片
-- 决定怎么回复
-- 通过 AI route 生成内容
-- 检查准备发送的回复
-- 返回或发送消息段
-- 学习记忆和表达习惯
-
-命令、URL、会话和普通闲聊分别处理。闲聊插件只负责回复普通聊天，不用再匹配命令，见 [处理流程](08-message-flow.md#5-dispatcher-ag-流程)。
-
-明确叫到小青时，`xiaoqing_chat` 会通过 `agent.handle_turn` 询问 `xiaoqing_agent` 要不要接手，同时生成聊天回复。agent 接手时，聊天会放弃自己生成的回复。agent 不接手时，就使用已经开始生成的回复，不必从头等待。
 
 ---
 
@@ -338,17 +233,17 @@ async def handle_smalltalk(request, context): ...
 
 多个群同时发来慢请求时，如果不限制任务数量，它们会占满线程、内存或外部服务的额度。Core 分三层限制任务，并在任务过多时让新任务等待，或直接拒绝它：
 
-1. `max_concurrency`：控制 Dispatcher 同时处理的消息，默认是 5 条。超过后，新消息会排队。
-2. `plugin_execution`：控制每个插件同时处理的请求、等待数量和时限。`parallel` 插件默认同时处理 4 次调用，另有 64 次可以等待。排队和执行合计默认最多 60 秒。
-3. `run_sync()` 将阻塞操作提交给共用的四个工作线程。`global_sync_queue_limit` 控制全局等待容量。调用方超时后，已经运行的线程仍持有名额，直到实际退出。
+1. Dispatcher 的 `max_concurrency` 控制同时处理的消息数。超过后，新消息排队。
+2. 每个插件的执行门按 `plugin_execution` 控制同时处理的请求、等待数量和时限。排队和执行共用一个时限。
+3. `run_sync()` 把阻塞操作提交给所有插件共用的 4 个工作线程，`global_sync_queue_limit` 控制全局等待容量。调用方超时后，已经运行的线程仍占着名额，直到函数真正退出。
 
-达到上限后的用户提示取决于入口。命令和会话中的插件繁忙时，用户会看到 `⚠️ 插件繁忙，请稍后重试（request_id：3f9a1c2e）`。其他状态是“执行超时”“正在重载或已卸载”“当前不可用”，会话中的“插件”会写成“会话插件”。URL 和普通闲聊不会发送这条提示，只记录日志。request ID 可以帮你找到对应记录。
+各项的默认值见[插件执行配置](06-configuration.md#插件执行配置)和[配置详解](06-configuration.md)。调用超时与队列已满是两种独立的结果，用户看到的提示取决于入口，见[插件执行](08-message-flow.md#8-插件执行)。排查时按 request ID 找到相应入口的日志，再核对对应的限制。
 
-调用超时与队列已满是两种独立的结果。排查时按 request ID 找到相应入口，再核对其限制。[插件执行配置](06-configuration.md#插件执行配置)
-
-`gather_bounded()` 按输入顺序返回结果。首个异常或外层取消会取消并等待同批工作任务结束，关闭剩余的协程。下面的示例限制同时发出的请求数。
+`gather_bounded()` 按输入顺序返回结果。首个异常或外层取消会取消并等待同批工作任务结束，关闭剩余的协程。下面的示例限制同时发出的请求数：
 
 ```python
+from core.sdk.plugin_base import gather_bounded
+
 # 限制同时执行的外部请求数，避免一次批量查询打满连接或超时
 results = await gather_bounded(
     (fetch_one(item) for item in items),
@@ -388,9 +283,9 @@ cache = BoundedFileCache(
 path = cache.put("preview.png", payload)
 ```
 
-`put()` 返回保存的路径。单个文件超过总上限时，返回 `None`。之后用 `cache.get_any(("preview.png",))` 查找，没有时返回 `None`。读取和保存都会访问磁盘。在异步入口中，用 `run_sync()` 调用它们。
+`put()` 返回保存的路径。单个文件超过总上限时，返回 `None`。之后用 `cache.get_any(("preview.png",))` 查找，没有时返回 `None`。`put_if_absent(name, payload)` 用于按内容命名的条目，返回 `(路径, 是否新增)`，`prune()` 立即清理一次。读取和保存都会访问磁盘。在异步入口中，用 `run_sync()` 调用它们。
 
-新旧和过期都按文件修改时间计算，不需要另存元数据。缓存键就是调用方提供的安全文件名，插件通常会用整理后的输入生成摘要作为文件名。不合规的文件名会抛出 `ValueError`。每次操作都会检查整个目录，所以给每种缓存使用单独的目录，并把文件数限制在几千个以内。缓存和业务数据库也要放在不同目录：缓存可以删除后重新生成，业务数据库则要备份和恢复。
+新旧和过期都按文件修改时间计算，不需要另存元数据，读取命中时会刷新这个时间。缓存键就是调用方提供的安全文件名：以字母或数字开头，只含字母、数字、`.`、`_` 和 `-`，最长 128 个字符，插件通常会用整理后的输入生成摘要作为文件名。不合规的文件名会抛出 `ValueError`。每次操作都会检查整个目录，所以给每种缓存使用单独的目录，并把文件数限制在几千个以内。缓存和业务数据库也要放在不同目录：缓存可以删除后重新生成，业务数据库则要备份和恢复。
 
 ### 数据库
 
@@ -398,11 +293,12 @@ path = cache.put("preview.png", payload)
 
 - 只让一个插件负责这个数据库的表和文件。
 - 把必须一起成功的修改放进同一个显式事务。
-- 用一张表记录 schema 版本。
-- 启动时把旧数据迁移到当前版本。
-- 用 `quick_check` 检查数据库，也检查备份能否读取。
+- 启动时创建缺少的表和索引，运行时只读写当前结构。表结构变化时，用离线脚本迁移已有数据库。
+- 用 `PRAGMA quick_check` 检查数据库，也检查备份能否读取。
 - 查询用户数据时，始终限定用户范围。
 - 启用 WAL 后，用 SQLite 支持的一致备份方式，不要只复制主数据库文件。
+
+按人保存的数据还要跟随账号绑定搬家，见[插件开发指南的个人数据归属](03-plugin-development.md#个人数据归属)。
 
 ---
 
@@ -413,8 +309,8 @@ path = cache.put("preview.png", payload)
 | 错误来源 | 处理方式 |
 |---|---|
 | 用户输入 | 说明哪个字段不对、允许的范围和正确用法 |
-| 第三方 HTTP | 分别处理超时、HTTP 状态码、内容类型和响应过大 |
-| AI Provider | 按 route 配置重试或换用 fallback，遵守总时限，并记录使用的模型信息 |
+| 第三方 HTTP | 分别处理超时、HTTP 状态码、内容类型和响应过大，写法见[插件开发指南的 HTTP](03-plugin-development.md#http) |
+| AI Provider | 按 route 的 `max_retry` 和 `fallback_on` 重试或换用后备模型，遵守总时限，并记录使用的模型信息 |
 | 文件与数据库 | 用原子写入或事务回滚避免只改一半，检查数据是否完整，并准备备份 |
 | 后台任务 | 记录任务状态，处理取消、进程树清理和重启恢复 |
 | 生命周期 | 由创建资源的代码关闭它，应用按相反顺序停止 |
@@ -427,19 +323,11 @@ path = cache.put("preview.png", payload)
 
 ## 调试与验证
 
-修改插件后运行定向测试。命令路由和本地过载恢复另有独立的验收入口。
+修改插件后运行定向测试，再用本地验收脚本检查命令路由。
 
 ### DEBUG 日志
 
-要查看详细日志，把 `level` 设为 `DEBUG`。Core、插件和脚本会写出 DEBUG 日志，第三方库仍保持 `WARNING`：
-
-```json
-{
-  "logging": {"level": "DEBUG"}
-}
-```
-
-只想查看某个模块、插件或第三方库时，保持原来的 `level`，在 `levels` 中写上对应的 logger 名：
+要查看详细日志，把配置里 `logging.level` 设为 `DEBUG`，只想看某个模块、插件或第三方库时，在 `logging.levels` 里写上对应的 logger 名，改完重启主进程：
 
 ```json
 {
@@ -447,12 +335,7 @@ path = cache.put("preview.png", payload)
 }
 ```
 
-第三方库给消息模板传了参数时，整条日志写成 `<redacted>`。
-
-> [!WARNING]
-> 如果库代码已经把参数拼进消息，没有单独传递，Core 会原样写出整条消息。打开第三方库的 DEBUG 日志前，要先考虑消息里可能包含哪些敏感信息。
-
-修改后重启主进程。日志级别和行格式见 [配置详解的日志配置](06-configuration.md#日志配置)。
+第三方库的日志只有在传了格式化参数时才会写成 `<redacted>`，库代码已经把参数拼进消息时，Core 会原样写出整条消息。打开第三方库的 DEBUG 日志前，先考虑消息里可能包含哪些敏感信息。日志级别、行格式和第三方库的规则见 [配置详解的日志配置](06-configuration.md#日志配置)。
 
 ### 定点测试
 
@@ -472,24 +355,19 @@ python -m mypy plugins/<plugin>
 python scripts/run_command_matrix.py
 ```
 
-它在临时目录中检查三个只读命令的回复内容和目标。
+它在临时目录中用私聊和群聊事件检查三个只读命令（`/echo`、`/回显` 和 `/hello`）的回复内容和目标。
+
+---
 
 ## 生产运行
 
-管理员可在私聊中使用 `/set_secret` 更新已有凭据。变更文件、连接 token 或插件源码时，停止服务，保存完整文件，再启动服务并验证连接。[配置生效矩阵](06-configuration.md#生效矩阵)
+管理员可在私聊中使用 `/set_secret` 更新已有凭据。变更配置文件、连接 token 或插件源码时，停止服务，保存完整文件，再启动服务并验证连接，各项改动何时生效见[生效矩阵](06-configuration.md#生效矩阵)。
 
 给 Bot 使用专用系统用户，只开放必要的文件权限，并限制它能访问的外部网络。日志要轮转，数据要备份，还要定期检查服务状态。
 
 ### Windows
 
-Windows 下的后台守护与日志轮转启动链（`run-bot.vbs` → `run-bot-monitor.ps1` → `run_process_with_rotating_logs.py`）和启停步骤见 [快速开始的 Windows 生产启动](01-getting-started.md#windows-生产启动)，启动前配置见 [配置详解的 Windows 生产启动](06-configuration.md#windows-生产启动)。
-
-为防止 `stop-bot.vbs` 误停其他进程，或在停止期间又被监控器重新拉起，脚本在内部做了四层保护：
-
-- 停止过程与监控器共用同一个仓库级互斥量，阻止停止期间启动新监控器。
-- 结束进程前，再次核对 PID、进程名和绝对命令路径。
-- 通过 CIM 读取进程信息时，最多短间隔重试三次。
-- 遇到更高权限启动的进程时，请求一次 UAC 授权并在提权后重新核对进程再停止。
+Windows 下的后台守护与日志轮转启动链（`run-bot.vbs` → `run-bot-monitor.ps1` → `run_process_with_rotating_logs.py`）和启停步骤见[快速开始的 Windows 生产启动](01-getting-started.md#windows-生产启动)。启动前的配置，以及停止脚本（`stop-bot.vbs`）怎样避免误停其他进程，见[配置详解的 Windows 生产启动](06-configuration.md#windows-生产启动)。
 
 ### systemd
 
@@ -502,8 +380,9 @@ After=network-online.target
 
 [Service]
 Type=simple
+User=xiaoqing
 WorkingDirectory=/path/to/XiaoQing
-ExecStart=python main.py
+ExecStart=/path/to/XiaoQing/.venv/bin/python main.py
 Restart=on-failure
 RestartSec=5
 
@@ -511,7 +390,7 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-把 `WorkingDirectory` 换成小青所在的目录，并为服务设置运行用户。在这个用户的环境中，`python` 要可用，所需依赖也要已安装。如果使用虚拟环境，把 `ExecStart` 中的 `python` 换成该环境里 Python 的绝对路径。这里启动的仍是 `python main.py`。
+把 `/path/to/XiaoQing` 换成小青所在的目录，`User` 换成运行小青的系统用户，`ExecStart` 里的 Python 换成这个用户安装了依赖的解释器的绝对路径。这里启动的仍是 `python main.py`。
 
 ### Docker
 
@@ -521,7 +400,7 @@ WantedBy=multi-user.target
 docker build -t xiaoqing .
 ```
 
-镜像在 `/app` 中运行 `python main.py`。`.dockerignore` 会避免把本机的 `config.json`、`secrets.json`、运行数据和日志放进镜像。
+镜像基于 `python:3.13-slim`，在 `/app` 中运行 `python main.py`。`.dockerignore` 会避免把本机的 `config.json`、`secrets.json`、运行数据和日志放进镜像。
 
 启动容器时，把准备好的配置目录挂载到 `/app/config`，把 `/app/data` 和 `/app/logs` 挂载到会长期保存的位置。
 

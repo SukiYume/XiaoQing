@@ -1,10 +1,10 @@
 # 01 - 快速开始
 
-本节使用通道 ID 为 `qq` 的 OneBot 适配器。Telegram 和 Generic HTTP/WS 也能独立运行。请在两个配置文件的 `channels` 下填写同名通道，详见[通道配置](06-configuration.md)。
-
 中文 | [English](en/01-getting-started.md)
 
 跟着本章做完，你会有一个能在 QQ 里回话的小青：你私聊发 `/echo 你好`，她回 `你好`。这一步不需要模型密钥，先把它跑通，再配置需要模型或外部账号的插件。以下终端命令适用于 Git Bash、macOS 和 Linux。
+
+本章的例子用 ID 为 `qq` 的 OneBot 通道。只用 Telegram 或自己写的客户端也可以，把第 3 步换成[通道配置](06-configuration.md#qqtelegram-与自定义通道)里对应的小节，其余步骤相同。
 
 > [!TIP]
 > 想先了解整体架构和术语，可以先浏览 [项目概览](00-overview.md)。如果你已经跑通小青、只需要调整参数或查看插件命令，可以直接跳到 [配置详解](06-configuration.md) 或 [插件使用手册](09-plugins.md)。
@@ -43,8 +43,8 @@ python -m pip install -r requirements.txt
 
 | 扩展名 | 用途 |
 |---|---|
-| `plugins` | 插件常用依赖（`requests`、`beautifulsoup4`、`pillow`、`numpy`、`matplotlib`、`python-dateutil`） |
-| `web` | Pendo Web 依赖（默认已包含在核心依赖中，保留独立安装入口） |
+| `plugins` | 插件常用依赖（`requests`、`beautifulsoup4`、`pillow`、`numpy`、`matplotlib`） |
+| `web` | 不额外安装东西，网页依赖已包含在核心依赖里 |
 | `jupyter` | Jupyter 执行内核（`jupyter-client`、`ipykernel`） |
 | `astro` | 天文工具插件（`astropy`、`scipy`） |
 | `ssh` | SSH 远程控制插件（`paramiko`） |
@@ -126,7 +126,7 @@ Copy-Item config/secrets.json.example config/secrets.json
 - `plugins.xiaoqing_companion.default_on`：列出默认打开账本的人或群。账本开着的人，小青会主动私聊。
 - `plugins.arxiv_filter.offer_scopes`：列出每天筛出的论文还要递进哪些账本。
 
-所有通道均使用 `format_scope` 生成范围键。可留空，由本人私聊发送 `/companion on` 开启账本。
+列表里填会话范围键，生成方法见[地址格式](06-configuration.md#地址格式)。也可以一直留空，由本人私聊发送 `/companion on` 打开自己的账本。
 
 ### 敏感配置
 
@@ -146,7 +146,7 @@ Copy-Item config/secrets.json.example config/secrets.json
 ```
 
 - `inbound_token`：OneBot 上报消息时要出示的 token，换成一串足够长的随机字符。下一节在 OneBot 里填同一个值。
-- `admin_user_ids`：Bot 管理员的完整账号，保留通道前缀并替换原始编号。管理员能使用 `/reload` 等管理命令。
+- `admin_user_ids`：Bot 管理员的完整账号，保留通道前缀并替换原始编号。管理员能使用 `/metrics`、`/set_secret` 等管理命令。
 
 > [!WARNING]
 > `config/secrets.json` 只保存在部署主机上，读取权限按运行 Bot 的账号设置。项目的 Git 忽略规则已包含这个文件，不要绕过规则把它提交进仓库。
@@ -159,11 +159,11 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 没有任何输出就说明格式正确。`JSONDecodeError` 会给出出错的行和列，常见原因是少了逗号或引号。
 
-首次启动前保存完整配置。编辑配置或凭据文件后重启进程使更改生效。[应用配置更改](06-configuration.md#应用配置更改)
+以后再改这两个文件，都要重启小青才会生效，见[应用配置更改](06-configuration.md#应用配置更改)。
 
 ### AI 插件配置
 
-`/echo` 可以在没有 AI 凭据时运行。在 `ai.providers` 定义服务地址，在 `ai.models` 定义模型。插件通过各自的 `ai.routes` 引用模型名，多个插件也能引用 `ai.chains` 中的同一组主备模型。下面的 `config/config.json` 片段让聊天和 Pendo 复用同一个文本模型。模型名与上游一致时只需填写 `provider`。
+`/echo` 不需要 AI 凭据，想聊天就要配置模型。服务地址写在 `ai.providers`，模型写在 `ai.models`，插件在自己的 `ai.routes` 里写上要用的模型名。多个插件可以共用 `ai.chains` 里的同一组主备模型。下面的 `config/config.json` 片段让聊天和 Pendo 使用同一个文本模型，模型名与上游一致时只需填写 `provider`：
 
 ```json
 {
@@ -252,7 +252,7 @@ XiaoQing 一侧对应的配置是：
 
 OneBot 也可以连到 XiaoQing 的 WebSocket `/ws` 上报。HTTP `/event` 与 WebSocket `/ws` 使用同一个 `inbound_token`，也共用同一个有上限的等待队列：同一会话的消息按到达顺序处理，队列满时拒绝新事件。只要启用了其中任何一个入口，`inbound_token` 就不能为空，否则 XiaoQing 启动失败。
 
-做开发验收时，测试客户端可以发送 `X-XiaoQing-Response-Mode: actions`。XiaoQing 会把要执行的动作放进响应 `{"actions": [...]}`，由客户端自己执行。本地命令矩阵使用这种模式，日常接入 OneBot 不需要它。
+做开发验收时，测试客户端可以发送 `X-XiaoQing-Response-Mode: actions`。XiaoQing 会把要执行的动作放进响应 `{"actions": [...]}`，由客户端自己执行。聊天评测工具 `scripts/chat_eval` 使用这种模式，日常接入 OneBot 不需要它。
 
 ### 主动 WebSocket
 
@@ -353,9 +353,9 @@ Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-
 3. 双击 `scripts/run-bot.vbs` 启动新进程。
 4. 在 `logs/xiaoqing.log` 里找到新的 `日志系统初始化完成` 一行，确认新进程已经启动。
 
-停服脚本只停当前这份部署。它用这份仓库专属的互斥量和命令行里的绝对路径核对身份，只停止该仓库的 PowerShell 监控器、负责写日志的 Python 进程、`main.py` 与指定的 NapCat 进程树。重复双击会返回同一个完成结果。
+停服脚本只停当前这份部署。它按命令行里的绝对路径找进程，只停止这个仓库的 PowerShell 监控器、负责写日志的 Python 进程、`main.py` 与指定的 NapCat 进程树。重复双击会得到同样的完成提示。
 
-如果监控器是从提升权限的 SSH、计划任务或管理员终端启动的，普通权限可能读不到它的身份。连续读取失败后，停服脚本会弹出一次 UAC。提升权限后的进程会重新核对全部身份，再停止进程树。
+如果监控器是从提升权限的 SSH、计划任务或管理员终端启动的，普通权限读不到它的命令行。这时停服脚本会弹出一次 UAC，提升权限后重新查找，再停止这些进程。
 
 ---
 
@@ -363,7 +363,7 @@ Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-
 
 先在私聊里给小青发送 `/echo 你好`。收到 `你好`，说明上报和回复两条路都通了，这一步无需模型密钥。没有收到时，按下面的 [服务消息响应排查](#服务消息响应排查) 逐项检查。
 
-接着用 `admin_user_ids` 中的私聊小青，依次发送：
+接着用 `admin_user_ids` 里的账号私聊小青，依次发送：
 
 ```text
 /help
@@ -393,7 +393,7 @@ Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-
 
 改过代码或准备上线时，再做这一节的检查。
 
-### 自动化门禁
+### 自动检查
 
 在项目根目录依次执行以下命令，每条都应正常通过：
 
@@ -413,6 +413,8 @@ python .githooks/check_private.py --all
 python scripts/run_command_matrix.py
 ```
 
+---
+
 ## 常见问题
 
 ### 启动后立即退出
@@ -430,18 +432,18 @@ python scripts/run_command_matrix.py
 
 发了 `/echo 你好` 却没有回复时，沿着消息经过的路检查：
 
-1. 确认 OneBot 与 XiaoQing 进程均处于运行状态。
+1. 确认 OneBot 与 XiaoQing 都在运行。
 2. 核对 Inbound URL 或主动 WebSocket URI。
 3. 核对上报的 Authorization Bearer 请求头与 `inbound_token`，再核对回复通道的 `onebot_token`。
 4. 在 `logs/xiaoqing.log` 中查找连接状态和 request ID，也就是每行第二个方括号里的编号。没有 `message.received`，先查上报；有 `send.start` 却没有 `send.done`，先查回复通道。
 5. 收到 `操作失败：…` 时，用它带的 request ID 找到对应的 `public_error` 行和这一轮的其他日志。
-6. 修改过公开配置或凭据时，保存完整文件并重新启动，再验证 OneBot 鉴权。
+6. 改过配置或凭据时，确认已经保存并重启，再检查一遍 OneBot 的 token。
 
 ### 群聊命令响应排查
 
 1. 确认消息以命令前缀开头，或者叫到了 Bot 名称。
 2. 确认这条命令允许在群聊里使用。
-3. 确认你的 QQ 有这条命令要求的管理员权限。
+3. 确认你的账号有这条命令要求的权限。
 4. 用 `/help <命令>` 查看它允许的场景与权限。
 
 ### 普通聊天回复较少
