@@ -7,9 +7,9 @@
     "forget": "forget",
     "owner_data": "migrate_owner",
     "services": [
-        {"name": "codex.enqueue_arxiv_summary", "callback": "enqueue_arxiv_summary_service"},
-        {"name": "codex.travel_postcards", "callback": "travel_postcards_service"},
-        {"name": "codex.agent_task", "callback": "agent_task_service"}
+        {"name": "codex.enqueue_arxiv_summary", "callback": "enqueue_arxiv_summary_service", "callers": ["arxiv_filter"], "subject": "user_or_system", "command": "codex.codex"},
+        {"name": "codex.travel_postcards", "callback": "travel_postcards_service", "callers": ["xiaoqing_life"], "subject": "system", "deferred": true},
+        {"name": "codex.agent_task", "callback": "agent_task_service", "callers": ["xiaoqing_agent"], "subject": "user", "command": "codex.codex", "deferred": true}
     ],
     "commands": [
         {

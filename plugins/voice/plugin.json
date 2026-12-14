@@ -3,7 +3,7 @@
     "version": "2.0.0",
     "description": "基于 Azure Speech 的文字转语音（TTS）插件",
     "services": [
-        {"name": "voice.synthesize_text", "callback": "convert_text_to_voice"}
+        {"name": "voice.synthesize_text", "callback": "convert_text_to_voice", "callers": ["smalltalk"]}
     ],
     "commands": [
         {

@@ -519,7 +519,7 @@ context.get_mute_remaining(group_id: PeerId) -> float
 voice = context.services.get("voice.synthesize_text")
 if voice is None:
     return segments("现在不能合成语音")
-audio = await voice("早上好")
+audio = await voice({"text": "早上好"})
 ```
 
 声明和权限决定服务表中有哪些键。按人读取的摘要使用 `context.capabilities.person_services`。可选的核心能力在未授权时取值为 `None`。
@@ -608,8 +608,8 @@ Pendo 从已验证的登录会话取得身份。原始账号使用 `await run((c
 | 服务或方法组 | 使用方 | 输入和用途 | 条件 |
 |---|---|---|---|
 | `codex.enqueue_arxiv_summary` | arXiv Filter | `{"date": date, "links": links}` 提交论文摘要 | 系统任务或有 `/codex` 权限的用户 |
-| `voice.synthesize_text` | Smalltalk | 文本，返回语音段或 `None` | 声明后可用 |
-| `chat.reply` | Smalltalk | 文本，返回回复消息段 | 声明后可用 |
+| `voice.synthesize_text` | Smalltalk | `{"text": text}`，返回语音段或 `None` | 声明后可用 |
+| `chat.reply` | Smalltalk | `{"text": text}`，返回回复消息段 | 声明后可用 |
 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules` | Chat | 接管对话、回报投递、查询任务 | 用户主体 |
 | `codex.agent_task` | Agent | `prompt`、可选 `cwd` 和 `timeout_seconds`，时限为 (0, 86400] 秒 | `/codex` 权限 |
 | `codex.travel_postcards` | Life | `prompt` 和 `references`，返回旅行图和文字 | 系统主体 |
@@ -637,7 +637,7 @@ Pendo 从已验证的登录会话取得身份。原始账号使用 `await run((c
 
 #### `chat.history`
 
-`await context.services["chat.history"](payload)` 只读取发起人所在的会话。Core 写入 `chat`，调用方填的同名字段无效。其他字段都是可选的：
+`await context.services["chat.history"](payload)` 只读取发起人所在的会话。下面的字段都是可选的：
 
 - `query`、`sender`：按文字或发言人筛选。
 - `count`：要读取的条数，范围是 1 到 50，默认 20。超出范围时使用默认值。
@@ -697,7 +697,7 @@ Companion 改完账本开关后，调用 `await context.services["chat.ledger_sw
 - XiaoQing Chat、Agent 和 Life 可以使用各自声明的读写方法。
 - XiaoQing Companion 与 Pendo 可以用 `page` 查看用户主体所在范围的页面。`page` 只用于用户主体。
 
-Core 只提供 `uses_services` 中声明的方法。没有声明就调用会抛出 `RuntimeError`。Core 会写入调用方名称、主体类型和用户所在会话，插件填写的同名字段无效。
+Core 只提供 `uses_services` 中声明的方法。没有声明的方法不存在，访问时抛出 `AttributeError`。
 
 #### `companion`
 
@@ -709,7 +709,7 @@ Core 只提供 `uses_services` 中声明的方法。没有声明就调用会抛�
 | `material`、`context`、`claim`、`report_outcome`、`enabled_scopes` | XiaoQing Chat | 取得排好序的素材、读取状态快照、在发送前认领、报告结果、列出已开启的账本 |
 | `ledger`、`switch` | Pendo | 查看或开关用户主体自己的账本 |
 
-载荷写错时，账本返回 `{"error": 说明}`。没有在 `uses_services` 中声明就调用，会抛出 `RuntimeError`。Core 把调用方名称写入载荷的 `caller`，插件填写的同名字段无效。插件交出素材时，优先使用前面的 `offer_material()`，它还会处理超时和账本不在的情况。
+载荷写错时，账本返回 `{"error": 说明}`。素材的来源是调用方的插件名，由 Core 提供。插件交出素材时，优先使用前面的 `offer_material()`，它还会处理超时和账本不在的情况。
 
 ### AI Capability
 

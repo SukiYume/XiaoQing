@@ -17,7 +17,7 @@
 - 已创建并发布 Coze 智能体。
 - 已取得 Coze 个人访问令牌和智能体 ID。
 - Core 已加载 `plugins/chat/plugin.json`。
-- `smalltalk` 声明使用 `chat.reply`，Core 按内置服务策略校验调用方。命令和服务按 `principal.person_id` 共用当日额度。
+- `chat.reply` 只给 `smalltalk` 使用。命令和服务按 `principal.person_id` 共用当日额度。
 
 ---
 

@@ -42,8 +42,8 @@ from .recall import live_page, person_pages, visible_notes
 from .recall import recall as recall_blocks
 from .scopes import (
     SELF_SUBJECT,
+    Caller,
     ScopeError,
-    caller_of,
     group_subject,
     request_scope,
     scope_user,
@@ -131,7 +131,7 @@ async def _serve(name: str, payload: Any, context: Any, work: Any) -> dict[str, 
         cfg = load_memory_config(context)
         if not cfg.enabled:
             return None
-        caller = caller_of(payload)
+        caller = Caller(context.caller, context.principal.kind, context.principal.scope)
         try:
             scope = request_scope(payload, caller)
         except ScopeError as exc:

@@ -133,7 +133,7 @@ plugins/example/
 
 Core 会在导入插件前检查这些模块在不在，但不负责安装。依赖要通过 `requirements.txt`、项目 extra 或部署环境自己的包管理来装。
 
-`dependencies` 只管 Python 模块。要用其他插件的功能，就写 `services` 和 `uses_services`。加载时，Core 核对服务的所有者、调用方和回调函数；服务此刻能不能用，到调用时再查。
+`dependencies` 只管 Python 模块。要用其他插件的功能，就写 `services` 和 `uses_services`。加载时，Core 核对服务的调用方和回调函数；服务此刻能不能用，到调用时再查。
 
 ### 命令字段
 
@@ -1270,7 +1270,7 @@ Core 还提供原子存储、有大小限制的文件缓存和路径工具，按
 
 ## 声明式服务与 capability
 
-Core 根据 `plugin.json` 中的 `services` 和 `uses_services` 核对服务提供方、调用方和所需权限。
+提供方在 `plugin.json` 的 `services` 里写明谁能调用、要以什么身份调用，调用方在 `uses_services` 里写明要用哪些服务。Core 在加载时和每次调用前核对。
 
 例如，`voice` 插件把语音合成服务提供给 `smalltalk`。它的 `plugin.json` 里这样写：
 
@@ -1279,7 +1279,8 @@ Core 根据 `plugin.json` 中的 `services` 和 `uses_services` 核对服务提�
   "services": [
     {
       "name": "voice.synthesize_text",
-      "callback": "convert_text_to_voice"
+      "callback": "convert_text_to_voice",
+      "callers": ["smalltalk"]
     }
   ]
 }
@@ -1293,19 +1294,23 @@ Core 根据 `plugin.json` 中的 `services` 和 `uses_services` 核对服务提�
 }
 ```
 
-`smalltalk` 用 `await context.services["voice.synthesize_text"](text)` 调用服务。提供方在清单中声明以下字段。
+`smalltalk` 用 `await context.services["voice.synthesize_text"]({"text": text})` 调用服务。提供方在清单中声明以下字段。
 
 | 字段 | 说明 |
 |---|---|
-| `name` | 服务名。普通服务使用 `插件名.方法名`。保留名称的授权由 Core 校验 |
+| `name` | 服务名，写成 `领域.方法名`，全局唯一 |
 | `callback` | 入口模块里提供服务的公开异步函数名 |
-| `callers` | 自定义服务可限定调用插件。保留服务的调用权限和能力由 Core 定义，清单只写 `name` 和 `callback` |
+| `callers` | 能调用的插件名。不写时是开放服务，任何在 `uses_services` 里声明了它的插件都能调用 |
+| `subject` | 调用时的身份，默认 `any`。`user` 要由某个人发起，`present` 还要求他此刻正在私聊，`private` 要求私聊范围，`system` 只给定时任务，`user_or_system` 两者都行，`person_only` 只能经 `person_services` 读取 |
+| `command` | 发起人还要有权使用的命令，例如 `codex.codex` |
+| `deferred` | 为 `true` 时可以交回 Future，Core 在提供方的执行通道之外等它完成 |
+| `person_summary` | 为 `true` 时，调用方也能经 `capabilities.person_services` 按私聊范围读取某个人的一份 |
 
-Core 统一用 `callback(payload, context)` 调用声明的服务。第一个参数是该服务的业务输入。例如，`voice.synthesize_text` 把文本传给 `convert_text_to_voice(text, context)`。第二个参数是 Core 为服务提供方创建的本次调用上下文。
+Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用方传来的字典。`context` 是 Core 为提供方创建的本次调用上下文，`context.caller` 是调用方的插件名，`context.principal` 是发起人的身份。需要判断谁在调用时，只看这两项。
 
 `codex.enqueue_arxiv_summary` 的载荷包含 `date` 和 `links`。Codex 从 Core 签发的 `context.principal` 取得调用身份与允许的投递目标。符合观察条件的插件消息确认送出后，Core 调用 `core.observe_outgoing_action`，载荷包含已发送的 `action` 和来源插件名 `source_plugin`。
 
-Core 固定了这些服务能由谁提供、谁能调用：
+内置插件声明了这些服务：
 
 | 服务 | 由谁提供 | 谁能调用 |
 |---|---|---|
@@ -1327,7 +1332,7 @@ Core 固定了这些服务能由谁提供、谁能调用：
 | `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion`、`pendo` | 查看这个人私聊里正在运行的和最近的任务、等他点头的事，以及排着的定时任务 |
 | `agent.summary` | `xiaoqing_agent` | `xiaoqing_companion` | 查看这个人有几条定时任务和待批准项 |
 | `agent.decide_approval`、`agent.cancel_schedule` | `xiaoqing_agent` | `pendo` | 在 Pendo Web 上批准或拒绝待批准项，或删除定时任务 |
-| `chat.history` | `xiaoqing_chat` | `xiaoqing_agent` | 查看发起人所在会话的聊天记录。Core 按用户主体固定会话，agent 改不了 |
+| `chat.history` | `xiaoqing_chat` | `xiaoqing_agent` | 查看发起人所在会话的聊天记录。会话取自 `context.principal`，agent 改不了 |
 | `codex.agent_task` | `codex` | `xiaoqing_agent` | 请 Codex 执行任务 |
 | `qingssh.agent_command` | `qingssh` | `xiaoqing_agent` | 列出服务器或执行远程命令 |
 
@@ -1352,7 +1357,7 @@ Core 固定了这些服务能由谁提供、谁能调用：
 | `memory.page` | `xiaoqing_companion`、`pendo` | 用户主体读取本范围的结构化页面、来源和时间 |
 | `pendo.current_items` | `xiaoqing_memory` | 绑定本人私聊，返回当前待办和两周内的日程 |
 
-Core 会在载荷里写明谁在调用、主体是什么类型，以及用户主体在哪个会话。调用方自己填的同名字段无效。系统主体也能调用这些服务，但 `memory.page` 除外。
+记忆插件按 `context.caller` 和 `context.principal` 判断谁在调用、在哪个会话。系统主体也能调用这些服务，但 `memory.page` 除外。
 
 #### 小青的主动素材账本
 
@@ -1364,7 +1369,7 @@ Core 会在载荷里写明谁在调用、主体是什么类型，以及用户主
 | `companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome`、`companion.enabled_scopes` | `xiaoqing_chat` | 取素材和状态快照、发送前认领、回报结果、查看哪些账本开着 |
 | `companion.ledger`、`companion.switch` | `pendo` | 查看或打开、关闭用户主体自己范围内的账本 |
 
-调用这九项服务时，Core 都会把调用方名字写进载荷的 `caller`，调用方自己填的同名字段无效。系统主体也能拿到这些服务，但 `companion.ledger` 和 `companion.switch` 只看用户主体所在的范围，系统主体没有这个范围。
+素材的来源取自 `context.caller`。系统主体也能拿到这些服务，但 `companion.ledger` 和 `companion.switch` 只看用户主体所在的范围，系统主体没有这个范围。
 
 账本和其他插件之间还有这些服务：
 

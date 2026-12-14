@@ -241,8 +241,10 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     return [audio(audio_path)]
 
 
-async def convert_text_to_voice(text: str, context: PluginContextProtocol) -> Segments | None:
-    """把文本转换为语音消息段，作为 ``voice.synthesize_text`` 服务回调。"""
+async def convert_text_to_voice(
+    payload: dict[str, Any], context: PluginContextProtocol
+) -> Segments | None:
+    """``voice.synthesize_text`` 服务：把载荷里的 ``text`` 转换为语音消息段。"""
 
-    audio_path = await text_to_speech(text, context)
+    audio_path = await text_to_speech(payload["text"], context)
     return [audio(audio_path)] if audio_path is not None else None

@@ -28,6 +28,7 @@ from tests.helpers.app_test_support import (
     load_test_plugin,
 )
 from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.plugin_manager_test_support import shipped_service
 from tests.helpers.xiaoqing_chat_test_support import QUIET_CHAT_CONFIG, ScriptedChatModel
 
 
@@ -241,7 +242,7 @@ async def with_timer(channels):
         app,
         "xiaoqing_agent",
         "from core.sdk.plugin_base import build_action, text\nasync def on_timer(payload, context):\n    assert context.principal.unattended\n    await context.send_action(build_action([text(payload['task'])], context.current_user_id, None))\n    return {}\n",
-        services=[{"name": "agent.run_schedule", "callback": "on_timer"}],
+        services=[shipped_service("agent.run_schedule", "on_timer")],
     )
     return channels
 
@@ -522,15 +523,9 @@ async def _check_shared_chat(channels, p):
     book      = app.plugin_manager.build_context(
         "xiaoqing_companion", 123, None, principal=ctx.principal
     )
-    offered = await companion.offer(
-        {
-            "scope"     : target,
-            "kind"      : "paper",
-            "title"     : "月亮星图",
-            "dedupe_key": "moon",
-            "caller"    : "arxiv_filter",
-        },
-        book,
+    book.caller = "arxiv_filter"
+    offered     = await companion.offer(
+        {"scope": target, "kind": "paper", "title": "月亮星图", "dedupe_key": "moon"}, book
     )
     state.proactive_state.record(
         target, ts=time.time() - 1, day="today", offers=[(offered["id"], "月亮星图")]

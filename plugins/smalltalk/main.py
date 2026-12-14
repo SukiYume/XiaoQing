@@ -458,7 +458,7 @@ async def _maybe_convert_to_voice(reply: Segments, context: PluginContextProtoco
     if text_content is None:
         return reply
     try:
-        voice_reply = _coerce_segments(await provider(text_content))
+        voice_reply = _coerce_segments(await provider({"text": text_content}))
         if voice_reply:
             logger.info(LogEvent("voice.converted"))
             return voice_reply
@@ -474,7 +474,7 @@ async def _call_chat_api(text_content: str, context: PluginContextProtocol) -> S
         provider = context.capabilities.services.get("chat.reply")
         if provider is None:
             raise RuntimeError("chat reply provider unavailable")
-        reply = _coerce_segments(await provider(text_content))
+        reply = _coerce_segments(await provider({"text": text_content}))
         if reply is None:
             raise RuntimeError("chat reply provider returned invalid segments")
         return reply

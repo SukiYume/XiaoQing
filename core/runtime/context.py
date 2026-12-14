@@ -33,18 +33,6 @@ _PLUGIN_PUBLIC_CONFIG_KEYS = (
 )
 
 
-def bind_scoped_service(
-    invoke: Callable[[object], Awaitable[Any]], identity: Mapping[str, str]
-) -> Callable[[Mapping[str, Any]], Awaitable[dict[str, Any] | None]]:
-    async def call(payload: Mapping[str, Any], /) -> dict[str, Any] | None:
-        result = await invoke({**payload, **identity})
-        if result is not None and not isinstance(result, dict):
-            raise TypeError("service must return a mapping")
-        return result
-
-    return call
-
-
 def plugin_view(
     plugin: str, source: Mapping[str, Any], *, secrets: bool = False
 ) -> Mapping[str, Any]:
@@ -92,6 +80,8 @@ class PluginContext:
     capabilities: PluginCapabilities = field(default_factory=PluginCapabilities)
     request_id: str | None                         = None
     command_invocation: "CommandInvocation | None" = None
+    # 经服务调用时，发起调用的插件名。
+    caller: str = ""
     # 代为执行命令时发起人本人的原话（按先后）；只有命令执行器发起的调用才有。
     request_texts: tuple[str, ...] = ()
     state        : dict[str, Any] = field(default_factory=dict)

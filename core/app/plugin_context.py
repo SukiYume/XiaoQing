@@ -12,8 +12,8 @@ from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from core.runtime.context import PluginContext, bind_scoped_service, plugin_view
-from core.runtime.models import CAPABILITY_COMMANDS, ServiceRule, service_rule
+from core.runtime.context import PluginContext, plugin_view
+from core.runtime.models import CAPABILITY_COMMANDS, PluginServiceManifest
 from core.runtime.plugin_execution import invoke_loaded_plugin
 from core.runtime.user_schedules import JOB_PREFIX
 from core.sdk.address import (
@@ -61,6 +61,9 @@ if TYPE_CHECKING:
     from core.app import XiaoQingApp
 
 logger = logging.getLogger(__name__)
+
+# 这几个命名空间的服务另外合成一个对象，插件用 ``capabilities.memory.record(...)`` 的写法调用。
+_SERVICE_GROUPS = {"memory": "memory", "companion": "companion", "life": "life_context"}
 
 
 def _scheduled_action_allowed(principal: PluginPrincipal, action: CanonicalAction) -> bool:
@@ -194,36 +197,31 @@ class PluginContextFactory:
 
     async def _invoke_declared_service(
         self,
-        payload: object,
+        payload: Mapping[str, Any],
         *,
         caller_plugin: str,
         service_name: str,
         principal: PluginPrincipal,
         request_id: str | None,
-        granted_capabilities: frozenset[str] = frozenset(),
     ) -> Any:
         if not self.app.identity_service.owns(principal):
             raise PermissionError("plugin service principal was not issued by this application")
         loaded, service = self.app.plugin_manager.resolve_service(
-            caller_plugin        = caller_plugin,
-            service_name         = service_name,
-            granted_capabilities = granted_capabilities,
+            caller_plugin=caller_plugin, service_name=service_name
         )
         target_context = self.app.plugin_manager.build_context(
             service.owner, principal.user_id, principal.group_id, request_id, principal
         )
+        target_context.caller = caller_plugin
 
-        if isinstance(payload, Mapping) and service_rule(service_name).stamp in {
-            "caller",
-            "principal",
-        }:
-            requested = payload.get("scope")
-            if isinstance(requested, str) and is_private_scope(requested):
-                address = parse_scope(requested)
-                owner   = self.app.identity_service.resolve(
-                    format_owner_id(address.channel_id, address.target_id)
-                )
-                payload = {**payload, "scope": owner_scope(owner)}
+        requested = payload.get("scope")
+        if isinstance(requested, str) and is_private_scope(requested):
+            # 副账号的私聊范围换成主账号的。
+            address = parse_scope(requested)
+            owner   = self.app.identity_service.resolve(
+                format_owner_id(address.channel_id, address.target_id)
+            )
+            payload = {**payload, "scope": owner_scope(owner)}
         with channel_context(principal.channel_id):
             return await invoke_loaded_plugin(
                 loaded, functools.partial(service.callback, payload, target_context)
@@ -559,7 +557,13 @@ class PluginContextFactory:
             if caller is not None and caller.execution_gate.closed:
                 raise PermissionError("service caller was unloaded")
 
-        def allowed(rule: ServiceRule) -> bool:
+        def rule_of(name: str) -> PluginServiceManifest:
+            # 没有插件提供时照样给出入口，调用时报告服务不可用。
+            return self.app.plugin_manager.service_rule(name) or PluginServiceManifest(
+                name=name, callback="unavailable"
+            )
+
+        def allowed(rule: PluginServiceManifest) -> bool:
             subject = rule.subject
             if subject == "person_only":
                 return False
@@ -573,22 +577,18 @@ class PluginContextFactory:
                 return False
             return not rule.command or self._may_use_command(principal, rule.command)
 
-        async def dispatch(name: str, rule: ServiceRule, payload: object) -> Any:
+        async def dispatch(name: str, payload: object) -> Any:
             check_caller()
+            rule = rule_of(name)
             if not allowed(rule):
                 raise PermissionError("service permission was revoked")
             invoke = functools.partial(
                 self._invoke_declared_service,
-                caller_plugin        = plugin,
-                service_name         = name,
-                principal            = principal,
-                request_id           = request_id,
-                granted_capabilities = frozenset({rule.required}) if rule.required else frozenset(),
+                caller_plugin = plugin,
+                service_name  = name,
+                principal     = principal,
+                request_id    = request_id,
             )
-            if rule.text:
-                if not isinstance(payload, str) or not payload.strip():
-                    raise ValueError("service text is required")
-                return await invoke(payload)
             if not isinstance(payload, Mapping):
                 raise TypeError("service payload must be a mapping")
             request = dict(payload)
@@ -601,18 +601,6 @@ class PluginContextFactory:
             read = functools.partial(self._read_as_person, plugin, request_id, name)
             return await read_person_summary(read, scope)
 
-        stamps = {
-            ""         : {},
-            "principal": {
-                "caller"         : plugin,
-                "principal_kind" : "user" if user else "system",
-                "principal_scope": principal.scope,
-            },
-            "caller": {"caller": plugin},
-            "scope" : {"scope": principal.scope},
-            "chat"  : {"chat": principal.scope},
-        }
-
         def companion_available() -> bool:
             try:
                 check_caller()
@@ -624,17 +612,15 @@ class PluginContextFactory:
             return True
 
         for name in names:
-            rule = service_rule(name)
+            rule = rule_of(name)
             if rule.person_summary:
                 summaries[name] = functools.partial(summary, name)
             if not allowed(rule):
                 continue
-            call        = functools.partial(dispatch, name, rule)
-            calls[name] = (
-                bind_scoped_service(call, stamps[rule.stamp]) if rule.stamp or rule.group else call
-            )
-            if rule.group:
-                groups.setdefault(rule.group, {})[name.partition(".")[2]] = calls[name]
+            calls[name] = functools.partial(dispatch, name)
+            namespace, _, method = name.partition(".")
+            if namespace in _SERVICE_GROUPS:
+                groups.setdefault(_SERVICE_GROUPS[namespace], {})[method] = calls[name]
 
         if "companion" in groups:
             groups["companion"]["available"] = companion_available

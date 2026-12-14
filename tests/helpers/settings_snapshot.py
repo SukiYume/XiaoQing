@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, Mock
 
 from core.runtime.context import PluginContext, plugin_view
 from core.runtime.dispatcher import Dispatcher
-from core.sdk.interfaces import PluginSettingsSnapshot, plugin_namespace
+from core.sdk.address import parse_scope
+from core.sdk.interfaces import PluginPrincipal, PluginSettingsSnapshot, plugin_namespace
 from core.sdk.session import SessionManager
 from core.shared.config import lookup_dotted
 from core.shared.log import MetricsCollector
@@ -78,6 +79,22 @@ def plugin_test_context(
         data_dir     = data_dir or root / "data" / name,
         runtime_root = root,
         **(defaults | fields),
+    )
+
+
+def principal_in(scope: str) -> PluginPrincipal:
+    """``scope`` 里有人发起时的主体，群里随便取一位成员；空范围是定时任务。"""
+
+    if not scope:
+        return PluginPrincipal(kind="scheduled_system")
+    address = parse_scope(scope)
+    group   = address.target_id if address.kind == "group" else None
+    return PluginPrincipal(
+        kind       = "user",
+        user_id    = "1" if group else address.target_id,
+        group_id   = group,
+        is_private = group is None,
+        channel_id = address.channel_id,
     )
 
 

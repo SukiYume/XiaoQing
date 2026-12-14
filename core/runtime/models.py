@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
@@ -195,13 +194,31 @@ class PluginDependencyManifest(BaseModel):
 
 
 class PluginServiceManifest(BaseModel):
-    """提供方声明回调，自定义服务可限制调用方。内置服务遵循核心授权策略。"""
+    """提供方声明一项给其他插件调用的服务，以及谁、以什么身份能调用。Core 在每次调用前核对。"""
 
     model_config = ConfigDict(extra="forbid")
 
     name    : str
     callback: str
-    callers : list[str] | None = None
+    callers : list[str] | None = (
+        None  # 能调用的插件；省略时是开放服务，声明了 uses_services 就能调用
+    )
+    # 调用时的身份：user 是有人发起的，present 是本人此刻在私聊里，private 是某人的私聊范围，
+    # system 是定时任务，person_only 只能经 person_services 按私聊范围读取。
+    subject: Literal[
+        "any", "user", "present", "private", "system", "user_or_system", "person_only"
+    ] = "any"
+    command       : str | None = None  # 发起人还要能用这条命令（``插件.命令``）
+    deferred      : bool       = False  # 可以交回 Future，耗时的等待留在提供方的执行通道之外
+    person_summary: bool       = False  # 也能经 person_services 按私聊范围读某个人的一份
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        namespace, _, method = value.partition(".")
+        if not all(part.isidentifier() and part[0] != "_" for part in (namespace, method)):
+            raise ValueError("service name must be two public identifiers joined by a dot")
+        return value
 
     @field_validator("callback")
     @classmethod
@@ -222,122 +239,7 @@ class PluginServiceManifest(BaseModel):
         return value
 
 
-@dataclass(frozen=True, slots=True)
-class ServiceRule:
-    """可信授权上限。服务实现、参数和返回值归插件，主体及权限由 Core 固定。"""
-
-    owner   : str
-    callers : tuple[str, ...] | None = None
-    required: str | None             = None
-    subject : Literal[
-        "any", "user", "present", "private", "system", "user_or_system", "person_only"
-    ] = "any"
-    command       : str                                                 = ""
-    stamp         : Literal["", "caller", "principal", "scope", "chat"] = ""
-    group         : str                                                 = ""
-    text          : bool                                                = False
-    deferred      : bool                                                = False
-    person_summary: bool                                                = False
-
-
-# 保留跨插件共享的名字和特权调用。普通插件可直接在自己的命名空间声明服务。
-_SERVICE_RULES = {
-    "voice.synthesize_text"      : ServiceRule("voice", ("smalltalk",), text=True),
-    "chat.reply"                 : ServiceRule("chat", ("smalltalk",), text=True),
-    "codex.enqueue_arxiv_summary": ServiceRule(
-        "codex",
-        ("arxiv_filter",),
-        required = "codex_arxiv_summary",
-        subject  = "user_or_system",
-        command  = "codex.codex",
-    ),
-    "core.observe_outgoing_action": ServiceRule("xiaoqing_chat", ("core",)),
-    "agent.handle_turn": ServiceRule("xiaoqing_agent", ("xiaoqing_chat",), subject="user"),
-    "agent.report_delivery": ServiceRule("xiaoqing_agent", ("xiaoqing_chat",), subject="user"),
-    "agent.schedules": ServiceRule("xiaoqing_agent", ("xiaoqing_chat",), subject="user"),
-    "agent.run_schedule": ServiceRule("xiaoqing_agent", ("core",), subject="user"),
-    "agent.overview": ServiceRule(
-        "xiaoqing_agent", ("pendo", "xiaoqing_companion"), subject="present"
-    ),
-    "agent.summary": ServiceRule(
-        "xiaoqing_agent", ("xiaoqing_companion",), subject="person_only", person_summary=True
-    ),
-    "agent.decide_approval": ServiceRule("xiaoqing_agent", ("pendo",), subject="present"),
-    "agent.cancel_schedule": ServiceRule("xiaoqing_agent", ("pendo",), subject="present"),
-    "codex.agent_task"     : ServiceRule(
-        "codex", ("xiaoqing_agent",), subject="user", command="codex.codex", deferred=True
-    ),
-    "codex.travel_postcards": ServiceRule(
-        "codex", ("xiaoqing_life",), subject="system", deferred=True
-    ),
-    "qingssh.agent_command": ServiceRule(
-        "qingssh", ("xiaoqing_agent",), subject="user", command="qingssh.ssh", deferred=True
-    ),
-    "life.turn_context": ServiceRule("xiaoqing_life", ("xiaoqing_chat",), group="life_context"),
-    "life.export_memes": ServiceRule("xiaoqing_life", ("xiaoqing_chat",), group="life_context"),
-    "memory.record"    : ServiceRule(
-        "xiaoqing_memory",
-        ("xiaoqing_agent", "xiaoqing_chat", "xiaoqing_life"),
-        stamp = "principal",
-        group = "memory",
-    ),
-    "memory.recall": ServiceRule(
-        "xiaoqing_memory", ("xiaoqing_agent", "xiaoqing_chat"), stamp="principal", group="memory"
-    ),
-    "memory.search": ServiceRule(
-        "xiaoqing_memory", ("xiaoqing_chat",), stamp="principal", group="memory"
-    ),
-    "memory.page": ServiceRule(
-        "xiaoqing_memory", ("pendo", "xiaoqing_companion"), stamp="principal", group="memory"
-    ),
-    "chat.history": ServiceRule("xiaoqing_chat", ("xiaoqing_agent",), subject="user", stamp="chat"),
-    "chat.rhythm": ServiceRule("xiaoqing_chat", ("xiaoqing_companion",), subject="user"),
-    "arxiv.feedback": ServiceRule(
-        "arxiv_filter", ("xiaoqing_companion",), subject="user", person_summary=True
-    ),
-    "pendo.current_items": ServiceRule(
-        "pendo", ("xiaoqing_memory",), subject="private", stamp="scope"
-    ),
-    "pendo.day_summary"   : ServiceRule("pendo", ("xiaoqing_companion",)),
-    "chat.ledger_switched": ServiceRule("xiaoqing_chat", ("xiaoqing_companion",)),
-    "chat.urgent_offer"   : ServiceRule("xiaoqing_chat", ("xiaoqing_companion",)),
-    "companion.offer"     : ServiceRule("xiaoqing_companion", stamp="caller", group="companion"),
-    "companion.retract"   : ServiceRule("xiaoqing_companion", stamp="caller", group="companion"),
-    "companion.material"  : ServiceRule(
-        "xiaoqing_companion", ("xiaoqing_chat",), stamp="caller", group="companion"
-    ),
-    "companion.context": ServiceRule(
-        "xiaoqing_companion", ("xiaoqing_chat",), stamp="caller", group="companion"
-    ),
-    "companion.claim": ServiceRule(
-        "xiaoqing_companion", ("xiaoqing_chat",), stamp="caller", group="companion"
-    ),
-    "companion.report_outcome": ServiceRule(
-        "xiaoqing_companion", ("xiaoqing_chat",), stamp="caller", group="companion"
-    ),
-    "companion.enabled_scopes": ServiceRule(
-        "xiaoqing_companion", ("xiaoqing_chat",), stamp="caller", group="companion"
-    ),
-    "companion.ledger": ServiceRule(
-        "xiaoqing_companion", ("pendo",), stamp="caller", group="companion"
-    ),
-    "companion.switch": ServiceRule(
-        "xiaoqing_companion", ("pendo",), stamp="caller", group="companion"
-    ),
-}
-
-_RESERVED_NAMESPACES = {name.partition(".")[0] for name in _SERVICE_RULES}
-
-
-def service_rule(name: str) -> ServiceRule:
-    if name in _SERVICE_RULES:
-        return _SERVICE_RULES[name]
-    owner, _, method = name.partition(".")
-    if owner in _RESERVED_NAMESPACES or not method.isidentifier() or method.startswith("_"):
-        raise ValueError(f"invalid or reserved service name: {name}")
-    return ServiceRule(canonical_plugin_name(owner))
-
-
+# Core 自己的特权能力只发给这里写明的插件。
 _CAPABILITY_CONTRACTS = {
     "command_runner"          : ("xiaoqing_agent",),
     "execution_timeout_exempt": ("codex", "jupyter", "qingssh", "shell"),
@@ -424,16 +326,6 @@ class PluginManifest(BaseModel):
         names = [service.name for service in self.services]
         if len(names) != len(set(names)):
             raise ValueError("plugin services must not contain duplicate names")
-        for service in self.services:
-            rule = service_rule(service.name)
-            if self.name != rule.owner:
-                raise ValueError(f"service {service.name} may only be exported by {rule.owner}")
-            if service.name in _SERVICE_RULES and service.callers is not None:
-                raise ValueError(f"service {service.name} has a fixed access policy")
-        for service_name in self.uses_services:
-            callers = service_rule(service_name).callers
-            if callers is not None and self.name not in callers:
-                raise ValueError(f"plugin {self.name} may not consume service {service_name}")
         for capability in self.capabilities:
             allowed_plugins = _CAPABILITY_CONTRACTS.get(capability, ())
             if self.name not in allowed_plugins:

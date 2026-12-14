@@ -27,6 +27,7 @@ from plugins.xiaoqing_chat.runtime_state import get_state
 from plugins.xiaoqing_memory.model import Note
 from tests.helpers import group_scope
 from tests.helpers.companion_test_support import CompanionHarness
+from tests.helpers.settings_snapshot import principal_in
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
@@ -526,10 +527,12 @@ async def test_a_finished_result_is_sent_even_when_more_messages_are_waiting(moc
 
 
 async def test_chat_history_service_filters_the_scoped_chat(mock_context):
-    """chat.history 只读 Core 写入的会话；关键词、发言人、只看带图和 before 都在那个会话里筛。"""
+    """chat.history 只读发起人所在的会话；关键词、发言人、只看带图和 before 都在那个会话里筛。"""
 
     from plugins.xiaoqing_chat.chat_history import read_history
     from plugins.xiaoqing_chat.runtime_state import bound_state
+
+    mock_context.principal = principal_in(CHAT_ID)
 
     store = bound_state(mock_context).memory_store
     inbox = figures_inbox_dir(mock_context)
@@ -567,29 +570,25 @@ async def test_chat_history_service_filters_the_scoped_chat(mock_context):
         )
     store.append(group_scope(11111), role="user", name="外人", user_id=9, content="漏洞 另一个群")
 
-    result = await read_history({"chat": CHAT_ID, "query": "漏洞"}, mock_context)
+    result = await read_history({"query": "漏洞"}, mock_context)
     assert result["chat"] == CHAT_ID and result["total"] == 5 and result["matched"] == 1
     [found] = result["messages"]
     assert found["id"] == 11 and found["sender"] == "Mika(1)" and "漏洞公告截图" in found["text"]
     assert found["images"] == [{"path": str(shot), "description": "漏洞公告截图"}]
 
     # 原图缓存在收图目录外（或已清理）的那条照样算发过图，只是没有可打开的文件。
-    images = await read_history({"chat": CHAT_ID, "images_only": True}, mock_context)
+    images = await read_history({"images_only": True}, mock_context)
     assert [item["id"] for item in images["messages"]] == [11, 12]
     assert images["messages"][1]["images"] == [] and "别处的图" in images["messages"][1]["text"]
-    page = await read_history({"chat": CHAT_ID, "sender": "乙", "count": 2}, mock_context)
+    page = await read_history({"sender": "乙", "count": 2}, mock_context)
     assert [item["id"] for item in page["messages"]] == [21, 22] and page["earlier"] is True
-    older = await read_history(
-        {"chat": CHAT_ID, "sender": "2", "before": page["before"]}, mock_context
-    )
+    older = await read_history({"sender": "2", "before": page["before"]}, mock_context)
     assert [item["id"] for item in older["messages"]] == [12, 20] and older["before"] == ""
-    by_id = await read_history({"chat": CHAT_ID, "sender": "2", "before": 21}, mock_context)
+    by_id = await read_history({"sender": "2", "before": 21}, mock_context)
     assert [item["id"] for item in by_id["messages"]] == [12, 20]
     for stale in ("99@7.5", "abc", "404"):
-        result = await read_history({"chat": CHAT_ID, "before": stale}, mock_context)
+        result = await read_history({"before": stale}, mock_context)
         assert result["messages"] == [] and result["error"]
-    with pytest.raises(ValueError):
-        await read_history({"query": "漏洞"}, mock_context)
 
 
 async def test_quotes_reach_the_agent_from_the_whole_archive_with_both_images(mock_context):

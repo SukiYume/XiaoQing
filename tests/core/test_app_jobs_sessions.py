@@ -34,7 +34,7 @@ from tests.helpers.assertions import (
     text_segments_text,
 )
 from tests.helpers.asyncio_tools import BlockingConcurrencyProbe, wait_until
-from tests.helpers.plugin_manager_test_support import PROBE
+from tests.helpers.plugin_manager_test_support import PROBE, shipped_service
 
 pytestmark = pytest.mark.unit
 
@@ -510,7 +510,7 @@ async def test_send_action_resolves_declared_observer_for_external_plugin_text(a
         app,
         "xiaoqing_chat",
         OBSERVER_SOURCE,
-        services=[{"name": "core.observe_outgoing_action", "callback": "observe"}],
+        services=[shipped_service("core.observe_outgoing_action", "observe")],
     )
 
     action = message_action("地震播报", group_id=123)
@@ -610,7 +610,7 @@ async def _schedule_agent(app: XiaoQingApp) -> None:
         "xiaoqing_agent",
         SCHEDULE_AGENT_SOURCE,
         capabilities = ["user_schedules"],
-        services     = [{"name": "agent.run_schedule", "callback": "run_schedule"}],
+        services     = [shipped_service("agent.run_schedule", "run_schedule")],
     )
 
 

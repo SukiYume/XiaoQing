@@ -10,8 +10,8 @@
     "codex.travel_postcards"
   ],
   "services": [
-    {"name": "life.turn_context", "callback": "turn_context"},
-    {"name": "life.export_memes", "callback": "export_memes"}
+    {"name": "life.turn_context", "callback": "turn_context", "callers": ["xiaoqing_chat"]},
+    {"name": "life.export_memes", "callback": "export_memes", "callers": ["xiaoqing_chat"]}
   ],
   "commands": [
     {

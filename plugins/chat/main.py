@@ -521,10 +521,10 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     return await _run_chat_query(query, context)
 
 
-async def reply(text: str, context: PluginContextProtocol) -> list[dict[str, Any]]:
-    """供 smalltalk 声明调用的最小服务入口，不暴露命令或任意回调名。"""
+async def reply(payload: dict[str, Any], context: PluginContextProtocol) -> list[dict[str, Any]]:
+    """``chat.reply`` 服务：回答载荷里的 ``text``。"""
 
-    query = text.strip()
+    query = payload["text"].strip()
     if not query:
         return segments("💬 请输入要对话的内容")
     return await _run_chat_query(query, context)

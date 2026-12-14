@@ -28,6 +28,7 @@ from tests.helpers.app_test_support import (
 )
 from tests.helpers.assertions import logged_events
 from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.plugin_manager_test_support import shipped_service
 
 ME     = 10001  # 私聊里的普通用户
 FRIEND = 10002  # 另一个普通用户
@@ -201,7 +202,7 @@ async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_roo
     app = await _app(
         temp_app_root,
         chat_source = SWITCH_STUB,
-        services    = ({"name": "chat.ledger_switched", "callback": "ledger_switched"},),
+        services    = (shipped_service("chat.ledger_switched", "ledger_switched"),),
     )
     await load_test_plugin(app, "pendo", UNUSED_COMMAND_SOURCE, uses_services=["companion.switch"])
 
@@ -545,7 +546,7 @@ async def test_forget_deletes_exactly_one_ledger(temp_app_root):
 # /companion status 取的四个来源的替身：都按 Core 签发的主体回答，看得出拿到的是谁的那份。
 MEMORY_STUB = """
 async def page(payload, context):
-    scope = payload["principal_scope"]
+    scope = context.principal.scope
     sections = [{"title": "近期安排", "items": [{"text": "周一组会"}]}]
     return {"scope": scope, "page": {"brief": f"《{scope} 的页》", "sections": sections}}
 """
@@ -592,7 +593,7 @@ async def _app_with_sources(temp_app_root: Path) -> XiaoQingApp:
             app,
             name,
             source,
-            services=[{"name": service, "callback": callback}],
+            services=[shipped_service(service, callback)],
         )
     return app
 
@@ -742,8 +743,7 @@ async def test_context_snapshot_gathers_each_source_and_skips_the_ones_that_fail
     for (name, service, callback), source in zip(
         CONTEXT_SOURCES, (PENDO_SUMMARY_STUB, ARXIV_STUB, AGENT_SUMMARY_STUB), strict=True
     ):
-        declaration = {"name": service, "callback": callback}
-        await load_test_plugin(app, name, source, services=[declaration])
+        await load_test_plugin(app, name, source, services=[shipped_service(service, callback)])
     mail = _companion(app, "mail_demo")
     chat = _companion(app, "xiaoqing_chat")
     oid  = (await mail.offer(_offer(scope, "m1")))["id"]
@@ -810,7 +810,7 @@ async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat
         temp_app_root,
         {"default_on": [scope]},
         chat_source = URGENT_STUB,
-        services    = ({"name": "chat.urgent_offer", "callback": "urgent_offer"},),
+        services    = (shipped_service("chat.urgent_offer", "urgent_offer"),),
     )
     PROBE.slots["release"] = asyncio.Event()
     mail                   = _companion(app, "mail_demo")

@@ -11,7 +11,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
 
-from core.runtime.models import PluginManifest, service_rule
+from core.runtime.models import PluginManifest, PluginServiceManifest
 from core.runtime.plugin_execution import PluginExecutionGate, PluginExecutionPolicy
 from core.sdk.execution import DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT, PluginDrainResult, PluginSyncBroker
 from core.sdk.interfaces import PluginContextProtocol, PluginPrincipal
@@ -23,12 +23,9 @@ from core.shared.log import LogEvent, log_scope
 
 @dataclass(frozen=True, slots=True)
 class LoadedPluginService:
-    """``callers`` 为 None 的是开放服务：任何在自己的 uses_services 里声明了它的插件都能调用。"""
-
-    owner              : str
-    callback           : Callable[..., Any]
-    callers            : frozenset[str] | None
-    required_capability: str | None
+    owner   : str
+    callback: Callable[..., Any]
+    callers : list[str] | None
 
 
 @dataclass
@@ -63,9 +60,11 @@ class PluginManager:
         self.after_publish: Callable[[str], Awaitable[None]] | None = None
         self._plugins: dict[str, LoadedPlugin]                      = {}
         self._services: dict[str, LoadedPluginService]              = {}
-        self._execution_policy                                      = PluginExecutionPolicy()
-        self._execution_overrides: Mapping[str, Mapping[str, Any]]  = {}
-        self._sync_broker                                           = PluginSyncBroker()
+        # 服务名 -> 提供它的插件和清单里的调用规则，提供方没有加载成功时规则也在。
+        self._declared: dict[str, tuple[str, PluginServiceManifest]] = {}
+        self._execution_policy                                       = PluginExecutionPolicy()
+        self._execution_overrides: Mapping[str, Mapping[str, Any]]   = {}
+        self._sync_broker                                            = PluginSyncBroker()
         # 自定义插件目录挂进 plugins 包，才能按 plugins.<名字> 导入。
         package_paths = importlib.import_module("plugins").__path__
         if str(self.plugins_dir) not in package_paths:
@@ -116,7 +115,33 @@ class PluginManager:
                 missing.append(name)
         return ready, missing
 
+    def declare_services(self) -> None:
+        """登记所有插件清单里的服务，先加载的插件也能查到后加载的插件怎么授权。"""
+
+        for directory in self._directories():
+            try:
+                definition = self._read_manifest(directory)
+                if definition.enabled:
+                    self._declare(definition)
+            except (OSError, ValueError, PluginLoadError):
+                continue  # 加载这个插件时会再次出错并记下原因
+
+    def _declare(self, definition: PluginManifest) -> None:
+        for service in definition.services:
+            owner, _ = self._declared.get(service.name, (definition.name, service))
+            if owner != definition.name:
+                raise PluginLoadError(
+                    definition.name, f"Service {service.name} is already provided by {owner}"
+                )
+            self._declared[service.name] = (definition.name, service)
+
+    def service_rule(self, name: str) -> PluginServiceManifest | None:
+        """提供方在清单里写的调用规则；没有插件提供这项服务时为 ``None``。"""
+
+        return self._declared[name][1] if name in self._declared else None
+
     async def load_all(self) -> None:
+        self.declare_services()
         for directory in self._directories():
             await self.load_plugin(directory)
 
@@ -140,13 +165,18 @@ class PluginManager:
                         dependency = dependency.name,
                     )
                 )
+            self._declare(definition)
+            for service_name in definition.uses_services:
+                rule = self.service_rule(service_name)
+                if rule is not None and rule.callers is not None and name not in rule.callers:
+                    raise PluginLoadError(
+                        name, f"Service {service_name} does not accept this plugin"
+                    )
             module_name = f"plugins.{name}.{definition.entry.removesuffix('.py').replace('/', '.')}"
             module      = importlib.import_module(module_name)
             services    = self._bind_declared_services(definition, module)
             if any(self.provider(role) for role in definition.message_roles):
                 raise PluginLoadError(name, "Duplicate message provider")
-            if self._services.keys() & services.keys():
-                raise PluginLoadError(name, "Duplicate service")
             exempt = (
                 {"timeout_seconds": 0}
                 if "execution_timeout_exempt" in definition.capabilities
@@ -276,19 +306,11 @@ class PluginManager:
                 raise PluginLoadError(
                     definition.name, f"Declared service callback is unavailable: {service.callback}"
                 )
-            rule                   = service_rule(service.name)
-            callers                = service.callers or rule.callers
-            bindings[service.name] = LoadedPluginService(
-                definition.name, callback, frozenset(callers) if callers else None, rule.required
-            )
+            bindings[service.name] = LoadedPluginService(definition.name, callback, service.callers)
         return bindings
 
     def resolve_service(
-        self,
-        *,
-        caller_plugin: str,
-        service_name: str,
-        granted_capabilities: frozenset[str] = frozenset(),
+        self, *, caller_plugin: str, service_name: str
     ) -> tuple[LoadedPlugin, LoadedPluginService]:
         """Core 解析当前已绑定的服务并复核生命周期状态。插件只取得固定类型的能力对象。"""
 
@@ -313,9 +335,6 @@ class PluginManager:
             raise PermissionError(
                 f"plugin {caller_plugin} is not allowed to call service {service_name}"
             )
-        required = binding.required_capability
-        if required is not None and required not in granted_capabilities:
-            raise PermissionError(f"service {service_name} requires capability {required}")
         return loaded, binding
 
     def build_context(

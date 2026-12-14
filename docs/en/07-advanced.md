@@ -180,7 +180,7 @@ CHIME and Earthquake each construct their own `core.sdk.delivery.Fanout(filename
 
 For example, `smalltalk` can ask the `voice` service to synthesize a reply. Core checks the provider’s availability and both plugin declarations.
 
-Core defines access rules for built-in services. Plugins can add services in their own namespaces. The plugin that provides a service exports a function in `services`. See [declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities) for its fields. The plugin that uses it adds `uses_services`:
+The plugin that provides a service exports a function in `services` and states who can call it. See [declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities) for its fields. The plugin that uses it adds `uses_services`:
 
 ```json
 {
@@ -188,17 +188,13 @@ Core defines access rules for built-in services. Plugins can add services in the
 }
 ```
 
-Call authorized services through `context.services`. For example, `smalltalk` uses `await context.services["voice.synthesize_text"](text)`.
+Call authorized services through `context.services`. For example, `smalltalk` uses `await context.services["voice.synthesize_text"]({"text": text})`.
 
-Core checks the service name, caller and provider declarations, callback and capability. The provider’s queue, concurrency and timeout policies apply.
+On every call, Core checks the caller, the person's identity and their command permission against the provider's declaration. The provider’s queue, concurrency and timeout policies apply.
 
-Core stores built-in service providers, allowed callers, required capabilities and identity checks in `_SERVICE_RULES`. Providers declare the name and callback. Any plugin declaring `companion.offer` or `companion.retract` in `uses_services` can call that service. Core checks the loaded manifest on every call. Services in custom namespaces can restrict access with `callers` in their own manifest.
+A service without `callers` is open. `companion.offer` and `companion.retract` work this way: any plugin that lists them in `uses_services` can call them. Any plugin may send bad data to an open service. The provider should return an error description, not raise an exception. Repeated exceptions make Core pause the whole provider plugin, which also stops every other plugin from using it.
 
-Any plugin may send bad data to an open service. The provider should return an error description, not raise an exception. Repeated exceptions make Core pause the whole provider plugin, which also stops every other plugin from using it.
-
-Plugins extend services within their own namespace. The provider lists a name, public async callback and optional `callers` in `services` in `plugin.json`. The consumer declares `uses_services` and calls `await context.services["provider.method"](payload)`. Providers validate their requests and results.
-
-`ServiceRule` in `core/runtime/models.py` protects reserved names, principals, command permissions and identity fields. Add new privileged capabilities together with their trusted policy, issuance logic and lifecycle tests.
+Calls between plugins only need changes in the two manifests. Core's own privileged capabilities, such as managing secrets or running local commands, go only to the plugins named in `_CAPABILITY_CONTRACTS` in `core/runtime/models.py`. When you add one, update how it is issued and its tests as well.
 
 ## Embedded Web services
 

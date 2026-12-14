@@ -192,7 +192,7 @@ CHIME 和地震快讯各自创建 `core.sdk.delivery.Fanout(filename, commit)`�
 
 例如，`smalltalk` 想把回复变成语音时，调用 Core 暴露的 `voice` 服务。Core 按加载状态和双方声明验证请求。
 
-Core 维护内置服务的授权规则，插件可在自己的命名空间中扩展服务。提供服务的插件在 `services` 中导出函数，字段见 [声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。使用服务的插件写上 `uses_services`：
+提供服务的插件在 `services` 中导出函数，并写明谁能调用，字段见 [声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。使用服务的插件写上 `uses_services`：
 
 ```json
 {
@@ -200,17 +200,13 @@ Core 维护内置服务的授权规则，插件可在自己的命名空间中扩
 }
 ```
 
-插件通过 `context.services` 调用已获授权的服务。例如，`smalltalk` 使用 `await context.services["voice.synthesize_text"](text)`。
+插件通过 `context.services` 调用已获授权的服务。例如，`smalltalk` 使用 `await context.services["voice.synthesize_text"]({"text": text})`。
 
-Core 核对服务名、调用方与提供方声明、回调和能力。服务调用使用提供方的排队、并发与超时策略。
+每次调用时，Core 按提供方的声明核对调用方、发起人的身份和命令权限。服务调用使用提供方的排队、并发与超时策略。
 
-Core 的 `_SERVICE_RULES` 统一定义内置服务的提供方、允许的调用方、能力要求与身份校验。提供方只声明服务名和回调。`companion.offer` 和 `companion.retract` 对声明了 `uses_services` 的插件开放。Core 每次调用时核对当前加载的清单。自定义命名空间的服务可以在自己的清单用 `callers` 限制调用方。
+不写 `callers` 的是开放服务，例如 `companion.offer` 和 `companion.retract`，任何声明了 `uses_services` 的插件都能调用。开放服务可能收到任何插件写错的数据。提供方要返回错误说明，不要抛出异常。连续的异常会让 Core 暂停整个提供方插件，其他插件也无法继续使用它。
 
-开放服务可能收到任何插件写错的数据。提供方要返回错误说明，不要抛出异常。连续的异常会让 Core 暂停整个提供方插件，其他插件也无法继续使用它。
-
-普通插件在自己的命名空间内扩展服务。提供方在 `plugin.json` 的 `services` 声明名称、公开异步回调和可选的 `callers`。消费方在 `uses_services` 声明依赖，使用 `await context.services["provider.method"](payload)`。提供方校验业务字段和返回结构。
-
-`core/runtime/models.py` 中的 `ServiceRule` 限定保留名称、主体、命令权限和身份字段。新增特权能力时同时更新可信授权、签发逻辑和生命周期测试。
+调用其他插件只需要改双方的清单。Core 自己的特权能力（例如管理密钥、执行本机命令）由 `core/runtime/models.py` 的 `_CAPABILITY_CONTRACTS` 写明发给哪些插件，新增时同时更新签发逻辑和测试。
 
 ---
 

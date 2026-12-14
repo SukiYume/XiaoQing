@@ -177,21 +177,16 @@ def _select(
 
 
 async def read_history(payload: dict[str, Any], context: Any) -> dict[str, Any]:
-    """``chat.history`` 服务：载荷里的 ``chat`` 由 Core 写入，其余字段是可选的筛选条件。"""
+    """``chat.history`` 服务：读发起人所在会话的记录，载荷是可选的筛选条件。"""
 
-    chat = str(payload.get("chat") or "")
-    if not chat:
-        raise ValueError("chat history requires a chat scope")
+    chat    = context.principal.scope
     history = await bound_state(context).memory_store.get_async(chat)
     inbox   = figures_inbox_dir(context).resolve()
     # 逐张图片确认文件还在要碰磁盘，放到事件循环之外。
     result = await asyncio.to_thread(
         _select,
         history,
-        {
-            **payload,
-            "route": getattr(getattr(context, "principal", None), "conversation_scope", ""),
-        },
+        {**payload, "route": context.principal.conversation_scope},
         inbox,
     )
     return {"chat": chat, **result}

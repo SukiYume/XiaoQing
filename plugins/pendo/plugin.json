@@ -6,8 +6,8 @@
     "author": "XiaoQing",
     "capabilities": ["web_person"],
     "services": [
-        {"name": "pendo.current_items", "callback": "current_items"},
-        {"name": "pendo.day_summary", "callback": "day_summary"}
+        {"name": "pendo.current_items", "callback": "current_items", "callers": ["xiaoqing_memory"], "subject": "private"},
+        {"name": "pendo.day_summary", "callback": "day_summary", "callers": ["xiaoqing_companion"]}
     ],
     "uses_services": [
         "companion.offer",

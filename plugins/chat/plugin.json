@@ -5,7 +5,7 @@
   "description": "基于 Coze API v3 的单轮 AI 对话插件，支持每日额度和失败回滚",
   "author": "XiaoQing Bot",
   "services": [
-    {"name": "chat.reply", "callback": "reply"}
+    {"name": "chat.reply", "callback": "reply", "callers": ["smalltalk"]}
   ],
   "commands": [
     {

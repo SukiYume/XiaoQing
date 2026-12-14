@@ -196,6 +196,16 @@ def shipped_manifest(plugin: str) -> PluginManifest:
     return PluginManifest.model_validate_json(path.read_bytes())
 
 
+def shipped_service(name: str, callback: str) -> dict[str, Any]:
+    """随附清单里服务 ``name`` 的声明，回调换成测试插件自己的。"""
+
+    for path in sorted((REPOSITORY_ROOT / "plugins").glob("*/plugin.json")):
+        for service in json.loads(path.read_bytes()).get("services", ()):
+            if service["name"] == name:
+                return {**service, "callback": callback}
+    raise LookupError(name)
+
+
 def shipped_commands(plugin: str, handler: Any) -> tuple[CommandSpec, ...]:
     """用发行清单和指定测试处理器生成 Core 的真实命令。"""
     manifest = shipped_manifest(plugin)

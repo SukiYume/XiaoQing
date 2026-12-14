@@ -761,10 +761,9 @@ def _get_services(context: PluginContextProtocol) -> PendoServices:
     return services
 
 
-def _scope_owner(payload: dict[str, Any], context: PluginContextProtocol) -> str | None:
+def _scope_owner(scope: str, context: PluginContextProtocol) -> str | None:
     """私聊范围对应的数据归属人；不是私聊范围时为 ``None``。"""
 
-    scope = str(payload.get("scope") or "").strip()
     if not is_private_scope(scope):
         return None
     person  = parse_scope(scope)
@@ -774,7 +773,10 @@ def _scope_owner(payload: dict[str, Any], context: PluginContextProtocol) -> str
 
 
 async def current_items(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
-    owner = _scope_owner(payload, context)
+    """``pendo.current_items``：返回发起人自己近期的日程和待办，只给 xiaoqing_memory。"""
+
+    del payload
+    owner = _scope_owner(context.principal.scope, context)
     if owner is None:
         return {"error": "private_scope_required"}
     try:
@@ -788,7 +790,7 @@ async def current_items(payload: dict[str, Any], context: PluginContextProtocol)
 async def day_summary(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
     """``pendo.day_summary``：返回指定私聊范围今天的日程与待办负荷摘要，只给 xiaoqing_companion。"""
 
-    owner = _scope_owner(payload, context)
+    owner = _scope_owner(payload["scope"], context)
     if owner is None:
         return {"error": "pendo day_summary scope must be private"}
     return await summarize_day(owner, get_database(context))

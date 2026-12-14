@@ -32,13 +32,13 @@ from tests.helpers.app_test_support import (
     user_principal,
 )
 from tests.helpers.assertions import message_event
-from tests.helpers.plugin_manager_test_support import PROBE, shipped_commands
+from tests.helpers.plugin_manager_test_support import PROBE, shipped_commands, shipped_service
 from tests.helpers.xiaoqing_chat_test_support import reset_chat_state
 
 pytestmark = pytest.mark.unit
 
 
-CODEX_ARXIV_SERVICE = {"name": "codex.enqueue_arxiv_summary", "callback": "enqueue_arxiv_summary"}
+CODEX_ARXIV_SERVICE = shipped_service("codex.enqueue_arxiv_summary", "enqueue_arxiv_summary")
 
 
 async def _publish_secret_command(app: XiaoQingApp) -> None:
@@ -66,9 +66,9 @@ async def _publish_codex_command(app: XiaoQingApp) -> None:
 VOICE_SOURCE = """
 from tests.helpers.plugin_manager_test_support import PROBE
 
-async def synthesize(value, context):
+async def synthesize(payload, context):
     PROBE.log("synthesize").append(context)
-    return [{"type": "text", "data": {"text": value}}]
+    return [{"type": "text", "data": {"text": payload["text"]}}]
 
 async def shutdown(context):
     raise RuntimeError("shutdown failed")
@@ -77,9 +77,9 @@ async def shutdown(context):
 CHAT_REPLY_SOURCE = """
 from tests.helpers.plugin_manager_test_support import PROBE
 
-async def reply(text, context):
+async def reply(payload, context):
     PROBE.log("reply").append(context)
-    return [{"type": "text", "data": {"text": f"{text}:{context.principal.user_id}"}}]
+    return [{"type": "text", "data": {"text": f"{payload['text']}:{context.principal.user_id}"}}]
 """
 
 # ``{result}`` 是这一代插件把请求记成什么、并交回给调用方的值。
@@ -268,7 +268,7 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
         app,
         "voice",
         VOICE_SOURCE,
-        services    = [{"name": "voice.synthesize_text", "callback": "synthesize"}],
+        services    = [shipped_service("voice.synthesize_text", "synthesize")],
         concurrency = "sequential",
     )
     source = plugin_context_for(
@@ -287,13 +287,15 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
         app,
         "chat",
         CHAT_REPLY_SOURCE,
-        services=[{"name": "chat.reply", "callback": "reply"}],
+        services=[shipped_service("chat.reply", "reply")],
     )
-    assert await chat_service("hello") == [{"type": "text", "data": {"text": "hello:12345"}}]
+    assert await chat_service({"text": "hello"}) == [
+        {"type": "text", "data": {"text": "hello:12345"}}
+    ]
     assert chat_contexts[-1].plugin_name == "chat"
     assert chat_contexts[-1].principal is principal
 
-    assert await service("first") == [{"type": "text", "data": {"text": "first"}}]
+    assert await service({"text": "first"}) == [{"type": "text", "data": {"text": "first"}}]
     first = seen_contexts[-1]
     assert first.principal is principal
     assert first.capabilities.is_bot_admin is True
@@ -302,7 +304,7 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
     first.state["calls_seen"] = 1
 
     app.identity_service.load_admins({})
-    assert await service("second") == [{"type": "text", "data": {"text": "second"}}]
+    assert await service({"text": "second"}) == [{"type": "text", "data": {"text": "second"}}]
     assert seen_contexts[-1].capabilities.is_bot_admin is False
     assert seen_contexts[-1].state["calls_seen"] == 1
 
@@ -310,7 +312,7 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
     with pytest.raises(RuntimeError, match="shutdown failed"):
         await app.plugin_manager.unload_plugin("voice")
     with pytest.raises(RuntimeError, match="unavailable"):
-        await service("third")
+        await service({"text": "third"})
 
 
 async def test_arxiv_codex_capability_is_source_scoped_and_resolves_current_loaded_gate(app):
@@ -530,20 +532,13 @@ def test_inbound_backlog_capability_is_scoped_to_the_current_sender(temp_app_roo
     assert undeclared.capabilities.inbound_backlog is None
 
 
-async def test_declared_memory_and_companion_services_receive_the_real_chat_identity(app):
-    echo = "async def accept(payload, context):\n    return dict(payload)\n"
-    await load_test_plugin(
-        app,
-        "xiaoqing_memory",
-        echo,
-        services=[{"name": "memory.recall", "callback": "accept"}],
-    )
-    await load_test_plugin(
-        app,
-        "xiaoqing_companion",
-        echo,
-        services=[{"name": "companion.offer", "callback": "accept"}],
-    )
+async def test_services_see_the_real_caller_and_principal(app):
+    echo = "async def accept(payload, context):\n    return payload, context.caller, context.principal.scope\n"
+    for plugin, service in (
+        ("xiaoqing_memory", "memory.recall"),
+        ("xiaoqing_companion", "companion.offer"),
+    ):
+        await load_test_plugin(app, plugin, echo, services=[shipped_service(service, "accept")])
     services = frozenset({"memory.recall", "companion.offer"})
     unauthorized = plugin_context_for(app, "other_plugin", uses_services=services)
     with pytest.raises(PermissionError):
@@ -551,23 +546,13 @@ async def test_declared_memory_and_companion_services_receive_the_real_chat_iden
     await load_test_plugin(
         app, "xiaoqing_chat", UNUSED_COMMAND_SOURCE, uses_services=list(services)
     )
-    fake = {
-        "caller"         : "other_plugin",
-        "principal_scope": private_scope(100),
-        "principal_kind" : "system",
-    }
-    for group in (None, 300):
+    forged = {"caller": "other_plugin", "principal_scope": private_scope(100)}
+    for group, scope in ((None, private_scope(7)), (300, group_scope(300))):
         ctx = plugin_context_for(
             app, "xiaoqing_chat", principal=user_principal(app, 7, group), uses_services=services
         )
-        record = await ctx.services["memory.recall"](fake)
-        assert record == {
-            "caller"         : "xiaoqing_chat",
-            "principal_scope": private_scope(7) if group is None else group_scope(300),
-            "principal_kind" : "user",
-        }
-        offer = await ctx.services["companion.offer"]({"caller": "other_plugin", "title": "试读"})
-        assert offer == {"caller": "xiaoqing_chat", "title": "试读"}
+        for name in services:
+            assert await ctx.services[name](forged) == (forged, "xiaoqing_chat", scope)
         assert "memory.record" not in ctx.services
 
 

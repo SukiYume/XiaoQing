@@ -6,11 +6,11 @@
   "capabilities": ["channel_media", "channel_actions", "inbound_backlog", "forget_scope"],
   "uses_services": ["agent.handle_turn", "agent.report_delivery", "agent.schedules", "life.turn_context", "life.export_memes", "memory.record", "memory.recall", "memory.search", "companion.material", "companion.context", "companion.claim", "companion.report_outcome", "companion.enabled_scopes"],
   "services": [
-    {"name": "core.observe_outgoing_action", "callback": "observe_outgoing_action"},
-    {"name": "chat.history", "callback": "read_history"},
-    {"name": "chat.rhythm", "callback": "rhythm"},
-    {"name": "chat.ledger_switched", "callback": "ledger_switched"},
-    {"name": "chat.urgent_offer", "callback": "urgent_offer"}
+    {"name": "core.observe_outgoing_action", "callback": "observe_outgoing_action", "callers": ["core"]},
+    {"name": "chat.history", "callback": "read_history", "callers": ["xiaoqing_agent"], "subject": "user"},
+    {"name": "chat.rhythm", "callback": "rhythm", "callers": ["xiaoqing_companion"], "subject": "user"},
+    {"name": "chat.ledger_switched", "callback": "ledger_switched", "callers": ["xiaoqing_companion"]},
+    {"name": "chat.urgent_offer", "callback": "urgent_offer", "callers": ["xiaoqing_companion"]}
   ],
   "forget": "forget",
   "owner_data": "migrate_owner",

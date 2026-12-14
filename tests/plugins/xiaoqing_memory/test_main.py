@@ -12,7 +12,7 @@ from core.sdk.message import PluginRequest
 from plugins.xiaoqing_memory import main as memory_main
 from tests.helpers import group_scope
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import FakeAI, settings_snapshot
+from tests.helpers.settings_snapshot import FakeAI, principal_in, settings_snapshot
 from tests.helpers.xiaoqing_memory_test_support import ALI, GROUP, bot_event, user_event
 
 MEMORY_ROOTS = tuple(
@@ -50,13 +50,11 @@ def _context(
     )
 
 
-def _payload(principal: str, **extra: Any) -> dict[str, Any]:
-    return {
-        "caller"         : "xiaoqing_chat",
-        "principal_kind" : "user",
-        "principal_scope": principal,
-        **extra,
-    }
+async def _call(method: str, context: Any, scope: str, /, **payload: Any) -> Any:
+    """聊天插件替 ``scope`` 里的人调用一次服务。"""
+
+    context.caller, context.principal = "xiaoqing_chat", principal_in(scope)
+    return await getattr(memory_main, method)(payload, context)
 
 
 def _text(result: list[dict[str, Any]]) -> str:
@@ -65,17 +63,15 @@ def _text(result: list[dict[str, Any]]) -> str:
 
 async def test_services_enforce_scope_and_disabled_switch(temp_data_dir):
     context = _context(temp_data_dir)
-    out     = await memory_main.record(
-        _payload(GROUP, events=[user_event("在吗", ALI, "阿梨", "k1")]), context
-    )
+    out = await _call("record", context, GROUP, events=[user_event("在吗", ALI, "阿梨", "k1")])
     assert out["seqs"] == [1]
-    refused = await memory_main.recall(_payload(GROUP, scope=group_scope(999)), context)
+    refused = await _call("recall", context, GROUP, scope=group_scope(999))
     assert refused == {"error": "scope_mismatch"}
-    recalled = await memory_main.recall(_payload(GROUP, text="在吗"), context)
+    recalled = await _call("recall", context, GROUP, text="在吗")
     assert "blocks" in recalled
     off = _context(temp_data_dir / "off", enabled=False)
-    assert await memory_main.recall(_payload(GROUP), off) is None
-    assert await memory_main.record(_payload(GROUP), off) is None
+    assert await _call("recall", off, GROUP) is None
+    assert await _call("record", off, GROUP) is None
 
 
 async def test_tick_only_gates_and_spawns_one_consolidation(temp_data_dir):
@@ -95,7 +91,7 @@ async def test_tick_only_gates_and_spawns_one_consolidation(temp_data_dir):
     # 待整理的事件够多（不必等到夜间窗口），定时检查才会真的去整理这个群。
     context = _context(temp_data_dir, ai=ai, backlog_trigger_events=10)
     events = [user_event(f"第{n}句", ALI, "阿梨", f"k{n}") for n in range(10)]
-    await memory_main.record(_payload(GROUP, events=events), context)
+    await _call("record", context, GROUP, events=events)
     runtime = memory_main.get_runtime(context)
 
     await memory_main.scheduled_tick(context)
@@ -109,7 +105,7 @@ async def test_tick_only_gates_and_spawns_one_consolidation(temp_data_dir):
 
     no_route_ai = FakeAI()
     no_route = _context(temp_data_dir / "noroute", ai=no_route_ai, routes=False)
-    await memory_main.record(_payload(GROUP, events=events), no_route)
+    await _call("record", no_route, GROUP, events=events)
     await memory_main.scheduled_tick(no_route)
     assert memory_main.get_runtime(no_route).task is None and not no_route_ai.calls, (
         "没有配置模型时不整理"
@@ -132,13 +128,8 @@ async def test_mem_commands_status_consolidate_page_why_forget(temp_data_dir):
         {"names": ["阿梨"], "brief": "", "sections": {}},
     )
     context = _context(temp_data_dir, ai=ai)
-    await memory_main.record(
-        _payload(
-            GROUP,
-            events=[user_event("我下周去杭州面试", ALI, "阿梨", "k1"), bot_event("加油", "k2")],
-        ),
-        context,
-    )
+    events = [user_event("我下周去杭州面试", ALI, "阿梨", "k1"), bot_event("加油", "k2")]
+    await _call("record", context, GROUP, events=events)
     event  = {"user_id": 42, "message_type": "private"}
     status = _text(
         await memory_main.handle(PluginRequest(command="mem", args="status", event=event), context)
@@ -212,9 +203,7 @@ async def test_rebuild_rewrites_pages_from_notes(temp_data_dir):
         }
     )
     context = _context(temp_data_dir, ai=ai)
-    await memory_main.record(
-        _payload(GROUP, events=[user_event("我养了只猫", ALI, "阿梨", "k1")]), context
-    )
+    await _call("record", context, GROUP, events=[user_event("我养了只猫", ALI, "阿梨", "k1")])
     event = {"user_id": 42}
     await memory_main.handle(
         PluginRequest(command="mem", args=f"consolidate {GROUP}", event=event), context

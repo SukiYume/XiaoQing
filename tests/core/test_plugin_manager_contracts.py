@@ -17,18 +17,12 @@ from tests.helpers.plugin_manager_test_support import (
     detach_repository_plugin_modules,
     load_plugin,
     shipped_manifest,
+    shipped_service,
     write_plugin,
     write_runtime_manifest,
 )
 
-VOICE_SERVICE = {
-    "name"    : "voice.synthesize_text",
-    "callback": "synthesize",
-}
-CODEX_SERVICE = {
-    "name"    : "codex.enqueue_arxiv_summary",
-    "callback": "enqueue",
-}
+VOICE_SERVICE = shipped_service("voice.synthesize_text", "synthesize")
 
 
 async def test_plugin_modules_use_only_the_plugins_namespace(tmp_path):
@@ -47,7 +41,7 @@ async def test_declared_service_registry_is_caller_scoped(tmp_path):
     voice   = await load_plugin(
         manager,
         "voice",
-        "async def synthesize(text, context):\n    return text, context\n",
+        "async def synthesize(payload, context):\n    return payload, context\n",
         services=[VOICE_SERVICE],
     )
 
@@ -61,41 +55,25 @@ async def test_declared_service_registry_is_caller_scoped(tmp_path):
     with pytest.raises(RuntimeError):
         manager.resolve_service(caller_plugin="smalltalk", service_name="voice.shutdown")
 
-
-async def test_declared_service_callback_and_required_capability_fail_closed(tmp_path):
-    manager = build_manager(tmp_path)
-    detach_repository_plugin_modules(manager, "codex")
-    await manager.load_plugin(write_plugin(manager, "codex", "VALUE = 1", services=[CODEX_SERVICE]))
-    # 声明的回调不存在：加载失败，什么也没有发布。
-    assert manager.get("codex") is None
-    with pytest.raises(RuntimeError, match="unavailable"):
-        manager.resolve_service(
-            caller_plugin        = "arxiv_filter",
-            service_name         = "codex.enqueue_arxiv_summary",
-            granted_capabilities = frozenset({"codex_arxiv_summary"}),
-        )
-
-    await load_plugin(
-        manager, "codex", "async def enqueue(*args):\n    return args\n", services=[CODEX_SERVICE]
-    )
-    with pytest.raises(PermissionError, match="requires capability"):
-        manager.resolve_service(
-            caller_plugin="arxiv_filter", service_name="codex.enqueue_arxiv_summary"
-        )
-    loaded, _ = manager.resolve_service(
-        caller_plugin        = "arxiv_filter",
-        service_name         = "codex.enqueue_arxiv_summary",
-        granted_capabilities = frozenset({"codex_arxiv_summary"}),
-    )
-    assert loaded.definition.name == "codex"
-
     loaded.execution_gate.close_admission()
     with pytest.raises(RuntimeError, match="not accepting calls"):
-        manager.resolve_service(
-            caller_plugin        = "arxiv_filter",
-            service_name         = "codex.enqueue_arxiv_summary",
-            granted_capabilities = frozenset({"codex_arxiv_summary"}),
-        )
+        manager.resolve_service(caller_plugin="smalltalk", service_name="voice.synthesize_text")
+
+
+async def test_missing_callback_refused_caller_and_second_provider_fail_to_load(tmp_path):
+    manager = build_manager(tmp_path)
+    source  = "async def synthesize(payload, context):\n    return payload\n"
+    for name in ("shell", "voice", "codex"):
+        detach_repository_plugin_modules(manager, name)
+    write_plugin(manager, "codex", services=[{"name": "codex.read", "callback": "read"}])
+    write_plugin(manager, "shell", uses_services=["voice.synthesize_text"])
+    write_plugin(manager, "voice", source, services=[VOICE_SERVICE])
+    write_plugin(manager, "voice2", source, services=[VOICE_SERVICE])
+
+    await manager.load_all()
+
+    # 提供方排在后面加载，前面的调用方也按它的规则核对
+    assert manager.list_plugins() == ["voice"]
 
 
 def test_all_shipped_plugin_manifests_validate_against_the_strict_schema():

@@ -217,7 +217,7 @@ flowchart TD
 
 梗图同步用数值游标依次读取上架和撤销记录。同一时刻的变化也各有独立位置。一页最多含 10 张图和 100 条撤销，`has_more` 表示还有待同步的记录。缺失的本地图片占一个分页位置，仅成功读取的图片计入最近导出时间。
 
-Core 在 `core/runtime/models.py` 中规定，只有 `xiaoqing_life` 可以提供 `life.turn_context` 和 `life.export_memes`，只有 `xiaoqing_chat` 可以调用。`core/runtime/context.py:bind_scoped_service` 校验请求和返回的数据类型。两个插件约定以下字段。
+`plugin.json` 声明 `life.turn_context` 和 `life.export_memes` 两项服务，只给 `xiaoqing_chat` 调用。两个插件约定以下字段。
 
 | 方向 | 字段 |
 |---|---|

@@ -159,12 +159,12 @@ async def test_service_callback_builds_record_or_returns_none(monkeypatch, tmp_p
     context = _context(tmp_path)
     _install_response(monkeypatch, _response(b"ID3audio", "audio/mpeg"))
 
-    assert _record_file(await voice.convert_text_to_voice("hello", context)).read_bytes() == (
-        b"ID3audio"
-    )
+    assert _record_file(
+        await voice.convert_text_to_voice({"text": "hello"}, context)
+    ).read_bytes() == (b"ID3audio")
 
     _install_response(monkeypatch, _response(b"<html>", "audio/mpeg"))
-    assert await voice.convert_text_to_voice("another", context) is None
+    assert await voice.convert_text_to_voice({"text": "another"}, context) is None
 
 
 def _voice_context(tmp_path: Path) -> SimpleNamespace:

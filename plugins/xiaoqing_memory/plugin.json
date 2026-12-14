@@ -6,10 +6,10 @@
   "author": "XiaoQing",
   "uses_services": ["pendo.current_items"],
   "services": [
-    {"name": "memory.record", "callback": "record"},
-    {"name": "memory.recall", "callback": "recall"},
-    {"name": "memory.search", "callback": "search"},
-    {"name": "memory.page", "callback": "page"}
+    {"name": "memory.record", "callback": "record", "callers": ["xiaoqing_agent", "xiaoqing_chat", "xiaoqing_life"]},
+    {"name": "memory.recall", "callback": "recall", "callers": ["xiaoqing_agent", "xiaoqing_chat"]},
+    {"name": "memory.search", "callback": "search", "callers": ["xiaoqing_chat"]},
+    {"name": "memory.page", "callback": "page", "callers": ["pendo", "xiaoqing_companion"]}
   ],
   "forget": "forget",
   "commands": [

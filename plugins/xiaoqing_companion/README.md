@@ -223,7 +223,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
 
 ### 和聊天之间的七项
 
-`companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome` 和 `companion.enabled_scopes` 只给 `xiaoqing_chat` 使用。反过来，`chat.ledger_switched` 和 `chat.urgent_offer` 由 `xiaoqing_chat` 提供，只给本插件使用。Core 的服务表固定了这些调用关系。
+`companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome` 和 `companion.enabled_scopes` 只给 `xiaoqing_chat` 使用。反过来，`chat.ledger_switched` 和 `chat.urgent_offer` 由 `xiaoqing_chat` 提供，只给本插件使用。双方的 `plugin.json` 写明了这些调用关系。
 
 **读取账本**
 

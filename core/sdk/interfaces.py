@@ -280,6 +280,8 @@ class PluginContextProtocol(Protocol):
     metrics           : Any
     request_id        : str | None
     command_invocation: CommandInvocation | None
+    # 经服务调用时，发起调用的插件名；其他回调里是空字符串。
+    caller: str
     # 代为执行命令时发起人本人的原话（按先后，最后一条最新）；用户直接发命令时为空。
     request_texts: tuple[str, ...]
     # 同一插件实例在进程内共享这份状态。

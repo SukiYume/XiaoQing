@@ -106,7 +106,7 @@ async def offer(payload: dict[str, Any], context: PluginContextProtocol) -> dict
     ``chat.urgent_offer`` 告诉聊天，不等它、不重试，聊天不在、关着、超时或出错时只记一条 INFO。
     """
 
-    answer = await _serve(ledger.offer, payload, context)
+    answer = await _serve(ledger.offer, {**payload, "caller": context.caller}, context)
     notify = context.capabilities.services.get("chat.urgent_offer")
     if not answer.get("accepted") or notify is None:
         return answer
@@ -128,7 +128,7 @@ async def offer(payload: dict[str, Any], context: PluginContextProtocol) -> dict
 async def retract(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
     """``companion.retract``：任何声明了它的插件撤回自己递的、还没认领的一条，返回撤掉几条。"""
 
-    return await _serve(ledger.retract, payload, context)
+    return await _serve(ledger.retract, {**payload, "caller": context.caller}, context)
 
 
 async def material(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:

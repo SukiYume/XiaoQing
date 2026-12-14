@@ -7,12 +7,12 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from core.runtime.context import bind_scoped_service
 from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_companion import main as companion_main
 from tests.helpers.plugin_manager_test_support import shipped_manifest
@@ -22,7 +22,7 @@ COMPANION_METHODS = tuple(item.callback for item in shipped_manifest("xiaoqing_c
 
 
 class CompanionHarness:
-    """临时目录里的 xiaoqing_companion，和 Core 一样把调用方写进载荷。
+    """临时目录里的 xiaoqing_companion，和 Core 一样把调用方写进上下文。
 
     ``on`` 是配置里默认开着的账本范围；账本手里没有别的插件的能力（聊天、Pendo、agent 都当作不在）。
     时间跟着 ``time.time`` 走（测试替换时钟时一起变）。``down`` 为真时
@@ -44,15 +44,14 @@ class CompanionHarness:
     def service(self, caller: str = "xiaoqing_chat") -> SimpleNamespace:
         """``caller`` 这个插件拿到的账本能力。"""
 
+        context = replace(self.context, caller=caller)
+
         async def invoke(name: str, payload: dict[str, Any]) -> Any:
             if self.down:
                 raise TimeoutError(f"companion.{name} did not answer")
-            return await getattr(companion_main, name)(payload, self.context)
+            return await getattr(companion_main, name)(payload, context)
 
-        calls = {
-            name: bind_scoped_service(partial(invoke, name), {"caller": caller})
-            for name in COMPANION_METHODS
-        }
+        calls = {name: partial(invoke, name) for name in COMPANION_METHODS}
         return SimpleNamespace(available=lambda: True, **calls)
 
     def switch(self, scope: str, on: bool) -> None:

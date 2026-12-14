@@ -127,7 +127,7 @@ Each dependency has three fields:
 
 Core checks that these modules are available before it imports the plugin, but it does not install them. Install them with `requirements.txt`, a project extra, or your environment's own package manager. A missing required module prevents this plugin from loading at startup.
 
-`dependencies` is only for Python modules. To use another plugin's features, use `services` and `uses_services`. During loading, Core checks the service's owner, callers, and callback. It checks whether the service is currently available each time you call it.
+`dependencies` is only for Python modules. To use another plugin's features, use `services` and `uses_services`. During loading, Core checks the service's callers and callback. It checks whether the service is currently available each time you call it.
 
 ### Command fields
 
@@ -1251,7 +1251,7 @@ For personal data shared across channels, declare `"owner_data": "migrate_owner"
 
 ## Declared services and capabilities
 
-Core checks the `services` and `uses_services` declarations in `plugin.json` to verify the provider, callers and required capabilities.
+The provider states in `services` in its `plugin.json` who can call a service and under what identity. The caller lists the services it needs in `uses_services`. Core checks both when loading plugins and before every call.
 
 For example, the `voice` plugin provides speech synthesis to `smalltalk`. Its `plugin.json` says:
 
@@ -1260,7 +1260,8 @@ For example, the `voice` plugin provides speech synthesis to `smalltalk`. Its `p
   "services": [
     {
       "name": "voice.synthesize_text",
-      "callback": "convert_text_to_voice"
+      "callback": "convert_text_to_voice",
+      "callers": ["smalltalk"]
     }
   ]
 }
@@ -1274,19 +1275,23 @@ For example, the `voice` plugin provides speech synthesis to `smalltalk`. Its `p
 }
 ```
 
-`smalltalk` calls `await context.services["voice.synthesize_text"](text)`. The provider declares these fields in its manifest.
+`smalltalk` calls `await context.services["voice.synthesize_text"]({"text": text})`. The provider declares these fields in its manifest.
 
 | Field | Description |
 |---|---|
-| `name` | Use `plugin_name.method` for a new service. Core checks access to reserved names |
+| `name` | A unique name in the form `domain.method` |
 | `callback` | A public async function in the entry module that provides the service |
-| `callers` | Optional allowlist for custom services. Reserved services declare only `name` and `callback`. Core defines callers and required capabilities |
+| `callers` | Plugins that can call the service. Leave it out for an open service, which any plugin can call after listing it in `uses_services` |
+| `subject` | The identity behind the call, `any` by default. `user` needs a person who started it, `present` also needs that person to be in a private chat right now, `private` needs a private-chat scope, `system` is for scheduled jobs only, `user_or_system` accepts both, and `person_only` can only be read through `person_services` |
+| `command` | A command the person must also be allowed to use, such as `codex.codex` |
+| `deferred` | When `true`, the callback can return a Future, and Core waits for it outside the provider's execution queue |
+| `person_summary` | When `true`, callers can also read one person's copy by private-chat scope through `capabilities.person_services` |
 
-Core calls each registered service as `callback(payload, context)`. The first argument carries that service’s input. For example, `voice.synthesize_text` passes a string to `convert_text_to_voice(text, context)`. The second argument is the provider’s context for this call.
+Core calls each service as `callback(payload, context)`. `payload` is the caller's dictionary. `context` is the provider's context for this call: `context.caller` is the calling plugin's name and `context.principal` is the identity of the person behind the call. Use only these two to decide who is calling.
 
 For `codex.enqueue_arxiv_summary`, the payload contains `date` and `links`. Codex takes the caller’s identity and delivery targets from the principal issued by Core in `context.principal`. After a confirmed, observable plugin send, Core invokes `core.observe_outgoing_action` with a payload containing `action` and `source_plugin`.
 
-Core decides which plugin can provide each service and which callers can use it:
+The built-in plugins declare these services:
 
 | Service | Provided by | Available to |
 |---|---|---|
@@ -1333,7 +1338,7 @@ Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` throu
 | `memory.page` | `xiaoqing_companion`, `pendo` | Reads sections, sources and timestamps for the user principal’s scope |
 | `pendo.current_items` | `xiaoqing_memory` | Reads open tasks and two weeks of events for the bound private user |
 
-Core adds the caller's name, principal type, and user principal's chat to each payload. If the caller includes fields with the same names, Core ignores them. System principals can use these services too, except for `memory.page`.
+The memory plugin uses `context.caller` and `context.principal` to see who is calling and from which chat. System principals can use these services too, except for `memory.page`.
 
 #### XiaoQing's proactive material ledger
 
@@ -1345,7 +1350,7 @@ Core adds the caller's name, principal type, and user principal's chat to each p
 | `companion.material`, `companion.context`, `companion.claim`, `companion.report_outcome`, `companion.enabled_scopes` | `xiaoqing_chat` | Gets material and state snapshots, claims material before sending it, reports what happened, and lists enabled ledgers |
 | `companion.ledger`, `companion.switch` | `pendo` | Shows the ledger for the user principal's own scope, or turns it on or off |
 
-For all nine services, Core adds the caller's name to `caller` in the payload. If the caller supplies the same field, Core ignores it. System principals can receive these services too. However, `companion.ledger` and `companion.switch` work only with a user principal's scope, which a system principal does not have.
+The source of each item comes from `context.caller`. System principals can receive these services too. However, `companion.ledger` and `companion.switch` work only with a user principal's scope, which a system principal does not have.
 
 The ledger and other plugins also use these services:
 

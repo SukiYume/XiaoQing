@@ -108,44 +108,30 @@ class TestPluginManifest:
         with pytest.raises(ValidationError, match="512 nodes"):
             PluginManifest.model_validate({"name": "test", "commands": commands})
 
-    def test_service_contracts_are_closed_and_provider_scoped(self):
-        service = PluginServiceManifest(
-            name="voice.synthesize_text", callback="convert_text_to_voice"
-        )
-        manifest = PluginManifest(name="voice", services=[service])
-        assert manifest.services == [service]
-
-        invalid_services = [
-            {"name": "voice.synthesize_text", "callback": "_private", "callers": ["smalltalk"]},
-            {
-                "name"    : "voice.synthesize_text",
-                "callback": "convert_text_to_voice",
-                "callers" : ["shell"],
-            },
-            {"name": "shell.handle", "callback": "handle", "callers": ["smalltalk"]},
-        ]
-        for raw_service in invalid_services:
-            with pytest.raises(ValidationError):
-                PluginManifest(name="voice", services=[raw_service])
-
-        with pytest.raises(ValidationError):
-            PluginManifest(name="voice", services=[service.model_dump(), service.model_dump()])
-
-        with pytest.raises(ValidationError):
-            PluginManifest(name="chat", services=[service])
-
-    def test_codex_service_requires_exact_capability_and_caller(self):
-        valid = {
-            "name"    : "codex.enqueue_arxiv_summary",
-            "callback": "enqueue_arxiv_summary_service",
+    def test_service_declaration_rejects_private_names_unknown_rules_and_duplicates(self):
+        service = {
+            "name"    : "demo.read",
+            "callback": "read",
+            "callers" : ["smalltalk"],
+            "subject" : "present",
+            "command" : "demo.demo",
         }
-        assert PluginManifest(name="codex", services=[valid]).services
+        manifest = PluginManifest(name="other", services=[service])
+        assert manifest.services == [PluginServiceManifest(**service)]
         for changed in (
-            {**valid, "required_capability": None},
-            {**valid, "callers": ["smalltalk"]},
+            {"name": "read"},
+            {"name": "demo._read"},
+            {"name": "demo.read.more"},
+            {"callback": "_read"},
+            {"callers": []},
+            {"callers": ["_demo"]},
+            {"subject": "admin"},
+            {"required_capability": None},
         ):
             with pytest.raises(ValidationError):
-                PluginManifest(name="codex", services=[changed])
+                PluginManifest(name="demo", services=[{**service, **changed}])
+        with pytest.raises(ValidationError, match="duplicate"):
+            PluginManifest(name="demo", services=[service, service])
 
     def test_capabilities_are_manifest_declared_but_core_owner_scoped(self):
         assert PluginManifest(name="bot_core", capabilities=["secret_admin"]).capabilities == [
@@ -160,24 +146,6 @@ class TestPluginManifest:
         for payload in (
             {"name": "other", "capabilities": ["secret_admin"]},
             {"name": "qingssh", "capabilities": ["secret_admin"]},
-        ):
-            with pytest.raises(ValidationError):
-                PluginManifest.model_validate(payload)
-
-    def test_service_consumers_and_core_observer_are_closed_contracts(self):
-        smalltalk = PluginManifest(
-            name="smalltalk", uses_services=["chat.reply", "voice.synthesize_text"]
-        )
-        assert smalltalk.uses_services == ["chat.reply", "voice.synthesize_text"]
-        observer = {
-            "name"    : "core.observe_outgoing_action",
-            "callback": "observe_outgoing_action",
-        }
-        assert PluginManifest(name="xiaoqing_chat", services=[observer]).services
-
-        for payload in (
-            {"name": "shell", "uses_services": ["chat.reply"]},
-            {"name": "other", "services": [observer]},
         ):
             with pytest.raises(ValidationError):
                 PluginManifest.model_validate(payload)

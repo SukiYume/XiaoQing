@@ -71,7 +71,7 @@ Core runs asynchronously in one process. Plugins run in that same process.
 | `runtime/identity.py` | `IdentityRegistry` stores links. `AppIdentityService` issues principals and checks administrator access against the linked owner. |
 | `app/scheduling.py` | Adds and removes scheduled plugin tasks |
 
-A service table in `core/runtime/models.py` fixes the provider, callers and principal rules for services between built-in plugins, and privileged capabilities go only to the plugins named there. You can disable any plugin on its own, and its services become unavailable. Replacing the provider of a built-in service also means editing this table. Custom plugins offer services under their own namespace and only declare them in the manifest.
+The plugin that provides a service declares it in its own `plugin.json`, including which plugins can call it and under what identity. Core checks this before every call. You can disable any plugin on its own, and its services become unavailable. Another plugin can take over by declaring a service with the same name. If two plugins declare it, the second one fails to load. Core's own privileged capabilities go only to the plugins named in `core/runtime/models.py`.
 
 All of these modules belong to one `XiaoQingApp`, so they start and stop together. Keeping them separate makes each part easier to test and makes it easier to find what creates or closes a resource.
 

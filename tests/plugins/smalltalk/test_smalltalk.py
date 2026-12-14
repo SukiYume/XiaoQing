@@ -211,7 +211,7 @@ async def test_voice_success_concatenates_bounded_text(context):
     result = await smalltalk.handle_smalltalk(PluginRequest(text="聊天"), context)
 
     assert result == [{"type": "record", "data": {"file": "voice.wav"}}]
-    context.voice_synthesis.assert_awaited_once_with("第一第二")
+    context.voice_synthesis.assert_awaited_once_with({"text": "第一第二"})
 
 
 @pytest.mark.parametrize(

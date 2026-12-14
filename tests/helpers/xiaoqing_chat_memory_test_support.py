@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from core.runtime.context import bind_scoped_service
 from plugins.xiaoqing_memory import main as memory_main
 from plugins.xiaoqing_memory.store import MemoryStore
 from tests.helpers.plugin_manager_test_support import shipped_manifest
-from tests.helpers.settings_snapshot import plugin_test_context
+from tests.helpers.settings_snapshot import plugin_test_context, principal_in
 
 MEMORY_METHODS = tuple(item.callback for item in shipped_manifest("xiaoqing_memory").services)
 
@@ -30,16 +30,9 @@ class MemoryHarness:
         return memory_main.get_runtime(self.context).store
 
     def service(self, scope: str) -> SimpleNamespace:
-        identity = {
-            "caller"         : "xiaoqing_chat",
-            "principal_kind" : "user" if scope else "system",
-            "principal_scope": scope,
-        }
+        context = replace(self.context, caller="xiaoqing_chat", principal=principal_in(scope))
         calls = {
-            name: bind_scoped_service(
-                partial(getattr(memory_main, name), context=self.context), identity
-            )
-            for name in MEMORY_METHODS
+            name: partial(getattr(memory_main, name), context=context) for name in MEMORY_METHODS
         }
         return SimpleNamespace(**calls)
 

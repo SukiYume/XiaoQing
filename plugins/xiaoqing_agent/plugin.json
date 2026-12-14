@@ -6,14 +6,14 @@
     "author": "XiaoQing",
     "capabilities": ["command_runner", "local_tools", "user_schedules"],
     "services": [
-        {"name": "agent.handle_turn", "callback": "handle_turn"},
-        {"name": "agent.report_delivery", "callback": "report_delivery"},
-        {"name": "agent.schedules", "callback": "schedules"},
-        {"name": "agent.run_schedule", "callback": "run_schedule"},
-        {"name": "agent.overview", "callback": "overview"},
-        {"name": "agent.summary", "callback": "summary"},
-        {"name": "agent.decide_approval", "callback": "decide_approval"},
-        {"name": "agent.cancel_schedule", "callback": "cancel_schedule"}
+        {"name": "agent.handle_turn", "callback": "handle_turn", "callers": ["xiaoqing_chat"], "subject": "user"},
+        {"name": "agent.report_delivery", "callback": "report_delivery", "callers": ["xiaoqing_chat"], "subject": "user"},
+        {"name": "agent.schedules", "callback": "schedules", "callers": ["xiaoqing_chat"], "subject": "user"},
+        {"name": "agent.run_schedule", "callback": "run_schedule", "callers": ["core"]},
+        {"name": "agent.overview", "callback": "overview", "callers": ["pendo", "xiaoqing_companion"], "subject": "present"},
+        {"name": "agent.summary", "callback": "summary", "callers": ["xiaoqing_companion"], "subject": "person_only", "person_summary": true},
+        {"name": "agent.decide_approval", "callback": "decide_approval", "callers": ["pendo"], "subject": "present"},
+        {"name": "agent.cancel_schedule", "callback": "cancel_schedule", "callers": ["pendo"], "subject": "present"}
     ],
     "forget": "forget",
     "uses_services": ["codex.agent_task", "qingssh.agent_command", "memory.record", "memory.recall", "chat.history", "companion.offer"],

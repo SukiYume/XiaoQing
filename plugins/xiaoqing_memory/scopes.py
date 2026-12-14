@@ -8,7 +8,7 @@
    可以带进和他本人的私聊；
 4. 其余不可见。私聊里的事不进群，一个群的事不进另一个群。
 
-调用方名字和用户主体的范围由 Core 写进载荷（``caller``、``principal_kind``、``principal_scope``），
+调用方名字和主体由 Core 写进上下文（``context.caller``、``context.principal``），
 调用方自己填的同名字段在 Core 那里就被覆盖了。
 """
 
@@ -146,10 +146,6 @@ class Caller:
 
 class ScopeError(ValueError):
     """请求的范围不合法，或者不是这个调用方能用的范围。"""
-
-
-def caller_of(payload: Mapping[str, Any]) -> Caller:
-    return Caller(payload["caller"], payload["principal_kind"], payload["principal_scope"])
 
 
 def request_scope(payload: Mapping[str, Any], caller: Caller) -> str:

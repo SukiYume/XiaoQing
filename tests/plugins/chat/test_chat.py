@@ -145,13 +145,13 @@ class TestChatPlugin:
 
     async def test_service_without_user_identity_spends_no_quota(self, mock_context):
         mock_context.principal = PluginPrincipal(kind="lifecycle")
-        result = await chat.reply("测试", mock_context)
+        result = await chat.reply({"text": "测试"}, mock_context)
         assert "无法确认用户身份" in result[0]["data"]["text"]
         assert mock_context.http_session.calls == []
         assert not (mock_context.data_dir / "chat_quota.json").exists()
 
     async def test_service_reply_treats_help_prefix_as_query(self, mock_context):
-        result = await chat.reply("help me", mock_context)
+        result = await chat.reply({"text": "help me"}, mock_context)
 
         assert "测试回答" in str(result)
         assert mock_context.http_session.calls
@@ -313,7 +313,7 @@ def coze(monkeypatch):
 async def test_daily_quota_follows_the_person_across_services_and_fresh_contexts(tmp_path, coze):
     assert await _ask(_chat_context(tmp_path)) == "ok"
     linked = _chat_context(tmp_path, channel="tg", user_id=44, person_id="qq:7")
-    assert "额度已用完" in text_segments_text(await chat.reply("hello", linked))
+    assert "额度已用完" in text_segments_text(await chat.reply({"text": "hello"}, linked))
     assert await _ask(_chat_context(tmp_path, channel="tg")) == "ok"
     assert _usage(tmp_path)["users"] == {"qq:7": 1, "tg:7": 1}
     assert await _ask(_chat_context(tmp_path, day=15)) == "ok"

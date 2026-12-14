@@ -21,6 +21,7 @@
   - `DeliveryReceipt` 去掉 `expected_actions`、`committed`、`outcome` 和 `callback_error`，只看 `resolved` 和三个回调。
   - `AICompletionResult` 只有 `response`、`profile`、`finish_reason` 和 `content`。`transcribe()` 只收 MP3，去掉 `audio_format`。
   - `context.has_session()`、`context.is_group_muted()` 和 `core.sdk.plugin_base.Event` 已移除。
+  - 服务的载荷一律是字典，`voice.synthesize_text` 和 `chat.reply` 改收 `{"text": 文字}`。调用方和发起人改从 `context.caller`、`context.principal` 读取，载荷里不再有 `caller`、`principal_kind`、`principal_scope` 和 `chat`。
 - **升级后第一次打开 Pendo 网页要强制刷新一次（Ctrl+F5）**，否则浏览器可能混用旧脚本，页面显示“加载失败”。以后更新不再需要，Pendo 网页和观测站的文件每次都先核对再用缓存。
 - **`websockets` 要 14.0 或更新的版本。**
 - **监控脚本 `run-bot-monitor.ps1` 只剩 `-NapCatPath`、`-DisableNapCat` 和 `-Stop` 三个参数**，日志大小、份数和检查间隔使用固定值。
@@ -33,6 +34,7 @@
 - 绑定时，副账号的 Codex 会话交给主账号继续使用。主账号已有同名会话时，副账号的会话归档到主账号名下。Chat 收藏的表情按来源会话合并。
 - 管理员私聊用 `/channel` 管理当前通道，`groups`、`members`、`look`、`say`、`recall` 和 `call` 的参数见[插件指南](docs/09-plugins.md)。
 - 插件在 `uses_services` 里申请其他插件的服务，用 `CommandOutcome` 返回写入状态和记录编号。
+- 一项服务能给谁用、要以什么身份用，写在提供方自己的 `plugin.json` 里。新增服务或换一个插件提供同名服务，不用再改 Core。
 
 ### 变化
 

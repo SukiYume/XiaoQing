@@ -513,7 +513,7 @@ See the [command entry index](09-plugins.md#command-entry-index) for the full li
 voice = context.services.get("voice.synthesize_text")
 if voice is None:
     return segments("现在不能合成语音")
-audio = await voice("早上好")
+audio = await voice({"text": "早上好"})
 ```
 
 Declarations and permissions determine which service keys are present. Use `context.capabilities.person_services` for per-person summaries. Optional core capabilities have the value `None` when unavailable.
@@ -602,8 +602,8 @@ Declare dependencies in `uses_services`. The table lists the keys and inputs for
 | Service or group | Consumer | Input and purpose | Conditions |
 |---|---|---|---|
 | `codex.enqueue_arxiv_summary` | arXiv Filter | `{"date": date, "links": links}` queues a summary | System or user with `/codex` access |
-| `voice.synthesize_text` | Smalltalk | Text, returns audio segments or `None` | Declared |
-| `chat.reply` | Smalltalk | Text, returns reply segments | Declared |
+| `voice.synthesize_text` | Smalltalk | `{"text": text}`, returns audio segments or `None` | Declared |
+| `chat.reply` | Smalltalk | `{"text": text}`, returns reply segments | Declared |
 | `agent.handle_turn`, `agent.report_delivery`, `agent.schedules` | Chat | Delegate a turn, report delivery or read schedules | User |
 | `codex.agent_task` | Agent | `prompt`, optional `cwd` and `timeout_seconds` in (0, 86400] | `/codex` access |
 | `codex.travel_postcards` | Life | `prompt` and `references` return travel images and text | System |
@@ -631,7 +631,7 @@ Await all three methods.
 
 #### `chat.history`
 
-`await context.services["chat.history"](payload)` only reads the initiator's current chat. Core sets `chat` and ignores your value for it. The other fields are optional:
+`await context.services["chat.history"](payload)` only reads the initiator's current chat. These fields are optional:
 
 - `query` and `sender`: Filter by text or sender.
 - `count`: Number of messages to read, from 1 to 50. The default is 20, which is also used for out-of-range values.
@@ -691,7 +691,7 @@ When a ledger accepts high-importance or soon-due material, Companion calls `awa
 - XiaoQing Chat, Agent, and Life can use the read and write methods they declare.
 - XiaoQing Companion and Pendo can use `page` to view the page for the user principal's scope. `page` works only for user principals.
 
-Core provides only methods declared in `uses_services`. Calling an undeclared method raises `RuntimeError`. Core sets the caller name, principal type, and user's chat, ignoring fields of the same name supplied by your plugin.
+Core provides only methods declared in `uses_services`. Undeclared methods don't exist, and accessing one raises `AttributeError`.
 
 #### `companion`
 
@@ -703,7 +703,7 @@ These methods each take a payload mapping and return a mapping. Await every call
 | `material`, `context`, `claim`, `report_outcome`, `enabled_scopes` | XiaoQing Chat | Get ranked material, read a state snapshot, claim an item before sending, report the result, and list enabled ledgers |
 | `ledger`, `switch` | Pendo | View or switch the user principal's own ledger |
 
-If a payload is malformed, the ledger returns `{"error": description}`. Calling a method not declared in `uses_services` raises `RuntimeError`. Core puts the caller name in the payload's `caller` field and ignores a value supplied by your plugin. To offer material, use `offer_material()` described above. It also handles timeouts and missing ledgers.
+If a payload is malformed, the ledger returns `{"error": description}`. The source of an item is the calling plugin's name, which Core provides. To offer material, use `offer_material()` described above. It also handles timeouts and missing ledgers.
 
 ### AI Capability
 

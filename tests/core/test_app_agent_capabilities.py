@@ -18,7 +18,7 @@ from tests.helpers.app_test_support import (
     user_principal,
 )
 from tests.helpers.asyncio_tools import wait_until
-from tests.helpers.plugin_manager_test_support import PROBE
+from tests.helpers.plugin_manager_test_support import PROBE, shipped_service
 
 pytestmark = pytest.mark.unit
 
@@ -196,14 +196,19 @@ async def _install_agent(app: XiaoQingApp, *services: str) -> None:
         app,
         "xiaoqing_agent",
         AGENT_SOURCE,
-        services=[{"name": name, "callback": name.split(".")[1]} for name in services],
+        services=[shipped_service(name, name.split(".")[1]) for name in services],
     )
 
 
 async def test_agent_capabilities_follow_the_matching_command_permissions(app):
     """对话和命令执行给每个用户（命令自己再查权限）；Codex、SSH 按 /codex、/ssh 的声明授权。"""
 
-    await _publish_tool_commands(app)
+    await _install_agent(app, "agent.handle_turn")
+    for plugin, source, service in (
+        ("codex", CODEX_SOURCE, shipped_service("codex.agent_task", "agent_task_service")),
+        ("qingssh", SSH_SOURCE, shipped_service("qingssh.agent_command", "agent_command_service")),
+    ):
+        await _load_tool_plugin(app, plugin, source, services=(service,))
     for user_id, admin in ((ADMIN, True), (OTHER, False)):
         chat = plugin_context_for(
             app,
@@ -263,13 +268,13 @@ async def test_codex_and_ssh_agent_services_validate_and_forward_requests(app):
         app,
         "codex",
         CODEX_SOURCE,
-        services=({"name": "codex.agent_task", "callback": "agent_task_service"},),
+        services=(shipped_service("codex.agent_task", "agent_task_service"),),
     )
     await _load_tool_plugin(
         app,
         "qingssh",
         SSH_SOURCE,
-        services=({"name": "qingssh.agent_command", "callback": "agent_command_service"},),
+        services=(shipped_service("qingssh.agent_command", "agent_command_service"),),
     )
     agent = plugin_context_for(
         app,
@@ -455,7 +460,7 @@ async def test_long_ssh_command_waits_outside_the_sequential_plugin_gate(app):
         app,
         "qingssh",
         SSH_REMOTE_SOURCE,
-        services    = ({"name": "qingssh.agent_command", "callback": "agent_command_service"},),
+        services    = (shipped_service("qingssh.agent_command", "agent_command_service"),),
         concurrency = "sequential",
     )
     ssh = plugin_context_for(
@@ -583,18 +588,18 @@ from tests.helpers.plugin_manager_test_support import PROBE
 
 async def read_history(payload, context):
     PROBE.log("chat_history").append((payload, context.plugin_name))
-    return {"chat": payload["chat"], "messages": []}
+    return {"chat": context.principal.scope, "messages": []}
 """
 
 
 async def test_chat_history_is_scoped_to_the_requesters_own_chat(app):
-    """agent 只能看发起人所在的会话：会话由 Core 按主体写入，调用方填的无效。"""
+    """agent 只能看发起人所在的会话：会话取自 Core 签发的主体，调用方填的无效。"""
 
     await load_test_plugin(
         app,
         "xiaoqing_chat",
         CHAT_HISTORY_SOURCE,
-        services=[{"name": "chat.history", "callback": "read_history"}],
+        services=[shipped_service("chat.history", "read_history")],
     )
     seen = PROBE.log("chat_history")
 
@@ -611,16 +616,12 @@ async def test_chat_history_is_scoped_to_the_requesters_own_chat(app):
         "chat"    : group_scope(777),
         "messages": [],
     }
-    assert seen[-1] == ({"chat": group_scope(777), "count": 5}, "xiaoqing_chat")
+    assert seen[-1] == ({"chat": group_scope(1), "count": 5}, "xiaoqing_chat")
     private = agent(None).services.get("chat.history")
     assert (await private({}))["chat"] == private_scope(OTHER)
     with pytest.raises(TypeError):
         await private(["not", "a", "mapping"])
     assert agent(777, frozenset()).services.get("chat.history") is None
-    with pytest.raises(ValueError):
-        PluginManifest.model_validate(
-            {"name": "xiaoqing_life", "entry": "main.py", "uses_services": ["chat.history"]}
-        )
 
 
 # ──────────────────── 他本人的 agent 状态与 Pendo Web 上登录的人 ────────────────────
@@ -640,9 +641,9 @@ async def cancel_schedule(payload, context):
     return {"cancelled": True}
 """
 OWNER_SERVICES = [
-    {"name": "agent.overview", "callback": "overview"},
-    {"name": "agent.decide_approval", "callback": "decide_approval"},
-    {"name": "agent.cancel_schedule", "callback": "cancel_schedule"},
+    shipped_service("agent.overview", "overview"),
+    shipped_service("agent.decide_approval", "decide_approval"),
+    shipped_service("agent.cancel_schedule", "cancel_schedule"),
 ]
 PENDO_USES = frozenset({"agent.overview", "agent.decide_approval", "agent.cancel_schedule"})
 
@@ -662,9 +663,6 @@ async def test_owner_services_are_issued_only_to_the_person_in_private_and_in_pe
     assert owner_services(app.identity_service.issue_unattended_principal(OTHER, "qq")) is None, (
         "无人值守的主体批不了自己记下的事"
     )
-    PluginManifest(name="xiaoqing_companion", uses_services=["agent.overview"])
-    with pytest.raises(ValueError):
-        PluginManifest(name="xiaoqing_companion", uses_services=["agent.decide_approval"])
 
 
 async def test_web_person_runs_as_the_person_in_private_with_rights_judged_at_call_time(
