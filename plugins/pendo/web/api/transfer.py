@@ -33,7 +33,6 @@ from ..services.transfer_bundle import (
     BundleValidationError,
     ParsedBundle,
     build_manifest,
-    compute_sha256,
     encode_records,
     serialize_event_collection,
     serialize_item,
@@ -207,21 +206,7 @@ def _build_bundle_bytes(
     start: date | None,
     end: date | None,
 ) -> bytes:
-    """以记录本身为唯一计数真值，生成带校验清单的 ZIP。"""
-
-    members: dict[str, bytes] = {}
-    files  : list[JsonObject] = []
-    for item_type, rows in records_by_type.items():
-        path          = BUNDLE_PATHS[item_type]
-        members[path] = encode_records(rows)
-        files.append(
-            {
-                "path"  : path,
-                "type"  : item_type,
-                "count" : len(rows),
-                "sha256": compute_sha256(members[path]),
-            }
-        )
+    members  = {BUNDLE_PATHS[kind]: encode_records(rows) for kind, rows in records_by_type.items()}
     manifest = build_manifest(
         {
             "types" : list(records_by_type),
@@ -229,7 +214,6 @@ def _build_bundle_bytes(
             "start" : start.isoformat() if start else None,
             "end"   : end.isoformat() if end else None,
         },
-        files,
         selection.timezone,
     )
     return write_bundle(manifest, members)
@@ -408,10 +392,8 @@ async def inspect_import(
     file_bytes = await _read_upload_body(request)
     parsed, valid_records, errors = await run_in_threadpool(_inspect_bundle_data, file_bytes)
 
-    bundle_id        = parsed.manifest.get("bundle_id")
-    already_imported = (
-        await run_in_threadpool(db.has_imported_bundle, owner_id, bundle_id) if bundle_id else False
-    )
+    bundle_id        = parsed.manifest["bundle_id"]
+    already_imported = await run_in_threadpool(db.has_imported_bundle, owner_id, bundle_id)
 
     return {
         "ok"  : True,
@@ -425,7 +407,6 @@ async def inspect_import(
             },
             "bundle_id"       : bundle_id,
             "already_imported": already_imported,
-            "warnings"        : parsed.warnings,
             "errors"          : errors,
             "samples"         : [
                 {key: record.get(key) for key in ("type", "id", "title")}
@@ -446,17 +427,15 @@ def _execute_import_sync(
         raise HTTPException(
             status_code=422, detail={"errors": errors, "message": "Import validation failed"}
         )
-    bundle_id = parsed.manifest.get("bundle_id")
     try:
         details = db.execute_import_bundle(
-            owner_id=owner_id,
-            bundle_id=bundle_id,
-            bundle_key="id:" + bundle_id if bundle_id else "sha256:" + compute_sha256(file_bytes),
-            items=valid_records,
-            collections=parsed.event_collections if "event" in selected else [],
-            types=selected,
-            errors=errors,
-            filename=filename,
+            owner_id    = owner_id,
+            bundle_id   = parsed.manifest["bundle_id"],
+            items       = valid_records,
+            collections = parsed.event_collections if "event" in selected else [],
+            types       = selected,
+            errors      = errors,
+            filename    = filename,
         )
     except ImportDependencyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

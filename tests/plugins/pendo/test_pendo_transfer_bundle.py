@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import zipfile
@@ -11,7 +10,6 @@ from datetime import date
 import pytest
 
 from plugins.pendo.web.api import transfer as transfer_api
-from plugins.pendo.web.api.transfer import ExportSelection, _build_bundle_bytes
 from plugins.pendo.web.services import transfer_bundle as transfer_bundle_module
 from plugins.pendo.web.services.bundle_import import inspect_bundle_bytes
 from plugins.pendo.web.services.transfer_bundle import (
@@ -26,7 +24,7 @@ from tests.helpers.pendo_test_support import insert_item
 from tests.helpers.pendo_web_transfer_test_support import (
     OWNER_ID,
     build_raw_bundle,
-    build_single_member_manifest,
+    build_sample_bundle_bytes,
     seed_items,
 )
 
@@ -45,79 +43,63 @@ def test_exported_records_preserve_business_fields_and_omit_owner(db):
     assert by_id["diary_in"]["mood"] == "happy"
 
 
-def test_external_bundle_can_omit_optional_type_and_checksums():
-    content  = b'{"id":"external","title":"task"}\n'
-    manifest = build_manifest({"types": ["task"]}, [{"path": "data/tasks.ndjson"}], "Asia/Shanghai")
-    parsed   = read_bundle(build_raw_bundle(manifest, [("data/tasks.ndjson", content)]))
+def test_external_bundle_can_omit_the_record_type_and_schema():
+    parsed = read_bundle(
+        io.BytesIO(build_raw_bundle(("data/tasks.ndjson", b'{"id":"external","title":"task"}\n')))
+    )
     assert parsed.records_by_type["task"][0]["id"] == "external" and not parsed.errors
-    assert len(parsed.warnings) == 2
-    assert "sha256" in parsed.warnings[0] and "count" in parsed.warnings[1]
 
 
 @pytest.mark.parametrize("limit", ["MAX_IMPORT_RECORDS", "MAX_BUNDLE_RECORDS"])
-def test_read_bundle_enforces_runtime_record_limit_without_declared_count(monkeypatch, limit):
+def test_read_bundle_enforces_record_limits(monkeypatch, limit):
     monkeypatch.setattr(transfer_bundle_module, limit, 0)
-    content  = b'\n{"_type":"task","_schema":2}\n'
-    manifest = build_manifest(
-        {"types": ["task"], "preset": "all", "start": None, "end": None},
-        [
-            {
-                "path"  : "data/tasks.ndjson",
-                "type"  : "task",
-                "sha256": hashlib.sha256(content).hexdigest(),
-            }
-        ],
-        "Asia/Shanghai",
-    )
-
+    bundle = build_raw_bundle(("data/tasks.ndjson", b'\n{"_type":"task","_schema":2}\n'))
     with pytest.raises(transfer_bundle_module.BundleRecordLimitError):
-        read_bundle(build_raw_bundle(manifest, [("data/tasks.ndjson", content)]))
+        read_bundle(io.BytesIO(bundle))
+
+
+@pytest.mark.parametrize(
+    ("limit", "message"),
+    [
+        ("MAX_BUNDLE_MEMBER_BYTES", "maximum file size"),
+        ("MAX_BUNDLE_UNCOMPRESSED_BYTES", "maximum uncompressed size"),
+    ],
+)
+def test_read_bundle_enforces_size_limits(monkeypatch, limit, message):
+    monkeypatch.setattr(transfer_bundle_module, limit, 0)
+    bundle = build_raw_bundle(("data/tasks.ndjson", _TASK_MEMBER))
+    with pytest.raises(BundleValidationError, match=message):
+        read_bundle(io.BytesIO(bundle))
 
 
 _TASK_MEMBER = b'{"_type":"task","_schema":2,"id":"expected"}\n'
 
 
 @pytest.mark.parametrize(
-    ("declared", "members", "message"),
+    ("members", "manifest", "message"),
     [
-        (_TASK_MEMBER, [], "Bundle is missing data/tasks.ndjson"),
-        (
-            _TASK_MEMBER,
-            [("data/tasks.ndjson", _TASK_MEMBER.replace(b"expected", b"changed"))],
-            "Checksum mismatch",
-        ),
-        (b"\xff\n", [("data/tasks.ndjson", b"\xff\n")], "not valid UTF-8"),
-        (None, [("data/unlisted.ndjson", b"{}\n")], "Unexpected archive member"),
+        ([("data/tasks.ndjson", b"\xff\n")], {}, "not valid UTF-8"),
+        ([("data/unlisted.ndjson", b"{}\n")], {}, "Unexpected archive member"),
+        ([("data/tasks.ndjson", _TASK_MEMBER)], {"bundle_id": None}, "bundle_id"),
     ],
-    ids=["missing-member", "checksum-mismatch", "invalid-utf8", "unlisted-member"],
+    ids=["invalid-utf8", "unlisted-member", "missing-bundle-id"],
 )
-def test_read_bundle_rejects_members_that_disagree_with_the_manifest(declared, members, message):
-    if declared is None:
-        manifest = build_manifest({"types": []}, [], "Asia/Shanghai")
-    else:
-        manifest = build_single_member_manifest("task", declared)
-
+def test_read_bundle_rejects_bundles_outside_the_format(members, manifest, message):
     with pytest.raises(BundleValidationError, match=message):
-        read_bundle(build_raw_bundle(manifest, members))
+        read_bundle(io.BytesIO(build_raw_bundle(*members, **manifest)))
 
 
 def test_read_bundle_rejects_duplicate_archive_member():
-    content  = b'{"_type":"task","_schema":2,"id":"task_1"}\n'
-    manifest = build_single_member_manifest("task", content)
+    member = ("data/tasks.ndjson", _TASK_MEMBER)
     with pytest.warns(UserWarning, match="Duplicate name"):
-        buf = build_raw_bundle(
-            manifest, [("data/tasks.ndjson", content), ("data/tasks.ndjson", content)]
-        )
+        bundle = build_raw_bundle(member, member)
 
     with pytest.raises(BundleValidationError, match="Duplicate archive member"):
-        read_bundle(buf)
+        read_bundle(io.BytesIO(bundle))
 
 
 def test_read_bundle_rejects_encrypted_archive_member_flag():
-    manifest = build_manifest(
-        {"types": [], "preset": "all", "start": None, "end": None}, [], "Asia/Shanghai"
-    )
-    archive        = bytearray(build_raw_bundle(manifest, []).getvalue())
+    archive        = bytearray(build_raw_bundle())
     central_header = archive.find(b"PK\x01\x02")
     assert central_header >= 0
     flag_offset = central_header + 8
@@ -129,33 +111,13 @@ def test_read_bundle_rejects_encrypted_archive_member_flag():
 
 
 def test_read_bundle_maps_corrupt_member_crc_to_validation_error():
-    content  = b'{"_type":"task","_schema":2,"id":"crc-corruption"}\n'
-    manifest = build_single_member_manifest("task", content)
-    buf      = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
-        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
-        zf.writestr("data/tasks.ndjson", content)
-    archive        = bytearray(buf.getvalue())
-    content_offset = archive.find(content)
+    archive        = bytearray(build_raw_bundle(("data/tasks.ndjson", _TASK_MEMBER)))
+    content_offset = archive.find(_TASK_MEMBER)
     assert content_offset >= 0
     archive[content_offset] ^= 0x1
 
     with pytest.raises(BundleValidationError, match="Cannot read archive member"):
         read_bundle(io.BytesIO(archive))
-
-
-def test_read_bundle_rejects_excessive_archive_members():
-    manifest = build_manifest(
-        {"types": [], "preset": "all", "start": None, "end": None}, [], "Asia/Shanghai"
-    )
-    members = [
-        (f"data/unlisted-{index}.ndjson", b"{}\n")
-        for index in range(transfer_bundle_module.MAX_ARCHIVE_MEMBERS)
-    ]
-    buf = build_raw_bundle(manifest, members)
-
-    with pytest.raises(BundleValidationError, match="too many archive members"):
-        read_bundle(buf)
 
 
 @pytest.mark.parametrize(
@@ -166,19 +128,17 @@ def test_read_bundle_rejects_excessive_archive_members():
     ],
 )
 def test_write_bundle_enforces_size_limits(monkeypatch, limit, message):
-    manifest = build_manifest(
-        {"types": ["task"]}, [{"path": "data/tasks.ndjson", "type": "task", "count": 1}], "UTC"
-    )
     monkeypatch.setattr(transfer_bundle_module, limit, 0)
 
     with pytest.raises(BundleValidationError, match=message):
-        write_bundle(manifest, {"data/tasks.ndjson": b'{"_type":"task"}\n'})
+        write_bundle(
+            build_manifest({"types": ["task"]}, "UTC"), {"data/tasks.ndjson": _TASK_MEMBER}
+        )
 
 
 def test_unsupported_record_fields_report_original_line():
-    content  = b'\n{"title":"event","milestones":[]}\n'
-    manifest = build_single_member_manifest("event", content)
-    parsed   = read_bundle(build_raw_bundle(manifest, [("data/events.ndjson", content)]))
+    content = b'\n{"title":"event","milestones":[]}\n'
+    parsed  = read_bundle(io.BytesIO(build_raw_bundle(("data/events.ndjson", content))))
     assert parsed.records_by_type == {}
     assert parsed.errors[0]["line"] == 2
     assert parsed.errors[0]["message"] == "Unsupported field for event: milestones"
@@ -195,8 +155,7 @@ def test_bundle_unicode_and_large_export_round_trip():
         }
         for i in range(20001)
     ]
-    payload = _build_bundle_bytes({"note": records}, ExportSelection(types=["note"]), None, None)
-    _parsed, imported, errors = inspect_bundle_bytes(payload)
+    _parsed, imported, errors = inspect_bundle_bytes(build_sample_bundle_bytes({"note": records}))
     assert errors == []
     assert len(imported) == 20001
     assert all(record["content"] == "a\u2028b\u2029c\x85d" for record in imported)
@@ -209,10 +168,8 @@ def test_inspect_preserves_source_lines_and_retries_only_valid_rows(client, db, 
         json.dumps({"title": "过长笔记", "content": "长" * 50001}, ensure_ascii=False).encode(),
         b'{"title":""}',
     ]
-    content = b"\n".join(rows) + b"\n"
-    manifest = build_single_member_manifest("note", content, count=len(rows))
-    path   = manifest["files"][0]["path"]
-    bundle = build_raw_bundle(manifest, [(path, content)]).getvalue()
+    path = "data/notes.ndjson"
+    bundle = build_raw_bundle((path, b"\n".join(rows) + b"\n"), bundle_id="four-notes")
 
     def preview():
         response = client.post("/api/transfer/import/inspect", headers=auth_headers, content=bundle)
@@ -221,7 +178,7 @@ def test_inspect_preserves_source_lines_and_retries_only_valid_rows(client, db, 
 
     first = preview()
     assert first["summary"]["types"] == ["note"]
-    assert first["bundle_id"] == manifest["bundle_id"] and not first["already_imported"]
+    assert first["bundle_id"] == "four-notes" and not first["already_imported"]
     assert first["counts"]["valid"] == 1 and first["samples"][0]["title"] == "有效笔记"
     assert sorted((e["path"], e["line"]) for e in first["errors"]) == [
         (path, 1),
@@ -304,10 +261,8 @@ def test_export_download_returns_bundle_with_manifest(client, db, auth_headers):
         manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
         assert manifest["selection"]["types"] == ["task", "note"]
         assert manifest["bundle_id"]
-        assert {entry["type"]: entry["count"] for entry in manifest["files"]} == {
-            "task": 2,
-            "note": 1,
-        }
+        assert len(zf.read("data/tasks.ndjson").splitlines()) == 2
+        assert len(zf.read("data/notes.ndjson").splitlines()) == 1
     log = db.get_transfer_logs(OWNER_ID)[0]
     assert log["action"] == "export" and set(log["types"]) == {"task", "note"}
 

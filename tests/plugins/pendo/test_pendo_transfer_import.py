@@ -8,14 +8,11 @@ from typing import Any
 
 import pytest
 
-from plugins.pendo.web.api import transfer as transfer_api
 from plugins.pendo.web.services.transfer_bundle import read_bundle
 from tests.helpers.pendo_test_support import insert_item, reject_inserts
 from tests.helpers.pendo_web_transfer_test_support import (
     OWNER_ID,
-    build_raw_bundle,
     build_sample_bundle_bytes,
-    build_single_member_manifest,
 )
 from tests.helpers.web_test_support import log_in
 
@@ -122,18 +119,11 @@ def test_duplicate_source_ids_show_lines_and_block_import(client, db, auth_heade
     assert db.count_items(OWNER_ID) == 0 and db.get_transfer_logs(OWNER_ID) == []
 
 
-@pytest.mark.parametrize("has_bundle_id", [True, False])
-def test_anonymous_rows_match_their_own_bundle_and_original_line(
-    client, auth_headers, has_bundle_id
-):
+def test_anonymous_rows_match_their_own_bundle_and_original_line(client, auth_headers):
     def bundle(title):
         task    = {"_type": "task", "_schema": 2, "title": title}
         records = [task, {**task, "id": "task@line:1"}]
-        member  = "".join(json.dumps(record) + "\n" for record in records).encode()
-        manifest = build_single_member_manifest("task", member, count=2)
-        if not has_bundle_id:
-            manifest.pop("bundle_id")
-        return build_raw_bundle(manifest, [(manifest["files"][0]["path"], member)]).getvalue()
+        return build_sample_bundle_bytes({"task": records})
 
     first, second = bundle("旅行"), bundle("买菜")
     assert _import(client, auth_headers, first) == {"inserted": 2, "skipped": 0, "failed": 0}
@@ -141,13 +131,11 @@ def test_anonymous_rows_match_their_own_bundle_and_original_line(
     assert _import(client, auth_headers, first) == {"inserted": 0, "skipped": 2, "failed": 0}
 
 
-def test_concurrent_imports_report_committed_skip_list(db):
+def test_concurrent_imports_report_committed_skip_list(client, db, auth_headers):
     from concurrent.futures import ThreadPoolExecutor
 
-    bundle = _TASK_BUNDLE
-
     def execute():
-        return transfer_api._execute_import_sync(bundle, {}, OWNER_ID, db, None)["data"]
+        return _post(client, auth_headers, _TASK_BUNDLE).json()["data"]
 
     with ThreadPoolExecutor(max_workers=2) as workers:
         first, second = [

@@ -1,8 +1,7 @@
-"""Pendo ZIP 传输包的清单、记录序列化与安全读取。"""
+"""Pendo ZIP 传输包的写入和读取：一个说明来源的清单，加上文件名固定的数据文件。"""
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import uuid
@@ -44,12 +43,7 @@ TYPE_FILE_NAMES: Final[Mapping[str, str]] = MappingProxyType(
 BUNDLE_PATHS: Final[Mapping[str, str]] = MappingProxyType(
     {**TYPE_FILE_NAMES, EVENT_COLLECTION_TYPE: "data/event_collections.ndjson"}
 )
-# 一个清单加全部数据文件。
-MAX_ARCHIVE_MEMBERS: Final = len(BUNDLE_PATHS) + 1
-# 宽松导入允许记录省略 ``_type``，此映射从固定文件名恢复类型。
-FILE_NAME_TO_TYPE: Final[Mapping[str, str]] = MappingProxyType(
-    {path: item_type for item_type, path in BUNDLE_PATHS.items()}
-)
+MANIFEST_PATH: Final = "manifest.json"
 # 导出范围按哪个字段取日期；日程按起止区间、待办按计划日（回退截止日、创建日）另行处理，不在此表。
 TIME_FIELD_BY_TYPE: Final[Mapping[str, str]] = MappingProxyType(
     {"ledger": "ledger_date", "note": "created_at", "diary": "diary_date"}
@@ -84,7 +78,6 @@ class ParsedBundle:
     event_collections: list[dict[str, Any]] = field(default_factory=list)
     file_summaries   : list[dict[str, Any]] = field(default_factory=list)
     errors           : list[dict[str, Any]] = field(default_factory=list)
-    warnings         : list[str] = field(default_factory=list)
 
 
 def dict_copy_or_empty(value: object) -> dict[str, Any]:
@@ -93,16 +86,8 @@ def dict_copy_or_empty(value: object) -> dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
-def compute_sha256(bytes_: bytes) -> str:
-    """计算传输文件使用的十六进制 SHA-256。"""
-
-    return hashlib.sha256(bytes_).hexdigest()
-
-
-def build_manifest(
-    selection: dict[str, Any], files: list[dict[str, Any]], timezone: str
-) -> dict[str, Any]:
-    """根据导出选择和文件摘要构建 v2 清单。"""
+def build_manifest(selection: dict[str, Any], timezone: str) -> dict[str, Any]:
+    """根据导出选择构建 v2 清单。"""
 
     return {
         "format"     : TRANSFER_FORMAT,
@@ -117,7 +102,6 @@ def build_manifest(
             "start" : selection.get("start"),
             "end"   : selection.get("end"),
         },
-        "files"           : files,
         "attachments_mode": "metadata_only",
     }
 
@@ -171,7 +155,7 @@ def write_bundle(manifest: dict[str, Any], members: dict[str, bytes]) -> bytes:
     """把清单和各数据文件（路径到内容）写成 ZIP；总量超过导入上限时拒绝，保证导出可再导入。"""
 
     manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
-    if any(entry["count"] > MAX_BUNDLE_RECORDS for entry in manifest["files"]):
+    if any(payload.count(b"\n") > MAX_BUNDLE_RECORDS for payload in members.values()):
         raise BundleValidationError("Bundle data file has too many records")
     if any(len(payload) > MAX_BUNDLE_MEMBER_BYTES for payload in members.values()):
         raise BundleValidationError("Bundle data file exceeds maximum file size")
@@ -179,33 +163,26 @@ def write_bundle(manifest: dict[str, Any], members: dict[str, bytes]) -> bytes:
         raise BundleValidationError("Bundle exceeds maximum uncompressed size")
     buffer = io.BytesIO()
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as zf:
-        zf.writestr("manifest.json", manifest_bytes)
+        zf.writestr(MANIFEST_PATH, manifest_bytes)
         for path, payload in members.items():
             zf.writestr(path, payload)
     return buffer.getvalue()
 
 
 def read_bundle(fileobj: BinaryIO) -> ParsedBundle:
-    """读取 ``.pendo.zip``，并返回合法记录、逐行错误和宽松模式警告。
-
-    外部工具可省略文件摘要中的 ``sha256``、``count``，也可省略记录中的
-    ``_type``、``_schema``；缺失摘要会产生警告，已提供但不匹配的摘要仍会
-    作为结构错误拒绝。所有未在清单声明的 ZIP 成员都会被拒绝。
-    """
+    """读取 ``.pendo.zip``，返回合法记录和逐行错误；记录可以省略 ``_type``、``_schema``。"""
 
     fileobj.seek(0)
     try:
         with ZipFile(fileobj, "r") as zf:
-            infos    = _index_archive_members(zf)
-            manifest = _read_manifest(zf, infos)
-            files    = _manifest_files(manifest)
-            _validate_archive_layout(infos, files)
-
-            result    = ParsedBundle(manifest)
+            infos     = _index_archive_members(zf)
+            result    = ParsedBundle(_read_manifest(zf, infos))
             remaining = MAX_IMPORT_RECORDS
-            for path, item_type, entry in files:
-                records, count, errors, warnings = _read_record_member(
-                    zf, infos[path], entry, item_type, remaining_records=remaining
+            for item_type, path in BUNDLE_PATHS.items():
+                if path not in infos:
+                    continue
+                records, count, errors = _read_record_member(
+                    zf, infos[path], item_type, remaining_records=remaining
                 )
                 remaining -= count
                 if item_type == EVENT_COLLECTION_TYPE:
@@ -213,7 +190,6 @@ def read_bundle(fileobj: BinaryIO) -> ParsedBundle:
                 elif records:
                     result.records_by_type[item_type] = records
                 result.errors.extend(errors)
-                result.warnings.extend(warnings)
                 result.file_summaries.append(
                     {"path": path, "type": item_type, "count": count, "valid": len(records)}
                 )
@@ -225,14 +201,12 @@ def read_bundle(fileobj: BinaryIO) -> ParsedBundle:
 
 
 def _index_archive_members(zf: ZipFile) -> dict[str, ZipInfo]:
-    """建立不丢失重复项的成员索引，并拒绝加密或异常成员数量。"""
-
-    members = zf.infolist()
-    if len(members) > MAX_ARCHIVE_MEMBERS:
-        raise BundleValidationError("Bundle contains too many archive members")
+    """只接受清单和固定名字的数据文件，拒绝重复和加密的成员，以及总量过大的包。"""
 
     infos: dict[str, ZipInfo] = {}
-    for info in members:
+    for info in zf.infolist():
+        if info.filename not in {MANIFEST_PATH, *BUNDLE_PATHS.values()}:
+            raise BundleValidationError(f"Unexpected archive member: {info.filename}")
         if info.filename in infos:
             raise BundleValidationError(f"Duplicate archive member: {info.filename}")
         if info.flag_bits & 0x1:
@@ -240,6 +214,8 @@ def _index_archive_members(zf: ZipFile) -> dict[str, ZipInfo]:
                 f"Encrypted archive member is not supported: {info.filename}"
             )
         infos[info.filename] = info
+    if sum(info.file_size for info in infos.values()) > MAX_BUNDLE_UNCOMPRESSED_BYTES:
+        raise BundleValidationError("Bundle exceeds maximum uncompressed size")
     return infos
 
 
@@ -259,7 +235,7 @@ def _read_member_bytes(zf: ZipFile, info: ZipInfo, *, max_bytes: int) -> bytes:
 def _read_manifest(zf: ZipFile, infos: dict[str, ZipInfo]) -> dict[str, Any]:
     """读取清单，并校验导入要用到的根字段：格式版本、包标识、附件模式和来源时区。"""
 
-    info = infos.get("manifest.json")
+    info = infos.get(MANIFEST_PATH)
     if info is None:
         raise BundleValidationError("Bundle is missing manifest.json")
     payload = _read_member_bytes(zf, info, max_bytes=MAX_BUNDLE_MANIFEST_BYTES)
@@ -275,10 +251,8 @@ def _read_manifest(zf: ZipFile, infos: dict[str, ZipInfo]) -> dict[str, Any]:
     if type(version) is not int or version != TRANSFER_VERSION:
         raise BundleValidationError("Unsupported bundle version")
     bundle_id = manifest.get("bundle_id")
-    if bundle_id is not None and (
-        not isinstance(bundle_id, str) or not bundle_id.strip() or len(bundle_id) > 256
-    ):
-        raise BundleValidationError("Bundle id must be a non-empty string")
+    if not isinstance(bundle_id, str) or not bundle_id.strip() or len(bundle_id) > 256:
+        raise BundleValidationError("Bundle manifest needs a non-empty bundle_id")
     attachments_mode = manifest.get("attachments_mode", "metadata_only")
     if attachments_mode != "metadata_only":
         raise BundleValidationError(f"Unsupported attachments mode: {attachments_mode}")
@@ -287,58 +261,6 @@ def _read_manifest(zf: ZipFile, infos: dict[str, ZipInfo]) -> dict[str, Any]:
     if not isinstance(timezone_name, str) or not is_valid_timezone(timezone_name):
         raise BundleValidationError("Bundle manifest source timezone is invalid")
     return cast(dict[str, Any], manifest)
-
-
-def _manifest_files(manifest: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
-    """校验清单里的文件条目，返回 ``(路径, 类型, 条目)``；类型可省略，按固定文件名恢复。"""
-
-    files = manifest.get("files")
-    if not isinstance(files, list):
-        raise BundleValidationError("Bundle manifest files must be a list")
-    parsed    : list[tuple[str, str, dict[str, Any]]] = []
-    seen_paths: set[str]                              = set()
-    for entry in files:
-        if not isinstance(entry, dict):
-            raise BundleValidationError("Bundle manifest files must contain objects")
-        path, declared_type = entry.get("path"), entry.get("type") or ""
-        if not isinstance(path, str) or not isinstance(declared_type, str):
-            raise BundleValidationError("Bundle manifest file path and type must be strings")
-        item_type = declared_type or FILE_NAME_TO_TYPE.get(path, "")
-        if BUNDLE_PATHS.get(item_type) != path:
-            raise BundleValidationError(f"Invalid file entry in manifest: {path}")
-        if path in seen_paths:
-            raise BundleValidationError(f"Duplicate bundle file path: {path}")
-        seen_paths.add(path)
-
-        expected_count = entry.get("count")
-        if expected_count is not None:
-            if type(expected_count) is not int or expected_count < 0:
-                raise BundleValidationError(f"Invalid count for {path}")
-            if expected_count > MAX_BUNDLE_RECORDS:
-                raise BundleValidationError(f"{path} has too many records")
-        if not isinstance(entry.get("sha256", ""), str):
-            raise BundleValidationError(f"Invalid sha256 for {path}")
-        parsed.append((path, item_type, entry))
-    return parsed
-
-
-def _validate_archive_layout(
-    infos: dict[str, ZipInfo], files: list[tuple[str, str, dict[str, Any]]]
-) -> None:
-    """核对清单与 ZIP 成员一一对应，并累计未压缩大小和声明行数。"""
-
-    declared = {"manifest.json", *(path for path, _, _ in files)}
-    if missing := declared - infos.keys():
-        raise BundleValidationError(f"Bundle is missing {min(missing)}")
-    if unexpected := infos.keys() - declared:
-        raise BundleValidationError(f"Unexpected archive member: {min(unexpected)}")
-    for path, _, _ in files:
-        if infos[path].file_size > MAX_BUNDLE_MEMBER_BYTES:
-            raise BundleValidationError(f"{path} exceeds maximum file size")
-    if sum(infos[path].file_size for path in declared) > MAX_BUNDLE_UNCOMPRESSED_BYTES:
-        raise BundleValidationError("Bundle exceeds maximum uncompressed size")
-    if sum(entry.get("count") or 0 for _, _, entry in files) > MAX_IMPORT_RECORDS:
-        raise BundleRecordLimitError("Bundle contains too many total records")
 
 
 def _parse_record_line(line: str, *, item_type: str, path: str, line_number: int) -> dict[str, Any]:
@@ -366,19 +288,12 @@ def _parse_record_line(line: str, *, item_type: str, path: str, line_number: int
 
 
 def _read_record_member(
-    zf: ZipFile, info: ZipInfo, entry: dict[str, Any], item_type: str, *, remaining_records: int
-) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]], list[str]]:
+    zf: ZipFile, info: ZipInfo, item_type: str, *, remaining_records: int
+) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
     """读取一个 NDJSON 成员，保留合法行并收集可定位的逐行错误。"""
 
     path = info.filename
     file_bytes = _read_member_bytes(zf, info, max_bytes=MAX_BUNDLE_MEMBER_BYTES)
-    warnings: list[str] = []
-    expected_sha        = entry.get("sha256")
-    if expected_sha is None:
-        warnings.append(f"{path}: 缺少 sha256 校验和，跳过完整性检查")
-    elif expected_sha.lower() != compute_sha256(file_bytes):
-        raise BundleValidationError(f"Checksum mismatch for {path}")
-
     try:
         file_lines = file_bytes.decode("utf-8").split("\n")
     except UnicodeDecodeError as exc:
@@ -403,10 +318,4 @@ def _read_record_member(
             errors.append(
                 {"path": path, "line": line_number, "type": item_type, "message": str(exc)}
             )
-
-    expected_count = entry.get("count")
-    if expected_count is None:
-        warnings.append(f"{path}: 缺少 count 字段，跳过行数校验")
-    elif line_count != expected_count:
-        raise BundleValidationError(f"Count mismatch for {path}")
-    return records, line_count, errors, warnings
+    return records, line_count, errors

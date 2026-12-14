@@ -139,7 +139,7 @@ def test_transfer_import_reselection_and_confirmed_write():
         const old = inspect.click();
         await inspect.click();
         input.onchange();
-        resolve({ data: { warnings: ['obsolete'] } });
+        resolve({ data: { samples: [{type: 'task', id: 'old', title: 'obsolete'}] } });
         await old;
         assert.doesNotMatch(root.innerHTML, /obsolete/);
         assert.deepEqual(__toastCalls, []);
@@ -147,10 +147,9 @@ def test_transfer_import_reselection_and_confirmed_write():
         handlers.upload = () => ({ data: {
             summary: {types: ['task'], files: 1},
             counts: {valid: 1, errors: 0, total_samples: 1}, errors: [],
-            warnings: ['<warning>'], samples: [{type:'task', id: 'record-id', title: '<sample>'}],
+            samples: [{type:'task', id: 'record-id', title: '<sample>'}],
         }});
         await inspect.click();
-        assert.match(root.innerHTML, /&lt;warning&gt;/);
         assert.match(root.innerHTML, /&lt;sample&gt;/);
         assert.equal(calls.length, 2);
         assert.deepEqual(calls.at(-1).args, ['/transfer/import/inspect', input.files[0], {
@@ -179,7 +178,7 @@ def test_transfer_import_reselection_and_confirmed_write():
 
         input.onchange();
         handlers.upload = () => ({data: {summary: {types: ['task']}, counts: {valid: 0, errors: 2},
-            warnings: [], samples: [], errors: [{code: 'duplicate_source_id', path: 'tasks.ndjson', line: 2, message: '重复 ID'}]}});
+            samples: [], errors: [{code: 'duplicate_source_id', path: 'tasks.ndjson', line: 2, message: '重复 ID'}]}});
         await inspect.click();
         assert.match(root.innerHTML, /id="btn-transfer-execute" disabled/);
         assert.match(root.innerHTML, /请修正备份中重复的来源 ID/);

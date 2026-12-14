@@ -432,10 +432,10 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         *,
         collections: bool,
         selected_types: set[str],
-        bundle_key: str,
+        bundle_id: str,
         details: dict[str, list[dict[str, Any]]],
     ) -> tuple[list[dict[str, Any]], dict[str, str]]:
-        """匹配本人同类型的主键和历史来源，保留本批跳过及前批已导入的引用目标。"""
+        """匹配本人同类型的主键和历史来源（没有 ID 的记录按包编号加行号认），返回新记录和引用映射。"""
         table = "event_collections" if collections else "items"
         kind  = "'event_collection'" if collections else "type"
         if not records:
@@ -456,16 +456,16 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 existing.setdefault((row["kind"], origin["source_id"]), row["id"])
             elif (
                 isinstance(origin, dict)
-                and origin.get("bundle") == bundle_key
+                and origin.get("bundle") == bundle_id
                 and isinstance(origin.get("line"), int)
             ):
-                existing.setdefault((row["kind"], (bundle_key, origin["line"])), row["id"])
+                existing.setdefault((row["kind"], (bundle_id, origin["line"])), row["id"])
         fresh : list[dict[str, Any]] = []
         mapped: dict[str, str]       = {}
         for record in records:
             item_type                     = "event_collection" if collections else record["type"]
             source: str | tuple[str, int] = (
-                str(record["id"]) if record.get("id") else (bundle_key, record["_bundle_line"])
+                str(record["id"]) if record.get("id") else (bundle_id, record["_bundle_line"])
             )
             internal_id = existing.get((item_type, source))
             if not collections and item_type not in selected_types:
@@ -496,8 +496,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self,
         *,
         owner_id: str,
-        bundle_id: str | None,
-        bundle_key: str,
+        bundle_id: str,
         items: list[dict[str, Any]],
         collections: list[dict[str, Any]],
         filename: str | None,
@@ -515,7 +514,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 collections,
                 collections    = True,
                 selected_types = selected_types,
-                bundle_key     = bundle_key,
+                bundle_id      = bundle_id,
                 details        = details,
             )
             added, item_ids = self._assign_import_ids(
@@ -524,7 +523,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 items,
                 collections    = False,
                 selected_types = selected_types,
-                bundle_key     = bundle_key,
+                bundle_id      = bundle_id,
                 details        = details,
             )
             # 未勾选的包内记录只有在当前账户已存在时才能承接关联。
@@ -575,11 +574,10 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                         if isinstance(key, str) and key in item_ids
                     ]
             self._insert_import_items(conn, added, owner_id)
-            if bundle_id:
-                cursor.execute(
-                    "INSERT INTO imported_bundles (owner_id, bundle_id, imported_at) VALUES (?, ?, ?) ON CONFLICT(owner_id, bundle_id) DO NOTHING",
-                    (owner_id, bundle_id, utc_now_iso()),
-                )
+            cursor.execute(
+                "INSERT INTO imported_bundles (owner_id, bundle_id, imported_at) VALUES (?, ?, ?) ON CONFLICT(owner_id, bundle_id) DO NOTHING",
+                (owner_id, bundle_id, utc_now_iso()),
+            )
             counts = {key: len(rows) for key, rows in details.items()}
             self.log_transfer(
                 owner_id,

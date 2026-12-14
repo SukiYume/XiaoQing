@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import zipfile
@@ -11,9 +10,12 @@ from typing import Any
 import pytest
 
 from plugins.pendo.services.db import Database
-from plugins.pendo.web.api.transfer import ExportSelection, _build_bundle_bytes
-from plugins.pendo.web.services import transfer_bundle as transfer_bundle_module
-from plugins.pendo.web.services.transfer_bundle import build_manifest
+from plugins.pendo.web.services.transfer_bundle import (
+    BUNDLE_PATHS,
+    build_manifest,
+    encode_records,
+    write_bundle,
+)
 from tests.helpers.web_test_support import log_in
 
 OWNER_ID = "u-transfer"
@@ -82,40 +84,21 @@ def seed_items(db: Database) -> None:
 def build_sample_bundle_bytes(
     records_by_type: dict[str, list[dict[str, Any]]], *, timezone_name: str = "Asia/Shanghai"
 ) -> bytes:
-    return _build_bundle_bytes(
-        records_by_type,
-        ExportSelection(types=list(records_by_type), timezone=timezone_name),
-        None,
-        None,
+    """和导出接口一样打包。"""
+
+    return write_bundle(
+        build_manifest({"types": list(records_by_type)}, timezone_name),
+        {BUNDLE_PATHS[kind]: encode_records(rows) for kind, rows in records_by_type.items()},
     )
 
 
-def build_raw_bundle(manifest: object, members: list[tuple[str, str | bytes]]) -> io.BytesIO:
-    """构造可包含故意异常成员的原始 ZIP，供读取边界测试使用。"""
+def build_raw_bundle(*members: tuple[str, bytes], **manifest: Any) -> bytes:
+    """原样写入给出的成员，内容可以故意写错；``manifest`` 覆盖清单里的同名字段。"""
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
-        for path, content in members:
-            zf.writestr(path, content)
-    buf.seek(0)
-    return buf
-
-
-def build_single_member_manifest(
-    item_type: str, content: bytes, *, count: int = 1
-) -> dict[str, Any]:
-    """为单个普通数据文件构造完整且自洽的清单。"""
-
-    return build_manifest(
-        {"types": [item_type], "preset": "all", "start": None, "end": None},
-        [
-            {
-                "path"  : transfer_bundle_module.TYPE_FILE_NAMES[item_type],
-                "type"  : item_type,
-                "count" : count,
-                "sha256": hashlib.sha256(content).hexdigest(),
-            }
-        ],
-        "Asia/Shanghai",
-    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        content = {**build_manifest({"types": []}, "Asia/Shanghai"), **manifest}
+        archive.writestr("manifest.json", json.dumps(content))
+        for path, payload in members:
+            archive.writestr(path, payload)
+    return buffer.getvalue()

@@ -50,7 +50,6 @@ function toInspect(data) {
         ...data,
         already_imported: data.already_imported === true,
         duplicateIds: data.errors.some((error) => error.code === 'duplicate_source_id'),
-        warnings: data.warnings.slice(0, MAX_DETAIL_ROWS),
         errors: data.errors.slice(0, MAX_DETAIL_ROWS).map((error) => ({
             path: error.path || '未知文件',
             line: nonNegativeInteger(error.line),
@@ -259,7 +258,6 @@ function renderImportTab() {
         ${inspect ? `<h4>预检结果</h4>
             <p>可导入 ${inspect.counts.valid} 条 · 校验错误 ${inspect.counts.errors} 条</p>
             ${inspect.already_imported ? '<p>此备份已导入过。再次导入会跳过已有 ID。</p>' : ''}
-            ${inspect.warnings.map(w => `<p>${escapeHtml(w)}</p>`).join('')}
             ${inspect.errors.length ? renderValidationErrors(inspect.errors, inspect.counts.errors, '') : ''}
             ${inspect.samples.length ? `<h4>记录示例</h4>${renderRows(inspect.samples)}` : ''}
             <fieldset ${busy}><legend>导入类别</legend>${types.map(type => `<label><input type="checkbox" data-import-type="${type}" ${selectedTypes.includes(type) ? 'checked' : ''}> ${typeLabel(type)}</label>`).join('')}</fieldset>
