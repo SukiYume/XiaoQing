@@ -46,9 +46,6 @@ def _state(db: Database, group: int = GROUP) -> tuple:
         conn.execute(
             "SELECT COUNT(*) FROM action_quotas WHERE action LIKE 'minigame:%'"
         ).fetchone()[0],
-        conn.execute(
-            "SELECT COUNT(*) FROM asset_ledger WHERE reason != 'account_opening'"
-        ).fetchone()[0],
         conn.execute("SELECT COUNT(*) FROM minigame_settlements").fetchone()[0],
     )
 
@@ -78,7 +75,7 @@ def test_two_connections_concurrently_settle_same_reference_once(qingpet_db):
         results = list(pool.map(settle, range(2)))
     assert all(result.success and result.payload == {"roll": 6} for result in results)
     assert rolls == [6]
-    assert _state(db) == ((120, 20), (8, 100), 1, 1, 1)
+    assert _state(db) == ((120, 20), (8, 100), 1, 1)
 
 
 def test_failed_game_settlement_restores_assets_and_quota(qingpet_db):
@@ -112,10 +109,6 @@ def test_minigame_clips_reward_to_latest_daily_capacity_and_reports_actual(
     assert ok is True
     assert f"获得{actual}金币" in message
     assert db.get_user("qq:player", GROUP).coins == 100 + actual
-    ledger = conn.execute(
-        "SELECT delta FROM asset_ledger WHERE reason = 'minigame_rock_paper_scissors'"
-    ).fetchone()
-    assert ledger["delta"] == actual
     assert db.get_pet("qq:player", GROUP).experience == 5
 
 
@@ -140,4 +133,4 @@ async def test_main_forwards_message_id_for_idempotent_minigame_replay(
     )
 
     assert first == second
-    assert _state(db, group) == ((120, 20), (8, 100), 1, 1, 1)
+    assert _state(db, group) == ((120, 20), (8, 100), 1, 1)

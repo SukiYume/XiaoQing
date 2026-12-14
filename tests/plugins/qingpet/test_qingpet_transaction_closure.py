@@ -1,4 +1,4 @@
-"""核对定时结算、管理操作与资产账本的事务边界。"""
+"""核对定时结算、管理操作和任务领奖的事务边界。"""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def test_daily_reset_failure_rolls_back_users_pets_and_scheduler_then_retries(qi
     assert scheduler["status"] == "completed"
 
 
-async def test_weekly_failure_is_retryable_and_announcement_uses_actual_ledger_grant(
+async def test_weekly_failure_is_retryable_and_announcement_uses_actual_grant(
     qingpet_runtime, monkeypatch
 ):
     context, database = qingpet_runtime
@@ -75,32 +75,22 @@ async def test_weekly_failure_is_retryable_and_announcement_uses_actual_ledger_g
     before_coins = limited_user.coins
     conn         = database._get_connection()
     conn.execute(
-        """CREATE TRIGGER fail_weekly_ledger BEFORE INSERT ON asset_ledger
-           BEGIN SELECT RAISE(ABORT, 'injected weekly ledger failure'); END"""
+        """CREATE TRIGGER fail_weekly_title BEFORE INSERT ON title_expiry
+           BEGIN SELECT RAISE(ABORT, 'injected weekly title failure'); END"""
     )
     conn.commit()
     monkeypatch.setattr(qingpet_time, "utc_now", lambda: datetime(2026, 7, 13, 12, 0, tzinfo=UTC))
 
     assert await qingpet_main.scheduled_weekly_activity(context) == []
     assert database.get_user(user.user_id, user.group_id).coins == before_coins
-    assert (
-        conn.execute(
-            "SELECT COUNT(*) FROM asset_ledger WHERE reason = 'weekly_ranking'"
-        ).fetchone()[0]
-        == 0
-    )
     assert conn.execute("SELECT COUNT(*) FROM scheduler_runs").fetchone()[0] == 0
 
-    _drop_trigger(database, "fail_weekly_ledger")
+    _drop_trigger(database, "fail_weekly_title")
     messages = await qingpet_main.scheduled_weekly_activity(context)
     assert len(messages) == 1
     rendered = messages[0].message[0]["data"]["text"]
     assert "+2金币" in rendered
     assert "+100金币" not in rendered
-    ledger = conn.execute(
-        "SELECT delta FROM asset_ledger WHERE reason = 'weekly_ranking'"
-    ).fetchone()
-    assert ledger is not None and ledger["delta"] == 2
     winner = database.get_user(user.user_id, user.group_id)
     assert winner is not None
     assert winner.coins == before_coins + 2
@@ -127,7 +117,7 @@ def test_admin_delete_and_audit_log_share_one_transaction(qingpet_db):
     assert tuple(log) == ("DELETE", user.user_id)
 
 
-def test_daily_task_claim_and_ledger_share_one_transaction(qingpet_db):
+def test_daily_task_claim_and_reward_share_one_transaction(qingpet_db):
     database = qingpet_db
     user = _seed_keeper(database, group_id=73006)
     database.get_or_create_daily_tasks(user.user_id, user.group_id)
@@ -141,8 +131,8 @@ def test_daily_task_claim_and_ledger_share_one_transaction(qingpet_db):
     before = database.get_user(user.user_id, user.group_id)
     assert before is not None
     conn.execute(
-        """CREATE TRIGGER fail_task_ledger BEFORE INSERT ON asset_ledger
-           BEGIN SELECT RAISE(ABORT, 'injected task ledger failure'); END"""
+        """CREATE TRIGGER fail_task_reward BEFORE UPDATE OF coins ON users
+           BEGIN SELECT RAISE(ABORT, 'injected task reward failure'); END"""
     )
     conn.commit()
 
@@ -154,9 +144,7 @@ def test_daily_task_claim_and_ledger_share_one_transaction(qingpet_db):
     assert task["claimed"] == 0
     assert database.get_user(user.user_id, user.group_id).coins == before.coins
 
-    _drop_trigger(database, "fail_task_ledger")
+    _drop_trigger(database, "fail_task_reward")
     granted = database.claim_task_reward(user.user_id, user.group_id, "feed")
-    ledger  = conn.execute("SELECT delta FROM asset_ledger WHERE reason = 'daily_task'").fetchone()
     assert granted == 30
-    assert ledger is not None and ledger["delta"] == granted
     assert database.get_user(user.user_id, user.group_id).coins == before.coins + granted

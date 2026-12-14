@@ -167,11 +167,11 @@ def handle_manage_log(user_id: str, group_id: int, args: str, db: Database) -> t
 
 
 def handle_manage_stats(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """查看当前群的聚合宠物统计数据，并附上金币账本核对结果。"""
+    """查看当前群的聚合宠物统计数据。"""
     if args.strip():
         return False, "用法: /宠物 管理 统计"
 
-    stats, ledger = db.get_group_economy_snapshot(group_id)
+    stats         = db.get_group_economy_snapshot(group_id)
     coins_per_pet = round(stats.total_coins / stats.total_pets, 1) if stats.total_pets else 0.0
     lines         = [
         "📊 群宠物统计",
@@ -184,13 +184,6 @@ def handle_manage_stats(user_id: str, group_id: int, args: str, db: Database) ->
         f"💕 亲密总量: {stats.total_intimacy}",
         f"🌟 平均照顾评分: {round(stats.average_care_score, 1)}%",
     ]
-    if ledger.status == "unavailable":
-        lines.append("⚠️ 金币账本: 查询失败，请稍后重试")
-    elif ledger.consistent:
-        label = "已建立基线" if ledger.status == "baseline_created" else "一致"
-        lines.append(f"📒 金币账本: {label}")
-    else:
-        lines.append(f"⚠️ 金币账本: 余额与账本不一致 (差异 {ledger.difference:+d})")
     return True, "\n".join(lines) + "\n"
 
 

@@ -1552,7 +1552,7 @@ Trading is off by default. To turn it on, a group administrator can send `/宠�
 > [!WARNING]
 > `重置` (reset) resets a member's pet, while `删除` (delete) permanently deletes it. Neither can be undone automatically. Add `确认` (confirm) at the end to continue. Otherwise, the command only shows a warning.
 
-Trades, treatment, rewards, tasks, events, and shows can't accidentally apply the same action twice. When they change coins or other assets, charges and rewards either all succeed or nothing changes. Coins and friendship points are stored in `users`, and every change is recorded in `asset_ledger`.
+Trades, treatment, rewards, tasks, events, and shows can't accidentally apply the same action twice. When they change coins or other assets, charges and rewards either all succeed or nothing changes. Coins and friendship points are stored in `users`.
 
 Core sends messages about falling pet stats, show results, and weekly activities to the right group in `targeted` mode. Daily resets and expired trade listings are handled in `silent` mode. All data is in `data/qingpet/qingpet/qingpet.db`. See the [QingPet README (Chinese)](../../plugins/qingpet/README.md) for growth requirements and group settings, and the [quick start (Chinese)](../../plugins/qingpet/QUICKSTART.md) for setup checks.
 

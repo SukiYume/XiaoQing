@@ -132,22 +132,8 @@ def _sync_daily_coin_cap_trigger(cursor: sqlite3.Cursor) -> None:
 
 
 def _create_settlement_schema(cursor: sqlite3.Cursor) -> None:
-    """创建幂等结算、资产账本、奖励领取及余额约束结构。"""
+    """创建幂等结算、奖励领取及余额约束结构。"""
 
-    cursor.execute("""CREATE TABLE IF NOT EXISTS asset_ledger (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL, group_id INTEGER NOT NULL,
-        asset_type TEXT NOT NULL, delta INTEGER NOT NULL,
-        reason TEXT NOT NULL, reference_id TEXT,
-        created_at TEXT NOT NULL,
-        UNIQUE (asset_type, reference_id)
-    )""")
-    cursor.execute("""CREATE TABLE IF NOT EXISTS asset_reconciliation_checkpoints (
-        group_id INTEGER NOT NULL, asset_type TEXT NOT NULL,
-        balance INTEGER NOT NULL, ledger_total INTEGER NOT NULL,
-        checked_at TEXT NOT NULL,
-        PRIMARY KEY (group_id, asset_type)
-    )""")
     cursor.execute("""CREATE TABLE IF NOT EXISTS visit_settlements (
         reference_id TEXT PRIMARY KEY,
         visitor_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL,

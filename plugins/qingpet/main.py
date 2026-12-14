@@ -72,7 +72,6 @@ from .commands.basic_commands import (
 from .commands.market_commands import handle_dress, handle_trade
 from .models import GroupConfigReadError
 from .services.database import Database
-from .services.database_identity import transfer_references
 from .services.pet_service import PetService
 from .services.social_service import SocialService
 from .utils import business_date, business_week
@@ -666,8 +665,6 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
         raise ValueError(
             "QingPet 同群宠物冲突。主副账号各有一只宠物，两只宠物、资产和认领码均已保留。"
         )
-    if migration.merge:
-        transfer_references(conn, migration.alias, migration.primary)
     count  = 0
     tables = conn.execute(
         "SELECT name FROM qingpet.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"

@@ -146,6 +146,8 @@ def old_instance(tmp_path):
                 (str(USER), GROUP + 1, "小白", "已死亡", "怕生"),
             ],
         )
+        db.execute("CREATE TABLE asset_ledger(user_id TEXT, reference_id TEXT)")
+        db.execute("CREATE TABLE asset_reconciliation_checkpoints(group_id INTEGER)")
         db.execute("PRAGMA user_version=8")
     with closing(sqlite3.connect(root / "running.db")) as db:
         db.execute("PRAGMA journal_mode=WAL")
@@ -256,6 +258,7 @@ def test_offline_upgrade_and_rollback(old_instance, tmp_path, monkeypatch):
     pets  = PetDatabase(shutil.copy2(data / "qingpet/qingpet/qingpet.db", tmp_path))
     group = pets.find_group(f"qq:{GROUP}")
     pet   = pets.get_pet(OWNER, group)
+    assert "asset_ledger" not in migration.table_columns(pets._get_connection())
     pets.cleanup()
     assert (pet.status, pet.personality) == (PetStatus.NORMAL, PetPersonality.SHY)
 

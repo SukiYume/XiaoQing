@@ -16,19 +16,6 @@ class DatabaseRepositorySupport:
     if TYPE_CHECKING:
         # 由组合进最终 Database 的各个仓储提供。
         def _get_connection(self) -> sqlite3.Connection: ...
-        def _record_asset_delta(
-            self,
-            conn: sqlite3.Connection,
-            *,
-            user_id: str,
-            group_id: int,
-            asset_type: str,
-            delta: int,
-            reason: str,
-            reference_id: str | None = None,
-            created_at: str | None   = None,
-            allow_zero: bool         = False,
-        ) -> None: ...
         def _add_inventory_item_in_transaction(
             self, conn: sqlite3.Connection, user_id: str, group_id: int, item_id: str, amount: int
         ) -> None: ...
@@ -39,16 +26,7 @@ class DatabaseRepositorySupport:
             self, conn: sqlite3.Connection, user_id: str, group_id: int, items: dict[str, int]
         ) -> None: ...
         def _credit_coins_in_transaction(
-            self,
-            conn: sqlite3.Connection,
-            user_id: str,
-            group_id: int,
-            amount: int,
-            *,
-            reason: str,
-            reference_id: str,
-            now_iso: str,
-            record_zero: bool = False,
+            self, conn: sqlite3.Connection, user_id: str, group_id: int, amount: int
         ) -> int: ...
         def settle_expired_trade_listings(self, group_id: int | None = None) -> int: ...
         def _expire_trade_listing_in_transaction(

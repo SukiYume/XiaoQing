@@ -167,33 +167,16 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             return [dict(row) for row in rows]
 
     def _commit_reward(
-        self,
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        row: sqlite3.Row,
-        reason: str,
-        reference: str,
-        now_iso: str,
+        self, conn: sqlite3.Connection, user_id: str, group_id: int, reward_coins: int
     ) -> int:
-        reward = self._credit_coins_in_transaction(
-            conn,
-            user_id,
-            group_id,
-            row["reward_coins"],
-            reason       = reason,
-            reference_id = reference,
-            now_iso      = now_iso,
-            record_zero  = True,
-        )
+        granted = self._credit_coins_in_transaction(conn, user_id, group_id, reward_coins)
         conn.commit()
-        return reward
+        return granted
 
     @_failsafe(None)
     def claim_task_reward(self, user_id: str, group_id: int, task_type: str) -> int | None:
         with self._transaction() as conn:
-            now   = pet_time.utc_now()
-            today = pet_time.business_date(now)
+            today = pet_time.business_date(pet_time.utc_now())
             row   = conn.execute(
                 """SELECT reward_coins FROM tasks
                 WHERE user_id = ? AND group_id = ? AND task_type = ?
@@ -210,15 +193,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             )
             if claim.rowcount != 1:
                 return None
-            return self._commit_reward(
-                conn,
-                user_id,
-                group_id,
-                row,
-                "daily_task",
-                f"daily-task:{today}:{group_id}:{task_type}:{user_id}",
-                now.isoformat(),
-            )
+            return self._commit_reward(conn, user_id, group_id, row["reward_coins"])
 
     # ──────────────────── 群活动 ────────────────────
 
@@ -283,8 +258,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
     @_failsafe(None)
     def claim_activity_reward(self, activity_id: int, user_id: str, group_id: int) -> int | None:
         with self._transaction() as conn:
-            now_iso = pet_time.utc_now().isoformat()
-            row     = conn.execute(
+            row = conn.execute(
                 """SELECT reward_coins FROM activities WHERE id = ? AND group_id = ?
                    AND current_value >= target_value""",
                 (activity_id, group_id),
@@ -293,19 +267,11 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 return None
             claim = conn.execute(
                 "INSERT OR IGNORE INTO activity_claims (activity_id, user_id, claimed_at) VALUES (?, ?, ?)",
-                (activity_id, user_id, now_iso),
+                (activity_id, user_id, pet_time.utc_now().isoformat()),
             )
             if claim.rowcount != 1:
                 return None
-            return self._commit_reward(
-                conn,
-                user_id,
-                group_id,
-                row,
-                "activity",
-                f"activity:{activity_id}:{user_id}",
-                now_iso,
-            )
+            return self._commit_reward(conn, user_id, group_id, row["reward_coins"])
 
     # ──────────────────── 宠物留言板 ────────────────────
 
@@ -484,15 +450,6 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                     if party == "buyer":
                         return False, f"用户不存在或金币不足，需要{total_cost}金币"
                     raise RuntimeError("trade seller missing")
-                self._record_asset_delta(
-                    conn,
-                    user_id      = user,
-                    group_id     = group_id,
-                    asset_type   = "coins",
-                    delta        = delta,
-                    reason       = "trade_purchase",
-                    reference_id = f"trade-purchase:{listing_id}:{party}",
-                )
 
             self._add_inventory_item_in_transaction(
                 conn, buyer_id, group_id, listing["item_id"], listing["amount"]
@@ -616,12 +573,4 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             )
             if claim.rowcount != 1:
                 return None
-            return self._commit_reward(
-                conn,
-                user_id,
-                group_id,
-                task,
-                "group_task",
-                f"group-task:{today}:{group_id}:{task_type}:{user_id}",
-                now.isoformat(),
-            )
+            return self._commit_reward(conn, user_id, group_id, task["reward_coins"])

@@ -84,14 +84,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 ).fetchone()
                 return False, row["coins"] if row else -1
             self._add_inventory_item_in_transaction(conn, user_id, group_id, item_id, amount)
-            self._record_asset_delta(
-                conn,
-                user_id    = user_id,
-                group_id   = group_id,
-                asset_type = "coins",
-                delta      = -total_cost,
-                reason     = "item_purchase",
-            )
             conn.commit()
             return True, 0
 
@@ -134,19 +126,11 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         )
         return True, 0
 
+    @staticmethod
     def _credit_coins_in_transaction(
-        self,
-        conn: sqlite3.Connection,
-        user_id: str,
-        group_id: int,
-        amount: int,
-        *,
-        reason: str,
-        reference_id: str,
-        now_iso: str,
-        record_zero: bool = False,
+        conn: sqlite3.Connection, user_id: str, group_id: int, amount: int
     ) -> int:
-        """在当前事务内根据最新额度入账。"""
+        """在当前事务内按今天剩余的额度入账，返回实际到账的金币数。"""
         row = conn.execute(
             "SELECT today_coins_earned FROM users WHERE user_id=? AND group_id=?",
             (user_id, group_id),
@@ -164,17 +148,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             )
             if updated.rowcount != 1:
                 raise RuntimeError("coin recipient changed during settlement")
-        self._record_asset_delta(
-            conn,
-            user_id      = user_id,
-            group_id     = group_id,
-            asset_type   = "coins",
-            delta        = grant,
-            reason       = reason,
-            reference_id = reference_id,
-            created_at   = now_iso,
-            allow_zero   = record_zero,
-        )
         return grant
 
     @staticmethod
@@ -308,16 +281,8 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
                 )
 
-                now_iso    = now.isoformat()
                 coin_grant = self._credit_coins_in_transaction(
-                    conn,
-                    user_id,
-                    group_id,
-                    outcome.requested_coins,
-                    reason       = f"minigame_{game_type}",
-                    reference_id = f"{reference_id}:coins",
-                    now_iso      = now_iso,
-                    record_zero  = True,
+                    conn, user_id, group_id, outcome.requested_coins
                 )
                 pet_update = conn.execute(
                     """UPDATE pets
@@ -346,7 +311,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                         outcome.experience,
                         energy_cost,
                         payload_json,
-                        now_iso,
+                        now.isoformat(),
                     ),
                 )
                 conn.commit()
@@ -443,20 +408,12 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 if pet_update.rowcount != 1:
                     raise RuntimeError("target pet changed during settlement")
 
-                grants = []
-                for recipient, role in ((visitor_user_id, "visitor"), (target_user_id, "target")):
-                    grant = self._credit_coins_in_transaction(
-                        conn,
-                        recipient,
-                        group_id,
-                        coin_reward,
-                        reason       = f"pet_visit_{role}",
-                        reference_id = f"{reference_id}:{role}",
-                        now_iso      = now_iso,
-                        record_zero  = True,
-                    )
-                    grants.append(grant)
-                visitor_grant, target_grant = grants
+                visitor_grant = self._credit_coins_in_transaction(
+                    conn, visitor_user_id, group_id, coin_reward
+                )
+                target_grant = self._credit_coins_in_transaction(
+                    conn, target_user_id, group_id, coin_reward
+                )
                 self._increment_task_in_transaction(
                     conn,
                     visitor_user_id,
@@ -575,15 +532,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                    version = version + 1 WHERE user_id = ? AND group_id = ?""",
                 (friendship_gain, to_user_id, group_id),
             )
-            for user_id in (from_user_id, to_user_id):
-                self._record_asset_delta(
-                    conn,
-                    user_id    = user_id,
-                    group_id   = group_id,
-                    asset_type = "friendship_points",
-                    delta      = friendship_gain,
-                    reason     = "gift",
-                )
             conn.commit()
             return True, ""
 
@@ -646,14 +594,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 )
                 if cursor.rowcount != 1:
                     return False, "余额不足"
-                self._record_asset_delta(
-                    conn,
-                    user_id    = user_id,
-                    group_id   = group_id,
-                    asset_type = column,
-                    delta      = -price,
-                    reason     = "dress_purchase",
-                )
                 conn.commit()
                 return True, ""
         except sqlite3.IntegrityError:
@@ -726,15 +666,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             winners: list[PetShowWinner] = []
             for index, vote_row in enumerate(vote_rows):
                 user_id = vote_row["pet_user_id"]
-                granted = self._credit_coins_in_transaction(
-                    conn,
-                    user_id,
-                    group_id,
-                    rewards[index],
-                    reason       = "pet_show",
-                    reference_id = f"show:{show['id']}:{index}:{user_id}",
-                    now_iso      = now_iso,
-                )
+                granted = self._credit_coins_in_transaction(conn, user_id, group_id, rewards[index])
                 if index == 0:
                     self._grant_temporary_title_in_transaction(
                         conn, user_id, group_id, "展示会冠军", now=now
@@ -950,17 +882,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 conn, pet_to_persist
             ) or not self._write_user_in_transaction(conn, user_to_persist):
                 return PetActionAtomicResult(False, reason="persistence")
-            for asset_type in ("coins", "friendship_points"):
-                self._record_asset_delta(
-                    conn,
-                    user_id    = user_to_persist.user_id,
-                    group_id   = user_to_persist.group_id,
-                    asset_type = asset_type,
-                    delta      = getattr(user_to_persist, asset_type) - user_row[asset_type],
-                    reason     = f"pet_action_{quota_action}"
-                    if quota_action is not None
-                    else "pet_state_update",
-                )
             if inventory_items is not None:
                 self._save_inventory_items(conn, *owner, inventory_items)
             now     = pet_time.utc_now()

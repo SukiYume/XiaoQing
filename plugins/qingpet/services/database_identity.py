@@ -29,39 +29,6 @@ from .database_support import (
     _parse_inventory_items,
 )
 
-# 资产流水中由账号参与生成的引用。其余引用标记独立的业务事件。
-_OWNER_OFFSET = {"account-opening": 2, "weekly": 4, "daily-task": 4, "group-task": 4, "show": 3}
-
-
-def reference_owner(reference: str) -> str | None:
-    """在固定的业务字段后读取完整账号，通道内的 ID 可以含冒号。"""
-    offset = _OWNER_OFFSET.get(reference.partition(":")[0])
-    if offset is None:
-        return None
-    fields = reference.split(":", offset)
-    if len(fields) != offset + 1 or not all(fields):
-        raise ValueError("QingPet 资产引用格式无效。")
-    return fields[-1]
-
-
-def transfer_references(conn: sqlite3.Connection, alias: str, primary: str) -> None:
-    for row_id, reference in conn.execute(
-        "SELECT id,reference_id FROM qingpet.asset_ledger WHERE user_id=? AND reference_id IS NOT NULL",
-        (alias,),
-    ).fetchall():
-        owner = reference_owner(reference)
-        if owner is None:
-            continue
-        if owner != alias:
-            raise ValueError("QingPet 资产流水与账号不一致，请先核对流水。")
-        updated = reference.removesuffix(alias) + primary
-        try:
-            conn.execute(
-                "UPDATE qingpet.asset_ledger SET reference_id=? WHERE id=?", (updated, row_id)
-            )
-        except sqlite3.IntegrityError as exc:
-            raise ValueError("QingPet 资产流水冲突，双方记录已保留。") from exc
-
 
 def _sql_values(entity: Pet | User) -> dict[str, Any]:
     values = {name: value for name, value in vars(entity).items() if not name.startswith("_")}
@@ -174,41 +141,6 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             conn, user, "users", "user_id = :user_id AND group_id = :group_id", User._MERGE_FIELDS
         )
 
-    @staticmethod
-    def _record_asset_delta(
-        conn: sqlite3.Connection,
-        *,
-        user_id: str,
-        group_id: int,
-        asset_type: str,
-        delta: int,
-        reason: str,
-        reference_id: str | None = None,
-        created_at: str | None   = None,
-        allow_zero: bool         = False,
-    ) -> None:
-        """在调用方事务中追加一条资产余额变更记录。
-
-        ``delta`` 为 0 时默认不写；``allow_zero`` 为真则照样写一条（领奖时用来留下“已领取”的凭据）。
-        ``created_at`` 缺省取当前时钟，同一次结算要用同一个时刻时由调用方传入。
-        """
-        if delta == 0 and not allow_zero:
-            return
-        conn.execute(
-            """INSERT INTO asset_ledger
-               (user_id, group_id, asset_type, delta, reason, reference_id, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (
-                user_id,
-                group_id,
-                asset_type,
-                delta,
-                reason,
-                reference_id,
-                created_at or pet_time.utc_now().isoformat(),
-            ),
-        )
-
     # ──────────────────── 用户数据 ────────────────────
 
     @_failsafe(False)
@@ -225,17 +157,6 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
                 "is_banned created_at last_active",
             )
             created = cursor.rowcount == 1
-            if created:
-                for asset_type in ("coins", "friendship_points"):
-                    self._record_asset_delta(
-                        conn,
-                        user_id      = user.user_id,
-                        group_id     = user.group_id,
-                        asset_type   = asset_type,
-                        delta        = getattr(user, asset_type),
-                        reason       = "account_opening",
-                        reference_id = f"account-opening:{user.group_id}:{user.user_id}",
-                    )
             conn.commit()
             if created:
                 user.version = 0
@@ -267,15 +188,6 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
                 "SELECT coins FROM users WHERE user_id = ? AND group_id = ?",
                 (merged.user_id, merged.group_id),
             ).fetchone()["coins"]
-            for asset_type in ("coins", "friendship_points"):
-                self._record_asset_delta(
-                    conn,
-                    user_id    = merged.user_id,
-                    group_id   = merged.group_id,
-                    asset_type = asset_type,
-                    delta      = getattr(merged, asset_type) - row[asset_type],
-                    reason     = "user_update",
-                )
             conn.commit()
             user.__dict__.update(merged.__dict__)
             user.mark_persisted()

@@ -1,25 +1,19 @@
 """Qingpet 定时结算、到期清理、排行和经济快照仓储。"""
 
 import json
-import logging
 import sqlite3
 from datetime import date
-
-from core.shared.log import LogEvent
 
 from .. import utils as pet_time
 from ..utils.constants import WEEKLY_RANKING_REWARDS
 from .database_repository_base import DatabaseRepositorySupport
 from .database_support import _CARE_SCORE_SQL, _failsafe, _log_database_failure
 from .database_types import (
-    CoinLedgerReconciliation,
     DailyResetResult,
     GroupEconomySnapshot,
     WeeklyActivitySettlementResult,
     WeeklyRankingWinner,
 )
-
-log = logging.getLogger(__name__)
 
 
 class SchedulerRepositoryMixin(DatabaseRepositorySupport):
@@ -60,19 +54,8 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         if claim.rowcount != 1:
             return False
 
-        group_id = row["group_id"]
         self._add_inventory_item_in_transaction(
-            conn, row["seller_user_id"], group_id, row["item_id"], row["amount"]
-        )
-        self._record_asset_delta(
-            conn,
-            user_id      = row["seller_user_id"],
-            group_id     = group_id,
-            asset_type   = "item",
-            delta        = row["amount"],
-            reason       = "trade_expiry_refund",
-            reference_id = f"trade-expire:{row['id']}",
-            created_at   = now,
+            conn, row["seller_user_id"], row["group_id"], row["item_id"], row["amount"]
         )
         return True
 
@@ -149,7 +132,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
     def settle_weekly_activity_atomic(
         self, period_key: str, group_id: int
     ) -> WeeklyActivitySettlementResult | None:
-        """仅一次领取并结算周排行奖励、称号、账本和调度完成状态。"""
+        """仅一次领取并结算周排行奖励、称号和调度完成状态。"""
         job_name = "qingpet_weekly_activity"
         with self._transaction() as conn:
             if not self._claim_scheduler_run_in_transaction(conn, job_name, period_key):
@@ -165,13 +148,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
             for index, rank_row in enumerate(ranking):
                 user_id = rank_row["user_id"]
                 grant   = self._credit_coins_in_transaction(
-                    conn,
-                    user_id,
-                    group_id,
-                    WEEKLY_RANKING_REWARDS[index],
-                    reason       = "weekly_ranking",
-                    reference_id = f"weekly:{period_key}:{index}:{user_id}",
-                    now_iso      = now.isoformat(),
+                    conn, user_id, group_id, WEEKLY_RANKING_REWARDS[index]
                 )
                 title_granted = index == 0 and self._grant_temporary_title_in_transaction(
                     conn, user_id, group_id, "本周之星", now=now
@@ -223,70 +200,26 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
 
     # ─────────────────── 群经济快照与排行 ────────────────
 
-    def get_group_economy_snapshot(
-        self, group_id: int
-    ) -> tuple[GroupEconomySnapshot, CoinLedgerReconciliation]:
-        """聚合宠物主余额，并核对检查点之后的金币账本增量。
-
-        运行时余额以 ``users.coins`` 为权威。首次调用把既有历史作为基线；后续每次净余额变化都必须
-        能由金币账本增量之和解释。
-        """
-
-        try:
-            with self._transaction() as conn:
-                row = conn.execute(
-                    f"""WITH pet_stats AS (
-                            SELECT COUNT(*) AS total_pets, COALESCE(SUM(experience),0) AS total_experience,
-                                   COALESCE(SUM(intimacy),0) AS total_intimacy,
-                                   COALESCE(AVG({_CARE_SCORE_SQL}),0) AS average_care_score
-                            FROM pets WHERE group_id=:group_id
-                        ), owner_stats AS (
-                            SELECT COALESCE(SUM(coins),0) AS total_coins,
-                                   COALESCE(SUM(today_feed_count + today_clean_count + today_play_count
-                                                + today_train_count + today_explore_count > 0),0) AS active_today
-                            FROM users WHERE group_id=:group_id
-                              AND user_id IN (SELECT user_id FROM pets WHERE group_id=:group_id)
-                        )
-                        SELECT pet_stats.*, owner_stats.* FROM pet_stats CROSS JOIN owner_stats""",
-                    {"group_id": group_id},
-                ).fetchone()
-                snapshot = GroupEconomySnapshot(**dict(row))
-                ledger   = conn.execute(
-                    """SELECT COALESCE(SUM(delta),0) FROM asset_ledger WHERE group_id=? AND asset_type='coins'
-                       AND user_id IN (SELECT user_id FROM pets WHERE group_id=?)""",
-                    (group_id, group_id),
-                ).fetchone()[0]
-                previous = conn.execute(
-                    "SELECT balance,ledger_total FROM asset_reconciliation_checkpoints WHERE group_id=? AND asset_type='coins'",
-                    (group_id,),
-                ).fetchone()
-                balance  = snapshot.total_coins
-                expected = (
-                    balance
-                    if previous is None
-                    else previous["balance"] + ledger - previous["ledger_total"]
+    def get_group_economy_snapshot(self, group_id: int) -> GroupEconomySnapshot:
+        """聚合本群宠物的总量和它们主人的金币余额。"""
+        conn = self._get_connection()
+        row  = conn.execute(
+            f"""WITH pet_stats AS (
+                    SELECT COUNT(*) AS total_pets, COALESCE(SUM(experience),0) AS total_experience,
+                           COALESCE(SUM(intimacy),0) AS total_intimacy,
+                           COALESCE(AVG({_CARE_SCORE_SQL}),0) AS average_care_score
+                    FROM pets WHERE group_id=:group_id
+                ), owner_stats AS (
+                    SELECT COALESCE(SUM(coins),0) AS total_coins,
+                           COALESCE(SUM(today_feed_count + today_clean_count + today_play_count
+                                        + today_train_count + today_explore_count > 0),0) AS active_today
+                    FROM users WHERE group_id=:group_id
+                      AND user_id IN (SELECT user_id FROM pets WHERE group_id=:group_id)
                 )
-                difference = balance - expected
-                if difference == 0:
-                    conn.execute(
-                        """INSERT INTO asset_reconciliation_checkpoints(group_id, asset_type, balance, ledger_total, checked_at)
-                           VALUES (?, 'coins', ?, ?, ?) ON CONFLICT(group_id,asset_type) DO UPDATE SET
-                           balance=excluded.balance,ledger_total=excluded.ledger_total,checked_at=excluded.checked_at""",
-                        (group_id, balance, ledger, pet_time.utc_now().isoformat()),
-                    )
-                status = (
-                    "baseline_created"
-                    if previous is None
-                    else ("mismatch" if difference else "consistent")
-                )
-                reconciliation = CoinLedgerReconciliation(status, difference, difference == 0)
-                conn.commit()
-        except Exception as exc:
-            _log_database_failure("get_group_economy_snapshot", exc)
-            return GroupEconomySnapshot(), CoinLedgerReconciliation("unavailable", 0, False)
-        if not reconciliation.consistent:
-            log.error(LogEvent("ledger.mismatch", difference=reconciliation.difference))
-        return snapshot, reconciliation
+                SELECT pet_stats.*, owner_stats.* FROM pet_stats CROSS JOIN owner_stats""",
+            {"group_id": group_id},
+        ).fetchone()
+        return GroupEconomySnapshot(**dict(row))
 
     def get_coins_ranking(self, group_id: int, limit: int) -> list[dict]:
         """通过单次 JOIN 查询返回金币排行，避免逐用户读取宠物。"""

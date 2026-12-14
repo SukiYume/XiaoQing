@@ -106,20 +106,11 @@ class WeeklyActivitySettlementResult:
 
 @dataclass(frozen=True)
 class GroupEconomySnapshot:
-    """单次查询得到的群经济快照；余额以 ``users.coins`` 为准。"""
+    """单次查询得到的群经济快照。"""
 
-    total_pets        : int   = 0
-    total_coins       : int   = 0
-    total_experience  : int   = 0
-    total_intimacy    : int   = 0
-    average_care_score: float = 0.0
-    active_today      : int   = 0
-
-
-@dataclass(frozen=True)
-class CoinLedgerReconciliation:
-    """基于检查点比较权威余额与资产账本增量的结果。"""
-
-    status    : str
-    difference: int
-    consistent: bool
+    total_pets        : int
+    total_coins       : int
+    total_experience  : int
+    total_intimacy    : int
+    average_care_score: float
+    active_today      : int

@@ -16,7 +16,7 @@ Pendo Widget 令牌，并用 ``/adnmb feed add`` 重新添加 A 岛订阅（匿�
 转换过程：
 
 1. 把 ``config`` 和数据目录复制到 ``<output>/candidate``，原目录全程不打开。
-2. 在副本上删掉新版本不再读写的文件和字段，再转换配置、数据库、JSON 文件和文件名。聊天正文、日志和
+2. 在副本上删掉新版本不再读写的文件、数据表和字段，再转换配置、数据库、JSON 文件和文件名。聊天正文、日志和
    历史备份保留原文，Pendo 网页演示空间清掉。
 3. 用运行时的加载代码校验副本，并按形状扫描旧地址残留，有残留就报出位置。
 4. ``--apply`` 时整目录换位，原目录留在 ``<output>/original``。中途失败会自动换回，换不回去时留下
@@ -56,7 +56,6 @@ from core.sdk.address import (
 )
 from core.shared.atomic_store import atomic_write_text
 from plugins.codex.main import agent_session_label
-from plugins.qingpet.services.database_identity import reference_owner
 from plugins.qingpet.utils.constants import PetPersonality, PetStatus
 from scripts.upgrade_pendo import upgrade_pendo
 
@@ -436,6 +435,9 @@ class Converter:
             if (version := db.execute("PRAGMA user_version").fetchone()[0]) not in (7, 8):
                 raise ValueError(f"expected QingPet schema 7 or 8, got {version}")
             with db:
+                # 新版本不再使用资产账本和核对它的检查点。
+                db.execute("DROP TABLE asset_ledger")
+                db.execute("DROP TABLE asset_reconciliation_checkpoints")
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS channel_groups(id INTEGER PRIMARY KEY, scope TEXT NOT NULL UNIQUE)"
                 )
@@ -461,18 +463,6 @@ class Converter:
                     db.executemany(
                         f"UPDATE pets SET {column}=? WHERE {column}=?",
                         [(member.value, member.name) for member in members],
-                    )
-                for row, reference, user in db.execute(
-                    "SELECT rowid, reference_id, user_id FROM asset_ledger WHERE reference_id IS NOT NULL"
-                ).fetchall():
-                    raw = reference_owner(reference)
-                    if raw is None:
-                        continue
-                    if user != format_owner_id(self.legacy, raw):
-                        raise ValueError("inconsistent asset owner reference")
-                    db.execute(
-                        "UPDATE asset_ledger SET reference_id=? WHERE rowid=?",
-                        (reference.removesuffix(raw) + user, row),
                     )
                 db.execute("PRAGMA user_version=9")
                 self.counts["pet_groups"] += len(groups)
@@ -966,12 +956,6 @@ def verify_databases(data: Path) -> None:
                 ):
                     if key != ReminderRepositoryMixin.scheduled_delivery_key(task, owner, period):
                         raise ValueError("stale periodic delivery key")
-            else:
-                for owner, reference in db.execute(
-                    "SELECT user_id, reference_id FROM asset_ledger WHERE reference_id IS NOT NULL"
-                ):
-                    if reference_owner(reference) not in (None, owner):
-                        raise ValueError("inconsistent asset owner reference")
 
 
 def verify(paths: dict[str, Path], peers: set[str] = frozenset()) -> None:

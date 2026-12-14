@@ -18,56 +18,35 @@ from plugins.qingpet.utils.constants import PetStatus
 from tests.helpers.assertions import text_segments_text
 
 
-def test_group_economy_stats_detect_unledgered_balance_drift(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-    user_service.get_or_create_user("ledger-user", 123456)
-    pet_service.adopt_pet("ledger-user", 123456, "账本宠")
+def test_group_stats_follow_the_coins_of_pet_owners(qingpet_db):
+    group = 123456
+    users = UserService(qingpet_db)
+    for name in ("keeper", "visitor"):
+        users.get_or_create_user(name, group)
+    PetService(qingpet_db).adopt_pet("keeper", group, "小白")
 
-    def stats():
-        return qingpet_db.get_group_economy_snapshot(123456)
+    def total_coins():
+        return qingpet_db.get_group_economy_snapshot(group).total_coins
 
-    _, baseline = stats()
+    # 只统计有宠物的人
+    assert total_coins() == 100
     settlement = qingpet_db.settle_minigame_atomic(
-        "ledger-user",
-        123456,
-        "reconciliation_test",
-        reference_id     = "reconciliation-test:credit",
+        "keeper",
+        group,
+        "dice",
+        reference_id     = "stats:credit",
         cooldown_seconds = 0,
         outcome_factory=lambda _pet, _opponent: MinigameOutcome(requested_coins=25),
     )
-    credited, consistent = stats()
-    user = qingpet_db.get_user("ledger-user", 123456)
+    assert settlement.coin_grant == 25 and total_coins() == 125
+    user = qingpet_db.get_user("keeper", group)
     user.coins -= 10
-    assert qingpet_db.update_user(user) is True
-    spent, after_user_update = stats()
-    bought_item, _ = qingpet_db.purchase_item_atomic("ledger-user", 123456, "apple", 1, 5)
-    fed, after_item_purchase = stats()
-    bought_dress, _ = qingpet_db.purchase_dress_atomic(
-        "ledger-user", 123456, "red_hat", "coins", 50
-    )
-    dressed, after_dress_purchase = stats()
-    connection = qingpet_db._get_connection()
-    connection.execute(
-        "UPDATE users SET coins = coins + 7 WHERE user_id = ? AND group_id = ?",
-        ("ledger-user", 123456),
-    )
-    connection.commit()
-    drifted, mismatched = stats()
-
-    assert baseline.status == "baseline_created"
-    assert settlement.success is True and settlement.coin_grant == 25
-    assert credited.total_coins == 125
-    assert (consistent.status, consistent.difference) == ("consistent", 0)
-    assert spent.total_coins == 115 and after_user_update.consistent
-    assert bought_item is True
-    assert fed.total_coins == 110 and after_item_purchase.consistent
-    assert bought_dress is True
-    assert dressed.total_coins == 60 and after_dress_purchase.consistent
-    assert drifted.total_coins == 67
-    assert mismatched.difference == 7
-    assert mismatched.consistent is False
-    assert "+7" in handle_manage_stats("admin", 123456, "", qingpet_db)[1]
+    assert qingpet_db.update_user(user) and total_coins() == 115
+    assert qingpet_db.purchase_item_atomic("keeper", group, "apple", 1, 5)[0]
+    assert total_coins() == 110
+    assert qingpet_db.purchase_dress_atomic("keeper", group, "red_hat", "coins", 50)[0]
+    ok, report = handle_manage_stats("admin", group, "", qingpet_db)
+    assert ok and "60" in report
 
 
 def test_pet_feed(qingpet_db):
@@ -175,7 +154,6 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
         assert PetService(db).adopt_pet(actor, group, actor)[0]
     outsider = users.get_or_create_user("first", group + 1)
     assert db.purchase_item_atomic("seller", group, "apple", 6, 0)[0]
-    assert db.get_group_economy_snapshot(group)[1].status == "baseline_created"
 
     def list_apples():
         assert db.create_trade_listing_atomic("seller", group, "apple", 3, 90, 1, 5)
@@ -218,12 +196,6 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
     assert db.get_or_create_inventory("seller", group).items == {"apple": 3}
     assert db.get_user("seller", group).coins == 186
     assert db.get_active_listings(group) == []
-    stats, reconciliation = db.get_group_economy_snapshot(group)
-    assert stats.total_coins == 296 and reconciliation.consistent
-    ledger = db._get_connection().execute(
-        "SELECT delta FROM asset_ledger WHERE reference_id=?", (f"trade-expire:{expiring}",)
-    )
-    assert [row[0] for row in ledger] == [3]
 
 
 def test_qingpet_day_boundary_is_shanghai(monkeypatch):

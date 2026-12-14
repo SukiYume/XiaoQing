@@ -1558,7 +1558,7 @@ https://example.com/article
 > [!WARNING]
 > `重置` 会重置指定成员的宠物状态，`删除` 会永久删除宠物，都不能自动撤销。命令末尾写上 `确认` 才会执行，没写时只显示提醒。
 
-交易、治疗、奖励、任务、活动和展示结算会防止同一次操作重复生效。涉及资产时，扣款和奖励要么一起成功，要么都不改变。金币与友情点的余额存在 `users` 表，变化记录在 `asset_ledger`。
+交易、治疗、奖励、任务、活动和展示结算会防止同一次操作重复生效。涉及资产时，扣款和奖励要么一起成功，要么都不改变。金币与友情点的余额存在 `users` 表。
 
 状态衰减提醒、展示会和周活动结果以 Core 的 `targeted` 模式发到相应的群。每日重置和挂单到期以 `silent` 模式处理。全部数据在 `data/qingpet/qingpet/qingpet.db`。成长门槛和群配置见 [QingPet README](../plugins/qingpet/README.md)，首次部署验收见[快速开始](../plugins/qingpet/QUICKSTART.md)。
 
