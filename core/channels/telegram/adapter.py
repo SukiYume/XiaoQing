@@ -38,6 +38,9 @@ from core.shared.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
+from core.shared.log import LogEvent
+
+logger = logging.getLogger(__name__)
 
 _MEDIA_FIELDS = {
     "image"  : "photo",
@@ -47,7 +50,6 @@ _MEDIA_FIELDS = {
     "file"   : "document",
     "sticker": "sticker",
 }
-log   = logging.getLogger(__name__)
 _BODY = BodyLimits()
 _MEDIA = BodyLimits(max_wire_bytes=16 << 20, max_decoded_bytes=16 << 20)
 # 网络不通、服务端故障或响应不合约定，稍后可以重试。
@@ -217,8 +219,10 @@ class Adapter:
                             self.roles.move_to_end(key)
                             if len(self.roles) > 1024:
                                 self.roles.popitem(last=False)
-                except _API_ERRORS:
-                    log.warning("Telegram 群成员身份查询失败 channel=%s", self.channel_id)
+                except _API_ERRORS as exc:
+                    logger.warning(
+                        LogEvent("member_role.failed", channel=self.channel_id, error=exc)
+                    )
         self.receive(event)
 
     def event(self, update: dict[str, Any]) -> CanonicalEvent | None:
@@ -308,8 +312,8 @@ class Adapter:
         try:
             async with asyncio.timeout(_STARTUP_SECONDS):
                 await self._identify()
-        except _API_ERRORS:
-            log.warning("Telegram 暂时连不上，后台继续重试 channel=%s", self.channel_id)
+        except _API_ERRORS as exc:
+            logger.warning(LogEvent("connect.retrying", channel=self.channel_id, error=exc))
         if self.webhook:
             app = web.Application(client_max_size=1 << 20)
             app.router.add_post("/event", self._webhook)
@@ -325,7 +329,7 @@ class Adapter:
             except _API_ERRORS:
                 continue
             except TelegramTokenRejected:
-                log.error("Telegram 拒绝了 bot_token，通道停用 channel=%s", self.channel_id)
+                logger.error(LogEvent("token.rejected", channel=self.channel_id))
                 return
         if not self.webhook:
             await self._poll()
@@ -360,15 +364,12 @@ class Adapter:
                         await asyncio.sleep(1)
                         break
                     except Exception as exc:
-                        log.warning(
-                            "Telegram 更新无法解析 channel=%s update=%s error=%s",
-                            self.channel_id,
-                            update_id,
-                            type(exc).__name__,
+                        logger.warning(
+                            LogEvent("update.invalid", channel=self.channel_id, error=exc)
                         )
                     offset = update_id + 1
-            except _API_ERRORS:
-                log.warning("Telegram 轮询失败 channel=%s offset=%d", self.channel_id, offset)
+            except _API_ERRORS as exc:
+                logger.warning(LogEvent("poll.failed", channel=self.channel_id, error=exc))
                 await asyncio.sleep(1)
 
     async def _webhook(self, request: web.Request) -> web.Response:
