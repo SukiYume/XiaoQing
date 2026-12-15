@@ -352,7 +352,7 @@ def _open_command_channel(
 class SSHManager:
     """按“用户、群、服务器”隔离 SSH 客户端与活跃命令。"""
 
-    def __init__(self, data_dir: Path, context: Any | None = None) -> None:
+    def __init__(self, data_dir: Path, context: Any) -> None:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.servers_file                       = data_dir / "servers.json"
@@ -529,9 +529,9 @@ class SSHManager:
         self,
         name: str,
         host: str,
-        port: int            = 22,
-        username: str        = "root",
-        auth_type: str       = "password",
+        port: int,
+        username: str,
+        auth_type: str,
         password: str | None = None,
         key_path: str | None = None,
     ) -> bool:
@@ -616,11 +616,7 @@ class SSHManager:
         return client is not None or active is not None
 
     def _configured_max_connections(self) -> int:
-        plugin_config = (
-            {}
-            if self.context is None
-            else self.context.get_settings_snapshot().plugin_config("qingssh")
-        )
+        plugin_config = self.context.get_settings_snapshot().plugin_config("qingssh")
         try:
             configured = int(plugin_config.get("max_connections", 32))
         except (TypeError, ValueError):
@@ -1128,7 +1124,7 @@ class SSHManager:
         remote_path: str,
         local_path: str,
         *,
-        max_bytes: int = 10 * 1024 * 1024,
+        max_bytes: int,
     ) -> tuple[bool, str]:
         """下载单个受大小限制的文件，成功后再原子替换目标路径。"""
 

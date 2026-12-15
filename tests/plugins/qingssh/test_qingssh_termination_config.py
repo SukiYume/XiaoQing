@@ -18,11 +18,11 @@ from tests.helpers import group_scope, private_scope
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
 from tests.helpers.qingssh_test_support import remote_channel
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import settings_context, with_settings_reader
 
 
 async def test_remote_stop_uses_control_channel_and_process_group(tmp_path):
-    manager = ssh_manager_module.SSHManager(tmp_path)
+    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
     key     = manager.build_connection_key("1", "2", "srv")
     channel = remote_channel(finished=True)
     client                       = Mock()
@@ -39,7 +39,7 @@ async def test_remote_stop_uses_control_channel_and_process_group(tmp_path):
 
 
 async def test_remote_stop_without_client_reports_unknown_but_cleans_local_state(tmp_path):
-    manager                      = ssh_manager_module.SSHManager(tmp_path)
+    manager                      = ssh_manager_module.SSHManager(tmp_path, settings_context())
     key                          = manager.build_connection_key("1", "2", "srv")
     channel                      = remote_channel()
     manager.active_channels[key] = {"channel": channel, "remote_pid": 321}
@@ -55,9 +55,9 @@ async def test_remote_stop_without_client_reports_unknown_but_cleans_local_state
 async def test_concurrent_stops_wait_for_one_termination(tmp_path):
     """后到的停止要等先到的做完才返回；调用方随后断开连接，不能抢在终止信号前面。"""
 
-    manager                                = ssh_manager_module.SSHManager(tmp_path)
-    key                                    = manager.build_connection_key("1", "2", "srv")
-    channel                                = Mock()
+    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
+    key = manager.build_connection_key("1", "2", "srv")
+    channel = Mock()
     channel.exit_status_ready.return_value = True
     started, release = threading.Event(), threading.Event()
 
@@ -83,7 +83,7 @@ async def test_concurrent_stops_wait_for_one_termination(tmp_path):
 
 
 async def test_cancelled_command_closes_its_channel(tmp_path):
-    manager = ssh_manager_module.SSHManager(tmp_path)
+    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
     key = manager.build_connection_key("1", "2", "srv")
     channel = remote_channel()
     client = Mock()
@@ -148,7 +148,9 @@ async def test_add_server_rolls_back_secret_when_config_write_fails(monkeypatch,
     fail_replace_onto(monkeypatch, "servers.json", "disk full")
 
     with pytest.raises(OSError, match="disk full"):
-        await manager.add_server("srv", "example.com", password="top-secret")
+        await manager.add_server(
+            "srv", "example.com", 22, "root", "password", password="top-secret"
+        )
 
     assert manager.servers == {}
     assert stored == {}
@@ -198,7 +200,7 @@ async def test_download_file_removes_partial_temporary_file_on_failure(tmp_path)
     target                   = tmp_path / "image.png"
 
     success, message = await manager.download_file(
-        "1", "2", "srv", "/remote/image.png", str(target)
+        "1", "2", "srv", "/remote/image.png", str(target), max_bytes=10
     )
 
     assert success is False
@@ -226,8 +228,8 @@ async def test_cancelled_config_write_publishes_the_committed_snapshot(monkeypat
         real_replace(source, destination)
 
     monkeypatch.setattr(os, "replace", delayed_replace)
-    manager = ssh_manager_module.SSHManager(tmp_path)
-    task = asyncio.create_task(manager.add_server("srv", "example.com", auth_type="agent"))
+    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
+    task    = asyncio.create_task(manager.add_server("srv", "example.com", 22, "root", "agent"))
     assert await asyncio.to_thread(started.wait, 2)
 
     task.cancel()

@@ -36,7 +36,7 @@ from tests.helpers.qingssh_test_support import (
     wait_for_idle,
 )
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import settings_context, with_settings_reader
 
 
 @pytest.mark.parametrize("failure", ["target", "channel"])
@@ -182,7 +182,7 @@ async def test_cancelled_connect_closes_client_and_releases_reservation(monkeypa
         assert release_dial.wait(timeout=10)
 
     client.connect.side_effect = dial
-    manager                    = ssh_manager_module.SSHManager(tmp_path)
+    manager                    = ssh_manager_module.SSHManager(tmp_path, settings_context())
     manager.servers["srv"]     = {"host": "srv.internal", "port": 22, "username": "root"}
     monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", lambda: client)
 
@@ -323,7 +323,7 @@ async def test_server_config_never_persists_plaintext_password(tmp_path):
     context.set_secret = lambda key, value: stored.__setitem__(key, value)
     manager = ssh_manager_module.SSHManager(tmp_path, context=context)
 
-    await manager.add_server("srv", "example.com", password="top-secret")
+    await manager.add_server("srv", "example.com", 22, "root", "password", password="top-secret")
 
     payload = json.loads((tmp_path / "servers.json").read_text(encoding="utf-8"))
     assert "password" not in payload["srv"]
@@ -345,7 +345,7 @@ async def test_qingssh_cancel_owns_opening_channel(tmp_path, monkeypatch):
         return channel
 
     transport = SimpleNamespace(is_active=lambda: True, open_session=open_session)
-    manager                                                                 = SSHManager(tmp_path)
+    manager = SSHManager(tmp_path, settings_context())
     manager.connections[manager.build_connection_key("1", None, "example")] = SimpleNamespace(
         get_transport=lambda: transport
     )
@@ -395,7 +395,7 @@ async def test_qingssh_command_and_response_stay_admin_visible_but_not_in_logs(t
         await context.run_parent(command_parent(COMMAND_CANARY, context))
         await wait_for_idle(context)
 
-    assert manager.calls == [build_command(COMMAND_CANARY, "/initial")]
+    assert manager.calls == [build_command(COMMAND_CANARY, "/initial", {})]
     assert OUTPUT_CANARY in "".join(
         text_segments_text(message_parts(action)) for action in context.actions
     )

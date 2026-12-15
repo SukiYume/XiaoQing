@@ -35,9 +35,7 @@ def is_cd_command(text: str) -> bool:
     return not any(token and set(token) <= _SHELL_OPERATOR_CHARS for token in tokens[1:])
 
 
-def build_command(
-    text: str, cwd: str | None = None, env_vars: Mapping[str, str] | None = None
-) -> str:
+def build_command(text: str, cwd: str | None, env_vars: Mapping[str, str]) -> str:
     """构造应用当前目录和环境变量的完整远端 shell 命令。
 
     目录和环境初始化各占一行，失败时 ``exit`` 结束整个远端 Shell：用户脚本里的分号、换行

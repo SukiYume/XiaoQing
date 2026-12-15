@@ -224,7 +224,7 @@ async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session
         events.append("client.close")
 
     client.close.side_effect = disconnect
-    manager = ssh_manager_module.SSHManager(tmp_path)
+    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
     manager.connections[manager.build_connection_key("10001", "50001", "srv1")] = client
     context = await connected_context(manager)
 
@@ -379,7 +379,7 @@ class _FakeRemote:
 
 async def _ready_manager(tmp_path) -> ssh_manager_module.SSHManager:
     (tmp_path / "servers.json").write_text(json.dumps(_SERVERS), encoding="utf-8")
-    manager = ssh_manager_module.SSHManager(tmp_path)
+    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
     await manager.initialize()
     return manager
 
