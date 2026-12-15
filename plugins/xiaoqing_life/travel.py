@@ -28,7 +28,7 @@ def travel_entries(root: Path) -> list[dict]:
 
 def _read_entries(directory: Path) -> list[dict]:
     entries = {}
-    for folder, prefix in ((SEED, "/assets/travel"), (directory, "/travel-media")):
+    for folder, prefix in ((SEED, "assets/travel"), (directory, "travel-media")):
         for manifest in folder.glob("????-??-??/entry.json"):
             day = manifest.parent.name
             try:

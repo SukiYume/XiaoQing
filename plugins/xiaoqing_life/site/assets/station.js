@@ -114,7 +114,7 @@ function showTravel(stops) {
         <div class="postcards">${stop.photos.map((photo, i) => {
           const label = esc(`小青画的${stop.city}明信片 · 第 ${i + 1} 张`);
           return `<figure class="postcard"><button type="button" class="postcard-open" aria-haspopup="dialog" aria-label="放大${label}">
-            <img src="${esc(photo.src.replace(/^\//, ""))}" width="${esc(photo.width)}" height="${esc(photo.height)}" alt="${label}" loading="lazy">
+            <img src="${esc(photo.src)}" width="${esc(photo.width)}" height="${esc(photo.height)}" alt="${label}" loading="lazy">
             <span aria-hidden="true">看大图 ↗</span></button><figcaption>${esc(photo.caption)}</figcaption></figure>`;
         }).join("")}</div></div></article>`).join(""));
     next += batch.length;
