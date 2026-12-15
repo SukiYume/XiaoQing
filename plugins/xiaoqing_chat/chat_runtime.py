@@ -91,7 +91,10 @@ def configured_bot_name(context: Any) -> str:
 
 
 def load_runtime(context: Any) -> ChatRuntime:
-    """加载或返回缓存的运行配置；行为配置文件或人设卡改动、部署配置变化时重新加载。"""
+    """加载或返回缓存的运行配置；行为配置文件或人设卡改动、Core 写入密钥使设置版本变化时重新加载。
+
+    ``config/config.json`` 只在启动时读取，改了要重启。
+    """
     settings = context.get_settings_snapshot()
     configure_wall_clock(settings.config.get("timezone"))
     plugin_dir: Path = context.plugin_dir
