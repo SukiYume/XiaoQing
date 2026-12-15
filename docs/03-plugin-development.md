@@ -99,7 +99,6 @@ example/
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `schema_version` | `1` | `1` | Manifest 格式的版本，目前只能是 `1` |
 | `name` | string | 必填 | 插件名，和目录名一致，也是数据目录名。只能是小写 ASCII 的 Python 标识符 |
 | `version` | string | `0.0.0` | 插件版本 |
 | `description` | string / `null` | `null` | 给用户看的功能摘要 |

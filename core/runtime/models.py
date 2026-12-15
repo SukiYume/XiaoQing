@@ -307,23 +307,22 @@ class PluginManifest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name          : str
-    schema_version: Literal[1] = 1
-    version       : str        = "0.0.0"
-    description   : str | None = None
-    author        : str | None = None
-    entry         : str        = "main.py"
-    commands      : list[PluginCommandManifest] = Field(default_factory=list)
-    schedule      : list[PluginScheduleManifest] = Field(default_factory=list)
-    dependencies  : list[PluginDependencyManifest] = Field(default_factory=list)
-    services      : list[PluginServiceManifest] = Field(default_factory=list)
-    uses_services : list[str] = Field(default_factory=list)
-    capabilities  : list[str] = Field(default_factory=list)
-    web           : PluginWebManifest | None = None
-    owner_data    : str | None               = None
-    forget        : str | None               = None
-    concurrency   : PluginConcurrency        = "parallel"
-    enabled       : bool                     = True
+    name         : str
+    version      : str        = "0.0.0"
+    description  : str | None = None
+    author       : str | None = None
+    entry        : str        = "main.py"
+    commands     : list[PluginCommandManifest] = Field(default_factory=list)
+    schedule     : list[PluginScheduleManifest] = Field(default_factory=list)
+    dependencies : list[PluginDependencyManifest] = Field(default_factory=list)
+    services     : list[PluginServiceManifest] = Field(default_factory=list)
+    uses_services: list[str] = Field(default_factory=list)
+    capabilities : list[str] = Field(default_factory=list)
+    web          : PluginWebManifest | None = None
+    owner_data   : str | None               = None
+    forget       : str | None               = None
+    concurrency  : PluginConcurrency        = "parallel"
+    enabled      : bool                     = True
 
     @field_validator("name")
     @classmethod

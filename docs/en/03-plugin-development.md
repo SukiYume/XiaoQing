@@ -99,7 +99,6 @@ You can start with the `plugin.json` for `greet_demo` and add features as you go
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `schema_version` | `1` | `1` | Manifest format version. It can only be `1` |
 | `name` | string | Required | The plugin name, which must match its directory and is also the data directory name. It must be a lowercase ASCII Python identifier |
 | `version` | string | `0.0.0` | Plugin version |
 | `description` | string / `null` | `null` | A summary shown to users |
