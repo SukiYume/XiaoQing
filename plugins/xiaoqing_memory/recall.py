@@ -15,8 +15,9 @@
   还有这个人的页面、日子还没到的事和到期的事。
 - ``self``：只要她自己的近况，交给 agent 的当轮材料用。
 
-每块有字数预算，按顺序整行取舍：说话人一块先是简介和日子还没到的事，再按小节顺序排页面上的行，刚记下的
-按说的时间从新到旧排在最后；群页和相关旧事按与这句话的字面重合排。她最近几条回复里说过的内容不再给。
+每块有字数预算，按顺序整行取舍：说话人一块先是简介和日子还没到的事，再按小节顺序排页面上的行，
+刚记下的按说的时间从新到旧排在最后；群页和相关旧事按与这句话的字面重合排。她最近几条回复里说过的
+内容不再给（稳定的事、别主动提的和日子还没到的事照给）。
 """
 
 from __future__ import annotations
@@ -192,6 +193,19 @@ def unwritten(store: MemoryStore, note: Note) -> bool:
 _PageRow = tuple[str, tuple[str, ...], str]
 
 
+def _dated_said(note_ids: Sequence[str], notes: Mapping[str, Note]) -> float:
+    """一行依据里写着日子的笔记（带日子的事、话头）最晚是什么时候说的；没有时为 0。"""
+
+    return max(
+        (
+            said_at(notes[i])
+            for i in note_ids
+            if notes[i].kind == "person.loop" or notes[i].ends_at()
+        ),
+        default=0.0,
+    )
+
+
 def _pick_page_rows(
     rows: Iterable[_PageRow], notes: Mapping[str, Note], header: str, budget: int
 ) -> _Picked:
@@ -268,18 +282,19 @@ def _person_block(
         if not echoed(note.text, req.bot_recent):
             text = note_line(note, now, cfg.stale_days, said_elsewhere(note.scope, req.scope))
             rows.append((f"- [刚记下] {text}", (note.id,), note.id))
-    # 他说过、日子还没到的事紧跟简介：页面还没写进去或预算不够时也不漏掉。说的是同一件事时以后说的
-    # 为准：已经列着的行说得更晚，这件就不列；这件说得更晚（改了时间、页面还没重写），就换掉那几行
+    # 他说过、日子还没到的事紧跟简介：页面还没写进去或预算不够时也不漏掉。和写着日子的同一件事（页面上
+    # 带日子的行、别处记的话头）以后说的为准：那几行说得更晚，这件就不列；这件说得更晚（改了时间、页面
+    # 还没重写），就换掉那几行。不带日子的行、简介和别主动提的行不受影响
     upcoming: list[_PageRow] = []
     for note in sorted(coming, key=said_at, reverse=True):
         same = [
             row
             for row in (*rows, *upcoming)
-            if not row[2].endswith("#brief") and similarity(note.text, row[0]) >= _SAME_THING
+            if not row[2].endswith(("#brief", "#avoid"))
+            and _dated_said(row[1], notes)
+            and similarity(note.text, row[0]) >= _SAME_THING
         ]
-        if echoed(note.text, req.bot_recent) or any(
-            said_at(notes[i]) >= said_at(note) for row in same for i in row[1]
-        ):
+        if any(_dated_said(row[1], notes) >= said_at(note) for row in same):
             continue
         rows  = [row for row in rows if row not in same]
         where = said_elsewhere(note.scope, req.scope)

@@ -180,23 +180,35 @@ def test_a_loop_is_coming_up_then_asked_about_then_answered(store):
         assert f"{day_text(due, ZONE)} 数电考试" in ask(purpose, ALI, T0 + 120)["blocks"]["speaker"]
     assert ask("reply", ALI, T0 + 120)["due"] is None
     assert "数电" not in str(ask("reply", BO, T0 + 120)["blocks"])
-    store.put_notes(GROUP, [_fact("exam", GROUP, ALI, "数电考试就在后天")])
+    store.put_notes(
+        GROUP,
+        [
+            _fact("exam", GROUP, ALI, "数电考试就在后天", data={"ends_at": due + 3600}),
+            _fact("once", GROUP, ALI, "数电考试挂过一次"),
+            _fact("score", GROUP, ALI, "数电考试的分数别提", usage="avoid"),
+        ],
+    )
     store.put_page(
         Page(
             subject  = f"person:qq:{ALI}",
             scope    = GROUP,
-            sections = {"recent": (PageLine("数电考试就在后天", ("exam",)),)},
+            sections = {
+                "stable": (PageLine("数电考试挂过一次", ("once",)),),
+                "recent": (PageLine("数电考试就在后天", ("exam",)),),
+                "avoid" : (PageLine("数电考试的分数别提", ("score",)),),
+            },
         )
     )
-    # 页面和这条话头出自同一句话：页面上写得更全，留页面的。
+    # 页面上带日子的那行和这条话头出自同一句话：页面写得更全，留页面的。
     block = ask("reply", ALI, T0 + 120)["blocks"]["speaker"]
-    assert "就在后天" in block and block.count("数电") == 1
-    # 他后来说改了时间：页面还没重写，以改过的为准。
+    assert "就在后天" in block and day_text(due, ZONE) not in block
+    # 他后来说改了时间：页面还没重写，以改过的为准；不带日子的行和别主动提的行照旧。
     later = due + DAY
     moved = {"op": "update", "id": loop_id, "data": {"due_at": later}}
     record(store, caller, GROUP, ops=[moved], now=T0 + 300)
     block = ask("reply", ALI, T0 + 600)["blocks"]["speaker"]
     assert f"{day_text(later, ZONE)} 数电考试" in block and "就在后天" not in block
+    assert "挂过一次" in block and "分数别提" in block
 
     asked = ask("reply", ALI, later + 3600)["due"]
     assert asked["id"] == loop_id and asked["mode"] == "ask"
