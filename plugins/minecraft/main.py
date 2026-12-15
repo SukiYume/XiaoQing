@@ -260,11 +260,10 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return command_result("❌ 无法识别有效的群或用户目标", "error")
     if request.command == "mcconnect":
         return await _handle_connect(request.args, target, context)
-    if request.command == "mcdisconnect":
-        if request.args.strip():
-            return command_result("用法: /mcdisconnect", "error")
-        return await _handle_disconnect(target)
-    return command_result("未知命令", "error")
+    # 剩下的只有 mcdisconnect
+    if request.args.strip():
+        return command_result("用法: /mcdisconnect", "error")
+    return await _handle_disconnect(target)
 
 
 async def _dispatch_mc_command(request: PluginRequest, context: PluginContextProtocol) -> Segments:
@@ -516,7 +515,7 @@ def _commit_log_batch(conn: McConnection, batch: LogBatch) -> bool:
         return False
     if not committed:
         log.error(LogEvent("log_cursor.commit_rejected", reason_code="stale_batch"))
-    return bool(committed)
+    return committed
 
 
 async def _poll_connection(conn: McConnection) -> LogBatch | None:
@@ -594,6 +593,3 @@ async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
                 if len(deliveries) == MC_MAX_ACTIONS_PER_TICK:
                     break
         return deliveries
-
-
-__all__ = ["handle", "scheduled", "shutdown"]

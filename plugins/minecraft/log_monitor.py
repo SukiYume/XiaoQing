@@ -300,6 +300,3 @@ class LogMonitor:
         if match is not None:
             return PlayerEvent(PlayerEventType.DEATH, match.group("player"), match.group("message"))
         return None
-
-
-__all__ = ["LogBatch", "LogMonitor", "PlayerEvent", "PlayerEventType"]
