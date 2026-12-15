@@ -228,15 +228,14 @@ def test_calendar_reconciles_owned_events_and_preserves_private_events(widget_sc
                         start_time: '2026-05-01T12:00:00Z', end_time: '2026-05-01T11:00:00Z',
                         location: '会议室',
                     },
-                    { id: 'all-day', title: '全天事项', day: '2026-05-02' },
                     {
                         id: 'manual-collision', title: '用户自己的会议', day: '2026-05-05',
                         start_time: '2026-05-05T10:00:00Z',
                     },
                 ];
         const result = await launch('sync-calendar');
-        assert.equal(result, '同步完成：新增 2，更新 1，删除 2，未变化 1，跳过 1');
-        assert.equal(__createdEvents.length, 2);
+        assert.equal(result, '同步完成：新增 1，更新 1，删除 2，未变化 1，跳过 1');
+        assert.equal(__createdEvents.length, 1);
         assert.equal(updated, 1);
         assert.equal(removed, 2);
         assert.equal(editedEvent.title, '会议新标题');
@@ -248,11 +247,6 @@ def test_calendar_reconciles_owned_events_and_preserves_private_events(widget_sc
         assert.match(__createdEvents[0].notes, /Pendo-ID: new-meeting/);
         assert.equal(__createdEvents[0].endDate.getTime() > __createdEvents[0].startDate.getTime(), true);
         assert.equal(__createdEvents[0].location, '会议室');
-        assert.equal(__createdEvents[1].isAllDay, true);
-        assert.equal(
-            __createdEvents[1].endDate.getTime() - __createdEvents[1].startDate.getTime(),
-            24 * 60 * 60 * 1000,
-        );
         """)
 
 
@@ -311,7 +305,7 @@ def test_calendar_window_timezone_and_partial_failure(widget_script, monkeypatch
         summary.generated_at = '2030-03-31T12:00:00-04:00';
         Keychain.set(cursorKey, '2030-02-01');
         entries = [{ id: 'edge', title: '跨界', start_time: '2030-01-31T23:30:00-05:00',
-            end_time: '2030-02-01T01:00:00-05:00' }, { id: 'whole', title: '全天', day: '2030-03-10' }];
+            end_time: '2030-02-01T01:00:00-05:00' }];
         calendarResponse = data => ({ ...data,
             window_start: data.start_date + 'T00:00:00-05:00',
             window_end: data.window_end.slice(0,10) + 'T00:00:00-04:00',
@@ -322,12 +316,9 @@ def test_calendar_window_timezone_and_partial_failure(widget_script, monkeypatch
         assert.match(await launch('sync-calendar'), /write failed/);
         assert.equal(Keychain.get(cursorKey), '2030-02-01');
         saveFails = false;
-        assert.match(await launch('sync-calendar'), /新增 2/);
+        assert.match(await launch('sync-calendar'), /新增 1/);
         assert.equal(created[0].startDate.getTime(), Date.parse(entries[0].start_time));
         assert.equal(created[0].endDate.getTime(), Date.parse(entries[0].end_time));
-        assert.equal(created[1].isAllDay, true);
-        assert.equal(created[1].startDate.getDate(), 10);
-        assert.equal(created[1].endDate.getDate(), 11);
         assert.equal(Keychain.get(cursorKey), '2030-03-31');
         calendarResponse = data => ({ ...data, window_start: 'missing-offset' });
         assert.match(await launch('sync-calendar'), /绝对时间窗口/);

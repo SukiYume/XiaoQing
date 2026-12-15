@@ -17,31 +17,20 @@ const CALENDAR_SYNC_INITIAL_LOOKBACK_DAYS = 30;
 const CALENDAR_SYNC_LOOKAHEAD_DAYS        = 30;
 const CALENDAR_SYNC_MAX_RANGE_DAYS        = 3660;
 const CALENDAR_CLEANUP_MAX_YEARS          = 100;
-const calendarSyncCursorKey               = (calendarName = SYNC_CALENDAR_NAME) =>
-    `pendo.calendar-last-success:${BASE_URL}:${calendarName}`;
-const CALENDAR_SYNC_CURSOR_KEY = calendarSyncCursorKey();
-const CALENDAR_EVENT_ID_PREFIX = 'Pendo-ID: ';
-const PANEL_SECTIONS           = new Set(['tasks', 'ledger', 'notes']);
-const TRANSACTION_TYPES        = new Set(['expense', 'income', 'transfer']);
+const calendarSyncCursorKey               = (calendarName) => `pendo.calendar-last-success:${BASE_URL}:${calendarName}`;
+const CALENDAR_SYNC_CURSOR_KEY            = calendarSyncCursorKey(SYNC_CALENDAR_NAME);
+const CALENDAR_EVENT_ID_PREFIX            = 'Pendo-ID: ';
+const PANEL_SECTIONS                      = new Set(['tasks', 'ledger', 'notes']);
+const widgetToken                         = TOKEN.trim();
 
 // ---------- 主题（日夜自动切换） ----------
-const LIGHT = {
-    text: '#17171B',
-    subtext: '#55606E',
-    line: '#D1D6E0',
-};
-const DARK = {
-    text: '#F5F7FA',
-    subtext: '#A7AFBF',
-    line: '#343844',
-};
-const dyn    = (light, dark) => Color.dynamic(new Color(light), new Color(dark));
+const dyn = (light, dark) => Color.dynamic(new Color(light), new Color(dark));
 let COLORS;
 function widgetColors() {
     return {
-        text: dyn(LIGHT.text, DARK.text),
-        subtext: dyn(LIGHT.subtext, DARK.subtext),
-        line: dyn(LIGHT.line, DARK.line),
+        text: dyn('#17171B', '#F5F7FA'),
+        subtext: dyn('#55606E', '#A7AFBF'),
+        line: dyn('#D1D6E0', '#343844'),
         accent: new Color('#FF6A5C'),
         good: new Color('#44D17A'),
         accentBg: Color.dynamic(new Color('#FF6A5C', 0.15), new Color('#FF6A5C', 0.2)),
@@ -65,7 +54,7 @@ function getDynamicGradient() {
 
 // ---------- 装饰背景层（透明静态层，叠加在原生渐变之上） ----------
 function drawTransparentDecorations(fam) {
-    // 按原设计的一半宽高绘制透明图，三个尺寸共用同一套相对坐标。
+    // 按组件一半的宽高绘制透明图，三个尺寸共用同一套相对坐标。
     const w    = fam === 'small' ? 170 : 360;
     const h    = fam === 'large' ? 380 : 170;
     const base = Math.min(w, h);
@@ -119,7 +108,7 @@ function drawTransparentDecorations(fam) {
     return ctx.getImage();
 }
 
-// App 内默认预览，启用手动同步后沿用旧版运行方式。
+// 在 Scriptable App 内直接运行：默认预览，启用日历写入后改为同步日历。
 const runsInEditor = config.runsInApp && !config.runsInWidget && !config.runsWithSiri &&
     !config.runsInActionExtension && !config.runsInNotification && !config.runsFromHomeScreen;
 const appAction = config.runsInWidget ? null : args.queryParameters?.action;
@@ -142,8 +131,14 @@ const FONTS = {
     bodyMono: (size) => Font.mediumMonospacedSystemFont(size),
     section: (size) => Font.semiboldSystemFont(size),
 };
+const SECTION_ICONS = {
+    events: 'calendar',
+    tasks: 'checkmark.circle',
+    ledger: 'creditcard',
+    notes: 'doc.plaintext',
+};
 // 布局参数：像素值基于 iPhone 14 系列尺寸估算。
-// leadWidth = 日程时间列宽度。markerWidth = 面板标记列宽度。
+// leadWidth = 日程时间列宽度。markerWidth = 面板标记列宽度。countGap = 今天与明天计数之间的间距。
 const LAYOUTS = {
     small: {
         padding: [11, 12, 11, 12],
@@ -152,14 +147,15 @@ const LAYOUTS = {
             dateSize: 18,
             weekdaySize: 12,
             countSize: 8,
+            countGap: 4,
             gap: 4,
         },
         agenda: {
-            limit: 5,
             size: TYPE_SCALE.item,
             leadSize: TYPE_SCALE.agendaLead,
             leadWidth: 66,
             gap: 0,
+            titleLimit: 7,
             rowGap: 3,
         },
     },
@@ -173,13 +169,13 @@ const LAYOUTS = {
             dateSize: 19,
             weekdaySize: 13,
             countSize: 9,
+            countGap: 8,
             gap: 10,
             titleSize: TYPE_SCALE.sectionTitle,
             summarySize: TYPE_SCALE.panelSummary,
             rightTitleOffset: 4,
         },
         agenda: {
-            limit: 5,
             size: TYPE_SCALE.item,
             leadSize: TYPE_SCALE.agendaLead,
             leadWidth: 64,
@@ -188,7 +184,6 @@ const LAYOUTS = {
             rowGap: 6,
         },
         panel: {
-            limit: 5,
             size: TYPE_SCALE.item,
             titleLimit: 8,
             rowGap: 6,
@@ -206,12 +201,12 @@ const LAYOUTS = {
             dateSize: 22,
             weekdaySize: 14,
             countSize: 10,
+            countGap: 8,
             gap: 14,
             titleSize: TYPE_SCALE.sectionTitle,
             titleBottomGap: 7,
         },
         agenda: {
-            limit: 5,
             size: TYPE_SCALE.item,
             leadSize: TYPE_SCALE.agendaLead,
             leadWidth: 64,
@@ -220,7 +215,6 @@ const LAYOUTS = {
             rowGap: 6,
         },
         panel: {
-            limit: 5,
             size: TYPE_SCALE.item,
             titleLimit: 7,
             rowGap: 6,
@@ -234,31 +228,14 @@ const LAYOUTS = {
 };
 
 // ---------- 通用辅助 ----------
-function isRecord(value) {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
+function errorMessage(error) {
+    return String(error?.message || error || '未知错误');
 }
 
-function textValue(value, fallback = '', limit = 200) {
-    const normalized = typeof value === 'string' ? value.trim() : '';
-    const text       = normalized || fallback;
-    return Array.from(text).slice(0, limit).join('');
-}
-
-function nonNegativeInteger(value) {
-    try {
-        const number = Number(value);
-        return Number.isFinite(number) && number >= 0 ? Math.floor(number) : 0;
-    } catch {
-        return 0;
-    }
-}
-
-function errorMessage(error, fallback = '未知错误') {
-    return textValue(error?.message) || textValue(error) || fallback;
-}
-
+// 去掉地址里的页面片段、查询串、接口路径和末尾斜杠。
 function normalizeBaseUrl(value) {
-    return textValue(value, '', 500)
+    return value
+        .trim()
         .split('#')[0]
         .split('?')[0]
         .replace(/\/api\/widget\/summary\/?$/i, '')
@@ -267,149 +244,46 @@ function normalizeBaseUrl(value) {
 }
 
 function appUrl(path) {
-    return `${BASE_URL}/${path.replace(/^\/+/, '')}`;
+    return `${BASE_URL}/${path}`;
 }
 
 function truncate(text, limit) {
-    const value = textValue(text);
-    const chars = Array.from(value);
-    if (chars.length <= limit) return value;
-    return `${chars.slice(0, Math.max(0, limit - 1)).join('')}…`;
+    const chars = Array.from(text);
+    return chars.length <= limit ? text : `${chars.slice(0, limit - 1).join('')}…`;
 }
 
-function normalizePanel(value) {
-    if (!isRecord(value)) return null;
-    const section = textValue(value.section).toLowerCase();
-    if (!PANEL_SECTIONS.has(section)) return null;
-    const summary = isRecord(value.summary) ? value.summary : {};
-    const items   = Array.isArray(value.items)
-        ? value.items
-              .filter(isRecord)
-              .slice(0, 5)
-              .map((item) => {
-                  const transactionType = textValue(item.transaction_type).toLowerCase();
-                  return {
-                      title: textValue(item.title, '无标题', 100),
-                      meta: textValue(item.meta, '', 120),
-                      transaction_type: TRANSACTION_TYPES.has(transactionType) ? transactionType : '',
-                      amount_text: textValue(item.amount_text, '', 60),
-                  };
-              })
-        : [];
-    return {
-        section,
-        title: textValue(value.title, '总览', 60),
-        path: textValue(value.path, '#/dashboard', 200),
-        summary: {
-            primary: textValue(summary.primary, '', 100),
-        },
-        items,
-        empty_text: textValue(value.empty_text, '暂无内容', 120),
-    };
-}
-
-function normalizeAgendaItems(value) {
-    if (!Array.isArray(value)) return [];
-    const selected = value.filter(isRecord).slice(0, 5);
-    return selected.map((item) => ({
-        id: textValue(item.id, '', 160).replace(/[\r\n]/g, '').trim(),
-        title: textValue(item.title, '无标题', 160),
-        subtitle: textValue(item.subtitle, '', 160),
-        meta: textValue(item.meta, '', 160),
-        day: parseDateKey(item.day)?.key || '',
-        start_time: textValue(item.start_time, '', 64),
-        end_time: textValue(item.end_time, '', 64),
-        location: textValue(item.location, '', 160),
-    }));
-}
-
-function normalizeWidgetData(value) {
-    if (!isRecord(value) || !isRecord(value.agenda)) {
-        throw new Error('小组件摘要结构无效');
-    }
-    const rawAgenda   = value.agenda;
-    const rawDate     = isRecord(rawAgenda.date) ? rawAgenda.date : {};
-    const rawLinks    = isRecord(value.links) ? value.links : {};
-    const rawPanels   = isRecord(value.panels) ? value.panels : {};
-    const calendarDay = nonNegativeInteger(rawDate.day);
-    const agendaItems = normalizeAgendaItems(rawAgenda.items);
-    return {
-        generated_at: textValue(value.generated_at, '', 64),
-        agenda: {
-            date: {
-                weekday: textValue(rawDate.weekday, '--', 12),
-                day: calendarDay >= 1 && calendarDay <= 31 ? calendarDay : 0,
-            },
-            today_count: nonNegativeInteger(rawAgenda.today_count),
-            tomorrow_count: nonNegativeInteger(rawAgenda.tomorrow_count),
-            items: agendaItems,
-            empty_text: textValue(rawAgenda.empty_text, '最近没有安排', 120),
-        },
-        links: {
-            dashboard: textValue(rawLinks.dashboard, '#/dashboard', 200),
-            events: textValue(rawLinks.events, '#/events', 200),
-            tasks: textValue(rawLinks.tasks, '#/tasks', 200),
-            ledger: textValue(rawLinks.ledger, '#/ledger', 200),
-            notes: textValue(rawLinks.notes, '#/notes', 200),
-        },
-        panel: normalizePanel(value.panel),
-        panels: {
-            tasks: normalizePanel(rawPanels.tasks),
-            ledger: normalizePanel(rawPanels.ledger),
-            notes: normalizePanel(rawPanels.notes),
-        },
-    };
-}
-
-function addText(stack, text, opts = {}) {
-    const size = opts.size ?? 12;
-    const node = stack.addText(String(text ?? ''));
-    node.font = opts.font || Font.systemFont(size);
-    node.textColor = opts.color || COLORS.text;
-    node.lineLimit = opts.lineLimit ?? 1;
-    if (opts.opacity != null) node.textOpacity = opts.opacity;
-    if (opts.minimumScaleFactor != null) node.minimumScaleFactor = opts.minimumScaleFactor;
-    return node;
-}
-
-function getSectionIcon(section) {
-    if (section === 'ledger') return 'creditcard';
-    if (section === 'tasks') return 'checkmark.circle';
-    if (section === 'notes') return 'doc.plaintext';
-    if (section === 'events') return 'calendar';
-    return 'square.grid.2x2.fill';
+function addText(stack, text, { size, font = Font.systemFont(size), color = COLORS.text, lineLimit = 1, minimumScaleFactor }) {
+    const node = stack.addText(text);
+    node.font = font;
+    node.textColor = color;
+    node.lineLimit = lineLimit;
+    if (minimumScaleFactor != null) node.minimumScaleFactor = minimumScaleFactor;
 }
 
 function renderSectionTitle(stack, title, { size, icon }) {
     const row = stack.addStack();
     row.layoutHorizontally();
     row.centerAlignContent();
-    if (icon) {
-        const sym = SFSymbol.named(icon);
-        if (sym) {
-            const img = row.addImage(sym.image);
-            img.imageSize = new Size(size, size);
-            img.tintColor = COLORS.subtext;
-            row.addSpacer(5);
-        }
-    }
+    const img = row.addImage(SFSymbol.named(icon).image);
+    img.imageSize = new Size(size, size);
+    img.tintColor = COLORS.subtext;
+    row.addSpacer(5);
     addText(row, title, {
         size,
         font: FONTS.section(size),
     });
-    return row;
 }
 
-function addSizedTextColumn(parent, text, width, opts = {}) {
+function addSizedTextColumn(parent, text, width, opts) {
     const column = parent.addStack();
     column.layoutHorizontally();
-    if (width) column.size = new Size(width, 0);
+    column.size = new Size(width, 0);
     addText(column, text, opts);
     column.addSpacer();
 }
 
 function getMetaParts(value) {
-    return textValue(value)
+    return value
         .split('·')
         .map((part) => part.trim())
         .filter(Boolean);
@@ -419,85 +293,43 @@ function firstMetaPart(value) {
     return getMetaParts(value)[0] || '';
 }
 
-function parseDateKey(value) {
-    const key = typeof value === 'string' ? value.trim() : '';
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return null;
-    const [year, month, day] = key.split('-').map(Number);
-    const date = new Date(year, month - 1, day);
-    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
-        return null;
-    }
-    return { key, date };
-}
-
+// 日程前导列：今天、明天或 月/日，后接开始时刻。
 function agendaLeadLabel(item, data) {
-    const dayInfo   = parseDateKey(item.day);
-    const todayInfo = parseDateKey(textValue(data.generated_at, '', 10));
-    let dayText     = '--/--';
-    if (dayInfo && todayInfo && dayInfo.key === todayInfo.key) {
-        dayText = '今天';
-    } else if (dayInfo && todayInfo) {
-        const tomorrow = new Date(todayInfo.date);
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        if (
-            dayInfo.date.getFullYear() === tomorrow.getFullYear() &&
-            dayInfo.date.getMonth() === tomorrow.getMonth() &&
-            dayInfo.date.getDate() === tomorrow.getDate()
-        ) {
-            dayText = '明天';
-        }
-    }
-    if (dayInfo && dayText === '--/--') {
-        dayText = `${dayInfo.date.getMonth() + 1}/${dayInfo.date.getDate()}`;
-    }
-    const timeText = firstMetaPart(item.meta || item.subtitle);
+    const todayKey    = data.generated_at.slice(0, 10);
+    const tomorrowKey = localDateKey(addLocalDays(parseDateKey(todayKey), 1));
+    const [, month, day] = item.day.split('-').map(Number);
+    let dayText          = `${month}/${day}`;
+    if (item.day === todayKey) dayText = '今天';
+    else if (item.day === tomorrowKey) dayText = '明天';
+    const timeText = firstMetaPart(item.meta);
     return timeText ? `${dayText} ${timeText}` : dayText;
-}
-
-function ledgerAmountKind(item) {
-    const explicit = textValue(item?.transaction_type).toLowerCase();
-    if (TRANSACTION_TYPES.has(explicit)) return explicit;
-
-    const text = textValue(item?.amount_text);
-    if (text.startsWith('↔')) return 'transfer';
-    if (text.startsWith('-')) return 'expense';
-    return 'income';
 }
 
 // ---------- 数据请求 ----------
 function resolveWidgetSection() {
     if (family === 'large') return 'all';
     if (family !== 'medium') return 'auto';
-    const section = textValue(args.widgetParameter, DEFAULT_MEDIUM_SECTION, 16).toLowerCase();
+    const section = (args.widgetParameter || DEFAULT_MEDIUM_SECTION).trim().toLowerCase();
     return section === 'auto' || PANEL_SECTIONS.has(section) ? section : DEFAULT_MEDIUM_SECTION;
 }
 
-async function fetchData(section, token) {
-    const url = `${BASE_URL}/api/widget/summary?section=${encodeURIComponent(section)}`;
-    return normalizeWidgetData(await fetchWidgetApi(url, token));
-}
-
-async function fetchWidgetApi(url, token) {
+async function fetchWidgetApi(url) {
     const request = new Request(url);
-    request.method = 'GET';
-    request.headers = { Authorization: `Bearer ${token}` };
+    request.headers = { Authorization: `Bearer ${widgetToken}` };
     request.timeoutInterval = 20;
-    const raw       = await request.loadString();
-    const status    = Number(request.response?.statusCode);
-    const hasStatus = Number.isInteger(status) && status > 0;
+    const raw    = await request.loadString();
+    const status = request.response.statusCode;
     if (status === 401) {
         throw new Error('Widget Token 已失效或被吊销；请更新脚本顶部的 TOKEN');
     }
     let result;
     try {
-        result = JSON.parse(String(raw ?? '').replace(/^\uFEFF/, ''));
+        result = JSON.parse(raw);
     } catch {
-        const statusText = hasStatus ? `HTTP ${status}: ` : '';
-        throw new Error(`${statusText}接口未返回 JSON。请检查 BASE_URL 只填 Pendo Web 根地址，不要带 #/dashboard。`);
+        throw new Error(`HTTP ${status}: 接口未返回 JSON。请检查 BASE_URL 只填 Pendo Web 根地址，不要带 #/dashboard。`);
     }
-    if (!isRecord(result) || result.ok !== true || (hasStatus && (status < 200 || status >= 300))) {
-        const statusText = hasStatus ? `HTTP ${status}: ` : '';
-        throw new Error(textValue(result?.message) || textValue(result?.detail) || `${statusText}Widget 请求失败`);
+    if (result?.ok !== true || status < 200 || status >= 300) {
+        throw new Error(result?.message || result?.detail || `HTTP ${status}: Widget 请求失败`);
     }
     return result.data;
 }
@@ -520,34 +352,31 @@ function renderDateHeader(stack, data, { dateSize, weekdaySize }) {
         size: weekdaySize,
         color: COLORS.accent,
         font: FONTS.section(weekdaySize),
-        lineLimit: 1,
         minimumScaleFactor: 1,
     });
-    addText(pill, String(data.agenda.date.day || '--'), {
+    addText(pill, String(data.agenda.date.day), {
         size: dateSize,
         color: COLORS.accent,
         font: FONTS.section(dateSize),
-        lineLimit: 1,
         minimumScaleFactor: 1,
     });
-    return line;
 }
 
-function renderCountsInline(stack, data, { size }) {
-    addText(stack, '今天', { size, color: COLORS.subtext });
+function renderCountsInline(stack, data, { countSize, countGap }) {
+    addText(stack, '今天', { size: countSize, color: COLORS.subtext });
     stack.addSpacer(2);
     addText(stack, `${data.agenda.today_count}`, {
-        size: size + 2,
+        size: countSize + 2,
         color: COLORS.accent,
-        font: FONTS.section(size + 2),
+        font: FONTS.section(countSize + 2),
     });
-    stack.addSpacer(size === 8 ? 4 : 8);
-    addText(stack, '明天', { size, color: COLORS.subtext });
+    stack.addSpacer(countGap);
+    addText(stack, '明天', { size: countSize, color: COLORS.subtext });
     stack.addSpacer(2);
     addText(stack, `${data.agenda.tomorrow_count}`, {
-        size: size + 2,
+        size: countSize + 2,
         color: COLORS.good,
-        font: FONTS.section(size + 2),
+        font: FONTS.section(countSize + 2),
     });
 }
 
@@ -561,14 +390,13 @@ function renderAgendaSummaryBar(parent, data, { width = 0, url, header }) {
 
     renderDateHeader(bar, data, header);
     bar.addSpacer(header.gap);
-    renderCountsInline(bar, data, { size: header.countSize });
+    renderCountsInline(bar, data, header);
     bar.addSpacer();
-    return bar;
 }
 
 // 日程列表：使用固定宽度等宽字体的前导列，保证日期/时间视觉对齐、不随内容跳动。
 function renderAgendaList(stack, data, opts) {
-    const { limit, size, leadSize, leadWidth, gap, titleLimit = 7, columnWidth = 0, rowGap } = opts;
+    const { size, leadSize, leadWidth, gap, titleLimit, columnWidth, rowGap } = opts;
     const items = data.agenda.items;
     if (!items.length) {
         addText(stack, data.agenda.empty_text, {
@@ -578,10 +406,9 @@ function renderAgendaList(stack, data, opts) {
         });
         return;
     }
-    const slice      = items.slice(0, limit);
     const titleWidth = columnWidth ? Math.max(0, columnWidth - leadWidth - gap) : 0;
-    for (let i = 0; i < slice.length; i++) {
-        const item = slice[i];
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
         const row  = stack.addStack();
         row.layoutHorizontally();
         row.centerAlignContent();
@@ -593,36 +420,28 @@ function renderAgendaList(stack, data, opts) {
             size: leadSize,
             color: COLORS.subtext,
             font: FONTS.bodyMono(leadSize),
-            lineLimit: 1,
         });
 
         if (titleWidth) {
             addSizedTextColumn(row, titleText, titleWidth, {
                 size,
                 font: FONTS.body(size),
-                lineLimit: 1,
             });
         } else {
             addText(row, titleText, {
                 size,
                 font: FONTS.body(size),
-                lineLimit: 1,
             });
         }
 
-        if (i < slice.length - 1) stack.addSpacer(rowGap);
+        if (i < items.length - 1) stack.addSpacer(rowGap);
     }
-}
-
-function panelSectionKey(panel) {
-    return textValue(panel?.section).toLowerCase();
 }
 
 function panelItemMarker(section, item) {
     if (section === 'ledger') {
-        const kind = ledgerAmountKind(item);
-        if (kind === 'expense') return { icon: 'arrow.down.right', color: COLORS.accent };
-        if (kind === 'transfer') return { icon: 'arrow.left.arrow.right', color: COLORS.subtext };
+        if (item.transaction_type === 'expense') return { icon: 'arrow.down.right', color: COLORS.accent };
+        if (item.transaction_type === 'transfer') return { icon: 'arrow.left.arrow.right', color: COLORS.subtext };
         return { icon: 'arrow.up.right', color: COLORS.good };
     }
     if (section === 'notes') return { icon: 'doc.text.fill', color: COLORS.subtext };
@@ -634,13 +453,8 @@ function panelItemMarker(section, item) {
 
 // 统一面板列表渲染器，覆盖 tasks / ledger / notes。差异仅在标记样式、标题截断和尾部文字。
 function renderPanelList(stack, panel, opts) {
-    const { limit, size, titleLimit, columnWidth, markerWidth, markerGap, rowGap } = opts;
-    if (!panel) {
-        addText(stack, '暂无内容', { size, color: COLORS.subtext });
-        return;
-    }
-    const section = panelSectionKey(panel);
-    const items   = panel.items;
+    const { size, titleLimit, columnWidth, markerWidth, markerGap, rowGap, inlineTaskStatus } = opts;
+    const items = panel.items;
     if (!items.length) {
         addText(stack, panel.empty_text, {
             size,
@@ -649,35 +463,23 @@ function renderPanelList(stack, panel, opts) {
         });
         return;
     }
-    const slice = items.slice(0, limit);
-    for (let i = 0; i < slice.length; i++) {
-        const item      = slice[i];
-        const titleText = truncate(item.title, titleLimit);
-        const row       = stack.addStack();
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const row  = stack.addStack();
         row.layoutHorizontally();
         row.centerAlignContent();
-        if (columnWidth) row.size = new Size(columnWidth, 0);
-        const marker    = panelItemMarker(section, item);
+        row.size = new Size(columnWidth, 0);
+        const marker    = panelItemMarker(panel.section, item);
         const markerBox = row.addStack();
         markerBox.layoutHorizontally();
         markerBox.size = new Size(markerWidth, 0);
 
-        const sym = SFSymbol.named(marker.icon);
-        if (sym) {
-            const markerSize = Math.max(10, size);
-            const img        = markerBox.addImage(sym.image);
-            img.imageSize = new Size(markerSize, markerSize);
-            img.tintColor = marker.color;
-        } else {
-            addText(markerBox, '•', {
-                size: Math.max(8, size - 1),
-                color: marker.color,
-                font: FONTS.body(Math.max(8, size - 1)),
-            });
-        }
+        const img = markerBox.addImage(SFSymbol.named(marker.icon).image);
+        img.imageSize = new Size(size, size);
+        img.tintColor = marker.color;
         row.addSpacer(markerGap);
 
-        addText(row, titleText, {
+        addText(row, truncate(item.title, titleLimit), {
             size,
             font: FONTS.body(size),
         });
@@ -685,23 +487,18 @@ function renderPanelList(stack, panel, opts) {
         if (item.amount_text) {
             row.addSpacer();
             addText(row, item.amount_text, { size, color: marker.color, font: FONTS.body(size) });
-        } else if (section === 'tasks') {
-            const status = truncate(getMetaParts(item.meta).at(-1) ?? '', 6);
-            if (status) {
-                if (opts.inlineTaskStatus) row.addSpacer(8);
-                else row.addSpacer();
-                addText(row, status, {
-                    size: size - 1,
-                    color: COLORS.subtext,
-                });
-                if (opts.inlineTaskStatus) row.addSpacer();
-            } else {
-                row.addSpacer();
-            }
+        } else if (panel.section === 'tasks') {
+            if (inlineTaskStatus) row.addSpacer(8);
+            else row.addSpacer();
+            addText(row, truncate(getMetaParts(item.meta).at(-1), 6), {
+                size: size - 1,
+                color: COLORS.subtext,
+            });
+            if (inlineTaskStatus) row.addSpacer();
         } else {
             row.addSpacer();
         }
-        if (i < slice.length - 1) stack.addSpacer(rowGap);
+        if (i < items.length - 1) stack.addSpacer(rowGap);
     }
 }
 
@@ -721,6 +518,7 @@ function renderSmall(widget, data) {
 
 function renderMedium(widget, data) {
     const layout = LAYOUTS.medium;
+    const panel  = data.panel;
     widget.setPadding(...layout.padding);
 
     const top = widget.addStack();
@@ -739,15 +537,14 @@ function renderMedium(widget, data) {
     rightHead.centerAlignContent();
     rightHead.setPadding(layout.header.rightTitleOffset, 0, 0, 0);
     rightHead.size = new Size(layout.rightColWidth, 0);
-    rightHead.url = appUrl(data.panel?.path || data.links.dashboard);
-    const panelSection = panelSectionKey(data.panel);
+    rightHead.url = appUrl(panel.path);
 
-    renderSectionTitle(rightHead, data.panel?.title || '总览', {
+    renderSectionTitle(rightHead, panel.title, {
         size: layout.header.titleSize,
-        icon: getSectionIcon(panelSection),
+        icon: SECTION_ICONS[panel.section],
     });
     rightHead.addSpacer(6);
-    addText(rightHead, data.panel?.summary?.primary || '', {
+    addText(rightHead, panel.summary.primary, {
         size: layout.header.summarySize,
         color: COLORS.subtext,
     });
@@ -769,7 +566,7 @@ function renderMedium(widget, data) {
     right.layoutVertically();
     right.size = new Size(layout.rightColWidth, 0);
     right.url = rightHead.url;
-    renderPanelList(right, data.panel, {
+    renderPanelList(right, panel, {
         ...layout.panel,
         columnWidth: layout.rightColWidth,
     });
@@ -785,16 +582,12 @@ function renderQuadrant(parent, title, url, bodyFn, { width, titleSize, icon, ti
     col.addSpacer(titleBottomGap);
     bodyFn(col);
     col.addSpacer();
-    return col;
 }
 
 function renderLarge(widget, data) {
     const layout = LAYOUTS.large;
     widget.setPadding(...layout.padding);
-    const panels = data.panels;
-    const tasks  = panels.tasks;
-    const ledger = panels.ledger;
-    const notes  = panels.notes;
+    const { tasks, ledger, notes } = data.panels;
 
     renderAgendaSummaryBar(widget, data, {
         url: appUrl(data.links.dashboard),
@@ -810,7 +603,7 @@ function renderLarge(widget, data) {
                 title: '日程',
                 url: appUrl(data.links.events),
                 width: quadWidth,
-                iconSection: 'events',
+                icon: SECTION_ICONS.events,
                 render: (stack) => {
                     renderAgendaList(stack, data, {
                         ...layout.agenda,
@@ -819,10 +612,10 @@ function renderLarge(widget, data) {
                 },
             },
             {
-                title: tasks?.title || '待办',
-                url: appUrl(tasks?.path || data.links.tasks),
+                title: tasks.title,
+                url: appUrl(tasks.path),
                 width: layout.rightQuadWidth,
-                iconSection: 'tasks',
+                icon: SECTION_ICONS.tasks,
                 render: (stack) => {
                     renderPanelList(stack, tasks, {
                         ...layout.panel,
@@ -834,10 +627,10 @@ function renderLarge(widget, data) {
         ],
         [
             {
-                title: ledger?.title || '财务',
-                url: appUrl(ledger?.path || data.links.ledger),
+                title: ledger.title,
+                url: appUrl(ledger.path),
                 width: quadWidth,
-                iconSection: 'ledger',
+                icon: SECTION_ICONS.ledger,
                 render: (stack) => {
                     renderPanelList(stack, ledger, {
                         ...layout.panel,
@@ -847,10 +640,10 @@ function renderLarge(widget, data) {
                 },
             },
             {
-                title: notes?.title || '笔记',
-                url: appUrl(notes?.path || data.links.notes),
+                title: notes.title,
+                url: appUrl(notes.path),
                 width: layout.rightQuadWidth,
-                iconSection: 'notes',
+                icon: SECTION_ICONS.notes,
                 render: (stack) => {
                     renderPanelList(stack, notes, {
                         ...layout.panel,
@@ -877,7 +670,7 @@ function renderLarge(widget, data) {
             renderQuadrant(row, spec.title, spec.url, spec.render, {
                 width: spec.width,
                 titleSize: layout.header.titleSize,
-                icon: getSectionIcon(spec.iconSection),
+                icon: spec.icon,
                 titleBottomGap: layout.header.titleBottomGap,
             });
         });
@@ -885,28 +678,6 @@ function renderLarge(widget, data) {
 }
 
 // ---------- 刷新调度 ----------
-function parseItemStartDate(item) {
-    // 优先使用后端传来的结构化 start_time，避免从 meta 字符串解析
-    const raw = textValue(item.start_time, '', 64);
-    if (raw.length >= 16) {
-        const parsed = new Date(raw);
-        if (!Number.isNaN(parsed.getTime())) return parsed;
-    }
-
-    // 兜底：从 day + meta/subtitle 推断
-    const dayInfo = parseDateKey(item.day);
-    if (!dayInfo) return null;
-    const time  = firstMetaPart(item.meta || item.subtitle);
-    const match = /^([01]\d|2[0-3]):([0-5]\d)/.exec(time);
-    if (match) {
-        const parsed = new Date(dayInfo.date);
-        parsed.setHours(Number(match[1]), Number(match[2]), 0, 0);
-        return parsed;
-    }
-
-    return null;
-}
-
 // iOS 对 widget 刷新有节流，`refreshAfterDate` 只是建议。
 // 策略（按最早者取）：
 //   1. 下一个未开始的日程前 5 分钟 —— 临近事件时主动刷新
@@ -914,30 +685,19 @@ function parseItemStartDate(item) {
 //   2. 次日 00:05 —— 跨天时更新"今天/明天"计数
 //   3. 兜底 30 分钟
 function computeNextRefresh(data) {
-    const now        = new Date();
-    const candidates = [];
+    const now      = new Date();
+    const earliest = now.getTime() + 60 * 1000;
 
     const rollover = new Date(now);
     rollover.setDate(rollover.getDate() + 1);
     rollover.setHours(0, 5, 0, 0);
-    candidates.push(rollover);
 
-    const earliest = new Date(now.getTime() + 60 * 1000);
+    let next = Math.min(rollover.getTime(), now.getTime() + 30 * 60 * 1000);
     for (const item of data.agenda.items) {
-        const start = parseItemStartDate(item);
-        if (start && start > now) {
-            // 提前 5 分钟刷新。若事件已在 5 分钟内，则尽快（1 分钟后）刷新
-            const preAlert = new Date(start.getTime() - 5 * 60 * 1000);
-            candidates.push(preAlert > earliest ? preAlert : earliest);
-        }
+        const start = new Date(item.start_time);
+        if (start > now) next = Math.min(next, Math.max(start.getTime() - 5 * 60 * 1000, earliest));
     }
-
-    candidates.push(new Date(now.getTime() + 30 * 60 * 1000));
-
-    const future = candidates
-        .filter((date) => date.getTime() >= earliest.getTime())
-        .sort((left, right) => left.getTime() - right.getTime());
-    return future[0] || new Date(now.getTime() + 30 * 60 * 1000);
+    return new Date(next);
 }
 
 // ---------- 日历同步 ----------
@@ -958,142 +718,99 @@ function addLocalDays(value, days) {
     return result;
 }
 
+// 把 YYYY-MM-DD 解析为当天本地零点；格式或日期无效时返回 null。
+function parseDateKey(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const [year, month, day] = value.split('-').map(Number);
+    const date = new Date(year, month - 1, day);
+    const valid = date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+    return valid ? date : null;
+}
+
+// 带 Z 或 ±HH:MM 偏移、且能解析的 ISO 时刻。
+function isAbsoluteTime(text) {
+    return /(?:Z|[+-]\d{2}:\d{2})$/.test(text) && !Number.isNaN(Date.parse(text));
+}
+
 function buildCalendarSyncWindow(referenceDay) {
-    const now        = new Date();
-    const today      = parseDateKey(referenceDay)?.date || new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const plannedEnd = addLocalDays(today, CALENDAR_SYNC_LOOKAHEAD_DAYS);
-    let lastSuccess  = null;
-    if (Keychain.contains(CALENDAR_SYNC_CURSOR_KEY)) {
-        lastSuccess = parseDateKey(Keychain.get(CALENDAR_SYNC_CURSOR_KEY));
-        if (!lastSuccess) Keychain.remove(CALENDAR_SYNC_CURSOR_KEY);
-    }
+    const today       = parseDateKey(referenceDay);
+    const plannedEnd  = addLocalDays(today, CALENDAR_SYNC_LOOKAHEAD_DAYS);
+    const lastSuccess = Keychain.contains(CALENDAR_SYNC_CURSOR_KEY)
+        ? parseDateKey(Keychain.get(CALENDAR_SYNC_CURSOR_KEY))
+        : null;
 
     // 始终回看最近一段时间，确保已同步日程的修改和删除也能被重新对账。
     // 若上次成功运行更早，则仍从旧游标开始补齐完整缺口。
-    const storedIsLater  = lastSuccess && lastSuccess.date > today;
-    const initialStart   = addLocalDays(today, -CALENDAR_SYNC_INITIAL_LOOKBACK_DAYS);
-    const requestedStart = new Date(
-        lastSuccess && lastSuccess.date < initialStart ? lastSuccess.date : initialStart,
-    );
+    const initialStart         = addLocalDays(today, -CALENDAR_SYNC_INITIAL_LOOKBACK_DAYS);
+    const requestedStart       = lastSuccess && lastSuccess < initialStart ? lastSuccess : initialStart;
     const earliestAllowedStart = addLocalDays(plannedEnd, -(CALENDAR_SYNC_MAX_RANGE_DAYS - 1));
-    const rangeStart = requestedStart < earliestAllowedStart ? earliestAllowedStart : requestedStart;
-    const nextCursor = storedIsLater ? new Date(lastSuccess.date) : new Date(today);
+    const rangeStart           = requestedStart < earliestAllowedStart ? earliestAllowedStart : requestedStart;
+    const nextCursor           = lastSuccess && lastSuccess > today ? lastSuccess : today;
     return {
-        startDate: rangeStart,
-        endDate: new Date(plannedEnd),
         startKey: localDateKey(rangeStart),
         endKey: localDateKey(plannedEnd),
         nextCursorKey: localDateKey(nextCursor),
     };
 }
 
-function normalizeCalendarSyncData(value, window) {
-    if (!isRecord(value) || !Array.isArray(value.items)) {
-        throw new Error('日历同步响应结构无效');
+function parseCalendarSyncItem(item, rangeStart, rangeEnd) {
+    if (!isAbsoluteTime(item.start_time) || (item.end_time && !isAbsoluteTime(item.end_time))) {
+        throw new Error('日历同步的日程时刻需要有效的 UTC 偏移，请检查 Pendo 服务');
     }
-    const start = parseDateKey(value.start_date);
-    const end   = parseDateKey(value.end_date);
-    if (!start || !end || start.key !== window.startKey || end.key !== window.endKey) {
-        throw new Error('日历同步响应窗口与请求不一致');
-    }
-    const hasOffset  = (text) => /(?:Z|[+-]\d{2}:\d{2})$/.test(String(text || ''));
-    const rangeStart = hasOffset(value.window_start) ? new Date(value.window_start) : null;
-    const rangeEnd   = hasOffset(value.window_end) ? new Date(value.window_end) : null;
-    if (!rangeStart || !rangeEnd || !Number.isFinite(rangeStart.getTime()) || !Number.isFinite(rangeEnd.getTime()) || rangeStart >= rangeEnd) {
-        throw new Error('日历同步响应缺少有效的绝对时间窗口，请更新 Pendo 服务');
-    }
-    const dayEnd = addLocalDays(end.date, 1);
-    if (!value.window_start.startsWith(start.key + 'T00:00:00') ||
-        !value.window_end.startsWith(localDateKey(dayEnd) + 'T00:00:00')) {
-        throw new Error('日历同步的绝对时间与请求日期不一致');
-    }
-    for (const item of value.items) {
-        if (!isRecord(item)) throw new Error('日历同步响应包含无效日程');
-        for (const time of [item.start_time, item.end_time]) {
-            if (time == null || time === '') continue;
-            if (typeof time !== 'string' || !hasOffset(time) || !Number.isFinite(Date.parse(time))) {
-                throw new Error('日历同步的日程时刻需要有效的 UTC 偏移，请检查 Pendo 服务');
-            }
-        }
+    const startDate = new Date(item.start_time);
+    const parsedEnd = item.end_time ? new Date(item.end_time) : null;
+    // 没有结束时刻，或结束不晚于开始时，默认持续 1 小时。
+    const endDate   = parsedEnd && parsedEnd > startDate ? parsedEnd : new Date(startDate.getTime() + 3600000);
+    // 跨天日程可以从窗口之前开始，只要仍与本次完整窗口相交。
+    if (startDate >= rangeEnd || endDate <= rangeStart) {
+        throw new Error('日历同步响应包含窗口外的日程');
     }
     return {
-        dayStart: start.date,
-        dayEnd,
-        rangeStart,
-        rangeEnd,
-        items: value.items,
+        id: item.id,
+        title: item.title,
+        startDate,
+        endDate,
+        location: item.location,
     };
 }
 
-async function fetchCalendarSyncData(window, token) {
-    const query = `start_date=${encodeURIComponent(window.startKey)}&end_date=${encodeURIComponent(window.endKey)}`;
-    const value = await fetchWidgetApi(`${BASE_URL}/api/widget/calendar?${query}`, token);
-    return normalizeCalendarSyncData(value, window);
+// 校验日历接口响应与请求一致且时刻带偏移，再逐条解析日程；任何一项不符都在写入日历前中止。
+function parseCalendarSyncData(value, window) {
+    if (value.start_date !== window.startKey || value.end_date !== window.endKey) {
+        throw new Error('日历同步响应窗口与请求不一致');
+    }
+    const rangeStart = new Date(value.window_start);
+    const rangeEnd   = new Date(value.window_end);
+    if (!isAbsoluteTime(value.window_start) || !isAbsoluteTime(value.window_end) || rangeStart >= rangeEnd) {
+        throw new Error('日历同步响应缺少有效的绝对时间窗口，请更新 Pendo 服务');
+    }
+    const dayAfterEnd = localDateKey(addLocalDays(parseDateKey(window.endKey), 1));
+    if (!value.window_start.startsWith(`${window.startKey}T00:00:00`) ||
+        !value.window_end.startsWith(`${dayAfterEnd}T00:00:00`)) {
+        throw new Error('日历同步的绝对时间与请求日期不一致');
+    }
+    return {
+        rangeStart,
+        rangeEnd,
+        items: value.items.map((item) => parseCalendarSyncItem(item, rangeStart, rangeEnd)),
+    };
 }
 
-function calendarLegacyKey(title, startDate) {
-    return `${textValue(title, '无标题', 160)}|${startDate.getTime()}`;
+async function fetchCalendarSyncData(window) {
+    const query = `start_date=${window.startKey}&end_date=${window.endKey}`;
+    return parseCalendarSyncData(await fetchWidgetApi(`${BASE_URL}/api/widget/calendar?${query}`), window);
+}
+
+// 同名同刻的键：用来识别用户自己创建的同一条日程。
+function calendarEventKey(title, startDate) {
+    return `${title}|${startDate.getTime()}`;
 }
 
 function calendarSyncMetadata(notes) {
-    const text    = typeof notes === 'string' ? notes : '';
-    const lines   = text ? text.split(/\r?\n/) : [];
-    const managed = lines.includes(SYNC_MARKER);
-    if (!managed) return { managed: false, id: '' };
+    const lines = (notes || '').split(/\r?\n/);
+    if (!lines.includes(SYNC_MARKER)) return { managed: false, id: '' };
     const idLine = lines.find((line) => line.startsWith(CALENDAR_EVENT_ID_PREFIX));
-    const id     = idLine
-        ? textValue(idLine.slice(CALENDAR_EVENT_ID_PREFIX.length), '', 160).trim()
-        : '';
-    return { managed: true, id };
-}
-
-function calendarSyncNotes(notes, eventId) {
-    const currentNotes = typeof notes === 'string' ? notes : '';
-    const extraLines   = currentNotes
-        ? currentNotes
-              .split(/\r?\n/)
-              .filter((line) => line !== SYNC_MARKER && !line.startsWith(CALENDAR_EVENT_ID_PREFIX))
-        : [];
-    const markerLines = [SYNC_MARKER];
-    if (eventId) markerLines.push(`${CALENDAR_EVENT_ID_PREFIX}${eventId}`);
-    return [...markerLines, ...extraLines].join('\n');
-}
-
-function calendarDatesEqual(actual, expected) {
-    return (
-        actual instanceof Date &&
-        !Number.isNaN(actual.getTime()) &&
-        actual.getTime() === expected.getTime()
-    );
-}
-
-function updateCalendarEventFields(event, item, replacementNotes = null) {
-    let changed = false;
-    if (String(event.title || '') !== item.title) {
-        event.title = item.title;
-        changed = true;
-    }
-    if (!calendarDatesEqual(event.startDate, item.startDate)) {
-        event.startDate = item.startDate;
-        changed = true;
-    }
-    if (!calendarDatesEqual(event.endDate, item.endDate)) {
-        event.endDate = item.endDate;
-        changed = true;
-    }
-    if (Boolean(event.isAllDay) !== item.isAllDay) {
-        event.isAllDay = item.isAllDay;
-        changed = true;
-    }
-    if (String(event.location || '') !== item.location) {
-        event.location = item.location;
-        changed = true;
-    }
-    if (replacementNotes !== null && String(event.notes || '') !== replacementNotes) {
-        event.notes = replacementNotes;
-        changed = true;
-    }
-    return changed;
+    return { managed: true, id: idLine ? idLine.slice(CALENDAR_EVENT_ID_PREFIX.length).trim() : '' };
 }
 
 function addIndexedCalendarEvent(index, key, event) {
@@ -1102,64 +819,7 @@ function addIndexedCalendarEvent(index, key, event) {
     index.set(key, matches);
 }
 
-function takeIndexedCalendarEvent(index, key) {
-    const matches = index.get(key);
-    return matches?.shift() || null;
-}
-
-function parseCalendarSyncItem(item, rangeStart, rangeEnd, dayStart, dayEnd) {
-    if (!isRecord(item)) throw new Error('日历同步响应包含无效日程');
-    const id = item.id ?? '';
-    if (typeof id !== 'string' || id.length > 160 || /[\r\n]/.test(id) || id !== id.trim()) {
-        throw new Error('日历同步响应包含无效的 Pendo ID');
-    }
-    // 日历接口的结构化时刻和纯日期分别表示定时和全天事件。
-    const hasTime   = item.start_time != null && item.start_time !== '';
-    const startDate = hasTime ? new Date(textValue(item.start_time)) : parseDateKey(item.day)?.date;
-    if (!startDate || !Number.isFinite(startDate.getTime())) throw new Error('日历同步响应包含无效日程');
-
-    let endDate  = null;
-    const endRaw = textValue(item.end_time, '', 64);
-    if (endRaw.length >= 16) {
-        const parsedEnd = new Date(endRaw);
-        if (!Number.isNaN(parsedEnd.getTime()) && parsedEnd > startDate) endDate = parsedEnd;
-    }
-    if (!endDate) {
-        endDate = new Date(startDate);
-        if (hasTime) endDate.setTime(startDate.getTime() + 3600000);
-        else endDate.setDate(endDate.getDate() + 1);
-    }
-    // 跨天日程可以从窗口之前开始，只要仍与本次完整窗口相交。
-    if (startDate >= (hasTime ? rangeEnd : dayEnd) || endDate <= (hasTime ? rangeStart : dayStart)) {
-        throw new Error('日历同步响应包含窗口外的日程');
-    }
-
-    return {
-        id,
-        title: textValue(item.title, '无标题', 160),
-        startDate,
-        endDate,
-        isAllDay: !hasTime,
-        location: textValue(item.location, '', 160),
-    };
-}
-
-function prepareCalendarSyncItems(items, rangeStart, rangeEnd, dayStart, dayEnd) {
-    const prepared   = [];
-    const identities = new Set();
-    for (const rawItem of items) {
-        const item     = parseCalendarSyncItem(rawItem, rangeStart, rangeEnd, dayStart, dayEnd);
-        const identity = item.id
-            ? `id:${item.id}`
-            : `fields:${calendarLegacyKey(item.title, item.startDate)}`;
-        if (identities.has(identity)) continue;
-        identities.add(identity);
-        prepared.push(item);
-    }
-    return prepared;
-}
-
-async function findWritableSyncCalendar(name = SYNC_CALENDAR_NAME) {
+async function findWritableSyncCalendar(name) {
     const calendars = await Calendar.forEvents();
     const matches   = calendars.filter((calendar) =>
         calendar.title === name && calendar.allowsContentModifications
@@ -1168,56 +828,63 @@ async function findWritableSyncCalendar(name = SYNC_CALENDAR_NAME) {
     return matches[0] || null;
 }
 
+// 带 Pendo-ID 的事件按 ID 归类；其余事件（用户自己的事件）按同名同刻归类。
 function indexExistingCalendarEvents(existing) {
     const index = {
         managedById: new Map(),
-        managedLegacyByKey: new Map(),
-        unmanagedByLegacyKey: new Map(),
+        unmanagedByKey: new Map(),
     };
     for (const event of existing) {
-        const metadata = calendarSyncMetadata(event.notes);
-        if (metadata.id) {
-            addIndexedCalendarEvent(index.managedById, metadata.id, event);
-            continue;
-        }
-        const legacyKey   = calendarLegacyKey(event.title, event.startDate);
-        const targetIndex = metadata.managed
-            ? index.managedLegacyByKey
-            : index.unmanagedByLegacyKey;
-        addIndexedCalendarEvent(targetIndex, legacyKey, event);
+        const { id } = calendarSyncMetadata(event.notes);
+        if (id) addIndexedCalendarEvent(index.managedById, id, event);
+        else addIndexedCalendarEvent(index.unmanagedByKey, calendarEventKey(event.title, event.startDate), event);
     }
     return index;
 }
 
-async function reconcileCalendarItem(item, index, targetCalendar, retainedEvents) {
-    const legacyKey      = calendarLegacyKey(item.title, item.startDate);
-    let event            = item.id ? (index.managedById.get(item.id) || [])[0] || null : null;
-    let replacementNotes = null;
-    if (!event) {
-        event = takeIndexedCalendarEvent(index.managedLegacyByKey, legacyKey);
-        if (event && item.id) replacementNotes = calendarSyncNotes(event.notes, item.id);
+function updateCalendarEventFields(event, item) {
+    let changed = false;
+    if (event.title !== item.title) {
+        event.title = item.title;
+        changed = true;
     }
-    if (event) {
-        retainedEvents.add(event);
-        if (updateCalendarEventFields(event, item, replacementNotes)) {
-            await event.save();
+    if (event.startDate.getTime() !== item.startDate.getTime()) {
+        event.startDate = item.startDate;
+        changed = true;
+    }
+    if (event.endDate.getTime() !== item.endDate.getTime()) {
+        event.endDate = item.endDate;
+        changed = true;
+    }
+    if ((event.location || '') !== item.location) {
+        event.location = item.location;
+        changed = true;
+    }
+    return changed;
+}
+
+async function reconcileCalendarItem(item, index, targetCalendar, retainedEvents) {
+    const matched = (index.managedById.get(item.id) || [])[0];
+    if (matched) {
+        retainedEvents.add(matched);
+        if (updateCalendarEventFields(matched, item)) {
+            await matched.save();
             return 'updated';
         }
         return 'unchanged';
     }
 
-    // 不接管用户自行创建的事件。同名同刻只消费一个旧式匹配，其他 Pendo ID
+    // 不接管用户自行创建的事件。同名同刻只消费一个匹配，其他 Pendo ID
     // 仍分别写入，避免把不同条目错误合并。
-    if (takeIndexedCalendarEvent(index.unmanagedByLegacyKey, legacyKey)) return 'skipped';
+    if (index.unmanagedByKey.get(calendarEventKey(item.title, item.startDate))?.shift()) return 'skipped';
 
-    event = new CalendarEvent();
+    const event = new CalendarEvent();
     event.title = item.title;
     event.startDate = item.startDate;
     event.endDate = item.endDate;
-    event.isAllDay = item.isAllDay;
     event.calendar = targetCalendar;
     event.location = item.location;
-    event.notes = calendarSyncNotes('', item.id);
+    event.notes = `${SYNC_MARKER}\n${CALENDAR_EVENT_ID_PREFIX}${item.id}`;
     await event.save();
     return 'created';
 }
@@ -1247,9 +914,8 @@ function formatCalendarSyncCounts(counts) {
     return `同步完成：${parts.join('，')}`;
 }
 
-async function applyAgendaItemsToCalendar(items, rangeStart, rangeEnd, dayStart, dayEnd) {
-    const preparedItems  = prepareCalendarSyncItems(items, rangeStart, rangeEnd, dayStart, dayEnd);
-    const targetCalendar = await findWritableSyncCalendar();
+async function applyAgendaItemsToCalendar(items, rangeStart, rangeEnd) {
+    const targetCalendar = await findWritableSyncCalendar(SYNC_CALENDAR_NAME);
     if (!targetCalendar) {
         return {
             completed: false,
@@ -1257,18 +923,14 @@ async function applyAgendaItemsToCalendar(items, rangeStart, rangeEnd, dayStart,
         };
     }
 
-    const existing = [];
-    const first    = Math.min(rangeStart, dayStart);
-    const last     = Math.max(rangeEnd, dayEnd);
-    for (const event of await readCalendarEvents(targetCalendar, first, last)) {
-        const lower = event.isAllDay ? dayStart : rangeStart;
-        const upper = event.isAllDay ? dayEnd : rangeEnd;
-        if (event.startDate < upper && (event.startDate >= lower || event.endDate > lower)) existing.push(event);
-    }
+    const readEvents = await readCalendarEvents(targetCalendar, rangeStart.getTime(), rangeEnd.getTime());
+    const existing   = readEvents.filter(
+        (event) => event.startDate < rangeEnd && (event.startDate >= rangeStart || event.endDate > rangeStart),
+    );
     const index          = indexExistingCalendarEvents(existing);
     const retainedEvents = new Set();
     const counts         = { created: 0, updated: 0, removed: 0, unchanged: 0, skipped: 0 };
-    for (const item of preparedItems) {
+    for (const item of items) {
         const action = await reconcileCalendarItem(item, index, targetCalendar, retainedEvents);
         counts[action]++;
     }
@@ -1277,11 +939,11 @@ async function applyAgendaItemsToCalendar(items, rangeStart, rangeEnd, dayStart,
     return { completed: true, message: formatCalendarSyncCounts(counts) };
 }
 
-async function syncCalendarFromServer(token, referenceDay) {
+async function syncCalendarFromServer(referenceDay) {
     const window = buildCalendarSyncWindow(referenceDay);
-    const data   = await fetchCalendarSyncData(window, token);
+    const data   = await fetchCalendarSyncData(window);
     // 服务端提供用户时区自然日对应的绝对时间，结束时刻采用右开边界。
-    const result = await applyAgendaItemsToCalendar(data.items, data.rangeStart, data.rangeEnd, data.dayStart, data.dayEnd);
+    const result = await applyAgendaItemsToCalendar(data.items, data.rangeStart, data.rangeEnd);
     if (result.completed) {
         Keychain.set(CALENDAR_SYNC_CURSOR_KEY, window.nextCursorKey);
     }
@@ -1336,7 +998,7 @@ function createErrorWidget(error) {
     return widget;
 }
 
-// EventKit 每次最多查询四年。跨分段的事件只取首次命中。
+// EventKit 每次最多查询四年。跨分段的事件只取首次命中。first、last 是毫秒时间戳。
 async function readCalendarEvents(calendar, first, last) {
     const result  = [];
     const chunkMs = 1460 * 86400000;
@@ -1344,7 +1006,6 @@ async function readCalendarEvents(calendar, first, last) {
         const to     = Math.min(from + chunkMs, last);
         const events = await CalendarEvent.between(new Date(from), new Date(to), [calendar]);
         for (const event of events) {
-            if (!(event?.startDate instanceof Date) || Number.isNaN(event.startDate.getTime())) continue;
             if (event.startDate < to && (from === first || event.startDate >= from)) result.push(event);
         }
     }
@@ -1416,9 +1077,7 @@ async function cleanCalendar() {
 
 async function runWidget() {
     let widget;
-    let widgetData    = null;
-    let syncMessage   = '';
-    const widgetToken = textValue(TOKEN, '', 4096);
+    let syncMessage = '';
     try {
         if (!/^https?:\/\/[^/\s?#]+(?:\/[^\s?#]*)?$/i.test(BASE_URL) || /^https?:\/\/example\.com(?::\d+)?(?:\/|$)/i.test(BASE_URL)) {
             throw new Error('请先把脚本里的 BASE_URL 改成你自己的 Pendo Web 地址');
@@ -1427,25 +1086,25 @@ async function runWidget() {
             throw new Error('请先把脚本顶部的 TOKEN 改成 /pendo web widget-token 返回的令牌');
         }
         if (calendarOnly && !syncEnabled) throw new Error('日历同步已关闭；如需写入，请启用 SYNC_CALENDAR_ENABLED 并设置日历名称');
-        // 同步窗口采用 Pendo 用户的自然日，设备跨时区时也沿用摘要中的日期。
-        const data = await fetchData(calendarOnly ? 'auto' : resolveWidgetSection(), widgetToken);
-        if (!calendarOnly) widget = createWidget(data);
-        widgetData = data;
-    } catch (error) {
-        console.error(errorMessage(error));
-        if (calendarOnly) syncMessage = `日历同步失败：${errorMessage(error)}`;
-        else widget = createErrorWidget(error);
-    }
-
-    if (calendarOnly && widgetData) {
-        try {
-            syncMessage = await syncCalendarFromServer(widgetToken, widgetData.generated_at.slice(0, 10));
+        const section = calendarOnly ? 'auto' : resolveWidgetSection();
+        const data    = await fetchWidgetApi(`${BASE_URL}/api/widget/summary?section=${section}`);
+        if (calendarOnly) {
+            // 同步窗口采用 Pendo 用户的自然日，设备跨时区时也沿用摘要中的日期。
+            syncMessage = await syncCalendarFromServer(data.generated_at.slice(0, 10));
             console.log(syncMessage);
-        } catch (syncErr) {
-            syncMessage = `日历同步失败：${errorMessage(syncErr)}`;
+        } else {
+            widget = createWidget(data);
+        }
+    } catch (error) {
+        if (calendarOnly) {
+            syncMessage = `日历同步失败：${errorMessage(error)}`;
             console.error(syncMessage);
+        } else {
+            console.error(errorMessage(error));
+            widget = createErrorWidget(error);
         }
     }
+
     if (syncMessage) {
         try {
             const note = new Notification();
