@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .constants import GENERIC_MEDIA_LABELS, REPLY_RATE_WINDOW_SECONDS
-from .llm.media_evidence import media_summary_label
+from .llm.media_evidence import INBOUND_MEDIA_MARKER_RE, media_summary_label
 
 if TYPE_CHECKING:
     from .config.config import XiaoQingChatConfig
@@ -100,16 +100,16 @@ def _hard_limit_reason(
     return ""
 
 
-async def decide_reply(
+def decide_reply(
     runtime: ChatRuntime,
     state,
     chat_id: str,
     text: str,
     *,
-    routine_factor: float     = 1.0,
-    follows_own_reply: bool   = False,
-    addressed_elsewhere: bool = False,
-) -> bool:
+    routine_factor: float,
+    follows_own_reply: bool,
+    addressed_elsewhere: bool,
+) -> ReplyGateDecision:
     """没有明确叫她的群消息按频率、作息及最近一次接话判定；私聊和明确呼叫不经过这里，直接回复。"""
     cfg    = runtime.cfg
     now    = time.time()
@@ -144,27 +144,23 @@ async def decide_reply(
             roll           = roll,
             routine_factor = routine_factor,
         )
-    state.set_reply_gate_decision(chat_id, decision)
-    return decision.should_reply
-
-
-_BUILTIN_TOKEN = re.compile(r"\[内置表情：[^\]\r\n]+\]")
-
-
-_MEDIA_MARKER_RE = re.compile(r"\[(图片|表情包)：([^\]\n]{1,400})\]")
+    return decision
 
 
 def _content_free_media(match: re.Match[str]) -> str:
-    return "" if media_summary_label(match.group(2)) in GENERIC_MEDIA_LABELS else match.group(0)
+    """内置表情和只说明“有张图”的媒体标记去掉，带画面内容的保留。"""
+
+    if match.group(1) == "内置表情" or media_summary_label(match.group(2)) in GENERIC_MEDIA_LABELS:
+        return ""
+    return match.group(0)
 
 
 def is_low_information_group_turn(text: str) -> bool:
     """识别只有协议表情码、无内容媒体和标点的群消息，让群里的纯占位消息跳过回复生成。"""
 
     value    = text.strip()
-    stripped = _MEDIA_MARKER_RE.sub(_content_free_media, value)
-    if stripped == value and _BUILTIN_TOKEN.search(value) is None:
+    stripped = INBOUND_MEDIA_MARKER_RE.sub(_content_free_media, value)
+    if stripped == value:
         return False
-    residue = _BUILTIN_TOKEN.sub("", stripped)
-    residue = re.sub(r"[\s，,。.!！?？~～…、:：;；]+", "", residue)
+    residue = re.sub(r"[\s，,。.!！?？~～…、:：;；]+", "", stripped)
     return not residue

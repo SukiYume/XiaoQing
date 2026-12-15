@@ -76,7 +76,7 @@ flowchart TD
 | `chat_event.py` | 从标准消息里取会话、发送者，以及是否在叫她。判断 `@`、引用、叫名字，决定直接回复标记（`decide_attention`），并把 `@` 别人的对象换成展示名 |
 | `chat_runtime.py` | 行为配置文件或人设卡的修改时间变了，或者 Core 配置快照换了一代（只在写入密钥时）时重新加载配置，准备 AI route、屏蔽规则和会话锁。`scheduled_lines` 用 `agent.schedules` 取私聊对象的定时任务，同时保存这个会话最近一次结果；私聊回复和办事记录都能使用。`recent_scheduled_lines` 把这份结果留给没有用户身份的 agent 后台回调。`HandlerContext` 保存一轮要用的 runtime、state、chat_id、bot_name 和 AI route 句柄（内部字段名为 `secrets`，不含 API Key） |
 | `follow_ups.py` | 用 `inbound_backlog` 检查同一个人后面有没有聊天消息。命令、单独的链接、`@` 别人和空消息不算。`yields_to_follow_up` 决定这一轮让不让，`carry_turn` 把没回答的话和“仍在跟她说”的状态交给下一条，45 秒内有效；生成前和投递前都用它们 |
-| `frequency_control.py` | 检查间隔、冷却、每分钟上限和参与概率，记录当前会话的参与决定（`ReplyGateDecision`）。接她话的消息（`follows_own_reply`）用较短的间隔、不算每分钟上限、不抽签。找出只有内置表情、没有内容的图片和标点的群消息，按低信息群消息处理 |
+| `frequency_control.py` | 检查间隔、冷却、每分钟上限和参与概率，返回这一轮的参与决定（`ReplyGateDecision`）。接她话的消息（`follows_own_reply`）用较短的间隔、不算每分钟上限、不抽签。找出只有内置表情、没有内容的图片和标点的群消息，按低信息群消息处理 |
 | `generation_limiter.py` | 限制所有聊天、单个会话和单个用户同时生成多少回复，以及每个用户每天最多生成多少次。同一会话的下一轮会先等上一条回复保存结果 |
 | `persona.py` | 找到这个插件用的人设卡文件：`personality.persona_file`、插件 `config/` 目录下的 `persona.md`（如果存在）或默认的 `core/persona.md`。卡片由 `core/sdk/persona.py` 解析，按标记取出人物事实、聊天方式、示例、办事规则、心情和作息 |
 | `turn_generation.py` | 在会话锁内写入用户消息，获准后在锁外请求草稿；没有可发的回复而又是直接回复时，从 `fallback_idle_replies` 挑一句 |
@@ -271,7 +271,7 @@ flowchart TD
 
 下面这些状态只在内存里。Bot 重启后，都会重新开始：
 
-- 每个会话的统计、锁、最近回复时间、连续次数、暂停时间和当前判断。
+- 每个会话的统计、锁、最近回复时间、连续次数和暂停时间。
 - 当前会话和全局使用的模型选择，以及全局共用的心境。
 - 正在补充图片信息、学习聊天或等待保存的后台任务。
 - `GenerationLimiter`，负责限制同时生成的数量。

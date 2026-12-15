@@ -588,21 +588,23 @@ async def _prepare_smalltalk_turn(
     elsewhere, followup = (
         (False, False) if attention.forced else await _group_audience(text, event, hctx)
     )
-    reply_gate_allowed = attention.forced or await decide_reply(
-        runtime,
-        state,
-        chat_id,
-        text,
-        routine_factor      = routine_factor,
-        follows_own_reply   = followup,
-        addressed_elsewhere = elsewhere,
-    )
-    if not reply_gate_allowed:
-        decision = state.get_reply_gate_decision(chat_id)
-        fields   = decision.as_log_fields() if decision is not None else {}
-        fields.setdefault("reason_code", "reply_gate")
-        log.info(LogEvent("smalltalk.no_reply", chat_id=chat_id, **fields, text=text))
-        return None
+    if not attention.forced:
+        decision = decide_reply(
+            runtime,
+            state,
+            chat_id,
+            text,
+            routine_factor      = routine_factor,
+            follows_own_reply   = followup,
+            addressed_elsewhere = elsewhere,
+        )
+        if not decision.should_reply:
+            log.info(
+                LogEvent(
+                    "smalltalk.no_reply", chat_id=chat_id, **decision.as_log_fields(), text=text
+                )
+            )
+            return None
 
     return SmalltalkTurn(
         hctx         = hctx,

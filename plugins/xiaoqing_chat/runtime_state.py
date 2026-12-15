@@ -41,8 +41,6 @@ class _PerChatState:
     continuous_cooldown_until: dict[str, float] = field(default_factory=dict)
     stats                    : dict[str, dict[str, int]] = field(default_factory=dict)
     next_local_id            : dict[str, int] = field(default_factory=dict)
-    # chat_id -> 这一轮的 ``ReplyGateDecision``（要不要回、为什么）
-    reply_gate_decision: dict[str, Any] = field(default_factory=dict)
     # chat_id -> 最近一次取到的私聊对象排着的定时任务（``chat_runtime.scheduled_lines`` 的行）
     scheduled_lines: dict[str, list[str]] = field(default_factory=dict)
 
@@ -145,7 +143,6 @@ class ChatRuntimeState:
             pc.continuous_reply_count,
             pc.continuous_cooldown_until,
             pc.next_local_id,
-            pc.reply_gate_decision,
             pc.scheduled_lines,
         ):
             values.pop(chat_id, None)
@@ -181,12 +178,6 @@ class ChatRuntimeState:
             n = max(numbers, default=0) + 1
         self._per_chat.next_local_id[chat_id] = n + 1
         return n
-
-    def set_reply_gate_decision(self, chat_id: str, decision: Any) -> None:
-        self._per_chat.reply_gate_decision[chat_id] = decision
-
-    def get_reply_gate_decision(self, chat_id: str) -> Any:
-        return self._per_chat.reply_gate_decision.get(chat_id)
 
     def get_chat_provider(self, chat_id: str) -> str | None:
         return self._active_provider_by_chat.get(chat_id)

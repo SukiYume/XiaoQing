@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -31,6 +32,7 @@ from plugins.xiaoqing_chat.runtime_state import (
     bound_state,
 )
 from tests.helpers import group_scope, private_scope
+from tests.helpers.assertions import logged_events
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_CLOSED,
     ScriptedChatModel,
@@ -213,8 +215,9 @@ async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
 
 
 async def test_smalltalk_does_not_force_reply_when_new_emoji_collected(
-    mock_context, sample_group_event
+    mock_context, sample_group_event, caplog
 ):
+    caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
     event = chat_message_event(
         sample_group_event,
         "",
@@ -233,9 +236,8 @@ async def test_smalltalk_does_not_force_reply_when_new_emoji_collected(
     # 收到的表情被收进了候选库，但没人叫她，是否接话仍交给门控。
     assert event["_xc_new_emoji_count"] == 1
     assert result == []
-    decision = bound_state(mock_context).get_reply_gate_decision(_GROUP_CHAT)
-    assert decision is not None
-    assert (decision.should_reply, decision.reason) == (False, "probability")
+    (skipped,) = logged_events(caplog, "smalltalk.no_reply")
+    assert skipped.fields["reason_code"] == "probability"
     assert model.calls_of("reply") == []
 
 
