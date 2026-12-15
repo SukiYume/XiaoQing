@@ -1372,8 +1372,9 @@ def _task_tools(add: Callable[..., None]) -> None:
     add(
         "final_answer",
         _final_answer,
-        "交付回复并结束这一轮。三种情况用它：要发起人回答或决定（state=needs_user）、做不到（state=blocked）、"
-        "要附文件；其余办完了直接回复文字即可。text 是发给发起人的回复，按人设说，清单、代码和文稿按请求完整给出。"
+        "交付回复并结束这一轮。四种情况用它：要发起人回答或决定（state=needs_user）、做不到（state=blocked）、"
+        "还有已授权的事没做完（state=unfinished）、要附文件；其余办完了直接回复文字即可。"
+        "text 是发给发起人的回复，清单、代码和文稿按请求完整给出。"
         "省略 files 时附上本次命令返回的文件；指定 files 时用工具返回的原始路径，空数组表示不附文件。",
         "text",
         text  = "string",

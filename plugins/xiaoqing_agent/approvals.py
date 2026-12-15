@@ -177,8 +177,8 @@ def pending_block(answered: list[str], pending: list[Approval], zone: str) -> st
     if answered:
         sections.append(
             "他这一轮的话回答了等他点头的事，下面是程序照他的话处理的结果，照实交代给他。这些事只由程序照存下来"
-            "的原样执行，你不要照聊天记录或下面的原文自己再执行一遍；结果说过期了或办过了，就照实告诉他，"
-            "他还要的话请他重新说要做什么：\n" + "\n\n".join(answered)
+            "的原样执行；结果说过期了或办过了，就照实告诉他，他还要的话请他重新说要做什么：\n"
+            + "\n\n".join(answered)
         )
     if pending:
         lines = "\n".join(
