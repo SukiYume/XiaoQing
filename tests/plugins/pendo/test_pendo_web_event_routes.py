@@ -583,7 +583,30 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, web, db):
     assert detail.status_code == 200, detail.text
     leaf = detail.json()["data"]
     assert leaf["event"]["series_id"] == series
-    assert [entry["start_time"][:10] for entry in leaf["related_instances"]] == [weeks[1]]
+    assert [entry["start_time"][:10] for entry in leaf["series"]] == [weeks[1]]
+
+    trip = db.create_event_collection(
+        {
+            "owner_id"  : owner,
+            "kind"      : "multi_node",
+            "title"     : "出差",
+            "start_time": "2030-07-01T08:00:00",
+        },
+        [
+            (
+                f"trip-{index}",
+                {"title": title, "start_time": f"2030-07-0{index}T08:00:00", "event_index": index},
+            )
+            for index, title in enumerate(("出发", "开会", "返程"), 1)
+        ],
+    )
+    middle = next(child for child in db.get_collection_events(trip, owner) if child.title == "开会")
+    nodes  = client.get(f"/api/events/{middle.id}/detail").json()["data"]["series"]
+    assert [(node["title"], node["current"]) for node in nodes] == [
+        ("出发", False),
+        ("开会", True),
+        ("返程", False),
+    ]
 
 
 def update_collection(db, owner, collection_id, **fields):

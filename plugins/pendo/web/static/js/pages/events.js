@@ -303,6 +303,12 @@ function renderCalendarPanel() {
                     <div class="events-calendar-grid">${cells.join('')}</div>
                 </div>
             </div>
+/** 日程集合按类型的叫法：整体、其中每一条、详情里列出的同组日程。 */
+const COLLECTION_WORDS = Object.freeze({
+    multi_node: { name: '多节点日程', children: '节点', series: '全部节点' },
+    recurring: { name: '重复日程', children: '各次日程', series: '同系列后续实例' },
+});
+
         </section>`;
 }
 
@@ -814,11 +820,11 @@ function deleteCollection(collection) {
         path: `/events/collections/${encodeURIComponent(collection.id)}`,
         type: 'event',
         confirm: {
-            title: '删除整个多节点日程',
-            message: `确定要删除“${collection.title || '这个日程集合'}”以及它的全部节点吗？`,
+            title: `删除整个${COLLECTION_WORDS[collection.kind].name}`,
+            message: `确定要删除“${collection.title || '这个日程集合'}”以及它的全部${COLLECTION_WORDS[collection.kind].children}吗？`,
             confirmText: '删除全部',
         },
-        doneText: '多节点日程已删除',
+        doneText: `${COLLECTION_WORDS[collection.kind].name}已删除`,
     });
 }
 
@@ -846,7 +852,7 @@ function collectionEditorHTML(collection) {
 }
 
 function openCollectionEditor(collection) {
-    const content = showModal('编辑多节点日程', safeHtml(collectionEditorHTML(collection)), {
+    const content = showModal(`编辑${COLLECTION_WORDS[collection.kind].name}`, safeHtml(collectionEditorHTML(collection)), {
         footer: safeHtml(`
             <button type="button" class="btn btn-secondary" id="events-collection-editor-cancel">取消</button>
             <button type="button" class="btn btn-primary" id="events-collection-editor-save">保存</button>
@@ -899,8 +905,8 @@ function renderCollectionDetailBody({ collection, children }) {
                 <h3 class="events-detail-title">${escapeHtml(collection.title || '(无标题)')}</h3>
                 ${collection.notes ? `<div class="events-detail-notes">${escapeHtml(collection.notes)}</div>` : ''}
             </section>
-            <section class="events-detail-block">
-                <h4>节点</h4>
+            <section class="card events-detail-block">
+                <h4>${COLLECTION_WORDS[collection.kind].children}</h4>
                 <div class="events-detail-list">
                     ${children
                         .map((child) => `
@@ -923,7 +929,7 @@ async function openCollectionDetail(collectionId) {
         const res = await api.get(`/events/collections/${encodeURIComponent(collectionId)}/detail`);
         const detail = res.data;
         const collection = detail.collection;
-        const content = showModal('多节点日程', safeHtml(renderCollectionDetailBody(detail)), {
+        const content = showModal(COLLECTION_WORDS[collection.kind].name, safeHtml(renderCollectionDetailBody(detail)), {
             footer: safeHtml(`
                 <button type="button" class="btn btn-secondary" id="events-collection-close">关闭</button>
                 <button type="button" class="btn btn-primary" id="events-collection-edit">编辑整体</button>
@@ -951,7 +957,7 @@ async function openCollectionDetail(collectionId) {
     }
 }
 
-function renderDetailBody({ event, related_instances: relatedInstances }) {
+function renderDetailBody({ event, series }) {
     const { collection, reminders } = event;
     return `
         <div class="events-detail-shell">
@@ -961,7 +967,7 @@ function renderDetailBody({ event, related_instances: relatedInstances }) {
                     ${event.category ? `<span class="events-pill">${escapeHtml(event.category)}</span>` : ''}
                     ${event.location ? `<span class="events-pill"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(event.location)}</span>` : ''}
                 </div>
-                ${collection ? `<div class="events-detail-collection">${escapeHtml(collection.title || '多节点日程')}</div>` : ''}
+                ${collection ? `<div class="events-detail-collection">${escapeHtml(collection.title || COLLECTION_WORDS[collection.kind].name)}</div>` : ''}
                 <h3 class="events-detail-title">${escapeHtml(event.title || '(无标题)')}</h3>
                 <div class="events-detail-time">${escapeHtml(formatEventDateTime(event.start_time))}${event.end_time ? ` - ${escapeHtml(formatEventDateTime(event.end_time))}` : ''}</div>
                 ${event.notes ? `<div class="events-detail-notes">${escapeHtml(event.notes)}</div>` : ''}
@@ -1001,16 +1007,17 @@ function renderDetailBody({ event, related_instances: relatedInstances }) {
                 }
             </section>
             ${
-                relatedInstances.length
+                series.length
                     ? `
-                <section class="events-detail-block">
-                    <h4>同系列后续实例</h4>
+                <section class="card events-detail-block">
+                    <h4>${COLLECTION_WORDS[collection.kind].series}</h4>
                     <div class="events-detail-list">
-                        ${relatedInstances
+                        ${series
                             .map(
                                 (item) => `
                             <div class="events-detail-row">
                                 <div>
+                                ${item.current ? '<span class="tag events-pill">当前</span>' : `<button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(item.id)}">详情</button>`}
                                     <div class="events-detail-row-title">${escapeHtml(item.title || '(无标题)')}</div>
                                     <div class="events-detail-row-meta">${escapeHtml(formatEventDateTime(item.start_time))}</div>
                                 </div>
@@ -1027,7 +1034,7 @@ function renderDetailBody({ event, related_instances: relatedInstances }) {
                     ? `
                 <section class="events-detail-block">
                     <h4>整体</h4>
-                    <button type="button" class="btn btn-secondary btn-sm" data-open-collection="${escapeHtml(collection.id)}">管理“${escapeHtml(collection.title || '多节点日程')}”</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-open-collection="${escapeHtml(collection.id)}">管理“${escapeHtml(collection.title || COLLECTION_WORDS[collection.kind].name)}”</button>
                 </section>`
                     : ''
             }
@@ -1115,6 +1122,11 @@ export async function openEventDetail(eventId) {
 
             const trigger = clickEvent.target.closest('[data-open-collection]');
             if (trigger?.dataset.openCollection) {
+            const sibling = clickEvent.target.closest('[data-open-detail]');
+            if (sibling?.dataset.openDetail) {
+                closeModal(content);
+                await openEventDetail(sibling.dataset.openDetail);
+            }
                 closeModal(content);
                 await openCollectionDetail(trigger.dataset.openCollection);
             }

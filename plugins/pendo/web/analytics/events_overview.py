@@ -330,14 +330,25 @@ def build_event_detail(db: Database, owner_id: str, event_id: str) -> JsonObject
             return _collection_detail(family.collection, family.children)
         return None
 
-    collection                          = family.collection
-    related_instances: list[JsonObject] = []
+    collection               = family.collection
+    series: list[JsonObject] = []
     if collection is not None:
-        related_instances = [
-            {"title": child.title, "start_time": child.start_time}
-            for child in family.children
-            if child.id != event.id
-        ][:12]
+        # 多节点日程列出全部节点并标出当前这一个；重复日程列出这一次之后的 12 次（子日程已按时间排好）。
+        position = [child.id for child in family.children].index(event.id)
+        rows     = (
+            family.children
+            if collection["kind"] == "multi_node"
+            else family.children[position + 1 : position + 13]
+        )
+        series = [
+            {
+                "id"        : child.id,
+                "title"     : child.title,
+                "start_time": child.start_time,
+                "current"   : child.id == event.id,
+            }
+            for child in rows
+        ]
     return {
         # 详情只公开展示与单条编辑器实际使用的叶子字段。
         "event": {
@@ -356,7 +367,7 @@ def build_event_detail(db: Database, owner_id: str, event_id: str) -> JsonObject
             "reminders"            : _build_reminder_rows(event, db.get_reminder_logs(event.id)),
             "series_id"            : event.event_collection_id or None,
         },
-        "related_instances": related_instances,
+        "series": series,
     }
 
 

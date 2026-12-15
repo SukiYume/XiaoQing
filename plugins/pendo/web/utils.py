@@ -41,6 +41,7 @@ _HIDDEN_ITEM_FIELDS: Final = frozenset(
 _COLLECTION_PAYLOAD_FIELDS: Final = (
     "id",
     "version",
+    "kind",
     "title",
     "category",
     "location",
