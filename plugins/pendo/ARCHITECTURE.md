@@ -449,10 +449,10 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `d
 
 接口和网页之间的时间只有用户时区这一种写法，网页不需要自己换算时区：
 
-- 接口发出的时间戳都是用户时区、带偏移、精确到秒的 ISO 字符串，例如 `2026-12-15T14:00:00+08:00`。网页用 `slice(0, 10)` 取日期，`slice(11, 16)` 取钟点；要和当前时刻比较时用 `Date.parse`。`web/utils.py` 的 `zoned_iso` 统一写出这种字符串，`item_to_dict` 和 `item_fields` 用它处理条目的时间字段；日程时间轴和 Widget 日历窗口这类单独拼出的时间，由用户时区的 `datetime` 直接写成同样的字符串。没有值的字段仍是 `null` 或空字符串。
+- 接口发出的时间戳都是用户时区、带偏移、精确到秒的 ISO 字符串，例如 `2026-12-15T14:00:00+08:00`。网页用 `slice(0, 10)` 取日期，用 `web/static/js/utils/timezone.js` 的 `formatClock`、`formatDateTime` 和 `formatMonthDay` 写出钟点、日期时间和月日；要和当前时刻比较时用 `Date.parse`。`web/utils.py` 的 `zoned_iso` 统一写出这种字符串，`item_to_dict` 和 `item_fields` 用它处理条目的时间字段；日程时间轴和 Widget 日历窗口这类单独拼出的时间，由用户时区的 `datetime` 直接写成同样的字符串。没有值的字段仍是 `null` 或空字符串。
 - 网页发来的新时间是用户时区的墙钟时间 `YYYY-MM-DDTHH:MM`（秒可以带上），不带偏移，条目和集合里的时间由 `item_operations` 按用户时区读。指向已有时刻的值原样发回接口给出的字符串，读出的是同一时刻：`PUT /api/events/{id}/reminders/confirmation` 的 `remind_time` 用详情里那条提醒的 `time`，路由用 `normalize_datetime_for_storage` 换成 UTC 后按这个时刻找提醒；表单只显示到分钟，没改的时间字段由 `web/static/js/utils/timezone.js` 的 `fromFormTime` 换回这个字段的原值发回。重新拼成只到分钟的墙钟时间会丢掉秒数，延后过的提醒因此对不上，夏令时回拨那一小时的钟点还会因为对应两个时刻被拒绝。
 - 日程编辑器把提醒时间换成相对开始时间的提前量 `reminder_rules` 再提交。提醒和开始时间都是接口给出的时刻时按真实时刻相减；只要有一边是新输入的墙钟时间，就按墙钟相减。所以在有夏令时的时区里，两者隔着夏令时切换、其中一边又是新输入的时（只改开始时间也算），提前量会差一小时。
-- 只表示日期的字段和参数是 `YYYY-MM-DD`：`plan_date`、`diary_date`、`ledger_date`，日程概览、统计和 Widget 日历的 `start_date`、`end_date`，以及按日期分组的键。`GET /api/items` 按时间戳字段筛选时，`start_date` 和 `end_date` 可以写日期，取用户时区这一天的 0 点到 23:59:59，也可以写墙钟时间，按用户时区读。
+- 只表示日期的字段和参数是 `YYYY-MM-DD`：`plan_date`、`diary_date`、`ledger_date`，日程概览、统计和 Widget 日历的 `start_date`、`end_date`，以及按日期分组的键。`GET /api/items` 按时间戳字段筛选时，`start_date` 和 `end_date` 可以写日期，取用户时区这一天的 0 点到 23:59:59，也可以写墙钟时间（按用户时区读）或带偏移的时间（就是那个时刻），两端写法可以不同。
 - 用户时区的名字在 `GET /api/settings` 的 `timezone`。网页只在需要“现在”时用到它，例如新建表单的默认日期和标出今天，这时用 `Intl.DateTimeFormat` 按这个时区取当前日期和钟点。
 - Scriptable 读取的 `generated_at`、日程的 `start_time` 和 `end_time`、日历同步的 `window_start` 和 `window_end` 也是这种写法。
 - Bundle 文件和日历订阅是对外的文件格式，不用这套写法：Bundle 里的时间照库里的 UTC 写出，清单的 `exported_at` 带导出用户时区的偏移，`source.timezone` 是这个时区，导入时不带偏移的值按它读；iCalendar 写 UTC 时刻。
