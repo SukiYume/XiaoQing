@@ -100,7 +100,7 @@ def device_key(did: str) -> str:
 
 
 async def discover(
-    context: Any, io: Any, account_id: str, region: str, *, refresh: bool = False
+    context: Any, io: Any, account_id: str, region: str, *, refresh: bool
 ) -> dict[str, Any]:
     """每次读取账号设备清单，同一账号的型号规格可缓存一天。"""
     path = context.data_dir / "capabilities.json"

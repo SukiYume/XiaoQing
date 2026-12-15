@@ -113,7 +113,7 @@ def matching_answer(
 
 
 async def execute(
-    context: Any, text: str, message_id: int | str | None, *, check: bool = False
+    context: Any, text: str, message_id: int | str | None, *, check: bool
 ) -> CommandOutcome:
     if not check:
         reject_unchecked_forwarding(text)

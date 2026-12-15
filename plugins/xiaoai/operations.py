@@ -219,14 +219,14 @@ def _prepare_plan(
     catalog: dict[str, Any],
     plan: Any,
     message_id: int | str | None,
-    profile: dict[str, Any] | None,
+    profile: dict[str, Any],
     original_request: list[str] | None,
 ) -> list[dict[str, Any]]:
     items = validate_plan(catalog, plan)
     if original_request is not None:
         check_requested_amount(original_request, items, catalog)
     if any(item["cap"].get("transport") == "speaker_silent" for item in items):
-        if not profile or profile.get("directive", {}).get("inputs", []).count("silent") != 1:
+        if profile["directive"]["inputs"].count("silent") != 1:
             raise BridgeError("红外扩展需要绑定支持静默文字执行的小爱音箱。")
     digests = [
         hashlib.sha256(
@@ -251,7 +251,7 @@ async def _baseline(
     return None
 
 
-async def _submit(io: Any, item: dict[str, Any], profile: dict[str, Any] | None) -> int | None:
+async def _submit(io: Any, item: dict[str, Any], profile: dict[str, Any]) -> int | None:
     op, device, cap = item["operation"], item["device"], item["cap"]
     if op["op"] == "set":
         codes = await io.miot_set_props(device["did"], [(cap["siid"], cap["iid"], op["value"])])
@@ -259,7 +259,6 @@ async def _submit(io: Any, item: dict[str, Any], profile: dict[str, Any] | None)
             return codes[0]
         return None
     if cap.get("transport") == "speaker_silent":
-        assert profile is not None
         code = await voice_action(io, profile, device, cap, op["args"])
     else:
         code = await io.miot_action(
@@ -366,11 +365,12 @@ async def execute_plan(
     catalog: dict[str, Any],
     plan: Any,
     message_id: int | str | None,
-    profile: dict[str, Any] | None = None,
+    profile: dict[str, Any],
     *,
     original_request: list[str] | None = None,
 ) -> CommandOutcome:
-    """校验并逐项执行设备计划；``original_request`` 是发起人的原话，用来核对出粮数量。"""
+    """校验并逐项执行设备计划；``profile`` 是绑定音箱的档案（红外扩展经它转发），
+    ``original_request`` 是发起人的原话，用来核对出粮数量。"""
 
     items = _prepare_plan(context, catalog, plan, message_id, profile, original_request)
     if not items:

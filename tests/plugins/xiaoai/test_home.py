@@ -23,6 +23,12 @@ from tests.helpers.plugin_manager_test_support import shipped_commands
 LAMP    = catalog.device_key("123")
 FEEDER  = "xiaomi.feeder.pi2001"
 SPEAKER = "xiaomi.wifispeaker.lx06"
+# 绑定的小爱音箱档案：红外扩展经它静默转发
+PROFILE = {
+    "did"      : "speaker",
+    "silent"   : False,
+    "directive": {"siid": 5, "aiid": 5, "inputs": ["text", "silent"]},
+}
 
 
 def prop(iid, name, fmt="uint8", access=None, **kwargs):
@@ -114,7 +120,7 @@ async def test_entire_plan_validates_before_any_action(env):
     p = plan("action", "a2.1", args=[10])
     p["operations"].append({"device": "d1", "capability": "p2.2", "op": "set", "value": 101})
     with pytest.raises(client.BridgeError):
-        await operations.execute_plan(ctx, io, cat, p, None)
+        await operations.execute_plan(ctx, io, cat, p, None, PROFILE)
     io.miot_action.assert_not_awaited()
     assert not (ctx.data_dir / "device-requests.json").exists()
 
@@ -122,11 +128,11 @@ async def test_entire_plan_validates_before_any_action(env):
 async def test_canonical_operation_duplicate_and_message_guard(env):
     ctx, io, cat, _, _ = env
     p = plan("action", "a2.1", args=[10])
-    await operations.execute_plan(ctx, io, cat, p, 1)
+    await operations.execute_plan(ctx, io, cat, p, 1, PROFILE)
     p["operations"][0]["device"] = "台灯"
     other = plan("action", "a2.2", args=[])
-    assert (await operations.execute_plan(ctx, io, cat, p, 2)).state == "unknown"
-    assert (await operations.execute_plan(ctx, io, cat, other, 1)).state == "unknown"
+    assert (await operations.execute_plan(ctx, io, cat, p, 2, PROFILE)).state == "unknown"
+    assert (await operations.execute_plan(ctx, io, cat, other, 1, PROFILE)).state == "unknown"
     io.miot_action.assert_awaited_once()
 
 
@@ -135,9 +141,9 @@ async def test_partial_failure_and_timeout_stop_following_actions(env, caplog):
     io.miot_action.side_effect = TimeoutError("secret-token")
     p = plan("action", "a2.1", args=[10])
     p["operations"].append({"device": "d1", "capability": "a2.2", "op": "action", "args": []})
-    result = await operations.execute_plan(ctx, io, cat, p, None)
+    result = await operations.execute_plan(ctx, io, cat, p, None, PROFILE)
     assert result.state == "unknown" and "secret" not in result.result_text
-    assert (await operations.execute_plan(ctx, io, cat, p, None)).state == "unknown"
+    assert (await operations.execute_plan(ctx, io, cat, p, None, PROFILE)).state == "unknown"
     io.miot_action.assert_awaited_once()
     assert logged_events(caplog, "device.operation.failed")
     assert "secret-token" not in caplog.text
@@ -148,8 +154,8 @@ async def test_cancel_preserves_submission_record(env):
     io.miot_action.side_effect = asyncio.CancelledError()
     p = plan("action", "a2.1", args=[10])
     with pytest.raises(asyncio.CancelledError):
-        await operations.execute_plan(ctx, io, cat, p, None)
-    assert (await operations.execute_plan(ctx, io, cat, p, None)).state == "unknown"
+        await operations.execute_plan(ctx, io, cat, p, None, PROFILE)
+    assert (await operations.execute_plan(ctx, io, cat, p, None, PROFILE)).state == "unknown"
     io.miot_action.assert_awaited_once()
 
 
@@ -158,13 +164,13 @@ async def test_stale_readback_stops_composite_change(env):
     io.miot_request.return_value[0]["value"] = 50
     p = plan(value=100)
     p["operations"].append({"device": "d1", "capability": "a2.2", "op": "action", "args": []})
-    assert (await operations.execute_plan(ctx, io, cat, p, None)).state == "unknown"
+    assert (await operations.execute_plan(ctx, io, cat, p, None, PROFILE)).state == "unknown"
     io.miot_action.assert_not_awaited()
 
 
 async def test_read_only_queries_never_create_action_journal(env):
     ctx, io, cat, _, _ = env
-    await operations.execute_plan(ctx, io, cat, plan("read"), None)
+    await operations.execute_plan(ctx, io, cat, plan("read"), None, PROFILE)
     assert not (ctx.data_dir / "device-requests.json").exists()
     io.miot_set_props.assert_not_awaited()
 
@@ -176,7 +182,7 @@ async def test_discovery_is_account_and_region_scoped(env, monkeypatch):
     monkeypatch.setattr(catalog, "request_json", request)
     monkeypatch.setattr(client, "request_json", request)
     for account, region in (("a", "cn"), ("b", "cn"), ("b", "de")):
-        result = await catalog.discover(ctx, io, account, region)
+        result = await catalog.discover(ctx, io, account, region, refresh=False)
         assert result["account_id"] == account and result["region"] == region
 
 
@@ -184,13 +190,9 @@ async def test_ir_swing_forces_silent_and_reports_unverified(env):
     ctx, io, cat, _, _ = env
     cat["devices"]["d1"]["model"]          = "miir.aircondition.ir02"
     cat["specs"]["miir.aircondition.ir02"] = {"capabilities": {}}
-    profile                                = {
-        "did"      : "speaker",
-        "silent"   : False,
-        "directive": {"siid": 5, "aiid": 5, "inputs": ["text", "silent"]},
-    }
+
     output = await operations.execute_plan(
-        ctx, io, cat, plan("action", "x.swing", args=[True]), None, profile
+        ctx, io, cat, plan("action", "x.swing", args=[True]), None, PROFILE
     )
     io.miot_action.assert_awaited_once_with("speaker", (5, 5), ["打开台灯扫风", True])
     assert output.state == "unknown"
@@ -438,7 +440,7 @@ async def test_natural_language_rejects_invalid_later_step_before_any_device_wri
 async def test_feeder_grams_are_converted_to_wire_portions(env, grams, portions):
     ctx, io, cat, _, _ = env
     await operations.execute_plan(
-        ctx, io, portion_feeder(cat), plan("action", "a2.1", args=[grams]), None
+        ctx, io, portion_feeder(cat), plan("action", "a2.1", args=[grams]), None, PROFILE
     )
     io.miot_action.assert_awaited_once_with("123", (2, 1), [portions])
 
@@ -449,7 +451,7 @@ async def test_unrepresentable_feeding_blocks_entire_plan_before_submission(env,
     p = plan(value=100)
     p["operations"].append(plan("action", "a2.1", args=[grams])["operations"][0])
     with pytest.raises(client.BridgeError, match="出粮已拦截"):
-        await operations.execute_plan(ctx, io, portion_feeder(cat), p, None)
+        await operations.execute_plan(ctx, io, portion_feeder(cat), p, None, PROFILE)
     io.miot_action.assert_not_awaited()
     io.miot_set_props.assert_not_awaited()
     assert not (ctx.data_dir / "device-requests.json").exists()
@@ -458,14 +460,16 @@ async def test_unrepresentable_feeding_blocks_entire_plan_before_submission(env,
 async def test_speaker_forwarding_cannot_bypass_feeding_quantity_guard(env):
     ctx, io, cat, _, _ = env
     with pytest.raises(client.BridgeError, match="出粮已拦截"):
-        await main.execute(ctx, "出5克粮", None)
+        await main.execute(ctx, "出5克粮", None, check=False)
     cap = cat["specs"]["test.device"]["capabilities"]["a2.1"]
     cap.update(
         type   = "urn:miot-spec-v2:action:execute-text-directive:0000:test:1",
         inputs = [{"name": "text", "format": "string"}],
     )
     with pytest.raises(client.BridgeError, match="出粮已拦截"):
-        await operations.execute_plan(ctx, io, cat, plan("action", "a2.1", args=["出5克粮"]), None)
+        await operations.execute_plan(
+            ctx, io, cat, plan("action", "a2.1", args=["出5克粮"]), None, PROFILE
+        )
     io.miot_action.assert_not_awaited()
 
 
@@ -495,7 +499,7 @@ async def test_confirmation_deadline_bounds_hung_read(env, monkeypatch, caplog):
         await asyncio.Event().wait()
 
     io.miot_request.side_effect = hanging
-    result = await operations.execute_plan(ctx, io, cat, plan(value=100), None)
+    result = await operations.execute_plan(ctx, io, cat, plan(value=100), None, PROFILE)
     assert result.state == "unknown"
     io.miot_set_props.assert_awaited_once()
     assert any(
@@ -509,9 +513,11 @@ async def test_cancel_during_confirmation_preserves_single_submission(env, caplo
     caplog.set_level("INFO")
     io.miot_request.side_effect = [io.miot_request.return_value, asyncio.CancelledError()]
     with pytest.raises(asyncio.CancelledError):
-        await operations.execute_plan(ctx, io, cat, plan(value=100), None)
+        await operations.execute_plan(ctx, io, cat, plan(value=100), None, PROFILE)
     assert len(logged_events(caplog, "device.confirmation.cancelled")) == 1
-    assert (await operations.execute_plan(ctx, io, cat, plan(value=100), None)).state == "unknown"
+    assert (
+        await operations.execute_plan(ctx, io, cat, plan(value=100), None, PROFILE)
+    ).state == "unknown"
     io.miot_set_props.assert_awaited_once()
 
 
@@ -549,7 +555,7 @@ async def test_rejected_device_write_stops_the_remaining_actions(env):
     io.miot_set_props.return_value = [-704042011]
     sequence = plan(value=100)
     sequence["operations"] += plan("action", "a2.1", args=[10])["operations"]
-    result = await operations.execute_plan(ctx, io, cat, sequence, None)
+    result = await operations.execute_plan(ctx, io, cat, sequence, None, PROFILE)
     assert result.state == "error"
     io.miot_action.assert_not_awaited()
 
