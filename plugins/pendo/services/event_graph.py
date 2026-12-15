@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ..core.exceptions import AmbiguousIdentifierException
@@ -20,9 +20,9 @@ if TYPE_CHECKING:
 class EventFamily:
     """一个事件叶节点或集合及其完整子节点；两者都为空表示没有找到。"""
 
-    collection: dict[str, Any] | None = None
-    leaf      : EventItem | None      = None
-    children  : list[EventItem] = field(default_factory=list)
+    collection: dict[str, Any] | None
+    leaf      : EventItem | None
+    children  : list[EventItem]
 
 
 def load_event_family(db: Database, owner_id: str, event_or_collection_id: str) -> EventFamily:

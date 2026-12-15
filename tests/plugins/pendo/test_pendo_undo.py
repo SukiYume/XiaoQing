@@ -10,12 +10,12 @@ import pytest
 
 from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.handlers.task import TaskHandler
+from plugins.pendo.services import item_operations
 from plugins.pendo.utils import time_utils
 from tests.helpers.pendo_test_support import (
     freeze_pendo_clock,
     insert_collection,
     insert_item,
-    log_operation,
 )
 
 
@@ -25,7 +25,7 @@ def test_undo_edit_marks_source_and_appends_audit_record(db):
     insert_item(db, owner_id, "note", "旧标题", id=item_id, content="正文")
     assert db.update_item(item_id, {"title": "新标题"}, owner_id, action="edit_note")
 
-    result = db.undo_edit(owner_id)
+    result = db.undo_latest(owner_id, 5)
 
     assert result["status"] == "success"
     assert db.get_item(item_id, owner_id).title == "旧标题"
@@ -46,7 +46,7 @@ def test_undo_edit_marks_source_and_appends_audit_record(db):
     undo_details = json.loads(rows[1]["details"])
     assert undo_details["source_log_ids"] == [rows[0]["id"]]
     assert undo_details["restored_item_ids"] == [item_id]
-    assert db.undo_edit(owner_id)["status"] == "error"
+    assert db.undo_latest(owner_id, 5) is None
 
 
 @pytest.mark.parametrize(
@@ -75,9 +75,9 @@ def test_cross_client_edits_undo_in_order_with_versions(db, kind, fields):
     insert_item(db, owner, kind, "原始", id=item_id, **fields)
     db.update_item(item_id, {"title": "聊天修改"}, owner, action=f"edit_{kind}")
     update_item(item_id, ItemUpdate(title="Web 修改", version=1), owner, db)
-    assert db.undo_edit(owner)["status"] == "success"
+    assert db.undo_latest(owner, 5)["status"] == "success"
     assert db.get_item(item_id, owner).title == "聊天修改"
-    assert db.undo_edit(owner)["status"] == "success"
+    assert db.undo_latest(owner, 5)["status"] == "success"
     assert db.get_item(item_id, owner).title == "原始"
     assert db.get_item(item_id, owner).version == 4
 
@@ -87,19 +87,29 @@ def test_undo_preserves_a_later_write_without_an_edit_log(db):
     insert_item(db, owner, "note", "原始", id=item_id)
     db.update_item(item_id, {"title": "聊天修改"}, owner, action="edit_note")
     db.update_item(item_id, {"title": "导入后的最新内容"}, owner)
-    assert db.undo_edit(owner)["status"] == "error"
+    assert db.undo_latest(owner, 5)["status"] == "error"
     assert db.get_item(item_id, owner).title == "导入后的最新内容"
 
 
-def test_latest_undoable_operation_uses_log_id_for_same_second(db, monkeypatch):
+def test_undo_takes_the_later_operation_within_the_same_second(db, monkeypatch):
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, tzinfo=UTC), time_utils)
-    log_operation(db, "edit-last", "delete", "event", "event-a")
-    log_operation(db, "edit-last", "edit_note", "note", "note-a")
-    log_operation(db, "delete-last", "edit_note", "note", "note-b")
-    log_operation(db, "delete-last", "delete", "event", "event-b")
+    for owner, steps in (("edit-last", ("delete", "edit")), ("delete-last", ("edit", "delete"))):
+        insert_item(
+            db, owner, "event", "日程", id=f"{owner}-event", start_time="2030-01-02T09:00:00"
+        )
+        insert_item(db, owner, "note", "原标题", id=f"{owner}-note")
+        for step in steps:
+            if step == "delete":
+                item_operations.delete_item(db, db.get_item(f"{owner}-event", owner))
+            else:
+                note = db.get_item(f"{owner}-note", owner)
+                item_operations.update_item(db, note, {"title": "新标题"})
+        assert db.undo_latest(owner, 5)["status"] == "success"
 
-    assert db.get_latest_undoable_operation("edit-last")["type"] == "edit"
-    assert db.get_latest_undoable_operation("delete-last")["type"] == "delete"
+    assert db.get_item("edit-last-event", "edit-last") is None
+    assert db.get_item("edit-last-note", "edit-last").title == "原标题"
+    assert db.get_item("delete-last-event", "delete-last") is not None
+    assert db.get_item("delete-last-note", "delete-last").title == "新标题"
 
 
 @pytest.mark.parametrize(("kind", "category"), [("task", "工作"), ("note", "知识")])
@@ -116,8 +126,7 @@ def test_undo_delete_restores_owner_category_batch_and_audit(db, kind, category)
     assert all(db.get_item(key, owner) is None for key in ("first", "next"))
     assert db.get_item("unrelated", "other").title == "标题-unrelated"
 
-    restored = db.undo_delete(owner)
-    assert restored["status"] == "success" and restored["affected"] == 2
+    assert db.undo_latest(owner, 5)["status"] == "success"
     assert [db.get_item(key, owner).title for key in ("first", "next")] == [
         "标题-first",
         "标题-next",
@@ -136,7 +145,7 @@ def test_undo_delete_restores_owner_category_batch_and_audit(db, kind, category)
         f"undo_delete_{kind}",
     ]
     assert all(row["undone_at"] and row["undo_log_id"] == logs[-1]["id"] for row in logs[:2])
-    assert db.undo_delete(owner)["status"] == "error"
+    assert db.undo_latest(owner, 5) is None
 
 
 def test_undo_delete_restores_event_collection_and_children_from_log(db):
@@ -176,9 +185,7 @@ def test_undo_delete_restores_event_collection_and_children_from_log(db):
     assert db.get_event_collection("coll-undo", owner_id) is None
     assert db.get_item("coll-undo_m01", owner_id) is None
 
-    restored = db.undo_delete(owner_id)
-    assert restored["status"] == "success"
-    assert restored["collection_id"] == "coll-undo"
+    assert db.undo_latest(owner_id, 5)["status"] == "success"
     assert db.get_event_collection("coll-undo", owner_id)["title"] == "项目发布"
     assert db.get_item("coll-undo_m01", owner_id).title == "提审"
     assert db.get_item("coll-undo_m02", owner_id).title == "上线"

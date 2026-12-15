@@ -40,7 +40,7 @@ async def test_qq_crud_and_operation_log_share_one_transaction(db, operation: st
         await ledger.handle(owner, command, pendo_context())
     rows = db.get_all_items(owner)
     assert [(r.id, r.amount_cents, r.currency) for r in rows] == [(canonical, 1037, "USD")]
-    assert db.get_latest_undoable_operation(owner, 5).get("type") is None
+    assert db.undo_latest(owner, 5) is None
 
 
 def test_item_update_rejects_a_stale_item_version(db):

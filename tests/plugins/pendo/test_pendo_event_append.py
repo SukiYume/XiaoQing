@@ -106,7 +106,7 @@ def test_append_through_ai_preserves_nodes_and_can_undo(event_collection, count,
     assert collection["title"] == original["title"]
     assert collection["end_time"] == nodes[-1].start_time
     assert collection["reminder_rules"] == original["reminder_rules"]
-    assert db.undo_edit("u1")["status"] == "success"
+    assert db.undo_latest("u1", 5)["status"] == "success"
     assert [node.to_dict() for node in db.get_collection_events(collection_id, "u1")] == before
     assert db.get_event_collection(collection_id, "u1")["end_time"] == original["end_time"]
     for node in nodes[2:]:
@@ -179,7 +179,7 @@ def test_undo_append_preserves_later_node_edit(event_collection):
     asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点"))
     node = db.get_collection_events(collection_id, "u1")[-1]
     db.update_item(node.id, {"title": "验收更新"}, owner_id="u1")
-    assert db.undo_edit("u1")["status"] == "error"
+    assert db.undo_latest("u1", 5)["status"] == "error"
     assert db.get_item(node.id, "u1").title == "验收更新"
 
 
@@ -199,7 +199,7 @@ def test_append_and_metadata_change_undo_together(event_collection):
     assert result["status"] == "success"
     assert db.get_event_collection(collection_id, "u1")["title"] == "发布计划"
     assert all(node.category == "学习" for node in db.get_collection_events(collection_id, "u1"))
-    assert db.undo_edit("u1")["status"] == "success"
+    assert db.undo_latest("u1", 5)["status"] == "success"
     assert db.get_event_collection(collection_id, "u1")["title"] == original["title"]
     assert len(db.get_collection_events(collection_id, "u1")) == 2
 
@@ -218,8 +218,8 @@ def test_multiple_appends_keep_unique_indices_and_undo_in_order(event_collection
         3,
         4,
     ]
-    assert db.undo_edit("u1")["status"] == "success"
-    assert db.undo_edit("u1")["status"] == "success"
+    assert db.undo_latest("u1", 5)["status"] == "success"
+    assert db.undo_latest("u1", 5)["status"] == "success"
     assert len(db.get_collection_events(collection_id, "u1")) == 2
 
 
@@ -339,7 +339,7 @@ def test_recurring_collection_edit_reaches_occurrences_and_undo_restores_them(ev
     assert "例会 🔄 @ B202" in listing
     assert "例会 · 例会" not in listing
 
-    undone = db.undo_edit(USER)
+    undone = db.undo_latest(USER, 5)
     assert undone["status"] == "success"
     restored = db.get_collection_events(collection_id, USER)
     assert [(child.title, child.location) for child in restored] == [

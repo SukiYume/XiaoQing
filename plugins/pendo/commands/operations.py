@@ -115,26 +115,9 @@ async def handle_snooze(user_id: str, args: str, db: Database) -> CommandMessage
     return await _apply_snooze(db, user_id, item, new_remind_time, user_now, zone)
 
 
-async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandMessage:
-    """撤销最近删除，并把恢复条目格式化为用户消息。"""
+async def _undo_edit_message(user_id: str, result: dict[str, Any], db: Database) -> str:
+    """撤销编辑的回复：恢复了哪个集合或条目，集合带回恢复的实例数。"""
 
-    result = await run_sync(db.undo_delete, user_id, minutes)
-    if result["status"] != "success":
-        return error_result(result["message"])
-    item = result["item"]
-    if item is None:
-        return success_result(result["message"])
-    return success_result(
-        f"✅ 已恢复{TYPE_LABELS[item.type.value]}: {item.title or '无标题'} ({item.display_id})"
-    )
-
-
-async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandMessage:
-    """撤销最近编辑，并报告单条或批量恢复结果。"""
-
-    result = await run_sync(db.undo_edit, user_id, minutes)
-    if result["status"] != "success":
-        return error_result(result["message"])
     # 撤销刚恢复了这个集合或条目，它一定还在
     if result["action"] == "edit_event_collection":
         collection = await run_sync(db.get_event_collection, result["item_id"], user_id)
@@ -144,7 +127,7 @@ async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandMessage
         message = f"✅ 已撤销{TYPE_LABELS[item.type.value]}编辑: {item.title}"
     if result.get("instance_count", 1) > 1:
         message += f"\n📊 共恢复 {result['affected']} 个实例"
-    return success_result(message)
+    return message
 
 
 async def handle_undo(user_id: str, args: str, db: Database) -> CommandMessage:
@@ -160,10 +143,16 @@ async def handle_undo(user_id: str, args: str, db: Database) -> CommandMessage:
             return error_result(f"分钟数必须是 1～{PendoConfig.UNDO_WINDOW_MINUTES} 的整数")
         minutes = parsed_minutes
 
-    latest         = await run_sync(db.get_latest_undoable_operation, user_id, minutes)
-    operation_type = latest.get("type")
-    if operation_type == "delete":
-        return await _undo_delete(user_id, minutes, db)
-    if operation_type == "edit":
-        return await _undo_edit(user_id, minutes, db)
-    return error_result(f"未找到{minutes}分钟内可撤销的操作（删除或编辑）")
+    result = await run_sync(db.undo_latest, user_id, minutes)
+    if result is None:
+        return error_result(f"未找到{minutes}分钟内可撤销的操作（删除或编辑）")
+    if result["status"] != "success":
+        return error_result(result["message"])
+    if result["action"].startswith("edit_"):
+        return success_result(await _undo_edit_message(user_id, result, db))
+    item = result.get("item")
+    if item is None:
+        return success_result(result["message"])
+    return success_result(
+        f"✅ 已恢复{TYPE_LABELS[item.type.value]}: {item.title or '无标题'} ({item.display_id})"
+    )

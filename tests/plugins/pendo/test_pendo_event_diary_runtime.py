@@ -165,13 +165,11 @@ def test_delete_last_multi_node_child_and_undo_restores_whole_family(db):
         event_collection_kind = "multi_node",
     )
 
-    assert db.delete_event_instance(child_id, owner_id) == ("唯一节点", True)
+    assert db.delete_event_instance(child_id, owner_id)
     assert db.get_event_collection(collection_id, owner_id) is None
     assert db.get_item(child_id, owner_id) is None
 
-    restored = db.undo_delete(owner_id)
-    assert restored["status"] == "success"
-    assert restored["collection_id"] == collection_id
+    assert db.undo_latest(owner_id, 5)["status"] == "success"
     assert db.get_event_collection(collection_id, owner_id)["title"] == "只有一个节点"
     assert db.get_item(child_id, owner_id).title == "唯一节点"
 

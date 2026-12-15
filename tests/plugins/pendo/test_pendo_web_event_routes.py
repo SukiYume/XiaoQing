@@ -112,7 +112,7 @@ def test_collection_edit_syncs_category_and_restores_all_children_on_undo(db):
     )
     assert len(db.get_all_items(owner, {"type": "event", "category": "新分类"})) == 2
     assert all(db.get_item(child_id, owner).remind_times == [] for child_id in children)
-    result = db.undo_edit(owner)
+    result = db.undo_latest(owner, 5)
     assert result["status"] == "success"
     assert db.get_event_collection(collection_id, owner)["title"] == original["title"]
     for child_id in children:
@@ -120,7 +120,7 @@ def test_collection_edit_syncs_category_and_restores_all_children_on_undo(db):
         assert item["category"] == old_children[child_id]["category"]
         assert item["remind_times"] == old_children[child_id]["remind_times"]
         assert item["reminder_rules"] == old_children[child_id]["reminder_rules"]
-    assert db.undo_edit(owner)["status"] == "error"
+    assert db.undo_latest(owner, 5) is None
 
 
 def test_collection_edit_undo_refuses_newer_child_mutation(db):
@@ -128,7 +128,7 @@ def test_collection_edit_undo_refuses_newer_child_mutation(db):
     collection_id, children = _create_collection(db, owner)
     db.update_event_collection(collection_id, {"category": "学习"}, owner)
     db.update_item(children[0], {"category": "独立修改"}, owner)
-    assert db.undo_edit(owner)["status"] == "error"
+    assert db.undo_latest(owner, 5)["status"] == "error"
     assert db.get_item(children[0], owner).category == "独立修改"
 
 
@@ -178,7 +178,7 @@ def test_moving_deleting_and_restoring_leaf_refreshes_collection_bounds(db):
         db.get_event_collection(collection_id, owner)["end_time"]
         == db.get_item(children[0], owner).start_time
     )
-    assert db.undo_delete(owner)["status"] == "success"
+    assert db.undo_latest(owner, 5)["status"] == "success"
     assert db.get_event_collection(collection_id, owner)["end_time"] == "2030-07-05T12:00:00+00:00"
 
 

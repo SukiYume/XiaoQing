@@ -188,7 +188,7 @@ def delete_item(db: Database, item: Item) -> None:
     """删除条目，可以撤销。多节点日程删掉最后一个节点时，集合一起删除。"""
 
     if item.type is ItemType.EVENT:
-        deleted = db.delete_event_instance(item.id, item.owner_id) is not None
+        deleted = db.delete_event_instance(item.id, item.owner_id)
     else:
         deleted = db.delete_item(item.id, owner_id=item.owner_id, action="delete")
     if not deleted:

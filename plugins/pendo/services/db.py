@@ -701,7 +701,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         )
         return cast(list[EventItem], [self._row_to_item(row) for row in rows])
 
-    def delete_event_instance(self, item_id: str, owner_id: str) -> tuple[str, bool] | None:
+    def delete_event_instance(self, item_id: str, owner_id: str) -> bool:
         """原子删除单个日程；最后一个多节点日程同时删除空集合头。"""
         now                = utc_now_iso()
         collection_deleted = False
@@ -709,14 +709,14 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             cursor = conn.cursor()
             row    = cursor.execute(
                 """
-                SELECT title, event_collection_id, event_collection_kind
+                SELECT event_collection_id, event_collection_kind
                 FROM items
                 WHERE id = ? AND owner_id = ? AND type = ? AND deleted = 0
                 """,
                 (item_id, owner_id, ItemType.EVENT.value),
             ).fetchone()
             if row is None:
-                return None
+                return False
             collection_id = row["event_collection_id"]
 
             # 多节点集合不能在删除最后一个 leaf 后留下不可见的空壳。集合头与
@@ -768,7 +768,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 details    = details,
                 created_at = now,
             )
-        return str(row["title"] or ""), collection_deleted
+        return True
 
     def delete_event_collection(self, collection_id: str, owner_id: str) -> bool:
         """原子删除集合头和全部子日程，并记录供撤销使用的子日程 ID。"""
@@ -1617,7 +1617,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
     def _restore_deleted_item_ids(
         self, cursor: sqlite3.Cursor, conn: sqlite3.Connection, owner_id: str, item_ids: list[str]
-    ) -> tuple[int, list[str]]:
+    ) -> list[str]:
         restored_ids = self._select_owner_item_ids(cursor, owner_id, item_ids, deleted=True)
         now = utc_now_iso()
         for batch, placeholders in id_batches(restored_ids):
@@ -1635,7 +1635,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 "SELECT remind_times FROM items WHERE id = ?", (item_id,)
             ).fetchone()
             self._sync_reminder_logs(cursor, item_id, parse_remind_times(row["remind_times"]))
-        return len(restored_ids), restored_ids
+        return restored_ids
 
     def _load_item_for_undo(
         self, cursor: sqlite3.Cursor, owner_id: str, item_id: str
@@ -1644,25 +1644,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             "SELECT * FROM items WHERE id = ? AND owner_id = ?", (item_id, owner_id)
         ).fetchone()
         return self._row_to_item(row) if row else None
-
-    def _latest_delete_log_row(
-        self, cursor: sqlite3.Cursor, owner_id: str, threshold: str
-    ) -> sqlite3.Row | None:
-        placeholders = ",".join("?" for _ in self._UNDO_DELETE_ACTIONS)
-        return cast(
-            sqlite3.Row | None,
-            cursor.execute(
-                f"""
-                SELECT id, item_id, action, item_type, details, created_at
-                FROM operation_logs
-                WHERE user_id = ? AND action IN ({placeholders})
-                    AND undone_at IS NULL AND created_at >= ?
-                ORDER BY created_at DESC, id DESC
-                LIMIT 1
-                """,
-                [owner_id] + list(self._UNDO_DELETE_ACTIONS) + [threshold],
-            ).fetchone(),
-        )
 
     def _mark_operation_logs_undone(
         self,
@@ -1674,7 +1655,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         item_type: str | None,
         item_id: str | None,
         restored_item_ids: list[str],
-    ) -> int:
+    ) -> None:
         """Append an undo event and link every consumed source log to it."""
 
         timestamp   = utc_now_iso()
@@ -1704,7 +1685,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             marked += cursor.rowcount
         if marked != len(log_ids):
             raise RuntimeError("undo source log state changed during restore")
-        return undo_log_id
 
     def _undo_delete_from_log(
         self, conn: sqlite3.Connection, cursor: sqlite3.Cursor, owner_id: str, log_row: sqlite3.Row
@@ -1732,7 +1712,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             log_ids  = [int(row["id"]) for row in batch_rows]
             item_ids = [str(row["item_id"]) for row in batch_rows]
 
-        collection_affected = 0
+        collection_restored = False
         item                = None
         with conn:
             if collection and item_id:
@@ -1741,10 +1721,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                        WHERE id = ? AND owner_id = ? AND deleted = 1""",
                     (utc_now_iso(), item_id, owner_id),
                 )
-                collection_affected = cursor.rowcount
-            affected, restored_ids = self._restore_deleted_item_ids(
-                cursor, conn, owner_id, item_ids
-            )
+                collection_restored = cursor.rowcount == 1
+            restored_ids = self._restore_deleted_item_ids(cursor, conn, owner_id, item_ids)
             self._mark_operation_logs_undone(
                 cursor,
                 owner_id          = owner_id,
@@ -1757,75 +1735,54 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             if not collection and not batched and restored_ids:
                 item = self._load_item_for_undo(cursor, owner_id, restored_ids[0])
 
-        if collection and (collection_affected or affected):
+        if collection and (collection_restored or restored_ids):
             return {
-                "status"       : "success",
-                "message"      : f"已恢复日程集合和 {affected} 个日程",
-                "item"         : None,
-                "affected"     : collection_affected + affected,
-                "item_ids"     : restored_ids,
-                "collection_id": item_id,
+                "status" : "success",
+                "action" : action,
+                "message": f"已恢复日程集合和 {len(restored_ids)} 个日程",
             }
-        if batched and affected:
+        if batched and restored_ids:
             type_name = "待办" if action == "delete_task" else "笔记"
             return {
-                "status"  : "success",
-                "message" : f"已恢复 {affected} 个{type_name}",
-                "item"    : None,
-                "affected": affected,
-                "item_ids": restored_ids,
+                "status" : "success",
+                "action" : action,
+                "message": f"已恢复 {len(restored_ids)} 个{type_name}",
             }
-        if affected and item:
-            return {"status": "success", "message": "已恢复", "item": item, "affected": affected}
+        if item:
+            return {"status": "success", "action": action, "item": item}
         return {"status": "error", "message": "该删除操作没有可恢复的数据"}
 
-    @staticmethod
-    def _undo_threshold(minutes: int) -> str:
-        return (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat()
+    def undo_latest(self, owner_id: str, minutes: int) -> dict[str, Any] | None:
+        """撤销 ``minutes`` 分钟内最近一次删除或编辑；没有可以撤销的操作时返回 ``None``。
 
-    def undo_delete(
-        self, owner_id: str, minutes: int = PendoConfig.UNDO_WINDOW_MINUTES
-    ) -> dict[str, Any]:
-        """撤销删除，按最近一次删除操作恢复单条、批量条目或日程集合。"""
-        conn   = self.get_connection()
-        cursor = conn.cursor()
-
-        log_row = self._latest_delete_log_row(cursor, owner_id, self._undo_threshold(minutes))
-        if log_row is None:
-            return {"status": "error", "message": f"未找到{minutes}分钟内删除的条目"}
-        return self._undo_delete_from_log(conn, cursor, owner_id, log_row)
-
-    @staticmethod
-    def _latest_edit_log(
-        cursor: sqlite3.Cursor, owner_id: str, threshold: str
-    ) -> sqlite3.Row | None:
-        row: sqlite3.Row | None = cursor.execute(
-            """
-            SELECT id, item_id, action, item_type, details, created_at
-            FROM operation_logs
-            WHERE user_id = ? AND action LIKE 'edit_%'
-                AND undone_at IS NULL AND created_at >= ?
-            ORDER BY created_at DESC, id DESC LIMIT 1
-        """,
-            (owner_id, threshold),
-        ).fetchone()
-        return row
-
-    def undo_edit(
-        self, owner_id: str, minutes: int = PendoConfig.UNDO_WINDOW_MINUTES
-    ) -> dict[str, Any]:
-        """撤销编辑操作
-
-        从 operation_logs 中查找最近的 edit_* 操作，
-        读取其 old_values 快照并写回数据库。
+        删除和编辑按操作日志的创建时间比较，同一秒内按日志 ID。成功时结果带 ``action``：删除恢复的
+        是单条条目时带 ``item``，批量条目或日程集合时带 ``message``；编辑带 ``item_id``。
         """
         conn   = self.get_connection()
         cursor = conn.cursor()
+        threshold = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat()
+        placeholders = ",".join("?" for _ in self._UNDO_DELETE_ACTIONS)
+        row          = cursor.execute(
+            f"""
+            SELECT id, item_id, action, item_type, details
+            FROM operation_logs
+            WHERE user_id = ? AND (action IN ({placeholders}) OR action LIKE 'edit_%')
+                AND undone_at IS NULL AND created_at >= ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            [owner_id, *self._UNDO_DELETE_ACTIONS, threshold],
+        ).fetchone()
+        if row is None:
+            return None
+        if str(row["action"]).startswith("edit_"):
+            return self._undo_edit_from_log(cursor, owner_id, row)
+        return self._undo_delete_from_log(conn, cursor, owner_id, row)
 
-        row = self._latest_edit_log(cursor, owner_id, self._undo_threshold(minutes))
-        if not row:
-            return {"status": "error", "message": f"未找到{minutes}分钟内的编辑操作"}
-
+    def _undo_edit_from_log(
+        self, cursor: sqlite3.Cursor, owner_id: str, row: sqlite3.Row
+    ) -> dict[str, Any]:
+        """按编辑日志里的旧值快照写回条目或日程集合。"""
         log_id  = int(row["id"])
         item_id = str(row["item_id"])
         action  = str(row["action"])
@@ -1897,30 +1854,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             "UPDATE operation_logs SET details = ? WHERE id = ?",
             (json.dumps(previous_details, ensure_ascii=False), previous["id"]),
         )
-
-    def get_latest_undoable_operation(
-        self, owner_id: str, minutes: int = PendoConfig.UNDO_WINDOW_MINUTES
-    ) -> dict[str, Any]:
-        """查找最近可撤销的操作（删除 或 编辑）。
-
-        按操作日志的创建时间比较，同一秒内按日志 ID 排序。
-
-        Returns:
-            {'type': 'delete'|'edit'|None, 'time': ISO时间}
-        """
-        cursor     = self.get_connection().cursor()
-        threshold  = self._undo_threshold(minutes)
-        delete_log = self._latest_delete_log_row(cursor, owner_id, threshold)
-        edit_log   = self._latest_edit_log(cursor, owner_id, threshold)
-        if edit_log and (
-            delete_log is None
-            or (edit_log["created_at"], edit_log["id"])
-            > (delete_log["created_at"], delete_log["id"])
-        ):
-            return {"type": "edit", "time": edit_log["created_at"]}
-        if delete_log:
-            return {"type": "delete", "time": delete_log["created_at"]}
-        return {"type": None}
 
     def get_events_for_range(self, user_id: str, start_date: str, end_date: str) -> list[EventItem]:
         """按用户时区获取与日期范围重叠的可调度日程 leaf。"""
@@ -2137,10 +2070,10 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         types: list[str] | None               = None,
         record_count: int                     = 0,
         result_summary: dict[str, Any] | None = None,
-    ) -> int:
-        """记录数据迁移操作日志，返回日志 ID"""
+    ) -> None:
+        """记录一次数据迁移操作。"""
         with self.transaction() as conn:
-            cursor = conn.execute(
+            conn.execute(
                 """INSERT INTO transfer_logs
                    (owner_id, action, bundle_id, filename, types, record_count, result_summary, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -2155,8 +2088,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                     utc_now_iso(),
                 ),
             )
-        assert cursor.lastrowid is not None
-        return cursor.lastrowid
 
     def get_transfer_logs(self, owner_id: str, limit: int = 50) -> list[dict[str, Any]]:
         """查询迁移审计日志，新的在前"""
