@@ -103,6 +103,18 @@ def freeze_pendo_reminder_clock(
     )
 
 
+class ScriptedAi:
+    """模型边界替身：每次 ``complete`` 都返回最近一次 ``say`` 设定的 JSON 文本。"""
+
+    def __init__(self) -> None:
+        self.complete = AsyncMock(return_value=SimpleNamespace(content=None))
+
+    def say(self, payload: dict[str, Any]) -> None:
+        self.complete.return_value = SimpleNamespace(
+            content=json.dumps(payload, ensure_ascii=False)
+        )
+
+
 def pendo_catalog():
     from plugins.pendo import main as pendo
 

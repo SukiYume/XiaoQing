@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -16,23 +14,11 @@ from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.models.item import EventItem
 from plugins.pendo.services.ai_parser import AIParser, RateLimiter
 from plugins.pendo.services.reminder import ReminderService
-from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock, pendo_context
+from tests.helpers.pendo_test_support import ScriptedAi, freeze_pendo_reminder_clock, pendo_context
 
 
-class _ScriptedAi:
-    """模型边界替身：每次 `complete` 都返回最近一次 `say` 设定的 JSON 文本。"""
-
-    def __init__(self) -> None:
-        self.complete = AsyncMock(return_value=SimpleNamespace(content=None))
-
-    def say(self, payload: dict) -> None:
-        self.complete.return_value = SimpleNamespace(
-            content=json.dumps(payload, ensure_ascii=False)
-        )
-
-
-def _handler(db) -> tuple[EventHandler, _ScriptedAi]:
-    ai = _ScriptedAi()
+def _handler(db) -> tuple[EventHandler, ScriptedAi]:
+    ai = ScriptedAi()
     context = pendo_context(capabilities=PluginCapabilities(ai=ai))
     parser = AIParser(context=context, db=db)
     # 速率限制器是整个进程共用的类属性，这里换成不限速的实例，让各用例互不影响

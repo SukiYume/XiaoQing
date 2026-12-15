@@ -7,7 +7,7 @@ import logging
 from copy import deepcopy
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
@@ -24,34 +24,10 @@ from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.models.item import TaskStatus
 from plugins.pendo.services.ai_parser import AIParser
+from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.utils.identifiers import is_canonical_internal_id
 from tests.helpers.assertions import CANARY, SENSITIVE_ERROR, logged_events
-from tests.helpers.pendo_test_support import pendo_context
-
-
-class _EventParser:
-    """为命令生命周期提供确定性的日程编辑与提醒规则。
-
-    ``edit_updates`` 是 AI 对编辑指令返回的字段，默认没有字段。
-    """
-
-    def __init__(self) -> None:
-        self.edit_updates: dict[str, Any] = {}
-
-    async def parse_event_with_ai(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        return deepcopy(self.edit_updates)
-
-    def build_reminder_rules_from_description(self, description: str) -> list[dict[str, int]]:
-        if "2小时" in description:
-            return [{"offset_seconds": 7200}, {"offset_seconds": 0}]
-        if "30分钟" in description:
-            return [{"offset_seconds": 1800}, {"offset_seconds": 0}]
-        return [{"offset_seconds": 0}]
-
-
-class _NoEventConflict:
-    def detect_conflicts(self, _user_id: str, _windows: Any) -> list[Any]:
-        return []
+from tests.helpers.pendo_test_support import ScriptedAi, pendo_context
 
 
 def _task_status_value(value: Any) -> str:
@@ -385,23 +361,24 @@ async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(
     assert invalid_cents["status"] == "error" and len(db.get_all_items(owner)) == 2
 
 
-def _event_handler(db) -> EventHandler:
-    return EventHandler(db, _EventParser(), _NoEventConflict())
+def _event_handler(db) -> tuple[EventHandler, ScriptedAi]:
+    """真实的日程处理器；模型对编辑指令返回的字段由 ``ScriptedAi.say`` 设定，默认没有字段。"""
+
+    ai = ScriptedAi()
+    ai.say({})
+    parser = AIParser(context=pendo_context(capabilities=PluginCapabilities(ai=ai)), db=db)
+    return EventHandler(db, parser, ReminderService(db)), ai
 
 
 # 编辑指令里的这些词让标题、分类、内容和地点的 AI 候选值通过字段级语义门禁
 _AI_EDIT_REQUEST = "标题 分类 内容 地点 一并修改"
 
 
-def _set_event_updates(handler: EventHandler, updates: dict[str, Any]) -> None:
-    cast(_EventParser, handler.ai_parser).edit_updates = deepcopy(updates)
-
-
 async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_delete(db):
     """单次 Event 在同一 ID 上覆盖可用字段、提醒、错误不变性和删除。"""
 
-    owner   = "lifecycle-event-single"
-    handler = _event_handler(db)
+    owner = "lifecycle-event-single"
+    handler, ai = _event_handler(db)
     created = await handler.create_event(
         owner,
         {
@@ -437,8 +414,7 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
     assert invalid["status"] == "error"
     assert _snapshot(db.get_item(event_id, owner)) == before_invalid
 
-    _set_event_updates(
-        handler,
+    ai.say(
         {
             "title"     : "单次会议已改",
             "content"   : "新议程",
@@ -446,7 +422,6 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
             "start_time": "2035-05-02T11:00:00",
             "end_time"  : "2035-05-02T12:00:00",
             "location"  : "二号会议室",
-            "tags"      : ["已改"],
             "notes"     : "线上同步",
         },
     )
@@ -459,7 +434,7 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
     assert event.start_time == "2035-05-02T03:00:00+00:00"
     assert event.end_time == "2035-05-02T04:00:00+00:00"
     assert event.location == "二号会议室"
-    assert event.tags == ["已改"]
+    assert event.tags == ["项目", "会议"]  # 模型的编辑结果不带标签
     assert event.notes == "线上同步"
     assert event.remind_times == ["2035-05-02T02:00:00+00:00", "2035-05-02T03:00:00+00:00"]
 
@@ -540,8 +515,8 @@ async def test_event_collection_types_cover_collection_and_child_crud(
 ):
     """重复和多节点 Event 都要验证集合 ID 与同一组子 ID 的完整 CRUD。"""
 
-    owner   = f"lifecycle-event-{kind}"
-    handler = _event_handler(db)
+    owner = f"lifecycle-event-{kind}"
+    handler, ai = _event_handler(db)
     created = await handler.create_event(owner, deepcopy(payload), allow_conflict=True)
     assert created["status"] == "success"
     collection_id = created["item_id"]
@@ -572,8 +547,8 @@ async def test_event_collection_types_cover_collection_and_child_crud(
         assert [child.notes for child in children] == ["先提审", "观察", "收尾"]
 
     await _check_views(handler, owner, collection_id, child_ids, payload, kind)
-    await _edit_collection(db, handler, owner, collection)
-    await _edit_leaf(db, handler, owner, child_ids[1])
+    await _edit_collection(db, handler, ai, owner, collection)
+    await _edit_leaf(db, handler, ai, owner, child_ids[1])
     delete_leaf = await handler.delete_event(owner, child_ids[1])
     assert delete_leaf["status"] == "success"
     assert db.get_item(child_ids[1], owner) is None
@@ -611,7 +586,7 @@ async def _check_views(handler, owner, collection_id, child_ids, payload, kind):
         assert payload["content"] in child_view["message"]
 
 
-async def _edit_collection(db, handler, owner, collection):
+async def _edit_collection(db, handler, ai, owner, collection):
     collection_id     = collection["id"]
     collection_before = deepcopy(collection)
     invalid           = await handler.edit_event(owner, f"{collection_id} 时间改到2035-08-01")
@@ -623,10 +598,9 @@ async def _edit_collection(db, handler, owner, collection):
         "content" : "集合内容已改",
         "category": "发布",
         "location": "新地点",
-        "tags"    : ["集合标签"],
         "notes"   : "集合备注已改",
     }
-    _set_event_updates(handler, {**changes, "start_time": "2035-12-31T23:59:00"})
+    ai.say({**changes, "start_time": "2035-12-31T23:59:00"})
     collection_edit = await handler.edit_event(owner, f"{collection_id} {_AI_EDIT_REQUEST}")
     assert collection_edit["status"] == "success"
     collection = db.get_event_collection(collection_id, owner)
@@ -636,18 +610,15 @@ async def _edit_collection(db, handler, owner, collection):
     )
 
 
-async def _edit_leaf(db, handler, owner, child):
+async def _edit_leaf(db, handler, ai, owner, child):
     changes = {
         "title"   : "中间节点已改",
         "content" : "节点内容",
         "category": "节点分类",
         "location": "节点地点",
-        "tags"    : ["节点标签"],
         "notes"   : "节点备注",
     }
-    _set_event_updates(
-        handler, {**changes, "start_time": "2035-08-02T15:00:00", "end_time": "2035-08-02T16:00:00"}
-    )
+    ai.say({**changes, "start_time": "2035-08-02T15:00:00", "end_time": "2035-08-02T16:00:00"})
     leaf_edit = await handler.edit_event(owner, f"{child} {_AI_EDIT_REQUEST}")
     assert leaf_edit["status"] == "success"
     leaf = db.get_item(child, owner)
