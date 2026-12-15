@@ -135,7 +135,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             await context.end_session()
 
     try:
-        return await _handle_command_routing(user_id, route_args, context, request.group_id)
+        return await _handle_command_routing(user_id, route_args, context)
     except PendoException as exc:
         log.info(LogEvent("command.business_error", error_code=exc.error_code))
         return _format_result(error_result(exc.user_message))
@@ -162,12 +162,10 @@ async def handle_session(request: PluginRequest, context: PluginContextProtocol)
     return _format_result(result)
 
 
-async def _handle_command_routing(
-    user_id: str, args: str, context, group_id: int | str | None = None
-) -> list[dict[str, Any]]:
+async def _handle_command_routing(user_id: str, args: str, context) -> list[dict[str, Any]]:
     """按命令目录解析子命令并交给 CommandRouter；没有子命令时返回帮助。"""
 
-    router = _build_command_router(context, group_id)
+    router = _build_command_router(context)
 
     invocation = context.command_invocation
     if invocation is None or invocation.root.code != router.root.code:
@@ -326,8 +324,8 @@ def _format_result(result: dict[str, Any]) -> Segments:
 # ============================================================
 
 
-def _build_command_router(context, group_id: int | str | None = None) -> CommandRouter:
-    """绑定本次请求的命令目录和群组。"""
+def _build_command_router(context) -> CommandRouter:
+    """绑定本次请求的命令目录。"""
     root = get_context_command_root(context, "pendo.pendo")
     if root is None:
         raise RuntimeError("Pendo 命令目录尚未加载")
@@ -413,7 +411,7 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
         async def _wrapper(user_id, args, ctx):
             if not args or not args.strip():
                 return success_result(show_help(help_key))
-            return await handler_method(user_id, args, ctx, group_id=group_id)
+            return await handler_method(user_id, args, ctx)
 
         return _wrapper
 

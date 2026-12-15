@@ -179,7 +179,6 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         user_id: str,
         args: str,
         context: PluginContextProtocol,
-        group_id: int | str | None = None,
     ) -> CommandMessage:
         """处理日程相关命令"""
         parts = args.split(maxsplit=1)
@@ -187,9 +186,9 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         rest    = parts[1] if len(parts) > 1 else ""
 
         if command == "add":
-            return await self.add_event(user_id, rest, context, group_id)
+            return await self.add_event(user_id, rest, context)
         if command == "record":
-            return await self.record_event(user_id, rest, context, group_id)
+            return await self.record_event(user_id, rest, context)
         if command == "view":
             return await self.view_event(user_id, rest)
         if command == "edit":
@@ -217,11 +216,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
     # ==================== 添加日程 ====================
 
     async def add_event(
-        self,
-        user_id: str,
-        text: str,
-        context: PluginContextProtocol,
-        group_id: int | str | None = None,
+        self, user_id: str, text: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """从文本添加日程；``--force`` 表示已经知道时间冲突，直接创建不再确认。"""
         text, force = _split_force_flag(text)
@@ -230,7 +225,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
 
         # 用 AI 解析自然语言：单次、重复还是多节点由解析器判断，调用方只给原话。
         parsed = await self.ai_parser.parse_event_with_ai(text, user_id)
-        result = await self._create_with_sessions(user_id, parsed, context, group_id, force)
+        result = await self._create_with_sessions(user_id, parsed, context, force)
         if result.get("status") == "need_confirm":
             # 确认时按这次已解析、已展示给用户的结果原样创建，不再重新解析。
             record = EventRecord.from_parsed(parsed)
@@ -239,11 +234,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         return result
 
     async def record_event(
-        self,
-        user_id: str,
-        text: str,
-        context: PluginContextProtocol,
-        group_id: int | str | None = None,
+        self, user_id: str, text: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """按结构化 JSON 写入日程，不经自然语言解析；``--force`` 同 ``add``。"""
         text, force = _split_force_flag(text)
@@ -254,9 +245,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         parsed = self.ai_parser.build_event_result(
             record.parsed_fields(), record.content or record.title, user_id, partial=False
         )
-        result = await self._create_with_sessions(
-            user_id, parsed, context, group_id, force or record.force
-        )
+        result = await self._create_with_sessions(user_id, parsed, context, force or record.force)
         if result.get("status") == "need_confirm":
             result["outcome"] = _confirmation_outcome(record)
         return result
@@ -266,13 +255,9 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         user_id: str,
         parsed: dict[str, Any],
         context: PluginContextProtocol,
-        group_id: int | str | None,
         allow_conflict: bool,
     ) -> CommandMessage:
         """创建解析好的日程；缺信息或有冲突时开会话等用户补充或确认。"""
-        if group_id:
-            parsed["context"] = {"group_id": group_id}
-
         result = await self.create_event(user_id, parsed, allow_conflict=allow_conflict)
 
         session_type = _SESSION_TYPES.get(result.get("status", ""))
@@ -409,8 +394,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             kind,
             _event_fields(parsed_data),
             nodes,
-            rrule    = parsed_data.get("rrule"),
-            group_id = (parsed_data.get("context") or {}).get("group_id"),
+            rrule=parsed_data.get("rrule"),
         )
         return collection_id, children
 
@@ -430,10 +414,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
 
         fields = {name: parsed_data.get(name) for name in ("start_time", "end_time")}
         event  = await self._create_item(
-            user_id,
-            ItemType.EVENT,
-            {**_event_fields(parsed_data), **fields},
-            (parsed_data.get("context") or {}).get("group_id"),
+            user_id, ItemType.EVENT, {**_event_fields(parsed_data), **fields}
         )
         return success_result(format_event_created(event.to_dict(), zone), item_id=event.id)
 

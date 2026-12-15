@@ -292,7 +292,6 @@ async def test_diary_template_session_uses_scoped_user_identity(db):
                 "owner_id"   : "u-spoofed",
                 "template_id": "summary",
                 "diary_date" : "2030-01-01",
-                "group_id"   : 987,
                 "prompts"    : ["今天做了什么？"],
                 "answers"    : [],
                 "step"       : 0,

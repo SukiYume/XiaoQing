@@ -129,12 +129,8 @@ class DbOpsMixin:
             )
         return item
 
-    async def _create_item(
-        self, user_id: str, item_type: ItemType, fields: dict[str, Any], group_id: int | str | None
-    ) -> Item:
-        item = await run_sync(
-            item_operations.create_item, self.db, user_id, item_type, fields, group_id=group_id
-        )
+    async def _create_item(self, user_id: str, item_type: ItemType, fields: dict[str, Any]) -> Item:
+        item = await run_sync(item_operations.create_item, self.db, user_id, item_type, fields)
         log.info(
             LogEvent("item.created", user_id=user_id, item_id=item.id, item_type=item_type.value)
         )

@@ -115,14 +115,7 @@ def _fill_defaults(
 # ──────────────────── 条目 ────────────────────
 
 
-def create_item(
-    db: Database,
-    owner_id: str,
-    item_type: ItemType,
-    fields: dict[str, Any],
-    *,
-    group_id: int | str | None = None,
-) -> Item:
+def create_item(db: Database, owner_id: str, item_type: ItemType, fields: dict[str, Any]) -> Item:
     """新建一个条目，没写的字段取默认值。返回写入的内容。"""
 
     kind = item_type.value
@@ -136,7 +129,6 @@ def create_item(
     data.update(
         type       = kind,
         owner_id   = owner_id,
-        context    = {"group_id": group_id} if group_id else {},
         created_at = stamp,
         updated_at = stamp,
     )
@@ -308,14 +300,12 @@ def create_collection(
     fields: dict[str, Any],
     nodes: Sequence[dict[str, Any]],
     *,
-    rrule: str | None          = None,
-    group_id: int | str | None = None,
+    rrule: str | None = None,
 ) -> tuple[str, list[EventItem]]:
     """新建多节点或重复日程，返回集合 ID 和各节点。``nodes`` 里的字段覆盖 ``fields`` 里共用的。"""
 
-    zone              = TimezoneHelper.get_user_timezone(owner_id, db)
-    shared            = dict(fields)
-    shared["context"] = {"group_id": group_id} if group_id else {}
+    zone   = TimezoneHelper.get_user_timezone(owner_id, db)
+    shared = dict(fields)
     _fill_category(db, owner_id, shared)
     children = [
         EventItem(**_event_node(shared, node, zone), event_index=index)
@@ -331,7 +321,6 @@ def create_collection(
             **{name: header[name] for name in _SHARED_EVENT_FIELDS},
             "id"        : collection_id,
             "owner_id"  : owner_id,
-            "context"   : shared["context"],
             "kind"      : kind,
             "rrule"     : rrule,
             "start_time": min(starts),

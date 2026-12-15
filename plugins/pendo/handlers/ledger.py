@@ -311,7 +311,6 @@ class LedgerHandler(DbOpsMixin):
         user_id: str,
         args: str,
         context: PluginContextProtocol,
-        group_id: int | str | None = None,
     ) -> CommandMessage:
         """处理记账相关命令"""
         parts = args.split(maxsplit=1)
@@ -320,10 +319,10 @@ class LedgerHandler(DbOpsMixin):
 
         if command == "add":
             if rest.strip():
-                return await self.quick_add(user_id, rest, group_id)
+                return await self.quick_add(user_id, rest)
             return await self.start_add_session(context)
         if command == "quick":
-            return await self.quick_add(user_id, rest, group_id)
+            return await self.quick_add(user_id, rest)
         if command == "record":
             try:
                 payload = json.loads(rest)
@@ -331,7 +330,7 @@ class LedgerHandler(DbOpsMixin):
                 payload = None
             if not isinstance(payload, dict):
                 return {"status": "error", "message": "❌ 记账字段需要一个 JSON 对象"}
-            return await self._record(user_id, payload, group_id)
+            return await self._record(user_id, payload)
         handlers = {
             "list"   : self.list_ledger,
             "view"   : self.view_ledger,
@@ -343,9 +342,7 @@ class LedgerHandler(DbOpsMixin):
             return await handler(user_id, rest)
         return {"status": "error", "message": f"❌ 未知命令: {command}\n\n{self._show_usage()}"}
 
-    async def _record(
-        self, user_id: str, payload: dict[str, Any], group_id: int | str | None
-    ) -> CommandMessage:
+    async def _record(self, user_id: str, payload: dict[str, Any]) -> CommandMessage:
         """校验并保存一笔结构化账目。"""
 
         try:
@@ -375,7 +372,6 @@ class LedgerHandler(DbOpsMixin):
                 "currency"            : record.currency,
                 "remark"              : record.remark,
             },
-            group_id,
         )
 
     @staticmethod
@@ -431,7 +427,7 @@ class LedgerHandler(DbOpsMixin):
         data = dict(session.get("data"))
         text = text.strip()
         if step == "merchant":
-            return await self._step_merchant(user_id, text, data, context, session.group_id)
+            return await self._step_merchant(user_id, text, data, context)
         steps = {
             "transaction_type": self._step_transaction_type,
             "amount"          : self._step_amount,
@@ -547,7 +543,6 @@ class LedgerHandler(DbOpsMixin):
         text: str,
         data: dict[str, Any],
         context: PluginContextProtocol,
-        group_id: int | str | None,
     ) -> CommandMessage:
         """最后一步: 输入商户/对方并保存。"""
         merchant = text.strip()
@@ -559,7 +554,7 @@ class LedgerHandler(DbOpsMixin):
         if merchant and merchant not in _SKIP_MERCHANT_WORDS:
             data["merchant"] = merchant
         # 先校验并持久化，成功后再结束会话：校验或保存失败时草稿保留，用户只需改有问题的字段。
-        result = await self._save_ledger_item(user_id, data, group_id)
+        result = await self._save_ledger_item(user_id, data)
         if result.get("status") == "success":
             await context.end_session()
         else:
@@ -647,14 +642,10 @@ class LedgerHandler(DbOpsMixin):
             return _COMMON_LEDGER_ACCOUNTS[index - 1], None
         return "", "❌ 无效账户编号，请输入列表编号或账户名："
 
-    async def _save_ledger_item(
-        self, user_id: str, data: dict[str, Any], group_id: int | str | None = None
-    ) -> CommandMessage:
+    async def _save_ledger_item(self, user_id: str, data: dict[str, Any]) -> CommandMessage:
         """保存记账条目"""
         try:
-            item = cast(
-                LedgerItem, await self._create_item(user_id, ItemType.LEDGER, data, group_id)
-            )
+            item = cast(LedgerItem, await self._create_item(user_id, ItemType.LEDGER, data))
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
@@ -675,9 +666,7 @@ class LedgerHandler(DbOpsMixin):
 
     # 快速记账
 
-    async def quick_add(
-        self, user_id: str, text: str, group_id: int | str | None = None
-    ) -> CommandMessage:
+    async def quick_add(self, user_id: str, text: str) -> CommandMessage:
         """快速记账
 
         格式: /pendo ledger quick <金额> <描述> [cat:分类] [in|out|transfer] [account:账户] [to:账户]
@@ -687,7 +676,7 @@ class LedgerHandler(DbOpsMixin):
         if error:
             return {"status": "error", "message": error}
 
-        return await self._save_ledger_item(user_id, data, group_id)
+        return await self._save_ledger_item(user_id, data)
 
     @staticmethod
     def _parse_quick_ledger_data(text: str) -> tuple[dict[str, Any], str | None]:

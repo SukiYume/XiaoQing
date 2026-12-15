@@ -49,7 +49,6 @@ async def test_todo_same_id_covers_all_fields_statuses_invalid_input_and_delete(
         'add "初始待办" plan:2035-01-10 deadline:2035-01-10T18:00 '
         'remind:"2035-01-10T17:00,2035-01-10T17:30" cat:"深度工作" p:2 #初始',
         pendo_context(),
-        group_id=71001,
     )
 
     assert created["status"] == "success"
@@ -63,7 +62,6 @@ async def test_todo_same_id_covers_all_fields_statuses_invalid_input_and_delete(
     assert task.category == "深度工作"
     assert task.priority == 2
     assert task.tags == ["初始"]
-    assert task.context == {"group_id": 71001}
     assert _task_status_value(task.status) == "open"
 
     viewed = await handler.handle(owner, f"view {task_id}", pendo_context())
@@ -123,7 +121,6 @@ async def test_note_same_id_covers_fields_mutations_links_invalid_input_and_dele
         owner,
         f'add title:"初始标题" content 初始正文 cat:"研究" #初始 ref:{first_target["item_id"]}',
         pendo_context(),
-        group_id=71002,
     )
 
     assert note["status"] == "success"
@@ -134,7 +131,6 @@ async def test_note_same_id_covers_fields_mutations_links_invalid_input_and_dele
     assert stored.category == "研究"
     assert stored.tags == ["初始"]
     assert stored.related_items == [first_target["item_id"]]
-    assert stored.context == {"group_id": 71002}
 
     viewed = await handler.handle(owner, f"view {note_id}", pendo_context())
     assert viewed["status"] == "success"
@@ -192,7 +188,6 @@ async def test_diary_same_id_covers_all_command_fields_and_rejects_invalid_boole
         'add 2035-03-12 完整日记 weather:"多云转晴" location:"上海 徐汇" '
         "mood:happy score:8 tags:工作,复盘 favorite:true",
         pendo_context(),
-        group_id=71003,
     )
 
     assert created["status"] == "success"
@@ -213,7 +208,6 @@ async def test_diary_same_id_covers_all_command_fields_and_rejects_invalid_boole
     assert diary.mood_score == 8
     assert diary.tags == ["工作", "复盘"]
     assert diary.is_favorite is True
-    assert diary.context == {"group_id": 71003}
 
     count_before = len(db.get_items(owner, filters={"type": "diary"}))
     invalid = await handler.handle(owner, "add 不应创建 favorite:maybe", pendo_context())
@@ -271,7 +265,6 @@ async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(
         'add 35.50 "初始支出" type:expense cat:餐饮 account:微信 '
         'merchant:"一号食堂" date:2035-04-02 remark:"午餐" currency:CNY',
         pendo_context(),
-        group_id=71004,
     )
 
     assert created["status"] == "success"
@@ -286,7 +279,6 @@ async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(
     assert item.ledger_date == "2035-04-02"
     assert item.remark == "午餐"
     assert item.currency == "CNY"
-    assert item.context == {"group_id": 71004}
 
     before_invalid = _snapshot(item)
     invalid        = await handler.handle(owner, f"edit {ledger_id} to:银行卡", pendo_context())
@@ -391,7 +383,6 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
             "location"      : "一号会议室",
             "tags"          : ["项目", "会议"],
             "notes"         : "带电脑",
-            "context"       : {"group_id": 71005},
             "reminder_rules": [{"offset_seconds": 3600}, {"offset_seconds": 0}],
         },
     )
@@ -407,7 +398,6 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
     assert event.location == "一号会议室"
     assert event.tags == ["项目", "会议"]
     assert event.notes == "带电脑"
-    assert event.context == {"group_id": 71005}
     assert event.remind_times == ["2035-05-01T00:00:00+00:00", "2035-05-01T01:00:00+00:00"]
 
     before_invalid = _snapshot(event)
@@ -484,7 +474,6 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
                 "location"      : "线上",
                 "tags"          : ["重复"],
                 "notes"         : "三次",
-                "context"       : {"group_id": 71006},
                 "rrule"         : "FREQ=DAILY;COUNT=3",
                 "reminder_rules": [{"offset_seconds": 1800}, {"offset_seconds": 0}],
             },
@@ -499,7 +488,6 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
                 "location"  : "总部",
                 "tags"      : ["多节点"],
                 "notes"     : "按顺序执行",
-                "context"   : {"group_id": 71007},
                 "milestones": [
                     {"name": "提审", "time": "2035-07-01T09:00:00", "notes": "先提审"},
                     {"name": "灰度", "time": "2035-07-02T12:00:00", "notes": "观察"},
@@ -524,7 +512,7 @@ async def test_event_collection_types_cover_collection_and_child_crud(
     collection    = db.get_event_collection(collection_id, owner)
     assert collection is not None
     assert collection["kind"] == kind
-    for field in ("title", "content", "category", "location", "tags", "notes", "context"):
+    for field in ("title", "content", "category", "location", "tags", "notes"):
         assert collection[field] == payload[field]
 
     children  = db.get_collection_events(collection_id, owner)
@@ -536,7 +524,6 @@ async def test_event_collection_types_cover_collection_and_child_crud(
     assert [child.event_index for child in children] == [1, 2, 3]
     assert all(child.event_collection_id == collection_id for child in children)
     assert all(child.event_collection_kind == kind for child in children)
-    assert all(child.context == payload["context"] for child in children)
     assert all(child.remind_times for child in children)
     if kind == "recurring":
         assert all(child.event_role == "recurring_occurrence" for child in children)

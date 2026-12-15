@@ -122,7 +122,6 @@ class DiaryHandler(DbOpsMixin):
         user_id: str,
         args: str,
         context: PluginContextProtocol,
-        group_id: int | str | None = None,
     ) -> CommandMessage:
         """处理日记相关命令
 
@@ -139,7 +138,7 @@ class DiaryHandler(DbOpsMixin):
         rest    = parts[1] if len(parts) > 1 else ""
 
         if command == "add":
-            return await self.add_diary(user_id, rest, group_id)
+            return await self.add_diary(user_id, rest)
         if command == "list":
             return await self.list_diaries(user_id, rest)
         if command == "view":
@@ -156,9 +155,7 @@ class DiaryHandler(DbOpsMixin):
         # 未知命令，给出帮助
         return {"status": "error", "message": f"❌ 未知日记命令: {command}\n\n{self._show_help()}"}
 
-    async def add_diary(
-        self, user_id: str, args: str, group_id: int | str | None = None
-    ) -> CommandMessage:
+    async def add_diary(self, user_id: str, args: str) -> CommandMessage:
         """添加日记
 
         格式：
@@ -204,15 +201,14 @@ class DiaryHandler(DbOpsMixin):
         if not parsed["content"]:
             return {"status": "error", "message": _DIARY_USAGE_MESSAGE}
 
-        return await self.create_diary(user_id, diary_date, parsed, group_id=group_id)
+        return await self.create_diary(user_id, diary_date, parsed)
 
     async def create_diary(
         self,
         user_id: str,
         diary_date: str,
         parsed: dict[str, Any],
-        template_id: str | None    = None,
-        group_id: int | str | None = None,
+        template_id: str | None = None,
     ) -> CommandMessage:
         """创建日记"""
         mood, mood_score = parsed.get("mood"), parsed.get("mood_score")
@@ -232,7 +228,6 @@ class DiaryHandler(DbOpsMixin):
                         "mood_score" : mood_score,
                         "template_id": template_id,
                     },
-                    group_id,
                 ),
             )
         except ValueError as exc:
@@ -462,7 +457,6 @@ class DiaryHandler(DbOpsMixin):
                 session.get("template_id"),
                 prompts,
                 answers,
-                session.group_id,
             )
             if result.get("status") == "success":
                 await context.end_session()
@@ -490,7 +484,6 @@ class DiaryHandler(DbOpsMixin):
         template_id: str,
         prompts: list[str],
         answers: list[str],
-        group_id: int | str | None,
     ) -> CommandMessage:
         """提交模板结果"""
         template_answers = [
@@ -504,7 +497,6 @@ class DiaryHandler(DbOpsMixin):
             diary_date,
             {"content": content.strip(), "template_answers": template_answers},
             template_id,
-            group_id,
         )
 
     async def _handle_template_command(

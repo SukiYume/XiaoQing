@@ -188,7 +188,6 @@ class TaskHandler(DbOpsMixin):
         user_id: str,
         args: str,
         context: PluginContextProtocol,
-        group_id: int | str | None = None,
     ) -> CommandMessage:
         """处理待办相关命令
 
@@ -209,7 +208,7 @@ class TaskHandler(DbOpsMixin):
 
         if command == "add":
             if rest.strip():
-                return await self.add_task(user_id, rest, group_id)
+                return await self.add_task(user_id, rest)
             return await self.start_add_session(context)
 
         handlers: dict[str, Callable[[str, str], Awaitable[CommandMessage]]] = {
@@ -293,14 +292,9 @@ class TaskHandler(DbOpsMixin):
         value = text.strip()
         if session.get("step") == "title":
             return await self._step_task_title(user_id, value, data, session)
-        return await self._step_task_plan_date(user_id, value, data, context, session.group_id)
+        return await self._step_task_plan_date(user_id, value, data, context)
 
-    async def add_task(
-        self,
-        user_id: str,
-        text: str,
-        group_id: int | str | None = None,
-    ) -> CommandMessage:
+    async def add_task(self, user_id: str, text: str) -> CommandMessage:
         """添加待办
 
         格式：
@@ -315,23 +309,15 @@ class TaskHandler(DbOpsMixin):
 
         try:
             local_now = await get_user_local_wall_time(user_id, self.db)
-            return await self._create_task(
-                user_id, self._parse_task_text(text), group_id, local_now
-            )
+            return await self._create_task(user_id, self._parse_task_text(text), local_now)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
     async def _create_task(
-        self,
-        user_id: str,
-        fields: dict[str, Any],
-        group_id: int | str | None,
-        local_now: datetime,
+        self, user_id: str, fields: dict[str, Any], local_now: datetime
     ) -> CommandMessage:
         """写入待办，再生成与实际存储值一致的回执。"""
-        task_item = cast(
-            TaskItem, await self._create_item(user_id, ItemType.TASK, fields, group_id)
-        )
+        task_item = cast(TaskItem, await self._create_item(user_id, ItemType.TASK, fields))
 
         plan_label = task_item.plan_date or "未安排"
         # 晚间默认计划顺延到明天（default_task_plan_date）；计划日恰为明天时提示一下。
@@ -392,7 +378,6 @@ class TaskHandler(DbOpsMixin):
         text: str,
         data: dict[str, Any],
         context: PluginContextProtocol,
-        group_id: int | str | None,
     ) -> CommandMessage:
         """解析计划日期，创建待办并结束轻量新增会话。"""
         local_now = await get_user_local_wall_time(user_id, self.db)
@@ -410,7 +395,7 @@ class TaskHandler(DbOpsMixin):
 
         try:
             fields = {"title": data["title"], "plan_date": plan_date}
-            result = await self._create_task(user_id, fields, group_id, local_now)
+            result = await self._create_task(user_id, fields, local_now)
         except ValueError as exc:
             return {
                 "status" : "info",

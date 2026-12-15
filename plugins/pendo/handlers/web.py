@@ -39,9 +39,8 @@ class WebHandler:
         user_id: str,
         args: str,
         context: PluginContextProtocol,
-        group_id: int | str | None = None,
     ) -> CommandMessage:
-        """按精确子命令处理 Web 请求；``group_id`` 仅用于统一 Handler 接口。"""
+        """按精确子命令处理 Web 请求。"""
 
         access = context.capabilities.web
         if access is None:

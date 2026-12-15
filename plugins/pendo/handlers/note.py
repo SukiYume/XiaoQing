@@ -112,7 +112,6 @@ class NoteHandler(DbOpsMixin):
         user_id: str,
         args: str,
         context: PluginContextProtocol,
-        group_id: int | str | None = None,
     ) -> CommandMessage:
         """处理笔记相关命令
 
@@ -133,7 +132,7 @@ class NoteHandler(DbOpsMixin):
         rest    = parts[1] if len(parts) > 1 else ""
 
         if command == "add":
-            return await self.create_note(user_id, rest, group_id)
+            return await self.create_note(user_id, rest)
 
         if command in {"tag", "untag"}:
             return await self._change_tags(user_id, rest, remove=command == "untag")
@@ -166,12 +165,7 @@ class NoteHandler(DbOpsMixin):
             ),
         }
 
-    async def create_note(
-        self,
-        user_id: str,
-        content: str,
-        group_id: int | str | None = None,
-    ) -> CommandMessage:
+    async def create_note(self, user_id: str, content: str) -> CommandMessage:
         """创建笔记（支持cat:xxx和#tag语法）"""
         if not content:
             return {"status": "error", "message": "❌ 请提供内容"}
@@ -188,7 +182,6 @@ class NoteHandler(DbOpsMixin):
                     **{name: parsed[name] for name in ("title", "content", "category", "tags")},
                     "related_items": parsed["reference_ids"],
                 },
-                group_id,
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}

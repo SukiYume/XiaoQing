@@ -97,7 +97,7 @@ async def test_ledger_session_uses_scoped_identity(db):
 
     session = Session(
         1,
-        42,
+        None,
         "pendo",
         data={
             "step": "merchant",
@@ -109,7 +109,6 @@ async def test_ledger_session_uses_scoped_identity(db):
                 "account_name"    : "现金",
                 "ledger_category" : "餐饮",
             },
-            "group_id": 987,
         },
     )
 
@@ -120,7 +119,6 @@ async def test_ledger_session_uses_scoped_identity(db):
     saved = db.get_item(result["item_id"], "u-scoped")
     assert saved is not None
     assert saved.title == "午饭"
-    assert saved.context == {"group_id": 42}
     assert db.get_items("u-spoofed", filters={"type": "ledger"}) == []
 
 
