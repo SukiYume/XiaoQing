@@ -176,7 +176,7 @@ async def record(payload: dict[str, Any], context: PluginContextProtocol) -> dic
 
 
 async def _current_items(context: PluginContextProtocol, scope: str) -> list[dict[str, Any]]:
-    service = context.services.get("pendo.current_items")
+    service = context.capabilities.services.get("pendo.current_items")
     if service is None or not scope_user(scope):
         return []
     try:

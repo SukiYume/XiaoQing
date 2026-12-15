@@ -1347,14 +1347,14 @@ For example, the `voice` plugin provides speech synthesis to `smalltalk`. Its `p
 }
 ```
 
-`smalltalk` calls `await context.services["voice.synthesize_text"]({"text": text})`. The provider declares these fields in its manifest.
+`smalltalk` calls `await context.capabilities.services["voice.synthesize_text"]({"text": text})`. The provider declares these fields in its manifest.
 
 | Field | Description |
 |---|---|
 | `name` | A name in the form `domain.method`, where both parts are identifiers that do not start with an underscore. It is unique across all plugins |
 | `callback` | The name of the async function in the entry module that provides the service. It cannot start with an underscore |
 | `callers` | Plugins that can call the service, at least one. Write `core` to let only Core call it. Leave it out for an open service, which any plugin can call after listing it in `uses_services` |
-| `subject` | The identity behind the call, `any` by default. `any` accepts any identity. `user` needs a person who started it. `present` also needs that person to be in a private chat in person right now, so it does not work when a scheduled task acts for them. `private` needs a private-chat scope, and it does work when a scheduled task acts for the person. `system` is for plugin scheduled jobs only, `user_or_system` accepts both, and `person_only` cannot be called through `context.services` and can only be read through `capabilities.person_services` |
+| `subject` | The identity behind the call, `any` by default. `any` accepts any identity. `user` needs a person who started it. `present` also needs that person to be in a private chat in person right now, so it does not work when a scheduled task acts for them. `private` needs a private-chat scope, and it does work when a scheduled task acts for the person. `system` is for plugin scheduled jobs only, `user_or_system` accepts both, and `person_only` cannot be called through `context.capabilities.services` and can only be read through `capabilities.person_services` |
 | `command` | A command the person must also be allowed to use, written as a command code such as `codex.codex`. When `subject` is `system` or `user_or_system`, the system principal of a plugin's scheduled job is exempt from this check |
 | `deferred` | When `true`, the callback can return a Future, and Core waits for it outside the provider's execution queue |
 | `person_summary` | When `true`, callers can also read one person's copy by private-chat scope through `capabilities.person_services` |
@@ -1398,7 +1398,7 @@ Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` throu
 | Service | Provided by | Available to | What it does |
 |---|---|---|---|
 | `life.turn_context`, `life.export_memes` | `xiaoqing_life` | `xiaoqing_chat` | Reads about XiaoQing's life online and exports memes she has collected. Use them through `capabilities.life_context`. This data is only about XiaoQing, so there is no user identity check. System principals can use it too |
-| `codex.travel_postcards` | `codex` | `xiaoqing_life` | Draws the observatory's daily travel postcard. Use it through `context.services["codex.travel_postcards"]`, which Core grants only to a scheduled task's system principal |
+| `codex.travel_postcards` | `codex` | `xiaoqing_life` | Draws the observatory's daily travel postcard. Use it through `context.capabilities.services["codex.travel_postcards"]`, which Core grants only to a scheduled task's system principal |
 
 #### XiaoQing Memory
 
@@ -1413,7 +1413,7 @@ Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` throu
 
 The memory plugin uses `context.caller` and `context.principal` to see who is calling and from which chat. System principals can use these services too, except for `memory.page`.
 
-The memory plugin also calls one Pendo service through `context.services["pendo.current_items"]`:
+The memory plugin also calls one Pendo service through `context.capabilities.services["pendo.current_items"]`:
 
 | Service | Provided by | Available to | What it does |
 |---|---|---|---|
@@ -1440,18 +1440,18 @@ The ledger and other plugins also use these services:
 | `chat.urgent_offer` | `xiaoqing_chat` | `xiaoqing_companion` | After the ledger accepts important material or something due soon, asks chat to check soon whether it should start a conversation |
 | `pendo.day_summary` | `pendo` | `xiaoqing_companion` | Shows today's schedule and to-do load, and whether the person is busy right now |
 
-`/companion status` reads the first two summaries through `context.services["arxiv.feedback"]` and `context.services["chat.rhythm"]`. Core grants these only to user principals, and they can see only their own current scope. The plugin providing each summary uses the principal in the service Context to choose the scope.
+`/companion status` reads the first two summaries through `context.capabilities.services["arxiv.feedback"]` and `context.capabilities.services["chat.rhythm"]`. Core grants these only to user principals, and they can see only their own current scope. The plugin providing each summary uses the principal in the service Context to choose the scope.
 
 The ledger plugin calls `chat.ledger_switched` and `chat.urgent_offer`. System principals can use them too:
 
-- `await context.services["chat.ledger_switched"]({"scope": scope, "on": on})` reports the ledger state.
-- `await context.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})` requests an urgent check.
+- `await context.capabilities.services["chat.ledger_switched"]({"scope": scope, "on": on})` reports the ledger state.
+- `await context.capabilities.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})` requests an urgent check.
 
 The state snapshot from `companion.context` includes three more summaries about the person in a private chat. System principals can use these too:
 
 | Information | Capability | Source |
 |---|---|---|
-| Today's schedule and to-dos, and whether the person is busy now | `context.services["pendo.day_summary"]({"scope": scope})` | `pendo.day_summary` |
+| Today's schedule and to-dos, and whether the person is busy now | `context.capabilities.services["pendo.day_summary"]({"scope": scope})` | `pendo.day_summary` |
 | Paper feedback | `capabilities.person_services["arxiv.feedback"](scope)` | `arxiv.feedback` |
 | The number of scheduled tasks and pending approvals | `capabilities.person_services["agent.summary"](scope)` | `agent.summary` |
 

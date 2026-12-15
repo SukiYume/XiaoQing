@@ -163,7 +163,7 @@ The plugin that provides a service exports a function in `services` and states w
 }
 ```
 
-Call authorized services through `context.services`. For example, `smalltalk` uses `await context.services["voice.synthesize_text"]({"text": text})`.
+Call authorized services through `context.capabilities.services`. For example, `smalltalk` uses `await context.capabilities.services["voice.synthesize_text"]({"text": text})`.
 
 On every call, Core checks the caller, the person's identity and their command permission against the provider's declaration. The provider's queue, concurrency and timeout policies apply.
 

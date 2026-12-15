@@ -274,9 +274,11 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
         principal     = principal,
         uses_services = frozenset({"chat.reply", "voice.synthesize_text"}),
     )
-    service = source.services.get("voice.synthesize_text")
+    service = source.capabilities.services.get("voice.synthesize_text")
     assert service is not None
-    assert set(source.services) == {"voice.synthesize_text"}, "chat 还没加载，取不到它的服务"
+    assert set(source.capabilities.services) == {"voice.synthesize_text"}, (
+        "chat 还没加载，取不到它的服务"
+    )
 
     # 同一个上下文在提供方加载后就能取到它的服务
     chat_contexts = PROBE.log("reply")
@@ -286,7 +288,7 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
         CHAT_REPLY_SOURCE,
         services=[shipped_service("chat.reply", "reply")],
     )
-    chat_service = source.services.get("chat.reply")
+    chat_service = source.capabilities.services.get("chat.reply")
     assert chat_service is not None
     assert await chat_service({"text": "hello"}) == [
         {"type": "text", "data": {"text": "hello:12345"}}
@@ -310,7 +312,7 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
     # 关闭钩子失败的插件卸载后留在隔离状态：它导出的服务不再接受调用。
     with pytest.raises(RuntimeError, match="shutdown failed"):
         await app.plugin_manager.unload_plugin("voice")
-    assert "voice.synthesize_text" not in source.services
+    assert "voice.synthesize_text" not in source.capabilities.services
     with pytest.raises(RuntimeError, match="unavailable"):
         await service({"text": "third"})
 
@@ -319,7 +321,7 @@ async def test_arxiv_codex_capability_is_source_scoped_and_resolves_current_load
     await _publish_codex_command(app)
     principal = user_principal(app, 12345)
     assert (
-        plugin_context_for(app, "other", principal=principal).services.get(
+        plugin_context_for(app, "other", principal=principal).capabilities.services.get(
             "codex.enqueue_arxiv_summary"
         )
         is None
@@ -329,7 +331,7 @@ async def test_arxiv_codex_capability_is_source_scoped_and_resolves_current_load
         "arxiv_filter",
         principal     = principal,
         uses_services = frozenset({"codex.enqueue_arxiv_summary"}),
-    ).services
+    ).capabilities.services
     assert services.get("codex.enqueue_arxiv_summary") is None, "codex 没有提供这项服务"
 
     await app.plugin_manager.unload_plugin("codex")
@@ -528,7 +530,7 @@ async def test_services_see_the_real_caller_and_principal(app):
     services = frozenset({"memory.recall", "companion.offer"})
     unauthorized = plugin_context_for(app, "other_plugin", uses_services=services)
     with pytest.raises(PermissionError):
-        await unauthorized.services["companion.offer"]({"title": "试读"})
+        await unauthorized.capabilities.services["companion.offer"]({"title": "试读"})
     await load_test_plugin(
         app, "xiaoqing_chat", UNUSED_COMMAND_SOURCE, uses_services=list(services)
     )
@@ -538,8 +540,8 @@ async def test_services_see_the_real_caller_and_principal(app):
             app, "xiaoqing_chat", principal=user_principal(app, 7, group), uses_services=services
         )
         for name in services:
-            assert await ctx.services[name](forged) == (forged, "xiaoqing_chat", scope)
-        assert "memory.record" not in ctx.services
+            assert await ctx.capabilities.services[name](forged) == (forged, "xiaoqing_chat", scope)
+        assert "memory.record" not in ctx.capabilities.services
 
 
 async def test_name_only_event_uses_installed_smalltalk_response(app, sample_private_event):
@@ -568,7 +570,7 @@ async def test_chat_can_use_only_the_declared_life_export(app):
     context = app.plugin_manager.build_context(
         "xiaoqing_chat", user_id=7, principal=user_principal(app, 7)
     )
-    assert set(context.services) == {name}
+    assert set(context.capabilities.services) == {name}
     life = context.capabilities.life_context
     assert life is not None and not hasattr(life, "turn_context")
     assert await life.export_memes({"limit": 1}) == {"limit": 1}
@@ -601,8 +603,8 @@ def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
             "codex", None, None, "travel-test", principal
         )
         assert (
-            ctx.services.get("codex.travel_postcards")
-            and ctx.services.get("codex.agent_task") is None
+            ctx.capabilities.services.get("codex.travel_postcards")
+            and ctx.capabilities.services.get("codex.agent_task") is None
         )
         user = plugin_context_for(
             app,
@@ -610,7 +612,7 @@ def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
             principal     = user_principal(app, 1),
             uses_services = frozenset({"codex.travel_postcards"}),
         )
-        assert user.services.get("codex.travel_postcards") is None
+        assert user.capabilities.services.get("codex.travel_postcards") is None
         manager = await codex.get_manager(runner_context)
         runtime = life.get_runtime(ctx)
         runtime.clock = lambda _: datetime(2026, 11, 18, 3, tzinfo=UTC)  # 北京时间 11-18 上午
@@ -691,7 +693,7 @@ async def test_plugin_owned_service_closes_with_the_consumer(app):
         services=[{"name": name, "callback": "lookup"}],
     )
     await load_test_plugin(app, "weather", UNUSED_COMMAND_SOURCE, uses_services=[name])
-    lookup = app.plugin_manager.build_context("weather").services[name]
+    lookup = app.plugin_manager.build_context("weather").capabilities.services[name]
     assert await lookup({"city": "北京"}) == ["forecast", "北京"]
     await app.plugin_manager.unload_plugin("weather")
     with pytest.raises(PermissionError):

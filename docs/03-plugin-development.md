@@ -1346,14 +1346,14 @@ def migrate_owner(migration: OwnerMigration, *, context) -> int:
 }
 ```
 
-`smalltalk` 用 `await context.services["voice.synthesize_text"]({"text": text})` 调用服务。提供方在清单中声明以下字段。
+`smalltalk` 用 `await context.capabilities.services["voice.synthesize_text"]({"text": text})` 调用服务。提供方在清单中声明以下字段。
 
 | 字段 | 说明 |
 |---|---|
 | `name` | 服务名，写成 `领域.方法名`，两段都是不以下划线开头的标识符。全局唯一 |
 | `callback` | 入口模块里提供服务的异步函数名，不能以下划线开头 |
 | `callers` | 能调用的插件名，至少写一个。写 `core` 表示只有 Core 自己能调用。不写时是开放服务，任何在 `uses_services` 里声明了它的插件都能调用 |
-| `subject` | 调用时的身份，默认 `any`。`any` 不限身份；`user` 要由某个人发起；`present` 还要求他此刻亲自在私聊里，定时任务代他办事时不行；`private` 要求私聊范围，定时任务代他办事时可以；`system` 只给插件的定时任务；`user_or_system` 两者都行；`person_only` 不能经 `context.services` 调用，只能经 `capabilities.person_services` 读取 |
+| `subject` | 调用时的身份，默认 `any`。`any` 不限身份；`user` 要由某个人发起；`present` 还要求他此刻亲自在私聊里，定时任务代他办事时不行；`private` 要求私聊范围，定时任务代他办事时可以；`system` 只给插件的定时任务；`user_or_system` 两者都行；`person_only` 不能经 `context.capabilities.services` 调用，只能经 `capabilities.person_services` 读取 |
 | `command` | 发起人还要有权使用的命令，写成命令 code，例如 `codex.codex`。`subject` 是 `system` 或 `user_or_system` 时，插件定时任务的系统主体不受这项限制 |
 | `deferred` | 为 `true` 时可以交回 Future，Core 在提供方的执行通道之外等它完成 |
 | `person_summary` | 为 `true` 时，调用方也能经 `capabilities.person_services` 按私聊范围读取某个人的一份 |
@@ -1397,7 +1397,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 | 服务 | 由谁提供 | 谁能调用 | 用来做什么 |
 |---|---|---|---|
 | `life.turn_context`、`life.export_memes` | `xiaoqing_life` | `xiaoqing_chat` | 读取小青的网上生活，导出她收集的梗图。经 `capabilities.life_context` 使用。数据只与小青自己有关，不需要检查用户身份，系统主体也能使用 |
-| `codex.travel_postcards` | `codex` | `xiaoqing_life` | 为观测站画每天的旅行明信片。经 `context.services["codex.travel_postcards"]` 使用，只签发给定时任务的系统主体 |
+| `codex.travel_postcards` | `codex` | `xiaoqing_life` | 为观测站画每天的旅行明信片。经 `context.capabilities.services["codex.travel_postcards"]` 使用，只签发给定时任务的系统主体 |
 
 #### 小青统一记忆
 
@@ -1412,7 +1412,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 
 记忆插件按 `context.caller` 和 `context.principal` 判断谁在调用、在哪个会话。系统主体也能调用这些服务，但 `memory.page` 除外。
 
-记忆插件自己也调用 Pendo 的一项服务，经 `context.services["pendo.current_items"]` 使用：
+记忆插件自己也调用 Pendo 的一项服务，经 `context.capabilities.services["pendo.current_items"]` 使用：
 
 | 服务 | 由谁提供 | 谁能调用 | 用来做什么 |
 |---|---|---|---|
@@ -1439,18 +1439,18 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 | `chat.urgent_offer` | `xiaoqing_chat` | `xiaoqing_companion` | 账本收到重要或快到期的素材后，请聊天尽快为这个会话检查一次要不要主动开口 |
 | `pendo.day_summary` | `pendo` | `xiaoqing_companion` | 查看今天的日程、待办有多少，以及此刻忙不忙 |
 
-`/companion status` 经 `context.services["arxiv.feedback"]` 和 `context.services["chat.rhythm"]` 取得前两项。这两项只签发给用户主体，而且只能查看调用方所在的范围。提供服务的插件按服务上下文里的主体确认范围。
+`/companion status` 经 `context.capabilities.services["arxiv.feedback"]` 和 `context.capabilities.services["chat.rhythm"]` 取得前两项。这两项只签发给用户主体，而且只能查看调用方所在的范围。提供服务的插件按服务上下文里的主体确认范围。
 
 `chat.ledger_switched` 和 `chat.urgent_offer` 由账本插件调用，系统主体也能用：
 
-- `await context.services["chat.ledger_switched"]({"scope": scope, "on": on})` 通知聊天开关状态。
-- `await context.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})` 通知聊天检查紧急素材。
+- `await context.capabilities.services["chat.ledger_switched"]({"scope": scope, "on": on})` 通知聊天开关状态。
+- `await context.capabilities.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})` 通知聊天检查紧急素材。
 
 `companion.context` 的状态快照还会查看私聊对象的三份摘要，系统主体也能使用：
 
 | 内容 | capability | 来源 |
 |---|---|---|
-| 今天的日程和待办、此刻忙不忙 | `context.services["pendo.day_summary"]({"scope": scope})` | `pendo.day_summary` |
+| 今天的日程和待办、此刻忙不忙 | `context.capabilities.services["pendo.day_summary"]({"scope": scope})` | `pendo.day_summary` |
 | 论文反馈 | `capabilities.person_services["arxiv.feedback"](scope)` | `arxiv.feedback` |
 | 有几条定时任务和待批准项 | `capabilities.person_services["agent.summary"](scope)` | `agent.summary` |
 

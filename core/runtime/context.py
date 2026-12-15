@@ -4,7 +4,7 @@
 避免插件直接接触应用内部对象或其他插件的配置与密钥。
 """
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -89,12 +89,6 @@ class PluginContext:
     state        : dict[str, Any] = field(default_factory=dict)
     # 当前通道配置的默认群，普通调用的 default_groups() 用它
     channel_groups: tuple[PeerId, ...] = ()
-
-    @property
-    def services(
-        self,
-    ) -> Mapping[str, Callable[..., Awaitable[Any]]]:
-        return self.capabilities.services
 
     def default_groups(self) -> list[PeerId]:
         """普通调用使用当前通道默认群。定时调用使用 Core 解析的清单目标，保留显式空列表。"""

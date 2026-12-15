@@ -222,13 +222,13 @@ async def test_agent_capabilities_follow_the_matching_command_permissions(app):
             manifest_capabilities = frozenset({"command_runner"}),
             uses_services         = frozenset({"codex.agent_task", "qingssh.agent_command"}),
         )
-        assert chat.services.get("agent.handle_turn") is not None
+        assert chat.capabilities.services.get("agent.handle_turn") is not None
         assert agent.capabilities.command_runner is not None
-        assert (agent.services.get("codex.agent_task") is not None) is admin
-        assert (agent.services.get("qingssh.agent_command") is not None) is admin
+        assert (agent.capabilities.services.get("codex.agent_task") is not None) is admin
+        assert (agent.capabilities.services.get("qingssh.agent_command") is not None) is admin
 
     undeclared = plugin_context_for(app, "xiaoqing_chat", principal=user_principal(app, ADMIN))
-    assert undeclared.services.get("agent.handle_turn") is None
+    assert undeclared.capabilities.services.get("agent.handle_turn") is None
     assert undeclared.capabilities.command_runner is None
 
 
@@ -242,7 +242,7 @@ async def test_agent_turn_reaches_agent_with_the_speakers_principal(app):
     chat = plugin_context_for(
         app, "xiaoqing_chat", principal=principal, uses_services=frozenset({"agent.handle_turn"})
     )
-    capability = chat.services.get("agent.handle_turn")
+    capability = chat.capabilities.services.get("agent.handle_turn")
     result     = await capability({"text": "画个图"})
     assert result == {"handled": True, "segments": [{"type": "text", "data": {"text": "ok"}}]}
     turn, target = seen[-1]
@@ -282,8 +282,8 @@ async def test_codex_and_ssh_agent_services_validate_and_forward_requests(app):
         uses_services = frozenset({"codex.agent_task", "qingssh.agent_command"}),
     )
 
-    task    = agent.services["codex.agent_task"]
-    remote  = agent.services["qingssh.agent_command"]
+    task    = agent.capabilities.services["codex.agent_task"]
+    remote  = agent.capabilities.services["qingssh.agent_command"]
     request = {"prompt": "写个脚本", "cwd": None, "timeout_seconds": 60.0}
     assert (await task(request))["final_text"] == "ok"
     assert codex == [(request, "codex")]
@@ -467,7 +467,7 @@ async def test_long_ssh_command_waits_outside_the_sequential_plugin_gate(app):
         "xiaoqing_agent",
         principal     = user_principal(app, ADMIN),
         uses_services = frozenset({"qingssh.agent_command"}),
-    ).services.get("qingssh.agent_command")
+    ).capabilities.services.get("qingssh.agent_command")
 
     running = asyncio.create_task(
         ssh({"op": "run", "server": "lab", "command": "sleep 600", "timeout_seconds": 600})
@@ -547,7 +547,7 @@ async def test_chat_reports_whether_the_inline_reply_was_delivered(app):
     def chat(services: frozenset[str]):
         return plugin_context_for(
             app, "xiaoqing_chat", principal=user_principal(app, OTHER), uses_services=services
-        ).services
+        ).capabilities.services
 
     report = chat(frozenset({"agent.report_delivery"}))["agent.report_delivery"]
     for delivered in (False, None):
@@ -610,17 +610,17 @@ async def test_chat_history_is_scoped_to_the_requesters_own_chat(app):
             uses_services=uses,
         )
 
-    group = agent(777).services.get("chat.history")
+    group = agent(777).capabilities.services.get("chat.history")
     assert await group({"chat": group_scope(1), "count": 5}) == {
         "chat"    : group_scope(777),
         "messages": [],
     }
     assert seen[-1] == ({"chat": group_scope(1), "count": 5}, "xiaoqing_chat")
-    private = agent(None).services.get("chat.history")
+    private = agent(None).capabilities.services.get("chat.history")
     assert (await private({}))["chat"] == private_scope(OTHER)
     with pytest.raises(TypeError):
         await private(["not", "a", "mapping"])
-    assert agent(777, frozenset()).services.get("chat.history") is None
+    assert agent(777, frozenset()).capabilities.services.get("chat.history") is None
 
 
 # ──────────────────── 他本人的 agent 状态与“小青”页 上登录的人 ────────────────────
@@ -653,7 +653,7 @@ async def test_owner_services_are_issued_only_to_the_person_in_private_and_in_pe
     def owner_services(principal):
         return plugin_context_for(
             app, "xiaoqing_companion", principal=principal, uses_services=PAGE_USES
-        ).services.get("agent.decide_approval")
+        ).capabilities.services.get("agent.decide_approval")
 
     private = owner_services(user_principal(app, OTHER))
     assert private is not None

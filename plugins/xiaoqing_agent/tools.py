@@ -555,7 +555,7 @@ _HISTORY_DESCRIPTION_CHARS = 80
 
 
 async def _chat_history(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
-    service = env.context.services.get("chat.history")
+    service = env.context.capabilities.services.get("chat.history")
     if service is None:
         raise ToolError("当前会话的聊天记录不可用。")
     payload: dict[str, Any] = {}
@@ -1177,7 +1177,7 @@ async def _run_xiaoqing_command(
 
 
 async def _ssh_servers(env: ToolEnv, _args: dict[str, Any]) -> ToolResult:
-    service = env.context.services.get("qingssh.agent_command")
+    service = env.context.capabilities.services.get("qingssh.agent_command")
     if service is None:
         raise ToolError("SSH 能力不可用")
     servers = await service({"op": "list"})
@@ -1187,7 +1187,7 @@ async def _ssh_servers(env: ToolEnv, _args: dict[str, Any]) -> ToolResult:
 
 
 async def _ssh_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
-    service = env.context.services.get("qingssh.agent_command")
+    service = env.context.capabilities.services.get("qingssh.agent_command")
     if service is None:
         raise ToolError("SSH 能力不可用")
     server            = string_arg(args, "server").strip()
@@ -1214,7 +1214,7 @@ async def _ssh_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
 
 
 async def _codex_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
-    service = env.context.services.get("codex.agent_task")
+    service = env.context.capabilities.services.get("codex.agent_task")
     if service is None:
         raise ToolError("Codex 能力不可用")
     prompt = string_arg(args, "prompt")
@@ -1429,7 +1429,7 @@ def _command_tools(add: Callable[..., None]) -> None:
 
 
 def _service_tools(env: ToolEnv, add: Callable[..., None]) -> None:
-    if "qingssh.agent_command" in env.context.services:
+    if "qingssh.agent_command" in env.context.capabilities.services:
         add("ssh_servers", _ssh_servers, "列出已配置的 SSH 服务器。")
         add(
             "ssh_run",
@@ -1441,7 +1441,7 @@ def _service_tools(env: ToolEnv, add: Callable[..., None]) -> None:
             command         = "string",
             timeout_seconds = _TIMEOUT_PROPERTY,
         )
-    if "codex.agent_task" in env.context.services:
+    if "codex.agent_task" in env.context.capabilities.services:
         add(
             "codex_run",
             _codex_run,
@@ -1486,7 +1486,7 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
     if local:
         _local_tools(env, add)
     _task_tools(add)
-    if "chat.history" in env.context.services:
+    if "chat.history" in env.context.capabilities.services:
         add(
             "chat_history",
             _chat_history,
@@ -1514,7 +1514,7 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
     if local or {
         "qingssh.agent_command",
         "codex.agent_task",
-    }.intersection(env.context.services):
+    }.intersection(env.context.capabilities.services):
         add(
             "wait",
             _wait,

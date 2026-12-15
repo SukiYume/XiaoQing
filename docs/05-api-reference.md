@@ -410,7 +410,6 @@ Core 把这次调用的信息和可用功能放进 `context`，再交给你的�
 | `session_manager` | `SessionManager` | Core 管理的会话存储。插件通过上下文的会话方法操作当前会话 |
 | `metrics` | `MetricsCollector` | 运行指标。`await context.metrics.record_plugin_execution(plugin_name, command_name, duration, is_error=False)` 记一次执行，`context.metrics.summary_snapshot()` 读取汇总 |
 | `capabilities` | `PluginCapabilities` | Core 按 Manifest 和当前身份交给插件使用的功能 |
-| `services` | `Mapping[str, Callable[..., Awaitable[Any]]]` | 与 `capabilities.services` 是同一份只读服务表，见 [Capability](#capability) |
 
 共享 HTTP Session 由应用创建和关闭。你在处理请求时直接使用它，不要自己关闭。
 
@@ -569,10 +568,10 @@ context.get_mute_remaining(group_id: PeerId) -> float
 
 ## Capability
 
-`context.capabilities` 提供当前主体可用的核心能力。`context.services` 与 `context.capabilities.services` 指向同一份只读服务表。例如 `smalltalk` 可以请求语音合成。
+`context.capabilities` 提供当前主体可用的核心能力。跨插件的服务都在只读服务表 `context.capabilities.services` 里。例如 `smalltalk` 可以请求语音合成。
 
 ```python
-voice = context.services.get("voice.synthesize_text")
+voice = context.capabilities.services.get("voice.synthesize_text")
 if voice is None:
     return segments("现在不能合成语音")
 audio = await voice({"text": "早上好"})
@@ -670,7 +669,7 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 
 ### 其他插件提供的能力
 
-在 `uses_services` 声明依赖。下表列出服务键和参数。一般用 `await context.services[name](payload)` 调用。`memory`、`companion` 和 `life_context` 同时提供方法组。
+在 `uses_services` 声明依赖。下表列出服务键和参数。一般用 `await context.capabilities.services[name](payload)` 调用。`memory`、`companion` 和 `life_context` 同时提供方法组。
 
 | 服务或方法组 | 使用方 | 输入和用途 | 条件 |
 |---|---|---|---|
@@ -697,15 +696,15 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 
 | 方法 | 作用 |
 |---|---|
-| `context.services["agent.handle_turn"](turn)` | 让 agent 判断是否接手。`turn` 的 `phase` 为 `decide` 时只判断，为 `act` 时带着判断结果去执行，不写就一次做完。返回 `None` 时照常聊天 |
-| `context.services["agent.report_delivery"]({"task_id": task_id, "delivered": delivered})` | 告诉 agent 当轮回复是否发出。`delivered` 使用 `True`、`False` 或 `None` |
-| `context.services["agent.schedules"]({})` | 列出私聊对象自己排着的任务。每项有任务内容 `task`、下次运行的 Unix 秒 `next_run_at` 和重复方式 `repeat`。在群里或 agent 关闭时返回空列表 |
+| `context.capabilities.services["agent.handle_turn"](turn)` | 让 agent 判断是否接手。`turn` 的 `phase` 为 `decide` 时只判断，为 `act` 时带着判断结果去执行，不写就一次做完。返回 `None` 时照常聊天 |
+| `context.capabilities.services["agent.report_delivery"]({"task_id": task_id, "delivered": delivered})` | 告诉 agent 当轮回复是否发出。`delivered` 使用 `True`、`False` 或 `None` |
+| `context.capabilities.services["agent.schedules"]({})` | 列出私聊对象自己排着的任务。每项有任务内容 `task`、下次运行的 Unix 秒 `next_run_at` 和重复方式 `repeat`。在群里或 agent 关闭时返回空列表 |
 
 这三个方法都要 `await`。
 
 #### `chat.history`
 
-`await context.services["chat.history"](payload)` 只读取发起人所在的会话。下面的字段都是可选的：
+`await context.capabilities.services["chat.history"](payload)` 只读取发起人所在的会话。下面的字段都是可选的：
 
 - `query`、`sender`：按文字或发言人筛选。
 - `count`：要读取的条数，范围是 1 到 50，默认 20。超出范围时使用默认值。
@@ -716,7 +715,7 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 
 #### `agent.overview`
 
-`await context.services["agent.overview"]({})` 返回这个人私聊中的任务、待批准的事和定时任务。agent 关闭时返回 `None`。返回值有四部分：
+`await context.capabilities.services["agent.overview"]({})` 返回这个人私聊中的任务、待批准的事和定时任务。agent 关闭时返回 `None`。返回值有四部分：
 
 - `running`：正在运行的任务。
 - `recent`：最近结束的任务。
@@ -725,8 +724,8 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 
 XiaoQing Companion 的网页还使用两个方法：
 
-- `await context.services["agent.decide_approval"]({"id": id, "approve": approve})` 批准或拒绝待批准项。批准时，agent 按当初保存的内容执行，不改参数。成功时返回 `{"state", "text"}`。项目不存在、已过期或 agent 不可用时，返回 `{"error": 说明}`。
-- `await context.services["agent.cancel_schedule"]({"id": id})` 删除这个人自己的定时任务，返回 `{"cancelled": 删没删}`。
+- `await context.capabilities.services["agent.decide_approval"]({"id": id, "approve": approve})` 批准或拒绝待批准项。批准时，agent 按当初保存的内容执行，不改参数。成功时返回 `{"state", "text"}`。项目不存在、已过期或 agent 不可用时，返回 `{"error": 说明}`。
+- `await context.capabilities.services["agent.cancel_schedule"]({"id": id})` 删除这个人自己的定时任务，返回 `{"cancelled": 删没删}`。
 
 服务表只包含已声明并通过授权的键。
 
@@ -734,8 +733,8 @@ XiaoQing Companion 的网页还使用两个方法：
 
 #### `arxiv.feedback` 与 `chat.rhythm`
 
-- `await context.services["arxiv.feedback"]({})` 返回 `{"relevant", "irrelevant"}`，值是两类论文的篇数。
-- `await context.services["chat.rhythm"]({})` 返回 `{"messages", "hours"}`，值是记录的消息条数，以及通常有人说话的钟点。
+- `await context.capabilities.services["arxiv.feedback"]({})` 返回 `{"relevant", "irrelevant"}`，值是两类论文的篇数。
+- `await context.capabilities.services["chat.rhythm"]({})` 返回 `{"messages", "hours"}`，值是记录的消息条数，以及通常有人说话的钟点。
 
 拥有数据的插件根据用户主体确定范围，调用方不能指定。
 
@@ -748,17 +747,17 @@ XiaoQing Companion 的网页还使用两个方法：
 
 #### `pendo.day_summary`
 
-`await context.services["pendo.day_summary"]({"scope": scope})` 查询 `scope` 指定的私聊对象（例如 `u-2-qq-gezdg`）今天的日程与待办。它返回 `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`。此刻有日程，或下一场会在 30 分钟内开始时，`busy_now` 为真。`next_event_in_minutes` 是离下一场开始的分钟数，今天后面没有日程时为 `None`。`scope` 写错时返回 `{"error": 说明}`。
+`await context.capabilities.services["pendo.day_summary"]({"scope": scope})` 查询 `scope` 指定的私聊对象（例如 `u-2-qq-gezdg`）今天的日程与待办。它返回 `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`。此刻有日程，或下一场会在 30 分钟内开始时，`busy_now` 为真。`next_event_in_minutes` 是离下一场开始的分钟数，今天后面没有日程时为 `None`。`scope` 写错时返回 `{"error": 说明}`。
 
 #### `pendo.current_items`
 
-`await context.services["pendo.current_items"]({})` 返回 `{"items": [...]}`，内容是发起人自己近期的日程和待办。发起人不是私聊时返回 `{"error": "private_scope_required"}`，数据库读不了时返回 `{"error": "database_unavailable"}`。
+`await context.capabilities.services["pendo.current_items"]({})` 返回 `{"items": [...]}`，内容是发起人自己近期的日程和待办。发起人不是私聊时返回 `{"error": "private_scope_required"}`，数据库读不了时返回 `{"error": "database_unavailable"}`。
 
 #### `chat.ledger_switched` 与 `chat.urgent_offer`
 
-Companion 改完账本开关后，调用 `await context.services["chat.ledger_switched"]({"scope": scope, "on": on})`。`scope` 是私聊或群的范围键（例如 `u-2-qq-gezdg`、`g-2-qq-gq2tm`），`on` 是改完的状态。聊天马上开始或停止记录这个会话的节律。
+Companion 改完账本开关后，调用 `await context.capabilities.services["chat.ledger_switched"]({"scope": scope, "on": on})`。`scope` 是私聊或群的范围键（例如 `u-2-qq-gezdg`、`g-2-qq-gq2tm`），`on` 是改完的状态。聊天马上开始或停止记录这个会话的节律。
 
-账本收下一条高优或快到期的素材后，Companion 调用 `await context.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})`。聊天会尽快检查是否要主动开口。聊天插件不在时，这两个调用都会抛出异常。
+账本收下一条高优或快到期的素材后，Companion 调用 `await context.capabilities.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})`。聊天会尽快检查是否要主动开口。聊天插件不在时，这两个调用都会抛出异常。
 
 载荷里的 `scope` 是私聊范围时，Core 先把它换成这个人现在的主账号的范围，再交给提供方。
 

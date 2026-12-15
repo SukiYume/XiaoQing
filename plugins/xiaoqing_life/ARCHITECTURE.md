@@ -231,7 +231,7 @@ flowchart TD
 
 ### 旅行服务
 
-Core 还规定，只有 `codex` 能提供 `codex.travel_postcards`，只有 `xiaoqing_life` 能使用。Core 只把 `context.services["codex.travel_postcards"]` 提供给定时任务的系统主体，也就是不代表任何用户的身份。Codex 在专用的 `life-travel` 会话里生成图片，一次任务最多 30 分钟。
+Core 还规定，只有 `codex` 能提供 `codex.travel_postcards`，只有 `xiaoqing_life` 能使用。Core 只把 `context.capabilities.services["codex.travel_postcards"]` 提供给定时任务的系统主体，也就是不代表任何用户的身份。Codex 在专用的 `life-travel` 会话里生成图片，一次任务最多 30 分钟。
 
 `scheduled_travel` 把绘图交给单独的后台任务，不占用上网和聊天的执行通道。当天已经有明信片、上一次还没完成，或插件正在关闭时，不会开始新的绘图。
 

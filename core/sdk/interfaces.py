@@ -287,7 +287,6 @@ class PluginContextProtocol(Protocol):
     # 同一插件实例在进程内共享这份状态。
     state       : dict[str, Any]
     principal   : PluginPrincipal
-    services    : Mapping[str, Callable[..., Awaitable[Any]]]
     capabilities: PluginCapabilities
 
     def timezone(self) -> ZoneInfo: ...

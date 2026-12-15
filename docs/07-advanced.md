@@ -163,7 +163,7 @@ CHIME 和地震快讯各自创建 `Fanout(filename, commit)`，每个实例拥�
 }
 ```
 
-插件通过 `context.services` 调用已获授权的服务。例如，`smalltalk` 使用 `await context.services["voice.synthesize_text"]({"text": text})`。
+插件通过 `context.capabilities.services` 调用已获授权的服务。例如，`smalltalk` 使用 `await context.capabilities.services["voice.synthesize_text"]({"text": text})`。
 
 每次调用时，Core 按提供方的声明核对调用方、发起人的身份和命令权限。服务调用使用提供方的排队、并发与超时策略。
 

@@ -410,7 +410,6 @@ Use these properties for Core's network, sending, metrics, and other features:
 | `session_manager` | `SessionManager` | Core-owned session storage. Plugins use the session methods on their context to work within the current conversation |
 | `metrics` | `MetricsCollector` | Runtime metrics. `await context.metrics.record_plugin_execution(plugin_name, command_name, duration, is_error=False)` records one execution, and `context.metrics.summary_snapshot()` reads a summary |
 | `capabilities` | `PluginCapabilities` | Features Core gives your plugin based on its manifest and the current identity |
-| `services` | `Mapping[str, Callable[..., Awaitable[Any]]]` | The same read-only service mapping as `capabilities.services`. See [Capability](#capability) |
 
 The application creates and closes the shared HTTP session. Use it while handling a request, but don't close it yourself.
 
@@ -569,10 +568,10 @@ See the [command entry index](09-plugins.md#command-entry-index) for the full li
 
 ## Capability
 
-`context.capabilities` exposes core capabilities for the current principal. `context.services` and `context.capabilities.services` expose the same read-only service mapping. For example, `smalltalk` requests speech synthesis as follows.
+`context.capabilities` exposes core capabilities for the current principal. Services from other plugins are in the read-only mapping `context.capabilities.services`. For example, `smalltalk` requests speech synthesis as follows.
 
 ```python
-voice = context.services.get("voice.synthesize_text")
+voice = context.capabilities.services.get("voice.synthesize_text")
 if voice is None:
     return segments("现在不能合成语音")
 audio = await voice({"text": "早上好"})
@@ -670,7 +669,7 @@ This is `core.sdk.web.WebAccess`. See [Web interface](#web-interface-coresdkweb)
 
 ### Capabilities provided by other plugins
 
-Declare dependencies in `uses_services`. The table lists the keys and inputs for `await context.services[name](payload)`. The `memory`, `companion` and `life_context` groups also expose named methods.
+Declare dependencies in `uses_services`. The table lists the keys and inputs for `await context.capabilities.services[name](payload)`. The `memory`, `companion` and `life_context` groups also expose named methods.
 
 | Service or group | Consumer | Input and purpose | Conditions |
 |---|---|---|---|
@@ -697,15 +696,15 @@ Declare dependencies in `uses_services`. The table lists the keys and inputs for
 
 | Method | What it does |
 |---|---|
-| `context.services["agent.handle_turn"](turn)` | Asks the agent whether to take over. With `phase` set to `decide` in `turn` it only decides, with `act` it runs using that decision, and without `phase` it does both at once. A result of `None` means chat continues normally |
-| `context.services["agent.report_delivery"]({"task_id": task_id, "delivered": delivered})` | Tells the agent whether the current reply was sent. Pass `True`, `False`, or `None` for `delivered` |
-| `context.services["agent.schedules"]({})` | Lists the private-chat person's scheduled tasks. Each item has the task in `task`, the next run's Unix time in seconds in `next_run_at`, and the repeat schedule in `repeat`. It returns an empty list in groups and when the agent is off |
+| `context.capabilities.services["agent.handle_turn"](turn)` | Asks the agent whether to take over. With `phase` set to `decide` in `turn` it only decides, with `act` it runs using that decision, and without `phase` it does both at once. A result of `None` means chat continues normally |
+| `context.capabilities.services["agent.report_delivery"]({"task_id": task_id, "delivered": delivered})` | Tells the agent whether the current reply was sent. Pass `True`, `False`, or `None` for `delivered` |
+| `context.capabilities.services["agent.schedules"]({})` | Lists the private-chat person's scheduled tasks. Each item has the task in `task`, the next run's Unix time in seconds in `next_run_at`, and the repeat schedule in `repeat`. It returns an empty list in groups and when the agent is off |
 
 Await all three methods.
 
 #### `chat.history`
 
-`await context.services["chat.history"](payload)` only reads the initiator's current chat. These fields are optional:
+`await context.capabilities.services["chat.history"](payload)` only reads the initiator's current chat. These fields are optional:
 
 - `query` and `sender`: Filter by text or sender.
 - `count`: Number of messages to read, from 1 to 50. The default is 20, which is also used for out-of-range values.
@@ -716,7 +715,7 @@ The result includes the scope key `chat`, `messages`, `total`, `matched`, `earli
 
 #### `agent.overview`
 
-`await context.services["agent.overview"]({})` returns this person's private-chat tasks, pending approvals, and scheduled tasks. It returns `None` when the agent is off. The result has four parts:
+`await context.capabilities.services["agent.overview"]({})` returns this person's private-chat tasks, pending approvals, and scheduled tasks. It returns `None` when the agent is off. The result has four parts:
 
 - `running`: Tasks that are running.
 - `recent`: Recently finished tasks.
@@ -725,8 +724,8 @@ The result includes the scope key `chat`, `messages`, `total`, `matched`, `earli
 
 The XiaoQing Companion web page also uses two other methods:
 
-- `await context.services["agent.decide_approval"]({"id": id, "approve": approve})` approves or rejects a pending item. If approved, the agent runs the stored action without changing its arguments. On success, it returns `{"state", "text"}`. If the item does not exist or has expired, or the agent is unavailable, it returns `{"error": description}`.
-- `await context.services["agent.cancel_schedule"]({"id": id})` deletes one of the person's scheduled tasks and returns `{"cancelled": bool}`.
+- `await context.capabilities.services["agent.decide_approval"]({"id": id, "approve": approve})` approves or rejects a pending item. If approved, the agent runs the stored action without changing its arguments. On success, it returns `{"state", "text"}`. If the item does not exist or has expired, or the agent is unavailable, it returns `{"error": description}`.
+- `await context.capabilities.services["agent.cancel_schedule"]({"id": id})` deletes one of the person's scheduled tasks and returns `{"cancelled": bool}`.
 
 The mapping contains only declared and authorized keys.
 
@@ -734,8 +733,8 @@ A plugin that provides a service can read its payload with two functions from `c
 
 #### `arxiv.feedback` and `chat.rhythm`
 
-- `await context.services["arxiv.feedback"]({})` returns `{"relevant", "irrelevant"}` with the number of papers in each group.
-- `await context.services["chat.rhythm"]({})` returns `{"messages", "hours"}` with the recorded message count and the hours when people usually talk.
+- `await context.capabilities.services["arxiv.feedback"]({})` returns `{"relevant", "irrelevant"}` with the number of papers in each group.
+- `await context.capabilities.services["chat.rhythm"]({})` returns `{"messages", "hours"}` with the recorded message count and the hours when people usually talk.
 
 The plugin that owns the data gets the scope from the user principal. The caller cannot choose it.
 
@@ -748,17 +747,17 @@ Any principal can call them, but `scope` must be a private scope such as `u-2-qq
 
 #### `pendo.day_summary`
 
-`await context.services["pendo.day_summary"]({"scope": scope})` checks today's events and to-dos for the private-chat person given by `scope` (for example `u-2-qq-gezdg`). It returns `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`. `busy_now` is true during an event or when the next one starts within 30 minutes. `next_event_in_minutes` is the number of minutes until the next event, or `None` if nothing else starts today. An invalid `scope` returns `{"error": description}`.
+`await context.capabilities.services["pendo.day_summary"]({"scope": scope})` checks today's events and to-dos for the private-chat person given by `scope` (for example `u-2-qq-gezdg`). It returns `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`. `busy_now` is true during an event or when the next one starts within 30 minutes. `next_event_in_minutes` is the number of minutes until the next event, or `None` if nothing else starts today. An invalid `scope` returns `{"error": description}`.
 
 #### `pendo.current_items`
 
-`await context.services["pendo.current_items"]({})` returns `{"items": [...]}` with the initiator's own upcoming events and to-dos. It returns `{"error": "private_scope_required"}` when the initiator is not in a private chat, and `{"error": "database_unavailable"}` when the database cannot be read.
+`await context.capabilities.services["pendo.current_items"]({})` returns `{"items": [...]}` with the initiator's own upcoming events and to-dos. It returns `{"error": "private_scope_required"}` when the initiator is not in a private chat, and `{"error": "database_unavailable"}` when the database cannot be read.
 
 #### `chat.ledger_switched` and `chat.urgent_offer`
 
-After changing a ledger's switch, Companion calls `await context.services["chat.ledger_switched"]({"scope": scope, "on": on})`. `scope` is a private or group scope key (for example `u-2-qq-gezdg` or `g-2-qq-gq2tm`), and `on` is the new state. Chat immediately starts or stops recording that chat's rhythm.
+After changing a ledger's switch, Companion calls `await context.capabilities.services["chat.ledger_switched"]({"scope": scope, "on": on})`. `scope` is a private or group scope key (for example `u-2-qq-gezdg` or `g-2-qq-gq2tm`), and `on` is the new state. Chat immediately starts or stops recording that chat's rhythm.
 
-When a ledger accepts high-importance or soon-due material, Companion calls `await context.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})`. Chat checks as soon as it can whether it should start a conversation. Both calls raise an exception if the chat plugin is absent.
+When a ledger accepts high-importance or soon-due material, Companion calls `await context.capabilities.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})`. Chat checks as soon as it can whether it should start a conversation. Both calls raise an exception if the chat plugin is absent.
 
 When the `scope` in a payload is a private scope, Core first replaces it with the scope of that person's current primary account, then passes it to the provider.
 
