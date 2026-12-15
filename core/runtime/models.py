@@ -1,3 +1,5 @@
+"""plugin.json 的数据模型：字段、默认值和加载前的全部校验。"""
+
 import re
 from typing import Any, Literal
 
@@ -6,29 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, m
 from core.runtime.plugin_execution import PluginConcurrency
 from core.sdk.address import parse_owner_id
 from core.sdk.interfaces import GROUP_TARGET_MODES, ScheduleDeliveryMode
-
-
-def canonical_plugin_name(raw: str) -> str:
-    """插件名：小写 ASCII 的 Python 标识符，和目录名、模块名、数据目录名一致。"""
-
-    if not (raw.isascii() and raw.isidentifier() and raw == raw.lower()):
-        raise ValueError("plugin name must be one lowercase ASCII Python identifier")
-    return raw
-
-
-def canonical_python_entry(raw: str) -> str:
-    """插件入口：``.py`` 源文件的 POSIX 相对路径，每一层都是 ASCII 标识符，对应一个模块名。"""
-
-    parts = raw.removesuffix(".py").split("/")
-    if (
-        not raw.endswith(".py")
-        or not all(part.isascii() and part.isidentifier() for part in parts)
-        or (len(parts) > 1 and parts[0].lower() == "data")
-        or parts[-1] == "__init__"
-    ):
-        raise ValueError("plugin entry must map to one canonical Python module name")
-    return raw
-
 
 CommandContext    = Literal["private", "group"]
 CommandPermission = Literal["public", "bot_admin", "group_admin"]
@@ -47,24 +26,6 @@ def _validate_command_token(value: str, *, description: str) -> str:
     if not value or "." in value or any(character.isspace() for character in value):
         raise ValueError(f"{description} must be a non-empty token without dots or whitespace")
     return value
-
-
-def _validate_command_children(
-    children: list["PluginCommandNodeManifest"],
-) -> list["PluginCommandNodeManifest"]:
-    """保证同级规范名和别名唯一，避免帮助目录与真实解析产生歧义。"""
-
-    claimed: dict[str, str] = {}
-    for child in children:
-        for token in (child.name, *child.aliases):
-            normalized = token.casefold()
-            previous   = claimed.get(normalized)
-            if previous is not None:
-                raise ValueError(
-                    f"command token {token!r} conflicts with sibling command {previous!r}"
-                )
-            claimed[normalized] = child.name
-    return children
 
 
 class _CommandManifest(BaseModel):
@@ -109,7 +70,23 @@ class _CommandManifest(BaseModel):
             raise ValueError("command examples must not be empty")
         return values
 
-    _validate_subcommands = field_validator("subcommands")(_validate_command_children)
+    @field_validator("subcommands")
+    @classmethod
+    def _validate_subcommands(
+        cls, children: list["PluginCommandNodeManifest"]
+    ) -> list["PluginCommandNodeManifest"]:
+        """同级的规范名和别名不能重复，帮助目录和实际解析才对得上。"""
+
+        claimed: dict[str, str] = {}
+        for child in children:
+            for token in (child.name, *child.aliases):
+                previous = claimed.get(token.casefold())
+                if previous is not None:
+                    raise ValueError(
+                        f"command token {token!r} conflicts with sibling command {previous!r}"
+                    )
+                claimed[token.casefold()] = child.name
+        return children
 
 
 class PluginCommandNodeManifest(_CommandManifest):
@@ -201,9 +178,8 @@ class PluginServiceManifest(BaseModel):
 
     name    : str
     callback: str
-    callers : list[str] | None = (
-        None  # 能调用的插件；省略时是开放服务，声明了 uses_services 就能调用
-    )
+    # 能调用的插件；省略时是开放服务，声明了 uses_services 就能调用
+    callers: list[str] | None = None
     # 调用时的身份：user 是有人发起的，present 是本人此刻在私聊里，private 是某人的私聊范围，
     # system 是定时任务，person_only 只能经 person_services 按私聊范围读取。
     subject: Literal[
@@ -240,6 +216,10 @@ class PluginServiceManifest(BaseModel):
         return value
 
 
+# 登录站点里由 Core 自己使用的位置。
+_RESERVED_WEB_PATHS = frozenset({"/session", "/shared"})
+
+
 class PluginWebManifest(BaseModel):
     """插件的网页。写 ``path`` 和 ``title`` 的挂在登录站点里；写 ``public`` 的不用登录，在配置的端口上单独公开。"""
 
@@ -273,9 +253,6 @@ class PluginWebManifest(BaseModel):
             raise ValueError("web needs either a path with a title or public: true")
         return self
 
-
-# 登录站点里由 Core 自己使用的位置。
-_RESERVED_WEB_PATHS = frozenset({"/session", "/shared"})
 
 # Core 自己的特权能力只发给这里写明的插件。
 _CAPABILITY_CONTRACTS = {
@@ -327,7 +304,11 @@ class PluginManifest(BaseModel):
     @field_validator("name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
-        return canonical_plugin_name(value)
+        """插件名是小写 ASCII 的 Python 标识符，和目录名、模块名、数据目录名一致。"""
+
+        if not (value.isascii() and value.isidentifier() and value == value.lower()):
+            raise ValueError("plugin name must be one lowercase ASCII Python identifier")
+        return value
 
     @field_validator("forget", "owner_data")
     @classmethod
@@ -339,7 +320,17 @@ class PluginManifest(BaseModel):
     @field_validator("entry")
     @classmethod
     def _validate_entry(cls, value: str) -> str:
-        return canonical_python_entry(value)
+        """入口是 ``.py`` 源文件的 POSIX 相对路径，每一层都是 ASCII 标识符，对应一个模块名。"""
+
+        parts = value.removesuffix(".py").split("/")
+        if (
+            not value.endswith(".py")
+            or not all(part.isascii() and part.isidentifier() for part in parts)
+            or (len(parts) > 1 and parts[0].lower() == "data")
+            or parts[-1] == "__init__"
+        ):
+            raise ValueError("plugin entry must map to one canonical Python module name")
+        return value
 
     @model_validator(mode="after")
     def _validate_service_contracts(self) -> "PluginManifest":
