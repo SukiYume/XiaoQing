@@ -1,3 +1,5 @@
+"""插件的加载和卸载：读清单、导入入口、发布命令和服务，给每次回调建上下文。"""
+
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +15,7 @@ from typing import Any, cast
 
 from core.runtime.models import PluginManifest, PluginServiceManifest
 from core.runtime.plugin_execution import PluginExecutionGate, PluginExecutionPolicy
+from core.sdk.address import PeerId
 from core.sdk.execution import DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT, PluginDrainResult, PluginSyncBroker
 from core.sdk.interfaces import PluginContextProtocol, PluginPrincipal
 from core.sdk.router import CommandRouter, CommandSpec
@@ -321,18 +324,17 @@ class PluginManager:
     def resolve_service(
         self, *, caller_plugin: str, service_name: str
     ) -> tuple[LoadedPlugin, LoadedPluginService]:
-        """Core 解析当前已绑定的服务并复核生命周期状态。插件只取得固定类型的能力对象。"""
+        """找到服务的提供方，并按清单核对调用方；没有已加载的提供方或不许调用时抛错。"""
 
         # 卸载时先关执行门再收回服务，还在表里的提供方都接受调用。
         binding = self._services.get(service_name)
         if binding is None:
             raise RuntimeError(f"plugin service is unavailable: {service_name}")
-        loaded = self._plugins[binding.owner]
+        loaded  = self._plugins[binding.owner]
+        callers = binding.callers
         # 已注册的调用方每次按当前清单复核，旧上下文不能越过撤销和关闭。
         caller  = self._plugins.get(caller_plugin)
-        allowed = (
-            caller_plugin in binding.callers if binding.callers is not None else caller is not None
-        )
+        allowed = caller_plugin in callers if callers is not None else caller is not None
         if caller is not None:
             allowed = (
                 allowed
@@ -348,8 +350,8 @@ class PluginManager:
     def build_context(
         self,
         plugin_name: str,
-        user_id: int | str | None         = None,
-        group_id: int | str | None        = None,
+        user_id: PeerId | None            = None,
+        group_id: PeerId | None           = None,
         request_id: str | None            = None,
         principal: PluginPrincipal | None = None,
     ) -> PluginContextProtocol:
