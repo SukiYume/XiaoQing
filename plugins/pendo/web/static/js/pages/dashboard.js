@@ -154,11 +154,13 @@ function renderActiveTaskItem(task) {
         : task.plan_date
           ? `计划 ${task.plan_date}`
           : '未安排日期';
+    // 标题全是空白的待办会存成空标题
+    const taskTitle = task.title || '(无标题)';
     return `
         <label class="card dashboard-task-item">
-            <input type="checkbox" data-task-id="${escapeHtml(task.id)}" aria-label="完成待办：${escapeHtml(task.title)}">
+            <input type="checkbox" data-task-id="${escapeHtml(task.id)}" aria-label="完成待办：${escapeHtml(taskTitle)}">
             <div>
-                <div class="dashboard-task-title">${escapeHtml(task.title)}</div>
+                <div class="dashboard-task-title">${escapeHtml(taskTitle)}</div>
                 <div class="dashboard-task-meta">
                     <span class="tag dashboard-meta-pill">待办</span>
                     <span class="tag dashboard-meta-pill">${PRIORITY_LABELS[task.priority]}</span>
@@ -174,7 +176,7 @@ function renderCompletedTaskItem(task) {
         <article class="card dashboard-task-item is-completed">
             <span class="dashboard-task-complete-dot" aria-hidden="true"></span>
             <div>
-                <div class="dashboard-task-title is-done">${escapeHtml(task.title)}</div>
+                <div class="dashboard-task-title is-done">${escapeHtml(task.title || '(无标题)')}</div>
                 <div class="dashboard-task-meta">
                     <span class="tag dashboard-meta-pill">已完成</span>
                     <span class="tag dashboard-meta-pill">${formatDateTime(task.completed_at)}</span>
