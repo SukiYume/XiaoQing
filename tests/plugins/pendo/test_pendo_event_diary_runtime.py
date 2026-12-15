@@ -25,7 +25,10 @@ def test_chat_creation_and_display_follow_the_user_timezone(db, kind, timezone_n
     if timezone_name:
         db.update_user_settings("qq:1001", {"timezone": timezone_name})
     selected = timezone_name or "Asia/Shanghai"
-    parsed   = {"title": "会议", "start_time": "2030-01-02T09:00:00"}
+    offset   = "-08:00" if timezone_name else "+08:00"
+    # 提醒一条带偏移、一条是墙钟（规则解析和 AI 解析各给一种写法），都按用户时区算提前量
+    reminders = [f"2030-01-02T08:00:00{offset}", "2030-01-02T08:30:00"]
+    parsed    = {"title": "会议", "start_time": "2030-01-02T09:00:00", "remind_times": reminders}
     if kind == "recurring":
         parsed["rrule"] = "FREQ=DAILY;COUNT=2"
     elif kind == "multi_node":
@@ -42,7 +45,10 @@ def test_chat_creation_and_display_follow_the_user_timezone(db, kind, timezone_n
     starts = sorted(
         datetime.fromisoformat(item.start_time).astimezone(ZoneInfo(selected)) for item in items
     )
-    assert starts[0].isoformat() == f"2030-01-02T09:00:00{'-08:00' if timezone_name else '+08:00'}"
+    assert starts[0].isoformat() == f"2030-01-02T09:00:00{offset}"
+    start = datetime.fromisoformat(first.start_time)
+    leads = sorted((start - datetime.fromisoformat(value)).seconds for value in first.remind_times)
+    assert leads == [0, 1800, 3600]
     assert "2030-01-02 09:00" in asyncio.run(handler.view_event("qq:1001", first.id))["message"]
 
     # 换到东京：同一时刻显示成东京的钟点，日期范围也按东京的日界取
