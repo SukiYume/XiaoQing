@@ -64,7 +64,8 @@ CATEGORY_KEYWORDS  : Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
 def parse_by_rules(text: str, now: datetime) -> dict[str, Any]:
     """按关键词解析一条日程；``now`` 带用户时区，缺开始时间时由调用方追问。
 
-    像待办的句子（提交、截止……）只认截止时间，把它当作日程的开始；像笔记的句子不认时间。
+    像待办的句子（提交、截止……）只取写明的时间（说截止时取截止时间）当作日程的开始，不认结束时间、
+    地点和重复；像笔记的句子不认时间。
     """
     result: dict[str, Any] = {
         "title"   : text[:50],
@@ -76,7 +77,7 @@ def parse_by_rules(text: str, now: datetime) -> dict[str, Any]:
 
     time_info = _extract_time(text, now)
     if item_type is ItemType.TASK:
-        found = {"start_time": time_info.get("deadline_at")}
+        found = {"start_time": time_info.get("deadline_at") or time_info.get("start_time")}
     else:
         found = {
             "start_time": time_info.get("start_time"),

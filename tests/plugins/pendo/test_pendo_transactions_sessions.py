@@ -193,15 +193,17 @@ def test_ai_parser_build_remind_times_uses_user_timezone(db, monkeypatch):
     assert remind_times == ["2030-01-01T09:00:00-08:00"]
 
 
-async def test_ai_parser_rule_fallback_preserves_absolute_reminder_times(monkeypatch, db):
-    # 没有接入模型能力，解析退回规则；规则按开始时间算出的绝对提醒时间必须原样保留。
+@pytest.mark.parametrize("subject", ["开会", "提交报告"])
+async def test_ai_parser_rule_fallback_keeps_start_time_and_reminder(monkeypatch, db, subject):
+    # 没有接入模型能力，解析退回规则；像待办的说法（提交……）同样留下写明的时间，提醒按它算。
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, tzinfo=UTC), ai_parser)
     parser = AIParser(db)
 
     result = await parser.parse_event_with_ai(
-        "2030-01-02 10:00 开会，提前1小时提醒", "u-rule-reminder"
+        f"2030-01-02 10:00 {subject}，提前1小时提醒", "u-rule-reminder"
     )
 
+    assert result.get("start_time") == "2030-01-02T10:00:00+08:00"
     assert result["remind_times"] == ["2030-01-02T09:00:00+08:00"]
 
 
