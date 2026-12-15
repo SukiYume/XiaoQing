@@ -389,14 +389,52 @@ class LedgerHandler(DbOpsMixin):
         if step == "merchant":
             return await self._step_merchant(user_id, text, data, context)
         steps = {
-            "transaction_type": self._step_transaction_type,
             "amount"          : self._step_amount,
+            "description"     : self._step_description,
+            "transaction_type": self._step_transaction_type,
             "account"         : self._step_account,
             "counter_account" : self._step_counter_account,
             "category"        : self._step_category,
-            "description"     : self._step_description,
         }
         return steps[step](text, data, session)
+
+    def _step_amount(self, text: str, data: dict[str, Any], session: Session) -> CommandMessage:
+        """步骤1: 输入金额"""
+        try:
+            data["amount_cents"] = ledger_amount_to_cents(text)
+        except (ArithmeticError, ValueError):
+            return {"status": "info", "message": "❌ 请输入大于0的有效金额："}
+
+        session.set("data", data)
+        session.set("step", "description")
+        return {"status": "success", "message": '📝 请输入描述（简要说明，如"午饭"）：'}
+
+    def _step_description(
+        self, text: str, data: dict[str, Any], session: Session
+    ) -> CommandMessage:
+        """步骤2: 输入描述"""
+        if not text:
+            return {"status": "info", "message": "❌ 描述不能为空，请输入："}
+        # 在这一步就校验长度：留到最后保存才失败，用户改不了已经填过的描述。
+        if len(text) > MAX_TITLE_CHARS:
+            return {
+                "status" : "info",
+                "message": f"❌ 描述不能超过 {MAX_TITLE_CHARS} 个字符，请重新输入：",
+            }
+
+        data["title"] = text
+        session.set("data", data)
+        session.set("step", "transaction_type")
+        return {
+            "status": "success",
+            "message": (
+                "📌 请选择收支类型：\n\n"
+                "1️⃣ 支出\n"
+                "2️⃣ 收入\n"
+                "3️⃣ 转账\n\n"
+                '(输入 1/2/3，或直接输入"支出"/"收入"/"转账")'
+            ),
+        }
 
     def _step_transaction_type(
         self, text: str, data: dict[str, Any], session: Session
@@ -445,7 +483,7 @@ class LedgerHandler(DbOpsMixin):
     def _step_counter_account(
         self, text: str, data: dict[str, Any], session: Session
     ) -> CommandMessage:
-        """步骤5: 输入转账目标账户。"""
+        """步骤5（转账）: 输入转入账户。"""
         counter, error = self._parse_account_choice(text, default_allowed=False)
         if error:
             return {"status": "info", "message": error}
@@ -457,19 +495,8 @@ class LedgerHandler(DbOpsMixin):
         session.set("step", "merchant")
         return {"status": "success", "message": "🏷️ 请输入商户/对方（可输入 0 或 跳过）："}
 
-    def _step_amount(self, text: str, data: dict[str, Any], session: Session) -> CommandMessage:
-        """步骤1: 输入金额"""
-        try:
-            data["amount_cents"] = ledger_amount_to_cents(text)
-        except (ArithmeticError, ValueError):
-            return {"status": "info", "message": "❌ 请输入大于0的有效金额："}
-
-        session.set("data", data)
-        session.set("step", "description")
-        return {"status": "success", "message": '📝 请输入描述（简要说明，如"午饭"）：'}
-
     def _step_category(self, text: str, data: dict[str, Any], session: Session) -> CommandMessage:
-        """步骤5: 选择分类"""
+        """步骤5（收支）: 选择分类"""
         tx_type    = data.get("transaction_type", "expense")
         categories = LEDGER_EXPENSE_CATEGORIES if tx_type == "expense" else LEDGER_INCOME_CATEGORIES
 
@@ -528,33 +555,6 @@ class LedgerHandler(DbOpsMixin):
                 ),
             }
         return result
-
-    def _step_description(
-        self, text: str, data: dict[str, Any], session: Session
-    ) -> CommandMessage:
-        """步骤2: 输入描述，然后进入类型选择"""
-        if not text:
-            return {"status": "info", "message": "❌ 描述不能为空，请输入："}
-        # 在这一步就校验长度：留到最后保存才失败，用户改不了已经填过的描述。
-        if len(text) > MAX_TITLE_CHARS:
-            return {
-                "status" : "info",
-                "message": f"❌ 描述不能超过 {MAX_TITLE_CHARS} 个字符，请重新输入：",
-            }
-
-        data["title"] = text
-        session.set("data", data)
-        session.set("step", "transaction_type")
-        return {
-            "status": "success",
-            "message": (
-                "📌 请选择收支类型：\n\n"
-                "1️⃣ 支出\n"
-                "2️⃣ 收入\n"
-                "3️⃣ 转账\n\n"
-                '(输入 1/2/3，或直接输入"支出"/"收入"/"转账")'
-            ),
-        }
 
     @staticmethod
     def _build_category_prompt(transaction_type: str) -> str:
