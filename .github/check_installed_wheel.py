@@ -1,4 +1,4 @@
-"""Check installed modules and bundled resources from an isolated wheel environment."""
+"""在只装了 wheel 的隔离环境里检查：模块和插件目录都来自安装环境，入口以当前目录为运行根，随包资源都在且不为空。"""
 
 from __future__ import annotations
 
@@ -41,8 +41,9 @@ def main() -> None:
     import main as entrypoint
     from core.shared.config import default_root
 
-    if not entrypoint._plugins_dir().is_relative_to(prefix):
-        raise RuntimeError(f"Installed plugins escaped installation: {entrypoint._plugins_dir()}")
+    plugins_dir = entrypoint._plugins_dir()
+    if not plugins_dir.is_relative_to(prefix):
+        raise RuntimeError(f"Installed plugins escaped installation: {plugins_dir}")
     if default_root() != Path.cwd():
         raise RuntimeError(
             f"Installed entry does not run in the working directory: {default_root()}"
