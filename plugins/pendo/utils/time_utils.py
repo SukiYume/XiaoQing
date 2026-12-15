@@ -59,7 +59,7 @@ class TimezoneHelper:
             raise ValueError("Empty datetime string")
 
         # 解析后检查 tzinfo；字符串分隔符数量不能可靠表示时区信息。
-        dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(dt_str)
         return dt.astimezone(tz) if dt.tzinfo is not None else dt.replace(tzinfo=tz)
 
     @staticmethod
@@ -69,15 +69,6 @@ class TimezoneHelper:
             return TimezoneHelper.parse(dt_str, tz)
         except (TypeError, ValueError):
             return None
-
-    @staticmethod
-    def format_for_storage(dt: datetime) -> str:
-        """把带时区的时间换成 UTC 用于存储。"""
-        if dt.tzinfo is None:
-            raise ValueError(
-                "naive datetime is not accepted for storage; supply an explicit timezone"
-            )
-        return dt.astimezone(UTC).isoformat()
 
 
 def is_valid_timezone(name: object) -> bool:
@@ -174,7 +165,7 @@ def normalize_datetime_for_storage(value: object, field_name: str, zone: ZoneInf
         if not text:
             raise ValueError(f"{field_name} is required")
         try:
-            parsed = datetime.fromisoformat(next_day_midnight(text).replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(next_day_midnight(text))
         except ValueError as exc:
             raise ValueError(f"Invalid {field_name}, expected ISO datetime") from exc
     if parsed.utcoffset() is None:
@@ -343,8 +334,7 @@ def _calendar_keyword_ranges(now: datetime) -> dict[str, tuple[datetime, datetim
     }
 
 
-# 日历关键字（今天、本周……）的全部写法；只需判断“像不像时间范围”的调用方（如导出命令）共用它，
-# 不再各自抄一份。
+# 日历关键字（今天、本周……）的全部写法；只需判断“像不像时间范围”的调用方（如导出命令）用它。
 CALENDAR_RANGE_KEYWORDS: Final = frozenset(_calendar_keyword_ranges(datetime(2000, 1, 1)))
 
 

@@ -96,7 +96,7 @@ class ItemFormatter:
     def format_datetime(dt_str: str, fmt: str = "%Y-%m-%d %H:%M", *, tz: tzinfo) -> str:
         """按用户时区显示 ISO 时间，解析失败时保留原值。"""
         try:
-            parsed = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(dt_str)
             if parsed.tzinfo is not None:
                 parsed = parsed.astimezone(tz)
             return parsed.strftime(fmt)

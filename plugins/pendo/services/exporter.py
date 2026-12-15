@@ -291,7 +291,7 @@ class ExporterService:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
                 dt = datetime.strptime(text, "%Y-%m-%d")
             else:
-                dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                dt = datetime.fromisoformat(text)
         except ValueError:
             return None
 

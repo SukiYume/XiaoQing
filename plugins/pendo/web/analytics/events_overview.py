@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
 
@@ -151,17 +151,13 @@ def _build_reminder_rows(
 
 
 def _summarize_reminders_in_range(
-    reminder_rows: list[JsonObject],
-    range_start_day: date,
-    range_end_day: date,
-    user_timezone: ZoneInfo,
+    reminder_rows: list[JsonObject], range_start_day: date, range_end_day: date
 ) -> _ReminderSummary:
-    """统计范围内的提醒。"""
+    """统计范围内的提醒；行里的时间已按用户时区写出，直接取日期。"""
 
     counts: dict[ReminderStatus, int] = {"pending": 0, "sent": 0, "confirmed": 0}
     for row in reminder_rows:
-        remind_at = datetime.fromisoformat(row["time"]).astimezone(user_timezone)
-        if range_start_day <= remind_at.date() <= range_end_day:
+        if range_start_day <= date.fromisoformat(row["time"][:10]) <= range_end_day:
             counts[row["status"]] += 1
     return _ReminderSummary(
         total     = sum(counts.values()),
@@ -207,7 +203,6 @@ def _prepare_overview_events(
             _build_reminder_rows(event, logs_by_event.get(event.id, {}).values(), user_timezone),
             range_start_day,
             range_end_day,
-            user_timezone,
         )
         if not _event_matches_reminder(reminder_summary, reminder_filter):
             continue

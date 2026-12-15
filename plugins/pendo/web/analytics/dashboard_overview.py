@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
@@ -65,13 +64,9 @@ def _scheduled_events(
 
 
 def _recent_counts(
-    db: Database,
-    owner_id: str,
-    user_timezone: ZoneInfo,
-    start_time: datetime,
-    end_time: datetime,
+    db: Database, owner_id: str, start_time: datetime, end_time: datetime
 ) -> tuple[int, int]:
-    """用一次聚合查询统计近三十天日记和已完成任务。"""
+    """用一次聚合查询统计近三十天日记和已完成任务；``start_time``、``end_time`` 是用户时区的时刻。"""
 
     row = (
         db.get_connection()
@@ -93,8 +88,8 @@ def _recent_counts(
             (
                 start_time.date().isoformat(),
                 end_time.date().isoformat(),
-                TimezoneHelper.format_for_storage(start_time.replace(tzinfo=user_timezone)),
-                TimezoneHelper.format_for_storage(end_time.replace(tzinfo=user_timezone)),
+                start_time.astimezone(UTC).isoformat(),
+                end_time.astimezone(UTC).isoformat(),
                 owner_id,
             ),
         )
@@ -107,7 +102,7 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
     """构建当前用户的完整看板响应。"""
 
     user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
-    current = TimezoneHelper.now(user_timezone).replace(tzinfo=None, microsecond=0)
+    current = TimezoneHelper.now(user_timezone).replace(microsecond=0)
     today_date = current.date()
     month_start_date, month_end_date = month_bounds(today_date)
     agenda_end_date = (current + timedelta(days=21)).date()
@@ -155,7 +150,7 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
     events_agenda = [entry for day, entry in scheduled_events if day <= agenda_end_date]
 
     recent_diary_count, recent_completed_count = _recent_counts(
-        db, owner_id, user_timezone, current - timedelta(days=30), current
+        db, owner_id, current - timedelta(days=30), current
     )
 
     return {
