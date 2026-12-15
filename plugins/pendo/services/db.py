@@ -1250,7 +1250,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
     def delete_item(self, item_id: str, *, owner_id: str, action: str | None = None) -> bool:
         """软删除一个匹配用户的条目；未匹配时不得触碰其附属数据。给出 ``action`` 时记一条可撤销的删除日志。"""
-        with self.transaction() as conn:
+        # 即时事务：同一条目的两次并发删除只有一次读到它还在
+        with self.transaction(immediate=True) as conn:
             cursor = conn.cursor()
             row    = cursor.execute(
                 "SELECT type FROM items WHERE id = ? AND owner_id = ? AND deleted = 0",
