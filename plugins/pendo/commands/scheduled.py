@@ -293,28 +293,27 @@ async def send_daily_briefing_for_user(
         await _deliver_daily_briefing(run, user_id, period_key, user_now, report_time)
 
 
-async def _hand_over(
-    run: _ScheduleRun,
-    user_id: str,
-    material: JsonObject,
-    due_at: datetime | None,
-    template: str,
+async def _hand_over_briefing(
+    run: _ScheduleRun, user_id: str, period_key: str, report_at: datetime, briefing: str
 ) -> str | None:
-    """简报和日记提醒二选一：账本收下或已有同一份时交给小青说，返回 ``None``，Pendo 不再发模板；
-    账本关着或不可用时返回模板 ``template``。
+    """每日简报二选一：账本开着时交给小青说，Pendo 不再补发模板；账本关着或不可用时发模板。"""
 
-    ``material`` 是素材的种类、标题、去重键、原文和标签；``due_at`` 是设定的时刻，素材从这时起在账本里
-    留 ``COMPANION_HANDOVER_WAIT_MINUTES``。设定时刻写错（``None``）时没有时刻可交，直接发模板。
-    """
-
-    if due_at is None or not has_companion(run.context):
-        return template
-    expires_at = due_at + timedelta(minutes=PendoConfig.COMPANION_HANDOVER_WAIT_MINUTES)
-    material = {**material, "due_at": due_at.timestamp(), "expires_at": expires_at.timestamp()}
-    answer   = await _offer(run.context, user_id, material)
+    if not has_companion(run.context):
+        return briefing
+    deadline = report_at + timedelta(minutes=PendoConfig.COMPANION_BRIEFING_WAIT_MINUTES)
+    material = {
+        "kind"      : "briefing",
+        "title"     : f"{period_key} 的每日简报",
+        "dedupe_key": f"daily_briefing:{period_key}",
+        "detail"    : briefing,
+        "tags"      : ["briefing"],
+        "due_at"    : report_at.timestamp(),
+        "expires_at": deadline.timestamp(),
+    }
+    answer = await _offer(run.context, user_id, material)
     if answer and (answer.get("accepted") or answer.get("reason") == "duplicate"):
         return None
-    return template
+    return briefing
 
 
 async def _deliver_daily_briefing(
@@ -322,22 +321,17 @@ async def _deliver_daily_briefing(
 ) -> None:
     """使用原始简报日期恢复投递，并保留当前租约时钟；账本开着时交给小青说，否则发模板简报。
 
-    ``report_time`` 是设定的 ``HH:MM``。
+    ``report_time`` 是设定的 ``HH:MM``，写错时没有简报时刻可交，直接发模板简报。
     """
 
     async def compose() -> str | None:
         briefing = await _generate_briefing_content(user_id, run.db, period_key)
         if period_key != user_now.date().isoformat():
             briefing = f"📬 补发 {period_key} 每日简报\n{briefing}"
-        material = {
-            "kind"      : "briefing",
-            "title"     : f"{period_key} 的每日简报",
-            "dedupe_key": f"daily_briefing:{period_key}",
-            "detail"    : briefing,
-            "tags"      : ["briefing"],
-        }
         report_at = _local_moment(date.fromisoformat(period_key), report_time, user_now.tzinfo)
-        return await _hand_over(run, user_id, material, report_at, briefing)
+        if report_at is None:
+            return briefing
+        return await _hand_over_briefing(run, user_id, period_key, report_at, briefing)
 
     await _deliver_periodic(
         run, "daily_briefing", user_id, period_key, "last_daily_briefing_date", period_key, compose
@@ -386,39 +380,26 @@ async def send_diary_reminder_for_user(
 
     user_now     = get_user_now_from_settings(settings, run.current_utc)
     current_date = user_now.date().isoformat()
-    remind_time  = settings["diary_remind_time"]
     first_due    = settings["settings_json"].get("last_diary_remind_date") != current_date and (
-        _is_due(run, user_now, remind_time)
+        _is_due(run, user_now, settings["diary_remind_time"])
     )
     periods = await _periods_to_deliver(
         run, "diary_reminder", user_id, current_date if first_due else None
     )
     for period_key in periods:
-        await _deliver_diary_reminder(run, user_id, period_key, user_now, remind_time)
+        await _deliver_diary_reminder(run, user_id, period_key, current_date)
 
 
 async def _deliver_diary_reminder(
-    run: _ScheduleRun, user_id: str, period_key: str, user_now: datetime, remind_time: str
+    run: _ScheduleRun, user_id: str, period_key: str, current_date: str
 ) -> None:
-    """按提醒所属日期检查日记，已经补写时完成原周期；没写时账本开着交给小青说，否则发模板提醒。
-
-    ``remind_time`` 是设定的 ``HH:MM``。
-    """
+    """按提醒所属日期检查日记，并在补写后完成原周期。"""
 
     async def compose() -> str | None:
         if await run_sync(run.db.has_diary_for_date, user_id, period_key):
             return None
-        day_label = "今天" if period_key == user_now.date().isoformat() else period_key
-        template  = f"📔 {day_label}还没有写日记，记录一下当天的生活吧。\n发送 /pendo diary 开始"
-        material  = {
-            "kind"      : "diary",
-            "title"     : f"{period_key} 的日记",
-            "dedupe_key": f"diary_reminder:{period_key}",
-            "detail"    : f"到了日记提醒时间，{period_key} 还没有写日记",
-            "tags"      : ["diary"],
-        }
-        remind_at = _local_moment(date.fromisoformat(period_key), remind_time, user_now.tzinfo)
-        return await _hand_over(run, user_id, material, remind_at, template)
+        day_label = "今天" if period_key == current_date else period_key
+        return f"📔 {day_label}还没有写日记，记录一下当天的生活吧。\n发送 /pendo diary 开始"
 
     await _deliver_periodic(
         run, "diary_reminder", user_id, period_key, "last_diary_remind_date", period_key, compose

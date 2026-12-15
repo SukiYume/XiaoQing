@@ -363,11 +363,11 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 
 `scheduled_delivery_key(task, owner, period)` 为每次逻辑投递生成唯一键，`task_name`、`owner_id` 和 `period_key` 是主键。
 
-每日简报和日记提醒先交给 `companion.offer`：
+每日简报先交给 `companion.offer`：
 
 - 账本接受，或返回 `duplicate` 表示已经有同一份内容时，完成当天的领取，不再直接发送。
-- 账本返回其他结果时，直接发送模板消息，再根据发送回执更新状态。
-- 放入账本的素材在设置时间两小时后过期（`COMPANION_HANDOVER_WAIT_MINUTES`）。
+- 账本返回其他结果时，直接发送简报，再根据发送回执更新状态。
+- 放入账本的简报在设置时间两小时后过期。
 
 首次提醒通过 Core 的 `targeted` 模式私聊发送给所有者。同一轮领取的 `ReminderService._material` 素材交给该用户的主动素材账本。
 

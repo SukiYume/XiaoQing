@@ -30,7 +30,7 @@ class PendoConfig:
 
     # 主动素材（递进 xiaoqing_companion 的账本）
     COMPANION_ITEM_KEEP_SECONDS     = 2 * 60 * 60  # 日程开始或待办截止过了多久就不再让小青提
-    COMPANION_HANDOVER_WAIT_MINUTES = 120  # 简报和日记提醒交给小青说之后在账本里的有效时长（分钟）
+    COMPANION_BRIEFING_WAIT_MINUTES = 120  # 简报交给小青说之后在账本里的有效时长（分钟）
 
     # 日程配置
     EVENT_MAX_RRULE_COUNT = 365  # 重复日程最大次数
