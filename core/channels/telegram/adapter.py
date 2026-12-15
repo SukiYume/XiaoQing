@@ -42,6 +42,7 @@ from core.shared.log import LogEvent
 
 logger = logging.getLogger(__name__)
 
+# 标准消息段类型对应的 Bot API 媒体字段
 _MEDIA_FIELDS = {
     "image"  : "photo",
     "emoji"  : "photo",
@@ -51,19 +52,24 @@ _MEDIA_FIELDS = {
     "sticker": "sticker",
 }
 _BODY = BodyLimits()
-_MEDIA = BodyLimits(max_wire_bytes=16 << 20, max_decoded_bytes=16 << 20)
+_MEDIA = BodyLimits(max_wire_bytes=16 << 20, max_decoded_bytes=16 << 20)  # getFile 下载的图片
 # 网络不通、服务端故障或响应不合约定，稍后可以重试。
 _API_ERRORS      = (aiohttp.ClientError, OSError, BoundedHttpError, ValueError, KeyError, TypeError)
 _STARTUP_SECONDS = 10
 
 
 class TelegramTokenRejected(RuntimeError):
-    pass
+    """Bot API 对 getMe 回 401 或 404：令牌无效，重试也没用。"""
 
 
 def text_entities(
     text: str, entities: list[dict[str, Any]], username: str, self_id: str
 ) -> list[CanonicalSegment]:
+    """按 @ 和命令实体切开文本；实体的位置按 UTF-16 码元计。
+
+    @ 机器人自己时，提及对象换成机器人的编号；发给本机器人的 ``/命令@用户名`` 去掉 ``@用户名``。
+    """
+
     encoded  = text.encode("utf-16-le")
     segments = []
     cursor   = 0
