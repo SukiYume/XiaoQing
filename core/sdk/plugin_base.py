@@ -82,9 +82,8 @@ def image(file_path: str) -> dict[str, Any]:
 def emoji(file_path: str, *, summary: str = "") -> dict[str, Any]:
     """创建带摘要的表情图片段。"""
     data: dict[str, Any] = {"file": _to_file_uri(file_path)}
-    summary_text         = str(summary or "").strip()
-    if summary_text:
-        data["summary"] = summary_text
+    if summary.strip():
+        data["summary"] = summary.strip()
     return {"type": "emoji", "data": data}
 
 
@@ -338,8 +337,6 @@ def split_message_segments(
     """
     if max_length <= 0:
         raise ValueError("max_length must be a positive integer")
-    if not segs:
-        return [segs]
 
     chunks: list[Segments] = [[]]
     available              = max_length

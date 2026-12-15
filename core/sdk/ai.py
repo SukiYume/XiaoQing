@@ -172,10 +172,6 @@ class _AIModelTarget:
     # 模型自带固定采样时不发 temperature / top_p。
     fixed_sampling: bool = False
 
-    @property
-    def url(self) -> str:
-        return f"{self.api_base.rstrip('/')}/{self.endpoint_path.lstrip('/')}"
-
 
 @dataclass(frozen=True, slots=True)
 class AIRouteConfig:
@@ -613,11 +609,11 @@ async def _request_target(
 
     headers = {"Authorization": f"Bearer {target.api_key}"}
     payload = {} if options.audio is not None else _request_payload(target, route, options)
-    url     = target.url
     if options.audio is None:
+        url                     = target.api_base + target.endpoint_path
         headers["Content-Type"] = "application/json"
     else:
-        url = f"{target.api_base.rstrip('/')}/audio/transcriptions"
+        url = target.api_base + "/audio/transcriptions"
     logger.debug(
         LogEvent(
             "ai.request.settings",
@@ -896,14 +892,14 @@ class ImageEvidence:
                     logger.warning(LogEvent("ai.image.description_unavailable", error=exc))
             return self.transcription
 
-    def adapter(self, anchor: dict[str, Any] | None) -> ImageAdapter:
+    def adapter(self, anchor: dict[str, Any]) -> ImageAdapter:
         return ImageAdapter(self, anchor)
 
 
 class ImageAdapter:
     """mode 记录最后一个目标实际收到的内容。路由在首次成功时结束，复核可据此重建作答模型的输入。"""
 
-    def __init__(self, evidence: ImageEvidence, anchor: dict[str, Any] | None) -> None:
+    def __init__(self, evidence: ImageEvidence, anchor: dict[str, Any]) -> None:
         self.evidence = evidence
         self.anchor   = anchor
         self.mode     = ""
@@ -913,9 +909,7 @@ class ImageAdapter:
     ) -> list[dict[str, Any]]:
         anchor    = self.anchor
         self.mode = ""
-        if anchor is None:
-            return messages
-        index = next((i for i, message in enumerate(messages) if message is anchor), None)
+        index     = next((i for i, message in enumerate(messages) if message is anchor), None)
         if index is None:
             return messages
         content = str(anchor["content"])

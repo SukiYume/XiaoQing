@@ -365,9 +365,6 @@ class PendingFanout(BaseModel):
     def complete(self) -> bool:
         return len(self.delivered) == len(self.targets)
 
-    def pending_targets(self) -> tuple[DeliveryTarget, ...]:
-        return tuple(t for t in self.targets if t.scope not in self.delivered)
-
     def deliveries(self) -> list[ScheduledDelivery]:
         if self.claim:
             return []
@@ -383,7 +380,8 @@ class PendingFanout(BaseModel):
                     "claim" : f"{t.scope}.{uuid.uuid4().hex}",
                 },
             )
-            for t in self.pending_targets()
+            for t in self.targets
+            if t.scope not in self.delivered
         ]
 
     def save(self, path: Path) -> None:
