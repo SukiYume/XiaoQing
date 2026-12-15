@@ -106,7 +106,7 @@ class EventRecord(BaseModel):
     def from_parsed(cls, parsed: dict[str, Any]) -> EventRecord | None:
         """把 ``event add`` 已经解析好的结果还原成结构化记录，供冲突确认原样执行。
 
-        只接受 AI 解析的墙钟时间结果；规则兜底带程序偏移或绝对提醒，无法无损还原时返回 ``None``，
+        只接受 AI 解析的墙钟时间结果；规则兜底的时间带程序补上的时区偏移，无法无损还原，返回 ``None``，
         确认交回普通流程，不能让确认执行的内容和发起人看到的不一样。
         """
 

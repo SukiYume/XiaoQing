@@ -1337,7 +1337,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     def _search_fts_ids(
         self, cursor: sqlite3.Cursor, owner_id: str, query: str, filters: dict[str, Any] | None
     ) -> list[str]:
-        """查询 FTS5 索引；需要字面 LIKE 转义的输入留给后续查询。"""
+        """查询 FTS5 索引；FTS5 不能按字面转义 LIKE 通配符，带 ``%``、``_`` 或反斜杠的输入只走后面的 LIKE 查询。"""
         if any(char in query for char in ("%", "_", "\\")):
             return []
         try:
@@ -1372,8 +1372,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         if not query:
             return []
 
-        # LIKE 通配符在用户输入中是普通字符；FTS5 不支持这种转义，
-        # 因此遇到这些字符时直接交给后面的字面 LIKE 搜索。
         fts_ids = self._search_fts_ids(cursor, owner_id, query, filters)
 
         # LIKE补充搜索（FTS的unicode61分词器对CJK子字符串匹配不完整，需要LIKE兜底）
