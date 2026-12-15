@@ -20,6 +20,3 @@ class ConfigLoadError(Exception):
         else:
             message = f"Failed to load config from {Path(message_or_path)}: {original}"
         super().__init__(message)
-
-
-__all__ = ["ConfigLoadError", "PluginLoadError"]

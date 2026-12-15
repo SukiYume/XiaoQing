@@ -277,16 +277,3 @@ def validate_image_path(
         return validated
     finally:
         os.close(fd)
-
-
-__all__ = [
-    "DEFAULT_IMAGE_FORMAT_EXTENSIONS",
-    "DEFAULT_IMAGE_FORMAT_SUFFIXES",
-    "ImageValidationError",
-    "ImageValidationLimits",
-    "ValidatedImage",
-    "stat_identity",
-    "validate_image_bytes",
-    "validate_image_fd",
-    "validate_image_path",
-]
