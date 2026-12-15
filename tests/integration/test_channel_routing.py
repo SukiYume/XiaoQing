@@ -415,7 +415,12 @@ async def profiles(linked_app):
                     }
                 ],
                 "ops": [
-                    {"op": "add", "kind": "person.pref", "text": value, "data": {"user_id": actor}}
+                    {
+                        "op"  : "add",
+                        "kind": "person.loop",
+                        "text": value,
+                        "data": {"user_id": actor, "due_at": time.time() + 86400},
+                    }
                 ],
             }
         )
@@ -589,7 +594,7 @@ async def _check_group_attribution(channels, p):
         "喜欢红色星云",
     }
     assert memory.events.events(source) == []
-    assert {n.subject for n in memory.notes(target).values() if n.kind == "person.pref"} == {
+    assert {n.subject for n in memory.notes(target).values() if n.kind == "person.loop"} == {
         "person:qq:123"
     }
     for channel, scope in (("qq", target), ("tg", source)):

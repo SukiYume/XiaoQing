@@ -24,7 +24,6 @@ from .scopes import (
     may_change_note,
     note_scope_for,
     person_subject,
-    scope_user,
 )
 from .store import MemoryStore
 from .text import clamped, clip, plain_fields, similarity, squash
@@ -266,51 +265,6 @@ def _loop_note(
     )
 
 
-def _pref_note(
-    store: MemoryStore, scope: str, op: Mapping[str, Any], now: float
-) -> tuple[Note | None, str]:
-    """从对话反馈中沉淀一条明确的人物偏好（``person.pref``），同主体相似内容去重更新。"""
-
-    data_raw = op.get("data") or {}
-    user_id  = actor_id(scope, data_raw.get("user_id")) or scope_user(scope)
-    text     = squash(op.get("text"))[: text_limit("person.pref")]
-    if not user_id or not text:
-        return None, "pref_fields"
-    subject = person_subject(user_id)
-    for note in store.notes(scope).values():
-        if (
-            note.kind == "person.pref"
-            and note.status == "active"
-            and note.subject == subject
-            and similarity(note.text, text) >= _SAME_LOOP
-        ):
-            return note.with_changes(text=text, observed_at=now), ""
-    spoken  = _last_said(store, scope, user_id)
-    sources = (
-        ({"type": "event", "scope": scope, "seq": spoken.seq, "origin": "user"},) if spoken else ()
-    )
-    return (
-        Note(
-            id      = new_note_id(),
-            kind    = "person.pref",
-            scope   = scope,
-            subject = subject,
-            text    = text,
-            data    = {
-                "user_id"  : user_id,
-                "person_id": str(user_id),
-                "source"   : clip(data_raw.get("source") or "companion", 24),
-            },
-            origin      = "user",
-            confidence  = "stated",
-            sources     = sources,
-            created_at  = now,
-            observed_at = now,
-        ),
-        "",
-    )
-
-
 def _life_note(op: Mapping[str, Any], kind: str, now: float) -> tuple[Note | None, str]:
     key  = op.get("key", "")
     text = squash(op.get("text"))[: text_limit(kind)]
@@ -427,8 +381,6 @@ def apply_record(
                     note, reason = _self_note(store, scope, op, kind, target, moment)
             elif kind == "person.loop":
                 note, reason = _loop_note(store, scope, op, moment)
-            elif kind == "person.pref":
-                note, reason = _pref_note(store, scope, op, moment)
             else:
                 note, reason = _life_note(op, kind, moment)
                 if note is not None:

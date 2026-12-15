@@ -35,7 +35,7 @@ EVENT_WRITERS: dict[str, frozenset[str]] = {
     AGENT: frozenset({"task"}),
 }
 NOTE_WRITERS: dict[str, frozenset[str]] = {
-    CHAT: frozenset({*SELF_KINDS, "person.loop", "person.pref"}),
+    CHAT: frozenset({*SELF_KINDS, "person.loop"}),
     LIFE: frozenset({"episode", "self.diary", "world.learning"}),
 }
 # 这几类关于她自己的笔记在群里说时可以记在 ``global``，各处都记得；私聊里说的留在这个私聊。
