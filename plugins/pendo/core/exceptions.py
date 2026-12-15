@@ -38,10 +38,3 @@ class ItemVersionConflictException(PendoException):
         super().__init__(
             f"Item version conflict: {item_id}", "⚠️ 条目已被其他请求修改，请刷新后重试"
         )
-
-
-class MissingRequiredFieldException(PendoException):
-    """创建或修改条目时缺少必填字段。"""
-
-    def __init__(self, field_name: str) -> None:
-        super().__init__(f"Missing required field: {field_name}", f"❓ 请提供{field_name}")

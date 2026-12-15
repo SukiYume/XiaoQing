@@ -17,7 +17,6 @@ from core.sdk.plugin_base import run_sync
 from core.sdk.session import Session
 
 from ..config import LEDGER_EXPENSE_CATEGORIES, LEDGER_INCOME_CATEGORIES, PendoConfig
-from ..core.exceptions import MissingRequiredFieldException
 from ..core.router import help_section
 from ..core.types import CommandMessage
 from ..models.item import ItemType, LedgerItem
@@ -990,7 +989,7 @@ class LedgerHandler(DbOpsMixin):
     async def view_ledger(self, user_id: str, item_id: str) -> CommandMessage:
         """查看单个账目详情"""
         if not item_id:
-            raise MissingRequiredFieldException("id")
+            return {"status": "error", "message": "❓ 请提供id"}
 
         item_id = item_id.strip()
         item    = await self._typed_item(
@@ -1128,7 +1127,7 @@ class LedgerHandler(DbOpsMixin):
     async def delete_ledger(self, user_id: str, item_id: str) -> CommandMessage:
         """删除账目"""
         if not item_id:
-            raise MissingRequiredFieldException("id")
+            return {"status": "error", "message": "❓ 请提供id"}
 
         item_id = item_id.strip()
         item    = await self._typed_item(

@@ -108,16 +108,6 @@ class DiaryHandler(DbOpsMixin):
             reverse=True,
         )
 
-    async def _resolve_diary_id(self, user_id: str, query: str) -> DiaryItem | CommandMessage:
-        """按 ID 读取日记；找不到或属于其他类型时返回对应的提示消息。"""
-        query = query.strip()
-        item = await self._db_get_item(query, owner_id=user_id)
-        if not item:
-            return {"status": "error", "message": f"❌ 找不到日记 {query}"}
-        if not isinstance(item, DiaryItem):
-            return self._build_wrong_type_message(query, ItemType.DIARY, item)
-        return item
-
     async def handle(
         self,
         user_id: str,
@@ -277,8 +267,10 @@ class DiaryHandler(DbOpsMixin):
             message = f"📔 {query_date} 的日记 ({len(entries)} 条)\n\n{details}"
             return {"status": "success", "message": message}
 
-        diary = await self._resolve_diary_id(user_id, query)
-        if not isinstance(diary, DiaryItem):
+        diary = await self._typed_item(
+            query, user_id, DiaryItem, missing_message=f"❌ 找不到日记 {query}"
+        )
+        if isinstance(diary, dict):
             return diary
 
         diary_date = diary.diary_date or query
@@ -405,8 +397,10 @@ class DiaryHandler(DbOpsMixin):
                 return {"status": "error", "message": "\n".join(lines)}
             diary = entries[0]
         else:
-            resolved = await self._resolve_diary_id(user_id, query)
-            if not isinstance(resolved, DiaryItem):
+            resolved = await self._typed_item(
+                query, user_id, DiaryItem, missing_message=f"❌ 找不到日记 {query}"
+            )
+            if isinstance(resolved, dict):
                 return resolved
             diary = resolved
 

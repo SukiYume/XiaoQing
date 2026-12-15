@@ -13,7 +13,6 @@ from core.sdk.plugin_base import run_sync
 from core.sdk.session import Session
 
 from ..config import PendoConfig
-from ..core.exceptions import MissingRequiredFieldException
 from ..core.router import TOP_LEVEL_REDIRECTS, help_section
 from ..core.types import CommandMessage
 from ..models.item import ItemType, TaskItem, TaskStatus
@@ -748,7 +747,7 @@ class TaskHandler(DbOpsMixin):
         """查看一个待办的完整详情。"""
         task_id = task_id.strip()
         if not task_id:
-            raise MissingRequiredFieldException("task_id")
+            return {"status": "error", "message": "❓ 请提供task_id"}
         task = await self._typed_item(
             task_id,
             user_id,
@@ -769,7 +768,7 @@ class TaskHandler(DbOpsMixin):
         """
         task_id = task_id.strip()
         if not task_id:
-            raise MissingRequiredFieldException("task_id")
+            return {"status": "error", "message": "❓ 请提供task_id"}
         task = await self._typed_item(
             task_id,
             user_id,
@@ -820,7 +819,7 @@ class TaskHandler(DbOpsMixin):
     async def delete_task(self, user_id: str, args: str) -> CommandMessage:
         """软删除单个待办，或删除 ``cat:分类`` 下的全部待办。"""
         if not args or not args.strip():
-            raise MissingRequiredFieldException("id或cat:xxx")
+            return {"status": "error", "message": "❓ 请提供id或cat:xxx"}
 
         try:
             tokens = self._tokenize_task_text(args)
@@ -831,7 +830,7 @@ class TaskHandler(DbOpsMixin):
 
         target = tokens[0]
         if not target:
-            raise MissingRequiredFieldException("id或cat:xxx")
+            return {"status": "error", "message": "❓ 请提供id或cat:xxx"}
         if target.casefold().startswith("cat:"):
             try:
                 category = _validate_task_category(target.partition(":")[2])

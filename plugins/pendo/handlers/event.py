@@ -1343,9 +1343,12 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         return is_public_id_reference(text) or is_canonical_internal_id(text)
 
     async def _missing_event_message(self, user_id: str, event_id: str) -> CommandMessage:
-        """ID 不对应任何日程时的回复：属于其他类型的条目给出指路提示，否则报找不到。"""
+        """ID 不对应任何日程时的回复：属于其他类型的条目给出指路提示，否则报找不到。
+
+        日程和集合已由 ``load_event_family`` 排除，``_typed_item`` 这里只会回这两种消息。
+        """
         event_id = event_id.strip()
-        item = await self._db_get_item(event_id, owner_id=user_id)
-        if item is not None and not isinstance(item, EventItem):
-            return self._build_wrong_type_message(event_id, ItemType.EVENT, item)
-        return error_result(f"❌ 找不到日程 {event_id}")
+        reply    = await self._typed_item(
+            event_id, user_id, EventItem, missing_message=f"❌ 找不到日程 {event_id}"
+        )
+        return cast(CommandMessage, reply)

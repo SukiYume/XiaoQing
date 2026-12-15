@@ -14,6 +14,7 @@ from ..config import PendoConfig
 from ..core.exceptions import ItemNotFoundException
 from ..models.item import DiaryItem, Item, ItemType
 from ..services import item_operations
+from .error_handlers import error_result
 from .formatters import TYPE_LABELS
 
 if TYPE_CHECKING:
@@ -73,17 +74,6 @@ class DbOpsMixin:
             return {"status": "error", "message": message}
         return None
 
-    async def _db_get_item(self, item_id: str, owner_id: str | None = None) -> Item | None:
-        """获取单个条目"""
-        return await run_sync(self.db.get_item, item_id, owner_id)
-
-    async def _db_get_and_check(self, item_id: str, owner_id: str) -> Item:
-        """读取所有者的条目；软删除的条目读不到，和不存在一样报错。"""
-        item = await self._db_get_item(item_id, owner_id)
-        if not item:
-            raise ItemNotFoundException(item_id)
-        return item
-
     @staticmethod
     def _build_wrong_type_message(query_id: str, expected: ItemType, item: Item) -> dict[str, Any]:
         if isinstance(item, DiaryItem) and item.diary_date:
@@ -104,15 +94,21 @@ class DbOpsMixin:
         owner_id: str,
         expected: type[TItem],
         *,
-        one_id_message: str | None = None,
+        one_id_message: str | None  = None,
+        missing_message: str | None = None,
     ) -> TItem | dict[str, Any]:
-        """验证归属、删除状态和条目类型，类型不符时给出实际条目的查看命令。
+        """读取所有者的 ``expected`` 类条目，类型不符时给出实际条目的查看命令。
 
-        给出 ``one_id_message`` 时，``item_id`` 里混入多个词就回这条错误。
+        给出 ``one_id_message`` 时，``item_id`` 里混入多个词就回这条错误。软删除的条目读不到，
+        和不存在一样：给出 ``missing_message`` 时回这条错误，否则抛出 ``ItemNotFoundException``。
         """
         if one_id_message and (error := self._single_token_error(item_id, one_id_message)):
             return error
-        item = await self._db_get_and_check(item_id, owner_id)
+        item = await run_sync(self.db.get_item, item_id, owner_id)
+        if item is None and missing_message is not None:
+            return error_result(missing_message)
+        if item is None:
+            raise ItemNotFoundException(item_id)
         if not isinstance(item, expected):
             return self._build_wrong_type_message(item_id, expected.type, item)
         return item
