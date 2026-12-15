@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 from core.runtime.context import PluginContext, plugin_view
 from core.runtime.models import CAPABILITY_COMMANDS, PluginServiceManifest
-from core.runtime.plugin_execution import invoke_loaded_plugin
 from core.runtime.user_schedules import JOB_PREFIX
 from core.sdk.address import (
     PeerId,
@@ -228,8 +227,8 @@ class PluginContextFactory:
             )
             payload = {**payload, "scope": owner_scope(owner)}
         with channel_context(principal.channel_id):
-            return await invoke_loaded_plugin(
-                loaded, functools.partial(service.callback, payload, target_context)
+            return await loaded.execution_gate.run(
+                functools.partial(service.callback, payload, target_context)
             )
 
     def _agent_user_authorized(self, principal: PluginPrincipal) -> bool:
@@ -694,7 +693,7 @@ class PluginContextFactory:
         )
         try:
             await asyncio.wait_for(
-                invoke_loaded_plugin(loaded, functools.partial(callback, scope, context)),
+                loaded.execution_gate.run(functools.partial(callback, scope, context)),
                 FORGET_TIMEOUT_SECONDS,
             )
         except Exception as exc:

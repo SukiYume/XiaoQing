@@ -171,12 +171,3 @@ class PluginExecutionGate:
             if not (threads or pending) or remaining <= 0:
                 return PluginDrainResult(threads + pending)
             await asyncio.sleep(min(remaining, 0.01))
-
-
-async def invoke_loaded_plugin(
-    plugin: Any, operation: Callable[[], Awaitable[T]], *, allow_closed: bool = False
-) -> T:
-    gate = getattr(plugin, "execution_gate", None)
-    if isinstance(gate, PluginExecutionGate):
-        return await gate.run(operation, allow_closed=allow_closed)
-    return await operation()

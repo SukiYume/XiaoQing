@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from core.runtime.context import PluginContext
     from core.runtime.plugin_execution import PluginExecutionGate
-    from core.sdk.interfaces import PluginPrincipal
+    from core.sdk.interfaces import PluginContextProtocol, PluginPrincipal
     from core.sdk.message import PluginRequest
 
 Handler = Callable[["PluginRequest", "PluginContext"], Awaitable[list[dict[str, Any]]]]
@@ -247,31 +247,32 @@ def resolve_catalog_invocation(root: CommandCatalogNode, args: str) -> CommandIn
     return CommandInvocation(root, tuple(chain), tuple(remainders))
 
 
-def get_context_command_root(context: Any, code: str) -> CommandCatalogNode | None:
+def get_context_command_root(
+    context: PluginContextProtocol, code: str
+) -> CommandCatalogNode | None:
     """从一次请求或 Core 快照取得指定根命令，供复杂插件共享解析事实。"""
 
-    invocation = getattr(context, "command_invocation", None)
-    if isinstance(invocation, CommandInvocation) and invocation.root.code == code:
+    invocation = context.command_invocation
+    if invocation is not None and invocation.root.code == code:
         return invocation.root
-    getter = getattr(context, "get_command_catalog", None)
-    if getter is None:
-        return None
-    return next((root for root in getter() if root.code == code), None)
+    return next((root for root in context.get_command_catalog() if root.code == code), None)
 
 
 def resolve_context_command_invocation(
-    context: Any, code: str, args: str
+    context: PluginContextProtocol, code: str, args: str
 ) -> CommandInvocation | None:
     """复用 Dispatcher 解析结果；直接调用处理器时仍从同一目录解析。"""
 
-    invocation = getattr(context, "command_invocation", None)
-    if isinstance(invocation, CommandInvocation) and invocation.root.code == code:
+    invocation = context.command_invocation
+    if invocation is not None and invocation.root.code == code:
         return invocation
     root = get_context_command_root(context, code)
     return resolve_catalog_invocation(root, args) if root is not None else None
 
 
-def resolve_context_subcommand(context: Any, code: str, args: str) -> tuple[str, str]:
+def resolve_context_subcommand(
+    context: PluginContextProtocol, code: str, args: str
+) -> tuple[str, str]:
     """返回 Core 为这次调用解析到的一级子命令规范名和它之后的参数；停在根命令时子命令名为空串。
 
     按子命令分发的处理器用它代替自己分词。Core 只按空白逐级匹配子命令，并按解析到的节点检查
@@ -299,11 +300,10 @@ class CommandSpec:
     triggers: list[str]
     handler : Handler
     # 这条命令在 plugin.json 里的声明：帮助、用法、谁能在哪里用、有哪些子命令都只看它。
-    catalog : CommandCatalogNode = field(repr=False, compare=False)
-    priority: int = 0  # 优先级，数字越大越先匹配
-    # 已解析的命令绑定注册时的执行门，准入前核对其仍由当前插件持有。
-    execution_gate: PluginExecutionGate | None = field(default=None, repr=False, compare=False)
-
+    catalog: CommandCatalogNode = field(repr=False, compare=False)
+    # 注册时插件的执行门：命令和插件的其他回调共用它的并发、排队和时限。
+    execution_gate : PluginExecutionGate = field(repr=False, compare=False)
+    priority       : int        = 0  # 优先级，数字越大越先匹配
     max_args_length: int | None = None
 
     @classmethod
@@ -312,7 +312,7 @@ class CommandSpec:
         plugin: str,
         command: Mapping[str, Any],
         handler: Handler,
-        execution_gate: PluginExecutionGate | None = None,
+        execution_gate: PluginExecutionGate,
     ) -> CommandSpec:
         """由 plugin.json 里已校验的一条顶层命令声明建出命令。"""
 
@@ -322,9 +322,9 @@ class CommandSpec:
             triggers = command.get("triggers", []),
             handler  = handler,
             catalog=build_command_catalog_node(plugin, command, root=True),
+            execution_gate  = execution_gate,
             priority        = command.get("priority", 0),
             max_args_length = command.get("max_args_length"),
-            execution_gate  = execution_gate,
         )
 
 

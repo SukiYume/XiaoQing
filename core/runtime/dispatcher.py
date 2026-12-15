@@ -13,7 +13,6 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from core.runtime.identity import AppIdentityService
-from core.runtime.plugin_execution import invoke_loaded_plugin
 from core.sdk.address import (
     PeerId,
     channel_context,
@@ -67,7 +66,7 @@ from core.shared.log import (
 from core.shared.text import has_control_characters
 
 if TYPE_CHECKING:
-    from core.runtime.plugin_manager import PluginManager
+    from core.runtime.plugin_manager import LoadedPlugin, PluginManager
 
 
 class ConfigProvider(Protocol):
@@ -89,7 +88,7 @@ class _SessionGenerationChanged(Exception):
 
 
 async def _clear_failed_session(
-    plugin: Any,
+    plugin: LoadedPlugin,
     manager: SessionManager,
     user_id: PeerId,
     group_id: PeerId | None,
@@ -110,7 +109,7 @@ async def _clear_failed_session(
 
     try:
         try:
-            await invoke_loaded_plugin(plugin, functools.partial(update, True))
+            await plugin.execution_gate.run(functools.partial(update, True))
         except _EXECUTION_REFUSALS:
             await update(False)
     except _SessionGenerationChanged:
@@ -395,7 +394,7 @@ class Dispatcher:
 
         start_time = time.perf_counter()
         try:
-            result = require_plugin_segments(await invoke_loaded_plugin(spec, execute))
+            result = require_plugin_segments(await spec.execution_gate.run(execute))
             failed = False
         except _EXECUTION_REFUSALS as exc:
             logger.warning(LogEvent("command.unavailable", error=exc))
@@ -514,20 +513,21 @@ class Dispatcher:
         context.session_manager = sandbox
         component               = f"dispatcher.runner_session_close.{opened.plugin_name}"
         try:
-            await invoke_loaded_plugin(
-                plugin, functools.partial(self._close_plugin_session, plugin, ctx, context, opened)
-            )
+            if plugin is not None:
+                await plugin.execution_gate.run(
+                    functools.partial(self._close_plugin_session, plugin, ctx, context, opened)
+                )
         except Exception as exc:
             log_public_error(context, exc, component=component)
         finally:
             await sandbox.delete(ctx.user_id, ctx.group_id)
 
     async def _close_plugin_session(
-        self, plugin: Any, ctx: MessageContext, context: Any, session: Session
+        self, plugin: LoadedPlugin, ctx: MessageContext, context: Any, session: Session
     ) -> None:
         """交给插件的 ``close_session`` 收回连接、后台任务等资源；插件出错只记录，会话照常结束。"""
 
-        hook = getattr(getattr(plugin, "module", None), "close_session", None)
+        hook = getattr(plugin.module, "close_session", None)
         if hook is None:
             return
         try:
@@ -549,10 +549,12 @@ class Dispatcher:
     async def _try_handle_session(
         self, ctx: MessageContext, observed: Session
     ) -> list[dict[str, Any]] | None:
-        plugin  = self.plugin_registry.get(observed.plugin_name)
+        plugin = self.plugin_registry.get(observed.plugin_name)
+        if plugin is None:
+            # 会话所属的插件已经卸载（只在停机时发生）：这条消息按普通消息处理，会话留到过期。
+            return None
         context = self._build_event_context(observed.plugin_name, ctx)
-
-        close = functools.partial(self._close_plugin_session, plugin, ctx, context)
+        close   = functools.partial(self._close_plugin_session, plugin, ctx, context)
 
         async def handle_active_session(session: Session) -> list[dict[str, Any]] | None:
             if (
@@ -569,7 +571,7 @@ class Dispatcher:
                 await self.session_manager.delete(ctx.user_id, ctx.group_id)
                 message = "你在这里已经不能再用这个功能，会话已关闭" if denied else "已退出当前对话"
                 return [text_segment(message)]
-            hook = getattr(getattr(plugin, "module", None), "handle_session", None)
+            hook = getattr(plugin.module, "handle_session", None)
             if hook is None:
                 return None
             request = PluginRequest(
@@ -584,7 +586,7 @@ class Dispatcher:
 
         # 先取得插件执行配额，再获取单会话锁：和命令执行的顺序一致，两边不会互相等待。
         try:
-            result = await invoke_loaded_plugin(plugin, run_transaction)
+            result = await plugin.execution_gate.run(run_transaction)
         except _SessionGenerationChanged:
             return None
         except _EXECUTION_REFUSALS as exc:
@@ -634,7 +636,7 @@ class Dispatcher:
             method  = getattr(plugin.module, method_name)
 
             request = PluginRequest(text=ctx.command.clean_text, event=ctx.event)
-            result = await invoke_loaded_plugin(plugin, functools.partial(method, request, context))
+            result = await plugin.execution_gate.run(functools.partial(method, request, context))
             return (
                 []
                 if result is None and method_name == "observe_message"

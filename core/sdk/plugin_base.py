@@ -144,7 +144,10 @@ def build_action(
 
 
 async def send_sensitive_private(
-    context: Any, recipient: PeerId, message: list[dict[str, Any]], channel_id: str | None = None
+    context: PluginContextProtocol,
+    recipient: PeerId,
+    message: list[dict[str, Any]],
+    channel_id: str | None = None,
 ) -> bool | None:
     """给一个人私聊发敏感内容（登录二维码、验证提示）：动作带敏感标记，不进日志和聊天上下文。
 
@@ -152,7 +155,7 @@ async def send_sensitive_private(
     """
 
     try:
-        channel = channel_name(channel_id or getattr(context, "current_channel_id", None))
+        channel = channel_name(channel_id or context.current_channel_id)
         action  = build_action(message, recipient, None, channel)
         if action is None:
             return False
@@ -242,7 +245,7 @@ def has_companion(context: PluginContextProtocol) -> bool:
 
 
 async def _call_companion(
-    context: Any, method: str, payload: dict[str, Any], **fields: Any
+    context: PluginContextProtocol, method: str, payload: dict[str, Any], **fields: Any
 ) -> dict[str, Any] | None:
     """调用账本的开放服务 ``companion.<method>``，返回账本的回答；``fields`` 是日志里另带的字段。
 
@@ -251,7 +254,7 @@ async def _call_companion(
     调用方照常运行，和没有账本时一样。
     """
 
-    companion = getattr(getattr(context, "capabilities", None), "companion", None)
+    companion = context.capabilities.companion
     if companion is None:
         return None
     try:
@@ -266,7 +269,9 @@ async def _call_companion(
     return result
 
 
-async def offer_material(context: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
+async def offer_material(
+    context: PluginContextProtocol, payload: dict[str, Any]
+) -> dict[str, Any] | None:
     """把一件可以主动说的事递进 xiaoqing_companion 的账本，返回账本的回答。
 
     插件要在 ``plugin.json`` 的 ``uses_services`` 里声明 ``companion.offer``，载荷字段见
@@ -278,7 +283,9 @@ async def offer_material(context: Any, payload: dict[str, Any]) -> dict[str, Any
     return await _call_companion(context, "offer", payload, kind=payload.get("kind"))
 
 
-async def retract_material(context: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
+async def retract_material(
+    context: PluginContextProtocol, payload: dict[str, Any]
+) -> dict[str, Any] | None:
     """撤回自己递进账本、还没被认领的一条素材（来源里这件事删了或改了，不该再说），返回账本的回答。
 
     插件要在 ``uses_services`` 里声明 ``companion.retract``；载荷是 ``{"scope", "dedupe_key"}``，回答是

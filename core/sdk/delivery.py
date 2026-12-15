@@ -321,10 +321,10 @@ async def send_with_receipt(
 
 
 def default_group_targets(context: PluginContextProtocol) -> tuple[DeliveryTarget, ...]:
-    principal = getattr(context, "principal", None)
-    if principal is not None and principal.kind == "scheduled_system":
+    principal = context.principal
+    if principal.kind == "scheduled_system":
         return tuple(target for target in principal.delivery_targets if target.kind == "group")
-    channel = channel_name(getattr(context, "current_channel_id", None))
+    channel = channel_name(context.current_channel_id)
     return tuple(
         DeliveryTarget("group", group_id, channel) for group_id in context.default_groups()
     )

@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 
 from core.runtime.identity import AppIdentityService
 from core.runtime.models import PluginScheduleManifest
-from core.runtime.plugin_execution import invoke_loaded_plugin
 from core.runtime.scheduler import ScheduledJobSpec
 from core.runtime.user_schedules import JOB_PREFIX, UserScheduleLimits
 from core.sdk.address import (
@@ -230,8 +229,8 @@ class AppSchedulingMixin:
             )
             try:
                 try:
-                    result = await invoke_loaded_plugin(
-                        loaded, functools.partial(getattr(loaded.module, entry.handler), context)
+                    result = await loaded.execution_gate.run(
+                        functools.partial(getattr(loaded.module, entry.handler), context)
                     )
                 except ScheduledBroadcastError as failure:
                     if delivery != "broadcast":
@@ -262,7 +261,7 @@ class AppSchedulingMixin:
         context  = self.plugin_manager.build_context(
             plugin_name, request_id=request_id, principal=principal
         )
-        return await invoke_loaded_plugin(loaded, functools.partial(callback, *args, context))
+        return await loaded.execution_gate.run(functools.partial(callback, *args, context))
 
     async def _deliver_schedule_result(
         self, result: Any, plugin_name: str, principal: PluginPrincipal, request_id: str
@@ -459,8 +458,8 @@ class AppSchedulingMixin:
             logger.info(LogEvent("user_schedule.run", schedule=schedule_id, owner=primary))
             try:
                 with channel_context(channel):
-                    await invoke_loaded_plugin(
-                        loaded, functools.partial(service.callback, payload, context)
+                    await loaded.execution_gate.run(
+                        functools.partial(service.callback, payload, context)
                     )
             except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable):
                 logger.warning(LogEvent("user_schedule.agent_unavailable", schedule=schedule_id))

@@ -7,7 +7,6 @@ import functools
 import logging
 from typing import TYPE_CHECKING
 
-from core.runtime.plugin_execution import invoke_loaded_plugin
 from core.sdk.address import channel_context
 from core.sdk.delivery import (
     ActionCancelledAfterCommit,
@@ -148,8 +147,8 @@ class AppDeliveryMixin:
                     kind="lifecycle", channel_id=action.channel_id
                 ),
             )
-            await invoke_loaded_plugin(
-                loaded, functools.partial(observer_service.callback, payload, context)
+            await loaded.execution_gate.run(
+                functools.partial(observer_service.callback, payload, context)
             )
         except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable):
             logger.debug(LogEvent("observer.skip.unload"))
