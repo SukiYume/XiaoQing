@@ -673,8 +673,8 @@ Declare dependencies in `uses_services`. The table lists the keys and inputs for
 | Service or group | Consumer | Input and purpose | Conditions |
 |---|---|---|---|
 | `codex.enqueue_arxiv_summary` | arXiv Filter | `{"date": date, "links": links}` queues a summary | System or user with `/codex` access |
-| `voice.synthesize_text` | Smalltalk | `{"text": text}`, returns audio segments or `None` | Declared |
-| `chat.reply` | Smalltalk | `{"text": text}`, returns reply segments | Declared |
+| `voice.synthesize_text` | Smalltalk | `{"text": text}`, returns audio segments or `None` | Any principal |
+| `chat.reply` | Smalltalk | `{"text": text}`, returns reply segments | Any principal |
 | `agent.handle_turn`, `agent.report_delivery`, `agent.schedules` | Chat | Delegate a turn, report delivery or read schedules | User |
 | `codex.agent_task` | Agent | `prompt`, a required `timeout_seconds` in (0, 86400] and an optional `cwd` | `/codex` access |
 | `codex.travel_postcards` | Life | `prompt` and `references` return travel images and text | System |
@@ -683,13 +683,13 @@ Declare dependencies in `uses_services`. The table lists the keys and inputs for
 | `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` | Companion | Owner tasks, approvals and cancellation, as described below | Attended private chat |
 | `arxiv.feedback`, `chat.rhythm` | XiaoQing Companion uses arXiv Filter and XiaoQing Chat | Gets two summaries of the current scope for `/companion status`, as described below | User principals |
 | `person_services` | Companion | `arxiv.feedback` and `agent.summary` for one person | Private scope |
-| `pendo.day_summary` | XiaoQing Companion uses Pendo | Checks a private-chat person's plans for today, as described below | When declared, including system principals |
+| `pendo.day_summary` | XiaoQing Companion uses Pendo | Checks a private-chat person's plans for today, as described below | Any principal, including system principals |
 | `pendo.current_items` | XiaoQing Memory uses Pendo | Reads the initiator's own upcoming events and to-dos, as described below | User principals in private chats, including unattended principals |
-| `chat.ledger_switched` | XiaoQing Companion uses XiaoQing Chat | Tells chat that a ledger was switched on or off, as described below | When declared, including system principals |
-| `chat.urgent_offer` | XiaoQing Companion uses XiaoQing Chat | Tells chat about an urgent item, as described below | When declared, including system principals |
-| `life_context` | XiaoQing Chat uses XiaoQing Life | Reads XiaoQing's own online life, as described below | When declared, including system principals. User identity does not affect access |
-| `memory` | XiaoQing Chat, Agent, Life, and Companion use XiaoQing Memory | Reads, writes, or views the unified memory, as described below | When declared, including system principals |
-| `companion` | Uses XiaoQing Companion | Reads and writes XiaoQing's proactive material ledger, as described below | When declared, including system principals |
+| `chat.ledger_switched` | XiaoQing Companion uses XiaoQing Chat | Tells chat that a ledger was switched on or off, as described below | Any principal, including system principals |
+| `chat.urgent_offer` | XiaoQing Companion uses XiaoQing Chat | Tells chat about an urgent item, as described below | Any principal, including system principals |
+| `life_context` | XiaoQing Chat uses XiaoQing Life | Reads XiaoQing's own online life, as described below | Including system principals. User identity does not affect access |
+| `memory` | XiaoQing Chat, Agent, Life, and Companion use XiaoQing Memory | Reads, writes, or views the unified memory, as described below | Any principal, including system principals |
+| `companion` | Uses XiaoQing Companion | Reads and writes XiaoQing's proactive material ledger, as described below | Any principal, including system principals |
 
 #### `agent.handle_turn`
 

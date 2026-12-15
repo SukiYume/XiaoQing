@@ -673,8 +673,8 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 | 服务或方法组 | 使用方 | 输入和用途 | 条件 |
 |---|---|---|---|
 | `codex.enqueue_arxiv_summary` | arXiv Filter | `{"date": date, "links": links}` 提交论文摘要 | 系统任务或有 `/codex` 权限的用户 |
-| `voice.synthesize_text` | Smalltalk | `{"text": text}`，返回语音段或 `None` | 声明后可用 |
-| `chat.reply` | Smalltalk | `{"text": text}`，返回回复消息段 | 声明后可用 |
+| `voice.synthesize_text` | Smalltalk | `{"text": text}`，返回语音段或 `None` | 不限身份 |
+| `chat.reply` | Smalltalk | `{"text": text}`，返回回复消息段 | 不限身份 |
 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules` | Chat | 接管对话、回报投递、查询任务 | 用户主体 |
 | `codex.agent_task` | Agent | `prompt`、必填的 `timeout_seconds`（(0, 86400] 秒）和可选的 `cwd` | `/codex` 权限 |
 | `codex.travel_postcards` | Life | `prompt` 和 `references`，返回旅行图和文字 | 系统主体 |
@@ -683,13 +683,13 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 | `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule` | Companion | 个人任务、审批与取消，见下文 | 本人当面的私聊 |
 | `arxiv.feedback`、`chat.rhythm` | XiaoQing Companion 使用 arXiv Filter 与 XiaoQing Chat | 给 `/companion status` 取两段当前范围的摘要，见下文 | 用户主体 |
 | `person_services` | Companion | 私聊范围内的 `arxiv.feedback` 和 `agent.summary` | 私聊范围 |
-| `pendo.day_summary` | XiaoQing Companion 使用 Pendo | 查询私聊对象今天的安排，见下文 | 声明后提供，包括系统主体 |
+| `pendo.day_summary` | XiaoQing Companion 使用 Pendo | 查询私聊对象今天的安排，见下文 | 不限身份，包括系统主体 |
 | `pendo.current_items` | XiaoQing Memory 使用 Pendo | 读取发起人自己近期的日程和待办，见下文 | 私聊里的用户主体，包括无人值守主体 |
-| `chat.ledger_switched` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天账本已开启或关闭，见下文 | 声明后提供，包括系统主体 |
-| `chat.urgent_offer` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天有一条急事，见下文 | 声明后提供，包括系统主体 |
-| `life_context` | XiaoQing Chat 使用 XiaoQing Life | 读取小青自己的网上生活，见下文 | 声明后提供，包括系统主体，不按用户身份限制 |
-| `memory` | XiaoQing Chat、Agent、Life 和 Companion 使用 XiaoQing Memory | 读写或查看统一记忆，见下文 | 声明后提供，包括系统主体 |
-| `companion` | 使用 XiaoQing Companion | 读写小青的主动素材账本，见下文 | 声明后提供，包括系统主体 |
+| `chat.ledger_switched` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天账本已开启或关闭，见下文 | 不限身份，包括系统主体 |
+| `chat.urgent_offer` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天有一条急事，见下文 | 不限身份，包括系统主体 |
+| `life_context` | XiaoQing Chat 使用 XiaoQing Life | 读取小青自己的网上生活，见下文 | 包括系统主体，不按用户身份限制 |
+| `memory` | XiaoQing Chat、Agent、Life 和 Companion 使用 XiaoQing Memory | 读写或查看统一记忆，见下文 | 不限身份，包括系统主体 |
+| `companion` | 使用 XiaoQing Companion | 读写小青的主动素材账本，见下文 | 不限身份，包括系统主体 |
 
 #### `agent.handle_turn`
 
