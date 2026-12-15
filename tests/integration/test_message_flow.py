@@ -1,4 +1,4 @@
-"""End-to-end message flow tests"""
+"""从入站事件经分发器到回复的消息流程。"""
 
 import asyncio
 import json
@@ -9,15 +9,18 @@ import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 
+from core.app.config import ConfigManager
 from core.channels.onebot.codec import decode_event
 from core.runtime.dispatcher import Dispatcher
 from core.runtime.plugin_execution import PluginExecutionGate
-from core.sdk.delivery import DeliveryReceipt
+from core.sdk.delivery import CommandOutcome, DeliveryReceipt
 from core.sdk.router import CommandRouter
 from core.sdk.session import SessionManager
 from core.shared.log import MetricsCollector
+from plugins.echo.main import handle
 from tests.helpers.app_test_support import identity_service
 from tests.helpers.assertions import message_action, message_event
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.server_test_support import onebot_app, onebot_message_payload
 
 
@@ -27,15 +30,28 @@ def group_message(text):
     return message_event({"user_id": 12345, "group_id": 50001, "message": text})
 
 
+def private_command(text):
+    """OneBot 原始格式的一条私聊命令，发送者 ID 带前导零。"""
+
+    return decode_event(
+        {
+            "post_type"   : "message",
+            "message_type": "private",
+            "user_id"     : "0012345",
+            "message"     : [{"type": "text", "data": {"text": text}}],
+            "raw_message" : text,
+            "self_id"     : 11111,
+        },
+        "qq",
+    )
+
+
 class TestMessageFlow:
-    """Test complete message processing flow"""
+    """真实路由和 echo 插件命令上的分发流程。"""
 
     @pytest.fixture
     def test_dispatcher(self, tmp_path):
-        """Create a test dispatcher with minimal setup"""
-        from core.app.config import ConfigManager
-        from plugins.echo.main import handle
-        from tests.helpers.plugin_manager_test_support import shipped_commands
+        """只装了 echo 插件命令的分发器，Bot 管理员是 qq:12345。"""
 
         config_file  = tmp_path / "config.json"
         secrets_file = tmp_path / "secrets.json"
@@ -77,49 +93,29 @@ class TestMessageFlow:
         return dispatcher, session_manager
 
     @pytest.mark.integration
-    @pytest.mark.parametrize(
-        ("command", "reply"),
-        [
-            ("/回显 hello", "hello"),
-            ("/你好", "你好，12345"),
-            ("/echo " + "a" * 3001, "3000"),
-            ("/echo a\x00b", "控制字符"),
-        ],
-        ids=["alias", "identity", "length", "control"],
-    )
-    async def test_simple_command_flow(self, test_dispatcher, command, reply):
-        """同一分发入口处理别名、身份和清单声明的参数边界。"""
+    async def test_alias_runs_the_command_as_the_normalized_sender(self, test_dispatcher):
+        """别名找到同一条命令，插件看到的发送者 ID 已去掉前导零。"""
+
         dispatcher, _ = test_dispatcher
 
-        event = {
-            "post_type"   : "message",
-            "message_type": "private",
-            "user_id"     : "0012345",
-            "message"     : [{"type": "text", "data": {"text": command}}],
-            "raw_message" : command,
-            "self_id"     : 11111,
-        }
+        echoed  = await dispatcher.handle_event(private_command("/回显 hello"))
+        greeted = await dispatcher.handle_event(private_command("/你好"))
 
-        responses = await dispatcher.handle_event(decode_event(event, "qq"))
-        assert len(responses) > 0
-        assert reply in str(responses[0])
+        assert echoed[0]["data"]["text"] == "hello"
+        assert "12345" in greeted[0]["data"]["text"]
+        assert "0012345" not in greeted[0]["data"]["text"]
 
     @pytest.mark.integration
-    async def test_unknown_command_handling(self, test_dispatcher):
+    @pytest.mark.parametrize("args", ["a" * 3001, "a\x00b"], ids=["length", "control"])
+    async def test_arguments_outside_the_manifest_bounds_are_refused(self, test_dispatcher, args):
+        """超过清单的 max_args_length 或带控制字符的参数不交给插件。"""
+
         dispatcher, _ = test_dispatcher
 
-        event = {
-            "post_type"   : "message",
-            "message_type": "private",
-            "user_id"     : 12345,
-            "message"     : [{"type": "text", "data": {"text": "/unknown_cmd"}}],
-            "raw_message" : "/unknown_cmd",
-            "self_id"     : 11111,
-        }
+        responses = await dispatcher.handle_event(private_command(f"/echo {args}"))
 
-        responses = await dispatcher.handle_event(message_event(event))
-        assert responses
-        assert "未知命令" in str(responses)
+        assert responses.command_outcome == CommandOutcome("error")
+        assert args not in responses[0]["data"]["text"]
 
     @pytest.mark.integration
     async def test_group_message_with_bot_mention(self, test_dispatcher):
@@ -151,7 +147,7 @@ class TestMessageFlow:
         event = {
             "post_type"   : "message",
             "message_type": "group",
-            "user_id"     : 11111,  # Same as self_id
+            "user_id"     : 11111,  # 和 self_id 相同
             "group_id"    : 50001,
             "self_id"     : 11111,
             "message"     : [{"type": "text", "data": {"text": "/echo hello"}}],
@@ -181,14 +177,9 @@ class TestMessageFlow:
     @pytest.mark.parametrize("exit_word", ["退出", "取消", "exit", " QUIT ", "q"])
     async def test_dispatcher_with_session(self, test_dispatcher, exit_word):
         dispatcher, session_manager = test_dispatcher
-
-        # Create an active session
         await session_manager.create(
             user_id=12345, group_id=50001, plugin_name="test", initial_data={"step": 1}
         )
-
-        # Verify session exists
-        assert await session_manager.exists(12345, 50001)
 
         handler = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "session acknowledged"}}]
@@ -206,7 +197,7 @@ class TestMessageFlow:
 
     @pytest.mark.integration
     async def test_dispatcher_serializes_same_session_handler_transactions(self, test_dispatcher):
-        """Two inbound events cannot lose a same-session update across an await."""
+        """同一会话的两条消息依次进入事务，跨 await 的更新不会互相覆盖。"""
         dispatcher, session_manager = test_dispatcher
         await session_manager.create(
             user_id=12345, group_id=50001, plugin_name="stateful", initial_data={"counter": 0}
@@ -234,7 +225,7 @@ class TestMessageFlow:
     async def test_failed_continuation_rolls_back_before_closing_original_session(
         self, test_dispatcher
     ):
-        """The close hook and cleanup never observe a handler's partial writes."""
+        """续写失败先回滚：关闭钩子和清理看到的是失败前的会话数据。"""
 
         dispatcher, session_manager = test_dispatcher
         original_data = {"step": "ready", "nested": {"items": ["kept"]}}
@@ -271,7 +262,7 @@ class TestMessageFlow:
     async def test_failed_continuation_cleanup_does_not_delete_replacement_generation(
         self, test_dispatcher
     ):
-        """A replacement committed after failure wins over conditional cleanup."""
+        """失败后新建的会话已经提交时，按代次的清理不删它。"""
 
         dispatcher, session_manager = test_dispatcher
         original        = await session_manager.create(12345, 50001, "stateful", {"step": "old"})

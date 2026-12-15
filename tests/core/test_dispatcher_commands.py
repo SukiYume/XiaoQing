@@ -244,20 +244,15 @@ class TestProcessEventLinearFlow:
 
     async def test_group_mute_blocks_smalltalk_only(self, dispatcher, event_template):
         dispatcher.mute_group(67890, 5.0)
-        try:
-            dispatcher.router.resolve.return_value = None
-            smalltalk                              = MagicMock()
-            smalltalk.module.handle_smalltalk      = AsyncMock(
-                return_value=[{"type": "text", "data": {"text": "no"}}]
-            )
-            dispatcher.plugin_registry.get.return_value = smalltalk
-            result                                      = await dispatcher.handle_event(
-                message_event(event_template(message="小青 你好"))
-            )
-            assert result == []
-            smalltalk.module.handle_smalltalk.assert_not_called()
-        finally:
-            dispatcher.unmute_group(67890)
+        dispatcher.router.resolve.return_value = None
+        smalltalk                              = MagicMock()
+        smalltalk.module.handle_smalltalk      = AsyncMock(
+            return_value=[{"type": "text", "data": {"text": "no"}}]
+        )
+        dispatcher.plugin_registry.get.return_value = smalltalk
+        result = await dispatcher.handle_event(message_event(event_template(message="小青 你好")))
+        assert result == []
+        smalltalk.module.handle_smalltalk.assert_not_called()
 
     async def test_xiaoqing_provider_receives_group_plain_text_for_own_reply_gate(
         self, dispatcher, event_template
@@ -296,16 +291,16 @@ class TestProcessEventLinearFlow:
         generic.module.handle_smalltalk.assert_not_awaited()
 
     async def test_unknown_command_hint_for_slash_prefix(self, dispatcher, event_template, caplog):
-        dispatcher.router.resolve.return_value = None
+        """回复里回显打错的命令词，日志里不留它。"""
+
         caplog.set_level(logging.INFO)
         result = await dispatcher.handle_event(
-            message_event(event_template(message="/未知命令 参数"))
+            message_event(event_template(message="/查天七 北京"))
         )
-        assert result and "未知命令" in result[0]["data"]["text"]
+        assert result and "查天七" in result[0]["data"]["text"]
         (unknown,) = logged_events(caplog, "command.unknown")
-        # 日志只留命令词的长度和指纹，不留原文
         assert unknown.fields["command"] == "<redacted>"
-        assert "未知命令" not in caplog.text
+        assert "查天七" not in caplog.text
 
     @pytest.mark.parametrize(
         ("dispatcher", "at_only", "private"),
