@@ -79,6 +79,10 @@ def test_demo_auth_endpoint_creates_seeded_demo_space(web, db):
     assert client.post("/api/items", json=note, headers=headers).status_code == 201
     calendar = client.post("/api/settings/calendar-subscription", headers=headers)
     assert calendar.status_code == 403
+    expires_at = db.get_user_settings(owner_id)["settings_json"]["demo_expires_at"]
+    extend     = {"settings_json": {"demo_expires_at": "2999-01-01T00:00:00"}}
+    assert client.put("/api/settings", json=extend, headers=headers).status_code == 422
+    assert db.get_user_settings(owner_id)["settings_json"]["demo_expires_at"] == expires_at
 
     tasks = db.get_items(owner_id, filters={"type": "task"}, limit=20)
     notes = db.get_items(owner_id, filters={"type": "note"}, limit=20)

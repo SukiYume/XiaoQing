@@ -14,17 +14,21 @@ from tests.helpers.pendo_test_support import pendo_context
 
 
 def test_settings_http_rejects_unknown_fields_and_returns_defaults(client, web):
-    """真实 HTTP 层应拒绝未知键，并按认证所有者返回默认设置。"""
+    """真实 HTTP 层应拒绝未知键（含开关以外的扩展键），并按认证所有者返回默认设置。"""
 
     owner_id = "qq:1001"
     headers  = log_in(client, web, owner_id)
     defaults = client.get("/api/settings")
     invalid = client.put("/api/settings", json={"unknown_setting": True}, headers=headers)
     wrong_type = client.put("/api/settings", json={"settings_json": []}, headers=headers)
+    unknown_toggle = client.put(
+        "/api/settings", json={"settings_json": {"demo_mode": True}}, headers=headers
+    )
 
     assert defaults.status_code == 200
     assert defaults.json()["data"]["user_id"] == owner_id
-    assert invalid.status_code == wrong_type.status_code == 422
+    assert invalid.status_code == wrong_type.status_code == unknown_toggle.status_code == 422
+    assert client.get("/api/settings").json()["data"] == defaults.json()["data"]
 
 
 def test_settings_update_rejects_empty_and_skips_normalized_noop(db):
@@ -52,15 +56,15 @@ def test_settings_update_rejects_empty_and_skips_normalized_noop(db):
     assert db.get_user_settings(owner_id)["version"] == version_before
 
 
-def test_settings_update_persists_normalized_patch_and_maps_storage_failure(db, monkeypatch):
-    """真实变化应持久化；存储层拒绝时路由统一返回 500。"""
+def test_settings_update_persists_normalized_patch_and_rejects_invalid_ones(db):
+    """真实变化应持久化；非法钟点和开关以外的键返回 422，什么都不写。"""
 
     owner_id = "owner-settings-update"
     response = settings_api.update_settings(
         settings_api.SettingsUpdate(
             timezone          = " Asia/Shanghai ",
             daily_report_time = "8:15",
-            settings_json     = {"weekly_report_enabled": True},
+            settings_json     = {"reminder_enabled": "off"},
         ),
         owner_id = owner_id,
         db       = db,
@@ -68,23 +72,20 @@ def test_settings_update_persists_normalized_patch_and_maps_storage_failure(db, 
     data = response["data"]
     assert data["timezone"] == "Asia/Shanghai"
     assert data["daily_report_time"] == "08:15"
-    assert data["settings_json"]["weekly_report_enabled"] is True
+    assert data["settings_json"]["reminder_enabled"] is False
 
-    json_only = settings_api.update_settings(
+    for patch in (
+        settings_api.SettingsUpdate(daily_report_time="25:00"),
         settings_api.SettingsUpdate(settings_json={"extension_only": "新值"}),
-        owner_id = owner_id,
-        db       = db,
-    )
-    json_data = json_only["data"]
-    assert json_data["settings_json"]["extension_only"] == "新值"
-
-    _assert_http_error(
-        422,
-        lambda: settings_api.update_settings(
-            settings_api.SettingsUpdate(daily_report_time="25:00"), owner_id=owner_id, db=db
-        ),
-    )
-    assert db.get_user_settings(owner_id)["daily_report_time"] == "08:15"
+        settings_api.SettingsUpdate(settings_json={"reminder_enabled": True, "demo_mode": True}),
+    ):
+        _assert_http_error(
+            422, lambda patch=patch: settings_api.update_settings(patch, owner_id=owner_id, db=db)
+        )
+    settings = db.get_user_settings(owner_id)
+    assert settings["daily_report_time"] == "08:15"
+    assert settings["settings_json"]["reminder_enabled"] is False
+    assert {"extension_only", "demo_mode"}.isdisjoint(settings["settings_json"])
 
 
 def test_web_saved_settings_reflect_in_plugin_settings_output(db):

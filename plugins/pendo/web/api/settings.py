@@ -13,7 +13,7 @@ from core.sdk.web import web_visitor
 
 from ...config import DIARY_TEMPLATES
 from ...services.db import Database
-from ...utils.settings_utils import normalize_settings_patch
+from ...utils.settings_utils import DEFAULT_SETTINGS_JSON, normalize_settings_patch
 from ...utils.time_utils import is_valid_timezone
 from ...utils.validators import validate_category
 from ..deps import get_current_user, get_db
@@ -61,8 +61,11 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
         category                       = normalized["default_category"].strip()
         normalized["default_category"] = validate_category(category or "未分类")
 
-    if normalized.get("settings_json") is not None:
-        normalized["settings_json"] = normalize_settings_patch(normalized["settings_json"])
+    if (custom := normalized.get("settings_json")) is not None:
+        # 网页只能改三个开关；演示空间的到期时间等键由程序自己写，不接受网页写入。
+        if unknown := sorted(set(custom) - DEFAULT_SETTINGS_JSON.keys()):
+            raise ValueError(f"Unknown settings_json keys: {', '.join(unknown)}")
+        normalized["settings_json"] = normalize_settings_patch(custom)
 
     return normalized
 

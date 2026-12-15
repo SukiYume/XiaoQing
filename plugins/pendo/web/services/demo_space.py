@@ -31,7 +31,7 @@ def _is_demo_owner(owner_id: str) -> bool:
 
 
 def _coerce_expiry(value: object) -> datetime | None:
-    """解析演示过期时间；它是用户能经设置接口改写的值，非字符串或坏格式均视为无效。"""
+    """解析演示过期时间；非字符串或坏格式均视为无效。"""
 
     if not isinstance(value, str):
         return None
