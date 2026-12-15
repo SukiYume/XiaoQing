@@ -13,7 +13,7 @@ from plugins.pendo.handlers.search import SearchHandler
 from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.utils import time_utils
-from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item
+from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item, pendo_context
 
 
 def test_diary_list_supports_cat_tag_and_rejects_invalid_range(db):
@@ -51,7 +51,7 @@ def test_diary_list_supports_cat_tag_and_rejects_invalid_range(db):
             tags       = tags,
             diary_date = "2026-05-10",
         )
-    handler = DiaryHandler(db)
+    handler = DiaryHandler(db, AIParser(db, pendo_context()))
     by_tag  = asyncio.run(handler.list_diaries(owner_id, "2026-05 #cmdaudit"))
     assert by_tag["status"] == "success"
     assert "diary-a" in by_tag["message"]
@@ -206,8 +206,8 @@ async def test_search_ledger_display_uses_integer_cents_and_remark_preview(db):
 
 
 def _record_search_event(db, fields: dict) -> str:
-    kind = "recurring" if "rrule" in fields else "single"
-    handler = EventHandler(db, AIParser(db=db), ReminderService(db))
+    kind    = "recurring" if "rrule" in fields else "single"
+    handler = EventHandler(db, AIParser(db, pendo_context()), ReminderService(db))
     record = json.dumps({"kind": kind, **fields}, ensure_ascii=False)
     result = asyncio.run(handler.handle("10001", "record " + record, None))
     assert result["status"] == "success", result["message"]

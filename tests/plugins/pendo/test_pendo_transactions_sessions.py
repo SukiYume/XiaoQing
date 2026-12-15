@@ -184,7 +184,7 @@ def test_ai_parser_build_remind_times_uses_user_timezone(db, monkeypatch):
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, 16, 30, tzinfo=UTC), time_utils)
     db.update_user_settings("u-la", {"timezone": "America/Los_Angeles"})
 
-    parser = AIParser(db=db)
+    parser = AIParser(db, pendo_context())
 
     remind_times = parser.build_remind_times_from_offsets(
         "2030-01-01T10:00:00", ["提前1小时"], user_id="u-la"
@@ -197,7 +197,7 @@ def test_ai_parser_build_remind_times_uses_user_timezone(db, monkeypatch):
 async def test_ai_parser_rule_fallback_keeps_start_time_and_reminder(monkeypatch, db, subject):
     # 没有接入模型能力，解析退回规则；像待办的说法（提交……）同样留下写明的时间，提醒按它算。
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, tzinfo=UTC), ai_parser)
-    parser = AIParser(db)
+    parser = AIParser(db, pendo_context())
 
     result = await parser.parse_event_with_ai(
         f"2030-01-02 10:00 {subject}，提前1小时提醒", "u-rule-reminder"

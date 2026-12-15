@@ -746,7 +746,7 @@ def _get_services(context: PluginContextProtocol) -> PendoServices:
         "event_handler"   : EventHandler(db, ai_parser, reminder_service),
         "task_handler"    : TaskHandler(db),
         "note_handler"    : NoteHandler(db),
-        "diary_handler"   : DiaryHandler(db, ai_parser=ai_parser),
+        "diary_handler"   : DiaryHandler(db, ai_parser),
         "search_handler"  : SearchHandler(db),
         "ledger_handler"  : LedgerHandler(db),
         "web_handler"     : WebHandler(db),

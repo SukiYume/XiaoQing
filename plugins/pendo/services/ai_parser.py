@@ -219,7 +219,7 @@ class AIParser:
 - mood_score 使用1到10的整数，表示情绪强度，1 最弱，10 最强
 - 只返回 JSON，不要解释。"""
 
-    def __init__(self, db: Database, context: PluginContextProtocol | None = None) -> None:
+    def __init__(self, db: Database, context: PluginContextProtocol) -> None:
         self.db      = db
         self.context = context
 
@@ -235,7 +235,7 @@ class AIParser:
     async def _call_llm(self, messages: list[dict[str, str]]) -> str | None:
         """通过 core 的 pendo.parse route 调用模型。"""
 
-        if self.context is None or self.context.capabilities.ai is None:
+        if self.context.capabilities.ai is None:
             return None
         try:
             result = await self.context.capabilities.ai.complete("parse", messages)

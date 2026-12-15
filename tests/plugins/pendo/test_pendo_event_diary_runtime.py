@@ -41,7 +41,7 @@ def test_chat_creation_and_display_follow_the_user_timezone(db, kind, timezone_n
             {"name": "开始", "time": "2030-01-02T09:00:00"},
             {"name": "结束", "time": "2030-01-02T10:00:00"},
         ]
-    handler = EventHandler(db, AIParser(db=db), SimpleNamespace())
+    handler = EventHandler(db, AIParser(db, pendo_context()), SimpleNamespace())
     result = asyncio.run(handler.create_event("qq:1001", parsed, allow_conflict=True))
     assert result["status"] == "success"
     items = db.get_all_items("qq:1001", {"type": "event"})
@@ -246,12 +246,13 @@ async def test_far_future_event_reminder_is_listed_and_unreadable_time_is_reject
 
 async def test_diary_relative_dates_and_today_range_use_user_clock(monkeypatch, db):
     from plugins.pendo.handlers.diary import DiaryHandler
+    from plugins.pendo.services.ai_parser import AIParser
     from plugins.pendo.utils import time_utils
 
     # 2030-01-01T00:30 在 UTC-12 的墙钟，此刻服务器所在的 UTC 已是 12:30。
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, 12, 30, tzinfo=UTC), time_utils)
     db.update_user_settings("u-diary-clock", {"timezone": "Etc/GMT+12"})
-    handler = DiaryHandler(db)
+    handler = DiaryHandler(db, AIParser(db, pendo_context()))
     created = await handler.add_diary("u-diary-clock", "今天 时区边界日记 mood:calm score:5")
     insert_item(
         db,
@@ -279,8 +280,9 @@ async def test_diary_relative_dates_and_today_range_use_user_clock(monkeypatch, 
 
 async def test_diary_template_session_uses_scoped_user_identity(db):
     from plugins.pendo.handlers.diary import DiaryHandler
+    from plugins.pendo.services.ai_parser import AIParser
 
-    result = await DiaryHandler(db).handle_session_message(
+    result = await DiaryHandler(db, AIParser(db, pendo_context())).handle_session_message(
         "u-scoped",
         "完成代码整理",
         pendo_context(),

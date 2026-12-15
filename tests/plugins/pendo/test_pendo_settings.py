@@ -177,7 +177,7 @@ def test_note_and_event_handlers_apply_persisted_default_category(db):
 
     note_result = asyncio.run(NoteHandler(db).create_note(owner_id, "默认分类笔记"))
 
-    handler = EventHandler(db, AIParser(db=db), ReminderService(db))
+    handler      = EventHandler(db, AIParser(db, pendo_context()), ReminderService(db))
     record       = '{"kind": "single", "title": "默认分类日程", "start_time": "2030-01-02T09:00"}'
     event_result = asyncio.run(handler.record_event(owner_id, record, pendo_context()))
 

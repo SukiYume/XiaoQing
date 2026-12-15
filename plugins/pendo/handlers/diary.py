@@ -81,7 +81,7 @@ class DiaryListFilters:
 class DiaryHandler(DbOpsMixin):
     """处理日记写入、查询、模板会话和可选 AI 情绪分析。"""
 
-    def __init__(self, db: "Database", ai_parser: AIParser | None = None) -> None:
+    def __init__(self, db: "Database", ai_parser: AIParser) -> None:
         self.db        = db
         self.ai_parser = ai_parser
         self.templates = cast(dict[str, DiaryTemplate], DIARY_TEMPLATES)
@@ -212,7 +212,7 @@ class DiaryHandler(DbOpsMixin):
     ) -> CommandMessage:
         """创建日记"""
         mood, mood_score = parsed.get("mood"), parsed.get("mood_score")
-        if not mood and not mood_score and self.ai_parser is not None:
+        if not mood and not mood_score:
             # 用户允许时由模型判断情绪，否则和网页一样按规则判断
             mood, mood_score = await self.ai_parser.analyze_diary_mood(parsed["content"], user_id)
         try:

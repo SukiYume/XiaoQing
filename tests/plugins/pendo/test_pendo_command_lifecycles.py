@@ -182,7 +182,7 @@ async def test_diary_same_id_covers_all_command_fields_and_rejects_invalid_boole
     """日记支持的全部显式字段都要持久化，非法收藏值不能创建记录。"""
 
     owner   = "lifecycle-diary"
-    handler = DiaryHandler(db)
+    handler = DiaryHandler(db, AIParser(db, pendo_context()))
     created = await handler.handle(
         owner,
         'add 2035-03-12 完整日记 weather:"多云转晴" location:"上海 徐汇" '
@@ -238,8 +238,7 @@ async def test_diary_analysis_uses_only_the_writers_current_consent(db):
         complete=AsyncMock(return_value=SimpleNamespace(content='{"mood":"calm","mood_score":6}'))
     )
     handler = DiaryHandler(
-        db,
-        ai_parser=AIParser(db, pendo_context(capabilities=PluginCapabilities(ai=model))),
+        db, AIParser(db, pendo_context(capabilities=PluginCapabilities(ai=model)))
     )
     db.update_user_settings("agreed", {"settings_json": {"ai_sensitive_data_consent": True}})
     first = await handler.handle("agreed", "add 共同读书", pendo_context())
