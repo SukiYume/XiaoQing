@@ -10,6 +10,8 @@ from pathlib import Path
 
 ICONS_CSS = Path(__file__).resolve().parents[1] / "web" / "static" / "css" / "icons.css"
 SIZE      = 12
+# 这些模块图标只经 app.css 的 [data-module] 选用，不生成 [data-icon] 选择器
+MODULE_ONLY_ICONS = frozenset({"dashboard", "tasks", "ledger", "notes", "stats", "settings"})
 
 _FACE = """
 ...######...
@@ -455,7 +457,11 @@ def mask_url(bitmap: str) -> str:
 
 def render() -> str:
     tokens = "\n".join(f"    --icon-{name}: {mask_url(bitmap)};" for name, bitmap in ICONS.items())
-    picks  = "\n".join(f"[data-icon='{name}'] {{ --icon: var(--icon-{name}); }}" for name in ICONS)
+    picks  = "\n".join(
+        f"[data-icon='{name}'] {{ --icon: var(--icon-{name}); }}"
+        for name in ICONS
+        if name not in MODULE_ONLY_ICONS
+    )
     return f"""/* Pendo Web 的像素图标。本文件由 plugins/pendo/scripts/build_pixel_icons.py 生成，
    改图标时改脚本里的位图后重新运行，不直接改这里。
    用法：<span class="pixel-icon" data-icon="clock"></span>。图形是遮罩，颜色跟随文字；

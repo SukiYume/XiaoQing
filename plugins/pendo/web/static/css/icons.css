@@ -55,15 +55,9 @@
     mask: var(--icon) center / contain no-repeat;
 }
 
-[data-icon='dashboard'] { --icon: var(--icon-dashboard); }
 [data-icon='events'] { --icon: var(--icon-events); }
-[data-icon='tasks'] { --icon: var(--icon-tasks); }
-[data-icon='ledger'] { --icon: var(--icon-ledger); }
-[data-icon='notes'] { --icon: var(--icon-notes); }
 [data-icon='diary'] { --icon: var(--icon-diary); }
 [data-icon='search'] { --icon: var(--icon-search); }
-[data-icon='stats'] { --icon: var(--icon-stats); }
-[data-icon='settings'] { --icon: var(--icon-settings); }
 [data-icon='clock'] { --icon: var(--icon-clock); }
 [data-icon='pin'] { --icon: var(--icon-pin); }
 [data-icon='bell'] { --icon: var(--icon-bell); }
