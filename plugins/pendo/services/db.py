@@ -990,6 +990,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         ends   = [str(row[index]) for index in range(1, len(row), 2) if row[index]]
         return {"start": min(starts, default=""), "end": max(ends, default="")}
 
+    # 待办的列表顺序：优先级，再按计划日、截止时间（没有的排后面）、新建时间
+    _TASK_ORDER = "priority, plan_date NULLS LAST, deadline_at NULLS LAST, created_at, id"
+
     def get_task_command_list(
         self,
         owner_id: str,
@@ -1040,8 +1043,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         total = sum(sum(counts.values()) for counts in categories.values())
         if overview:
             return [], total, categories
-        order = "category, " if group_by_category else ""
-        order += "priority, plan_date NULLS LAST, deadline_at NULLS LAST, created_at, id"
+        order = f"category, {self._TASK_ORDER}" if group_by_category else self._TASK_ORDER
         tasks = self._command_page(condition, params, order, limit, offset)
         return tasks, total, categories
 
@@ -1188,12 +1190,11 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         rows = (
             self.get_connection()
             .execute(
-                """
+                f"""
             SELECT * FROM items
             WHERE owner_id = ? AND type = ? AND deleted = 0
               AND status = 'open'
-            ORDER BY priority,
-                     plan_date NULLS LAST, deadline_at NULLS LAST, created_at, id
+            ORDER BY {self._TASK_ORDER}
             LIMIT 8
             """,
                 (owner_id, ItemType.TASK.value),
