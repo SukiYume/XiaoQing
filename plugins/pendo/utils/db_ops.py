@@ -1,4 +1,4 @@
-"""供 Pendo 各 Handler 复用的条目读取、类型核对和写入。"""
+"""供 Pendo 各 Handler 复用的用户时区读取、条目读取、类型核对和写入。"""
 
 from __future__ import annotations
 

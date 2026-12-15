@@ -201,14 +201,14 @@ sequenceDiagram
 | `SearchHandler` | 全文搜索，以及按类型等条件筛选 |
 | `WebHandler` | 签发一次性登录 Code 和 Widget Token，撤销 Widget Token，显示网页地址和状态 |
 
-日程用模型解析，日记情绪在用户授权后请模型判断，待办、笔记、账本和搜索用固定规则解析命令。处理器共用 `utils/db_ops.py` 的 `DbOpsMixin`，它读取条目、核对类型和所有者，并转交 `item_operations` 写入。
+日程用模型解析，日记情绪在用户授权后请模型判断，待办、笔记、账本和搜索用固定规则解析命令。处理器共用 `utils/db_ops.py` 的 `DbOpsMixin`，它读取用户时区和条目、核对类型和所有者，并转交 `item_operations` 写入。时间范围的写法由 `utils/time_utils.py` 的 `parse_time_range` 统一解析，`looks_like_time_range` 判断一个词是不是范围的写法。
 
 日程功能较多，分成四个文件：
 
 - `event.py`：命令入口、列表、删除、集合修改、提醒操作，以及协调其他模块。
 - `event_editing.py`：修改单条日程和其中的字段。
 - `event_views.py`：查询和显示日程详情。
-- `event_support.py`：其他日程模块共用的解析和格式化。
+- `event_support.py`：创建、修改、冲突和提醒列表的回复文字，以及提醒状态，其他日程模块共用。
 
 ## SQLite 存储
 
@@ -544,7 +544,7 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 
 ## 扩展与验证
 
-增加聊天命令时，在 `plugin.json` 声明路径、别名、用法和示例，在对应处理器解析参数和组织回复，写入放在 `services/item_operations.py`，并在 `main.HELP_MAP` 补充帮助。新增顶层命令还需登记到 `main._build_command_router` 的处理函数表。
+增加聊天命令时，在 `plugin.json` 声明路径、别名、用法和示例，在对应处理器解析参数和组织回复，写入放在 `services/item_operations.py`，并在 `core/router.py` 的 `HELP_MAP` 补充帮助。新增顶层命令还需登记到 `main._build_command_router` 的处理函数表。
 
 增加持久字段时，同步修改 `models/item.py`、`services/db_schema.py` 的表结构、读写映射、搜索和 Bundle。初始化不会给已有的表补列，已经存在的数据库需要另外迁移。验证写后读取、并发更新及导入导出。
 

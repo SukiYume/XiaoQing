@@ -1,4 +1,4 @@
-"""Pendo 的消息格式化和命令元数据提取工具。"""
+"""Pendo 的消息格式化、命令参数的提取和检查，以及命令列表的分页。"""
 
 import re
 from dataclasses import dataclass

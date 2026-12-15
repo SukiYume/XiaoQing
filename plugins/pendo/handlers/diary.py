@@ -119,8 +119,8 @@ class DiaryHandler(DbOpsMixin):
         - /pendo diary add [日期] <内容> -> 写日记
         - /pendo diary list [范围] -> 查看日记列表
         - /pendo diary view [日期|ID] -> 查看日记详情
-        - /pendo diary template -> 查看所有模板
-        - /pendo diary <模板ID> -> 使用模板写日记
+        - /pendo diary template [编号|名称|模板ID] -> 查看所有模板，或用模板写日记
+        - /pendo diary <模板ID> -> 用模板写日记（帮助和命令目录里没有列出这种写法）
         - /pendo diary delete <日期|ID> -> 删除日记
         """
         parts = args.split(maxsplit=1)

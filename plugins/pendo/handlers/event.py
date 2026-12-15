@@ -117,9 +117,9 @@ def _split_force_flag(text: str) -> tuple[str, bool]:
 
 
 def _clean_text_fields(fields: dict[str, Any]) -> str | None:
-    """原地清洗标题、正文、分类、地点和标签；不合规时给出具体原因。
+    """在查冲突、开会话之前原地清洗标题、正文、分类、地点和标签；不合规时给出具体原因。
 
-    存储层不再重复校验，日程字段在进入存储前只在这里清洗一次。
+    冲突提示和会话里存的草稿因此都是清洗过的值；写入时 ``item_operations`` 还会按同样的规则校验。
     """
 
     try:
