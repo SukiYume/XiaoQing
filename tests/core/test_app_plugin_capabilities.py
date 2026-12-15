@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -32,6 +30,7 @@ from tests.helpers.app_test_support import (
     user_principal,
 )
 from tests.helpers.assertions import message_event
+from tests.helpers.asyncio_tools import run_with_subprocess_loop
 from tests.helpers.plugin_manager_test_support import PROBE, shipped_commands, shipped_service
 from tests.helpers.xiaoqing_chat_test_support import reset_chat_state
 
@@ -575,96 +574,92 @@ async def test_chat_can_use_only_the_declared_life_export(app):
     assert await life.export_memes({"limit": 1}) == {"limit": 1}
 
 
-async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
-    temp_app_root, monkeypatch
+def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
+    temp_app_root, tmp_path, monkeypatch
 ):
     from PIL import Image
 
-    from tests.helpers.codex_test_support import FakeRunner
+    from tests.helpers.codex_test_support import FakeCodex
 
     config                               = temp_app_root / "config/config.json"
     settings                             = json.loads(config.read_bytes())
     settings["plugins"]["xiaoqing_life"] = {"enabled": True}
     settings["plugins"]["codex"]         = {"travel_model": "postcard-test-model"}
     config.write_text(json.dumps(settings), encoding="utf8")
-    app   = XiaoQingApp(temp_app_root)
-    codex = (await load_shipped_plugin(app, "codex")).module
-    life  = (await load_shipped_plugin(app, "xiaoqing_life")).module
-    principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="silent")
-    ctx = app.plugin_manager.build_context("xiaoqing_life", None, None, "travel-test", principal)
-    runner_context = app.plugin_manager.build_context("codex", None, None, "travel-test", principal)
-    assert (
-        ctx.services.get("codex.travel_postcards") and ctx.services.get("codex.agent_task") is None
-    )
-    user = plugin_context_for(
-        app,
-        "xiaoqing_life",
-        principal     = user_principal(app, 1),
-        uses_services = frozenset({"codex.travel_postcards"}),
-    )
-    assert user.services.get("codex.travel_postcards") is None
-    manager     = await codex.get_manager(runner_context)
-    real_runner = manager.runner
-    draw        = FakeRunner(
-        result_text   = '{"country":"日本","city":"松本","captions":["松本的傍晚"]}',
-        artifact_name = "2026-11-18-1.png",
-    )
-    manager.runner = draw
-    runtime        = life.get_runtime(ctx)
-    runtime.clock = lambda _: datetime(2026, 11, 18, 3, tzinfo=UTC)  # 北京时间 11-18 上午
-    try:
-        # 生成失败后，同一天的下一次调度可以重试。
-        draw.exit_code = 1
-        await life.scheduled_travel(ctx)
-        await runtime.travel_task
-        folder = ctx.data_dir / "travel/2026-11-18"
-        assert not folder.exists()
-        draw.exit_code = 0
-        await life.scheduled_travel(ctx)
-        task = runtime.travel_task
-        await life.scheduled_travel(ctx)
-        assert runtime.travel_task is task
-        await task
+    draw  = FakeCodex(monkeypatch, tmp_path / "fake-codex")
+    entry = '{"country":"日本","city":"松本","captions":["松本的傍晚"]}'
+
+    async def exercise():
+        app   = XiaoQingApp(temp_app_root)
+        codex = (await load_shipped_plugin(app, "codex")).module
+        life  = (await load_shipped_plugin(app, "xiaoqing_life")).module
+        principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="silent")
+        ctx = app.plugin_manager.build_context(
+            "xiaoqing_life", None, None, "travel-test", principal
+        )
+        runner_context = app.plugin_manager.build_context(
+            "codex", None, None, "travel-test", principal
+        )
         assert (
-            json.loads((folder / "entry.json").read_bytes())["photos"][0]["caption"] == "松本的傍晚"
+            ctx.services.get("codex.travel_postcards")
+            and ctx.services.get("codex.agent_task") is None
         )
-        with Image.open(folder / "1.webp") as photo:
-            assert photo.format == "WEBP"
-        await life.scheduled_travel(ctx)
-        await runtime.travel_task
-        assert len(draw.calls) == 2
-        label, prompt, _ = draw.calls[-1]
-        assert label == "life-travel" and "灰紫短发" in prompt and "里斯本" in prompt
-        history = manager.data_dir / "session/life-travel/conversation.jsonl"
-        queued  = next(
-            row
-            for line in history.read_bytes().splitlines()
-            if (row := json.loads(line)).get("status") == "queued"
+        user = plugin_context_for(
+            app,
+            "xiaoqing_life",
+            principal     = user_principal(app, 1),
+            uses_services = frozenset({"codex.travel_postcards"}),
         )
-        references = queued["metadata"]["input_images"]
-        assert len(references) == 3 and all(Path(p).is_file() for p in references)
-        assert queued["metadata"]["source"] == "xiaoqing_life"
-        assert queued["metadata"]["model"] == "postcard-test-model"
-        launches = []
+        assert user.services.get("codex.travel_postcards") is None
+        manager = await codex.get_manager(runner_context)
+        runtime = life.get_runtime(ctx)
+        runtime.clock = lambda _: datetime(2026, 11, 18, 3, tzinfo=UTC)  # 北京时间 11-18 上午
+        try:
+            # 生成失败后，同一天的下一次调度可以重试。
+            draw.reply(entry, exit_code=1, image="2026-11-18-1.png")
+            await life.scheduled_travel(ctx)
+            await runtime.travel_task
+            folder = ctx.data_dir / "travel/2026-11-18"
+            assert not folder.exists()
+            draw.reply(entry, image="2026-11-18-1.png")
+            await life.scheduled_travel(ctx)
+            task = runtime.travel_task
+            await life.scheduled_travel(ctx)
+            assert runtime.travel_task is task
+            await task
+            assert (
+                json.loads((folder / "entry.json").read_bytes())["photos"][0]["caption"]
+                == "松本的傍晚"
+            )
+            with Image.open(folder / "1.webp") as photo:
+                assert photo.format == "WEBP"
+            await life.scheduled_travel(ctx)
+            await runtime.travel_task
+            calls = draw.calls()
+            assert len(calls) == 2 and calls[1].resumed == calls[0].thread
+            assert "灰紫短发" in calls[-1].prompt and "里斯本" in calls[-1].prompt
+            history = manager.data_dir / "session/life-travel/conversation.jsonl"
+            queued  = next(
+                row
+                for line in history.read_bytes().splitlines()
+                if (row := json.loads(line)).get("status") == "queued"
+            )
+            references = queued["metadata"]["input_images"]
+            assert len(references) == 3 and all(Path(p).is_file() for p in references)
+            assert queued["metadata"]["source"] == "xiaoqing_life"
+            assert queued["metadata"]["model"] == "postcard-test-model"
+            # 新开和续接的执行都带上模型、参考图，并让 Codex 能写图片产物目录
+            for call in calls:
+                args = call.args
+                assert call.prompt.startswith(queued["content"])
+                assert args[args.index("--model") + 1] == "postcard-test-model"
+                assert [args[n + 1] for n, arg in enumerate(args) if arg == "--image"] == references
+                assert Path(args[args.index("--add-dir") + 1]) == Path(call.artifact_dir)
+        finally:
+            await life.shutdown(ctx)
+            await codex.shutdown(runner_context)
 
-        async def refuse_spawn(*args, **_options):
-            launches.append(args)
-            raise OSError("测试不启动 Codex")
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse_spawn)
-        job = SimpleNamespace(label=label, metadata=queued["metadata"])
-        for thread in (None, "resumed-thread"):
-            with pytest.raises(OSError):
-                await real_runner.run(
-                    cwd=temp_app_root, prompt=prompt, thread_id=thread, job=job, artifact_dir=folder
-                )
-            args = launches[-1]
-            assert args[args.index("--model") + 1] == "postcard-test-model"
-            assert [args[n + 1] for n, arg in enumerate(args) if arg == "--image"] == references
-            assert args[args.index("--add-dir") + 1] == str(folder)
-    finally:
-        await life.shutdown(ctx)
-        await codex.shutdown(runner_context)
+    run_with_subprocess_loop(exercise)
 
 
 def test_deployed_life_persona_reaches_scoped_settings(temp_app_root):
