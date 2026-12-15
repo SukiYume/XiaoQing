@@ -8,7 +8,7 @@ from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
 
 from ...config import PendoConfig
-from ...utils.time_utils import normalize_datetime_for_storage
+from ...utils.time_utils import normalize_item_datetimes_for_storage
 from ...utils.validators import (
     EVENT_COLLECTION_KINDS,
     MAX_LONG_TEXT_CHARS,
@@ -29,49 +29,7 @@ from .transfer_bundle import (
     read_bundle,
 )
 
-_ITEM_DATETIME_FIELDS: Final = (
-    "created_at",
-    "updated_at",
-    "deleted_at",
-    "start_time",
-    "end_time",
-    "deadline_at",
-    "completed_at",
-    "cancelled_at",
-    "last_viewed",
-    "entry_time",
-)
-_COLLECTION_DATETIME_FIELDS: Final = (
-    "created_at",
-    "updated_at",
-    "deleted_at",
-    "start_time",
-    "end_time",
-)
 _COLLECTION_VISIBILITIES: Final = frozenset({"private", "group_scope"})
-
-
-def _normalize_source_datetimes(
-    payload: dict[str, Any], fields: tuple[str, ...], source_zone: ZoneInfo
-) -> dict[str, Any]:
-    """复制载荷，并按确定顺序规范普通时间字段和绝对提醒时间。"""
-
-    normalized = dict(payload)
-    for field_name in fields:
-        if normalized.get(field_name) not in (None, ""):
-            normalized[field_name] = normalize_datetime_for_storage(
-                normalized[field_name], field_name, source_zone
-            )
-    if "remind_times" in normalized:
-        reminders = normalized.get("remind_times")
-        if not isinstance(reminders, list):
-            raise ValueError("remind_times must be a list")
-        normalized["remind_times"] = [
-            normalize_datetime_for_storage(value, "remind_times", source_zone)
-            for value in reminders
-            if value not in (None, "")
-        ]
-    return normalized
 
 
 def normalize_import_payload(
@@ -81,7 +39,7 @@ def normalize_import_payload(
 
     default_timestamp = now.isoformat(timespec="seconds")
     item_type = payload["type"]
-    base      = _normalize_source_datetimes(payload, _ITEM_DATETIME_FIELDS, source_zone)
+    base      = normalize_item_datetimes_for_storage(payload, item_type, source_zone)
     base.pop("_bundle_line", None)
     base.pop("version", None)
     base["created_at"] = base.get("created_at") or default_timestamp
@@ -106,7 +64,8 @@ def normalize_import_event_collection(
     """规范日程集合头，并拒绝无法安全写入集合表的字段形状。"""
 
     default_timestamp = now.isoformat(timespec="seconds")
-    normalized = _normalize_source_datetimes(payload, _COLLECTION_DATETIME_FIELDS, source_zone)
+    # 集合头的时间字段和日程相同
+    normalized = normalize_item_datetimes_for_storage(payload, "event", source_zone)
     kind       = str(normalized.get("kind") or "").strip()
     if kind not in EVENT_COLLECTION_KINDS:
         raise ValueError("Invalid event collection kind")
