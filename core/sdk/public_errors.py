@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Any
 
 from core.sdk.delivery import DeliverySegments, command_result
 from core.shared.log import (
     LogEvent,
-    _attribute,
     current_request_id,
     exception_chain,
     exception_location,
@@ -87,6 +87,15 @@ _MODEL_REASONS = {
 _MODEL_DEFAULT_REASON  = "模型服务调用失败，请稍后重试"
 _MODEL_CONFIG_REASON   = "模型配置无效，请联系管理员"
 _RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429})
+
+
+def _attribute(value: object, name: str) -> Any:
+    """读属性；属性可能是会抛异常的 property，读不到就当没有。"""
+
+    try:
+        return getattr(value, name, None)
+    except BaseException:
+        return None
 
 
 def _classify(exc: BaseException) -> tuple[str, BaseException]:

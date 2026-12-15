@@ -117,15 +117,6 @@ class _RequestIdFilter(logging.Filter):
 _MAX_EXCEPTION_CHAIN = 8
 
 
-def _attribute(value: object, name: str) -> Any:
-    """读属性；属性可能是会抛异常的 property，读不到就当没有。"""
-
-    try:
-        return getattr(value, name, None)
-    except BaseException:
-        return None
-
-
 def exception_location(exc: BaseException) -> str | None:
     """返回最深的出错帧，只公开仓库相对路径或文件名。"""
     frame = exc.__traceback__
