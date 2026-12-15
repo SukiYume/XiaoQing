@@ -36,8 +36,7 @@ from .jupyter_manager import ExecutionResult, JupyterKernelManager
 
 log = logging.getLogger(__name__)
 
-PLUGIN_NAME               = "jupyter"
-MAX_KERNEL_ARGUMENT_CHARS = 64
+PLUGIN_NAME = "jupyter"
 
 KernelAction = Literal["status", "start", "restart", "shutdown", "help"]
 ReplAction   = Literal["run", "clear", "show", "help", "append"]
@@ -134,10 +133,6 @@ def extract_code_and_timeout(args: str) -> tuple[str, float]:
 def _parse_kernel_action(context: PluginContextProtocol, args: str) -> KernelAction:
     """按 Core 从 plugin.json 解析出的 ``/kernel`` 子命令取操作；不带参数时查看状态。"""
 
-    if len(args) > MAX_KERNEL_ARGUMENT_CHARS:
-        raise JupyterCommandError(f"内核命令参数不能超过 {MAX_KERNEL_ARGUMENT_CHARS} 个字符")
-    if has_control_characters(args, include_c1=True):
-        raise JupyterCommandError("内核命令不能包含控制字符")
     subcommand, rest = resolve_context_subcommand(context, "jupyter.jupyter_kernel", args)
     if subcommand:
         return cast(KernelAction, subcommand)
