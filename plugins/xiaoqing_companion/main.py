@@ -19,7 +19,6 @@ from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, run_sync, segments, send_sensitive_private
 from core.sdk.public_errors import command_error
 from core.sdk.router import resolve_context_command_invocation
-from core.shared.constants import now_in_configured_timezone
 from core.shared.log import LogEvent
 
 from . import ledger
@@ -334,7 +333,7 @@ async def _status_text(context: PluginContextProtocol, scope: str, own: bool) ->
         )
     if overview is not None:
         schedules = overview.get("schedules") or []
-        zone      = now_in_configured_timezone(context).tzinfo
+        zone      = context.timezone()
         next_run  = (
             schedules[0].get("next_run_at")
             if schedules and isinstance(schedules[0], dict)

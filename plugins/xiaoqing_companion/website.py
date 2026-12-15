@@ -20,7 +20,6 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
 from core.sdk.web import WebVisitor, web_visitor
-from core.shared.constants import now_in_configured_timezone
 
 from . import ledger
 from .actions import ask, ledgers, switch
@@ -74,7 +73,7 @@ async def read_overview(visitor: Visitor) -> dict[str, Any]:
         agent, book, memory = await asyncio.gather(
             part("agent.overview"), _read_ledger(context), part("memory.page")
         )
-        timezone = str(now_in_configured_timezone(context).tzinfo)
+        timezone = str(context.timezone())
         return {"agent": agent, "ledger": book, "memory": memory, "timezone": timezone}
 
     return {"data": await visitor.run(work)}

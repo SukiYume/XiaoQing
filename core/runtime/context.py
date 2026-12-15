@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 import aiohttp
 
@@ -23,7 +24,7 @@ from core.sdk.interfaces import (
     plugin_namespace,
 )
 from core.shared.config import lookup_dotted
-from core.shared.constants import now_in_configured_timezone
+from core.shared.constants import DEFAULT_CONFIG_TIMEZONE
 
 if TYPE_CHECKING:
     from core.runtime.dispatcher import Dispatcher
@@ -111,8 +112,15 @@ class PluginContext:
     def get_settings_snapshot(self) -> PluginSettingsSnapshot:
         return self.settings_reader()
 
+    def timezone(self) -> ZoneInfo:
+        """配置的 ``timezone``，没配时是默认时区；时区名已由配置校验保证有效。"""
+        return ZoneInfo(
+            self.get_settings_snapshot().config.get("timezone") or DEFAULT_CONFIG_TIMEZONE
+        )
+
     def now(self) -> datetime:
-        return now_in_configured_timezone(self)
+        """配置时区里的当前时间。"""
+        return datetime.now(self.timezone())
 
     def callback_deadline(self) -> float | None:
         """这次回调必须在什么时刻之前返回（``asyncio`` 事件循环时钟，``loop.time()``）。

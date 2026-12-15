@@ -7,15 +7,17 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.runtime.plugin_execution import PluginExecutionGate, PluginExecutionPolicy
 from core.sdk.ai import AIConfigError
 from core.sdk.execution import PluginExecutionTimeout
+from core.sdk.interfaces import PluginCapabilities
 from core.sdk.message import PluginRequest
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from core.shared.bounded_http import HttpStatusError
@@ -33,7 +35,7 @@ from tests.helpers.http import (
     json_session,
 )
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context
+from tests.helpers.settings_snapshot import plugin_test_context
 
 CLAY = {
     "bibcode"       : "2018NatAs...2..206B",
@@ -114,22 +116,21 @@ class _RoutedSession:
         return response
 
 
-def _context(tmp_path: Path, session: Any, *, token: str = "test-token", ai: Any = None) -> Any:
+def _context(
+    tmp_path: Path, session: Any, *, token: str = "test-token", ai: Any = None
+) -> PluginContext:
     """带 SciX Token 和给定 HTTP 会话的插件上下文。"""
 
     secrets = {"ads_token": token} if token else {}
-    return cast(
-        Any,
-        settings_context(
-            secrets      = {"plugins": {"ads_paper": secrets}},
-            state        = {},
-            data_dir     = tmp_path,
-            http_session = session,
-            request_id   = None,
-            capabilities=SimpleNamespace(ai=ai),
-            get_command_catalog=lambda: tuple(
-                spec.catalog for spec in shipped_commands("ads_paper", ads_main.handle)
-            ),
+    return plugin_test_context(
+        tmp_path,
+        "ads_paper",
+        secrets      = {"plugins": {"ads_paper": secrets}},
+        data_dir     = tmp_path,
+        http_session = session,
+        capabilities=PluginCapabilities(ai=ai),
+        get_command_catalog=lambda: tuple(
+            spec.catalog for spec in shipped_commands("ads_paper", ads_main.handle)
         ),
     )
 
@@ -924,8 +925,8 @@ def _offer_world(tmp_path: Path, companion: Any, *, token: str = "test-token") -
         )
 
     context = _context(tmp_path, _RoutedSession(respond), token=token)
-    context.capabilities = SimpleNamespace(ai=None, companion=companion)
-    today   = ads_main.now_in_configured_timezone(context).date()
+    context.capabilities = PluginCapabilities(companion=companion)
+    today   = context.now().date()
     storage = PaperStorage(tmp_path)
     storage.set_identity(f"qq:{ME}", "orcid", "0000-0002-1825-0097")
     storage.add_topic("mars", f"qq:{ME}")
@@ -1034,9 +1035,9 @@ async def test_slow_scix_queries_never_hold_back_anyones_deadline(tmp_path):
         tmp_path / "companion", *(private_scope(person) for person in people)
     )
     context = _context(tmp_path, session)
-    context.capabilities = SimpleNamespace(ai=None, companion=harness.service("ads_paper"))
+    context.capabilities = PluginCapabilities(companion=harness.service("ads_paper"))
     storage = PaperStorage(tmp_path)
-    due = (ads_main.now_in_configured_timezone(context).date() + timedelta(days=3)).isoformat()
+    due = (context.now().date() + timedelta(days=3)).isoformat()
     for person in people:
         storage.set_identity(f"qq:{person}", "orcid", "0000-0002-1825-0097")
         storage.add_topic("mars", f"qq:{person}")

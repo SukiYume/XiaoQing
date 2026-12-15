@@ -461,6 +461,7 @@ context.get_config(path: str) -> Any
 context.get_secret(path: str) -> Any
 context.get_settings_snapshot() -> PluginSettingsSnapshot
 context.now() -> datetime
+context.timezone() -> ZoneInfo
 context.callback_deadline() -> float | None
 context.default_groups() -> list[PeerId]
 context.set_secret(path: str, value: Any) -> None
@@ -473,6 +474,7 @@ context.delete_secret(path: str) -> bool
 | `get_secret()` | Reads one secret for the current plugin |
 | `get_settings_snapshot()` | Returns read-only public settings and secrets from the same revision |
 | `now()` | Returns the current time in the configured time zone |
+| `timezone()` | Returns the configured time zone, `Asia/Shanghai` when `timezone` is not set |
 | `callback_deadline()` | Returns the deadline for this call |
 | `default_groups()` | Returns the default groups or the current scheduled task's target groups |
 | `set_secret()` | Writes one secret under this plugin's own secrets, saved in `secrets.json` under `plugins.<plugin name>`. Missing levels in the path are created |
@@ -1462,11 +1464,12 @@ Before you read an image that a user sent or that came from the web, decode it f
 
 `core.shared.windows_job.WindowsJob.try_attach(pid)` puts a process that has already started into a Windows Job, and `close()` reclaims the whole process tree. It returns `None` when the system gives no Job. Plugins run external commands with `run_process()` and do not use it directly.
 
-### Time and constants
+### Constants (`core.shared.constants`)
+
+Get the current time and the configured time zone from Context. See [Configuration methods](#configuration-methods).
 
 | Interface | Description |
 |---|---|
-| `core.shared.constants.now_in_configured_timezone(context) -> datetime` | The current time in the configured time zone. `context.now()` calls it |
 | `DEFAULT_CONFIG_TIMEZONE` | The time zone used when `timezone` is unset, `Asia/Shanghai` |
 | `WEEKDAY_NAMES` | `"一二三四五六日"`, one character per day from Monday to Sunday |
 | `DEFAULT_BOT_NAME`, `DEFAULT_COMMAND_PREFIX` | The default bot name `小青` and command prefix `/` |

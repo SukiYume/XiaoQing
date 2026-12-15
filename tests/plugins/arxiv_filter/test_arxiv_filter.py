@@ -8,7 +8,6 @@ import pytest
 
 from core.sdk.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
 from core.sdk.message import PluginRequest
-from core.shared.constants import now_in_configured_timezone
 from tests.helpers import group_scope, private_scope
 from tests.helpers.arxiv_filter_test_support import (
     ArxivWorld,
@@ -18,7 +17,7 @@ from tests.helpers.arxiv_filter_test_support import (
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context
+from tests.helpers.settings_snapshot import plugin_test_context
 
 arxiv_filter = importlib.import_module("plugins.arxiv_filter.main")
 
@@ -27,18 +26,16 @@ arxiv_filter = importlib.import_module("plugins.arxiv_filter.main")
 def mock_context(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    return settings_context(
-        data_dir      = data_dir,
-        config        = {},
-        request_texts = (),
-        principal     = PluginPrincipal(
+    return plugin_test_context(
+        tmp_path,
+        "arxiv_filter",
+        data_dir  = data_dir,
+        principal = PluginPrincipal(
             kind              = "scheduled_system",
             schedule_delivery = "broadcast",
             delivery_targets  = (DeliveryTarget("group", 101),),
         ),
-        capabilities        = PluginCapabilities(),
-        state               = {},
-        get_command_catalog = lambda: tuple(
+        get_command_catalog=lambda: tuple(
             spec.catalog for spec in shipped_commands("arxiv_filter", arxiv_filter.handle)
         ),
     )
@@ -51,7 +48,7 @@ def mock_event():
 
 
 def _today(context) -> str:
-    return now_in_configured_timezone(context).date().isoformat()
+    return context.now().date().isoformat()
 
 
 async def test_unreadable_status_fails_closed(mock_context, tmp_path, monkeypatch):

@@ -22,7 +22,6 @@ from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
 from core.sdk.router import resolve_context_subcommand
-from core.shared.constants import now_in_configured_timezone
 from core.shared.lifecycle import BackgroundTasks
 from core.shared.log import LogEvent
 
@@ -68,7 +67,7 @@ class LifeRuntime(BackgroundTasks):
         self.watch_job: video_commands.WatchJob | None = None
         self.travel_task: asyncio.Task[None] | None    = None
         # 一律配置时区；宿主机时区与用户不同。测试里可换成固定时钟。
-        self.clock: Callable[[Any], datetime] = now_in_configured_timezone
+        self.clock: Callable[[Any], datetime] = lambda context: context.now()
         self.login = bili_auth.BiliLogin(self.credential, store, self.spawn)
         self.credential.on_invalid = self.login.mark_invalid_record
         self.login.restore()

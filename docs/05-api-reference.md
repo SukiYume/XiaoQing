@@ -461,6 +461,7 @@ context.get_config(path: str) -> Any
 context.get_secret(path: str) -> Any
 context.get_settings_snapshot() -> PluginSettingsSnapshot
 context.now() -> datetime
+context.timezone() -> ZoneInfo
 context.callback_deadline() -> float | None
 context.default_groups() -> list[PeerId]
 context.set_secret(path: str, value: Any) -> None
@@ -473,6 +474,7 @@ context.delete_secret(path: str) -> bool
 | `get_secret()` | 读取当前插件的一项敏感配置 |
 | `get_settings_snapshot()` | 一次取得同一 revision 的公开配置和敏感配置，返回值只读 |
 | `now()` | 按配置的时区返回当前时间 |
+| `timezone()` | 返回配置的时区，没配 `timezone` 时是 `Asia/Shanghai` |
 | `callback_deadline()` | 返回这次调用的截止时刻 |
 | `default_groups()` | 返回默认群或当前定时任务的目标群 |
 | `set_secret()` | 在当前插件自己的密钥里写入一项，保存到 `secrets.json` 的 `plugins.<插件名>` 下。路径中间的层不存在时会创建 |
@@ -1462,11 +1464,12 @@ quote_token(value: str) -> str
 
 `core.shared.windows_job.WindowsJob.try_attach(pid)` 把已经启动的进程放进 Windows Job，`close()` 回收整个进程树，系统不提供 Job 时返回 `None`。插件执行外部命令用 `run_process()`，不直接使用它。
 
-### 时间与常量
+### 常量（`core.shared.constants`）
+
+当前时间和配置的时区从 Context 取，见[配置方法](#配置方法)。
 
 | 接口 | 说明 |
 |---|---|
-| `core.shared.constants.now_in_configured_timezone(context) -> datetime` | 按配置时区取当前时间，`context.now()` 调用的就是它 |
 | `DEFAULT_CONFIG_TIMEZONE` | 没配 `timezone` 时的时区，`Asia/Shanghai` |
 | `WEEKDAY_NAMES` | `"一二三四五六日"`，按星期一到星期日的顺序取字 |
 | `DEFAULT_BOT_NAME`、`DEFAULT_COMMAND_PREFIX` | 默认的机器人名字 `小青` 和命令前缀 `/` |

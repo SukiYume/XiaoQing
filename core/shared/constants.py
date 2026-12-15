@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
-from typing import Any
-from zoneinfo import ZoneInfo
 
 BUNDLED_PERSONA_FILE = Path(__file__).resolve().parents[1] / "persona.md"
 
@@ -39,17 +36,7 @@ PLUGIN_INIT_TIMEOUT_SECONDS = 30.0  # 插件 init、shutdown 单次回调的时�
 MAX_MESSAGE_TEXT_LENGTH = 3000  # 单条消息最大文本长度（通道默认值）
 MESSAGE_SPLIT_DELAY     = 0.3  # 分段发送间隔（秒）
 
-
-# 按配置时区取当前时间的函数与相关常量。
-
-
-DEFAULT_CONFIG_TIMEZONE = "Asia/Shanghai"
+# 时区与日期
+DEFAULT_CONFIG_TIMEZONE = "Asia/Shanghai"  # 没配 timezone 时用的时区
 # 按 ``datetime.weekday()`` 取：“周” / “星期”后面的那个字。
 WEEKDAY_NAMES = "一二三四五六日"
-
-
-def now_in_configured_timezone(context: Any) -> datetime:
-    """按配置的 ``timezone`` 取当前时间，没配时用默认时区；时区名已由配置校验保证有效。"""
-
-    configured = context.get_settings_snapshot().config.get("timezone")
-    return datetime.now(ZoneInfo(configured or DEFAULT_CONFIG_TIMEZONE))

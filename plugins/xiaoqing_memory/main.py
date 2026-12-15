@@ -13,7 +13,6 @@ import time
 from collections import Counter
 from collections.abc import Coroutine
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from core.sdk.ai import route_configured
 from core.sdk.delivery import ScheduledDelivery, command_result
@@ -22,7 +21,6 @@ from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, build_action, resolve_bot_name, segments
 from core.sdk.public_errors import public_error_message
 from core.sdk.router import resolve_context_subcommand
-from core.shared.constants import now_in_configured_timezone
 from core.shared.lifecycle import BackgroundTasks, to_thread_owned
 from core.shared.log import LogEvent
 
@@ -101,14 +99,8 @@ async def shutdown(context: PluginContextProtocol) -> None:
         await runtime.shutdown()
 
 
-def _zone(context: Any) -> ZoneInfo:
-    moment = now_in_configured_timezone(context)
-    zone   = moment.tzinfo
-    return zone if isinstance(zone, ZoneInfo) else ZoneInfo("Asia/Shanghai")
-
-
-def _today(context: Any) -> str:
-    return now_in_configured_timezone(context).strftime("%Y-%m-%d")
+def _today(context: PluginContextProtocol) -> str:
+    return context.now().strftime("%Y-%m-%d")
 
 
 def make_deps(context: Any) -> Deps:
@@ -117,7 +109,7 @@ def make_deps(context: Any) -> Deps:
         return str(result.content)
 
     bot_name = resolve_bot_name(context.get_settings_snapshot().config.get("bot_name"))
-    return Deps(complete=complete, bot_name=bot_name, zone=_zone(context))
+    return Deps(complete=complete, bot_name=bot_name, zone=context.timezone())
 
 
 # ───────────────────────────── 服务回调 ─────────────────────────────
@@ -201,7 +193,7 @@ async def recall(payload: dict[str, Any], context: PluginContextProtocol) -> dic
         runtime: MemoryRuntime, cfg: MemoryConfig, data: Any, caller: Any, scope: str
     ) -> dict[str, Any]:
         result = recall_blocks(
-            runtime.store, cfg, data, caller=caller.name, scope=scope, zone=_zone(context)
+            runtime.store, cfg, data, caller=caller.name, scope=scope, zone=context.timezone()
         )
         blocks = result["blocks"]
         if caller.is_user and result["purpose"] in ("reply", "task"):
@@ -317,9 +309,7 @@ async def forget(scope: str, context: PluginContextProtocol) -> None:
 
 async def _consolidate_guarded(context: Any, runtime: MemoryRuntime, cfg: MemoryConfig) -> None:
     try:
-        await nightly_pass(
-            runtime.store, cfg, make_deps(context), now_in_configured_timezone(context)
-        )
+        await nightly_pass(runtime.store, cfg, make_deps(context), context.now())
     except Exception as exc:
         log.warning(LogEvent("consolidate.failed", error=exc))
 
@@ -418,7 +408,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     cfg     = load_memory_config(context)
     runtime = get_runtime(context)
     store   = runtime.store
-    zone    = _zone(context)
+    zone    = context.timezone()
     day     = _today(context)
     parts   = rest.split()
     if action == "status":

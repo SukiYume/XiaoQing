@@ -40,7 +40,6 @@ from core.sdk.plugin_base import (
 )
 from core.sdk.public_errors import log_public_error
 from core.sdk.router import resolve_context_subcommand
-from core.shared.constants import now_in_configured_timezone
 from core.shared.lifecycle import BackgroundTasks, await_owned, to_thread_owned
 from core.shared.log import LogEvent
 from core.shared.text import bounded_external_text
@@ -108,7 +107,7 @@ _STATUS_LOCK                                                          = threadin
 def _list_description(context: PluginContextProtocol, source_date: str | None) -> str:
     """说明今天的日期以及 arXiv 列表实际对应的日期。"""
 
-    today = now_in_configured_timezone(context).date()
+    today = context.now().date()
     if source_date is None:
         return "arXiv 当前最新列表（日期未能确认）"
     if source_date == today.isoformat():
@@ -480,7 +479,7 @@ async def _check_arxiv_update(context: PluginContextProtocol, is_final_check: bo
     if offers_only and not await _offer_scopes(context):
         return []
     data_dir = context.data_dir
-    today    = now_in_configured_timezone(context).date().isoformat()
+    today    = context.now().date().isoformat()
     # 占用的业务日（占用时刻）：正在检查，或列表已交出去还在等送达回执，超过 1 小时的占用视为遗留。
     # 同一天只让一个检查者进入发送路径；先占用再读状态，占用和检查之间没有 await。
     claimed_days: dict[str, float] = context.state.setdefault("arxiv_claimed_days", {})

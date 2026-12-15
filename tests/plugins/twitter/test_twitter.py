@@ -9,11 +9,11 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.interfaces import PluginCapabilities
 from core.sdk.message import PluginRequest
 from core.shared.atomic_store import FileCacheLimits
@@ -31,7 +31,7 @@ from tests.helpers.http import (
     bounded_json_response,
 )
 from tests.helpers.http import image_bytes as _image_bytes
-from tests.helpers.settings_snapshot import settings_context
+from tests.helpers.settings_snapshot import plugin_test_context
 
 TIMELINE_URL = "https://x.com/i/api/graphql/query-id/UserTweets"
 
@@ -106,7 +106,7 @@ def _distinct_image(index: int) -> bytes:
     return payload
 
 
-def _seed_cached_image(context: SimpleNamespace, payload: bytes) -> None:
+def _seed_cached_image(context: PluginContext, payload: bytes) -> None:
     """把一张图按内容哈希命名放进缓存，让同样内容的下载被认作“已存在”。"""
 
     image_dir = context.data_dir / "images"
@@ -150,8 +150,10 @@ def _timeline_payload(entries: list[object]) -> dict:
 
 
 @pytest.fixture
-def context(tmp_path: Path) -> SimpleNamespace:
-    return settings_context(
+def context(tmp_path: Path) -> PluginContext:
+    return plugin_test_context(
+        tmp_path,
+        "twitter",
         data_dir = tmp_path,
         secrets  = {
             "plugins": {
@@ -164,7 +166,6 @@ def context(tmp_path: Path) -> SimpleNamespace:
                 }
             }
         },
-        http_session     = None,
         current_user_id  = 123,
         current_group_id = 456,
         send_action      = AsyncMock(),
@@ -303,7 +304,7 @@ async def test_fetch_paginates_and_deduplicates_urls(context, monkeypatch):
 OWNER = 10001  # 部署配置 offer_scopes 里写的人
 
 
-def _offer_to_owner(context: SimpleNamespace, companion: object) -> None:
+def _offer_to_owner(context: PluginContext, companion: object) -> None:
     """声明了账本服务，部署配置让 ``OWNER`` 的账本收趣图。"""
 
     context.config = {"plugins": {"twitter": {"offer_scopes": (private_scope(OWNER),)}}}

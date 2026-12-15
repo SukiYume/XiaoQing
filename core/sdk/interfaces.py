@@ -8,9 +8,11 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
+from zoneinfo import ZoneInfo
 
 from core.sdk.address import (
     PeerId,
@@ -288,7 +290,9 @@ class PluginContextProtocol(Protocol):
     services    : Mapping[str, Callable[..., Awaitable[Any]]]
     capabilities: PluginCapabilities
 
-    def now(self) -> Any: ...
+    def timezone(self) -> ZoneInfo: ...
+
+    def now(self) -> datetime: ...
 
     def callback_deadline(self) -> float | None: ...
 

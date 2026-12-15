@@ -20,8 +20,6 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.shared.constants import now_in_configured_timezone
-
 from .approvals import ApprovalStore
 from .tools import Tool, ToolEnv, ToolError, ToolResult, object_schema, string_arg
 
@@ -34,12 +32,6 @@ _MAX_REQUEST_CHARS = 300
 _AT_FORMATS        = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M")
 _WEEKDAYS          = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _WEEKDAY_WORDS     = "一二三四五六日"
-
-
-def configured_zone(context: Any) -> ZoneInfo:
-    zone = now_in_configured_timezone(context).tzinfo
-    assert isinstance(zone, ZoneInfo)
-    return zone
 
 
 def parse_at(raw: str, zone: ZoneInfo) -> datetime:
@@ -121,7 +113,7 @@ async def _create(env: ToolEnv, trigger: dict[str, Any], task: str, data: dict[s
 
 
 async def _schedule_task(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
-    zone   = configured_zone(env.context)
+    zone   = env.context.timezone()
     at     = parse_at(string_arg(args, "at"), zone)
     repeat = args.get("repeat") or "once"
     if repeat not in REPEATS:
@@ -164,7 +156,7 @@ async def _wake_me(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
         "created_by"   : env.task.task_id,
     }
     entry = await _create(env, {"at": time.time() + float(minutes) * 60}, note, data)
-    reply = f"好，{describe(entry, configured_zone(env.context))}。"
+    reply = f"好，{describe(entry, env.context.timezone())}。"
     if unattended is not None:
         env.woke_later = True
         reply += "这一轮结束时不发消息给他，醒来那一轮再说；现在就要让他知道的用 send_message。"
@@ -175,7 +167,7 @@ async def _list_schedules(env: ToolEnv, _args: dict[str, Any]) -> ToolResult:
     entries = await _service(env).entries()
     if not entries:
         return ToolResult("他现在没有排着的定时任务。")
-    zone = configured_zone(env.context)
+    zone = env.context.timezone()
     return ToolResult("\n".join(describe(entry, zone) for entry in entries))
 
 

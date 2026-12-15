@@ -17,7 +17,6 @@ from core.sdk.interfaces import PluginContextProtocol, PluginPrincipal
 from core.sdk.persona import PersonaCard
 from core.sdk.plugin_base import resolve_bot_name
 from core.sdk.router import CommandCatalogNode, command_access
-from core.shared.constants import now_in_configured_timezone
 
 from .tasks import AgentTask, Unattended, describe_record, record_initiator
 
@@ -91,7 +90,7 @@ def configured_bot_name(context: Any) -> str:
 def current_time(context: Any) -> tuple[str, str]:
     """按配置时区的当前时间和时区名；判断与执行两阶段用同一种写法。"""
 
-    current = now_in_configured_timezone(context)
+    current = context.now()
     return current.strftime("%Y-%m-%d %H:%M %A"), str(current.tzinfo)
 
 

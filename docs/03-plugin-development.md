@@ -738,7 +738,7 @@ now = context.now()
 group_ids = context.default_groups()
 ```
 
-`now()` 使用 Bot 配置的时区。`default_groups()` 的结果取决于调用方式：
+`now()` 使用 Bot 配置的时区，`context.timezone()` 返回这个时区。`default_groups()` 的结果取决于调用方式：
 
 | 谁在调用 | 返回什么 |
 |---|---|

@@ -209,7 +209,7 @@ def format_read(
     stamp  = result["updated_at"]
     suffix = ""
     if stamp is not None:
-        zone   = context.now().tzinfo
+        zone   = context.timezone()
         suffix = "；上报时间 " + datetime.fromtimestamp(stamp, zone).strftime("%Y-%m-%d %H:%M:%S")
     return f"• {device['name']} · {cap['name']}：{value}（云端最近回报{suffix}）"
 

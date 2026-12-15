@@ -49,37 +49,41 @@ def with_settings_reader(context: T) -> T:
 def plugin_test_context(
     root: Path, name: str, *, config=None, secrets=None, data_dir=None, **fields
 ) -> PluginContext:
-    """在临时目录构建 Core 插件上下文，每次读取配置时重新生成当前插件的隔离视图。"""
-    config  = {} if config is None else config
-    secrets = {} if secrets is None else secrets
+    """在临时目录构建 Core 插件上下文。
 
-    def read_settings():
+    ``config`` 和 ``secrets`` 写整份配置，原样挂在上下文上；每次读配置都按它们此刻的内容重新生成
+    当前插件的隔离视图，测试可以中途改写其中一项或整份换掉。
+    """
+
+    def read_settings() -> PluginSettingsSnapshot:
         return settings_snapshot(
-            config=plugin_view(name, config), secrets=plugin_view(name, secrets, secrets=True)
+            config=plugin_view(name, context.config),
+            secrets=plugin_view(name, context.secrets, secrets=True),
         )
 
     defaults = {
-        "plugin_dir"         : root / "plugins" / name,
-        "http_session"       : None,
-        "send_action"        : AsyncMock(return_value=True),
+        "plugin_dir": root / "plugins" / name,
+        "http_session": None,
+        "send_action": AsyncMock(return_value=True),
         "get_command_catalog": tuple,
-        "list_plugins"       : lambda: [name],
-        "metrics"            : MetricsCollector(),
-        "session_manager"    : SessionManager(),
-        "mute_control"       : Mock(spec=Dispatcher),
-        "settings_reader"    : read_settings,
-        "secret_reader"      : lambda path: lookup_dotted(plugin_namespace(secrets, name), path),
-        "secret_writer"      : Mock(),
-        "secret_deleter"     : Mock(),
+        "list_plugins": lambda: [name],
+        "metrics": MetricsCollector(),
+        "session_manager": SessionManager(),
+        "mute_control": Mock(spec=Dispatcher),
+        "settings_reader": read_settings,
+        "secret_reader": lambda path: lookup_dotted(plugin_namespace(context.secrets, name), path),
+        "secret_writer": Mock(),
+        "secret_deleter": Mock(),
     }
-    return PluginContext(
-        config=plugin_view(name, config),
-        secrets=plugin_view(name, secrets, secrets=True),
+    context = PluginContext(
+        config       = {} if config is None else config,
+        secrets      = {} if secrets is None else secrets,
         plugin_name  = name,
         data_dir     = data_dir or root / "data" / name,
         runtime_root = root,
         **(defaults | fields),
     )
+    return context
 
 
 def principal_in(scope: str) -> PluginPrincipal:

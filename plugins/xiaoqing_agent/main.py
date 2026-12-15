@@ -25,7 +25,7 @@ from .config import load_agent_config
 from .delivery import deliver_outcome
 from .prompts import configured_bot_name, configured_persona
 from .runtime import AgentRuntime
-from .schedules import cancel_own, configured_zone, describe, repeat_words
+from .schedules import cancel_own, describe, repeat_words
 from .tasks import Actor, AgentTask, ChatRef, Outcome, Unattended
 from .tools import ToolError
 from .triage import MAX_TASK_ID, TRIAGE_ACTIONS, TriageDecision, service_list, triage_turn
@@ -332,7 +332,7 @@ async def schedules(
     service = context.capabilities.user_schedules
     if service is None or not load_agent_config(context).enabled:
         return []
-    zone = configured_zone(context)
+    zone = context.timezone()
     return [
         {
             "task"       : entry["task"],
@@ -419,7 +419,7 @@ async def overview(
     runtime = get_runtime(context)
     assert context.principal.user_id is not None
     chat      = ChatRef(context.principal.user_id, None)
-    zone      = configured_zone(context)
+    zone      = context.timezone()
     service   = context.capabilities.user_schedules
     schedules = await service.entries() if service is not None else []
     approvals = await runtime.approvals.pending(owner, time.time())
@@ -574,7 +574,7 @@ async def _schedule_command(
         return CommandOutcome("completed", result_text=f"取消了定时任务 [{target}]。")
     if action:
         return CommandOutcome("error", result_text="用法: /agent schedule [cancel <编号>]")
-    zone    = configured_zone(context)
+    zone    = context.timezone()
     entries = await service.entries()
     pending = await runtime.approvals.pending(chat.owner, time.time())
     blocks  = [

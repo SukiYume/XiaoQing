@@ -37,7 +37,7 @@ from core.shared.bounded_http import (
     fetch_public_html,
     validated_proxy_url,
 )
-from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH, now_in_configured_timezone
+from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 from core.shared.text import bounded_external_text
 
 TimeRange      = Literal["daily", "weekly", "monthly"]
@@ -228,7 +228,7 @@ async def scheduled_offers(context: PluginContextProtocol) -> list[ScheduledDeli
             if len(picks) == OFFER_REPOSITORIES:
                 break
 
-    now = now_in_configured_timezone(context)
+    now = context.now()
     for scope in scopes:
         for repository, hits in picks:
             await offer_material(context, _repository_offer(scope, repository, hits, now))
@@ -285,7 +285,7 @@ async def _fetch_trending(time_range: TimeRange, context: PluginContextProtocol)
         repositories = await run_sync(_parse_trending_html, html)
         if not repositories:
             return segments("❌ 未找到趋势项目")
-        now = now_in_configured_timezone(context)
+        now = context.now()
         await run_sync(_save_history, repositories, time_range, context, now)
         return segments(_format_trending(repositories, time_range, now=now))
     except HttpStatusError as exc:

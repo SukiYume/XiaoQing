@@ -738,7 +738,7 @@ now = context.now()
 group_ids = context.default_groups()
 ```
 
-`now()` uses the bot's configured timezone. The result of `default_groups()` depends on how the plugin was called:
+`now()` uses the bot's configured timezone, which `context.timezone()` returns. The result of `default_groups()` depends on how the plugin was called:
 
 | Call type | Result |
 |---|---|

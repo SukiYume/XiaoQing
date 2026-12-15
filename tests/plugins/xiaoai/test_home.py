@@ -7,18 +7,19 @@ import json
 import re
 import time
 from copy import deepcopy
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
 
+from core.sdk.interfaces import PluginCapabilities
 from core.sdk.message import PluginRequest
 from plugins.xiaoai import auth, catalog, client, home, login, main, operations, planner, weather
 from tests.helpers.assertions import logged_events, message_parts
 from tests.helpers.http import callback_result, mocked_aiohttp
 from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import plugin_test_context
 
 LAMP    = catalog.device_key("123")
 FEEDER  = "xiaomi.feeder.pi2001"
@@ -97,15 +98,14 @@ def env(tmp_path, monkeypatch):
         ),
     )
     ai = SimpleNamespace(complete=AsyncMock())
-    context = SimpleNamespace(
+    context = plugin_test_context(
+        tmp_path,
+        "xiaoai",
         current_user_id    = 42,
         current_channel_id = "qq",
-        request_id         = None,
         data_dir           = tmp_path,
-        state              = {},
         http_session       = object(),
-        now                = lambda: datetime.now(UTC),
-        capabilities=SimpleNamespace(ai=ai),
+        capabilities=PluginCapabilities(ai=ai),
     )
     monkeypatch.setattr(operations.asyncio, "sleep", AsyncMock())
     return context, io, cat, ai, spec

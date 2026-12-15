@@ -33,7 +33,6 @@ from core.sdk.plugin_base import (
     write_json,
 )
 from core.sdk.public_errors import public_error_message
-from core.shared.constants import now_in_configured_timezone
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent, log_scope
 
@@ -179,7 +178,7 @@ class CodexQueueManager:
             return None
 
         self.deleted_session_root.mkdir(parents=True, exist_ok=True)
-        stamp     = now_in_configured_timezone(self.context).strftime("%Y%m%d-%H%M%S")
+        stamp     = self.context.now().strftime("%Y%m%d-%H%M%S")
         base_name = f"{owner or label}-{stamp}"
         target    = self.deleted_session_root / base_name
         suffix    = 2

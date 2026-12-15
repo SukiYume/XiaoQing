@@ -55,7 +55,6 @@ from core.shared.bounded_http import (
     split_https_url_on_hosts,
     validated_proxy_url,
 )
-from core.shared.constants import now_in_configured_timezone
 from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
@@ -549,7 +548,7 @@ async def _offer_meme(context: PluginContextProtocol, image_path: Path) -> None:
     """按部署配置把新图递进各会话账本，同日同一会话只收一张。"""
     listed = context.get_settings_snapshot().plugin_config("twitter").get("offer_scopes", ())
     scopes = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
-    now    = now_in_configured_timezone(context)
+    now    = context.now()
     for scope in scopes:
         payload = {
             "scope"     : scope,

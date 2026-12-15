@@ -19,7 +19,6 @@ from core.sdk.plugin_base import (
 from core.sdk.public_errors import log_public_error
 from core.sdk.router import get_context_command_root
 from core.shared.bounded_http import HttpStatusError
-from core.shared.constants import now_in_configured_timezone
 from core.shared.log import LogEvent
 
 from . import ai_commands, daily_offers, note_commands, paper_commands
@@ -93,18 +92,16 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         token = _get_scix_token(context)
         client = SciXClient(token, context.http_session)
         remote_handlers: dict[str, Callable[[], Awaitable[Segments]]] = {
-            "search"      : lambda: paper_commands.cmd_search(client, subcommand_args),
-            "author"      : lambda: paper_commands.cmd_author(client, subcommand_args),
-            "abstract"    : lambda: paper_commands.cmd_abstract(client, subcommand_args),
-            "stats"       : lambda: paper_commands.cmd_stats(client, subcommand_args),
-            "journal"     : lambda: paper_commands.cmd_journal(client, subcommand_args),
-            "cite"        : lambda: paper_commands.cmd_cite(client, subcommand_args),
+            "search": lambda: paper_commands.cmd_search(client, subcommand_args),
+            "author": lambda: paper_commands.cmd_author(client, subcommand_args),
+            "abstract": lambda: paper_commands.cmd_abstract(client, subcommand_args),
+            "stats": lambda: paper_commands.cmd_stats(client, subcommand_args),
+            "journal": lambda: paper_commands.cmd_journal(client, subcommand_args),
+            "cite": lambda: paper_commands.cmd_cite(client, subcommand_args),
             "cite-network": lambda: paper_commands.cmd_cite_network(client, subcommand_args),
-            "related"     : lambda: paper_commands.cmd_related(client, subcommand_args),
-            "summarize"   : lambda: ai_commands.cmd_summarize(client, subcommand_args, context),
-            "daily"       : lambda: ai_commands.cmd_daily(
-                client, storage, user_id, now_in_configured_timezone(context).date()
-            ),
+            "related": lambda: paper_commands.cmd_related(client, subcommand_args),
+            "summarize": lambda: ai_commands.cmd_summarize(client, subcommand_args, context),
+            "daily": lambda: ai_commands.cmd_daily(client, storage, user_id, context.now().date()),
             "ref_add": lambda: ai_commands.cmd_ref_add(client, subcommand_args, storage, user_id),
         }
         remote_handler = remote_handlers.get(subcommand)
@@ -157,7 +154,7 @@ async def scheduled_offers(context: PluginContextProtocol) -> list[ScheduledDeli
 
     storage   = PaperStorage(context.data_dir)
     token     = _get_scix_token(context)
-    local_now = now_in_configured_timezone(context)
+    local_now = context.now()
     owners    = await asyncio.to_thread(storage.profile_owners)
 
     for key, owner in await asyncio.to_thread(storage.withdrawals):

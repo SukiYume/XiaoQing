@@ -6,7 +6,6 @@ import asyncio
 import json
 from datetime import date, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
@@ -14,6 +13,7 @@ from urllib.parse import urlsplit
 import aiohttp
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
@@ -25,7 +25,7 @@ from tests.helpers.assertions import text_segments_text
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context
+from tests.helpers.settings_snapshot import plugin_test_context
 
 SAMPLE_TRENDING_HTML = """
 <!doctype html>
@@ -51,11 +51,12 @@ SAMPLE_TRENDING_HTML = """
 
 
 @pytest.fixture
-def context(tmp_path: Path) -> SimpleNamespace:
-    return settings_context(
+def context(tmp_path: Path) -> PluginContext:
+    return plugin_test_context(
+        tmp_path,
+        "github",
         data_dir            = tmp_path,
         secrets             = {"plugins": {"github": {"proxy": ""}}},
-        http_session        = None,
         request_id          = "github-test",
         get_command_catalog = lambda: tuple(
             spec.catalog for spec in shipped_commands("github", github.handle)
@@ -303,8 +304,8 @@ OFFER_TRENDING_HTML = """
 
 
 def _offer_context(
-    context: SimpleNamespace, companion: Any, *, options: dict[str, Any] | None = None
-) -> SimpleNamespace:
+    context: PluginContext, companion: Any, *, options: dict[str, Any] | None = None
+) -> PluginContext:
     """定时任务的身份：声明了账本服务，部署配置让 ``OWNER`` 的账本收热门项目。"""
 
     context.config = {"plugins": {"github": options or {"offer_scopes": (private_scope(OWNER),)}}}
@@ -359,11 +360,12 @@ async def test_configured_keywords_choose_the_repositories_and_their_tags(contex
     ]
 
 
-def _context(tmp_path: Path, session: QueuedAiohttpSession, *, proxy: str = "") -> SimpleNamespace:
-    return settings_context(
+def _context(tmp_path: Path, session: QueuedAiohttpSession, *, proxy: str = "") -> PluginContext:
+    return plugin_test_context(
+        tmp_path,
+        "github",
         http_session = session,
         data_dir     = tmp_path,
-        state        = {},
         secrets      = {"plugins": {"github": {"proxy": proxy}}},
     )
 
