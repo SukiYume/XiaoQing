@@ -80,25 +80,24 @@ def migrate_database(migration: OwnerMigration, db: Database) -> int:
         )
         for table, column in counts
     )
-    if count and not migration.merge:
+    if not migration.merge:
         return count
-    if migration.merge:
-        _merge_periods(conn, db, alias, primary)
-        for table, column in (
-            ("items", "owner_id"),
-            ("event_collections", "owner_id"),
-            ("transfer_logs", "owner_id"),
-            ("operation_logs", "user_id"),
-        ):
-            conn.execute(f"UPDATE pendo.{table} SET {column}=? WHERE {column}=?", (primary, alias))
-        for table, column in (
-            ("user_settings", "user_id"),
-            ("imported_bundles", "owner_id"),
-        ):
-            conn.execute(
-                f"UPDATE OR IGNORE pendo.{table} SET {column}=? WHERE {column}=?", (primary, alias)
-            )
-            conn.execute(f"DELETE FROM pendo.{table} WHERE {column}=?", (alias,))
+    _merge_periods(conn, db, alias, primary)
+    for table, column in (
+        ("items", "owner_id"),
+        ("event_collections", "owner_id"),
+        ("transfer_logs", "owner_id"),
+        ("operation_logs", "user_id"),
+    ):
+        conn.execute(f"UPDATE pendo.{table} SET {column}=? WHERE {column}=?", (primary, alias))
+    for table, column in (
+        ("user_settings", "user_id"),
+        ("imported_bundles", "owner_id"),
+    ):
+        conn.execute(
+            f"UPDATE OR IGNORE pendo.{table} SET {column}=? WHERE {column}=?", (primary, alias)
+        )
+        conn.execute(f"DELETE FROM pendo.{table} WHERE {column}=?", (alias,))
     # 副账号绑定前发出去的凭据不能读到主账号的数据；换主账号时还是同一个人的凭据，照常可用
     if not migration.switching:
         for table in credentials:

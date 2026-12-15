@@ -147,9 +147,7 @@ def update_collection(
                         "updated_at"           : now,
                     }
                 )
-                db._insert_row(cursor, "items", db._prepare_data(validated))
-                db._sync_reminder_logs(cursor, node.id, validated["remind_times"])
-                db._update_fts(node.id, validated, conn)
+                db._insert_item(conn, validated)
                 changed_children[node.id] = {"created": True, "after_version": node.version}
             bounds = cursor.execute(
                 "SELECT MIN(start_time), MAX(COALESCE(end_time, start_time)) FROM items "
@@ -212,11 +210,7 @@ def restore_collection_edit(
                     "version = version + 1 WHERE id = ? AND owner_id = ?",
                     (now, now, child_id, owner_id),
                 )
-                cursor.execute(
-                    "DELETE FROM reminder_logs WHERE item_id = ? AND sent_at IS NULL AND confirmed_at IS NULL",
-                    (child_id,),
-                )
-                cursor.execute("DELETE FROM items_fts WHERE id = ?", (child_id,))
+                db._drop_deleted_item_queues(cursor, [child_id])
                 continue
             data = db._prepare_data({**snapshot["old_values"], "updated_at": now})
             _update_row_bumping_version(db, cursor, "items", data, child_id, owner_id)

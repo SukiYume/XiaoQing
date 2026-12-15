@@ -157,7 +157,7 @@ def _create_core_schema(cursor: sqlite3.Cursor) -> None:
 def _create_event_schema(cursor: sqlite3.Cursor) -> None:
     """创建日程集合存储表及查询索引。"""
 
-    # kind 的 CHECK 取值与 validators.EVENT_COLLECTION_KINDS 一致，两处要一起改。
+    # kind 的 CHECK 取值与 validators.EVENT_COLLECTION_KINDS 一致，要一起改。
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS event_collections (
             id TEXT PRIMARY KEY,
@@ -341,8 +341,8 @@ def configure_connection(connection: sqlite3.Connection) -> None:
 
 def _create_event_projection_triggers(cursor: sqlite3.Cursor) -> None:
     """叶子写入同步集合日期范围和版本，覆盖编辑、导入、删除与恢复。"""
-    # 只有影响投影的列真正变化时才重算整组聚合：批量修改分类、提醒等字段不再让每一行都
-    # 扫描全部子节点。其他子节点变化仍递增集合版本，旧表单照常收到冲突。
+    # 只有影响投影的列真正变化时才重算整组聚合，批量修改分类、提醒等字段时不必每一行都扫描全部
+    # 子节点。其他子节点变化仍递增集合版本，旧表单照常收到冲突。
     # 聚合子查询带上 type='event' AND deleted=0，才能命中 idx_items_event_collection 部分索引。
     # 每次初始化都按当前定义重建触发器。
     in_collection = "(OLD.event_collection_id IS NOT NULL OR NEW.event_collection_id IS NOT NULL)"

@@ -29,6 +29,7 @@ from ..utils.time_utils import (
 )
 from ..utils.validators import (
     EVENT_COLLECTION_FIELDS,
+    EVENT_COLLECTION_KINDS,
     ledger_amount_filter_to_cents,
     sanitize_search_keyword,
     validate_category,
@@ -87,8 +88,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         "plan_date",
     )
 
-    # JSON 字段必须按容器类型分别降级，避免损坏值把 context 变成列表，或把
-    # attachments 变成字典。
+    # 按容器类型存取的 JSON 字段：列表字段和字典字段。
     _JSON_LIST_FIELDS = frozenset(
         {
             "tags",
@@ -601,7 +601,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                         action     = operation_action,
                         item_type  = item_type,
                         item_id    = item_id,
-                        details    = {"soft_delete": True, "delete_batch_id": batch_id},
+                        details    = {"delete_batch_id": batch_id},
                         created_at = now,
                     )
         return len(deleted_ids)
@@ -663,7 +663,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         collection.setdefault("created_at", now)
         collection.setdefault("updated_at", collection["created_at"])
         collection.setdefault("deleted", 0)
-        if collection.get("kind") not in {"multi_node", "recurring"}:
+        if collection.get("kind") not in EVENT_COLLECTION_KINDS:
             raise ValueError("Invalid event collection kind")
         if not collection.get("owner_id"):
             raise ValueError("event collection owner_id is required")
@@ -723,20 +723,19 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             )
         return str(collection["id"])
 
-    def get_event_collection(
-        self, collection_id: str, owner_id: str | None = None
-    ) -> dict[str, Any] | None:
-        resolved_id = (
-            self.resolve_event_collection_id(owner_id, collection_id) if owner_id else collection_id
-        )
+    def get_event_collection(self, collection_id: str, owner_id: str) -> dict[str, Any] | None:
+        resolved_id = self.resolve_event_collection_id(owner_id, collection_id)
         if resolved_id is None:
             return None
-        sql    = "SELECT * FROM event_collections WHERE id = ? AND deleted = 0"
-        params = [resolved_id]
-        if owner_id:
-            sql += " AND owner_id = ?"
-            params.append(owner_id)
-        return self._row_to_event_collection(self.get_connection().execute(sql, params).fetchone())
+        row = (
+            self.get_connection()
+            .execute(
+                "SELECT * FROM event_collections WHERE id = ? AND deleted = 0 AND owner_id = ?",
+                (resolved_id, owner_id),
+            )
+            .fetchone()
+        )
+        return self._row_to_event_collection(row)
 
     def get_event_collections_by_ids(
         self, owner_id: str, collection_ids: list[str]
@@ -859,7 +858,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             else:
                 action  = "delete"
                 target  = item_id
-                details = {"soft_delete": True}
+                details = {}
             self._log_operation_with_cursor(
                 cursor,
                 user_id    = owner_id,
