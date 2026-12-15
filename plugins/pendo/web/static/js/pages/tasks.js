@@ -11,7 +11,7 @@ import {
 } from '../components/form.js';
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
 import { derivePresetRange } from '../utils/date_ranges.js';
-import { errorMessage, isoDate, isValidDateInput, parseDate, trimmedTextValue } from '../utils/format.js';
+import { errorMessage, isoDate, isValidDateInput, parseDate, PRIORITY_SHORT_LABELS, trimmedTextValue } from '../utils/format.js';
 import { formatClock, formatMonthDay, fromFormTime, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
 import { createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
@@ -31,13 +31,8 @@ const STATUS_META = {
 };
 const STATUS_OPTIONS = Object.entries(STATUS_META).map(([value, { label }]) => ({ value, label }));
 
-const PRIORITY_INFO = {
-    1: { label: '紧急', color: 'var(--red)' },
-    2: { label: '高', color: 'var(--amber)' },
-    3: { label: '中', color: 'var(--gold)' },
-    4: { label: '低', color: 'var(--mint)' },
-    5: { label: '最低', color: 'var(--faint)' },
-};
+const PRIORITY_COLORS = Object.freeze({ 1: 'var(--red)', 2: 'var(--amber)', 3: 'var(--gold)', 4: 'var(--mint)', 5: 'var(--faint)' });
+const priorityInfo    = (task) => ({ label: PRIORITY_SHORT_LABELS[task.priority], color: PRIORITY_COLORS[task.priority] });
 const priorityFlag = (priority) =>
     `<span class="pixel-icon" data-icon="flag" style="color:${priority.color};" aria-hidden="true"></span>`;
 
@@ -395,7 +390,7 @@ function renderFilters() {
 }
 
 function taskRowHTML(task) {
-    const priority     = PRIORITY_INFO[task.priority];
+    const priority     = priorityInfo(task);
     const status       = STATUS_META[task.status];
     const closed       = isClosed(task);
     const textCategory = taskTextCategory(task);
@@ -467,7 +462,7 @@ function renderListView(model) {
 }
 
 function boardCardHTML(task) {
-    const priority     = PRIORITY_INFO[task.priority];
+    const priority     = priorityInfo(task);
     const status       = STATUS_META[task.status];
     const textCategory = taskTextCategory(task);
     const planKey      = taskPlanDateKey(task);

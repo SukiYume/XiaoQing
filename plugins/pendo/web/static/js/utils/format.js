@@ -2,6 +2,14 @@
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+// 优先级 1 到 5 的名称：表单和看板用完整写法，待办页和统计页用短写法
+export const PRIORITY_LABELS       = Object.freeze({ 1: '紧急', 2: '高优先', 3: '中优先', 4: '低优先', 5: '最低' });
+export const PRIORITY_SHORT_LABELS = Object.freeze({ 1: '紧急', 2: '高', 3: '中', 4: '低', 5: '最低' });
+// 周一开头的星期名
+export const WEEKDAYS = Object.freeze(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
+// 条目类型的名称（笔记关联和统计页的写法）
+export const ITEM_TYPE_LABELS = Object.freeze({ event: '日程', task: '待办', ledger: '账目', note: '笔记', diary: '日记' });
+
 function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -43,6 +51,11 @@ export function parseDate(value) {
     if (!DATE_KEY_PATTERN.test(text)) return null;
     const date = new Date(`${text}T00:00:00`);
     return isoDate(date) === text ? date : null;
+}
+
+/** 日期是星期几。 */
+export function weekdayName(date) {
+    return WEEKDAYS[(date.getDay() + 6) % 7];
 }
 
 export function isValidDateInput(value) {

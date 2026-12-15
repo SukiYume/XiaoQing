@@ -11,7 +11,7 @@ import {
 } from '../components/form.js';
 import { renderPagination } from '../components/pagination.js';
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
-import { errorMessage, isValidDateInput, previewText, textValue, wordCount } from '../utils/format.js';
+import { errorMessage, isValidDateInput, ITEM_TYPE_LABELS, previewText, textValue, wordCount } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { formatDateTime, formatMonthDay } from '../utils/timezone.js';
 import { bindEnterAction, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
@@ -26,14 +26,6 @@ const DEFAULT_FILTERS = Object.freeze({
     tag: '',
     keyword: '',
 });
-const REFERENCE_LABELS = Object.freeze({
-    event: '日程',
-    task: '待办',
-    note: '笔记',
-    diary: '日记',
-    ledger: '账目',
-});
-
 const NOTE_FIELDS = [
     { name: 'title', label: '标题', type: 'text', placeholder: '留空时取正文开头' },
     { name: 'category', label: '分类', type: 'text', placeholder: '留空时用默认分类' },
@@ -161,7 +153,7 @@ function renderNoteReferences(note) {
             <h4>关联条目</h4>
             <div class="note-reference-list">
                 ${refs
-                    .map((ref) => `<div class="note-reference-row"><span>${REFERENCE_LABELS[ref.type]}</span><strong>${escapeHtml(ref.title)}</strong><code>${escapeHtml(ref.display_id)}</code></div>`)
+                    .map((ref) => `<div class="note-reference-row"><span>${ITEM_TYPE_LABELS[ref.type]}</span><strong>${escapeHtml(ref.title)}</strong><code>${escapeHtml(ref.display_id)}</code></div>`)
                     .join('')}
             </div>
         </section>

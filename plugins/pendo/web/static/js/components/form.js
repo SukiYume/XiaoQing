@@ -1,16 +1,11 @@
 /** Pendo Web 通用编辑表单的安全标记、取值和互斥按钮交互。 */
 
 import { initCustomSelects, renderCustomSelect, setCustomSelectValue } from './custom_select.js';
+import { PRIORITY_LABELS } from '../utils/format.js';
 import { moodIcon, pixelIcon } from '../utils/icons.js';
 import { escapeHtml } from '../utils/ui.js';
 
-const PRIORITY_OPTIONS = [
-    { value: '1', label: '紧急' },
-    { value: '2', label: '高优先' },
-    { value: '3', label: '中优先' },
-    { value: '4', label: '低优先' },
-    { value: '5', label: '最低' },
-];
+const PRIORITY_OPTIONS = Object.entries(PRIORITY_LABELS).map(([value, label]) => ({ value, label }));
 
 /** 按字段定义生成表单标记。字段取 name、label、type、value、required、placeholder 和各类型的专用项，select 与 mood 的 options 是 { value, label } 列表。 */
 export function buildFormHTML(fields) {

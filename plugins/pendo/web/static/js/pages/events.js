@@ -5,11 +5,10 @@ import { showModal, closeModal, safeHtml } from '../components/modal.js';
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
 import { initFormInteractions } from '../components/form.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
-import { errorMessage, isoDate, isValidDateInput, pad2, parseDate } from '../utils/format.js';
+import { errorMessage, isoDate, isValidDateInput, pad2, parseDate, WEEKDAYS, weekdayName } from '../utils/format.js';
 import { formatDateTime, fromFormTime, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
 import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
-const WEEKDAYS       = Object.freeze(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
 const OFFSET_PATTERN = /[+-]\d{2}:\d{2}$/;
 
 let _container              = null;
@@ -43,7 +42,7 @@ function formatDateLabel(day) {
 }
 
 function formatWeekday(day) {
-    return WEEKDAYS[weekdayIndexMonday(parseDate(day))];
+    return weekdayName(parseDate(day));
 }
 
 function initialState(todayKey) {

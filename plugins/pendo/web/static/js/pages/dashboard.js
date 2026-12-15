@@ -1,17 +1,9 @@
 import { api } from '../api.js';
 import { trendChart } from '../components/charts.js';
 import { showToast } from '../components/toast.js';
-import { errorMessage, formatAmount, formatMoneyCompact, signedLedgerAmount } from '../utils/format.js';
+import { errorMessage, formatAmount, formatMoneyCompact, PRIORITY_LABELS, signedLedgerAmount } from '../utils/format.js';
 import { formatClock, formatDateTime, formatMonthDay } from '../utils/timezone.js';
 import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
-
-const PRIORITY_LABELS = Object.freeze({
-    1: '紧急',
-    2: '高优先',
-    3: '中优先',
-    4: '低优先',
-    5: '最低',
-});
 
 // 本月还没有人民币账目时的收支
 const NO_CNY_TOTALS = Object.freeze({ income: 0, expense: 0, balance: 0 });

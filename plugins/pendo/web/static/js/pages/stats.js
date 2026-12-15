@@ -4,13 +4,18 @@ import { api } from '../api.js';
 import { columnChart, heatGrid, rankList, stackBar, trendChart, yearCalendar } from '../components/charts.js';
 import { showToast } from '../components/toast.js';
 import { derivePresetRange, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
-import { errorMessage, formatAmount, formatMoneyCompact, isValidDateInput } from '../utils/format.js';
+import {
+    errorMessage,
+    formatAmount,
+    formatMoneyCompact,
+    isValidDateInput,
+    ITEM_TYPE_LABELS,
+    PRIORITY_SHORT_LABELS,
+    WEEKDAYS,
+} from '../utils/format.js';
 import { bindEnterAction, createLatestGate, escapeHtml, pageHeader } from '../utils/ui.js';
 
-const WEEKDAYS   = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-const SLOTS      = ['凌晨', '早上', '上午', '中午', '下午', '傍晚', '夜里']; // 0、6、9、12、14、18、21 点起
-const PRIORITIES = ['紧急', '高', '中', '低', '最低'];
-const KINDS      = { event: '日程', task: '待办', ledger: '账目', note: '笔记', diary: '日记' };
+const SLOTS = ['凌晨', '早上', '上午', '中午', '下午', '傍晚', '夜里']; // 0、6、9、12、14、18、21 点起
 // 多系列图的颜色。待办的三色用调色板校验脚本挑过，两两之间在色盲和正常视觉下都分得开。
 const COLORS = {
     income   : 'var(--mint)',
@@ -131,7 +136,7 @@ function taskCards(data, labels) {
     ];
     if (totals.open) {
         cards.push(card('tasks', '优先级分布', '没完成的待办里，高优先的有没有堆着。', columnChart({
-            labels: PRIORITIES,
+            labels: Object.values(PRIORITY_SHORT_LABELS),
             series: [{ name: '未完成', color: MODULES.tasks.color, values: data.tasks.priorities.map((row) => row.value) }],
             format: items,
             label : '未完成待办的优先级',
@@ -265,7 +270,7 @@ function activity(data) {
         <section class="panel stats-activity">
             <h3>${year} 年全年活动</h3>
             <p>每天新增的日程、待办、账目、笔记和日记，全年 ${count(total)} 条。时段只决定看哪一年。</p>
-            ${yearCalendar({ year, kinds: kinds.map((kind) => KINDS[kind]), days, color: 'var(--gold)', label: `${year} 年每天的记录数` })}
+            ${yearCalendar({ year, kinds: kinds.map((kind) => ITEM_TYPE_LABELS[kind]), days, color: 'var(--gold)', label: `${year} 年每天的记录数` })}
         </section>`;
 }
 

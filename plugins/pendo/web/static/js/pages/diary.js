@@ -10,7 +10,17 @@ import {
     reopenWithDraft,
 } from '../components/form.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
-import { errorMessage, isoDate, isValidDateInput, pad2, parseDate, previewText, wordCount } from '../utils/format.js';
+import {
+    errorMessage,
+    isoDate,
+    isValidDateInput,
+    pad2,
+    parseDate,
+    previewText,
+    WEEKDAYS,
+    weekdayName,
+    wordCount,
+} from '../utils/format.js';
 import { formatClock, fromFormTime, nowInUserTimeZone, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
 import { MOOD_LABELS, moodIcon, pixelIcon, weatherIcon } from '../utils/icons.js';
 import { categoryColors } from '../utils/palette.js';
@@ -21,8 +31,6 @@ const MOOD_SWATCHES       = Object.freeze(categoryColors('pink'));
 const DIARY_YEAR_START    = 2000;
 const DIARY_YEAR_COUNT    = 100;
 const DIARY_YEAR_END      = DIARY_YEAR_START + DIARY_YEAR_COUNT - 1;
-const WEEK_NAMES          = Object.freeze(['周日', '周一', '周二', '周三', '周四', '周五', '周六']);
-const CALENDAR_WEEKDAYS   = Object.freeze(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
 const DIARY_NAV_PREV_ICON = `
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
         <path d="M9.75 3.5 5.5 8l4.25 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
@@ -132,7 +140,7 @@ function compactDiaryCellLabel(entry) {
 function formatDateLabel(value) {
     const date = parseDate(value);
     if (!date) return '未知日期';
-    return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 · ${WEEK_NAMES[date.getDay()]}`;
+    return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 · ${weekdayName(date)}`;
 }
 
 function formatWordMetric(words) {
@@ -304,7 +312,7 @@ function renderCalendarPanel(entries) {
                 </div>
             </div>
             <div class="panel-body">
-                <div class="diary-calendar-weekdays">${CALENDAR_WEEKDAYS.map((label) => `<span>${label}</span>`).join('')}</div>
+                <div class="diary-calendar-weekdays">${WEEKDAYS.map((label) => `<span>${label}</span>`).join('')}</div>
                 <div class="diary-calendar-grid">
                     ${buildCalendarDays(_year, _month)
                         .map((day) => {
