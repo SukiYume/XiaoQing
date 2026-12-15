@@ -3,8 +3,9 @@
 - 开新办事会话时取一次发起人的记忆：办事的固定偏好、以前踩过的坑、答应过他的事；在群里办事时还有
   这个群大家一起在做的事。结果存在会话里，会话内不再更新，系统提示保持不变，提示缓存继续命中。
   来源链里有网页文字的内容记忆插件一律不给。
-- 一次办事结束时写一条 ``task`` 事件：原话、运行中补充的要求、依次执行的命令和各自结局、最终回复
-  （截断）和任务结局。不含工具的原始输出；完整往返仍在 ``transcripts/`` 里，用任务 ID 对应。
+- 一轮办事结束时写一条 ``task`` 事件：原话、运行中补充的要求、依次执行的命令和各自结局、最终回复
+  （截断）和任务结局。不含工具的原始输出；完整往返仍在 ``transcripts/`` 里，用任务 ID 对应。一个工具
+  都没用、直接答话的一轮不写：原话和回复已经作为聊天消息记下了。
 
 记忆插件不在、超时或出错时什么也不做，办事照常进行。
 """
@@ -111,18 +112,13 @@ def _calls(messages: Sequence[dict[str, Any]]) -> list[str]:
 
 
 def task_event(
-    task: AgentTask,
-    updates: Sequence[str],
-    messages: Sequence[dict[str, Any]],
-    outcome: Outcome | None,
+    task: AgentTask, updates: Sequence[str], calls: Sequence[str], outcome: Outcome | None
 ) -> dict[str, Any]:
     status = _STATUS_WORDS.get(task.status, task.status)
     rows   = [f"原话：{task.request_text}"]
     rows.extend(f"补充：{text}" for text in updates)
-    calls = _calls(messages)
-    if calls:
-        rows.append("执行：")
-        rows.extend(calls)
+    rows.append("执行：")
+    rows.extend(calls)
     if outcome is not None and outcome.text:
         rows.append(f"回复：{_short(outcome.text, _MAX_REPLY_CHARS)}")
     rows.append(f"结局：{status}")
@@ -146,9 +142,10 @@ async def record_task(
     outcome: Outcome | None,
 ) -> None:
     service = _service(context)
-    if service is None:
+    calls   = _calls(messages)
+    if service is None or not calls:
         return
-    payload = {"scope": task.chat.key, "events": [task_event(task, updates, messages, outcome)]}
+    payload = {"scope": task.chat.key, "events": [task_event(task, updates, calls, outcome)]}
     try:
         await asyncio.wait_for(service.record(payload), timeout=RECORD_TIMEOUT)
     except Exception as exc:

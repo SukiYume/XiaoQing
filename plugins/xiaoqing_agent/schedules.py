@@ -5,7 +5,7 @@ Core 以发起人此刻的身份调用 ``agent.run_schedule``，变成一次无�
 每条的 ``data`` 是 agent 自己的字段：
 
 - ``kind``：``task``（``schedule_task`` 排的）或 ``wake``（``wake_me``，接着同一个办事会话做）；
-- ``request_texts``：发起人排这件事时在这个办事会话里说的原话（旧→新），到点时照样交给插件核对；
+- ``request_texts``：发起人排这件事的那一轮说的原话和补充（旧→新），到点时照样交给插件核对；
 - ``chain``：这一串的第一条（空串表示就是它自己），免问清单按它记；``depth``：这一串叫醒过几次；
 - ``on_time``：结果一出来就发给他，不递进账本；``repeat``：once、daily、weekdays、weekly、monthly；
 - ``created_by``：排它的任务 ID。
@@ -94,9 +94,12 @@ def describe(entry: dict[str, Any], zone: ZoneInfo) -> str:
 
 
 def _person_words(env: ToolEnv) -> list[str]:
-    """发起人在这个办事会话里说的原话（最近几句，旧→新）：到点时交给插件核对写入出自他的话。"""
+    """发起人为排这件事说的原话（旧→新）：这一轮的原话和补充，没人在场的一轮再加上排它时的原话。
+    到点时交给插件核对写入出自他的话；会话里前几轮别的请求不算。"""
 
-    texts = [*env.session_requests, env.task.request_text, *env.user_updates]
+    unattended = env.task.unattended
+    earlier    = unattended.words[:-1] if unattended is not None else ()
+    texts      = [*earlier, env.task.request_text, *env.user_updates]
     return [text.strip()[:_MAX_REQUEST_CHARS] for text in texts if text.strip()][
         -_MAX_REQUEST_TEXTS:
     ]

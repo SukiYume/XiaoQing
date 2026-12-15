@@ -18,6 +18,7 @@ from core.sdk.router import build_command_catalog_node
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 from plugins.xiaoqing_agent.approvals import ApprovalStore, approval_requests
 from plugins.xiaoqing_agent.config import AgentConfig
+from plugins.xiaoqing_agent.schedules import schedule_tools
 from plugins.xiaoqing_agent.shells import resolve_shell
 from plugins.xiaoqing_agent.tasks import AgentTask, ChatRef, Unattended
 from plugins.xiaoqing_agent.tools import (
@@ -721,6 +722,34 @@ async def test_unattended_reads_run_and_writes_wait_for_the_owner(tmp_path):
     ]
     final = await execute_tool(tools, env, "final_answer", {"text": "查好了"})
     assert final.final.status == "needs_user"
+
+
+async def test_a_schedule_carries_only_the_words_said_for_it(tmp_path):
+    """排定时任务时存下的原话只有这一轮的原话和补充，会话里前几轮别的请求不跟着走；
+    没人在场的一轮叫醒自己时，接着带上排它时的原话。"""
+
+    created: list[dict[str, Any]] = []
+
+    async def create(trigger: dict, task: str, data: dict) -> dict:
+        created.append(data)
+        return {"id": f"s{len(created)}", "next_run_at": time.time() + 3600, "task": task}
+
+    book = SimpleNamespace(create=create)
+    env = _env(tmp_path, agent_context(tmp_path / "data", user_schedules=book))
+    env.session_requests = ("帮我记一笔奶茶钱", "这个月花了多少")
+    env.user_updates.append("顺便看看有没有新综述")
+    args = {"at": "2030-01-01 12:00", "task": "查新文章"}
+    await execute_tool(schedule_tools(env), env, "schedule_task", args)
+    assert created[-1]["request_texts"] == ["原话", "顺便看看有没有新综述"]
+
+    chain = replace(_RUN, words=("每周一早上帮我查新文章", "只要综述"))
+    later = _env(tmp_path / "later", agent_context(tmp_path / "data", user_schedules=book))
+    later.task = AgentTask(
+        "def456", ChatRef(ADMIN_ID, None), "只要综述", "schedule", unattended=chain
+    )
+    later.session_requests = ("帮我记一笔奶茶钱",)
+    await execute_tool(schedule_tools(later), later, "wake_me", {"minutes": 30, "note": "再看一次"})
+    assert created[-1]["request_texts"] == list(chain.words)
 
 
 async def test_never_ask_again_spares_writes_but_not_deletes_or_sends(tmp_path):

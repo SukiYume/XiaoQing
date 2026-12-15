@@ -40,6 +40,7 @@ from tests.helpers.xiaoqing_agent_test_support import (
     sent_texts,
     tool_call,
 )
+from tests.helpers.xiaoqing_chat_test_support import MemoryHarness
 
 CONFIG = AgentConfig(enabled=True)
 CHAT = ChatRef(ADMIN_ID, None, "qq")
@@ -140,6 +141,37 @@ async def test_done_claim_over_a_pending_confirmation_is_recorded_as_needs_user(
     await task.runner
     assert task.status == "needs_user"
     assert "/reserve force 甲" in context.ai.calls[-1][1][-1]["content"]
+
+
+async def test_memory_gets_an_errand_record_only_for_turns_that_used_tools(runtime, tmp_path):
+    """直接答话的一轮不留办事记录，原话和回复已经是聊天消息；执行过命令的一轮留一条，关于发起人。"""
+
+    memory = MemoryHarness(tmp_path / "memory")
+    runner = SimpleNamespace(
+        run=AsyncMock(
+            return_value=DeliverySegments(
+                [{"type": "text", "data": {"text": "已预约"}}], outcome=CommandOutcome("completed")
+            )
+        )
+    )
+    context = agent_context(
+        tmp_path,
+        catalog        = (_reservation_root(),),
+        command_runner = runner.run,
+        memory=memory.service(CHAT.key, caller="xiaoqing_agent"),
+        ai=FakeAI(
+            [ai_response("我能帮你预约会议室。"), _command("/reserve 甲"), ai_response("约好了。")]
+        ),
+    )
+    for text in ("你都能做什么", "预约甲"):
+        task = runtime.start(
+            context, CONFIG, CHAT, request_text=text, source="chat", plugins=("reservation",)
+        )
+        await task.runner
+    events = memory.store.events.events(CHAT.key)
+    notes  = [note for note in memory.store.notes(CHAT.key).values() if note.kind == "work.task"]
+    assert [event.kind for event in events] == ["task"] and "预约甲" in events[0].text
+    assert len(notes) == 1 and notes[0].subject == f"person:qq:{ADMIN_ID}"
 
 
 def _final(text: str, files: list[str] | None = None) -> dict:

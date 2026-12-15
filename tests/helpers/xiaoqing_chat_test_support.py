@@ -57,8 +57,8 @@ class MemoryHarness:
     def store(self) -> MemoryStore:
         return memory_main.get_runtime(self.context).store
 
-    def service(self, scope: str) -> SimpleNamespace:
-        context = replace(self.context, caller="xiaoqing_chat", principal=principal_in(scope))
+    def service(self, scope: str, caller: str = "xiaoqing_chat") -> SimpleNamespace:
+        context = replace(self.context, caller=caller, principal=principal_in(scope))
         calls = {
             name: partial(getattr(memory_main, name), context=context) for name in MEMORY_METHODS
         }
