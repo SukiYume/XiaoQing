@@ -367,7 +367,7 @@ function renderCadencePanel() {
                             const label = `${item.label}：${item.count} 条`;
                             return `
                         <div class="notes-meter-col">
-                            <div class="notes-meter-value">${item.count}</div>
+                            <div class="readout notes-meter-value">${item.count}</div>
                             <div class="notes-meter-track" role="img" aria-label="${escapeHtml(label)}">
                                 <div class="notes-meter-stick notes-level-${level}"></div>
                             </div>

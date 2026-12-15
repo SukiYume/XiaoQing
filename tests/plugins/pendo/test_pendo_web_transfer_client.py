@@ -166,9 +166,11 @@ def test_transfer_import_reselection_and_confirmed_write():
             types: ['task'], invalid_policy: 'abort',
         });
         const rows = Array.from({length: 151}, (_, i) => ({type: 'task', id: '<id>', title: '<title>', reason: '已存在' + i}));
-        resolve({data: {results: {inserted: 0, skipped: rows.length, failed: 0},
-            details: {inserted: [], skipped: rows, failed: []}}});
+        const failed = [{path: 'tasks.ndjson', line: 7, type: 'task', message: '<缺少标题>'}];
+        resolve({data: {results: {inserted: 0, skipped: rows.length, failed: 1},
+            details: {inserted: [], skipped: rows, failed}}});
         await write;
+        assert.match(root.innerHTML, /tasks\.ndjson · 第 7 行.*&lt;缺少标题&gt;/s);
         assert.match(root.innerHTML, /跳过 151 条/);
         assert.match(root.innerHTML, /另有 51 条/);
         assert.equal((root.innerHTML.match(/已存在\d+/g) || []).length, 100);

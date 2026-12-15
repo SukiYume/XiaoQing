@@ -240,7 +240,7 @@ function renderImportTab() {
             <label><input id="skip-invalid" type="checkbox" ${inspect.duplicateIds ? 'disabled' : ''} ${invalidPolicy === 'skip_invalid' ? 'checked' : ''} ${busy}> 跳过校验错误的记录</label>
             <p>${inspect.duplicateIds ? '请修正备份中重复的来源 ID，然后重新预检。' : '提交时跳过已有 ID，并显示各类结果的数量与明细。'}</p>
             <button class="transfer-btn primary" id="btn-transfer-execute" ${busy || inspect.duplicateIds || !selectedTypes.length || (inspect.counts.errors && invalidPolicy === 'abort') ? 'disabled' : ''}>${executing ? '正在导入…' : '确认导入'}</button>` : ''}
-        ${result ? `<h4>导入已完成</h4>${Object.entries(RESULT_LABELS).map(([kind, label]) => `<details ${kind === 'skipped' ? 'open' : ''}><summary>${label} ${result.results[kind]} 条</summary>${renderRows(result.details[kind], result.results[kind])}</details>`).join('')}` : ''}
+        ${result ? `<h4>导入已完成</h4>${Object.entries(RESULT_LABELS).map(([kind, label]) => `<details ${kind === 'skipped' ? 'open' : ''}><summary>${label} ${result.results[kind]} 条</summary>${kind === 'failed' ? renderValidationErrors(result.details.failed, result.results.failed) : renderRows(result.details[kind], result.results[kind])}</details>`).join('')}` : ''}
     </section>`;
 }
 

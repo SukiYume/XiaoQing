@@ -791,11 +791,6 @@ select {
     background: #30314a;
 }
 
-:is(.notes-meter-value, .tasks-meter-value, .diary-cadence-value) {
-    font-family: var(--pixel);
-    font-weight: 400;
-    color: var(--cream);
-}
 
 /* ============================================================
    11. 模态框

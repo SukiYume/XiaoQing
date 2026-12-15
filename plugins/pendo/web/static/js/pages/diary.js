@@ -421,7 +421,7 @@ function renderCadencePanel() {
                         .map(
                             (item) => `
                         <div class="diary-cadence-col" title="${escapeHtml(`${item.date} · ${item.words} 字`)}">
-                            <span class="diary-cadence-value">${formatWordMetric(item.words)}</span>
+                            <span class="readout diary-cadence-value">${formatWordMetric(item.words)}</span>
                             <span class="diary-cadence-bar" style="height:${(item.words / maxValue) * 76}px;"></span>
                             <span class="diary-cadence-label">${escapeHtml(item.label)}</span>
                         </div>`,

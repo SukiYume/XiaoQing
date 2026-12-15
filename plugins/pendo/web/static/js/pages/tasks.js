@@ -330,7 +330,7 @@ function renderInsights(model) {
                             .map(
                                 (item) => `
                             <div class="tasks-meter-bar">
-                                <div class="tasks-meter-value">${item.count}</div>
+                                <div class="readout tasks-meter-value">${item.count}</div>
                                 <div class="tasks-meter-stick" style="height:${14 + (item.count / maxBar) * 66}px;"></div>
                                 <div class="tasks-meter-label">${item.label}</div>
                             </div>`,
