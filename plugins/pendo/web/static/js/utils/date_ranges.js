@@ -1,5 +1,6 @@
 /** 列表与统计页面共享的用户时区自然日期范围和数据首尾边界查询。 */
 
+import { api } from '../api.js';
 import { isoDate, isValidDateInput, parseDate } from './format.js';
 import { todayInUserTimeZone } from './timezone.js';
 
@@ -84,8 +85,8 @@ export function derivePresetRange(
 }
 
 /** 服务端按用户时区独立聚合全部记录的首尾日期；没有记录时首尾都取 fallbackEnd（默认今天）。 */
-export async function fetchItemRangeBounds(apiClient, { type, currency, filters = {}, fallbackEnd }) {
-    const response = await apiClient.get('/items/date-bounds', { ...filters, type, ...(currency ? { currency } : {}) });
+export async function fetchItemRangeBounds({ type, currency, filters = {}, fallbackEnd }) {
+    const response = await api.get('/items/date-bounds', { ...filters, type, ...(currency ? { currency } : {}) });
     const fallback = resolveToday(fallbackEnd).key;
     return {
         start: normalizeDateKey(response.data.start) || fallback,

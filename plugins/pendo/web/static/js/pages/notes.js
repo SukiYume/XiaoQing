@@ -218,7 +218,7 @@ function noteCadenceSubtitle(granularity) {
 async function resolveActiveRange() {
     const range = deriveRangeDates();
     if (_filters.range !== 'all') return range;
-    return fetchItemRangeBounds(api, {
+    return fetchItemRangeBounds({
         type: 'note',
         filters: { ...sharedFilterParams(), ...(_filters.keyword ? { keyword: _filters.keyword } : {}) },
         fallbackEnd: range.end,
@@ -257,8 +257,8 @@ async function fetchNotes(page, range) {
     const params = {
         type: 'note',
         date_field: 'created_at',
-        start_date: `${range.start}T00:00:00`,
-        end_date: `${range.end}T23:59:59`,
+        start_date: range.start,
+        end_date: range.end,
         page,
         page_size: PAGE_SIZE,
         sort: 'updated_at',

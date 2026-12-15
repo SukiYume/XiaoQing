@@ -1,4 +1,4 @@
-/** 图表的分类配色。取值是 css/app.css 的色相令牌，冷暖交替排列，相邻分类容易区分。 */
+/** 图表的分类配色。取值是 Core shared/theme.css 的色相令牌，冷暖交替排列，相邻分类容易区分。 */
 
 const CATEGORY_HUES = Object.freeze(['red', 'blue', 'gold', 'violet', 'mint', 'pink', 'amber']);
 

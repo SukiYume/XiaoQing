@@ -1,6 +1,6 @@
 /** Pendo Web 共享的数据边界、纯日期、文本预览和分币种金额格式化工具。 */
 
-export const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -9,10 +9,6 @@ function isRecord(value) {
 export function finiteNumber(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number || 0 : 0;
-}
-
-export function nonNegativeInteger(value) {
-    return Math.max(0, Math.trunc(finiteNumber(value)));
 }
 
 /** 保留接口中的标量文本语义。对象和数组一律当作空串。 */
@@ -41,32 +37,16 @@ export function isoDate(date) {
     return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+/** 日期键 YYYY-MM-DD 按墙钟午夜读成 Date（不让浏览器当作 UTC 后换日）；不是有效日期时为 null。 */
 export function parseDate(value) {
-    let date;
-    let text = '';
-
-    if (value instanceof Date) {
-        date = new Date(value.getTime());
-    } else if (typeof value === 'number') {
-        if (!Number.isFinite(value)) return null;
-        date = new Date(value);
-    } else if (typeof value === 'string') {
-        text = value.trim();
-        if (!text) return null;
-        // 纯日期按墙钟午夜解析，避免浏览器把 YYYY-MM-DD 当作 UTC 后换日。
-        date = new Date(DATE_KEY_PATTERN.test(text) ? `${text}T00:00:00` : text);
-    } else {
-        return null;
-    }
-
-    if (Number.isNaN(date.getTime())) return null;
-    if (DATE_KEY_PATTERN.test(text) && isoDate(date) !== text) return null;
-    return date;
+    const text = String(value ?? '').trim();
+    if (!DATE_KEY_PATTERN.test(text)) return null;
+    const date = new Date(`${text}T00:00:00`);
+    return isoDate(date) === text ? date : null;
 }
 
 export function isValidDateInput(value) {
-    const text = String(value ?? '').trim();
-    return DATE_KEY_PATTERN.test(text) && parseDate(text) !== null;
+    return parseDate(value) !== null;
 }
 
 export function previewText(value, maxLength = 100) {

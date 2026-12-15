@@ -210,7 +210,7 @@
 
 /* 币种筛选的代码输入与切换按钮并排。 */
 .ledger-filter-item--currency .ledger-filter-controls { display: flex; flex-wrap: nowrap; gap: 6px; width: 100%; }
-.ledger-filter-item--currency #filter-currency { min-width: 0; width: 64px; height: 40px; flex: 1; }
+.ledger-filter-item--currency #filter-currency { min-width: 0; width: 64px; flex: 1; }
 .ledger-filter-item--currency button { flex-shrink: 0; padding-inline: 10px; }
 .pendo-analysis .ledger-summary-cards { margin-top: 14px; }
 

@@ -89,8 +89,9 @@ function taskPlanDateKey(task) {
     return task.plan_date || task.deadline_at?.slice(0, 10) || '';
 }
 
-function describePlanDate(value, todayKey = todayInUserTimeZone()) {
+function describePlanDate(value) {
     if (!value) return '未安排日期';
+    const todayKey = todayInUserTimeZone();
     if (value === todayKey) return `今天 · ${formatMonthDay(value)}`;
     if (value < todayKey) return `已滞后 · ${formatMonthDay(value)}`;
     return `计划 · ${formatMonthDay(value)}`;
@@ -589,7 +590,7 @@ async function updateTaskStatus(taskId, status) {
     }
 }
 
-// 新建与编辑共用字段定义，但保存和删除各自锁定，防止双击产生重复写入。
+// 新建与编辑共用字段定义；保存和删除共用一个提交中标记，防止双击产生重复写入。
 export async function openTaskModal(task = null) {
     let defaults = {};
     try {

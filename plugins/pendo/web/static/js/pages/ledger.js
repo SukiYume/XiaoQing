@@ -816,7 +816,7 @@ async function loadAndRender(refreshCategories = false) {
             const filters = currentFilterParams();
             delete filters.start_date;
             delete filters.end_date;
-            const bounds = await fetchItemRangeBounds(api, { type: 'ledger', currency: _currency, filters });
+            const bounds = await fetchItemRangeBounds({ type: 'ledger', currency: _currency, filters });
             if (!isCurrent()) return;
             _allRange = bounds;
         }

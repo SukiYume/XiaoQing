@@ -459,7 +459,7 @@ async function loadOverview({ preserveScroll = false } = {}) {
 
     try {
         if (_state.viewMode !== 'calendar' && _state.listRange === 'all') {
-            const bounds = await fetchItemRangeBounds(api, {
+            const bounds = await fetchItemRangeBounds({
                 type: 'event',
                 filters: { category: _state.filters.category, keyword: _state.filters.keyword },
             });
@@ -1034,19 +1034,15 @@ export async function openEventDetail(eventId) {
                     const reminder      = response.data.reminder;
                     const status        = reminder.status;
                     const row           = reminderButton.closest('.events-detail-row');
-                    const statusElement = row?.querySelector('[data-reminder-status]');
-                    const metaElement   = row?.querySelector('[data-reminder-meta]');
+                    const statusElement = row.querySelector('[data-reminder-status]');
+                    const metaElement   = row.querySelector('[data-reminder-meta]');
 
                     reminderButton.dataset.reminderConfirmed = status === 'confirmed' ? 'true' : 'false';
                     reminderButton.textContent = status === 'confirmed' ? '重新开启' : '提前确认';
                     reminderButton.disabled = !canToggleReminder(remindTime);
-                    if (statusElement) {
-                        statusElement.className = `events-status ${status}`;
-                        statusElement.textContent = reminderStatusLabel(status);
-                    }
-                    if (metaElement) {
-                        metaElement.textContent = reminderMetaLabel(status, reminder.repeat_count, Boolean(reminder.sent_at));
-                    }
+                    statusElement.className = `events-status ${status}`;
+                    statusElement.textContent = reminderStatusLabel(status);
+                    metaElement.textContent = reminderMetaLabel(status, reminder.repeat_count, Boolean(reminder.sent_at));
 
                     emitDataChanged('event');
                     showToast(shouldConfirm ? '已提前确认，本次提醒不会发送' : '提醒已重新开启', 'success');

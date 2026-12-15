@@ -234,8 +234,6 @@ function moodPalette(index) {
     return MOOD_SWATCHES[index % MOOD_SWATCHES.length];
 }
 
-// 页面样式由页面入口或外部打开的日记模态框确保存在。
-
 // ---------- 页面区域渲染 ----------
 
 function renderHero() {

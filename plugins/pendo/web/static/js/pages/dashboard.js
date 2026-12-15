@@ -251,7 +251,6 @@ function renderRecentLedger(recentLedger) {
     return `
         <div class="dashboard-ledger-list">
             ${recentLedger
-                .slice(0, 5)
                 .map((item) => {
                     const transactionType = item.transaction_type;
                     const prefix = transactionType === 'transfer' ? '' : transactionType === 'income' ? '+' : '-';
@@ -301,11 +300,7 @@ function renderFinancePanel({ spending_trend: spendingTrend, month_summary: mont
                         <strong>支出走势</strong>
                         <span>查看详细统计</span>
                     </div>
-                    ${
-                        spendingTrend.length
-                            ? renderSpendingChart(spendingTrend)
-                            : `<div class="empty dashboard-empty"><strong>暂无支出走势</strong><p>本月出现支出后，这里会逐步形成趋势线。</p></div>`
-                    }
+                    ${renderSpendingChart(spendingTrend)}
                 </a>
                 ${renderRecentLedger(recentLedger)}
             </div>

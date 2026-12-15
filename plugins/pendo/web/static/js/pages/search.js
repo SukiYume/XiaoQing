@@ -29,7 +29,7 @@ const TYPE_CONFIG = Object.freeze({
     diary: { label: '日记', module: 'diary' },
 });
 
-const TYPE_ORDER  = Object.freeze(['event', 'task', 'ledger', 'note', 'diary']);
+const TYPE_ORDER  = Object.keys(TYPE_CONFIG);
 const FILTER_TABS = [
     { value: '', label: '全部' },
     ...TYPE_ORDER.map((type) => ({ value: type, label: TYPE_CONFIG[type].label })),
@@ -50,7 +50,6 @@ let _preset                 = '';
 let _activeType             = '';
 let _activeCategory         = '';
 let _activeCategoryField    = 'category';
-let _activeCategoryTypeHint = '';
 let _results                = [];
 let _total                  = 0;
 let _page                   = 1;
@@ -131,9 +130,8 @@ function matchingCategories() {
         const field    = item.type === 'ledger' ? 'ledger_category' : 'category';
         const category = item[field];
         const key      = `${field}:${category}`;
-        const entry    = map.get(key) || { category, count: 0, field, typeHint: item.type };
+        const entry    = map.get(key) || { category, count: 0, field };
         entry.count += 1;
-        if (entry.typeHint !== item.type) entry.typeHint = '';
         map.set(key, entry);
     });
     return [...map.values()].sort((a, b) => b.count - a.count || a.category.localeCompare(b.category)).slice(0, 6);
@@ -175,7 +173,6 @@ function renderCategoryChips() {
             <button type="button" class="search-chip${active ? ' active' : ''}"
                     data-category="${escapeHtml(item.category)}"
                     data-category-field="${escapeHtml(item.field)}"
-                    data-category-type="${escapeHtml(item.typeHint || '')}"
                     aria-pressed="${active}">${escapeHtml(item.category)} · ${item.count}</button>
         `;
         })
@@ -330,7 +327,6 @@ function searchParams(query, page) {
     if (_activeType) params.type = _activeType;
     if (_activeCategoryField === 'ledger_category' && _activeCategory) {
         params.ledger_category = _activeCategory;
-        if (!_activeType && _activeCategoryTypeHint === 'ledger') params.type = 'ledger';
     } else if (_activeCategory) {
         params.category = _activeCategory;
     }
@@ -338,7 +334,7 @@ function searchParams(query, page) {
 }
 
 function searchSignature(query, page) {
-    return JSON.stringify([query, page, _activeType, _activeCategory, _activeCategoryField, _activeCategoryTypeHint, _preset]);
+    return JSON.stringify([query, page, _activeType, _activeCategory, _activeCategoryField, _preset]);
 }
 
 async function doSearch({ resetPage = false, force = false } = {}) {
@@ -396,9 +392,8 @@ async function doSearch({ resetPage = false, force = false } = {}) {
 }
 
 function clearCategory() {
-    _activeCategory         = '';
-    _activeCategoryField    = 'category';
-    _activeCategoryTypeHint = '';
+    _activeCategory      = '';
+    _activeCategoryField = 'category';
 }
 
 // 每次重绘都会替换内部节点，因此监听器只绑定到本轮 DOM，避免累积。
@@ -442,11 +437,10 @@ function attachListeners() {
 
     root.querySelectorAll('.search-chip[data-category]').forEach((button) => {
         button.onclick = async () => {
-            const { category, categoryField: field, categoryType: typeHint } = button.dataset;
+            const { category, categoryField: field } = button.dataset;
             const isSame = _activeCategory === category && _activeCategoryField === field;
             _activeCategory = isSame ? '' : category;
             _activeCategoryField = isSame ? 'category' : field;
-            _activeCategoryTypeHint = isSame ? '' : typeHint;
             if (_query.trim() || _preset) await doSearch({ resetPage: true });
             else renderPage();
         };
