@@ -77,22 +77,17 @@ class ReminderService:
         settings: dict[str, Any],
     ) -> dict[str, Any] | None:
         """原子领取一个首次提醒，并在静默时段延迟或生成投递消息。"""
-        # 数据库已按上次检查时刻把过期的提醒标成 confirmed；已送达的行没有新的首次投递。
+        # 数据库已按上次检查时刻把补发期限外的提醒标成 confirmed；已送达的行领取不到，没有新的首次投递。
         if reminder_log is None or reminder_log["confirmed_at"]:
             return None
         overdue_seconds = (
             current_time - parse_and_localize(remind_time, item.owner_id, self.db)
         ).total_seconds()
-        # 已领取的提醒在进程中断后仍进入恢复窗口，租约负责阻止并发投递。
-        is_delivery_retry = reminder_log["failure_count"] > 0 or reminder_log["state"] == "claimed"
-        allowed_overdue_seconds = (
-            PendoConfig.REMINDER_STALE_AFTER_SECONDS
-            if is_delivery_retry
-            else PendoConfig.REMINDER_CATCH_UP_SECONDS
-        )
-        if not 0 <= overdue_seconds <= allowed_overdue_seconds:
+        if overdue_seconds < 0:
             return None
-        late_seconds = (
+        # 投递失败或进程中断后重新领取的是重试，不算停机期间晚到；租约负责阻止并发投递。
+        is_delivery_retry = reminder_log["failure_count"] > 0 or reminder_log["state"] == "claimed"
+        late_seconds      = (
             int(overdue_seconds)
             if not is_delivery_retry and overdue_seconds > PendoConfig.REMINDER_CHECK_WINDOW_SECONDS
             else 0
