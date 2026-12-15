@@ -181,7 +181,9 @@ def test_her_words_in_a_private_chat_stay_there_and_group_ones_are_shared(store)
         store,
         chat_user(private_scope(7)),
         private_scope(7),
-        ops=[{**state, "text": "已下载好透射光谱数据", "sources": [{"key": "b-u-2-qq-g4"}]}],
+        ops=[
+            {**state, "text": "已下载好透射光谱数据", "sources": [{"key": f"b-{private_scope(7)}"}]}
+        ],
     )
     group = record(
         store,
@@ -201,7 +203,7 @@ def test_her_words_in_a_private_chat_stay_there_and_group_ones_are_shared(store)
                 **state,
                 "scope"  : "",
                 "text"   : "已下载好透射光谱数据",
-                "sources": [{"key": "b-u-2-qq-g4"}],
+                "sources": [{"key": f"b-{private_scope(7)}"}],
             }
         ],
     )

@@ -131,7 +131,7 @@ flowchart TD
   - 日子还没到的 `person.loop` 由 `_person_block` 列进说话人一块，带 `render.day_text` 写的日期；私聊里读到的群里的话头注明“在群里说的”，可见性仍由 `scopes.note_visible` 判断。
   - `due_loop` 为说话人返回至多一件可以接着聊的事，只看本范围的笔记。返回格式和 `memory.search` 的话头相同，由 `loop_entry` 生成，带着记下它的范围。`person.loop` 按话头规则返回“顺口问”或“对方在答”。
   - 私聊里带 `data.due_at` 的 `self.promise` 也走 `due_loop`：`promise` 为真，对方的名字来自 `counterpart`；chat 把它标为已问（`data.loop = asked`）后不再返回。
-- **取用时不用等磁盘。** 除第一次加载外，`recall` 只读取内存。它把使用次数先记在内存里，等定时检查或关闭时再保存。
+- **取用时不用等磁盘。** 除第一次加载外，`recall` 从内存读取笔记和页面。它把使用次数先记在内存里，等定时检查或关闭时再保存。
 - **自我页不重复网上经历。** `recall` 返回自我页时，还按行给出 `self_lines`：
   - `life_keys` 是这行引用的网上内容在 xiaoqing_life 里的键。
   - `life_only` 表示这行是否只引用网上内容。

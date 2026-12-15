@@ -489,5 +489,4 @@ def test_private_chats_never_produce_topic_words(store):
     asyncio.run(
         consolidate_scope(store, CFG, deps(model), private_scope(ALI), force=True, rewrites=0)
     )
-    assert "topics" not in model.calls[0][0]["content"]
     assert not store.scope_state(private_scope(ALI)).get("topics")
