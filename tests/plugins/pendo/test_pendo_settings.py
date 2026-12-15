@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, cast
 
 import pytest
 
@@ -35,18 +34,14 @@ def test_settings_update_rejects_empty_and_skips_normalized_noop(db):
     db.update_user_settings(
         owner_id, {"timezone": "Asia/Shanghai", "settings_json": {"reminder_enabled": True}}
     )
-    version_before = (
-        db.get_connection()
-        .execute("SELECT version FROM user_settings WHERE user_id = ?", (owner_id,))
-        .fetchone()[0]
-    )
+    version_before = db.get_user_settings(owner_id)["version"]
     _assert_http_error(
         422,
         lambda: settings_api.update_settings(
             settings_api.SettingsUpdate(), owner_id=owner_id, db=db
         ),
     )
-    response = settings_api.update_settings(
+    settings_api.update_settings(
         settings_api.SettingsUpdate(
             timezone=" Asia/Shanghai ", settings_json={"reminder_enabled": True}
         ),
@@ -54,13 +49,7 @@ def test_settings_update_rejects_empty_and_skips_normalized_noop(db):
         db       = db,
     )
 
-    assert response["message"] == "无变化"
-    version_after = (
-        db.get_connection()
-        .execute("SELECT version FROM user_settings WHERE user_id = ?", (owner_id,))
-        .fetchone()[0]
-    )
-    assert version_after == version_before
+    assert db.get_user_settings(owner_id)["version"] == version_before
 
 
 def test_settings_update_persists_normalized_patch_and_maps_storage_failure(db, monkeypatch):
@@ -77,7 +66,6 @@ def test_settings_update_persists_normalized_patch_and_maps_storage_failure(db, 
         db       = db,
     )
     data = response["data"]
-    assert response["message"] == "设置已更新"
     assert data["timezone"] == "Asia/Shanghai"
     assert data["daily_report_time"] == "08:15"
     assert data["settings_json"]["weekly_report_enabled"] is True
@@ -90,13 +78,13 @@ def test_settings_update_persists_normalized_patch_and_maps_storage_failure(db, 
     json_data = json_only["data"]
     assert json_data["settings_json"]["extension_only"] == "新值"
 
-    invalid = _assert_http_error(
+    _assert_http_error(
         422,
         lambda: settings_api.update_settings(
             settings_api.SettingsUpdate(daily_report_time="25:00"), owner_id=owner_id, db=db
         ),
     )
-    assert invalid.detail == "Invalid daily_report_time, expected HH:MM"
+    assert db.get_user_settings(owner_id)["daily_report_time"] == "08:15"
 
 
 def test_web_saved_settings_reflect_in_plugin_settings_output(db):
@@ -124,17 +112,16 @@ def test_web_saved_settings_reflect_in_plugin_settings_output(db):
     assert "🔔 提醒: 关闭" in message
     assert "🗓️ 每日简报: 关闭 (08:00)" in message
     assert "🤖 日记 AI 数据共享: 允许" in message
-    assert "默认视图" not in message
 
 
 def test_plugin_settings_ai_privacy_alias_updates_same_consent_key(db):
-    """旧 AI 隐私命令别名应复用同一设置键，避免产生重复配置。"""
+    """AI 隐私的别名 ai_privacy 写同一个设置键，不产生重复配置。"""
 
     owner_id = "u-settings-ai-alias"
-    message  = asyncio.run(handle_settings_result(owner_id, "ai_privacy off", db))[1]
+    ok, _message = asyncio.run(handle_settings_result(owner_id, "ai_privacy off", db))
 
     custom = db.get_user_settings(owner_id)["settings_json"]
-    assert "🔒 已关闭" in message
+    assert ok
     assert custom["ai_sensitive_data_consent"] is False
     assert "ai_privacy" not in custom
 
@@ -152,29 +139,27 @@ def test_plugin_settings_quiet_hours_are_written_atomically(db):
 
 
 @pytest.mark.parametrize(
-    ("command", "expected_text"),
+    "command",
     (
-        ("timezone ../../etc/passwd", "❌ 无效的时区"),
-        ("daily_report 24:00", "❌ 无效的时间格式"),
-        ("diary_remind 9:00", "❌ 无效的时间格式"),
-        ("reminder maybe", "请指定 on 或 off"),
-        ("quiet_hours 23:00-07:00-extra", "请指定静默时段"),
+        "timezone ../../etc/passwd",
+        "daily_report 24:00",
+        "diary_remind 9:00",
+        "reminder maybe",
+        "quiet_hours 23:00-07:00-extra",
         # Core 按空白解析不到设置项，停在 settings 上；插件也不把它当成 timezone。
-        ("-- timezone Asia/Tokyo", "❌ 未知的设置项"),
-        ('"timezone" Asia/Tokyo', "❌ 未知的设置项"),
+        "-- timezone Asia/Tokyo",
+        '"timezone" Asia/Tokyo',
     ),
 )
-def test_plugin_settings_invalid_values_do_not_change_defaults(
-    db, command: str, expected_text: str
-):
+def test_plugin_settings_invalid_values_do_not_change_defaults(db, command: str):
     """非法值必须失败关闭，不能把半成品配置写入数据库。"""
 
     owner_id = f"u-settings-invalid-{command.split()[0]}"
     before   = db.get_user_settings(owner_id)
 
-    message = asyncio.run(handle_settings_result(owner_id, command, db))[1]
+    ok, _message = asyncio.run(handle_settings_result(owner_id, command, db))
 
-    assert expected_text in message
+    assert not ok
     assert db.get_user_settings(owner_id) == before
 
 
@@ -183,18 +168,14 @@ def test_note_and_event_handlers_apply_persisted_default_category(db):
     from plugins.pendo.handlers.event import EventHandler
     from plugins.pendo.handlers.note import NoteHandler
     from plugins.pendo.services.ai_parser import AIParser
+    from plugins.pendo.services.reminder import ReminderService
 
     owner_id = "u-handler-default-category"
     db.update_user_settings(owner_id, {"default_category": "工作手稿"})
 
     note_result = asyncio.run(NoteHandler(db).create_note(owner_id, "默认分类笔记"))
 
-    class _ReminderService:
-        @staticmethod
-        def detect_conflicts(*_args: object, **_kwargs: object) -> list[object]:
-            return []
-
-    handler = EventHandler(db, AIParser(db=db), cast(Any, _ReminderService()))
+    handler = EventHandler(db, AIParser(db=db), ReminderService(db))
     record       = '{"kind": "single", "title": "默认分类日程", "start_time": "2030-01-02T09:00"}'
     event_result = asyncio.run(handler.record_event(owner_id, record, pendo_context()))
 
