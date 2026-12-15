@@ -296,7 +296,7 @@ function detailActionNoun(event) {
 function renderTimelineEntries(items) {
     return items
         .map((item) => {
-            const eventId = item.event_id;
+            const eventId         = item.event_id;
             const collectionTitle = item.collection?.title;
             // 重复日程的实例与集合同名，只写一次。
             const title = collectionTitle && collectionTitle !== item.title

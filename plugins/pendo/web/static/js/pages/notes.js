@@ -492,10 +492,10 @@ function renderSpotlight(note) {
 }
 
 function renderNoteRow(note, index) {
-    const preview   = previewText(note.content, 96);
-    const date      = formatMonthDay(note.updated_at);
-    const words     = wordCount(note.content);
-    const title     = note.title || '(无标题)';
+    const preview = previewText(note.content, 96);
+    const date    = formatMonthDay(note.updated_at);
+    const words   = wordCount(note.content);
+    const title   = note.title || '(无标题)';
     return `
         <button class="note-card note-row" type="button" data-open-note="${escapeHtml(note.id)}"
                 aria-label="${escapeHtml(`打开笔记：${title}`)}">
