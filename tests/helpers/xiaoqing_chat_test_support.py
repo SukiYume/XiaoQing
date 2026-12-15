@@ -1,4 +1,4 @@
-"""xiaoqing_chat 测试共享 fixture、导入和私有 helper。"""
+"""xiaoqing_chat 测试共用的上下文、剧本模型、统一记忆、主动开口现场和识图替身。"""
 
 import asyncio
 import inspect

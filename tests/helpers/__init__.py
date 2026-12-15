@@ -1,4 +1,4 @@
-"""测试辅助工具模块"""
+"""测试共用的仓库根目录、打包声明和会话范围。"""
 
 import tomllib
 from pathlib import Path

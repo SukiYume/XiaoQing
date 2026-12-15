@@ -1,4 +1,4 @@
-"""实现生产有界 HTTP 传输契约的轻量测试替身。"""
+"""HTTP 边界的测试替身：有界读取的响应和会话、能在当前 aiohttp 上构造响应的 aioresponses，以及最小图片字节。"""
 
 from __future__ import annotations
 

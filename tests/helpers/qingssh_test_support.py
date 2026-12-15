@@ -1,4 +1,4 @@
-"""QingSSH 测试共享导入和私有 helper。"""
+"""QingSSH 测试共用的会话、上下文、命令替身和远端通道。"""
 
 from __future__ import annotations
 

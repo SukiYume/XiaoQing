@@ -1,4 +1,4 @@
-"""为插件测试构造配置和密钥的同一版本快照。"""
+"""插件测试的上下文：配置和密钥快照、Core 插件上下文、调用主体和假模型。"""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def settings_snapshot(
 
 
 def with_settings_reader(context: T) -> T:
-    """读取夹具当前的配置与密钥。"""
+    """给 ``context`` 装上 ``get_settings_snapshot``：每次按它当时的 ``config`` 和 ``secrets`` 生成快照。"""
 
     def read_settings() -> PluginSettingsSnapshot:
         config  = getattr(context, "config", {})

@@ -1,4 +1,4 @@
-"""插件管理器测试共享 fixture、导入和私有 helper。"""
+"""在临时目录写入并装载插件，读取随附清单和命令目录；测试插件的调用经 ``PROBE`` 收录。"""
 
 from __future__ import annotations
 
