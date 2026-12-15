@@ -184,21 +184,27 @@ def get_remind_status_label(log: dict[str, Any] | None) -> str:
 
 
 def format_event_reminders(
-    event: EventItem, log_map: dict[str, dict[str, Any]], zone: tzinfo
+    event: EventItem,
+    log_map: dict[str, dict[str, Any]],
+    zone: tzinfo,
+    collection: dict[str, Any] | None,
 ) -> dict[str, Any]:
+    """一个日程的提醒列表和各自的状态；集合里的节点在标题上写出所属集合。"""
     title = event.title or "无标题"
 
     if not event.remind_times:
-        return {"status": "info", "message": f"🔔 日程: {title}\n\n未设置提醒"}
+        heading = f"{collection['title']} · {title}" if collection else title
+        return {"status": "info", "message": f"🔔 日程: {heading}\n\n未设置提醒"}
 
-    lines: list[str] = []
-    lines.append(f"🔔 {title} 的提醒列表")
     event_time_str = ItemFormatter.format_datetime(event.start_time or "", MONTH_DAY_TIME, tz=zone)
-    lines.append(f"🗓️ 日程时间: {event_time_str}")
-    if event.notes:
-        lines.append(f"📝 {event.notes}")
-    lines.append("─" * 30)
-    lines.append("")
+    if collection:
+        lines = [f"🔔 {collection['title']}", f"📌 {title}", f"🗓️ 节点时间: {event_time_str}"]
+        lines.append("─" * 30)
+    else:
+        lines = [f"🔔 {title} 的提醒列表", f"🗓️ 日程时间: {event_time_str}"]
+        if event.notes:
+            lines.append(f"📝 {event.notes}")
+        lines.extend(("─" * 30, ""))
 
     for index, remind_time in enumerate(event.remind_times, 1):
         time_str = ItemFormatter.format_datetime(remind_time, MONTH_DAY_TIME, tz=zone)

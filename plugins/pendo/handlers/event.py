@@ -66,7 +66,6 @@ from .event_support import (
     format_milestone_event_created,
     format_recurring_event_created,
     get_remind_status,
-    get_remind_status_label,
 )
 from .event_views import format_collection_detail, format_leaf_detail
 
@@ -1271,39 +1270,11 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             self.db.get_reminder_logs_by_item_ids, user_id, [event.id for event in events]
         )
         zone = await self._user_zone(user_id)
-        if leaf and collection:
-            return self._format_node_reminders(leaf, collection, log_maps[leaf.id], zone)
         if leaf:
-            return format_event_reminders(leaf, log_maps[leaf.id], zone)
+            return format_event_reminders(leaf, log_maps[leaf.id], zone, collection)
         if collection:
             return self._format_collection_reminders(collection, family.children, log_maps, zone)
         return await self._missing_event_message(user_id, query_id)
-
-    @staticmethod
-    def _format_node_reminders(
-        event: EventItem,
-        collection: dict[str, Any],
-        log_map: dict[str, dict[str, Any]],
-        zone: ZoneInfo,
-    ) -> CommandMessage:
-        remind_times = event.remind_times
-        if not remind_times:
-            return info_result(
-                f"🔔 日程: {collection['title']} · {event.title or '无标题'}\n\n未设置提醒"
-            )
-
-        lines: list[str] = []
-        lines.append(f"🔔 {collection['title']}")
-        lines.append(f"📌 {event.title or '无标题'}")
-        lines.append(
-            f"🗓️ 节点时间: {ItemFormatter.format_datetime(event.start_time or '', MONTH_DAY_TIME, tz=zone)}"
-        )
-        lines.append("─" * 30)
-        for index, remind_time in enumerate(remind_times, 1):
-            time_str = ItemFormatter.format_datetime(remind_time, MONTH_DAY_TIME, tz=zone)
-            status = get_remind_status_label(log_map.get(remind_time))
-            lines.append(f"⏰ 提醒 {index}: {time_str}  {status}")
-        return success_result("\n".join(lines))
 
     @staticmethod
     def _format_collection_reminders(
