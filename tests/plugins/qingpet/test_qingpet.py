@@ -133,8 +133,8 @@ def test_admin_reset_clears_cooldowns_so_the_pet_can_be_fed_again(qingpet_db):
     assert feed()[0]
 
 
-def test_resolve_pet_for_self_command_rejects_disabled_group_in_private(qingpet_db):
-    from plugins.qingpet.commands.basic_commands import resolve_pet_for_self_command
+def test_private_commands_respect_the_chosen_groups_switch_and_ban(qingpet_db):
+    from plugins.qingpet.commands.basic_commands import handle_status, resolve_pet_for_self_command
 
     group = qingpet_db.group_key("qq", 123456)
     UserService(qingpet_db).get_or_create_user("test_user", group)
@@ -143,13 +143,24 @@ def test_resolve_pet_for_self_command_rejects_disabled_group_in_private(qingpet_
     def resolve():
         return resolve_pet_for_self_command(qingpet_db, "test_user", 0, "123456 苹果", "喂食")
 
+    def status():
+        return handle_status("test_user", 0, "123456", qingpet_db)
+
     assert qingpet_db.update_group_config_field(group, "enabled", False) is True
     assert isinstance(resolve(), str)
+    assert status()[0] is False
 
     # 同一条命令只在群重新开启后才选中宠物，并去掉参数里的群号。
     assert qingpet_db.update_group_config_field(group, "enabled", True) is True
     pet, resolved_group, rest = resolve()
     assert (pet.name, resolved_group, rest) == ("小白", group, "苹果")
+    ok, card = status()
+    assert ok and "小白" in card
+
+    # 在这个群被封禁的人，私聊也查不到也用不了这个群的宠物。
+    assert qingpet_db.admin_set_ban_atomic("test_user", group, "admin", days=1)
+    assert isinstance(resolve(), str)
+    assert status()[0] is False
 
 
 def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monkeypatch):

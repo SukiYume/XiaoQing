@@ -19,6 +19,17 @@ def action_reply(pet: Pet, success: bool, message: str) -> tuple[bool, str]:
     return success, with_pet_name(pet, message)
 
 
+def _private_access_error(db: Database, user_id: str, group_id: int) -> str | None:
+    """私聊命令选定群之后检查该群的开关和这个人的封禁；群聊由主入口在分派前检查。"""
+
+    if not db.get_group_config(group_id).enabled:
+        return "🚫 宠物系统在该群尚未启用"
+    user = db.get_user(user_id, group_id)
+    if user is not None and user.is_banned_active():
+        return "⛔ 你已被封禁，无法使用宠物系统"
+    return None
+
+
 def resolve_pet_for_self_command(
     db: Database,
     user_id: str,
@@ -52,11 +63,8 @@ def resolve_pet_for_self_command(
             (pet,) = pets.values()
         else:
             return f"私聊下请先指定群号\n用法: /宠物 {command_name} <群号> [原参数]\n可用群号: {groups}"
-        if not db.get_group_config(pet.group_id).enabled:
-            return "🚫 宠物系统在该群尚未启用"
-        user = db.get_user(user_id, pet.group_id)
-        if user is not None and user.is_banned_active():
-            return "⛔ 你已被封禁，无法使用宠物系统"
+        if error := _private_access_error(db, user_id, pet.group_id):
+            return error
 
     if not takes_args and args.strip():
         return f"{command_name}命令不接受额外参数\n用法: /宠物 {command_name} [群号]"
@@ -71,17 +79,24 @@ def handle_adopt(user_id: str, group_id: int, args: str, db: Database) -> tuple[
 
 
 def handle_status(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
+    """群聊里看自己的宠物；私聊带群号时看那个群的宠物，不带时列出所有群的宠物。"""
     requested_group = args.strip()
-    if group_id == 0:
-        if requested_group:
-            requested_group_id = db.find_group(requested_group)
-            if requested_group_id is None:
-                return False, "请填写可用群地址\n用法: /宠物 状态 [群号]"
-            group_id = requested_group_id
-    elif requested_group:
+    private_group   = group_id == 0 and bool(requested_group)
+    if private_group:
+        requested_group_id = db.find_group(requested_group)
+        if requested_group_id is None:
+            return False, "请填写可用群地址\n用法: /宠物 状态 [群号]"
+        group_id = requested_group_id
+    elif group_id != 0 and requested_group:
         return False, "群聊中不接受额外参数\n用法: /宠物 状态"
 
     pet = db.get_pet(user_id, group_id)
+    if (
+        pet is not None
+        and private_group
+        and (error := _private_access_error(db, user_id, group_id))
+    ):
+        return False, error
     if pet is None:
         if group_id == 0:
             pets = db.get_pets_by_user(user_id)
