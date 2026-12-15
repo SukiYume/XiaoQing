@@ -20,27 +20,12 @@ from .text import clip, overlap, squash, tokens
 _MAX_LIMIT = 50
 
 
-def _note_item(note: Note, score: float) -> dict[str, Any]:
-    item: dict[str, Any] = {
-        "type"       : "note",
-        "id"         : note.id,
-        "kind"       : note.kind,
-        "scope"      : note.scope,
-        "subject"    : note.subject,
-        "text"       : note.text,
-        "status"     : note.status,
-        "confidence" : note.confidence,
-        "usage"      : note.usage,
-        "observed_at": note.observed_at,
-        "created_at" : note.created_at,
-        "score"      : round(score, 2),
-    }
+def _note_item(note: Note) -> dict[str, Any]:
+    item: dict[str, Any] = {"type": "note", "id": note.id, "kind": note.kind, "text": note.text}
     if note.kind.startswith("self."):
         item["entry"] = self_entry(note)
     elif note.kind == "person.loop":
         item["loop"] = loop_entry(note)
-    elif note.data.get("name"):
-        item["name"] = note.data["name"]
     return item
 
 
@@ -75,7 +60,7 @@ def search(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dic
             score += _recency(note.observed_at, moment)
         else:
             score = note.created_at
-        items.append((score, _note_item(note, score if query else 0.0)))
+        items.append((score, _note_item(note)))
     if query:
         for page_scope in dict.fromkeys([scope, GLOBAL]):
             for page in store.pages(page_scope).values():
@@ -86,19 +71,8 @@ def search(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dic
                     score = float(overlap(query_tokens, line.text))
                     if score < 2:
                         continue
-                    items.append(
-                        (
-                            score + 0.5,
-                            {
-                                "type"   : "page",
-                                "id"     : f"{page.scope}:{page.subject}#{section}.{index}",
-                                "subject": page.subject,
-                                "names"  : list(page.names),
-                                "text"   : line.text,
-                                "score"  : round(score + 0.5, 2),
-                            },
-                        )
-                    )
+                    page_id = f"{page.scope}:{page.subject}#{section}.{index}"
+                    items.append((score + 0.5, {"type": "page", "id": page_id, "text": line.text}))
     if query and payload.get("include_events"):
         for event in store.events.events(scope):
             if not event_visible(event, scope):
@@ -107,18 +81,8 @@ def search(store: MemoryStore, payload: Mapping[str, Any], *, scope: str) -> dic
             if score < 2:
                 continue
             score += _recency(event.ts, moment)
-            who = speaker(event)
-            items.append(
-                (
-                    score,
-                    {
-                        "type" : "event",
-                        "id"   : f"e{event.seq}",
-                        "ts"   : event.ts,
-                        "text" : f"{ago(moment - event.ts)}{who}：{clip(event.text, 160)}",
-                        "score": round(score, 2),
-                    },
-                )
-            )
+            who  = speaker(event)
+            text = f"{ago(moment - event.ts)}{who}：{clip(event.text, 160)}"
+            items.append((score, {"type": "event", "id": f"e{event.seq}", "text": text}))
     items.sort(key=lambda row: -row[0])
     return {"items": [item for _, item in items[:limit]]}

@@ -4,7 +4,7 @@
   （被问到前几天时还记得），片段按到期时间清理。
 - 每个对象每一类（人、办事等前缀各算一组）的有效笔记数有上限，超出时先丢最久没印证也没被用到的。
 - 网上经历、日记、往事、学到的东西各有条数上限。
-- 事件按保留期删整月文件；引用了已删事件的笔记记 ``evidence_expired``。
+- 事件按保留期删整月文件。
 - 页面里依据都已不在的行删掉。
 """
 
@@ -37,8 +37,6 @@ def prune_notes(
     notes: Mapping[str, Note],
     cfg: MemoryConfig,
     now: float,
-    *,
-    dead_seqs: set[int],
 ) -> PruneResult:
     result  = PruneResult()
     current = dict(notes)
@@ -55,15 +53,6 @@ def prune_notes(
             result.removed.add(note_id)
         elif note.status in _CLOSED and now - note.observed_at > cfg.superseded_keep_days * _DAY:
             result.removed.add(note_id)
-    if dead_seqs:
-        for note_id, note in current.items():
-            if note_id in result.removed or note.data.get("evidence_expired"):
-                continue
-            seqs = {source["seq"] for source in note.sources if source["type"] == "event"}
-            if seqs and seqs <= dead_seqs:
-                current[note_id] = result.changed[note_id] = note.with_changes(
-                    data={**note.data, "evidence_expired": True}
-                )
     by_subject: dict[tuple[str, str], list[Note]] = {}
     by_kind   : dict[str, list[Note]]             = {}
     for note_id, note in current.items():

@@ -32,11 +32,10 @@ _FORGOTTEN_KEEP_SECONDS = 3600.0
 
 def _scope_state() -> dict[str, Any]:
     return {
-        "next_seq"            : 1,
-        "generation"          : 0,
-        "watermark"           : 0,
-        "last_event_at"       : 0.0,
-        "last_consolidated_at": 0.0,
+        "next_seq"     : 1,
+        "generation"   : 0,
+        "watermark"    : 0,
+        "last_event_at": 0.0,
     }
 
 
@@ -471,11 +470,9 @@ class MemoryStore:
             notes      = self.notes(destination) if private else {}
             note_count = 0
             for note in self.notes(scope).values():
-                mine = note.subject == alias_subject and note.data["person_id"] == migration.alias
+                mine = note.subject == alias_subject
                 if mine:
                     data = {**note.data, "person_id": migration.primary}
-                    if "user_id" in data:
-                        data["user_id"] = migration.primary
                     note = note.with_changes(subject=primary_subject, data=data)
                 if private:
                     refs = tuple(

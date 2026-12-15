@@ -233,10 +233,7 @@ def parse_page(
                 return None, "uncited_line"
             if not supported(ids, allowed, now, name):
                 return None, "unsupported_line"
-            dates = [allowed[note_id].observed_at for note_id in ids]
-            lines.append(
-                PageLine(text=clip(text, 120), note_ids=ids, since=min(dates), last=max(dates))
-            )
+            lines.append(PageLine(text=clip(text, 120), note_ids=ids))
         sections[name] = tuple(lines)
     unknown = set(sections_raw) - set(SECTIONS[kind])
     if unknown:
@@ -290,10 +287,7 @@ def append_fallback(
             continue
         if size + len(note.text) > PAGE_LIMITS[kind]:
             continue
-        line = PageLine(
-            text=note.text, note_ids=(note.id,), since=note.observed_at, last=note.observed_at
-        )
-        sections[section] = (*sections.get(section, ()), line)
+        sections[section] = (*sections.get(section, ()), PageLine(note.text, (note.id,)))
         size += len(note.text)
         cited.add(note.id)
     return replace(base, sections=sections, prompt_version=0) if sections != base.sections else page

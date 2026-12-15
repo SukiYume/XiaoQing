@@ -609,7 +609,7 @@ async def _check_group_attribution(channels, p):
             {
                 "scope"  : scope,
                 "speaker": {"user_id": 123 if channel == "qq" else "456"},
-                "query"  : "月亮",
+                "text"   : "月亮",
             }
         )
         assert "喜欢拍月亮" in str(found), found
@@ -818,7 +818,7 @@ async def check_group_sync(app, chat, chat_context, state, sync, memory, scope):
             recalled = await ctx.capabilities.memory.recall(
                 {
                     "scope"  : ctx.principal.scope,
-                    "query"  : statement,
+                    "text"   : statement,
                     "speaker": {"user_id": ctx.principal.user_id},
                 }
             )

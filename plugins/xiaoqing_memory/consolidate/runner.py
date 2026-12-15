@@ -178,11 +178,7 @@ async def extract_scope(
         if not store.put_consolidated(scope, merged.values(), generation=generation):
             counters.add("extract.reset")
             break
-        changes: dict[str, Any] = {
-            "watermark"           : batch[-1].seq,
-            "last_consolidated_at": now,
-            "unparsed"            : None,
-        }
+        changes: dict[str, Any] = {"watermark": batch[-1].seq, "unparsed": None}
         if result.topics:
             changes["topics"] = topics_mod.merge(
                 store.scope_state(scope).get("topics"), result.topics, now
@@ -426,7 +422,7 @@ def prune_scope(store: MemoryStore, cfg: MemoryConfig, scope: str, now: float) -
         if scope != GLOBAL
         else set()
     )
-    result = prune.prune_notes(store.notes(scope), cfg, now, dead_seqs=dead)
+    result = prune.prune_notes(store.notes(scope), cfg, now)
     store.put_notes(scope, result.changed.values())
     if result.removed:
         store.remove_notes(scope, result.removed)

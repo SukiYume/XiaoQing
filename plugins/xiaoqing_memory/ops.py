@@ -72,16 +72,12 @@ def _work_task_note(event: Event, now: float, keep_days: int) -> Note | None:
     if not summary:
         return None
     return Note(
-        id      = new_note_id(f"task:{event.scope}:{event.refs.get('task_id') or event.seq}"),
-        kind    = "work.task",
-        scope   = event.scope,
-        subject = person_subject(user),
-        text    = summary,
-        data    = {
-            "task_id": event.refs.get("task_id", ""),
-            "status" : event.refs.get("status", ""),
-            "name"   : event.name,
-        },
+        id=new_note_id(f"task:{event.scope}:{event.refs.get('task_id') or event.seq}"),
+        kind="work.task",
+        scope=event.scope,
+        subject=person_subject(user),
+        text=summary,
+        data={"status": event.refs.get("status", ""), "name": event.name},
         origin="tool",
         confidence="verified",
         sources=({"type": "event", "scope": event.scope, "seq": event.seq, "origin": "tool"},),
@@ -217,7 +213,6 @@ def _loop_note(
     spoken = _last_said(store, scope, user_id)
     if spoken is None:
         return None, "speaker_not_in_dialogue"
-    name = clip(data_raw.get("user_name") or spoken.name, 32)
     for note in store.notes(scope).values():
         if (
             note.kind == "person.loop"
@@ -244,13 +239,10 @@ def _loop_note(
             subject = person_subject(user_id),
             text    = title,
             data    = {
-                "user_id"  : user_id,
-                "person_id": str(user_id),
-                "user_name": name,
-                "due_at"   : due_at,
-                "loop"     : "open",
-                "asked_at" : 0.0,
-                "surfaced" : 0,
+                "due_at"  : due_at,
+                "loop"    : "open",
+                "asked_at": 0.0,
+                "surfaced": 0,
             },
             origin      = "user",
             confidence  = "stated",

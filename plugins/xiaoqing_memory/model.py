@@ -145,7 +145,7 @@ class Note:
     subject: str
     text   : str
     data   : dict[str, Any] = field(default_factory=dict)
-    # user、self、web、tool、admin、derived
+    # user、self、web、tool、derived
     origin: str = "user"
     # stated、reported、verified、hypothesis
     confidence : str                        = "stated"
@@ -219,20 +219,13 @@ class Note:
 class PageLine:
     text    : str
     note_ids: tuple[str, ...]
-    since   : float = 0.0
-    last    : float = 0.0
 
     def to_json(self) -> dict[str, Any]:
-        return {
-            "text"    : self.text,
-            "note_ids": list(self.note_ids),
-            "since"   : self.since,
-            "last"    : self.last,
-        }
+        return {"text": self.text, "note_ids": list(self.note_ids)}
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> PageLine:
-        return cls(raw["text"], tuple(raw["note_ids"]), raw["since"], raw["last"])
+        return cls(raw["text"], tuple(raw["note_ids"]))
 
 
 @dataclass(frozen=True, slots=True)

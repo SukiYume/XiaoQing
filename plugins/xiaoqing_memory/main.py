@@ -55,16 +55,12 @@ from .store import MemoryStore
 log = logging.getLogger(__name__)
 
 _SOURCE_LABELS = {
-    "user"     : "用户原话",
-    "tool"     : "办事记录",
-    "assistant": "小青的回复",
-    "bot"      : "小青的回复",
-    "web"      : "网络材料",
-    "import"   : "导入记录",
-    "life"     : "生活记录",
-    "self"     : "小青的记录",
-    "admin"    : "管理员记录",
-    "derived"  : "整理归纳",
+    "user"   : "用户原话",
+    "tool"   : "办事记录",
+    "web"    : "网络材料",
+    "import" : "导入记录",
+    "self"   : "小青的记录",
+    "derived": "整理归纳",
 }
 _RUNTIME_KEY  = "xiaoqing_memory.runtime"
 _DISABLED_TIP = "统一记忆没有开启：把 config.plugins.xiaoqing_memory.enabled 设为 true 后再试。"

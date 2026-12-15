@@ -47,7 +47,7 @@ from .scopes import (
     web_free,
 )
 from .store import MemoryStore
-from .text import SAME_THING, clamped, clip, overlap, similarity, squash, tokens
+from .text import SAME_THING, clamped, clip, overlap, similarity, tokens
 
 REVIEW_WINDOW_SECONDS = 48 * 3600.0
 MAX_SURFACES          = 3
@@ -69,7 +69,6 @@ class _Request:
     speaker_id  : int | str
     speaker_name: str
     text        : str
-    query       : str
     recent      : list[str]
     bot_recent  : list[str]
     past_days   : float
@@ -113,7 +112,6 @@ def parse_request(payload: Mapping[str, Any], scope: str) -> _Request:
         speaker_id   = actor_id(scope, speaker.get("user_id")),
         speaker_name = clip(speaker.get("name"), 32),
         text         = clip(payload.get("text"), 600),
-        query        = clip(payload.get("query"), 300),
         recent       = [clip(line, 300) for line in payload.get("recent", ())[-_RECENT_WINDOW:]],
         bot_recent   = [clip(line, 300) for line in payload.get("bot_recent", ())[-8:]],
         past_days    = clamped(payload.get("past_days", 0.0), 0.0, 14.0),
@@ -319,7 +317,7 @@ def _group_block(
         return _Picked()
     header = "你记得的这个群大家一起在做的事：" if task else "这个群（你记得的）："
     kinds = {"group.work"} if task else {"group.fact", "group.work"}
-    query = tokens(req.text + req.query)
+    query = tokens(req.text)
     page = live_page(store.page(req.scope, group_subject(req.scope)), notes, req.scope, now)
     rows   : list[tuple[float, _PageRow]] = []
     singles: dict[str, str] = {}
@@ -373,7 +371,7 @@ def _hits_block(
     shown: set[str],
 ) -> _Picked:
     """按提及的人名和字面相关性挑选有来源的笔记与未整理事件，只渲染一次。"""
-    query = squash(f"{req.text} {req.query}")
+    query = req.text
     if not query or cfg.hits_budget <= 0:
         return _Picked()
     query_tokens = tokens(query)
@@ -396,9 +394,8 @@ def _hits_block(
             "world.learning",
         }:
             continue
-        name     = note.data.get("name", "")
-        keywords = " ".join(note.data.get("keywords", ()))
-        score    = overlap(query_tokens, f"{name} {note.text} {keywords}")
+        name  = note.data.get("name", "")
+        score = overlap(query_tokens, f"{name} {note.text}")
         if note.subject in mentioned or (len(name) >= 2 and name in query):
             score += 10
         if score >= _MIN_HIT_OVERLAP:
@@ -461,12 +458,8 @@ def self_entry(note: Note) -> dict[str, Any]:
         "kind"       : _KIND_SHORT.get(note.kind, note.kind),
         "text"       : note.text,
         "ts"         : note.said_at(),
-        "expires_at" : note.expires_at,
         "status"     : note.status,
         "counterpart": note.data.get("counterpart", ""),
-        "chat_id"    : note.data.get("origin_scope", note.scope),
-        "shared"     : note.scope == GLOBAL,
-        "source"     : note.data.get("source", "chat"),
     }
 
 
@@ -501,17 +494,14 @@ def loop_entry(note: Note) -> dict[str, Any]:
 
     promise = note.kind == "self.promise"
     return {
-        "id"        : note.id,
-        "title"     : note.text,
-        "user_id"   : scope_user(note.scope) if promise else note.data["person_id"],
-        "user_name" : note.data.get("counterpart" if promise else "user_name", ""),
-        "due_at"    : note.data.get("due_at", 0.0),
-        "created_at": note.said_at(),
-        "status"    : "closed" if note.status != "active" else note.data.get("loop", "open"),
-        "asked_at"  : note.data.get("asked_at", 0.0),
-        "surfaced"  : note.data.get("surfaced", 0),
-        "promise"   : promise,
-        "scope"     : note.scope,
+        "id"      : note.id,
+        "title"   : note.text,
+        "user_id" : scope_user(note.scope) if promise else note.data["person_id"],
+        "due_at"  : note.data.get("due_at", 0.0),
+        "status"  : "closed" if note.status != "active" else note.data.get("loop", "open"),
+        "surfaced": note.data.get("surfaced", 0),
+        "promise" : promise,
+        "scope"   : note.scope,
     }
 
 
