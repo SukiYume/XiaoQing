@@ -15,7 +15,7 @@ import pytest
 from core.sdk.interfaces import PluginCapabilities
 from core.sdk.message import PluginRequest
 from plugins.xiaoqing_life import main as life_main
-from plugins.xiaoqing_life import memory_bridge
+from plugins.xiaoqing_life import memory_bridge, threads
 from plugins.xiaoqing_life.config import LifeConfig, load_life_config
 from plugins.xiaoqing_life.stores import LifeStore
 from plugins.xiaoqing_life.wind_down import validate_diary
@@ -194,6 +194,48 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(tmp_p
 
     runtime.store.episodes[0]["at"] = "坏数据"
     assert await life_main.turn_context({"text": "最近刷到啥好玩的"}, context) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        pytest.param("你最近在研究啥呢", True, id="asked"),
+        pytest.param("二胡和古筝那个你弄明白没", True, id="on-topic"),
+        pytest.param("今天好冷啊", False, id="unrelated"),
+    ],
+)
+async def test_turn_context_hands_over_the_question_she_is_still_looking_into(
+    tmp_path, patched, text, shown
+):
+    """没查完的小课题：被问起在研究什么、或者聊到它的话题时，连同查到的交给聊天。"""
+
+    context, runtime = _context(tmp_path)
+    opened_at = MOMENT.timestamp() - 7200
+    thread    = threads.open_thread(
+        runtime.store.threads,
+        LifeConfig(),
+        title      = "二胡古筝音色差在哪",
+        why        = "听了一段合奏好奇",
+        next_query = "二胡 古筝 音色",
+        now        = opened_at,
+        topic      = "民乐",
+        cues       = ["二胡", "古筝"],
+    )
+    assert thread is not None
+    threads.add_finding(
+        thread,
+        episode_id = "e1",
+        text       = "二胡靠弓擦弦，声音能一直连着",
+        quote      = "拉弦乐器靠弓子摩擦发声",
+        revises    = "",
+        now        = opened_at + 600,
+    )
+    request  = {"mode": "reply", "text": text, "recent": [], "bot_recent": [], "is_private": True}
+    response = await life_main.turn_context(request, context)
+    lines    = response["life_lines"] if response else ""
+    assert ("二胡古筝音色差在哪" in lines) is shown
+    assert ("二胡靠弓擦弦" in lines) is shown
+    await life_main.shutdown(context)
 
 
 async def _life(context: Any, args: str) -> str:

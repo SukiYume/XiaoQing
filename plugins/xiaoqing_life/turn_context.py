@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from . import chat_topics as chat_topics_mod
-from . import knowledge, resonance, stats, watch_requests
+from . import knowledge, resonance, stats, threads, watch_requests
 from . import works as works_mod
 from .config import LifeConfig
 from .lifecycle import expression_status, heard_in_chat, is_experience
@@ -42,6 +42,7 @@ _MIN_OVERLAP         = 2
 MAX_LINKS            = 1
 MAX_WATCH_IDS        = 3
 MAX_VERIFIED_MEANING = 120
+MAX_THREAD_NOTES     = 2  # 在查的小课题交给聊天时最多带几条最近的发现
 # reply：每轮回复前；proactive：主动开口要可以说的事；probe：在不在；followups：取看完视频的回话；
 # told：回话发出后的回执。
 _MODES = ("proactive", "probe", "followups", "told")
@@ -68,6 +69,11 @@ _PLAN_RE = re.compile(
 )
 _LEARN_RE = re.compile(
     r"学到(?:了)?(?:啥|什么)|有(?:什么|啥)收获|你.{0,4}有(?:什么|啥)(?:变化|长进)"
+)
+# 问她在研究、在查什么，或者问她查的那件事查到哪了。
+_RESEARCH_RE = re.compile(
+    r"(?:在|最近)[^，。！？?\s]{0,6}(?:研究|琢磨|钻研|查)(?:些|点)?(?:什么|啥)"
+    r"|小课题|查(?:到|得|出)(?:哪|怎么样|啥|什么|来)"
 )
 _SHOW_RE = re.compile(
     r"(?:片单|清单|笔记|作品|你写的|你整理的).{0,6}(?:发我|给我看|看看)"
@@ -356,6 +362,38 @@ def matching_learning(store: LifeStore, req: dict[str, Any], now: float) -> dict
     )
 
 
+def matching_thread(store: LifeStore, req: dict[str, Any]) -> dict[str, Any] | None:
+    """她手上还没查完的小课题：被问起在研究什么时给最近动过的一个，否则只给和话题对得上的。"""
+
+    asked  = bool(_RESEARCH_RE.search(req["text"]))
+    active = sorted(
+        threads.active_threads(store.threads), key=lambda row: row["updated_at"], reverse=True
+    )
+    return next(
+        (
+            row
+            for row in active
+            if asked
+            or _relevance(req["context"], row["title"], [row["topic"], *row.get("cues", [])])
+            >= _MIN_OVERLAP
+        ),
+        None,
+    )
+
+
+def thread_line(thread: dict[str, Any]) -> str:
+    """在查的事照实说到哪一步：起因、最近的发现，以及还没查完。"""
+
+    state = "查得差不多了，还没整理成结论" if thread["status"] == "reviewing" else "还在查，没查完"
+    found = [note["note"] for note in threads.live_notes(thread)][-MAX_THREAD_NOTES:]
+    parts = [f"- 你在查一个小问题「{thread['title']}」（{state}）"]
+    if thread["why"]:
+        parts.append(f"起因：{thread['why']}")
+    if found:
+        parts.append("目前查到：" + "；".join(found))
+    return "，".join(parts)
+
+
 # 她这会儿能不能马上看（``planner.watch_readiness``）的说法；忙的时候另带作息活动。
 _READY = {
     "now"               : "你这会儿正好有空，已经点开开始看了",
@@ -521,6 +559,8 @@ def build_life_lines(
         rows.append((works_mod.excerpt_block(work) if show else works_mod.work_line(work), [], []))
     if learning := matching_learning(store, req, now):
         rows.append((f"- {_learned(learning)}", [], [f"learning:{learning['id']}"]))
+    if thread := matching_thread(store, req):
+        rows.append((thread_line(thread), [], []))
     for episode in select_episodes(store, req, moment):
         key = episode["id"]
         if key not in watch.episode_ids:
