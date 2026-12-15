@@ -39,8 +39,6 @@ from .db_schema import (
 from .event_collection_mutations import collection_node, restore_collection_edit, update_collection
 
 log = logging.getLogger(__name__)
-# 账目币种代码；币种为空时按 CNY 解释。
-CURRENCY_CODE_SQL = "COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY')"
 
 
 def _utc_bound(moment: datetime) -> str:
@@ -1115,10 +1113,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         rows = (
             self.get_connection()
             .execute(
-                f"""SELECT {CURRENCY_CODE_SQL} AS code,
-                       transaction_type, SUM(amount_cents), COUNT(*)
+                f"""SELECT currency, transaction_type, SUM(amount_cents), COUNT(*)
                 FROM items WHERE {" AND ".join(where)}
-                GROUP BY code, transaction_type ORDER BY code""",
+                GROUP BY currency, transaction_type ORDER BY currency""",
                 params,
             )
             .fetchall()
@@ -1349,8 +1346,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             )
             params.extend([filters["_user_timezone"], filters["overdue_date"]])
         if filters.get("currency"):
-            where.append(f"{CURRENCY_CODE_SQL} = ?")
-            params.append(str(filters["currency"]).strip().upper())
+            where.append(f"{column_prefix}currency = ?")
+            params.append(filters["currency"])
         for key in self._EXACT_FILTER_FIELDS:
             if key in filters:
                 where.append(f"{column_prefix}{key} = ?")

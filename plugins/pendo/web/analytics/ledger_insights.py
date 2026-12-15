@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Any, Literal
 
-from ...services.db import CURRENCY_CODE_SQL, Database
+from ...services.db import Database
 from ..utils import bucket_slots
 
 JsonObject      = dict[str, Any]
@@ -43,8 +43,7 @@ class LedgerFilters:
 def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:
     """生成参数化账本查询条件；金额始终以整数分字段比较。"""
 
-    where = ["type = 'ledger'", "owner_id = ?", "deleted = 0"]
-    where.append(f"{CURRENCY_CODE_SQL} = ?")
+    where             = ["type = 'ledger'", "owner_id = ?", "deleted = 0", "currency = ?"]
     params: SqlParams = [filters.owner_id, filters.currency]
 
     if filters.transaction_type:

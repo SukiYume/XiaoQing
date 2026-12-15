@@ -14,7 +14,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ...config import PendoConfig
-from ...services.db import CURRENCY_CODE_SQL, Database
+from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds, months_in_range
 from ..utils import BucketGranularity, bucket_key, bucket_slots, daterange, day_bounds
 from .diary_overview import build_diary_overview
@@ -124,7 +124,7 @@ def _ledger(
     monthly: dict[tuple[str, str], float] = {}
     for month, kind, total in conn.execute(
         f"""SELECT strftime('%Y-%m', ledger_date) AS month, transaction_type, {LEDGER_AMOUNT_TOTAL_EXPR}
-            FROM items WHERE type = 'ledger' AND owner_id = ? AND deleted = 0 AND {CURRENCY_CODE_SQL} = ?
+            FROM items WHERE type = 'ledger' AND owner_id = ? AND deleted = 0 AND currency = ?
               AND ledger_date BETWEEN ? AND ?
             GROUP BY month, transaction_type""",
         (

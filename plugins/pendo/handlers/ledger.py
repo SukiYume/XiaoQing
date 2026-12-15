@@ -20,7 +20,7 @@ from ..config import LEDGER_EXPENSE_CATEGORIES, LEDGER_INCOME_CATEGORIES, PendoC
 from ..core.router import help_section
 from ..core.types import CommandMessage
 from ..models.item import ItemType, LedgerItem
-from ..utils.currency import currency_code, currency_label, group_by_currency
+from ..utils.currency import currency_label, group_by_currency
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import validation_details
 from ..utils.formatters import (
@@ -863,7 +863,7 @@ class LedgerHandler(DbOpsMixin):
         maxima: dict[tuple[str, str], LedgerItem] = {}
         for item in items:
             category = item.ledger_category
-            key      = (currency_code(item.currency), category)
+            key      = (item.currency, category)
             current  = maxima.get(key)
             if current is None or item.amount_cents > current.amount_cents:
                 maxima[key] = item
