@@ -409,7 +409,7 @@ Every 15 minutes, Core checks whether XiaoQing should go online. It checks for t
 
 - Before each reply, chat picks one or two related experiences to include in the prompt. If the request times out, fails, or the feature is off, chat continues as if there were no results. The same happens if the plugin isn't available.
 - Requests don't include a user ID or group ID. The data is only about XiaoQing, so access doesn't depend on the user and the system can use it too. Core provides `capabilities.life_context` only when the caller declares this service in `uses_services`.
-- The XiaoQing observatory is a public website that `xiaoqing_life` declares in `plugin.json`, and it needs no login. Core's web host serves it on the port after the login sites' port (12002 by default; `plugins.xiaoqing_life.web_port` sets another) at the address in `web.host`, starting and stopping with the application. Existing records remain visible even when life simulation is off.
+- The XiaoQing observatory is a public website that `xiaoqing_life` declares in `plugin.json`, and it needs no login. Core's web host serves it on `plugins.xiaoqing_life.web_port` (12002 in the example config) at the address in `web.host`, starting and stopping with the application. Existing records remain visible even when life simulation is off.
 - A scheduled task asks Codex to draw travel postcards through `codex.travel_postcards`. It only starts a background task, so waiting for Codex doesn't keep either plugin's execution slot occupied.
 
 ### Unified memory

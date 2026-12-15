@@ -139,12 +139,11 @@ async def test_login_codes_go_only_to_people_core_has_identified(tmp_path):
 async def test_sites_listen_while_the_bot_runs_and_a_busy_port_stops_nothing_else(
     temp_app_root, unused_tcp_port_factory
 ):
-    # 公开站点用登录端口之后的那个端口
-    login  = unused_tcp_port_factory()
-    public = login + 1
-    app    = configured_app(
+    login, public = unused_tcp_port_factory(), unused_tcp_port_factory()
+    app = configured_app(
         temp_app_root,
-        web={"enabled": True, "host": "127.0.0.1", "port": login, "secure_cookie": False},
+        web     = {"enabled": True, "host": "127.0.0.1", "port": login, "secure_cookie": False},
+        plugins = {"station": {"web_port": public}},
     )
     await load_test_plugin(app, "pages", SITE, web={"app": "create", "path": "/", "title": "页"})
     await load_test_plugin(
@@ -172,22 +171,6 @@ async def test_sites_listen_while_the_bot_runs_and_a_busy_port_stops_nothing_els
         for port in (login, public):
             with pytest.raises(ClientConnectorError):
                 await client.get(f"http://127.0.0.1:{port}/name")
-
-
-async def test_a_configured_web_port_wins_over_the_default(temp_app_root, unused_tcp_port):
-    app = configured_app(
-        temp_app_root,
-        web     = {"enabled": True, "host": "127.0.0.1", "secure_cookie": False},
-        plugins = {"station": {"web_port": unused_tcp_port}},
-    )
-    await load_test_plugin(app, "station", SITE, web={"app": "create", "public": True})
-    await app.web.start()
-    async with (
-        ClientSession() as client,
-        client.get(f"http://127.0.0.1:{unused_tcp_port}/name") as response,
-    ):
-        assert await response.json() == "station"
-    await app.web.stop()
 
 
 def test_exposed_login_needs_a_secure_cookie():

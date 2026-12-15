@@ -107,8 +107,7 @@ class WebHost:
 
         if not self.settings["enabled"]:
             return
-        manager     = self.app.plugin_manager
-        public_port = self.settings["port"]
+        manager = self.app.plugin_manager
         for loaded in manager.loaded_plugins():
             web, name = loaded.definition.web, loaded.definition.name
             if web is None:
@@ -123,11 +122,10 @@ class WebHost:
                 continue
             if web.path is not None:
                 self.mount(web.path, name, web.title, web.hint, site)
+            elif port := plugin_namespace(self.app.config, name).get("web_port"):
+                self._listen(name, public_site(site), port)
             else:
-                # 公开站点默认依次用登录端口之后的端口，plugins.<插件>.web_port 可以指定
-                public_port += 1
-                settings = plugin_namespace(self.app.config, name)
-                self._listen(name, public_site(site), settings.get("web_port", public_port))
+                logger.error(LogEvent("web.port_missing", plugin=name))
         if self._login_sites:
             self._listen(_LOGIN_SITES, self.login_app(), self.settings["port"])
 

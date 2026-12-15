@@ -342,7 +342,7 @@ python -c "from core.sdk.address import format_scope; print(format_scope('qq', '
 
 ### 网页服务
 
-Pendo、“小青”页和小青观测站的网页都由 Core 提供。插件在 `plugin.json` 的 `web` 里声明站点：声明了 `path` 的是需要登录的站点，这些站点共用一个端口和一套登录；声明了 `public` 的是公开站点，各用一个端口：默认从 `web.port` 往后依次排，也可以用 `plugins.<插件名>.web_port` 指定。
+Pendo、“小青”页和小青观测站的网页都由 Core 提供。插件在 `plugin.json` 的 `web` 里声明站点：声明了 `path` 的是需要登录的站点，这些站点共用一个端口和一套登录；声明了 `public` 的是公开站点，各用 `plugins.<插件名>.web_port` 配置的端口。示例配置把端口接着 `web.port` 往后排，方便反向代理或内网穿透逐个转发。
 
 ```json
 {
@@ -357,7 +357,7 @@ Pendo、“小青”页和小青观测站的网页都由 Core 提供。插件在
 | `web.port` | `12001`，`1..65535` | 需要登录的页面用的端口。Pendo 在 `/`，“小青”页在 `/xiaoqing/` |
 | `web.secure_cookie` | `false` | 是否给登录 Cookie 加上 Secure（浏览器只在安全连接中发送）。用 HTTPS 部署时设为 `true` |
 
-端口被占用时只有对应的网页打不开，聊天照常工作，原因写在日志的 `web.start_failed` 里。某个站点建不起来记 `web.site_failed`，两个站点声明了同一个路径记 `web.path_taken`，机器人照常运行。观测站默认用 `web.port` 的下一个端口（`12002`），`plugins.xiaoqing_life.web_port` 可以指定，范围 `1..65535`。
+端口被占用时只有对应的网页打不开，聊天照常工作，原因写在日志的 `web.start_failed` 里。某个站点建不起来记 `web.site_failed`，两个站点声明了同一个路径记 `web.path_taken`，机器人照常运行。观测站的端口是 `plugins.xiaoqing_life.web_port`，示例配置写 `12002`，范围 `1..65535`；没写时观测站不启动，日志记 `web.port_missing`。
 
 > [!WARNING]
 > `web.host` 不是本机地址时，必须把 `web.secure_cookie` 设为 `true`，否则配置检查不通过，小青不会启动。局域网或公网访问要使用 TLS 反向代理，`secure_cookie` 本身不会为连接加密。
