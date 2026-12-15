@@ -12,7 +12,7 @@ Pendo 是一个内置插件，位于 `plugins/pendo/`，由 Core 按 `plugin.jso
 ```text
 plugins/pendo/
 ├── plugin.json              插件清单：命令、定时任务、网页入口、服务和依赖
-├── main.py                  生命周期、命令入口、帮助文本、定时任务入口、对外服务和账号迁移入口
+├── main.py                  生命周期、命令入口、定时任务入口、对外服务和账号迁移入口
 ├── config.py                静态默认值、日记模板、心情词典、记账分类
 ├── commands/
 │   ├── operations.py        /pendo confirm、snooze、undo
@@ -20,7 +20,7 @@ plugins/pendo/
 │   ├── session.py           多轮会话的分发
 │   └── settings.py          /pendo settings
 ├── core/
-│   ├── router.py            把子命令路由到处理函数，校验与命令目录一致
+│   ├── router.py            帮助文本，把子命令路由到处理函数，校验与命令目录一致
 │   ├── types.py             CommandMessage 和 PendoServices
 │   └── exceptions.py        业务异常
 ├── handlers/
@@ -99,8 +99,8 @@ flowchart TD
 
 | 层 | 负责什么 |
 | --- | --- |
-| `main.py` | 插件的启动和关闭、Core 入口、帮助文本，以及命令和定时任务的连接 |
-| `core/` | Pendo 的数据类型、异常和命令路由 |
+| `main.py` | 插件的启动和关闭、Core 入口，以及命令和定时任务的连接 |
+| `core/` | Pendo 的数据类型、异常、帮助文本和命令路由 |
 | `commands/` | 提醒确认、延后和撤销，个人设置，多轮会话，以及定时任务的处理顺序 |
 | `handlers/` | 解析各模块的命令，调用业务功能，组织回复 |
 | `models/` | 条目的数据类和可选值，以及结构化日程的输入模型 |
@@ -147,7 +147,7 @@ sequenceDiagram
 
 快捷命令 `/日程`、`/待办` 和 `/日记` 使用 `TRIGGER_SUBCOMMAND_MAP` 找到对应模块。例如，`/待办 list` 会转换为 `todo list`。用户再次发送明确的 `/pendo` 或快捷命令时，`handle()` 会先结束正在进行的 Pendo 会话。
 
-帮助文本集中在 `main.HELP_MAP`，`confirm` 和 `snooze` 共用 `reminder` 一节，`undo` 在 `common` 一节。`/pendo help <模块> <操作>` 直接读取命令目录里该节点的用法和示例。
+帮助文本集中在 `core/router.py` 的 `HELP_MAP`，`confirm` 和 `snooze` 共用 `reminder` 一节，`undo` 在 `common` 一节。日程、待办、笔记、日记和账本几节在标题下列出 `plugin.json` 里这条命令的别名。`/pendo help <模块> <操作>` 直接读取命令目录里该节点的用法和示例。
 
 ## Session 流程
 
