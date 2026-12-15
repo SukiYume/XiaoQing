@@ -7,7 +7,6 @@ import logging
 import sys
 import threading
 from collections.abc import Callable
-from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
 from typing import Any
@@ -152,7 +151,7 @@ class TestJupyterExecution:
         assert timeout == 12.0
         assert code == "    print('kept')  "
 
-    async def test_kernel_manager_instances_are_user_isolated(self, tmp_path):
+    async def test_kernel_manager_instances_are_user_isolated(self):
         """同一用户复用实例，不同用户实例隔离"""
 
         await JupyterKernelManager.shutdown_all_async()
@@ -268,9 +267,7 @@ class TestJupyterExecution:
         assert result.success and result.stdout == "kept" and result.images == []
 
     @pytest.mark.parametrize("overflow", ["stderr", "traceback"])
-    async def test_text_streams_share_utf8_budget(
-        self, tmp_path, kernel_backend, monkeypatch, overflow
-    ):
+    async def test_text_streams_share_utf8_budget(self, kernel_backend, monkeypatch, overflow):
         monkeypatch.setattr(manager_module, "MAX_OUTPUT_BYTES", 10)
         first = {"msg_type": "stream", "content": {"name": "stdout", "text": "星空"}}
         last  = (
@@ -286,9 +283,7 @@ class TestJupyterExecution:
         assert result.stderr == ("地" if overflow == "stderr" else "")
         assert kernel_backend.kernels[0].interrupt_kernel.call_count == 1
 
-    async def test_total_image_budget_is_shared_across_messages(
-        self, tmp_path, kernel_backend, monkeypatch
-    ):
+    async def test_total_image_budget_is_shared_across_messages(self, kernel_backend, monkeypatch):
         png = image_bytes(size=(1, 1))
         limit = 2 * len(png)
         monkeypatch.setattr(manager_module, "MAX_TOTAL_IMAGE_BYTES", limit)
@@ -306,7 +301,7 @@ class TestJupyterExecution:
         "pixels, excess, accepted", [(6, 0, True), (6, 1, False), (5, 0, False)]
     )
     async def test_single_image_byte_and_pixel_limits(
-        self, tmp_path, kernel_backend, monkeypatch, pixels, excess, accepted
+        self, kernel_backend, monkeypatch, pixels, excess, accepted
     ):
         image = image_bytes(size=(3, 2))
         monkeypatch.setattr(manager_module, "MAX_IMAGE_BYTES", len(image) - excess)
@@ -318,9 +313,7 @@ class TestJupyterExecution:
         result = await JupyterKernelManager.get_instance("test").execute("display(plot)", timeout=1)
         assert result.images == ([image] if accepted else [])
 
-    async def test_execute_handler_returns_validated_png_as_inline_segment(
-        self, tmp_path, kernel_backend
-    ):
+    async def test_execute_handler_returns_validated_png_as_inline_segment(self, kernel_backend):
         png = image_bytes(size=(1, 1))
         kernel_backend.responder = lambda _code: [
             {
@@ -329,7 +322,6 @@ class TestJupyterExecution:
             }
         ]
         context = SimpleNamespace(
-            data_dir=tmp_path / "jupyter",
             principal=PluginPrincipal(kind="user", user_id=1, group_id=2),
             request_id="request-1",
         )
@@ -343,14 +335,14 @@ class TestJupyterExecution:
             {"type": "image", "data": {"file": "base64://" + base64.b64encode(png).decode("ascii")}}
         ]
 
-    async def test_repl_preserves_indentation_and_multiline_input(self, tmp_path):
+    async def test_repl_preserves_indentation_and_multiline_input(self):
         session = Session(
             user_id     = 1,
             group_id    = 2,
             plugin_name = "jupyter",
             data        = {"code_buffer": [], "execution_count": 0},
         )
-        context = SimpleNamespace(end_session=lambda: asyncio.sleep(0), data_dir=tmp_path)
+        context = SimpleNamespace(end_session=lambda: asyncio.sleep(0))
 
         await jupyter.handle_session(
             PluginRequest(text="for i in range(2):\n    print(i)", active_session=session), context
@@ -358,9 +350,7 @@ class TestJupyterExecution:
 
         assert session.get("code_buffer") == ["for i in range(2):", "    print(i)"]
 
-    async def test_repl_rejects_foreign_session_before_reading_its_state(
-        self, tmp_path, kernel_backend
-    ):
+    async def test_repl_rejects_foreign_session_before_reading_its_state(self, kernel_backend):
         class ForeignSession:
             plugin_name = "another_plugin"
 
@@ -369,8 +359,7 @@ class TestJupyterExecution:
 
         context = SimpleNamespace(
             get_session=lambda: asyncio.sleep(0, result=ForeignSession()),
-            data_dir            = tmp_path,
-            get_command_catalog = lambda: CATALOG,
+            get_command_catalog=lambda: CATALOG,
         )
 
         response = await jupyter.handle(PluginRequest(command="jupyter", args="repl"), context)
@@ -388,8 +377,7 @@ def _session(lines: list[str] | None = None, execution_count: int = 0) -> Sessio
 
 
 class ReplContext:
-    def __init__(self, tmp_path: Path, existing: object | None = None) -> None:
-        self.data_dir = tmp_path
+    def __init__(self, existing: object | None = None) -> None:
         self.principal = PluginPrincipal(kind="user", user_id=1, group_id=2)
         self.request_id                                      = "req-jupyter-contract"
         self.existing                                        = existing
@@ -408,8 +396,8 @@ class ReplContext:
     ["x" * (MAX_CODE_CHARS + 1), "界" * (MAX_CODE_BYTES // 3 + 1)],
     ids=["characters", "utf8-bytes"],
 )
-async def test_oversized_code_is_rejected_before_starting_kernel(tmp_path, kernel_backend, code):
-    reply = await jupyter.handle(PluginRequest(command="jupyter", args=code), ReplContext(tmp_path))
+async def test_oversized_code_is_rejected_before_starting_kernel(kernel_backend, code):
+    reply = await jupyter.handle(PluginRequest(command="jupyter", args=code), ReplContext())
     assert "代码不能超过" in text_segments_text(reply)
     assert kernel_backend.kernels == []
 
@@ -424,10 +412,10 @@ async def test_oversized_code_is_rejected_before_starting_kernel(tmp_path, kerne
         (["界" * 3000] * 3, 0, "界" * 3000, "代码不能超过"),
     ],
 )
-async def test_repl_limit_preserves_session_buffer(tmp_path, lines, count, action, reason):
+async def test_repl_limit_preserves_session_buffer(lines, count, action, reason):
     session = _session(lines, count)
     reply   = await jupyter.handle_session(
-        PluginRequest(text=action, active_session=session), ReplContext(tmp_path)
+        PluginRequest(text=action, active_session=session), ReplContext()
     )
     assert reason in text_segments_text(reply)
     assert session.get("code_buffer") == lines
@@ -437,12 +425,7 @@ async def test_repl_limit_preserves_session_buffer(tmp_path, lines, count, actio
 CODE_CANARY = "JUPYTER_CODE_CANARY"
 
 
-JUPYTER_ERROR_CANARY = "PRIVATE_EXCEPTION_CANARY"
-
-
-async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(
-    kernel_backend, caplog, tmp_path
-):
+async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(kernel_backend, caplog):
     credential_name = "to" + "ken"
     code            = (
         f'{credential_name} = "{CODE_CANARY}"\n'
@@ -453,7 +436,6 @@ async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(
         {"msg_type": "stream", "content": {"name": "stdout", "text": "ok"}}
     ]
     context = SimpleNamespace(
-        data_dir=tmp_path,
         principal=PluginPrincipal(kind="user", user_id=1, is_private=True),
         request_id="req-jupyter",
     )
@@ -513,7 +495,7 @@ async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):
     assert not manager.is_running
 
 
-async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(tmp_path, kernel_backend):
+async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(kernel_backend):
     manager = JupyterKernelManager.get_instance("owner")
     await asyncio.to_thread(manager.start_kernel)
     (kernel,) = kernel_backend.kernels
@@ -531,8 +513,8 @@ async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(tmp_pat
     assert not kernel.is_alive()
 
 
-async def test_repl_keeps_buffer_on_failure_and_executes_after_correction(tmp_path, kernel_backend):
-    context                  = ReplContext(tmp_path)
+async def test_repl_keeps_buffer_on_failure_and_executes_after_correction(kernel_backend):
+    context                  = ReplContext()
     kernel_backend.responder = lambda code: (
         [
             {
