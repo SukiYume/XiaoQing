@@ -140,9 +140,7 @@ def _note_row(note: Note, zone: ZoneInfo) -> dict[str, Any]:
         "id"  : note.id,
         "kind": note.kind,
         "text": note.text,
-        "date": datetime.fromtimestamp(note.observed_at or note.created_at, zone).strftime(
-            "%Y-%m-%d"
-        ),
+        "date": datetime.fromtimestamp(note.said_at(), zone).strftime("%Y-%m-%d"),
     }
     if note.kind == "work.task":
         row["status"] = note.data["status"]

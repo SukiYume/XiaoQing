@@ -253,15 +253,17 @@ def parse(
         )
         # 同一时间只有一个答案的属性：旧说法被替换，页面里留一句“以前是……”。
         if attribute:
-            for old in chain(known.values(), result.added):
+            for earlier in chain(known.values(), result.added):
                 if (
-                    old.subject == subject
-                    and old.status == "active"
-                    and old.data.get("attribute") == attribute
-                    and old.id != note.id
+                    earlier.subject == subject
+                    and earlier.status == "active"
+                    and earlier.data.get("attribute") == attribute
+                    and earlier.id != note.id
                 ):
-                    result.superseded.append(old.with_changes(status="superseded", observed_at=now))
-                    note = note.with_changes(supersedes=old.id)
+                    result.superseded.append(
+                        earlier.with_changes(status="superseded", observed_at=now)
+                    )
+                    note = note.with_changes(supersedes=earlier.id)
         result.added.append(note)
 
     for item in listing(raw.get("same")):
@@ -280,13 +282,12 @@ def parse(
     for item in listing(raw.get("changed")):
         if not isinstance(item, Mapping):
             continue
-        previous = known.get(str(item.get("id") or ""))
-        cited, failure = _cited(batch_by_seq, item)
+        old = known.get(str(item.get("id") or ""))
+        event, failure = _cited(batch_by_seq, item)
         text = squash(item.get("text"))
-        if previous is None or cited is None or (not text and item.get("ended") is not True):
+        if old is None or event is None or (not text and item.get("ended") is not True):
             result.reject(failure or "unknown_note")
             continue
-        old, event = previous, cited
         text = text[: text_limit(old.kind)]
         if old.subject.startswith("person:") and old.subject != _subject_of(event):
             result.reject("not_speaker")

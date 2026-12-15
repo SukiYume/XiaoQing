@@ -33,7 +33,7 @@ from core.sdk.address import is_group_scope, is_private_scope
 from . import topics as topics_mod
 from .config import MemoryConfig
 from .consolidate.pages import drop_dead_lines
-from .model import DAY, GLOBAL, SELF_KINDS, Note, Page, actor_id, supported
+from .model import DAY, GLOBAL, SELF_KINDS, SELF_SECTIONS, Note, Page, actor_id, supported
 from .render import ago, brief_text, day_text, echoed, note_line, page_lines, speaker
 from .scopes import (
     AGENT,
@@ -47,7 +47,7 @@ from .scopes import (
     web_free,
 )
 from .store import MemoryStore
-from .text import clamped, clip, overlap, similarity, squash, tokens
+from .text import SAME_THING, clamped, clip, overlap, similarity, squash, tokens
 
 REVIEW_WINDOW_SECONDS = 48 * 3600.0
 MAX_SURFACES          = 3
@@ -56,13 +56,10 @@ _MAX_HISTORY          = 20
 _MIN_HIT_OVERLAP      = 2
 _EVENT_HIT_DAYS       = 30
 _RECENT_WINDOW        = 30
-# 两段文字说的是同一件事的相邻两字重合度
-_SAME_THING   = 0.5
-_PERSON_ORDER = ("stable", "work", "between_us", "recent", "errands", "avoid")
-_TASK_ORDER   = ("errands", "work", "stable", "between_us", "avoid", "recent")
-_GROUP_ORDER  = ("about", "work", "jokes", "topics", "recent")
-_SELF_ORDER   = ("doing", "interests", "stories")
-_KIND_SHORT   = {kind: kind.split(".", 1)[1] for kind in SELF_KINDS}
+_PERSON_ORDER         = ("stable", "work", "between_us", "recent", "errands", "avoid")
+_TASK_ORDER           = ("errands", "work", "stable", "between_us", "avoid", "recent")
+_GROUP_ORDER          = ("about", "work", "jokes", "topics", "recent")
+_KIND_SHORT           = {kind: kind.split(".", 1)[1] for kind in SELF_KINDS}
 
 
 @dataclass
@@ -174,12 +171,6 @@ def said_elsewhere(source_scope: str, reader_scope: str) -> str:
     return ""
 
 
-def said_at(note: Note) -> float:
-    """这件事是什么时候说的（夜间整理写下的笔记，写入时间晚于原话）。"""
-
-    return note.observed_at or note.created_at
-
-
 def unwritten(store: MemoryStore, note: Note) -> bool:
     """页面上次重写之后才记下的笔记。
 
@@ -198,7 +189,7 @@ def _dated_said(note_ids: Sequence[str], notes: Mapping[str, Note]) -> float:
 
     return max(
         (
-            said_at(notes[i])
+            notes[i].said_at()
             for i in note_ids
             if notes[i].kind == "person.loop" or notes[i].ends_at()
         ),
@@ -278,7 +269,7 @@ def _person_block(
             fresh.append(note)
         elif note.kind == "person.loop" and note.is_active(now) and note.data["due_at"] > now:
             coming.append(note)
-    for note in sorted(fresh, key=said_at, reverse=True):
+    for note in sorted(fresh, key=Note.said_at, reverse=True):
         if not echoed(note.text, req.bot_recent):
             text = note_line(note, now, cfg.stale_days, said_elsewhere(note.scope, req.scope))
             rows.append((f"- [刚记下] {text}", (note.id,), note.id))
@@ -286,15 +277,15 @@ def _person_block(
     # 带日子的行、别处记的话头）以后说的为准：那几行说得更晚，这件就不列；这件说得更晚（改了时间、页面
     # 还没重写），就换掉那几行。不带日子的行、简介和别主动提的行不受影响
     upcoming: list[_PageRow] = []
-    for note in sorted(coming, key=said_at, reverse=True):
+    for note in sorted(coming, key=Note.said_at, reverse=True):
         same = [
             row
             for row in (*rows, *upcoming)
             if not row[2].endswith(("#brief", "#avoid"))
             and _dated_said(row[1], notes)
-            and similarity(note.text, row[0]) >= _SAME_THING
+            and similarity(note.text, row[0]) >= SAME_THING
         ]
-        if any(_dated_said(row[1], notes) >= said_at(note) for row in same):
+        if any(_dated_said(row[1], notes) >= note.said_at() for row in same):
             continue
         rows  = [row for row in rows if row not in same]
         where = said_elsewhere(note.scope, req.scope)
@@ -441,7 +432,7 @@ def _self_page_block(
     if page.brief:
         rows.append((brief_text(page, notes, now, cfg.stale_days), page.brief_note_ids, False))
     for section, text, line in page_lines(
-        page, notes, now=now, stale_days=cfg.stale_days, order=_SELF_ORDER
+        page, notes, now=now, stale_days=cfg.stale_days, order=SELF_SECTIONS
     ):
         if section != "stories" and echoed(line.text, req.bot_recent):
             continue
@@ -469,7 +460,7 @@ def self_entry(note: Note) -> dict[str, Any]:
         "id"         : note.id,
         "kind"       : _KIND_SHORT.get(note.kind, note.kind),
         "text"       : note.text,
-        "ts"         : said_at(note),
+        "ts"         : note.said_at(),
         "expires_at" : note.expires_at,
         "status"     : note.status,
         "counterpart": note.data.get("counterpart", ""),
@@ -486,7 +477,7 @@ def self_entries(
 
     active = sorted(
         (note for note in notes.values() if note.kind in SELF_KINDS and note.is_active(now)),
-        key=said_at,
+        key=Note.said_at,
     )
     current = [note for note in active if note.kind != "self.story"][-limit:] if limit else []
     stories = [note for note in active if note.kind == "self.story"][-limit:] if limit else []
@@ -498,9 +489,9 @@ def self_history(notes: Mapping[str, Note], since: float) -> list[Note]:
         (
             note
             for note in notes.values()
-            if note.kind in SELF_KINDS and said_at(note) >= since and note.status != "retracted"
+            if note.kind in SELF_KINDS and note.said_at() >= since and note.status != "retracted"
         ),
-        key=said_at,
+        key=Note.said_at,
     )[-_MAX_HISTORY:]
 
 
@@ -515,7 +506,7 @@ def loop_entry(note: Note) -> dict[str, Any]:
         "user_id"   : scope_user(note.scope) if promise else note.data["person_id"],
         "user_name" : note.data.get("counterpart" if promise else "user_name", ""),
         "due_at"    : note.data.get("due_at", 0.0),
-        "created_at": said_at(note),
+        "created_at": note.said_at(),
         "status"    : "closed" if note.status != "active" else note.data.get("loop", "open"),
         "asked_at"  : note.data.get("asked_at", 0.0),
         "surfaced"  : note.data.get("surfaced", 0),
@@ -567,11 +558,11 @@ def due_loop(
 
 def _task_promises(notes: Mapping[str, Note], req: _Request, now: float) -> list[str]:
     lines = []
-    for note in sorted(notes.values(), key=said_at):
+    for note in sorted(notes.values(), key=Note.said_at):
         if note.kind != "self.promise" or note.scope != req.scope or not note.is_active(now):
             continue
         who = note.data.get("counterpart", "")
-        lines.append(f"- {ago(now - said_at(note))}答应{who or '对方'}：{note.text}（还没办完）")
+        lines.append(f"- {ago(now - note.said_at())}答应{who or '对方'}：{note.text}（还没办完）")
     return lines[-4:]
 
 

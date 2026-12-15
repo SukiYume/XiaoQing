@@ -15,8 +15,8 @@ from typing import Any
 from .events import clean_event
 from .model import DAY, GLOBAL, SELF_KINDS, Event, Note, actor_id, new_note_id, text_limit
 from .scopes import (
-    AGENT,
     CHAT,
+    EVENT_ORIGINS,
     EVENT_WRITERS,
     NOTE_WRITERS,
     SELF_SUBJECT,
@@ -26,7 +26,7 @@ from .scopes import (
     person_subject,
 )
 from .store import MemoryStore
-from .text import clamped, clip, plain_fields, similarity, squash
+from .text import SAME_THING, clamped, clip, plain_fields, similarity, squash
 
 # 她自己的记录允许的存活小时数（调用方给的值会被夹在这个范围里）。
 SELF_HOURS: dict[str, tuple[float, float]] = {
@@ -36,13 +36,10 @@ SELF_HOURS: dict[str, tuple[float, float]] = {
     "self.story"  : (24.0 * 90, 24.0 * 365),
 }
 LOOP_KEEP_SECONDS = 7 * DAY
-_EVENT_ORIGINS    = {CHAT: frozenset({"user", "self", "tool"}), AGENT: frozenset({"tool"})}
 _LIFE_KEEP_DAYS   = (1, 730)
 _MAX_EVENTS       = 400
 _MAX_OPS          = 40
 _RECENT_SPEAKERS  = 80
-_SAME_SELF        = 0.5
-_SAME_LOOP        = 0.5
 # 说好了时间的承诺，过了那个时刻再留多久（秒）：这期间私聊主动开口和回复能把它提起来
 PROMISE_AFTER_DUE_SECONDS = DAY
 
@@ -110,7 +107,7 @@ def _append_events(
         if raw.get("kind") not in EVENT_WRITERS.get(caller.name, ()):
             _reject(rejected, index, "event_kind", "events")
             continue
-        if raw.get("origin") not in _EVENT_ORIGINS.get(caller.name, ()):
+        if raw.get("origin") not in EVENT_ORIGINS.get(caller.name, ()):
             _reject(rejected, index, "event_origin", "events")
             continue
         event = clean_event(raw, scope, now)
@@ -169,7 +166,7 @@ def _self_note(
         if note.kind == kind and note.is_active(now)
     ]
     for note in known:
-        if similarity(note.text, text) >= _SAME_SELF:
+        if similarity(note.text, text) >= SAME_THING:
             return None, f"duplicate:{note.id}"
     low, high = SELF_HOURS[kind]
     expires_at = now + clamped(op.get("hours", low), low, high) * 3600.0
@@ -227,7 +224,7 @@ def _loop_note(
             and note.status == "active"
             and note.subject == person_subject(user_id)
             and abs(float(note.data["due_at"]) - due_at) < 12 * 3600
-            and similarity(note.text, title) >= _SAME_LOOP
+            and similarity(note.text, title) >= SAME_THING
         ):
             # 同一件事再次提到（时间相差不到半天）：用新的说法和时间点。
             return (

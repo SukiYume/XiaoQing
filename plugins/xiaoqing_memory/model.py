@@ -79,7 +79,7 @@ def supported(
             return False
         if section == "avoid" and note.usage != "avoid":
             return False
-        if section == "doing" and now - (note.observed_at or note.created_at) > 3 * DAY:
+        if section == "doing" and now - note.said_at() > 3 * DAY:
             return False
     return bool(note_ids)
 
@@ -170,6 +170,11 @@ class Note:
 
         ends_at: float = self.data.get("ends_at", 0.0)
         return ends_at
+
+    def said_at(self) -> float:
+        """这件事是什么时候说的（夜间整理写下的笔记，写入时间晚于原话）。"""
+
+        return self.observed_at or self.created_at
 
     def source_origins(self) -> set[str]:
         """这条笔记的来源链上出现过的来源种类（含它自己）。"""

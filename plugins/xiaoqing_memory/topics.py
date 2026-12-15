@@ -60,8 +60,7 @@ def merge(
         found["keywords"] = list(dict.fromkeys([*found["keywords"], *item["keywords"]]))[
             :MAX_KEYWORDS
         ]
-        if USAGES.index(item["usage"]) > USAGES.index(found["usage"]):
-            found["usage"] = item["usage"]
+        found["usage"] = max(found["usage"], item["usage"], key=USAGES.index)
     rows = [row for row in rows if now - row["at"] <= KEEP_DAYS * DAY]
     rows.sort(key=lambda row: row["at"])
     return rows[-MAX_KEPT:]

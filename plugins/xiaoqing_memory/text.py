@@ -42,6 +42,10 @@ def overlap(query_tokens: set[str], text: object) -> int:
     return len(query_tokens & tokens(text))
 
 
+# 两段文字的相邻两字重合度不低于它时，算说的是同一件事。
+SAME_THING = 0.5
+
+
 def similarity(left: object, right: object) -> float:
     """两段文字的相邻两字重合度，按较短一方归一。"""
 

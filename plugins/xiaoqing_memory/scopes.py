@@ -29,10 +29,14 @@ LIFE  = "xiaoqing_life"
 COMPANION = "xiaoqing_companion"
 
 
-# 各调用方能追加的事件类型、能新增或修改的笔记类型。
+# 各调用方能追加的事件类型和来源、能新增或修改的笔记类型。
 EVENT_WRITERS: dict[str, frozenset[str]] = {
     CHAT : frozenset({"message"}),
     AGENT: frozenset({"task"}),
+}
+EVENT_ORIGINS: dict[str, frozenset[str]] = {
+    CHAT : frozenset({"user", "self", "tool"}),
+    AGENT: frozenset({"tool"}),
 }
 NOTE_WRITERS: dict[str, frozenset[str]] = {
     CHAT: frozenset({*SELF_KINDS, "person.loop"}),

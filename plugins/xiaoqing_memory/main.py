@@ -352,8 +352,10 @@ async def consolidate_now(
 ) -> str:
     if not route_configured(context):
         return "没有给 xiaoqing_memory 配置 reasoning 模型。"
-    deps   = make_deps(context)
-    scopes = [scope] if scope else [item for item in runtime.store.known_scopes() if item != GLOBAL]
+    deps = make_deps(context)
+    # 不指定范围时先整理各会话，最后整理自我页
+    others = [item for item in runtime.store.known_scopes() if item != GLOBAL]
+    scopes = [scope] if scope else [*others, GLOBAL]
     total  = Counters()
     for item in scopes:
         if item == GLOBAL:
@@ -361,8 +363,6 @@ async def consolidate_now(
         else:
             result = await consolidate_scope(runtime.store, cfg, deps, item, force=True)
         total.merge(result)
-    if not scope:
-        total.merge(await consolidate_self(runtime.store, cfg, deps, force=True))
     runtime.store.bump(deps.day(), total, save=True)
     return "整理完了：" + (
         "，".join(f"{k}={v}" for k, v in sorted(total.items())) or "没有要整理的"

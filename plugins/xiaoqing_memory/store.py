@@ -229,7 +229,7 @@ class MemoryStore:
         cutoff = (
             self._state["scopes"].get(scope, {}).get("forgotten_subjects", {}).get(note.subject)
         )
-        return bool(cutoff) and (note.observed_at or note.created_at) <= cutoff
+        return bool(cutoff) and note.said_at() <= cutoff
 
     def forget_notes(self, scope: str, ids: Iterable[str]) -> int:
         """忘掉这些笔记：删除，页面上照它们写的行和简介一起去掉；之后也不会被写回。"""
