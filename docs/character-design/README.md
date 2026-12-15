@@ -58,7 +58,7 @@ flowchart LR
 | `dist/models/` | 四套 Cubism 5.0 运行包（`standard/`、`standard-summer/`、`chibi/`、`chibi-summer/`，含 `moc3`、贴图集、物理、动作、表情、`viewer.json`、`xiaoqing.vtube.json` 及 `_vts` 变体）；本地生成的 `*.cmo3` 工程文件不随仓库分发 |
 | `dist/viewer/` | 独立 OBS 透明浏览器源部署包（含 `index.html`、`viewer.js`、`live2dcubismcore.min.js`、`shaders/`、`serve.cjs`），由 `node pet/build.mjs` 构建，不随仓库分发 |
 | `dist/desktop-pet/` | 完全自包含的 Windows 桌面宠物单目录分发包（含 `start-pet.cmd`、`electron/`、`main.js`、`preload.js`、`menu.html`、`fusion-pixel.woff2`、`serve.cjs`、`package.json`、`viewer/` 与 `models/`），由 `node pet/build.mjs --desktop` 构建，不随仓库分发 |
-| `dist/web-pet/` | 通用网页 Live2D 挂件静态部署包（含 `xiaoqing-pet.js`、`xiaoqing-pet-runtime.js`、`live2dcubismcore.min.js`、`shaders/`、`index.html` 与 `models/`），由 `node pet/build-widget.mjs` 构建，不随仓库分发 |
+| `dist/web-pet/` | 通用网页 Live2D 挂件静态部署包（含 `xiaoqing-pet.js`、`xiaoqing-pet-runtime.js`、`live2dcubismcore.min.js`、`shaders/`、`fusion-pixel.woff2`、`index.html` 与 `models/`），由 `node pet/build-widget.mjs` 构建，不随仓库分发 |
 | `dist/codex-pet/` | Codex 桌宠精灵包（`spritesheet.webp`、`pet.json`）；交互预览页 `index.html` 与 `fusion-pixel.woff2` 由 `rig/build_codex_pet.py` 从 `pet/codex-preview/` 复制进来，不随仓库分发 |
 | `vendor/` | 本地构建依赖，不随公开仓库分发（`cubism/` 存放闭源 Cubism SDK for Web，`cubism53-native-mcp/` 存放 Cubism 5.3 原生 MCP 桥接工具） |
 
@@ -66,7 +66,7 @@ flowchart LR
 
 ### 桌面宠物
 
-公开仓库不包含 Live2D Cubism SDK for Web 的闭源运行库。首次克隆后需先自行下载官方 **Live2D Cubism SDK for Web**，将 SDK 中 `core` 目录下的 `live2dcubismcore.min.js` 与 `CubismWebFramework/` 放入 `vendor/cubism/`（或通过 `CUBISM_VENDOR` 指定路径），再在 `pet/` 安装依赖并构建 Windows 桌宠：
+公开仓库不包含 Live2D Cubism SDK for Web 的闭源运行库。首次克隆后需先自行下载官方 **Live2D Cubism SDK for Web**，把 SDK 的 `Core` 目录（含 `live2dcubismcore.min.js`）复制为 `vendor/cubism/core/`，再把 `CubismWebFramework/` 放到 `vendor/cubism/` 下（用 `CUBISM_VENDOR` 时，让它指向含这两个目录的根），再在 `pet/` 安装依赖并构建 Windows 桌宠：
 
 ```powershell
 cd pet
@@ -97,7 +97,7 @@ npm run build:desktop
 
 ### 通用网页挂件（Web Pet）
 
-`pet/build-widget.mjs` 读取 `dist/models/<版本>/` 并把 Live2D 内核与 Shadow DOM 组件（`pet/src/widget.ts`、`pet/src/widget-runtime.ts`）打包到独立的静态目录 `dist/web-pet/`（含约 31 KB 的零依赖入口 `xiaoqing-pet.js`、展开后按序懒加载的 `live2dcubismcore.min.js` 与 `xiaoqing-pet-runtime.js`、`shaders/`、自动压制成 2048px WebP 贴图的 `models/<版本>/` 四套模型，以及独立在线展厅 `index.html`）。
+`pet/build-widget.mjs` 读取 `dist/models/<版本>/` 并把 Live2D 内核与 Shadow DOM 组件（`pet/src/widget.ts`、`pet/src/widget-runtime.ts`）打包到独立的静态目录 `dist/web-pet/`（含约 31 KB 的零依赖入口 `xiaoqing-pet.js`、展开后按序懒加载的 `live2dcubismcore.min.js` 与 `xiaoqing-pet-runtime.js`、`shaders/`、像素字体 `fusion-pixel.woff2`、自动压制成 2048px WebP 贴图的 `models/<版本>/` 四套模型，以及独立在线展厅 `index.html`）。
 
 ```powershell
 # 在 docs/character-design/ 下构建部署包（依赖 CUBISM_VENDOR 与 Python Pillow）
