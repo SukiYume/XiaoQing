@@ -158,7 +158,7 @@ async def test_repeats_touch_and_changes_supersede_with_new_wording_and_usage(st
     assert old.status == "superseded" and new.supersedes == old_id
     assert old.observed_at >= T0 + 500
 
-    # 他不想再被提起：换成新的说法时用法跟着变；之后的改动不提用法就沿用。
+    # 他不想再被提起：换成新的说法时用法跟着收紧；之后再改说法，用法也不会放松。
     async def change(note, said: str, ts: float, **wording):
         record(store, chat_user(GROUP), GROUP, events=[user_event(said, ALI, "阿梨", said, ts=ts)])
         item  = {"id": note.id, "source": f"e{store.scope_state(GROUP)['next_seq'] - 1}"}
@@ -167,7 +167,9 @@ async def test_repeats_touch_and_changes_supersede_with_new_wording_and_usage(st
         return next(later for later in store.notes(GROUP).values() if later.supersedes == note.id)
 
     avoided = await change(new, "搬家的事别再提了", T0 + 800, text="要搬家，别提", usage="avoid")
-    latest = await change(avoided, "改成下下个月搬了", T0 + 900, text="下下个月搬去上海")
+    latest = await change(
+        avoided, "改成下下个月搬了", T0 + 900, text="下下个月搬去上海", usage="normal"
+    )
     assert (avoided.usage, latest.usage, latest.text) == ("avoid", "avoid", "下下个月搬去上海")
 
 

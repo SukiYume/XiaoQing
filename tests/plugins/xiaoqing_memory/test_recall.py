@@ -147,8 +147,8 @@ def test_forgotten_note_takes_its_page_lines_and_brief_with_it(store):
 
 
 def test_a_loop_is_coming_up_then_asked_about_then_answered(store):
-    """他提过的有时间点的事：日子没到时跟在他的页面里（回复和办事都给），页面上写着同一件事时不另列；
-    过了日子换成“顺口问”，问过以后他再说话是“对方在答”。"""
+    """他提过的有时间点的事：日子没到时跟在他的页面里（回复和办事都给）；页面上写着同一件事时以后说的
+    为准；过了日子换成“顺口问”，问过以后他再说话是“对方在答”。"""
 
     caller = chat_user(GROUP)
     record(
@@ -189,17 +189,23 @@ def test_a_loop_is_coming_up_then_asked_about_then_answered(store):
         )
     )
     assert ask("reply", ALI, T0)["blocks"]["speaker"].count("数电") == 1
+    # 他后来说改了时间：页面还没重写，以改过的为准。
+    later = due + DAY
+    moved = {"op": "update", "id": loop_id, "data": {"due_at": later}}
+    record(store, caller, GROUP, ops=[moved], now=T0 + 300)
+    block = ask("reply", ALI, T0 + 600)["blocks"]["speaker"]
+    assert f"{day_text(later, ZONE)} 数电考试" in block and "就在后天" not in block
 
-    asked = ask("reply", ALI, due + 3600)["due"]
+    asked = ask("reply", ALI, later + 3600)["due"]
     assert asked["id"] == loop_id and asked["mode"] == "ask"
     record(
         store,
         caller,
         GROUP,
-        ops = [{"op": "update", "id": loop_id, "data": {"loop": "asked", "asked_at": due + 3600}}],
-        now = due + 3600,
+        ops=[{"op": "update", "id": loop_id, "data": {"loop": "asked", "asked_at": later + 3600}}],
+        now=later + 3600,
     )
-    assert ask("reply", ALI, due + 7200)["due"]["mode"] == "review"
+    assert ask("reply", ALI, later + 7200)["due"]["mode"] == "review"
 
 
 def test_work_section_is_given_for_replies_proactive_contact_and_tasks(store):

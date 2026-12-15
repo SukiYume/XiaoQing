@@ -268,18 +268,26 @@ def _person_block(
         if not echoed(note.text, req.bot_recent):
             text = note_line(note, now, cfg.stale_days, said_elsewhere(note.scope, req.scope))
             rows.append((f"- [刚记下] {text}", (note.id,), note.id))
-    # 他说过、日子还没到的事紧跟简介：页面还没写进去或预算不够时也不漏掉；已经列着同一件事的不再列
+    # 他说过、日子还没到的事紧跟简介：页面还没写进去或预算不够时也不漏掉。说的是同一件事时以后说的
+    # 为准：已经列着的行说得更晚，这件就不列；这件说得更晚（改了时间、页面还没重写），就换掉那几行
     upcoming: list[_PageRow] = []
-    for note in sorted(coming, key=lambda item: item.data["due_at"]):
+    for note in sorted(coming, key=said_at, reverse=True):
+        same = [
+            row
+            for row in (*rows, *upcoming)
+            if not row[2].endswith("#brief") and similarity(note.text, row[0]) >= _SAME_THING
+        ]
         if echoed(note.text, req.bot_recent) or any(
-            similarity(note.text, row[0]) >= _SAME_THING for row in (*rows, *upcoming)
+            said_at(notes[i]) >= said_at(note) for row in same for i in row[1]
         ):
             continue
+        rows  = [row for row in rows if row not in same]
         where = said_elsewhere(note.scope, req.scope)
         text  = (
             f"{day_text(note.data['due_at'], zone)} {note_line(note, now, cfg.stale_days, where)}"
         )
         upcoming.append((f"- [接下来] {text}", (note.id,), f"{note.id}#upcoming"))
+    upcoming.sort(key=lambda row: notes[row[1][0]].data["due_at"])
     at          = 1 if rows and rows[0][2].endswith("#brief") else 0
     rows[at:at] = upcoming
     names       = list(

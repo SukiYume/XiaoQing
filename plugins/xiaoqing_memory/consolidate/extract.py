@@ -140,12 +140,15 @@ def _source(event: Event) -> dict[str, Any]:
 
 
 def _usage(item: Mapping[str, Any], event: Event, current: str) -> str:
-    """模型给的用法，没给或不合格时沿用 ``current``；avoid 要出自这个人自己说的话。"""
+    """模型给的用法和 ``current`` 里更谨慎的一个：说法改了，他要求过别提的事照样别提。
+
+    模型没给或不合格时沿用 ``current``；avoid 要出自这个人自己说的话。
+    """
 
     usage = item.get("usage")
     if usage not in USAGES or (usage == "avoid" and event.origin != "user"):
         return current
-    return str(usage)
+    return max(current, str(usage), key=USAGES.index)
 
 
 def _resolve_subject(

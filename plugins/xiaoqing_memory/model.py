@@ -15,7 +15,7 @@ from core.sdk.address import parse_owner_id, parse_scope, peer_text, scoped_owne
 
 GLOBAL = "global"
 
-# 用法，按从松到紧排：话题词合并时取更紧的那个。
+# 用法，按从松到紧排：话题词合并、笔记换说法时取更紧的那个。
 USAGES = ("normal", "tone", "avoid")
 DAY    = 86400.0
 
