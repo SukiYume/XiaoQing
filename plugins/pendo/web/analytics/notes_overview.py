@@ -8,7 +8,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ...services.db import Database
-from ..utils import BucketGranularity, bucket_key, bucket_slots, clean_optional_text
+from ..utils import (
+    BucketGranularity,
+    bucket_key,
+    bucket_slots,
+    clean_optional_text,
+    item_categories,
+)
 
 JsonObject = dict[str, Any]
 
@@ -173,18 +179,7 @@ def build_notes_overview(
         created_day = date.fromisoformat(row["created_day"])
         cadence_counter[bucket_key(created_day, granularity)] += row["item_count"]
 
-    cadence        = _build_cadence(cadence_counter, start, last, granularity)
-    all_categories = [
-        str(row["category"])
-        for row in conn.execute(
-            """
-            SELECT DISTINCT category FROM items
-            WHERE owner_id = ? AND type = 'note' AND deleted = 0
-            ORDER BY category
-            """,
-            (owner_id,),
-        ).fetchall()
-    ]
+    cadence = _build_cadence(cadence_counter, start, last, granularity)
 
     return {
         "summary"            : summary_data,
@@ -192,7 +187,7 @@ def build_notes_overview(
         "hot_tags"           : hot_tags,
         "cadence"            : cadence,
         "cadence_granularity": granularity,
-        "all_categories"     : all_categories,
+        "all_categories"     : item_categories(db, owner_id, "note"),
     }
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta, tzinfo
 from math import isfinite
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from fastapi import HTTPException
 
@@ -22,6 +22,9 @@ from ..utils.time_utils import (
     parse_strict_day,
 )
 from ..utils.validators import LEDGER_TRANSACTION_TYPES, ledger_amount_filter_to_cents
+
+if TYPE_CHECKING:
+    from ..services.db import Database
 
 BucketGranularity = Literal["day", "week", "month", "year"]
 # 条目里只在服务端使用、网页从不读取的字段，不随接口返回。
@@ -162,6 +165,18 @@ def category_column(item_type: str | None) -> str:
     """账目使用专属分类列，其余类型使用通用分类列。"""
 
     return "ledger_category" if item_type == "ledger" else "category"
+
+
+def item_categories(db: Database, owner_id: str, item_type: str | None) -> list[str]:
+    """当前所有者某类条目用过的分类，去重后按字典序；不给类型时是全部条目的通用分类列。"""
+
+    column = category_column(item_type)
+    where  = "owner_id = ? AND deleted = 0" + (" AND type = ?" if item_type else "")
+    params = [owner_id, item_type] if item_type else [owner_id]
+    rows   = db.get_connection().execute(
+        f"SELECT DISTINCT {column} FROM items WHERE {where} ORDER BY {column}", params
+    )
+    return [str(row[0]) for row in rows]
 
 
 def collection_payload(collection: Mapping[str, Any] | None) -> dict[str, Any] | None:

@@ -21,6 +21,7 @@ from ..utils import (
     currency_query,
     day_bounds,
     infer_item_query_type,
+    item_categories,
     item_to_dict,
     ledger_filters,
     normalize_choice_query,
@@ -278,20 +279,9 @@ def list_categories(
     owner_id: str    = Depends(get_current_user),
     db: Database     = Depends(get_db),
 ) -> dict[str, object]:
-    """返回当前所有者指定类型的非空去重分类。"""
+    """返回当前所有者指定类型的去重分类。"""
 
-    item_type         = normalize_item_type_query(type)
-    category_field    = category_column(item_type)
-    where             = ["owner_id = ?", "deleted = 0"]
-    params: list[Any] = [owner_id]
-    if item_type:
-        where.append("type = ?")
-        params.append(item_type)
-    rows = db.get_connection().execute(
-        f"SELECT DISTINCT {category_field} FROM items WHERE {' AND '.join(where)} ORDER BY {category_field}",
-        params,
-    )
-    categories = [str(row[0]) for row in rows]
+    categories = item_categories(db, owner_id, normalize_item_type_query(type))
     return {"ok": True, "data": {"categories": categories}, "message": ""}
 
 

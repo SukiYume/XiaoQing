@@ -18,6 +18,7 @@ from ..utils import (
     collection_payload,
     daterange,
     day_bounds,
+    item_categories,
     item_fields,
     parse_day_range,
     zoned_iso,
@@ -92,17 +93,6 @@ def _normalize_filters(keyword: str, category: str, kind: str, reminder: str) ->
         kind     = normalized_kind,
         reminder = normalized_reminder,
     )
-
-
-def list_event_categories(db: Database, owner_id: str) -> list[str]:
-    """直接查询当前用户的日程分类，避免实例化全部历史条目。"""
-
-    rows = db.get_connection().execute(
-        """SELECT DISTINCT category FROM items
-           WHERE owner_id = ? AND type = 'event' AND deleted = 0 ORDER BY category""",
-        (owner_id,),
-    )
-    return [str(row["category"]) for row in rows]
 
 
 def _event_matches_keyword(event: EventItem, keyword: str, collection: JsonObject | None) -> bool:
@@ -313,7 +303,7 @@ def build_events_overview(  # noqa: PLR0913 - 参数对应稳定的 HTTP 查询�
             "multi_node_count": sum(event.kind == "multi_node" for event in events),
             "reminder_count"  : sum(event.reminder_summary.total for event in events),
         },
-        "categories"   : list_event_categories(db, owner_id),
+        "categories"   : item_categories(db, owner_id, "event"),
         "calendar_days": calendar_days,
         "timeline_days": timeline_days,
         # 页面只用这些字段补全时间线卡片；详情按需从独立端点读取。
