@@ -14,7 +14,7 @@ from core.sdk.router import command_access
 from core.shared.process_tree import ProcessResult
 from plugins.shell import config as shell_config
 from plugins.shell import main as shell_main
-from tests.helpers.assertions import logged_events, redacted_field, text_segments_text
+from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context, with_settings_reader
@@ -278,4 +278,4 @@ async def test_shell_command_is_executed_but_only_fingerprinted_in_logs(monkeypa
     assert "operator-script.py" not in logged
     assert "PRIVATE_USER_ID" not in logged
     assert [event.fields["status"] for event in events] == ["started", "succeeded"]
-    assert all(event.fields["payload"] == redacted_field(command) for event in events)
+    assert all(event.fields["command_chars"] == len(command) for event in events)

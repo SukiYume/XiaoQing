@@ -131,11 +131,9 @@ class LogMonitor:
             )
             return True
         except FileNotFoundError:
-            log.warning(LogEvent("log_monitor.init", status="missing", payload=str(self.log_path)))
+            log.warning(LogEvent("log_monitor.init", status="missing"))
         except Exception as exc:
-            log.error(
-                LogEvent("log_monitor.init", status="failed", payload=str(self.log_path), error=exc)
-            )
+            log.error(LogEvent("log_monitor.init", status="failed", error=exc))
         self._initialized = False
         return False
 
@@ -237,9 +235,7 @@ class LogMonitor:
             batch.events, batch.matched_total = self._parse_events(content)
         except Exception as exc:
             self._initialized = False
-            log.error(
-                LogEvent("log_monitor.poll", status="failed", payload=str(self.log_path), error=exc)
-            )
+            log.error(LogEvent("log_monitor.poll", status="failed", error=exc))
             return LogBatch(events=[])
         batch.dropped_events = batch.matched_total - len(batch.events)
         return batch

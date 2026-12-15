@@ -468,7 +468,7 @@ class SSHManager:
             port      = int(config.get("port", 22))
             proxyjump = config.get("proxyjump")
         except Exception as exc:
-            log.error(LogEvent("ssh_config.lookup", status="failed", payload=host, error=exc))
+            log.error(LogEvent("ssh_config.lookup", status="failed", error=exc))
             return None
         if not 1 <= port <= 65535:
             return None
@@ -564,9 +564,7 @@ class SSHManager:
                 if password is not None:
                     await self._delete_secret(server["password_ref"])
                 raise
-        log.info(
-            LogEvent("server.add", status="success", payload="\0".join((name, host, str(port))))
-        )
+        log.info(LogEvent("server.add", status="success"))
         return True
 
     @_owned_edit
@@ -704,7 +702,7 @@ class SSHManager:
 
         await to_thread_owned(create_proxy_socket)
         client._jump_client = jump
-        log.info(LogEvent("jump_host.connect", status="success", payload=jump_host_name))
+        log.info(LogEvent("jump_host.connect", status="success"))
 
     def _new_client(self, cleanup: ExitStack) -> Any:
         """只信任本机 known_hosts 里的主机指纹；文件读不了时记警告继续。"""
@@ -735,37 +733,36 @@ class SSHManager:
     async def _connect_resolved_server(
         self, *, key: str, name: str, server: dict[str, Any]
     ) -> tuple[bool, str]:
-        cleanup     = ExitStack()
-        audit_value = "\0".join((name, server["host"], str(server["port"]), server["username"]))
+        cleanup = ExitStack()
         try:
             client         = self._new_client(cleanup)
             connect_kwargs = self._target_connect_kwargs(server)
             await self._configure_proxy_jump(server, connect_kwargs, client, cleanup)
-            log.info(LogEvent("server.connect", status="started", payload=audit_value))
+            log.info(LogEvent("server.connect", status="started"))
             await to_thread_owned(client.connect, **connect_kwargs)
             previous = self.connections.pop(key, None)
             if previous is not None:
                 await to_thread_owned(_close_client, previous)
             self.connections[key] = client
             cleanup.pop_all()
-            log.info(LogEvent("server.connect", status="success", payload=audit_value))
+            log.info(LogEvent("server.connect", status="success"))
             return True, f"✅ 成功连接到 {name} ({server['host']})"
         except UnsupportedProxyCommand:
             return (False, "❌ 仅支持单跳 ProxyJump 或安全的 ssh -W ProxyCommand，请检查 SSH 配置")
         except SSHConfigurationError as exc:
             return False, f"❌ 服务器配置无效: {exc}"
         except paramiko.AuthenticationException as exc:
-            log.warning(LogEvent("server.connect", status="failed", payload=audit_value, error=exc))
+            log.warning(LogEvent("server.connect", status="failed", error=exc))
             return False, self._authentication_failure_message(server)
         except UnknownHostKeyError as exc:
-            log.warning(LogEvent("server.connect", status="failed", payload=audit_value, error=exc))
+            log.warning(LogEvent("server.connect", status="failed", error=exc))
             return (
                 False,
                 f"❌ {exc} 的主机指纹不在本机 known_hosts 里\n\n"
                 "请从可信渠道核对指纹，写入 Bot 账户的 ~/.ssh/known_hosts 后再连接",
             )
         except paramiko.BadHostKeyException as exc:
-            log.warning(LogEvent("server.connect", status="failed", payload=audit_value, error=exc))
+            log.warning(LogEvent("server.connect", status="failed", error=exc))
             return (
                 False,
                 "❌ SSH Host Key 不匹配\n\n"
@@ -775,10 +772,10 @@ class SSHManager:
                 "请核对主机指纹，并确认本机 known_hosts 中的记录",
             )
         except asyncio.CancelledError as exc:
-            log.warning(LogEvent("server.connect", status="failed", payload=audit_value, error=exc))
+            log.warning(LogEvent("server.connect", status="failed", error=exc))
             raise
         except Exception as exc:
-            log.warning(LogEvent("server.connect", status="failed", payload=audit_value, error=exc))
+            log.warning(LogEvent("server.connect", status="failed", error=exc))
             return False, public_error_message(self.context, exc, component="qingssh.connect")
         finally:
             cleanup.close()
@@ -899,7 +896,7 @@ class SSHManager:
                 local_cleaned = _close_resource(channel)
 
             if not remote_confirmed:
-                log.warning(LogEvent("command.terminate", status="remote_unknown", payload=key))
+                log.warning(LogEvent("command.terminate", status="remote_unknown"))
             return CommandTerminationResult(
                 found=True, local_cleaned=local_cleaned, remote_confirmed=remote_confirmed
             )
@@ -933,9 +930,7 @@ class SSHManager:
             try:
                 await await_owned(self._terminate_command(key, record))
             except Exception as exc:
-                log.error(
-                    LogEvent("command.cancel_cleanup", status="failed", payload=key, error=exc)
-                )
+                log.error(LogEvent("command.cancel_cleanup", status="failed", error=exc))
             raise
         finally:
             # 没被终止流程接管的登记和通道在这里收回
@@ -1019,7 +1014,9 @@ class SSHManager:
         except Exception as exc:
             message = public_error_message(self.context, exc, component="qingssh.execute_stream")
             await output_callback(f"\n❌ {message}")
-            log.error(LogEvent("command.stream", status="failed", payload=command, error=exc))
+            log.error(
+                LogEvent("command.stream", status="failed", command_chars=len(command), error=exc)
+            )
             return EXIT_CODE_ERROR
 
     async def execute_command(

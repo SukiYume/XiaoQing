@@ -189,12 +189,16 @@ async def _audited_execute(
     job_id = uuid.uuid4().hex
     try:
         manager = JupyterKernelManager.get_instance(_owner_key(context))
-        log.info(LogEvent(operation, job_id=job_id, status="started", payload=code))
+        log.info(LogEvent(operation, job_id=job_id, status="started", code_chars=len(code)))
         result = await manager.execute(code, timeout=timeout, audit_id=job_id)
         if result.failure is not None:
             log.error(
                 LogEvent(
-                    operation, job_id=job_id, status="error", payload=code, error=result.failure
+                    operation,
+                    job_id     = job_id,
+                    status     = "error",
+                    code_chars = len(code),
+                    error      = result.failure,
                 )
             )
             result.error = public_error_message(
@@ -204,14 +208,16 @@ async def _audited_execute(
             log.info(
                 LogEvent(
                     operation,
-                    job_id  = job_id,
-                    status  = "succeeded" if result.success else "failed",
-                    payload = code,
+                    job_id     = job_id,
+                    status     = "succeeded" if result.success else "failed",
+                    code_chars = len(code),
                 )
             )
         return result
     except Exception as exc:
-        log.error(LogEvent(operation, job_id=job_id, status="error", payload=code, error=exc))
+        log.error(
+            LogEvent(operation, job_id=job_id, status="error", code_chars=len(code), error=exc)
+        )
         return public_error_message(context, exc, component=f"jupyter.{operation}")
 
 

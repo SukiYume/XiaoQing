@@ -357,8 +357,7 @@ async def _handle_connect(
     except _MinecraftConfigError as exc:
         return command_result(f"❌ {exc}", "error")
 
-    target_payload = "\0".join((server.host, str(server.port), server.log_file))
-    log.info(LogEvent("rcon.connect", status="started", payload=target_payload))
+    log.info(LogEvent("rcon.connect", status="started"))
 
     client         = RconClient(server.host, server.port, server.password)
     connect_result = await client.connect()
@@ -368,7 +367,6 @@ async def _handle_connect(
             LogEvent(
                 "rcon.connect",
                 status     = "failed",
-                payload    = target_payload,
                 error_kind = error_kind.value if error_kind else "unknown",
             )
         )
@@ -380,7 +378,7 @@ async def _handle_connect(
     _connections[target] = McConnection(server.host, server.port, target, client, monitor)
     if previous is not None:
         await previous.rcon_client.disconnect()
-    log.info(LogEvent("rcon.connect", status="success", payload=target_payload))
+    log.info(LogEvent("rcon.connect", status="success"))
 
     if monitor is not None:
         log_status = "✅ 已启用"
@@ -426,14 +424,21 @@ async def _handle_mc_command(
         log.warning(
             LogEvent(
                 "rcon.command",
-                status     = "failed",
-                payload    = command,
-                error_kind = result.error_kind.value if result.error_kind else "unknown",
+                status        = "failed",
+                command_chars = len(command),
+                error_kind    = result.error_kind.value if result.error_kind else "unknown",
             )
         )
         return command_result(f"❌ {result.error_message}", "unknown")
 
-    log.info(LogEvent("rcon.command", status="success", payload=command, response=result.response))
+    log.info(
+        LogEvent(
+            "rcon.command",
+            status         = "success",
+            command_chars  = len(command),
+            response_chars = len(result.response),
+        )
+    )
     if not result.response:
         return command_result(empty_reply)
     truncation_warning = "\n⚠️ 响应可能不完整（续包等待超时）" if result.truncated else ""

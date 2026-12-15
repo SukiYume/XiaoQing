@@ -82,12 +82,6 @@ def public_error_reply(text: str) -> re.Match[str]:
     return match
 
 
-def redacted_field(value: str) -> object:
-    """``value`` 在本进程里作为正文字段被日志脱敏后的样子（长度加指纹），用来核对日志记的是哪段原文。"""
-
-    return LogEvent("probe", payload=value).fields["payload"]
-
-
 def message_event(fields):
     message = fields.get("message", [])
     if isinstance(message, str):

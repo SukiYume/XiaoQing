@@ -26,7 +26,7 @@ from plugins.jupyter.jupyter_config import (
     MAX_REPL_LINES,
 )
 from plugins.jupyter.jupyter_manager import JupyterKernelManager
-from tests.helpers.assertions import logged_events, redacted_field, text_segments_text
+from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.http import image_bytes
 from tests.helpers.plugin_manager_test_support import shipped_commands
 
@@ -451,7 +451,7 @@ async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(kernel_ba
     assert CODE_CANARY not in logged
     assert "analysis.ipynb" not in logged
     assert [event.fields["status"] for event in events] == ["started", "succeeded"]
-    assert all(event.fields["payload"] == redacted_field(code) for event in events)
+    assert all(event.fields["code_chars"] == len(code) for event in events)
 
 
 async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):

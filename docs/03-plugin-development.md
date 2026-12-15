@@ -1659,13 +1659,13 @@ Core 统一记录命令入口抛出的意外异常，用户提示和日志带同
 
 后台任务失败或静默改用备用方案时，如果不该打扰用户，就用 `log_public_error()`。它只记同样的日志，不回复。
 
-Shell、Jupyter、Codex 和远端管理等操作可能带有敏感内容。记录执行状态时，把命令放进 `payload`：
+Shell、Jupyter、Codex 和远端管理等操作可能带有敏感内容。记录执行状态时只记命令的长度：
 
 ```python
-log.info(LogEvent("command.run", status="started", payload=command))
+log.info(LogEvent("command.run", status="started", command_chars=len(command)))
 ```
 
-命令正文、代码和路径也都放进 `payload`，日志里写成 `<redacted>`，`status` 可以直接查看。要对照长度时另传 `payload_length=len(command)`。异常写成 `error=exc`，保留类型和位置，使用 ERROR 级别。
+命令正文、代码、主机和路径传进日志也只会写成 `<redacted>`，不用传。`status` 和以 `_chars` 结尾的长度直接显示。异常写成 `error=exc`，保留类型和位置，使用 ERROR 级别。
 
 ---
 

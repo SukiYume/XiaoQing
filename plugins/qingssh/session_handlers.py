@@ -568,9 +568,11 @@ async def _handle_connected_session(
     session.set(SessionKeys.STATE, SessionState.EXECUTING)
     session.set(SessionKeys.COMMAND_COUNT, command_count + 1)
 
-    # 日志屏蔽命令原文；完整命令照常交给 SSH 后端执行。
+    # 日志只记命令的字数；完整命令照常交给 SSH 后端执行。
     job_id = uuid.uuid4().hex
-    log.info(LogEvent("command.run", status="started", job_id=job_id, payload=actual_command))
+    log.info(
+        LogEvent("command.run", status="started", job_id=job_id, command_chars=len(actual_command))
+    )
 
     # 这里仍处于父会话事务中；子任务的第一次 update_session 会等待该事务提交，然后核验这个 job_id。
     session.set(SessionKeys.CURRENT_TASK, job_id)
@@ -696,11 +698,15 @@ async def _run_background_command(
             ),
         )
     except asyncio.CancelledError:
-        log.info(LogEvent("command.run", status="cancelled", job_id=job_id, payload=command))
+        log.info(
+            LogEvent("command.run", status="cancelled", job_id=job_id, command_chars=len(command))
+        )
         raise
     except Exception as exc:
         log.error(
-            LogEvent("command.run", status="failed", job_id=job_id, payload=command, error=exc)
+            LogEvent(
+                "command.run", status="failed", job_id=job_id, command_chars=len(command), error=exc
+            )
         )
         if relay is not None:
             try:

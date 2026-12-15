@@ -25,7 +25,6 @@ from tests.helpers.assertions import (
     OUTPUT_CANARY,
     logged_events,
     message_parts,
-    redacted_field,
     text_segments_text,
 )
 from tests.helpers.plugin_manager_test_support import shipped_commands
@@ -530,6 +529,6 @@ async def test_minecraft_command_response_and_host_stay_out_of_logs(tmp_path, ca
         assert secret not in caplog.text
     [done] = logged_events(caplog, "rcon.command")
     assert done.fields["status"] == "success"
-    assert done.fields["payload"] == redacted_field(COMMAND_CANARY)
-    assert done.fields["response"] == redacted_field(OUTPUT_CANARY)
+    assert done.fields["command_chars"] == len(COMMAND_CANARY)
+    assert done.fields["response_chars"] == len(OUTPUT_CANARY)
     assert all(record.exc_info is None for record in caplog.records)

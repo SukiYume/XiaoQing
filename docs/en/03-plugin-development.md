@@ -1660,13 +1660,13 @@ The log and reply use the same request ID. The log's `error` is the exception yo
 
 Some failures should not disturb the user, such as a failed background task or a silent switch to a fallback. For these, use `log_public_error()`. It writes the same log entry without sending a reply.
 
-Shell, Jupyter, Codex, remote management, and similar operations may contain sensitive information. When you log their status, put the command in `payload`:
+Shell, Jupyter, Codex, remote management, and similar operations may contain sensitive information. When you log their status, record only the length of the command:
 
 ```python
-log.info(LogEvent("command.run", status="started", payload=command))
+log.info(LogEvent("command.run", status="started", command_chars=len(command)))
 ```
 
-Put command text, code, and paths in `payload`. They appear as `<redacted>`, and you can still read `status`. If you need the length, also pass `payload_length=len(command)`. Log exceptions as `error=exc` at the ERROR level. They keep the type and location.
+Command text, code, hosts, and paths would only appear as `<redacted>`, so leave them out. `status` and lengths that end in `_chars` appear as they are. Log exceptions as `error=exc` at the ERROR level. They keep the type and location.
 
 ---
 
