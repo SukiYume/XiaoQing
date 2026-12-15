@@ -247,6 +247,7 @@ def _build_calendar_views(
                         "event_id"      : event.id,
                         "collection"    : event.collection,
                         "kind"          : row["kind"],
+                        "category"      : event.category,
                         "time_label"    : row["time_label"],
                         "title"         : row["title"],
                         "subtitle"      : row["subtitle"],
@@ -306,17 +307,6 @@ def build_events_overview(  # noqa: PLR0913 - 参数对应稳定的 HTTP 查询�
         "categories"   : item_categories(db, owner_id, "event"),
         "calendar_days": calendar_days,
         "timeline_days": timeline_days,
-        # 页面只用这些字段补全时间线卡片；详情按需从独立端点读取。
-        "events": [
-            {
-                "id"        : event.id,
-                "title"     : event.title,
-                "category"  : event.category,
-                "kind"      : event.kind,
-                "collection": event.collection,
-            }
-            for event in events
-        ],
     }
 
 
@@ -352,7 +342,6 @@ def build_event_detail(db: Database, owner_id: str, event_id: str) -> JsonObject
             "kind"      : event_kind(event),
             "collection": collection_payload(collection),
             "reminders" : _build_reminder_rows(event, db.get_reminder_logs(event.id), zone),
-            "series_id" : event.event_collection_id or None,
         },
         "series": series,
     }

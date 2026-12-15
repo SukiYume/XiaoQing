@@ -575,11 +575,11 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, web, db):
         params={"start_date": weeks[0], "end_date": weeks[0], "kind": "recurring"},
     )
     assert overview.status_code == 200, overview.text
-    (event,) = overview.json()["data"]["events"]
-    detail = client.get(f"/api/events/{event['id']}/detail")
+    ((event,),) = [day["items"] for day in overview.json()["data"]["timeline_days"]]
+    detail = client.get(f"/api/events/{event['event_id']}/detail")
     assert detail.status_code == 200, detail.text
     leaf = detail.json()["data"]
-    assert leaf["event"]["series_id"] == series
+    assert leaf["event"]["collection"]["id"] == series
     assert [entry["start_time"][:10] for entry in leaf["series"]] == [weeks[1]]
 
     trip = db.create_event_collection(

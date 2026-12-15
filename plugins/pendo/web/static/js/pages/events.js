@@ -67,10 +67,6 @@ function initialState(todayKey) {
     };
 }
 
-function eventsById() {
-    return new Map(_state.overview.events.map((event) => [event.id, event]));
-}
-
 function canToggleReminder(value) {
     return Date.parse(value) > Date.now();
 }
@@ -298,11 +294,10 @@ function detailActionNoun(event) {
     return '事件';
 }
 
-function renderTimelineEntries(items, events) {
+function renderTimelineEntries(items) {
     return items
         .map((item) => {
             const eventId = item.event_id;
-            const event = events.get(eventId);
             const dotKind = item.kind === 'multi_node' ? 'multi-node' : item.kind === 'recurring' ? 'recurring' : '';
             const collectionTitle = item.collection?.title;
             // 重复日程的实例与集合同名，只写一次。
@@ -318,8 +313,8 @@ function renderTimelineEntries(items, events) {
                         <span class="events-timeline-title">${escapeHtml(title)}</span>
                         <span class="events-timeline-subtitle">${escapeHtml(item.subtitle)}</span>
                         <span class="events-timeline-meta">
-                            ${kindPill(event.kind)}
-                            ${event.category ? `<span class="tag events-pill">${escapeHtml(event.category)}</span>` : ''}
+                            ${kindPill(item.kind)}
+                            ${item.category ? `<span class="tag events-pill">${escapeHtml(item.category)}</span>` : ''}
                             ${item.location ? `<span class="tag events-pill"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(item.location)}</span>` : ''}
                             ${reminderTotal ? `<span class="tag events-pill"><span class="pixel-icon" data-icon="bell" aria-hidden="true"></span>${reminderTotal} 个提醒</span>` : ''}
                         </span>
@@ -339,7 +334,7 @@ function renderTimelineItems(items) {
             </div>`;
     }
 
-    return `<div class="events-timeline">${renderTimelineEntries(items, eventsById())}</div>`;
+    return `<div class="events-timeline">${renderTimelineEntries(items)}</div>`;
 }
 
 function renderSelectedDayPanel() {
@@ -359,7 +354,6 @@ function renderSelectedDayPanel() {
 }
 
 function renderTimelinePage() {
-    const events       = eventsById();
     const timelineDays = _state.overview.timeline_days;
     return `
         <section class="panel events-panel">
@@ -400,7 +394,7 @@ function renderTimelinePage() {
                                 <div></div>
                                 <div class="events-timeline-day-meta">${formatWeekday(row.date)} · ${row.items.length} 条</div>
                             </div>
-                            ${renderTimelineEntries(row.items, events)}
+                            ${renderTimelineEntries(row.items)}
                         `,
                             )
                             .join('')}
@@ -489,7 +483,6 @@ async function loadOverview({ preserveScroll = false } = {}) {
             categories: [],
             calendar_days: {},
             timeline_days: [],
-            events: [],
         };
         showToast(`加载日程失败：${errorMessage(err)}`, 'error');
     } finally {
@@ -588,7 +581,7 @@ function editorModalHTML(existing = null, prefillDate = '') {
                     <small class="form-text-count" aria-live="polite"></small>
                 </div>
                 ${
-                    existing?.series_id
+                    existing?.collection
                         ? `
                     <div class="events-editor-field full">
                         <div class="events-editor-note">当前是重复日程实例。Web 端编辑和删除只作用于当前这一条，不会批量改整个系列。</div>
