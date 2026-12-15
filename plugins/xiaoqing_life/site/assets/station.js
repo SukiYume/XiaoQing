@@ -172,7 +172,7 @@ function showArchive(data) {
       <div class="research-columns"><section><h2>查到的事</h2>${learnings.map(row => `<article class="note"><small${row.verified ? "" : ' class="pending"'}>${row.verified ? "已核实" : "待核实"}</small>
       <h3>${esc(row.topic)}</h3><p>${esc(row.text)}</p></article>`).join("") || empty("下一条收获在路上。")}</section>
       <section><h2>课题进度</h2>${threads.map(row => `<div class="ruled"><span>${esc(row.title)}</span>
-      <small data-status="${esc(row.status)}">${esc(status[row.status] || "已记录")}</small></div>`).join("") || empty("课题本还是空的。")}</section></div></section>`;
+      <small data-status="${esc(row.status)}">${esc(status[row.status])}</small></div>`).join("") || empty("课题本还是空的。")}</section></div></section>`;
   } else if (page === "stats") {
     const {week, zone} = data;
     const range = `<p class="pagehead-note">${dayLabel(week[0].day)} — ${dayLabel(week.at(-1).day)}<small>${esc(zone)}</small></p>`;
@@ -189,13 +189,12 @@ async function fetchData(name) {
 let hasLiveScene = false;
 let showLiveScene;
 async function updateLive(data) {
-  const art   = scenes[data.scene];
   const clock = data.at.slice(11,16);
   if (page === "") {
     document.querySelector("#now").textContent = `${clock} · ${data.activity}（${data.source}）`;
   } else {
     showLiveScene ??= createStagePlayer(document.querySelector("#live-stage"));
-    hasLiveScene = await showLiveScene(data.scene, "LIVE · " + art.name);
+    hasLiveScene = await showLiveScene(data.scene, "LIVE · " + scenes[data.scene].name);
     document.querySelector("#status").textContent = `${data.activity} · ${data.source}`;
     document.querySelector("#sync").textContent = `最近同步 ${data.at.slice(0,10)} ${clock} · ${data.zone}`;
   }

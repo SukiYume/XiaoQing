@@ -179,7 +179,7 @@ function ledgerPanel(ledger) {
 
 function memoryPanel(memory) {
     if (!memory) return panel('她眼里的你', '统一记忆没有安装或没有开启。', '');
-    const { brief, sections = [], updated_at: updatedAt } = memory.page || {};
+    const { brief, sections, updated_at: updatedAt } = memory.page;
     const parts = sections.map((section) => `
         <h4>${escapeHtml(section.title)}</h4>
         <ul class="facts">${section.items.map((item) => `

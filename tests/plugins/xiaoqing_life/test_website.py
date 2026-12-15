@@ -82,9 +82,8 @@ def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
     data = archive(tmp_path, now)
     assert len(data["episodes"]) == 1
     assert data["journal"] == [{"date": "2026-W46", "kind": "weekly", "text": "周末整理"}]
-    assert data["today"] == "2026-11-15"
     assert data["week"][-1] == {
-        "day"        : data["today"],
+        "day"        : "2026-11-15",
         "recorded"   : True,
         "experiences": 3,
         "sessions"   : 3,

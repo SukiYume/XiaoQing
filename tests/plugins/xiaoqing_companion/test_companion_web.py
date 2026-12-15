@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +15,7 @@ import httpx
 import pytest
 
 from core.runtime.user_schedules import UserScheduleLimits
+from core.sdk.address import owner_scope
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_memory.model import Note, Page, PageLine
 from tests.helpers import private_scope
@@ -151,10 +153,6 @@ async def test_session_and_linked_alias_see_the_same_private_dashboard(dashboard
     runtime = app.plugin_manager.get("xiaoqing_agent").module.get_runtime(
         app.plugin_manager.build_context("xiaoqing_agent")
     )
-    from dataclasses import replace
-
-    from core.sdk.address import owner_scope
-
     extra = replace(theirs, approval_id="a497c1", owner=alias)
     await runtime.approvals.add(extra, time.time())
     source_file = runtime.data_dir / "workspaces" / owner_scope(alias) / "result.txt"

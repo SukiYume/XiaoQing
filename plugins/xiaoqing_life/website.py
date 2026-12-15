@@ -25,7 +25,7 @@ from core.shared.constants import DEFAULT_CONFIG_TIMEZONE
 
 from .config import SESSION_MINUTES, parse_life_config
 from .lifecycle import is_experience
-from .stats import day_key, life_date
+from .stats import life_date
 from .stores import life_data_directory, read_collection
 from .travel import travel_entries
 
@@ -42,11 +42,18 @@ ACTIVITIES = {
 }
 
 
-def live_status(root: Path, moment: datetime | None = None) -> dict:
+def _clock(root: Path, moment: datetime | None) -> tuple[dict, ZoneInfo, datetime]:
+    """运行目录的配置、配置的时区，和这个时区里的此刻（``moment`` 缺省为现在）。"""
+
     config = read_collection(root / "config/config.json", dict)
     zone   = ZoneInfo(config.get("timezone") or DEFAULT_CONFIG_TIMEZONE)
     now    = moment.astimezone(zone) if moment is not None else datetime.now(zone)
-    cfg    = parse_life_config(config.get("plugins", {}).get("xiaoqing_life", {}))
+    return config, zone, now
+
+
+def live_status(root: Path, moment: datetime | None = None) -> dict:
+    config, zone, now = _clock(root, moment)
+    cfg = parse_life_config(config.get("plugins", {}).get("xiaoqing_life", {}))
     if persona_file := (config.get("persona_file") or "").strip():
         config["persona_file"] = str(root / "config" / persona_file)
     card     = PersonaCard.configured(config)
@@ -94,9 +101,7 @@ def live_status(root: Path, moment: datetime | None = None) -> dict:
 
 
 def archive(root: Path, moment: datetime | None = None) -> dict:
-    config    = read_collection(root / "config/config.json", dict)
-    zone      = ZoneInfo(config.get("timezone") or DEFAULT_CONFIG_TIMEZONE)
-    now       = moment.astimezone(zone) if moment is not None else datetime.now(zone)
+    config, zone, now = _clock(root, moment)
     directory = life_data_directory(root, config)
 
     def past(collection: str, key: str):
@@ -158,7 +163,6 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
         "threads"  : threads,
         "learnings": learnings,
         "week"     : week,
-        "today"    : day_key(now),
         "zone"     : zone.key,
     }
 
@@ -183,7 +187,7 @@ def create_app(root: Path, *, widget_url: str | None = None) -> Starlette:
         def endpoint(_request: Request) -> Response:
             try:
                 return JSONResponse(read(root), headers={"Cache-Control": "no-store"})
-            except (ImportError, OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError):
                 return JSONResponse({"error": "生活记录暂时读不到。"}, 503)
 
         return endpoint
