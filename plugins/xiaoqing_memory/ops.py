@@ -216,6 +216,7 @@ def _loop_note(
     title    = squash(op.get("text"))[:24]
     if not user_id or not title or not _loop_due(due_at, now):
         return None, "loop_fields"
+    # 他在这段对话里最近说的一句：话头引用它，说的时间也按它算
     spoken = _last_said(store, scope, user_id)
     if spoken is None:
         return None, "speaker_not_in_dialogue"
@@ -233,7 +234,7 @@ def _loop_note(
                 note.with_changes(
                     text        = title,
                     data        = {**note.data, "due_at": due_at},
-                    observed_at = now,
+                    observed_at = max(note.observed_at, spoken.ts),
                     expires_at  = due_at + LOOP_KEEP_SECONDS,
                 ),
                 "",
@@ -258,7 +259,7 @@ def _loop_note(
             confidence  = "stated",
             sources     = ({"type": "event", "scope": scope, "seq": spoken.seq, "origin": "user"},),
             created_at  = now,
-            observed_at = now,
+            observed_at = spoken.ts,
             expires_at  = due_at + LOOP_KEEP_SECONDS,
         ),
         "",
