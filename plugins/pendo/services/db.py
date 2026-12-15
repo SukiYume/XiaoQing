@@ -280,28 +280,10 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             if row is None:
                 return False
             before_item = self._row_to_item(row)
-            data        = self._prepare_data(update_dict)
-            set_clause  = ", ".join(f"{self._quote_col(key)} = ?" for key in data)
-            if touch:
-                set_clause = f"{set_clause}, version = version + 1"
-
-            where             = ["id = ?", "owner_id = ?", "deleted = 0"]
-            params: list[Any] = [item_id, owner_id]
-            if expected_version is not None:
-                where.append("version = ?")
-                params.append(expected_version)
-            cursor.execute(
-                f"UPDATE items SET {set_clause} WHERE {' AND '.join(where)}",
-                list(data.values()) + params,
-            )
-            if cursor.rowcount == 0:
+            if not self._write_item_changes(
+                conn, item_id, owner_id, update_dict, expected_version=expected_version, touch=touch
+            ):
                 return False
-
-            if "remind_times" in update_dict:
-                self._sync_reminder_logs(cursor, item_id, update_dict["remind_times"])
-            # 在同一事务内读取最新行更新 FTS。
-            if self._FTS_FIELDS & update_dict.keys():
-                self._refresh_fts(item_id, conn)
             if action:
                 before_values  = before_item.to_dict()
                 changed_fields = set(update_dict) - {"updated_at"}
@@ -318,6 +300,39 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                         "after_version" : before_item.version + int(touch),
                     },
                 )
+        return True
+
+    def _write_item_changes(
+        self,
+        conn: sqlite3.Connection,
+        item_id: str,
+        owner_id: str,
+        changes: dict[str, Any],
+        *,
+        expected_version: int | None = None,
+        touch: bool                  = True,
+    ) -> bool:
+        """把 ``changes`` 写进一个有效条目，``touch`` 时版本号加一，再按需同步提醒队列和全文索引。
+
+        给出 ``expected_version`` 时只在版本一致时写入；返回是否写入。
+        """
+        data        = self._prepare_data(changes)
+        assignments = ", ".join(f"{self._quote_col(key)} = ?" for key in data)
+        if touch:
+            assignments += ", version = version + 1"
+        where  = "id = ? AND owner_id = ? AND deleted = 0"
+        params = [*data.values(), item_id, owner_id]
+        if expected_version is not None:
+            where += " AND version = ?"
+            params.append(expected_version)
+        cursor = conn.execute(f"UPDATE items SET {assignments} WHERE {where}", params)
+        if cursor.rowcount != 1:
+            return False
+        if "remind_times" in changes:
+            self._sync_reminder_logs(cursor, item_id, changes["remind_times"])
+        # 在同一事务内读取最新行更新 FTS。
+        if self._FTS_FIELDS & changes.keys():
+            self._refresh_fts(item_id, conn)
         return True
 
     def _insert_item(self, conn: sqlite3.Connection, item: dict[str, Any]) -> None:
@@ -1781,23 +1796,16 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self, owner_id: str, item_id: str, log_row: sqlite3.Row, details: dict[str, Any]
     ) -> None:
         """在一个事务内恢复编辑快照并把来源日志标记为已撤销；条目有后续修改时抛出版本冲突。"""
-        restored   = {**details["old_values"], "updated_at": utc_now_iso()}
-        data       = self._prepare_data(restored)
-        set_clause = ", ".join(f"{self._quote_col(key)} = ?" for key in data)
+        restored = {**details["old_values"], "updated_at": utc_now_iso()}
         with self.transaction(immediate=True) as conn:
             cursor = conn.cursor()
-            cursor.execute(
-                f"UPDATE items SET {set_clause}, version = version + 1 "
-                "WHERE id = ? AND owner_id = ? AND deleted = 0 AND version = ?",
-                [*data.values(), item_id, owner_id, details["after_version"]],
-            )
-            if cursor.rowcount != 1:
+            if not self._write_item_changes(
+                conn, item_id, owner_id, restored, expected_version=details["after_version"]
+            ):
                 raise ItemVersionConflictException(item_id)
-            if "remind_times" in restored:
-                self._sync_reminder_logs(cursor, item_id, restored["remind_times"])
-            if self._FTS_FIELDS & data.keys():
-                self._refresh_fts(item_id, conn)
-            self._rebase_previous_item_edit(cursor, owner_id, item_id, int(log_row["id"]), details)
+            self._rebase_previous_edit(
+                cursor, owner_id, item_id, int(log_row["id"]), details, details["after_version"] + 1
+            )
             self._mark_operation_logs_undone(
                 cursor,
                 owner_id          = owner_id,
@@ -1808,26 +1816,36 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 restored_item_ids = [item_id],
             )
 
-    def _rebase_previous_item_edit(
+    def _rebase_previous_edit(
         self,
         cursor: sqlite3.Cursor,
         owner_id: str,
-        item_id: str,
+        target_id: str,
         log_id: int,
         details: dict[str, Any],
+        restored_version: int,
     ) -> None:
-        """把连续撤销衔接到刚恢复的版本，保留独立修改形成的版本断点。"""
+        """把连续撤销衔接到刚恢复的版本 ``restored_version``，保留独立修改形成的版本断点。
+
+        上一条未撤销的编辑停在这次编辑的起点版本时，它的终点改成恢复后的版本；集合编辑同样衔接
+        两次都改过的节点。
+        """
         previous = cursor.execute(
             "SELECT id, details FROM operation_logs WHERE user_id = ? AND item_id = ? "
             "AND id < ? AND undone_at IS NULL AND action LIKE 'edit_%' ORDER BY id DESC LIMIT 1",
-            (owner_id, item_id, log_id),
+            (owner_id, target_id, log_id),
         ).fetchone()
         if previous is None:
             return
         previous_details = self._parse_operation_details(previous["details"])
         if previous_details.get("after_version") != details.get("before_version"):
             return
-        previous_details["after_version"] = details["after_version"] + 1
+        previous_details["after_version"] = restored_version
+        restored_children                 = details.get("children", {})
+        for child_id, snapshot in previous_details.get("children", {}).items():
+            restored = restored_children.get(child_id)
+            if restored and snapshot["after_version"] == restored.get("before_version"):
+                snapshot["after_version"] = restored["after_version"] + 1
         cursor.execute(
             "UPDATE operation_logs SET details = ? WHERE id = ?",
             (json.dumps(previous_details, ensure_ascii=False), previous["id"]),

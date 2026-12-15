@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from ..core.exceptions import ItemNotFoundException, ItemVersionConflictException
 from ..models.item import EventItem
@@ -15,19 +14,16 @@ if TYPE_CHECKING:
     from .db import Database
 
 
-def _update_row_bumping_version(
-    db: Database,
-    cursor: sqlite3.Cursor,
-    table: Literal["items", "event_collections"],
-    data: dict[str, Any],
-    row_id: str,
-    owner_id: str,
+def _update_collection_row(
+    db: Database, cursor: sqlite3.Cursor, changes: dict[str, Any], collection_id: str, owner_id: str
 ) -> None:
-    """按已准备好的列值更新一行（限定所有者），并把版本号加一。"""
+    """把 ``changes`` 写进集合头（限定所有者），并把版本号加一。"""
+    data        = db._prepare_event_collection_data(changes)
     assignments = ", ".join(f"{db._quote_col(key)} = ?" for key in data)
     cursor.execute(
-        f"UPDATE {table} SET {assignments}, version = version + 1 WHERE id = ? AND owner_id = ?",
-        [*data.values(), row_id, owner_id],
+        f"UPDATE event_collections SET {assignments}, version = version + 1 "
+        "WHERE id = ? AND owner_id = ?",
+        [*data.values(), collection_id, owner_id],
     )
 
 
@@ -117,12 +113,7 @@ def update_collection(
                 "before_version": child.version,
                 "after_version" : child.version + 1,
             }
-            data = db._prepare_data({**child_changes, "updated_at": now})
-            _update_row_bumping_version(db, cursor, "items", data, child_id, owner_id)
-            if "remind_times" in child_changes:
-                db._sync_reminder_logs(cursor, child_id, child_changes["remind_times"])
-            if db._FTS_FIELDS & child_changes.keys():
-                db._refresh_fts(child_id, conn)
+            db._write_item_changes(conn, child_id, owner_id, {**child_changes, "updated_at": now})
         if new_nodes:
             # 计入已删除节点的序号，追加时保留已有节点标识。
             next_index = int(
@@ -154,8 +145,7 @@ def update_collection(
                 (collection_id, owner_id),
             ).fetchone()
             clean.update(start_time=bounds[0], end_time=bounds[1])
-        data = db._prepare_event_collection_data({**clean, "updated_at": now})
-        _update_row_bumping_version(db, cursor, "event_collections", data, collection_id, owner_id)
+        _update_collection_row(db, cursor, {**clean, "updated_at": now}, collection_id, owner_id)
         after_version = _collection_version(cursor, collection_id)
         db._log_operation_with_cursor(
             cursor,
@@ -206,34 +196,25 @@ def restore_collection_edit(
             if snapshot.get("created"):
                 db._soft_delete_items(cursor, [child_id], now)
                 continue
-            data = db._prepare_data({**snapshot["old_values"], "updated_at": now})
-            _update_row_bumping_version(db, cursor, "items", data, child_id, owner_id)
-            if "remind_times" in snapshot["old_values"]:
-                db._sync_reminder_logs(cursor, child_id, snapshot["old_values"]["remind_times"])
-            db._refresh_fts(child_id, conn)
-        data = db._prepare_event_collection_data(
-            {**details.get("old_values", {}), "updated_at": now}
+            db._write_item_changes(
+                conn, child_id, owner_id, {**snapshot["old_values"], "updated_at": now}
+            )
+        _update_collection_row(
+            db,
+            cursor,
+            {**details.get("old_values", {}), "updated_at": now},
+            collection_id,
+            owner_id,
         )
-        _update_row_bumping_version(db, cursor, "event_collections", data, collection_id, owner_id)
-        new_version = _collection_version(cursor, collection_id)
-        # 连续撤销沿已验证的前驱版本衔接；独立写入形成版本断点。
-        previous = cursor.execute(
-            "SELECT id, details FROM operation_logs WHERE user_id = ? AND item_id = ? "
-            "AND id < ? AND undone_at IS NULL AND action LIKE 'edit_%' ORDER BY id DESC LIMIT 1",
-            (owner_id, collection_id, log_id),
-        ).fetchone()
-        if previous:
-            previous_details = db._parse_operation_details(previous["details"])
-            if previous_details.get("after_version") == details.get("before_version"):
-                previous_details["after_version"] = new_version
-                for child_id, snapshot in previous_details.get("children", {}).items():
-                    restored = snapshots.get(child_id)
-                    if restored and snapshot["after_version"] == restored.get("before_version"):
-                        snapshot["after_version"] = restored["after_version"] + 1
-                cursor.execute(
-                    "UPDATE operation_logs SET details = ? WHERE id = ?",
-                    (json.dumps(previous_details, ensure_ascii=False), previous["id"]),
-                )
+        # 节点写入经触发器也会推高集合版本，恢复后的版本要重新读取。
+        db._rebase_previous_edit(
+            cursor,
+            owner_id,
+            collection_id,
+            log_id,
+            details,
+            _collection_version(cursor, collection_id),
+        )
         db._mark_operation_logs_undone(
             cursor,
             owner_id          = owner_id,
