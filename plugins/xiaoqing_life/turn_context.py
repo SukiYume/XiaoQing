@@ -70,10 +70,9 @@ _PLAN_RE = re.compile(
 _LEARN_RE = re.compile(
     r"学到(?:了)?(?:啥|什么)|有(?:什么|啥)收获|你.{0,4}有(?:什么|啥)(?:变化|长进)"
 )
-# 问她在研究、在查什么，或者问她查的那件事查到哪了。
+# 问她在研究、在查什么；问某件事查到哪了要靠话题对上，免得问快递、成绩时也端出小课题。
 _RESEARCH_RE = re.compile(
-    r"(?:在|最近)[^，。！？?\s]{0,6}(?:研究|琢磨|钻研|查)(?:些|点)?(?:什么|啥)"
-    r"|小课题|查(?:到|得|出)(?:哪|怎么样|啥|什么|来)"
+    r"(?:在|最近)[^，。！？?\s]{0,6}(?:研究|琢磨|钻研|查)(?:些|点)?(?:什么|啥)|小课题"
 )
 _SHOW_RE = re.compile(
     r"(?:片单|清单|笔记|作品|你写的|你整理的).{0,6}(?:发我|给我看|看看)"
@@ -382,16 +381,15 @@ def matching_thread(store: LifeStore, req: dict[str, Any]) -> dict[str, Any] | N
 
 
 def thread_line(thread: dict[str, Any]) -> str:
-    """在查的事照实说到哪一步：起因、最近的发现，以及还没查完。"""
+    """在查的事照实说到哪一步：最近的发现，以及还没查完。
+
+    开题时写的起因常常是哪个群在聊什么，不交给聊天：别的会话里不该带出来。
+    """
 
     state = "查得差不多了，还没整理成结论" if thread["status"] == "reviewing" else "还在查，没查完"
     found = [note["note"] for note in threads.live_notes(thread)][-MAX_THREAD_NOTES:]
-    parts = [f"- 你在查一个小问题「{thread['title']}」（{state}）"]
-    if thread["why"]:
-        parts.append(f"起因：{thread['why']}")
-    if found:
-        parts.append("目前查到：" + "；".join(found))
-    return "，".join(parts)
+    line  = f"- 你在查一个小问题「{thread['title']}」（{state}）"
+    return f"{line}，目前查到：{'；'.join(found)}" if found else line
 
 
 # 她这会儿能不能马上看（``planner.watch_readiness``）的说法；忙的时候另带作息活动。

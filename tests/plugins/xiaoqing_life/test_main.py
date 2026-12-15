@@ -202,12 +202,16 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(tmp_p
         pytest.param("你最近在研究啥呢", True, id="asked"),
         pytest.param("二胡和古筝那个你弄明白没", True, id="on-topic"),
         pytest.param("今天好冷啊", False, id="unrelated"),
+        pytest.param("我的快递查到哪了", False, id="someone-elses-search"),
     ],
 )
 async def test_turn_context_hands_over_the_question_she_is_still_looking_into(
     tmp_path, patched, text, shown
 ):
-    """没查完的小课题：被问起在研究什么、或者聊到它的话题时，连同查到的交给聊天。"""
+    """没查完的小课题：被问起在研究什么、或者聊到它的话题时，连同查到的交给聊天。
+
+    开题时写的起因可能是别的群在聊什么，不交出去。
+    """
 
     context, runtime = _context(tmp_path)
     opened_at = MOMENT.timestamp() - 7200
@@ -235,6 +239,7 @@ async def test_turn_context_hands_over_the_question_she_is_still_looking_into(
     lines    = response["life_lines"] if response else ""
     assert ("二胡古筝音色差在哪" in lines) is shown
     assert ("二胡靠弓擦弦" in lines) is shown
+    assert "听了一段合奏好奇" not in lines
     await life_main.shutdown(context)
 
 
