@@ -393,7 +393,7 @@ Windows 上用 `scripts/run-bot.vbs` 启动监控器 `scripts/run-bot-monitor.ps
 
 ## 插件执行配置
 
-Core 在启动时读取 `plugin_execution`。可在 `overrides.<plugin_name>` 下单独指定插件策略，`<plugin_name>` 只能含字母、数字和下划线。
+Core 在启动时读取 `plugin_execution`。可在 `overrides.<plugin_name>` 下单独指定插件策略，`<plugin_name>` 写插件名，和 `plugin.json` 的 `name` 一样是小写 ASCII 的 Python 标识符。
 
 | 字段 | 类型 | 默认值与范围 | 执行行为 |
 |---|---|---|---|

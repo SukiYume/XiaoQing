@@ -393,7 +393,7 @@ If elevated SSH, a scheduled task, or an administrator terminal started the proc
 
 ## Plugin execution settings
 
-Core reads `plugin_execution` at startup. Set individual plugin policies under `overrides.<plugin_name>`. A `<plugin_name>` can contain only letters, digits, and underscores.
+Core reads `plugin_execution` at startup. Set individual plugin policies under `overrides.<plugin_name>`. A `<plugin_name>` is the plugin name, which is a lowercase ASCII Python identifier like `name` in `plugin.json`.
 
 | Field | Type | Default and range | Behavior |
 |---|---|---|---|

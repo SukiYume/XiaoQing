@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import platform
-import re
 import stat
 import tempfile
 import threading
@@ -37,6 +36,7 @@ from core.runtime.config import (
     freeze_config_mapping,
 )
 from core.runtime.identity import admin_accounts
+from core.runtime.models import canonical_plugin_name
 from core.sdk.address import channel_name, format_owner_id, parse_owner_id
 from core.sdk.interfaces import plugin_namespace
 from core.shared.atomic_store import atomic_write_bytes, keyed_path_lock, protect_directory
@@ -46,7 +46,6 @@ from core.shared.config import (
     lookup_dotted,
     secret_path_parts,
 )
-from core.shared.constants import VALID_PLUGIN_NAME_PATTERN
 from core.shared.exceptions import ConfigLoadError
 from core.shared.log import LogEvent, LoggingSettings, exception_chain
 
@@ -57,26 +56,15 @@ _MAX_LOGGED_FIELD_ERRORS = 20
 logger = logging.getLogger(__name__)
 
 
-class _PluginExecutionConfigSchema(PluginExecutionSettings):
-    global_sync_queue_limit: int | None = Field(default=None, ge=1, le=100000)
-    overrides              : dict[str, PluginExecutionOverride] | None = None
+# ``overrides`` 的键是插件名，规则和 ``plugin.json`` 的 ``name`` 相同。
+_PluginName = Annotated[str, AfterValidator(canonical_plugin_name)]
 
-    @field_validator("overrides")
-    @classmethod
-    def _validate_override_names(
-        cls, value: dict[str, PluginExecutionOverride] | None
-    ) -> dict[str, PluginExecutionOverride]:
-        if value is None:
-            raise ValueError("must not be null; omit the field when no overrides are needed")
-        invalid_names = [
-            name for name in value if re.fullmatch(VALID_PLUGIN_NAME_PATTERN, name) is None
-        ]
-        if invalid_names:
-            raise ValueError(
-                "override keys must be non-empty plugin names containing only "
-                "ASCII letters, digits, and underscores"
-            )
-        return value
+
+class _PluginExecutionConfigSchema(PluginExecutionSettings):
+    """``plugin_execution``：顶层策略加上按插件的覆盖。写成 ``null`` 的字段由父类拒绝。"""
+
+    global_sync_queue_limit: int | None = Field(default=None, ge=1, le=100000)
+    overrides              : dict[_PluginName, PluginExecutionOverride] | None = None
 
 
 class _UserSchedulesSchema(BaseModel):
