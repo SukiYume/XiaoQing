@@ -89,7 +89,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         "merchant",
         "status",
         "priority",
-        "plan_date",
     )
 
     # 按容器类型存取的 JSON 字段：列表字段和字典字段。
@@ -343,10 +342,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self, conn: sqlite3.Connection, items: list[dict[str, Any]], owner_id: str
     ) -> None:
         for item in items:
-            data = {**item, "owner_id": owner_id}
-            data.setdefault("created_at", utc_now_iso())
-            data.setdefault("updated_at", data["created_at"])
-            self._insert_item(conn, data)
+            self._insert_item(conn, {**item, "owner_id": owner_id})
 
     def batch_insert_items(self, items: list[dict[str, Any]], owner_id: str) -> None:
         """在单事务中插入条目、提醒和全文索引。"""
@@ -462,13 +458,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             for record in [*groups, *added]:
                 if missing:
                     targets = [record.get("source_item_id"), *record.get("related_items", [])]
-                    targets.extend(
-                        ref.get("id")
-                        for ref in record.get("references", [])
-                        if isinstance(ref, dict)
-                    )
+                    targets.extend(ref["id"] for ref in record.get("references", []))
                     for target in targets:
-                        if isinstance(target, str) and target in missing:
+                        if target in missing:
                             raise ImportDependencyError(
                                 f"引用目标 {target} 尚未导入，请先导入或同时勾选 {missing[target]}。"
                             )
@@ -485,15 +477,11 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 if item["type"] == "note":
                     item["references"] = [
                         {**ref, "id": item_ids[ref["id"]]}
-                        for ref in item.get("references", [])
-                        if isinstance(ref, dict)
-                        and isinstance(ref.get("id"), str)
-                        and ref["id"] in item_ids
+                        for ref in item["references"]
+                        if ref["id"] in item_ids
                     ]
                     item["related_items"] = [
-                        item_ids[key]
-                        for key in item.get("related_items", [])
-                        if isinstance(key, str) and key in item_ids
+                        item_ids[key] for key in item["related_items"] if key in item_ids
                     ]
             self._insert_import_items(conn, added, owner_id)
             cursor.execute(
@@ -852,21 +840,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             items.update({item.id: item for item in map(self._row_to_item, rows)})
         return items
 
-    _ALLOWED_SORT_FIELDS: ClassVar[set[str]] = {
-        "created_at",
-        "updated_at",
-        "ledger_date",
-        "plan_date",
-        "deadline_at",
-        "completed_at",
-        "cancelled_at",
-        "start_time",
-        "diary_date",
-        "entry_time",
-        "amount",
-        "amount_cents",
-    }
-
     def _item_list_conditions(
         self, owner_id: str, filters: dict[str, Any] | None
     ) -> tuple[list[str], list[Any]]:
@@ -908,10 +881,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         offset: int                    = 0,
     ) -> list[Item]:
         """按白名单过滤、排序和分页读取一个用户的有效条目。"""
-        if limit <= 0:
-            return []
-        if offset < 0:
-            raise ValueError("offset must be non-negative")
         return self._read_items_page(
             owner_id, self._resolve_item_filters(owner_id, filters), limit, offset
         )
@@ -920,10 +889,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self, owner_id: str, resolved_filters: dict[str, Any], limit: int, offset: int
     ) -> list[Item]:
         where, params = self._resolved_list_conditions(owner_id, resolved_filters)
-        sort_field = resolved_filters.get("sort_field")
-        if sort_field not in self._ALLOWED_SORT_FIELDS:
-            sort_field = "created_at"
-        sort_order = "ASC" if str(resolved_filters.get("sort_order")).upper() == "ASC" else "DESC"
+        sort_field = resolved_filters.get("sort_field", "created_at")
+        sort_order = resolved_filters.get("sort_order", "DESC")
 
         sql = (
             f"SELECT * FROM items WHERE {' AND '.join(where)} "
@@ -1105,11 +1072,10 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         return int(row[0])
 
     def aggregate_ledger_by_currency(
-        self, owner_id: str, filters: dict[str, Any] | None = None
+        self, owner_id: str, filters: dict[str, Any]
     ) -> dict[str, dict[str, float | int]]:
-        """单次 SQL 按币种和交易类型汇总；金额全程以整数分累计。"""
-        resolved = {key: value for key, value in (filters or {}).items() if value is not None}
-        where, params = self._item_list_conditions(owner_id, {**resolved, "type": "ledger"})
+        """单次 SQL 按币种和交易类型汇总账目（``filters`` 含 ``type=ledger``）；金额全程以整数分累计。"""
+        where, params = self._item_list_conditions(owner_id, filters)
         rows = (
             self.get_connection()
             .execute(
@@ -1123,11 +1089,10 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         result: dict[str, dict[str, float | int]] = {}
         for code, kind, cents, count in rows:
             totals = result.setdefault(
-                str(code), {"income": 0, "expense": 0, "transfer": 0, "balance": 0, "count": 0}
+                code, {"income": 0, "expense": 0, "transfer": 0, "balance": 0, "count": 0}
             )
-            if kind in {"income", "expense", "transfer"}:
-                totals[str(kind)] = int(cents or 0) / 100
-            totals["count"] += int(count)
+            totals[kind] = cents / 100
+            totals["count"] += count
             totals["balance"] = round(totals["income"] - totals["expense"], 2)
         return result
 
@@ -1447,21 +1412,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 )""",
             ]
             collection_params: list[Any] = [owner_id, owner_id, like, like, like, like, like, like]
-            if filters:
-                if filters.get("category"):
-                    collection_where.append("(i.category = ? OR c.category = ?)")
-                    collection_params.extend([filters["category"], filters["category"]])
-                for key in (
-                    "ledger_category",
-                    "transaction_type",
-                    "account_name",
-                    "counter_account_name",
-                    "merchant",
-                    "status",
-                    "priority",
-                ):
-                    if key in filters:
-                        collection_where.append("1 = 0")
+            if filters.get("category"):
+                collection_where.append("(i.category = ? OR c.category = ?)")
+                collection_params.extend([filters["category"], filters["category"]])
 
             # 集合标题命中的叶节点也须在分页前满足日期和标签条件。
             remaining_filters = dict(filters or {})
@@ -1552,7 +1505,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         if collapse_recurring:
             merged_ids = self._collapse_recurring_hits(owner_id, merged_ids)
         total    = len(merged_ids)
-        page_ids = merged_ids[max(0, offset) :][: max(0, limit)]
+        page_ids = merged_ids[offset : offset + limit]
         if not page_ids:
             return [], total
 
@@ -1637,14 +1590,14 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     def _undo_delete_from_log(
         self, cursor: sqlite3.Cursor, owner_id: str, log_row: sqlite3.Row
     ) -> dict[str, Any]:
-        action  = str(log_row["action"] or "")
-        item_id = str(log_row["item_id"] or "")
+        action  = str(log_row["action"])
+        item_id = str(log_row["item_id"])
         details = self._decode_json_field("details", log_row["details"])
 
         collection = action == "delete_event_collection"
         batched    = action in {"delete_task", "delete_note"}
         item_ids   = [item_id]
-        log_ids    = [int(log_row["id"])]
+        log_ids    = [log_row["id"]]
         if collection:
             item_ids = details["child_ids"]
         elif batched:
@@ -1657,13 +1610,13 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 """,
                 (owner_id, details["delete_batch_id"]),
             ).fetchall()
-            log_ids  = [int(row["id"]) for row in batch_rows]
+            log_ids  = [row["id"] for row in batch_rows]
             item_ids = [str(row["item_id"]) for row in batch_rows]
 
         collection_restored = False
         item                = None
         with self.transaction() as conn:
-            if collection and item_id:
+            if collection:
                 cursor.execute(
                     """UPDATE event_collections SET deleted = 0, deleted_at = NULL, updated_at = ?
                        WHERE id = ? AND owner_id = ? AND deleted = 1""",
@@ -1731,14 +1684,12 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self, cursor: sqlite3.Cursor, owner_id: str, row: sqlite3.Row
     ) -> dict[str, Any]:
         """按编辑日志里的旧值快照写回条目或日程集合。"""
-        log_id  = int(row["id"])
+        log_id  = row["id"]
         item_id = str(row["item_id"])
         action  = str(row["action"])
         details = self._decode_json_field("details", row["details"])
         if details.get("target_kind") == "event_collection":
             return restore_collection_edit(self, owner_id, item_id, details, log_id, action)
-        if not details.get("old_values"):
-            return {"status": "error", "message": "该编辑操作没有保存旧值快照，无法撤销"}
         if not self._select_owner_item_ids(cursor, owner_id, [item_id], deleted=False):
             return {"status": "error", "message": "该编辑操作对应的条目已不存在"}
         try:
@@ -1759,12 +1710,12 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             ):
                 raise ItemVersionConflictException(item_id)
             self._rebase_previous_edit(
-                cursor, owner_id, item_id, int(log_row["id"]), details, details["after_version"] + 1
+                cursor, owner_id, item_id, log_row["id"], details, details["after_version"] + 1
             )
             self._mark_operation_logs_undone(
                 cursor,
                 owner_id          = owner_id,
-                log_ids           = [int(log_row["id"])],
+                log_ids           = [log_row["id"]],
                 source_action     = str(log_row["action"]),
                 item_type         = log_row["item_type"],
                 item_id           = item_id,

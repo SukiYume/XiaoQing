@@ -46,11 +46,10 @@ def _update_collection_row(
 
 def _collection_version(cursor: sqlite3.Cursor, collection_id: str) -> int:
     """读取集合当前的版本号。"""
-    return int(
-        cursor.execute(
-            "SELECT version FROM event_collections WHERE id = ?", (collection_id,)
-        ).fetchone()[0]
-    )
+    version: int = cursor.execute(
+        "SELECT version FROM event_collections WHERE id = ?", (collection_id,)
+    ).fetchone()[0]
+    return version
 
 
 def update_collection(
@@ -81,7 +80,7 @@ def update_collection(
         )
         if current is None:
             raise ItemNotFoundException(collection_id)
-        before_version = int(current["version"])
+        before_version = current["version"]
         if expected_version is not None and before_version != expected_version:
             raise ItemVersionConflictException(collection_id)
         if new_nodes and current["kind"] != "multi_node":
@@ -131,12 +130,10 @@ def update_collection(
             db._write_item_changes(conn, child_id, owner_id, {**child_changes, "updated_at": now})
         if new_nodes:
             # 计入已删除节点的序号，追加时保留已有节点标识。
-            next_index = int(
-                cursor.execute(
-                    "SELECT COALESCE(MAX(event_index), 0) FROM items WHERE event_collection_id = ?",
-                    (collection_id,),
-                ).fetchone()[0]
-            )
+            next_index = cursor.execute(
+                "SELECT COALESCE(MAX(event_index), 0) FROM items WHERE event_collection_id = ?",
+                (collection_id,),
+            ).fetchone()[0]
             for index, node in enumerate(new_nodes, next_index + 1):
                 db._insert_item(
                     conn,
@@ -182,7 +179,7 @@ def restore_collection_edit(
     source_action: str,
 ) -> dict[str, Any]:
     """校验集合及受影响叶子的版本后恢复同一事务中的编辑快照。"""
-    snapshots = details.get("children") or {}
+    snapshots = details["children"]
     now       = utc_now_iso()
     with db.transaction(immediate=True) as conn:
         cursor = conn.cursor()
@@ -192,14 +189,14 @@ def restore_collection_edit(
         ).fetchone()
         if row is None:
             return {"status": "error", "message": "该集合已不存在"}
-        if int(row["version"]) != details.get("after_version"):
+        if row["version"] != details["after_version"]:
             return {"status": "error", "message": "集合已有后续修改，请先处理最新操作"}
         for child_id, snapshot in snapshots.items():
             child = cursor.execute(
                 "SELECT version FROM items WHERE id = ? AND owner_id = ? AND deleted = 0",
                 (child_id, owner_id),
             ).fetchone()
-            if child is None or int(child["version"]) != snapshot["after_version"]:
+            if child is None or child["version"] != snapshot["after_version"]:
                 return {"status": "error", "message": "集合节点已有后续修改，请先处理最新操作"}
         for child_id, snapshot in snapshots.items():
             if snapshot.get("created"):
@@ -211,7 +208,7 @@ def restore_collection_edit(
         _update_collection_row(
             db,
             cursor,
-            {**details.get("old_values", {}), "updated_at": now},
+            {**details["old_values"], "updated_at": now},
             collection_id,
             owner_id,
         )

@@ -41,7 +41,22 @@ ALLOWED_DATE_FIELDS_BY_TYPE: Final[dict[str | None, frozenset[str]]] = {
 
 _ITEM_CHANGED: Final = "Item changed by another request; refresh and retry"
 
-ALLOWED_SORT_FIELDS: Final = frozenset(Database._ALLOWED_SORT_FIELDS)
+ALLOWED_SORT_FIELDS: Final = frozenset(
+    {
+        "created_at",
+        "updated_at",
+        "ledger_date",
+        "plan_date",
+        "deadline_at",
+        "completed_at",
+        "cancelled_at",
+        "start_time",
+        "diary_date",
+        "entry_time",
+        "amount",
+        "amount_cents",
+    }
+)
 
 
 MUTABLE_FIELDS_BY_TYPE: Final[dict[str, frozenset[str]]] = {
