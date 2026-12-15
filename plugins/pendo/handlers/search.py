@@ -63,14 +63,7 @@ _FILTER_KEY_ALIASES    : Final = {
     "range"           : "range",
 }
 _LEDGER_FILTER_KEYS: Final = frozenset({"transaction_type", "account_name", "merchant"})
-_DATE_FIELD_BY_TYPE: Final = {
-    "event" : "start_time",
-    "task"  : "plan_date",
-    "diary" : "diary_date",
-    "ledger": "ledger_date",
-    "note"  : "created_at",
-}
-_TYPE_ACTION_HINTS: Final[dict[str, str]] = {
+_TYPE_ACTION_HINTS : Final[dict[str, str]] = {
     "event" : "/pendo event view <id>",
     "task"  : "/pendo todo view <id>",
     "note"  : "/pendo note view <id>",
@@ -171,7 +164,7 @@ class SearchHandler(DbOpsMixin):
     @staticmethod
     def _apply_date_filter(filters: SearchFilters, range_value: str, user_now: datetime) -> None:
         start, end = parse_time_range(range_value, user_now)
-        date_field = _DATE_FIELD_BY_TYPE.get(str(filters.get("type") or ""), "created_at")
+        date_field = Database.DATE_FIELD_BY_TYPE.get(str(filters.get("type") or ""), "created_at")
         bounds     = [start.isoformat(), end.isoformat()]
         if date_field in Database.DATE_ONLY_FIELDS:
             bounds = [bound[:10] for bound in bounds]

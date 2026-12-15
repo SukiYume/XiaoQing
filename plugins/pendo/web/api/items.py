@@ -30,15 +30,6 @@ from ..utils import (
 
 router = APIRouter()
 
-DEFAULT_DATE_FIELDS: Final[dict[str | None, str]] = {
-    "event" : "start_time",
-    "task"  : "plan_date",
-    "diary" : "diary_date",
-    "ledger": "ledger_date",
-    "note"  : "created_at",
-    None    : "created_at",
-}
-
 ALLOWED_DATE_FIELDS_BY_TYPE: Final[dict[str | None, frozenset[str]]] = {
     "event" : frozenset({"created_at", "start_time", "end_time"}),
     "task"  : frozenset({"created_at", "plan_date", "deadline_at", "completed_at", "cancelled_at"}),
@@ -205,7 +196,7 @@ def _resolve_date_filters(
         )
     if not start_text:
         return {}
-    resolved_field = date_field or DEFAULT_DATE_FIELDS[item_type]
+    resolved_field = date_field or Database.DATE_FIELD_BY_TYPE.get(item_type or "", "created_at")
     if resolved_field not in Database.DATE_ONLY_FIELDS:
         first, last = day_bounds(start_text, end_text)
         start_text = first if len(start_text) == 10 else start_text

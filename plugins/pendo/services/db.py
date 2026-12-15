@@ -75,6 +75,14 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         "ledger_date",
     }
     DATE_ONLY_FIELDS = frozenset({"plan_date", "diary_date", "ledger_date"})
+    # 各类条目默认按哪个日期字段筛选时间范围；没给类型时按新建时间
+    DATE_FIELD_BY_TYPE: ClassVar[dict[str, str]] = {
+        "event" : "start_time",
+        "task"  : "plan_date",
+        "diary" : "diary_date",
+        "ledger": "ledger_date",
+        "note"  : "created_at",
+    }
     _TIMESTAMP_FIELDS = frozenset(ALLOWED_DATE_FIELDS - DATE_ONLY_FIELDS)
     _EXACT_FILTER_FIELDS: ClassVar[tuple[str, ...]] = (
         "type",
