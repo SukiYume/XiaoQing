@@ -24,10 +24,9 @@ from ..utils.time_utils import (
 )
 from ..utils.validators import (
     EVENT_COLLECTION_FIELDS,
-    EVENT_COLLECTION_KINDS,
     ledger_amount_filter_to_cents,
+    normalize_event_collection_fields,
     sanitize_search_keyword,
-    validate_category,
 )
 from .db_auth import WebAuthRepositoryMixin
 from .db_reminders import ReminderRepositoryMixin
@@ -479,7 +478,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 if "source_item_id" in record:
                     record["source_item_id"] = item_ids.get(record["source_item_id"])
             for group in groups:
-                data = self._prepare_new_event_collection(group)
+                data = normalize_event_collection_fields(group)
                 self._insert_row(
                     cursor, "event_collections", self._prepare_event_collection_data(data)
                 )
@@ -583,19 +582,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     def _prepare_event_collection_data(self, data: dict[str, Any]) -> dict[str, Any]:
         return self._prepare_data(data, collection=True)
 
-    @staticmethod
-    def _prepare_new_event_collection(payload: dict[str, Any]) -> dict[str, Any]:
-        """写入前统一校验新集合的类型、所有者、标题和分类。"""
-        collection = dict(payload)
-        if collection.get("kind") not in EVENT_COLLECTION_KINDS:
-            raise ValueError("Invalid event collection kind")
-        if not collection.get("owner_id"):
-            raise ValueError("event collection owner_id is required")
-        if not collection.get("title"):
-            raise ValueError("event collection title is required")
-        collection["category"] = validate_category(collection["category"])
-        return collection
-
     def _row_to_event_collection(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
         if row is None:
             return None
@@ -610,7 +596,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     ) -> None:
         """原子创建集合头、全部节点和一条审计记录；时间字段须已是 UTC 文本。"""
         now        = utc_now_iso()
-        collection = self._prepare_new_event_collection(
+        collection = normalize_event_collection_fields(
             {**payload, "created_at": now, "updated_at": now}
         )
         with self.transaction(immediate=True) as conn:

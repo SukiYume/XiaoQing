@@ -7,19 +7,12 @@ from datetime import UTC, datetime
 from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
 
-from ...config import PendoConfig
 from ...utils.time_utils import normalize_item_datetimes_for_storage
 from ...utils.validators import (
-    EVENT_COLLECTION_KINDS,
-    MAX_LONG_TEXT_CHARS,
     normalize_bool_flag,
+    normalize_event_collection_fields,
     normalize_item_fields,
-    normalize_reminder_rules,
     sanitize_text,
-    validate_category,
-    validate_location,
-    validate_tag,
-    validate_title,
 )
 from .transfer_bundle import (
     BUNDLE_PATHS,
@@ -61,35 +54,13 @@ def normalize_import_event_collection(
 
     default_timestamp = now.isoformat(timespec="seconds")
     # 集合头的时间字段和日程相同
-    normalized = normalize_item_datetimes_for_storage(payload, "event", source_zone)
-    kind       = str(normalized.get("kind") or "").strip()
-    if kind not in EVENT_COLLECTION_KINDS:
-        raise ValueError("Invalid event collection kind")
-    title = str(normalized.get("title") or "").strip()
-    if not title:
-        raise ValueError("event collection title is required")
-
-    normalized["kind"] = kind
-    normalized["title"] = validate_title(title)
-    normalized["content"] = sanitize_text(str(normalized.get("content") or ""), MAX_LONG_TEXT_CHARS)
-    normalized["category"] = validate_category(
-        str(normalized.get("category") or PendoConfig.DEFAULT_CATEGORY)
+    normalized = normalize_event_collection_fields(
+        normalize_item_datetimes_for_storage(payload, "event", source_zone)
     )
-    normalized["location"] = validate_location(str(normalized.get("location") or ""))
-    normalized["notes"]    = sanitize_text(str(normalized.get("notes") or ""), MAX_LONG_TEXT_CHARS)
-
-    raw_tags = normalized.get("tags") or []
-    if not isinstance(raw_tags, list):
-        raise ValueError("event collection tags must be a list")
-    normalized["tags"] = list(
-        dict.fromkeys(validate_tag(str(tag)) for tag in raw_tags if tag not in (None, ""))
-    )
-
     visibility = sanitize_text(str(normalized.get("visibility") or "private"), 30)
     if visibility not in _COLLECTION_VISIBILITIES:
         raise ValueError("Invalid event collection visibility")
-    normalized["visibility"]     = visibility
-    normalized["reminder_rules"] = normalize_reminder_rules(normalized.get("reminder_rules"))
+    normalized["visibility"] = visibility
 
     rrule                        = normalized.get("rrule")
     normalized["rrule"]          = (sanitize_text(str(rrule), 2_000) or None) if rrule else None

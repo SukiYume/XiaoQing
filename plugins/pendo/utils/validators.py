@@ -687,6 +687,19 @@ def _normalize_event_context_fields(normalized: dict[str, Any], *, partial: bool
         normalized["notes"] = ""
 
 
+def normalize_event_collection_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """规范日程集合头：类型，以及和节点共用的标题、正文、分类、标签、地点、备注和提醒规则。"""
+    normalized = dict(data)
+    kind       = str(normalized.get("kind") or "").strip()
+    if kind not in EVENT_COLLECTION_KINDS:
+        raise ValueError("Invalid event collection kind")
+    normalized["kind"] = kind
+    _normalize_common_fields(normalized, partial=False, title_required=True)
+    _normalize_event_context_fields(normalized, partial=False)
+    normalized["reminder_rules"] = normalize_reminder_rules(normalized.get("reminder_rules"))
+    return normalized
+
+
 def _normalize_event_role_fields(normalized: dict[str, Any], *, partial: bool) -> None:
     """校验事件在集合图中的角色和集合类型。"""
     event_role = normalized.get("event_role")

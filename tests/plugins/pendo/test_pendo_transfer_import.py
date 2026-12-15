@@ -232,6 +232,7 @@ def test_import_execute_restores_event_collection_before_leaf_events(client, db,
                 "id"        : "bundle_conf",
                 "kind"      : "multi_node",
                 "title"     : "导入会议",
+                "tags"      : ["Alpha", "alpha", "二期"],
                 "start_time": "2026-03-05T09:00:00",
                 "end_time"  : "2026-04-01T10:00:00",
             }
@@ -264,6 +265,7 @@ def test_import_execute_restores_event_collection_before_leaf_events(client, db,
     collection = db.get_event_collection(event.event_collection_id, OWNER_ID)
     assert collection is not None
     assert collection["title"] == "导入会议"
+    assert collection["tags"] == ["Alpha", "二期"]
     assert collection["id"] != "bundle_conf"
     assert collection["context"]["import"]["source_id"] == "bundle_conf"
     assert event.id != "bundle_conf_m01"
