@@ -231,7 +231,6 @@ def _run_briefing(db, data_dir, harness: CompanionHarness):
         return asyncio.run(pendo_main.scheduled_daily_briefing(context))
 
 
-# 简报交给小青之后两边在到期边界上的先后（时刻是 2030-01-01 的 UTC：设定的简报时刻 00:00，02:00 过期），
 class TestCompanionMaterial:
     """提醒照旧发，同时把这件事递进所有者私聊的账本；每日简报采用二选一：账本开着交给小青，否则发模板。"""
 
