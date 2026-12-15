@@ -15,7 +15,7 @@ from core.shared.log import (
     new_request_id,
 )
 
-# 每条公开错误回复的开头；只拿得到回复文字时（例如测试）靠它认出公开错误。
+# 每条公开错误回复的开头。
 PUBLIC_ERROR_PREFIX = "操作失败："
 
 _SAFE_PLUGIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}\Z")

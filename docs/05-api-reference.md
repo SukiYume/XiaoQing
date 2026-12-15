@@ -1196,7 +1196,7 @@ PUBLIC_ERROR_PREFIX = "操作失败："
 | `command_error()` | 返回可公开展示的校验提示与 `CommandOutcome("error")` |
 | `public_error_response()` | 要直接回复用户时使用。它做同样的记录，返回含这段文字的消息段，并带上 `CommandOutcome("error")` |
 | `log_public_error()` | 后台任务等失败不该打扰用户时使用。只记日志，不返回说明 |
-| `PUBLIC_ERROR_PREFIX` | 每条公开错误说明的开头。只拿得到回复文字时（例如测试），靠它认出公开错误 |
+| `PUBLIC_ERROR_PREFIX` | 每条公开错误说明的开头 |
 
 ```python
 from core.sdk.public_errors import public_error_response
