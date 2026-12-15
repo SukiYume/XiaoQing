@@ -69,7 +69,7 @@ flowchart TD
 |---|---|
 | `main.py` | 插件入口：`init`、`shutdown`、`/life` 的 `handle`、定时的 `scheduled_tick` 和 `scheduled_travel`、聊天侧服务 `turn_context` 和 `export_memes`、`plugin.json` 的 `web` 入口 `create_web`、`owner_data` 入口 `migrate_owner`（搬动 `video_jobs`）、`forget` 入口 `forget`（清掉这个范围发起的 `/life watch`）；`LifeRuntime` 保存存储、唯一的上网任务和登记的后台任务 |
 | `config.py` | `LifeConfig` 读取 `config.plugins.xiaoqing_life`。超出范围的值取边界，类型不对时使用默认值 |
-| `video.py` | 读取视频。`VideoReader` 按时间读取字幕、截图和语音，控制模型次数，并给其他活动预留次数；`plan_windows` 先定开头；选 3 段以上时再定结尾，然后依次放评论里点名的时间和弹幕最密的时刻，最后均匀补齐；还提供 `comment_times`、`seen_text` 和 `coverage` |
+| `video.py` | 读取视频。`VideoReader` 按时间读取字幕、截图和语音，控制模型次数，并给其他活动预留次数；`plan_windows` 按 README [看视频和感受](README.md#看视频和感受)里写的顺序选段；还提供 `comment_times`、`seen_text` 和 `coverage` |
 | `video_commands.py` | `/life watch` 的后台任务、逐段摘要和保存、读完后的整理、发送结果和查询状态；重置时取消并清除对应会话的任务和记录，`WatchJob.forgotten` 防止收尾时写回 |
 | `watch_requests.py` | 登记朋友请她看的视频，避免重复；管理排队数量、过期、开始、看完和失败，以及给聊天的回复和确认。状态保存在 `state["watch_requests"]` |
 | `watching.py` | 执行 `requested_watch` 活动：取得资料，选择时间段，读取、整理和保存。`digest_watch` 和 `commit` 也供 `/life watch` 使用 |
@@ -100,7 +100,7 @@ flowchart TD
 | `commands.py` | 生成 `/life` 各子命令的文字 |
 | `website.py` | 观测站的应用 `create_app`：页面、三个只读 JSON 接口和静态资源，页面和接口见 README 的[小青观测站](README.md#小青观测站)。`live_status` 在 `enabled` 打开且有进行中的活动时优先显示这个活动，否则按人设〔作息〕选择场景；端口由 Core 监听，也支持用 `python -m plugins.xiaoqing_life.website` 单独预览 |
 | `travel.py` | 旅行明信片的提示词和参考图（`build_travel_prompt`）。通过 `codex.travel_postcards` 生成图片，再按天保存为 WebP 和 `entry.json`；也支持用 `python -m plugins.xiaoqing_life.travel` 手工添加 |
-| `site/` | 观测站前端：`index.html`、`assets/station.js`（页面和路由）、`stage.js`（直播间）、`stats-view.js`（统计），以及页面文字、样式、场景、角色、字体和随插件附带的明信片 |
+| `site/` | 观测站前端：`index.html`、`assets/station.js`（页面和路由）、`stage.js`（直播间）、`stats-view.js`（统计），以及页面文字、样式、场景、角色和随插件附带的明信片。像素字体不在这里，页面从 Core 挂在每个站点下的 `shared/` 读取（`core/sdk/web.py` 的 `SHARED_ASSETS`，文件在 `core/sdk/web_assets/`） |
 | `sources/` | 读取各种来源：`base`（限制 HTTP 内容和内容格式）、`bilibili`、`hotlists`、`watch`（弹幕和最密集的时刻）、`deep`（简介全文、UP 主置顶和回复、字幕；字幕总长不超过 1200 字时全给，否则均匀取 6 段）、`subtitle`（WBI）、`video`（链接、分 P、指定时间的字幕、媒体地址、ffmpeg 截图和切音频）、`media_http`（为 ffmpeg 提供本机 Range 入口）、`baike`、`wiki`，以及研究和作品共同使用的 `reference` |
 
 ## 小课题与研究
@@ -132,50 +132,30 @@ flowchart TD
 
 ## 活动选择
 
-`planner.decide` 先过 `gate`，再 `choose`。
+`planner.decide` 先过 `gate`，再 `choose`。`gate` 的检查顺序和 `choose` 的五种活动、各自的可选条件见 README 的[作息与节奏](README.md#作息与节奏)；不允许上网时，原因写进 `state.last_decision`，各代码的意思见 README 的[排障](README.md#排障)。`/life run` 调 `gate` 时带 `manual=True`。`work_on` 是否可做由 `works.best_candidate` 判断。
 
-`gate` 依次检查，任何一项不满足就休息，原因写进 `last_decision`：
+热榜来源按权重抽取：`bili_popular` 0.3、`bili_ranking` 0.3、`zhihu_hot` 0.15、`weibo_hot` 0.15、`baidu_hot` 0.1，各自再乘 `stats.health_factor` 给出的来源健康系数。B 站排行榜的分区按小时轮换。
 
-1. 开关、是否已有上网任务、是不是睡觉或忙、是否到了睡前整理时间。睡前整理还要有小青自己的当天次数。
-2. 有朋友的视频排着队，作息活动里没有 `no_browse` 关键词，当天开看的视频数和看视频的次数都没用完：直接去看，用看视频的那份次数，不受后面各项限制。
-3. 当天上网次数、小青自己的模型调用次数、滚动窗口里的上网时长、作息活动里的 `no_browse` 关键词。
-4. 手动 `/life run` 到这里就通过。其余情况再看上次活动的模拟时段、两次上网的间隔、失败后的等待；`bili_search` 开着并且有刚挑出来、还没看过的群聊话题时跳过随机选择，否则按 `session_probability` 掷骰子。
-
-`choose` 从当前可做的活动里随机挑一个：
-
-| 活动 | 可做的条件 |
-|---|---|
-| `thread_continue` | `bili_search`、`baike_lookup`、`wiki_read` 至少开了一个，并且有 open 的课题，或搁置到期的课题；步数没到上限，今天没查过 |
-| `hot_scroll` | 至少开了一个热榜来源 |
-| `interest_dive` | `bili_search` 开着 |
-| `work_on` | `works.best_candidate` 找得到值得整理的作品 |
-| `term_lookup` | 待查队列里有词，并且 `baike_lookup` 开着 |
-
-热榜来源按权重抽取：`bili_popular` 0.3、`bili_ranking` 0.3、`zhihu_hot` 0.15、`weibo_hot` 0.15、`baidu_hot` 0.1，各自乘以来源健康系数（同一来源连续失败 2 次，6 小时内权重乘 0.2）。B 站排行榜的分区按小时轮换。作息活动里有 `meal` 关键词时，热榜条目数减半。
-
-`interest_dive` 选搜索词：有挑出来、还没看过、离上一次顺着朋友话题去搜已过 12 小时的群聊话题时，用最新的一个；否则从 `seed_interests` 和 `interests.json` 里记过的全部话题中随机选一个，两边都是空时用内置的探索词。预选要点开的条目时用的是 `fetching.interest_topics`，只含种子兴趣和已经稳定的兴趣。
+`interest_dive` 没有要去看的群聊话题时，搜索词从 `seed_interests` 和 `interests.json` 里记过的全部话题中随机选，两边都是空时用内置的探索词 `EXPLORATION_QUERIES`。预选要点开的条目时用的是 `fetching.interest_topics`：`seed_interests` 全部算上，其他话题只取已经稳定、分数为正的。
 
 ### 兴趣阶段
 
 同时喜欢和讨厌一条内容时，标为 `mixed`，相当于半个喜欢。
 
-近 14 天里至少有 2 个不同条目的正向证据，并且更早的 14 天里也至少有 2 个，兴趣成为 `consistent`；只满足近 14 天，并且其中最早和最晚的证据相隔半天以上，成为 `repeated`。抽题时只用种子兴趣和这两个阶段的兴趣。
+近 14 天里至少有 2 个不同条目的正向证据，并且更早的 14 天里也至少有 2 个，兴趣成为 `consistent`；只满足近 14 天，并且其中最早和最晚的证据相隔半天以上，成为 `repeated`。上文预选条目时说的“已经稳定的兴趣”就是这两个阶段（`lifecycle.interest_weights`）；搜索词不看阶段。
 
 ## 关键约定
 
 ### 证据和词条
 
-- 词条和表达只能来自外部材料。同一个 `item_id` 不能算作两个来源。新词条至少要有两处使用，由 `digest.voices` 统计不同评论或楼中楼，也会统计重复出现的弹幕。已经收下的词条再次出现时，照常记录来源。
-- 新词条如果不超过 8 个字，又没有查实，就加入百科待查队列。查不到时保持候选，按时间清理。
-- 词条还可以通过两种方式变成 known：见过两个来源，或者一次至少有三处使用。百科查实不是唯一条件。
-- 检查词条本身。如果含有暴力、自伤或诅咒内容，就不收下。
-- 兴趣证据来自小青自己点开的内容。研究和朋友话题带来的内容不直接算兴趣。小课题自己的话题每天可以记一次证据。`seen` 中已经看过的内容不再交给模型整理。
+- 词条和表达只能来自外部材料。收下、查百科和变成 known 的条件见 README 的[经历和新说法](README.md#经历和新说法)。同一个 `item_id` 不能算作两个来源；“几处使用”由 `digest.voices` 统计不同评论或楼中楼，重复出现的弹幕也算。
+- 兴趣证据只来自小青自己点开的内容，哪些不算见 README 的[兴趣和选择](README.md#兴趣和选择)。研究带来的内容里，只有小课题自己的话题每天记一次证据。`seen` 中已经看过的内容不再交给模型整理。
 
 ### 经历和 `cues`
 
 `thread_id` 表示一条经历是研究资料，`lifecycle.is_experience` 会返回假。它仍然留下，供课题笔记引用和判断来源，但不用于近况、日记、主动分享、统一记忆或观测站足迹。
 
-每条经历最多有 6 个 `cues`，记录朋友聊到什么时会让小青想起它。浏览、研究和专门整理视频时，在同一次模型调用中写下。小课题的 `cues` 在开题时写下。触动使用对应经历的 `cues`，查明白的事使用课题的 `cues`。
+每条经历最多有 6 个 `cues`，记录朋友聊到什么时会让小青想起它，包括人、作品、概念、场景和平时的叫法。浏览、研究和专门整理视频时，在同一次模型调用中写下。小课题的 `cues` 在开题时写下。触动使用对应经历的 `cues`，查明白的事和还在查的小课题使用课题的 `cues`。
 
 `cues` 只帮助 `turn_context` 匹配话题，不会：
 
@@ -262,6 +242,7 @@ Core 还规定，只有 `codex` 能提供 `codex.travel_postcards`，只有 `xia
 - **选经历**（`select_episodes`）：只用 `is_experience` 为真的经历。问“最近刷到啥”这类话，取最近 2 天里最多 3 条；话题对得上时取最近 3 天里的 1 条；说到“昨天”“前天”时只取那一天；说到“之前”“上周”或索要链接时回看 7 天。追问“那个”“刚说的”时，从她上一条回复还原所指。最近回复里已经提过的标题（连续 6 个字重合）跳过。
 - **经历的说法**（`episode_line`）：按实际读到的深度写成“扫了一眼”“认真读了”“跟着字幕看了”或视频的 `seen` 那一句；超过 `episode_detail_days` 天的只说刷到过、细节记不清了；索要链接时才附上地址。
 - **其他材料**：现在的活动（`current_line`，不含还没刷到的标题）；问到安排时的作息；话题对得上的作品和查明白的事（没核实的带“还没核实”，看法类带“说法不一”）；问近况时当天的日记。
+- **还在查的小课题**（`matching_thread`、`thread_line`）：状态是 `open` 或 `reviewing` 的课题里，有人问她在研究什么、查到哪了时，取最近更新的一个；没这样问时，在标题、话题或 `cues` 和对话对得上的课题里取最近更新的一个。写成一行：课题名、还没查完（`reviewing` 写成查得差不多、还没整理成结论）、起因，以及最近至多两条发现。
 - **视频请求**（`watch_lines`）：登记这条消息里的链接，给出能不能马上看的说法；对这个会话之前请求过的视频给出进度，看完或没看成的给回话材料，对方问起时当场说，否则交给 `followups` 单独回话。
 - **词条和表达**：对话里出现的词条（候选、已学会、淡忘的都认）至多 3 个，帮她听懂；另以 `active_use_probability` 的概率挑一个已学会、最近 21 天见过、和话题重合、过了冷却期的词条或表达，建议顺手用。
 - **心得**：`heart_notes` 只含已经成立的心得，不论话题，每轮都给。
