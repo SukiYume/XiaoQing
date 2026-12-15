@@ -92,8 +92,8 @@ def _parse_choice_args(
         tokens = tokenize(args, strict=True)
     except ValueError as exc:
         raise ChoiceArgumentError("参数中的引号未正确闭合") from exc
-    help_node = root.resolve_child(tokens[0]) if tokens and root is not None else None
-    if not tokens or (len(tokens) == 1 and help_node is not None):
+    node = root.resolve_child(tokens[0]) if tokens and root is not None else None
+    if not tokens or (len(tokens) == 1 and node is not None and node.name == "help"):
         return None, [], DEFAULT_CHOICES, False
 
     positional, choice_count, unique = _parse_choice_tokens(tokens)

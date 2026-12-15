@@ -15,7 +15,6 @@ from core.shared.log import MetricsCollector
 from plugins.bot_core import main as bot_core
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events
-from tests.helpers.plugin_manager_test_support import shipped_commands
 
 ROOT = REPOSITORY_ROOT
 
@@ -51,15 +50,32 @@ def _catalog_node(
 
 
 def _sample_catalog() -> tuple[CommandCatalogNode, ...]:
-    """发行的 ``/help`` 加两条手写命令。"""
-
-    shipped_help = next(
-        spec.catalog
-        for spec in shipped_commands("bot_core", bot_core.handle)
-        if spec.name == "help"
+    help_page = _catalog_node(
+        "bot_core.help.page", "bot_core", ("help", "page"), "翻页", "/help page <页码>"
+    )
+    help_search = _catalog_node(
+        "bot_core.help.search",
+        "bot_core",
+        ("help", "search"),
+        "搜索命令",
+        "/help search <关键词>",
+        aliases          = ("find", "搜索"),
+        examples         = ("/help search 提醒",),
+        invalid_examples = ("/help search",),
+    )
+    help_json = _catalog_node(
+        "bot_core.help.json", "bot_core", ("help", "json"), "导出", "/help json [查询]"
     )
     return (
-        shipped_help,
+        _catalog_node(
+            "bot_core.help",
+            "bot_core",
+            ("help",),
+            "查看完整命令目录",
+            "/help [关键词]",
+            aliases  = ("h", "帮助"),
+            children = (help_page, help_search, help_json),
+        ),
         _catalog_node(
             "bot_core.reload",
             "bot_core",
@@ -172,8 +188,8 @@ class TestHelpCommand:
 
         result_text = result[0]["data"]["text"]
         assert result_text.startswith("📘 命令详情")
-        assert "/help search\n  <插件名|命令路径|命令码|关键词>\n  [page N]" in result_text
-        assert "✓ /help search qingpet" in result_text
+        assert "/help search <关键词>" in result_text
+        assert "✓ /help search 提醒" in result_text
         assert "✗ /help search" in result_text
         assert "命令码：bot_core.help.search" in result_text
         assert "返回上级：/help help" in result_text
@@ -186,11 +202,7 @@ class TestHelpCommand:
         )
         payload = json.loads(result[0]["data"]["text"])
 
-        help_codes = [
-            "bot_core.help.page",
-            "bot_core.help.search",
-            "bot_core.help.json",
-        ]
+        help_codes = ["bot_core.help.page", "bot_core.help.search", "bot_core.help.json"]
         assert payload["commands"][0]["subcommands"] == help_codes
         assert [command["code"] for command in payload["commands"]] == [
             "bot_core.help",

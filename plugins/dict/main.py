@@ -98,7 +98,8 @@ def _parse_request(args: str, root: CommandCatalogNode | None) -> DictionaryRequ
         raise ValueError("命令中的引号没有闭合") from exc
     if not tokens:
         return None
-    if root is not None and root.resolve_child(tokens[0]) is not None:
+    help_node = root.resolve_child(tokens[0]) if root is not None else None
+    if help_node is not None and help_node.name == "help":
         if len(tokens) == 1:
             return None
         raise ValueError("help 子命令不接受额外参数；用法：/dict help")

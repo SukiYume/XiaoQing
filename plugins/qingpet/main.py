@@ -306,8 +306,11 @@ def _resolve_command_group(
     return group_id, None
 
 
-def _apply_at_target(canonical_action: str, rest_args: str, event: dict[str, Any]) -> str:
-    """仅为支持 @ 目标的命令补齐参数，不覆盖用户显式提供的用户标识。"""
+def _apply_at_target(invocation: CommandInvocation, event: dict[str, Any]) -> str:
+    """返回一级子命令之后的参数；仅为支持 @ 目标的命令补齐，不覆盖用户显式提供的用户标识。"""
+
+    canonical_action = invocation.chain[1].name
+    rest_args        = invocation.remainder_after(1)
 
     mention = _first_mentioned_user(event)
     if not mention:
@@ -319,12 +322,8 @@ def _apply_at_target(canonical_action: str, rest_args: str, event: dict[str, Any
             return rest_args
         tail_text = _extract_text_after_first_at(event)
         return f"{mention} {tail_text or rest_args.strip()}".strip()
-    if canonical_action != "game":
-        return rest_args
-    game_text   = rest_args.strip().lower()
-    has_race    = game_text.startswith("赛跑") or game_text.startswith("race")
-    race_target = game_text.replace("赛跑", "", 1).replace("race", "", 1).strip()
-    if has_race and not _has_leading_user_target(race_target):
+    race = invocation.node.code == "qingpet.qingpet.game.race"
+    if race and not _has_leading_user_target(invocation.arguments):
         return f"{rest_args.strip()} {mention}".strip()
     return rest_args
 
@@ -385,7 +384,7 @@ def _execute_qingpet_command(
     if not canonical_action:
         action, _ = split_first_word(request.args)
         return command_error(f"未知命令: {action}\n使用 /宠物 帮助 查看所有命令")
-    rest_args    = _apply_at_target(canonical_action, invocation.remainder_after(1), request.event)
+    rest_args    = _apply_at_target(invocation, request.event)
     access_error = _command_access_error(db, user_id, effective_group_id, canonical_action)
     if access_error:
         return command_error(access_error)
