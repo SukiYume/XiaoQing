@@ -18,7 +18,11 @@ from plugins.xiaoqing_companion import main as companion_main
 from tests.helpers.plugin_manager_test_support import shipped_manifest
 from tests.helpers.settings_snapshot import plugin_test_context
 
-COMPANION_METHODS = tuple(item.callback for item in shipped_manifest("xiaoqing_companion").services)
+# Core 给的方法名是服务名点号后面那段（``companion.context`` → ``context``），调用的是 plugin.json 里的回调
+COMPANION_METHODS = {
+    item.name.partition(".")[2]: item.callback
+    for item in shipped_manifest("xiaoqing_companion").services
+}
 
 
 class CompanionHarness:
@@ -51,7 +55,9 @@ class CompanionHarness:
                 raise TimeoutError(f"companion.{name} did not answer")
             return await getattr(companion_main, name)(payload, context)
 
-        calls = {name: partial(invoke, name) for name in COMPANION_METHODS}
+        calls = {
+            method: partial(invoke, callback) for method, callback in COMPANION_METHODS.items()
+        }
         return SimpleNamespace(available=lambda: True, **calls)
 
     def switch(self, scope: str, on: bool) -> None:
