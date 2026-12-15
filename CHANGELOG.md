@@ -25,8 +25,9 @@
 - 网页代码清理：Pendo、“小青”页和观测站去掉了没人读的接口字段和参数、重复的校验和兜底、只转发的包装和没用到的样式。接口上的变化：
   - Pendo 去掉 `summary_only` 参数；增删改的返回不再带 `display_id`、`child_display_ids`，搜索不再带 `page`、`page_size`，日程详情不再带 `event_role`、`event_collection_kind`。
   - Pendo 统计不再带 `range.granularity`、`ledger.totals.transfer` 和待办优先级行里的 `priority`；导入预检不再带 `files`、`bundle_id`、`counts.total_samples`；总览的本月支出只在 `month_summary` 里，最近账目和已完成待办只取页面显示的 5 条和 4 条，日记概览的最近条目是 4 条。
-  - 小组件的摘要和日历条目只带小组件读的字段，`links` 只剩 `dashboard` 和 `events`。
-  - 观测站的 `api/archive` 不再带 `today`。
+  - Pendo 的 `/items` 和搜索结果不再带 `timezone`、`end_time`、`reminder_rules`、`event_role`、`event_collection_kind`（日程页读自己的 `/events/*` 接口）。导出预览不再带 `total` 和 `selection.preset`，操作记录去掉 `offset` 参数。导入选项头 `X-Transfer-Options` 写错时统一返回 422 “Invalid import options”，`types` 为 `null` 表示全部类型。
+  - 小组件的摘要和日历条目只带小组件读的字段，`links` 只剩 `dashboard` 和 `events`；摘要去掉只给测试用的 `now` 参数。手机上的 Scriptable 脚本要换成这一版。
+  - 观测站的 `api/archive` 不再带 `today`，每条经历多一个按凌晨 5 点换日算好的 `day`；旅行明信片的 `src` 是相对站点的地址。
 
 ## 7.0.0 — 2026-12-15
 
