@@ -18,11 +18,9 @@ arXiv 论文标题+摘要分类器训练脚本
 
 from __future__ import annotations
 
-import importlib
 import json
 import sys
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -38,14 +36,6 @@ else:
     from . import training_utils as _training
 
 _log = _training.timestamp_log
-
-# 动态导入 transformers 库，避免静态依赖问题
-transformers                       = importlib.import_module("transformers")
-AutoModelForSequenceClassification = transformers.AutoModelForSequenceClassification  # 序列分类模型
-AutoTokenizer                      = transformers.AutoTokenizer  # 分词器
-get_linear_schedule_with_warmup    = (
-    transformers.get_linear_schedule_with_warmup
-)  # 带预热的学习率调度器
 
 _PLUGIN_DIR = Path(__file__).resolve().parents[2]
 
@@ -111,9 +101,9 @@ def eval_model(
     model,
     data_loader,
     device,
-    use_amp: bool          = False,
-    amp_dtype: torch.dtype = torch.float32,
-    threshold_beta: float  = 1.0,
+    use_amp: bool,
+    amp_dtype: torch.dtype,
+    threshold_beta: float,
 ):
     """
     评估模型在验证集上的性能
@@ -252,14 +242,7 @@ def main(config: TrainingConfig = CONFIG) -> None:
         8. 输出最终评估结果
     """
     training = _training.prepare_classifier_training(
-        config,
-        device          = DEVICE,
-        classifier_name = "arXiv Title+Abstract Classifier",
-        prepare_frame=partial(_training.prepare_training_frame, with_abstract=True),
-        create_loader     = _training.create_training_loader,
-        tokenizer_factory = AutoTokenizer,
-        model_factory     = AutoModelForSequenceClassification,
-        scheduler_factory = get_linear_schedule_with_warmup,
+        config, device=DEVICE, classifier_name="arXiv Title+Abstract Classifier", with_abstract=True
     )
     runtime      = training.runtime
     tokenizer    = training.tokenizer

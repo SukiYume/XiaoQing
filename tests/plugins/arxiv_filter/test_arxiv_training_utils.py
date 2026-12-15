@@ -15,7 +15,11 @@ from plugins.arxiv_filter.numerics import (
     stable_softmax,
 )
 from plugins.arxiv_filter.train_model.interest_model import training_utils as interest_utils
-from tests.helpers.arxiv_filter_test_support import install_fake_encoder, write_knn_model
+from tests.helpers.arxiv_filter_test_support import (
+    install_fake_encoder,
+    save_tiny_bert,
+    write_knn_model,
+)
 
 
 def _load_data_prep_module(name: str, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
@@ -47,7 +51,8 @@ def inference_modules(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 
 def test_bert_loader_shuffles_training_but_not_validation():
-    torch          = pytest.importorskip("torch")
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers")
     training_utils = importlib.import_module(
         "plugins.arxiv_filter.train_model.bert_model.training_utils"
     )
@@ -65,57 +70,21 @@ def test_bert_loader_shuffles_training_but_not_validation():
 
 
 def test_bert_training_bootstrap_builds_shared_resources_once(tmp_path, capsys):
-    torch          = pytest.importorskip("torch")
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers")
     training_utils = importlib.import_module(
         "plugins.arxiv_filter.train_model.bert_model.training_utils"
     )
-    frame = pd.DataFrame({"title": [f"paper {index}" for index in range(8)], "label": [0, 1] * 4})
-    csv_frame = frame.assign(label=frame["label"].astype(str))
-    csv_frame.to_csv(tmp_path / "training.csv", index=False)
-    loader_calls: list[dict[str, object]] = []
-    splits      : list[pd.DataFrame]      = []
-
-    class TokenizerFactory:
-        @staticmethod
-        def from_pretrained(model_name: str) -> object:
-            assert model_name == "model/demo"
-            return object()
-
-    class Model:
-        def __init__(self) -> None:
-            self.device = None
-            self.weight = torch.nn.Parameter(torch.zeros(1))
-
-        def to(self, device: object) -> None:
-            self.device = device
-
-        def parameters(self) -> list[object]:
-            return [self.weight]
-
-    model = Model()
-
-    class ModelFactory:
-        @staticmethod
-        def from_pretrained(model_name: str, *, num_labels: int) -> Model:
-            assert (model_name, num_labels) == ("model/demo", 2)
-            return model
-
-    def create_loader(split: pd.DataFrame, *_args: object, **kwargs: object) -> list[object]:
-        splits.append(split)
-        loader_calls.append(kwargs)
-        return [object(), object()]
-
-    scheduler_calls: list[dict[str, int]] = []
-
-    def create_scheduler(_optimizer: object, **kwargs: int) -> object:
-        scheduler_calls.append(kwargs)
-        return object()
-
+    save_tiny_bert(tmp_path / "bert")
+    titles = [f"radio sky {index}" for index in range(8)]
+    pd.DataFrame({"Title": titles, "label": ["0", "1"] * 4}).to_csv(
+        tmp_path / "training.csv", index=False
+    )
     config = SimpleNamespace(
         random_seed       = 17,
         data_path         = tmp_path / "training.csv",
         validation_size   = 0.5,
-        model_name        = "model/demo",
+        model_name        = str(tmp_path / "bert"),
         max_len           = 64,
         batch_size        = 2,
         num_workers       = 0,
@@ -126,27 +95,18 @@ def test_bert_training_bootstrap_builds_shared_resources_once(tmp_path, capsys):
     )
 
     runtime = training_utils.prepare_classifier_training(
-        config,
-        device          = torch.device("cpu"),
-        classifier_name = "test classifier",
-        prepare_frame   = lambda value: value.assign(
-            label=training_utils.coerce_binary_labels(value["label"])
-        ),
-        create_loader     = create_loader,
-        tokenizer_factory = TokenizerFactory,
-        model_factory     = ModelFactory,
-        scheduler_factory = create_scheduler,
+        config, device=torch.device("cpu"), classifier_name="test classifier", with_abstract=False
     )
 
-    train, validation = splits
+    train, validation = runtime.train_loader.dataset, runtime.validation_loader.dataset
     assert len(train) == len(validation) == 4
-    assert train["label"].sum() == validation["label"].sum() == 2
-    pd.testing.assert_frame_equal(pd.concat(splits).sort_index(), frame)
+    assert sum(train.labels) == sum(validation.labels) == 2
     assert isinstance(runtime.optimizer, torch.optim.AdamW)
-    assert model.device == torch.device("cpu")
-    assert isinstance(loader_calls[0]["sampler"], torch.utils.data.WeightedRandomSampler)
-    assert loader_calls[1]["shuffle"] is False
-    assert scheduler_calls == [{"num_warmup_steps": 3, "num_training_steps": 6}]
+    assert {parameter.device.type for parameter in runtime.model.parameters()} == {"cpu"}
+    assert isinstance(runtime.train_loader.sampler, torch.utils.data.WeightedRandomSampler)
+    assert isinstance(runtime.validation_loader.sampler, torch.utils.data.SequentialSampler)
+    # 6 步里前 3 步线性预热，之后线性降到 0
+    assert [runtime.scheduler.lr_lambdas[0](step) for step in (0, 3, 6)] == [0.0, 1.0, 0.0]
     assert config.output_dir.is_dir()
     assert "test classifier" in capsys.readouterr().out
 
@@ -552,31 +512,13 @@ def test_multi_interest_artifact_predicts_distinct_papers(tmp_path, monkeypatch)
 def test_local_bert_checkpoint_classifies_a_padded_batch(tmp_path, monkeypatch):
     import json
 
-    torch        = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from tokenizers.pre_tokenizers import Whitespace
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers")
 
     from plugins.arxiv_filter.inference.runner import run_inference_for_dataframe
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    vocab = {"[UNK]": 0, "[PAD]": 1, "radio": 2, "sky": 3}
-    tokens = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
-    tokens.pre_tokenizer = Whitespace()
-    tokenizer            = transformers.PreTrainedTokenizerFast(
-        tokenizer_object=tokens, unk_token="[UNK]", pad_token="[PAD]"
-    )
-    tokenizer.save_pretrained(tmp_path)
-    config = transformers.BertConfig(
-        vocab_size          = 4,
-        hidden_size         = 8,
-        intermediate_size   = 16,
-        num_hidden_layers   = 1,
-        num_attention_heads = 2,
-        pad_token_id        = 1,
-    )
-    model = transformers.BertForSequenceClassification(config)
+    model = save_tiny_bert(tmp_path)
     with torch.no_grad():
         model.classifier.weight.zero_()
         model.classifier.bias.copy_(torch.tensor([0.0, 1.0]))

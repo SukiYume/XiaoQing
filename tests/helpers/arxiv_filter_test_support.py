@@ -8,17 +8,21 @@
 from __future__ import annotations
 
 import datetime
+import importlib
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
 import requests
 from urllib3.response import HTTPResponse
+
+arxiv_filter_utils = importlib.import_module("plugins.arxiv_filter.utils")
 
 _MONTH_NAMES = (
     "January February March April May June July August September October November December".split()
@@ -83,6 +87,30 @@ def write_knn_model(
         encoding="utf-8",
     )
     np.save(model_dir / "pos_embeddings.npy", np.array([[1.0, 0.0]], dtype=np.float32))
+
+
+def save_tiny_bert(directory: Path) -> Any:
+    """在 ``directory`` 存一个极小的 BERT 分类模型和分词器（词表只有 radio、sky），返回模型。"""
+
+    transformers = importlib.import_module("transformers")
+    tokenizers   = importlib.import_module("tokenizers")
+    vocab        = {"[UNK]": 0, "[PAD]": 1, "radio": 2, "sky": 3}
+    tokens = tokenizers.Tokenizer(tokenizers.models.WordLevel(vocab=vocab, unk_token="[UNK]"))
+    tokens.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    transformers.PreTrainedTokenizerFast(
+        tokenizer_object=tokens, unk_token="[UNK]", pad_token="[PAD]"
+    ).save_pretrained(directory)
+    config = transformers.BertConfig(
+        vocab_size          = len(vocab),
+        hidden_size         = 8,
+        intermediate_size   = 16,
+        num_hidden_layers   = 1,
+        num_attention_heads = 2,
+        pad_token_id        = 1,
+    )
+    model = transformers.BertForSequenceClassification(config)
+    model.save_pretrained(directory)
+    return model
 
 
 def _listing_html(list_date: str, titles: Sequence[str]) -> bytes:

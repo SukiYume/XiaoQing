@@ -7,8 +7,8 @@
 
 from __future__ import annotations
 
+import importlib
 import os
-from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -21,6 +21,7 @@ from sklearn.utils.class_weight import compute_class_weight
 from torch.utils.data import DataLoader, WeightedRandomSampler
 from tqdm.auto import tqdm
 
+from ...inference.transformers_backend import TitleAbstractDataset, dynamic_pad_collate
 from ..training_common import (
     best_fbeta_threshold,
     coerce_binary_labels,
@@ -28,6 +29,9 @@ from ..training_common import (
     seed_python_numpy,
     timestamp_log,
 )
+
+# 动态导入 transformers 库，避免静态依赖问题
+transformers = importlib.import_module("transformers")
 
 
 @dataclass(slots=True)
@@ -76,39 +80,6 @@ def get_runtime_settings(device: torch.device) -> dict[str, Any]:
     }
 
 
-def create_optimizer(params, learning_rate: float, use_fused: bool):
-    """Create AdamW, falling back when this PyTorch lacks fused AdamW."""
-
-    if use_fused:
-        try:
-            return torch.optim.AdamW(params, lr=learning_rate, fused=True)
-        except TypeError:
-            # fused 是设备/构建能力而非训练语义；当前构建不支持时退回同一 AdamW。
-            pass
-    return torch.optim.AdamW(params, lr=learning_rate)
-
-
-def build_loader_kwargs(num_workers: int, pin_memory: bool) -> dict[str, object]:
-    """Build only the DataLoader options valid for the selected worker count."""
-
-    kwargs: dict[str, object] = {
-        "num_workers"       : num_workers,
-        "pin_memory"        : pin_memory,
-        "persistent_workers": num_workers > 0,
-    }
-    if num_workers > 0:
-        kwargs["prefetch_factor"] = 4
-    return kwargs
-
-
-def move_batch_to_device(
-    batch: dict[str, torch.Tensor], device: torch.device
-) -> dict[str, torch.Tensor]:
-    """Move all tensors in one classifier batch to ``device``."""
-
-    return {name: value.to(device) for name, value in batch.items()}
-
-
 def forward_logits(
     model,
     batch: dict[str, torch.Tensor],
@@ -118,7 +89,7 @@ def forward_logits(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Run one title-only or title+abstract classifier batch."""
 
-    batch        = move_batch_to_device(batch, device)
+    batch        = {name: value.to(device) for name, value in batch.items()}
     model_inputs = {"input_ids": batch["input_ids"], "attention_mask": batch["attention_mask"]}
     if "token_type_ids" in batch:
         model_inputs["token_type_ids"] = batch["token_type_ids"]
@@ -194,8 +165,6 @@ def create_training_loader(
 ) -> DataLoader[Any]:
     """按训练表内的文本列编码；补齐与实际推理使用相同的数据接口。"""
 
-    from ...inference.transformers_backend import TitleAbstractDataset, dynamic_pad_collate
-
     data = TitleAbstractDataset(
         frame["title"].tolist(),
         tokenizer,
@@ -229,16 +198,20 @@ def create_seeded_data_loader(
         generator.manual_seed(random_seed)
         worker_init_fn = seed_worker
 
-    loader_kwargs = build_loader_kwargs(num_workers=num_workers, pin_memory=pin_memory)
+    # 只在有子进程时设置预取，单进程加载不接受这个选项
+    worker_options: dict[str, Any] = {"prefetch_factor": 4} if num_workers > 0 else {}
     return DataLoader(
         dataset,
-        batch_size     = batch_size,
-        sampler        = sampler,
-        shuffle        = shuffle and sampler is None,
-        collate_fn     = collate_fn,
-        worker_init_fn = worker_init_fn,
-        generator      = generator,
-        **loader_kwargs,
+        batch_size         = batch_size,
+        sampler            = sampler,
+        shuffle            = shuffle and sampler is None,
+        collate_fn         = collate_fn,
+        worker_init_fn     = worker_init_fn,
+        generator          = generator,
+        num_workers        = num_workers,
+        pin_memory         = pin_memory,
+        persistent_workers = num_workers > 0,
+        **worker_options,
     )
 
 
@@ -249,8 +222,8 @@ def train_epoch(
     scheduler,
     device,
     loss_fn,
-    use_amp: bool          = False,
-    amp_dtype: torch.dtype = torch.float32,
+    use_amp: bool,
+    amp_dtype: torch.dtype,
 ) -> tuple[float, float]:
     """Run one classifier training epoch and return accuracy and mean loss."""
 
@@ -283,20 +256,12 @@ def build_weighted_sampler(labels: list[int], class_weights: torch.Tensor) -> We
 
 
 def prepare_classifier_training(
-    config: Any,
-    *,
-    device: torch.device,
-    classifier_name: str,
-    prepare_frame: Callable[[pd.DataFrame], pd.DataFrame],
-    create_loader: Callable[..., DataLoader[Any]],
-    tokenizer_factory: Any,
-    model_factory: Any,
-    scheduler_factory: Callable[..., Any],
+    config: Any, *, device: torch.device, classifier_name: str, with_abstract: bool
 ) -> ClassifierTrainingRuntime:
-    """装配两个 BERT 分类器完全相同的训练启动流程。
+    """装配两个 BERT 分类器完全相同的训练启动流程，``with_abstract`` 决定样本是否带摘要。
 
-    数据集类、验证指标、最佳模型判定和保存元数据仍由各入口负责；这里只集中
-    随机种子、数据切分、类别平衡、加载器以及优化器/调度器，防止两套训练入口漂移。
+    验证指标、最佳模型判定和保存元数据由各入口负责；这里集中随机种子、数据切分、类别平衡、
+    加载器、模型以及优化器/调度器，防止两套训练入口漂移。
     """
 
     seed_everything(config.random_seed)
@@ -304,7 +269,7 @@ def prepare_classifier_training(
     runtime = get_runtime_settings(device)
 
     # arXiv ID 可能含前导零，所有入口都必须经字符串 CSV 读取器进入预处理。
-    frame = prepare_frame(read_training_csv(config.data_path))
+    frame = prepare_training_frame(read_training_csv(config.data_path), with_abstract=with_abstract)
     train_frame, validation_frame = split_train_validation_frame(
         frame, validation_size=config.validation_size, random_seed=config.random_seed
     )
@@ -336,8 +301,8 @@ def prepare_classifier_training(
         config.num_workers if config.num_workers is not None else min(8, os.cpu_count() or 4)
     )
     timestamp_log("  Loading tokenizer...")
-    tokenizer    = tokenizer_factory.from_pretrained(config.model_name)
-    train_loader = create_loader(
+    tokenizer    = transformers.AutoTokenizer.from_pretrained(config.model_name)
+    train_loader = create_training_loader(
         train_frame,
         tokenizer,
         config.max_len,
@@ -347,7 +312,7 @@ def prepare_classifier_training(
         pin_memory  = runtime["pin_memory"],
         random_seed = config.random_seed,
     )
-    validation_loader = create_loader(
+    validation_loader = create_training_loader(
         validation_frame,
         tokenizer,
         config.max_len,
@@ -359,13 +324,16 @@ def prepare_classifier_training(
     )
 
     timestamp_log(f"  Loading model {config.model_name.split('/')[-1]}...")
-    model = model_factory.from_pretrained(config.model_name, num_labels=2)
+    model = transformers.AutoModelForSequenceClassification.from_pretrained(
+        config.model_name, num_labels=2
+    )
     model.to(device)
-    optimizer = create_optimizer(
-        model.parameters(), learning_rate=config.learning_rate, use_fused=runtime["use_fused"]
+    # CUDA 上用融合实现的 AdamW
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=config.learning_rate, fused=runtime["use_fused"] or None
     )
     total_steps = len(train_loader) * config.num_epochs
-    scheduler   = scheduler_factory(
+    scheduler   = transformers.get_linear_schedule_with_warmup(
         optimizer,
         num_warmup_steps   = int(config.warmup_proportion * total_steps),
         num_training_steps = total_steps,
@@ -388,17 +356,14 @@ __all__ = [
     "ClassifierTrainingRuntime",
     "best_fbeta_threshold",
     "build_classifier_config_log_lines",
-    "build_loader_kwargs",
     "build_weighted_sampler",
     "coerce_binary_labels",
-    "create_optimizer",
     "create_seeded_data_loader",
     "prepare_training_frame",
     "create_training_loader",
     "forward_logits",
     "get_runtime_settings",
     "log_epoch_header",
-    "move_batch_to_device",
     "prepare_classifier_training",
     "read_training_csv",
     "seed_everything",

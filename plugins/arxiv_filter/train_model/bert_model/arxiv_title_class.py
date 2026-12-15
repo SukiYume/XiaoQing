@@ -18,11 +18,9 @@ arXiv 论文标题分类器训练脚本
 
 from __future__ import annotations
 
-import importlib
 import json
 import sys
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -38,12 +36,6 @@ else:
     from . import training_utils as _training
 
 _log = _training.timestamp_log
-
-# 动态导入 transformers 库，避免静态依赖问题
-transformers                       = importlib.import_module("transformers")
-AutoModelForSequenceClassification = transformers.AutoModelForSequenceClassification
-AutoTokenizer                      = transformers.AutoTokenizer
-get_linear_schedule_with_warmup    = transformers.get_linear_schedule_with_warmup
 
 _PLUGIN_DIR = Path(__file__).resolve().parents[2]
 
@@ -82,9 +74,7 @@ CONFIG = TrainingConfig()
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def eval_model(
-    model, data_loader, device, use_amp: bool = False, amp_dtype: torch.dtype = torch.float32
-):
+def eval_model(model, data_loader, device, use_amp: bool, amp_dtype: torch.dtype):
     model.eval()
     losses    : list[float] = []
     all_labels: list[int]   = []
@@ -140,14 +130,7 @@ def save_training_config(output_dir: Path, config: TrainingConfig, best_accuracy
 
 def main(config: TrainingConfig = CONFIG) -> None:
     training = _training.prepare_classifier_training(
-        config,
-        device          = DEVICE,
-        classifier_name = "arXiv Title Classifier",
-        prepare_frame=partial(_training.prepare_training_frame, with_abstract=False),
-        create_loader     = _training.create_training_loader,
-        tokenizer_factory = AutoTokenizer,
-        model_factory     = AutoModelForSequenceClassification,
-        scheduler_factory = get_linear_schedule_with_warmup,
+        config, device=DEVICE, classifier_name="arXiv Title Classifier", with_abstract=False
     )
     runtime      = training.runtime
     tokenizer    = training.tokenizer
