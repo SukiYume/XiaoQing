@@ -333,9 +333,7 @@ async def test_server_config_never_persists_plaintext_password(tmp_path):
     assert payload["srv"]["password_ref"] in stored
 
 
-async def test_qingssh_cancel_owns_opening_channel(tmp_path, monkeypatch):
-    from plugins.qingssh.ssh_manager import SSHManager
-
+async def test_qingssh_cancel_owns_opening_channel(tmp_path):
     started, release = (threading.Event(), threading.Event())
     channel = SimpleNamespace(closed=False, executed=False)
     channel.close              = lambda: setattr(channel, "closed", True)

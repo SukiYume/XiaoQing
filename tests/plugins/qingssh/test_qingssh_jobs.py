@@ -202,6 +202,15 @@ async def test_repeated_worker_cancellation_cannot_interrupt_final_session_cas(t
         await ssh_session_handlers.shutdown_tasks()
 
 
+def _command_is_running(manager: ssh_manager_module.SSHManager) -> bool:
+    """远端命令已经启动且 PID 标记已被读到（终止时会向远端发 kill）。"""
+
+    return any(
+        isinstance(active, dict) and active["remote_pid"]
+        for active in manager.active_channels.values()
+    )
+
+
 @pytest.mark.parametrize("termination", ["rollback", "cancel"])
 async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session(
     tmp_path, termination: str
@@ -229,15 +238,7 @@ async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session
     context = await connected_context(manager)
 
     await context.run_parent(command_parent("sleep 60", context))
-    for _ in range(500):
-        if any(
-            isinstance(active, dict) and active["remote_pid"]
-            for active in manager.active_channels.values()
-        ):
-            break
-        await asyncio.sleep(0.01)
-    else:
-        raise AssertionError("remote command did not start")
+    await wait_until(lambda: _command_is_running(manager))
     close_returned = asyncio.Event()
 
     async def close_then_fail(working: Session) -> None:
@@ -393,15 +394,6 @@ async def _ready_manager(tmp_path) -> ssh_manager_module.SSHManager:
     manager = ssh_manager_module.SSHManager(tmp_path, settings_context(get_secret=_password))
     await manager.initialize()
     return manager
-
-
-def _command_is_running(manager: ssh_manager_module.SSHManager) -> bool:
-    """远端命令已经启动且 PID 标记已被读到（终止时会向远端发 kill）。"""
-
-    return any(
-        isinstance(active, dict) and active["remote_pid"]
-        for active in manager.active_channels.values()
-    )
 
 
 async def test_service_command_uses_a_private_connection_and_always_disconnects(

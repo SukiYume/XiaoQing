@@ -547,12 +547,11 @@ async def _handle_connected_session(
     session.set(SessionKeys.STATE, SessionState.EXECUTING)
     session.set(SessionKeys.COMMAND_COUNT, command_count + 1)
 
-    # 日志只含长度与指纹；原始命令仍完整交给可信管理员和 SSH 后端。
+    # 日志屏蔽命令原文；完整命令照常交给 SSH 后端执行。
     job_id = uuid.uuid4().hex
     log.info(LogEvent("command.run", status="started", job_id=job_id, payload=actual_command))
 
-    # 这里仍处于父会话事务中；子任务的第一次
-    # update_session 会等待该事务提交，然后核验这个 job_id。
+    # 这里仍处于父会话事务中；子任务的第一次 update_session 会等待该事务提交，然后核验这个 job_id。
     session.set(SessionKeys.CURRENT_TASK, job_id)
     background = _run_background_command(
         context.update_session,
