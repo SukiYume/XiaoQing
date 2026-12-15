@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from ..config import PendoConfig
+from .time_utils import is_valid_timezone
 
 if TYPE_CHECKING:
     from ..services.db import Database
@@ -54,6 +56,19 @@ def _setting_toggle(key: str, value: Any) -> bool:
         if normalized in _FALSY:
             return False
     raise ValueError("setting toggle must be on/off, true/false or 1/0")
+
+
+def normalize_hhmm(value: str) -> str:
+    """把 ``H:M`` 钟点写成补零的 24 小时 ``HH:MM``，``8:5`` 得到 ``08:05``；不是钟点时抛 ``ValueError``。"""
+    return datetime.strptime(value.strip(), "%H:%M").strftime("%H:%M")
+
+
+def normalize_timezone(value: str) -> str:
+    """去掉首尾空白的 IANA 时区名；系统时区库里没有时抛 ``ValueError``。"""
+    name = value.strip()
+    if not is_valid_timezone(name):
+        raise ValueError("Invalid timezone")
+    return name
 
 
 def normalize_settings_patch(patch: dict[str, Any]) -> dict[str, Any]:

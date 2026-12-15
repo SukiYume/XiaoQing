@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, TypeAlias
@@ -14,9 +13,10 @@ from ..services.db import Database
 from ..utils.settings_utils import (
     PLUGIN_SETTINGS_HELP_LINES,
     format_plugin_settings_message,
+    normalize_hhmm,
+    normalize_timezone,
     parse_toggle_value,
 )
-from ..utils.time_utils import is_valid_timezone
 
 Validator: TypeAlias = Callable[[str], tuple[bool, str | bool]]
 Formatter: TypeAlias = Callable[[str | bool], str]
@@ -32,17 +32,15 @@ class _SettingSpec:
     custom   : bool = True
 
 
-_HHMM_RE: Final = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
-
-
 def _validate_hhmm(value: str) -> tuple[bool, str]:
-    """校验 HH:MM 时间格式，返回 (is_valid, value_or_error_msg)"""
+    """校验钟点并写成 ``HH:MM``，返回 (is_valid, value_or_error_msg)。"""
     v = value.strip()
     if not v:
         return False, "请指定时间，格式: HH:MM，例如: 08:00"
-    if _HHMM_RE.fullmatch(v) is None:
+    try:
+        return True, normalize_hhmm(v)
+    except ValueError:
         return False, f"❌ 无效的时间格式: {v}\n请使用 HH:MM 格式（00:00 ~ 23:59），例如: 08:00"
-    return True, v
 
 
 def _validate_timezone(value: str) -> tuple[bool, str]:
@@ -51,13 +49,14 @@ def _validate_timezone(value: str) -> tuple[bool, str]:
     timezone_name = value.strip()
     if not timezone_name:
         return False, "请指定时区"
-    if not is_valid_timezone(timezone_name):
+    try:
+        return True, normalize_timezone(timezone_name)
+    except ValueError:
         return (
             False,
             f"❌ 无效的时区: {timezone_name}\n"
             "请使用 IANA 时区标识符，例如: Asia/Shanghai, America/New_York",
         )
-    return True, timezone_name
 
 
 async def _show_settings(user_id: str, db: Database) -> str:

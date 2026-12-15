@@ -128,10 +128,10 @@ def test_plugin_settings_ai_privacy_alias_updates_same_consent_key(db):
 
 
 def test_plugin_settings_quiet_hours_are_written_atomically(db):
-    """合法静默时段应一次写入起止时间，并允许两侧空白。"""
+    """合法静默时段应一次写入起止时间，允许两侧空白，钟点补零写成 HH:MM。"""
 
     owner_id = "u-settings-quiet-hours"
-    message  = asyncio.run(handle_settings_result(owner_id, "quiet_hours 23:00 - 07:00", db))[1]
+    message  = asyncio.run(handle_settings_result(owner_id, "quiet_hours 23:00 - 7:00", db))[1]
 
     settings = db.get_user_settings(owner_id)
     assert "🔕 静默时段: 23:00 - 07:00" in message
@@ -144,7 +144,7 @@ def test_plugin_settings_quiet_hours_are_written_atomically(db):
     (
         "timezone ../../etc/passwd",
         "daily_report 24:00",
-        "diary_remind 9:00",
+        "diary_remind 9:60",
         "reminder maybe",
         "quiet_hours 23:00-07:00-extra",
         # Core 按空白解析不到设置项，停在 settings 上；插件也不把它当成 timezone。

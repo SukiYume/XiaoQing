@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -13,8 +12,12 @@ from core.sdk.web import web_visitor
 
 from ...config import DIARY_TEMPLATES
 from ...services.db import Database
-from ...utils.settings_utils import DEFAULT_SETTINGS_JSON, normalize_settings_patch
-from ...utils.time_utils import is_valid_timezone
+from ...utils.settings_utils import (
+    DEFAULT_SETTINGS_JSON,
+    normalize_hhmm,
+    normalize_settings_patch,
+    normalize_timezone,
+)
 from ...utils.validators import validate_category
 from ..deps import get_current_user, get_db
 from ..utils import zoned_iso
@@ -41,21 +44,15 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
 
     normalized = dict(updates)
 
-    timezone = normalized.get("timezone")
-    if timezone is not None:
-        timezone = timezone.strip()
-        if not is_valid_timezone(timezone):
-            raise ValueError("Invalid timezone")
-        normalized["timezone"] = timezone
+    if normalized.get("timezone") is not None:
+        normalized["timezone"] = normalize_timezone(normalized["timezone"])
 
     for field in ("quiet_hours_start", "quiet_hours_end", "daily_report_time", "diary_remind_time"):
         if normalized.get(field) is not None:
-            # 规范为零填充的 24 小时 HH:MM。
             try:
-                parsed = datetime.strptime(normalized[field].strip(), "%H:%M")
+                normalized[field] = normalize_hhmm(normalized[field])
             except ValueError as exc:
                 raise ValueError(f"Invalid {field}, expected HH:MM") from exc
-            normalized[field] = parsed.strftime("%H:%M")
 
     if normalized.get("default_category") is not None:
         category                       = normalized["default_category"].strip()
