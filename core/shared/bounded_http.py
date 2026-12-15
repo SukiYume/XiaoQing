@@ -32,8 +32,8 @@ _CHARSET                  = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 _CROSS_ORIGIN_HEADER_ALLOWLIST = frozenset(
     {"accept", "accept-encoding", "accept-language", "range", "referer", "user-agent"}
 )
-# 公开地址抓取（``fetch_public_*``）允许的协议、默认端口、跳数、正文和时限上限，
-# 以及透明代理的假 DNS 地址段。
+# 请求地址允许的协议和默认端口，所有请求的地址和重定向检查共用；其后是公开地址抓取
+# （``fetch_public_*``）的跳数、正文和时限上限，以及透明代理的假 DNS 地址段。
 ALLOWED_SCHEMES                      = {"http", "https"}
 DEFAULT_PORTS                        = {"http": 80, "https": 443}
 MAX_REDIRECTS                        = 3
