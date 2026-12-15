@@ -526,6 +526,11 @@
             "name": "scipy",
             "required": false,
             "description": "Astropy 宇宙学距离和时间积分的可选运行时"
+        },
+        {
+            "name": "requests",
+            "required": false,
+            "description": "SIMBAD 天体查询的可选运行时"
         }
     ]
 }

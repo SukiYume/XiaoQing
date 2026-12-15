@@ -39,6 +39,7 @@ def test_feature_extras_cover_their_runtime_imports():
     extras = _project()["optional-dependencies"]
 
     assert {"miservice", "qrcode"} <= _names(extras["xiaoai"])
+    assert {"astropy", "scipy", "requests"} <= _names(extras["astro"])
 
     assert "web" in extras
     assert {"jupyter-client", "ipykernel"} <= _names(extras["jupyter"])
