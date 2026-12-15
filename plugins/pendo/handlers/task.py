@@ -409,17 +409,16 @@ class TaskHandler(DbOpsMixin):
     def _collect_inline_task_tokens(
         cls, tokens: list[str]
     ) -> tuple[list[str], dict[str, str], list[str]]:
-        """分开标题、字段和标签；标签不分大小写去重。"""
+        """分开标题、字段和标签；重复的标签由写入时的校验去掉。"""
         words, raw_fields = split_named_tokens(tokens, _INLINE_FIELD_ALIASES)
-        title_tokens: list[str]      = []
-        tags        : dict[str, str] = {}
+        title_tokens: list[str] = []
+        tags        : list[str] = []
         for word in words:
             if word.startswith("#"):
-                tag = _validate_task_tag(word[1:])
-                tags.setdefault(tag.casefold(), tag)
+                tags.append(_validate_task_tag(word[1:]))
             else:
                 title_tokens.append(word)
-        return title_tokens, raw_fields, list(tags.values())
+        return title_tokens, raw_fields, tags
 
     @classmethod
     def _parse_task_text(cls, text: str) -> dict[str, Any]:

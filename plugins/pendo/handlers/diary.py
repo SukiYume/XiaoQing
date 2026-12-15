@@ -616,8 +616,9 @@ class DiaryHandler(DbOpsMixin):
             elif key == "score":
                 result["mood_score"] = value
             elif key in {"tags", "tag"}:
-                new_tags       = [item.strip() for item in re.split(r"[,，]", value) if item.strip()]
-                result["tags"] = list(dict.fromkeys([*result["tags"], *new_tags]))
+                result["tags"].extend(
+                    item.strip() for item in re.split(r"[,，]", value) if item.strip()
+                )
             elif key in {"favorite", "fav"}:
                 normalized_value = value.casefold()
                 if normalized_value in _TRUE_METADATA_VALUES:

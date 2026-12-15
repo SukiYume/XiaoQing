@@ -762,18 +762,8 @@ class NoteHandler(DbOpsMixin):
 
     @staticmethod
     def _extract_tag_args(text: str) -> list[str]:
-        tags = extract_tags(text)
-        if not tags:
-            tags = [part.lstrip("#") for part in text.split() if part.strip()]
-        clean: list[str] = []
-        seen : set[str]  = set()
-        for tag in tags:
-            tag = tag.strip()
-            key = tag.casefold()
-            if tag and key not in seen:
-                seen.add(key)
-                clean.append(tag)
-        return clean
+        """``#标签`` 写法里的标签，一个也没有时把每个词当标签；去重由校验器做。"""
+        return extract_tags(text) or [tag for part in text.split() if (tag := part.lstrip("#"))]
 
     async def _change_tags(self, user_id: str, args: str, *, remove: bool) -> CommandMessage:
         """给笔记添加或移除标签；两者只在合并方式和“没有变化”的提示上不同。"""
