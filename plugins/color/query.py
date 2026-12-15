@@ -50,28 +50,33 @@ def find_by_keyword(colors: Sequence[ColorRecord], keyword: str) -> list[ColorRe
     return [color for _, color in ranked]
 
 
+def _linearize(channel: int) -> float:
+    """去掉 sRGB 通道值（0–255）的伽马编码，返回 0–1 的线性光强。"""
+
+    normalized = channel / 255
+    if normalized <= 0.04045:
+        return normalized / 12.92
+    return math.pow((normalized + 0.055) / 1.055, 2.4)
+
+
+def _lab_pivot(value: float) -> float:
+    """CIE L*a*b* 的 f(t)：t 是除以白点后的 X、Y 或 Z，暗部用线性段代替立方根。"""
+
+    delta = 6 / 29
+    if value > delta**3:
+        return math.pow(value, 1 / 3)
+    return value / (3 * delta**2) + 4 / 29
+
+
 def _rgb_to_lab(rgb: Sequence[int]) -> tuple[float, float, float]:
     """把 sRGB 转换到 D65 CIE L*a*b*，用于确定性的感知近似。"""
 
-    def linearize(channel: int) -> float:
-        normalized = channel / 255
-        if normalized <= 0.04045:
-            return normalized / 12.92
-        return math.pow((normalized + 0.055) / 1.055, 2.4)
-
-    red, green, blue = (linearize(channel) for channel in rgb)
+    red, green, blue = (_linearize(channel) for channel in rgb)
     x = (0.4124564 * red + 0.3575761 * green + 0.1804375 * blue) / 0.95047
     y = 0.2126729 * red + 0.7151522 * green + 0.072175 * blue
     z = (0.0193339 * red + 0.119192 * green + 0.9503041 * blue) / 1.08883
 
-    delta = 6 / 29
-
-    def pivot(value: float) -> float:
-        if value > delta**3:
-            return math.pow(value, 1 / 3)
-        return value / (3 * delta**2) + 4 / 29
-
-    fx, fy, fz = pivot(x), pivot(y), pivot(z)
+    fx, fy, fz = _lab_pivot(x), _lab_pivot(y), _lab_pivot(z)
     return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
 
 
