@@ -14,51 +14,10 @@ from types import ModuleType
 from typing import Any
 from unittest.mock import Mock
 
-import pytest
-
 from core.runtime.models import PluginManifest
 from core.runtime.plugin_manager import LoadedPlugin, PluginManager
 from core.sdk.router import CommandCatalogNode, CommandInvocation, CommandRouter, CommandSpec
 from tests.helpers import REPOSITORY_ROOT
-
-
-@pytest.fixture(autouse=True)
-def _isolate_process_global_plugin_import_state(monkeypatch, isolate_plugin_search_path):
-    """恢复临时插件的模块与父包绑定。搜索路径由共享夹具复原。"""
-    PROBE.reset()
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    previous = {
-        name: module
-        for name, module in sys.modules.items()
-        if name == "plugins" or name.startswith("plugins.")
-    }
-    bindings = []
-    for name in previous:
-        package, _, child = name.rpartition(".")
-        parent = previous.get(package)
-        if isinstance(parent, ModuleType):
-            namespace = ModuleType.__getattribute__(parent, "__dict__")
-            bindings.append(
-                (namespace, child, {child: namespace[child]} if child in namespace else {})
-            )
-    yield
-    current = {
-        name: module
-        for name, module in sys.modules.items()
-        if name == "plugins" or name.startswith("plugins.")
-    }
-    for name, module in current.items():
-        package, _, child = name.rpartition(".")
-        parent = current.get(package)
-        if isinstance(parent, ModuleType):
-            namespace = ModuleType.__getattribute__(parent, "__dict__")
-            if namespace.get(child) is module:
-                namespace.pop(child, None)
-        sys.modules.pop(name, None)
-    sys.modules.update(previous)
-    for namespace, child, saved in bindings:
-        namespace.pop(child, None)
-        namespace.update(saved)
 
 
 def build_manager(tmp_path: Path) -> PluginManager:
@@ -130,7 +89,7 @@ def detach_repository_plugin_modules(manager: PluginManager, name: str) -> None:
     """摘下同一进程里别的用例留下的同名插件模块（仓库里的真实插件，或别的临时目录里的插件）。
 
     按 ``plugins.<name>`` 导入时会直接复用 ``sys.modules`` 里已有的同名模块，所以装入临时插件前要先摘掉。
-    用例结束时由 ``_isolate_process_global_plugin_import_state`` 放回。
+    用例结束时由 conftest 的 ``isolate_plugin_imports`` 放回。
     """
 
     if manager.get(name) is not None:

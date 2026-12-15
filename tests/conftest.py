@@ -7,7 +7,7 @@ import os
 import sys
 import tomllib
 from collections.abc import Iterator
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -29,9 +29,7 @@ from tests.helpers.app_test_support import identity_service
 from tests.helpers.app_test_support import logged_lines as logged_lines
 from tests.helpers.app_test_support import restore_logging as restore_logging
 from tests.helpers.app_test_support import temp_app_root as temp_app_root
-from tests.helpers.plugin_manager_test_support import (
-    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
-)
+from tests.helpers.plugin_manager_test_support import PROBE
 
 # 需要详细日志的测试在自身范围内调整级别。
 logging.getLogger().setLevel(logging.WARNING)
@@ -45,12 +43,49 @@ def message_channel():
 
 
 @pytest.fixture(autouse=True)
-def isolate_plugin_search_path() -> Iterator[None]:
-    """临时运行目录会加入插件包的搜索路径，每个用例结束后原地复原。"""
+def isolate_plugin_imports(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """用例装入的临时插件不留给下一个用例。
+
+    开始时清空 ``PROBE``；结束时复原插件包的搜索路径（临时运行目录会加进去）、``sys.path``、
+    ``plugins.*`` 模块，以及这些模块挂在父包上的属性。
+    """
     import plugins
 
     paths = list(plugins.__path__)
+    PROBE.reset()
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    previous = {
+        name: module
+        for name, module in sys.modules.items()
+        if name == "plugins" or name.startswith("plugins.")
+    }
+    bindings = []
+    for name in previous:
+        package, _, child = name.rpartition(".")
+        parent = previous.get(package)
+        if isinstance(parent, ModuleType):
+            namespace = ModuleType.__getattribute__(parent, "__dict__")
+            bindings.append(
+                (namespace, child, {child: namespace[child]} if child in namespace else {})
+            )
     yield
+    current = {
+        name: module
+        for name, module in sys.modules.items()
+        if name == "plugins" or name.startswith("plugins.")
+    }
+    for name, module in current.items():
+        package, _, child = name.rpartition(".")
+        parent = current.get(package)
+        if isinstance(parent, ModuleType):
+            namespace = ModuleType.__getattribute__(parent, "__dict__")
+            if namespace.get(child) is module:
+                namespace.pop(child, None)
+        sys.modules.pop(name, None)
+    sys.modules.update(previous)
+    for namespace, child, saved in bindings:
+        namespace.pop(child, None)
+        namespace.update(saved)
     plugins.__path__[:] = paths
 
 

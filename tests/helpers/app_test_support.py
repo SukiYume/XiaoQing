@@ -63,7 +63,6 @@ def temp_app_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (config_dir / filename).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (tmp_path / "plugins").mkdir()
     (tmp_path / "logs").mkdir(exist_ok=True)
-    PROBE.reset()
 
     # 日志用例会再次替换同一入口，共用 monkeypatch 可按相反顺序还原两次替换。
     monkeypatch.setattr("core.app.setup_logging", lambda *_: None)
