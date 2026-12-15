@@ -112,10 +112,7 @@ def create_event_collection(
             status_code=422, detail="Multi-node collections require at least 2 children"
         )
     fields = body.model_dump(exclude={"kind", "children"}, exclude_none=True)
-    nodes = [
-        {**child.model_dump(), "notes": child.notes or "", "event_node_key": f"m{index:02d}"}
-        for index, child in enumerate(body.children, 1)
-    ]
+    nodes = [{**child.model_dump(), "notes": child.notes or ""} for child in body.children]
     try:
         collection_id, children = item_operations.create_collection(
             db, owner_id, body.kind, fields, nodes

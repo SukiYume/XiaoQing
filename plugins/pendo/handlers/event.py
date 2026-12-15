@@ -520,13 +520,12 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
 
         nodes = [
             {
-                "title"         : milestone.get("name", "无标题节点"),
-                "notes"         : milestone.get("notes", ""),
-                "start_time"    : milestone["time"],
-                "end_time"      : milestone.get("end_time"),
-                "event_node_key": f"m{index:02d}",
+                "title"     : milestone.get("name", "无标题节点"),
+                "notes"     : milestone.get("notes", ""),
+                "start_time": milestone["time"],
+                "end_time"  : milestone.get("end_time"),
             }
-            for index, milestone in enumerate(milestones, 1)
+            for milestone in milestones
         ]
         collection_id, children = await self._create_collection(
             user_id, "multi_node", parsed_data, nodes

@@ -296,15 +296,12 @@ def create_collection(
     *,
     rrule: str | None = None,
 ) -> tuple[str, list[EventItem]]:
-    """新建多节点或重复日程，返回集合 ID 和各节点。``nodes`` 里的字段覆盖 ``fields`` 里共用的。"""
+    """新建多节点或重复日程，返回集合 ID 和各节点。``nodes`` 按先后排列，里面的字段覆盖 ``fields`` 里共用的。"""
 
     zone   = TimezoneHelper.get_user_timezone(owner_id, db)
     shared = dict(fields)
     _fill_category(db, owner_id, shared)
-    children = [
-        EventItem(**_event_node(shared, node, zone), event_index=index)
-        for index, node in enumerate(nodes, 1)
-    ]
+    children = [EventItem(**_event_node(shared, node, zone)) for node in nodes]
     # 存储用的 UTC 文本按字典序比较就是时间先后
     starts        = [str(child.start_time) for child in children]
     ends          = [child.end_time or str(child.start_time) for child in children]

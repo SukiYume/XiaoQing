@@ -14,6 +14,23 @@ if TYPE_CHECKING:
     from .db import Database
 
 
+def collection_node(node: EventItem, collection: dict[str, Any], index: int) -> dict[str, Any]:
+    """集合里第 ``index`` 个节点的存储字段：所有者、所属集合和角色跟着集合。
+
+    多节点日程的节点标识是 ``m`` 加两位序号，重复日程沿用节点自带的日期标识。
+    """
+    multi_node = collection["kind"] == "multi_node"
+    return {
+        **node.to_dict(),
+        "owner_id"             : collection["owner_id"],
+        "event_collection_id"  : collection["id"],
+        "event_collection_kind": collection["kind"],
+        "event_role"           : "multi_node_child" if multi_node else "recurring_occurrence",
+        "event_index"          : index,
+        "event_node_key"       : f"m{index:02d}" if multi_node else node.event_node_key,
+    }
+
+
 def _update_collection_row(
     db: Database, cursor: sqlite3.Cursor, changes: dict[str, Any], collection_id: str, owner_id: str
 ) -> None:
@@ -126,16 +143,10 @@ def update_collection(
                 db._insert_item(
                     conn,
                     {
-                        **node.to_dict(),
-                        "owner_id"             : owner_id,
-                        "event_collection_id"  : collection_id,
-                        "event_collection_kind": "multi_node",
-                        "event_role"           : "multi_node_child",
-                        "event_index"          : index,
-                        "event_node_key"       : f"m{index:02d}",
-                        "category"             : clean.get("category", current["category"]),
-                        "created_at"           : now,
-                        "updated_at"           : now,
+                        **collection_node(node, current, index),
+                        "category"  : clean.get("category", current["category"]),
+                        "created_at": now,
+                        "updated_at": now,
                     },
                 )
                 changed_children[node.id] = {"created": True, "after_version": node.version}

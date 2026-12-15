@@ -33,7 +33,7 @@ from ..utils.validators import (
 from .db_auth import WebAuthRepositoryMixin
 from .db_reminders import ReminderRepositoryMixin
 from .db_schema import configure_connection, id_batches, initialize_schema, unique_ids
-from .event_collection_mutations import restore_collection_edit, update_collection
+from .event_collection_mutations import collection_node, restore_collection_edit, update_collection
 
 log = logging.getLogger(__name__)
 # 账目币种代码；币种为空时按 CNY 解释。
@@ -623,17 +623,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             self._insert_row(
                 cursor, "event_collections", self._prepare_event_collection_data(collection)
             )
-            for child in children:
-                item_data                          = child.to_dict()
-                item_data["owner_id"]              = collection["owner_id"]
-                item_data["event_collection_id"]   = collection["id"]
-                item_data["event_collection_kind"] = collection["kind"]
-                item_data["event_role"]            = (
-                    "multi_node_child"
-                    if collection["kind"] == "multi_node"
-                    else "recurring_occurrence"
-                )
-                self._insert_item(conn, item_data)
+            for index, child in enumerate(children, 1):
+                self._insert_item(conn, collection_node(child, collection, index))
             self._log_operation_with_cursor(
                 cursor,
                 user_id    = str(collection["owner_id"]),
