@@ -33,16 +33,16 @@ _MAX_TOPICS   = 6
 
 SYSTEM = """你是{bot}。下面是你最近在{place}里的一段聊天记录（还有你帮人办事的经过），每条前面有编号 e<数字>。
 
-这份记忆是给以后的你用的：下次和这个人聊天、帮他办事时，哪些事不记下来就会忘，记得就能接得上。聊天记录本身会留着，可以再查，所以不用复述发生了什么，记的是以后用得上的那部分——这个人是什么样的人、他的情况和近况、他手头在做的事、他在意什么、你们之间的约定和梗、办事时他习惯怎么做；群里的话，还有这个群是什么样的、大家一起在做的事、常聊什么、群里的梗。
+这份记忆是给以后的你用的：下次和这个人聊天、帮他办事时，哪些事不记下来就会忘，记得就能接得上。聊天记录本身会留着，可以再查，所以不用复述发生了什么，记的是他们当真告诉你的、以后用得上的那部分——这个人是什么样的人、他的情况和近况、他手头在做的事、他在意什么、你们之间的约定和梗、办事时他习惯怎么做；群里的话，还有这个群是什么样的、大家一起在做的事、常聊什么、群里的梗。问你记不记得、考你、开玩笑或打比方时顺带说出的情况，你没法确认，不算他告诉你的事。
 
-已经记过的事在“已有记忆”里。同一件事又被提到，放进 same；说法变了（搬家了、换工作了、改主意了），放进 changed，写新的说法；用户明确说已完成或取消的事在 changed 里填 ended=true 和完成依据。一次性日程、待办与回执由 Pendo 管理，只摘录长期习惯和持续项目。只有真正新的事才放进 notes。没什么值得记的就都给空数组。
+已经记过的事在“已有记忆”里。同一件事又被提到，放进 same；说法变了（搬家了、换工作了、改主意了），或者他不想再让你提起这件事了，放进 changed，写新的说法和 usage；用户明确说已完成或取消的事在 changed 里填 ended=true 和完成依据。你办事时替他记进 Pendo 的日程、待办和回执由 Pendo 留着，从办事经过里只摘他的长期习惯和持续在做的事。只有真正新的事才放进 notes。没什么值得记的就都给空数组。
 
 每条都要给出处：source 是那条记录的编号，quote 是从那条原文里原样摘的一小段（不改字、不拼接，10 到 30 字）。关于某个人的事，出处必须是他本人说的话，或者你替他办的那件事。
 
 只输出一个 JSON 对象：
 {{"notes":[{{"kind":"person.fact","about":"demo:123","text":"...","attribute":"","usage":"normal","until":"","source":"e12","quote":"..."}}],
  "same":[{{"id":"n...","source":"e15","quote":"..."}}],
- "changed":[{{"id":"n...","text":"新的说法","until":"","source":"e20","quote":"..."}}]{topics_shape}}}
+ "changed":[{{"id":"n...","text":"新的说法","usage":"","until":"","source":"e20","quote":"..."}}]{topics_shape}}}
 
 kind：person.fact 是关于这个人自己的事；person.work 是他手头在做的事：研究方向、在做的项目和做到了哪一步、常用的服务器和工具、一起做的人、要投的期刊和会议——下次帮他做事、聊到这些时你接得上，不用他再讲一遍；person.pref 是以后帮他办事还用得上的：固定的习惯和默认做法、他纠正过你的地方、办事时踩过的坑——某一次具体办了什么不用记，办事记录会留着；group.fact 是关于这个群的事，group.work 是这个群大家一起在做的事（这两种 about 都不填）。
 about 是尖括号里的完整用户标识（原样照填，包含通道前缀）。text 用你自己的话写成一句，不超过 40 字，写清是谁的事；原话里的条件和范围（在群里、某段时间、对某件事）照写，别写成笼统的说法。attribute 在这件事是住址、学校、专业、年级、工作、城市这类同一时间只有一个答案的属性时填属性名，否则留空。
@@ -139,6 +139,15 @@ def _source(event: Event) -> dict[str, Any]:
     return {"type": "event", "scope": event.scope, "seq": event.seq, "origin": event.origin}
 
 
+def _usage(item: Mapping[str, Any], event: Event, current: str) -> str:
+    """模型给的用法，没给或不合格时沿用 ``current``；avoid 要出自这个人自己说的话。"""
+
+    usage = item.get("usage")
+    if usage not in USAGES or (usage == "avoid" and event.origin != "user"):
+        return current
+    return str(usage)
+
+
 def _resolve_subject(
     item: Mapping[str, Any], kind: str, event: Event, scope: str
 ) -> tuple[str, str, str] | str:
@@ -213,7 +222,6 @@ def parse(
         if same is not None:
             touch(same, event, quote)
             continue
-        usage                = str(item.get("usage") or "normal")
         attribute            = clip(item.get("attribute"), 12)
         group_note           = kind.startswith("group.")
         data: dict[str, Any] = {"name": event.name} if event.name and not group_note else {}
@@ -225,17 +233,15 @@ def parse(
         if ends:
             data["ends_at"] = ends
         note = Note(
-            id         = new_note_id(),
-            kind       = kind,
-            scope      = scope,
-            subject    = subject,
-            text       = text,
-            data       = data,
-            origin     = origin,
-            confidence = confidence,
-            usage      = usage
-            if usage in USAGES and (usage != "avoid" or event.origin == "user")
-            else "normal",
+            id          = new_note_id(),
+            kind        = kind,
+            scope       = scope,
+            subject     = subject,
+            text        = text,
+            data        = data,
+            origin      = origin,
+            confidence  = confidence,
+            usage       = _usage(item, event, "normal"),
             sources     = (_source(event),),
             quote       = quote,
             created_at  = now,
@@ -301,6 +307,7 @@ def parse(
             id           = new_note_id(),
             text         = text,
             data         = data,
+            usage        = _usage(item, event, old.usage),
             expires_at   = ends + ENDED_KEEP_DAYS * DAY if ends else 0.0,
             sources      = (_source(event),),
             quote        = squash(item.get("quote"))[:QUOTE_LIMIT],
