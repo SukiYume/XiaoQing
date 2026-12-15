@@ -81,7 +81,7 @@ flowchart TD
 | `persona.py` | 找到这个插件用的人设卡文件：`personality.persona_file`、插件 `config/` 目录下的 `persona.md`（如果存在）或默认的 `core/persona.md`。卡片由 `core/sdk/persona.py` 解析，按标记取出人物事实、聊天方式、示例、办事规则、心情和作息 |
 | `turn_generation.py` | 在会话锁内写入用户消息，获准后在锁外请求草稿；没有可发的回复而又是直接回复时，从 `fallback_idle_replies` 挑一句 |
 | `reply_plan.py` | 汇集当轮资料：统一记忆、近期对话、人设、网上生活、反应规则和可发素材，生成 `ReplyGenerationPlan` 供每次尝试复用 |
-| `reply_generator.py` | 请求生成并解析草稿、核对依据，必要时携带具体原因修正一次。不是 `forced` 的一轮，模型输出里有 `SKIP_TURN_MARK` 时记 `reply.skip`，不发也不重新生成。整理分段，并把图片接到回复里；每次模型返回后核对这一轮是否已经作废 |
+| `reply_generator.py` | 请求生成并解析草稿、核对依据，必要时携带具体原因修正一次。既不是 `forced`、也不是接她话（`follows_up`）的一轮，模型输出里有 `SKIP_TURN_RE` 认出的不接标记时记 `reply.skip`，不发也不重新生成。整理分段，并把图片接到回复里；每次模型返回后核对这一轮是否已经作废 |
 | `turn_delivery.py` | 控制打字和气泡间隔，检查目标是否过期、是否要引用原话，再按每个气泡的回执保存或撤销状态。`spoken_line_receipt` 给短应答和 `/channel say` 保存发言 |
 | `post_reply_tasks.py` | 回复确认发出或可能已被看到后，学习表达、更新未完话头，并记录她说过的生活内容 |
 | `reply_media.py` | 连接消息、图片库和发送过程，并在确认后记录用了哪些素材 |
@@ -107,7 +107,7 @@ flowchart TD
 | 模块 | 负责什么 |
 |---|---|
 | `gateway.py` | 读取并修复模型返回的 JSON。通过 Core 的 AI capability 请求 route。固定了模型时只使用它，并读取返回内容。`LLMCallConfig` 保存采样、长度、超时和重试设置，用 `as_kwargs()` 交给请求；需要长文时增加长度和超时 |
-| `prompt_builder.py` | 把人物资料、对话和图片摘要整理为回复提示词，写进提示词的对话最多取最近 20 条、1400 字。`addressed` 为假（群里没叫她）时，当前这句写成她在旁边听到的，结尾写明接不接由她、不接只输出 `SKIP_TURN_MARK`（`[不接]`） |
+| `prompt_builder.py` | 把人物资料、对话和图片摘要整理为回复提示词，写进提示词的对话最多取最近 20 条、1400 字。`addressed` 为假（群里没叫她、也不是接她话）时，当前这句写成她在旁边听到的，结尾写明接不接由她、不接只输出 `SKIP_TURN_MARK`（`[不接]`） |
 | `postprocess.py` | 先去掉开头误带的“你：”或角色名前缀，再保留正文，按空行、句子、逗号和字数分成气泡。完整规则见 [README 的投递](README.md#投递)。在本地检查内容、地址、原话和不可读媒体，返回修正原因 |
 | `decorations.py` | 用 `strip_junk_tail` 删除句尾垃圾词，再根据最近 6 条已发聊天回复处理表情和波浪号。还会把句尾的表情名称换成真正的内置表情。agent 当轮回复只处理装饰，不清理垃圾词；因为没有素材，会直接删掉表情名称 |
 | `communication_constraints.py` | 从原话里读出句数、字数要求（约、至少、至多）、给几个人各写几条这类受众和条目数量词，以及群里自己定义的词义 |
@@ -236,7 +236,7 @@ flowchart TD
 3. 通过后得到 `SmalltalkTurn`。`_yields_to_follow_up` 发现同一个人后面还有排着的聊天消息，就记下这一条、把话和“在跟她说”的状态留给下一轮，这一轮不回。
 4. `answer_with_agent_or_chat` 在装了 agent 且 `forced` 时，同时启动 agent 的判断（`_decide`）和聊天生成（`_reply_with_chat`）。agent 要办事就丢弃聊天生成，由 `_act` 接手；失败时回到聊天。
 5. `_reply_with_chat` 先经 `GenerationLimiter.admit` 排进生成名额，再进 `generate_smalltalk_turn`：在会话锁内登记用户消息、记下会话代际，锁外调用 `generate_reply_draft`。
-6. `generate_reply_draft` 用 `prepare_reply_generation` 汇集本轮材料（统一记忆的 `recall`、近期对话、人设、网上生活、表达和黑话、反应规则、可发素材），然后最多两次：构造提示词，请求 `chat`（数值题且没固定模型时请求 `reasoning`），清理句尾垃圾词和装饰，解析 `[想发…]` 标记，`process_llm_response` 分成气泡，`check_reply` 核对依据。第一次没通过就把原因加进提示词再生成一次；第二次仍没通过，被叫到时返回 `MISSING_EVIDENCE_REPLY`。没叫她的群消息走到这里时，模型可以只回 `SKIP_TURN_MARK`，这一轮就此结束。每次模型返回后都核对本轮有没有作废。
+6. `generate_reply_draft` 用 `prepare_reply_generation` 汇集本轮材料（统一记忆的 `recall`、近期对话、人设、网上生活、表达和黑话、反应规则、可发素材），然后最多两次：构造提示词，请求 `chat`（数值题且没固定模型时请求 `reasoning`），清理句尾垃圾词和装饰，解析 `[想发…]` 标记，`process_llm_response` 分成气泡，`check_reply` 核对依据。第一次没通过就把原因加进提示词再生成一次；第二次仍没通过，被叫到时返回 `MISSING_EVIDENCE_REPLY`。抽签放行的群消息走到这里时，模型可以只回 `SKIP_TURN_MARK`，这一轮就此结束。每次模型返回后都核对本轮有没有作废。
 7. 生成比 agent 的判断先完成时，要等判断出来：agent 要接手就不发聊天回复。
 8. `finalize_smalltalk_turn` 再检查一次是否作废，把媒体部件登记进注册表，`build_reply_payload_from_parts` 排出各个气泡，按作息和 `humanize` 等发送前的延迟，`_confirm_delivery_context` 再核对连续来信、会话代际和目标消息窗口，必要时让第一个气泡引用原话。
 9. 中间的气泡由 `_send_smalltalk_intermediate_batches` 逐个发送，各自领 `_ReplyBubbles` 的一张回执，气泡之间按 `humanize` 停顿。最后一个气泡包成 `DeliverySegments` 返回给 Core。

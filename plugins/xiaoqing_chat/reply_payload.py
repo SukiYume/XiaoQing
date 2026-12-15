@@ -120,6 +120,8 @@ class SmalltalkTurn:
     force_reason: str
     mood_text   : str
     started_at  : float
+    # 群里没叫她、但这句是她刚回的人紧接着在回她（``handlers._group_audience``）。
+    follows_up: bool = False
     # 要接的那条用户消息在聊天记录里的本地 ID，生成开始时登记。
     local_id: str = ""
     # 生成开始时的会话代际；其间会话被重置就不再发出。

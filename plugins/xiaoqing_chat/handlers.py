@@ -613,7 +613,8 @@ async def _prepare_smalltalk_turn(
         mood_text    = _refresh_mood_state(
             runtime, state, availability=event.get("_xc_routine_availability", "free")
         ),
-        started_at=started_at,
+        started_at = started_at,
+        follows_up = followup,
     )
 
 

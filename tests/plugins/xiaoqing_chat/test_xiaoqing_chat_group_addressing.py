@@ -289,15 +289,15 @@ async def test_only_the_member_she_answered_counts_as_talking_back_to_her(
     assert bool(result) is taken_up
 
 
+@pytest.mark.parametrize("mark", ["[不接]", "【不接】"])
 async def test_a_group_line_she_decides_not_to_take_up_gets_no_reply(
-    mock_context, sample_group_event
+    mock_context, sample_group_event, mark
 ):
     """没叫她的一句，她听完决定不接：不发消息、不再重试，这句照样记进聊天记录。"""
 
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
-    from plugins.xiaoqing_chat.llm.prompt_builder import SKIP_TURN_MARK
 
-    model = ScriptedChatModel(reply=SKIP_TURN_MARK)
+    model = ScriptedChatModel(reply=mark)
     _group_chat_context(mock_context, model)
     event = chat_message_event(sample_group_event, "周六几点集合来着")
 
