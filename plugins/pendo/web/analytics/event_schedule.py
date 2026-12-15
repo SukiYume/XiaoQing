@@ -2,24 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta, tzinfo
+from datetime import date, tzinfo
 from typing import Any
 
 from ...models.item import EventItem
 from ...utils.formatters import collection_node_title
 from ...utils.validators import EVENT_COLLECTION_KINDS
-from ..utils import zoned_datetime
+from ..utils import daterange, zoned_datetime
 
 JsonObject = dict[str, Any]
-
-
-def daterange(start_day: date, end_day: date) -> list[str]:
-    """生成闭区间内的 ISO 自然日；反向区间返回空列表。"""
-
-    return [
-        (start_day + timedelta(days=offset)).isoformat()
-        for offset in range((end_day - start_day).days + 1)
-    ]
 
 
 def event_kind(event: EventItem) -> str:
@@ -61,7 +52,7 @@ def build_event_schedule(
 
     display_start = max(start_dt.date(), range_start_day)
     display_end   = min((end_dt or start_dt).date(), range_end_day)
-    display_days  = daterange(display_start, display_end)
+    display_days  = [day.isoformat() for day in daterange(display_start, display_end)]
     start_time = start_dt.isoformat(timespec="seconds")
     end_time = end_dt.isoformat(timespec="seconds") if end_dt else ""
     start_day    = start_dt.date().isoformat()

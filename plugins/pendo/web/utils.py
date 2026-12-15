@@ -214,6 +214,15 @@ def parse_day_range(start: str | None, end: str | None) -> tuple[date, date]:
     return start_day, end_day
 
 
+def daterange(start_day: date, end_day: date, step: int = 1) -> list[date]:
+    """闭区间内从 ``start_day`` 起每隔 ``step`` 天的日期；反向区间返回空列表。"""
+
+    return [
+        start_day + timedelta(days=offset)
+        for offset in range(0, (end_day - start_day).days + 1, step)
+    ]
+
+
 def bucket_key(day: date, granularity: BucketGranularity) -> str:
     """日期所在的桶键：日期本身、所在周的周一、年月或年份。"""
 
@@ -237,12 +246,8 @@ def bucket_slots(
         return [(cursor.strftime("%Y-%m"),) * 2 for cursor in months_in_range(start_day, end_day)]
 
     first = start_day - timedelta(days=start_day.weekday()) if granularity == "week" else start_day
-    step  = 7 if granularity == "week" else 1
-    slots = []
-    for offset in range(0, (end_day - first).days + 1, step):
-        cursor = first + timedelta(days=offset)
-        slots.append((cursor.isoformat(), f"{cursor.month}/{cursor.day}"))
-    return slots
+    step = 7 if granularity == "week" else 1
+    return [(day.isoformat(), f"{day.month}/{day.day}") for day in daterange(first, end_day, step)]
 
 
 def preset_range(preset: str, today: date) -> tuple[date, date] | None:

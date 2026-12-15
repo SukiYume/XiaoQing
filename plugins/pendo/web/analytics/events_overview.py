@@ -14,8 +14,15 @@ from ...services.db_reminders import ReminderStatus, reminder_status
 from ...services.event_graph import load_event_family
 from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import EVENT_COLLECTION_KINDS
-from ..utils import collection_payload, day_bounds, item_fields, parse_day_range, zoned_iso
-from .event_schedule import build_event_schedule, daterange, event_kind
+from ..utils import (
+    collection_payload,
+    daterange,
+    day_bounds,
+    item_fields,
+    parse_day_range,
+    zoned_iso,
+)
+from .event_schedule import build_event_schedule, event_kind
 
 JsonObject          = dict[str, Any]
 EventWithCollection = tuple[EventItem, JsonObject | None]
@@ -226,8 +233,10 @@ def _build_calendar_views(
 ) -> tuple[dict[str, JsonObject], list[JsonObject]]:
     """一次遍历生成日历格和有内容的时间线日期。"""
 
-    day_keys = daterange(range_start_day, range_end_day)
-    calendar_days: dict[str, JsonObject] = {day: {"count": 0, "items": []} for day in day_keys}
+    calendar_days: dict[str, JsonObject] = {
+        day.isoformat(): {"count": 0, "items": []}
+        for day in daterange(range_start_day, range_end_day)
+    }
     timeline_days: dict[str, list[tuple[str, JsonObject]]] = {}
 
     for event in events:

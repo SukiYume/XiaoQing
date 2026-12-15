@@ -7,7 +7,7 @@ from typing import Any
 
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
-from ..utils import day_bounds, item_fields
+from ..utils import daterange, day_bounds, item_fields
 from .event_schedule import build_event_schedule, event_display_fields
 
 JsonObject     = dict[str, Any]
@@ -133,10 +133,10 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
 
     cny = by_currency.get("CNY", {"income": 0, "expense": 0})
     month_expense, month_income = cny["expense"], cny["income"]
-    spending_trend = []
-    for offset in range((today_date - month_start_date).days + 1):
-        day = (month_start_date + timedelta(days=offset)).isoformat()
-        spending_trend.append({"date": day, "amount": month_ledger.get(day, (0, 0))[0] / 100})
+    spending_trend = [
+        {"date": day.isoformat(), "amount": month_ledger.get(day.isoformat(), (0, 0))[0] / 100}
+        for day in daterange(month_start_date, today_date)
+    ]
 
     scheduled_events = _scheduled_events(
         db, owner_id, month_start_date, coverage_end_date, user_timezone

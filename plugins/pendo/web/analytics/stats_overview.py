@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from ...config import PendoConfig
 from ...services.db import CURRENCY_CODE_SQL, Database
 from ...utils.time_utils import TimezoneHelper, month_bounds, months_in_range
-from ..utils import BucketGranularity, bucket_key, bucket_slots, day_bounds
+from ..utils import BucketGranularity, bucket_key, bucket_slots, daterange, day_bounds
 from .diary_overview import build_diary_overview
 from .ledger_insights import LEDGER_AMOUNT_TOTAL_EXPR, LedgerFilters, build_ledger_where
 from .notes_overview import build_notes_overview
@@ -337,8 +337,7 @@ def _activity(db: Database, owner_id: str, zone: ZoneInfo, year: int) -> JsonObj
     """一整年每天的条目数：账目和日记按记录日期，日程按开始时间，待办和笔记按新建时间。"""
 
     days: dict[str, Counter[str]] = {
-        (date(year, 1, 1) + timedelta(days=offset)).isoformat(): Counter()
-        for offset in range((date(year, 12, 31) - date(year, 1, 1)).days + 1)
+        day.isoformat(): Counter() for day in daterange(date(year, 1, 1), date(year, 12, 31))
     }
     for kind, local in db.get_connection().execute(
         """SELECT type, CASE type WHEN 'ledger' THEN ledger_date WHEN 'diary' THEN diary_date

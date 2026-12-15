@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from ...models.item import DiaryItem, ItemType
 from ...services.db import Database
-from ..utils import item_fields
+from ..utils import daterange, item_fields
 
 # 近期日记预览公开的字段
 _RECENT_ENTRY_FIELDS = ("id", "title", "diary_date", "entry_time", "created_at", "mood")
@@ -63,18 +63,14 @@ def _build_cadence(start: date, end: date, day_words: dict[str, int]) -> list[di
     """按天补齐范围内的空位并汇总字数；同一个月内的横轴只写日号。"""
 
     same_month = start.year == end.year and start.month == end.month
-    cadence    = []
-    for offset in range((end - start).days + 1):
-        current = start + timedelta(days=offset)
-        date_key = current.isoformat()
-        cadence.append(
-            {
-                "date" : date_key,
-                "label": str(current.day) if same_month else f"{current.month}/{current.day}",
-                "words": day_words.get(date_key, 0),
-            }
-        )
-    return cadence
+    return [
+        {
+            "date" : day.isoformat(),
+            "label": str(day.day) if same_month else f"{day.month}/{day.day}",
+            "words": day_words.get(day.isoformat(), 0),
+        }
+        for day in daterange(start, end)
+    ]
 
 
 def build_diary_overview(
