@@ -20,10 +20,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-ReminderItem: TypeAlias = EventItem | TaskItem
+_ReminderItem: TypeAlias = EventItem | TaskItem
 
 
-def _target_time(item: ReminderItem) -> str | None:
+def _target_time(item: _ReminderItem) -> str | None:
     """提醒对象的目标时刻：日程开始或待办截止。"""
     return item.start_time if isinstance(item, EventItem) else item.deadline_at
 
@@ -43,12 +43,12 @@ class ReminderService:
         messages: list[dict[str, Any]] = []
         for item in self.db.get_due_reminder_items(now=datetime.now(UTC)):
             try:
-                messages.extend(self._collect_item_reminders(cast(ReminderItem, item)))
+                messages.extend(self._collect_item_reminders(cast(_ReminderItem, item)))
             except Exception as exc:
                 log.warning(LogEvent("reminder.item_failed", error=exc))
         return messages
 
-    def _collect_item_reminders(self, item: ReminderItem) -> list[dict[str, Any]]:
+    def _collect_item_reminders(self, item: _ReminderItem) -> list[dict[str, Any]]:
         """检查所有者的提醒开关，并逐个领取已到期的提醒点。"""
         settings = self.db.get_user_settings(item.owner_id)
         if not settings["settings_json"]["reminder_enabled"]:
@@ -72,7 +72,7 @@ class ReminderService:
 
     def _claim_initial_delivery(
         self,
-        item: ReminderItem,
+        item: _ReminderItem,
         remind_time: str,
         current_time: datetime,
         zone: ZoneInfo,
@@ -145,7 +145,7 @@ class ReminderService:
         item_id      = reminder_log["item_id"]
         remind_time  = reminder_log["remind_time"]
         repeat_count = reminder_log["repeat_count"]
-        item         = cast(ReminderItem | None, self.db.get_item(item_id))
+        item         = cast(_ReminderItem | None, self.db.get_item(item_id))
         # 列出候选之后条目可能刚被删除或完成。
         if item is None or (isinstance(item, TaskItem) and item.status is not TaskStatus.OPEN):
             return None
@@ -173,7 +173,7 @@ class ReminderService:
     def _repeat_is_due(
         self,
         reminder_log: dict[str, Any],
-        item: ReminderItem,
+        item: _ReminderItem,
         user_now: datetime,
         zone: ZoneInfo,
         settings: dict[str, Any],
@@ -201,7 +201,7 @@ class ReminderService:
         return not self._should_suppress(item, user_now, zone, settings)
 
     def _should_suppress(
-        self, item: ReminderItem, check_time: datetime, zone: ZoneInfo, settings: dict[str, Any]
+        self, item: _ReminderItem, check_time: datetime, zone: ZoneInfo, settings: dict[str, Any]
     ) -> bool:
         """静默时段抑制普通提醒，但保留重要条目和用户时区 ``zone`` 里落在静默时段内的日程。"""
         if not self._is_in_quiet_hours(check_time, settings) or self._is_important_item(item):
@@ -212,7 +212,7 @@ class ReminderService:
             return not self._is_in_quiet_hours(event_time, settings)
         return True
 
-    def _material(self, item: ReminderItem, remind_time: str) -> dict[str, Any]:
+    def _material(self, item: _ReminderItem, remind_time: str) -> dict[str, Any]:
         """首次提醒时递给主动开口的素材（范围由调度层按所有者填）。
 
         种类是条目类型；到期时刻是日程开始或待办截止，没有具体时刻的待办按提醒点，过了到期时刻
@@ -239,7 +239,7 @@ class ReminderService:
 
     @staticmethod
     def _make_msg(
-        item: ReminderItem, message: str, remind_time: str, claim_token: str
+        item: _ReminderItem, message: str, remind_time: str, claim_token: str
     ) -> dict[str, Any]:
         """构建调度器和发送层共享的投递载荷。"""
         return {
@@ -307,7 +307,7 @@ class ReminderService:
 
     def _build_reminder_message(
         self,
-        item: ReminderItem,
+        item: _ReminderItem,
         remind_time: str,
         repeat_count: int | None = None,
         *,
@@ -323,7 +323,7 @@ class ReminderService:
 
     def _reminder_facts(
         self,
-        item: ReminderItem,
+        item: _ReminderItem,
         remind_time: str,
         repeat_count: int | None = None,
         *,
@@ -434,7 +434,7 @@ class ReminderService:
         return candidate if candidate > current_time else candidate + timedelta(days=1)
 
     @staticmethod
-    def _is_important_item(item: ReminderItem) -> bool:
+    def _is_important_item(item: _ReminderItem) -> bool:
         """按显式优先级、标签和标题识别可穿透静默规则的重要条目。"""
         if isinstance(item, TaskItem) and item.priority <= 2:
             return True

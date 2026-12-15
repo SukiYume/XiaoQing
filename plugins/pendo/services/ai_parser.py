@@ -45,12 +45,12 @@ declare_route_defaults(
         }
     },
 )
-OFFSET_NUMBER_PATTERN: Final = r"[0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十百半]+"
-OFFSET_UNIT_PATTERN  : Final = r"分钟|min|m|小时|hour|h|天|day|d|周|week|w"
-OFFSET_TOKEN_RE      : Final = re.compile(
-    rf"({OFFSET_NUMBER_PATTERN})\s*(?:个)?\s*({OFFSET_UNIT_PATTERN})"
+_OFFSET_NUMBER_PATTERN: Final = r"[0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十百半]+"
+_OFFSET_UNIT_PATTERN  : Final = r"分钟|min|m|小时|hour|h|天|day|d|周|week|w"
+_OFFSET_TOKEN_RE      : Final = re.compile(
+    rf"({_OFFSET_NUMBER_PATTERN})\s*(?:个)?\s*({_OFFSET_UNIT_PATTERN})"
 )
-OFFSET_UNIT_SECONDS: Final = {
+_OFFSET_UNIT_SECONDS: Final = {
     "分钟"  : 60,
     "min" : 60,
     "m"   : 60,
@@ -466,7 +466,7 @@ class AIParser:
     @staticmethod
     def _explicit_source_offsets(text: str) -> list[str]:
         """仅提取完整的提前时长提醒子句，保留复杂表述给 AI 处理。"""
-        token              = rf"(?:{OFFSET_NUMBER_PATTERN})\s*(?:个)?\s*(?:{OFFSET_UNIT_PATTERN})"
+        token              = rf"(?:{_OFFSET_NUMBER_PATTERN})\s*(?:个)?\s*(?:{_OFFSET_UNIT_PATTERN})"
         duration           = rf"{token}(?:\s*{token})*"
         pattern            = rf"提前\s*({duration}(?:\s*(?:和|以及|、|，|,)\s*(?:提前\s*)?{duration})*)\s*提醒"
         offsets: list[str] = []
@@ -516,7 +516,7 @@ class AIParser:
         """从自然语言提醒描述中提取语义规则。"""
         # 显式分隔符区分多次提醒，连续单位累加为同一次复合时长。
         offsets = re.split(r"[,，、;；]|以及|和|(?=提前)", description)
-        offsets = [part for part in offsets if OFFSET_TOKEN_RE.search(part)]
+        offsets = [part for part in offsets if _OFFSET_TOKEN_RE.search(part)]
         if offsets:
             return self.build_reminder_rules_from_offsets(offsets)
         if any(token in description for token in ("准时", "开始时", "到点")):
@@ -529,13 +529,13 @@ class AIParser:
         text = re.sub(r"^提前\s*", "", text)
         # “提前半小时提醒我”“提前一天叫我一下”：结尾的提醒说法不是时长。
         text = re.sub(r"\s*(?:提醒|通知|叫)我?(?:一下|下)?$", "", text).strip()
-        if not text or OFFSET_TOKEN_RE.sub("", text).strip():
+        if not text or _OFFSET_TOKEN_RE.sub("", text).strip():
             return None
         seconds = 0.0
-        for match in OFFSET_TOKEN_RE.finditer(text):
+        for match in _OFFSET_TOKEN_RE.finditer(text):
             num = self._parse_offset_number(match.group(1))
             if num is not None:
-                seconds += num * OFFSET_UNIT_SECONDS[match.group(2)]
+                seconds += num * _OFFSET_UNIT_SECONDS[match.group(2)]
         try:
             return timedelta(seconds=seconds) if seconds else None
         except OverflowError:

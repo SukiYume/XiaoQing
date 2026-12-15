@@ -7,7 +7,7 @@ from typing import Any, Final
 from ..models.item import ItemType
 from ..utils.time_utils import CN_WEEKDAYS
 
-TIME_KEYWORDS: Final[tuple[tuple[str, int], ...]] = (
+_TIME_KEYWORDS: Final[tuple[tuple[str, int], ...]] = (
     # 长词必须在短词前，避免“下下周”先命中“下周”。
     ("下下周", 14),
     ("今天", 0),
@@ -18,28 +18,28 @@ TIME_KEYWORDS: Final[tuple[tuple[str, int], ...]] = (
     ("这周", 0),
     ("下周", 7),
 )
-REPEAT_KEYWORDS: Final[tuple[tuple[str, str], ...]] = (
+_REPEAT_KEYWORDS: Final[tuple[tuple[str, str], ...]] = (
     ("每天", "DAILY"),
     ("每周", "WEEKLY"),
     ("每个月", "MONTHLY"),
     ("每月", "MONTHLY"),
 )
-NOTE_KEYWORDS : Final = ("想法", "灵感", "点子", "记录", "笔记", "idea")
-EVENT_KEYWORDS: Final = ("会议", "开会", "约", "见面", "活动", "聚会", "上课")
-TASK_KEYWORDS : Final = ("待办", "任务", "完成", "提交", "截止", "deadline", "todo")
-DEADLINE_HINTS: Final = ("到", "截止", "之前", "前")
+_NOTE_KEYWORDS : Final = ("想法", "灵感", "点子", "记录", "笔记", "idea")
+_EVENT_KEYWORDS: Final = ("会议", "开会", "约", "见面", "活动", "聚会", "上课")
+_TASK_KEYWORDS : Final = ("待办", "任务", "完成", "提交", "截止", "deadline", "todo")
+_DEADLINE_HINTS: Final = ("到", "截止", "之前", "前")
 # “下下周三”“下周三”“本周三”“这周三”“这个星期三”：周前缀 + 可再写一遍的“周/星期/礼拜”+ 星期几。
 _WEEKDAY_EXPRESSION: Final = (
     r"(下下周|下周|(?:本|这个?)(?:周|星期|礼拜))\s*(?:周|星期|礼拜)?([一二三四五六日天])"
 )
-TIME_EXPRESSION_RE: Final = re.compile(
+_TIME_EXPRESSION_RE: Final = re.compile(
     rf"\d{{1,2}}[点:：]|今天|明天|后天|\d{{4}}-\d{{1,2}}-\d{{1,2}}|下周|这周|{_WEEKDAY_EXPRESSION}"
 )
-LOCATION_PATTERNS: Final = (
+_LOCATION_PATTERNS: Final = (
     r"在([^，,。.！!？?]+?)(开会|见面|会议)",
     r"地点[：:]\s*([^，,。.！!？?]+)",
 )
-WEEKDAY_CODES: Final[tuple[tuple[str, str], ...]] = tuple(
+_WEEKDAY_CODES: Final[tuple[tuple[str, str], ...]] = tuple(
     zip(CN_WEEKDAYS, ("MO", "TU", "WE", "TH", "FR", "SA", "SU"), strict=True)
 )
 # 自然周：本周（这周、这个星期……）、下周、下下周后面跟具体星期时，按周一起算的自然周落到那一天，
@@ -51,7 +51,7 @@ _WEEKDAY_INDEX  : Final = {
     "天": 6,
 }
 NEGATED_REMINDER_RE: Final = re.compile(r"(?:不|别|取消|无需|不用|不要)\s*$")
-CATEGORY_KEYWORDS  : Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+_CATEGORY_KEYWORDS : Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ("健康", ("体检", "锻炼", "跑步", "健身", "运动", "医院")),
     ("工作", ("工作", "会议", "项目", "报告", "开会", "邮件", "周报")),
     ("学习", ("学习", "课程", "作业", "论文", "考试", "阅读")),
@@ -92,16 +92,16 @@ def parse_by_rules(text: str, now: datetime) -> dict[str, Any]:
 def _detect_type(text: str) -> ItemType:
     """检测条目类型"""
     text_lower = text.lower()
-    if any(keyword in text_lower for keyword in NOTE_KEYWORDS):
+    if any(keyword in text_lower for keyword in _NOTE_KEYWORDS):
         return ItemType.NOTE
-    if any(keyword in text for keyword, _frequency in REPEAT_KEYWORDS):
+    if any(keyword in text for keyword, _frequency in _REPEAT_KEYWORDS):
         return ItemType.EVENT
-    if any(keyword in text for keyword in EVENT_KEYWORDS):
+    if any(keyword in text for keyword in _EVENT_KEYWORDS):
         return ItemType.EVENT
-    if any(keyword in text_lower for keyword in TASK_KEYWORDS):
+    if any(keyword in text_lower for keyword in _TASK_KEYWORDS):
         return ItemType.TASK
-    if TIME_EXPRESSION_RE.search(text):
-        return ItemType.TASK if any(hint in text for hint in DEADLINE_HINTS) else ItemType.EVENT
+    if _TIME_EXPRESSION_RE.search(text):
+        return ItemType.TASK if any(hint in text for hint in _DEADLINE_HINTS) else ItemType.EVENT
     return ItemType.NOTE
 
 
@@ -121,7 +121,7 @@ def _extract_time(text: str, now: datetime) -> dict[str, str]:
 def _extract_relative_time(text: str, now: datetime) -> dict[str, str] | None:
     """解析今天、明天、下周等相对日期；钟点不合法时返回 ``None``。"""
     weekday     = _WEEKDAY_PATTERN.search(text)
-    days_offset = next((days for keyword, days in TIME_KEYWORDS if keyword in text), None)
+    days_offset = next((days for keyword, days in _TIME_KEYWORDS if keyword in text), None)
     if days_offset is None and weekday is None:
         return {}
     target_date = now + timedelta(days=days_offset or 0)
@@ -183,7 +183,7 @@ def _clock_on_date(base: datetime, match: re.Match[str] | None) -> datetime | No
 
 def _extract_location(text: str) -> str | None:
     """提取地点"""
-    for pattern in LOCATION_PATTERNS:
+    for pattern in _LOCATION_PATTERNS:
         match = re.search(pattern, text)
         if match:
             return match.group(1).strip()
@@ -192,7 +192,7 @@ def _extract_location(text: str) -> str | None:
 
 def _extract_rrule(text: str) -> str | None:
     """提取重复规则"""
-    for keyword, freq in REPEAT_KEYWORDS:
+    for keyword, freq in _REPEAT_KEYWORDS:
         if keyword in text:
             rrule_parts = [f"FREQ={freq}"]
             count_match = re.search(r"重复(\d+)(个月|周|天|次)", text)
@@ -203,7 +203,7 @@ def _extract_rrule(text: str) -> str | None:
                 if day_match:
                     rrule_parts.append(f"BYMONTHDAY={day_match.group(1)}")
             if freq == "WEEKLY":
-                for cn_day, en_day in WEEKDAY_CODES:
+                for cn_day, en_day in _WEEKDAY_CODES:
                     if cn_day in text:
                         rrule_parts.append(f"BYDAY={en_day}")
                         break
@@ -226,7 +226,7 @@ def _extract_reminder_offsets(text: str) -> list[str]:
 
 def _extract_category(text: str) -> str | None:
     """提取分类"""
-    for category, keywords in CATEGORY_KEYWORDS:
+    for category, keywords in _CATEGORY_KEYWORDS:
         if any(kw in text for kw in keywords):
             return category
     return None

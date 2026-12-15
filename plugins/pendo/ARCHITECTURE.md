@@ -172,7 +172,7 @@ sequenceDiagram
 | `update_item`、`update_collection` | 合并修改，带上受影响的字段，检查版本并记录撤销内容 |
 | `delete_item` | 软删除并记录撤销内容。删除多节点日程的最后一个节点时，集合一起删除 |
 | `new_item_defaults` | 给网页的新建表单提供默认的计划日期和分类 |
-| `resolve_references`、`derive_title` | 解析笔记的关联条目，从正文得到笔记标题 |
+| `derive_title` | 从正文得到笔记标题 |
 
 处理器只解析文字和组织回复，网页接口只核对请求字段和返回 JSON。新的默认值或联动规则加在这个文件里，两边会一起生效。传进来的时间字段先在这里换成 UTC（见“时间与金额”），之后的合并、联动和写库都用 UTC。
 

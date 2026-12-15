@@ -35,7 +35,7 @@ def _update_collection_row(
     db: Database, cursor: sqlite3.Cursor, changes: dict[str, Any], collection_id: str, owner_id: str
 ) -> None:
     """把 ``changes`` 写进集合头（限定所有者），并把版本号加一。"""
-    data        = db._prepare_event_collection_data(changes)
+    data = db._prepare_data(changes, collection=True)
     assignments = ", ".join(f"{db._quote_col(key)} = ?" for key in data)
     cursor.execute(
         f"UPDATE event_collections SET {assignments}, version = version + 1 "

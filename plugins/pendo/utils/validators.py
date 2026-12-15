@@ -18,13 +18,13 @@ from ..config import DIARY_MOODS, PendoConfig
 from ..models.item import TaskStatus
 from .time_utils import next_day_midnight
 
-DEFAULT_EVENT_REMINDER_RULES: Final[tuple[dict[str, int], ...]] = ({"offset_seconds": 0},)
-EVENT_ROLES: Final = frozenset({"single", "multi_node_child", "recurring_occurrence"})
+_DEFAULT_EVENT_REMINDER_RULES: Final[tuple[dict[str, int], ...]] = ({"offset_seconds": 0},)
+_EVENT_ROLES: Final = frozenset({"single", "multi_node_child", "recurring_occurrence"})
 EVENT_COLLECTION_KINDS: Final = frozenset({"multi_node", "recurring"})
 TASK_STATUSES: Final = frozenset(status.value for status in TaskStatus)
 
-LEDGER_TRANSACTION_TYPES       : Final = frozenset({"expense", "income", "transfer"})
-LEDGER_TRANSACTION_TYPE_ALIASES: Final = {
+LEDGER_TRANSACTION_TYPES        : Final = frozenset({"expense", "income", "transfer"})
+_LEDGER_TRANSACTION_TYPE_ALIASES: Final = {
     "out"     : "expense",
     "expense" : "expense",
     "支出"      : "expense",
@@ -36,7 +36,7 @@ LEDGER_TRANSACTION_TYPE_ALIASES: Final = {
     "转账"      : "transfer",
 }
 LEDGER_DEFAULT_ACCOUNT   = "现金"
-LEDGER_DEFAULT_CURRENCY  = "CNY"
+_LEDGER_DEFAULT_CURRENCY = "CNY"
 MAX_NOTE_REFERENCES      = 100
 MAX_NOTE_REFERENCE_BYTES = 64 * 1024
 
@@ -150,7 +150,7 @@ TYPE_SPECIFIC_ITEM_FIELDS = {
     },
 }
 
-DIARY_MOOD_ALIASES = {
+_DIARY_MOOD_ALIASES = {
     "😊" : "happy",
     "😄" : "happy",
     "😌" : "calm",
@@ -246,14 +246,14 @@ def normalize_diary_mood(value: Any) -> str:
     mood = sanitize_text(str(value), 16).lower()
     if not mood:
         return ""
-    mood = DIARY_MOOD_ALIASES.get(mood, mood)
+    mood = _DIARY_MOOD_ALIASES.get(mood, mood)
     if mood not in DIARY_MOODS:
         allowed = ", ".join(sorted(DIARY_MOODS))
         raise ValueError(f"Invalid diary mood: {mood}. Allowed values: {allowed}")
     return mood
 
 
-def normalize_template_answers(value: Any) -> list[dict[str, str]]:
+def _normalize_template_answers(value: Any) -> list[dict[str, str]]:
     """Normalize structured diary template answers."""
     if value in (None, ""):
         return []
@@ -286,7 +286,7 @@ def validate_location(location: str) -> str:
     return sanitize_text(location, MAX_LOCATION_CHARS) if location else ""
 
 
-def validate_priority(priority: Any) -> int:
+def _validate_priority(priority: Any) -> int:
     """把输入规范为 1 到 5 的优先级。"""
     try:
         normalized_priority = int(priority)
@@ -389,7 +389,7 @@ def _clean_ledger_text(value: Any, default: str, max_length: int) -> str:
 
 def parse_ledger_transaction_type(value: Any) -> str | None:
     """把中英文交易类型别名解析成持久化枚举值。"""
-    return LEDGER_TRANSACTION_TYPE_ALIASES.get(str(value or "").strip().lower())
+    return _LEDGER_TRANSACTION_TYPE_ALIASES.get(str(value or "").strip().lower())
 
 
 def _normalize_ledger_amount(normalized: dict[str, Any], *, partial: bool) -> None:
@@ -453,9 +453,9 @@ def _normalize_ledger_date_and_currency(normalized: dict[str, Any], *, partial: 
 
     currency = normalized.get("currency")
     if currency is None and not partial:
-        currency = LEDGER_DEFAULT_CURRENCY
+        currency = _LEDGER_DEFAULT_CURRENCY
     if currency is not None:
-        code = str(currency or "").strip().upper() or LEDGER_DEFAULT_CURRENCY
+        code = str(currency or "").strip().upper() or _LEDGER_DEFAULT_CURRENCY
         if not re.fullmatch(r"[A-Z]{3}", code):
             raise ValueError("Invalid ledger currency")
         normalized["currency"] = code
@@ -707,7 +707,7 @@ def _normalize_event_role_fields(normalized: dict[str, Any], *, partial: bool) -
         event_role = "single"
     if event_role is not None:
         event_role = sanitize_text(str(event_role), 40) or "single"
-        if event_role not in EVENT_ROLES:
+        if event_role not in _EVENT_ROLES:
             raise ValueError("Invalid event_role")
         normalized["event_role"] = event_role
 
@@ -759,7 +759,7 @@ def normalize_event_fields(data: dict[str, Any], partial: bool = False) -> dict[
         anchor_field        = "start_time",
         partial             = partial,
         include_anchor_rule = True,
-        default_rules       = DEFAULT_EVENT_REMINDER_RULES,
+        default_rules       = _DEFAULT_EVENT_REMINDER_RULES,
     )
 
     return normalized
@@ -792,7 +792,7 @@ def _normalize_task_priority_and_status(normalized: dict[str, Any], *, partial: 
     if priority is None and not partial:
         priority = 3
     if priority is not None:
-        normalized["priority"] = validate_priority(priority)
+        normalized["priority"] = _validate_priority(priority)
 
     status = normalized.get("status")
     if status is None and not partial:
@@ -973,7 +973,7 @@ def _normalize_diary_template_fields(normalized: dict[str, Any], *, partial: boo
         )
 
     if not partial or "template_answers" in normalized:
-        normalized["template_answers"] = normalize_template_answers(
+        normalized["template_answers"] = _normalize_template_answers(
             normalized.get("template_answers")
         )
 

@@ -134,7 +134,7 @@ def create_item(db: Database, owner_id: str, item_type: ItemType, fields: dict[s
     )
     data = normalize_item_fields(normalize_item_datetimes_for_storage(data, kind, zone))
     if kind == "note":
-        data["references"]    = resolve_references(db, owner_id, _reference_ids(data))
+        data["references"]    = _resolve_references(db, owner_id, _reference_ids(data))
         data["related_items"] = [reference["id"] for reference in data["references"]]
     elif kind == "diary" and not data["title"]:
         moment        = TimezoneHelper.parse(data["entry_time"], zone)
@@ -234,7 +234,7 @@ def _link_ledger_changes(current: dict[str, Any], changes: dict[str, Any]) -> No
 # ──────────────────── 笔记引用 ────────────────────
 
 
-def resolve_references(
+def _resolve_references(
     db: Database, owner_id: str, ids: Iterable[str], *, source_id: str = ""
 ) -> list[dict[str, Any]]:
     """把条目 ID 换成带类型和标题的引用。目标不存在，或者就是 ``source_id`` 自己时抛出 ``ValueError``。"""
@@ -265,7 +265,7 @@ def _changed_references(db: Database, note: NoteItem, changes: dict[str, Any]) -
 
     wanted = _reference_ids(changes)
     known  = set(_reference_ids(note.to_dict()))
-    added  = resolve_references(
+    added  = _resolve_references(
         db, note.owner_id, [ref_id for ref_id in wanted if ref_id not in known], source_id=note.id
     )
     added = [reference for reference in added if reference["id"] not in known]

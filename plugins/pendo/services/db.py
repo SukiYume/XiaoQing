@@ -469,7 +469,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             for group in groups:
                 data = normalize_event_collection_fields(group)
                 self._insert_row(
-                    cursor, "event_collections", self._prepare_event_collection_data(data)
+                    cursor, "event_collections", self._prepare_data(data, collection=True)
                 )
             for item in added:
                 if item["type"] == "event" and "event_collection_id" in item:
@@ -564,9 +564,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             matched.update(str(row["id"]) for row in rows)
         return [item_id for item_id in item_ids if item_id in matched]
 
-    def _prepare_event_collection_data(self, data: dict[str, Any]) -> dict[str, Any]:
-        return self._prepare_data(data, collection=True)
-
     def _row_to_event_collection(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
         if row is None:
             return None
@@ -587,7 +584,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         with self.transaction(immediate=True) as conn:
             cursor = conn.cursor()
             self._insert_row(
-                cursor, "event_collections", self._prepare_event_collection_data(collection)
+                cursor, "event_collections", self._prepare_data(collection, collection=True)
             )
             for index, child in enumerate(children, 1):
                 self._insert_item(conn, collection_node(child, collection, index))
@@ -1538,14 +1535,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             )
         return restored_ids
 
-    def _load_item_for_undo(
-        self, cursor: sqlite3.Cursor, owner_id: str, item_id: str
-    ) -> Item | None:
-        row = cursor.execute(
-            "SELECT * FROM items WHERE id = ? AND owner_id = ?", (item_id, owner_id)
-        ).fetchone()
-        return self._row_to_item(row) if row else None
-
     def _mark_operation_logs_undone(
         self,
         cursor: sqlite3.Cursor,
@@ -1634,7 +1623,11 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 restored_item_ids = restored_ids,
             )
             if not collection and not batched and restored_ids:
-                item = self._load_item_for_undo(cursor, owner_id, restored_ids[0])
+                item = self._row_to_item(
+                    cursor.execute(
+                        "SELECT * FROM items WHERE id = ?", (restored_ids[0],)
+                    ).fetchone()
+                )
 
         if collection and (collection_restored or restored_ids):
             return {

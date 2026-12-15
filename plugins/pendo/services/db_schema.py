@@ -11,15 +11,15 @@ from ..models.item import ItemType
 from ..utils.time_utils import TimezoneHelper
 
 # SQLite 默认绑定变量上限留有余量；按 ID 批量读写统一用这个分片大小。
-SQLITE_ID_BATCH_SIZE = 500
+_SQLITE_ID_BATCH_SIZE = 500
 
 _Id = TypeVar("_Id", str, int)
 
 
 def id_batches(ids: Sequence[_Id]) -> Iterator[tuple[Sequence[_Id], str]]:
     """同批 ID 与其占位符一同生成，保持 SQLite 参数数目在上限以内。"""
-    for offset in range(0, len(ids), SQLITE_ID_BATCH_SIZE):
-        batch = ids[offset : offset + SQLITE_ID_BATCH_SIZE]
+    for offset in range(0, len(ids), _SQLITE_ID_BATCH_SIZE):
+        batch = ids[offset : offset + _SQLITE_ID_BATCH_SIZE]
         yield batch, ",".join("?" for _ in batch)
 
 
