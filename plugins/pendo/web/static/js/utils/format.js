@@ -78,6 +78,24 @@ export function formatAmount(value, currency = 'CNY') {
     })}`;
 }
 
+// 账目金额前的收支方向
+const LEDGER_SIGNS = Object.freeze({ income: '+', expense: '-', transfer: '↔ ' });
+
+/**
+ * 带收支方向的账目金额，默认按 formatAmount 写（如 -¥12.00）。看板的转账不写方向，
+ * 传 transferSign: ''；搜索页写币种代码加两位小数（如 -CNY 12.00），传 plain: true。
+ */
+export function signedLedgerAmount(item, { transferSign = LEDGER_SIGNS.transfer, plain = false } = {}) {
+    const sign   = item.transaction_type === 'transfer' ? transferSign : LEDGER_SIGNS[item.transaction_type];
+    const amount = plain ? `${item.currency} ${item.amount.toFixed(2)}` : formatAmount(item.amount, item.currency);
+    return `${sign}${amount}`;
+}
+
+/** 账目的账户：转账写成转出账户、separator、转入账户。 */
+export function ledgerAccountLabel(item, separator = ' → ') {
+    return item.transaction_type === 'transfer' ? `${item.account_name}${separator}${item.counter_account_name}` : item.account_name;
+}
+
 export function formatMoneyCompact(value, currency = 'CNY') {
     const amount   = finiteNumber(value);
     const sign     = amount < 0 ? '-' : '';

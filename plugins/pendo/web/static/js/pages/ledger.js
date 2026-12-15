@@ -12,7 +12,7 @@ import {
 import { renderPagination } from '../components/pagination.js';
 import { renderLedgerInsightsPanel } from '../components/ledger_insights.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
-import { errorMessage, finiteNumber, formatAmount, isValidDateInput } from '../utils/format.js';
+import { errorMessage, finiteNumber, formatAmount, isValidDateInput, ledgerAccountLabel, signedLedgerAmount } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { todayInUserTimeZone } from '../utils/timezone.js';
 import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
@@ -21,11 +21,11 @@ import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, esc
 
 const PAGE_SIZE      = 50;
 const AMOUNT_PATTERN = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
-// 三种收支类型各自的方向图标、金额样式、金额符号和名称。
+// 三种收支类型各自的方向图标、金额样式和名称。
 const TRANSACTION_STYLES = Object.freeze({
-    expense: { icon: '↓', amountClass: 'ledger-amount-expense', sign: '-', label: '支出' },
-    income: { icon: '↑', amountClass: 'ledger-amount-income', sign: '+', label: '收入' },
-    transfer: { icon: '↔', amountClass: 'ledger-amount-transfer', sign: '↔ ', label: '转账' },
+    expense: { icon: '↓', amountClass: 'ledger-amount-expense', label: '支出' },
+    income: { icon: '↑', amountClass: 'ledger-amount-income', label: '收入' },
+    transfer: { icon: '↔', amountClass: 'ledger-amount-transfer', label: '转账' },
 });
 const TRANSACTION_TYPE_OPTIONS = Object.entries(TRANSACTION_STYLES).map(([value, { label }]) => ({
     value,
@@ -110,11 +110,6 @@ function parseAmountInput(value, { allowZero = true } = {}) {
     if (!AMOUNT_PATTERN.test(text)) return null;
     const amount = Number(text);
     return !Number.isFinite(amount) || (!allowZero && amount === 0) ? null : amount;
-}
-
-// 转账显示为“转出账户 → 转入账户”，其余只显示账户。
-function accountLabel(item) {
-    return item.transaction_type === 'transfer' ? `${item.account_name} → ${item.counter_account_name}` : item.account_name;
 }
 
 function currentFilterParams() {
@@ -346,7 +341,7 @@ function renderFilterBar() {
 function renderItemRow(item) {
     const style = TRANSACTION_STYLES[item.transaction_type];
     const meta  = _sortMode === 'amount' ? `<span class="ledger-row-meta">${escapeHtml(item.ledger_date)}</span>` : '';
-    const accountMeta = `<span class="ledger-row-meta">${escapeHtml(accountLabel(item))}${item.merchant ? ' · ' + escapeHtml(item.merchant) : ''}</span>`;
+    const accountMeta = `<span class="ledger-row-meta">${escapeHtml(ledgerAccountLabel(item))}${item.merchant ? ' · ' + escapeHtml(item.merchant) : ''}</span>`;
     const id    = escapeHtml(item.id);
     const title = item.title || '(无摘要)';
     return `
@@ -358,7 +353,7 @@ function renderItemRow(item) {
                 ${accountMeta}
             </button>
             <span class="badge ledger-category-badge">${escapeHtml(item.ledger_category)}</span>
-            <span class="ledger-row-amount ${style.amountClass}">${style.sign}${formatAmount(item.amount, item.currency)}</span>
+            <span class="ledger-row-amount ${style.amountClass}">${signedLedgerAmount(item)}</span>
             <div class="ledger-row-actions">
                 <button type="button" class="btn btn-icon btn-sm btn-edit-ledger" data-id="${id}" aria-label="编辑：${escapeHtml(title)}"><span class="pixel-icon" data-icon="edit" aria-hidden="true"></span></button>
                 <button type="button" class="btn btn-icon btn-sm btn-delete-ledger" data-id="${id}" aria-label="删除：${escapeHtml(title)}"><span class="pixel-icon" data-icon="trash" aria-hidden="true"></span></button>
@@ -668,7 +663,7 @@ export function openDetailModal(item) {
         ['摘要', item.title],
         ['分类', item.ledger_category],
         ['日期', item.ledger_date],
-        ['账户', accountLabel(item)],
+        ['账户', ledgerAccountLabel(item)],
         ['商户/对方', item.merchant],
         ['币种', item.currency],
         ['备注', item.remark],
@@ -687,7 +682,7 @@ export function openDetailModal(item) {
     const body = `
         <div class="ledger-detail-shell">
             <div class="ledger-detail-head">
-                <span class="ledger-detail-amount ${style.amountClass}">${style.sign}${formatAmount(item.amount, item.currency)}</span>
+                <span class="ledger-detail-amount ${style.amountClass}">${signedLedgerAmount(item)}</span>
                 <span class="ledger-detail-type ${style.amountClass}">${style.label}</span>
             </div>
             <div class="ledger-detail-rows">${rowsHtml}</div>

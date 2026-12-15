@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { renderPagination } from '../components/pagination.js';
-import { errorMessage, previewText } from '../utils/format.js';
+import { errorMessage, ledgerAccountLabel, previewText, signedLedgerAmount } from '../utils/format.js';
 import { formatDateTime } from '../utils/timezone.js';
 import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 import { openEventDetail } from './events.js';
@@ -97,11 +97,13 @@ function itemMeta(item) {
         ].filter(Boolean);
     }
     if (item.type === 'ledger') {
-        const txType  = item.transaction_type;
-        const sign    = txType === 'income' ? '+' : txType === 'transfer' ? '↔ ' : '-';
-        const amount  = `${sign}${item.currency} ${item.amount.toFixed(2)}`;
-        const account = txType === 'transfer' ? `${item.account_name}→${item.counter_account_name}` : item.account_name;
-        return [amount, item.ledger_category, account, item.merchant, item.ledger_date].filter(Boolean);
+        return [
+            signedLedgerAmount(item, { plain: true }),
+            item.ledger_category,
+            ledgerAccountLabel(item, '→'),
+            item.merchant,
+            item.ledger_date,
+        ].filter(Boolean);
     }
     if (item.type === 'diary') {
         const entryTime = item.entry_time ? formatDateTime(item.entry_time) : '';

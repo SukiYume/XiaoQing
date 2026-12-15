@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { trendChart } from '../components/charts.js';
 import { showToast } from '../components/toast.js';
-import { errorMessage, formatAmount, formatMoneyCompact } from '../utils/format.js';
+import { errorMessage, formatAmount, formatMoneyCompact, signedLedgerAmount } from '../utils/format.js';
 import { formatClock, formatDateTime, formatMonthDay } from '../utils/timezone.js';
 import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
@@ -245,16 +245,13 @@ function renderRecentLedger(recentLedger) {
         <div class="dashboard-ledger-list">
             ${recentLedger
                 .map((item) => {
-                    const transactionType = item.transaction_type;
-                    const prefix = transactionType === 'transfer' ? '' : transactionType === 'income' ? '+' : '-';
-                    const amount = `${prefix}${formatAmount(item.amount, item.currency)}`;
                     return `
                     <article class="card dashboard-ledger-item">
                         <div>
                             <strong>${escapeHtml(item.title || '(无摘要)')}</strong>
                             <span>${escapeHtml(item.ledger_category)} · ${item.ledger_date}</span>
                         </div>
-                        <div class="dashboard-ledger-amount ${transactionType}">${amount}</div>
+                        <div class="dashboard-ledger-amount ${item.transaction_type}">${signedLedgerAmount(item, { transferSign: '' })}</div>
                     </article>`;
                 })
                 .join('')}
