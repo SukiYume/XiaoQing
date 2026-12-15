@@ -146,10 +146,6 @@ def _handle_help(keyword: str, context: PluginContextProtocol) -> list[dict[str,
 
     try:
         catalog = context.get_command_catalog()
-        if not catalog:
-            logger.warning(LogEvent("help.empty"))
-            return segments("❌ 暂无命令")
-
         output_format, query, page = _parse_help_request(
             keyword, get_context_command_root(context, "bot_core.help")
         )
@@ -234,15 +230,9 @@ def _parse_help_request(raw: str, root: CommandCatalogNode | None) -> tuple[str,
 
     page = 1
     if tokens and _help_subcommand(root, tokens[0]) == "page":
-        action = tokens.pop(0).casefold()
-        # list/all 是 page 的别名；其后的单个数字表示页码，而不是搜索词。
-        implicit_page = parse_int(tokens[0], minimum=1) if len(tokens) == 1 else None
-        if action == "page" or implicit_page is not None:
-            if tokens:
-                page = implicit_page or _parse_page_number(tokens[0])
-                tokens.pop(0)
-        if tokens:
+        if len(tokens) > 2:
             raise ValueError("分页命令只接受一个页码")
+        page = _parse_page_number(tokens[1]) if len(tokens) == 2 else 1
         return output_format, "", page
 
     if tokens and _help_subcommand(root, tokens[0]) == "search":
@@ -297,7 +287,7 @@ def _page_slice(
 
 
 def _primary_catalog_root(roots: tuple[CommandCatalogNode, ...]) -> CommandCatalogNode:
-    """优先选择子命令最完整的规范入口，而不是兼容快捷入口。"""
+    """插件有几个顶层命令时，取子树最大的那个作为插件的主入口；一样大时取在前的。"""
 
     return max(enumerate(roots), key=lambda item: (len(item[1].walk()), -item[0]))[1]
 
@@ -533,10 +523,9 @@ def _append_menu_footer(
 
 
 def _plugin_menu_nodes(roots: tuple[CommandCatalogNode, ...]) -> tuple[CommandCatalogNode, ...]:
-    primary             = _primary_catalog_root(roots)
-    compatibility_roots = tuple(root for root in roots if root is not primary)
+    primary = _primary_catalog_root(roots)
     if primary.children:
-        return (*primary.children, *compatibility_roots)
+        return (*primary.children, *(root for root in roots if root is not primary))
     return roots
 
 
@@ -654,12 +643,8 @@ def _format_catalog_json(
 def _handle_plugins(context: PluginContextProtocol) -> list[dict[str, Any]]:
     """列出已加载的插件"""
     plugins = context.list_plugins()
-    if not plugins:
-        logger.warning(LogEvent("plugins.empty"))
-        return segments("❌ 暂无插件")
-
-    header = f"🔌 已加载插件 ({len(plugins)}):\n"
-    body   = "\n".join(f"  • {name}" for name in plugins)
+    header  = f"🔌 已加载插件 ({len(plugins)}):\n"
+    body    = "\n".join(f"  • {name}" for name in plugins)
     logger.info(LogEvent("plugins.list", count=len(plugins)))
     return segments(header + body)
 
