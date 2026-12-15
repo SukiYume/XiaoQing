@@ -189,11 +189,9 @@ def _transaction_type_icon(transaction_type: str) -> str:
 def _account_text(item: LedgerItem) -> str:
     """账户展示：转账显示“转出 → 转入”，其余只显示账户。"""
 
-    account = item.account_name or "现金"
-    counter = item.counter_account_name or ""
-    if item.transaction_type == "transfer" and counter:
-        return f"{account} → {counter}"
-    return account
+    if item.transaction_type == "transfer":
+        return f"{item.account_name} → {item.counter_account_name}"
+    return item.account_name
 
 
 def _collect_fields(
@@ -316,9 +314,6 @@ class LedgerHandler(DbOpsMixin):
         group_id: int | str | None = None,
     ) -> CommandMessage:
         """处理记账相关命令"""
-        if not args or not args.strip():
-            return {"status": "success", "message": self._show_usage()}
-
         parts = args.split(maxsplit=1)
         command = parts[0].lower()
         rest    = parts[1] if len(parts) > 1 else ""
@@ -663,9 +658,7 @@ class LedgerHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-        account_line = f"🏦 账户：{item.account_name}"
-        if item.transaction_type == "transfer":
-            account_line += f" → {item.counter_account_name}"
+        account_line  = f"🏦 账户：{_account_text(item)}"
         merchant_line = f"🏷️ 商户：{item.merchant}\n" if item.merchant else ""
         message       = (
             f"✅ 记账成功！\n\n"
@@ -888,7 +881,7 @@ class LedgerHandler(DbOpsMixin):
     def _summarize_items(items: list[LedgerItem]) -> LedgerTotals:
         totals = LedgerTotals()
         for item in items:
-            category = item.ledger_category or "其他"
+            category = item.ledger_category
             if item.transaction_type == "income":
                 totals.income_cents += item.amount_cents
                 totals.income_by_category[category] = (
@@ -905,7 +898,7 @@ class LedgerHandler(DbOpsMixin):
 
     @staticmethod
     def _format_list_item(item: LedgerItem) -> str:
-        transaction_type = item.transaction_type or "expense"
+        transaction_type = item.transaction_type
         account_text     = _account_text(item)
         merchant_text    = f" | 🏷️ {item.merchant}" if item.merchant else ""
         title_text       = f" {item.title}" if item.title else ""
@@ -921,7 +914,7 @@ class LedgerHandler(DbOpsMixin):
     def _format_category_maxima(items: list[LedgerItem]) -> str:
         maxima: dict[tuple[str, str], LedgerItem] = {}
         for item in items:
-            category = item.ledger_category or "其他"
+            category = item.ledger_category
             key      = (currency_code(item.currency), category)
             current  = maxima.get(key)
             if current is None or item.amount_cents > current.amount_cents:
@@ -933,7 +926,7 @@ class LedgerHandler(DbOpsMixin):
         for (_code, category), item in sorted(
             maxima.items(), key=lambda pair: (pair[0][0], -pair[1].amount_cents, pair[0][1])
         ):
-            transaction_type = item.transaction_type or "expense"
+            transaction_type = item.transaction_type
             title_text       = f" {item.title}" if item.title else ""
             lines.append(
                 f"  • {_get_category_icon(category)}{category}: "
@@ -1070,7 +1063,7 @@ class LedgerHandler(DbOpsMixin):
             return item
         display_timezone = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
 
-        tx_type      = item.transaction_type or "expense"
+        tx_type      = item.transaction_type
         icon         = _transaction_type_icon(tx_type)
         cat_icon     = _get_category_icon(item.ledger_category)
         account_text = _account_text(item)
@@ -1078,7 +1071,7 @@ class LedgerHandler(DbOpsMixin):
         message = (
             f"💰 账目详情\n\n"
             f"{icon} {_transaction_type_label(tx_type)} "
-            f"{currency_label(item.currency)}{_format_cents(item.amount_cents)} {item.currency or 'CNY'}\n"
+            f"{currency_label(item.currency)}{_format_cents(item.amount_cents)} {item.currency}\n"
             f"{cat_icon} 分类：{item.ledger_category}\n"
             f"🏦 账户：{account_text}\n"
             f"📝 描述：{item.title or '无'}\n"
@@ -1212,7 +1205,7 @@ class LedgerHandler(DbOpsMixin):
         return {
             "status": "success",
             "message": (
-                f"🗑️ 已删除: {_transaction_type_label(item.transaction_type or 'expense')} "
+                f"🗑️ 已删除: {_transaction_type_label(item.transaction_type)} "
                 f"{currency_label(item.currency)}{_format_cents(item.amount_cents)} {item.title or ''}\n\n"
                 f"{PendoConfig.UNDO_HINT}"
             ),
