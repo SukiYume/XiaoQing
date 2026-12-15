@@ -196,22 +196,19 @@ def resolve_device(catalog: dict[str, Any], query: str) -> tuple[str, dict[str, 
     return matches[0]
 
 
-def capabilities(catalog: dict[str, Any], device: dict[str, Any]) -> dict[str, Any]:
-    caps: dict[str, Any] = deepcopy(
-        catalog["specs"].get(device["model"], {}).get("capabilities", {})
-    )
-    if device["model"] == "miir.light.ir01":
+def capabilities(catalog: dict[str, Any], key: str) -> dict[str, Any]:
+    """编号为 ``key`` 的设备在本次查询里的能力副本；``catalog`` 带着 ``feeding_grams``。"""
+
+    model                = catalog["devices"][key]["model"]
+    caps: dict[str, Any] = deepcopy(catalog["specs"].get(model, {}).get("capabilities", {}))
+    if model == "miir.light.ir01":
         caps = {
-            key: cap
-            for key, cap in caps.items()
+            cap_id: cap
+            for cap_id, cap in caps.items()
             if any(f":{name}:" in cap.get("type", "") for name in ("turn-on", "turn-off"))
         }
-    caps.update(extensions(device["model"]))
-    key = next(
-        (k for k, d in catalog["devices"].items() if d["did"] == device["did"]),
-        device_key(device["did"]),
-    )
-    adapt(device["model"], caps, catalog.get("feeding_grams", {}).get(key))
+    caps.update(extensions(model))
+    adapt(model, caps, catalog["feeding_grams"].get(key))
     localize_capabilities(caps)
     return caps
 
@@ -247,7 +244,7 @@ def inventory(catalog: dict[str, Any]) -> str:
 
 def describe(catalog: dict[str, Any], query: str, page: int = 1, *, raw: bool = False) -> str:
     key, device = resolve_device(catalog, query)
-    caps = capabilities(catalog, device)
+    caps = capabilities(catalog, key)
     if raw:
         # 接口视图显示原始规格，每页最多六项。
         items = list(caps.items())

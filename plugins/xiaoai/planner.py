@@ -102,8 +102,7 @@ async def plan(
     prefetched = {}
     if 1 <= len(preload_ids) <= 4:
         candidate = {
-            key: devices[key] | {"capabilities": capabilities(catalog, catalog["devices"][key])}
-            for key in preload_ids
+            key: devices[key] | {"capabilities": capabilities(catalog, key)} for key in preload_ids
         }
         if len(json.dumps(candidate, ensure_ascii=False)) <= PREFETCH_MAX_CHARS:
             prefetched = candidate
@@ -151,10 +150,7 @@ async def plan(
         ):
             raise BridgeError("请求对应的设备尚未确定，请指定设备名称。")
         ids    = selected_ids
-        subset = {
-            key: devices[key] | {"capabilities": capabilities(catalog, catalog["devices"][key])}
-            for key in ids
-        }
+        subset = {key: devices[key] | {"capabilities": capabilities(catalog, key)} for key in ids}
         if len(json.dumps(subset, ensure_ascii=False)) > 65000:
             raise BridgeError("本次设备规格较多，请分设备提出请求。")
         result = await _json(

@@ -74,7 +74,7 @@ def validate_plan(catalog: dict[str, Any], plan: Any) -> list[dict[str, Any]]:
             raise BridgeError("操作需要指定设备编号。")
         key, device = resolve_device(catalog, op["device"])
         if key not in schemas:
-            schemas[key] = capabilities(catalog, device)
+            schemas[key] = capabilities(catalog, key)
         cap_id = op.get("capability")
         cap    = schemas[key].get(cap_id) if isinstance(cap_id, str) else None
         if cap is None:

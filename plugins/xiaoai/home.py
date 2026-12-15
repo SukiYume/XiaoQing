@@ -53,9 +53,7 @@ def save_preference(
         parts = text[3:].strip().rsplit(" ", 1)
         if len(parts) == 1 and parts[0].isdecimal():
             feeders = [
-                k
-                for k, d in devices["devices"].items()
-                if food_out_actions(catalog.capabilities(devices, d))
+                k for k in devices["devices"] if food_out_actions(catalog.capabilities(devices, k))
             ]
             if len(feeders) != 1:
                 raise BridgeError("请指定喂食器：小爱 份量 <设备名> 10")
@@ -63,7 +61,7 @@ def save_preference(
         if len(parts) != 2 or not parts[1].isdecimal():
             raise BridgeError("设置每份 10 克：小爱 份量 10\n有多台喂食器时：小爱 份量 <设备名> 10")
         key, device = catalog.resolve_device(devices, parts[0])
-        actions = food_out_actions(catalog.capabilities(devices, device))
+        actions = food_out_actions(catalog.capabilities(devices, key))
         grams   = int(parts[1])
         if len(actions) != 1 or len(actions[0]["inputs"]) != 1 or grams <= 0:
             raise BridgeError("请指定支持单次按量出粮的喂食器和正整数克数。")

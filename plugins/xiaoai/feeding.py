@@ -95,9 +95,10 @@ def _number(text: str) -> int | None:
 
 
 def check_requested_amount(
-    texts: Sequence[str], items: list[dict[str, Any]], settings: dict[str, Any]
+    texts: Sequence[str], items: list[dict[str, Any]], catalog: dict[str, Any]
 ) -> None:
-    """按原话核对出粮量；``texts`` 是原话和后续补充，以最后一次说出数量的那句为准。"""
+    """按原话核对出粮量；``texts`` 是原话和后续补充，以最后一次说出数量的那句为准。
+    ``catalog`` 带着每台喂食器每份的估算克数 ``feeding_grams``。"""
 
     feeds = [i for i in items if is_food_out(i["cap"])]
     if not feeds:
@@ -122,7 +123,7 @@ def check_requested_amount(
         raise BridgeError("出粮已拦截：出粮量需要正整数，并能换算为设备的整份。")
     item = feeds[0]
     if unit == "份":
-        per = settings.get("feeding_grams", {}).get(item["operation"]["device"])
+        per = catalog["feeding_grams"].get(item["operation"]["device"])
         if per is None:
             raise BridgeError("出粮已拦截：请先用“小爱 份量 10”设置每份的估算克数。")
         count *= per

@@ -67,8 +67,9 @@ def env(tmp_path, monkeypatch):
     model  = "test.device"
     device = {"did": "123", "name": "台灯", "model": model, "online": True, "room": ""}
     cat    = {
-        "devices": {"d1": device},
-        "specs"  : {model: {"capabilities": catalog.normalize_spec(spec)}},
+        "devices"      : {"d1": device},
+        "specs"        : {model: {"capabilities": catalog.normalize_spec(spec)}},
+        "feeding_grams": {},
     }
     io = SimpleNamespace(
         miot_set_props=AsyncMock(return_value=[0]),
