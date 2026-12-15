@@ -192,7 +192,7 @@ class TestMessageFlow:
         handler.assert_awaited_once()
 
         await dispatcher.handle_event(group_message(exit_word))
-        assert not await session_manager.exists(12345, 50001)
+        assert await session_manager.peek(12345, 50001) is None
         handler.assert_awaited_once()
 
     @pytest.mark.integration
