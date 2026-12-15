@@ -270,6 +270,6 @@ def preset_range(preset: str, today: date) -> tuple[date, date] | None:
         return date(today.year, (today.month - 1) // 3 * 3 + 1, 1), today
     if preset == "year":
         return date(today.year, 1, 1), today
-    if preset == "last_year" and today.year > 1:
+    if preset == "last_year":
         return date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
     return None

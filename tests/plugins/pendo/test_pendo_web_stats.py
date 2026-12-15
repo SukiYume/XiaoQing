@@ -128,9 +128,9 @@ def test_event_stats_counts_graph_leaves_and_uses_trimmed_collection_category(db
             event_collection_kind = "multi_node",
         )
 
-    data = stats_api.stats_overview(range_str="2026-03-01..2026-03-31", owner_id=owner_id, db=db)[
-        "data"
-    ]["events"]
+    data = stats_api.stats_overview(
+        start_date="2026-03-01", end_date="2026-03-31", owner_id=owner_id, db=db
+    )["data"]["events"]
 
     assert data["total"] == 2
     assert data["categories"] == [{"name": "学术", "value": 2}]
@@ -211,7 +211,7 @@ def test_five_summaries_apply_owner_and_local_dates(db):
         ):
             db.insert_item({"owner_id": user, "type": kind, "title": "合成条目", **fields})
     with api_client(db, owner, stats_api.router) as client:
-        period = {"range": f"{day}..{day}"}
+        period = {"start_date": day, "end_date": day}
         overview = client.get("/stats/overview", params={**period, "currency": "USD"}).json()[
             "data"
         ]

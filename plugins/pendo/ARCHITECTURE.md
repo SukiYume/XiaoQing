@@ -432,7 +432,7 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `d
 | `/api/events/collections/{id}/detail`、`/api/events/{id}/detail` | GET | `events.py` | 集合和单条日程的详情 |
 | `/api/events/{id}/reminders/confirmation` | PUT | `events.py` | 提前确认或重新开启一个提醒 |
 | `/api/dashboard` | GET | `stats.py` | 总览页数据 |
-| `/api/stats/overview` | GET | `stats.py` | 统计页的整组数据（`analytics/stats_overview.py`）：所选时段内各模块的走势、分布和排行，全年活动，近 6 个月收支对比。时段 45 天以内按日、210 天以内按周、更长按月分桶；`range=all` 从最早一条记录算到最晚一条 |
+| `/api/stats/overview` | GET | `stats.py` | 统计页的整组数据（`analytics/stats_overview.py`）：所选时段内各模块的走势、分布和排行，全年活动，近 6 个月收支对比。时段由 `start_date` 和 `end_date` 给出，`range=all` 从最早一条记录算到最晚一条；45 天以内按日、210 天以内按周、更长按月分桶 |
 | `/api/stats/ledger/insights`、`/api/stats/tasks/overview`、`/api/stats/notes/overview`、`/api/stats/diary/overview` | GET | `stats.py` | 记账、待办、笔记和日记页的统计 |
 | `/api/search` | GET | `search.py` | 跨类型全文搜索 |
 | `/api/settings` | GET、PUT | `settings.py` | 读取和修改个人设置 |

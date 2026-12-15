@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -17,40 +17,15 @@ from ..analytics.notes_overview import build_notes_overview
 from ..analytics.stats_overview import build_stats_overview
 from ..analytics.task_overview import build_task_overview
 from ..deps import get_current_user, get_db
-from ..utils import clean_optional_text, parse_day_range, preset_range, resolve_today
+from ..utils import clean_optional_text, parse_day_range, resolve_today
 
 router     = APIRouter()
 JsonObject = dict[str, Any]
-StatsRange = Annotated[str | None, Query(alias="range", max_length=64)]
+StatsRange = Annotated[Literal["all"] | None, Query(alias="range")]
 DateQuery = Annotated[str | None, Query(max_length=10)]
 DayQuery = Annotated[str, Query(max_length=10)]
 TextQuery = Annotated[str | None, Query(max_length=120)]
 ITEM_KINDS = ("event", "task", "note", "diary", "ledger")
-
-
-def _parse_range(range_str: str | None, *, today: date) -> tuple[date, date]:
-    """把预设、月份或显式区间解析为规范化的闭区间日期。
-
-    ``all`` 不在这里解析：它的边界取自条目数据，见 :func:`_resolve_stats_range`。
-    """
-
-    value = (range_str or "month").strip() or "month"
-    if (bounds := preset_range(value, today)) is not None:
-        start_day, end_day = bounds
-    elif ".." in value:
-        parts = value.split("..")
-        if len(parts) != 2:
-            raise ValueError("日期范围只能包含一个 '..' 分隔符")
-        start_day, end_day = parse_day_range(parts[0], parts[1])
-    elif len(value) == 7 and value[4] == "-":
-        try:
-            start_day = date.fromisoformat(f"{value}-01")
-        except ValueError as exc:
-            raise ValueError("月份范围必须使用 YYYY-MM 格式") from exc
-        end_day = month_bounds(start_day)[1]
-    else:
-        raise ValueError("不支持的统计日期范围")
-    return start_day, end_day
 
 
 def _resolve_stats_range(
@@ -62,22 +37,20 @@ def _resolve_stats_range(
     db: Database,
     owner_id: str,
 ) -> tuple[date, date]:
-    """解析路由日期参数，并统一转换为可读的 422 错误。
+    """统计时段：起止日期，或者 ``range=all``。
 
-    ``all`` 从各模块最早一条记录算到最晚一条；还没有记录时是今天。
+    ``all`` 从各模块最早一条记录算到最晚一条；还没有记录时是今天。起止日期写错时返回 422。
     """
 
+    if range_str == "all" and start_date is None and end_date is None:
+        bounds = [db.get_item_date_bounds(owner_id, kind) for kind in ITEM_KINDS]
+        first  = min(
+            (str(row["start"]) for row in bounds if row["start"]), default=today.isoformat()
+        )
+        last = max((str(row["end"]) for row in bounds if row["end"]), default=today.isoformat())
+        return date.fromisoformat(first), date.fromisoformat(last)
     try:
-        if start_date is not None or end_date is not None:
-            return parse_day_range(start_date, end_date)
-        if (range_str or "").strip() == "all":
-            bounds = [db.get_item_date_bounds(owner_id, kind) for kind in ITEM_KINDS]
-            first  = min(
-                (str(row["start"]) for row in bounds if row["start"]), default=today.isoformat()
-            )
-            last = max((str(row["end"]) for row in bounds if row["end"]), default=today.isoformat())
-            return date.fromisoformat(first), date.fromisoformat(last)
-        return _parse_range(range_str, today=today)
+        return parse_day_range(start_date, end_date)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
