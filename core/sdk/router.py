@@ -254,15 +254,9 @@ def get_context_command_root(context: Any, code: str) -> CommandCatalogNode | No
     if isinstance(invocation, CommandInvocation) and invocation.root.code == code:
         return invocation.root
     getter = getattr(context, "get_command_catalog", None)
-    if not callable(getter):
+    if getter is None:
         return None
-    catalog = getter()
-    if not isinstance(catalog, (tuple, list)):
-        return None
-    return next(
-        (root for root in catalog if isinstance(root, CommandCatalogNode) and root.code == code),
-        None,
-    )
+    return next((root for root in getter() if root.code == code), None)
 
 
 def resolve_context_command_invocation(
