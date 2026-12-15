@@ -1,4 +1,5 @@
-# 部署配置与通道共用的地址校验、凭据检查和快照读取。
+"""部署配置与通道共用的地址校验、凭据检查和快照读取。"""
+
 import copy
 import hmac
 import ipaddress

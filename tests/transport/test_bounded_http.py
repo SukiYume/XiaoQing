@@ -1,4 +1,5 @@
-# 验证 HTTP 请求的连接、读取、解压和总响应预算。
+"""验证 HTTP 请求的连接、读取、解压和总响应预算。"""
+
 from __future__ import annotations
 
 import gzip
@@ -82,12 +83,11 @@ class NeverReadAsyncContent:
 
 @dataclass
 class AsyncResponse:
-    status: int = 200
-    url: str    = "https://example.test/data"
+    status : int = 200
+    url    : str = "https://example.test/data"
     headers: dict[str, str] = field(default_factory=lambda: {"Content-Type": "application/json"})
-    chunks: list[bytes] = field(default_factory=lambda: [b"{}"])
-    content_length: int | None = None
-    closed: bool               = False
+    chunks : list[bytes] = field(default_factory=lambda: [b"{}"])
+    closed : bool = False
 
     def __post_init__(self) -> None:
         self.content = AsyncContent(self.chunks)

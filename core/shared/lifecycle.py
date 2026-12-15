@@ -62,9 +62,6 @@ class BackgroundTasks:
         await asyncio.gather(*pending, return_exceptions=True)
 
 
-# 按键互斥池：同一个键同时只有一个任务持有，等待者和持有者都算使用者，用完的键立即回收。
-
-
 @dataclass
 class _Entry:
     lock : asyncio.Lock
@@ -72,6 +69,8 @@ class _Entry:
 
 
 class AsyncKeyedLockPool:
+    """按键互斥：同一个键同时只有一个任务持有，等待者和持有者都算使用者，用完的键立即回收。"""
+
     def __init__(self) -> None:
         self._entries: dict[Hashable, _Entry] = {}
 

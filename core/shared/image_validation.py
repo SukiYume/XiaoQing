@@ -1,4 +1,5 @@
-# 图片输入边界：统一验证不可信图片字节和本地文件。
+"""图片输入边界：统一验证不可信图片字节和本地文件。"""
+
 from __future__ import annotations
 
 import io

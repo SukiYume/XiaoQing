@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 BUNDLED_PERSONA_FILE = Path(__file__).resolve().parents[1] / "persona.md"
 
-# 运行时默认值：这里只保留确实被生产代码消费的默认配置。
+# 运行时默认值
 DEFAULT_SESSION_TIMEOUT_SEC                  = 300.0
 DEFAULT_MAX_CONCURRENCY                      = 5
 DEFAULT_INBOUND_WS_MAX_WORKERS               = 8

@@ -80,10 +80,7 @@ def atomic_write_bytes(path: Path, payload: bytes) -> None:
             finally:
                 os.close(directory_fd)
     except BaseException:
-        try:
-            os.unlink(temp_name)
-        except FileNotFoundError:
-            pass
+        Path(temp_name).unlink(missing_ok=True)
         raise
 
 

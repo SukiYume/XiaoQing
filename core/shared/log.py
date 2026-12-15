@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 LevelName = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
+logger = logging.getLogger(__name__)
 
 _LOG_FILE_NAME  = "xiaoqing.log"
 _DATE_FORMAT    = "%Y-%m-%d %H:%M:%S"
@@ -31,8 +32,10 @@ _CONSOLE_FORMAT = "%(asctime)s [%(levelname)s] [%(request_id)s] %(name)s: %(mess
 _FILE_FORMAT    = (
     "%(asctime)s [%(levelname)s] [%(request_id)s] %(name)s (%(filename)s:%(lineno)d): %(message)s"
 )
-_MAX_MESSAGE_CHARS = 4000
-_PROJECT_ROOT      = Path(__file__).resolve().parents[2]
+_MAX_MESSAGE_CHARS   = 4000
+_MAX_EXCEPTION_CHAIN = 8
+_SLOW_CALL_SECONDS   = 5.0  # 超过这个秒数的插件调用算慢调用
+_PROJECT_ROOT        = Path(__file__).resolve().parents[2]
 # 项目自己的 logger（``__main__``、``main`` 是进程入口）：``logging.level`` 管它们，它们不用
 # LogEvent 的记录照常格式化。其余都是第三方库：默认 WARNING，``level`` 更严时跟着更严，
 # 记录的格式化参数按字段规则脱敏。
@@ -111,10 +114,8 @@ class _RequestIdFilter(logging.Filter):
 
 
 # ============================================================
-# 异常：类型、位置和状态码，不含异常消息
+# 异常：类型和位置，不含异常消息
 # ============================================================
-
-_MAX_EXCEPTION_CHAIN = 8
 
 
 def exception_location(exc: BaseException) -> str | None:
@@ -360,22 +361,20 @@ def asyncio_exception_handler(loop: asyncio.AbstractEventLoop, context: dict[str
     )
 
 
-logger = logging.getLogger(__name__)
+# ============================================================
+# 插件命令的调用统计（``/metrics``）
+# ============================================================
 
 
-_SLOW_CALL_SECONDS = 5.0
-
-
-### 一组调用的累计统计
 @dataclass
 class ExecutionStats:
-    """执行统计数据"""
+    """一组调用的累计次数、耗时、慢调用和错误。"""
 
     total_calls: int   = 0
     total_time : float = 0.0
     min_time   : float = float("inf")
     max_time   : float = 0.0
-    slow_calls : int   = 0  # 超过 _SLOW_CALL_SECONDS 的调用次数
+    slow_calls : int   = 0
     errors     : int   = 0
 
     def record(self, duration: float, is_error: bool = False) -> None:
@@ -411,9 +410,11 @@ class ExecutionStats:
         }
 
 
-### 性能指标收集器
 class MetricsCollector:
-    """``record_plugin_execution`` 保留 async 签名，因为 ``PluginContext.metrics`` 是插件接口。"""
+    """按插件和全局累计调用统计。
+
+    ``record_plugin_execution`` 是插件接口（``context.metrics``），所以保留 async 签名。
+    """
 
     def __init__(self) -> None:
         self._plugin_stats: dict[str, ExecutionStats] = defaultdict(ExecutionStats)

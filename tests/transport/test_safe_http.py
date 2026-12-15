@@ -1,4 +1,5 @@
-# 验证不可信 URL 的地址解析、重定向和内网访问限制。
+"""验证不可信 URL 的地址解析、重定向和内网访问限制。"""
+
 from __future__ import annotations
 
 import asyncio

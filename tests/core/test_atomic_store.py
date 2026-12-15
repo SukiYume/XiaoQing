@@ -1,3 +1,5 @@
+"""原子写入、JSON 读写、有界文件缓存和私有目录的权限。"""
+
 from __future__ import annotations
 
 import json
@@ -9,7 +11,6 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from core.shared import atomic_store
-from core.shared import atomic_store as private_files
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits, load_json, write_json
 from tests.helpers.filesystem_faults import fail_replace_onto
 
@@ -92,8 +93,8 @@ def test_bounded_file_cache_enforces_lru_ttl_entry_and_byte_limits(tmp_path):
 
 def test_write_private_json_replaces_the_target_atomically(tmp_path):
     path = tmp_path / "secrets" / "token.json"
-    private_files.write_private_json(path, {"token": "旧的"})
-    private_files.write_private_json(path, {"token": "新的"})
+    atomic_store.write_private_json(path, {"token": "旧的"})
+    atomic_store.write_private_json(path, {"token": "新的"})
     assert json.loads(path.read_text(encoding="utf-8")) == {"token": "新的"}
     assert [child.name for child in path.parent.iterdir()] == ["token.json"], "临时文件不留下"
 
@@ -101,8 +102,8 @@ def test_write_private_json_replaces_the_target_atomically(tmp_path):
 @pytest.mark.skipif(os.name == "nt", reason="POSIX 权限位")
 def test_private_files_are_owner_only_on_posix(tmp_path):
     directory = tmp_path / "secrets"
-    private_files.protect_directory(directory)
-    private_files.write_private_json(directory / "token.json", {"token": "x"})
+    atomic_store.protect_directory(directory)
+    atomic_store.write_private_json(directory / "token.json", {"token": "x"})
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
     assert stat.S_IMODE((directory / "token.json").stat().st_mode) == 0o600
 
@@ -110,9 +111,9 @@ def test_private_files_are_owner_only_on_posix(tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="Windows ACL")
 def test_protect_directory_restricts_the_acl_to_the_current_user_on_windows(tmp_path, monkeypatch):
     calls: list[list[str]] = []
-    monkeypatch.setattr(private_files.subprocess, "check_output", lambda *a, **k: "host\\me\n")
-    monkeypatch.setattr(private_files.subprocess, "run", lambda cmd, **k: calls.append(cmd))
+    monkeypatch.setattr(atomic_store.subprocess, "check_output", lambda *a, **k: "host\\me\n")
+    monkeypatch.setattr(atomic_store.subprocess, "run", lambda cmd, **k: calls.append(cmd))
     directory = tmp_path / "secrets"
-    private_files.protect_directory(directory)
+    atomic_store.protect_directory(directory)
     assert directory.is_dir()
     assert calls == [["icacls", str(directory), "/inheritance:r", "/grant:r", "host\\me:(OI)(CI)F"]]

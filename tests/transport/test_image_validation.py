@@ -1,5 +1,4 @@
-# 验证不可信图片在尺寸、格式和解码边界受到统一约束。
-"""Shared untrusted-image validation boundaries."""
+"""验证不可信图片在尺寸、格式和解码边界受到统一约束。"""
 
 from __future__ import annotations
 
