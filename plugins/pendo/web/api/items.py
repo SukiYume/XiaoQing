@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictInt
@@ -47,7 +47,6 @@ ALLOWED_DATE_FIELDS_BY_TYPE: Final[dict[str | None, frozenset[str]]] = {
 
 _ITEM_CHANGED: Final = "Item changed by another request; refresh and retry"
 
-DATE_ONLY_FIELDS   : Final = frozenset({"plan_date", "diary_date", "ledger_date"})
 ALLOWED_SORT_FIELDS: Final = frozenset(Database._ALLOWED_SORT_FIELDS)
 
 
@@ -238,7 +237,7 @@ def _resolve_date_filters(
     if reversed_range:
         raise HTTPException(status_code=422, detail="start_date cannot exceed end_date")
     resolved_field = date_field or DEFAULT_DATE_FIELDS[item_type]
-    if resolved_field not in DATE_ONLY_FIELDS:
+    if resolved_field not in Database.DATE_ONLY_FIELDS:
         if len(start_text) == 10:
             start_text = f"{start_text}T00:00:00"
         if len(end_text) == 10:
@@ -358,10 +357,8 @@ def item_date_bounds(
     db: Database                 = Depends(get_db),
 ) -> dict[str, object]:
     """返回当前所有者数据的本地自然日边界，覆盖未来记录。"""
-    item_type = normalize_item_type_query(type)
-    if item_type is None:
-        raise HTTPException(status_code=422, detail="type is required")
-    filters = ledger_filters(transaction_type, account_name, None, None, amount_min, amount_max)
+    item_type = cast(str, normalize_item_type_query(type))
+    filters   = ledger_filters(transaction_type, account_name, None, None, amount_min, amount_max)
     for key, value in (("tags", tags), ("keyword", keyword)):
         if value := clean_optional_text(value):
             filters[key] = value
@@ -475,9 +472,7 @@ def create_item(
     """新建一个条目，没有提交的字段取默认值。"""
 
     fields = body.model_dump(exclude_unset=True)
-    item_type = normalize_item_type_query(fields.pop("type"))
-    if item_type is None:
-        raise HTTPException(status_code=422, detail="Item type is required")
+    item_type = cast(str, normalize_item_type_query(fields.pop("type")))
     try:
         item = item_operations.create_item(db, owner_id, ItemType(item_type), fields)
     except ValueError as exc:

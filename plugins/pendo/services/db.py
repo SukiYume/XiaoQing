@@ -73,8 +73,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         "created_at",
         "ledger_date",
     }
-    _DATE_ONLY_FIELDS = frozenset({"plan_date", "diary_date", "ledger_date"})
-    _TIMESTAMP_FIELDS = frozenset(ALLOWED_DATE_FIELDS - _DATE_ONLY_FIELDS)
+    DATE_ONLY_FIELDS = frozenset({"plan_date", "diary_date", "ledger_date"})
+    _TIMESTAMP_FIELDS = frozenset(ALLOWED_DATE_FIELDS - DATE_ONLY_FIELDS)
     _EXACT_FILTER_FIELDS: ClassVar[tuple[str, ...]] = (
         "type",
         "category",

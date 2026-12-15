@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, tzinfo
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import Any, Final, cast
 
 from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
 from ..core.types import CommandMessage
 from ..models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
+from ..services.db import Database
 from ..utils.currency import currency_label
 from ..utils.formatters import (
     PRIORITY_ICONS,
@@ -42,9 +43,6 @@ from ..utils.validators import (
     validate_tag,
 )
 
-if TYPE_CHECKING:
-    from ..services.db import Database
-
 SearchItem    = EventItem | TaskItem | DiaryItem | NoteItem | LedgerItem
 SearchFilters = dict[str, Any]
 
@@ -72,8 +70,7 @@ _DATE_FIELD_BY_TYPE: Final = {
     "ledger": "ledger_date",
     "note"  : "created_at",
 }
-_DATE_ONLY_SEARCH_FIELDS: Final = frozenset({"plan_date", "diary_date", "ledger_date"})
-_TYPE_ACTION_HINTS      : Final[dict[str, str]] = {
+_TYPE_ACTION_HINTS: Final[dict[str, str]] = {
     "event" : "/pendo event view <id>",
     "task"  : "/pendo todo view <id>",
     "note"  : "/pendo note view <id>",
@@ -187,7 +184,7 @@ class SearchHandler:
         start_date, end_date = parse_search_date_range(range_value, now=user_now, strict=True)
         date_field = _DATE_FIELD_BY_TYPE.get(str(filters.get("type") or ""), "created_at")
         filters["date_field"] = date_field
-        if date_field in _DATE_ONLY_SEARCH_FIELDS:
+        if date_field in Database.DATE_ONLY_FIELDS:
             start_date = start_date[:10] if start_date else None
             end_date   = end_date[:10] if end_date else None
         if start_date:

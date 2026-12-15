@@ -101,14 +101,13 @@ def _calendar_item_payload(entry: JsonObject) -> JsonObject:
 
 
 def _format_task_meta(task: JsonObject, today_key: str) -> str:
-    """拼接任务状态与计划日（``plan_key``：计划日优先，没有则取本地截止日）。"""
+    """拼接未完成待办的计划日（``plan_key``：计划日优先，没有则取本地截止日）。"""
 
-    status  = {"open": "待办", "done": "已完成", "cancelled": "已取消"}[task["status"]]
     due_key = task["plan_key"]
     if not due_key:
-        return status
+        return "待办"
     due_label = "今天" if due_key == today_key else due_key[5:].replace("-", "/")
-    return f"{status} · {due_label}"
+    return f"待办 · {due_label}"
 
 
 def _event_rows(db: Database, owner_id: str, start_day: date, end_day: date) -> list[JsonObject]:

@@ -15,8 +15,8 @@ JsonObject = dict[str, Any]
 # “再往后一周”的天数：计划日在今天之后、不晚于今天加这么多天的任务算“接下来”。
 _UP_NEXT_DAYS = 7
 
-# 计划日优先、没有计划日用本地截止日；今天之前是逾期、今天起一周内是接下来。任务页的 tasks.js
-# 在浏览器里用同一规则分桶，两处必须保持一致。
+# 计划日优先、没有计划日用本地截止日；今天之前是逾期、今天起一周内是接下来。任务页的 tasks.js 和
+# 统计页的 stats_overview 用同一规则分桶，几处必须保持一致。
 _TASK_PLAN_KEY_SQL = "COALESCE(plan_date, pendo_local_date(deadline_at, :timezone))"
 
 _TASK_PAYLOAD_FIELDS = (
@@ -59,7 +59,7 @@ def build_task_widget_overview(
     rows = conn.execute(
         active_cte
         + """
-        SELECT title, status, plan_key
+        SELECT title, plan_key
         FROM active
         ORDER BY
           CASE

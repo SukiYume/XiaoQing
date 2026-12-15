@@ -11,25 +11,13 @@ from typing import Any, Final
 from ...config import PendoConfig
 from ...services.db import Database
 from ...utils.identifiers import new_internal_id
+from ...utils.time_utils import ITEM_DATETIME_FIELDS
 from .bundle_import import inspect_bundle_bytes
 
 _DEMO_PREFIX         : Final = "demo_web_"
 _DEMO_TEMPLATE_PATH  : Final = Path(__file__).resolve().parent / "assets" / "demo_bundle.pendo.zip"
 _DEMO_TEMPLATE_ANCHOR: Final = date(2026, 4, 8)
-_DATE_FIELDS         : Final = ("ledger_date", "diary_date", "plan_date")
-_DATETIME_FIELDS     : Final = (
-    "created_at",
-    "updated_at",
-    "start_time",
-    "end_time",
-    "deadline_at",
-    "entry_time",
-    "completed_at",
-    "cancelled_at",
-    "last_viewed",
-    "deleted_at",
-)
-_DEMO_CREATE_LOCK = threading.Lock()
+_DEMO_CREATE_LOCK            = threading.Lock()
 
 
 class DemoCapacityError(RuntimeError):
@@ -154,8 +142,8 @@ def _transform_demo_record(
 
     transformed = {**record, "id": id_map[record["id"]]}
     for fields, shift in (
-        (_DATE_FIELDS, _shift_date_text),
-        (_DATETIME_FIELDS, _shift_datetime_text),
+        (Database.DATE_ONLY_FIELDS, _shift_date_text),
+        (ITEM_DATETIME_FIELDS, _shift_datetime_text),
     ):
         for field in fields:
             if transformed.get(field):

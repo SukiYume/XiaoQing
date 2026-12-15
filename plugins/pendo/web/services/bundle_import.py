@@ -44,10 +44,6 @@ def normalize_import_payload(
     base.pop("version", None)
     base["created_at"] = base.get("created_at") or default_timestamp
     base["updated_at"] = base.get("updated_at") or base["created_at"]
-    if item_type == "task" and base.get("status") == "done":
-        base["completed_at"] = base.get("completed_at") or default_timestamp
-    if item_type == "task" and base.get("status") == "cancelled":
-        base["cancelled_at"] = base.get("cancelled_at") or default_timestamp
 
     if not isinstance(base["context"].get("import"), dict):
         base["context"].pop("import", None)

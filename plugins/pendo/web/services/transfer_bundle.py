@@ -264,16 +264,15 @@ def _parse_record_line(line: str, *, item_type: str, path: str, line_number: int
     if not isinstance(record, dict):
         raise BundleValidationError(f"Record in {path}:{line_number} must be a JSON object")
 
+    # _type 和 _schema 可以省略，写了就必须和文件、格式版本一致
     record_type = record.get("_type")
-    if record_type is None:
-        record["_type"] = item_type
-    elif record_type != item_type:
+    if record_type is not None and record_type != item_type:
         raise BundleValidationError(f"Record type mismatch in {path}:{line_number}")
 
     record_schema = record.get("_schema")
-    if record_schema is None:
-        record["_schema"] = TRANSFER_VERSION
-    elif type(record_schema) is not int or record_schema != TRANSFER_VERSION:
+    if record_schema is not None and (
+        type(record_schema) is not int or record_schema != TRANSFER_VERSION
+    ):
         raise BundleValidationError(f"Unsupported schema in {path}:{line_number}")
 
     record["_bundle_line"] = line_number
