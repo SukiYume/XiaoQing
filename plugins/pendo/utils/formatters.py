@@ -50,8 +50,9 @@ TYPE_LABELS    = {"event": "日程", "task": "待办", "note": "笔记", "diary"
 SECTION_LABELS = {**TYPE_LABELS, "ledger": "记账"}
 TYPE_NAMES     = {kind: f"{TYPE_ICONS[kind]} {label}" for kind, label in SECTION_LABELS.items()}
 
-# 账目交易类型名称
+# 账目交易类型名称，以及金额前表示收支方向的符号（转账符号后带一个空格）
 TRANSACTION_TYPE_LABELS = {"income": "收入", "expense": "支出", "transfer": "转账"}
+TRANSACTION_SIGNS       = {"income": "+", "expense": "-", "transfer": "↔ "}
 
 TAG_NAME_PATTERN = r"[\w\u4e00-\u9fa5-]+"
 TAG_TOKEN_RE     = re.compile(rf"(?<!\S)#({TAG_NAME_PATTERN})(?=\s|$)")

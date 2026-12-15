@@ -16,6 +16,7 @@ from ..utils.currency import currency_label
 from ..utils.formatters import (
     PRIORITY_ICONS,
     TAG_TOKEN_RE,
+    TRANSACTION_SIGNS,
     TRANSACTION_TYPE_LABELS,
     TYPE_ICONS,
     TYPE_NAMES,
@@ -74,7 +75,6 @@ _TYPE_ACTION_HINTS: Final[dict[str, str]] = {
     "diary" : "/pendo diary view <日期或ID>",
     "ledger": "/pendo ledger view <id>",
 }
-_TRANSACTION_SIGNS: Final = {"income": "+", "expense": "-", "transfer": "↔"}
 
 
 class SearchHandler:
@@ -306,7 +306,8 @@ class SearchHandler:
         icon      = TYPE_ICONS[item.type.value]
         main_line = f"• {icon} {title}"
         if isinstance(item, LedgerItem):
-            sign = _TRANSACTION_SIGNS.get(item.transaction_type, "-")
+            # 搜索结果里符号紧贴金额
+            sign = TRANSACTION_SIGNS[item.transaction_type].rstrip()
             main_line += f"  {sign}{currency_label(item.currency)}{item.amount_cents / 100:.2f}"
         elif isinstance(item, TaskItem):
             main_line += f" {ItemFormatter.format_status_icon(item.status.value)}"
