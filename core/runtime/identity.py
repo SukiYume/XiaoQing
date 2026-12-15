@@ -377,7 +377,7 @@ class AppIdentityService:
         return not self.admin_ids.isdisjoint((owner, *self.registry.aliases(owner)))
 
     def is_admin(self, user_id: PeerId | None, channel_id: str | None = None) -> bool:
-        if type(user_id) not in (str, int) or user_id is None:
+        if user_id is None:
             return False
         return self._has_admin(self.resolve_owner(channel_name(channel_id), user_id))
 
@@ -385,24 +385,17 @@ class AppIdentityService:
         self,
         event: Mapping[str, Any],
         *,
-        user_id: PeerId | None,
+        user_id: PeerId,
         group_id: PeerId | None,
         is_private: bool,
         channel_id: str | None = None,
     ) -> PluginPrincipal:
+        """给发消息的人签发主体。群里的角色只认事件里同一个人的 ``sender.role``。"""
+
         channel = channel_name(channel_id)
-        role    = "unknown"
-        sender  = event.get("sender")
-        if group_id is not None and isinstance(sender, Mapping):
-            try:
-                sender_matches = user_id is not None and peer_text(sender["user_id"]) == peer_text(
-                    user_id
-                )
-            except (KeyError, TypeError, ValueError):
-                sender_matches = False
-            candidate_role = str(sender.get("role", "") or "").strip().lower()
-            if sender_matches and candidate_role in {"owner", "admin", "member"}:
-                role = candidate_role
+        sender = event.get("sender") or {}
+        is_sender = "user_id" in sender and peer_text(sender["user_id"]) == peer_text(user_id)
+        role = sender.get("role", "unknown") if group_id is not None and is_sender else "unknown"
         return self.issue(
             kind         = "user",
             user_id      = user_id,
@@ -428,26 +421,24 @@ class AppIdentityService:
             unattended   = True,
         )
 
-    def issue(
-        self,
-        *,
-        kind: str,
-        delivery_targets: tuple[DeliveryTarget, ...] | None = None,
-        **fields: Any,
-    ) -> PluginPrincipal:
-        user, group = fields.get("user_id"), fields.get("group_id")
-        if kind != "user":
-            fields.setdefault("channel_id", "")
-        elif user is not None:
+    def issue(self, *, kind: str, **fields: Any) -> PluginPrincipal:
+        """签发并登记主体。用户主体按此刻的绑定关系填 ``person_id``，投递目标是这次所在的私聊或群。"""
+
+        if kind == "user":
+            user, group = fields["user_id"], fields.get("group_id")
             channel = channel_name(fields.get("channel_id"))
-            fields.update(channel_id=channel, person_id=self.resolve_owner(channel, user))
-            if delivery_targets is None:
+            fields.update(
+                channel_id       = channel,
+                person_id        = self.resolve_owner(channel, user),
                 delivery_targets = (
                     DeliveryTarget("private", user, channel)
                     if group is None
                     else DeliveryTarget("group", group, channel),
-                )
-        principal = PluginPrincipal(kind=kind, delivery_targets=delivery_targets or (), **fields)  # type: ignore[arg-type]
+                ),
+            )
+        else:
+            fields.setdefault("channel_id", "")
+        principal = PluginPrincipal(kind=kind, **fields)  # type: ignore[arg-type]
         self._issued.add(principal)
         return principal
 
