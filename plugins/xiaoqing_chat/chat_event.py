@@ -125,7 +125,7 @@ def mention_text_segments(event: dict[str, Any]) -> list[dict[str, Any]]:
 
     labels   = event.get(MENTION_LABELS_KEY)
     segments = list(iter_message_segments(event))
-    if not isinstance(labels, dict) or not labels:
+    if not labels:
         return segments
     rendered: list[dict[str, Any]] = []
     after_label                    = False

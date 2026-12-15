@@ -14,6 +14,7 @@ from core.sdk.plugin_base import build_action
 from core.sdk.public_errors import log_public_error
 from core.shared.log import LogEvent
 
+from .chat_event import is_private_event
 from .chat_runtime import chat_lock, configured_bot_name
 from .follow_ups import carry_turn, yields_to_follow_up
 from .frequency_control import record_reply_frequency
@@ -172,7 +173,7 @@ def _quote_far_target(turn: SmalltalkTurn, batches: list[Any]) -> None:
     """要接的那句已经不在最近 5 条里时，第一条气泡引用它，大家知道小青在接哪句。"""
 
     message_id = turn.event.get("message_id")
-    if turn.event.get("group_id") is None or message_id in (None, "") or not batches:
+    if is_private_event(turn.event) or message_id in (None, "") or not batches:
         return
     split = split_history_at(turn.hctx.chat_id, turn.local_id)
     if split is None or len(split[1]) < DIRECT_REPLY_RECENT_MESSAGES:

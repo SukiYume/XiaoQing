@@ -76,7 +76,6 @@ def _history(plan: OwnerMigration, root: Path, state: ChatRuntimeState, ids: Loc
         "pushed"    : pushed,
         "events"    : overflow,
         "ops"       : [op for entry in entries.values() for op in entry["ops"]],
-        "at"        : time.time(),
     }
     plan.json(box._path, data)
     for scope in scopes:

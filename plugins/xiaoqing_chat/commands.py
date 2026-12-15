@@ -16,7 +16,7 @@ from core.sdk.delivery import command_result
 from core.sdk.plugin_base import segments
 from core.shared.log import LogEvent
 
-from .chat_event import event_chat_id
+from .chat_event import event_chat_id, is_private_event
 from .chat_runtime import HandlerContext, ai_route_context
 from .life import watch_requests
 from .memory import client as memory_client
@@ -75,7 +75,7 @@ async def handle_stats(_args: str, event: dict[str, Any], context) -> list[dict[
 async def handle_reset(args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
     hctx = HandlerContext.from_event(event, context)
     chat_id, state = hctx.chat_id, hctx.state
-    is_group_reset = event.get("group_id") not in (None, "")
+    is_group_reset = not is_private_event(event)
     # 群里真正清空要走 reset confirm，它在 plugin.json 里只给群管理员，Core 在调用前检查。
     if is_group_reset and args.strip().casefold() not in {"确认", "confirm"}:
         return command_result(
@@ -142,8 +142,8 @@ async def handle_config(_args: str, event: dict[str, Any], context) -> list[dict
     )
     lines.append(f"• 最大存储数: {cfg.expression.max_store}")
 
-    model_alias = secrets.get("_provider_name", "?")
-    model_name  = secrets.get("model", "?")
+    model_alias = secrets["_provider_name"]
+    model_name  = secrets["model"]
     lines.append(f"\n当前 LLM 模型: {model_alias} ({model_name})")
     lines.append("\n提示: 模型路由由 config/config.json 统一配置")
     return segments("\n".join(lines))

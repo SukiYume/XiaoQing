@@ -30,6 +30,7 @@ from .chat_runtime import (
 )
 from .follow_ups import burst_text, carry_attention, sender_has_follow_up
 from .life import watch_requests
+from .life.extract import AGENT_SOURCE
 from .life.online import probe_online_life
 from .life.self_timeline import self_timeline_block
 from .llm.decorations import tame_decorations
@@ -197,7 +198,7 @@ async def _record_agent_reply(
         bot_name = hctx.bot_name,
         secrets  = hctx.secrets,
         history  = history,
-        source   = "agent",
+        source   = AGENT_SOURCE,
         backing  = backing,
     )
 
@@ -271,8 +272,7 @@ async def _agent_recent_self(hctx: HandlerContext) -> str:
         chat_id    = hctx.chat_id,
         self_limit = life.self_timeline_max_injected,
     )
-    block: str = self_timeline_block(recalled.self_entries)
-    return block
+    return self_timeline_block(recalled.self_entries)
 
 
 async def _decide(turn: SmalltalkTurn) -> _AgentPlan | None:

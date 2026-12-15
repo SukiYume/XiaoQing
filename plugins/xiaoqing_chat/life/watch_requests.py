@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from core.sdk.address import is_private_scope
 from core.sdk.delivery import ScheduledDelivery
 from core.sdk.message import sender_display_name
 from core.sdk.plugin_base import load_json, segments, write_json
@@ -158,7 +159,6 @@ async def remember(
         "chat_id"  : event_chat_id(event),
         "recipient": event_route(event),
         "user_id"  : event.get("user_id") or 0,
-        "group_id" : event.get("group_id") or 0,
         "name"     : sender_display_name(event.get("sender")),
         "at"       : time.time(),
     }
@@ -169,7 +169,7 @@ async def remember(
         await to_thread_owned(
             _write_for_turn,
             context.data_dir,
-            str(person["chat_id"]),
+            person["chat_id"],
             generation,
             table,
         )
@@ -248,12 +248,12 @@ async def _draft(
     """给一个请她看的人起草回话；近期重复、模型不可用或私聊今天的预算用完时这次不发，网上生活过一阵
     会再给。"""
 
-    chat_id   = str(person["chat_id"])
+    chat_id   = person["chat_id"]
     recipient = person["recipient"]
     if not route_is_current(chat_id, recipient):
         await report_watched(context, runtime, row["id"], chat_id, recipient)
         return None
-    private = not person["group_id"]
+    private = is_private_scope(chat_id)
     spent   = state.proactive_state.get(chat_id).count_on(day_key(local_datetime(now)))
     if private and spent >= runtime.cfg.proactive.private_daily_budget:
         log_skip(chat_id, "private_daily_cap")
@@ -264,7 +264,7 @@ async def _draft(
     generation = get_profile_generation(context.data_dir, chat_id)
     history = list(await state.memory_store.get_recent_async(chat_id, max_items=_HISTORY))
     bot_name = configured_bot_name(context)
-    who      = str(person["name"] or "对方")
+    who      = person["name"] or "对方"
     dialogue = build_dialogue_prompt(history[-DIALOGUE_ITEMS:], bot_name=bot_name, truncate=True)
     material = f"现在：{describe_now(now)}。\n\n{row['line']}\n\n你们最近的聊天：\n{dialogue or '（还没聊过）'}"
     done     = await draft_message(

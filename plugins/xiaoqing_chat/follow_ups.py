@@ -66,10 +66,7 @@ def sender_has_follow_up(event: dict[str, Any], context: Any) -> bool:
     backlog = optional_capability(context, "inbound_backlog")
     if backlog is None:
         return False
-    return any(
-        isinstance(pending, dict) and _is_chat_follow_up(pending, event, context)
-        for pending in backlog()
-    )
+    return any(_is_chat_follow_up(pending, event, context) for pending in backlog())
 
 
 def _key(event: dict[str, Any]) -> tuple[str, str]:

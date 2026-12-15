@@ -1,7 +1,7 @@
 """聊天记录的只读视图：``/channel look`` 和 agent 的 ``chat.history`` 服务共用。
 
 看到的就是小青当时记下的：图片带着识图描述，还在本机的图片给出文件路径。agent 只能看发起人
-所在的会话，会话由 Core 写进载荷；这里只按条数、关键词、发言人和“只看带图的”筛选。
+所在的会话，会话取自调用方主体（principal）；这里只按条数、关键词、发言人和“只看带图的”筛选。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def message_body(message: StoredMessage) -> str:
 
 
 def message_stamp(message: StoredMessage) -> str:
-    return format_local("%m-%d %H:%M", message.ts) if message.ts else "时间未知"
+    return format_local("%m-%d %H:%M", message.ts)
 
 
 def image_parts(message: StoredMessage, inbox: Path | None = None) -> list[dict[str, Any]]:
@@ -91,7 +91,7 @@ def page_cursor(history: Sequence[StoredMessage], index: int) -> str:
     return f"{index}@{_fingerprint(history[index])}"
 
 
-def _cursor_end(history: Sequence[StoredMessage], before: Any, route: str = "") -> int:
+def _cursor_end(history: Sequence[StoredMessage], before: Any, route: str) -> int:
     """``before`` 指向的那条记录的位置（只看它之前的）；认不出时抛出 ``ValueError``。
 
     ``before`` 是翻页位置（``序号@指纹``），或某条消息的消息 ID。存档滚动或重载后
@@ -125,7 +125,7 @@ def _matches(message: StoredMessage, words: Sequence[str], sender: str) -> bool:
 
 
 def _select(
-    history: Sequence[StoredMessage], payload: dict[str, Any], inbox: Path
+    history: Sequence[StoredMessage], payload: dict[str, Any], route: str, inbox: Path
 ) -> dict[str, Any]:
     history = sorted(history, key=history_order_key)
     count = parse_int(str(payload.get("count") or _DEFAULT_COUNT), minimum=1, maximum=_MAX_COUNT)
@@ -135,11 +135,7 @@ def _select(
     images_only = payload.get("images_only") is True
     before      = payload.get("before")
     try:
-        end = (
-            _cursor_end(history, before, payload.get("route", ""))
-            if before not in (None, "")
-            else len(history)
-        )
+        end = _cursor_end(history, before, route) if before not in (None, "") else len(history)
     except ValueError as exc:
         return {"total": len(history), "matched": 0, "messages": [], "error": str(exc)}
     matched = [
@@ -184,9 +180,6 @@ async def read_history(payload: dict[str, Any], context: Any) -> dict[str, Any]:
     inbox   = figures_inbox_dir(context).resolve()
     # 逐张图片确认文件还在要碰磁盘，放到事件循环之外。
     result = await asyncio.to_thread(
-        _select,
-        history,
-        {**payload, "route": context.principal.conversation_scope},
-        inbox,
+        _select, history, payload, context.principal.conversation_scope, inbox
     )
     return {"chat": chat, **result}

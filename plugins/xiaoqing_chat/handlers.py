@@ -59,6 +59,7 @@ from .frequency_control import decide_reply
 from .generation_limiter import CHAT_SUPERSEDED, GenerationLimitExceeded
 from .life.closing_guard import should_stay_silent
 from .life.daily_life import day_key, ensure_today
+from .life.extract import AGENT_SOURCE
 from .life.online import probe_online_life
 from .life.push_log import Push, image_paths
 from .life.schedule import local_datetime, routine_factor
@@ -404,7 +405,7 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
                 bot_name = configured_bot_name(context),
                 secrets=ai_route_context(context, chat_id=chat_id),
                 history = history,
-                source  = "agent",
+                source  = AGENT_SOURCE,
                 backing = recent_scheduled_lines(chat_id),
             )
     except Exception as exc:

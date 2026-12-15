@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .runtime_state import ChatRuntime, ChatRuntimeState
 
+from .chat_event import is_private_event
 from .constants import REPLY_RATE_WINDOW_SECONDS, UNKNOWN_WORDS_MAX
 from .life.schedule import describe_now
 from .memory.memory import is_conversation_reply
@@ -119,9 +120,8 @@ def tool_status_context(state, bot_name: str, chat_id: str, event: dict[str, Any
     recent   = sum(
         now - stamp < REPLY_RATE_WINDOW_SECONDS for stamp in state.get_reply_timestamps(chat_id)
     )
-    group_id = event.get("group_id")
-    channel  = "私聊" if group_id is None else f"群聊({group_id})"
-    lines    = [
+    channel = "私聊" if is_private_event(event) else f"群聊({event['group_id']})"
+    lines   = [
         "可用工具信息：",
         f"- 当前时间：{describe_now()}",
         f"- 场景：{channel}",

@@ -19,14 +19,6 @@ from ..message_parts import build_message_parts, message_parts_to_content, norma
 MAX_CACHED_MESSAGES_PER_CHAT = 200
 
 
-def _route_parts(scope: str) -> tuple[str, str]:
-    try:
-        channel, _, target = parse_scope(scope)
-        return channel, target
-    except ValueError:
-        return "", ""
-
-
 def _local_id_order(local_id: str) -> tuple[int, int, str]:
     """本地消息编号的排序键：数值部分按数值比较，无编号排在同秒消息的原有位置。"""
 
@@ -108,7 +100,7 @@ def _stored_id(value: Any) -> int | str | None:
 
 
 def _message_ids(values: Any) -> tuple[int | str, ...]:
-    """规整成整数消息 ID 元组；不是列表或元组、或不能转成整数的项都丢掉。"""
+    """规整成消息 ID 元组（字符串或整数，去重）；不是列表或元组时为空，不是合法通道标识的项丢掉。"""
 
     if not isinstance(values, (list, tuple)):
         return ()
@@ -303,7 +295,6 @@ class MemoryStore:
         message_id: int | str | None = None,
         local_id: str                = "",
         content: str                 = "",
-        media_items: Any             = None,
         parts: Any                   = None,
         ts: float | None             = None,
         source_plugin: str           = "",
@@ -316,7 +307,7 @@ class MemoryStore:
         remote = _message_ids(message_ids)
         if message_id is None and remote:
             message_id, remote = remote[0], remote[1:]
-        channel, target = _route_parts(route or chat_id)
+        channel, _, target = parse_scope(route or chat_id)
         # 已绑定群成员的消息可能在解绑后才补写。保留收件时的主身份。
         person_id = ""
         if role == "user" and user_id and channel and is_group_scope(chat_id):
@@ -333,7 +324,6 @@ class MemoryStore:
             message_id        = message_id,
             local_id          = local_id,
             content           = content,
-            media_items       = media_items,
             parts             = normalize_message_parts(parts),
             ts                = ts if ts is not None else time.time(),
             source_plugin     = source_plugin,

@@ -119,7 +119,8 @@ class SmalltalkTurn:
     force_reason: str
     mood_text   : str
     started_at  : float
-    # 群里没叫她、但这句是她刚回的人紧接着在回她（``handlers._group_audience``）。
+    # 群里没叫她、但这句在接她刚才的话：她刚回的人紧接着在回她，或者她先开的口、谁接都算
+    # （规则见 ``handlers._group_audience``）。
     follows_up: bool = False
     # 要接的那条用户消息在聊天记录里的本地 ID，生成开始时登记。
     local_id: str = ""

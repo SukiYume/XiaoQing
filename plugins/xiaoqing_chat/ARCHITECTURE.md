@@ -72,7 +72,7 @@ flowchart TD
 | `agent_bridge.py` | 把私聊和群里明确叫她的话交给 agent 判断，同时继续生成聊天回复。没人叫她的群消息不会进入 agent。连续几条请求会合在一起；agent 正要问的问题如果下一条已经回答，就不发送这个问题。任务结果和发送回执也写回同一个会话的聊天记录 |
 | `commands.py` | `/xc` 的统计、重置、配置、记忆搜索、表达、黑话和模型切换。重置通过 `capabilities.scope_forget` 通知 Core |
 | `channel_admin.py` | `/channel` 的查看和操作。`look` 显示近期记录、消息 ID 和图片描述；`say` 用 `context.send_action` 发送，再通过 `spoken_line_receipt` 记成她的话；`groups`、`members`、`recall`、`call` 使用 `channel_actions` |
-| `chat_history.py` | 给 `/channel look` 和 agent 的 `chat.history` 服务查看聊天记录。`read_history` 按条数、关键词、发言人或是否有图筛选；会话由 Core 写进请求 |
+| `chat_history.py` | 给 `/channel look` 和 agent 的 `chat.history` 服务查看聊天记录。`read_history` 按条数、关键词、发言人或是否有图筛选；只读调用方主体所在的会话 |
 | `chat_event.py` | 从标准消息里取会话、发送者，以及是否在叫她。判断 `@`、引用、叫名字，决定直接回复标记（`decide_attention`），并把 `@` 别人的对象换成展示名 |
 | `chat_runtime.py` | 行为配置文件或人设卡的修改时间变了，或者 Core 配置快照换了一代（只在写入密钥时）时重新加载配置，准备 AI route、屏蔽规则和会话锁。`scheduled_lines` 用 `agent.schedules` 取私聊对象的定时任务，同时保存这个会话最近一次结果；私聊回复和办事记录都能使用。`recent_scheduled_lines` 把这份结果留给没有用户身份的 agent 后台回调。`HandlerContext` 保存一轮要用的 runtime、state、chat_id、bot_name 和 AI route 句柄（内部字段名为 `secrets`，不含 API Key） |
 | `follow_ups.py` | 用 `inbound_backlog` 检查同一个人后面有没有聊天消息。命令、单独的链接、`@` 别人和空消息不算。`yields_to_follow_up` 决定这一轮让不让，`carry_turn` 把没回答的话和“仍在跟她说”的状态交给下一条，45 秒内有效；生成前和投递前都用它们 |

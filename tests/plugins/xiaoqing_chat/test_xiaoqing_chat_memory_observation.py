@@ -59,14 +59,13 @@ async def test_external_source_survives_reload_and_keeps_chat_turn_boundaries(tm
 
 
 def test_memory_store_keeps_media_only_messages_on_reload(tmp_path):
-    chat_id = "media-only-history"
+    chat_id = group_scope(1)
     store   = MemoryStore(tmp_path)
     store.append(
         chat_id,
-        role        = "assistant",
-        name        = "小青",
-        content     = "[[xc_media_1]]",
-        media_items = [{"kind": "builtin_sticker", "face_id": "14", "marker": "[内置表情：微笑]"}],
+        role  = "assistant",
+        name  = "小青",
+        parts = [{"kind": "builtin_sticker", "face_id": "14", "marker": "[内置表情：微笑]"}],
     )
     store.persist(chat_id)
 
@@ -78,7 +77,7 @@ def test_memory_store_keeps_media_only_messages_on_reload(tmp_path):
 
 
 def test_memory_store_persists_message_parts_round_trip(tmp_path):
-    chat_id = "parts-round-trip"
+    chat_id = private_scope(1)
     store   = MemoryStore(tmp_path)
     store.append(
         chat_id,

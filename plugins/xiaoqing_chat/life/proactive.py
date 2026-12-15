@@ -49,6 +49,7 @@ from ..media.marker_resolver import (
 )
 from ..media.models import SUPPORTED_IMAGE_SUFFIXES
 from ..memory import client as memory_client
+from ..memory.memory import is_conversation_reply
 from ..message_parts import build_text_message_parts, render_stored_message
 from ..post_reply_tasks import spawn_life_extraction
 from ..runtime_state import allocate_local_id, bound_state
@@ -70,7 +71,6 @@ DIALOGUE_ITEMS         = 12
 _GROUP_DIALOGUE_ITEMS  = 40
 _GROUP_DIALOGUE_CHARS  = 3000
 _MAX_TEXT_CHARS        = 300
-_OWN_SOURCES           = frozenset({"", "xiaoqing_chat"})
 _MARKER_RE             = re.compile(r"\[[^\]]{0,40}\]")
 # xiaoqing_companion 的一次服务调用最多等多久（秒），超时按没有素材、没报成处理
 _COMPANION_TIMEOUT = 2.0
@@ -123,10 +123,6 @@ def within_active_hours(start: str, end: str, minute_of_day: int) -> bool:
     return minute_of_day >= low or minute_of_day < high
 
 
-def _own(message: Any) -> bool:
-    return message.role == "assistant" and message.source_plugin in _OWN_SOURCES
-
-
 async def push_notices(
     runtime: Any,
     state: Any,
@@ -138,7 +134,7 @@ async def push_notices(
 ) -> list[str]:
     """她还没接过话的推送（最近几小时、最后几条）：全文，有配图时连同图里看得到的东西。"""
 
-    spoke_at = max((float(m.ts or 0.0) for m in history if _own(m)), default=0.0)
+    spoke_at = max((m.ts for m in history if is_conversation_reply(m)), default=0.0)
     pushes = await asyncio.to_thread(
         state.push_log.since, chat_id, max(spoke_at, now - _NOTICE_WINDOW_SECONDS)
     )
@@ -280,7 +276,9 @@ def offer_image(offer: Mapping[str, Any]) -> str:
     if not path:
         return ""
     candidate = Path(path)
-    return path if candidate.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES and candidate.is_file() else ""
+    return (
+        path if candidate.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES and candidate.is_file() else ""
+    )
 
 
 def offer_block(offers: Sequence[dict[str, Any]], *, who: str, now: float) -> str:
@@ -473,8 +471,7 @@ async def confirm_delivery(
     elif not session_is_current(context.data_dir, out.chat_id, out.generation):
         reason = "session_reset"
     elif (out.quiet or group_contact) and any(
-        m.role == "user" and float(m.ts or 0.0) > out.drafted_at
-        for m in state.memory_store.get(out.chat_id)
+        m.role == "user" and m.ts > out.drafted_at for m in state.memory_store.get(out.chat_id)
     ):
         reason = "chat_active"
     elif out.ledger and (
@@ -644,7 +641,8 @@ async def draft_message(
     data = parse_first_json_object(raw) or {}
     text = parse_draft(data)
     if not text or any(
-        _own(m) and clean_text(render_stored_message(m)) == text for m in history[-DIALOGUE_ITEMS:]
+        is_conversation_reply(m) and clean_text(render_stored_message(m)) == text
+        for m in history[-DIALOGUE_ITEMS:]
     ):
         log_skip(chat_id, "model_skip")
         return None
@@ -736,7 +734,7 @@ async def _consider_group(
         log_skip(chat_id, "no_history")
         return None
     last = history[-1]
-    idle = now - float(last.ts or 0.0)
+    idle = now - last.ts
     if idle < cfg.min_group_idle_minutes * 60.0:
         log_skip(chat_id, "not_idle", idle_minutes=idle / 60)
         return None
@@ -746,7 +744,7 @@ async def _consider_group(
         return None
     history = history[-_HISTORY_ITEMS:]
     # Agent 交付也算自己的末句；通用聊天轮次和推送材料分类保持各自语义。
-    if last.role == "assistant" and last.source_plugin in _OWN_SOURCES | {"xiaoqing_agent"}:
+    if last.role == "assistant" and last.source_plugin in memory_client.OWN_SOURCES:
         # 最后一句是她自己说的，没人接；再开口就成了自言自语。
         log_skip(chat_id, "own_last_word")
         return None

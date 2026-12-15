@@ -192,7 +192,6 @@ def ai_route_context(context: Any, *, chat_id: str | None = None) -> dict[str, A
         "_ai"           : ai_service,
         "_route"        : "chat",
         "_pinned_model" : active_config.get("profile") if is_explicit_override else None,
-        "_profile"      : active_config.get("profile", ""),
         "_provider_name": active,
         "_providers"    : providers,
         "_default"      : configured_default,

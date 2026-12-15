@@ -71,7 +71,9 @@ def routine_factor(slot: RoutineSlot | None, *, busy: float, asleep: float) -> f
     return asleep if slot.availability == "asleep" else busy
 
 
-def _clock(minute: int) -> str:
+def clock_text(minute: int) -> str:
+    """当天第几分钟写成 ``HH:MM``。"""
+
     return f"{minute // 60:02d}:{minute % 60:02d}"
 
 
@@ -87,7 +89,9 @@ def routine_day_plan(card: PersonaCard, moment: datetime) -> str:
     )
     if not today:
         return ""
-    items = "；".join(f"{_clock(slot.start)}-{_clock(slot.end)} {slot.activity}" for slot in today)
+    items = "；".join(
+        f"{clock_text(slot.start)}-{clock_text(slot.end)} {slot.activity}" for slot in today
+    )
     return (
         f"按作息你今天（周{WEEKDAY_NAMES[moment.weekday()]}）的安排：{items}。"
         "没写到的时段是自己的时间。被问到今天有没有课、某个时段在哪在干嘛时可以照这个说。"

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from core.sdk.address import channel_name, format_scope
@@ -11,6 +10,7 @@ from core.sdk.delivery import ScheduledDelivery
 from ..chat_runtime import configured_bot_name
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..memory import client as memory_client
+from ..memory.memory import StoredMessage
 from ..store_base import get_profile_generation
 from .daily_life import day_key
 from .online import fetch_share_candidates
@@ -29,8 +29,6 @@ from .proactive import (
 )
 from .schedule import describe_now, local_datetime
 from .self_timeline import self_timeline_block
-
-log = logging.getLogger(__name__)
 
 _PRIVATE_DRAFT_INSTRUCTION = """这是一次主动找朋友说话的机会，不是对方在跟你说话。你们是私聊。
 材料里是你最近真的刷到、也许对方会感兴趣的事，别的插件递来、可以跟对方说的事，你从其他插件了解到的对方此刻状态（比如今天的日程安排与忙碌度、近期互动倾向），对方之前提过或者你答应过对方、时间已经到了的事，或者你们好几天没聊了。像想到对方时随手发的一两句就好，没人回也成立；几件事可以并在一条里说。
@@ -54,13 +52,13 @@ def matches_interests(candidate: dict[str, Any], facts: str) -> bool:
     )
 
 
-def days_since_last_chat(history: list[Any], *, now: float) -> float:
+def days_since_last_chat(history: list[StoredMessage], *, now: float) -> float:
     """两人上一次说话到现在过了几天；还没和对方聊过时是 0（不因想念去找陌生人）。"""
 
     if not any(m.role == "user" for m in history):
         return 0.0
-    last = max(float(m.ts or 0.0) for m in history)
-    return max(0.0, now - last) / 86400.0 if last > 0 else 0.0
+    last = max(m.ts for m in history)
+    return max(0.0, now - last) / 86400.0
 
 
 def miss_block(days: float) -> str:
@@ -71,17 +69,13 @@ def miss_block(days: float) -> str:
 
 
 def friend_spoke_recently(history: list[Any], *, now: float, quiet_minutes: float) -> bool:
-    return any(
-        m.role == "user" and 0 <= now - float(m.ts or 0.0) < quiet_minutes * 60.0 for m in history
-    )
+    return any(m.role == "user" and 0 <= now - m.ts < quiet_minutes * 60.0 for m in history)
 
 
 def unanswered(history: list[Any], last_ts: float) -> bool:
     """她上一条主动私聊之后对方还没说过话。"""
 
-    return last_ts > 0 and not any(
-        m.role == "user" and float(m.ts or 0.0) > last_ts for m in history
-    )
+    return last_ts > 0 and not any(m.role == "user" and m.ts > last_ts for m in history)
 
 
 async def consider_private(

@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,8 +40,11 @@ SEARCH_TIMEOUT   = 2.0
 _OUTBOX_FILE     = "memory_outbox.json"
 _MAX_PUSHED_KEYS = 600
 _MAX_EVENT_CHARS = 2000
+# 一次推给统一记忆的笔记操作和事件条数；不能超过 xiaoqing_memory 单次接收的上限，超了整批被拒
+_OPS_PER_PUSH    = 40
+_EVENTS_PER_PUSH = 400
 # 聊天自己发出的、agent 交回的回复算她自己的话；其他插件以她身份发的消息是工具输出。
-_OWN_SOURCES = frozenset({"", "xiaoqing_chat", "xiaoqing_agent"})
+OWN_SOURCES = frozenset({"xiaoqing_chat", "xiaoqing_agent"})
 
 
 def capability(context: Any) -> Any:
@@ -107,7 +109,6 @@ class Outbox:
             self._load()["chats"][chat_id] = {
                 **entry,
                 "ops": [*entry["ops"], *ops],
-                "at" : time.time(),
             }
             write_json(self._path, self._load())
 
@@ -125,7 +126,6 @@ class Outbox:
                 "pushed": merged,
                 "events": [row for row in entry.get("events", []) if row["key"] not in sent_keys],
                 "ops": entry["ops"][sent_ops:],
-                "at": time.time(),
             }
             write_json(self._path, self._load())
 
@@ -158,7 +158,7 @@ def message_event(message: StoredMessage, key: str, bot_name: str) -> dict[str, 
     if not text:
         return None
     if message.role == "assistant":
-        origin                = "self" if message.source_plugin in _OWN_SOURCES else "tool"
+        origin                = "self" if message.source_plugin in OWN_SOURCES else "tool"
         actor: dict[str, Any] = {"role": "assistant", "name": bot_name}
     else:
         origin = "user"
@@ -234,7 +234,7 @@ async def push_pending(
         remaining = [*queued, *ops]
         handed    = 0
         while remaining or events:
-            batch, messages = remaining[:40], events[:400]
+            batch, messages = remaining[:_OPS_PER_PUSH], events[:_EVENTS_PER_PUSH]
             result = await _call(
                 context,
                 "record",
@@ -353,8 +353,6 @@ class Recalled:
         一详一略说两遍。另有依据的行和一句话简介照常保留。
         """
 
-        if not self.self_lines:
-            return self.block("self")
         given = set(shown)
         kept  = [
             line.text for line in self.self_lines if not (line.life_only and line.life_keys & given)

@@ -408,7 +408,7 @@ def build_dialogue_prompt(
 
     last_ts: float = 0.0
     for idx, msg in enumerate(items):
-        name = msg.name.strip() if msg.name else ""
+        name = msg.name.strip()
         if msg.role == "assistant":
             source = re.sub(r"[^a-zA-Z0-9_.-]", "", msg.source_plugin)[:64]
             name   = (

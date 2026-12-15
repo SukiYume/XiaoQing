@@ -87,7 +87,6 @@ _SIMILARITY_THRESHOLD = 0.72
 class LearnedExpression:
     situation: str
     style    : str
-    source_id: str
 
 
 def _build_dialogue(messages: Sequence[StoredMessage]) -> tuple[str, frozenset[str]]:
@@ -133,11 +132,7 @@ async def learn_from_messages(
         source_id = str(it.get("source_id", "") or "").strip()
         if not situation or not style or source_id not in source_ids:
             continue
-        out.append(
-            LearnedExpression(
-                situation=clip_text(situation, 80), style=clip_text(style, 80), source_id=source_id
-            )
-        )
+        out.append(LearnedExpression(clip_text(situation, 80), clip_text(style, 80)))
     return out[:12]
 
 

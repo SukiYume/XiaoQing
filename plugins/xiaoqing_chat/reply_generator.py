@@ -147,7 +147,7 @@ async def _request_reply_candidate(
     secrets         = hctx.secrets
     foreground      = plan.foreground
     request_secrets = secrets
-    route_name      = str(secrets.get("_route") or "chat")
+    route_name      = "chat"
     if (
         secrets.get("_ai") is not None
         and not secrets.get("_pinned_model")

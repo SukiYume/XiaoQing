@@ -14,9 +14,9 @@ import threading
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
 
 from core.sdk.ai import AIError
+from core.sdk.plugin_base import file_uri_to_path
 from core.shared.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
@@ -62,15 +62,8 @@ def image_paths(message: Any) -> tuple[str, ...]:
             continue
         data = segment.get("data")
         file = str(data.get("file") or "") if isinstance(data, dict) else ""
-        if not file.startswith("file:"):
-            continue
-        parsed = urlparse(file)
-        path   = unquote(parsed.path)
-        # Windows 的 file:///C:/x 解析出来是 /C:/x
-        if len(path) >= 3 and path[0] == "/" and path[2] == ":":
-            path = path[1:]
-        if path:
-            found.append(path)
+        if path := file_uri_to_path(file):
+            found.append(path.as_posix())
     return tuple(found[:MAX_IMAGES])
 
 

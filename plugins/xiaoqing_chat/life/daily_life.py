@@ -24,7 +24,7 @@ from core.shared.constants import WEEKDAY_NAMES
 
 from ..llm.gateway import LLMCallConfig, chat_completions, parse_first_json_object
 from ..store_base import StoreBase
-from .schedule import local_datetime
+from .schedule import clock_text, local_datetime
 from .self_timeline import SelfEntry
 
 _KEEP_DAYS        = 14
@@ -66,7 +66,7 @@ class DayEvent:
 
     @property
     def clock(self) -> str:
-        return f"{self.minute // 60:02d}:{self.minute % 60:02d}"
+        return clock_text(self.minute)
 
 
 @dataclass(frozen=True)

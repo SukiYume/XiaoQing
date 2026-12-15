@@ -502,7 +502,7 @@ async def test_reset_during_expression_review_drops_new_learned_record(state, tm
         upsert_learned(
             store               = state.bw_expr_store,
             chat_id             = group_scope(1),
-            learned             = [LearnedExpression("作业太多", "用副本比喻作业", "m1")],
+            learned             = [LearnedExpression("作业太多", "用副本比喻作业")],
             max_store           = 2000,
             expected_generation = "",
             bot_name            = "小青",
