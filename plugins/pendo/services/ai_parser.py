@@ -225,7 +225,7 @@ class AIParser:
         """返回用户是否明确允许把日记内容交给外部 AI 分析。"""
         try:
             settings = self.db.get_user_settings(user_id)
-            return bool(settings["settings_json"]["ai_sensitive_data_consent"])
+            return settings["settings_json"]["ai_sensitive_data_consent"] is True
         except Exception as exc:
             log_public_error(self.context, exc, component="pendo.ai_parser.consent")
             return False
