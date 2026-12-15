@@ -12,8 +12,6 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 
-from core.shared.constants import DEFAULT_CONFIG_TIMEZONE
-
 # 停机时等正在跑的任务退出的期限。
 _SHUTDOWN_TIMEOUT_SECONDS = 5.0
 
@@ -29,7 +27,9 @@ class ScheduledJobSpec:
 
 
 class SchedulerManager:
-    def __init__(self, timezone: str = DEFAULT_CONFIG_TIMEZONE) -> None:
+    """按配置时区运行的 APScheduler：插件清单里的 Cron 任务和用户定时任务的每次运行都排在这里。"""
+
+    def __init__(self, timezone: str) -> None:
         self.timezone                           = timezone
         self.scheduler: AsyncIOScheduler | None = None
         self._jobs: set[asyncio.Task[Any]]      = set()
@@ -56,15 +56,12 @@ class SchedulerManager:
 
         return run
 
-    def shutdown(self) -> None:
-        scheduler, self.scheduler = self.scheduler, None
-        if scheduler is not None and scheduler.running:
-            scheduler.shutdown()
-
     async def shutdown_async(self) -> None:
         """停调度器，并等正在跑的任务退出；超过期限还没退出的报错。"""
 
-        self.shutdown()
+        scheduler, self.scheduler = self.scheduler, None
+        if scheduler is not None and scheduler.running:
+            scheduler.shutdown()
         # APScheduler 在所属循环下一轮取消活跃作业。
         await asyncio.sleep(0)
         if self._jobs:
@@ -91,10 +88,9 @@ class SchedulerManager:
         """在 Unix 秒 ``run_at`` 跑一次的任务；同 ID 的旧任务被替换，时刻已过时立刻跑。"""
 
         scheduler = self.ensure_started()
-        trigger = DateTrigger(run_date=datetime.fromtimestamp(run_at, UTC))
         scheduler.add_job(
             self._tracked(func),
-            trigger            = trigger,
+            trigger=DateTrigger(run_date=datetime.fromtimestamp(run_at, UTC)),
             id                 = job_id,
             misfire_grace_time = None,
             name               = job_id,

@@ -10,10 +10,8 @@ from tests.helpers.asyncio_tools import wait_until
 
 @pytest.fixture
 async def scheduler():
-    """创建 SchedulerManager 实例"""
-    manager = SchedulerManager()
+    manager = SchedulerManager("Asia/Shanghai")
     yield manager
-    # 清理
     await manager.shutdown_async()
 
 
@@ -31,20 +29,13 @@ def _fire_now(manager: SchedulerManager, job_id: str) -> None:
 class TestSchedulerManagerLifecycle:
     """SchedulerManager 启停测试"""
 
-    @pytest.mark.parametrize(
-        ("kwargs", "expected"),
-        [
-            pytest.param({}, "Asia/Shanghai", id="default"),
-            pytest.param({"timezone": "UTC"}, "UTC", id="custom"),
-        ],
-    )
-    async def test_timezone_and_shutdown(self, kwargs, expected):
-        """默认时区为 Asia/Shanghai，也可以自定义；重复 ensure_started 返回同一个调度器"""
-        manager   = SchedulerManager(**kwargs)
+    async def test_timezone_and_shutdown(self):
+        """调度器用给定的时区；重复 ensure_started 返回同一个调度器"""
+        manager   = SchedulerManager("UTC")
         scheduler = manager.ensure_started()
         assert manager.ensure_started() is scheduler
         assert scheduler.running
-        assert str(scheduler.timezone) == expected
+        assert str(scheduler.timezone) == "UTC"
 
         await manager.shutdown_async()
 
