@@ -99,11 +99,6 @@ def looks_like_data_url(value: str) -> bool:
     return value.startswith("data:")
 
 
-def safe_source_name(value: str) -> str:
-    normalized = normalize_source_label(value)
-    return normalized[:40]
-
-
 def looks_like_unusable_source_label(value: str) -> bool:
     text = str(value or "").strip()
     if not text:
@@ -125,7 +120,9 @@ def looks_like_unusable_source_label(value: str) -> bool:
     )
 
 
-def normalize_source_label(value: str) -> str:
+def safe_source_name(value: str) -> str:
+    """来源（链接、路径或文件名）里能当名字用的一段，至多 40 字；认不出名字时为空。"""
+
     if not value:
         return ""
     if looks_like_base64_source(value) or looks_like_data_url(value):
@@ -141,7 +138,7 @@ def normalize_source_label(value: str) -> str:
     name = re.sub(r"\s+", " ", name).strip()
     if looks_like_unusable_source_label(name):
         return ""
-    return name
+    return name[:40]
 
 
 def image_validation_limits(media: MediaConfig) -> ImageValidationLimits:

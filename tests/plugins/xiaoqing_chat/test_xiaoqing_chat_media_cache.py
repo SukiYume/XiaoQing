@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import inspect
 import json
 import time
@@ -23,7 +22,6 @@ from plugins.xiaoqing_chat.media.marker_resolver import parse_marker, resolve_ma
 from plugins.xiaoqing_chat.media.rendering import render_local_media_file
 from plugins.xiaoqing_chat.media.sources import resolve_segment_media
 from tests.helpers import group_scope
-from tests.helpers.http import PNG_BYTES
 from tests.helpers.xiaoqing_chat_test_support import (
     VISION_GATEWAY,
     make_media_runtime,
@@ -40,10 +38,10 @@ def _vision_json(
     return raw_media_response(
         json.dumps(
             {
-                "kind"                : kind,
-                "detailed_description": description,
-                "visible_text"        : visible_text,
-                "emotion_tags"        : list(tags),
+                "kind"        : kind,
+                "description" : description,
+                "visible_text": visible_text,
+                "emotion_tags": list(tags),
             },
             ensure_ascii=False,
         )
@@ -70,11 +68,6 @@ def _scripted_vision(*answers) -> AsyncMock:
         return item
 
     return AsyncMock(side_effect=answer)
-
-
-def _read_render_cache(context) -> dict:
-    cache_path = context.data_dir / "media" / "render_cache.json"
-    return json.loads(cache_path.read_text(encoding="utf-8"))["items"]
 
 
 async def test_identical_media_analysis_is_single_flight(media_context):
@@ -207,7 +200,6 @@ async def test_resolve_image_marker_rejects_history_path_outside_data_root(tmp_p
 async def test_render_local_media_file_retries_failed_analysis_on_next_send(media_context):
     runtime    = make_media_runtime()
     image_path = write_png(media_context.data_dir / "sticker_retry_probe.jpg")
-    media_hash = hashlib.sha256(PNG_BYTES).hexdigest()
     service_up = False
 
     def answer():
@@ -221,7 +213,6 @@ async def test_render_local_media_file_retries_failed_analysis_on_next_send(medi
         first = await render_local_media_file(
             image_path, context=media_context, runtime=runtime, prefer_emoji=True
         )
-        failed_entry      = _read_render_cache(media_context)[media_hash]
         calls_after_first = vision.await_count
         service_up        = True
         second            = await render_local_media_file(
@@ -230,8 +221,6 @@ async def test_render_local_media_file_retries_failed_analysis_on_next_send(medi
 
     assert first is not None
     assert first.marker != "[表情包：委屈，难受]"
-    assert failed_entry["analysis_source"] == "fallback"
     assert second is not None
     assert second.marker == "[表情包：委屈，难受]"
     assert vision.await_count > calls_after_first
-    assert _read_render_cache(media_context)[media_hash]["analysis_source"] == "llm"

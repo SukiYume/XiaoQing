@@ -68,7 +68,6 @@ def _seed_emoji_library(context, chat_id: str, *, name: str, marker: str, tags: 
         "source_chat_ids": [chat_id],
         "visibility"     : "chat",
         "global_approved": False,
-        "owner_id"       : "",
     }
     (library_dir / "index.json").write_text(
         json.dumps({"entries": {media_hash: record}}, ensure_ascii=False), encoding="utf-8"
@@ -186,7 +185,6 @@ async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory
     content, media_items = message_parts_to_content(parts)
     assert content == "[[xc_media_1]]"
     assert media_items[0]["media_hash"] == media_hash
-    assert media_items[0]["mode"] == "text_with_emoji"
     assert await _await_media_usage(mock_context, "emoji", media_hash) == 1
 
 

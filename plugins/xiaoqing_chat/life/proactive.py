@@ -47,6 +47,7 @@ from ..media.marker_resolver import (
     marker_media_part,
     resolve_marker,
 )
+from ..media.models import SUPPORTED_IMAGE_SUFFIXES
 from ..memory import client as memory_client
 from ..message_parts import build_text_message_parts, render_stored_message
 from ..post_reply_tasks import spawn_life_extraction
@@ -285,9 +286,6 @@ def near_due(offer: dict[str, Any], now: float, within: float) -> bool:
     return offer.get("due_at") is not None and float(offer["due_at"]) <= now + within
 
 
-_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
-
-
 def offer_image(offer: Mapping[str, Any]) -> str:
     """账本素材附带的本地图片（``media.path``）合法且还在时是它的路径；没有附图、不是常见图片后缀或
     文件已经不在时为空。"""
@@ -297,7 +295,7 @@ def offer_image(offer: Mapping[str, Any]) -> str:
     if not path:
         return ""
     candidate = Path(path)
-    return path if candidate.suffix.lower() in _IMAGE_SUFFIXES and candidate.is_file() else ""
+    return path if candidate.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES and candidate.is_file() else ""
 
 
 def offer_block(offers: Sequence[dict[str, Any]], *, who: str, now: float) -> str:

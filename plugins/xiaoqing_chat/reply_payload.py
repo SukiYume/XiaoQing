@@ -10,7 +10,7 @@ from core.sdk.plugin_base import emoji, image, segments, sticker
 
 from .llm.postprocess import LONG_BUBBLE_CHARS, split_chat_reply
 from .media_registry import MEDIA_PLACEHOLDER_RE, rebuild_message_content
-from .message_parts import parts_to_template_and_media, template_with_fallback_placeholders
+from .message_parts import parts_to_template_and_media
 from .runtime_state import reply_stale_reason
 from .store_base import session_is_current
 
@@ -69,11 +69,10 @@ def _build_batch_segments(
 
 
 def build_reply_payload_from_parts(reply_parts) -> ReplyPayload:
-    reply_template, media_sequence = parts_to_template_and_media(reply_parts)
-    template = template_with_fallback_placeholders(reply_template, media_sequence)
-    outbound_batches: list[list[dict[str, Any]]] = []
+    template, media_sequence = parts_to_template_and_media(reply_parts)
+    outbound_batches: list[list[dict[str, Any]]]    = []
     batch_parts     : list[list[dict[str, object]]] = []
-    consumed_indexes: set[int] = set()
+    consumed_indexes: set[int]                      = set()
     for part in split_chat_reply(template):
         if not part.lstrip().startswith("```") and len(part) <= LONG_BUBBLE_CHARS:
             part = _LONE_FULL_STOP_RE.sub("", part)
@@ -102,7 +101,7 @@ def build_reply_payload_from_parts(reply_parts) -> ReplyPayload:
             outbound_batches.append(trailing_segments)
             batch_parts.append(trailing_parts)
 
-    visible_text = rebuild_message_content(template, media_sequence, resolved_items=media_sequence)
+    visible_text = rebuild_message_content(template, media_sequence)
 
     return ReplyPayload(
         display_text=visible_text, outbound_batches=outbound_batches, batch_parts=batch_parts

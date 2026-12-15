@@ -245,24 +245,22 @@ def _library_record(
     file_identity = file_identity or _file_identity(file_path)
     data_root     = Path(context.data_dir).resolve()
     return {
-        "media_hash"        : media_hash,
-        "file_path"         : file_path.resolve().relative_to(data_root).as_posix(),
-        "description"       : description,
-        "emotion_tags"      : list(emotion_tags),
-        "usage_count"       : existing.get("usage_count", 0),
-        "last_used_ts"      : existing.get("last_used_ts", 0.0),
-        "marker"            : marker,
-        "source"            : source,
-        "perceptual_hash"   : perceptual_hash or existing.get("perceptual_hash", ""),
-        "file_size"         : file_identity[0],
-        "file_mtime_ns"     : file_identity[1],
-        "first_collected_ts": existing.get("first_collected_ts") or time.time(),
-        "last_collected_ts" : existing.get("last_collected_ts", 0.0),
-        "seen_count"        : existing.get("seen_count", 0),
-        "source_chat_ids"   : list(existing.get("source_chat_ids", [])),
-        "owner_id"          : existing.get("owner_id", ""),
-        "visibility"        : existing.get("visibility", "chat"),
-        "global_approved"   : existing.get("global_approved", False),
+        "media_hash"       : media_hash,
+        "file_path"        : file_path.resolve().relative_to(data_root).as_posix(),
+        "description"      : description,
+        "emotion_tags"     : list(emotion_tags),
+        "usage_count"      : existing.get("usage_count", 0),
+        "last_used_ts"     : existing.get("last_used_ts", 0.0),
+        "marker"           : marker,
+        "source"           : source,
+        "perceptual_hash"  : perceptual_hash or existing.get("perceptual_hash", ""),
+        "file_size"        : file_identity[0],
+        "file_mtime_ns"    : file_identity[1],
+        "last_collected_ts": existing.get("last_collected_ts", 0.0),
+        "seen_count"       : existing.get("seen_count", 0),
+        "source_chat_ids"  : list(existing.get("source_chat_ids", [])),
+        "visibility"       : existing.get("visibility", "chat"),
+        "global_approved"  : existing.get("global_approved", False),
     }
 
 
@@ -391,7 +389,6 @@ def collect_emoji_candidate(
     *,
     source_path: Path,
     source_chat_id: str,
-    source_user_id: str,
 ) -> bool | None:
     """把一个符合条件的入站表情收进库里，只对来源会话可见；返回是否新收录，不收时为 ``None``。
 
@@ -459,7 +456,6 @@ def collect_emoji_candidate(
         record["last_collected_ts"] = time.time()
         if source_chat_id and source_chat_id not in record["source_chat_ids"]:
             record["source_chat_ids"].append(source_chat_id)
-        record["owner_id"]  = record["owner_id"] or source_user_id
         entries[record_key] = record
         _prune_auto_entries(context, media, entries, keep_hash=record_key)
         _save_index(context, payload)

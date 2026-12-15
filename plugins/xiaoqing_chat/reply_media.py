@@ -8,14 +8,14 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from core.shared.log import LogEvent
 
 from .media.emoji_library import mark_emoji_used_by_hash
 from .media.event_media import render_event_media, rendered_media_to_message_part
 from .media.sticker_catalog import mark_sticker_used_by_id
-from .media_registry import normalize_media_refs, upsert_registered_media_items
+from .media_registry import normalize_media_refs
 from .message_parts import is_media_part, normalize_message_parts, replace_message_media_parts
 from .task_scheduler import schedule_media_registry_flush
 
@@ -47,21 +47,16 @@ def sync_message_parts_to_registry(
 ) -> tuple[dict[str, Any], ...]:
     """登记 parts 中的媒体引用，并在注册表真正变脏时安排一次刷盘。"""
 
-    normalized_parts = cast(tuple[dict[str, Any], ...], normalize_message_parts(parts))
+    normalized_parts = normalize_message_parts(parts)
     if not normalized_parts:
         return ()
     # 登记完整元数据，否则压缩后的引用会让注册表永远缺少画面描述。
     media_items = normalize_media_refs([part for part in normalized_parts if is_media_part(part)])
     media_store = state.media_store
-    synced_media_items = cast(
-        list[dict[str, Any]], upsert_registered_media_items(media_items, store=media_store)
-    )
+    synced      = media_store.upsert_media_items(media_items)
     if media_items and media_store.is_dirty():
         schedule_media_registry_flush(context, runtime)
-    return cast(
-        tuple[dict[str, Any], ...],
-        replace_message_media_parts(normalized_parts, synced_media_items, store=media_store),
-    )
+    return replace_message_media_parts(normalized_parts, synced)
 
 
 def mark_reply_media_used(context, reply_parts) -> None:

@@ -68,14 +68,6 @@ class ResolvedMarker:
     kind  : MediaMarkerKind
     entry : EmojiLibraryEntry | BuiltinEntry | ImageLibraryEntry
     marker: str
-    mode  : str
-
-
-_MODE_BY_KIND: dict[MediaMarkerKind, str] = {
-    "emoji"          : "text_with_emoji",
-    "builtin_sticker": "text_with_face",
-    "image"          : "text_with_image",
-}
 
 
 def parse_marker(text: str) -> ParsedMarker | None:
@@ -351,9 +343,7 @@ async def resolve_marker(
             media_store = media_store,
         )
         if entry is not None:
-            return ResolvedMarker(
-                kind=kind, entry=entry, marker=entry.marker, mode=_MODE_BY_KIND[kind]
-            )
+            return ResolvedMarker(kind=kind, entry=entry, marker=entry.marker)
     return None
 
 
@@ -367,7 +357,6 @@ def marker_media_part(context, resolved: ResolvedMarker) -> dict[str, Any] | Non
             "description" : entry.description,
             "emotion_tags": list(entry.emotion_tags),
             "file_path"   : str(resolve_emoji_file_path(context, entry.file_path)),
-            "mode"        : resolved.mode,
         }
     if isinstance(entry, BuiltinEntry):
         return {
@@ -376,7 +365,6 @@ def marker_media_part(context, resolved: ResolvedMarker) -> dict[str, Any] | Non
             "marker" : resolved.marker,
             "label"  : entry.label,
             "aliases": list(entry.aliases),
-            "mode"   : resolved.mode,
         }
     file_path = _resolve_authorized_image_path(Path(context.data_dir), entry.file_path)
     if file_path is None:
@@ -388,7 +376,6 @@ def marker_media_part(context, resolved: ResolvedMarker) -> dict[str, Any] | Non
         "marker"     : resolved.marker,
         "description": entry.description,
         "file_path"  : str(file_path),
-        "mode"       : resolved.mode,
     }
 
 

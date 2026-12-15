@@ -346,7 +346,6 @@ async def _collected_new_emoji(
             source_chat_id = event_chat_id(event)
             if event.get("group_id") or event.get("user_id")
             else "",
-            source_user_id=str(event.get("user_id") or ""),
         )
     except Exception as exc:
         # 收不进来不影响这一轮回复，但要留下痕迹，生产上才看得出收没收到图。

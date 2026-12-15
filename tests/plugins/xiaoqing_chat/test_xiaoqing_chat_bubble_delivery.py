@@ -241,7 +241,6 @@ async def test_media_delivery_scope(
         "kind"       : "builtin_sticker" if kind == "unicode_face" else kind,
         "media_key"  : "media:test",
         "marker"     : "[媒体:测试]",
-        "mode"       : "text_with_media",
         "description": "测试媒体",
     }
     if kind in ("builtin_sticker", "unicode_face"):

@@ -64,10 +64,9 @@ def _reusable_cached_render(
     resolved: ResolvedMedia,
     *,
     context,
-    prefer_emoji: bool,
     summary_hint: str,
 ) -> RenderedMedia | None:
-    """缓存仍然新鲜且不比本地兜底差时直接复用；早于当前提示词或质量约束时返回 None。"""
+    """分析来源是模型、质量不泛化、提示词版本不旧时复用缓存；否则返回 None，由调用方重新分析。"""
 
     cached_rendered = rendered_media_from_cache(cached, resolved=resolved)
     source         = cached["analysis_source"]
@@ -125,7 +124,7 @@ async def _render_resolved_media_locked(
     )
     if cached is not None:
         reusable = _reusable_cached_render(
-            cached, resolved, context=context, prefer_emoji=prefer_emoji, summary_hint=summary_hint
+            cached, resolved, context=context, summary_hint=summary_hint
         )
         if reusable is not None:
             return reusable

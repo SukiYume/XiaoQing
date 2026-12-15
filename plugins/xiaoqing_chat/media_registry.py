@@ -86,7 +86,6 @@ def _normalize_media_ref(item: dict[str, Any]) -> dict[str, Any]:
         "marker",
         "description",
         "file_path",
-        "mode",
         "label",
     ):
         value = _clean_text(item.get(field))
@@ -196,7 +195,7 @@ def compact_media_items(items: Sequence[dict[str, Any]] | None) -> list[dict[str
     for normalized in normalize_media_refs(items):
         compact: dict[str, Any] = {
             field: normalized[field]
-            for field in ("kind", "media_key", "media_hash", "face_id", "marker", "mode")
+            for field in ("kind", "media_key", "media_hash", "face_id", "marker")
             if field in normalized
         }
         if "media_key" not in compact:
@@ -217,14 +216,6 @@ def resolve_registered_media_items(
 
     normalized_items = normalize_media_refs(items)
     return store.resolve_media_items(normalized_items) if store is not None else normalized_items
-
-
-def upsert_registered_media_items(
-    items: Sequence[dict[str, Any]], *, store: MediaRegistryStore
-) -> list[dict[str, Any]]:
-    """更新注册表，返回带完整元数据的媒体引用；压缩成落盘形式是调用方的事。"""
-
-    return store.upsert_media_items(normalize_media_refs(items))
 
 
 def compact_message_content(content: str, media_items: Sequence[dict[str, Any]]) -> str:
@@ -303,65 +294,28 @@ def _merge_media_record(existing: dict[str, Any], incoming: dict[str, Any]) -> d
     return merged
 
 
-def rebuild_message_content(
-    content: str,
-    media_items: Sequence[dict[str, Any]],
-    *,
-    resolved_items: Sequence[dict[str, Any]] | None = None,
-) -> str:
-    """按位置恢复提示词标记，并追加未匹配的媒体。
-
-    占位符索引优先于旧标记顺序；没有对应占位符的引用会追加到末尾，避免旧正文与
-    结构化元数据数量不一致时意外丢失内容。
-    """
+def rebuild_message_content(content: str, media_items: Sequence[dict[str, Any]]) -> str:
+    """把正文里的占位符按序号换成提示词标记；没有对应占位符的媒体追加到末尾。"""
 
     text    = content.strip()
-    items   = resolved_items if resolved_items is not None else media_items
-    markers = [marker for marker in map(_render_media_marker, items) if marker]
+    markers = [marker for marker in map(_render_media_marker, media_items) if marker]
     if not markers:
         return text
 
-    placeholder_matches = list(MEDIA_PLACEHOLDER_RE.finditer(text))
-    if placeholder_matches:
-        parts: list[str]       = []
-        cursor                 = 0
-        used_indexes: set[int] = set()
-        for match in placeholder_matches:
-            parts.append(text[cursor : match.start()])
-            marker_index = int(match.group(1)) - 1
-            if marker_index < len(markers):
-                parts.append(markers[marker_index])
-                used_indexes.add(marker_index)
-            cursor = match.end()
-        parts.append(text[cursor:])
-        rebuilt = "".join(parts).strip()
-        for index, marker in enumerate(markers):
-            if index in used_indexes:
-                continue
-            if marker not in rebuilt:
-                rebuilt = f"{rebuilt}\n{marker}".strip() if rebuilt else marker
-        return rebuilt
-
-    matches = list(_MEDIA_MARKER_RE.finditer(text))
-    if matches:
-        marker_parts: list[str] = []
-        cursor                  = 0
-        marker_index            = 0
-        for match in matches:
-            marker_parts.append(text[cursor : match.start()])
-            if marker_index < len(markers):
-                marker_parts.append(markers[marker_index])
-                marker_index += 1
-            else:
-                marker_parts.append(match.group(0))
-            cursor = match.end()
-        marker_parts.append(text[cursor:])
-        rebuilt = "".join(marker_parts).strip()
-    else:
-        rebuilt = text
-
-    for marker in markers:
-        if marker not in rebuilt:
+    parts: list[str]       = []
+    cursor                 = 0
+    used_indexes: set[int] = set()
+    for match in MEDIA_PLACEHOLDER_RE.finditer(text):
+        parts.append(text[cursor : match.start()])
+        marker_index = int(match.group(1)) - 1
+        if marker_index < len(markers):
+            parts.append(markers[marker_index])
+            used_indexes.add(marker_index)
+        cursor = match.end()
+    parts.append(text[cursor:])
+    rebuilt = "".join(parts).strip()
+    for index, marker in enumerate(markers):
+        if index not in used_indexes and marker not in rebuilt:
             rebuilt = f"{rebuilt}\n{marker}".strip() if rebuilt else marker
     return rebuilt
 
@@ -372,8 +326,7 @@ def resolve_message_content(content: str, media_items: Sequence[dict[str, Any]])
     items = normalize_media_refs(media_items)
     if not items:
         return content.strip()
-    resolved_items = current_media_store().resolve_media_items(items)
-    return rebuild_message_content(content, items, resolved_items=resolved_items)
+    return rebuild_message_content(content, current_media_store().resolve_media_items(items))
 
 
 def _overlay_registered(item: dict[str, Any], registered: dict[str, Any]) -> dict[str, Any]:

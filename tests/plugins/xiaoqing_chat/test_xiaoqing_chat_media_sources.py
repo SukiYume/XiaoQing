@@ -17,7 +17,8 @@ from plugins.xiaoqing_chat.media.emoji_library import (
     load_emoji_library,
     mark_emoji_used_by_hash,
 )
-from plugins.xiaoqing_chat.media.event_media import RenderedMedia, render_event_media
+from plugins.xiaoqing_chat.media.event_media import render_event_media
+from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.media.sources import resolve_segment_media
 from tests.helpers import group_scope, private_scope
 from tests.helpers.http import PNG_BYTES, image_bytes
@@ -292,7 +293,6 @@ async def test_auto_emoji_remains_chat_scoped(tmp_path):
         rendered,
         source_path    = source,
         source_chat_id = group_scope(100),
-        source_user_id = private_scope(1),
     )
     assert len(await load_emoji_library(context, runtime, chat_id=group_scope(100))) == 1
     assert await load_emoji_library(context, runtime, chat_id=group_scope(200)) == []

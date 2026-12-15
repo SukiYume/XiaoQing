@@ -11,7 +11,7 @@ parts。规范化会丢弃未知类型和空字段，但不得改变合法片段
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from core.sdk.plugin_base import resolve_bot_name
 
@@ -64,7 +64,6 @@ def _normalize_media_part(value: dict[str, Any]) -> dict[str, Any] | None:
         "description",
         "file_path",
         "label",
-        "mode",
         "cultural_hint",
     ):
         text = str(value.get(field, "") or "").strip()
@@ -106,8 +105,7 @@ def _normalize_media_items(values: Sequence[dict[str, Any]] | None) -> list[dict
 def _resolve_media_items(
     media_items: Sequence[dict[str, Any]] | None, *, store: Any | None = None
 ) -> list[dict[str, Any]]:
-    normalized_items = _normalize_media_items(media_items)
-    return cast(list[dict[str, Any]], resolve_registered_media_items(normalized_items, store=store))
+    return resolve_registered_media_items(_normalize_media_items(media_items), store=store)
 
 
 def _append_media_part(parts: list[dict[str, Any]], item: dict[str, Any]) -> None:
@@ -174,16 +172,13 @@ def merge_reply_media_parts(
 
 
 def replace_message_media_parts(
-    parts: Sequence[dict[str, Any]] | None,
-    media_items: Sequence[dict[str, Any]] | None,
-    *,
-    store: Any | None = None,
+    parts: Sequence[dict[str, Any]] | None, media_items: Sequence[dict[str, Any]] | None
 ) -> tuple[dict[str, Any], ...]:
     normalized_parts = normalize_message_parts(parts)
     if not normalized_parts:
         return ()
 
-    resolved_items = _resolve_media_items(media_items, store=store)
+    resolved_items = _normalize_media_items(media_items)
     if not resolved_items:
         return normalized_parts
 
@@ -213,19 +208,6 @@ def build_text_message_parts(text: Any) -> tuple[dict[str, Any], ...]:
     for chunk in raw_text.splitlines(keepends=True) or [raw_text]:
         _append_text_part(parts, chunk)
     return normalize_message_parts(parts)
-
-
-def template_with_fallback_placeholders(
-    template: str, media_items: Sequence[dict[str, Any]] | None
-) -> str:
-    normalized = template.strip()
-    items      = _normalize_media_items(media_items)
-    if not items:
-        return normalized
-    if MEDIA_PLACEHOLDER_RE.search(normalized):
-        return normalized
-    placeholders = [media_placeholder(index) for index in range(1, len(items) + 1)]
-    return "\n".join([part for part in [normalized, *placeholders] if part]).strip()
 
 
 def build_message_parts(
