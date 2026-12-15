@@ -235,7 +235,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         except ValidationError as exc:
             return error_result("❌ 日程字段校验失败：" + validation_details(exc))
         parsed = self.ai_parser.build_event_result(
-            record.parsed_fields(), record.content or record.title, user_id, partial=False
+            record.parsed_fields(), record.content or record.title, partial=False
         )
         result = await self._create_with_sessions(user_id, parsed, context, force or record.force)
         if result.get("status") == "need_confirm":

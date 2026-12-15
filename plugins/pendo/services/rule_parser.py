@@ -61,15 +61,14 @@ CATEGORY_KEYWORDS  : Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
 
 
 def parse_by_rules(text: str, now: datetime) -> dict[str, Any]:
-    """按关键词解析一条日程；``now`` 带用户时区，缺开始时间时由调用方追问。
+    """按关键词解析一条日程；``now`` 带用户时区，缺开始时间时由调用方追问，标题由调用方取原文开头。
 
     像待办的句子（提交、截止……）只取写明的时间（说截止时取截止时间）当作日程的开始，不认结束时间、
     地点和重复；像笔记的句子不认时间。提前提醒只给出提前量 ``remind_offsets``，由 ``ai_parser`` 换算。
     """
-    result: dict[str, Any] = {
-        "title"   : text[:50],
-        "category": _extract_category(text) or "未分类",
-    }
+    result: dict[str, Any] = {}
+    if category := _extract_category(text):
+        result["category"] = category
     item_type = _detect_type(text)
     if item_type is ItemType.NOTE:
         return result

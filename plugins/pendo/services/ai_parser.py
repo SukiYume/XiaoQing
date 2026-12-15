@@ -257,7 +257,7 @@ class AIParser:
         """规则解析兜底并统一整理返回结果。"""
         zone   = TimezoneHelper.get_user_timezone(user_id, self.db)
         parsed = {**parse_by_rules(source_text, datetime.now(zone)), "parse_source": "rule"}
-        return self.build_event_result(parsed, source_text, user_id, partial=partial)
+        return self.build_event_result(parsed, source_text, partial=partial)
 
     async def parse_event_with_ai(
         self, text: str, user_id: str, *, partial: bool = False, fallback_text: str | None = None
@@ -306,7 +306,7 @@ class AIParser:
 
             log.info(LogEvent("ai_parse.done", user_id=user_id, field_count=len(parsed)))
 
-            return self.build_event_result(parsed, source_text, user_id, partial=partial)
+            return self.build_event_result(parsed, source_text, partial=partial)
 
         except Exception as exc:
             log_public_error(self.context, exc, component="pendo.ai_parser.event")
@@ -358,10 +358,10 @@ class AIParser:
             return analyze_diary_mood_rule(text)
 
     def build_event_result(
-        self, parsed: dict[str, Any], source_text: str, user_id: str, *, partial: bool
+        self, parsed: dict[str, Any], source_text: str, *, partial: bool
     ) -> dict[str, Any]:
         """将 AI/规则解析结果统一整理为 event 字段。"""
-        result = self._build_event_base_fields(parsed, source_text, user_id, partial=partial)
+        result = self._build_event_base_fields(parsed, source_text, partial=partial)
         result.update(self._normalize_event_datetimes(parsed))
 
         for field in ("location", "rrule", "notes"):
@@ -372,9 +372,7 @@ class AIParser:
         # 原文中完整、明确的提前提醒优先使用本地解析，避免模型改写单位或漏字段。
         # 结构化写入的提醒已经是调用方给定的字段，正文里碰巧出现“提前…提醒”不能改掉它。
         source_offsets = (
-            []
-            if parsed.get("parse_source") == "record"
-            else self._explicit_source_offsets(source_text)
+            [] if parsed["parse_source"] == "record" else self._explicit_source_offsets(source_text)
         )
         if source_offsets:
             offsets = source_offsets
@@ -405,28 +403,27 @@ class AIParser:
 
     @staticmethod
     def _build_event_base_fields(
-        parsed: dict[str, Any], source_text: str, user_id: str, *, partial: bool
+        parsed: dict[str, Any], source_text: str, *, partial: bool
     ) -> dict[str, Any]:
-        """构造事件身份字段及完整/局部解析各自的文本字段。"""
-        result: dict[str, Any] = {
-            "type"        : "event",
-            "owner_id"    : user_id,
-            "parse_source": parsed.get("parse_source", "ai"),
-        }
+        """构造解析来源、分类及完整/局部解析各自的标题和正文。
+
+        完整解析没有标题时取原文开头；规则兜底不拆标题，局部解析也把原文开头当作候选标题。
+        """
+        result: dict[str, Any] = {"parse_source": parsed["parse_source"]}
         # 没有分类（或只有“未分类”占位）时不填，创建日程时再用用户设置的默认分类。
         category = str(parsed.get("category") or "").strip()
         if category and category != PendoConfig.DEFAULT_CATEGORY:
             result["category"] = category
         if partial:
-            title = str(parsed.get("title") or "").strip()
-            if title:
+            title = source_text[:50] if parsed["parse_source"] == "rule" else parsed.get("title")
+            if title := str(title or "").strip():
                 result["title"] = title
 
             content = parsed.get("content")
             if content not in (None, "", source_text):
                 result["content"] = str(content)
         else:
-            result["title"]   = parsed.get("title", source_text[:50]) or source_text[:50]
+            result["title"]   = parsed.get("title") or source_text[:50]
             result["content"] = source_text
         return result
 
@@ -451,7 +448,7 @@ class AIParser:
     def _normalize_event_datetimes(cls, parsed: dict[str, Any]) -> dict[str, str]:
         """把解析器返回的起止时间规范成 ISO 字符串。"""
         normalized: dict[str, str] = {}
-        ai_wall_time               = parsed.get("parse_source") != "rule"
+        ai_wall_time               = parsed["parse_source"] != "rule"
         for field in ("start_time", "end_time"):
             if parsed.get(field):
                 value = cls._normalize_parser_datetime(parsed[field], ai_wall_time=ai_wall_time)
