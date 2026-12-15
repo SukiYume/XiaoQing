@@ -42,7 +42,7 @@ _POSITIVE_INTEGER_RE = re.compile(r"[1-9][0-9]{0,18}")
 
 
 async def init(context: PluginContextProtocol) -> None:
-    """设置写错时插件在启动时就加载失败，日志写明字段。"""
+    """设置写错时插件在启动时就加载失败，不会带着默认的权限设置运行。"""
 
     load_plugin_config(context.get_settings_snapshot(), data_dir=context.data_dir)
 
