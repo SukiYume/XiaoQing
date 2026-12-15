@@ -26,7 +26,7 @@
 
 **判断身份的时机**
 
-- Bot 管理员身份每一轮都按当前的 `secrets.admin_user_ids` 判断。
+- Bot 管理员身份每一轮都按当前密钥里的管理员名单判断（顶层的 `admin_user_ids` 和各通道的 `channels.<通道>.admin_user_ids`，见[配置说明的 Secrets](../../docs/06-configuration.md#secrets)）。
 - 本机工具、SSH 和 Codex 每次调用都向 Core 复核。任务进行中撤掉 Bot 管理员，同一任务里的下一次调用就会被拒绝，能发出的文件也只剩这次任务的产出。
 - 私聊里排的定时任务到点时没有人在场，这时的权限怎么判断见[定时任务](#定时任务)。
 
