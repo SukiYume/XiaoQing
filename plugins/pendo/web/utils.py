@@ -160,9 +160,15 @@ def collection_payload(collection: Mapping[str, Any] | None) -> dict[str, Any] |
     return {field: collection[field] for field in _COLLECTION_PAYLOAD_FIELDS}
 
 
+def zoned_datetime(value: str | None, zone: tzinfo) -> datetime | None:
+    """存储的时间戳或日期换成用户时区 ``zone`` 里的时刻（日期是这一天 0 点）；空值得到 ``None``。"""
+    return TimezoneHelper.parse(value, zone) if value else None
+
+
 def zoned_iso(value: str | None, zone: tzinfo) -> str | None:
     """存储的时间戳换成用户时区 ``zone`` 带偏移的 ISO 文本（到秒）；空值原样返回。"""
-    return TimezoneHelper.parse(value, zone).isoformat(timespec="seconds") if value else value
+    moment = zoned_datetime(value, zone)
+    return moment.isoformat(timespec="seconds") if moment else value
 
 
 def item_fields(item: Item, names: Iterable[str], zone: tzinfo) -> dict[str, Any]:
@@ -183,19 +189,6 @@ def item_to_dict(item: Item, zone: tzinfo) -> dict[str, Any]:
             {**reference, "display_id": public_id(reference.get("id"))} for reference in references
         ]
     return result
-
-
-def parse_iso_date(value: str | None, zone: tzinfo) -> date | None:
-    """从 ISO 日期或日期时间中提取用户时区 ``zone`` 里的日期；带偏移的时间先换到 ``zone``，非法值返回 ``None``。"""
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip())
-    except ValueError:
-        return None
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(zone)
-    return parsed.date()
 
 
 def parse_day_range(start: str | None, end: str | None) -> tuple[date, date]:

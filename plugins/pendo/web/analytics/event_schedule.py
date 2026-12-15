@@ -2,21 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, tzinfo
+from datetime import date, timedelta, tzinfo
 from typing import Any
 
 from ...models.item import EventItem
 from ...utils.formatters import collection_node_title
-from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import EVENT_COLLECTION_KINDS
+from ..utils import zoned_datetime
 
 JsonObject = dict[str, Any]
-
-
-def ensure_datetime(value: str | None, timezone_info: tzinfo) -> datetime | None:
-    """存储的 UTC 时间换成用户时区 ``timezone_info`` 里的时刻；空值得到 ``None``。"""
-
-    return TimezoneHelper.parse(value, timezone_info) if value else None
 
 
 def daterange(start_day: date, end_day: date) -> list[str]:
@@ -54,13 +48,16 @@ def event_display_fields(event: EventItem, collection: JsonObject | None) -> Jso
 def build_event_schedule(
     event: EventItem, range_start_day: date, range_end_day: date, timezone_info: tzinfo
 ) -> JsonObject:
-    """把单个日程展开为范围内每天可直接渲染的时间轴条目；起止时间是用户时区带偏移的 ISO 文本。"""
+    """把单个日程展开为范围内每天可直接渲染的时间轴条目。
+
+    ``start``、``end`` 是用户时区的起止时刻，条目里的 ``start_time``、``end_time`` 是同样时刻带偏移的 ISO 文本。
+    """
 
     kind     = event_kind(event)
-    start_dt = ensure_datetime(event.start_time, timezone_info)
-    end_dt   = ensure_datetime(event.end_time, timezone_info)
+    start_dt = zoned_datetime(event.start_time, timezone_info)
+    end_dt   = zoned_datetime(event.end_time, timezone_info)
     if start_dt is None:
-        return {"kind": kind, "display_days": [], "day_entries": {}}
+        return {"kind": kind, "start": None, "end": None, "display_days": [], "day_entries": {}}
 
     display_start = max(start_dt.date(), range_start_day)
     display_end   = min((end_dt or start_dt).date(), range_end_day)
@@ -98,4 +95,10 @@ def build_event_schedule(
             }
         ]
 
-    return {"kind": kind, "display_days": display_days, "day_entries": day_entries}
+    return {
+        "kind"        : kind,
+        "start"       : start_dt,
+        "end"         : end_dt,
+        "display_days": display_days,
+        "day_entries" : day_entries,
+    }

@@ -36,7 +36,7 @@ from ..services.transfer_bundle import (
     serialize_item,
     write_bundle,
 )
-from ..utils import parse_day_range, parse_iso_date, preset_range, zoned_iso
+from ..utils import parse_day_range, preset_range, zoned_datetime, zoned_iso
 
 router     = APIRouter()
 log        = logging.getLogger(__name__)
@@ -96,14 +96,14 @@ def item_matches_range(item: Item, start: date | None, end: date | None, zone: Z
     if start is None or end is None:
         return True
     if isinstance(item, EventItem):
-        first = parse_iso_date(item.start_time, zone)
-        last  = parse_iso_date(item.end_time, zone) or first
+        first = zoned_datetime(item.start_time, zone)
+        last  = zoned_datetime(item.end_time, zone) or first
     elif isinstance(item, TaskItem):
-        first = last = parse_iso_date(item.plan_date or item.deadline_at or item.created_at, zone)
+        first = last = zoned_datetime(item.plan_date or item.deadline_at or item.created_at, zone)
     else:
         value = getattr(item, TIME_FIELD_BY_TYPE[item.type.value])
-        first = last = parse_iso_date(value, zone)
-    return first is not None and last is not None and first <= end and last >= start
+        first = last = zoned_datetime(value, zone)
+    return first is not None and last is not None and first.date() <= end and last.date() >= start
 
 
 def _normalize_selection(selection: ExportSelection) -> list[str]:

@@ -8,7 +8,7 @@ from typing import Any
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
 from ..utils import item_fields
-from .event_schedule import build_event_schedule, ensure_datetime, event_display_fields
+from .event_schedule import build_event_schedule, event_display_fields
 
 JsonObject     = dict[str, Any]
 ScheduledEvent = tuple[date, JsonObject]
@@ -36,20 +36,17 @@ def _scheduled_events(
     )
     entries: list[ScheduledEvent] = []
     for item in events:
-        local = ensure_datetime(item.start_time, zone)
-        if local is None or local.date() > end:
+        schedule = build_event_schedule(item, start, end, zone)
+        if not schedule["display_days"]:
             continue
-        day  = max(start, local.date())
-        rows = build_event_schedule(item, day, day, zone)["day_entries"].get(day.isoformat())
-        if not rows:
-            continue
-        row        = rows[0]
+        day        = schedule["display_days"][0]
+        row        = schedule["day_entries"][day][0]
         collection = collections.get(item.event_collection_id or "")
         header     = collection if collection and collection["kind"] == "multi_node" else None
         title      = header["title"] if header else row["title"]
         entries.append(
             (
-                day,
+                date.fromisoformat(day),
                 {
                     "title"           : title,
                     "display_subtitle": row["title"] if row["title"] != title else row["subtitle"],

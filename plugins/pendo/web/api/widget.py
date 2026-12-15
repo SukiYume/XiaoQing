@@ -130,10 +130,8 @@ def _event_rows(
                     "day"          : day,
                     "start_time"   : entry["start_time"],
                     "end_time"     : entry["end_time"],
-                    "sort_time"    : datetime.fromisoformat(entry["start_time"]),
-                    "end_sort_time": datetime.fromisoformat(
-                        entry["end_time"] or entry["start_time"]
-                    ),
+                    "sort_time"    : schedule["start"],
+                    "end_sort_time": schedule["end"] or schedule["start"],
                 }
             )
     rows.sort(key=lambda row: row["sort_time"])
