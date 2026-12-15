@@ -13,11 +13,12 @@ from tests.helpers.assertions import assert_http_error as _assert_http_error
 from tests.helpers.pendo_test_support import pendo_context
 
 
-def test_settings_http_rejects_unknown_fields_and_returns_defaults(client, web):
-    """真实 HTTP 层应拒绝未知键（含开关以外的扩展键），并按认证所有者返回默认设置。"""
+def test_settings_http_rejects_unknown_fields_and_returns_owner_settings(client, web, db):
+    """真实 HTTP 层应拒绝未知键（含开关以外的扩展键），并返回认证所有者的设置。"""
 
     owner_id = "qq:1001"
     headers  = log_in(client, web, owner_id)
+    db.update_user_settings(owner_id, {"timezone": "Asia/Tokyo"})
     defaults = client.get("/api/settings")
     invalid = client.put("/api/settings", json={"unknown_setting": True}, headers=headers)
     wrong_type = client.put("/api/settings", json={"settings_json": []}, headers=headers)
@@ -26,7 +27,7 @@ def test_settings_http_rejects_unknown_fields_and_returns_defaults(client, web):
     )
 
     assert defaults.status_code == 200
-    assert defaults.json()["data"]["user_id"] == owner_id
+    assert defaults.json()["data"]["timezone"] == "Asia/Tokyo"
     assert invalid.status_code == wrong_type.status_code == unknown_toggle.status_code == 422
     assert client.get("/api/settings").json()["data"] == defaults.json()["data"]
 

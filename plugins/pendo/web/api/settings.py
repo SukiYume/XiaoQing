@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
@@ -20,9 +19,19 @@ from ...utils.settings_utils import (
 )
 from ...utils.validators import validate_category
 from ..deps import get_current_user, get_db
-from ..utils import zoned_iso
 
 router = APIRouter()
+
+# 设置页显示和改写的字段；所有者、版本号和保存时间页面不读
+_SETTINGS_FIELDS = (
+    "timezone",
+    "quiet_hours_start",
+    "quiet_hours_end",
+    "daily_report_time",
+    "diary_remind_time",
+    "default_category",
+    "settings_json",
+)
 
 
 class SettingsUpdate(BaseModel):  # type: ignore[misc]
@@ -68,12 +77,9 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
 
 
 def _settings_response(settings: dict[str, Any]) -> dict[str, Any]:
-    """设置的接口写法：保存时间按设置里的时区写成带偏移的 ISO 文本。"""
+    """设置页读取的字段。"""
 
-    payload = dict(settings)
-    if payload.get("updated_at"):
-        payload["updated_at"] = zoned_iso(payload["updated_at"], ZoneInfo(payload["timezone"]))
-    return payload
+    return {name: settings[name] for name in _SETTINGS_FIELDS}
 
 
 def _settings_patch_changes(current: dict[str, Any], updates: dict[str, Any]) -> bool:
