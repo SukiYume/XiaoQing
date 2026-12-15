@@ -320,7 +320,6 @@ class PluginContextFactory:
             channel_id       = principal.channel_id,
             group_id         = principal.group_id,
             request_id       = request_id,
-            excluded_plugins = frozenset({caller_plugin}),
             caller_plugin    = caller_plugin,
             group_role       = principal.group_role,
             sender_name      = " ".join(str(sender_name or "").split())[:64],

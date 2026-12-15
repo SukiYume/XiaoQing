@@ -421,7 +421,6 @@ class Dispatcher:
         group_id: PeerId | None,
         request_id: str | None,
         channel_id: str | None                        = None,
-        excluded_plugins: frozenset[str]              = frozenset(),
         caller_plugin: str                            = "",
         group_role: str                               = "unknown",
         sender_name: str                              = "",
@@ -440,7 +439,7 @@ class Dispatcher:
             safe_cmd = self._truncate_text(text.split()[0])
             return command_error(f"❓ 未知命令: /{safe_cmd}")
         spec, _args = resolved
-        if spec.plugin in excluded_plugins:
+        if spec.plugin == caller_plugin:
             return command_error(f"不能从这里调用 /{spec.name}")
 
         is_private = group_id is None
