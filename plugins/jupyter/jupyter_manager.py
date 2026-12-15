@@ -81,11 +81,8 @@ log = logging.getLogger(__name__)
 
 _PNG_FORMAT_EXTENSIONS = {"PNG": ".png"}
 
-# 可选依赖允许安装后重试，因此失败状态不是永久缓存。
-JUPYTER_AVAILABLE         = False
-IMPORT_ERROR : str | None = None
+# jupyter_client 的同步 KernelManager；插件 init 时导入，依赖缺失时为 None
 KernelManager: Any | None = None
-_IMPORT_LOCK              = threading.Lock()
 
 
 def validate_png_bytes(image_data: bytes) -> bool:
@@ -148,23 +145,17 @@ class _ExecutionState:
     settled: bool = False
 
 
-def lazy_import_jupyter() -> None:
-    """线程安全地惰性导入唯一实际使用的同步 KernelManager。"""
+def import_jupyter() -> None:
+    """导入唯一实际使用的同步 KernelManager；已经导入或依赖缺失时保持原值。"""
 
-    global IMPORT_ERROR, JUPYTER_AVAILABLE, KernelManager
-    with _IMPORT_LOCK:
-        if JUPYTER_AVAILABLE and KernelManager is not None:
-            return
-        try:
-            from jupyter_client import KernelManager as imported_manager
-        except ImportError as exc:
-            JUPYTER_AVAILABLE = False
-            IMPORT_ERROR      = str(exc)
-            KernelManager     = None
-            return
-        KernelManager     = imported_manager
-        IMPORT_ERROR      = None
-        JUPYTER_AVAILABLE = True
+    global KernelManager
+    if KernelManager is not None:
+        return
+    try:
+        from jupyter_client import KernelManager as imported_manager
+    except ImportError:
+        return
+    KernelManager = imported_manager
 
 
 class JupyterKernelManager:
@@ -328,10 +319,9 @@ class JupyterKernelManager:
             if self._broken:
                 raise RuntimeError("Jupyter manager 已隔离，必须重新获取实例")
 
-            lazy_import_jupyter()
             factory = KernelManager
-            if not JUPYTER_AVAILABLE or factory is None:
-                raise ImportError(f"Jupyter 依赖未加载: {IMPORT_ERROR}")
+            if factory is None:
+                raise ImportError("Jupyter 依赖未加载")
             if self.is_running:
                 return
 

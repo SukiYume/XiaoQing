@@ -94,7 +94,6 @@ REPL_HELP_TEXT = """
 
 DEPENDENCY_TEXT    = '❌ Jupyter 依赖不可用；请运行 pip install "xiaoqing[jupyter]"'
 OTHER_SESSION_TEXT = "⚠️ 当前已有其他插件会话；请先发送「退出」，再启动 Jupyter REPL。"
-_DEPENDENCY_PROBED = False
 
 
 class JupyterCommandError(ValueError):
@@ -157,20 +156,11 @@ def _parse_kernel_action(context: PluginContextProtocol, args: str) -> KernelAct
     raise JupyterCommandError("未知内核操作；请使用 status、start、restart 或 shutdown")
 
 
-def _dependencies_available() -> bool:
-    global _DEPENDENCY_PROBED
-    if not _DEPENDENCY_PROBED:
-        jupyter_manager.lazy_import_jupyter()
-        _DEPENDENCY_PROBED = True
-    return bool(jupyter_manager.JUPYTER_AVAILABLE and jupyter_manager.KernelManager is not None)
-
-
 async def init(context: PluginContextProtocol) -> None:
-    """在插件加载时探测可选依赖，不启动任何内核。"""
+    """在插件加载时导入可选依赖，不启动任何内核；依赖缺失时命令回复安装提示。"""
 
-    global _DEPENDENCY_PROBED
-    _DEPENDENCY_PROBED = False
-    available          = await to_thread_owned(_dependencies_available)
+    await to_thread_owned(jupyter_manager.import_jupyter)
+    available = jupyter_manager.KernelManager is not None
     log.log(
         logging.INFO if available else logging.WARNING,
         LogEvent("dependency.probe", status="available" if available else "unavailable"),
@@ -405,7 +395,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             subcommand, _ = resolve_context_subcommand(context, "jupyter.jupyter", request.args)
             if subcommand == "help":
                 return segments(HELP_TEXT)
-            if not _dependencies_available():
+            if jupyter_manager.KernelManager is None:
                 return command_result(DEPENDENCY_TEXT, "error")
             if subcommand == "repl":
                 return await _start_repl_session(context)
@@ -414,7 +404,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         kernel_action = _parse_kernel_action(context, request.args)
         if kernel_action == "help":
             return segments(KERNEL_HELP_TEXT)
-        if not _dependencies_available():
+        if jupyter_manager.KernelManager is None:
             return command_result(DEPENDENCY_TEXT, "error")
         return await _handle_kernel(kernel_action, context)
     except JupyterCommandError as exc:

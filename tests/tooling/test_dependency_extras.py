@@ -109,8 +109,6 @@ async def test_optional_plugins_return_actionable_install_hints(monkeypatch):
 
     # 可选依赖真的导入失败：jupyter_client、列表抓取模块（pandas 等）和推理模块（torch 等）都不可用。
     monkeypatch.setitem(sys.modules, "jupyter_client", None)
-    monkeypatch.setattr(jupyter_manager, "JUPYTER_AVAILABLE", False)
-    monkeypatch.setattr(jupyter_manager, "IMPORT_ERROR", None)
     monkeypatch.setattr(jupyter_manager, "KernelManager", None)
     monkeypatch.setitem(sys.modules, "plugins.arxiv_filter.inference.runner", None)
     monkeypatch.setitem(sys.modules, "plugins.arxiv_filter.arxiv_today", None)

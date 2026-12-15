@@ -134,8 +134,6 @@ async def kernel_backend(monkeypatch: pytest.MonkeyPatch):
     """依赖可用，内核由替身承担；用例结束时关掉全部内核并清空实例注册表。"""
 
     backend = KernelBackend()
-    monkeypatch.setattr(manager_module, "JUPYTER_AVAILABLE", True)
-    monkeypatch.setattr(manager_module, "IMPORT_ERROR", None)
     monkeypatch.setattr(manager_module, "KernelManager", backend)
     await JupyterKernelManager.shutdown_all_async()
     yield backend
@@ -497,6 +495,7 @@ async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):
     }
     (kernel / "kernel.json").write_text(json.dumps(spec), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
+    await jupyter.init(SimpleNamespace())
     manager = JupyterKernelManager()
     try:
         await asyncio.to_thread(manager.start_kernel, "xq-test")
