@@ -342,7 +342,7 @@ def _build_command_router(context) -> CommandRouter:
             return success_result(show_help("export"))
 
         exporter = services["exporter"]
-        result = await run_sync(exporter.export_markdown, user_id, args, upload=True)
+        result   = await run_sync(exporter.export_markdown, user_id, args)
         # 出错或没有符合条件的数据时没有文件可发。
         if result["status"] != "success" or "upload_path" not in result:
             return result

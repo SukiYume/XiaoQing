@@ -12,7 +12,6 @@ from __future__ import annotations
 import logging
 import re
 import time
-from contextvars import ContextVar
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -34,8 +33,6 @@ if TYPE_CHECKING:
     from .db import Database
 
 log = logging.getLogger(__name__)
-# 当前导出用户的时区：由 export_markdown 在整次导出期间设置
-_EXPORT_TIMEZONE: ContextVar[tzinfo] = ContextVar("pendo_export_timezone")
 
 
 _MAX_EXPORT_STEM_CHARS  = 80
@@ -109,26 +106,16 @@ class ExporterService:
             except OSError as exc:
                 log.warning(LogEvent("export.snapshot_cleanup_failed", error=exc))
 
-    def export_markdown(self, user_id: str, args: str, *, upload: bool = False) -> dict[str, Any]:
-        """导出为单个 Markdown 档案文件。"""
-        token = _EXPORT_TIMEZONE.set(TimezoneHelper.get_user_timezone(user_id, self.db))
+    def export_markdown(self, user_id: str, args: str) -> dict[str, Any]:
+        """导出为单个 Markdown 档案文件，另存一份本次上传读取的快照；时间按用户时区筛选和显示。"""
+        zone = TimezoneHelper.get_user_timezone(user_id, self.db)
         try:
-            return self._export_markdown(user_id, args, upload)
-        finally:
-            _EXPORT_TIMEZONE.reset(token)
-
-    def _export_markdown(self, user_id: str, args: str, upload: bool) -> dict[str, Any]:
-        """在调用级时区上下文中收集并渲染档案。"""
-        try:
-            params = self._parse_export_args(args)
+            params = self._parse_export_args(args, zone)
         except ValueError as exc:
             return error_result(str(exc))
 
         items = self._collect_items(
-            user_id        = user_id,
-            selected_types = params["types"],
-            start_date     = params["start_date"],
-            end_date       = params["end_date"],
+            user_id, params["types"], params["start_date"], params["end_date"], zone
         )
         if not items:
             return success_result(
@@ -140,12 +127,11 @@ class ExporterService:
         file_path  = export_dir / params["filename"]
 
         counts   = self._build_counts(items)
-        markdown = self._render_markdown_document(user_id, items, params, counts)
+        markdown = self._render_markdown_document(user_id, items, params, counts, zone)
         atomic_write_text(file_path, markdown)
         # 通道按路径读取文件；并发同名导出各自持有一次上传的快照。
-        upload_path = self._export_root / ".uploads" / f"{new_internal_id()}.md" if upload else None
-        if upload_path is not None:
-            atomic_write_text(upload_path, markdown)
+        upload_path = self._export_root / ".uploads" / f"{new_internal_id()}.md"
+        atomic_write_text(upload_path, markdown)
         self._log_export(user_id, params, file_path, items, counts)
 
         return success_result(
@@ -154,16 +140,11 @@ class ExporterService:
                 f"时间范围: {params['range_label']}\n"
                 f"类型: {params['type_label']}"
             ),
-            file_path    = str(file_path.resolve()),
-            file_name    = params["filename"],
-            upload_path  = str(upload_path.resolve()) if upload_path is not None else None,
-            counts       = counts,
-            record_count = len(items),
-            range_label  = params["range_label"],
-            type_label   = params["type_label"],
+            file_name   = params["filename"],
+            upload_path = str(upload_path.resolve()),
         )
 
-    def _parse_export_args(self, args: str) -> dict[str, Any]:
+    def _parse_export_args(self, args: str, zone: tzinfo) -> dict[str, Any]:
         """解析 ``<文件名> [范围] [类型]``；参数不合法时抛出带用户提示的 ``ValueError``。"""
 
         tokens = [token.strip() for token in shell_tokens(args, "导出参数") if token.strip()]
@@ -184,7 +165,7 @@ class ExporterService:
         range_token = rest.pop(0) if rest and self._looks_like_range_spec(rest[0]) else None
         type_token  = ",".join(rest) if rest else None
 
-        start_date, end_date, range_label = self._parse_range_spec(range_token)
+        start_date, end_date, range_label = self._parse_range_spec(range_token, zone)
         types, type_label = self._parse_type_spec(type_token)
         return {
             "filename"   : filename,
@@ -198,17 +179,17 @@ class ExporterService:
     def _looks_like_range_spec(self, token: str) -> bool:
         return token.lower() in self._ALL_WORDS or looks_like_time_range(token)
 
-    def _parse_range_spec(self, token: str | None) -> tuple[str | None, str | None, str]:
+    def _parse_range_spec(
+        self, token: str | None, zone: tzinfo
+    ) -> tuple[str | None, str | None, str]:
         """返回 (起始日期, 结束日期, 展示标签)；没有范围时为全部时间。"""
 
         if token is None or token.lower() in self._ALL_WORDS:
             return None, None, "全部时间"
 
-        start, end = parse_time_range(
-            token, TimezoneHelper.now(_EXPORT_TIMEZONE.get()).replace(tzinfo=None)
-        )
+        start, end = parse_time_range(token, TimezoneHelper.now(zone).replace(tzinfo=None))
         start_date, end_date = start.isoformat(), end.isoformat()
-        label = f"{self._format_time_value(start_date)} .. {self._format_time_value(end_date)}"
+        label = f"{self._format_time_value(start_date, zone)} .. {self._format_time_value(end_date, zone)}"
         return start_date, end_date, label
 
     def _parse_type_spec(self, token: str | None) -> tuple[list[str], str]:
@@ -236,22 +217,27 @@ class ExporterService:
         return ordered, "、".join(SECTION_LABELS[item_type] for item_type in ordered)
 
     def _collect_items(
-        self, user_id: str, selected_types: list[str], start_date: str | None, end_date: str | None
+        self,
+        user_id: str,
+        selected_types: list[str],
+        start_date: str | None,
+        end_date: str | None,
+        zone: tzinfo,
     ) -> list[Item]:
         items: list[Item] = []
-        start_dt          = self._parse_datetime(start_date)
-        end_dt            = self._parse_datetime(end_date)
+        start_dt          = self._parse_datetime(start_date, zone)
+        end_dt            = self._parse_datetime(end_date, zone)
         for item_type in selected_types:
             type_items = self.db.get_all_items(user_id, filters={"type": item_type})
             for item in type_items:
                 if start_dt is not None and end_dt is not None:
-                    item_dt = self._get_sort_datetime(item)
+                    item_dt = self._get_sort_datetime(item, zone)
                     if item_dt is None or not start_dt <= item_dt <= end_dt:
                         continue
                 items.append(item)
         return items
 
-    def _get_sort_datetime(self, item: Item) -> datetime | None:
+    def _get_sort_datetime(self, item: Item, zone: tzinfo) -> datetime | None:
         candidates: tuple[str | None, ...] = (item.created_at,)
         if isinstance(item, EventItem):
             candidates = (item.start_time, item.created_at)
@@ -262,11 +248,15 @@ class ExporterService:
         elif isinstance(item, DiaryItem):
             candidates = (item.entry_time, item.diary_date, item.created_at)
         return next(
-            (parsed for raw in candidates if (parsed := self._parse_datetime(raw)) is not None),
+            (
+                parsed
+                for raw in candidates
+                if (parsed := self._parse_datetime(raw, zone)) is not None
+            ),
             None,
         )
 
-    def _parse_datetime(self, value: str | None) -> datetime | None:
+    def _parse_datetime(self, value: str | None, zone: tzinfo) -> datetime | None:
         if not value:
             return None
 
@@ -281,7 +271,7 @@ class ExporterService:
 
         if dt.tzinfo is not None:
             # 范围与显示均采用当前导出用户的时区，再比较日历墙钟。
-            return dt.astimezone(_EXPORT_TIMEZONE.get()).replace(tzinfo=None)
+            return dt.astimezone(zone).replace(tzinfo=None)
         return dt
 
     def _build_counts(self, items: list[Item]) -> dict[str, int]:
@@ -291,9 +281,14 @@ class ExporterService:
         return counts
 
     def _render_markdown_document(
-        self, user_id: str, items: list[Item], params: dict[str, Any], counts: dict[str, int]
+        self,
+        user_id: str,
+        items: list[Item],
+        params: dict[str, Any],
+        counts: dict[str, int],
+        zone: tzinfo,
     ) -> str:
-        now = TimezoneHelper.now(_EXPORT_TIMEZONE.get()).isoformat(timespec="seconds")
+        now = TimezoneHelper.now(zone).isoformat(timespec="seconds")
         sections: list[str] = []
 
         header = [
@@ -333,14 +328,16 @@ class ExporterService:
             type_items = [item for item in items if item.type.value == item_type]
             if not type_items:
                 continue
-            sections.append(self._render_type_section(item_type, type_items))
+            sections.append(self._render_type_section(item_type, type_items, zone))
 
         footer = ["---", "", "_由 Pendo 导出生成。此文件为静态快照，不会随原始数据自动同步。_", ""]
 
         return "\n".join(header + sections + footer)
 
-    def _render_type_section(self, item_type: str, items: list[Item]) -> str:
-        sorted_items = sorted(items, key=lambda item: self._get_sort_datetime(item) or datetime.min)
+    def _render_type_section(self, item_type: str, items: list[Item], zone: tzinfo) -> str:
+        sorted_items = sorted(
+            items, key=lambda item: self._get_sort_datetime(item, zone) or datetime.min
+        )
         blocks = [
             f"## {SECTION_LABELS[item_type]}",
             "",
@@ -355,11 +352,13 @@ class ExporterService:
                     collection_id, item.owner_id
                 )
             blocks.append(
-                self._render_item_block(item, index, collections.get(collection_id or ""))
+                self._render_item_block(item, index, collections.get(collection_id or ""), zone)
             )
         return "\n".join(blocks)
 
-    def _render_item_block(self, item: Item, index: int, collection: dict[str, Any] | None) -> str:
+    def _render_item_block(
+        self, item: Item, index: int, collection: dict[str, Any] | None, zone: tzinfo
+    ) -> str:
         title = re.sub(r"[\r\n]+", " ", self._display_title(item, collection)).strip()
         lines = [
             f"### {index:02d}. {title}",
@@ -370,8 +369,8 @@ class ExporterService:
             "| --- | --- |",
         ]
         for label, value in [
-            *self._build_common_meta_rows(item, collection),
-            *self._build_type_specific_rows(item, collection),
+            *self._build_common_meta_rows(item, collection, zone),
+            *self._build_type_specific_rows(item, collection, zone),
         ]:
             lines.append(f"| {label} | {self._escape_table(value)} |")
 
@@ -383,7 +382,7 @@ class ExporterService:
         return "\n".join(lines)
 
     def _build_common_meta_rows(
-        self, item: Item, collection: dict[str, Any] | None
+        self, item: Item, collection: dict[str, Any] | None, zone: tzinfo
     ) -> list[tuple[str, str]]:
         category = item.ledger_category if isinstance(item, LedgerItem) else item.category
         if collection and category == PendoConfig.DEFAULT_CATEGORY:
@@ -391,37 +390,37 @@ class ExporterService:
         return [
             ("分类", self._value_or_dash(category)),
             ("标签", " ".join(f"`#{tag}`" for tag in item.tags) or "无"),
-            ("创建时间", self._format_time_value(item.created_at)),
-            ("更新时间", self._format_time_value(item.updated_at)),
+            ("创建时间", self._format_time_value(item.created_at, zone)),
+            ("更新时间", self._format_time_value(item.updated_at, zone)),
         ]
 
     def _build_type_specific_rows(
-        self, item: Item, collection: dict[str, Any] | None
+        self, item: Item, collection: dict[str, Any] | None, zone: tzinfo
     ) -> list[tuple[str, str]]:
         if isinstance(item, EventItem):
             location = item.location or (collection or {}).get("location")
             return [
-                ("开始时间", self._format_time_value(item.start_time)),
-                ("结束时间", self._format_time_value(item.end_time)),
+                ("开始时间", self._format_time_value(item.start_time, zone)),
+                ("结束时间", self._format_time_value(item.end_time, zone)),
                 ("地点", self._value_or_dash(location)),
-                ("提醒", self._format_reminders(item.remind_times)),
+                ("提醒", self._format_reminders(item.remind_times, zone)),
             ]
         if isinstance(item, TaskItem):
             statuses = {"open": "待处理", "done": "已完成", "cancelled": "已取消"}
             return [
-                ("计划日期", self._format_time_value(item.plan_date)),
-                ("截止时间", self._format_time_value(item.deadline_at)),
+                ("计划日期", self._format_time_value(item.plan_date, zone)),
+                ("截止时间", self._format_time_value(item.deadline_at, zone)),
                 ("优先级", f"P{item.priority} / {PRIORITY_NAMES[item.priority]}"),
                 ("状态", statuses[item.status.value]),
-                ("完成时间", self._format_time_value(item.completed_at)),
-                ("取消时间", self._format_time_value(item.cancelled_at)),
-                ("提醒", self._format_reminders(item.remind_times)),
+                ("完成时间", self._format_time_value(item.completed_at, zone)),
+                ("取消时间", self._format_time_value(item.cancelled_at, zone)),
+                ("提醒", self._format_reminders(item.remind_times, zone)),
             ]
         if isinstance(item, LedgerItem):
             kinds = {"income": "收入", "expense": "支出", "transfer": "转账"}
             kind  = kinds[item.transaction_type]
             return [
-                ("记账日期", self._format_time_value(item.ledger_date)),
+                ("记账日期", self._format_time_value(item.ledger_date, zone)),
                 ("交易类型", kind),
                 ("金额", f"{kind} {currency_label(item.currency)}{item.amount_cents / 100:.2f}"),
                 ("币种", item.currency),
@@ -432,8 +431,8 @@ class ExporterService:
             ]
         if isinstance(item, DiaryItem):
             return [
-                ("日记日期", self._format_time_value(item.diary_date)),
-                ("记录时间", self._format_time_value(item.entry_time)),
+                ("日记日期", self._format_time_value(item.diary_date, zone)),
+                ("记录时间", self._format_time_value(item.entry_time, zone)),
                 ("天气", self._value_or_dash(item.weather)),
                 ("地点", self._value_or_dash(item.location)),
                 ("心情", self._value_or_dash(item.mood)),
@@ -494,21 +493,21 @@ class ExporterService:
         notes = item.notes.strip()
         self._append_body_section(sections, "**补充备注**", [notes] if notes else [])
 
-    def _format_time_value(self, value: str | None) -> str:
+    def _format_time_value(self, value: str | None, zone: tzinfo) -> str:
         text = (value or "").strip()
         if not text:
             return "未设置"
 
-        parsed = self._parse_datetime(text)
+        parsed = self._parse_datetime(text, zone)
         if parsed is None:
             return text
 
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
             return parsed.strftime("%Y-%m-%d")
-        return parsed.replace(tzinfo=_EXPORT_TIMEZONE.get()).isoformat(sep=" ", timespec="minutes")
+        return parsed.replace(tzinfo=zone).isoformat(sep=" ", timespec="minutes")
 
-    def _format_reminders(self, times: list[str]) -> str:
-        return "、".join(self._format_time_value(time) for time in times) or "未设置"
+    def _format_reminders(self, times: list[str], zone: tzinfo) -> str:
+        return "、".join(self._format_time_value(time, zone) for time in times) or "未设置"
 
     def _value_or_dash(self, value: Any) -> str:
         text = "" if value is None else str(value).strip()

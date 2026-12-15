@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
+from core.sdk.address import owner_scope
 from plugins.pendo.services.exporter import ExporterService
 from plugins.pendo.web.api.items import aggregate_items, list_items
 from tests.helpers.pendo_test_support import (
@@ -221,5 +221,6 @@ async def test_currency_statistics_keep_independent_amounts(db, tmp_path, monkey
         assert result["status"] == "success"
         assert "¥100.00" in result["message"] and "USD 100.00" in result["message"]
         assert "200.00" not in result["message"]
-    result = ExporterService(db, tmp_path).export_markdown("http:u", "ledger 2030-01 ledger")
-    assert "USD 100.00" in Path(result["file_path"]).read_text(encoding="utf-8")
+    ExporterService(db, tmp_path).export_markdown("http:u", "ledger 2030-01 ledger")
+    archive = tmp_path / owner_scope("http:u") / "ledger.md"
+    assert "USD 100.00" in archive.read_text(encoding="utf-8")
