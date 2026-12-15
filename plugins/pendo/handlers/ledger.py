@@ -23,7 +23,12 @@ from ..models.item import ItemType, LedgerItem
 from ..utils.currency import currency_code, currency_label, group_by_currency
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import validation_details
-from ..utils.formatters import TRANSACTION_SIGNS, TRANSACTION_TYPE_LABELS, ItemFormatter
+from ..utils.formatters import (
+    TRANSACTION_SIGNS,
+    TRANSACTION_TYPE_LABELS,
+    ItemFormatter,
+    ListPage,
+)
 from ..utils.time_utils import (
     CALENDAR_KEYWORDS,
     TimezoneHelper,
@@ -927,14 +932,9 @@ class LedgerHandler(DbOpsMixin):
             ),
             reverse=True,
         )
-        page_size = PendoConfig.LIST_PAGE_SIZE
-        end       = filters.page * page_size
-        if filters.show_all:
-            display_items, page_info, has_more = items, " (全部显示)", False
-        else:
-            display_items = items[end - page_size : end]
-            page_info     = f" (第{filters.page}页)" if filters.page > 1 else ""
-            has_more      = len(items) > end
+        page          = ListPage(filters.page, filters.show_all)
+        display_items = items[page.offset :][: page.limit]
+        has_more      = page.has_more(len(items))
         if not display_items and filters.page > 1:
             return {"status": "error", "message": f"❌ 第 {filters.page} 页没有账目"}
 
@@ -951,7 +951,7 @@ class LedgerHandler(DbOpsMixin):
         formatted_items = "\n\n".join(self._format_list_item(item) for item in display_items)
         message         = (
             f"💰 {range_label}账目{filter_suffix}\n"
-            f"共 {len(items)} 笔{page_info}\n"
+            f"共 {len(items)} 笔{page.label}\n"
             f"{totals_text}\n"
             "━━━━━━━━━━━━━━━━━━\n"
             f"{formatted_items}\n"

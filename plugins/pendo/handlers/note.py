@@ -22,6 +22,7 @@ from ..utils.formatters import (
     TAG_TOKEN_RE,
     TYPE_LABELS,
     ItemFormatter,
+    ListPage,
     extract_tags,
 )
 from ..utils.identifiers import public_id
@@ -507,12 +508,13 @@ class NoteHandler(DbOpsMixin):
         if filters.end_date:
             database_filters["end_date"] = filters.end_date
 
+        page = ListPage(filters.page, filters.show_all)
         notes, total, categories = await run_sync(
             self.db.get_note_command_list,
             user_id,
             database_filters,
-            limit    = None if filters.show_all else PendoConfig.LIST_PAGE_SIZE,
-            offset   = (filters.page - 1) * PendoConfig.LIST_PAGE_SIZE,
+            limit    = page.limit,
+            offset   = page.offset,
             overview = overview,
         )
         return cast(list[NoteItem], notes), total, categories
@@ -547,18 +549,16 @@ class NoteHandler(DbOpsMixin):
 
     @staticmethod
     def _format_note_rows(notes: list[NoteItem], filters: NoteListFilters, total: int) -> str:
-        has_more = not filters.show_all and filters.page * PendoConfig.LIST_PAGE_SIZE < total
-
+        page             = ListPage(filters.page, filters.show_all)
         lines: list[str] = []
-        offset           = (filters.page - 1) * PendoConfig.LIST_PAGE_SIZE
-        for index, note in enumerate(notes, offset + 1):
+        for index, note in enumerate(notes, page.offset + 1):
             title    = ItemFormatter.truncate_content(note.title or "无标题", 40)
             tags     = ItemFormatter.format_tags(note.tags or [])
             metadata = f"📂 {note.category or PendoConfig.DEFAULT_CATEGORY}"
             if tags:
                 metadata += f" | 🏷️ {tags}"
             lines.extend((f"{index}. {title}", f"   {metadata}", f"   {note.display_id}", ""))
-        if has_more:
+        if page.has_more(total):
             lines.append(f"... (使用 'all' 显示全部或 'page:{filters.page + 1}' 查看下一页)")
         return "\n".join(lines).rstrip()
 

@@ -1,8 +1,11 @@
 """Pendo 的消息格式化和命令元数据提取工具。"""
 
 import re
+from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from typing import Any
+
+from ..config import PendoConfig
 
 UNSAFE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
@@ -73,6 +76,33 @@ def extract_tags(text: str | None) -> list[str]:
 
 def is_tag_token(text: str | None) -> bool:
     return re.fullmatch(rf"#{TAG_NAME_PATTERN}", text or "") is not None
+
+
+@dataclass(frozen=True, slots=True)
+class ListPage:
+    """命令列表的第 ``number`` 页，每页 ``LIST_PAGE_SIZE`` 条；``show_all`` 时一页列出全部。"""
+
+    number  : int
+    show_all: bool
+
+    @property
+    def offset(self) -> int:
+        return 0 if self.show_all else (self.number - 1) * PendoConfig.LIST_PAGE_SIZE
+
+    @property
+    def limit(self) -> int | None:
+        return None if self.show_all else PendoConfig.LIST_PAGE_SIZE
+
+    @property
+    def label(self) -> str:
+        """标题里的页码说明：全部显示，或者从第 2 页起写出页码。"""
+        if self.show_all:
+            return " (全部显示)"
+        return f" (第{self.number}页)" if self.number > 1 else ""
+
+    def has_more(self, total: int) -> bool:
+        """共 ``total`` 条时，这一页后面还有没有。"""
+        return not self.show_all and self.number * PendoConfig.LIST_PAGE_SIZE < total
 
 
 class ItemFormatter:

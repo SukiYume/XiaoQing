@@ -20,6 +20,7 @@ from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import (
     UNSAFE_CONTROL_RE,
     ItemFormatter,
+    ListPage,
     check_length,
     single_line_text,
 )
@@ -613,14 +614,13 @@ class TaskHandler(DbOpsMixin):
             time_label = {"overdue": "已滞后", "upcoming": "未来", "inbox": "收件箱"}.get(
                 options.shortcut or ""
             )
-        page_size = PendoConfig.LIST_PAGE_SIZE
-        start     = 0 if options.show_all else (options.page - 1) * page_size
+        page = ListPage(options.page, options.show_all)
         rows, total, categories = await run_sync(
             self.db.get_task_command_list,
             user_id,
             self._build_task_list_filters(options),
-            limit             = None if options.show_all else page_size,
-            offset            = start,
+            limit             = page.limit,
+            offset            = page.offset,
             group_by_category = options.is_status_only,
             time_range        = time_range,
             shortcut          = options.shortcut,
@@ -633,7 +633,7 @@ class TaskHandler(DbOpsMixin):
         if not total:
             return {"status": "success", "message": f"📝 {label} 的待办\n\n暂无待办事项"}
 
-        if start >= total:
+        if page.offset >= total:
             return {"status": "error", "message": f"❌ 第 {options.page} 页超出范围"}
         tz      = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
         grouped = options.is_status_only
@@ -642,12 +642,9 @@ class TaskHandler(DbOpsMixin):
             if grouped
             else f"{label} 的待办"
         )
-        page_info = " (全部显示)" if options.show_all else ""
-        if not options.show_all and options.page > 1:
-            page_info = f" (第{options.page}页)"
-        lines    = [f"📝 {heading} (共{total}项){page_info}", ""]
+        lines    = [f"📝 {heading} (共{total}项){page.label}", ""]
         previous = ""
-        for index, task in enumerate(tasks, start + 1):
+        for index, task in enumerate(tasks, page.offset + 1):
             if grouped:
                 category = _task_category_label(task)
                 if category != previous:
@@ -666,12 +663,12 @@ class TaskHandler(DbOpsMixin):
             )
             if not grouped:
                 lines.append("")
-        if not options.show_all and options.page * page_size < total:
+        if page.has_more(total):
             if grouped:
                 lines.extend(
                     (
                         "",
-                        f"... 还有 {total - start - len(tasks)} 项，可用 'all' 或 'page:{options.page + 1}' 继续查看",
+                        f"... 还有 {total - page.offset - len(tasks)} 项，可用 'all' 或 'page:{options.page + 1}' 继续查看",
                     )
                 )
             else:
