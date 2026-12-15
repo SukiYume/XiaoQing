@@ -138,14 +138,12 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             raise LookupError("coin recipient missing during settlement")
         grant = _coin_grant_within_limit(amount, row[0])
         if grant:
-            updated = conn.execute(
+            conn.execute(
                 """UPDATE users SET coins = coins + ?,
                    today_coins_earned = today_coins_earned + ?
                    WHERE user_id = ? AND group_id = ?""",
                 (grant, grant, user_id, group_id),
             )
-            if updated.rowcount != 1:
-                raise RuntimeError("coin recipient changed during settlement")
         return grant
 
     @staticmethod
@@ -167,13 +165,10 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         titles = json.loads(row["titles"])
         if title not in titles:
             titles.append(title)
-            updated = conn.execute(
-                """UPDATE users SET titles = ?
-                   WHERE user_id = ? AND group_id = ?""",
+            conn.execute(
+                "UPDATE users SET titles = ? WHERE user_id = ? AND group_id = ?",
                 (json.dumps(titles), user_id, group_id),
             )
-            if updated.rowcount != 1:
-                return False
         expires_at = now + timedelta(days=duration_days)
         conn.execute(
             """INSERT OR REPLACE INTO title_expiry
@@ -193,13 +188,11 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         today: str,
     ) -> None:
         self._ensure_daily_task_templates(conn, user_id, group_id, today=today, now_iso=now_iso)
-        updated = conn.execute(
+        conn.execute(
             """UPDATE tasks SET current_value = MIN(current_value + 1, target_value)
                WHERE user_id = ? AND group_id = ? AND task_type = ? AND created_date = ?""",
             (user_id, group_id, task_type, today),
         )
-        if updated.rowcount != 1:
-            raise RuntimeError("daily task changed during settlement")
 
     def settle_minigame_atomic(
         self,
@@ -282,14 +275,10 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 coin_grant = self._credit_coins_in_transaction(
                     conn, user_id, group_id, outcome.requested_coins
                 )
-                pet_update = conn.execute(
-                    """UPDATE pets
-                       SET experience = experience + ?, energy = energy - ?
-                       WHERE id = ? AND energy >= ?""",
-                    (outcome.experience, energy_cost, pet_row["id"], energy_cost),
+                conn.execute(
+                    "UPDATE pets SET experience = experience + ?, energy = energy - ? WHERE id = ?",
+                    (outcome.experience, energy_cost, pet_row["id"]),
                 )
-                if pet_update.rowcount != 1:
-                    raise RuntimeError("minigame pet changed during settlement")
                 conn.execute(
                     """INSERT INTO minigame_settlements
                        (reference_id, user_id, group_id, game_type, opponent_user_id,
@@ -388,22 +377,17 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     )
                     return VisitPetAtomicResult(False, reason)
 
-                now_iso        = now.isoformat()
-                visitor_update = conn.execute(
+                now_iso = now.isoformat()
+                conn.execute(
                     """UPDATE users SET today_visit_count = today_visit_count + 1,
                        total_visit_count = total_visit_count + 1,
                        last_active = ?
                        WHERE user_id = ? AND group_id = ?""",
                     (now_iso, visitor_user_id, group_id),
                 )
-                if visitor_update.rowcount != 1:
-                    raise RuntimeError("visitor changed during settlement")
-                pet_update = conn.execute(
-                    "UPDATE pets SET intimacy = intimacy + 1 WHERE id = ?",
-                    (pet_row["id"],),
+                conn.execute(
+                    "UPDATE pets SET intimacy = intimacy + 1 WHERE id = ?", (pet_row["id"],)
                 )
-                if pet_update.rowcount != 1:
-                    raise RuntimeError("target pet changed during settlement")
 
                 visitor_grant = self._credit_coins_in_transaction(
                     conn, visitor_user_id, group_id, coin_reward
@@ -780,10 +764,6 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         free_feed_limit: int                    = 0,
     ) -> PetActionAtomicResult:
         owner = (pet.user_id, pet.group_id)
-        if owner != (user.user_id, user.group_id) or (
-            inventory is not None and owner != (inventory.user_id, inventory.group_id)
-        ):
-            return PetActionAtomicResult(False, reason="scope")
         with self._transaction() as conn:
             pet_row = conn.execute(
                 "SELECT * FROM pets WHERE id=? AND user_id=? AND group_id=?", (pet.id, *owner)

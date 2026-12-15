@@ -30,8 +30,8 @@ def resolve_pet_for_self_command(
 ) -> tuple[Pet, int, str] | str:
     """选出本次命令作用的宠物，返回 (宠物, 群键, 其余参数)；不能执行时返回提示文本。
 
-    私聊里参数可以先写群号；只在一个群有宠物时不用写。``takes_args`` 为假时，群号之外
-    不能再有参数。
+    私聊里参数可以先写群号；只在一个群有宠物时不用写。群聊的开关和封禁由主入口在分派前检查，
+    私聊到选出宠物才知道是哪个群，在这里检查。``takes_args`` 为假时，群号之外不能再有参数。
     """
     if group_id != 0:
         pet = db.get_pet(user_id, group_id)
@@ -52,12 +52,12 @@ def resolve_pet_for_self_command(
             (pet,) = pets.values()
         else:
             return f"私聊下请先指定群号\n用法: /宠物 {command_name} <群号> [原参数]\n可用群号: {groups}"
+        if not db.get_group_config(pet.group_id).enabled:
+            return "🚫 宠物系统在该群尚未启用"
+        user = db.get_user(user_id, pet.group_id)
+        if user is not None and user.is_banned_active():
+            return "⛔ 你已被封禁，无法使用宠物系统"
 
-    if not db.get_group_config(pet.group_id).enabled:
-        return "🚫 宠物系统在该群尚未启用"
-    user = db.get_user(user_id, pet.group_id)
-    if user is not None and user.is_banned_active():
-        return "⛔ 你已被封禁，无法使用宠物系统"
     if not takes_args and args.strip():
         return f"{command_name}命令不接受额外参数\n用法: /宠物 {command_name} [群号]"
     return pet, pet.group_id, args

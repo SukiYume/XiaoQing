@@ -5,18 +5,16 @@ from collections.abc import Sequence
 from .constants import DEFAULT_SENSITIVE_WORDS
 
 
-def validate_sensitive_content(
-    text: str, sensitive_words: Sequence[str] | None = None
-) -> tuple[bool, str]:
-    """检查文本是否包含默认或调用方补充的敏感词。"""
+def validate_sensitive_content(text: str, sensitive_words: Sequence[str]) -> tuple[bool, str]:
+    """检查文本是否包含内置敏感词或本群追加的敏感词。"""
     normalized_text = text.casefold()
-    for word in (*DEFAULT_SENSITIVE_WORDS, *(sensitive_words or ())):
-        if word and word.casefold() in normalized_text:
+    for word in (*DEFAULT_SENSITIVE_WORDS, *sensitive_words):
+        if word.casefold() in normalized_text:
             return False, "内容包含不允许使用的词汇"
     return True, ""
 
 
-def validate_pet_name(name: str, sensitive_words: Sequence[str] | None = None) -> tuple[bool, str]:
+def validate_pet_name(name: str, sensitive_words: Sequence[str]) -> tuple[bool, str]:
     """校验宠物名字是否非空、长度合规且适合公开展示。"""
     if not name.strip():
         return False, "宠物名字不能为空"

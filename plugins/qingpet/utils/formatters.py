@@ -44,14 +44,14 @@ def _progress_bar(value: int) -> str:
     return f"[{'█' * filled}{'░' * (10 - filled)}] {value}/{MAX_STAT_VALUE}"
 
 
-def format_pet_card(pet: Pet, user: User | None = None) -> str:
-    """生成包含宠物属性、装扮和可选用户资产的状态卡。"""
+def format_pet_card(pet: Pet, user: User) -> str:
+    """生成包含宠物属性、装扮和主人资产的状态卡。"""
     lines = [
-        f"🐾 {pet.name} {_STAGE_EMOJI.get(pet.stage, '🐾')}",
+        f"🐾 {pet.name} {_STAGE_EMOJI[pet.stage]}",
         "═" * 20,
         f"• 阶段: {pet.stage.value} ({pet.form})",
         f"• 性格: {pet.personality.value}",
-        f"• 状态: {_STATUS_EMOJI.get(pet.status, '❓')} {pet.status.value}",
+        f"• 状态: {_STATUS_EMOJI[pet.status]} {pet.status.value}",
     ]
 
     if pet.status == PetStatus.TRAVELING and pet.status_expire_time:
@@ -88,23 +88,23 @@ def format_pet_card(pet: Pet, user: User | None = None) -> str:
     if equipped:
         lines.extend(["", "👗 装扮"])
         for slot_name, item_id in equipped:
-            slot_emoji = _DRESS_SLOT_EMOJI.get(slot_name, "🔸")
-            lines.append(f"  {slot_emoji} {slot_name}: {DEFAULT_DRESS_ITEMS[item_id]['name']}")
+            lines.append(
+                f"  {_DRESS_SLOT_EMOJI[slot_name]} {slot_name}: {DEFAULT_DRESS_ITEMS[item_id]['name']}"
+            )
         bonus = pet.get_dress_mood_bonus()
         if bonus > 0:
             lines.append(f"  ✨ 心情加成: +{bonus}")
 
-    if user is not None:
-        lines.extend(
-            ["", "💰 用户信息", f"  🪙 金币: {user.coins}", f"  ❤️ 友情点: {user.friendship_points}"]
-        )
-        if user.titles:
-            title_line = f"  🏷️ 称号: {'、'.join(user.titles[:3])}"
-            if len(user.titles) > 3:
-                title_line += f" 等{len(user.titles)}个"
-            lines.append(title_line)
-        if user.is_trustee_active():
-            lines.append("  🛡️ 托管中（衰减减半）")
+    lines.extend(
+        ["", "💰 用户信息", f"  🪙 金币: {user.coins}", f"  ❤️ 友情点: {user.friendship_points}"]
+    )
+    if user.titles:
+        title_line = f"  🏷️ 称号: {'、'.join(user.titles[:3])}"
+        if len(user.titles) > 3:
+            title_line += f" 等{len(user.titles)}个"
+        lines.append(title_line)
+    if user.is_trustee_active():
+        lines.append("  🛡️ 托管中（衰减减半）")
 
     return "\n".join(lines) + "\n"
 
@@ -132,7 +132,7 @@ def format_status_text(pet: Pet) -> str:
 
 def format_ranking_list(ranking: list[tuple[str, str, float]], ranking_type: str) -> str:
     """生成指定指标的排行榜文本。"""
-    title, unit = _RANKING_FORMAT.get(ranking_type, ("排行榜", ""))
+    title, unit = _RANKING_FORMAT[ranking_type]
     header = f"{title}\n{'═' * 20}\n\n"
     if not ranking:
         return header + "暂无数据"

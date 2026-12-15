@@ -46,7 +46,7 @@ class Inventory:
             if delta == 0:
                 continue
             updated = merged.get(item_id, 0) + delta
-            if updated < 0 and delta < 0:
+            if updated < 0:
                 return None
             if updated > 0:
                 merged[item_id] = updated
