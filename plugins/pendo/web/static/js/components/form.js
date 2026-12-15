@@ -1,6 +1,6 @@
 /** Pendo Web 通用编辑表单的安全标记、取值和互斥按钮交互。 */
 
-import { initCustomSelects, renderCustomSelect } from './custom_select.js';
+import { initCustomSelects, renderCustomSelect, setCustomSelectValue } from './custom_select.js';
 import { moodIcon, pixelIcon } from '../utils/icons.js';
 import { escapeHtml } from '../utils/ui.js';
 
@@ -48,12 +48,12 @@ export function buildFormHTML(fields) {
                 case 'textarea':
                     input = `<textarea id="${fieldId}" name="${name}" class="form-input" rows="${escapeHtml(field.rows || 4)}" placeholder="${placeholder}" aria-labelledby="${labelId}" data-text-limit="${rawName === 'remark' ? 2000 : 50000}"${required}>${escapeHtml(value)}</textarea><small class="form-text-count" aria-live="polite"></small>`;
                     break;
-                case 'datetime':
-                    input = `<input id="${fieldId}" type="text" name="${name}" class="form-input" value="${escapeHtml(value)}" inputmode="numeric" placeholder="${escapeHtml(placeholderText || 'YYYY-MM-DD HH:mm')}" aria-labelledby="${labelId}"${required}>`;
-                    break;
                 case 'date':
-                    input = `<input id="${fieldId}" type="text" name="${name}" class="form-input" value="${escapeHtml(value)}" inputmode="numeric" placeholder="${escapeHtml(placeholderText || 'YYYY-MM-DD')}" aria-labelledby="${labelId}"${required}>`;
+                case 'datetime': {
+                    const hint = field.type === 'date' ? 'YYYY-MM-DD' : 'YYYY-MM-DD HH:mm';
+                    input = `<input id="${fieldId}" type="text" name="${name}" class="form-input" value="${escapeHtml(value)}" inputmode="numeric" placeholder="${escapeHtml(placeholderText || hint)}" aria-labelledby="${labelId}"${required}>`;
                     break;
+                }
                 case 'number': {
                     const min  = field.min == null ? '' : ` min="${escapeHtml(field.min)}"`;
                     const max  = field.max == null ? '' : ` max="${escapeHtml(field.max)}"`;
@@ -156,19 +156,9 @@ function restoreFormDraft(container, draft) {
         if (!field) return;
         if (element.type === 'checkbox') element.checked = field.checked;
         else element.value = field.value;
+        // 自定义选择框的可见标签与选中态跟随恢复的值
         const select = element.closest('.pselect');
-        if (!select) return;
-        // 自定义选择框的可见标签与选中态跟随恢复的值。
-        select.dataset.value = field.value;
-        select.querySelectorAll('.pselect-option').forEach((option) => {
-            const selected = (option.dataset.value ?? '') === field.value;
-            option.classList.toggle('pselect-selected', selected);
-            option.setAttribute('aria-selected', selected ? 'true' : 'false');
-            if (selected) {
-                const label = select.querySelector('.pselect-label');
-                if (label) label.textContent = option.textContent.trim();
-            }
-        });
+        if (select) setCustomSelectValue(select, field.value);
     });
     for (const group of draft.groups) {
         const element = [...container.querySelectorAll('.priority-selector, .mood-selector')]

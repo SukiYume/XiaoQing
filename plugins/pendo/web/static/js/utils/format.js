@@ -1,29 +1,25 @@
 /** Pendo Web 共享的数据边界、纯日期、文本预览和分币种金额格式化工具。 */
 
-const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+export const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-export function isRecord(value) {
+function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function records(value) {
-    return Array.isArray(value) ? value.filter(isRecord) : [];
-}
-
-export function finiteNumber(value, fallback = 0) {
+export function finiteNumber(value) {
     const number = Number(value);
-    return Number.isFinite(number) ? number || 0 : fallback;
+    return Number.isFinite(number) ? number || 0 : 0;
 }
 
 export function nonNegativeInteger(value) {
     return Math.max(0, Math.trunc(finiteNumber(value)));
 }
 
-/** 保留接口中的标量文本语义。对象和数组一律回退。 */
-export function textValue(value, fallback = '') {
+/** 保留接口中的标量文本语义。对象和数组一律当作空串。 */
+export function textValue(value) {
     if (typeof value === 'string') return value;
     if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-    return fallback;
+    return '';
 }
 
 /** 表单和标识字段只接受字符串，并在边界处去除首尾空白。 */

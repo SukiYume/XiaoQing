@@ -1,3 +1,5 @@
+/** Pendo Web 的全局提示。 */
+
 const DISPLAY_DURATION_MS = 3000;
 const EXIT_DURATION_MS    = 250;
 

@@ -1,7 +1,7 @@
 /** Pendo Web 的同源请求、会话与下载边界。 */
 
-const SAFE_METHODS              = new Set(['GET', 'HEAD', 'OPTIONS']);
-const DEFAULT_DOWNLOAD_FILENAME = 'download.bin';
+const SAFE_METHODS    = new Set(['GET', 'HEAD', 'OPTIONS']);
+const READ_TIMEOUT_MS = 20000;
 
 // CSRF 令牌只保存在当前页面内存中，任何会话失效都会立即清空。
 let csrfToken              = '';
@@ -40,8 +40,6 @@ function sessionHeaders(options) {
     return headers;
 }
 
-const READ_TIMEOUT_MS = 20000;
-
 // 读取期限覆盖响应头和响应体：服务器发完响应头后停住正文，页面也不会一直停在加载中。
 // 写操作不设期限，结果未知时不能自动重试或当作失败。
 async function withReadDeadline(options, run) {
@@ -68,7 +66,7 @@ async function fetchApi(path, options = {}, consume = (res) => res) {
         try {
             res = await fetch(`api${path}`, {
                 ...options,
-                signal: options.signal || signal,
+                signal,
                 headers: sessionHeaders(options),
                 credentials: 'same-origin',
             });
@@ -84,7 +82,7 @@ async function fetchApi(path, options = {}, consume = (res) => res) {
 function checkSession(res) {
     if (res.status === 401) {
         csrfToken = '';
-        if (sessionOwnerId && !sessionExpiredNotified && typeof window !== 'undefined') {
+        if (sessionOwnerId && !sessionExpiredNotified) {
             sessionExpiredNotified = true;
             window.dispatchEvent(new CustomEvent('pendo-session-expired', { detail: { ownerId: sessionOwnerId } }));
         }
@@ -119,32 +117,6 @@ function request(path, options = {}) {
         }
         return data;
     });
-}
-
-// 优先采用 RFC 5987 的 UTF-8 文件名，再回退到传统 filename 参数。
-function downloadFilename(disposition) {
-    let filename       = '';
-    const encodedMatch = disposition.match(/filename\*\s*=\s*([^;]+)/i);
-    if (encodedMatch) {
-        const encoded = encodedMatch[1]
-            .trim()
-            .replace(/^"(.*)"$/, '$1')
-            .replace(/^UTF-8'[^']*'/i, '');
-        try {
-            filename = decodeURIComponent(encoded);
-        } catch {
-            filename = encoded;
-        }
-    }
-
-    if (!filename) {
-        const quotedMatch = disposition.match(/filename\s*=\s*"((?:\\.|[^"])*)"/i);
-        const plainMatch  = disposition.match(/filename\s*=\s*([^;]+)/i);
-        filename = quotedMatch?.[1].replace(/\\([\\"])/g, '$1') || plainMatch?.[1].trim() || '';
-    }
-
-    filename = filename.replace(/[\\/\u0000-\u001F\u007F]/g, '_').trim();
-    return filename && filename !== '.' && filename !== '..' ? filename : DEFAULT_DOWNLOAD_FILENAME;
 }
 
 // 自己的账号登录走 Core 的 session，演示空间走 api/demo，两者回答的形式相同。
@@ -202,9 +174,9 @@ export async function apiDownload(path, body) {
         throw new Error(await parseErrorResponse(res));
     }
 
-    const blob        = await res.blob();
-    const disposition = res.headers.get('content-disposition') || '';
-    return { blob, filename: downloadFilename(disposition) };
+    // 服务端导出时写的是 attachment; filename="名字"
+    const filename = res.headers.get('content-disposition').match(/filename="([^"]+)"/)[1];
+    return { blob: await res.blob(), filename };
 }
 
 export async function getSession() {

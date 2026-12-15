@@ -12,8 +12,11 @@ from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.node_esm import assert_node_esm_contract
 from tests.helpers.pendo_test_support import insert_item
 
-ROOT         : Final = REPOSITORY_ROOT
-ROUTER_CLIENT: Final = ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "router.js"
+ROOT           : Final = REPOSITORY_ROOT
+STATIC_JS      : Final = ROOT / "plugins" / "pendo" / "web" / "static" / "js"
+ROUTER_CLIENT  : Final = STATIC_JS / "router.js"
+MODAL_CLIENT   : Final = STATIC_JS / "components" / "modal.js"
+TIMEZONE_CLIENT: Final = STATIC_JS / "utils" / "timezone.js"
 
 ROUTER_SETUP: Final = r"""
     globalThis.__state = {
@@ -67,27 +70,27 @@ def _run_router_client(script: str) -> None:
 
 
 def test_router_parses_hashes_and_builds_navigation_targets():
-    """空路由、标准路由和无斜线 hash 都应稳定解析查询参数。"""
+    """空路由、标准路由和无斜线 hash 都应稳定解析出页面和查询参数。"""
 
     _run_router_client(
         r"""
-        assert.equal(client.getParams().path, 'dashboard');
-
-        window.location.hash = '#/tasks?q=a+b&tag=x';
-        let route = client.getParams();
-        assert.equal(route.path, 'tasks');
-        assert.equal(route.params.get('q'), 'a b');
-        assert.equal(route.params.get('tag'), 'x');
-
-        window.location.hash = '#tasks?x=1';
-        route = client.getParams();
-        assert.equal(route.path, 'tasks');
-        assert.equal(route.params.get('x'), '1');
-
-        window.location.hash = '#/?from=empty';
-        route = client.getParams();
-        assert.equal(route.path, 'dashboard');
-        assert.equal(route.params.get('from'), 'empty');
+        const entered = [];
+        for (const name of ['dashboard', 'tasks']) {
+            client.registerRoute(name, async () => ({
+                onRouteEnter(params) { entered.push([name, Object.fromEntries(params)]); },
+                render() {},
+            }));
+        }
+        for (const hash of ['', '#/tasks?q=a+b&tag=x', '#tasks?x=1', '#/?from=empty']) {
+            window.location.hash = hash;
+            await client.init(__createContainer());
+        }
+        assert.deepEqual(entered, [
+            ['dashboard', {}],
+            ['tasks', { q: 'a b', tag: 'x' }],
+            ['tasks', { x: '1' }],
+            ['dashboard', { from: 'empty' }],
+        ]);
 
         client.navigate('search?q=%E6%B5%8B%E8%AF%95');
         assert.equal(window.location.hash, '#/search?q=%E6%B5%8B%E8%AF%95');
@@ -245,11 +248,6 @@ def test_router_failed_load_has_a_retry_and_settings_owns_its_loading_state():
         """
     )
 
-
-ROOT        : Final = REPOSITORY_ROOT
-MODAL_CLIENT: Final = (
-    ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "components" / "modal.js"
-)
 
 MODAL_SETUP: Final = r"""
     globalThis.__state = { templateHtml: [], errors: [] };
@@ -459,7 +457,6 @@ def test_confirm_modal_settles_once_and_escapes_all_visible_values():
             message: attack,
             cancelText: attack,
             confirmText: attack,
-            tone: 'info',
         });
         assert.equal(__content.querySelector('#modal-title').textContent, attack);
         const cancelButton = __content.querySelector('#confirm-cancel');
@@ -471,25 +468,17 @@ def test_confirm_modal_settles_once_and_escapes_all_visible_values():
         const generatedHtml = __state.templateHtml.join('\n');
         assert.ok(generatedHtml.includes('&lt;/p&gt;&lt;script&gt;bad()&lt;/script&gt;'));
         assert.ok(!generatedHtml.includes('<script>'));
-        assert.ok(generatedHtml.includes('confirm-modal-icon-info'));
         assert.ok(!generatedHtml.includes('style='));
 
-        const confirmed = client.showConfirmModal({ tone: 'danger' });
+        const confirmed = client.showConfirmModal({ title: '删除', message: '确定吗', confirmText: '删除' });
         __content.querySelector('#confirm-ok').click();
         assert.equal(await confirmed, true);
-        assert.ok(__state.templateHtml.join('\n').includes('confirm-modal-icon-danger'));
 
-        const escaped = client.showConfirmModal();
+        const escaped = client.showConfirmModal({ title: '删除', message: '确定吗', confirmText: '删除' });
         document.emit('keydown', { key: 'Escape' });
         assert.equal(await escaped, false);
         """
     )
-
-
-ROOT           : Final = REPOSITORY_ROOT
-TIMEZONE_CLIENT: Final = (
-    ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "utils" / "timezone.js"
-)
 
 
 def _run_timezone_client(script: str) -> None:

@@ -26,7 +26,7 @@ export function safeHtml(value) {
 }
 
 function appendModalContent(parent, value, label) {
-    if (typeof Node !== 'undefined' && value instanceof Node) {
+    if (value instanceof Node) {
         parent.appendChild(value);
         return;
     }
@@ -173,15 +173,8 @@ export function closeModal(expectedInstance = null) {
     onClose?.();
 }
 
-export function showConfirmModal(options = {}) {
-    const {
-        title = '确认操作',
-        message = '确定要继续吗？',
-        confirmText = '确认',
-        cancelText = '取消',
-        tone = 'danger',
-    } = options;
-
+/** 删除前的确认框：title、message 和 confirmText 由调用方给出，点确认返回 true，取消、关闭或按 Esc 返回 false。 */
+export function showConfirmModal({ title, message, confirmText, cancelText = '取消' }) {
     return new Promise((resolve) => {
         let settled  = false;
         const finish = (result) => {
@@ -190,16 +183,14 @@ export function showConfirmModal(options = {}) {
             resolve(result);
             closeModal();
         };
-        const isDanger  = tone === 'danger';
-        const iconClass = isDanger ? 'confirm-modal-icon-danger' : 'confirm-modal-icon-info';
         const bodyHTML  = `
             <div class="confirm-modal-body">
-                <div class="confirm-modal-icon ${iconClass}" aria-hidden="true"><span class="pixel-icon" data-icon="${isDanger ? 'trash' : 'info'}" aria-hidden="true"></span></div>
+                <div class="confirm-modal-icon" aria-hidden="true"><span class="pixel-icon" data-icon="trash" aria-hidden="true"></span></div>
                 <p class="confirm-modal-message">${escapeHtml(message)}</p>
             </div>`;
         const footerHTML = `
             <button type="button" class="btn btn-secondary" id="confirm-cancel">${escapeHtml(cancelText)}</button>
-            <button type="button" class="btn ${isDanger ? 'btn-danger' : 'btn-primary'}" id="confirm-ok">${escapeHtml(confirmText)}</button>`;
+            <button type="button" class="btn btn-danger" id="confirm-ok">${escapeHtml(confirmText)}</button>`;
 
         const content = showModal(title, safeHtml(bodyHTML), {
             footer: safeHtml(footerHTML),

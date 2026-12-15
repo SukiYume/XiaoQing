@@ -17,9 +17,8 @@ export function emitDataChanged(type) {
 /** 订阅跨页面数据失效事件，并返回退订函数。 */
 export function subscribeDataChanges(expectedType, refresh) {
     const handler = (event) => {
-        const changedType = event.detail?.type;
-        // 省略 type 表示全局失效。带 type 时只刷新对应页面。
-        if (expectedType && changedType && changedType !== expectedType) return;
+        // expectedType 为空表示订阅所有类型的变化
+        if (expectedType && event.detail.type !== expectedType) return;
         return refresh(event);
     };
     window.addEventListener('pendo-data-changed', handler);

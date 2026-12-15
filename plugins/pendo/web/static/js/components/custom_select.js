@@ -9,17 +9,9 @@ const CHEVRON_SVG = `<svg class="pselect-chevron" width="13" height="13" viewBox
 const changeCallbacks     = new WeakMap();
 let documentClickAttached = false;
 
+// 选项可以是 { value, label }，也可以直接是字符串
 function normalizeOptions(options) {
-    return options.map((option) => {
-        if (typeof option !== 'object' || option === null) {
-            const value = option ?? '';
-            return { value, label: value };
-        }
-        return {
-            value: option.value ?? '',
-            label: option.label ?? option.value ?? '',
-        };
-    });
+    return options.map((option) => (typeof option === 'object' ? option : { value: option, label: option }));
 }
 
 function closeCustomSelect(selectEl) {
@@ -43,11 +35,10 @@ function closeAllCustomSelects(except = null) {
 export function renderCustomSelect({
     id,
     name = '',
-    options = [],
+    options,
     selected = '',
     className = '',
     placeholder = '请选择',
-    ariaLabel = '',
     labelledBy = '',
 }) {
     const normalized  = normalizeOptions(options);
@@ -84,7 +75,7 @@ export function renderCustomSelect({
     const rootClasses = `pselect${className ? ` ${escapeHtml(className)}` : ''}${disabled ? ' pselect-disabled' : ''}`;
     const accessibleName = labelledBy
         ? ` aria-labelledby="${escapeHtml(labelledBy)}"`
-        : ` aria-label="${escapeHtml(ariaLabel || placeholder)}"`;
+        : ` aria-label="${escapeHtml(placeholder)}"`;
 
     return `
         <div class="${rootClasses}" id="${escapeHtml(id)}" data-value="${escapeHtml(current.value)}">
@@ -126,6 +117,19 @@ export function renderFilterSelect({ page, key, label, options, selected, placeh
         </div>`;
 }
 
+/** 把选择框的取值、可见标签和选中态同步到 value 对应的选项。 */
+export function setCustomSelectValue(selectEl, value) {
+    selectEl.dataset.value = value;
+    const input = selectEl.querySelector('.pselect-input');
+    if (input) input.value = value;
+    selectEl.querySelectorAll('.pselect-option').forEach((option) => {
+        const selected = option.dataset.value === value;
+        option.classList.toggle('pselect-selected', selected);
+        option.setAttribute('aria-selected', selected ? 'true' : 'false');
+        if (selected) selectEl.querySelector('.pselect-label').textContent = option.textContent.trim();
+    });
+}
+
 export function initCustomSelects(container, callbacks = {}) {
     if (!documentClickAttached) {
         document.addEventListener('click', () => closeAllCustomSelects());
@@ -141,12 +145,10 @@ export function initCustomSelects(container, callbacks = {}) {
 
         const trigger = selectEl.querySelector('.pselect-trigger');
         const panel   = selectEl.querySelector('.pselect-panel');
-        const label   = selectEl.querySelector('.pselect-label');
-        const input   = selectEl.querySelector('.pselect-input');
 
         const optionNodes = [...panel.querySelectorAll('.pselect-option')];
         selectEl.dataset.initialized = 'true';
-        if (trigger.getAttribute('aria-disabled') === 'true' || !optionNodes.length) return;
+        if (!optionNodes.length) return;
 
         const markActive = (optionEl) => {
             optionNodes.forEach((option) => {
@@ -165,16 +167,8 @@ export function initCustomSelects(container, callbacks = {}) {
         };
 
         const selectOption = (optionEl) => {
-            const value = optionEl.dataset.value ?? '';
-            selectEl.dataset.value = value;
-            label.textContent = String(optionEl.textContent ?? '').trim();
-            if (input) input.value = value;
-
-            optionNodes.forEach((option) => {
-                const isSelected = option === optionEl;
-                option.classList.toggle('pselect-selected', isSelected);
-                option.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-            });
+            const value = optionEl.dataset.value;
+            setCustomSelectValue(selectEl, value);
             closeCustomSelect(selectEl);
             trigger.focus();
             changeCallbacks.get(selectEl)?.(value, selectEl);
@@ -233,7 +227,7 @@ export function initCustomSelects(container, callbacks = {}) {
         panel.addEventListener('click', (event) => {
             event.stopPropagation();
             const optionEl = event.target.closest('.pselect-option');
-            if (optionEl && optionNodes.includes(optionEl)) selectOption(optionEl);
+            if (optionEl) selectOption(optionEl);
         });
     });
 }

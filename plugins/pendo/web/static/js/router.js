@@ -19,7 +19,7 @@ export function navigate(path) {
     window.location.hash = `#/${path}`;
 }
 
-export function getParams() {
+function getParams() {
     const hash       = window.location.hash.replace(/^#\/?/, '');
     const queryIndex = hash.indexOf('?');
     const path       = queryIndex >= 0 ? hash.slice(0, queryIndex) : hash;
@@ -31,9 +31,8 @@ function destroyLifecycle(lifecycle) {
     if (!lifecycle || lifecycle.destroyed) return;
     lifecycle.destroyed = true;
 
-    if (typeof lifecycle.page?.destroy !== 'function') return;
     try {
-        lifecycle.page.destroy();
+        lifecycle.page.destroy?.();
     } catch (cause) {
         console.error('Pendo Web 页面清理失败:', cause);
     }
@@ -61,24 +60,16 @@ async function loadRoute({ path, params }, navigationId) {
         contentEl.replaceChildren(pageRoot);
         await page.onRouteEnter?.(params);
         if (navigationId !== requestedNavigation) return;
-        await page.render?.(pageRoot);
-
-        if (navigationId !== requestedNavigation) {
-            if (currentLifecycle === lifecycle) currentLifecycle = null;
-            destroyLifecycle(lifecycle);
-        }
+        await page.render(pageRoot);
     } catch (cause) {
-        if (navigationId !== requestedNavigation) {
-            destroyLifecycle(lifecycle);
-            return;
-        }
+        // 新导航开始时已经清理了旧页面，旧页面的失败不再显示
+        if (navigationId !== requestedNavigation) return;
 
         console.error('Pendo Web 页面加载失败:', cause);
         if (currentLifecycle === lifecycle) currentLifecycle = null;
         destroyLifecycle(lifecycle);
         contentEl.innerHTML = `<div class="empty error-state"><p>加载失败：${escapeHtml(errorMessage(cause))}</p><button type="button" class="btn btn-primary" id="route-retry">重新加载</button></div>`;
-        const retry = contentEl.querySelector?.('#route-retry');
-        if (retry) retry.onclick = queueCurrentRoute;
+        contentEl.querySelector('#route-retry').onclick = queueCurrentRoute;
     }
 }
 
@@ -110,5 +101,4 @@ export async function init(container) {
 export function onRouteChange(callback) {
     routeChangeCallbacks.add(callback);
     callback(getParams().path);
-    return () => routeChangeCallbacks.delete(callback);
 }

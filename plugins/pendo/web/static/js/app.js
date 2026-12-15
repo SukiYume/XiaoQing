@@ -16,21 +16,8 @@ registerRoute('stats', () => import('./pages/stats.js'));
 registerRoute('settings', () => import('./pages/settings.js'));
 registerRoute('transfer', () => import('./pages/transfer.js'));
 
-const BACK_TO_TOP_THEME = {
-    dashboard: 'var(--color-dashboard)',
-    events: 'var(--color-events)',
-    tasks: 'var(--color-tasks)',
-    ledger: 'var(--color-ledger)',
-    notes: 'var(--color-notes)',
-    diary: 'var(--color-diary)',
-    search: 'var(--color-search)',
-    stats: 'var(--color-stats)',
-    settings: 'var(--muted)',
-    transfer: 'var(--color-dashboard)',
-};
-
 function extractLoginCode(rawValue) {
-    const text = String(rawValue ?? '').trim();
+    const text = rawValue.trim();
     if (!text) return '';
     try {
         const url = new URL(text);
@@ -42,8 +29,7 @@ function extractLoginCode(rawValue) {
 }
 
 function showSessionRecovery(event) {
-    if (document.getElementById('session-recovery')) return;
-    const ownerId = event.detail?.ownerId;
+    const ownerId = event.detail.ownerId;
     const panel   = document.createElement('section');
     panel.id = 'session-recovery';
     panel.className = 'session-recovery';
@@ -65,23 +51,16 @@ function showSessionRecovery(event) {
         if (!code || button.disabled) return;
         button.disabled = true;
         error.textContent = '正在恢复登录…';
-        try {
-            const result = await exchangeLoginCode(code);
-            if (!result.ok) {
-                error.textContent = [400, 401].includes(result.httpStatus)
-                    ? '登录码无效、过期或已使用，请重新获取。'
-                    : result.message || '恢复登录失败，请重试。';
-                return;
-            }
-            if (result.ownerId !== ownerId) {
-                window.location.reload();
-                return;
-            }
+        const result = await exchangeLoginCode(code);
+        button.disabled = false;
+        if (!result.ok) {
+            error.textContent = [400, 401].includes(result.httpStatus)
+                ? '登录码无效、过期或已使用，请重新获取。'
+                : result.message || '恢复登录失败，请重试。';
+        } else if (result.ownerId !== ownerId) {
+            window.location.reload();
+        } else {
             panel.remove();
-        } catch (cause) {
-            error.textContent = cause?.message || '恢复登录失败，请重试';
-        } finally {
-            button.disabled = false;
         }
     };
     button.onclick = restore;
@@ -216,8 +195,6 @@ function showLogin(initialError = '') {
 }
 
 function initBackToTop() {
-    if (document.getElementById('back-to-top')) return;
-
     const btn = document.createElement('button');
     btn.id = 'back-to-top';
     btn.type = 'button';
@@ -230,10 +207,10 @@ function initBackToTop() {
     `;
     document.body.appendChild(btn);
 
-    const applyTheme = (path) => {
-        btn.style.setProperty('--btt-accent', BACK_TO_TOP_THEME[path] || 'var(--color-dashboard)');
-    };
-    onRouteChange(applyTheme);
+    // 按钮颜色跟随当前页面的模块色标，没有色标的页面用默认的金色
+    onRouteChange((path) => {
+        btn.dataset.module = path;
+    });
 
     window.addEventListener(
         'scroll',

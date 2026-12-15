@@ -8,13 +8,31 @@ export function renderPagination(container, { page, pageSize, total, onChange })
         return;
     }
 
+    // 切页期间锁住可点的按钮，防止重复触发
+    const enabledButtons = [];
+    const setDisabled    = (disabled) => enabledButtons.forEach((button) => (button.disabled = disabled));
+    let changing         = false;
+
     const pageButton = (label, nextPage) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'page-btn';
         button.textContent = label;
-        button.dataset.page = String(nextPage);
         button.disabled = nextPage < 1 || nextPage > totalPages;
+        if (!button.disabled) {
+            enabledButtons.push(button);
+            button.onclick = async () => {
+                if (changing) return;
+                changing = true;
+                setDisabled(true);
+                try {
+                    await onChange(nextPage);
+                } finally {
+                    changing = false;
+                    setDisabled(false);
+                }
+            };
+        }
         return button;
     };
 
@@ -25,22 +43,6 @@ export function renderPagination(container, { page, pageSize, total, onChange })
 
     const previousButton = pageButton('‹ 上一页', currentPage - 1);
     const nextButton     = pageButton('下一页 ›', currentPage + 1);
-    const enabledButtons = [previousButton, nextButton].filter((button) => !button.disabled);
-    const setDisabled    = (disabled) => enabledButtons.forEach((button) => (button.disabled = disabled));
-    let changing         = false;
-    for (const button of enabledButtons) {
-        button.onclick = async () => {
-            if (changing) return;
-            changing = true;
-            setDisabled(true);
-            try {
-                await onChange(Number(button.dataset.page));
-            } finally {
-                changing = false;
-                setDisabled(false);
-            }
-        };
-    }
 
     const pagination = document.createElement('nav');
     pagination.className = 'pagination';

@@ -1,10 +1,9 @@
 /** Pendo Web 的用户时区读取与严格墙钟转换。 */
 
 import { api } from '../api.js';
-import { pad2 } from './format.js';
+import { DATE_KEY_PATTERN, pad2 } from './format.js';
 
-const DATE_KEY_PATTERN      = /^\d{4}-\d{2}-\d{2}$/;
-const WALL_DATETIME_PATTERN =     /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?$/;
+const WALL_DATETIME_PATTERN    = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?$/;
 const AWARE_SUFFIX_PATTERN     = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 const OFFSET_SAMPLE_HOURS      = 48;
 const OFFSET_SAMPLE_STEP_HOURS = 3;
@@ -129,7 +128,7 @@ export async function fetchUserTimeZone() {
 }
 
 /** 把日期、旧墙钟或带偏移时刻解析成用户时区的展示字段。 */
-export function zonedDateParts(value, timeZone = '') {
+export function zonedDateParts(value) {
     if (typeof value === 'string') {
         const text = value.trim();
         if (!text) return null;
@@ -150,38 +149,38 @@ export function zonedDateParts(value, timeZone = '') {
         return null;
     }
     if (Number.isNaN(date.getTime())) return null;
-    return partsAt(formatterFor(resolveTimeZone(timeZone)), date.getTime());
+    return partsAt(formatterFor(getUserTimeZone()), date.getTime());
 }
 
-export function zonedDateKey(value, timeZone = '') {
-    const parts = zonedDateParts(value, timeZone);
+export function zonedDateKey(value) {
+    const parts = zonedDateParts(value);
     return parts ? dateKey(parts) : '';
 }
 
-export function formatZonedTime(value, fallback = '未知时间', timeZone = '') {
-    const parts = zonedDateParts(value, timeZone);
+export function formatZonedTime(value, fallback = '未知时间') {
+    const parts = zonedDateParts(value);
     return parts ? `${pad2(parts.hour)}:${pad2(parts.minute)}` : fallback;
 }
 
-export function formatZonedMonthDay(value, fallback = '未知时间', timeZone = '') {
-    const parts = zonedDateParts(value, timeZone);
+export function formatZonedMonthDay(value, fallback = '未知时间') {
+    const parts = zonedDateParts(value);
     return parts ? `${parts.month}/${parts.day}` : fallback;
 }
 
-export function formatZonedDateTime(value, fallback = '未知时间', timeZone = '') {
+export function formatZonedDateTime(value, fallback = '未知时间') {
     const text = typeof value === 'string' ? value.trim() : '';
     if (DATE_KEY_PATTERN.test(text) && wallParts(`${text}T00:00:00`)) return text;
-    const dateKey = zonedDateKey(value, timeZone);
-    const time    = formatZonedTime(value, '', timeZone);
-    return dateKey && time ? `${dateKey} ${time}` : fallback;
+    const day  = zonedDateKey(value);
+    const time = formatZonedTime(value, '');
+    return day && time ? `${day} ${time}` : fallback;
 }
 
-export function todayInUserTimeZone(now = new Date(), timeZone = '') {
-    return zonedDateKey(now, timeZone);
+export function todayInUserTimeZone(now = new Date()) {
+    return zonedDateKey(now);
 }
 
 /** 把带偏移时刻或用户墙钟转换成真实时间轴毫秒值。 */
-export function zonedInstantEpoch(value, timeZone = '') {
+export function zonedInstantEpoch(value) {
     if (value instanceof Date) return Number.isNaN(value.getTime()) ? Number.NaN : value.getTime();
     if (typeof value === 'number') return Number.isFinite(value) ? value : Number.NaN;
     const text = String(value ?? '').trim();
@@ -190,7 +189,7 @@ export function zonedInstantEpoch(value, timeZone = '') {
     const wall = DATE_KEY_PATTERN.test(text) ? wallParts(`${text}T00:00:00`) : wallParts(text);
     if (!wall) return Number.NaN;
     try {
-        return new Date(zonedInputToUtcIso(wallDateTimeValue(wall), resolveTimeZone(timeZone))).getTime();
+        return new Date(zonedInputToUtcIso(wallDateTimeValue(wall))).getTime();
     } catch {
         return Number.NaN;
     }

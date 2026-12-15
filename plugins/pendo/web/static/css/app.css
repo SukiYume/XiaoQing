@@ -638,8 +638,7 @@ select {
     color: var(--ink);
 }
 
-/* 表单会按任务优先级动态拼接这些类名。 */
-/* 优先级色与待办列表的小旗一致：紧急红、高橙、中金、低绿、最低灰。 */
+/* 表单按任务优先级拼出 priority-1 到 priority-5。优先级色与待办列表的小旗一致：紧急红、高橙、中金、低绿、最低灰。 */
 .priority-1 { color: var(--red); font-weight: 700; }
 .priority-2 { color: var(--amber); font-weight: 700; }
 .priority-3 { color: var(--gold); font-weight: 700; }
@@ -753,7 +752,7 @@ select {
 .chart-rank-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chart-rank-value { color: var(--cream); }
 .chart-rank-value small { margin-left: 6px; font-size: 11px; color: var(--faint); }
-.chart-track { grid-column: 1 / -1; height: 6px; background: #30314a; }
+.chart-track { grid-column: 1 / -1; height: 6px; }
 .chart-track i { display: block; height: 100%; background: var(--series); }
 
 /* 热力格 */
@@ -787,9 +786,8 @@ select {
 .chart-tip { position: fixed; z-index: 500; max-width: 260px; padding: 8px 10px; font-size: 12px; line-height: 1.6; white-space: pre-line; color: var(--text); background: var(--raise); border: 2px solid var(--frame); box-shadow: var(--shadow-hard-sm); pointer-events: none; }
 .chart-tip[hidden] { display: none; }
 
-/* 轨道与填充：进度条、排行条和对比条共用。 */
-:is(.ledger-hotspot-track,
-    .notes-category-track, .tasks-category-track, .diary-mood-track) {
+/* 进度条和排行条的轨道。 */
+:is(.chart-track, .ledger-hotspot-track, .notes-category-track, .tasks-category-track, .diary-mood-track) {
     background: #30314a;
 }
 
@@ -885,11 +883,10 @@ select {
     align-items: center;
     justify-content: center;
     font-size: 22px;
+    color: var(--red);
+    background: var(--red-soft);
     border: 1px solid currentColor;
 }
-
-.confirm-modal-icon-danger { color: var(--red); background: var(--red-soft); }
-.confirm-modal-icon-info { color: var(--blue); background: var(--blue-soft); }
 
 .confirm-modal-message {
     margin: 0;
@@ -1165,12 +1162,6 @@ select {
     color: var(--cream);
 }
 
-.page-btn.active {
-    background: var(--gold);
-    color: var(--ink);
-    box-shadow: inset 0 -3px var(--gold-deep);
-}
-
 .page-btn:disabled {
     opacity: 0.4;
     cursor: not-allowed;
@@ -1195,8 +1186,8 @@ select {
     justify-content: center;
     width: 40px;
     height: 40px;
-    /* 脚本按当前页面写入 --btt-accent，按钮跟随模块色标。 */
-    background: var(--btt-accent, var(--gold));
+    /* 脚本把当前页面写进 data-module，按钮跟随模块色标。 */
+    background: var(--module, var(--gold));
     color: var(--ink);
     border: 2px solid #141522;
     box-shadow: inset 0 -3px #0000002e, var(--shadow-hard-sm);
