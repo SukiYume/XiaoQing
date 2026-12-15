@@ -198,7 +198,7 @@ class PetService:
     # ──────────────────── 喂食 ────────────────────
 
     def feed_pet(
-        self, pet: Pet, user: User, item_id: str | None = None, spam_decay_factor: float = 1.0
+        self, pet: Pet, user: User, item_id: str, spam_decay_factor: float = 1.0
     ) -> tuple[bool, str]:
         """喂食宠物，同时执行免费额度、喜好加成和奖励衰减约束。"""
         if reason := self._interaction_blocked(pet):

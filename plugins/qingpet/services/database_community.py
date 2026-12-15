@@ -46,7 +46,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         with self._transaction() as conn:
             self._commit_operation(conn, log)
 
-    def get_operation_logs(self, group_id: int, limit: int = 50) -> list[OperationLog]:
+    def get_operation_logs(self, group_id: int, limit: int) -> list[OperationLog]:
         conn   = self._get_connection()
         cursor = conn.execute(
             """SELECT id,group_id,user_id,target_user_id,operation_type,params,result,created_at

@@ -93,7 +93,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         group_id: int,
         action: str,
         daily_limit: int | None,
-        cooldown_seconds: int = 0,
+        cooldown_seconds: int,
         *,
         now: datetime | None = None,
     ) -> tuple[bool, int]:

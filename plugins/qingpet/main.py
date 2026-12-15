@@ -162,13 +162,7 @@ _HELP_CATEGORIES: dict[str, tuple[str, tuple[str, ...]]] = {
 
 
 def _first_mentioned_user(event: dict[str, Any]) -> str:
-    message = event.get("message")
-    if not isinstance(message, list):
-        return ""
-
-    for segment in message:
-        if not isinstance(segment, dict):
-            continue
+    for segment in event.get("message", ()):
         if segment.get("type") != "mention":
             continue
         data    = segment.get("data", {})
@@ -183,15 +177,9 @@ def _first_mentioned_user(event: dict[str, Any]) -> str:
 
 
 def _extract_text_after_first_at(event: dict[str, Any]) -> str:
-    message = event.get("message")
-    if not isinstance(message, list):
-        return ""
-
     at_found              = False
     text_parts: list[str] = []
-    for segment in message:
-        if not isinstance(segment, dict):
-            continue
+    for segment in event.get("message", ()):
         seg_type = segment.get("type")
         if seg_type == "mention":
             at_found = True

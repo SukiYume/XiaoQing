@@ -39,7 +39,7 @@ _TASK_NAMES = {"feed": "喂食宠物", "clean": "清洁宠物", "play": "玩耍�
 
 
 def handle_train(
-    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float
 ) -> tuple[bool, str]:
     selected = resolve_pet_for_self_command(db, user_id, group_id, args, "训练")
     if isinstance(selected, str):
@@ -63,7 +63,7 @@ def handle_train(
 
 
 def handle_explore(
-    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float
 ) -> tuple[bool, str]:
     selected = resolve_pet_for_self_command(db, user_id, group_id, args, "探索")
     if isinstance(selected, str):
@@ -249,7 +249,7 @@ def handle_gift(user_id: str, group_id: int, args: str, db: Database) -> tuple[b
 
 
 def handle_visit(
-    user_id: str, group_id: int, args: str, db: Database, *, message_id: str | None = None
+    user_id: str, group_id: int, args: str, db: Database, *, message_id: str | None
 ) -> tuple[bool, str]:
     target_user_id = parse_target_user(args)
     if target_user_id is None:
@@ -477,7 +477,7 @@ def handle_minigame(
     db: Database,
     *,
     catalog: CommandCatalogNode,
-    message_id: str | None = None,
+    message_id: str | None,
 ) -> tuple[bool, str]:
     """按 ``catalog``（``game`` 的命令目录）路由宠物小游戏命令。"""
     if not args.strip():

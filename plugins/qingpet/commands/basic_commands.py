@@ -115,7 +115,7 @@ def handle_status(user_id: str, group_id: int, args: str, db: Database) -> tuple
 
 
 def handle_feed(
-    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float
 ) -> tuple[bool, str]:
     selected = resolve_pet_for_self_command(db, user_id, group_id, args, "喂食")
     if isinstance(selected, str):
@@ -134,7 +134,7 @@ def handle_feed(
 
 
 def handle_clean(
-    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float
 ) -> tuple[bool, str]:
     selected = resolve_pet_for_self_command(db, user_id, group_id, args, "清洁", takes_args=False)
     if isinstance(selected, str):
@@ -151,7 +151,7 @@ def handle_clean(
 
 
 def handle_play(
-    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float = 1.0
+    user_id: str, group_id: int, args: str, db: Database, *, spam_decay_factor: float
 ) -> tuple[bool, str]:
     selected = resolve_pet_for_self_command(db, user_id, group_id, args, "玩耍", takes_args=False)
     if isinstance(selected, str):
