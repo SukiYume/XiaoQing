@@ -349,6 +349,16 @@ def _open_command_channel(
         channel.exec_command(wrapped)
 
 
+async def _wait_for_remote_exit(channel: Any) -> bool:
+    """发出终止信号后最多等 2 秒，命令退出或通道关闭即确认远端已停止。"""
+
+    for _ in range(20):
+        if channel.exit_status_ready() or not channel.active:
+            return True
+        await asyncio.sleep(0.1)
+    return False
+
+
 class SSHManager:
     """按“用户、群、服务器”隔离 SSH 客户端与活跃命令。"""
 
@@ -684,6 +694,7 @@ class SSHManager:
         jump = self._new_client(cleanup)
         await to_thread_owned(jump.connect, **jump_kwargs)
 
+        # 通道在线程里登记清理：等待期间收到取消时 to_thread_owned 不交回返回值，已开的通道仍会关闭
         def create_proxy_socket() -> None:
             sock = jump.get_transport().open_channel(
                 "direct-tcpip", (server["host"], server["port"]), ("0.0.0.0", 0)
@@ -865,13 +876,6 @@ class SSHManager:
             client           = self.connections.get(key)
             remote_confirmed = False
 
-            async def wait_for_remote_exit() -> bool:
-                for _ in range(20):
-                    if channel.exit_status_ready() or not channel.active:
-                        return True
-                    await asyncio.sleep(0.1)
-                return False
-
             try:
                 if remote_pid is not None and client is not None:
                     for signal_name in ("TERM", "KILL"):
@@ -888,7 +892,7 @@ class SSHManager:
                                 LogEvent("command.terminate", status="signal_failed", error=exc)
                             )
                             continue
-                        if await wait_for_remote_exit():
+                        if await _wait_for_remote_exit(channel):
                             remote_confirmed = True
                             break
             finally:
@@ -1094,6 +1098,7 @@ class SSHManager:
 
         opened: list[Any] = []
 
+        # 会话在线程里放进 opened：等待期间收到取消时 to_thread_owned 不交回返回值，finally 仍能关闭它
         def open_sftp() -> None:
             opened.append(client.open_sftp())
             # 读写超时到期即抛错，阻塞在线程里的读取得以结束

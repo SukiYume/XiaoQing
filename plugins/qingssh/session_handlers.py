@@ -351,6 +351,16 @@ async def _finish_server_add(
     return segments(format_server_added(**config, auth_type=auth_type))
 
 
+def _advance_adding_step(
+    session: Session, config: dict[str, Any], next_step: str, prompt: str
+) -> Segments:
+    """保存已收集的服务器字段，进入下一步并回复它的提示。"""
+
+    session.set(SessionKeys.SERVER_CONFIG, config)
+    session.set(SessionKeys.STEP, next_step)
+    return segments(prompt)
+
+
 async def _handle_adding_session(
     text: str, context: PluginContextProtocol, session: Session, manager: SSHManager
 ) -> Segments:
@@ -366,11 +376,6 @@ async def _handle_adding_session(
     step                   = session.get(SessionKeys.STEP)
     config: dict[str, Any] = dict(session.get(SessionKeys.SERVER_CONFIG))
 
-    def advance(next_step: str, prompt: str) -> Segments:
-        session.set(SessionKeys.SERVER_CONFIG, config)
-        session.set(SessionKeys.STEP, next_step)
-        return segments(prompt)
-
     if step in {"name", "host", "username"}:
         value     = (text or "root") if step == "username" else text
         validator = {
@@ -385,12 +390,21 @@ async def _handle_adding_session(
             if manager.get_server(value) is not None:
                 return segments(f"❌ 服务器 '{value}' 已存在，请使用其他名称")
             config["name"] = value
-            return advance("host", f"✅ 名称: {value}\n\n请输入主机地址（IP或域名）:")
+            return _advance_adding_step(
+                session, config, "host", f"✅ 名称: {value}\n\n请输入主机地址（IP或域名）:"
+            )
         if step == "host":
             config["host"] = value
-            return advance("port", f"✅ 主机: {value}\n\n请输入端口号（默认22，直接回车跳过）:")
+            return _advance_adding_step(
+                session,
+                config,
+                "port",
+                f"✅ 主机: {value}\n\n请输入端口号（默认22，直接回车跳过）:",
+            )
         config["username"] = value
-        return advance(
+        return _advance_adding_step(
+            session,
+            config,
             "auth_type",
             f"✅ 用户名: {value}\n\n请选择认证方式:\n1. 密码认证 (输入 1 或 password)\n2. 密钥认证 (输入 2 或 key)\n3. SSH Agent (输入 3 或 agent)",
         )
@@ -400,7 +414,12 @@ async def _handle_adding_session(
         if not valid:
             return segments(f"❌ {error}")
         config["port"] = port
-        return advance("username", f"✅ 端口: {port}\n\n请输入用户名（默认root，直接回车跳过）:")
+        return _advance_adding_step(
+            session,
+            config,
+            "username",
+            f"✅ 端口: {port}\n\n请输入用户名（默认root，直接回车跳过）:",
+        )
 
     if step == "auth_type":
         choice = text.casefold()
@@ -409,9 +428,11 @@ async def _handle_adding_session(
                 return segments(
                     "❌ 密码只能在管理员私聊中输入；请选择密钥/Agent，或私聊后重新执行 /ssh add"
                 )
-            return advance("password", "请输入密码:")
+            return _advance_adding_step(session, config, "password", "请输入密码:")
         if choice in {"2", "key", "密钥"}:
-            return advance("key_path", "请输入密钥文件路径（如 ~/.ssh/id_rsa）:")
+            return _advance_adding_step(
+                session, config, "key_path", "请输入密钥文件路径（如 ~/.ssh/id_rsa）:"
+            )
         if choice in {"3", "agent"}:
             return await _finish_server_add(context, manager, config, "agent")
         return segments("❌ 请输入 1、2 或 3 选择认证方式")
@@ -570,6 +591,29 @@ async def _handle_connected_session(
     return segments(f"🚀 命令已启动: {text}\n发送「停止」可中断...")
 
 
+async def _settle_command_job(
+    relay: SSHOutputRelay | None,
+    update_session: Callable[[Callable[[Session], Any]], Awaitable[Any]],
+    server_name: str,
+    job_id: str,
+    cwd: str | None,
+) -> None:
+    """作业收尾：先清理输出投影，再把仍属于本作业的会话提交回已连接。
+
+    调用方用一次 ``await_owned`` 包住整个收尾，期间的取消打断不了最后的会话提交。
+    """
+
+    if relay is not None:
+        try:
+            await relay.abort()
+        except Exception as exc:
+            log.error(LogEvent("relay.cleanup_failed", job_id=job_id, error=exc))
+    try:
+        await _update_owned_job(update_session, server_name, job_id, finish=True, cwd=cwd)
+    except Exception as exc:
+        log.debug(LogEvent("session_cas.cleanup_failed", error=exc))
+
+
 async def _run_background_command(
     update_session: Callable[[Callable[[Session], Any]], Awaitable[Any]],
     send_action: Callable[[Any], Awaitable[Any]],
@@ -666,21 +710,9 @@ async def _run_background_command(
             except Exception as finalize_exc:
                 log.error(LogEvent("projection.finalize_failed", job_id=job_id, error=finalize_exc))
     finally:
-
-        async def settle() -> None:
-            if relay is not None:
-                try:
-                    await relay.abort()
-                except Exception as exc:
-                    log.error(LogEvent("relay.cleanup_failed", job_id=job_id, error=exc))
-            try:
-                await _update_owned_job(
-                    update_session, server_name, job_id, finish=True, cwd=resolved_cwd
-                )
-            except Exception as exc:
-                log.debug(LogEvent("session_cas.cleanup_failed", error=exc))
-
-        await await_owned(settle())
+        await await_owned(
+            _settle_command_job(relay, update_session, server_name, job_id, resolved_cwd)
+        )
 
 
 async def _handle_showimg_command(
