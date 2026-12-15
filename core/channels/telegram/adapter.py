@@ -153,7 +153,7 @@ class Adapter:
         # 令牌要拼进请求地址。
         if not re.fullmatch(r"[A-Za-z0-9_:-]+", self.token):
             raise ValueError("Telegram bot_token contains invalid characters")
-        self.webhook = config.get("mode") == "webhook"
+        self.webhook = config["mode"] == "webhook"
         self.secret  = required_secret(secrets, "webhook_secret_token") if self.webhook else ""
         self.base    = config.get("api_base", "https://api.telegram.org").rstrip("/")
         self.roles: OrderedDict[
@@ -167,9 +167,7 @@ class Adapter:
     async def _api(self, method: str, payload: dict[str, Any] | aiohttp.FormData) -> dict[str, Any]:
         options = {
             "proxy"  : self.config.get("proxy"),
-            "timeout": aiohttp.ClientTimeout(
-                total=int(self.config.get("poll_timeout_seconds", 30)) + 10
-            ),
+            "timeout": aiohttp.ClientTimeout(total=self.config["poll_timeout_seconds"] + 10),
         }
         options["data" if isinstance(payload, aiohttp.FormData) else "json"] = payload
         response = await aiohttp_request_bounded(
@@ -342,7 +340,7 @@ class Adapter:
                     "getUpdates",
                     {
                         "offset"         : offset,
-                        "timeout"        : int(self.config.get("poll_timeout_seconds", 30)),
+                        "timeout"        : self.config["poll_timeout_seconds"],
                         "allowed_updates": ["message"],
                     },
                 )

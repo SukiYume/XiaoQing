@@ -1,6 +1,7 @@
 """Telegram 轮询、媒体与分片投递回执。"""
 
 import asyncio
+from types import SimpleNamespace
 
 import aiohttp
 import pytest
@@ -8,10 +9,24 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from core.channels.base import InboundEventUnavailable
+from core.channels.telegram.adapter import Adapter, TelegramConfig
 from core.sdk.delivery import DeliveryReceipt
 from core.sdk.interfaces import DeliveryTarget
 from core.sdk.plugin_base import text
 from core.sdk.types import CanonicalAction, CanonicalSegment
+from tests.helpers.app_test_support import identity_service
+
+
+def _polling_adapter(api_base, session, receive):
+    """按校验后的配置建一个轮询模式的通道，Bot API 指向 ``api_base``。"""
+
+    config = TelegramConfig.model_validate({"type": "telegram", "api_base": api_base})
+    return Adapter(
+        "tg",
+        config.model_dump(exclude_none=True),
+        {"bot_token": "TOKEN"},
+        SimpleNamespace(http_session=session, receive=receive),
+    )
 
 
 def _updates():
@@ -45,8 +60,6 @@ def _updates():
 
 @pytest.fixture
 async def telegram():
-    from core.channels.telegram.adapter import Adapter
-
     received = asyncio.Event()
     events   = []
     offsets  = []
@@ -105,14 +118,7 @@ async def telegram():
         [web.post("/botTOKEN/{method}", api), web.get("/file/botTOKEN/photos/sample.jpg", photo)]
     )
     async with TestServer(server) as remote, aiohttp.ClientSession() as session:
-        from types import SimpleNamespace
-
-        adapter = Adapter(
-            "tg",
-            {"api_base": str(remote.make_url("")).rstrip("/")},
-            {"bot_token": "TOKEN"},
-            SimpleNamespace(http_session=session, receive=collect),
-        )
+        adapter = _polling_adapter(str(remote.make_url("")).rstrip("/"), session, collect)
         await adapter.start()
         try:
             yield adapter, received, events, offsets, delivered
@@ -151,8 +157,6 @@ async def test_poll_admits_past_a_slow_update_and_retries_a_refused_one(telegram
         "admin",
         "owner",
     ]
-    from tests.helpers.app_test_support import identity_service
-
     for member in events:
         principal = identity_service().issue_user_principal(
             member.plugin_event(),
@@ -283,10 +287,6 @@ async def test_group_command_for_another_bot_is_left_alone(telegram, command, re
 async def test_unreachable_server_is_retried_and_rejected_token_stops_startup(unused_tcp_port):
     """启动时连不上就在后台重试，恢复后照常收消息。令牌被拒才中止启动。"""
 
-    from types import SimpleNamespace
-
-    from core.channels.telegram.adapter import Adapter
-
     accepted = asyncio.Event()
     token_ok = True
 
@@ -310,12 +310,7 @@ async def test_unreachable_server_is_retried_and_rejected_token_stops_startup(un
     async with aiohttp.ClientSession() as session:
 
         def build():
-            return Adapter(
-                "tg",
-                {"api_base": f"http://127.0.0.1:{unused_tcp_port}"},
-                {"bot_token": "TOKEN"},
-                SimpleNamespace(http_session=session, receive=receive),
-            )
+            return _polling_adapter(f"http://127.0.0.1:{unused_tcp_port}", session, receive)
 
         adapter = build()
         await adapter.start()
