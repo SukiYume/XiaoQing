@@ -83,8 +83,6 @@ class TrainingConfig:
         if not 0 < self.val_size < 1:
             raise ValueError("val_size must be between 0 and 1")
         _training.require_finite("min_threshold", self.min_threshold)
-        if self.split_mode not in {"random", "time"}:
-            raise ValueError("split_mode must be 'random' or 'time'")
 
 
 CONFIG = TrainingConfig()
@@ -151,12 +149,13 @@ def top_keywords_for_texts(texts: list[str]) -> str:
 class MultiInterestArxivModel:
     def __init__(
         self,
-        encoder_name: str     = "sentence-transformers/all-MiniLM-L6-v2",
-        n_interests: int      = 6,
-        batch_size: int       = 256,
-        threshold_beta: float = 2.0,
-        random_state: int     = 42,
-        max_len: int | None   = None,
+        *,
+        encoder_name: str,
+        n_interests: int,
+        batch_size: int,
+        threshold_beta: float,
+        random_state: int,
+        max_len: int,
     ):
         self.encoder_name   = encoder_name
         self.n_interests    = n_interests
@@ -172,8 +171,6 @@ class MultiInterestArxivModel:
             _log("Enabled fp16 encoding (CUDA detected)")
 
     def encode_texts(self, texts: list[str]) -> np.ndarray:
-        if not texts:
-            return np.zeros((0, self.embedding_dim), dtype=np.float32)
         emb = _training.encode_normalized(self.encoder, texts, self.batch_size, show_progress=True)
         return _training.validate_embedding_matrix(
             emb,
@@ -275,7 +272,7 @@ class MultiInterestArxivModel:
     # 训练
     # ------------------------------------------------------------------
 
-    def fit(self, train_df: pd.DataFrame, precomputed_embeddings: np.ndarray | None = None) -> None:
+    def fit(self, train_df: pd.DataFrame, embeddings: np.ndarray) -> None:
         columns   = resolve_columns(train_df)
         label_col = columns["label"]
         if label_col is None:
@@ -294,19 +291,13 @@ class MultiInterestArxivModel:
         raw_texts = _training.build_paired_texts(train_df, title_col, abstract_col)
         titles    = train_df[title_col].fillna("").astype(str).tolist()
 
-        if precomputed_embeddings is not None:
-            _log("Using precomputed embeddings for training (skipping encoding).")
-            embeddings = _training.validate_embedding_matrix(
-                precomputed_embeddings,
-                expected_rows = len(train_df),
-                expected_dim  = self.embedding_dim,
-                name          = "precomputed embeddings",
-            )
-        else:
-            _log("Encoding training texts...")
-            embeddings = self.encode_texts(
-                _training.build_title_abstract_texts(train_df, title_col, abstract_col)
-            )
+        _log("Using precomputed embeddings for training (skipping encoding).")
+        embeddings = _training.validate_embedding_matrix(
+            embeddings,
+            expected_rows = len(train_df),
+            expected_dim  = self.embedding_dim,
+            name          = "precomputed embeddings",
+        )
 
         pos_mask = labels == 1
         pos_emb, neg_emb = embeddings[pos_mask], embeddings[~pos_mask]
@@ -362,10 +353,7 @@ class MultiInterestArxivModel:
     # ------------------------------------------------------------------
 
     def select_threshold_on_validation(
-        self,
-        val_df: pd.DataFrame,
-        precomputed_embeddings: np.ndarray | None = None,
-        min_threshold: float | None               = None,
+        self, val_df: pd.DataFrame, embeddings: np.ndarray, min_threshold: float
     ) -> tuple[float, float]:
         if self.artifacts is None:
             raise RuntimeError("模型尚未训练或加载。")
@@ -374,13 +362,13 @@ class MultiInterestArxivModel:
         if label_col is None:
             raise ValueError("验证集必须包含 label 列。")
 
-        y_true  = _training.coerce_binary_labels(val_df[label_col])
-        y_score = self.predict_proba(
-            val_df, sort_output=False, precomputed_embeddings=precomputed_embeddings
-        )["interest_prob"].to_numpy()
+        y_true = _training.coerce_binary_labels(val_df[label_col])
+        y_score = self.predict_proba(val_df, embeddings, sort_output=False)[
+            "interest_prob"
+        ].to_numpy()
 
         threshold, best_fb = _training.best_fbeta_threshold(y_true, y_score, self.threshold_beta)
-        if min_threshold is not None and threshold < min_threshold:
+        if threshold < min_threshold:
             _log(
                 f"[Validation] 阈值 {threshold:.4f} 低于 min_threshold={min_threshold:.4f}，"
                 f"已强制抬升；最优候选 F{self.threshold_beta:.1f}={best_fb:.4f}"
@@ -396,49 +384,25 @@ class MultiInterestArxivModel:
     # ------------------------------------------------------------------
 
     def predict_proba(
-        self,
-        df: pd.DataFrame,
-        sort_output: bool                         = True,
-        precomputed_embeddings: np.ndarray | None = None,
+        self, df: pd.DataFrame, embeddings: np.ndarray, sort_output: bool = True
     ) -> pd.DataFrame:
         if self.artifacts is None:
             raise RuntimeError("模型尚未训练或加载。")
-        a       = self.artifacts
-        columns = resolve_columns(df)
-        title_col, abstract_col, id_col = columns["title"], columns["abstract"], columns["id"]
-
+        a   = self.artifacts
         out = df.copy()
-        if len(out) == 0:
-            for c in [
-                "interest_prob",
-                "pred_label",
-                "best_interest_id",
-                "best_interest_keywords",
-                "best_interest_sim",
-            ]:
-                out[c] = []
-            return out
-
-        if title_col is None or abstract_col is None:
-            raise RuntimeError("列解析器未返回必需的标题或摘要列")
-        if precomputed_embeddings is None:
-            emb = self.encode_texts(
-                _training.build_title_abstract_texts(df, title_col, abstract_col)
-            )
-        else:
-            emb = _training.validate_embedding_matrix(
-                precomputed_embeddings,
-                expected_rows = len(df),
-                expected_dim  = self.embedding_dim,
-                name          = "precomputed embeddings",
-            )
+        emb = _training.validate_embedding_matrix(
+            embeddings,
+            expected_rows = len(df),
+            expected_dim  = self.embedding_dim,
+            name          = "precomputed embeddings",
+        )
 
         X, best_interest, max_sim = build_interest_features(
             emb, a.interest_centers, a.pos_centroid, a.neg_centroid
         )
         proba = a.classifier.predict_proba(X)[:, 1]
 
-        if id_col is None:
+        if resolve_columns(df)["id"] is None:
             out.insert(0, "paper_id", np.arange(len(out)))
 
         out["interest_prob"]          = proba
@@ -456,9 +420,7 @@ class MultiInterestArxivModel:
     # 评估
     # ------------------------------------------------------------------
 
-    def evaluate(
-        self, df: pd.DataFrame, name: str = "Eval", precomputed_embeddings: np.ndarray | None = None
-    ) -> dict[str, float]:
+    def evaluate(self, df: pd.DataFrame, name: str, embeddings: np.ndarray) -> None:
         if self.artifacts is None:
             raise RuntimeError("模型尚未训练或加载。")
         columns   = resolve_columns(df)
@@ -467,12 +429,10 @@ class MultiInterestArxivModel:
             raise ValueError("评估数据必须包含 label 列。")
 
         y_true = _training.coerce_binary_labels(df[label_col])
-        scored = self.predict_proba(
-            df, sort_output=False, precomputed_embeddings=precomputed_embeddings
-        )
+        scored = self.predict_proba(df, embeddings, sort_output=False)
         y_score, y_pred = scored["interest_prob"].to_numpy(), scored["pred_label"].to_numpy()
 
-        return _training.report_interest_metrics(
+        _training.report_interest_metrics(
             y_true, y_score, y_pred, threshold=self.artifacts.threshold, name=name
         )
 
@@ -607,27 +567,27 @@ def main(config: TrainingConfig = CONFIG) -> None:
     )
     _log("Embedding encoding complete. Reusing cached embeddings for all subsequent steps.")
 
-    model.fit(train_df, precomputed_embeddings=train_emb)
+    model.fit(train_df, train_emb)
 
     # 阈值下限防止 F-beta 优化出过低的阈值（导致推荐数量过多）；分数按最终阈值重算。
     threshold, best_fbeta = model.select_threshold_on_validation(
-        val_df, precomputed_embeddings=val_emb, min_threshold=config.min_threshold
+        val_df, val_emb, config.min_threshold
     )
     _log(
         f"[Validation] deployed threshold = {threshold:.4f}, F{config.beta:.1f} at threshold = {best_fbeta:.4f}"
     )
 
     _log(f"\n{'=' * 72}\nTrain Set Evaluation\n{'=' * 72}")
-    model.evaluate(train_df, name="Train", precomputed_embeddings=train_emb)
+    model.evaluate(train_df, "Train", train_emb)
 
     _log(f"\n{'=' * 72}\nValidation Set Evaluation\n{'=' * 72}")
-    model.evaluate(val_df, name="Validation", precomputed_embeddings=val_emb)
+    model.evaluate(val_df, "Validation", val_emb)
 
     model.save(config.output_dir)
     save_training_config(config.output_dir, config, threshold, best_fbeta)
 
     val_output = config.output_dir / "validation_scored.csv"
-    model.predict_proba(val_df, precomputed_embeddings=val_emb).to_csv(val_output, index=False)
+    model.predict_proba(val_df, val_emb).to_csv(val_output, index=False)
     _log(f"验证集打分结果已保存到: {val_output}")
 
     if model.artifacts is not None:

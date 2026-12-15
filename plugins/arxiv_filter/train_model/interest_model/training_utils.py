@@ -116,8 +116,8 @@ def fbeta_at_threshold(
 
 def report_interest_metrics(
     y_true: np.ndarray, y_score: np.ndarray, y_pred: np.ndarray, *, threshold: float, name: str
-) -> dict[str, float]:
-    """兴趣模型的评估指标：计算、打印并返回（k-NN 与多兴趣训练共用）。"""
+) -> None:
+    """计算并打印兴趣模型的评估指标（k-NN 与多兴趣训练共用）。"""
 
     has_both                  = len(np.unique(y_true)) >= 2
     metrics: dict[str, float] = {
@@ -145,7 +145,6 @@ def report_interest_metrics(
             zero_division = 0,
         )
     )
-    return metrics
 
 
 def precision_at_k(y_true: np.ndarray, y_score: np.ndarray, k: int) -> float:
@@ -162,11 +161,11 @@ def split_dataframe(
     val_size: float,
     split_mode: str,
     *,
-    seed: int             = 42,
-    date_col: str | None  = None,
-    label_col: str | None = None,
+    seed: int,
+    date_col: str | None,
+    label_col: str,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """按日期或固定随机种子切分兴趣模型的训练集和验证集。"""
+    """按日期或固定随机种子切分兴趣模型的训练集和验证集，随机切分尽量按 ``label_col`` 分层。"""
 
     if split_mode not in {"time", "random"}:
         raise ValueError(f"unknown split_mode: {split_mode}")
@@ -193,17 +192,15 @@ def split_dataframe(
         )
         return train_frame, validation_frame
 
-    if label_col is not None:
-        if label_col not in working.columns:
-            raise ValueError(f"label column not found: {label_col}")
-        try:
-            train_frame, validation_frame = train_test_split(
-                working, test_size=val_size, stratify=working[label_col], random_state=seed
-            )
-            return train_frame.reset_index(drop=True), validation_frame.reset_index(drop=True)
-        except ValueError:
-            timestamp_log("分层抽样失败，按同一随机种子划分训练集与验证集")
-    train_frame, validation_frame = train_test_split(working, test_size=val_size, random_state=seed)
+    try:
+        train_frame, validation_frame = train_test_split(
+            working, test_size=val_size, stratify=working[label_col], random_state=seed
+        )
+    except ValueError:
+        timestamp_log("分层抽样失败，按同一随机种子划分训练集与验证集")
+        train_frame, validation_frame = train_test_split(
+            working, test_size=val_size, random_state=seed
+        )
     return train_frame.reset_index(drop=True), validation_frame.reset_index(drop=True)
 
 

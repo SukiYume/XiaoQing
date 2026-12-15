@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -197,22 +198,6 @@ def test_knn_config_follows_custom_output_directory(tmp_path):
     assert explicit_cache.resolved_emb_cache_dir == tmp_path / "shared-cache"
 
 
-def test_knn_training_reuses_known_embedding_dimension_and_saves_max_len(tmp_path, monkeypatch):
-    module  = _load_knn_training_module()
-    encoder = install_fake_encoder(monkeypatch)
-    model = module.KNNInterestModel(embedding_dim=2, max_len=128, neg_sample_size=2)
-    frame = pd.DataFrame(
-        {"Title": ["positive", "negative"], "Abstract": ["wanted", "ignored"], "label": [1, 0]}
-    )
-    model.fit(frame, precomputed_embeddings=np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32))
-    model.save(tmp_path)
-
-    config = (tmp_path / "training_config.json").read_text(encoding="utf-8")
-    # 已知向量维度、训练用的是预先算好的向量：不应加载编码器。
-    assert encoder.loads == []
-    assert '"max_len": 128' in config
-
-
 def test_knn_offline_training_publishes_reusable_ranked_validation(tmp_path, monkeypatch):
     encoder = install_fake_encoder(monkeypatch)
     mod     = importlib.import_module("plugins.arxiv_filter.train_model.interest_model.knn_arxiv")
@@ -235,8 +220,10 @@ def test_knn_offline_training_publishes_reusable_ranked_validation(tmp_path, mon
         k               = 2,
         neg_k           = 2,
         neg_sample_size = 4,
+        max_len         = 128,
     )
     mod.main(config)
+    assert json.loads((output / "training_config.json").read_text("utf-8"))["max_len"] == 128
     report = output / "validation_scored.csv"
     scored = pd.read_csv(report, dtype={"arXiv ID": str})
     assert len(scored) == 6 and scored["rank"].tolist() == list(range(1, 7))
@@ -360,8 +347,6 @@ def test_inference_runner_rejects_backend_result_count_mismatch(
 def test_inference_rejects_invalid_runtime_values(
     tmp_path, inference_modules: SimpleNamespace, invalid: dict[str, object]
 ):
-    import json
-
     recorded = {key: value for key, value in invalid.items() if key in {"input_mode", "model_type"}}
     (tmp_path / "training_config.json").write_text(json.dumps(recorded), encoding="utf-8")
     options = {"model_path": str(tmp_path), **invalid}
@@ -405,17 +390,17 @@ def test_interest_split_supports_deterministic_random_and_time_policies():
         }
     )
     train_a, validation_a = interest_utils.split_dataframe(
-        frame, 0.25, "random", seed=17, label_col="label"
+        frame, 0.25, "random", seed=17, date_col=None, label_col="label"
     )
     train_b, validation_b = interest_utils.split_dataframe(
-        frame, 0.25, "random", seed=17, label_col="label"
+        frame, 0.25, "random", seed=17, date_col=None, label_col="label"
     )
     assert train_a.equals(train_b)
     assert validation_a.equals(validation_b)
     assert sorted(validation_a["label"].tolist()) == [0, 1]
 
     time_train, time_validation = interest_utils.split_dataframe(
-        frame, 0.25, "time", date_col="date"
+        frame, 0.25, "time", seed=17, date_col="date", label_col="label"
     )
     assert time_train["date"].tolist() == [
         "2030-01-01",
@@ -428,7 +413,9 @@ def test_interest_split_supports_deterministic_random_and_time_policies():
     assert time_validation["date"].tolist() == ["2030-01-07", "2030-01-08"]
 
     with pytest.raises(ValueError, match="unknown split_mode: other"):
-        interest_utils.split_dataframe(frame, 0.25, "other")
+        interest_utils.split_dataframe(
+            frame, 0.25, "other", seed=17, date_col=None, label_col="label"
+        )
 
 
 def test_interest_metrics_cover_single_class_and_ranked_precision():
@@ -471,8 +458,6 @@ def test_training_csv_reader_preserves_arxiv_id_trailing_zero(tmp_path):
 
 
 def test_multi_interest_artifact_predicts_distinct_papers(tmp_path, monkeypatch):
-    import json
-
     import joblib
     from sklearn.linear_model import LogisticRegression
 
@@ -510,8 +495,6 @@ def test_multi_interest_artifact_predicts_distinct_papers(tmp_path, monkeypatch)
 
 
 def test_local_bert_checkpoint_classifies_a_padded_batch(tmp_path, monkeypatch):
-    import json
-
     torch = pytest.importorskip("torch")
     pytest.importorskip("transformers")
 

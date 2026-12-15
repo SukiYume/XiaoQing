@@ -27,7 +27,6 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
 
 import torch
 
@@ -114,12 +113,10 @@ class KNNConfig:
         if not 0 < self.val_size < 1:
             raise ValueError("val_size must be between 0 and 1")
         _training.require_finite("min_threshold", self.min_threshold)
-        if self.split_mode not in {"random", "time"}:
-            raise ValueError("split_mode must be 'random' or 'time'")
 
     @property
     def resolved_emb_cache_dir(self) -> Path:
-        """返回 `__post_init__` 已解析完成的缓存目录。"""
+        """embedding 缓存目录：没有指定 ``emb_cache_dir`` 时放在输出目录的 ``emb_cache/``。"""
 
         return self.emb_cache_dir or self.output_dir / "emb_cache"
 
@@ -235,8 +232,8 @@ def load_or_encode(
     abstract_col: str,
     encoder_name: str,
     cache_dir: Path,
-    batch_size: int     = 256,
-    max_len: int | None = None,
+    batch_size: int,
+    max_len: int,
 ) -> np.ndarray:
     """
     返回 df 中每一行对应的 normalized embedding，shape = (len(df), D)。
@@ -245,7 +242,7 @@ def load_or_encode(
     缓存失效条件：编码器、数据行数，或标题/摘要内容发生变化。
     """
     # 有效输入长度是嵌入身份的一部分：改了 max_len 不能复用按旧长度截断的缓存。
-    encoder_identity = encoder_name if max_len is None else f"{encoder_name}@max_len={max_len}"
+    encoder_identity = f"{encoder_name}@max_len={max_len}"
     npy_path, meta_path = _cache_paths(cache_dir, encoder_identity)
     data_fingerprint = _data_fingerprint(df, title_col, abstract_col)
 
@@ -302,8 +299,8 @@ def evaluate_per_topic(
     threshold: float,
     title_col: str,
     label_col: str,
-    name: str = "Validation",
-) -> dict[str, dict[str, float]]:
+    name: str,
+) -> None:
     """
     对验证集的正样本按话题关键词分组，报告每个话题的通过率和均分。
 
@@ -315,8 +312,7 @@ def evaluate_per_topic(
     labels = df[label_col].astype(int).to_numpy()
     preds  = (scores >= threshold).astype(int)
 
-    results: dict[str, dict[str, float]] = {}
-    lines  : list[str]                   = []
+    lines: list[str] = []
 
     header = f"\n{'=' * 72}\n[{name}] Per-topic Recall Breakdown\n{'=' * 72}"
     lines.append(header)
@@ -338,14 +334,6 @@ def evaluate_per_topic(
         min_s        = float(topic_scores.min())
         max_s        = float(topic_scores.max())
 
-        results[topic] = {
-            "n_pos"     : n_pos,
-            "n_passed"  : n_passed,
-            "pass_rate" : pass_rate,
-            "mean_score": mean_s,
-            "min_score" : min_s,
-            "max_score" : max_s,
-        }
         lines.append(
             f"  {topic:<22}: {n_pos:4d} pos | {n_passed:4d} passed | "
             f"{100 * pass_rate:5.1f}% pass rate | "
@@ -363,14 +351,6 @@ def evaluate_per_topic(
             f"{100 * n_unc_pass / n_unc:5.1f}% pass rate | "
             f"mean={unc_scores.mean():.4f} min={unc_scores.min():.4f} max={unc_scores.max():.4f}"
         )
-        results["Other"] = {
-            "n_pos"     : n_unc,
-            "n_passed"  : n_unc_pass,
-            "pass_rate" : n_unc_pass / n_unc,
-            "mean_score": float(unc_scores.mean()),
-            "min_score" : float(unc_scores.min()),
-            "max_score" : float(unc_scores.max()),
-        }
 
     lines.append("─" * 72)
 
@@ -384,7 +364,6 @@ def evaluate_per_topic(
     lines.append("═" * 72)
 
     print("\n".join(lines), flush=True)
-    return results
 
 
 # =============================================================================
@@ -407,38 +386,32 @@ class KNNInterestModel:
       KMeans 会把这团云切出多个 center，挤占 WD/Pulsar 等稀疏话题的空间。
       k-NN 直接用原始 embedding，每篇正样本都保留完整信息，
       只要新论文与任何一篇 WD/Pulsar 正样本相似，就能被召回。
+
+    训练主流程先用 ``load_or_encode`` 编码全量数据，各方法收到的是对应行的 embedding。
     """
 
     def __init__(
         self,
-        encoder_name: str         = "sentence-transformers/all-mpnet-base-v2",
-        k: int                    = 10,
-        neg_k: int                = 5,
-        neg_weight: float         = 0.5,
-        neg_sample_size: int      = 3000,
-        batch_size: int           = 256,
-        threshold_beta: float     = 1.0,
-        random_state: int         = 42,
-        max_len: int              = 512,
-        embedding_dim: int | None = None,
+        *,
+        encoder_name: str,
+        k: int,
+        neg_k: int,
+        neg_weight: float,
+        neg_sample_size: int,
+        threshold_beta: float,
+        random_state: int,
+        max_len: int,
+        embedding_dim: int,
     ):
         self.encoder_name    = encoder_name
         self.k               = k
         self.neg_k           = neg_k
         self.neg_weight      = neg_weight
         self.neg_sample_size = neg_sample_size
-        self.batch_size      = batch_size
         self.threshold_beta  = threshold_beta
         self.random_state    = random_state
         self.max_len         = max_len
-
-        self.encoder: Any | None = None
-        self.embed_dim           = embedding_dim
-
-        # 普通调用保持原有的立即加载语义；训练主流程已经持有全量 embedding，
-        # 只传入维数即可避免把同一个大模型无意义地载入第二遍。
-        if self.embed_dim is None:
-            self._load_encoder()
+        self.embed_dim       = embedding_dim
 
         # 训练后填充
         self.pos_embeddings: np.ndarray | None = None  # (n_pos, D)
@@ -447,112 +420,26 @@ class KNNInterestModel:
         self.columns: dict[str, str | None]    = {}
 
     # ------------------------------------------------------------------
-    # Encoding（用于在没有外部缓存时进行按需编码）
-    # ------------------------------------------------------------------
-
-    def _load_encoder(self) -> Any:
-        if self.encoder is not None:
-            return self.encoder
-
-        _log(f"Loading encoder: {self.encoder_name}")
-        encoder    = _training.load_sentence_encoder(self.encoder_name, self.max_len)
-        actual_dim = int(encoder.get_sentence_embedding_dimension())
-        if self.embed_dim is not None and self.embed_dim != actual_dim:
-            raise ValueError(
-                f"encoder dimension changed: expected {self.embed_dim}, received {actual_dim}"
-            )
-        self.encoder   = encoder
-        self.embed_dim = actual_dim
-        if torch.cuda.is_available():
-            _log("Enabled fp16 encoding (CUDA detected)")
-        return encoder
-
-    def _embedding_dim(self) -> int:
-        if self.embed_dim is None:
-            self._load_encoder()
-        if self.embed_dim is None:  # 帮助静态检查器理解上面的初始化保证。
-            raise RuntimeError("encoder did not expose an embedding dimension")
-        return self.embed_dim
-
-    def encode(self, texts: list[str]) -> np.ndarray:
-        embed_dim = self._embedding_dim()
-        if not texts:
-            return np.zeros((0, embed_dim), dtype=np.float32)
-        emb = _training.encode_normalized(
-            self._load_encoder(), texts, self.batch_size, show_progress=True
-        )
-        return _training.validate_embedding_matrix(
-            emb, expected_rows=len(texts), expected_dim=embed_dim, name="encoded embeddings"
-        )
-
-    # ------------------------------------------------------------------
-    # 得分计算
-    # ------------------------------------------------------------------
-
-    def _score_from_embeddings(self, query_emb: np.ndarray) -> np.ndarray:
-        """
-        query_emb: (n, D) normalized → scores: (n,) float32
-
-        score_i = mean(top_k_pos_sims_i) − neg_weight * mean(top_k_neg_sims_i)
-
-        直觉：
-          top_k_pos_sims：新论文与最相似 k 篇兴趣论文的均值 → 正向拉力
-          top_k_neg_sims：新论文与最相似若干不感兴趣论文的均值 → 负向惩罚
-        """
-        if self.pos_embeddings is None:
-            raise RuntimeError("模型未训练")
-        query_emb = _training.validate_embedding_matrix(
-            query_emb,
-            expected_rows = len(query_emb),
-            expected_dim  = self._embedding_dim(),
-            name          = "query embeddings",
-        )
-
-        return _training.knn_scores(
-            query_emb,
-            self.pos_embeddings,
-            self.neg_embeddings,
-            k          = self.k,
-            neg_k      = self.neg_k,
-            neg_weight = self.neg_weight,
-        )
-
-    # ------------------------------------------------------------------
     # 训练
     # ------------------------------------------------------------------
 
-    def fit(self, train_df: pd.DataFrame, precomputed_embeddings: np.ndarray | None = None) -> None:
+    def fit(self, train_df: pd.DataFrame, embeddings: np.ndarray) -> None:
         self.columns = resolve_columns(train_df)
         label_col    = self.columns["label"]
-        title_col    = self.columns["title"]
-        abstract_col = self.columns["abstract"]
-
         if label_col is None:
             raise ValueError("训练数据必须包含 label 列（0/1）")
 
-        df            = train_df.copy()
-        labels        = _training.coerce_binary_labels(df[label_col])
-        df[label_col] = labels
-
+        labels = _training.coerce_binary_labels(train_df[label_col])
         if set(np.unique(labels)) != {0, 1}:
             raise ValueError("训练集必须同时包含 label=0 和 label=1")
-        if title_col is None or abstract_col is None:
-            raise RuntimeError("列解析器未返回必需的标题或摘要列")
 
-        # ── 编码 ────────────────────────────────────────────────────────
-        if precomputed_embeddings is not None:
-            _log("使用预计算 embedding")
-            all_emb = _training.validate_embedding_matrix(
-                precomputed_embeddings,
-                expected_rows = len(df),
-                expected_dim  = self.embed_dim,
-                name          = "precomputed embeddings",
-            )
-            if self.embed_dim is None:
-                self.embed_dim = int(all_emb.shape[1])
-        else:
-            _log("Encoding training texts…")
-            all_emb = self.encode(_training.build_title_abstract_texts(df, title_col, abstract_col))
+        _log("使用预计算 embedding")
+        all_emb = _training.validate_embedding_matrix(
+            embeddings,
+            expected_rows = len(train_df),
+            expected_dim  = self.embed_dim,
+            name          = "precomputed embeddings",
+        )
 
         pos_mask = labels == 1
         neg_mask = ~pos_mask
@@ -581,18 +468,15 @@ class KNNInterestModel:
     # ------------------------------------------------------------------
 
     def select_threshold(
-        self,
-        val_df: pd.DataFrame,
-        precomputed_embeddings: np.ndarray | None = None,
-        min_threshold: float                      = 0.35,
+        self, val_df: pd.DataFrame, embeddings: np.ndarray, min_threshold: float
     ) -> tuple[float, float]:
         cols      = resolve_columns(val_df)
         label_col = cols["label"]
         if label_col is None:
             raise ValueError("验证集必须包含 label 列")
 
-        y_true = _training.coerce_binary_labels(val_df[label_col])
-        y_score = self.predict_proba(val_df, precomputed_embeddings=precomputed_embeddings)
+        y_true  = _training.coerce_binary_labels(val_df[label_col])
+        y_score = self.predict_proba(val_df, embeddings)
 
         threshold, fbeta = _training.best_fbeta_threshold(y_true, y_score, self.threshold_beta)
 
@@ -612,51 +496,46 @@ class KNNInterestModel:
     # 推理
     # ------------------------------------------------------------------
 
-    def predict_proba(
-        self, df: pd.DataFrame, precomputed_embeddings: np.ndarray | None = None
-    ) -> np.ndarray:
-        """返回每篇论文的得分（作为 pseudo-probability 使用）。"""
+    def predict_proba(self, df: pd.DataFrame, embeddings: np.ndarray) -> np.ndarray:
+        """返回每篇论文的得分（作为 pseudo-probability 使用）。
+
+        score_i = mean(top_k_pos_sims_i) − neg_weight * mean(top_k_neg_sims_i)
+
+        top_k_pos_sims 是新论文与最相似 k 篇兴趣论文的均值（正向拉力），
+        top_k_neg_sims 是新论文与最相似若干不感兴趣论文的均值（负向惩罚）。
+        """
         if self.pos_embeddings is None:
             raise RuntimeError("模型未训练")
-        cols         = resolve_columns(df)
-        title_col    = cols["title"]
-        abstract_col = cols["abstract"]
-
-        if len(df) == 0:
-            return cast(np.ndarray, np.array([], dtype=np.float32))
-
-        if title_col is None or abstract_col is None:
-            raise RuntimeError("列解析器未返回必需的标题或摘要列")
-        if precomputed_embeddings is None:
-            emb = self.encode(_training.build_title_abstract_texts(df, title_col, abstract_col))
-        else:
-            emb = _training.validate_embedding_matrix(
-                precomputed_embeddings,
-                expected_rows = len(df),
-                expected_dim  = self._embedding_dim(),
-                name          = "precomputed embeddings",
-            )
-        return self._score_from_embeddings(emb)
+        query = _training.validate_embedding_matrix(
+            embeddings,
+            expected_rows = len(df),
+            expected_dim  = self.embed_dim,
+            name          = "precomputed embeddings",
+        )
+        return _training.knn_scores(
+            query,
+            self.pos_embeddings,
+            self.neg_embeddings,
+            k          = self.k,
+            neg_k      = self.neg_k,
+            neg_weight = self.neg_weight,
+        )
 
     # ------------------------------------------------------------------
     # 评估
     # ------------------------------------------------------------------
 
-    def evaluate(
-        self, df: pd.DataFrame, name: str = "Eval", precomputed_embeddings: np.ndarray | None = None
-    ) -> dict[str, float]:
-        if self.pos_embeddings is None:
-            raise RuntimeError("模型未训练")
+    def evaluate(self, df: pd.DataFrame, name: str, embeddings: np.ndarray) -> None:
         cols      = resolve_columns(df)
         label_col = cols["label"]
         if label_col is None:
             raise ValueError("评估数据必须包含 label 列")
 
-        y_true = _training.coerce_binary_labels(df[label_col])
-        y_score = self.predict_proba(df, precomputed_embeddings=precomputed_embeddings)
-        y_pred = (y_score >= self.threshold).astype(int)
+        y_true  = _training.coerce_binary_labels(df[label_col])
+        y_score = self.predict_proba(df, embeddings)
+        y_pred  = (y_score >= self.threshold).astype(int)
 
-        return _training.report_interest_metrics(
+        _training.report_interest_metrics(
             y_true, y_score, y_pred, threshold=self.threshold, name=name
         )
 
@@ -677,7 +556,7 @@ class KNNInterestModel:
         # 元数据
         meta = {
             "encoder_name": self.encoder_name,
-            "embed_dim": self._embedding_dim(),
+            "embed_dim": self.embed_dim,
             "n_pos": int(len(self.pos_embeddings)),
             "n_neg_stored": int(len(self.neg_embeddings)) if self.neg_embeddings is not None else 0,
             "k": self.k,
@@ -787,14 +666,13 @@ def main(config: KNNConfig = CONFIG) -> None:
 
     _log("Embedding 就绪，开始训练…")
 
-    # ── 初始化模型（不含 encoder，embedding 已外部提供）────────────────────
+    # ── 初始化模型（embedding 已外部提供）────────────────────────────────
     model = KNNInterestModel(
         encoder_name    = config.encoder_name,
         k               = config.k,
         neg_k           = config.neg_k,
         neg_weight      = config.neg_weight,
         neg_sample_size = config.neg_sample_size,
-        batch_size      = config.batch_size,
         threshold_beta  = config.beta,
         random_state    = config.random_seed,
         max_len         = config.max_len,
@@ -802,20 +680,18 @@ def main(config: KNNConfig = CONFIG) -> None:
     )
 
     # ── 训练（存储兴趣库）────────────────────────────────────────────────────
-    model.fit(train_df, precomputed_embeddings=train_emb)
+    model.fit(train_df, train_emb)
 
     # ── 阈值校准 ─────────────────────────────────────────────────────────────
-    threshold, fbeta = model.select_threshold(
-        val_df, precomputed_embeddings=val_emb, min_threshold=config.min_threshold
-    )
+    threshold, fbeta = model.select_threshold(val_df, val_emb, config.min_threshold)
     _log(f"[Validation] threshold={threshold:.4f}  F{config.beta:.1f}={fbeta:.4f}")
 
     # ── 整体评估 ─────────────────────────────────────────────────────────────
-    model.evaluate(train_df, name="Train", precomputed_embeddings=train_emb)
-    model.evaluate(val_df, name="Validation", precomputed_embeddings=val_emb)
+    model.evaluate(train_df, "Train", train_emb)
+    model.evaluate(val_df, "Validation", val_emb)
 
     # ── Per-topic recall 分析（核心诊断：WD/Pulsar/Gaia 通过率）──────────
-    val_scores = model.predict_proba(val_df, precomputed_embeddings=val_emb)
+    val_scores = model.predict_proba(val_df, val_emb)
     evaluate_per_topic(
         df        = val_df,
         scores    = val_scores,
