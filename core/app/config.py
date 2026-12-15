@@ -30,7 +30,12 @@ from pydantic import (
 )
 
 from core.channels import BUILTINS, builtin_adapter
-from core.runtime.config import ConfigSnapshot, PluginExecutionSettings, freeze_config_mapping
+from core.runtime.config import (
+    ConfigSnapshot,
+    PluginExecutionOverride,
+    PluginExecutionSettings,
+    freeze_config_mapping,
+)
 from core.runtime.identity import admin_accounts
 from core.sdk.address import channel_name, format_owner_id, parse_owner_id
 from core.sdk.interfaces import plugin_namespace
@@ -54,13 +59,13 @@ logger = logging.getLogger(__name__)
 
 class _PluginExecutionConfigSchema(PluginExecutionSettings):
     global_sync_queue_limit: int | None = Field(default=None, ge=1, le=100000)
-    overrides              : dict[str, PluginExecutionSettings] | None = None
+    overrides              : dict[str, PluginExecutionOverride] | None = None
 
     @field_validator("overrides")
     @classmethod
     def _validate_override_names(
-        cls, value: dict[str, PluginExecutionSettings] | None
-    ) -> dict[str, PluginExecutionSettings]:
+        cls, value: dict[str, PluginExecutionOverride] | None
+    ) -> dict[str, PluginExecutionOverride]:
         if value is None:
             raise ValueError("must not be null; omit the field when no overrides are needed")
         invalid_names = [

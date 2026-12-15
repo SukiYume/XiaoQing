@@ -5,20 +5,21 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, cast
+from typing import Any, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from core.shared.config import ConfigSourceStatus
 
 
-class PluginExecutionSettings(BaseModel):
+class PluginExecutionOverride(BaseModel):
+    """``plugin_execution.overrides.<插件>`` 里能单独改的几项；没写的沿用顶层。"""
+
     model_config = ConfigDict(extra="forbid", strict=True)
 
     timeout_seconds      : float | None = Field(default=None, ge=0, le=86400)
     parallel_limit       : int | None = Field(default=None, ge=1, le=1024)
     admission_queue_limit: int | None = Field(default=None, ge=0, le=10000)
-    drain_timeout_seconds: float | None = Field(default=None, ge=0.1, le=3600)
 
     @field_validator("timeout_seconds")
     @classmethod
@@ -30,13 +31,19 @@ class PluginExecutionSettings(BaseModel):
         raise ValueError("must be 0 (disabled) or between 0.1 and 86400 seconds")
 
     @model_validator(mode="after")
-    def _reject_explicit_nulls(self) -> PluginExecutionSettings:
+    def _reject_explicit_nulls(self) -> Self:
         for field_name in self.model_fields_set:
             if getattr(self, field_name) is None:
                 raise ValueError(
                     f"{field_name} must not be null; omit the field to inherit its value"
                 )
         return self
+
+
+class PluginExecutionSettings(PluginExecutionOverride):
+    """``plugin_execution`` 顶层的执行策略。停机时所有插件共用一个排空期限，所以它只能写在顶层。"""
+
+    drain_timeout_seconds: float | None = Field(default=None, ge=0.1, le=3600)
 
 
 def freeze_config_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:

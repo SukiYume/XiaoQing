@@ -205,6 +205,13 @@ class TestStartupConfig:
         with pytest.raises(ConfigLoadError, match="plugin_execution"):
             normalize_config({"plugin_execution": {field: value}})
 
+    @pytest.mark.parametrize("field", ["drain_timeout_seconds", "global_sync_queue_limit"])
+    def test_plugin_execution_overrides_reject_top_level_only_fields(self, field: str):
+        """停机排空期限和全局同步预算由所有插件共用，写进某个插件的 overrides 不会生效，启动时就拒绝。"""
+
+        with pytest.raises(ConfigLoadError, match="plugin_execution"):
+            normalize_config({"plugin_execution": {"overrides": {"demo": {field: 5}}}})
+
 
 class TestConfigManagerUpdateSecret:
     """ConfigManager.update_secret 测试"""
