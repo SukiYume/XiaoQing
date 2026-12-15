@@ -313,7 +313,7 @@ class JupyterKernelManager:
                 "message": f"内核运行中 (已执行 {self._execution_count} 次, 运行 {uptime:.0f}s)",
             }
 
-    def start_kernel(self, kernel_name: str = "python3") -> None:
+    def start_kernel(self) -> None:
         """启动内核；已经在运行时直接返回。"""
         with self._lifecycle_lock:
             if self._broken:
@@ -335,7 +335,7 @@ class JupyterKernelManager:
             kc: Any | None = None
             deadline       = time.monotonic() + KERNEL_START_TIMEOUT
             try:
-                km = factory(kernel_name=kernel_name)
+                km = factory(kernel_name="python3")
                 km.start_kernel()
                 kc = km.client()
                 kc.start_channels()
@@ -416,9 +416,8 @@ except ImportError:
     def restart_kernel(self) -> None:
         """重启内核"""
         with self._lifecycle_lock:
-            kernel_name = "python3" if self._km is None else self._km.kernel_name
             self.shutdown_kernel(cancel_idle_task=False, evict_instance=False)
-            self.start_kernel(kernel_name)
+            self.start_kernel()
 
     def interrupt_kernel(self) -> None:
         """中断当前执行中的代码，避免超时后继续占用内核状态。"""

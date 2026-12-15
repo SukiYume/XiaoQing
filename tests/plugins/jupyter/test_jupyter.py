@@ -61,7 +61,6 @@ class KernelBackend:
             shutdown_calls = 0,
             shutdown_fails = None,
             read_overlaps  = 0,
-            kernel_name    = "python3",
         )
         client          = kernel.client.return_value
         client.executed = []
@@ -486,7 +485,8 @@ async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):
         monkeypatch.setenv(key, str(folder))
     monkeypatch.setenv("JUPYTER_NO_CONFIG", "1")
     monkeypatch.setenv("JUPYTER_PATH", str(tmp_path))
-    kernel = tmp_path / "kernels" / "xq-test"
+    # 插件启动名为 python3 的内核；这里让它就是当前解释器的 ipykernel
+    kernel = tmp_path / "kernels" / "python3"
     kernel.mkdir(parents=True)
     spec = {
         "argv"        : [sys.executable, "-m", "ipykernel_launcher", "-f", "{connection_file}"],
@@ -498,7 +498,7 @@ async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):
     await jupyter.init(SimpleNamespace())
     manager = JupyterKernelManager()
     try:
-        await asyncio.to_thread(manager.start_kernel, "xq-test")
+        await asyncio.to_thread(manager.start_kernel)
         saved = await manager.execute("marker = 42\nprint(marker)")
         assert saved.success and saved.stdout.strip() == "42"
         interrupted = await manager.execute("import time; time.sleep(10)", timeout=0.4)
