@@ -528,7 +528,7 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 - `js/app.js` 负责登录引导和路由注册，`js/router.js` 是 hash 路由，`js/api.js` 封装同源请求、会话和下载。
 - `js/pages/` 每个页面一个模块：`dashboard`、`events`、`tasks`、`ledger`、`notes`、`diary`、`search`、`stats`、`settings` 和 `transfer`。
 - `js/components/` 放侧栏、顶栏、弹窗、表单、分页、提示、确认删除和图表（`charts.js`：时间走势、柱状、排行条、热力格、全年日历和分段条，带悬停提示）等共用部件，`js/utils/` 放日期范围、格式化、图标、图表配色、时区和界面辅助函数。
-- 颜色、字体、按钮和页面组件（页面骨架、页头、面板、卡片、读数卡、标签、分段按钮、空状态和开关）来自 Core 提供的 `shared/theme.css`，各插件的网页共用。`css/app.css` 保存管理台的外壳（侧栏、顶栏、弹窗、表单、登录）、各页共用的页面结构（`.page-stack`、`.summary-grid`、`.split-layout`、`.panel-head`、`.panel-body`）和图表样式，每个页面自己的布局写在单独的 `css/<页面>.css` 中。页头由 `js/utils/ui.js` 的 `pageHeader()` 生成。
+- 颜色、字体、按钮和页面组件（页面骨架、页头、面板、卡片、读数卡、标签、分段按钮、空状态和开关）来自 Core 提供的 `shared/theme.css`，各插件的网页共用。`css/app.css` 保存管理台的外壳（侧栏、顶栏、弹窗、表单、登录）、各页共用的页面结构（`.page-stack`、`.summary-grid`、`.split-layout`、`.panel-head`、`.panel-body`）、几个页面各自命名但样式相同的部件（视图切换、面板头和副标题、筛选字段、空状态、排行条）和图表样式，每个页面自己的布局写在单独的 `css/<页面>.css` 中。页头由 `js/utils/ui.js` 的 `pageHeader()` 生成。
 - 图表从 `js/utils/palette.js` 获取颜色，与页面使用同一组色相。
 - 界面图标都是 12×12 像素图案。修改 `plugins/pendo/scripts/build_pixel_icons.py` 里的位图后，运行它，重写 `css/icons.css`。
 
