@@ -64,7 +64,7 @@ async def handle(request: PluginRequest, context) -> Segments:
 
 ## 代码与验证约定
 
-业务实现放在本插件包内，包内使用相对导入。可选服务通过 `context.capabilities` 访问。测试核对入口返回值和 Bot 对外行为。仓库使用 `python scripts/format_code.py --check`、`python -m ruff check .`、`python -m mypy core plugins` 和现有 pytest 套件验收。
+业务实现放在本插件包内，包内使用相对导入。可选服务通过 `context.capabilities` 访问。测试核对入口返回值和 Bot 对外行为。仓库的验收检查见[上线前验证](01-getting-started.md#上线前验证)。
 
 ---
 
@@ -337,8 +337,6 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 
 部署配置中的空列表表示这个任务没有目标群。变更部署配置后重启应用。
 
-`silent` 和 `reply` 的清单项省略 `group_ids`。
-
 ### 网页字段
 
 插件要提供网页界面时，在 `web` 里声明。监听端口、登录、CSRF 检查和安全响应头由 Core 负责，页面怎么写、登录的人怎么识别见[插件网页](07-advanced.md#插件网页)。
@@ -480,7 +478,7 @@ URL、命令、带命令前缀的文本和活动会话里的输入都不会交�
 
 ### 单链接预览
 
-只有单个链接时，Core 把链接放入 `request.text`，调用 `url` 角色的 `handle(request, context)`。随包提供者为 `url_parser`。
+只有单个链接时，Core 把链接放入 `request.text`，调用 `url` 角色的 `handle(request, context)`。随包提供者为 `url_parser`。链接不是公网的 `http` 或 `https` 地址时，Core 不调用它，这条消息没有回复。带用户名或密码、端口不是默认端口、主机是 `localhost` 或内网 IP 的链接都算。
 
 ### `call_bot_name_only()`
 
@@ -499,7 +497,7 @@ async def call_bot_name_only(request, context):
 
 ### 入口选择顺序
 
-Dispatcher 先清洗消息，再判断这条消息该不该处理。私聊、带命令前缀、文字里含 Bot 名字、@ 了 Bot 和有活动会话的消息都处理。其他群消息只在两种情况下继续：配置里的 `require_bot_name_in_group` 为 `false`，或者当前闲聊提供者担任 `ambient_chat` 角色，这时它们只交给 `handle_smalltalk()`。然后从上往下找入口：
+Dispatcher 先清洗消息，再判断这条消息该不该处理。私聊、带命令前缀、文字里含 Bot 名字、@ 了 Bot 和有活动会话的消息都处理。其他群消息只在两种情况下继续：配置里的 `require_bot_name_in_group` 为 `false` 时，它们和叫了 Bot 的消息一样按下面的顺序处理；当前闲聊提供者担任 `ambient_chat` 角色时，它们只交给 `handle_smalltalk()`。处理的消息从上往下找入口：
 
 1. 内容只有 URL 时，调用 `url` 角色的 `handle()`。
 2. 只叫了 Bot 的名字时，调用 `call_bot_name_only()`。
@@ -581,10 +579,10 @@ target = DeliveryTarget("private", user_id, channel_id)
 delivery = ScheduledDelivery(
     target,
     tuple(segments(text)),
-    confirm = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool | dict
-    settle  = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, ticket, context)
+    confirm     = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool | dict
+    settle      = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, ticket, context)
     reply_owner = reply_owner,
-    payload = {"owner": reply_owner, "recipient": target.scope, "text": text},
+    payload     = {"owner": reply_owner, "recipient": target.scope, "text": text},
 )
 ```
 
@@ -614,9 +612,9 @@ Core 按名字在当前加载的模块中查找钩子，以调度身份调用。
 - `settle` 抛出异常时，结算记录保留。插件加载时，Core 根据记录里的票据和交付结果重放钩子。
 - 进程中途停止：消息已经交给传输层、还没收到最终回执的，恢复后按“不知道结果”结算；还没交给传输层的，按没送达结算。
 - 忘掉这个范围：Core 删掉还没结算的记录，不再调用 `settle`。这时正在确认的消息也不再发送。
-- 首次写入回执失败时，Core 跳过发送，按未送达直接调用结算钩子，继续处理其他项。钩子按业务标识实现幂等，进程恢复只重放结算。
+- `settle` 要按业务标识做成幂等，进程恢复时只重放结算。
 
-`settle` 不能和 `receipt` 一起用。`receipt` 是写成闭包的发送回执，用法见[消息返回](#消息返回)。
+`settle` 不能和 `receipt` 一起用，同时给出时构造 `ScheduledDelivery` 就抛出 `ValueError`。`receipt` 是写成闭包的发送回执，用法见[消息返回](#消息返回)。
 
 #### 只做维护
 
@@ -747,7 +745,8 @@ group_ids = context.default_groups()
 |---|---|
 | `broadcast` 或 `targeted` 定时任务 | Core 给这个任务找到的目标群 |
 | `reply` 或 `silent` 定时任务 | 空列表 |
-| 命令或生命周期 | 当前通道的 `default_group_ids` |
+| 命令 | 当前通道的 `default_group_ids` |
+| 生命周期（`init`、`shutdown`、`forget`、`owner_data`） | 空列表，这时没有当前通道 |
 
 ### 日志与指标
 
@@ -816,6 +815,7 @@ request ID 由 Core 管理，插件不要把它写进日志消息或字段。收
 | 主动 WebSocket 收到事件 | 客户端收到时给一个 |
 | 入站 HTTP | 每个请求一个 |
 | 入站 WebSocket | 每帧一个 |
+| 其他通道收到的事件，例如 Telegram 和 Generic | 排进入站队列时给一个 |
 | `command_runner` 代为执行命令 | 每条命令一个 |
 | 插件的定时任务和用户的定时任务 | 每次运行一个 |
 | 网页登录的人通过 `visitor.run()` 执行 | 每次一个 |
@@ -835,8 +835,6 @@ async def _worker(self) -> None:
             with log_scope(job.request_id):
                 await self._run(job)
 ```
-
-Core 的入站调度 worker，以及主动 WebSocket 按发送者排队的 drainer，也这样处理：它们自己没有 ID，处理每个事件时都用那个事件的 ID。
 
 选择日志级别时，参考下表：
 
@@ -1035,7 +1033,7 @@ plain       = segments("完成")
 > [!NOTE]
 > QQ 会按原样显示 Markdown。`**加粗**`、反引号、代码块和 `#` 标题都会变成普通文字，所以回复里不要用它们。要突出重点，用 emoji 或单独写一行。导出的 `.md` 文件和给模型的提示词可以使用 Markdown。
 
-命令、URL、闲聊和名称回应入口返回标准消息段列表。文字回复写成 `segments("文字")`，已处理且无回复时返回 `[]`，需要回执时返回 `DeliverySegments`。会话入口还可返回 `None`，让当前消息继续匹配命令。观察和会话清理钩子可返回 `None`。Core 校验每个消息段并生成出站 Action，返回的不是消息段列表时，用户收到公开错误提示。主动发送时使用 `await context.send_action(action)`。定时任务统一返回 `list[ScheduledDelivery]`，Core 按[调度字段](#调度字段)里的投递模式校验目标。命令想让程序读到“完成”“失败”这样的状态时，用 `command_result()` 和 `command_error()` 返回，见 [API 参考的发送回执](05-api-reference.md#发送回执coresdkdelivery)。
+命令、URL、闲聊和名称回应入口返回标准消息段列表。文字回复写成 `segments("文字")`，已处理且无回复时返回 `[]`，需要回执时返回 `DeliverySegments`。会话入口还可返回 `None`，让当前消息继续匹配命令。观察和会话清理钩子可返回 `None`。Core 校验每个消息段并生成出站 Action。返回的不是消息段列表时，命令入口回复公开错误提示；闲聊和 URL 入口只记日志、不回复；名称回应改用 Core 的预设短语；会话入口的情况见 [`handle_session()`](#handle_session)。主动发送时使用 `await context.send_action(action)`。定时任务统一返回 `list[ScheduledDelivery]`，Core 按[调度字段](#调度字段)里的投递模式校验目标。命令想让程序读到“完成”“失败”这样的状态时，用 `command_result()` 和 `command_error()` 返回，见 [API 参考的发送回执](05-api-reference.md#发送回执coresdkdelivery)。
 
 例如，`greet_demo` 要在问候送达后才记为“已问候”。如果先记下来，发送却失败了，用户就收不到问候。这时返回 `DeliverySegments`，并附上发送回执 `DeliveryReceipt`。下面示例里的 `mark_sent`、`mark_delivery_unknown` 和 `release_reservation` 是插件自己的函数：
 
@@ -1081,9 +1079,9 @@ from core.sdk.delivery import send_with_receipt
 await send_with_receipt(context.send_action, action, receipt)
 ```
 
-如果发送时抛出异常，要由插件判断结果，再决定回执怎么结算。
+发送过程中抛出的异常由 Core 先结算回执，再原样抛给插件：一段都没交给通道时按未送达结算，已经交出一部分时按未知结算。只有在 Core 接手发送之前就抛出的异常，回执还没结算，要由插件判断结果后自己结算。
 
-文字超过 3000 个字符时，Core 会按消息段的先后顺序自动拆分，优先在换行后断开。想自己拆分时，用 `split_message_segments()`。
+文字超过通道的单条上限时，Core 按消息段的先后顺序自动拆分，各通道的上限见[消息流程的返回值标准化](08-message-flow.md#9-返回值标准化)。想自己拆分时，用 `split_message_segments()`。
 
 > [!WARNING]
 > Core 发送时只处理消息段，不检查里面的图片、语音和文件。返回本地文件或外部图片前，插件要自己限制类型、大小、路径和网络请求，可以用 [HTTP](#http) 和[外部文本与图片](#外部文本与图片)里的工具。
@@ -1232,7 +1230,7 @@ from core.sdk.plugin_base import run_sync
 result = await run_sync(blocking_function, argument)
 ```
 
-同步任务经过共享的有界线程池。全局和插件额度控制接纳，满额抛出 `PluginExecutionOverloaded`；取消等待的协程后，运行中的线程仍占用名额直到退出。
+同步任务进入所有插件共用的有界线程池，线程和排队位置都占满时抛出 `PluginExecutionOverloaded`。入口返回后还在运行的线程，会继续占着这次调用的插件并行名额，直到线程退出。
 
 > [!WARNING]
 > 取消 `run_sync()` 时，还在排队的工作会取消，但已经运行的线程无法强制停止。它会继续占着名额，直到函数返回，所以同步函数自己也要设置超时。
@@ -1412,9 +1410,14 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 | `memory.recall` | `xiaoqing_chat`、`xiaoqing_agent` | 取回相关记忆 |
 | `memory.search` | `xiaoqing_chat` | 搜索记忆 |
 | `memory.page` | `xiaoqing_companion` | 用户主体读取本范围的结构化页面、来源和时间 |
-| `pendo.current_items` | `xiaoqing_memory` | 绑定本人私聊，返回当前待办和两周内的日程 |
 
 记忆插件按 `context.caller` 和 `context.principal` 判断谁在调用、在哪个会话。系统主体也能调用这些服务，但 `memory.page` 除外。
+
+记忆插件自己也调用 Pendo 的一项服务，经 `context.services["pendo.current_items"]` 使用：
+
+| 服务 | 由谁提供 | 谁能调用 | 用来做什么 |
+|---|---|---|---|
+| `pendo.current_items` | `pendo` | `xiaoqing_memory` | 绑定本人私聊，返回当前待办和两周内的日程 |
 
 #### 小青的主动素材账本
 
@@ -1546,31 +1549,7 @@ result = await offer_material(
 )
 ```
 
-第二个参数里可以放这些内容：
-
-| 字段 | 要不要写 | 说明 |
-|---|---|---|
-| `scope` | 必写 | 接收方的私聊或群聊范围，例如 `u-2-qq-gezdg` 或 `g-2-qq-gq2tm` |
-| `kind` | 必写 | 这类事的名字，由插件自己起，最多 64 个字 |
-| `title` | 必写 | 一句话说明是什么事，最多 200 个字 |
-| `dedupe_key` | 必写 | 用来认出同一件事。定时任务下次又放进来时，账本能认出来，最多 200 个字 |
-| `detail` | 可选 | 小青可以照着说的事实，不放密钥和令牌，最多 2000 个字 |
-| `source_ref` | 可选 | 指回来源的标识，最多 500 个字 |
-| `importance` | 可选 | 重要程度，0 到 1，不写时是 0.5 |
-| `due_at`、`expires_at` | 可选 | 截止时刻、过了就不值得再说的时刻，都用 Unix 秒，必须大于 0 |
-| `tags` | 可选 | 主题标签的列表，最多 5 个；每个不能为空，最多 24 个字。收下后去掉首尾空白、转成小写并去重 |
-| `media` | 可选 | 附带的本地图片 `{"path", "caption"}`。`path` 不能为空，最多 500 个字；`caption` 可以不写，最多 200 个字 |
-
-`offer_material()` 用返回值告诉你结果：
-
-| 结果 | 说明 |
-|---|---|
-| `{"accepted": True, "id": 编号}` | 收下了 |
-| `{"accepted": False, "reason": 原因}` | 账本没收这条素材。原因有 `off`（账本关着）、`duplicate`、`expired`（递来时已过期）、`daily_limit`（这个来源最近 24 小时递得太多）和 `inbox_full`（收件箱满了），这是正常结果，不记日志 |
-| `{"error": 说明}` | 载荷有误，日志里会有一条警告。按说明改正 |
-| `None` | 没写 `companion.offer`、`xiaoqing_companion` 没加载、等了 5 秒仍没回应，或者出了错。插件照常运行，和没有账本时一样 |
-
-如果同一件事已经说过，或正在发送，即使账本关着也会返回 `duplicate`。完整的字段、返回值和判断顺序见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#递素材companionoffer)。
+载荷里必写 `scope`、`kind`、`title` 和 `dedupe_key`。全部字段和上限、账本怎样判断重复以及它的回答，见 [XiaoQing Companion 的递素材](../plugins/xiaoqing_companion/README.md#递素材companionoffer)；`offer_material()` 自己的返回值见 [API 参考的异步工具](05-api-reference.md#异步工具)。
 
 放进账本后，权重、开关、去重和每个来源每天的数量限制都由账本统一处理。`kind` 和 `tags` 只用来分组统计：如果用户经常接着聊某个标签，它就会排得靠前；如果用户常常不想聊，就会靠后。`media` 里的图片如果还在本地，聊天提到这件事时会一起发送，一条消息最多带一张。
 
@@ -1659,7 +1638,7 @@ Core 统一记录命令入口抛出的意外异常，用户提示和日志带同
 
 位置是异常抛出的那一行。异常出在插件自己的代码里时，位置以 `plugins/<插件名>/` 开头。
 
-一个异常可能是由另一个异常引起的。Core 从最外层往里找，用第一个认得出来的异常决定原因，也显示它的类型和位置。查找位置的方法和日志字段 `error.at` 一样；没有回溯时，只显示异常类型。
+一个异常可能是由另一个异常引起的。Core 从最外层往里找，用第一个认得出来的异常决定原因，也显示它的类型和位置。查找位置的方法和日志字段 `error.at` 一样。决定原因的那个异常没有回溯时，改用最外层异常的位置；两者都没有回溯时，只显示异常类型。
 
 `SafeHttpError` 和 `ResponseTransportError` 有时只是转述里面的错误。如果里面还有能分类的异常，就用里面的那个。给单个异常分类时，Core 从上往下看这张表，用第一个符合的类别：
 
@@ -1684,7 +1663,7 @@ Core 统一记录命令入口抛出的意外异常，用户提示和日志带同
 Shell、Jupyter、Codex 和远端管理等操作可能带有敏感内容。记录执行状态时，把命令放进 `payload`：
 
 ```python
-log.info(LogEvent("execute", status="started", payload=command))
+log.info(LogEvent("command.run", status="started", payload=command))
 ```
 
 命令正文、代码和路径也都放进 `payload`，日志里写成 `<redacted>`，`status` 可以直接查看。要对照长度时另传 `payload_length=len(command)`。异常写成 `error=exc`，保留类型和位置，使用 ERROR 级别。

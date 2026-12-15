@@ -36,10 +36,10 @@ Each segment gives its type in `type` and its content in `data`. Here is a text 
 
 | Type | Fields |
 |---|---|
-| `CanonicalSegment` | `type: str` (non-empty), `data: dict[str, Any]` |
+| `CanonicalSegment` | `type: str` (non-empty), `data: dict[str, Any] = {}` |
 | `Sender` | `user_id: PeerId`, `name: str = ""`, `role: "member" \| "admin" \| "owner" \| "unknown" = "unknown"` |
-| `CanonicalEvent` | `channel_id: str`, `platform: str`, `event_type: str = "message"`, `chat_type: "private" \| "group"`, `user_id: PeerId`, `group_id: PeerId \| None = None`, `self_id: PeerId \| None = None`, `message_id: PeerId \| None = None`, `timestamp: float \| None = None`, `sender: Sender \| None = None`, `segments: list[CanonicalSegment]` (at most 4096), `raw_text: str = ""`, `direct_replies: bool = False`. A private event has no `group_id` and a group event must have one. Validation fails if they disagree |
-| `CanonicalAction` | `channel_id: str`, `kind: "send_message" \| "upload_file" \| "recall_message"`, `target: DeliveryTarget \| None`, `segments: list[CanonicalSegment]`, `file_path: str = ""`, `file_name: str = ""`, `message_id: PeerId \| None = None`, `sensitive: bool = False`, `source_plugin: str = ""`. `send_message` and `upload_file` need a `target`, and `target.channel_id` must equal `channel_id` |
+| `CanonicalEvent` | `channel_id: str`, `platform: str`, `event_type: str = "message"`, `chat_type: "private" \| "group"`, `user_id: PeerId`, `group_id: PeerId \| None = None`, `self_id: PeerId \| None = None`, `message_id: PeerId \| None = None`, `timestamp: float \| None = None`, `sender: Sender \| None = None`, `segments: list[CanonicalSegment] = []` (at most 4096), `raw_text: str = ""`, `direct_replies: bool = False`. A private event has no `group_id` and a group event must have one. Validation fails if they disagree |
+| `CanonicalAction` | `channel_id: str` (the current channel by default), `kind: "send_message" \| "upload_file" \| "recall_message"`, `target: DeliveryTarget \| None = None`, `segments: list[CanonicalSegment] = []`, `file_path: str = ""`, `file_name: str = ""`, `message_id: PeerId \| None = None`, `sensitive: bool = False`, `source_plugin: str = ""`. `send_message` and `upload_file` need a `target`, and `target.channel_id` must equal `channel_id` |
 
 `CanonicalAction` also has three in-process fields that are not serialized: `receipt` (see [send receipts](#send-receipts-coresdkdelivery)), `result_message_id` and `bypass_sink`. A transport calls `action.record_message_id(value)` to record the message ID it actually sent and passes it on to the receipt. `CanonicalEvent.plugin_event()` builds the `request.event` that plugins read. See [Standard event fields](#standard-event-fields) for its keys.
 
@@ -60,7 +60,7 @@ This module encodes and decodes channel names, accounts, session scopes, and pri
 | `format_owner_id(channel_id, user_id) -> str` | Builds an account `channel_id:peer_id` |
 | `parse_owner_id(owner) -> tuple[str, str]` | Splits out the channel name and ID. A missing channel name raises `ValueError` |
 | `owner_scope(owner_id) -> str` | The private scope key of an account |
-| `scoped_owner(channel, person) -> str` | The primary account this account belongs to now. In commands, scheduled tasks, services and `forget()` callbacks it resolves the current links. Elsewhere it returns `channel:person` unchanged |
+| `scoped_owner(channel, person) -> str` | The primary account this account belongs to now. It resolves the current links inside any entry point Core calls, including commands, message hooks, sessions, services, scheduled tasks with their confirm and settle hooks, `forget()`, `init`, `shutdown` and `WebVisitor.run()`, and in `run_sync()` work started from them. Outside those it returns `channel:person` unchanged |
 | `current_scope(scope) -> str` | Turns a private scope into the scope of that person's current primary account. A group scope stays the same |
 | `owner_context(resolve)` | Core uses it to set the primary-account resolver. Plugins do not call it |
 
@@ -86,6 +86,14 @@ You don't need to write these dictionaries yourself. Pass the content to one of 
 | `segments(payload)` | `Segments` | Turn a return value into a list of segments |
 
 `image()`, `emoji()`, and `audio()` convert local paths to `file://` URIs. `segments()` turns a string into one text segment and returns a list unchanged. `None` and other types become an empty list.
+
+`file_uri_to_path()` does the reverse and turns a `file://` URI from a message segment back into a local path:
+
+```text
+file_uri_to_path(value: str) -> Path | None
+```
+
+It accepts `file:///C:/x`, `file://C:/x`, `file://localhost/x`, and UNC paths. It returns `None` for other URI types.
 
 ```python
 from core.sdk.plugin_base import image, segments, text
@@ -118,7 +126,7 @@ build_action(
 ) -> CanonicalAction | None
 ```
 
-A group ID selects a group target. A user ID alone selects a private target. It returns `None` for empty segments, or when both `group_id` and `user_id` are `None`.
+A group ID selects a group target. A user ID alone selects a private target. Without `channel_id` it uses the current channel; pass a channel name to send on another channel. It returns `None` for empty segments, or when both `group_id` and `user_id` are `None`.
 
 ```python
 from core.sdk.plugin_base import build_action, segments
@@ -204,14 +212,6 @@ quote_in(quote: object, source: object) -> bool
 
 It removes all whitespace from both texts before comparing them. An empty excerpt gives `False`. Memory consolidation uses it to check note evidence. The agent uses it to check the initiator's answers to pending approvals.
 
-`file_uri_to_path()` turns a `file://` URI from a message segment back into a local path:
-
-```text
-file_uri_to_path(value: str) -> Path | None
-```
-
-It accepts `file:///C:/x`, `file://C:/x`, `file://localhost/x`, and UNC paths. It returns `None` for other URI types. To turn a local path into a URI, use `image()`, `emoji()`, or `audio()`.
-
 ### External commands
 
 `run_process()` runs an external command, collects its exit code and output, and stops every child process it started:
@@ -245,7 +245,7 @@ if result.timed_out:
 | `timed_out` | Whether the command timed out |
 | `output_limited` | Whether the output exceeded its limit |
 
-Windows Job objects and POSIX process groups manage the full process tree. A timeout, too much output, or cancellation by the caller stops the full tree. Background children left after the command exits are also stopped, so cleanup never gives them extra time to run. An empty command, or a `timeout` that is not a positive finite number, raises `ValueError`.
+Windows Job objects and POSIX process groups manage the full process tree. A timeout, too much output, or cancellation by the caller stops the full tree. Background children left after the command exits are also stopped, so cleanup never gives them extra time to run. An empty command, or a `timeout` that is not a positive finite number, raises `ValueError`. A program that cannot be found raises `FileNotFoundError`.
 
 ### Configuration values
 
@@ -280,7 +280,7 @@ Here, the result is 10 if `limit` is unset or set to `"20"`. If it is set to 500
 await run_sync(func, *args, **kwargs)
 ```
 
-It returns the function's result and raises its exceptions unchanged. Each plugin has limits for worker threads and queued calls. See [plugin execution settings](06-configuration.md#plugin-execution-settings). A full queue raises `PluginExecutionOverloaded`. A plugin that is shutting down, or a call that has already returned, raises `PluginExecutionClosed`. Both are defined in `core.sdk.execution`.
+It returns the function's result and raises its exceptions unchanged. All plugins share one pool of worker threads and one queue budget. See [plugin execution settings](06-configuration.md#plugin-execution-settings). A full queue raises `PluginExecutionOverloaded`. A plugin that is shutting down, or a call that has already returned, raises `PluginExecutionClosed`. Both are defined in `core.sdk.execution`.
 
 ```python
 from core.sdk.plugin_base import run_sync
@@ -313,7 +313,7 @@ First, declare `companion.offer` in your plugin's `uses_services`. The function 
 - If the payload is malformed, the ledger returns `{"error": description}` and the function logs a warning.
 - If the service is not declared, the ledger plugin is not loaded, or the call fails or times out (5 seconds), you get `None`. Your plugin can continue normally.
 
-See [Offering material for proactive messages](03-plugin-development.md#offering-material-for-proactive-messages) for the payload and a complete example.
+See [Offering material for proactive messages](03-plugin-development.md#offering-material-for-proactive-messages) for an example, and [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#递素材companionoffer) for the payload fields.
 
 `retract_material()` withdraws one item your plugin gave to a ledger, as long as chat has not claimed it:
 
@@ -371,8 +371,6 @@ split_message_segments(
 
 By default, each message has at most 3000 text characters. The function splits after the last newline that fits. If there isn't one, it splits by character. Images, audio, and other non-text segments are never lost or repeated. Core splits group and private messages when it sends them, so call this function only when you need to handle each part yourself. A `max_length` that is not a positive integer raises `ValueError`.
 
-<a id="plugincontext"></a>
-
 ---
 
 ## `PluginContext`
@@ -397,7 +395,7 @@ These properties tell you who started the call and where your plugin's files are
 | `command_invocation` | `CommandInvocation \| None` | Command path and remaining arguments parsed by Core |
 | `request_texts` | `tuple[str, ...]` | When the command runner calls a command for a user, that user's own words, oldest first. It is empty when the user sends the command directly |
 | `caller` | `str` | The name of the plugin that called this one through a service. An empty string in other callbacks |
-| `state` | `dict[str, Any]` | In-memory dictionary shared while this plugin is loaded. A restart clears it |
+| `state` | `dict[str, Any]` | In-memory dictionary shared by all calls of this plugin. Each plugin has its own. Unloading the plugin or restarting clears it |
 | `config`, `secrets` | `Mapping[str, Any]` | Read-only views that hold only this plugin's settings or secrets. `config` also carries a few public global settings: `bot_name`, `persona_file`, `command_prefixes`, `timezone` and `require_bot_name_in_group` |
 
 ### Shared service properties
@@ -489,7 +487,7 @@ model   = context.get_config("provider.model")
 api_key = context.get_secret("provider.api_key")
 ```
 
-`default_groups()` returns the current task's target groups in `broadcast` and `targeted` tasks, and an empty list in `reply` and `silent` tasks. In command and lifecycle calls, it returns the current channel’s `default_group_ids`.
+`default_groups()` returns the current task's target groups in `broadcast` and `targeted` tasks, and an empty list in `reply` and `silent` tasks. In a command, it returns the current channel’s `default_group_ids`. Lifecycle calls (`init`, `shutdown`, `forget`, `owner_data`) have no current channel and get an empty list.
 
 `callback_deadline()` uses the `asyncio` event loop's clock, `loop.time()`. Core sets the deadline from the plugin's execution time limit when the request starts waiting in the queue. If the call has not returned by then, Core cancels it and drops its result. The method returns `None` when the plugin has no time limit or the code is not running in a plugin call. Use it to work out how many seconds are left:
 
@@ -603,7 +601,7 @@ In the table, “follows a command” means that Core provides the capability on
 |---|---|---|---|
 | `secret_admin` | Bot Core | Manages global secrets with `get(path)` and `set(path, value)`. `set` only updates keys that already exist | Follows `/set_secret` |
 | `identity_link` | Bot Core | `await identity_link(command, args)` runs `/link` and `/unlink` and returns `(reply text, claim code that must be delivered privately)` | User principals in private chats, not unattended principals |
-| `channel_media` | XiaoQing Chat | `await get_message(message_id)` and `await get_image(file_id=None, file=None)` read media, `builtin_stickers`, `sticker_catalog` and `proxy_media_hosts` describe the adapter | Requires a declared capability and a channel with media support |
+| `channel_media` | XiaoQing Chat | `await get_message(message_id)` and `await get_image(*, file_id=None, file=None)` read media, `builtin_stickers`, `sticker_catalog` and `proxy_media_hosts` describe the adapter | Requires a declared capability and a channel with media support |
 | `channel_actions` | XiaoQing Chat | `await channel_actions(action, params=None)` runs a raw channel action and returns the response, or `None` when the result is unknown | The channel supports administration and the user can use `/channel`. Core checks when issuing it and before every call |
 | `inbound_backlog` | XiaoQing Chat | Looks up messages from the same person that are still waiting, as described below | User principals |
 | `command_runner` | XiaoQing Agent | Runs published commands as the initiator, as described below | User principals |
@@ -634,7 +632,7 @@ await context.capabilities.command_runner(
 - `operation_id` identifies one call. Use different values for separate calls so plugins don't mistake them for retries.
 - `request_texts` contains the initiator's own words. The command reads them from `context.request_texts`. Each item keeps at most 4000 characters, and only the latest 16 are kept.
 
-Commands of the calling plugin itself are not run. The command cannot be empty or exceed 4000 characters. If set, `operation_id` must have 1 to 64 characters and use only ASCII letters, digits, `.`, `_`, and `-`. Invalid values raise `ValueError`. If the command returns `DeliverySegments`, `command_runner()` returns it unchanged. The caller settles its receipt based on the actual delivery.
+Commands of the calling plugin itself are not run. The command cannot be empty or exceed 4000 characters. If set, `operation_id` must have 1 to 64 characters and use only ASCII letters, digits, `.`, `_`, and `-`. Invalid values raise `ValueError`. If the command returns `DeliverySegments`, `command_runner()` returns it unchanged. The caller settles its receipt based on the actual delivery. If the command stops at an interactive step that waits for a reply, Core ends that session, appends a note to the result and marks it `incomplete`, keeping the receipt.
 
 In the `request.event` a command handler receives, `core.sdk.interfaces.COMMAND_RUNNER_EVENT_KEY` (`"_command_runner"`) is set when `command_runner` runs the command on someone's behalf. `command_request_texts(event)` returns the initiator's own words, and an empty tuple for any event that did not come from the runner, matching `context.request_texts`.
 
@@ -713,7 +711,7 @@ Await all three methods.
 - `before`: Search before this message or page cursor.
 - `images_only`: Set this to `True` to read only messages with images.
 
-The result includes `messages`, `total`, `matched`, `earlier`, and a `before` value for the next page. If the page cursor is invalid, it also includes `error`.
+The result includes the scope key `chat`, `messages`, `total`, `matched`, `earlier`, and a `before` value for the next page. If the page cursor is invalid, it has only `chat`, `total`, `matched` (0), an empty `messages`, and an `error` that gives the reason.
 
 #### `agent.overview`
 
@@ -749,7 +747,7 @@ Any principal can call them, but `scope` must be a private scope such as `u-2-qq
 
 #### `pendo.day_summary`
 
-`await context.services["pendo.day_summary"]({"scope": scope})` checks today's events and to-dos for `u-2-qq-gezdg`. It returns `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`. `busy_now` is true during an event or when the next one starts within 30 minutes. `next_event_in_minutes` is the number of minutes until the next event, or `None` if nothing else starts today. An invalid `scope` returns `{"error": description}`.
+`await context.services["pendo.day_summary"]({"scope": scope})` checks today's events and to-dos for the private-chat person given by `scope` (for example `u-2-qq-gezdg`). It returns `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`. `busy_now` is true during an event or when the next one starts within 30 minutes. `next_event_in_minutes` is the number of minutes until the next event, or `None` if nothing else starts today. An invalid `scope` returns `{"error": description}`.
 
 #### `pendo.current_items`
 
@@ -757,7 +755,7 @@ Any principal can call them, but `scope` must be a private scope such as `u-2-qq
 
 #### `chat.ledger_switched` and `chat.urgent_offer`
 
-After changing a ledger's switch, Companion calls `await context.services["chat.ledger_switched"]({"scope": scope, "on": on})`. `scope` is `u-2-qq-gezdg` / `g-2-qq-gq2tm`, and `on` is the new state. Chat immediately starts or stops recording that chat's rhythm.
+After changing a ledger's switch, Companion calls `await context.services["chat.ledger_switched"]({"scope": scope, "on": on})`. `scope` is a private or group scope key (for example `u-2-qq-gezdg` or `g-2-qq-gq2tm`), and `on` is the new state. Chat immediately starts or stops recording that chat's rhythm.
 
 When a ledger accepts high-importance or soon-due material, Companion calls `await context.services["chat.urgent_offer"]({"scope": scope, "offer_id": offer_id})`. Chat checks as soon as it can whether it should start a conversation. Both calls raise an exception if the chat plugin is absent.
 
@@ -845,7 +843,7 @@ Keep these rules in mind:
 - A failed model request raises `AIRequestError`. Check its `category` for the error type and its `status` for the HTTP status code (`None` when there is none). If the whole model chain runs out of time, the category is `route_timeout`.
 - If the shared HTTP session is unavailable, the call raises `RuntimeError`.
 
-`list_models()` returns models with keys and the modalities you need, in route order:
+`list_models()` returns the models that have keys, in route order:
 
 ```text
 context.capabilities.ai.list_models(
@@ -855,7 +853,7 @@ context.capabilities.ai.list_models(
 ) -> tuple[AIModelInfo, ...]
 ```
 
-It skips providers without keys. It raises `AIConfigError` if the route is invalid, the requested modalities are not supported, or none of its models has a key.
+It skips providers without keys. It raises `AIConfigError` if the route is invalid, any model in the route does not support `required_modalities`, or none of its models has a key. It never filters models by modality.
 
 `transcribe()` uses a route that supports audio to turn speech into text:
 
@@ -875,7 +873,7 @@ The three exceptions in `core.sdk.ai` all inherit from `RuntimeError`. `AIError`
 | Interface | Description |
 |---|---|
 | `declare_route_defaults(plugin_name, routes)` | A plugin declares default call arguments for each of its routes when it is imported. `routes` is `{route name: {argument: value}}`. The arguments can only be `temperature`, `top_p`, `max_tokens`, `timeout_seconds`, `total_timeout_seconds`, `max_retry`, `retry_interval_seconds`, `fallback_on` and `request_defaults`, and any other argument raises `AIConfigError`. Which models to use can only be set in the main configuration. Declaring again for the same plugin replaces the whole set |
-| `resolve_route_config(config, plugin_name, route_name) -> AIRouteConfig` | Resolves a route from the main configuration, so a plugin can plan its own budget from the route's timeouts. `AIRouteConfig` has the fields `plugin`, `name`, `model_names`, `fallback_on`, `request_defaults`, `temperature`, `top_p`, `max_tokens`, `timeout_seconds` (30.0), `total_timeout_seconds` (60.0), `max_retry` (1) and `retry_interval_seconds` (0.5) |
+| `resolve_route_config(config, plugin_name, route_name) -> AIRouteConfig` | Resolves a route from the main configuration, so a plugin can plan its own budget from the route's timeouts. `AIRouteConfig` has the fields `plugin`, `name`, `model_names`, `fallback_on`, `request_defaults`, `temperature`, `top_p`, `max_tokens`, `timeout_seconds`, `total_timeout_seconds`, `max_retry` and `retry_interval_seconds`. Their defaults are in [Plugin route](06-configuration.md#plugin-route) |
 
 ### Image transcription
 
@@ -1009,7 +1007,7 @@ node.to_dict() -> dict[str, Any]
 
 - `walk()` returns this node and every node below it in catalog order.
 - `resolve_child()` finds a direct child by its canonical name or alias, or returns `None` if it doesn't exist.
-- `to_dict()` returns the public catalog, including all child nodes, in a form you can serialize directly to JSON. `help`, `match`, and `subcommands` match the properties `help_text`, `match_mode`, and `children`. Other keys use the same names as their properties.
+- `to_dict()` returns the public catalog, including all child nodes, in a form you can serialize directly to JSON. `help`, `match`, and `subcommands` match the properties `help_text`, `match_mode`, and `children`. Other keys use the same names as their properties, and `list_in_agent` is left out.
 
 ### `CommandInvocation`
 
@@ -1097,7 +1095,7 @@ Suppose your plugin needs to mark a reminder as sent. If it changes the state fi
 
 | Interface | Description |
 |---|---|
-| `DeliveryReceipt(*, commit, rollback, unknown)` | Receipt for one logical reply. Pass all three arguments by keyword. Each is a synchronous or asynchronous function without arguments. It calls `commit` after every physical message is confirmed, `rollback` when nothing was sent, or `unknown` when the result is unknown or only part of the message went out. It settles at most once, and an exception in a callback is only logged. When Core splits a long message, every part must be sent for it to succeed. A receipt is read and written only on the event-loop thread |
+| `DeliveryReceipt(*, commit, rollback, unknown)` | Receipt for one logical reply. Pass all three arguments by keyword. Each is a synchronous or asynchronous function without arguments. It calls `commit` after every physical message is confirmed, `rollback` when nothing was sent, or `unknown` when the result is unknown or only part of the message went out. It settles at most once, and an exception in a callback is only logged. When Core splits a long message, every part must be sent for it to succeed. When Core settles a receipt, the callbacks run in the channel context of the action, even if settlement happens outside the task that handled the event. A receipt is read and written only on the event-loop thread |
 | `await receipt.record(delivered)` | Records a transport result: `True`, `False`, or `None` for unknown. The first failure or unknown result settles it, and success waits for every physical message |
 | `receipt.message_ids` | IDs of the physical messages confirmed as sent, in sending order. It includes every part of a long reply and can be read in the commit callback. When the result is unknown, it may be empty or incomplete |
 | `receipt.resolved` | Whether the receipt is settled |
@@ -1232,7 +1230,7 @@ await context.create_session(
 ) -> Session
 ```
 
-`timeout` is how many idle seconds pass before the session ends. If you don't set it, Core uses the global `session_timeout`, which defaults to 300 seconds. After it expires, you can call `create_session()` again.
+`timeout` is how many idle seconds pass before the session ends. If you don't set it, Core uses the global [`session_timeout`](06-configuration.md#runtime-and-data). After it expires, you can call `create_session()` again.
 
 `initial_data` is deep-copied before it is saved, so its contents must work with `copy.deepcopy`. If there is no current user, the call raises `RuntimeError`.
 
@@ -1305,8 +1303,6 @@ session.is_expired() -> bool
 
 Changes to the `session` passed to `handle_session()` or to the copy in an `update_session()` callback are saved when the function returns normally. Changes to the copy from `get_session()` are not saved.
 
-<a id="persona-card"></a>
-
 ---
 
 ## Persona card (`core.sdk.persona`)
@@ -1331,13 +1327,11 @@ An empty card, an unknown tag or a malformed routine entry raises `ValueError`.
 | `PersonaCard.parse(text)`, `PersonaCard.load(path)` | Parse a persona card from text or a file |
 | `PersonaCard.configured(config)` | The card named by the deployment setting `persona_file`, or the bundled `core/persona.md` (`BUNDLED_PERSONA_FILE`) when it is unset |
 | `card.facts(bot_name)` | Facts about the character: the name plus every untagged section. `{{name}}` in the text becomes the current name |
-| `card.scoped(scope, bot_name)` | The sections that carry one tag. `scope` is `SCOPE_CHAT`, `SCOPE_AGENT`, `SCOPE_MOODS` or `SCOPE_ROUTINE`, which select the chat, tasks, moods and routine sections |
+| `card.scoped(scope, bot_name)` | The sections that carry one tag. `scope` is `SCOPE_CHAT` or `SCOPE_AGENT`, which select the chat and task sections. The mood and routine sections are never returned as text; read their entries from `card.moods` and `card.routine` below |
 | `card.for_agent(bot_name)` | Facts plus the tasks sections |
 | `card.slot_at(moment)` | The first routine entry that matches now, as a `RoutineSlot`. `None` in free time or when no routine is written. A `RoutineSlot` has `days`, `start` and `end` (minute of the day), `activity` and `availability` (an `Availability`: `free`, `busy` or `asleep`), and `covers(moment)` tells whether a time falls inside it |
 | `parse_clock(value) -> int` | Turns `HH:MM` into the minute of the day. `24:00` is the end of the day |
 | `card.moods`, `card.routine`, `card.slots` | The entries of the moods and routine sections, and the parsed `RoutineSlot` tuple |
-
-<a id="argument-parsing"></a>
 
 ---
 
@@ -1475,17 +1469,18 @@ Before you read an image that a user sent or that came from the web, decode it f
 | `DEFAULT_CONFIG_TIMEZONE` | The time zone used when `timezone` is unset, `Asia/Shanghai` |
 | `WEEKDAY_NAMES` | `"一二三四五六日"`, one character per day from Monday to Sunday |
 | `DEFAULT_BOT_NAME`, `DEFAULT_COMMAND_PREFIX` | The default bot name `小青` and command prefix `/` |
+| `MAX_MESSAGE_TEXT_LENGTH` | The default text limit per message for `split_message_segments()`, `3000` characters |
 | `core.shared.config.default_root()` | The default runtime directory: the repository when running from source, and the launch directory after installation |
 
 ---
 
 ## Plugin entry signatures
 
-Core calls the entries below by their fixed names, or by the names in your manifest. We recommend `async def`. Core also accepts a synchronous `def` with the same arguments and runs it under the plugin's synchronous thread limits. If that function returns an awaitable, Core awaits the result.
+Core calls the entries below by their fixed names, or by the names in your manifest. Write them all as `async def`; Core awaits their return values, and a plugin whose `init` is not `async def` does not load. Put blocking work in `run_sync()`. The migration function named by `owner_data` and the `app` function of `web` are ordinary functions.
 
 A declared service receives `callback(payload, context)`. Each service defines the type of its payload and result. See [Declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities).
 
-All message hooks receive `(request, context)`. Import `PluginRequest` from `core.sdk.message`. Read normalized message text from `request.text`, and the standard event view from `request.event`. The command handler also receives the canonical top-level name and arguments in `request.command` and `request.args`. The identifiers `request.user_id`, `request.group_id` and `request.message_id` are integers or strings when present.
+All message hooks receive `(request, context)`. Import `PluginRequest` from `core.sdk.message`. Read normalized message text from `request.text`, and the standard event view from `request.event`. The command handler reads the `name` of the top-level command in `plugin.json` from `request.command`, and its arguments from `request.args`. The identifiers `request.user_id`, `request.group_id` and `request.message_id` are integers or strings when present.
 
 | Hook | Result |
 |---|---|
@@ -1533,7 +1528,7 @@ ScheduledDelivery.private(user_id, message, *, receipt=None, channel_id=None, re
 ScheduledDelivery(target, message, receipt=None, confirm="", settle="", payload={}, timeout_seconds=None, reply_owner="")
 ```
 
-Personal `targeted` notifications resolve the primary account at execution time, including private sends through `context.send_action`. A private `reply` requires the original endpoint in `target` and the request-time `principal.person_id` in `reply_owner`. Missing ownership settles as undelivered. Core indexes receipts by owner scope and rechecks the binding after confirmation, before transport. Unlinking cancels pending replies. Forgetting that scope removes its receipts and stops sends still in confirmation. Group replies retain their original channel and group.
+A private `targeted` message goes to the recipient's current primary account, worked out when it is sent. Private sends through `context.send_action` work the same way. A private `reply` puts the account of the original request in `target` and the request-time `principal.person_id` in `reply_owner`. Without `reply_owner` the message is not sent and settles as not delivered. After confirmation and before sending, Core checks again that `target` still belongs to `reply_owner`. If the account was unlinked or has a different primary account now, the message is not sent and settles as not delivered. Forgetting that scope cancels deliveries still being confirmed and removes their receipts. A group reply goes back to the original group on the original channel.
 
 Core sends messages in list order by default. To set a send deadline for one message, pass a positive finite number of seconds as `ScheduledDelivery(..., timeout_seconds=seconds)`. Messages with individual deadlines can be sent concurrently. Core preserves an outcome already established by the transport. If delivery is still uncertain at the deadline, Core settles it as unknown.
 
@@ -1561,7 +1556,7 @@ The other interfaces in `core.sdk.delivery` that relate to scheduled delivery ar
 |---|---|
 | `await scheduled_broadcast(context, message) -> list[ScheduledDelivery]` | Builds one delivery for every group this task may send to. When `message` is a `DeliverySegments`, its receipt is committed only after every delivery succeeds. It returns `[]` when there are no target groups or the message is empty |
 | `ScheduledBroadcastError` | In a `broadcast` task, `raise ScheduledBroadcastError from exc` makes Core send a redacted error description to the task's target groups |
-| `default_group_targets(context)` | The resolved target groups in a scheduled task, and the current channel's default groups elsewhere. It returns `tuple[DeliveryTarget, ...]` |
+| `default_group_targets(context)` | The resolved target groups in a scheduled task, and the current channel's default groups in a command. It returns `tuple[DeliveryTarget, ...]`. A lifecycle call has no current channel, so it raises `ValueError` |
 | `resolve_schedule_targets(config, plugin_name, schedule_id, manifest_group_ids)` | Picks targets from the deployment's task override, then the manifest's `group_ids`, then the default groups. It returns `(tuple of target accounts, source description)`. An explicit empty list also overrides the default groups |
 
 When one notice goes to several groups and you need to remember which groups it reached, use `Fanout(filename, commit)`. It saves the notice and each group's progress in `context.data_dir / filename`. Each instance has its own `asyncio.Lock` (`fanout.lock`), and it holds one notice at a time:
@@ -1685,20 +1680,6 @@ Use this endpoint to check plugin execution statistics. Core records every comma
 - `top_slow_plugins`: The 5 plugins with the longest average times, each as `{"plugin", "avg_time"}`.
 
 `/health`, `/metrics`, and `POST /event` work only when HTTP inbound is enabled. They use the same Bearer token as WebSocket handshakes. `inbound_token` cannot be empty when an HTTP or WebSocket listener is enabled.
-
----
-
-## Outbound actions
-
-Both targets below use the current channel.
-
-```python
-from core.sdk.plugin_base import build_action, segments
-
-channel = context.current_channel_id
-group = build_action(segments("Hi"), None, 123456789, channel)
-private = build_action(segments("Hi"), 123456789, None, channel)
-```
 
 ---
 

@@ -64,7 +64,7 @@ Write the entry points for commands, sessions, casual chat, schedules, lifecycle
 
 ## Code and verification conventions
 
-Keep plugin implementations in their own packages and use relative imports within each plugin. Read optional services from `context.capabilities`. Test the handler’s return value and the behavior at the bot boundary. Use `python scripts/format_code.py --check`, `python -m ruff check .`, `python -m mypy core plugins` and the existing pytest suite.
+Keep plugin implementations in their own packages and use relative imports within each plugin. Read optional services from `context.capabilities`. Test the handler’s return value and the behavior at the bot boundary. The repository checks are listed in [Checks before deployment](01-getting-started.md#checks-before-deployment).
 
 ---
 
@@ -138,7 +138,7 @@ Each dependency has three fields:
 | `required` | boolean | `true` | Whether the plugin can load without this module. With `true`, it cannot. With `false`, the plugin loads and Core writes an INFO log entry. Use `false` if the plugin can still show its help or run with fewer features without it |
 | `description` | string / `null` | `null` | What the plugin uses this dependency for |
 
-Core checks that these modules are available before it imports the plugin, but it does not install them. Install them with `requirements.txt`, a project extra, or your environment's own package manager. A missing required module prevents this plugin from loading at startup.
+Core checks that these modules are available before it imports the plugin, but it does not install them. Install them with `requirements.txt`, a project extra, or your environment's own package manager.
 
 `dependencies` is only for Python modules. To use another plugin's features, use `services` and `uses_services`. During loading, Core checks the service's callers and callback. If a service in `uses_services` lists `callers` that do not include your plugin, your plugin fails to load. If the provider's callback does not exist, or another plugin already provides a service with the same name, the provider fails to load. Whether the service is currently available is checked each time you call it.
 
@@ -337,8 +337,6 @@ The schedule ID is the task's `id`, or its `handler` if there is no `id`. For ex
 
 An empty list in deployment settings gives the job no group targets. Restart after changing deployment settings.
 
-Omit `group_ids` from `silent` and `reply` schedule declarations.
-
 ### Web fields
 
 To give a plugin web pages, declare them in `web`. Core handles the listening port, login, CSRF checks and security headers. For how to write the pages and identify the logged-in person, see [Plugin web pages](07-advanced.md#plugin-web-pages).
@@ -480,7 +478,7 @@ It does not receive URLs, commands, text that starts with a command prefix, or m
 
 ### Single-link previews
 
-For a single link, Core passes the URL in `request.text` to the `url` provider’s `handle(request, context)`. The bundled provider is `url_parser`.
+For a single link, Core passes the URL in `request.text` to the `url` provider’s `handle(request, context)`. The bundled provider is `url_parser`. If the link is not a public `http` or `https` address, Core does not call the provider and the message gets no reply. This covers links with a user name or password, a port other than the default one, or a host that is `localhost` or a private IP address.
 
 ### `call_bot_name_only()`
 
@@ -499,7 +497,7 @@ For what `xiaoqing_chat` does, see its [README (Chinese)](../../plugins/xiaoqing
 
 ### Entry selection order
 
-Dispatcher cleans up the message, then decides whether to process it. It processes private chats and messages that start with a command prefix, contain the bot's name, @-mention the bot, or belong to an active session. Other group messages continue only in two cases: `require_bot_name_in_group` is `false`, or the current casual-chat provider holds the `ambient_chat` role, and then they go only to `handle_smalltalk()`. Dispatcher then checks the entry points in this order:
+Dispatcher cleans up the message, then decides whether to process it. It processes private chats and messages that start with a command prefix, contain the bot's name, @-mention the bot, or belong to an active session. Other group messages continue only in two cases. When `require_bot_name_in_group` is `false`, they go through the order below like messages that address the bot. When the current casual-chat provider holds the `ambient_chat` role, they go only to `handle_smalltalk()`. For a message it processes, Dispatcher checks the entry points in this order:
 
 1. If the message contains only a URL, it calls the `url` provider’s `handle()`.
 2. If it only calls the bot by name, it calls `call_bot_name_only()`.
@@ -513,7 +511,7 @@ If a message starts with a command prefix followed by a letter or a Chinese char
 
 ### Lifecycle
 
-Declare lifecycle hooks with `async def`. Both are optional, and the plugin fails to load if `init` is not `async def`. Core awaits them when the plugin opens or closes databases, background tasks, and web servers.
+Declare lifecycle hooks with `async def`. Both are optional, and the plugin fails to load if `init` is not `async def`. Core awaits them when the plugin opens or closes databases and background tasks.
 
 ```python
 async def init(context): ...
@@ -581,10 +579,10 @@ target = DeliveryTarget("private", user_id, channel_id)
 delivery = ScheduledDelivery(
     target,
     tuple(segments(text)),
-    confirm = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool | dict
-    settle  = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, ticket, context)
+    confirm     = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool | dict
+    settle      = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, ticket, context)
     reply_owner = reply_owner,
-    payload = {"owner": reply_owner, "recipient": target.scope, "text": text},
+    payload     = {"owner": reply_owner, "recipient": target.scope, "text": text},
 )
 ```
 
@@ -614,9 +612,9 @@ Core resolves named hooks in the loaded module and invokes them with the schedul
 - If `settle` raises, the settlement record remains pending. When the plugin loads, Core replays the hook with the saved ticket and delivery outcome.
 - If the process stops, Core settles unfinished messages when it recovers. A message that reached the transport layer without a final receipt has an unknown result. A message that never reached it was not delivered.
 - If someone asks to forget this scope, Core deletes its unsettled records and does not call `settle`. It also does not send a message that is being confirmed at that time.
-- If the first receipt write fails, Core skips that send, settles the item directly as undelivered and continues with the batch. Make settlement idempotent by business ID. Recovery replays settlement only.
+- Make `settle` idempotent by business ID. Recovery replays settlement only.
 
-You cannot use `settle` and `receipt` together. `receipt` is a delivery receipt built with closures. See [Message returns](#message-returns) for details.
+You cannot use `settle` and `receipt` together. Giving both makes the `ScheduledDelivery` constructor raise `ValueError`. `receipt` is a delivery receipt built with closures. See [Message returns](#message-returns) for details.
 
 #### Maintenance only
 
@@ -747,7 +745,8 @@ group_ids = context.default_groups()
 |---|---|
 | A `broadcast` or `targeted` scheduled task | The target groups Core found for this task |
 | A `reply` or `silent` scheduled task | An empty list |
-| A command or lifecycle call | The current channel’s `default_group_ids` |
+| A command | The current channel’s `default_group_ids` |
+| A lifecycle call (`init`, `shutdown`, `forget`, `owner_data`) | An empty list, because there is no current channel |
 
 ### Logs and metrics
 
@@ -816,6 +815,7 @@ Core manages request IDs, so do not put one in a log message or field. The logs 
 | An active WebSocket receives an event | One when the client receives it |
 | Inbound HTTP | One per request |
 | Inbound WebSocket | One per frame |
+| An event from another channel, such as Telegram or Generic | One when it enters the inbound queue |
 | `command_runner` runs a command for someone | One per command |
 | A plugin's scheduled task or a user's scheduled task | One per run |
 | A logged-in person on a web page runs `visitor.run()` | One per call |
@@ -835,8 +835,6 @@ async def _worker(self) -> None:
             with log_scope(job.request_id):
                 await self._run(job)
 ```
-
-Core does the same for its inbound scheduler workers and the active WebSocket's per-sender queue drainers. They have no ID of their own and use each event's ID while handling it.
 
 Choose a log level from this table:
 
@@ -1035,7 +1033,7 @@ plain       = segments("完成")
 > [!NOTE]
 > QQ shows Markdown as plain text. `**bold**`, backticks, code blocks, and `#` headings all appear exactly as typed, so leave them out of replies. To make something stand out, use an emoji or put it on its own line. You can still use Markdown in exported `.md` files and model prompts.
 
-Return a list of standard segments from each message handler. Use `segments("text")` for a text reply, `[]` for a handled message with no reply, and `DeliverySegments` to attach a receipt. In a session, `None` passes the message to command routing. The observer and session cleanup hooks can return `None`. Core validates each segment and builds the outbound action; if the return value is not a list of segments, the user gets a public error message. Use `await context.send_action(action)` for an explicit action. Scheduled tasks return `list[ScheduledDelivery]`, and Core checks each target against the delivery mode in [Schedule fields](#schedule-fields). If you want a command to report a state such as completed or failed to programs, return it with `command_result()` or `command_error()`. See [Delivery receipts in the API reference](05-api-reference.md#send-receipts-coresdkdelivery).
+Return a list of standard segments from each message handler. Use `segments("text")` for a text reply, `[]` for a handled message with no reply, and `DeliverySegments` to attach a receipt. In a session, `None` passes the message to command routing. The observer and session cleanup hooks can return `None`. Core validates each segment and builds the outbound action. If the return value is not a list of segments, a command entry point replies with a public error message, the chat and URL entry points only log it and send nothing, and the bot-name entry point falls back to Core's preset phrases. For a session entry point, see [`handle_session()`](#handle_session). Use `await context.send_action(action)` for an explicit action. Scheduled tasks return `list[ScheduledDelivery]`, and Core checks each target against the delivery mode in [Schedule fields](#schedule-fields). If you want a command to report a state such as completed or failed to programs, return it with `command_result()` or `command_error()`. See [Delivery receipts in the API reference](05-api-reference.md#send-receipts-coresdkdelivery).
 
 Suppose `greet_demo` should mark someone as greeted only after the message arrives. If it saves that first and the message fails, the person never gets a greeting. In this case, return `DeliverySegments` with a `DeliveryReceipt`. In the example below, `mark_sent`, `mark_delivery_unknown`, and `release_reservation` are functions in your plugin:
 
@@ -1082,9 +1080,9 @@ from core.sdk.delivery import send_with_receipt
 await send_with_receipt(context.send_action, action, receipt)
 ```
 
-If sending raises an exception, your plugin must decide what the result means before settling the receipt.
+If sending raises an exception, Core settles the receipt first and then raises the exception to the plugin: as not delivered when no part reached the channel, and as unknown when some part did. Only an exception raised before Core takes over the send leaves the receipt unsettled, and then your plugin decides the result and settles it.
 
-When a message has more than 3000 characters of text, Core keeps its segments in order and splits it automatically, preferably after a line break. To split it yourself, use `split_message_segments()`.
+When the text is longer than the channel's limit for one message, Core keeps the segments in order and splits it automatically. The limit of each channel is in [Return-value normalization](08-message-flow.md#9-return-value-normalization). To split it yourself, use `split_message_segments()`.
 
 > [!WARNING]
 > Core processes message segments but does not check the images, voice messages, or files inside them. Before you return a local file or an image from outside the plugin, check its type, size, path, and network request yourself. You can use the tools under [HTTP](#http) and [External text and images](#external-text-and-images).
@@ -1233,7 +1231,7 @@ from core.sdk.plugin_base import run_sync
 result = await run_sync(blocking_function, argument)
 ```
 
-Synchronous jobs use a bounded shared worker pool. Global and plugin capacity limits control admission. Exhaustion raises `PluginExecutionOverloaded`. A running thread holds its slot until it exits, including after its caller is cancelled.
+Synchronous jobs go into a bounded worker pool that all plugins share. When its threads and queue are all taken, `run_sync()` raises `PluginExecutionOverloaded`. A thread that is still running after its entry point returns keeps holding one of the plugin's parallel call slots until the thread exits.
 
 > [!WARNING]
 > Canceling `run_sync()` cancels work that is still waiting, but it cannot force a running thread to stop. That thread stays in use until its function returns, so the synchronous function needs its own timeout.
@@ -1413,9 +1411,14 @@ Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` throu
 | `memory.recall` | `xiaoqing_chat`, `xiaoqing_agent` | Finds related memories |
 | `memory.search` | `xiaoqing_chat` | Searches memories |
 | `memory.page` | `xiaoqing_companion` | Reads sections, sources and timestamps for the user principal’s scope |
-| `pendo.current_items` | `xiaoqing_memory` | Reads open tasks and two weeks of events for the bound private user |
 
 The memory plugin uses `context.caller` and `context.principal` to see who is calling and from which chat. System principals can use these services too, except for `memory.page`.
+
+The memory plugin also calls one Pendo service through `context.services["pendo.current_items"]`:
+
+| Service | Provided by | Available to | What it does |
+|---|---|---|---|
+| `pendo.current_items` | `pendo` | `xiaoqing_memory` | Reads open tasks and two weeks of events for the bound private user |
 
 #### XiaoQing's proactive material ledger
 
@@ -1547,31 +1550,7 @@ result = await offer_material(
 )
 ```
 
-You can put these fields in the second argument:
-
-| Field | Required? | Description |
-|---|---|---|
-| `scope` | Yes | Private or group scope, for example `u-2-qq-gezdg` or `g-2-qq-gq2tm` |
-| `kind` | Yes | Your plugin's own name for this kind of item, up to 64 characters |
-| `title` | Yes | A short description, up to 200 characters |
-| `dedupe_key` | Yes | Identifies the same item. If a scheduled task submits it again, the ledger can recognize it. Up to 200 characters |
-| `detail` | No | Facts XiaoQing can tell the person. Never include keys or tokens. Up to 2000 characters |
-| `source_ref` | No | A reference to where it came from, up to 500 characters |
-| `importance` | No | A value from 0 to 1, 0.5 if omitted |
-| `due_at`, `expires_at` | No | When something is due, and when it stops being worth mentioning. Use Unix seconds for both, and the value must be greater than 0 |
-| `tags` | No | Up to 5 topic tags. Each must be nonempty and no more than 24 characters. The ledger removes spaces at either end, converts tags to lowercase, and removes duplicates |
-| `media` | No | An attached local image, written as `{"path", "caption"}`. `path` cannot be empty and can have up to 500 characters. `caption` is optional and can have up to 200 |
-
-Check the return value from `offer_material()` to see what happened:
-
-| Result | What it means |
-|---|---|
-| `{"accepted": True, "id": ID}` | The ledger accepted the item |
-| `{"accepted": False, "reason": reason}` | The ledger did not take the item. The reasons are `off` (the ledger is off), `duplicate`, `expired` (it was already expired when offered), `daily_limit` (this source offered too much in the last 24 hours) and `inbox_full`. This is a normal result and nothing is logged |
-| `{"error": description}` | There is something wrong with the payload, and the log has a warning. Use the description to fix it |
-| `None` | The plugin did not declare `companion.offer`, `xiaoqing_companion` is not loaded, there was no response within 5 seconds, or something else failed. Your plugin keeps running as if there were no ledger |
-
-If the same item has already been mentioned or is being sent now, you get `duplicate` even when the ledger is off. For all fields, return values, and the order in which they are checked, see [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#递素材companionoffer).
+The payload must have `scope`, `kind`, `title` and `dedupe_key`. All fields and their limits, how the ledger recognizes duplicates, and its answers are in [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#递素材companionoffer). The return values of `offer_material()` itself are in [Asynchronous utilities](05-api-reference.md#asynchronous-utilities).
 
 Once something is in the ledger, the ledger handles weighting, its on/off switch, duplicates, and daily limits for each source. It uses `kind` and `tags` only to group its statistics. Tags that people often respond to move up, while tags they often reject move down. When chat mentions an item, it includes the image from `media` if the file still exists. It sends no more than one image per message.
 
@@ -1660,7 +1639,7 @@ Replies look like `操作失败：<reason>（<exception type> @ <location>；req
 
 The location is the line that raised the exception. When the exception comes from the plugin's own code, the location starts with `plugins/<plugin name>/`.
 
-One exception can cause another. Core starts with the outermost exception and works inward. The first one it recognizes determines the reason, exception type, and location shown to the user. Core finds the location in the same way as the `error.at` log field. If there is no traceback, it shows only the exception type.
+One exception can cause another. Core starts with the outermost exception and works inward. The first one it recognizes determines the reason, exception type, and location shown to the user. Core finds the location in the same way as the `error.at` log field. If the exception that determines the reason has no traceback, Core uses the location of the outermost exception. If neither has one, it shows only the exception type.
 
 `SafeHttpError` and `ResponseTransportError` can simply pass along another error from inside. If that inner error belongs to a known category, Core uses it instead. For each exception, Core uses the first matching category in this table:
 
@@ -1685,7 +1664,7 @@ Some failures should not disturb the user, such as a failed background task or a
 Shell, Jupyter, Codex, remote management, and similar operations may contain sensitive information. When you log their status, put the command in `payload`:
 
 ```python
-log.info(LogEvent("execute", status="started", payload=command))
+log.info(LogEvent("command.run", status="started", payload=command))
 ```
 
 Put command text, code, and paths in `payload`. They appear as `<redacted>`, and you can still read `status`. If you need the length, also pass `payload_length=len(command)`. Log exceptions as `error=exc` at the ERROR level. They keep the type and location.
