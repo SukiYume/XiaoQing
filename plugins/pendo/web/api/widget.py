@@ -39,22 +39,6 @@ _LINKS          : Final                           = {
 }
 
 
-def _parse_now(value: str | None, owner_id: str, db: Database) -> datetime:
-    """把输入时间统一为当前用户时区下的无时区墙钟时间。"""
-
-    text = (value or "").strip()
-    if not text:
-        return now_in_timezone(owner_id, db).replace(tzinfo=None, microsecond=0)
-    try:
-        parsed = TimezoneHelper.parse(text, TimezoneHelper.get_user_timezone(owner_id, db))
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise HTTPException(status_code=422, detail="now must be a valid ISO datetime") from exc
-    # 摘要要往后展开三十天，贴着可表示范围两端的时刻会算出越界日期。
-    if not _MIN_WIDGET_YEAR <= parsed.year <= _MAX_WIDGET_YEAR:
-        raise HTTPException(status_code=422, detail="now is outside the supported range")
-    return parsed.replace(tzinfo=None, microsecond=0)
-
-
 def _section_for(value: str, now: datetime) -> WidgetSection:
     """解析显式板块，或按当前小时稳定轮换自动板块。"""
 
@@ -304,12 +288,10 @@ def _build_note_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
     }
 
 
-def build_widget_summary(
-    db: Database, owner_id: str, section: str = "auto", now: str | None = None
-) -> JsonObject:
-    """构建单板块或全板块小组件响应。"""
+def build_widget_summary(db: Database, owner_id: str, section: str = "auto") -> JsonObject:
+    """构建单板块或全板块小组件响应，时间取用户时区的当前墙钟时间。"""
 
-    current                                          = _parse_now(now, owner_id, db)
+    current = now_in_timezone(owner_id, db).replace(tzinfo=None, microsecond=0)
     resolved_section                                 = _section_for(section, current)
     panel_builders: dict[PanelSection, PanelBuilder] = {
         "tasks" : _build_task_panel,
@@ -333,7 +315,6 @@ def build_widget_summary(
 @router.get("/widget/summary")
 def get_widget_summary(
     section: Annotated[str, Query(max_length=16)] = "auto",
-    now: Annotated[str | None, Query(max_length=64)] = None,
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),
 ) -> JsonObject:
@@ -341,7 +322,7 @@ def get_widget_summary(
 
     return {
         "ok"     : True,
-        "data"   : build_widget_summary(db=db, owner_id=owner_id, section=section, now=now),
+        "data"   : build_widget_summary(db=db, owner_id=owner_id, section=section),
         "message": "",
     }
 

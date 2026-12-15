@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 from collections import Counter
 from datetime import UTC, datetime
 from typing import Any, Final, cast
@@ -22,7 +21,13 @@ from ...utils.validators import (
     validate_tag,
     validate_title,
 )
-from .transfer_bundle import BUNDLE_PATHS, ParsedBundle, dict_copy_or_empty, read_bundle
+from .transfer_bundle import (
+    BUNDLE_PATHS,
+    EVENT_COLLECTION_TYPE,
+    ParsedBundle,
+    dict_copy_or_empty,
+    read_bundle,
+)
 
 _ITEM_DATETIME_FIELDS: Final = (
     "created_at",
@@ -167,22 +172,22 @@ def inspect_bundle_bytes(
 ) -> tuple[ParsedBundle, list[dict[str, Any]], list[dict[str, Any]]]:
     """解析传输包，并把逐条规范化失败合并为带文件与行号的错误列表。"""
 
-    parsed = read_bundle(io.BytesIO(file_bytes))
+    parsed = read_bundle(file_bytes)
     zone = ZoneInfo(parsed.manifest["source"]["timezone"])
     now = datetime.now(UTC)
     valid      : list[dict[str, Any]] = []
     collections: list[dict[str, Any]] = []
     errors = list(parsed.errors)
-    groups = [("event_collection", parsed.event_collections), *parsed.records_by_type.items()]
+    groups = [(EVENT_COLLECTION_TYPE, parsed.event_collections), *parsed.records_by_type.items()]
     # 条目共用 ID 空间，日程集合有独立的 ID 空间。标记冲突双方的原始行。
     source_counts = Counter(
-        (kind == "event_collection", str(record["id"]))
+        (kind == EVENT_COLLECTION_TYPE, str(record["id"]))
         for kind, records in groups
         for record in records
         if record.get("id")
     )
     for kind, records in groups:
-        is_collection = kind == "event_collection"
+        is_collection = kind == EVENT_COLLECTION_TYPE
         target = collections if is_collection else valid
         normalize = normalize_import_event_collection if is_collection else normalize_import_payload
         path = BUNDLE_PATHS[kind]

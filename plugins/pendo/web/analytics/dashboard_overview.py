@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, tzinfo
-from typing import Any, cast
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from ...models.item import Item, TaskItem
+from ...models.item import Item
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
 from .event_schedule import build_event_schedule, ensure_datetime, event_display_fields
@@ -28,6 +28,8 @@ _LEDGER_FIELDS         = (
 
 
 def _fields(item: Item, names: tuple[str, ...]) -> JsonObject:
+    """条目上看板页读取的那几个字段。"""
+
     return {name: getattr(item, name) for name in names}
 
 
@@ -106,7 +108,7 @@ def _recent_counts(
         )
         .fetchone()
     )
-    return int(row[0]), int(row[1])
+    return row[0], row[1]
 
 
 def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
@@ -122,18 +124,15 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
 
     active_task_count = db.count_items(owner_id, {"type": "task", "status": "open"})
     active_tasks = db.get_active_task_preview(owner_id, limit=8)
-    tasks_completed = cast(
-        list[TaskItem],
-        db.get_items(
-            owner_id,
-            filters={
-                "type"      : "task",
-                "status"    : "done",
-                "sort_field": "completed_at",
-                "sort_order": "DESC",
-            },
-            limit=4,
-        ),
+    tasks_completed = db.get_items(
+        owner_id,
+        filters={
+            "type"      : "task",
+            "status"    : "done",
+            "sort_field": "completed_at",
+            "sort_order": "DESC",
+        },
+        limit=4,
     )
 
     month_filters = {
@@ -148,8 +147,8 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
     month_ledger = db.aggregate_ledger_amounts_by_day(owner_id, month_filters)
     by_currency  = db.aggregate_ledger_by_currency(owner_id, month_filters)
 
-    cny = by_currency.get("CNY", {})
-    month_expense, month_income = cny.get("expense", 0), cny.get("income", 0)
+    cny = by_currency.get("CNY", {"income": 0, "expense": 0})
+    month_expense, month_income = cny["expense"], cny["income"]
     spending_trend = []
     for offset in range((today_date - month_start_date).days + 1):
         day = (month_start_date + timedelta(days=offset)).isoformat()

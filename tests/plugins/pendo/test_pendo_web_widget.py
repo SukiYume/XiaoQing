@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from plugins.pendo.services.db import Database
+from plugins.pendo.utils import time_utils
 from plugins.pendo.web.api import widget as widget_api
 from plugins.pendo.web.auth import generate_widget_token
-from tests.helpers.pendo_test_support import insert_item
+from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """小组件按用户时区的当前时刻取摘要，测试把它定在 2026-03-25 09:30（上海）。"""
+
+    instant = datetime(2026, 3, 25, 9, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+    return freeze_pendo_clock(monkeypatch, instant, time_utils)
 
 
 def _seed_widget_data(db: Database, owner_id: str) -> None:
@@ -124,7 +134,7 @@ def test_widget_summary_returns_agenda_and_task_panel(client, db):
 
     res = client.get(
         "/api/widget/summary",
-        params  = {"section": "tasks", "now": "2026-03-25T09:30:00"},
+        params  = {"section": "tasks"},
         headers = _headers(token),
     )
 
@@ -269,12 +279,12 @@ def test_widget_all_section_includes_every_panel(db):
     owner_id = "u-widget-all"
     _seed_widget_data(db, owner_id)
 
-    data = widget_api.build_widget_summary(db, owner_id, section="all", now="2026-03-25T09:30:00")
+    data = widget_api.build_widget_summary(db, owner_id, section="all")
 
     assert list(data["panels"]) == ["tasks", "ledger", "notes"]
 
 
-def test_widget_summary_supports_ledger_notes_and_auto_sections(client, db):
+def test_widget_summary_supports_ledger_notes_and_auto_sections(client, db, clock):
     """财务、笔记和按小时轮换的自动板块都保持公开响应形状。"""
 
     owner_id = "u-widget-sections"
@@ -282,19 +292,14 @@ def test_widget_summary_supports_ledger_notes_and_auto_sections(client, db):
     token = generate_widget_token(owner_id, db=db)
 
     ledger_res = client.get(
-        "/api/widget/summary",
-        params  = {"section": "ledger", "now": "2026-03-25T09:30:00"},
-        headers = _headers(token),
+        "/api/widget/summary", params={"section": "ledger"}, headers=_headers(token)
     )
+    clock.instant = clock.instant.replace(hour=11)
     notes_res = client.get(
-        "/api/widget/summary",
-        params  = {"section": "notes", "now": "2026-03-25T11:30:00"},
-        headers = _headers(token),
+        "/api/widget/summary", params={"section": "notes"}, headers=_headers(token)
     )
     auto_res = client.get(
-        "/api/widget/summary",
-        params  = {"section": "auto", "now": "2026-03-25T11:30:00"},
-        headers = _headers(token),
+        "/api/widget/summary", params={"section": "auto"}, headers=_headers(token)
     )
 
     ledger_data = ledger_res.json()["data"]
@@ -319,8 +324,6 @@ def test_widget_summary_supports_ledger_notes_and_auto_sections(client, db):
     [
         ("summary", {"section": "unknown"}),
         ("summary", {"section": "x" * 17}),
-        ("summary", {"now": "not-a-time"}),
-        ("summary", {"now": "2" * 65}),
         ("calendar", {"start_date": "not-a-date", "end_date": "2026-09-14"}),
         ("calendar", {"start_date": "2026-07-31", "end_date": "2026-02-30"}),
         ("calendar", {"start_date": "2026-09-14", "end_date": "2026-07-31"}),
@@ -330,7 +333,7 @@ def test_widget_summary_supports_ledger_notes_and_auto_sections(client, db):
 def test_widget_endpoints_reject_invalid_or_oversized_query_values(
     client, db, path: str, params: dict[str, str]
 ):
-    """板块、时间和日期范围在数据库工作前以 422 关闭失败。"""
+    """板块和日期范围在数据库工作前以 422 关闭失败。"""
 
     response = client.get(
         f"/api/widget/{path}",
@@ -360,9 +363,7 @@ def test_widget_ledger_panel_marks_transfer_transactions(db):
         counter_account_name = "储蓄卡",
     )
 
-    data = widget_api.build_widget_summary(
-        db, owner_id, section="ledger", now="2026-03-25T09:30:00"
-    )
+    data = widget_api.build_widget_summary(db, owner_id, section="ledger")
     transfer = next(item for item in data["panel"]["items"] if item["title"] == "转到储蓄卡")
 
     assert transfer["transaction_type"] == "transfer"

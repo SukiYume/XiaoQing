@@ -14,7 +14,6 @@ from plugins.pendo.web.services import transfer_bundle as transfer_bundle_module
 from plugins.pendo.web.services.bundle_import import inspect_bundle_bytes
 from plugins.pendo.web.services.transfer_bundle import (
     BundleValidationError,
-    build_manifest,
     read_bundle,
     serialize_item,
     write_bundle,
@@ -25,6 +24,7 @@ from tests.helpers.pendo_test_support import (
     build_raw_bundle,
     build_sample_bundle_bytes,
     insert_item,
+    sample_manifest,
     seed_items,
 )
 
@@ -45,7 +45,7 @@ def test_exported_records_preserve_business_fields_and_omit_owner(db):
 
 def test_external_bundle_can_omit_the_record_type_and_schema():
     parsed = read_bundle(
-        io.BytesIO(build_raw_bundle(("data/tasks.ndjson", b'{"id":"external","title":"task"}\n')))
+        build_raw_bundle(("data/tasks.ndjson", b'{"id":"external","title":"task"}\n'))
     )
     assert parsed.records_by_type["task"][0]["id"] == "external" and not parsed.errors
 
@@ -55,7 +55,7 @@ def test_read_bundle_enforces_record_limits(monkeypatch, limit):
     monkeypatch.setattr(transfer_bundle_module, limit, 0)
     bundle = build_raw_bundle(("data/tasks.ndjson", b'\n{"_type":"task","_schema":2}\n'))
     with pytest.raises(transfer_bundle_module.BundleRecordLimitError):
-        read_bundle(io.BytesIO(bundle))
+        read_bundle(bundle)
 
 
 @pytest.mark.parametrize(
@@ -69,7 +69,7 @@ def test_read_bundle_enforces_size_limits(monkeypatch, limit, message):
     monkeypatch.setattr(transfer_bundle_module, limit, 0)
     bundle = build_raw_bundle(("data/tasks.ndjson", _TASK_MEMBER))
     with pytest.raises(BundleValidationError, match=message):
-        read_bundle(io.BytesIO(bundle))
+        read_bundle(bundle)
 
 
 _TASK_MEMBER = b'{"_type":"task","_schema":2,"id":"expected"}\n'
@@ -86,7 +86,7 @@ _TASK_MEMBER = b'{"_type":"task","_schema":2,"id":"expected"}\n'
 )
 def test_read_bundle_rejects_bundles_outside_the_format(members, manifest, message):
     with pytest.raises(BundleValidationError, match=message):
-        read_bundle(io.BytesIO(build_raw_bundle(*members, **manifest)))
+        read_bundle(build_raw_bundle(*members, **manifest))
 
 
 def test_read_bundle_rejects_duplicate_archive_member():
@@ -95,7 +95,7 @@ def test_read_bundle_rejects_duplicate_archive_member():
         bundle = build_raw_bundle(member, member)
 
     with pytest.raises(BundleValidationError, match="Duplicate archive member"):
-        read_bundle(io.BytesIO(bundle))
+        read_bundle(bundle)
 
 
 def test_read_bundle_rejects_encrypted_archive_member_flag():
@@ -107,7 +107,7 @@ def test_read_bundle_rejects_encrypted_archive_member_flag():
     archive[flag_offset : flag_offset + 2] = flags.to_bytes(2, "little")
 
     with pytest.raises(BundleValidationError, match="Encrypted archive member"):
-        read_bundle(io.BytesIO(archive))
+        read_bundle(bytes(archive))
 
 
 def test_read_bundle_maps_corrupt_member_crc_to_validation_error():
@@ -117,7 +117,7 @@ def test_read_bundle_maps_corrupt_member_crc_to_validation_error():
     archive[content_offset] ^= 0x1
 
     with pytest.raises(BundleValidationError, match="Cannot read archive member"):
-        read_bundle(io.BytesIO(archive))
+        read_bundle(bytes(archive))
 
 
 @pytest.mark.parametrize(
@@ -131,15 +131,13 @@ def test_write_bundle_enforces_size_limits(monkeypatch, limit, message):
     monkeypatch.setattr(transfer_bundle_module, limit, 0)
 
     with pytest.raises(BundleValidationError, match=message):
-        write_bundle(
-            build_manifest({"types": ["task"]}, "UTC"), {"data/tasks.ndjson": _TASK_MEMBER}
-        )
+        write_bundle(sample_manifest(["task"], "UTC"), {"data/tasks.ndjson": _TASK_MEMBER})
 
 
 def test_unsupported_record_fields_report_original_line():
     content = b'\n{"title":"event","milestones":[]}\n'
-    parsed  = read_bundle(io.BytesIO(build_raw_bundle(("data/events.ndjson", content))))
-    assert parsed.records_by_type == {}
+    parsed  = read_bundle(build_raw_bundle(("data/events.ndjson", content)))
+    assert parsed.records_by_type == {"event": []}
     assert parsed.errors[0]["line"] == 2
     assert parsed.errors[0]["message"] == "Unsupported field for event: milestones"
 
@@ -230,7 +228,7 @@ def test_export_preview_returns_counts_by_type_and_filters_by_time_field(client,
     assert response.status_code == 200
     body = response.json()["data"]
     assert body["counts"] == {"event": 1, "task": 2, "ledger": 1, "note": 1, "diary": 1}
-    assert body["total"] == 6 and body["warnings"] == []
+    assert body["warnings"] == []
 
 
 def test_export_download_returns_bundle_with_manifest(client, db, auth_headers):

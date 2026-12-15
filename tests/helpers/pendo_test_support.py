@@ -279,13 +279,20 @@ def seed_items(db: Database) -> None:
             db.insert_item(dict(common, id=item_id, title=item_id, **fields))
 
 
+def sample_manifest(types: list[str], timezone_name: str = "Asia/Shanghai") -> dict[str, Any]:
+    """选择了 ``types`` 全部时间范围的清单，和导出接口写出的一样。"""
+
+    selection = {"types": types, "preset": "all", "start": None, "end": None}
+    return build_manifest(selection, timezone_name)
+
+
 def build_sample_bundle_bytes(
     records_by_type: dict[str, list[dict[str, Any]]], *, timezone_name: str = "Asia/Shanghai"
 ) -> bytes:
     """和导出接口一样打包。"""
 
     return write_bundle(
-        build_manifest({"types": list(records_by_type)}, timezone_name),
+        sample_manifest(list(records_by_type), timezone_name),
         {BUNDLE_PATHS[kind]: encode_records(rows) for kind, rows in records_by_type.items()},
     )
 
@@ -295,7 +302,7 @@ def build_raw_bundle(*members: tuple[str, bytes], **manifest: Any) -> bytes:
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        content = {**build_manifest({"types": []}, "Asia/Shanghai"), **manifest}
+        content = {**sample_manifest([]), **manifest}
         archive.writestr("manifest.json", json.dumps(content))
         for path, payload in members:
             archive.writestr(path, payload)

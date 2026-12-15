@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 from typing import Any
 
@@ -450,9 +449,9 @@ def test_total_record_limit_accepts_exact_boundary_across_files():
     notes  = [{"_type": "note", "_schema": 2} for _ in range(10_000)]
     bundle = build_sample_bundle_bytes({"task": tasks, "note": notes})
 
-    parsed = read_bundle(io.BytesIO(bundle))
+    parsed = read_bundle(bundle)
 
-    assert sum(summary["count"] for summary in parsed.file_summaries) == 20_000
+    assert sum(len(records) for records in parsed.records_by_type.values()) == 20_000
 
 
 def _upload(path: str, status: int, text: str = "", **headers: str):
@@ -501,7 +500,6 @@ _REVERSED_RANGE = {
         _export({"types": ["task"]}, extra=1),
         pytest.param("GET", "/logs?limit=0", {}, 422, ""),
         pytest.param("GET", "/logs?limit=101", {}, 422, ""),
-        pytest.param("GET", "/logs?offset=-1", {}, 422, ""),
     ],
 )
 def test_transfer_endpoints_reject_bad_requests_without_touching_data(

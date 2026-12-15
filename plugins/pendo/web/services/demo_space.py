@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 import uuid
 from collections import deque
@@ -18,7 +17,6 @@ from .bundle_import import inspect_bundle_bytes
 _DEMO_PREFIX         : Final = "demo_web_"
 _DEMO_TEMPLATE_PATH  : Final = Path(__file__).resolve().parent / "assets" / "demo_bundle.pendo.zip"
 _DEMO_TEMPLATE_ANCHOR: Final = date(2026, 4, 8)
-_MAX_CLIENT_KEY_CHARS: Final = 128
 _DATE_FIELDS         : Final = ("ledger_date", "diary_date", "plan_date")
 _DATETIME_FIELDS     : Final = (
     "created_at",
@@ -40,12 +38,6 @@ class DemoCapacityError(RuntimeError):
     """匿名演示请求超过速率或活动会话容量时抛出。"""
 
 
-def _iso(dt: datetime) -> str:
-    """生成不含微秒、可稳定写入设置或响应的 ISO 时间。"""
-
-    return dt.replace(microsecond=0).isoformat()
-
-
 def _is_demo_owner(owner_id: str) -> bool:
     """判断所有者是否属于演示空间保留命名域。"""
 
@@ -53,15 +45,12 @@ def _is_demo_owner(owner_id: str) -> bool:
 
 
 def _coerce_expiry(value: object) -> datetime | None:
-    """严格解析演示过期时间；非字符串或坏格式均视为无效。"""
+    """解析演示过期时间；它是用户能经设置接口改写的值，非字符串或坏格式均视为无效。"""
 
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    if not text:
-        return None
     try:
-        return datetime.fromisoformat(text)
+        return datetime.fromisoformat(value)
     except (OverflowError, ValueError):
         return None
 
@@ -81,10 +70,15 @@ def _is_not_after(moment: datetime, reference: datetime) -> bool:
         return True
 
 
-def _is_expired(expires_at: datetime | None, now: datetime) -> bool:
-    """演示空间是否已过期；没有可用的过期时间时失败关闭，按已过期处理。"""
+def _is_live_demo(settings: dict[str, Any], now: datetime) -> bool:
+    """设置标明这是演示空间且还没过期；没有可用的过期时间时失败关闭，按已过期处理。"""
 
-    return expires_at is None or _is_not_after(expires_at, now)
+    expires_at = _coerce_expiry(settings.get("demo_expires_at"))
+    return (
+        settings.get("demo_mode") is True
+        and expires_at is not None
+        and not _is_not_after(expires_at, now)
+    )
 
 
 def purge_demo_owner(db: Database, owner_id: str) -> None:
@@ -119,25 +113,20 @@ def purge_demo_owner(db: Database, owner_id: str) -> None:
 def purge_expired_demo_users(db: Database) -> int:
     """回收过期或设置损坏的演示用户，避免其永久占用容量。"""
 
-    now    = datetime.now()
-    conn   = db.get_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT user_id, settings_json FROM user_settings WHERE user_id LIKE ?",
-        (f"{_DEMO_PREFIX}%",),
+    now  = datetime.now()
+    rows = db.get_connection().execute(
+        "SELECT user_id FROM user_settings WHERE user_id LIKE ?", (f"{_DEMO_PREFIX}%",)
     )
+    owner_ids = [row["user_id"] for row in rows]
 
-    expired_user_ids: list[str] = []
-    for row in cursor.fetchall():
-        user_id    = row["user_id"]
-        settings   = json.loads(row["settings_json"] or "{}")
-        expires_at = _coerce_expiry(settings.get("demo_expires_at"))
-        if settings.get("demo_mode") is not True or _is_expired(expires_at, now):
-            expired_user_ids.append(user_id)
-
-    for owner_id in expired_user_ids:
+    expired_ids = [
+        owner_id
+        for owner_id, settings in db.get_user_settings_batch(owner_ids).items()
+        if not _is_live_demo(settings["settings_json"], now)
+    ]
+    for owner_id in expired_ids:
         purge_demo_owner(db, owner_id)
-    return len(expired_user_ids)
+    return len(expired_ids)
 
 
 def demo_available(db: Database, owner_id: str) -> bool:
@@ -145,10 +134,7 @@ def demo_available(db: Database, owner_id: str) -> bool:
 
     if not _is_demo_owner(owner_id):
         return False
-    settings = db.get_user_settings(owner_id)["settings_json"]
-    return settings.get("demo_mode") is True and not _is_expired(
-        _coerce_expiry(settings.get("demo_expires_at")), datetime.now()
-    )
+    return _is_live_demo(db.get_user_settings(owner_id)["settings_json"], datetime.now())
 
 
 def _shift_date_text(value: str, days: int) -> str:
@@ -190,37 +176,33 @@ def _transform_demo_record(
 def _seed_demo_items(db: Database, owner_id: str, now: datetime) -> None:
     """为一个新演示所有者批量写入经平移和隔离后的模板条目。"""
 
-    _parsed, records, errors = inspect_bundle_bytes(_DEMO_TEMPLATE_PATH.read_bytes())
-    if errors:
-        raise RuntimeError(f"Invalid demo template bundle with {len(errors)} errors")
+    _, records, _ = inspect_bundle_bytes(_DEMO_TEMPLATE_PATH.read_bytes())
     delta_days = (now.date() - _DEMO_TEMPLATE_ANCHOR).days
     id_map     = {record["id"]: new_internal_id() for record in records}
     items      = [_transform_demo_record(record, id_map, delta_days) for record in records]
     db.batch_insert_items(items, owner_id)
 
 
-def _recent_demo_requests(client_key: str, now: datetime) -> tuple[str, deque[datetime]]:
-    """清理所有过期限流桶，并返回规范化客户端的一小时窗口。"""
+def _recent_demo_requests(client_key: str, now: datetime) -> deque[datetime]:
+    """清理所有过期限流桶，并返回该客户端一小时窗口内的请求时刻。"""
 
     cutoff = now - timedelta(hours=1)
     for key, request_times in tuple(_DEMO_REQUESTS.items()):
-        while request_times and _is_not_after(request_times[0], cutoff):
+        while request_times and request_times[0] <= cutoff:
             request_times.popleft()
         if not request_times:
             del _DEMO_REQUESTS[key]
 
-    normalized_key = str(client_key or "unknown").strip()[:_MAX_CLIENT_KEY_CHARS]
-    normalized_key = normalized_key or "unknown"
-    return normalized_key, _DEMO_REQUESTS.get(normalized_key, deque())
+    return _DEMO_REQUESTS.get(client_key, deque())
 
 
-def create_demo_session(db: Database, *, client_key: str = "unknown") -> str:
+def create_demo_session(db: Database, *, client_key: str) -> str:
     """在容量和单客户端速率限制内创建隔离、带样例数据的演示空间，返回它的所有者编号。"""
 
     now = datetime.now()
     with _DEMO_CREATE_LOCK:
         purge_expired_demo_users(db)
-        normalized_client, request_times = _recent_demo_requests(client_key, now)
+        request_times = _recent_demo_requests(client_key, now)
         if len(request_times) >= PendoConfig.WEB_DEMO_REQUESTS_PER_HOUR:
             raise DemoCapacityError("Demo creation rate limit exceeded; please try again later")
         conn   = db.get_connection()
@@ -241,16 +223,16 @@ def create_demo_session(db: Database, *, client_key: str = "unknown") -> str:
                     "reminder_enabled"      : False,
                     "daily_briefing_enabled": False,
                     "demo_mode"             : True,
-                    "demo_expires_at"       : _iso(expires_at),
+                    "demo_expires_at"       : expires_at.replace(microsecond=0).isoformat(),
                 },
             },
         )
         try:
             _seed_demo_items(db, owner_id, now)
-        except Exception as exc:
+        except Exception:
             purge_demo_owner(db, owner_id)
-            raise RuntimeError("演示模板导入记录失败") from exc
+            raise
         request_times.append(now)
-        _DEMO_REQUESTS[normalized_client] = request_times
+        _DEMO_REQUESTS[client_key] = request_times
 
     return owner_id

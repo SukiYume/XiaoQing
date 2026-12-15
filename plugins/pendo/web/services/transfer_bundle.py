@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, BinaryIO, Final, cast
+from typing import Any, Final, cast
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 from ...models.item import Item
@@ -74,7 +74,6 @@ class ParsedBundle:
     manifest         : dict[str, Any]
     records_by_type  : dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     event_collections: list[dict[str, Any]] = field(default_factory=list)
-    file_summaries   : list[dict[str, Any]] = field(default_factory=list)
     errors           : list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -96,9 +95,9 @@ def build_manifest(selection: dict[str, Any], timezone: str) -> dict[str, Any]:
         "selection"  : {
             # event_collection 是 event 的伴随元数据，不作为独立用户选择项写入清单。
             "types" : [t for t in selection["types"] if t != EVENT_COLLECTION_TYPE],
-            "preset": selection.get("preset", "all"),
-            "start" : selection.get("start"),
-            "end"   : selection.get("end"),
+            "preset": selection["preset"],
+            "start" : selection["start"],
+            "end"   : selection["end"],
         },
         "attachments_mode": "metadata_only",
     }
@@ -167,12 +166,11 @@ def write_bundle(manifest: dict[str, Any], members: dict[str, bytes]) -> bytes:
     return buffer.getvalue()
 
 
-def read_bundle(fileobj: BinaryIO) -> ParsedBundle:
+def read_bundle(file_bytes: bytes) -> ParsedBundle:
     """读取 ``.pendo.zip``，返回合法记录和逐行错误；记录可以省略 ``_type``、``_schema``。"""
 
-    fileobj.seek(0)
     try:
-        with ZipFile(fileobj, "r") as zf:
+        with ZipFile(io.BytesIO(file_bytes), "r") as zf:
             infos     = _index_archive_members(zf)
             result    = ParsedBundle(_read_manifest(zf, infos))
             remaining = MAX_IMPORT_RECORDS
@@ -185,12 +183,9 @@ def read_bundle(fileobj: BinaryIO) -> ParsedBundle:
                 remaining -= count
                 if item_type == EVENT_COLLECTION_TYPE:
                     result.event_collections = records
-                elif records:
+                else:
                     result.records_by_type[item_type] = records
                 result.errors.extend(errors)
-                result.file_summaries.append(
-                    {"path": path, "type": item_type, "count": count, "valid": len(records)}
-                )
             return result
     except BundleValidationError:
         raise

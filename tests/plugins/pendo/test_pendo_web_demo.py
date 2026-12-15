@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterator
 
 import pytest
@@ -127,7 +128,7 @@ def test_demo_seed_failure_removes_partial_owner_and_does_not_consume_rate_limit
     # 让数据库在写入第一条样例条目时报错，模拟模板写入中途失败。
     reject_inserts(db, "items", "seed failed")
 
-    with pytest.raises(RuntimeError, match="导入记录"):
+    with pytest.raises(sqlite3.DatabaseError, match="seed failed"):
         demo_space_module.create_demo_session(db, client_key="failed-client")
 
     assert conn.execute("SELECT COUNT(*) FROM user_settings").fetchone()[0] == owners_before

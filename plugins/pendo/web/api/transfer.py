@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import date, datetime
-from typing import Annotated, Any, Final, Literal, cast
+from typing import Annotated, Any, Final, Literal
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
@@ -68,8 +67,8 @@ class ExportRequest(BaseModel):  # type: ignore[misc]
     selection: ExportSelection
 
 
-class ImportOptionsModel(BaseModel):  # type: ignore[misc]
-    """导入请求头允许的严格选项；不接受宽松布尔或未知字段。"""
+class ImportOptions(BaseModel):  # type: ignore[misc]
+    """导入请求头允许的严格选项；不接受宽松布尔或未知字段，缺省 types 表示导入包里的全部类型。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -147,8 +146,7 @@ def _collect_event_collection_records(
 
     collection_sources: dict[str, JsonObject] = {}
     for record in event_records:
-        collection_id = str(record.get("event_collection_id") or "").strip()
-        if collection_id:
+        if collection_id := record["event_collection_id"]:
             collection_sources.setdefault(collection_id, record)
     collections = db.get_event_collections_by_ids(owner_id, list(collection_sources))
     collection_records: list[JsonObject] = []
@@ -158,7 +156,7 @@ def _collect_event_collection_records(
             collection_records.append(serialize_event_collection(collection))
         else:
             export_warnings.append(
-                f"event/{source_record.get('id', '?')}: missing event collection {collection_id}"
+                f"event/{source_record['id']}: missing event collection {collection_id}"
             )
     return collection_records
 
@@ -170,33 +168,26 @@ def _build_export_dataset(
 
     selected_types = _normalize_selection(selection)
     start, end = resolve_range(selection, zone)
-    # 按类型完整分页读取，避免数据库默认页大小截断导出。
-    items_by_type = {
-        item_type: db.get_all_items(owner_id, {"type": item_type}) for item_type in selected_types
-    }
-
     records_by_type: dict[str, list[JsonObject]] = {}
-    counts         : dict[str, int]              = {}
     export_warnings: list[str]                   = []
-    for item_type, items in items_by_type.items():
-        matched: list[JsonObject] = []
-        for item in items:
+    for item_type in selected_types:
+        records_by_type[item_type] = []
+        # 按类型完整分页读取，避免数据库默认页大小截断导出。
+        for item in db.get_all_items(owner_id, {"type": item_type}):
             if not item_matches_range(item, start, end, zone):
                 continue
             record  = serialize_item(item)
             warning = _export_record_warning(record)
             if warning:
                 export_warnings.append(warning)
-            matched.append(record)
-        records_by_type[item_type] = matched
-        counts[item_type]          = len(matched)
+            records_by_type[item_type].append(record)
     if "event" in records_by_type:
         collection_records = _collect_event_collection_records(
             db, owner_id, records_by_type["event"], export_warnings
         )
         if collection_records:
             records_by_type[EVENT_COLLECTION_TYPE] = collection_records
-            counts[EVENT_COLLECTION_TYPE]          = len(collection_records)
+    counts = {item_type: len(records) for item_type, records in records_by_type.items()}
     return records_by_type, counts, (start, end), export_warnings
 
 
@@ -219,29 +210,16 @@ def _build_bundle_bytes(
     return write_bundle(manifest, members)
 
 
-def _parse_import_options(options: str | None) -> dict[str, Any]:
+def _parse_import_options(options: str | None) -> ImportOptions:
     """解析并严格校验导入请求头，拒绝隐式布尔转换和未知选项。"""
 
     if not options:
-        return {}
+        return ImportOptions()
     try:
-        parsed = json.loads(options)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=422, detail="Invalid import options JSON") from exc
-    if not isinstance(parsed, dict):
-        raise HTTPException(status_code=422, detail="Import options must be an object")
-    try:
-        model = ImportOptionsModel.model_validate(parsed)
+        parsed: ImportOptions = ImportOptions.model_validate_json(options)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail="Invalid import options") from exc
-
-    normalized = cast(dict[str, Any], model.model_dump(exclude_unset=True))
-    if "types" in normalized:
-        selected_types = normalized["types"]
-        if selected_types is None:
-            raise HTTPException(status_code=422, detail="Import types must be a string array")
-        normalized["types"] = list(dict.fromkeys(selected_types))
-    return normalized
+    return parsed
 
 
 def _upload_filename(request: Request) -> str | None:
@@ -304,21 +282,13 @@ def _inspect_bundle_data(
         raise HTTPException(status_code=422, detail="导入包格式或内容校验失败") from exc
 
 
-def _bundle_types(parsed: ParsedBundle) -> list[str]:
-    """包里实际带有的条目类型。"""
+def _selected_import_types(options: ImportOptions, parsed: ParsedBundle) -> list[str]:
+    """按包里带有的类型过滤显式选择；未提供选择时导入包里的全部类型。"""
 
-    return [
-        summary["type"] for summary in parsed.file_summaries if summary["type"] in SUPPORTED_TYPES
-    ]
-
-
-def _selected_import_types(options: dict[str, Any], parsed: ParsedBundle) -> list[str]:
-    """按 bundle 可用类型过滤显式选择；未提供选择时导入全部可用类型。"""
-
-    available = _bundle_types(parsed)
-    if "types" not in options:
+    available = list(parsed.records_by_type)
+    if options.types is None:
         return available
-    selected = [item_type for item_type in options["types"] if item_type in available]
+    selected = [item_type for item_type in available if item_type in options.types]
     if not selected:
         raise HTTPException(
             status_code=422, detail="At least one import type must match the bundle"
@@ -340,13 +310,11 @@ def preview_export(
         "ok"  : True,
         "data": {
             "selection": {
-                "types" : list(records_by_type.keys()),
-                "preset": body.selection.preset,
-                "start" : start.isoformat() if start else None,
-                "end"   : end.isoformat() if end else None,
+                "types": list(records_by_type),
+                "start": start.isoformat() if start else None,
+                "end"  : end.isoformat() if end else None,
             },
             "counts"  : counts,
-            "total"   : sum(counts.values()),
             "warnings": export_warnings,
         },
         "message": "",
@@ -366,13 +334,12 @@ def download_export(
     bundle_bytes = _build_bundle_bytes(records_by_type, body.selection, start, end)
     filename     = f"pendo-export-{datetime.now(zone):%Y-%m-%d}.pendo.zip"
 
-    total = sum(counts.values())
     db.log_transfer(
         owner_id       = owner_id,
         action         = "export",
         filename       = filename,
-        types          = list(records_by_type.keys()),
-        record_count   = total,
+        types          = list(records_by_type),
+        record_count   = sum(counts.values()),
         result_summary = {"counts": counts, "warnings_count": len(export_warnings)},
     )
 
@@ -398,7 +365,7 @@ async def inspect_import(
     return {
         "ok"  : True,
         "data": {
-            "summary": {"types": _bundle_types(parsed)},
+            "summary": {"types": list(parsed.records_by_type)},
             "counts" : {
                 "valid" : len(valid_records) + len(parsed.event_collections),
                 "errors": len(errors),
@@ -415,12 +382,14 @@ async def inspect_import(
 
 
 def _execute_import_sync(
-    file_bytes: bytes, parsed_options: JsonObject, owner_id: str, db: Database, filename: str | None
+    file_bytes: bytes, options: ImportOptions, owner_id: str, db: Database, filename: str | None
 ) -> JsonObject:
+    """解析传输包并在一个写事务中导入；校验错误按选项中止或跳过，来源 ID 重复一律中止。"""
+
     parsed, valid_records, errors = _inspect_bundle_data(file_bytes)
-    selected      = sorted(_selected_import_types(parsed_options, parsed))
+    selected      = sorted(_selected_import_types(options, parsed))
     ambiguous_ids = any(error.get("code") == "duplicate_source_id" for error in errors)
-    if ambiguous_ids or (errors and parsed_options.get("invalid_policy") != "skip_invalid"):
+    if ambiguous_ids or (errors and options.invalid_policy != "skip_invalid"):
         raise HTTPException(
             status_code=422, detail={"errors": errors, "message": "Import validation failed"}
         )
@@ -460,11 +429,11 @@ async def execute_import(
 ) -> JsonObject:
     """读取并解析 bundle，在 SQLite 写事务中匹配当前所有者的记录并提交。"""
 
-    parsed_options     = _parse_import_options(x_transfer_options)
+    options            = _parse_import_options(x_transfer_options)
     filename           = _upload_filename(request)
     file_bytes         = await _read_upload_body(request)
     result: JsonObject = await run_in_threadpool(
-        _execute_import_sync, file_bytes, parsed_options, owner_id, db, filename
+        _execute_import_sync, file_bytes, options, owner_id, db, filename
     )
     return result
 
@@ -474,9 +443,8 @@ def get_transfer_logs(
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> JsonObject:
-    """分页读取当前所有者的迁移操作审计日志。"""
+    """读取当前所有者最近的迁移操作审计日志。"""
 
-    logs = db.get_transfer_logs(owner_id, limit=limit, offset=offset)
+    logs = db.get_transfer_logs(owner_id, limit=limit)
     return {"ok": True, "data": {"logs": logs}, "message": ""}
