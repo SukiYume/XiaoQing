@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
+from core.sdk.plugin_base import file_uri_to_path
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.qingssh import ssh_manager as ssh_manager_module
 from plugins.qingssh.config import SessionKeys
@@ -28,9 +29,11 @@ from tests.helpers.assertions import (
 )
 from tests.helpers.qingssh_test_support import (
     CommandGateManager,
+    RemoteFiles,
     command_parent,
     connected_context,
     session_reply,
+    sftp_client,
     ssh_session,
     wait_for_idle,
 )
@@ -252,43 +255,45 @@ async def test_private_password_setup_keeps_plaintext_out_of_session_state(tmp_p
     context.end_session.assert_awaited_once()
 
 
-async def test_showimg_path_wildcard_sends_requested_page_with_global_positions(tmp_path):
-    context = Mock(current_user_id=10001, current_group_id=20001)
-    context.end_session = AsyncMock()
-    context.send_action = AsyncMock()
-    session             = ssh_session({SessionKeys.SERVER_NAME: "srv", SessionKeys.CWD: "/remote"})
-    manager = MagicMock(initialize=AsyncMock())
-    manager.data_dir                  = tmp_path / "data"
-    manager.is_connected.return_value = True
-    context.state                     = {"ssh_manager": manager}
-    manager.list_files                = AsyncMock(
-        return_value=["notes.txt", *[f"plot-{index:02}.png" for index in range(1, 13)]]
+def showimg_context(tmp_path: Path, send_action) -> SimpleNamespace:
+    """已连接 ``srv`` 的会话上下文：远端文件在 ``tmp_path / "server"``，下载的图片落在 ``tmp_path / "data"``。"""
+    context = settings_context(
+        current_user_id  = 10001,
+        current_group_id = 20001,
+        send_action      = send_action,
+        state            = {},
     )
+    manager = SSHManager(tmp_path / "data", context=context)
+    key                          = manager.build_connection_key(10001, 20001, "srv")
+    manager.connections[key]     = sftp_client(RemoteFiles(tmp_path / "server"))
+    context.state["ssh_manager"] = manager
+    return context
 
-    downloaded_remote_paths: list[str] = []
 
-    async def download(_user, _group, _server, remote, local, **_kwargs):
-        downloaded_remote_paths.append(remote)
-        Path(local).write_bytes(b"image")
-        return True, "ok"
+async def test_showimg_path_wildcard_sends_requested_page_with_global_positions(tmp_path):
+    plots = tmp_path / "server" / "remote" / "plots"
+    plots.mkdir(parents=True)
+    plot_names = [f"plot-{index:02}.png" for index in range(1, 13)]
+    for name in ["notes.txt", "plot-notes.txt", "other.png", *plot_names]:
+        (plots / name).write_bytes(name.encode())
+    sent: list[tuple[str, bytes]] = []
 
-    manager.download_file = AsyncMock(side_effect=download)
+    async def send(action):
+        # 图片发完就被删除，在投递时读出内容
+        text_part, image_part = message_parts(action)
+        assert image_part["type"] == "image"
+        picture = file_uri_to_path(image_part["data"]["file"])
+        sent.append((text_part["data"]["text"], picture.read_bytes()))
+
+    context = showimg_context(tmp_path, send)
+    session = ssh_session({SessionKeys.SERVER_NAME: "srv", SessionKeys.CWD: "/remote"})
 
     result = await session_reply(context, "showimg ./plots/plot-* --page 2", session)
 
-    expected_filenames = ["plot-06.png", "plot-07.png", "plot-08.png", "plot-09.png", "plot-10.png"]
-    manager.list_files.assert_awaited_once_with(10001, 20001, "srv", "/remote/plots", "plot-*")
-    assert downloaded_remote_paths == [f"/remote/plots/{name}" for name in expected_filenames]
-    assert context.send_action.await_count == len(expected_filenames)
-
-    for global_index, (expected_filename, action_call) in enumerate(
-        zip(expected_filenames, context.send_action.await_args_list, strict=True), 6
-    ):
-        action  = action_call.args[0]
-        message = message_parts(action)
-        assert [segment["type"] for segment in message] == ["text", "image"]
-        assert message[0]["data"]["text"] == f"📷 {global_index}/12\n{expected_filename}\n"
-
+    assert sent == [
+        (f"📷 {index}/12\n{name}\n", name.encode())
+        for index, name in enumerate(plot_names[5:10], 6)
+    ]
     response_text = result[0]["data"]["text"]
     assert "第 2/3 页已按文件名顺序发送 5 张图片" in response_text
     assert "上一页：showimg ./plots/plot-* --page 1" in response_text
@@ -297,21 +302,11 @@ async def test_showimg_path_wildcard_sends_requested_page_with_global_positions(
 
 
 async def test_showimg_send_failure_still_removes_downloaded_temp_file(tmp_path):
-    context = Mock(current_user_id=10001, current_group_id=20001)
-    context.end_session = AsyncMock()
-    context.send_action = AsyncMock(side_effect=RuntimeError("send failed"))
+    remote = tmp_path / "server" / "remote"
+    remote.mkdir(parents=True)
+    (remote / "plot.png").write_bytes(b"png")
+    context = showimg_context(tmp_path, AsyncMock(side_effect=RuntimeError("send failed")))
     session = ssh_session({SessionKeys.SERVER_NAME: "srv", SessionKeys.CWD: "/remote"})
-    manager = MagicMock(initialize=AsyncMock())
-    manager.data_dir                  = tmp_path / "data"
-    manager.is_connected.return_value = True
-    context.state                     = {"ssh_manager": manager}
-    manager.list_files = AsyncMock(return_value=["plot.png"])
-
-    async def download(_user, _group, _server, _remote, local, **_kwargs):
-        Path(local).write_bytes(b"png")
-        return True, "ok"
-
-    manager.download_file = AsyncMock(side_effect=download)
 
     with pytest.raises(RuntimeError, match="send failed"):
         await session_reply(context, "showimg plot.png", session)

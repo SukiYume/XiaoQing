@@ -16,8 +16,8 @@ from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.qingssh import ssh_manager as ssh_manager_module
 from tests.helpers import group_scope, private_scope
 from tests.helpers.filesystem_faults import fail_replace_onto
+from tests.helpers.qingssh_test_support import RemoteFiles, remote_channel, sftp_client
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
-from tests.helpers.qingssh_test_support import remote_channel
 from tests.helpers.settings_snapshot import settings_context, with_settings_reader
 
 
@@ -161,43 +161,21 @@ async def test_add_server_rolls_back_secret_when_config_write_fails(monkeypatch,
 async def test_download_file_removes_partial_temporary_file_on_failure(tmp_path):
     """SFTP 中途失败时不能在目标目录残留半文件。"""
 
-    class SFTP:
-        closed = False
+    def interrupted_transfer(_remote, local):
+        Path(local).write_bytes(b"part")
+        raise OSError(r"DOWNLOAD_PRIVATE_CANARY C:\private\download.part")
 
-        def stat(self, _path):
-            return Mock(st_size=5)
-
-        def get(self, _remote, local):
-            Path(local).write_bytes(b"part")
-            raise OSError(r"DOWNLOAD_PRIVATE_CANARY C:\private\download.part")
-
-        def get_channel(self):
-            return Mock()
-
-        def close(self):
-            self.closed = True
-
-    class Transport:
-        def is_active(self):
-            return True
-
-    class Client:
-        def __init__(self, sftp):
-            self.sftp = sftp
-
-        def get_transport(self):
-            return Transport()
-
-        def open_sftp(self):
-            return self.sftp
+    (tmp_path / "server" / "remote").mkdir(parents=True)
+    (tmp_path / "server" / "remote" / "image.png").write_bytes(b"image")
+    sftp     = RemoteFiles(tmp_path / "server")
+    sftp.get = interrupted_transfer
 
     context            = MagicMock()
     context.request_id = "req-qingssh-download"
     context.secrets    = {"private_exception_canary": "DOWNLOAD_PRIVATE_CANARY"}
     manager = ssh_manager_module.SSHManager(tmp_path / "data", context=context)
-    sftp                     = SFTP()
     key                      = manager.build_connection_key("1", "2", "srv")
-    manager.connections[key] = cast(Any, Client(sftp))
+    manager.connections[key] = sftp_client(sftp)
     target                   = tmp_path / "image.png"
 
     success, message = await manager.download_file(

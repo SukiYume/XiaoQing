@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -143,6 +144,39 @@ class CommandGateManager:
         if self.output:
             await callback(self.output)
         return 0
+
+
+class RemoteFiles:
+    """替换 Paramiko 的 SFTP 客户端：远端绝对路径对应临时目录 ``root`` 下的同名路径。"""
+
+    def __init__(self, root: Path) -> None:
+        self.root   = root
+        self.closed = False
+
+    def local(self, remote_path: str) -> Path:
+        return self.root / remote_path.lstrip("/")
+
+    def get_channel(self) -> Mock:
+        return Mock()
+
+    def listdir(self, path: str) -> list[str]:
+        return [entry.name for entry in self.local(path).iterdir()]
+
+    def stat(self, path: str) -> paramiko.SFTPAttributes:
+        return paramiko.SFTPAttributes.from_stat(self.local(path).stat())
+
+    def get(self, remotepath: str, localpath: str) -> None:
+        shutil.copyfile(self.local(remotepath), localpath)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def sftp_client(sftp: RemoteFiles) -> Mock:
+    """已连接的 Paramiko 客户端替身，SFTP 子系统由 ``sftp`` 提供。"""
+    client = Mock(spec=paramiko.SSHClient)
+    client.open_sftp.return_value = sftp
+    return client
 
 
 def remote_channel(payload=b"", *, finished=False):
