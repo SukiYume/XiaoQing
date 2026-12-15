@@ -52,7 +52,7 @@ class EventEditingMixin:
         ),
         "content": (r"(?:内容|描述|详情)\s*(?:改为|改成|设为|设置为|为|成|:|：)\s*(.+)",),
     }
-    _AI_EDIT_FIELDS = ("title", "content", "start_time", "end_time", "location", "category", "tags")
+    _AI_EDIT_FIELDS = ("title", "content", "start_time", "end_time", "location", "category")
     ai_parser: AIParser
 
     async def _parse_updates(
@@ -136,7 +136,7 @@ class EventEditingMixin:
     ) -> dict[str, Any]:
         """在显式规则结果上补入通过语义校验的 AI 字段。"""
         updates              = dict(explicit_updates)
-        explicit_only_fields = {"title", "content", "location", "category", "tags"}
+        explicit_only_fields = {"title", "content", "location", "category"}
         for key in self._AI_EDIT_FIELDS:
             if key in updates:
                 continue
