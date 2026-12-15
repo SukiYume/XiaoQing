@@ -6,6 +6,7 @@
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,12 @@ from core.sdk.interfaces import (
 )
 from core.shared.config import lookup_dotted
 from core.shared.constants import now_in_configured_timezone
+
+if TYPE_CHECKING:
+    from core.runtime.dispatcher import Dispatcher
+    from core.sdk.router import CommandCatalogNode, CommandInvocation
+    from core.sdk.session import Session, SessionManager
+    from core.shared.log import MetricsCollector
 
 _PLUGIN_PUBLIC_CONFIG_KEYS = (
     "bot_name",
@@ -43,13 +50,6 @@ def plugin_view(
     )
     view["plugins"] = {plugin: plugin_namespace(source, plugin)}
     return freeze_config_mapping(view)
-
-
-if TYPE_CHECKING:
-    from core.runtime.dispatcher import Dispatcher
-    from core.sdk.router import CommandCatalogNode, CommandInvocation
-    from core.sdk.session import Session, SessionManager
-    from core.shared.log import MetricsCollector
 
 
 @dataclass
@@ -73,7 +73,7 @@ class PluginContext:
     secret_reader  : Callable[[str], Any] = field(repr=False)
     secret_writer  : Callable[[str, Any], None] = field(repr=False)
     secret_deleter : Callable[[str], bool] = field(repr=False)
-    # 当前事件的 user_id 和 group_id（由 dispatcher 注入）
+    # 这次回调所在的用户和群；没有对应的用户或群时为 None
     current_user_id: PeerId | None  = None
     current_group_id: PeerId | None = None
     principal: PluginPrincipal = field(default_factory=lambda: PluginPrincipal(kind="lifecycle"))
@@ -86,7 +86,8 @@ class PluginContext:
     request_texts: tuple[str, ...] = ()
     state        : dict[str, Any] = field(default_factory=dict)
 
-    channel_id    : str = field(default_factory=current_channel.get)
+    channel_id: str = field(default_factory=current_channel.get)
+    # 当前通道配置的默认群，普通调用的 default_groups() 用它
     channel_groups: tuple[PeerId, ...] = ()
 
     @property
@@ -115,7 +116,7 @@ class PluginContext:
     def get_settings_snapshot(self) -> PluginSettingsSnapshot:
         return self.settings_reader()
 
-    def now(self):
+    def now(self) -> datetime:
         return now_in_configured_timezone(self)
 
     def callback_deadline(self) -> float | None:
