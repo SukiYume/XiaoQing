@@ -145,15 +145,30 @@ function renderMarkdown(content) {
     return html.join('');
 }
 
+// 网页和聊天写入的引用都带类型和标题；导入的笔记可能带着只有编号的引用，或只出现在 related_items 里的编号，
+// 结构化引用在前，其余编号补成普通条目引用。
+function noteReferences(note) {
+    const seen = new Set();
+    const refs = [...note.references, ...note.related_items.map((id) => ({ kind: 'item', id }))];
+    return refs.filter((ref) => {
+        if (seen.has(ref.id)) return false;
+        seen.add(ref.id);
+        return true;
+    });
+}
+
 function renderNoteReferences(note) {
-    const refs = note.references;
+    const refs = noteReferences(note);
     if (!refs.length) return '';
     return `
         <section class="note-reference-panel">
             <h4>关联条目</h4>
             <div class="note-reference-list">
                 ${refs
-                    .map((ref) => `<div class="note-reference-row"><span>${ITEM_TYPE_LABELS[ref.type]}</span><strong>${escapeHtml(ref.title)}</strong><code>${escapeHtml(ref.display_id)}</code></div>`)
+                    .map((ref) => {
+                        const label = ITEM_TYPE_LABELS[ref.type] || ITEM_TYPE_LABELS[ref.kind] || '条目';
+                        return `<div class="note-reference-row"><span>${label}</span><strong>${escapeHtml(ref.title || ref.id)}</strong><code>${escapeHtml(ref.display_id || ref.id)}</code></div>`;
+                    })
                     .join('')}
             </div>
         </section>
@@ -726,7 +741,7 @@ function openNoteFormModal(note = null) {
         let value = '';
         if (note) {
             if (field.name === 'tags') value = note.tags.join(', ');
-            else if (field.name === 'related_items') value = note.related_items.join(', ');
+            else if (field.name === 'related_items') value = noteReferences(note).map((ref) => ref.id).join(', ');
             else value = note[field.name];
         }
         return { ...field, value };
