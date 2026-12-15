@@ -25,6 +25,7 @@ from core.sdk.plugin_base import send_sensitive_private
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 from tests.helpers.app_test_support import (
     attach_test_channel,
+    command_declaration,
     load_test_plugin,
     load_text_command_plugin,
     update_settings_file,
@@ -52,6 +53,21 @@ async def handle_smalltalk(request, _context):
     )
     long_text = "长" * (MAX_MESSAGE_TEXT_LENGTH + 10)
     return DeliverySegments([{"type": "text", "data": {"text": long_text}}], receipt)
+"""
+
+# 命令和网址入口都回一段带回执的空消息，回执的三种结算记进 ``settled``。
+EMPTY_REPLY_SOURCE = """
+from core.sdk.delivery import DeliveryReceipt, DeliverySegments
+from tests.helpers.plugin_manager_test_support import PROBE
+
+async def handle(_request, _context):
+    settled = PROBE.log("settled")
+    receipt = DeliveryReceipt(
+        commit   = lambda: settled.append(True),
+        rollback = lambda: settled.append(False),
+        unknown  = lambda: settled.append(None),
+    )
+    return DeliverySegments([], receipt)
 """
 
 
@@ -110,6 +126,26 @@ async def test_dedupe_capacity_releases_oldest_event(temp_app_root, monkeypatch)
     for message_id, count in [(1, 1), (2, 2), (3, 3), (3, 3), (1, 4)]:
         await app.channel_manager.receive(message_event(_echo_event(message_id=message_id)))
         assert len(received) == count
+
+
+@pytest.mark.parametrize("message", ["/quiet", "https://example.com/page"], ids=["command", "url"])
+async def test_an_empty_reply_settles_its_receipt_as_not_sent(app, message):
+    """插件回了空消息：没有东西可发，回执按没发出结算一次，不会一直悬着。"""
+
+    attach_test_channel(app)
+    send = app.channel_manager.send = AsyncMock(return_value=True)
+    await load_test_plugin(
+        app,
+        "quiet",
+        EMPTY_REPLY_SOURCE,
+        commands      = [command_declaration("quiet")],
+        message_roles = ["url"],
+    )
+
+    await app.channel_manager.receive(message_event({"user_id": 12345, "message": message}))
+
+    assert PROBE.log("settled") == [False]
+    send.assert_not_awaited()
 
 
 _UNKNOWN = OneBotActionOutcomeUnknown("send_group_msg")

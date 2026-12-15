@@ -310,9 +310,8 @@ class Dispatcher:
                 command.clean_text.strip()
             ):
                 return []
-            return (
-                await self._call_provider(self.plugin_registry.provider("url"), "handle", ctx) or []
-            )
+            reply = await self._call_provider(self.plugin_registry.provider("url"), "handle", ctx)
+            return [] if reply is None else reply
         if command.is_only_bot_name:
             reply = await self._call_provider(provider, "call_bot_name_only", ctx)
             if reply is None:
@@ -323,7 +322,7 @@ class Dispatcher:
             if reply is not None:
                 return reply
         if resolved:
-            return await self._execute_command(resolved, ctx) or []
+            return await self._execute_command(resolved, ctx)
         if command.has_command_prefix and command.clean_text[:1].isalpha():
             word = self._truncate_text(command.clean_text.split()[0])
             logger.info(LogEvent("command.unknown", command=word))
