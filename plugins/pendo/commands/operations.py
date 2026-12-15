@@ -12,20 +12,12 @@ from ..config import PendoConfig
 from ..core.types import CommandMessage
 from ..models.item import EventItem, Item, TaskItem
 from ..services.db import Database
-from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import error_result, success_result
-from ..utils.formatters import ItemFormatter
+from ..utils.formatters import TYPE_LABELS, ItemFormatter
 from ..utils.identifiers import public_id
 from ..utils.time_utils import TimezoneHelper, now_in_timezone, parse_delay_time
 
-_CONFIRM_ICONS    : Final = {"event": "🗓️", "task": "📝"}
-_EDIT_ACTION_NAMES: Final = {
-    "edit_event" : "日程",
-    "edit_task"  : "待办",
-    "edit_note"  : "笔记",
-    "edit_diary" : "日记",
-    "edit_ledger": "账目",
-}
+_CONFIRM_ICONS: Final = {"event": "🗓️", "task": "📝"}
 
 
 def _confirmed_item_message(item: EventItem | TaskItem, now: datetime) -> str:
@@ -132,8 +124,9 @@ async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandMessa
     item = result["item"]
     if item is None:
         return success_result(result["message"])
-    type_name = DbOpsMixin._item_type_label(item.type.value)
-    return success_result(f"✅ 已恢复{type_name}: {item.title or '无标题'} ({item.display_id})")
+    return success_result(
+        f"✅ 已恢复{TYPE_LABELS[item.type.value]}: {item.title or '无标题'} ({item.display_id})"
+    )
 
 
 async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandMessage:
@@ -148,7 +141,7 @@ async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandMessage
         message    = f"✅ 已撤销日程集合编辑: {cast(dict[str, Any], collection)['title']}"
     else:
         item    = cast(Item, await run_sync(db.get_item, result["item_id"], user_id))
-        message = f"✅ 已撤销{_EDIT_ACTION_NAMES[result['action']]}编辑: {item.title}"
+        message = f"✅ 已撤销{TYPE_LABELS[item.type.value]}编辑: {item.title}"
     if result.get("instance_count", 1) > 1:
         message += f"\n📊 共恢复 {result['affected']} 个实例"
     return success_result(message)

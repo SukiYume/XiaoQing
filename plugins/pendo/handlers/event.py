@@ -1347,5 +1347,5 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         event_id = event_id.strip()
         item = await self._db_get_item(event_id, owner_id=user_id)
         if item is not None and not isinstance(item, EventItem):
-            return self._build_wrong_type_message(event_id, "日程", item)
+            return self._build_wrong_type_message(event_id, ItemType.EVENT, item)
         return error_result(f"❌ 找不到日程 {event_id}")

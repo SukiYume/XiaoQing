@@ -115,7 +115,7 @@ class DiaryHandler(DbOpsMixin):
         if not item:
             return {"status": "error", "message": f"❌ 找不到日记 {query}"}
         if not isinstance(item, DiaryItem):
-            return self._build_wrong_type_message(query, "日记", item)
+            return self._build_wrong_type_message(query, ItemType.DIARY, item)
         return item
 
     async def handle(

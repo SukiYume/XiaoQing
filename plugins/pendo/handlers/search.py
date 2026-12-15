@@ -17,6 +17,7 @@ from ..utils.formatters import (
     PRIORITY_ICONS,
     TAG_TOKEN_RE,
     TRANSACTION_TYPE_LABELS,
+    TYPE_ICONS,
     TYPE_NAMES,
     UNSAFE_CONTROL_RE,
     ItemFormatter,
@@ -302,7 +303,7 @@ class SearchHandler:
 
     @staticmethod
     def _format_item_heading(item: SearchItem, title: str) -> str:
-        icon      = ItemFormatter.format_type_icon(item.type.value)
+        icon      = TYPE_ICONS[item.type.value]
         main_line = f"• {icon} {title}"
         if isinstance(item, LedgerItem):
             sign = _TRANSACTION_SIGNS.get(item.transaction_type, "-")

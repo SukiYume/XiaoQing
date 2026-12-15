@@ -17,7 +17,7 @@ from ..core.types import CommandMessage
 from ..models.item import ItemType, NoteItem
 from ..services.item_operations import derive_title
 from ..utils.db_ops import DbOpsMixin
-from ..utils.formatters import TAG_TOKEN_RE, ItemFormatter, extract_tags
+from ..utils.formatters import TAG_TOKEN_RE, TYPE_LABELS, ItemFormatter, extract_tags
 from ..utils.identifiers import public_id
 from ..utils.time_utils import (
     TimezoneHelper,
@@ -185,10 +185,6 @@ class NoteHandler(DbOpsMixin):
         message += f"💡 用 /pendo note view {note.display_id} 查看详情"
 
         return {"status": "success", "message": message, "item_id": note.id}
-
-    @classmethod
-    def _type_label(cls, item_type: str) -> str:
-        return cls._ITEM_TYPE_LABELS.get(item_type, "条目")
 
     def _parse_note_text(self, text: str) -> ParsedNoteText:
         """解析笔记文本（纯规则解析）
@@ -657,7 +653,7 @@ class NoteHandler(DbOpsMixin):
             message += "\n\n---\n\n🔗 关联条目\n"
             for ref in note.references[:10]:
                 ref_id    = ref.get("id", "")
-                ref_type  = self._type_label(str(ref.get("type") or ""))
+                ref_type  = TYPE_LABELS.get(str(ref.get("type") or ""), "条目")
                 ref_title = ref.get("title") or "无标题"
                 message += f"• {ref_type}: {ref_title} {public_id(ref_id)}\n"
 
@@ -836,7 +832,7 @@ class NoteHandler(DbOpsMixin):
         return {
             "status": "success",
             "message": (
-                f"✅ 已关联 {self._type_label(ref['type'])}: {ref['title']} {public_id(ref['id'])}"
+                f"✅ 已关联 {TYPE_LABELS[ref['type']]}: {ref['title']} {public_id(ref['id'])}"
             ),
         }
 

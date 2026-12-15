@@ -24,7 +24,7 @@ from core.shared.log import LogEvent
 from ..models.item import DiaryItem, EventItem, Item, LedgerItem, NoteItem, TaskItem
 from ..utils.currency import currency_label
 from ..utils.error_handlers import error_result, success_result
-from ..utils.formatters import PRIORITY_NAMES, collection_node_title
+from ..utils.formatters import PRIORITY_NAMES, SECTION_LABELS, collection_node_title
 from ..utils.identifiers import new_internal_id, public_id
 from ..utils.time_utils import TimezoneHelper, looks_like_time_range, parse_time_range
 from ..utils.validators import shell_tokens
@@ -78,15 +78,8 @@ class ExporterService:
         "全部"    : "all",
         "*"     : "all",
     }
-    _TYPE_ORDER : ClassVar[tuple[str, ...]] = ("event", "task", "note", "ledger", "diary")
-    _TYPE_LABELS: ClassVar[dict[str, str]]  = {
-        "event" : "日程",
-        "task"  : "待办",
-        "note"  : "笔记",
-        "ledger": "记账",
-        "diary" : "日记",
-    }
-    _TYPE_EXPORT_NAMES: ClassVar[dict[str, str]] = {
+    _TYPE_ORDER       : ClassVar[tuple[str, ...]] = ("event", "task", "note", "ledger", "diary")
+    _TYPE_EXPORT_NAMES: ClassVar[dict[str, str]]  = {
         "event" : "event",
         "task"  : "todo",
         "note"  : "note",
@@ -239,7 +232,7 @@ class ExporterService:
             selected.add(mapped)
 
         ordered = [item_type for item_type in self._TYPE_ORDER if item_type in selected]
-        return ordered, "、".join(self._TYPE_LABELS[item_type] for item_type in ordered)
+        return ordered, "、".join(SECTION_LABELS[item_type] for item_type in ordered)
 
     def _collect_items(
         self, user_id: str, selected_types: list[str], start_date: str | None, end_date: str | None
@@ -322,7 +315,7 @@ class ExporterService:
             if counts[item_type] <= 0:
                 continue
             header.append(
-                f"| {self._TYPE_LABELS[item_type]} (`{self._TYPE_EXPORT_NAMES[item_type]}`) | "
+                f"| {SECTION_LABELS[item_type]} (`{self._TYPE_EXPORT_NAMES[item_type]}`) | "
                 f"{counts[item_type]} | {self._TYPE_SUMMARY_HINTS[item_type]} |"
             )
         header.extend(["", "---", "", "## 目录", ""])
@@ -331,8 +324,8 @@ class ExporterService:
             if counts[item_type] <= 0:
                 continue
             header.append(
-                f"- [{self._TYPE_LABELS[item_type]} · {counts[item_type]} 条]"
-                f"(#{self._TYPE_LABELS[item_type]})"
+                f"- [{SECTION_LABELS[item_type]} · {counts[item_type]} 条]"
+                f"(#{SECTION_LABELS[item_type]})"
             )
 
         for item_type in self._TYPE_ORDER:
@@ -348,7 +341,7 @@ class ExporterService:
     def _render_type_section(self, item_type: str, items: list[Item]) -> str:
         sorted_items = sorted(items, key=lambda item: self._get_sort_datetime(item) or datetime.min)
         blocks = [
-            f"## {self._TYPE_LABELS[item_type]}",
+            f"## {SECTION_LABELS[item_type]}",
             "",
             f"> 共 {len(sorted_items)} 条，导出名为 `{self._TYPE_EXPORT_NAMES[item_type]}`。",
             "",
@@ -459,7 +452,7 @@ class ExporterService:
         self._append_body_section(sections, "**正文**", [content] if content else [])
         if isinstance(item, NoteItem):
             references = [
-                f"- {self._TYPE_LABELS.get(ref.get('type', ''), '条目')}: "
+                f"- {SECTION_LABELS.get(ref.get('type', ''), '条目')}: "
                 f"{self._value_or_dash(ref.get('title'))} (`{public_id(ref['id'])}`)"
                 for ref in item.references
             ]

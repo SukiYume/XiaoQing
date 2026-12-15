@@ -45,14 +45,10 @@ STATUS_ICONS = {"open": "⬜", "done": "✅", "cancelled": "❌"}
 # 条目类型图标
 TYPE_ICONS = {"event": "🗓️", "task": "✅", "note": "📝", "diary": "📔", "ledger": "💰"}
 
-# 条目类型名称
-TYPE_NAMES = {
-    "event" : "🗓️ 日程",
-    "task"  : "✅ 待办",
-    "note"  : "📝 笔记",
-    "diary" : "📔 日记",
-    "ledger": "💰 记账",
-}
+# 条目类型的叫法；搜索分组和导出章节按模块叫，账目那一类叫“记账”
+TYPE_LABELS    = {"event": "日程", "task": "待办", "note": "笔记", "diary": "日记", "ledger": "账目"}
+SECTION_LABELS = {**TYPE_LABELS, "ledger": "记账"}
+TYPE_NAMES     = {kind: f"{TYPE_ICONS[kind]} {label}" for kind, label in SECTION_LABELS.items()}
 
 # 账目交易类型名称
 TRANSACTION_TYPE_LABELS = {"income": "收入", "expense": "支出", "transfer": "转账"}
@@ -86,11 +82,6 @@ class ItemFormatter:
     def format_status_icon(status: str) -> str:
         """未知任务状态使用空白图标。"""
         return STATUS_ICONS.get(status, "⬜")
-
-    @staticmethod
-    def format_type_icon(item_type: str) -> str:
-        """未知条目显示文档图标。"""
-        return TYPE_ICONS.get(item_type, "📄")
 
     @staticmethod
     def format_datetime(dt_str: str, fmt: str = "%Y-%m-%d %H:%M", *, tz: tzinfo) -> str:

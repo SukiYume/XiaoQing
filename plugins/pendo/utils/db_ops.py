@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
@@ -14,6 +14,7 @@ from ..config import PendoConfig
 from ..core.exceptions import ItemNotFoundException
 from ..models.item import DiaryItem, Item, ItemType
 from ..services import item_operations
+from .formatters import TYPE_LABELS
 
 if TYPE_CHECKING:
     from ..services.db import Database
@@ -63,14 +64,7 @@ def get_database(context: PluginContextProtocol) -> Database:
 class DbOpsMixin:
     """依赖 ``self.db``，在工作线程里读写条目。"""
 
-    db               : Database
-    _ITEM_TYPE_LABELS: ClassVar[dict[str, str]] = {
-        ItemType.EVENT.value : "日程",
-        ItemType.TASK.value  : "待办",
-        ItemType.NOTE.value  : "笔记",
-        ItemType.DIARY.value : "日记",
-        ItemType.LEDGER.value: "账目",
-    }
+    db: Database
 
     @staticmethod
     def _single_token_error(value: str, message: str) -> dict[str, str] | None:
@@ -90,22 +84,18 @@ class DbOpsMixin:
             raise ItemNotFoundException(item_id)
         return item
 
-    @classmethod
-    def _item_type_label(cls, item_type: str) -> str:
-        return cls._ITEM_TYPE_LABELS.get(item_type, "其他条目")
-
-    @classmethod
-    def _build_wrong_type_message(
-        cls, query_id: str, expected_label: str, item: Item
-    ) -> dict[str, Any]:
-        type_label = cls._item_type_label(item.type.value)
+    @staticmethod
+    def _build_wrong_type_message(query_id: str, expected: ItemType, item: Item) -> dict[str, Any]:
         if isinstance(item, DiaryItem) and item.diary_date:
             command = f"/pendo diary view {item.display_id} 或 /pendo diary view {item.diary_date}"
         else:
             command = f"/pendo {'todo' if item.type is ItemType.TASK else item.type.value} view {item.display_id}"
         return {
-            "status" : "success",
-            "message": f"💡 {query_id} 不是{expected_label}ID，它属于{type_label}\n\n请使用 {command}",
+            "status": "success",
+            "message": (
+                f"💡 {query_id} 不是{TYPE_LABELS[expected.value]}ID，"
+                f"它属于{TYPE_LABELS[item.type.value]}\n\n请使用 {command}"
+            ),
         }
 
     async def _typed_item(
@@ -124,9 +114,7 @@ class DbOpsMixin:
             return error
         item = await self._db_get_and_check(item_id, owner_id)
         if not isinstance(item, expected):
-            return self._build_wrong_type_message(
-                item_id, self._item_type_label(expected.type.value), item
-            )
+            return self._build_wrong_type_message(item_id, expected.type, item)
         return item
 
     async def _create_item(self, user_id: str, item_type: ItemType, fields: dict[str, Any]) -> Item:
@@ -166,7 +154,7 @@ class DbOpsMixin:
     ) -> dict[str, Any]:
         """按所有者选择本分类条目，在一次数据库事务中软删除并记录撤销日志。"""
         kind  = item_type.value
-        label = self._item_type_label(kind)
+        label = TYPE_LABELS[kind]
         ids   = await run_sync(self.db.get_item_ids, owner_id, {"type": kind, "category": category})
         if not ids:
             return {"status": "success", "message": f"📂 分类 {category} 下没有{label}"}
