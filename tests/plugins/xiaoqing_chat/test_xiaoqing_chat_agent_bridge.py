@@ -257,7 +257,8 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     records = await runtime.store.recent(group_scope(67890), 5)
     assert len(records) == 1 and records[0]["delivery"] == "sent"
 
-    agent_context.agent_config["inline_wait_seconds"] = 1
+    # 这一轮要在当轮等到结果：等待上限取最大值，做完就返回，不靠机器够快
+    agent_context.agent_config["inline_wait_seconds"] = 25
     agent_context.ai.script                           = [
         ai_response(json.dumps({"action": "task", "goal": "把刚才订阅费的账户改为微信"})),
         ai_response("", [tool_call("final_answer", {"text": "改好了，走的微信"})]),
