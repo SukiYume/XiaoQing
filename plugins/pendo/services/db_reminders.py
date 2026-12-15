@@ -68,7 +68,6 @@ class ReminderRepositoryMixin:
         def transaction(
             self, *, immediate: bool = False
         ) -> AbstractContextManager[sqlite3.Connection]: ...
-        def resolve_item_id(self, owner_id: str, reference: str) -> str | None: ...
         def _row_to_item(self, row: sqlite3.Row) -> Item: ...
 
     # ==================== 提醒相关 ====================
@@ -315,11 +314,6 @@ class ReminderRepositoryMixin:
         allow_future: bool      = False,
     ) -> dict[str, Any]:
         """确认指定条目的未确认提醒，并在需要时物化确认记录。"""
-        if owner_id is not None:
-            resolved_id = self.resolve_item_id(owner_id, item_id)
-            if resolved_id is None:
-                return {"status": "success", "message": f"已记录: {user_action}", "confirmed": 0}
-            item_id = resolved_id
         conn   = self.get_connection()
         cursor = conn.cursor()
         now    = utc_now_iso()
@@ -386,11 +380,6 @@ class ReminderRepositoryMixin:
         """
 
         require_canonical_utc_timestamp(remind_time, "remind_time")
-        resolved_id = self.resolve_item_id(owner_id, item_id)
-        if resolved_id is None:
-            return None
-        item_id = resolved_id
-
         with self.transaction(immediate=True) as conn:
             item_row = conn.execute(
                 """

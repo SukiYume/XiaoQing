@@ -26,7 +26,7 @@ class EventFamily:
 
 
 def load_event_family(db: Database, owner_id: str, event_or_collection_id: str) -> EventFamily:
-    """在所有者的条目与集合中解析 ID，返回完整日程家庭。"""
+    """在所有者的条目与集合中解析一次用户给的 ID，返回完整日程家庭。"""
     query         = event_or_collection_id.strip()
     item_id       = db.resolve_item_id(owner_id, query)
     collection_id = db.resolve_event_collection_id(owner_id, query)
@@ -41,10 +41,14 @@ def load_event_family(db: Database, owner_id: str, event_or_collection_id: str) 
         else:
             raise AmbiguousIdentifierException(query, [item_id, collection_id])
 
-    item = db.get_item(item_id, owner_id=owner_id) if item_id else None
+    item = db.get_items_by_ids(owner_id, [item_id]).get(item_id) if item_id else None
     leaf = item if isinstance(item, EventItem) else None
     if leaf is not None:
         collection_id = leaf.event_collection_id
-    collection = db.get_event_collection(collection_id, owner_id) if collection_id else None
-    children   = db.get_collection_events(collection["id"], owner_id) if collection else []
+    collection = (
+        db.get_event_collections_by_ids(owner_id, [collection_id]).get(collection_id)
+        if collection_id
+        else None
+    )
+    children = db.get_collection_events(collection["id"], owner_id) if collection else []
     return EventFamily(collection, leaf, children)

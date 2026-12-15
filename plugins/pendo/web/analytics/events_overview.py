@@ -366,5 +366,5 @@ def build_event_collection_detail(
     collection = db.get_event_collection(collection_id, owner_id)
     if collection is None:
         return None
-    children = db.get_collection_events(collection_id, owner_id)
+    children = db.get_collection_events(collection["id"], owner_id)
     return _collection_detail(collection, children, TimezoneHelper.get_user_timezone(owner_id, db))

@@ -13,7 +13,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from core.sdk.interfaces import PluginCapabilities
+from plugins.pendo.commands.operations import handle_confirm
 from plugins.pendo.core.exceptions import AmbiguousIdentifierException
+from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
 from plugins.pendo.services.event_graph import load_event_family
 from plugins.pendo.services.reminder import ReminderService
@@ -192,7 +194,7 @@ def test_database_resolves_short_ids_per_owner_and_mutates_canonical_row(db):
 
     assert db.resolve_item_id(owner_a, "01234567") == item_a_id
     assert db.resolve_item_id(owner_b, "01234567") == item_b_id
-    assert db.update_item("01234567", {"title": "A2"}, owner_id=owner_a)
+    assert db.update_item(db.resolve_item_id(owner_a, "01234567"), {"title": "A2"}, owner_a)
     assert db.get_item(item_a_id, owner_id=owner_a).title == "A2"
     assert db.get_item(item_b_id, owner_id=owner_b).title == "B"
 
@@ -218,7 +220,7 @@ def test_database_rejects_ambiguous_short_id_without_touching_rows(db):
     assert first_id in captured.value.user_message and second_id in captured.value.user_message
 
     with pytest.raises(AmbiguousIdentifierException):
-        db.update_item("deadbeef", {"title": "wrong"}, owner_id=owner_id)
+        asyncio.run(NoteHandler(db).edit_note(owner_id, "deadbeef wrong"))
     assert db.get_item(first_id, owner_id=owner_id).title == "first"
     assert db.get_item(second_id, owner_id=owner_id).title == "second"
 
@@ -256,9 +258,9 @@ def test_reminder_commands_show_short_id_and_confirmation_resolves_it(db, monkey
     assert f"/pendo snooze {event.display_id} 10m" in message
     assert item_id not in message
 
-    db.confirm_reminder(
-        event.display_id, owner_id=owner_id, remind_time=remind_time, allow_future=True
-    )
+    assert db.complete_reminder(item_id, remind_time, claim["claim_token"])
+    confirmed = asyncio.run(handle_confirm(owner_id, event.display_id, db))
+    assert confirmed["status"] == "success"
     logs = db.get_reminder_logs(item_id)
     assert len(logs) == 1
     assert logs[0]["confirmed_at"] is not None

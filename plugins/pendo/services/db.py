@@ -13,11 +13,7 @@ from typing import Any, ClassVar, cast
 from core.shared.log import LogEvent
 
 from ..config import PendoConfig
-from ..core.exceptions import (
-    AmbiguousIdentifierException,
-    ItemNotFoundException,
-    ItemVersionConflictException,
-)
+from ..core.exceptions import AmbiguousIdentifierException, ItemVersionConflictException
 from ..models.item import ITEM_TYPE_CLASS_MAP, EventItem, Item, ItemType, TaskItem, TaskStatus
 from ..utils.identifiers import is_public_id_reference, new_internal_id, public_id_matches
 from ..utils.settings_utils import DEFAULT_SETTINGS_JSON, normalize_settings_patch
@@ -306,7 +302,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self,
         item_id: str,
         updates: dict[str, Any] | Item,
-        owner_id: str | None = None,
+        owner_id: str,
         *,
         expected_version: int | None         = None,
         item_type: str | None                = None,
@@ -314,11 +310,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         touch: bool                          = True,
     ) -> bool:
         """更新条目，支持 dict 或 Item dataclass 实例；时间字段须已是 UTC 文本。"""
-        if owner_id:
-            resolved_id = self.resolve_item_id(owner_id, item_id)
-            if resolved_id is None:
-                return False
-            item_id = resolved_id
         update_dict = updates.to_dict() if isinstance(updates, Item) else dict(updates)
         for field in self._IMMUTABLE_UPDATE_FIELDS:
             update_dict.pop(field, None)
@@ -338,11 +329,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             if touch:
                 set_clause = f"{set_clause}, version = version + 1"
 
-            where             = ["id = ?", "deleted = 0"]
-            params: list[Any] = [item_id]
-            if owner_id:
-                where.append("owner_id = ?")
-                params.append(owner_id)
+            where             = ["id = ?", "owner_id = ?", "deleted = 0"]
+            params: list[Any] = [item_id, owner_id]
             if item_type:
                 where.append("type = ?")
                 params.append(item_type)
@@ -767,12 +755,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         new_nodes: Sequence[EventItem]                                          = (),
     ) -> None:
         """在一个事务里更新集合的共用字段、指定节点的提醒并追加节点，记一条可撤销的日志。"""
-        resolved_id = self.resolve_event_collection_id(owner_id, collection_id)
-        if resolved_id is None:
-            raise ItemNotFoundException(collection_id)
         update_collection(
             self,
-            resolved_id,
+            collection_id,
             owner_id,
             updates,
             child_updates           = child_updates,
@@ -782,27 +767,23 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         )
 
     def get_collection_events(self, collection_id: str, owner_id: str) -> list[EventItem]:
-        resolved_id = self.resolve_event_collection_id(owner_id, collection_id)
-        if resolved_id is None:
-            return []
-        collection_id = resolved_id
-        conn          = self.get_connection()
-        rows          = conn.execute(
-            """
+        """集合的全部有效节点，按序号和开始时间排列。"""
+        rows = (
+            self.get_connection()
+            .execute(
+                """
             SELECT * FROM items
             WHERE owner_id = ? AND type = ? AND deleted = 0 AND event_collection_id = ?
             ORDER BY COALESCE(event_index, 999999), start_time, id
             """,
-            (owner_id, ItemType.EVENT.value, collection_id),
-        ).fetchall()
+                (owner_id, ItemType.EVENT.value, collection_id),
+            )
+            .fetchall()
+        )
         return cast(list[EventItem], [self._row_to_item(row) for row in rows])
 
     def delete_event_instance(self, item_id: str, owner_id: str) -> tuple[str, bool] | None:
         """原子删除单个日程；最后一个多节点日程同时删除空集合头。"""
-        resolved_id = self.resolve_item_id(owner_id, item_id)
-        if resolved_id is None:
-            return None
-        item_id            = resolved_id
         now                = utc_now_iso()
         collection_deleted = False
         with self.transaction(immediate=True) as conn:
@@ -872,10 +853,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
     def delete_event_collection(self, collection_id: str, owner_id: str) -> bool:
         """原子删除集合头和全部子日程，并记录供撤销使用的子日程 ID。"""
-        resolved_id = self.resolve_event_collection_id(owner_id, collection_id)
-        if resolved_id is None:
-            return False
-        collection_id = resolved_id
         # 集合头、子日程和操作日志共用这一个 UTC 时间戳，撤销查询才能把它们按同一时间基准排在一起。
         now = utc_now_iso()
         with self.transaction(immediate=True) as conn:
@@ -1457,12 +1434,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self, item_id: str, *, owner_id: str, operation_log: dict[str, Any] | None = None
     ) -> bool:
         """软删除一个匹配用户的条目；未匹配时不得触碰其附属数据。"""
-        resolved_id = self.resolve_item_id(owner_id, item_id)
-        if resolved_id is None:
-            return False
-        item_id = resolved_id
-        conn    = self.get_connection()
-        cursor  = conn.cursor()
+        conn   = self.get_connection()
+        cursor = conn.cursor()
 
         with conn:
             now = utc_now_iso()

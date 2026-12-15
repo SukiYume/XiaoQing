@@ -223,11 +223,16 @@ def set_event_reminder_confirmation(
     zone = TimezoneHelper.get_user_timezone(owner_id, db)
     try:
         remind_time = normalize_datetime_for_storage(body.remind_time, "remind_time", zone)
-        reminder    = db.set_future_reminder_confirmation(
-            event_id, remind_time, owner_id, confirmed=body.confirmed
-        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    item_id  = db.resolve_item_id(owner_id, event_id)
+    reminder = (
+        db.set_future_reminder_confirmation(
+            item_id, remind_time, owner_id, confirmed=body.confirmed
+        )
+        if item_id
+        else None
+    )
 
     if reminder is None:
         raise HTTPException(status_code=404, detail="Event reminder not found")
