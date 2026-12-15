@@ -54,25 +54,21 @@ def _signing_secret(db: Database) -> str:
         return secret
 
 
-def generate_widget_token(
-    owner_id: str,
-    expires_seconds: int = PendoConfig.WEB_WIDGET_TOKEN_EXPIRE_SECONDS,
-    *,
-    db: Database,
-) -> str:
-    """签发只读 Widget JWT，并登记它的 jti 以便吊销。"""
+def generate_widget_token(owner_id: str, *, db: Database) -> str:
+    """签发只读 Widget JWT，有效期是 ``WEB_WIDGET_TOKEN_EXPIRE_SECONDS``，并登记它的 jti 以便吊销。"""
 
-    now      = int(time.time())
-    token_id = secrets.token_urlsafe(24)
-    payload  = {
+    now        = int(time.time())
+    expires_at = now + PendoConfig.WEB_WIDGET_TOKEN_EXPIRE_SECONDS
+    token_id   = secrets.token_urlsafe(24)
+    payload    = {
         "owner_id": owner_id,
         "iss"     : _TOKEN_ISSUER,
-        "exp"     : now + expires_seconds,
+        "exp"     : expires_at,
         "iat"     : now,
         "jti"     : token_id,
     }
     token: str = jwt.encode(payload, _signing_secret(db), algorithm=_ALGORITHM)
-    db.register_widget_token(token_id, owner_id, issued_at=now, expires_at=now + expires_seconds)
+    db.register_widget_token(token_id, owner_id, issued_at=now, expires_at=expires_at)
     return token
 
 

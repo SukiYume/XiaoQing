@@ -94,12 +94,7 @@ class WebHandler:
         self, user_id: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """生成只读小组件令牌，并确保命令回复不包含令牌正文。"""
-        token = await run_sync(
-            generate_widget_token,
-            user_id,
-            expires_seconds = PendoConfig.WEB_WIDGET_TOKEN_EXPIRE_SECONDS,
-            db              = self.db,
-        )
+        token = await run_sync(generate_widget_token, user_id, db=self.db)
         expiry_days = PendoConfig.WEB_WIDGET_TOKEN_EXPIRE_SECONDS // (24 * 60 * 60)
         token_sent  = await self._send_private_text(
             context,
