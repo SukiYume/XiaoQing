@@ -191,6 +191,12 @@ def item_to_dict(item: Item, zone: tzinfo) -> dict[str, Any]:
     return result
 
 
+def day_bounds(start: date | str, end: date | str) -> tuple[str, str]:
+    """日期闭区间在用户时区的墙钟起止：首日 00:00:00 到末日 23:59:59；库里的时间戳精确到秒，末秒就是一天的结尾。"""
+
+    return f"{start}T00:00:00", f"{end}T23:59:59"
+
+
 def parse_day_range(start: str | None, end: str | None) -> tuple[date, date]:
     """解析闭区间两端的 ``YYYY-MM-DD``；缺一端、格式不对或先后颠倒都抛 ``ValueError``。
 

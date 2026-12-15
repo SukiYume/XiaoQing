@@ -18,6 +18,7 @@ from ..deps import get_current_user, get_db
 from ..utils import (
     category_column,
     clean_optional_text,
+    day_bounds,
     infer_item_query_type,
     item_to_dict,
     ledger_filters,
@@ -215,10 +216,9 @@ def _resolve_date_filters(
         return {}
     resolved_field = date_field or DEFAULT_DATE_FIELDS[item_type]
     if resolved_field not in Database.DATE_ONLY_FIELDS:
-        if len(start_text) == 10:
-            start_text = f"{start_text}T00:00:00"
-        if len(end_text) == 10:
-            end_text = f"{end_text}T23:59:59"
+        first, last = day_bounds(start_text, end_text)
+        start_text = first if len(start_text) == 10 else start_text
+        end_text   = last if len(end_text) == 10 else end_text
     try:
         start_moment = TimezoneHelper.parse(start_text, zone)
         end_moment   = TimezoneHelper.parse(end_text, zone)

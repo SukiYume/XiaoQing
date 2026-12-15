@@ -16,7 +16,7 @@ from ..analytics.event_schedule import build_event_schedule, event_display_field
 from ..analytics.notes_overview import build_notes_widget_overview
 from ..analytics.task_overview import build_task_widget_overview
 from ..deps import get_current_user, get_db
-from ..utils import parse_day_range
+from ..utils import day_bounds, parse_day_range
 
 router = APIRouter()
 
@@ -114,7 +114,7 @@ def _event_rows(
 ) -> list[JsonObject]:
     """按开始时间列出范围内的日程，跨天日程每天一行；集合头一次批量补齐。"""
 
-    events      = db.get_events_for_range(owner_id, f"{start_day}T00:00:00", f"{end_day}T23:59:59")
+    events      = db.get_events_for_range(owner_id, *day_bounds(start_day, end_day))
     collections = db.get_event_collections_by_ids(
         owner_id, [event.event_collection_id for event in events if event.event_collection_id]
     )

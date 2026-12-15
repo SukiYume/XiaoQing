@@ -14,7 +14,7 @@ from ...services.db_reminders import ReminderStatus, reminder_status
 from ...services.event_graph import load_event_family
 from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import EVENT_COLLECTION_KINDS
-from ..utils import collection_payload, item_fields, parse_day_range, zoned_iso
+from ..utils import collection_payload, day_bounds, item_fields, parse_day_range, zoned_iso
 from .event_schedule import build_event_schedule, daterange, event_kind
 
 JsonObject          = dict[str, Any]
@@ -280,8 +280,8 @@ def build_events_overview(  # noqa: PLR0913 - 参数对应稳定的 HTTP 查询�
 
     user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
     start_day, end_day = parse_day_range(start_date, end_date)
-    filters = _normalize_filters(keyword, category, kind, reminder)
-    range_events = db.get_events_for_range(owner_id, f"{start_day}T00:00:00", f"{end_day}T23:59:59")
+    filters        = _normalize_filters(keyword, category, kind, reminder)
+    range_events   = db.get_events_for_range(owner_id, *day_bounds(start_day, end_day))
     collection_ids = [
         event.event_collection_id for event in range_events if event.event_collection_id is not None
     ]

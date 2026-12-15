@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from ...config import PendoConfig
 from ...services.db import CURRENCY_CODE_SQL, Database
 from ...utils.time_utils import TimezoneHelper, month_bounds, months_in_range
-from ..utils import BucketGranularity, bucket_key, bucket_slots
+from ..utils import BucketGranularity, bucket_key, bucket_slots, day_bounds
 from .diary_overview import build_diary_overview
 from .ledger_insights import LEDGER_AMOUNT_TOTAL_EXPR, LedgerFilters, build_ledger_where
 from .notes_overview import build_notes_overview
@@ -231,7 +231,7 @@ def _events(
 ) -> JsonObject:
     """按开始时间统计日程的密度、时段、周内时段和分类；节点没写分类时用所属集合的。"""
 
-    events      = db.get_events_for_range(owner_id, f"{start}T00:00:00", f"{end}T23:59:59.999999")
+    events      = db.get_events_for_range(owner_id, *day_bounds(start, end))
     collections = db.get_event_collections_by_ids(
         owner_id, [event.event_collection_id for event in events if event.event_collection_id]
     )

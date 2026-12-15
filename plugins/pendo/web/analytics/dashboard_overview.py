@@ -7,7 +7,7 @@ from typing import Any
 
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
-from ..utils import item_fields
+from ..utils import day_bounds, item_fields
 from .event_schedule import build_event_schedule, event_display_fields
 
 JsonObject     = dict[str, Any]
@@ -30,7 +30,7 @@ def _scheduled_events(
     db: Database, owner_id: str, start: date, end: date, zone: tzinfo
 ) -> list[ScheduledEvent]:
     """看板只列每场一次，跨天事件按范围内首次出现的日期归入月视图或议程。"""
-    events      = db.get_events_for_range(owner_id, f"{start}T00:00:00", f"{end}T23:59:59.999999")
+    events      = db.get_events_for_range(owner_id, *day_bounds(start, end))
     collections = db.get_event_collections_by_ids(
         owner_id, [e.event_collection_id for e in events if e.event_collection_id]
     )
