@@ -414,7 +414,7 @@ function taskRowHTML(task) {
             <div class="task-row-priority" style="background:${priority.color};"></div>
             <div class="task-row-main">
                 <div class="task-row-title-line">
-                    <button type="button" class="task-row-title" data-action="edit" data-id="${taskId}"${pendingAttrs}>${escapeHtml(task.title || '(无标题)')}</button>
+                    <button type="button" class="task-row-title" data-action="edit" data-id="${taskId}"${pendingAttrs}>${escapeHtml(task.title)}</button>
                     <span class="task-status-badge" style="--task-pill-color:${status.tone};--task-pill-bg:${status.bg};">${status.label}</span>
                 </div>
                 ${content}
@@ -471,7 +471,7 @@ function boardCardHTML(task) {
     const pendingAttrs = pending ? ' disabled aria-busy="true"' : '';
     return `
         <div class="card tasks-board-card" data-task-id="${taskId}" draggable="${!pending}">
-            <button type="button" class="tasks-board-card-title" data-action="edit" data-id="${taskId}"${pendingAttrs}>${escapeHtml(task.title || '(无标题)')}</button>
+            <button type="button" class="tasks-board-card-title" data-action="edit" data-id="${taskId}"${pendingAttrs}>${escapeHtml(task.title)}</button>
             ${task.content ? `<p>${escapeHtml(task.content)}</p>` : ''}
             <div class="tasks-board-meta">
                 <span class="tag task-pill">${priorityFlag(priority)}${priority.label}</span>

@@ -392,12 +392,13 @@ def test_same_value_update_is_a_noop_without_version_or_audit_change(db):
     assert db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0] == 0
 
 
-def test_ledger_update_accepts_canonical_cents_and_rejects_invalid_note_title(db):
-    """同时提供金额镜像时以整数分为准，规范化错误统一转换为 422。"""
+def test_ledger_update_accepts_canonical_cents_and_rejects_blank_titles(db):
+    """同时提供金额镜像时以整数分为准，规范化错误统一转换为 422；只有空白的标题也算空。"""
 
     owner_id = "owner-update-normalization"
     _insert_item(db, owner_id, "cent-ledger", "ledger", amount=1)
     _insert_item(db, owner_id, "invalid-title-note", "note", title="有效标题")
+    _insert_item(db, owner_id, "blank-title-task", "task", title="有效待办")
 
     response = items_api.update_item(
         "cent-ledger", items_api.ItemUpdate(amount=2, amount_cents=345), owner_id=owner_id, db=db
@@ -414,6 +415,19 @@ def test_ledger_update_accepts_canonical_cents_and_rejects_invalid_note_title(db
             "invalid-title-note", items_api.ItemUpdate(title=""), owner_id=owner_id, db=db
         ),
     )
+    _assert_http_error(
+        422,
+        lambda: items_api.update_item(
+            "blank-title-task", items_api.ItemUpdate(title="   "), owner_id=owner_id, db=db
+        ),
+    )
+    _assert_http_error(
+        422,
+        lambda: items_api.create_item(
+            items_api.ItemCreate(type="task", title=" \t "), owner_id=owner_id, db=db
+        ),
+    )
+    assert db.get_item("blank-title-task", owner_id=owner_id).title == "有效待办"
 
 
 def test_minimal_event_update_writes_only_the_requested_field(db):

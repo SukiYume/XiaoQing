@@ -231,10 +231,11 @@ def default_task_plan_date(now: datetime) -> str:
 
 
 def validate_title(title: str, max_length: int = MAX_TITLE_CHARS) -> str:
-    """校验必填标题并返回清理后的文本。"""
-    if not title:
+    """校验必填标题并返回清理后的文本；清理后为空（只有空白或控制字符）也算没写。"""
+    text = sanitize_text(title, max_length)
+    if not text:
         raise ValueError("标题不能为空")
-    return sanitize_text(title, max_length)
+    return text
 
 
 def sanitize_search_keyword(keyword: str) -> str:
