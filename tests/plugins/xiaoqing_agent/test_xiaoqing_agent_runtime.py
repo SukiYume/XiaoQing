@@ -15,6 +15,7 @@ from PIL import Image
 
 from core.runtime.context import PluginContext
 from core.sdk.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
+from core.sdk.plugin_base import load_json
 from core.sdk.router import build_command_catalog_node
 from plugins.xiaoqing_agent import receipts
 from plugins.xiaoqing_agent.approvals import Approval
@@ -198,8 +199,9 @@ def _gate(release: asyncio.Event, response: dict):
 
 
 def _records(data_dir: Path, chat: ChatRef = CHAT) -> list[dict]:
-    path = data_dir / "tasks" / f"{chat.key}.json"
-    return json.loads(path.read_text(encoding="utf-8"))["tasks"]
+    # 和任务存储共用路径锁来读：存储在后台线程里替换这个文件，Windows 上替换正被打开的文件会失败
+    records: list[dict] = load_json(data_dir / "tasks" / f"{chat.key}.json", {})["tasks"]
+    return records
 
 
 async def test_budget_stop_delivers_partial_result(runtime, tmp_path):
@@ -325,7 +327,7 @@ async def test_a_follow_up_that_arrives_during_wrap_up_is_rejected_before_ack(ru
         source       = "chat",
         admin        = True,
     )
-    await wait_until(lambda: task.runner.done())
+    await task.runner
 
     [text] = sent_texts(context)
     assert text == "蓝色的好了" and task.updates == []
@@ -336,7 +338,11 @@ def _record(data_dir: Path, task_id: str) -> dict:
     return next(item for item in _records(data_dir) if item["task_id"] == task_id)
 
 
-async def test_resent_results_are_complete_and_record_their_own_delivery(runtime, tmp_path):
+async def test_resent_results_are_complete_and_record_their_own_delivery(
+    runtime, tmp_path, monkeypatch
+):
+    # 这里只看各部分的结果怎么合成交付状态，补发的附件不必等正文先到
+    monkeypatch.setattr("plugins.xiaoqing_agent.runtime._UPLOAD_AFTER_REPLY_SECONDS", 0)
     work = tmp_path / "workspaces" / CHAT.key
     work.mkdir(parents=True)
     (work / "table.csv").write_text("a,b", encoding="utf-8")
@@ -345,7 +351,8 @@ async def test_resent_results_are_complete_and_record_their_own_delivery(runtime
         tmp_path, ai=FakeAI([_final(long_text), _final("表在这", ["table.csv"])])
     )
     task = runtime.start(context, CONFIG, CHAT, request_text="长结果", source="chat", admin=True)
-    await wait_until(lambda: task.runner.done() and len(context.actions) == 1)
+    await task.runner
+    assert len(context.actions) == 1
 
     resent = await runtime.result_message(context, CHAT, task.task_id)
     assert isinstance(resent, DeliverySegments)
@@ -358,7 +365,8 @@ async def test_resent_results_are_complete_and_record_their_own_delivery(runtime
 
     # 文字发出了、附件没传上去：仍然记为没送达。
     table = runtime.start(context, CONFIG, CHAT, request_text="做表", source="chat", admin=True)
-    await wait_until(lambda: table.runner.done() and len(context.actions) == 3)
+    await table.runner
+    assert len(context.actions) == 3
     context.send_results = [False]
     with_file            = await runtime.result_message(context, CHAT, table.task_id)
     await with_file.delivery_receipt.record(True)
