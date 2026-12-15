@@ -116,8 +116,9 @@ def _highlights_by_bibcode(
     return result
 
 
-### SciX 检索客户端：所有请求共享核心 HTTP 会话并受响应体积约束
 class SciXClient:
+    """SciX 检索客户端：所有请求共享 Core 的 HTTP 会话，并受响应体积约束。"""
+
     def __init__(self, token: str, session: aiohttp.ClientSession) -> None:
         """token 为 SciX API Token；session 是核心共享的 HTTP 会话。"""
 

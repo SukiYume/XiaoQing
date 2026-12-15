@@ -20,8 +20,8 @@ def _subcommand(catalog: CommandCatalogNode | None, word: str) -> str:
     return node.name if node is not None else ""
 
 
-### 解析 "del <键> <序号>"，序号从 1 开始；返回 (键, 0 基序号) 或错误消息
 def _parse_delete(raw_args: str, usage: str) -> tuple[str, int] | Segments:
+    """解析 ``del <键> <序号>``，序号从 1 开始；返回 (键, 0 起的序号) 或错误消息。"""
 
     delete_parts = raw_args.split()
     if len(delete_parts) != 3:
@@ -32,8 +32,8 @@ def _parse_delete(raw_args: str, usage: str) -> tuple[str, int] | Segments:
         return command_result("❌ 序号必须是数字", "error")
 
 
-### 编号列出文本记录，每条的记录时间另起一行
 def _record_lines(heading: str, records: list[dict]) -> Segments:
+    """编号列出文本记录，每条的记录时间另起一行。"""
 
     lines = [heading]
     for i, record in enumerate(records, 1):
