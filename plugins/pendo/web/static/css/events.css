@@ -62,16 +62,16 @@
 .events-timeline-track::before { content: ''; position: absolute; left: 50%; top: 0; bottom: -8px; width: 2px; transform: translateX(-50%); background: var(--violet-soft); }
 .events-timeline-item:last-child .events-timeline-track::before { bottom: 14px; }
 .events-timeline-dot { position: relative; z-index: 1; width: 10px; height: 10px; margin-top: 12px; background: var(--amber); box-shadow: 0 0 0 2px var(--gold-line); }
-.events-timeline-dot.multi-node { background: var(--violet); }
+.events-timeline-dot.multi_node { background: var(--violet); }
 .events-timeline-dot.recurring { background: var(--mint); }
 .events-timeline-card { width: 100%; padding: 10px 12px; text-align: left; font: inherit; cursor: pointer; }
 .events-timeline-title { display: block; font-size: 15px; font-weight: 700; color: var(--cream); line-height: 1.35; }
 .events-timeline-subtitle { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); }
 .events-timeline-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .events-pill { font-weight: 700; }
-.events-pill.kind-multi-node { background: var(--violet-soft); color: var(--violet); }
-.events-pill.kind-recurring { background: var(--mint-soft); color: var(--mint); }
-.events-pill.kind-single { background: var(--amber-soft); color: var(--amber); }
+.events-pill.multi_node { background: var(--violet-soft); color: var(--violet); }
+.events-pill.recurring { background: var(--mint-soft); color: var(--mint); }
+.events-pill.single { background: var(--amber-soft); color: var(--amber); }
 .events-empty strong { display: block; font-size: 14px; color: var(--cream); }
 .events-empty p { margin: 8px 0 0; font-size: 12px; line-height: 1.7; color: var(--muted); }
 .events-detail-shell { display: flex; flex-direction: column; gap: 18px; }

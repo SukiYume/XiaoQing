@@ -280,10 +280,11 @@ const COLLECTION_WORDS = Object.freeze({
     recurring: { name: '重复日程', children: '各次日程', series: '同系列后续实例' },
 });
 
+// 日程种类的名称；种类值本身也是日历块、时间线圆点和种类标签的样式类
+const KIND_LABELS = Object.freeze({ single: '单次事件', multi_node: '多节点', recurring: '重复实例' });
+
 function kindPill(kind) {
-    if (kind === 'multi_node') return '<span class="tag events-pill kind-multi-node">多节点</span>';
-    if (kind === 'recurring') return '<span class="tag events-pill kind-recurring">重复实例</span>';
-    return '<span class="tag events-pill kind-single">单次事件</span>';
+    return `<span class="tag events-pill ${kind}">${KIND_LABELS[kind]}</span>`;
 }
 
 function detailActionNoun(event) {
@@ -296,7 +297,6 @@ function renderTimelineEntries(items) {
     return items
         .map((item) => {
             const eventId = item.event_id;
-            const dotKind = item.kind === 'multi_node' ? 'multi-node' : item.kind === 'recurring' ? 'recurring' : '';
             const collectionTitle = item.collection?.title;
             // 重复日程的实例与集合同名，只写一次。
             const title = collectionTitle && collectionTitle !== item.title
@@ -306,7 +306,7 @@ function renderTimelineEntries(items) {
             return `
                 <article class="events-timeline-item">
                     <div class="events-timeline-time">${escapeHtml(item.time_label)}</div>
-                    <div class="events-timeline-track"><span class="events-timeline-dot ${dotKind}"></span></div>
+                    <div class="events-timeline-track"><span class="events-timeline-dot ${item.kind}"></span></div>
                     <button type="button" class="card events-timeline-card" data-event-id="${escapeHtml(eventId)}" aria-label="查看日程：${escapeHtml(title)}">
                         <span class="events-timeline-title">${escapeHtml(title)}</span>
                         <span class="events-timeline-subtitle">${escapeHtml(item.subtitle)}</span>
