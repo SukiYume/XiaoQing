@@ -250,7 +250,7 @@ def build_notes_widget_overview(db: Database, owner_id: str, *, limit: int) -> J
     ).fetchone()[0]
     recent_notes = conn.execute(
         """
-        SELECT i.title, i.category
+        SELECT i.title
         FROM items AS i
         WHERE i.owner_id = ? AND i.type = 'note' AND i.deleted = 0
         ORDER BY i.updated_at DESC, i.id DESC

@@ -180,7 +180,7 @@ def build_diary_overview(
             "mood"           : item.mood,
             "content_preview": item.content.strip()[:80],
         }
-        for item in window_items[:6]
+        for item in window_items[:4]
     ]
 
     return {

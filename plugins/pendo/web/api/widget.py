@@ -99,19 +99,21 @@ def _format_event_meta(entry: JsonObject) -> str:
     return f"{label} · {entry['location']}" if entry["location"] else label
 
 
-def _event_item_payload(entry: JsonObject) -> JsonObject:
-    """把展开后的日程行收敛为 Widget 与日历同步共用的公开字段。"""
+def _agenda_item_payload(entry: JsonObject) -> JsonObject:
+    """日程摘要里的一项：标题、开始时刻和所在日期。"""
 
     return {
-        "id"        : entry["id"],
         "title"     : entry["title"],
-        "subtitle"  : entry["subtitle"],
         "meta"      : _format_event_meta(entry),
         "day"       : entry["day"],
         "start_time": entry["start_time"],
-        "end_time"  : entry["end_time"],
-        "location"  : entry["location"],
     }
+
+
+def _calendar_item_payload(entry: JsonObject) -> JsonObject:
+    """日历同步里的一项：Scriptable 写入 iOS 日历所需的字段。"""
+
+    return {key: entry[key] for key in ("id", "title", "start_time", "end_time", "location")}
 
 
 def _format_task_meta(task: JsonObject, today_key: str) -> str:
@@ -149,7 +151,6 @@ def _event_rows(db: Database, owner_id: str, start_day: date, end_day: date) -> 
                     **display,
                     "id"           : event.id,
                     "day"          : day,
-                    "subtitle"     : entry["subtitle"],
                     "start_time"   : wall_time(entry["start_epoch_ms"]),
                     "end_time"     : wall_time(entry["end_epoch_ms"]) if end else "",
                     "sort_time"    : datetime.fromisoformat(entry["start_time"]),
@@ -177,7 +178,7 @@ def _build_agenda(db: Database, owner_id: str, now: datetime) -> dict[str, Any]:
         "date"          : {"weekday": CN_WEEKDAYS[now.weekday()], "day": now.day},
         "today_count"   : sum(1 for row in rows if row["day"] == today_key),
         "tomorrow_count": sum(1 for row in rows if row["day"] == tomorrow_key),
-        "items"         : [_event_item_payload(row) for row in list(upcoming.values())[:5]],
+        "items"         : [_agenda_item_payload(row) for row in list(upcoming.values())[:5]],
         "empty_text"    : "最近没有安排",
     }
 
@@ -202,7 +203,7 @@ def build_widget_calendar(
     # 跨天日程每天一行，日历同步按条目 ID 收敛成一条；同名、同开始时刻的不同条目都保留。
     items: dict[str, JsonObject] = {}
     for row in _event_rows(db, owner_id, start_day, end_day):
-        items.setdefault(row["id"], _event_item_payload(row))
+        items.setdefault(row["id"], _calendar_item_payload(row))
 
     user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
     return {
@@ -279,7 +280,6 @@ def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObjec
         "items"  : [
             {
                 "title"           : _title_text(item.title, fallback="未命名账目"),
-                "meta"            : f"{item.ledger_category} · {item.ledger_date}",
                 "transaction_type": item.transaction_type,
                 "amount_text"     : _ledger_amount_text(item),
             }
@@ -295,14 +295,11 @@ def _build_note_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
     overview = build_notes_widget_overview(db, owner_id, limit=5)
 
     return {
-        "section": "notes",
-        "title"  : "笔记",
-        "path"   : _LINKS["notes"],
-        "summary": {"primary": f"{overview['total_count']} 条笔记"},
-        "items"  : [
-            {"title": _title_text(note["title"]), "meta": note["category"]}
-            for note in overview["recent_notes"]
-        ],
+        "section"   : "notes",
+        "title"     : "笔记",
+        "path"      : _LINKS["notes"],
+        "summary"   : {"primary": f"{overview['total_count']} 条笔记"},
+        "items"     : [{"title": _title_text(note["title"])} for note in overview["recent_notes"]],
         "empty_text": "最近没有笔记更新",
     }
 
@@ -322,7 +319,7 @@ def build_widget_summary(
     base: JsonObject = {
         "generated_at": current.isoformat(),
         "agenda"      : _build_agenda(db=db, owner_id=owner_id, now=current),
-        "links"       : dict(_LINKS),
+        "links"       : {"dashboard": _LINKS["dashboard"], "events": _LINKS["events"]},
     }
     if resolved_section == "all":
         base["panels"] = {

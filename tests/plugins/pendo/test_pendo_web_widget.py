@@ -144,8 +144,8 @@ def test_widget_summary_returns_agenda_and_task_panel(client, db):
     assert data["panel"]["title"] == "待办"
     assert data["panel"]["summary"]["primary"] == "2 项待办"
     assert [item["title"] for item in data["panel"]["items"][:2]] == ["处理周报", "整理收据"]
-    assert data["links"]["events"] == "#/events"
-    assert data["links"]["tasks"] == "#/tasks"
+    assert data["links"] == {"dashboard": "#/dashboard", "events": "#/events"}
+    assert data["panel"]["path"] == "#/tasks"
 
 
 def test_widget_calendar_sync_returns_gap_and_full_unbounded_item_list(client, db):

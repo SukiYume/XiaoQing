@@ -187,7 +187,7 @@ function renderActiveTaskItem(task) {
 }
 
 function renderCompletedTaskItem(task) {
-    const completedAt = task.completed_at || task.updated_at || '';
+    const completedAt = task.completed_at;
     return `
         <article class="card dashboard-task-item is-completed">
             <span class="dashboard-task-complete-dot" aria-hidden="true"></span>

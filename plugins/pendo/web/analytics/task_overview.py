@@ -29,7 +29,6 @@ _TASK_PAYLOAD_FIELDS = (
     "completed_at",
     "cancelled_at",
     "created_at",
-    "updated_at",
     "version",
 )
 

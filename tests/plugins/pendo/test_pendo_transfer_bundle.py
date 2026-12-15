@@ -178,7 +178,7 @@ def test_inspect_preserves_source_lines_and_retries_only_valid_rows(client, db, 
 
     first = preview()
     assert first["summary"]["types"] == ["note"]
-    assert first["bundle_id"] == "four-notes" and not first["already_imported"]
+    assert not first["already_imported"]
     assert first["counts"]["valid"] == 1 and first["samples"][0]["title"] == "有效笔记"
     assert sorted((e["path"], e["line"]) for e in first["errors"]) == [
         (path, 1),

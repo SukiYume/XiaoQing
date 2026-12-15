@@ -398,14 +398,11 @@ async def inspect_import(
     return {
         "ok"  : True,
         "data": {
-            "summary": {"types": _bundle_types(parsed), "files": len(parsed.file_summaries)},
-            "files"  : parsed.file_summaries,
+            "summary": {"types": _bundle_types(parsed)},
             "counts" : {
-                "valid"        : len(valid_records) + len(parsed.event_collections),
-                "errors"       : len(errors),
-                "total_samples": len(valid_records),
+                "valid" : len(valid_records) + len(parsed.event_collections),
+                "errors": len(errors),
             },
-            "bundle_id"       : bundle_id,
             "already_imported": already_imported,
             "errors"          : errors,
             "samples"         : [

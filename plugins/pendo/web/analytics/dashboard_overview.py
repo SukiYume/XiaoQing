@@ -16,7 +16,7 @@ ScheduledEvent = tuple[date, JsonObject]
 
 # 看板页每类条目只读取这些字段。
 _ACTIVE_TASK_FIELDS    = ("id", "title", "priority", "category", "deadline_at", "plan_date")
-_COMPLETED_TASK_FIELDS = ("title", "completed_at", "updated_at")
+_COMPLETED_TASK_FIELDS = ("title", "completed_at")
 _LEDGER_FIELDS         = (
     "title",
     "ledger_category",
@@ -129,10 +129,10 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
             filters={
                 "type"      : "task",
                 "status"    : "done",
-                "sort_field": "updated_at",
+                "sort_field": "completed_at",
                 "sort_order": "DESC",
             },
-            limit=16,
+            limit=4,
         ),
     )
 
@@ -143,7 +143,7 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
         "end_date"  : today,
     }
     recent_ledger = db.get_items(
-        owner_id, {**month_filters, "sort_field": "ledger_date", "sort_order": "DESC"}, limit=8
+        owner_id, {**month_filters, "sort_field": "ledger_date", "sort_order": "DESC"}, limit=5
     )
     month_ledger = db.aggregate_ledger_amounts_by_day(owner_id, month_filters)
     by_currency  = db.aggregate_ledger_by_currency(owner_id, month_filters)
@@ -166,7 +166,6 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
     recent_diary_count, recent_completed_count = _recent_counts(
         db, owner_id, user_timezone, current - timedelta(days=30), current
     )
-    tasks_completed.sort(key=lambda task: task.completed_at or task.updated_at, reverse=True)
 
     return {
         "summary": {
@@ -179,7 +178,7 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
         "events_agenda": events_agenda,
         "tasks"        : {
             "active"   : [_fields(task, _ACTIVE_TASK_FIELDS) for task in active_tasks],
-            "completed": [_fields(task, _COMPLETED_TASK_FIELDS) for task in tasks_completed[:4]],
+            "completed": [_fields(task, _COMPLETED_TASK_FIELDS) for task in tasks_completed],
         },
         "recent_ledger"     : [_fields(item, _LEDGER_FIELDS) for item in recent_ledger],
         "spending_trend"    : spending_trend,

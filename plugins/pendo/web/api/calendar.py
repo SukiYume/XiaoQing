@@ -21,6 +21,12 @@ from ..deps import get_access, get_account, get_db
 router = APIRouter()
 
 
+def _digest(key: str) -> str:
+    """订阅密钥的 SHA-256；库里只存摘要。"""
+
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
 @router.post("/settings/calendar-subscription")
 def issue_subscription(
     response: Response, account: str = Depends(get_account), db: Database = Depends(get_db)
@@ -30,13 +36,12 @@ def issue_subscription(
     记下登录的账号，读取时再换算成主账号，解绑后旧地址就读不到主账号的日程。
     """
 
-    key    = secrets.token_urlsafe(32)
-    digest = hashlib.sha256(key.encode()).hexdigest()
+    key = secrets.token_urlsafe(32)
     with db.transaction(immediate=True) as conn:
         conn.execute(
             """INSERT INTO calendar_subscriptions (owner_id, token_digest) VALUES (?, ?)
                ON CONFLICT(owner_id) DO UPDATE SET token_digest = excluded.token_digest""",
-            (account, digest),
+            (account, _digest(key)),
         )
     response.headers["Cache-Control"] = "private, no-store"
     return {"ok": True, "data": {"path": f"api/calendar/pendo.ics?key={key}"}, "message": ""}
@@ -100,11 +105,13 @@ def download_calendar(
     headers = {"Cache-Control": "private, no-store"}
     if not key:
         return Response(status_code=404, headers=headers)
-    conn   = db.get_connection()
-    digest = hashlib.sha256(key.encode()).hexdigest()
-    owner  = conn.execute(
-        "SELECT owner_id FROM calendar_subscriptions WHERE token_digest = ?", (digest,)
-    ).fetchone()
+    owner = (
+        db.get_connection()
+        .execute(
+            "SELECT owner_id FROM calendar_subscriptions WHERE token_digest = ?", (_digest(key),)
+        )
+        .fetchone()
+    )
     if owner is None:
         return Response(status_code=404, headers=headers)
     owner_id = access.resolve_owner(owner[0])

@@ -87,23 +87,24 @@ def _ledger(
         params,
     ).fetchall()
 
-    trend = [{"income": 0.0, "expense": 0.0} for _ in axis.slots]
-    totals = {"income": 0.0, "expense": 0.0, "transfer": 0.0, "count": len(rows)}
+    trend                             = [{"income": 0.0, "expense": 0.0} for _ in axis.slots]
+    totals                            = {"income": 0.0, "expense": 0.0, "count": len(rows)}
     expense : defaultdict[str, float] = defaultdict(float)
     income  : defaultdict[str, float] = defaultdict(float)
     accounts: defaultdict[str, float] = defaultdict(float)
-    amounts = [0] * len(AMOUNT_BUCKETS)
-    weekdays = [0.0] * 7
+    amounts                           = [0] * len(AMOUNT_BUCKETS)
+    weekdays                          = [0.0] * 7
     for ledger_date, kind, category, account, cents in rows:
         amount   = (cents or 0) / 100
         day      = date.fromisoformat(ledger_date)
         position = axis.index(day)
-        totals[kind] += amount
         if kind == "income":
+            totals["income"] += amount
             income[category] += amount
             if position is not None:
                 trend[position]["income"] += amount
         elif kind == "expense":
+            totals["expense"] += amount
             expense[category] += amount
             accounts[account] += amount
             weekdays[day.weekday()] += amount
@@ -215,7 +216,7 @@ def _tasks(
     return {
         "totals"    : totals,
         "flow"      : flow,
-        "priorities": [{"priority": level, "value": priorities[level]} for level in range(1, 6)],
+        "priorities": [{"value": priorities[level]} for level in range(1, 6)],
         "plans"     : [
             {"name": name, "value": plans[name]}
             for name in ("已逾期", "今天", "7 天内", "更晚", "未安排")
@@ -367,10 +368,9 @@ def build_stats_overview(
     currencies = sorted(db.aggregate_ledger_by_currency(owner_id, {"type": "ledger"}))
     return {
         "range": {
-            "start"      : start.isoformat(),
-            "end"        : end.isoformat(),
-            "granularity": axis.granularity,
-            "buckets"    : [label for _key, label in axis.slots],
+            "start"  : start.isoformat(),
+            "end"    : end.isoformat(),
+            "buckets": [label for _key, label in axis.slots],
         },
         "currency"  : currency,
         "currencies": currencies,

@@ -256,8 +256,7 @@ def test_import_execute_restores_event_collection_before_leaf_events(client, db,
     inspect_data = inspect_response.json()["data"]
     assert inspect_data["summary"]["types"] == ["event"]
     assert inspect_data["counts"]["valid"] == 2
-    assert inspect_data["counts"]["total_samples"] == 1
-    assert any(file["type"] == "event_collection" for file in inspect_data["files"])
+    assert len(inspect_data["samples"]) == 1
 
     assert _import(client, auth_headers, bundle_bytes)["inserted"] == 2
     (event,) = db.get_items(OWNER_ID, filters={"type": "event"})
