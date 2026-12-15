@@ -109,7 +109,7 @@ export function trendChart({ labels, series, format, label }) {
         .join('');
 
     return `
-        <figure class="chart chart-trend" role="img" aria-label="${escapeHtml(label)}">
+        <figure class="chart" role="img" aria-label="${escapeHtml(label)}">
             ${legend(series)}
             <div class="chart-body">
                 <div class="chart-y" aria-hidden="true">${ticks.map((tick) => `<span style="top:${y(tick)}%">${escapeHtml(format(tick))}</span>`).join('')}</div>
@@ -131,7 +131,7 @@ export function columnChart({ labels, series, marker, format, label }) {
     const max = Math.max(...series.flatMap((row) => row.values), ...(marker?.values ?? []), 1);
     const top = series.length === 1 ? series[0].values.indexOf(Math.max(...series[0].values)) : -1;
     return `
-        <figure class="chart chart-columns" role="img" aria-label="${escapeHtml(label)}">
+        <figure class="chart" role="img" aria-label="${escapeHtml(label)}">
             ${legend(marker ? [...series, { ...marker, marker: true }] : series)}
             <div class="chart-bars" style="--groups:${labels.length}">
                 ${labels
@@ -216,7 +216,7 @@ export function yearCalendar({ year, kinds, days, color, label }) {
 export function stackBar({ parts, format, label }) {
     const total = parts.reduce((sum, part) => sum + part.value, 0);
     return `
-        <figure class="chart chart-stack" role="img" aria-label="${escapeHtml(label)}">
+        <figure class="chart" role="img" aria-label="${escapeHtml(label)}">
             <div class="chart-stack-bar">${parts
                 .filter((part) => part.value)
                 .map(({ name, value, color }) => `<i style="--series:${color};flex-grow:${value}" data-tip="${escapeHtml(`${name}：${format(value)}，${Math.round(percent(value, total))}%`)}"></i>`)

@@ -98,7 +98,6 @@ export function showModal(title, contentValue, { footer, onClose = null }) {
 
     const focusTarget = document.activeElement;
     const instance    = document.createElement('div');
-    instance.className = 'modal-instance';
     instance.style.display = 'contents';
     instance.append(header, body, footerElement);
     content.replaceChildren(instance);

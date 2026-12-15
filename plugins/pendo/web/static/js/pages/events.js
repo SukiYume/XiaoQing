@@ -399,7 +399,7 @@ function renderTimelinePage() {
                     </div>
                 `
                         : `
-                    <div class="empty events-empty events-timeline-empty">
+                    <div class="empty events-empty">
                         <strong>当前筛选下没有日程</strong>
                         <p>可以放宽筛选条件，或者直接新建一条新的日程。</p>
                     </div>
@@ -432,7 +432,7 @@ function renderCalendarPage() {
 function renderPage() {
     if (!_container) return;
     _container.innerHTML = `
-        <div class="page events-page">
+        <div class="page">
             ${renderHero()}
             ${renderFilters()}
             ${_state.loading || !_state.overview ? renderLoading() : _state.viewMode === 'calendar' ? renderCalendarPage() : renderTimelinePage()}

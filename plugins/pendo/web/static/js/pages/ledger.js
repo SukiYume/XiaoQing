@@ -409,7 +409,7 @@ function renderPage() {
     captureQuickAddDraft();
 
     _container.innerHTML = `
-        <div class="page ledger-page">
+        <div class="page">
             ${pageHeader({
                 eyebrow: 'LEDGER',
                 title: '记账',

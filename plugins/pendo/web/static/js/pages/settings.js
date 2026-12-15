@@ -37,7 +37,7 @@ function toggleRow(id, title, description, checked) {
 function renderPage() {
     if (!_settings) {
         _container.innerHTML = `
-            <div class="page settings-shell" aria-busy="${_loadError ? 'false' : 'true'}">
+            <div class="page" aria-busy="${_loadError ? 'false' : 'true'}">
                 <div class="panel settings-panel" role="status" aria-live="polite">
                     <h3>${_loadError ? '设置加载失败' : '正在加载设置...'}</h3>
                     ${_loadError ? `<p>${escapeHtml(_loadError)}</p><button class="btn btn-primary" id="settings-retry" type="button">重新加载</button>` : ''}
@@ -55,7 +55,7 @@ function renderPage() {
 
     const toggles = _settings.settings_json;
     _container.innerHTML = `
-        <div class="page settings-shell">
+        <div class="page">
             <div class="settings-stack">
                 ${pageHeader({
                     eyebrow: 'SETTINGS',

@@ -279,7 +279,7 @@ function renderInsights(model) {
     const maxBar     = Math.max(1, ...model.completion_bars.map((item) => item.count));
     return `
         <section class="tasks-layout">
-            <div class="panel tasks-panel">
+            <div class="panel">
                 <div class="tasks-panel-head">
                     <div>
                         <h3>执行状态</h3>
@@ -324,7 +324,7 @@ function renderInsights(model) {
                     </div>
                 </div>
             </div>
-            <div class="panel tasks-panel">
+            <div class="panel">
                 <div class="tasks-panel-head">
                     <div>
                         <h3>计划分布</h3>
@@ -354,7 +354,7 @@ function renderInsights(model) {
                                 )
                                 .join('')}
                         </div>`
-                            : `<div class="empty tasks-empty">当前没有带计划日期的未完成任务；如果录入了文字分类，可以直接用上方筛选器查看。</div>`
+                            : `<div class="empty">当前没有带计划日期的未完成任务；如果录入了文字分类，可以直接用上方筛选器查看。</div>`
                     }
                     ${model.text_category_count ? `<div class="tag task-pill" style="margin-top:14px;">${model.text_category_count} 个文字分类可筛选</div>` : ''}
                 </div>
@@ -444,7 +444,7 @@ function renderSection(title, subtitle, tasks) {
             ${
                 tasks.length
                     ? `<div class="tasks-task-list">${tasks.map(taskRowHTML).join('')}</div>`
-                    : `<div class="empty tasks-empty">当前没有内容。</div>`
+                    : `<div class="empty">当前没有内容。</div>`
             }
         </section>`;
 }
@@ -504,7 +504,7 @@ function renderBoardView(model) {
                         ${
                             column.tasks.length
                                 ? column.tasks.map(boardCardHTML).join('')
-                                : `<div class="empty tasks-empty">暂无任务</div>`
+                                : `<div class="empty">暂无任务</div>`
                         }
                     </div>
                     ${column.key === 'open' ? `<div class="tasks-board-add"><button type="button" id="tasks-add-board">＋ 添加任务</button></div>` : ''}
@@ -536,14 +536,14 @@ function renderPage() {
     if (!_container) return;
 
     if (_loading && !_tasks) {
-        _container.innerHTML = `<div class="page tasks-shell" aria-busy="true"><div class="empty tasks-empty" role="status" aria-live="polite">正在加载待办...</div></div>`;
+        _container.innerHTML = `<div class="page" aria-busy="true"><div class="empty" role="status" aria-live="polite">正在加载待办...</div></div>`;
         return;
     }
 
     if (_loadError && !_tasks) {
         _container.innerHTML = `
-            <div class="page tasks-shell">
-                <div class="empty tasks-empty" role="alert">
+            <div class="page">
+                <div class="empty" role="alert">
                     <p>待办加载失败：${escapeHtml(_loadError)}</p>
                     <button type="button" class="btn btn-secondary" id="tasks-retry">重新加载</button>
                 </div>
@@ -556,7 +556,7 @@ function renderPage() {
     const model = deriveDisplayModel(tasks);
 
     _container.innerHTML = `
-        <div class="page tasks-shell" aria-busy="${_loading}">
+        <div class="page" aria-busy="${_loading}">
             ${renderHero(model)}
             ${renderFilters()}
             ${renderWorkspace(model)}

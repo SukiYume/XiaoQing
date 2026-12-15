@@ -128,7 +128,7 @@ function renderPage() {
             (_state.import.inspecting || _state.import.executing)) ||
         (_state.tab === 'history' && _state.history.loading);
     _container.innerHTML = `
-        <div class="page transfer-shell" aria-busy="${busy}">
+        <div class="page" aria-busy="${busy}">
             <div class="transfer-stack">
                 ${pageHeader({
                     eyebrow: 'TRANSFER',

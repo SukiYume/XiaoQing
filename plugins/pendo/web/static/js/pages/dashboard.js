@@ -313,7 +313,7 @@ function buildDashboardMarkup(data) {
     const cny         = data.ledger_by_currency.CNY || NO_CNY_TOTALS;
 
     return `
-        <div class="page dashboard-page">
+        <div class="page">
             ${buildHero(summary, cny)}
             ${renderSummaryCards(summary, cny)}
             <div class="dashboard-grid">

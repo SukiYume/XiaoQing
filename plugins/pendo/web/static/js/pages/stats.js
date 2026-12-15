@@ -317,7 +317,7 @@ function paint(state) {
             <div class="stats-lead">${insights(data)}${activity(data)}</div>
             <div class="stats-wall">${wall.join('')}</div>`;
     }
-    state.root.innerHTML = `<div class="page stats-page">${header(state)}${customRange(state)}<div aria-live="polite">${body}</div></div>`;
+    state.root.innerHTML = `<div class="page">${header(state)}${customRange(state)}<div aria-live="polite">${body}</div></div>`;
 
     state.root.querySelectorAll('[data-range]').forEach((button) => {
         button.onclick = () => {
