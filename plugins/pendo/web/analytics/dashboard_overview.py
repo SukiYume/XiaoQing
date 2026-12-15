@@ -107,8 +107,8 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
     today             = today_date.isoformat()
 
     active_task_count = db.count_items(owner_id, {"type": "task", "status": "open"})
-    active_tasks = db.get_active_task_preview(owner_id, limit=8)
-    tasks_completed = db.get_items(
+    active_tasks      = db.get_active_task_preview(owner_id)
+    tasks_completed   = db.get_items(
         owner_id,
         filters={
             "type"      : "task",

@@ -584,6 +584,8 @@ class TaskHandler(DbOpsMixin):
             filters["status"] = options.status
         elif (options.range_token or options.shortcut) and not options.show_all:
             filters["status"] = TaskStatus.OPEN.value
+        if options.priority is not None:
+            filters["priority"] = options.priority
         return filters
 
     async def list_tasks(self, user_id: str, filter_str: str) -> CommandMessage:
@@ -626,7 +628,6 @@ class TaskHandler(DbOpsMixin):
             time_range        = time_range,
             shortcut          = options.shortcut,
             now               = user_now,
-            priority          = options.priority,
         )
         tasks = cast(list[TaskItem], rows)
 

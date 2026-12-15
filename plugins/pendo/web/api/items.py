@@ -328,9 +328,9 @@ def item_date_bounds(
             filters[key] = value
     if category := clean_optional_text(category):
         filters[category_column(item_type)] = category
-    bounds = db.get_item_date_bounds(
-        owner_id, item_type, currency=currency_query(currency), filters=filters
-    )
+    if currency := currency_query(currency):
+        filters["currency"] = currency
+    bounds = db.get_item_date_bounds(owner_id, item_type, filters)
     return {"ok": True, "data": bounds, "message": ""}
 
 

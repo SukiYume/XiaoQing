@@ -506,46 +506,40 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             )
         return details
 
-    def batch_soft_delete(
-        self,
-        item_ids: list[str],
-        owner_id: str,
-        *,
-        item_type: str | None        = None,
-        operation_action: str | None = None,
-    ) -> int:
-        """原子软删除真实匹配的条目，并同步附属数据和可选审计日志。"""
-        requested_ids = unique_ids(item_ids)
-        if not requested_ids:
-            return 0
+    def delete_category(self, owner_id: str, item_type: str, category: str) -> int:
+        """原子软删除所有者 ``item_type`` 类条目里 ``category`` 分类下的全部条目，返回删除的条数。
+
+        附属的提醒队列和全文索引一起清掉，每条记一行删除日志，撤销时整批恢复。
+        """
         now = utc_now_iso()
         with self.transaction(immediate=True) as conn:
-            cursor      = conn.cursor()
-            deleted_ids = self._select_owner_item_ids(
-                cursor, owner_id, requested_ids, deleted=False, item_type=item_type
-            )
+            cursor = conn.cursor()
+            rows   = cursor.execute(
+                "SELECT id FROM items WHERE owner_id = ? AND type = ? AND category = ? "
+                "AND deleted = 0 ORDER BY id",
+                (owner_id, item_type, category),
+            ).fetchall()
+            deleted_ids = [str(row["id"]) for row in rows]
             for batch, placeholders in id_batches(deleted_ids):
                 cursor.execute(
                     "UPDATE items SET deleted = 1, deleted_at = ?, updated_at = ?, "
-                    f"version = version + 1 WHERE id IN ({placeholders}) "
-                    "AND owner_id = ? AND deleted = 0",
-                    [now, now, *batch, owner_id],
+                    f"version = version + 1 WHERE id IN ({placeholders})",
+                    [now, now, *batch],
                 )
                 self._drop_deleted_item_queues(cursor, batch)
 
-            if operation_action:
-                # 每次删除操作有自己的批次标识：同一秒内的两次独立删除不会被一次撤销一起恢复。
-                batch_id = uuid.uuid4().hex
-                for item_id in deleted_ids:
-                    self._log_operation_with_cursor(
-                        cursor,
-                        user_id    = owner_id,
-                        action     = operation_action,
-                        item_type  = item_type,
-                        item_id    = item_id,
-                        details    = {"delete_batch_id": batch_id},
-                        created_at = now,
-                    )
+            # 每次删除操作有自己的批次标识：同一秒内的两次独立删除不会被一次撤销一起恢复。
+            batch_id = uuid.uuid4().hex
+            for item_id in deleted_ids:
+                self._log_operation_with_cursor(
+                    cursor,
+                    user_id    = owner_id,
+                    action     = f"delete_{item_type}",
+                    item_type  = item_type,
+                    item_id    = item_id,
+                    details    = {"delete_batch_id": batch_id},
+                    created_at = now,
+                )
         return len(deleted_ids)
 
     @staticmethod
@@ -565,22 +559,14 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         owner_id: str,
         item_ids: list[str],
         *,
-        deleted: bool | None  = None,
-        item_type: str | None = None,
+        deleted: bool,
     ) -> list[str]:
-        """按用户、删除状态和可选类型筛 ID，并保持调用方原有顺序。"""
+        """按用户和删除状态筛 ID，并保持调用方原有顺序。"""
         matched: set[str] = set()
         for batch, placeholders in id_batches(item_ids):
-            where             = ["owner_id = ?", f"id IN ({placeholders})"]
-            params: list[Any] = [owner_id, *batch]
-            if deleted is not None:
-                where.append("deleted = ?")
-                params.append(int(deleted))
-            if item_type is not None:
-                where.append("type = ?")
-                params.append(item_type)
             rows = cursor.execute(
-                f"SELECT id FROM items WHERE {' AND '.join(where)}", params
+                f"SELECT id FROM items WHERE owner_id = ? AND deleted = ? AND id IN ({placeholders})",
+                [owner_id, int(deleted), *batch],
             ).fetchall()
             matched.update(str(row["id"]) for row in rows)
         return [item_id for item_id in item_ids if item_id in matched]
@@ -982,8 +968,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self,
         owner_id: str,
         item_type: str,
-        *,
-        currency: str | None           = None,
         filters: dict[str, Any] | None = None,
     ) -> dict[str, str]:
         """按用户时区独立聚合有效条目的最早日期与最晚日期。"""
@@ -999,8 +983,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             raise ValueError("Unsupported item type")
         zone                             = TimezoneHelper.get_user_timezone(owner_id, self).key
         resolved_filters: dict[str, Any] = {**(filters or {}), "type": item_type}
-        if currency:
-            resolved_filters["currency"] = currency
         where, params = self._resolved_list_conditions(owner_id, resolved_filters)
         aggregates = []
         for field in fields:
@@ -1018,15 +1000,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         ends   = [str(row[index]) for index in range(1, len(row), 2) if row[index]]
         return {"start": min(starts, default=""), "end": max(ends, default="")}
 
-    def get_item_ids(self, owner_id: str, filters: dict[str, Any] | None = None) -> list[str]:
-        """只读取匹配条目的 ID，供批量操作避免物化完整对象。"""
-
-        where, params = self._item_list_conditions(owner_id, filters)
-        rows = self.get_connection().execute(
-            f"SELECT id FROM items WHERE {' AND '.join(where)} ORDER BY id", params
-        )
-        return [str(row["id"]) for row in rows.fetchall()]
-
     def get_task_command_list(
         self,
         owner_id: str,
@@ -1039,13 +1012,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         time_range: tuple[datetime, datetime] | None = None,
         shortcut: str | None                         = None,
         now: datetime | None                         = None,
-        priority: int | None                         = None,
     ) -> tuple[list[Item], int, dict[str, dict[str, int]]]:
         """数据库完成待办筛选、计数和分页；完整对象仅为展示页解码。"""
         where, params = self._item_list_conditions(owner_id, {**filters, "type": "task"})
-        if priority is not None:
-            where.append("priority = ?")
-            params.append(priority)
         zone = TimezoneHelper.get_user_timezone(owner_id, self)
         if time_range is not None:
             start, end = time_range
@@ -1122,11 +1091,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         order = "updated_at DESC, created_at DESC, id DESC"
         return self._command_page(condition, params, order, limit, offset), total, categories
 
-    def get_note_backlinks(self, owner_id: str, note_id: str, *, limit: int = 10) -> list[Item]:
-        """用 JSON1 精确读取直接关联指定笔记的其他笔记。"""
+    def get_note_backlinks(self, owner_id: str, note_id: str) -> list[Item]:
+        """用 JSON1 精确读取直接关联指定笔记的其他笔记，最近改过的 10 条。"""
 
-        if limit <= 0:
-            return []
         rows = (
             self.get_connection()
             .execute(
@@ -1148,9 +1115,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 )
               )
             ORDER BY i.updated_at DESC, i.created_at DESC, i.id DESC
-            LIMIT ?
+            LIMIT 10
             """,
-                (owner_id, ItemType.NOTE.value, note_id, note_id, note_id, limit),
+                (owner_id, ItemType.NOTE.value, note_id, note_id, note_id),
             )
             .fetchall()
         )
@@ -1225,11 +1192,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             if row["ledger_date"]
         }
 
-    def get_active_task_preview(self, owner_id: str, *, limit: int = 8) -> list[Item]:
-        """按看板业务顺序读取有界的未完成待办预览。"""
+    def get_active_task_preview(self, owner_id: str) -> list[Item]:
+        """按看板业务顺序读取前 8 条未完成待办。"""
 
-        if limit <= 0:
-            return []
         rows = (
             self.get_connection()
             .execute(
@@ -1239,9 +1204,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
               AND status = 'open'
             ORDER BY priority,
                      plan_date NULLS LAST, deadline_at NULLS LAST, created_at, id
-            LIMIT ?
+            LIMIT 8
             """,
-                (owner_id, ItemType.TASK.value, limit),
+                (owner_id, ItemType.TASK.value),
             )
             .fetchall()
         )

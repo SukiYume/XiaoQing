@@ -154,19 +154,11 @@ class DbOpsMixin:
     async def _delete_category(
         self, owner_id: str, category: str, item_type: ItemType
     ) -> dict[str, Any]:
-        """按所有者选择本分类条目，在一次数据库事务中软删除并记录撤销日志。"""
-        kind  = item_type.value
-        label = TYPE_LABELS[kind]
-        ids   = await run_sync(self.db.get_item_ids, owner_id, {"type": kind, "category": category})
-        if not ids:
+        """在一次数据库事务中软删除所有者本分类的条目，并记录撤销日志。"""
+        label = TYPE_LABELS[item_type.value]
+        count = await run_sync(self.db.delete_category, owner_id, item_type.value, category)
+        if not count:
             return {"status": "success", "message": f"📂 分类 {category} 下没有{label}"}
-        count = await run_sync(
-            self.db.batch_soft_delete,
-            ids,
-            owner_id,
-            item_type        = kind,
-            operation_action = f"delete_{kind}",
-        )
         return {
             "status" : "success",
             "message": f"🗑️ 已删除分类 {category} 下的 {count} 个{label}\n\n{PendoConfig.UNDO_HINT}",

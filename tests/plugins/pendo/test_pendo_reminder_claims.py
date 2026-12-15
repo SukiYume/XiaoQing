@@ -90,7 +90,7 @@ def test_owner_mismatch_cannot_delete_item_auxiliary_rows(db):
     seed_sent_reminder(db, item_id, "2030-01-01T09:00:00+00:00")
 
     assert not db.delete_item(item_id, owner_id="u-other")
-    assert db.batch_soft_delete([item_id], "u-other") == 0
+    assert db.delete_category("u-other", "event", "未分类") == 0
 
     assert db.get_item(item_id, "u-owner") is not None
     assert len(db.get_reminder_logs(item_id)) == 1
@@ -99,24 +99,31 @@ def test_owner_mismatch_cannot_delete_item_auxiliary_rows(db):
     assert [item.id for item in results] == [item_id]
 
 
-def test_batch_soft_delete_logs_and_cleans_only_actual_matches(db):
+def test_category_delete_logs_and_cleans_only_actual_matches(db):
     first, second = "2030-01-01T00:00:00+00:00", "2030-01-02T00:00:00+00:00"
     for item_id in ("matched-a", "matched-b"):
-        insert_item(db, "u-batch-delete", "task", item_id, id=item_id, remind_times=[first, second])
-    insert_item(db, "u-batch-delete", "note", "不应删除", id="wrong-type")
+        insert_item(
+            db,
+            "u-batch-delete",
+            "task",
+            item_id,
+            id           = item_id,
+            category     = "工作",
+            remind_times = [first, second],
+        )
+    insert_item(db, "u-batch-delete", "note", "不应删除", id="wrong-type", category="工作")
+    insert_item(db, "u-batch-delete", "task", "不应删除", id="other-category", category="生活")
+    insert_item(db, "u-other", "task", "不应删除", id="other-owner", category="工作")
     seed_sent_reminder(db, "matched-a", first)
 
-    affected = db.batch_soft_delete(
-        ["matched-a", "missing", "wrong-type", "matched-b", "matched-a"],
-        "u-batch-delete",
-        item_type        = "task",
-        operation_action = "delete_task",
-    )
+    affected = db.delete_category("u-batch-delete", "task", "工作")
 
     assert affected == 2
     assert db.get_item("matched-a", "u-batch-delete") is None
     assert db.get_item("matched-b", "u-batch-delete") is None
     assert db.get_item("wrong-type", "u-batch-delete") is not None
+    assert db.get_item("other-category", "u-batch-delete") is not None
+    assert db.get_item("other-owner", "u-other") is not None
     conn = db.get_connection()
     assert [row["remind_time"] for row in db.get_reminder_logs("matched-a")] == [first]
     assert db.get_reminder_logs("matched-b") == []
