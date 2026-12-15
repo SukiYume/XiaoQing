@@ -249,14 +249,13 @@ async def test_members_cannot_crowd_out_bot_admins(runtime, tmp_path):
     def start(chat: ChatRef, goal: str, *, admin: bool = False):
         return runtime.start(context, config, chat, request_text=goal, source="chat", admin=admin)
 
-    first = start(ChatRef(MEMBER_ID, GROUP_ID), "一")
+    first = start(ChatRef(MEMBER_ID, GROUP_ID), "整理观测笔记")
     assert not isinstance(first, str)
-    # 同一个人换个会话也算在一起。
+    # 同一个人换个会话也算在一起；回绝时说的是手上正在办的那件。
     again = start(ChatRef(MEMBER_ID, None), "二")
-    assert isinstance(again, str) and "你已经有 1 个任务在跑了" in again
+    assert isinstance(again, str) and "整理观测笔记" in again
     assert not isinstance(start(ChatRef(MEMBER_ID + 1, GROUP_ID), "三"), str)
-    full = start(ChatRef(MEMBER_ID + 2, GROUP_ID), "四")
-    assert isinstance(full, str) and "排满了" in full
+    assert isinstance(start(ChatRef(MEMBER_ID + 2, GROUP_ID), "四"), str)
 
     # 其他人的名额满了，Bot 管理员照样能开任务；管理员自己的名额另算。
     admin_tasks = [start(CHAT, goal, admin=True) for goal in ("五", "六")]

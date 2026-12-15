@@ -130,7 +130,8 @@ async def _start_and_wait(
 ) -> tuple[list[dict[str, Any]], AgentTask | None]:
     """启动并等待当轮结果；``request`` 是 ``AgentRuntime.start`` 的请求字段。
 
-    后台任务由执行阶段发送实际进度和最终结果。
+    当轮等不到结果时任务转到后台，由执行阶段发送进度和最终结果；这一轮回复模型动手时顺带说的那句话，
+    没说就不回。
     """
 
     config  = load_agent_config(context)
@@ -148,7 +149,7 @@ async def _start_and_wait(
     outcome = await runtime.wait_inline(context, started, config.inline_wait_seconds)
     if outcome is not None:
         return await runtime.inline_reply(context, started, outcome), started
-    return [], started
+    return (segments(started.preface) if started.preface else []), started
 
 
 def _handled(message: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
@@ -304,7 +305,7 @@ async def _act(
         message,
         task_id=task.task_id if task is not None else "",
         # 当轮做完时的结局（needs_user 是在等发起人回答）；转入后台的任务还没有结局。
-        status=task.status if task is not None and message else "",
+        status=task.status if task is not None and task.status != "running" else "",
     )
 
 

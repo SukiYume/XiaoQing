@@ -289,6 +289,8 @@ async def run_agent_loop(
 
         calls = parse_tool_calls(message)
         _append(messages, transcript, _assistant_message(message, calls))
+        if calls and (said := _message_content(message).strip()):
+            task.preface = said
         if not calls:
             text = _message_content(message).strip()
             if text and not task.notes:

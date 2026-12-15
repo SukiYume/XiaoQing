@@ -264,12 +264,15 @@ class AgentRuntime:
                 )
             return ""
         if config.max_member_tasks <= 0:
-            return "现在只有 Bot 管理员能让我动手做事。"
-        mine = sum(1 for task in pool if task.chat.owner == chat.owner)
-        if mine >= config.max_tasks_per_member:
-            return f"你已经有 {mine} 个任务在跑了，等它做完或者用 /agent stop 停掉再来。"
+            return "这类事我现在帮不了你。"
+        mine = [task for task in pool if task.chat.owner == chat.owner]
+        if len(mine) >= config.max_tasks_per_member:
+            return (
+                f"我还在帮你弄「{mine[-1].request_text[:30]}」，等这件办完再找我这个吧；"
+                "不想等了就跟我说一声停下。"
+            )
         if len(pool) >= config.max_member_tasks:
-            return f"大家的任务排满了（{len(pool)} 个在跑），过一会儿再来。"
+            return "这会儿手上帮大家办的事太多了，过一会儿再找我吧。"
         return ""
 
     def start(

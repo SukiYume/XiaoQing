@@ -280,22 +280,26 @@ async def test_chat_decision_and_triage_failure_fall_back_to_chat(context):
     assert "主人: 之前聊的" in messages[1]["content"]
 
 
-async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
-    context,
-):
+@pytest.mark.parametrize("said", ["", "我先跑起来，跑完告诉你"])
+async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(context, said):
+    """当轮等不到结果：这一轮只回模型动手时顺带说的那句（没说就不回），结果办完再发一次。"""
+
     release = asyncio.Event()
 
     async def slow(_route, _messages, _kwargs):
         await release.wait()
         return _final("跑完了")
 
+    start_work = ai_response(
+        said, [tool_call("update_plan", {"steps": [{"step": "跑", "status": "in_progress"}]})]
+    )
     context.agent_config["inline_wait_seconds"] = 0.05
-    context.ai.script = [_triage("task"), slow]
+    context.ai.script = [_triage("task"), start_work, slow]
     result = await agent_main.handle_turn(_turn("帮我跑个长任务"), context)
-    assert result is not None and result["segments"] == []
     # 转入后台的任务当轮还没有结局。
+    assert result is not None
     assert (
-        text_segments_text(result["segments"]) == ""
+        text_segments_text(result["segments"]) == said
         and result["status"] == ""
         and context.actions == []
     )

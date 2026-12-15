@@ -144,6 +144,8 @@ class AgentTask:
     inline_waiter   : asyncio.Future[Outcome] | None = field(default=None, repr=False)
     progress_sent   : int   = 0
     last_progress_at: float = 0.0
+    # 模型调用工具时顺带说的最近一句话（“我去找找”）：当轮等不到结果、任务转到后台时先把它发给发起人。
+    preface: str = ""
     # 发起这条任务的消息附带的引用文字与已下载到本地的图片。
     quoted_text                : str = ""
     image_files                : list[str] = field(default_factory=list)
