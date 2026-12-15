@@ -701,10 +701,6 @@ class SSHManager:
         client = paramiko.SSHClient()
         cleanup.callback(_close_resource, client)
         client.set_missing_host_key_policy(_KnownHostsOnly())
-        try:
-            client.load_system_host_keys()
-        except Exception as exc:
-            log.warning(LogEvent("host_keys.load_failed", error=exc))
         known_hosts = Path.home() / ".ssh" / "known_hosts"
         if known_hosts.exists():
             try:
