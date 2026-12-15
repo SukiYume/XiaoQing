@@ -8,12 +8,9 @@ from pathlib import Path, PurePosixPath
 
 from tests.helpers import REPOSITORY_ROOT, declared_files, packaging_config
 
-ROOT             = REPOSITORY_ROOT
-_SOURCE_SUFFIXES = {".py", ".pyi"}
-
 
 def _is_plugin_document(path: Path) -> bool:
-    """插件根目录包含使用说明和 Agent 运行时提示。"""
+    """插件根目录下给人看的说明（README 等）不进发行包；agent.md 是运行时读的提示，算资源。"""
 
     return path.suffix.lower() == ".md" and len(path.parts) == 3 and path.name != "agent.md"
 
@@ -35,13 +32,15 @@ def _package_files() -> list[str]:
             "core",
             "plugins",
         ],
-        cwd            = ROOT,
+        cwd            = REPOSITORY_ROOT,
         env            = env,
         check          = True,
         capture_output = True,
         encoding       = "utf-8",
     )
-    return [path for path in result.stdout.split("\0") if path and (ROOT / path).is_file()]
+    return [
+        path for path in result.stdout.split("\0") if path and (REPOSITORY_ROOT / path).is_file()
+    ]
 
 
 def _tracked_plugin_assets() -> set[str]:
@@ -50,7 +49,7 @@ def _tracked_plugin_assets() -> set[str]:
     return {
         path
         for path in _package_files()
-        if Path(path).suffix.lower() not in _SOURCE_SUFFIXES and not _is_plugin_document(Path(path))
+        if Path(path).suffix.lower() != ".py" and not _is_plugin_document(Path(path))
     }
 
 
@@ -65,13 +64,13 @@ def _pruned_source_dirs() -> list[PurePosixPath]:
 
     return [
         PurePosixPath(line.split(None, 1)[1].strip())
-        for line in (ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
+        for line in (REPOSITORY_ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
         if line.startswith("prune ")
     ]
 
 
 def _source_packages() -> set[str]:
-    """列出 核心、协议适配器和插件中所有含 Python 源码、且不在 prune 名单里的目录。"""
+    """core 和 plugins 下所有含 Python 源码、且不在 prune 名单里的目录。"""
 
     pruned             = _pruned_source_dirs()
     packages: set[str] = set()

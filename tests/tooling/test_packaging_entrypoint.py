@@ -10,11 +10,9 @@ import pytest
 import main as main_module
 from tests.helpers import REPOSITORY_ROOT
 
-ROOT = REPOSITORY_ROOT
-
 
 def test_main_module_is_declared_for_wheel_and_sdist():
-    with (ROOT / "pyproject.toml").open("rb") as file:
+    with (REPOSITORY_ROOT / "pyproject.toml").open("rb") as file:
         pyproject = tomllib.load(file)
 
     assert pyproject["project"]["scripts"]["xiaoqing"] == "main:cli"
