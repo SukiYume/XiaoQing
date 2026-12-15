@@ -131,10 +131,9 @@ def _hctx(context, agent, *config, seed: bool = True, model=None, **capabilities
 
 def _handled(text: str, task_id: str = "a1b2c3", **extra):
     return {
-        "handled"   : True,
-        "segments"  : [{"type": "text", "data": {"text": text}}],
-        "reply_text": text,
-        "task_id"   : task_id,
+        "handled" : True,
+        "segments": [{"type": "text", "data": {"text": text}}],
+        "task_id" : task_id,
         **extra,
     }
 
@@ -476,7 +475,7 @@ async def test_xc_free_chat_refuses_command_runner_tool_calls(mock_context):
     )
 
     assert model.calls == []
-    assert "不能作为工具调用" in reply[0]["data"]["text"]
+    assert reply.command_outcome.state == "error"
 
 
 async def test_concurrent_replies_keep_their_own_message_ids(mock_context):

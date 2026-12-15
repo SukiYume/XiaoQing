@@ -1,4 +1,5 @@
-"""角色自己的一天、全局心境、分句气泡、气泡间停顿、近况抽取的限频与私聊范围、兜底回复。"""
+"""她自己的一天（今天的小事、安排一次、细节）、近况抽取的私聊和群聊范围、话头改期，以及回复里的半截括号和
+发到一半过时的气泡。"""
 
 from __future__ import annotations
 
@@ -115,9 +116,9 @@ async def test_a_chat_turn_arranges_today_once_when_nothing_is_planned_yet(
 
 def test_unpaired_lenticular_brackets_copied_from_summaries_are_dropped():
     cfg = ResponsePostProcessConfig()
-    # 实测原样：读图摘要里的【】被抄了半截进回复。
-    assert process_llm_response("physlab2026@163.com】【。", cfg, bot_name="小青") == [
-        "physlab2026@163.com。"
+    # 读图摘要里的【】被抄了半截进回复。
+    assert process_llm_response("reader@example.com】【。", cfg, bot_name="小青") == [
+        "reader@example.com。"
     ]
     assert process_llm_response("【重要】周五交报告", cfg, bot_name="小青") == [
         "【重要】周五交报告"

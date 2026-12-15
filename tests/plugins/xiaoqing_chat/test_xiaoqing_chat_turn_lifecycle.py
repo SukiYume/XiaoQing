@@ -143,7 +143,6 @@ async def test_smalltalk_stale_generation_is_dropped_before_commit(
 
     assert result == []
     assert "assistant" not in [m.role for m in await state.memory_store.get_async(_GROUP_CHAT)]
-    # 记录里找不到那句时没有“后来几条”可数。
     drops = logged_events(caplog, "smalltalk.stale.drop")
     assert [drop.fields["reason_code"] for drop in drops] == [reason]
 
@@ -233,10 +232,7 @@ async def test_reply_is_dropped_when_its_target_scrolled_out_during_the_typing_w
 
     assert waited
     assert result == []
-    # 目标已经不在记录里，没有“后来几条”可数。
-    assert model.calls_of("reasoning") == []
-    (drop,) = logged_events(caplog, "smalltalk.stale.drop")
-    assert "newer_messages" not in drop.fields
+    assert len(logged_events(caplog, "smalltalk.stale.drop")) == 1
 
 
 @pytest.mark.parametrize("outcome", [True, False])

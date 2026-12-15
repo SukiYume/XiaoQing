@@ -297,7 +297,7 @@ async def test_private_due_open_loop_is_marked_asked_only_when_the_draft_says_it
 
 
 async def _brief_and_exam(
-    context, tmp_path, *, reply: Any, memory: Any = None
+    context, tmp_path, *, reply: Any
 ) -> tuple[Run, CompanionHarness, MemoryHarness, str]:
     """私聊里有一件递来的“今天的论文简报”和到期的考试，起草一次；返回现场、账本、记忆和简报的编号。"""
 
@@ -545,9 +545,6 @@ async def test_a_reset_while_the_message_is_on_the_wire_leaves_the_new_session_e
     assert [offer["id"] for offer in companion.inbox(private_scope(UID))] == [letter]
 
 
-# ---- 高优素材唤醒 -----------------------------------------------------------------------------
-
-
 def test_a_confirmed_message_holds_the_budget_until_settlement(tmp_path):
     store = ProactiveStateStore()
     store.bind(tmp_path)
@@ -557,6 +554,9 @@ def test_a_confirmed_message_holds_the_budget_until_settlement(tmp_path):
     assert not restored.reserve(private_scope(77), "second", now=NOW + HOUR, day="d", limit=1)
     restored.release(private_scope(77), "first")
     assert restored.reserve(private_scope(77), "second", now=NOW + HOUR, day="d", limit=1)
+
+
+# ---- 高优素材唤醒 -----------------------------------------------------------------------------
 
 
 async def test_urgent_wakeup_runs_private_contact_during_busy_slot_and_records_image(
@@ -649,7 +649,6 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
             "episode_id": "e7",
             "line"      : "今天 07:44 在B站搜东西，点开了「后路」（听群里在聊「NapCat 删库」才去搜的），评论区有一句：「给AI配刹车」",
             "topics"    : ["QQ机器人"],
-            "heard_here": True,
         }
     )
     draft = "鱼丸 上次说的 NapCat，我搜到个留后路的 https://b23.tv/x"
@@ -667,7 +666,7 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
     assert life.requests[0]["topics"] == topics and life.requests[0]["is_private"] is False
     material = run.draft_material()
     assert "1. 今天 07:44 在B站搜东西" in material and "「给AI配刹车」" in material
-    assert "- " in material and "午饭打了糖醋里脊（排到我正好是最后一份）" in material
+    assert "午饭打了糖醋里脊（排到我正好是最后一份）" in material
     assert "晚上去社团" not in material
     assert "这个群常聊的：QQ 机器人、显卡" in material
     assert "（apod 推送）APOD 全文xxxx" in material and material.count("只记下开头") == 1

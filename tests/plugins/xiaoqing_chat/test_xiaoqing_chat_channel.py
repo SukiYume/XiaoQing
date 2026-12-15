@@ -1,7 +1,7 @@
-"""``/channel``：Bot 管理员在私聊里看任意会话的聊天记录、让小青去别的会话说话、查群和成员、撤回、调 通道 动作。
+"""``/channel``：Bot 管理员在私聊里看任意会话的聊天记录、让小青去别的会话说话、查群和成员、撤回、调通道动作。
 
 谁能用由 plugin.json 声明、Core 检查（见 ``tests/core/test_app_plugin_capabilities.py``）；这里从命令入口
-验证办成了什么。通道 是边界：发消息的 ``send_action`` 和带响应的 ``channel_actions`` 都用替身。
+验证办成了什么。通道是边界：发消息的 ``send_action`` 和带响应的 ``channel_actions`` 都用替身。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ class ScriptedChannel:
 
 
 def _admin_private(context, channel: ScriptedChannel | None = None) -> None:
-    """Bot 管理员在私聊里发命令时的现场；``channel`` 是 Core 签发给他的 通道 操作能力。"""
+    """Bot 管理员在私聊里发命令时的现场；``channel`` 是 Core 签发给他的通道操作能力。"""
 
     context.current_user_id  = ADMIN
     context.current_group_id = None

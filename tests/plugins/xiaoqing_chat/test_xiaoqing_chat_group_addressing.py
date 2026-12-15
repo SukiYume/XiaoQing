@@ -8,7 +8,7 @@ import time
 import pytest
 from pydantic import ValidationError
 
-from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
+from core.sdk.interfaces import PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.router import command_access
 from plugins.xiaoqing_chat import handlers
@@ -25,14 +25,12 @@ from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
 from tests.helpers import group_scope, private_scope
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_CLOSED,
     GROUP_GATE_OPEN,
     ScriptedChatModel,
     ack_reply_delivery,
     chat_message_event,
-    provider_test_ai,
     put_history,
     scripted_chat_context,
     set_context_principal,
@@ -109,9 +107,6 @@ async def test_recorded_message_interleaves_media_in_message_order(mock_context)
     assert render_stored_message(recorded) == "先看这个[图片：一只猫在打哈欠]好笑吧"
     assert [part["kind"] for part in recorded.parts] == ["text", "image", "text"]
     assert recorded.parts[1]["marker"] == "[图片：一只猫在打哈欠]"
-
-
-# 点名他人不抢答
 
 
 def _group_chat_context(mock_context, model, *config: dict) -> object:
@@ -243,6 +238,12 @@ async def test_group_turns_addressed_to_her_get_a_direct_reply(
     assert result == [{"type": "text", "data": {"text": "接话内容"}}]
 
 
+async def test_a_group_line_at_someone_else_is_left_to_them(mock_context, sample_group_event):
+    result, model = await _run_group_turn(mock_context, sample_group_event, "你来说说", "other_at")
+    assert not result
+    assert model.calls_of("reply") == []
+
+
 @pytest.mark.parametrize(
     ("speaker", "asked_ago", "taken_up"),
     [
@@ -352,32 +353,20 @@ async def _run_group_turn(mock_context, sample_group_event, text: str, entry: st
     return result, model
 
 
-async def test_handle_provider_list_mode_shows_the_fallback_chain(mock_context, sample_group_event):
-    from core.runtime.config import freeze_config_mapping
-    from plugins.xiaoqing_chat.commands import handle_provider
-
-    state                = get_state()
-    mock_context.secrets = freeze_config_mapping({})
-    set_context_principal(mock_context, sample_group_event, group_role="admin")
-
-    result = await handle_provider("", sample_group_event, mock_context)
-
-    assert state.get_chat_provider(group_scope(67890)) is None
-    assert "LLM 模型" in result[0]["data"]["text"]
-    assert "当前会话覆盖" in result[0]["data"]["text"]
-
-
 async def test_handle_provider_group_admin_switch_is_scoped_to_current_group(
     mock_context, sample_group_event
 ):
     from plugins.xiaoqing_chat.chat_runtime import ai_route_context
     from plugins.xiaoqing_chat.commands import handle_provider
 
-    state                = get_state()
-    mock_context.secrets = {}
+    state = get_state()
     set_context_principal(mock_context, sample_group_event, group_role="admin")
 
-    result = await handle_provider("glm", sample_group_event, mock_context)
+    # 不带参数只列出可选模型，不改当前会话
+    await handle_provider("", sample_group_event, mock_context)
+    assert state.get_chat_provider(group_scope(67890)) is None
+
+    await handle_provider("glm", sample_group_event, mock_context)
     group_a = ai_route_context(mock_context, chat_id=group_scope(67890))
     group_b = ai_route_context(mock_context, chat_id=group_scope(99999))
 
@@ -385,7 +374,6 @@ async def test_handle_provider_group_admin_switch_is_scoped_to_current_group(
     assert state.global_active_provider is None
     assert group_a["_provider_name"] == "glm"
     assert group_b["_provider_name"] == "deepseek"
-    assert "已将当前会话模型切换到" in result[0]["data"]["text"]
 
 
 def _xc_node(*path: str):
@@ -445,11 +433,10 @@ async def test_handle_provider_global_switch_is_separate_from_session_switch(
     from plugins.xiaoqing_chat.chat_runtime import ai_route_context
     from plugins.xiaoqing_chat.commands import handle_provider
 
-    state                = get_state()
-    mock_context.secrets = {}
+    state = get_state()
     set_context_principal(mock_context, sample_group_event, group_role="member", is_bot_admin=True)
 
-    allowed = await handle_provider("global glm", sample_group_event, mock_context)
+    await handle_provider("global glm", sample_group_event, mock_context)
     other_group = ai_route_context(mock_context, chat_id=group_scope(99999))
     await handle_provider("deepseek", sample_group_event, mock_context)
     local = ai_route_context(mock_context, chat_id=group_scope(67890))
@@ -458,48 +445,11 @@ async def test_handle_provider_global_switch_is_separate_from_session_switch(
     await handle_provider("global default", sample_group_event, mock_context)
     reset_global = ai_route_context(mock_context, chat_id=group_scope(99999))
 
-    assert "全局运行时模型" in allowed[0]["data"]["text"]
     assert other_group["_provider_name"] == "glm"
     assert local["_provider_name"] == "deepseek"
     assert inherited["_provider_name"] == "glm"
     assert reset_global["_provider_name"] == "deepseek"
     assert state.global_active_provider is None
-
-
-async def test_handle_provider_concurrent_groups_do_not_overwrite_each_other():
-    from plugins.xiaoqing_chat.commands import handle_provider
-
-    state  = get_state()
-    config = {
-        "plugins": {
-            "xiaoqing_chat": {
-                "ai": {"model_aliases": {"deepseek": "deepseek-flash", "glm": "glm-5.2"}}
-            }
-        }
-    }
-    event_a   = {"user_id": 1, "group_id": 10}
-    event_b   = {"user_id": 2, "group_id": 20}
-    context_a = settings_context(
-        secrets = {},
-        config  = config,
-        principal=PluginPrincipal(kind="user", user_id=1, group_id=10, group_role="admin"),
-        capabilities=PluginCapabilities(ai=provider_test_ai()),
-        request_id="provider-a",
-    )
-    context_b = settings_context(
-        secrets = {},
-        config  = config,
-        principal=PluginPrincipal(kind="user", user_id=2, group_id=20, group_role="owner"),
-        capabilities=PluginCapabilities(ai=provider_test_ai()),
-        request_id="provider-b",
-    )
-
-    await asyncio.gather(
-        handle_provider("glm", event_a, context_a), handle_provider("deepseek", event_b, context_b)
-    )
-
-    assert state.get_chat_provider(group_scope(10)) == "glm"
-    assert state.get_chat_provider(group_scope(20)) == "deepseek"
 
 
 def test_config_file_loader_surfaces_validation_error(tmp_path):

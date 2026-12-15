@@ -1,4 +1,4 @@
-"""目标同步、重置和记录。"""
+"""会话重置、记忆推送的重试和分批确认，以及只喊名字时的记录。"""
 
 from __future__ import annotations
 
@@ -52,11 +52,11 @@ async def test_group_reset_removes_per_chat_files(
     state.debounce_tasks[f"persist:{chat_id}"] = task
     try:
         prompt = await handle_reset("", sample_group_event, mock_context)
-        assert "/xc 重置 确认" in prompt[0]["data"]["text"]
+        assert prompt.command_outcome.state == "incomplete"
         assert all(path.exists() for path in json_paths) and not task.done()
         assert not logged_events(caplog, "session.reset")
         result = await handle_reset("确认", sample_group_event, mock_context)
-        assert result[0]["data"]["text"].startswith("✅")
+        assert result.command_outcome.state == "completed"
         assert task.cancelled() and f"persist:{chat_id}" not in state.debounce_tasks
     finally:
         task.cancel()
@@ -158,11 +158,12 @@ async def test_private_chat_retries_memory_and_resumes_after_scoped_reset(
     available = False
     result    = await handle_reset("", sample_private_event, mock_context)
     text      = result[0]["data"]["text"]
-    assert "xiaoqing_memory" in text and "offline" not in text and "✅" not in text
+    assert "xiaoqing_memory" in text and "offline" not in text
+    assert result.command_outcome.state == "unknown"
     assert not state.memory_store.get(scope)
     available = True
     result    = await handle_reset("", sample_private_event, mock_context)
-    assert result[0]["data"]["text"].startswith("✅")
+    assert result.command_outcome.state == "completed"
     assert logged_events(caplog, "session.reset")[-1].fields["scope"] == "private"
     assert not harness.store.events.events(scope)
     assert state.memory_store.get(group_scope(67890))[0].content == "群消息"

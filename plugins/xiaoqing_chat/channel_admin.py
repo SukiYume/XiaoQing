@@ -51,7 +51,7 @@ def _usage(usage: str) -> Reply:
 
 
 def _name(value: Any) -> str:
-    """群名、昵称这类来自通道 的文字，去掉控制字符并限长。"""
+    """群名、昵称这类来自通道的文字，去掉控制字符并限长。"""
 
     return bounded_external_text(value, max_chars=_NAME_CHARS, max_bytes=_NAME_CHARS * 4)
 
@@ -243,7 +243,7 @@ async def _members(rest: str, _event: dict[str, Any], context: Any, usage: str) 
         ]
     if not members:
         return segments(f"{words[0]} 里没有找到{'匹配的' if keyword else ''}成员。")
-    # 群主和管理员排在前面，其余保持 通道给的顺序。
+    # 群主和管理员排在前面，其余保持通道给的顺序。
     members.sort(key=lambda member: str(member.get("role") or "") not in _ROLE_LABELS)
     lines = [f"{words[0]} 的成员（{'匹配 ' if keyword else '共 '}{len(members)} 人）："]
     lines.extend(_member_line(member) for member in members[:_MEMBER_LINES])

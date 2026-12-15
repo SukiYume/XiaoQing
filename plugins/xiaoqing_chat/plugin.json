@@ -142,7 +142,7 @@
     {
       "name": "channel",
       "triggers": ["channel"],
-      "help": "查看和操作当前通道：列出所在的群和群成员，看任意群或私聊最近的聊天记录，以小青的身份去指定的群或私聊说话，撤回消息，调用其他 通道 动作。仅 Bot 管理员，私聊。",
+      "help": "查看和操作当前通道：列出所在的群和群成员，看任意群或私聊最近的聊天记录，以小青的身份去指定的群或私聊说话，撤回消息，调用其他通道动作。仅 Bot 管理员，私聊。",
       "permission": "bot_admin",
       "contexts": ["private"],
       "usage": "/channel <groups|members|look|say|recall|call> [参数]",
@@ -172,7 +172,7 @@
         {
           "name": "members",
           "aliases": ["成员"],
-          "help": "列出一个群的成员：账号、群名片、昵称和身份；带关键词时只留名片、昵称或 账号里含它的人",
+          "help": "列出一个群的成员：账号、群名片、昵称和身份；带关键词时只留名片、昵称或账号里含它的人",
           "usage": "/channel members <群范围键> [关键词]",
           "effect": "read",
           "examples": ["/channel members g-4-demo-gezdgnbvgy3tqoi 阿梨"],
@@ -181,7 +181,7 @@
         {
           "name": "look",
           "aliases": ["看", "记录"],
-          "help": "看一个会话最近的聊天记录（旧→新），默认 20 条、最多 100 条。每条带时间、说话人和 账号、消息 ID；图片和表情显示小青当时看到的识图描述，原图还在本机时附上文件路径。会话使用完整范围键",
+          "help": "看一个会话最近的聊天记录（旧→新），默认 20 条、最多 100 条。每条带时间、说话人和账号、消息 ID；图片和表情显示小青当时看到的识图描述，原图还在本机时附上文件路径。会话使用完整范围键",
           "usage": "/channel look <范围键> [条数]",
           "effect": "read",
           "examples": ["/channel look g-4-demo-gezdgnbvgy3tqoi", "/channel look u-4-demo-geydambr 50"],
@@ -208,7 +208,7 @@
         {
           "name": "call",
           "aliases": ["调用"],
-          "help": "直接调用一个 通道 动作并取回返回数据，用于上面没有覆盖的 通道操作。参数是一个 JSON 对象；发消息用 say",
+          "help": "直接调用一个通道动作并取回返回数据，用于上面没有覆盖的通道操作。参数是一个 JSON 对象；发消息用 say",
           "usage": "/channel call <动作名> [JSON 参数]",
           "effect": "send",
           "examples": ["/channel call status"],
