@@ -32,11 +32,12 @@ async def test_adnmb_image_download_is_bounded_validated_and_hashed(tmp_path, mo
     body  = image_bytes()
     fetch = AsyncMock(
         return_value=BoundedHttpResponse(
-            url     = "https://image.nmb.best/image/a.png",
-            status  = 200,
-            body    = body,
-            charset = None,
-            headers = {"Content-Type": "image/png"},
+            url        = "https://image.nmb.best/image/a.png",
+            status     = 200,
+            body       = body,
+            charset    = None,
+            headers    = {"Content-Type": "image/png"},
+            media_type = "image/png",
         )
     )
     monkeypatch.setattr(adnmb_adapi, "fetch_public_bytes", fetch)

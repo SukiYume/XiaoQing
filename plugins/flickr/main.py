@@ -547,6 +547,3 @@ async def shutdown(context: PluginContextProtocol) -> None:
     """关闭时释放内存中的浏览状态。"""
 
     context.state.pop("flickr_runtime", None)
-
-
-__all__ = ["handle", "shutdown"]

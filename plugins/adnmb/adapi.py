@@ -253,10 +253,7 @@ class AdnmbClient:
                 log.warning(LogEvent("image.download_failed", url=url))
                 return None
 
-            content_type = (
-                str(fetched.headers.get("Content-Type", "")).split(";", 1)[0].strip().casefold()
-            )
-            expected_format = WEB_IMAGE_MIME_FORMATS.get(content_type)
+            expected_format = WEB_IMAGE_MIME_FORMATS.get(fetched.media_type or "")
             if expected_format is None:
                 raise ImageValidationError(
                     "unsupported_format", "ADNMB image Content-Type is not supported"
