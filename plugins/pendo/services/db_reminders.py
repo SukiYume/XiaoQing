@@ -100,6 +100,29 @@ class ReminderRepositoryMixin:
         identity = "\0".join((task_name, owner_id, period_key)).encode("utf-8")
         return f"pendo-{hashlib.sha256(identity).hexdigest()}"
 
+    def get_scheduler_heartbeat(self, name: str) -> datetime | None:
+        """定时任务 ``name`` 上次记下的检查时刻（UTC）；从没记过时为 ``None``。"""
+
+        row = (
+            self.get_connection()
+            .execute("SELECT checked_at FROM scheduler_heartbeats WHERE name = ?", (name,))
+            .fetchone()
+        )
+        return None if row is None else datetime.fromisoformat(str(row["checked_at"]))
+
+    def set_scheduler_heartbeat(self, name: str, checked_at: datetime) -> None:
+        """把 ``checked_at`` 记成定时任务 ``name`` 的上次检查时刻。"""
+
+        conn = self.get_connection()
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO scheduler_heartbeats (name, checked_at) VALUES (?, ?)
+                ON CONFLICT(name) DO UPDATE SET checked_at = excluded.checked_at
+                """,
+                (name, _utc_text(checked_at)),
+            )
+
     def get_due_scheduled_delivery_periods(
         self, task_name: str, owner_id: str, *, now: datetime
     ) -> list[str]:

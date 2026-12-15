@@ -235,7 +235,7 @@ Schema 是数据库的表结构。主要表如下：
 | `event_collections` | 重复日程和多节点日程的集合，一个集合包含多个日程 leaf |
 | `reminder_logs` | 每个提醒点一行：待发送、领取、重试、发送和确认记录 |
 | `scheduled_delivery_outbox` | 简报、日记提醒和财务总结的待发送记录，以及每位用户的发送结果 |
-| `scheduler_heartbeats` | 上次检查提醒的时间 |
+| `scheduler_heartbeats` | 上次检查提醒、简报、日记提醒和财务总结的时间 |
 | `operation_logs` | 编辑和删除操作的审计记录，以及撤销需要的旧数据 |
 | `user_settings` | 每位用户的时区、静默时间、简报、日记提醒和默认分类，`settings_json` 保存开关和 AI 授权，另有版本号 |
 | `transfer_logs`、`imported_bundles` | Bundle 导入导出记录，以及已经导入的 Bundle |
@@ -348,17 +348,24 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 
 ### 简报、日记提醒和财务总结
 
-这些消息的日期或周期，以及发送结果保存在 `scheduled_delivery_outbox` 中。用户的本地设置时间到达后，只能在 `SCHEDULED_DELIVERY_GRACE_MINUTES`（120 分钟）内第一次加入队列，并且不能超过当天结束。
+这些消息的日期或周期，以及发送结果保存在 `scheduled_delivery_outbox` 中。
+
+什么时候第一次加入队列，和提醒的补发用同一条规则。`scheduler_heartbeats` 按任务（`daily_briefing`、`diary_reminder`、`weekly_finance`、`monthly_finance`）保存上次检查的时间，用户当天的本地设置时间：
+
+- **上次检查后才到**：说明是停机或卡顿时错过的，在 `SCHEDULED_DELIVERY_GRACE_MINUTES`（120 分钟）内加入队列，不跨过当天结束。
+- **上次检查时已经过了**：例如用户这时才开始用 Pendo，或者刚把时间改到已经过去的钟点。当天不再加入队列。
+
+一轮检查中有用户出错时，这一轮不记为检查过，下一轮仍从之前的时间算起，出错的用户不会因此错过当天。
 
 加入队列后，租约会保存到数据库。租约与提醒的 claim 一样，是有时间限制的领取记录。进程中断或发送失败后，下次任务会在 24 小时内继续处理同一个日期或周期。日记提醒发送前，还会再次检查当天是否已经写了日记。周期内没有内容可发时，直接把这一期标记为完成。
 
 `scheduled_delivery_key(task, owner, period)` 为每次逻辑投递生成唯一键，`task_name`、`owner_id` 和 `period_key` 是主键。
 
-每日简报先交给 `companion.offer`：
+每日简报和日记提醒先交给 `companion.offer`：
 
 - 账本接受，或返回 `duplicate` 表示已经有同一份内容时，完成当天的领取，不再直接发送。
-- 账本返回其他结果时，直接发送简报，再根据发送回执更新状态。
-- 放入账本的简报在设置时间两小时后过期。
+- 账本返回其他结果时，直接发送模板消息，再根据发送回执更新状态。
+- 放入账本的素材在设置时间两小时后过期（`COMPANION_HANDOVER_WAIT_MINUTES`）。
 
 首次提醒通过 Core 的 `targeted` 模式私聊发送给所有者。同一轮领取的 `ReminderService._material` 素材交给该用户的主动素材账本。
 

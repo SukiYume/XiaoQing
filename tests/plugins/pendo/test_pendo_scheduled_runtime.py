@@ -134,6 +134,44 @@ class TestScheduledTasks:
         sent = asyncio.run(settle_pendo_deliveries(result, service_context))
         assert [delivery.target.user_id for delivery in sent] == ["2001"]
 
+    def test_diary_reminder_catches_up_only_what_the_scheduler_missed(
+        self, db, service_context, monkeypatch
+    ):
+        """上次检查之后才到的 21:30 是停机错过的，照常补发；检查时就已经过了的（这时才开始用 Pendo）当天不补。"""
+
+        def remind(day: int, local_time: str) -> list[str]:
+            """上海时间 2030-01-``day`` ``local_time`` 跑一轮日记提醒，返回收到提醒的用户。"""
+
+            hour, minute = map(int, local_time.split(":"))
+            clock.instant = datetime(2030, 1, day, hour - 8, minute, tzinfo=UTC)
+            result = asyncio.run(pendo_main.scheduled_diary_reminder(service_context))
+            sent   = asyncio.run(settle_pendo_deliveries(result, service_context))
+            return sorted(delivery.target.user_id for delivery in sent)
+
+        clock = freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, tzinfo=UTC))
+        for owner_id in ("qq:2001", "qq:2002"):
+            _set_schedule(db, owner_id, "Asia/Shanghai")
+        _seed_note(db, "qq:2001")
+        assert remind(1, "21:00") == []
+        # 21:00 之后停机，22:00 恢复：停机时到的 21:30 照常补发
+        assert remind(1, "22:00") == ["2001"]
+        # 22:07 才开始用 Pendo：21:30 在上次检查前就过了，当天不补发
+        _seed_note(db, "qq:2002")
+        assert remind(1, "22:08") == []
+
+        # 有用户出错的几轮不算检查过，修好后还能补上他当天的提醒
+        conn = db.get_connection()
+        with conn:
+            conn.execute(
+                "CREATE TRIGGER fail_claim BEFORE INSERT ON scheduled_delivery_outbox "
+                "WHEN NEW.owner_id = 'qq:2002' BEGIN SELECT RAISE(ABORT, 'database locked'); END"
+            )
+        assert remind(2, "21:30") == ["2001"]
+        assert remind(2, "21:33") == []
+        with conn:
+            conn.execute("DROP TRIGGER fail_claim")
+        assert remind(2, "21:36") == ["2002"]
+
     def test_demo_cleanup_scheduled_handler_purges_the_runtime_database(self, db, service_context):
         _seed_demo_owners(db)
 
@@ -182,8 +220,10 @@ def _companion_world(db, monkeypatch, instant: datetime):
     return clock
 
 
-def _run_briefing(db, data_dir, harness: CompanionHarness):
-    """Pendo 用 ``harness`` 的账本（插件装着）跑一次每日简报的定时检查，返回这次发出的模板简报动作。"""
+def _run_with_ledger(
+    db, data_dir, harness: CompanionHarness, entry=pendo_main.scheduled_daily_briefing
+):
+    """Pendo 用 ``harness`` 的账本（插件装着）跑一次定时入口 ``entry``，返回这次发出的模板消息动作。"""
 
     with pendo_service_context(
         db,
@@ -191,12 +231,12 @@ def _run_briefing(db, data_dir, harness: CompanionHarness):
         capabilities=PluginCapabilities(companion=harness.service("pendo")),
         list_plugins=lambda: ["pendo", "xiaoqing_companion"],
     ) as context:
-        return asyncio.run(pendo_main.scheduled_daily_briefing(context))
+        return asyncio.run(entry(context))
 
 
 # 简报交给小青之后两边在到期边界上的先后（时刻是 2030-01-01 的 UTC：设定的简报时刻 00:00，02:00 过期），
 class TestCompanionMaterial:
-    """提醒照旧发，同时把这件事递进所有者私聊的账本；每日简报采用二选一：账本开着交给小青，否则发模板。"""
+    """提醒照旧发，同时把这件事递进所有者私聊的账本；每日简报和日记提醒采用二选一：账本开着交给小青，否则发模板。"""
 
     def test_first_reminder_offers_the_item_once_with_its_due_time(self, db, tmp_path, monkeypatch):
         clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 1, 0, tzinfo=UTC))
@@ -244,7 +284,7 @@ class TestCompanionMaterial:
         assert "A302" in offer["detail"] and "和「答辩彩排」时间重叠" in offer["detail"]
         assert "/pendo confirm" not in offer["detail"]
 
-    def test_open_ledger_takes_daily_briefing_without_template_fallback(
+    def test_open_ledger_takes_briefing_and_diary_reminder_without_template_fallback(
         self, db, tmp_path, monkeypatch
     ):
         clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
@@ -252,7 +292,7 @@ class TestCompanionMaterial:
         insert_item(db, OWNER, "event", "晨跑", start_time="2030-01-01T09:30:00")
 
         # 账本开着时直接交给小青说，Pendo 记为完成、不再补发模板
-        assert _run_briefing(db, tmp_path, harness) == []
+        assert _run_with_ledger(db, tmp_path, harness) == []
         (offer,) = harness.inbox(private_scope(1001))
         assert (offer["kind"], offer["dedupe_key"]) == ("briefing", "daily_briefing:2030-01-01")
         assert offer["tags"] == ["briefing"]
@@ -264,7 +304,18 @@ class TestCompanionMaterial:
 
         # 过了两小时再次调度也不会补发模板简报
         clock.instant = datetime(2030, 1, 1, 2, 1, tzinfo=UTC)
-        assert _run_briefing(db, tmp_path, harness) == []
+        assert _run_with_ledger(db, tmp_path, harness) == []
+
+        # 21:30 还没写日记：日记提醒也交给小青说，同样只留两小时
+        clock.instant = datetime(2030, 1, 1, 13, 30, tzinfo=UTC)
+        diary_reminder = pendo_main.scheduled_diary_reminder
+        assert _run_with_ledger(db, tmp_path, harness, diary_reminder) == []
+        (offer,) = harness.inbox(private_scope(1001))
+        assert (offer["kind"], offer["dedupe_key"]) == ("diary", "diary_reminder:2030-01-01")
+        assert offer["due_at"] == clock.instant.timestamp()
+        assert offer["expires_at"] == clock.instant.timestamp() + 2 * 3600
+        marker = db.get_user_settings(OWNER)["settings_json"]["last_diary_remind_date"]
+        assert marker == "2030-01-01"
 
     def test_unavailable_companion_falls_back_immediately_to_template(
         self, db, tmp_path, monkeypatch
@@ -274,7 +325,7 @@ class TestCompanionMaterial:
         harness.down = True
         insert_item(db, OWNER, "event", "晨跑", start_time="2030-01-01T09:30:00")
 
-        sent = _run_briefing(db, tmp_path, harness)
+        sent = _run_with_ledger(db, tmp_path, harness)
         assert [action.target.user_id for action in sent] == ["1001"]
         assert "晨跑" in sent[0].message[0]["data"]["text"]
 
@@ -332,7 +383,7 @@ class TestCompanionMaterial:
     def test_without_an_open_ledger_the_briefing_and_reminders_are_unchanged(
         self, db, tmp_path, monkeypatch, setup
     ):
-        _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
+        clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
         harness = CompanionHarness(tmp_path / "companion")
         companion, installed = {
             "not_declared" : (None, ["pendo"]),
@@ -356,9 +407,11 @@ class TestCompanionMaterial:
         ) as context:
             sent = asyncio.run(pendo_main.scheduled_daily_briefing(context))
             sent.extend(asyncio.run(pendo_main.scheduled(context)))
+            clock.instant = datetime(2030, 1, 1, 13, 30, tzinfo=UTC)
+            sent.extend(asyncio.run(pendo_main.scheduled_diary_reminder(context)))
 
         texts = [action.message[0]["data"]["text"] for action in sent]
-        assert len(texts) == 2 and "早上好" in texts[0] and "⏰ 提醒" in texts[1]
+        assert len(texts) == 3 and "早上好" in texts[0] and "⏰ 提醒" in texts[1]
         assert not harness.context.data_dir.exists()
 
 

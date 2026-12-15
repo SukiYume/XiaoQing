@@ -18,7 +18,7 @@ class PendoConfig:
     DEFAULT_CATEGORY          = "未分类"
 
     # 提醒配置
-    REMINDER_CHECK_WINDOW_SECONDS                  = 120  # 提醒检查时间窗口（秒）
+    REMINDER_CHECK_WINDOW_SECONDS                  = 120  # 提醒和定时投递的检查时间窗口（秒）
     REMINDER_CATCH_UP_SECONDS                      = 6 * 60 * 60  # 停机期间到点的提醒最多补发多久以前的
     REMINDER_CLAIM_LEASE_SECONDS                   = 120  # 原子领取后的 worker lease
     REMINDER_REPEAT_INTERVAL_SECONDS               = 300  # 未确认提醒重复间隔（秒），默认5分钟
@@ -30,7 +30,7 @@ class PendoConfig:
 
     # 主动素材（递进 xiaoqing_companion 的账本）
     COMPANION_ITEM_KEEP_SECONDS     = 2 * 60 * 60  # 日程开始或待办截止过了多久就不再让小青提
-    COMPANION_BRIEFING_WAIT_MINUTES = 120  # 简报交给小青说之后在账本里的有效时长（分钟）
+    COMPANION_HANDOVER_WAIT_MINUTES = 120  # 简报和日记提醒交给小青说之后在账本里的有效时长（分钟）
 
     # 日程配置
     EVENT_MAX_RRULE_COUNT = 365  # 重复日程最大次数
