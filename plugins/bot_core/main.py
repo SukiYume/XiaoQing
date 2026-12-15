@@ -39,12 +39,8 @@ MAX_HELP_QUERY_LENGTH              = 128
 MAX_PLUGIN_OVERVIEW_SUMMARY_LENGTH = 32
 MAX_HELP_MENU_SUMMARY_LENGTH       = 32
 HELP_MOBILE_LINE_WIDTH             = 34
-_NO_ARGUMENT_USAGE                 = {
-    "reload" : "/reload",
-    "plugins": "/plugins",
-    "说话"     : "/说话",
-    "metrics": "/metrics",
-}
+# 不接受参数的命令；多给了参数时回复 plugin.json 里它的用法
+_NO_ARGUMENT_COMMANDS = frozenset({"reload", "plugins", "说话", "metrics"})
 
 _SECRET_PATH_PATTERN = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\Z")
 _DURATION_PATTERN    = re.compile(
@@ -90,8 +86,9 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         LogEvent("command.run", command_name=request.command, args_length=len(request.args))
     )
 
-    usage = _NO_ARGUMENT_USAGE.get(request.command)
-    if usage is not None and request.args.strip():
+    if request.command in _NO_ARGUMENT_COMMANDS and request.args.strip():
+        root  = get_context_command_root(context, f"bot_core.{request.command}")
+        usage = root.usage if root is not None else f"/{request.command}"
         return command_result(f"❌ 该命令不接受参数\n用法: {usage}", "error")
 
     if request.command in {"link", "unlink"}:
