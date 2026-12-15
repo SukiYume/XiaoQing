@@ -17,7 +17,13 @@ from ..core.types import CommandMessage
 from ..models.item import ItemType, NoteItem
 from ..services.item_operations import derive_title
 from ..utils.db_ops import DbOpsMixin
-from ..utils.formatters import TAG_TOKEN_RE, TYPE_LABELS, ItemFormatter, extract_tags
+from ..utils.formatters import (
+    TAG_NAME_PATTERN,
+    TAG_TOKEN_RE,
+    TYPE_LABELS,
+    ItemFormatter,
+    extract_tags,
+)
 from ..utils.identifiers import public_id
 from ..utils.time_utils import (
     TimezoneHelper,
@@ -41,7 +47,7 @@ _INLINE_TITLE_RE: Final = re.compile(
 )
 _INLINE_REFERENCE_RE: Final = re.compile(rf"(?<!\S)ref:({_QUOTED_OR_TOKEN_PATTERN})", re.IGNORECASE)
 _METADATA_SUFFIX_RE : Final = re.compile(
-    rf"(?:^|\s)(cat:{_QUOTED_OR_TOKEN_PATTERN}|ref:{_QUOTED_OR_TOKEN_PATTERN}|#[\w\u4e00-\u9fa5-]+)\s*$",
+    rf"(?:^|\s)(cat:{_QUOTED_OR_TOKEN_PATTERN}|ref:{_QUOTED_OR_TOKEN_PATTERN}|#{TAG_NAME_PATTERN})\s*$",
     re.IGNORECASE,
 )
 _NOTE_TIME_RANGE_RE: Final = re.compile(

@@ -54,7 +54,8 @@ TYPE_NAMES     = {kind: f"{TYPE_ICONS[kind]} {label}" for kind, label in SECTION
 TRANSACTION_TYPE_LABELS = {"income": "收入", "expense": "支出", "transfer": "转账"}
 TRANSACTION_SIGNS       = {"income": "+", "expense": "-", "transfer": "↔ "}
 
-TAG_NAME_PATTERN = r"[\w\u4e00-\u9fa5-]+"
+# 标签名的字符和 validators.validate_tag 允许的一致：中文、英文字母、数字、下划线和短横线
+TAG_NAME_PATTERN = r"[\u4e00-\u9fa5a-zA-Z0-9_-]+"
 TAG_TOKEN_RE     = re.compile(rf"(?<!\S)#({TAG_NAME_PATTERN})(?=\s|$)")
 
 
