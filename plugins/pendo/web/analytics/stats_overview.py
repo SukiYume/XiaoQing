@@ -306,7 +306,7 @@ def _diary(
             continue
         bucket = trend[position]
         bucket["entries"] += 1
-        bucket["words"] += len((content or "").strip())
+        bucket["words"] += len(content)
         if mood_score is not None:
             bucket["mood_total"] += mood_score
             bucket["mood_count"] += 1

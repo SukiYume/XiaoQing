@@ -91,7 +91,7 @@ def build_diary_overview(
     for item in window_items:
         key = str(item.diary_date)
         day_counts[key] += 1
-        day_words[key] += len(item.content.strip())
+        day_words[key] += len(item.content)
     period_days = {date.fromisoformat(key) for key in day_counts}
     entry_count, total_words = sum(day_counts.values()), sum(day_words.values())
 
@@ -126,13 +126,10 @@ def build_diary_overview(
     mood_counts    : Counter[str] = Counter()
     template_counts: Counter[str] = Counter()
     for item in window_items:
-        mood = (item.mood or "").strip()
-        if mood:
-            mood_counts[mood] += 1
-
-        template_id = (item.template_id or "").strip()
-        if template_id:
-            template_counts[template_id] += 1
+        if item.mood:
+            mood_counts[item.mood] += 1
+        if item.template_id:
+            template_counts[item.template_id] += 1
 
     mood_breakdown = [
         {"mood": mood, "count": count, "share": count / len(window_items)}
@@ -147,7 +144,7 @@ def build_diary_overview(
     recent_entries = [
         {
             **item_fields(item, _RECENT_ENTRY_FIELDS, zone),
-            "content_preview": item.content.strip()[:80],
+            "content_preview": item.content[:80],
         }
         for item in window_items[:4]
     ]

@@ -87,7 +87,7 @@ def _calendar_event(item: EventItem, collection: dict[str, Any] | None) -> Event
     if display["location"]:
         event.add("location", display["location"])
     event.add("categories", [display["category"]])
-    for remind_time in dict.fromkeys(item.remind_times):
+    for remind_time in item.remind_times:
         alarm = Alarm()
         alarm.add("action", "DISPLAY")
         alarm.add("description", display["title"])

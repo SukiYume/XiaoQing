@@ -71,7 +71,7 @@ def _note_where(
             """
             EXISTS (
               SELECT 1 FROM json_each(i.tags) AS requested_tag
-              WHERE pendo_casefold(TRIM(CAST(requested_tag.value AS TEXT))) = :tag_query
+              WHERE pendo_casefold(requested_tag.value) = :tag_query
             )
             """
         )
@@ -104,7 +104,7 @@ def build_notes_overview(
     summary = conn.execute(
         f"""
         SELECT COUNT(*) AS total_count,
-               COALESCE(SUM(LENGTH(TRIM(COALESCE(i.content, '')))), 0) AS total_length,
+               COALESCE(SUM(LENGTH(i.content)), 0) AS total_length,
                COALESCE(SUM(CASE WHEN json_array_length(i.tags) > 0
                                  THEN 1 ELSE 0 END), 0) AS tagged_count,
                {_NOTE_WEEK_NEW_COUNT_SQL}
@@ -150,14 +150,11 @@ def build_notes_overview(
 
     tag_rows = conn.execute(
         f"""
-        SELECT MIN(TRIM(CAST(note_tag.value AS TEXT))) AS tag_label,
-               COUNT(DISTINCT i.id) AS item_count
+        SELECT MIN(note_tag.value) AS tag_label, COUNT(DISTINCT i.id) AS item_count
         FROM items AS i
         JOIN json_each(i.tags) AS note_tag
         WHERE {where}
-          AND note_tag.type IN ('text', 'integer', 'real')
-          AND TRIM(CAST(note_tag.value AS TEXT)) != ''
-        GROUP BY pendo_casefold(TRIM(CAST(note_tag.value AS TEXT)))
+        GROUP BY pendo_casefold(note_tag.value)
         ORDER BY item_count DESC, pendo_casefold(tag_label)
         LIMIT 8
         """,
