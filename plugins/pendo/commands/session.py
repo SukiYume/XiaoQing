@@ -19,7 +19,7 @@ _EVENT_INFO_FIELDS: Final = (
     "content",
     "category",
     "tags",
-    "remind_times",
+    "reminder_rules",
 )
 
 

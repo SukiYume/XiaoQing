@@ -37,8 +37,6 @@ from ..utils.time_utils import (
     TimezoneHelper,
     calendar_keyword,
     looks_like_time_range,
-    normalize_datetime_for_storage,
-    parse_remind_times,
     parse_time_range,
     resolve_wall_time,
 )
@@ -46,7 +44,6 @@ from ..utils.validators import (
     MAX_LONG_TEXT_CHARS,
     derive_reminder_rules,
     normalize_event_fields,
-    normalize_reminder_rules,
     sanitize_text,
     validate_category,
     validate_location,
@@ -297,18 +294,9 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         zone = await self._user_zone(user_id)
         try:
             # 提醒规则在这里定下来（含默认的准点提醒），三种创建路径都按它展开各自的提醒时间。
-            rules = normalize_reminder_rules(parsed_data.get("reminder_rules"))
-            if not rules:
-                # 开始时间和提醒可能一个带偏移、一个是墙钟，都换成 UTC 再求提前量
-                remind_times = [
-                    normalize_datetime_for_storage(value, "remind_times", zone)
-                    for value in parse_remind_times(parsed_data.get("remind_times"))
-                ]
-                start = normalize_datetime_for_storage(
-                    parsed_data["start_time"], "start_time", zone
-                )
-                rules = derive_reminder_rules(start, remind_times)
-            parsed_data["reminder_rules"] = with_start_time_reminder_rule(rules)
+            parsed_data["reminder_rules"] = with_start_time_reminder_rule(
+                parsed_data.get("reminder_rules")
+            )
 
             # 重复规则优先于多节点，避免 AI 同时生成两者时走错路径。
             if parsed_data.get("rrule"):

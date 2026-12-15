@@ -39,8 +39,7 @@ LOCATION_PATTERNS: Final = (
     r"在([^，,。.！!？?]+?)(开会|见面|会议)",
     r"地点[：:]\s*([^，,。.！!？?]+)",
 )
-REMINDER_UNIT_SECONDS: Final                              = {"分钟": 60, "小时": 3600, "天": 86400}
-WEEKDAY_CODES        : Final[tuple[tuple[str, str], ...]] = tuple(
+WEEKDAY_CODES: Final[tuple[tuple[str, str], ...]] = tuple(
     zip(CN_WEEKDAYS, ("MO", "TU", "WE", "TH", "FR", "SA", "SU"), strict=True)
 )
 # 自然周：本周（这周、这个星期……）、下周、下下周后面跟具体星期时，按周一起算的自然周落到那一天，
@@ -65,7 +64,7 @@ def parse_by_rules(text: str, now: datetime) -> dict[str, Any]:
     """按关键词解析一条日程；``now`` 带用户时区，缺开始时间时由调用方追问。
 
     像待办的句子（提交、截止……）只取写明的时间（说截止时取截止时间）当作日程的开始，不认结束时间、
-    地点和重复；像笔记的句子不认时间。
+    地点和重复；像笔记的句子不认时间。提前提醒只给出提前量 ``remind_offsets``，由 ``ai_parser`` 换算。
     """
     result: dict[str, Any] = {
         "title"   : text[:50],
@@ -86,8 +85,8 @@ def parse_by_rules(text: str, now: datetime) -> dict[str, Any]:
             "rrule"     : _extract_rrule(text),
         }
     result.update((name, value) for name, value in found.items() if value)
-    if remind_times := _extract_reminders(text, time_info, now):
-        result["remind_times"] = remind_times
+    if offsets := _extract_reminder_offsets(text):
+        result["remind_offsets"] = offsets
     return result
 
 
@@ -214,30 +213,16 @@ def _extract_rrule(text: str) -> str | None:
     return None
 
 
-def _extract_reminders(text: str, time_info: dict[str, str], now: datetime) -> list[str]:
-    """提取提醒时间"""
-    if "start_time" not in time_info:
-        return []
-
-    reminders: set[str] = set()
-    start_time          = datetime.fromisoformat(time_info["start_time"])
-
-    patterns = [r"提前(\d+)(分钟|小时|天)", r"(\d+)(分钟|小时|天)前提醒"]
-
-    for pattern in patterns:
+def _extract_reminder_offsets(text: str) -> list[str]:
+    """“提前30分钟”“2小时前提醒”这类提前量，写成“提前N单位”交给 ``ai_parser`` 换算；否定的说法不算。"""
+    offsets: list[str] = []
+    for pattern in (r"提前(\d+)(分钟|小时|天)", r"(\d+)(分钟|小时|天)前提醒"):
         for match in re.finditer(pattern, text):
             # “不要提前1小时提醒”是否定子句，与 AI 路径的偏移提取保持同一取舍。
             if NEGATED_REMINDER_RE.search(text[max(0, match.start() - 8) : match.start()]):
                 continue
-            num  = int(match.group(1))
-            unit = match.group(2)
-
-            remind_time = start_time - timedelta(seconds=num * REMINDER_UNIT_SECONDS[unit])
-
-            if remind_time > now:
-                reminders.add(remind_time.isoformat())
-
-    return sorted(reminders)
+            offsets.append(f"提前{match.group(1)}{match.group(2)}")
+    return offsets
 
 
 def _extract_category(text: str) -> str | None:

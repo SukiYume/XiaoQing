@@ -177,22 +177,6 @@ def test_search_items_applies_date_range_filters(db):
     assert [item.id for item in results] == ["note_april"]
 
 
-def test_ai_parser_build_remind_times_uses_user_timezone(db, monkeypatch):
-    from plugins.pendo.utils import time_utils
-
-    # 服务器时钟此刻是 UTC 2030-01-01 16:30，即用户所在的洛杉矶 08:30。
-    freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, 16, 30, tzinfo=UTC), time_utils)
-    db.update_user_settings("u-la", {"timezone": "America/Los_Angeles"})
-
-    parser = AIParser(db, pendo_context())
-
-    remind_times = parser.build_remind_times_from_offsets(
-        "2030-01-01T10:00:00", ["提前1小时"], user_id="u-la"
-    )
-
-    assert remind_times == ["2030-01-01T09:00:00-08:00"]
-
-
 @pytest.mark.parametrize("subject", ["开会", "提交报告"])
 async def test_ai_parser_rule_fallback_keeps_start_time_and_reminder(monkeypatch, db, subject):
     # 没有接入模型能力，解析退回规则；像待办的说法（提交……）同样留下写明的时间，提醒按它算。
@@ -204,7 +188,7 @@ async def test_ai_parser_rule_fallback_keeps_start_time_and_reminder(monkeypatch
     )
 
     assert result.get("start_time") == "2030-01-02T10:00:00+08:00"
-    assert result["remind_times"] == ["2030-01-02T09:00:00+08:00"]
+    assert result["reminder_rules"] == [{"offset_seconds": 3600}, {"offset_seconds": 0}]
 
 
 async def test_cached_pendo_ai_parser_uses_live_core_capability(pendo_chat, db):

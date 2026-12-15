@@ -80,12 +80,9 @@ class EventEditingMixin:
                 updates["notes"] = parsed["notes"]
             return updates
 
-        if not explicit_updates:
-            # 提醒规则和提醒时间一起改：只改时间时，下次改期会按旧规则把这次的提醒换回去。
-            if parsed.get("reminder_rules"):
-                updates["reminder_rules"] = with_start_time_reminder_rule(parsed["reminder_rules"])
-            elif parsed.get("remind_times"):
-                updates["remind_times"] = parsed["remind_times"]
+        if not explicit_updates and parsed.get("reminder_rules"):
+            # 提醒按规则改：只改提醒时间的话，下次改期会按旧规则把这次的提醒换回去。
+            updates["reminder_rules"] = with_start_time_reminder_rule(parsed["reminder_rules"])
 
         if (
             not explicit_updates

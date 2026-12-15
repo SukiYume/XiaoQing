@@ -22,8 +22,6 @@ from ..utils.time_utils import (
     CN_WEEKDAYS,
     TimezoneHelper,
     now_in_timezone,
-    parse_and_localize,
-    parse_remind_times,
 )
 from ..utils.validators import normalize_reminder_rules
 from .rule_parser import NEGATED_REMINDER_RE, parse_by_rules
@@ -391,20 +389,15 @@ class AIParser:
             result["milestones"] = milestones
             result["start_time"] = milestones[0]["time"]
             result["end_time"]   = milestones[-1]["time"]
-            if offsets:
-                result["remind_times"] = sorted(
-                    {
-                        remind_time
-                        for milestone in milestones
-                        for remind_time in self.build_remind_times_from_offsets(
-                            milestone["time"], offsets, user_id=user_id
-                        )
-                    }
-                )
         elif len(milestones) == 1 and not result.get("start_time"):
             # 只给出一个节点时，当作单次日程的开始时间。
             result["start_time"] = milestones[0]["time"]
-        self._apply_event_reminders(result, parsed, offsets, user_id)
+        if offsets:
+            rules = self.build_reminder_rules_from_offsets(offsets)
+            if rules:
+                result["reminder_rules"] = rules
+            else:
+                log.warning(LogEvent("reminder_offsets.invalid", count=len(offsets)))
         if partial and parsed.get("add_nodes"):
             # 保留整个追加请求，由编辑入口一次校验；无效节点使整次追加失败。
             result["add_nodes"] = parsed["add_nodes"]
@@ -510,46 +503,6 @@ class AIParser:
                 milestone["end_time"] = end_time
             milestones.append(milestone)
         return milestones
-
-    def _apply_event_reminders(
-        self, result: dict[str, Any], parsed: dict[str, Any], offsets: list[str], user_id: str
-    ) -> None:
-        """保留规则解析的绝对提醒，并为 AI 偏移量生成时间和语义规则。"""
-        explicit_times = parse_remind_times(parsed.get("remind_times"))
-        if explicit_times and not result.get("remind_times"):
-            result["remind_times"] = explicit_times
-
-        if not result.get("remind_times") and offsets and result.get("start_time"):
-            result["remind_times"] = self.build_remind_times_from_offsets(
-                str(result["start_time"]), offsets, user_id=user_id
-            )
-
-        if offsets:
-            rules = self.build_reminder_rules_from_offsets(offsets)
-            if rules:
-                result["reminder_rules"] = rules
-            else:
-                log.warning(LogEvent("reminder_offsets.invalid", count=len(offsets)))
-
-    def build_remind_times_from_offsets(
-        self, start_time: str, offsets: list[str], user_id: str
-    ) -> list[str]:
-        """根据偏移量构建提醒时间"""
-        if not start_time or not offsets:
-            return []
-
-        start_dt               = parse_and_localize(start_time, user_id, self.db)
-        now                    = now_in_timezone(user_id, self.db)
-        remind_times: set[str] = set()
-
-        for offset in offsets:
-            delta = self._parse_offset(offset)
-            if delta:
-                remind_time = start_dt - delta
-                if remind_time > now:
-                    remind_times.add(remind_time.isoformat())
-
-        return sorted(remind_times)
 
     def build_reminder_rules_from_offsets(self, offsets: list[str]) -> list[dict[str, int]]:
         """把自然语言偏移量转成去重后的语义提醒规则。"""

@@ -310,7 +310,7 @@ Schema 是数据库的表结构。主要表如下：
 
 `event add` 发现冲突后，总是打开一个 `event_conflict` 会话，用户回复 `yes` 或 `no` 决定。如果解析结果来自模型，`EventRecord.from_parsed()` 还会把这次已解析、已展示的结果还原成结构化记录，生成带有 `force` 的 `/pendo event record <JSON>`，通过 `CommandOutcome.confirmation_command` 交给调用方。执行它会按这份结果创建日程，不再请模型解析。
 
-规则解析的结果带有程序补上的偏移或绝对提醒，无法无损还原，`from_parsed()` 返回 `None`，只剩会话这一条确认路径。
+规则解析的时间带有程序补上的时区偏移，无法无损还原，`from_parsed()` 返回 `None`，只剩会话这一条确认路径。
 
 `event record` 只按已经确定的结构化字段写入。没有 `force` 且发现冲突时，也会返回带有 `force` 的确认命令。只有用户明确同意安排重叠后，才能执行。
 

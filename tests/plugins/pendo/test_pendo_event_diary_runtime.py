@@ -31,9 +31,9 @@ def test_chat_creation_and_display_follow_the_user_timezone(db, kind, timezone_n
         db.update_user_settings("qq:1001", {"timezone": timezone_name})
     selected = timezone_name or "Asia/Shanghai"
     offset   = "-08:00" if timezone_name else "+08:00"
-    # 提醒一条带偏移、一条是墙钟（规则解析和 AI 解析各给一种写法），都按用户时区算提前量
-    reminders = [f"2030-01-02T08:00:00{offset}", "2030-01-02T08:30:00"]
-    parsed    = {"title": "会议", "start_time": "2030-01-02T09:00:00", "remind_times": reminders}
+    # 提前一小时和半小时提醒，按用户时区的开始时间排出提醒时刻
+    reminders = [{"offset_seconds": 3600}, {"offset_seconds": 1800}]
+    parsed    = {"title": "会议", "start_time": "2030-01-02T09:00:00", "reminder_rules": reminders}
     if kind == "recurring":
         parsed["rrule"] = "FREQ=DAILY;COUNT=2"
     elif kind == "multi_node":
