@@ -350,12 +350,12 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 
 这些消息的日期或周期，以及发送结果保存在 `scheduled_delivery_outbox` 中。
 
-什么时候第一次加入队列，和提醒的补发用同一条规则。`scheduler_heartbeats` 按任务（`daily_briefing`、`diary_reminder`、`weekly_finance`、`monthly_finance`）保存上次检查的时间，用户当天的本地设置时间：
+什么时候第一次加入队列，和提醒的补发一样按上次检查的时间区分。`scheduler_heartbeats` 按任务（`daily_briefing`、`diary_reminder`、`weekly_finance`、`monthly_finance`）保存上次检查的时间，用户当天的本地设置时间：
 
 - **上次检查后才到**：说明是停机或卡顿时错过的，在 `SCHEDULED_DELIVERY_GRACE_MINUTES`（120 分钟）内加入队列，不跨过当天结束。
 - **上次检查时已经过了**：例如用户这时才开始用 Pendo，或者刚把时间改到已经过去的钟点。当天不再加入队列。
 
-还没有检查记录时（刚安装或刚升级），按停机处理。
+还没有检查记录时，按停机处理。
 
 一轮检查中有用户出错时，这一轮不记为检查过，下一轮仍从之前的时间算起，出错的用户不会因此错过当天。
 

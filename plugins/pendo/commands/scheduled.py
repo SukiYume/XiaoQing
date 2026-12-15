@@ -609,8 +609,7 @@ def _catch_up_start(current_utc: datetime, last_check: datetime | None) -> datet
 
     上次检查（``last_check``）之后才到的设定时刻是停机或卡顿期间错过的，在
     ``SCHEDULED_DELIVERY_GRACE_MINUTES`` 内照常补发；上次检查时就已经过了的（例如用户这时才开始用
-    Pendo，或者刚把时间改到已经过去的钟点）当天不再补发。从没检查过（刚装上或刚升级）时也按停机
-    处理。
+    Pendo，或者刚把时间改到已经过去的钟点）当天不再补发。还没有检查记录时也按停机处理。
     """
 
     grace = timedelta(minutes=PendoConfig.SCHEDULED_DELIVERY_GRACE_MINUTES)

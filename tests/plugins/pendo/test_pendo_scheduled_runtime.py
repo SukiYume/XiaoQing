@@ -152,7 +152,7 @@ class TestScheduledTasks:
         for owner_id in ("qq:2001", "qq:2002"):
             _set_schedule(db, owner_id, "Asia/Shanghai")
         _seed_note(db, "qq:2001")
-        # 从没检查过（刚装上或刚升级）按停机处理：22:00 第一次检查，补发 21:30 的提醒
+        # 还没有检查记录时按停机处理：22:00 第一次检查，补发 21:30 的提醒
         assert remind(1, "22:00") == ["2001"]
         # 22:07 才开始用 Pendo：21:30 在上次检查前就过了，当天不补发
         _seed_note(db, "qq:2002")
