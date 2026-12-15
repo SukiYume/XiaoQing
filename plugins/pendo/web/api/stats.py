@@ -23,6 +23,7 @@ router     = APIRouter()
 JsonObject = dict[str, Any]
 StatsRange = Annotated[str | None, Query(alias="range", max_length=64)]
 DateQuery = Annotated[str | None, Query(max_length=10)]
+DayQuery = Annotated[str, Query(max_length=10)]
 TextQuery = Annotated[str | None, Query(max_length=120)]
 ITEM_KINDS = ("event", "task", "note", "diary", "ledger")
 
@@ -155,9 +156,9 @@ def task_overview(
 
 @router.get("/stats/notes/overview")
 def notes_overview(
-    start_date: DateQuery = None,
-    end_date: DateQuery   = None,
-    category: TextQuery   = None,
+    start_date: DayQuery,
+    end_date: DayQuery,
+    category: TextQuery = None,
     tags: Annotated[str | None, Query(max_length=500)] = None,
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),

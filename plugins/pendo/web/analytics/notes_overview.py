@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
@@ -27,17 +26,6 @@ _NOTE_WEEK_NEW_COUNT_SQL = f"""COALESCE(SUM(CASE WHEN {_NOTE_CREATED_DAY_SQL} BE
 _WEEK_NEW_WINDOW_DAYS = 7
 
 
-@dataclass(frozen=True, slots=True)
-class _NotePeriod:
-    """请求范围及其实际统计尾端；范围含今天时尾端是今天，“近 7 天新增”也以尾端为参照。"""
-
-    range_start  : date | None
-    range_end    : date | None
-    cadence_start: date
-    cadence_end  : date
-    granularity  : BucketGranularity
-
-
 def _bucket_granularity(start: date, end: date) -> BucketGranularity:
     """按闭区间的天数选趋势图粒度：7 天及以内按日，8 到 62 天按周，更长按月，跨年按年。"""
 
@@ -47,31 +35,6 @@ def _bucket_granularity(start: date, end: date) -> BucketGranularity:
     if days > 62:
         return "month"
     return "week" if days > 7 else "day"
-
-
-def _resolve_period(
-    db: Database, owner_id: str, start_date: str | None, end_date: str | None
-) -> _NotePeriod:
-    """校验请求范围，并为当前周期裁掉尚未发生的未来日期。"""
-
-    today_day = resolve_today(db, owner_id)
-    start, end = clean_optional_text(start_date), clean_optional_text(end_date)
-    if start is None and end is None:
-        return _NotePeriod(
-            range_start = None,
-            range_end   = None,
-            cadence_start=today_day - timedelta(days=13),
-            cadence_end = today_day,
-            granularity = "day",
-        )
-    range_start, range_end = parse_day_range(start, end)
-    return _NotePeriod(
-        range_start   = range_start,
-        range_end     = range_end,
-        cadence_start = range_start,
-        cadence_end   = today_day if range_start <= today_day <= range_end else range_end,
-        granularity   = _bucket_granularity(range_start, range_end),
-    )
 
 
 def _build_cadence(
@@ -86,19 +49,21 @@ def _build_cadence(
 
 
 def _note_where(
-    period: _NotePeriod, owner_id: str, category: str | None, tag_query: str
+    owner_id: str, start: date, last: date, category: str | None, tag_query: str
 ) -> tuple[str, dict[str, Any]]:
-    """生成 overview 各条聚合查询共用的笔记过滤条件。"""
+    """生成 overview 各条聚合查询共用的笔记过滤条件：``start`` 到 ``last`` 之间新建的笔记。"""
 
-    where                  = ["i.owner_id = :owner_id", "i.type = 'note'", "i.deleted = 0"]
-    params: dict[str, Any] = {"owner_id": owner_id}
-    if period.range_start is not None:
-        where.extend(
-            [f"{_NOTE_CREATED_DAY_SQL} >= :range_start", f"{_NOTE_CREATED_DAY_SQL} <= :range_end"]
-        )
-        params.update(
-            range_start=period.cadence_start.isoformat(), range_end=period.cadence_end.isoformat()
-        )
+    where = [
+        "i.owner_id = :owner_id",
+        "i.type = 'note'",
+        "i.deleted = 0",
+        f"{_NOTE_CREATED_DAY_SQL} BETWEEN :range_start AND :range_end",
+    ]
+    params: dict[str, Any] = {
+        "owner_id"   : owner_id,
+        "range_start": start.isoformat(),
+        "range_end"  : last.isoformat(),
+    }
     if category is not None:
         where.append("i.category = :category")
         params["category"] = category
@@ -118,19 +83,24 @@ def _note_where(
 def build_notes_overview(
     db: Database,
     owner_id: str,
-    start_date: str | None = None,
-    end_date: str | None   = None,
-    category: str | None   = None,
-    tags: str | None       = None,
+    start_date: str,
+    end_date: str,
+    category: str | None = None,
+    tags: str | None     = None,
 ) -> JsonObject:
-    """生成指定范围内的笔记数量、分类、标签、趋势和近期预览。"""
+    """生成指定范围内的笔记数量、分类、标签和趋势。
 
-    period              = _resolve_period(db, owner_id, start_date, end_date)
-    normalized_category = clean_optional_text(category)
-    tag_query           = (tags or "").strip().casefold()
-    where, params = _note_where(period, owner_id, normalized_category, tag_query)
+    范围含今天时只统计到今天，“近 7 天新增”也以这一天为参照；否则统计到范围末日。
+    """
+
+    start, end = parse_day_range(start_date, end_date)
+    today       = resolve_today(db, owner_id)
+    last        = today if start <= today <= end else end
+    granularity = _bucket_granularity(start, end)
+    tag_query   = (tags or "").strip().casefold()
+    where, params = _note_where(owner_id, start, last, clean_optional_text(category), tag_query)
     params["timezone"] = TimezoneHelper.get_user_timezone(owner_id, db).key
-    week_start = period.cadence_end - timedelta(days=_WEEK_NEW_WINDOW_DAYS - 1)
+    week_start = last - timedelta(days=_WEEK_NEW_WINDOW_DAYS - 1)
     conn    = db.get_connection()
     summary = conn.execute(
         f"""
@@ -145,7 +115,7 @@ def build_notes_overview(
         {
             **params,
             "week_start": week_start.isoformat(),
-            "week_end"  : period.cadence_end.isoformat(),
+            "week_end"  : last.isoformat(),
         },
     ).fetchone()
     total_count  = summary["total_count"]
@@ -201,23 +171,16 @@ def build_notes_overview(
         SELECT {_NOTE_CREATED_DAY_SQL} AS created_day, COUNT(*) AS item_count
         FROM items AS i
         WHERE {where}
-          AND {_NOTE_CREATED_DAY_SQL} BETWEEN :cadence_start AND :cadence_end
         GROUP BY created_day
         """,
-        {
-            **params,
-            "cadence_start": period.cadence_start.isoformat(),
-            "cadence_end"  : period.cadence_end.isoformat(),
-        },
+        params,
     ).fetchall()
     cadence_counter: Counter[str] = Counter()
     for row in cadence_rows:
         created_day = date.fromisoformat(row["created_day"])
-        cadence_counter[bucket_key(created_day, period.granularity)] += row["item_count"]
+        cadence_counter[bucket_key(created_day, granularity)] += row["item_count"]
 
-    cadence = _build_cadence(
-        cadence_counter, period.cadence_start, period.cadence_end, period.granularity
-    )
+    cadence        = _build_cadence(cadence_counter, start, last, granularity)
     all_categories = [
         str(row["category"])
         for row in conn.execute(
@@ -235,7 +198,7 @@ def build_notes_overview(
         "categories"         : categories,
         "hot_tags"           : hot_tags,
         "cadence"            : cadence,
-        "cadence_granularity": period.granularity,
+        "cadence_granularity": granularity,
         "all_categories"     : all_categories,
     }
 
