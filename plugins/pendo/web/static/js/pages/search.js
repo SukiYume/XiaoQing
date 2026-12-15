@@ -85,45 +85,36 @@ function itemMeta(item) {
         return [
             item.start_time ? formatZonedDateTime(item.start_time, '') : '',
             item.location || item.collection?.location || '',
-            item.category || item.collection?.category || '',
+            item.category,
         ].filter(Boolean);
     }
     if (item.type === 'task') {
         return [
-            TASK_STATUS_LABELS[item.status] || item.status || '',
-            item.priority != null ? `优先级 ${item.priority}` : '',
+            TASK_STATUS_LABELS[item.status],
+            `优先级 ${item.priority}`,
             item.plan_date ? `计划 ${formatZonedDateTime(item.plan_date, '')}` : '',
             item.deadline_at ? `截止 ${formatZonedDateTime(item.deadline_at, '')}` : '',
-            item.category || '',
+            item.category,
         ].filter(Boolean);
     }
     if (item.type === 'ledger') {
-        const txType  = item.transaction_type || 'expense';
+        const txType  = item.transaction_type;
         const sign    = txType === 'income' ? '+' : txType === 'transfer' ? '↔ ' : '-';
-        const amount  = item.amount != null ? `${sign}${item.currency || 'CNY'} ${item.amount.toFixed(2)}` : '';
-        const account = txType === 'transfer' && item.counter_account_name
-                ? `${item.account_name || '现金'}→${item.counter_account_name}`
-                : item.account_name || '';
-        return [amount, item.ledger_category || '', account, item.merchant || '', item.ledger_date || ''].filter(
-            Boolean,
-        );
+        const amount  = `${sign}${item.currency} ${item.amount.toFixed(2)}`;
+        const account = txType === 'transfer' ? `${item.account_name}→${item.counter_account_name}` : item.account_name;
+        return [amount, item.ledger_category, account, item.merchant, item.ledger_date].filter(Boolean);
     }
     if (item.type === 'diary') {
         const entryTime = item.entry_time ? formatZonedDateTime(item.entry_time, '') : '';
         return [
             entryTime || item.diary_date || '',
             item.weather || '',
-            item.mood ? `心情 ${MOOD_LABELS[item.mood] || item.mood}` : '',
+            item.mood ? `心情 ${MOOD_LABELS[item.mood]}` : '',
             item.mood_score != null ? `${item.mood_score}/10` : '',
             item.is_favorite ? '收藏' : '',
         ].filter(Boolean);
     }
-    return [
-        item.category || '',
-        item.updated_at || item.created_at
-            ? formatZonedDateTime(item.updated_at || item.created_at, '')
-            : '',
-    ].filter(Boolean);
+    return [item.category, formatZonedDateTime(item.updated_at, '')].filter(Boolean);
 }
 
 function resultCounts() {
@@ -138,10 +129,9 @@ function matchingCategories() {
     const map = new Map();
     _results.forEach((item) => {
         const field    = item.type === 'ledger' ? 'ledger_category' : 'category';
-        const category = field === 'ledger_category' ? item.ledger_category : item.category;
-        if (!category) return;
-        const key   = `${field}:${category}`;
-        const entry = map.get(key) || { category, count: 0, field, typeHint: item.type };
+        const category = item[field];
+        const key      = `${field}:${category}`;
+        const entry    = map.get(key) || { category, count: 0, field, typeHint: item.type };
         entry.count += 1;
         if (entry.typeHint !== item.type) entry.typeHint = '';
         map.set(key, entry);
@@ -301,25 +291,20 @@ function renderPage() {
             <div id="search-pagination"></div>
         </div>
     `;
-    const paginationEl = _container.querySelector('#search-pagination');
-    if (paginationEl) {
-        renderPagination(paginationEl, {
-            page: _page,
-            pageSize: PAGE_SIZE,
-            total: _total,
-            onChange: async (page) => {
-                _page = page;
-                await doSearch();
-            },
-        });
-    }
+    renderPagination(_container.querySelector('#search-pagination'), {
+        page: _page,
+        pageSize: PAGE_SIZE,
+        total: _total,
+        onChange: async (page) => {
+            _page = page;
+            await doSearch();
+        },
+    });
     attachListeners();
-    const input = _container.querySelector('#search-input');
-    if (input) {
-        input.focus();
-        const length = input.value.length;
-        input.setSelectionRange(length, length);
-    }
+    const input  = _container.querySelector('#search-input');
+    const length = input.value.length;
+    input.focus();
+    input.setSelectionRange(length, length);
 }
 
 // ---------------------------------------------------------------------------
@@ -410,37 +395,38 @@ async function doSearch({ resetPage = false, force = false } = {}) {
     }
 }
 
+function clearCategory() {
+    _activeCategory         = '';
+    _activeCategoryField    = 'category';
+    _activeCategoryTypeHint = '';
+}
+
 // 每次重绘都会替换内部节点，因此监听器只绑定到本轮 DOM，避免累积。
 function attachListeners() {
-    const root = _container;
-    if (!root) return;
+    const root  = _container;
     const input = root.querySelector('#search-input');
-    if (input) {
-        input.oninput = () => {
-            _preset = '';
-            _query = input.value;
-        };
-        input.onchange = async () => {
+    input.oninput = () => {
+        _preset = '';
+        _query = input.value;
+    };
+    input.onchange = async () => {
+        _query = input.value;
+        await doSearch({ resetPage: true });
+    };
+    input.onkeydown = async (event) => {
+        if (event.key === 'Enter' && !event.isComposing) {
+            event.preventDefault();
             _query = input.value;
             await doSearch({ resetPage: true });
-        };
-        input.onkeydown = async (event) => {
-            if (event.key === 'Enter' && !event.isComposing) {
-                event.preventDefault();
-                _query = input.value;
-                await doSearch({ resetPage: true });
-            }
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                _query = '';
-                _preset = '';
-                _activeCategory = '';
-                _activeCategoryField = 'category';
-                _activeCategoryTypeHint = '';
-                await doSearch({ resetPage: true });
-            }
-        };
-    }
+        }
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            _query = '';
+            _preset = '';
+            clearCategory();
+            await doSearch({ resetPage: true });
+        }
+    };
 
     root.querySelectorAll('.search-tab[data-type]').forEach((button) => {
         button.onclick = async () => {
@@ -448,9 +434,7 @@ function attachListeners() {
             if (nextType === _activeType && !_activeCategory) return;
             _activeType = nextType;
             _preset = '';
-            _activeCategory = '';
-            _activeCategoryField = 'category';
-            _activeCategoryTypeHint = '';
+            clearCategory();
             if (_query.trim() || _preset) await doSearch({ resetPage: true });
             else renderPage();
         };
@@ -473,9 +457,7 @@ function attachListeners() {
             _query = button.dataset.suggestQuery;
             _preset = button.dataset.suggestPreset;
             _activeType = button.dataset.suggestType;
-            _activeCategory = '';
-            _activeCategoryField = 'category';
-            _activeCategoryTypeHint = '';
+            clearCategory();
             await doSearch({ resetPage: true });
         };
     });
@@ -498,9 +480,7 @@ function resetResults() {
     _total = 0;
     _page = 1;
     _activeType = '';
-    _activeCategory = '';
-    _activeCategoryField = 'category';
-    _activeCategoryTypeHint = '';
+    clearCategory();
     _loading = false;
     _hasSearched = false;
     _lastSearchSignature = '';

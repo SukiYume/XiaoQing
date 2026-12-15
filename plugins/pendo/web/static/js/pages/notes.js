@@ -11,13 +11,7 @@ import {
 } from '../components/form.js';
 import { renderPagination } from '../components/pagination.js';
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
-import {
-    errorMessage,
-    finiteNumber,
-    isValidDateInput,
-    previewText,
-    textValue,
-} from '../utils/format.js';
+import { errorMessage, isValidDateInput, previewText, textValue } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { formatZonedDateTime, formatZonedMonthDay, todayInUserTimeZone } from '../utils/timezone.js';
 import { bindEnterAction, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
@@ -67,7 +61,7 @@ let _activeRange            = { start: '', end: '' };
 function uniqueTextList(list, { caseInsensitive = false } = {}) {
     const seen = new Set();
     return list
-        .map((item) => textValue(item).trim())
+        .map((item) => item.trim())
         .filter(Boolean)
         .filter((item) => {
             const key = caseInsensitive ? item.toLocaleLowerCase() : item;
@@ -75,10 +69,6 @@ function uniqueTextList(list, { caseInsensitive = false } = {}) {
             seen.add(key);
             return true;
         });
-}
-
-function tagsToString(tags) {
-    return uniqueTextList(tags, { caseInsensitive: true }).join(', ');
 }
 
 function tagsFromInput(value) {
@@ -92,7 +82,7 @@ function idListFromInput(value) {
 // 结构化引用在前，只出现在 related_items 里的编号补成普通条目引用。
 function noteReferences(note) {
     const seen = new Set();
-    const refs = [...note.references, ...uniqueTextList(note.related_items).map((id) => ({ kind: 'item', id }))];
+    const refs = [...note.references, ...note.related_items.map((id) => ({ kind: 'item', id }))];
     return refs.filter((ref) => {
         if (seen.has(ref.id)) return false;
         seen.add(ref.id);
@@ -106,7 +96,7 @@ function noteWordCount(note) {
 
 // 只支持页面需要的 Markdown 子集。先转义原文，再添加受控标签，避免正文注入 HTML。
 function renderInlineMarkdown(text) {
-    let html = escapeHtml(textValue(text));
+    let html = escapeHtml(text);
     html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
     html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
@@ -118,7 +108,7 @@ function renderInlineMarkdown(text) {
 }
 
 function renderMarkdown(content) {
-    const lines     = textValue(content).replace(/\r\n?/g, '\n').split('\n');
+    const lines     = content.replace(/\r\n?/g, '\n').split('\n');
     const html      = [];
     let listOpen    = false;
     let codeOpen    = false;
@@ -249,11 +239,10 @@ function sharedFilterParams() {
 }
 
 function visualLevel(value, maximum = 1) {
-    if (maximum <= 0) return 0;
-    return Math.min(10, Math.max(0, Math.round((finiteNumber(value) / maximum) * 10)));
+    return Math.min(10, Math.max(0, Math.round((value / maximum) * 10)));
 }
 
-// 空分类的笔记不进入分类分布，分类下拉框按大小写不同的写法合并。
+// 分类下拉框按大小写不同的写法合并。
 async function fetchOverview(range) {
     const { data } = await api.get('/stats/notes/overview', {
         today: overviewReferenceDay(range),
@@ -261,11 +250,7 @@ async function fetchOverview(range) {
         end_date: range.end,
         ...sharedFilterParams(),
     });
-    return {
-        ...data,
-        categories: data.categories.filter(({ category }) => category),
-        all_categories: uniqueTextList(data.all_categories, { caseInsensitive: true }),
-    };
+    return { ...data, all_categories: uniqueTextList(data.all_categories, { caseInsensitive: true }) };
 }
 
 async function fetchNotes(page, range) {
@@ -364,7 +349,7 @@ function renderRangeControls() {
 
 function renderCadencePanel() {
     const cadence     = _overview?.cadence || [];
-    const maxCount    = Math.max(1, ...cadence.map((item) => item.count || 0));
+    const maxCount    = Math.max(1, ...cadence.map((item) => item.count));
     const granularity = _overview?.cadence_granularity || 'day';
     return `
         <section class="panel notes-panel notes-cadence-panel">
@@ -514,7 +499,6 @@ function renderNoteTags(tags, limit) {
 }
 
 function renderSpotlight(note) {
-    const tags           = uniqueTextList(note.tags, { caseInsensitive: true });
     const preview        = previewText(note.content, 220);
     const spotlightLabel = _page === 1 ? '最新更新' : '本页首条';
     const title          = note.title || '(无标题)';
@@ -524,16 +508,16 @@ function renderSpotlight(note) {
             <span class="notes-spotlight-main">
                 <span class="notes-spotlight-kicker">
                     <span class="notes-spotlight-label">${spotlightLabel}</span>
-                    <span class="note-card-category">${escapeHtml(note.category || '未分类')}</span>
+                    <span class="note-card-category">${escapeHtml(note.category)}</span>
                 </span>
                 <span class="notes-spotlight-title">${escapeHtml(title)}</span>
                 <span class="notes-spotlight-preview">${preview ? escapeHtml(preview) : '<span class="note-muted">（无内容）</span>'}</span>
-                <span class="notes-spotlight-tags">${renderNoteTags(tags, 5)}</span>
+                <span class="notes-spotlight-tags">${renderNoteTags(note.tags, 5)}</span>
             </span>
             <span class="notes-spotlight-side">
                 <span class="card notes-spotlight-stat">
                     <span class="notes-spotlight-stat-label">更新日期</span>
-                    <span class="readout notes-spotlight-stat-value">${escapeHtml(formatZonedMonthDay(note.updated_at || note.created_at))}</span>
+                    <span class="readout notes-spotlight-stat-value">${escapeHtml(formatZonedMonthDay(note.updated_at))}</span>
                 </span>
                 <span class="card notes-spotlight-stat">
                     <span class="notes-spotlight-stat-label">内容长度</span>
@@ -545,9 +529,8 @@ function renderSpotlight(note) {
 }
 
 function renderNoteRow(note, index) {
-    const tags      = uniqueTextList(note.tags, { caseInsensitive: true });
     const preview   = previewText(note.content, 96);
-    const date      = formatZonedMonthDay(note.updated_at || note.created_at);
+    const date      = formatZonedMonthDay(note.updated_at);
     const wordCount = noteWordCount(note);
     const title     = note.title || '(无标题)';
     return `
@@ -556,13 +539,13 @@ function renderNoteRow(note, index) {
             <span class="note-row-main">
                 <span class="note-row-top">
                     <span class="note-row-title">${escapeHtml(title)}</span>
-                    <span class="note-card-category note-row-cat-desktop">${escapeHtml(note.category || '未分类')}</span>
+                    <span class="note-card-category note-row-cat-desktop">${escapeHtml(note.category)}</span>
                 </span>
                 <span class="note-row-preview">${preview ? escapeHtml(preview) : '<span class="note-muted">（无内容）</span>'}</span>
-                <span class="note-row-tags">${renderNoteTags(tags, 3)}</span>
+                <span class="note-row-tags">${renderNoteTags(note.tags, 3)}</span>
                 <span class="note-row-footer">
-                    <span class="note-card-category">${escapeHtml(note.category || '未分类')}</span>
-                    ${renderNoteTags(tags, 3)}
+                    <span class="note-card-category">${escapeHtml(note.category)}</span>
+                    ${renderNoteTags(note.tags, 3)}
                     <span class="note-row-footer-sep">·</span>
                     <span class="note-row-footer-meta">${escapeHtml(date)}</span>
                     <span class="note-row-footer-meta">${wordCount} 字</span>
@@ -591,7 +574,7 @@ function renderWorkspaceCollection() {
     const [spotlight, ...rest] = _items;
     return `
         <div class="notes-collection">
-            ${spotlight ? renderSpotlight(spotlight) : ''}
+            ${renderSpotlight(spotlight)}
             ${
                 rest.length
                     ? `
@@ -665,18 +648,15 @@ function renderPage() {
         </div>
     `;
 
-    const paginationEl = _container.querySelector('#notes-pagination');
-    if (paginationEl) {
-        renderPagination(paginationEl, {
-            page: _page,
-            pageSize: PAGE_SIZE,
-            total: _total,
-            onChange: async (page) => {
-                _page = page;
-                await loadAndRender();
-            },
-        });
-    }
+    renderPagination(_container.querySelector('#notes-pagination'), {
+        page: _page,
+        pageSize: PAGE_SIZE,
+        total: _total,
+        onChange: async (page) => {
+            _page = page;
+            await loadAndRender();
+        },
+    });
 
     attachListeners();
 }
@@ -744,12 +724,11 @@ function confirmAndDeleteNote(note, cancelText, reopen) {
 }
 
 export function openNoteViewModal(note) {
-    const tags     = uniqueTextList(note.tags, { caseInsensitive: true });
     const bodyHTML = `
         <div class="note-view-meta">
-            <span class="note-card-category">${escapeHtml(note.category || '未分类')}</span>
-            ${tags.map((tag) => `<span class="tag note-tag">#${escapeHtml(tag)}</span>`).join('')}
-            <span class="note-view-secondary">更新于 ${escapeHtml(formatZonedDateTime(note.updated_at || note.created_at))}</span>
+            <span class="note-card-category">${escapeHtml(note.category)}</span>
+            ${note.tags.map((tag) => `<span class="tag note-tag">#${escapeHtml(tag)}</span>`).join('')}
+            <span class="note-view-secondary">更新于 ${escapeHtml(formatZonedDateTime(note.updated_at))}</span>
         </div>
         <div class="note-view-content">${renderMarkdown(note.content)}</div>
         ${renderNoteReferences(note)}
@@ -783,9 +762,9 @@ function openNoteFormModal(note = null) {
     const fields = NOTE_FIELDS.map((field) => {
         let value = '';
         if (note) {
-            if (field.name === 'tags') value = tagsToString(note.tags);
+            if (field.name === 'tags') value = note.tags.join(', ');
             else if (field.name === 'related_items') value = noteReferences(note).map((ref) => ref.id).join(', ');
-            else value = note[field.name] ?? '';
+            else value = note[field.name];
         }
         return { ...field, value };
     });
@@ -822,7 +801,7 @@ function openNoteFormModal(note = null) {
 
     let saving     = false;
     const saveNote = async (event) => {
-        event?.preventDefault?.();
+        event.preventDefault();
         if (saving) return;
         const data  = getFormData(form);
         const title = textValue(data.title).trim();
@@ -864,7 +843,6 @@ function openNoteFormModal(note = null) {
 
 function attachListeners() {
     const root = _container;
-    if (!root) return;
 
     initCustomSelects(root, {
         'notes-filter-category': async (value) => {
@@ -913,27 +891,22 @@ function attachListeners() {
     bindEnterAction(root.querySelector('#notes-range-start'), applyCustomRange);
     bindEnterAction(root.querySelector('#notes-range-end'), applyCustomRange);
 
-    const addTop = root.querySelector('#notes-add-top');
-    if (addTop) addTop.onclick = () => openNoteFormModal(null);
+    root.querySelector('#notes-add-top').onclick = () => openNoteFormModal(null);
 
-    const reset = root.querySelector('#notes-filter-reset');
-    if (reset) {
-        reset.onclick = async () => {
-            if (!_filters.category && !_filters.tag && !_filters.keyword) return;
-            _filters.category = '';
-            _filters.tag = '';
-            _filters.keyword = '';
-            _page = 1;
-            await loadAndRender();
-        };
-    }
+    root.querySelector('#notes-filter-reset').onclick = async () => {
+        if (!_filters.category && !_filters.tag && !_filters.keyword) return;
+        _filters.category = '';
+        _filters.tag = '';
+        _filters.keyword = '';
+        _page = 1;
+        await loadAndRender();
+    };
 
     // 关键词与标签输入共享提交规则，避免 Enter 后 blur 再触发一次重复请求。
     const bindTextFilter = (selector, key) => {
-        const input = root.querySelector(selector);
-        if (!input) return;
+        const input  = root.querySelector(selector);
         const commit = async (value) => {
-            const nextValue = textValue(value).trim();
+            const nextValue = value.trim();
             if (_filters[key] === nextValue) return;
             _filters[key] = nextValue;
             _page = 1;
@@ -967,7 +940,7 @@ function attachListeners() {
 
     root.querySelectorAll('[data-open-note]').forEach((card) => {
         card.onclick = () => {
-            const note = _items.find((item) => item.id === textValue(card.dataset.openNote));
+            const note = _items.find((item) => item.id === card.dataset.openNote);
             if (note) openNoteViewModal(note);
         };
     });

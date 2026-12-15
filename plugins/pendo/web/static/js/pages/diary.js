@@ -10,20 +10,11 @@ import {
     reopenWithDraft,
 } from '../components/form.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
-import {
-    errorMessage,
-    finiteNumber,
-    isoDate,
-    isValidDateInput,
-    pad2,
-    parseDate,
-    previewText,
-} from '../utils/format.js';
+import { errorMessage, isoDate, isValidDateInput, pad2, parseDate, previewText } from '../utils/format.js';
 import {
     createInstantMemory,
     fetchUserTimeZone,
     todayInUserTimeZone,
-    zonedDateKey,
     zonedDateParts,
     zonedDateTimeToInput,
     zonedInputToUtcIso,
@@ -121,9 +112,7 @@ async function updateMonth(year, month, selectedDate = '') {
 }
 
 function parseMonthInput(value) {
-    const matched = String(value || '')
-        .trim()
-        .match(/^(\d{4})-(\d{1,2})$/);
+    const matched = value.trim().match(/^(\d{4})-(\d{1,2})$/);
     if (!matched) return null;
     const year  = Number(matched[1]);
     const month = Number(matched[2]);
@@ -133,52 +122,26 @@ function parseMonthInput(value) {
 }
 
 function diaryWordCount(item) {
-    return Array.from(String(item?.content || '').trim()).length;
+    return Array.from(item.content.trim()).length;
 }
 
-function moodLabelText(mood) {
-    const normalized = String(mood || '').trim();
-    const moodId     = normalized.toLowerCase();
-    return Object.hasOwn(MOOD_LABELS, moodId) ? MOOD_LABELS[moodId] : normalized;
-}
-
+// 记录时间缺省时取创建时间，与后端日记排序一致。
 function itemEntryTimestamp(item) {
-    if (item?.entry_time) return item.entry_time;
-    if (item?.created_at) return item.created_at;
-    if (item?.updated_at) return item.updated_at;
-    const diaryDate = parseDate(item?.diary_date);
-    return diaryDate ? `${isoDate(diaryDate)}T00:00:00` : '';
+    return item.entry_time || item.created_at;
 }
 
-function parseDiaryTimestamp(value) {
-    const text = String(value || '').trim();
-    if (!text) return null;
-    const datePrefix = text.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
-    if (datePrefix && !parseDate(datePrefix)) return null;
-    return zonedDateParts(text);
-}
-
-function formatEntryTime(item, { timeOnly = false } = {}) {
-    const raw = itemEntryTimestamp(item);
-    const text = String(raw).trim();
-    const timestamp = parseDiaryTimestamp(text);
-    const explicitTime = /[T ]\d{2}:\d{2}/.test(text);
-    const time = timestamp && explicitTime ? `${pad2(timestamp.hour)}:${pad2(timestamp.minute)}` : '';
-    if (timeOnly) return time || '全天';
-
-    const diaryDate = parseDate(item?.diary_date);
-    const date      = diaryDate ? isoDate(diaryDate) : timestamp ? zonedDateKey(text) : '未知日期';
-    return time ? `${date} ${time}` : date;
+function formatEntryClock(item) {
+    const { hour, minute } = zonedDateParts(itemEntryTimestamp(item));
+    return `${pad2(hour)}:${pad2(minute)}`;
 }
 
 function defaultEntryTime(dateStr, userTimeZone) {
-    const date     = parseDate(dateStr);
     const nowInput = zonedDateTimeToInput(new Date().toISOString(), userTimeZone);
-    return `${date ? isoDate(date) : todayInUserTimeZone()}T${nowInput.slice(11, 16)}`;
+    return `${dateStr}T${nowInput.slice(11, 16)}`;
 }
 
 function compactDiaryCellLabel(entry) {
-    const text  = String(entry?.content || entry?.title || '').replace(/\s+/g, ' ').trim();
+    const text  = entry.content.replace(/\s+/g, ' ').trim();
     const chars = Array.from(text);
     return chars.length <= 8 ? text : `${chars.slice(0, 8).join('')}…`;
 }
@@ -189,8 +152,7 @@ function formatDateLabel(value) {
     return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 · ${WEEK_NAMES[date.getDay()]}`;
 }
 
-function formatWordMetric(value) {
-    const words = Math.max(0, finiteNumber(value));
+function formatWordMetric(words) {
     if (words >= 1000) {
         const compact = words >= 10000 ? (words / 1000).toFixed(0) : (words / 1000).toFixed(1);
         return `${compact}k`;
@@ -377,7 +339,7 @@ function renderCalendarPanel(entries) {
                             const first      = list[0];
                             const totalWords = list.reduce((sum, item) => sum + diaryWordCount(item), 0);
                             const metric = list.length > 1 ? `${list.length} 篇 ${totalWords} 字` : `${totalWords} 字`;
-                            const meta = list.length > 1 ? '' : compactDiaryCellLabel(first);
+                            const meta = list.length === 1 ? compactDiaryCellLabel(first) : '';
                             const copy = meta ? `${metric} ${meta}` : metric;
                             const mood = first?.mood
                                 ? moodIcon(first.mood, 'diary-day-mood')
@@ -434,7 +396,7 @@ function renderMoodPanel() {
                             (item, index) => `
                         <div class="diary-mood-row">
                             <div class="diary-mood-top">
-                                <span class="diary-mood-name"><span class="diary-mood-dot" style="background:${moodPalette(index)};"></span>${moodIcon(item.mood)}${escapeHtml(moodLabelText(item.mood))}</span>
+                                <span class="diary-mood-name"><span class="diary-mood-dot" style="background:${moodPalette(index)};"></span>${moodIcon(item.mood)}${escapeHtml(MOOD_LABELS[item.mood])}</span>
                                 <span class="diary-mood-count">${item.count} 条</span>
                             </div>
                             <div class="diary-mood-track"><span class="diary-mood-fill" style="width:${Math.round(item.share * 100)}%;background:${moodPalette(index)};"></span></div>
@@ -486,9 +448,9 @@ function renderRecentPanel() {
                             .slice(0, 4)
                             .map(
                                 (item) => `
-                            <button type="button" class="card diary-recent-item" data-id="${escapeHtml(String(item.id))}" data-date="${escapeHtml(String(item.diary_date || ''))}">
-                                <span class="diary-recent-top"><strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || item.diary_date)}</strong><span>${escapeHtml(formatEntryTime(item, { timeOnly: true }))}</span></span>
-                                <span class="diary-recent-preview">${escapeHtml(item.content_preview || '点击查看详情')}</span>
+                            <button type="button" class="card diary-recent-item" data-id="${escapeHtml(item.id)}" data-date="${escapeHtml(item.diary_date)}">
+                                <span class="diary-recent-top"><strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || item.diary_date)}</strong><span>${escapeHtml(formatEntryClock(item))}</span></span>
+                                <span class="diary-recent-preview">${escapeHtml(item.content_preview)}</span>
                             </button>`,
                             )
                             .join('')}
@@ -518,14 +480,14 @@ function renderRecentPanel() {
 }
 
 function renderEntryCard(item) {
-    const itemId = escapeHtml(String(item.id || ''));
+    const itemId = escapeHtml(item.id);
     return `
         <article class="diary-entry-card" data-id="${itemId}">
             <div class="diary-entry-head">
                 <div>
                     <div class="diary-entry-title-row">${item.mood ? moodIcon(item.mood, 'diary-entry-mood') : pixelIcon('diary', 'diary-entry-mood')}<h4>${escapeHtml(item.title || '这一天的记录')}</h4></div>
                     <div class="diary-entry-meta">
-                        <span>${escapeHtml(formatEntryTime(item, { timeOnly: true }))}</span>
+                        <span>${escapeHtml(formatEntryClock(item))}</span>
                         <span>${weatherIcon(item.weather)}${escapeHtml(item.weather || '未记录天气')}</span>
                         ${item.location ? `<span>${pixelIcon('pin')}${escapeHtml(item.location)}</span>` : ''}
                         <span>${diaryWordCount(item)} 字</span>
@@ -538,7 +500,7 @@ function renderEntryCard(item) {
                     <button class="btn btn-sm btn-danger" data-action="delete" data-id="${itemId}" type="button">删除</button>
                 </div>
             </div>
-            <div class="diary-entry-preview">${escapeHtml(previewText(item.content, 220) || '（无内容）')}</div>
+            <div class="diary-entry-preview">${escapeHtml(previewText(item.content, 220))}</div>
         </article>
     `;
 }
@@ -581,11 +543,11 @@ function renderMonthStream() {
                         ${_items
                             .map(
                                 (item) => `
-                            <button type="button" class="card diary-stream-item" data-id="${escapeHtml(String(item.id || ''))}">
-                                <span class="diary-stream-date">${escapeHtml(formatEntryTime(item))}</span>
+                            <button type="button" class="card diary-stream-item" data-id="${escapeHtml(item.id)}">
+                                <span class="diary-stream-date">${escapeHtml(`${item.diary_date} ${formatEntryClock(item)}`)}</span>
                                 <span class="diary-stream-main">
-                                    <strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || previewText(item.content, 18) || '这一天')}</strong>
-                                    <span>${escapeHtml(previewText(item.content, 70) || '点击查看详情')}</span>
+                                    <strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || previewText(item.content, 18))}</strong>
+                                    <span>${escapeHtml(previewText(item.content, 70))}</span>
                                 </span>
                                 <span class="diary-stream-words">${diaryWordCount(item)} 字</span>
                             </button>`,
@@ -629,22 +591,11 @@ function renderPage() {
 
 // ---------- 模板回答与日记模态框 ----------
 
-function normalizeTemplateAnswers(raw) {
-    if (!Array.isArray(raw)) return [];
-    return raw
-        .map((item) => ({
-            prompt: String(item?.prompt || '').trim(),
-            answer: String(item?.answer || '').trim(),
-        }))
-        .filter((item) => item.prompt || item.answer);
-}
-
 function renderTemplateAnswers(answers) {
-    const normalized = normalizeTemplateAnswers(answers);
-    if (!normalized.length) return '';
+    if (!answers.length) return '';
     return `
         <div class="diary-template-answer-view">
-            ${normalized
+            ${answers
                 .map(
                     (item) => `
                 <div class="diary-template-answer-item">
@@ -657,7 +608,7 @@ function renderTemplateAnswers(answers) {
 }
 
 function templateAnswerInputRows(template, answers = []) {
-    const remainingAnswers = normalizeTemplateAnswers(answers);
+    const remainingAnswers = [...answers];
     const rows             = (template?.prompts ?? []).map((prompt) => {
         const answerIndex = remainingAnswers.findIndex((item) => item.prompt === prompt);
         const matched     = answerIndex >= 0 ? remainingAnswers.splice(answerIndex, 1)[0] : null;
@@ -693,8 +644,9 @@ function renderTemplateAnswerInputs(template, answers = []) {
 }
 
 function collectTemplateAnswers(form) {
-    const inputs = [...form.querySelectorAll('.diary-template-answer-input')];
-    return normalizeTemplateAnswers(inputs.map((el) => ({ prompt: el.dataset.prompt, answer: el.value })));
+    return [...form.querySelectorAll('.diary-template-answer-input')]
+        .map((el) => ({ prompt: el.dataset.prompt.trim(), answer: el.value.trim() }))
+        .filter((item) => item.prompt || item.answer);
 }
 
 function templateAnswersToContent(answers) {
@@ -705,20 +657,19 @@ function templateAnswersToContent(answers) {
 }
 
 export function openDiaryViewModal(item) {
-    const moodScore = finiteNumber(item.mood_score);
-    const bodyHTML  = `
+    const bodyHTML = `
         <div class="diary-view-meta">
             <span class="tag diary-view-chip">${pixelIcon('events')}${escapeHtml(item.diary_date)}</span>
-            <span class="tag diary-view-chip">${pixelIcon('clock')}${escapeHtml(formatEntryTime(item, { timeOnly: true }))}</span>
-            ${item.mood ? `<span class="tag diary-view-chip">${moodIcon(item.mood)}${escapeHtml(moodLabelText(item.mood))}</span>` : ''}
-            ${moodScore >= 1 && moodScore <= 10 ? `<span class="tag diary-view-chip">心情 ${moodScore}/10</span>` : ''}
+            <span class="tag diary-view-chip">${pixelIcon('clock')}${escapeHtml(formatEntryClock(item))}</span>
+            ${item.mood ? `<span class="tag diary-view-chip">${moodIcon(item.mood)}${escapeHtml(MOOD_LABELS[item.mood])}</span>` : ''}
+            ${item.mood_score ? `<span class="tag diary-view-chip">心情 ${item.mood_score}/10</span>` : ''}
             ${item.weather ? `<span class="tag diary-view-chip">${weatherIcon(item.weather)}${escapeHtml(item.weather)}</span>` : ''}
             ${item.location ? `<span class="tag diary-view-chip">${pixelIcon('pin')}${escapeHtml(item.location)}</span>` : ''}
             ${item.is_favorite ? '<span class="tag diary-view-chip">收藏</span>' : ''}
             <span class="tag diary-view-chip">${diaryWordCount(item)} 字</span>
         </div>
         ${renderTemplateAnswers(item.template_answers)}
-        <div class="diary-view-content">${escapeHtml(item.content || '')}</div>
+        <div class="diary-view-content">${escapeHtml(item.content)}</div>
     `;
     const footer = `
         <button class="btn btn-danger btn-sm diary-delete-action" id="diary-view-delete" type="button">删除</button>
@@ -739,12 +690,11 @@ export function openDiaryViewModal(item) {
     };
 }
 
-async function openDiaryFormModal(existing = null, presetDate = null) {
+async function openDiaryFormModal(diary = null, presetDate = null) {
     if (_formOpening) return;
     _formOpening = true;
     try {
         const userTimeZone = await fetchUserTimeZone();
-        const diary    = existing;
         const isEdit   = diary !== null;
         const formDate = diary?.diary_date || presetDate || _selectedDate || todayInUserTimeZone();
         const instants = createInstantMemory();
@@ -813,7 +763,7 @@ async function openDiaryFormModal(existing = null, presetDate = null) {
             initCustomSelects(content, {
                 'diary-template-sel': (value) => {
                     const template = _templates.find((tpl) => tpl.id === value);
-                    if (!template || !template.prompts?.length) {
+                    if (!template?.prompts.length) {
                         templateHint.innerHTML = '';
                         templateHint.hidden = true;
                         return;
@@ -915,7 +865,7 @@ function deleteDiary(item, onCancel, onFailure) {
 }
 
 function findDiaryItem(itemId) {
-    return _items.find((item) => item.id === itemId) || null;
+    return _items.find((item) => item.id === itemId);
 }
 
 // ---------- 页面交互与异步生命周期 ----------
@@ -929,49 +879,33 @@ function attachListeners() {
     if (!_container) return;
 
     for (const selector of ['#diary-add-top', '#diary-add-selected']) {
-        const button = _container.querySelector(selector);
-        if (button) {
-            button.onclick = () => {
-                void openDiaryFormModal(null, _selectedDate || todayInUserTimeZone());
-            };
+        _container.querySelector(selector).onclick = () => {
+            void openDiaryFormModal(null, _selectedDate || todayInUserTimeZone());
+        };
+    }
+
+    _container.querySelector('#diary-prev-month').onclick = () => shiftMonth(-1);
+    _container.querySelector('#diary-next-month').onclick = () => shiftMonth(1);
+
+    const monthText       = _container.querySelector('#diary-month-text');
+    const commitMonthText = async () => {
+        const parsed = parseMonthInput(monthText.value);
+        if (!parsed) {
+            monthText.value = monthInputValue(_year, _month);
+            showToast(`月份格式请写成 ${monthInputValue(_year, _month)} 这种形式`, 'warning');
+            return;
         }
-    }
-
-    const prevBtn = _container.querySelector('#diary-prev-month');
-    if (prevBtn) {
-        prevBtn.onclick = async () => {
-            await shiftMonth(-1);
-        };
-    }
-
-    const nextBtn = _container.querySelector('#diary-next-month');
-    if (nextBtn) {
-        nextBtn.onclick = async () => {
-            await shiftMonth(1);
-        };
-    }
-
-    const monthText = _container.querySelector('#diary-month-text');
-    if (monthText) {
-        const commitMonthText = async () => {
-            const parsed = parseMonthInput(monthText.value);
-            if (!parsed) {
-                monthText.value = monthInputValue(_year, _month);
-                showToast(`月份格式请写成 ${monthInputValue(_year, _month)} 这种形式`, 'warning');
-                return;
-            }
-            monthText.value = monthInputValue(parsed.year, parsed.month);
-            await updateMonth(parsed.year, parsed.month);
-        };
-        monthText.addEventListener('keydown', async (event) => {
-            if (event.key !== 'Enter' || event.isComposing) return;
-            event.preventDefault();
-            await commitMonthText();
-        });
-        monthText.addEventListener('blur', () => {
-            void commitMonthText();
-        });
-    }
+        monthText.value = monthInputValue(parsed.year, parsed.month);
+        await updateMonth(parsed.year, parsed.month);
+    };
+    monthText.addEventListener('keydown', async (event) => {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        event.preventDefault();
+        await commitMonthText();
+    });
+    monthText.addEventListener('blur', () => {
+        void commitMonthText();
+    });
 
     _container.querySelectorAll('.diary-day[data-date]').forEach((button) => {
         button.onclick = () => {
@@ -985,20 +919,20 @@ function attachListeners() {
         button.onclick = () => {
             const item = findDiaryItem(button.dataset.id);
             if (item) {
-                _selectedDate = item.diary_date || _selectedDate;
+                _selectedDate = item.diary_date;
                 openDiaryViewModal(item);
                 return;
             }
-            _selectedDate = button.dataset.date || _selectedDate;
+            _selectedDate = button.dataset.date;
             renderPage();
         };
     });
 
-    _container.querySelectorAll('.diary-stream-item[data-id]').forEach((button) => {
+    _container.querySelectorAll('.diary-stream-item').forEach((button) => {
         button.onclick = () => {
             const item = findDiaryItem(button.dataset.id);
             if (!item) return;
-            _selectedDate = item.diary_date || _selectedDate;
+            _selectedDate = item.diary_date;
             openDiaryViewModal(item);
         };
     });
