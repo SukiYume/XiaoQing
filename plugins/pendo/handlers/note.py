@@ -366,13 +366,12 @@ class NoteHandler(DbOpsMixin):
 
         return_text = "\n".join(lines).strip()
         return_text, inline_refs = cls._extract_inline_references(return_text)
-        reference_ids = cls._dedupe_reference_ids([*reference_ids, *inline_refs])
 
         return {
             "text"         : return_text,
             "category"     : category,
             "tags"         : tags,
-            "reference_ids": reference_ids,
+            "reference_ids": [*reference_ids, *inline_refs],
         }
 
     @staticmethod
@@ -386,17 +385,6 @@ class NoteHandler(DbOpsMixin):
                 raise ValueError(quote_error)
             value = value[1:-1].strip()
         return value
-
-    @staticmethod
-    def _dedupe_reference_ids(values: list[str]) -> list[str]:
-        result: list[str] = []
-        seen  : set[str]  = set()
-        for value in values:
-            ref_id = value.strip()
-            if ref_id and ref_id not in seen:
-                seen.add(ref_id)
-                result.append(ref_id)
-        return result
 
     @staticmethod
     def _strip_note_metadata_suffix(
@@ -811,8 +799,6 @@ class NoteHandler(DbOpsMixin):
             target_id, "❌ 关联命令只接受一个目标ID\n例如: /pendo note link note123 event456"
         ):
             return error
-        if target_id == note_id:
-            return {"status": "error", "message": "❌ 笔记不能关联自身"}
         note = await self._typed_item(note_id, user_id, NoteItem)
         if isinstance(note, dict):
             return note
