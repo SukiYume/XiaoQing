@@ -6,7 +6,7 @@ function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function finiteNumber(value) {
+function finiteNumber(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number || 0 : 0;
 }

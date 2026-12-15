@@ -12,7 +12,7 @@ import {
 import { renderPagination } from '../components/pagination.js';
 import { renderLedgerInsightsPanel } from '../components/ledger_insights.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
-import { errorMessage, finiteNumber, formatAmount, isValidDateInput, ledgerAccountLabel, signedLedgerAmount } from '../utils/format.js';
+import { errorMessage, formatAmount, isValidDateInput, ledgerAccountLabel, signedLedgerAmount } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { todayInUserTimeZone } from '../utils/timezone.js';
 import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
@@ -110,6 +110,17 @@ function parseAmountInput(value, { allowZero = true } = {}) {
     if (!AMOUNT_PATTERN.test(text)) return null;
     const amount = Number(text);
     return !Number.isFinite(amount) || (!allowZero && amount === 0) ? null : amount;
+}
+
+// 快速记账和编辑弹窗共用的检查，返回第一处问题，没有问题时是空串；空账户由服务端记成现金
+function ledgerEntryProblem({ amount, title, ledger_date, transaction_type, account_name, counter_account_name }) {
+    if (!(amount > 0)) return '请填写有效金额';
+    if (!title) return '请填写摘要';
+    if (!isValidDateInput(ledger_date)) return '请填写有效日期，格式为 YYYY-MM-DD';
+    if (transaction_type !== 'transfer') return '';
+    if (!counter_account_name) return '转账需要填写转入账户';
+    if ((account_name || '现金') === counter_account_name) return '转出账户和转入账户不能相同';
+    return '';
 }
 
 function currentFilterParams() {
@@ -587,33 +598,20 @@ async function handleQuickAdd() {
     const dateInput     = root.querySelector('#qa-date');
     const submitButton  = root.querySelector('#qa-submit');
 
-    const transactionType = typeSelect.dataset.value;
-    const amount          = parseAmountInput(amountInput.value, { allowZero: false });
-    const title           = titleInput.value.trim();
-    const category        = categoryInput.value.trim() || (transactionType === 'transfer' ? '转账' : '其他');
-    const account         = accountInput.value.trim() || '现金';
-    const counter         = counterInput.value.trim();
-    const merchant        = merchantInput.value.trim();
-    const ledgerDate      = dateInput.value.trim();
-
-    if (amount === null) {
-        showToast('请填写有效金额', 'warning');
-        return;
-    }
-    if (!title) {
-        showToast('请填写摘要', 'warning');
-        return;
-    }
-    if (!isValidDateInput(ledgerDate)) {
-        showToast('请填写有效日期，格式为 YYYY-MM-DD', 'warning');
-        return;
-    }
-    if (transactionType === 'transfer' && !counter) {
-        showToast('转账需要填写转入账户', 'warning');
-        return;
-    }
-    if (transactionType === 'transfer' && account === counter) {
-        showToast('转出账户和转入账户不能相同', 'warning');
+    // 分类和账户留空时由服务端补上默认值
+    const entry = {
+        transaction_type: typeSelect.dataset.value,
+        amount: parseAmountInput(amountInput.value, { allowZero: false }),
+        title: titleInput.value.trim(),
+        ledger_category: categoryInput.value.trim(),
+        ledger_date: dateInput.value.trim(),
+        account_name: accountInput.value.trim(),
+        counter_account_name: counterInput.value.trim(),
+        merchant: merchantInput.value.trim(),
+    };
+    const problem = ledgerEntryProblem(entry);
+    if (problem) {
+        showToast(problem, 'warning');
         return;
     }
 
@@ -621,18 +619,7 @@ async function handleQuickAdd() {
     submitButton.disabled = true;
     const submitted = { amount: amountInput.value, title: titleInput.value, merchant: merchantInput.value };
     try {
-        await api.post('/items', {
-            type: 'ledger',
-            transaction_type: transactionType,
-            amount,
-            title,
-            ledger_category: category,
-            ledger_date: ledgerDate,
-            account_name: account,
-            counter_account_name: counter,
-            merchant,
-            currency: _currency,
-        });
+        await api.post('/items', { type: 'ledger', ...entry, currency: _currency });
         showToast('记录已添加', 'success');
         // 只清理本次已提交的字段；请求期间用户接着输入的新草稿保留（输入框可能已随重绘替换）。
         const live = _container?.querySelector('#ledger-quick-add');
@@ -729,31 +716,14 @@ function openEditModal(item) {
     let saving = false;
     saveButton.onclick = async () => {
         if (saving) return;
-        const data = getFormData(form);
-        if (!data.title) {
-            showToast('请填写摘要', 'warning');
-            return;
-        }
-        const amount = finiteNumber(data.amount);
-        if (amount <= 0) {
-            showToast('请填写有效金额', 'warning');
-            return;
-        }
-        data.amount = amount;
-        if (!isValidDateInput(data.ledger_date)) {
-            showToast('请填写有效日期，格式为 YYYY-MM-DD', 'warning');
+        const data    = getFormData(form);
+        const problem = ledgerEntryProblem(data);
+        if (problem) {
+            showToast(problem, 'warning');
             return;
         }
         if (!data.currency) data.currency = 'CNY';
         if (!data.account_name) data.account_name = '现金';
-        if (data.transaction_type === 'transfer' && !data.counter_account_name) {
-            showToast('转账需要填写转入账户', 'warning');
-            return;
-        }
-        if (data.transaction_type === 'transfer' && data.account_name === data.counter_account_name) {
-            showToast('转出账户和转入账户不能相同', 'warning');
-            return;
-        }
         if (data.transaction_type !== 'transfer') data.counter_account_name = '';
 
         saving = true;
