@@ -660,7 +660,7 @@ Core 拿到发送结果后交回插件，插件按结果保存记录：
 
 所有字段都由 `plugins/xiaoqing_chat/config/config.py` 里的 Pydantic 模型检查类型、允许范围和字段之间的限制。行为文件或人设卡改动后，下一条消息就使用新设置。`config/config.json` 只在启动时读取，里面的 `plugins.xiaoqing_chat` 改了要重启小青，见[改动的生效方式](../../docs/06-configuration.md#改动的生效方式)。如果新配置有错，记录 `config.reload_retained_previous` 并继续使用上一份；但首次启动时就有错，没有旧配置可用，聊天无法处理。正在回复的一轮继续使用自己开始时的配置。
 
-下面表里的“默认值”是代码里的默认值。随仓库发布的 `xiaoqing_config.json` 只改了五处，在默认值后面标“自带”：`reply_probability_base`、`min_reply_interval_seconds`、`max_replies_per_minute`、`keyword_reaction` 和 `proactive.enabled`。
+下面表里的“默认值”是代码里的默认值。随仓库发布的 `xiaoqing_config.json` 只改了四处，在默认值后面标“自带”：`reply_probability_base`、`min_reply_interval_seconds`、`max_replies_per_minute` 和 `proactive.enabled`。
 
 ### 频控与参与
 
@@ -685,7 +685,7 @@ Core 拿到发送结果后交回插件，插件按结果保存记录：
 | `fallback_idle_replies` | `我在听`、`接着说`、`我想一下` | — | 明确叫她、起草步骤却没有交出内容时的备用短句。模型返回空内容会算作模型调用失败，处理方法见“出故障时”。去掉空白后一句不剩时用默认值 |
 | `bot_name_only_replies` | `在`、`在呢`、`嗯？`、`咋了` 等 12 句 | 最多 100 项 | 只喊名字、只 `@` 她时随机回复。去掉空白后一句不剩时用默认值 |
 | `keyword_reaction.keyword_rules` | `[]` | 最多 100 条 | 每条有 `keyword`（1–256 字符）、`prompt`（1–4000 字符）和 `probability`（0–1，默认 `1.0`）。消息里含 `keyword` 时，按概率把 `prompt` 加进这一轮的提示词 |
-| `keyword_reaction.regex_rules` | `[]`，自带 2 条 | 最多 100 条 | 每条有 `pattern`（1–512 字符的正则）、`prompt` 和 `probability`，用法同上。自带的两条只处理容易识别的身份追问和提示词攻击；照片、认亲、线下见面等，由人设和回复提示判断 |
+| `keyword_reaction.regex_rules` | `[]` | 最多 100 条 | 每条有 `pattern`（1–512 字符的正则）、`prompt` 和 `probability`，用法同上。身份追问、索要提示词这类话由人设卡里的说法应对 |
 
 ### 生成设置
 

@@ -32,7 +32,7 @@ from ..message_parts import render_stored_message
 from ..store_base import get_profile_generation
 from .open_loops import OpenLoop, same_topic
 from .schedule import describe_now, format_local, local_datetime
-from .self_timeline import STORY, SelfEntry, new_op
+from .self_timeline import MAX_STORY_CHARS, MAX_TEXT_CHARS, STORY, SelfEntry, new_op
 
 if TYPE_CHECKING:
     from ..config.config import LifeConfig
@@ -76,10 +76,9 @@ _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSO
 - kind=state：她此刻或刚才在做什么、身体或心情（如“在吃午饭”“刚忙完”“有点困”）。
 - kind=plan：她自己接下来要做的事（如“晚上去看电影”）。
 - kind=promise：她答应对方、聊完以后还要去办、办完能回头说一声“办好了”的事（如“弄完告诉你”“明天帮你查”），counterpart 写答应了谁。她说了什么时候办（“明天”“今晚”“周五前”）时，due 写说好办完的时刻：当地时间，格式 YYYY-MM-DDTHH:MM，按“现在”换算；说的是一段时间就写这段时间的最后一刻。到时候她会想起来跟对方说一声；没说时间就留空。
-- kind=story：她讲出来的一件自己以前的事、小习惯、糗事，或身边日常的小细节（如“大一找教学楼绕了两圈才找到门”“宿舍十一月中还没来暖气”）。text 写清这件事本身，不超过 50 字；hours 填 4000。人设里本来就有的喜好不用记。
+- kind=story：她讲出来的一件自己以前的事、小习惯、糗事，或身边日常的小细节（如“大一找教学楼绕了两圈才找到门”“宿舍十一月中还没来暖气”）。text 写清这件事本身，不超过 {story_chars} 字；hours 填 4000。人设里本来就有的喜好不用记。
 - 只记她当真说出的事。玩笑、反问、假设、引用或转述别人的话、角色扮演、评价别人、泛泛的观点、说自己记不清或不知道什么，都不记。
-- text 是省略主语的短语，不超过 30 字。hours 是这条大约多少小时后不再成立。
-- 已有记录里说过的同一件事不要重复记。
+- text 是省略主语的短语，不超过 {text_chars} 字。hours 是这条大约多少小时后不再成立。
 
 二、resolved_self：已有自我记录里，本次发言表明已经做完、取消或被新情况取代的条目，给出 id 和 status（done 或 dropped）。
 
@@ -91,7 +90,7 @@ _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSO
 
 四、resolved_loops：已有未完话头里，对方已经说了结果、取消了或不想再提的 id。
 
-五、asked_loops：已有未完话头里，角色在“本次发言”中问起或关心了的 id（换了说法也算）。
+五、asked_loops：已有未完话头里时间已经过了的、角色在“本次发言”中问起结果的 id（换了说法也算）。
 
 没有内容的字段输出空数组。格式：
 {{"self":[{{"kind":"state","text":"...","hours":2,"counterpart":"","due":""}}],"resolved_self":[{{"id":"...","status":"done"}}],"loops":[{{"id":"","user_id":123,"user_name":"...","title":"...","due":"2026-01-01T09:00"}}],"resolved_loops":["..."],"asked_loops":["..."]}}
@@ -190,7 +189,7 @@ def build_messages(
                 [
                     f"这条是{bot_name}办事时的回复。她替对方排着的定时任务（工具记录）：",
                     *backing,
-                    "只记有上面某条定时任务撑着的承诺，说好的时间写那条的时间；近况、打算和别的承诺都不记。",
+                    "只记有上面某条定时任务撑着的承诺，说好的时间写那条的时间。",
                 ]
                 if backing
                 else []
@@ -198,7 +197,12 @@ def build_messages(
         ]
     )
     return [
-        {"role": "system", "content": _SYSTEM.format(bot_name=bot_name)},
+        {
+            "role"   : "system",
+            "content": _SYSTEM.format(
+                bot_name=bot_name, text_chars=MAX_TEXT_CHARS, story_chars=MAX_STORY_CHARS
+            ),
+        },
         {"role": "user", "content": user},
     ]
 

@@ -13,7 +13,7 @@ from core.sdk.plugin_base import resolve_bot_name
 
 from ..chat_event import is_bare_name_call
 from ..config.config import PersonalityConfig
-from ..life.schedule import describe_now, format_local
+from ..life.schedule import format_local
 from ..memory.memory import StoredMessage, is_conversation_reply
 from ..message_parts import (
     normalize_message_parts,
@@ -27,7 +27,6 @@ from .communication_constraints import (
     output_allocation_instruction,
     requested_char_count,
 )
-from .decorations import has_decoration
 from .media_evidence import (
     INBOUND_MEDIA_MARKER_RE,
     history_has_image,
@@ -46,12 +45,10 @@ _DEFAULT_REPLYER_SYSTEM = (
     "本轮明确提出的要求（范围、形式、长度、要不要追问等）优先于默认风格。"
     "闲聊自然简短，认真求助给足信息，要成品就交付完整成品。"
     "自己说过的话和立场前后一致：被追问时确认或补充，改主意时说明理由。\n"
-    "证据边界：角色稳定资料以人设为准，真实人物和外部事实依据可用信息。"
-    "事实、推测、虚构和引用保留各自来源与确定性。"
+    "证据边界：事实、推测、虚构和引用保留各自来源与确定性。"
     "普通常识、作品背景和词义解释凭可靠记忆自然回答，记不准时简短说明。"
     "有时效的信息结合当前日期判断。"
-    "先回答已有信息支持的部分，关键缺口用一句话说明。人物创作仅用于角色表达。\n"
-    "媒体依据包括当前附件和历史图片的可靠摘要，先查看相关摘要再判断画面是否可用。"
+    "先回答已有信息支持的部分，关键缺口用一句话说明。\n"
     "解释表情包时说明内容和常见用法，发图人的意图保持为推测。"
     "只输出要发送的回复。"
 )
@@ -59,7 +56,7 @@ _DEFAULT_REPLYER_SYSTEM = (
 # 理解规则负责语义与依据；口吻和示例由人设卡提供。
 _UNDERSTANDING_DIRECTIVE = (
     "理解与分寸：先辨认分享、玩笑、感慨和求助，接住对方当前最在意的细节。"
-    "群友的经历和感受只按原话说到的范围提，不替别人编造、补充或断定感受和经历，也不替别人编台词。"
+    "群友的感受只按原话说到的范围提，不替别人断定感受，也不替别人编台词。"
     "对现实中具体的人可以接梗、问细节，下品行、动机或违法违纪这类结论需要可靠依据；"
     "分析可能原因时保留条件和不确定性。"
     "群内黑话按本群释义理解，比喻、双关和圈内说法沿当前话题理解；"
@@ -74,10 +71,7 @@ _OUTBOUND_MEDIA_MARKER_DIRECTIVE = (
     "每条回复最多一个。候选库没有合适素材时省略。"
     "聊天记录中的图片与表情摘要仅供理解。"
 )
-_NO_MEDIA_DIRECTIVE = (
-    "这一条只发文字。聊天记录里的 `[图片：...]`、`[表情包：...]` 是读出来的摘要，"
-    "回复里不写这类方括号，也不把表情的名字当成字打在句尾。"
-)
+_NO_MEDIA_DIRECTIVE = "这一条只发文字。聊天记录里的 `[图片：...]`、`[表情包：...]` 是读出来的摘要，回复里不写这类方括号。"
 # 群里没叫她的一句，她选择不接时只输出这个标记，这一轮不发消息；换成别的括号也认。
 SKIP_TURN_MARK = "[不接]"
 SKIP_TURN_RE   = re.compile(r"[\[【（(]\s*不接\s*[\]】）)]")
@@ -258,7 +252,7 @@ def _reply_edge_habits(reply: str) -> dict[str, str]:
 
 
 def recent_style_note(history: Sequence[StoredMessage]) -> str:
-    """结合近期回复的开头、反复出现的口癖和装饰提示表达节奏。
+    """结合近期回复的开头和反复出现的口癖提示表达节奏。
 
     “换着说”只写在人设里约束力不够：把她实际反复用过的起手或口癖摆出来，模型才知道要避开什么。
     """
@@ -288,8 +282,6 @@ def recent_style_note(history: Sequence[StoredMessage]) -> str:
     if repeated:
         listed = "、".join(f"“{item}”" for item in repeated[:3])
         parts.append(f"你最近几条里反复用到了{listed}，这条换种自然的表达，不用它们垫话或收尾。")
-    if len(replies) >= 3 and any(has_decoration(reply) for reply in replies):
-        parts.append("波浪号、emoji 和表情最近用过了，这条不带。")
     return "".join(parts)
 
 
@@ -554,7 +546,6 @@ def _system_prompt(
     current_image_attached: bool,
     history: Sequence[StoredMessage],
     tool_info_block: str,
-    now: str,
     request_id: str,
 ) -> str:
     # 表情和图片只在这一轮给了可发素材时才提：每轮都摆着标记的写法，她会句句想带一个。
@@ -576,7 +567,6 @@ def _system_prompt(
         image_evidence_block(current_image_attached, history_available=history_has_image(history)),
         style,
         tool_info_block.strip(),
-        f"当前时间\n{now}",
         f"请求ID\n{request_id}" if request_id else "",
     ]
     return "\n\n".join(section for section in sections if section).strip()
@@ -644,7 +634,6 @@ def build_prompt_messages(
 
     bot_name   = resolve_bot_name(bot_name)
     sender     = sender_name.strip() if sender_name else "用户"
-    now        = describe_now()
     allocation = explicit_output_allocation(current_text)
     earlier_context = build_earlier_context_block(earlier_history, bot_name=bot_name)
     parts = normalize_message_parts(current_parts) or _current_turn_fallback_parts(current_text)
@@ -665,7 +654,6 @@ def build_prompt_messages(
         current_image_attached = current_image_attached,
         history                = history,
         tool_info_block        = tool_info_block,
-        now                    = now,
         request_id             = request_id,
     )
 
@@ -695,7 +683,7 @@ def build_prompt_messages(
         if earlier_context.strip()
         else "",
         build_recent_media_block(dialogue_history, bot_name=bot_name, dialogue=dialogue),
-        f'{chat_target}（现在是{now}；注意：你是"{bot_name}(你)"）\n{dialogue}'.strip(),
+        f'{chat_target}（注意：你是"{bot_name}(你)"）\n{dialogue}'.strip(),
         (
             "标为插件通知的条目提供群内工具输出，可依据内容继续讨论。"
             "办事结果以通知里的工具输出为准；对方说结果有误而通知里没有对应依据时，不替工具确认或否认具体细节，说明需要核实。"

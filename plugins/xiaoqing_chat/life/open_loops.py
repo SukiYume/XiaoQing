@@ -56,8 +56,7 @@ def open_loop_block(loop: OpenLoop, mode: str) -> str:
     if loop.promise:
         return (
             f"你答应过对方“{loop.title}”，说好大约{when}，现在到时间了。"
-            "合适时提一句：办完了就照实说结果，还没办完就说一声进展或者什么时候好；"
-            "没做的事不说成做完了，这轮不合适就别提。"
+            "合适时提一句：办完了就照实说结果，还没办完就说一声进展或者什么时候好；这轮不合适就别提。"
         )
     if mode == "review":
         return (

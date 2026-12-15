@@ -24,9 +24,9 @@ KIND_HOURS: dict[str, tuple[float, float]] = {
     "promise": (1.0, 168.0),
     STORY    : (24.0 * 90, 24.0 * 365),
 }
-_MAX_TEXT_CHARS  = 40
-_MAX_STORY_CHARS = 60
-_MAX_NAME_CHARS  = 20
+MAX_TEXT_CHARS  = 30
+MAX_STORY_CHARS = 50
+_MAX_NAME_CHARS = 20
 
 
 @dataclass(frozen=True)
@@ -56,7 +56,7 @@ def new_op(
     if kind not in KIND_HOURS:
         return None
     clean = " ".join(str(text or "").split())[
-        : _MAX_STORY_CHARS if kind == STORY else _MAX_TEXT_CHARS
+        : MAX_STORY_CHARS if kind == STORY else MAX_TEXT_CHARS
     ]
     if not clean:
         return None
