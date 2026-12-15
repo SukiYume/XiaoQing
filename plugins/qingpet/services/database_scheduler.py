@@ -115,14 +115,12 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
                        today_clean_count = 0, today_play_count = 0,
                        today_train_count = 0, today_explore_count = 0,
                        today_visit_count = 0, today_gift_count = 0,
-                       today_free_feed_count = 0, today_message_count = 0,
-                       version = version + 1
+                       today_free_feed_count = 0, today_message_count = 0
                    WHERE group_id = ?""",
                 (group_id,),
             )
             pet_cursor = conn.execute(
-                """UPDATE pets SET age = age + ?, version = version + 1
-                   WHERE group_id = ?""",
+                "UPDATE pets SET age = age + ? WHERE group_id = ?",
                 (age_days, group_id),
             )
             conn.commit()
@@ -190,8 +188,8 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
                         removed += 1
                 if removed:
                     conn.execute(
-                        "UPDATE users SET titles=?,version=version+? WHERE user_id=? AND group_id=?",
-                        (json.dumps(titles), removed, row["user_id"], row["group_id"]),
+                        "UPDATE users SET titles=? WHERE user_id=? AND group_id=?",
+                        (json.dumps(titles), row["user_id"], row["group_id"]),
                     )
                     count += removed
             conn.execute("DELETE FROM title_expiry WHERE expires_at <= ?", (now,))

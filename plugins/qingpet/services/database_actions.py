@@ -21,7 +21,6 @@ from .database_support import (
     _adjust_item_count,
     _failsafe,
     _log_database_failure,
-    _parse_inventory_items,
 )
 from .database_types import (
     MinigameAtomicResult,
@@ -73,7 +72,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
     ) -> tuple[bool, int]:
         with self._transaction() as conn:
             cursor = conn.execute(
-                """UPDATE users SET coins = coins - ?, version = version + 1
+                """UPDATE users SET coins = coins - ?
                    WHERE user_id = ? AND group_id = ? AND coins >= ?""",
                 (total_cost, user_id, group_id, total_cost),
             )
@@ -141,8 +140,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         if grant:
             updated = conn.execute(
                 """UPDATE users SET coins = coins + ?,
-                   today_coins_earned = today_coins_earned + ?,
-                   version = version + 1
+                   today_coins_earned = today_coins_earned + ?
                    WHERE user_id = ? AND group_id = ?""",
                 (grant, grant, user_id, group_id),
             )
@@ -170,7 +168,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         if title not in titles:
             titles.append(title)
             updated = conn.execute(
-                """UPDATE users SET titles = ?, version = version + 1
+                """UPDATE users SET titles = ?
                    WHERE user_id = ? AND group_id = ?""",
                 (json.dumps(titles), user_id, group_id),
             )
@@ -286,8 +284,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 )
                 pet_update = conn.execute(
                     """UPDATE pets
-                       SET experience = experience + ?, energy = energy - ?,
-                           version = version + 1
+                       SET experience = experience + ?, energy = energy - ?
                        WHERE id = ? AND energy >= ?""",
                     (outcome.experience, energy_cost, pet_row["id"], energy_cost),
                 )
@@ -395,14 +392,14 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 visitor_update = conn.execute(
                     """UPDATE users SET today_visit_count = today_visit_count + 1,
                        total_visit_count = total_visit_count + 1,
-                       last_active = ?, version = version + 1
+                       last_active = ?
                        WHERE user_id = ? AND group_id = ?""",
                     (now_iso, visitor_user_id, group_id),
                 )
                 if visitor_update.rowcount != 1:
                     raise RuntimeError("visitor changed during settlement")
                 pet_update = conn.execute(
-                    "UPDATE pets SET intimacy = intimacy + 1, version = version + 1 WHERE id = ?",
+                    "UPDATE pets SET intimacy = intimacy + 1 WHERE id = ?",
                     (pet_row["id"],),
                 )
                 if pet_update.rowcount != 1:
@@ -470,17 +467,10 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             ):
                 return None
 
-            updated_at = pet_time.utc_now().isoformat()
-            cursor     = conn.execute(
-                """UPDATE pets SET
-                       experience = experience + ?,
-                       last_update = ?,
-                       version = version + 1
-                   WHERE id = ? AND user_id = ? AND group_id = ? AND version = ?""",
-                (exp_gain, updated_at, pet_id, user_id, group_id, pet_row["version"]),
+            conn.execute(
+                "UPDATE pets SET experience = experience + ?, last_update = ? WHERE id = ?",
+                (exp_gain, pet_time.utc_now().isoformat(), pet_id),
             )
-            if cursor.rowcount != 1:
-                return None
             updated_row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet_id,)).fetchone()
             conn.commit()
             return self._row_to_pet(updated_row)
@@ -522,14 +512,12 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             conn.execute(
                 """UPDATE users SET friendship_points = friendship_points + ?,
                    today_gift_count = today_gift_count + 1,
-                   total_gift_count = total_gift_count + 1,
-                   version = version + 1
+                   total_gift_count = total_gift_count + 1
                    WHERE user_id = ? AND group_id = ?""",
                 (friendship_gain, from_user_id, group_id),
             )
             conn.execute(
-                """UPDATE users SET friendship_points = friendship_points + ?,
-                   version = version + 1 WHERE user_id = ? AND group_id = ?""",
+                "UPDATE users SET friendship_points = friendship_points + ? WHERE user_id = ? AND group_id = ?",
                 (friendship_gain, to_user_id, group_id),
             )
             conn.commit()
@@ -588,7 +576,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     (user_id, group_id, dress_item_id),
                 )
                 cursor = conn.execute(
-                    f"""UPDATE users SET {column} = {column} - ?, version = version + 1
+                    f"""UPDATE users SET {column} = {column} - ?
                         WHERE user_id = ? AND group_id = ? AND {column} >= ?""",
                     (price, user_id, group_id, price),
                 )
@@ -702,8 +690,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             if row and row["like_count"] >= daily_limit:
                 return False
             pet_cursor = conn.execute(
-                """UPDATE pets SET likes = likes + 1, intimacy = intimacy + 1,
-                   version = version + 1
+                """UPDATE pets SET likes = likes + 1, intimacy = intimacy + 1
                    WHERE user_id = ? AND group_id = ?""",
                 (target_user_id, group_id),
             )
@@ -757,10 +744,10 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             recovered          = health >= _TREAT_RECOVERY_HEALTH
             status             = PetStatus.NORMAL.value if recovered else pet_row["status"]
             status_expire_time = None if recovered else pet_row["status_expire_time"]
-            updated            = conn.execute(
+            conn.execute(
                 """UPDATE pets SET health = ?, clean = ?, status = ?,
-                   status_expire_time = ?, last_update = ?, version = version + 1
-                   WHERE id = ? AND version = ?""",
+                   status_expire_time = ?, last_update = ?
+                   WHERE id = ?""",
                 (
                     health,
                     clean,
@@ -768,11 +755,8 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     status_expire_time,
                     pet_time.utc_now().isoformat(),
                     pet_id,
-                    pet_row["version"],
                 ),
             )
-            if updated.rowcount != 1:
-                raise RuntimeError("pet changed during treatment")
             updated_row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet_id,)).fetchone()
             conn.commit()
             return TreatPetAtomicResult(True, pet=self._row_to_pet(updated_row))
@@ -821,9 +805,8 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             ).fetchone()
             if user_row is None:
                 return PetActionAtomicResult(False, reason="missing_user")
-            user_to_persist                          = self._row_to_user(user_row)
-            inventory_items  : dict[str, int] | None = None
-            inventory_version: int | None            = None
+            user_to_persist                        = self._row_to_user(user_row)
+            inventory_items: dict[str, int] | None = None
             if quota_action is not None:
                 if free_feed_increment and user_to_persist.today_free_feed_count >= free_feed_limit:
                     return PetActionAtomicResult(False, reason="free_feed_limit")
@@ -865,23 +848,14 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 user_to_persist = user.merged_onto(user_to_persist)
 
             if inventory is not None:
-                inventory_row = conn.execute(
-                    "SELECT items, version FROM inventories WHERE user_id = ? AND group_id = ?",
-                    (inventory.user_id, inventory.group_id),
-                ).fetchone()
-                latest_items = (
-                    _parse_inventory_items(inventory_row["items"]) if inventory_row else {}
-                )
+                latest_items    = self._load_inventory_items(conn, *owner)
                 inventory_items = inventory.merged_onto(latest_items)
                 if inventory_items is None:
                     # 并发请求已用掉同一件道具（例如托管券）：库存不足时整次回滚。
                     return PetActionAtomicResult(False, reason="inventory")
-                inventory_version = inventory_row["version"] + 1 if inventory_row else 0
 
-            if not self._write_pet_in_transaction(
-                conn, pet_to_persist
-            ) or not self._write_user_in_transaction(conn, user_to_persist):
-                return PetActionAtomicResult(False, reason="persistence")
+            self._write_pet_in_transaction(conn, pet_to_persist)
+            self._write_user_in_transaction(conn, user_to_persist)
             if inventory_items is not None:
                 self._save_inventory_items(conn, *owner, inventory_items)
             now     = pet_time.utc_now()
@@ -911,12 +885,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             pet.mark_persisted()
             user.__dict__.update(user_to_persist.__dict__)
             user.mark_persisted()
-            if (
-                inventory is not None
-                and inventory_items is not None
-                and inventory_version is not None
-            ):
-                inventory.items   = inventory_items
-                inventory.version = inventory_version
+            if inventory is not None and inventory_items is not None:
+                inventory.items = inventory_items
                 inventory.mark_persisted()
             return PetActionAtomicResult(True)

@@ -74,7 +74,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                        energy = 100, health = 100, stage = ?,
                        experience = 0, intimacy = 0, age = 0,
                        status = ?, status_expire_time = NULL,
-                       last_update = ?, version = version + 1
+                       last_update = ?
                    WHERE user_id = ? AND group_id = ?""",
                 (
                     PetStage.EGG.value,
@@ -108,9 +108,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 else None
             )
             cursor = conn.execute(
-                """UPDATE users SET
-                       is_banned = ?, ban_until = ?, version = version + 1
-                   WHERE user_id = ? AND group_id = ?""",
+                "UPDATE users SET is_banned = ?, ban_until = ? WHERE user_id = ? AND group_id = ?",
                 (int(is_banned), ban_until, user_id, group_id),
             )
             if cursor.rowcount != 1:
@@ -300,7 +298,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 """UPDATE users
                    SET today_message_count = today_message_count + 1,
                        total_message_count = total_message_count + 1,
-                       last_active = ?, version = version + 1
+                       last_active = ?
                    WHERE user_id = ? AND group_id = ?
                      AND today_message_count < ?""",
                 (now_iso, from_user_id, group_id, daily_limit),
@@ -442,7 +440,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 ("seller", listing["seller_user_id"], total_cost - tax),
             ):
                 updated = conn.execute(
-                    """UPDATE users SET coins=coins+?, version=version+1 WHERE user_id=? AND group_id=?
+                    """UPDATE users SET coins=coins+? WHERE user_id=? AND group_id=?
                        AND (? != 'buyer' OR coins>=?)""",
                     (delta, user, group_id, party, total_cost),
                 )

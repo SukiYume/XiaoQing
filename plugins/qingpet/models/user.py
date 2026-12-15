@@ -65,8 +65,6 @@ class User:
     created_at : datetime = field(default_factory=utc_now)
     last_active: datetime = field(default_factory=utc_now)
 
-    # 数据库乐观锁版本不参与业务计数增量。
-    version         : int = 0
     _persisted_state: dict[str, object] = field(default_factory=dict, repr=False, compare=False)
 
     _DELTA_FIELDS: ClassVar[frozenset[str]] = frozenset(

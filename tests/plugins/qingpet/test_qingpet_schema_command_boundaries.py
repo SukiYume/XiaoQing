@@ -326,7 +326,7 @@ def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db, qingpet
 
 def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db, qingpet_sql):
     user, pet = _sick_pet_with_medicine(qingpet_db, "failed-treatment", 70023, "安安")
-    before = (pet.health, pet.clean, pet.status, pet.version)
+    before = (pet.health, pet.clean, pet.status)
 
     qingpet_sql(
         qingpet_db,
@@ -337,9 +337,9 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db, qingpet_sql)
     persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
 
     assert ok is False
-    assert (pet.health, pet.clean, pet.status, pet.version) == before
+    assert (pet.health, pet.clean, pet.status) == before
     assert persisted_pet is not None
-    assert (persisted_pet.health, persisted_pet.clean, persisted_pet.status) == before[:3]
+    assert (persisted_pet.health, persisted_pet.clean, persisted_pet.status) == before
     assert persisted_inventory.items == {"rare_medicine": 1}
     assert _treat_quota_used(qingpet_db, qingpet_sql, user.user_id) == 0
 

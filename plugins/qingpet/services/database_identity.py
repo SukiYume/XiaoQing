@@ -55,19 +55,12 @@ def _insert_entity(
     return conn.execute(f"{operation} ({', '.join(names)}) VALUES ({values})", parameters)
 
 
-def _write_versioned(
+def _write_row(
     conn: sqlite3.Connection, entity: Pet | User, table: str, key: str, columns: tuple[str, ...]
-) -> bool:
+) -> None:
     # 表名、键和列均由仓储固定；业务值始终单独绑定。
     assignments = ", ".join(f"{name} = :{name}" for name in columns)
-    cursor      = conn.execute(
-        f"UPDATE {table} SET {assignments}, version = version + 1 WHERE {key} AND version = :version",
-        _sql_values(entity),
-    )
-    if cursor.rowcount != 1:
-        return False
-    entity.version += 1
-    return True
+    conn.execute(f"UPDATE {table} SET {assignments} WHERE {key}", _sql_values(entity))
 
 
 class IdentityRepositoryMixin(DatabaseRepositorySupport):
@@ -132,12 +125,12 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
         return user
 
     @staticmethod
-    def _write_pet_in_transaction(conn: sqlite3.Connection, pet: Pet) -> bool:
-        return _write_versioned(conn, pet, "pets", "id = :id", Pet._MERGE_FIELDS)
+    def _write_pet_in_transaction(conn: sqlite3.Connection, pet: Pet) -> None:
+        _write_row(conn, pet, "pets", "id = :id", Pet._MERGE_FIELDS)
 
     @staticmethod
-    def _write_user_in_transaction(conn: sqlite3.Connection, user: User) -> bool:
-        return _write_versioned(
+    def _write_user_in_transaction(conn: sqlite3.Connection, user: User) -> None:
+        _write_row(
             conn, user, "users", "user_id = :user_id AND group_id = :group_id", User._MERGE_FIELDS
         )
 
@@ -159,7 +152,6 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             created = cursor.rowcount == 1
             conn.commit()
             if created:
-                user.version = 0
                 user.mark_persisted()
             return created
 
@@ -173,7 +165,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
 
     @_failsafe(False)
     def update_user(self, user: User) -> bool:
-        """把本地增量合并到最新用户行，并以版本号比较后提交。"""
+        """在一个写事务里把本地增量合并到最新用户行并提交。"""
         with self._transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM users WHERE user_id = ? AND group_id = ?",
@@ -182,8 +174,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             if row is None:
                 return False
             merged = user.merged_onto(self._row_to_user(row))
-            if not self._write_user_in_transaction(conn, merged):
-                return False
+            self._write_user_in_transaction(conn, merged)
             merged.coins = conn.execute(
                 "SELECT coins FROM users WHERE user_id = ? AND group_id = ?",
                 (merged.user_id, merged.group_id),
@@ -210,8 +201,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             if pet_id is None:
                 raise RuntimeError("宠物写入后未返回主键")
             conn.commit()
-            pet.id      = pet_id
-            pet.version = 0
+            pet.id = pet_id
             pet.mark_persisted()
             return True
 
@@ -225,7 +215,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
 
     @_failsafe(False)
     def update_pet(self, pet: Pet) -> bool:
-        """把本地增量合并到最新宠物行，并以版本号比较后提交。"""
+        """在一个写事务里复核前置条件，把本地增量合并到最新宠物行并提交。"""
         with self._transaction() as conn:
             row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet.id,)).fetchone()
             if row is None:
@@ -236,8 +226,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             if pet.conflicts_with(latest) is not None:
                 return False
             merged = pet.merged_onto(latest)
-            if not self._write_pet_in_transaction(conn, merged):
-                return False
+            self._write_pet_in_transaction(conn, merged)
             conn.commit()
             pet.__dict__.update(merged.__dict__)
             pet.mark_persisted()
@@ -265,19 +254,17 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
     def get_or_create_inventory(self, user_id: str, group_id: int) -> Inventory:
         """首次读取建空背包，并发创建时读回实际库存。"""
         conn  = self._get_connection()
-        query = "SELECT items, version FROM inventories WHERE user_id = ? AND group_id = ?"
+        query = "SELECT items FROM inventories WHERE user_id = ? AND group_id = ?"
         owner = (user_id, group_id)
         row   = conn.execute(query, owner).fetchone()
         if row is None:
             with conn:
                 conn.execute(
-                    "INSERT OR IGNORE INTO inventories (user_id, group_id, items, version) VALUES (?, ?, '{}', 0)",
+                    "INSERT OR IGNORE INTO inventories (user_id, group_id, items) VALUES (?, ?, '{}')",
                     owner,
                 )
                 row = conn.execute(query, owner).fetchone()
-        inventory = Inventory(
-            user_id, group_id, _parse_inventory_items(row["items"]), row["version"]
-        )
+        inventory = Inventory(user_id, group_id, _parse_inventory_items(row["items"]))
         inventory.mark_persisted()
         return inventory
 
@@ -304,12 +291,10 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
     def _save_inventory_items(
         conn: sqlite3.Connection, user_id: str, group_id: int, items: dict[str, int]
     ) -> None:
-        """在调用方事务中写入背包，并推进乐观并发版本号。"""
+        """在调用方事务中写入背包。"""
         conn.execute(
-            """INSERT INTO inventories (user_id, group_id, items, version) VALUES (?, ?, ?, 0)
-               ON CONFLICT(user_id, group_id) DO UPDATE SET
-                   items = excluded.items,
-                   version = inventories.version + 1""",
+            """INSERT INTO inventories (user_id, group_id, items) VALUES (?, ?, ?)
+               ON CONFLICT(user_id, group_id) DO UPDATE SET items = excluded.items""",
             (user_id, group_id, json.dumps(items)),
         )
 

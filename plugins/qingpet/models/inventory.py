@@ -31,8 +31,7 @@ class Inventory:
     group_id: int
     items   : dict[str, int] = field(default_factory=dict)
 
-    # ``version`` 由数据库乐观锁维护；私有快照只参与当前进程内的增量合并。
-    version         : int = 0
+    # 最近一次持久化的背包快照，只参与当前进程内的增量合并。
     _persisted_items: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
 
     def mark_persisted(self) -> None:
