@@ -161,7 +161,7 @@ def _image_sources(element: Tag) -> list[str]:
 
 
 def _find_image_url(
-    scope: BeautifulSoup | Tag, base_url: str, allowed_hosts: set[str], *, media_only: bool = False
+    scope: BeautifulSoup | Tag, base_url: str, allowed_hosts: set[str], *, media_only: bool
 ) -> str | None:
     """旧页优先选 image 目录，其余图片仅在唯一时可确认。"""
     candidates = []

@@ -373,7 +373,7 @@ def _timeline_cursor(value: object) -> str | None:
 
 
 async def _fetch_timeline(
-    context: PluginContextProtocol, cursor: str | None = None
+    context: PluginContextProtocol, cursor: str | None
 ) -> tuple[list[TimelineEntry], str | None]:
     """获取一页用户时间线，并从不稳定的 GraphQL 结构中提取推文和游标。"""
 

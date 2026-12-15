@@ -187,16 +187,16 @@ class AdnmbClient:
             if isinstance(item, dict) and item.get("user_hash") != "Admin"
         ]
 
-    async def get_timeline(self, page: int = 1) -> list[Post]:
+    async def get_timeline(self, page: int) -> list[Post]:
         return self._posts(await self._get("timeline", id="-1", page=page))
 
-    async def get_forum(self, forum_name: str, page: int = 1) -> list[Post]:
+    async def get_forum(self, forum_name: str, page: int) -> list[Post]:
         forum_id = (await self.get_forum_list()).get(forum_name)
         if not forum_id:
             return []
         return self._posts(await self._get("forum", id=forum_id, page=page))
 
-    async def get_thread(self, thread_id: str, page: int = 1) -> list[Post]:
+    async def get_thread(self, thread_id: str, page: int) -> list[Post]:
         """串的主帖加回复；串不存在时是空列表。"""
 
         data = await self._get("thread", id=thread_id, page=page)
@@ -206,7 +206,7 @@ class AdnmbClient:
         data = await self._get("ref", id=ref_id, page=1)
         return Post.from_json(data) if isinstance(data, dict) and "id" in data else None
 
-    async def get_feed(self, uuid: str, page: int = 1) -> list[Post]:
+    async def get_feed(self, uuid: str, page: int) -> list[Post]:
         data = await self._get("feed", page=page, uuid=uuid)
         if not isinstance(data, list):
             return []

@@ -216,7 +216,7 @@ def _parse_photo(item: object, *, default_owner_id: str = "") -> FlickrPhoto | N
 
 
 def _parse_photo_page(
-    payload: Mapping[str, Any], *, container_name: str, default_owner_id: str = ""
+    payload: Mapping[str, Any], *, container_name: str, default_owner_id: str
 ) -> FlickrPage:
     container = payload.get(container_name)
     if not isinstance(container, Mapping):
@@ -294,7 +294,7 @@ class FlickrClient:
             default_owner_id = str(parameters.get("user_id", "")),
         )
 
-    async def interesting(self, *, page: int = 1) -> FlickrPage:
+    async def interesting(self, *, page: int) -> FlickrPage:
         return await self._page("flickr.interestingness.getList", page)
 
     async def search(
@@ -306,8 +306,8 @@ class FlickrClient:
         license_ids: str | None,
         min_taken_date: str | None,
         max_taken_date: str | None,
-        commons_only: bool = False,
-        page: int          = 1,
+        commons_only: bool,
+        page: int,
     ) -> FlickrPage:
         optional = {
             "license"       : license_ids,
@@ -357,12 +357,12 @@ class FlickrClient:
             raise FlickrError("Flickr user response has no valid id")
         return user_id
 
-    async def public_photos(self, user_id: str, *, page: int = 1) -> FlickrPage:
+    async def public_photos(self, user_id: str, *, page: int) -> FlickrPage:
         return await self._page(
             "flickr.people.getPublicPhotos", page, user_id=user_id, safe_search=1
         )
 
-    async def album_photos(self, *, user_id: str, album_id: str, page: int = 1) -> FlickrPage:
+    async def album_photos(self, *, user_id: str, album_id: str, page: int) -> FlickrPage:
         return await self._page(
             "flickr.photosets.getPhotos",
             page,
