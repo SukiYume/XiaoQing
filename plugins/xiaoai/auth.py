@@ -151,7 +151,7 @@ async def refresh_service(session: Any, token: dict[str, Any], sid: str) -> dict
     renewed[sid] = await exchange(session, response, sid)
     if response.get("passToken"):
         renewed["passToken"] = response["passToken"]
-    renewed.setdefault("_refreshed_at", {})[sid] = time.time()
+    renewed["_refreshed_at"][sid] = time.time()
     return renewed
 
 
@@ -296,6 +296,6 @@ class TokenManager:
         if self.login_required(token):
             raise AuthRequired()
         for sid in SERVICES:
-            if time.time() - token.get("_refreshed_at", {}).get(sid, 0) >= RENEW_AFTER:
+            if time.time() - token["_refreshed_at"][sid] >= RENEW_AFTER:
                 token = await self.refresh(sid, token)
         return token

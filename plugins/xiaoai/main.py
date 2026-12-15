@@ -159,7 +159,7 @@ async def execute(
         log.warning(LogEvent("speaker.baseline.failed", error=exc))
     since_ms = int(time.time() * 1000)
     spec     = profile["directive"]
-    values   = [text if kind == "text" else profile.get("silent", True) for kind in spec["inputs"]]
+    values   = [text if kind == "text" else profile["silent"] for kind in spec["inputs"]]
     try:
         code = await io.miot_action(profile["did"], (spec["siid"], spec["aiid"]), values)
     except BridgeError as exc:

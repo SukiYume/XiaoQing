@@ -50,11 +50,11 @@ class PendingLogin:
     region    : str
     flow      : QRFlow
     expires_at: float
+    silent    : bool
     task      : asyncio.Task[Any] | None = None
     token     : dict[str, Any] | None    = None
     candidates: list[tuple[dict[str, Any], dict[str, Any]]] = field(default_factory=list)
     done      : asyncio.Event = field(default_factory=asyncio.Event)
-    silent    : bool = True
 
     def choices(self) -> str:
         lines = ["扫码授权已完成，请在 5 分钟内选择音箱："]
@@ -118,7 +118,7 @@ class LoginRuntime:
         except BaseException:
             await flow.close()
             raise
-        pending = PendingLogin(owner, region, flow, flow.expires_at, silent=silent)
+        pending      = PendingLogin(owner, region, flow, flow.expires_at, silent)
         self.pending = pending
         pending.task = self.tasks.spawn(self._watch(context, pending))
         return CommandOutcome(

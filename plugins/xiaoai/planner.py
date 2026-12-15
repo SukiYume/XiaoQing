@@ -34,7 +34,7 @@ declare_route_defaults(
 async def _json(
     context: Any, system: str, payload: dict[str, Any], *, stage: str
 ) -> dict[str, Any]:
-    ai = getattr(getattr(context, "capabilities", None), "ai", None)
+    ai = context.capabilities.ai
     if ai is None:
         raise BridgeError(
             "自然语言解析需要配置 xiaoai.ai.routes.plan；设备、能力和调用命令仍可使用。"

@@ -27,7 +27,7 @@ def preferences(context: Any, account: str) -> dict[str, Any]:
 def preference_summary(context: Any) -> str:
     try:
         profile  = read_json(context.data_dir / "speaker.json")
-        settings = preferences(context, str(profile.get("account_id", "")))
+        settings = preferences(context, profile["account_id"])
     except (OSError, ValueError, BridgeError):
         return ""
     lines = []
@@ -171,7 +171,7 @@ async def handle(context: Any, text: str, message_id: int | str | None) -> Comma
         except ValueError:
             raise BridgeError("调用参数需要 JSON 对象。") from None
         # 出粮数量按 Core 传入的发起人原话核对；直接发送的结构化调用没有可核对的原话。
-        original_request = list(getattr(context, "request_texts", ())) or None
+        original_request = list(context.request_texts) or None
     else:
         plan = await planner.plan(context, text, devices, settings)
     if set(plan) == {"clarify"}:
