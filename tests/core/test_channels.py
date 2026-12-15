@@ -3,12 +3,21 @@
 import json
 import re
 import shutil
+import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
+from pydantic import BaseModel
 
 from core.app import XiaoQingApp
+from core.app.config import ConfigManager, normalize_config
+from core.app.scheduling import ScheduledSettlements
+from core.channels.generic.adapter import Adapter as GenericAdapter
+from core.channels.registry import ChannelRegistration
+from core.runtime import identity
 from core.sdk.address import (
     channel_context,
     format_owner_id,
@@ -16,10 +25,12 @@ from core.sdk.address import (
     parse_owner_id,
     parse_scope,
 )
-from core.sdk.delivery import PendingFanout
+from core.sdk.delivery import PendingFanout, ScheduledDelivery
 from core.sdk.interfaces import DeliveryTarget
-from core.sdk.plugin_base import build_action, text
+from core.sdk.plugin_base import build_action, send_sensitive_private, text
 from core.sdk.types import CanonicalAction, CanonicalEvent
+from core.shared.config import ConfigSourceStatus
+from core.shared.exceptions import ConfigLoadError
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.server_test_support import recorded_receipt
 
@@ -76,11 +87,6 @@ def test_action_preserves_channel_and_standard_segments():
 
 
 async def test_settlement_replay_and_forget_across_channels(temp_app_root):
-    import time
-
-    from core.app.scheduling import ScheduledSettlements
-    from core.sdk.delivery import ScheduledDelivery
-
     app       = XiaoQingApp(temp_app_root)
     book      = ScheduledSettlements(temp_app_root)
     targets   = (DeliveryTarget("group", "-1009", "tg"), DeliveryTarget("group", 9, "qq"))
@@ -155,10 +161,6 @@ async def test_settlement_replay_and_forget_across_channels(temp_app_root):
     ],
 )
 def test_invalid_channel_snapshot(temp_app_root, settings, field):
-    from core.app.config import ConfigManager, normalize_config
-    from core.shared.config import ConfigSourceStatus
-    from core.shared.exceptions import ConfigLoadError
-
     config_file = temp_app_root / "config/config.json"
     config_file.write_text(json.dumps(settings))
     manager = ConfigManager(config_file, temp_app_root / "config/secrets.json")
@@ -169,8 +171,6 @@ def test_invalid_channel_snapshot(temp_app_root, settings, field):
 
 
 def test_merge_file_failure_restores_all_stores_and_code(tmp_path, monkeypatch):
-    from core.runtime import identity
-
     registry = identity.IdentityRegistry(tmp_path / "accounts.db", {})
     first, second = tmp_path / "first.json", tmp_path / "second.json"
     first.write_bytes(b"original")
@@ -195,8 +195,6 @@ def test_merge_file_failure_restores_all_stores_and_code(tmp_path, monkeypatch):
 @pytest.mark.parametrize("switching", [False, True])
 def test_power_loss_while_merging_is_undone_on_restart(tmp_path, monkeypatch, switching):
     """合并或换主账号时，第一个文件写完后断电：重启时恢复原内容和原来的绑定，可以重新执行。"""
-
-    from core.runtime import identity
 
     store, crashed = tmp_path / "store", tmp_path / "crashed"
     store.mkdir()
@@ -238,9 +236,7 @@ def test_power_loss_while_merging_is_undone_on_restart(tmp_path, monkeypatch, sw
 def test_writes_after_a_merge_survive_unlink_and_restart(tmp_path, monkeypatch, switching):
     """提交时恢复日志正被占用、没能删掉：占用期间不能解绑，之后写入的内容在解绑和重启后都保留。"""
 
-    from core.runtime.identity import IdentityRegistry
-
-    registry = IdentityRegistry(tmp_path / "accounts.db", {})
+    registry = identity.IdentityRegistry(tmp_path / "accounts.db", {})
     stored   = tmp_path / "first.json"
     stored.write_bytes(b"original")
     _, code = registry.command("qq:123", "link", "", {}, None)
@@ -268,7 +264,7 @@ def test_writes_after_a_merge_survive_unlink_and_restart(tmp_path, monkeypatch, 
     assert registry.resolve(alias) == primary
     registry.command(primary, "unlink", alias, {}, None)
 
-    restarted = IdentityRegistry(tmp_path / "accounts.db", {})
+    restarted = identity.IdentityRegistry(tmp_path / "accounts.db", {})
     assert restarted.resolve(alias) == alias
     assert stored.read_bytes() == b"newer"
 
@@ -276,17 +272,11 @@ def test_writes_after_a_merge_survive_unlink_and_restart(tmp_path, monkeypatch, 
 async def test_registered_channel_dispatches_and_replies(
     temp_app_root, unused_tcp_port_factory, monkeypatch
 ):
-    from pydantic import BaseModel
-
-    from core.app.config import ConfigLoadError, normalize_config
-    from core.channels.generic.adapter import Adapter
-    from core.channels.registry import ChannelRegistration
-
     class Config(BaseModel):
         type  : str
         listen: str
 
-    class CustomBridge(Adapter):
+    class CustomBridge(GenericAdapter):
         platform = "custom"
 
     channels = {
@@ -312,8 +302,6 @@ async def test_registered_channel_dispatches_and_replies(
     monkeypatch.setattr(app.channel_manager, "process", process)
     await app.start()
     try:
-        from unittest.mock import AsyncMock
-
         async with aiohttp.ClientSession() as client:
             for name, settings in channels.items():
                 adapter = app.channel_manager.adapters[name]
@@ -354,8 +342,6 @@ async def test_registered_channel_dispatches_and_replies(
 
 @pytest.mark.parametrize("parts", ["empty", "redirect"])
 async def test_invalid_adapter_parts_roll_back_before_send(temp_app_root, parts):
-    from unittest.mock import AsyncMock, Mock
-
     app            = XiaoQingApp(temp_app_root)
     action         = build_action([text("private")], "owner", None, "origin")
     outcomes       = []
@@ -374,8 +360,6 @@ async def test_invalid_adapter_parts_roll_back_before_send(temp_app_root, parts)
 
 @pytest.mark.parametrize("channel_credentials", [None, [], {"qq": None}])
 def test_invalid_channel_credentials_reject_flat_token(temp_app_root, channel_credentials):
-    from core.app.config import ConfigLoadError, ConfigManager
-
     config  = temp_app_root / "config/config.json"
     secrets = temp_app_root / "config/secrets.json"
     config.write_text(json.dumps({"channels": {"qq": {"type": "onebot"}}}))
@@ -386,11 +370,6 @@ def test_invalid_channel_credentials_reject_flat_token(temp_app_root, channel_cr
 
 
 async def test_inline_reply_excludes_sensitive_private_action(temp_app_root, monkeypatch):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock, Mock
-
-    from core.sdk.plugin_base import send_sensitive_private
-
     app = XiaoQingApp(temp_app_root)
     sender = AsyncMock(return_value=True)
     app.channel_manager.adapters["source"] = Mock(

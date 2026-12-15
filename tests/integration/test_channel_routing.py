@@ -2,14 +2,22 @@
 
 import asyncio
 import json
+import sqlite3
+import subprocess
+import sys
 import time
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from importlib import import_module
 from itertools import count
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import aiohttp
+import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -366,9 +374,6 @@ async def test_only_a_linked_account_can_become_the_primary(linked_app):
 
 @pytest.fixture
 async def profiles(linked_app):
-    from importlib import import_module
-    from types import SimpleNamespace
-
     app = linked_app.app
     for name in (
         "xiaoqing_chat",
@@ -481,8 +486,6 @@ async def _seed_history(channels, p):
 
 
 async def _merge_after_conflict(channels, p):
-    import sqlite3
-
     app, say = channels.app, channels.say
     alias, source = p.alias, p.source
     memory   = p.memory
@@ -621,11 +624,6 @@ async def _check_group_attribution(channels, p):
 async def test_cross_channel_history_reminder_and_web_session_after_unlink(
     linked_app, profiles, monkeypatch
 ):
-    from datetime import datetime, timedelta
-    from zoneinfo import ZoneInfo
-
-    import httpx
-
     await _seed_history(linked_app, profiles)
     await _merge_after_conflict(linked_app, profiles)
     await _check_shared_chat(linked_app, profiles)
@@ -688,11 +686,6 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
 async def test_switching_the_primary_moves_deliveries_and_keeps_everyone_signed_in(
     linked_app, profiles, monkeypatch
 ):
-    from datetime import datetime, timedelta
-    from zoneinfo import ZoneInfo
-
-    import httpx
-
     app, say = linked_app.app, linked_app.say
     identity, memory = app.identity_service, profiles.memory
     new, old = profiles.source, profiles.target
@@ -774,8 +767,6 @@ async def test_switching_the_primary_moves_deliveries_and_keeps_everyone_signed_
 
 
 async def check_group_sync(app, chat, chat_context, state, sync, memory, scope):
-    import time
-
     from plugins.xiaoqing_memory.consolidate.extract import parse
 
     system = app.identity_service.issue(kind="scheduled_system", schedule_delivery="silent")
@@ -866,9 +857,6 @@ async def test_second_adapter_failure_releases_first_listener(temp_app_root, unu
 async def test_single_channel_boot_imports_only_selected_transport(
     temp_app_root, unused_tcp_port, kind
 ):
-    import subprocess
-    import sys
-
     async def get_me(_request):
         return web.json_response({"ok": True, "result": {"id": 42, "username": "test_bot"}})
 
