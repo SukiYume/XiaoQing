@@ -706,9 +706,8 @@ async def _handle_showimg_command(
     cwd = session.get(SessionKeys.CWD)
     if not cwd:
         success, pwd_output = await manager.execute_command(user_id, group_id, server_name, "pwd")
-        resolved_pwd = pwd_output.strip()
-        if success and resolved_pwd.startswith("/"):
-            cwd = resolved_pwd
+        if success and pwd_output.startswith("/"):
+            cwd = pwd_output
 
     try:
         remote_dir, filename_pattern = _resolve_showimg_listing(request.pattern, cwd)

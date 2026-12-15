@@ -380,11 +380,6 @@ class SSHManager:
 
         return _CURRENT_REQUEST_CONTEXT.get() or self._base_context
 
-    def _unexpected_error_message(self, exc: BaseException, *, component: str) -> str:
-        """记 ``public_error`` 日志，返回给会话的公开错误说明。"""
-
-        return cast(str, public_error_message(self.context, exc, component=component))
-
     # ──────────────────── 初始化与持久化配置 ────────────────────
 
     async def initialize(self) -> None:
@@ -777,7 +772,7 @@ class SSHManager:
             raise
         except Exception as exc:
             log.warning(LogEvent("server.connect", status="failed", payload=audit_value, error=exc))
-            return False, self._unexpected_error_message(exc, component="qingssh.connect")
+            return False, public_error_message(self.context, exc, component="qingssh.connect")
         finally:
             cleanup.close()
 
@@ -933,7 +928,7 @@ class SSHManager:
             termination = await self._terminate_command(key, record)
             if termination.remote_unknown:
                 await output_callback("\n⚠️ 远端进程终止状态未知，请登录服务器确认")
-            return int(EXIT_CODE_TIMEOUT)
+            return EXIT_CODE_TIMEOUT
         except asyncio.CancelledError:
             try:
                 await await_owned(self._terminate_command(key, record))
@@ -955,7 +950,7 @@ class SSHManager:
         client = self._connected_client(key)
         if client is None:
             await output_callback("❌ 未连接到服务器")
-            return int(EXIT_CODE_ERROR)
+            return EXIT_CODE_ERROR
 
         try:
             task = asyncio.current_task()
@@ -1004,7 +999,7 @@ class SSHManager:
                     await asyncio.sleep(0.05)
 
                 if self.active_channels.get(key) is not record:
-                    return int(EXIT_CODE_INTERRUPTED)
+                    return EXIT_CODE_INTERRUPTED
 
             # recv_ready() 不能代表 EOF，命令结束后继续读取到空字节。
             while True:
@@ -1022,11 +1017,10 @@ class SSHManager:
             return int(channel.exit_status)
 
         except Exception as exc:
-            await output_callback(
-                "\n❌ " + self._unexpected_error_message(exc, component="qingssh.execute_stream")
-            )
+            message = public_error_message(self.context, exc, component="qingssh.execute_stream")
+            await output_callback(f"\n❌ {message}")
             log.error(LogEvent("command.stream", status="failed", payload=command, error=exc))
-            return int(EXIT_CODE_ERROR)
+            return EXIT_CODE_ERROR
 
     async def execute_command(
         self, user_id: PeerId | None, group_id: PeerId | None, name: str, command: str
@@ -1157,7 +1151,7 @@ class SSHManager:
                     error   = exc,
                 )
             )
-            return False, self._unexpected_error_message(exc, component="qingssh.download")
+            return False, public_error_message(self.context, exc, component="qingssh.download")
         finally:
             with suppress(OSError):
                 temporary_path.unlink(missing_ok=True)
@@ -1221,6 +1215,6 @@ async def get_manager(context: Any) -> SSHManager:
 
     manager: SSHManager | None = context.state.get("ssh_manager")
     if manager is None:
-        manager = context.state["ssh_manager"] = SSHManager(Path(context.data_dir), context=context)
+        manager = context.state["ssh_manager"] = SSHManager(context.data_dir, context=context)
     await manager.initialize()
     return manager
