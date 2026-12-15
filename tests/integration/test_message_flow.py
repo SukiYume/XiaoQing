@@ -184,7 +184,10 @@ class TestMessageFlow:
         handler = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "session acknowledged"}}]
         )
-        loaded = SimpleNamespace(module=SimpleNamespace(handle_session=handler))
+        loaded = SimpleNamespace(
+            module=SimpleNamespace(handle_session=handler),
+            execution_gate=PluginExecutionGate("parallel"),
+        )
         dispatcher.plugin_registry.get.side_effect = {"test": loaded}.get
         # 活动会话交给其所属插件。
         responses = await dispatcher.handle_event(group_message("continue"))
@@ -210,7 +213,10 @@ class TestMessageFlow:
             session.set("counter", counter + 1)
             return []
 
-        loaded = SimpleNamespace(module=SimpleNamespace(handle_session=handle_session))
+        loaded = SimpleNamespace(
+            module=SimpleNamespace(handle_session=handle_session),
+            execution_gate=PluginExecutionGate("parallel"),
+        )
         dispatcher.plugin_registry.get.side_effect = {"stateful": loaded}.get
         await asyncio.gather(
             dispatcher.handle_event(group_message("continue")),
@@ -248,7 +254,7 @@ class TestMessageFlow:
 
         loaded = SimpleNamespace(
             module=SimpleNamespace(handle_session=handle_session, close_session=close_session),
-            execution_gate=None,
+            execution_gate=PluginExecutionGate("parallel"),
         )
         dispatcher.plugin_registry.get.side_effect = {"stateful": loaded}.get
         response = await dispatcher.handle_event(group_message("continue"))
@@ -289,7 +295,7 @@ class TestMessageFlow:
         close_session = MagicMock()
         loaded        = SimpleNamespace(
             module=SimpleNamespace(handle_session=handle_session, close_session=close_session),
-            execution_gate=None,
+            execution_gate=PluginExecutionGate("parallel"),
         )
         dispatcher.plugin_registry.get.side_effect = {"stateful": loaded}.get
         dispatch_task = asyncio.create_task(dispatcher.handle_event(group_message("continue")))

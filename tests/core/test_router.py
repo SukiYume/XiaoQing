@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from core.runtime.models import PluginManifest
+from core.runtime.plugin_execution import PluginExecutionGate
 from core.sdk.interfaces import PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.router import (
@@ -23,6 +24,7 @@ from core.sdk.router import (
     resolve_catalog_invocation,
 )
 from tests.helpers.plugin_manager_test_support import load_production_catalog
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 @pytest.fixture
@@ -54,6 +56,7 @@ def make_spec(
             "permission": permission,
         },
         dummy_handler,
+        PluginExecutionGate("parallel", plugin_name=plugin),
     )
 
 
@@ -393,13 +396,13 @@ def test_sensitive_command_surfaces_declare_their_boundaries():
         assert nodes[code].contexts == ("private",), code
 
 
-async def test_help_plugin_and_stable_code_queries_cover_the_same_catalog():
+async def test_help_plugin_and_stable_code_queries_cover_the_same_catalog(tmp_path):
     """公开 JSON 帮助逐页列出可路由节点，稳定码查询返回该命令树。"""
 
     from plugins.bot_core import main as bot_core
 
     roots = load_production_catalog().roots
-    context = SimpleNamespace(get_command_catalog=lambda: roots)
+    context = plugin_test_context(tmp_path, "bot_core", get_command_catalog=lambda: roots)
 
     async def query_codes(query: str) -> list[str]:
         codes = []
@@ -429,10 +432,11 @@ async def test_help_plugin_and_stable_code_queries_cover_the_same_catalog():
         ("/米家/调用", "xiaoai.xiaoai.调用"),
     ],
 )
-async def test_help_resolves_aliases_at_every_level(query, code):
+async def test_help_resolves_aliases_at_every_level(tmp_path, query, code):
     from plugins.bot_core import main as bot_core
 
-    context = SimpleNamespace(get_command_catalog=lambda: load_production_catalog().roots)
+    roots = load_production_catalog().roots
+    context = plugin_test_context(tmp_path, "bot_core", get_command_catalog=lambda: roots)
     result = await bot_core.handle(PluginRequest(command="help", args=f"json {query}"), context)
     assert json.loads(result[0]["data"]["text"])["commands"][0]["code"] == code
 
@@ -455,13 +459,13 @@ def test_agent_exact_help_preserves_every_published_parameter_and_example():
     assert "pendo.pendo.ledger.edit" not in text
 
 
-async def test_mobile_help_progressively_discloses_real_pendo_catalog():
+async def test_mobile_help_progressively_discloses_real_pendo_catalog(tmp_path):
     import unicodedata
 
     from plugins.bot_core import main as bot_core
 
     roots = load_production_catalog().roots
-    context = SimpleNamespace(get_command_catalog=lambda: roots)
+    context = plugin_test_context(tmp_path, "bot_core", get_command_catalog=lambda: roots)
 
     async def help_text(query):
         result = await bot_core.handle(PluginRequest(command="help", args=query), context)

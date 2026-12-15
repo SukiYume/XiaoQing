@@ -7,7 +7,7 @@ import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -18,7 +18,7 @@ from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context, with_settings_reader
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 class _ChunkedContent:
@@ -122,25 +122,22 @@ class TestChatPlugin:
 
     @pytest.fixture
     def mock_context(self, tmp_path):
-        """模拟插件上下文"""
-        context         = MagicMock()
-        context.secrets = {
-            "plugins": {"chat": {"token": "test_token_123", "bot_id": "test_bot_456"}}
-        }
-        context.principal = PluginPrincipal(kind="user", user_id=12345, is_private=True)
-        context.plugin_dir = REPOSITORY_ROOT / "plugins" / "chat"
-        context.data_dir   = tmp_path / "data"
-        context.config     = {"timezone": "Asia/Shanghai", "plugins": {"chat": {}}}
-        context.state      = {}
-        context.now.return_value = datetime(2026, 7, 14, 12, tzinfo=UTC)
-        context.get_command_catalog = lambda: tuple(
-            spec.catalog for spec in shipped_commands("chat", chat.handle)
+        """chat 插件的上下文：私聊里的用户 12345，Coze 依次回一次对话和一份答复。"""
+        context = plugin_test_context(
+            tmp_path,
+            "chat",
+            secrets={"plugins": {"chat": {"token": "test_token_123", "bot_id": "test_bot_456"}}},
+            principal=PluginPrincipal(kind="user", user_id=12345, is_private=True),
+            plugin_dir          = REPOSITORY_ROOT / "plugins" / "chat",
+            data_dir            = tmp_path / "data",
+            get_command_catalog = lambda: tuple(
+                spec.catalog for spec in shipped_commands("chat", chat.handle)
+            ),
+            http_session=_BoundedJsonSession(_completed_chat_payload(), _answer_messages_payload()),
         )
-        context.http_session = _BoundedJsonSession(
-            _completed_chat_payload(), _answer_messages_payload()
-        )
-
-        return with_settings_reader(context)
+        # 额度按天计：时钟停在 7 月 14 日中午
+        context.now = lambda: datetime(2026, 7, 14, 12, tzinfo=UTC)
+        return context
 
     @pytest.fixture
     def mock_event(self):
@@ -285,15 +282,18 @@ def _chat_context(data_dir, *, day=14, channel="qq", person_id="", user_id=7):
     principal = PluginPrincipal(
         kind="user", user_id=user_id, channel_id=channel, is_private=True, person_id=person_id
     )
-    return settings_context(
-        principal = principal,
-        data_dir  = data_dir,
-        now=lambda: datetime(2026, 7, day, 12, tzinfo=UTC),
+    context = plugin_test_context(
+        data_dir,
+        "chat",
+        principal    = principal,
+        data_dir     = data_dir,
         config       = {"plugins": {"chat": {"daily_user_limit": 1, "daily_global_limit": 10}}},
         secrets      = {"plugins": {"chat": {"token": "token", "bot_id": "bot"}}},
         http_session = object(),
-        state        = {},
     )
+    # 额度按天计：把这个上下文的时钟停在 7 月 ``day`` 日中午
+    context.now = lambda: datetime(2026, 7, day, 12, tzinfo=UTC)
+    return context
 
 
 async def _ask(context):

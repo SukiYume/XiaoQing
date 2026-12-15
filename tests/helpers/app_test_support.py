@@ -18,6 +18,7 @@ from core.app import XiaoQingApp
 from core.app.scheduling import AppSchedulingMixin, ScheduledSettlements
 from core.app.web import WebHost
 from core.runtime.identity import AppIdentityService, IdentityRegistry
+from core.runtime.plugin_execution import PluginExecutionGate
 from core.runtime.plugin_manager import LoadedPlugin
 from core.sdk.delivery import ScheduledDelivery
 from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
@@ -365,8 +366,13 @@ def schedule_delivery_app(module: Any, context: Any, send: Any) -> AppScheduling
     app                       = AppSchedulingMixin()
     app.identity_service      = identity_service()
     app.scheduled_settlements = ScheduledSettlements(context.data_dir)
-    app.plugin_manager        = SimpleNamespace(
-        get=lambda _: SimpleNamespace(module=module), build_context=lambda *args, **kwargs: context
+    # 和生产一样，执行门按应用的身份服务把副账号换成主账号；测试可能事后换掉 identity_service。
+    gate = PluginExecutionGate(
+        "parallel", resolve_owner=lambda owner: app.identity_service.resolve(owner)
+    )
+    app.plugin_manager = SimpleNamespace(
+        get=lambda _: SimpleNamespace(module=module, execution_gate=gate),
+        build_context=lambda *args, **kwargs: context,
     )
     app.send_action = send
     return app

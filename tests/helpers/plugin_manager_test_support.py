@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import Mock
 
 from core.runtime.models import PluginManifest
+from core.runtime.plugin_execution import PluginExecutionGate
 from core.runtime.plugin_manager import LoadedPlugin, PluginManager
 from core.sdk.router import CommandCatalogNode, CommandInvocation, CommandRouter, CommandSpec
 from tests.helpers import REPOSITORY_ROOT
@@ -166,10 +167,11 @@ def shipped_service(name: str, callback: str) -> dict[str, Any]:
 
 
 def shipped_commands(plugin: str, handler: Any) -> tuple[CommandSpec, ...]:
-    """用发行清单和指定测试处理器生成 Core 的真实命令。"""
+    """用发行清单和指定测试处理器生成 Core 的真实命令，各条命令共用一个并行的执行门。"""
     manifest = shipped_manifest(plugin)
+    gate = PluginExecutionGate("parallel", plugin_name=manifest.name)
     return tuple(
-        CommandSpec.from_manifest(manifest.name, command.model_dump(), handler)
+        CommandSpec.from_manifest(manifest.name, command.model_dump(), handler, gate)
         for command in manifest.commands
     )
 

@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -55,8 +55,10 @@ class TestDispatcherMuteControl:
 
 def _command(dispatcher, handler, *, gate=None, **policy):
     manifest = {"name": "run", "triggers": ["run"], "help": "run", **policy}
-    spec = CommandSpec.from_manifest("demo", manifest, handler, gate)
-    dispatcher.router.resolve.return_value = (spec, "")
+    spec     = CommandSpec.from_manifest(
+        "demo", manifest, handler, gate or PluginExecutionGate("parallel", plugin_name="demo")
+    )
+    dispatcher.router.resolve.return_value             = (spec, "")
     dispatcher.router.get_command_catalog.return_value = (spec.catalog,)
 
 
@@ -67,13 +69,19 @@ async def _dispatch(dispatcher, message="/run"):
         )
 
 
-async def _session(dispatcher, handler):
-    module = SimpleNamespace(handle_session=handler, close_session=AsyncMock())
-    dispatcher.plugin_registry.get.return_value = SimpleNamespace(
-        module=module, execution_gate=None
+def _loaded(**hooks):
+    """插件管理器里的一个插件：``hooks`` 是它模块上的入口，回调经真实的并行执行门。"""
+
+    return SimpleNamespace(
+        module=SimpleNamespace(**hooks), execution_gate=PluginExecutionGate("parallel")
     )
+
+
+async def _session(dispatcher, handler):
+    plugin = _loaded(handle_session=handler, close_session=AsyncMock())
+    dispatcher.plugin_registry.get.return_value = plugin
     await dispatcher.session_manager.create(12345, 67890, "demo")
-    return module
+    return plugin.module
 
 
 @pytest.mark.parametrize("policy", [{"contexts": ["private"]}, {"permission": "bot_admin"}])
@@ -178,10 +186,8 @@ class TestProcessEventLinearFlow:
     async def test_private_url_policy_blocks_local_and_unavailable_provider_returns_no_reply(
         self, dispatcher, event_template
     ):
-        handler                                     = AsyncMock()
-        dispatcher.plugin_registry.get.return_value = SimpleNamespace(
-            module=SimpleNamespace(handle=handler)
-        )
+        handler = AsyncMock()
+        dispatcher.plugin_registry.get.return_value = _loaded(handle=handler)
         event = event_template(message_type="private", message="http://localhost/private")
         event.pop("group_id")
         assert await dispatcher.handle_event(message_event(event)) == []
@@ -211,11 +217,10 @@ class TestProcessEventLinearFlow:
         self, dispatcher, event_template, caplog
     ):
         dispatcher.config_provider.config["require_bot_name_in_group"] = False
-        url_parser                                                     = MagicMock()
-        url_parser.module.handle                                       = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "parsed"}}]
+        url_parser                                                     = _loaded(
+            handle=AsyncMock(return_value=[{"type": "text", "data": {"text": "parsed"}}])
         )
-        observer = SimpleNamespace(module=SimpleNamespace(observe_message=AsyncMock()))
+        observer = _loaded(observe_message=AsyncMock())
         dispatcher.config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
         dispatcher.plugin_registry.get.side_effect                         = {
             "url_parser"   : url_parser,
@@ -232,9 +237,8 @@ class TestProcessEventLinearFlow:
 
     async def test_private_plain_text_falls_to_smalltalk(self, dispatcher, event_template):
         dispatcher.router.resolve.return_value = None
-        smalltalk                              = MagicMock()
-        smalltalk.module.handle_smalltalk      = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "嗯"}}]
+        smalltalk                              = _loaded(
+            handle_smalltalk=AsyncMock(return_value=[{"type": "text", "data": {"text": "嗯"}}])
         )
         dispatcher.plugin_registry.get.return_value = smalltalk
         event = event_template(message_type="private", message="在吗")
@@ -245,9 +249,8 @@ class TestProcessEventLinearFlow:
     async def test_group_mute_blocks_smalltalk_only(self, dispatcher, event_template):
         dispatcher.mute_group(67890, 5.0)
         dispatcher.router.resolve.return_value = None
-        smalltalk                              = MagicMock()
-        smalltalk.module.handle_smalltalk      = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "no"}}]
+        smalltalk                              = _loaded(
+            handle_smalltalk=AsyncMock(return_value=[{"type": "text", "data": {"text": "no"}}])
         )
         dispatcher.plugin_registry.get.return_value = smalltalk
         result = await dispatcher.handle_event(message_event(event_template(message="小青 你好")))
@@ -260,14 +263,14 @@ class TestProcessEventLinearFlow:
         dispatcher.config_provider.config["require_bot_name_in_group"]     = True
         dispatcher.config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
         dispatcher.router.resolve.return_value                             = None
-        xiaoqing                                                           = MagicMock()
-        xiaoqing.module.observe_message = AsyncMock(return_value=[])
-        xiaoqing.module.handle_smalltalk = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "接一句"}}]
+        xiaoqing                                                           = _loaded(
+            observe_message=AsyncMock(return_value=[]),
+            handle_smalltalk=AsyncMock(return_value=[{"type": "text", "data": {"text": "接一句"}}]),
         )
-        generic                         = MagicMock()
-        generic.module.handle_smalltalk = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "错误的通用回退"}}]
+        generic = _loaded(
+            handle_smalltalk=AsyncMock(
+                return_value=[{"type": "text", "data": {"text": "错误的通用回退"}}]
+            )
         )
         dispatcher.plugin_registry.get.side_effect = lambda name: {
             "xiaoqing_chat": xiaoqing,
@@ -323,10 +326,9 @@ class TestProcessEventLinearFlow:
         """
 
         dispatcher.config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
-        provider                                                           = MagicMock()
-        provider.module.handle_smalltalk = AsyncMock(return_value=[])
-        provider.module.call_bot_name_only = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "在呢"}}]
+        provider                                                           = _loaded(
+            handle_smalltalk=AsyncMock(return_value=[]),
+            call_bot_name_only=AsyncMock(return_value=[{"type": "text", "data": {"text": "在呢"}}]),
         )
         dispatcher.plugin_registry.get.return_value = provider
         message = [{"type": "mention", "data": {"user_id": "11111"}}] if at_only else "小青"
@@ -347,11 +349,11 @@ class TestProcessEventLinearFlow:
         dispatcher.router.resolve.return_value = None
         await dispatcher.session_manager.create(12345, 67890, "pendo")
 
-        pendo                       = MagicMock()
-        pendo.module.handle_session = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "session reply"}}]
+        dispatcher.plugin_registry.get.return_value = _loaded(
+            handle_session=AsyncMock(
+                return_value=[{"type": "text", "data": {"text": "session reply"}}]
+            )
         )
-        dispatcher.plugin_registry.get.return_value = pendo
 
         result = await dispatcher.handle_event(message_event(event_template(message="第三个选项")))
         assert result and result[0]["data"]["text"] == "session reply"
@@ -363,14 +365,15 @@ class TestProcessEventLinearFlow:
         global_handler = AsyncMock(return_value=[{"type": "text", "data": {"text": "global"}}])
         dispatcher.router.resolve.return_value = (
             CommandSpec.from_manifest(
-                "echo", {"name": "echo", "triggers": ["echo"], "help": "echo"}, global_handler
+                "echo",
+                {"name": "echo", "triggers": ["echo"], "help": "echo"},
+                global_handler,
+                PluginExecutionGate("parallel"),
             ),
             "from-session",
         )
         session_handler = AsyncMock(return_value=[{"type": "text", "data": {"text": "session"}}])
-        dispatcher.plugin_registry.get.return_value = SimpleNamespace(
-            module=SimpleNamespace(handle_session=session_handler), execution_gate=None
-        )
+        dispatcher.plugin_registry.get.return_value = _loaded(handle_session=session_handler)
 
         result = await dispatcher.handle_event(
             message_event(event_template(message="echo from-session"))
@@ -388,9 +391,7 @@ class TestProcessEventLinearFlow:
         session_handler                        = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "default accepted"}}]
         )
-        dispatcher.plugin_registry.get.return_value = SimpleNamespace(
-            module=SimpleNamespace(handle_session=session_handler), execution_gate=None
-        )
+        dispatcher.plugin_registry.get.return_value = _loaded(handle_session=session_handler)
         event = event_template(message_type="private", message=" ")
         event.pop("group_id")
 
@@ -435,10 +436,7 @@ class TestProcessEventLinearFlow:
                 rf"C:\private\{canary}.txt"
             )
 
-        dispatcher.plugin_registry.get.return_value = SimpleNamespace(
-            module=SimpleNamespace(observe_message=observe_message),
-            execution_gate=PluginExecutionGate("parallel"),
-        )
+        dispatcher.plugin_registry.get.return_value = _loaded(observe_message=observe_message)
 
         with caplog.at_level(logging.ERROR):
             result = await _dispatch(dispatcher, "旁听消息")

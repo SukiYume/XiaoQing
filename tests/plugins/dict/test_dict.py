@@ -5,15 +5,16 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.message import PluginRequest
 from plugins.dict import main as dict_main
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import plugin_test_context
 
 ROOT       = REPOSITORY_ROOT
 PLUGIN_DIR = ROOT / "plugins" / "dict"
@@ -21,18 +22,26 @@ CATALOG    = tuple(spec.catalog for spec in shipped_commands("dict", dict_main.h
 
 
 @pytest.fixture
-def context() -> SimpleNamespace:
-    return SimpleNamespace(
-        plugin_dir=PLUGIN_DIR, request_id="dict-test", get_command_catalog=lambda: CATALOG
+def context(tmp_path: Path) -> PluginContext:
+    return plugin_test_context(
+        tmp_path,
+        "dict",
+        plugin_dir          = PLUGIN_DIR,
+        request_id          = "dict-test",
+        get_command_catalog = lambda: CATALOG,
     )
 
 
 @pytest.fixture
-def empty_context(temp_data_dir: Path) -> SimpleNamespace:
+def empty_context(temp_data_dir: Path) -> PluginContext:
     """插件目录里没有词典资源：任何真正去读词典的命令都会得到资源错误。"""
 
-    return SimpleNamespace(
-        plugin_dir=temp_data_dir, request_id="dict-test", get_command_catalog=lambda: CATALOG
+    return plugin_test_context(
+        temp_data_dir,
+        "dict",
+        plugin_dir          = temp_data_dir,
+        request_id          = "dict-test",
+        get_command_catalog = lambda: CATALOG,
     )
 
 
@@ -117,7 +126,7 @@ async def test_navigation_command_can_be_sent_back_as_is(args: str, context):
     ],
 )
 async def test_malformed_commands_fail_closed(
-    args: str, expected: str, empty_context: SimpleNamespace
+    args: str, expected: str, empty_context: PluginContext
 ):
     # 非法命令必须在查词典之前被拒绝：若真的去查，回复会是词典资源缺失的错误而不是 expected。
     response = await dict_main.handle(PluginRequest(command="dict", args=args), empty_context)

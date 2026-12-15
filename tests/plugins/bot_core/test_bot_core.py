@@ -2,8 +2,7 @@
 
 import json
 import logging
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,10 +12,8 @@ from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from core.sdk.router import CommandCatalogNode
 from core.shared.log import MetricsCollector
 from plugins.bot_core import main as bot_core
-from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events
-
-ROOT = REPOSITORY_ROOT
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 def _catalog_node(
@@ -91,49 +88,36 @@ def _sample_catalog() -> tuple[CommandCatalogNode, ...]:
 
 
 @pytest.fixture
-def mock_context():
-    """模拟插件上下文"""
+def mock_context(tmp_path):
+    """Bot 管理员私聊时的插件上下文：命令目录是 ``_sample_catalog()``，密钥管理换成记录调用的替身。"""
 
-    class MockContext:
-        def __init__(self):
-            self.plugin_dir = ROOT / "plugins" / "bot_core"
-            self.data_dir   = self.plugin_dir / "data"
-            self.secrets    = {"plugins": {"bot_core": {}}}
-            self.metrics    = None
-            self.principal  = PluginPrincipal(
-                kind="user", user_id=12345, is_bot_admin=True, is_private=True
-            )
-            secret_admin = MagicMock()
-            values       = {
-                "plugins"       : {"signin": {"yingshijufeng": {"sid": "test_sid_12345"}}},
-                "admin_user_ids": ["qq:12345", "qq:67890"],
-            }
+    secret_admin = MagicMock()
+    values       = {
+        "plugins"       : {"signin": {"yingshijufeng": {"sid": "test_sid_12345"}}},
+        "admin_user_ids": ["qq:12345", "qq:67890"],
+    }
 
-            def get_secret(path):
-                current = values
-                for part in path.split("."):
-                    if not isinstance(current, dict) or part not in current:
-                        raise KeyError(path)
-                    current = current[part]
-                return current
+    def get_secret(path):
+        current = values
+        for part in path.split("."):
+            if not isinstance(current, dict) or part not in current:
+                raise KeyError(path)
+            current = current[part]
+        return current
 
-            secret_admin.get.side_effect = get_secret
-            self.capabilities = PluginCapabilities(is_bot_admin=True, secret_admin=secret_admin)
-            self.send_action = AsyncMock(return_value=True)
-            self.mute_group = MagicMock()
-            self.unmute_group = MagicMock(return_value=True)
-            self.get_mute_remaining = MagicMock(return_value=0)
-
-        def get_command_catalog(self):
-            """返回 Core 发布的结构化命令快照。"""
-
-            return _sample_catalog()
-
-        def list_plugins(self):
-            """返回插件列表"""
-            return ["bot_core", "chat", "echo", "choice"]
-
-    return MockContext()
+    secret_admin.get.side_effect = get_secret
+    context                      = plugin_test_context(
+        tmp_path,
+        "bot_core",
+        secrets={"plugins": {"bot_core": {}}},
+        principal=PluginPrincipal(kind="user", user_id=12345, is_bot_admin=True, is_private=True),
+        capabilities=PluginCapabilities(is_bot_admin=True, secret_admin=secret_admin),
+        get_command_catalog = _sample_catalog,
+        list_plugins        = lambda: ["bot_core", "chat", "echo", "choice"],
+    )
+    context.mute_control.unmute_group.return_value       = True
+    context.mute_control.get_mute_remaining.return_value = 0
+    return context
 
 
 @pytest.fixture
@@ -149,20 +133,13 @@ def mock_private_event():
 
 
 @pytest.fixture
-def mock_context_with_mute():
-    """模拟有静音状态的上下文"""
+def mock_context_with_mute(tmp_path):
+    """群里还剩 5 分钟静音时的插件上下文。"""
 
-    class MockContext:
-        def __init__(self):
-            self.plugin_dir = ROOT / "plugins" / "bot_core"
-            self.data_dir   = self.plugin_dir / "data"
-            self.get_mute_remaining = MagicMock(return_value=5.0)
-            self.unmute_group = MagicMock(return_value=True)
-
-        def get_command_catalog(self):
-            return ()
-
-    return MockContext()
+    context                                              = plugin_test_context(tmp_path, "bot_core")
+    context.mute_control.get_mute_remaining.return_value = 5.0
+    context.mute_control.unmute_group.return_value       = True
+    return context
 
 
 class TestHelpCommand:
@@ -237,7 +214,7 @@ class TestMuteCommand:
         result_text = str(result)
         # 应该显示30分钟
         assert "30" in result_text
-        mock_context.mute_group.assert_called_once_with(54321, 30)
+        mock_context.mute_control.mute_group.assert_called_once_with(54321, 30)
 
     async def test_mute_private_chat(self, mock_context, mock_private_event):
         result = await bot_core.handle(
@@ -245,7 +222,7 @@ class TestMuteCommand:
         )
         result_text = str(result)
         assert "不支持" in result_text or "私聊" in result_text
-        mock_context.mute_group.assert_not_called()
+        mock_context.mute_control.mute_group.assert_not_called()
 
     @pytest.mark.parametrize("value", ["invalid", "-1"])
     async def test_mute_rejects_invalid_duration_without_using_default(
@@ -256,7 +233,7 @@ class TestMuteCommand:
         )
 
         assert "时长格式错误" in str(result)
-        mock_context.mute_group.assert_not_called()
+        mock_context.mute_control.mute_group.assert_not_called()
 
 
 class TestUnmuteCommand:
@@ -269,8 +246,8 @@ class TestUnmuteCommand:
         result_text = str(result)
         # 应该确认解除静音
         assert "可以说话" in result_text or "解除" in result_text or "😊" in result_text
-        mock_context_with_mute.get_mute_remaining.assert_called_once_with(54321)
-        mock_context_with_mute.unmute_group.assert_called_once_with(54321)
+        mock_context_with_mute.mute_control.get_mute_remaining.assert_called_once_with(54321)
+        mock_context_with_mute.mute_control.unmute_group.assert_called_once_with(54321)
 
 
 class TestSetSecretCommand:
@@ -357,12 +334,13 @@ class TestGetSecretCommand:
 class TestMetricsCommand:
     """测试运行指标命令"""
 
-    async def test_metrics_show_totals_and_slowest_plugins(self):
+    async def test_metrics_show_totals_and_slowest_plugins(self, tmp_path):
         metrics = MetricsCollector()
         await metrics.record_plugin_execution("arxiv_filter", "arxiv", 0.8)
         await metrics.record_plugin_execution("xiaoqing_chat", "xc", 1.5, is_error=True)
         result = await bot_core.handle(
-            PluginRequest(command="metrics"), SimpleNamespace(metrics=metrics)
+            PluginRequest(command="metrics"),
+            plugin_test_context(tmp_path, "bot_core", metrics=metrics),
         )
         text = result[0]["data"]["text"]
         assert "总调用: 2" in text
@@ -380,7 +358,7 @@ class TestUnknownCommand:
 
 
 class TestStructuredCommandCatalog:
-    async def test_plugin_and_branch_menus_only_show_direct_children(self):
+    async def test_plugin_and_branch_menus_only_show_direct_children(self, tmp_path):
         grandchild = _catalog_node(
             "demo.demo.section.run",
             "demo",
@@ -402,7 +380,7 @@ class TestStructuredCommandCatalog:
             "demo.demo", "demo", ("demo",), "演示插件", "/demo <功能>", children=(section,)
         )
 
-        context = SimpleNamespace(get_command_catalog=lambda: (root,))
+        context = plugin_test_context(tmp_path, "bot_core", get_command_catalog=lambda: (root,))
 
         async def menu(query: str) -> str:
             result = await bot_core.handle(PluginRequest(command="help", args=query), context)

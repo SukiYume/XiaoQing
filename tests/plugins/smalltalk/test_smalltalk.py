@@ -7,50 +7,52 @@ import json
 import os
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from core.sdk.interfaces import PluginPrincipal
+from core.runtime.context import PluginContext
+from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
 from core.sdk.message import PluginRequest
 from plugins.smalltalk import main as smalltalk
 from tests.helpers import group_scope
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
-class _Context:
-    def __init__(
-        self, data_dir: Path, *, user_id: int | None = 123, group_id: int | None = None
-    ) -> None:
-        self.principal = (
-            PluginPrincipal(
-                kind="user", user_id=user_id, group_id=group_id, is_private=group_id is None
-            )
-            if user_id is not None
-            else PluginPrincipal(kind="lifecycle")
-        )
-        self.data_dir            = data_dir
-        self.current_user_id     = user_id
-        self.current_group_id    = group_id
-        self.request_id          = "smalltalk-test-request"
-        self.get_command_catalog = lambda: tuple(
+def _context(data_dir: Path, *, user_id: int = 123, group_id: int | None = None) -> PluginContext:
+    """``user_id`` 在私聊（给了 ``group_id`` 时在群里）发起的上下文；聊天服务 ``chat.reply`` 是假的。"""
+
+    return plugin_test_context(
+        data_dir,
+        "smalltalk",
+        data_dir  = data_dir,
+        principal = PluginPrincipal(
+            kind="user", user_id=user_id, group_id=group_id, is_private=group_id is None
+        ),
+        current_user_id  = user_id,
+        current_group_id = group_id,
+        request_id       = "smalltalk-test-request",
+        config           = {"plugins": {"smalltalk": {"voice_probability": 0.0}}},
+        capabilities     = PluginCapabilities(
+            services={"chat.reply": AsyncMock(return_value=smalltalk.segments("provider response"))}
+        ),
+        get_command_catalog=lambda: tuple(
             spec.catalog for spec in shipped_commands("smalltalk", smalltalk.handle)
-        )
-        self.config: object = {"plugins": {"smalltalk": {"voice_probability": 0.0}}}
-        self.chat_reply = AsyncMock(return_value=smalltalk.segments("provider response"))
-        self.voice_synthesis = AsyncMock(
-            return_value=[{"type": "record", "data": {"file": "voice.wav"}}]
-        )
-        self.capabilities = SimpleNamespace(services={"chat.reply": self.chat_reply})
-        with_settings_reader(self)
+        ),
+    )
+
+
+def _voice_service() -> AsyncMock:
+    """装进服务表的假语音合成：交回一段录音。"""
+
+    return AsyncMock(return_value=[{"type": "record", "data": {"file": "voice.wav"}}])
 
 
 @pytest.fixture
-def context(tmp_path: Path) -> _Context:
-    return _Context(tmp_path)
+def context(tmp_path: Path) -> PluginContext:
+    return _context(tmp_path)
 
 
 @pytest.fixture
@@ -62,7 +64,7 @@ def _write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
-def _set_voice_probability(context: _Context, value: object) -> None:
+def _set_voice_probability(context: PluginContext, value: object) -> None:
     context.config = {"plugins": {"smalltalk": {"voice_probability": value}}}
 
 
@@ -106,8 +108,8 @@ async def test_unreadable_qa_files_are_kept_and_chat_still_replies(
 async def test_qa_command_changes_only_the_selected_chat_and_falls_back_after_removal(
     tmp_path, event
 ):
-    private = _Context(tmp_path)
-    group = _Context(tmp_path, group_id=7)
+    private = _context(tmp_path)
+    group = _context(tmp_path, group_id=7)
     for context, answer in ((private, "私聊答复"), (group, "群聊答复")):
         reply = await smalltalk.handle(
             PluginRequest(command="qa", args=f"天气 {answer}", event=event), context
@@ -183,7 +185,7 @@ async def test_qa_match_bypasses_chat_provider(context, event: dict[str, object]
     result = await smalltalk.handle_smalltalk(PluginRequest(text="你好", event=event), context)
 
     assert text_segments_text(result) == "你好呀"
-    context.chat_reply.assert_not_awaited()
+    context.capabilities.services["chat.reply"].assert_not_awaited()
 
 
 @pytest.mark.parametrize("missing", [True, False])
@@ -191,7 +193,9 @@ async def test_missing_or_failed_chat_provider_uses_fallback(context, missing):
     if missing:
         context.capabilities.services.clear()
     else:
-        context.chat_reply.side_effect = RuntimeError("private provider detail")
+        context.capabilities.services["chat.reply"].side_effect = RuntimeError(
+            "private provider detail"
+        )
     reply = text_segments_text(
         await smalltalk.handle_smalltalk(PluginRequest(text="test"), context)
     )
@@ -204,19 +208,19 @@ async def test_unmatched_smalltalk_is_answered_by_the_chat_provider(
     result = await smalltalk.handle_smalltalk(PluginRequest(text="随便聊聊", event=event), context)
 
     assert text_segments_text(result) == "provider response"
-    context.chat_reply.assert_awaited_once()
+    context.capabilities.services["chat.reply"].assert_awaited_once()
 
 
 async def test_voice_success_concatenates_bounded_text(context):
     _set_voice_probability(context, 1.0)
-    context.capabilities.services["voice.synthesize_text"] = context.voice_synthesis
+    voice = context.capabilities.services["voice.synthesize_text"] = _voice_service()
     reply = [{"type": "text", "data": {"text": "第一"}}, {"type": "text", "data": {"text": "第二"}}]
 
-    context.chat_reply.return_value = reply
+    context.capabilities.services["chat.reply"].return_value = reply
     result = await smalltalk.handle_smalltalk(PluginRequest(text="聊天"), context)
 
     assert result == [{"type": "record", "data": {"file": "voice.wav"}}]
-    context.voice_synthesis.assert_awaited_once_with({"text": "第一第二"})
+    voice.assert_awaited_once_with({"text": "第一第二"})
 
 
 @pytest.mark.parametrize(
@@ -234,20 +238,20 @@ async def test_voice_success_concatenates_bounded_text(context):
 )
 async def test_non_pure_text_reply_is_not_converted(reply: list[dict[str, object]], context):
     _set_voice_probability(context, 1.0)
-    context.capabilities.services["voice.synthesize_text"] = context.voice_synthesis
+    voice = context.capabilities.services["voice.synthesize_text"] = _voice_service()
 
-    context.chat_reply.return_value = reply
+    context.capabilities.services["chat.reply"].return_value = reply
     await smalltalk.handle_smalltalk(PluginRequest(text="聊天"), context)
-    context.voice_synthesis.assert_not_awaited()
+    voice.assert_not_awaited()
 
 
 async def test_voice_provider_exception_keeps_text(context):
     _set_voice_probability(context, 1.0)
-    context.capabilities.services["voice.synthesize_text"] = context.voice_synthesis
-    context.voice_synthesis.side_effect                    = RuntimeError("private voice detail")
-    reply                                                  = smalltalk.segments("文字")
+    voice = context.capabilities.services["voice.synthesize_text"] = _voice_service()
+    voice.side_effect = RuntimeError("private voice detail")
+    reply             = smalltalk.segments("文字")
 
-    context.chat_reply.return_value = reply
+    context.capabilities.services["chat.reply"].return_value = reply
     result = await smalltalk.handle_smalltalk(PluginRequest(text="聊天"), context)
 
     assert result == reply
@@ -255,7 +259,7 @@ async def test_voice_provider_exception_keeps_text(context):
 
 
 async def test_smalltalk_cancel_preserves_committed_snapshot(tmp_path, monkeypatch):
-    context = _Context(tmp_path, user_id=1)
+    context = _context(tmp_path, user_id=1)
     qa_file = f"QA_{context.principal.scope}.json"
     started, release = (threading.Event(), threading.Event())
     real_replace = os.replace

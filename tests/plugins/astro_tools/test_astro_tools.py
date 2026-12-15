@@ -3,7 +3,6 @@ astro_tools 插件单元测试
 """
 
 import threading
-from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +17,7 @@ from plugins.astro_tools import redshift as astro_redshift
 from plugins.astro_tools import time as astro_time
 from tests.helpers.http import bounded_json_response
 from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 def simbad_table(*rows):
@@ -54,13 +54,15 @@ def simbad_requests(monkeypatch):
 
 
 @pytest.fixture
-def mock_context():
-    """模拟插件上下文"""
+def mock_context(tmp_path):
+    """插件上下文：命令目录取自发行清单。"""
 
-    return SimpleNamespace(
+    return plugin_test_context(
+        tmp_path,
+        "astro_tools",
         get_command_catalog=lambda: tuple(
             spec.catalog for spec in shipped_commands("astro_tools", astro_tools.handle)
-        )
+        ),
     )
 
 

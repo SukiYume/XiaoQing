@@ -1,9 +1,11 @@
 """Signin 的路由、配置、传输和第三方响应契约测试。"""
 
 import json
+from pathlib import Path
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
 from core.sdk.message import PluginRequest
 from plugins.signin import main as signin
@@ -11,42 +13,46 @@ from plugins.signin import yingshi
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
-class _Context:
-    def __init__(self, *, configured: bool = True, with_http: bool = True) -> None:
-        self.principal = PluginPrincipal(
+def _context(tmp_path: Path, *, configured: bool = True) -> PluginContext:
+    """定时任务身份的签到上下文；``configured`` 为假时没有平台凭据。HTTP 会话按队列回应。"""
+
+    platform_config = (
+        {
+            "app_id"      : "test_app_id",
+            "kdt_id"      : "test_kdt_id",
+            "access_token": "test_access_token",
+            "sid"         : "test_sid",
+        }
+        if configured
+        else {}
+    )
+    return plugin_test_context(
+        tmp_path,
+        "signin",
+        secrets      = {"plugins": {"signin": {"yingshijufeng": platform_config}}},
+        http_session = QueuedAiohttpSession(),
+        request_id   = "signin-test-request",
+        principal    = PluginPrincipal(
             kind              = "scheduled_system",
             schedule_delivery = "broadcast",
             delivery_targets  = (DeliveryTarget("group", 101),),
-        )
-        self.request_id          = "signin-test-request"
-        self.get_command_catalog = lambda: tuple(
+        ),
+        get_command_catalog=lambda: tuple(
             spec.catalog for spec in shipped_commands("signin", signin.handle)
-        )
-        self.raw_session  = QueuedAiohttpSession()
-        self.http_session = self.raw_session if with_http else None
-        platform_config   = (
-            {
-                "app_id"      : "test_app_id",
-                "kdt_id"      : "test_kdt_id",
-                "access_token": "test_access_token",
-                "sid"         : "test_sid",
-            }
-            if configured
-            else {}
-        )
-        self.secrets = {"plugins": {"signin": {"yingshijufeng": platform_config}}}
-        with_settings_reader(self)
+        ),
+    )
 
-    def queue(self, *payloads: object) -> None:
-        self.raw_session.queue(*(aiohttp_json_response(payload) for payload in payloads))
+
+def _queue(context: PluginContext, *payloads: object) -> None:
+    context.http_session.queue(*(aiohttp_json_response(payload) for payload in payloads))
 
 
 @pytest.fixture
-def context() -> _Context:
-    return _Context()
+def context(tmp_path: Path) -> PluginContext:
+    return _context(tmp_path)
 
 
 @pytest.fixture
@@ -55,7 +61,7 @@ def event() -> dict[str, object]:
 
 
 def _queue_success(
-    context: _Context,
+    context: PluginContext,
     *,
     checkin_id: object     = "checkin-123",
     description: object    = "连续签到 3 天",
@@ -64,7 +70,8 @@ def _queue_success(
 ) -> None:
     if rewards is None:
         rewards = []
-    context.queue(
+    _queue(
+        context,
         {"code": 0, "data": {"checkInId": checkin_id}},
         {"code": 0, "data": {"desc": description, "times": times, "list": rewards}},
     )
@@ -77,7 +84,7 @@ async def test_unknown_platform_returns_help(target: str, context, event: dict[s
     text = text_segments_text(result)
     assert f"未知平台: {target}" in text
     assert "/signin yingshi" in text
-    assert context.raw_session.requests == []
+    assert context.http_session.requests == []
 
 
 async def test_only_the_word_core_resolved_signs_in(context, event: dict[str, object]):
@@ -87,7 +94,7 @@ async def test_only_the_word_core_resolved_signs_in(context, event: dict[str, ob
             PluginRequest(command="signin", args=args, event=event), context
         )
         assert "✅ 影视签到" not in text_segments_text(result), args
-    assert context.raw_session.requests == []
+    assert context.http_session.requests == []
 
     _queue_success(context)
     result = await signin.handle(
@@ -118,8 +125,10 @@ async def test_success_formats_only_valid_reward_records(context, event: dict[st
     assert "忽略" not in text
 
 
-async def test_missing_or_invalid_credentials_fail_before_http(event: dict[str, object]):
-    context = _Context(configured=False)
+async def test_missing_or_invalid_credentials_fail_before_http(
+    tmp_path: Path, event: dict[str, object]
+):
+    context = _context(tmp_path, configured=False)
     context.secrets["plugins"]["signin"]["yingshijufeng"] = {
         "app_id"      : "app",
         "kdt_id"      : "kdt",
@@ -132,17 +141,17 @@ async def test_missing_or_invalid_credentials_fail_before_http(event: dict[str, 
     )
 
     assert "未配置" in text_segments_text(result)
-    assert context.raw_session.requests == []
+    assert context.http_session.requests == []
 
 
 async def test_query_and_checkin_provider_failures_are_reported(context):
-    context.queue({"code": -1, "msg": "查询失败"})
+    _queue(context, {"code": -1, "msg": "查询失败"})
     query_result = await yingshi.yingshi_sign(context)
     assert "查询失败" in text_segments_text(query_result)
 
     _queue_success(context)
-    context.raw_session.responses[-1] = aiohttp_json_response({"code": -1, "msg": "今日已签到"})
-    checkin_result                    = await yingshi.yingshi_sign(context)
+    context.http_session.responses[-1] = aiohttp_json_response({"code": -1, "msg": "今日已签到"})
+    checkin_result                     = await yingshi.yingshi_sign(context)
     assert "今日已签到" in text_segments_text(checkin_result)
 
 
@@ -172,8 +181,8 @@ async def test_token_uses_authorization_header_not_query(context):
 
     await yingshi.yingshi_sign(context)
 
-    assert len(context.raw_session.requests) == 2
-    for _method, _url, request_kwargs in context.raw_session.requests:
+    assert len(context.http_session.requests) == 2
+    for _method, _url, request_kwargs in context.http_session.requests:
         headers = request_kwargs["headers"]
         assert headers["Authorization"] == "Bearer test_access_token"
         assert headers["content-type"] == "application/json"
@@ -195,7 +204,7 @@ async def test_scheduled_entry_runs_the_signin_flow(context):
     text = text_segments_text(list(delivery.message))
     assert "✅ 影视签到" in text
     assert "累计签到: 5 次" in text
-    assert len(context.raw_session.requests) == 2
+    assert len(context.http_session.requests) == 2
 
 
 def _assert_transport_guards(call: tuple[str, str, dict]) -> None:
@@ -210,6 +219,6 @@ async def test_yingshi_requests_use_transport_guards(context):
 
     await yingshi.yingshi_sign(context)
 
-    assert len(context.raw_session.requests) == 2
-    for call in context.raw_session.requests:
+    assert len(context.http_session.requests) == 2
+    for call in context.http_session.requests:
         _assert_transport_guards(call)

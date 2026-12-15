@@ -1,7 +1,6 @@
 """从公开命令检查有放回抽样、去重、参数诊断和输出隐私。"""
 
 import logging
-from types import SimpleNamespace
 
 import pytest
 
@@ -9,22 +8,31 @@ from core.sdk.message import PluginRequest
 from plugins.choice import main as choice
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
-async def choose(args):
-    context = SimpleNamespace(
+@pytest.fixture
+def choose(tmp_path):
+    """发一条 ``/choice`` 命令、交回回复文字的函数。"""
+
+    context = plugin_test_context(
+        tmp_path,
+        "choice",
         request_id          = "choice-test",
-        secrets             = {},
         get_command_catalog = lambda: tuple(
             spec.catalog for spec in shipped_commands("choice", choice.handle)
         ),
     )
-    return text_segments_text(
-        await choice.handle(PluginRequest(command="choice", args=args), context)
-    )
+
+    async def run(args):
+        return text_segments_text(
+            await choice.handle(PluginRequest(command="choice", args=args), context)
+        )
+
+    return run
 
 
-async def test_quoted_choices_and_repetition(caplog):
+async def test_quoted_choices_and_repetition(choose, caplog):
     caplog.set_level(logging.INFO)
     text = await choose('午饭 "素 菜" "素 菜" 火锅 -u -n 2')
     assert "素 菜" in text and "火锅" in text
@@ -44,5 +52,5 @@ async def test_quoted_choices_and_repetition(caplog):
         ("问题 A B --bad", "不支持"),
     ],
 )
-async def test_command_feedback(args, expected):
+async def test_command_feedback(choose, args, expected):
     assert expected in await choose(args)

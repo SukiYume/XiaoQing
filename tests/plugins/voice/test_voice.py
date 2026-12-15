@@ -11,12 +11,13 @@ from urllib.request import url2pathname
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.message import PluginRequest
 from core.shared.bounded_http import BoundedHttpResponse
 from plugins.voice import main as voice
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context
+from tests.helpers.settings_snapshot import plugin_test_context
 
 VALID_CONFIG = {
     "subscription_key": "test-key",
@@ -28,10 +29,12 @@ VALID_CONFIG = {
 }
 
 
-def _context(tmp_path: Path, config: object = VALID_CONFIG) -> SimpleNamespace:
-    """构造只含 Voice 实际读取字段的测试上下文。"""
+def _context(tmp_path: Path, config: object = VALID_CONFIG) -> PluginContext:
+    """Voice 插件的上下文，带给定的密钥配置。"""
 
-    return settings_context(
+    return plugin_test_context(
+        tmp_path,
+        "voice",
         data_dir            = tmp_path / "voice-data",
         http_session        = object(),
         secrets             = {"plugins": {"voice": config}},
@@ -171,8 +174,10 @@ async def test_service_callback_builds_record_or_returns_none(monkeypatch, tmp_p
     assert await voice.convert_text_to_voice({"text": "another"}, context) is None
 
 
-def _voice_context(tmp_path: Path) -> SimpleNamespace:
-    return settings_context(
+def _voice_context(tmp_path: Path) -> PluginContext:
+    return plugin_test_context(
+        tmp_path,
+        "voice",
         data_dir     = tmp_path / "voice-data",
         http_session = object(),
         secrets      = {
@@ -208,8 +213,10 @@ async def test_concurrent_synthesis_charges_one_external_request(monkeypatch, tm
     assert results[0] is not None
 
 
-def _voice_context_probe(tmp_path: Path, session: QueuedAiohttpSession) -> SimpleNamespace:
-    return settings_context(
+def _voice_context_probe(tmp_path: Path, session: QueuedAiohttpSession) -> PluginContext:
+    return plugin_test_context(
+        tmp_path,
+        "voice",
         secrets={
             "plugins": {
                 "voice": {

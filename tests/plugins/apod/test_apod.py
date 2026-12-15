@@ -21,7 +21,7 @@ from tests.helpers import private_scope
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import image_bytes, mocked_aiohttp
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context
+from tests.helpers.settings_snapshot import plugin_test_context
 
 # NASA Science 主体结构取自 2026-10-02 首页及其 image-article 页面。
 SCIENCE_APOD_HTML = """
@@ -69,7 +69,9 @@ PNG = image_bytes()
 
 @pytest.fixture
 def context(tmp_path):
-    return settings_context(
+    return plugin_test_context(
+        tmp_path,
+        "apod",
         data_dir  = tmp_path,
         config    = {"plugins": {"apod": {}}},
         principal = PluginPrincipal(
@@ -77,8 +79,7 @@ def context(tmp_path):
             schedule_delivery = "broadcast",
             delivery_targets  = (DeliveryTarget("group", 101),),
         ),
-        capabilities        = PluginCapabilities(),
-        get_command_catalog = lambda: tuple(
+        get_command_catalog=lambda: tuple(
             spec.catalog for spec in shipped_commands("apod", apod.handle)
         ),
     )

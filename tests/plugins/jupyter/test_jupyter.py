@@ -7,13 +7,14 @@ import logging
 import sys
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from queue import Queue
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.interfaces import PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.session import Session
@@ -29,8 +30,25 @@ from plugins.jupyter.jupyter_manager import JupyterKernelManager
 from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.http import image_bytes
 from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import plugin_test_context
 
 CATALOG = tuple(spec.catalog for spec in shipped_commands("jupyter", jupyter.handle))
+
+
+def _context(root: Path, *, group_id: int | None = 2) -> PluginContext:
+    """用户 1 在群 ``group_id``（为 ``None`` 时在私聊）里的上下文，会话存在上下文自己的会话管理器里。"""
+
+    return plugin_test_context(
+        root,
+        "jupyter",
+        principal=PluginPrincipal(
+            kind="user", user_id=1, group_id=group_id, is_private=group_id is None
+        ),
+        current_user_id     = 1,
+        current_group_id    = group_id,
+        request_id          = "req-jupyter",
+        get_command_catalog = lambda: CATALOG,
+    )
 
 
 class KernelBackend:
@@ -313,7 +331,9 @@ class TestJupyterExecution:
         result = await JupyterKernelManager.get_instance("test").execute("display(plot)", timeout=1)
         assert result.images == ([image] if accepted else [])
 
-    async def test_execute_handler_returns_validated_png_as_inline_segment(self, kernel_backend):
+    async def test_execute_handler_returns_validated_png_as_inline_segment(
+        self, kernel_backend, tmp_path
+    ):
         png = image_bytes(size=(1, 1))
         kernel_backend.responder = lambda _code: [
             {
@@ -321,13 +341,8 @@ class TestJupyterExecution:
                 "content" : {"data": {"image/png": base64.b64encode(png).decode("ascii")}},
             }
         ]
-        context = SimpleNamespace(
-            principal=PluginPrincipal(kind="user", user_id=1, group_id=2),
-            request_id="request-1",
-        )
-
         response = await jupyter.handle(
-            PluginRequest(command="jupyter", args="print('image')"), context
+            PluginRequest(command="jupyter", args="print('image')"), _context(tmp_path)
         )
 
         image_segments = [segment for segment in response if segment["type"] == "image"]
@@ -335,36 +350,32 @@ class TestJupyterExecution:
             {"type": "image", "data": {"file": "base64://" + base64.b64encode(png).decode("ascii")}}
         ]
 
-    async def test_repl_preserves_indentation_and_multiline_input(self):
+    async def test_repl_preserves_indentation_and_multiline_input(self, tmp_path):
         session = Session(
             user_id     = 1,
             group_id    = 2,
             plugin_name = "jupyter",
             data        = {"code_buffer": [], "execution_count": 0},
         )
-        context = SimpleNamespace(end_session=lambda: asyncio.sleep(0))
-
         await jupyter.handle_session(
-            PluginRequest(text="for i in range(2):\n    print(i)", active_session=session), context
+            PluginRequest(text="for i in range(2):\n    print(i)", active_session=session),
+            _context(tmp_path),
         )
 
         assert session.get("code_buffer") == ["for i in range(2):", "    print(i)"]
 
-    async def test_repl_rejects_foreign_session_before_reading_its_state(self, kernel_backend):
-        class ForeignSession:
-            plugin_name = "another_plugin"
-
-            def get(self, *_args):
-                raise AssertionError("foreign session state must not be read")
-
-        context = SimpleNamespace(
-            get_session=lambda: asyncio.sleep(0, result=ForeignSession()),
-            get_command_catalog=lambda: CATALOG,
+    async def test_repl_rejects_foreign_session_without_showing_its_state(
+        self, kernel_backend, tmp_path
+    ):
+        context = _context(tmp_path)
+        await context.session_manager.create(
+            1, 2, "another_plugin", initial_data={"code_buffer": ["FOREIGN_SESSION_LINE"]}
         )
 
         response = await jupyter.handle(PluginRequest(command="jupyter", args="repl"), context)
 
         assert "其他插件" in text_segments_text(response)
+        assert "FOREIGN_SESSION_LINE" not in text_segments_text(response)
 
 
 def _session(lines: list[str] | None = None, execution_count: int = 0) -> Session:
@@ -376,28 +387,13 @@ def _session(lines: list[str] | None = None, execution_count: int = 0) -> Sessio
     )
 
 
-class ReplContext:
-    def __init__(self, existing: object | None = None) -> None:
-        self.principal = PluginPrincipal(kind="user", user_id=1, group_id=2)
-        self.request_id                                      = "req-jupyter-contract"
-        self.existing                                        = existing
-        self.created: tuple[dict[str, object], float] | None = None
-        self.get_command_catalog                             = lambda: CATALOG
-
-    async def get_session(self) -> object | None:
-        return self.existing
-
-    async def create_session(self, *, initial_data: dict[str, object], timeout: float) -> None:
-        self.created = (initial_data, timeout)
-
-
 @pytest.mark.parametrize(
     "code",
     ["x" * (MAX_CODE_CHARS + 1), "界" * (MAX_CODE_BYTES // 3 + 1)],
     ids=["characters", "utf8-bytes"],
 )
-async def test_oversized_code_is_rejected_before_starting_kernel(kernel_backend, code):
-    reply = await jupyter.handle(PluginRequest(command="jupyter", args=code), ReplContext())
+async def test_oversized_code_is_rejected_before_starting_kernel(kernel_backend, tmp_path, code):
+    reply = await jupyter.handle(PluginRequest(command="jupyter", args=code), _context(tmp_path))
     assert "代码不能超过" in text_segments_text(reply)
     assert kernel_backend.kernels == []
 
@@ -412,10 +408,10 @@ async def test_oversized_code_is_rejected_before_starting_kernel(kernel_backend,
         (["界" * 3000] * 3, 0, "界" * 3000, "代码不能超过"),
     ],
 )
-async def test_repl_limit_preserves_session_buffer(lines, count, action, reason):
+async def test_repl_limit_preserves_session_buffer(tmp_path, lines, count, action, reason):
     session = _session(lines, count)
     reply   = await jupyter.handle_session(
-        PluginRequest(text=action, active_session=session), ReplContext()
+        PluginRequest(text=action, active_session=session), _context(tmp_path)
     )
     assert reason in text_segments_text(reply)
     assert session.get("code_buffer") == lines
@@ -425,7 +421,9 @@ async def test_repl_limit_preserves_session_buffer(lines, count, action, reason)
 CODE_CANARY = "JUPYTER_CODE_CANARY"
 
 
-async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(kernel_backend, caplog):
+async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(
+    kernel_backend, caplog, tmp_path
+):
     credential_name = "to" + "ken"
     code            = (
         f'{credential_name} = "{CODE_CANARY}"\n'
@@ -435,10 +433,7 @@ async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(kernel_ba
     kernel_backend.responder = lambda _code: [
         {"msg_type": "stream", "content": {"name": "stdout", "text": "ok"}}
     ]
-    context = SimpleNamespace(
-        principal=PluginPrincipal(kind="user", user_id=1, is_private=True),
-        request_id="req-jupyter",
-    )
+    context = _context(tmp_path, group_id=None)
 
     with caplog.at_level(logging.INFO):
         response = await jupyter.handle(PluginRequest(command="jupyter", args=code), context)
@@ -477,7 +472,7 @@ async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):
     }
     (kernel / "kernel.json").write_text(json.dumps(spec), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    await jupyter.init(SimpleNamespace())
+    await jupyter.init(_context(tmp_path))
     manager = JupyterKernelManager()
     try:
         await asyncio.to_thread(manager.start_kernel)
@@ -513,8 +508,8 @@ async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(kernel_
     assert not kernel.is_alive()
 
 
-async def test_repl_keeps_buffer_on_failure_and_executes_after_correction(kernel_backend):
-    context                  = ReplContext()
+async def test_repl_keeps_buffer_on_failure_and_executes_after_correction(kernel_backend, tmp_path):
+    context                  = _context(tmp_path)
     kernel_backend.responder = lambda code: (
         [
             {
@@ -532,15 +527,19 @@ async def test_repl_keeps_buffer_on_failure_and_executes_after_correction(kernel
         )
 
     async def enter(line):
-        request = PluginRequest(text=line, active_session=context.existing)
-        return text_segments_text(await jupyter.handle_session(request, context))
+        """像分发器一样在会话事务里交给插件：插件改的会话数据在回调成功后提交。"""
+
+        async def reply(session):
+            request = PluginRequest(text=line, active_session=session)
+            return await jupyter.handle_session(request, context)
+
+        return text_segments_text(await context.update_session(reply))
 
     await jupyter.init(context)
     assert "未启动" in await command("jupyter_kernel", "")
     assert "已启动" in await command("jupyter_kernel", "start")
     assert "已启动" in await command("jupyter", "repl")
-    assert context.created[0] == {"code_buffer": [], "execution_count": 0}
-    context.existing = _session()
+    assert (await context.get_session()).data == {"code_buffer": [], "execution_count": 0}
     await enter("print(missing)")
     assert "print(missing)" in await command("jupyter", "repl")
     assert "已保留" in await enter("run")
@@ -550,9 +549,8 @@ async def test_repl_keeps_buffer_on_failure_and_executes_after_correction(kernel
     await enter("value = 6 * 7\nprint(value)")
     result = await enter("run")
     assert "#1" in result and "42" in result
-    assert (
-        context.existing.get("code_buffer") == [] and context.existing.get("execution_count") == 1
-    )
+    session = await context.get_session()
+    assert session.get("code_buffer") == [] and session.get("execution_count") == 1
     assert "运行中" in await command("jupyter_kernel", "status")
     assert "已重启" in await command("jupyter_kernel", "restart")
     assert "已关闭" in await command("jupyter_kernel", "shutdown")

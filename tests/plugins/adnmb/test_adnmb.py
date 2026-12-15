@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.message import PluginRequest
 from core.sdk.router import resolve_catalog_invocation
 from core.shared.bounded_http import BoundedHttpResponse
@@ -23,7 +24,7 @@ from tests.helpers.http import (
     image_bytes,
 )
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import plugin_test_context
 
 ADNMB_ROOT = shipped_commands("adnmb", adnmb_main.handle)[0].catalog
 
@@ -76,25 +77,25 @@ async def test_format_posts_limits_concurrent_image_downloads(tmp_path):
     assert sum(segment["type"] == "image" for segment in result) == 5
 
 
-class _AdnmbTestContext:
-    def __init__(self, plugin_dir: Path):
-        self.plugin_dir   = plugin_dir
-        self.http_session = object()
-        self.state        = {}
-        self.secrets      = {"plugins": {"adnmb": {"uuid": "uuid-1"}}}
+def _context(tmp_path: Path, http_session: object = None) -> PluginContext:
+    """插件目录和数据目录都在 ``tmp_path``、订阅用的 uuid 是 ``uuid-1`` 的上下文。"""
 
-    def get_command_catalog(self):
-        return (ADNMB_ROOT,)
+    return plugin_test_context(
+        tmp_path,
+        "adnmb",
+        plugin_dir          = tmp_path,
+        data_dir            = tmp_path,
+        http_session        = object() if http_session is None else http_session,
+        secrets             = {"plugins": {"adnmb": {"uuid": "uuid-1"}}},
+        get_command_catalog = lambda: (ADNMB_ROOT,),
+    )
 
 
-def _session_context(tmp_path: Path, *responses) -> tuple[_AdnmbTestContext, QueuedAiohttpSession]:
+def _session_context(tmp_path: Path, *responses) -> tuple[PluginContext, QueuedAiohttpSession]:
     """带命令目录和排好响应的 HTTP 会话的插件上下文。"""
 
-    session              = QueuedAiohttpSession(*responses)
-    context              = with_settings_reader(_AdnmbTestContext(tmp_path))
-    context.data_dir     = tmp_path
-    context.http_session = session
-    return context, session
+    session = QueuedAiohttpSession(*responses)
+    return _context(tmp_path, session), session
 
 
 async def test_feed_uses_a_distinct_subscription_for_each_user_and_seed(tmp_path):
@@ -181,8 +182,7 @@ def test_adnmb_models_normalize_fields_and_ignore_malformed_replies():
 async def test_adnmb_value_options_reject_missing_values_before_side_effects(
     tmp_path, args: str, expected: str
 ):
-    context          = _AdnmbTestContext(tmp_path)
-    context.data_dir = tmp_path
+    context = _context(tmp_path)
 
     result = await adnmb_main.handle(
         PluginRequest(command="adnmb", args=args, event={"user_id": 1001}), context

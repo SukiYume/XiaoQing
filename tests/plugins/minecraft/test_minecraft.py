@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.address import channel_context
 from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol, PluginPrincipal
 from core.sdk.message import PluginRequest
@@ -28,7 +28,7 @@ from tests.helpers.assertions import (
     text_segments_text,
 )
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import with_settings_reader
+from tests.helpers.settings_snapshot import plugin_test_context
 
 PRIVATE_TARGET = DeliveryTarget("private", 10001, "qq")
 GROUP_TARGET   = DeliveryTarget("group", 20001, "qq")
@@ -36,30 +36,6 @@ _SERVERS_FILE  = "deployment-servers.json"
 # 和生产一样从 plugin.json 发布的 /mc 命令目录；插件只执行 Core 按它解析并检查过权限的子命令。
 _MC_COMMANDS = {spec.name: spec.catalog for spec in shipped_commands("minecraft", minecraft.handle)}
 MC_ROOT      = _MC_COMMANDS["mc"]
-
-
-class _Context:
-    def __init__(
-        self, plugin_dir: Path, *, password: Any = "secret-pass", profile: str = "default"
-    ) -> None:
-        self.plugin_dir = plugin_dir
-        self.data_dir   = plugin_dir / "runtime-data"
-        self.request_id = "mc-test-request"
-        self.send_action = AsyncMock(return_value=True)
-        self.secrets                = {"plugins": {"minecraft": {profile: password}}}
-        self.config: dict[str, Any] = {}
-        servers                     = plugin_dir / _SERVERS_FILE
-        if servers.is_file():
-            self.config["plugins"] = {
-                "minecraft": {"servers": json.loads(servers.read_text(encoding="utf-8"))}
-            }
-        with_settings_reader(self)
-
-    def default_groups(self):
-        return [GROUP_TARGET.target_id]
-
-    def get_command_catalog(self):
-        return (MC_ROOT,)
 
 
 @pytest.mark.parametrize(
@@ -148,15 +124,31 @@ async def minecraft_runtime(monkeypatch: pytest.MonkeyPatch):
 
 
 def _context(
-    tmp_path: Path, *, password: Any = "secret-pass", profile: str = "default"
-) -> PluginContextProtocol:
-    return cast(
-        PluginContextProtocol, cast(object, _Context(tmp_path, password=password, profile=profile))
-    )
+    tmp_path: Path, *, password: Any = "secret-pass", profile: str = "default", **fields: Any
+) -> PluginContext:
+    """插件目录是 ``tmp_path`` 的上下文：``profile`` 的 RCON 密码、``_write_config`` 登记过的部署配置，
+    默认群是 ``GROUP_TARGET``；``fields`` 换掉其余字段。"""
+
+    config: dict[str, Any] = {}
+    servers                = tmp_path / _SERVERS_FILE
+    if servers.is_file():
+        config["plugins"] = {
+            "minecraft": {"servers": json.loads(servers.read_text(encoding="utf-8"))}
+        }
+    defaults = {
+        "plugin_dir"         : tmp_path,
+        "data_dir"           : tmp_path / "runtime-data",
+        "request_id"         : "mc-test-request",
+        "config"             : config,
+        "secrets"            : {"plugins": {"minecraft": {profile: password}}},
+        "channel_groups"     : (GROUP_TARGET.target_id,),
+        "get_command_catalog": lambda: (MC_ROOT,),
+    }
+    return plugin_test_context(tmp_path, "minecraft", **(defaults | fields))
 
 
 def _write_config(tmp_path: Path, server: dict[str, Any], *, profile: str = "default") -> None:
-    """登记这次测试的部署配置 ``plugins.minecraft.servers``；之后建的 ``_Context`` 会带上它。"""
+    """登记这次测试的部署配置 ``plugins.minecraft.servers``；之后建的上下文会带上它。"""
 
     (tmp_path / _SERVERS_FILE).write_text(json.dumps({profile: server}), encoding="utf-8")
 
@@ -341,10 +333,10 @@ class TestMinecraftCommands:
             assert "日志监控: ✅ 正常" in await _status(target)
         with log_path.open("a", encoding="utf-8") as file:
             file.write("[12:00:00] [Server thread/INFO]: <Steve> hi\n")
-        tick = SimpleNamespace(
-            principal=PluginPrincipal(kind="scheduled_system", delivery_targets=targets)
+        tick = _context(
+            tmp_path, principal=PluginPrincipal(kind="scheduled_system", delivery_targets=targets)
         )
-        deliveries = await minecraft.scheduled(cast(PluginContextProtocol, tick))
+        deliveries = await minecraft.scheduled(tick)
         assert {delivery.target for delivery in deliveries} == set(targets)
         for delivery in deliveries:
             assert delivery.receipt is not None
@@ -488,11 +480,7 @@ async def test_minecraft_failed_send_replays_same_uncommitted_batch(tmp_path):
         "".join(f"[12:00:00] [Server thread/INFO]: <Player> {i} {'汉' * 30}\n" for i in range(130)),
         encoding="utf-8",
     )
-    context = SimpleNamespace(
-        data_dir       = tmp_path / "runtime-data",
-        default_groups = lambda: [],
-        send_action=AsyncMock(return_value=False),
-    )
+    context = _context(tmp_path, channel_groups=(), send_action=AsyncMock(return_value=False))
 
     await run_targeted_schedule(minecraft, minecraft.scheduled, context)
     first_message = message_parts(context.send_action.await_args.args[0])

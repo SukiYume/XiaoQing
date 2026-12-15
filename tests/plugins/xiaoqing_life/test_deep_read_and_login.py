@@ -24,7 +24,7 @@ from plugins.xiaoqing_life.stores import LifeStore
 from plugins.xiaoqing_life.video import AUTO_KEEP, VideoReader
 from tests.helpers.assertions import message_parts
 from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response, json_session
-from tests.helpers.settings_snapshot import FakeAI
+from tests.helpers.settings_snapshot import FakeAI, plugin_test_context
 from tests.helpers.xiaoqing_life_test_support import (
     FakeFetcher,
     at,
@@ -315,7 +315,9 @@ class Env:
             self.sent.append(action)
             return self.send_result
 
-        self.context = SimpleNamespace(
+        self.context = plugin_test_context(
+            tmp_path,
+            "xiaoqing_life",
             http_session    = self.session,
             send_action     = send_action,
             current_user_id = user,

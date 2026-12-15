@@ -3,7 +3,7 @@
 import logging
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -17,7 +17,7 @@ from plugins.shell import main as shell_main
 from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context, with_settings_reader
+from tests.helpers.settings_snapshot import plugin_test_context
 
 GIT_BASH_CONFIG = {
     "plugins": {
@@ -37,15 +37,16 @@ def _audit_statuses(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 @pytest.fixture
-def mock_context():
-    """模拟上下文"""
-    context = MagicMock()
-    context.config = {}
-    context.secrets = {"plugins": {"shell": {"whitelist": ["ls", "pwd", "echo"], "timeout": 30}}}
-    context.get_command_catalog = lambda: tuple(
-        spec.catalog for spec in shipped_commands("shell", shell_main.handle)
+def mock_context(tmp_path):
+    """shell 插件的上下文：白名单是 ls、pwd、echo，超时 30 秒。"""
+    return plugin_test_context(
+        tmp_path,
+        "shell",
+        secrets={"plugins": {"shell": {"whitelist": ["ls", "pwd", "echo"], "timeout": 30}}},
+        get_command_catalog=lambda: tuple(
+            spec.catalog for spec in shipped_commands("shell", shell_main.handle)
+        ),
     )
-    return with_settings_reader(context)
 
 
 @pytest.fixture
@@ -249,15 +250,20 @@ class TestShellExecution:
 SHELL_COMMAND_CANARY = "SHELL_TOKEN_CANARY"
 
 
-async def test_shell_command_is_executed_but_only_fingerprinted_in_logs(monkeypatch, caplog):
+async def test_shell_command_is_executed_but_only_fingerprinted_in_logs(
+    monkeypatch, caplog, tmp_path
+):
     command = (
         f'python -c "print(1)" --token={SHELL_COMMAND_CANARY} '
         r"C:\private\operator-script.py"
     )
     run = AsyncMock(return_value=ProcessResult(0, "ok", ""))
     monkeypatch.setattr(shell_main, "run_process", run)
-    context = settings_context(
-        request_id="req-shell", secrets={"plugins": {"shell": {"timeout": 17}}}
+    context = plugin_test_context(
+        tmp_path,
+        "shell",
+        request_id = "req-shell",
+        secrets    = {"plugins": {"shell": {"timeout": 17}}},
     )
 
     with caplog.at_level(logging.INFO):

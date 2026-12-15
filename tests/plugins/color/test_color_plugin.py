@@ -9,11 +9,11 @@ import os
 import re
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
+from core.runtime.context import PluginContext
 from core.sdk.interfaces import PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.router import build_command_catalog_node, command_access, resolve_catalog_invocation
@@ -26,6 +26,7 @@ from plugins.color import query as color_query
 from plugins.color import stellar as color_stellar
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events, text_segments_text
+from tests.helpers.settings_snapshot import plugin_test_context
 
 ROOT = REPOSITORY_ROOT
 # 和生产一样从 plugin.json 发布的命令目录；插件按它判断写入是不是走了 add、delete 节点。
@@ -89,7 +90,9 @@ class TestColorDataManager:
         assert all(color_convert.hex_to_rgb(color["hex"]) == color["RGB"] for color in colors)
 
     def test_custom_scope_fails_closed_without_authenticated_identity(self, tmp_path):
-        context = SimpleNamespace(data_dir=tmp_path, principal=PluginPrincipal(kind="lifecycle"))
+        context = plugin_test_context(
+            tmp_path, "color", data_dir=tmp_path, principal=PluginPrincipal(kind="lifecycle")
+        )
 
         with pytest.raises(ValueError, match="requires a group or user scope"):
             color_data.load_custom_colors(context)
@@ -294,7 +297,9 @@ class TestColorHandle:
 
 class TestStellarColorData:
     def test_bundled_spectral_table_is_complete(self, tmp_path):
-        context = SimpleNamespace(plugin_dir=ROOT / "plugins" / "color", data_dir=tmp_path)
+        context = plugin_test_context(
+            tmp_path, "color", plugin_dir=ROOT / "plugins" / "color", data_dir=tmp_path
+        )
 
         rows = color_stellar.load_stellar_colors(context)
 
@@ -334,8 +339,10 @@ def _custom(name):
     return {"name": name, "pinyin": "", "RGB": [1, 2, 3], "hex": "#010203", "CMYK": [67, 33, 0, 99]}
 
 
-def _color_context(tmp_path: Path, group=1001) -> SimpleNamespace:
-    return SimpleNamespace(
+def _color_context(tmp_path: Path, group=1001) -> PluginContext:
+    return plugin_test_context(
+        tmp_path,
+        "color",
         current_group_id = group,
         current_user_id  = 42,
         principal        = PluginPrincipal(

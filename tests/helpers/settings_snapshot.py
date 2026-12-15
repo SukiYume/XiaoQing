@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, TypeVar
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 from core.runtime.context import PluginContext, plugin_view
@@ -16,8 +16,6 @@ from core.sdk.interfaces import PluginPrincipal, PluginSettingsSnapshot, plugin_
 from core.sdk.session import SessionManager
 from core.shared.config import lookup_dotted
 from core.shared.log import MetricsCollector
-
-T = TypeVar("T")
 
 
 def settings_snapshot(
@@ -29,21 +27,6 @@ def settings_snapshot(
     return PluginSettingsSnapshot(
         {} if config is None else config, {} if secrets is None else secrets, revision
     )
-
-
-def with_settings_reader(context: T) -> T:
-    """给 ``context`` 装上 ``get_settings_snapshot``：每次按它当时的 ``config`` 和 ``secrets`` 生成快照。"""
-
-    def read_settings() -> PluginSettingsSnapshot:
-        config  = getattr(context, "config", {})
-        secrets = getattr(context, "secrets", {})
-        return settings_snapshot(
-            config  = config if isinstance(config, Mapping) else {},
-            secrets = secrets if isinstance(secrets, Mapping) else {},
-        )
-
-    context.get_settings_snapshot = read_settings
-    return context
 
 
 def plugin_test_context(
@@ -100,10 +83,6 @@ def principal_in(scope: str) -> PluginPrincipal:
         is_private = group is None,
         channel_id = address.channel_id,
     )
-
-
-def settings_context(**fields):
-    return with_settings_reader(SimpleNamespace(**fields))
 
 
 class FakeAI:

@@ -6,12 +6,12 @@ import json
 import socket
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 import requests
 
+from core.runtime.context import PluginContext
 from core.sdk.delivery import load_pending
 from core.sdk.message import PluginRequest
 from core.shared.bounded_http import BoundedHttpResponse, ResponseLimitError
@@ -21,6 +21,7 @@ from tests.helpers.app_test_support import app_with_plugin_commands, run_targete
 from tests.helpers.assertions import logged_events, public_error_reply, text_segments_text
 from tests.helpers.http import bounded_json_response, image_bytes, mocked_aiohttp
 from tests.helpers.plugin_manager_test_support import shipped_commands
+from tests.helpers.settings_snapshot import plugin_test_context
 
 EARTHQUAKE_TEXT = (
     '#地震快讯#<a href="/123">中国地震台网正式测定</a>'
@@ -111,7 +112,7 @@ def _reported(caplog: pytest.LogCaptureFixture, event_name: str, component: str)
 
 
 def _group_context(context, send_result: bool | None) -> None:
-    context.default_groups = lambda: [123]
+    context.channel_groups = (123,)
     context.send_action = AsyncMock(return_value=send_result)
 
 
@@ -142,15 +143,15 @@ def closed_sessions(monkeypatch: pytest.MonkeyPatch) -> list[requests.Session]:
 
 
 @pytest.fixture
-def context(tmp_path: Path):
-    return SimpleNamespace(
-        data_dir       = tmp_path,
-        state          = {},
-        secrets        = {},
-        request_id     = "earthquake-test",
-        default_groups = lambda: [],
-        send_action=AsyncMock(return_value=True),
-        get_command_catalog=lambda: tuple(
+def context(tmp_path: Path) -> PluginContext:
+    """没有默认群的插件上下文；要发到群的测试改 ``channel_groups``。"""
+
+    return plugin_test_context(
+        tmp_path,
+        "earthquake",
+        data_dir            = tmp_path,
+        request_id          = "earthquake-test",
+        get_command_catalog = lambda: tuple(
             spec.catalog for spec in shipped_commands("earthquake", earthquake.handle)
         ),
     )
@@ -325,7 +326,7 @@ async def test_scheduled_api_failure_is_not_broadcast_and_keeps_cursor(
 
 
 async def test_scheduled_corrupt_cursor_fails_closed_without_raising(context, monkeypatch, caplog):
-    context.default_groups = lambda: [123]
+    context.channel_groups = (123,)
     (context.data_dir / "earthquake.json").write_text("{broken", encoding="utf-8")
     weibo = serve_weibo(monkeypatch, weibo_card("200", magnitude="5.0"))
 
@@ -380,7 +381,7 @@ async def test_handle_rejects_invalid_commands_without_fetching(
 async def test_earthquake_partial_fanout_retries_only_unacknowledged_group(
     context, tmp_path, monkeypatch
 ):
-    context.default_groups = lambda: [303, 404]
+    context.channel_groups = (303, 404)
     seed_cursor(context, "100")
     weibo = serve_weibo(monkeypatch, weibo_card("200", magnitude="5.0"))
     context.send_action = AsyncMock(side_effect=[True, False])

@@ -4,20 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from functools import partial
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import paramiko
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.message import PluginRequest
-from core.sdk.session import Session, SessionManager
+from core.sdk.session import Session
 from plugins.qingssh import ssh_manager as ssh_manager_module
 from plugins.qingssh.config import SessionKeys
 from plugins.qingssh.session_handlers import handle_session
-from tests.helpers.settings_snapshot import settings_context
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 @pytest.fixture(autouse=True)
@@ -46,10 +46,30 @@ def ssh_session(data):
     return Session(user_id=10001, group_id=50001, plugin_name="qingssh", data=data)
 
 
-async def connected_context(manager: Any):
-    """用 Core 的真实会话事务驱动 SSH 命令以及后台作业的提交与回滚。"""
-    sessions = SessionManager()
-    seed     = ssh_session(
+async def connected_context(manager: Any) -> PluginContext:
+    """已连上 ``srv1`` 的 QingSSH 上下文：命令和后台作业经 Core 真实的会话事务提交与回滚。
+
+    发出的动作见 :func:`sent_actions`；发送结果是未知（``None``）。
+    """
+
+    context = plugin_test_context(
+        manager.data_dir,
+        "qingssh",
+        current_user_id  = 10001,
+        current_group_id = 50001,
+        request_id       = "qingssh-transaction-test",
+        send_action=AsyncMock(return_value=None),
+        config={
+            "plugins": {
+                "qingssh": {
+                    "delivery_send_interval_seconds": 0,
+                    "delivery_send_timeout_seconds" : 0.2,
+                }
+            }
+        },
+        state={"ssh_manager": manager},
+    )
+    await context.create_session(
         {
             SessionKeys.STATE        : "connected",
             SessionKeys.SERVER_NAME  : "srv1",
@@ -59,33 +79,13 @@ async def connected_context(manager: Any):
             SessionKeys.HISTORY      : [],
         }
     )
-    key = (seed.user_id, seed.group_id)
-    await sessions.create(*key, seed.plugin_name, initial_data=seed.data)
-    actions = []
+    return context
 
-    async def send(action):
-        actions.append(action)
 
-    update = partial(sessions.update, *key)
-    return settings_context(
-        current_user_id  = seed.user_id,
-        current_group_id = seed.group_id,
-        request_id       = "qingssh-transaction-test",
-        actions          = actions,
-        send_action      = send,
-        config           = {
-            "plugins": {
-                "qingssh": {
-                    "delivery_send_interval_seconds": 0,
-                    "delivery_send_timeout_seconds" : 0.2,
-                }
-            }
-        },
-        update_session = update,
-        run_parent     = update,
-        get_session    = partial(sessions.peek, *key),
-        state          = {"ssh_manager": manager},
-    )
+def sent_actions(context: PluginContext) -> list[Any]:
+    """这个上下文发出的动作，按发送先后。"""
+
+    return [call.args[0] for call in context.send_action.await_args_list]
 
 
 async def wait_for_idle(context: Any) -> None:

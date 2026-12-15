@@ -37,7 +37,7 @@ from tests.helpers.assertions import logged_events
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import PNG_BYTES
 from tests.helpers.plugin_manager_test_support import shipped_commands, shipped_manifest
-from tests.helpers.settings_snapshot import plugin_test_context, principal_in, with_settings_reader
+from tests.helpers.settings_snapshot import plugin_test_context, principal_in
 
 _MEMORY_METHODS = tuple(item.callback for item in shipped_manifest("xiaoqing_memory").services)
 
@@ -141,7 +141,7 @@ async def ack_reply_delivery(result, *, delivered: bool = True):
 
 def chat_context(tmp_path: Path):
     """构造带独立数据目录的聊天上下文。"""
-    context = plugin_test_context(
+    return plugin_test_context(
         tmp_path,
         "xiaoqing_chat",
         config              = {"bot_name": "小青"},
@@ -154,7 +154,6 @@ def chat_context(tmp_path: Path):
         ),
         request_id="test-request-123",
     )
-    return with_settings_reader(context)
 
 
 @pytest.fixture

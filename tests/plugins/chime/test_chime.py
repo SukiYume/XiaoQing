@@ -7,11 +7,11 @@ import json
 import logging
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.delivery import load_pending
 from core.sdk.message import PluginRequest
 from plugins.chime import main as chime
@@ -21,16 +21,17 @@ from tests.helpers.assertions import logged_events
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession, json_session
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 @pytest.fixture
-def chime_context(tmp_path: Path) -> SimpleNamespace:
+def chime_context(tmp_path: Path) -> PluginContext:
     data_dir = tmp_path / "chime-data"
     data_dir.mkdir()
-    return SimpleNamespace(
+    return plugin_test_context(
+        tmp_path,
+        "chime",
         data_dir            = data_dir,
-        state               = {},
         http_session        = MagicMock(),
         request_id          = "test-chime",
         get_command_catalog = lambda: tuple(
@@ -59,16 +60,16 @@ def _frb(name: str = "FRB20260714A", timestamp: str = "2026-07-14T00:00:00") -> 
     return chime.parse_frb_data(_payload(name, timestamp))[0]
 
 
-def _history_path(context: SimpleNamespace) -> Path:
+def _history_path(context: PluginContext) -> Path:
     return context.data_dir / "chime_history.json"
 
 
-def _write_history(context: SimpleNamespace, mapping: object) -> None:
+def _write_history(context: PluginContext, mapping: object) -> None:
     """把历史基线按插件自己的文件名写进真实数据目录（紧凑排版，便于发现被重写）。"""
     _history_path(context).write_text(json.dumps(mapping, separators=(",", ":")), encoding="utf-8")
 
 
-def _read_history(context: SimpleNamespace) -> dict[str, str]:
+def _read_history(context: PluginContext) -> dict[str, str]:
     return json.loads(_history_path(context).read_text(encoding="utf-8"))
 
 
@@ -135,7 +136,7 @@ class TestChimeParsingAndHistory:
 
 
 async def test_list_command_sorts_latest_frbs_without_reading_history(
-    chime_context: SimpleNamespace,
+    chime_context: PluginContext,
 ):
     _history_path(chime_context).write_text("{broken", encoding="utf-8")
     data = {}
@@ -156,7 +157,7 @@ async def test_list_command_sorts_latest_frbs_without_reading_history(
 
 
 async def test_catalog_cache_coalesces_concurrent_cold_requests(
-    monkeypatch, chime_context: SimpleNamespace
+    monkeypatch, chime_context: PluginContext
 ):
     chime_context.state = {}
     # 模块级锁在争用时绑定当前事件循环，每个测试换一把新的，避免跨循环复用。
@@ -180,7 +181,7 @@ async def test_catalog_cache_coalesces_concurrent_cold_requests(
     assert len(session.requests) == 1
 
 
-async def test_specific_frb_query_is_case_insensitive(chime_context: SimpleNamespace):
+async def test_specific_frb_query_is_case_insensitive(chime_context: PluginContext):
     chime_context.http_session = json_session(_payload())
 
     result = await chime.handle(PluginRequest(command="chime", args="frb20260714a"), chime_context)
@@ -190,7 +191,7 @@ async def test_specific_frb_query_is_case_insensitive(chime_context: SimpleNames
 
 @pytest.mark.parametrize("args", ["unknown-subcommand", "list extra", "--help"])
 async def test_invalid_command_returns_local_help_without_fetching(
-    args: str, chime_context: SimpleNamespace
+    args: str, chime_context: PluginContext
 ):
     session = chime_context.http_session = json_session(_payload())
 
@@ -202,7 +203,7 @@ async def test_invalid_command_returns_local_help_without_fetching(
     assert session.requests == []
 
 
-async def test_unavailable_catalog_returns_stable_message(chime_context: SimpleNamespace):
+async def test_unavailable_catalog_returns_stable_message(chime_context: PluginContext):
     chime_context.http_session = json_session([])
 
     result = await chime.handle(PluginRequest(command="chime"), chime_context)
@@ -210,7 +211,7 @@ async def test_unavailable_catalog_returns_stable_message(chime_context: SimpleN
     assert "无法获取" in str(result)
 
 
-async def test_manual_preview_never_saves_history(chime_context: SimpleNamespace):
+async def test_manual_preview_never_saves_history(chime_context: PluginContext):
     data = _payload(timestamp="2026-07-15T00:00:00")
     _write_history(chime_context, {"FRB20260714A": "2026-07-14T00:00:00"})
     before                     = _history_path(chime_context).read_bytes()
@@ -223,7 +224,7 @@ async def test_manual_preview_never_saves_history(chime_context: SimpleNamespace
     assert not (chime_context.data_dir / "chime_delivery.json").exists()
 
 
-async def test_scheduled_chime_commits_history_only_after_delivery(chime_context: SimpleNamespace):
+async def test_scheduled_chime_commits_history_only_after_delivery(chime_context: PluginContext):
     chime_context.default_groups = lambda: [123]
     chime_context.send_action = AsyncMock(return_value=False)
     chime_context.http_session = json_session(_payload())
@@ -242,7 +243,7 @@ async def test_scheduled_chime_commits_history_only_after_delivery(chime_context
 
 
 async def test_scheduled_chime_uses_at_most_once_policy_for_unknown_delivery(
-    chime_context: SimpleNamespace, caplog
+    chime_context: PluginContext, caplog
 ):
     chime_context.default_groups = lambda: [123]
     chime_context.send_action = AsyncMock(return_value=None)
@@ -256,7 +257,7 @@ async def test_scheduled_chime_uses_at_most_once_policy_for_unknown_delivery(
     chime_context.send_action.assert_awaited_once()
 
 
-async def test_scheduled_update_without_target_keeps_history(chime_context: SimpleNamespace):
+async def test_scheduled_update_without_target_keeps_history(chime_context: PluginContext):
     chime_context.default_groups = lambda: []
     chime_context.send_action    = AsyncMock()
     chime_context.http_session   = json_session(_payload())
@@ -267,7 +268,7 @@ async def test_scheduled_update_without_target_keeps_history(chime_context: Simp
     assert load_pending(chime_context.data_dir / "chime_delivery.json") is None
 
 
-async def test_scheduled_corrupt_history_fails_closed(chime_context: SimpleNamespace):
+async def test_scheduled_corrupt_history_fails_closed(chime_context: PluginContext):
     send = AsyncMock(return_value=True)
     chime_context.default_groups = lambda: [123]
     chime_context.send_action    = send
@@ -281,7 +282,7 @@ async def test_scheduled_corrupt_history_fails_closed(chime_context: SimpleNames
 
 
 async def test_delivery_ack_persistence_failure_stops_fanout(
-    monkeypatch, chime_context: SimpleNamespace
+    monkeypatch, chime_context: PluginContext
 ):
     chime_context.default_groups = lambda: [101, 202]
     chime_context.send_action = AsyncMock(return_value=True)
@@ -307,12 +308,13 @@ async def test_delivery_ack_persistence_failure_stops_fanout(
     assert persisted.delivered == set()
 
 
-def _chime_context(tmp_path: Path, groups: list[int]) -> SimpleNamespace:
-    return SimpleNamespace(
+def _chime_context(tmp_path: Path, groups: list[int]) -> PluginContext:
+    return plugin_test_context(
+        tmp_path,
+        "chime",
         data_dir       = tmp_path,
-        state          = {},
         http_session   = json_session(_payload()),
-        default_groups = lambda: groups,
+        channel_groups = tuple(groups),
         send_action    = AsyncMock(),
     )
 
@@ -392,7 +394,7 @@ async def test_chime_reads_bounded_json(tmp_path):
     session = QueuedAiohttpSession(response)
 
     result = await chime.fetch_chime_repeaters(
-        settings_context(http_session=session, data_dir=tmp_path, state={})
+        plugin_test_context(tmp_path, "chime", http_session=session, data_dir=tmp_path)
     )
 
     assert result == {"FRB1": {"240101": {"timestamp": {"value": "new"}}}}

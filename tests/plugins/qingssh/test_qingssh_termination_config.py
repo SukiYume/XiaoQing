@@ -18,11 +18,11 @@ from tests.helpers import group_scope, private_scope
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.qingssh_test_support import RemoteFiles, remote_channel, sftp_client
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
-from tests.helpers.settings_snapshot import settings_context, with_settings_reader
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 async def test_remote_stop_uses_control_channel_and_process_group(tmp_path):
-    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
+    manager = ssh_manager_module.SSHManager(tmp_path, plugin_test_context(tmp_path, "qingssh"))
     key     = manager.build_connection_key("1", "2", "srv")
     channel = remote_channel(finished=True)
     client                       = Mock()
@@ -39,9 +39,9 @@ async def test_remote_stop_uses_control_channel_and_process_group(tmp_path):
 
 
 async def test_remote_stop_without_client_reports_unknown_but_cleans_local_state(tmp_path):
-    manager                      = ssh_manager_module.SSHManager(tmp_path, settings_context())
-    key                          = manager.build_connection_key("1", "2", "srv")
-    channel                      = remote_channel()
+    manager = ssh_manager_module.SSHManager(tmp_path, plugin_test_context(tmp_path, "qingssh"))
+    key = manager.build_connection_key("1", "2", "srv")
+    channel = remote_channel()
     manager.active_channels[key] = {"channel": channel, "remote_pid": 321}
 
     termination = await manager.stop_command("1", "2", "srv")
@@ -55,7 +55,7 @@ async def test_remote_stop_without_client_reports_unknown_but_cleans_local_state
 async def test_concurrent_stops_wait_for_one_termination(tmp_path):
     """后到的停止要等先到的做完才返回；调用方随后断开连接，不能抢在终止信号前面。"""
 
-    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
+    manager = ssh_manager_module.SSHManager(tmp_path, plugin_test_context(tmp_path, "qingssh"))
     key = manager.build_connection_key("1", "2", "srv")
     channel = Mock()
     channel.exit_status_ready.return_value = True
@@ -83,7 +83,7 @@ async def test_concurrent_stops_wait_for_one_termination(tmp_path):
 
 
 async def test_cancelled_command_closes_its_channel(tmp_path):
-    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
+    manager = ssh_manager_module.SSHManager(tmp_path, plugin_test_context(tmp_path, "qingssh"))
     key = manager.build_connection_key("1", "2", "srv")
     channel = remote_channel()
     client = Mock()
@@ -106,8 +106,12 @@ async def test_cancelled_command_closes_its_channel(tmp_path):
 
 async def test_remove_server_disconnects_every_actor_and_deletes_secret(monkeypatch, tmp_path):
     deleted = []
-    context = with_settings_reader(Mock(config={}))
-    context.delete_secret = lambda ref: deleted.append(ref) or True
+    context = plugin_test_context(
+        tmp_path,
+        "qingssh",
+        secrets        = {"plugins": {"qingssh": {"passwords": {"ref": "srv-password"}}}},
+        secret_deleter = lambda ref: deleted.append(ref) or True,
+    )
     manager = ssh_manager_module.SSHManager(tmp_path, context=context)
     manager.servers["srv"] = {
         "host"        : "srv.internal",
@@ -207,7 +211,7 @@ async def test_cancelled_config_write_publishes_the_committed_snapshot(monkeypat
         real_replace(source, destination)
 
     monkeypatch.setattr(os, "replace", delayed_replace)
-    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
+    manager = ssh_manager_module.SSHManager(tmp_path, plugin_test_context(tmp_path, "qingssh"))
     task    = asyncio.create_task(manager.add_server("srv", "example.com", 22, "root", "agent"))
     assert await asyncio.to_thread(started.wait, 2)
 

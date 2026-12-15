@@ -4,19 +4,19 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.message import PluginRequest
 from core.shared.bounded_http import BoundedHttpResponse
 from plugins.flickr import main as flickr
 from plugins.flickr.client import API_ENDPOINT
 from tests.helpers.http import aiohttp_json_response, image_bytes
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context
+from tests.helpers.settings_snapshot import plugin_test_context
 
 _OWNER_ID = "98765432@N01"
 
@@ -94,13 +94,12 @@ class _ApiSession:
 
 
 @pytest.fixture
-def context(tmp_path: Path) -> SimpleNamespace:
-    return settings_context(
+def context(tmp_path: Path) -> PluginContext:
+    return plugin_test_context(
+        tmp_path,
+        "flickr",
         data_dir            = tmp_path,
-        config              = {},
         secrets             = {"plugins": {"flickr": {"api_key": "test-api-key"}}},
-        http_session        = None,
-        state               = {},
         request_id          = "flickr-test-request",
         get_command_catalog = lambda: tuple(
             spec.catalog for spec in shipped_commands("flickr", flickr.handle)
@@ -109,7 +108,7 @@ def context(tmp_path: Path) -> SimpleNamespace:
 
 
 @pytest.fixture
-def api(context: SimpleNamespace) -> _ApiSession:
+def api(context: PluginContext) -> _ApiSession:
     session              = _ApiSession()
     context.http_session = session
     return session

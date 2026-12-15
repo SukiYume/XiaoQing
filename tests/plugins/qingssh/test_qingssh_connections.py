@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
+from core.runtime.context import PluginContext
 from core.sdk.plugin_base import file_uri_to_path
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.qingssh import ssh_manager as ssh_manager_module
@@ -32,13 +33,14 @@ from tests.helpers.qingssh_test_support import (
     RemoteFiles,
     command_parent,
     connected_context,
+    sent_actions,
     session_reply,
     sftp_client,
     ssh_session,
     wait_for_idle,
 )
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
-from tests.helpers.settings_snapshot import settings_context, with_settings_reader
+from tests.helpers.settings_snapshot import plugin_test_context
 
 # 用 SSH Agent 认证的已保存服务器
 SERVER = {"host": "srv.internal", "port": 22, "username": "root", "auth_type": "agent"}
@@ -125,7 +127,9 @@ async def test_connect_reserves_capacity_across_concurrent_dials(monkeypatch, tm
     client.connect.side_effect = dial
     factory = Mock(return_value=client)
 
-    context = with_settings_reader(Mock(config={"plugins": {"qingssh": {"max_connections": 1}}}))
+    context = plugin_test_context(
+        tmp_path, "qingssh", config={"plugins": {"qingssh": {"max_connections": 1}}}
+    )
     manager = ssh_manager_module.SSHManager(tmp_path, context=context)
     manager.servers.update(
         {
@@ -160,7 +164,7 @@ async def test_connect_trusts_the_local_known_hosts_and_survives_an_unreadable_f
         client.load_host_keys.side_effect = ssh_manager_module.paramiko.SSHException(
             f"{canary} {known_hosts}"
         )
-    context = with_settings_reader(Mock(config={}))
+    context = plugin_test_context(tmp_path, "qingssh")
     manager = ssh_manager_module.SSHManager(tmp_path, context=context)
     manager.servers["srv"] = dict(SERVER)
     monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", lambda: client)
@@ -187,8 +191,8 @@ async def test_cancelled_connect_closes_client_and_releases_reservation(monkeypa
         assert release_dial.wait(timeout=10)
 
     client.connect.side_effect = dial
-    manager                    = ssh_manager_module.SSHManager(tmp_path, settings_context())
-    manager.servers["srv"]     = dict(SERVER)
+    manager = ssh_manager_module.SSHManager(tmp_path, plugin_test_context(tmp_path, "qingssh"))
+    manager.servers["srv"] = dict(SERVER)
     monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", lambda: client)
 
     task = asyncio.create_task(manager.connect(private_scope(1), group_scope(1), "srv"))
@@ -204,64 +208,73 @@ async def test_cancelled_connect_closes_client_and_releases_reservation(monkeypa
     assert manager.connections == {}
 
 
-async def test_password_setup_is_rejected_in_group_chat():
-    context = Mock(current_user_id=10001, current_group_id=20001)
-    context.end_session = AsyncMock()
-    session             = ssh_session(
+ADDING_SERVER = {
+    "name"    : "srv",
+    "host"    : "example.com",
+    "port"    : 22,
+    "username": "root",
+}
+
+
+async def _adding_context(tmp_path: Path, group_id: int | None, step: str) -> PluginContext:
+    """用户 10001 的 QingSSH 上下文：/ssh add 的会话停在 ``step`` 这一步，管理器读 ``tmp_path``。"""
+
+    context = plugin_test_context(
+        tmp_path, "qingssh", current_user_id=10001, current_group_id=group_id
+    )
+    context.state["ssh_manager"] = ssh_manager_module.SSHManager(tmp_path, context=context)
+    await context.create_session(
         {
             SessionKeys.STATE        : "adding",
-            SessionKeys.STEP         : "auth_type",
-            SessionKeys.SERVER_CONFIG: {
-                "name"    : "srv",
-                "host"    : "example.com",
-                "port"    : 22,
-                "username": "root",
-            },
+            SessionKeys.STEP         : step,
+            SessionKeys.SERVER_CONFIG: dict(ADDING_SERVER),
         }
     )
+    return context
 
-    context.state = {"ssh_manager": MagicMock(initialize=AsyncMock())}
 
-    result = await session_reply(context, "password", session)
+async def _answer(context: PluginContext, text: str) -> None:
+    """像 Core 一样在会话事务里交给插件处理一条输入。"""
 
-    assert "私聊" in result[0]["data"]["text"]
-    assert session.get(SessionKeys.STEP) == "auth_type"
-    context.end_session.assert_not_awaited()
+    await context.update_session(lambda session: session_reply(context, text, session))
+
+
+@pytest.mark.parametrize(
+    ("group_id", "next_step"), [(20001, "auth_type"), (None, "password")], ids=["group", "private"]
+)
+async def test_password_auth_can_only_be_chosen_in_private_chat(tmp_path, group_id, next_step):
+    """选密码认证：私聊里接着问密码；群里不在群里收密码，停在选认证方式这一步，会话保留。"""
+
+    context = await _adding_context(tmp_path, group_id, "auth_type")
+
+    await _answer(context, "password")
+
+    session = await context.get_session()
+    assert session is not None and session.get(SessionKeys.STEP) == next_step
+    context.secret_writer.assert_not_called()
 
 
 async def test_private_password_setup_keeps_plaintext_out_of_session_state(tmp_path):
-    stored = {}
-    context = Mock(current_user_id=10001, current_group_id=None)
-    context.end_session = AsyncMock()
-    context.set_secret  = lambda key, value: stored.__setitem__(key, value)
-    context.state = {"ssh_manager": ssh_manager_module.SSHManager(tmp_path, context=context)}
-    session = ssh_session(
-        {
-            SessionKeys.STATE        : "adding",
-            SessionKeys.STEP         : "password",
-            SessionKeys.SERVER_CONFIG: {
-                "name"    : "srv",
-                "host"    : "example.com",
-                "port"    : 22,
-                "username": "root",
-            },
-        }
-    )
+    context = await _adding_context(tmp_path, None, "password")
 
-    await session_reply(context, " top-secret ", session)
+    await _answer(context, " top-secret ")
 
-    assert list(stored.values()) == [" top-secret "]
-    assert "password" not in session.get(SessionKeys.SERVER_CONFIG)
-    context.end_session.assert_awaited_once()
+    # 密码只进密钥存储，服务器配置里只有它的引用；添加完成，会话结束。
+    ((ref, password),) = [call.args for call in context.secret_writer.call_args_list]
+    assert password == " top-secret "
+    servers = json.loads((tmp_path / "servers.json").read_text(encoding="utf-8"))
+    assert "password" not in servers["srv"] and servers["srv"]["password_ref"] == ref
+    assert await context.get_session() is None
 
 
-def showimg_context(tmp_path: Path, send_action) -> SimpleNamespace:
+def showimg_context(tmp_path: Path, send_action) -> PluginContext:
     """已连接 ``srv`` 的会话上下文：远端文件在 ``tmp_path / "server"``，下载的图片落在 ``tmp_path / "data"``。"""
-    context = settings_context(
+    context = plugin_test_context(
+        tmp_path,
+        "qingssh",
         current_user_id  = 10001,
         current_group_id = 20001,
         send_action      = send_action,
-        state            = {},
     )
     manager = SSHManager(tmp_path / "data", context=context)
     key                          = manager.build_connection_key(10001, 20001, "srv")
@@ -340,7 +353,7 @@ async def test_qingssh_cancel_owns_opening_channel(tmp_path):
         return channel
 
     transport = SimpleNamespace(is_active=lambda: True, open_session=open_session)
-    manager = SSHManager(tmp_path, settings_context())
+    manager = SSHManager(tmp_path, plugin_test_context(tmp_path, "qingssh"))
     manager.connections[manager.build_connection_key("1", None, "example")] = SimpleNamespace(
         get_transport=lambda: transport
     )
@@ -387,12 +400,12 @@ async def test_qingssh_command_and_response_stay_admin_visible_but_not_in_logs(t
     manager.release.set()
 
     with caplog.at_level(logging.INFO):
-        await context.run_parent(command_parent(COMMAND_CANARY, context))
+        await context.update_session(command_parent(COMMAND_CANARY, context))
         await wait_for_idle(context)
 
     assert manager.calls == [build_command(COMMAND_CANARY, "/initial", {})]
     assert OUTPUT_CANARY in "".join(
-        text_segments_text(message_parts(action)) for action in context.actions
+        text_segments_text(message_parts(action)) for action in sent_actions(context)
     )
     for secret in (COMMAND_CANARY, OUTPUT_CANARY, HOST_CANARY):
         assert secret not in caplog.text

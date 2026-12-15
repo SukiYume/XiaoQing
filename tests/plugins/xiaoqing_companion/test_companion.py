@@ -8,7 +8,6 @@ import json
 import logging
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,6 +29,7 @@ from tests.helpers.app_test_support import (
 from tests.helpers.assertions import logged_events
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import shipped_service
+from tests.helpers.settings_snapshot import plugin_test_context
 
 ME     = 10001  # 私聊里的普通用户
 FRIEND = 10002  # 另一个普通用户
@@ -466,7 +466,8 @@ async def test_retracting_only_removes_unclaimed_offers_of_the_calling_source(
     system = app.identity_service.issue(kind="scheduled_system")
     context = app.plugin_manager.build_context("calendar_demo", principal=system)
     assert await retract_material(context, {"scope": scope, "dedupe_key": "m1"}) == {"retracted": 1}
-    assert await retract_material(SimpleNamespace(), {"scope": scope, "dedupe_key": "m1"}) is None
+    unlisted = plugin_test_context(temp_app_root, "calendar_demo")
+    assert await retract_material(unlisted, {"scope": scope, "dedupe_key": "m1"}) is None
     assert await _ids(chat, scope) == []
 
 

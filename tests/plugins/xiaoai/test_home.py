@@ -7,6 +7,7 @@ import json
 import re
 import time
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -729,11 +730,15 @@ async def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", quick_sleep)
     async with aiohttp.ClientSession() as session:
         with mocked_aiohttp() as mocked:
-            context = SimpleNamespace(
+            context = plugin_test_context(
+                tmp_path,
+                "xiaoai",
                 data_dir     = tmp_path,
-                state        = {},
                 http_session = session,
                 send_action=AsyncMock(side_effect=send),
+                get_command_catalog=lambda: tuple(
+                    spec.catalog for spec in shipped_commands("xiaoai", main.handle)
+                ),
             )
             yield SimpleNamespace(
                 context      = context,
@@ -745,7 +750,7 @@ async def environment(tmp_path, monkeypatch):
 
 
 async def _command(context, args, user_id, channel="qq"):
-    bound = SimpleNamespace(**vars(context), current_user_id=user_id, current_channel_id=channel)
+    bound = replace(context, current_user_id=user_id, current_channel_id=channel)
     return await main.handle(PluginRequest(command="xiaoai", args=args), bound)
 
 

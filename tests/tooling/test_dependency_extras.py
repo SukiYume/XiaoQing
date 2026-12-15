@@ -8,12 +8,11 @@ import re
 import sys
 import tomllib
 from importlib.util import resolve_name
-from types import SimpleNamespace
 
-from core.sdk.interfaces import PluginCapabilities
 from core.sdk.message import PluginRequest
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import text_segments_text
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 def _project() -> dict[str, object]:
@@ -99,7 +98,7 @@ def test_every_plugin_manifest_declares_well_formed_dependencies():
             assert type(dependency.get("required", True)) is bool, (path, dependency["name"])
 
 
-async def test_optional_plugins_return_actionable_install_hints(monkeypatch):
+async def test_optional_plugins_return_actionable_install_hints(monkeypatch, tmp_path):
     from plugins.arxiv_filter import main as arxiv
     from plugins.jupyter import jupyter_manager
     from plugins.jupyter import main as jupyter
@@ -110,12 +109,13 @@ async def test_optional_plugins_return_actionable_install_hints(monkeypatch):
     monkeypatch.setitem(sys.modules, "plugins.arxiv_filter.inference.runner", None)
     monkeypatch.setitem(sys.modules, "plugins.arxiv_filter.arxiv_today", None)
 
-    await jupyter.init(SimpleNamespace())
+    jupyter_context = plugin_test_context(tmp_path, "jupyter")
+    await jupyter.init(jupyter_context)
     jupyter_result = await jupyter.handle(
-        PluginRequest(command="jupyter", args="print(1)"), SimpleNamespace()
+        PluginRequest(command="jupyter", args="print(1)"), jupyter_context
     )
     arxiv_result = await arxiv.handle(
-        PluginRequest(command="arxiv"), SimpleNamespace(capabilities=PluginCapabilities())
+        PluginRequest(command="arxiv"), plugin_test_context(tmp_path, "arxiv_filter")
     )
 
     # 提示里的 extra 要在 pyproject 里，并且装得上缺的那个依赖
