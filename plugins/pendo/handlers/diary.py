@@ -20,7 +20,7 @@ from ..utils.time_utils import (
     TimezoneHelper,
     get_user_local_wall_time,
     parse_date_optional,
-    parse_diary_range,
+    parse_time_range,
 )
 from ..utils.validators import normalize_diary_mood
 
@@ -302,11 +302,11 @@ class DiaryHandler(DbOpsMixin):
             filters    = self._parse_list_filters(range_str)
             user_now   = await get_user_local_wall_time(user_id, self.db)
             time_range = filters.time_range or user_now.strftime("%Y-%m")
-            start_date, end_date = parse_diary_range(time_range, now=user_now)
+            start, end = parse_time_range(time_range, user_now)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-        diaries = await self._fetch_diaries(user_id, start_date, end_date)
+        diaries = await self._fetch_diaries(user_id, f"{start:%Y-%m-%d}", f"{end:%Y-%m-%d}")
         diaries = [diary for diary in diaries if self._matches_list_filters(diary, filters)]
 
         filter_labels: list[str] = []

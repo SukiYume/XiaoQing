@@ -26,7 +26,7 @@ from ..utils.currency import currency_label
 from ..utils.error_handlers import error_result, success_result
 from ..utils.formatters import PRIORITY_NAMES, collection_node_title
 from ..utils.identifiers import new_internal_id, public_id
-from ..utils.time_utils import CALENDAR_RANGE_KEYWORDS, TimezoneHelper, parse_search_date_range
+from ..utils.time_utils import TimezoneHelper, looks_like_time_range, parse_time_range
 from ..utils.validators import shell_tokens
 
 if TYPE_CHECKING:
@@ -202,14 +202,7 @@ class ExporterService:
         }
 
     def _looks_like_range_spec(self, token: str) -> bool:
-        normalized = token.lower()
-        return (
-            normalized in self._ALL_WORDS
-            or normalized in CALENDAR_RANGE_KEYWORDS
-            or ".." in normalized
-            or re.fullmatch(r"last\d+d|\d{4}|\d{4}-\d{2}|\d{4}-\d{2}-\d{2}|\d{2}-\d{2}", normalized)
-            is not None
-        )
+        return token.lower() in self._ALL_WORDS or looks_like_time_range(token)
 
     def _parse_range_spec(self, token: str | None) -> tuple[str | None, str | None, str]:
         """返回 (起始日期, 结束日期, 展示标签)；没有范围时为全部时间。"""
@@ -217,9 +210,10 @@ class ExporterService:
         if token is None or token.lower() in self._ALL_WORDS:
             return None, None, "全部时间"
 
-        start_date, end_date = parse_search_date_range(
-            token, TimezoneHelper.now(_EXPORT_TIMEZONE.get()).replace(tzinfo=None), strict=True
+        start, end = parse_time_range(
+            token, TimezoneHelper.now(_EXPORT_TIMEZONE.get()).replace(tzinfo=None)
         )
+        start_date, end_date = start.isoformat(), end.isoformat()
         label = f"{self._format_time_value(start_date)} .. {self._format_time_value(end_date)}"
         return start_date, end_date, label
 

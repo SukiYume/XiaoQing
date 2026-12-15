@@ -21,8 +21,9 @@ from ..utils.formatters import TAG_TOKEN_RE, ItemFormatter, extract_tags
 from ..utils.identifiers import public_id
 from ..utils.time_utils import (
     TimezoneHelper,
-    _parse_time_range_core,
+    calendar_keyword,
     get_user_local_wall_time,
+    parse_time_range,
     utc_now_iso,
 )
 from ..utils.validators import normalize_note_fields, parse_page, shell_tokens, split_named_tokens
@@ -96,9 +97,9 @@ class NoteListFilters:
 
 
 def _looks_like_note_time_range(value: str) -> bool:
-    normalized = value.casefold()
-    return normalized in {"today", "今天", "week", "本周", "month", "本月", "year", "今年"} or bool(
-        _NOTE_TIME_RANGE_RE.fullmatch(normalized)
+    """读不出的词像不像范围；笔记不把 tomorrow 和 MM-DD 算作范围，``..`` 只认结尾是完整日期的写法。"""
+    return calendar_keyword(value) not in (None, "tomorrow") or bool(
+        _NOTE_TIME_RANGE_RE.fullmatch(value.casefold())
     )
 
 
@@ -449,13 +450,13 @@ class NoteHandler(DbOpsMixin):
         time_label: str | None = None
 
         if since_value := named.get("since"):
-            start, end = _parse_time_range_core(since_value, user_now, strict=True)
+            start, end = parse_time_range(since_value, user_now)
             start_date, end_date, time_label = start.isoformat(), end.isoformat(), since_value
 
         if start_date is None and remaining:
             candidate = remaining[0]
             try:
-                start, end = _parse_time_range_core(candidate, user_now, strict=True)
+                start, end = parse_time_range(candidate, user_now)
             except ValueError:
                 if _looks_like_note_time_range(candidate):
                     raise

@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from itertools import islice
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrulestr
@@ -32,11 +32,14 @@ from ..utils.identifiers import (
     public_id,
 )
 from ..utils.time_utils import (
+    CALENDAR_KEYWORDS,
     CN_WEEKDAYS,
     TimezoneHelper,
+    calendar_keyword,
+    looks_like_time_range,
     normalize_datetime_for_storage,
-    parse_event_time_range,
     parse_remind_times,
+    parse_time_range,
     resolve_wall_time,
 )
 from ..utils.validators import (
@@ -72,9 +75,7 @@ if TYPE_CHECKING:
     from ..services.db import Database
     from ..services.reminder import ReminderService
 
-TIME_RANGE_KEYWORDS = frozenset({"today", "tomorrow", "week", "month", "year"})
-TIME_RANGE_RE       = re.compile(r"^(last\d+d|\d{4}|\d{4}-\d{2}|\d{4}-\d{2}-\d{2}|\d{2}-\d{2})$")
-FORCE_FLAG_RE       = re.compile(r"(?:^|\s)--force(?=\s|$)")
+FORCE_FLAG_RE = re.compile(r"(?:^|\s)--force(?=\s|$)")
 
 
 _UNTITLED_EVENT = "无标题日程"
@@ -204,9 +205,10 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         if command in TOP_LEVEL_REDIRECTS:
             return error_result(f"❌ 正确用法:\n\n{TOP_LEVEL_REDIRECTS[command]}")
 
-        # 未知命令：仅当第一个词看起来是时间范围时才 fallback 到 list_events
+        # 未知命令：仅当第一个词看起来是时间范围时才 fallback 到 list_events，关键字只认英文写法；
         # 否则直接报错，避免把 "confirm xxx" 之类的误操作渲染成列表
-        if command in TIME_RANGE_KEYWORDS or TIME_RANGE_RE.match(command) or ".." in args:
+        english_keyword = calendar_keyword(command) is None or command in CALENDAR_KEYWORDS
+        if (looks_like_time_range(command) and english_keyword) or ".." in args:
             return await self.list_events(user_id, args)
 
         return error_result(f"❌ 未知子命令: event {command}\n\n{help_section('event')}")
@@ -580,23 +582,11 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             EventFamily, await run_sync(load_event_family, self.db, user_id, event_or_collection_id)
         )
 
-    _RANGE_LABELS: ClassVar[dict[str, str]] = {
-        "today"   : "今日",
-        "今天"      : "今日",
-        "tomorrow": "明日",
-        "明天"      : "明日",
-        "week"    : "本周",
-        "本周"      : "本周",
-        "month"   : "本月",
-        "本月"      : "本月",
-        "year"    : "本年",
-        "今年"      : "本年",
-    }
-
-    @classmethod
-    def _format_list_title(cls, time_range: str, start_dt: datetime, end_dt: datetime) -> str:
+    @staticmethod
+    def _format_list_title(time_range: str, start_dt: datetime, end_dt: datetime) -> str:
         """生成人可读的列表标题，附带实际日期范围"""
-        label      = cls._RANGE_LABELS.get(time_range.strip().lower(), time_range)
+        keyword    = calendar_keyword(time_range)
+        label      = CALENDAR_KEYWORDS[keyword][1] if keyword else time_range
         date_range = f"{start_dt.strftime('%m月%d日')}–{end_dt.strftime('%m月%d日')}"
         return f"{label} · {date_range}"
 
@@ -670,15 +660,15 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
 
     async def _parse_user_time_range(
         self, user_id: str, text: str
-    ) -> tuple[ZoneInfo, datetime, str, str] | None:
+    ) -> tuple[ZoneInfo, datetime, datetime, datetime] | None:
         """按用户时区解析时间范围，返回 (用户时区, 用户当前时间, 起, 止)；无法解析时返回 ``None``。"""
         zone       = await self._user_zone(user_id)
         current_dt = TimezoneHelper.now(zone)
         try:
-            start_date, end_date = parse_event_time_range(text, now=current_dt.replace(tzinfo=None))
+            start_dt, end_dt = parse_time_range(text, current_dt.replace(tzinfo=None))
         except ValueError:
             return None
-        return zone, current_dt, start_date, end_date
+        return zone, current_dt, start_dt, end_dt
 
     async def list_events(self, user_id: str, time_range: str) -> CommandMessage:
         """列出日程
@@ -702,9 +692,11 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             return error_result(
                 "❌ 无法解析时间范围，请使用 today/week/month/year、last7d 或 YYYY-MM-DD..YYYY-MM-DD"
             )
-        zone, current_dt, start_date, end_date = parsed_range
+        zone, current_dt, start_dt, end_dt = parsed_range
 
-        events = await run_sync(self.db.get_events_for_range, user_id, start_date, end_date)
+        events = await run_sync(
+            self.db.get_events_for_range, user_id, start_dt.isoformat(), end_dt.isoformat()
+        )
 
         collection_map = await run_sync(
             self.db.get_event_collections_by_ids,
@@ -725,8 +717,8 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             events,
             collection_map,
             time_range,
-            datetime.fromisoformat(start_date),
-            datetime.fromisoformat(end_date),
+            start_dt,
+            end_dt,
             zone,
             current_dt,
             cat_filter,
@@ -1225,8 +1217,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         parsed_range = await self._parse_user_time_range(user_id, query)
         if parsed_range is None:
             return error_result("❌ 无法解析提醒时间范围")
-        zone, _current_dt, start_date, end_date = parsed_range
-        start_dt, end_dt = datetime.fromisoformat(start_date), datetime.fromisoformat(end_date)
+        zone, _current_dt, start_dt, end_dt = parsed_range
 
         # 直接读取该用户全部有提醒日程，避免“提前 30 天”一类
         # 人为窗口漏掉更早设置的提醒。

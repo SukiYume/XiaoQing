@@ -16,6 +16,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from core.sdk.plugin_base import run_sync
 
 CN_WEEKDAYS: Final[tuple[str, ...]] = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+# 日历关键字：英文写法 → (同义的中文写法, 列表标题里的叫法)
+CALENDAR_KEYWORDS: Final = {
+    "today"   : ("今天", "今日"),
+    "tomorrow": ("明天", "明日"),
+    "week"    : ("本周", "本周"),
+    "month"   : ("本月", "本月"),
+    "year"    : ("今年", "本年"),
+}
+_RANGE_SHAPE_RE: Final = re.compile(r"last\d+d|\d{4}(?:-\d{2}){0,2}|\d{2}-\d{2}")
 
 _COMMON_STORAGE_DATETIME_FIELDS: Final = ("created_at", "updated_at", "deleted_at")
 _ITEM_STORAGE_DATETIME_FIELDS  : Final = {
@@ -311,31 +320,41 @@ def _day_range(day: datetime) -> tuple[datetime, datetime]:
 
 
 def _calendar_keyword_ranges(now: datetime) -> dict[str, tuple[datetime, datetime]]:
-    """构造相对当前时间的日、周、月、年关键字范围。"""
+    """构造相对当前时间的日、周、月、年关键字范围，键是关键字的英文写法。"""
     day_start, day_end = _day_range(now)
     week_start = day_start - timedelta(days=now.weekday())
     week_end = week_start + timedelta(days=6, hours=23, minutes=59, seconds=59)
-    month_start, month_end = _parse_ym_range(now.strftime("%Y-%m"))
     year_start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
     year_end = now.replace(month=12, day=31, hour=23, minute=59, second=59, microsecond=0)
-    tomorrow_start = day_start + timedelta(days=1)
-    tomorrow_end = day_end + timedelta(days=1)
     return {
         "today"   : (day_start, day_end),
-        "今天"      : (day_start, day_end),
-        "tomorrow": (tomorrow_start, tomorrow_end),
-        "明天"      : (tomorrow_start, tomorrow_end),
+        "tomorrow": (day_start + timedelta(days=1), day_end + timedelta(days=1)),
         "week"    : (week_start, week_end),
-        "本周"      : (week_start, week_end),
-        "month"   : (month_start, month_end),
-        "本月"      : (month_start, month_end),
+        "month"   : _parse_ym_range(now.strftime("%Y-%m")),
         "year"    : (year_start, year_end),
-        "今年"      : (year_start, year_end),
     }
 
 
-# 日历关键字（今天、本周……）的全部写法；只需判断“像不像时间范围”的调用方（如导出命令）用它。
-CALENDAR_RANGE_KEYWORDS: Final = frozenset(_calendar_keyword_ranges(datetime(2000, 1, 1)))
+def calendar_keyword(text: str) -> str | None:
+    """``text`` 是日历关键字（英文或中文写法，不分大小写）时返回英文写法，否则 ``None``。"""
+    lowered = text.strip().lower()
+    for keyword, (chinese, _label) in CALENDAR_KEYWORDS.items():
+        if lowered in (keyword, chinese):
+            return keyword
+    return None
+
+
+def looks_like_time_range(text: str) -> bool:
+    """``text`` 是不是 :func:`parse_time_range` 读的写法；只看写法，不核对日期是否存在。
+
+    命令据此决定一个词按时间范围读，还是按分类名、导出类型等别的参数读。
+    """
+    lowered = text.strip().lower()
+    return (
+        calendar_keyword(lowered) is not None
+        or ".." in lowered
+        or _RANGE_SHAPE_RE.fullmatch(lowered) is not None
+    )
 
 
 def _parse_range_boundary(text: str, *, end: bool) -> datetime:
@@ -368,72 +387,33 @@ def _parse_structured_time_range(text: str) -> tuple[datetime, datetime] | None:
     return None
 
 
-def _parse_time_range_core(
-    time_range: str, now: datetime, strict: bool = False
-) -> tuple[datetime, datetime]:
-    """按用户当前时间 ``now`` 解析时间范围，返回 (start_dt, end_dt)；空输入按“今天”处理。
+def parse_time_range(text: str, now: datetime) -> tuple[datetime, datetime]:
+    """按用户当前时间 ``now`` 解析时间范围，返回 (起, 止) 的墙钟时间；读不出时抛出 ``ValueError``。
 
-    支持: today, tomorrow, week, month, year, 今天, 本周, 本月, 今年,
-          lastNd, YYYY, YYYY-MM, YYYY-MM-DD..YYYY-MM-DD
+    写法：today、tomorrow、week、month、year 及其中文写法，lastNd，YYYY、YYYY-MM、YYYY-MM-DD，
+    今年的 MM-DD，以及日期或月份的 ``起..止``。
     """
-    tr    = (time_range or "today").strip().lower()
-    tr    = re.sub(r"\.{3,}", "..", tr)
-    today = _day_range(now)
+    tr = re.sub(r"\.{3,}", "..", text.strip().lower())
 
     match = re.fullmatch(r"last(\d+)d", tr)
     if match:
         try:
             return now - timedelta(days=int(match.group(1))), now
         except OverflowError as exc:
-            raise ValueError(f"时间范围过大: {time_range}") from exc
+            raise ValueError(f"时间范围过大: {text}") from exc
 
     # MM-DD 按今年的这一天
-    if re.fullmatch(r"\d{2}-\d{2}", tr):
-        day = _typed_day(tr, now)
-        if day is not None:
-            return _day_range(day)
-        if strict:
-            raise ValueError(f"无法解析时间范围: {time_range}")
-        return today
+    if re.fullmatch(r"\d{2}-\d{2}", tr) and (day := _typed_day(tr, now)) is not None:
+        return _day_range(day)
 
-    keyword_range = _calendar_keyword_ranges(now).get(tr)
-    if keyword_range:
-        return keyword_range
+    if keyword := calendar_keyword(tr):
+        return _calendar_keyword_ranges(now)[keyword]
 
     structured_range = _parse_structured_time_range(tr)
     if structured_range:
         return structured_range
 
-    if strict:
-        raise ValueError(f"无法解析时间范围: {time_range}")
-    return today
-
-
-def parse_event_time_range(time_range: str, now: datetime) -> tuple[str, str]:
-    """解析事件时间范围，返回 ISO start/end；无法识别时抛出 ``ValueError``。"""
-    start, end = _parse_time_range_core(time_range, now, strict=True)
-    return start.isoformat(), end.isoformat()
-
-
-def parse_search_date_range(
-    range_str: str, now: datetime, strict: bool = False
-) -> tuple[str | None, str | None]:
-    """解析搜索日期范围，返回 ISO start/end 或 (None, None)"""
-    if not range_str or not range_str.strip():
-        return None, None
-    try:
-        start, end = _parse_time_range_core(range_str, now, strict=strict)
-        return start.isoformat(), end.isoformat()
-    except ValueError:
-        if strict:
-            raise
-        return None, None
-
-
-def parse_diary_range(range_str: str, now: datetime) -> tuple[str, str]:
-    """解析日记范围，返回 YYYY-MM-DD start/end；空范围表示今天，无法识别时抛出 ``ValueError``。"""
-    start, end = _parse_time_range_core(range_str, now, strict=True)
-    return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
+    raise ValueError(f"无法解析时间范围: {text}")
 
 
 _DELAY_UNITS: Final = {

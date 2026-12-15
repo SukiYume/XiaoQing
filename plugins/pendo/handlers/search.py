@@ -24,11 +24,7 @@ from ..utils.formatters import (
     single_line_text,
 )
 from ..utils.identifiers import public_id
-from ..utils.time_utils import (
-    TimezoneHelper,
-    get_user_local_wall_time,
-    parse_search_date_range,
-)
+from ..utils.time_utils import TimezoneHelper, get_user_local_wall_time, parse_time_range
 from ..utils.validators import (
     LEDGER_TRANSACTION_TYPES,
     MAX_CATEGORY_CHARS,
@@ -181,16 +177,13 @@ class SearchHandler:
 
     @staticmethod
     def _apply_date_filter(filters: SearchFilters, range_value: str, user_now: datetime) -> None:
-        start_date, end_date = parse_search_date_range(range_value, now=user_now, strict=True)
+        start, end = parse_time_range(range_value, user_now)
         date_field = _DATE_FIELD_BY_TYPE.get(str(filters.get("type") or ""), "created_at")
-        filters["date_field"] = date_field
+        bounds     = [start.isoformat(), end.isoformat()]
         if date_field in Database.DATE_ONLY_FIELDS:
-            start_date = start_date[:10] if start_date else None
-            end_date   = end_date[:10] if end_date else None
-        if start_date:
-            filters["start_date"] = start_date
-        if end_date:
-            filters["end_date"] = end_date
+            bounds = [bound[:10] for bound in bounds]
+        filters["date_field"]                      = date_field
+        filters["start_date"], filters["end_date"] = bounds
 
     @classmethod
     def _normalize_search_filters(

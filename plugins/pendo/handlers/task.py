@@ -21,10 +21,13 @@ from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import UNSAFE_CONTROL_RE, ItemFormatter, single_line_text
 from ..utils.identifiers import public_id
 from ..utils.time_utils import (
+    CALENDAR_KEYWORDS,
     TimezoneHelper,
-    _parse_time_range_core,
+    calendar_keyword,
     get_user_local_wall_time,
+    looks_like_time_range,
     parse_date_optional,
+    parse_time_range,
 )
 from ..utils.validators import (
     MAX_CATEGORY_CHARS,
@@ -64,9 +67,6 @@ class _TaskListOptions:
         )
 
 
-_TASK_TIME_KEYWORDS: Final = frozenset(
-    {"today", "tomorrow", "week", "month", "year", "今天", "明天", "本周", "本月", "今年"}
-)
 _TASK_STATUS_ALIASES: Final = {
     "done"     : TaskStatus.DONE.value,
     "已完成"      : TaskStatus.DONE.value,
@@ -130,14 +130,8 @@ def _parse_task_priority(value: str) -> int:
 
 
 def _looks_like_task_time_range(value: str) -> bool:
-    """判断列表参数是否像日期范围或相对时间快捷词。"""
-    text = value.strip().lower()
-    return (
-        text in _TASK_TIME_KEYWORDS
-        or bool(re.fullmatch(r"last\d+d", text))
-        or bool(re.fullmatch(r"\d{4}(?:-\d{2})?(?:-\d{2})?", text))
-        or ".." in text
-    )
+    """判断列表参数是否像日期范围或相对时间快捷词；待办把 MM-DD 当作分类名。"""
+    return looks_like_time_range(value) and not re.fullmatch(r"\d{2}-\d{2}", value.strip())
 
 
 def _find_inline_metadata_boundary(text: str) -> int | None:
@@ -600,17 +594,19 @@ class TaskHandler(DbOpsMixin):
             options    = self._parse_task_list_options(filter_str)
             user_now   = await get_user_local_wall_time(user_id, self.db)
             time_range = (
-                _parse_time_range_core(options.range_token, user_now, strict=True)
-                if options.range_token
-                else None
+                parse_time_range(options.range_token, user_now) if options.range_token else None
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
         time_label: str | None
         if options.range_token:
-            time_label = {"today": "今天", "tomorrow": "明天"}.get(
-                options.range_token.casefold(), options.range_token
+            # 英文的 today、tomorrow 在标题里换成中文写法，其余照原样
+            keyword    = calendar_keyword(options.range_token)
+            time_label = (
+                CALENDAR_KEYWORDS[keyword][0]
+                if keyword in ("today", "tomorrow")
+                else options.range_token
             )
         else:
             time_label = {"overdue": "已滞后", "upcoming": "未来", "inbox": "收件箱"}.get(

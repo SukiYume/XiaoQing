@@ -25,7 +25,13 @@ from ..utils.currency import currency_code, currency_label, group_by_currency
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import validation_details
 from ..utils.formatters import TRANSACTION_TYPE_LABELS, ItemFormatter
-from ..utils.time_utils import TimezoneHelper, _parse_time_range_core, get_user_local_wall_time
+from ..utils.time_utils import (
+    CALENDAR_KEYWORDS,
+    TimezoneHelper,
+    calendar_keyword,
+    get_user_local_wall_time,
+    parse_time_range,
+)
 from ..utils.validators import (
     MAX_LEDGER_ACCOUNT_CHARS,
     MAX_LEDGER_MERCHANT_CHARS,
@@ -1264,22 +1270,19 @@ class LedgerHandler(DbOpsMixin):
     def _parse_date_range(range_str: str, now: datetime) -> tuple[str, str, str]:
         """解析日期范围，返回 (start_date, end_date, label)。
 
-        委托 _parse_time_range_core 做实际计算，仅负责生成账目列表的人类可读标签。
+        日期由 ``parse_time_range`` 计算，这里只生成账目列表的标签；账本不收 MM-DD。
         """
-        rs = range_str.strip()
-        rl = rs.lower()
+        rs      = range_str.strip()
+        rl      = rs.lower()
+        keyword = calendar_keyword(rs)
 
         # 生成标签
-        if not rs or rl in ("month", "本月"):
+        if not rs or keyword == "month":
             label = f"{now.year}年{now.month}月"
-        elif rl in ("today", "今天"):
-            label = "今日"
-        elif rl in ("tomorrow", "明天"):
-            label = "明日"
-        elif rl in ("week", "本周"):
-            label = "本周"
-        elif rl in ("year", "今年"):
+        elif keyword == "year":
             label = f"{now.year}年全年"
+        elif keyword:
+            label = CALENDAR_KEYWORDS[keyword][1]
         elif m := re.match(r"last(\d+)d", rl):
             label = f"最近{m.group(1)}天"
         elif re.fullmatch(r"\d{4}", rs):
@@ -1294,5 +1297,5 @@ class LedgerHandler(DbOpsMixin):
         else:
             raise ValueError(f"无法解析时间范围: {range_str}")
 
-        start_dt, end_dt = _parse_time_range_core(rs or "本月", now, strict=True)
+        start_dt, end_dt = parse_time_range(rs or "本月", now)
         return start_dt.strftime("%Y-%m-%d"), end_dt.strftime("%Y-%m-%d"), label
