@@ -1196,7 +1196,7 @@ PUBLIC_ERROR_PREFIX = "操作失败："
 | `command_error()` | Return safe, user-facing validation feedback with `CommandOutcome("error")` |
 | `public_error_response()` | Use this to reply directly. It records the same log and returns segments with that text and `CommandOutcome("error")` |
 | `log_public_error()` | Use this when the user should not be interrupted, for example after a background task fails. It logs the error but returns no explanation |
-| `PUBLIC_ERROR_PREFIX` | Start of every public error message. Programs that can only read reply text, such as the command matrix, use it to recognize errors |
+| `PUBLIC_ERROR_PREFIX` | Start of every public error message. Code that only has the reply text, such as tests, uses it to recognize errors |
 
 ```python
 from core.sdk.public_errors import public_error_response

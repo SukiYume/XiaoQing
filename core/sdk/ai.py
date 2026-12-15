@@ -558,9 +558,10 @@ def _has_tool_call(message: Any) -> bool:
     return False
 
 
-### 一次路由调用里各个模型共用的请求内容；转写只有 audio
 @dataclass(frozen=True, slots=True)
 class _RequestOptions:
+    """一次路由调用里各个模型共用的请求内容；转写只有 audio。"""
+
     messages     : list[dict[str, Any]] = field(default_factory=list)
     tools        : list[dict[str, Any]] | None = None
     tool_choice  : Any                         = None
@@ -568,10 +569,10 @@ class _RequestOptions:
     audio        : bytes | None = None
 
 
-### 组装请求体：模型默认值 < 路由默认值 < 调用参数，再按模型特性调整字段
 def _request_payload(
     target: _AIModelTarget, route: AIRouteConfig, options: _RequestOptions
 ) -> dict[str, Any]:
+    """组装请求体：模型默认值 < 路由默认值 < 调用参数，再按模型特性调整字段。"""
 
     payload: dict[str, Any] = {
         "model"   : target.model,
@@ -599,13 +600,13 @@ def _request_payload(
     return payload
 
 
-### 向单个模型发请求，可重试的错误按指数退避重试
 async def _request_target(
     session: aiohttp.ClientSession,
     target: _AIModelTarget,
     route: AIRouteConfig,
     options: _RequestOptions,
 ) -> dict[str, Any]:
+    """向单个模型发请求，可重试的错误按指数退避重试。"""
 
     headers = {"Authorization": f"Bearer {target.api_key}"}
     payload = {} if options.audio is not None else _request_payload(target, route, options)
@@ -688,7 +689,6 @@ async def _request_target(
     raise AssertionError("unreachable AI retry loop")
 
 
-### 按路由顺序尝试各模型，错误类别在 fallback_on 中时降级到下一个；整条路由受总时限约束
 async def _complete_route(
     session: aiohttp.ClientSession,
     route: AIRouteConfig,
@@ -696,6 +696,7 @@ async def _complete_route(
     options: _RequestOptions,
     adapt_messages: AIMessageAdapter | None = None,
 ) -> AICompletionResult:
+    """按路由顺序尝试各模型，错误类别在 fallback_on 中时降级到下一个；整条路由受总时限约束。"""
 
     logger.debug(
         LogEvent(
@@ -794,7 +795,7 @@ async def transcribe_configured_route(
 _IMAGE_LIMITS = ImageValidationLimits(
     max_bytes=8 * 1024 * 1024, max_pixels=20_000_000, max_frames=1
 )
-# Major vision APIs downsample beyond roughly 2048 px anyway; larger uploads only cost time.
+# 主流视觉接口本来就会把图缩到约 2048 像素，传更大的图只多花时间。
 MAX_IMAGE_EDGE     = 2048
 _REENCODE_BYTES    = 1024 * 1024
 _MAX_IMAGES        = 4

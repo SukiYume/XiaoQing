@@ -1,4 +1,5 @@
-# 插件回调共享有界线程池，超时和取消后仍跟踪实际工作。
+"""插件回调共享有界线程池，超时和取消后仍跟踪实际工作。"""
+
 from __future__ import annotations
 
 import asyncio

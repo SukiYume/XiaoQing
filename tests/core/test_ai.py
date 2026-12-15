@@ -1,4 +1,5 @@
-# 验证统一 AI 服务的配置路由、模型调用与失败边界。
+"""统一 AI 服务的配置路由、模型调用与失败边界。"""
+
 from __future__ import annotations
 
 import asyncio

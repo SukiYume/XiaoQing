@@ -1,4 +1,5 @@
-# 同步插件任务的配额、队列和回调作用域。
+"""同步插件任务的配额、队列和回调作用域。"""
+
 from __future__ import annotations
 
 import asyncio
@@ -69,7 +70,8 @@ current_scope: ContextVar[ExecutionScope | None] = ContextVar(
 
 
 class PluginSyncBroker:
-    # 所有插件共用一个先进先出队列，线程真正结束才允许下一项进入线程池。
+    """所有插件共用一个先进先出队列，线程真正结束才允许下一项进入线程池。"""
+
     def __init__(self) -> None:
         self._limit    = DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT
         self._executor = ThreadPoolExecutor(

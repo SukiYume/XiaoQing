@@ -73,8 +73,7 @@ def tokenize(text: str, *, strict: bool = False) -> list[str]:
     except ValueError:
         if strict:
             raise
-        # A bare quote is common in free text (for example an inch mark) and
-        # should not turn command parsing into an exception path.
+        # 自由文本里常有落单的引号（比如表示英寸），不该让命令解析变成报错。
         return text.split()
 
 
