@@ -237,8 +237,7 @@ async def check_reminders(
 ) -> DeliveryList:
     """领取到期提醒，交出命名回执；每次首次提醒同时进入该用户的主动素材账本。"""
     messages: DeliveryList = []
-    result = cast(JsonObject, await run_sync(reminder_service.check_and_send_reminders))
-    claims = result["messages"]
+    claims = cast(list[JsonObject], await run_sync(reminder_service.claim_due_reminders))
     try:
         for claim in claims:
             payload  = {key: claim[key] for key in _REMINDER_PAYLOAD_FIELDS}
@@ -548,8 +547,7 @@ async def _deliver_periodic(
         task_name,
         user_id,
         period_key,
-        now           = run.current_utc,
-        lease_seconds = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
+        now=run.current_utc,
     )
     if not claim_token:
         return

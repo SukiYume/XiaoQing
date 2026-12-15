@@ -46,7 +46,7 @@ def test_claimed_reminder_survives_initial_window_and_reaches_delivery(db, monke
     assert [item.id for item in due] == [item_id]
     service = ReminderService(db)
     freeze_pendo_reminder_clock(monkeypatch, recovered_at)
-    deliveries = service.check_and_send_reminders()["messages"]
+    deliveries = service.claim_due_reminders()
     assert len(deliveries) == 1
     assert deliveries[0]["claim_token"] != first
     assert not db.complete_reminder(item_id, fire.isoformat(), first)
@@ -130,7 +130,7 @@ def test_batch_soft_delete_logs_and_cleans_only_actual_matches(db):
     assert len({row["created_at"] for row in logs}) == 1
 
 
-def test_future_reminder_confirmation_can_be_reopened_until_target_time(db):
+def test_future_reminder_confirmation_can_be_reopened_until_target_time(db, monkeypatch):
     """提前确认只关闭指定提醒，重新开启后恢复全新的待发送状态。"""
 
     remind_time = "2030-01-01T12:00:00+00:00"
@@ -143,10 +143,10 @@ def test_future_reminder_confirmation_can_be_reopened_until_target_time(db):
         start_time   = "2030-01-01T13:00:00+00:00",
         remind_times = [remind_time, "2030-01-01T12:30:00+00:00"],
     )
-    current = datetime(2030, 1, 1, 11, 0, tzinfo=UTC)
+    clock = freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 11, 0, tzinfo=UTC))
 
     confirmed = db.set_future_reminder_confirmation(
-        item_id, remind_time, "u-future-confirmation-toggle", confirmed=True, now=current
+        item_id, remind_time, "u-future-confirmation-toggle", confirmed=True
     )
     assert confirmed is not None and confirmed["status"] == "confirmed"
     logs = {row["remind_time"]: row for row in db.get_reminder_logs(item_id)}
@@ -154,7 +154,7 @@ def test_future_reminder_confirmation_can_be_reopened_until_target_time(db):
     assert logs["2030-01-01T12:30:00+00:00"]["confirmed_at"] is None
 
     reopened = db.set_future_reminder_confirmation(
-        item_id, remind_time, "u-future-confirmation-toggle", confirmed=False, now=current
+        item_id, remind_time, "u-future-confirmation-toggle", confirmed=False
     )
     assert reopened is not None and reopened["status"] == "pending"
     reopened_log = next(
@@ -164,20 +164,15 @@ def test_future_reminder_confirmation_can_be_reopened_until_target_time(db):
     assert reopened_log["user_action"] is None
     assert reopened_log["repeat_count"] == 0
 
-    expired = db.set_future_reminder_confirmation(
-        item_id,
-        remind_time,
-        "u-future-confirmation-toggle",
-        confirmed=True,
-        now=datetime(2030, 1, 1, 12, 0, tzinfo=UTC),
-    )
-    assert expired == {"outcome": "expired", "time": remind_time}
     assert (
-        db.set_future_reminder_confirmation(
-            item_id, remind_time, "another-owner", confirmed=True, now=current
-        )
+        db.set_future_reminder_confirmation(item_id, remind_time, "another-owner", confirmed=True)
         is None
     )
+    clock.instant = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
+    expired = db.set_future_reminder_confirmation(
+        item_id, remind_time, "u-future-confirmation-toggle", confirmed=True
+    )
+    assert expired == {"outcome": "expired", "time": remind_time}
 
 
 @pytest.mark.parametrize("repeat", [False, True])
@@ -210,9 +205,7 @@ def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_
     def claim(database: Database) -> None:
         start.wait()
         claims.append(
-            database.claim_scheduled_delivery(
-                "daily_briefing", "qq:1001", "2030-01-01", now=now, lease_seconds=30
-            )
+            database.claim_scheduled_delivery("daily_briefing", "qq:1001", "2030-01-01", now=now)
         )
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -223,16 +216,14 @@ def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_
 
     winner = next(value for value in claims if value is not None)
     assert sum(value is not None for value in claims) == 1
-    assert first_db.release_scheduled_delivery(
-        "daily_briefing", "qq:1001", "2030-01-01", winner, now=now
-    )
+    assert first_db.release_scheduled_delivery("daily_briefing", "qq:1001", "2030-01-01", winner)
 
     recovered = second_db.claim_scheduled_delivery(
         "daily_briefing", "qq:1001", "2030-01-01", now=now
     )
     assert recovered is not None
     assert second_db.complete_scheduled_delivery(
-        "daily_briefing", "qq:1001", "2030-01-01", recovered, now=now
+        "daily_briefing", "qq:1001", "2030-01-01", recovered
     )
     assert (
         first_db.claim_scheduled_delivery(
@@ -251,18 +242,17 @@ def test_scheduled_delivery_outbox_is_cross_instance_atomic_and_recoverable(tmp_
 
 def test_scheduled_delivery_reclaims_expired_lease(db):
     now = datetime(2030, 1, 1, tzinfo=UTC)
-    first = db.claim_scheduled_delivery(
-        "weekly_finance_summary", "qq:1001", "2030-W01", now=now, lease_seconds=30
-    )
+    lease = timedelta(seconds=PendoConfig.REMINDER_CLAIM_LEASE_SECONDS)
+    first = db.claim_scheduled_delivery("weekly_finance_summary", "qq:1001", "2030-W01", now=now)
     assert first is not None
     assert (
         db.claim_scheduled_delivery(
-            "weekly_finance_summary", "qq:1001", "2030-W01", now=now + timedelta(seconds=29)
+            "weekly_finance_summary", "qq:1001", "2030-W01", now=now + lease - timedelta(seconds=1)
         )
         is None
     )
     recovered = db.claim_scheduled_delivery(
-        "weekly_finance_summary", "qq:1001", "2030-W01", now=now + timedelta(seconds=31)
+        "weekly_finance_summary", "qq:1001", "2030-W01", now=now + lease + timedelta(seconds=1)
     )
     assert recovered is not None and recovered != first
 
@@ -301,7 +291,7 @@ def test_unconfirmed_repeat_is_leased_once_across_database_instances(
 
     def check(database: Database) -> None:
         start.wait()
-        results.append(ReminderService(database).check_and_send_reminders()["messages"])
+        results.append(ReminderService(database).claim_due_reminders())
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(check, database) for database in (first_db, second_db)]
@@ -706,28 +696,29 @@ def test_merge_periods_preserves_sent_and_rekeys_retries(db, tmp_path):
     hooks = {"pendo": partial(migrate_database, db=db)}
     day = "daily_briefing"
     past, now = "2030-01-01", "2030-01-02"
+    claim = partial(db.claim_scheduled_delivery, day, now=datetime.now(UTC))
     for owner, finish in (
         (alias, db.complete_scheduled_delivery),
         (primary, db.release_scheduled_delivery),
     ):
-        assert finish(day, owner, past, db.claim_scheduled_delivery(day, owner, past))
+        assert finish(day, owner, past, claim(owner, past))
 
-    first = db.claim_scheduled_delivery(day, alias, now)
+    first = claim(alias, now)
     with pytest.raises(ValueError):
         links.command(alias, "link", code + " --merge", hooks, None)
     assert links.resolve(alias) == alias
     assert db.release_scheduled_delivery(day, alias, now, first)
     links.command(alias, "link", code + " --merge", hooks, None)
     assert links.resolve(alias) == primary
-    assert db.claim_scheduled_delivery(day, primary, past) is None
-    retry = db.claim_scheduled_delivery(day, primary, now)
+    assert claim(primary, past) is None
+    retry = claim(primary, now)
     assert db.owns_periodic_claim(day, primary, now, retry)
     assert not db.owns_periodic_claim(day, alias, now, retry)
     assert read_scheduled_delivery(db, day, primary, now)["delivery_key"] == (
         Database.scheduled_delivery_key(day, primary, now)
     )
     links.command(alias, "unlink", "", {}, None)
-    assert db.claim_scheduled_delivery(day, alias, now)
+    assert claim(alias, now)
     assert read_scheduled_delivery(db, day, alias, now)["delivery_key"] == (
         Database.scheduled_delivery_key(day, alias, now)
     )

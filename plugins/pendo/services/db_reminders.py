@@ -53,14 +53,10 @@ def catch_up_start(current: datetime, last_check: datetime, limit: timedelta) ->
     return min(current - window, max(last_check - window, current - limit))
 
 
-def _open_lease(now: datetime | None, lease_seconds: int) -> tuple[str, str, str]:
+def _open_lease(now: datetime) -> tuple[str, str, str]:
     """一次领取用的 token、当前时刻和租约到期时刻（后两者为 UTC 秒级文本）。"""
-    current = (now or datetime.now(UTC)).astimezone(UTC)
-    return (
-        uuid.uuid4().hex,
-        _utc_text(current),
-        _utc_text(current + timedelta(seconds=lease_seconds)),
-    )
+    lease = timedelta(seconds=PendoConfig.REMINDER_CLAIM_LEASE_SECONDS)
+    return uuid.uuid4().hex, _utc_text(now), _utc_text(now + lease)
 
 
 class ReminderRepositoryMixin:
@@ -83,16 +79,9 @@ class ReminderRepositoryMixin:
         with conn:
             return conn.execute(sql, params).rowcount == 1
 
-    def claim_reminder(
-        self,
-        item_id: str,
-        remind_time: str,
-        *,
-        now: datetime | None = None,
-        lease_seconds: int   = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
-    ) -> str | None:
+    def claim_reminder(self, item_id: str, remind_time: str, *, now: datetime) -> str | None:
         """原子领取一个尚未发送的提醒。"""
-        token, now_text, lease_text = _open_lease(now, lease_seconds)
+        token, now_text, lease_text = _open_lease(now)
         claimed = self._update_one(
             """
             UPDATE reminder_logs
@@ -159,11 +148,10 @@ class ReminderRepositoryMixin:
         owner_id: str,
         period_key: str,
         *,
-        now: datetime | None = None,
-        lease_seconds: int   = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
+        now: datetime,
     ) -> str | None:
         """原子创建或领取一个持久化调度投递记录，成功时返回租约 token。"""
-        token, now_text, lease_text = _open_lease(now, lease_seconds)
+        token, now_text, lease_text = _open_lease(now)
         delivery_key = self.scheduled_delivery_key(task_name, owner_id, period_key)
         conn         = self.get_connection()
         with conn:
@@ -216,11 +204,10 @@ class ReminderRepositoryMixin:
         period_key: str,
         claim_token: str,
         *,
-        now: datetime | None           = None,
         marker: tuple[str, str] | None = None,
     ) -> bool:
         """仅在调用方仍持有租约时把调度投递标为已发送。"""
-        current = _utc_text(now or datetime.now(UTC))
+        current = _utc_text(datetime.now(UTC))
         conn    = self.get_connection()
         with conn:
             cursor = conn.execute(
@@ -249,13 +236,7 @@ class ReminderRepositoryMixin:
         return completed
 
     def release_scheduled_delivery(
-        self,
-        task_name: str,
-        owner_id: str,
-        period_key: str,
-        claim_token: str,
-        *,
-        now: datetime | None = None,
+        self, task_name: str, owner_id: str, period_key: str, claim_token: str
     ) -> bool:
         """释放失败租约，其他 worker 可以立即重试。"""
         return self._update_one(
@@ -266,7 +247,7 @@ class ReminderRepositoryMixin:
             WHERE task_name = ? AND owner_id = ? AND period_key = ?
               AND state = 'leased' AND claim_token = ?
             """,
-            (_utc_text(now or datetime.now(UTC)), task_name, owner_id, period_key, claim_token),
+            (_utc_text(datetime.now(UTC)), task_name, owner_id, period_key, claim_token),
         )
 
     def claim_reminder_repeat(
@@ -275,11 +256,10 @@ class ReminderRepositoryMixin:
         remind_time: str,
         expected_repeat_count: int,
         *,
-        now: datetime | None = None,
-        lease_seconds: int   = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
+        now: datetime,
     ) -> str | None:
         """原子领取一个已发送提醒的下一次重复投递。"""
-        token, now_text, lease_text = _open_lease(now, lease_seconds)
+        token, now_text, lease_text = _open_lease(now)
         claimed = self._update_one(
             """
             UPDATE reminder_logs
@@ -397,7 +377,6 @@ class ReminderRepositoryMixin:
         owner_id: str,
         *,
         confirmed: bool,
-        now: datetime | None = None,
     ) -> dict[str, Any] | None:
         """提前确认或重新开启一条仍未到期的日程提醒。
 
@@ -424,7 +403,7 @@ class ReminderRepositoryMixin:
             if item_row is None or remind_time not in parse_remind_times(item_row["remind_times"]):
                 return None
 
-            now_text = _utc_text(now or datetime.now(UTC))
+            now_text = _utc_text(datetime.now(UTC))
             if remind_time <= now_text:
                 return {"outcome": "expired", "time": remind_time}
 

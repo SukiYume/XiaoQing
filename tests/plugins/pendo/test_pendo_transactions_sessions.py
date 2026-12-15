@@ -301,11 +301,10 @@ def test_reminder_dispatch_uses_owner_timezone(db, monkeypatch):
         location     = "Room 1",
     )
 
-    result = ReminderService(db=db).check_and_send_reminders()
+    (claim,) = ReminderService(db=db).claim_due_reminders()
 
-    assert result["sent"] == 1
-    assert result["messages"][0]["user_id"] == "u-la"
-    assert result["messages"][0]["item_id"] == item_id
+    assert claim["user_id"] == "u-la"
+    assert claim["item_id"] == item_id
 
 
 def test_reminder_conflict_compares_absolute_time_across_offsets():
@@ -371,7 +370,7 @@ def test_reminder_filters_task_state_and_settings(db, monkeypatch, repeat, statu
                 "UPDATE reminder_logs SET last_sent_at = ? WHERE item_id = ?",
                 (fire.isoformat(), item_id),
             )
-    messages = ReminderService(db).check_and_send_reminders()["messages"]
+    messages = ReminderService(db).claim_due_reminders()
     expected = int(status == "open" and enabled)
     claimed  = (
         db.get_connection()

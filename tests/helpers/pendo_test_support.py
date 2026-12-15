@@ -6,7 +6,7 @@ import re
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -170,7 +170,7 @@ def reject_inserts(
 
 def seed_sent_reminder(db, item_id: str, remind_time: str) -> None:
     """领用并确认一次提醒，构造已发送的历史记录。"""
-    token = db.claim_reminder(item_id, remind_time)
+    token = db.claim_reminder(item_id, remind_time, now=datetime.now(UTC))
     assert token and db.complete_reminder(item_id, remind_time, token)
 
 

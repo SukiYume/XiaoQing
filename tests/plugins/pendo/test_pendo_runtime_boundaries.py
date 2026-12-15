@@ -242,7 +242,7 @@ def test_reminder_commands_show_short_id_and_confirmation_resolves_it(db, monkey
     db.insert_item(event)
 
     freeze_pendo_reminder_clock(monkeypatch, datetime.fromisoformat(remind_time))
-    [claim] = ReminderService(db).check_and_send_reminders()["messages"]
+    [claim] = ReminderService(db).claim_due_reminders()
     message = claim["message"]
     assert f"/pendo confirm {event.display_id}" in message
     assert f"/pendo snooze {event.display_id} 10m" in message

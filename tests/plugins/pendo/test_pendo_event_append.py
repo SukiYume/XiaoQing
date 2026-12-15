@@ -350,7 +350,7 @@ def test_recurring_collection_edit_reaches_occurrences_and_undo_restores_them(ev
         ("例会", "线上"),
     ]
     freeze_pendo_reminder_clock(monkeypatch, datetime.fromisoformat(children[0].remind_times[0]))
-    [claim] = reminder.check_and_send_reminders()["messages"]
+    [claim] = reminder.claim_due_reminders()
     message = claim["message"]
     assert "📍 B202" in message
     assert "A101" not in message and "周会" not in message

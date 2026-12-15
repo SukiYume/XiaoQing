@@ -38,21 +38,9 @@ class ReminderService:
     def __init__(self, db: Database) -> None:
         self.db = db
 
-    def check_and_send_reminders(self) -> dict[str, Any]:
-        """领取所有到期提醒，并生成首次及未确认重复投递消息。
-
-        这里只领取租约并生成待投递消息，真正发送和回执由调度层完成；``sent`` 是本次生成的
-        消息条数，不代表已经送达。
-        """
-        messages = self._collect_initial_reminders()
-        messages.extend(self._check_unconfirmed_repeats())
-        pending_count = len(messages)
-        return {
-            "status"  : "success",
-            "sent"    : pending_count,
-            "messages": messages,
-            "message" : f"领取了{pending_count}条待投递提醒",
-        }
+    def claim_due_reminders(self) -> list[dict[str, Any]]:
+        """领取所有到期提醒，返回首次及未确认重复投递的消息；真正发送和回执由调度层完成。"""
+        return self._collect_initial_reminders() + self._check_unconfirmed_repeats()
 
     def _collect_initial_reminders(self) -> list[dict[str, Any]]:
         """逐条目收集首次投递；一个坏条目不能中断其他用户的提醒。"""
@@ -115,12 +103,7 @@ class ReminderService:
             else 0
         )
 
-        claim_token = self.db.claim_reminder(
-            item.id,
-            remind_time,
-            now           = current_time,
-            lease_seconds = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
-        )
+        claim_token = self.db.claim_reminder(item.id, remind_time, now=current_time)
         if not claim_token:
             return None
         try:
@@ -184,11 +167,7 @@ class ReminderService:
             return None
 
         claim_token = self.db.claim_reminder_repeat(
-            item_id,
-            remind_time,
-            repeat_count,
-            now           = user_now,
-            lease_seconds = PendoConfig.REMINDER_CLAIM_LEASE_SECONDS,
+            item_id, remind_time, repeat_count, now=user_now
         )
         if not claim_token:
             return None
