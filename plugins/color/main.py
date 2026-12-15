@@ -575,7 +575,7 @@ async def _add_custom_color(
         current.append(new_color)
         return "added"
 
-    outcome = await data_manager.mutate_custom_colors_async(context, add)
+    outcome = await run_sync(data_manager.mutate_custom_colors, context, add)
     if outcome == "duplicate":
         return command_error(f"❌ 「{name}」已经定义过了哦")
     if outcome == "full":
@@ -597,7 +597,7 @@ async def _delete_custom_color(name: str, context: PluginContextProtocol) -> Seg
         colors[:]      = [color for color in colors if color["name"] != name]
         return len(colors) != original_count
 
-    if not await data_manager.mutate_custom_colors_async(context, remove):
+    if not await run_sync(data_manager.mutate_custom_colors, context, remove):
         return command_error(f"❌ 自定义颜色中没有「{name}」")
     log.info(LogEvent("custom.deleted"))
     return command_result(f"✅ 颜色「{name}」已删除")
@@ -628,39 +628,45 @@ async def _handle_palette_request(
         return _handle_keyword(request, colors)
     if request.action == "write":
         return await _add_custom_color(request.value, colors, context)
-    if request.action == "delete":
-        return await _delete_custom_color(request.value, context)
-    raise RuntimeError(f"unsupported palette action: {request.action}")
+    # 剩下的只有 delete；help、spectype、stellar 在 handle 里已经回复
+    return await _delete_custom_color(request.value, context)
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """解析一次命令，并只加载当前操作真正需要的数据。"""
 
     try:
-        query = _parse_request(request.args, get_context_command_root(context, "color.color"))
-        log.info(
-            LogEvent("command.parsed", action=query.action, picture=query.picture, page=query.page)
+        color_request = _parse_request(
+            request.args, get_context_command_root(context, "color.color")
         )
-        if query.action == "help":
+        log.info(
+            LogEvent(
+                "command.parsed",
+                action  = color_request.action,
+                picture = color_request.picture,
+                page    = color_request.page,
+            )
+        )
+        if color_request.action == "help":
             return segments(HELP_TEXT)
-        if query.action in {"write", "delete"} and not _through_mutation_node(
+        if color_request.action in {"write", "delete"} and not _through_mutation_node(
             context, request.args
         ):
             return command_error(
                 "❌ 添加或删除自定义颜色请用 /color add <名称> <颜色> 或 /color delete <名称>"
             )
-        if query.action == "spectype":
-            return stellar.list_spectral_types(query.value, context, page=query.page)
-        if query.action == "stellar" or (
-            query.action == "auto" and stellar.is_spectral_type(query.value)
+        if color_request.action == "spectype":
+            return stellar.list_spectral_types(
+                color_request.value, context, page=color_request.page
+            )
+        if color_request.action == "stellar" or (
+            color_request.action == "auto" and stellar.is_spectral_type(color_request.value)
         ):
             return await stellar.query_stellar_color(
-                query.value, context, context.data_dir / "images"
+                color_request.value, context, context.data_dir / "images"
             )
 
         colors = await run_sync(data_manager.load_colors, context)
-        if not colors:
-            return command_error("❌ 颜色数据加载失败，请检查插件资源")
-        return await _handle_palette_request(query, colors, context)
+        return await _handle_palette_request(color_request, colors, context)
     except ColorInputError as exc:
         return command_error(f"❌ {exc}")

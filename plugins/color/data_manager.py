@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TypedDict, TypeVar
 
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
-from core.sdk.plugin_base import load_json, run_sync, write_json
+from core.sdk.plugin_base import load_json, write_json
 from core.sdk.public_errors import log_public_error
 from core.shared.atomic_store import keyed_path_lock
 from core.shared.log import LogEvent
@@ -71,15 +71,8 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
 def load_colors(context: PluginContextProtocol) -> list[ColorRecord]:
     """加载内置库，并在当前身份作用域可用时追加自定义颜色。"""
 
-    colors: list[ColorRecord] = []
-    try:
-        builtin = _load_builtin_colors(context.plugin_dir / "color.json")
-        colors.extend(builtin)
-        log.debug(LogEvent("builtin.loaded", count=len(builtin)))
-    except Exception as exc:
-        log_public_error(context, exc, component="color.load_builtin")
-        return []
-
+    colors = list(_load_builtin_colors(context.plugin_dir / "color.json"))
+    log.debug(LogEvent("builtin.loaded", count=len(colors)))
     try:
         custom = load_custom_colors(context)
         colors.extend(custom)
@@ -108,14 +101,6 @@ def mutate_custom_colors(
         if colors != original:
             write_json(custom_file, colors)
         return result
-
-
-async def mutate_custom_colors_async(
-    context: PluginContextProtocol, callback: Callable[[list[ColorRecord]], _MutationResult]
-) -> _MutationResult:
-    """在工作线程中完成读取、修改和写回。"""
-
-    return await run_sync(mutate_custom_colors, context, callback)
 
 
 def format_color_info(color: ColorRecord) -> str:
