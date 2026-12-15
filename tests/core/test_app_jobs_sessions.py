@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -343,18 +344,20 @@ async def test_receipt_storage_failure_releases_each_lease_and_continues(
 ):
     PROBE.script("scheduled", ["refused", "broken", "sent"])
     app, send, job = await start_job(CONFIRMED_SCHEDULE_SOURCE, delivery="targeted")
-    save  = app.scheduled_settlements.save
-    begun = 0
+    receipts = app.scheduled_settlements.root
+    replace  = os.replace
+    begun    = 0
 
-    def unreliable(path, row):
+    # 写不进新的回执文件：发送前登记回执时磁盘已满
+    def unreliable(source, target):
         nonlocal begun
-        if not path.exists():
+        if Path(target).is_relative_to(receipts) and not Path(target).exists():
             begun += 1
             if fail_at is None or begun == fail_at:
                 raise OSError("full")
-        save(path, row)
+        replace(source, target)
 
-    monkeypatch.setattr(app.scheduled_settlements, "save", unreliable)
+    monkeypatch.setattr(os, "replace", unreliable)
     await job.func()
     assert begun == 3
     assert send.await_count == int(fail_at is not None)
@@ -456,7 +459,7 @@ async def scheduled(context):
 
 
 async def test_app_run_job_uses_plugin_sequential_gate(start_job):
-    """Scheduled calls share the same manifest gate as message handlers."""
+    """定时任务和消息处理共用清单声明的执行门：串行插件同一时刻只跑一个。"""
     entered              = asyncio.Event()
     release              = asyncio.Event()
     probe                = BlockingConcurrencyProbe(entered, release)

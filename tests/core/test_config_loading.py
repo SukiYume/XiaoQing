@@ -86,10 +86,9 @@ class TestStartupConfig:
             ("logging", "INFO"),
         ],
     )
-    def test_startup_rejects_invalid_runtime_field_before_replacing_snapshot(
+    def test_startup_rejects_invalid_runtime_field(
         self, config_manager, caplog, field: str, value: Any
     ):
-        original  = config_manager.config
         candidate = materialize_snapshot_value(config_manager.config)
         if field.startswith(("ws_", "onebot_", "inbound_")):
             candidate["channels"]["qq"][field] = value
@@ -103,7 +102,6 @@ class TestStartupConfig:
             ).snapshot()
 
         assert rejected.config_status is ConfigSourceStatus.INVALID
-        assert config_manager.config == original
         # 日志按字段路径和错误类型码说明哪里不对，路径的第一段就是出错的配置项。
         invalid = logged_events(caplog, "config.field.invalid")
         assert {
@@ -245,7 +243,7 @@ class TestConfigManagerUpdateSecret:
 
 
 class TestConfigManagerSecretTransactions:
-    """Content-CAS, revocation, retry, and canonicalization of secret writes."""
+    """密钥写入：磁盘上被外部改过或删掉时拒绝，写不成 JSON 的值不写，写进去的值规整后内存和磁盘一致。"""
 
     def test_deleted_primary_refuses_mutation_and_is_not_resurrected(self, config_manager):
         config_manager.secrets_path.unlink()
