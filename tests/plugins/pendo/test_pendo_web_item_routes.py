@@ -184,7 +184,7 @@ def test_date_only_event_range_expands_to_the_whole_day(db):
     _insert_item(db, owner_id, "next-day", "event", start_time="2030-05-02T00:00:00")
 
     response = items_api.list_items(
-        type="event", date_range="2030-05-01..2030-05-01", owner_id=owner_id, db=db
+        type="event", start_date="2030-05-01", end_date="2030-05-01", owner_id=owner_id, db=db
     )
     data = response["data"]
     rows = data["items"]
@@ -209,7 +209,8 @@ def test_web_times_are_read_and_written_in_the_user_timezone(db):
     def day(date: str) -> list[tuple[str, str]]:
         response = items_api.list_items(
             type       = "event",
-            date_range = f"{date}..{date}",
+            start_date = date,
+            end_date   = date,
             sort       = "start_time",
             order      = "asc",
             owner_id   = owner_id,

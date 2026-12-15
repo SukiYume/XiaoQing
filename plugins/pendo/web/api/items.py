@@ -188,44 +188,23 @@ def _normalize_currency_query(value: str | None) -> str | None:
     return code
 
 
-def _merge_date_range_inputs(
-    start_date: str | None, end_date: str | None, date_range: str | None
-) -> tuple[str, str]:
-    """合并两种日期区间输入形式，并拒绝残缺或冲突的参数。"""
-
-    start_text = (start_date or "").strip()
-    end_text   = (end_date or "").strip()
-    range_text = (date_range or "").strip()
-    if range_text:
-        if start_text or end_text:
-            raise HTTPException(
-                status_code=422, detail="range cannot be combined with start_date or end_date"
-            )
-        parts = [part.strip() for part in range_text.split("..")]
-        if len(parts) != 2 or not all(parts):
-            raise HTTPException(status_code=422, detail="range must use start..end")
-        start_text, end_text = parts
-    if bool(start_text) != bool(end_text):
-        raise HTTPException(
-            status_code=422, detail="start_date and end_date must be provided together"
-        )
-    return start_text, end_text
-
-
 def _resolve_date_filters(
     item_type: str | None,
     date_field: str | None,
     start_date: str | None,
     end_date: str | None,
     zone: tzinfo,
-    date_range: str | None = None,
 ) -> dict[str, str]:
-    """校验直接或 ``start..end`` 日期区间，并生成数据库过滤字段。
+    """校验日期区间，并生成数据库过滤字段。
 
     时间戳字段只写日期的一端补成这一天的首尾；两端按用户时区 ``zone`` 读成时刻再比较先后。
     """
 
-    start_text, end_text = _merge_date_range_inputs(start_date, end_date, date_range)
+    start_text, end_text = (start_date or "").strip(), (end_date or "").strip()
+    if bool(start_text) != bool(end_text):
+        raise HTTPException(
+            status_code=422, detail="start_date and end_date must be provided together"
+        )
     if date_field and date_field not in ALLOWED_DATE_FIELDS_BY_TYPE[item_type]:
         allowed_display = ", ".join(sorted(ALLOWED_DATE_FIELDS_BY_TYPE[item_type]))
         raise HTTPException(
@@ -391,9 +370,8 @@ def list_items(
     end_date: str | None             = None,
     amount_min: float | None         = None,
     amount_max: float | None         = None,
-    date_range: Annotated[str | None, Query(alias="range")] = None,
-    sort: str  = "created_at",
-    order: str = "desc",
+    sort: str                        = "created_at",
+    order: str                       = "desc",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     owner_id: str        = Depends(get_current_user),
@@ -436,9 +414,7 @@ def list_items(
     if category := clean_optional_text(category):
         filters[category_column(item_type)] = category
     zone = TimezoneHelper.get_user_timezone(owner_id, db)
-    filters.update(
-        _resolve_date_filters(item_type, date_field, start_date, end_date, zone, date_range)
-    )
+    filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date, zone))
     filters["sort_field"] = sort
     filters["sort_order"] = normalized_order
 
