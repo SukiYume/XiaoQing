@@ -1,6 +1,7 @@
 """ADS Paper 的命令入口、SciX 检索、摘要来源、按用户存储及错误边界测试。"""
 
 import asyncio
+import json
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -19,7 +20,7 @@ from core.sdk.message import PluginRequest
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from core.shared.bounded_http import HttpStatusError
 from plugins.ads_paper import main as ads_main
-from plugins.ads_paper.scix_client import SciXClient, SearchPage
+from plugins.ads_paper.scix_client import SciXClient
 from plugins.ads_paper.storage import PaperStorage
 from tests.helpers import private_scope
 from tests.helpers.assertions import logged_events, text_segments_text
@@ -1003,15 +1004,23 @@ async def test_deadlines_are_not_crowded_out_by_a_full_day_of_papers(tmp_path):
     assert kinds == ["deadline", *["citation"] * 5, *["topic_paper"] * 4]
 
 
-async def test_slow_scix_queries_never_hold_back_anyones_deadline(tmp_path, monkeypatch):
+async def test_slow_scix_queries_never_hold_back_anyones_deadline(tmp_path):
     # 三个人各有快到的截稿日期、作者身份和研究兴趣；Core 的回调时限和每次 SciX 查询的耗时都按 1:50
     # 缩短（60 秒和 16 秒），查完第二个人之前就到时限
-    scale   = 1 / 50
+    scale = 1 / 50
+
+    class SlowSciX(AiohttpResponse):
+        async def __aenter__(self) -> AiohttpResponse:
+            await asyncio.sleep(16 * scale)
+            return self
+
+    body = json.dumps({"response": {"numFound": 1, "docs": [CLAY]}}).encode()
+    session = _RoutedSession(lambda _url, _kwargs: SlowSciX(body, media_type="application/json"))
     people  = (ME, OTHER, ME + 2)
     harness = CompanionHarness(
         tmp_path / "companion", *(private_scope(person) for person in people)
     )
-    context = _context(tmp_path, None)
+    context = _context(tmp_path, session)
     context.capabilities = SimpleNamespace(ai=None, companion=harness.service("ads_paper"))
     storage = PaperStorage(tmp_path)
     due = (ads_main.now_in_configured_timezone(context).date() + timedelta(days=3)).isoformat()
@@ -1020,11 +1029,6 @@ async def test_slow_scix_queries_never_hold_back_anyones_deadline(tmp_path, monk
         storage.add_topic("mars", f"qq:{person}")
         storage.add_deadline("ApJ 修改稿", due, f"qq:{person}")
 
-    async def slow_search(self: SciXClient, query: str, **kwargs: Any) -> SearchPage:
-        await asyncio.sleep(16 * scale)
-        return SearchPage(total=1, docs=[CLAY])
-
-    monkeypatch.setattr(SciXClient, "search", slow_search)
     gate = PluginExecutionGate(
         "sequential",
         plugin_name="ads_paper",
