@@ -520,13 +520,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 (owner_id, item_type, category),
             ).fetchall()
             deleted_ids = [str(row["id"]) for row in rows]
-            for batch, placeholders in id_batches(deleted_ids):
-                cursor.execute(
-                    "UPDATE items SET deleted = 1, deleted_at = ?, updated_at = ?, "
-                    f"version = version + 1 WHERE id IN ({placeholders})",
-                    [now, now, *batch],
-                )
-                self._drop_deleted_item_queues(cursor, batch)
+            self._soft_delete_items(cursor, deleted_ids, now)
 
             # 每次删除操作有自己的批次标识：同一秒内的两次独立删除不会被一次撤销一起恢复。
             batch_id = uuid.uuid4().hex
@@ -543,15 +537,20 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         return len(deleted_ids)
 
     @staticmethod
-    def _drop_deleted_item_queues(cursor: sqlite3.Cursor, item_ids: Sequence[str]) -> None:
-        """软删除之后移除这些条目还没发出的提醒队列行和全文索引行；已发送或已确认的提醒历史保留。"""
-        placeholders = ",".join("?" for _ in item_ids)
-        cursor.execute(
-            f"DELETE FROM reminder_logs WHERE item_id IN ({placeholders}) "
-            "AND sent_at IS NULL AND confirmed_at IS NULL",
-            list(item_ids),
-        )
-        cursor.execute(f"DELETE FROM items_fts WHERE id IN ({placeholders})", list(item_ids))
+    def _soft_delete_items(cursor: sqlite3.Cursor, item_ids: Sequence[str], now: str) -> None:
+        """软删除这些条目，并移除它们还没发出的提醒队列行和全文索引行；已发送或已确认的提醒历史保留。"""
+        for batch, placeholders in id_batches(item_ids):
+            cursor.execute(
+                "UPDATE items SET deleted = 1, deleted_at = ?, updated_at = ?, "
+                f"version = version + 1 WHERE id IN ({placeholders})",
+                [now, now, *batch],
+            )
+            cursor.execute(
+                f"DELETE FROM reminder_logs WHERE item_id IN ({placeholders}) "
+                "AND sent_at IS NULL AND confirmed_at IS NULL",
+                batch,
+            )
+            cursor.execute(f"DELETE FROM items_fts WHERE id IN ({placeholders})", batch)
 
     @staticmethod
     def _select_owner_item_ids(
@@ -740,15 +739,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                     )
                     collection_deleted = cursor.rowcount == 1
 
-            cursor.execute(
-                """
-                UPDATE items
-                SET deleted = 1, deleted_at = ?, updated_at = ?, version = version + 1
-                WHERE id = ?
-                """,
-                (now, now, item_id),
-            )
-            self._drop_deleted_item_queues(cursor, [item_id])
+            self._soft_delete_items(cursor, [item_id], now)
 
             details: dict[str, Any]
             if collection_deleted:
@@ -794,14 +785,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 (owner_id, ItemType.EVENT.value, collection_id),
             ).fetchall()
             child_ids = [str(row["id"]) for row in rows]
-            if child_ids:
-                placeholders = ",".join("?" for _ in child_ids)
-                cursor.execute(
-                    f"UPDATE items SET deleted = 1, deleted_at = ?, updated_at = ?, "
-                    f"version = version + 1 WHERE id IN ({placeholders}) AND owner_id = ?",
-                    [now, now, *child_ids, owner_id],
-                )
-                self._drop_deleted_item_queues(cursor, child_ids)
+            self._soft_delete_items(cursor, child_ids, now)
             self._log_operation_with_cursor(
                 cursor,
                 user_id    = owner_id,
@@ -1340,13 +1324,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             ).fetchone()
             if row is None:
                 return False
-            now = utc_now_iso()
-            cursor.execute(
-                "UPDATE items SET deleted = 1, deleted_at = ?, updated_at = ?, "
-                "version = version + 1 WHERE id = ?",
-                (now, now, item_id),
-            )
-            self._drop_deleted_item_queues(cursor, [item_id])
+            self._soft_delete_items(cursor, [item_id], utc_now_iso())
             if action:
                 self._log_operation_with_cursor(
                     cursor, user_id=owner_id, action=action, item_type=row["type"], item_id=item_id

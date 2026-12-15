@@ -204,12 +204,7 @@ def restore_collection_edit(
                 return {"status": "error", "message": "集合节点已有后续修改，请先处理最新操作"}
         for child_id, snapshot in snapshots.items():
             if snapshot.get("created"):
-                cursor.execute(
-                    "UPDATE items SET deleted = 1, deleted_at = ?, updated_at = ?, "
-                    "version = version + 1 WHERE id = ? AND owner_id = ?",
-                    (now, now, child_id, owner_id),
-                )
-                db._drop_deleted_item_queues(cursor, [child_id])
+                db._soft_delete_items(cursor, [child_id], now)
                 continue
             data = db._prepare_data({**snapshot["old_values"], "updated_at": now})
             _update_row_bumping_version(db, cursor, "items", data, child_id, owner_id)
