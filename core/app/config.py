@@ -214,11 +214,9 @@ def normalize_config(
         raise ConfigLoadError(f"Invalid runtime configuration: {exc}") from exc
 
 
-def _field_errors(error: BaseException | None) -> list[tuple[str, str]]:
+def _field_errors(error: BaseException) -> list[tuple[str, str]]:
     """校验失败的 ``(字段路径, pydantic 错误类型码)``；输入值和错误消息不取。"""
 
-    if error is None:
-        return []
     for item in exception_chain(error):
         if isinstance(item, ValidationError):
             return [
@@ -277,8 +275,8 @@ class ConfigManager:
         channel_schemas: Mapping[str, type[BaseModel]] | None = None,
     ) -> None:
         self.channel_schemas = channel_schemas
-        self.config_path     = Path(config_path)
-        self.secrets_path    = Path(secrets_path)
+        self.config_path     = config_path
+        self.secrets_path    = secrets_path
         self._revision       = 0
         self._lock           = threading.RLock()
 
@@ -454,7 +452,7 @@ class ConfigManager:
                     value["persona_file"] = str(self.config_path.resolve().parent / persona_file)
                 elif "persona_file" in value:
                     value["persona_file"] = ""
-        except (UnicodeDecodeError, ValueError, TypeError, RecursionError, ConfigLoadError) as exc:
+        except (ValueError, TypeError, RecursionError, ConfigLoadError) as exc:
             error = exc if isinstance(exc, ConfigLoadError) else ConfigLoadError(path, exc)
             return _SourceRead(ConfigSourceStatus.INVALID, raw=raw, error=error)
         return _SourceRead(ConfigSourceStatus.VALID, raw=raw, value=value)
@@ -479,8 +477,9 @@ class ConfigManager:
             logger.warning(LogEvent("config.source.missing", source=name))
             return
         error = source.error
+        assert error is not None  # 读不了和校验不过时总带着原因
         # ``ConfigLoadError(路径, 原异常)`` 的原异常更说明问题：JSON 语法错误带行列号，读文件失败带 errno。
-        reported     = error.original if error is not None and error.original is not None else error
+        reported     = error.original or error
         field_errors = _field_errors(error)
         logger.error(
             LogEvent(

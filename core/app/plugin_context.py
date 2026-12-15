@@ -632,19 +632,10 @@ class PluginContextFactory:
                 **request,
             )
 
-        def list_ai_models(
-            *, route_name: str, required_modalities: tuple[str, ...] = ("text",)
-        ) -> tuple[AIModelInfo, ...]:
+        def list_ai_models(**request: Any) -> tuple[AIModelInfo, ...]:
             snapshot = self.app.config_manager.snapshot()
-            return cast(
-                tuple[AIModelInfo, ...],
-                list_configured_models(
-                    config              = snapshot.config,
-                    secrets             = snapshot.secrets,
-                    plugin_name         = plugin_name,
-                    route_name          = route_name,
-                    required_modalities = required_modalities,
-                ),
+            return list_configured_models(
+                config=snapshot.config, secrets=snapshot.secrets, plugin_name=plugin_name, **request
             )
 
         return AIService(
@@ -681,29 +672,26 @@ class PluginContextFactory:
             return await self._forget_scope(scope)
 
     async def _forget_scope(self, scope: str) -> ForgetOutcome:
-        self.app.scheduled_settlements.forget(scope)
         address = parse_scope(scope)
+        self.app.scheduled_settlements.forget(scope)
         if address.kind == "private":
             owner   = format_owner_id(address.channel_id, address.target_id)
             removed = await asyncio.to_thread(self.app.user_schedules.remove_owner, owner)
             for schedule_id in removed:
                 self.app.scheduler.remove_job(f"{JOB_PREFIX}{schedule_id}")
-        plugins = self.app.plugin_manager
-        ready, missing = await asyncio.to_thread(plugins.storage_plugins, "forget")
-        names    = [*ready, *missing]
-        unloaded = tuple(missing)
-        missed   = await self._run_forgets([(name, scope) for name in sorted(names)])
-        failed   = tuple(name for name, _scope in missed if name not in unloaded)
+        ready, missing = await asyncio.to_thread(self.app.plugin_manager.storage_plugins, "forget")
+        missed = await self._run_forgets([(name, scope) for name in sorted([*ready, *missing])])
+        failed = tuple(name for name, _scope in missed if name in ready)
         logger.info(
             LogEvent(
                 "forget.scope",
                 scope    = scope,
-                plugins  = len(names),
+                plugins  = len(ready) + len(missing),
                 failed   = len(failed),
-                unloaded = len(unloaded),
+                unloaded = len(missing),
             )
         )
-        return ForgetOutcome(failed=failed, unloaded=unloaded)
+        return ForgetOutcome(failed=failed, unloaded=tuple(missing))
 
     async def _forget_one(self, name: str, scope: str) -> bool:
         """让插件 ``name`` 清掉 ``scope``；它没加载、出错、超时或正在关闭时返回 ``False``。"""

@@ -99,7 +99,7 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         )
         self.plugin_manager.configure_execution(config.get("plugin_execution", {}))
         self.scheduler: SchedulerManager = SchedulerManager(
-            str(config.get("timezone") or DEFAULT_CONFIG_TIMEZONE)
+            config.get("timezone", DEFAULT_CONFIG_TIMEZONE)
         )
         # 用户自己的定时任务：和插件数据放在同一个数据目录下，插件目录名不会和它重名。
         self.user_schedules = UserScheduleBook(
@@ -108,12 +108,11 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         self.metrics: MetricsCollector = MetricsCollector()
 
         # 会话管理器（用于多轮对话）
-        session_timeout = float(config.get("session_timeout", DEFAULT_SESSION_TIMEOUT_SEC))
+        session_timeout = config.get("session_timeout", DEFAULT_SESSION_TIMEOUT_SEC)
         self.session_manager: SessionManager = SessionManager(default_timeout=session_timeout)
 
         # 消息分发器
-        concurrency = int(config.get("max_concurrency", DEFAULT_MAX_CONCURRENCY))
-        semaphore   = asyncio.Semaphore(concurrency)
+        semaphore = asyncio.Semaphore(config.get("max_concurrency", DEFAULT_MAX_CONCURRENCY))
 
         self.dispatcher: Dispatcher = Dispatcher(
             self.router,

@@ -13,7 +13,7 @@ from core.runtime.plugin_manager import PluginManager
 from core.sdk.address import channel_context
 from core.sdk.delivery import (
     ActionCancelledAfterCommit,
-    DeliveryReceipt,
+    DeliverySegments,
     current_action_sink,
     settle_receipts,
 )
@@ -47,8 +47,8 @@ class AppDeliveryMixin:
     async def _process_event(self, event: CanonicalEvent) -> CanonicalAction | None:
         result  = await self.dispatcher.handle_event(event)
         action  = build_action(result, event.user_id, event.group_id, event.channel_id)
-        receipt = getattr(result, "delivery_receipt", None)
-        if isinstance(receipt, DeliveryReceipt):
+        receipt = result.delivery_receipt if isinstance(result, DeliverySegments) else None
+        if receipt is not None:
             if action is None:
                 await receipt.record(False)
             else:

@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any
 
 from core.runtime.identity import AppIdentityService
 from core.runtime.models import PluginScheduleManifest
@@ -22,7 +22,6 @@ from core.sdk.address import (
     channel_context,
     owner_scope,
     parse_owner_id,
-    parse_scope,
 )
 from core.sdk.delivery import (
     DeliveryReceipt,
@@ -40,7 +39,6 @@ from core.sdk.interfaces import (
     GROUP_TARGET_MODES,
     DeliveryTarget,
     PluginPrincipal,
-    ScheduleDeliveryMode,
 )
 from core.sdk.plugin_base import build_action
 from core.sdk.public_errors import log_public_error, public_error_response
@@ -49,41 +47,6 @@ from core.shared.atomic_store import atomic_write_text
 from core.shared.log import LogEvent, log_scope, new_request_id
 
 logger = logging.getLogger(__name__)
-
-
-def load_settlement(path: Path) -> tuple[dict[str, Any], tuple[DeliveryTarget, ...]]:
-    parse_scope(path.name.partition(".")[0])
-    row = json.loads(path.read_bytes())
-    if not (
-        isinstance(row, dict)
-        and isinstance(row.get("entry"), str)
-        and row["entry"].isidentifier()
-        and not row["entry"].startswith("_")
-        and isinstance(row.get("request"), str)
-        and row["request"]
-        and row.get("mode") in get_args(ScheduleDeliveryMode)
-        and isinstance(row.get("payload"), dict)
-        and isinstance(row.get("targets"), list)
-        and all(
-            isinstance(t, dict)
-            and type(t.get("id")) in (str, int)
-            and isinstance(t.get("channel_id"), str)
-            and t["channel_id"]
-            for t in row["targets"]
-        )
-        and isinstance(row.get("ids"), list)
-        and all(type(item) in (int, str) for item in row["ids"])
-        and "ticket" in row
-        and (row["ticket"] is None or isinstance(row["ticket"], dict))
-        and "delivered" in row
-        and (row["delivered"] is None or type(row["delivered"]) is bool)
-    ):
-        raise ValueError("invalid scheduled settlement")
-    try:
-        targets = tuple(DeliveryTarget(t["kind"], t["id"], t["channel_id"]) for t in row["targets"])
-    except (KeyError, TypeError) as exc:
-        raise ValueError("invalid settlement targets") from exc
-    return row, targets
 
 
 class ScheduledSettlements:
@@ -141,11 +104,9 @@ class ScheduledSettlements:
         atomic_write_text(path, json.dumps(row, ensure_ascii=False, allow_nan=False))
 
     def pending(self, scope: str) -> bool:
-        parse_scope(scope)
         return any(self.root.glob(f"*/{scope}.*.json"))
 
     def forget(self, scope: str) -> None:
-        parse_scope(scope)
         for path in self.root.glob(f"*/{scope}.*.json"):
             path.unlink(missing_ok=True)
 
@@ -154,7 +115,10 @@ class ScheduledSettlements:
     ) -> None:
         for path in sorted((self.root / plugin).glob("*.json")):
             try:
-                row, targets = load_settlement(path)
+                row     = json.loads(path.read_bytes())
+                targets = tuple(
+                    DeliveryTarget(t["kind"], t["id"], t["channel_id"]) for t in row["targets"]
+                )
                 principal = identity.issue(
                     kind="scheduled_system", schedule_delivery=row["mode"], delivery_targets=targets
                 )
