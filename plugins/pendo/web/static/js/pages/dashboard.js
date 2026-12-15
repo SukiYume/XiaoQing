@@ -38,7 +38,7 @@ function buildHero(summary, monthSummary) {
         })}`;
 }
 
-function renderSummaryCards(summary) {
+function renderSummaryCards(summary, monthSummary) {
     const cards = [
         {
             tone: 'events',
@@ -57,7 +57,7 @@ function renderSummaryCards(summary) {
         {
             tone: 'ledger',
             badge: '财务',
-            value: formatMoneyCompact(summary.ledger_month_expense),
+            value: formatMoneyCompact(monthSummary.expense),
             label: '本月支出',
             meta: '按当前自然月累计',
         },
@@ -187,7 +187,6 @@ function renderActiveTaskItem(task) {
 }
 
 function renderCompletedTaskItem(task) {
-    const completedAt = task.completed_at;
     return `
         <article class="card dashboard-task-item is-completed">
             <span class="dashboard-task-complete-dot" aria-hidden="true"></span>
@@ -195,7 +194,7 @@ function renderCompletedTaskItem(task) {
                 <div class="dashboard-task-title is-done">${escapeHtml(task.title || '(无标题)')}</div>
                 <div class="dashboard-task-meta">
                     <span class="tag dashboard-meta-pill">已完成</span>
-                    ${completedAt ? `<span class="tag dashboard-meta-pill">${formatDateOnly(completedAt)} ${formatTime(completedAt)}</span>` : ''}
+                    <span class="tag dashboard-meta-pill">${formatDateOnly(task.completed_at)} ${formatTime(task.completed_at)}</span>
                 </div>
             </div>
         </article>`;
@@ -340,7 +339,7 @@ function buildDashboardMarkup(data) {
     return `
         <div class="page dashboard-page">
             ${buildHero(summary, monthSummary)}
-            ${renderSummaryCards(summary)}
+            ${renderSummaryCards(summary, monthSummary)}
             <div class="dashboard-grid">
                 <div class="dashboard-column">
                     ${renderMonthlyAgenda(data.events_agenda)}

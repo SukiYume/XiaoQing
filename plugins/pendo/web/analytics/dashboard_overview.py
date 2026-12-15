@@ -169,11 +169,10 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
 
     return {
         "summary": {
-            "events_month"        : events_month,
-            "tasks_pending"       : active_task_count,
-            "tasks_done_recent"   : recent_completed_count,
-            "ledger_month_expense": round(month_expense, 2),
-            "diary_recent"        : recent_diary_count,
+            "events_month"     : events_month,
+            "tasks_pending"    : active_task_count,
+            "tasks_done_recent": recent_completed_count,
+            "diary_recent"     : recent_diary_count,
         },
         "events_agenda": events_agenda,
         "tasks"        : {
