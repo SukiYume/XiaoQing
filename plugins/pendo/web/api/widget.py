@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from ...models.item import LedgerItem
 from ...services.db import Database
 from ...utils.currency import currency_label
+from ...utils.formatters import TRANSACTION_SIGNS
 from ...utils.time_utils import CN_WEEKDAYS, TimezoneHelper
 from ..analytics.event_schedule import build_event_schedule, event_display_fields
 from ..analytics.notes_overview import build_notes_widget_overview
@@ -70,7 +71,7 @@ def _ledger_amount_text(item: LedgerItem) -> str:
     """带收支方向的账目金额。"""
 
     amount = _format_amount(item.amount_cents / 100, item.currency)
-    return {"income": "+", "expense": "-", "transfer": "↔ "}[item.transaction_type] + amount
+    return TRANSACTION_SIGNS[item.transaction_type] + amount
 
 
 def _format_event_meta(entry: JsonObject) -> str:
