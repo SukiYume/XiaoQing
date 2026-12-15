@@ -642,7 +642,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         stopped = await runtime.stop(chat, rest, _actor(context, chat))
         return command_result(
             _stopped_text(stopped, empty="没有可以停止的任务。"),
-            "completed" if stopped else "error",
+            "completed" if isinstance(stopped, list) and stopped else "error",
         )
     if action == "history":
         if rest:

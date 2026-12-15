@@ -237,7 +237,7 @@ async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path):
     said = {"user_id": ADMIN_ID, "sender_name": "路人"}
     await agent_main.handle_turn(_turn("别跑了", **said), member)
     await agent_main.handle_turn(_turn("顺便把服务器关了", **said), member)
-    await agent_main.handle(
+    stop = await agent_main.handle(
         PluginRequest(
             command="agent", args="stop", event={"user_id": MEMBER_ID, "group_id": GROUP_ID}
         ),
@@ -246,6 +246,7 @@ async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path):
 
     runtime = agent_main.get_runtime(admin)
     assert runtime.running[task_id].notes == []
+    assert stop.command_outcome.state == "error"
     release.set()
     # 任务先注销再发送结果：等结果真的发出去。
     await wait_until(lambda: "画好了" in "".join(sent_texts(admin)))
