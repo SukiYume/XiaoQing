@@ -41,18 +41,20 @@ _OTHER_LOGGER_LEVEL = logging.WARNING
 _TOKEN_RE           = re.compile(r"[a-zA-Z0-9_.:/@+-]{1,128}")
 _PLAIN_NAME_RE      = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
 _CONTROL_RE         = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
-# 文本字段仅记录程序生成的操作标识，模型正文、凭据和其他自由文本统一屏蔽。
+# 文本字段仅记录程序生成的操作标识，模型正文、凭据和其他自由文本统一屏蔽。命令名和 node
+# 来自 plugin.json，可以是中文，由 ``_safe_value`` 单独放行。
 _LABEL_FIELDS = frozenset(
-    "channel channel_id method plugin component category stage kind status transport source field error_type command_name action reason_code code role task sandbox mode operation to_provider from_provider finish_reason_code config_status secrets_status model choice subject via state phase source_plugin segment_type quality day date provider profile from_profile to_profile input_kind difficulty item_type caller plugins target_kind target_type fallback error_kind error_code step result_type node dependency model_type verdict packages from_date to_date mime_type force_reason_code cached_source cached_quality analysis_source analysis_quality setting config_name service_name schedule_id used_profile task_id schedule".split()
+    "channel channel_id method plugin component category stage kind status transport source field error_type action reason_code code role task sandbox mode operation to_provider from_provider finish_reason_code config_status secrets_status model choice subject via state phase source_plugin segment_type quality day date provider profile from_profile to_profile input_kind difficulty item_type caller plugins target_kind target_type fallback error_kind error_code step result_type dependency model_type verdict packages from_date to_date mime_type force_reason_code cached_source cached_quality analysis_source analysis_quality setting config_name service_name schedule_id used_profile task_id schedule".split()
 )
-_NUMBER_FIELDS = frozenset(
-    "temperature top_p max_tokens max_retry count total failures attempts options distinct code status new episodes bytes revision added available batches candidates chats completion_tokens confirmed done dropped due events history_items items limit lines messages model_calls offers photos picked queued running sent steps superseded term_hits terms touched tries unfinished cached_tokens prompt_tokens semantic_attempt semantic_retry_limit generation n role_index self support unloaded port line column errno field_errors page operation_index failed minutes chars links rows dim exit_code return_code matches magnitude pets new_images http_status errors retcode threshold batch_size with_abstract targets remaining_minutes max_minutes keys new_repeaters new_pulses queue_ahead prompt_lines page_size minimum maximum max_attempts position deleted redacted length users groups attempted pages attempt contexts width height upstream_code cached_prompt_version analysis_prompt_version plugins rejected probability roll replies_last_minute max_replies_per_minute seconds_since_last_reply minutes_since".split()
+# 整数和浮点数显示原值的字段；名字以这些后缀结尾的不必列进清单。
+_NUMBER_SUFFIXES = ("_count", "_chars", "_length", "_ms", "_seconds", "_bytes", "_s", "_tokens")
+_NUMBER_FIELDS   = frozenset(
+    "temperature top_p max_retry count total failures attempts options distinct code status new episodes bytes revision added available batches candidates chats confirmed done dropped due events history_items items limit lines messages model_calls offers photos picked queued running sent steps superseded term_hits terms touched tries unfinished semantic_attempt semantic_retry_limit generation n role_index self support unloaded port line column errno field_errors page operation_index failed minutes chars links rows dim exit_code return_code matches magnitude pets new_images http_status errors retcode threshold batch_size with_abstract targets remaining_minutes max_minutes keys new_repeaters new_pulses queue_ahead prompt_lines page_size minimum maximum max_attempts position deleted redacted length users groups attempted pages attempt contexts width height upstream_code cached_prompt_version analysis_prompt_version plugins rejected probability roll replies_last_minute max_replies_per_minute seconds_since_last_reply minutes_since".split()
 )
 # 值是“名称 → 次数或秒数”的字段，每项展开成 ``字段.名称``。
 _COUNTS_FIELDS = frozenset(
     {"chars", "counters", "counts", "reasons", "rejected", "timings", "verdicts"}
 )
-_NUMBER_SUFFIXES = ("_count", "_chars", "_length", "_ms", "_seconds", "_bytes", "_s", "_tokens")
 
 
 class LoggingSettings(BaseModel):
