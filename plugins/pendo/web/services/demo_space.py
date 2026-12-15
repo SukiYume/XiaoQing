@@ -138,7 +138,7 @@ def _shift_datetime_text(value: str, days: int) -> str:
 def _transform_demo_record(
     record: dict[str, Any], id_map: dict[str, str], days: int
 ) -> dict[str, Any]:
-    """复制模板条目，同时平移日期并重写条目 ID 与内部引用。"""
+    """复制模板条目，换上新的条目 ID 并平移日期；模板里的笔记没有引用别的条目。"""
 
     transformed = {**record, "id": id_map[record["id"]]}
     for fields, shift in (
@@ -151,10 +151,6 @@ def _transform_demo_record(
     if "remind_times" in transformed:
         transformed["remind_times"] = [
             _shift_datetime_text(value, days) for value in transformed["remind_times"]
-        ]
-    if "related_items" in transformed:
-        transformed["related_items"] = [
-            id_map.get(value, value) for value in transformed["related_items"]
         ]
     return transformed
 
