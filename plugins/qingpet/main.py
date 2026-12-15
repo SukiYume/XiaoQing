@@ -329,7 +329,7 @@ def _apply_at_target(canonical_action: str, rest_args: str, event: dict[str, Any
 def _command_access_error(
     db: Database, user_id: str, group_id: int, canonical_action: str
 ) -> str | None:
-    """集中执行配置开关与用户封禁检查；群配置不可读时安全停用，管理命令仍可进入修复。"""
+    """集中执行配置开关与用户封禁检查；群配置不可读时所有命令都停用，管理命令另提示管理员修复配置行。"""
 
     if group_id == 0:
         return None

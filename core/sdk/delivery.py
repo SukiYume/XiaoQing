@@ -312,9 +312,12 @@ async def send_with_receipt(
     action: CanonicalAction,
     receipt: DeliveryReceipt,
 ) -> bool | None:
-    """发送带收据的 action，并确保返回的三态结果恰好结算一次。"""
+    """把收据挂到 ``action`` 上发送，返回送达、明确失败或不明（``None``），收据恰好结算一次。
 
-    # 异常由调用者按具体传输分类；超时可能表示结果未知，须保留其结算权。
+    交给 Core 发送的动作由 Core 按每条物理消息的实际结果结算收据：被暂存队列收下时等队列交出后结算，
+    发送中抛出异常时先结算再抛出。没有交给 Core 的动作，例如插件上下文直接拒绝的，在这里按返回值结算。
+    """
+
     action.receipt = receipt
     outcome        = await send_action(action)
     await receipt.record(outcome, fallback=True)
