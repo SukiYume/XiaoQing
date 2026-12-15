@@ -34,9 +34,8 @@ _LOCAL_METHOD = """产出和中间文件写在本会话工作目录里。其他�
 计算和数据处理使用工具实际运行；图片内容使用 read_image 获取。
 当前软件环境保持原样，安装或升级依赖需要发起人明确提出。"""
 
-_COMMANDS_ONLY_ENVIRONMENT = """- 发起人拥有 XiaoQing 命令权限，命令按本人身份执行。
-- Python、Shell、本机文件、SSH 和 Codex 需要 Bot 管理员身份。
-- 可以发送本次命令返回的文件。"""
+_COMMANDS_ONLY_ENVIRONMENT = """- 能用的是 XiaoQing 现成功能，命令按发起人本人的身份执行；可以发送本次命令返回的文件。
+- 跑代码、读写本机文件、SSH 和 Codex 这次都用不了。"""
 
 _COMMAND_HINT = "XiaoQing 现成功能（详细参数通过 xiaoqing_commands 查询）：\n{capabilities}"
 _SSH_HINT     = "远端操作使用 ssh_servers / ssh_run。"
@@ -114,7 +113,7 @@ def capability_summary(
 ) -> str:
     """列出各顶层入口的用法与用途，让判断与执行知道 XiaoQing 能做什么。
 
-    无权限的功能只显示用途和权限阻碍，便于准确识别请求；执行仍由 Core 校验。
+    这个人用不了的功能只显示用途和用不了，便于准确识别请求；执行仍由 Core 校验。
     """
 
     lines: list[str] = []
@@ -127,7 +126,7 @@ def capability_summary(
             help_text = help_text.split("。", 1)[0]
         scope = "（仅私聊）" if root.contexts == ("private",) else ""
         if not allowed:
-            scope += f"（当前身份无权使用，需要 {root.permission} 权限）"
+            scope += "（群管理员才能用）" if root.permission == "group_admin" else "（这次用不了）"
         usage   = root.usage.strip()
         command = usage if usage.startswith("/") else f"/{root.name}"
         lines.append(

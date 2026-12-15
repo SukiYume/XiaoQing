@@ -213,7 +213,7 @@ async def test_denied_catalog_and_command_report_blocked_without_running(tmp_pat
     tools = build_tools(env)
     for query in ("ssh", "qingssh", "shell", "codex", "问答库"):
         result = await execute_tool(tools, env, "xiaoqing_commands", {"query": query})
-        assert result.state == "blocked" and "权限" in result.content
+        assert result.state == "blocked"
     denied = await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/ssh list"]})
     assert denied.state == "blocked"
     runner.assert_not_awaited()
