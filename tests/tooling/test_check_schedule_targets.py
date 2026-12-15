@@ -57,13 +57,15 @@ def _write_tree(root: Path, files: dict[str, str]) -> None:
         target.write_text(text, encoding="utf-8")
 
 
-def _run(tmp_path: Path, remote: dict[str, str], local: dict[str, str]):
-    snapshot = tmp_path / "remote.bin"
-    snapshot.write_bytes(_snapshot(remote))
+def _run(tmp_path: Path, snapshot: bytes, local: dict[str, str]):
+    """按真实入口运行脚本：``snapshot`` 是远端快照的字节，``local`` 写成本机仓库。"""
+
+    path = tmp_path / "remote.bin"
+    path.write_bytes(snapshot)
     root = tmp_path / "local"
     _write_tree(root, local)
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--remote-snapshot", str(snapshot), "--root", str(root)],
+        [sys.executable, str(SCRIPT), "--remote-snapshot", str(path), "--root", str(root)],
         capture_output = True,
         text           = True,
         encoding       = "utf-8",
@@ -74,7 +76,7 @@ def _run(tmp_path: Path, remote: dict[str, str], local: dict[str, str]):
 def test_identical_targets_pass(tmp_path):
     files = _files(_config(overrides={"poll": [101, 102]}), _manifest(_schedule()))
 
-    result = _run(tmp_path, files, files)
+    result = _run(tmp_path, _snapshot(files), files)
 
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -87,7 +89,7 @@ def test_manifest_fields_that_do_not_decide_targets_may_differ_between_versions(
     older |= {"uses_services": ["service.removed_since"], "commands": [{"name": "old", "x": 1}]}
     remote = _files(config, json.dumps(older))
 
-    result = _run(tmp_path, remote, _files(config, _manifest(_schedule())))
+    result = _run(tmp_path, _snapshot(remote), _files(config, _manifest(_schedule())))
 
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -96,7 +98,7 @@ def test_a_dropped_deployment_override_that_falls_back_to_default_groups_blocks(
     remote = _files(_config(default=[900], overrides={"poll": [101, 102]}), _manifest(_schedule()))
     local = _files(_config(default=[900]), _manifest(_schedule()))
 
-    result = _run(tmp_path, remote, local)
+    result = _run(tmp_path, _snapshot(remote), local)
 
     assert result.returncode == 1
     assert "demo/poll" in result.stdout
@@ -182,24 +184,6 @@ def test_invalid_group_ids_are_reported_as_a_skipped_schedule():
     ],
 )
 def test_unreadable_remote_snapshot_fails_closed(tmp_path, snapshot: bytes):
-    path = tmp_path / "remote.bin"
-    path.write_bytes(snapshot)
-    (tmp_path / "local" / "config").mkdir(parents=True)
-    (tmp_path / "local" / "config" / "config.json").write_text("{}", encoding="utf-8")
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "--remote-snapshot",
-            str(path),
-            "--root",
-            str(tmp_path / "local"),
-        ],
-        capture_output = True,
-        text           = True,
-        encoding       = "utf-8",
-        check          = False,
-    )
+    result = _run(tmp_path, snapshot, {"config/config.json": "{}"})
 
     assert result.returncode == 2
