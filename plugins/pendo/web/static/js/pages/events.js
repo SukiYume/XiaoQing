@@ -141,11 +141,6 @@ function toInputDateTime(value, userTimeZone) {
     return _editorInstants.display(value, userTimeZone);
 }
 
-/** 未改动的字段沿用原时刻；改动过的字段严格把用户时区墙钟转换为唯一 UTC 时刻。 */
-function inputToIso(value, userTimeZone) {
-    return _editorInstants.resolve(value, userTimeZone);
-}
-
 function reminderRulesFromTimes(startTime, remindTimes) {
     const start   = zonedInstantEpoch(startTime);
     const offsets = new Set();
@@ -183,8 +178,8 @@ function restoreScrollPosition(scrollY) {
 }
 
 function renderHero() {
-    const summary = _state.overview?.summary || {};
-    const range   = currentRange();
+    const eventCount = _state.overview?.summary.event_count;
+    const range      = currentRange();
     return `
         ${pageHeader({
             eyebrow: 'SCHEDULE',
@@ -195,7 +190,7 @@ function renderHero() {
                     <button type="button" class="seg events-toggle-btn ${_state.viewMode === 'calendar' ? 'active' : ''}" data-view-mode="calendar" aria-pressed="${_state.viewMode === 'calendar'}">月历</button>
                     <button type="button" class="seg events-toggle-btn ${_state.viewMode === 'timeline' ? 'active' : ''}" data-view-mode="timeline" aria-pressed="${_state.viewMode === 'timeline'}">时间线</button>
                 </div>
-                ${summary.event_count ? `<span class="tag">${summary.event_count} 条日程</span>` : ''}
+                ${eventCount ? `<span class="tag">${eventCount} 条日程</span>` : ''}
                 <button type="button" class="btn btn-primary" id="events-add-top">＋ 新建日程</button>`,
         })}`;
 }
@@ -316,20 +311,8 @@ function kindPill(kind) {
 }
 
 function detailActionNoun(event) {
-    if (
-        event.kind === 'multi_node' ||
-        event.event_role === 'multi_node_child' ||
-        event.event_collection_kind === 'multi_node'
-    ) {
-        return '节点';
-    }
-    if (
-        event.kind === 'recurring' ||
-        event.event_role === 'recurring_occurrence' ||
-        event.event_collection_kind === 'recurring'
-    ) {
-        return '实例';
-    }
+    if (event.kind === 'multi_node') return '节点';
+    if (event.kind === 'recurring') return '实例';
     return '事件';
 }
 
@@ -339,16 +322,15 @@ function renderTimelineEntries(items, events) {
             const eventId = item.event_id;
             const event = events.get(eventId);
             const dotKind = item.kind === 'multi_node' ? 'multi-node' : item.kind === 'recurring' ? 'recurring' : '';
-            const collectionTitle = item.collection?.title || event.collection?.title || '';
+            const collectionTitle = item.collection?.title;
             // 重复日程的实例与集合同名，只写一次。
-            const nodeTitle = item.title || event.title || '(无标题)';
-            const title     = collectionTitle && collectionTitle !== nodeTitle
-                ? `${collectionTitle} · ${nodeTitle}`
-                : nodeTitle;
+            const title = collectionTitle && collectionTitle !== item.title
+                ? `${collectionTitle} · ${item.title}`
+                : item.title;
             const reminderTotal = item.reminder_total;
             return `
                 <article class="events-timeline-item">
-                    <div class="events-timeline-time">${escapeHtml(item.time_label || '全天')}</div>
+                    <div class="events-timeline-time">${escapeHtml(item.time_label)}</div>
                     <div class="events-timeline-track"><span class="events-timeline-dot ${dotKind}"></span></div>
                     <button type="button" class="card events-timeline-card" data-event-id="${escapeHtml(eventId)}" aria-label="查看日程：${escapeHtml(title)}">
                         <span class="events-timeline-title">${escapeHtml(title)}</span>
@@ -672,7 +654,7 @@ function collectEditorPayload(content, userTimeZone) {
     const reminderInputs = [...form.querySelectorAll('.events-editor-reminder-input')]
         .map((input) => input.value.trim())
         .filter(Boolean);
-    const remindTimes = reminderInputs.map((value) => inputToIso(value, userTimeZone));
+    const remindTimes = reminderInputs.map((value) => _editorInstants.resolve(value, userTimeZone));
 
     if (!title) throw new Error('请填写标题');
     if (remindTimes.some((value) => !value)) throw new Error('提醒时间格式无效');
@@ -687,7 +669,7 @@ function collectEditorPayload(content, userTimeZone) {
             const rawTime   = row.querySelector('.events-editor-node-time').value.trim();
             const nodeNotes = row.querySelector('.events-editor-node-notes').value.trim();
             if (!name && !rawTime && !nodeNotes) continue;
-            const time = inputToIso(rawTime, userTimeZone);
+            const time = _editorInstants.resolve(rawTime, userTimeZone);
             if (!name) throw new Error('请填写节点名称');
             if (!time) throw new Error(`节点“${name}”的时间格式无效`);
             nodes.push({ name, time, ...(nodeNotes ? { notes: nodeNotes } : {}) });
@@ -706,9 +688,9 @@ function collectEditorPayload(content, userTimeZone) {
             ...(row.notes ? { notes: row.notes } : {}),
         }));
     } else {
-        const startTime = inputToIso(form.querySelector('[name="start_time"]').value, userTimeZone);
+        const startTime = _editorInstants.resolve(form.querySelector('[name="start_time"]').value, userTimeZone);
         const rawEndTime = form.querySelector('[name="end_time"]').value.trim();
-        const endTime = inputToIso(rawEndTime, userTimeZone);
+        const endTime = _editorInstants.resolve(rawEndTime, userTimeZone);
         if (!startTime) throw new Error('请填写有效的开始时间');
         if (rawEndTime && !endTime) throw new Error('结束时间格式无效');
         if (endTime && endTime < startTime) throw new Error('结束时间不能早于开始时间');
@@ -1043,7 +1025,6 @@ export async function openEventDetail(eventId) {
         const res    = await api.get(`/events/${encodeURIComponent(eventId)}/detail`);
         const detail = res.data;
         const event  = detail.event;
-        if (!event) throw new Error('日程数据不完整');
         const actionNoun              = detailActionNoun(event);
         let stopReminderExpiryWatcher = () => {};
         const content                 = showModal('日程详情', safeHtml(renderDetailBody(detail)), {
@@ -1198,8 +1179,7 @@ function attachPageListeners() {
 
         const detailTrigger = event.target.closest('[data-open-detail], [data-event-id]');
         if (detailTrigger) {
-            const eventId = detailTrigger.dataset.openDetail || detailTrigger.dataset.eventId;
-            if (eventId) await openEventDetail(eventId);
+            await openEventDetail(detailTrigger.dataset.openDetail || detailTrigger.dataset.eventId);
             return;
         }
 

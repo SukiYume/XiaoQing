@@ -11,14 +11,7 @@ import {
 } from '../components/form.js';
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
 import { derivePresetRange } from '../utils/date_ranges.js';
-import {
-    errorMessage,
-    isoDate,
-    isValidDateInput,
-    pad2,
-    parseDate,
-    trimmedTextValue as textValue,
-} from '../utils/format.js';
+import { errorMessage, isoDate, isValidDateInput, pad2, parseDate, trimmedTextValue } from '../utils/format.js';
 import {
     createInstantMemory,
     fetchUserTimeZone,
@@ -28,7 +21,6 @@ import {
 } from '../utils/timezone.js';
 import { createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
-const TODAY           = () => parseDate(todayInUserTimeZone());
 const DEFAULT_FILTERS = Object.freeze({
     search: '',
     plan: '',
@@ -91,6 +83,9 @@ const _pendingTaskIds       = new Set();
 
 const isClosed = (task) => task.status !== 'open';
 
+// 已结束任务的结束时间：完成取完成时间，取消取取消时间。
+const taskEndedAt = (task) => task.completed_at || task.cancelled_at;
+
 function taskTextCategory(task) {
     return task.category === '未分类' ? '' : task.category;
 }
@@ -136,16 +131,16 @@ function formatShortDate(value) {
 }
 
 function buildTaskPayload(formData, userTimeZone, instants) {
-    const planDate = textValue(formData.plan_date);
+    const planDate = trimmedTextValue(formData.plan_date);
     if (planDate && !isValidDateInput(planDate)) throw new RangeError('请输入有效的计划日期，格式为 YYYY-MM-DD');
-    const deadline   = textValue(formData.deadline_at);
+    const deadline   = trimmedTextValue(formData.deadline_at);
     const deadlineAt = deadline ? instants.resolve(deadline, userTimeZone) : '';
     if (deadline && !deadlineAt) throw new RangeError('请输入有效的截止时间');
 
     return {
-        title: textValue(formData.title),
-        content: textValue(formData.content),
-        category: textValue(formData.category),
+        title: trimmedTextValue(formData.title),
+        content: trimmedTextValue(formData.content),
+        category: trimmedTextValue(formData.category),
         status: formData.status,
         priority: formData.priority,
         plan_date: planDate || null,
@@ -180,12 +175,11 @@ function sortTasks(tasks) {
 
 // 已结束的任务按结束时间从近到远。
 function sortDone(tasks) {
-    const endedAt = (task) => task.completed_at || task.cancelled_at || task.updated_at;
-    return [...tasks].sort((a, b) => endedAt(b).localeCompare(endedAt(a)));
+    return [...tasks].sort((a, b) => taskEndedAt(b).localeCompare(taskEndedAt(a)));
 }
 
 function filteredTasks() {
-    const keyword  = textValue(_filters.search).toLowerCase();
+    const keyword  = _filters.search.toLowerCase();
     const todayKey = todayInUserTimeZone();
     return _tasks.filter((task) => {
         if (!planDateMatches(task, todayKey)) return false;
@@ -196,7 +190,6 @@ function filteredTasks() {
             task.title,
             task.content,
             task.category,
-            taskTextCategory(task),
             taskPlanDateKey(task),
             task.deadline_at,
         ]
@@ -208,8 +201,8 @@ function filteredTasks() {
 
 // 筛选后在客户端重新分桶，保证列表、看板和概览数字使用同一份任务集合。
 function deriveDisplayModel(tasks) {
-    const today    = TODAY();
-    const todayKey = isoDate(today);
+    const todayKey = todayInUserTimeZone();
+    const today    = parseDate(todayKey);
     const next7End = new Date(today);
     next7End.setDate(next7End.getDate() + 7);
     const next7EndKey  = isoDate(next7End);
@@ -236,7 +229,7 @@ function deriveDisplayModel(tasks) {
         const day = new Date(today);
         day.setDate(day.getDate() - (6 - index));
         const key   = isoDate(day);
-        const count = done.filter((task) => zonedDateKey(task.completed_at || task.updated_at) === key).length;
+        const count = done.filter((task) => zonedDateKey(taskEndedAt(task)) === key).length;
         return { label: `${day.getMonth() + 1}/${day.getDate()}`, count };
     });
 
@@ -267,10 +260,10 @@ function deriveDisplayModel(tasks) {
         backlog_tasks: sortTasks(backlogTasks),
         closed_tasks: closedTasks,
         plan_load: planLoad,
+        open_tasks: sortTasks(active),
         text_category_count: new Set(active.map(taskTextCategory).filter(Boolean)).size,
         completion_bars: completionDays,
         match_count: tasks.length,
-        board_columns: { open: sortTasks(active), closed: closedTasks },
     };
 }
 
@@ -307,7 +300,7 @@ function renderInsights(model) {
                         <h3>执行状态</h3>
                         <p>查看当前推进情况、截止风险和完成节奏。</p>
                     </div>
-                        <div class="tag task-pill">${completion}% 完成率</div>
+                    <div class="tag task-pill">${completion}% 完成率</div>
                 </div>
                 <div class="tasks-panel-body">
                     <div class="tasks-stat-grid">
@@ -418,7 +411,7 @@ function taskRowHTML(task) {
     const textCategory = taskTextCategory(task);
     const planKey      = taskPlanDateKey(task);
     const scheduleText = closed
-        ? `${task.status === 'cancelled' ? '结束于' : '完成于'} · ${formatShortDate(task.completed_at || task.cancelled_at || task.updated_at)}`
+        ? `${task.status === 'cancelled' ? '结束于' : '完成于'} · ${formatShortDate(taskEndedAt(task))}`
         : task.deadline_at
           ? `${planKey < todayInUserTimeZone() ? '已滞后' : '截止'} · ${formatShortDate(task.deadline_at)}`
           : describePlanDate(planKey);
@@ -506,8 +499,8 @@ function boardCardHTML(task) {
 
 function renderBoardView(model) {
     const columns = [
-        { key: 'open', label: '未完成', color: 'var(--amber)' },
-        { key: 'closed', label: '已结束', color: 'var(--mint)' },
+        { key: 'open', label: '未完成', color: 'var(--amber)', tasks: model.open_tasks },
+        { key: 'closed', label: '已结束', color: 'var(--mint)', tasks: model.closed_tasks },
     ];
     return `
         <div class="tasks-board">
@@ -520,12 +513,12 @@ function renderBoardView(model) {
                             <span class="tasks-board-dot" style="background:${column.color};"></span>
                             ${column.label}
                         </div>
-                        <span class="tag tasks-board-count">${model.board_columns[column.key].length}</span>
+                        <span class="tag tasks-board-count">${column.tasks.length}</span>
                     </div>
                     <div class="tasks-board-list" data-col="${column.key}">
                         ${
-                            model.board_columns[column.key].length
-                                ? model.board_columns[column.key].map(boardCardHTML).join('')
+                            column.tasks.length
+                                ? column.tasks.map(boardCardHTML).join('')
                                 : `<div class="empty tasks-empty">暂无任务</div>`
                         }
                     </div>
@@ -629,7 +622,7 @@ export async function openTaskModal(task = null) {
         if (task) {
             if (field.name === 'deadline_at') value = deadlineValue;
             else if (field.name === 'category') value = taskTextCategory(task);
-            else value = task[field.name] ?? field.value ?? '';
+            else value = task[field.name] ?? '';
         } else if (field.name === 'plan_date') {
             value = defaults.plan_date;
         }
@@ -756,12 +749,12 @@ function attachListeners() {
 
     const search = _container.querySelector('#tasks-filter-search');
     search.onchange = () => {
-        _filters.search = textValue(search.value);
+        _filters.search = search.value.trim();
         renderPage();
     };
 
     const updateCustomDate = (key, input) => {
-        const value = textValue(input.value);
+        const value = input.value.trim();
         if (!isValidDateInput(value)) {
             input.setCustomValidity('请输入有效日期，格式为 YYYY-MM-DD');
             input.reportValidity();
@@ -819,11 +812,10 @@ function attachListeners() {
             zone.addEventListener('drop', async (event) => {
                 event.preventDefault();
                 zone.classList.remove('drag-over');
-                const taskId = _dragTaskId || event.dataTransfer.getData('text/plain');
-                const task   = _tasks.find((item) => item.id === taskId);
+                const task = _tasks.find((item) => item.id === _dragTaskId);
                 if (!task) return;
                 const nextStatus = zone.dataset.col === 'open' ? 'open' : task.status === 'open' ? 'done' : task.status;
-                await updateTaskStatus(taskId, nextStatus);
+                await updateTaskStatus(task.id, nextStatus);
             });
         });
     }

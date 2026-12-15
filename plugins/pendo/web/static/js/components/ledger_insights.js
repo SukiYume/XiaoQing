@@ -12,6 +12,25 @@ const FOCUS_COPY = Object.freeze({
 
 const CHART_PALETTE = Object.freeze(categoryColors('red'));
 
+// 洞察接口请求失败时显示的空状态，字段与接口返回一致。
+const EMPTY_INSIGHTS = Object.freeze({
+    currency: 'CNY',
+    summary: {
+        focus_transaction_type: 'expense',
+        focus_total: 0,
+        average_focus_amount: 0,
+        bucket_mode: 'day',
+        peak_bucket_label: '',
+        peak_bucket_total: 0,
+        delta_label: '无对比周期',
+        delta_vs_previous: null,
+        first_occurrence: false,
+    },
+    expense_timeline: [],
+    expense_categories: [],
+    expense_candles: [],
+});
+
 function formatPercent(value, focusLabel, firstOccurrence) {
     // 首次发生由后端单独标记；比例 1 就是正常的 +100%。
     if (firstOccurrence) return `首次有${focusLabel}`;
@@ -19,13 +38,6 @@ function formatPercent(value, focusLabel, firstOccurrence) {
 
     const percent = Math.abs(value) * 100;
     return `${value >= 0 ? '+' : '-'}${percent.toFixed(percent >= 10 ? 0 : 1)}%`;
-}
-
-function formatAxisLabel(key) {
-    const text = String(key ?? '');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
-    const [, month, day] = text.split('-');
-    return `${Number(month)}/${Number(day)}`;
 }
 
 function renderMoneyAxis(ticks, left, currency) {
@@ -160,7 +172,7 @@ function buildRingSvg(categories, total, centerLabel, currency) {
     const remainingTotal = categories.slice(5).reduce((sum, item) => sum + item.total, 0);
     const segments       = [...topCategories];
     if (remainingTotal > 0) {
-        segments.push({ category: '其他', total: remainingTotal, count: 0 });
+        segments.push({ category: '其他', total: remainingTotal });
     }
 
     const segmentTotal = segments.reduce((sum, item) => sum + item.total, 0);
@@ -168,10 +180,8 @@ function buildRingSvg(categories, total, centerLabel, currency) {
     let startAngle     = 0;
     const arcs         = segments
         .map((item, index) => {
-            const share = displayTotal ? item.total / displayTotal : 0;
-            const slice = Math.min(share * 360, 360);
-            if (slice <= 0) return '';
-
+            const share    = item.total / displayTotal;
+            const slice    = share * 360;
             const endAngle = startAngle + slice;
             const path     = slice >= 359.999
                     ? fullRingPath(cx, cy, outerRadius, innerRadius)
@@ -215,7 +225,7 @@ function buildHotspots(categories, total, currency) {
             ${categories
                 .slice(0, 5)
                 .map((item, index) => {
-                    const share    = Math.min((item.total / denominator) * 100, 100);
+                    const share    = (item.total / denominator) * 100;
                     const barWidth = Math.max(share, 8);
                     return `
                         <div class="card ledger-hotspot-row">
@@ -234,7 +244,7 @@ function buildHotspots(categories, total, currency) {
         </div>`;
 }
 
-function buildCandleSvg(candles, domainKeys, currency) {
+function buildCandleSvg(candles, timeline, currency) {
     const width       = 500;
     const height      = 200;
     const pad         = { top: 18, right: 18, bottom: 28, left: 48 };
@@ -245,10 +255,10 @@ function buildCandleSvg(candles, domainKeys, currency) {
     const spread      = Math.max(maxValue - minValue, 1);
 
     // 横轴包含零支出的日期，蜡烛按键落在对应位置。
-    const domainIndex = new Map(domainKeys.map((key, index) => [key, index]));
-    const domainStep = domainKeys.length > 1 ? innerWidth / (domainKeys.length - 1) : innerWidth;
+    const domainIndex     = new Map(timeline.map((point, index) => [point.key, index]));
+    const domainStep      = timeline.length > 1 ? innerWidth / (timeline.length - 1) : innerWidth;
     const xForDomainIndex = (index) =>
-        domainKeys.length <= 1 ? pad.left + innerWidth / 2 : pad.left + domainStep * index;
+        timeline.length <= 1 ? pad.left + innerWidth / 2 : pad.left + domainStep * index;
     const candleWidth = Math.max(4, Math.min(12, domainStep * 0.34));
     const ticks       = [1, 0.66, 0.33, 0].map((ratio) => ({
         value: minValue + spread * ratio,
@@ -281,12 +291,12 @@ function buildCandleSvg(candles, domainKeys, currency) {
         })
         .join('');
 
-    const labelIndexes = new Set(evenIndexes(domainKeys.length, 5));
-    const labels       = domainKeys
-        .map((key, index) => {
+    const labelIndexes = new Set(evenIndexes(timeline.length, 5));
+    const labels       = timeline
+        .map((point, index) => {
             if (!labelIndexes.has(index)) return '';
             const x = xForDomainIndex(index);
-            return `<text x="${x.toFixed(2)}" y="${height - 6}" text-anchor="middle">${escapeHtml(formatAxisLabel(key))}</text>`;
+            return `<text x="${x.toFixed(2)}" y="${height - 6}" text-anchor="middle">${escapeHtml(point.label)}</text>`;
         })
         .join('');
 
@@ -301,24 +311,24 @@ function buildCandleSvg(candles, domainKeys, currency) {
 
 export function renderLedgerInsightsPanel(data) {
     const {
-        currency          = 'CNY',
-        summary           = {},
-        expense_timeline  : timeline = [],
-        expense_categories: allCategories = [],
-        expense_candles   : candles = [],
-    } = data ?? {};
-    const { focus_transaction_type: focusTransactionType = 'expense', first_occurrence: firstOccurrence } = summary;
+        currency,
+        summary,
+        expense_timeline  : timeline,
+        expense_categories: allCategories,
+        expense_candles   : candles,
+    } = data ?? EMPTY_INSIGHTS;
+    const { focus_transaction_type: focusTransactionType, first_occurrence: firstOccurrence } = summary;
     const { label: focusLabel, verb: focusVerb } = FOCUS_COPY[focusTransactionType];
     const bucketLabel = summary.bucket_mode === 'month' ? '按月' : '按日';
 
     const categories = allCategories
         .filter((item) => item.total > 0)
         .map((item) => ({ ...item, category: item.category || '未分类' }));
-    const focusTotal = summary.focus_total ?? 0;
+    const focusTotal = summary.focus_total;
     const peakLabel  = summary.peak_bucket_label || '暂无峰值';
-    const deltaValue = summary.delta_vs_previous ?? null;
+    const deltaValue = summary.delta_vs_previous;
     const deltaText  = formatPercent(deltaValue, focusLabel, firstOccurrence);
-    const deltaLabel = summary.delta_label || '较上一周期';
+    const deltaLabel = summary.delta_label;
     const deltaClass = firstOccurrence ? 'is-up' : deltaValue == null ? '' : deltaValue >= 0 ? 'is-up' : 'is-down';
 
     const trendCard = timeline.some((point) => point.total > 0)
@@ -338,12 +348,12 @@ export function renderLedgerInsightsPanel(data) {
                     </div>
                     <div class="card ledger-pulse-metric">
                         <span class="ledger-pulse-label">单笔均值</span>
-                        <strong class="readout">${escapeHtml(formatAmount(summary.average_focus_amount ?? 0, currency))}</strong>
+                        <strong class="readout">${escapeHtml(formatAmount(summary.average_focus_amount, currency))}</strong>
                     </div>
                     <div class="card ledger-pulse-metric">
                         <span class="ledger-pulse-label">峰值时段</span>
                         <strong class="readout">${escapeHtml(peakLabel)}</strong>
-                        <small>${escapeHtml(formatMoneyCompact(summary.peak_bucket_total ?? 0, currency))}</small>
+                        <small>${escapeHtml(formatMoneyCompact(summary.peak_bucket_total, currency))}</small>
                     </div>
                     <div class="card ledger-pulse-metric">
                         <span class="ledger-pulse-label">${escapeHtml(deltaLabel)}</span>
@@ -401,7 +411,7 @@ export function renderLedgerInsightsPanel(data) {
                         <p>每个时段单笔${focusLabel}的开高低收</p>
                     </div>
                 </div>
-                ${buildCandleSvg(candles, timeline.map((item) => item.key), currency)}
+                ${buildCandleSvg(candles, timeline, currency)}
             </section>`
         : renderEmptyCard(
               `${focusLabel} K 线`,

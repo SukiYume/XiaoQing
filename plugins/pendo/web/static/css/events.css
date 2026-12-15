@@ -103,8 +103,7 @@
 .events-editor-field.full { grid-column: 1 / -1; }
 .events-editor-field label { font-size: 12px; font-weight: 700; color: var(--muted); }
 .events-editor-field input,
-.events-editor-field textarea,
-.events-editor-field select { width: 100%; border: 1px solid var(--line); background: var(--raise); padding: 10px 12px; font-size: 14px; color: var(--text); }
+.events-editor-field textarea { width: 100%; border: 1px solid var(--line); background: var(--raise); padding: 10px 12px; font-size: 14px; color: var(--text); }
 .events-editor-field textarea { min-height: 100px; resize: vertical; }
 .events-editor-mode { display: inline-flex; gap: 6px; flex-wrap: wrap; padding: 4px; background: var(--sunken); border: 1px solid var(--line); }
 .events-editor-rows { display: flex; flex-direction: column; gap: 8px; }

@@ -12,13 +12,8 @@ import {
 import { renderPagination } from '../components/pagination.js';
 import { renderLedgerInsightsPanel } from '../components/ledger_insights.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
-import {
-    errorMessage,
-    finiteNumber,
-    formatAmount as baseFormatAmount,
-    isValidDateInput,
-} from '../utils/format.js';
-import { derivePresetRange, fetchItemRangeBounds } from '../utils/date_ranges.js';
+import { errorMessage, finiteNumber, formatAmount, isValidDateInput } from '../utils/format.js';
+import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { todayInUserTimeZone } from '../utils/timezone.js';
 import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
@@ -38,13 +33,7 @@ const TRANSACTION_TYPE_OPTIONS = Object.entries(TRANSACTION_STYLES).map(([value,
 }));
 const DATE_FILTER_OPTIONS = Object.freeze([
     { value: 'today', label: '今天' },
-    { value: 'week', label: '本周' },
-    { value: 'month', label: '本月' },
-    { value: 'quarter', label: '本季' },
-    { value: 'year', label: '今年' },
-    { value: 'last_year', label: '去年' },
-    { value: 'custom', label: '自定义' },
-    { value: 'all', label: '全部' },
+    ...RANGE_PRESET_OPTIONS.map(({ key, label }) => ({ value: key, label })),
 ]);
 const DATE_FILTER_LABELS = Object.freeze(
     Object.fromEntries(DATE_FILTER_OPTIONS.map(({ value, label }) => [value, label])),
@@ -95,10 +84,6 @@ let _unsubscribeDataChanges = null;
 
 // ── 数据边界与筛选参数 ───────────────────────────────────────────────────────
 
-function formatAmount(value, currency = _summaryData.currency || 'CNY') {
-    return baseFormatAmount(value, currency);
-}
-
 function dateRangeForFilter(filter) {
     const range = derivePresetRange(filter, {
         today: todayInUserTimeZone(),
@@ -122,7 +107,7 @@ function compareModeForFilter(filter) {
 }
 
 function parseAmountInput(value, { allowZero = true } = {}) {
-    const text = String(value ?? '').trim();
+    const text = value.trim();
     if (!AMOUNT_PATTERN.test(text)) return null;
     const amount = Number(text);
     return !Number.isFinite(amount) || (!allowZero && amount === 0) ? null : amount;
@@ -225,7 +210,7 @@ function renderSummaryCards() {
             <div class="tile ledger-summary-card ${kind}">
                 <span class="ledger-summary-icon" aria-hidden="true"><span class="pixel-icon" data-icon="${kind}"></span></span>
                 <div class="ledger-summary-label">${label}</div>
-                <div class="readout ledger-summary-value ${amountClass}">${formatAmount(amount)}</div>
+                <div class="readout ledger-summary-value ${amountClass}">${formatAmount(amount, _currency)}</div>
             </div>`,
                 )
                 .join('')}
@@ -235,9 +220,9 @@ function renderSummaryCards() {
 function captureQuickAddDraft() {
     const root = _container?.querySelector('#ledger-quick-add');
     if (!root) return;
-    const read = (selector) => String(root.querySelector(selector)?.value ?? '');
+    const read = (selector) => root.querySelector(selector).value;
     _quickAddDraft = {
-        type: root.querySelector('#qa-transaction-type')?.dataset.value || 'expense',
+        type: root.querySelector('#qa-transaction-type').dataset.value,
         amount: read('#qa-amount'),
         title: read('#qa-title'),
         category: read('#qa-category'),
@@ -249,7 +234,6 @@ function captureQuickAddDraft() {
 }
 
 function renderQuickAdd() {
-    const today      = todayInUserTimeZone();
     const draft      = _quickAddDraft || {};
     const keep       = (key) => escapeHtml(draft[key] ?? '');
     const typeSelect = renderCustomSelect({
@@ -291,7 +275,7 @@ function renderQuickAdd() {
             </div>
             <div class="ledger-qa-field ledger-qa-field--date">
                 <label class="ledger-qa-label" for="qa-date">日期</label>
-                <input type="text" id="qa-date" value="${escapeHtml(draft.date || today)}" inputmode="numeric" placeholder="YYYY-MM-DD" aria-label="记账日期">
+                <input type="text" id="qa-date" value="${escapeHtml(draft.date || todayInUserTimeZone())}" inputmode="numeric" placeholder="YYYY-MM-DD" aria-label="记账日期">
             </div>
             <div class="ledger-qa-action">
                 <button type="button" class="ledger-qa-submit" id="qa-submit">+ 记录</button>
@@ -459,18 +443,15 @@ function renderPage() {
             </div>
         </div>`;
 
-    const paginationEl = _container.querySelector('#ledger-pagination');
-    if (paginationEl) {
-        renderPagination(paginationEl, {
-            page: _page,
-            pageSize: PAGE_SIZE,
-            total: _total,
-            onChange: async (newPage) => {
-                _page = newPage;
-                await loadAndRender();
-            },
-        });
-    }
+    renderPagination(_container.querySelector('#ledger-pagination'), {
+        page: _page,
+        pageSize: PAGE_SIZE,
+        total: _total,
+        onChange: async (newPage) => {
+            _page = newPage;
+            await loadAndRender();
+        },
+    });
 
     attachListeners();
 }
@@ -478,17 +459,14 @@ function renderPage() {
 // ── 页面交互 ─────────────────────────────────────────────────────────────────
 
 function attachListeners() {
-    if (!_container) return;
-    const root      = _container;
-    const addButton = root.querySelector('#ledger-add-top');
-    if (addButton) addButton.onclick = () => {
-        const editor = root.querySelector('#ledger-compose');
-        if (editor) editor.open = true;
-        root.querySelector('#qa-amount')?.focus();
+    const root = _container;
+    root.querySelector('#ledger-add-top').onclick = () => {
+        root.querySelector('#ledger-compose').open = true;
+        root.querySelector('#qa-amount').focus();
     };
     const currencyInput = root.querySelector('#filter-currency');
     const applyCurrency = async () => {
-        const currency = String(currencyInput?.value || '').trim().toUpperCase();
+        const currency = currencyInput.value.trim().toUpperCase();
         if (!/^[A-Z]{3}$/.test(currency)) {
             showToast('请输入三个字母的币种代码，如 CNY、USD', 'warning');
             return;
@@ -499,16 +477,12 @@ function attachListeners() {
         await loadAndRender();
     };
     bindEnterAction(currencyInput, applyCurrency);
-    const currencyApply = root.querySelector('#filter-currency-apply');
-    if (currencyApply) currencyApply.onclick = applyCurrency;
+    root.querySelector('#filter-currency-apply').onclick = applyCurrency;
 
-    const qaSubmit = root.querySelector('#qa-submit');
-    if (qaSubmit) qaSubmit.addEventListener('click', handleQuickAdd);
+    root.querySelector('#qa-submit').addEventListener('click', handleQuickAdd);
 
     for (const id of ['qa-amount', 'qa-title', 'qa-category', 'qa-account', 'qa-counter', 'qa-merchant', 'qa-date']) {
-        const input = root.querySelector(`#${id}`);
-        if (!input) continue;
-        input.addEventListener('keydown', (event) => {
+        root.querySelector(`#${id}`).addEventListener('keydown', (event) => {
             if (event.key !== 'Enter' || event.isComposing) return;
             event.preventDefault();
             void handleQuickAdd();
@@ -532,12 +506,12 @@ function attachListeners() {
             await loadAndRender();
         },
         'filter-category': async (value) => {
-            _categoryFilter = String(value ?? '');
+            _categoryFilter = value;
             _page = 1;
             await loadAndRender();
         },
         'filter-account': async (value) => {
-            _accountFilter = String(value ?? '');
+            _accountFilter = value;
             _page = 1;
             await loadAndRender();
         },
@@ -545,10 +519,9 @@ function attachListeners() {
 
     const dateStart            = root.querySelector('#filter-date-start');
     const dateEnd              = root.querySelector('#filter-date-end');
-    const dateApply            = root.querySelector('#filter-date-apply');
     const applyCustomDateRange = async () => {
-        const nextStart = dateStart?.value.trim() || '';
-        const nextEnd   = dateEnd?.value.trim() || '';
+        const nextStart = dateStart.value.trim();
+        const nextEnd   = dateEnd.value.trim();
         if (!isValidDateInput(nextStart) || !isValidDateInput(nextEnd)) {
             showToast('请输入有效日期，格式为 YYYY-MM-DD', 'warning');
             return;
@@ -564,17 +537,14 @@ function attachListeners() {
     };
     bindEnterAction(dateStart, applyCustomDateRange);
     bindEnterAction(dateEnd, applyCustomDateRange);
-    if (dateApply) dateApply.addEventListener('click', applyCustomDateRange);
+    root.querySelector('#filter-date-apply').addEventListener('click', applyCustomDateRange);
 
     for (const id of ['filter-amount-min', 'filter-amount-max']) {
-        const input = root.querySelector(`#${id}`);
-        if (!input) continue;
-        input.addEventListener('input', () => {
+        root.querySelector(`#${id}`).addEventListener('input', () => {
             clearTimeout(_amountDebounceTimer);
             _amountDebounceTimer = setTimeout(async () => {
-                if (_container !== root) return;
-                const nextMin   = root.querySelector('#filter-amount-min')?.value.trim() || '';
-                const nextMax   = root.querySelector('#filter-amount-max')?.value.trim() || '';
+                const nextMin   = root.querySelector('#filter-amount-min').value.trim();
+                const nextMax   = root.querySelector('#filter-amount-max').value.trim();
                 const minAmount = nextMin ? parseAmountInput(nextMin) : null;
                 const maxAmount = nextMax ? parseAmountInput(nextMax) : null;
                 if ((nextMin && minAmount === null) || (nextMax && maxAmount === null)) {
@@ -594,9 +564,7 @@ function attachListeners() {
     }
 
     for (const id of ['ledger-sort-date', 'ledger-sort-amount']) {
-        const btn = root.querySelector(`#${id}`);
-        if (!btn) continue;
-        btn.addEventListener('click', async () => {
+        root.querySelector(`#${id}`).addEventListener('click', async () => {
             const nextMode = id === 'ledger-sort-amount' ? 'amount' : 'date';
             if (_sortMode === nextMode) return;
             _sortMode = nextMode;
@@ -605,23 +573,18 @@ function attachListeners() {
         });
     }
 
-    const list = root.querySelector('#ledger-list');
-    if (list) {
-        list.addEventListener('click', async (event) => {
-            const editBtn   = event.target.closest('.btn-edit-ledger');
-            const deleteBtn = event.target.closest('.btn-delete-ledger');
-            const openBtn   = event.target.closest('[data-open-ledger]');
-            if (editBtn) {
-                const item = _items.find((entry) => entry.id === editBtn.dataset.id);
-                if (item) openEditModal(item);
-            } else if (deleteBtn) {
-                await handleDelete(deleteBtn.dataset.id);
-            } else if (openBtn) {
-                const item = _items.find((entry) => entry.id === openBtn.dataset.openLedger);
-                if (item) openDetailModal(item);
-            }
-        });
-    }
+    root.querySelector('#ledger-list').addEventListener('click', async (event) => {
+        const editBtn   = event.target.closest('.btn-edit-ledger');
+        const deleteBtn = event.target.closest('.btn-delete-ledger');
+        const openBtn   = event.target.closest('[data-open-ledger]');
+        if (editBtn) {
+            openEditModal(_items.find((entry) => entry.id === editBtn.dataset.id));
+        } else if (deleteBtn) {
+            await handleDelete(deleteBtn.dataset.id);
+        } else if (openBtn) {
+            openDetailModal(_items.find((entry) => entry.id === openBtn.dataset.openLedger));
+        }
+    });
 }
 
 // ── 快速记账 ─────────────────────────────────────────────────────────────────
@@ -828,7 +791,7 @@ function openEditModal(item) {
 // ── 删除记录 ─────────────────────────────────────────────────────────────────
 
 function handleDelete(id, reopenEditor) {
-    const label = _items.find((entry) => entry.id === id)?.title?.trim() || '这条记录';
+    const label = _items.find((entry) => entry.id === id)?.title.trim() || '这条记录';
     return confirmAndDelete({
         path: `/items/${encodeURIComponent(id)}`,
         type: 'ledger',

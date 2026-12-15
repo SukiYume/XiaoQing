@@ -31,7 +31,6 @@
 .ledger-panel { min-width: 0; overflow: visible; }
 .ledger-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 16px 0; }
 .ledger-panel-head h3 { margin: 0; font-size: 16px; line-height: 1.6; font-weight: 780; color: var(--cream); }
-.ledger-panel-head p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .ledger-panel-body { padding: 14px 16px 16px; }
 .ledger-compose-toggle { padding: 16px 16px 0; font-size: 16px; font-weight: 700; cursor: pointer; }
 #ledger-compose:not([open]) .ledger-compose-toggle { padding-bottom: 16px; }
@@ -174,7 +173,6 @@
 .ledger-row:hover { background: var(--sunken); }
 .ledger-dir-icon { font-size: 16px; flex-shrink: 0; width: 22px; text-align: center; }
 .ledger-row-main { flex: 1; min-width: 0; overflow: hidden; display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: transparent; text-align: left; font: inherit; cursor: pointer; }
-.ledger-row-main:disabled { cursor: default; }
 .ledger-row-title { display: block; max-width: 100%; font-size: 14px; font-weight: 500; color: var(--cream); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ledger-row-meta { display: block; max-width: 100%; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ledger-row-amount { font-size: 15px; font-weight: 700; flex-shrink: 0; min-width: 80px; text-align: right; }
