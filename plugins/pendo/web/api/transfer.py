@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import date
 from typing import Annotated, Any, Final, Literal
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
@@ -80,7 +80,7 @@ def resolve_range(selection: ExportSelection, zone: ZoneInfo) -> tuple[date | No
     preset = selection.preset.strip()
     if preset == "all":
         return None, None
-    if (bounds := preset_range(preset, datetime.now(zone).date())) is not None:
+    if (bounds := preset_range(preset, TimezoneHelper.now(zone).date())) is not None:
         return bounds
     if preset != "custom":
         raise HTTPException(status_code=422, detail=f"Unsupported export preset: {preset}")
@@ -322,7 +322,7 @@ def download_export(
         db, owner_id, body.selection, zone
     )
     bundle_bytes = _build_bundle_bytes(records_by_type, body.selection, start, end, zone)
-    filename     = f"pendo-export-{datetime.now(zone):%Y-%m-%d}.pendo.zip"
+    filename     = f"pendo-export-{TimezoneHelper.now(zone):%Y-%m-%d}.pendo.zip"
 
     db.log_transfer(
         owner_id       = owner_id,
