@@ -20,6 +20,14 @@ CommandPermission = Literal["public", "bot_admin", "group_admin"]
 CommandEffect = Literal["read", "write", "send", "delete", "execute"]
 
 
+def canonical_plugin_name(raw: str) -> str:
+    """插件名：小写 ASCII 的 Python 标识符，和目录名、模块名、数据目录名一致。"""
+
+    if not (raw.isascii() and raw.isidentifier() and raw == raw.lower()):
+        raise ValueError("plugin name must be one lowercase ASCII Python identifier")
+    return raw
+
+
 def _validate_command_token(value: str, *, description: str) -> str:
     """校验用户可见的命令词；允许中文和连字符，但禁止层级分隔符与空白。"""
 
@@ -304,11 +312,7 @@ class PluginManifest(BaseModel):
     @field_validator("name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
-        """插件名是小写 ASCII 的 Python 标识符，和目录名、模块名、数据目录名一致。"""
-
-        if not (value.isascii() and value.isidentifier() and value == value.lower()):
-            raise ValueError("plugin name must be one lowercase ASCII Python identifier")
-        return value
+        return canonical_plugin_name(value)
 
     @field_validator("forget", "owner_data")
     @classmethod

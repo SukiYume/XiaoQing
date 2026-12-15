@@ -34,7 +34,6 @@ DEFAULT_BOT_NAME_RESPONSES_LIST = ["叫我干嘛", "嗯？", "在的~", "有事�
 
 # 插件安全边界
 PLUGIN_INIT_TIMEOUT_SECONDS = 30.0  # 插件 init、shutdown 单次回调的时限
-VALID_PLUGIN_NAME_PATTERN   = r"^[a-zA-Z0-9_]+$"  # 插件名称只能包含字母数字下划线
 
 # 消息长度与发送节奏
 MAX_MESSAGE_TEXT_LENGTH = 3000  # 单条消息最大文本长度（通道默认值）
