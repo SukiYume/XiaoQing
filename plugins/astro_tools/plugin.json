@@ -52,7 +52,7 @@
                         {
                             "name": "help",
                             "aliases": ["帮助"],
-                            "help": "显示天文工具总帮助",
+                            "help": "显示这个子命令的用法",
                             "usage": "/astro time help",
                             "match": "exact",
                             "examples": ["/astro time help"],
@@ -85,7 +85,7 @@
                         {
                             "name": "help",
                             "aliases": ["帮助"],
-                            "help": "显示天文工具总帮助",
+                            "help": "显示这个子命令的用法",
                             "usage": "/astro coord help",
                             "match": "exact",
                             "examples": ["/astro coord help"],
@@ -104,7 +104,7 @@
                         {
                             "name": "help",
                             "aliases": ["帮助"],
-                            "help": "显示天文工具总帮助",
+                            "help": "显示这个子命令的用法",
                             "usage": "/astro convert help",
                             "match": "exact",
                             "examples": ["/astro convert help"],
@@ -123,7 +123,7 @@
                         {
                             "name": "help",
                             "aliases": ["帮助"],
-                            "help": "显示天文工具总帮助",
+                            "help": "显示这个子命令的用法",
                             "usage": "/astro redshift help",
                             "match": "exact",
                             "examples": ["/astro redshift help"],
@@ -253,7 +253,7 @@
                         {
                             "name": "help",
                             "aliases": ["帮助"],
-                            "help": "显示天文工具总帮助",
+                            "help": "显示这个子命令的用法",
                             "usage": "/astro formula help",
                             "match": "exact",
                             "examples": ["/astro formula help"],
@@ -352,7 +352,7 @@
                         {
                             "name": "help",
                             "aliases": ["帮助"],
-                            "help": "显示天文工具总帮助",
+                            "help": "显示这个子命令的用法",
                             "usage": "/astro obj help",
                             "match": "exact",
                             "examples": ["/astro obj help"],
@@ -496,7 +496,7 @@
                         {
                             "name": "help",
                             "aliases": ["帮助"],
-                            "help": "显示天文工具总帮助",
+                            "help": "显示这个子命令的用法",
                             "usage": "/astro const help",
                             "match": "exact",
                             "examples": ["/astro const help"],
