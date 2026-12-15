@@ -13,8 +13,6 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, Protocol, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from core.sdk.plugin_base import run_sync
-
 CN_WEEKDAYS: Final[tuple[str, ...]] = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 # 日历关键字：英文写法 → (同义的中文写法, 列表标题里的叫法)
 CALENDAR_KEYWORDS: Final = {
@@ -250,13 +248,6 @@ def normalize_item_datetimes_for_storage(
             if value not in (None, "")
         ]
     return normalized
-
-
-async def get_user_local_wall_time(user_id: str, db: UserTimezoneSettingsReader) -> datetime:
-    """在线程池读取用户时区，并返回供日期规则使用的朴素墙钟时间。"""
-
-    current = cast(datetime, await run_sync(now_in_timezone, user_id, db))
-    return current.replace(tzinfo=None)
 
 
 def get_user_now_from_settings(settings: dict[str, Any], current_utc: datetime) -> datetime:

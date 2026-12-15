@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
+from zoneinfo import ZoneInfo
 
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
@@ -16,6 +17,7 @@ from ..models.item import DiaryItem, Item, ItemType
 from ..services import item_operations
 from .error_handlers import error_result
 from .formatters import TYPE_LABELS
+from .time_utils import TimezoneHelper
 
 if TYPE_CHECKING:
     from ..services.db import Database
@@ -66,6 +68,10 @@ class DbOpsMixin:
     """依赖 ``self.db``，在工作线程里读写条目。"""
 
     db: Database
+
+    async def _user_zone(self, user_id: str) -> ZoneInfo:
+        """用户时区；设置在工作线程里读，数据库加锁等待时不占住事件循环。"""
+        return cast(ZoneInfo, await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db))
 
     @staticmethod
     def _single_token_error(value: str, message: str) -> dict[str, str] | None:

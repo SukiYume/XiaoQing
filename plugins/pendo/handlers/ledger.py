@@ -33,7 +33,6 @@ from ..utils.time_utils import (
     CALENDAR_KEYWORDS,
     TimezoneHelper,
     calendar_keyword,
-    get_user_local_wall_time,
     parse_time_range,
 )
 from ..utils.validators import (
@@ -906,8 +905,8 @@ class LedgerHandler(DbOpsMixin):
         - page:N   -> 显示第N页
         """
         try:
-            filters  = self._parse_list_filters(filter_str)
-            user_now = await get_user_local_wall_time(user_id, self.db)
+            filters = self._parse_list_filters(filter_str)
+            user_now = TimezoneHelper.now(await self._user_zone(user_id)).replace(tzinfo=None)
             start_date, end_date, range_label = self._parse_date_range(filters.range_text, user_now)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
@@ -1000,7 +999,7 @@ class LedgerHandler(DbOpsMixin):
         )
         if isinstance(item, dict):
             return item
-        display_timezone = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
+        zone = await self._user_zone(user_id)
 
         tx_type      = item.transaction_type
         icon         = _TRANSACTION_TYPE_ICONS[tx_type]
@@ -1016,7 +1015,7 @@ class LedgerHandler(DbOpsMixin):
             f"📝 描述：{item.title or '无'}\n"
             f"📅 日期：{item.ledger_date or '未知'}\n"
             f"🔖 ID：{item.display_id}\n"
-            f"⏰ 创建：{ItemFormatter.format_datetime(item.created_at, tz=display_timezone)}"
+            f"⏰ 创建：{ItemFormatter.format_datetime(item.created_at, tz=zone)}"
         )
 
         if item.merchant:
@@ -1172,7 +1171,7 @@ class LedgerHandler(DbOpsMixin):
     async def summary(self, user_id: str, range_str: str) -> CommandMessage:
         """收支汇总统计"""
         try:
-            user_now = await get_user_local_wall_time(user_id, self.db)
+            user_now = TimezoneHelper.now(await self._user_zone(user_id)).replace(tzinfo=None)
             start_date, end_date, range_label = self._parse_date_range(range_str, user_now)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}

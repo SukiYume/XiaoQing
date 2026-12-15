@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, tzinfo
+from datetime import timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Final, cast
+from zoneinfo import ZoneInfo
 
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
@@ -30,7 +31,6 @@ from ..utils.time_utils import (
     CALENDAR_KEYWORDS,
     TimezoneHelper,
     calendar_keyword,
-    get_user_local_wall_time,
     looks_like_time_range,
     parse_date_optional,
     parse_time_range,
@@ -294,19 +294,20 @@ class TaskHandler(DbOpsMixin):
             }
 
         try:
-            local_now = await get_user_local_wall_time(user_id, self.db)
-            return await self._create_task(user_id, self._parse_task_text(text), local_now)
+            zone = await self._user_zone(user_id)
+            return await self._create_task(user_id, self._parse_task_text(text), zone)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
     async def _create_task(
-        self, user_id: str, fields: dict[str, Any], local_now: datetime
+        self, user_id: str, fields: dict[str, Any], zone: ZoneInfo
     ) -> CommandMessage:
         """写入待办，再生成与实际存储值一致的回执。"""
         task_item = cast(TaskItem, await self._create_item(user_id, ItemType.TASK, fields))
 
         plan_label = task_item.plan_date or "未安排"
         # 晚间默认计划顺延到明天（default_task_plan_date）；计划日恰为明天时提示一下。
+        local_now = TimezoneHelper.now(zone).replace(tzinfo=None)
         tomorrow = (local_now + timedelta(days=1)).strftime("%Y-%m-%d")
         if task_item.plan_date == tomorrow and default_task_plan_date(local_now) == tomorrow:
             plan_label += " (明天)"
@@ -318,9 +319,8 @@ class TaskHandler(DbOpsMixin):
             f"📅 计划: {plan_label}",
         ]
         if task_item.deadline_at:
-            display_timezone = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
             lines.append(
-                f"⏰ 截止: {ItemFormatter.format_datetime(task_item.deadline_at, tz=display_timezone)}"
+                f"⏰ 截止: {ItemFormatter.format_datetime(task_item.deadline_at, tz=zone)}"
             )
         if task_item.remind_times:
             lines.append(f"🔔 提醒: {len(task_item.remind_times)} 个")
@@ -347,7 +347,9 @@ class TaskHandler(DbOpsMixin):
 
         session.set("data", data)
         session.set("step", "plan_date")
-        default_plan = default_task_plan_date(await get_user_local_wall_time(user_id, self.db))
+        default_plan = default_task_plan_date(
+            TimezoneHelper.now(await self._user_zone(user_id)).replace(tzinfo=None)
+        )
         return {
             "status": "success",
             "message": (
@@ -366,7 +368,8 @@ class TaskHandler(DbOpsMixin):
         context: PluginContextProtocol,
     ) -> CommandMessage:
         """解析计划日期，创建待办并结束轻量新增会话。"""
-        local_now = await get_user_local_wall_time(user_id, self.db)
+        zone = await self._user_zone(user_id)
+        local_now = TimezoneHelper.now(zone).replace(tzinfo=None)
         if self._is_default_input(text):
             plan_date = default_task_plan_date(local_now)
         elif self._is_none_input(text):
@@ -381,7 +384,7 @@ class TaskHandler(DbOpsMixin):
 
         try:
             fields = {"title": data["title"], "plan_date": plan_date}
-            result = await self._create_task(user_id, fields, local_now)
+            result = await self._create_task(user_id, fields, zone)
         except ValueError as exc:
             return {
                 "status" : "info",
@@ -590,8 +593,9 @@ class TaskHandler(DbOpsMixin):
             return await self.list_all_categories(user_id)
 
         try:
-            options    = self._parse_task_list_options(filter_str)
-            user_now   = await get_user_local_wall_time(user_id, self.db)
+            options = self._parse_task_list_options(filter_str)
+            zone    = await self._user_zone(user_id)
+            user_now = TimezoneHelper.now(zone).replace(tzinfo=None)
             time_range = (
                 parse_time_range(options.range_token, user_now) if options.range_token else None
             )
@@ -632,7 +636,6 @@ class TaskHandler(DbOpsMixin):
 
         if page.offset >= total:
             return {"status": "error", "message": f"❌ 第 {options.page} 页超出范围"}
-        tz      = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
         grouped = options.is_status_only
         heading = (
             f"所有分类的{self._status_text(options.status or TaskStatus.OPEN.value)}待办"
@@ -653,7 +656,7 @@ class TaskHandler(DbOpsMixin):
                 self._task_list_entry_lines(
                     task,
                     index,
-                    display_timezone = tz,
+                    display_timezone = zone,
                     indent           = "  " if grouped else "",
                     include_schedule = not grouped,
                 )
@@ -752,8 +755,8 @@ class TaskHandler(DbOpsMixin):
         )
         if isinstance(task, dict):
             return task
-        display_timezone = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
-        return {"status": "success", "message": self._format_task_detail(task, display_timezone)}
+        zone = await self._user_zone(user_id)
+        return {"status": "success", "message": self._format_task_detail(task, zone)}
 
     async def _transition_task_status(
         self, user_id: str, task_id: str, target_status: str, success_template: str

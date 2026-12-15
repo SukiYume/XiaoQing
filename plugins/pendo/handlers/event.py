@@ -170,10 +170,6 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         self.ai_parser        = ai_parser
         self.reminder_service = reminder_service
 
-    async def _user_zone(self, user_id: str) -> ZoneInfo:
-        """用户时区；设置仓储读取走同步执行边界，数据库加锁等待不占住 Bot 事件循环。"""
-        return cast(ZoneInfo, await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db))
-
     async def handle(
         self,
         user_id: str,

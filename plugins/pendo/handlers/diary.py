@@ -18,7 +18,6 @@ from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import TAG_TOKEN_RE, ItemFormatter
 from ..utils.time_utils import (
     TimezoneHelper,
-    get_user_local_wall_time,
     parse_date_optional,
     parse_time_range,
 )
@@ -164,7 +163,7 @@ class DiaryHandler(DbOpsMixin):
         first_arg = parts[0]
         rest      = parts[1] if len(parts) > 1 else ""
 
-        user_now = await get_user_local_wall_time(user_id, self.db)
+        user_now = TimezoneHelper.now(await self._user_zone(user_id)).replace(tzinfo=None)
         diary_date = parse_date_optional(first_arg, now=user_now)
         if (
             diary_date
@@ -242,8 +241,9 @@ class DiaryHandler(DbOpsMixin):
 
     async def view_diary(self, user_id: str, date_str: str) -> CommandMessage:
         """查看日记"""
-        query    = date_str.strip()
-        user_now = await get_user_local_wall_time(user_id, self.db)
+        query = date_str.strip()
+        zone  = await self._user_zone(user_id)
+        user_now = TimezoneHelper.now(zone).replace(tzinfo=None)
         if not query:
             query = user_now.strftime("%Y-%m-%d")
         elif error := self._single_token_error(
@@ -259,7 +259,6 @@ class DiaryHandler(DbOpsMixin):
                     "status": "success",
                     "message": f"📔 您还没有写 {query_date} 的日记\n\n💡 用 /pendo diary add {query_date} <内容> 开始写",
                 }
-            zone    = await self._user_zone(user_id)
             details = "\n---\n\n".join(
                 self._format_diary_entry_detail(entry, index=index, zone=zone)
                 for index, entry in enumerate(entries, 1)
@@ -275,7 +274,7 @@ class DiaryHandler(DbOpsMixin):
 
         diary_date = diary.diary_date or query
         message    = f"📔 {diary_date} 的日记条目\n\n"
-        message += self._format_diary_entry_detail(diary, zone=await self._user_zone(user_id))
+        message += self._format_diary_entry_detail(diary, zone=zone)
 
         return {"status": "success", "message": message}
 
@@ -291,8 +290,9 @@ class DiaryHandler(DbOpsMixin):
         - /pendo diary list mood:happy -> 按情绪筛选
         """
         try:
-            filters    = self._parse_list_filters(range_str)
-            user_now   = await get_user_local_wall_time(user_id, self.db)
+            filters = self._parse_list_filters(range_str)
+            zone    = await self._user_zone(user_id)
+            user_now = TimezoneHelper.now(zone).replace(tzinfo=None)
             time_range = filters.time_range or user_now.strftime("%Y-%m")
             start, end = parse_time_range(time_range, user_now)
         except ValueError as exc:
@@ -316,7 +316,7 @@ class DiaryHandler(DbOpsMixin):
                 "message": f"📔 {time_range}{filter_suffix} 没有日记\n\n💡 用 /pendo diary add [日期] <内容> 开始写日记",
             }
 
-        return self._format_diary_list(diaries, filter_suffix, await self._user_zone(user_id))
+        return self._format_diary_list(diaries, filter_suffix, zone)
 
     @staticmethod
     def _parse_list_filters(raw_query: str) -> DiaryListFilters:
@@ -378,14 +378,13 @@ class DiaryHandler(DbOpsMixin):
         if not query:
             return {"status": "error", "message": "❌ 请指定要删除的日记日期或ID"}
 
-        user_now = await get_user_local_wall_time(user_id, self.db)
-        query_date = parse_date_optional(query, now=user_now)
+        zone = await self._user_zone(user_id)
+        query_date = parse_date_optional(query, now=TimezoneHelper.now(zone).replace(tzinfo=None))
         if query_date:
             entries = await self._fetch_diaries(user_id, query_date, query_date)
             if not entries:
                 return {"status": "error", "message": f"❌ 没有找到 {query_date} 的日记"}
             if len(entries) > 1:
-                zone  = await self._user_zone(user_id)
                 lines = [f"❌ {query_date} 有 {len(entries)} 条日记，请按 ID 删除："]
                 for entry in entries:
                     preview = ItemFormatter.truncate_content(
@@ -419,7 +418,7 @@ class DiaryHandler(DbOpsMixin):
         """启动日记模板多轮对话"""
         template   = self.templates[template_id]
         prompts    = template["prompts"]
-        diary_date = (await get_user_local_wall_time(user_id, self.db)).strftime("%Y-%m-%d")
+        diary_date = TimezoneHelper.now(await self._user_zone(user_id)).strftime("%Y-%m-%d")
 
         # 创建会话
         await context.create_session(
@@ -549,9 +548,6 @@ class DiaryHandler(DbOpsMixin):
 
         message += "用法: /pendo diary template <编号|名称>"
         return {"status": "success", "message": message}
-
-    async def _user_zone(self, user_id: str) -> tzinfo:
-        return cast(tzinfo, await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db))
 
     @staticmethod
     def _format_entry_time(diary: DiaryItem, zone: tzinfo) -> str:

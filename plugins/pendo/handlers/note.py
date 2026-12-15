@@ -29,7 +29,6 @@ from ..utils.identifiers import public_id
 from ..utils.time_utils import (
     TimezoneHelper,
     calendar_keyword,
-    get_user_local_wall_time,
     parse_time_range,
     utc_now_iso,
 )
@@ -576,8 +575,8 @@ class NoteHandler(DbOpsMixin):
         - /pendo note list cat:xxx page:2 -> 显示该分类第2页
         """
         try:
-            user_now = await get_user_local_wall_time(user_id, self.db)
-            filters  = self._parse_list_filters(filter_str, user_now)
+            user_now = TimezoneHelper.now(await self._user_zone(user_id)).replace(tzinfo=None)
+            filters = self._parse_list_filters(filter_str, user_now)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
@@ -630,8 +629,8 @@ class NoteHandler(DbOpsMixin):
 
         message = f"📝 {note.title or '无标题'}\n\n"
 
-        display_timezone = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
-        created_str = ItemFormatter.format_datetime(note.created_at or "", tz=display_timezone)
+        zone = await self._user_zone(user_id)
+        created_str = ItemFormatter.format_datetime(note.created_at or "", tz=zone)
         message += f"🗓️ 创建: {created_str}\n"
         message += f"📂 分类: {note.category or PendoConfig.DEFAULT_CATEGORY}\n"
 

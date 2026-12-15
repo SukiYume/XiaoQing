@@ -13,6 +13,7 @@ from ..core.types import CommandMessage
 from ..models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
 from ..services.db import Database
 from ..utils.currency import currency_label
+from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import (
     PRIORITY_ICONS,
     TAG_TOKEN_RE,
@@ -27,7 +28,7 @@ from ..utils.formatters import (
     single_line_text,
 )
 from ..utils.identifiers import public_id
-from ..utils.time_utils import TimezoneHelper, get_user_local_wall_time, parse_time_range
+from ..utils.time_utils import TimezoneHelper, parse_time_range
 from ..utils.validators import (
     LEDGER_TRANSACTION_TYPES,
     MAX_CATEGORY_CHARS,
@@ -78,7 +79,7 @@ _TYPE_ACTION_HINTS: Final[dict[str, str]] = {
 }
 
 
-class SearchHandler:
+class SearchHandler(DbOpsMixin):
     """解析搜索条件，通过数据库分页检索，并按条目类型展示结果。"""
 
     def __init__(self, db: Database):
@@ -89,9 +90,10 @@ class SearchHandler:
 
         空参数由命令入口先回帮助；直接调用时缺关键词同样按解析错误返回。
         """
+        zone = await self._user_zone(user_id)
         try:
             query, filters = self._parse_search_query(
-                args, await get_user_local_wall_time(user_id, self.db)
+                args, TimezoneHelper.now(zone).replace(tzinfo=None)
             )
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
@@ -115,9 +117,8 @@ class SearchHandler:
             }
 
         collection_titles = await self._load_event_collection_titles(user_id, results)
-        display_timezone  = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
         message           = self._format_search_results(
-            results, total, query, filters, collection_titles, display_timezone
+            results, total, query, filters, collection_titles, zone
         )
         return {"status": "success", "message": message}
 
