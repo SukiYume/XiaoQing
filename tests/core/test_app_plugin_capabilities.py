@@ -275,11 +275,11 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
         principal     = principal,
         uses_services = frozenset({"chat.reply", "voice.synthesize_text"}),
     )
-    service      = source.services.get("voice.synthesize_text")
-    chat_service = source.services.get("chat.reply")
+    service = source.services.get("voice.synthesize_text")
     assert service is not None
-    assert chat_service is not None
+    assert set(source.services) == {"voice.synthesize_text"}, "chat 还没加载，取不到它的服务"
 
+    # 同一个上下文在提供方加载后就能取到它的服务
     chat_contexts = PROBE.log("reply")
     await load_test_plugin(
         app,
@@ -287,6 +287,8 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
         CHAT_REPLY_SOURCE,
         services=[shipped_service("chat.reply", "reply")],
     )
+    chat_service = source.services.get("chat.reply")
+    assert chat_service is not None
     assert await chat_service({"text": "hello"}) == [
         {"type": "text", "data": {"text": "hello:12345"}}
     ]
@@ -309,6 +311,7 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
     # 关闭钩子失败的插件卸载后留在隔离状态：它导出的服务不再接受调用。
     with pytest.raises(RuntimeError, match="shutdown failed"):
         await app.plugin_manager.unload_plugin("voice")
+    assert "voice.synthesize_text" not in source.services
     with pytest.raises(RuntimeError, match="unavailable"):
         await service({"text": "third"})
 
@@ -322,16 +325,13 @@ async def test_arxiv_codex_capability_is_source_scoped_and_resolves_current_load
         )
         is None
     )
-    service = plugin_context_for(
+    services = plugin_context_for(
         app,
         "arxiv_filter",
         principal     = principal,
         uses_services = frozenset({"codex.enqueue_arxiv_summary"}),
-    ).services.get("codex.enqueue_arxiv_summary")
-    assert service is not None
-
-    with pytest.raises(RuntimeError, match="unavailable"):
-        await service({"date": "2026-07-11", "links": ["https://arxiv.org/abs/2607.00001"]})
+    ).services
+    assert services.get("codex.enqueue_arxiv_summary") is None, "codex 没有提供这项服务"
 
     await app.plugin_manager.unload_plugin("codex")
     await load_test_plugin(
@@ -342,15 +342,21 @@ async def test_arxiv_codex_capability_is_source_scoped_and_resolves_current_load
         services    = [CODEX_ARXIV_SERVICE],
         concurrency = "sequential",
     )
-    assert (
-        await service({"date": "2026-07-11", "links": ["https://arxiv.org/abs/2607.00001"]})
-        == "accepted"
-    )
+    service = services.get("codex.enqueue_arxiv_summary")
+    assert service is not None
+    request = {"date": "2026-07-11", "links": ["https://arxiv.org/abs/2607.00001"]}
+    assert await service(request) == "accepted"
 
-    # 插件卸载后，/codex 的声明随之撤销，已经发出的能力下一次调用就被拒绝。
-    await app.plugin_manager.unload_plugin("codex")
+    # 他不再是 Bot 管理员：服务表里取不到，已经发出的入口下一次调用就被拒绝。
+    app.identity_service.load_admins({})
+    assert services.get("codex.enqueue_arxiv_summary") is None
     with pytest.raises(PermissionError, match="revoked"):
-        await service({"date": "2026-07-11", "links": ["https://arxiv.org/abs/2607.00001"]})
+        await service(request)
+
+    # 插件卸载后，已经发出的入口报告服务不可用。
+    await app.plugin_manager.unload_plugin("codex")
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await service(request)
 
 
 # 计划任务到期时记下 Core 交给插件的上下文和投递目标，返回 ``PROBE.script("scheduled", ...)`` 预设的结果。

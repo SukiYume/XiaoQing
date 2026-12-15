@@ -7,9 +7,9 @@ import functools
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from pathlib import Path
-from types import MappingProxyType, SimpleNamespace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 from core.runtime.context import PluginContext, plugin_view
@@ -63,6 +63,27 @@ logger = logging.getLogger(__name__)
 
 # 这几个命名空间的服务另外合成一个对象，插件用 ``capabilities.memory.record(...)`` 的写法调用。
 _SERVICE_GROUPS = {"memory": "memory", "companion": "companion", "life": "life_context"}
+
+
+class _ServiceView(Mapping[str, Callable[..., Awaitable[Any]]]):
+    """插件声明的服务入口里此刻能用的那些；``present`` 在每次取用时判断这一项现在能不能用。"""
+
+    def __init__(
+        self, entries: Mapping[str, Callable[..., Awaitable[Any]]], present: Callable[[str], bool]
+    ) -> None:
+        self.entries = entries
+        self.present = present
+
+    def __getitem__(self, name: str) -> Callable[..., Awaitable[Any]]:
+        if name not in self.entries or not self.present(name):
+            raise KeyError(name)
+        return self.entries[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return (name for name in self.entries if self.present(name))
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
 
 
 def _scheduled_action_allowed(principal: PluginPrincipal, action: CanonicalAction) -> bool:
@@ -517,12 +538,14 @@ class PluginContextFactory:
     def _service_bindings(
         self, plugin: str, principal: PluginPrincipal, request_id: str | None, names: frozenset[str]
     ) -> dict[str, Any]:
-        """消费方只拿到已声明且当前主体可调用的入口。每次调用重新查权限和提供方。"""
-        calls    : dict[str, Callable[..., Awaitable[Any]]] = {}
-        summaries: dict[str, Callable[..., Awaitable[Any]]] = {}
-        groups   : dict[str, dict[str, Callable[..., Any]]] = {}
-        user                                                = principal.kind == "user"
-        caller                                              = self.app.plugin_manager.get(plugin)
+        """消费方声明的服务入口。
+
+        ``services`` 和 ``person_services`` 每次取用时按当时的提供方和权限解析：没有已加载的提供方、
+        或当前主体不能调用时取不到。方法组只看声明和权限。调用时都再查一遍。
+        """
+        manager = self.app.plugin_manager
+        user    = principal.kind == "user"
+        caller  = manager.get(plugin)
 
         def check_caller() -> None:
             """调用方的执行门关闭后，它此前取得的服务入口不能再用。"""
@@ -530,11 +553,10 @@ class PluginContextFactory:
             if caller is not None and caller.execution_gate.closed:
                 raise PermissionError("service caller was unloaded")
 
-        def rule_of(name: str) -> PluginServiceManifest:
-            # 没有插件提供时照样给出入口，调用时报告服务不可用。
-            return self.app.plugin_manager.service_rule(name) or PluginServiceManifest(
-                name=name, callback="unavailable"
-            )
+        def loaded_rule(name: str) -> PluginServiceManifest | None:
+            """提供方已加载时是它声明的调用规则。"""
+
+            return manager.service_rule(name) if manager.service_loaded(name) else None
 
         def allowed(rule: PluginServiceManifest) -> bool:
             subject = rule.subject
@@ -552,7 +574,9 @@ class PluginContextFactory:
 
         async def dispatch(name: str, payload: object) -> Any:
             check_caller()
-            rule = rule_of(name)
+            rule = loaded_rule(name)
+            if rule is None:
+                raise RuntimeError(f"plugin service is unavailable: {name}")
             if not allowed(rule):
                 raise PermissionError("service permission was revoked")
             invoke = functools.partial(
@@ -574,32 +598,28 @@ class PluginContextFactory:
             read = functools.partial(self._read_as_person, plugin, request_id, name)
             return await read_person_summary(read, scope)
 
-        def companion_available() -> bool:
-            try:
-                check_caller()
-                self.app.plugin_manager.resolve_service(
-                    caller_plugin=plugin, service_name="companion.offer"
-                )
-            except (PermissionError, RuntimeError):
-                return False
-            return True
+        def callable_now(name: str) -> bool:
+            rule = loaded_rule(name)
+            return rule is not None and allowed(rule)
 
+        def readable_now(name: str) -> bool:
+            rule = loaded_rule(name)
+            return rule is not None and rule.person_summary
+
+        calls = {name: functools.partial(dispatch, name) for name in names}
+        services = _ServiceView(calls, callable_now)
+        groups: dict[str, dict[str, Callable[..., Any]]] = {}
         for name in names:
-            rule = rule_of(name)
-            if rule.person_summary:
-                summaries[name] = functools.partial(summary, name)
-            if not allowed(rule):
-                continue
-            calls[name] = functools.partial(dispatch, name)
             namespace, _, method = name.partition(".")
-            if namespace in _SERVICE_GROUPS:
+            rule = manager.service_rule(name)
+            if namespace in _SERVICE_GROUPS and rule is not None and allowed(rule):
                 groups.setdefault(_SERVICE_GROUPS[namespace], {})[method] = calls[name]
-
         if "companion" in groups:
-            groups["companion"]["available"] = companion_available
+            groups["companion"]["available"] = lambda: "companion.offer" in services
+        summaries = {name: functools.partial(summary, name) for name in names}
         return {
-            "services"       : MappingProxyType(calls),
-            "person_services": MappingProxyType(summaries),
+            "services"       : services,
+            "person_services": _ServiceView(summaries, readable_now),
             **{name: SimpleNamespace(**methods) for name, methods in groups.items()},
         }
 

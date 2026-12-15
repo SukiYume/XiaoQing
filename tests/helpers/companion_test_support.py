@@ -80,7 +80,7 @@ class CompanionHarness:
 
 
 def absent_companion(caller: str) -> SimpleNamespace:
-    """声明了 ``companion.offer`` 但 xiaoqing_companion 没装：和 Core 一样，每次调用都抛出异常。"""
+    """声明了 ``companion.offer``，xiaoqing_companion 装了但没有加载：和 Core 一样，每次调用都抛出异常。"""
 
     async def unavailable(_payload: dict[str, Any]) -> Any:
         raise RuntimeError("plugin service is unavailable: companion.offer")

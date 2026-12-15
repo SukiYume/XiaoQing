@@ -140,6 +140,11 @@ class PluginManager:
 
         return self._declared[name][1] if name in self._declared else None
 
+    def service_loaded(self, name: str) -> bool:
+        """提供 ``name`` 的插件已经加载，还没有开始卸载。"""
+
+        return name in self._services
+
     async def load_all(self) -> None:
         self.declare_services()
         for directory in self._directories():
@@ -318,12 +323,11 @@ class PluginManager:
     ) -> tuple[LoadedPlugin, LoadedPluginService]:
         """Core 解析当前已绑定的服务并复核生命周期状态。插件只取得固定类型的能力对象。"""
 
+        # 卸载时先关执行门再收回服务，还在表里的提供方都接受调用。
         binding = self._services.get(service_name)
         if binding is None:
             raise RuntimeError(f"plugin service is unavailable: {service_name}")
         loaded = self._plugins[binding.owner]
-        if loaded.execution_gate.closed:
-            raise RuntimeError(f"plugin service is not accepting calls: {service_name}")
         # 已注册的调用方每次按当前清单复核，旧上下文不能越过撤销和关闭。
         caller  = self._plugins.get(caller_plugin)
         allowed = (

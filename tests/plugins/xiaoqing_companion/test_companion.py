@@ -809,10 +809,7 @@ async def urgent_offer(payload, context):
 """
 
 
-async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat(
-    temp_app_root, caplog
-):
-    caplog.set_level(logging.INFO)
+async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat(temp_app_root):
     scope = private_scope(ME)
     app   = await _app(
         temp_app_root,
@@ -838,11 +835,9 @@ async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat
     told = {(payload["scope"], payload["offer_id"]) for payload in PROBE.log("urgent")}
     assert told == {(scope, offer_id) for offer_id in urgent}
 
-    # 聊天不在：照样收下，只记一条 INFO
+    # 聊天不在：照样收下，不通知
     await app.plugin_manager.unload_plugin("xiaoqing_chat")
-    caplog.clear()
     assert (await mail.offer({**_offer(scope, "m5"), "importance": 1.0}))["accepted"] is True
-    await wait_until(lambda: bool(logged_events(caplog, "peer_unavailable")), timeout=1.0)
     assert len(PROBE.log("urgent")) == 2
 
 

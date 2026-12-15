@@ -577,9 +577,9 @@ if voice is None:
 audio = await voice({"text": "早上好"})
 ```
 
-Declarations and permissions determine which service keys are present. Use `context.capabilities.person_services` for per-person summaries. Optional core capabilities have the value `None` when unavailable.
+The service mapping holds only the services your plugin declared, that the current principal may call, and whose provider is loaded right now. Each lookup checks the current state: when the provider is not installed, failed to load, or has been unloaded, `get()` returns `None`. Use `context.capabilities.person_services` for per-person summaries; it also holds only entries whose provider is loaded. The `memory`, `companion` and `life_context` groups are issued when some plugin provides those services; check the service mapping to see whether the provider is loaded right now. Optional core capabilities have the value `None` when unavailable.
 
-When a property has a value, this call meets its conditions. The plugin that provides the service may still be unloaded. If it is, the call raises `RuntimeError`. Handle exceptions unless the descriptions below say that failures return `None` or an error value.
+Each call through an entry you already have checks again: if the provider was unloaded since, the call raises `RuntimeError`; if the permission was revoked, it raises `PermissionError`. Handle exceptions unless the descriptions below say that failures return `None` or an error value.
 
 ### Basic state and AI
 

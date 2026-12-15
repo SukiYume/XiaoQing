@@ -577,9 +577,9 @@ if voice is None:
 audio = await voice({"text": "早上好"})
 ```
 
-声明和权限决定服务表中有哪些键。按人读取的摘要使用 `context.capabilities.person_services`。可选的核心能力在未授权时取值为 `None`。
+服务表只含插件声明过、当前主体可以调用、并且提供方此刻已经加载的服务，每次取用时按当时的状态判断：提供方没有安装、加载失败或已经卸载时，`get()` 返回 `None`。按人读取的摘要使用 `context.capabilities.person_services`，它同样只含提供方已经加载的项。`memory`、`companion` 和 `life_context` 方法组在有插件提供这些服务时签发，提供方此刻是否加载要查服务表。可选的核心能力在未授权时取值为 `None`。
 
-属性有值，只说明这次调用符合提供条件。提供服务的插件可能尚未加载，这时调用会抛出 `RuntimeError`。下面没有写明失败时返回 `None` 或错误信息的，你都要处理异常。
+取到的入口每次调用时再核对一次：提供方在这之后卸载了，调用抛出 `RuntimeError`；权限被收回了，调用抛出 `PermissionError`。下面没有写明失败时返回 `None` 或错误信息的，你都要处理异常。
 
 ### 基础状态与 AI
 

@@ -74,7 +74,7 @@ async def offer(payload: dict[str, Any], context: PluginContextProtocol) -> dict
     """``companion.offer``：任何声明了它的插件往一本账里递一条素材，返回收没收下。
 
     收下的够急时（重要度至少 ``_URGENT_IMPORTANCE``，或 ``_URGENT_DUE_SECONDS`` 之内到期）另起一个任务经
-    ``chat.urgent_offer`` 告诉聊天，不等它、不重试，聊天不在、关着、超时或出错时只记一条 INFO。
+    ``chat.urgent_offer`` 告诉聊天，不等它、不重试；聊天不在时不通知，超时或出错时只记一条 INFO。
     """
 
     answer = await _serve(ledger.offer, {**payload, "caller": context.caller}, context)

@@ -258,3 +258,11 @@ async def test_dashboard_changes_only_own_schedules_and_ledger(dashboard):
     switched = await browser.call("PUT", "/ledger", json={"enabled": True})
     assert switched.status_code == 200 and switched.json()["data"]["enabled"] is True
     assert "账本 u-2-qq-geydambs：关着" in await say(app, "/companion", FRIEND)
+
+    # agent 不在：待批准项和定时任务回 503，概览里 agent 一项是 null，账本照常
+    await app.plugin_manager.unload_plugin("xiaoqing_agent")
+    approval = f"/approvals/{dashboard.mine.approval_id}"
+    assert (await browser.call("POST", approval, json={"approve": True})).status_code == 503
+    assert (await browser.call("DELETE", f"/schedules/{their_schedule}")).status_code == 503
+    page = (await browser.call("GET", "/overview")).json()["data"]
+    assert page["agent"] is None and page["ledger"]["enabled"] is True

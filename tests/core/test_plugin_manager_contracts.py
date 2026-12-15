@@ -55,8 +55,10 @@ async def test_declared_service_registry_is_caller_scoped(tmp_path):
     with pytest.raises(RuntimeError):
         manager.resolve_service(caller_plugin="smalltalk", service_name="voice.shutdown")
 
-    loaded.execution_gate.close_admission()
-    with pytest.raises(RuntimeError, match="not accepting calls"):
+    assert manager.service_loaded("voice.synthesize_text")
+    await manager.unload_plugin("voice")
+    assert not manager.service_loaded("voice.synthesize_text")
+    with pytest.raises(RuntimeError, match="unavailable"):
         manager.resolve_service(caller_plugin="smalltalk", service_name="voice.synthesize_text")
 
 
