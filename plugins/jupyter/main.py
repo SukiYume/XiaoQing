@@ -38,7 +38,6 @@ log = logging.getLogger(__name__)
 
 PLUGIN_NAME               = "jupyter"
 MAX_KERNEL_ARGUMENT_CHARS = 64
-_TIMEOUT_PREFIX_ALLOWANCE = 64
 
 KernelAction = Literal["status", "start", "restart", "shutdown", "help"]
 ReplAction   = Literal["run", "clear", "show", "help", "append"]
@@ -100,13 +99,10 @@ class JupyterCommandError(ValueError):
     """表示可直接反馈给管理员的输入边界错误。"""
 
 
-def _validate_code_text(value: str, *, prefix_allowance: int = 0) -> str:
-    """校验代码的长度与控制字符；``prefix_allowance`` 给尚未剥掉的 timeout 选项留余量。"""
+def _validate_code_text(value: str) -> str:
+    """校验代码的长度与控制字符。"""
 
-    if (
-        len(value) > MAX_CODE_CHARS + prefix_allowance
-        or len(value.encode("utf-8")) > MAX_CODE_BYTES + prefix_allowance
-    ):
+    if len(value) > MAX_CODE_CHARS or len(value.encode("utf-8")) > MAX_CODE_BYTES:
         raise JupyterCommandError(
             f"代码不能超过 {MAX_CODE_CHARS} 字或 {MAX_CODE_BYTES // 1024} KiB"
         )
@@ -118,10 +114,7 @@ def _validate_code_text(value: str, *, prefix_allowance: int = 0) -> str:
 def extract_code_and_timeout(args: str) -> tuple[str, float]:
     """只解析开头至多一个 timeout 选项，后续文本逐字作为代码。"""
 
-    # 先对整段输入设上限，再剥掉 timeout 选项后对代码本身做最终校验。
-    whole = _validate_code_text(args, prefix_allowance=_TIMEOUT_PREFIX_ALLOWANCE)
-
-    raw     = whole.lstrip(" \t")
+    raw     = args.lstrip(" \t")
     timeout = DEFAULT_TIMEOUT
     match   = _TIMEOUT_OPTION.match(raw)
     if match is not None:
@@ -134,7 +127,7 @@ def extract_code_and_timeout(args: str) -> tuple[str, float]:
     elif _TIMEOUT_TOKEN.match(raw) is not None:
         raise JupyterCommandError("timeout 选项缺少有效的 ASCII 数值")
     else:
-        code = whole
+        code = args
     return _validate_code_text(code), timeout
 
 
