@@ -31,14 +31,13 @@ HELP_TEXT = """Codex 会话队列:
 
 路径建议统一输入 / 斜杠，例如 C:/workspace/project。插件会按 bot 所在系统解析。"""
 
+_POSITIVE_INTEGER_RE = re.compile(r"[1-9][0-9]{0,18}")
+
 
 def agent_session_label(scope: str) -> str:
     """用完整范围计算固定长度会话名，避免长通道地址的公共前缀碰撞。"""
     parse_scope(scope)
     return "agent-" + hashlib.sha256(scope.encode()).hexdigest()[:26]
-
-
-_POSITIVE_INTEGER_RE = re.compile(r"[1-9][0-9]{0,18}")
 
 
 async def init(context: PluginContextProtocol) -> None:

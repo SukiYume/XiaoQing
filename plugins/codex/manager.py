@@ -91,6 +91,7 @@ class CodexSession:
     cwd                : str
     owner_user_id      : PeerId | None
     target_group_id    : PeerId | None
+    channel_id         : str
     thread_id          : str | None = None
     created_at         : float = field(default_factory=time.time)
     updated_at         : float = field(default_factory=time.time)
@@ -98,7 +99,6 @@ class CodexSession:
     input_tokens       : int = 0
     cached_input_tokens: int = 0
     output_tokens      : int = 0
-    channel_id         : str = field(default_factory=channel_name)
 
 
 @dataclass
@@ -980,7 +980,7 @@ class CodexQueueManager:
                 )
             return "\n".join(lines)
 
-    async def status(self, label: str | None = None) -> str:
+    async def status(self, label: str | None) -> str:
         async with self.lock:
             labels = [label] if label else sorted(self.sessions)
             if not labels:
