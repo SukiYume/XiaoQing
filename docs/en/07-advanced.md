@@ -183,7 +183,7 @@ Declare the pages in `plugin.json`. See [web fields](03-plugin-development.md#we
 {"web": {"app": "create_web", "path": "/notes", "title": "便签"}}
 ```
 
-Pages with a `path` and `title` live in the login site. A page with a `port` is public: it listens on its own port and needs no login. Public pages have their own port, so they can be deployed on a different domain from the login pages. See [Web service](06-configuration.md#web-service) for the reason.
+Pages with a `path` and `title` live in the login site. A page with a `port` is public: it listens on its own port and needs no login. Pendo lists the other login pages at the end of its sidebar's workspace group and opens them in a frame inside its content area. Login pages can be framed only by pages from the same origin. A page that finds itself in a frame (`window.self !== window.top`) can hide its own navigation. Public pages have their own port, so they can be deployed on a different domain from the login pages. See [Web service](06-configuration.md#web-service) for the reason.
 
 Core calls the function named by `app` (`create_web(context)` here) once, after all plugins have loaded. It returns an ASGI app, such as Starlette or FastAPI. When XiaoQing stops, the pages stop before the plugins. If the function raises an exception, Core logs it and only this page is unavailable. Pages run on the bot's event loop. Write slow synchronous work as a plain function endpoint, which the framework runs in a thread, or use `run_sync`.
 
@@ -217,7 +217,7 @@ Two points matter for page code: `account` is the account used to log in, so sto
 
 | Request | What it does |
 |---|---|
-| `GET session` | `data` is `{"owner_id", "csrf_token", "sites"}`. Without a login the status is 401. `sites` lists the available pages, each with a `path` relative to the root of the login site and a `title` |
+| `GET session` | `data` is `{"owner_id", "csrf_token", "sites"}`. Without a login the status is 401. `sites` lists the available pages, each with a `path` relative to the root of the login site, a `title` and a `hint` |
 | `POST session` with `{"code": login code}` | Logs in, returns the same data, and sets the session cookie. A `Content-Type` other than `application/json` gets 415, and an invalid or expired code gets 401 |
 | `DELETE session` | Logs out |
 

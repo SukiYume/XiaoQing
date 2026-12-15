@@ -18,6 +18,10 @@
 .topbar nav a:hover { color: var(--gold); }
 
 main { max-width: 1280px; margin: 0 auto; padding: 24px; }
+
+/* 嵌在框架里时只留出卡片投影的位置，外面的页面已有边距。 */
+.embedded .topbar { display: none; }
+.embedded main { max-width: none; padding: 0 4px 4px 0; }
 main p { margin-top: 6px; font-size: 13px; line-height: 1.7; color: var(--muted); }
 main h3 { font-size: 18px; }
 main h4 { margin-top: 18px; font-size: 13px; color: var(--cream); }

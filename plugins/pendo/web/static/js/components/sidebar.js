@@ -20,15 +20,20 @@ const NAV_SECTIONS = [
     { label: '偏好', items: [{ path: 'settings', label: '设置', hint: '偏好与安全' }] },
 ];
 
-/** 路径对应的页面标题：导航项名称，加上不在导航里的数据迁移页。 */
-export const PAGE_TITLES = Object.freeze({
+/** 路径对应的页面标题：导航项名称，加上不在导航里的数据迁移页。其他页面的标题在渲染侧栏时补上。 */
+const PAGE_TITLES = {
     ...Object.fromEntries(NAV_SECTIONS.flatMap(({ items }) => items.map(({ path, label }) => [path, label]))),
     transfer: '数据迁移',
-});
+};
+
+/** 未知路径原样返回，便于识别路由配置缺口。 */
+export function pageTitle(path) {
+    return PAGE_TITLES[path] || path;
+}
 
 function createNavItem(item) {
     const link = document.createElement('a');
-    link.href = item.href || `#/${item.path}`;
+    link.href = `#/${item.path}`;
     link.className = 'nav-item';
     link.dataset.path = item.path;
     link.dataset.module = item.module || item.path;
@@ -53,15 +58,14 @@ function createNavItem(item) {
     return link;
 }
 
-/** ``sites`` 是同一个登录能去的其他页面，单独成一组。 */
+/** ``sites`` 是同一个登录能去的其他页面，排在工作区末尾，和 Pendo 自己的页面一样在内容区里打开。 */
 export function renderSidebar(container, sites) {
-    const sections = [...NAV_SECTIONS];
-    if (sites.length) {
-        sections.push({
-            label: '其他页面',
-            items: sites.map(({ path, title }) => ({ path, href: path, module: 'site', label: title, hint: '另一个页面' })),
-        });
-    }
+    const siteItems = sites.map(({ route, title, hint }) => ({ path: route, module: 'site', label: title, hint }));
+    siteItems.forEach(({ path, label }) => {
+        PAGE_TITLES[path] = label;
+    });
+    const [workspace, ...others] = NAV_SECTIONS;
+    const sections = [{ ...workspace, items: [...workspace.items, ...siteItems] }, ...others];
     const backdrop = document.createElement('button');
     backdrop.type = 'button';
     backdrop.className = 'sidebar-backdrop';

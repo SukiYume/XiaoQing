@@ -45,11 +45,11 @@ logger = logging.getLogger(__name__)
 SESSION_COOKIE = "xiaoqing_session"
 _LOGIN_SITES   = "login"
 _STOP_SECONDS  = 5
-# 登录站点在同一个来源下，任何一页都只能运行自己的脚本。
+# 登录站点在同一个来源下，任何一页都只能运行自己的脚本；只有同一来源的页面能把它嵌进框架里。
 _LOGIN_HEADERS = {
     **SITE_HEADERS,
     "Content-Security-Policy": (
-        "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
+        "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; "
         "form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; connect-src 'self'"
     ),
@@ -69,8 +69,8 @@ class _Server(uvicorn.Server):
 class _LoginSite:
     """一个登录站点的入口：认出登录的人，核对写请求的令牌，再交给插件的站点。"""
 
-    def __init__(self, host: WebHost, plugin: str, title: str, site: ASGIApp) -> None:
-        self.host, self.plugin, self.title, self.site = host, plugin, title, site
+    def __init__(self, host: WebHost, plugin: str, title: str, hint: str, site: ASGIApp) -> None:
+        self.host, self.plugin, self.title, self.hint, self.site = host, plugin, title, hint, site
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request(scope)
@@ -121,7 +121,7 @@ class WebHost:
                 logger.exception(LogEvent("web.site_failed", plugin=name, error=exc))
                 continue
             if web.path is not None:
-                self.mount(web.path, name, web.title, site)
+                self.mount(web.path, name, web.title, web.hint, site)
             else:
                 settings = plugin_namespace(self.app.config, name)
                 self._listen(name, public_site(site), settings.get("web_port", web.port))
@@ -157,8 +157,8 @@ class WebHost:
 
     # ──────────────────── 登录站点 ────────────────────
 
-    def mount(self, path: str, plugin: str, title: str, site: ASGIApp) -> None:
-        self._login_sites[path] = _LoginSite(self, plugin, title, site)
+    def mount(self, path: str, plugin: str, title: str, hint: str, site: ASGIApp) -> None:
+        self._login_sites[path] = _LoginSite(self, plugin, title, hint, site)
 
     def login_app(self) -> ASGIApp:
         routes: list[BaseRoute] = [
@@ -200,7 +200,11 @@ class WebHost:
             "owner_id"  : self.app.identity_service.resolve(account),
             "csrf_token": token,
             "sites"     : [
-                {"path": path[1:] + "/" if path != "/" else "", "title": site.title}
+                {
+                    "path" : path[1:] + "/" if path != "/" else "",
+                    "title": site.title,
+                    "hint" : site.hint,
+                }
                 for path, site in sorted(self._login_sites.items())
             ],
         }

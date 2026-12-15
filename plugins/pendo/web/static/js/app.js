@@ -256,7 +256,14 @@ async function showApp() {
         import('./components/header.js'),
     ]);
 
-    renderSidebar(document.getElementById('sidebar-container'), otherSites());
+    // 其他登录页面放进内容区的框架里，侧栏和顶栏不变。
+    const sites = otherSites();
+    for (const { path, route, title } of sites) {
+        registerRoute(route, async () => ({
+            render: (root) => root.append(Object.assign(document.createElement('iframe'), { className: 'site-frame', src: path, title })),
+        }));
+    }
+    renderSidebar(document.getElementById('sidebar-container'), sites);
     renderHeader(document.getElementById('header-container'));
 
     document.getElementById('login-screen').style.display = 'none';

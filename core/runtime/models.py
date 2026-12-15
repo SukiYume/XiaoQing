@@ -249,6 +249,7 @@ class PluginWebManifest(BaseModel):
     path : str | None = None  # 登录站点里的位置，例如 ``/`` 或 ``/xiaoqing``
     port : int | None = Field(default=None, ge=1, le=65535)  # 可用 plugins.<插件>.web_port 覆盖
     title: str = ""  # 其他登录站点的导航里显示的名字
+    hint : str = ""  # 导航里名字下面的一句说明
 
     @field_validator("app")
     @classmethod

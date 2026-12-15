@@ -8,6 +8,9 @@ const STATUS_WORDS = {
     interrupted: '被打断了',
 };
 
+// 在 Pendo 等其他登录页面的框架里打开时，导航和退出由外面的页面提供。
+document.documentElement.classList.toggle('embedded', window.self !== window.top);
+
 const page   = document.getElementById('page');
 const notice = document.getElementById('notice');
 const dialog = document.getElementById('confirm');

@@ -183,7 +183,7 @@ CHIME 和地震快讯各自创建 `Fanout(filename, commit)`，每个实例拥�
 {"web": {"app": "create_web", "path": "/notes", "title": "便签"}}
 ```
 
-写 `path` 和 `title` 的页面挂在登录站点里，写 `port` 的公开页面单独监听一个端口，不用登录。公开页面使用自己的端口，部署时可以和登录页面放在不同的域名下，原因见[网页服务](06-configuration.md#网页服务)。
+写 `path` 和 `title` 的页面挂在登录站点里，写 `port` 的公开页面单独监听一个端口，不用登录。Pendo 把其他登录页面排在侧栏工作区的末尾，放进自己内容区的框架里打开。登录页面只允许同一来源的页面这样嵌入，页面发现自己在框架里（`window.self !== window.top`）时，可以藏起自己的导航。公开页面使用自己的端口，部署时可以和登录页面放在不同的域名下，原因见[网页服务](06-configuration.md#网页服务)。
 
 `app` 指向的函数（这里是 `create_web(context)`）在所有插件加载完以后调用一次，返回 Starlette、FastAPI 等 ASGI 应用。关闭小青时网页先停、插件后停。它抛出异常时记录日志，只有这个页面打不开。页面和机器人在同一个事件循环里运行，耗时的同步工作写成普通函数的接口（框架会放进线程），或者用 `run_sync`。
 
@@ -217,7 +217,7 @@ async def my_notes(request):
 
 | 请求 | 作用 |
 |---|---|
-| `GET session` | `data` 是 `{"owner_id", "csrf_token", "sites"}`。没登录时是 401。`sites` 是能去的页面，每项有 `path` 和 `title`，`path` 相对登录站点的根地址 |
+| `GET session` | `data` 是 `{"owner_id", "csrf_token", "sites"}`。没登录时是 401。`sites` 是能去的页面，每项有 `path`、`title` 和 `hint`，`path` 相对登录站点的根地址 |
 | `POST session`，`{"code": 登录码}` | 登录，成功时返回内容同上并设置会话 Cookie。请求的 `Content-Type` 不是 `application/json` 时返回 415，登录码无效或已过期时返回 401 |
 | `DELETE session` | 退出 |
 

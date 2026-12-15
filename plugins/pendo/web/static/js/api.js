@@ -212,9 +212,9 @@ export async function getSession() {
     return session.httpStatus === 401 ? requestSession('api/demo', {}, '登录已失效', '无法连接到 Web 服务') : session;
 }
 
-/** 同一个登录能去的其他页面，``path`` 是相对 Pendo 的地址。 */
+/** 同一个登录能去的其他页面：``path`` 是相对 Pendo 的地址，``route`` 是它在侧栏里的路由名。 */
 export function otherSites() {
-    return sessionSites.filter(({ path }) => path);
+    return sessionSites.filter(({ path }) => path).map((site) => ({ ...site, route: site.path.replace(/\/$/, '') }));
 }
 
 export function exchangeLoginCode(code) {

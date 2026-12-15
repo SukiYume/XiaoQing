@@ -2,7 +2,7 @@
 
 import { logout } from '../api.js';
 import { navigate, onRouteChange } from '../router.js';
-import { PAGE_TITLES } from './sidebar.js';
+import { pageTitle } from './sidebar.js';
 
 export function renderHeader(container) {
     const header = document.createElement('header');
@@ -28,8 +28,8 @@ export function renderHeader(container) {
 
     const titleElement = header.querySelector('.header-title');
     onRouteChange((path) => {
-        // 未知路径保留原值，便于识别路由配置缺口。textContent 不会执行路径内容。
-        titleElement.textContent = PAGE_TITLES[path] || path;
+        // textContent 不会执行路径内容。
+        titleElement.textContent = pageTitle(path);
     });
 
     header.querySelector('.header-toggle').addEventListener('click', () => {

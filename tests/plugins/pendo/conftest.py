@@ -59,7 +59,9 @@ def web(tmp_path):
 def client(db, web):
     """打开 Pendo 网页的浏览器，用 ``log_in`` 登录。"""
 
-    web.mount("/", "pendo", "Pendo", create_app(db, web.access("/", PluginPrincipal("lifecycle"))))
+    web.mount(
+        "/", "pendo", "Pendo", "", create_app(db, web.access("/", PluginPrincipal("lifecycle")))
+    )
     with TestClient(web.login_app()) as browser:
         yield browser
 

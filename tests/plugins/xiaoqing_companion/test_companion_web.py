@@ -80,7 +80,7 @@ async def dashboard(temp_app_root, monkeypatch):
         _save_memory(app)
         companion = app.plugin_manager.get("xiaoqing_companion").module
         site      = companion.create_web(app.plugin_manager.build_context("xiaoqing_companion"))
-        app.web.mount("/xiaoqing", "xiaoqing_companion", "小青", site)
+        app.web.mount("/xiaoqing", "xiaoqing_companion", "小青", "", site)
         browser = _Browser(app)
         assert (await browser.call("GET", "/overview")).status_code == 401
         await browser.log_in(f"qq:{ME}")

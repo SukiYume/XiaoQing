@@ -439,7 +439,7 @@ If a person or group sets their own switch, it overrides `default_on`.
 
 **The XiaoQing page**
 
-Send `/companion web` in private chat to get a one-time login code and the page's address. The code works once within 7 days, and the login lasts 7 days. After you log in, you can see your own agent tasks, approve or reject actions waiting for you, delete scheduled tasks, switch your ledger, and read the page of memories XiaoQing keeps about you. The page shows only your own information, and Pendo's navigation also links to it. A section is marked unavailable if `xiaoqing_agent` or `xiaoqing_memory` isn't installed or turned on.
+Send `/companion web` in private chat to get a one-time login code and the page's address. The code works once within 7 days, and the login lasts 7 days. After you log in, you can see your own agent tasks, approve or reject actions waiting for you, delete scheduled tasks, switch your ledger, and read the page of memories XiaoQing keeps about you. The page shows only your own information. Pendo's sidebar also lists this page, as 小青, in its workspace group and opens it inside Pendo. A section is marked unavailable if `xiaoqing_agent` or `xiaoqing_memory` isn't installed or turned on.
 
 **Sources and limits**
 

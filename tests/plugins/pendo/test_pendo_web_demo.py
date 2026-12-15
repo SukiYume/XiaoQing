@@ -67,7 +67,7 @@ def test_demo_auth_endpoint_creates_seeded_demo_space(web, db):
     """演示入口应建立隔离会话、写入各类样例并关闭主动提醒。"""
 
     access = web.access("/", PluginPrincipal("lifecycle"))
-    web.mount("/", "pendo", "Pendo", create_app(db, access, demo_enabled=True))
+    web.mount("/", "pendo", "Pendo", "", create_app(db, access, demo_enabled=True))
     client = TestClient(web.login_app())
     res    = client.post("/api/demo")
 

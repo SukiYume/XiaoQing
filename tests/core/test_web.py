@@ -78,8 +78,8 @@ def test_each_site_gets_the_visitor_and_writes_need_the_token(tmp_path):
 
         return Starlette(routes=[Route("/", answer, methods=["GET", "POST"])])
 
-    host.mount("/", "one", "第一个", site("one"))
-    host.mount("/two", "two", "第二个", site("two"))
+    host.mount("/", "one", "第一个", "", site("one"))
+    host.mount("/two", "two", "第二个", "第二个站点", site("two"))
     with TestClient(host.login_app()) as client:
         assert client.get("/").json() == ["one", None]
         headers = log_in(client, host, "tg:2")
@@ -88,8 +88,8 @@ def test_each_site_gets_the_visitor_and_writes_need_the_token(tmp_path):
         assert client.post("/").status_code == 403
         assert client.post("/", headers=headers).json() == ["one", "tg:2"]
         assert client.get("/session").json()["data"]["sites"] == [
-            {"path": "", "title": "第一个"},
-            {"path": "two/", "title": "第二个"},
+            {"path": "", "title": "第一个", "hint": ""},
+            {"path": "two/", "title": "第二个", "hint": "第二个站点"},
         ]
         font = client.get("/shared/fusion-pixel.woff2")
         assert font.headers["content-type"] == "font/woff2"

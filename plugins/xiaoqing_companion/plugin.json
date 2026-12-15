@@ -25,7 +25,7 @@
     "agent.cancel_schedule",
     "pendo.day_summary"
   ],
-  "web": {"app": "create_web", "path": "/xiaoqing", "title": "小青"},
+  "web": {"app": "create_web", "path": "/xiaoqing", "title": "小青", "hint": "她替你办的事"},
   "forget": "forget",
   "dependencies": [
     {"name": "fastapi", "description": "“小青”页的接口"},

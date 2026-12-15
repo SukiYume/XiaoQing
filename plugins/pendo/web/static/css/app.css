@@ -138,6 +138,14 @@ body.modal-open {
     min-width: 0;
 }
 
+/* 其他登录页面的框架占满内容区可见的高度，页面在框架里自己滚动。 */
+.site-frame {
+    display: block;
+    width: 100%;
+    height: calc(100dvh - var(--header-height) - 48px);
+    border: 0;
+}
+
 /* ============================================================
    4. 侧边栏
    ============================================================ */
@@ -1337,6 +1345,7 @@ body.modal-open #back-to-top {
         padding: 16px calc(16px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom))
             calc(16px + env(safe-area-inset-left));
     }
+    .site-frame { height: calc(100dvh - var(--header-height) - 40px - env(safe-area-inset-bottom)); }
     .header {
         padding: 0 calc(14px + env(safe-area-inset-right)) 0 calc(14px + env(safe-area-inset-left));
         gap: 10px;
