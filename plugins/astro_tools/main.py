@@ -1,4 +1,3 @@
-# ruff: noqa: I001  # Keep imports separate for the source-based plugin loader.
 """天文工具插件：时间、坐标、单位、红移、公式、天体与常数查询。"""
 
 from collections.abc import Callable
@@ -8,12 +7,7 @@ from core.sdk.plugin_base import PluginContextProtocol, Segments, run_sync, segm
 from core.sdk.router import resolve_context_command_invocation
 from core.shared.text import bounded_external_text
 
-from . import const
-from . import convert
-from . import coord
-from . import formula
-from . import obj
-from . import redshift
+from . import const, convert, coord, formula, obj, redshift
 from . import time as astro_time
 
 # 本地计算子命令依赖 astropy 的同步计算，统一放进线程 bulkhead；obj 查询 SIMBAD，本身是异步的；

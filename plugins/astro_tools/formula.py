@@ -113,12 +113,9 @@ def handle_formula(args: str) -> str:
 
 
 def _handle_calculation(args: str) -> str:
-    """处理公式计算"""
-    parts = args.strip().split(None, 1)
-    if not parts:
-        return "请指定计算类型\n示例: /astro formula calc schwarzschild 10"
-
-    calc_type = parts[0].casefold()
+    """处理公式计算；``args`` 是 ``calc`` 后面已去掉首尾空白、转成小写的非空文字。"""
+    parts     = args.split(None, 1)
+    calc_type = parts[0]
     if calc_type not in _CALCULATION_USAGE:
         return (
             f"未知的计算类型: {calc_type}\n\n"
