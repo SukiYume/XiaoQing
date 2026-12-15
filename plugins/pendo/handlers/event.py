@@ -518,8 +518,6 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
     ) -> CommandMessage:
         """创建多时间节点事件集合和可独立操作的节点 leaf。"""
         milestones = parsed_data["milestones"]
-        start_time = parsed_data.get("start_time") or milestones[0]["time"]
-        end_time   = parsed_data.get("end_time") or milestones[-1]["time"]
 
         # 按各节点自己的时间段查冲突；首尾节点之间的空档不占用时间。
         conflict = await self._check_conflicts(
@@ -549,8 +547,6 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         event_payload = {
             **parsed_data,
             "id"          : collection_id,
-            "start_time"  : start_time,
-            "end_time"    : end_time,
             "remind_times": sorted({time for child in children for time in child.remind_times}),
             # 回报里带上节点 ID：之后改名或改某个节点不必先查看集合。
             "node_ids": [child.id for child in children],
