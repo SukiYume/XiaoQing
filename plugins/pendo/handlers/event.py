@@ -258,14 +258,22 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
     ) -> CommandMessage:
         """创建解析好的日程；缺信息或有冲突时开会话等用户补充或确认。"""
         result = await self.create_event(user_id, parsed, allow_conflict=allow_conflict)
-
-        session_type = _SESSION_TYPES.get(result.get("status", ""))
-        if session_type:
-            await context.create_session(
-                initial_data = {"type": session_type, "data": result.get("data", parsed)},
-                timeout      = PendoConfig.SESSION_TIMEOUT_SECONDS,
-            )
+        await self.open_follow_up_session(result, context)
         return result
+
+    @staticmethod
+    async def open_follow_up_session(
+        result: CommandMessage, context: PluginContextProtocol
+    ) -> bool:
+        """``create_event`` 缺信息或有冲突时开会话，等用户补充或确认；开了会话时返回 ``True``。"""
+        session_type = _SESSION_TYPES.get(result["status"])
+        if session_type is None:
+            return False
+        await context.create_session(
+            initial_data = {"type": session_type, "data": result["data"]},
+            timeout      = PendoConfig.SESSION_TIMEOUT_SECONDS,
+        )
+        return True
 
     async def create_event(
         self, user_id: str, parsed_data: dict[str, Any], allow_conflict: bool = False

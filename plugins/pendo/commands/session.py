@@ -27,14 +27,9 @@ def _merge_event_info(base_data: dict[str, Any], parsed: dict[str, Any]) -> dict
     """只用补充消息填充缺失字段。"""
 
     merged = dict(base_data)
-    # 所有者由已校验的入口参数决定；解析来源也不是 EventItem 持久化字段。
-    merged.pop("owner_id", None)
-    merged.pop("parse_source", None)
     for field in _EVENT_INFO_FIELDS:
         if not merged.get(field) and parsed.get(field):
             merged[field] = parsed[field]
-
-    merged["type"] = "event"
     return merged
 
 
@@ -110,18 +105,9 @@ async def _handle_event_info(
     merged = _merge_event_info(session.get("data"), parsed)
 
     result = await event_handler.create_event(user_id, merged)
-    status = result["status"]
-    if status == "need_confirm":
-        await context.create_session(
-            initial_data={
-                "type": PendoConfig.SESSION_TYPE_EVENT_CONFLICT,
-                "data": dict(result.get("data") or merged),
-            },
-            timeout=PendoConfig.SESSION_TIMEOUT_SECONDS,
-        )
-    elif status == "need_info":
-        session.set("data", dict(result.get("data") or merged))
-    else:
+    if result["status"] == "need_info":
+        # 还缺信息时留在这个会话里接着问
+        session.set("data", dict(result["data"]))
+    elif not await event_handler.open_follow_up_session(result, context):
         await context.end_session()
-
     return result
