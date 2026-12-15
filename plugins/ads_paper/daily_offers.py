@@ -108,7 +108,7 @@ def _paper_payload(
 async def paper_payloads(
     storage: PaperStorage,
     client: SciXClient,
-    user_id: int | str,
+    user_id: str,
     local_now: datetime,
     context: PluginContextProtocol,
 ) -> list[dict[str, Any]]:

@@ -32,19 +32,18 @@ def _parse_delete(raw_args: str, usage: str) -> tuple[str, int] | Segments:
         return command_result("❌ 序号必须是数字", "error")
 
 
-### 编号列出文本记录，有时间的另起一行显示
+### 编号列出文本记录，每条的记录时间另起一行
 def _record_lines(heading: str, records: list[dict]) -> Segments:
 
     lines = [heading]
     for i, record in enumerate(records, 1):
-        lines.append(f"  {i}. {record.get('content', '')}")
-        if record.get("time"):
-            lines.append(f"     📅 {record['time']}")
+        lines.append(f"  {i}. {record['content']}")
+        lines.append(f"     📅 {record['time']}")
     return command_result("\n".join(lines))
 
 
 async def cmd_note(
-    storage: PaperStorage, args: str, user_id: int | str, catalog: CommandCatalogNode | None
+    storage: PaperStorage, args: str, user_id: str, catalog: CommandCatalogNode | None
 ) -> Segments:
     """添加、查看或删除当前用户的论文笔记。"""
 
@@ -81,7 +80,7 @@ async def cmd_note(
 
 
 async def cmd_writing(
-    storage: PaperStorage, args: str, user_id: int | str, catalog: CommandCatalogNode | None
+    storage: PaperStorage, args: str, user_id: str, catalog: CommandCatalogNode | None
 ) -> Segments:
     """添加、查看或删除按章节归档的写作灵感。"""
 
@@ -126,7 +125,7 @@ async def cmd_writing(
 
 
 async def cmd_topics(
-    storage: PaperStorage, args: str, user_id: int | str, catalog: CommandCatalogNode | None
+    storage: PaperStorage, args: str, user_id: str, catalog: CommandCatalogNode | None
 ) -> Segments:
     """维护每日论文推荐使用的个人研究主题。"""
 
@@ -170,7 +169,7 @@ async def cmd_topics(
 async def cmd_deadline(
     storage: PaperStorage,
     args: str,
-    user_id: int | str,
+    user_id: str,
     catalog: CommandCatalogNode | None,
     context: PluginContextProtocol,
 ) -> Segments:
@@ -241,7 +240,7 @@ async def cmd_deadline(
     return command_result("❌ 未知命令\n用法: /paper deadline [add/del] [参数]", "error")
 
 
-async def cmd_me(storage: PaperStorage, args: str, user_id: int | str) -> Segments:
+async def cmd_me(storage: PaperStorage, args: str, user_id: str) -> Segments:
     """查看、设置或清除自己在 SciX 上的作者身份；每天据它查引用了你论文的新文章。"""
 
     text  = args.strip()

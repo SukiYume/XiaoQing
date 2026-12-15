@@ -109,7 +109,7 @@ async def cmd_summarize(client: SciXClient, args: str, context: PluginContextPro
 
 
 async def cmd_daily(
-    client: SciXClient, storage: PaperStorage, user_id: int | str, today: date
+    client: SciXClient, storage: PaperStorage, user_id: str, today: date
 ) -> Segments:
     """按用户主题查询，只留 ``today``（Bot 所在时区的今天）进入 SciX 的论文。"""
 
@@ -134,7 +134,7 @@ async def cmd_daily(
 
 
 async def cmd_ref_add(
-    client: SciXClient, args: str, storage: PaperStorage, user_id: int | str
+    client: SciXClient, args: str, storage: PaperStorage, user_id: str
 ) -> Segments:
     """获取一篇论文的 BibTeX，并原子加入当前用户的文献库。"""
 
@@ -153,7 +153,7 @@ async def cmd_ref_add(
     return command_result(f"✅ 已添加到文献库\n\n📎 BibTeX:\n\n{bibtex}")
 
 
-async def cmd_refs(storage: PaperStorage, user_id: int | str) -> Segments:
+async def cmd_refs(storage: PaperStorage, user_id: str) -> Segments:
     """读取并结构化展示当前用户的 BibTeX 文献库。"""
 
     content = await asyncio.to_thread(storage.get_references, user_id)
