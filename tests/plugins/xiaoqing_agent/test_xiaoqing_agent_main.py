@@ -268,21 +268,30 @@ async def test_chat_decision_and_triage_failure_fall_back_to_chat(context):
 
 
 @pytest.mark.parametrize("said", ["", "我先跑起来，跑完告诉你"])
-async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(context, said):
+async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
+    context, said, monkeypatch
+):
     """当轮等不到结果：这一轮只回模型动手时顺带说的那句（没说就不回），结果办完再发一次。"""
 
-    release = asyncio.Event()
+    release, working = asyncio.Event(), asyncio.Event()
 
     async def slow(_route, _messages, _kwargs):
+        working.set()
         await release.wait()
         return _final("跑完了")
 
     start_work = ai_response(
         said, [tool_call("update_plan", {"steps": [{"step": "跑", "status": "in_progress"}]})]
     )
-    context.agent_config["inline_wait_seconds"] = 0.05
+    context.agent_config["inline_wait_seconds"] = 20
     context.ai.script = [_triage("task"), start_work, slow]
-    result = await agent_main.handle_turn(_turn("帮我跑个长任务"), context)
+    turn = asyncio.create_task(agent_main.handle_turn(_turn("帮我跑个长任务"), context))
+    # 模型动手、顺带的那句已经说出后，把事件循环的时钟拨过当轮的等待时间，让这一轮等不到结果
+    await working.wait()
+    loop      = asyncio.get_running_loop()
+    real_time = loop.time
+    monkeypatch.setattr(loop, "time", lambda: real_time() + 20)
+    result = await turn
     # 转入后台的任务当轮还没有结局。
     assert result is not None
     assert (
