@@ -656,3 +656,27 @@ async def test_linking_accounts_keeps_the_moment_a_person_was_forgotten(store, s
     model  = FakeModel({"notes": [{**_extracted(_REVISED), "about": "tg:9"}]})
     await extract_scope(store, CFG, deps(model), target, force=True)
     assert store.notes(target) == {}
+
+
+async def test_linking_accounts_leaves_a_pruned_original_unresolved(store):
+    """合并私聊时，笔记引用的原话已经过了保留期，在主账号的私聊里也查不到，不会指到另一条消息上。"""
+
+    source = private_scope(ALI)
+    events = [
+        user_event("我在杭州上过学", ALI, "阿梨", "old", ts=T0 - 400 * 86400),
+        user_event("今天下雨了", ALI, "阿梨", "new", ts=T0),
+    ]
+    record(store, chat_user(source), source, events=events, now=T0 + 100)
+    model = FakeModel({"notes": [_extracted("我在杭州上过学")]})
+    await extract_scope(store, CFG, deps(model), source, force=True)
+    assert store.events.prune(source, keep_days=30, now=T0 + 100) == {1}
+    links = IdentityRegistry(store.data_dir.parent / "identity.sqlite3", {})
+    hooks = {"memory": store.migrate_owner}
+    _, code = links.command("tg:9", "link", "", hooks, None)
+    links.command(f"qq:{ALI}", "link", code + " --merge", hooks, None)
+
+    target = owner_scope("tg:9")
+    (note,) = store.notes(target).values()
+    (cited,) = note.sources
+    assert cited["scope"] == target and store.events.get(target, cited["seq"]) is None
+    assert [event.text for event in store.events.events(target)] == ["今天下雨了"]

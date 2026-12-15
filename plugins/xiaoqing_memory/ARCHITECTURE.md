@@ -57,7 +57,7 @@ flowchart TD
 - **主体的范围**：Core 签发的 `PluginPrincipal` 同时带 `scope` 和 `conversation_scope`。私聊时，`scope` 是主账号的私聊范围，`conversation_scope` 是这条消息实际所在的会话；群聊时两者都是群范围。插件只读 `context.principal.scope`，所以副账号的私聊和主账号的私聊使用同一个范围。
 - **事件里的说话人**：`events.clean_event` 把 `actor.user_id`（来源通道里的原始标识）和 `actor.person_id`（主账号地址）一起保存。群聊里用户自己的消息按 `person_id` 记，同一个人在不同通道说的话归在一起。聊天插件为已绑定成员保留收件时的主账号地址，延迟补写时沿用它。
 - **私聊读取群里的事**：`scopes.note_visible` 按笔记的 `data.person_id` 判断一条群笔记是不是关于这位读者本人，所以他在任一通道的群里亲口说的事都能带进他的私聊。
-- **绑定时搬家**：`plugin.json` 的 `owner_data` 指向 `main.migrate_owner`，由 `MemoryStore.migrate_owner` 执行。副账号私聊范围的事件（重新编号）、笔记和页面并入主账号的私聊范围；各群里属于副账号的说话人、笔记对象和页面对象改成主账号。涉及的范围代际加一，进行中的整理不会写回。两边出现编号相同但内容不同的笔记时，这次合并整体失败，双方记录都保留。
+- **绑定时搬家**：`plugin.json` 的 `owner_data` 指向 `main.migrate_owner`，由 `MemoryStore.migrate_owner` 执行。副账号私聊范围的事件（重新编号）、笔记和页面并入主账号的私聊范围，笔记里的出处跟着改成新编号；出处的原话已经过了保留期的，也在主账号私聊里占一个编号，照样查不到原文，不会指到那里的别的消息；各群里属于副账号的说话人、笔记对象和页面对象改成主账号。涉及的范围代际加一，进行中的整理不会写回。两边出现编号相同但内容不同的笔记时，这次合并整体失败，双方记录都保留。
 - **清空**：`/xc reset` 时 Core 调用 `forget`，见[服务与调用方](#服务与调用方)。
 
 ## 模块

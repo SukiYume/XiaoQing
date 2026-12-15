@@ -472,6 +472,18 @@ class MemoryStore:
                 rows.append(row)
             notes      = self.notes(destination) if private else {}
             note_count = 0
+            # 引用的原话已经过了保留期的，在目标私聊里也占一个编号：照样查不到，不会指到那里的别的消息。
+            pruned = sorted(
+                {
+                    ref["seq"]
+                    for note in self.notes(scope).values()
+                    for ref in note.sources
+                    if private and ref.get("scope") == source
+                }
+                - set(seqs)
+            )
+            seqs.update(zip(pruned, range(next_seq, next_seq + len(pruned)), strict=True))
+            next_seq += len(pruned)
             for note in self.notes(scope).values():
                 mine = note.subject == alias_subject
                 if mine:
@@ -479,11 +491,7 @@ class MemoryStore:
                     note = note.with_changes(subject=primary_subject, data=data)
                 if private:
                     refs = tuple(
-                        {
-                            **ref,
-                            "scope": target,
-                            "seq"  : seqs.get(ref["seq"], ref["seq"]),
-                        }
+                        {**ref, "scope": target, "seq": seqs[ref["seq"]]}
                         if ref.get("scope") == source
                         else ref
                         for ref in note.sources
