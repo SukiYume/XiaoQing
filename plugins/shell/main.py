@@ -289,7 +289,7 @@ def _execution_args(
 def _command_not_found_message(command: str) -> str:
     """为缺失的可执行文件生成稳定且可操作的提示。"""
 
-    name  = _normalize_command_name(command) or "(unknown)"
+    name  = _normalize_command_name(command)
     lines = [
         f"❌ 找不到可执行命令 '{name}'",
         "管理员启用列表只控制允许执行的入口，不代表当前系统已经安装该程序。",
