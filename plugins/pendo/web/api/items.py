@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import tzinfo
 from typing import Annotated, Any, Final, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -217,9 +217,13 @@ def _resolve_date_filters(
     date_field: str | None,
     start_date: str | None,
     end_date: str | None,
+    zone: tzinfo,
     date_range: str | None = None,
 ) -> dict[str, str]:
-    """校验直接或 ``start..end`` 日期区间，并生成数据库过滤字段。"""
+    """校验直接或 ``start..end`` 日期区间，并生成数据库过滤字段。
+
+    时间戳字段只写日期的一端补成这一天的首尾；两端按用户时区 ``zone`` 读成时刻再比较先后。
+    """
 
     start_text, end_text = _merge_date_range_inputs(start_date, end_date, date_range)
     if date_field and date_field not in ALLOWED_DATE_FIELDS_BY_TYPE[item_type]:
@@ -230,18 +234,19 @@ def _resolve_date_filters(
         )
     if not start_text:
         return {}
-    try:
-        reversed_range = datetime.fromisoformat(start_text) > datetime.fromisoformat(end_text)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="Invalid ISO date range") from exc
-    if reversed_range:
-        raise HTTPException(status_code=422, detail="start_date cannot exceed end_date")
     resolved_field = date_field or DEFAULT_DATE_FIELDS[item_type]
     if resolved_field not in Database.DATE_ONLY_FIELDS:
         if len(start_text) == 10:
             start_text = f"{start_text}T00:00:00"
         if len(end_text) == 10:
             end_text = f"{end_text}T23:59:59"
+    try:
+        start_moment = TimezoneHelper.parse(start_text, zone)
+        end_moment   = TimezoneHelper.parse(end_text, zone)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid ISO date range") from exc
+    if start_moment > end_moment:
+        raise HTTPException(status_code=422, detail="start_date cannot exceed end_date")
     return {"date_field": resolved_field, "start_date": start_text, "end_date": end_text}
 
 
@@ -275,7 +280,8 @@ def aggregate_items(
     }
     if category := clean_optional_text(category):
         filters["ledger_category"] = category
-    filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date))
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date, zone))
 
     currency    = _normalize_currency_query(currency) or "CNY"
     by_currency = db.aggregate_ledger_by_currency(owner_id, filters)
@@ -429,14 +435,16 @@ def list_items(
     filters.update(ledger)
     if category := clean_optional_text(category):
         filters[category_column(item_type)] = category
-    filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date, date_range))
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    filters.update(
+        _resolve_date_filters(item_type, date_field, start_date, end_date, zone, date_range)
+    )
     filters["sort_field"] = sort
     filters["sort_order"] = normalized_order
 
     offset = (page - 1) * page_size
     items = db.get_items(owner_id, filters=filters, limit=page_size, offset=offset)
     total = db.count_items(owner_id, filters)
-    zone  = TimezoneHelper.get_user_timezone(owner_id, db)
 
     return {
         "ok"     : True,

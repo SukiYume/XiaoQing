@@ -232,6 +232,16 @@ def test_web_times_are_read_and_written_in_the_user_timezone(db):
         ("later-instant", "2030-05-01T16:00:00-07:00"),
     ]
 
+    # 一端带偏移、一端只写日期：带偏移的是那个真实时刻，日期取用户时区这一天的末秒
+    mixed = items_api.list_items(
+        type       = "event",
+        start_date = "2030-05-02T04:00:00+08:00",
+        end_date   = "2030-05-01",
+        owner_id   = owner_id,
+        db         = db,
+    )
+    assert [row["id"] for row in mixed["data"]["items"]] == ["later-instant"]
+
 
 @pytest.mark.parametrize(
     "payload",
