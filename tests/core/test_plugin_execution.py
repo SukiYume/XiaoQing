@@ -238,7 +238,7 @@ async def test_gate_admission_queue_overflow_is_fast_and_bounded():
 async def test_global_sync_queue_limit_bounds_many_plugin_backlog():
     broker = PluginSyncBroker()
     broker.configure(global_queue_limit=1)
-    policy = PluginExecutionPolicy(timeout_seconds=None)
+    policy = PluginExecutionPolicy(timeout_seconds=None, parallel_limit=SYNC_WORKERS)
     gates = [
         PluginExecutionGate("parallel", plugin_name=name, policy=policy, sync_broker=broker)
         for name in ("a", "b", "c")
@@ -319,7 +319,7 @@ async def test_queued_sync_timeout_never_executes_late_side_effect():
     gate_a = PluginExecutionGate(
         "parallel",
         plugin_name="blocker",
-        policy=PluginExecutionPolicy(timeout_seconds=None),
+        policy=PluginExecutionPolicy(timeout_seconds=None, parallel_limit=SYNC_WORKERS),
         sync_broker=broker,
     )
     gate_b = PluginExecutionGate(
