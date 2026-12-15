@@ -21,6 +21,7 @@ from core.sdk.interfaces import DeliveryTarget
 from core.sdk.plugin_base import build_action, text
 from core.sdk.types import CanonicalAction, CanonicalEvent
 from tests.helpers.filesystem_faults import fail_replace_onto
+from tests.helpers.server_test_support import recorded_receipt
 
 
 @pytest.mark.parametrize(
@@ -355,18 +356,12 @@ async def test_registered_channel_dispatches_and_replies(
 async def test_invalid_adapter_parts_roll_back_before_send(temp_app_root, parts):
     from unittest.mock import AsyncMock, Mock
 
-    from core.sdk.delivery import DeliveryReceipt
-
     app            = XiaoQingApp(temp_app_root)
     action         = build_action([text("private")], "owner", None, "origin")
     outcomes       = []
-    action.receipt = DeliveryReceipt(
-        commit   = lambda: outcomes.append(True),
-        rollback = lambda: outcomes.append(False),
-        unknown  = lambda: outcomes.append(None),
-    )
-    redirected = build_action([text("private")], "other", None, "origin")
-    adapter    = Mock(
+    action.receipt = recorded_receipt(outcomes)
+    redirected     = build_action([text("private")], "other", None, "origin")
+    adapter        = Mock(
         prepare_actions=Mock(return_value=[] if parts == "empty" else [redirected]),
         send_action=AsyncMock(),
     )

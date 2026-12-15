@@ -20,12 +20,7 @@ from core.channels.onebot.transport import (
     OneBotHttpSender,
     OneBotWsClient,
 )
-from core.sdk.delivery import (
-    ActionCollector,
-    DeliveryReceipt,
-    current_action_sink,
-    send_with_receipt,
-)
+from core.sdk.delivery import ActionCollector, current_action_sink, send_with_receipt
 from core.sdk.plugin_base import send_sensitive_private
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 from tests.helpers.app_test_support import (
@@ -170,15 +165,10 @@ async def test_plugin_message_waits_for_the_connection_to_come_back(app):
 
 
 async def test_captured_receipt_waits_for_transport_failure():
-    callbacks = []
-    sink      = ActionCollector("qq")
-
-    receipt = DeliveryReceipt(
-        commit   = lambda: callbacks.append("commit"),
-        rollback = lambda: callbacks.append("rollback"),
-        unknown  = lambda: callbacks.append("unknown"),
-    )
-    token = current_action_sink.set(sink)
+    outcomes: list[bool | None] = []
+    sink                        = ActionCollector("qq")
+    receipt                     = recorded_receipt(outcomes)
+    token                       = current_action_sink.set(sink)
     try:
         await send_with_receipt(
             AppDeliveryMixin().send_action, message_action("review", user_id=1), receipt
@@ -186,25 +176,23 @@ async def test_captured_receipt_waits_for_transport_failure():
     finally:
         current_action_sink.reset(token)
     assert len(sink.actions) == 1
-    assert callbacks == []
+    assert outcomes == []
     await receipt.record(False)
-    assert callbacks == ["rollback"]
+    assert outcomes == [False]
 
 
 async def test_receipt_helper_does_not_count_core_partial_success_twice(temp_app_root):
-    callbacks = []
-    app       = XiaoQingApp(temp_app_root)
-    adapter   = attach_test_channel(app)
+    outcomes: list[bool | None] = []
+    app                         = XiaoQingApp(temp_app_root)
+    adapter                     = attach_test_channel(app)
     adapter.http_sender = SimpleNamespace(send_action=AsyncMock(return_value=True))
-    receipt = DeliveryReceipt(
-        commit=lambda: callbacks.append("commit"), rollback=lambda: None, unknown=lambda: None
-    )
+    receipt = recorded_receipt(outcomes)
     receipt.add_expected_actions(1)
     action = message_action("review", user_id=1)
     await send_with_receipt(app.send_action, action, receipt)
-    assert callbacks == []
+    assert outcomes == []
     await send_with_receipt(app.send_action, action, receipt)
-    assert callbacks == ["commit"]
+    assert outcomes == [True]
 
 
 @pytest.mark.unit
@@ -255,11 +243,7 @@ async def test_split_reply_keeps_going_unless_its_first_chunk_is_rejected(
     settled: list[bool | None] = []
     long_text                  = "x" * (2 * MAX_MESSAGE_TEXT_LENGTH + 17)
     action = message_action([{"type": "text", "data": {"text": long_text}}], group_id=1)
-    action.receipt = DeliveryReceipt(
-        commit   = lambda: settled.append(True),
-        rollback = lambda: settled.append(False),
-        unknown  = lambda: settled.append(None),
-    )
+    action.receipt = recorded_receipt(settled)
 
     assert await app.send_action(action) is outcome
     assert deliver.await_count == sent
@@ -269,14 +253,9 @@ async def test_split_reply_keeps_going_unless_its_first_chunk_is_rejected(
 async def test_cancel_after_a_delivered_chunk_settles_the_split_reply_as_unknown(app, monkeypatch):
     """首段已送达、在下一段之前的间隔里取消：整份回执记为未知，不能回滚业务预留。"""
 
-    adapter              = attach_test_channel(app)
-    callbacks: list[str] = []
-    receipt              = DeliveryReceipt(
-        commit   = lambda: callbacks.append("commit"),
-        rollback = lambda: callbacks.append("rollback"),
-        unknown  = lambda: callbacks.append("unknown"),
-    )
-    first_sent = asyncio.Event()
+    adapter                     = attach_test_channel(app)
+    outcomes: list[bool | None] = []
+    first_sent                  = asyncio.Event()
 
     async def deliver(_action):
         first_sent.set()
@@ -286,7 +265,7 @@ async def test_cancel_after_a_delivered_chunk_settles_the_split_reply_as_unknown
     # 拆分间隔拉长，取消正好落在第一段确认之后、第二段发送之前。
     monkeypatch.setattr("core.app.delivery.MESSAGE_SPLIT_DELAY", 30.0)
     action = message_action([{"type": "text", "data": {"text": "x" * 10000}}], group_id=1)
-    action.receipt = receipt
+    action.receipt = recorded_receipt(outcomes)
     sending        = asyncio.create_task(app.send_action(action))
     await asyncio.wait_for(first_sent.wait(), 5)
     await asyncio.sleep(0)
@@ -294,7 +273,7 @@ async def test_cancel_after_a_delivered_chunk_settles_the_split_reply_as_unknown
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(sending, 5)
 
-    assert callbacks == ["unknown"]
+    assert outcomes == [None]
 
 
 @pytest.mark.parametrize("transport", ["http", "ws"])

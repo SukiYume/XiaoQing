@@ -17,7 +17,6 @@ from aiohttp.test_utils import TestServer
 from core.app import XiaoQingApp
 from core.runtime.identity import IdentityRegistry
 from core.sdk.address import channel_context, format_scope, owner_context
-from core.sdk.delivery import DeliveryReceipt
 from core.sdk.plugin_base import build_action, text
 from core.sdk.types import CanonicalEvent
 from plugins.xiaoqing_agent.delivery import deliver_outcome
@@ -33,6 +32,7 @@ from tests.helpers.app_test_support import (
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
 from tests.helpers.plugin_manager_test_support import shipped_service
+from tests.helpers.server_test_support import recorded_receipt
 from tests.helpers.xiaoqing_chat_test_support import QUIET_CHAT_CONFIG, ScriptedChatModel
 
 
@@ -257,12 +257,8 @@ async def test_scheduled_recipient_and_split_receipt(with_timer):
     await run_user_schedule(app, entry["id"])
     assert telegram_messages[-1] == {"chat_id": "123", "text": "timer"}
     outcomes = []
-    receipt  = DeliveryReceipt(
-        commit   = lambda: outcomes.append(True),
-        rollback = lambda: outcomes.append(False),
-        unknown  = lambda: outcomes.append(None),
-    )
-    action = build_action([text("a" * 4097)], 123, None, "tg")
+    receipt  = recorded_receipt(outcomes)
+    action   = build_action([text("a" * 4097)], 123, None, "tg")
     assert action
     action.receipt = receipt
     context        = app.plugin_context.build("probe", app.root, app.root, {})
