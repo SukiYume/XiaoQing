@@ -605,20 +605,19 @@ async def _deliver_periodic(
 
 
 def _catch_up_start(current_utc: datetime, last_check: datetime | None) -> datetime:
-    """这一轮最早认哪个时刻到点，规则和日程提醒的补发相同。
+    """这一轮最早认哪个时刻到点；和日程提醒的补发一样，按上次检查的时刻区分。
 
     上次检查（``last_check``）之后才到的设定时刻是停机或卡顿期间错过的，在
     ``SCHEDULED_DELIVERY_GRACE_MINUTES`` 内照常补发；上次检查时就已经过了的（例如用户这时才开始用
-    Pendo，或者刚把时间改到已经过去的钟点）当天不再补发。从没检查过时只认最近
-    ``REMINDER_CHECK_WINDOW_SECONDS`` 内的时刻。
+    Pendo，或者刚把时间改到已经过去的钟点）当天不再补发。从没检查过（刚装上或刚升级）时也按停机
+    处理。
     """
 
-    window = timedelta(seconds=PendoConfig.REMINDER_CHECK_WINDOW_SECONDS)
-    start = current_utc - window
-    if last_check is None:
-        return start
     grace = timedelta(minutes=PendoConfig.SCHEDULED_DELIVERY_GRACE_MINUTES)
-    return min(start, max(last_check - window, current_utc - grace))
+    if last_check is None:
+        return current_utc - grace
+    window = timedelta(seconds=PendoConfig.REMINDER_CHECK_WINDOW_SECONDS)
+    return min(current_utc - window, max(last_check - window, current_utc - grace))
 
 
 def _local_moment(day: date, hhmm: str, zone: tzinfo | None) -> datetime | None:
