@@ -143,8 +143,9 @@ async def test_done_claim_over_a_pending_confirmation_is_recorded_as_needs_user(
     assert "/reserve force 甲" in context.ai.calls[-1][1][-1]["content"]
 
 
-async def test_memory_gets_an_errand_record_only_for_turns_that_used_tools(runtime, tmp_path):
-    """直接答话的一轮不留办事记录，原话和回复已经是聊天消息；执行过命令的一轮留一条，关于发起人。"""
+async def test_memory_gets_an_errand_record_only_for_turns_that_did_something(runtime, tmp_path):
+    """直接答话、只查了命令说明就说办不了的一轮不留办事记录，原话和回复已经是聊天消息；
+    执行过命令的一轮留一条，关于发起人。"""
 
     memory = MemoryHarness(tmp_path / "memory")
     runner = SimpleNamespace(
@@ -154,16 +155,22 @@ async def test_memory_gets_an_errand_record_only_for_turns_that_used_tools(runti
             )
         )
     )
+    cannot = tool_call("final_answer", {"text": "这个我办不了", "state": "blocked"})
+    script = [
+        ai_response("我能帮你预约会议室。"),
+        ai_response("", [tool_call("xiaoqing_commands", {"query": "reserve"})]),
+        ai_response("", [cannot]),
+        _command("/reserve 甲"),
+        ai_response("约好了。"),
+    ]
     context = agent_context(
         tmp_path,
         catalog        = (_reservation_root(),),
         command_runner = runner.run,
         memory=memory.service(CHAT.key, caller="xiaoqing_agent"),
-        ai=FakeAI(
-            [ai_response("我能帮你预约会议室。"), _command("/reserve 甲"), ai_response("约好了。")]
-        ),
+        ai=FakeAI(script),
     )
-    for text in ("你都能做什么", "预约甲"):
+    for text in ("你都能做什么", "把刚才那件事忘掉", "预约甲"):
         task = runtime.start(
             context, CONFIG, CHAT, request_text=text, source="chat", plugins=("reservation",)
         )

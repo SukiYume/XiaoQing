@@ -4,8 +4,8 @@
   这个群大家一起在做的事。结果存在会话里，会话内不再更新，系统提示保持不变，提示缓存继续命中。
   来源链里有网页文字的内容记忆插件一律不给。
 - 一轮办事结束时写一条 ``task`` 事件：原话、运行中补充的要求、依次执行的命令和各自结局、最终回复
-  （截断）和任务结局。不含工具的原始输出；完整往返仍在 ``transcripts/`` 里，用任务 ID 对应。一个工具
-  都没用、直接答话的一轮不写：原话和回复已经作为聊天消息记下了。
+  （截断）和任务结局。不含工具的原始输出；完整往返仍在 ``transcripts/`` 里，用任务 ID 对应。没替他做
+  任何事（只查了命令说明或直接答话）的一轮不写：原话和回复已经作为聊天消息记下了。
 
 记忆插件不在、超时或出错时什么也不做，办事照常进行。
 """
@@ -30,7 +30,9 @@ _MAX_STEPS        = 12
 _MAX_REPLY_CHARS  = 300
 _MAX_RESULT_CHARS = 80
 _MAX_TEXT_CHARS   = 1800
-_STATUS_WORDS     = {
+# 不算替他办了什么的工具：查自己的命令说明、交付这一轮的回复
+_NOT_ERRANDS  = frozenset({"xiaoqing_commands", "final_answer"})
+_STATUS_WORDS = {
     "done"       : "办成了",
     "needs_user" : "等对方补充",
     "blocked"    : "受阻",
@@ -79,7 +81,7 @@ def _short(value: Any, limit: int) -> str:
 
 
 def _calls(messages: Sequence[dict[str, Any]]) -> list[str]:
-    """这一轮依次执行的命令和各自结局（工具回报的第一行）。"""
+    """这一轮依次替他做的事和各自结局（工具回报的第一行）；查命令说明和交付回复不算。"""
 
     results = {
         str(message.get("tool_call_id")): str(message.get("content") or "")
@@ -93,7 +95,7 @@ def _calls(messages: Sequence[dict[str, Any]]) -> list[str]:
         for call in message.get("tool_calls") or ():
             function = call["function"]
             name     = function["name"]
-            if name == "final_answer":
+            if name in _NOT_ERRANDS:
                 continue
             try:
                 arguments = json.loads(function["arguments"] or "{}")
