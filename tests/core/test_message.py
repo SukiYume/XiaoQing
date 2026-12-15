@@ -5,6 +5,7 @@
 import pytest
 
 from core.sdk.message import (
+    compile_bot_name_pattern,
     configured_command_prefixes,
     extract_text,
     has_at_mention,
@@ -86,7 +87,11 @@ class TestParseTextCommandContext:
     )
     def test_text_routing_signals(self, text, clean, named, command, name_only, url_only):
         result = parse_text_command_context(
-            text, {"message": text}, bot_name="小青", prefixes=("/",)
+            text,
+            scan_message([{"type": "text", "data": {"text": text}}]),
+            bot_name         = "小青",
+            bot_name_pattern = compile_bot_name_pattern("小青"),
+            prefixes         = ("/",),
         )
         assert result.clean_text == clean
         assert result.has_command_prefix == command
@@ -106,7 +111,11 @@ class TestParseTextCommandContext:
             "raw_message": "帮我看看 [CQ:at,qq=12345] 这个",
         }
         result = parse_text_command_context(
-            "帮我看看 这个", event, bot_name="", prefixes=("/",), self_id="12345"
+            "帮我看看 这个",
+            scan_message(event["message"], self_id="12345"),
+            bot_name         = "小青",
+            bot_name_pattern = compile_bot_name_pattern("小青"),
+            prefixes         = ("/",),
         )
 
         assert result.is_at_me is True

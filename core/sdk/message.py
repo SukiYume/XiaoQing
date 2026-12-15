@@ -156,31 +156,10 @@ def configured_command_prefixes(config: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(config.get("command_prefixes") or (DEFAULT_COMMAND_PREFIX,))
 
 
-def compile_bot_name_pattern(bot_name: str) -> re.Pattern[str] | None:
-    if not bot_name:
-        return None
+def compile_bot_name_pattern(bot_name: str) -> re.Pattern[str]:
+    """消息开头的 Bot 名字连同其后的空白和标点。"""
+
     return re.compile(rf"^{re.escape(bot_name)}[\s,，.。!！?？]*", re.IGNORECASE)
-
-
-def strip_message_prefix(
-    text: str,
-    *,
-    bot_name: str                            = "",
-    prefixes: tuple[str, ...] | None         = None,
-    bot_name_pattern: re.Pattern[str] | None = None,
-) -> str:
-    stripped = text.strip()
-    prefixes = prefixes or ()
-
-    pattern = bot_name_pattern or compile_bot_name_pattern(bot_name)
-    if pattern:
-        stripped = pattern.sub("", stripped)
-
-    for prefix in prefixes:
-        if stripped.startswith(prefix):
-            return stripped[len(prefix) :].strip()
-
-    return stripped.strip()
 
 
 _URL_ONLY_PATTERN = re.compile(r"https?://\S+")
@@ -198,26 +177,24 @@ class TextCommandContext:
 
 def parse_text_command_context(
     text: str,
-    event: dict[str, Any],
+    scan: MessageScan,
     *,
-    bot_name: str                            = "",
-    prefixes: tuple[str, ...] | None         = None,
-    self_id: str                             = "",
-    bot_name_pattern: re.Pattern[str] | None = None,
-    message_scan: MessageScan | None         = None,
+    bot_name: str,
+    bot_name_pattern: re.Pattern[str],
+    prefixes: tuple[str, ...],
 ) -> TextCommandContext:
-    prefixes = prefixes or ()
-    message_scan = message_scan or scan_message(event.get("message"), self_id=self_id)
-    is_at_me   = message_scan.is_at_me
-    clean_text = strip_message_prefix(
-        text, bot_name=bot_name, prefixes=prefixes, bot_name_pattern=bot_name_pattern
+    """按 Bot 名字和命令前缀拆出一条消息的路由信号；``scan`` 是这条消息的 ``scan_message`` 结果。"""
+
+    is_at_me   = scan.is_at_me
+    stripped   = bot_name_pattern.sub("", text.strip())
+    clean_text = next(
+        (stripped[len(prefix) :].strip() for prefix in prefixes if stripped.startswith(prefix)),
+        stripped.strip(),
     )
     has_command_prefix = any(text.startswith(p) for p in prefixes)
-    has_prefix         = (
-        has_command_prefix or (bool(bot_name) and bot_name.lower() in text.lower()) or is_at_me
-    )
-    # "@bot" or the bare name alone is a call; with a picture attached it is a message about the picture.
-    is_only_bot_name = not message_scan.has_picture and (
+    has_prefix         = has_command_prefix or bot_name.lower() in text.lower() or is_at_me
+    # 单独 @Bot 或只叫名字是在叫她；带着图片时是在说这张图。
+    is_only_bot_name = not scan.has_picture and (
         (text.strip() == bot_name) or (is_at_me and not clean_text)
     )
     is_url_only = _URL_ONLY_PATTERN.fullmatch(clean_text.strip()) is not None
