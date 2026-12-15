@@ -415,8 +415,7 @@ async def prune_history(db: Database) -> None:
             "operation_log.retention_done", deleted=result["deleted"], redacted=result["redacted"]
         )
     )
-    cutoff = datetime.now(UTC) - timedelta(days=PendoConfig.REMINDER_LOG_RETENTION_DAYS)
-    await run_sync(db.prune_reminder_logs, before=cutoff)
+    await run_sync(db.prune_reminder_logs)
 
 
 def _finance_period(end_date: date, schedule: _FinanceSchedule) -> _FinancePeriod:

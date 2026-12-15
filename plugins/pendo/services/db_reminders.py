@@ -605,17 +605,16 @@ class ReminderRepositoryMixin:
             ).fetchall()
         return [self._row_to_item(row) for row in rows]
 
-    def prune_reminder_logs(self, *, before: datetime) -> int:
-        """删除保留期之前的已确认提醒历史。"""
+    def prune_reminder_logs(self) -> None:
+        """删除确认时间早于保留期 ``REMINDER_LOG_RETENTION_DAYS`` 的提醒历史。"""
 
-        cutoff = before.astimezone(UTC).isoformat()
-        conn   = self.get_connection()
+        retention = timedelta(days=PendoConfig.REMINDER_LOG_RETENTION_DAYS)
+        conn = self.get_connection()
         with conn:
-            cursor = conn.execute(
+            conn.execute(
                 "DELETE FROM reminder_logs WHERE confirmed_at IS NOT NULL AND confirmed_at < ?",
-                (cutoff,),
+                (_utc_text(datetime.now(UTC) - retention),),
             )
-        return cursor.rowcount
 
     def get_unconfirmed_sent_reminders(self) -> list[dict[str, Any]]:
         """获取已发送但未确认的提醒（用于重复发送）

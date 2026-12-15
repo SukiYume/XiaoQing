@@ -2222,20 +2222,13 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
     # ==================== 日志操作 ====================
 
-    def prune_operation_logs(
-        self,
-        *,
-        now: datetime | None       = None,
-        retention_days: int        = PendoConfig.LOG_OPERATION_RETENTION_DAYS,
-        undo_snapshot_minutes: int = PendoConfig.UNDO_WINDOW_MINUTES,
-    ) -> dict[str, int]:
+    def prune_operation_logs(self) -> dict[str, int]:
         """按保留期删除日志，并在撤销窗口结束后擦除正文类快照。"""
 
-        current = now or datetime.now(UTC)
-        delete_before = (current - timedelta(days=retention_days)).astimezone(UTC).isoformat()
-        redact_before = (
-            (current - timedelta(minutes=undo_snapshot_minutes)).astimezone(UTC).isoformat()
-        )
+        current = datetime.now(UTC)
+        retention = timedelta(days=PendoConfig.LOG_OPERATION_RETENTION_DAYS)
+        delete_before = (current - retention).isoformat()
+        redact_before = (current - timedelta(minutes=PendoConfig.UNDO_WINDOW_MINUTES)).isoformat()
         redacted = 0
         with self.transaction(immediate=True) as conn:
             cursor = conn.cursor()

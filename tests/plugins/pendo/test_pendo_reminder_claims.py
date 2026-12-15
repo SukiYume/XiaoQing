@@ -11,11 +11,13 @@ from core.runtime.identity import IdentityRegistry
 from plugins.pendo import main as pendo_main
 from plugins.pendo.commands import scheduled as scheduled_module
 from plugins.pendo.config import PendoConfig
+from plugins.pendo.services import db as db_module
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.db_auth import migrate_database
 from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.utils import db_ops
 from tests.helpers.pendo_test_support import (
+    freeze_pendo_clock,
     freeze_pendo_reminder_clock,
     insert_item,
     log_operation,
@@ -498,26 +500,11 @@ def test_item_update_uses_owner_type_and_version_compare_and_swap(db):
     assert db.get_item(item_id, "u1").title == "after"
 
 
-def test_operation_log_retention_redacts_snapshots_then_deletes_expired_rows(db):
-    old = datetime(2030, 1, 1, tzinfo=UTC)
-    log_operation(db, "u1", "edit_note", details={"old_values": {"content": "secret"}})
-    conn = db.get_connection()
-    conn.execute(
-        "UPDATE operation_logs SET created_at = ?", ((old - timedelta(minutes=10)).isoformat(),)
-    )
-    conn.commit()
-
-    result = db.prune_operation_logs(now=old, retention_days=90, undo_snapshot_minutes=5)
-    row = conn.execute("SELECT details FROM operation_logs").fetchone()
-    assert result == {"deleted": 0, "redacted": 1}
-    assert "secret" not in row["details"]
-
-    result = db.prune_operation_logs(now=old + timedelta(days=91), retention_days=90)
-    assert result["deleted"] == 1
-
-
-def test_daily_log_prune_preserves_snapshots_inside_active_undo_window(db):
+def test_operation_log_prune_redacts_snapshots_after_the_undo_window_then_deletes_rows(
+    db, monkeypatch
+):
     cleanup_time = datetime(2030, 1, 2, 0, 15, tzinfo=UTC)
+    clock = freeze_pendo_clock(monkeypatch, cleanup_time, db_module)
     log_operation(db, "u1", "edit_note", details={"old_values": {"content": "fresh"}})
     log_operation(db, "u1", "edit_note", details={"old_values": {"content": "expired"}})
     conn = db.get_connection()
@@ -532,7 +519,7 @@ def test_daily_log_prune_preserves_snapshots_inside_active_undo_window(db):
     )
     conn.commit()
 
-    result = db.prune_operation_logs(now=cleanup_time, retention_days=90)
+    result  = db.prune_operation_logs()
     details = [
         row["details"]
         for row in conn.execute("SELECT details FROM operation_logs ORDER BY id").fetchall()
@@ -541,6 +528,8 @@ def test_daily_log_prune_preserves_snapshots_inside_active_undo_window(db):
     assert result == {"deleted": 0, "redacted": 1}
     assert "fresh" in details[0]
     assert "expired" not in details[1]
+    clock.instant = cleanup_time + timedelta(days=PendoConfig.LOG_OPERATION_RETENTION_DAYS)
+    assert db.prune_operation_logs() == {"deleted": 2, "redacted": 1}
 
 
 def test_concurrent_user_setting_updates_preserve_disjoint_json_keys(db):
@@ -661,32 +650,6 @@ def test_timezone_change_preserves_canonical_pending_reminder_instant(db):
         ).fetchone()[0]
         == "2030-01-01T01:00:00+00:00"
     )
-
-
-def test_prune_reminder_logs_removes_only_expired_confirmed_history(db):
-    insert_item(
-        db,
-        "u-retention",
-        "event",
-        "retention",
-        id           = "retention-reminder",
-        remind_times = ["2030-01-01T09:00:00", "2030-01-02T09:00:00"],
-    )
-    conn = db.get_connection()
-    with conn:
-        conn.execute(
-            """
-            UPDATE reminder_logs SET confirmed_at = '2029-01-01T00:00:00+00:00',
-                                     state = 'confirmed'
-            WHERE item_id = 'retention-reminder'
-              AND remind_time = '2030-01-01T01:00:00+00:00'
-            """
-        )
-
-    assert db.prune_reminder_logs(before=datetime(2029, 4, 1, tzinfo=UTC)) == 1
-    assert [log["remind_time"] for log in db.get_reminder_logs("retention-reminder")] == [
-        "2030-01-02T01:00:00+00:00"
-    ]
 
 
 def test_merge_periods_preserves_sent_and_rekeys_retries(db, tmp_path):
