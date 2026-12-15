@@ -53,7 +53,7 @@ A command code (`code`) is a fixed identifier, such as `pendo.pendo.todo.add`, t
 | Credentials, such as passwords and tokens | `secrets.plugins.<plugin_name>` |
 | Model or shared chain used by each task | `config.plugins.<plugin_name>.ai.routes` references `ai.models` or `ai.chains` |
 
-The `config.` and `secrets.` prefixes point to `config/config.json` and `config/secrets.json`. For example, `secrets.plugins.chat.token` means the `token` field inside `chat`, under `plugins`, in `config/secrets.json`. A path that starts with `plugins.` is in `config/config.json`.
+The `config.` and `secrets.` prefixes point to `config/config.json` and `config/secrets.json`. For example, `secrets.plugins.chat.token` means the `token` field inside `chat`, under `plugins`, in `config/secrets.json`. A `plugins.<plugin_name>` path without either prefix is in `config/config.json`.
 
 There are three permission levels. Each level can also use commands from the levels above it:
 
@@ -61,7 +61,7 @@ There are three permission levels. Each level can also use commands from the lev
 |---|---|
 | Public or everyone | Anyone who can chat with XiaoQing |
 | Group administrator | The current group's owner and administrators |
-| Bot administrator | The accounts listed in `admin_user_ids` in `config/secrets.json`, and any accounts joined to them with `/link` |
+| Bot administrator | The accounts listed in `admin_user_ids` at the top level of `config/secrets.json` or in a channel's settings, and any accounts joined to them with `/link`. See [Bot Core (Chinese)](../../plugins/bot_core/README.md#使用条件) |
 
 ---
 
@@ -79,12 +79,7 @@ Ask about or control your Xiaomi Home devices with a message in private chat. On
 
 These examples check the home temperature and humidity, turn off a bulb and turn on a desk lamp, and ask for Beijing's three-day forecast.
 
-**First use**
-
-1. Install the dependencies with `python -m pip install -e ".[xiaoai]"` in XiaoQing’s Python environment, then restart the process.
-2. Send `/小爱 登录` in private chat. Use the Xiaomi Home app to scan the QR code XiaoQing sends you.
-3. When XiaoQing lists your speakers, send `/小爱 选择 1` to link the first one.
-4. To use natural language, also set a model in `plugins.xiaoai.ai.routes.plan`. The `设备` (devices) and `能力` (capabilities) commands, along with structured calls, don't need a model.
+Before first use, install the `xiaoai` extra, log in by scanning a QR code in private chat, and choose a speaker. The steps are in the Xiaomi Home [requirements (Chinese)](../../plugins/xiaoai/README.md#使用条件) and [QR login (Chinese)](../../plugins/xiaoai/README.md#扫码登录). Natural-language control also needs a model in `plugins.xiaoai.ai.routes.plan`. The `设备` (devices) and `能力` (capabilities) commands and structured calls don't need a model.
 
 **Common commands**
 
@@ -124,7 +119,7 @@ Everyone can use it to browse the command catalog and the loaded plugins, and to
 | `/set_secret <path> <value>` | Bot administrator, private chat | Update an existing path in `secrets.json` |
 | `/get_secret <path>` | Bot administrator, private chat | Show a masked value, or the key names when the path points to an object |
 
-Bot administrators can also use `/metrics` to see uptime, success rate, errors, and the slowest plugins, and `/reload` to see the restart reminder. After you change plugin or configuration files, restart XiaoQing for the change to take effect.
+Bot administrators also have commands for runtime metrics and the restart reminder. See the README.
 
 - If any linked account is listed in `admin_user_ids`, the person is a Bot administrator on every linked account. `/link` and `/unlink` must be sent by the person themselves; an agent cannot run them for you.
 - `/闭嘴` lasts 10 minutes when you give no duration. You can also write `30` (minutes), `1.5h`, `2小时`, or `30分钟`, up to 24 hours. While muted, ordinary chat and link previews stop in that group, while commands, active sessions, and the short reply to XiaoQing's bare name keep working. The mute is kept only in memory and ends on restart.
@@ -211,7 +206,7 @@ Send `/xc 你好` (`你好` means “hello”) to check whether she can reply. T
 | `/xc model global <名称\|default>` | Pin or restore the chat model for all chats | Bot administrators |
 | `/xc reset` | Clear your private chat | The private-chat user |
 | `/xc reset confirm` | Clear the current group chat. If you send only `reset` in a group, XiaoQing asks you to confirm first | Group administrators |
-| `/channel look <scope> [条数]` | Show recent messages from a chat. `/channel` can also list groups and members, speak as XiaoQing, recall messages, and call channel actions | Bot administrators, in private chat only |
+| `/channel look <范围键> [条数]` | Show recent messages from a chat. `/channel` can also list groups and members, speak as XiaoQing, recall messages, and call channel actions | Bot administrators, in private chat only |
 
 Changing the model affects only the `chat` route, which handles ordinary replies. The choice stays in memory and returns to your configured models after a restart. When an administrator asks XiaoQing in private chat to look at a group and say something there, the agent uses the `/channel` commands.
 
@@ -222,31 +217,15 @@ If a plugin can't clear its data, the reply names it and Core retries automatica
 
 **Participation**
 
-These are the two usual cases:
+- **You're talking to her**: private chats, `/xc`, and in a group an `@` mention, a quote of her message, or calling her name all count. She starts a reply right away while the agent checks whether you want her to do something. If you only say her name or `@` her, she answers with a short preset reply and no model call.
+- **Nobody is talking to her in a group**: she decides, like any member, whether to join in, and these messages never go to the agent. Messages addressed to another member are left to that person. Other messages first pass the reply interval and rate limits. A message from the person she just answered, right after her reply, counts as answering her and goes straight to a draft. Any other message draws against the chime-in probability, and even when it is drawn she can choose not to answer, in which case nothing is sent.
+- If a model or plugin fails, she never posts `操作失败：…`. In a private chat or when someone called her, she says she's stuck in her own words, at most once every ten minutes in each chat. When she was only chiming in, she stays silent.
 
-- **You're talking to her**: She starts a reply right away while the agent checks whether you want her to do something. This applies to private chats and `/xc`. In a group, you can `@` her, quote one of her messages, or call her name. Put her name at the start, as in “小青，……”. If it comes in the middle or at the end, use it as a call, as in “行吧小青你赢了” or “在吗小青”. If you `@` someone else but not her, using her name doesn't count.
-- **Nobody is talking to her in a group**: She only decides whether to join the conversation. These messages never go to the agent.
-
-When you are talking to her:
-
-- If you only say her name or `@` her, she chooses a short reply from `bot_name_only_replies` without using a model. Your next message within a minute also counts as talking to her. If you have already sent another message right after calling her, she skips the short reply.
-- If you send several messages in a row, she waits until you're done and replies to them together.
-- She still replies during class or while asleep, but more slowly and briefly.
-- She doesn't reply if your message contains blocked text. In a private chat, if she has already said good night or goodbye and you only say it back, she won't keep the exchange going.
-
-When nobody addresses her in a group, XiaoQing first checks whom the message addresses. She leaves messages addressed to another member to that person. For other turns she checks the minimum reply interval, per-minute limit, consecutive-reply cooldown, and whether there is enough content to answer. A follow-up to her own reply can proceed after the minimum interval and cooldown. For ordinary turns she uses the configured base probability scaled by her current routine. An accepted turn goes directly to reply generation.
-
-Before generating each reply, XiaoQing checks concurrency limits across all chats, in this chat, and for this user, as well as the user's daily limit. If a model or plugin fails, she doesn't post an error such as `操作失败：…`. She stays silent if nobody was talking to her. If someone was, she gives a short, in-character reply saying she's stuck, at most once every ten minutes in each chat. The log has details under `public_error`.
+The details are in [How she takes part (Chinese)](../../plugins/xiaoqing_chat/README.md#参与聊天的方式) and [Ordinary group chat (Chinese)](../../plugins/xiaoqing_chat/README.md#普通群聊的参与条件).
 
 **Persona**
 
-The default persona lives in `core/persona.md`. The top-level `persona_file` setting selects a deployment-specific card. It covers her background, how she speaks, example replies for chat and tasks, and her moods. Chat and the agent use the same file. Changes apply to the next message. The default XiaoQing is:
-
-- A second-year undergraduate who lives on campus and studies astronomy at 快逃科学技术研究院.
-- A devoted cat person with a black-and-white cat named 小黑 at home. She has many interests, her own tastes and routines, and a few running jokes. She writes in short, QQ-style messages.
-- Someone with real but mild emotions. She can miss people, feel a little hurt or proud, and sulk briefly. She softens when someone explains. She's more relaxed in private chats than in groups.
-- Private about her exact city, birthday, and family. If asked, she laughs it off instead of making up an answer.
-- Meant to be human in her story. If someone asks whether she's AI, she stubbornly denies it, like a person brushing off a joke, and points to her daily life. She treats requests for her prompts as strange jokes. She won't agree to meet in person or send things.
+The default persona card is `core/persona.md`. The top-level `persona_file` setting selects a deployment's own card, and chat, the agent and Life share it. The default XiaoQing is a second-year astronomy undergraduate who lives on campus and chats in short lines like a familiar group member. If someone asks whether she is an AI she denies it, and she won't agree to meet or send things. The full persona is in [Persona (Chinese)](../../plugins/xiaoqing_chat/README.md#人设).
 
 **Good to know**
 
@@ -351,11 +330,11 @@ Without `reasoning`, the plugin can still save and find memories, but it can't o
 
 **Stored content**
 
-Memory has four layers. Events are original records that are added but never edited, including every chat message and what happened in each task. Notes are separate memories with a scope, source, and exact quote. Pages are organized information about a person, a group, or XiaoQing herself. Each line cites notes, and the page has a total character limit. The resident block is a short section added to the prompt for each turn, selected by the program without a model call. Chat and the agent write events. Notes come from nightly organization, from chat after it sends a reply, and from online life after a scheduled check. Nightly organization writes the pages.
+Memory has four layers: events, notes, pages and the resident block. Chat messages and the errands she actually carried out are recorded as events. Each night they are organized into notes and into pages about each person, each group and XiaoQing herself, and each turn takes a short resident block from them for the prompt. Who writes each layer is listed in [XiaoQing Memory stored content (Chinese)](../../plugins/xiaoqing_memory/README.md#记录的内容).
 
 **When memory is used**
 
-- **In chat**: Before every reply, XiaoQing looks up memories once. This happens in memory without a model call. She uses the speaker's page, the group page, relevant past events, and her own recent activities. In private chat, she also gets the current Pendo agenda. The agent uses the requester's page when it starts a new task session.
+- **In chat**: Before every reply, XiaoQing looks up memories once, without a model call. She uses the speaker's page, the dated plans he mentioned that are still ahead, the group page, relevant past events, and her own recent activities. In private chat, she also gets the current Pendo agenda. The agent uses the requester's page when it starts a new task session.
 - **When organizing**: The plugin checks every 30 minutes. During its default 02:00–05:00 nighttime window, or when 150 new events have built up, it runs in the background. It writes notes, combines pages, checks them against the original text, and cleans up.
 
 **Scopes**
@@ -492,7 +471,7 @@ The agent uses the requester's current permissions and checks them, along with w
 **Running a task**
 
 - When you clearly talk to XiaoQing, the `triage` route first decides whether you're chatting, starting a task, checking its progress, stopping it, or adding something to a running task.
-- The task runs in the background. If it finishes within `inline_wait_seconds` (12 by default), the result becomes the reply to that message. Otherwise, the turn ends quietly, and when the task is done she sends the result to the original chat, mentioning the requester first in a group. If the result can't be delivered, use `/agent result` to send it again.
+- The task runs in the background. If it finishes within `inline_wait_seconds` (12 by default), the result becomes the reply to that message. Otherwise, this turn's reply is the line she said when she started, such as "let me check", or nothing if she said none. The task continues in the background, and when it is done she sends the result to the original chat, mentioning the requester first in a group. If the result can't be delivered, use `/agent result` to send it again.
 - If the same person says “the second one” or “change that amount to 15” in the same chat, she continues the earlier work. After 120 minutes of silence, or after `/agent new`, she starts over.
 - Each chat has a working directory that is kept long term. Everyone in a group can see the group's tasks, and only the person who started a task or a Bot administrator can stop it or add instructions.
 
@@ -576,7 +555,7 @@ Send `/语音 你好，我是小青` to get a voice message that says, “Hello,
 /语音 help
 ```
 
-All three speech commands do the same thing and accept 1–500 characters. Before you use them, an administrator has to set the Azure Speech `subscription_key` under `plugins.voice` in `config/secrets.json`. The region, voice, and other fields have defaults.
+All three speech commands do the same thing and accept 1–500 characters. Before you use them, an administrator has to set the Azure Speech `subscription_key` under `secrets.plugins.voice`. The region, voice, and other fields have defaults.
 
 > [!WARNING]
 > The plugin doesn't limit how often each person can use it, and every new synthesis uses the deployer's Azure resources, which may cost money. The same text and voice settings reuse the cached audio.
@@ -664,7 +643,7 @@ Convert astronomical units, coordinates, and times, work out cosmic distances fr
 ```
 
 - It works in groups and private chat. The plugin calculates from your input and stores no data.
-- Calculations need Astropy and SciPy, installed with `python -m pip install -e ".[astro]"`. Without them, the affected commands reply that a dependency is missing, while the built-in Solar System data still works.
+- Calculations need Astropy and SciPy, and SIMBAD lookups also need `requests`. All of them are installed with `python -m pip install -e ".[astro]"`. Without them, the affected commands reply that a dependency is missing, while the built-in Solar System data still works.
 - In `/astro time`, a bare number is read as Unix time, JD, or MJD depending on its size. To avoid a wrong guess, name the type, as in `/astro time unix 1706616000`.
 - `/astro redshift` uses the Planck18 cosmology and accepts `0 ≤ z ≤ 1100`.
 - `/astro obj` has built-in data for the Sun, the Moon, and the eight planets. Other names are looked up in SIMBAD, which needs internet access and waits up to 15 seconds.
@@ -912,7 +891,7 @@ Each reply includes the creator, the license, and a link to the original Flickr 
 > [!NOTE]
 > Being able to see a photo here doesn't mean you can copy or use it freely. Follow the rights listed on its page.
 
-Browsing progress is kept separately for each private-chat user, or for each group and user pair, and expires after 15 minutes. `/flickr more` shows 1 more photo by default, or up to 5 at a time. Before you start, put a Flickr API key in `plugins.flickr.api_key` in `config/secrets.json`. See the [Flickr README (Chinese)](../../plugins/flickr/README.md) for all commands, how to get a key, licensing, and troubleshooting.
+Browsing progress is kept separately for each private-chat user, or for each group and user pair, and expires after 15 minutes. `/flickr more` shows 1 more photo by default, or up to 5 at a time. Before you start, put a Flickr API key in `secrets.plugins.flickr.api_key`. See the [Flickr README (Chinese)](../../plugins/flickr/README.md) for all commands, how to get a key, licensing, and troubleshooting.
 
 ### `twitter`: X/Twitter image cache
 
@@ -930,7 +909,7 @@ The first three commands do the same thing and are available to everyone. They r
 
 Every day at 03:00, the `twitter_fetch` scheduled task also fetches in the background without posting to any group. When a fetch finds new images, the newest one can go to the proactive material ledger so the bot can share it in chat. This is off by default; list the ledgers in `plugins.twitter.offer_scopes` to turn it on.
 
-Before you start, an administrator has to set the target account's `user_id` under `plugins.twitter` in `config/secrets.json`, along with the `headers` and `cookies` that X's timeline API needs, and a `proxy` if your network requires one. X's API and login requirements can change, and fetches fail when the login details expire. See the [Twitter README (Chinese)](../../plugins/twitter/README.md) for credentials, allowed media domains, cache limits, and troubleshooting.
+Before you start, an administrator has to set the target account's `user_id` under `secrets.plugins.twitter`, along with the `headers` and `cookies` that X's timeline API needs, and a `proxy` if your network requires one. X's API and login requirements can change, and fetches fail when the login details expire. See the [Twitter README (Chinese)](../../plugins/twitter/README.md) for credentials, allowed media domains, cache limits, and troubleshooting.
 
 ### `signin`: Yingshijufeng remote sign-in
 
@@ -945,7 +924,7 @@ Sign in with a shared Youzan/Yingshijufeng account set up by the person running 
 
 The first three commands do the same thing. If it works, the reply shows a description, the total number of sign-ins, and any rewards. The plugin also signs in automatically at 00:30 every day and sends the result to the target groups.
 
-Before you start, fill in `app_id`, `kdt_id`, `access_token`, and `sid` under `plugins.signin.yingshijufeng` in `config/secrets.json`. Automatic sign-in uses your third-party account, so make sure it complies with the terms of Youzan and Yingshijufeng. See the [Signin README (Chinese)](../../plugins/signin/README.md) for the configuration structure, target groups, and troubleshooting.
+Before you start, fill in `app_id`, `kdt_id`, `access_token`, and `sid` under `secrets.plugins.signin.yingshijufeng`. Automatic sign-in uses your third-party account, so make sure it complies with the terms of Youzan and Yingshijufeng. See the [Signin README (Chinese)](../../plugins/signin/README.md) for the configuration structure, target groups, and troubleshooting.
 
 ### `adnmb`: Public A Island browsing and feeds
 
@@ -1032,7 +1011,7 @@ Ask Wolfram|Alpha questions about math, physics, chemistry, unit conversions, or
 /alpha --mode=complete population of China
 ```
 
-By default you get a short text answer. `--mode=step` returns the solution steps, and `--mode=complete` (or `--mode=cp`) returns the full result. A question can be up to 500 characters, and a reply is cut off at 2400 characters. Before you use it, an administrator has to set the App ID in `plugins.wolframalpha.appid` in `config/secrets.json`, and your questions are sent to Wolfram|Alpha's servers. See the [Wolfram|Alpha README (Chinese)](../../plugins/wolframalpha/README.md) for endpoints, timeouts, and troubleshooting.
+By default you get a short text answer. `--mode=step` returns the solution steps, and `--mode=complete` (or `--mode=cp`) returns the full result. A question can be up to 500 characters, and a reply is cut off at 2400 characters. Before you use it, an administrator has to set the App ID in `secrets.plugins.wolframalpha.appid`, and your questions are sent to Wolfram|Alpha's servers. See the [Wolfram|Alpha README (Chinese)](../../plugins/wolframalpha/README.md) for endpoints, timeouts, and troubleshooting.
 
 ### `guess_number`: Number-guessing sessions
 
@@ -1066,9 +1045,9 @@ Try these in a group first:
 /pet help
 ```
 
-Your pet starts as an egg. Its status shows five attributes, its stage, experience, coins, outfit, and titles. Training, exploring, visiting, and the mini-games have cooldowns and daily limits, and repeating them too soon tells you how long to wait. If you have one pet, commands in private chat find its group automatically. If you have pets in several groups, put the group ID after the subcommand and before any other arguments.
+Your pet starts as an egg. Its status shows five attributes, its stage, experience, coins, outfit, and titles. Training, exploring, and visiting have cooldowns and daily limits, and the mini-games have cooldowns only. Repeating them too soon tells you how long to wait. If you have one pet, commands in private chat find its group automatically. If you have pets in several groups, put the group ID after the subcommand and before any other arguments.
 
-Trading is off by default. To turn it on, a group administrator sends `/pet admin config 设置 trade_enabled true`. Only group administrators can use the `admin` commands, and only in a group. A group accepts at most 5 pet commands in 10 seconds, and commands beyond that get no reply.
+Trading is off by default. To turn it on, a group administrator sends `/pet admin config 设置 trade_enabled true`. The `admin` commands work only in a group, for the group owner, group administrators, and Bot administrators. A group accepts at most 5 pet commands in 10 seconds, and commands beyond that get no reply.
 
 > [!WARNING]
 > `reset` resets a member's pet, while `delete` permanently deletes it. Neither can be undone automatically. Add `confirm` at the end to continue. Otherwise, the command only shows a warning.
@@ -1125,7 +1104,7 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `bot_core` | `/reload`, `/重载` | Bot administrator | Private, Group |
 | `bot_core` | `/plugins`, `/插件` | Public | Private, Group |
 | `bot_core` | `/link` | Public | Private |
-| `bot_core` | `/unlink [account]` | Public | Private |
+| `bot_core` | `/unlink` | Public | Private |
 | `bot_core` | `/闭嘴`, `/shutup`, `/mute`, `/安静` | Bot administrator | Group |
 | `bot_core` | `/说话`, `/speak`, `/unmute` | Bot administrator | Group |
 | `bot_core` | `/set_secret`, `/setsecret`, `/设置密钥` | Bot administrator | Private |

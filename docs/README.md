@@ -42,7 +42,7 @@
 | 插件 | 使用说明 | 架构说明 |
 |---|---|---|
 | `xiaoqing_chat` | [README](../plugins/xiaoqing_chat/README.md) | [ARCHITECTURE](../plugins/xiaoqing_chat/ARCHITECTURE.md) |
-| `xiaoqing_agent` | [README](../plugins/xiaoqing_agent/README.md) | 模块、运行限制和数据说明也在 README 里 |
+| `xiaoqing_agent` | [README](../plugins/xiaoqing_agent/README.md) | [ARCHITECTURE](../plugins/xiaoqing_agent/ARCHITECTURE.md) |
 | `xiaoqing_life` | [README](../plugins/xiaoqing_life/README.md) | [ARCHITECTURE](../plugins/xiaoqing_life/ARCHITECTURE.md) |
 | `xiaoqing_memory` | [README](../plugins/xiaoqing_memory/README.md) | [ARCHITECTURE](../plugins/xiaoqing_memory/ARCHITECTURE.md)，含[笔记类型](../plugins/xiaoqing_memory/ARCHITECTURE.md#笔记类型) |
 | `xiaoqing_companion` | [README](../plugins/xiaoqing_companion/README.md) | [账本设计](../plugins/xiaoqing_companion/README.md#账本) |
@@ -54,7 +54,7 @@
 
 ## 文档职责
 
-根目录 README 提供安装步骤。每个插件的完整命令、配置和数据写在它自己的 README 里，内部实现写在架构文档里，[插件使用手册](09-plugins.md)只介绍用途和常用命令。中英文手册内容相同，插件自己的文档和更新记录使用中文。
+根目录 README 提供安装步骤。每个插件的完整命令、配置和数据写在它自己的 README 里，有架构文档的插件，内部实现写在架构文档里，[插件使用手册](09-plugins.md)只介绍用途和常用命令。中英文手册内容相同，插件自己的文档和更新记录使用中文。
 
 ---
 

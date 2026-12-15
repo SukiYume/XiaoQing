@@ -42,7 +42,7 @@ If you're installing XiaoQing for the first time, start with [Getting started](0
 | Plugin | User instructions | Architecture |
 |---|---|---|
 | `xiaoqing_chat` | [README (Chinese)](../../plugins/xiaoqing_chat/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_chat/ARCHITECTURE.md) |
-| `xiaoqing_agent` | [README (Chinese)](../../plugins/xiaoqing_agent/README.md) | The README also covers its modules, runtime limits, and data. |
+| `xiaoqing_agent` | [README (Chinese)](../../plugins/xiaoqing_agent/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_agent/ARCHITECTURE.md) |
 | `xiaoqing_life` | [README (Chinese)](../../plugins/xiaoqing_life/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_life/ARCHITECTURE.md) |
 | `xiaoqing_memory` | [README (Chinese)](../../plugins/xiaoqing_memory/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_memory/ARCHITECTURE.md), including [note types (Chinese)](../../plugins/xiaoqing_memory/ARCHITECTURE.md#笔记类型). |
 | `xiaoqing_companion` | [README (Chinese)](../../plugins/xiaoqing_companion/README.md) | [Ledger design (Chinese)](../../plugins/xiaoqing_companion/README.md#账本) |
