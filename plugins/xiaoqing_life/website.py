@@ -103,6 +103,7 @@ def live_status(root: Path, moment: datetime | None = None) -> dict:
 def archive(root: Path, moment: datetime | None = None) -> dict:
     config, zone, now = _clock(root, moment)
     directory = life_data_directory(root, config)
+    cfg       = parse_life_config(config.get("plugins", {}).get("xiaoqing_life", {}))
 
     def past(collection: str, key: str):
         rows = read_collection(directory / f"{collection}.json", list)
@@ -164,6 +165,8 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
         "threads"  : threads,
         "learnings": learnings,
         "week"     : week,
+        # 经历保留的天数：记录日历只铺这么长，免得大半格子一直空着。
+        "keep_days": cfg.episode_keep_days,
         "zone"     : zone.key,
     }
 

@@ -7,7 +7,6 @@ const ACTIVITIES = [
 const RESEARCH = [["rounds", "研究轮次"], ["findings", "整理要点"], ["terms", "新词条"], ["hits", "查到释义"], ["misses", "查无释义"]];
 const STATUS   = [["在查", ["open", "reviewing"], "var(--gold)"], ["已收尾", ["done"], "var(--violet)"], ["放下了", ["parked", "dropped"], "var(--dim)"]];
 const WEEKDAYS = "日一二三四五六";
-const CALENDAR_WEEKS = 26;
 
 const dot      = day => day.replaceAll("-", ".");
 const shortDay = day => day.slice(5).replace("-", "/");
@@ -76,10 +75,10 @@ function columns({labels, series, tips, label, gap = 6}) {
         ${index === peak && first[index] ? `<b style="bottom:${first[index] / max * 100}%">${first[index]}</b>` : ""}${bars(index)}</div>
         <span>${text}</span></div>`).join("")}</div></figure>`;
 }
-// 记录日历：最近半年，一列一周（周一在上），格子按当天想分享的条数分五档，写了日记的天加一个点。
-function calendar(sharedByDay, diaries, today) {
+// 记录日历：经历保留的那几周，一列一周（周一在上），格子按当天想分享的条数分五档，写了日记的天加一个点。
+function calendar(sharedByDay, diaries, today, weeks) {
   const monday = addDays(today, -((new Date(today + "T00:00Z").getUTCDay() + 6) % 7));
-  const start  = addDays(monday, -7 * (CALENDAR_WEEKS - 1));
+  const start  = addDays(monday, -7 * (weeks - 1));
   const days   = Array.from({length: Math.round((Date.parse(today) - Date.parse(start)) / 86400000) + 1}, (_, i) => addDays(start, i));
   const counts = days.map(day => sharedByDay[day] ?? 0);
   const sorted = counts.filter(Boolean).sort((a, b) => a - b);
@@ -90,7 +89,7 @@ function calendar(sharedByDay, diaries, today) {
     ? [`<span style="grid-column:${Math.floor(i / 7) + 2}">${+day.slice(5, 7)}月</span>`] : []);
   const cells  = days.map((day, i) => `<i class="l${level(counts[i])}${diaries.has(day) ? " diary" : ""}" style="grid-column:${Math.floor(i / 7) + 2};grid-row:${i % 7 + 2}"
     data-tip="${dot(day)} 周${weekday(day)}\n想分享 ${counts[i]} 条${diaries.has(day) ? " · 写了日记" : ""}"></i>`);
-  return `<figure class="calendar" role="img" aria-label="最近 ${CALENDAR_WEEKS} 周每天想分享的经历和日记" style="--weeks:${CALENDAR_WEEKS}">
+  return `<figure class="calendar" role="img" aria-label="最近 ${weeks} 周每天想分享的经历和日记" style="--weeks:${weeks}">
     ${months.join("")}${["一", "三", "五"].map((name, i) => `<span class="weekday" style="grid-row:${i * 2 + 2}">${name}</span>`).join("")}${cells.join("")}</figure>
     <p class="chart-note calendar-key">少${[0, 1, 2, 3, 4].map(step => `<i class="l${step}"></i>`).join("")}多　<i class="l0 diary"></i>写了日记</p>`;
 }
@@ -140,8 +139,9 @@ function attachTips(host) {
 }
 
 export function showStats(host, data) {
-  const {week, journal, episodes} = data;
+  const {week, journal, episodes, keep_days} = data;
   const today       = week.at(-1).day;
+  const weeks       = Math.ceil(keep_days / 7);
   const sharedByDay = {};
   const hours       = Array(24).fill(0);
   for (const row of episodes) {
@@ -168,7 +168,7 @@ export function showStats(host, data) {
       label: "想分享的经历按钟点分布",
       gap: 2,
     }) : '<p class="empty">还没有想分享的经历。</p>') + "</div>"
-    + panel("记录日历", "最近半年每天想分享的经历和日记，凌晨 5 点前算前一天。", calendar(sharedByDay, diaries, today), true)
+    + panel("记录日历", `最近 ${weeks} 周每天想分享的经历和日记（经历保留 ${keep_days} 天），凌晨 5 点前算前一天。`, calendar(sharedByDay, diaries, today, weeks), true)
     + panel("手帐", "目前保存的全部记录。", shelf(data));
   attachTips(host);
 }

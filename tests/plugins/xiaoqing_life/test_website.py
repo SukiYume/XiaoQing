@@ -34,6 +34,10 @@ def test_live_session_expires_and_keeps_query_private(tmp_path):
 
 
 def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/config.json").write_text(
+        '{"plugins":{"xiaoqing_life":{"episode_keep_days":30}}}', encoding="utf8"
+    )
     directory = tmp_path / "data/xiaoqing_life"
     directory.mkdir(parents=True)
     now = datetime(2026, 11, 16, 2, tzinfo=ZONE)
@@ -105,6 +109,8 @@ def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
     assert data["week"][-2]["recorded"] and data["week"][-2]["sessions"] == 0
     assert len(data["week"]) == 7 and data["week"][0]["day"] == "2026-11-09"
     assert data["week"][0]["recorded"] is False
+    # 记录日历铺多长跟着经历的保留天数走。
+    assert data["keep_days"] == 30
     assert "private-" not in str(data) and "chat.turns" not in str(data)
     assert (directory / "journal.json").read_text(encoding="utf8") == journal
 
