@@ -49,11 +49,6 @@ async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
     state.clear_transient_chat_state(chat_id)
 
 
-def _visible_jargons(jargons: Mapping[Any, Any], chat_id: str) -> list[Any]:
-    """统计页与黑话页列出的词条：和回复时能用上的是同一批（``JargonRecord.visible_to``）。"""
-    return [item for item in jargons.values() if item.visible_to(chat_id)]
-
-
 async def handle_stats(_args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
     hctx = HandlerContext.from_event(event, context)
     chat_id, state = hctx.chat_id, hctx.state
@@ -67,7 +62,7 @@ async def handle_stats(_args: str, event: dict[str, Any], context) -> list[dict[
     lines.append(f"• 学到的表达 (本会话/全部): {len(expr_this_chat)}/{len(expressions)}")
 
     jargons        = state.bw_jargon_store.load()
-    scoped_jargons = _visible_jargons(jargons, chat_id)
+    scoped_jargons = [item for item in jargons.values() if item.scope_chat_id == chat_id]
     lines.append(f"• 学到的黑话 (本会话): {len(scoped_jargons)}")
 
     run_stats = state.get_stats(chat_id)
@@ -201,18 +196,22 @@ async def handle_expression(_args: str, event: dict[str, Any], context) -> list[
 
 
 async def handle_jargon(_args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
-    hctx         = HandlerContext.from_event(event, context)
-    state        = hctx.state
-    jargon_store = state.bw_jargon_store
-    jargons      = jargon_store.load()
-    if not jargons:
+    hctx        = HandlerContext.from_event(event, context)
+    state       = hctx.state
+    jargon_list = sorted(
+        (
+            item
+            for item in state.bw_jargon_store.load().values()
+            if item.scope_chat_id == hctx.chat_id
+        ),
+        key     = lambda x: x.count,
+        reverse = True,
+    )
+    if not jargon_list:
         return segments(
             f"🏴‍☠️ 黑话学习\n\n还没有学到任何黑话\n\n继续聊天，{hctx.bot_name}会从对话中学习独特的词汇"
         )
 
-    jargon_list = sorted(
-        _visible_jargons(jargons, hctx.chat_id), key=lambda x: x.count, reverse=True
-    )
     lines = ["🏴‍☠️ 学到的黑话\n", f"共 {len(jargon_list)} 条记录\n"]
     for i, jar in enumerate(jargon_list[:15], 1):
         pending     = "" if jar.confirmed else "（待确认）"

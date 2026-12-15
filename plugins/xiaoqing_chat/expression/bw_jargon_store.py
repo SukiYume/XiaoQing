@@ -26,11 +26,6 @@ class JargonRecord:
     usage               : str = ""
     tone                : str = ""
 
-    def visible_to(self, chat_id: str) -> bool:
-        """这条词条在这个会话里可用：只有按这个会话记下的词条。"""
-
-        return self.scope_chat_id == chat_id
-
 
 class JargonSnapshot(dict[str, JargonRecord]):
     """黑话集合与其原始版本一起传递，保持异步推断前后的增量语义。"""

@@ -71,7 +71,7 @@ def jargon_block(
     visible = [
         rec
         for rec in state.bw_jargon_store.load().values()
-        if rec.meaning and rec.visible_to(chat_id)
+        if rec.meaning and rec.scope_chat_id == chat_id
     ]
     # 主动活用的候选只取释义有依据的；近期用过的梗仅在本轮明确提及时重现。
     scoped = [

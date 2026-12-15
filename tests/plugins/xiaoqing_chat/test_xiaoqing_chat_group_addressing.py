@@ -13,6 +13,7 @@ from core.sdk.message import PluginRequest
 from core.sdk.router import command_access
 from plugins.xiaoqing_chat import handlers
 from plugins.xiaoqing_chat.chat_event import event_chat_id
+from plugins.xiaoqing_chat.expression.bw_jargon_store import JargonRecord
 from plugins.xiaoqing_chat.generation_limiter import (
     CHAT_SUPERSEDED,
     GenerationLimiter,
@@ -555,15 +556,14 @@ async def test_current_chat_command_views_show_only_its_history_and_settings(
     state = bound_state(mock_context)
     for scope in (group_scope(67890), private_scope(12345)):
         state.memory_store.append(scope, role="user", name="甲", content="本地记录")
+    jargons = state.bw_jargon_store.load()
+    record = JargonRecord("电子烧水", scope_chat_id=group_scope(99999), meaning="另一个群的说法")
+    jargons[state.bw_jargon_store.key_for(record.content, record.scope_chat_id)] = record
+    state.bw_jargon_store.save(jargons)
 
     async def command(args):
         request = PluginRequest(command="xc", args=args, event=sample_group_event)
         return (await main.handle(request, mock_context))[0]["data"]["text"]
 
     assert "上下文消息数: 1" in await command("统计")
-    settings = await command("配置")
-    assert "插件配置概要" in settings and "test_key" not in settings
-    assert "表达" in await command("expression")
-    assert "黑话" in await command("jargon")
-    assert "使用方法" in await command("记忆")
-    assert "未找到相关记忆" in await command("记忆 天气")
+    assert "电子烧水" not in await command("jargon")

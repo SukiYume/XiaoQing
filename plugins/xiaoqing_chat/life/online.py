@@ -150,7 +150,7 @@ def unconfirmed_jargon(state: ChatRuntimeState, chat_id: str, text: str) -> list
     found = [
         rec.content
         for rec in state.bw_jargon_store.load().values()
-        if rec.visible_to(chat_id)
+        if rec.scope_chat_id == chat_id
         and not rec.confirmed
         and 2 <= len(rec.content) <= _MAX_UNKNOWN_CHARS
         and rec.content in text
