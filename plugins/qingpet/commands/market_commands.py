@@ -254,9 +254,7 @@ def _trade_buy(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
     if listing_id is None:
         return False, "请指定订单号\n用法: /宠物 交易 购买 <订单号>"
 
-    _success, listing = db.purchase_trade_listing(
-        listing_id, user_id, group_id, TRADE_CONFIG["tax_rate"]
-    )
+    listing = db.purchase_trade_listing(listing_id, user_id, group_id, TRADE_CONFIG["tax_rate"])
     if isinstance(listing, str):
         return False, listing
 

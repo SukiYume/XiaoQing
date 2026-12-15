@@ -235,20 +235,19 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
     @staticmethod
     def _advance_activities_in_transaction(
         conn: sqlite3.Connection, group_id: int, activity_type: str
-    ) -> int:
+    ) -> None:
         """推进显式宠物活动（群开着且活动功能开着时）。"""
         config = conn.execute(
             "SELECT enabled, activity_enabled FROM group_configs WHERE group_id = ?", (group_id,)
         ).fetchone()
         if not config or not config["enabled"] or not config["activity_enabled"]:
-            return 0
-        cursor = conn.execute(
+            return
+        conn.execute(
             """UPDATE activities SET current_value = MIN(current_value + 1, target_value)
                WHERE group_id = ? AND activity_type = ? AND is_active = 1
                AND (end_time IS NULL OR end_time > ?)""",
             (group_id, activity_type, pet_time.utc_now().isoformat()),
         )
-        return cursor.rowcount
 
     @_failsafe(None)
     def claim_activity_reward(self, activity_id: int, user_id: str, group_id: int) -> int | None:
@@ -416,20 +415,21 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             conn.commit()
             return True
 
-    @_failsafe((False, "购买失败，请稍后重试"))
+    @_failsafe("购买失败，请稍后重试")
     def purchase_trade_listing(
         self, listing_id: int, buyer_id: str, group_id: int, tax_rate: float
-    ) -> tuple[bool, dict | str]:
+    ) -> dict | str:
+        """成交一张挂单，返回带 ``tax`` 的订单；不能成交时返回原因。"""
         with self._transaction() as conn:
             row = self._live_listing(conn, listing_id, group_id)
             if row is None:
-                return False, "本群订单不存在或已过期"
+                return "本群订单不存在或已过期"
             listing = dict(row)
             if listing["seller_user_id"] == buyer_id:
-                return False, "不能购买自己的挂单"
+                return "不能购买自己的挂单"
 
             if not self._close_listing(conn, row, "purchased"):
-                return False, "订单不存在或已过期"
+                return "订单不存在或已过期"
             total_cost = listing["price"]
             tax        = int(total_cost * tax_rate)
             for party, user, delta in (
@@ -443,7 +443,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 )
                 if updated.rowcount != 1:
                     if party == "buyer":
-                        return False, f"用户不存在或金币不足，需要{total_cost}金币"
+                        return f"用户不存在或金币不足，需要{total_cost}金币"
                     raise RuntimeError("trade seller missing")
 
             self._add_inventory_item_in_transaction(
@@ -452,7 +452,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
 
             conn.commit()
             listing["tax"] = tax
-            return True, listing
+            return listing
 
     # ──────────────────── 宠物展示会 ────────────────────
 

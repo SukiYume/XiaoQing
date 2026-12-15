@@ -184,15 +184,16 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
             return list(pool.map(start, operations))
 
     sale = list_apples()
-    assert not db.purchase_trade_listing(sale, "first", group + 1, 0.05)[0]
+    assert isinstance(db.purchase_trade_listing(sale, "first", group + 1, 0.05), str)
     assert db.get_user("first", group + 1).coins == outsider.coins
     assert not db.get_or_create_inventory("first", group + 1).items
     results = race(
         lambda: db.purchase_trade_listing(sale, "first", group, 0.05),
         lambda: db.purchase_trade_listing(sale, "second", group, 0.05),
     )
-    assert sum(ok for ok, _ in results) == 1
-    for name, (won, receipt) in zip(("first", "second"), results, strict=True):
+    assert sum(isinstance(receipt, dict) for receipt in results) == 1
+    for name, receipt in zip(("first", "second"), results, strict=True):
+        won = isinstance(receipt, dict)
         if won:
             assert receipt["tax"] == 4
         assert db.get_user(name, group).coins == (10 if won else 100)
@@ -201,7 +202,7 @@ def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monke
     expiring = list_apples()
     now += timedelta(hours=1)
     purchased, cancelled, _ = race(
-        lambda: db.purchase_trade_listing(expiring, "first", group, 0.05)[0],
+        lambda: isinstance(db.purchase_trade_listing(expiring, "first", group, 0.05), dict),
         lambda: db.cancel_trade_listing(expiring, "seller", group),
         lambda: db.settle_expired_trade_listings(group),
     )

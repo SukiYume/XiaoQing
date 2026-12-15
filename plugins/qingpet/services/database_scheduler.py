@@ -7,7 +7,7 @@ from datetime import date
 from .. import utils as pet_time
 from ..utils.constants import WEEKLY_RANKING_REWARDS
 from .database_repository_base import DatabaseRepositorySupport
-from .database_support import _CARE_SCORE_SQL, _failsafe, _log_database_failure
+from .database_support import _CARE_SCORE_SQL, _failsafe
 from .database_types import (
     DailyResetResult,
     GroupEconomySnapshot,
@@ -25,22 +25,16 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         return [row["group_id"] for row in cursor.fetchall()]
 
     def settle_expired_trade_listings(self, group_id: int | None = None) -> int:
-        try:
-            with self._transaction() as conn:
-                now  = pet_time.utc_now().isoformat()
-                rows = conn.execute(
-                    """SELECT * FROM trade_listings WHERE is_active = 1 AND expires_at <= ?
-                       AND (? IS NULL OR group_id = ?)""",
-                    (now, group_id, group_id),
-                ).fetchall()
-                settled = sum(
-                    self._expire_trade_listing_in_transaction(conn, row, now) for row in rows
-                )
-                conn.commit()
-                return settled
-        except Exception as exc:
-            _log_database_failure("settle_expired_trade_listings", exc)
-            raise
+        with self._transaction() as conn:
+            now  = pet_time.utc_now().isoformat()
+            rows = conn.execute(
+                """SELECT * FROM trade_listings WHERE is_active = 1 AND expires_at <= ?
+                   AND (? IS NULL OR group_id = ?)""",
+                (now, group_id, group_id),
+            ).fetchall()
+            settled = sum(self._expire_trade_listing_in_transaction(conn, row, now) for row in rows)
+            conn.commit()
+            return settled
 
     def _expire_trade_listing_in_transaction(
         self, conn: sqlite3.Connection, row: sqlite3.Row, now: str
@@ -165,8 +159,8 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
 
     # ─────────────────── 称号过期清理 ─────────────────────────────
 
-    @_failsafe(0)
-    def cleanup_expired_titles(self) -> int:
+    @_failsafe(None)
+    def cleanup_expired_titles(self) -> None:
         """在一个事务内移除所有到期称号及其过期记录。"""
         with self._transaction() as conn:
             now  = pet_time.utc_now().isoformat()
@@ -176,23 +170,20 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
                    WHERE e.expires_at<=? GROUP BY e.user_id,e.group_id""",
                 (now,),
             )
-            count = 0
             for row in rows.fetchall():
                 titles  = json.loads(row["titles"])
-                removed = 0
+                removed = False
                 for title in json.loads(row["expired"]):
                     if title in titles:
                         titles.remove(title)
-                        removed += 1
+                        removed = True
                 if removed:
                     conn.execute(
                         "UPDATE users SET titles=? WHERE user_id=? AND group_id=?",
                         (json.dumps(titles), row["user_id"], row["group_id"]),
                     )
-                    count += removed
             conn.execute("DELETE FROM title_expiry WHERE expires_at <= ?", (now,))
             conn.commit()
-            return count
 
     # ─────────────────── 群经济快照与排行 ────────────────
 
