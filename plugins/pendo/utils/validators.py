@@ -473,7 +473,7 @@ def _normalize_ledger_kind(normalized: dict[str, Any], *, partial: bool) -> str 
 def _normalize_ledger_date_and_currency(normalized: dict[str, Any], *, partial: bool) -> None:
     ledger_date = normalized.get("ledger_date")
     if not ledger_date and not partial:
-        ledger_date = datetime.now().strftime("%Y-%m-%d")
+        raise ValueError("Ledger ledger_date is required")
     if ledger_date:
         normalized["ledger_date"] = _normalize_iso_date(ledger_date, "ledger_date")
 
