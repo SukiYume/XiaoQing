@@ -4,8 +4,8 @@
 
 * 本轮消息去掉标点、表情和语气词后，只剩收尾用语（晚安、拜拜、谢谢、好的、早安、爱你……）；
   带问句、请求、图片或任何新内容都照常回复。
-* 角色最近一条发言在时间窗内，本身就是收尾（晚安、拜拜、不客气……），且之后对方
-  没说过别的内容。
+* 角色最近一条发言在时间窗内，本身就是收尾（晚安、拜拜、不客气……；“晚安小林”里对方的名字
+  只是称呼），且之后对方没说过别的内容。
 * 只有“好的”“嗯嗯”这类应声、“抱抱”这类亲昵或“早呀”这类招呼不算角色收尾，对方的第一句晚安仍会得到回应。
 """
 
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -239,15 +239,18 @@ def closing_kinds(text: str) -> frozenset[str]:
     return frozenset(kinds)
 
 
-def bot_closed(text: str) -> bool:
+def bot_closed(text: str, names: Iterable[str] = ()) -> bool:
     """角色这条发言是否把对话收住：没有发问，且整句或其中一个分句是强收尾。
 
-    “晚安，周五交报告别忘啦”这类先道别、再补一句叮嘱的也算收尾。
+    “晚安，周五交报告别忘啦”这类先道别、再补一句叮嘱的也算收尾。``names`` 是对方在聊天里的
+    名字：“晚安小林”里的名字是称呼，按分句的边界去掉后再认。
     """
 
     raw = text.strip()
     if not raw or len(raw) > _MAX_BOT_CHARS or _QUESTION_RE.search(raw):
         return False
+    for name in names:
+        raw = raw.replace(name, " ")
     clauses    = [part for part in re.split(r"[，,。！!～~…\s]+", raw) if part.strip()]
     candidates = (raw, *clauses)
     return any(closing_kinds(candidate) - _NOT_BOT_CLOSING for candidate in candidates)
@@ -270,6 +273,10 @@ def should_stay_silent(
     if not closing_kinds(current_text):
         return False
     messages = list(history)
+    # 两个字以上的名字才当称呼去掉，免得单字名把“好梦”这类收尾用语拆开。
+    names = {
+        message.name for message in messages if message.role == "user" and len(message.name) >= 2
+    }
     if messages:
         last = messages[-1]
         if last.role == "user" and (
@@ -281,7 +288,7 @@ def should_stay_silent(
         if message.role == "assistant":
             if now - message.ts > window_seconds:
                 return False
-            return bot_closed(message.content)
+            return bot_closed(message.content, names)
         if message.role == "user" and not closing_kinds(message.content):
             # 角色收尾之后对方说过别的内容，那一句还没被接住。
             return False

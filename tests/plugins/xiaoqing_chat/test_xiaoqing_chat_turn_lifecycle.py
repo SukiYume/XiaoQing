@@ -381,6 +381,44 @@ async def test_a_failed_private_turn_gets_one_in_character_line_and_no_error_cod
     assert logged_events(caplog, "public_error")
 
 
+@pytest.mark.parametrize(
+    ("farewell", "answer", "silent"),
+    [
+        pytest.param("行，晚安小林，被子盖好", "嗯嗯晚安", True, id="named-goodnight"),
+        pytest.param("晚安小林", "晚安～", True, id="name-only"),
+        pytest.param("晚安小林，明天几点起？", "晚安", False, id="she-asked"),
+        pytest.param("行，晚安小林", "晚安，对了明早叫我", False, id="new-request"),
+    ],
+)
+async def test_private_goodnight_answered_after_her_own_closing_gets_no_reply(
+    mock_context, sample_private_event, farewell, answer, silent
+):
+    """她带着对方名字收过尾，对方只回一句收尾时不再接；她发了问或对方说了新事照常回。"""
+
+    from plugins.xiaoqing_chat.handlers import handle_smalltalk
+
+    model = ScriptedChatModel(reply=[farewell, "再接一句"])
+    scripted_chat_context(mock_context, model, {"life": {"enable_private_closing_guard": True}})
+    sender = {"user_id": 12345, "name": "小林"}
+    first  = await handle_smalltalk(
+        PluginRequest(
+            text="我去睡了，晚安",
+            event=chat_message_event(sample_private_event, "我去睡了，晚安", sender=sender),
+        ),
+        mock_context,
+    )
+    await ack_reply_delivery(first)
+    second = await handle_smalltalk(
+        PluginRequest(
+            text=answer,
+            event=chat_message_event(sample_private_event, answer, message_id=2, sender=sender),
+        ),
+        mock_context,
+    )
+    assert (second == []) is silent
+    assert len(model.calls_of("reply")) == (1 if silent else 2)
+
+
 async def test_a_failed_group_interjection_is_silent(
     mock_context, sample_group_event, caplog, fresh_stalled_notice
 ):
